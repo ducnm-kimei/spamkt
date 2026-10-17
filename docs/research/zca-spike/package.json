@@ -1,0 +1,16 @@
+{
+  "name": "@workshopman-crm/zalo-session",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Zalo personal-account session worker (ADR 0007). Currently the S0 spike.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "zca-js": "2.2.0"
+  }
+}

@@ -5,11 +5,11 @@ description: Quy tắc kênh Zalo của spamkt - zca-js trong apps/zalo-gateway,
 
 # Kênh Zalo
 
-Nguồn chuẩn: brief §3 (rủi ro zca), §4 (quy tắc tài khoản), §6 (chat), §10 (campaign). Bất biến 4, 5, 6 trong `CLAUDE.md`. Kiến trúc: `docs/plan/architecture.md` §2.1, §2.2, §7.
+Nguồn chuẩn: brief §3 (rủi ro zca), §4 (quy tắc tài khoản), §6 (chat), §10 (campaign). Bất biến 4, 5, 6 trong `CLAUDE.md`. Kiến trúc: `docs/plan/architecture.md` §2.1, §2.2, §7 và **`docs/plan/adr/0001-zalo-gateway-zca.md`**. Hành vi thật của zca-js 2.2.0 (msgType, trường trả về, độ trễ, lỗi): `docs/research/zca-spike/REPORT.md`; code tham khảo đã vá lỗi: `docs/research/zca-spike/src/main.ts`.
 
 ## Ranh giới
 
-- Chỉ `apps/zalo-gateway` import `zca-js` (ESLint `no-restricted-imports` chặn nơi khác). Phiên bản pin chính xác; nâng cấp là PR riêng có ghi chú thay đổi.
+- Chỉ `apps/zalo-gateway` import `zca-js` (ESLint `no-restricted-imports` chặn nơi khác). Ghim `2.2.0`; nâng cấp là PR riêng và phải chạy lại danh sách kiểm chứng trong báo cáo spike.
 - Lõi dùng `MessagingChannel` trong `packages/shared`: `start(account)`, `stop`, `onEvent`, `send(command)`, `downloadMedia`, `status()`. Loại kênh: `zalo_personal` (Phase 1), `zalo_oa` (chừa sẵn, chưa làm).
 - Test và agent dùng `FakeChannel`, không bao giờ đăng nhập Zalo thật. Spike chỉ dùng tài khoản thử nghiệm do chủ dự án cung cấp.
 
@@ -18,7 +18,8 @@ Nguồn chuẩn: brief §3 (rủi ro zca), §4 (quy tắc tài khoản), §6 (ch
 - Mỗi cơ sở kết nối đúng 1 tài khoản Zalo của spa (giới hạn bằng cấu hình; schema `channel_accounts` 1–n theo `branch_id`).
 - Chỉ Chủ sở hữu (`channel.connect`) được kết nối, quét QR lại, gỡ. Nhân viên không thêm Zalo cá nhân.
 - Cookie mã hóa (`session_enc`), giải mã chỉ trong gateway. Phiên rớt / hết hạn → trạng thái `disconnected`, push cho Chủ sở hữu, màn hình quét QR lại.
-- Mỗi tài khoản một listener; lỗi một phiên không làm sập tiến trình (bắt lỗi theo phiên, restart riêng).
+- Mỗi tài khoản một **tiến trình con** do tiến trình giám sát fork; gặp lỗi phiên thì tiến trình con thoát, giám sát khởi động lại với backoff (ADR 0001). Mã đóng `3000`/`3003` = phiên bị chiếm (ai đó mở Zalo Web) → không khởi động lại, trạng thái `taken_over`, báo Chủ sở hữu.
+- Quy định vận hành cho spa: không mở Zalo Web bằng tài khoản đã kết nối; app điện thoại dùng bình thường.
 
 ## Tin vào: không mất tin
 
@@ -29,6 +30,21 @@ Nguồn chuẩn: brief §3 (rủi ro zca), §4 (quy tắc tài khoản), §6 (ch
 5. Reconnect: health-check 30–60 s, backoff; sau khi nối lại lấy lịch sử gần đây đưa vào cùng stream; chống trùng xử lý phần trùng.
 6. Tin spa gửi từ điện thoại (ngoài hệ thống) → lưu với `origin = 'other_device'`.
 7. Đo: thời điểm Zalo → lưu → hiện trên dashboard (mục tiêu < 2 s p95); bảng sức khỏe: trạng thái, lần nhận tin cuối, số lần rớt 24h.
+
+## Bài học bắt buộc từ spike (zca-js 2.2.0)
+
+| Hiện tượng đã thấy | Cách xử lý bắt buộc |
+| --- | --- |
+| Listener bị đóng `1006` sau 35 phút – 7 giờ, thư viện không tự nối lại | Tiến trình con thoát → khởi động lại → đăng nhập bằng phiên đã lưu (~11 s, không cần QR) |
+| Sau mất mạng, socket chết nhưng vẫn báo `connected`, không có sự kiện đóng (zca-js ping không kiểm phản hồi) | Dò sống mỗi 60 s bằng `requestOldMessages`; 20 s không có `old_messages` → thoát. Chỉ báo `connected` khi lần dò gần nhất có phản hồi |
+| Echo tin mình gửi tới **trước** khi `sendMessage` trả `msgId` (lệch 1 ms) | Tạo `messages` `queued` trước khi gửi; ghép theo `external_message_id` theo cả hai thứ tự; không suy `origin` từ thứ tự đến |
+| `msgType`: văn bản `webchat`, sticker `chat.sticker`, ảnh `chat.photo`, video `chat.video.msg`, tệp `share.file`, voice `chat.voice` (AAC) | Chuẩn hóa đủ các loại; `webchat` không cho biết thiết bị gửi, dùng `origin` |
+| Ảnh/video/tệp/voice có `href` CDN Zalo công khai, có thể hết hạn | Tải ngay về S3; không trả link CDN cho trình duyệt |
+| Người lạ: không có SĐT; bạn bè hoặc người có trong danh bạ: có SĐT (`84…`); `globalId` ≠ `userId` | Hồ sơ khách từ người lạ chỉ có Zalo ID; chuẩn hóa SĐT về một dạng trước khi so khớp |
+| `undo` mang `globalMsgId` = `msgId` tin gốc | Đặt `recalled_at` cho đúng tin, giữ nội dung gốc theo quyền |
+| Lấy bù trả mọi tin kể từ lúc tài khoản được kết nối; không có tin trước đó | Lấy bù sau mỗi lần `connected`; nói rõ với spa: lịch sử chỉ có từ lúc kết nối |
+| `uid` của cùng một người giữa 2 tài khoản: **chưa kiểm** | Zalo ID luôn kèm `channel_account_id`; không gộp khách theo Zalo ID giữa hai cơ sở (Q-07) |
+| Tốc độ gửi an toàn: **chưa đo** | Mặc định 20 tin/giờ, cách ≥ 5 s; `findUser` 10/giờ, chỉ từng khách, không quét hàng loạt |
 
 ## Tin ra: luôn qua hàng đợi theo tài khoản
 

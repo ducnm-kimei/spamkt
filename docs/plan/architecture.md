@@ -39,7 +39,7 @@ flowchart LR
 ```
 
 - **apps/api**: một codebase NestJS chạy hai vai trò bằng biến môi trường: `api` (HTTP + WebSocket) và `worker` (BullMQ processors: chuẩn hóa tin, tải media, push, campaign, nhắc lịch, relay outbox).
-- **apps/zalo-gateway**: tiến trình Node riêng, là nơi **duy nhất** import zca-js. Giữ phiên, nhận sự kiện, ghi sự kiện thô vào Redis Stream, nhận lệnh gửi từ hàng đợi theo tài khoản. Không truy cập DB nghiệp vụ trực tiếp ngoài bảng phiên của chính nó (qua `withTenant`).
+- **apps/zalo-gateway**: service Node riêng, là nơi **duy nhất** import zca-js. Một tiến trình giám sát + mỗi tài khoản Zalo một tiến trình con (ADR 0001): giữ phiên, nhận sự kiện, ghi sự kiện thô vào Redis Stream, nhận lệnh gửi từ hàng đợi theo tài khoản. Không truy cập DB nghiệp vụ trực tiếp ngoài bảng phiên của chính nó (qua `withTenant`).
 - **apps/web**: Next.js App Router; dashboard là SPA (TanStack Query), trang đặt lịch công khai render SSR. Service Worker (Workbox) cho cache giao diện và Web Push.
 - **packages/shared**: type, schema zod, danh mục quyền `module.action`, mã lỗi.
 
@@ -71,7 +71,7 @@ sequenceDiagram
 
 - Sự kiện chỉ `XACK` sau khi transaction commit, nên worker chết giữa chừng thì sự kiện được xử lý lại; unique `(channel_account_id, zalo_msg_id)` chống trùng.
 - Media tải về S3 bằng job riêng, không chặn việc hiện tin.
-- Kết nối lại: gateway gọi lấy lịch sử gần đây của các hội thoại có hoạt động, đưa vào cùng stream; chống trùng lo phần còn lại.
+- Kết nối lại: mỗi lần `connected`, tiến trình con gọi `requestOldMessages` (spike: trả mọi tin kể từ lúc tài khoản được kết nối) và đưa vào cùng stream; chống trùng lo phần còn lại. Dò sống mỗi 60 giây bằng chính lệnh này để phát hiện socket chết (ADR 0001).
 
 ### 2.2 Tin nhắn ra (§6, §10)
 
@@ -99,7 +99,8 @@ apps/
   zalo-gateway/
     src/
       channel/                # MessagingChannel adapter zca-js
-      session/                # lưu/khôi phục cookie (mã hóa) — R3
+      supervisor/             # fork / khởi động lại tiến trình con theo tài khoản
+      session/                # tiến trình con: đăng nhập, lưu/khôi phục phiên (mã hóa) — R3
   mobile/                     # Phase 2
 packages/
   shared/                     # zod schema, permission catalog, error codes, API client sinh ra
@@ -137,7 +138,7 @@ Ranh giới module: module chỉ gọi nhau qua service được export; sự ki
 
 ## 7. Rủi ro zca-js (§3)
 
-Pin phiên bản; mọi thứ của zca-js nằm sau `MessagingChannel`; health-check 30–60 s, reconnect backoff; bảng "sức khỏe kết nối"; cookie mã hóa; spike S0-10 kiểm chứng nhận/gửi/reconnect/bù tin với **tài khoản thử nghiệm** trước khi làm module chat. Hạn mức gửi cho khách chưa kết bạn đo trong PoC với spa thật (`open-questions.md`).
+PoC kỹ thuật đã xong ở workshopman-crm (`docs/research/zca-spike/REPORT.md`): zca-js 2.2.0 dùng được, 3 lỗi đã có cách xử lý (ADR 0001). Ghim phiên bản; mọi thứ của zca-js nằm sau `MessagingChannel`; dò sống 60 s, khởi động lại tiến trình con khi lỗi; bảng "sức khỏe kết nối"; phiên mã hóa. Còn phải đo với spa thật (cổng PoC §14): chạy ổn 7 ngày không mất tin, hạn mức gửi cho khách chưa kết bạn (Q-01), `uid` giữa hai tài khoản (Q-07).
 
 ## 8. Quyết định (ADR tóm tắt)
 
@@ -145,13 +146,13 @@ Mỗi dòng là một quyết định. Khi cần đổi, thêm file `adr/NNNN-<t
 
 | # | Quyết định | Lý do | Phương án loại |
 | --- | --- | --- | --- |
-| 1 | Monorepo npm workspaces, TypeScript toàn stack, Node 22 LTS | zca-js chạy trên Node; chia sẻ type/zod giữa api, web, gateway, mobile (§2) | Go/Java cho lõi (brief §2 phương án thay thế) |
+| 1 | Monorepo npm workspaces, TypeScript toàn stack, Node 24 LTS | zca-js chạy trên Node; chia sẻ type/zod giữa api, web, gateway, mobile (§2) | Go/Java cho lõi (brief §2 phương án thay thế) |
 | 2 | NestJS cho API + worker cùng codebase | Module hóa rõ, DI, guard cho RBAC, WebSocket gateway có sẵn | Express/Fastify thuần |
 | 3 | **Drizzle ORM** + `pg`, migration SQL bằng drizzle-kit, RLS viết tay trong migration | Transaction tường minh để `SET LOCAL app.tenant_id` cho RLS; SQL migration đọc được | Prisma (RLS cần interactive transaction, khó kiểm soát kết nối) |
 | 4 | BullMQ trên Redis; hàng đợi gửi theo tài khoản Zalo, rate limiter + ưu tiên | Rate limit, retry, job hẹn giờ có sẵn (§2) | pg-boss |
 | 5 | Redis Stream cho sự kiện Zalo thô | Bền, consumer group, `XACK` sau commit | Gọi thẳng API từ gateway |
 | 6 | Socket.IO + Redis adapter | Realtime nhiều instance (§2) | SSE |
-| 7 | Gateway Zalo là service riêng sau `MessagingChannel` | Cô lập lỗi, chừa `zalo_oa` (§3) | Import zca-js trong api |
+| 7 | Gateway Zalo là service riêng sau `MessagingChannel`, mỗi tài khoản một tiến trình con — chi tiết [ADR 0001](adr/0001-zalo-gateway-zca.md) | Cô lập lỗi, phục hồi bằng khởi động lại đã kiểm chứng trong spike, chừa `zalo_oa` (§3) | Import zca-js trong api; một container mỗi tài khoản |
 | 8 | Mã hóa phong bì AES-256-GCM, khóa dữ liệu theo tenant, master key qua `KeyProvider` (env/secret file, KMS sau) | Cookie Zalo và dữ liệu da/sức khỏe (§13) | pgcrypto |
 | 9 | Auth: argon2id, JWT access 15 phút + refresh token xoay vòng lưu DB | Đăng xuất từ xa khi nhân viên nghỉ (§5) | Session cookie thuần |
 | 10 | OpenAPI sinh từ code (`@nestjs/swagger`), client TS bằng `openapi-typescript` + `openapi-fetch` | Một nguồn sự thật, CI kiểm lệch | Spec viết tay trước |

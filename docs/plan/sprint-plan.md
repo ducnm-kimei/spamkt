@@ -8,7 +8,7 @@ Story ID sẽ được cấp khi viết user story (skill `user-story`); bảng 
 
 | Sprint | Giai đoạn brief §14 | Mục tiêu demo được | Module | Phụ thuộc |
 | --- | --- | --- | --- | --- |
-| S0 | 0. PoC zca + nền tảng | Stack Docker, RLS, mã hóa, audit/outbox, BullMQ, phân giải tenant; spike Zalo nhận/gửi/reconnect; spike Web Push trên iPhone + Android | — | — |
+| S0 | 0. PoC zca + nền tảng | Stack Docker, RLS, mã hóa, audit/outbox, BullMQ, phân giải tenant; Zalo gateway từ spike đã kiểm chứng ở workshopman-crm (`docs/research/zca-spike`); spike Web Push trên iPhone + Android | — | — |
 | S1 | 1. Nền tảng | Đăng nhập (mật khẩu, OTP tuỳ chọn, refresh token, đăng xuất từ xa), tenant + cơ sở, user nhiều cơ sở, RBAC + custom role, Super Admin tạo tenant | TEN, AUD, ADM | S0 |
 | S2 | 2. Chat + CRM | Kết nối Zalo (chỉ Chủ sở hữu, QR, cookie mã hóa), luồng tin vào bền + chống trùng, hộp chat realtime, gửi tin qua hàng đợi theo tài khoản, bảng sức khỏe kết nối | CH, INB | S1, spike S0-10 |
 | S3 | 2. Chat + CRM | Chỉ định/chuyển hội thoại, ghi chú nội bộ, @mention, quick reply, SLA; Web Push theo quyền; hồ sơ khách + identities + gộp trùng, timeline, che SĐT, dữ liệu da/sức khỏe + consent | INB, PUSH, CUS | S2, spike S0-11 |

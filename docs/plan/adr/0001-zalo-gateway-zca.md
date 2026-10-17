@@ -1,0 +1,52 @@
+# ADR 0001: Zalo gateway dùng zca-js, mỗi tài khoản một tiến trình con
+
+Trạng thái: Đề xuất · Ngày: 2026-10-17 · Kế thừa: ADR 0007 của workshopman-crm và spike 08/10/2026 (`docs/research/zca-spike/REPORT.md`)
+
+## Bối cảnh
+
+- Brief §2, §3: Zalo cá nhân qua **zca-js** (API không chính thức, giả lập Zalo Web), service riêng, mỗi tài khoản Zalo một listener, restart từng phiên mà không ảnh hưởng API.
+- Spike ở workshopman-crm (zca-js 2.2.0, tài khoản thật, bạn bè và người lạ) đã kiểm chứng: đăng nhập QR và đăng nhập lại bằng phiên đã lưu; nhận mọi loại tin; đồng bộ tin trả lời từ điện thoại; gửi tin, chống trùng; thu hồi, cảm xúc, đã xem; `findUser` theo SĐT, sự kiện kết bạn; lấy bù tin sau mất kết nối.
+- Spike tìm ra 3 lỗi của thư viện/giao thức, cả 3 đều cần **khởi động lại cả phiên** mới phục hồi: listener đóng `1006` không tự nối lại; socket chết vẫn báo `connected`; echo tin gửi tới trước `msgId`.
+- Giới hạn của Zalo (không phải của thư viện): không có SĐT người lạ; gửi cho người lạ phụ thuộc cài đặt riêng tư; không có lịch sử chat trước lúc kết nối; mỗi tài khoản chỉ một phiên web.
+- Quy mô §13: 300 tài khoản Zalo ban đầu.
+
+## Phương án
+
+1. Một tiến trình Node giữ nhiều instance zca-js, khởi động lại phiên trong tiến trình. Rẻ nhất, nhưng chưa kiểm chứng việc tạo lại instance zca-js trong cùng tiến trình có sạch không (timer, socket, trạng thái toàn cục); một lỗi không bắt được làm sập mọi phiên.
+2. Mỗi tài khoản một container (cách của workshopman-crm). Cô lập tốt, phục hồi bằng `restart: unless-stopped` đã kiểm chứng; nhưng 300 container và cần supervisor gọi Docker API.
+3. **Một service `zalo-gateway` = tiến trình giám sát + mỗi tài khoản một tiến trình con** (`child_process.fork`). Tiến trình con chạy đúng mô hình spike (một tiến trình = một tài khoản, gặp lỗi thì thoát); tiến trình giám sát khởi động lại tiến trình con với backoff.
+
+## Quyết định
+
+Chọn **3**.
+
+**Giám sát (`apps/zalo-gateway/src/supervisor`)**
+- Đọc danh sách `channel_accounts` cần chạy (qua `withTenant` từng tenant, hoặc lệnh từ API qua Redis), fork một tiến trình con mỗi tài khoản, truyền phiên đã giải mã qua IPC (không qua argv/env).
+- Tiến trình con thoát mã ≠ 0 → khởi động lại sau 10 giây, backoff tới 5 phút, quá 10 lần/giờ thì dừng và báo `blocked`.
+- Mã đóng `3000`/`3003` (phiên bị chiếm, ví dụ mở Zalo Web) → **không** khởi động lại; trạng thái `taken_over`, push cho Chủ sở hữu.
+- Shard theo tài khoản khi cần nhiều instance gateway (Phase 1: một instance).
+
+**Tiến trình con (`apps/zalo-gateway/src/session`, `src/channel`) — quy tắc từ spike**
+- `selfListen: true`: tin gõ trên điện thoại cũng về hệ thống với `origin = other_device` (Zalo đẩy tin của chính tài khoản với `uidFrom = "0"`).
+- **Ghép tin gửi đi theo `external_message_id` theo cả hai thứ tự**: lõi tạo `messages` trạng thái `queued` trước khi gửi; khi `sendMessage` trả `msgId` hoặc echo tới (bất kể cái nào trước), ghép vào cùng bản ghi, `origin = staff`/`campaign`. Không phân loại `origin` theo thứ tự đến.
+- **Đóng bất thường** (`1006` sau 35 phút – 7 giờ): thoát, để giám sát khởi động lại, đăng nhập bằng phiên đã lưu (spike: vẫn hợp lệ sau ~9 giờ, nối lại sau ~11 giây, không cần QR).
+- **Dò sống**: mỗi 60 giây gọi `requestOldMessages` qua chính socket; 20 giây không có `old_messages` → thoát (socket chết). Trạng thái `connected` chỉ báo khi lần dò gần nhất có phản hồi.
+- **Lấy bù sau mỗi lần `connected`**: `requestOldMessages`; tin trùng bị loại bởi unique `(channel_account_id, zalo_msg_id)`.
+- **Media**: link CDN Zalo công khai, có thể hết hạn → job tải về S3 ngay; API chỉ trả presigned URL của S3.
+- **Thu hồi**: sự kiện `undo` có `globalMsgId` = `msgId` tin gốc → đặt `recalled_at`, không xóa nội dung (ai xem được nội dung gốc: `open-questions.md` Q-10, tạm thời chỉ Chủ sở hữu).
+- **Sự kiện thô** `XADD` vào Redis Stream `zalo:events` kèm `tenant_id`, `channel_account_id` (không ghi file như spike).
+- **Rate limit** (token bucket trong tiến trình con, kiểm lại ở hàng đợi BullMQ của lõi): mặc định gửi ≤ 20 tin/giờ, cách nhau ≥ 5 giây; `findUser` ≤ 10 lần/giờ. Chỉnh sau PoC (Q-01).
+- **`findUser`** chỉ gọi từng khách (nhân viên bấm, hoặc campaign tới khách chưa kết bạn trong hạn mức); không bao giờ quét hàng loạt khi import.
+- **Phiên** (cookie + imei + user agent) lưu `channel_accounts.session_enc` qua `platform/crypto`; không ghi log, không ghi file trên server.
+- **Ghim** `zca-js` chính xác; nâng cấp phải chạy lại danh sách kiểm chứng trong `docs/research/zca-spike/REPORT.md`.
+
+**Trạng thái phiên** báo về lõi: `qr_required`, `connecting`, `connected`, `disconnected`, `taken_over`, `blocked`.
+
+## Hệ quả
+
+- Lỗi một tài khoản chỉ khởi động lại tiến trình con của tài khoản đó; API và các phiên khác không bị ảnh hưởng.
+- Bộ nhớ: mỗi tiến trình con tốn RAM riêng (cần đo; ước tính vài chục MB/tài khoản) → giới hạn số tài khoản mỗi instance gateway theo đo đạc ở S2.
+- Thời gian phản hồi của tin trả lời từ điện thoại chỉ đo được theo tài khoản; báo cáo theo nhân viên tính tin gửi trong hệ thống.
+- Lịch sử chat chỉ có từ lúc kết nối; người lạ không có SĐT cho tới khi khách cung cấp.
+- Zalo ID luôn lưu kèm `channel_account_id`; chỉ gộp khách theo Zalo ID trong cùng tài khoản cho tới khi kiểm chứng `uid` giữa các tài khoản (Q-07). Nếu kiểm chứng `uid` dùng chung được thì cập nhật `CLAUDE.md` và skill `zalo-channel` trước khi dùng làm khóa gộp xuyên cơ sở.
+- Zalo OA/ZNS (Phase 2) là một adapter `MessagingChannel` khác, không cần tiến trình con.

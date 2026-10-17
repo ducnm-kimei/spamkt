@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **spamkt** (Spa Marketing) là nền tảng SaaS multi-tenant giúp chuỗi spa chăm sóc khách qua Zalo: hộp chat Zalo tập trung, hồ sơ khách hàng, đặt lịch qua link, lịch làm việc KTV/bác sỹ và campaign tự động. Trọng tâm Phase 1 là **hộp chat Zalo**: không mất tin, phân quyền ai được chat với khách nào, push về điện thoại trong vài giây.
 
 - **Tài liệu gốc:** `docs/brief/brief-spa-marketing-2026-10-17.md`. Khi có mâu thuẫn, brief là chuẩn. Brief đánh số mục §1–§14; dẫn chiếu theo số mục đó (ví dụ "§6").
-- **Trạng thái:** repo vừa khởi tạo (17/10/2026). Chưa có code. Bộ tài liệu kế hoạch ở `docs/plan/` (kiến trúc nháp, task S0); user story, ERD chi tiết, wireframe chưa viết. Việc tiếp theo: chủ dự án duyệt `docs/plan/architecture.md` và `docs/plan/tasks/S0.md`, rồi chạy `make cook T=S0`.
+- **Trạng thái:** repo vừa khởi tạo (17/10/2026). Chưa có code ứng dụng. PoC kỹ thuật zca-js đã làm ở workshopman-crm (08/10/2026), kết quả + code spike ở `docs/research/zca-spike/`, quyết định ở `docs/plan/adr/0001-zalo-gateway-zca.md`. Bộ tài liệu kế hoạch ở `docs/plan/` (kiến trúc nháp, task S0); user story, ERD chi tiết, wireframe chưa viết. Việc tiếp theo: chủ dự án duyệt `docs/plan/architecture.md` và `docs/plan/tasks/S0.md`, rồi chạy `make cook T=S0`.
 - **Ngôn ngữ:** giao diện và tài liệu nghiệp vụ viết tiếng Việt (chuẩn bị sẵn i18n); code, tên định danh và commit viết tiếng Anh.
 
 ## Lệnh phát triển
@@ -24,7 +24,7 @@ Mọi lệnh chạy trong Docker (macOS dùng OrbStack). Máy host chỉ cần D
 
 ## Tech stack (theo §2, chốt chi tiết ở `docs/plan/architecture.md`)
 
-- **TypeScript toàn stack**, Node.js 22 LTS. Monorepo npm workspaces: `apps/api` (NestJS, REST + WebSocket), `apps/web` (Next.js PWA), `apps/zalo-gateway` (service riêng chạy zca-js), `packages/shared` (type, schema zod, danh mục quyền). Phase 2: `apps/mobile` (React Native + Expo).
+- **TypeScript toàn stack**, Node.js 24 LTS (cùng bản spike zca-js đã chạy). Monorepo npm workspaces: `apps/api` (NestJS, REST + WebSocket), `apps/web` (Next.js PWA), `apps/zalo-gateway` (service riêng chạy zca-js), `packages/shared` (type, schema zod, danh mục quyền). Phase 2: `apps/mobile` (React Native + Expo).
 - DB: **PostgreSQL 16**, shared database, `tenant_id` trên mọi bảng nghiệp vụ, **Row-Level Security**. Truy cập bằng **Drizzle ORM** + `pg` (đề xuất trong `architecture.md`; lý do: cần `SET LOCAL` trong cùng transaction cho RLS).
 - Hàng đợi: **BullMQ** trên Redis 7 (dev dùng Valkey). Realtime: **Socket.IO** + Redis adapter.
 - File: S3-compatible đặt tại Việt Nam (dev dùng MinIO), key bắt đầu bằng `tenants/<tenant_id>/`.
@@ -39,7 +39,7 @@ Mọi lệnh chạy trong Docker (macOS dùng OrbStack). Máy host chỉ cần D
 2. **Phân quyền có phạm vi kiểm ở server** (§5). Quyền = `module.action` trong phạm vi `all` → `branch` → `assigned` → `own`. Mọi endpoint, truy vấn danh sách, sự kiện WebSocket và Web Push đều lọc theo quyền + phạm vi. Thiếu quyền chức năng → 403; bản ghi ngoài phạm vi hoặc tenant khác → 404. Push và realtime chỉ gửi tới user **có quyền xem hội thoại đó**.
 3. **Không leo thang quyền** (§5). Người tạo/sửa role không cấp được quyền hay phạm vi lớn hơn của chính mình. Role "Chủ sở hữu" không sửa/xóa được; mỗi tenant luôn còn ít nhất 1 chủ sở hữu. Kết nối / quét QR lại / gỡ tài khoản Zalo **chỉ** Chủ sở hữu, không cấp được cho role khác. Quyền nhạy cảm (`customer.export`, xem SĐT đầy đủ, xóa hội thoại) tách riêng, mặc định tắt cho Sale/KTV. Đổi quyền thì xóa cache quyền ngay.
 4. **Không mất tin nhắn** (§6). Sự kiện Zalo thô được ghi vào hàng đợi bền **trước** khi xử lý. Xử lý idempotent theo unique `(channel_account_id, zalo_msg_id)`. Sau khi kết nối lại phải bù tin bị lỡ; tin gửi từ điện thoại Zalo của spa cũng được đồng bộ (đánh dấu "gửi từ thiết bị khác").
-5. **zca-js bị cô lập** (§3). Chỉ `apps/zalo-gateway` được import zca-js. Lõi chỉ biết interface `MessagingChannel` (nhận, gửi, tải media, trạng thái phiên), có sẵn chỗ cho `zalo_oa`. Mỗi tài khoản Zalo một listener; lỗi một phiên không ảnh hưởng phiên khác hay API. Phiên bản zca-js được pin.
+5. **zca-js bị cô lập** (§3, ADR 0001). Chỉ `apps/zalo-gateway` được import zca-js. Lõi chỉ biết interface `MessagingChannel` (nhận, gửi, tải media, trạng thái phiên), có sẵn chỗ cho `zalo_oa`. Mỗi tài khoản Zalo một tiến trình con; lỗi một phiên chỉ khởi động lại phiên đó. zca-js ghim `2.2.0`; nâng cấp phải chạy lại danh sách kiểm chứng của spike. Ba quy tắc từ spike là bắt buộc: thoát và khởi động lại khi listener đóng bất thường; dò sống mỗi 60 giây bằng `requestOldMessages` và lấy bù sau mỗi lần kết nối; ghép tin gửi đi theo `external_message_id` theo cả hai thứ tự (echo có thể tới trước `msgId`). Zalo ID luôn lưu kèm `channel_account_id`; **không gộp khách theo Zalo ID giữa hai tài khoản** cho tới khi kiểm chứng (`open-questions.md` Q-07).
 6. **Mọi tin gửi đi qua hàng đợi theo tài khoản Zalo** (§6, §10). Tuần tự, rate limit theo tin/giờ và tin/ngày, độ trễ ngẫu nhiên; tin chat tay ưu tiên hơn tin campaign. Không có đường gửi nào bỏ qua hàng đợi. Campaign kiểm ở server: khung giờ cho phép, tần suất tối đa mỗi khách, danh sách không nhận (`opt_outs`), bỏ qua khách đang có hội thoại mở hoặc vừa được nhắn tay trong 24h, hạn mức thấp hơn cho khách chưa kết bạn, tự tạm dừng khi tỉ lệ lỗi vượt ngưỡng. Chỉ gửi cho khách có trong CRM; không có tính năng nhập danh sách số lạ để nhắn.
 7. **Dữ liệu nhạy cảm** (§7, §13). Cookie/phiên Zalo mã hóa AES-256-GCM (khóa từ secret/KMS qua `KeyProvider`), cột có hậu tố `_enc`. Dữ liệu da/sức khỏe (tình trạng da, dị ứng, chống chỉ định, ghi chú bác sỹ, ảnh trước/sau) có quyền riêng, **ghi log mỗi lần xem**, cần đồng ý của khách (`consents`). SĐT hiển thị dạng che (`09xx xxx 123`) nếu không có quyền xem đầy đủ. Không log cookie, token, mật khẩu, SĐT đầy đủ hay dữ liệu da/sức khỏe. Push trên màn hình khóa không hiện nội dung khi tenant bật chế độ riêng tư.
 8. **Audit log append-only, cùng transaction** (§5, §13). Ghi qua outbox trong cùng transaction với thao tác gốc; `REVOKE UPDATE, DELETE` khỏi `spa_app` + trigger chặn sửa; phân vùng theo tháng. Bắt buộc log: đổi quyền/role, kết nối/gỡ Zalo, xem dữ liệu da/sức khỏe, xuất danh sách khách, xóa hội thoại, đăng nhập, đổi cấu hình campaign.
@@ -65,7 +65,7 @@ Không triển khai sớm tính năng Phase 2. Tuy vậy, lõi phải gắn đư
 
 ## Câu hỏi còn mở
 
-Brief ghi đã chốt hết, chỉ còn đo hạn mức gửi cho khách chưa kết bạn trong PoC. Câu hỏi phát sinh khi lập kế hoạch nằm ở `docs/plan/open-questions.md`; không tự trả lời thay chủ dự án.
+Brief ghi đã chốt hết, chỉ còn đo hạn mức gửi cho khách chưa kết bạn trong PoC. Từ spike zca-js còn hoãn: `uid` của cùng một người giữa hai tài khoản Zalo (quan trọng vì mỗi cơ sở một Zalo), Zalo PC song song, tốc độ gửi an toàn. Câu hỏi phát sinh khi lập kế hoạch nằm ở `docs/plan/open-questions.md`; không tự trả lời thay chủ dự án.
 
 ## Cấu trúc thư mục
 
