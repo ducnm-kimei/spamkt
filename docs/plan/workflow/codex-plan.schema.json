@@ -1,0 +1,137 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "task_id",
+    "goal",
+    "files_to_read",
+    "files_to_change",
+    "steps",
+    "acceptance_checks",
+    "invariants_touched",
+    "sensitive_areas",
+    "open_questions",
+    "blocking_questions",
+    "verification_commands",
+    "execution_prompt",
+    "pull_requests"
+  ],
+  "properties": {
+    "task_id": {
+      "type": "string"
+    },
+    "goal": {
+      "type": "string"
+    },
+    "files_to_read": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "Repository-relative path"
+      }
+    },
+    "files_to_change": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "Repository-relative path"
+      }
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "acceptance_checks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "invariants_touched": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sensitive_areas": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "tenant-isolation",
+          "auth-permissions",
+          "crypto-sensitive-data",
+          "zalo-channel",
+          "outbound-messaging",
+          "audit-outbox",
+          "infra-ci-secrets"
+        ]
+      }
+    },
+    "open_questions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "blocking_questions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "verification_commands": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "execution_prompt": {
+      "type": "string"
+    },
+    "pull_requests": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Split the task into small sequential PRs: each <= 8 hand-written files and <= 400 hand-written changed lines, one concern, independently green.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "suffix",
+          "title",
+          "summary",
+          "files",
+          "review_focus"
+        ],
+        "properties": {
+          "suffix": {
+            "type": "string",
+            "description": "'' for a single PR, else 'a', 'b', ..."
+          },
+          "title": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Repository-relative path"
+            }
+          },
+          "review_focus": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "2-5 points the reviewer should check first"
+          }
+        }
+      }
+    }
+  }
+}

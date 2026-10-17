@@ -1,0 +1,11 @@
+.git
+.cook
+.claude
+.agents
+node_modules
+**/node_modules
+**/.next
+**/dist
+docs
+.env
+.env.*

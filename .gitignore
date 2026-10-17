@@ -1,0 +1,14 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+.claude/worktrees/
+node_modules/
+dist/
+coverage/
+**/.next/
+*.tsbuildinfo
+next-env.d.ts
+.cook/
+__pycache__/

@@ -1,0 +1,159 @@
+# Kiến trúc hệ thống
+
+Brief: §2, §3, §4, §6, §12, §13 · Trạng thái: nháp · Cập nhật: 2026-10-17
+
+Tài liệu này chốt các lựa chọn kỹ thuật mà brief §2 còn để ngỏ, đủ để chạy S0. Chi tiết từng module viết dần cùng user story và ERD.
+
+## 1. Thành phần
+
+```mermaid
+flowchart LR
+  subgraph Client
+    PWA[Next.js PWA<br/>nhân viên]
+    BK[Trang đặt lịch công khai<br/>SSR, không đăng nhập]
+  end
+  subgraph VN[Server tại Việt Nam]
+    CADDY[Caddy]
+    API[apps/api<br/>NestJS REST + Socket.IO]
+    WK[apps/api worker<br/>BullMQ processors]
+    GW[apps/zalo-gateway<br/>zca-js, 1 listener / tài khoản]
+    PG[(PostgreSQL 16<br/>RLS)]
+    RD[(Redis 7<br/>BullMQ, pub/sub, cache quyền)]
+    S3[(Object storage S3<br/>tenants/&lt;id&gt;/…)]
+  end
+  ZALO[Zalo]
+  PUSH[Web Push service<br/>FCM / APNs / Mozilla]
+
+  PWA --> CADDY --> API
+  BK --> CADDY
+  API <--> PG
+  API <--> RD
+  WK <--> PG
+  WK <--> RD
+  WK --> S3
+  WK --> PUSH
+  GW <--> ZALO
+  GW -- sự kiện thô --> RD
+  RD -- lệnh gửi theo tài khoản --> GW
+  API -. WebSocket .-> PWA
+```
+
+- **apps/api**: một codebase NestJS chạy hai vai trò bằng biến môi trường: `api` (HTTP + WebSocket) và `worker` (BullMQ processors: chuẩn hóa tin, tải media, push, campaign, nhắc lịch, relay outbox).
+- **apps/zalo-gateway**: tiến trình Node riêng, là nơi **duy nhất** import zca-js. Giữ phiên, nhận sự kiện, ghi sự kiện thô vào Redis Stream, nhận lệnh gửi từ hàng đợi theo tài khoản. Không truy cập DB nghiệp vụ trực tiếp ngoài bảng phiên của chính nó (qua `withTenant`).
+- **apps/web**: Next.js App Router; dashboard là SPA (TanStack Query), trang đặt lịch công khai render SSR. Service Worker (Workbox) cho cache giao diện và Web Push.
+- **packages/shared**: type, schema zod, danh mục quyền `module.action`, mã lỗi.
+
+## 2. Luồng chính
+
+### 2.1 Tin nhắn vào (§6)
+
+```mermaid
+sequenceDiagram
+  participant Z as Zalo
+  participant G as zalo-gateway
+  participant R as Redis Stream (bền)
+  participant W as worker
+  participant DB as Postgres
+  participant A as api (Socket.IO)
+  participant P as Web Push
+  Z->>G: sự kiện tin nhắn
+  G->>R: XADD channel_events (tenant_id, channel_account_id, raw)
+  G-->>Z: (không chờ xử lý)
+  W->>R: XREADGROUP
+  W->>DB: withTenant: insert channel_events_raw, messages ON CONFLICT (channel_account_id, zalo_msg_id) DO NOTHING
+  W->>DB: tìm/tạo customer + conversation, áp quy tắc chỉ định
+  W->>DB: outbox: message.received
+  W->>R: XACK (chỉ sau commit)
+  W->>A: publish t:<tenant>:conversation:<id>
+  A-->>A: lọc user có quyền xem hội thoại
+  W->>P: push cho user có quyền nhưng không đang mở hội thoại
+```
+
+- Sự kiện chỉ `XACK` sau khi transaction commit, nên worker chết giữa chừng thì sự kiện được xử lý lại; unique `(channel_account_id, zalo_msg_id)` chống trùng.
+- Media tải về S3 bằng job riêng, không chặn việc hiện tin.
+- Kết nối lại: gateway gọi lấy lịch sử gần đây của các hội thoại có hoạt động, đưa vào cùng stream; chống trùng lo phần còn lại.
+
+### 2.2 Tin nhắn ra (§6, §10)
+
+API kiểm quyền → ghi `messages` trạng thái `queued` → job vào hàng đợi BullMQ **theo tài khoản Zalo** (`send:<channel_account_id>`, concurrency 1, rate limiter tin/giờ và tin/ngày, độ trễ ngẫu nhiên) với hai mức ưu tiên: chat tay cao, campaign thấp → gateway gửi → cập nhật `sent`/`failed` → realtime về giao diện (optimistic UI đã hiện "đang gửi").
+
+### 2.3 Đặt lịch qua link (§8)
+
+Nhân viên tạo `booking_links` (token ngẫu nhiên, gắn khách + cơ sở, hết hạn 7 ngày) → khách mở trang SSR, chọn khung giờ (tính từ ca làm − lịch đã nhận − nghỉ − dọn phòng) → giữ chỗ 15 phút → `appointments` trạng thái `pending` → push cho quản lý → duyệt/đề xuất giờ/từ chối → tin Zalo kết quả qua hàng đợi gửi → nhắc lịch bằng job hẹn giờ (24h, 2h).
+
+## 3. Cấu trúc thư mục
+
+```
+apps/
+  api/
+    src/
+      main.ts                 # role=api | worker
+      platform/               # db (withTenant, pool), crypto, config, logger, queue, outbox, errors
+      modules/                # auth, rbac, tenant, branch, user, channel, chat, customer,
+                              # booking, schedule, campaign, notification, audit, inventory, admin
+      db/schema/              # Drizzle schema
+    db/migrations/            # SQL migration (drizzle-kit + RLS viết tay)
+    openapi.json              # sinh từ code, commit
+    test/                     # test tích hợp
+  web/                        # Next.js PWA
+  zalo-gateway/
+    src/
+      channel/                # MessagingChannel adapter zca-js
+      session/                # lưu/khôi phục cookie (mã hóa) — R3
+  mobile/                     # Phase 2
+packages/
+  shared/                     # zod schema, permission catalog, error codes, API client sinh ra
+deploy/
+  docker/                     # Dockerfile từng app, init Postgres roles
+  server/                     # compose + Caddyfile production
+```
+
+Ranh giới module: module chỉ gọi nhau qua service được export; sự kiện xuyên module đi qua outbox. Lint chặn import `zca-js` ngoài `apps/zalo-gateway`.
+
+## 4. Multi-tenant và phân quyền
+
+- **Phân giải tenant:** theo `Host` (subdomain `<slug>.<domain gốc>` hoặc tên miền riêng trong `tenant_domains`), cache trong tiến trình có TTL. Chế độ `DEPLOYMENT_MODE=single_tenant` cho bản cài riêng.
+- **RLS:** mỗi request/job mở transaction, `set_config('app.tenant_id', $1, true)`, policy `tenant_id = current_setting('app.tenant_id')::uuid`. Thiếu biến → `current_setting` báo lỗi → truy vấn lỗi (fail closed).
+- **Role DB:** `spa_migrator` (sở hữu bảng, chạy migration), `spa_app` (API + worker, không `BYPASSRLS`), `spa_relay` (chỉ đọc/đánh dấu `outbox_events` của mọi tenant, ngoại lệ duy nhất được ghi trong `tenant-data`), `spa_platform` (Super Admin: bảng toàn hệ thống, không đọc dữ liệu khách).
+- **RBAC có phạm vi:** quyền `module.action` + scope `all|branch|assigned|own`, gán theo `user_branch_roles`. Guard NestJS nạp quyền từ cache Redis theo phiên (xóa khi role đổi), repository nhận `Scope` để thêm điều kiện `branch_id` / người phụ trách. Chi tiết: `permissions.md`.
+- **Đăng nhập:** SĐT/email + mật khẩu (argon2id), OTP tuỳ chọn, JWT access ngắn hạn (15 phút) + refresh token xoay vòng lưu DB (thu hồi được → đăng xuất từ xa).
+
+## 5. Triển khai
+
+- Dev: `compose.yaml` gồm `postgres`, `redis` (Valkey), `minio`, `caddy`, `api`, `worker`, `web`, `zalo-gateway` (profile `zalo`), `tools`. Web ở `http://<tenant>.spa.localhost`.
+- Production: Docker Compose trên VPS/cloud tại Việt Nam (Viettel IDC, VNPT, FPT, CMC…), Caddy TLS, image `linux/amd64` build từ CI. Gateway scale ngang bằng cách chia tài khoản Zalo theo instance (Phase 1: 1 instance, giới hạn ~300 phiên).
+- Sao lưu: `pg_dump` hằng ngày + WAL archiving (PITR 7 ngày); bucket S3 bật versioning.
+- Giám sát: Sentry (lỗi), Prometheus + Grafana (độ trễ tin, số phiên Zalo sống, tỉ lệ gửi lỗi), Loki (log). Cảnh báo khi phiên rớt hoặc tỉ lệ lỗi gửi tăng.
+
+## 6. Phi chức năng (§13)
+
+| Mục tiêu | Cách đạt |
+| --- | --- |
+| Tin hiện < 2 s p95, push < 5 s | Gateway không chờ xử lý; worker xử lý stream ngay; Socket.IO + Redis adapter |
+| 0 tin mất | Stream bền + `XACK` sau commit + unique chống trùng + bù tin khi reconnect |
+| API p95 < 300 ms | Phân trang cursor, index `(conversation_id, sent_at desc)`, `messages` partition theo tháng |
+| PWA < 2 s trên 4G | Workbox precache shell, ảnh qua thumbnail |
+| Quy mô 300 tài khoản Zalo, 1 triệu tin/tháng | Gateway một tiến trình nhiều phiên, scale ngang theo nhóm tài khoản |
+
+## 7. Rủi ro zca-js (§3)
+
+Pin phiên bản; mọi thứ của zca-js nằm sau `MessagingChannel`; health-check 30–60 s, reconnect backoff; bảng "sức khỏe kết nối"; cookie mã hóa; spike S0-10 kiểm chứng nhận/gửi/reconnect/bù tin với **tài khoản thử nghiệm** trước khi làm module chat. Hạn mức gửi cho khách chưa kết bạn đo trong PoC với spa thật (`open-questions.md`).
+
+## 8. Quyết định (ADR tóm tắt)
+
+Mỗi dòng là một quyết định. Khi cần đổi, thêm file `adr/NNNN-<tên>.md` và cập nhật bảng.
+
+| # | Quyết định | Lý do | Phương án loại |
+| --- | --- | --- | --- |
+| 1 | Monorepo npm workspaces, TypeScript toàn stack, Node 22 LTS | zca-js chạy trên Node; chia sẻ type/zod giữa api, web, gateway, mobile (§2) | Go/Java cho lõi (brief §2 phương án thay thế) |
+| 2 | NestJS cho API + worker cùng codebase | Module hóa rõ, DI, guard cho RBAC, WebSocket gateway có sẵn | Express/Fastify thuần |
+| 3 | **Drizzle ORM** + `pg`, migration SQL bằng drizzle-kit, RLS viết tay trong migration | Transaction tường minh để `SET LOCAL app.tenant_id` cho RLS; SQL migration đọc được | Prisma (RLS cần interactive transaction, khó kiểm soát kết nối) |
+| 4 | BullMQ trên Redis; hàng đợi gửi theo tài khoản Zalo, rate limiter + ưu tiên | Rate limit, retry, job hẹn giờ có sẵn (§2) | pg-boss |
+| 5 | Redis Stream cho sự kiện Zalo thô | Bền, consumer group, `XACK` sau commit | Gọi thẳng API từ gateway |
+| 6 | Socket.IO + Redis adapter | Realtime nhiều instance (§2) | SSE |
+| 7 | Gateway Zalo là service riêng sau `MessagingChannel` | Cô lập lỗi, chừa `zalo_oa` (§3) | Import zca-js trong api |
+| 8 | Mã hóa phong bì AES-256-GCM, khóa dữ liệu theo tenant, master key qua `KeyProvider` (env/secret file, KMS sau) | Cookie Zalo và dữ liệu da/sức khỏe (§13) | pgcrypto |
+| 9 | Auth: argon2id, JWT access 15 phút + refresh token xoay vòng lưu DB | Đăng xuất từ xa khi nhân viên nghỉ (§5) | Session cookie thuần |
+| 10 | OpenAPI sinh từ code (`@nestjs/swagger`), client TS bằng `openapi-typescript` + `openapi-fetch` | Một nguồn sự thật, CI kiểm lệch | Spec viết tay trước |
+| 11 | Vitest cho mọi package; test tích hợp dùng Postgres/Redis của Compose | Nhanh, cùng cấu hình ESM | Jest, testcontainers |
+| 12 | Mọi lệnh chạy trong Docker qua `make` | Máy host không cần toolchain; agent chạy trong worktree với cổng riêng | Cài Node trên host |

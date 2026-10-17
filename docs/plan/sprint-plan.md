@@ -1,0 +1,25 @@
+# Kế hoạch sprint Phase 1
+
+Brief: §1, §14 · Trạng thái: nháp · Cập nhật: 2026-10-17
+
+Code do Claude + Codex thực hiện tự động theo `docs/plan/workflow/agent-workflow.md`; chủ dự án duyệt PR và điều khiển từ app Claude. **Sprint là nhóm task theo thứ tự**, chạy bằng `make cook T=<sprint>`; task chi tiết của từng sprint ở `docs/plan/tasks/<sprint>.md` (S0 đã có). Mốc thời gian thật phụ thuộc tốc độ duyệt PR nhạy cảm và PoC với spa thật.
+
+Story ID sẽ được cấp khi viết user story (skill `user-story`); bảng dưới dùng mã module.
+
+| Sprint | Giai đoạn brief §14 | Mục tiêu demo được | Module | Phụ thuộc |
+| --- | --- | --- | --- | --- |
+| S0 | 0. PoC zca + nền tảng | Stack Docker, RLS, mã hóa, audit/outbox, BullMQ, phân giải tenant; spike Zalo nhận/gửi/reconnect; spike Web Push trên iPhone + Android | — | — |
+| S1 | 1. Nền tảng | Đăng nhập (mật khẩu, OTP tuỳ chọn, refresh token, đăng xuất từ xa), tenant + cơ sở, user nhiều cơ sở, RBAC + custom role, Super Admin tạo tenant | TEN, AUD, ADM | S0 |
+| S2 | 2. Chat + CRM | Kết nối Zalo (chỉ Chủ sở hữu, QR, cookie mã hóa), luồng tin vào bền + chống trùng, hộp chat realtime, gửi tin qua hàng đợi theo tài khoản, bảng sức khỏe kết nối | CH, INB | S1, spike S0-10 |
+| S3 | 2. Chat + CRM | Chỉ định/chuyển hội thoại, ghi chú nội bộ, @mention, quick reply, SLA; Web Push theo quyền; hồ sơ khách + identities + gộp trùng, timeline, che SĐT, dữ liệu da/sức khỏe + consent | INB, PUSH, CUS | S2, spike S0-11 |
+| S4 | 3. Đặt lịch + ca làm | Dịch vụ, phòng/giường, link đặt lịch, giữ chỗ 15 phút, duyệt/đề xuất/từ chối, máy trạng thái lịch hẹn | BKG | S3 |
+| S5 | 3. Đặt lịch + ca làm | Mẫu ca, xếp ca, nghỉ/đổi ca, kỹ năng, lưới lịch kéo-thả, khả dụng, nhắc lịch 24h/2h, "lịch của tôi hôm nay" | SHF, BKG | S4 |
+| S6 | 4. Campaign | Segment động, broadcast, quy tắc bảo vệ (khung giờ, tần suất, opt-out, 24h, hạn mức chưa kết bạn), tự tạm dừng | CMP | S3, S5 |
+| S7 | 4. Campaign | Campaign theo sự kiện + drip + tái kích hoạt, báo cáo (gửi, lỗi, trả lời, lịch phát sinh); import/export Excel khách | CMP, CUS | S6 |
+| S8 | 5. Hoàn thiện | Schema + API skeleton kho, kiểm thử tải chat, bảo mật, onboarding cài PWA, tài liệu vận hành, go-live 3–5 spa | INV, tất cả | S7 |
+
+**Cổng qua giai đoạn (§14):** S0 — spike chạy ổn 7 ngày với 1 spa thật, không mất tin; S1 — kiểm thử phân quyền đạt; S3 — spa pilot dùng chat hằng ngày; S5 — không trùng lịch trong pilot; S7 — không tài khoản pilot nào bị hạn chế.
+
+**Rủi ro chung:** zca-js bị chặn/đổi giao thức (§3); push iOS phụ thuộc nhân viên cài PWA đúng; danh mục quyền phình to nếu không chốt sớm; hạn mức gửi cho khách chưa kết bạn chưa đo.
+
+**Backlog Phase 2:** app React Native (nhân viên + khách hàng), FCM/APNs, kho đầy đủ, Zalo OA/ZNS, A/B test, check-in ca, tích điểm, thanh toán.

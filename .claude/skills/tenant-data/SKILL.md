@@ -1,0 +1,50 @@
+---
+name: tenant-data
+description: Quy tắc multi-tenant, RLS, RBAC có phạm vi, custom role, dữ liệu nhạy cảm (cookie Zalo, da/sức khỏe, SĐT) và audit log của spamkt. Dùng khi tạo bảng/migration, viết query hoặc repository, API endpoint, guard phân quyền, sự kiện realtime/push, xuất dữ liệu, hoặc ghi audit log.
+---
+
+# Dữ liệu theo tenant
+
+Nguồn chuẩn: brief §4 (multi-tenant), §5 (phân quyền), §7 (dữ liệu da/sức khỏe), §13 (bảo mật, dữ liệu cá nhân). Bất biến 1, 2, 3, 7, 8 trong `CLAUDE.md`.
+
+## Cách ly tenant
+
+- Mọi bảng nghiệp vụ có `tenant_id uuid not null`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, policy `tenant_id = current_setting('app.tenant_id')::uuid` (USING và WITH CHECK) **trong cùng migration** với `CREATE TABLE`, kèm `GRANT` tường minh cho `spa_app`.
+- Truy cập chỉ qua `withTenant(tenantId, (tx) => …)` của `apps/api/src/platform/db`. Job BullMQ, Zalo gateway, script seed cũng vậy. Ngoại lệ duy nhất: relay outbox (`spa_relay`) và bảng toàn hệ thống của Super Admin (`spa_platform`); không thêm ngoại lệ khác.
+- Unique index và FK tổng hợp bắt đầu bằng `tenant_id`. Bảng con tham chiếu `(tenant_id, id)` của bảng cha để không trỏ chéo tenant.
+- Object storage: key `tenants/<tenant_id>/…`. Redis key, kênh pub/sub, payload job mang `tenant_id`; không có cache key chung giữa tenant.
+- Super Admin không đọc dữ liệu khách hay tin nhắn của tenant.
+
+Test bắt buộc cho repository/endpoint mới: dữ liệu tenant A không đọc/sửa được từ ngữ cảnh tenant B.
+
+## Phân quyền có phạm vi
+
+- Quyền `module.action` từ danh mục trong `packages/shared` (`permissions.md` §2); phạm vi `own < assigned < branch < all`.
+- Controller khai báo `@RequirePermission('chat.send')`; guard nạp quyền của user tại cơ sở đang chọn từ cache Redis (`perm:<tenant>:<user>`), xóa cache khi role/gán role đổi.
+- Repository nhận `Scope` và tự thêm điều kiện (`branch_id = ANY(...)`, người phụ trách, `created_by`). Không lọc phạm vi ở frontend.
+- Thiếu quyền chức năng → 403; ngoài phạm vi / tenant khác → 404 (không tiết lộ bản ghi tồn tại).
+- Realtime (Socket.IO room) và Web Push: tính danh sách người nhận bằng cùng hàm kiểm quyền với API, không broadcast theo tenant.
+- **Custom role:** từ chối khi role mới có quyền hoặc phạm vi lớn hơn của người tạo; role "Chủ sở hữu" bất biến; tenant luôn còn ≥ 1 chủ sở hữu (kiểm trong transaction, khóa hàng); `channel.connect` không gán được cho role khác.
+
+## Dữ liệu nhạy cảm
+
+| Loại | Lưu | Đọc |
+| --- | --- | --- |
+| Cookie/phiên Zalo | `_enc` (AES-256-GCM, `platform/crypto`) | chỉ zalo-gateway; không bao giờ trả qua API |
+| Da/sức khỏe (tình trạng da, dị ứng, chống chỉ định, ghi chú bác sỹ, ảnh trước/sau) | bảng/trường riêng, quyền `customer.clinical.*` | ghi audit **mỗi lần xem**; cần `consents` hợp lệ |
+| SĐT | đầy đủ trong DB; `blindIndex` khi cần tra | trả dạng che nếu thiếu `customer.phone.full` |
+| Mật khẩu | argon2id | — |
+
+- Không log cookie, token, mật khẩu, SĐT đầy đủ, dữ liệu da/sức khỏe, nội dung tin nhắn (logger redact).
+- Push màn hình khóa không chứa nội dung khi tenant bật chế độ riêng tư.
+- Hỗ trợ quyền xóa dữ liệu khách và xuất dữ liệu theo Luật Bảo vệ dữ liệu cá nhân 2025 / Nghị định 356/2025.
+
+## Audit log
+
+- `AuditWriter.record(tx, entry)` ghi qua outbox **cùng transaction**; append-only (`REVOKE UPDATE, DELETE` + trigger); phân vùng theo tháng.
+- Ghi: ai (user / hệ thống / gateway), hành động, loại + id đối tượng, trước/sau (trường nhạy cảm chỉ ghi "đã thay đổi"), thời điểm, IP, thiết bị, request id.
+- Bắt buộc: đăng nhập, đổi quyền/role/gán role, kết nối/gỡ/quét lại Zalo, xem dữ liệu da/sức khỏe, xem SĐT đầy đủ, xuất danh sách khách, xóa hội thoại, tạo/duyệt/dừng campaign, đổi cấu hình tenant.
+
+## Khác
+
+Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`. Khóa chính UUID v7. Văn bản hiển thị qua i18n (mặc định tiếng Việt).

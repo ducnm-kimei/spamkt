@@ -1,0 +1,47 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "pr",
+    "risk",
+    "touches_sensitive_data",
+    "invariants_at_risk",
+    "owner_review_recommended",
+    "reasons"
+  ],
+  "properties": {
+    "pr": {
+      "type": "integer"
+    },
+    "risk": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ]
+    },
+    "touches_sensitive_data": {
+      "type": "boolean",
+      "description": "Skin/health records, Zalo session cookies, full phone numbers, credentials, or cross-tenant data paths"
+    },
+    "invariants_at_risk": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "CLAUDE.md invariant numbers and short reason"
+    },
+    "owner_review_recommended": {
+      "type": "boolean"
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    }
+  }
+}

@@ -1,0 +1,80 @@
+name: ci
+
+on:
+  push:
+    branches: [main, dev]
+  # Every PR, including stacked PRs whose base is another task branch (agent-workflow.md §2b).
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  risk:
+    # Deterministic risk triage (docs/plan/workflow/agent-workflow.md §6). No AI.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Classify
+        env:
+          BASE: ${{ github.base_ref }}
+        # Run the classifier as it is on the BASE branch, never the PR's copy: a PR must not be able to
+        # rewrite the rules that grade it. (Renames are disabled inside the script so moved files are seen.)
+        run: |
+          git show "origin/$BASE:.github/scripts/pr_risk.py" > "$RUNNER_TEMP/pr_risk.py"
+          python3 "$RUNNER_TEMP/pr_risk.py" "origin/$BASE" --json risk.json
+      - name: Label and comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          level=$(python3 -c "import json;print(json.load(open('risk.json'))['level'])")
+          large=$(python3 -c "import json;print(json.load(open('risk.json'))['too_large'])")
+          for l in risk:R0 risk:R1 risk:R2 risk:R3 too-large; do gh pr edit "$PR" --remove-label "$l" >/dev/null 2>&1 || true; done
+          gh pr edit "$PR" --add-label "risk:$level"
+          [ "$large" = "True" ] && gh pr edit "$PR" --add-label too-large
+          python3 - > body.md <<'PY'
+          import json
+          d = json.load(open("risk.json"))
+          print(f"**Phân loại rủi ro: {d['level']}** · {d['hand_written_files']} file, {d['hand_written_lines']} dòng viết tay (+{d.get('test_lines', 0)} dòng test, không tính giới hạn)" + (" · **vượt giới hạn PR nhỏ**" if d["too_large"] else ""))
+          print()
+          for r in d["reasons"][:15]:
+              print(f"- {r}")
+          print()
+          print("_R3: chủ dự án duyệt. R2: tự merge khi hai review Claude độc lập cùng đồng ý. R0/R1: tự merge sau review. Xem agent-workflow.md §6._")
+          PY
+          gh pr comment "$PR" --edit-last --body-file body.md 2>/dev/null || gh pr comment "$PR" --body-file body.md
+
+  # Until S0-01 lands there is no stack: the jobs pass with a notice so the required checks exist from day one.
+  # S0-01 replaces the guarded steps with the real ones (make migrate, make gen check, make lint, make test).
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: No stack yet
+        if: hashFiles('compose.yaml') == ''
+        run: echo "::notice::compose.yaml chưa có (S0-01 sẽ dựng stack); bỏ qua backend."
+      - name: Lint
+        if: hashFiles('compose.yaml') != ''
+        run: make lint
+      - name: Test
+        if: hashFiles('compose.yaml') != ''
+        run: make test
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: No web app yet
+        if: hashFiles('apps/web/package.json') == ''
+        run: echo "::notice::apps/web chưa có (S0-01); bỏ qua web."
+      - name: Web checks
+        if: hashFiles('apps/web/package.json') != ''
+        run: make web-check
