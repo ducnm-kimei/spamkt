@@ -1,0 +1,12 @@
+{
+  // Emits dist/ for the runtime image. The "@spamkt/source" condition is off here so a future
+  // @spamkt/shared import resolves to its built dist/ instead of source outside rootDir.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist",
+    "sourceMap": true,
+    "customConditions": []
+  },
+  "exclude": ["src/**/*.test.ts"]
+}

@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "noEmit": true,
+    // Same as packages/shared: resolve @spamkt/* imports to TypeScript source while typechecking.
+    "customConditions": ["@spamkt/source"]
+  },
+  "include": ["src"]
+}
