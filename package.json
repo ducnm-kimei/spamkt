@@ -11,12 +11,14 @@
     "node": ">=24 <25"
   },
   "scripts": {
-    "lint": "npm run lint:eslint && npm run lint:format",
+    "lint": "npm run lint:eslint && npm run lint:format && npm run typecheck",
     "lint:eslint": "eslint . --max-warnings=0",
     "lint:format": "npm run prettier -- --check",
+    "typecheck": "tsc -p tsconfig.json && npm run typecheck --workspaces",
+    "build": "npm run build --workspaces",
     "fmt": "npm run prettier -- --write",
-    "prettier": "prettier --no-error-on-unmatched-pattern package.json tsconfig.base.json eslint.config.mjs compose.yaml 'test/**/*.ts' '{apps,packages}/**/*.{ts,tsx,mts,mjs,js,json,css,yaml,yml}'",
-    "test": "vitest run --exclude '!(test|apps|packages)/**'"
+    "prettier": "prettier --no-error-on-unmatched-pattern package.json tsconfig.json tsconfig.base.json eslint.config.mjs vitest.config.ts compose.yaml 'test/**/*.ts' '{apps,packages}/**/*.{ts,tsx,mts,mjs,js,json,css,yaml,yml}'",
+    "test": "vitest run"
   },
   "prettier": {
     "singleQuote": true,

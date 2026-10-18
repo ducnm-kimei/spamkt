@@ -1,0 +1,8 @@
+{
+  // Root TypeScript files only (tooling tests, Vitest config). Each workspace has its own tsconfig.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["test", "vitest.config.ts"]
+}
