@@ -2,7 +2,10 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "rootDir": "src",
-    "noEmit": true
+    "noEmit": true,
+    // Resolve @spamkt/* workspace imports (including self-imports in tests) to their TypeScript
+    // source; see the "@spamkt/source" export condition. Consumer workspaces set the same.
+    "customConditions": ["@spamkt/source"]
   },
   "include": ["src"]
 }

@@ -4,8 +4,8 @@
   "description": "Spa Marketing: multi-tenant Zalo chat, CRM, booking and campaigns for spa chains",
   "type": "module",
   "workspaces": [
-    "apps/*",
-    "packages/*"
+    "packages/*",
+    "apps/*"
   ],
   "engines": {
     "node": ">=24 <25"
