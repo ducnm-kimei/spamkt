@@ -8,10 +8,10 @@ Story ID sẽ được cấp khi viết user story (skill `user-story`); bảng 
 
 | Sprint | Giai đoạn brief §14 | Mục tiêu demo được | Module | Phụ thuộc |
 | --- | --- | --- | --- | --- |
-| S0 | 0. PoC zca + nền tảng | Stack Docker, RLS, mã hóa, audit/outbox, BullMQ, phân giải tenant; Zalo gateway từ spike đã kiểm chứng ở workshopman-crm (`docs/research/zca-spike`); spike Web Push trên iPhone + Android | — | — |
+| S0 | 0. PoC zca + nền tảng | Stack Docker, RLS, mã hóa, audit/outbox, BullMQ, phân giải tenant; Zalo gateway từ spike đã kiểm chứng ở workshopman-crm (`docs/research/zca-spike`); khung PWA + Web Push theo mẫu đã chạy ở WSM (`docs/research/web-push-wsm`) | — | — |
 | S1 | 1. Nền tảng | Đăng nhập (mật khẩu, OTP tuỳ chọn, refresh token, đăng xuất từ xa), tenant + cơ sở, user nhiều cơ sở, RBAC + custom role, Super Admin tạo tenant | TEN, AUD, ADM | S0 |
 | S2 | 2. Chat + CRM | Kết nối Zalo (chỉ Chủ sở hữu, QR, cookie mã hóa), luồng tin vào bền + chống trùng, hộp chat realtime, gửi tin qua hàng đợi theo tài khoản, bảng sức khỏe kết nối | CH, INB | S1, spike S0-10 |
-| S3 | 2. Chat + CRM | Chỉ định/chuyển hội thoại, ghi chú nội bộ, @mention, quick reply, SLA; Web Push theo quyền; hồ sơ khách + identities + gộp trùng, timeline, che SĐT, dữ liệu da/sức khỏe + consent | INB, PUSH, CUS | S2, spike S0-11 |
+| S3 | 2. Chat + CRM | Chỉ định/chuyển hội thoại, ghi chú nội bộ, @mention, quick reply, SLA; Web Push theo quyền; hồ sơ khách + identities + gộp trùng, timeline, che SĐT, dữ liệu da/sức khỏe + consent | INB, PUSH, CUS | S2, S0-11 |
 | S4 | 3. Đặt lịch + ca làm | Dịch vụ, phòng/giường, link đặt lịch, giữ chỗ 15 phút, duyệt/đề xuất/từ chối, máy trạng thái lịch hẹn | BKG | S3 |
 | S5 | 3. Đặt lịch + ca làm | Mẫu ca, xếp ca, nghỉ/đổi ca, kỹ năng, lưới lịch kéo-thả, khả dụng, nhắc lịch 24h/2h, "lịch của tôi hôm nay" | SHF, BKG | S4 |
 | S6 | 4. Campaign | Segment động, broadcast, quy tắc bảo vệ (khung giờ, tần suất, opt-out, 24h, hạn mức chưa kết bạn), tự tạm dừng | CMP | S3, S5 |
@@ -20,6 +20,6 @@ Story ID sẽ được cấp khi viết user story (skill `user-story`); bảng 
 
 **Cổng qua giai đoạn (§14):** S0 — spike chạy ổn 7 ngày với 1 spa thật, không mất tin; S1 — kiểm thử phân quyền đạt; S3 — spa pilot dùng chat hằng ngày; S5 — không trùng lịch trong pilot; S7 — không tài khoản pilot nào bị hạn chế.
 
-**Rủi ro chung:** zca-js bị chặn/đổi giao thức (§3); push iOS phụ thuộc nhân viên cài PWA đúng; danh mục quyền phình to nếu không chốt sớm; hạn mức gửi cho khách chưa kết bạn chưa đo.
+**Rủi ro chung:** zca-js bị chặn/đổi giao thức (§3); push iOS phụ thuộc nhân viên cài PWA đúng; Chrome có thể đánh dấu thông báo là rác mà server không biết (`web-push-wsm/REPORT.md` §2.4); danh mục quyền phình to nếu không chốt sớm; hạn mức gửi cho khách chưa kết bạn chưa đo.
 
 **Backlog Phase 2:** app React Native (nhân viên + khách hàng), FCM/APNs, kho đầy đủ, Zalo OA/ZNS, A/B test, check-in ca, tích điểm, thanh toán.
