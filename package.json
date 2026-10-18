@@ -1,0 +1,36 @@
+{
+  "name": "spamkt",
+  "private": true,
+  "description": "Spa Marketing: multi-tenant Zalo chat, CRM, booking and campaigns for spa chains",
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "lint": "npm run lint:eslint && npm run lint:format",
+    "lint:eslint": "eslint . --max-warnings=0",
+    "lint:format": "npm run prettier -- --check",
+    "fmt": "npm run prettier -- --write",
+    "prettier": "prettier --no-error-on-unmatched-pattern package.json tsconfig.base.json eslint.config.mjs compose.yaml 'test/**/*.ts' '{apps,packages}/**/*.{ts,tsx,mts,mjs,js,json,css,yaml,yml}'",
+    "test": "vitest run --exclude '!(test|apps|packages)/**'"
+  },
+  "prettier": {
+    "singleQuote": true,
+    "trailingComma": "all",
+    "printWidth": 100
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.2",
+    "eslint": "^10.13.0",
+    "globals": "^17.13.0",
+    "prettier": "^3.9.10",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.71.2",
+    "vitest": "^5.0.5"
+  }
+}

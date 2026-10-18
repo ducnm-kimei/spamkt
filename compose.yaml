@@ -1,0 +1,21 @@
+# Dev stack. Only the Node toolchain exists so far; S0-01h adds postgres, valkey, minio, api, web and caddy.
+# Worktrees set COMPOSE_PROJECT_NAME in their .env so volumes and image tags do not collide.
+name: spamkt
+
+services:
+  tools:
+    profiles: [tools]
+    build:
+      context: .
+      dockerfile: deploy/docker/tools.Dockerfile
+    # CI builds this exact tag with Buildx (cached) before `make lint` / `make test`.
+    image: ${COMPOSE_PROJECT_NAME:-spamkt}-tools
+    working_dir: /repo
+    environment:
+      CI: ${CI:-}
+    volumes:
+      - .:/repo
+      - node_modules:/repo/node_modules
+
+volumes:
+  node_modules:

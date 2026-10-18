@@ -1,8 +1,10 @@
 # Every command runs inside Docker; the host only needs Docker (OrbStack on macOS).
-# The dev-stack targets need compose.yaml, which task S0-01 creates (docs/plan/tasks/S0.md).
+# compose.yaml has only the tools service so far; S0-01h adds the rest of the dev stack (docs/plan/tasks/S0.md).
 SHELL := /bin/sh
 COMPOSE ?= docker compose
-TOOLS   := $(COMPOSE) run --rm tools
+# The tools image is rebuilt (layer-cached) on every run; CI prebuilds it with Buildx and sets TOOLS_BUILD= .
+TOOLS_BUILD ?= --build
+TOOLS   := $(COMPOSE) run --rm $(TOOLS_BUILD) tools
 
 .PHONY: help cook cook-check cook-status up down logs ps shell test lint fmt gen migrate seed web-check zalo-spike zalo-logs zalo-reset clean
 
@@ -24,14 +26,14 @@ ps: ## Show service status
 shell: ## Shell in the Node toolchain container
 	$(TOOLS) bash
 
-test: ## All tests (S0-01 fills in migrate + services before running)
-	$(TOOLS) npm test --workspaces --if-present
+test: ## All tests: Vitest over test/, apps/, packages/ (never docs/research)
+	$(TOOLS) npm test
 
-lint: ## ESLint + typecheck for every workspace
-	$(TOOLS) npm run lint --workspaces --if-present
+lint: ## ESLint + Prettier check (workspace typecheck joins with the first workspace)
+	$(TOOLS) npm run lint
 
-fmt: ## Prettier
-	$(TOOLS) npx prettier --write .
+fmt: ## Prettier on maintained code and config
+	$(TOOLS) npm run fmt
 
 gen: ## OpenAPI → TS client (S0-05)
 	$(TOOLS) npm run gen --workspaces --if-present
