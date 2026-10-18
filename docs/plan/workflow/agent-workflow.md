@@ -1,6 +1,6 @@
 # Quy trình tự động: Claude điều phối, Codex lập kế hoạch, agent Claude thực thi
 
-Trạng thái: chờ duyệt · Cập nhật: 2026-10-17 · Gọi bằng skill `cook` (ví dụ `/cook S0` hoặc `/cook S0-03`)
+Trạng thái: đã duyệt · Cập nhật: 2026-10-19 · Gọi bằng skill `cook` (ví dụ `/cook S0` hoặc `/cook S0-03`)
 
 > Quy trình chép từ dự án workshopman-crm (đã chạy hết S0 ở đó) và chỉnh cho stack TypeScript của spamkt. Ý tưởng cải tiến ghi vào issue nhãn `process`.
 

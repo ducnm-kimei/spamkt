@@ -1,6 +1,6 @@
 # Kiến trúc hệ thống
 
-Brief: §2, §3, §4, §6, §12, §13 · Trạng thái: nháp · Cập nhật: 2026-10-17
+Brief: §2, §3, §4, §6, §12, §13 · Trạng thái: đã duyệt · Cập nhật: 2026-10-19
 
 Tài liệu này chốt các lựa chọn kỹ thuật mà brief §2 còn để ngỏ, đủ để chạy S0. Chi tiết từng module viết dần cùng user story và ERD.
 

@@ -1,6 +1,6 @@
 # ADR 0001: Zalo gateway dùng zca-js, mỗi tài khoản một tiến trình con
 
-Trạng thái: Đề xuất · Ngày: 2026-10-17 · Kế thừa: ADR 0007 của workshopman-crm và spike 08/10/2026 (`docs/research/zca-spike/REPORT.md`)
+Trạng thái: Chấp nhận (2026-10-19) · Ngày: 2026-10-17 · Kế thừa: ADR 0007 của workshopman-crm và spike 08/10/2026 (`docs/research/zca-spike/REPORT.md`)
 
 ## Bối cảnh
 

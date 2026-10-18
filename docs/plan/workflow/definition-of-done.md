@@ -1,6 +1,6 @@
 # Definition of Done và quy ước code
 
-Trạng thái: chờ duyệt · Cập nhật: 2026-10-17
+Trạng thái: đã duyệt · Cập nhật: 2026-10-19
 
 Một task chỉ được coi là **xong** khi thỏa **mọi** mục dưới đây. Agent thực thi tự kiểm trước khi mở PR; Claude điều phối kiểm lại khi review (`agent-workflow.md`). Thứ tự ưu tiên khi mâu thuẫn: bất biến trong `CLAUDE.md` > skill dự án > `architecture.md` > tài liệu này > skill bên thứ ba.
 
