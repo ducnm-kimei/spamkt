@@ -5,8 +5,9 @@
 FROM node:24-trixie-slim
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends bash ca-certificates git postgresql-client \
-  && rm -rf /var/lib/apt/lists/*
+  && apt-get install -y --no-install-recommends bash ca-certificates git postgresql-client util-linux \
+  && rm -rf /var/lib/apt/lists/* \
+  && git config --system --add safe.directory /repo
 
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
     NPM_CONFIG_FUND=false \
@@ -15,18 +16,32 @@ ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
 COPY --chmod=755 <<'EOF' /usr/local/bin/tools-entrypoint
 #!/bin/bash
 # Reinstall dependencies with `npm ci` whenever package-lock.json differs from the last install.
-set -euo pipefail
+# flock on the node_modules mount point (npm ci empties it but cannot remove it) serialises installs
+# when several tools containers share the volume. If the install fails, a shell or `npm install`
+# still starts so the lockfile can be repaired; every other command (lint, test, ...) fails.
+set -uo pipefail
 cd /repo
-if [ ! -f package-lock.json ]; then
-  echo "tools: package-lock.json is missing; run npm install once to create it" >&2
-  exit 1
-fi
-stamp=node_modules/.spamkt-lock.sha256
-want=$(sha256sum package-lock.json | cut -d' ' -f1)
-if [ "$(cat "$stamp" 2>/dev/null || true)" != "$want" ]; then
+sync_deps() {
+  [ -f package-lock.json ] || { echo "tools: package-lock.json is missing" >&2; return 1; }
+  local stamp=node_modules/.spamkt-lock.sha256 want
+  want=$(sha256sum package-lock.json | cut -d' ' -f1)
+  [ "$(cat "$stamp" 2>/dev/null)" = "$want" ] && return 0
   echo "tools: installing dependencies (npm ci)" >&2
-  npm ci --loglevel=error
-  echo "$want" > "$stamp"
+  npm ci --loglevel=error && echo "$want" > "$stamp"
+}
+mkdir -p node_modules
+exec 9< node_modules
+flock 9
+sync_deps
+status=$?
+flock -u 9
+exec 9>&-
+if [ "$status" -ne 0 ]; then
+  case "$*" in
+    bash | sh | "npm install"* | "npm i" | "npm i "*)
+      echo "tools: WARNING dependencies are not installed; continuing for repair" >&2 ;;
+    *) echo "tools: dependency install failed" >&2; exit "$status" ;;
+  esac
 fi
 exec "$@"
 EOF

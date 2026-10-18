@@ -1,25 +1,46 @@
 // Regression tests for the root tooling: the zca-js import boundary (CLAUDE.md invariant 5,
 // ADR 0001) and the research exclusions. Files are virtual: lintText never touches the disk.
+import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 import { describe, expect, it } from 'vitest';
 
-const eslint = new ESLint({ cwd: process.cwd() });
+const eslint = new ESLint({ cwd: fileURLToPath(new URL('..', import.meta.url)) });
+
+const BOUNDARY_RULES = new Set([
+  '@typescript-eslint/no-restricted-imports',
+  'no-restricted-syntax',
+]);
 
 async function boundaryErrors(code: string, filePath: string): Promise<string[]> {
   const [result] = await eslint.lintText(code, { filePath });
-  return (result?.messages ?? [])
-    .filter((m) => m.ruleId === 'no-restricted-imports' || m.ruleId === 'no-restricted-syntax')
-    .map((m) => m.message);
+  const messages = result?.messages ?? [];
+  // A parse error would hide the rule under test; fail loudly instead.
+  expect(messages.filter((m) => m.fatal)).toEqual([]);
+  return messages.filter((m) => m.ruleId && BOUNDARY_RULES.has(m.ruleId)).map((m) => m.message);
 }
 
-const zcaImports = {
+const zcaImports: Record<string, string> = {
   'static import': "import { Zalo } from 'zca-js';\nexport const z = Zalo;\n",
-  'type-only import': "import type { API } from 'zca-js';\nexport type A = API;\n",
   'subpath import': "import { x } from 'zca-js/dist/apis/sendMessage.js';\nexport const y = x;\n",
   're-export': "export * from 'zca-js';\n",
   'dynamic import': "export const load = () => import('zca-js');\n",
+  'dynamic import, template literal': 'export const load = () => import(`zca-js`);\n',
+  'dynamic import, template subpath':
+    'const p = "x";\nexport const l = () => import(`zca-js/${p}`);\n',
   require: "export const z = require('zca-js/package.json');\n",
+  'require, template literal': 'export const z = require(`zca-js`);\n',
 };
+
+// TypeScript-only syntax, checked in .ts/.tsx files.
+const zcaTsImports: Record<string, string> = {
+  'type-only import': "import type { API } from 'zca-js';\nexport type A = API;\n",
+  'import equals require': "import zca = require('zca-js');\nexport const z = zca;\n",
+  'import type expression': "export type T = import('zca-js').API;\n",
+  'import type expression, subpath': "export type T = import('zca-js/dist/index.js').API;\n",
+};
+
+const casesFor = (filePath: string) =>
+  Object.entries(/\.tsx?$/.test(filePath) ? { ...zcaImports, ...zcaTsImports } : zcaImports);
 
 const outsideGateway = [
   'apps/api/src/modules/chat/chat.service.ts',
@@ -33,7 +54,7 @@ const outsideGateway = [
 
 describe('zca-js import boundary', () => {
   for (const filePath of outsideGateway) {
-    for (const [kind, code] of Object.entries(zcaImports)) {
+    for (const [kind, code] of casesFor(filePath)) {
       it(`rejects ${kind} in ${filePath}`, async () => {
         const errors = await boundaryErrors(code, filePath);
         expect(errors).toHaveLength(1);
@@ -42,10 +63,12 @@ describe('zca-js import boundary', () => {
     }
   }
 
-  for (const [kind, code] of Object.entries(zcaImports)) {
-    it(`allows ${kind} in apps/zalo-gateway`, async () => {
-      expect(await boundaryErrors(code, 'apps/zalo-gateway/src/session/worker.ts')).toEqual([]);
-    });
+  for (const filePath of ['apps/zalo-gateway/src/session/worker.ts', 'apps/zalo-gateway/x.mjs']) {
+    for (const [kind, code] of casesFor(filePath)) {
+      it(`allows ${kind} in ${filePath}`, async () => {
+        expect(await boundaryErrors(code, filePath)).toEqual([]);
+      });
+    }
   }
 
   it('does not flag look-alike packages', async () => {
