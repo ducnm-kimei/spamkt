@@ -9,7 +9,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run --config ../../vitest.config.ts --project @spamkt/zalo-gateway",
-    "dev": "node --watch src/main.ts",
+    "dev": "node --conditions=@spamkt/source --watch src/main.ts",
     "start": "node dist/main.js"
   }
 }

@@ -1,11 +1,31 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GATEWAY_MODE, gatewayReport, main } from './main.js';
+import { globSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { GATEWAY_MODE, gatewayReport, isDirectRun, main } from './main.js';
 
 const entry = fileURLToPath(new URL('./main.ts', import.meta.url));
-const manifestPath = fileURLToPath(new URL('../package.json', import.meta.url));
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+
+// tmpdir() is itself a symlink on macOS (/var → /private/var), like the case the guard must handle.
+const scratch = mkdtempSync(join(tmpdir(), 'zalo-gateway-'));
+const realModule = join(scratch, 'main.js');
+writeFileSync(realModule, '');
+writeFileSync(join(scratch, 'other.js'), '');
+symlinkSync(realModule, join(scratch, 'link.js'));
+symlinkSync(scratch, `${scratch}-dir`);
+symlinkSync(entry, join(scratch, 'gateway.ts'));
+
+afterAll(() => {
+  rmSync(`${scratch}-dir`, { force: true });
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+const runEntry = (path: string) =>
+  // Node 24 strips the types itself; a non-zero exit or a hang makes execFileSync throw.
+  execFileSync(process.execPath, ['--no-warnings', path], { encoding: 'utf8', timeout: 10_000 });
 
 describe('@spamkt/zalo-gateway skeleton', () => {
   afterEach(() => {
@@ -39,22 +59,52 @@ describe('@spamkt/zalo-gateway skeleton', () => {
     expect(JSON.parse(lines[0] ?? '')).toEqual(gatewayReport());
   });
 
-  it('runs as an executable that exits cleanly', () => {
-    // Node 24 strips the types itself; a non-zero exit or a hang makes execFileSync throw.
-    const stdout = execFileSync(process.execPath, ['--no-warnings', entry], {
-      encoding: 'utf8',
-      timeout: 10_000,
-    });
-    const lines = stdout.trim().split('\n');
-    expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([gatewayReport()]);
+  it.each([
+    ['the exact path', join(scratch, 'main.js'), true],
+    ['the path without extension (node dist/main)', join(scratch, 'main'), true],
+    ['a symlinked file', join(scratch, 'link.js'), true],
+    ['a path through a symlinked directory', join(`${scratch}-dir`, 'main'), true],
+    ['another file', join(scratch, 'other.js'), false],
+    ['a missing file', join(scratch, 'missing.js'), false],
+    ['no argv[1] (REPL, -e)', undefined, false],
+  ])('isDirectRun: %s → %s', (_, argv1, expected) => {
+    expect(isDirectRun(argv1, pathToFileURL(realModule).href)).toBe(expected);
   });
 
-  // zca-js arrives in S0-10, pinned to exactly 2.2.0 (ADR 0001); this skeleton must not carry it.
-  it('declares no dependencies, so no Zalo SDK is installed yet', () => {
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
-    const fields = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
-    for (const field of fields) {
-      expect(manifest[field], field).toBeUndefined();
+  it.each([
+    ['its own path', entry],
+    ['a symlinked entry', join(scratch, 'gateway.ts')],
+    ['a symlinked directory', join(`${scratch}-dir`, 'gateway.ts')],
+  ])('runs as an executable via %s and exits cleanly', (_, path) => {
+    const lines = runEntry(path).trim().split('\n');
+    expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([gatewayReport()]);
+  });
+});
+
+// CLAUDE.md invariant 5 / ADR 0001: only this workspace may depend on zca-js, pinned to exactly
+// 2.2.0 (no range). S0-10 adds it; until then it is absent everywhere.
+describe('zca-js dependency pin', () => {
+  const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+  const manifests = [
+    'package.json',
+    ...globSync('{packages,apps}/*/package.json', { cwd: repoRoot }),
+  ];
+  const cases = manifests.flatMap((manifest) => FIELDS.map((field) => [manifest, field] as const));
+
+  it.each(cases)('%s %s', (manifest, field) => {
+    const pkg = JSON.parse(readFileSync(join(repoRoot, manifest), 'utf8')) as Record<
+      string,
+      Record<string, string> | undefined
+    >;
+    const version = pkg[field]?.['zca-js'];
+    if (manifest === 'apps/zalo-gateway/package.json') {
+      expect([undefined, '2.2.0']).toContain(version);
+    } else {
+      expect(version).toBeUndefined();
     }
+  });
+
+  it('finds this workspace among the manifests', () => {
+    expect(manifests).toContain('apps/zalo-gateway/package.json');
   });
 });
