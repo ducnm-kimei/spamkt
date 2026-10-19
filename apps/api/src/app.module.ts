@@ -110,8 +110,8 @@ export async function main({
     // and via both 127.0.0.1 and ::1 inside this one.
     await app.listen(port);
   } catch (error) {
-    // A ConfigError names variables only; any error keeps its stack and `cause` chain (allowlisted
-    // fields). The password is a function in the config, so no secret can reach this line.
+    // A ConfigError names variables only. Anything else keeps its stack and `cause` chain; the
+    // password is a function in the config, so no secret can reach this line.
     // Its own fatal-level logger: visible whatever LOG_LEVEL says; pino flushes it on exit.
     createLogger('fatal', destination).fatal({ err: error }, 'startup failed');
     if (app !== undefined) {
