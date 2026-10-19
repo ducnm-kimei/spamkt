@@ -1,0 +1,74 @@
+// Database connection settings: the only place the API reads DB_* from the environment.
+//
+// Two separate parsers so the runtime and tests never need migration secrets (CLAUDE.md invariant 1):
+//   loadAppDatabaseConfig()       spa_app (RLS applies). api, tools, Vitest: DB_USER / DB_PASSWORD.
+//   loadMigratorDatabaseConfig()  spa_migrator, owner of the schema. Only the Compose `migrate`
+//                                 service sets DB_MIGRATOR_USER / DB_MIGRATOR_PASSWORD.
+// Errors name the offending variables, never their values (passwords must not reach logs).
+import { z } from 'zod';
+
+export interface DatabaseConfig {
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  password: string;
+}
+
+type Env = Record<string, string | undefined>;
+
+const required = z.string().trim().min(1);
+const location = z.object({
+  DB_HOST: required,
+  DB_PORT: z.coerce.number().int().min(1).max(65_535),
+  DB_NAME: required,
+});
+// The password is taken verbatim (no trim): it may legitimately contain spaces.
+const password = z.string().min(1);
+
+const appSchema = location.extend({
+  // The application role is fixed: a misconfigured env must not run the app as another role.
+  DB_USER: z.literal('spa_app'),
+  DB_PASSWORD: password,
+});
+
+const migratorSchema = location.extend({
+  DB_MIGRATOR_USER: z.literal('spa_migrator'),
+  DB_MIGRATOR_PASSWORD: password,
+});
+
+export class DatabaseConfigError extends Error {
+  override readonly name = 'DatabaseConfigError';
+}
+
+function parse<S extends z.ZodType>(schema: S, env: Env, purpose: string): z.output<S> {
+  const result = schema.safeParse(env);
+  if (!result.success) {
+    // Paths only: zod issue messages can quote the received value.
+    const vars = [...new Set(result.error.issues.map((issue) => issue.path.join('.')))];
+    throw new DatabaseConfigError(`Invalid ${purpose} database configuration: ${vars.join(', ')}`);
+  }
+  return result.data;
+}
+
+export function loadAppDatabaseConfig(env: Env = process.env): DatabaseConfig {
+  const c = parse(appSchema, env, 'application');
+  return {
+    host: c.DB_HOST,
+    port: c.DB_PORT,
+    database: c.DB_NAME,
+    user: c.DB_USER,
+    password: c.DB_PASSWORD,
+  };
+}
+
+export function loadMigratorDatabaseConfig(env: Env = process.env): DatabaseConfig {
+  const c = parse(migratorSchema, env, 'migration');
+  return {
+    host: c.DB_HOST,
+    port: c.DB_PORT,
+    database: c.DB_NAME,
+    user: c.DB_MIGRATOR_USER,
+    password: c.DB_MIGRATOR_PASSWORD,
+  };
+}

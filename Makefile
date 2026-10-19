@@ -37,7 +37,7 @@ psql: ## psql as spa_app (RLS applies; no superuser fallback)
 	  { echo "psql: cannot connect as spa_app. Is the stack up (make up)? On a volume created before S0-02, run make migrate once. No fallback to the superuser." >&2; exit 1; }
 	$(COMPOSE) exec postgres psql -U spa_app -d spamkt
 
-test: ## All tests: Vitest over test/, apps/, packages/ (never docs/research)
+test: migrate ## Migrate the DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research)
 	$(TOOLS) npm test
 
 lint: ## ESLint + Prettier check (workspace typecheck joins with the first workspace)
@@ -49,12 +49,15 @@ fmt: ## Prettier on maintained code and config
 gen: ## OpenAPI → TS client (S0-05)
 	$(TOOLS) npm run gen --workspaces --if-present
 
-# Role provisioning runs as the postgres superuser inside the postgres container (never from an app
-# service), so it also covers volumes created before S0-02, whose init scripts never re-run.
-# Idempotent. Until S0-02b adds SQL migrations (as spa_migrator), migrate only provisions roles.
-migrate: ## Provision DB roles (idempotent); S0-02b adds migrations as spa_migrator
+# 1. Role provisioning runs as the postgres superuser inside the postgres container (never from an
+#    app service), so it also covers volumes created before S0-02, whose init scripts never re-run.
+# 2. Pending migrations (apps/api/db/migrations) are applied by drizzle-kit as spa_migrator, in the
+#    Compose `migrate` service: the only container that receives spa_migrator's password (from
+#    compose.yaml, never on this command line). Both steps are idempotent; either failing stops make.
+migrate: ## Provision DB roles, then apply pending migrations as spa_migrator (idempotent)
 	$(COMPOSE) up -d --wait postgres
 	$(COMPOSE) exec -T -u postgres postgres sh /docker-entrypoint-initdb.d/010-roles.sh
+	$(COMPOSE) run --rm $(TOOLS_BUILD) migrate npm run db:migrate -w @spamkt/api
 
 seed: ## DEV ONLY: demo tenant at http://demo.spa.localhost (S0-09)
 	$(COMPOSE) run --rm seed
