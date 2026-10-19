@@ -1,12 +1,7 @@
-// Every API error is an RFC 9457 problem (definition-of-done §4): Content-Type
-// application/problem+json, { type, title, status, code, instance, requestId, detail? }.
-//
-// - `code` is stable, for the frontend to translate: an explicit business code given as
-//   `new ConflictException({ code: 'SLOT_TAKEN', detail: '…' })`, else one derived from the status.
-// - `detail` is sent only with such an explicit code on a 4xx, i.e. text written for the client.
-//   Framework messages (they may echo the URL or parser internals), stack traces, SQL and the
-//   message of any 5xx are never sent. 5xx errors are logged server side with their stack.
-// - Unknown errors become 500 INTERNAL_ERROR. The requestId lets support find the log line.
+// Every API error is an RFC 9457 problem (definition-of-done §4) with a stable `code`: an explicit
+// business code (`new ConflictException({ code: 'SLOT_TAKEN', detail })`) or one from the status.
+// `detail` only accompanies such a code on a 4xx; framework messages, stacks, SQL and 5xx messages
+// are never sent. Unknown errors are 500 INTERNAL_ERROR, logged server side with their stack.
 import { STATUS_CODES } from 'node:http';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
 import type { Request, Response } from 'express';
@@ -42,11 +37,7 @@ export interface Problem {
   detail?: string;
 }
 
-interface Classified {
-  status: number;
-  code?: string;
-  detail?: string;
-}
+type Classified = { status: number; code?: string; detail?: string };
 
 function classify(error: unknown): Classified {
   if (error instanceof HttpException) {

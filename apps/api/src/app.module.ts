@@ -47,10 +47,8 @@ export const API_PORT = 3000;
 
 /**
  * Builds the HTTP application without listening, so main() and the tests share one setup. The
- * validated configuration is provided globally (API_CONFIG); tests pass an explicit one, may pass
- * a logger writing to a capture stream and extra modules (probe routes). Nest's own logs, the per-request access line and
- * 5xx errors all go through that one pino logger as JSON. Requests get an X-Request-Id before any
- * route; every error becomes application/problem+json.
+ * validated configuration is provided globally (API_CONFIG); tests pass an explicit one, a capture
+ * logger and probe modules. One pino logger serves Nest, access lines and errors (problem+json).
  */
 export async function createApp(
   config: ApiConfig,
@@ -112,8 +110,7 @@ export async function main({
     // A ConfigError names variables only. Anything else keeps its stack and `cause` chain; the
     // password is a function in the config, so no secret can reach this line.
     logger ??= createLogger('info', destination);
-    if (error instanceof ConfigError) logger.fatal({ err: error.message }, 'startup failed');
-    else logger.fatal({ err: error }, 'startup failed');
+    logger.fatal({ err: error instanceof ConfigError ? error.message : error }, 'startup failed');
     // The stdout destination is buffered: write the line out before exit() drops it.
     (destination as { flushSync?: () => void }).flushSync?.();
     if (app !== undefined) {

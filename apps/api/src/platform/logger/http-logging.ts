@@ -1,13 +1,7 @@
-// Structured JSON logging (pino) and request correlation for the API (definition-of-done §2,
-// CLAUDE.md invariant 7).
-// - createLogger(): JSON lines with `service: "api"` and ISO time. Every logged object passes
-//   redact(): sensitive keys (credentials, Zalo session, phone, message content, skin/health data)
-//   are replaced at any depth of any object; errors keep type, scrubbed message/stack, code, cause
-//   and AggregateError members only. The DB password is a function, which JSON never serializes.
-// - requestLogging(): request id (a sane incoming X-Request-Id or a UUID), echoed in the response
-//   and bound as `requestId` to every log line of the request. The access line holds method, route
-//   pattern, status and duration only: never raw paths, query values, headers or bodies.
-// - NestPinoLogger: Nest's LoggerService on the same logger; Nest's bootstrap chatter is debug.
+// Structured JSON logging (pino) and request correlation (definition-of-done §2, invariant 7).
+// Every logged object passes redact(); the access line holds method, route pattern, status and
+// duration only (never raw paths, query values, headers or bodies); every line of a request has
+// its `requestId`. The DB password is a function in ApiConfig, which JSON never serializes.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { IncomingMessage, ServerResponse } from 'node:http';
@@ -98,10 +92,7 @@ type LoggedRequest = IncomingMessage & {
   route?: { path?: unknown };
 };
 
-/**
- * The matched route pattern (`/customers/:id`), else the path without query whose segments with a
- * digit or of 20+ characters become `:param`, so ids, phones and booking tokens never appear.
- */
+/** The route pattern, else the path with segments holding a digit or 20+ chars as `:param`. */
 export function routeOf(req: object): string {
   const { route, baseUrl = '', originalUrl, url = '' } = req as LoggedRequest;
   if (typeof route?.path === 'string') return `${baseUrl}${route.path}`;
@@ -110,10 +101,7 @@ export function routeOf(req: object): string {
 }
 
 /** The request id of `req`, set by requestLogging() (empty if the middleware did not run). */
-export const requestIdOf = (req: object): string => {
-  const id = (req as LoggedRequest).id;
-  return typeof id === 'string' ? id : '';
-};
+export const requestIdOf = (req: object) => String((req as LoggedRequest).id ?? '');
 
 /** The logger of the current request (bound to its requestId), if any. */
 const requestScope = new AsyncLocalStorage<Logger>();
