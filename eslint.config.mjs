@@ -69,16 +69,32 @@ const importRules = ({ zca = true, db = true, pino = true }) => {
 };
 
 // CLAUDE.md invariant 7: no raw process.stdout / process.stderr writes in app code (they skip
-// the allowlist). The core rule under its own name, so its options never replace the bans above.
+// the allowlist). The core rule under its own names, so its options never replace the bans above.
 const STD_WRITE = {
   selector: [
-    'MemberExpression:matches([property.name="write"], [property.value="write"])',
+    'MemberExpression:matches([property.name=/^(write|end)$/], [property.value=/^(write|end)$/])',
     '[object.object.name="process"]',
     ':matches([object.property.name=/^std(out|err)$/], [object.property.value=/^std(out|err)$/])',
   ].join(''),
   message: 'Do not write to process.stdout / process.stderr: log through @spamkt/logger.',
 };
-const output = { rules: { 'no-process-write': builtinRules.get('no-restricted-syntax') } };
+// The console module (`import c from 'node:console'`, `require('console')`): no-console only sees
+// the global.
+const CONSOLE_MESSAGE = 'Do not import the console module: log through @spamkt/logger.';
+const CONSOLE_MODULE = '^(node:)?console$';
+const CONSOLE_IMPORT = [
+  ...['ImportDeclaration', 'ExportAllDeclaration', 'ExportNamedDeclaration'].map((type) => ({
+    selector: `${type}[source.value=/${CONSOLE_MODULE}/]`,
+    message: CONSOLE_MESSAGE,
+  })),
+  {
+    selector: `TSExternalModuleReference[expression.value=/${CONSOLE_MODULE}/]`,
+    message: CONSOLE_MESSAGE,
+  },
+  ...restrictedSyntax(CONSOLE_MODULE, CONSOLE_MESSAGE),
+];
+const restricted = builtinRules.get('no-restricted-syntax');
+const output = { rules: { 'no-process-write': restricted, 'no-console-module': restricted } };
 
 const REPO = path.dirname(fileURLToPath(import.meta.url));
 const PLATFORM_DB = 'apps/api/src/platform/db';
@@ -151,7 +167,7 @@ const TEST_FILES = [
   'apps/*/test/**',
   'packages/*/test/**',
   'test/**',
-  '**/*.{test,spec}.{ts,tsx,mts,cts,js,mjs}',
+  '**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}',
 ];
 
 export default defineConfig(
@@ -167,6 +183,8 @@ export default defineConfig(
     '.agents/**',
     '.cook/**',
   ]),
+  // A disable directive that no longer suppresses anything fails `make lint`.
+  { linterOptions: { reportUnusedDisableDirectives: 'error' } },
   js.configs.recommended,
   tseslint.configs.recommended,
   { languageOptions: { globals: globals.node } },
@@ -188,25 +206,19 @@ export default defineConfig(
     ignores: [`${PLATFORM_DB}/**`],
     rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: true }] },
   },
-  // CLAUDE.md invariant 7: app code, and packages/shared (which runs inside every app), log only
-  // through @spamkt/logger, never console (free text). Exempt: the check-tokens CLI run by
-  // `make web-check` (not app code; its report is its output).
+  // CLAUDE.md invariant 7: app and package source (every package runs inside an app) logs only
+  // through @spamkt/logger: no console (global or module) and no raw stdout / stderr writes.
+  // packages/logger is the one writer. An intended raw line carries its own
+  // `// eslint-disable-next-line <rule> -- <reason>`, never a whole-file exemption.
   {
-    files: ['apps/**', 'packages/shared/**'],
-    ignores: [...TEST_FILES, 'apps/web/tooling/check-tokens.mjs'],
-    rules: { 'no-console': 'error' },
-  },
-  {
-    files: ['apps/**'],
-    ignores: TEST_FILES,
+    files: ['apps/**', 'packages/**'],
+    ignores: [...TEST_FILES, 'packages/logger/**'],
     plugins: { output },
-    rules: { 'output/no-process-write': ['error', STD_WRITE] },
-  },
-  // Intentional raw write: the inert gateway skeleton prints its one JSON report line (S0-10 moves
-  // the gateway onto the logger).
-  {
-    files: ['apps/zalo-gateway/src/main.ts'],
-    rules: { 'output/no-process-write': 'off' },
+    rules: {
+      'no-console': 'error',
+      'output/no-process-write': ['error', STD_WRITE],
+      'output/no-console-module': ['error', ...CONSOLE_IMPORT],
+    },
   },
   // definition-of-done §2: API code reads configuration only through apps/api/src/platform/config.
   // Core rules (not the @typescript-eslint ones above), so the zca-js / DB options stay untouched.
