@@ -82,25 +82,29 @@ export function loadApiConfig(env: Env = processEnv()): ApiConfig {
     if (value !== undefined && value !== '') effective[key] = value;
   }
 
-  const logLevel = logLevelSchema.safeParse(effective.LOG_LEVEL?.toLowerCase());
-  let bad: readonly string[] = logLevel.success ? [] : ['LOG_LEVEL'];
+  // Every validator adds the variables it rejects to `bad`; the config is built once all passed.
+  const bad: string[] = [];
+  let database: ReturnType<typeof loadAppDatabaseConfig> | undefined;
   try {
-    const { password, ...location } = loadAppDatabaseConfig(effective);
-    if (logLevel.success) {
-      return Object.freeze({
-        nodeEnv,
-        logLevel: logLevel.data,
-        database: Object.freeze({ ...location, password: () => password }),
-      });
-    }
+    database = loadAppDatabaseConfig(effective);
   } catch (error) {
     if (!(error instanceof DatabaseConfigError)) throw error;
-    bad = [...error.variables, ...bad];
+    bad.push(...error.variables);
   }
-  throw new ConfigError(
-    bad.filter((name) => effective[name] === undefined),
-    bad.filter((name) => effective[name] !== undefined),
-  );
+  const logLevel = logLevelSchema.safeParse(effective.LOG_LEVEL?.toLowerCase());
+  if (!logLevel.success) bad.push('LOG_LEVEL');
+  if (database === undefined || !logLevel.success) {
+    throw new ConfigError(
+      bad.filter((name) => effective[name] === undefined),
+      bad.filter((name) => effective[name] !== undefined),
+    );
+  }
+  const { password, ...location } = database;
+  return Object.freeze({
+    nodeEnv,
+    logLevel: logLevel.data,
+    database: Object.freeze({ ...location, password: () => password }),
+  });
 }
 
 export const API_CONFIG = Symbol('API_CONFIG');

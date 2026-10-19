@@ -1,12 +1,11 @@
-// Structured JSON logging (pino) and request correlation (definition-of-done §2, invariant 7).
-// The access line holds method, route pattern, status and duration only (never raw paths, query
-// values, headers or bodies); every line of a request has its `requestId`. Errors keep only type,
-// message, stack, code and causes. The DB password is a function in ApiConfig, which JSON never
-// serializes. Key and phone redaction of every line follows in S0-04b2 (redact.ts).
+// Structured JSON logging (pino) and request correlation (definition-of-done §2, invariant 7). Access
+// lines: method, route pattern, status, duration (never raw paths, queries, headers, bodies); every
+// line of a request has its `requestId`; errors pass serializeError's allowlist. The DB password is
+// a function in ApiConfig (never serialized). Key and phone redaction: S0-04b2 (redact.ts).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { IncomingMessage, ServerResponse } from 'node:http';
-import type { LoggerService } from '@nestjs/common';
+import type { DynamicModule, LoggerService } from '@nestjs/common';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { type DestinationStream, type Logger, pino } from 'pino';
 import { pinoHttp } from 'pino-http';
@@ -18,21 +17,53 @@ export const REQUEST_ID_HEADER = 'X-Request-Id';
 /** Accepted incoming ids: one value, 1–128 visible characters from a safe set (no spaces/commas). */
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
-/** Error fields worth logging; anything else an error carries (pg `detail`, SDK payloads) is dropped. */
-function serializeError(value: unknown, depth = 0): unknown {
-  if (!(value instanceof Error)) return value;
-  if (depth >= 4) return { type: value.name };
-  const { name: type, message, stack, code, cause } = value as Error & { code?: unknown };
-  const nested = (e: unknown) => serializeError(e, depth + 1);
-  return {
-    ...{ type, message, stack, code: typeof code === 'string' ? code : undefined },
-    cause: cause === undefined ? undefined : nested(cause),
-    errors: value instanceof AggregateError ? value.errors.map(nested) : undefined,
-  };
+const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+
+/** Allowlist for any thrown value (Error, plain object, non-Error cause, primitive): type, message,
+ * stack, string code, causes; pg `detail` or SDK `config` is dropped. Never throws (Proxy, getter). */
+export function serializeError(value: unknown, depth = 0): Record<string, unknown> {
+  if (!(value instanceof Object)) return { type: typeof value, message: str(value) };
+  try {
+    const type = value instanceof Error ? value.name : String(value.constructor?.name ?? 'Object');
+    if (depth >= 4) return { type };
+    const { message, stack, code, cause } = value as Record<string, unknown>;
+    const nested = (e: unknown) => serializeError(e, depth + 1);
+    return {
+      ...{ type, message: str(message), stack: str(stack), code: str(code) },
+      cause: cause === undefined ? undefined : nested(cause),
+      errors: value instanceof AggregateError ? value.errors.slice(0, 10).map(nested) : undefined,
+    };
+  } catch {
+    return { type: 'Unserializable' };
+  }
 }
 
-/** stdout, buffered; main() flushes it synchronously before a failed startup exits. */
+/** stdout, buffered: flushed by pino on exit, by loggerModule on a signal. */
 export const stdoutDestination = () => pino.destination({ dest: 1, sync: false });
+
+type Flushable = Record<symbol, { flushSync?: () => void } | undefined>;
+/** Synchronously writes out what `logger` still buffers; never throws (EAGAIN, destroyed stream). */
+const flushLogs = (logger: Logger) => {
+  try {
+    (logger as unknown as Flushable)[pino.symbols.streamSym]?.flushSync?.();
+  } catch {
+    // The process is ending and stdout is gone or full: nothing better to do.
+  }
+};
+
+export const LOGGER = Symbol('LOGGER');
+class LoggerModule {}
+/** Global (so it shuts down last): provides LOGGER and flushes stdout at shutdown, because Nest
+ * re-raises SIGTERM/SIGINT after the hooks and pino's exit-time flush never runs. */
+export const loggerModule = (logger: Logger): DynamicModule => ({
+  module: LoggerModule,
+  global: true,
+  providers: [
+    { provide: LOGGER, useValue: logger },
+    { provide: 'LOG_FLUSH', useValue: { onApplicationShutdown: () => flushLogs(logger) } },
+  ],
+  exports: [LOGGER],
+});
 
 export function createLogger(
   level: LogLevel,
@@ -58,12 +89,13 @@ type LoggedRequest = IncomingMessage & {
   route?: { path?: unknown };
 };
 
-/** The route pattern, else the path with segments holding a digit or 20+ chars as `:param`. */
+/** The route pattern; unmatched: the first segment, then `:param` (no names, emails, tokens). */
 export function routeOf(req: object): string {
   const { route, baseUrl = '', originalUrl, url = '' } = req as LoggedRequest;
   if (typeof route?.path === 'string') return `${baseUrl}${route.path}`;
   const path = (originalUrl ?? url).split('?')[0] ?? '';
-  return path.replace(/[^/]+/g, (s) => (/\d/.test(s) || s.length >= 20 ? ':param' : s));
+  const [, first = '', ...rest] = path.split('/');
+  return ['', first, ...rest.map((s) => s && ':param')].join('/');
 }
 
 /** The request id of `req`, set by requestLogging() (empty if the middleware did not run). */
@@ -112,12 +144,7 @@ export function requestLogging(logger: Logger): RequestHandler[] {
 type Level = Exclude<LogLevel, 'silent'>;
 const STACK = /\n\s+at /;
 /** Nest's per-module/per-route bootstrap lines: debug, so LOG_LEVEL=info shows only what matters. */
-const NEST_BOOTSTRAP = new Set([
-  'InstanceLoader',
-  'RoutesResolver',
-  'RouterExplorer',
-  'NestFactory',
-]);
+const NEST_BOOTSTRAP = /^(InstanceLoader|RoutesResolver|RouterExplorer|NestFactory)$/;
 
 /** Nest LoggerService writing through pino, with the current request's requestId when there is one. */
 export class NestPinoLogger implements LoggerService {
@@ -130,22 +157,23 @@ export class NestPinoLogger implements LoggerService {
   verbose = (message: unknown, ...params: unknown[]) => this.write('trace', message, params);
   fatal = (message: unknown, ...params: unknown[]) => this.write('fatal', message, params);
 
-  /** Nest calls (message, ...optional, context?) and error(message, stack?, context?). */
-  private write(level: Level, message: unknown, params: unknown[]) {
+  /** As Nest's ConsoleLogger: 2+ args → a trailing string is the context; error() then takes a
+   * trailing stack (string/undefined) or (message, stack). Other args are kept as `params`. */
+  private write(level: Level, message: unknown, rest: unknown[]) {
+    const args = [message, ...rest];
     const fields: Record<string, unknown> = {};
-    const last = params.at(-1);
-    if (typeof last === 'string' && !STACK.test(last)) {
-      fields.context = last;
-      params = params.slice(0, -1);
-      if (level === 'info' && NEST_BOOTSTRAP.has(last)) level = 'debug';
+    const stackPair = level === 'error' && args.length === 2 && STACK.test(String(args[1]));
+    if (args.length > 1 && typeof args.at(-1) === 'string' && !stackPair) {
+      fields.context = args.pop();
+      if (level === 'info' && NEST_BOOTSTRAP.test(String(fields.context))) level = 'debug';
     }
-    if (typeof params[0] === 'string' && STACK.test(params[0])) fields.stack = params[0];
-    let msg: string | undefined;
-    if (typeof message === 'object' && message !== null) {
-      fields[message instanceof Error ? 'err' : 'data'] = message;
-    } else {
-      msg = String(message); // redacted with the whole line (streamWrite)
+    if (level === 'error' && args.length > 1 && typeof (args.at(-1) ?? '') === 'string') {
+      fields.stack = args.pop();
     }
-    (requestScope.getStore() ?? this.logger)[level](fields, msg);
+    const params = args.slice(1).filter((p) => p !== undefined);
+    if (params.length > 0) fields.params = params;
+    const isObject = Object(message) === message;
+    if (isObject) fields[message instanceof Error ? 'err' : 'data'] = message;
+    (requestScope.getStore() ?? this.logger)[level](fields, isObject ? undefined : String(message));
   }
 }

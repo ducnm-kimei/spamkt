@@ -5,12 +5,11 @@
 import { STATUS_CODES } from 'node:http';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { DbAccessError } from '../db/index.js';
 import { type Logger, requestIdOf, routeOf } from '../logger/http-logging.js';
 
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
 
-/** Default codes are the status name (`502 Bad Gateway` → BAD_GATEWAY); these differ. */
-const CODE_OVERRIDES: Readonly<Record<number, string>> = { 500: 'INTERNAL_ERROR' };
 const BUSINESS_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const MAX_DETAIL = 500;
 
@@ -27,6 +26,9 @@ export interface Problem {
 type Classified = { status: number; code?: string; detail?: string };
 
 function classify(error: unknown): Classified {
+  // withTenant's stable codes: DB_CLOSED (shutting down) is a 503; TX_* / TENANT_* are internal
+  // failures, so the client sees 500 INTERNAL_ERROR and the DbAccessError code stays in the log.
+  if (error instanceof DbAccessError) return { status: error.code === 'DB_CLOSED' ? 503 : 500 };
   if (error instanceof HttpException) {
     const status = error.getStatus();
     const body = error.getResponse();
@@ -53,8 +55,9 @@ export function toProblem(error: unknown, req: Request): Problem {
   const status = classified.status >= 400 && classified.status <= 599 ? classified.status : 500;
   const name = STATUS_CODES[status];
   const title = name ?? (status < 500 ? 'Client Error' : 'Internal Server Error');
-  const derived = status < 500 || name ? title.toUpperCase().replace(/[^A-Z0-9]+/g, '_') : '';
-  const named = CODE_OVERRIDES[status] ?? (derived || 'INTERNAL_ERROR');
+  // 502 Bad Gateway → BAD_GATEWAY, unknown 4xx → CLIENT_ERROR, 500 and unknown 5xx → INTERNAL_ERROR.
+  const internal = status === 500 || (name === undefined && status >= 500);
+  const named = internal ? 'INTERNAL_ERROR' : title.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
   const problem: Problem = {
     type: 'about:blank',
     title,

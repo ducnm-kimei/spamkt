@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import type { AddressInfo } from 'node:net';
-import { Controller, Get, Header, Module, type Type } from '@nestjs/common';
+import { Controller, type DynamicModule, Get, Header, Module, type Type } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import {
@@ -17,6 +17,7 @@ import {
   createLogger,
   type DestinationStream,
   type Logger,
+  loggerModule,
   NestPinoLogger,
   requestLogging,
   stdoutDestination,
@@ -55,9 +56,10 @@ export const API_PORT = 3000;
 export async function createApp(
   config: ApiConfig,
   logger: Logger = createLogger(config.logLevel),
-  modules: readonly Type[] = [],
+  modules: readonly (Type | DynamicModule)[] = [],
 ): Promise<NestExpressApplication> {
-  const root = { module: AppModule, imports: [ApiConfigModule.forRoot(config), ...modules] };
+  const imports = [ApiConfigModule.forRoot(config), loggerModule(logger), ...modules];
+  const root = { module: AppModule, imports };
   const app = await NestFactory.create<NestExpressApplication>(root, {
     logger: new NestPinoLogger(logger),
     // Throw bootstrap errors to the caller instead of process.abort().
@@ -111,11 +113,9 @@ export async function main({
   } catch (error) {
     // A ConfigError names variables only. Anything else keeps its stack and `cause` chain; the
     // password is a function in the config, so no secret can reach this line.
-    // Its own fatal-level logger: visible whatever LOG_LEVEL says (silent included).
+    // Its own fatal-level logger: visible whatever LOG_LEVEL says; pino flushes it on exit.
     const err = error instanceof ConfigError ? error.message : error;
     createLogger('fatal', destination).fatal({ err }, 'startup failed');
-    // The stdout destination is buffered: write the line out before exit() drops it.
-    (destination as { flushSync?: () => void }).flushSync?.();
     if (app !== undefined) {
       let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<void>((resolve) => {
