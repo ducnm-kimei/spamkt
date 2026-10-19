@@ -10,10 +10,12 @@ import { type AddressInfo, createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import 'reflect-metadata';
 import {
+  type ArgumentsHost,
   ConflictException,
   Controller,
   ForbiddenException,
   Get,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -26,7 +28,9 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { API_PORT, createApp, main, STARTUP_CLOSE_TIMEOUT_MS } from '../src/app.module.js';
+import type { Request } from 'express';
 import { ConfigError, type Env, loadApiConfig } from '../src/platform/config/config.module.js';
+import { ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
 import {
   createLogger,
   NestPinoLogger,
@@ -212,6 +216,21 @@ describe('bootstrap: main()', () => {
     expect(line).not.toContain(SECRET);
   });
 
+  it('logs a failed startup even with LOG_LEVEL=silent', async () => {
+    const out = capture();
+    const exit = vi.fn();
+    await main({
+      env: { ...testEnv, LOG_LEVEL: 'silent' },
+      port: 0,
+      destination: out,
+      exit,
+      build: () => Promise.reject(new Error(`no db at ${PHONE}`)),
+    });
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(out.parsed()).toMatchObject([{ level: 'fatal', msg: 'startup failed' }]);
+    expect(out.lines.join('')).not.toContain(PHONE);
+  });
+
   it('exits 1 within the close timeout when a built app fails to start and never closes', async () => {
     const blocker = createServer().listen(0); // unspecified address, as main() binds
     await once(blocker, 'listening');
@@ -342,6 +361,12 @@ class ProbeController {
   @Get('boom')
   boom() {
     throw new Error(`boom ${SECRET}`);
+  }
+
+  @Get('slow')
+  async slow() {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return { ok: true };
   }
 
   @Get('sql')
@@ -505,12 +530,54 @@ describe('HTTP platform', () => {
       'contraindications',
       'doctorNote',
       'healthNotes',
+      'mobile',
+      'tel',
+      'email',
+      'otp',
+      'pin',
+      'note',
+      'notes',
+      'photo',
+      'beforePhoto',
+      'afterPhotos',
+      'images',
+      'sessionToken',
+      'imeiHash',
     ])('redacts the key %s at any depth', (key) => {
       expect(redact({ a: [{ [key]: { v: SECRET } }] })).toEqual({ a: [{ [key]: REDACTED }] });
     });
 
-    it.each(['msg', 'context', 'requestId', 'statusCode', 'route', 'name'])('keeps %s', (key) => {
-      expect(redact({ [key]: 'v' })).toEqual({ [key]: 'v' });
+    it.each(['msg', 'context', 'requestId', 'statusCode', 'route', 'name', 'healthy', 'pinned'])(
+      'keeps %s',
+      (key) => {
+        expect(redact({ [key]: 'v' })).toEqual({ [key]: 'v' });
+      },
+    );
+
+    it('keeps booleans under sensitive keys (phoneVerified) but not their strings', () => {
+      expect(redact({ phoneVerified: true, phone: PHONE, tel: 84 })).toEqual({
+        phoneVerified: true,
+        phone: REDACTED,
+        tel: REDACTED,
+      });
+    });
+
+    it('scrubs phones in every string: values, nested arrays, messages, Nest objects', () => {
+      const own = capture();
+      const logger = createLogger('info', own);
+      logger.info({
+        note: `khach goi ${PHONE}`,
+        remark: `khach goi ${PHONE}`,
+        list: [[`a ${PHONE}`]],
+      });
+      logger.info(`sent to ${PHONE}`);
+      logger.info({ n: 1 }, `sent to ${PHONE} (%s)`, PHONE);
+      new NestPinoLogger(logger).log({ remark: `goi ${PHONE}` }, 'Probe');
+      new NestPinoLogger(logger).warn(`goi ${PHONE}`, 'Probe');
+      expect(own.lines).toHaveLength(5);
+      expect(own.lines.join('')).not.toContain(PHONE);
+      expect(own.parsed()[0]).toMatchObject({ remark: 'khach goi xxx567', list: [['a xxx567']] });
+      expect(own.parsed()[1]?.msg).toBe('sent to xxx567');
     });
 
     it('redacts class instances, nested errors, collections and deep values', () => {
@@ -537,11 +604,29 @@ describe('HTTP platform', () => {
       ['0901234567', 'xxx567'],
       ['+84 901 234 567', 'xxx567'],
       ['090.123.4567', 'xxx567'],
+      ['84901234567', 'xxx567'],
+      ['ban 02838123456.', 'ban xxx456.'],
       [`jwt ${TOKEN}.x`, `jwt ${REDACTED}.x`],
-      ['id 0190f3e2-7a1b-7c3d-8e4f-123456789abc', 'id 0190f3e2-7a1b-7c3d-8e4f-123456789abc'],
-      ['at f (/repo/a.ts:68:11)', 'at f (/repo/a.ts:68:11)'],
+      ['msgId 7461234567890', 'msgId 7461234567890'],
+      ['at 1760000000000 ms', 'at 1760000000000 ms'],
+      ['id 01928374-5612-7abc-8def-0123456789ab', 'id 01928374-5612-7abc-8def-0123456789ab'],
+      ['id 0190F3E2-7A1B-7C3D-8E4F-123456789ABC', 'id 0190F3E2-7A1B-7C3D-8E4F-123456789ABC'],
+      ['at f (/repo/a.ts:123:45)', 'at f (/repo/a.ts:123:45)'],
+      ['2026-10-19T06:12:20.215Z', '2026-10-19T06:12:20.215Z'],
     ])('scrubs %s', (text, expected) => {
       expect(scrub(text)).toBe(expected);
+    });
+
+    it('logs a request the client aborted as warn with aborted: true', async () => {
+      const controller = new AbortController();
+      const pending = fetch(`${baseUrl}/probe/slow`, {
+        signal: controller.signal,
+        headers: { 'X-Request-Id': 'req-abort' },
+      });
+      setTimeout(() => controller.abort(), 50);
+      await expect(pending).rejects.toThrow();
+      await vi.waitFor(() => expect(accessLine('req-abort')).toBeDefined(), { timeout: 2_000 });
+      expect(accessLine('req-abort')).toMatchObject({ level: 'warn', aborted: true });
     });
 
     it("keeps Nest's bootstrap chatter out of info, but not its warnings", () => {
@@ -602,6 +687,49 @@ describe('HTTP platform', () => {
       expect(res.status).toBe(400);
       const requestId = res.headers.get(REQUEST_ID_HEADER);
       expect(body).toMatchObject({ code: 'BAD_REQUEST', requestId });
+    });
+
+    it('answers an undecodable path parameter as a 400 problem without logging the input', async () => {
+      const headers = { 'X-Request-Id': 'req-decode' };
+      const { res, body } = await problemOf('/probe/int/%E0%A4%A', { headers });
+      expect(res.status).toBe(400);
+      expect(body).toMatchObject({ code: 'BAD_REQUEST', requestId: 'req-decode' });
+      expect(linesOf('req-decode').map((l) => l.level)).toEqual(['warn']);
+      expect(out.lines.join('')).not.toMatch(/%E0|%A4|Failed to decode/i);
+    });
+
+    it.each([
+      [400, 'BAD_REQUEST'],
+      [401, 'UNAUTHORIZED'],
+      [403, 'FORBIDDEN'],
+      [404, 'NOT_FOUND'],
+      [405, 'METHOD_NOT_ALLOWED'],
+      [408, 'REQUEST_TIMEOUT'],
+      [409, 'CONFLICT'],
+      [413, 'PAYLOAD_TOO_LARGE'],
+      [415, 'UNSUPPORTED_MEDIA_TYPE'],
+      [422, 'UNPROCESSABLE_ENTITY'],
+      [429, 'TOO_MANY_REQUESTS'],
+      [499, 'CLIENT_ERROR'],
+      [500, 'INTERNAL_ERROR'],
+      [502, 'BAD_GATEWAY'],
+      [503, 'SERVICE_UNAVAILABLE'],
+      [504, 'GATEWAY_TIMEOUT'],
+      [599, 'INTERNAL_ERROR'],
+    ])('status %i → code %s', (status, code) => {
+      const req = { originalUrl: '/x', id: 'r' } as unknown as Request;
+      expect(toProblem(new HttpException('internal text', status), req)).toMatchObject({
+        status,
+        code,
+      });
+    });
+
+    it('rethrows outside HTTP without touching a response', () => {
+      const switchToHttp = vi.fn();
+      const host = { getType: () => 'ws', switchToHttp } as unknown as ArgumentsHost;
+      const error = new Error('ws');
+      expect(() => new ProblemFilter(createLogger('silent')).catch(error, host)).toThrow(error);
+      expect(switchToHttp).not.toHaveBeenCalled();
     });
 
     it('logs 5xx with stack and requestId server side; 4xx without an error entry', async () => {

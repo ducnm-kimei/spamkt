@@ -9,21 +9,8 @@ import { type Logger, requestIdOf, routeOf } from '../logger/http-logging.js';
 
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
 
-const STATUS_CODE_NAMES: Readonly<Record<number, string>> = {
-  400: 'BAD_REQUEST',
-  401: 'UNAUTHORIZED',
-  403: 'FORBIDDEN',
-  404: 'NOT_FOUND',
-  405: 'METHOD_NOT_ALLOWED',
-  406: 'NOT_ACCEPTABLE',
-  409: 'CONFLICT',
-  410: 'GONE',
-  413: 'PAYLOAD_TOO_LARGE',
-  415: 'UNSUPPORTED_MEDIA_TYPE',
-  422: 'UNPROCESSABLE_ENTITY',
-  429: 'TOO_MANY_REQUESTS',
-  503: 'SERVICE_UNAVAILABLE',
-};
+/** Default codes are the status name (`502 Bad Gateway` → BAD_GATEWAY); these differ. */
+const CODE_OVERRIDES: Readonly<Record<number, string>> = { 500: 'INTERNAL_ERROR' };
 const BUSINESS_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const MAX_DETAIL = 500;
 
@@ -52,23 +39,24 @@ function classify(error: unknown): Classified {
     }
     return { status };
   }
-  // http-errors convention (body-parser and other Express middleware): a client error to expose.
-  const { status, expose } = (error ?? {}) as { status?: unknown; expose?: unknown };
-  if (expose === true && typeof status === 'number' && status >= 400 && status < 500) {
-    return { status };
-  }
-  return { status: 500 };
+  // Express/router/body-parser errors carry a status; only their 4xx status is used, never the text.
+  const { status, statusCode } = (error ?? {}) as { status?: unknown; statusCode?: unknown };
+  const client = typeof status === 'number' ? status : statusCode;
+  return { status: typeof client === 'number' && client >= 400 && client < 500 ? client : 500 };
 }
 
 export function toProblem(error: unknown, req: Request): Problem {
   const classified = classify(error);
   const status = classified.status >= 400 && classified.status <= 599 ? classified.status : 500;
-  const fallback = STATUS_CODE_NAMES[status] ?? (status < 500 ? 'CLIENT_ERROR' : 'INTERNAL_ERROR');
+  const name = STATUS_CODES[status];
+  const title = name ?? (status < 500 ? 'Client Error' : 'Internal Server Error');
+  const derived = status < 500 || name ? title.toUpperCase().replace(/[^A-Z0-9]+/g, '_') : '';
+  const named = CODE_OVERRIDES[status] ?? (derived || 'INTERNAL_ERROR');
   const problem: Problem = {
     type: 'about:blank',
-    title: STATUS_CODES[status] ?? (status < 500 ? 'Client Error' : 'Internal Server Error'),
+    title,
     status,
-    code: classified.code ?? fallback,
+    code: classified.code ?? named,
     instance: routeOf(req), // the route pattern: never raw ids, phones or tokens
     requestId: requestIdOf(req),
   };
@@ -98,6 +86,7 @@ export class ProblemFilter implements ExceptionFilter {
   constructor(private readonly logger: Logger) {}
 
   catch(exception: unknown, host: ArgumentsHost): void {
+    if (host.getType() !== 'http') throw exception; // WebSocket/RPC handle their own errors
     const http = host.switchToHttp();
     sendProblem(exception, http.getRequest<Request>(), http.getResponse<Response>(), this.logger);
   }

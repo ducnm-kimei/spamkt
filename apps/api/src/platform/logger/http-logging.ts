@@ -1,5 +1,5 @@
 // Structured JSON logging (pino) and request correlation (definition-of-done §2, invariant 7).
-// Every logged object passes redact(); the access line holds method, route pattern, status and
+// Every logged object passes redact() and every string scrub(); the access line holds method, route pattern, status and
 // duration only (never raw paths, query values, headers or bodies); every line of a request has
 // its `requestId`. The DB password is a function in ApiConfig, which JSON never serializes.
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -16,28 +16,34 @@ export type { DestinationStream, Logger } from 'pino';
 export const REQUEST_ID_HEADER = 'X-Request-Id';
 /** Accepted incoming ids: one value, 1–128 visible characters from a safe set (no spaces/commas). */
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
-/** Matched against the key lowercased without `-`/`_` (setCookie, set-cookie, SET_COOKIE). */
+/**
+ * Matched against the key lowercased without `-`/`_` (setCookie, set-cookie, SET_COOKIE): secrets,
+ * Zalo session, contact data, message content, skin/health data. Boolean values are kept.
+ */
 const SENSITIVE_KEY = new RegExp(
-  '^(.*(password|passwd|secret|token|phone|cookie|credential|apikey).*|pass|authori[sz]ation|' +
-    'session(id|key)?|imei|zpw.*|sdt|msisdn|content|text|body|messages?|skin.*|allerg(y|ies)|' +
-    'contraindications?|doctornotes?|health.*)$',
+  '^(.*(password|passwd|secret|token|phone|cookie|credential|apikey|email).*|pass|pin|otp|' +
+    'authori[sz]ation|session.*|imei.*|zpw.*|sdt|msisdn|mobile|tel|content|text|body|messages?|' +
+    'notes?|doctornotes?|skin.*|allerg(y|ies)|contraindications?|health(?!y).*|' +
+    '(before|after)?photos?|images?)$',
 );
 const TOKEN_LIKE = /\b(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{24,}\b/g;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PHONE_LIKE = /(?<![\w-])\+?\d(?:[ .-]?\d){8,14}(?!\w)/g;
+const HEX_ID = /^[0-9a-f]+(-[0-9a-f]+)+$/i; // UUIDs and similar ids are not secrets
+/** Vietnamese numbers: 0 or (+)84, then 9–10 digits, optionally grouped by space, dot or dash. */
+const PHONE_LIKE = /(?<![\w.+-])(?:\+?84|0)[ .-]?\d(?:[ .-]?\d){8,9}(?![\w-])/g;
 export const REDACTED = '[Redacted]';
 const MAX_DEPTH = 6;
 
 /** Masks phone-like digit runs (keeping the last 3 digits) and token-like strings in free text. */
 export const scrub = (text: string): string =>
   text
-    .replace(TOKEN_LIKE, (m) => (UUID.test(m) ? m : REDACTED))
+    .replace(TOKEN_LIKE, (m) => (HEX_ID.test(m) ? m : REDACTED))
     .replace(PHONE_LIKE, (m) => `xxx${m.replace(/\D/g, '').slice(-3)}`);
 
 const isSensitive = (key: string) => SENSITIVE_KEY.test(key.toLowerCase().replace(/[-_]/g, ''));
 
 /** A log-safe copy of `value`. */
 export function redact(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return scrub(value);
   if (value === null || typeof value !== 'object') return value;
   if (depth > MAX_DEPTH) return '[Truncated]';
   if (value instanceof Error) {
@@ -59,7 +65,8 @@ export function redact(value: unknown, depth = 0): unknown {
   if (Array.isArray(value)) return value.map((item) => redact(item, depth + 1));
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
-    out[key] = isSensitive(key) ? REDACTED : redact(item, depth + 1);
+    const hide = isSensitive(key) && typeof item !== 'boolean';
+    out[key] = hide ? REDACTED : redact(item, depth + 1);
   }
   return out;
 }
@@ -79,6 +86,12 @@ export function createLogger(
       timestamp: pino.stdTimeFunctions.isoTime,
       formatters: { level: (label) => ({ level: label }), log: safe, bindings: safe },
       serializers: { err: (err: unknown) => err }, // already made safe by redact()
+      hooks: {
+        logMethod(args, method) {
+          const safeArgs = args.map((a: unknown) => (typeof a === 'string' ? scrub(a) : a));
+          method.apply(this, safeArgs as Parameters<typeof method>);
+        },
+      },
     },
     destination,
   );
@@ -112,6 +125,7 @@ export function requestLogging(logger: Logger): RequestHandler[] {
     req: { method: req.method, route: routeOf(req) },
     res: { statusCode: res.statusCode },
     durationMs: val.durationMs,
+    ...(!res.writableEnded && { aborted: true }), // the client went away first
   });
   const http = pinoHttp<LoggedRequest, ServerResponse>({
     logger,
@@ -129,9 +143,9 @@ export function requestLogging(logger: Logger): RequestHandler[] {
     },
     customSuccessObject: access,
     customErrorObject: (req, res, _err, val) => access(req, res, val),
-    customLogLevel: (req, { statusCode: status }, err) => {
+    customLogLevel: (req, { statusCode: status, writableEnded }, err) => {
       if (err !== undefined || status >= 500) return 'error';
-      if (status >= 400) return 'warn';
+      if (status >= 400 || !writableEnded) return 'warn';
       // Liveness probes (every few seconds) are logged only when they fail.
       return routeOf(req) === '/healthz' ? 'silent' : 'info';
     },
@@ -142,7 +156,7 @@ export function requestLogging(logger: Logger): RequestHandler[] {
   return [http as unknown as RequestHandler, scope];
 }
 
-type Level = 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace';
+type Level = Exclude<LogLevel, 'silent'>;
 const STACK = /\n\s+at /;
 /** Nest's per-module/per-route bootstrap lines: debug, so LOG_LEVEL=info shows only what matters. */
 const NEST_BOOTSTRAP = new Set([
@@ -172,12 +186,12 @@ export class NestPinoLogger implements LoggerService {
       params = params.slice(0, -1);
       if (level === 'info' && NEST_BOOTSTRAP.has(last)) level = 'debug';
     }
-    if (typeof params[0] === 'string' && STACK.test(params[0])) fields.stack = scrub(params[0]);
+    if (typeof params[0] === 'string' && STACK.test(params[0])) fields.stack = params[0];
     let msg: string | undefined;
     if (typeof message === 'object' && message !== null) {
       fields[message instanceof Error ? 'err' : 'data'] = message;
     } else {
-      msg = scrub(String(message));
+      msg = String(message); // scrubbed by the logger's logMethod hook
     }
     (requestScope.getStore() ?? this.logger)[level](fields, msg);
   }
