@@ -10,13 +10,14 @@
 // (ESLint enforces the import boundary).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { Injectable, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
 import { entityKind } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { z } from 'zod';
 import * as schema from '../../db/schema/index.js';
 import { loadAppDatabaseConfig } from '../config/database.js';
+import { createLogger, LOGGER, type Logger } from '../logger/http-logging.js';
 
 /**
  * Query handle given to withTenant's callback, valid only until withTenant settles. The callback
@@ -66,6 +67,8 @@ const activeTx = new AsyncLocalStorage<TxState>();
 
 let pool: pg.Pool | undefined;
 let closed = false;
+/** Pool-level failures: the API's shared pino logger (openDatabase), else a default pino logger. */
+let dbLogger: Pick<Logger, 'error'> | undefined;
 
 // Lazy: importing this module neither reads DB_* nor connects, so DB-free code and tests still run.
 function getPool(): pg.Pool {
@@ -74,9 +77,9 @@ function getPool(): pg.Pool {
     pool = new pg.Pool({ ...loadAppDatabaseConfig(), ...POOL_SETTINGS });
     // An idle client can fail (e.g. Postgres restarts). Without a listener the 'error' event would
     // crash the process; pg already drops that client from the pool. Only the SQLSTATE is logged.
-    pool.on('error', (error: Error & { code?: string }) => {
-      const line = { service: 'api', msg: 'idle database client error', code: error.code };
-      process.stderr.write(`${JSON.stringify(line)}\n`);
+    pool.on('error', (error: Error & { code?: unknown }) => {
+      const code = typeof error.code === 'string' ? error.code : undefined;
+      (dbLogger ??= createLogger('error')).error({ code }, 'idle database client error');
     });
   }
   return pool;
@@ -201,8 +204,9 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
 }
 
 /** Allows withTenant again after closeDatabase (a new pool is created lazily). */
-export function openDatabase(): void {
+export function openDatabase(logger?: Pick<Logger, 'error'>): void {
   closed = false;
+  if (logger !== undefined) dbLogger = logger;
 }
 
 /** Ends the pool; withTenant rejects with DB_CLOSED until openDatabase (idempotent). */
@@ -216,8 +220,10 @@ export async function closeDatabase(): Promise<void> {
 /** Registered in AppModule: the pool lives with the Nest app (init opens, app.close() ends it). */
 @Injectable()
 export class DatabaseLifecycle implements OnModuleInit, OnApplicationShutdown {
+  constructor(@Inject(LOGGER) private readonly logger: Logger) {}
+
   onModuleInit(): void {
-    openDatabase();
+    openDatabase(this.logger);
   }
 
   async onApplicationShutdown(): Promise<void> {

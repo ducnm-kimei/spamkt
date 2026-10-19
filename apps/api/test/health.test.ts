@@ -5,6 +5,7 @@
 // so the four permission cases of definition-of-done §5 (in scope / 403 / 404 / other tenant) do not
 // apply. They start with the first protected endpoint.
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { type AddressInfo, createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -25,18 +26,22 @@ import {
   type INestApplication,
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { sql } from 'drizzle-orm';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { API_PORT, createApp, main, STARTUP_CLOSE_TIMEOUT_MS } from '../src/app.module.js';
 import type { Request } from 'express';
 import { ConfigError, type Env, loadApiConfig } from '../src/platform/config/config.module.js';
+import { DbAccessError } from '../src/platform/db/index.js';
 import { ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
 import {
   createLogger,
   NestPinoLogger,
   REQUEST_ID_HEADER,
+  serializeError,
 } from '../src/platform/logger/http-logging.js';
 import { REDACTED } from '../src/platform/logger/redact.js';
+import { onFreshConnection } from './support/db.js';
 
 // Explicit configuration: tests never depend on the ambient DB_* of the container.
 const SECRET = 'sentinel-Secret-9f3b';
@@ -151,12 +156,13 @@ describe('decorator metadata', () => {
 
 const apiDir = fileURLToPath(new URL('..', import.meta.url));
 /** Runs src/main.ts as the dev image does (without --watch), with only the given environment. */
+const ENTRY_FLAGS = ['--conditions=@spamkt/source', '--import', '@swc-node/register/esm-register'];
 const runEntry = (env: Env) =>
-  spawn(
-    process.execPath,
-    ['--conditions=@spamkt/source', '--import', '@swc-node/register/esm-register', 'src/main.ts'],
-    { cwd: apiDir, env: { PATH: process.env.PATH, ...env }, stdio: ['ignore', 'pipe', 'pipe'] },
-  );
+  spawn(process.execPath, [...ENTRY_FLAGS, 'src/main.ts'], {
+    cwd: apiDir,
+    env: { PATH: process.env.PATH, ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
 
 describe('bootstrap: main()', () => {
   afterEach(() => {
@@ -300,6 +306,39 @@ describe('entry: src/main.ts', () => {
     },
     30_000,
   );
+
+  it('writes out a line logged by a shutdown hook before the re-raised SIGTERM ends it', async () => {
+    // main() with a module whose onApplicationShutdown logs (plain JS: no decorators needed). The
+    // 1 MB of lines before it cannot leave through the async stdout pipe before the signal lands.
+    const script = `
+      import { createApp, main } from './src/app.module.js';
+      const hook = (logger) => () => {
+        for (let i = 0; i < 100; i++) logger.info({ pad: 'x'.repeat(10_000) }, 'filler');
+        logger.info('hook ran');
+      };
+      const probe = (logger) => ({
+        module: class ShutdownProbe {},
+        providers: [{ provide: 'P', useValue: { onApplicationShutdown: hook(logger) } }],
+      });
+      await main({ port: 0, build: (config, logger) => createApp(config, logger, [probe(logger)]) });`;
+    const env = { PATH: process.env.PATH, ...testEnv };
+    const child = spawn(process.execPath, [...ENTRY_FLAGS, '--input-type=module', '-e', script], {
+      cwd: apiDir,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+    try {
+      await vi.waitFor(() => expect(stdout).toContain('"msg":"listening"'), { timeout: 20_000 });
+      const closed = once(child, 'close'); // after the last stdout chunk
+      child.kill('SIGTERM');
+      expect((await closed)[1]).toBe('SIGTERM');
+      expect(stdout).toContain('"msg":"hook ran"');
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -371,6 +410,22 @@ class ProbeController {
   async slow() {
     await new Promise((resolve) => setTimeout(resolve, 300));
     return { ok: true };
+  }
+
+  @Get('db-closed')
+  dbClosed() {
+    throw new DbAccessError('DB_CLOSED');
+  }
+
+  @Get('tx-aborted')
+  txAborted() {
+    throw new DbAccessError('TX_ABORTED');
+  }
+
+  @Get('plain-object')
+  plainObject() {
+    // An SDK-style thrown non-Error: only the allowlisted fields may reach the log.
+    throw { message: 'plain', config: { headers: { authorization: `Bearer ${SECRET}` } } };
   }
 
   @Get('sql')
@@ -595,6 +650,84 @@ describe('HTTP platform', () => {
       expect(accessLine('req-abort')).toMatchObject({ level: 'warn', aborted: true });
     });
 
+    it('serializes any thrown value through the allowlist, causes included', () => {
+      const cause = { password: SECRET, message: 'inner', code: 'E1' };
+      const error = new Error('outer', { cause });
+      expect(serializeError(error)).toMatchObject({
+        type: 'Error',
+        message: 'outer',
+        cause: { type: 'Object', message: 'inner', code: 'E1' },
+      });
+      expect(JSON.stringify(serializeError(error))).not.toContain(SECRET);
+      expect(serializeError(`thrown ${PHONE}`)).toEqual({
+        type: 'string',
+        message: `thrown ${PHONE}`,
+      });
+      expect(serializeError(42)).toEqual({ type: 'number' });
+      const hostile = new Proxy(
+        {},
+        {
+          get: () => {
+            throw new Error('getter');
+          },
+        },
+      );
+      expect(serializeError(hostile)).toEqual({ type: 'Unserializable' });
+      let deep: unknown = 'root';
+      for (let i = 0; i < 10; i++) deep = new Error(`level ${i}`, { cause: deep });
+      expect(JSON.stringify(serializeError(deep)).match(/"type"/g)).toHaveLength(5);
+    });
+
+    it.each([
+      ['log', ['a'], { msg: 'a' }],
+      ['log', ['a', 'Ctx'], { msg: 'a', context: 'Ctx' }],
+      ['log', ['a', 'b-1'], { msg: 'a', context: 'b-1' }], // as ConsoleLogger: trailing string
+      ['log', ['a', 42, 'Ctx'], { msg: 'a', params: [42], context: 'Ctx' }],
+      ['log', ['a', { id: 7 }], { msg: 'a', params: [{ id: 7 }] }],
+      ['warn', ['a', 'b', 'Ctx'], { msg: 'a', params: ['b'], context: 'Ctx' }],
+      ['log', ['a', undefined, 'Ctx'], { msg: 'a', context: 'Ctx' }],
+      ['error', ['a', 'Error: x\n    at f (f.js:1:1)'], { stack: 'Error: x\n    at f (f.js:1:1)' }],
+      ['error', ['a', 'st', 'Ctx'], { msg: 'a', stack: 'st', context: 'Ctx' }],
+      ['error', ['a', undefined, 'Ctx'], { msg: 'a', context: 'Ctx' }],
+      ['error', ['a', 'Ctx'], { msg: 'a', context: 'Ctx' }],
+    ] as const)('NestPinoLogger.%s(%j) keeps ConsoleLogger semantics', (level, args, expected) => {
+      const own = capture();
+      const [message, ...rest] = args as readonly unknown[];
+      new NestPinoLogger(createLogger('info', own))[level](message, ...rest);
+      const line = own.parsed()[0] ?? {};
+      expect(line).toMatchObject(expected);
+      for (const key of ['context', 'params', 'stack'] as const) {
+        if (!(key in expected)) expect(line).not.toHaveProperty(key);
+      }
+    });
+
+    it('logs an idle database client error through the shared logger, SQLSTATE only', async () => {
+      vi.resetModules();
+      const db = await import('../src/platform/db/index.js');
+      const own = capture();
+      db.openDatabase(createLogger('info', own));
+      try {
+        const pid = await db.withTenant(randomUUID(), async (tx) => {
+          const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+          return rows[0]?.pid;
+        });
+        // The connection is idle in the pool now; ending its backend makes pg emit 'error'.
+        await onFreshConnection((query) => query('SELECT pg_terminate_backend($1)', [pid]));
+        await vi.waitFor(() => expect(own.parsed()).toHaveLength(1), { timeout: 5_000 });
+        expect(own.parsed()[0]).toMatchObject({
+          level: 'error',
+          service: 'api',
+          msg: 'idle database client error',
+          code: '57P01',
+        });
+        expect(Object.keys(own.parsed()[0] ?? {}).sort()).toEqual(
+          ['code', 'level', 'msg', 'service', 'time'].sort(),
+        );
+      } finally {
+        await db.closeDatabase();
+      }
+    });
+
     it("keeps Nest's bootstrap chatter out of info, but not its warnings", () => {
       const own = capture();
       const nest = new NestPinoLogger(createLogger('info', own));
@@ -622,8 +755,19 @@ describe('HTTP platform', () => {
     };
 
     it.each([
-      ['/api/nope?x=1', 404, 'NOT_FOUND', 'Not Found', '/api/nope'],
-      [`/customers/by-phone/${PHONE}`, 404, 'NOT_FOUND', 'Not Found', '/customers/by-phone/:param'],
+      ['/api/nope?x=1', 404, 'NOT_FOUND', 'Not Found', '/api/:param'],
+      [`/customers/by-phone/${PHONE}`, 404, 'NOT_FOUND', 'Not Found', '/customers/:param/:param'],
+      ['/customers/lan@spa.vn', 404, 'NOT_FOUND', 'Not Found', '/customers/:param'],
+      ['/khach/nguyen-van-a/', 404, 'NOT_FOUND', 'Not Found', '/khach/:param/'],
+      ['/probe/db-closed', 503, 'SERVICE_UNAVAILABLE', 'Service Unavailable', '/probe/db-closed'],
+      ['/probe/tx-aborted', 500, 'INTERNAL_ERROR', 'Internal Server Error', '/probe/tx-aborted'],
+      [
+        '/probe/plain-object',
+        500,
+        'INTERNAL_ERROR',
+        'Internal Server Error',
+        '/probe/plain-object',
+      ],
       ['/probe/int/x', 400, 'BAD_REQUEST', 'Bad Request', '/probe/int/:n'],
       ['/probe/forbidden', 403, 'FORBIDDEN', 'Forbidden', '/probe/forbidden'],
       ['/probe/boom', 500, 'INTERNAL_ERROR', 'Internal Server Error', '/probe/boom'],
@@ -712,6 +856,16 @@ describe('HTTP platform', () => {
       const foreign = linesOf('req-s3').find((l) => l.msg === 'request failed');
       expect(foreign).toMatchObject({ level: 'error', code: 'INTERNAL_ERROR' });
       expect((foreign?.err as { stack?: string }).stack).toContain('AccessDenied for xxx567');
+
+      // A DbAccessError keeps its stable code in the log only (the client sees INTERNAL_ERROR).
+      await fetch(`${baseUrl}/probe/tx-aborted`, { headers: { 'X-Request-Id': 'req-tx' } });
+      const tx = linesOf('req-tx').find((l) => l.msg === 'request failed');
+      expect(tx).toMatchObject({ code: 'INTERNAL_ERROR', err: { code: 'TX_ABORTED' } });
+
+      await fetch(`${baseUrl}/probe/plain-object`, { headers: { 'X-Request-Id': 'req-obj' } });
+      const plain = linesOf('req-obj').find((l) => l.msg === 'request failed');
+      expect(plain?.err).toEqual({ type: 'Object', message: 'plain' });
+      expect(out.lines.join('')).not.toContain(SECRET);
 
       await fetch(`${baseUrl}/probe/forbidden`, { headers: { 'X-Request-Id': 'req-403' } });
       expect(linesOf('req-403').map((l) => l.msg)).not.toContain('request failed');
