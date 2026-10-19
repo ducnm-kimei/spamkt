@@ -9,21 +9,61 @@ import { extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Hidden directories (.next, .turbo, ...) are skipped too.
-const SKIPPED_DIRS = new Set(['node_modules', '.next', 'tooling', 'dist', 'coverage', 'out']);
+const SKIPPED_DIRS = new Set([
+  'node_modules',
+  '.next',
+  'tooling',
+  'dist',
+  'coverage',
+  'out',
+  'playwright-report',
+  'test-results',
+]);
 const EXTENSIONS = /\.(?:[cm]?[jt]sx?|css|scss|mdx?|html|json|svg|webmanifest)$/;
 const SCRIPT = /\.(?:[cm]?[jt]sx?|mdx)$/;
 const STYLE = /\.(?:css|scss)$/;
 // The only place a colour value may be written: a `--color-*` token in the theme file.
 const TOKEN_FILE = 'app/globals.css';
 const TOKEN_LINE = /^\s*--color-[\w-]+\s*:/;
-const KEYWORDS = new Set(['transparent', 'currentcolor', 'inherit', 'initial', 'unset', 'none']);
+// A bare word is a raw colour only if CSS knows it as one: the 148 named colours plus the system
+// colours. Other words (`text-[larger]`, `border-[thin]`, `stroke: none`, `transparent`) are not.
+const NAMED_COLORS = new Set(
+  `aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown
+  burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan
+  darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid
+  darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet
+  deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro
+  ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki
+  lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow
+  lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray
+  lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine
+  mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise
+  mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab
+  orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru
+  pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown
+  seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan
+  teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen
+  accentcolor accentcolortext activetext buttonborder buttonface buttontext canvas canvastext field
+  fieldtext graytext highlight highlighttext linktext mark marktext selecteditem selecteditemtext
+  visitedtext`.split(/\s+/),
+);
+// Class private members in scripts are not colours: a declaration at the start of a class member
+// (`#cafe = 1;`, `static #bad;`, `#fed?: T`, `get #add() {`) or a brand check (`#cafe in obj`). Uses
+// (`this.#cafe`) are already excluded by HEX. `color: #fff;` in CSS-in-JS is still reported.
+const MEMBER_START =
+  /(?:^|[{};])\s*(?:(?:static|async|get|set|readonly|accessor|declare|override)\s+)*\*?\s*$/;
+const MEMBER_END = /^[?!]?\s*[=;:(]/;
+const BRAND_CHECK = /^\s+in\s/;
+/** @param {string} text @param {number} start @param {number} end */
+const isPrivateMember = (text, start, end) =>
+  BRAND_CHECK.test(text.slice(end)) ||
+  (MEMBER_START.test(text.slice(0, start)) && MEMBER_END.test(text.slice(end)));
 
 // #rgb, #rgba, #rrggbb, #rrggbbaa. Not after a word char, `.`, `$`, `#` or `&` (this.#add, &#123;),
 // not inside href="#…" / to="#…", and not followed by more word characters or a dash (#bead-list).
 const HEX = String.raw`(?<![\w&.$#])(?<!(?:href|to)=\{?["'\x60])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\w-])`;
 const RULES = [
-  // In scripts, a class private member (`#cafe = 1`, `#cafe;`, `#cafe(`, `#cafe?: T`) is not a colour.
-  { files: SCRIPT, re: new RegExp(HEX + String.raw`(?![?!]?\s*[=;:(])`, 'gi') },
+  { files: SCRIPT, re: new RegExp(HEX, 'gi'), privateMembers: true },
   // In stylesheets, an id selector (`#add {`) is not a colour.
   { files: STYLE, re: new RegExp(HEX + String.raw`(?!\s*\{)`, 'gi') },
   { files: /\.(?:md|html|json|svg|webmanifest)$/, re: new RegExp(HEX, 'gi') },
@@ -71,7 +111,9 @@ export function findRawColors(webRoot) {
         for (const rule of rules) {
           if (rule.tokens && tokenLine) continue;
           for (const match of text.matchAll(rule.re)) {
-            if (match[1] && KEYWORDS.has(match[1].toLowerCase())) continue;
+            if (match[1] && !NAMED_COLORS.has(match[1].toLowerCase())) continue;
+            const end = match.index + match[0].length;
+            if (rule.privateMembers && isPrivateMember(text, match.index, end)) continue;
             hits.push({ where: `${name}:${index + 1}:${match.index + 1}`, value: match[0] });
           }
         }

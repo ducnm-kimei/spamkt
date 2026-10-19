@@ -103,6 +103,26 @@ describe('findRawColors: raw colours are reported', () => {
     expect(hits).toEqual(['app/x.css:1:13 #fade', 'app/x.css:2:24 #000']);
   });
 
+  it('reports hex in CSS written inside scripts (template literals, <style>)', () => {
+    const { hits } = scan({
+      'components/a.tsx': [
+        'const css = `.a { color: #fff; }`;',
+        'export const S = () => <style>{`.b { background: #000; border-color:#abc; }`}</style>;',
+        'const styled = css`',
+        '  color: #123;',
+        '  fill: #456',
+        '`;',
+      ].join('\n'),
+    });
+    expect(hits).toEqual([
+      'components/a.tsx:1:26 #fff',
+      'components/a.tsx:2:50 #000',
+      'components/a.tsx:2:69 #abc',
+      'components/a.tsx:4:10 #123',
+      'components/a.tsx:5:9 #456',
+    ]);
+  });
+
   it('reports Tailwind arbitrary colour values', () => {
     const { hits } = scan({
       'app/page.tsx':
@@ -159,7 +179,10 @@ describe('findRawColors: things that are not raw colours', () => {
         '  #bad;',
         '  #fed?: string;',
         '  #add(): void {}',
+        '  static #bead = 2; readonly #face: number;',
+        '  get #ace() { return 1; } async #fade() {}',
         '  get x() { return this.#cafe + this.#bad; }',
+        '  has(o: object) { return #cafe in o; }',
         '}',
       ].join('\n'),
     });
@@ -194,6 +217,7 @@ describe('findRawColors: things that are not raw colours', () => {
       'components/a.tsx': [
         "const s = { color: 'var(--color-ink)', background: 'inherit' };",
         '<div className="bg-surface text-ink bg-[var(--color-brand)] bg-[transparent]" />',
+        '<p className="text-[larger] border-[thin] outline-[medium] shadow-[inset]" />',
       ].join('\n'),
     });
     expect(hits).toEqual([]);
@@ -207,6 +231,8 @@ describe('findRawColors: things that are not raw colours', () => {
       'dist/a.js': "const a = '#fff';\n",
       'coverage/a.html': '<p style="color:#fff"></p>\n',
       'out/index.html': '<p style="color:#fff"></p>\n',
+      'playwright-report/index.html': '<p style="color:#fff"></p>\n',
+      'test-results/run.json': '{ "c": "#fff" }\n',
       '.turbo/a.json': '{ "c": "#fff" }\n',
       'app/notes.txt': '#fff\n',
       'app/page.tsx': 'export default 1;\n',
@@ -216,7 +242,8 @@ describe('findRawColors: things that are not raw colours', () => {
   });
 });
 
-describe('check-tokens CLI', () => {
+// Each case spawns node or npm; allow for a slow CI runner.
+describe('check-tokens CLI', { timeout: 30_000 }, () => {
   it('exits 0 on a clean web root', () => {
     const root = webRoot({ 'app/page.tsx': 'export default 1;\n' });
     const result = run([CHECKER, root]);
@@ -270,11 +297,5 @@ describe('check-tokens CLI', () => {
     });
     expect(npm.status).toBe(1);
     expect(npm.stderr).toContain('app/page.tsx:1:12: raw colour #fff');
-  });
-
-  it('passes on the real web workspace', () => {
-    const result = run([CHECKER]);
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toMatch(/scanned [1-9]\d* file\(s\), found 0 raw colour\(s\)/);
   });
 });

@@ -6,7 +6,7 @@ COMPOSE ?= docker compose
 TOOLS_BUILD ?= --build
 TOOLS   := $(COMPOSE) run --rm $(TOOLS_BUILD) tools
 
-.PHONY: help cook cook-check cook-status up down logs ps shell test lint fmt gen migrate seed web-check zalo-spike zalo-logs zalo-reset clean
+.PHONY: help cook cook-check cook-status up down logs ps shell test lint fmt gen migrate seed web-check web-build zalo-spike zalo-logs zalo-reset clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -46,6 +46,8 @@ seed: ## DEV ONLY: demo tenant at http://demo.spa.localhost (S0-09)
 
 web-check: ## Web: no raw colours, tokens up to date
 	$(TOOLS) npm run check:tokens -w apps/web
+web-build: ## Web: production Next build in the tools container (same as CI)
+	$(COMPOSE) run --rm $(TOOLS_BUILD) -e NEXT_TELEMETRY_DISABLED=1 tools npm run build -w apps/web
 
 zalo-spike: ## Start the Zalo gateway spike (TEST account only, S0-10)
 	$(COMPOSE) --profile zalo up -d --build zalo-gateway
