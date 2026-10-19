@@ -34,11 +34,9 @@ import { ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.
 import {
   createLogger,
   NestPinoLogger,
-  REDACTED,
-  redact,
   REQUEST_ID_HEADER,
-  scrub,
 } from '../src/platform/logger/http-logging.js';
+import { REDACTED } from '../src/platform/logger/redact.js';
 
 // Explicit configuration: tests never depend on the ambient DB_* of the container.
 const SECRET = 'sentinel-Secret-9f3b';
@@ -340,7 +338,7 @@ class ProbeController {
 
   @Get('customers/by-phone/:phone')
   byPhone(@Param('phone') phone: string) {
-    throw new Error(`lookup failed for ${phone}`, { cause: new Error(`token ${TOKEN} expired`) });
+    throw new Error(`lookup failed for ${phone}`, { cause: new Error(`retry ${phone} later`) });
   }
 
   @Get('forbidden')
@@ -361,6 +359,12 @@ class ProbeController {
   @Get('boom')
   boom() {
     throw new Error(`boom ${SECRET}`);
+  }
+
+  @Get('s3')
+  s3() {
+    // A downstream SDK failure carrying a 4xx status: a server error, not the client's.
+    throw Object.assign(new Error(`AccessDenied for ${PHONE}`), { status: 403, statusCode: 403 });
   }
 
   @Get('slow')
@@ -474,7 +478,7 @@ describe('HTTP platform', () => {
       const failure = linesOf('req-path').find((l) => l.msg === 'request failed');
       expect(failure?.err).toMatchObject({
         message: 'lookup failed for xxx567',
-        cause: { message: `token ${REDACTED} expired` },
+        cause: { message: 'retry xxx567 later' },
       });
       expect(out.lines.join('')).not.toMatch(new RegExp(`${PHONE}|${TOKEN}`));
     });
@@ -499,76 +503,15 @@ describe('HTTP platform', () => {
       expect(own.lines.join('')).not.toContain(SECRET);
     });
 
-    it.each([
-      'password',
-      'DB_PASSWORD',
-      'passwd',
-      'clientSecret',
-      'accessToken',
-      'authorization',
-      'Cookie',
-      'set-cookie',
-      'cookies',
-      'api_key',
-      'credentials',
-      'session',
-      'sessionId',
-      'imei',
-      'zpw_enk',
-      'phone',
-      'phoneNumber',
-      'sdt',
-      'msisdn',
-      'content',
-      'text',
-      'body',
-      'message',
-      'messages',
-      'skinCondition',
-      'allergy',
-      'allergies',
-      'contraindications',
-      'doctorNote',
-      'healthNotes',
-      'mobile',
-      'tel',
-      'email',
-      'otp',
-      'pin',
-      'note',
-      'notes',
-      'photo',
-      'beforePhoto',
-      'afterPhotos',
-      'images',
-      'sessionToken',
-      'imeiHash',
-    ])('redacts the key %s at any depth', (key) => {
-      expect(redact({ a: [{ [key]: { v: SECRET } }] })).toEqual({ a: [{ [key]: REDACTED }] });
-    });
-
-    it.each(['msg', 'context', 'requestId', 'statusCode', 'route', 'name', 'healthy', 'pinned'])(
-      'keeps %s',
-      (key) => {
-        expect(redact({ [key]: 'v' })).toEqual({ [key]: 'v' });
-      },
-    );
-
-    it('keeps booleans under sensitive keys (phoneVerified) but not their strings', () => {
-      expect(redact({ phoneVerified: true, phone: PHONE, tel: 84 })).toEqual({
-        phoneVerified: true,
-        phone: REDACTED,
-        tel: REDACTED,
-      });
-    });
-
-    it('scrubs phones in every string: values, nested arrays, messages, Nest objects', () => {
+    it('scrubs phones in values, nested arrays, messages, Nest objects and deep values', () => {
       const own = capture();
       const logger = createLogger('info', own);
+      const deep = { a: { b: { c: { d: { e: { f: { g: { h: { i: 1 } } } } } } } } };
       logger.info({
-        note: `khach goi ${PHONE}`,
         remark: `khach goi ${PHONE}`,
         list: [[`a ${PHONE}`]],
+        dto: new CustomerDto('Lan', PHONE, ['penicillin']),
+        deep,
       });
       logger.info(`sent to ${PHONE}`);
       logger.info({ n: 1 }, `sent to ${PHONE} (%s)`, PHONE);
@@ -576,45 +519,59 @@ describe('HTTP platform', () => {
       new NestPinoLogger(logger).warn(`goi ${PHONE}`, 'Probe');
       expect(own.lines).toHaveLength(5);
       expect(own.lines.join('')).not.toContain(PHONE);
-      expect(own.parsed()[0]).toMatchObject({ remark: 'khach goi xxx567', list: [['a xxx567']] });
+      expect(own.parsed()[0]).toMatchObject({
+        remark: 'khach goi xxx567',
+        list: [['a xxx567']],
+        dto: { name: 'Lan', phone: REDACTED, allergies: REDACTED },
+        deep: { a: { b: { c: { d: { e: { f: { g: '[Truncated]' } } } } } } },
+      });
       expect(own.parsed()[1]?.msg).toBe('sent to xxx567');
     });
 
-    it('redacts class instances, nested errors, collections and deep values', () => {
-      const deep = { a: { b: { c: { d: { e: { f: { g: { h: 1 } } } } } } } };
-      const aggregate = new AggregateError([new Error(`call ${PHONE}`)], 'all failed');
-      expect(
-        redact({
-          dto: new CustomerDto('Lan', PHONE, ['penicillin']),
-          failure: aggregate,
-          map: new Map([['k', SECRET]]),
-          set: new Set([SECRET]),
-          deep,
-        }),
-      ).toMatchObject({
-        dto: { name: 'Lan', phone: REDACTED, allergies: REDACTED },
-        failure: { type: 'AggregateError', errors: [{ message: 'call xxx567' }] },
-        map: '[Map 1]',
-        set: '[Set 1]',
-        deep: { a: { b: { c: { d: { e: { f: '[Truncated]' } } } } } },
+    it('scrubs msg taken from an Error logged without a message', () => {
+      const own = capture();
+      const logger = createLogger('info', own);
+      const error = new Error(`Zalo user ${PHONE} not found`);
+      new NestPinoLogger(logger).error(error);
+      logger.error(error);
+      logger.error({ err: new AggregateError([new Error(`call ${PHONE}`)]) });
+      expect(own.lines).toHaveLength(3);
+      expect(own.lines.join('')).not.toContain(PHONE);
+      const [nest, direct, aggregate] = own.parsed();
+      expect(nest).toMatchObject({ msg: 'Zalo user xxx567 not found', level: 'error' });
+      expect(direct).toMatchObject({ msg: 'Zalo user xxx567 not found' });
+      expect(direct?.err).toMatchObject({ type: 'Error', message: 'Zalo user xxx567 not found' });
+      expect(aggregate?.err).toMatchObject({
+        type: 'AggregateError',
+        errors: [{ message: 'call xxx567' }],
       });
     });
 
+    it.each(['%j', '%o', '%O'])('redacts objects interpolated with %s', (format) => {
+      const own = capture();
+      // A runtime format string: pino's typings only check literal ones.
+      const logger = createLogger('info', own);
+      const info = logger.info.bind(logger) as (...args: unknown[]) => void;
+      info(`send ${format}`, { phone: PHONE, cookie: SECRET, to: `+84 ${PHONE.slice(1)}` });
+      info({ n: 1 }, `send ${format}`, { vapidPrivateKey: SECRET });
+      const output = own.lines.join('');
+      expect(output).not.toContain(PHONE);
+      expect(output).not.toContain(PHONE.slice(1));
+      expect(output).not.toContain(SECRET);
+      expect(own.parsed()[0]?.msg).toContain(REDACTED);
+    });
+
     it.each([
-      ['0901234567', 'xxx567'],
-      ['+84 901 234 567', 'xxx567'],
-      ['090.123.4567', 'xxx567'],
-      ['84901234567', 'xxx567'],
-      ['ban 02838123456.', 'ban xxx456.'],
-      [`jwt ${TOKEN}.x`, `jwt ${REDACTED}.x`],
-      ['msgId 7461234567890', 'msgId 7461234567890'],
-      ['at 1760000000000 ms', 'at 1760000000000 ms'],
-      ['id 01928374-5612-7abc-8def-0123456789ab', 'id 01928374-5612-7abc-8def-0123456789ab'],
-      ['id 0190F3E2-7A1B-7C3D-8E4F-123456789ABC', 'id 0190F3E2-7A1B-7C3D-8E4F-123456789ABC'],
-      ['at f (/repo/a.ts:123:45)', 'at f (/repo/a.ts:123:45)'],
-      ['2026-10-19T06:12:20.215Z', '2026-10-19T06:12:20.215Z'],
-    ])('scrubs %s', (text, expected) => {
-      expect(scrub(text)).toBe(expected);
+      ['ULID', '01ARZ3NDEKTSV4RRFFQ69G5FAV'],
+      ['W3C trace id', '4bf92f3577b34da6a3ce929d0e0e4736'],
+      ['dashless UUIDv7', '0190f3e27a1b7c3d8e4f123456789abc'],
+    ])('keeps an accepted %s request id intact in every line', async (_name, id) => {
+      const res = await fetch(`${baseUrl}/probe/log`, { headers: { 'X-Request-Id': id } });
+      expect(res.headers.get(REQUEST_ID_HEADER)).toBe(id);
+      // The handler's line and the access line both carry the id unchanged.
+      expect(linesOf(id).map((l) => l.msg)).toEqual(expect.arrayContaining(['handler ran']));
+      expect(accessLine(id)).toBeDefined();
+      expect(out.lines.join('')).not.toContain(`"requestId":"${REDACTED}"`);
     });
 
     it('logs a request the client aborted as warn with aborted: true', async () => {
@@ -662,6 +619,7 @@ describe('HTTP platform', () => {
       ['/probe/forbidden', 403, 'FORBIDDEN', 'Forbidden', '/probe/forbidden'],
       ['/probe/boom', 500, 'INTERNAL_ERROR', 'Internal Server Error', '/probe/boom'],
       ['/probe/sql', 500, 'INTERNAL_ERROR', 'Internal Server Error', '/probe/sql'],
+      ['/probe/s3', 500, 'INTERNAL_ERROR', 'Internal Server Error', '/probe/s3'],
       ['/probe/coded-500', 500, 'PROBE_FAILED', 'Internal Server Error', '/probe/coded-500'],
     ])('%s → %i %s', async (path, status, code, title, instance) => {
       const { res, body } = await problemOf(path, { headers: { 'X-Request-Id': 'req-42' } });
@@ -740,6 +698,11 @@ describe('HTTP platform', () => {
       expect((failure?.err as { stack?: string }).stack).toContain(SQL);
       expect(out.lines.join('')).not.toContain(PHONE); // the driver's `detail` is not logged
       expect(accessLine('req-500')).toMatchObject({ level: 'error', res: { statusCode: 500 } });
+
+      await fetch(`${baseUrl}/probe/s3`, { headers: { 'X-Request-Id': 'req-s3' } });
+      const foreign = linesOf('req-s3').find((l) => l.msg === 'request failed');
+      expect(foreign).toMatchObject({ level: 'error', code: 'INTERNAL_ERROR' });
+      expect((foreign?.err as { stack?: string }).stack).toContain('AccessDenied for xxx567');
 
       await fetch(`${baseUrl}/probe/forbidden`, { headers: { 'X-Request-Id': 'req-403' } });
       expect(linesOf('req-403').map((l) => l.msg)).not.toContain('request failed');

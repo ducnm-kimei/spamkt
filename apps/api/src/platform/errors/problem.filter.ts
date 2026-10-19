@@ -39,10 +39,13 @@ function classify(error: unknown): Classified {
     }
     return { status };
   }
-  // Express/router/body-parser errors carry a status; only their 4xx status is used, never the text.
-  const { status, statusCode } = (error ?? {}) as { status?: unknown; statusCode?: unknown };
-  const client = typeof status === 'number' ? status : statusCode;
-  return { status: typeof client === 'number' && client >= 400 && client < 500 ? client : 500 };
+  // Framework errors raised before a handler: body-parser (http-errors with `expose`) and the
+  // router's undecodable path parameter (a URIError). Only their 4xx status is used, never the text.
+  // Any other error is a server failure, whatever status it carries (an S3 403, a gateway 404...).
+  const { status, expose } = (error ?? {}) as { status?: unknown; expose?: unknown };
+  const framework = expose === true || error instanceof URIError;
+  const client = framework && typeof status === 'number' && status >= 400 && status < 500;
+  return { status: client ? status : 500 };
 }
 
 export function toProblem(error: unknown, req: Request): Problem {
