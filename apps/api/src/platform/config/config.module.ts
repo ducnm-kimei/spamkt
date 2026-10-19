@@ -6,7 +6,7 @@
 //
 // Variables: NODE_ENV (development | test | production; unset or empty = production), DB_HOST,
 // DB_PORT (default 5432), DB_NAME, DB_USER (default and only value spa_app), DB_PASSWORD (never a
-// default), LOG_LEVEL (fatal | error | warn | info | debug | trace | silent; default info). Only an
+// default), LOG_LEVEL (fatal|error|warn|info|debug|trace|silent, any case; default info). Only an
 // explicit NODE_ENV=development|test adds DB_HOST=postgres and DB_NAME=spamkt, so
 // a deployment that forgets NODE_ENV never points at the dev database. The HTTP port is not
 // configurable: the topology fixes it (Caddy upstream, healthcheck, EXPOSE 3000). Errors name the
@@ -82,7 +82,7 @@ export function loadApiConfig(env: Env = processEnv()): ApiConfig {
     if (value !== undefined && value !== '') effective[key] = value;
   }
 
-  const logLevel = logLevelSchema.safeParse(effective.LOG_LEVEL);
+  const logLevel = logLevelSchema.safeParse(effective.LOG_LEVEL?.toLowerCase());
   let bad: readonly string[] = logLevel.success ? [] : ['LOG_LEVEL'];
   try {
     const { password, ...location } = loadAppDatabaseConfig(effective);

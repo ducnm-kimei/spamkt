@@ -9,8 +9,8 @@
 // - Unknown errors become 500 INTERNAL_ERROR. The requestId lets support find the log line.
 import { STATUS_CODES } from 'node:http';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
-import type { NextFunction, Request, Response } from 'express';
-import { type Logger, requestIdOf } from '../logger/http-logging.js';
+import type { Request, Response } from 'express';
+import { type Logger, requestIdOf, routeOf } from '../logger/http-logging.js';
 
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
 
@@ -78,7 +78,7 @@ export function toProblem(error: unknown, req: Request): Problem {
     title: STATUS_CODES[status] ?? (status < 500 ? 'Client Error' : 'Internal Server Error'),
     status,
     code: classified.code ?? fallback,
-    instance: (req.originalUrl || req.url).split('?')[0] ?? '',
+    instance: routeOf(req), // the route pattern: never raw ids, phones or tokens
     requestId: requestIdOf(req),
   };
   if (classified.detail !== undefined) problem.detail = classified.detail;
@@ -101,7 +101,7 @@ export function sendProblem(error: unknown, req: Request, res: Response, fallbac
     .send(JSON.stringify(problem));
 }
 
-/** Global Nest filter: every exception thrown by routing, guards, pipes or handlers. */
+/** Global Nest filter: every exception from routing, body parsing, guards, pipes or handlers. */
 @Catch()
 export class ProblemFilter implements ExceptionFilter {
   constructor(private readonly logger: Logger) {}
@@ -111,11 +111,3 @@ export class ProblemFilter implements ExceptionFilter {
     sendProblem(exception, http.getRequest<Request>(), http.getResponse<Response>(), this.logger);
   }
 }
-
-/** Express error middleware, after all routes: errors raised before Nest (e.g. malformed JSON). */
-export const problemErrorHandler =
-  (logger: Logger) =>
-  // Express recognizes an error handler by its four parameters.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  (error: unknown, req: Request, res: Response, _next: NextFunction) =>
-    sendProblem(error, req, res, logger);

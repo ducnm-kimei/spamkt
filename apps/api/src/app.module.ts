@@ -11,13 +11,14 @@ import {
   loadApiConfig,
   processEnv,
 } from './platform/config/config.module.js';
-import { ProblemFilter, problemErrorHandler } from './platform/errors/problem.filter.js';
+import { ProblemFilter } from './platform/errors/problem.filter.js';
 import {
   createLogger,
   type DestinationStream,
   type Logger,
   NestPinoLogger,
   requestLogging,
+  stdoutDestination,
 } from './platform/logger/http-logging.js';
 
 export interface Liveness {
@@ -49,7 +50,7 @@ export const API_PORT = 3000;
  * validated configuration is provided globally (API_CONFIG); tests pass an explicit one, may pass
  * a logger writing to a capture stream and extra modules (probe routes). Nest's own logs, the per-request access line and
  * 5xx errors all go through that one pino logger as JSON. Requests get an X-Request-Id before any
- * route; errors become application/problem+json, including those raised before Nest (bad JSON).
+ * route; every error becomes application/problem+json.
  */
 export async function createApp(
   config: ApiConfig,
@@ -65,9 +66,6 @@ export async function createApp(
   app.disable('x-powered-by');
   app.use(...requestLogging(logger));
   app.useGlobalFilters(new ProblemFilter(logger));
-  // Routes are registered on init; the error handler must come after them.
-  await app.init();
-  app.use(problemErrorHandler(logger));
   return app;
 }
 
@@ -95,7 +93,7 @@ export const STARTUP_CLOSE_TIMEOUT_MS = 2_000;
 export async function main({
   env = processEnv(),
   port = API_PORT,
-  destination,
+  destination = stdoutDestination(),
   build = createApp,
   exit = (code) => process.exit(code),
 }: MainOptions = {}): Promise<NestExpressApplication | undefined> {
@@ -116,6 +114,8 @@ export async function main({
     logger ??= createLogger('info', destination);
     if (error instanceof ConfigError) logger.fatal({ err: error.message }, 'startup failed');
     else logger.fatal({ err: error }, 'startup failed');
+    // The stdout destination is buffered: write the line out before exit() drops it.
+    (destination as { flushSync?: () => void }).flushSync?.();
     if (app !== undefined) {
       let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<void>((resolve) => {

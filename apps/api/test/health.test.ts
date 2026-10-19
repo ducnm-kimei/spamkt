@@ -1,4 +1,5 @@
-// Bootstrap (main() in app.module.ts) and entry (src/main.ts) tests are at the end of this file.
+// Bootstrap (main() in app.module.ts) and entry (src/main.ts) tests come next, then the HTTP
+// platform (request id, logging, redaction, problem responses) at the end of this file.
 // HTTP test against a real Nest server listening on an ephemeral loopback port (no external calls).
 // /healthz is a public, tenant-free liveness probe: it reads no tenant data and has no permission,
 // so the four permission cases of definition-of-done §5 (in scope / 403 / 404 / other tenant) do not
@@ -9,9 +10,13 @@ import { type AddressInfo, createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import 'reflect-metadata';
 import {
+  ConflictException,
   Controller,
+  ForbiddenException,
   Get,
   Injectable,
+  InternalServerErrorException,
+  Logger,
   Module,
   Param,
   ParseIntPipe,
@@ -19,10 +24,17 @@ import {
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { API_PORT, createApp, main, STARTUP_CLOSE_TIMEOUT_MS } from '../src/app.module.js';
-import { type Env, loadApiConfig } from '../src/platform/config/config.module.js';
-import { createLogger } from '../src/platform/logger/http-logging.js';
+import { ConfigError, type Env, loadApiConfig } from '../src/platform/config/config.module.js';
+import {
+  createLogger,
+  NestPinoLogger,
+  REDACTED,
+  redact,
+  REQUEST_ID_HEADER,
+  scrub,
+} from '../src/platform/logger/http-logging.js';
 
 // Explicit configuration: tests never depend on the ambient DB_* of the container.
 const SECRET = 'sentinel-Secret-9f3b';
@@ -271,4 +283,360 @@ describe('entry: src/main.ts', () => {
     },
     30_000,
   );
+});
+
+// ---------------------------------------------------------------------------------------------
+// HTTP platform: request correlation, JSON logs with redaction, and RFC 9457 problem responses.
+// createApp() with probe routes (test-only, no tenant data); logs captured from the pino stream.
+const PHONE = '0901234567';
+const TOKEN = 'bk7Qz2xLm9Pw4Rt8Yv3Nc6Hd'; // a booking-link-like token
+const SQL =
+  'duplicate key value violates unique constraint "customers_pkey" SELECT * FROM customers';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+class CustomerDto {
+  constructor(
+    readonly name: string,
+    readonly phone: string,
+    readonly allergies: string[],
+  ) {}
+}
+
+@Controller('probe')
+class ProbeController {
+  private readonly log = new Logger('Probe');
+
+  @Get('log')
+  logged() {
+    this.log.log('handler ran');
+    this.log.log({ user: { password: SECRET, phone: PHONE, profile: { apiKey: SECRET } } });
+    this.log.warn({ headers: { authorization: `Bearer ${SECRET}`, cookie: `sid=${SECRET}` } });
+    return { ok: true };
+  }
+
+  @Get('int/:n')
+  int(@Param('n', ParseIntPipe) n: number) {
+    return { n };
+  }
+
+  @Get('customers/by-phone/:phone')
+  byPhone(@Param('phone') phone: string) {
+    throw new Error(`lookup failed for ${phone}`, { cause: new Error(`token ${TOKEN} expired`) });
+  }
+
+  @Get('forbidden')
+  forbidden() {
+    throw new ForbiddenException(`internal reason ${SECRET}`);
+  }
+
+  @Get('conflict')
+  conflict() {
+    throw new ConflictException({ code: 'SLOT_TAKEN', detail: 'Khung giờ này vừa có người đặt.' });
+  }
+
+  @Get('coded-500')
+  coded500() {
+    throw new InternalServerErrorException({ code: 'PROBE_FAILED', detail: `oops ${SECRET}` });
+  }
+
+  @Get('boom')
+  boom() {
+    throw new Error(`boom ${SECRET}`);
+  }
+
+  @Get('sql')
+  async sql() {
+    await Promise.resolve();
+    throw Object.assign(new Error(SQL), { code: '23505', detail: `Key (phone)=(${PHONE})` });
+  }
+}
+
+@Module({ controllers: [ProbeController] })
+class ProbeModule {}
+
+describe('HTTP platform', () => {
+  const config = loadApiConfig({ ...testEnv, LOG_LEVEL: 'DEBUG' });
+  const out = capture();
+  let app: NestExpressApplication;
+  let baseUrl: string;
+
+  beforeAll(async () => {
+    app = await createApp(config, createLogger(config.logLevel, out), [ProbeModule]);
+    await app.listen(0, '127.0.0.1');
+    baseUrl = urlOf(app);
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  beforeEach(() => {
+    out.lines.length = 0;
+  });
+
+  /** The log lines of one request. */
+  const linesOf = (requestId: string) => out.parsed().filter((l) => l.requestId === requestId);
+  const accessLine = (requestId: string) => linesOf(requestId).find((l) => 'durationMs' in l);
+
+  describe('request id', () => {
+    it('generates a UUID, echoes it and binds it to every log line of the request', async () => {
+      const res = await fetch(`${baseUrl}/probe/log`);
+      const id = res.headers.get(REQUEST_ID_HEADER) ?? '';
+      expect(id).toMatch(UUID);
+      expect(linesOf(id).find((l) => l.msg === 'handler ran')).toMatchObject({ context: 'Probe' });
+      expect(accessLine(id)).toMatchObject({
+        level: 'info',
+        service: 'api',
+        req: { method: 'GET', route: '/probe/log' },
+        res: { statusCode: 200 },
+      });
+    });
+
+    it('accepts a sane incoming X-Request-Id', async () => {
+      const headers = { 'X-Request-Id': 'abc-1.2:3_x' };
+      const res = await fetch(`${baseUrl}/probe/log`, { headers });
+      expect(res.headers.get(REQUEST_ID_HEADER)).toBe('abc-1.2:3_x');
+      expect(accessLine('abc-1.2:3_x')).toBeDefined();
+    });
+
+    it.each([
+      ['spaces', 'a b'],
+      ['too long', 'x'.repeat(129)],
+      ['injection', 'abc\\"}{"level":"fatal'],
+      ['several values', 'a, b'],
+    ])('replaces an invalid id (%s)', async (_name, value) => {
+      const res = await fetch(`${baseUrl}/healthz`, { headers: { 'X-Request-Id': value } });
+      expect(res.headers.get(REQUEST_ID_HEADER)).toMatch(UUID);
+    });
+
+    it('replaces a repeated header', async () => {
+      const headers = new Headers([
+        ['X-Request-Id', 'one'],
+        ['X-Request-Id', 'two'],
+      ]);
+      const res = await fetch(`${baseUrl}/healthz`, { headers });
+      expect(res.headers.get(REQUEST_ID_HEADER)).toMatch(UUID);
+    });
+  });
+
+  describe('logging', () => {
+    it('writes JSON lines only, without secrets, phones, headers, query values or bodies', async () => {
+      await fetch(`${baseUrl}/probe/log?phone=${PHONE}&token=${SECRET}`, {
+        headers: { Authorization: `Bearer ${SECRET}`, Cookie: `sid=${SECRET}`, 'X-Body': 'x' },
+      });
+      await fetch(`${baseUrl}/probe/boom`);
+      const body = JSON.stringify({ password: SECRET, phone: PHONE });
+      const json = { 'Content-Type': 'application/json' };
+      await fetch(`${baseUrl}/healthz`, { method: 'POST', body, headers: json });
+      expect(out.lines.length).toBeGreaterThan(3);
+      const output = out.lines.join('');
+      expect(output).not.toContain(PHONE);
+      expect(output).toContain(REDACTED);
+      // The only occurrence allowed is the server-side 500 log of /probe/boom (its own message).
+      expect(output.replaceAll(`boom ${SECRET}`, '')).not.toContain(SECRET);
+      // Header values never appear; header names only where a handler logged them (redacted).
+      expect(output).not.toMatch(/Bearer|sid=|x-body|"query"|"headers":\{"(?!authorization)/i);
+    });
+
+    it('logs route patterns, never raw path params', async () => {
+      const headers = { 'X-Request-Id': 'req-path' };
+      await fetch(`${baseUrl}/probe/customers/by-phone/${PHONE}`, { headers });
+      await fetch(`${baseUrl}/book/${TOKEN}?x=1`, { headers: { 'X-Request-Id': 'req-book' } });
+      expect(accessLine('req-path')).toMatchObject({
+        req: { route: '/probe/customers/by-phone/:phone' },
+      });
+      expect(accessLine('req-book')).toMatchObject({ req: { route: '/book/:param' } });
+      const failure = linesOf('req-path').find((l) => l.msg === 'request failed');
+      expect(failure?.err).toMatchObject({
+        message: 'lookup failed for xxx567',
+        cause: { message: `token ${REDACTED} expired` },
+      });
+      expect(out.lines.join('')).not.toMatch(new RegExp(`${PHONE}|${TOKEN}`));
+    });
+
+    it('logs failed /healthz requests, not successful ones', async () => {
+      await fetch(`${baseUrl}/healthz`, { headers: { 'X-Request-Id': 'hz-ok' } });
+      await fetch(`${baseUrl}/healthz`, { method: 'POST', headers: { 'X-Request-Id': 'hz-404' } });
+      expect(accessLine('hz-ok')).toBeUndefined();
+      expect(accessLine('hz-404')).toMatchObject({ level: 'warn', req: { route: '/healthz' } });
+    });
+
+    it('never serializes the database password of a logged config', () => {
+      const own = capture();
+      const logger = createLogger('info', own);
+      logger.info({ config }, 'config');
+      logger.info({
+        db: { ...config.database },
+        DB_PASSWORD: SECRET,
+        nested: [{ secretKey: SECRET }],
+      });
+      expect(own.lines).toHaveLength(2);
+      expect(own.lines.join('')).not.toContain(SECRET);
+    });
+
+    it.each([
+      'password',
+      'DB_PASSWORD',
+      'passwd',
+      'clientSecret',
+      'accessToken',
+      'authorization',
+      'Cookie',
+      'set-cookie',
+      'cookies',
+      'api_key',
+      'credentials',
+      'session',
+      'sessionId',
+      'imei',
+      'zpw_enk',
+      'phone',
+      'phoneNumber',
+      'sdt',
+      'msisdn',
+      'content',
+      'text',
+      'body',
+      'message',
+      'messages',
+      'skinCondition',
+      'allergy',
+      'allergies',
+      'contraindications',
+      'doctorNote',
+      'healthNotes',
+    ])('redacts the key %s at any depth', (key) => {
+      expect(redact({ a: [{ [key]: { v: SECRET } }] })).toEqual({ a: [{ [key]: REDACTED }] });
+    });
+
+    it.each(['msg', 'context', 'requestId', 'statusCode', 'route', 'name'])('keeps %s', (key) => {
+      expect(redact({ [key]: 'v' })).toEqual({ [key]: 'v' });
+    });
+
+    it('redacts class instances, nested errors, collections and deep values', () => {
+      const deep = { a: { b: { c: { d: { e: { f: { g: { h: 1 } } } } } } } };
+      const aggregate = new AggregateError([new Error(`call ${PHONE}`)], 'all failed');
+      expect(
+        redact({
+          dto: new CustomerDto('Lan', PHONE, ['penicillin']),
+          failure: aggregate,
+          map: new Map([['k', SECRET]]),
+          set: new Set([SECRET]),
+          deep,
+        }),
+      ).toMatchObject({
+        dto: { name: 'Lan', phone: REDACTED, allergies: REDACTED },
+        failure: { type: 'AggregateError', errors: [{ message: 'call xxx567' }] },
+        map: '[Map 1]',
+        set: '[Set 1]',
+        deep: { a: { b: { c: { d: { e: { f: '[Truncated]' } } } } } },
+      });
+    });
+
+    it.each([
+      ['0901234567', 'xxx567'],
+      ['+84 901 234 567', 'xxx567'],
+      ['090.123.4567', 'xxx567'],
+      [`jwt ${TOKEN}.x`, `jwt ${REDACTED}.x`],
+      ['id 0190f3e2-7a1b-7c3d-8e4f-123456789abc', 'id 0190f3e2-7a1b-7c3d-8e4f-123456789abc'],
+      ['at f (/repo/a.ts:68:11)', 'at f (/repo/a.ts:68:11)'],
+    ])('scrubs %s', (text, expected) => {
+      expect(scrub(text)).toBe(expected);
+    });
+
+    it("keeps Nest's bootstrap chatter out of info, but not its warnings", () => {
+      const own = capture();
+      const nest = new NestPinoLogger(createLogger('info', own));
+      nest.log('Mapped {/healthz, GET} route', 'RouterExplorer');
+      nest.warn('something odd', 'RouterExplorer');
+      nest.log('Nest application successfully started', 'NestApplication');
+      expect(own.parsed().map((l) => [l.level, l.msg])).toEqual([
+        ['warn', 'something odd'],
+        ['info', 'Nest application successfully started'],
+      ]);
+    });
+  });
+
+  describe('problem responses', () => {
+    const problemOf = async (path: string, init?: RequestInit) => {
+      const res = await fetch(`${baseUrl}${path}`, init);
+      expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json\b/);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      const text = await res.text();
+      expect(text).not.toContain(SECRET);
+      expect(text).not.toMatch(
+        /\bat \S+:\d+|SELECT|constraint|Error:|Cannot GET|Validation failed/,
+      );
+      return { res, body: JSON.parse(text) as Record<string, unknown> };
+    };
+
+    it.each([
+      ['/api/nope?x=1', 404, 'NOT_FOUND', 'Not Found', '/api/nope'],
+      [`/customers/by-phone/${PHONE}`, 404, 'NOT_FOUND', 'Not Found', '/customers/by-phone/:param'],
+      ['/probe/int/x', 400, 'BAD_REQUEST', 'Bad Request', '/probe/int/:n'],
+      ['/probe/forbidden', 403, 'FORBIDDEN', 'Forbidden', '/probe/forbidden'],
+      ['/probe/boom', 500, 'INTERNAL_ERROR', 'Internal Server Error', '/probe/boom'],
+      ['/probe/sql', 500, 'INTERNAL_ERROR', 'Internal Server Error', '/probe/sql'],
+      ['/probe/coded-500', 500, 'PROBE_FAILED', 'Internal Server Error', '/probe/coded-500'],
+    ])('%s → %i %s', async (path, status, code, title, instance) => {
+      const { res, body } = await problemOf(path, { headers: { 'X-Request-Id': 'req-42' } });
+      expect(res.status).toBe(status);
+      expect(res.headers.get(REQUEST_ID_HEADER)).toBe('req-42');
+      const problem = { type: 'about:blank', title, status, code, instance, requestId: 'req-42' };
+      expect(body).toEqual(problem);
+    });
+
+    it('keeps an explicit business code and its client-facing detail', async () => {
+      const { res, body } = await problemOf('/probe/conflict');
+      expect(res.status).toBe(409);
+      expect(body).toMatchObject({ code: 'SLOT_TAKEN', detail: 'Khung giờ này vừa có người đặt.' });
+      expect(body.requestId).toBe(res.headers.get(REQUEST_ID_HEADER));
+    });
+
+    it('answers malformed JSON (rejected by the body parser) as a 400 problem', async () => {
+      const { res, body } = await problemOf('/healthz', {
+        method: 'POST',
+        body: `{"password":"${SECRET}"`,
+        headers: { 'Content-Type': 'application/json' },
+      });
+      expect(res.status).toBe(400);
+      const requestId = res.headers.get(REQUEST_ID_HEADER);
+      expect(body).toMatchObject({ code: 'BAD_REQUEST', requestId });
+    });
+
+    it('logs 5xx with stack and requestId server side; 4xx without an error entry', async () => {
+      await fetch(`${baseUrl}/probe/sql`, { headers: { 'X-Request-Id': 'req-500' } });
+      const failure = linesOf('req-500').find((l) => l.msg === 'request failed');
+      expect(failure).toMatchObject({ level: 'error', code: 'INTERNAL_ERROR' });
+      expect(failure?.err).toMatchObject({ type: 'Error', code: '23505' });
+      expect((failure?.err as { stack?: string }).stack).toContain(SQL);
+      expect(out.lines.join('')).not.toContain(PHONE); // the driver's `detail` is not logged
+      expect(accessLine('req-500')).toMatchObject({ level: 'error', res: { statusCode: 500 } });
+
+      await fetch(`${baseUrl}/probe/forbidden`, { headers: { 'X-Request-Id': 'req-403' } });
+      expect(linesOf('req-403').map((l) => l.msg)).not.toContain('request failed');
+      expect(accessLine('req-403')).toMatchObject({ level: 'warn', res: { statusCode: 403 } });
+    });
+  });
+
+  describe('LOG_LEVEL', () => {
+    it.each([
+      [undefined, 'info'],
+      ['silent', 'silent'],
+      ['DEBUG', 'debug'],
+    ])('%s → %s', (value, level) => {
+      expect(loadApiConfig({ ...testEnv, LOG_LEVEL: value }).logLevel).toBe(level);
+    });
+
+    it('reports an invalid level with the other invalid variables, without values', () => {
+      const env = { ...testEnv, DB_PORT: 'x', LOG_LEVEL: SECRET };
+      expect(() => loadApiConfig(env)).toThrow(ConfigError);
+      try {
+        loadApiConfig(env);
+      } catch (error) {
+        expect((error as ConfigError).invalid).toEqual(['DB_PORT', 'LOG_LEVEL']);
+        expect((error as Error).message).not.toContain(SECRET);
+      }
+    });
+  });
 });
