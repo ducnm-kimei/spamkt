@@ -20,7 +20,7 @@ const KEY = Buffer.from(KEY_TEXT).toString('base64');
 const KEY_FORMS = [KEY_TEXT, KEY, Buffer.from(KEY_TEXT).toString('hex')];
 
 const config = loadApiConfig({
-  NODE_ENV: 'production',
+  NODE_ENV: 'test', // inline keys are development/test only
   DB_HOST: 'db',
   DB_NAME: 'spamkt',
   DB_PASSWORD: 'unused-by-provider',
@@ -91,7 +91,7 @@ describe('fingerprint (key check value)', () => {
   const withKey = (text: string, version = '3') =>
     new ConfigKeyProvider(
       loadApiConfig({
-        NODE_ENV: 'production',
+        NODE_ENV: 'test', // inline keys are development/test only
         DB_HOST: 'db',
         DB_NAME: 'spamkt',
         DB_PASSWORD: 'unused-by-provider',

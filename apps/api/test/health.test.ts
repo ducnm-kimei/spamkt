@@ -191,7 +191,9 @@ describe('bootstrap: main()', () => {
     const [line, error] = lines[0] ?? ['', false];
     expect(error).toBe(true);
     expect(JSON.parse(line)).toMatchObject({ service: 'api', msg: 'startup failed' });
-    expect(line).toMatch(/missing DB_NAME; invalid DB_PORT, CRYPTO_MASTER_KEY\)/);
+    expect(line).toContain(
+      'missing DB_NAME; invalid DB_PORT, CRYPTO_MASTER_KEY (production accepts only CRYPTO_MASTER_KEY_FILE))',
+    );
     expect(line).not.toContain(SECRET);
   });
 
@@ -233,7 +235,7 @@ describe('entry: src/main.ts', () => {
     const [code] = (await once(child, 'exit')) as [number | null];
     expect(code).toBe(1);
     expect(stderr).toContain(
-      'missing DB_HOST, DB_NAME, CRYPTO_MASTER_KEY_VERSION; missing one of CRYPTO_MASTER_KEY, CRYPTO_MASTER_KEY_FILE)',
+      'missing DB_HOST, DB_NAME, CRYPTO_MASTER_KEY_VERSION, CRYPTO_MASTER_KEY_FILE)',
     );
     expect(stderr).not.toContain(SECRET);
   }, 30_000);

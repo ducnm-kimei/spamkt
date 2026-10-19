@@ -12,16 +12,15 @@
 // variables, never their values. Migrator credentials are never part of the runtime configuration.
 // Master-key variables (CRYPTO_MASTER_KEY, CRYPTO_MASTER_KEY_FILE, CRYPTO_MASTER_KEY_VERSION) are
 // parsed by crypto.ts and validated here with the rest, so one error lists every bad variable.
-// When the environment is the real process.env, CRYPTO_MASTER_KEY is removed from it once read. That
-// keeps the key from children spawned later with the default env and from in-process dumps of
-// process.env (error reporters, diagnostics). It does not change /proc/<pid>/environ (the kernel's
-// copy taken at exec), the container config shown by `docker inspect`, or other secrets such as
-// DB_PASSWORD; production should therefore use CRYPTO_MASTER_KEY_FILE. Because the variable is
-// gone, the master-key result of a scrubbed environment is cached per environment object: a second
-// loadApiConfig(process.env) reuses the first key (or the first error) and never falls back to the
-// dev key.
+// When the environment is the real process.env, CRYPTO_MASTER_KEY is removed from it on every load,
+// successful or not (even an invalid NODE_ENV), so children spawned later with the default env and
+// in-process dumps (error reporters, diagnostics) never see it. It does not change
+// /proc/<pid>/environ or `docker inspect`, which is why production accepts only
+// CRYPTO_MASTER_KEY_FILE (crypto.ts). main() loads the configuration exactly once and passes the
+// ApiConfig down; loading process.env a second time in the same process is unsupported (a dev/test
+// process would then fall back to the dev key, and production never had an inline key to lose).
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
-import { type ApiCryptoConfig, type CryptoConfigResult, parseCryptoConfig } from './crypto.js';
+import { type ApiCryptoConfig, parseCryptoConfig } from './crypto.js';
 import { DatabaseConfigError, loadAppDatabaseConfig } from './database.js';
 
 export type { ApiCryptoConfig } from './crypto.js';
@@ -63,44 +62,52 @@ export class ConfigError extends Error {
   override readonly name = 'ConfigError';
 
   constructor(
-    /** Variables that are missing (unset or empty), including members of `missingOneOf` groups. */
+    /** Variables that are missing (unset or empty). */
     readonly missing: readonly string[],
     /** Variables that are set but invalid. Their values are deliberately not reported. */
     readonly invalid: readonly string[],
-    /** Groups of alternative variables (exactly one must be set) of which none is set. */
-    readonly missingOneOf: readonly (readonly string[])[] = [],
+    /** Why some invalid variables are refused (names only, never values), shown after the name. */
+    reasons: Readonly<Record<string, string>> = {},
   ) {
-    // Members of a one-of group are also in `missing`; the message names them once, as the group.
-    const grouped = new Set(missingOneOf.flat());
-    const alone = missing.filter((name) => !grouped.has(name));
+    const named = invalid.map((name) => (reasons[name] ? `${name} (${reasons[name]})` : name));
     const parts = [
-      alone.length > 0 && `missing ${alone.join(', ')}`,
-      ...missingOneOf.map((names) => `missing one of ${names.join(', ')}`),
-      invalid.length > 0 && `invalid ${invalid.join(', ')}`,
+      missing.length > 0 && `missing ${missing.join(', ')}`,
+      invalid.length > 0 && `invalid ${named.join(', ')}`,
     ].filter(Boolean);
     super(`Invalid API configuration (${parts.join('; ')}); values are not shown`);
   }
 }
 
-/** Variables removed from the environment after loading when scrubbing (see the header). */
+/** Variables removed from the environment by every load when scrubbing (see the header). */
 const SCRUBBED_VARIABLES = ['CRYPTO_MASTER_KEY'] as const;
-/** Master-key result of each scrubbed environment, which no longer holds the inline key. */
-const scrubbedCrypto = new WeakMap<Env, { production: boolean; result: CryptoConfigResult }>();
 
 export interface LoadApiConfigOptions {
   /**
-   * Delete CRYPTO_MASTER_KEY from `env` once read and cache the master-key result for this `env`
-   * object, so later loads of it reuse the same key or error (see the header for what scrubbing
-   * does and does not protect). Defaults to true exactly when `env` is the real process.env.
+   * Delete CRYPTO_MASTER_KEY from `env` on every path, including failures (see the header for what
+   * this does and does not protect). Defaults to true exactly when `env` is the real process.env.
    */
   readonly scrubSecrets?: boolean;
 }
 
-/** Validates the whole runtime configuration at once, so a single error lists every bad variable. */
+/**
+ * Validates the whole runtime configuration at once, so a single error lists every bad variable.
+ * Call it once per process (main() does): a scrubbed environment cannot be loaded again.
+ */
 export function loadApiConfig(
   env: Env = processEnv(),
   { scrubSecrets = env === process.env }: LoadApiConfigOptions = {},
 ): ApiConfig {
+  try {
+    return parseApiConfig(env);
+  } finally {
+    if (scrubSecrets) {
+      const mutable = env as Record<string, string | undefined>;
+      for (const name of SCRUBBED_VARIABLES) delete mutable[name];
+    }
+  }
+}
+
+function parseApiConfig(env: Env): ApiConfig {
   const nodeEnv = env.NODE_ENV === undefined || env.NODE_ENV === '' ? 'production' : env.NODE_ENV;
   if (nodeEnv !== 'development' && nodeEnv !== 'test' && nodeEnv !== 'production') {
     throw new ConfigError([], ['NODE_ENV']);
@@ -111,10 +118,6 @@ export function loadApiConfig(
     nodeEnv === 'production' ? { ...DEFAULTS } : { ...DEFAULTS, ...DEV_DEFAULTS };
   for (const [key, value] of Object.entries(env)) {
     if (value !== undefined && value !== '') effective[key] = value;
-  }
-  if (scrubSecrets) {
-    const mutable = env as Record<string, string | undefined>;
-    for (const name of SCRUBBED_VARIABLES) delete mutable[name];
   }
 
   const missing: string[] = [];
@@ -129,23 +132,13 @@ export function loadApiConfig(
       (effective[name] === undefined ? missing : invalid).push(name);
     }
   }
-  const production = nodeEnv === 'production';
-  // A result cached under development/test rules (possibly the dev key) is not reused once NODE_ENV
-  // says production: re-parsing there fails closed, since the inline key is gone.
-  const cached = scrubSecrets ? scrubbedCrypto.get(env) : undefined;
-  const keyConfig =
-    cached !== undefined && (cached.production || !production)
-      ? cached.result
-      : parseCryptoConfig(effective, production);
-  if (scrubSecrets && keyConfig !== cached?.result) {
-    scrubbedCrypto.set(env, { production, result: keyConfig });
-  }
+  const keyConfig = parseCryptoConfig(effective, nodeEnv === 'production');
   if (!keyConfig.ok) {
     missing.push(...keyConfig.missing);
     invalid.push(...keyConfig.invalid);
   }
   if (database === undefined || !keyConfig.ok) {
-    throw new ConfigError(missing, invalid, keyConfig.ok ? [] : keyConfig.missingOneOf);
+    throw new ConfigError(missing, invalid, keyConfig.ok ? {} : keyConfig.reasons);
   }
   return Object.freeze({ nodeEnv, database, crypto: keyConfig.value });
 }

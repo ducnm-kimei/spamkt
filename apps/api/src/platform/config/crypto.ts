@@ -3,14 +3,17 @@
 // secret file; platform/crypto receives it through ApiConfig.crypto (KeyProvider).
 //
 // Variables (empty = unset, as for every other variable):
-//   CRYPTO_MASTER_KEY          canonical base64 of exactly 32 random bytes (`openssl rand -base64 32`)
-//   CRYPTO_MASTER_KEY_FILE     path of a file holding that base64 value (Docker/Compose secrets)
+//   CRYPTO_MASTER_KEY          canonical base64 of exactly 32 random bytes (`openssl rand -base64 32`);
+//                              development/test only: production refuses it outright
+//   CRYPTO_MASTER_KEY_FILE     path of a file holding that base64 value (Docker/Compose secrets); the
+//                              only key source production accepts
 //   CRYPTO_MASTER_KEY_VERSION  positive integer identifying the master key; required in production
 //                              (dev/test default 1), so a replaced key is never silently "version 1"
 // Surrounding whitespace, such as a trailing newline, is ignored for all three variables.
-// Exactly one key source must be set. Setting both is always refused (no silent precedence). Only an
-// explicit NODE_ENV=development|test falls back to DEV_MASTER_KEY when neither is set, and production
-// refuses that publicly known key even when it is configured explicitly.
+// Production requires CRYPTO_MASTER_KEY_FILE: an inline value would show in `docker inspect` and
+// /proc/<pid>/environ. In development/test at most one source may be set (both is refused, no silent
+// precedence), and when neither is set the key falls back to DEV_MASTER_KEY. Production refuses that
+// publicly known key even from a file.
 //
 // Errors name variables only: never the value, the file contents, or the underlying fs error (its
 // message and path could end up in logs).
@@ -18,8 +21,7 @@
 // What is and is not protected: the key is kept out of logs and serialisation, callers get copies,
 // and every key Buffer is its own 32-byte allocation (never a slice of Node's shared Buffer pool, so
 // `key.buffer` holds the key and nothing else). The inline variable is removed from process.env
-// after loading (config.module.ts), which only affects children spawned later and in-process dumps;
-// see there for what it does not cover. The decoded key is not wiped from memory: it lives for the
+// on every load, successful or not (config.module.ts). The decoded key is not wiped from memory: it lives for the
 // process lifetime and JS strings cannot be zeroed.
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { z } from 'zod';
@@ -43,7 +45,8 @@ export type CryptoConfigResult =
       readonly missing: string[];
       readonly invalid: string[];
       /** Groups of variables of which exactly one must be set, but none is. */
-      readonly missingOneOf: string[][];
+      /** Why a variable is invalid, when the name alone does not say it (never a value). */
+      readonly reasons: Readonly<Record<string, string>>;
     };
 
 export const MASTER_KEY_BYTES = 32;
@@ -120,7 +123,7 @@ function decodeKey(raw: string, production: boolean): Buffer | undefined {
 export function parseCryptoConfig(env: Env, production: boolean): CryptoConfigResult {
   const missing: string[] = [];
   const invalid: string[] = [];
-  const missingOneOf: string[][] = [];
+  const reasons: Record<string, string> = {};
 
   let masterKeyVersion = 1;
   if (env[VERSION] !== undefined) {
@@ -134,7 +137,10 @@ export function parseCryptoConfig(env: Env, production: boolean): CryptoConfigRe
   let key: Buffer | undefined;
   const inline = env[KEY];
   const file = env[KEY_FILE];
-  if (inline !== undefined && file !== undefined) {
+  if (production && inline !== undefined) {
+    invalid.push(KEY);
+    reasons[KEY] = `production accepts only ${KEY_FILE}`;
+  } else if (inline !== undefined && file !== undefined) {
     invalid.push(KEY, KEY_FILE); // conflicting sources
   } else if (inline !== undefined) {
     key = decodeKey(inline, production);
@@ -144,16 +150,14 @@ export function parseCryptoConfig(env: Env, production: boolean): CryptoConfigRe
     key = text === undefined ? undefined : decodeKey(text, production);
     if (key === undefined) invalid.push(KEY_FILE);
   } else if (production) {
-    // Listed in `missing` too, so callers checking only `missing` still see the absent key.
-    missing.push(KEY, KEY_FILE);
-    missingOneOf.push([KEY, KEY_FILE]);
+    missing.push(KEY_FILE);
   } else {
     key = decodeKey(DEV_MASTER_KEY, false);
   }
 
   if (key === undefined || missing.length > 0 || invalid.length > 0) {
     key?.fill(0);
-    return { ok: false, missing, invalid, missingOneOf };
+    return { ok: false, missing, invalid, reasons };
   }
   const material = key;
   return {
