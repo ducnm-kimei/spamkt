@@ -14,10 +14,11 @@
 //
 // Errors: every public method rejects with CryptoError (stable code, fixed message, no cause) or
 // with DbAccessError (TX_*) from withTenant unchanged. A failed key query is
-// CRYPTO_KEY_STORE_FAILED carrying only its SQLSTATE (`sqlState`, e.g. 40001 for a retry).
+// CRYPTO_KEY_STORE_FAILED carrying only its SQLSTATE (`sqlState`, e.g. 40001 for a retry); any
+// other KeyProvider failure (KMS SDK, network) is CRYPTO_KEY_PROVIDER_FAILED, with no detail.
 import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import type { Tx } from '../db/index.js';
+import { DbAccessError, type Tx } from '../db/index.js';
 import {
   CryptoError,
   KEY_BYTES,
@@ -26,7 +27,7 @@ import {
   readKeyVersion,
   seal,
 } from './envelope.js';
-import { KeyProvider, KeyProviderError } from './key-provider.js';
+import { KeyProvider, KeyProviderError, keyCheckValue } from './key-provider.js';
 import { Sensitive } from './sensitive.js';
 import {
   TenantKeyError,
@@ -40,7 +41,7 @@ export type BlindIndexPurpose = 'phone';
 export const MAX_BLIND_INDEX_INPUT_BYTES = 1024;
 /** Blind indexes derive from this DEK version, which is never deleted: stable across rotation. */
 const BLIND_INDEX_KEY_VERSION = 1;
-/** What appendDek's build callback rejects with when `onlyIfNone` finds an existing version. */
+/** What appendDek's build callback rejects with when another call appended the expected version. */
 const EXISTING = Symbol('existing DEK');
 /** Format of a key check value (keyCheckValue): 8 bytes as lowercase hex. */
 const KCV_FORMAT = /^[0-9a-f]{16}$/;
@@ -67,7 +68,9 @@ export class CryptoService {
   }
 
   /**
-   * Encrypts with the newest DEK version, creating version 1 on first use. The input (a real
+   * Encrypts with the newest DEK version, creating version 1 on first use. When that version is
+   * wrapped under a master key version other than keys.currentVersion() (the master key changed),
+   * a new DEK is appended under the current master key first; nothing is rewrapped. The input (a real
    * Sensitive holding a Buffer of at most MAX_PLAINTEXT_BYTES) is checked first: invalid input
    * rejects with CRYPTO_INPUT_INVALID before any query or KeyProvider call, so it creates no DEK.
    */
@@ -79,7 +82,10 @@ export class CryptoService {
     }
     try {
       return await guard(async () => {
-        const record = await this.current(tx, tenantId);
+        let record = await this.current(tx, tenantId);
+        if (record.masterKeyVersion !== (await fromProvider(() => this.keys.currentVersion()))) {
+          record = await this.appendDek(tx, tenantId, record.keyVersion + 1);
+        }
         const dek = await this.unwrap(tenantId, record);
         try {
           return seal(dek, { purpose: 'data', tenantId, keyVersion: record.keyVersion }, data);
@@ -170,26 +176,28 @@ export class CryptoService {
    */
   private async current(tx: Tx, tenantId: string): Promise<TenantKeyRecord> {
     const latest = await this.repo.latestVersion(tx, tenantId);
-    return latest ?? this.appendDek(tx, tenantId, true);
+    return latest ?? this.appendDek(tx, tenantId, 1);
   }
 
   /**
    * Adds the next DEK version under the tenant lock, taken once (by appendVersion). With
-   * `onlyIfNone`, returns the newest version instead when the locked re-read finds one (a
-   * concurrent first use committed version 1 while this call waited for the lock).
-   * The master key and KCV are fetched before the lock, so the lock is held only for local work
-   * (sealing), never for a KeyProvider/KMS call. Whether an append happens is known only under the
-   * lock, so the loser of a concurrent first use has fetched a master key it does not use: "no
-   * provider call under the lock" wins over "fetch only when appending".
+   * `expected`, appends only if the next version is `expected` and otherwise returns the newest
+   * version (a concurrent first use or master-key switch appended it while this call waited).
+   * The master key and KCV are fetched, and checked against each other (CRYPTO_MASTER_KEY_MISMATCH,
+   * nothing stored), before the lock, so the lock is held only for local work (sealing), never for
+   * a KeyProvider/KMS call. Whether an append happens is known only under the lock, so a loser has
+   * fetched a master key it does not use: "no provider call under the lock" wins.
    */
-  private async appendDek(tx: Tx, tenantId: string, onlyIfNone = false): Promise<TenantKeyRecord> {
-    const masterKeyVersion = this.keys.currentVersion();
+  private async appendDek(tx: Tx, tenantId: string, expected?: number): Promise<TenantKeyRecord> {
+    const masterKeyVersion = await fromProvider(() => this.keys.currentVersion());
     const masterKeyKcv = await this.fingerprint(masterKeyVersion);
     const master = await this.masterKey(masterKeyVersion);
     try {
+      if (keyCheckValue(master) !== masterKeyKcv)
+        throw new CryptoError('CRYPTO_MASTER_KEY_MISMATCH');
       return await this.repo.appendVersion(tx, tenantId, (keyVersion) => {
         // A rejection from build inserts nothing and runs no SQL: the transaction stays usable.
-        if (onlyIfNone && keyVersion !== 1) return Promise.reject(EXISTING);
+        if (expected !== undefined && keyVersion !== expected) return Promise.reject(EXISTING);
         const dek = randomBytes(KEY_BYTES);
         try {
           const wrappedDek = seal(master, { purpose: 'dek', tenantId, keyVersion }, dek);
@@ -215,10 +223,11 @@ export class CryptoService {
    * and rejected key material (any typed array or DataView) is zeroed before rejecting.
    */
   private async masterKey(version: number): Promise<Buffer> {
-    const master: unknown = await this.keys.masterKey(version);
+    const master: unknown = await fromProvider(() => this.keys.masterKey(version));
     if (master instanceof Uint8Array && master.length === KEY_BYTES) {
       if (Buffer.isBuffer(master)) return master;
-      const copy = Buffer.from(master);
+      const copy = Buffer.alloc(KEY_BYTES); // its own allocation, never a slice of the shared pool
+      copy.set(master);
       master.fill(0);
       return copy;
     }
@@ -230,7 +239,7 @@ export class CryptoService {
 
   /** The provider's key check value of `version`; a non-string or bad format is MASTER_KEY_INVALID. */
   private async fingerprint(version: number): Promise<string> {
-    const kcv: unknown = await this.keys.fingerprint(version);
+    const kcv: unknown = await fromProvider(() => this.keys.fingerprint(version));
     if (typeof kcv !== 'string' || !KCV_FORMAT.test(kcv)) {
       throw new CryptoError('CRYPTO_MASTER_KEY_INVALID');
     }
@@ -245,6 +254,10 @@ export class CryptoService {
     }
     const master = await this.masterKey(record.masterKeyVersion);
     try {
+      // The provider's key itself must match the stored KCV, not only its claimed fingerprint.
+      if (keyCheckValue(master) !== record.masterKeyKcv) {
+        throw new CryptoError('CRYPTO_MASTER_KEY_MISMATCH');
+      }
       if (readKeyVersion(record.wrappedDek) !== record.keyVersion) {
         throw new CryptoError('CRYPTO_DEK_UNWRAP_FAILED');
       }
@@ -276,15 +289,40 @@ const TENANT_KEY_CODES = {
   TENANT_KEY_DB_FAILED: 'CRYPTO_KEY_STORE_FAILED',
 } as const satisfies Record<TenantKeyError['code'], CryptoError['code']>;
 
-/** Runs `work`, turning KeyProviderError and TenantKeyError into CryptoError; others unchanged. */
+/**
+ * Runs `work`, turning KeyProviderError and TenantKeyError into CryptoError; others unchanged
+ * (provider calls are already mapped by fromProvider). Only CRYPTO_KEY_STORE_FAILED keeps sqlState.
+ */
 async function guard<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
     if (error instanceof KeyProviderError) throw new CryptoError(error.code);
     if (error instanceof TenantKeyError) {
-      throw new CryptoError(TENANT_KEY_CODES[error.code], error.sqlState);
+      const code = TENANT_KEY_CODES[error.code];
+      throw new CryptoError(code, code === 'CRYPTO_KEY_STORE_FAILED' ? error.sqlState : undefined);
     }
     throw error;
+  }
+}
+
+/**
+ * Awaits one KeyProvider call (inside guard). A failure that is not one of the known errors (a KMS
+ * SDK or network error, whose message may carry ARNs or request ids) becomes
+ * CRYPTO_KEY_PROVIDER_FAILED, dropping its message and cause.
+ */
+async function fromProvider<T>(call: () => T | Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    if (
+      error instanceof CryptoError ||
+      error instanceof KeyProviderError ||
+      error instanceof TenantKeyError ||
+      error instanceof DbAccessError
+    ) {
+      throw error;
+    }
+    throw new CryptoError('CRYPTO_KEY_PROVIDER_FAILED');
   }
 }

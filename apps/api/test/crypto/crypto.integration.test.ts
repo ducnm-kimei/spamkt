@@ -26,7 +26,7 @@ import { failureOf } from '../support/db.js';
 const SENTINEL = 'SENTINEL-cookie-zalo-0987654321';
 const repo = new TenantKeyRepository();
 
-function providerWith(keyText: string): ConfigKeyProvider {
+function providerWith(keyText: string, version = 1): ConfigKeyProvider {
   return new ConfigKeyProvider(
     loadApiConfig({
       NODE_ENV: 'test',
@@ -34,7 +34,7 @@ function providerWith(keyText: string): ConfigKeyProvider {
       DB_NAME: 'spamkt',
       DB_PASSWORD: 'unused-by-crypto',
       CRYPTO_MASTER_KEY: Buffer.from(keyText).toString('base64'),
-      CRYPTO_MASTER_KEY_VERSION: '1',
+      CRYPTO_MASTER_KEY_VERSION: String(version),
     }),
   );
 }
@@ -199,7 +199,7 @@ describe('wrong keys and tenants', () => {
     await expectCode(() => decrypt(id, envelope, other), CryptoError, 'CRYPTO_MASTER_KEY_MISMATCH');
   });
 
-  it('rejects a wrong master key that passes the fingerprint (wrapped DEK fails)', async () => {
+  it('rejects a master key that disagrees with its fingerprint, and stores nothing', async () => {
     const id = await createTenant();
     const envelope = await encrypt(id, SENTINEL);
     const real = providerWith(MASTER_TEXT);
@@ -217,8 +217,57 @@ describe('wrong keys and tenants', () => {
     await expectCode(
       () => decrypt(id, envelope, new CryptoService(lying, repo)),
       CryptoError,
-      'CRYPTO_DEK_UNWRAP_FAILED',
+      'CRYPTO_MASTER_KEY_MISMATCH',
     );
+    const fresh = await createTenant();
+    await expectCode(
+      () => encrypt(fresh, SENTINEL, new CryptoService(lying, repo)),
+      CryptoError,
+      'CRYPTO_MASTER_KEY_MISMATCH',
+    );
+    await expectCode(
+      () => withTenant(id, (tx) => new CryptoService(lying, repo).rotate(tx, id)),
+      CryptoError,
+      'CRYPTO_MASTER_KEY_MISMATCH',
+    );
+    expect(await versionsOf(fresh)).toEqual([]);
+    expect(await versionsOf(id)).toEqual([1]);
+  });
+
+  it('reports a stored DEK that fails authentication as CRYPTO_DEK_UNWRAP_FAILED', async () => {
+    const id = await createTenant();
+    const envelope = await encrypt(id, SENTINEL);
+    const [row] = await withTenant(id, (tx) => repo.listVersions(tx, id));
+    const wrappedDek = Buffer.from(row!.wrappedDek);
+    wrappedDek[20] = wrappedDek[20]! ^ 0x80;
+    const tampered = new TenantKeyRepository();
+    vi.spyOn(tampered, 'findVersion').mockResolvedValue({ ...row!, wrappedDek });
+    const svc = new CryptoService(providerWith(MASTER_TEXT), tampered);
+    await expectCode(() => decrypt(id, envelope, svc), CryptoError, 'CRYPTO_DEK_UNWRAP_FAILED');
+  });
+
+  it.each([
+    ['masterKey', { masterKey: () => Promise.reject(new Error(`KMS ${SENTINEL}`)) }],
+    ['fingerprint', { fingerprint: () => Promise.reject(new Error(`KMS ${SENTINEL}`)) }],
+    [
+      'currentVersion',
+      {
+        currentVersion: () => {
+          throw new Error(`KMS ${SENTINEL}`);
+        },
+      },
+    ],
+  ])('maps a foreign %s error to CRYPTO_KEY_PROVIDER_FAILED, without detail', async (_n, fail) => {
+    const id = await createTenant();
+    const envelope = await encrypt(id, SENTINEL);
+    const provider = Object.assign(providerWith(MASTER_TEXT), fail);
+    const svc = new CryptoService(provider, repo);
+    await expectCode(() => encrypt(id, SENTINEL, svc), CryptoError, 'CRYPTO_KEY_PROVIDER_FAILED');
+    if (!('currentVersion' in fail)) {
+      await expectCode(() => decrypt(id, envelope, svc), CryptoError, 'CRYPTO_KEY_PROVIDER_FAILED');
+    }
+    const error = await failureOf(() => encrypt(id, SENTINEL, svc));
+    expect(error).not.toHaveProperty('cause');
   });
 
   it('rejects a master key version the provider does not hold', async () => {
@@ -253,6 +302,18 @@ describe('wrong keys and tenants', () => {
   it('rejects a tenant without a tenant row as CRYPTO_TENANT_MISSING', async () => {
     const ghost = uuidv7();
     await expectCode(() => encrypt(ghost, SENTINEL), CryptoError, 'CRYPTO_TENANT_MISSING');
+  });
+
+  it('keeps sqlState only on CRYPTO_KEY_STORE_FAILED (not on a foreign-key TENANT_MISSING)', async () => {
+    const id = await createTenant();
+    const failing = new TenantKeyRepository();
+    vi.spyOn(failing, 'appendVersion').mockRejectedValue(
+      new TenantKeyError('TENANT_KEY_TENANT_MISSING', '23503'),
+    );
+    const svc = new CryptoService(providerWith(MASTER_TEXT), failing);
+    const error = await failureOf(() => withTenant(id, (tx) => svc.rotate(tx, id)));
+    expect(error).toBeInstanceOf(CryptoError);
+    expect(error).toMatchObject({ code: 'CRYPTO_TENANT_MISSING', sqlState: undefined });
   });
 
   /** A provider that serves `key` (and the real fingerprint, or `kcv`) for version 1. */
@@ -333,6 +394,13 @@ describe('wrong keys and tenants', () => {
     expect((await decrypt(id, envelope, kms)).toString()).toBe(SENTINEL);
     expect(served.length).toBeGreaterThan(0);
     for (const key of served) expect(key.every((b) => b === 0)).toBe(true);
+    // The copy has its own 32-byte allocation, never a slice of Node's shared Buffer pool.
+    const copy = await (kms as unknown as { masterKey(v: number): Promise<Buffer> }).masterKey(1);
+    expect(Buffer.isBuffer(copy)).toBe(true);
+    expect(copy.byteOffset).toBe(0);
+    expect(copy.buffer.byteLength).toBe(32);
+    expect(copy.equals(real)).toBe(true);
+    copy.fill(0);
     real.fill(0);
   });
 
@@ -366,6 +434,40 @@ describe('wrong keys and tenants', () => {
     );
     await expectCode(() => encrypt(id, SENTINEL, broken), CryptoError, 'CRYPTO_MASTER_KEY_INVALID');
     expect(await versionsOf(id)).toEqual([]);
+  });
+});
+
+describe('master key version change', () => {
+  const v2 = new CryptoService(providerWith('test-only-master-key-s0-06d-v002', 2), repo);
+
+  it('encrypt appends a DEK under the new master key; old ciphertext needs the old one', async () => {
+    const id = await createTenant();
+    const old = await encrypt(id, 'old secret');
+    const fresh = await encrypt(id, SENTINEL, v2);
+    expect(fresh.readUInt32BE(0)).toBe(2);
+    const rows = await withTenant(id, (tx) => repo.listVersions(tx, id));
+    expect(rows.map((k) => [k.keyVersion, k.masterKeyVersion])).toEqual([
+      [1, 1],
+      [2, 2],
+    ]);
+    expect((await decrypt(id, fresh, v2)).toString()).toBe(SENTINEL);
+    expect((await encrypt(id, 'again', v2)).readUInt32BE(0)).toBe(2);
+    // No rewrap here: DEK v1 still needs master key v1, which v2 does not hold.
+    await expectCode(() => decrypt(id, old, v2), CryptoError, 'CRYPTO_MASTER_KEY_UNKNOWN');
+    expect((await decrypt(id, old)).toString()).toBe('old secret');
+  });
+
+  it('concurrent encrypts after the switch append exactly one version', async () => {
+    const id = await createTenant();
+    await encrypt(id, 'old secret');
+    const envelopes = await Promise.all(
+      Array.from({ length: 8 }, (_, i) => encrypt(id, `m${i}`, v2)),
+    );
+    expect(await versionsOf(id)).toEqual([1, 2]);
+    for (const [i, e] of envelopes.entries()) {
+      expect(e.readUInt32BE(0)).toBe(2);
+      expect((await decrypt(id, e, v2)).toString()).toBe(`m${i}`);
+    }
   });
 });
 

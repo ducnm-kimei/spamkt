@@ -39,6 +39,7 @@ const MESSAGES = {
   CRYPTO_TENANT_CONTEXT_MISMATCH: 'the tenant id does not match the tenant of the transaction',
   CRYPTO_TENANT_MISSING: 'the tenant of the transaction does not exist',
   CRYPTO_KEY_STORE_FAILED: 'a tenant key query failed',
+  CRYPTO_KEY_PROVIDER_FAILED: 'the key provider failed',
 } as const;
 
 /**
