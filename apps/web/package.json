@@ -1,0 +1,27 @@
+{
+  "name": "@spamkt/web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Next.js PWA for spa staff. S0-01e: Vietnamese placeholder page only.",
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "next typegen && tsc -p tsconfig.json",
+    "check:tokens": "node tooling/check-tokens.mjs",
+    "test": "npm run check:tokens"
+  },
+  "dependencies": {
+    "next": "^16.4.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.3",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "postcss": "^8.5.31",
+    "tailwindcss": "^4.3.3"
+  }
+}

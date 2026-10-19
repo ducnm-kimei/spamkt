@@ -1,0 +1,18 @@
+{
+  "meta": {
+    "title": "Spa Marketing",
+    "description": "Chăm sóc khách hàng của chuỗi spa qua Zalo: hộp chat tập trung, hồ sơ khách, đặt lịch và campaign tự động."
+  },
+  "home": {
+    "eyebrow": "Spa Marketing",
+    "title": "Hộp chat Zalo cho chuỗi spa",
+    "lead": "Không mất tin nhắn, phân quyền rõ ai chat với khách nào, thông báo về điện thoại trong vài giây.",
+    "status": "Đang xây dựng",
+    "features": [
+      "Hộp chat Zalo tập trung",
+      "Hồ sơ khách hàng",
+      "Đặt lịch qua link",
+      "Campaign tự động"
+    ]
+  }
+}
