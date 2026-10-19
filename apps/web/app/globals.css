@@ -1,10 +1,15 @@
 @import 'tailwindcss';
 
 /*
- * Semantic colour tokens. Components use only these (bg-surface, text-ink, ...); Tailwind's default
- * palette is switched off so a raw colour cannot slip in through a utility class. Values are OKLCH,
- * never hex: `make web-check` rejects hex colours under app/ and components/.
+ * Semantic colour tokens. Components use only these (bg-surface, text-ink, ...). Tailwind's named
+ * palette is switched off, so `bg-red-500` generates nothing. Raw values (hex, colour functions,
+ * Tailwind arbitrary colours, named colours in style objects) are rejected by `make web-check`
+ * everywhere in apps/web except the `--color-*` declarations below. Token values are OKLCH, never hex.
  */
+:root {
+  color-scheme: light dark;
+}
+
 @theme {
   --color-*: initial;
   --color-surface: oklch(98.5% 0.006 340);
