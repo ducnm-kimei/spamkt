@@ -64,8 +64,9 @@ function isRoute(v: unknown): boolean {
   );
 }
 const METHOD = /^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/;
-/** A stable code (`TX_ABORTED`, `ECONNRESET`) without a run of 5+ digits or a `\d[._-]\d` group
- * (`TEL_090_123_4567`), or a SQLSTATE (`23505`).
+/** A stable code (`TX_ABORTED`, `ECONNRESET`, `HTTP_404`) with at most 4 digits in total and no
+ * `\d[._-]\d` group (`TEL_090_123_4567`, `A0901B234C567`), or a SQLSTATE: exactly 5 characters
+ * (`23505`, `22P02`).
  * A name like `NGUYEN_VAN_A` looks like a code: codes must be constants, never built from data. */
 const CODE = /^[A-Z][A-Z0-9_]{1,39}$/;
 const SQLSTATE = /^[0-9A-Z]{5}$/;
@@ -73,10 +74,13 @@ const CONTEXT = /^[A-Za-z]{1,40}$/;
 const TYPE = /^[A-Za-z][A-Za-z0-9_]{0,59}$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,59}$/;
 /** A stack frame's function and location (path:line:col); the rest of the line is dropped. No `@`
- * and no spaces in the path; the only spaces allowed are `async `/`new ` and ` [as name]`. */
+ * and no spaces in the path; the only spaces allowed are `async `/`new ` and ` [as name]`. The path
+ * must be under a known root: the repo in the dev/test container (`/repo/`), the image (`/app/`) or
+ * Node itself (`node:`), also as `file://` URLs. Any other path (a message line shaped like a frame,
+ * `at NguyenVanA (/customers/lan/spa.vn:1:1)`) is dropped. */
 const FRAME =
-  /^\s*at (?:((?:async |new )?[\w$.<>]{1,120}(?: \[as [\w$.<>]{1,60}\])?) \()?((?:node:|file:\/\/|\/)[\w./+~-]{1,300})(:\d{1,7}:\d{1,7})\)?/;
-/** Never in code names and paths, often in data (phones, ids): such a code or frame is dropped. */
+  /^\s*at (?:((?:async |new )?[\w$.<>]{1,120}(?: \[as [\w$.<>]{1,60}\])?) \()?((?:node:|(?:file:\/\/)?\/(?:repo|app)\/)[\w./+~-]{1,300})(:\d{1,7}:\d{1,7})\)?/;
+/** Never in frame names and paths, often in data (phones, ids): such a frame is dropped. */
 const DIGITS = /\d{5}/;
 /** A formatted digit run (`090.123.4567`, `0901-234-567`, `090_123`): data, not a frame. */
 const DIGIT_GROUPS = /\d[._-]\d/;
@@ -97,8 +101,9 @@ const code = (v: unknown) => {
   if (typeof v === 'number')
     return Number.isSafeInteger(v) && Math.abs(v) <= 99_999 ? v : undefined;
   if (typeof v !== 'string') return undefined;
-  if (SQLSTATE.test(v)) return v;
-  return CODE.test(v) && !DIGITS.test(v) && !DIGIT_GROUPS.test(v) ? v : undefined;
+  if (SQLSTATE.test(v)) return v; // exactly 5 characters: no room for a phone
+  const digits = v.replace(/\D/g, '').length;
+  return CODE.test(v) && digits <= 4 && !DIGIT_GROUPS.test(v) ? v : undefined;
 };
 
 /** Only frame locations of a stack: any line that is not a strict frame (the header, a message even
@@ -195,16 +200,25 @@ function isErrorLike(value: unknown): boolean {
   }
 }
 
+/** A plain object (`{...}` or `Object.create(null)`): never an array, Buffer, typed array or Map. */
+function isPlainObject(value: unknown): value is object {
+  if (Object(value) !== value || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value) as unknown;
+  return proto === Object.prototype || proto === null;
+}
+
 /** The declared, valid fields of `fields`; any other own key (or invalid value) is only counted in
  * `droppedFields`. A declared key set to undefined is absent, not dropped. An Error given as the
- * fields is logged as `{ err }`, so its type and frames are kept. */
+ * fields is logged as `{ err }`, so its type and frames are kept. Anything but a plain object (a
+ * primitive, an array, a Buffer, a Map...) is one dropped field, and its keys are never listed. */
 export function buildFields(fields: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (fields === undefined || fields === null) return out;
   if (Object(fields) === fields && isErrorLike(fields)) fields = { err: fields };
-  let keys: string[] = ['?']; // a primitive or an unreadable object is one dropped field
+  let keys: string[] = ['?']; // a non-plain or an unreadable object is one dropped field
   try {
-    if (Object(fields) === fields) keys = Object.keys(fields as object);
+    if (!isPlainObject(fields)) return { droppedFields: 1 };
+    keys = Object.keys(fields);
   } catch {
     // revoked Proxy: nothing can be listed
   }
@@ -226,41 +240,58 @@ export function buildFields(fields: unknown): Record<string, unknown> {
 
 export type Level = Exclude<LogLevel, 'silent'>;
 type Write = (msg: LogMessage, fields?: LogFields | Error) => void;
+type ChildFields = Pick<LogFields, 'requestId' | 'tenantId' | 'userId'>;
 
-/** The pino behind each AppLogger: module-private, so no caller can write around the allowlist. */
-const PINOS = new WeakMap<AppLogger, Pino>();
+/** The only logger of the API: (message constant, declared fields), in either order. Made only by
+ * createLogger() and child(); the constructor is not exported. */
+export interface AppLogger {
+  /** A logger whose lines all carry these (validated) fields, e.g. the request's requestId. */
+  child(fields: ChildFields): AppLogger;
+  readonly fatal: Write;
+  readonly error: Write;
+  readonly warn: Write;
+  readonly info: Write;
+  readonly debug: Write;
+  readonly trace: Write;
+  /** Never throws: logging must not turn into a second failure. */
+  write(level: Level, a: unknown, b?: unknown): void;
+}
 
-/** The only logger of the API: (message constant, declared fields), in either order. */
-export class AppLogger {
-  constructor(
-    pino: Pino,
-    private readonly bound: Record<string, unknown> = {},
-  ) {
-    PINOS.set(this, pino);
+/** The pino and the validated, frozen bound fields behind each logger: module-private, so no caller
+ * can write around the allowlist or change the bound fields. */
+interface State {
+  readonly pino: Pino;
+  readonly bound: Readonly<Record<string, unknown>>;
+}
+const STATES = new WeakMap<object, State>();
+
+class Logger implements AppLogger {
+  constructor(state: State) {
+    STATES.set(this, state);
+    Object.freeze(this);
   }
 
-  /** A logger whose lines all carry these (validated) fields, e.g. the request's requestId. */
-  child(fields: Pick<LogFields, 'requestId' | 'tenantId' | 'userId'>): AppLogger {
+  child(fields: ChildFields): AppLogger {
+    const state = STATES.get(this) as State;
     const valid = buildFields(fields);
     delete valid.droppedFields;
-    return new AppLogger(PINOS.get(this) as Pino, { ...this.bound, ...valid });
+    return new Logger({ pino: state.pino, bound: Object.freeze({ ...state.bound, ...valid }) });
   }
 
-  fatal: Write = (a, b) => this.write('fatal', a, b);
-  error: Write = (a, b) => this.write('error', a, b);
-  warn: Write = (a, b) => this.write('warn', a, b);
-  info: Write = (a, b) => this.write('info', a, b);
-  debug: Write = (a, b) => this.write('debug', a, b);
-  trace: Write = (a, b) => this.write('trace', a, b);
+  readonly fatal: Write = (a, b) => this.write('fatal', a, b);
+  readonly error: Write = (a, b) => this.write('error', a, b);
+  readonly warn: Write = (a, b) => this.write('warn', a, b);
+  readonly info: Write = (a, b) => this.write('info', a, b);
+  readonly debug: Write = (a, b) => this.write('debug', a, b);
+  readonly trace: Write = (a, b) => this.write('trace', a, b);
 
-  /** Never throws: logging must not turn into a second failure. */
   write(level: Level, a: unknown, b?: unknown): void {
     try {
-      const pino = PINOS.get(this);
-      if (!pino?.isLevelEnabled(level)) return;
+      const state = STATES.get(this);
+      if (!state?.pino.isLevelEnabled(level)) return;
       const [msg, fields] = typeof a === 'string' || a === undefined ? [a, b] : [b, a];
-      const entry = { ...this.bound, ...buildFields(fields) };
-      pino[level](entry, MESSAGES.has(msg) ? (msg as string) : LOG.unlisted);
+      const entry = { ...state.bound, ...buildFields(fields) };
+      state.pino[level](entry, MESSAGES.has(msg) ? (msg as string) : LOG.unlisted);
     } catch {
       // A broken destination: nothing better to do.
     }
@@ -286,14 +317,14 @@ export function createLogger(
     formatters: { level: (label: string) => ({ level: label }) },
     serializers: { err: (e: unknown) => e }, // already built by errorFields
   };
-  return new AppLogger(pino(options, destination));
+  return new Logger({ pino: pino(options, destination), bound: Object.freeze({}) });
 }
 
 type Flushable = Record<symbol, { flushSync?: () => void } | undefined>;
 /** Synchronously writes out what `logger` still buffers; never throws (EAGAIN, destroyed stream). */
 export function flushLogs(logger: AppLogger): void {
   try {
-    (PINOS.get(logger) as unknown as Flushable | undefined)?.[
+    (STATES.get(logger)?.pino as unknown as Flushable | undefined)?.[
       pino.symbols.streamSym
     ]?.flushSync?.();
   } catch {

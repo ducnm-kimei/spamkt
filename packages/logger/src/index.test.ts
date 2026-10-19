@@ -271,14 +271,15 @@ describe('@spamkt/logger', () => {
     });
   });
 
-  it('rejects codes with a run of 5+ digits or digit groups but keeps SQLSTATEs', () => {
+  it('rejects codes with more than 4 digits or digit groups but keeps SQLSTATEs', () => {
     for (const code of [
       ...['A0901234567', 'E84901234567', `X${'A'.repeat(40)}`, 'P0901_234_567', 'TEL_090_123_4567'],
+      ...['A0901B234C567', 'P0901X234X567', 'E12345', 'AB12C3D4E5', '235050'],
       ...[901_234_567, 100_000, -100_000, 1.5, Number.NaN],
     ]) {
       expect(buildFields({ code })).toEqual({ droppedFields: 1 });
     }
-    for (const code of ['23505', '22P02', 'ECONNRESET', 'TX_ABORTED', 'HTTP_404']) {
+    for (const code of ['23505', '22P02', 'ECONNRESET', 'TX_ABORTED', 'HTTP_404', 'E1234X']) {
       expect(buildFields({ code })).toEqual({ code });
     }
   });
@@ -323,5 +324,90 @@ describe('@spamkt/logger', () => {
   it('accepts every declared event and nothing else', () => {
     for (const event of LOG_EVENTS) expect(buildFields({ event })).toEqual({ event });
     expect(buildFields({ event: 'request.completed' })).toEqual({ droppedFields: 1 });
+  });
+
+  // Regression tests for the owner's fix round on #37 (option a).
+  it('keeps only frames under /repo/, /app/ or node:, never a frame-shaped message line', () => {
+    const kept = [
+      'at f (/repo/apps/api/src/a.js:1:2)',
+      'at g (/app/dist/main.js:3:4)',
+      'at node:internal/process/task_queues:95:5',
+      'at h (file:///repo/packages/logger/src/index.ts:5:6)',
+      'at file:///app/dist/main.js:7:8',
+    ];
+    const dropped = [
+      'at NguyenVanA (/customers/lan/spa.vn:1:1)',
+      'at f (/Users/lan/app/a.js:1:1)',
+      'at f (/repository/a.js:1:1)',
+      'at f (/apps/a.js:1:1)',
+      'at f (file:///Volumes/x/a.js:1:1)',
+      'at f (file://repo/a.js:1:1)',
+      'at f (nodes:x:1:1)',
+      'at f (/repo/0901234567/a.js:1:1)',
+      'at f (/app/090.123.4567/a.js:1:1)',
+    ];
+    const e = new Error(`boom\n    ${dropped[0]}`);
+    e.stack = ['Error: x', ...[...kept, ...dropped].map((f) => `    ${f}`)].join('\n');
+    expect(errorFields(e).stack).toBe(kept.join('\n'));
+    expect(errorFields({ stack: dropped.join('\n') }).stack).toBeUndefined();
+  });
+
+  it('exports no logger constructor; bound fields are validated and cannot be changed', () => {
+    expect(Object.keys(source)).not.toContain('AppLogger');
+    const own = capture();
+    const tenantId = randomUUID();
+    const logger = createLogger('info', own).child({
+      ...{ tenantId, requestId: PHONE },
+      ...{ password: SECRET },
+    } as never);
+    expect(Object.isFrozen(logger)).toBe(true);
+    expect(Object.values(logger).every((v) => typeof v === 'function')).toBe(true);
+    const raw = logger as unknown as Record<string, unknown>;
+    expect(() => {
+      raw.bound = { password: SECRET };
+    }).toThrow(TypeError);
+    expect(() => {
+      raw.write = () => undefined;
+    }).toThrow(TypeError);
+    logger.info(LOG.listening);
+    expect(checked(own.lines)).toMatchObject([{ tenantId, msg: 'listening' }]);
+    expect(own.lines.join('')).not.toMatch(LEAK);
+    expect(JSON.parse(own.lines[0] as string)).not.toHaveProperty('requestId');
+  });
+
+  it('drops a non-plain fields value at once, without listing its keys', () => {
+    let listed = 0;
+    const trap: ProxyHandler<object> = {
+      ownKeys: (target) => {
+        listed++;
+        return Reflect.ownKeys(target);
+      },
+    };
+    const nonPlain: unknown[] = [
+      Buffer.alloc(1024 * 1024, 7),
+      new Array<number>(5_000_000).fill(1),
+      new Uint8Array(1024 * 1024),
+      new Map([['password', SECRET]]),
+      new Set([PHONE]),
+      new (class Bag {
+        password = SECRET;
+      })(),
+      new Proxy([], trap),
+      new Proxy(new Map(), trap),
+      new Proxy(Object.create(Array.prototype) as object, trap),
+    ];
+    const own = capture();
+    const logger = createLogger('info', own);
+    for (const fields of nonPlain) {
+      expect(buildFields(fields)).toEqual({ droppedFields: 1 });
+      logger.info(LOG.listening, fields as LogFields);
+    }
+    expect(listed).toBe(0);
+    expect(checked(own.lines).map((l) => l.droppedFields)).toEqual(nonPlain.map(() => 1));
+    expect(own.lines.join('')).not.toMatch(LEAK);
+    // Plain objects (also without a prototype) are still read.
+    const bare = Object.assign(Object.create(null) as object, { port: 1 });
+    expect(buildFields(bare)).toEqual({ port: 1 });
+    expect(buildFields(new Error('x'))).toMatchObject({ err: { errorType: 'Error' } });
   });
 });
