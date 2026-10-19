@@ -12,6 +12,8 @@
 // variables, never their values. Migrator credentials are never part of the runtime configuration.
 // Master-key variables (CRYPTO_MASTER_KEY, CRYPTO_MASTER_KEY_FILE, CRYPTO_MASTER_KEY_VERSION) are
 // parsed by crypto.ts and validated here with the rest, so one error lists every bad variable.
+// When the environment is the real process.env, CRYPTO_MASTER_KEY is removed from it once read, so
+// child processes and environment dumps never inherit the key.
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
 import { type ApiCryptoConfig, parseCryptoConfig } from './crypto.js';
 import { DatabaseConfigError, loadAppDatabaseConfig } from './database.js';
@@ -59,17 +61,34 @@ export class ConfigError extends Error {
     readonly missing: readonly string[],
     /** Variables that are set but invalid. Their values are deliberately not reported. */
     readonly invalid: readonly string[],
+    /** Groups of alternative variables (exactly one must be set) of which none is set. */
+    readonly missingOneOf: readonly (readonly string[])[] = [],
   ) {
     const parts = [
       missing.length > 0 && `missing ${missing.join(', ')}`,
+      ...missingOneOf.map((names) => `missing one of ${names.join(', ')}`),
       invalid.length > 0 && `invalid ${invalid.join(', ')}`,
     ].filter(Boolean);
     super(`Invalid API configuration (${parts.join('; ')}); values are not shown`);
   }
 }
 
+/** Variables removed from the environment after loading when scrubbing (see loadApiConfig). */
+const SCRUBBED_VARIABLES = ['CRYPTO_MASTER_KEY'] as const;
+
+export interface LoadApiConfigOptions {
+  /**
+   * Delete secret variables from `env` once read (they live on only inside the returned config).
+   * Defaults to true exactly when `env` is the real process.env.
+   */
+  readonly scrubSecrets?: boolean;
+}
+
 /** Validates the whole runtime configuration at once, so a single error lists every bad variable. */
-export function loadApiConfig(env: Env = processEnv()): ApiConfig {
+export function loadApiConfig(
+  env: Env = processEnv(),
+  { scrubSecrets = env === process.env }: LoadApiConfigOptions = {},
+): ApiConfig {
   const nodeEnv = env.NODE_ENV === undefined || env.NODE_ENV === '' ? 'production' : env.NODE_ENV;
   if (nodeEnv !== 'development' && nodeEnv !== 'test' && nodeEnv !== 'production') {
     throw new ConfigError([], ['NODE_ENV']);
@@ -80,6 +99,10 @@ export function loadApiConfig(env: Env = processEnv()): ApiConfig {
     nodeEnv === 'production' ? { ...DEFAULTS } : { ...DEFAULTS, ...DEV_DEFAULTS };
   for (const [key, value] of Object.entries(env)) {
     if (value !== undefined && value !== '') effective[key] = value;
+  }
+  if (scrubSecrets) {
+    const mutable = env as Record<string, string | undefined>;
+    for (const name of SCRUBBED_VARIABLES) delete mutable[name];
   }
 
   const missing: string[] = [];
@@ -94,13 +117,15 @@ export function loadApiConfig(env: Env = processEnv()): ApiConfig {
       (effective[name] === undefined ? missing : invalid).push(name);
     }
   }
-  const crypto = parseCryptoConfig(effective, nodeEnv === 'production');
-  if (!crypto.ok) {
-    missing.push(...crypto.missing);
-    invalid.push(...crypto.invalid);
+  const keyConfig = parseCryptoConfig(effective, nodeEnv === 'production');
+  if (!keyConfig.ok) {
+    missing.push(...keyConfig.missing);
+    invalid.push(...keyConfig.invalid);
   }
-  if (database === undefined || !crypto.ok) throw new ConfigError(missing, invalid);
-  return Object.freeze({ nodeEnv, database, crypto: crypto.value });
+  if (database === undefined || !keyConfig.ok) {
+    throw new ConfigError(missing, invalid, keyConfig.ok ? [] : keyConfig.missingOneOf);
+  }
+  return Object.freeze({ nodeEnv, database, crypto: keyConfig.value });
 }
 
 export const API_CONFIG = Symbol('API_CONFIG');

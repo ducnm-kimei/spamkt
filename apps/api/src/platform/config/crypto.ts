@@ -4,15 +4,21 @@
 //
 // Variables (empty = unset, as for every other variable):
 //   CRYPTO_MASTER_KEY          canonical base64 of exactly 32 random bytes (`openssl rand -base64 32`)
-//   CRYPTO_MASTER_KEY_FILE     path of a file holding that base64 value (Docker/Compose secrets);
-//                              surrounding whitespace, such as a trailing newline, is ignored
-//   CRYPTO_MASTER_KEY_VERSION  positive integer identifying the master key (default 1)
+//   CRYPTO_MASTER_KEY_FILE     path of a file holding that base64 value (Docker/Compose secrets)
+//   CRYPTO_MASTER_KEY_VERSION  positive integer identifying the master key; required in production
+//                              (dev/test default 1), so a replaced key is never silently "version 1"
+// Surrounding whitespace, such as a trailing newline, is ignored for both sources.
 // Exactly one key source must be set. Setting both is always refused (no silent precedence). Only an
 // explicit NODE_ENV=development|test falls back to DEV_MASTER_KEY when neither is set, and production
 // refuses that publicly known key even when it is configured explicitly.
 //
 // Errors name variables only: never the value, the file contents, or the underlying fs error (its
 // message and path could end up in logs).
+//
+// What is and is not protected: the key is kept out of logs, serialisation and child processes (the
+// env var is removed after loading, config.module.ts), and callers get copies. It is not wiped from
+// memory: the decoded key lives for the process lifetime and JS strings cannot be zeroed, so no
+// fill(0) is attempted here.
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { z } from 'zod';
 
@@ -30,7 +36,13 @@ export interface ApiCryptoConfig {
 
 export type CryptoConfigResult =
   | { readonly ok: true; readonly value: ApiCryptoConfig }
-  | { readonly ok: false; readonly missing: string[]; readonly invalid: string[] };
+  | {
+      readonly ok: false;
+      readonly missing: string[];
+      readonly invalid: string[];
+      /** Groups of variables of which exactly one must be set, but none is. */
+      readonly missingOneOf: string[][];
+    };
 
 export const MASTER_KEY_BYTES = 32;
 /** The largest version a four-byte unsigned envelope header can carry. */
@@ -48,14 +60,8 @@ const KEY = 'CRYPTO_MASTER_KEY';
 const KEY_FILE = 'CRYPTO_MASTER_KEY_FILE';
 const VERSION = 'CRYPTO_MASTER_KEY_VERSION';
 
-/** Canonical base64 of 32 bytes: 43 characters plus one '=', and it round-trips unchanged. */
-const keySchema = z
-  .string()
-  .regex(/^[A-Za-z0-9+/]{43}=$/)
-  // Node's decoder ignores non-zero padding bits; refuse such aliases of another key's text.
-  .refine((text) => Buffer.from(text, 'base64').toString('base64') === text)
-  .transform((text) => Buffer.from(text, 'base64'))
-  .refine((key) => key.length === MASTER_KEY_BYTES);
+/** Canonical base64 of 32 bytes: 43 characters plus one '='. */
+const KEY_PATTERN = /^[A-Za-z0-9+/]{43}=$/;
 
 const versionSchema = z
   .string()
@@ -72,10 +78,7 @@ function readKeyFile(path: string): string | undefined {
     if (!fstatSync(fd).isFile()) return undefined;
     const buffer = Buffer.alloc(MAX_KEY_FILE_BYTES + 1);
     const length = readSync(fd, buffer, 0, buffer.length, 0);
-    const text =
-      length > MAX_KEY_FILE_BYTES ? undefined : buffer.toString('utf8', 0, length).trim();
-    buffer.fill(0);
-    return text;
+    return length > MAX_KEY_FILE_BYTES ? undefined : buffer.toString('utf8', 0, length);
   } catch {
     return undefined;
   } finally {
@@ -83,12 +86,15 @@ function readKeyFile(path: string): string | undefined {
   }
 }
 
-/** Decodes the canonical text to the 32-byte key; production also refuses the dev key. */
-function decodeKey(text: string, production: boolean): Buffer | undefined {
-  const result = keySchema.safeParse(text);
-  if (!result.success) return undefined;
-  if (production && result.data.equals(Buffer.from(DEV_MASTER_KEY, 'base64'))) return undefined;
-  return result.data;
+/** Decodes the canonical text (surrounding whitespace ignored) to the key, decoding only once. */
+function decodeKey(raw: string, production: boolean): Buffer | undefined {
+  const text = raw.trim();
+  if (!KEY_PATTERN.test(text)) return undefined;
+  const key = Buffer.from(text, 'base64');
+  // Node's decoder ignores non-zero padding bits; refuse such aliases of another key's text.
+  if (key.length !== MASTER_KEY_BYTES || key.toString('base64') !== text) return undefined;
+  if (production && text === DEV_MASTER_KEY) return undefined;
+  return key;
 }
 
 /**
@@ -98,12 +104,15 @@ function decodeKey(text: string, production: boolean): Buffer | undefined {
 export function parseCryptoConfig(env: Env, production: boolean): CryptoConfigResult {
   const missing: string[] = [];
   const invalid: string[] = [];
+  const missingOneOf: string[][] = [];
 
   let masterKeyVersion = 1;
   if (env[VERSION] !== undefined) {
     const version = versionSchema.safeParse(env[VERSION]);
     if (version.success) masterKeyVersion = version.data;
     else invalid.push(VERSION);
+  } else if (production) {
+    missing.push(VERSION);
   }
 
   let key: Buffer | undefined;
@@ -119,14 +128,13 @@ export function parseCryptoConfig(env: Env, production: boolean): CryptoConfigRe
     key = text === undefined ? undefined : decodeKey(text, production);
     if (key === undefined) invalid.push(KEY_FILE);
   } else if (production) {
-    missing.push(`${KEY} or ${KEY_FILE}`);
+    missingOneOf.push([KEY, KEY_FILE]);
   } else {
     key = Buffer.from(DEV_MASTER_KEY, 'base64');
   }
 
-  if (key === undefined || invalid.length > 0) {
-    key?.fill(0);
-    return { ok: false, missing, invalid };
+  if (key === undefined || missing.length > 0 || invalid.length > 0) {
+    return { ok: false, missing, invalid, missingOneOf };
   }
   const material = key;
   return {

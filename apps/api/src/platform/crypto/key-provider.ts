@@ -2,16 +2,39 @@
 // (architecture.md §8 decision 8). Code depends on the abstract class (also the Nest token), so a KMS
 // or a keyring of older master keys can replace ConfigKeyProvider later without touching callers.
 // The master key is never logged, serialized or kept by callers longer than one operation.
+import { createHmac } from 'node:crypto';
 import { Injectable, type Provider } from '@nestjs/common';
 import { type ApiConfig, InjectApiConfig } from '../config/config.module.js';
 
 export class KeyProviderError extends Error {
   override readonly name = 'KeyProviderError';
 
-  constructor(readonly code: 'CRYPTO_MASTER_KEY_UNKNOWN') {
-    // Versions are not secret, but the message stays fixed so nothing else ever slips into it.
-    super('No master key is available for the requested version');
+  constructor(readonly code: 'CRYPTO_MASTER_KEY_UNKNOWN' | 'CRYPTO_MASTER_KEY_MISMATCH') {
+    // Versions are not secret, but the messages stay fixed so nothing else ever slips into them.
+    super(
+      code === 'CRYPTO_MASTER_KEY_UNKNOWN'
+        ? 'No master key is available for the requested version'
+        : 'The configured master key does not match the key check value stored for its version',
+    );
   }
+}
+
+/** Domain-separation label of the key check value; changing it invalidates every stored value. */
+const KCV_LABEL = 'spamkt-kcv';
+/** 8 bytes: enough to tell keys apart, far too little to help guess one. */
+const KCV_BYTES = 8;
+
+/**
+ * Key check value: a non-secret fingerprint of a master key, HMAC-SHA256(key, "spamkt-kcv")
+ * truncated to 8 bytes, as hex. Stored next to wrapped data keys (S0-06b), it turns a replaced key
+ * under an unchanged version into CRYPTO_MASTER_KEY_MISMATCH instead of a GCM authentication error.
+ */
+export function keyCheckValue(key: Buffer): string {
+  return createHmac('sha256', key)
+    .update(KCV_LABEL)
+    .digest()
+    .subarray(0, KCV_BYTES)
+    .toString('hex');
 }
 
 export abstract class KeyProvider {
@@ -24,6 +47,12 @@ export abstract class KeyProvider {
    * Asynchronous so a KMS-backed provider fits the same contract.
    */
   abstract masterKey(version: number): Promise<Buffer>;
+
+  /**
+   * Key check value (keyCheckValue) of the master key of `version`; not secret. Rejects like
+   * masterKey for an unknown version.
+   */
+  abstract fingerprint(version: number): Promise<string>;
 }
 
 /** Serves the single master key validated by loadApiConfig (env var or secret file). */
@@ -32,11 +61,13 @@ export class ConfigKeyProvider extends KeyProvider {
   // Runtime-private fields: absent from JSON.stringify, spreads, Object.keys and util.inspect.
   readonly #version: number;
   readonly #key: () => Buffer;
+  readonly #fingerprint: string;
 
   constructor(@InjectApiConfig() config: ApiConfig) {
     super();
     this.#version = config.crypto.masterKeyVersion;
     this.#key = config.crypto.masterKey;
+    this.#fingerprint = keyCheckValue(this.#key());
   }
 
   currentVersion(): number {
@@ -48,6 +79,13 @@ export class ConfigKeyProvider extends KeyProvider {
       return Promise.reject(new KeyProviderError('CRYPTO_MASTER_KEY_UNKNOWN'));
     }
     return Promise.resolve(this.#key());
+  }
+
+  fingerprint(version: number): Promise<string> {
+    if (version !== this.#version) {
+      return Promise.reject(new KeyProviderError('CRYPTO_MASTER_KEY_UNKNOWN'));
+    }
+    return Promise.resolve(this.#fingerprint);
   }
 
   toJSON(): { provider: 'config'; version: number } {

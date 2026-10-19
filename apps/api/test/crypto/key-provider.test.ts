@@ -11,6 +11,7 @@ import {
   KEY_PROVIDER,
   KeyProvider,
   KeyProviderError,
+  keyCheckValue,
 } from '../../src/platform/crypto/key-provider.js';
 
 // Fake 32-byte master key (test only).
@@ -67,6 +68,53 @@ describe('ConfigKeyProvider', () => {
     ];
     for (const text of texts) for (const form of KEY_FORMS) expect(text).not.toContain(form);
     expect(JSON.parse(JSON.stringify(provider))).toEqual({ provider: 'config', version: 3 });
+  });
+});
+
+describe('fingerprint (key check value)', () => {
+  const withKey = (text: string, version = '3') =>
+    new ConfigKeyProvider(
+      loadApiConfig({
+        NODE_ENV: 'production',
+        DB_HOST: 'db',
+        DB_NAME: 'spamkt',
+        DB_PASSWORD: 'unused-by-provider',
+        CRYPTO_MASTER_KEY: Buffer.from(text).toString('base64'),
+        CRYPTO_MASTER_KEY_VERSION: version,
+      }),
+    );
+
+  it('is stable for the same key, whatever the version', async () => {
+    const kcv = await withKey(KEY_TEXT).fingerprint(3);
+    expect(kcv).toMatch(/^[0-9a-f]{16}$/);
+    expect(await withKey(KEY_TEXT).fingerprint(3)).toBe(kcv);
+    expect(await withKey(KEY_TEXT, '7').fingerprint(7)).toBe(kcv);
+    expect(keyCheckValue(Buffer.from(KEY_TEXT))).toBe(kcv);
+  });
+
+  it('differs for a different key under the same version', async () => {
+    const other = await withKey('sentinel-Other-Key-0000-01234567').fingerprint(3);
+    expect(other).not.toBe(await withKey(KEY_TEXT).fingerprint(3));
+  });
+
+  it('never equals or contains the key bytes in any encoding', async () => {
+    const kcv = await withKey(KEY_TEXT).fingerprint(3);
+    const key = Buffer.from(KEY_TEXT);
+    for (const form of [...KEY_FORMS, key.subarray(0, 8).toString('hex')]) {
+      expect(form).not.toContain(kcv);
+      expect(kcv).not.toContain(form);
+    }
+  });
+
+  it('rejects an unknown version like masterKey', async () => {
+    await expect(withKey(KEY_TEXT).fingerprint(1)).rejects.toMatchObject({
+      code: 'CRYPTO_MASTER_KEY_UNKNOWN',
+    });
+  });
+
+  it('has a stable mismatch error code for S0-06b', () => {
+    const error = new KeyProviderError('CRYPTO_MASTER_KEY_MISMATCH');
+    expect(error.message).toMatch(/does not match/);
   });
 });
 

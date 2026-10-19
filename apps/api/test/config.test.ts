@@ -31,7 +31,7 @@ const SECRET = 'sentinel-Secret-9f3b';
 const KEY_TEXT = 'sentinel-Master-Key-7c1d-0123456';
 const KEY = Buffer.from(KEY_TEXT).toString('base64');
 const KEY_FORMS = [KEY_TEXT, KEY, Buffer.from(KEY_TEXT).toString('hex')];
-const CRYPTO_MISSING = 'CRYPTO_MASTER_KEY or CRYPTO_MASTER_KEY_FILE';
+const KEY_SOURCES = ['CRYPTO_MASTER_KEY', 'CRYPTO_MASTER_KEY_FILE'];
 const production: Env = {
   NODE_ENV: 'production',
   DB_HOST: 'db.internal',
@@ -40,6 +40,7 @@ const production: Env = {
   DB_USER: 'spa_app',
   DB_PASSWORD: SECRET,
   CRYPTO_MASTER_KEY: KEY,
+  CRYPTO_MASTER_KEY_VERSION: '1',
 };
 
 function configError(env: Env): ConfigError {
@@ -74,7 +75,7 @@ describe('loadApiConfig', () => {
     expect(configError({ ...env, DB_PASSWORD: SECRET }).missing).toEqual([
       'DB_HOST',
       'DB_NAME',
-      CRYPTO_MISSING,
+      'CRYPTO_MASTER_KEY_VERSION',
     ]);
     expect(loadApiConfig({ ...production, ...env }).nodeEnv).toBe('production');
   });
@@ -102,6 +103,7 @@ describe('loadApiConfig', () => {
       DB_NAME: 'spamkt',
       DB_PASSWORD: SECRET,
       CRYPTO_MASTER_KEY: KEY,
+      CRYPTO_MASTER_KEY_VERSION: '1',
     };
     expect(shape(loadApiConfig(env)).database).toEqual({
       host: 'db',
@@ -113,7 +115,13 @@ describe('loadApiConfig', () => {
 
   it('requires the DB location and password in production and lists them all', () => {
     const error = configError({ NODE_ENV: 'production' });
-    expect(error.missing).toEqual(['DB_HOST', 'DB_NAME', 'DB_PASSWORD', CRYPTO_MISSING]);
+    expect(error.missing).toEqual([
+      'DB_HOST',
+      'DB_NAME',
+      'DB_PASSWORD',
+      'CRYPTO_MASTER_KEY_VERSION',
+    ]);
+    expect(error.missingOneOf).toEqual([KEY_SOURCES]);
     expect(error.message).toMatch(/missing .*DB_PASSWORD/);
   });
 
@@ -204,7 +212,7 @@ describe('loadApiConfig: master key', () => {
   /** The canonical text with its last data character bumped: same bytes for Node, other text. */
   const alias = `${KEY.slice(0, 42)}${String.fromCharCode(KEY.charCodeAt(42) + 1)}=`;
 
-  it('reads a base64 key from the environment, with version 1 by default', () => {
+  it('reads a base64 key from the environment with its version', () => {
     const config = loadApiConfig(production);
     expect({ key: keyOf(config), version: config.crypto.masterKeyVersion }).toEqual({
       key: KEY_TEXT,
@@ -226,6 +234,7 @@ describe('loadApiConfig: master key', () => {
     (nodeEnv) => {
       const config = loadApiConfig({ NODE_ENV: nodeEnv, DB_PASSWORD: SECRET });
       expect(config.crypto.masterKey().toString('base64')).toBe(DEV_MASTER_KEY);
+      expect(config.crypto.masterKeyVersion).toBe(1);
       expect(config.crypto.masterKey()).toHaveLength(32);
     },
   );
@@ -234,7 +243,12 @@ describe('loadApiConfig: master key', () => {
     'never falls back to the dev key in production (%j)',
     (nodeEnv) => {
       const env = { ...production, ...nodeEnv, CRYPTO_MASTER_KEY: undefined };
-      expect(configError(env).missing).toEqual([CRYPTO_MISSING]);
+      const error = configError(env);
+      expect({ missing: error.missing, oneOf: error.missingOneOf }).toEqual({
+        missing: [],
+        oneOf: [KEY_SOURCES],
+      });
+      expect(error.message).toContain('missing one of CRYPTO_MASTER_KEY, CRYPTO_MASTER_KEY_FILE');
       expect(configError({ ...env, CRYPTO_MASTER_KEY: DEV_MASTER_KEY }).invalid).toEqual([
         'CRYPTO_MASTER_KEY',
       ]);
@@ -243,6 +257,36 @@ describe('loadApiConfig: master key', () => {
       ]);
     },
   );
+
+  it('requires an explicit version in production only', () => {
+    const error = configError({ ...production, CRYPTO_MASTER_KEY_VERSION: '' });
+    expect({ missing: error.missing, invalid: error.invalid }).toEqual({
+      missing: ['CRYPTO_MASTER_KEY_VERSION'],
+      invalid: [],
+    });
+    const dev = { ...production, NODE_ENV: 'development', CRYPTO_MASTER_KEY_VERSION: undefined };
+    expect(loadApiConfig(dev).crypto.masterKeyVersion).toBe(1);
+  });
+
+  it.each([`${KEY}\n`, `${KEY}\r\n`, ` ${KEY}\t`])(
+    'trims surrounding whitespace of the inline key (%j)',
+    (value) => {
+      expect(keyOf(loadApiConfig({ ...production, CRYPTO_MASTER_KEY: value }))).toBe(KEY_TEXT);
+    },
+  );
+
+  it('removes the inline key from a scrubbed environment, never from an injected one', () => {
+    const env: Record<string, string | undefined> = { ...production, CRYPTO_MASTER_KEY_FILE: '' };
+    const config = loadApiConfig(env, { scrubSecrets: true });
+    expect(keyOf(config)).toBe(KEY_TEXT);
+    expect(env).not.toHaveProperty('CRYPTO_MASTER_KEY');
+    expect(env.CRYPTO_MASTER_KEY_FILE).toBe('');
+    expect(env.DB_PASSWORD).toBe(SECRET);
+
+    const injected = { ...production };
+    loadApiConfig(injected);
+    expect(injected.CRYPTO_MASTER_KEY).toBe(KEY);
+  });
 
   it.each(['production', 'development', 'test'])('refuses both sources (NODE_ENV=%s)', (n) => {
     const env = { ...fromFile(file('both', KEY)), NODE_ENV: n, CRYPTO_MASTER_KEY: KEY };
@@ -255,7 +299,7 @@ describe('loadApiConfig: master key', () => {
     ['33 bytes', Buffer.alloc(33, 7).toString('base64')],
     ['unpadded', KEY.slice(0, 43)],
     ['url-safe alphabet', Buffer.alloc(32, 0xfb).toString('base64url') + '='],
-    ['surrounding spaces', ` ${KEY} `],
+    ['inner whitespace', `${KEY.slice(0, 20)} ${KEY.slice(20)}`],
     ['non-canonical padding bits', alias],
     ['hex', Buffer.from(KEY_TEXT).toString('hex')],
   ])('rejects a %s key without echoing it', (_case, value) => {

@@ -179,6 +179,7 @@ describe('bootstrap: main()', () => {
         DB_PORT: SECRET,
         DB_PASSWORD: SECRET,
         CRYPTO_MASTER_KEY: SECRET,
+        CRYPTO_MASTER_KEY_VERSION: '1',
       },
       port: 0,
       write: (l, e) => lines.push([l, e]),
@@ -232,7 +233,7 @@ describe('entry: src/main.ts', () => {
     const [code] = (await once(child, 'exit')) as [number | null];
     expect(code).toBe(1);
     expect(stderr).toContain(
-      'missing DB_HOST, DB_NAME, CRYPTO_MASTER_KEY or CRYPTO_MASTER_KEY_FILE)',
+      'missing DB_HOST, DB_NAME, CRYPTO_MASTER_KEY_VERSION; missing one of CRYPTO_MASTER_KEY, CRYPTO_MASTER_KEY_FILE)',
     );
     expect(stderr).not.toContain(SECRET);
   }, 30_000);

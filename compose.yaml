@@ -87,10 +87,11 @@ services:
       <<: *db-app-env
       # Dev defaults and dev-only behaviour; unset means production rules (the runtime image).
       NODE_ENV: development
-      # DEV ONLY, publicly known master key ("DEV-ONLY-spamkt-master-key-00000", the same as
-      # DEV_MASTER_KEY in apps/api/src/platform/config/crypto.ts); production refuses it. Only api
-      # receives a master key. Override in .env with a throwaway key: `openssl rand -base64 32`.
-      CRYPTO_MASTER_KEY: ${CRYPTO_MASTER_KEY:-REVWLU9OTFktc3BhbWt0LW1hc3Rlci1rZXktMDAwMDA=}
+      # Master key: unset here means the api's built-in, publicly known dev key (refused in
+      # production). Only api receives these. A file path must be visible inside the container.
+      CRYPTO_MASTER_KEY: ${CRYPTO_MASTER_KEY:-}
+      CRYPTO_MASTER_KEY_FILE: ${CRYPTO_MASTER_KEY_FILE:-}
+      CRYPTO_MASTER_KEY_VERSION: ${CRYPTO_MASTER_KEY_VERSION:-1}
     volumes:
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages
