@@ -1,7 +1,7 @@
 # Dev reverse proxy (HTTP only). Production TLS config lives in deploy/server/ later.
 # Routing contract:
-#   /healthz -> api, path unchanged (public liveness)
-#   /api/*   -> api, with the /api prefix stripped (/api/healthz reaches the API as /healthz)
+#   /healthz, /readyz -> api, path unchanged (public liveness/readiness)
+#   /api, /api/*      -> api, with the /api prefix stripped (/api/healthz reaches the API as /healthz)
 #   else     -> web
 # reverse_proxy keeps the original Host header, so the API and web can resolve the tenant from
 # <tenant>.spa.localhost later.
@@ -10,10 +10,13 @@
 }
 
 http://spa.localhost, http://*.spa.localhost {
-	handle /healthz {
+	@probe path /healthz /readyz
+	handle @probe {
 		reverse_proxy api:3000
 	}
-	handle_path /api/* {
+	@api path /api /api/*
+	handle @api {
+		uri strip_prefix /api
 		reverse_proxy api:3000
 	}
 	handle {

@@ -4,8 +4,10 @@ COMPOSE ?= docker compose
 # The tools image is rebuilt (layer-cached) on every run; CI prebuilds it with Buildx and sets TOOLS_BUILD= .
 TOOLS_BUILD ?= --build
 TOOLS   := $(COMPOSE) run --rm $(TOOLS_BUILD) tools
-# Compose project name (COMPOSE_PROJECT_NAME from the environment or .env, else `spamkt`).
-PROJECT  = $(shell $(COMPOSE) config 2>/dev/null | sed -n 's/^name: //p')
+# Compose project name (COMPOSE_PROJECT_NAME from the environment or .env, else `spamkt`), computed
+# once on first use; compose errors stay visible. Targets that name volumes/images check it first.
+PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
+NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
 .PHONY: help cook cook-check cook-status up down restart logs ps shell psql test lint fmt gen migrate seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
 
@@ -59,6 +61,7 @@ web-build: ## Web: production Next build in the tools container (same as CI)
 	$(COMPOSE) run --rm $(TOOLS_BUILD) -e NEXT_TELEMETRY_DISABLED=1 tools npm run build -w apps/web
 
 build-images: ## Build the production (runtime) images of api, web and zalo-gateway
+	$(NEED_PROJECT)
 	@for app in api web zalo-gateway; do \
 	  docker build -f deploy/docker/$$app.Dockerfile --target runtime -t $(PROJECT)-$$app:runtime . || exit 1; \
 	done
@@ -70,6 +73,7 @@ zalo-logs: ## Follow the Zalo gateway logs
 	$(COMPOSE) --profile zalo logs -f zalo-gateway
 
 zalo-reset: ## Stop the spike and DELETE its saved Zalo session
+	$(NEED_PROJECT)
 	$(COMPOSE) --profile zalo rm -sf zalo-gateway
 	docker volume rm -f $(PROJECT)_zalodata
 
@@ -88,4 +92,4 @@ cook-check: ## Check the tools make cook needs (claude, codex, gh, docker, pytho
 	@scripts/cook-runner.sh --check
 
 clean: ## Stop and DELETE this Compose project's volumes (database included)
-	$(COMPOSE) --profile tools down -v --remove-orphans
+	$(COMPOSE) --profile '*' down -v --remove-orphans

@@ -21,6 +21,7 @@ services:
     restart: unless-stopped
     environment:
       # Bootstrap superuser for the postgres container only; app services never receive it.
+      # It is reachable on the 127.0.0.1 host port: acceptable for dev only.
       # The application roles (spa_migrator, spa_app, ...) are created by S0-02.
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres-dev-only
@@ -28,7 +29,8 @@ services:
     ports: ['127.0.0.1:${POSTGRES_HOST_PORT:-55442}:5432']
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U postgres -d spamkt']
+      # TCP, not the socket: the entrypoint's temporary init server listens on the socket only.
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U postgres -d spamkt']
       interval: 5s
       timeout: 3s
       retries: 20
@@ -47,7 +49,7 @@ services:
 
   minio:
     # Community fork: MinIO stopped publishing minio/minio images (owner decision pending, see PR).
-    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
     restart: unless-stopped
     command: [server, /data]
     environment:
@@ -90,8 +92,8 @@ services:
       - ./packages:/app/packages
       - ./tsconfig.base.json:/app/tsconfig.base.json:ro
       - /app/apps/web/node_modules
-      # Dev build output stays in a volume, apart from `make web-build` output on the host.
-      - web_next:/app/apps/web/.next
+      # Dev build output: anonymous volume (renewed by `make up`), apart from `make web-build` output.
+      - /app/apps/web/.next
     healthcheck:
       test:
         - CMD
@@ -138,5 +140,4 @@ volumes:
   pgdata:
   redisdata:
   miniodata:
-  web_next:
   caddydata:
