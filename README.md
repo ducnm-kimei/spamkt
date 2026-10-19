@@ -29,6 +29,7 @@ make lint          # ESLint + Prettier + typecheck   · make fmt: định dạng
 make test          # Vitest                          · make web-check: chặn mã màu hex thô
 make web-build     # build Next production như CI    · make build-images: image runtime api/web/zalo-gateway
 make shell         # bash trong container Node (tools)
+make migrate       # tạo/cập nhật role DB (idempotent, giữ dữ liệu)
 make psql          # psql bằng role spa_app (RLS có hiệu lực)
 make clean         # XÓA volume của project Compose hiện tại (kể cả DB, phiên Zalo)
 ```
@@ -45,4 +46,10 @@ make clean         # XÓA volume của project Compose hiện tại (kể cả D
 - **Worktree:** đặt trong `.env` của worktree `COMPOSE_PROJECT_NAME=spa-<task>` và bốn cổng `*_HOST_PORT` riêng; container, volume và tag image tách theo tên project.
 - **Phụ thuộc npm:** api/web cài sẵn trong image dev từ `package-lock.json` (mount source để hot reload); đổi lockfile thì `make up` tự build lại. Container `tools` dùng volume `node_modules` riêng, tự `npm ci` khi lockfile đổi.
 - **`TOOLS_BUILD`** (biến của make, không đọc từ `.env`): mặc định `make lint/test/...` build lại image tools (có cache); `make lint TOOLS_BUILD=` dùng image có sẵn (CI làm vậy).
-- **Role DB:** tới S0-02 mới có role `spa_app`; trước đó `make psql` báo lỗi rõ ràng và **không** dùng superuser. Mật khẩu trong `compose.yaml` chỉ dùng cho dev.
+- **Role DB:** `spa_migrator` (tạo và sở hữu bảng, chạy migration) và `spa_app` (api, tools, sau này worker; `LOGIN`, không superuser, không `BYPASSRLS`, không tạo được DB/role/bảng, không sở hữu gì). Script `deploy/docker/postgres/init/010-roles.sh` tạo role, chạy bằng superuser **bên trong container postgres**, không bao giờ từ app:
+  - Volume mới: entrypoint của image Postgres tự chạy script khi khởi tạo.
+  - Volume đã có từ trước S0-02 (script init không chạy lại): chạy `make migrate` một lần. Lệnh khởi động postgres, chờ healthy rồi chạy lại đúng script đó qua `docker compose exec`; **không xóa dữ liệu**, chạy lại bao nhiêu lần cũng được. Không cần `make clean`.
+  - Script tự kiểm tra cuối cùng và **dừng với lỗi** nếu `spa_app` có thuộc tính cao, là thành viên role khác, sở hữu đối tượng hoặc còn quyền tạo đối tượng (lệch quyền trên volume cũ phải sửa tay, script không tự đoán).
+  - Hiện `make migrate` chỉ tạo role; S0-02b thêm migration SQL chạy bằng `spa_migrator`.
+- **Mật khẩu DB (chỉ cho dev):** `SPA_APP_PASSWORD`, `SPA_MIGRATOR_PASSWORD` có mặc định trong `compose.yaml` / `.env.example`, không bao giờ dùng ngoài máy dev. Chỉ service `postgres` nhận cả hai; `api` và `tools` chỉ nhận `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER=spa_app`, `DB_PASSWORD` của `spa_app`. Đổi mật khẩu trong `.env` rồi chạy `make migrate` để áp vào volume đang có (ký tự `$` trong `.env` viết `$$`). `make psql` vào bằng `spa_app` qua socket trong container, **không** dùng superuser.
+- **Chỉ dùng `DB_*`:** code, tools và test chỉ được kết nối bằng các biến `DB_*` (`spa_app`), không đọc mật khẩu superuser hay `spa_migrator` từ `.env`/`compose.yaml` dù container `tools` mount cả repo. Superuser chỉ dùng bên trong service `postgres`, cho dev.

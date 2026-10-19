@@ -54,7 +54,8 @@ jobs:
 
   # Lint and test run in the same tools image `make` uses locally. Buildx builds it with the GitHub Actions
   # layer cache and loads it under the tag compose.yaml runs, so `make` does not rebuild (TOOLS_BUILD empty).
-  # S0-02 adds make migrate, S0-05 adds the make gen drift check.
+  # Compose Postgres is started and provisioned (make migrate) before the tests so integration tests
+  # (S0-02b+) have a database; S0-05 adds the make gen drift check.
   backend:
     runs-on: ubuntu-latest
     env:
@@ -73,8 +74,19 @@ jobs:
           cache-to: type=gha,scope=tools,mode=max
       - name: Lint
         run: make lint
+      - name: Database
+        # Starts postgres, waits until healthy, provisions the roles (fails on any privilege drift).
+        run: make migrate
       - name: Test
         run: make test
+      - name: Database diagnostics
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color postgres
+      - name: Clean up Compose resources
+        if: always()
+        run: make clean
 
   # Same cached tools image as backend: the colour-token check (its Vitest suite runs in `make test`)
   # and a production Next build, which catches App Router errors typecheck alone misses.

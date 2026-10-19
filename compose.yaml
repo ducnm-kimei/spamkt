@@ -15,6 +15,16 @@ x-app: &app
     redis: { condition: service_healthy }
     minio: { condition: service_healthy }
 
+# spa_app connection fields: the ONLY database credentials api, tools and (later) worker receive.
+# Superuser and spa_migrator passwords go to the postgres service alone (S0-02b passes migrator
+# credentials only to the migration command).
+x-db-app-env: &db-app-env
+  DB_HOST: postgres
+  DB_PORT: '5432'
+  DB_NAME: spamkt
+  DB_USER: spa_app
+  DB_PASSWORD: ${SPA_APP_PASSWORD:-spa-app-dev-only}
+
 services:
   postgres:
     image: postgres:16
@@ -22,12 +32,17 @@ services:
     environment:
       # Bootstrap superuser for the postgres container only; app services never receive it.
       # It is reachable on the 127.0.0.1 host port: acceptable for dev only.
-      # The application roles (spa_migrator, spa_app, ...) are created by S0-02.
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres-dev-only
       POSTGRES_DB: spamkt
+      # Read only by deploy/docker/postgres/init/010-roles.sh (fresh volume: initdb; existing
+      # volume: make migrate). Distinct dev-only defaults; override in .env.
+      SPA_APP_PASSWORD: ${SPA_APP_PASSWORD:-spa-app-dev-only}
+      SPA_MIGRATOR_PASSWORD: ${SPA_MIGRATOR_PASSWORD:-spa-migrator-dev-only}
     ports: ['127.0.0.1:${POSTGRES_HOST_PORT:-55442}:5432']
-    volumes: [pgdata:/var/lib/postgresql/data]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/docker/postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       # TCP, not the socket: the entrypoint's temporary init server listens on the socket only.
       test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U postgres -d spamkt']
@@ -66,6 +81,7 @@ services:
   api:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
+    environment: *db-app-env
     volumes:
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages
@@ -130,6 +146,7 @@ services:
     image: ${COMPOSE_PROJECT_NAME:-spamkt}-tools
     working_dir: /repo
     environment:
+      <<: *db-app-env
       CI: ${CI:-}
     volumes:
       - .:/repo

@@ -1,0 +1,103 @@
+#!/bin/sh
+# Provision the least-privilege application roles (CLAUDE.md invariant 1). DEV/CI stack only.
+#
+# Runs as the postgres superuser INSIDE the postgres container, never from an app service:
+#   - fresh volume: the image entrypoint runs it from /docker-entrypoint-initdb.d;
+#   - existing volume: `make migrate` runs it via `docker compose exec` (init scripts never re-run).
+# Idempotent: creates missing roles, then (re)applies attributes, passwords and grants.
+#
+#   spa_migrator  LOGIN, may create objects in schema public; owns schema objects (S0-02b migrations).
+#   spa_app       LOGIN, used by api/worker/tools; NOSUPERUSER NOBYPASSRLS, owns nothing,
+#                 CONNECT + USAGE only (table grants come per table with each migration).
+#
+# Drift policy: role attributes and privileges on what this script manages (the database, schema
+# public, the EXECUTE default for spa_migrator's functions) are re-applied every run, so drift there
+# self-heals. Anything else (memberships, ownership, CREATE on other schemas, other default
+# privileges) is only checked: the run fails loudly and rolls back, and a person fixes it by hand.
+#
+# Passwords come from the container environment and reach SQL only through psql's \getenv and
+# :'var' literal quoting: never interpolated by the shell, never on a command line, never echoed.
+# Statement logging is switched off for the transaction and psql prints terse errors, so a failing
+# ALTER ROLE ... PASSWORD does not put the password in the server log or on stderr.
+set -eu
+
+: "${SPA_APP_PASSWORD:?SPA_APP_PASSWORD is not set}"
+: "${SPA_MIGRATOR_PASSWORD:?SPA_MIGRATOR_PASSWORD is not set}"
+
+psql --no-psqlrc --quiet --set ON_ERROR_STOP=1 \
+  --username "${POSTGRES_USER:-postgres}" --dbname "${POSTGRES_DB:-spamkt}" <<'SQL'
+\set VERBOSITY terse
+\set SHOW_CONTEXT never
+\getenv app_password SPA_APP_PASSWORD
+\getenv migrator_password SPA_MIGRATOR_PASSWORD
+
+BEGIN;
+SET LOCAL log_statement = 'none';
+SET LOCAL log_min_error_statement = 'panic';
+SET LOCAL log_min_duration_statement = -1;
+SET LOCAL log_transaction_sample_rate = 0;
+
+SELECT format('CREATE ROLE %I', r) FROM unnest(ARRAY['spa_migrator', 'spa_app']) AS r
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) \gexec
+
+ALTER ROLE spa_migrator WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
+  INHERIT PASSWORD :'migrator_password';
+ALTER ROLE spa_app WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
+  INHERIT PASSWORD :'app_password';
+
+-- Nothing reaches the database or schema through PUBLIC; each role gets exactly what it needs.
+REVOKE ALL ON DATABASE :"DBNAME" FROM PUBLIC;
+REVOKE CREATE, TEMPORARY ON DATABASE :"DBNAME" FROM spa_app;
+GRANT CONNECT ON DATABASE :"DBNAME" TO spa_app;
+-- CREATE on the database lets migration tooling create its own bookkeeping schema.
+GRANT CONNECT, CREATE ON DATABASE :"DBNAME" TO spa_migrator;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM spa_app;
+GRANT USAGE ON SCHEMA public TO spa_app;
+GRANT USAGE, CREATE ON SCHEMA public TO spa_migrator;
+-- Functions created by migrations are not callable by spa_app without an explicit GRANT.
+ALTER DEFAULT PRIVILEGES FOR ROLE spa_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+
+-- Check, do not assume: fail loudly on drift this script does not manage (see policy above).
+DO $check$
+DECLARE
+  app oid := (SELECT oid FROM pg_roles WHERE rolname = 'spa_app');
+  migrator oid := (SELECT oid FROM pg_roles WHERE rolname = 'spa_migrator');
+  bad text;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE oid = app AND (rolsuper OR rolbypassrls OR rolcreatedb
+             OR rolcreaterole OR rolreplication OR NOT rolcanlogin)) THEN
+    RAISE EXCEPTION 'spa_app has elevated role attributes';
+  END IF;
+  SELECT string_agg(pg_get_userbyid(member) || ' in ' || pg_get_userbyid(roleid), ', ') INTO bad
+  FROM pg_auth_members WHERE member IN (app, migrator);
+  IF bad IS NOT NULL THEN
+    RAISE EXCEPTION 'application roles must not be members of other roles (%); revoke by hand', bad;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_shdepend d
+             WHERE d.refclassid = 'pg_authid'::regclass AND d.refobjid = app AND d.deptype = 'o'
+               AND d.dbid IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()))) THEN
+    RAISE EXCEPTION 'spa_app owns database objects; reassign them to spa_migrator by hand';
+  END IF;
+  SELECT string_agg(nspname, ', ') INTO bad FROM pg_namespace
+  WHERE nspname NOT IN ('pg_catalog', 'information_schema') AND nspname NOT LIKE 'pg\_toast%'
+    AND nspname NOT LIKE 'pg\_temp%' AND has_schema_privilege(app, oid, 'CREATE');
+  IF bad IS NOT NULL
+     OR has_database_privilege(app, current_database(), 'CREATE')
+     OR has_database_privilege(app, current_database(), 'TEMPORARY') THEN
+    RAISE EXCEPTION 'spa_app can still create objects (schemas: %); revoke by hand', coalesce(bad, '-');
+  END IF;
+  -- Default privileges must never hand anything to spa_app, nor tables/sequences/functions that
+  -- spa_migrator creates to PUBLIC: every grant to spa_app is explicit, per object, in a migration.
+  IF EXISTS (SELECT 1 FROM pg_default_acl a, aclexplode(a.defaclacl) e
+             WHERE e.grantee = app
+                OR (a.defaclrole = migrator AND e.grantee = 0 AND a.defaclobjtype IN ('r', 'S', 'f'))) THEN
+    RAISE EXCEPTION 'default privileges grant to spa_app or PUBLIC; remove them by hand';
+  END IF;
+END
+$check$;
+
+COMMIT;
+SQL
+
+echo "010-roles: spa_migrator and spa_app provisioned"
