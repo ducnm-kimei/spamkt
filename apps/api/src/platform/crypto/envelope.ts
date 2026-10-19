@@ -30,6 +30,11 @@ const MESSAGES = {
   CRYPTO_KEY_VERSION_UNKNOWN: 'the envelope names a key version the tenant does not have',
   CRYPTO_AUTH_FAILED: 'the envelope failed authentication',
   CRYPTO_DEK_UNWRAP_FAILED: 'a stored tenant data key failed authentication',
+  CRYPTO_MASTER_KEY_UNKNOWN: 'the key provider has no master key for the stored version',
+  CRYPTO_MASTER_KEY_MISMATCH: 'the master key does not match the key check value stored with it',
+  CRYPTO_MASTER_KEY_INVALID: 'the key provider returned an invalid master key or key check value',
+  CRYPTO_TENANT_CONTEXT_MISMATCH: 'the tenant id does not match the tenant of the transaction',
+  CRYPTO_TENANT_MISSING: 'the tenant of the transaction does not exist',
 } as const;
 
 /** Stable `code`; the message is fixed per code and there is never a `cause`. */

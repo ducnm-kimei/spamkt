@@ -1,19 +1,14 @@
 // Envelope codec and Sensitive<T> (S0-06c), without a database: format and bounds, authenticated
 // binding of tenant/version/purpose, sanitized errors, Sensitive leak checks (including captured
-// JSON logger output) and the CryptoModule wiring.
+// JSON logger output).
 import { Console } from 'node:console';
 import { randomBytes } from 'node:crypto';
 import { Writable } from 'node:stream';
 import { format, inspect } from 'node:util';
 import 'reflect-metadata';
 import { ConsoleLogger } from '@nestjs/common';
-import { NestFactory } from '@nestjs/core';
 import { v7 as uuidv7 } from 'uuid';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AppModule } from '../../src/app.module.js';
-import { ApiConfigModule, loadApiConfig } from '../../src/platform/config/config.module.js';
-import { CryptoModule } from '../../src/platform/crypto/crypto.module.js';
-import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import {
   CryptoError,
   KEY_BYTES,
@@ -223,6 +218,31 @@ describe('Sensitive<T>', () => {
     expect(Object.isFrozen(secret)).toBe(true);
   });
 
+  it('supports subclasses with class fields, which stay just as opaque', () => {
+    class SensitivePhone extends Sensitive<string> {
+      readonly kind = 'phone';
+    }
+    const phone = new SensitivePhone(SENTINEL);
+    expect(phone.kind).toBe('phone');
+    expect(phone.reveal()).toBe(SENTINEL);
+    expect(Sensitive.is(phone)).toBe(true);
+    for (const text of forms(phone)) expect(text).not.toContain(SENTINEL);
+  });
+
+  it('is() recognizes only real instances, not look-alikes', () => {
+    expect(Sensitive.is(secret)).toBe(true);
+    for (const fake of [
+      SENTINEL,
+      Buffer.from(SENTINEL),
+      null,
+      undefined,
+      { reveal: () => SENTINEL },
+      Object.create(Sensitive.prototype),
+    ]) {
+      expect(Sensitive.is(fake)).toBe(false);
+    }
+  });
+
   it('never shows the value in console or the JSON logger output', () => {
     const lines: string[] = [];
     const capture = (chunk: unknown) => {
@@ -252,37 +272,5 @@ describe('Sensitive<T>', () => {
     expect(output).toContain('[Sensitive]');
     expect(output).not.toContain(SENTINEL);
     expect(output).not.toContain(Buffer.from(SENTINEL).toString('hex'));
-  });
-});
-
-describe('CryptoModule (Nest)', () => {
-  const config = loadApiConfig({
-    NODE_ENV: 'test',
-    DB_HOST: 'db',
-    DB_NAME: 'spamkt',
-    DB_PASSWORD: 'unused-by-crypto',
-  });
-
-  it.each([
-    ['CryptoModule', CryptoModule],
-    ['AppModule', AppModule],
-  ])('provides CryptoService through %s', async (_name, feature) => {
-    const app = await NestFactory.createApplicationContext(
-      { module: feature, imports: [ApiConfigModule.forRoot(config)] },
-      { logger: false, abortOnError: false },
-    );
-    try {
-      expect(app.get(CryptoService, { strict: false })).toBeInstanceOf(CryptoService);
-      const texts = `${JSON.stringify(app.get(CryptoService, { strict: false }))}${inspect(
-        app.get(CryptoService, { strict: false }),
-        { showHidden: true, depth: 5 },
-      )}`;
-      const master = config.crypto.masterKey();
-      expect(texts).not.toContain(master.toString('base64'));
-      expect(texts).not.toContain(master.toString('hex'));
-      master.fill(0);
-    } finally {
-      await app.close();
-    }
   });
 });

@@ -11,7 +11,13 @@ export class Sensitive<T> {
 
   constructor(value: T) {
     this.#value = value;
-    Object.freeze(this);
+    // Subclass fields are defined after super() returns, so only a plain Sensitive is frozen here.
+    if (new.target === Sensitive) Object.freeze(this);
+  }
+
+  /** True only for a real Sensitive (private-field brand check, not a spoofable prototype). */
+  static is(value: unknown): value is Sensitive<unknown> {
+    return typeof value === 'object' && value !== null && #value in value;
   }
 
   /** The plaintext. Call it at the last moment and never pass the result to a logger. */

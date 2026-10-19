@@ -1,5 +1,5 @@
 // CryptoService (S0-06c) against the Compose Postgres as spa_app. Every call runs inside the
-// caller's withTenant transaction; fixtures are created through withTenant and removed afterwards.
+// caller's withTenant transaction; fixtures are created through withTenant (cleanup: see afterEach).
 // Covers: round trips, rotation keeping old ciphertext readable, exact-version decryption, wrong
 // master key / DEK, tenant-swapped envelopes, blind indexes, concurrent first use and rotation,
 // rollback and the absence of any process-local key cache.
@@ -9,16 +9,12 @@ import { randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
 import { eq } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { tenantEncryptionKeys, tenants } from '../../src/db/schema/index.js';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { branches, tenants } from '../../src/db/schema/index.js';
 import { loadApiConfig } from '../../src/platform/config/config.module.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { CryptoError } from '../../src/platform/crypto/envelope.js';
-import {
-  ConfigKeyProvider,
-  KeyProvider,
-  KeyProviderError,
-} from '../../src/platform/crypto/key-provider.js';
+import { ConfigKeyProvider, KeyProvider } from '../../src/platform/crypto/key-provider.js';
 import { Sensitive } from '../../src/platform/crypto/sensitive.js';
 import { TenantKeyRepository } from '../../src/platform/crypto/tenant-key.repository.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
@@ -70,13 +66,19 @@ async function expectCode(run: () => Promise<unknown>, type: unknown, code: stri
   expect(text).not.toContain(MASTER_TEXT);
 }
 
+// Leftover rows: spa_app has no DELETE on tenant_encryption_keys (owner decision 20/10 on #39) and
+// tests have no migrator credentials, so a tenant that got a key stays in the test database with
+// its keys; only branches and tenants without keys are removed. RLS hides them from every other
+// tenant, and every assertion reads only the test's own tenants (never an empty-table count).
 afterEach(async () => {
   const ids = created.splice(0);
   await Promise.all(
     ids.map((id) =>
       withTenant(id, async (tx) => {
-        await tx.delete(tenantEncryptionKeys).where(eq(tenantEncryptionKeys.tenantId, id));
-        await tx.delete(tenants).where(eq(tenants.id, id));
+        await tx.delete(branches).where(eq(branches.tenantId, id));
+        if ((await repo.latestVersion(tx, id)) === undefined) {
+          await tx.delete(tenants).where(eq(tenants.id, id));
+        }
       }),
     ),
   );
@@ -191,11 +193,7 @@ describe('wrong keys and tenants', () => {
     const id = await createTenant();
     const envelope = await encrypt(id, SENTINEL);
     const other = new CryptoService(providerWith('another-test-master-key-s0-06c-2'), repo);
-    await expectCode(
-      () => decrypt(id, envelope, other),
-      KeyProviderError,
-      'CRYPTO_MASTER_KEY_MISMATCH',
-    );
+    await expectCode(() => decrypt(id, envelope, other), CryptoError, 'CRYPTO_MASTER_KEY_MISMATCH');
   });
 
   it('rejects a wrong master key that passes the fingerprint (wrapped DEK fails)', async () => {
@@ -236,11 +234,7 @@ describe('wrong keys and tenants', () => {
       ),
       repo,
     );
-    await expectCode(
-      () => decrypt(id, envelope, v2),
-      KeyProviderError,
-      'CRYPTO_MASTER_KEY_UNKNOWN',
-    );
+    await expectCode(() => decrypt(id, envelope, v2), CryptoError, 'CRYPTO_MASTER_KEY_UNKNOWN');
   });
 
   it('refuses a tenant id that is not the transaction tenant', async () => {
@@ -248,8 +242,63 @@ describe('wrong keys and tenants', () => {
     const error = await failureOf(() =>
       withTenant(a, (tx) => service.encrypt(tx, b, new Sensitive(Buffer.from(SENTINEL)))),
     );
-    expect(error).toMatchObject({ code: 'TENANT_KEY_CONTEXT_MISMATCH' });
+    expect(error).toBeInstanceOf(CryptoError);
+    expect(error).toMatchObject({ code: 'CRYPTO_TENANT_CONTEXT_MISMATCH' });
     expect(await versionsOf(b)).toEqual([]);
+  });
+
+  it('rejects a tenant without a tenant row as CRYPTO_TENANT_MISSING', async () => {
+    const ghost = uuidv7();
+    await expectCode(() => encrypt(ghost, SENTINEL), CryptoError, 'CRYPTO_TENANT_MISSING');
+  });
+
+  /** A provider that serves `key` (and the real fingerprint, or `kcv`) for version 1. */
+  const fakeProvider = (key: () => Buffer, kcv?: string) => {
+    const real = providerWith(MASTER_TEXT);
+    return new (class extends KeyProvider {
+      currentVersion() {
+        return 1;
+      }
+      fingerprint(v: number) {
+        return kcv === undefined ? real.fingerprint(v) : Promise.resolve(kcv);
+      }
+      masterKey() {
+        return Promise.resolve(key());
+      }
+    })();
+  };
+
+  it.each([
+    ['16 bytes', () => randomBytes(16)],
+    ['33 bytes', () => randomBytes(33)],
+    ['a string', () => 'x'.repeat(32) as unknown as Buffer],
+  ])('reports a %s master key as CRYPTO_MASTER_KEY_INVALID, not a bad DEK', async (_n, key) => {
+    const id = await createTenant();
+    const envelope = await encrypt(id, SENTINEL);
+    const broken = new CryptoService(fakeProvider(key), repo);
+    await expectCode(() => decrypt(id, envelope, broken), CryptoError, 'CRYPTO_MASTER_KEY_INVALID');
+    await expectCode(
+      () => withTenant(id, (tx) => broken.rotate(tx, id)),
+      CryptoError,
+      'CRYPTO_MASTER_KEY_INVALID',
+    );
+    const fresh = await createTenant();
+    await expectCode(
+      () => encrypt(fresh, SENTINEL, broken),
+      CryptoError,
+      'CRYPTO_MASTER_KEY_INVALID',
+    );
+    expect(await versionsOf(fresh)).toEqual([]);
+  });
+
+  it('reports an invalid key check value from the provider as CRYPTO_MASTER_KEY_INVALID', async () => {
+    const id = await createTenant();
+    const broken = new CryptoService(
+      fakeProvider(() => randomBytes(32), 'not-hex'),
+      repo,
+    );
+    await expectCode(() => encrypt(id, SENTINEL, broken), CryptoError, 'CRYPTO_MASTER_KEY_INVALID');
+    expect(await versionsOf(id)).toEqual([]);
   });
 });
 
@@ -274,6 +323,41 @@ describe('blindIndex', () => {
   ])('rejects %s input', async (_name, value) => {
     const id = await createTenant();
     await expectCode(() => index(id, value), CryptoError, 'CRYPTO_INPUT_INVALID');
+  });
+
+  it('reuses the key created on first use instead of looking version 1 up again', async () => {
+    const id = await createTenant();
+    const spy = vi.spyOn(repo, 'findVersion');
+    try {
+      await index(id, '+84912345678');
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await versionsOf(id)).toEqual([1]);
+  });
+});
+
+describe('input type checks', () => {
+  it.each([
+    ['a raw Buffer', Buffer.from(SENTINEL)],
+    ['a raw string', SENTINEL],
+    ['a look-alike object', { reveal: () => Buffer.from(SENTINEL) }],
+    ['null', null],
+  ])('encrypt and blindIndex reject %s as CRYPTO_INPUT_INVALID', async (_name, value) => {
+    const id = await createTenant();
+    const raw = value as unknown as Sensitive<Buffer> & Sensitive<string>;
+    await expectCode(
+      () => withTenant(id, (tx) => service.encrypt(tx, id, raw)),
+      CryptoError,
+      'CRYPTO_INPUT_INVALID',
+    );
+    await expectCode(
+      () => withTenant(id, (tx) => service.blindIndex(tx, id, raw)),
+      CryptoError,
+      'CRYPTO_INPUT_INVALID',
+    );
+    expect(await versionsOf(id)).toEqual([]);
   });
 });
 
