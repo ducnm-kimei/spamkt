@@ -29,7 +29,7 @@ const SOURCE = [
   'apps/zalo-gateway/src/session/worker.ts',
   'apps/web/app/page.tsx',
   'apps/web/tooling/check-tokens.mjs', // the make web-check CLI: next-line directives only
-  'apps/api/src/platform/db/index.ts', // likewise
+  'apps/api/src/platform/db/index.ts', // the pool 'error' line goes through the logger
   'packages/shared/src/index.ts',
   'packages/newpkg/src/x.cts', // any new package is covered by default
 ];
@@ -73,6 +73,7 @@ describe('pino import boundary', () => {
   for (const filePath of [
     'apps/api/src/platform/logging/logger.ts',
     'apps/api/src/main.ts',
+    'apps/api/src/platform/db/index.ts', // the pool 'error' line goes through the logger
     'apps/zalo-gateway/src/session/worker.ts',
     'apps/api/src/platform/db/pool.ts',
     'packages/shared/src/index.ts',
