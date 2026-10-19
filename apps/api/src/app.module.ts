@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { ConsoleLogger, Controller, Get, Header, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { DatabaseLifecycle } from './platform/db/index.js';
 
 export interface Liveness {
   status: 'ok';
@@ -21,7 +22,8 @@ export class HealthController {
   }
 }
 
-@Module({ controllers: [HealthController] })
+// DatabaseLifecycle closes the spa_app pool on app.close() / shutdown signals.
+@Module({ controllers: [HealthController], providers: [DatabaseLifecycle] })
 export class AppModule {}
 
 /**
