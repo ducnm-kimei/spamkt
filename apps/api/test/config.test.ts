@@ -2,6 +2,7 @@
 // Nest provider, and the rule that only platform/config reads process.env.
 import { readFileSync, globSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { inspect } from 'node:util';
 import 'reflect-metadata';
 import { Controller, Get, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -47,9 +48,9 @@ function configError(env: Env): ConfigError {
 }
 
 describe('loadApiConfig', () => {
-  it('applies non-secret development defaults', () => {
-    expect(loadApiConfig({ DB_PASSWORD: SECRET })).toEqual({
-      nodeEnv: 'development',
+  it.each(['development', 'test'])('applies dev defaults only for NODE_ENV=%s', (nodeEnv) => {
+    expect(loadApiConfig({ NODE_ENV: nodeEnv, DB_PASSWORD: SECRET, PORT: '' })).toEqual({
+      nodeEnv,
       port: 3000,
       logLevel: 'info',
       database: {
@@ -60,11 +61,15 @@ describe('loadApiConfig', () => {
         password: SECRET,
       },
     });
-    expect(loadApiConfig({ NODE_ENV: 'test', DB_PASSWORD: SECRET, PORT: '' }).port).toBe(3000);
+  });
+
+  it.each([{}, { NODE_ENV: '' }])('treats unset or empty NODE_ENV as production (%j)', (env) => {
+    expect(configError({ ...env, DB_PASSWORD: SECRET }).missing).toEqual(['DB_HOST', 'DB_NAME']);
+    expect(loadApiConfig({ ...production, ...env }).nodeEnv).toBe('production');
   });
 
   it('never defaults the database password', () => {
-    const error = configError({});
+    const error = configError({ NODE_ENV: 'development' });
     expect(error.missing).toEqual(['DB_PASSWORD']);
     expect(error.invalid).toEqual([]);
   });
@@ -84,12 +89,35 @@ describe('loadApiConfig', () => {
     });
   });
 
-  it('requires every variable in production and lists them all', () => {
+  it('starts in production with only the DB location and password (runtime image)', () => {
+    const env = { NODE_ENV: 'production', DB_HOST: 'db', DB_NAME: 'spamkt', DB_PASSWORD: SECRET };
+    expect(loadApiConfig(env)).toMatchObject({
+      port: 3000,
+      logLevel: 'info',
+      database: { host: 'db', port: 5432, database: 'spamkt', user: 'spa_app' },
+    });
+  });
+
+  it('requires the DB location and password in production and lists them all', () => {
     const error = configError({ NODE_ENV: 'production' });
-    expect([...error.missing].sort()).toEqual(
-      ['DB_HOST', 'DB_NAME', 'DB_PASSWORD', 'DB_PORT', 'DB_USER', 'LOG_LEVEL', 'PORT'].sort(),
-    );
+    expect(error.missing).toEqual(['DB_HOST', 'DB_NAME', 'DB_PASSWORD']);
     expect(error.message).toMatch(/missing .*DB_PASSWORD/);
+  });
+
+  it('reports only NODE_ENV when it is invalid', () => {
+    const error = configError({ NODE_ENV: 'staging' });
+    expect({ missing: error.missing, invalid: error.invalid }).toEqual({
+      missing: [],
+      invalid: ['NODE_ENV'],
+    });
+  });
+
+  it('redacts the password from JSON and util.inspect but keeps it usable', () => {
+    const config = loadApiConfig(production);
+    expect(JSON.stringify(config)).not.toContain(SECRET);
+    expect(JSON.stringify(config)).toContain('"password":"[redacted]"');
+    expect(inspect(config, { depth: 10, showHidden: false })).not.toContain(SECRET);
+    expect(config.database.password).toBe(SECRET);
   });
 
   it.each([
@@ -101,8 +129,9 @@ describe('loadApiConfig', () => {
     ['PORT', ' 3000'],
     ['DB_PORT', 'x'],
     ['DB_PORT', '70000'],
+    ['DB_PORT', '5432abc'],
+    ['DB_PORT', '1e3'],
     ['LOG_LEVEL', 'verbose'],
-    ['NODE_ENV', 'staging'],
     ['DB_USER', 'postgres'],
     ['DB_USER', 'spa_migrator'],
   ])('rejects %s=%j and names it without its value', (name, value) => {
@@ -174,6 +203,7 @@ describe('ApiConfigModule', () => {
       expect(app.get(Reader).config).toBe(provided);
       expect(provided).toEqual(config);
       expect(Object.isFrozen(provided) && Object.isFrozen(provided.database)).toBe(true);
+      expect(JSON.stringify(provided)).not.toContain(SECRET);
     } finally {
       await app.close();
     }

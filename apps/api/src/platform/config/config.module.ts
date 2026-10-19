@@ -12,11 +12,10 @@ export const InjectApiConfig = (): ParameterDecorator => Inject(API_CONFIG);
 @Module({})
 export class ApiConfigModule {
   static forRoot(config: ApiConfig): DynamicModule {
-    // Frozen so no provider can change settings another one already read.
-    const value: ApiConfig = Object.freeze({
-      ...config,
-      database: Object.freeze({ ...config.database }),
-    });
+    // Frozen in place (not copied: a copy would drop the password redaction of loadApiConfig) so
+    // no provider can change settings another one already read.
+    Object.freeze(config.database);
+    const value = Object.freeze(config);
     return {
       module: ApiConfigModule,
       providers: [{ provide: API_CONFIG, useValue: value }],
