@@ -196,6 +196,29 @@ describe('@spamkt/logger', () => {
   });
 
   // Regression tests for the review of #37.
+  it('keeps the bound child fields over per-line ones and counts the duplicate', () => {
+    const own = capture();
+    const [a, b, requestId] = [randomUUID(), randomUUID(), randomUUID()];
+    const child = createLogger('info', own).child({ tenantId: a, requestId });
+    child.info(LOG.listening, { tenantId: b });
+    child.info(LOG.listening, { tenantId: b, requestId: randomUUID(), userId: b, port: 1 });
+    child.info(LOG.listening, { tenantId: undefined, port: 2 });
+    expect(checked(own.lines)).toEqual([
+      expect.objectContaining({ tenantId: a, requestId, droppedFields: 1 }),
+      expect.objectContaining({ tenantId: a, requestId, userId: b, port: 1, droppedFields: 2 }),
+      expect.not.objectContaining({ droppedFields: expect.anything() as unknown }),
+    ]);
+    expect(JSON.parse(own.lines[2] as string)).toMatchObject({ tenantId: a, port: 2 });
+  });
+
+  it.each([null, 'text', 42, true, Symbol('s')])('stops the cause chain at %s', (cause) => {
+    expect(errorFields(new Error('x', { cause })).causes).toBeUndefined();
+    const inner = new Error('y', { cause });
+    expect(errorFields(new Error('x', { cause: inner })).causes).toEqual([
+      { errorType: 'Error', code: undefined },
+    ]);
+  });
+
   it.each([
     '/customers/090.123.4567',
     '/customers/090-123-4567',
