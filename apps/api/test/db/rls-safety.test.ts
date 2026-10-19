@@ -31,10 +31,13 @@ const RLS_EXEMPT: Names = {};
 const GLOBAL_TABLES: Names = {};
 
 /**
- * SECURITY DEFINER functions in non-system schemas that spa_app may EXECUTE: exact
- * `schema.name(identity args)` → reason. They run with their owner's rights, so each one is a
- * possible way around RLS and must be reviewed. Empty today. A listed function owned by a
- * superuser or BYPASSRLS role still fails.
+ * SECURITY DEFINER functions in non-system schemas that spa_app may EXECUTE, or that a trigger
+ * fires on a relation spa_app can write (INSERT/UPDATE/DELETE, table or column grant; a trigger
+ * needs no EXECUTE from the writer): exact `schema.name(type, type)` → reason, argument TYPES only,
+ * no argument names, identifiers quoted only when needed (SIGNATURE_SQL), for example
+ * 'public.lookup_tenant(text)'. They run with their owner's rights, so each one is a possible way
+ * around RLS and must be reviewed. Empty today. A listed function owned by a superuser or
+ * BYPASSRLS role still fails.
  */
 const DEFINER_FUNCTIONS: Names = {};
 
@@ -98,10 +101,14 @@ interface RelationRow {
 }
 
 interface DefinerRow {
-  /** `schema.name(identity args)`. */
+  /** `schema.name(type, type)`, see SIGNATURE_SQL. */
   signature: string;
   /** The owner is a superuser or has BYPASSRLS. */
   ownerElevated: boolean;
+  /** spa_app has EXECUTE on it. */
+  executable: boolean;
+  /** Relations spa_app can write (INSERT/UPDATE/DELETE) that have a trigger calling it. */
+  triggerOn: string[];
 }
 
 interface CatalogSnapshot {
@@ -113,7 +120,7 @@ interface CatalogSnapshot {
   databasePrivileges: string[];
   /** Non-system relations of kinds r, p, f, v, m, with or without tenant_id or privileges. */
   relations: RelationRow[];
-  /** SECURITY DEFINER functions in non-system schemas that spa_app can EXECUTE. */
+  /** Every SECURITY DEFINER function in non-system schemas, with how spa_app reaches it. */
   definerFunctions: DefinerRow[];
   /** Every object spa_app owns (pg_shdepend), in any schema, including system ones. */
   appOwned: string[];
@@ -203,8 +210,10 @@ function validateCatalog(
   out.push(...snapshot.ownedByAppRoles.map((object) => `app-member-of-owner: ${object}`));
   out.push(...snapshot.appCreateSchemas.map((schema) => `app-create-schema: ${schema}`));
 
-  const signatures = new Set(snapshot.definerFunctions.map((f) => f.signature));
-  for (const f of snapshot.definerFunctions) {
+  // Reachable: callable by spa_app, or fired by a trigger on one of spa_app's writes.
+  const reachable = snapshot.definerFunctions.filter((f) => f.executable || f.triggerOn.length > 0);
+  const signatures = new Set(reachable.map((f) => f.signature));
+  for (const f of reachable) {
     if (!Object.hasOwn(definers, f.signature))
       out.push(`unlisted-security-definer: ${f.signature}`);
     if (f.ownerElevated) out.push(`security-definer-elevated-owner: ${f.signature}`);
@@ -274,6 +283,9 @@ const NON_SYSTEM = `n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'`;
 const ROLE_COLUMNS = `r.rolname AS name, r.rolsuper AS superuser, r.rolbypassrls AS "bypassRls",
   r.rolcreatedb AS "createDb", r.rolcreaterole AS "createRole", r.rolreplication AS replication`;
 const APP = `app AS (SELECT oid FROM pg_roles WHERE rolname = $1)`;
+// The DEFINER_FUNCTIONS key of pg_proc p in pg_namespace n: argument types only (not
+// pg_get_function_identity_arguments, which includes argument names).
+const SIGNATURE_SQL = `format('%I.%I(%s)', n.nspname, p.proname, oidvectortypes(p.proargtypes))`;
 
 async function readCatalog(): Promise<CatalogSnapshot> {
   return onFreshConnection(async (query) => {
@@ -325,14 +337,21 @@ async function readCatalog(): Promise<CatalogSnapshot> {
         ORDER BY 1, 2`,
       [APP_ROLE, ALL_PRIVILEGES],
     );
+    // Every definer function, EXECUTE or not: a trigger fires it on spa_app's writes regardless.
     const definerFunctions = await query(
       `WITH ${APP}
-       SELECT n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
-                AS signature,
-              (o.rolsuper OR o.rolbypassrls) AS "ownerElevated"
+       SELECT ${SIGNATURE_SQL} AS signature,
+              (o.rolsuper OR o.rolbypassrls) AS "ownerElevated",
+              has_function_privilege(app.oid, p.oid, 'EXECUTE') AS executable,
+              ARRAY(SELECT DISTINCT t.tgrelid::regclass::text FROM pg_trigger t
+                     WHERE t.tgfoid = p.oid AND EXISTS (
+                       SELECT 1 FROM unnest('{INSERT,UPDATE,DELETE}'::text[]) AS w
+                        WHERE has_table_privilege(app.oid, t.tgrelid, w)
+                           OR (w <> 'DELETE' AND has_any_column_privilege(app.oid, t.tgrelid, w)))
+                     ORDER BY 1) AS "triggerOn"
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
          JOIN pg_roles o ON o.oid = p.proowner, app
-        WHERE p.prosecdef AND ${NON_SYSTEM} AND has_function_privilege(app.oid, p.oid, 'EXECUTE')
+        WHERE p.prosecdef AND ${NON_SYSTEM}
         ORDER BY 1`,
       [APP_ROLE],
     );
@@ -399,6 +418,25 @@ describe('RLS safety net: live catalog', () => {
     const accepted = new Set([reference!.using!, reference!.check!]);
 
     expect(validateCatalog(snapshot, SHIPPED, accepted)).toEqual([]);
+  });
+});
+
+describe('RLS safety net: DEFINER_FUNCTIONS key form', () => {
+  it('a function with named arguments yields `schema.name(type, type)`, as documented', async () => {
+    // A built-in with argument names stands in for public.lookup_tenant(host text): the scan
+    // needs no DDL. Its key carries the types only, like 'public.lookup_tenant(text)'.
+    const [row] = await onFreshConnection((query) =>
+      query(
+        `SELECT ${SIGNATURE_SQL} AS signature,
+                pg_get_function_identity_arguments(p.oid) AS "identityArgs"
+           FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE p.oid = 'pg_catalog.make_date(integer, integer, integer)'::regprocedure`,
+      ),
+    );
+    expect(row?.identityArgs).toBe('year integer, month integer, day integer');
+    expect(row?.signature).toBe('pg_catalog.make_date(integer, integer, integer)');
+    expect(String(row?.signature)).toMatch(FUNCTION_KEY);
+    expect('public.lookup_tenant(text)').toMatch(FUNCTION_KEY);
   });
 });
 
@@ -694,6 +732,14 @@ describe('RLS safety net: validator', () => {
     });
     const exempt = { 'public.tenant_domains': 'global Host → tenant routing' };
     const fn = 'public.lookup_tenant(text)';
+    const definer = (over: Partial<DefinerRow> = {}): DefinerRow => ({
+      signature: fn,
+      ownerElevated: false,
+      executable: true,
+      triggerOn: [],
+      ...over,
+    });
+    const trigger = { executable: false, triggerOn: ['crm.notes'] };
 
     it('an exact, reasoned exemption skips only the RLS rules of that table', () => {
       expect(validateCatalog(safeSnapshot([domains]), { exempt })).toEqual([]);
@@ -740,14 +786,32 @@ describe('RLS safety net: validator', () => {
       {
         name: 'SECURITY DEFINER function not listed',
         lists: {},
-        definerFunctions: [{ signature: fn, ownerElevated: false }],
+        definerFunctions: [definer()],
         expected: [`unlisted-security-definer: ${fn}`],
       },
       {
         name: 'SECURITY DEFINER function listed but owned by a superuser/BYPASSRLS role',
         lists: { definers: { [fn]: 'host routing' } },
-        definerFunctions: [{ signature: fn, ownerElevated: true }],
+        definerFunctions: [definer({ ownerElevated: true })],
         expected: [`security-definer-elevated-owner: ${fn}`],
+      },
+      {
+        name: 'SECURITY DEFINER trigger function without EXECUTE, on a writable relation, not listed',
+        lists: {},
+        definerFunctions: [definer(trigger)],
+        expected: [`unlisted-security-definer: ${fn}`],
+      },
+      {
+        name: 'SECURITY DEFINER trigger function listed but owned by a superuser/BYPASSRLS role',
+        lists: { definers: { [fn]: 'copy to history' } },
+        definerFunctions: [definer({ ...trigger, ownerElevated: true })],
+        expected: [`security-definer-elevated-owner: ${fn}`],
+      },
+      {
+        name: 'definer function listed but neither executable nor fired by a writable trigger',
+        lists: { definers: { [fn]: 'host routing' } },
+        definerFunctions: [definer({ executable: false })],
+        expected: [`stale-definer-function: ${fn}`],
       },
       {
         name: 'definer function: no function',
@@ -774,11 +838,18 @@ describe('RLS safety net: validator', () => {
     });
 
     it('a listed SECURITY DEFINER function owned by an ordinary role passes', () => {
-      const snapshot = {
-        ...safeSnapshot(),
-        definerFunctions: [{ signature: fn, ownerElevated: false }],
-      };
+      const snapshot = { ...safeSnapshot(), definerFunctions: [definer()] };
       expect(validateCatalog(snapshot, { definers: { [fn]: 'host routing' } })).toEqual([]);
+    });
+
+    it('a listed SECURITY DEFINER trigger function owned by an ordinary role passes', () => {
+      const snapshot = { ...safeSnapshot(), definerFunctions: [definer(trigger)] };
+      expect(validateCatalog(snapshot, { definers: { [fn]: 'copy to history' } })).toEqual([]);
+    });
+
+    it('a SECURITY DEFINER function spa_app can neither call nor fire is out of scope', () => {
+      const unreachable = definer({ executable: false, ownerElevated: true });
+      expect(validateCatalog({ ...safeSnapshot(), definerFunctions: [unreachable] })).toEqual([]);
     });
 
     it('the shipped lists are well-formed', () => {
