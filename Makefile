@@ -1,21 +1,25 @@
 # Every command runs inside Docker; the host only needs Docker (OrbStack on macOS).
-# compose.yaml has only the tools service so far; S0-01h adds the rest of the dev stack (docs/plan/tasks/S0.md).
 SHELL := /bin/sh
 COMPOSE ?= docker compose
 # The tools image is rebuilt (layer-cached) on every run; CI prebuilds it with Buildx and sets TOOLS_BUILD= .
 TOOLS_BUILD ?= --build
 TOOLS   := $(COMPOSE) run --rm $(TOOLS_BUILD) tools
+# Compose project name (COMPOSE_PROJECT_NAME from the environment or .env, else `spamkt`).
+PROJECT  = $(shell $(COMPOSE) config 2>/dev/null | sed -n 's/^name: //p')
 
-.PHONY: help cook cook-check cook-status up down logs ps shell test lint fmt gen migrate seed web-check web-build zalo-spike zalo-logs zalo-reset clean
+.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test lint fmt gen migrate seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
 
-up: ## Start the dev stack (http://spa.localhost)
-	$(COMPOSE) up -d --build
+up: ## Start the dev stack and wait until healthy (http://spa.localhost)
+	$(COMPOSE) up -d --build --wait --renew-anon-volumes
 
 down: ## Stop the dev stack (keeps volumes)
 	$(COMPOSE) down
+
+restart: ## Restart the dev stack containers
+	$(COMPOSE) restart
 
 logs: ## Follow logs (make logs s=api)
 	$(COMPOSE) logs -f $(s)
@@ -25,6 +29,11 @@ ps: ## Show service status
 
 shell: ## Shell in the Node toolchain container
 	$(TOOLS) bash
+
+psql: ## psql as spa_app (RLS applies); the role is created by S0-02
+	@$(COMPOSE) exec -T postgres psql -U spa_app -d spamkt -Atqc 'select 1' >/dev/null 2>&1 || \
+	  { echo "psql: cannot connect as spa_app. Is the stack up (make up)? The role spa_app only exists after S0-02 (make migrate). No fallback to the superuser." >&2; exit 1; }
+	$(COMPOSE) exec postgres psql -U spa_app -d spamkt
 
 test: ## All tests: Vitest over test/, apps/, packages/ (never docs/research)
 	$(TOOLS) npm test
@@ -49,6 +58,11 @@ web-check: ## Web: no raw colours, tokens up to date
 web-build: ## Web: production Next build in the tools container (same as CI)
 	$(COMPOSE) run --rm $(TOOLS_BUILD) -e NEXT_TELEMETRY_DISABLED=1 tools npm run build -w apps/web
 
+build-images: ## Build the production (runtime) images of api, web and zalo-gateway
+	@for app in api web zalo-gateway; do \
+	  docker build -f deploy/docker/$$app.Dockerfile --target runtime -t $(PROJECT)-$$app:runtime . || exit 1; \
+	done
+
 zalo-spike: ## Start the Zalo gateway spike (TEST account only, S0-10)
 	$(COMPOSE) --profile zalo up -d --build zalo-gateway
 
@@ -57,7 +71,7 @@ zalo-logs: ## Follow the Zalo gateway logs
 
 zalo-reset: ## Stop the spike and DELETE its saved Zalo session
 	$(COMPOSE) --profile zalo rm -sf zalo-gateway
-	docker volume rm -f spamkt_zalodata
+	docker volume rm -f $(PROJECT)_zalodata
 
 cook: ## Run /cook in the background with Remote Control, auto-resume after Claude usage-limit resets (T=S0 or T=S0-03)
 	@test -n "$(T)" || (echo "usage: make cook T=S0" && exit 1)
@@ -73,5 +87,5 @@ cook-status: ## Where /cook is now: state, runner log, progress log, open PRs, p
 cook-check: ## Check the tools make cook needs (claude, codex, gh, docker, python3, curl)
 	@scripts/cook-runner.sh --check
 
-clean: ## Stop and DELETE all dev volumes (database included)
-	$(COMPOSE) down -v
+clean: ## Stop and DELETE this Compose project's volumes (database included)
+	$(COMPOSE) --profile tools down -v --remove-orphans
