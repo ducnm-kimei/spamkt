@@ -13,10 +13,13 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { branches, tenants } from '../../src/db/schema/index.js';
 import { loadApiConfig } from '../../src/platform/config/config.module.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
-import { CryptoError } from '../../src/platform/crypto/envelope.js';
+import { CryptoError, MAX_PLAINTEXT_BYTES } from '../../src/platform/crypto/envelope.js';
 import { ConfigKeyProvider, KeyProvider } from '../../src/platform/crypto/key-provider.js';
 import { Sensitive } from '../../src/platform/crypto/sensitive.js';
-import { TenantKeyRepository } from '../../src/platform/crypto/tenant-key.repository.js';
+import {
+  TenantKeyError,
+  TenantKeyRepository,
+} from '../../src/platform/crypto/tenant-key.repository.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { failureOf } from '../support/db.js';
 
@@ -291,6 +294,70 @@ describe('wrong keys and tenants', () => {
     expect(await versionsOf(fresh)).toEqual([]);
   });
 
+  it.each([
+    ['undefined', undefined],
+    ['a number', 42],
+    ['not hex', 'not-hex'],
+    ['upper-case hex', 'ABCDEF0123456789'],
+    ['too short', 'abcdef'],
+  ])('reports a %s key check value as CRYPTO_MASTER_KEY_INVALID on decrypt', async (_n, kcv) => {
+    const id = await createTenant();
+    const envelope = await encrypt(id, SENTINEL);
+    const real = await providerWith(MASTER_TEXT).masterKey(1);
+    const provider = fakeProvider(() => Buffer.from(real));
+    vi.spyOn(provider, 'fingerprint').mockResolvedValue(kcv as string);
+    const broken = new CryptoService(provider, repo);
+    await expectCode(() => decrypt(id, envelope, broken), CryptoError, 'CRYPTO_MASTER_KEY_INVALID');
+    await expectCode(
+      () => withTenant(id, (tx) => broken.rotate(tx, id)),
+      CryptoError,
+      'CRYPTO_MASTER_KEY_INVALID',
+    );
+    real.fill(0);
+  });
+
+  it('accepts a 32-byte Uint8Array master key (KMS SDK shape) and zeroes the original', async () => {
+    const id = await createTenant();
+    const real = await providerWith(MASTER_TEXT).masterKey(1);
+    const served: Uint8Array[] = [];
+    const kms = new CryptoService(
+      fakeProvider(() => {
+        const key = new Uint8Array(real);
+        served.push(key);
+        return key as Buffer;
+      }),
+      repo,
+    );
+    const envelope = await encrypt(id, SENTINEL, kms);
+    expect((await decrypt(id, envelope)).toString()).toBe(SENTINEL);
+    expect((await decrypt(id, envelope, kms)).toString()).toBe(SENTINEL);
+    expect(served.length).toBeGreaterThan(0);
+    for (const key of served) expect(key.every((b) => b === 0)).toBe(true);
+    real.fill(0);
+  });
+
+  it.each([
+    ['a 16-byte Buffer', () => randomBytes(16)],
+    ['a 16-byte Uint8Array', () => new Uint8Array(randomBytes(16))],
+    ['a 32-byte Uint16Array', () => Uint16Array.from(randomBytes(16))],
+  ])('zeroes a rejected master key given as %s', async (_n, make) => {
+    const id = await createTenant();
+    const envelope = await encrypt(id, SENTINEL);
+    const served: ArrayBufferView[] = [];
+    const broken = new CryptoService(
+      fakeProvider(() => {
+        const key = make();
+        served.push(key);
+        return key as Buffer;
+      }),
+      repo,
+    );
+    await expectCode(() => decrypt(id, envelope, broken), CryptoError, 'CRYPTO_MASTER_KEY_INVALID');
+    expect(served).toHaveLength(1);
+    const bytes = new Uint8Array(served[0]!.buffer, served[0]!.byteOffset, served[0]!.byteLength);
+    expect(bytes.every((b) => b === 0)).toBe(true);
+  });
+
   it('reports an invalid key check value from the provider as CRYPTO_MASTER_KEY_INVALID', async () => {
     const id = await createTenant();
     const broken = new CryptoService(
@@ -358,6 +425,66 @@ describe('input type checks', () => {
       'CRYPTO_INPUT_INVALID',
     );
     expect(await versionsOf(id)).toEqual([]);
+  });
+});
+
+describe('input checked before any key work', () => {
+  it.each([
+    ['an oversized Buffer', () => new Sensitive(Buffer.alloc(MAX_PLAINTEXT_BYTES + 1))],
+    ['a Sensitive string', () => new Sensitive(SENTINEL)],
+  ])('encrypt rejects %s without a DEK or provider call', async (_n, make) => {
+    const id = await createTenant();
+    const provider = providerWith(MASTER_TEXT);
+    const calls = [
+      vi.spyOn(provider, 'currentVersion'),
+      vi.spyOn(provider, 'fingerprint'),
+      vi.spyOn(provider, 'masterKey'),
+    ];
+    const svc = new CryptoService(provider, repo);
+    await expectCode(
+      () => withTenant(id, (tx) => svc.encrypt(tx, id, make() as Sensitive<Buffer>)),
+      CryptoError,
+      'CRYPTO_INPUT_INVALID',
+    );
+    for (const call of calls) expect(call).not.toHaveBeenCalled();
+    expect(await versionsOf(id)).toEqual([]);
+  });
+
+  it('wipes the revealed plaintext copy after sealing', async () => {
+    const id = await createTenant();
+    const reveal = vi.spyOn(Sensitive.prototype, 'reveal');
+    try {
+      await encrypt(id, SENTINEL);
+      const copy = reveal.mock.results[0]!.value as Buffer;
+      expect(copy.every((b) => b === 0)).toBe(true);
+    } finally {
+      reveal.mockRestore();
+    }
+  });
+});
+
+describe('key store faults', () => {
+  it('turns a failed key query into CRYPTO_KEY_STORE_FAILED with only the SQLSTATE', async () => {
+    const id = await createTenant();
+    const envelope = await encrypt(id, SENTINEL);
+    const failing = new TenantKeyRepository();
+    vi.spyOn(failing, 'findVersion').mockRejectedValue(
+      new TenantKeyError('TENANT_KEY_DB_FAILED', '40001'),
+    );
+    const svc = new CryptoService(providerWith(MASTER_TEXT), failing);
+    await expectCode(() => decrypt(id, envelope, svc), CryptoError, 'CRYPTO_KEY_STORE_FAILED');
+    const error = await failureOf(() => decrypt(id, envelope, svc));
+    expect(error).toMatchObject({ sqlState: '40001' });
+  });
+
+  it('never lets the internal "existing DEK" signal escape when the re-read finds nothing', async () => {
+    const id = await createTenant();
+    await withTenant(id, (tx) => service.initialize(tx, id));
+    const hiding = new TenantKeyRepository();
+    vi.spyOn(hiding, 'latestVersion').mockResolvedValue(undefined);
+    const svc = new CryptoService(providerWith(MASTER_TEXT), hiding);
+    await expectCode(() => encrypt(id, SENTINEL, svc), CryptoError, 'CRYPTO_KEY_STORE_FAILED');
+    expect(await versionsOf(id)).toEqual([1]);
   });
 });
 

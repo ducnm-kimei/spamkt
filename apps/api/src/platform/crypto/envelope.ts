@@ -38,12 +38,19 @@ const MESSAGES = {
   CRYPTO_MASTER_KEY_INVALID: 'the key provider returned an invalid master key or key check value',
   CRYPTO_TENANT_CONTEXT_MISMATCH: 'the tenant id does not match the tenant of the transaction',
   CRYPTO_TENANT_MISSING: 'the tenant of the transaction does not exist',
+  CRYPTO_KEY_STORE_FAILED: 'a tenant key query failed',
 } as const;
 
-/** Stable `code`; the message is fixed per code and there is never a `cause`. */
+/**
+ * Stable `code`; the message is fixed per code and there is never a `cause`. `sqlState` is set only
+ * for CRYPTO_KEY_STORE_FAILED from a failed query (the SQLSTATE, never the driver error).
+ */
 export class CryptoError extends Error {
   override readonly name = 'CryptoError';
-  constructor(readonly code: keyof typeof MESSAGES) {
+  constructor(
+    readonly code: keyof typeof MESSAGES,
+    readonly sqlState?: string,
+  ) {
     super(MESSAGES[code]);
   }
 }

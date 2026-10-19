@@ -13,11 +13,19 @@
 // (queue, cache, response) before COMMIT.
 //
 // Errors: every public method rejects with CryptoError (stable code, fixed message, no cause) or
-// with a database error (DbAccessError TX_*, SQLSTATE) unchanged.
-import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
+// with DbAccessError (TX_*) from withTenant unchanged. A failed key query is
+// CRYPTO_KEY_STORE_FAILED carrying only its SQLSTATE (`sqlState`, e.g. 40001 for a retry).
+import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import type { Tx } from '../db/index.js';
-import { CryptoError, KEY_BYTES, open, readKeyVersion, seal } from './envelope.js';
+import {
+  CryptoError,
+  KEY_BYTES,
+  MAX_PLAINTEXT_BYTES,
+  open,
+  readKeyVersion,
+  seal,
+} from './envelope.js';
 import { KeyProvider, KeyProviderError } from './key-provider.js';
 import { Sensitive } from './sensitive.js';
 import {
@@ -34,6 +42,8 @@ export const MAX_BLIND_INDEX_INPUT_BYTES = 1024;
 const BLIND_INDEX_KEY_VERSION = 1;
 /** What appendDek's build callback rejects with when `onlyIfNone` finds an existing version. */
 const EXISTING = Symbol('existing DEK');
+/** Format of a key check value (keyCheckValue): 8 bytes as lowercase hex. */
+const KCV_FORMAT = /^[0-9a-f]{16}$/;
 
 @Injectable()
 export class CryptoService {
@@ -56,26 +66,39 @@ export class CryptoService {
     return guard(async () => (await this.appendDek(tx, tenantId)).keyVersion);
   }
 
-  /** Encrypts with the newest DEK version, creating version 1 on first use. */
+  /**
+   * Encrypts with the newest DEK version, creating version 1 on first use. The input (a real
+   * Sensitive holding a Buffer of at most MAX_PLAINTEXT_BYTES) is checked first: invalid input
+   * rejects with CRYPTO_INPUT_INVALID before any query or KeyProvider call, so it creates no DEK.
+   */
   async encrypt(tx: Tx, tenantId: string, plaintext: Sensitive<Buffer>): Promise<Buffer> {
-    if (!Sensitive.is(plaintext)) throw new CryptoError('CRYPTO_INPUT_INVALID');
-    return guard(async () => {
-      const record = await this.current(tx, tenantId);
-      const dek = await this.unwrap(tenantId, record);
-      try {
-        const { keyVersion } = record;
-        return seal(dek, { purpose: 'data', tenantId, keyVersion }, plaintext.reveal());
-      } finally {
-        dek.fill(0);
-      }
-    });
+    const data = Sensitive.is(plaintext) ? plaintext.reveal() : undefined;
+    if (!Buffer.isBuffer(data) || data.length > MAX_PLAINTEXT_BYTES) {
+      if (Buffer.isBuffer(data)) data.fill(0);
+      throw new CryptoError('CRYPTO_INPUT_INVALID');
+    }
+    try {
+      return await guard(async () => {
+        const record = await this.current(tx, tenantId);
+        const dek = await this.unwrap(tenantId, record);
+        try {
+          return seal(dek, { purpose: 'data', tenantId, keyVersion: record.keyVersion }, data);
+        } finally {
+          dek.fill(0);
+        }
+      });
+    } finally {
+      data.fill(0); // reveal() returned our own copy
+    }
   }
 
   /**
    * Decrypts with exactly the DEK version in the envelope header (never another version).
    * Rejects with CRYPTO_ENVELOPE_MALFORMED, CRYPTO_KEY_VERSION_UNKNOWN, CRYPTO_AUTH_FAILED
-   * (tampered, other tenant, wrong key), CRYPTO_DEK_UNWRAP_FAILED (stored DEK), CRYPTO_MASTER_KEY_*
-   * (key provider) or CRYPTO_TENANT_* (tenant context).
+   * (tampered, other tenant, wrong key), CRYPTO_OPERATION_FAILED (a cipher fault other than
+   * authentication, passed through from the codec), CRYPTO_DEK_UNWRAP_FAILED (stored DEK),
+   * CRYPTO_MASTER_KEY_* (key provider), CRYPTO_TENANT_* (tenant context) or
+   * CRYPTO_KEY_STORE_FAILED (key query).
    */
   async decrypt(tx: Tx, tenantId: string, envelope: Buffer): Promise<Sensitive<Buffer>> {
     return guard(async () => {
@@ -84,7 +107,12 @@ export class CryptoService {
       if (record === undefined) throw new CryptoError('CRYPTO_KEY_VERSION_UNKNOWN');
       const dek = await this.unwrap(tenantId, record);
       try {
-        return new Sensitive(open(dek, { purpose: 'data', tenantId }, envelope));
+        const plain = open(dek, { purpose: 'data', tenantId }, envelope);
+        try {
+          return new Sensitive(plain); // the box keeps its own copy
+        } finally {
+          plain.fill(0);
+        }
       } finally {
         dek.fill(0);
       }
@@ -156,7 +184,7 @@ export class CryptoService {
    */
   private async appendDek(tx: Tx, tenantId: string, onlyIfNone = false): Promise<TenantKeyRecord> {
     const masterKeyVersion = this.keys.currentVersion();
-    const masterKeyKcv = await this.keys.fingerprint(masterKeyVersion);
+    const masterKeyKcv = await this.fingerprint(masterKeyVersion);
     const master = await this.masterKey(masterKeyVersion);
     try {
       return await this.repo.appendVersion(tx, tenantId, (keyVersion) => {
@@ -171,27 +199,48 @@ export class CryptoService {
         }
       });
     } catch (error) {
-      const existing = error === EXISTING ? await this.repo.latestVersion(tx, tenantId) : undefined;
-      if (existing === undefined) throw error;
+      if (error !== EXISTING) throw error;
+      // The internal symbol never escapes: a re-read that finds nothing is a key store fault.
+      const existing = await this.repo.latestVersion(tx, tenantId);
+      if (existing === undefined) throw new CryptoError('CRYPTO_KEY_STORE_FAILED');
       return existing;
     } finally {
       master.fill(0);
     }
   }
 
-  /** The master key of `version`, checked to be KEY_BYTES long; the caller zeroes it. */
+  /**
+   * The master key of `version` as a KEY_BYTES-long Buffer; the caller zeroes it. A Uint8Array (what
+   * KMS SDKs return) is accepted and moved into a Buffer. Anything else is CRYPTO_MASTER_KEY_INVALID,
+   * and rejected key material (any typed array or DataView) is zeroed before rejecting.
+   */
   private async masterKey(version: number): Promise<Buffer> {
-    const master = await this.keys.masterKey(version);
-    if (Buffer.isBuffer(master) && master.length === KEY_BYTES) return master;
-    if (Buffer.isBuffer(master)) master.fill(0);
+    const master: unknown = await this.keys.masterKey(version);
+    if (master instanceof Uint8Array && master.length === KEY_BYTES) {
+      if (Buffer.isBuffer(master)) return master;
+      const copy = Buffer.from(master);
+      master.fill(0);
+      return copy;
+    }
+    if (ArrayBuffer.isView(master)) {
+      new Uint8Array(master.buffer, master.byteOffset, master.byteLength).fill(0);
+    }
     throw new CryptoError('CRYPTO_MASTER_KEY_INVALID');
+  }
+
+  /** The provider's key check value of `version`; a non-string or bad format is MASTER_KEY_INVALID. */
+  private async fingerprint(version: number): Promise<string> {
+    const kcv: unknown = await this.keys.fingerprint(version);
+    if (typeof kcv !== 'string' || !KCV_FORMAT.test(kcv)) {
+      throw new CryptoError('CRYPTO_MASTER_KEY_INVALID');
+    }
+    return kcv;
   }
 
   /** The plain DEK of `record`; the caller zeroes it after use. */
   private async unwrap(tenantId: string, record: TenantKeyRecord): Promise<Buffer> {
-    const expected = Buffer.from(await this.keys.fingerprint(record.masterKeyVersion), 'utf8');
-    const stored = Buffer.from(record.masterKeyKcv, 'utf8');
-    if (expected.length !== stored.length || !timingSafeEqual(expected, stored)) {
+    // The KCV is not secret: a plain comparison is enough.
+    if ((await this.fingerprint(record.masterKeyVersion)) !== record.masterKeyKcv) {
       throw new CryptoError('CRYPTO_MASTER_KEY_MISMATCH');
     }
     const master = await this.masterKey(record.masterKeyVersion);
@@ -224,6 +273,7 @@ const TENANT_KEY_CODES = {
   TENANT_KEY_CONTEXT_MISMATCH: 'CRYPTO_TENANT_CONTEXT_MISMATCH',
   TENANT_KEY_TENANT_MISSING: 'CRYPTO_TENANT_MISSING',
   TENANT_KEY_INVALID_MATERIAL: 'CRYPTO_MASTER_KEY_INVALID', // a bad version or KCV from the provider
+  TENANT_KEY_DB_FAILED: 'CRYPTO_KEY_STORE_FAILED',
 } as const satisfies Record<TenantKeyError['code'], CryptoError['code']>;
 
 /** Runs `work`, turning KeyProviderError and TenantKeyError into CryptoError; others unchanged. */
@@ -232,7 +282,9 @@ async function guard<T>(work: () => Promise<T>): Promise<T> {
     return await work();
   } catch (error) {
     if (error instanceof KeyProviderError) throw new CryptoError(error.code);
-    if (error instanceof TenantKeyError) throw new CryptoError(TENANT_KEY_CODES[error.code]);
+    if (error instanceof TenantKeyError) {
+      throw new CryptoError(TENANT_KEY_CODES[error.code], error.sqlState);
+    }
     throw error;
   }
 }
