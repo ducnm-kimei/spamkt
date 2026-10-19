@@ -1,6 +1,7 @@
 // Regression tests for the logging boundary (CLAUDE.md invariant 7, owner's option (b) on #37):
-// pino only inside packages/logger, and no console in app source (tests excepted). Files are
-// virtual: lintText never touches the disk.
+// the pino family only inside packages/logger, no console in app or packages/shared source and
+// no process.stdout / stderr writes in app source (tests excepted). Files are virtual: lintText
+// never touches the disk.
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 import { describe, expect, it } from 'vitest';
@@ -17,6 +18,11 @@ async function errors(code: string, filePath: string, rules: string[]): Promise<
 const IMPORT_RULES = ['@typescript-eslint/no-restricted-imports', 'no-restricted-syntax'];
 const importErrors = (code: string, filePath: string) => errors(code, filePath, IMPORT_RULES);
 const consoleErrors = (code: string, filePath: string) => errors(code, filePath, ['no-console']);
+const writeErrors = (code: string, filePath: string) =>
+  errors(code, filePath, ['output/no-process-write']);
+const CREATE_REQUIRE = "import { createRequire } from 'node:module';\n";
+const required = (name: string, quote = "'") =>
+  `${CREATE_REQUIRE}export const m = createRequire(import.meta.url)(${quote}${name}${quote});\n`;
 
 const pinoImports: Record<string, string> = {
   'static import': "import { pino } from 'pino';\nexport const p = pino;\n",
@@ -27,7 +33,18 @@ const pinoImports: Record<string, string> = {
   're-export': "export * from 'pino';\n",
   'dynamic import': "export const load = () => import('pino');\n",
   require: "export const p = require('pino');\n",
+  'require, template literal': 'export const p = require(`pino`);\n',
+  'dynamic import, template literal': 'export const load = () => import(`pino`);\n',
+  createRequire: required('pino'),
+  'createRequire, template literal': required('pino', '`'),
+  'import x = require()': "import p = require('pino');\nexport const q = p;\n",
   'import type expression': "export type L = import('pino').Logger;\n",
+  'pino-http': "import pinoHttp from 'pino-http';\nexport const h = pinoHttp;\n",
+  'pino-pretty': "export const load = () => import('pino-pretty');\n",
+  'pino-std-serializers subpath': "export * from 'pino-std-serializers/index.js';\n",
+  'nestjs-pino': "import { LoggerModule } from 'nestjs-pino';\nexport const m = LoggerModule;\n",
+  'thread-stream': "export const t = require('thread-stream');\n",
+  'sonic-boom via createRequire': required('sonic-boom'),
 };
 
 describe('pino import boundary', () => {
@@ -65,8 +82,18 @@ describe('pino import boundary', () => {
   });
 
   it('does not flag look-alike packages', async () => {
-    const code = "import a from 'pino-http';\nimport b from '@scope/pino';\nexport { a, b };\n";
+    const code =
+      "import a from '@scope/pino';\nimport b from 'pinot';\nimport c from 'my-pino';\nexport { a, b, c };\n";
     expect(await importErrors(code, 'apps/api/src/main.ts')).toEqual([]);
+  });
+
+  it('covers createRequire for zca-js and the DB driver too', async () => {
+    expect(await importErrors(required('zca-js'), 'apps/api/src/main.ts')).toEqual([
+      expect.stringContaining('apps/zalo-gateway'),
+    ]);
+    expect(await importErrors(required('pg', '`'), 'apps/api/src/main.ts')).toEqual([
+      expect.stringContaining('apps/api/src/platform/db'),
+    ]);
   });
 });
 
@@ -79,6 +106,7 @@ describe('no console in app source', () => {
     'apps/zalo-gateway/src/session/worker.ts',
     'apps/web/app/page.tsx',
     'apps/web/tooling/other.mjs',
+    'packages/shared/src/index.ts',
   ]) {
     it(`rejects console in ${filePath}`, async () => {
       expect(await consoleErrors(calls[0]!, filePath)).toHaveLength(1);
@@ -91,9 +119,47 @@ describe('no console in app source', () => {
     'apps/api/test/e2e/health.e2e.test.ts',
     'apps/api/src/main.test.ts',
     'apps/web/tooling/check-tokens.mjs', // the CLI checker run by `make web-check`
-    'packages/shared/src/index.ts',
+    'packages/shared/src/index.test.ts',
     'scripts/tool.mjs',
   ])('allows console in %s', async (filePath) => {
     expect(await consoleErrors(calls[0]!, filePath)).toEqual([]);
+  });
+});
+
+describe('no process.stdout / stderr writes in app source', () => {
+  const writes = [
+    "process.stdout.write('x');\n",
+    "process.stderr.write(JSON.stringify({ phone: '0901234567' }));\n",
+    "process['stdout'].write('x');\n",
+    "process.stderr['write']('x');\n",
+    'export const w = process.stdout.write.bind(process.stdout);\n',
+  ];
+
+  for (const filePath of [
+    'apps/api/src/modules/chat/chat.service.ts',
+    'apps/api/src/main.ts',
+    'apps/zalo-gateway/src/session/worker.ts',
+    'apps/web/app/page.tsx',
+  ]) {
+    it(`rejects raw writes in ${filePath}`, async () => {
+      for (const code of writes) expect(await writeErrors(code, filePath)).toHaveLength(1);
+    });
+  }
+
+  it.each([
+    'apps/api/test/e2e/health.e2e.test.ts',
+    'apps/api/src/main.test.ts',
+    'apps/zalo-gateway/src/main.ts', // override: the inert skeleton's one report line
+    'apps/api/src/platform/db/index.ts', // override: the pool 'error' SQLSTATE line
+    'packages/logger/src/index.ts',
+    'scripts/tool.mjs',
+  ])('allows raw writes in %s', async (filePath) => {
+    expect(await writeErrors(writes[0]!, filePath)).toEqual([]);
+  });
+
+  it('does not flag other write calls or passing the stream', async () => {
+    const code =
+      "export const a = (s: { write(x: string): void }) => s.write('x');\nexport const b = process.stderr;\n";
+    expect(await writeErrors(code, 'apps/api/src/main.ts')).toEqual([]);
   });
 });
