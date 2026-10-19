@@ -4,7 +4,15 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import * as byPackageName from '@spamkt/logger';
 import * as source from './index.js';
-import { buildFields, createLogger, errorFields, LOG, type LogFields } from './index.js';
+import {
+  buildFields,
+  createLogger,
+  errorFields,
+  isValidRequestId,
+  LOG,
+  type LogFields,
+  UNMATCHED_ROUTE,
+} from './index.js';
 
 const PHONE = '0901234567';
 const SECRET = 'sentinel-Secret-9f3b';
@@ -21,7 +29,7 @@ const LINE_KEYS = new Set([
   ...['context', 'event', 'port', 'count', 'variables', 'err'],
 ]);
 const ERR_KEYS = new Set(['errorType', 'code', 'stack', 'causes']);
-const FRAME_LINE = /^at (?:[\w$.<>[\] ]+ \()?(?:node:|file:\/\/|\/)[\w./@+~-]+:\d+:\d+\)?$/;
+const FRAME_LINE = /^at (?:[\w$.<>[\] ]+ \()?(?:node:|file:\/\/|\/)[\w./+~-]+:\d+:\d+\)?$/;
 
 /** Asserts the allowlist shape of every line; returns them parsed. */
 const checked = (lines: string[]) =>
@@ -177,12 +185,85 @@ describe('@spamkt/logger', () => {
   it('binds child fields, honours the level and names the service', () => {
     const own = capture();
     const logger = createLogger('info', own, 'zalo-gateway');
-    const requestId = 'req-1';
+    const requestId = randomUUID();
     logger.debug(LOG.listening);
     logger.child({ requestId }).info(LOG.listening, { port: 3000 });
     expect(checked(own.lines)).toMatchObject([
       { level: 'info', service: 'zalo-gateway', requestId, port: 3000, msg: 'listening' },
     ]);
     expect(() => createLogger('info', own, `svc ${PHONE}`)).toThrow('invalid service name');
+  });
+
+  // Regression tests for the review of #37.
+  it.each([
+    '/customers/090.123.4567',
+    '/customers/090-123-4567',
+    '/customers/090 123 4567',
+    '/c/0901-234-567',
+    `/c/${PHONE}`,
+    '/customers/42',
+    '/customers/:id/../x',
+    'customers/:id',
+    '/c?phone=1',
+    '<other>',
+  ])('route %s is not a pattern: dropped', (route) => {
+    expect(buildFields({ route })).toEqual({ droppedFields: 1 });
+  });
+
+  it.each([
+    '/',
+    '/healthz',
+    '/customers/:id',
+    '/tenant_users/:user_id/roles',
+    '/s/*',
+    UNMATCHED_ROUTE,
+  ])('route %s is a pattern: kept', (route) => {
+    expect(buildFields({ route })).toEqual({ route });
+  });
+
+  it('accepts only a UUID as requestId', () => {
+    for (const requestId of [PHONE, '84901234567', 'req-1', `${randomUUID()}x`, '']) {
+      expect(isValidRequestId(requestId)).toBe(false);
+      expect(buildFields({ requestId })).toEqual({ droppedFields: 1 });
+    }
+    const requestId = randomUUID();
+    expect(isValidRequestId(requestId)).toBe(true);
+    expect(isValidRequestId('01890a5d-ac96-774b-bcce-b302099a8057')).toBe(true); // v7
+    expect(buildFields({ requestId })).toEqual({ requestId });
+  });
+
+  it('drops frame-shaped message lines even when the message was changed after capture', () => {
+    const e = new Error(
+      'boom\n    at x (/app/0901-234-567/lan@spa.vn:1:1)\n    at y (/app/090.123.4567/a.js:1:1)',
+    );
+    e.message = `wrapped: ${e.message}`;
+    e.stack = `${String(e.stack)}\n    at z (/app/a b/c.js:1:1)\n    at nguyen van a (/x.js:1:1)`;
+    const { stack } = errorFields(e);
+    expect(stack).toMatch(/^at /);
+    expect(stack).not.toMatch(/0901|090\.|@|a b|nguyen/);
+    const frame = errorFields({ stack: 'E\n    at f (/app/x.js:12:34)\n    at /v/1-2.js:1:1' });
+    expect(frame.stack).toBe('at f (/app/x.js:12:34)');
+  });
+
+  it('drops out-of-range numbers: an id or phone stored as a number', () => {
+    for (const count of [84_901_234_567, 901_234_567, 1_000_001, -1, 1.5, Number.NaN]) {
+      expect(buildFields({ count })).toEqual({ droppedFields: 1 });
+    }
+    for (const durationMs of [901_234_567, 86_400_001, Infinity, -1, Number.NaN]) {
+      expect(buildFields({ durationMs })).toEqual({ droppedFields: 1 });
+    }
+    expect(buildFields({ count: 1_000_000, durationMs: 86_400_000 })).toEqual({
+      count: 1_000_000,
+      durationMs: 86_400_000,
+    });
+  });
+
+  it('rejects codes with a run of 5+ digits but keeps SQLSTATEs', () => {
+    for (const code of ['A0901234567', 'E84901234567', `X${'A'.repeat(40)}`]) {
+      expect(buildFields({ code })).toEqual({ droppedFields: 1 });
+    }
+    for (const code of ['23505', '22P02', 'ECONNRESET', 'TX_ABORTED', 'HTTP_404']) {
+      expect(buildFields({ code })).toEqual({ code });
+    }
   });
 });

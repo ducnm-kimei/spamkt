@@ -28,21 +28,32 @@ export type LogMessage = (typeof LOG)[keyof typeof LOG];
 const MESSAGES = new Set<unknown>(Object.values(LOG));
 const EVENTS = new Set<unknown>(['request.aborted']);
 
-export const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** A route pattern (`/customers/:id`); a run of 5+ digits is never a pattern. */
-const ROUTE = /^(?:\/[A-Za-z0-9._~:*-]{0,80}){1,16}$/;
+/** A request id is a UUID (any version): a client `X-Request-Id` that is not one (a phone, free
+ * text) is rejected and the caller generates a new id. */
+export const REQUEST_ID = UUID;
+export const isValidRequestId = (v: unknown): v is string => typeof v === 'string' && UUID.test(v);
+/** Logged instead of a route when the router matched none (never `req.path`). */
+export const UNMATCHED_ROUTE = '<unmatched>';
+/** A router pattern, never a concrete path: `/`, or segments that are static words (letters, `-`,
+ * `_`), `:param` placeholders or `*`. No digits at all, so no phone in any formatting. */
+const ROUTE = /^(?:\/|(?:\/(?:[A-Za-z_-]{1,80}|:[A-Za-z_]{1,40}\??|\*)){1,16})$/;
 const METHOD = /^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/;
-/** A stable code (`TX_ABORTED`, `ECONNRESET`) or a SQLSTATE (`23505`); never a phone number. */
-const CODE = /^(?:[A-Z][A-Z0-9_]{1,59}|[0-9A-Z]{5})$/;
+/** A stable code (`TX_ABORTED`, `ECONNRESET`) without a run of 5+ digits, or a SQLSTATE (`23505`).
+ * A name like `NGUYEN_VAN_A` looks like a code: codes must be constants, never built from data. */
+const CODE = /^[A-Z][A-Z0-9_]{1,39}$/;
+const SQLSTATE = /^[0-9A-Z]{5}$/;
 const CONTEXT = /^[A-Za-z]{1,40}$/;
 const TYPE = /^[A-Za-z][A-Za-z0-9_]{0,59}$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,59}$/;
-/** A stack frame's function and location (path:line:col); the rest of the line is dropped. */
+/** A stack frame's function and location (path:line:col); the rest of the line is dropped. No `@`
+ * and no spaces in the path; the only spaces allowed are `async `/`new ` and ` [as name]`. */
 const FRAME =
-  /^\s*at (?:((?:async |new )?[\w$.<>[\] ]{1,120}) \()?((?:node:|file:\/\/|\/)[\w./@+~-]{1,300})(:\d{1,7}:\d{1,7})\)?/;
-/** Never in code names and paths, often in data (phones, ids): such a route or frame is dropped. */
+  /^\s*at (?:((?:async |new )?[\w$.<>]{1,120}(?: \[as [\w$.<>]{1,60}\])?) \()?((?:node:|file:\/\/|\/)[\w./+~-]{1,300})(:\d{1,7}:\d{1,7})\)?/;
+/** Never in code names and paths, often in data (phones, ids): such a code or frame is dropped. */
 const DIGITS = /\d{5}/;
+/** A formatted digit run (`090.123.4567`, `0901-234-567`, `090_123`): data, not a frame. */
+const DIGIT_GROUPS = /\d[._-]\d/;
 
 /** Reads one property; a throwing getter or a revoked Proxy reads as undefined. */
 function read(value: unknown, key: string): unknown {
@@ -55,18 +66,21 @@ function read(value: unknown, key: string): unknown {
 const match = (re: RegExp) => (v: unknown) => (typeof v === 'string' && re.test(v) ? v : undefined);
 const int = (max: number) => (v: unknown) =>
   Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= max ? v : undefined;
+const code = (v: unknown) =>
+  typeof v === 'string' && (SQLSTATE.test(v) || (CODE.test(v) && !DIGITS.test(v))) ? v : undefined;
 
-/** Only frame locations of a stack: its header (the message, even multi-line) and anything else
- * on a line are dropped. */
-function framesOf(stack: unknown, message: unknown): string | undefined {
+/** Only frame locations of a stack: any line that is not a strict frame (the header, a message even
+ * if mutated after capture) and anything after the location on a line are dropped. */
+function framesOf(stack: unknown): string | undefined {
   if (typeof stack !== 'string') return undefined;
-  const header = typeof message === 'string' && message !== '' ? stack.indexOf(message) : -1;
   const frames = stack
-    .slice(header < 0 ? 0 : header + (message as string).length)
     .slice(-20_000) // frames are at the end; a huge message is never scanned
     .split('\n')
     .map((line) => (line.length <= 500 ? FRAME.exec(line) : null))
-    .filter((m): m is RegExpExecArray => m !== null && !DIGITS.test(`${m[1] ?? ''}${m[2]}`))
+    .filter((m): m is RegExpExecArray => {
+      const name = m && `${m[1] ?? ''} ${m[2]}`; // the frame without its trailing :line:col
+      return name !== null && !DIGITS.test(name) && !DIGIT_GROUPS.test(name);
+    })
     .slice(0, 30)
     .map(([, fn, path, at]) => (fn ? `at ${fn} (${path}${at})` : `at ${path}${at}`));
   return frames.length > 0 ? frames.join('\n') : undefined;
@@ -87,12 +101,12 @@ function typeOf(value: unknown): string {
 export function errorFields(value: unknown): Record<string, unknown> {
   const causes: { errorType: string; code?: unknown }[] = [];
   for (let c = read(value, 'cause'); c !== undefined && causes.length < 4; c = read(c, 'cause')) {
-    causes.push({ errorType: typeOf(c), code: match(CODE)(read(c, 'code')) });
+    causes.push({ errorType: typeOf(c), code: code(read(c, 'code')) });
   }
   return {
     errorType: typeOf(value),
-    code: match(CODE)(read(value, 'code')),
-    stack: framesOf(read(value, 'stack'), read(value, 'message')),
+    code: code(read(value, 'code')),
+    stack: framesOf(read(value, 'stack')),
     causes: causes.length > 0 ? causes : undefined,
   };
 }
@@ -120,15 +134,17 @@ const RULES: Record<keyof LogFields, (v: unknown) => unknown> = {
   requestId: match(REQUEST_ID),
   tenantId: match(UUID),
   userId: match(UUID),
-  route: (v) => (typeof v === 'string' && !DIGITS.test(v) ? match(ROUTE)(v) : undefined),
+  route: (v) => (v === UNMATCHED_ROUTE ? v : match(ROUTE)(v)),
   method: match(METHOD),
   statusCode: (v) => (int(599)(v) !== undefined && (v as number) >= 100 ? v : undefined),
-  durationMs: (v) => (typeof v === 'number' && v >= 0 && v < 1e9 ? Math.round(v) : undefined),
-  code: match(CODE),
+  // Bounded so that an id or phone stored as a number (84901234567) is dropped.
+  durationMs: (v) =>
+    typeof v === 'number' && v >= 0 && v <= 86_400_000 ? Math.round(v) : undefined,
+  code,
   context: match(CONTEXT),
   event: (v) => (EVENTS.has(v) ? v : undefined),
   port: int(65_535),
-  count: int(Number.MAX_SAFE_INTEGER),
+  count: int(1_000_000),
   variables: (v) => {
     if (!Array.isArray(v)) return undefined;
     const names = v.slice(0, 20).filter((n) => match(ENV_NAME)(n) !== undefined);
