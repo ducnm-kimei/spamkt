@@ -78,14 +78,16 @@ export function createLogger(
       formatters: { level: (label) => ({ level: label }) },
       serializers: { err: serializeError },
       hooks: {
-        // Objects interpolated by %j/%o/%O end up as text in `msg`: redact their keys first.
+        // Objects interpolated by %j/%o/%O end up as text in `msg`: their keys are redacted here,
+        // once (Errors serialized, Maps/Sets converted, never throws); streamWrite then only
+        // phone-masks that text. Strings and the merging object are left to streamWrite.
         logMethod(args, method) {
           const safe = args.map((a: unknown, i) =>
             i > 0 && typeof a === 'object' ? redact(a) : a,
           );
           method.apply(this, safe as Parameters<typeof method>);
         },
-        // The single redaction point: the final line, `msg` and serialized errors included.
+        // Every final line: merging object, `msg` and serialized errors included.
         streamWrite: redactLine,
       },
     },

@@ -519,7 +519,7 @@ describe('HTTP platform', () => {
       await fetch(`${baseUrl}/probe/log?phone=${PHONE}&token=${SECRET}`, {
         headers: { Authorization: `Bearer ${SECRET}`, Cookie: `sid=${SECRET}`, 'X-Body': 'x' },
       });
-      await fetch(`${baseUrl}/probe/boom`);
+      await fetch(`${baseUrl}/probe/boom`, { headers: { 'X-Request-Id': 'req-boom' } });
       const body = JSON.stringify({ password: SECRET, phone: PHONE });
       const json = { 'Content-Type': 'application/json' };
       await fetch(`${baseUrl}/healthz`, { method: 'POST', body, headers: json });
@@ -527,8 +527,12 @@ describe('HTTP platform', () => {
       const output = out.lines.join('');
       expect(output).not.toContain(PHONE);
       expect(output).toContain(REDACTED);
-      // The only occurrence allowed is the server-side 500 log of /probe/boom (its own message).
-      expect(output.replaceAll(`boom ${SECRET}`, '')).not.toContain(SECRET);
+      // Accepted exception (redact.ts header): a secret inside a real Error's message stays in
+      // err.message/err.stack of the server-side 500 line. Every other line is free of it.
+      const boom = linesOf('req-boom').find((l) => l.msg === 'request failed');
+      expect(boom?.err).toMatchObject({ message: `boom ${SECRET}` });
+      const others = out.lines.filter((l) => !l.includes('"msg":"request failed"'));
+      expect(others.join('')).not.toContain(SECRET);
       // Header values never appear; header names only where a handler logged them (redacted).
       expect(output).not.toMatch(/Bearer|sid=|x-body|"query"|"headers":\{"(?!authorization)/i);
     });
@@ -623,6 +627,25 @@ describe('HTTP platform', () => {
       expect(output).not.toContain(PHONE.slice(1));
       expect(output).not.toContain(SECRET);
       expect(own.parsed()[0]?.msg).toContain(REDACTED);
+    });
+
+    it('interpolates Errors and Maps (not as {}) and never throws from a hostile toJSON', () => {
+      const own = capture();
+      const logger = createLogger('info', own);
+      const error = logger.error.bind(logger) as (...args: unknown[]) => void;
+      error('send failed: %o', new Error(`no Zalo user ${PHONE}`));
+      error('map %j', new Map([['token', SECRET]]));
+      const hostile = {
+        toJSON: () => {
+          throw new Error('toJSON');
+        },
+      };
+      expect(() => error('bad %j', hostile)).not.toThrow();
+      const [err, map, bad] = own.parsed().map((l) => String(l.msg));
+      expect(err).toContain('no Zalo user xxx567');
+      expect(map).toContain(REDACTED);
+      expect(bad).toContain('[Unserializable]');
+      expect(own.lines.join('')).not.toContain(SECRET);
     });
 
     it.each([
@@ -864,7 +887,7 @@ describe('HTTP platform', () => {
 
       await fetch(`${baseUrl}/probe/plain-object`, { headers: { 'X-Request-Id': 'req-obj' } });
       const plain = linesOf('req-obj').find((l) => l.msg === 'request failed');
-      expect(plain?.err).toEqual({ type: 'Object', message: 'plain' });
+      expect(plain?.err).toEqual({ type: 'Object', message: REDACTED }); // not a real Error
       expect(out.lines.join('')).not.toContain(SECRET);
 
       await fetch(`${baseUrl}/probe/forbidden`, { headers: { 'X-Request-Id': 'req-403' } });

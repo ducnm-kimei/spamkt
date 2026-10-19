@@ -64,22 +64,115 @@ describe('redact: sensitive keys', () => {
     'contraindications',
     'doctorNote',
     'healthNotes',
+    // Compound keys (word parts and substrings).
+    'lastMessage',
+    'messageText',
+    'customerNote',
+    'treatmentNote',
+    'medicalHistory',
+    'otpCode',
+    'pinCode',
+    'passcode',
+    'authCode',
+    'authHeader',
+    'proxy-authorization',
+    'sid',
+    'privateKeyPem',
+    'x-api-key',
+    'PIN_CODE',
+    'x'.repeat(95) + '_password',
+    'y'.repeat(101), // fail closed: a key over 100 characters is never trusted
   ])('redacts %s at any depth', (key) => {
     expect(redact({ a: [{ [key]: { v: SECRET } }] })).toEqual({ a: [{ [key]: REDACTED }] });
   });
 
-  it.each(['msg', 'context', 'requestId', 'statusCode', 'route', 'name', 'healthy', 'pinned'])(
-    'keeps %s',
-    (key) => {
-      expect(redact({ [key]: 'v' })).toEqual({ [key]: 'v' });
-    },
-  );
+  it.each([
+    'msg',
+    'requestId',
+    'statusCode',
+    'route',
+    'name',
+    'healthy',
+    'level',
+    'time',
+    'pid',
+    'hostname',
+    'context',
+    'responseTime',
+    'durationMs',
+    'pinned',
+    'messageId',
+    'externalMessageId',
+    'contentType',
+    'status_code',
+    'tenantId',
+    'conversationId',
+    'zaloMsgId',
+  ])('keeps %s (values still phone-masked)', (key) => {
+    expect(redact({ [key]: 'v' })).toEqual({ [key]: 'v' });
+    expect(redact({ [key]: PHONE })).toEqual({ [key]: 'xxx567' });
+  });
+
+  it('masks phone numbers used as keys', () => {
+    expect(redact({ retries: { [PHONE]: 3, '+84 912 345 678': 1 } })).toEqual({
+      retries: { xxx567: 3, xxx678: 1 },
+    });
+  });
 
   it('keeps booleans under sensitive keys (phoneVerified) but not strings or numbers', () => {
     expect(redact({ phoneVerified: true, phone: PHONE, tel: 84 })).toEqual({
       phoneVerified: true,
       phone: REDACTED,
       tel: REDACTED,
+    });
+  });
+
+  it('key-redacts message under err/error/cause when it is not a serialized Error', () => {
+    const chat = `chao chi, em goi lai sau`;
+    expect(redact({ error: { message: chat }, errors: [{ message: chat }], cause: chat })).toEqual({
+      error: { message: REDACTED },
+      errors: [{ message: REDACTED }],
+      cause: chat,
+    });
+    expect(redact({ err: { type: 'Error', message: chat, stack: 'no frames' } })).toEqual({
+      err: { type: 'Error', message: REDACTED, stack: 'no frames' },
+    });
+  });
+
+  it('serializes Errors, Maps and Sets instead of turning them into {}', () => {
+    const error = new Error(`send to ${PHONE} failed`, { cause: { password: SECRET } });
+    const out = redact({
+      error,
+      map: new Map([
+        ['token', SECRET],
+        [PHONE, 'x'],
+      ]),
+      set: new Set([PHONE]),
+    });
+    expect(out).toMatchObject({
+      error: { type: 'Error', message: 'send to xxx567 failed', cause: { type: 'Object' } },
+      map: { token: REDACTED, xxx567: 'x' },
+      set: ['xxx567'],
+    });
+    expect(JSON.stringify(out)).not.toContain(SECRET);
+  });
+
+  it('never throws from a hostile getter or toJSON', () => {
+    const getter = Object.defineProperty({}, 'x', {
+      enumerable: true,
+      get: () => {
+        throw new Error('getter');
+      },
+    });
+    const toJSON = {
+      toJSON: () => {
+        throw new Error('toJSON');
+      },
+    };
+    expect(redact({ a: getter, b: toJSON, c: 1 })).toEqual({
+      a: '[Unserializable]',
+      b: '[Unserializable]',
+      c: 1,
     });
   });
 
@@ -95,13 +188,32 @@ describe('redact: sensitive keys', () => {
     });
   });
 
-  it('never changes requestId, masks phone numbers given as numbers, truncates cycles', () => {
-    const cyclic: Record<string, unknown> = { n: 84901234567 };
+  it('keeps accepted request ids, masks phone-shaped ones at any depth', () => {
+    const ulid = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+    const uuid = '0190f3e2-7a1b-7c3d-8e4f-123456789abc';
+    expect(redact({ requestId: ulid, meta: { requestId: uuid } })).toEqual({
+      requestId: ulid,
+      meta: { requestId: uuid },
+    });
+    expect(redact({ requestId: PHONE, meta: { requestId: PHONE } })).toEqual({
+      requestId: 'xxx567',
+      meta: { requestId: 'xxx567' },
+    });
+  });
+
+  it('masks phone numbers given as numbers, keeps other numbers, truncates cycles', () => {
+    const cyclic: Record<string, unknown> = { n: 84901234567, f: 0.0123456789 };
     cyclic.self = cyclic;
-    const out = redact({ requestId: PHONE, cyclic }) as Record<string, unknown>;
-    expect(out.requestId).toBe(PHONE);
-    expect(out.cyclic).toMatchObject({ n: 'xxx567', self: { n: 'xxx567' } });
+    const out = redact({ cyclic }) as Record<string, unknown>;
+    expect(out.cyclic).toMatchObject({ n: 'xxx567', f: 0.0123456789, self: { n: 'xxx567' } });
     expect(JSON.stringify(out)).toContain('[Truncated]');
+  });
+
+  it('documents the accepted exception: secrets inside an error message are not redacted', () => {
+    // Owner decision (redact.ts header): message/stack of a real Error are phone-masked only.
+    const error = new Error(`connect failed token=${SECRET} for ${PHONE}`);
+    const out = redact({ err: error }) as { err: { message: string } };
+    expect(out.err.message).toBe(`connect failed token=${SECRET} for xxx567`);
   });
 });
 
@@ -115,6 +227,19 @@ describe('scrub: phone numbers in free text', () => {
     ['ord_0901234567', 'ord_xxx567'],
     ['sdt0901234567', 'sdtxxx567'],
     ['"\\n0901234567"', '"\\nxxx567"'],
+    ['0901234567Lan', 'xxx567Lan'],
+    ['zalo-0901234567', 'zalo-xxx567'],
+    ['090-123-4567', 'xxx567'],
+    ['0901 234 567', 'xxx567'],
+    ['028 3812 3456', 'xxx456'],
+    ['+84 28 3812 3456', 'xxx456'],
+    ['f0123456-7890-7abc-8def-0123456789ab', 'f0123456-7890-7abc-8def-0123456789ab'],
+    ['84123456-7890-7abc-8def-0123456789ab', '84123456-7890-7abc-8def-0123456789ab'],
+    ['09-10-2026 12:34', '09-10-2026 12:34'],
+    ['0190f3e2-7a1b-7c3d-8e4f-01234567890a', '0190f3e2-7a1b-7c3d-8e4f-01234567890a'],
+    ['0.0123456789', '0.0123456789'],
+    ['hex 0123456789abcdef', 'hex 0123456789abcdef'],
+    ['hash deadbeef0123456789', 'hash deadbeef0123456789'],
     ['token bk7Qz2xLm9Pw4Rt8Yv3Nc6Hd', 'token bk7Qz2xLm9Pw4Rt8Yv3Nc6Hd'],
     ['ULID 01ARZ3NDEKTSV4RRFFQ69G5FAV', 'ULID 01ARZ3NDEKTSV4RRFFQ69G5FAV'],
     ['msgId 7461234567890', 'msgId 7461234567890'],
