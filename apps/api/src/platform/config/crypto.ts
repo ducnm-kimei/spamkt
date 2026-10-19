@@ -7,7 +7,7 @@
 //                              development/test only: production refuses it outright
 //   CRYPTO_MASTER_KEY_FILE     path of a file holding that base64 value (Docker/Compose secrets); the
 //                              only key source production accepts
-//   CRYPTO_MASTER_KEY_VERSION  positive integer identifying the master key; required in production
+//   CRYPTO_MASTER_KEY_VERSION  integer 1..2147483647 identifying the master key; required in production
 //                              (dev/test default 1), so a replaced key is never silently "version 1"
 // Surrounding whitespace, such as a trailing newline, is ignored for all three variables.
 // Production requires CRYPTO_MASTER_KEY_FILE: an inline value would show in `docker inspect` and
@@ -50,8 +50,12 @@ export type CryptoConfigResult =
     };
 
 export const MASTER_KEY_BYTES = 32;
-/** The largest version a four-byte unsigned envelope header can carry. */
-const MAX_VERSION = 0xff_ff_ff_ff;
+/**
+ * The largest master-key version: int4 max, the range of tenant_encryption_keys.master_key_version
+ * (it also fits the four-byte envelope header). A larger version would pass config and then fail
+ * every DEK write.
+ */
+export const MAX_MASTER_KEY_VERSION = 2_147_483_647;
 /** A key file is one base64 line; anything much larger is not a key file. */
 const MAX_KEY_FILE_BYTES = 1024;
 
@@ -73,7 +77,7 @@ const versionSchema = z
   .trim()
   .regex(/^[1-9]\d{0,9}$/)
   .transform(Number)
-  .pipe(z.number().int().min(1).max(MAX_VERSION));
+  .pipe(z.number().int().min(1).max(MAX_MASTER_KEY_VERSION));
 
 /** A copy in its own 32-byte allocation (Buffer.alloc never uses the shared pool). */
 function copyKey(source: Uint8Array): Buffer {

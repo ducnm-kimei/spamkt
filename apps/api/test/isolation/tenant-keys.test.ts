@@ -25,7 +25,7 @@ import {
   withTenant,
   type Tx,
 } from '../../src/platform/db/index.js';
-import { onFreshConnection, sqlState } from '../support/db.js';
+import { failureOf, onFreshConnection, sqlState } from '../support/db.js';
 
 const repo = new TenantKeyRepository();
 const RLS_VIOLATION = '42501';
@@ -79,13 +79,42 @@ afterEach(async () => {
 
 afterAll(closeDatabase);
 
-async function failureOf(run: () => Promise<unknown>): Promise<unknown> {
-  try {
-    await run();
-  } catch (error) {
-    return error;
-  }
-  throw new Error('expected a failure');
+/**
+ * Opens a transaction of `tenantId` that runs `take` (which takes the lock) and then stays open
+ * until `release()`. `taken` resolves with what `take` returned, or rejects if `take` fails or the
+ * transaction ends first, so a failure never leaves the test waiting.
+ */
+function holdTenantLock<T>(tenantId: string, take: (tx: Tx) => Promise<T>) {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let signal!: (value: T) => void;
+  const signalled = new Promise<T>((resolve) => (signal = resolve));
+  const done = withTenant(tenantId, async (tx) => {
+    signal(await take(tx));
+    await held;
+  });
+  const ended = done.then(() => {
+    throw new Error('the lock holder ended before taking the lock');
+  });
+  ended.catch(() => undefined); // observed through `taken`; never an unhandled rejection
+  return { taken: Promise.race([signalled, ended]), release, done };
+}
+
+/** Polls pg_locks until some backend waits for a tenant key-version lock; fails after 5 s. */
+async function waitForUngrantedKeyLock(): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  await onFreshConnection(async (query) => {
+    for (;;) {
+      const [row] = await query(
+        `SELECT count(*)::int AS n FROM pg_locks
+          WHERE locktype = 'advisory' AND classid = $1 AND NOT granted`,
+        [ADVISORY_LOCK_NAMESPACE.TENANT_KEY_VERSION],
+      );
+      if ((row!.n as number) > 0) return;
+      if (Date.now() > deadline) throw new Error('no transaction waited for the key-version lock');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  });
 }
 
 describe('TenantKeyRepository: own tenant', () => {
@@ -244,21 +273,17 @@ describe('TenantKeyRepository: concurrency', () => {
 
   it('uses an advisory lock: FK inserts of the tenant do not wait for it', async () => {
     const a = await tenantWithKeys('Spa A');
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    let locked!: (count: number) => void;
-    const lockTaken = new Promise<number>((resolve) => (locked = resolve));
-    const first = withTenant(a, async (tx) => {
-      expect(await repo.lockTenant(tx, a.toUpperCase())).toBe(a); // canonical id returned
+    const holder = holdTenantLock(a, async (tx) => {
+      const id = await repo.lockTenant(tx, a.toUpperCase());
       const { rows } = await tx.execute<{ n: number }>(
         sql`SELECT count(*)::int AS n FROM pg_locks WHERE pid = pg_backend_pid()
             AND locktype = 'advisory' AND classid = ${ADVISORY_LOCK_NAMESPACE.TENANT_KEY_VERSION}`,
       );
-      locked(rows[0]!.n);
-      await held;
+      return { id, locks: rows[0]!.n };
     });
     try {
-      expect(await lockTaken).toBe(1);
+      // The canonical id is returned; this transaction holds exactly one key-version lock.
+      expect(await holder.taken).toEqual({ id: a, locks: 1 });
       // The branches FK check takes FOR KEY SHARE on the tenant row; a row lock would block it.
       const insert = withTenant(a, (tx) =>
         tx.insert(branches).values({ tenantId: a, name: 'CN 1' }).returning({ id: branches.id }),
@@ -268,33 +293,29 @@ describe('TenantKeyRepository: concurrency', () => {
       expect(result).not.toBe('blocked');
       expect(result).toHaveLength(1);
     } finally {
-      release();
-      await first;
+      holder.release();
+      await holder.done;
     }
   });
 
   it('holds the tenant lock until the caller transaction ends', async () => {
     const a = await tenantWithKeys('Spa A');
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    let locked!: () => void;
-    const lockTaken = new Promise<void>((resolve) => (locked = resolve));
     const order: string[] = [];
-    const first = withTenant(a, async (tx) => {
-      await repo.lockTenant(tx, a);
-      locked();
-      await held;
+    const holder = holdTenantLock(a, (tx) => repo.lockTenant(tx, a));
+    let second: Promise<void> | undefined;
+    try {
+      await holder.taken;
+      second = withTenant(a, async (tx) => {
+        const row = await repo.appendVersion(tx, a, material);
+        order.push(`second appends v${row.keyVersion}`);
+      });
+      await waitForUngrantedKeyLock(); // second is queued on the advisory lock
+      expect(order).toEqual([]);
       order.push('first commits');
-    });
-    await lockTaken;
-    const second = withTenant(a, async (tx) => {
-      const row = await repo.appendVersion(tx, a, material);
-      order.push(`second appends v${row.keyVersion}`);
-    });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(order).toEqual([]); // second is waiting for the lock
-    release();
-    await Promise.all([first, second]);
+    } finally {
+      holder.release();
+      await Promise.all([holder.done, second]);
+    }
     expect(order).toEqual(['first commits', 'second appends v2']);
   });
 });

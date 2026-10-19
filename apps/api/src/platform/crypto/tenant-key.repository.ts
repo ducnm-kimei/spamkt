@@ -13,6 +13,7 @@ import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, max, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { tenantEncryptionKeys, tenants } from '../../db/schema/index.js';
+import { MAX_MASTER_KEY_VERSION } from '../config/crypto.js';
 import { ADVISORY_LOCK_NAMESPACE, tenantIdSchema, type Tx } from '../db/index.js';
 
 const MESSAGES = {
@@ -47,7 +48,8 @@ export interface WrappedKeyMaterial {
   wrappedDek: Buffer;
 }
 
-const INT4_MAX = 2_147_483_647;
+/** key_version and master_key_version are int4; the config caps master-key versions at the same max. */
+const INT4_MAX = MAX_MASTER_KEY_VERSION;
 const materialSchema = z.object({
   masterKeyVersion: z.number().int().min(1).max(INT4_MAX),
   masterKeyKcv: z.string().regex(/^[0-9a-f]{16}$/),
