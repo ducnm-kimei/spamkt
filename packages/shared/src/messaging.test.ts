@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import * as shared from '@spamkt/shared';
 import {
   SESSION_STATES,
@@ -10,6 +10,7 @@ import {
   mediaRefSchema,
   sendCommandSchema,
   sendResultSchema,
+  sessionStatusEventSchema,
   sessionStatusSchema,
   type AccountScope,
   type InboundMessage,
@@ -19,13 +20,15 @@ import {
 const TENANT = '0192f0a0-0000-7000-8000-000000000001';
 const ACCOUNT_A = '0192f0a0-0000-7000-8000-00000000000a';
 const MSG_ID = '0192f0a0-0000-7000-8000-0000000000f1';
+const RECEIVED = '2026-10-19T03:00:01.000Z';
 const scopeA: AccountScope = {
   tenantId: TENANT,
   channelAccountId: ACCOUNT_A,
   kind: 'zalo_personal',
 };
 
-function message(overrides: Partial<InboundMessage> = {}): InboundMessage {
+/** Raw gateway output: plain data, so tests can also build invalid shapes. */
+function message(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     type: 'message',
     tenantId: TENANT,
@@ -41,6 +44,7 @@ function message(overrides: Partial<InboundMessage> = {}): InboundMessage {
     externalMessageId: null,
     msgType: 'webchat',
     ts: '2026-10-19T03:00:00.000Z',
+    receivedAt: RECEIVED,
     quoteMsgId: null,
     text: 'Chào spa',
     attachment: null,
@@ -104,10 +108,43 @@ describe('inbound messages', () => {
       senderName: null,
       attachment: { href: 'not a url', thumb: null, description: null, params: null },
     });
-    expect(inboundMessageSchema.parse({ ...message(), msgType: '' }).msgType).toBe('unknown');
+    expect(inboundMessageSchema.parse(message({ msgType: ' ' })).msgType).toBe('unknown');
     expect(
-      inboundMessageSchema.parse({ ...message(), attachment: { ...photo, thumb: '' } }),
+      inboundMessageSchema.parse(message({ attachment: { ...photo, thumb: '' } })),
     ).toMatchObject({ attachment: { href: photo.href, thumb: null } });
+  });
+
+  // The spike's summarizeContent() returns `{ text }` for strings and `{}` for null content.
+  it('keeps a message without attachment or text keys', () => {
+    const plain = message();
+    delete plain.attachment;
+    expect(inboundMessageSchema.parse(plain)).toMatchObject({ text: 'Chào spa', attachment: null });
+    delete plain.text;
+    expect(inboundMessageSchema.parse(plain)).toMatchObject({ text: null, attachment: null });
+    for (const attachment of ['x', 42, [1]]) {
+      expect(inboundMessageSchema.parse(message({ attachment })).attachment).toBeNull();
+    }
+    expect(inboundMessageSchema.parse(message({ attachment: {} })).attachment).toEqual({
+      href: null,
+      thumb: null,
+      description: null,
+      params: null,
+    });
+  });
+
+  it('strips unknown keys instead of rejecting', () => {
+    const parsed = inboundEventSchema.parse(message({ provider: 'zalo_personal', cookie: 'x' }));
+    expect(parsed).not.toHaveProperty('provider');
+    expect(parsed).not.toHaveProperty('cookie');
+  });
+
+  it('keeps a message whose provider ts is missing or invalid; receivedAt is required', () => {
+    for (const ts of [undefined, null, '', 'yesterday', '2026-10-19T10:00:00+07:00', 1760842800]) {
+      const parsed = inboundMessageSchema.parse(message({ ts }));
+      expect(parsed).toMatchObject({ ts: null, receivedAt: RECEIVED });
+      expect(parsed.ts ?? parsed.receivedAt).toBe(RECEIVED);
+    }
+    expect(inboundMessageSchema.safeParse(message({ receivedAt: undefined })).success).toBe(false);
   });
 
   it.each<[string, Record<string, unknown>]>([
@@ -115,11 +152,10 @@ describe('inbound messages', () => {
     ['a non-uuid tenantId', { tenantId: 'tenant-1' }],
     ['an empty externalEventId', { externalEventId: ' ' }],
     ['a missing threadId', { threadId: null }],
-    ['a timestamp with offset', { ts: '2026-10-19T10:00:00+07:00' }],
+    ['an unknown threadType', { threadType: 'channel' }],
     ['an unknown origin', { origin: 'crm' }],
-    ['an extra field', { cookie: 'secret' }],
   ])('rejects a message with %s', (_label, overrides) => {
-    expect(inboundEventSchema.safeParse({ ...message(), ...overrides }).success).toBe(false);
+    expect(inboundEventSchema.safeParse(message(overrides)).success).toBe(false);
   });
 
   it('requires direction, origin and externalMessageId to agree', () => {
@@ -144,6 +180,17 @@ describe('inbound messages', () => {
       expect(inboundEventSchema.safeParse(message(fields)).success).toBe(false);
     }
   });
+
+  it('ties externalMessageId to origin in the type', () => {
+    type Ours = Extract<InboundMessage, { origin: 'staff' | 'campaign' }>;
+    type Theirs = Extract<InboundMessage, { origin: 'customer' | 'other_device' }>;
+    expectTypeOf<Ours['externalMessageId']>().toEqualTypeOf<string>();
+    expectTypeOf<Ours['direction']>().toEqualTypeOf<'outbound'>();
+    expectTypeOf<Theirs['externalMessageId']>().toEqualTypeOf<null>();
+    expectTypeOf<
+      Extract<InboundMessage, { origin: 'customer' }>['direction']
+    >().toEqualTypeOf<'inbound'>();
+  });
 });
 
 describe('recall, status and scope', () => {
@@ -159,41 +206,50 @@ describe('recall, status and scope', () => {
     senderUid: 'uid-spa',
     isSelf: true,
     ts: at,
+    receivedAt: RECEIVED,
   };
+  const status = { ...scope, reason: null, closeCode: null, lastProbeAt: at, at };
 
   it('carries isSelf on recalls so the core can attribute them', () => {
     expect(inboundEventSchema.parse(recall)).toMatchObject({ type: 'recall', isSelf: true });
     expect(inboundRecallSchema.safeParse({ ...recall, isSelf: undefined }).success).toBe(false);
   });
 
+  it('keeps recalls with a bad ts and strips unknown keys on recalls and status', () => {
+    const parsed = inboundRecallSchema.parse({ ...recall, ts: 'bad', provider: 'zalo_personal' });
+    expect(parsed).toMatchObject({ ts: null, receivedAt: RECEIVED });
+    expect(parsed).not.toHaveProperty('provider');
+    const event = { type: 'status', ...status, state: 'connected', provider: 'zalo_personal' };
+    expect(inboundEventSchema.parse(event)).not.toHaveProperty('provider');
+  });
+
   it('accepts every session state and the optional selfUid', () => {
     for (const state of SESSION_STATES) {
-      const status = { ...scope, state, reason: null, closeCode: null, lastProbeAt: null, at };
-      expect(sessionStatusSchema.parse(status).state).toBe(state);
+      expect(sessionStatusSchema.parse({ ...status, state }).state).toBe(state);
     }
-    const base = {
-      ...scope,
-      state: 'connected',
-      reason: null,
-      closeCode: null,
-      lastProbeAt: at,
-      at,
-    };
+    const base = { ...status, state: 'connected' };
     expect(sessionStatusSchema.parse({ ...base, selfUid: 'uid-spa' }).selfUid).toBe('uid-spa');
     expect(accountScopeSchema.parse({ ...scopeA, selfUid: 'uid-spa' }).selfUid).toBe('uid-spa');
     expect(sessionStatusSchema.safeParse({ ...base, state: 'starting' }).success).toBe(false);
   });
 
+  it('claims connected only after a probe answered', () => {
+    const unprobed = { ...status, lastProbeAt: null };
+    expect(sessionStatusSchema.safeParse({ ...unprobed, state: 'connected' }).success).toBe(false);
+    const event = { type: 'status', ...unprobed, state: 'connected' };
+    expect(sessionStatusEventSchema.safeParse(event).success).toBe(false);
+    expect(inboundEventSchema.safeParse(event).success).toBe(false);
+    expect(sessionStatusSchema.parse({ ...unprobed, state: 'connecting' }).lastProbeAt).toBeNull();
+  });
+
   it('rejects free-text status reasons', () => {
-    const status = {
-      ...scope,
+    const bad = {
+      ...status,
       state: 'disconnected',
       reason: 'Error: socket closed at ws://...',
       closeCode: 1006,
-      lastProbeAt: null,
-      at,
     };
-    expect(sessionStatusSchema.safeParse(status).success).toBe(false);
+    expect(sessionStatusSchema.safeParse(bad).success).toBe(false);
   });
 
   it('reserves zalo_oa and rejects other channel kinds', () => {
@@ -201,10 +257,18 @@ describe('recall, status and scope', () => {
     expect(accountScopeSchema.safeParse({ ...scopeA, kind: 'facebook' }).success).toBe(false);
   });
 
-  it('requires tenantId on media refs', () => {
+  it('requires tenantId and an https href on media refs', () => {
     const ref = { ...scope, externalEventId: '7700001', href: photo.href };
     expect(mediaRefSchema.parse(ref)).toEqual(ref);
     expect(mediaRefSchema.safeParse({ ...ref, tenantId: undefined }).success).toBe(false);
+    for (const href of [
+      'file:///etc/passwd',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://cdn.example.test/p.jpg',
+      'data:image/png;base64,AAAA',
+    ]) {
+      expect(mediaRefSchema.safeParse({ ...ref, href }).success).toBe(false);
+    }
   });
 
   it('keeps FakeChannel out of the root barrel', () => {
@@ -224,6 +288,8 @@ describe('send commands and results', () => {
       { content: { type: 'text', text: ' \n\t ' } },
       { content: { type: 'text', text: 'x'.repeat(4001) } },
       { channelAccountId: undefined },
+      // Outgoing commands stay strict: an unknown key is a caller bug.
+      { provider: 'zalo_personal' },
     ]) {
       expect(sendCommandSchema.safeParse({ ...command(), ...bad }).success).toBe(false);
     }
@@ -237,11 +303,16 @@ describe('send commands and results', () => {
   });
 
   it('validates send results', () => {
-    const base = { channelAccountId: ACCOUNT_A, externalMessageId: MSG_ID };
-    expect(
-      sendResultSchema.safeParse({ status: 'failed', ...base, error: 'blocked', retryable: false })
-        .success,
-    ).toBe(true);
+    const base = { tenantId: TENANT, channelAccountId: ACCOUNT_A, externalMessageId: MSG_ID };
+    const failed = (error: string, retryable: boolean) =>
+      sendResultSchema.safeParse({ status: 'failed', ...base, error, retryable }).success;
+    expect(failed('blocked', false)).toBe(true);
+    expect(failed('temporary', true)).toBe(true);
+    expect(failed('blocked', true)).toBe(false);
+    expect(failed('invalid_recipient', true)).toBe(false);
+    const sent = { status: 'sent', ...base, externalEventId: '7700002', sentAt: RECEIVED };
+    expect(sendResultSchema.safeParse(sent).success).toBe(true);
+    expect(sendResultSchema.safeParse({ ...sent, tenantId: undefined }).success).toBe(false);
     expect(sendResultSchema.safeParse({ status: 'sent', ...base }).success).toBe(false);
   });
 });
