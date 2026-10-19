@@ -7,26 +7,40 @@
 //
 // Before any query each method checks that tenantId is the tenant of the transaction
 // (app.tenant_id), so a caller cannot bind cryptographic context (AAD, S0-06c) to one tenant while
-// RLS reads another tenant's rows. Database errors (DbAccessError TX_*, SQLSTATEs) propagate
-// unchanged; only the repository's own checks raise TenantKeyError, plus the one mapping in
-// appendVersion (a foreign-key violation on insert becomes TENANT_KEY_TENANT_MISSING).
+// RLS reads another tenant's rows. DbAccessError (TX_*) from withTenant propagates unchanged. Every
+// other query failure becomes a TenantKeyError carrying only the SQLSTATE: a driver error never
+// escapes, because its message holds the SQL and parameters (tenant id, KCV, wrapped DEK bytes).
+// A foreign-key violation (23503) is TENANT_KEY_TENANT_MISSING, anything else TENANT_KEY_DB_FAILED.
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, max, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { tenantEncryptionKeys, tenants } from '../../db/schema/index.js';
 import { MAX_MASTER_KEY_VERSION } from '../config/crypto.js';
-import { ADVISORY_LOCK_NAMESPACE, tenantIdSchema, type Tx } from '../db/index.js';
+import {
+  ADVISORY_LOCK_NAMESPACE,
+  DbAccessError,
+  sqlStateOf,
+  tenantIdSchema,
+  type Tx,
+} from '../db/index.js';
 
 const MESSAGES = {
   TENANT_KEY_CONTEXT_MISMATCH: 'the tenant id does not match the tenant of the transaction',
   TENANT_KEY_TENANT_MISSING: 'the tenant of the transaction does not exist',
   TENANT_KEY_INVALID_MATERIAL: 'the wrapped key material is invalid',
+  TENANT_KEY_DB_FAILED: 'a tenant key query failed',
 } as const;
 
-/** Stable `code`; messages never include ids, key material or SQL. */
+/**
+ * Stable `code`, plus the SQLSTATE when a query failed; messages never include ids, key material or
+ * SQL, and the driver error is not kept (not even as `cause`, which loggers serialize).
+ */
 export class TenantKeyError extends Error {
   override readonly name = 'TenantKeyError';
-  constructor(readonly code: keyof typeof MESSAGES) {
+  constructor(
+    readonly code: keyof typeof MESSAGES,
+    readonly sqlState?: string,
+  ) {
     super(MESSAGES[code]);
   }
 }
@@ -72,11 +86,13 @@ export class TenantKeyRepository {
   /** Every DEK version of the tenant, oldest first (key_version ascending). */
   async listVersions(tx: Tx, tenantId: string): Promise<TenantKeyRecord[]> {
     const id = await assertTenantContext(tx, tenantId);
-    return tx
-      .select(columns)
-      .from(tenantEncryptionKeys)
-      .where(eq(tenantEncryptionKeys.tenantId, id))
-      .orderBy(asc(tenantEncryptionKeys.keyVersion));
+    return query(() =>
+      tx
+        .select(columns)
+        .from(tenantEncryptionKeys)
+        .where(eq(tenantEncryptionKeys.tenantId, id))
+        .orderBy(asc(tenantEncryptionKeys.keyVersion)),
+    );
   }
 
   /**
@@ -91,12 +107,17 @@ export class TenantKeyRepository {
   ): Promise<TenantKeyRecord | undefined> {
     const id = await assertTenantContext(tx, tenantId);
     if (!Number.isInteger(keyVersion) || keyVersion < 1 || keyVersion > INT4_MAX) return undefined;
-    const [row] = await tx
-      .select(columns)
-      .from(tenantEncryptionKeys)
-      .where(
-        and(eq(tenantEncryptionKeys.tenantId, id), eq(tenantEncryptionKeys.keyVersion, keyVersion)),
-      );
+    const [row] = await query(() =>
+      tx
+        .select(columns)
+        .from(tenantEncryptionKeys)
+        .where(
+          and(
+            eq(tenantEncryptionKeys.tenantId, id),
+            eq(tenantEncryptionKeys.keyVersion, keyVersion),
+          ),
+        ),
+    );
     return row;
   }
 
@@ -108,12 +129,14 @@ export class TenantKeyRepository {
    */
   async latestVersion(tx: Tx, tenantId: string): Promise<TenantKeyRecord | undefined> {
     const id = await assertTenantContext(tx, tenantId);
-    const [row] = await tx
-      .select(columns)
-      .from(tenantEncryptionKeys)
-      .where(eq(tenantEncryptionKeys.tenantId, id))
-      .orderBy(desc(tenantEncryptionKeys.keyVersion))
-      .limit(1);
+    const [row] = await query(() =>
+      tx
+        .select(columns)
+        .from(tenantEncryptionKeys)
+        .where(eq(tenantEncryptionKeys.tenantId, id))
+        .orderBy(desc(tenantEncryptionKeys.keyVersion))
+        .limit(1),
+    );
     return row;
   }
 
@@ -128,10 +151,12 @@ export class TenantKeyRepository {
    */
   async lockTenant(tx: Tx, tenantId: string): Promise<string> {
     const id = await assertTenantContext(tx, tenantId);
-    // The lock function sits in FROM, so it is taken before the existence check runs.
-    const { rows } = await tx.execute<{ found: boolean }>(
-      sql`SELECT EXISTS (SELECT 1 FROM ${tenants} WHERE ${tenants.id} = ${id}::uuid) AS found
-          FROM pg_advisory_xact_lock(${ADVISORY_LOCK_NAMESPACE.TENANT_KEY_VERSION}::int4, hashtext(${id}))`,
+    // EXISTS reads the snapshot taken before the lock wait; a later deletion fails the insert (23503).
+    const { rows } = await query(() =>
+      tx.execute<{ found: boolean }>(
+        sql`SELECT EXISTS (SELECT 1 FROM ${tenants} WHERE ${tenants.id} = ${id}::uuid) AS found
+            FROM pg_advisory_xact_lock(${ADVISORY_LOCK_NAMESPACE.TENANT_KEY_VERSION}::int4, hashtext(${id}))`,
+      ),
     );
     if (rows[0]?.found !== true) throw new TenantKeyError('TENANT_KEY_TENANT_MISSING');
     return id;
@@ -143,7 +168,7 @@ export class TenantKeyRepository {
    * held; a rejection from `build` propagates and nothing is inserted. Earlier versions are never
    * changed or removed. If the tenant row is deleted while this call waits for the lock, the
    * insert's foreign-key violation (23503) rejects with TENANT_KEY_TENANT_MISSING; the caller's
-   * transaction is then aborted. Any other database error propagates unchanged.
+   * transaction is then aborted. Any other query failure rejects with TENANT_KEY_DB_FAILED.
    */
   async appendVersion(
     tx: Tx,
@@ -152,16 +177,18 @@ export class TenantKeyRepository {
   ): Promise<TenantKeyRecord> {
     const id = await this.lockTenant(tx, tenantId);
     // A statement after the lock: under READ COMMITTED it sees every version committed before.
-    const [current] = await tx
-      .select({ latest: max(tenantEncryptionKeys.keyVersion) })
-      .from(tenantEncryptionKeys)
-      .where(eq(tenantEncryptionKeys.tenantId, id));
+    const [current] = await query(() =>
+      tx
+        .select({ latest: max(tenantEncryptionKeys.keyVersion) })
+        .from(tenantEncryptionKeys)
+        .where(eq(tenantEncryptionKeys.tenantId, id)),
+    );
     const keyVersion = (current?.latest ?? 0) + 1;
     const material = materialSchema.safeParse(await build(keyVersion));
     if (!material.success) throw new TenantKeyError('TENANT_KEY_INVALID_MATERIAL');
     const { masterKeyVersion, masterKeyKcv, wrappedDek } = material.data;
-    try {
-      const [row] = await tx
+    const [row] = await query(() =>
+      tx
         .insert(tenantEncryptionKeys)
         .values({
           tenantId: id,
@@ -170,11 +197,9 @@ export class TenantKeyRepository {
           masterKeyKcv,
           wrappedDekEnc: wrappedDek,
         })
-        .returning(columns);
-      return row!;
-    } catch (error) {
-      throw tenantMissingOr(error);
-    }
+        .returning(columns),
+    );
+    return row!;
   }
 }
 
@@ -182,13 +207,25 @@ export class TenantKeyRepository {
 const FOREIGN_KEY_VIOLATION = '23503';
 
 /**
- * The error appendVersion's insert rejects with: TENANT_KEY_TENANT_MISSING for a foreign-key
- * violation (the pg error, or a driver error wrapping it as `cause`), otherwise `error` unchanged.
+ * What a repository query rejects with: DbAccessError and TenantKeyError unchanged; otherwise a new
+ * TenantKeyError with only the SQLSTATE (TENANT_KEY_TENANT_MISSING for a foreign-key violation,
+ * else TENANT_KEY_DB_FAILED), so the driver error with its SQL and parameters is dropped.
  */
-export function tenantMissingOr(error: unknown): unknown {
-  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: { code?: unknown } };
-  const state = code ?? cause?.code;
-  return state === FOREIGN_KEY_VIOLATION ? new TenantKeyError('TENANT_KEY_TENANT_MISSING') : error;
+export function toTenantKeyError(error: unknown): Error {
+  if (error instanceof DbAccessError || error instanceof TenantKeyError) return error;
+  const state = sqlStateOf(error);
+  const code =
+    state === FOREIGN_KEY_VIOLATION ? 'TENANT_KEY_TENANT_MISSING' : 'TENANT_KEY_DB_FAILED';
+  return new TenantKeyError(code, state);
+}
+
+/** Runs one query (a Drizzle builder is awaited here) and maps its failure with toTenantKeyError. */
+async function query<T>(run: () => PromiseLike<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    throw toTenantKeyError(error);
+  }
 }
 
 /**
@@ -200,8 +237,10 @@ async function assertTenantContext(tx: Tx, tenantId: string): Promise<string> {
   const parsed = tenantIdSchema.safeParse(tenantId);
   if (!parsed.success) throw new TenantKeyError('TENANT_KEY_CONTEXT_MISMATCH');
   const id = parsed.data.toLowerCase(); // canonical form for queries and the returned id
-  const { rows } = await tx.execute<{ same: boolean }>(
-    sql`SELECT current_setting('app.tenant_id')::uuid = ${id}::uuid AS same`,
+  const { rows } = await query(() =>
+    tx.execute<{ same: boolean }>(
+      sql`SELECT current_setting('app.tenant_id')::uuid = ${id}::uuid AS same`,
+    ),
   );
   if (rows[0]?.same !== true) throw new TenantKeyError('TENANT_KEY_CONTEXT_MISMATCH');
   return id;

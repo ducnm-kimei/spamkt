@@ -60,6 +60,18 @@ export const POOL_SETTINGS = {
 export const tenantIdSchema = z.uuid();
 
 /**
+ * SQLSTATE of a pg error, or of a driver (Drizzle) error wrapping one as `cause`; undefined for
+ * anything else, including DbAccessError (its codes are not SQLSTATEs). Repositories map on it.
+ */
+export function sqlStateOf(error: unknown): string | undefined {
+  const isState = (v: unknown): v is string => typeof v === 'string' && /^[0-9A-Z]{5}$/.test(v);
+  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: { code?: unknown } };
+  if (error instanceof DbAccessError) return undefined;
+  if (isState(code)) return code;
+  return isState(cause?.code) ? cause.code : undefined;
+}
+
+/**
  * First key (int4 namespace) of every transaction-scoped advisory lock the app takes, used as
  * pg_advisory_xact_lock(namespace, key). One entry per lock purpose, so locks cannot collide.
  */
