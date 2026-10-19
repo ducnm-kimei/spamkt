@@ -27,9 +27,10 @@ COPY packages packages
 COPY apps apps
 WORKDIR /app/apps/web
 EXPOSE 3000
-# Same as the `dev` script, but node is PID 1 (not npm + sh), so SIGTERM from `docker stop` reaches
-# it. npm workspaces hoist the next package to the root node_modules.
-CMD ["node", "/app/node_modules/next/dist/bin/next", "dev", "--hostname", "0.0.0.0", "--port", "3000"]
+# Same as the `dev` script, but node is PID 1 (not npm + sh): the shell only resolves the next CLI
+# the way Node does (wherever npm placed it) and then `exec`s node, so SIGTERM from `docker stop`
+# reaches it.
+CMD ["sh", "-c", "exec node \"$(node -p \"require.resolve('next/dist/bin/next')\")\" dev --hostname 0.0.0.0 --port 3000"]
 
 FROM deps AS build
 COPY tsconfig.base.json ./
@@ -46,9 +47,11 @@ ENV NODE_ENV=production \
 # The standalone tree mirrors the repository (tracing root = repo root), so server.js sits under
 # apps/web/. Static assets are not part of it and go next to that server's .next directory.
 # apps/web/public/ does not exist yet; copy it to ./apps/web/public here once it does.
-# Files stay owned by root: the service user can read them but not change them.
+# Files stay owned by root: the service user can read them but not change them. Only .next/cache
+# (ISR and image optimisation) is writable by `node`.
 COPY --from=build /app/apps/web/.next/standalone ./
 COPY --from=build /app/apps/web/.next/static ./apps/web/.next/static
+RUN mkdir -p apps/web/.next/cache && chown node:node apps/web/.next/cache
 USER node
 WORKDIR /app/apps/web
 EXPOSE 3000
