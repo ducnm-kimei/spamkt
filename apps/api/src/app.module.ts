@@ -11,6 +11,7 @@ import {
   loadApiConfig,
   processEnv,
 } from './platform/config/config.module.js';
+import { DatabaseLifecycle } from './platform/db/index.js';
 import { ProblemFilter } from './platform/errors/problem.filter.js';
 import {
   createLogger,
@@ -39,7 +40,8 @@ export class HealthController {
   }
 }
 
-@Module({ controllers: [HealthController] })
+// DatabaseLifecycle closes the spa_app pool on app.close() / shutdown signals.
+@Module({ controllers: [HealthController], providers: [DatabaseLifecycle] })
 export class AppModule {}
 
 /** Fixed container port: Caddy, the Compose healthcheck and EXPOSE all use api:3000. */
