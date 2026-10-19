@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    // Nest decorators plus the `design:*` metadata that class-based constructor injection, pipes
+    // and @nestjs/swagger rely on. Every toolchain must emit it: tsc (build), SWC (Vitest via
+    // unplugin-swc, dev via @swc-node/register). tsx/esbuild and Node type stripping do not.
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true,
+    // Same as packages/shared: resolve @spamkt/* imports to TypeScript source while typechecking.
+    "customConditions": ["@spamkt/source"]
+  },
+  "include": ["src", "test", "vitest.config.ts"]
+}
