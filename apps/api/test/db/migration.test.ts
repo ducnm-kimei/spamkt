@@ -8,15 +8,14 @@ import { v7 as uuidv7, version as uuidVersion } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { onFreshConnection, sqlState, type Query } from '../support/db.js';
+import { onFreshConnection, sqlState } from '../support/db.js';
 
 const TABLES = ['tenants', 'branches'] as const;
 
 describe('migration 0000: tenants and branches', () => {
   const tenantId = uuidv7();
   let branchId: string;
-  const probe = <T>(steps: (query: Query) => Promise<T>) => onFreshConnection(steps);
-  const query = (text: string, params?: unknown[]) => probe((q) => q(text, params));
+  const query = (text: string, params?: unknown[]) => onFreshConnection((q) => q(text, params));
 
   beforeAll(async () => {
     // A populated table, so "missing context" cases cannot pass on a zero-row scan.
@@ -122,7 +121,7 @@ describe('migration 0000: tenants and branches', () => {
   });
 
   it.each(TABLES)('%s: query fails after a tenant transaction ended', async (table) => {
-    await probe(async (q) => {
+    await onFreshConnection(async (q) => {
       await q('BEGIN');
       await q("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
       await q(`SELECT 1 FROM ${table}`);

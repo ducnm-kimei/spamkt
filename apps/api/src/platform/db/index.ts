@@ -9,7 +9,9 @@
 // root Drizzle database stay private: no code path queries tenant tables without a tenant
 // (ESLint enforces the import boundary).
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { Injectable, type OnApplicationShutdown } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { Injectable, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
+import { entityKind } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { z } from 'zod';
@@ -24,14 +26,15 @@ export type Tx = Omit<NodePgDatabase<typeof schema>, 'transaction' | '$client'>;
 
 const MESSAGES = {
   TENANT_ID_INVALID: 'withTenant requires a tenant id in UUID format',
-  TX_NESTED: 'withTenant cannot be nested: pass the outer tx instead',
+  TX_NESTED: 'withTenant cannot be nested and tx has no transaction(): use the outer tx',
   TX_SETTLED: 'this tx belongs to a withTenant call that has already finished',
   TX_ABORTED: 'the transaction was aborted by an earlier SQL error and has been rolled back',
-  TENANT_CONTEXT_LEAKED: 'a pooled connection still carried a tenant context; it was discarded',
+  TX_TAMPERED: 'the callback ended the transaction or changed its tenant; rolled back',
+  TENANT_CONTEXT_LEAKED: 'a session-level tenant context was found; the connection was discarded',
   DB_CLOSED: 'the database pool has been closed',
 } as const;
 
-/** Stable `code` for the API error mapping (S0-04). Messages never include the tenant id. */
+/** Stable `code` for the API error mapping (S0-04). Messages never include SQL or parameters. */
 export class DbAccessError extends Error {
   override readonly name = 'DbAccessError';
   constructor(readonly code: keyof typeof MESSAGES) {
@@ -39,10 +42,27 @@ export class DbAccessError extends Error {
   }
 }
 
+/** spa_app pool settings (no credentials). Timeouts bound every connection, query and transaction. */
+export const POOL_SETTINGS = {
+  application_name: 'spamkt-api',
+  max: 10,
+  connectionTimeoutMillis: 5_000, // fail instead of waiting forever for a free connection
+  idleTimeoutMillis: 30_000,
+  keepAlive: true,
+  // Server side, sent at connect time (not tenant context).
+  statement_timeout: 15_000,
+  idle_in_transaction_session_timeout: 30_000,
+  // Client side, for a server or network that stops answering.
+  query_timeout: 20_000,
+} as const;
+
 const tenantIdSchema = z.uuid();
+interface TxState {
+  settled: boolean;
+}
 // Set while a callback runs, so a nested withTenant fails fast instead of waiting for a second
 // pooled connection (which deadlocks once the pool is exhausted).
-const activeTx = new AsyncLocalStorage<{ settled: boolean }>();
+const activeTx = new AsyncLocalStorage<TxState>();
 
 let pool: pg.Pool | undefined;
 let closed = false;
@@ -51,17 +71,7 @@ let closed = false;
 function getPool(): pg.Pool {
   if (closed) throw new DbAccessError('DB_CLOSED');
   if (!pool) {
-    pool = new pg.Pool({
-      ...loadAppDatabaseConfig(),
-      application_name: 'spamkt-api',
-      max: 10,
-      connectionTimeoutMillis: 5_000, // fail instead of waiting forever for a free connection
-      idleTimeoutMillis: 30_000,
-      // Session settings sent at connect time (not tenant context): bound runaway statements and
-      // transactions left open by a stuck callback.
-      statement_timeout: 15_000,
-      idle_in_transaction_session_timeout: 30_000,
-    });
+    pool = new pg.Pool({ ...loadAppDatabaseConfig(), ...POOL_SETTINGS });
     // An idle client can fail (e.g. Postgres restarts). Without a listener the 'error' event would
     // crash the process; pg already drops that client from the pool. Only the SQLSTATE is logged.
     pool.on('error', (error: Error & { code?: string }) => {
@@ -72,13 +82,46 @@ function getPool(): pg.Pool {
   return pool;
 }
 
+// Wraps the Drizzle handle and every Drizzle object it returns (query builders, subqueries): once
+// the transaction settles any use throws DbAccessError TX_SETTLED before a query is built or sent,
+// so no DrizzleQueryError (which carries SQL and parameters) is produced. transaction() is refused.
+function guard<T>(value: T, state: TxState): T {
+  const isEntity =
+    (typeof value === 'object' || typeof value === 'function') &&
+    value !== null &&
+    (value as unknown as { constructor?: Record<symbol, unknown> }).constructor?.[entityKind] !==
+      undefined;
+  if (!isEntity) return value;
+  return new Proxy(value as object, {
+    get(target, key) {
+      if (state.settled) throw new DbAccessError('TX_SETTLED');
+      if (key === 'transaction') {
+        return () => {
+          throw new DbAccessError('TX_NESTED');
+        };
+      }
+      const member: unknown = Reflect.get(target, key, target);
+      if (typeof member !== 'function' || typeof key !== 'string' || key === 'constructor') {
+        return member;
+      }
+      return (...args: unknown[]) => guard(member.apply(target, args), state);
+    },
+  }) as T;
+}
+
+const assertNoSessionTenant = (row: { tenant?: string | null } | undefined) => {
+  if (row?.tenant) throw new DbAccessError('TENANT_CONTEXT_LEAKED');
+};
+
 /**
  * Runs fn in a transaction scoped to one tenant and returns its result after COMMIT.
- * Throws DbAccessError before any database access if tenantId is not a UUID (TENANT_ID_INVALID),
- * when called inside another withTenant callback (TX_NESTED) or after closeDatabase (DB_CLOSED).
- * If fn or a query throws, the transaction is rolled back and the original error propagates. If fn
- * swallowed a SQL error, Postgres turns COMMIT into ROLLBACK: that rejects with TX_ABORTED instead
- * of reporting writes that were not saved.
+ * Rejects with DbAccessError:
+ *   TENANT_ID_INVALID, TX_NESTED, DB_CLOSED  before any database access;
+ *   TX_ABORTED   fn swallowed a SQL error, so Postgres can only roll back;
+ *   TX_TAMPERED  fn ended the transaction (raw COMMIT/ROLLBACK) or switched app.tenant_id;
+ *   TENANT_CONTEXT_LEAKED  a session-level app.tenant_id survived the transaction (the connection is
+ *                discarded; any work fn did is already committed when this is raised after COMMIT).
+ * If fn or a query throws, the transaction is rolled back and the original error propagates.
  */
 export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
   const parsed = tenantIdSchema.safeParse(tenantId);
@@ -94,40 +137,59 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
     broken ??= error;
   };
   client.on('error', onError);
-  const state = { settled: false };
-  // fn gets a Drizzle handle on this client only, and it stops working once withTenant settles.
-  const guarded = {
+  const state: TxState = { settled: false };
+  // Last line of defence below the guarded handle: the client refuses queries after settling.
+  const guardedClient = {
     query: (...args: Parameters<pg.PoolClient['query']>) => {
       if (state.settled) throw new DbAccessError('TX_SETTLED');
       return (client.query as (...a: unknown[]) => unknown)(...args);
     },
   };
+  // A random marker, transaction-local like the tenant: still present before COMMIT only if this
+  // is the transaction BEGIN opened.
+  const marker = randomUUID();
   try {
     await client.query('BEGIN');
-    // One round trip: read what the connection carried before (must be unset or empty), then set
-    // the tenant transaction-locally. Parameterized, never interpolated.
-    const { rows } = await client.query<{ previous: string | null }>(
-      "SELECT current_setting('app.tenant_id', true) AS previous, set_config('app.tenant_id', $1, true)",
-      [parsed.data],
+    // Parameterized, never interpolated. Also checks the connection arrived without a tenant.
+    const begun = await client.query(
+      `SELECT current_setting('app.tenant_id', true) AS tenant,
+              set_config('app.tenant_id', $1, true), set_config('app.tx_marker', $2, true)`,
+      [parsed.data, marker],
     );
-    if (rows[0]?.previous) {
-      broken ??= new DbAccessError('TENANT_CONTEXT_LEAKED');
-      throw broken;
-    }
-    const tx = drizzle({ client: guarded as unknown as pg.PoolClient, schema });
+    assertNoSessionTenant(begun.rows[0]);
+    const tx = guard(drizzle({ client: guardedClient as unknown as pg.PoolClient, schema }), state);
     let result: T;
     try {
       result = await activeTx.run(state, () => fn(tx));
     } finally {
       state.settled = true;
     }
-    const commit = await client.query('COMMIT');
+    const check = await client
+      .query(
+        `SELECT current_setting('app.tenant_id', true) AS tenant,
+                current_setting('app.tx_marker', true) AS marker`,
+      )
+      .catch((error: { code?: string }) => {
+        throw error.code === '25P02' ? new DbAccessError('TX_ABORTED') : error;
+      });
+    const now = check.rows[0] as { tenant?: string; marker?: string } | undefined;
+    if (now?.tenant !== parsed.data || now.marker !== marker) {
+      throw new DbAccessError('TX_TAMPERED');
+    }
+    // One round trip: COMMIT, then prove no session-level tenant outlives it.
+    const [commit, after] = (await client.query(
+      "COMMIT; SELECT current_setting('app.tenant_id', true) AS tenant",
+    )) as unknown as [pg.QueryResult, pg.QueryResult];
     if (commit.command !== 'COMMIT') throw new DbAccessError('TX_ABORTED');
+    assertNoSessionTenant(after.rows[0]);
     return result;
   } catch (error) {
     state.settled = true;
-    // Harmless no-op if COMMIT already ended the transaction. If ROLLBACK itself fails the
-    // connection is unusable: keep the original error and destroy the client.
+    // After TX_TAMPERED or a leak the session state is unknown: never reuse that connection.
+    const code = error instanceof DbAccessError ? error.code : undefined;
+    if (code === 'TX_TAMPERED' || code === 'TENANT_CONTEXT_LEAKED') broken ??= error as Error;
+    // Harmless no-op if the transaction already ended. If ROLLBACK itself fails the connection is
+    // unusable: keep the original error and destroy the client.
     await client.query('ROLLBACK').catch((rollbackError: Error) => {
       broken ??= rollbackError;
     });
@@ -138,7 +200,12 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
   }
 }
 
-/** Closes the pool for good (idempotent): later withTenant calls reject with DB_CLOSED. */
+/** Allows withTenant again after closeDatabase (a new pool is created lazily). */
+export function openDatabase(): void {
+  closed = false;
+}
+
+/** Ends the pool; withTenant rejects with DB_CLOSED until openDatabase (idempotent). */
 export async function closeDatabase(): Promise<void> {
   closed = true;
   const current = pool;
@@ -146,9 +213,13 @@ export async function closeDatabase(): Promise<void> {
   await current?.end();
 }
 
-/** Registered in AppModule: app.close() (SIGTERM via enableShutdownHooks) drains the pool. */
+/** Registered in AppModule: the pool lives with the Nest app (init opens, app.close() ends it). */
 @Injectable()
-export class DatabaseLifecycle implements OnApplicationShutdown {
+export class DatabaseLifecycle implements OnModuleInit, OnApplicationShutdown {
+  onModuleInit(): void {
+    openDatabase();
+  }
+
   async onApplicationShutdown(): Promise<void> {
     await closeDatabase();
   }

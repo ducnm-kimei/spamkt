@@ -116,6 +116,21 @@ describe('database driver boundary', () => {
 // Specifiers are relative to the importing file, so each case names the file it is linted as.
 const privateImports: [kind: string, filePath: string, code: string][] = [
   [
+    'internal module through the package name',
+    'apps/zalo-gateway/src/session/worker.ts',
+    "import { x } from '@spamkt/api/src/platform/db/internal.js';\nexport const y = x;\n",
+  ],
+  [
+    'internal module through the package name, dynamic import',
+    'packages/shared/src/index.ts',
+    "export const load = () => import('@spamkt/api/src/platform/db/internal.js');\n",
+  ],
+  [
+    'test support through the package name',
+    'apps/api/src/modules/chat/chat.service.ts',
+    "import { sqlState } from '@spamkt/api/test/support/db.js';\nexport const s = sqlState;\n",
+  ],
+  [
     'internal module from a module',
     'apps/api/src/modules/chat/chat.service.ts',
     "import { x } from '../../platform/db/internal.js';\nexport const y = x;\n",

@@ -10,7 +10,13 @@ import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { branches, tenants } from '../../src/db/schema/index.js';
-import { closeDatabase, DbAccessError, withTenant, type Tx } from '../../src/platform/db/index.js';
+import {
+  closeDatabase,
+  DbAccessError,
+  POOL_SETTINGS,
+  withTenant,
+  type Tx,
+} from '../../src/platform/db/index.js';
 import { errorSqlState, onFreshConnection, sqlState } from '../support/db.js';
 
 interface Fixture {
@@ -244,9 +250,18 @@ describe('withTenant: transactions', () => {
   });
 });
 
-const codeOf = (promise: Promise<unknown>) => sqlState(promise);
 const pidOf = async (tx: Tx) =>
   (await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid;
+
+/** The synchronous or asynchronous failure of `run`, for error-shape assertions. */
+async function failureOf(run: () => unknown): Promise<unknown> {
+  try {
+    await run();
+  } catch (error) {
+    return error;
+  }
+  throw new Error('expected a failure');
+}
 
 describe('withTenant: guards', () => {
   it('rejects with TX_ABORTED when fn swallows a SQL error, and commits nothing', async () => {
@@ -260,25 +275,88 @@ describe('withTenant: guards', () => {
         .catch(() => null);
       return 'ok';
     });
-    expect(await codeOf(run)).toBe('TX_ABORTED');
+    expect(await sqlState(run)).toBe('TX_ABORTED');
     expect((await snapshot(a.id)).branches).toEqual([`${a.branchId}:Spa A - CS1`]);
   });
 
-  it('makes the tx unusable once withTenant has settled', async () => {
+  it('rejects with TX_TAMPERED when fn replaces the transaction, and commits nothing', async () => {
+    const [a] = await twoTenants();
+    const run = withTenant(a.id, async (tx) => {
+      await tx.insert(branches).values({ tenantId: a.id, name: 'trước ROLLBACK' });
+      await tx.execute(sql`ROLLBACK`);
+      await tx.execute(sql`BEGIN`);
+      await tx.execute(sql`SELECT set_config('app.tenant_id', ${a.id}, true)`);
+      await tx.insert(branches).values({ tenantId: a.id, name: 'sau ROLLBACK' });
+    });
+    expect(await sqlState(run)).toBe('TX_TAMPERED');
+    expect((await snapshot(a.id)).branches).toEqual([`${a.branchId}:Spa A - CS1`]);
+  });
+
+  it('rejects with TX_TAMPERED when fn ends the transaction itself', async () => {
+    const [a] = await twoTenants();
+    const run = withTenant(a.id, (tx) => tx.execute(sql`ROLLBACK`));
+    expect(await sqlState(run)).toBe('TX_TAMPERED');
+  });
+
+  it('rejects with TX_TAMPERED when fn switches to another tenant; no write reaches B', async () => {
+    const [a, b] = await twoTenants();
+    const before = await snapshot(b.id);
+    const run = withTenant(a.id, async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.tenant_id', ${b.id}, true)`);
+      await tx.insert(branches).values({ tenantId: b.id, name: 'cài cắm' });
+    });
+    expect(await sqlState(run)).toBe('TX_TAMPERED');
+    expect(await snapshot(b.id)).toEqual(before);
+  });
+
+  it('rejects the leaking call (not the next one) when fn sets a session-level tenant', async () => {
+    const [a] = await twoTenants();
+    let pidA = 0;
+    const leak = withTenant(a.id, async (tx) => {
+      pidA = await pidOf(tx);
+      await tx.execute(sql`SELECT set_config('app.tenant_id', ${a.id}, false)`);
+    });
+    expect(await sqlState(leak)).toBe('TENANT_CONTEXT_LEAKED');
+    // That connection was destroyed; the next caller gets a clean one.
+    const next = await withTenant(a.id, async (tx) => ({
+      pid: await pidOf(tx),
+      branches: (await tx.select().from(branches)).length,
+    }));
+    expect(next.pid).not.toBe(pidA);
+    expect(next.branches).toBe(1);
+  });
+
+  it('makes the tx and its builders unusable once withTenant has settled', async () => {
     const [a, b] = await twoTenants();
     let leaked: Tx | undefined;
+    let pending: PromiseLike<unknown> | undefined;
     const pidA = await withTenant(a.id, async (tx) => {
       leaked = tx;
+      pending = tx.select().from(branches).where(eq(branches.tenantId, a.id)); // never awaited
       return pidOf(tx);
     });
-    expect(await codeOf(leaked!.select().from(branches))).toBe('TX_SETTLED');
+    for (const run of [() => leaked!.select().from(branches), () => pending!]) {
+      const error = await failureOf(run);
+      expect(error).toBeInstanceOf(DbAccessError);
+      expect(error).toMatchObject({ code: 'TX_SETTLED' });
+      // No SQL text or parameters (they could carry customer data into logs).
+      expect(String((error as Error).message)).not.toMatch(/select|params|branches|[0-9a-f]{8}-/i);
+    }
     // Same pooled connection, now B's transaction: the stale handle still cannot reach it.
     const seen = await withTenant(b.id, async (tx) => ({
       pid: await pidOf(tx),
-      stale: await codeOf(leaked!.select().from(branches)),
+      stale: errorSqlState(await failureOf(() => leaked!.select().from(branches))),
       own: (await tx.select({ id: branches.id }).from(branches)).map((r) => r.id),
     }));
     expect(seen).toEqual({ pid: pidA, stale: 'TX_SETTLED', own: [b.branchId] });
+  });
+
+  it('refuses tx.transaction() at runtime', async () => {
+    const [a] = await twoTenants();
+    const run = withTenant(a.id, async (tx) =>
+      (tx as unknown as { transaction: (f: () => unknown) => unknown }).transaction(() => 1),
+    );
+    expect(await sqlState(run)).toBe('TX_NESTED');
   });
 
   it('rejects a nested withTenant with TX_NESTED and rolls the outer one back', async () => {
@@ -288,7 +366,7 @@ describe('withTenant: guards', () => {
       await tx.update(tenants).set({ name: 'không lưu' }).where(eq(tenants.id, a.id));
       return withTenant(b.id, inner);
     });
-    expect(await codeOf(run)).toBe('TX_NESTED');
+    expect(await sqlState(run)).toBe('TX_NESTED');
     expect(inner).not.toHaveBeenCalled();
     expect((await snapshot(a.id)).tenants).toEqual([`${a.id}:Spa A`]);
   });
@@ -304,7 +382,15 @@ describe('withTenant: guards', () => {
     expect(await later).toBe(1);
   });
 
-  it('opens connections with bounded timeouts and an application name', async () => {
+  it('bounds connections, statements, queries and idle transactions', async () => {
+    expect(POOL_SETTINGS).toMatchObject({
+      keepAlive: true,
+      connectionTimeoutMillis: 5_000,
+      statement_timeout: 15_000,
+      query_timeout: 20_000,
+      idle_in_transaction_session_timeout: 30_000,
+    });
+    expect(POOL_SETTINGS.query_timeout).toBeGreaterThan(POOL_SETTINGS.statement_timeout);
     const [a] = await twoTenants();
     const rows = await withTenant(a.id, (tx) =>
       tx.execute(sql`SELECT current_setting('statement_timeout') AS statement,
@@ -364,19 +450,35 @@ describe('withTenant: tenant id validation', () => {
   });
 });
 
-describe('closeDatabase', () => {
-  it('closes for good: later withTenant calls reject with DB_CLOSED', async () => {
+describe('pool lifecycle', () => {
+  it('closeDatabase rejects later calls with DB_CLOSED until openDatabase', async () => {
     vi.resetModules();
     const fresh = await import('../../src/platform/db/index.js');
     const id = uuidv7();
-    const count = await fresh.withTenant(
-      id,
-      async (tx) => (await tx.select().from(tenants)).length,
-    );
-    expect(count).toBe(0);
+    const count = (tx: Tx) => tx.select().from(tenants);
+    expect(await fresh.withTenant(id, count)).toEqual([]);
     await fresh.closeDatabase();
     await fresh.closeDatabase(); // idempotent
-    await expect(fresh.withTenant(id, async () => 1)).rejects.toMatchObject({ code: 'DB_CLOSED' });
+    await expect(fresh.withTenant(id, count)).rejects.toMatchObject({ code: 'DB_CLOSED' });
+    fresh.openDatabase();
+    expect(await fresh.withTenant(id, count)).toEqual([]);
+    await fresh.closeDatabase();
+  });
+
+  it('serves two Nest apps one after the other in one process', async () => {
+    vi.resetModules();
+    const { createApp } = await import('../../src/app.module.js');
+    const fresh = await import('../../src/platform/db/index.js');
+    const id = uuidv7();
+    for (let round = 0; round < 2; round++) {
+      const app = await createApp();
+      await app.init();
+      expect(await fresh.withTenant(id, (tx) => tx.select().from(tenants))).toEqual([]);
+      await app.close();
+      await expect(fresh.withTenant(id, async () => 1)).rejects.toMatchObject({
+        code: 'DB_CLOSED',
+      });
+    }
   });
 });
 

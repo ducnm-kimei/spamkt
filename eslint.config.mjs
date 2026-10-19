@@ -68,6 +68,7 @@ const driverRules = ({ zca }) => ({
 const REPO = path.dirname(fileURLToPath(import.meta.url));
 const PLATFORM_DB = 'apps/api/src/platform/db';
 const TEST_SUPPORT = 'apps/api/test/support';
+const API_PACKAGE = '@spamkt/api';
 const PUBLIC_DB = /^apps\/api\/src\/platform\/db(\/index(\.[cm]?[jt]s)?)?$/;
 
 // Literal module specifier of a node; `partial` for a template literal with expressions.
@@ -94,11 +95,15 @@ const dbPrivateModules = {
     const allowTestSupport = context.options[0]?.allowTestSupport === true;
     const check = (node, source) => {
       const spec = specifier(source);
-      if (!spec?.value.startsWith('.')) return;
-      const target = path
-        .relative(REPO, path.resolve(path.dirname(context.filename), spec.value))
-        .split(path.sep)
-        .join('/');
+      if (!spec) return;
+      // Relative paths, and deep imports through the workspace package name (@spamkt/api/...).
+      let absolute;
+      if (spec.value.startsWith('.')) {
+        absolute = path.resolve(path.dirname(context.filename), spec.value);
+      } else if (spec.value.startsWith(`${API_PACKAGE}/`)) {
+        absolute = path.resolve(REPO, 'apps/api', spec.value.slice(API_PACKAGE.length + 1));
+      } else return;
+      const target = path.relative(REPO, absolute).split(path.sep).join('/');
       const inside = (dir) => target === dir || target.startsWith(`${dir}/`);
       if (inside(PLATFORM_DB) && (spec.partial || !PUBLIC_DB.test(target))) {
         context.report({ node, messageId: 'private' });
