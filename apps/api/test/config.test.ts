@@ -1,12 +1,15 @@
 // Runtime configuration: pure parsing over injected Env objects (process.env is never mutated), the
 // Nest provider, and the ESLint rule that only platform/config reads process.env.
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import 'reflect-metadata';
 import { Controller, Get, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ESLint } from 'eslint';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import {
   API_CONFIG,
   type ApiConfig,
@@ -16,6 +19,7 @@ import {
   InjectApiConfig,
   loadApiConfig,
 } from '../src/platform/config/config.module.js';
+import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
 import {
   DatabaseConfigError,
   loadAppDatabaseConfig,
@@ -23,6 +27,11 @@ import {
 } from '../src/platform/config/database.js';
 
 const SECRET = 'sentinel-Secret-9f3b';
+// Fake 32-byte master key (test only); its ASCII, base64 and hex forms must never leak.
+const KEY_TEXT = 'sentinel-Master-Key-7c1d-0123456';
+const KEY = Buffer.from(KEY_TEXT).toString('base64');
+const KEY_FORMS = [KEY_TEXT, KEY, Buffer.from(KEY_TEXT).toString('hex')];
+const CRYPTO_MISSING = 'CRYPTO_MASTER_KEY or CRYPTO_MASTER_KEY_FILE';
 const production: Env = {
   NODE_ENV: 'production',
   DB_HOST: 'db.internal',
@@ -30,6 +39,7 @@ const production: Env = {
   DB_NAME: 'spamkt',
   DB_USER: 'spa_app',
   DB_PASSWORD: SECRET,
+  CRYPTO_MASTER_KEY: KEY,
 };
 
 function configError(env: Env): ConfigError {
@@ -38,6 +48,7 @@ function configError(env: Env): ConfigError {
   } catch (error) {
     expect(error).toBeInstanceOf(ConfigError);
     expect((error as Error).message).not.toContain(SECRET);
+    for (const form of KEY_FORMS) expect(JSON.stringify(error)).not.toContain(form);
     return error as ConfigError;
   }
   throw new Error('expected a ConfigError');
@@ -60,7 +71,11 @@ describe('loadApiConfig', () => {
   });
 
   it.each([{}, { NODE_ENV: '' }])('treats unset or empty NODE_ENV as production (%j)', (env) => {
-    expect(configError({ ...env, DB_PASSWORD: SECRET }).missing).toEqual(['DB_HOST', 'DB_NAME']);
+    expect(configError({ ...env, DB_PASSWORD: SECRET }).missing).toEqual([
+      'DB_HOST',
+      'DB_NAME',
+      CRYPTO_MISSING,
+    ]);
     expect(loadApiConfig({ ...production, ...env }).nodeEnv).toBe('production');
   });
 
@@ -81,7 +96,13 @@ describe('loadApiConfig', () => {
   });
 
   it('starts in production with only the DB location and password (runtime image)', () => {
-    const env = { NODE_ENV: 'production', DB_HOST: 'db', DB_NAME: 'spamkt', DB_PASSWORD: SECRET };
+    const env = {
+      NODE_ENV: 'production',
+      DB_HOST: 'db',
+      DB_NAME: 'spamkt',
+      DB_PASSWORD: SECRET,
+      CRYPTO_MASTER_KEY: KEY,
+    };
     expect(shape(loadApiConfig(env)).database).toEqual({
       host: 'db',
       port: 5432,
@@ -92,7 +113,7 @@ describe('loadApiConfig', () => {
 
   it('requires the DB location and password in production and lists them all', () => {
     const error = configError({ NODE_ENV: 'production' });
-    expect(error.missing).toEqual(['DB_HOST', 'DB_NAME', 'DB_PASSWORD']);
+    expect(error.missing).toEqual(['DB_HOST', 'DB_NAME', 'DB_PASSWORD', CRYPTO_MISSING]);
     expect(error.message).toMatch(/missing .*DB_PASSWORD/);
   });
 
@@ -166,6 +187,122 @@ describe('loadApiConfig', () => {
   });
 });
 
+describe('loadApiConfig: master key', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'spamkt-key-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const file = (name: string, content: string) => {
+    const path = join(dir, name);
+    writeFileSync(path, content, { mode: 0o600 });
+    return path;
+  };
+  const fromFile = (path: string): Env => ({
+    ...production,
+    CRYPTO_MASTER_KEY: '',
+    CRYPTO_MASTER_KEY_FILE: path,
+  });
+  const keyOf = (config: ApiConfig) => config.crypto.masterKey().toString();
+  /** The canonical text with its last data character bumped: same bytes for Node, other text. */
+  const alias = `${KEY.slice(0, 42)}${String.fromCharCode(KEY.charCodeAt(42) + 1)}=`;
+
+  it('reads a base64 key from the environment, with version 1 by default', () => {
+    const config = loadApiConfig(production);
+    expect({ key: keyOf(config), version: config.crypto.masterKeyVersion }).toEqual({
+      key: KEY_TEXT,
+      version: 1,
+    });
+  });
+
+  it('reads a secret file (trailing newline allowed) and an explicit version', () => {
+    const env = { ...fromFile(file('key', `${KEY}\n`)), CRYPTO_MASTER_KEY_VERSION: '4294967295' };
+    const config = loadApiConfig(env);
+    expect({ key: keyOf(config), version: config.crypto.masterKeyVersion }).toEqual({
+      key: KEY_TEXT,
+      version: 4_294_967_295,
+    });
+  });
+
+  it.each(['development', 'test'])(
+    'uses the dev-only key when NODE_ENV=%s sets none',
+    (nodeEnv) => {
+      const config = loadApiConfig({ NODE_ENV: nodeEnv, DB_PASSWORD: SECRET });
+      expect(config.crypto.masterKey().toString('base64')).toBe(DEV_MASTER_KEY);
+      expect(config.crypto.masterKey()).toHaveLength(32);
+    },
+  );
+
+  it.each([{}, { NODE_ENV: '' }, { NODE_ENV: 'production' }])(
+    'never falls back to the dev key in production (%j)',
+    (nodeEnv) => {
+      const env = { ...production, ...nodeEnv, CRYPTO_MASTER_KEY: undefined };
+      expect(configError(env).missing).toEqual([CRYPTO_MISSING]);
+      expect(configError({ ...env, CRYPTO_MASTER_KEY: DEV_MASTER_KEY }).invalid).toEqual([
+        'CRYPTO_MASTER_KEY',
+      ]);
+      expect(configError(fromFile(file('dev-key', DEV_MASTER_KEY))).invalid).toEqual([
+        'CRYPTO_MASTER_KEY_FILE',
+      ]);
+    },
+  );
+
+  it.each(['production', 'development', 'test'])('refuses both sources (NODE_ENV=%s)', (n) => {
+    const env = { ...fromFile(file('both', KEY)), NODE_ENV: n, CRYPTO_MASTER_KEY: KEY };
+    expect(configError(env).invalid).toEqual(['CRYPTO_MASTER_KEY', 'CRYPTO_MASTER_KEY_FILE']);
+  });
+
+  it.each([
+    ['not base64', `${KEY_TEXT}!`],
+    ['31 bytes', Buffer.alloc(31, 7).toString('base64')],
+    ['33 bytes', Buffer.alloc(33, 7).toString('base64')],
+    ['unpadded', KEY.slice(0, 43)],
+    ['url-safe alphabet', Buffer.alloc(32, 0xfb).toString('base64url') + '='],
+    ['surrounding spaces', ` ${KEY} `],
+    ['non-canonical padding bits', alias],
+    ['hex', Buffer.from(KEY_TEXT).toString('hex')],
+  ])('rejects a %s key without echoing it', (_case, value) => {
+    const error = configError({ ...production, CRYPTO_MASTER_KEY: value });
+    expect({ missing: error.missing, invalid: error.invalid }).toEqual({
+      missing: [],
+      invalid: ['CRYPTO_MASTER_KEY'],
+    });
+    expect(JSON.stringify(error) + error.message + inspect(error)).not.toContain(value.trim());
+  });
+
+  it.each([
+    ['a missing file', () => join(dir, 'missing')],
+    ['a directory', () => dir],
+    ['an empty file', () => file('empty', '')],
+    ['an oversized file', () => file('large', `${KEY}\n`.repeat(40))],
+    ['a malformed key', () => file('bad', `${KEY_TEXT}\n`)],
+  ])('rejects %s with a sanitized error', (_case, path) => {
+    const target = path();
+    const error = configError(fromFile(target));
+    expect(error.invalid).toEqual(['CRYPTO_MASTER_KEY_FILE']);
+    const text = JSON.stringify(error) + error.message + inspect(error, { showHidden: true });
+    for (const leak of [target, 'ENOENT', 'EISDIR', KEY_TEXT]) expect(text).not.toContain(leak);
+    expect(error.cause).toBeUndefined();
+  });
+
+  it.each(['0', '-1', '1.5', '01', '4294967296', 'v1'])('rejects version %j', (version) => {
+    const error = configError({ ...production, CRYPTO_MASTER_KEY_VERSION: version });
+    expect(error.invalid).toEqual(['CRYPTO_MASTER_KEY_VERSION']);
+  });
+
+  it('keeps the key out of copies, JSON and util.inspect, and hands out copies', () => {
+    const config = loadApiConfig(fromFile(file('secret', KEY)));
+    const texts = [
+      JSON.stringify(config),
+      JSON.stringify({ ...config.crypto }),
+      inspect({ ...config }, { depth: 10, showHidden: true }),
+      inspect(config.crypto, { depth: 10, showHidden: true, customInspect: false }),
+      String(config.crypto.masterKey),
+    ];
+    for (const text of texts) for (const form of KEY_FORMS) expect(text).not.toContain(form);
+    expect(Object.isFrozen(config.crypto)).toBe(true);
+    config.crypto.masterKey().fill(0);
+    expect(keyOf(config)).toBe(KEY_TEXT);
+  });
+});
+
 describe('database parsers (migration tooling)', () => {
   const location = { DB_HOST: 'h', DB_PORT: '5432', DB_NAME: 'n' };
 
@@ -207,6 +344,9 @@ describe('ApiConfigModule', () => {
       expect(shape(provided)).toEqual(shape(config));
       expect(Object.isFrozen(provided) && Object.isFrozen(provided.database)).toBe(true);
       expect(JSON.stringify(provided)).not.toContain(SECRET);
+      expect(Object.isFrozen(provided.crypto)).toBe(true);
+      expect(provided.crypto.masterKey().toString()).toBe(KEY_TEXT);
+      for (const form of KEY_FORMS) expect(inspect(provided, { depth: 10 })).not.toContain(form);
     } finally {
       await app.close();
     }

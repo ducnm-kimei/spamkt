@@ -10,8 +10,13 @@
 // a deployment that forgets NODE_ENV never points at the dev database. The HTTP port is not
 // configurable: the topology fixes it (Caddy upstream, healthcheck, EXPOSE 3000). Errors name the
 // variables, never their values. Migrator credentials are never part of the runtime configuration.
+// Master-key variables (CRYPTO_MASTER_KEY, CRYPTO_MASTER_KEY_FILE, CRYPTO_MASTER_KEY_VERSION) are
+// parsed by crypto.ts and validated here with the rest, so one error lists every bad variable.
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
+import { type ApiCryptoConfig, parseCryptoConfig } from './crypto.js';
 import { DatabaseConfigError, loadAppDatabaseConfig } from './database.js';
+
+export type { ApiCryptoConfig } from './crypto.js';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 export type NodeEnv = 'development' | 'test' | 'production';
@@ -32,6 +37,8 @@ export interface ApiConfig {
   readonly nodeEnv: NodeEnv;
   /** spa_app connection settings (RLS applies); never the migrator's. */
   readonly database: ApiDatabaseConfig;
+  /** Master key for envelope encryption; read it through platform/crypto's KeyProvider. */
+  readonly crypto: ApiCryptoConfig;
 }
 
 /** The process environment. Code outside platform/config takes an Env or ApiConfig instead. */
@@ -75,19 +82,25 @@ export function loadApiConfig(env: Env = processEnv()): ApiConfig {
     if (value !== undefined && value !== '') effective[key] = value;
   }
 
+  const missing: string[] = [];
+  const invalid: string[] = [];
+  let database: ApiDatabaseConfig | undefined;
   try {
     const { password, ...location } = loadAppDatabaseConfig(effective);
-    return Object.freeze({
-      nodeEnv,
-      database: Object.freeze({ ...location, password: () => password }),
-    });
+    database = Object.freeze({ ...location, password: () => password });
   } catch (error) {
     if (!(error instanceof DatabaseConfigError)) throw error;
-    throw new ConfigError(
-      error.variables.filter((name) => effective[name] === undefined),
-      error.variables.filter((name) => effective[name] !== undefined),
-    );
+    for (const name of error.variables) {
+      (effective[name] === undefined ? missing : invalid).push(name);
+    }
   }
+  const crypto = parseCryptoConfig(effective, nodeEnv === 'production');
+  if (!crypto.ok) {
+    missing.push(...crypto.missing);
+    invalid.push(...crypto.invalid);
+  }
+  if (database === undefined || !crypto.ok) throw new ConfigError(missing, invalid);
+  return Object.freeze({ nodeEnv, database, crypto: crypto.value });
 }
 
 export const API_CONFIG = Symbol('API_CONFIG');
@@ -100,10 +113,11 @@ export const InjectApiConfig = (): ParameterDecorator => Inject(API_CONFIG);
 export class ApiConfigModule {
   static forRoot(config: ApiConfig): DynamicModule {
     // A frozen copy (the caller's object is left alone), so no provider can change settings another
-    // one already read. The password stays a function in the copy.
+    // one already read. The password and master key stay functions in the copy.
     const value: ApiConfig = Object.freeze({
       ...config,
       database: Object.freeze({ ...config.database }),
+      crypto: Object.freeze({ ...config.crypto }),
     });
     return {
       module: ApiConfigModule,
