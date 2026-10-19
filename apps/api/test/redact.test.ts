@@ -11,6 +11,16 @@ import {
 } from '../src/platform/logger/redact.js';
 
 const SECRET = 'sentinel-Secret-9f3b';
+/** A Proxy whose prototype cannot be read, so `instanceof` throws (as for a revoked Proxy). */
+const unreadable = () =>
+  new Proxy(
+    {},
+    {
+      getPrototypeOf: () => {
+        throw new Error('trap');
+      },
+    },
+  );
 const PHONE = '0901234567';
 
 describe('redact: sensitive keys', () => {
@@ -218,7 +228,7 @@ describe('redact: sensitive keys', () => {
     expect(JSON.stringify(out)).not.toContain(SECRET);
   });
 
-  it('never throws from a hostile getter, toJSON or revoked Proxy', () => {
+  it('never throws from a hostile getter, toJSON or Proxy', () => {
     const getter = Object.defineProperty({}, 'x', {
       enumerable: true,
       get: () => {
@@ -230,8 +240,7 @@ describe('redact: sensitive keys', () => {
         throw new Error('toJSON');
       },
     };
-    const { proxy, revoke } = Proxy.revocable({}, {});
-    revoke();
+    const proxy = unreadable();
     expect(redact({ a: getter, b: toJSON, c: 1, d: proxy, err: proxy })).toEqual({
       a: '[Unserializable]',
       b: '[Unserializable]',
@@ -288,8 +297,7 @@ describe('serializeError', () => {
   });
 
   it('never throws, and returns its own result unchanged (serializers.err after redact)', () => {
-    const { proxy, revoke } = Proxy.revocable({}, {});
-    revoke();
+    const proxy = unreadable();
     expect(serializeError(proxy)).toEqual({ type: 'Unserializable' });
     const once = serializeError(new Error('x'));
     expect(serializeError(once)).toBe(once);
@@ -341,8 +349,7 @@ describe('redactArgs: one log call', () => {
   });
 
   it('never throws on a hostile merging object or argument', () => {
-    const { proxy, revoke } = Proxy.revocable({}, {});
-    revoke();
+    const proxy = unreadable();
     expect(redactArgs([proxy])).toEqual([{ data: '[Unserializable]' }]);
     expect(redactArgs([{}, 'x %j', proxy])).toEqual([{}, 'x "[Unserializable]"']);
   });
