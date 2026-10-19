@@ -12,10 +12,16 @@
 // variables, never their values. Migrator credentials are never part of the runtime configuration.
 // Master-key variables (CRYPTO_MASTER_KEY, CRYPTO_MASTER_KEY_FILE, CRYPTO_MASTER_KEY_VERSION) are
 // parsed by crypto.ts and validated here with the rest, so one error lists every bad variable.
-// When the environment is the real process.env, CRYPTO_MASTER_KEY is removed from it once read, so
-// child processes and environment dumps never inherit the key.
+// When the environment is the real process.env, CRYPTO_MASTER_KEY is removed from it once read. That
+// keeps the key from children spawned later with the default env and from in-process dumps of
+// process.env (error reporters, diagnostics). It does not change /proc/<pid>/environ (the kernel's
+// copy taken at exec), the container config shown by `docker inspect`, or other secrets such as
+// DB_PASSWORD; production should therefore use CRYPTO_MASTER_KEY_FILE. Because the variable is
+// gone, the master-key result of a scrubbed environment is cached per environment object: a second
+// loadApiConfig(process.env) reuses the first key (or the first error) and never falls back to the
+// dev key.
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
-import { type ApiCryptoConfig, parseCryptoConfig } from './crypto.js';
+import { type ApiCryptoConfig, type CryptoConfigResult, parseCryptoConfig } from './crypto.js';
 import { DatabaseConfigError, loadAppDatabaseConfig } from './database.js';
 
 export type { ApiCryptoConfig } from './crypto.js';
@@ -57,15 +63,18 @@ export class ConfigError extends Error {
   override readonly name = 'ConfigError';
 
   constructor(
-    /** Variables that are missing (unset or empty). */
+    /** Variables that are missing (unset or empty), including members of `missingOneOf` groups. */
     readonly missing: readonly string[],
     /** Variables that are set but invalid. Their values are deliberately not reported. */
     readonly invalid: readonly string[],
     /** Groups of alternative variables (exactly one must be set) of which none is set. */
     readonly missingOneOf: readonly (readonly string[])[] = [],
   ) {
+    // Members of a one-of group are also in `missing`; the message names them once, as the group.
+    const grouped = new Set(missingOneOf.flat());
+    const alone = missing.filter((name) => !grouped.has(name));
     const parts = [
-      missing.length > 0 && `missing ${missing.join(', ')}`,
+      alone.length > 0 && `missing ${alone.join(', ')}`,
       ...missingOneOf.map((names) => `missing one of ${names.join(', ')}`),
       invalid.length > 0 && `invalid ${invalid.join(', ')}`,
     ].filter(Boolean);
@@ -73,13 +82,16 @@ export class ConfigError extends Error {
   }
 }
 
-/** Variables removed from the environment after loading when scrubbing (see loadApiConfig). */
+/** Variables removed from the environment after loading when scrubbing (see the header). */
 const SCRUBBED_VARIABLES = ['CRYPTO_MASTER_KEY'] as const;
+/** Master-key result of each scrubbed environment, which no longer holds the inline key. */
+const scrubbedCrypto = new WeakMap<Env, { production: boolean; result: CryptoConfigResult }>();
 
 export interface LoadApiConfigOptions {
   /**
-   * Delete secret variables from `env` once read (they live on only inside the returned config).
-   * Defaults to true exactly when `env` is the real process.env.
+   * Delete CRYPTO_MASTER_KEY from `env` once read and cache the master-key result for this `env`
+   * object, so later loads of it reuse the same key or error (see the header for what scrubbing
+   * does and does not protect). Defaults to true exactly when `env` is the real process.env.
    */
   readonly scrubSecrets?: boolean;
 }
@@ -117,7 +129,17 @@ export function loadApiConfig(
       (effective[name] === undefined ? missing : invalid).push(name);
     }
   }
-  const keyConfig = parseCryptoConfig(effective, nodeEnv === 'production');
+  const production = nodeEnv === 'production';
+  // A result cached under development/test rules (possibly the dev key) is not reused once NODE_ENV
+  // says production: re-parsing there fails closed, since the inline key is gone.
+  const cached = scrubSecrets ? scrubbedCrypto.get(env) : undefined;
+  const keyConfig =
+    cached !== undefined && (cached.production || !production)
+      ? cached.result
+      : parseCryptoConfig(effective, production);
+  if (scrubSecrets && keyConfig !== cached?.result) {
+    scrubbedCrypto.set(env, { production, result: keyConfig });
+  }
   if (!keyConfig.ok) {
     missing.push(...keyConfig.missing);
     invalid.push(...keyConfig.invalid);

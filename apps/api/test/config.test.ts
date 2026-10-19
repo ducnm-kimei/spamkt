@@ -20,6 +20,7 @@ import {
   loadApiConfig,
 } from '../src/platform/config/config.module.js';
 import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
+import { keyCheckValue } from '../src/platform/crypto/key-provider.js';
 import {
   DatabaseConfigError,
   loadAppDatabaseConfig,
@@ -76,6 +77,7 @@ describe('loadApiConfig', () => {
       'DB_HOST',
       'DB_NAME',
       'CRYPTO_MASTER_KEY_VERSION',
+      ...KEY_SOURCES,
     ]);
     expect(loadApiConfig({ ...production, ...env }).nodeEnv).toBe('production');
   });
@@ -120,6 +122,7 @@ describe('loadApiConfig', () => {
       'DB_NAME',
       'DB_PASSWORD',
       'CRYPTO_MASTER_KEY_VERSION',
+      ...KEY_SOURCES,
     ]);
     expect(error.missingOneOf).toEqual([KEY_SOURCES]);
     expect(error.message).toMatch(/missing .*DB_PASSWORD/);
@@ -245,10 +248,11 @@ describe('loadApiConfig: master key', () => {
       const env = { ...production, ...nodeEnv, CRYPTO_MASTER_KEY: undefined };
       const error = configError(env);
       expect({ missing: error.missing, oneOf: error.missingOneOf }).toEqual({
-        missing: [],
+        missing: KEY_SOURCES,
         oneOf: [KEY_SOURCES],
       });
-      expect(error.message).toContain('missing one of CRYPTO_MASTER_KEY, CRYPTO_MASTER_KEY_FILE');
+      // The group is named once in the message, not also as plain missing variables.
+      expect(error.message).toContain('(missing one of CRYPTO_MASTER_KEY, CRYPTO_MASTER_KEY_FILE)');
       expect(configError({ ...env, CRYPTO_MASTER_KEY: DEV_MASTER_KEY }).invalid).toEqual([
         'CRYPTO_MASTER_KEY',
       ]);
@@ -286,6 +290,63 @@ describe('loadApiConfig: master key', () => {
     const injected = { ...production };
     loadApiConfig(injected);
     expect(injected.CRYPTO_MASTER_KEY).toBe(KEY);
+  });
+
+  it('reuses the first key of a scrubbed environment instead of falling back to the dev key', () => {
+    const env: Record<string, string | undefined> = { ...production, NODE_ENV: 'development' };
+    const kcv = (config: ApiConfig) => keyCheckValue(config.crypto.masterKey());
+    const first = loadApiConfig(env, { scrubSecrets: true });
+    expect(env).not.toHaveProperty('CRYPTO_MASTER_KEY');
+    const second = loadApiConfig(env, { scrubSecrets: true });
+    expect(kcv(second)).toBe(kcv(first));
+    expect(kcv(second)).toBe(keyCheckValue(Buffer.from(KEY_TEXT)));
+    expect(kcv(second)).not.toBe(keyCheckValue(Buffer.from(DEV_MASTER_KEY, 'base64')));
+    // Without the cache this environment now yields the dev key: the cache is what prevents it.
+    expect(kcv(loadApiConfig(env))).toBe(keyCheckValue(Buffer.from(DEV_MASTER_KEY, 'base64')));
+  });
+
+  it('reuses the production key of a scrubbed process environment on a later load', () => {
+    const env: Record<string, string | undefined> = { ...production };
+    const first = loadApiConfig(env, { scrubSecrets: true });
+    const second = loadApiConfig(env, { scrubSecrets: true });
+    expect(second.crypto.masterKey()).toEqual(first.crypto.masterKey());
+    expect(second.crypto.masterKeyVersion).toBe(1);
+  });
+
+  it('caches a key error of a scrubbed environment too, so a retry never gets the dev key', () => {
+    const env: Record<string, string | undefined> = {
+      ...production,
+      NODE_ENV: 'test',
+      CRYPTO_MASTER_KEY: 'not-a-key',
+    };
+    expect(() => loadApiConfig(env, { scrubSecrets: true })).toThrow(ConfigError);
+    expect(env).not.toHaveProperty('CRYPTO_MASTER_KEY');
+    expect(() => loadApiConfig(env, { scrubSecrets: true })).toThrow(/invalid CRYPTO_MASTER_KEY/);
+  });
+
+  it('does not reuse a development-mode key once the scrubbed environment says production', () => {
+    const env: Record<string, string | undefined> = { ...production, NODE_ENV: 'development' };
+    loadApiConfig(env, { scrubSecrets: true });
+    env.NODE_ENV = 'production';
+    expect(() => loadApiConfig(env, { scrubSecrets: true })).toThrow(/missing one of/);
+  });
+
+  it.each(['1\r', ' 2\n', '\t3 '])('trims the version %j', (version) => {
+    const config = loadApiConfig({ ...production, CRYPTO_MASTER_KEY_VERSION: version });
+    expect(config.crypto.masterKeyVersion).toBe(Number(version.trim()));
+  });
+
+  it.each([
+    ['inline', () => production],
+    ['file', () => fromFile(file('own', KEY))],
+    ['dev', () => ({ NODE_ENV: 'test', DB_PASSWORD: SECRET })],
+  ])('hands out %s keys in their own 32-byte allocation (not the Buffer pool)', (_c, env) => {
+    const key = loadApiConfig(env()).crypto.masterKey();
+    expect({ length: key.length, bytes: key.buffer.byteLength, offset: key.byteOffset }).toEqual({
+      length: 32,
+      bytes: 32,
+      offset: 0,
+    });
   });
 
   it.each(['production', 'development', 'test'])('refuses both sources (NODE_ENV=%s)', (n) => {

@@ -1,6 +1,9 @@
 // KeyProvider: where envelope encryption gets the master key that wraps tenant data keys
 // (architecture.md §8 decision 8). Code depends on the abstract class (also the Nest token), so a KMS
 // or a keyring of older master keys can replace ConfigKeyProvider later without touching callers.
+// The API is keyring-shaped (every key operation names a version), but only one version is configured
+// until the owner decides on keyring/KMS scope (PR #33, question 1): planned rotation that still
+// decrypts data wrapped under an older version is not available yet.
 // The master key is never logged, serialized or kept by callers longer than one operation.
 import { createHmac } from 'node:crypto';
 import { Injectable, type Provider } from '@nestjs/common';
@@ -13,7 +16,7 @@ export class KeyProviderError extends Error {
     // Versions are not secret, but the messages stay fixed so nothing else ever slips into them.
     super(
       code === 'CRYPTO_MASTER_KEY_UNKNOWN'
-        ? 'No master key is available for the requested version'
+        ? 'No master key is configured for the requested version (only the current version is)'
         : 'The configured master key does not match the key check value stored for its version',
     );
   }
@@ -42,8 +45,8 @@ export abstract class KeyProvider {
   abstract currentVersion(): number;
 
   /**
-   * The 32-byte master key of `version`, as a fresh copy: the caller zeroes it (`fill(0)`) after use
-   * and never stores it. Rejects with KeyProviderError for a version this provider does not hold.
+   * The 32-byte master key of `version`, as a fresh copy in its own 32-byte allocation (so
+   * `key.buffer` holds only the key): the caller zeroes it (`fill(0)`) after use and never stores it. Rejects with KeyProviderError for a version this provider does not hold.
    * Asynchronous so a KMS-backed provider fits the same contract.
    */
   abstract masterKey(version: number): Promise<Buffer>;
@@ -55,7 +58,10 @@ export abstract class KeyProvider {
   abstract fingerprint(version: number): Promise<string>;
 }
 
-/** Serves the single master key validated by loadApiConfig (env var or secret file). */
+/**
+ * Serves the single master key validated by loadApiConfig (env var or secret file): every version
+ * other than currentVersion() is CRYPTO_MASTER_KEY_UNKNOWN.
+ */
 @Injectable()
 export class ConfigKeyProvider extends KeyProvider {
   // Runtime-private fields: absent from JSON.stringify, spreads, Object.keys and util.inspect.
@@ -67,7 +73,12 @@ export class ConfigKeyProvider extends KeyProvider {
     super();
     this.#version = config.crypto.masterKeyVersion;
     this.#key = config.crypto.masterKey;
-    this.#fingerprint = keyCheckValue(this.#key());
+    const key = this.#key();
+    try {
+      this.#fingerprint = keyCheckValue(key);
+    } finally {
+      key.fill(0);
+    }
   }
 
   currentVersion(): number {

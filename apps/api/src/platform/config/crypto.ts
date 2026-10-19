@@ -7,7 +7,7 @@
 //   CRYPTO_MASTER_KEY_FILE     path of a file holding that base64 value (Docker/Compose secrets)
 //   CRYPTO_MASTER_KEY_VERSION  positive integer identifying the master key; required in production
 //                              (dev/test default 1), so a replaced key is never silently "version 1"
-// Surrounding whitespace, such as a trailing newline, is ignored for both sources.
+// Surrounding whitespace, such as a trailing newline, is ignored for all three variables.
 // Exactly one key source must be set. Setting both is always refused (no silent precedence). Only an
 // explicit NODE_ENV=development|test falls back to DEV_MASTER_KEY when neither is set, and production
 // refuses that publicly known key even when it is configured explicitly.
@@ -15,10 +15,12 @@
 // Errors name variables only: never the value, the file contents, or the underlying fs error (its
 // message and path could end up in logs).
 //
-// What is and is not protected: the key is kept out of logs, serialisation and child processes (the
-// env var is removed after loading, config.module.ts), and callers get copies. It is not wiped from
-// memory: the decoded key lives for the process lifetime and JS strings cannot be zeroed, so no
-// fill(0) is attempted here.
+// What is and is not protected: the key is kept out of logs and serialisation, callers get copies,
+// and every key Buffer is its own 32-byte allocation (never a slice of Node's shared Buffer pool, so
+// `key.buffer` holds the key and nothing else). The inline variable is removed from process.env
+// after loading (config.module.ts), which only affects children spawned later and in-process dumps;
+// see there for what it does not cover. The decoded key is not wiped from memory: it lives for the
+// process lifetime and JS strings cannot be zeroed.
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { z } from 'zod';
 
@@ -65,23 +67,32 @@ const KEY_PATTERN = /^[A-Za-z0-9+/]{43}=$/;
 
 const versionSchema = z
   .string()
+  .trim()
   .regex(/^[1-9]\d{0,9}$/)
   .transform(Number)
   .pipe(z.number().int().min(1).max(MAX_VERSION));
 
+/** A copy in its own 32-byte allocation (Buffer.alloc never uses the shared pool). */
+function copyKey(source: Uint8Array): Buffer {
+  const copy = Buffer.alloc(MASTER_KEY_BYTES);
+  copy.set(source);
+  return copy;
+}
+
 /** Reads a small secret file; undefined on any failure, so no fs message or path is propagated. */
 function readKeyFile(path: string): string | undefined {
   let fd: number | undefined;
+  const buffer = Buffer.alloc(MAX_KEY_FILE_BYTES + 1);
   try {
     // Non-blocking open: a FIFO at the path must not hang startup (regular files are unaffected).
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
     if (!fstatSync(fd).isFile()) return undefined;
-    const buffer = Buffer.alloc(MAX_KEY_FILE_BYTES + 1);
     const length = readSync(fd, buffer, 0, buffer.length, 0);
     return length > MAX_KEY_FILE_BYTES ? undefined : buffer.toString('utf8', 0, length);
   } catch {
     return undefined;
   } finally {
+    buffer.fill(0);
     if (fd !== undefined) closeSync(fd);
   }
 }
@@ -90,10 +101,15 @@ function readKeyFile(path: string): string | undefined {
 function decodeKey(raw: string, production: boolean): Buffer | undefined {
   const text = raw.trim();
   if (!KEY_PATTERN.test(text)) return undefined;
-  const key = Buffer.from(text, 'base64');
-  // Node's decoder ignores non-zero padding bits; refuse such aliases of another key's text.
-  if (key.length !== MASTER_KEY_BYTES || key.toString('base64') !== text) return undefined;
   if (production && text === DEV_MASTER_KEY) return undefined;
+  // Decoded straight into an unpooled 32-byte Buffer (Buffer.from(text, 'base64') would be pooled).
+  const key = Buffer.alloc(MASTER_KEY_BYTES);
+  const length = key.write(text, 'base64');
+  // Node's decoder ignores non-zero padding bits; refuse such aliases of another key's text.
+  if (length !== MASTER_KEY_BYTES || key.toString('base64') !== text) {
+    key.fill(0);
+    return undefined;
+  }
   return key;
 }
 
@@ -128,17 +144,20 @@ export function parseCryptoConfig(env: Env, production: boolean): CryptoConfigRe
     key = text === undefined ? undefined : decodeKey(text, production);
     if (key === undefined) invalid.push(KEY_FILE);
   } else if (production) {
+    // Listed in `missing` too, so callers checking only `missing` still see the absent key.
+    missing.push(KEY, KEY_FILE);
     missingOneOf.push([KEY, KEY_FILE]);
   } else {
-    key = Buffer.from(DEV_MASTER_KEY, 'base64');
+    key = decodeKey(DEV_MASTER_KEY, false);
   }
 
   if (key === undefined || missing.length > 0 || invalid.length > 0) {
+    key?.fill(0);
     return { ok: false, missing, invalid, missingOneOf };
   }
   const material = key;
   return {
     ok: true,
-    value: Object.freeze({ masterKeyVersion, masterKey: () => Buffer.from(material) }),
+    value: Object.freeze({ masterKeyVersion, masterKey: () => copyKey(material) }),
   };
 }

@@ -36,6 +36,21 @@ describe('ConfigKeyProvider', () => {
     const key = await provider.masterKey(3);
     expect(key.toString()).toBe(KEY_TEXT);
     expect(key).toHaveLength(32);
+    // Its own allocation, not a slice of Node's shared Buffer pool.
+    expect(key.buffer.byteLength).toBe(32);
+  });
+
+  it('zeroes the copy it fingerprints in the constructor', () => {
+    const copies: Buffer[] = [];
+    const masterKey = () => {
+      const copy = config.crypto.masterKey();
+      copies.push(copy);
+      return copy;
+    };
+    const spied = new ConfigKeyProvider({ ...config, crypto: { ...config.crypto, masterKey } });
+    expect(spied.currentVersion()).toBe(3);
+    expect(copies).toHaveLength(1);
+    expect(copies[0]?.every((byte) => byte === 0)).toBe(true);
   });
 
   it('returns a fresh copy each time, so zeroing one never affects the next', async () => {
@@ -52,6 +67,7 @@ describe('ConfigKeyProvider', () => {
     );
     expect(error).toBeInstanceOf(KeyProviderError);
     expect(error).toMatchObject({ code: 'CRYPTO_MASTER_KEY_UNKNOWN' });
+    expect(String(error)).toMatch(/configured for the requested version/);
     const text = `${JSON.stringify(error)}${String(error)}${inspect(error, { showHidden: true })}`;
     for (const form of KEY_FORMS) expect(text).not.toContain(form);
   });
