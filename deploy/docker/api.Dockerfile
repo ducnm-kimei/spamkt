@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7-labs
 # apps/api image (build context: repository root). Same layout as zalo-gateway.Dockerfile.
-#   dev     : all workspace dependencies + source, `tsx watch` (Compose mounts the source, S0-01h)
+#   dev     : all workspace dependencies + source, `node --watch` with SWC (Compose mounts the
+#             source, S0-01h)
 #   build   : compiles packages/* (internal libraries such as @spamkt/shared), then the API
 #   runtime : the API's production dependencies + the compiled dist/ of packages/* and the API,
 #             runs as the non-root `node` user and listens on 0.0.0.0:3000
@@ -25,9 +26,10 @@ COPY packages packages
 COPY apps apps
 WORKDIR /app/apps/api
 EXPOSE 3000
-# Same as the `dev` script without npm + sh in between. tsx compiles the Nest decorators (Node's
-# own type stripping does not) and stays PID 1, so SIGTERM from `docker stop` reaches the watcher.
-CMD ["/app/node_modules/.bin/tsx", "watch", "--conditions=@spamkt/source", "src/main.ts"]
+# Same as the `dev` script, but node is PID 1 (not npm + sh), so SIGTERM from `docker stop` reaches
+# it. @swc-node/register compiles the Nest decorators with their metadata (Node's own type
+# stripping does neither).
+CMD ["node", "--conditions=@spamkt/source", "--import", "@swc-node/register/esm-register", "--watch", "src/main.ts"]
 
 FROM deps AS build
 COPY tsconfig.base.json ./
