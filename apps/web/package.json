@@ -10,7 +10,7 @@
     "start": "next start",
     "typecheck": "next typegen && tsc -p tsconfig.json",
     "check:tokens": "node tooling/check-tokens.mjs",
-    "test": "npm run check:tokens"
+    "test": "vitest run --config ../../vitest.config.ts --project @spamkt/web"
   },
   "dependencies": {
     "next": "^16.4.2",
