@@ -8,7 +8,8 @@
 // Before any query each method checks that tenantId is the tenant of the transaction
 // (app.tenant_id), so a caller cannot bind cryptographic context (AAD, S0-06c) to one tenant while
 // RLS reads another tenant's rows. Database errors (DbAccessError TX_*, SQLSTATEs) propagate
-// unchanged; only the repository's own checks raise TenantKeyError.
+// unchanged; only the repository's own checks raise TenantKeyError, plus the one mapping in
+// appendVersion (a foreign-key violation on insert becomes TENANT_KEY_TENANT_MISSING).
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, max, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -80,7 +81,8 @@ export class TenantKeyRepository {
 
   /**
    * The DEK of exactly `keyVersion`, or undefined; never another version. A version outside
-   * 1..2_147_483_647 (int4) returns undefined without a query, so it cannot abort the transaction.
+   * 1..2_147_483_647 (int4) returns undefined after the tenant check and without a key lookup, so
+   * it cannot abort the transaction.
    */
   async findVersion(
     tx: Tx,
@@ -98,7 +100,12 @@ export class TenantKeyRepository {
     return row;
   }
 
-  /** The newest committed DEK version (the one new data is encrypted with), or undefined. */
+  /**
+   * The newest DEK version visible to this transaction (the one new data is encrypted with), or
+   * undefined. That includes a version this transaction appended and has not committed yet. It is
+   * a plain READ COMMITTED read without the tenant lock, so a concurrent rotation may commit a newer
+   * version right after it returns.
+   */
   async latestVersion(tx: Tx, tenantId: string): Promise<TenantKeyRecord | undefined> {
     const id = await assertTenantContext(tx, tenantId);
     const [row] = await tx
@@ -134,7 +141,9 @@ export class TenantKeyRepository {
    * Adds the next DEK version (1 for the first key) under the tenant lock and returns it. `build`
    * receives that version number, so the wrapping can authenticate it, and runs while the lock is
    * held; a rejection from `build` propagates and nothing is inserted. Earlier versions are never
-   * changed or removed.
+   * changed or removed. If the tenant row is deleted while this call waits for the lock, the
+   * insert's foreign-key violation (23503) rejects with TENANT_KEY_TENANT_MISSING; the caller's
+   * transaction is then aborted. Any other database error propagates unchanged.
    */
   async appendVersion(
     tx: Tx,
@@ -151,18 +160,35 @@ export class TenantKeyRepository {
     const material = materialSchema.safeParse(await build(keyVersion));
     if (!material.success) throw new TenantKeyError('TENANT_KEY_INVALID_MATERIAL');
     const { masterKeyVersion, masterKeyKcv, wrappedDek } = material.data;
-    const [row] = await tx
-      .insert(tenantEncryptionKeys)
-      .values({
-        tenantId: id,
-        keyVersion,
-        masterKeyVersion,
-        masterKeyKcv,
-        wrappedDekEnc: wrappedDek,
-      })
-      .returning(columns);
-    return row!;
+    try {
+      const [row] = await tx
+        .insert(tenantEncryptionKeys)
+        .values({
+          tenantId: id,
+          keyVersion,
+          masterKeyVersion,
+          masterKeyKcv,
+          wrappedDekEnc: wrappedDek,
+        })
+        .returning(columns);
+      return row!;
+    } catch (error) {
+      throw tenantMissingOr(error);
+    }
   }
+}
+
+/** foreign_key_violation: the only foreign key of tenant_encryption_keys references tenants. */
+const FOREIGN_KEY_VIOLATION = '23503';
+
+/**
+ * The error appendVersion's insert rejects with: TENANT_KEY_TENANT_MISSING for a foreign-key
+ * violation (the pg error, or a driver error wrapping it as `cause`), otherwise `error` unchanged.
+ */
+export function tenantMissingOr(error: unknown): unknown {
+  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: { code?: unknown } };
+  const state = code ?? cause?.code;
+  return state === FOREIGN_KEY_VIOLATION ? new TenantKeyError('TENANT_KEY_TENANT_MISSING') : error;
 }
 
 /**

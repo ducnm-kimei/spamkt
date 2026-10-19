@@ -253,7 +253,6 @@ describe('withTenant: transactions', () => {
 const pidOf = async (tx: Tx) =>
   (await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid;
 
-/** The synchronous or asynchronous failure of `run`, for error-shape assertions. */
 describe('withTenant: guards', () => {
   it('rejects with TX_ABORTED when fn swallows a SQL error, and commits nothing', async () => {
     const [a] = await twoTenants();

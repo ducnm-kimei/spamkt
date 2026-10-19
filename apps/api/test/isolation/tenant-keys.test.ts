@@ -21,6 +21,7 @@ import { branches, tenantEncryptionKeys, tenants } from '../../src/db/schema/ind
 import {
   TenantKeyError,
   TenantKeyRepository,
+  tenantMissingOr,
   type WrappedKeyMaterial,
 } from '../../src/platform/crypto/tenant-key.repository.js';
 import {
@@ -309,6 +310,26 @@ describe('TenantKeyRepository: concurrency', () => {
     }
   });
 
+  it('maps a tenant deleted while appendVersion waits for the lock to TENANT_KEY_TENANT_MISSING', async () => {
+    const a = await createTenant('Spa A'); // no keys and no branches, so it can be deleted
+    const holder = holdTenantLock(a, (tx) => repo.lockTenant(tx, a));
+    let second: Promise<unknown> | undefined;
+    try {
+      await holder.taken;
+      // Its lock statement (and existence check) started while the tenant still existed.
+      second = failureOf(() => withTenant(a, (tx) => repo.appendVersion(tx, a, material)));
+      await waitForUngrantedKeyLock();
+      await withTenant(a, (tx) => tx.delete(tenants).where(eq(tenants.id, a)));
+    } finally {
+      holder.release();
+      await holder.done;
+    }
+    const error = await second;
+    expect(error).toBeInstanceOf(TenantKeyError);
+    expect(error).toMatchObject({ code: 'TENANT_KEY_TENANT_MISSING' });
+    expect((error as Error).message).not.toContain(a);
+  });
+
   it('holds the tenant lock until the caller transaction ends', async () => {
     const a = await tenantWithKeys('Spa A');
     const order: string[] = [];
@@ -423,6 +444,29 @@ describe('TenantKeyRepository: tenant A cannot touch tenant B', () => {
     expect(await sqlState(move)).toBe(RLS_VIOLATION);
     expect(await keysOf(a)).toEqual(beforeA);
     expect(await keysOf(b)).toEqual([]);
+  });
+});
+
+describe('tenantMissingOr', () => {
+  it.each([
+    { name: 'pg error 23503', error: Object.assign(new Error('fk'), { code: '23503' }) },
+    {
+      name: 'driver error with cause 23503',
+      error: new Error('query', { cause: { code: '23503' } }),
+    },
+  ])('maps $name to TENANT_KEY_TENANT_MISSING', ({ error }) => {
+    const mapped = tenantMissingOr(error);
+    expect(mapped).toBeInstanceOf(TenantKeyError);
+    expect(mapped).toMatchObject({ code: 'TENANT_KEY_TENANT_MISSING' });
+  });
+
+  it.each([
+    { name: 'unique violation', error: Object.assign(new Error('dup'), { code: '23505' }) },
+    { name: 'wrapped check violation', error: new Error('q', { cause: { code: '23514' } }) },
+    { name: 'DbAccessError', error: new DbAccessError('TX_ABORTED') },
+    { name: 'undefined', error: undefined },
+  ])('keeps $name unchanged', ({ error }) => {
+    expect(tenantMissingOr(error)).toBe(error);
   });
 });
 

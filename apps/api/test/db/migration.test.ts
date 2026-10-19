@@ -360,25 +360,36 @@ describe('migration journal', () => {
   });
 });
 
-// A FOREIGN KEY to tenants added to an existing table makes PostgreSQL validate it with a query on
-// tenants, whose FORCE RLS policy fails without tenant context (42704): declare it inside CREATE
-// TABLE instead (see the header of src/db/schema/index.ts). 0000 is grandfathered: it adds
-// branches_tenant_fk while both tables are new and empty, before FORCE RLS, and is already applied.
+// A FOREIGN KEY to tenants added to an existing table (ADD CONSTRAINT ... FOREIGN KEY, ADD FOREIGN
+// KEY, or ADD COLUMN ... REFERENCES) makes PostgreSQL validate it with a query on tenants, whose
+// FORCE RLS policy fails without tenant context (42704): declare it inside CREATE TABLE instead
+// (see the header of src/db/schema/index.ts). 0000 is grandfathered: it adds branches_tenant_fk
+// while both tables are new and empty, before FORCE RLS, and is already applied.
 const ALTER_FK_TO_TENANTS_ALLOWED: Readonly<Record<string, string[]>> = {
   '0000_tenants_branches.sql': ['branches_tenant_fk'],
 };
 
-/** Constraint names of `ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY ... REFERENCES tenants`. */
+/** `REFERENCES tenants`, `"tenants"`, `public.tenants` or `"public"."tenants"`, any column list. */
+const REFERENCES_TENANTS = /\bREFERENCES\s+(?:"?public"?\s*\.\s*)?"?tenants"?(?![\w$])/i;
+
+/**
+ * One entry per ALTER TABLE statement that references tenants: the constraint name, else
+ * `column <name>` for ADD COLUMN ... REFERENCES, else `<unnamed>`.
+ */
 function alterTableFksToTenants(migrationSql: string): string[] {
   const code = migrationSql.replace(/--[^\n]*/g, ' ');
   return code
     .split(';')
-    .filter((statement) =>
-      /^\s*ALTER\s+TABLE\b[\s\S]*\bFOREIGN\s+KEY\b[\s\S]*\bREFERENCES\s+("?public"?\.)?"?tenants"?\s*\(/i.test(
-        statement,
-      ),
-    )
-    .map((statement) => /ADD\s+CONSTRAINT\s+"?([\w$]+)"?/i.exec(statement)?.[1] ?? '<unnamed>');
+    .filter((statement) => /^\s*ALTER\s+TABLE\b/i.test(statement))
+    .filter((statement) => REFERENCES_TENANTS.test(statement))
+    .map((statement) => {
+      const constraint = /\bADD\s+CONSTRAINT\s+"?([\w$]+)"?/i.exec(statement)?.[1];
+      const column =
+        /\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"?(?!CONSTRAINT\b|FOREIGN\b)([\w$]+)"?\s+\w/i.exec(
+          statement,
+        )?.[1];
+      return constraint ?? (column ? `column ${column}` : '<unnamed>');
+    });
 }
 
 describe('migration SQL: foreign keys to tenants', () => {
@@ -401,6 +412,41 @@ describe('migration SQL: foreign keys to tenants', () => {
     {
       name: 'ALTER TABLE FK to another table',
       sql: 'ALTER TABLE "x" ADD CONSTRAINT "x_b_fk" FOREIGN KEY ("b") REFERENCES "public"."tenants_x"("id");',
+      found: [],
+    },
+    {
+      name: 'ADD COLUMN ... REFERENCES',
+      sql: 'ALTER TABLE x ADD COLUMN tenant_id uuid NOT NULL REFERENCES tenants(id);',
+      found: ['column tenant_id'],
+    },
+    {
+      name: 'ADD COLUMN IF NOT EXISTS, quoted, no column list',
+      sql: 'ALTER TABLE "x" ADD COLUMN IF NOT EXISTS "tenant_id" uuid REFERENCES "tenants";',
+      found: ['column tenant_id'],
+    },
+    {
+      name: 'ADD without COLUMN, schema-qualified',
+      sql: 'ALTER TABLE x ADD tenant_id uuid REFERENCES public.tenants (id) ON DELETE CASCADE;',
+      found: ['column tenant_id'],
+    },
+    {
+      name: 'FOREIGN KEY with no column list',
+      sql: 'ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (tenant_id) REFERENCES tenants;',
+      found: ['x_fk'],
+    },
+    {
+      name: 'unnamed ADD FOREIGN KEY, quoted schema with spaces',
+      sql: 'ALTER TABLE x ADD FOREIGN KEY (tenant_id) REFERENCES "public" . "tenants" ("id");',
+      found: ['<unnamed>'],
+    },
+    {
+      name: 'ALTER TABLE ADD COLUMN referencing another table',
+      sql: 'ALTER TABLE x ADD COLUMN b uuid REFERENCES tenants_x(id);',
+      found: [],
+    },
+    {
+      name: 'REFERENCES tenants of another schema',
+      sql: 'ALTER TABLE x ADD COLUMN b uuid REFERENCES other.tenants(id);',
       found: [],
     },
     {
