@@ -26,7 +26,10 @@ export const LOG = {
 } as const;
 export type LogMessage = (typeof LOG)[keyof typeof LOG];
 const MESSAGES = new Set<unknown>(Object.values(LOG));
-const EVENTS = new Set<unknown>(['request.aborted']);
+/** Every `event` a log line can carry: the Set and the type both come from this list. */
+export const LOG_EVENTS = ['request.aborted', 'request.failed'] as const;
+export type LogEvent = (typeof LOG_EVENTS)[number];
+const EVENTS = new Set<unknown>(LOG_EVENTS);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A request id is a UUID (any version): a client `X-Request-Id` that is not one (a phone, free
@@ -35,11 +38,34 @@ export const REQUEST_ID = UUID;
 export const isValidRequestId = (v: unknown): v is string => typeof v === 'string' && UUID.test(v);
 /** Logged instead of a route when the router matched none (never `req.path`). */
 export const UNMATCHED_ROUTE = '<unmatched>';
-/** A router pattern, never a concrete path: `/`, or segments that are static words (letters, `-`,
- * `_`), `:param` placeholders or `*`. No digits at all, so no phone in any formatting. */
-const ROUTE = /^(?:\/|(?:\/(?:[A-Za-z_-]{1,80}|:[A-Za-z_]{1,40}\??|\*)){1,16})$/;
+/** An Express 5 (path-to-regexp 8) router pattern, never a concrete path: `/`, static words
+ * (letters, digits, `-`, `_`), `:param` and `*name` placeholders, `{...}` optional groups, e.g.
+ * `/customers/:id`, `/s/*path`, `/{*splat}`, `/c{/:id}`. Parameter names have no digits. */
+const ROUTE_CHARS = /^\/[A-Za-z0-9_/:*{}-]{0,199}$/;
+const ROUTE_PARAM = /[:*][A-Za-z_]{1,40}/g;
+/** A static segment may hold a short digit part (`v1`, `s3`, `42`), never a phone: no run of 3+
+ * digits, no `\d[._-]\d` group, at most 4 digits in the whole route (`/09/01/23/45/67`). */
+function isRoute(v: unknown): boolean {
+  if (typeof v !== 'string' || !ROUTE_CHARS.test(v)) return false;
+  let depth = 0;
+  for (const ch of v) {
+    if (ch === '{') depth++;
+    else if (ch === '}' && --depth < 0) return false;
+  }
+  if (depth !== 0) return false;
+  // Removed, not replaced: digits on both sides of a placeholder join into one run.
+  const statics = v.replace(ROUTE_PARAM, '').replace(/[{}]/g, '');
+  if (/[:*]/.test(statics)) return false; // a bare `:` or `*` (Express 4 syntax)
+  const segments = statics.split('/');
+  return (
+    segments.length <= 17 &&
+    statics.replace(/\D/g, '').length <= 4 &&
+    segments.every((s) => !/\d{3}/.test(s) && !DIGIT_GROUPS.test(s))
+  );
+}
 const METHOD = /^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/;
-/** A stable code (`TX_ABORTED`, `ECONNRESET`) without a run of 5+ digits, or a SQLSTATE (`23505`).
+/** A stable code (`TX_ABORTED`, `ECONNRESET`) without a run of 5+ digits or a `\d[._-]\d` group
+ * (`TEL_090_123_4567`), or a SQLSTATE (`23505`).
  * A name like `NGUYEN_VAN_A` looks like a code: codes must be constants, never built from data. */
 const CODE = /^[A-Z][A-Z0-9_]{1,39}$/;
 const SQLSTATE = /^[0-9A-Z]{5}$/;
@@ -66,8 +92,14 @@ function read(value: unknown, key: string): unknown {
 const match = (re: RegExp) => (v: unknown) => (typeof v === 'string' && re.test(v) ? v : undefined);
 const int = (max: number) => (v: unknown) =>
   Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= max ? v : undefined;
-const code = (v: unknown) =>
-  typeof v === 'string' && (SQLSTATE.test(v) || (CODE.test(v) && !DIGITS.test(v))) ? v : undefined;
+/** A string code, or a numeric one (zca-js `ZaloApiError`, HTTP clients) in -99999..99999. */
+const code = (v: unknown) => {
+  if (typeof v === 'number')
+    return Number.isSafeInteger(v) && Math.abs(v) <= 99_999 ? v : undefined;
+  if (typeof v !== 'string') return undefined;
+  if (SQLSTATE.test(v)) return v;
+  return CODE.test(v) && !DIGITS.test(v) && !DIGIT_GROUPS.test(v) ? v : undefined;
+};
 
 /** Only frame locations of a stack: any line that is not a strict frame (the header, a message even
  * if mutated after capture) and anything after the location on a line are dropped. */
@@ -119,9 +151,9 @@ export interface LogFields {
   method?: string;
   statusCode?: number;
   durationMs?: number;
-  code?: string;
+  code?: string | number;
   context?: string;
-  event?: 'request.aborted';
+  event?: LogEvent;
   port?: number;
   count?: number;
   /** Names of environment variables (a configuration error), never their values. */
@@ -134,7 +166,7 @@ const RULES: Record<keyof LogFields, (v: unknown) => unknown> = {
   requestId: match(REQUEST_ID),
   tenantId: match(UUID),
   userId: match(UUID),
-  route: (v) => (v === UNMATCHED_ROUTE ? v : match(ROUTE)(v)),
+  route: (v) => (v === UNMATCHED_ROUTE || isRoute(v) ? v : undefined),
   method: match(METHOD),
   statusCode: (v) => (int(599)(v) !== undefined && (v as number) >= 100 ? v : undefined),
   // Bounded so that an id or phone stored as a number (84901234567) is dropped.
@@ -154,14 +186,25 @@ const RULES: Record<keyof LogFields, (v: unknown) => unknown> = {
 };
 const ALLOWED = Object.keys(RULES) as (keyof LogFields)[];
 
+/** An Error (or anything with a string stack) passed where fields are expected. */
+function isErrorLike(value: unknown): boolean {
+  try {
+    return value instanceof Error || typeof read(value, 'stack') === 'string';
+  } catch {
+    return false; // revoked Proxy
+  }
+}
+
 /** The declared, valid fields of `fields`; any other own key (or invalid value) is only counted in
- * `droppedFields`. A declared key set to undefined is absent, not dropped. */
+ * `droppedFields`. A declared key set to undefined is absent, not dropped. An Error given as the
+ * fields is logged as `{ err }`, so its type and frames are kept. */
 export function buildFields(fields: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (fields === undefined || fields === null) return out;
+  if (Object(fields) === fields && isErrorLike(fields)) fields = { err: fields };
   let keys: string[] = ['?']; // a primitive or an unreadable object is one dropped field
   try {
-    if (Object(fields) === fields) keys = Object.keys(fields);
+    if (Object(fields) === fields) keys = Object.keys(fields as object);
   } catch {
     // revoked Proxy: nothing can be listed
   }
@@ -182,20 +225,25 @@ export function buildFields(fields: unknown): Record<string, unknown> {
 }
 
 export type Level = Exclude<LogLevel, 'silent'>;
-type Write = (msg: LogMessage, fields?: LogFields) => void;
+type Write = (msg: LogMessage, fields?: LogFields | Error) => void;
+
+/** The pino behind each AppLogger: module-private, so no caller can write around the allowlist. */
+const PINOS = new WeakMap<AppLogger, Pino>();
 
 /** The only logger of the API: (message constant, declared fields), in either order. */
 export class AppLogger {
   constructor(
-    readonly pino: Pino,
+    pino: Pino,
     private readonly bound: Record<string, unknown> = {},
-  ) {}
+  ) {
+    PINOS.set(this, pino);
+  }
 
   /** A logger whose lines all carry these (validated) fields, e.g. the request's requestId. */
   child(fields: Pick<LogFields, 'requestId' | 'tenantId' | 'userId'>): AppLogger {
     const valid = buildFields(fields);
     delete valid.droppedFields;
-    return new AppLogger(this.pino, { ...this.bound, ...valid });
+    return new AppLogger(PINOS.get(this) as Pino, { ...this.bound, ...valid });
   }
 
   fatal: Write = (a, b) => this.write('fatal', a, b);
@@ -208,10 +256,11 @@ export class AppLogger {
   /** Never throws: logging must not turn into a second failure. */
   write(level: Level, a: unknown, b?: unknown): void {
     try {
-      if (!this.pino.isLevelEnabled(level)) return;
+      const pino = PINOS.get(this);
+      if (!pino?.isLevelEnabled(level)) return;
       const [msg, fields] = typeof a === 'string' || a === undefined ? [a, b] : [b, a];
       const entry = { ...this.bound, ...buildFields(fields) };
-      this.pino[level](entry, MESSAGES.has(msg) ? (msg as string) : LOG.unlisted);
+      pino[level](entry, MESSAGES.has(msg) ? (msg as string) : LOG.unlisted);
     } catch {
       // A broken destination: nothing better to do.
     }
@@ -244,7 +293,9 @@ type Flushable = Record<symbol, { flushSync?: () => void } | undefined>;
 /** Synchronously writes out what `logger` still buffers; never throws (EAGAIN, destroyed stream). */
 export function flushLogs(logger: AppLogger): void {
   try {
-    (logger.pino as unknown as Flushable)[pino.symbols.streamSym]?.flushSync?.();
+    (PINOS.get(logger) as unknown as Flushable | undefined)?.[
+      pino.symbols.streamSym
+    ]?.flushSync?.();
   } catch {
     // The process is ending and stdout is gone or full.
   }
