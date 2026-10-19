@@ -52,22 +52,31 @@ jobs:
           PY
           gh pr comment "$PR" --edit-last --body-file body.md 2>/dev/null || gh pr comment "$PR" --body-file body.md
 
-  # Until S0-01 lands there is no stack: the jobs pass with a notice so the required checks exist from day one.
-  # S0-01 replaces the guarded steps with the real ones (make migrate, make gen check, make lint, make test).
+  # Lint and test run in the same tools image `make` uses locally. Buildx builds it with the GitHub Actions
+  # layer cache and loads it under the tag compose.yaml runs, so `make` does not rebuild (TOOLS_BUILD empty).
+  # S0-02 adds make migrate, S0-05 adds the make gen drift check.
   backend:
     runs-on: ubuntu-latest
+    env:
+      TOOLS_BUILD: ''
     steps:
       - uses: actions/checkout@v4
-      - name: No stack yet
-        if: hashFiles('compose.yaml') == ''
-        run: echo "::notice::compose.yaml chưa có (S0-01 sẽ dựng stack); bỏ qua backend."
+      - uses: docker/setup-buildx-action@v3
+      - name: Build tools image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/tools.Dockerfile
+          tags: spamkt-tools
+          load: true
+          cache-from: type=gha,scope=tools
+          cache-to: type=gha,scope=tools,mode=max
       - name: Lint
-        if: hashFiles('compose.yaml') != ''
         run: make lint
       - name: Test
-        if: hashFiles('compose.yaml') != ''
         run: make test
 
+  # The guard stays until apps/web exists (S0-01e); S0-01f makes this job unconditional.
   web:
     runs-on: ubuntu-latest
     steps:
