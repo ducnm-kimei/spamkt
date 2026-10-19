@@ -24,6 +24,9 @@ export const ZCA_RESTRICTED_SYNTAX = [
   `TSImportType[source.value=${ZCA}]`,
 ].map((selector) => ({ selector, message: ZCA_MESSAGE }));
 
+const ENV_MESSAGE =
+  'Read configuration through apps/api/src/platform/config (loadApiConfig / API_CONFIG), not process.env.';
+
 export default defineConfig(
   globalIgnores([
     'docs/research/**', // spike reference code, never built or linted
@@ -49,6 +52,28 @@ export default defineConfig(
     rules: {
       '@typescript-eslint/no-restricted-imports': ['error', ZCA_RESTRICTED_IMPORTS],
       'no-restricted-syntax': ['error', ...ZCA_RESTRICTED_SYNTAX],
+    },
+  },
+  // definition-of-done §2: API code reads configuration only through apps/api/src/platform/config.
+  // Core rules (not the @typescript-eslint ones above), so the zca-js / DB options stay untouched.
+  {
+    files: ['apps/api/src/**/*.{ts,mts,cts}'],
+    ignores: ['apps/api/src/platform/config/**', '**/*.test.ts'],
+    rules: {
+      'no-restricted-properties': [
+        'error',
+        { object: 'process', property: 'env', message: ENV_MESSAGE },
+      ],
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: ['process', 'node:process'].map((name) => ({
+            name,
+            importNames: ['env'],
+            message: ENV_MESSAGE,
+          })),
+        },
+      ],
     },
   },
 );

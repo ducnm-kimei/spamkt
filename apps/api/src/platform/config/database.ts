@@ -1,5 +1,5 @@
 // Database connection settings: the only parsers of DB_* in the API. The runtime reads them through
-// loadApiConfig() (environment.ts); the migration tooling and tests call these parsers directly.
+// loadApiConfig() (config.module.ts); the migration tooling and tests call these parsers directly.
 //
 // Two separate parsers so the runtime and tests never need migration secrets (CLAUDE.md invariant 1):
 //   loadAppDatabaseConfig()       spa_app (RLS applies). api, tools, Vitest: DB_USER / DB_PASSWORD.
@@ -9,17 +9,17 @@
 import { z } from 'zod';
 
 export interface DatabaseConfig {
-  host: string;
-  port: number;
-  database: string;
-  user: string;
-  password: string;
+  readonly host: string;
+  readonly port: number;
+  readonly database: string;
+  readonly user: string;
+  readonly password: string;
 }
 
 type Env = Record<string, string | undefined>;
 
 /** TCP port, digits only: "5432abc", "1e3", " 5432" and "0x10" are refused (no Number() coercion). */
-export const portSchema = z
+const portSchema = z
   .string()
   .regex(/^\d{1,5}$/)
   .transform(Number)

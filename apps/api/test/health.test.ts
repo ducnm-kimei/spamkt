@@ -1,4 +1,4 @@
-// Bootstrap (main.ts) tests are at the end of this file.
+// Bootstrap (main() in app.module.ts) and entry (src/main.ts) tests are at the end of this file.
 // HTTP test against a real Nest server listening on an ephemeral loopback port (no external calls).
 // /healthz is a public, tenant-free liveness probe: it reads no tenant data and has no permission,
 // so the four permission cases of definition-of-done §5 (in scope / 403 / 404 / other tenant) do not
@@ -20,12 +20,14 @@ import {
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../src/app.module.js';
-import { type Env, loadApiConfig } from '../src/platform/config/environment.js';
+import { API_PORT, createApp, main, STARTUP_CLOSE_TIMEOUT_MS } from '../src/app.module.js';
+import { type Env, loadApiConfig } from '../src/platform/config/config.module.js';
 
 // Explicit configuration: tests never depend on the ambient DB_* of the container.
 const SECRET = 'sentinel-Secret-9f3b';
 const testEnv: Env = { NODE_ENV: 'test', DB_PASSWORD: SECRET };
+const signals = ['SIGTERM', 'SIGINT'] as const;
+const listenerCounts = () => signals.map((s) => process.listenerCount(s));
 
 const urlOf = (app: INestApplication) => {
   const { port } = app.getHttpServer().address() as AddressInfo;
@@ -35,8 +37,7 @@ const urlOf = (app: INestApplication) => {
 describe('GET /healthz', () => {
   let app: NestExpressApplication;
   let baseUrl: string;
-  const signals = ['SIGTERM', 'SIGINT'] as const;
-  const listenersBefore = signals.map((s) => process.listenerCount(s));
+  const listenersBefore = listenerCounts();
 
   beforeAll(async () => {
     app = await createApp(loadApiConfig(testEnv));
@@ -73,7 +74,7 @@ describe('GET /healthz', () => {
   });
 
   it('does not register process-wide signal listeners (main.ts does)', () => {
-    expect(signals.map((s) => process.listenerCount(s))).toEqual(listenersBefore);
+    expect(listenerCounts()).toEqual(listenersBefore);
   });
 });
 
@@ -127,78 +128,54 @@ describe('decorator metadata', () => {
 });
 
 const apiDir = fileURLToPath(new URL('..', import.meta.url));
-
-/** A server on the unspecified address (as main() binds), so its port is taken for the app too. */
-async function blocker() {
-  const server = createServer().listen(0);
-  await once(server, 'listening');
-  return { server, port: (server.address() as AddressInfo).port };
-}
-
-async function freePort(): Promise<number> {
-  const { server, port } = await blocker();
-  server.close();
-  await once(server, 'close');
-  return port;
-}
-
-const runSource = (env: Env) =>
-  // The dev image's command without --watch; the env is the child's own (not process.env).
+/** Runs src/main.ts as the dev image does (without --watch), with only the given environment. */
+const runEntry = (env: Env) =>
   spawn(
     process.execPath,
     ['--conditions=@spamkt/source', '--import', '@swc-node/register/esm-register', 'src/main.ts'],
     { cwd: apiDir, env: { PATH: process.env.PATH, ...env }, stdio: ['ignore', 'pipe', 'pipe'] },
   );
 
-const envFor = (port: number): Env => ({ ...testEnv, PORT: String(port) });
-
-describe('main.ts', () => {
-  const signals = ['SIGTERM', 'SIGINT'] as const;
-
+describe('bootstrap: main()', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('neither listens, writes nor registers signal handlers on import', async () => {
-    const before = signals.map((s) => process.listenerCount(s));
+  it('importing app.module neither listens, writes nor registers signal handlers', async () => {
+    const before = listenerCounts();
     const write = vi.spyOn(process.stdout, 'write');
     vi.resetModules();
-    const mod = await import('../src/main.js');
+    const mod = await import('../src/app.module.js');
     expect(typeof mod.main).toBe('function');
     expect(write).not.toHaveBeenCalled();
-    expect(signals.map((s) => process.listenerCount(s))).toEqual(before);
+    expect(listenerCounts()).toEqual(before);
   });
 
-  it('starts from an injected environment and installs shutdown hooks', async () => {
-    const { main } = await import('../src/main.js');
-    const port = await freePort();
+  it('starts from an injected environment on an ephemeral port and installs shutdown hooks', async () => {
     const lines: [string, boolean][] = [];
-    const before = signals.map((s) => process.listenerCount(s));
-    const app = await main({
-      env: envFor(port),
-      write: (line, error) => lines.push([line, error]),
-    });
+    const before = listenerCounts();
+    const app = await main({ env: testEnv, port: 0, write: (l, e) => lines.push([l, e]) });
     try {
       expect(app).toBeDefined();
-      expect(signals.map((s) => process.listenerCount(s))).toEqual(before.map((n) => n + 1));
+      const { port } = app?.getHttpServer().address() as AddressInfo;
+      expect(listenerCounts()).toEqual(before.map((n) => n + 1));
       expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200);
-      expect(lines).toEqual([
-        [`${JSON.stringify({ service: 'api', msg: 'listening', port })}\n`, false],
-      ]);
+      const listening = { service: 'api', msg: 'listening', port, nodeEnv: 'test' };
+      expect(lines).toEqual([[`${JSON.stringify(listening)}\n`, false]]);
     } finally {
       await app?.close();
     }
     // Nest removes its signal listeners on close.
-    expect(signals.map((s) => process.listenerCount(s))).toEqual(before);
+    expect(listenerCounts()).toEqual(before);
   });
 
   it('reports invalid configuration as one JSON line without values, then exits 1', async () => {
-    const { main } = await import('../src/main.js');
     const lines: [string, boolean][] = [];
     const exit = vi.fn();
     const app = await main({
-      env: { NODE_ENV: 'production', PORT: SECRET, DB_PASSWORD: SECRET },
-      write: (line, error) => lines.push([line, error]),
+      env: { NODE_ENV: 'production', DB_HOST: 'db', DB_PORT: SECRET, DB_PASSWORD: SECRET },
+      port: 0,
+      write: (l, e) => lines.push([l, e]),
       exit,
     });
     expect(app).toBeUndefined();
@@ -207,19 +184,20 @@ describe('main.ts', () => {
     const [line, error] = lines[0] ?? ['', false];
     expect(error).toBe(true);
     expect(JSON.parse(line)).toMatchObject({ service: 'api', msg: 'startup failed' });
-    expect(line).toMatch(/invalid PORT/);
+    expect(line).toMatch(/missing DB_NAME; invalid DB_PORT/);
     expect(line).not.toContain(SECRET);
   });
 
   it('exits 1 within the close timeout when a built app fails to start and never closes', async () => {
-    const { main, STARTUP_CLOSE_TIMEOUT_MS } = await import('../src/main.js');
-    const { server, port } = await blocker();
+    const blocker = createServer().listen(0); // unspecified address, as main() binds
+    await once(blocker, 'listening');
     let built: NestExpressApplication | undefined;
     const exit = vi.fn();
     try {
       const started = Date.now();
       await main({
-        env: envFor(port), // taken: listen() fails after the app (and its handles) exist
+        env: testEnv,
+        port: (blocker.address() as AddressInfo).port, // taken: listen() fails after the app exists
         write: () => undefined,
         exit,
         build: async (config) => {
@@ -233,60 +211,46 @@ describe('main.ts', () => {
     } finally {
       vi.restoreAllMocks();
       await built?.close();
-      server.close();
+      blocker.close();
     }
   });
+});
 
-  it('a failed direct run exits 1 promptly', async () => {
-    const { server, port } = await blocker();
-    try {
-      const child = runSource(envFor(port));
-      let stderr = '';
-      child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
-      const started = Date.now();
-      const [code] = (await once(child, 'exit')) as [number | null];
-      expect(code).toBe(1);
-      expect(Date.now() - started).toBeLessThan(20_000);
-      expect(stderr).toContain('"msg":"startup failed"');
-      expect(stderr).toContain('EADDRINUSE');
-    } finally {
-      server.close();
-    }
+// src/main.ts always starts the server on the fixed API_PORT (3000), so these tests own that port
+// in the test container; nothing else listens on it there.
+describe('entry: src/main.ts', () => {
+  it('exits 1 promptly on invalid configuration, without echoing values', async () => {
+    const child = runEntry({ NODE_ENV: 'production', DB_PASSWORD: SECRET });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+    const [code] = (await once(child, 'exit')) as [number | null];
+    expect(code).toBe(1);
+    expect(stderr).toContain('missing DB_HOST, DB_NAME');
+    expect(stderr).not.toContain(SECRET);
   }, 30_000);
 
-  it('isDirectRun only matches the module itself', async () => {
-    const { isDirectRun } = await import('../src/main.js');
-    const self = new URL('../src/main.ts', import.meta.url);
-    expect(isDirectRun(fileURLToPath(self), self.href)).toBe(true);
-    expect(isDirectRun(fileURLToPath(self).replace(/\.ts$/, ''), self.href)).toBe(true);
-    expect(isDirectRun(undefined, self.href)).toBe(false);
-    expect(
-      isDirectRun(fileURLToPath(new URL('../src/app.module.ts', import.meta.url)), self.href),
-    ).toBe(false);
-  });
-
   it.each(signals)(
-    'direct source run serves /healthz and exits promptly on %s',
+    'serves /healthz on API_PORT and exits promptly on %s',
     async (signal) => {
-      const port = await freePort();
-      const child = runSource(envFor(port));
+      const child = runEntry(testEnv);
       let output = '';
       child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
       child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
       const exited = once(child, 'exit');
+      const url = `http://127.0.0.1:${API_PORT}/healthz`;
       try {
         await vi.waitFor(() => expect(output).toContain('"msg":"listening"'), {
           timeout: 20_000,
           interval: 100,
         });
-        expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200);
+        expect((await fetch(url)).status).toBe(200);
         const started = Date.now();
         child.kill(signal);
         const [code, by] = (await exited) as [number | null, NodeJS.Signals | null];
         // Nest closes the server, then re-raises the signal to terminate the process.
         expect({ code, by }).toEqual({ code: null, by: signal });
         expect(Date.now() - started).toBeLessThan(5_000);
-        await expect(fetch(`http://127.0.0.1:${port}/healthz`)).rejects.toThrow();
+        await expect(fetch(url)).rejects.toThrow();
       } finally {
         if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       }

@@ -83,7 +83,10 @@ services:
   api:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
-    environment: *db-app-env
+    environment:
+      <<: *db-app-env
+      # Dev defaults and dev-only behaviour; unset means production rules (the runtime image).
+      NODE_ENV: development
     volumes:
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages
