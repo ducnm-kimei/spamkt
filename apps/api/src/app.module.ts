@@ -12,6 +12,7 @@ import {
   loadApiConfig,
   processEnv,
 } from './platform/config/config.module.js';
+import { CryptoModule } from './platform/crypto/crypto.module.js';
 import { DatabaseLifecycle } from './platform/db/index.js';
 
 export interface Liveness {
@@ -33,7 +34,11 @@ export class HealthController {
 }
 
 // DatabaseLifecycle closes the spa_app pool on app.close() / shutdown signals.
-@Module({ controllers: [HealthController], providers: [DatabaseLifecycle] })
+@Module({
+  imports: [CryptoModule],
+  controllers: [HealthController],
+  providers: [DatabaseLifecycle],
+})
 export class AppModule {}
 
 /** Fixed container port: Caddy, the Compose healthcheck and EXPOSE all use api:3000. */
