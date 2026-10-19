@@ -2,7 +2,7 @@
   "name": "@spamkt/logger",
   "version": "0.0.0",
   "private": true,
-  "description": "Allowlist JSON logger (pino): declared fields only, errors as type, code and frames",
+  "description": "Allowlist JSON logger (pino): declared fields only, errors as type and code only",
   "type": "module",
   "exports": {
     ".": {

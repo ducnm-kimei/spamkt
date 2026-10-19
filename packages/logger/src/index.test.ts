@@ -30,8 +30,9 @@ const LINE_KEYS = new Set([
   ...['requestId', 'tenantId', 'userId', 'route', 'method', 'statusCode', 'durationMs', 'code'],
   ...['context', 'event', 'port', 'count', 'variables', 'err'],
 ]);
-const ERR_KEYS = new Set(['errorType', 'code', 'stack', 'causes']);
-const FRAME_LINE = /^at (?:[\w$.<>[\] ]+ \()?(?:node:|file:\/\/|\/)[\w./+~-]+:\d+:\d+\)?$/;
+const ERR_KEYS = new Set(['errorType', 'code', 'causes']);
+/** Stack or frame text: a `stack` key, an `at ` line or a path:line:col location. */
+const STACK_TEXT = /"stack"|\bat [\w$.<>/ ]|\/(?:app|repo)\/|node:internal|\.[cm]?[jt]sx?:\d+/;
 
 /** Asserts the allowlist shape of every line; returns them parsed. */
 const checked = (lines: string[]) =>
@@ -41,9 +42,7 @@ const checked = (lines: string[]) =>
     expect(Object.values(LOG)).toContain(line.msg);
     const err = (line.err ?? {}) as Record<string, unknown>;
     expect(Object.keys(err).filter((k) => !ERR_KEYS.has(k))).toEqual([]);
-    for (const frame of String(err.stack ?? 'at /x:1:1').split('\n')) {
-      expect(frame).toMatch(FRAME_LINE);
-    }
+    expect(text).not.toMatch(STACK_TEXT);
     return line;
   });
 
@@ -167,7 +166,7 @@ describe('@spamkt/logger', () => {
     expect(buildFields({ event: undefined, err: undefined })).toEqual({}); // absent, not dropped
   });
 
-  it('keeps an error as type, stable code, frame locations and bounded cause types/codes', () => {
+  it('keeps an error as type, stable code and bounded cause types/codes only', () => {
     class UpstreamError extends Error {
       code = 'ECONNRESET';
     }
@@ -175,10 +174,10 @@ describe('@spamkt/logger', () => {
     expect(fields).toMatchObject({
       errorType: 'UpstreamError',
       code: 'ECONNRESET',
-      stack: expect.stringMatching(/^at /),
       causes: [{ errorType: 'Error', code: '22P02' }],
     });
     expect(JSON.stringify(fields)).not.toMatch(LEAK);
+    expect(Object.keys(fields)).not.toContain('stack');
     let deep: unknown = 'root';
     for (let i = 0; i < 10; i++) deep = new Error(`level ${i}`, { cause: deep });
     expect(errorFields(deep).causes).toHaveLength(4);
@@ -245,17 +244,21 @@ describe('@spamkt/logger', () => {
     expect(buildFields({ requestId })).toEqual({ requestId });
   });
 
-  it('drops frame-shaped message lines even when the message was changed after capture', () => {
+  it('never logs a stack, even with frame-shaped /app/ lines in the message', () => {
     const e = new Error(
-      'boom\n    at x (/app/0901-234-567/lan@spa.vn:1:1)\n    at y (/app/090.123.4567/a.js:1:1)',
+      'boom\n    at x (/app/0901-234-567/lan@spa.vn:1:1)\n    at y (/app/dist/main.js:1:1)',
     );
     e.message = `wrapped: ${e.message}`;
-    e.stack = `${String(e.stack)}\n    at z (/app/a b/c.js:1:1)\n    at nguyen van a (/x.js:1:1)`;
-    const { stack } = errorFields(e);
-    expect(stack).toMatch(/^at /);
-    expect(stack).not.toMatch(/0901|090\.|@|a b|nguyen/);
-    const frame = errorFields({ stack: 'E\n    at f (/app/x.js:12:34)\n    at /v/1-2.js:1:1' });
-    expect(frame.stack).toBe('at f (/app/x.js:12:34)');
+    e.stack = `${String(e.stack)}\n    at z (/app/a b/c.js:1:1)\n    at f (/app/x.js:12:34)`;
+    const own = capture();
+    const logger = createLogger('info', own);
+    logger.error(LOG.requestFailed, { err: e });
+    logger.error(LOG.requestFailed, e);
+    logger.error(LOG.requestFailed, { err: new Error('x', { cause: e }) });
+    logger.error(LOG.requestFailed, { err: { stack: 'E\n    at f (/app/x.js:12:34)' } });
+    checked(own.lines);
+    expect(own.lines.join('')).not.toMatch(/0901|lan@|a b|boom|wrapped/);
+    expect(errorFields(e)).toEqual({ errorType: 'Error', code: undefined, causes: undefined });
   });
 
   it('drops out-of-range numbers: an id or phone stored as a number', () => {
@@ -305,10 +308,11 @@ describe('@spamkt/logger', () => {
     expect(own.lines.join('')).not.toMatch(LEAK);
     expect(lines.map((l) => l.droppedFields)).toEqual([undefined, undefined, undefined]);
     expect(lines.map((l) => l.err)).toMatchObject([
-      { errorType: 'Error', code: '23505', stack: expect.stringMatching(/^at /) },
-      { errorType: 'Error', code: '23505', stack: expect.stringMatching(/^at /) },
-      { errorType: 'Object', stack: 'at f (/app/x.js:1:2)' },
+      { errorType: 'Error', code: '23505' },
+      { errorType: 'Error', code: '23505' },
+      { errorType: 'Object' },
     ]);
+    expect(own.lines.join('')).not.toMatch(STACK_TEXT);
   });
 
   it('does not expose the raw pino instance, and flushLogs still writes', () => {
@@ -324,32 +328,6 @@ describe('@spamkt/logger', () => {
   it('accepts every declared event and nothing else', () => {
     for (const event of LOG_EVENTS) expect(buildFields({ event })).toEqual({ event });
     expect(buildFields({ event: 'request.completed' })).toEqual({ droppedFields: 1 });
-  });
-
-  // Regression tests for the owner's fix round on #37 (option a).
-  it('keeps only frames under /repo/, /app/ or node:, never a frame-shaped message line', () => {
-    const kept = [
-      'at f (/repo/apps/api/src/a.js:1:2)',
-      'at g (/app/dist/main.js:3:4)',
-      'at node:internal/process/task_queues:95:5',
-      'at h (file:///repo/packages/logger/src/index.ts:5:6)',
-      'at file:///app/dist/main.js:7:8',
-    ];
-    const dropped = [
-      'at NguyenVanA (/customers/lan/spa.vn:1:1)',
-      'at f (/Users/lan/app/a.js:1:1)',
-      'at f (/repository/a.js:1:1)',
-      'at f (/apps/a.js:1:1)',
-      'at f (file:///Volumes/x/a.js:1:1)',
-      'at f (file://repo/a.js:1:1)',
-      'at f (nodes:x:1:1)',
-      'at f (/repo/0901234567/a.js:1:1)',
-      'at f (/app/090.123.4567/a.js:1:1)',
-    ];
-    const e = new Error(`boom\n    ${dropped[0]}`);
-    e.stack = ['Error: x', ...[...kept, ...dropped].map((f) => `    ${f}`)].join('\n');
-    expect(errorFields(e).stack).toBe(kept.join('\n'));
-    expect(errorFields({ stack: dropped.join('\n') }).stack).toBeUndefined();
   });
 
   it('exports no logger constructor; bound fields are validated and cannot be changed', () => {

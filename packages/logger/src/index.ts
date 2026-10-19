@@ -1,8 +1,9 @@
 // Allowlist logging (definition-of-done §2, invariant 7): a log line holds only DECLARED fields, each
 // validated, and a message from LOG (never free text). Any other field is dropped, not redacted, and
 // only counted (`droppedFields`). Only declared keys are ever read: no deep walk, so cyclic objects,
-// BigInt or hostile Proxies cannot block or throw. Errors keep their type, stable code and stack
-// frames (locations), never a message. Debug a failure by its requestId. pino is only the transport.
+// BigInt or hostile Proxies cannot block or throw. Errors keep only their type and stable code (and
+// those of their causes): never a message, a stack or a frame, since a stack carries the message and
+// any line written into it. Debug a failure by its requestId and code. pino is only the transport.
 // Framework-free: the API (Nest/Express wiring) and the Zalo gateway build on it.
 import { type DestinationStream, type Logger as Pino, pino } from 'pino';
 
@@ -73,16 +74,7 @@ const SQLSTATE = /^[0-9A-Z]{5}$/;
 const CONTEXT = /^[A-Za-z]{1,40}$/;
 const TYPE = /^[A-Za-z][A-Za-z0-9_]{0,59}$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,59}$/;
-/** A stack frame's function and location (path:line:col); the rest of the line is dropped. No `@`
- * and no spaces in the path; the only spaces allowed are `async `/`new ` and ` [as name]`. The path
- * must be under a known root: the repo in the dev/test container (`/repo/`), the image (`/app/`) or
- * Node itself (`node:`), also as `file://` URLs. Any other path (a message line shaped like a frame,
- * `at NguyenVanA (/customers/lan/spa.vn:1:1)`) is dropped. */
-const FRAME =
-  /^\s*at (?:((?:async |new )?[\w$.<>]{1,120}(?: \[as [\w$.<>]{1,60}\])?) \()?((?:node:|(?:file:\/\/)?\/(?:repo|app)\/)[\w./+~-]{1,300})(:\d{1,7}:\d{1,7})\)?/;
-/** Never in frame names and paths, often in data (phones, ids): such a frame is dropped. */
-const DIGITS = /\d{5}/;
-/** A formatted digit run (`090.123.4567`, `0901-234-567`, `090_123`): data, not a frame. */
+/** A formatted digit run (`090.123.4567`, `0901-234-567`, `090_123`): data, not a code or a route. */
 const DIGIT_GROUPS = /\d[._-]\d/;
 
 /** Reads one property; a throwing getter or a revoked Proxy reads as undefined. */
@@ -106,23 +98,6 @@ const code = (v: unknown) => {
   return CODE.test(v) && digits <= 4 && !DIGIT_GROUPS.test(v) ? v : undefined;
 };
 
-/** Only frame locations of a stack: any line that is not a strict frame (the header, a message even
- * if mutated after capture) and anything after the location on a line are dropped. */
-function framesOf(stack: unknown): string | undefined {
-  if (typeof stack !== 'string') return undefined;
-  const frames = stack
-    .slice(-20_000) // frames are at the end; a huge message is never scanned
-    .split('\n')
-    .map((line) => (line.length <= 500 ? FRAME.exec(line) : null))
-    .filter((m): m is RegExpExecArray => {
-      const name = m && `${m[1] ?? ''} ${m[2]}`; // the frame without its trailing :line:col
-      return name !== null && !DIGITS.test(name) && !DIGIT_GROUPS.test(name);
-    })
-    .slice(0, 30)
-    .map(([, fn, path, at]) => (fn ? `at ${fn} (${path}${at})` : `at ${path}${at}`));
-  return frames.length > 0 ? frames.join('\n') : undefined;
-}
-
 function typeOf(value: unknown): string {
   if (Object(value) !== value) return typeof value;
   try {
@@ -134,7 +109,7 @@ function typeOf(value: unknown): string {
   }
 }
 
-/** An error as `errorType` + stable `code` + stack frames; causes as types and codes (≤ 4). */
+/** An error as `errorType` + stable `code`; causes as types and codes (≤ 4). Never a stack. */
 export function errorFields(value: unknown): Record<string, unknown> {
   const causes: { errorType: string; code?: unknown }[] = [];
   for (let c = read(value, 'cause'); c !== undefined && causes.length < 4; c = read(c, 'cause')) {
@@ -143,7 +118,6 @@ export function errorFields(value: unknown): Record<string, unknown> {
   return {
     errorType: typeOf(value),
     code: code(read(value, 'code')),
-    stack: framesOf(read(value, 'stack')),
     causes: causes.length > 0 ? causes : undefined,
   };
 }
@@ -209,7 +183,7 @@ function isPlainObject(value: unknown): value is object {
 
 /** The declared, valid fields of `fields`; any other own key (or invalid value) is only counted in
  * `droppedFields`. A declared key set to undefined is absent, not dropped. An Error given as the
- * fields is logged as `{ err }`, so its type and frames are kept. Anything but a plain object (a
+ * fields is logged as `{ err }`, so its type and code are kept. Anything but a plain object (a
  * primitive, an array, a Buffer, a Map...) is one dropped field, and its keys are never listed. */
 export function buildFields(fields: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
