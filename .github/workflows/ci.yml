@@ -76,14 +76,25 @@ jobs:
       - name: Test
         run: make test
 
-  # The guard stays until apps/web exists (S0-01e); S0-01f makes this job unconditional.
+  # Same cached tools image as backend: the colour-token check (its Vitest suite runs in `make test`)
+  # and a production Next build, which catches App Router errors typecheck alone misses.
   web:
     runs-on: ubuntu-latest
+    env:
+      TOOLS_BUILD: ''
     steps:
       - uses: actions/checkout@v4
-      - name: No web app yet
-        if: hashFiles('apps/web/package.json') == ''
-        run: echo "::notice::apps/web chưa có (S0-01); bỏ qua web."
+      - uses: docker/setup-buildx-action@v3
+      - name: Build tools image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/tools.Dockerfile
+          tags: spamkt-tools
+          load: true
+          # Read-only: backend exports the shared cache, so the two jobs never write the same scope.
+          cache-from: type=gha,scope=tools
       - name: Web checks
-        if: hashFiles('apps/web/package.json') != ''
         run: make web-check
+      - name: Web build
+        run: make web-build
