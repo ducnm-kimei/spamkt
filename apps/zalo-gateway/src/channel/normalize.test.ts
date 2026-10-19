@@ -1,0 +1,317 @@
+// Synthetic fixtures modelled on the zca-js 2.2.0 shapes recorded in the spike (REPORT.md items 2,
+// 3, 10). No captured data: ids, names, URLs and file names are invented.
+import { inboundMessageSchema, inboundRecallSchema } from '@spamkt/shared';
+import { describe, expect, it } from 'vitest';
+import {
+  normalizeMessage,
+  normalizeUndo,
+  SUPPORTED_MSG_TYPES,
+  type RawZcaMessage,
+  type RawZcaUndo,
+} from './normalize.js';
+
+const scope = {
+  tenantId: '0199a000-0000-7000-8000-000000000001',
+  channelAccountId: '0199a000-0000-7000-8000-0000000000a1',
+};
+const TS_MS = 1_760_000_000_000; // 2025-10-09T08:53:20.000Z
+const TS_ISO = new Date(TS_MS).toISOString();
+const CDN = 'https://cdn.example.test/media';
+
+function raw(
+  overrides: Partial<RawZcaMessage['data']> = {},
+  envelope: Partial<RawZcaMessage> = {},
+): RawZcaMessage {
+  return {
+    type: 0,
+    threadId: 'uid-customer-1',
+    isSelf: false,
+    ...envelope,
+    data: {
+      msgId: '7000000000001',
+      cliMsgId: '1760000000000',
+      uidFrom: 'uid-customer-1',
+      dName: 'Khách Thử Nghiệm',
+      msgType: 'webchat',
+      ts: String(TS_MS),
+      content: 'Xin chào spa',
+      ...overrides,
+    },
+  };
+}
+
+function ok(input: RawZcaMessage) {
+  const result = normalizeMessage(scope, input);
+  if (!result.ok) throw new Error(`expected ok, got ${result.reason}`);
+  expect(inboundMessageSchema.parse(result.event)).toEqual(result.event);
+  return result;
+}
+
+const media = (params: unknown, title = '') => ({
+  title,
+  description: '',
+  href: `${CDN}/file-1`,
+  thumb: `${CDN}/thumb-1.jpg`,
+  params,
+});
+
+describe('normalizeMessage: each msgType from the spike', () => {
+  it('webchat: text, inbound from a customer, UTC timestamp, scope from config', () => {
+    const { event, supported } = ok(raw());
+    expect(supported).toBe(true);
+    expect(event).toEqual({
+      type: 'message',
+      ...scope,
+      externalEventId: '7000000000001',
+      cliMsgId: '1760000000000',
+      threadType: 'user',
+      threadId: 'uid-customer-1',
+      senderUid: 'uid-customer-1',
+      senderName: 'Khách Thử Nghiệm',
+      direction: 'inbound',
+      origin: 'customer',
+      externalMessageId: null,
+      msgType: 'webchat',
+      ts: TS_ISO,
+      quoteMsgId: null,
+      text: 'Xin chào spa',
+      attachment: null,
+    });
+    expect(event.ts.endsWith('Z')).toBe(true);
+  });
+
+  it('chat.sticker: catalogue ids in params, no link', () => {
+    const { event } = ok(
+      raw({ msgType: 'chat.sticker', content: { id: 501, catId: 12, type: 7 } }),
+    );
+    expect(event.text).toBeNull();
+    expect(event.attachment).toEqual({
+      href: null,
+      thumb: null,
+      description: null,
+      params: '{"id":501,"catId":12,"type":7}',
+    });
+  });
+
+  it.each([
+    ['chat.photo', media('{"width":800,"height":600}'), null, '{"width":800,"height":600}'],
+    [
+      'chat.video.msg',
+      media('{"duration":12000,"fileSize":2048}'),
+      null,
+      '{"duration":12000,"fileSize":2048}',
+    ],
+    [
+      'share.file',
+      media({ fileExt: 'pdf', fileSize: '1024', checksum: 'c0ffee' }, 'bang-gia.pdf'),
+      'bang-gia.pdf',
+      '{"fileExt":"pdf","fileSize":"1024","checksum":"c0ffee"}',
+    ],
+    [
+      'chat.voice',
+      media('{"duration":4000,"fileSize":5500,"m4a":1}'),
+      null,
+      '{"duration":4000,"fileSize":5500,"m4a":1}',
+    ],
+  ])(
+    '%s: CDN href, thumb and params kept as an opaque string',
+    (msgType, content, text, params) => {
+      const { event, supported } = ok(raw({ msgType, content }));
+      expect(supported).toBe(true);
+      expect(event.msgType).toBe(msgType);
+      expect(event.text).toBe(text);
+      expect(event.attachment).toEqual({
+        href: `${CDN}/file-1`,
+        thumb: `${CDN}/thumb-1.jpg`,
+        description: null,
+        params,
+      });
+    },
+  );
+
+  it('chat.recommended: link-shaped content keeps title, href and description', () => {
+    const { event } = ok(
+      raw({
+        msgType: 'chat.recommended',
+        content: {
+          title: 'Ưu đãi tháng 10',
+          href: 'https://spa.example.test/uu-dai',
+          thumb: '',
+          description: 'Mô tả',
+          params: '',
+        },
+      }),
+    );
+    expect(event.text).toBe('Ưu đãi tháng 10');
+    expect(event.attachment).toEqual({
+      href: 'https://spa.example.test/uu-dai',
+      thumb: null,
+      description: 'Mô tả',
+      params: null,
+    });
+  });
+
+  it('covers every supported type', () => {
+    expect([...SUPPORTED_MSG_TYPES].sort()).toEqual(
+      [
+        'chat.photo',
+        'chat.recommended',
+        'chat.sticker',
+        'chat.video.msg',
+        'chat.voice',
+        'share.file',
+        'webchat',
+      ].sort(),
+    );
+  });
+});
+
+describe('normalizeMessage: unknown and malformed content', () => {
+  it('keeps an unknown msgType without interpreting its content', () => {
+    const { event, supported } = ok(
+      raw({ msgType: 'chat.location.new', content: { lat: 10.7, lng: 106.6, title: 'x' } }),
+    );
+    expect(supported).toBe(false);
+    expect(event.msgType).toBe('chat.location.new');
+    expect(event.text).toBeNull();
+    expect(event.attachment).toBeNull();
+  });
+
+  it('maps a missing msgType to "unknown"', () => {
+    const { event, supported } = ok(raw({ msgType: undefined }));
+    expect(supported).toBe(false);
+    expect(event.msgType).toBe('unknown');
+  });
+
+  it('a known type with the wrong content shape becomes unsupported, not an error', () => {
+    expect(ok(raw({ msgType: 'webchat', content: { title: 'x' } })).supported).toBe(false);
+    expect(ok(raw({ msgType: 'chat.photo', content: 'not an object' })).supported).toBe(false);
+  });
+
+  it('drops non-http(s) URLs instead of passing them on', () => {
+    const { event } = ok(
+      raw({
+        msgType: 'chat.photo',
+        content: { href: 'javascript:alert(1)', thumb: '/relative.jpg' },
+      }),
+    );
+    expect(event.attachment).toMatchObject({ href: null, thumb: null });
+  });
+
+  it.each([
+    ['missing msgId', raw({ msgId: undefined }), 'missing_msg_id'],
+    ['empty msgId', raw({ msgId: '  ' }), 'missing_msg_id'],
+    ['missing thread', raw({}, { threadId: '' }), 'missing_thread_id'],
+    ['missing sender', raw({ uidFrom: undefined }), 'missing_sender'],
+    ['non-numeric ts', raw({ ts: 'yesterday' }), 'invalid_ts'],
+    ['missing ts', raw({ ts: undefined }), 'invalid_ts'],
+  ])('rejects %s with a stable code and no payload text', (_, input, reason) => {
+    const result = normalizeMessage(scope, input);
+    expect(result).toEqual({ ok: false, reason });
+    expect(JSON.stringify(result)).not.toContain('Xin chào');
+  });
+
+  it('rejects a scope that is not a valid account scope', () => {
+    expect(normalizeMessage({ ...scope, tenantId: 'not-a-uuid' }, raw())).toEqual({
+      ok: false,
+      reason: 'schema_mismatch',
+    });
+  });
+});
+
+describe('normalizeMessage: ids, threads, direction and quotes', () => {
+  it('accepts numeric and string ids alike', () => {
+    const { event } = ok(
+      raw({ msgId: 7000000000002, cliMsgId: 1760000000001, uidFrom: 42 }, { threadId: 42 }),
+    );
+    expect(event).toMatchObject({
+      externalEventId: '7000000000002',
+      cliMsgId: '1760000000001',
+      senderUid: '42',
+      threadId: '42',
+    });
+    expect(ok(raw({ ts: TS_MS })).event.ts).toBe(TS_ISO);
+  });
+
+  it('maps an empty cliMsgId and a missing display name to null', () => {
+    const { event } = ok(raw({ cliMsgId: '', dName: undefined }));
+    expect(event.cliMsgId).toBeNull();
+    expect(event.senderName).toBeNull();
+  });
+
+  it.each([
+    [0, 'user'],
+    [1, 'group'],
+  ] as const)('zca ThreadType %d → %s', (type, threadType) => {
+    expect(ok(raw({}, { type, threadId: 'thread-9' })).event).toMatchObject({
+      threadType,
+      threadId: 'thread-9',
+    });
+  });
+
+  it('a self-sent message (selfListen) is outbound with provisional origin other_device', () => {
+    const { event } = ok(raw({ uidFrom: 'uid-spa' }, { isSelf: true }));
+    expect(event).toMatchObject({
+      direction: 'outbound',
+      origin: 'other_device',
+      externalMessageId: null,
+      senderUid: 'uid-spa',
+    });
+  });
+
+  it('a quote carries the globalMsgId of the quoted message', () => {
+    expect(ok(raw({ quote: { globalMsgId: 7000000000000 } })).event.quoteMsgId).toBe(
+      '7000000000000',
+    );
+    expect(ok(raw({ quote: null })).event.quoteMsgId).toBeNull();
+  });
+});
+
+describe('normalizeUndo (recall)', () => {
+  const undo = (
+    overrides: Partial<RawZcaUndo> = {},
+    content: RawZcaUndo['data']['content'] = {
+      globalMsgId: '7000000000001',
+      cliMsgId: '1760000000000',
+    },
+  ): RawZcaUndo => ({
+    type: 0,
+    threadId: 'uid-customer-1',
+    isSelf: false,
+    ...overrides,
+    data: { msgId: '7000000000099', uidFrom: 'uid-customer-1', ts: String(TS_MS + 5000), content },
+  });
+
+  it('maps content.globalMsgId to the recalled message id', () => {
+    const result = normalizeUndo(scope, undo());
+    if (!result.ok) throw new Error(result.reason);
+    expect(inboundRecallSchema.parse(result.event)).toEqual({
+      type: 'recall',
+      ...scope,
+      externalEventId: '7000000000099',
+      recalledMsgId: '7000000000001',
+      threadType: 'user',
+      threadId: 'uid-customer-1',
+      senderUid: 'uid-customer-1',
+      ts: new Date(TS_MS + 5000).toISOString(),
+    });
+  });
+
+  it('recognizes a group recall by type or isGroup', () => {
+    for (const envelope of [{ type: 1 }, { type: undefined, isGroup: true }]) {
+      const result = normalizeUndo(scope, undo(envelope));
+      expect(result.ok && result.event.threadType).toBe('group');
+    }
+  });
+
+  it('rejects a recall without the original msgId', () => {
+    expect(normalizeUndo(scope, undo({}, null))).toEqual({
+      ok: false,
+      reason: 'missing_recalled_msg_id',
+    });
+    expect(normalizeUndo(scope, undo({}, { cliMsgId: '1' }))).toEqual({
+      ok: false,
+      reason: 'missing_recalled_msg_id',
+    });
+  });
+});
