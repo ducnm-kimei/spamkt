@@ -32,7 +32,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { API_PORT, createApp, main, STARTUP_CLOSE_TIMEOUT_MS } from '../src/app.module.js';
 import type { Request } from 'express';
 import { ConfigError, type Env, loadApiConfig } from '../src/platform/config/config.module.js';
-import { DbAccessError } from '../src/platform/db/index.js';
+import { DbAccessError, withTenant } from '../src/platform/db/index.js';
 import { ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
 import {
   createLogger,
@@ -233,6 +233,22 @@ describe('bootstrap: main()', () => {
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(out.parsed()).toMatchObject([{ level: 'fatal', msg: 'startup failed' }]);
     expect(out.lines.join('')).not.toContain(PHONE);
+  });
+
+  it('logs a failed NestFactory.create once, as fatal (no second ExceptionHandler error)', async () => {
+    const out = capture();
+    const exit = vi.fn();
+    await main({
+      env: testEnv,
+      port: 0,
+      destination: out,
+      exit,
+      build: (config, logger) => createApp(config, logger, [BrokenModule]),
+    });
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(out.parsed().filter((l) => l.level !== 'info')).toMatchObject([
+      { level: 'fatal', msg: 'startup failed', err: { message: `broken provider ${PHONE}` } },
+    ]);
   });
 
   it('exits 1 within the close timeout when a built app fails to start and never closes', async () => {
@@ -438,6 +454,16 @@ class ProbeController {
 @Module({ controllers: [ProbeController] })
 class ProbeModule {}
 
+@Injectable()
+class BrokenProvider {
+  constructor() {
+    throw new Error(`broken provider ${PHONE}`);
+  }
+}
+
+@Module({ providers: [BrokenProvider] })
+class BrokenModule {}
+
 describe('HTTP platform', () => {
   const config = loadApiConfig({ ...testEnv, LOG_LEVEL: 'DEBUG' });
   const out = capture();
@@ -544,7 +570,7 @@ describe('HTTP platform', () => {
       expect(accessLine('req-path')).toMatchObject({
         req: { route: '/probe/customers/by-phone/:phone' },
       });
-      expect(accessLine('req-book')).toMatchObject({ req: { route: '/book/:param' } });
+      expect(accessLine('req-book')).toMatchObject({ req: { route: '/:param/:param' } });
       const failure = linesOf('req-path').find((l) => l.msg === 'request failed');
       expect(failure?.err).toMatchObject({
         message: 'lookup failed for xxx567',
@@ -696,9 +722,43 @@ describe('HTTP platform', () => {
         },
       );
       expect(serializeError(hostile)).toEqual({ type: 'Unserializable' });
+      const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+      revoke(); // `instanceof` on it throws
+      expect(serializeError(revoked)).toEqual({ type: 'Unserializable' });
+      expect(serializeError(new Error('x', { cause: revoked })).cause).toEqual({
+        type: 'Unserializable',
+      });
       let deep: unknown = 'root';
       for (let i = 0; i < 10; i++) deep = new Error(`level ${i}`, { cause: deep });
       expect(JSON.stringify(serializeError(deep)).match(/"type"/g)).toHaveLength(5);
+    });
+
+    it('cuts the bound values out of a real DrizzleQueryError (message, stack)', async () => {
+      const failed: unknown = await withTenant(randomUUID(), (tx) =>
+        tx.execute(sql`SELECT ${'lan@spa.vn'}::text, ${PHONE}::text, 1 / 0`),
+      ).catch((error: unknown) => error);
+      expect(String((failed as Error).message)).toContain('params: lan@spa.vn'); // as Drizzle 0.45 does
+      const serialized = serializeError(failed);
+      expect(serialized).toMatchObject({
+        message: expect.stringMatching(/^Failed query: SELECT \$1::text, \$2::text, 1 \/ 0$/),
+        stack: expect.stringMatching(/^Error: Failed query: SELECT .*\n\s+at /s),
+        cause: { message: 'division by zero', code: '22012' },
+      });
+      const json = JSON.stringify(serialized);
+      expect(json).not.toMatch(/lan@spa\.vn|params:|"params"|"query"/);
+      expect(json).not.toContain(PHONE);
+      // The same through a logger: no `query`/`params` field, no bound value.
+      const own = capture();
+      createLogger('info', own).error({ err: failed }, 'request failed');
+      expect(own.lines.join('')).not.toMatch(new RegExp(`lan@spa|${PHONE}|"params"|"query"`));
+    });
+
+    it('never throws on a hostile object message (revoked Proxy)', () => {
+      const own = capture();
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      expect(() => new NestPinoLogger(createLogger('info', own)).error(proxy)).not.toThrow();
+      expect(own.parsed()).toMatchObject([{ level: 'error', err: { type: 'Unserializable' } }]);
     });
 
     it.each([
@@ -706,7 +766,14 @@ describe('HTTP platform', () => {
       ['log', ['a', 'Ctx'], { msg: 'a', context: 'Ctx' }],
       ['log', ['a', 'b-1'], { msg: 'a', context: 'b-1' }], // as ConsoleLogger: trailing string
       ['log', ['a', 42, 'Ctx'], { msg: 'a', params: [42], context: 'Ctx' }],
-      ['log', ['a', { id: 7 }], { msg: 'a', params: [{ id: 7 }] }],
+      ['log', ['a', { id: 7 }], { msg: 'a', params: [{ type: 'Object' }] }], // the allowlist
+      ['error', ['upload failed', new Error('x')], { params: [{ type: 'Error', message: 'x' }] }],
+      ['error', [new Error('boom')], { msg: 'boom', err: { type: 'Error', message: 'boom' } }],
+      [
+        'warn',
+        [{ message: 'sdk', config: { headers: { authorization: SECRET } } }],
+        { msg: 'sdk', err: { type: 'Object', message: 'sdk' } },
+      ],
       ['warn', ['a', 'b', 'Ctx'], { msg: 'a', params: ['b'], context: 'Ctx' }],
       ['log', ['a', undefined, 'Ctx'], { msg: 'a', context: 'Ctx' }],
       ['error', ['a', 'Error: x\n    at f (f.js:1:1)'], { stack: 'Error: x\n    at f (f.js:1:1)' }],
@@ -719,6 +786,7 @@ describe('HTTP platform', () => {
       new NestPinoLogger(createLogger('info', own))[level](message, ...rest);
       const line = own.parsed()[0] ?? {};
       expect(line).toMatchObject(expected);
+      expect(own.lines.join('')).not.toContain(SECRET);
       for (const key of ['context', 'params', 'stack'] as const) {
         if (!(key in expected)) expect(line).not.toHaveProperty(key);
       }
@@ -751,11 +819,37 @@ describe('HTTP platform', () => {
       }
     });
 
+    it('forgets the app logger on closeDatabase: a later pool without one writes to stderr', async () => {
+      vi.resetModules();
+      const db = await import('../src/platform/db/index.js');
+      const own = capture();
+      db.openDatabase(createLogger('info', own));
+      await db.closeDatabase();
+      db.openDatabase();
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        const pid = await db.withTenant(randomUUID(), async (tx) => {
+          const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+          return rows[0]?.pid;
+        });
+        await onFreshConnection((query) => query('SELECT pg_terminate_backend($1)', [pid]));
+        const written = () => stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
+        await vi.waitFor(() => expect(written()).toContain('idle database client error'), {
+          timeout: 5_000,
+        });
+        expect(own.lines).toEqual([]);
+      } finally {
+        stderr.mockRestore();
+        await db.closeDatabase();
+      }
+    });
+
     it("keeps Nest's bootstrap chatter out of info, but not its warnings", () => {
       const own = capture();
       const nest = new NestPinoLogger(createLogger('info', own));
       nest.log('Mapped {/healthz, GET} route', 'RouterExplorer');
       nest.warn('something odd', 'RouterExplorer');
+      nest.error('bootstrap failed', undefined, 'ExceptionHandler'); // main() logs it as fatal
       nest.log('Nest application successfully started', 'NestApplication');
       expect(own.parsed().map((l) => [l.level, l.msg])).toEqual([
         ['warn', 'something odd'],
@@ -778,10 +872,17 @@ describe('HTTP platform', () => {
     };
 
     it.each([
-      ['/api/nope?x=1', 404, 'NOT_FOUND', 'Not Found', '/api/:param'],
-      [`/customers/by-phone/${PHONE}`, 404, 'NOT_FOUND', 'Not Found', '/customers/:param/:param'],
-      ['/customers/lan@spa.vn', 404, 'NOT_FOUND', 'Not Found', '/customers/:param'],
-      ['/khach/nguyen-van-a/', 404, 'NOT_FOUND', 'Not Found', '/khach/:param/'],
+      // Unmatched: only a first segment that starts a registered route survives.
+      ['/api/nope?x=1', 404, 'NOT_FOUND', 'Not Found', '/:param/:param'],
+      [`/${PHONE}`, 404, 'NOT_FOUND', 'Not Found', '/:param'],
+      ['/0912345678', 404, 'NOT_FOUND', 'Not Found', '/:param'],
+      ['/lan@spa.vn', 404, 'NOT_FOUND', 'Not Found', '/:param'],
+      ['/nguyen-van-a', 404, 'NOT_FOUND', 'Not Found', '/:param'],
+      [`/customers/by-phone/${PHONE}`, 404, 'NOT_FOUND', 'Not Found', '/:param/:param/:param'],
+      ['/customers/lan@spa.vn', 404, 'NOT_FOUND', 'Not Found', '/:param/:param'],
+      ['/khach/nguyen-van-a/', 404, 'NOT_FOUND', 'Not Found', '/:param/:param/'],
+      ['/probe/lan@spa.vn', 404, 'NOT_FOUND', 'Not Found', '/probe/:param'],
+      [`/healthz/${PHONE}`, 404, 'NOT_FOUND', 'Not Found', '/healthz/:param'],
       ['/probe/db-closed', 503, 'SERVICE_UNAVAILABLE', 'Service Unavailable', '/probe/db-closed'],
       ['/probe/tx-aborted', 500, 'INTERNAL_ERROR', 'Internal Server Error', '/probe/tx-aborted'],
       [

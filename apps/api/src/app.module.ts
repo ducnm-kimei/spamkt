@@ -88,8 +88,8 @@ export const STARTUP_CLOSE_TIMEOUT_MS = 2_000;
 /**
  * Process bootstrap, called only by main.ts. Validates the configuration, starts the HTTP server
  * and installs SIGTERM/SIGINT shutdown hooks (`docker stop`, Ctrl+C: Nest closes the server, then
- * re-raises the signal). A failed startup is reported as one JSON log line, then whatever was
- * built is closed (bounded) and the process exits 1, so an open pool or socket never keeps it alive.
+ * re-raises the signal). A failed startup is reported as one JSON line, then whatever was built is
+ * closed (bounded) and the process exits 1, so an open pool or socket never keeps it alive.
  */
 export async function main({
   env = processEnv(),

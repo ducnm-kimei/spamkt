@@ -26,8 +26,7 @@ export interface Problem {
 type Classified = { status: number; code?: string; detail?: string };
 
 function classify(error: unknown): Classified {
-  // withTenant's stable codes: DB_CLOSED (shutting down) is a 503; TX_* / TENANT_* are internal
-  // failures, so the client sees 500 INTERNAL_ERROR and the DbAccessError code stays in the log.
+  // withTenant: DB_CLOSED (shutting down) → 503; TX_*/TENANT_* → 500, their code in the log only.
   if (error instanceof DbAccessError) return { status: error.code === 'DB_CLOSED' ? 503 : 500 };
   if (error instanceof HttpException) {
     const status = error.getStatus();
@@ -41,9 +40,8 @@ function classify(error: unknown): Classified {
     }
     return { status };
   }
-  // Framework errors raised before a handler: body-parser (http-errors with `expose`) and the
-  // router's undecodable path parameter (a URIError). Only their 4xx status is used, never the text.
-  // Any other error is a server failure, whatever status it carries (an S3 403, a gateway 404...).
+  // Only body-parser's (http-errors, `expose`) and the router's URIError 4xx are the client's; any
+  // other error is a server failure, whatever status it carries (an S3 403, a gateway 404...).
   const { status, expose } = (error ?? {}) as { status?: unknown; expose?: unknown };
   const framework = expose === true || error instanceof URIError;
   const client = framework && typeof status === 'number' && status >= 400 && status < 500;

@@ -19,18 +19,24 @@ export const REQUEST_ID_HEADER = 'X-Request-Id';
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+const PARAMS = '\nparams:';
 
 /** Allowlist for any thrown value (Error, plain object, non-Error cause, primitive): type, message,
- * stack, string code, causes; pg `detail` or SDK `config` is dropped. Never throws (Proxy, getter). */
+ * stack, string code, causes; pg `detail`, SDK `config`, Drizzle's `params` (also cut out of its
+ * message and stack) are dropped. Never throws (revoked Proxy, getter). */
 export function serializeError(value: unknown, depth = 0): Record<string, unknown> {
-  if (!(value instanceof Object)) return { type: typeof value, message: str(value) };
+  if (Object(value) !== value) return { type: typeof value, message: str(value) };
   try {
-    const type = value instanceof Error ? value.name : String(value.constructor?.name ?? 'Object');
+    const type =
+      value instanceof Error ? value.name : String(Object(value).constructor?.name ?? 'Object');
     if (depth >= 4) return { type };
     const { message, stack, code, cause } = value as Record<string, unknown>;
     const nested = (e: unknown) => serializeError(e, depth + 1);
+    const full = str(message) ?? '';
+    const short = full.split(PARAMS)[0] ?? ''; // Drizzle: `Failed query: <sql>\nparams: <values>`
+    const trace = str(stack)?.replace(full.slice(short.length), '').split(PARAMS)[0]; // and stack
     return {
-      ...{ type, message: str(message), stack: str(stack), code: str(code) },
+      ...{ type, message: str(message) && short, stack: trace, code: str(code) },
       cause: cause === undefined ? undefined : nested(cause),
       errors: value instanceof AggregateError ? value.errors.slice(0, 10).map(nested) : undefined,
     };
@@ -101,15 +107,16 @@ type LoggedRequest = IncomingMessage & {
   originalUrl?: string;
   baseUrl?: string;
   route?: { path?: unknown };
+  app?: { router?: { stack?: { route?: { path?: unknown } }[] } };
 };
 
-/** The route pattern; unmatched: the first segment, then `:param` (no names, emails, tokens). */
+/** The route pattern; unmatched: `:param` per segment, except a first one that starts a route. */
 export function routeOf(req: object): string {
-  const { route, baseUrl = '', originalUrl, url = '' } = req as LoggedRequest;
+  const { route, baseUrl = '', originalUrl, url = '', app } = req as LoggedRequest;
   if (typeof route?.path === 'string') return `${baseUrl}${route.path}`;
-  const path = (originalUrl ?? url).split('?')[0] ?? '';
-  const [, first = '', ...rest] = path.split('/');
-  return ['', first, ...rest.map((s) => s && ':param')].join('/');
+  const [, first = '', ...rest] = ((originalUrl ?? url).split('?')[0] ?? '').split('/');
+  const known = app?.router?.stack?.some((l) => String(l.route?.path).split('/')[1] === first);
+  return ['', known ? first : first && ':param', ...rest.map((s) => s && ':param')].join('/');
 }
 
 /** The request id of `req`, set by requestLogging() (empty if the middleware did not run). */
@@ -157,7 +164,7 @@ export function requestLogging(logger: Logger): RequestHandler[] {
 
 type Level = Exclude<LogLevel, 'silent'>;
 const STACK = /\n\s+at /;
-/** Nest's per-module/per-route bootstrap lines: debug, so LOG_LEVEL=info shows only what matters. */
+/** Debug: Nest's bootstrap info lines, and ExceptionHandler's (main() logs that failure as fatal). */
 const NEST_BOOTSTRAP = /^(InstanceLoader|RoutesResolver|RouterExplorer|NestFactory)$/;
 
 /** Nest LoggerService writing through pino, with the current request's requestId when there is one. */
@@ -172,22 +179,23 @@ export class NestPinoLogger implements LoggerService {
   fatal = (message: unknown, ...params: unknown[]) => this.write('fatal', message, params);
 
   /** As Nest's ConsoleLogger: 2+ args → a trailing string is the context; error() then takes a
-   * trailing stack (string/undefined) or (message, stack). Other args are kept as `params`. */
+   * trailing stack (string/undefined) or (message, stack). Other args are kept as `params`; objects
+   * (message or params) pass serializeError's allowlist, never raw. */
   private write(level: Level, message: unknown, rest: unknown[]) {
     const args = [message, ...rest];
     const fields: Record<string, unknown> = {};
-    const stackPair = level === 'error' && args.length === 2 && STACK.test(String(args[1]));
-    if (args.length > 1 && typeof args.at(-1) === 'string' && !stackPair) {
-      fields.context = args.pop();
-      if (level === 'info' && NEST_BOOTSTRAP.test(String(fields.context))) level = 'debug';
-    }
+    const pair = level === 'error' && args.length === 2 && STACK.test(String(args[1]));
+    if (args.length > 1 && typeof args.at(-1) === 'string' && !pair) fields.context = args.pop();
     if (level === 'error' && args.length > 1 && typeof (args.at(-1) ?? '') === 'string') {
       fields.stack = args.pop();
     }
+    const object = (v: unknown) => Object(v) === v;
     const params = args.slice(1).filter((p) => p !== undefined);
-    if (params.length > 0) fields.params = params;
-    const isObject = Object(message) === message;
-    if (isObject) fields[message instanceof Error ? 'err' : 'data'] = message;
-    (requestScope.getStore() ?? this.logger)[level](fields, isObject ? undefined : String(message));
+    if (params.length > 0) fields.params = params.map((p) => (object(p) ? serializeError(p) : p));
+    if (object(message)) fields.err = message; // through the `err` serializer
+    const quiet = level === 'info' ? NEST_BOOTSTRAP : /^ExceptionHandler$/;
+    if (quiet.test(String(fields.context))) level = 'debug';
+    const msg = object(message) ? (str(serializeError(message).message) ?? '') : String(message);
+    (requestScope.getStore() ?? this.logger)[level](fields, msg);
   }
 }
