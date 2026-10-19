@@ -54,7 +54,7 @@ gen: ## OpenAPI → TS client (S0-05)
 # Idempotent. Until S0-02b adds SQL migrations (as spa_migrator), migrate only provisions roles.
 migrate: ## Provision DB roles (idempotent); S0-02b adds migrations as spa_migrator
 	$(COMPOSE) up -d --wait postgres
-	$(COMPOSE) exec -T -u postgres postgres /docker-entrypoint-initdb.d/010-roles.sh
+	$(COMPOSE) exec -T -u postgres postgres sh /docker-entrypoint-initdb.d/010-roles.sh
 
 seed: ## DEV ONLY: demo tenant at http://demo.spa.localhost (S0-09)
 	$(COMPOSE) run --rm seed
