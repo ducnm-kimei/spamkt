@@ -360,39 +360,89 @@ describe('migration journal', () => {
   });
 });
 
-// A FOREIGN KEY to tenants added to an existing table (ADD CONSTRAINT ... FOREIGN KEY, ADD FOREIGN
-// KEY, or ADD COLUMN ... REFERENCES) makes PostgreSQL validate it with a query on tenants, whose
-// FORCE RLS policy fails without tenant context (42704): declare it inside CREATE TABLE instead
-// (see the header of src/db/schema/index.ts). 0000 is grandfathered: it adds branches_tenant_fk
-// while both tables are new and empty, before FORCE RLS, and is already applied.
-const ALTER_FK_TO_TENANTS_ALLOWED: Readonly<Record<string, string[]>> = {
+// A FOREIGN KEY added to an existing table (ADD CONSTRAINT ... FOREIGN KEY, ADD FOREIGN KEY, or
+// ADD COLUMN ... REFERENCES) makes PostgreSQL validate it with a query on the referenced table. If
+// that table has FORCE RLS (tenants, branches, every tenant table) the policy fails without tenant
+// context (42704): declare the FK inside CREATE TABLE instead (see the header of
+// src/db/schema/index.ts). The FORCE RLS set comes from the catalog after migrating. 0000 is
+// grandfathered: it adds branches_tenant_fk while both tables are new and empty, before FORCE RLS,
+// and is already applied.
+const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   '0000_tenants_branches.sql': ['branches_tenant_fk'],
 };
 
-/** `REFERENCES tenants`, `"tenants"`, `public.tenants` or `"public"."tenants"`, any column list. */
-const REFERENCES_TENANTS = /\bREFERENCES\s+(?:"?public"?\s*\.\s*)?"?tenants"?(?![\w$])/i;
-
 /**
- * One entry per ALTER TABLE statement that references tenants: the constraint name, else
- * `column <name>` for ADD COLUMN ... REFERENCES, else `<unnamed>`.
+ * The statements of `text` split on `;` outside comments, quotes and dollar quotes, followed (in
+ * place of each dollar-quoted body, e.g. a DO block) by the statements inside that body.
  */
-function alterTableFksToTenants(migrationSql: string): string[] {
-  const code = migrationSql.replace(/--[^\n]*/g, ' ');
-  return code
-    .split(';')
-    .filter((statement) => /^\s*ALTER\s+TABLE\b/i.test(statement))
-    .filter((statement) => REFERENCES_TENANTS.test(statement))
-    .map((statement) => {
-      const constraint = /\bADD\s+CONSTRAINT\s+"?([\w$]+)"?/i.exec(statement)?.[1];
-      const column =
-        /\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"?(?!CONSTRAINT\b|FOREIGN\b)([\w$]+)"?\s+\w/i.exec(
-          statement,
-        )?.[1];
-      return constraint ?? (column ? `column ${column}` : '<unnamed>');
-    });
+function sqlStatements(text: string): string[] {
+  const out: string[] = [];
+  let current = '';
+  let i = 0;
+  const dollarTag = /\$(?:[A-Za-z_]\w*)?\$/y;
+  while (i < text.length) {
+    dollarTag.lastIndex = i;
+    const tag = dollarTag.exec(text)?.[0];
+    if (text.startsWith('--', i) || text.startsWith('/*', i)) {
+      const close = text.startsWith('--', i) ? '\n' : '*/';
+      const end = text.indexOf(close, i + 2);
+      i = end < 0 ? text.length : end + close.length;
+      current += ' ';
+    } else if (text[i] === "'" || text[i] === '"') {
+      let j = i + 1; // a doubled quote is an escaped quote
+      while (j < text.length && !(text[j] === text[i] && text[j + 1] !== text[i])) {
+        j += text[j] === text[i] ? 2 : 1;
+      }
+      current += text.slice(i, j + 1);
+      i = j + 1;
+    } else if (tag) {
+      const end = text.indexOf(tag, i + tag.length);
+      out.push(...sqlStatements(text.slice(i + tag.length, end < 0 ? text.length : end)));
+      current += ' $$ ';
+      i = end < 0 ? text.length : end + tag.length;
+    } else if (text[i] === ';') {
+      out.push(current);
+      current = '';
+      i += 1;
+    } else {
+      current += text[i];
+      i += 1;
+    }
+  }
+  out.push(current);
+  return out.filter((statement) => statement.trim() !== '');
 }
 
-describe('migration SQL: foreign keys to tenants', () => {
+/** `REFERENCES <table>`, optionally quoted and schema-qualified: [schema, table]. */
+const REFERENCES = /\bREFERENCES\s+(?:"?([\w$]+)"?\s*\.\s*)?"?([\w$]+)"?/gi;
+
+/**
+ * One entry per ALTER TABLE statement (top level or inside a dollar-quoted body) that references a
+ * public table in `forceRls`: the constraint name, else `column <name>` for ADD COLUMN ...
+ * REFERENCES, else `<unnamed>`.
+ */
+function alterTableFksTo(migrationSql: string, forceRls: ReadonlySet<string>): string[] {
+  return sqlStatements(migrationSql).flatMap((fragment) => {
+    const at = /\bALTER\s+TABLE\b/i.exec(fragment);
+    if (!at) return [];
+    const statement = fragment.slice(at.index);
+    const hit = [...statement.matchAll(REFERENCES)].some(
+      ([, schema, table]) =>
+        (schema === undefined || schema.toLowerCase() === 'public') &&
+        forceRls.has(table!.toLowerCase()),
+    );
+    if (!hit) return [];
+    const constraint = /\bADD\s+CONSTRAINT\s+"?([\w$]+)"?/i.exec(statement)?.[1];
+    const column =
+      /\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"?(?!CONSTRAINT\b|FOREIGN\b)([\w$]+)"?\s+\w/i.exec(
+        statement,
+      )?.[1];
+    return [constraint ?? (column ? `column ${column}` : '<unnamed>')];
+  });
+}
+
+describe('migration SQL: foreign keys to FORCE RLS tables', () => {
+  const forceRls = new Set(['tenants', 'branches']);
   it.each([
     {
       name: 'ALTER TABLE ... ADD CONSTRAINT',
@@ -454,23 +504,67 @@ describe('migration SQL: foreign keys to tenants', () => {
       sql: '-- ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (t) REFERENCES tenants (id);\nSELECT 1;',
       found: [],
     },
-  ])('alterTableFksToTenants: $name', ({ sql, found }) => {
-    expect(alterTableFksToTenants(sql)).toEqual(found);
+    {
+      name: 'ALTER TABLE ... REFERENCES branches',
+      sql: 'ALTER TABLE "customers" ADD CONSTRAINT "customers_branch_fk" FOREIGN KEY ("tenant_id","branch_id") REFERENCES "public"."branches"("tenant_id","id");',
+      found: ['customers_branch_fk'],
+    },
+    {
+      name: 'ADD COLUMN ... REFERENCES branches',
+      sql: 'ALTER TABLE x ADD COLUMN branch_id uuid REFERENCES branches;',
+      found: ['column branch_id'],
+    },
+    {
+      name: 'FK to a table without FORCE RLS',
+      sql: 'ALTER TABLE x ADD CONSTRAINT x_y_fk FOREIGN KEY (y) REFERENCES y (id);',
+      found: [],
+    },
+    {
+      name: 'inside a DO block',
+      sql: 'DO $$ BEGIN\n  ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (t) REFERENCES tenants (id);\nEXCEPTION WHEN duplicate_object THEN NULL;\nEND $$;',
+      found: ['x_fk'],
+    },
+    {
+      name: 'inside a tagged DO block with a quoted semicolon, after another statement',
+      sql: "SELECT ';';\nDO $do$ BEGIN RAISE NOTICE 'a;b'; ALTER TABLE x ADD b uuid REFERENCES public.branches(id); END $do$;",
+      found: ['column b'],
+    },
+    {
+      name: 'CREATE TABLE inside a DO block',
+      sql: 'DO $$ BEGIN CREATE TABLE x (t uuid REFERENCES tenants (id)); END $$;',
+      found: [],
+    },
+    {
+      name: 'only in a block comment',
+      sql: '/* ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (t) REFERENCES branches (id); */ SELECT 1;',
+      found: [],
+    },
+  ])('alterTableFksTo: $name', ({ sql, found }) => {
+    expect(alterTableFksTo(sql, forceRls)).toEqual(found);
   });
 
-  it('apps/api/db/migrations: no FK to tenants added with ALTER TABLE (except grandfathered 0000)', () => {
+  it('apps/api/db/migrations: no FK to a FORCE RLS table added with ALTER TABLE (except 0000)', async () => {
+    const rows = await onFreshConnection((q) =>
+      q(`SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relforcerowsecurity`),
+    );
+    const catalogForceRls = new Set(rows.map((r) => r.relname as string));
+    expect([...catalogForceRls]).toEqual(expect.arrayContaining([...TABLES]));
     const dir = new URL('../../db/migrations/', import.meta.url);
     const files = readdirSync(dir).filter((f) => f.endsWith('.sql'));
     expect(files.length).toBeGreaterThan(0);
     const found = Object.fromEntries(
-      files.map((f) => [f, alterTableFksToTenants(readFileSync(new URL(f, dir), 'utf8'))]),
+      files.map((f) => [
+        f,
+        alterTableFksTo(readFileSync(new URL(f, dir), 'utf8'), catalogForceRls),
+      ]),
     );
     const unexpected = Object.entries(found).flatMap(([f, names]) =>
-      names.filter((n) => !ALTER_FK_TO_TENANTS_ALLOWED[f]?.includes(n)).map((n) => `${f}: ${n}`),
+      names.filter((n) => !ALTER_FK_TO_FORCE_RLS_ALLOWED[f]?.includes(n)).map((n) => `${f}: ${n}`),
     );
     expect(unexpected).toEqual([]);
     // The exception list must not outlive what it exempts.
-    for (const [f, names] of Object.entries(ALTER_FK_TO_TENANTS_ALLOWED)) {
+    for (const [f, names] of Object.entries(ALTER_FK_TO_FORCE_RLS_ALLOWED)) {
       expect(found[f]).toEqual(names);
     }
   });
