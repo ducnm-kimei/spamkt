@@ -7,7 +7,11 @@ import { ESLint } from 'eslint';
 import { describe, expect, it } from 'vitest';
 
 const eslint = new ESLint({ cwd: fileURLToPath(new URL('..', import.meta.url)) });
-const RULES = new Set(['@typescript-eslint/no-restricted-imports', 'no-restricted-syntax']);
+const RULES = new Set([
+  '@typescript-eslint/no-restricted-imports',
+  'no-restricted-syntax',
+  'spamkt/db-private-modules',
+]);
 
 async function boundaryErrors(code: string, filePath: string): Promise<string[]> {
   const [result] = await eslint.lintText(code, { filePath });
@@ -35,6 +39,8 @@ const driverImports: Record<string, string> = {
     'export const load = () => import(`drizzle-orm/node-postgres`);\n',
   require: "export const p = require('pg');\n",
   'require, template literal': 'export const p = require(`pg-pool`);\n',
+  createRequire:
+    "import { createRequire } from 'node:module';\nexport const p = createRequire(import.meta.url)('pg');\n",
 };
 
 // TypeScript-only syntax, checked in .ts files.
@@ -70,10 +76,7 @@ describe('database driver boundary', () => {
     }
   }
 
-  for (const filePath of [
-    'apps/api/src/platform/db/index.ts',
-    'apps/api/src/platform/db/test-support.ts',
-  ]) {
+  for (const filePath of ['apps/api/src/platform/db/index.ts', 'apps/api/test/support/db.ts']) {
     for (const [kind, code] of casesFor(filePath)) {
       it(`allows ${kind} in ${filePath}`, async () => {
         expect(await boundaryErrors(code, filePath)).toEqual([]);
@@ -110,46 +113,89 @@ describe('database driver boundary', () => {
   });
 });
 
-const privateImports: Record<string, string> = {
-  'test-support':
-    "import { sqlState } from '../platform/db/test-support.js';\nexport const s = sqlState;\n",
-  'test-support without extension': "export * from '../platform/db/test-support';\n",
-  'test-support, dynamic import':
-    "export const load = () => import('../platform/db/test-support.js');\n",
-  'another platform/db module':
-    "import { x } from '../platform/db/pool.js';\nexport const y = x;\n",
-  'internal runInTenant':
-    "import { runInTenant } from '../platform/db/index.js';\nexport const r = runInTenant;\n",
-  'internal runInTenant re-export': "export { runInTenant } from '../platform/db/index.js';\n",
-};
+// Specifiers are relative to the importing file, so each case names the file it is linted as.
+const privateImports: [kind: string, filePath: string, code: string][] = [
+  [
+    'internal module from a module',
+    'apps/api/src/modules/chat/chat.service.ts',
+    "import { x } from '../../platform/db/internal.js';\nexport const y = x;\n",
+  ],
+  [
+    'internal module from a sibling platform dir',
+    'apps/api/src/platform/queue/worker.ts',
+    "import { x } from '../db/internal.js';\nexport const y = x;\n",
+  ],
+  [
+    'internal module without extension, re-export',
+    'apps/api/src/platform/queue/worker.ts',
+    "export * from '../db/internal';\n",
+  ],
+  [
+    'internal module, dynamic import',
+    'apps/api/src/platform/queue/worker.ts',
+    "export const load = () => import('../db/internal.js');\n",
+  ],
+  [
+    'internal module, require',
+    'apps/api/src/platform/queue/worker.ts',
+    "export const m = require('../db/internal.js');\n",
+  ],
+  [
+    'computed platform/db path',
+    'apps/api/src/platform/queue/worker.ts',
+    'const n = "internal";\nexport const load = () => import(`../db/${n}.js`);\n',
+  ],
+  [
+    'import type expression',
+    'apps/api/src/platform/queue/worker.ts',
+    "export type X = import('../db/internal.js').X;\n",
+  ],
+  [
+    'test support from production',
+    'apps/api/src/modules/chat/chat.service.ts',
+    "import { sqlState } from '../../../test/support/db.js';\nexport const s = sqlState;\n",
+  ],
+  [
+    'test support from a test/ folder inside src',
+    'apps/api/src/modules/x/test/helper.ts',
+    "import { sqlState } from '../../../../test/support/db.js';\nexport const s = sqlState;\n",
+  ],
+];
 
-describe('platform/db private modules', () => {
-  for (const [kind, code] of Object.entries(privateImports)) {
-    it(`rejects ${kind} in production code`, async () => {
-      const errors = await boundaryErrors(code, 'apps/api/src/modules/chat/chat.service.ts');
-      expect(errors).toHaveLength(1);
-      expect(errors[0]).toMatch(/platform\/db|runInTenant/);
-    });
-  }
+describe('platform/db private modules and test support', () => {
+  it.each(privateImports)('rejects %s (%s)', async (_kind, filePath, code) => {
+    const errors = await boundaryErrors(code, filePath);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/apps\/api\/(src\/platform\/db|test\/support)/);
+  });
 
   it.each([
-    'apps/api/test/isolation/tenant.test.ts',
-    'apps/api/src/modules/chat/chat.service.test.ts',
-  ])('allows test-support in test file %s', async (filePath) => {
-    const code =
-      "import { sqlState } from '../../src/platform/db/test-support.js';\nexport const s = sqlState;\n";
+    ['apps/api/src/platform/queue/worker.ts', '../db/index.js'],
+    ['apps/api/src/app.module.ts', './platform/db/index.js'],
+    ['apps/api/src/modules/chat/chat.service.ts', '../../platform/db/index.js'],
+    ['apps/api/test/isolation/tenant.test.ts', '../../src/platform/db/index.js'],
+  ])('allows the public index from %s', async (filePath, spec) => {
+    const code = `import { withTenant } from '${spec}';\nexport const w = withTenant;\n`;
     expect(await boundaryErrors(code, filePath)).toEqual([]);
   });
 
-  it('still rejects runInTenant in test files', async () => {
-    const code =
-      "import { runInTenant } from '../../src/platform/db/index.js';\nexport const r = runInTenant;\n";
-    expect(await boundaryErrors(code, 'apps/api/test/isolation/tenant.test.ts')).toHaveLength(1);
+  it('does not confuse apps/api/src/db (schema) with platform/db', async () => {
+    const code = "import * as s from '../db/schema/index.js';\nexport { s };\n";
+    expect(await boundaryErrors(code, 'apps/api/src/platform/config.ts')).toEqual([]);
   });
 
-  it('allows platform/db to import its own modules', async () => {
-    const code = "import { runInTenant } from './index.js';\nexport const r = runInTenant;\n";
-    expect(await boundaryErrors(code, 'apps/api/src/platform/db/test-support.ts')).toEqual([]);
+  it.each([
+    ['apps/api/test/isolation/tenant.test.ts', '../support/db.js'],
+    ['apps/api/test/db/migration.test.ts', '../support/db.js'],
+    ['apps/api/src/modules/chat/chat.service.test.ts', '../../../test/support/db.js'],
+  ])('allows test support in test file %s', async (filePath, spec) => {
+    const code = `import { sqlState } from '${spec}';\nexport const s = sqlState;\n`;
+    expect(await boundaryErrors(code, filePath)).toEqual([]);
+  });
+
+  it('lets platform/db import its own modules', async () => {
+    const code = "import { x } from './internal.js';\nexport const y = x;\n";
+    expect(await boundaryErrors(code, 'apps/api/src/platform/db/index.ts')).toEqual([]);
   });
 });
 

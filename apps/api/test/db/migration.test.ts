@@ -1,14 +1,14 @@
 // Migration 0000 (tenants, branches) as seen by spa_app, the role the API runs as, against the Compose
 // Postgres that `make test` migrates first. Only spa_app credentials (DB_*) are used: no superuser or
 // migrator fallback. Fixtures go through withTenant; catalog and bypass probes use the test-only
-// short-lived connections of platform/db/test-support. The isolation suite is test/isolation.
+// short-lived connections of test/support/db.ts. The isolation suite is test/isolation.
 import { readdirSync, readFileSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { v7 as uuidv7, version as uuidVersion } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { onFreshConnection, sqlState, type Query } from '../../src/platform/db/test-support.js';
+import { onFreshConnection, sqlState, type Query } from '../support/db.js';
 
 const TABLES = ['tenants', 'branches'] as const;
 

@@ -1,4 +1,6 @@
 // Shared ESLint flat config for every workspace (run from the repo root by `make lint`).
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import js from '@eslint/js';
 import { defineConfig, globalIgnores } from 'eslint/config';
 import globals from 'globals';
@@ -24,60 +26,113 @@ export const ZCA_RESTRICTED_SYNTAX = [
   `TSImportType[source.value=${ZCA}]`,
 ].map((selector) => ({ selector, message: ZCA_MESSAGE }));
 
-// CLAUDE.md invariant 1: tenant data only through withTenant. Database drivers and connection
-// constructors stay inside apps/api/src/platform/db; elsewhere drizzle-orm (sql, eq),
-// drizzle-orm/pg-core (schema) and drizzle-kit (migration tooling) remain allowed.
+// CLAUDE.md invariant 1: tenant data only through withTenant.
+// 1. Database drivers and connection constructors only in apps/api/src/platform/db (and the
+//    test-only probes in apps/api/test/support). Elsewhere drizzle-orm (sql, eq), drizzle-orm/pg-core
+//    (schema) and drizzle-kit (migration tooling) remain allowed.
+// 2. Outside platform/db, only its public index is importable, and apps/api/test/support only from
+//    test files. Checked by resolving relative specifiers against the importing file, so `../db/x`
+//    from a sibling directory is caught as well as `../../platform/db/x`.
 const DB_MESSAGE =
   'Database drivers and pools live only in apps/api/src/platform/db. Use withTenant from apps/api/src/platform/db/index.js.';
 const DB_DRIVER =
   '^(pg|pg-pool|pg-native|postgres|drizzle-orm/(node-postgres|postgres-js|pglite|pg-proxy|neon-http|neon-serverless|vercel-postgres|aws-data-api|bun-sql))(/|$)';
-const PRIVATE_DB_MESSAGE =
-  'Import apps/api/src/platform/db through index.js only; test-support.js is for test files only.';
-// Specifier of a platform/db module other than the public index (and, for tests, test-support).
-const privateDb = (allowed) => `(^|/)platform/db/(?!(${allowed.join('|')})(\\.[cm]?[jt]s)?$)`;
+const DB_DRIVER_DIRS = ['apps/api/src/platform/db/**', 'apps/api/test/support/**'];
 
-const dbPatterns = (allowed) => [
-  { regex: DB_DRIVER, message: DB_MESSAGE },
-  { regex: privateDb(allowed), message: PRIVATE_DB_MESSAGE },
-  {
-    regex: '(^|/)platform/db(/index(\\.[cm]?[jt]s)?)?$',
-    importNames: ['runInTenant'],
-    message: 'runInTenant is internal to apps/api/src/platform/db. Use withTenant.',
-  },
-];
+// Forms the import rule does not see: import(), require(), createRequire(...)(), `import('pg').T`.
+// ESQuery regexes spell '/' as \u002F.
+const DRIVER = `/${DB_DRIVER.replaceAll('/', '\\u002F')}/`;
+const DB_RESTRICTED_SYNTAX = [
+  `ImportExpression[source.value=${DRIVER}]`,
+  `ImportExpression[source.quasis.0.value.cooked=${DRIVER}]`,
+  `CallExpression[callee.name='require'][arguments.0.value=${DRIVER}]`,
+  `CallExpression[callee.name='require'][arguments.0.quasis.0.value.cooked=${DRIVER}]`,
+  `CallExpression[callee.callee.name='createRequire'][arguments.0.value=${DRIVER}]`,
+  `TSImportType[source.value=${DRIVER}]`,
+].map((selector) => ({ selector, message: DB_MESSAGE }));
 
-// Forms the import rule does not see (import(), require(), `import('pg').T`), for the drivers and
-// for private platform/db modules. ESQuery regexes spell '/' as \u002F.
-const asSelector = (regex) => `/${regex.replaceAll('/', '\\u002F')}/`;
-const SOURCE_FORMS = [
-  (re) => `ImportExpression[source.value=${re}]`,
-  (re) => `ImportExpression[source.quasis.0.value.cooked=${re}]`,
-  (re) => `CallExpression[callee.name='require'][arguments.0.value=${re}]`,
-  (re) => `CallExpression[callee.name='require'][arguments.0.quasis.0.value.cooked=${re}]`,
-  (re) => `TSImportType[source.value=${re}]`,
-];
-const dbSyntax = (allowed) =>
-  [
-    [DB_DRIVER, DB_MESSAGE],
-    [privateDb(allowed), PRIVATE_DB_MESSAGE],
-  ].flatMap(([regex, message]) =>
-    SOURCE_FORMS.map((form) => ({ selector: form(asSelector(regex)), message })),
-  );
-
-const TEST_FILES = ['**/*.{test,spec}.{ts,tsx,mts,cts,js,mjs}', '**/test/**'];
-const ALL_FILES = '**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
-
-// Both rules, merged for one file group (see the replacement note below).
-const boundaryRules = ({ zca, allowed }) => ({
+const driverRules = ({ zca }) => ({
   '@typescript-eslint/no-restricted-imports': [
     'error',
     {
       paths: zca ? ZCA_RESTRICTED_IMPORTS.paths : [],
-      patterns: [...(zca ? ZCA_RESTRICTED_IMPORTS.patterns : []), ...dbPatterns(allowed)],
+      patterns: [
+        ...(zca ? ZCA_RESTRICTED_IMPORTS.patterns : []),
+        { regex: DB_DRIVER, message: DB_MESSAGE },
+      ],
     },
   ],
-  'no-restricted-syntax': ['error', ...(zca ? ZCA_RESTRICTED_SYNTAX : []), ...dbSyntax(allowed)],
+  'no-restricted-syntax': ['error', ...(zca ? ZCA_RESTRICTED_SYNTAX : []), ...DB_RESTRICTED_SYNTAX],
 });
+
+const REPO = path.dirname(fileURLToPath(import.meta.url));
+const PLATFORM_DB = 'apps/api/src/platform/db';
+const TEST_SUPPORT = 'apps/api/test/support';
+const PUBLIC_DB = /^apps\/api\/src\/platform\/db(\/index(\.[cm]?[jt]s)?)?$/;
+
+// Literal module specifier of a node; `partial` for a template literal with expressions.
+function specifier(node) {
+  if (node?.type === 'Literal' && typeof node.value === 'string') return { value: node.value };
+  if (node?.type === 'TemplateLiteral') {
+    return { value: node.quasis[0].value.cooked, partial: node.expressions.length > 0 };
+  }
+  if (node?.type === 'TSLiteralType') return specifier(node.literal);
+  return undefined;
+}
+
+const dbPrivateModules = {
+  meta: {
+    type: 'problem',
+    schema: [{ type: 'object', properties: { allowTestSupport: { type: 'boolean' } } }],
+    messages: {
+      private:
+        'Import apps/api/src/platform/db only through its index.js (withTenant); its other modules are private.',
+      testSupport: 'apps/api/test/support is for test files only.',
+    },
+  },
+  create(context) {
+    const allowTestSupport = context.options[0]?.allowTestSupport === true;
+    const check = (node, source) => {
+      const spec = specifier(source);
+      if (!spec?.value.startsWith('.')) return;
+      const target = path
+        .relative(REPO, path.resolve(path.dirname(context.filename), spec.value))
+        .split(path.sep)
+        .join('/');
+      const inside = (dir) => target === dir || target.startsWith(`${dir}/`);
+      if (inside(PLATFORM_DB) && (spec.partial || !PUBLIC_DB.test(target))) {
+        context.report({ node, messageId: 'private' });
+      } else if (inside(TEST_SUPPORT) && !allowTestSupport) {
+        context.report({ node, messageId: 'testSupport' });
+      }
+    };
+    const fromSource = (node) => node.source && check(node, node.source);
+    return {
+      ImportDeclaration: fromSource,
+      ExportAllDeclaration: fromSource,
+      ExportNamedDeclaration: fromSource,
+      ImportExpression: fromSource,
+      TSImportType: (node) => check(node, node.source ?? node.argument),
+      TSExternalModuleReference: (node) => check(node, node.expression),
+      CallExpression(node) {
+        const { callee } = node;
+        const isRequire =
+          (callee.type === 'Identifier' && callee.name === 'require') ||
+          (callee.type === 'CallExpression' && callee.callee.name === 'createRequire');
+        if (isRequire) check(node, node.arguments[0]);
+      },
+    };
+  },
+};
+
+const ALL_FILES = '**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
+// Real test locations only: a `test/` folder inside src/ does not get the test-support exemption.
+const TEST_FILES = [
+  'apps/*/test/**',
+  'packages/*/test/**',
+  'test/**',
+  '**/*.{test,spec}.{ts,tsx,mts,cts,js,mjs}',
+];
 
 export default defineConfig(
   globalIgnores([
@@ -106,19 +161,25 @@ export default defineConfig(
       'no-restricted-syntax': ['error', ...ZCA_RESTRICTED_SYNTAX],
     },
   },
-  // The database boundary, layered on the zca-js ban (re-spread above). platform/db itself is exempt.
+  // The database boundary, layered on the zca-js ban (re-spread by driverRules).
   {
     files: [ALL_FILES],
-    ignores: ['apps/zalo-gateway/**', 'apps/api/src/platform/db/**'],
-    rules: boundaryRules({ zca: true, allowed: ['index'] }),
-  },
-  {
-    files: TEST_FILES,
-    ignores: ['apps/zalo-gateway/**', 'apps/api/src/platform/db/**'],
-    rules: boundaryRules({ zca: true, allowed: ['index', 'test-support'] }),
+    ignores: ['apps/zalo-gateway/**', ...DB_DRIVER_DIRS],
+    rules: driverRules({ zca: true }),
   },
   {
     files: ['apps/zalo-gateway/**'],
-    rules: boundaryRules({ zca: false, allowed: ['index'] }),
+    rules: driverRules({ zca: false }),
+  },
+  {
+    files: [ALL_FILES],
+    ignores: [`${PLATFORM_DB}/**`],
+    plugins: { spamkt: { rules: { 'db-private-modules': dbPrivateModules } } },
+    rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: false }] },
+  },
+  {
+    files: TEST_FILES,
+    ignores: [`${PLATFORM_DB}/**`],
+    rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: true }] },
   },
 );
