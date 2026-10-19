@@ -13,7 +13,7 @@ import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, max, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { tenantEncryptionKeys, tenants } from '../../db/schema/index.js';
-import type { Tx } from '../db/index.js';
+import { ADVISORY_LOCK_NAMESPACE, tenantIdSchema, type Tx } from '../db/index.js';
 
 const MESSAGES = {
   TENANT_KEY_CONTEXT_MISMATCH: 'the tenant id does not match the tenant of the transaction',
@@ -47,9 +47,9 @@ export interface WrappedKeyMaterial {
   wrappedDek: Buffer;
 }
 
-const tenantIdSchema = z.uuid();
+const INT4_MAX = 2_147_483_647;
 const materialSchema = z.object({
-  masterKeyVersion: z.number().int().min(1).max(2_147_483_647),
+  masterKeyVersion: z.number().int().min(1).max(INT4_MAX),
   masterKeyKcv: z.string().regex(/^[0-9a-f]{16}$/),
   wrappedDek: z.instanceof(Buffer).refine((b) => b.length > 0),
 });
@@ -76,14 +76,17 @@ export class TenantKeyRepository {
       .orderBy(asc(tenantEncryptionKeys.keyVersion));
   }
 
-  /** The DEK of exactly `keyVersion`, or undefined; never another version. */
+  /**
+   * The DEK of exactly `keyVersion`, or undefined; never another version. A version outside
+   * 1..2_147_483_647 (int4) returns undefined without a query, so it cannot abort the transaction.
+   */
   async findVersion(
     tx: Tx,
     tenantId: string,
     keyVersion: number,
   ): Promise<TenantKeyRecord | undefined> {
     const id = await assertTenantContext(tx, tenantId);
-    if (!Number.isSafeInteger(keyVersion) || keyVersion < 1) return undefined;
+    if (!Number.isInteger(keyVersion) || keyVersion < 1 || keyVersion > INT4_MAX) return undefined;
     const [row] = await tx
       .select(columns)
       .from(tenantEncryptionKeys)
@@ -106,18 +109,23 @@ export class TenantKeyRepository {
   }
 
   /**
-   * Locks the tenant row (SELECT … FOR UPDATE) until the caller's transaction ends. Every DEK
-   * initialization or rotation of the tenant takes this lock first, so they run one at a time;
-   * readers are not blocked. Rejects with TENANT_KEY_TENANT_MISSING when the tenant row is absent.
+   * Takes the tenant's key-version lock until the caller's transaction ends and returns the
+   * canonical tenant id. Every DEK initialization or rotation of the tenant takes it first, so they
+   * run one at a time; readers are not blocked. It is a transaction-scoped advisory lock
+   * (namespace TENANT_KEY_VERSION, hashtext of the id), not a row lock on tenants: FK checks
+   * (FOR KEY SHARE on the tenant row) and other writers never wait for it, and it needs no UPDATE
+   * privilege on tenants. A hash collision only makes two tenants wait for each other. Rejects
+   * with TENANT_KEY_TENANT_MISSING when the tenant row is absent.
    */
-  async lockTenant(tx: Tx, tenantId: string): Promise<void> {
+  async lockTenant(tx: Tx, tenantId: string): Promise<string> {
     const id = await assertTenantContext(tx, tenantId);
-    const rows = await tx
-      .select({ id: tenants.id })
-      .from(tenants)
-      .where(eq(tenants.id, id))
-      .for('update');
-    if (rows.length !== 1) throw new TenantKeyError('TENANT_KEY_TENANT_MISSING');
+    // The lock function sits in FROM, so it is taken before the existence check runs.
+    const { rows } = await tx.execute<{ found: boolean }>(
+      sql`SELECT EXISTS (SELECT 1 FROM ${tenants} WHERE ${tenants.id} = ${id}::uuid) AS found
+          FROM pg_advisory_xact_lock(${ADVISORY_LOCK_NAMESPACE.TENANT_KEY_VERSION}::int4, hashtext(${id}))`,
+    );
+    if (rows[0]?.found !== true) throw new TenantKeyError('TENANT_KEY_TENANT_MISSING');
+    return id;
   }
 
   /**
@@ -131,8 +139,7 @@ export class TenantKeyRepository {
     tenantId: string,
     build: (keyVersion: number) => Promise<WrappedKeyMaterial>,
   ): Promise<TenantKeyRecord> {
-    await this.lockTenant(tx, tenantId);
-    const id = tenantId.toLowerCase();
+    const id = await this.lockTenant(tx, tenantId);
     // A statement after the lock: under READ COMMITTED it sees every version committed before.
     const [current] = await tx
       .select({ latest: max(tenantEncryptionKeys.keyVersion) })
@@ -164,7 +171,7 @@ export class TenantKeyRepository {
 async function assertTenantContext(tx: Tx, tenantId: string): Promise<string> {
   const parsed = tenantIdSchema.safeParse(tenantId);
   if (!parsed.success) throw new TenantKeyError('TENANT_KEY_CONTEXT_MISMATCH');
-  const id = parsed.data.toLowerCase();
+  const id = parsed.data.toLowerCase(); // canonical form for queries and the returned id
   const { rows } = await tx.execute<{ same: boolean }>(
     sql`SELECT current_setting('app.tenant_id')::uuid = ${id}::uuid AS same`,
   );

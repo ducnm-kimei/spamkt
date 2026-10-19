@@ -56,7 +56,18 @@ export const POOL_SETTINGS = {
   query_timeout: 20_000,
 } as const;
 
-const tenantIdSchema = z.uuid();
+/** What withTenant accepts as a tenant id; repositories reuse it so both checks stay identical. */
+export const tenantIdSchema = z.uuid();
+
+/**
+ * First key (int4 namespace) of every transaction-scoped advisory lock the app takes, used as
+ * pg_advisory_xact_lock(namespace, key). One entry per lock purpose, so locks cannot collide.
+ */
+export const ADVISORY_LOCK_NAMESPACE = {
+  /** Serializes DEK version appends of one tenant (platform/crypto/tenant-key.repository.ts). */
+  TENANT_KEY_VERSION: 0x54_4b_56_31, // 'TKV1'
+} as const;
+
 interface TxState {
   settled: boolean;
 }

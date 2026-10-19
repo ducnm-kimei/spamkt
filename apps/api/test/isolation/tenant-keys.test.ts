@@ -12,13 +12,19 @@ import { randomBytes } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { tenantEncryptionKeys, tenants } from '../../src/db/schema/index.js';
+import { branches, tenantEncryptionKeys, tenants } from '../../src/db/schema/index.js';
 import {
   TenantKeyError,
   TenantKeyRepository,
   type WrappedKeyMaterial,
 } from '../../src/platform/crypto/tenant-key.repository.js';
-import { closeDatabase, DbAccessError, withTenant, type Tx } from '../../src/platform/db/index.js';
+import {
+  ADVISORY_LOCK_NAMESPACE,
+  closeDatabase,
+  DbAccessError,
+  withTenant,
+  type Tx,
+} from '../../src/platform/db/index.js';
 import { onFreshConnection, sqlState } from '../support/db.js';
 
 const repo = new TenantKeyRepository();
@@ -59,6 +65,7 @@ afterEach(async () => {
     ids.map((id) =>
       withTenant(id, async (tx) => {
         await tx.delete(tenantEncryptionKeys).where(eq(tenantEncryptionKeys.tenantId, id));
+        await tx.delete(branches).where(eq(branches.tenantId, id));
         await tx.delete(tenants).where(eq(tenants.id, id));
       }),
     ),
@@ -165,6 +172,17 @@ describe('TenantKeyRepository: own tenant', () => {
     expect(await keysOf(a)).toEqual([]);
   });
 
+  it('returns undefined for a version beyond int4 and keeps the transaction usable', async () => {
+    const a = await tenantWithKeys('Spa A');
+    const found = await withTenant(a, async (tx) => ({
+      tooBig: await repo.findVersion(tx, a, 2_147_483_648),
+      unsafe: await repo.findVersion(tx, a, Number.MAX_SAFE_INTEGER + 2),
+      fraction: await repo.findVersion(tx, a, 1.5),
+      after: (await repo.findVersion(tx, a, 1))?.keyVersion, // tx not aborted (no 22003)
+    }));
+    expect(found).toEqual({ tooBig: undefined, unsafe: undefined, fraction: undefined, after: 1 });
+  });
+
   it('rejects a key version that is not positive, or duplicated (constraints)', async () => {
     const a = await tenantWithKeys('Spa A');
     const insert = (keyVersion: number) =>
@@ -221,6 +239,37 @@ describe('TenantKeyRepository: concurrency', () => {
       expect(stored.map((r) => r.keyVersion)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
       // build saw the version it was inserted under.
       expect(stored.every((r) => r.masterKeyVersion === r.keyVersion)).toBe(true);
+    }
+  });
+
+  it('uses an advisory lock: FK inserts of the tenant do not wait for it', async () => {
+    const a = await tenantWithKeys('Spa A');
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let locked!: (count: number) => void;
+    const lockTaken = new Promise<number>((resolve) => (locked = resolve));
+    const first = withTenant(a, async (tx) => {
+      expect(await repo.lockTenant(tx, a.toUpperCase())).toBe(a); // canonical id returned
+      const { rows } = await tx.execute<{ n: number }>(
+        sql`SELECT count(*)::int AS n FROM pg_locks WHERE pid = pg_backend_pid()
+            AND locktype = 'advisory' AND classid = ${ADVISORY_LOCK_NAMESPACE.TENANT_KEY_VERSION}`,
+      );
+      locked(rows[0]!.n);
+      await held;
+    });
+    try {
+      expect(await lockTaken).toBe(1);
+      // The branches FK check takes FOR KEY SHARE on the tenant row; a row lock would block it.
+      const insert = withTenant(a, (tx) =>
+        tx.insert(branches).values({ tenantId: a, name: 'CN 1' }).returning({ id: branches.id }),
+      );
+      const timeout = new Promise<'blocked'>((resolve) => setTimeout(resolve, 2_000, 'blocked'));
+      const result = await Promise.race([insert, timeout]);
+      expect(result).not.toBe('blocked');
+      expect(result).toHaveLength(1);
+    } finally {
+      release();
+      await first;
     }
   });
 
