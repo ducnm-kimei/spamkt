@@ -43,19 +43,21 @@ export const externalIdSchema = z.string().trim().min(1).max(128);
 /** UTC instant, ISO 8601 with `Z` (invariant 10). */
 export const utcTimestampSchema = z.iso.datetime();
 
+/**
+ * Provider send time: missing or invalid → null, never a rejection (invariant 4). Events always
+ * carry the gateway's `receivedAt`; order them by `ts ?? receivedAt`.
+ */
+const providerTsSchema = utcTimestampSchema.nullable().catch(null);
+
+const nonBlank = (s: string) => s.trim().length > 0;
+
 /** Provider ids that only decorate a message: an empty, missing or malformed value becomes null. */
-const optionalIdSchema = z.preprocess(
-  (v) => (externalIdSchema.safeParse(v).success ? v : null),
-  externalIdSchema.nullable(),
-);
+const optionalIdSchema = externalIdSchema.nullable().catch(null);
 
-/** Cosmetic provider text (CDN links, names, captions): kept as given, empty or non-string → null. */
-const optionalTextSchema = z.preprocess(
-  (v) => (typeof v === 'string' && v.trim().length > 0 ? v : null),
-  z.string().nullable(),
-);
+/** Cosmetic provider text (CDN links, names, captions): kept as given, blank or non-string → null. */
+const optionalTextSchema = z.string().refine(nonBlank).nullable().catch(null);
 
-/** `msgType` of a message without one (or with an empty one); such messages are still stored. */
+/** `msgType` of a message without one (or with a blank one); such messages are still stored. */
 export const UNKNOWN_MSG_TYPE = 'unknown';
 
 const scoped = { tenantId: z.uuid(), channelAccountId: z.uuid() };
@@ -68,7 +70,7 @@ export const accountScopeSchema = z.strictObject({ ...scoped, kind: channelKindS
 export type AccountScope = z.infer<typeof accountScopeSchema>;
 
 // Attachment fields are cosmetic: a value that is not a URL never rejects the message (invariant 4).
-// Downloaders must still validate the URL (scheme, host allowlist) before fetching it.
+// Only an https `MediaRef.href` is ever downloaded (see mediaRefSchema).
 export const attachmentSchema = z.object({
   /** Provider CDN URL. Public and expiring: download to S3 at once, never hand it to a browser. */
   href: optionalTextSchema,
@@ -79,53 +81,56 @@ export const attachmentSchema = z.object({
 });
 export type Attachment = z.infer<typeof attachmentSchema>;
 
-// Invariant 4: a parse failure loses the message. Only identity and scope fields are strict
-// (tenantId, channelAccountId, externalEventId, threadType, threadId, ts, direction/origin);
-// every cosmetic field degrades to null or `unknown` instead of rejecting.
-export const inboundMessageSchema = z
-  .strictObject({
-    type: z.literal('message'),
-    ...scoped,
-    /** Provider message id (zca `msgId`); unique per `(channelAccountId, externalEventId)`. */
-    externalEventId: externalIdSchema,
-    cliMsgId: optionalIdSchema,
-    threadType: threadTypeSchema,
-    threadId: externalIdSchema,
-    senderUid: optionalIdSchema,
-    senderName: optionalTextSchema,
-    direction: z.enum(['inbound', 'outbound']),
-    origin: messageOriginSchema,
-    /** Set when an outbound echo matched one of our send commands. */
-    externalMessageId: z.uuid().nullable(),
-    /** Provider type as received (`webchat`, `chat.photo`, ...); missing or empty → `unknown`. */
-    msgType: z.preprocess(
-      (v) => (typeof v === 'string' && v.trim().length > 0 ? v : UNKNOWN_MSG_TYPE),
-      z.string(),
-    ),
-    ts: utcTimestampSchema,
-    quoteMsgId: optionalIdSchema,
-    text: z.string().nullable().catch(null),
-    attachment: attachmentSchema.nullable(),
-  })
-  .superRefine((m, ctx) => {
-    // inbound = customer; outbound = ours (staff/campaign, with our id) or the spa's phone
-    // (other_device, no id). An outbound echo the gateway could not correlate is other_device.
-    const ours = m.origin === 'staff' || m.origin === 'campaign';
-    if ((m.direction === 'inbound') !== (m.origin === 'customer')) {
-      ctx.addIssue({ code: 'custom', path: ['origin'], message: 'origin contradicts direction' });
-    }
-    if (ours !== (m.externalMessageId !== null)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['externalMessageId'],
-        message: 'staff/campaign need an externalMessageId; customer/other_device have none',
-      });
-    }
-  });
+// Invariant 4: a parse failure loses the message. Inbound events (message, recall, status) strip
+// unknown keys, since a newer gateway may add fields. Only tenantId, channelAccountId,
+// externalEventId, threadType, threadId, direction and origin (with the externalMessageId it
+// implies) reject; every cosmetic field degrades to null or `unknown`.
+const messageBase = z.object({
+  type: z.literal('message'),
+  ...scoped,
+  /** Provider message id (zca `msgId`); unique per `(channelAccountId, externalEventId)`. */
+  externalEventId: externalIdSchema,
+  cliMsgId: optionalIdSchema,
+  threadType: threadTypeSchema,
+  threadId: externalIdSchema,
+  senderUid: optionalIdSchema,
+  senderName: optionalTextSchema,
+  /** Provider type as received (`webchat`, `chat.photo`, ...); missing or blank → `unknown`. */
+  msgType: z.string().trim().min(1).catch(UNKNOWN_MSG_TYPE),
+  /** Provider send time, null when missing or invalid. Order by `ts ?? receivedAt`. */
+  ts: providerTsSchema,
+  /** When the gateway received the event (its own UTC clock), so it is always set. */
+  receivedAt: utcTimestampSchema,
+  quoteMsgId: optionalIdSchema,
+  text: z.string().nullable().catch(null),
+  /** Missing, null or malformed → null (a plain text message has none). */
+  attachment: attachmentSchema.nullable().catch(null),
+});
+
+// inbound = customer; outbound = ours (staff/campaign, with the id of the matched send command) or
+// the spa's phone (other_device, no id). An outbound echo the gateway could not correlate is
+// other_device. The union also ties externalMessageId to origin in the inferred type.
+export const inboundMessageSchema = z.discriminatedUnion('origin', [
+  messageBase.extend({
+    direction: z.literal('inbound'),
+    origin: z.literal('customer'),
+    externalMessageId: z.null(),
+  }),
+  messageBase.extend({
+    direction: z.literal('outbound'),
+    origin: z.literal('other_device'),
+    externalMessageId: z.null(),
+  }),
+  messageBase.extend({
+    direction: z.literal('outbound'),
+    origin: sendOriginSchema,
+    externalMessageId: z.uuid(),
+  }),
+]);
 export type InboundMessage = z.infer<typeof inboundMessageSchema>;
 
 /** A message recalled by its sender (zca `undo`, which carries the original msgId). */
-export const inboundRecallSchema = z.strictObject({
+export const inboundRecallSchema = z.object({
   type: z.literal('recall'),
   ...scoped,
   externalEventId: externalIdSchema,
@@ -135,11 +140,12 @@ export const inboundRecallSchema = z.strictObject({
   senderUid: optionalIdSchema,
   /** zca `isSelf`: the spa recalled its own message (from CRM or the phone), not the customer. */
   isSelf: z.boolean(),
-  ts: utcTimestampSchema,
+  ts: providerTsSchema,
+  receivedAt: utcTimestampSchema,
 });
 export type InboundRecall = z.infer<typeof inboundRecallSchema>;
 
-export const sessionStatusSchema = z.strictObject({
+const sessionStatusShape = {
   ...scoped,
   state: sessionStateSchema,
   selfUid,
@@ -150,13 +156,22 @@ export const sessionStatusSchema = z.strictObject({
     .nullable(),
   /** WebSocket close code when the state came from a close (1006, 3000, 3003). */
   closeCode: z.number().int().nullable(),
-  /** Last liveness probe that got an answer; `connected` is only claimed after one. */
+  /** Last liveness probe that got an answer. */
   lastProbeAt: utcTimestampSchema.nullable(),
   at: utcTimestampSchema,
-});
+};
+
+// Spike: a dead socket can still look open, so `connected` is only claimed after a probe answered.
+const probed = (s: { state: SessionState; lastProbeAt: string | null }) =>
+  s.state !== 'connected' || s.lastProbeAt !== null;
+const probeIssue = { path: ['lastProbeAt'], message: 'connected requires lastProbeAt' };
+
+export const sessionStatusSchema = z.object(sessionStatusShape).refine(probed, probeIssue);
 export type SessionStatus = z.infer<typeof sessionStatusSchema>;
 
-export const sessionStatusEventSchema = sessionStatusSchema.extend({ type: z.literal('status') });
+export const sessionStatusEventSchema = z
+  .object({ type: z.literal('status'), ...sessionStatusShape })
+  .refine(probed, probeIssue);
 export type SessionStatusEvent = z.infer<typeof sessionStatusEventSchema>;
 
 /**
@@ -171,14 +186,12 @@ export const inboundEventSchema = z.discriminatedUnion('type', [
 ]);
 export type InboundEvent = z.infer<typeof inboundEventSchema>;
 
+// Outgoing commands stay strict: an unknown key there is a caller bug, not provider drift.
 export const sendContentSchema = z.discriminatedUnion('type', [
   // Sent exactly as written (leading indentation and newlines kept); only blank text is refused.
   z.strictObject({
     type: z.literal('text'),
-    text: z
-      .string()
-      .max(4000)
-      .refine((t) => t.trim().length > 0, 'blank text'),
+    text: z.string().max(4000).refine(nonBlank, 'blank text'),
   }),
 ]);
 export type SendContent = z.infer<typeof sendContentSchema>;
@@ -210,7 +223,11 @@ export const sendErrorCodeSchema = z.enum([
 ]);
 export type SendErrorCode = z.infer<typeof sendErrorCodeSchema>;
 
-const resultBase = { channelAccountId: z.uuid(), externalMessageId: z.uuid() };
+/** Never retried: retrying a blocked account or a bad recipient only puts the account at risk. */
+export const NON_RETRYABLE_SEND_ERRORS: readonly SendErrorCode[] = ['blocked', 'invalid_recipient'];
+
+// tenantId lets the result consumer open withTenant (invariant 1) without a lookup outside RLS.
+const resultBase = { ...scoped, externalMessageId: z.uuid() };
 export const sendResultSchema = z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('sent'),
@@ -218,23 +235,45 @@ export const sendResultSchema = z.discriminatedUnion('status', [
     externalEventId: externalIdSchema,
     sentAt: utcTimestampSchema,
   }),
-  z.strictObject({
-    status: z.literal('failed'),
-    ...resultBase,
-    error: sendErrorCodeSchema,
-    /** Temporary errors may be retried a bounded number of times; `blocked` never. */
-    retryable: z.boolean(),
-  }),
+  z
+    .strictObject({
+      status: z.literal('failed'),
+      ...resultBase,
+      error: sendErrorCodeSchema,
+      /** Temporary errors may be retried a bounded number of times; NON_RETRYABLE ones never. */
+      retryable: z.boolean(),
+    })
+    .superRefine((r, ctx) => {
+      if (r.retryable && NON_RETRYABLE_SEND_ERRORS.includes(r.error)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['retryable'],
+          message: `${r.error} is never retried`,
+        });
+      }
+    }),
 ]);
 export type SendResult = z.infer<typeof sendResultSchema>;
 
+// https only: no file:, data: or plain http (cloud metadata, internal services). The gateway
+// adapter must also check the host against its Zalo CDN allowlist before fetching; hosts are
+// configuration there, not part of this contract.
 export const mediaRefSchema = z.strictObject({
   ...scoped,
   externalEventId: externalIdSchema,
-  href: z.url(),
+  href: z.url({ protocol: /^https$/ }),
 });
 export type MediaRef = z.infer<typeof mediaRefSchema>;
 
+/** Default cap for one download: Zalo videos and files can be tens of MB. */
+export const DEFAULT_MEDIA_MAX_BYTES = 50 * 1024 * 1024;
+
+/**
+ * `maxBytes` caps one download: the implementation checks Content-Length first, counts bytes while
+ * reading, and aborts with an error once the cap is passed, never holding more than `maxBytes`.
+ * Streaming the body straight to S3 is a follow-up.
+ */
+export type MediaDownloadOptions = { maxBytes: number };
 export type MediaDownload = { contentType: string; bytes: Uint8Array };
 
 /**
@@ -253,6 +292,6 @@ export interface MessagingChannel {
   /** Subscribes to events; returns the unsubscribe function. */
   onEvent(listener: InboundEventListener): () => void;
   send(command: SendCommand): Promise<SendResult>;
-  downloadMedia(ref: MediaRef): Promise<MediaDownload>;
+  downloadMedia(ref: MediaRef, options: MediaDownloadOptions): Promise<MediaDownload>;
   status(): SessionStatus | null;
 }
