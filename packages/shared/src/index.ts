@@ -14,3 +14,6 @@ export const DEFAULT_LOCALE: Locale = 'vi';
 export function isLocale(value: unknown): value is Locale {
   return typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value);
 }
+
+export * from './messaging.js';
+export * from './fake-channel.js';
