@@ -74,6 +74,8 @@ const SQLSTATE = /^[0-9A-Z]{5}$/;
 const CONTEXT = /^[A-Za-z]{1,40}$/;
 const TYPE = /^[A-Za-z][A-Za-z0-9_]{0,59}$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,59}$/;
+/** At most 4 digits and no `\d[._-]\d` group, as in code(): no phone in a name. */
+const fewDigits = (v: string) => v.replace(/\D/g, '').length <= 4 && !DIGIT_GROUPS.test(v);
 /** A formatted digit run (`090.123.4567`, `0901-234-567`, `090_123`): data, not a code or a route. */
 const DIGIT_GROUPS = /\d[._-]\d/;
 
@@ -94,8 +96,7 @@ const code = (v: unknown) => {
     return Number.isSafeInteger(v) && Math.abs(v) <= 99_999 ? v : undefined;
   if (typeof v !== 'string') return undefined;
   if (SQLSTATE.test(v)) return v; // exactly 5 characters: no room for a phone
-  const digits = v.replace(/\D/g, '').length;
-  return CODE.test(v) && digits <= 4 && !DIGIT_GROUPS.test(v) ? v : undefined;
+  return CODE.test(v) && fewDigits(v) ? v : undefined;
 };
 
 function typeOf(value: unknown): string {
@@ -103,7 +104,7 @@ function typeOf(value: unknown): string {
   try {
     const name = (Object.getPrototypeOf(value) as { constructor?: { name?: unknown } } | null)
       ?.constructor?.name;
-    return match(TYPE)(name) ?? 'Object';
+    return typeof name === 'string' && TYPE.test(name) && fewDigits(name) ? name : 'Object';
   } catch {
     return 'Unknown';
   }
@@ -158,7 +159,9 @@ const RULES: Record<keyof LogFields, (v: unknown) => unknown> = {
   count: int(1_000_000),
   variables: (v) => {
     if (!Array.isArray(v)) return undefined;
-    const names = v.slice(0, 20).filter((n) => match(ENV_NAME)(n) !== undefined);
+    const names = v
+      .slice(0, 20)
+      .filter((n) => typeof n === 'string' && ENV_NAME.test(n) && fewDigits(n));
     return names.length > 0 ? names : undefined;
   },
   err: (v) => (v === undefined ? undefined : errorFields(v)),
@@ -272,8 +275,9 @@ class Logger implements AppLogger {
   }
 }
 
-/** stdout, buffered: flushed by pino on exit, by flushLogs() on a signal. */
-export const stdoutDestination = () => pino.destination({ dest: 1, sync: false });
+/** stdout, buffered: flushed by pino on exit, by flushLogs() on a signal. Module-private: a raw
+ * stream would let callers write around the allowlist. */
+const stdoutDestination = () => pino.destination({ dest: 1, sync: false });
 
 const SERVICE = /^[a-z][a-z0-9-]{0,39}$/;
 

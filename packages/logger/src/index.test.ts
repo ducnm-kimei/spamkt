@@ -330,8 +330,33 @@ describe('@spamkt/logger', () => {
     expect(buildFields({ event: 'request.completed' })).toEqual({ droppedFields: 1 });
   });
 
-  it('exports no logger constructor; bound fields are validated and cannot be changed', () => {
-    expect(Object.keys(source)).not.toContain('AppLogger');
+  it('exports no logger constructor and no raw stream or destination', () => {
+    expect(Object.keys(source).sort()).toEqual(
+      [
+        ...['LOG', 'LOG_EVENTS', 'LOG_LEVELS', 'REQUEST_ID', 'UNMATCHED_ROUTE', 'buildFields'],
+        ...['createLogger', 'errorFields', 'flushLogs', 'isValidRequestId'],
+      ].sort(),
+    );
+  });
+
+  it('applies the code digit limits to variables and errorType', () => {
+    expect(buildFields({ variables: ['P0901234567', 'TEL_090_123_4567'] })).toEqual({
+      droppedFields: 1,
+    });
+    expect(buildFields({ variables: ['DB_HOST', 'S3_PORT', 'P0901234567'] })).toEqual({
+      variables: ['DB_HOST', 'S3_PORT'],
+    });
+    const named = (name: string) => Object.create({ constructor: { name } }) as object;
+    expect(errorFields(named('P0901234567')).errorType).toBe('Object');
+    expect(errorFields(named('TEL_090_123_4567')).errorType).toBe('Object');
+    expect(errorFields(named('Http2Error')).errorType).toBe('Http2Error');
+    const own = capture();
+    createLogger('info', own).error(LOG.requestFailed, { err: named('P0901234567') });
+    expect(checked(own.lines)[0]?.err).toEqual({ errorType: 'Object' });
+    expect(own.lines.join('')).not.toContain(PHONE);
+  });
+
+  it('bound fields are validated and cannot be changed', () => {
     const own = capture();
     const tenantId = randomUUID();
     const logger = createLogger('info', own).child({
