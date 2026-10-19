@@ -204,15 +204,11 @@ export default defineConfig(
     rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: true }] },
   },
   // CLAUDE.md invariant 7: app code logs only through @spamkt/logger, never console (free text).
+  // Exempt: the check-tokens CLI run by `make web-check` (not app code; its report is its output).
   {
     files: ['apps/**'],
-    ignores: TEST_FILES,
+    ignores: [...TEST_FILES, 'apps/web/tooling/check-tokens.mjs'],
     rules: { 'no-console': 'error' },
-  },
-  // A command-line checker run by `make web-check`, not app code: its report is its output.
-  {
-    files: ['apps/web/tooling/check-tokens.mjs'],
-    rules: { 'no-console': 'off' },
   },
   // definition-of-done §2: API code reads configuration only through apps/api/src/platform/config.
   // Core rules (not the @typescript-eslint ones above), so the zca-js / DB options stay untouched.
