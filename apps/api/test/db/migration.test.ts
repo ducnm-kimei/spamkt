@@ -2,6 +2,7 @@
 // Postgres that `make test` migrates first. Only spa_app credentials (DB_*) are used: no superuser or
 // migrator fallback. Fixtures are written in short transactions that set the tenant context
 // themselves; S0-02c replaces this raw handling with withTenant and adds the full isolation suite.
+import { readdirSync, readFileSync } from 'node:fs';
 import pg from 'pg';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { eq } from 'drizzle-orm';
@@ -183,6 +184,20 @@ describe('migration 0000: tenants and branches', () => {
     expect(uuidVersion(branch!.id)).toBe(7);
     expect(branch!.createdAt).toBeInstanceOf(Date);
     expect(branch!.updatedAt.getTime()).toBeGreaterThanOrEqual(branch!.createdAt.getTime());
+    const { rows } = await client.query(
+      `SELECT table_name || '.' || column_name AS col, data_type FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = ANY($1) AND column_name IN ('created_at', 'updated_at')
+        ORDER BY 1`,
+      [TABLES],
+    );
+    expect(rows).toEqual(
+      [
+        'branches.created_at',
+        'branches.updated_at',
+        'tenants.created_at',
+        'tenants.updated_at',
+      ].map((col) => ({ col, data_type: 'timestamp with time zone' })),
+    );
   });
 
   it('rejects a tenant whose tenant_id differs from its id (CHECK)', async () => {
@@ -206,5 +221,71 @@ describe('migration 0000: tenants and branches', () => {
       db.insert(schema.branches).values({ tenantId, name: 'x' }),
     );
     expect(await sqlState(insert)).toBe('42501');
+  });
+});
+
+// drizzle's migrator applies only migrations whose journal `when` is newer than the last applied one,
+// so a branch whose migration was generated before one merged from dev would be silently skipped.
+interface JournalEntry {
+  idx: number;
+  when: number;
+  tag: string;
+}
+
+function journalProblems(entries: JournalEntry[], sqlFiles: string[]): string[] {
+  const problems = entries.flatMap((entry, i) => {
+    const prev = entries[i - 1];
+    if (entry.idx !== i) return [`${entry.tag}: idx ${entry.idx}, expected ${i}`];
+    if (prev && entry.when <= prev.when) return [`${entry.tag}: when is not after ${prev.tag}`];
+    return [];
+  });
+  const tags = new Set(entries.map((e) => e.tag));
+  const files = new Set(sqlFiles.map((f) => f.replace(/\.sql$/, '')));
+  problems.push(...[...files].filter((f) => !tags.has(f)).map((f) => `${f}.sql: no journal entry`));
+  problems.push(...[...tags].filter((t) => !files.has(t)).map((t) => `${t}: no .sql file`));
+  return problems;
+}
+
+describe('migration journal', () => {
+  const a = { idx: 0, when: 100, tag: '0000_a' };
+  const b = { idx: 1, when: 200, tag: '0001_b' };
+  it.each([
+    { name: 'ordered', entries: [a, b], files: ['0000_a.sql', '0001_b.sql'], problems: [] },
+    {
+      name: 'older when after a merge',
+      entries: [a, { ...b, when: 50 }],
+      files: ['0000_a.sql', '0001_b.sql'],
+      problems: ['0001_b: when is not after 0000_a'],
+    },
+    {
+      name: 'equal when',
+      entries: [a, { ...b, when: 100 }],
+      files: ['0000_a.sql', '0001_b.sql'],
+      problems: ['0001_b: when is not after 0000_a'],
+    },
+    {
+      name: 'idx gap',
+      entries: [a, { ...b, idx: 2 }],
+      files: ['0000_a.sql', '0001_b.sql'],
+      problems: ['0001_b: idx 2, expected 1'],
+    },
+    {
+      name: 'missing pieces',
+      entries: [a],
+      files: ['0001_b.sql'],
+      problems: ['0001_b.sql: no journal entry', '0000_a: no .sql file'],
+    },
+  ])('journalProblems: $name', ({ entries, files, problems }) => {
+    expect(journalProblems(entries, files)).toEqual(problems);
+  });
+
+  it('apps/api/db/migrations: journal strictly increasing, one entry per .sql file', () => {
+    const dir = new URL('../../db/migrations/', import.meta.url);
+    const journal = JSON.parse(readFileSync(new URL('meta/_journal.json', dir), 'utf8')) as {
+      entries: JournalEntry[];
+    };
+    const sqlFiles = readdirSync(dir).filter((f) => f.endsWith('.sql'));
+    expect(journal.entries.length).toBeGreaterThan(0);
+    expect(journalProblems(journal.entries, sqlFiles)).toEqual([]);
   });
 });

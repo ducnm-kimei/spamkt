@@ -2,8 +2,9 @@
 //   - UUID v7 primary key, generated in the app (PostgreSQL 16 has no uuidv7());
 //   - tenant_id uuid NOT NULL, unique (tenant_id, id), tenant-leading composite foreign keys;
 //   - created_at / updated_at timestamptz (UTC).
-// RLS (ENABLE + FORCE + policy) and the GRANTs to spa_app are not expressible here: they are added
-// by hand to the generated migration SQL, in the same file as CREATE TABLE.
+//   - RLS enabled with the tenant_isolation policy (below), so drizzle-kit's snapshot matches the
+//     database. FORCE RLS and the GRANTs to spa_app are not expressible here: they are added by
+//     hand to the generated migration SQL, in the same file as CREATE TABLE.
 //
 // updated_at: set by the database on INSERT, and by Drizzle's $onUpdate on every UPDATE built with
 // Drizzle. Raw SQL updates must set it themselves; there is no trigger.
@@ -11,6 +12,7 @@ import { sql } from 'drizzle-orm';
 import {
   check,
   foreignKey,
+  pgPolicy,
   pgTable,
   text,
   timestamp,
@@ -24,6 +26,20 @@ const id = () =>
   uuid('id')
     .primaryKey()
     .$defaultFn(() => uuidv7());
+
+// Rows of the tenant set by withTenant (set_config('app.tenant_id', <id>, true)). No missing_ok and
+// no NULL fallback: a query without tenant context fails instead of returning nothing. Applies to
+// every role (PUBLIC); with FORCE in the migration, to the owner spa_migrator too.
+const tenantIsolation = () => {
+  const ownTenant = sql`tenant_id = current_setting('app.tenant_id')::uuid`;
+  return pgPolicy('tenant_isolation', {
+    as: 'permissive',
+    for: 'all',
+    to: 'public',
+    using: ownTenant,
+    withCheck: ownTenant,
+  });
+};
 
 const timestamps = () => ({
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -47,8 +63,9 @@ export const tenants = pgTable(
   (t) => [
     check('tenants_tenant_id_is_id', sql`${t.tenantId} = ${t.id}`),
     unique('tenants_tenant_id_id_key').on(t.tenantId, t.id),
+    tenantIsolation(),
   ],
-);
+).enableRLS();
 
 // A branch (spa location) belongs to exactly one tenant, through the tenant-leading composite key.
 export const branches = pgTable(
@@ -66,5 +83,6 @@ export const branches = pgTable(
       columns: [t.tenantId, t.tenantId],
       foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
     }),
+    tenantIsolation(),
   ],
-);
+).enableRLS();

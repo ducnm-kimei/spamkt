@@ -18,10 +18,12 @@ x-app: &app
 # spa_app connection fields: the ONLY database credentials api, tools and (later) worker receive.
 # Superuser and spa_migrator passwords go to the postgres service; spa_migrator's also to the
 # `migrate` service (make migrate) and nowhere else.
-x-db-app-env: &db-app-env
+x-db-location: &db-location
   DB_HOST: postgres
   DB_PORT: '5432'
   DB_NAME: spamkt
+x-db-app-env: &db-app-env
+  <<: *db-location
   DB_USER: spa_app
   DB_PASSWORD: ${SPA_APP_PASSWORD:-spa-app-dev-only}
 
@@ -158,9 +160,7 @@ services:
   migrate:
     <<: *tools
     environment:
-      DB_HOST: postgres
-      DB_PORT: '5432'
-      DB_NAME: spamkt
+      <<: *db-location
       DB_MIGRATOR_USER: spa_migrator
       DB_MIGRATOR_PASSWORD: ${SPA_MIGRATOR_PASSWORD:-spa-migrator-dev-only}
       CI: ${CI:-}
