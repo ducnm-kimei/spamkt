@@ -468,10 +468,13 @@ describe('pool lifecycle', () => {
   it('serves two Nest apps one after the other in one process', async () => {
     vi.resetModules();
     const { createApp } = await import('../../src/app.module.js');
+    const { loadApiConfig } = await import('../../src/platform/config/config.module.js');
     const fresh = await import('../../src/platform/db/index.js');
+    // Explicit config for createApp(); the pool still reads DB_* itself until issue #26.
+    const config = loadApiConfig({ NODE_ENV: 'test', DB_PASSWORD: 'unused-by-pool' });
     const id = uuidv7();
     for (let round = 0; round < 2; round++) {
-      const app = await createApp();
+      const app = await createApp(config);
       await app.init();
       expect(await fresh.withTenant(id, (tx) => tx.select().from(tenants))).toEqual([]);
       await app.close();

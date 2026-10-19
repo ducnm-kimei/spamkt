@@ -1,4 +1,5 @@
-// Database connection settings: the only place the API reads DB_* from the environment.
+// Database connection settings: the only parsers of DB_* in the API. The runtime reads them through
+// loadApiConfig() (config.module.ts); the migration tooling and tests call these parsers directly.
 //
 // Two separate parsers so the runtime and tests never need migration secrets (CLAUDE.md invariant 1):
 //   loadAppDatabaseConfig()       spa_app (RLS applies). api, tools, Vitest: DB_USER / DB_PASSWORD.
@@ -8,19 +9,26 @@
 import { z } from 'zod';
 
 export interface DatabaseConfig {
-  host: string;
-  port: number;
-  database: string;
-  user: string;
-  password: string;
+  readonly host: string;
+  readonly port: number;
+  readonly database: string;
+  readonly user: string;
+  readonly password: string;
 }
 
 type Env = Record<string, string | undefined>;
 
+/** TCP port, digits only: "5432abc", "1e3", " 5432" and "0x10" are refused (no Number() coercion). */
+const portSchema = z
+  .string()
+  .regex(/^\d{1,5}$/)
+  .transform(Number)
+  .pipe(z.number().int().min(1).max(65_535));
+
 const required = z.string().trim().min(1);
 const location = z.object({
   DB_HOST: required,
-  DB_PORT: z.coerce.number().int().min(1).max(65_535),
+  DB_PORT: portSchema,
   DB_NAME: required,
 });
 // The password is taken verbatim (no trim): it may legitimately contain spaces.
@@ -39,6 +47,14 @@ const migratorSchema = location.extend({
 
 export class DatabaseConfigError extends Error {
   override readonly name = 'DatabaseConfigError';
+
+  /** Offending variable names (never their values), for loadApiConfig's combined error. */
+  constructor(
+    purpose: string,
+    readonly variables: readonly string[],
+  ) {
+    super(`Invalid ${purpose} database configuration: ${variables.join(', ')}`);
+  }
 }
 
 function parse<S extends z.ZodType>(schema: S, env: Env, purpose: string): z.output<S> {
@@ -46,7 +62,7 @@ function parse<S extends z.ZodType>(schema: S, env: Env, purpose: string): z.out
   if (!result.success) {
     // Paths only: zod issue messages can quote the received value.
     const vars = [...new Set(result.error.issues.map((issue) => issue.path.join('.')))];
-    throw new DatabaseConfigError(`Invalid ${purpose} database configuration: ${vars.join(', ')}`);
+    throw new DatabaseConfigError(purpose, vars);
   }
   return result.data;
 }
