@@ -1,7 +1,8 @@
 // Regression tests for the logging boundary (CLAUDE.md invariant 7, owner's option (b) on #37):
-// the pino family only inside packages/logger, no console in app or packages/shared source and
-// no process.stdout / stderr writes in app source (tests excepted). Files are virtual: lintText
-// never touches the disk.
+// the pino family only inside packages/logger; no console (global or module) and no
+// process.stdout / stderr writes in app or package source (packages/logger and tests excepted),
+// with a next-line disable directive as the only exemption. Files are virtual: lintText never
+// touches the disk.
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 import { describe, expect, it } from 'vitest';
@@ -20,6 +21,27 @@ const importErrors = (code: string, filePath: string) => errors(code, filePath, 
 const consoleErrors = (code: string, filePath: string) => errors(code, filePath, ['no-console']);
 const writeErrors = (code: string, filePath: string) =>
   errors(code, filePath, ['output/no-process-write']);
+const moduleErrors = (code: string, filePath: string) =>
+  errors(code, filePath, ['output/no-console-module']);
+/** Source files under the console / raw-write rules, and files they leave alone. */
+const SOURCE = [
+  'apps/api/src/modules/chat/chat.service.ts',
+  'apps/zalo-gateway/src/session/worker.ts',
+  'apps/web/app/page.tsx',
+  'apps/web/tooling/check-tokens.mjs', // the make web-check CLI: next-line directives only
+  'apps/api/src/platform/db/index.ts', // likewise
+  'packages/shared/src/index.ts',
+  'packages/newpkg/src/x.cts', // any new package is covered by default
+];
+const EXEMPT = [
+  'packages/logger/src/index.ts',
+  'scripts/tool.mjs',
+  'apps/api/test/e2e/health.e2e.test.ts',
+  ...['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs'].map(
+    (ext) => `apps/api/src/x.test.${ext}`,
+  ),
+  'packages/shared/src/x.spec.cjs',
+];
 const CREATE_REQUIRE = "import { createRequire } from 'node:module';\n";
 const required = (name: string, quote = "'") =>
   `${CREATE_REQUIRE}export const m = createRequire(import.meta.url)(${quote}${name}${quote});\n`;
@@ -100,14 +122,7 @@ describe('pino import boundary', () => {
 describe('no console in app source', () => {
   const calls = ['console.log("x");\n', 'console.error(new Error("x"));\n', 'console.warn("x");\n'];
 
-  for (const filePath of [
-    'apps/api/src/modules/chat/chat.service.ts',
-    'apps/api/src/main.ts',
-    'apps/zalo-gateway/src/session/worker.ts',
-    'apps/web/app/page.tsx',
-    'apps/web/tooling/other.mjs',
-    'packages/shared/src/index.ts',
-  ]) {
+  for (const filePath of SOURCE) {
     it(`rejects console in ${filePath}`, async () => {
       expect(await consoleErrors(calls[0]!, filePath)).toHaveLength(1);
       expect(await consoleErrors(calls[1]!, filePath)).toHaveLength(1);
@@ -115,14 +130,43 @@ describe('no console in app source', () => {
     });
   }
 
-  it.each([
-    'apps/api/test/e2e/health.e2e.test.ts',
-    'apps/api/src/main.test.ts',
-    'apps/web/tooling/check-tokens.mjs', // the CLI checker run by `make web-check`
-    'packages/shared/src/index.test.ts',
-    'scripts/tool.mjs',
-  ])('allows console in %s', async (filePath) => {
+  it.each(EXEMPT)('allows console in %s', async (filePath) => {
     expect(await consoleErrors(calls[0]!, filePath)).toEqual([]);
+  });
+});
+
+describe('no console module in app source', () => {
+  const imports = [
+    "import c from 'node:console';\nc.log('x');\n",
+    "import { Console } from 'console';\nexport const c = new Console(process.stdout);\n",
+    "export * from 'node:console';\n",
+    "export { log } from 'console';\n",
+    "export const c = require('node:console');\n",
+    "export const load = () => import('console');\n",
+    'export const load = () => import(`node:console`);\n',
+    `${CREATE_REQUIRE}export const c = createRequire(import.meta.url)('console');\n`,
+    "import c = require('console');\nexport const d = c;\n",
+    "export type C = import('node:console').Console;\n",
+  ];
+
+  for (const filePath of SOURCE) {
+    it(`rejects the console module in ${filePath}`, async () => {
+      const ts = filePath.endsWith('ts') || filePath.endsWith('tsx');
+      for (const code of ts ? imports : imports.slice(0, 8)) {
+        expect(await moduleErrors(code, filePath)).toEqual([
+          expect.stringContaining('console module'),
+        ]);
+      }
+    });
+  }
+
+  it.each(EXEMPT)('allows the console module in %s', async (filePath) => {
+    expect(await moduleErrors(imports[0]!, filePath)).toEqual([]);
+  });
+
+  it('does not flag look-alike modules', async () => {
+    const code = "import a from 'console-stamp';\nimport b from '@x/console';\nexport { a, b };\n";
+    expect(await moduleErrors(code, 'apps/api/src/main.ts')).toEqual([]);
   });
 });
 
@@ -133,27 +177,16 @@ describe('no process.stdout / stderr writes in app source', () => {
     "process['stdout'].write('x');\n",
     "process.stderr['write']('x');\n",
     'export const w = process.stdout.write.bind(process.stdout);\n',
+    "process.stdout.end('x');\n",
   ];
 
-  for (const filePath of [
-    'apps/api/src/modules/chat/chat.service.ts',
-    'apps/api/src/main.ts',
-    'apps/zalo-gateway/src/session/worker.ts',
-    'apps/web/app/page.tsx',
-  ]) {
+  for (const filePath of [...SOURCE, 'apps/zalo-gateway/src/main.ts']) {
     it(`rejects raw writes in ${filePath}`, async () => {
       for (const code of writes) expect(await writeErrors(code, filePath)).toHaveLength(1);
     });
   }
 
-  it.each([
-    'apps/api/test/e2e/health.e2e.test.ts',
-    'apps/api/src/main.test.ts',
-    'apps/zalo-gateway/src/main.ts', // override: the inert skeleton's one report line
-    'apps/api/src/platform/db/index.ts', // override: the pool 'error' SQLSTATE line
-    'packages/logger/src/index.ts',
-    'scripts/tool.mjs',
-  ])('allows raw writes in %s', async (filePath) => {
+  it.each(EXEMPT)('allows raw writes in %s', async (filePath) => {
     expect(await writeErrors(writes[0]!, filePath)).toEqual([]);
   });
 
@@ -161,5 +194,29 @@ describe('no process.stdout / stderr writes in app source', () => {
     const code =
       "export const a = (s: { write(x: string): void }) => s.write('x');\nexport const b = process.stderr;\n";
     expect(await writeErrors(code, 'apps/api/src/main.ts')).toEqual([]);
+  });
+});
+
+describe('next-line disable directives', () => {
+  const file = 'apps/api/src/platform/db/index.ts';
+  const directive = (rule: string) => `// eslint-disable-next-line ${rule} -- reason\n`;
+
+  it('exempts exactly the next line', async () => {
+    const write = "process.stderr.write('x');\n";
+    const code = `${directive('output/no-process-write')}${write}${write}`;
+    expect(await writeErrors(code, file)).toHaveLength(1);
+    const logged = `${directive('no-console')}console.log('a');\nconsole.log('b');\n`;
+    expect(await consoleErrors(logged, file)).toHaveLength(1);
+  });
+
+  it('fails lint on a stale directive', async () => {
+    const code = `${directive('output/no-process-write')}export const a = 1;\n`;
+    const [result] = await eslint.lintText(code, { filePath: file });
+    expect(result?.messages).toEqual([
+      expect.objectContaining({
+        severity: 2,
+        message: expect.stringContaining('Unused eslint-disable') as unknown,
+      }),
+    ]);
   });
 });
