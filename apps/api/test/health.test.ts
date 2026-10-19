@@ -331,38 +331,59 @@ describe('entry: src/main.ts', () => {
     30_000,
   );
 
-  it('writes out a line logged by a shutdown hook before the re-raised SIGTERM ends it', async () => {
-    // main() with a module whose onApplicationShutdown logs (plain JS: no decorators needed). The
-    // ~2 MB of lines before it cannot leave through the async stdout pipe before the signal lands.
-    const script = `
-      import { createApp, main } from './src/app.module.js';
-      const hook = (logger) => () => {
-        for (let i = 0; i < 20_000; i++) logger.info('nest.log', { context: 'Filler', count: i });
-        logger.info('nest.log', { context: 'HookRan' });
-      };
-      const probe = (logger) => ({
+  // The ~2 MB of lines before the marker cannot leave through the async stdout pipe before the
+  // signal lands: only a flush after every hook writes it out. The DB lifecycle hook (pool end) is
+  // in the root module; the global logger module's flush must still run after it.
+  const flood = `(logger) => {
+    for (let i = 0; i < 20_000; i++) logger.info('nest.log', { context: 'Filler', count: i });
+    logger.info('nest.log', { context: 'HookRan' });
+  }`;
+  it.each([
+    [
+      'a probe module',
+      `const probe = (logger) => ({
         module: class ShutdownProbe {},
-        providers: [{ provide: 'P', useValue: { onApplicationShutdown: hook(logger) } }],
+        providers: [{ provide: 'P', useValue: { onApplicationShutdown: () => flood(logger) } }],
       });
-      await main({ port: 0, build: (config, logger) => createApp(config, logger, [probe(logger)]) });`;
-    const env = { PATH: process.env.PATH, ...testEnv };
-    const child = spawn(process.execPath, [...ENTRY_FLAGS, '--input-type=module', '-e', script], {
-      cwd: apiDir,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
-    try {
-      await vi.waitFor(() => expect(stdout).toContain('"msg":"listening"'), { timeout: 20_000 });
-      const closed = once(child, 'close'); // after the last stdout chunk
-      child.kill('SIGTERM');
-      expect((await closed)[1]).toBe('SIGTERM');
-      expect(stdout).toContain('"context":"HookRan"');
-    } finally {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    }
-  }, 30_000);
+      await main({ port: 0, build: (config, logger) => createApp(config, logger, [probe(logger)]) });`,
+    ],
+    [
+      'the DB lifecycle (pool end)',
+      `const end = DatabaseLifecycle.prototype.onApplicationShutdown;
+      DatabaseLifecycle.prototype.onApplicationShutdown = async function () {
+        await end.call(this);
+        flood(this.logger);
+      };
+      await main({ port: 0 });`,
+    ],
+  ])(
+    'writes out a line logged in the shutdown hook of %s before SIGTERM ends it',
+    async (_, body) => {
+      const script = `
+      import { createApp, main } from './src/app.module.js';
+      import { DatabaseLifecycle } from './src/platform/db/index.js';
+      const flood = ${flood};
+      ${body}`;
+      const env = { PATH: process.env.PATH, ...testEnv };
+      const child = spawn(process.execPath, [...ENTRY_FLAGS, '--input-type=module', '-e', script], {
+        cwd: apiDir,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+      try {
+        await vi.waitFor(() => expect(stdout).toContain('"msg":"listening"'), { timeout: 20_000 });
+        const closed = once(child, 'close'); // after the last stdout chunk
+        child.kill('SIGTERM');
+        expect((await closed)[1]).toBe('SIGTERM');
+        expect(stdout).toContain('"context":"HookRan"');
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }
+    },
+    30_000,
+  );
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -696,6 +717,11 @@ describe('HTTP platform', () => {
       ['error', ['a', 'Error: x\n    at f (/app/f.js:1:1)'], { msg: 'nest.log', droppedFields: 1 }],
       ['error', ['a', undefined, 'CustomerService'], { context: 'CustomerService' }],
       ['verbose', ['a', 'CustomerService'], { level: 'trace', context: 'CustomerService' }],
+      // Short digit parts are kept; the logger's digit and length limits still apply.
+      ['log', ['a', 'S3UploadService'], { context: 'S3UploadService' }],
+      ['log', ['a', 'Oauth2Controller'], { context: 'Oauth2Controller' }],
+      ['log', ['a', 'Lan0901234Service'], { droppedFields: 1 }], // > 4 digits
+      ['log', ['a', `${'A'.repeat(34)}Service`], { droppedFields: 1 }], // 41 characters
     ] as const)(
       'NestLogger.%s(%j): level, context and error fields only',
       (level, args, expected) => {
@@ -706,6 +732,19 @@ describe('HTTP platform', () => {
         if (!('err' in expected)) expect(checked(own.lines)[0]).not.toHaveProperty('err');
       },
     );
+
+    it('keeps every context the logger accepts, and only those (both directions)', () => {
+      const names = ['S3UploadService', 'Oauth2Controller', `${'A'.repeat(33)}Service`];
+      const rejected = [`${'A'.repeat(34)}Service`, 'A12345Service', 'Lan0901234Service'];
+      for (const name of [...names, ...rejected]) {
+        const own = capture();
+        new NestLogger(createLogger('info', own)).log('a', name);
+        createLogger('info', own).info(LOG.nestLog, { context: name });
+        const [viaNest, direct] = checked(own.lines);
+        expect(viaNest?.context, name).toBe(direct?.context);
+        expect(direct?.context, name).toBe(names.includes(name) ? name : undefined);
+      }
+    });
 
     it("keeps Logger('CustomerService'); a context-less Logger's username argument is dropped", () => {
       new Logger('CustomerService').warn('login failed for', 'NguyenVanA');
@@ -936,6 +975,13 @@ describe('HTTP platform', () => {
         status,
         code,
       });
+    });
+
+    it.each([302, 200, 600])('a business code on status %i becomes a 500 without detail', (st) => {
+      const req = { originalUrl: '/x', id: 'r' } as unknown as Request;
+      const problem = toProblem(new HttpException({ code: 'X_CODE', detail: PHONE }, st), req);
+      expect(problem).toMatchObject({ status: 500, code: 'X_CODE' });
+      expect(problem).not.toHaveProperty('detail');
     });
 
     it('rethrows outside HTTP without touching a response', () => {

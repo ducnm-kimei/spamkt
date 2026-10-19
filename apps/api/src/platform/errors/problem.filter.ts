@@ -43,7 +43,8 @@ function classify(error: unknown): Classified {
       const { code, detail } = body as { code?: unknown; detail?: unknown };
       if (typeof code === 'string' && BUSINESS_CODE.test(code)) {
         const safe = typeof detail === 'string' && detail.length <= MAX_DETAIL ? detail : undefined;
-        return { status, code, detail: status < 500 ? safe : undefined };
+        // toProblem turns a status outside 400–599 into a 500: a detail only on a real 4xx.
+        return { status, code, detail: status >= 400 && status < 500 ? safe : undefined };
       }
     }
     return { status };

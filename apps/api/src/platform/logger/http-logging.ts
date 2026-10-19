@@ -12,6 +12,7 @@ import {
   type Level,
   type LogFields,
   type LogMessage,
+  isLogContext,
   isValidRequestId,
   UNMATCHED_ROUTE,
 } from '@spamkt/logger';
@@ -89,9 +90,10 @@ const NEST: Record<string, [LogMessage, Level?]> = {
  * other trailing string is dropped, as it may be a message argument (`logger.warn('login failed',
  * username)`), i.e. free text. */
 const APP_CONTEXT =
-  /^[A-Z][A-Za-z]{2,40}(?:Service|Controller|Module|Processor|Gateway|Guard|Filter|Repository|Interceptor)$/;
+  /^[A-Z][A-Za-z0-9]{2,}(?:Service|Controller|Module|Processor|Gateway|Guard|Filter|Repository|Interceptor)$/;
+/** Also a valid logger context (≤ 40 characters, few digits), so a kept context is never dropped. */
 const isContext = (v: unknown): v is string =>
-  typeof v === 'string' && (Object.hasOwn(NEST, v) || APP_CONTEXT.test(v));
+  typeof v === 'string' && (Object.hasOwn(NEST, v) || (APP_CONTEXT.test(v) && isLogContext(v)));
 
 /** Nest LoggerService: keeps the context, the level and the type/code of an Error/object argument;
  * any text (a message, a stack string as in `logger.error(err.message, err.stack)`) is dropped. */
@@ -123,8 +125,10 @@ export class NestLogger implements LoggerService {
 }
 
 class LoggerModule {}
-/** Global (so it shuts down last): provides LOGGER and flushes stdout at shutdown, because Nest
- * re-raises SIGTERM/SIGINT after the hooks and pino's exit-time flush never runs. */
+/** Global, so it shuts down last (Nest runs onApplicationShutdown in reverse distance order, and a
+ * global module has the largest): provides LOGGER and flushes stdout after every other hook (the
+ * pool end included), because Nest re-raises SIGTERM/SIGINT after the hooks and pino's exit-time
+ * flush never runs. */
 export const loggerModule = (logger: AppLogger): DynamicModule => ({
   module: LoggerModule,
   global: true,

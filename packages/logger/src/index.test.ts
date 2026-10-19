@@ -334,7 +334,7 @@ describe('@spamkt/logger', () => {
     expect(Object.keys(source).sort()).toEqual(
       [
         ...['LOG', 'LOG_EVENTS', 'LOG_LEVELS', 'REQUEST_ID', 'UNMATCHED_ROUTE', 'buildFields'],
-        ...['createLogger', 'errorFields', 'flushLogs', 'isValidRequestId'],
+        ...['createLogger', 'errorFields', 'flushLogs', 'isLogContext', 'isValidRequestId'],
       ].sort(),
     );
   });

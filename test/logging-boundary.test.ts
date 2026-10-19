@@ -51,6 +51,7 @@ describe('pino import boundary', () => {
   for (const filePath of [
     'apps/api/src/platform/logging/logger.ts',
     'apps/api/src/main.ts',
+    'apps/api/src/platform/db/index.ts', // the pool 'error' line goes through the logger
     'apps/zalo-gateway/src/session/worker.ts',
     'apps/api/src/platform/db/pool.ts',
     'packages/shared/src/index.ts',
@@ -150,7 +151,6 @@ describe('no process.stdout / stderr writes in app source', () => {
     'apps/api/test/e2e/health.e2e.test.ts',
     'apps/api/src/main.test.ts',
     'apps/zalo-gateway/src/main.ts', // override: the inert skeleton's one report line
-    'apps/api/src/platform/db/index.ts', // override: the pool 'error' SQLSTATE line
     'packages/logger/src/index.ts',
     'scripts/tool.mjs',
   ])('allows raw writes in %s', async (filePath) => {

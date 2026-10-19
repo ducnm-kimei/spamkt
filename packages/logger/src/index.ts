@@ -71,7 +71,11 @@ const METHOD = /^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/;
  * A name like `NGUYEN_VAN_A` looks like a code: codes must be constants, never built from data. */
 const CODE = /^[A-Z][A-Z0-9_]{1,39}$/;
 const SQLSTATE = /^[0-9A-Z]{5}$/;
-const CONTEXT = /^[A-Za-z]{1,40}$/;
+/** A class-like name (`CustomerService`, `S3UploadService`, `Oauth2Controller`): ≤ 40 letters and
+ * digits, digits limited as in code(). The API's Nest adapter accepts no context this rejects. */
+const CONTEXT = /^[A-Za-z][A-Za-z0-9]{0,39}$/;
+export const isLogContext = (v: unknown): v is string =>
+  typeof v === 'string' && CONTEXT.test(v) && fewDigits(v);
 const TYPE = /^[A-Za-z][A-Za-z0-9_]{0,59}$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,59}$/;
 /** At most 4 digits and no `\d[._-]\d` group, as in code(): no phone in a name. */
@@ -153,7 +157,7 @@ const RULES: Record<keyof LogFields, (v: unknown) => unknown> = {
   durationMs: (v) =>
     typeof v === 'number' && v >= 0 && v <= 86_400_000 ? Math.round(v) : undefined,
   code,
-  context: match(CONTEXT),
+  context: (v) => (isLogContext(v) ? v : undefined),
   event: (v) => (EVENTS.has(v) ? v : undefined),
   port: int(65_535),
   count: int(1_000_000),

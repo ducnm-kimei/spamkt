@@ -14,13 +14,7 @@ import {
 import { DatabaseLifecycle } from './platform/db/index.js';
 import { ProblemFilter } from './platform/errors/problem.filter.js';
 import { loggerModule, NestLogger, requestLogging } from './platform/logger/http-logging.js';
-import {
-  type AppLogger,
-  createLogger,
-  type DestinationStream,
-  LOG,
-  stdoutDestination,
-} from '@spamkt/logger';
+import { type AppLogger, createLogger, type DestinationStream, LOG } from '@spamkt/logger';
 
 export interface Liveness {
   status: 'ok';
@@ -94,7 +88,7 @@ export const STARTUP_CLOSE_TIMEOUT_MS = 2_000;
 export async function main({
   env = processEnv(),
   port = API_PORT,
-  destination = stdoutDestination(),
+  destination,
   build = createApp,
   exit = (code) => process.exit(code),
 }: MainOptions = {}): Promise<NestExpressApplication | undefined> {

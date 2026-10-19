@@ -202,11 +202,10 @@ export default defineConfig(
     plugins: { output },
     rules: { 'output/no-process-write': ['error', STD_WRITE] },
   },
-  // Intentional raw writes, one file each: the inert gateway skeleton prints its one JSON report
-  // line (S0-10 moves the gateway onto the logger); the pool 'error' listener writes only the
-  // SQLSTATE (S0-04b, PR #31, moves it onto the logger).
+  // Intentional raw write: the inert gateway skeleton prints its one JSON report line (S0-10 moves
+  // the gateway onto the logger).
   {
-    files: ['apps/zalo-gateway/src/main.ts', 'apps/api/src/platform/db/index.ts'],
+    files: ['apps/zalo-gateway/src/main.ts'],
     rules: { 'output/no-process-write': 'off' },
   },
   // definition-of-done §2: API code reads configuration only through apps/api/src/platform/config.
