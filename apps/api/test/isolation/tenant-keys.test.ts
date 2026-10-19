@@ -475,6 +475,11 @@ describe('toTenantKeyError', () => {
     },
     { name: 'plain error', error: new Error('Query read timeout'), state: undefined },
     { name: 'undefined', error: undefined, state: undefined },
+    {
+      name: 'socket errno',
+      error: Object.assign(new Error('pipe'), { code: 'EPIPE' }),
+      state: undefined,
+    },
   ])('maps $name to TENANT_KEY_DB_FAILED without the original', ({ error, state }) => {
     const mapped = toTenantKeyError(error);
     expect(mapped).toBeInstanceOf(TenantKeyError);
@@ -487,6 +492,11 @@ describe('toTenantKeyError', () => {
     { name: 'TenantKeyError', error: new TenantKeyError('TENANT_KEY_CONTEXT_MISMATCH') },
   ])('keeps $name unchanged', ({ error }) => {
     expect(toTenantKeyError(error)).toBe(error);
+  });
+
+  it('unwraps a DbAccessError that the driver wrapped as cause', () => {
+    const access = new DbAccessError('TX_SETTLED');
+    expect(toTenantKeyError(new Error('Failed query', { cause: access }))).toBe(access);
   });
 });
 

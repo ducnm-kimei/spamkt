@@ -64,7 +64,9 @@ export const tenantIdSchema = z.uuid();
  * anything else, including DbAccessError (its codes are not SQLSTATEs). Repositories map on it.
  */
 export function sqlStateOf(error: unknown): string | undefined {
-  const isState = (v: unknown): v is string => typeof v === 'string' && /^[0-9A-Z]{5}$/.test(v);
+  // A SQLSTATE always holds a digit, which tells it apart from a 5-letter errno such as EPIPE.
+  const isState = (v: unknown): v is string =>
+    typeof v === 'string' && /^(?=.*\d)[0-9A-Z]{5}$/.test(v);
   const { code, cause } = (error ?? {}) as { code?: unknown; cause?: { code?: unknown } };
   if (error instanceof DbAccessError) return undefined;
   if (isState(code)) return code;

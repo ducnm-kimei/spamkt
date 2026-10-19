@@ -213,6 +213,9 @@ const FOREIGN_KEY_VIOLATION = '23503';
  */
 export function toTenantKeyError(error: unknown): Error {
   if (error instanceof DbAccessError || error instanceof TenantKeyError) return error;
+  // Drizzle wraps whatever the guarded client throws, including withTenant's TX_* errors.
+  const cause = (error as { cause?: unknown } | undefined)?.cause;
+  if (cause instanceof DbAccessError) return cause;
   const state = sqlStateOf(error);
   const code =
     state === FOREIGN_KEY_VIOLATION ? 'TENANT_KEY_TENANT_MISSING' : 'TENANT_KEY_DB_FAILED';
