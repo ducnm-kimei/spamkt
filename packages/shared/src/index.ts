@@ -15,5 +15,5 @@ export function isLocale(value: unknown): value is Locale {
   return typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value);
 }
 
+// FakeChannel is test-only and lives at `@spamkt/shared/testing`, outside this barrel.
 export * from './messaging.js';
-export * from './fake-channel.js';
