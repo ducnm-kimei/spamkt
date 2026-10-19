@@ -1,7 +1,14 @@
 // Unit tests of the log redaction rules (CLAUDE.md invariant 7): sensitive keys, phone masking,
-// ids left intact, and a linear-time scan. Pure functions: no server, no external calls.
+// ids and amounts left intact, error allowlist, the arguments of a log call, and a linear-time scan.
+// Pure functions: no server, no external calls.
 import { describe, expect, it } from 'vitest';
-import { REDACTED, redact, redactLine, scrub } from '../src/platform/logger/redact.js';
+import {
+  REDACTED,
+  redact,
+  redactArgs,
+  scrub,
+  serializeError,
+} from '../src/platform/logger/redact.js';
 
 const SECRET = 'sentinel-Secret-9f3b';
 const PHONE = '0901234567';
@@ -37,6 +44,10 @@ describe('redact: sensitive keys', () => {
     'imei',
     'imeiHash',
     'zpw_enk',
+    'zpw_sek',
+    'zpsid',
+    'zps_token',
+    'ZPSID',
     'phone',
     'phoneNumber',
     'customerPhone',
@@ -120,29 +131,75 @@ describe('redact: sensitive keys', () => {
   });
 
   it('keeps booleans under sensitive keys (phoneVerified) but not strings or numbers', () => {
-    expect(redact({ phoneVerified: true, phone: PHONE, tel: 84 })).toEqual({
+    expect(redact({ phoneVerified: true, phone: PHONE, tel: 84901234567 })).toEqual({
       phoneVerified: true,
       phone: REDACTED,
       tel: REDACTED,
     });
   });
 
-  it('key-redacts message under err/error/cause when it is not a serialized Error', () => {
+  it('keeps numbers as numbers: amounts, 2^53+ ids, floats (phones in numbers only by key)', () => {
+    const big = 2 ** 60;
+    expect(redact({ amount: 84500000000, big, f: 0.0123456789, n: 84901234567 })).toEqual({
+      amount: 84500000000,
+      big,
+      f: 0.0123456789,
+      n: 84901234567,
+    });
+  });
+
+  it.each([
+    [{ key: 'zpsid', value: SECRET, domain: '.zalo.me' }],
+    [{ key: 'zpw_sek', value: SECRET }],
+    [{ name: 'session', value: SECRET }],
+    [{ key: '_zlang', value: SECRET, path: '/', domain: 'chat.zalo.me' }], // any cookie (domain)
+  ])('redacts the value of a cookie entry %j', (entry) => {
+    expect(JSON.stringify(redact({ cookies: { jar: [entry] }, jar: [entry] }))).not.toContain(
+      SECRET,
+    );
+    expect(redact(entry)).toMatchObject({ value: REDACTED });
+  });
+
+  it('keeps the value of an ordinary { key, value } pair', () => {
+    expect(redact({ key: 'locale', value: 'vi' })).toEqual({ key: REDACTED, value: 'vi' });
+    expect(redact({ name: 'branch', value: 'Q1' })).toEqual({ name: 'branch', value: 'Q1' });
+  });
+
+  it('keeps the verdicts right under key churn (phone and id keys are never cached)', () => {
+    for (let i = 0; i < 3_000; i += 1)
+      redact({ [`09${String(i).padStart(8, '0')}`]: 1, [`k${i}`]: 1 });
+    expect(redact({ password: SECRET, level: 'info', note: 'x' })).toEqual({
+      password: REDACTED,
+      level: 'info',
+      note: REDACTED,
+    });
+  });
+
+  it('key-redacts message under err/error/cause when the value is not a real Error', () => {
     const chat = `chao chi, em goi lai sau`;
     expect(redact({ error: { message: chat }, errors: [{ message: chat }], cause: chat })).toEqual({
       error: { message: REDACTED },
       errors: [{ message: REDACTED }],
       cause: chat,
     });
-    expect(redact({ err: { type: 'Error', message: chat, stack: 'no frames' } })).toEqual({
-      err: { type: 'Error', message: REDACTED, stack: 'no frames' },
+    // An error-shaped plain object (API payload, zca-js response) is not trusted, frames or not.
+    const shaped = { type: 'Error', message: chat, stack: `Error: x\n    at f (a.ts:1:1)` };
+    expect(redact({ err: shaped, error: shaped })).toEqual({
+      err: { type: 'Object', message: REDACTED, stack: shaped.stack },
+      error: { type: 'Error', message: REDACTED, stack: shaped.stack },
     });
   });
 
-  it('serializes Errors, Maps and Sets instead of turning them into {}', () => {
-    const error = new Error(`send to ${PHONE} failed`, { cause: { password: SECRET } });
+  it('serializes an Error at any key (pg detail, axios config dropped), Maps and Sets', () => {
+    const pgErr = Object.assign(new Error('duplicate key value violates unique constraint'), {
+      code: '23505',
+      detail: 'Key (email)=(lan@spa.vn) already exists',
+    });
+    const axiosErr = Object.assign(new Error(`send to ${PHONE} failed`), {
+      config: { headers: { Authorization: `Bearer ${SECRET}` }, data: '{"note":"di ung"}' },
+    });
     const out = redact({
-      error,
+      job: { pgErr, list: [axiosErr] },
       map: new Map([
         ['token', SECRET],
         [PHONE, 'x'],
@@ -150,14 +207,18 @@ describe('redact: sensitive keys', () => {
       set: new Set([PHONE]),
     });
     expect(out).toMatchObject({
-      error: { type: 'Error', message: 'send to xxx567 failed', cause: { type: 'Object' } },
+      job: {
+        pgErr: { type: 'Error', code: '23505', message: expect.any(String) },
+        list: [{ type: 'Error', message: 'send to xxx567 failed' }],
+      },
       map: { token: REDACTED, xxx567: 'x' },
       set: ['xxx567'],
     });
+    expect(JSON.stringify(out)).not.toMatch(/lan@spa|di ung|Bearer|detail|config/);
     expect(JSON.stringify(out)).not.toContain(SECRET);
   });
 
-  it('never throws from a hostile getter or toJSON', () => {
+  it('never throws from a hostile getter, toJSON or revoked Proxy', () => {
     const getter = Object.defineProperty({}, 'x', {
       enumerable: true,
       get: () => {
@@ -169,22 +230,14 @@ describe('redact: sensitive keys', () => {
         throw new Error('toJSON');
       },
     };
-    expect(redact({ a: getter, b: toJSON, c: 1 })).toEqual({
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    expect(redact({ a: getter, b: toJSON, c: 1, d: proxy, err: proxy })).toEqual({
       a: '[Unserializable]',
       b: '[Unserializable]',
       c: 1,
-    });
-  });
-
-  it('keeps message and stack of serialized errors, scrubbed', () => {
-    const err = { type: 'Error', message: `no ${PHONE}`, stack: `Error: no ${PHONE}\n    at f` };
-    expect(redact({ err: { ...err, cause: err } })).toEqual({
-      err: {
-        type: 'Error',
-        message: 'no xxx567',
-        stack: 'Error: no xxx567\n    at f',
-        cause: { type: 'Error', message: 'no xxx567', stack: 'Error: no xxx567\n    at f' },
-      },
+      d: '[Unserializable]',
+      err: { type: 'Unserializable' },
     });
   });
 
@@ -201,12 +254,30 @@ describe('redact: sensitive keys', () => {
     });
   });
 
-  it('masks phone numbers given as numbers, keeps other numbers, truncates cycles', () => {
-    const cyclic: Record<string, unknown> = { n: 84901234567, f: 0.0123456789 };
+  it('truncates cycles and deep values', () => {
+    const cyclic: Record<string, unknown> = { n: 1 };
     cyclic.self = cyclic;
-    const out = redact({ cyclic }) as Record<string, unknown>;
-    expect(out.cyclic).toMatchObject({ n: 'xxx567', f: 0.0123456789, self: { n: 'xxx567' } });
-    expect(JSON.stringify(out)).toContain('[Truncated]');
+    expect(JSON.stringify(redact({ cyclic }))).toContain('[Truncated]');
+  });
+});
+
+describe('serializeError', () => {
+  it('decides "real Error" by instanceof when logged: a frameless Error keeps its message', () => {
+    const error = new Error(`no Zalo user ${PHONE}`);
+    error.stack = undefined; // Error.stackTraceLimit = 0, a replaced or remote stack
+    expect(serializeError(error)).toMatchObject({ type: 'Error', message: 'no Zalo user xxx567' });
+    expect(serializeError({ message: 'x', stack: 'Error: x\n    at f' })).toMatchObject({
+      type: 'Object',
+      message: REDACTED,
+    });
+  });
+
+  it('cuts Drizzle params out of message and stack, keeping the frames', () => {
+    const error = new Error(`Failed query: select $1, $2\nparams: lan@spa.vn,${PHONE}`);
+    const out = serializeError(error);
+    expect(out.message).toBe('Failed query: select $1, $2');
+    expect(out.stack).toMatch(/^Error: Failed query: select \$1, \$2\n\s+at /);
+    expect(JSON.stringify(out)).not.toMatch(/lan@spa|params|xxx567|0901234567/);
   });
 
   it('documents the accepted exception: secrets inside an error message are not redacted', () => {
@@ -214,6 +285,66 @@ describe('redact: sensitive keys', () => {
     const error = new Error(`connect failed token=${SECRET} for ${PHONE}`);
     const out = redact({ err: error }) as { err: { message: string } };
     expect(out.err.message).toBe(`connect failed token=${SECRET} for xxx567`);
+  });
+
+  it('never throws, and returns its own result unchanged (serializers.err after redact)', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    expect(serializeError(proxy)).toEqual({ type: 'Unserializable' });
+    const once = serializeError(new Error('x'));
+    expect(serializeError(once)).toBe(once);
+    expect(redact({ logged: once })).toEqual({ logged: once }); // its message is not re-redacted
+    expect(serializeError(`thrown ${PHONE}`)).toEqual({ type: 'string', message: 'thrown xxx567' });
+  });
+});
+
+describe('redactArgs: one log call', () => {
+  const ERR = new Error(`boom ${PHONE}`);
+
+  it.each([
+    ['%s with an Error', ['send failed: %s', ERR], 'send failed: Error: boom xxx567'],
+    ['%o with an Error', ['send failed: %o', ERR], "send failed: 'Error: boom xxx567'"],
+    [
+      '%j with an object',
+      ['send %j', { phone: PHONE, to: PHONE }],
+      `send {"phone":"${REDACTED}","to":"xxx567"}`,
+    ],
+    ['%d', ['%d retries', 3], '3 retries'],
+    [
+      'extra args',
+      ['sent to', PHONE, { cookie: SECRET }],
+      `sent to xxx567 { cookie: '${REDACTED}' }`,
+    ],
+    ['a list of phones', [`to 0901234567,0912345678;0987654321`], 'to xxx567,xxx678;xxx321'],
+    ['a non-string first argument', [84901234567], 'xxx567'],
+    ['%% and a literal %s without args', ['100%% %s'], '100%% %s'],
+  ])('formats %s', (_name, args, msg) => {
+    expect(redactArgs(args)).toEqual([{}, msg]);
+  });
+
+  it('turns an Error-only call into err + its masked message (pino would copy the raw one)', () => {
+    const [fields, msg] = redactArgs([ERR]);
+    expect(msg).toBe('boom xxx567');
+    expect(fields.err).toMatchObject({ type: 'Error', message: 'boom xxx567' });
+    expect(redactArgs([{ err: ERR }])[1]).toBe('boom xxx567');
+    expect(redactArgs([{ err: ERR }, undefined])[1]).toBe('boom xxx567');
+    expect(redactArgs([{ err: { message: 'sdk text' } }])[1]).toBe(REDACTED);
+  });
+
+  it('redacts the merging object and keeps an explicit msg', () => {
+    expect(redactArgs([{ phone: PHONE, n: 1 }, 'saved %s', PHONE])).toEqual([
+      { phone: REDACTED, n: 1 },
+      'saved xxx567',
+    ]);
+    expect(redactArgs([undefined, 'x'])).toEqual([{}, 'x']);
+    expect(redactArgs([])).toEqual([{}]);
+  });
+
+  it('never throws on a hostile merging object or argument', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    expect(redactArgs([proxy])).toEqual([{ data: '[Unserializable]' }]);
+    expect(redactArgs([{}, 'x %j', proxy])).toEqual([{}, 'x "[Unserializable]"']);
   });
 });
 
@@ -233,51 +364,65 @@ describe('scrub: phone numbers in free text', () => {
     ['0901 234 567', 'xxx567'],
     ['028 3812 3456', 'xxx456'],
     ['+84 28 3812 3456', 'xxx456'],
+    // 4-2-2-2 grouping and lists: every number is masked.
+    ['0901 23 45 67', 'xxx567'],
+    ['0901.23.45.67', 'xxx567'],
+    ['0901-23-45-67', 'xxx567'],
+    ['0901234567,0912345678', 'xxx567,xxx678'],
+    ['0901234567, 0912345678; 0987654321', 'xxx567, xxx678; xxx321'],
+    ['0901234567;0912345678', 'xxx567;xxx678'],
+    ['0901234567:0912345678', 'xxx567:xxx678'],
+    ['Khách 0901234567 đặt lịch', 'Khách xxx567 đặt lịch'],
+    ['gọi 0901 23 45 67 đã nghe', 'gọi xxx567 đã nghe'],
+    // Left intact: ids, dates, floats, amounts.
     ['f0123456-7890-7abc-8def-0123456789ab', 'f0123456-7890-7abc-8def-0123456789ab'],
     ['84123456-7890-7abc-8def-0123456789ab', '84123456-7890-7abc-8def-0123456789ab'],
     ['09-10-2026 12:34', '09-10-2026 12:34'],
+    ['09.10.2026 08:30', '09.10.2026 08:30'],
     ['0190f3e2-7a1b-7c3d-8e4f-01234567890a', '0190f3e2-7a1b-7c3d-8e4f-01234567890a'],
     ['0.0123456789', '0.0123456789'],
+    ['1,0901234567', '1,xxx567'],
     ['hex 0123456789abcdef', 'hex 0123456789abcdef'],
     ['hash deadbeef0123456789', 'hash deadbeef0123456789'],
     ['token bk7Qz2xLm9Pw4Rt8Yv3Nc6Hd', 'token bk7Qz2xLm9Pw4Rt8Yv3Nc6Hd'],
     ['ULID 01ARZ3NDEKTSV4RRFFQ69G5FAV', 'ULID 01ARZ3NDEKTSV4RRFFQ69G5FAV'],
     ['msgId 7461234567890', 'msgId 7461234567890'],
+    ['zalo uid 8412345678901234567', 'zalo uid 8412345678901234567'],
     ['at 1760000000000 ms', 'at 1760000000000 ms'],
     ['id 01928374-5612-7abc-8def-0123456789ab', 'id 01928374-5612-7abc-8def-0123456789ab'],
     ['id 0190F3E2-7A1B-7C3D-8E4F-123456789ABC', 'id 0190F3E2-7A1B-7C3D-8E4F-123456789ABC'],
     ['at f (/repo/a.ts:123:45)', 'at f (/repo/a.ts:123:45)'],
     ['2026-10-19T06:12:20.215Z', '2026-10-19T06:12:20.215Z'],
+    ['84.500.000.000đ', '84.500.000.000đ'],
+    ['84.500.000.000 đ', '84.500.000.000 đ'],
+    ['84.500.000.000 ₫', '84.500.000.000 ₫'],
+    ['84.500.000.000 VND', '84.500.000.000 VND'],
+    ['84.500.000.000 đồng', '84.500.000.000 đồng'],
+    ['1.084.500.000đ', '1.084.500.000đ'],
+    ['84.500.000.000.000đ', '84.500.000.000.000đ'],
+    ['08.450.000.000 đ', '08.450.000.000 đ'],
   ])('%s → %s', (text, expected) => {
     expect(scrub(text)).toBe(expected);
   });
 
+  const timed = (fn: () => unknown) => {
+    const started = performance.now();
+    fn();
+    return performance.now() - started;
+  };
+
   it.each([
     ['digits', '0'.repeat(1 << 20)],
     ['grouped digits', '09 '.repeat(350_000)],
+    ['4-digit groups', '0901 '.repeat(210_000)],
     ['words', 'a-'.repeat(1 << 19)],
     ['phone numbers', `${PHONE} `.repeat(95_000)],
+    ['a phone list', `${PHONE},`.repeat(95_000)],
+    ['amounts', '84.500.000.000đ '.repeat(65_000)],
   ])('scrubs 1 MB of %s in well under 100 ms (linear scan)', (_name, text) => {
-    const timed = (fn: () => unknown) => {
-      const started = performance.now();
-      fn();
-      return performance.now() - started;
-    };
     expect(timed(() => scrub(text))).toBeLessThan(100);
-    // The whole path of one log line: parse, walk, scrub, serialize.
-    expect(timed(() => redactLine(JSON.stringify({ msg: text })))).toBeLessThan(100);
-  });
-});
-
-describe('redactLine', () => {
-  it('redacts a serialized pino line and keeps it one JSON line', () => {
-    const line = `${JSON.stringify({ level: 'info', msg: `goi ${PHONE}`, cookie: SECRET })}\n`;
-    const out = redactLine(line);
-    expect(out.endsWith('\n')).toBe(true);
-    expect(JSON.parse(out)).toEqual({ level: 'info', msg: 'goi xxx567', cookie: REDACTED });
-  });
-
-  it('masks phones in a line that is not JSON', () => {
-    expect(redactLine(`plain ${PHONE}\n`)).toBe('plain xxx567\n');
+    // The whole path of one log call: the merging object walked, or the message formatted.
+    expect(timed(() => redactArgs([{ nested: [text] }]))).toBeLessThan(100);
+    expect(timed(() => redactArgs(['%s', text]))).toBeLessThan(100);
   });
 });

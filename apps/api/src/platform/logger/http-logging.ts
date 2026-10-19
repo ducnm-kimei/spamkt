@@ -1,7 +1,7 @@
 // Structured JSON logging (pino) and request correlation (definition-of-done §2, invariant 7). Access
 // lines: method, route pattern, status, duration (never raw paths, queries, headers, bodies); every
 // line of a request has its `requestId`; errors pass serializeError's allowlist. The DB password is
-// a function in ApiConfig (never serialized). Each line then passes redactLine() (redact.ts).
+// a function in ApiConfig (never serialized). Every call is redacted before pino sees it (redact.ts).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { IncomingMessage, ServerResponse } from 'node:http';
@@ -10,40 +10,13 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { type DestinationStream, type Logger, pino } from 'pino';
 import { pinoHttp } from 'pino-http';
 import type { LogLevel } from '../config/config.module.js';
-import { redact, redactLine } from './redact.js';
+import { isError, redactArgs, scrub, serializeError } from './redact.js';
 
 export type { DestinationStream, Logger } from 'pino';
 
 export const REQUEST_ID_HEADER = 'X-Request-Id';
 /** Accepted incoming ids: one value, 1–128 visible characters from a safe set (no spaces/commas). */
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
-
-const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
-const PARAMS = '\nparams:';
-
-/** Allowlist for any thrown value (Error, plain object, non-Error cause, primitive): type, message,
- * stack, string code, causes; pg `detail`, SDK `config`, Drizzle's `params` (also cut out of its
- * message and stack) are dropped. Never throws (revoked Proxy, getter). */
-export function serializeError(value: unknown, depth = 0): Record<string, unknown> {
-  if (Object(value) !== value) return { type: typeof value, message: str(value) };
-  try {
-    const type =
-      value instanceof Error ? value.name : String(Object(value).constructor?.name ?? 'Object');
-    if (depth >= 4) return { type };
-    const { message, stack, code, cause } = value as Record<string, unknown>;
-    const nested = (e: unknown) => serializeError(e, depth + 1);
-    const full = str(message) ?? '';
-    const short = full.split(PARAMS)[0] ?? ''; // Drizzle: `Failed query: <sql>\nparams: <values>`
-    const trace = str(stack)?.replace(full.slice(short.length), '').split(PARAMS)[0]; // and stack
-    return {
-      ...{ type, message: str(message) && short, stack: trace, code: str(code) },
-      cause: cause === undefined ? undefined : nested(cause),
-      errors: value instanceof AggregateError ? value.errors.slice(0, 10).map(nested) : undefined,
-    };
-  } catch {
-    return { type: 'Unserializable' };
-  }
-}
 
 /** stdout, buffered: flushed by pino on exit, by loggerModule on a signal. */
 export const stdoutDestination = () => pino.destination({ dest: 1, sync: false });
@@ -83,18 +56,11 @@ export function createLogger(
       timestamp: pino.stdTimeFunctions.isoTime,
       formatters: { level: (label) => ({ level: label }) },
       serializers: { err: serializeError },
+      // Before pino reads anything: a redacted merging object and a finished, masked `msg`.
       hooks: {
-        // Objects interpolated by %j/%o/%O end up as text in `msg`: their keys are redacted here,
-        // once (Errors serialized, Maps/Sets converted, never throws); streamWrite then only
-        // phone-masks that text. Strings and the merging object are left to streamWrite.
         logMethod(args, method) {
-          const safe = args.map((a: unknown, i) =>
-            i > 0 && typeof a === 'object' ? redact(a) : a,
-          );
-          method.apply(this, safe as Parameters<typeof method>);
+          method.apply(this, redactArgs(args) as Parameters<typeof method>);
         },
-        // Every final line: merging object, `msg` and serialized errors included.
-        streamWrite: redactLine,
       },
     },
     destination,
@@ -142,7 +108,9 @@ export function requestLogging(logger: Logger): RequestHandler[] {
     customAttributeKeys: { reqId: 'requestId', responseTime: 'durationMs' },
     genReqId: (req, res) => {
       const incoming = req.headers['x-request-id'];
-      const ok = typeof incoming === 'string' && REQUEST_ID.test(incoming);
+      // A phone-shaped id is refused: child bindings (requestId) bypass redaction.
+      const ok =
+        typeof incoming === 'string' && REQUEST_ID.test(incoming) && scrub(incoming) === incoming;
       const id = ok ? incoming : randomUUID();
       res.setHeader(REQUEST_ID_HEADER, id);
       return id;
@@ -179,8 +147,8 @@ export class NestPinoLogger implements LoggerService {
   fatal = (message: unknown, ...params: unknown[]) => this.write('fatal', message, params);
 
   /** As Nest's ConsoleLogger: 2+ args → a trailing string is the context; error() then takes a
-   * trailing stack (string/undefined) or (message, stack). Other args are kept as `params`; objects
-   * (message or params) pass serializeError's allowlist, never raw. */
+   * trailing stack (string/undefined) or (message, stack). Other args are kept as `params`, an
+   * object message as `err` (an Error) or `data`; all redacted like any merging object. */
   private write(level: Level, message: unknown, rest: unknown[]) {
     const args = [message, ...rest];
     const fields: Record<string, unknown> = {};
@@ -189,13 +157,12 @@ export class NestPinoLogger implements LoggerService {
     if (level === 'error' && args.length > 1 && typeof (args.at(-1) ?? '') === 'string') {
       fields.stack = args.pop();
     }
-    const object = (v: unknown) => Object(v) === v;
     const params = args.slice(1).filter((p) => p !== undefined);
-    if (params.length > 0) fields.params = params.map((p) => (object(p) ? serializeError(p) : p));
-    if (object(message)) fields.err = message; // through the `err` serializer
+    if (params.length > 0) fields.params = params;
+    const object = Object(message) === message;
+    if (object) fields[isError(message) ? 'err' : 'data'] = message;
     const quiet = level === 'info' ? NEST_BOOTSTRAP : /^ExceptionHandler$/;
     if (quiet.test(String(fields.context))) level = 'debug';
-    const msg = object(message) ? (str(serializeError(message).message) ?? '') : String(message);
-    (requestScope.getStore() ?? this.logger)[level](fields, msg);
+    (requestScope.getStore() ?? this.logger)[level](fields, object ? undefined : String(message));
   }
 }

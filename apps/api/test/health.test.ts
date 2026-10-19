@@ -38,9 +38,8 @@ import {
   createLogger,
   NestPinoLogger,
   REQUEST_ID_HEADER,
-  serializeError,
 } from '../src/platform/logger/http-logging.js';
-import { REDACTED } from '../src/platform/logger/redact.js';
+import { REDACTED, serializeError } from '../src/platform/logger/redact.js';
 import { onFreshConnection } from './support/db.js';
 
 // Explicit configuration: tests never depend on the ambient DB_* of the container.
@@ -247,7 +246,7 @@ describe('bootstrap: main()', () => {
     });
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(out.parsed().filter((l) => l.level !== 'info')).toMatchObject([
-      { level: 'fatal', msg: 'startup failed', err: { message: `broken provider ${PHONE}` } },
+      { level: 'fatal', msg: 'startup failed', err: { message: 'broken provider xxx567' } },
     ]);
   });
 
@@ -519,6 +518,13 @@ describe('HTTP platform', () => {
       expect(res.headers.get(REQUEST_ID_HEADER)).toMatch(UUID);
     });
 
+    it('replaces a phone-shaped incoming id (child bindings are not redacted)', async () => {
+      for (const id of [PHONE, '84901234567', 'call-0901234567']) {
+        const res = await fetch(`${baseUrl}/healthz`, { headers: { 'X-Request-Id': id } });
+        expect(res.headers.get(REQUEST_ID_HEADER)).toMatch(UUID);
+      }
+    });
+
     it('replaces a repeated header', async () => {
       const headers = new Headers([
         ['X-Request-Id', 'one'],
@@ -674,6 +680,31 @@ describe('HTTP platform', () => {
       expect(own.lines.join('')).not.toContain(SECRET);
     });
 
+    it('prints an Error given to %s as "Error: message", masked', () => {
+      const own = capture();
+      const logger = createLogger('info', own);
+      logger.error('send failed: %s', new Error(`no Zalo user ${PHONE}`));
+      expect(own.parsed()[0]?.msg).toBe('send failed: Error: no Zalo user xxx567');
+    });
+
+    it('never logs a pg error detail (an email) given as a param or under any key', () => {
+      const own = capture();
+      const logger = createLogger('info', own);
+      const pgErr = Object.assign(new Error('duplicate key value violates unique constraint'), {
+        code: '23505',
+        detail: 'Key (email)=(lan@spa.vn) already exists',
+        where: `SQL function for ${PHONE}`,
+      });
+      new NestPinoLogger(logger).error('insert failed', pgErr);
+      logger.warn({ error: pgErr, job: { cause: pgErr } }, 'retrying');
+      logger.warn('insert failed %j', pgErr);
+      expect(own.lines).toHaveLength(3);
+      expect(own.lines.join('')).not.toMatch(/lan@spa|"detail"|"where"/);
+      expect(own.lines.join('')).not.toContain(PHONE);
+      expect(own.parsed()[0]).toMatchObject({ params: [{ type: 'Error', code: '23505' }] });
+      expect(own.parsed()[1]).toMatchObject({ error: { code: '23505' }, job: { cause: {} } });
+    });
+
     it.each([
       ['ULID', '01ARZ3NDEKTSV4RRFFQ69G5FAV'],
       ['W3C trace id', '4bf92f3577b34da6a3ce929d0e0e4736'],
@@ -705,12 +736,12 @@ describe('HTTP platform', () => {
       expect(serializeError(error)).toMatchObject({
         type: 'Error',
         message: 'outer',
-        cause: { type: 'Object', message: 'inner', code: 'E1' },
+        cause: { type: 'Object', message: REDACTED, code: 'E1' }, // not a real Error
       });
       expect(JSON.stringify(serializeError(error))).not.toContain(SECRET);
       expect(serializeError(`thrown ${PHONE}`)).toEqual({
         type: 'string',
-        message: `thrown ${PHONE}`,
+        message: 'thrown xxx567',
       });
       expect(serializeError(42)).toEqual({ type: 'number' });
       const hostile = new Proxy(
@@ -758,7 +789,7 @@ describe('HTTP platform', () => {
       const { proxy, revoke } = Proxy.revocable({}, {});
       revoke();
       expect(() => new NestPinoLogger(createLogger('info', own)).error(proxy)).not.toThrow();
-      expect(own.parsed()).toMatchObject([{ level: 'error', err: { type: 'Unserializable' } }]);
+      expect(own.parsed()).toMatchObject([{ level: 'error', data: '[Unserializable]' }]);
     });
 
     it.each([
@@ -766,13 +797,13 @@ describe('HTTP platform', () => {
       ['log', ['a', 'Ctx'], { msg: 'a', context: 'Ctx' }],
       ['log', ['a', 'b-1'], { msg: 'a', context: 'b-1' }], // as ConsoleLogger: trailing string
       ['log', ['a', 42, 'Ctx'], { msg: 'a', params: [42], context: 'Ctx' }],
-      ['log', ['a', { id: 7 }], { msg: 'a', params: [{ type: 'Object' }] }], // the allowlist
+      ['log', ['a', { id: 7, phone: PHONE }], { msg: 'a', params: [{ id: 7, phone: REDACTED }] }],
       ['error', ['upload failed', new Error('x')], { params: [{ type: 'Error', message: 'x' }] }],
       ['error', [new Error('boom')], { msg: 'boom', err: { type: 'Error', message: 'boom' } }],
       [
         'warn',
         [{ message: 'sdk', config: { headers: { authorization: SECRET } } }],
-        { msg: 'sdk', err: { type: 'Object', message: 'sdk' } },
+        { data: { message: REDACTED, config: { headers: { authorization: REDACTED } } } },
       ],
       ['warn', ['a', 'b', 'Ctx'], { msg: 'a', params: ['b'], context: 'Ctx' }],
       ['log', ['a', undefined, 'Ctx'], { msg: 'a', context: 'Ctx' }],
