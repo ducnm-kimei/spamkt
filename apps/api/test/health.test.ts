@@ -35,11 +35,7 @@ import type { Request, Response } from 'express';
 import { ConfigError, type Env, loadApiConfig } from '../src/platform/config/config.module.js';
 import { DbAccessError, withTenant } from '../src/platform/db/index.js';
 import { ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
-import {
-  declareLogContexts,
-  NestLogger,
-  REQUEST_ID_HEADER,
-} from '../src/platform/logger/http-logging.js';
+import { NestLogger, REQUEST_ID_HEADER } from '../src/platform/logger/http-logging.js';
 import { createLogger, errorFields, LOG, type LogFields, UNMATCHED_ROUTE } from '@spamkt/logger';
 import { onFreshConnection, spyPoolErrorListener } from './support/db.js';
 
@@ -242,7 +238,7 @@ describe('bootstrap: main()', () => {
     expect(out.parsed()).toMatchObject([{ level: 'fatal', msg: 'startup failed' }]);
   });
 
-  it('logs a failed NestFactory.create as fatal, by type and frames only', async () => {
+  it('logs a failed NestFactory.create as fatal, by type only (no stack)', async () => {
     const out = capture();
     const exit = vi.fn();
     await main({
@@ -255,8 +251,9 @@ describe('bootstrap: main()', () => {
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(out.parsed().filter((l) => l.level !== 'info')).toMatchObject([
       { level: 'error', msg: 'nest.exception', context: 'ExceptionHandler' },
-      { level: 'fatal', msg: 'startup failed', err: { errorType: 'Error', stack: /^at / } },
+      { level: 'fatal', msg: 'startup failed', err: { errorType: 'Error' } },
     ]);
+    checked(out.lines); // no stack key, no frame text
     expect(out.lines.join('')).not.toMatch(new RegExp(`${PHONE}|broken provider`));
   });
 
@@ -379,15 +376,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 /** A fixed UUID per name: request ids sent as X-Request-Id (only UUIDs are accepted). */
 const rids = new Map<string, string>();
 const rid = (name: string): string => rids.get(name) ?? (rids.set(name, randomUUID()), rid(name));
-declareLogContexts('Probe', 'Ctx'); // the app contexts of these tests
 /** Every key a log line may have (@spamkt/logger), plus pino's own. */
 const LINE_KEYS = new Set([
   ...['level', 'time', 'msg', 'service', 'droppedFields'],
   ...['requestId', 'tenantId', 'userId', 'route', 'method', 'statusCode', 'durationMs', 'code'],
   ...['context', 'event', 'port', 'count', 'variables', 'err'],
 ]);
-const ERR_KEYS = new Set(['errorType', 'code', 'stack', 'causes']);
-const FRAME_LINE = /^at (?:[\w$.<>[\] ]+ \()?(?:node:|file:\/\/|\/)[\w./@+~-]+:\d+:\d+\)?$/;
+const ERR_KEYS = new Set(['errorType', 'code', 'causes']);
+/** A stack or any frame of one (`at f (/app/f.js:1:1)`, `node:internal/...`): never logged. */
+const STACK_TEXT = /"stack"|\bat [\w$.<>]+ \(|\.[cm]?[jt]s:\d+:\d+|node:internal/;
 /** Asserts the allowlist shape of every captured line; returns them parsed. */
 const checked = (lines: string[]) =>
   lines.map((text) => {
@@ -396,15 +393,13 @@ const checked = (lines: string[]) =>
     expect(Object.values(LOG)).toContain(line.msg);
     const err = (line.err ?? {}) as Record<string, unknown>;
     expect(Object.keys(err).filter((k) => !ERR_KEYS.has(k))).toEqual([]);
-    for (const frame of String(err.stack ?? 'at /x:1:1').split('\n')) {
-      expect(frame).toMatch(FRAME_LINE);
-    }
+    expect(text).not.toMatch(STACK_TEXT);
     return line;
   });
 
 @Controller('probe')
 class ProbeController {
-  private readonly log = new Logger('Probe');
+  private readonly log = new Logger('ProbeController');
 
   @Get('log')
   logged() {
@@ -517,8 +512,8 @@ describe('NestLogger: no leak through Nest/application Logger calls', () => {
     ['error(err.message, err.stack)', (n) => n.error(drizzleLike.message, drizzleLike.stack)],
     ['text with context', (n) => n.warn(`retry ${PHONE} for lan@spa.vn`, 'Zalo')],
     ['object message', (n) => n.log({ user: { phone: PHONE, password: SECRET } })],
-    ['%j-style args', (n) => n.log('to %j', { phone: PHONE, id: 1n }, 'Ctx')],
-    ['cyclic param', (n) => n.error('x', cyclic, 'Ctx')],
+    ['%j-style args', (n) => n.log('to %j', { phone: PHONE, id: 1n }, 'CustomerService')],
+    ['cyclic param', (n) => n.error('x', cyclic, 'CustomerService')],
     ['revoked Proxy', (n) => n.error(revocable.proxy)],
   ])('%s: no sentinel reaches the log, nothing throws', (_name, call) => {
     const own = capture();
@@ -564,7 +559,7 @@ describe('HTTP platform', () => {
       const res = await fetch(`${baseUrl}/probe/log`);
       const id = res.headers.get(REQUEST_ID_HEADER) ?? '';
       expect(id).toMatch(UUID);
-      expect(linesOf(id).filter((l) => l.context === 'Probe')).toMatchObject([
+      expect(linesOf(id).filter((l) => l.context === 'ProbeController')).toMatchObject([
         { level: 'info', msg: 'nest.log' },
         { level: 'info', msg: 'nest.log', err: { errorType: 'Object' } },
         { level: 'warn', msg: 'nest.log', err: { errorType: 'Object' } },
@@ -686,22 +681,21 @@ describe('HTTP platform', () => {
   describe('Nest logger', () => {
     it.each([
       ['log', ['a'], { level: 'info', msg: 'nest.log' }],
-      ['log', ['a', 'Ctx'], { msg: 'nest.log', context: 'Ctx' }],
+      ['log', ['a', 'CustomerService'], { msg: 'nest.log', context: 'CustomerService' }],
       ['log', ['a', 'b-1'], { msg: 'nest.log', droppedFields: 1 }], // not a context: dropped
-      // A trailing letters-only argument that is not a declared context is free text: dropped.
+      // A trailing argument that is not a class-name context may be a username: dropped.
       ['warn', ['login failed', 'nguyenthilan'], { msg: 'nest.log', droppedFields: 1 }],
+      ['warn', ['login failed', 'NguyenVanA'], { msg: 'nest.log', droppedFields: 1 }],
+      ['warn', ['login failed', 'Service'], { droppedFields: 1 }], // no class-name prefix
       ['error', ['bad token', 'bkQzxLmPwRtYvNcHd'], { droppedFields: 1 }],
-      ['log', ['a', 42, 'Ctx'], { context: 'Ctx' }],
+      ['log', ['a', 42, 'CustomerService'], { context: 'CustomerService' }],
       ['log', ['a', { id: 7 }], { err: { errorType: 'Object' } }],
       ['error', ['upload failed', new TypeError('x')], { err: { errorType: 'TypeError' } }],
       ['error', [new Error('boom')], { level: 'error', err: { errorType: 'Error' } }],
-      [
-        'error',
-        ['a', 'Error: x\n    at f (/app/f.js:1:1)'],
-        { err: { stack: 'at f (/app/f.js:1:1)' } },
-      ],
-      ['error', ['a', undefined, 'Ctx'], { context: 'Ctx' }],
-      ['verbose', ['a', 'Ctx'], { level: 'trace', context: 'Ctx' }],
+      // A stack string is text: dropped (checked() asserts no frame reaches the line).
+      ['error', ['a', 'Error: x\n    at f (/app/f.js:1:1)'], { msg: 'nest.log', droppedFields: 1 }],
+      ['error', ['a', undefined, 'CustomerService'], { context: 'CustomerService' }],
+      ['verbose', ['a', 'CustomerService'], { level: 'trace', context: 'CustomerService' }],
     ] as const)(
       'NestLogger.%s(%j): level, context and error fields only',
       (level, args, expected) => {
@@ -709,8 +703,19 @@ describe('HTTP platform', () => {
         const [message, ...rest] = args as readonly unknown[];
         new NestLogger(createLogger('trace', own))[level](message, ...rest);
         expect(checked(own.lines)).toMatchObject([expected]);
+        if (!('err' in expected)) expect(checked(own.lines)[0]).not.toHaveProperty('err');
       },
     );
+
+    it("keeps Logger('CustomerService'); a context-less Logger's username argument is dropped", () => {
+      new Logger('CustomerService').warn('login failed for', 'NguyenVanA');
+      new Logger().warn('login failed', 'NguyenVanA');
+      expect(checked(out.lines)).toMatchObject([
+        { level: 'warn', msg: 'nest.log', context: 'CustomerService' },
+        { level: 'warn', msg: 'nest.log', droppedFields: 1 },
+      ]);
+      expect(out.lines.join('')).not.toContain('NguyenVanA');
+    });
 
     it("maps Nest's own lines by context; bootstrap chatter is debug, warnings stay", () => {
       const own = capture();
@@ -741,7 +746,7 @@ describe('HTTP platform', () => {
       await onFreshConnection((query) => query('SELECT pg_terminate_backend($1)', [pid]));
     };
 
-    it('keeps an error as type, stable code, frame locations and cause types/codes', async () => {
+    it('keeps an error as type, stable code and cause types/codes, never a stack', async () => {
       const failure: unknown = await withTenant(randomUUID(), (tx) =>
         tx.execute(sql`SELECT ${'lan@spa.vn'}::text, ${PHONE}::text, 1 / 0`),
       ).catch((error: unknown) => error);
@@ -749,9 +754,10 @@ describe('HTTP platform', () => {
       const fields = errorFields(failure);
       expect(fields).toMatchObject({
         errorType: 'DrizzleQueryError',
-        stack: expect.stringMatching(/^at /),
         causes: [{ errorType: 'DatabaseError', code: '22012' }],
       });
+      expect(fields).not.toHaveProperty('stack');
+      expect(JSON.stringify(fields)).not.toMatch(STACK_TEXT);
       expect(JSON.stringify(fields)).not.toMatch(new RegExp(`lan@spa|${PHONE}|division|SELECT`));
       let deep: unknown = 'root';
       for (let i = 0; i < 10; i++) deep = new Error(`level ${i}`, { cause: deep });
@@ -940,12 +946,13 @@ describe('HTTP platform', () => {
       expect(switchToHttp).not.toHaveBeenCalled();
     });
 
-    it('logs 5xx as error type, code and frames with the requestId; 4xx without', async () => {
+    it('logs 5xx as error type and code with the requestId, no stack; 4xx without', async () => {
       await fetch(`${baseUrl}/probe/sql`, { headers: { 'X-Request-Id': rid('req-500') } });
       expect(linesOf(rid('req-500')).find((l) => l.msg === 'request failed')).toMatchObject({
         ...{ level: 'error', code: 'INTERNAL_ERROR' },
-        err: { errorType: 'Error', code: '23505', stack: expect.stringMatching(/^at /) },
+        err: { errorType: 'Error', code: '23505' },
       });
+      expect(JSON.stringify(linesOf(rid('req-500')))).not.toMatch(STACK_TEXT);
       expect(out.lines.join('')).not.toMatch(/duplicate key|SELECT|Key \(phone\)/);
       expect(accessLine(rid('req-500'))).toMatchObject({ level: 'error', statusCode: 500 });
 

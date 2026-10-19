@@ -75,7 +75,6 @@ export function requestLogging(logger: AppLogger) {
   };
 }
 
-const STACK = /\n\s+at /;
 /** Nest's own lines, by context: bootstrap chatter is debug; no Nest text is ever kept. */
 const NEST: Record<string, [LogMessage, Level?]> = {
   InstanceLoader: [LOG.nestBootstrap, 'debug'],
@@ -86,18 +85,16 @@ const NEST: Record<string, [LogMessage, Level?]> = {
   ExceptionHandler: [LOG.nestException], // bootstrap failures (NestFactory)
   ExceptionsHandler: [LOG.nestException], // BaseExceptionFilter
 };
-/** Contexts the app's `new Logger(context)` may use, beyond Nest's own (NEST). */
-const APP_CONTEXTS = new Set<string>();
-/** Declares app Logger contexts (fixed class names); any other context is dropped, as it may be a
- * trailing message argument (`logger.warn('login failed', username)`), i.e. free text. */
-export function declareLogContexts(...names: string[]): void {
-  for (const name of names) APP_CONTEXTS.add(name);
-}
+/** An app `new Logger(context)` context: a class name such as `CustomerService` (owner, 20/10). Any
+ * other trailing string is dropped, as it may be a message argument (`logger.warn('login failed',
+ * username)`), i.e. free text. */
+const APP_CONTEXT =
+  /^[A-Z][A-Za-z]{2,40}(?:Service|Controller|Module|Processor|Gateway|Guard|Filter|Repository|Interceptor)$/;
 const isContext = (v: unknown): v is string =>
-  typeof v === 'string' && (Object.hasOwn(NEST, v) || APP_CONTEXTS.has(v));
+  typeof v === 'string' && (Object.hasOwn(NEST, v) || APP_CONTEXT.test(v));
 
-/** Nest LoggerService: keeps the context, the level and error fields of an Error/object argument
- * (or frames of a stack string, as in `logger.error(err.message, err.stack)`); text is dropped. */
+/** Nest LoggerService: keeps the context, the level and the type/code of an Error/object argument;
+ * any text (a message, a stack string as in `logger.error(err.message, err.stack)`) is dropped. */
 export class NestLogger implements LoggerService {
   constructor(private readonly logger: AppLogger) {}
 
@@ -110,19 +107,17 @@ export class NestLogger implements LoggerService {
 
   private write(level: Level, args: unknown[]) {
     const last = args.length > 1 ? args.at(-1) : undefined;
-    const text = typeof last === 'string' && !STACK.test(last);
     const context = isContext(last) ? last : undefined;
-    const thrown = args.find((a) => Object(a) === a || (typeof a === 'string' && STACK.test(a)));
-    const err = typeof thrown === 'string' ? { stack: thrown } : thrown;
+    const err = args.find((a) => Object(a) === a);
     const [msg, quiet] = (context && Object.hasOwn(NEST, context) && NEST[context]) || [
       LOG.nestLog,
     ];
-    // An undeclared trailing string is dropped and counted (null fails the context rule).
-    const fields = { context: context ?? (text ? null : undefined), err } as LogFields;
+    // Any other trailing string is dropped and counted (null fails the context rule).
+    const fields = { context: context ?? (typeof last === 'string' ? null : undefined), err };
     (requestScope.getStore() ?? this.logger).write(
       level === 'info' ? (quiet ?? level) : level,
       msg,
-      fields,
+      fields as LogFields,
     );
   }
 }

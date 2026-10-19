@@ -1,7 +1,7 @@
 // Every API error is an RFC 9457 problem (definition-of-done §4) with a stable `code`: an explicit
 // business code (`new ConflictException({ code: 'SLOT_TAKEN', detail })`) or one from the status.
 // `detail` only accompanies such a code on a 4xx; framework messages, stacks, SQL and 5xx messages
-// are never sent. Unknown errors are 500 INTERNAL_ERROR, logged server side (type, code, stack frames).
+// are never sent. Unknown errors are 500 INTERNAL_ERROR, logged server side (type and code).
 import { STATUS_CODES } from 'node:http';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
 import type { Request, Response } from 'express';
