@@ -36,7 +36,6 @@ import {
   NestPinoLogger,
   REQUEST_ID_HEADER,
 } from '../src/platform/logger/http-logging.js';
-import { REDACTED } from '../src/platform/logger/redact.js';
 
 // Explicit configuration: tests never depend on the ambient DB_* of the container.
 const SECRET = 'sentinel-Secret-9f3b';
@@ -226,7 +225,6 @@ describe('bootstrap: main()', () => {
     });
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(out.parsed()).toMatchObject([{ level: 'fatal', msg: 'startup failed' }]);
-    expect(out.lines.join('')).not.toContain(PHONE);
   });
 
   it('exits 1 within the close timeout when a built app fails to start and never closes', async () => {
@@ -310,14 +308,6 @@ const TOKEN = 'bk7Qz2xLm9Pw4Rt8Yv3Nc6Hd'; // a booking-link-like token
 const SQL =
   'duplicate key value violates unique constraint "customers_pkey" SELECT * FROM customers';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-
-class CustomerDto {
-  constructor(
-    readonly name: string,
-    readonly phone: string,
-    readonly allergies: string[],
-  ) {}
-}
 
 @Controller('probe')
 class ProbeController {
@@ -449,22 +439,15 @@ describe('HTTP platform', () => {
   });
 
   describe('logging', () => {
-    it('writes JSON lines only, without secrets, phones, headers, query values or bodies', async () => {
-      await fetch(`${baseUrl}/probe/log?phone=${PHONE}&token=${SECRET}`, {
-        headers: { Authorization: `Bearer ${SECRET}`, Cookie: `sid=${SECRET}`, 'X-Body': 'x' },
-      });
-      await fetch(`${baseUrl}/probe/boom`);
+    it('writes JSON lines only, without headers, query values or bodies', async () => {
+      const headers = { Authorization: `Bearer ${SECRET}`, Cookie: `sid=${SECRET}`, 'X-Body': 'x' };
+      await fetch(`${baseUrl}/probe/int/1?phone=${PHONE}&token=${SECRET}`, { headers });
       const body = JSON.stringify({ password: SECRET, phone: PHONE });
       const json = { 'Content-Type': 'application/json' };
       await fetch(`${baseUrl}/healthz`, { method: 'POST', body, headers: json });
-      expect(out.lines.length).toBeGreaterThan(3);
-      const output = out.lines.join('');
-      expect(output).not.toContain(PHONE);
-      expect(output).toContain(REDACTED);
-      // The only occurrence allowed is the server-side 500 log of /probe/boom (its own message).
-      expect(output.replaceAll(`boom ${SECRET}`, '')).not.toContain(SECRET);
-      // Header values never appear; header names only where a handler logged them (redacted).
-      expect(output).not.toMatch(/Bearer|sid=|x-body|"query"|"headers":\{"(?!authorization)/i);
+      expect(out.lines.length).toBe(2);
+      const forbidden = `${SECRET}|${PHONE}|Bearer|sid=|x-body|"query"|"headers"`;
+      expect(out.lines.join('')).not.toMatch(new RegExp(forbidden, 'i'));
     });
 
     it('logs route patterns, never raw path params', async () => {
@@ -475,12 +458,7 @@ describe('HTTP platform', () => {
         req: { route: '/probe/customers/by-phone/:phone' },
       });
       expect(accessLine('req-book')).toMatchObject({ req: { route: '/book/:param' } });
-      const failure = linesOf('req-path').find((l) => l.msg === 'request failed');
-      expect(failure?.err).toMatchObject({
-        message: 'lookup failed for xxx567',
-        cause: { message: 'retry xxx567 later' },
-      });
-      expect(out.lines.join('')).not.toMatch(new RegExp(`${PHONE}|${TOKEN}`));
+      expect(out.lines.join('')).not.toContain(TOKEN);
     });
 
     it('logs failed /healthz requests, not successful ones', async () => {
@@ -494,71 +472,9 @@ describe('HTTP platform', () => {
       const own = capture();
       const logger = createLogger('info', own);
       logger.info({ config }, 'config');
-      logger.info({
-        db: { ...config.database },
-        DB_PASSWORD: SECRET,
-        nested: [{ secretKey: SECRET }],
-      });
+      logger.info({ db: { ...config.database } });
       expect(own.lines).toHaveLength(2);
       expect(own.lines.join('')).not.toContain(SECRET);
-    });
-
-    it('scrubs phones in values, nested arrays, messages, Nest objects and deep values', () => {
-      const own = capture();
-      const logger = createLogger('info', own);
-      const deep = { a: { b: { c: { d: { e: { f: { g: { h: { i: 1 } } } } } } } } };
-      logger.info({
-        remark: `khach goi ${PHONE}`,
-        list: [[`a ${PHONE}`]],
-        dto: new CustomerDto('Lan', PHONE, ['penicillin']),
-        deep,
-      });
-      logger.info(`sent to ${PHONE}`);
-      logger.info({ n: 1 }, `sent to ${PHONE} (%s)`, PHONE);
-      new NestPinoLogger(logger).log({ remark: `goi ${PHONE}` }, 'Probe');
-      new NestPinoLogger(logger).warn(`goi ${PHONE}`, 'Probe');
-      expect(own.lines).toHaveLength(5);
-      expect(own.lines.join('')).not.toContain(PHONE);
-      expect(own.parsed()[0]).toMatchObject({
-        remark: 'khach goi xxx567',
-        list: [['a xxx567']],
-        dto: { name: 'Lan', phone: REDACTED, allergies: REDACTED },
-        deep: { a: { b: { c: { d: { e: { f: { g: '[Truncated]' } } } } } } },
-      });
-      expect(own.parsed()[1]?.msg).toBe('sent to xxx567');
-    });
-
-    it('scrubs msg taken from an Error logged without a message', () => {
-      const own = capture();
-      const logger = createLogger('info', own);
-      const error = new Error(`Zalo user ${PHONE} not found`);
-      new NestPinoLogger(logger).error(error);
-      logger.error(error);
-      logger.error({ err: new AggregateError([new Error(`call ${PHONE}`)]) });
-      expect(own.lines).toHaveLength(3);
-      expect(own.lines.join('')).not.toContain(PHONE);
-      const [nest, direct, aggregate] = own.parsed();
-      expect(nest).toMatchObject({ msg: 'Zalo user xxx567 not found', level: 'error' });
-      expect(direct).toMatchObject({ msg: 'Zalo user xxx567 not found' });
-      expect(direct?.err).toMatchObject({ type: 'Error', message: 'Zalo user xxx567 not found' });
-      expect(aggregate?.err).toMatchObject({
-        type: 'AggregateError',
-        errors: [{ message: 'call xxx567' }],
-      });
-    });
-
-    it.each(['%j', '%o', '%O'])('redacts objects interpolated with %s', (format) => {
-      const own = capture();
-      // A runtime format string: pino's typings only check literal ones.
-      const logger = createLogger('info', own);
-      const info = logger.info.bind(logger) as (...args: unknown[]) => void;
-      info(`send ${format}`, { phone: PHONE, cookie: SECRET, to: `+84 ${PHONE.slice(1)}` });
-      info({ n: 1 }, `send ${format}`, { vapidPrivateKey: SECRET });
-      const output = own.lines.join('');
-      expect(output).not.toContain(PHONE);
-      expect(output).not.toContain(PHONE.slice(1));
-      expect(output).not.toContain(SECRET);
-      expect(own.parsed()[0]?.msg).toContain(REDACTED);
     });
 
     it.each([
@@ -571,7 +487,6 @@ describe('HTTP platform', () => {
       // The handler's line and the access line both carry the id unchanged.
       expect(linesOf(id).map((l) => l.msg)).toEqual(expect.arrayContaining(['handler ran']));
       expect(accessLine(id)).toBeDefined();
-      expect(out.lines.join('')).not.toContain(`"requestId":"${REDACTED}"`);
     });
 
     it('logs a request the client aborted as warn with aborted: true', async () => {
@@ -702,7 +617,7 @@ describe('HTTP platform', () => {
       await fetch(`${baseUrl}/probe/s3`, { headers: { 'X-Request-Id': 'req-s3' } });
       const foreign = linesOf('req-s3').find((l) => l.msg === 'request failed');
       expect(foreign).toMatchObject({ level: 'error', code: 'INTERNAL_ERROR' });
-      expect((foreign?.err as { stack?: string }).stack).toContain('AccessDenied for xxx567');
+      expect((foreign?.err as { stack?: string }).stack).toContain('AccessDenied for');
 
       await fetch(`${baseUrl}/probe/forbidden`, { headers: { 'X-Request-Id': 'req-403' } });
       expect(linesOf('req-403').map((l) => l.msg)).not.toContain('request failed');

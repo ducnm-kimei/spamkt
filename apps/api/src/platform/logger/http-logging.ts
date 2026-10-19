@@ -1,7 +1,8 @@
 // Structured JSON logging (pino) and request correlation (definition-of-done §2, invariant 7).
-// Every serialized line passes redactLine() (redact.ts); the access line holds method, route pattern,
-// status and duration only (never raw paths, query values, headers or bodies); every line of a request has
-// its `requestId`. The DB password is a function in ApiConfig, which JSON never serializes.
+// The access line holds method, route pattern, status and duration only (never raw paths, query
+// values, headers or bodies); every line of a request has its `requestId`. Errors keep only type,
+// message, stack, code and causes. The DB password is a function in ApiConfig, which JSON never
+// serializes. Key and phone redaction of every line follows in S0-04b2 (redact.ts).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { IncomingMessage, ServerResponse } from 'node:http';
@@ -10,7 +11,6 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { type DestinationStream, type Logger, pino } from 'pino';
 import { pinoHttp } from 'pino-http';
 import type { LogLevel } from '../config/config.module.js';
-import { redact, redactLine } from './redact.js';
 
 export type { DestinationStream, Logger } from 'pino';
 
@@ -45,17 +45,6 @@ export function createLogger(
       timestamp: pino.stdTimeFunctions.isoTime,
       formatters: { level: (label) => ({ level: label }) },
       serializers: { err: serializeError },
-      hooks: {
-        // Objects interpolated by %j/%o/%O end up as text in `msg`: redact their keys first.
-        logMethod(args, method) {
-          const safe = args.map((a: unknown, i) =>
-            i > 0 && typeof a === 'object' ? redact(a) : a,
-          );
-          method.apply(this, safe as Parameters<typeof method>);
-        },
-        // The single redaction point: the final line, `msg` and serialized errors included.
-        streamWrite: redactLine,
-      },
     },
     destination,
   );
