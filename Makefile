@@ -32,9 +32,9 @@ ps: ## Show service status
 shell: ## Shell in the Node toolchain container
 	$(TOOLS) bash
 
-psql: ## psql as spa_app (RLS applies); the role is created by S0-02
+psql: ## psql as spa_app (RLS applies; no superuser fallback)
 	@$(COMPOSE) exec -T postgres psql -U spa_app -d spamkt -Atqc 'select 1' >/dev/null 2>&1 || \
-	  { echo "psql: cannot connect as spa_app. Is the stack up (make up)? The role spa_app only exists after S0-02 (make migrate). No fallback to the superuser." >&2; exit 1; }
+	  { echo "psql: cannot connect as spa_app. Is the stack up (make up)? On a volume created before S0-02, run make migrate once. No fallback to the superuser." >&2; exit 1; }
 	$(COMPOSE) exec postgres psql -U spa_app -d spamkt
 
 test: ## All tests: Vitest over test/, apps/, packages/ (never docs/research)
@@ -49,8 +49,12 @@ fmt: ## Prettier on maintained code and config
 gen: ## OpenAPI → TS client (S0-05)
 	$(TOOLS) npm run gen --workspaces --if-present
 
-migrate: ## Run DB migrations as spa_migrator (S0-02)
-	$(COMPOSE) run --rm migrate
+# Role provisioning runs as the postgres superuser inside the postgres container (never from an app
+# service), so it also covers volumes created before S0-02, whose init scripts never re-run.
+# Idempotent. Until S0-02b adds SQL migrations (as spa_migrator), migrate only provisions roles.
+migrate: ## Provision DB roles (idempotent); S0-02b adds migrations as spa_migrator
+	$(COMPOSE) up -d --wait postgres
+	$(COMPOSE) exec -T -u postgres postgres /docker-entrypoint-initdb.d/010-roles.sh
 
 seed: ## DEV ONLY: demo tenant at http://demo.spa.localhost (S0-09)
 	$(COMPOSE) run --rm seed
