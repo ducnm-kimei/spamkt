@@ -31,7 +31,11 @@ CREATE POLICY "tenant_isolation" ON "tenant_encryption_keys" AS PERMISSIVE FOR A
 -- migrations).
 ALTER TABLE "tenant_encryption_keys" FORCE ROW LEVEL SECURITY;
 --> statement-breakpoint
--- Explicit per-table grant (no default privileges): CRUD only; no TRUNCATE (it bypasses RLS),
--- REFERENCES or TRIGGER. UPDATE serves master-key rewrapping (keyring follow-up, #36); keys are never
--- deleted by the application (removing a DEK makes its ciphertext unreadable).
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "tenant_encryption_keys" TO spa_app;
+-- Explicit per-table grant (no default privileges; owner decision 20/10 on #39): SELECT and INSERT,
+-- plus UPDATE of the rewrap columns only (master-key rewrapping, keyring follow-up #36). No DELETE:
+-- removing a DEK makes its ciphertext unreadable. No UPDATE of id, tenant_id, key_version or
+-- created_at: a key version is immutable once written. No TRUNCATE (it bypasses RLS), REFERENCES
+-- or TRIGGER.
+GRANT SELECT, INSERT ON TABLE "tenant_encryption_keys" TO spa_app;
+--> statement-breakpoint
+GRANT UPDATE ("wrapped_dek_enc", "master_key_version", "master_key_kcv", "updated_at") ON TABLE "tenant_encryption_keys" TO spa_app;
