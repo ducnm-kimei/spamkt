@@ -1,0 +1,32 @@
+@import 'tailwindcss';
+
+/*
+ * Semantic colour tokens. Components use only these (bg-surface, text-ink, ...); Tailwind's default
+ * palette is switched off so a raw colour cannot slip in through a utility class. Values are OKLCH,
+ * never hex: `make web-check` rejects hex colours under app/ and components/.
+ */
+@theme {
+  --color-*: initial;
+  --color-surface: oklch(98.5% 0.006 340);
+  --color-surface-raised: oklch(100% 0 0);
+  --color-line: oklch(90% 0.012 340);
+  --color-ink: oklch(24% 0.02 330);
+  --color-ink-muted: oklch(46% 0.02 330);
+  --color-brand: oklch(52% 0.15 350);
+  --color-brand-ink: oklch(99% 0 0);
+
+  /* System fonts only: no remote font download (fast PWA start on 4G). */
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-surface: oklch(19% 0.012 330);
+    --color-surface-raised: oklch(24% 0.014 330);
+    --color-line: oklch(34% 0.016 330);
+    --color-ink: oklch(95% 0.006 340);
+    --color-ink-muted: oklch(76% 0.012 340);
+    --color-brand: oklch(72% 0.13 350);
+    --color-brand-ink: oklch(18% 0.02 330);
+  }
+}
