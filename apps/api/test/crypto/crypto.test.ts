@@ -9,6 +9,19 @@ import 'reflect-metadata';
 import { ConsoleLogger } from '@nestjs/common';
 import { v7 as uuidv7 } from 'uuid';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// createDecipheriv delegates to node:crypto unless a test makes it throw (CRYPTO_OPERATION_FAILED).
+const fault = vi.hoisted(() => ({ decipher: false, detail: 'SENTINEL-operation-detail' }));
+vi.mock('node:crypto', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:crypto')>();
+  return {
+    ...real,
+    createDecipheriv: (...args: Parameters<typeof real.createDecipheriv>) => {
+      if (fault.decipher) throw new RangeError(`simulated failure ${fault.detail}`);
+      return real.createDecipheriv(...args);
+    },
+  };
+});
 import {
   CryptoError,
   KEY_BYTES,
@@ -174,6 +187,53 @@ describe('envelope input bounds', () => {
   ])('rejects %s', (_name, run) => {
     expectCryptoError(run, 'CRYPTO_INPUT_INVALID');
   });
+
+  const badContexts: [string, unknown][] = [
+    ['undefined', undefined],
+    ['null', null],
+    ['a string', 'data'],
+    ['purpose Data', { ...ctx, purpose: 'Data' }],
+    ['purpose with NUL', { ...ctx, purpose: 'dek\0' }],
+    ['purpose with space', { ...ctx, purpose: 'data ' }],
+    ['no purpose', { tenantId: TENANT, keyVersion: 7 }],
+    ['no tenant', { purpose: 'data', keyVersion: 7 }],
+    ['numeric tenant', { ...ctx, tenantId: 42 }],
+  ];
+
+  it.each(badContexts)('seal rejects a context that is %s, before any crypto work', (_n, bad) => {
+    expectCryptoError(() => seal(KEY, bad as typeof ctx, Buffer.alloc(1)), 'CRYPTO_INPUT_INVALID');
+  });
+
+  it.each(badContexts)('open rejects a context that is %s', (_n, bad) => {
+    const envelope = seal(KEY, ctx, Buffer.from(SENTINEL));
+    expectCryptoError(() => open(KEY, bad as typeof ctx, envelope), 'CRYPTO_INPUT_INVALID');
+  });
+
+  it.each([undefined, '7', null])('seal rejects keyVersion %s', (keyVersion) => {
+    const bad = { ...ctx, keyVersion } as unknown as typeof ctx;
+    expectCryptoError(() => seal(KEY, bad, Buffer.alloc(1)), 'CRYPTO_INPUT_INVALID');
+  });
+
+  it('open checks the context before the envelope, whatever is wrong with both', () => {
+    const bad = { purpose: 'data', tenantId: 'bad' } as const;
+    expectCryptoError(() => open(KEY, bad, Buffer.alloc(3)), 'CRYPTO_INPUT_INVALID');
+  });
+});
+
+describe('envelope operational failures', () => {
+  afterEach(() => {
+    fault.decipher = false;
+  });
+
+  it('maps a non-authentication failure to CRYPTO_OPERATION_FAILED, without detail', () => {
+    const envelope = seal(KEY, ctx, Buffer.from(SENTINEL));
+    fault.decipher = true;
+    expectCryptoError(
+      () => open(KEY, { purpose: 'data', tenantId: TENANT }, envelope),
+      'CRYPTO_OPERATION_FAILED',
+      [SENTINEL, fault.detail],
+    );
+  });
 });
 
 describe('Sensitive<T>', () => {
@@ -216,6 +276,40 @@ describe('Sensitive<T>', () => {
     expect(secret.reveal()).toBe(SENTINEL);
     expect(buffer.reveal().toString()).toBe(SENTINEL);
     expect(Object.isFrozen(secret)).toBe(true);
+  });
+
+  it('owns its Buffer: outside mutation of the original or a revealed copy changes nothing', () => {
+    const original = Buffer.from(SENTINEL);
+    const box = new Sensitive(original);
+    original.fill(0);
+    expect(box.reveal().toString()).toBe(SENTINEL);
+    const revealed = box.reveal();
+    revealed.fill(0);
+    expect(box.reveal().toString()).toBe(SENTINEL);
+    expect(box.reveal()).not.toBe(box.reveal());
+  });
+
+  it('keeps redaction locked against instance overrides, also in subclasses', () => {
+    class SensitivePhone extends Sensitive<string> {
+      readonly kind = 'phone';
+    }
+    for (const value of [new Sensitive(SENTINEL), new SensitivePhone(SENTINEL)]) {
+      const target = value as unknown as Record<PropertyKey, unknown>;
+      for (const key of ['toJSON', 'toString', Symbol.toPrimitive, inspect.custom]) {
+        expect(() => {
+          target[key] = () => SENTINEL;
+        }).toThrow(TypeError);
+        expect(() => Object.defineProperty(value, key, { value: () => SENTINEL })).toThrow(
+          TypeError,
+        );
+        expect(Object.getOwnPropertyDescriptor(value, key)).toMatchObject({
+          writable: false,
+          configurable: false,
+        });
+      }
+      expect(JSON.stringify({ value })).toBe('{"value":"[Sensitive]"}');
+      for (const text of forms(value)) expect(text).not.toContain(SENTINEL);
+    }
   });
 
   it('supports subclasses with class fields, which stay just as opaque', () => {

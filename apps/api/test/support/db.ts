@@ -5,6 +5,7 @@
 // exported. Tenant fixtures are written and read through withTenant, never through these probes.
 import pg from 'pg';
 import { loadAppDatabaseConfig } from '../../src/platform/config/database.js';
+import { sqlStateOf } from '../../src/platform/db/index.js';
 
 export type Row = Record<string, unknown>;
 export type Query = (text: string, params?: unknown[]) => Promise<Row[]>;
@@ -20,7 +21,7 @@ export async function onFreshConnection<T>(steps: (query: Query) => Promise<T>):
   }
 }
 
-/** SQLSTATE of the rejected promise (Drizzle wraps pg errors in `cause`). Throws if it resolves. */
+/** SQLSTATE (or app error code) of the rejected promise. Throws if it resolves. */
 export async function sqlState(promise: Promise<unknown>): Promise<string | undefined> {
   try {
     await promise;
@@ -30,9 +31,9 @@ export async function sqlState(promise: Promise<unknown>): Promise<string | unde
   throw new Error('expected the statement to fail');
 }
 
+/** sqlStateOf, else the error's own `code` (DbAccessError TX_*, TenantKeyError). */
 export function errorSqlState(error: unknown): string | undefined {
-  const { code, cause } = (error ?? {}) as { code?: string; cause?: { code?: string } };
-  return code ?? cause?.code;
+  return sqlStateOf(error) ?? (error as { code?: string } | undefined)?.code;
 }
 
 /** The error `run` throws or rejects with. Throws if it succeeds. */

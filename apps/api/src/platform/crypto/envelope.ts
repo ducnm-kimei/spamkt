@@ -6,11 +6,13 @@
 // The additional authenticated data binds purpose, canonical tenant UUID and key_version, so an
 // envelope moved to another tenant, purpose or version header fails authentication. Errors carry a
 // stable code and a fixed message only: never plaintext, key material or an OpenSSL error/cause.
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, type DecipherGCM, randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { MAX_MASTER_KEY_VERSION } from '../config/crypto.js';
+import { MASTER_KEY_BYTES, MAX_MASTER_KEY_VERSION } from '../config/crypto.js';
+import { tenantIdSchema } from '../db/index.js';
 
-export const KEY_BYTES = 32;
+/** Both layers use 32-byte keys: the master key and every tenant DEK. */
+export const KEY_BYTES = MASTER_KEY_BYTES;
 export const VERSION_BYTES = 4;
 export const NONCE_BYTES = 12;
 export const TAG_BYTES = 16;
@@ -29,6 +31,7 @@ const MESSAGES = {
   CRYPTO_ENVELOPE_MALFORMED: 'the envelope is malformed',
   CRYPTO_KEY_VERSION_UNKNOWN: 'the envelope names a key version the tenant does not have',
   CRYPTO_AUTH_FAILED: 'the envelope failed authentication',
+  CRYPTO_OPERATION_FAILED: 'the cipher operation failed for a reason other than authentication',
   CRYPTO_DEK_UNWRAP_FAILED: 'a stored tenant data key failed authentication',
   CRYPTO_MASTER_KEY_UNKNOWN: 'the key provider has no master key for the stored version',
   CRYPTO_MASTER_KEY_MISMATCH: 'the master key does not match the key check value stored with it',
@@ -45,8 +48,11 @@ export class CryptoError extends Error {
   }
 }
 
-const uuid = z.uuid();
+// The int4 bound comes from MAX_MASTER_KEY_VERSION, the one shared constant; there is no shared
+// zod schema for it yet (config and the repository each wrap the same constant).
 const version = z.number().int().min(1).max(MAX_KEY_VERSION);
+const openContextSchema = z.object({ purpose: z.enum(['dek', 'data']), tenantId: tenantIdSchema });
+const sealContextSchema = openContextSchema.extend({ keyVersion: version });
 
 export interface SealContext {
   purpose: EnvelopePurpose;
@@ -54,9 +60,15 @@ export interface SealContext {
   keyVersion: number;
 }
 
+/** The validated context; anything else (null, a typo'd purpose, a bad id) is INPUT_INVALID. */
+function parseContext<S extends z.ZodType>(schema: S, ctx: unknown): z.infer<S> {
+  const parsed = schema.safeParse(ctx);
+  if (!parsed.success) throw new CryptoError('CRYPTO_INPUT_INVALID');
+  return parsed.data;
+}
+
 function aad(purpose: EnvelopePurpose, tenantId: string, keyVersion: number): Buffer {
-  if (!uuid.safeParse(tenantId).success) throw new CryptoError('CRYPTO_INPUT_INVALID');
-  // Fixed alphabet fields (enum, UUID, digits) separated by NUL: unambiguous.
+  // Validated fields with fixed alphabets (enum, UUID, digits) separated by NUL: unambiguous.
   return Buffer.from(
     `spamkt-envelope-v1\0${purpose}\0${tenantId.toLowerCase()}\0${keyVersion}`,
     'utf8',
@@ -72,19 +84,21 @@ function assertKey(key: Buffer): void {
 /** Encrypts `plaintext` under `key` with a fresh random nonce. */
 export function seal(key: Buffer, ctx: SealContext, plaintext: Buffer): Buffer {
   assertKey(key);
-  if (!version.safeParse(ctx.keyVersion).success) throw new CryptoError('CRYPTO_INPUT_INVALID');
+  const { purpose, tenantId, keyVersion } = parseContext(sealContextSchema, ctx);
   if (!Buffer.isBuffer(plaintext) || plaintext.length > MAX_PLAINTEXT_BYTES) {
     throw new CryptoError('CRYPTO_INPUT_INVALID');
   }
   const header = Buffer.alloc(HEADER_BYTES);
-  header.writeUInt32BE(ctx.keyVersion, 0);
+  header.writeUInt32BE(keyVersion, 0);
   randomBytes(NONCE_BYTES).copy(header, VERSION_BYTES);
   const cipher = createCipheriv('aes-256-gcm', key, header.subarray(VERSION_BYTES), {
     authTagLength: TAG_BYTES,
   });
-  cipher.setAAD(aad(ctx.purpose, ctx.tenantId, ctx.keyVersion));
-  const body = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  return Buffer.concat([header, body, cipher.getAuthTag()]);
+  cipher.setAAD(aad(purpose, tenantId, keyVersion));
+  // One copy: GCM final() returns no bytes, but it must run before getAuthTag().
+  const body = cipher.update(plaintext);
+  const tail = cipher.final();
+  return Buffer.concat([header, body, tail, cipher.getAuthTag()]);
 }
 
 /**
@@ -108,30 +122,37 @@ export function readKeyVersion(envelope: Buffer): number {
 /**
  * Decrypts and authenticates an envelope sealed for `purpose` and `tenantId`; the version comes
  * from its header and is authenticated too. Any tampering, wrong key, tenant or purpose rejects
- * with CRYPTO_AUTH_FAILED and releases no plaintext.
+ * with CRYPTO_AUTH_FAILED and releases no plaintext. Any other cipher failure (setup, memory) is
+ * CRYPTO_OPERATION_FAILED, so an operational fault never looks like tampered data.
  */
 export function open(key: Buffer, ctx: Omit<SealContext, 'keyVersion'>, envelope: Buffer): Buffer {
   assertKey(key);
+  const { purpose, tenantId } = parseContext(openContextSchema, ctx);
   const keyVersion = readKeyVersion(envelope);
-  const additional = aad(ctx.purpose, ctx.tenantId, keyVersion);
   const tagStart = envelope.length - TAG_BYTES;
+  let update: Buffer;
+  let decipher: DecipherGCM;
   try {
-    const decipher = createDecipheriv(
+    decipher = createDecipheriv(
       'aes-256-gcm',
       key,
       envelope.subarray(VERSION_BYTES, HEADER_BYTES),
-      { authTagLength: TAG_BYTES },
+      {
+        authTagLength: TAG_BYTES,
+      },
     );
-    decipher.setAAD(additional);
+    decipher.setAAD(aad(purpose, tenantId, keyVersion));
     decipher.setAuthTag(envelope.subarray(tagStart));
-    const update = decipher.update(envelope.subarray(HEADER_BYTES, tagStart));
-    try {
-      return Buffer.concat([update, decipher.final()]);
-    } finally {
-      update.fill(0); // unauthenticated plaintext never outlives a failed final()
-    }
+    update = decipher.update(envelope.subarray(HEADER_BYTES, tagStart));
   } catch {
-    // The OpenSSL error is dropped on purpose: no cause, no detail.
+    // The underlying error is dropped on purpose: no cause, no detail.
+    throw new CryptoError('CRYPTO_OPERATION_FAILED');
+  }
+  try {
+    decipher.final(); // GCM: no bytes, only the tag check
+  } catch {
+    update.fill(0); // unauthenticated plaintext never outlives a failed final()
     throw new CryptoError('CRYPTO_AUTH_FAILED');
   }
+  return update;
 }

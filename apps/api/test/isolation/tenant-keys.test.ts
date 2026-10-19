@@ -14,6 +14,7 @@
 // Interim (owner decision on #23/#24): spa_app may still INSERT/DELETE tenants, so fixtures create
 // tenants as spa_app inside withTenant(newId). S0-09 moves tenant creation to the platform role.
 import { randomBytes } from 'node:crypto';
+import { inspect } from 'node:util';
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
@@ -21,7 +22,7 @@ import { branches, tenantEncryptionKeys, tenants } from '../../src/db/schema/ind
 import {
   TenantKeyError,
   TenantKeyRepository,
-  tenantMissingOr,
+  toTenantKeyError,
   type WrappedKeyMaterial,
 } from '../../src/platform/crypto/tenant-key.repository.js';
 import {
@@ -447,7 +448,7 @@ describe('TenantKeyRepository: tenant A cannot touch tenant B', () => {
   });
 });
 
-describe('tenantMissingOr', () => {
+describe('toTenantKeyError', () => {
   it.each([
     { name: 'pg error 23503', error: Object.assign(new Error('fk'), { code: '23503' }) },
     {
@@ -455,18 +456,47 @@ describe('tenantMissingOr', () => {
       error: new Error('query', { cause: { code: '23503' } }),
     },
   ])('maps $name to TENANT_KEY_TENANT_MISSING', ({ error }) => {
-    const mapped = tenantMissingOr(error);
-    expect(mapped).toBeInstanceOf(TenantKeyError);
-    expect(mapped).toMatchObject({ code: 'TENANT_KEY_TENANT_MISSING' });
+    expect(toTenantKeyError(error)).toMatchObject({
+      code: 'TENANT_KEY_TENANT_MISSING',
+      sqlState: '23503',
+    });
   });
 
   it.each([
-    { name: 'unique violation', error: Object.assign(new Error('dup'), { code: '23505' }) },
-    { name: 'wrapped check violation', error: new Error('q', { cause: { code: '23514' } }) },
+    {
+      name: 'unique violation',
+      error: Object.assign(new Error('dup'), { code: '23505' }),
+      state: '23505',
+    },
+    {
+      name: 'wrapped check violation',
+      error: new Error('q', { cause: { code: '23514' } }),
+      state: '23514',
+    },
+    { name: 'plain error', error: new Error('Query read timeout'), state: undefined },
+    { name: 'undefined', error: undefined, state: undefined },
+    {
+      name: 'socket errno',
+      error: Object.assign(new Error('pipe'), { code: 'EPIPE' }),
+      state: undefined,
+    },
+  ])('maps $name to TENANT_KEY_DB_FAILED without the original', ({ error, state }) => {
+    const mapped = toTenantKeyError(error);
+    expect(mapped).toBeInstanceOf(TenantKeyError);
+    expect(mapped).toMatchObject({ code: 'TENANT_KEY_DB_FAILED', sqlState: state });
+    expect(mapped.cause).toBeUndefined();
+  });
+
+  it.each([
     { name: 'DbAccessError', error: new DbAccessError('TX_ABORTED') },
-    { name: 'undefined', error: undefined },
+    { name: 'TenantKeyError', error: new TenantKeyError('TENANT_KEY_CONTEXT_MISMATCH') },
   ])('keeps $name unchanged', ({ error }) => {
-    expect(tenantMissingOr(error)).toBe(error);
+    expect(toTenantKeyError(error)).toBe(error);
+  });
+
+  it('unwraps a DbAccessError that the driver wrapped as cause', () => {
+    const access = new DbAccessError('TX_SETTLED');
+    expect(toTenantKeyError(new Error('Failed query', { cause: access }))).toBe(access);
   });
 });
 
@@ -478,6 +508,53 @@ describe('TenantKeyRepository: fail closed', () => {
     expect(await sqlState(q('SELECT count(*) FROM tenant_encryption_keys'))).toBe('42704');
     // A write spa_app holds a grant for (UPDATE of updated_at), so the probe is not a privilege error.
     expect(await sqlState(q('UPDATE tenant_encryption_keys SET updated_at = now()'))).toBe('42704');
+  });
+
+  it('rejects a failed query with a TenantKeyError free of SQL, ids and key material', async () => {
+    const a = await tenantWithKeys('Spa A');
+    const kcv = 'fedcba9876543210';
+    const wrappedDek = randomBytes(64);
+    // Holds key_version 2 uncommitted (no tenant lock), so appendVersion's insert of v2 waits on
+    // the unique index until its statement_timeout cancels it (57014).
+    const holder = holdTenantLock(a, (tx) =>
+      tx.insert(tenantEncryptionKeys).values({
+        tenantId: a,
+        keyVersion: 2,
+        masterKeyVersion: 1,
+        masterKeyKcv: KCV,
+        wrappedDekEnc: randomBytes(8),
+      }),
+    );
+    let error: unknown;
+    try {
+      await holder.taken;
+      error = await failureOf(() =>
+        withTenant(a, async (tx) => {
+          await tx.execute(sql`SET LOCAL statement_timeout = '300ms'`);
+          return repo.appendVersion(tx, a, () =>
+            Promise.resolve({ masterKeyVersion: 1, masterKeyKcv: kcv, wrappedDek }),
+          );
+        }),
+      );
+    } finally {
+      holder.release();
+      await holder.done;
+    }
+    expect(error).toBeInstanceOf(TenantKeyError);
+    expect(error).toMatchObject({ code: 'TENANT_KEY_DB_FAILED', sqlState: '57014' });
+    expect((error as Error).cause).toBeUndefined();
+    const texts = [(error as Error).message, String(error), inspect(error), JSON.stringify(error)];
+    for (const text of texts) {
+      for (const secret of [
+        a,
+        kcv,
+        wrappedDek.toString('hex'),
+        'tenant_encryption_keys',
+        'insert',
+      ]) {
+        expect(text.toLowerCase()).not.toContain(secret.toLowerCase());
+      }
+    }
   });
 
   it('keeps the DbAccessError of a settled tx (TX_SETTLED), unwrapped', async () => {

@@ -2,15 +2,36 @@
 // lives in a runtime-private field, so JSON.stringify, spreads, Object.keys, structuredClone and
 // util.inspect (also with showHidden or customInspect: false) never see it; every string form is
 // the fixed text "[Sensitive]". The only way out is reveal(), which is meant to stand out in review.
+//
+// A Buffer value is owned by the box: the constructor stores a copy and reveal() returns a fresh
+// copy each time, so mutating or wiping the original or a revealed Buffer never changes the boxed
+// bytes. The caller wipes its own copies (`buf.fill(0)`) when it is done with them.
+//
+// Redaction is subclass-safe: toJSON, toString, Symbol.toPrimitive and util.inspect.custom are
+// non-writable, non-configurable own properties of every instance, set in the base constructor, so
+// neither a subclass class field nor an assignment on the instance can replace them.
 import { inspect } from 'node:util';
 
 const REDACTED = '[Sensitive]';
+const redacted = (): string => REDACTED;
+const REDACTION_KEYS = ['toJSON', 'toString', Symbol.toPrimitive, inspect.custom] as const;
+
+const copyOf = <T>(value: T): T =>
+  (Buffer.isBuffer(value) ? Buffer.from(value as Buffer) : value) as T;
 
 export class Sensitive<T> {
   readonly #value: T;
 
   constructor(value: T) {
-    this.#value = value;
+    this.#value = copyOf(value);
+    for (const key of REDACTION_KEYS) {
+      Object.defineProperty(this, key, {
+        value: redacted,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      });
+    }
     // Subclass fields are defined after super() returns, so only a plain Sensitive is frozen here.
     if (new.target === Sensitive) Object.freeze(this);
   }
@@ -20,11 +41,15 @@ export class Sensitive<T> {
     return typeof value === 'object' && value !== null && #value in value;
   }
 
-  /** The plaintext. Call it at the last moment and never pass the result to a logger. */
+  /**
+   * The plaintext (a fresh copy for a Buffer). Call it at the last moment and never pass the
+   * result to a logger.
+   */
   reveal(): T {
-    return this.#value;
+    return copyOf(this.#value);
   }
 
+  // Prototype versions for typing; every instance shadows them with the locked own properties.
   toJSON(): string {
     return REDACTED;
   }
