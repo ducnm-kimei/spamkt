@@ -6,15 +6,20 @@
 //
 // Variables: NODE_ENV (development | test | production; unset or empty = production), DB_HOST,
 // DB_PORT (default 5432), DB_NAME, DB_USER (default and only value spa_app), DB_PASSWORD (never a
-// default). Only an explicit NODE_ENV=development|test adds DB_HOST=postgres and DB_NAME=spamkt, so
+// default), LOG_LEVEL (fatal | error | warn | info | debug | trace | silent; default info). Only an
+// explicit NODE_ENV=development|test adds DB_HOST=postgres and DB_NAME=spamkt, so
 // a deployment that forgets NODE_ENV never points at the dev database. The HTTP port is not
 // configurable: the topology fixes it (Caddy upstream, healthcheck, EXPOSE 3000). Errors name the
 // variables, never their values. Migrator credentials are never part of the runtime configuration.
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
+import { z } from 'zod';
 import { DatabaseConfigError, loadAppDatabaseConfig } from './database.js';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 export type NodeEnv = 'development' | 'test' | 'production';
+
+const logLevelSchema = z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']);
+export type LogLevel = z.infer<typeof logLevelSchema>;
 
 export interface ApiDatabaseConfig {
   readonly host: string;
@@ -30,6 +35,8 @@ export interface ApiDatabaseConfig {
 
 export interface ApiConfig {
   readonly nodeEnv: NodeEnv;
+  /** Minimum pino level of the API logs. */
+  readonly logLevel: LogLevel;
   /** spa_app connection settings (RLS applies); never the migrator's. */
   readonly database: ApiDatabaseConfig;
 }
@@ -40,7 +47,7 @@ export function processEnv(): Env {
 }
 
 /** Non-secret defaults for every environment. */
-const DEFAULTS: Env = { DB_PORT: '5432', DB_USER: 'spa_app' };
+const DEFAULTS: Env = { DB_PORT: '5432', DB_USER: 'spa_app', LOG_LEVEL: 'info' };
 /** Where the database lives in the dev stack: only for an explicit NODE_ENV=development or test. */
 const DEV_DEFAULTS: Env = { DB_HOST: 'postgres', DB_NAME: 'spamkt' };
 
@@ -75,19 +82,25 @@ export function loadApiConfig(env: Env = processEnv()): ApiConfig {
     if (value !== undefined && value !== '') effective[key] = value;
   }
 
+  const logLevel = logLevelSchema.safeParse(effective.LOG_LEVEL);
+  let bad: readonly string[] = logLevel.success ? [] : ['LOG_LEVEL'];
   try {
     const { password, ...location } = loadAppDatabaseConfig(effective);
-    return Object.freeze({
-      nodeEnv,
-      database: Object.freeze({ ...location, password: () => password }),
-    });
+    if (logLevel.success) {
+      return Object.freeze({
+        nodeEnv,
+        logLevel: logLevel.data,
+        database: Object.freeze({ ...location, password: () => password }),
+      });
+    }
   } catch (error) {
     if (!(error instanceof DatabaseConfigError)) throw error;
-    throw new ConfigError(
-      error.variables.filter((name) => effective[name] === undefined),
-      error.variables.filter((name) => effective[name] !== undefined),
-    );
+    bad = [...error.variables, ...bad];
   }
+  throw new ConfigError(
+    bad.filter((name) => effective[name] === undefined),
+    bad.filter((name) => effective[name] !== undefined),
+  );
 }
 
 export const API_CONFIG = Symbol('API_CONFIG');

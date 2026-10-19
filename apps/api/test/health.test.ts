@@ -22,12 +22,20 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { API_PORT, createApp, main, STARTUP_CLOSE_TIMEOUT_MS } from '../src/app.module.js';
 import { type Env, loadApiConfig } from '../src/platform/config/config.module.js';
+import { createLogger } from '../src/platform/logger/http-logging.js';
 
 // Explicit configuration: tests never depend on the ambient DB_* of the container.
 const SECRET = 'sentinel-Secret-9f3b';
 const testEnv: Env = { NODE_ENV: 'test', DB_PASSWORD: SECRET };
 const signals = ['SIGTERM', 'SIGINT'] as const;
 const listenerCounts = () => signals.map((s) => process.listenerCount(s));
+
+/** A pino destination collecting the JSON log lines. */
+const capture = () => {
+  const lines: string[] = [];
+  const parsed = () => lines.map((l) => JSON.parse(l) as Record<string, unknown>);
+  return { lines, parsed, write: (line: string) => void lines.push(line) };
+};
 
 const urlOf = (app: INestApplication) => {
   const { port } = app.getHttpServer().address() as AddressInfo;
@@ -40,7 +48,7 @@ describe('GET /healthz', () => {
   const listenersBefore = listenerCounts();
 
   beforeAll(async () => {
-    app = await createApp(loadApiConfig(testEnv));
+    app = await createApp(loadApiConfig(testEnv), createLogger('silent'));
     await app.listen(0, '127.0.0.1');
     baseUrl = urlOf(app);
   });
@@ -152,16 +160,17 @@ describe('bootstrap: main()', () => {
   });
 
   it('starts from an injected environment on an ephemeral port and installs shutdown hooks', async () => {
-    const lines: [string, boolean][] = [];
+    const out = capture();
     const before = listenerCounts();
-    const app = await main({ env: testEnv, port: 0, write: (l, e) => lines.push([l, e]) });
+    const app = await main({ env: testEnv, port: 0, destination: out });
     try {
       expect(app).toBeDefined();
       const { port } = app?.getHttpServer().address() as AddressInfo;
       expect(listenerCounts()).toEqual(before.map((n) => n + 1));
       expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200);
-      const listening = { service: 'api', msg: 'listening', port, nodeEnv: 'test' };
-      expect(lines).toEqual([[`${JSON.stringify(listening)}\n`, false]]);
+      const listening = { service: 'api', level: 'info', msg: 'listening', port, nodeEnv: 'test' };
+      expect(out.parsed().at(-1)).toMatchObject(listening);
+      expect(out.lines.join('')).not.toContain(SECRET);
     } finally {
       await app?.close();
     }
@@ -170,20 +179,23 @@ describe('bootstrap: main()', () => {
   });
 
   it('reports invalid configuration as one JSON line without values, then exits 1', async () => {
-    const lines: [string, boolean][] = [];
+    const out = capture();
     const exit = vi.fn();
     const app = await main({
       env: { NODE_ENV: 'production', DB_HOST: 'db', DB_PORT: SECRET, DB_PASSWORD: SECRET },
       port: 0,
-      write: (l, e) => lines.push([l, e]),
+      destination: out,
       exit,
     });
     expect(app).toBeUndefined();
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
-    expect(lines).toHaveLength(1);
-    const [line, error] = lines[0] ?? ['', false];
-    expect(error).toBe(true);
-    expect(JSON.parse(line)).toMatchObject({ service: 'api', msg: 'startup failed' });
+    expect(out.lines).toHaveLength(1);
+    const line = out.lines[0] ?? '';
+    expect(JSON.parse(line)).toMatchObject({
+      service: 'api',
+      level: 'fatal',
+      msg: 'startup failed',
+    });
     expect(line).toMatch(/missing DB_NAME; invalid DB_PORT/);
     expect(line).not.toContain(SECRET);
   });
@@ -198,10 +210,10 @@ describe('bootstrap: main()', () => {
       await main({
         env: testEnv,
         port: (blocker.address() as AddressInfo).port, // taken: listen() fails after the app exists
-        write: () => undefined,
+        destination: capture(),
         exit,
-        build: async (config) => {
-          built = await createApp(config);
+        build: async (config, logger) => {
+          built = await createApp(config, logger);
           vi.spyOn(built, 'close').mockReturnValue(new Promise(() => undefined)); // hangs
           return built;
         },
@@ -221,12 +233,14 @@ describe('bootstrap: main()', () => {
 describe('entry: src/main.ts', () => {
   it('exits 1 promptly on invalid configuration, without echoing values', async () => {
     const child = runEntry({ NODE_ENV: 'production', DB_PASSWORD: SECRET });
-    let stderr = '';
-    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+    let stdout = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
     const [code] = (await once(child, 'exit')) as [number | null];
     expect(code).toBe(1);
-    expect(stderr).toContain('missing DB_HOST, DB_NAME');
-    expect(stderr).not.toContain(SECRET);
+    // Written synchronously, so the line survives the immediate process.exit(1).
+    expect(JSON.parse(stdout)).toMatchObject({ level: 'fatal', msg: 'startup failed' });
+    expect(stdout).toContain('missing DB_HOST, DB_NAME');
+    expect(stdout).not.toContain(SECRET);
   }, 30_000);
 
   it.each(signals)(
