@@ -13,7 +13,7 @@
 //
 // Errors name variables only: never the value, the file contents, or the underlying fs error (its
 // message and path could end up in logs).
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { z } from 'zod';
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -67,7 +67,8 @@ const versionSchema = z
 function readKeyFile(path: string): string | undefined {
   let fd: number | undefined;
   try {
-    fd = openSync(path, 'r');
+    // Non-blocking open: a FIFO at the path must not hang startup (regular files are unaffected).
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
     if (!fstatSync(fd).isFile()) return undefined;
     const buffer = Buffer.alloc(MAX_KEY_FILE_BYTES + 1);
     const length = readSync(fd, buffer, 0, buffer.length, 0);
