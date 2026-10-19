@@ -10,12 +10,21 @@ import { ConsoleLogger } from '@nestjs/common';
 import { v7 as uuidv7 } from 'uuid';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-// createDecipheriv delegates to node:crypto unless a test makes it throw (CRYPTO_OPERATION_FAILED).
-const fault = vi.hoisted(() => ({ decipher: false, detail: 'SENTINEL-operation-detail' }));
+// createCipheriv/createDecipheriv delegate to node:crypto unless a test makes them throw
+// (CRYPTO_OPERATION_FAILED).
+const fault = vi.hoisted(() => ({
+  cipher: false,
+  decipher: false,
+  detail: 'SENTINEL-operation-detail',
+}));
 vi.mock('node:crypto', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:crypto')>();
   return {
     ...real,
+    createCipheriv: (...args: Parameters<typeof real.createCipheriv>) => {
+      if (fault.cipher) throw new RangeError(`simulated failure ${fault.detail}`);
+      return real.createCipheriv(...args);
+    },
     createDecipheriv: (...args: Parameters<typeof real.createDecipheriv>) => {
       if (fault.decipher) throw new RangeError(`simulated failure ${fault.detail}`);
       return real.createDecipheriv(...args);
@@ -223,6 +232,7 @@ describe('envelope input bounds', () => {
 describe('envelope operational failures', () => {
   afterEach(() => {
     fault.decipher = false;
+    fault.cipher = false;
   });
 
   it('maps a non-authentication failure to CRYPTO_OPERATION_FAILED, without detail', () => {
@@ -234,11 +244,27 @@ describe('envelope operational failures', () => {
       [SENTINEL, fault.detail],
     );
   });
+
+  it('maps a cipher failure in seal to CRYPTO_OPERATION_FAILED, without detail', () => {
+    fault.cipher = true;
+    expectCryptoError(() => seal(KEY, ctx, Buffer.from(SENTINEL)), 'CRYPTO_OPERATION_FAILED', [
+      SENTINEL,
+      fault.detail,
+    ]);
+  });
 });
 
 describe('Sensitive<T>', () => {
   const secret = new Sensitive(SENTINEL);
   const buffer = new Sensitive(Buffer.from(SENTINEL));
+
+  it('keeps a Buffer in its own allocation, never a slice of the shared pool', () => {
+    const boxed = new Sensitive(Buffer.from('dek'));
+    for (const copy of [boxed.reveal(), boxed.reveal()]) {
+      expect(copy.byteOffset).toBe(0);
+      expect(copy.buffer.byteLength).toBe(copy.length);
+    }
+  });
 
   afterEach(() => {
     vi.restoreAllMocks();

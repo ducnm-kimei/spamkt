@@ -16,8 +16,14 @@ const REDACTED = '[Sensitive]';
 const redacted = (): string => REDACTED;
 const REDACTION_KEYS = ['toJSON', 'toString', Symbol.toPrimitive, inspect.custom] as const;
 
-const copyOf = <T>(value: T): T =>
-  (Buffer.isBuffer(value) ? Buffer.from(value as Buffer) : value) as T;
+// Buffer.alloc, never Buffer.from: a small Buffer.from copy is a slice of Node's shared 8 KiB pool,
+// so its `.buffer` would expose unrelated bytes next to the secret.
+const copyOf = <T>(value: T): T => {
+  if (!Buffer.isBuffer(value)) return value;
+  const copy = Buffer.alloc(value.length);
+  value.copy(copy);
+  return copy as T;
+};
 
 export class Sensitive<T> {
   readonly #value: T;

@@ -95,17 +95,22 @@ export function seal(key: Buffer, ctx: SealContext, plaintext: Buffer): Buffer {
   if (!Buffer.isBuffer(plaintext) || plaintext.length > MAX_PLAINTEXT_BYTES) {
     throw new CryptoError('CRYPTO_INPUT_INVALID');
   }
-  const header = Buffer.alloc(HEADER_BYTES);
-  header.writeUInt32BE(keyVersion, 0);
-  randomBytes(NONCE_BYTES).copy(header, VERSION_BYTES);
-  const cipher = createCipheriv('aes-256-gcm', key, header.subarray(VERSION_BYTES), {
-    authTagLength: TAG_BYTES,
-  });
-  cipher.setAAD(aad(purpose, tenantId, keyVersion));
-  // One copy: GCM final() returns no bytes, but it must run before getAuthTag().
-  const body = cipher.update(plaintext);
-  const tail = cipher.final();
-  return Buffer.concat([header, body, tail, cipher.getAuthTag()]);
+  try {
+    const header = Buffer.alloc(HEADER_BYTES);
+    header.writeUInt32BE(keyVersion, 0);
+    randomBytes(NONCE_BYTES).copy(header, VERSION_BYTES);
+    const cipher = createCipheriv('aes-256-gcm', key, header.subarray(VERSION_BYTES), {
+      authTagLength: TAG_BYTES,
+    });
+    cipher.setAAD(aad(purpose, tenantId, keyVersion));
+    // One copy: GCM final() returns no bytes, but it must run before getAuthTag().
+    const body = cipher.update(plaintext);
+    const tail = cipher.final();
+    return Buffer.concat([header, body, tail, cipher.getAuthTag()]);
+  } catch {
+    // An allocation or OpenSSL failure: no Node/OpenSSL detail leaves the codec.
+    throw new CryptoError('CRYPTO_OPERATION_FAILED');
+  }
 }
 
 /**
