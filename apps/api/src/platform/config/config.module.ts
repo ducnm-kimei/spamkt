@@ -10,8 +10,20 @@
 // a deployment that forgets NODE_ENV never points at the dev database. The HTTP port is not
 // configurable: the topology fixes it (Caddy upstream, healthcheck, EXPOSE 3000). Errors name the
 // variables, never their values. Migrator credentials are never part of the runtime configuration.
+// Master-key variables (CRYPTO_MASTER_KEY, CRYPTO_MASTER_KEY_FILE, CRYPTO_MASTER_KEY_VERSION) are
+// parsed by crypto.ts and validated here with the rest, so one error lists every bad variable.
+// When the environment is the real process.env, CRYPTO_MASTER_KEY is removed from it on every load,
+// successful or not (even an invalid NODE_ENV), so children spawned later with the default env and
+// in-process dumps (error reporters, diagnostics) never see it. It does not change
+// /proc/<pid>/environ or `docker inspect`, which is why production accepts only
+// CRYPTO_MASTER_KEY_FILE (crypto.ts). main() loads the configuration exactly once and passes the
+// ApiConfig down; loading process.env a second time in the same process is unsupported (a dev/test
+// process would then fall back to the dev key, and production never had an inline key to lose).
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
+import { type ApiCryptoConfig, parseCryptoConfig } from './crypto.js';
 import { DatabaseConfigError, loadAppDatabaseConfig } from './database.js';
+
+export type { ApiCryptoConfig } from './crypto.js';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 export type NodeEnv = 'development' | 'test' | 'production';
@@ -32,6 +44,8 @@ export interface ApiConfig {
   readonly nodeEnv: NodeEnv;
   /** spa_app connection settings (RLS applies); never the migrator's. */
   readonly database: ApiDatabaseConfig;
+  /** Master key for envelope encryption; read it through platform/crypto's KeyProvider. */
+  readonly crypto: ApiCryptoConfig;
 }
 
 /** The process environment. Code outside platform/config takes an Env or ApiConfig instead. */
@@ -52,17 +66,48 @@ export class ConfigError extends Error {
     readonly missing: readonly string[],
     /** Variables that are set but invalid. Their values are deliberately not reported. */
     readonly invalid: readonly string[],
+    /** Why some invalid variables are refused (names only, never values), shown after the name. */
+    reasons: Readonly<Record<string, string>> = {},
   ) {
+    const named = invalid.map((name) => (reasons[name] ? `${name} (${reasons[name]})` : name));
     const parts = [
       missing.length > 0 && `missing ${missing.join(', ')}`,
-      invalid.length > 0 && `invalid ${invalid.join(', ')}`,
+      invalid.length > 0 && `invalid ${named.join(', ')}`,
     ].filter(Boolean);
     super(`Invalid API configuration (${parts.join('; ')}); values are not shown`);
   }
 }
 
-/** Validates the whole runtime configuration at once, so a single error lists every bad variable. */
-export function loadApiConfig(env: Env = processEnv()): ApiConfig {
+/** Variables removed from the environment by every load when scrubbing (see the header). */
+const SCRUBBED_VARIABLES = ['CRYPTO_MASTER_KEY'] as const;
+
+export interface LoadApiConfigOptions {
+  /**
+   * Delete CRYPTO_MASTER_KEY from `env` on every path, including failures (see the header for what
+   * this does and does not protect). Defaults to true exactly when `env` is the real process.env.
+   */
+  readonly scrubSecrets?: boolean;
+}
+
+/**
+ * Validates the whole runtime configuration at once, so a single error lists every bad variable.
+ * Call it once per process (main() does): a scrubbed environment cannot be loaded again.
+ */
+export function loadApiConfig(
+  env: Env = processEnv(),
+  { scrubSecrets = env === process.env }: LoadApiConfigOptions = {},
+): ApiConfig {
+  try {
+    return parseApiConfig(env);
+  } finally {
+    if (scrubSecrets) {
+      const mutable = env as Record<string, string | undefined>;
+      for (const name of SCRUBBED_VARIABLES) delete mutable[name];
+    }
+  }
+}
+
+function parseApiConfig(env: Env): ApiConfig {
   const nodeEnv = env.NODE_ENV === undefined || env.NODE_ENV === '' ? 'production' : env.NODE_ENV;
   if (nodeEnv !== 'development' && nodeEnv !== 'test' && nodeEnv !== 'production') {
     throw new ConfigError([], ['NODE_ENV']);
@@ -75,19 +120,27 @@ export function loadApiConfig(env: Env = processEnv()): ApiConfig {
     if (value !== undefined && value !== '') effective[key] = value;
   }
 
+  const missing: string[] = [];
+  const invalid: string[] = [];
+  let database: ApiDatabaseConfig | undefined;
   try {
     const { password, ...location } = loadAppDatabaseConfig(effective);
-    return Object.freeze({
-      nodeEnv,
-      database: Object.freeze({ ...location, password: () => password }),
-    });
+    database = Object.freeze({ ...location, password: () => password });
   } catch (error) {
     if (!(error instanceof DatabaseConfigError)) throw error;
-    throw new ConfigError(
-      error.variables.filter((name) => effective[name] === undefined),
-      error.variables.filter((name) => effective[name] !== undefined),
-    );
+    for (const name of error.variables) {
+      (effective[name] === undefined ? missing : invalid).push(name);
+    }
   }
+  const keyConfig = parseCryptoConfig(effective, nodeEnv === 'production');
+  if (!keyConfig.ok) {
+    missing.push(...keyConfig.missing);
+    invalid.push(...keyConfig.invalid);
+  }
+  if (database === undefined || !keyConfig.ok) {
+    throw new ConfigError(missing, invalid, keyConfig.ok ? {} : keyConfig.reasons);
+  }
+  return Object.freeze({ nodeEnv, database, crypto: keyConfig.value });
 }
 
 export const API_CONFIG = Symbol('API_CONFIG');
@@ -100,10 +153,11 @@ export const InjectApiConfig = (): ParameterDecorator => Inject(API_CONFIG);
 export class ApiConfigModule {
   static forRoot(config: ApiConfig): DynamicModule {
     // A frozen copy (the caller's object is left alone), so no provider can change settings another
-    // one already read. The password stays a function in the copy.
+    // one already read. The password and master key stay functions in the copy.
     const value: ApiConfig = Object.freeze({
       ...config,
       database: Object.freeze({ ...config.database }),
+      crypto: Object.freeze({ ...config.crypto }),
     });
     return {
       module: ApiConfigModule,

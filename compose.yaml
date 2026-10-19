@@ -87,6 +87,11 @@ services:
       <<: *db-app-env
       # Dev defaults and dev-only behaviour; unset means production rules (the runtime image).
       NODE_ENV: development
+      # Master key: unset here means the api's built-in, publicly known dev key (refused in
+      # production). Only api receives these. A file path must be visible inside the container.
+      CRYPTO_MASTER_KEY: ${CRYPTO_MASTER_KEY:-}
+      CRYPTO_MASTER_KEY_FILE: ${CRYPTO_MASTER_KEY_FILE:-}
+      CRYPTO_MASTER_KEY_VERSION: ${CRYPTO_MASTER_KEY_VERSION:-1}
     volumes:
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages

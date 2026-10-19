@@ -173,7 +173,14 @@ describe('bootstrap: main()', () => {
     const lines: [string, boolean][] = [];
     const exit = vi.fn();
     const app = await main({
-      env: { NODE_ENV: 'production', DB_HOST: 'db', DB_PORT: SECRET, DB_PASSWORD: SECRET },
+      env: {
+        NODE_ENV: 'production',
+        DB_HOST: 'db',
+        DB_PORT: SECRET,
+        DB_PASSWORD: SECRET,
+        CRYPTO_MASTER_KEY: SECRET,
+        CRYPTO_MASTER_KEY_VERSION: '1',
+      },
       port: 0,
       write: (l, e) => lines.push([l, e]),
       exit,
@@ -184,7 +191,9 @@ describe('bootstrap: main()', () => {
     const [line, error] = lines[0] ?? ['', false];
     expect(error).toBe(true);
     expect(JSON.parse(line)).toMatchObject({ service: 'api', msg: 'startup failed' });
-    expect(line).toMatch(/missing DB_NAME; invalid DB_PORT/);
+    expect(line).toContain(
+      'missing DB_NAME; invalid DB_PORT, CRYPTO_MASTER_KEY (production accepts only CRYPTO_MASTER_KEY_FILE))',
+    );
     expect(line).not.toContain(SECRET);
   });
 
@@ -225,7 +234,9 @@ describe('entry: src/main.ts', () => {
     child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
     const [code] = (await once(child, 'exit')) as [number | null];
     expect(code).toBe(1);
-    expect(stderr).toContain('missing DB_HOST, DB_NAME');
+    expect(stderr).toContain(
+      'missing DB_HOST, DB_NAME, CRYPTO_MASTER_KEY_VERSION, CRYPTO_MASTER_KEY_FILE)',
+    );
     expect(stderr).not.toContain(SECRET);
   }, 30_000);
 
