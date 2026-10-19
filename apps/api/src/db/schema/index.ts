@@ -5,6 +5,11 @@
 //   - RLS enabled with the tenant_isolation policy (below), so drizzle-kit's snapshot matches the
 //     database. FORCE RLS and the GRANTs to spa_app are not expressible here: they are added by
 //     hand to the generated migration SQL, in the same file as CREATE TABLE.
+//   - A foreign key to tenants must be declared inside CREATE TABLE in the migration SQL, never as
+//     ALTER TABLE ... ADD CONSTRAINT (which drizzle-kit emits: move it by hand, same name). Adding
+//     a FK to an existing table makes PostgreSQL validate it with a query on tenants, whose FORCE
+//     RLS policy fails without tenant context (42704). test/db/migration.test.ts enforces this
+//     for every migration file (0000 is grandfathered). Owner decision 20/10 on #39.
 //
 // updated_at: set by the database on INSERT, and by Drizzle's $onUpdate on every UPDATE built with
 // Drizzle. Raw SQL updates must set it themselves; there is no trigger.

@@ -1,6 +1,11 @@
 // tenant_encryption_keys and TenantKeyRepository (S0-06b) against the Compose Postgres as spa_app
 // only. Fixtures go through withTenant; the bypass probes use the short-lived connections of
-// test/support/db.ts. Each test creates its own tenants and removes them (keys first) afterwards.
+// test/support/db.ts. Each test creates its own tenants and reads only those.
+//
+// Leftover rows: spa_app has no DELETE on tenant_encryption_keys (owner decision 20/10 on #39) and
+// tests have no migrator credentials (compose.yaml), so a tenant that got a key stays in the test
+// database with its keys; only tenants without keys are removed. They are random UUID v7 tenants
+// that RLS hides from every other tenant, so no assertion may depend on an empty table.
 //
 // Permission cases (definition-of-done §5): own-tenant access succeeds and foreign rows stay
 // invisible (below); 403/404 do not apply because this infrastructure repository has no endpoint,
@@ -29,6 +34,8 @@ import { failureOf, onFreshConnection, sqlState } from '../support/db.js';
 
 const repo = new TenantKeyRepository();
 const RLS_VIOLATION = '42501';
+/** insufficient_privilege: a missing grant reports the same SQLSTATE as an RLS violation. */
+const NO_PRIVILEGE = '42501';
 const KCV = '0123456789abcdef';
 const created: string[] = [];
 
@@ -64,9 +71,13 @@ afterEach(async () => {
   const results = await Promise.allSettled(
     ids.map((id) =>
       withTenant(id, async (tx) => {
-        await tx.delete(tenantEncryptionKeys).where(eq(tenantEncryptionKeys.tenantId, id));
         await tx.delete(branches).where(eq(branches.tenantId, id));
-        await tx.delete(tenants).where(eq(tenants.id, id));
+        const [key] = await tx
+          .select({ id: tenantEncryptionKeys.id })
+          .from(tenantEncryptionKeys)
+          .where(eq(tenantEncryptionKeys.tenantId, id))
+          .limit(1);
+        if (!key) await tx.delete(tenants).where(eq(tenants.id, id));
       }),
     ),
   );
@@ -362,22 +373,23 @@ describe('TenantKeyRepository: tenant A cannot touch tenant B', () => {
     expect(seen.byTenant).toEqual([]);
   });
 
-  it('updates and deletes zero B keys; B keys unchanged', async () => {
+  it('rewraps zero B keys and cannot delete any key; B keys unchanged', async () => {
     const a = await tenantWithKeys('Spa A');
     const b = await tenantWithKeys('Spa B', 2);
     const before = await keysOf(b);
-    const touched = await withTenant(a, async (tx) => [
-      ...(await tx
+    const touched = await withTenant(a, (tx) =>
+      tx
         .update(tenantEncryptionKeys)
         .set({ wrappedDekEnc: Buffer.from('hacked') })
         .where(eq(tenantEncryptionKeys.tenantId, b))
-        .returning()),
-      ...(await tx
-        .delete(tenantEncryptionKeys)
-        .where(eq(tenantEncryptionKeys.tenantId, b))
-        .returning()),
-    ]);
+        .returning(),
+    );
     expect(touched).toEqual([]);
+    // No DELETE privilege at all (42501 before RLS), for B's keys as for A's own.
+    const remove = withTenant(a, (tx) =>
+      tx.delete(tenantEncryptionKeys).where(eq(tenantEncryptionKeys.tenantId, b)),
+    );
+    expect(await sqlState(remove)).toBe(NO_PRIVILEGE);
     expect(await keysOf(b)).toEqual(before);
   });
 
@@ -397,6 +409,7 @@ describe('TenantKeyRepository: tenant A cannot touch tenant B', () => {
     expect(await keysOf(b)).toEqual([]);
   });
 
+  // 42501 from the column grant (no UPDATE of tenant_id), which also holds without it (WITH CHECK).
   it('cannot move its own key to B (UPDATE tenant_id)', async () => {
     const a = await tenantWithKeys('Spa A');
     const b = await createTenant('Spa B');
@@ -419,7 +432,8 @@ describe('TenantKeyRepository: fail closed', () => {
     // 42704: unrecognized configuration parameter "app.tenant_id".
     const q = (text: string) => onFreshConnection((query) => query(text));
     expect(await sqlState(q('SELECT count(*) FROM tenant_encryption_keys'))).toBe('42704');
-    expect(await sqlState(q('DELETE FROM tenant_encryption_keys'))).toBe('42704');
+    // A write spa_app holds a grant for (UPDATE of updated_at), so the probe is not a privilege error.
+    expect(await sqlState(q('UPDATE tenant_encryption_keys SET updated_at = now()'))).toBe('42704');
   });
 
   it('keeps the DbAccessError of a settled tx (TX_SETTLED), unwrapped', async () => {
