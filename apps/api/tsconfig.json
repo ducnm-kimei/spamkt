@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    // Nest decorators. Providers inject with an explicit @Inject(token) instead of relying on
+    // emitDecoratorMetadata, so tsc, tsx (dev) and Vitest compile them the same way.
+    "experimentalDecorators": true,
+    // Same as packages/shared: resolve @spamkt/* imports to TypeScript source while typechecking.
+    "customConditions": ["@spamkt/source"]
+  },
+  "include": ["src", "test"]
+}
