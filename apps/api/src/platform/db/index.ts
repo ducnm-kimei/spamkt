@@ -80,7 +80,9 @@ function getPool(): pg.Pool {
     // Read when the error happens: the app logger, else (scripts, tests) a stderr one.
     pool.on('error', (error: Error & { code?: unknown }) => {
       const logger = dbLogger ?? createLogger('error', process.stderr);
-      logger.error(LOG.dbIdleError, { code: String(error.code) });
+      logger.error(LOG.dbIdleError, {
+        code: typeof error.code === 'string' ? error.code : undefined,
+      });
     });
   }
   return pool;

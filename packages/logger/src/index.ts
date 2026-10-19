@@ -26,7 +26,7 @@ export const LOG = {
 } as const;
 export type LogMessage = (typeof LOG)[keyof typeof LOG];
 const MESSAGES = new Set<unknown>(Object.values(LOG));
-const EVENTS = new Set<unknown>(['request.aborted']);
+const EVENTS = new Set<unknown>(['request.aborted', 'request.failed']);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A request id is a UUID (any version): a client `X-Request-Id` that is not one (a phone, free
@@ -121,7 +121,8 @@ export interface LogFields {
   durationMs?: number;
   code?: string;
   context?: string;
-  event?: 'request.aborted';
+  /** aborted: the client went away; failed: the server cut a response it had started. */
+  event?: 'request.aborted' | 'request.failed';
   port?: number;
   count?: number;
   /** Names of environment variables (a configuration error), never their values. */

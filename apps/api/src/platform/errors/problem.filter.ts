@@ -6,8 +6,8 @@ import { STATUS_CODES } from 'node:http';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { DbAccessError } from '../db/index.js';
-import { requestIdOf, routeOf } from '../logger/http-logging.js';
-import { type AppLogger, LOG } from '@spamkt/logger';
+import { destroyResponse, requestIdOf, routeOf } from '../logger/http-logging.js';
+import { type AppLogger, LOG, UNMATCHED_ROUTE } from '@spamkt/logger';
 
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
 
@@ -26,6 +26,13 @@ export interface Problem {
 
 type Classified = { status: number; code?: string; detail?: string };
 
+/** body-parser's (raw-body's) error types: the request itself was malformed. */
+const BODY_PARSER_TYPES = new Set<unknown>([
+  ...['entity.parse.failed', 'entity.too.large', 'entity.verify.failed', 'request.aborted'],
+  ...['encoding.unsupported', 'charset.unsupported', 'parameters.too.many'],
+  ...['request.size.invalid', 'stream.encoding.set', 'stream.not.readable'],
+]);
+
 function classify(error: unknown): Classified {
   // withTenant: DB_CLOSED (shutting down) → 503; TX_*/TENANT_* → 500, their code in the log only.
   if (error instanceof DbAccessError) return { status: error.code === 'DB_CLOSED' ? 503 : 500 };
@@ -41,18 +48,20 @@ function classify(error: unknown): Classified {
     }
     return { status };
   }
-  // Only body-parser's (http-errors, `expose`) and the router's URIError 4xx are the client's; any
-  // other error is a server failure, whatever status it carries (an S3 403, a gateway 404...).
-  const { status, expose } = (error ?? {}) as { status?: unknown; expose?: unknown };
-  const framework = expose === true || error instanceof URIError;
-  const client = framework && typeof status === 'number' && status >= 400 && status < 500;
-  return { status: client ? status : 500 };
+  // Only body-parser's 4xx (by its `type`) and the router's URIError 400 are the client's; any other
+  // error is a server failure, whatever status it carries (createError(404), an S3 403...).
+  const { status, type } = (error ?? {}) as { status?: unknown; type?: unknown };
+  const parser = BODY_PARSER_TYPES.has(type) && typeof status === 'number';
+  const client =
+    (parser && status >= 400 && status < 500) || (error instanceof URIError && status === 400);
+  return { status: client ? (status as number) : 500 };
 }
 
 export function toProblem(error: unknown, req: Request): Problem {
   const classified = classify(error);
   const status = classified.status >= 400 && classified.status <= 599 ? classified.status : 500;
   const name = STATUS_CODES[status];
+  const route = routeOf(req);
   const title = name ?? (status < 500 ? 'Client Error' : 'Internal Server Error');
   // 502 Bad Gateway → BAD_GATEWAY, unknown 4xx → CLIENT_ERROR, 500 and unknown 5xx → INTERNAL_ERROR.
   const internal = status === 500 || (name === undefined && status >= 500);
@@ -62,7 +71,8 @@ export function toProblem(error: unknown, req: Request): Problem {
     title,
     status,
     code: classified.code ?? named,
-    instance: routeOf(req), // the route pattern (or /:unmatched): never raw ids, phones or tokens
+    // The route pattern (or /:unmatched): never raw ids, phones or tokens.
+    instance: route === UNMATCHED_ROUTE ? '/:unmatched' : route,
     requestId: requestIdOf(req),
   };
   if (classified.detail !== undefined) problem.detail = classified.detail;
@@ -80,7 +90,7 @@ export function sendProblem(
   const log = (req as Request & { log?: AppLogger }).log ?? fallback;
   if (problem.status >= 500) log.error(LOG.requestFailed, { err: error, code: problem.code });
   if (res.headersSent) {
-    res.destroy(); // a partial response cannot become a problem; cut it off
+    destroyResponse(res); // a partial response cannot become a problem; cut it off (logged as error)
     return;
   }
   res

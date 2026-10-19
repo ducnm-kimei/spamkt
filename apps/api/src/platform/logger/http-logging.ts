@@ -12,7 +12,8 @@ import {
   type Level,
   type LogFields,
   type LogMessage,
-  REQUEST_ID,
+  isValidRequestId,
+  UNMATCHED_ROUTE,
 } from '@spamkt/logger';
 
 export const REQUEST_ID_HEADER = 'X-Request-Id';
@@ -26,10 +27,18 @@ type LoggedRequest = IncomingMessage & {
   route?: { path?: unknown };
 };
 
-/** The matched route pattern (`/customers/:id`); a request no route matched is `/:unmatched`. */
+/** The matched route pattern (`/customers/:id`), or UNMATCHED_ROUTE: never the concrete path. */
 export function routeOf(req: object): string {
   const { route, baseUrl = '' } = req as LoggedRequest;
-  return typeof route?.path === 'string' ? `${baseUrl}${route.path}` : '/:unmatched';
+  return typeof route?.path === 'string' ? `${baseUrl}${route.path}` : UNMATCHED_ROUTE;
+}
+
+/** Responses the server cut off after their headers were sent (see sendProblem). */
+const serverDestroyed = new WeakSet<ServerResponse>();
+/** Destroys a started response; its access line is an error, not a client abort. */
+export function destroyResponse(res: ServerResponse): void {
+  serverDestroyed.add(res);
+  res.destroy();
 }
 
 /** The request id of `req`, set by requestLogging() (empty if the middleware did not run). */
@@ -41,22 +50,25 @@ const requestScope = new AsyncLocalStorage<AppLogger>();
 /** Express middleware, installed before every route: correlation id + one access line. */
 export function requestLogging(logger: AppLogger) {
   return (req: LoggedRequest, res: ServerResponse, next: () => void) => {
+    // A client id that is not a UUID (free text, a phone) is replaced: the effective one is echoed.
     const incoming = req.headers['x-request-id'];
-    const id = typeof incoming === 'string' && REQUEST_ID.test(incoming) ? incoming : randomUUID();
+    const id = isValidRequestId(incoming) ? incoming : randomUUID();
     res.setHeader(REQUEST_ID_HEADER, id);
     const log = logger.child({ requestId: id });
     Object.assign(req, { id, log });
     const started = performance.now();
     res.once('close', () => {
-      const { statusCode } = res;
-      const aborted = !res.writableEnded; // the client went away first
+      const failed = serverDestroyed.has(res); // the server cut a started response
+      const aborted = !failed && !res.writableEnded; // the client went away first
+      const statusCode = failed ? 500 : res.statusCode;
       const route = routeOf(req);
       // Liveness probes (every few seconds) are logged only when they fail.
       if (route === '/healthz' && statusCode < 400 && !aborted) return;
       const level = statusCode >= 500 ? 'error' : statusCode >= 400 || aborted ? 'warn' : 'info';
+      const event = failed ? 'request.failed' : aborted ? 'request.aborted' : undefined;
       log[level](LOG.requestCompleted, {
         ...{ method: req.method, route, statusCode, durationMs: performance.now() - started },
-        event: aborted ? 'request.aborted' : undefined,
+        event,
       });
     });
     requestScope.run(log, next);
@@ -71,8 +83,18 @@ const NEST: Record<string, [LogMessage, Level?]> = {
   RouterExplorer: [LOG.nestBootstrap, 'debug'],
   NestFactory: [LOG.nestBootstrap, 'debug'],
   NestApplication: [LOG.nestStarted],
-  ExceptionHandler: [LOG.nestException],
+  ExceptionHandler: [LOG.nestException], // bootstrap failures (NestFactory)
+  ExceptionsHandler: [LOG.nestException], // BaseExceptionFilter
 };
+/** Contexts the app's `new Logger(context)` may use, beyond Nest's own (NEST). */
+const APP_CONTEXTS = new Set<string>();
+/** Declares app Logger contexts (fixed class names); any other context is dropped, as it may be a
+ * trailing message argument (`logger.warn('login failed', username)`), i.e. free text. */
+export function declareLogContexts(...names: string[]): void {
+  for (const name of names) APP_CONTEXTS.add(name);
+}
+const isContext = (v: unknown): v is string =>
+  typeof v === 'string' && (Object.hasOwn(NEST, v) || APP_CONTEXTS.has(v));
 
 /** Nest LoggerService: keeps the context, the level and error fields of an Error/object argument
  * (or frames of a stack string, as in `logger.error(err.message, err.stack)`); text is dropped. */
@@ -88,13 +110,15 @@ export class NestLogger implements LoggerService {
 
   private write(level: Level, args: unknown[]) {
     const last = args.length > 1 ? args.at(-1) : undefined;
-    const context = typeof last === 'string' && !STACK.test(last) ? last : undefined;
+    const text = typeof last === 'string' && !STACK.test(last);
+    const context = isContext(last) ? last : undefined;
     const thrown = args.find((a) => Object(a) === a || (typeof a === 'string' && STACK.test(a)));
     const err = typeof thrown === 'string' ? { stack: thrown } : thrown;
     const [msg, quiet] = (context && Object.hasOwn(NEST, context) && NEST[context]) || [
       LOG.nestLog,
     ];
-    const fields: LogFields = { context, err };
+    // An undeclared trailing string is dropped and counted (null fails the context rule).
+    const fields = { context: context ?? (text ? null : undefined), err } as LogFields;
     (requestScope.getStore() ?? this.logger).write(
       level === 'info' ? (quiet ?? level) : level,
       msg,
