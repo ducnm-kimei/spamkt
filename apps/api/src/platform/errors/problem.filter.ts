@@ -7,7 +7,7 @@ import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '
 import type { Request, Response } from 'express';
 import { DbAccessError } from '../db/index.js';
 import { requestIdOf, routeOf } from '../logger/http-logging.js';
-import { type AppLogger, LOG } from '../logger/log.js';
+import { type AppLogger, LOG } from '@spamkt/logger';
 
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
 

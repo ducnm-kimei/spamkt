@@ -20,7 +20,7 @@ import {
   type DestinationStream,
   LOG,
   stdoutDestination,
-} from './platform/logger/log.js';
+} from '@spamkt/logger';
 
 export interface Liveness {
   status: 'ok';

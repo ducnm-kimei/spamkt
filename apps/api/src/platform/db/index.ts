@@ -17,7 +17,8 @@ import pg from 'pg';
 import { z } from 'zod';
 import * as schema from '../../db/schema/index.js';
 import { loadAppDatabaseConfig } from '../config/database.js';
-import { type AppLogger, createLogger, LOG, LOGGER } from '../logger/log.js';
+import { type AppLogger, createLogger, LOG } from '@spamkt/logger';
+import { LOGGER } from '../logger/http-logging.js';
 
 /**
  * Query handle given to withTenant's callback, valid only until withTenant settles. The callback

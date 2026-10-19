@@ -3,10 +3,13 @@
 // only counted (`droppedFields`). Only declared keys are ever read: no deep walk, so cyclic objects,
 // BigInt or hostile Proxies cannot block or throw. Errors keep their type, stable code and stack
 // frames (locations), never a message. Debug a failure by its requestId. pino is only the transport.
+// Framework-free: the API (Nest/Express wiring) and the Zalo gateway build on it.
 import { type DestinationStream, type Logger as Pino, pino } from 'pino';
-import type { LogLevel } from '../config/config.module.js';
 
 export type { DestinationStream } from 'pino';
+
+export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
 
 /** Every message a log line can carry. */
 export const LOG = {
@@ -199,16 +202,21 @@ export class AppLogger {
   }
 }
 
-/** stdout, buffered: flushed by pino on exit, by loggerModule on a signal. */
+/** stdout, buffered: flushed by pino on exit, by flushLogs() on a signal. */
 export const stdoutDestination = () => pino.destination({ dest: 1, sync: false });
 
+const SERVICE = /^[a-z][a-z0-9-]{0,39}$/;
+
+/** A logger of `service` (a fixed name such as `api` or `zalo-gateway`). */
 export function createLogger(
   level: LogLevel,
   destination: DestinationStream = stdoutDestination(),
+  service = 'api',
 ): AppLogger {
+  if (!SERVICE.test(service)) throw new Error('invalid service name');
   const options = {
     level,
-    base: { service: 'api' },
+    base: { service },
     timestamp: pino.stdTimeFunctions.isoTime,
     formatters: { level: (label: string) => ({ level: label }) },
     serializers: { err: (e: unknown) => e }, // already built by errorFields
@@ -225,5 +233,3 @@ export function flushLogs(logger: AppLogger): void {
     // The process is ending and stdout is gone or full.
   }
 }
-
-export const LOGGER = Symbol('LOGGER');

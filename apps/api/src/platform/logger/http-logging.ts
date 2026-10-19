@@ -1,4 +1,4 @@
-// HTTP side of the allowlist logger (log.ts): request correlation, one access line per request
+// HTTP side of the allowlist logger (@spamkt/logger): request correlation, one access line per request
 // (method, route pattern, status, duration; never raw paths, queries, headers or bodies) and the
 // Nest LoggerService adapter, which keeps no free text from Nest or application Logger calls.
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -12,11 +12,12 @@ import {
   type Level,
   type LogFields,
   type LogMessage,
-  LOGGER,
   REQUEST_ID,
-} from './log.js';
+} from '@spamkt/logger';
 
 export const REQUEST_ID_HEADER = 'X-Request-Id';
+/** Nest token of the app's AppLogger. */
+export const LOGGER = Symbol('LOGGER');
 
 type LoggedRequest = IncomingMessage & {
   id?: string;

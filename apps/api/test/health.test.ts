@@ -35,13 +35,7 @@ import { ConfigError, type Env, loadApiConfig } from '../src/platform/config/con
 import { DbAccessError, withTenant } from '../src/platform/db/index.js';
 import { ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
 import { NestLogger, REQUEST_ID_HEADER } from '../src/platform/logger/http-logging.js';
-import {
-  buildFields,
-  createLogger,
-  errorFields,
-  LOG,
-  type LogFields,
-} from '../src/platform/logger/log.js';
+import { createLogger, errorFields, LOG, type LogFields } from '@spamkt/logger';
 import { onFreshConnection } from './support/db.js';
 
 // Explicit configuration: tests never depend on the ambient DB_* of the container.
@@ -203,7 +197,14 @@ describe('bootstrap: main()', () => {
     const out = capture();
     const exit = vi.fn();
     const app = await main({
-      env: { NODE_ENV: 'production', DB_HOST: 'db', DB_PORT: SECRET, DB_PASSWORD: SECRET },
+      env: {
+        NODE_ENV: 'production',
+        DB_HOST: 'db',
+        DB_PORT: SECRET,
+        DB_PASSWORD: SECRET,
+        CRYPTO_MASTER_KEY: SECRET,
+        CRYPTO_MASTER_KEY_VERSION: '1',
+      },
       port: 0,
       destination: out,
       exit,
@@ -216,7 +217,7 @@ describe('bootstrap: main()', () => {
       service: 'api',
       level: 'fatal',
       msg: 'startup failed',
-      variables: ['DB_NAME', 'DB_PORT'], // names only: no message, no value
+      variables: ['DB_NAME', 'DB_PORT', 'CRYPTO_MASTER_KEY'], // names only, no message/value
       err: { errorType: 'ConfigError' },
     });
     expect(line).not.toContain(SECRET);
@@ -293,7 +294,9 @@ describe('entry: src/main.ts', () => {
     expect(code).toBe(1);
     // Written synchronously, so the line survives the immediate process.exit(1).
     expect(JSON.parse(stdout)).toMatchObject({ level: 'fatal', msg: 'startup failed' });
-    expect(stdout).toContain('"variables":["DB_HOST","DB_NAME"]');
+    expect(stdout).toContain(
+      '"variables":["DB_HOST","DB_NAME","CRYPTO_MASTER_KEY_VERSION","CRYPTO_MASTER_KEY_FILE"]',
+    );
     expect(stdout).not.toContain(SECRET);
   }, 30_000);
 
@@ -368,7 +371,7 @@ const TOKEN = 'bk7Qz2xLm9Pw4Rt8Yv3Nc6Hd'; // a booking-link-like token
 const SQL =
   'duplicate key value violates unique constraint "customers_pkey" SELECT * FROM customers';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-/** Every key a log line may have (log.ts), plus pino's own. */
+/** Every key a log line may have (@spamkt/logger), plus pino's own. */
 const LINE_KEYS = new Set([
   ...['level', 'time', 'msg', 'service', 'droppedFields'],
   ...['requestId', 'tenantId', 'userId', 'route', 'method', 'statusCode', 'durationMs', 'code'],
@@ -480,119 +483,28 @@ class BrokenProvider {
 @Module({ providers: [BrokenProvider] })
 class BrokenModule {}
 
-describe('allowlist logger', () => {
+// The logger's own leak table is in packages/logger; these are the Nest adapter's paths into it.
+describe('NestLogger: no leak through Nest/application Logger calls', () => {
   const cyclic: Record<string, unknown> = { password: SECRET };
   for (let i = 0; i < 12; i++) cyclic[`r${i}`] = cyclic;
-  const drizzleLike = Object.assign(
-    new Error(`Failed query: select $1\nparams: lan@spa.vn,${PHONE},Nguyen Van A`),
-    { query: 'select $1', params: ['lan@spa.vn', PHONE] },
-  );
-  const pgCause = Object.assign(new Error('invalid input syntax for type uuid: "lan@spa.vn"'), {
-    code: '22P02',
-    detail: `Key (phone)=(${PHONE})`,
-  });
-  const presigned = `https://s3.vn/tenants/x/photo.jpg?X-Amz-Signature=SIGSENTINEL&p=${PHONE}`;
-  const dsn = 'postgres://spa_app:DSNPASS@db:5432/spamkt';
-  const hostile = new Proxy(
-    {},
-    {
-      get: () => `${PHONE} ${SECRET}`, // every read: free text, never a valid field
-      ownKeys: () => {
-        throw new Error(SECRET);
-      },
-    },
-  );
+  const drizzleLike = new Error(`Failed query: select $1\nparams: lan@spa.vn,${PHONE}`);
   const revocable = Proxy.revocable({}, {});
   revocable.revoke();
-  // Any sentinel in a line is a leak: phones, secrets, emails, names, URLs, DSNs, SQL and params.
-  const SENTINELS = [PHONE, SECRET, 'lan@spa.vn', 'Nguyen Van A', 'SIGSENTINEL', 'DSNPASS'];
-  const LEAK = new RegExp(`${SENTINELS.join('|')}|COOKIE|params|Failed query|invalid input`, 'i');
-  const err = (message: string) => new Error(message);
-  type Call = (log: ReturnType<typeof createLogger>, nest: NestLogger) => void;
-  const failed = (e: unknown): LogFields => ({ err: e });
+  const LEAK = new RegExp(`${PHONE}|${SECRET}|lan@spa\\.vn|params|Failed query`, 'i');
 
-  it.each<[string, Call]>([
-    ['phone in an error message', (l) => l.error(LOG.requestFailed, failed(err(`to ${PHONE}`)))],
-    [
-      'phone written into the stack',
-      (l) => l.error(LOG.requestFailed, failed({ stack: `E: ${PHONE}\n  at /a/${PHONE}:1:1 x` })),
-    ],
-    [
-      'undeclared keys',
-      (l) => l.info(LOG.listening, { password: SECRET, token: SECRET, phone: PHONE } as LogFields),
-    ],
-    ['fields first, free text', (l) => l.write('info', { port: 1 }, `call ${PHONE}`)],
-    [
-      'free text in declared fields',
-      (l) =>
-        l.info(LOG.listening, {
-          ...{ code: PHONE, route: `/c/${PHONE}`, context: `a ${SECRET}`, method: SECRET },
-          ...{ tenantId: PHONE, variables: [`${PHONE}`, 'lan@spa.vn'], event: SECRET as never },
-        }),
-    ],
-    [
-      'presigned URL and DSN',
-      (l) =>
-        l.warn(LOG.listening, {
-          ...{ url: presigned, connectionString: dsn },
-          err: err(`GET ${presigned} via ${dsn}`),
-        } as LogFields),
-    ],
-    [
-      'Drizzle message with params, pg cause',
-      (l) => l.error(LOG.requestFailed, failed(Object.assign(drizzleLike, { cause: pgCause }))),
-    ],
-    [
-      'cookie header',
-      (l) => l.info(LOG.listening, { headers: { cookie: 'zpsid=COOKIE' } } as LogFields),
-    ],
-    [
-      'plain object thrown',
-      (l) => l.error(LOG.requestFailed, failed({ message: SECRET, config: { url: presigned } })),
-    ],
-    ['thrown string', (l) => l.error(LOG.requestFailed, failed(`zpsid=COOKIE ${PHONE}`))],
-    ['cyclic object', (l) => l.info(LOG.listening, cyclic as LogFields)],
-    [
-      'cyclic cause',
-      (l) => l.error(LOG.requestFailed, failed(new Error('c', { cause: { cause: cyclic } }))),
-    ],
-    [
-      'BigInt values',
-      (l) => l.info(LOG.listening, { count: 10n, port: 1n, to: 84901234567n } as never),
-    ],
-    ['hostile Proxy', (l) => l.info(LOG.listening, hostile)],
-    ['hostile Proxy as err', (l) => l.error(LOG.requestFailed, failed(hostile))],
-    ['revoked Proxy', (l) => l.error(LOG.requestFailed, revocable.proxy)],
-    ['1 MB message', (l) => l.error(LOG.requestFailed, failed(err(`${PHONE} `.repeat(100_000))))],
-    [
-      'Nest error(err.message, err.stack)',
-      (_, n) => n.error(drizzleLike.message, drizzleLike.stack),
-    ],
-    ['Nest text with context', (_, n) => n.warn(`retry ${PHONE} for lan@spa.vn`, 'Zalo')],
-    ['Nest object message', (_, n) => n.log({ user: { phone: PHONE, password: SECRET } })],
-    ['Nest %j-style args', (_, n) => n.log('to %j', { phone: PHONE, id: 1n }, 'Ctx')],
-    ['Nest cyclic param', (_, n) => n.error('x', cyclic, 'Ctx')],
-    ['Nest revoked Proxy', (_, n) => n.error(revocable.proxy)],
+  it.each<[string, (nest: NestLogger) => void]>([
+    ['error(err.message, err.stack)', (n) => n.error(drizzleLike.message, drizzleLike.stack)],
+    ['text with context', (n) => n.warn(`retry ${PHONE} for lan@spa.vn`, 'Zalo')],
+    ['object message', (n) => n.log({ user: { phone: PHONE, password: SECRET } })],
+    ['%j-style args', (n) => n.log('to %j', { phone: PHONE, id: 1n }, 'Ctx')],
+    ['cyclic param', (n) => n.error('x', cyclic, 'Ctx')],
+    ['revoked Proxy', (n) => n.error(revocable.proxy)],
   ])('%s: no sentinel reaches the log, nothing throws', (_name, call) => {
     const own = capture();
-    const logger = createLogger('trace', own);
-    const started = Date.now();
-    expect(() => call(logger, new NestLogger(logger))).not.toThrow();
-    expect(Date.now() - started).toBeLessThan(1_000); // no deep walk: only declared keys are read
+    expect(() => call(new NestLogger(createLogger('trace', own)))).not.toThrow();
     expect(own.lines).toHaveLength(1);
     expect(own.lines.join('')).not.toMatch(LEAK);
     checked(own.lines);
-  });
-
-  it('counts dropped fields and keeps the valid declared ones', () => {
-    const tenantId = randomUUID();
-    const fields = { tenantId, statusCode: 200, durationMs: 1.6, phone: PHONE, port: -1, x: 1 };
-    expect(buildFields(fields)).toEqual({
-      ...{ tenantId, statusCode: 200, durationMs: 2 },
-      droppedFields: 3,
-    });
-    const valid = { code: '23505', route: '/c/:id', method: 'GET', variables: ['DB_HOST'] };
-    expect(buildFields(valid)).toEqual(valid);
   });
 });
 
