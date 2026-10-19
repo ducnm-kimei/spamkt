@@ -1,4 +1,5 @@
-// Database connection settings: the only place the API reads DB_* from the environment.
+// Database connection settings: the only parsers of DB_* in the API. The runtime reads them through
+// loadApiConfig() (environment.ts); the migration tooling and tests call these parsers directly.
 //
 // Two separate parsers so the runtime and tests never need migration secrets (CLAUDE.md invariant 1):
 //   loadAppDatabaseConfig()       spa_app (RLS applies). api, tools, Vitest: DB_USER / DB_PASSWORD.
@@ -39,6 +40,14 @@ const migratorSchema = location.extend({
 
 export class DatabaseConfigError extends Error {
   override readonly name = 'DatabaseConfigError';
+
+  /** Offending variable names (never their values), for loadApiConfig's combined error. */
+  constructor(
+    purpose: string,
+    readonly variables: readonly string[],
+  ) {
+    super(`Invalid ${purpose} database configuration: ${variables.join(', ')}`);
+  }
 }
 
 function parse<S extends z.ZodType>(schema: S, env: Env, purpose: string): z.output<S> {
@@ -46,7 +55,7 @@ function parse<S extends z.ZodType>(schema: S, env: Env, purpose: string): z.out
   if (!result.success) {
     // Paths only: zod issue messages can quote the received value.
     const vars = [...new Set(result.error.issues.map((issue) => issue.path.join('.')))];
-    throw new DatabaseConfigError(`Invalid ${purpose} database configuration: ${vars.join(', ')}`);
+    throw new DatabaseConfigError(purpose, vars);
   }
   return result.data;
 }
