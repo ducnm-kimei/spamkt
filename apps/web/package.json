@@ -7,7 +7,6 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start",
     "typecheck": "next typegen && tsc -p tsconfig.json",
     "check:tokens": "node tooling/check-tokens.mjs",
     "test": "vitest run --config ../../vitest.config.ts --project @spamkt/web"
