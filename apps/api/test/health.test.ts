@@ -449,7 +449,18 @@ describe('HTTP platform', () => {
   });
 
   describe('logging', () => {
-    it('writes JSON lines only, without secrets, phones, headers, query values or bodies', async () => {
+    it('writes JSON lines only, without headers, query values or bodies', async () => {
+      const headers = { Authorization: `Bearer ${SECRET}`, Cookie: `sid=${SECRET}`, 'X-Body': 'x' };
+      await fetch(`${baseUrl}/probe/int/1?phone=${PHONE}&token=${SECRET}`, { headers });
+      const body = JSON.stringify({ password: SECRET, phone: PHONE });
+      const json = { 'Content-Type': 'application/json' };
+      await fetch(`${baseUrl}/healthz`, { method: 'POST', body, headers: json });
+      expect(out.lines.length).toBe(2);
+      const forbidden = `${SECRET}|${PHONE}|Bearer|sid=|x-body|"query"|"headers"`;
+      expect(out.lines.join('')).not.toMatch(new RegExp(forbidden, 'i'));
+    });
+
+    it('redacts secrets, phones and header values that a handler logs', async () => {
       await fetch(`${baseUrl}/probe/log?phone=${PHONE}&token=${SECRET}`, {
         headers: { Authorization: `Bearer ${SECRET}`, Cookie: `sid=${SECRET}`, 'X-Body': 'x' },
       });
@@ -480,7 +491,8 @@ describe('HTTP platform', () => {
         message: 'lookup failed for xxx567',
         cause: { message: 'retry xxx567 later' },
       });
-      expect(out.lines.join('')).not.toMatch(new RegExp(`${PHONE}|${TOKEN}`));
+      expect(out.lines.join('')).not.toContain(TOKEN);
+      expect(out.lines.join('')).not.toContain(PHONE);
     });
 
     it('logs failed /healthz requests, not successful ones', async () => {
@@ -494,12 +506,9 @@ describe('HTTP platform', () => {
       const own = capture();
       const logger = createLogger('info', own);
       logger.info({ config }, 'config');
-      logger.info({
-        db: { ...config.database },
-        DB_PASSWORD: SECRET,
-        nested: [{ secretKey: SECRET }],
-      });
-      expect(own.lines).toHaveLength(2);
+      logger.info({ db: { ...config.database } });
+      logger.info({ DB_PASSWORD: SECRET, nested: [{ secretKey: SECRET }] });
+      expect(own.lines).toHaveLength(3);
       expect(own.lines.join('')).not.toContain(SECRET);
     });
 
