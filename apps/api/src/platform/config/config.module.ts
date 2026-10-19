@@ -6,11 +6,11 @@
 //
 // Variables: NODE_ENV (development | test | production; unset or empty = production), DB_HOST,
 // DB_PORT (default 5432), DB_NAME, DB_USER (default and only value spa_app), DB_PASSWORD (never a
-// default), LOG_LEVEL (fatal|error|warn|info|debug|trace|silent, any case; default info). Only an
-// explicit NODE_ENV=development|test adds DB_HOST=postgres and DB_NAME=spamkt, so
+// default). Only an explicit NODE_ENV=development|test adds DB_HOST=postgres and DB_NAME=spamkt, so
 // a deployment that forgets NODE_ENV never points at the dev database. The HTTP port is not
 // configurable: the topology fixes it (Caddy upstream, healthcheck, EXPOSE 3000). Errors name the
 // variables, never their values. Migrator credentials are never part of the runtime configuration.
+// LOG_LEVEL: fatal | error | warn | info | debug | trace | silent (any case; default info).
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
 import { z } from 'zod';
 import { DatabaseConfigError, loadAppDatabaseConfig } from './database.js';

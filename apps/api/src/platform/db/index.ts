@@ -17,7 +17,7 @@ import pg from 'pg';
 import { z } from 'zod';
 import * as schema from '../../db/schema/index.js';
 import { loadAppDatabaseConfig } from '../config/database.js';
-import { createLogger, LOGGER, type Logger } from '../logger/http-logging.js';
+import { LOGGER, type Logger } from '../logger/http-logging.js';
 
 /**
  * Query handle given to withTenant's callback, valid only until withTenant settles. The callback
@@ -67,8 +67,7 @@ const activeTx = new AsyncLocalStorage<TxState>();
 
 let pool: pg.Pool | undefined;
 let closed = false;
-/** Pool-level failures: the API's shared pino logger (openDatabase), else a default pino logger. */
-let dbLogger: Pick<Logger, 'error'> | undefined;
+let dbLogger: Pick<Logger, 'error'> | undefined; // from openDatabase until closeDatabase
 
 // Lazy: importing this module neither reads DB_* nor connects, so DB-free code and tests still run.
 function getPool(): pg.Pool {
@@ -77,9 +76,11 @@ function getPool(): pg.Pool {
     pool = new pg.Pool({ ...loadAppDatabaseConfig(), ...POOL_SETTINGS });
     // An idle client can fail (e.g. Postgres restarts). Without a listener the 'error' event would
     // crash the process; pg already drops that client from the pool. Only the SQLSTATE is logged.
-    pool.on('error', (error: Error & { code?: unknown }) => {
-      const code = typeof error.code === 'string' ? error.code : undefined;
-      (dbLogger ??= createLogger('error')).error({ code }, 'idle database client error');
+    const logger = dbLogger; // this pool's, for its whole life
+    pool.on('error', (error: Error & { code?: string }) => {
+      const line = { service: 'api', msg: 'idle database client error', code: error.code };
+      if (logger) logger.error({ code: line.code }, line.msg);
+      else process.stderr.write(`${JSON.stringify(line)}\n`); // no app (scripts, tests)
     });
   }
   return pool;
@@ -206,12 +207,13 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
 /** Allows withTenant again after closeDatabase (a new pool is created lazily). */
 export function openDatabase(logger?: Pick<Logger, 'error'>): void {
   closed = false;
-  if (logger !== undefined) dbLogger = logger;
+  dbLogger = logger;
 }
 
 /** Ends the pool; withTenant rejects with DB_CLOSED until openDatabase (idempotent). */
 export async function closeDatabase(): Promise<void> {
   closed = true;
+  dbLogger = undefined;
   const current = pool;
   pool = undefined;
   await current?.end();
