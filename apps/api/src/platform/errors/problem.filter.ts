@@ -1,12 +1,13 @@
 // Every API error is an RFC 9457 problem (definition-of-done §4) with a stable `code`: an explicit
 // business code (`new ConflictException({ code: 'SLOT_TAKEN', detail })`) or one from the status.
 // `detail` only accompanies such a code on a 4xx; framework messages, stacks, SQL and 5xx messages
-// are never sent. Unknown errors are 500 INTERNAL_ERROR, logged server side with their stack.
+// are never sent. Unknown errors are 500 INTERNAL_ERROR, logged server side (type, code, stack frames).
 import { STATUS_CODES } from 'node:http';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { DbAccessError } from '../db/index.js';
-import { type Logger, requestIdOf, routeOf } from '../logger/http-logging.js';
+import { requestIdOf, routeOf } from '../logger/http-logging.js';
+import { type AppLogger, LOG } from '../logger/log.js';
 
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
 
@@ -61,18 +62,23 @@ export function toProblem(error: unknown, req: Request): Problem {
     title,
     status,
     code: classified.code ?? named,
-    instance: routeOf(req), // the route pattern: never raw ids, phones or tokens
+    instance: routeOf(req), // the route pattern (or /:unmatched): never raw ids, phones or tokens
     requestId: requestIdOf(req),
   };
   if (classified.detail !== undefined) problem.detail = classified.detail;
   return problem;
 }
 
-/** Answers `error` as a problem; 5xx are logged (with stack) on the request's logger. */
-export function sendProblem(error: unknown, req: Request, res: Response, fallback: Logger): void {
+/** Answers `error` as a problem; 5xx are logged (allowlisted error fields) on the request's logger. */
+export function sendProblem(
+  error: unknown,
+  req: Request,
+  res: Response,
+  fallback: AppLogger,
+): void {
   const problem = toProblem(error, req);
-  const log = (req as Request & { log?: Logger }).log ?? fallback;
-  if (problem.status >= 500) log.error({ err: error, code: problem.code }, 'request failed');
+  const log = (req as Request & { log?: AppLogger }).log ?? fallback;
+  if (problem.status >= 500) log.error(LOG.requestFailed, { err: error, code: problem.code });
   if (res.headersSent) {
     res.destroy(); // a partial response cannot become a problem; cut it off
     return;
@@ -87,7 +93,7 @@ export function sendProblem(error: unknown, req: Request, res: Response, fallbac
 /** Global Nest filter: every exception from routing, body parsing, guards, pipes or handlers. */
 @Catch()
 export class ProblemFilter implements ExceptionFilter {
-  constructor(private readonly logger: Logger) {}
+  constructor(private readonly logger: AppLogger) {}
 
   catch(exception: unknown, host: ArgumentsHost): void {
     if (host.getType() !== 'http') throw exception; // WebSocket/RPC handle their own errors

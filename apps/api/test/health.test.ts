@@ -1,5 +1,5 @@
 // Bootstrap (main() in app.module.ts) and entry (src/main.ts) tests come next, then the HTTP
-// platform (request id, logging, redaction, problem responses) at the end of this file.
+// platform (request id, allowlist logging, problem responses) at the end of this file.
 // HTTP test against a real Nest server listening on an ephemeral loopback port (no external calls).
 // /healthz is a public, tenant-free liveness probe: it reads no tenant data and has no permission,
 // so the four permission cases of definition-of-done §5 (in scope / 403 / 404 / other tenant) do not
@@ -34,12 +34,14 @@ import type { Request } from 'express';
 import { ConfigError, type Env, loadApiConfig } from '../src/platform/config/config.module.js';
 import { DbAccessError, withTenant } from '../src/platform/db/index.js';
 import { ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
+import { NestLogger, REQUEST_ID_HEADER } from '../src/platform/logger/http-logging.js';
 import {
+  buildFields,
   createLogger,
-  NestPinoLogger,
-  REQUEST_ID_HEADER,
-  serializeError,
-} from '../src/platform/logger/http-logging.js';
+  errorFields,
+  LOG,
+  type LogFields,
+} from '../src/platform/logger/log.js';
 import { onFreshConnection } from './support/db.js';
 
 // Explicit configuration: tests never depend on the ambient DB_* of the container.
@@ -187,7 +189,7 @@ describe('bootstrap: main()', () => {
       const { port } = app?.getHttpServer().address() as AddressInfo;
       expect(listenerCounts()).toEqual(before.map((n) => n + 1));
       expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200);
-      const listening = { service: 'api', level: 'info', msg: 'listening', port, nodeEnv: 'test' };
+      const listening = { service: 'api', level: 'info', msg: 'listening', port };
       expect(out.parsed().at(-1)).toMatchObject(listening);
       expect(out.lines.join('')).not.toContain(SECRET);
     } finally {
@@ -214,8 +216,9 @@ describe('bootstrap: main()', () => {
       service: 'api',
       level: 'fatal',
       msg: 'startup failed',
+      variables: ['DB_NAME', 'DB_PORT'], // names only: no message, no value
+      err: { errorType: 'ConfigError' },
     });
-    expect(line).toMatch(/missing DB_NAME; invalid DB_PORT/);
     expect(line).not.toContain(SECRET);
   });
 
@@ -233,7 +236,7 @@ describe('bootstrap: main()', () => {
     expect(out.parsed()).toMatchObject([{ level: 'fatal', msg: 'startup failed' }]);
   });
 
-  it('logs a failed NestFactory.create once, as fatal (no second ExceptionHandler error)', async () => {
+  it('logs a failed NestFactory.create as fatal, by type and frames only', async () => {
     const out = capture();
     const exit = vi.fn();
     await main({
@@ -245,8 +248,10 @@ describe('bootstrap: main()', () => {
     });
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(out.parsed().filter((l) => l.level !== 'info')).toMatchObject([
-      { level: 'fatal', msg: 'startup failed', err: { message: `broken provider ${PHONE}` } },
+      { level: 'error', msg: 'nest.exception', context: 'ExceptionHandler' },
+      { level: 'fatal', msg: 'startup failed', err: { errorType: 'Error', stack: /^at / } },
     ]);
+    expect(out.lines.join('')).not.toMatch(new RegExp(`${PHONE}|broken provider`));
   });
 
   it('exits 1 within the close timeout when a built app fails to start and never closes', async () => {
@@ -288,7 +293,7 @@ describe('entry: src/main.ts', () => {
     expect(code).toBe(1);
     // Written synchronously, so the line survives the immediate process.exit(1).
     expect(JSON.parse(stdout)).toMatchObject({ level: 'fatal', msg: 'startup failed' });
-    expect(stdout).toContain('missing DB_HOST, DB_NAME');
+    expect(stdout).toContain('"variables":["DB_HOST","DB_NAME"]');
     expect(stdout).not.toContain(SECRET);
   }, 30_000);
 
@@ -323,12 +328,12 @@ describe('entry: src/main.ts', () => {
 
   it('writes out a line logged by a shutdown hook before the re-raised SIGTERM ends it', async () => {
     // main() with a module whose onApplicationShutdown logs (plain JS: no decorators needed). The
-    // 1 MB of lines before it cannot leave through the async stdout pipe before the signal lands.
+    // ~2 MB of lines before it cannot leave through the async stdout pipe before the signal lands.
     const script = `
       import { createApp, main } from './src/app.module.js';
       const hook = (logger) => () => {
-        for (let i = 0; i < 100; i++) logger.info({ pad: 'x'.repeat(10_000) }, 'filler');
-        logger.info('hook ran');
+        for (let i = 0; i < 20_000; i++) logger.info('nest.log', { context: 'Filler', count: i });
+        logger.info('nest.log', { context: 'HookRan' });
       };
       const probe = (logger) => ({
         module: class ShutdownProbe {},
@@ -348,7 +353,7 @@ describe('entry: src/main.ts', () => {
       const closed = once(child, 'close'); // after the last stdout chunk
       child.kill('SIGTERM');
       expect((await closed)[1]).toBe('SIGTERM');
-      expect(stdout).toContain('"msg":"hook ran"');
+      expect(stdout).toContain('"context":"HookRan"');
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }
@@ -356,13 +361,34 @@ describe('entry: src/main.ts', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// HTTP platform: request correlation, JSON logs with redaction, and RFC 9457 problem responses.
+// HTTP platform: request correlation, allowlist JSON logs and RFC 9457 problem responses.
 // createApp() with probe routes (test-only, no tenant data); logs captured from the pino stream.
 const PHONE = '0901234567';
 const TOKEN = 'bk7Qz2xLm9Pw4Rt8Yv3Nc6Hd'; // a booking-link-like token
 const SQL =
   'duplicate key value violates unique constraint "customers_pkey" SELECT * FROM customers';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+/** Every key a log line may have (log.ts), plus pino's own. */
+const LINE_KEYS = new Set([
+  ...['level', 'time', 'msg', 'service', 'droppedFields'],
+  ...['requestId', 'tenantId', 'userId', 'route', 'method', 'statusCode', 'durationMs', 'code'],
+  ...['context', 'event', 'port', 'count', 'variables', 'err'],
+]);
+const ERR_KEYS = new Set(['errorType', 'code', 'stack', 'causes']);
+const FRAME_LINE = /^at (?:[\w$.<>[\] ]+ \()?(?:node:|file:\/\/|\/)[\w./@+~-]+:\d+:\d+\)?$/;
+/** Asserts the allowlist shape of every captured line; returns them parsed. */
+const checked = (lines: string[]) =>
+  lines.map((text) => {
+    const line = JSON.parse(text) as Record<string, unknown>;
+    expect(Object.keys(line).filter((k) => !LINE_KEYS.has(k))).toEqual([]);
+    expect(Object.values(LOG)).toContain(line.msg);
+    const err = (line.err ?? {}) as Record<string, unknown>;
+    expect(Object.keys(err).filter((k) => !ERR_KEYS.has(k))).toEqual([]);
+    for (const frame of String(err.stack ?? 'at /x:1:1').split('\n')) {
+      expect(frame).toMatch(FRAME_LINE);
+    }
+    return line;
+  });
 
 @Controller('probe')
 class ProbeController {
@@ -370,7 +396,7 @@ class ProbeController {
 
   @Get('log')
   logged() {
-    this.log.log('handler ran');
+    this.log.log(`handler ran for ${PHONE}`);
     this.log.log({ user: { password: SECRET, phone: PHONE, profile: { apiKey: SECRET } } });
     this.log.warn({ headers: { authorization: `Bearer ${SECRET}`, cookie: `sid=${SECRET}` } });
     return { ok: true };
@@ -430,7 +456,7 @@ class ProbeController {
 
   @Get('plain-object')
   plainObject() {
-    // An SDK-style thrown non-Error: only the allowlisted fields may reach the log.
+    // An SDK-style thrown non-Error: only its type may reach the log.
     throw { message: 'plain', config: { headers: { authorization: `Bearer ${SECRET}` } } };
   }
 
@@ -454,6 +480,122 @@ class BrokenProvider {
 @Module({ providers: [BrokenProvider] })
 class BrokenModule {}
 
+describe('allowlist logger', () => {
+  const cyclic: Record<string, unknown> = { password: SECRET };
+  for (let i = 0; i < 12; i++) cyclic[`r${i}`] = cyclic;
+  const drizzleLike = Object.assign(
+    new Error(`Failed query: select $1\nparams: lan@spa.vn,${PHONE},Nguyen Van A`),
+    { query: 'select $1', params: ['lan@spa.vn', PHONE] },
+  );
+  const pgCause = Object.assign(new Error('invalid input syntax for type uuid: "lan@spa.vn"'), {
+    code: '22P02',
+    detail: `Key (phone)=(${PHONE})`,
+  });
+  const presigned = `https://s3.vn/tenants/x/photo.jpg?X-Amz-Signature=SIGSENTINEL&p=${PHONE}`;
+  const dsn = 'postgres://spa_app:DSNPASS@db:5432/spamkt';
+  const hostile = new Proxy(
+    {},
+    {
+      get: () => `${PHONE} ${SECRET}`, // every read: free text, never a valid field
+      ownKeys: () => {
+        throw new Error(SECRET);
+      },
+    },
+  );
+  const revocable = Proxy.revocable({}, {});
+  revocable.revoke();
+  // Any sentinel in a line is a leak: phones, secrets, emails, names, URLs, DSNs, SQL and params.
+  const SENTINELS = [PHONE, SECRET, 'lan@spa.vn', 'Nguyen Van A', 'SIGSENTINEL', 'DSNPASS'];
+  const LEAK = new RegExp(`${SENTINELS.join('|')}|COOKIE|params|Failed query|invalid input`, 'i');
+  const err = (message: string) => new Error(message);
+  type Call = (log: ReturnType<typeof createLogger>, nest: NestLogger) => void;
+  const failed = (e: unknown): LogFields => ({ err: e });
+
+  it.each<[string, Call]>([
+    ['phone in an error message', (l) => l.error(LOG.requestFailed, failed(err(`to ${PHONE}`)))],
+    [
+      'phone written into the stack',
+      (l) => l.error(LOG.requestFailed, failed({ stack: `E: ${PHONE}\n  at /a/${PHONE}:1:1 x` })),
+    ],
+    [
+      'undeclared keys',
+      (l) => l.info(LOG.listening, { password: SECRET, token: SECRET, phone: PHONE } as LogFields),
+    ],
+    ['fields first, free text', (l) => l.write('info', { port: 1 }, `call ${PHONE}`)],
+    [
+      'free text in declared fields',
+      (l) =>
+        l.info(LOG.listening, {
+          ...{ code: PHONE, route: `/c/${PHONE}`, context: `a ${SECRET}`, method: SECRET },
+          ...{ tenantId: PHONE, variables: [`${PHONE}`, 'lan@spa.vn'], event: SECRET as never },
+        }),
+    ],
+    [
+      'presigned URL and DSN',
+      (l) =>
+        l.warn(LOG.listening, {
+          ...{ url: presigned, connectionString: dsn },
+          err: err(`GET ${presigned} via ${dsn}`),
+        } as LogFields),
+    ],
+    [
+      'Drizzle message with params, pg cause',
+      (l) => l.error(LOG.requestFailed, failed(Object.assign(drizzleLike, { cause: pgCause }))),
+    ],
+    [
+      'cookie header',
+      (l) => l.info(LOG.listening, { headers: { cookie: 'zpsid=COOKIE' } } as LogFields),
+    ],
+    [
+      'plain object thrown',
+      (l) => l.error(LOG.requestFailed, failed({ message: SECRET, config: { url: presigned } })),
+    ],
+    ['thrown string', (l) => l.error(LOG.requestFailed, failed(`zpsid=COOKIE ${PHONE}`))],
+    ['cyclic object', (l) => l.info(LOG.listening, cyclic as LogFields)],
+    [
+      'cyclic cause',
+      (l) => l.error(LOG.requestFailed, failed(new Error('c', { cause: { cause: cyclic } }))),
+    ],
+    [
+      'BigInt values',
+      (l) => l.info(LOG.listening, { count: 10n, port: 1n, to: 84901234567n } as never),
+    ],
+    ['hostile Proxy', (l) => l.info(LOG.listening, hostile)],
+    ['hostile Proxy as err', (l) => l.error(LOG.requestFailed, failed(hostile))],
+    ['revoked Proxy', (l) => l.error(LOG.requestFailed, revocable.proxy)],
+    ['1 MB message', (l) => l.error(LOG.requestFailed, failed(err(`${PHONE} `.repeat(100_000))))],
+    [
+      'Nest error(err.message, err.stack)',
+      (_, n) => n.error(drizzleLike.message, drizzleLike.stack),
+    ],
+    ['Nest text with context', (_, n) => n.warn(`retry ${PHONE} for lan@spa.vn`, 'Zalo')],
+    ['Nest object message', (_, n) => n.log({ user: { phone: PHONE, password: SECRET } })],
+    ['Nest %j-style args', (_, n) => n.log('to %j', { phone: PHONE, id: 1n }, 'Ctx')],
+    ['Nest cyclic param', (_, n) => n.error('x', cyclic, 'Ctx')],
+    ['Nest revoked Proxy', (_, n) => n.error(revocable.proxy)],
+  ])('%s: no sentinel reaches the log, nothing throws', (_name, call) => {
+    const own = capture();
+    const logger = createLogger('trace', own);
+    const started = Date.now();
+    expect(() => call(logger, new NestLogger(logger))).not.toThrow();
+    expect(Date.now() - started).toBeLessThan(1_000); // no deep walk: only declared keys are read
+    expect(own.lines).toHaveLength(1);
+    expect(own.lines.join('')).not.toMatch(LEAK);
+    checked(own.lines);
+  });
+
+  it('counts dropped fields and keeps the valid declared ones', () => {
+    const tenantId = randomUUID();
+    const fields = { tenantId, statusCode: 200, durationMs: 1.6, phone: PHONE, port: -1, x: 1 };
+    expect(buildFields(fields)).toEqual({
+      ...{ tenantId, statusCode: 200, durationMs: 2 },
+      droppedFields: 3,
+    });
+    const valid = { code: '23505', route: '/c/:id', method: 'GET', variables: ['DB_HOST'] };
+    expect(buildFields(valid)).toEqual(valid);
+  });
+});
+
 describe('HTTP platform', () => {
   const config = loadApiConfig({ ...testEnv, LOG_LEVEL: 'DEBUG' });
   const out = capture();
@@ -474,21 +616,29 @@ describe('HTTP platform', () => {
     out.lines.length = 0;
   });
 
+  afterEach(() => {
+    checked(out.lines);
+    expect(out.lines.join('')).not.toMatch(new RegExp(`${PHONE}|${SECRET}|${TOKEN}`));
+  });
+
   /** The log lines of one request. */
   const linesOf = (requestId: string) => out.parsed().filter((l) => l.requestId === requestId);
-  const accessLine = (requestId: string) => linesOf(requestId).find((l) => 'durationMs' in l);
+  const accessLine = (requestId: string) =>
+    linesOf(requestId).find((l) => l.msg === 'request completed');
 
   describe('request id', () => {
     it('generates a UUID, echoes it and binds it to every log line of the request', async () => {
       const res = await fetch(`${baseUrl}/probe/log`);
       const id = res.headers.get(REQUEST_ID_HEADER) ?? '';
       expect(id).toMatch(UUID);
-      expect(linesOf(id).find((l) => l.msg === 'handler ran')).toMatchObject({ context: 'Probe' });
+      expect(linesOf(id).filter((l) => l.context === 'Probe')).toMatchObject([
+        { level: 'info', msg: 'nest.log' },
+        { level: 'info', msg: 'nest.log', err: { errorType: 'Object' } },
+        { level: 'warn', msg: 'nest.log', err: { errorType: 'Object' } },
+      ]);
       expect(accessLine(id)).toMatchObject({
-        level: 'info',
-        service: 'api',
-        req: { method: 'GET', route: '/probe/log' },
-        res: { statusCode: 200 },
+        ...{ level: 'info', service: 'api', method: 'GET', route: '/probe/log' },
+        ...{ statusCode: 200, durationMs: expect.any(Number) },
       });
     });
 
@@ -517,46 +667,6 @@ describe('HTTP platform', () => {
       const res = await fetch(`${baseUrl}/healthz`, { headers });
       expect(res.headers.get(REQUEST_ID_HEADER)).toMatch(UUID);
     });
-  });
-
-  describe('logging', () => {
-    it('writes JSON lines only, without headers, query values or bodies', async () => {
-      const headers = { Authorization: `Bearer ${SECRET}`, Cookie: `sid=${SECRET}`, 'X-Body': 'x' };
-      await fetch(`${baseUrl}/probe/int/1?phone=${PHONE}&token=${SECRET}`, { headers });
-      const body = JSON.stringify({ password: SECRET, phone: PHONE });
-      const json = { 'Content-Type': 'application/json' };
-      await fetch(`${baseUrl}/healthz`, { method: 'POST', body, headers: json });
-      expect(out.lines.length).toBe(2);
-      const forbidden = `${SECRET}|${PHONE}|Bearer|sid=|x-body|"query"|"headers"`;
-      expect(out.lines.join('')).not.toMatch(new RegExp(forbidden, 'i'));
-    });
-
-    it('logs route patterns, never raw path params', async () => {
-      const headers = { 'X-Request-Id': 'req-path' };
-      await fetch(`${baseUrl}/probe/customers/by-phone/${PHONE}`, { headers });
-      await fetch(`${baseUrl}/book/${TOKEN}?x=1`, { headers: { 'X-Request-Id': 'req-book' } });
-      expect(accessLine('req-path')).toMatchObject({
-        req: { route: '/probe/customers/by-phone/:phone' },
-      });
-      expect(accessLine('req-book')).toMatchObject({ req: { route: '/:param/:param' } });
-      expect(out.lines.join('')).not.toContain(TOKEN);
-    });
-
-    it('logs failed /healthz requests, not successful ones', async () => {
-      await fetch(`${baseUrl}/healthz`, { headers: { 'X-Request-Id': 'hz-ok' } });
-      await fetch(`${baseUrl}/healthz`, { method: 'POST', headers: { 'X-Request-Id': 'hz-404' } });
-      expect(accessLine('hz-ok')).toBeUndefined();
-      expect(accessLine('hz-404')).toMatchObject({ level: 'warn', req: { route: '/healthz' } });
-    });
-
-    it('never serializes the database password of a logged config', () => {
-      const own = capture();
-      const logger = createLogger('info', own);
-      logger.info({ config }, 'config');
-      logger.info({ db: { ...config.database } });
-      expect(own.lines).toHaveLength(2);
-      expect(own.lines.join('')).not.toContain(SECRET);
-    });
 
     it.each([
       ['ULID', '01ARZ3NDEKTSV4RRFFQ69G5FAV'],
@@ -565,12 +675,46 @@ describe('HTTP platform', () => {
     ])('keeps an accepted %s request id intact in every line', async (_name, id) => {
       const res = await fetch(`${baseUrl}/probe/log`, { headers: { 'X-Request-Id': id } });
       expect(res.headers.get(REQUEST_ID_HEADER)).toBe(id);
-      // The handler's line and the access line both carry the id unchanged.
-      expect(linesOf(id).map((l) => l.msg)).toEqual(expect.arrayContaining(['handler ran']));
-      expect(accessLine(id)).toBeDefined();
+      expect(linesOf(id)).toHaveLength(4); // three handler lines and the access line
+    });
+  });
+
+  describe('access lines', () => {
+    it('writes JSON lines only, without headers, query values or bodies', async () => {
+      const headers = { Authorization: `Bearer ${SECRET}`, Cookie: `sid=${SECRET}`, 'X-Body': 'x' };
+      await fetch(`${baseUrl}/probe/int/1?phone=${PHONE}&token=${SECRET}`, { headers });
+      const body = JSON.stringify({ password: SECRET, phone: PHONE });
+      const json = { 'Content-Type': 'application/json' };
+      await fetch(`${baseUrl}/healthz`, { method: 'POST', body, headers: json });
+      expect(out.lines.length).toBe(2);
+      expect(out.lines.join('')).not.toMatch(/Bearer|sid=|x-body|"query"|"headers"/i);
     });
 
-    it('logs a request the client aborted as warn with aborted: true', async () => {
+    it('logs route patterns, never raw paths; unmatched requests are /:unmatched', async () => {
+      const headers = { 'X-Request-Id': 'req-path' };
+      await fetch(`${baseUrl}/probe/customers/by-phone/${PHONE}`, { headers });
+      await fetch(`${baseUrl}/book/${TOKEN}?x=1`, { headers: { 'X-Request-Id': 'req-book' } });
+      expect(accessLine('req-path')).toMatchObject({ route: '/probe/customers/by-phone/:phone' });
+      expect(accessLine('req-book')).toMatchObject({ route: '/:unmatched', statusCode: 404 });
+    });
+
+    it('logs failed /healthz requests, not successful ones', async () => {
+      await fetch(`${baseUrl}/healthz`, { headers: { 'X-Request-Id': 'hz-ok' } });
+      await fetch(`${baseUrl}/healthz`, { method: 'POST', headers: { 'X-Request-Id': 'hz-404' } });
+      expect(accessLine('hz-ok')).toBeUndefined();
+      expect(accessLine('hz-404')).toMatchObject({ level: 'warn', route: '/:unmatched' });
+    });
+
+    it('never serializes a logged config (an undeclared field)', () => {
+      const own = capture();
+      const logger = createLogger('info', own);
+      logger.info(LOG.listening, { config } as LogFields);
+      logger.info(LOG.listening, { db: { ...config.database } } as LogFields);
+      expect(checked(own.lines)).toMatchObject([{ droppedFields: 1 }, { droppedFields: 1 }]);
+      expect(own.lines.join('')).not.toContain(SECRET);
+    });
+
+    it('logs a request the client aborted as warn with event request.aborted', async () => {
       const controller = new AbortController();
       const pending = fetch(`${baseUrl}/probe/slow`, {
         signal: controller.signal,
@@ -579,100 +723,78 @@ describe('HTTP platform', () => {
       setTimeout(() => controller.abort(), 50);
       await expect(pending).rejects.toThrow();
       await vi.waitFor(() => expect(accessLine('req-abort')).toBeDefined(), { timeout: 2_000 });
-      expect(accessLine('req-abort')).toMatchObject({ level: 'warn', aborted: true });
+      expect(accessLine('req-abort')).toMatchObject({ level: 'warn', event: 'request.aborted' });
     });
+  });
 
-    it('serializes any thrown value through the allowlist, causes included', () => {
-      const cause = { password: SECRET, message: 'inner', code: 'E1' };
-      const error = new Error('outer', { cause });
-      expect(serializeError(error)).toMatchObject({
-        type: 'Error',
-        message: 'outer',
-        cause: { type: 'Object', message: 'inner', code: 'E1' },
-      });
-      expect(JSON.stringify(serializeError(error))).not.toContain(SECRET);
-      expect(serializeError(`thrown ${PHONE}`)).toEqual({
-        type: 'string',
-        message: `thrown ${PHONE}`,
-      });
-      expect(serializeError(42)).toEqual({ type: 'number' });
-      const hostile = new Proxy(
-        {},
-        {
-          get: () => {
-            throw new Error('getter');
-          },
-        },
-      );
-      expect(serializeError(hostile)).toEqual({ type: 'Unserializable' });
-      const { proxy: revoked, revoke } = Proxy.revocable({}, {});
-      revoke(); // `instanceof` on it throws
-      expect(serializeError(revoked)).toEqual({ type: 'Unserializable' });
-      expect(serializeError(new Error('x', { cause: revoked })).cause).toEqual({
-        type: 'Unserializable',
-      });
-      let deep: unknown = 'root';
-      for (let i = 0; i < 10; i++) deep = new Error(`level ${i}`, { cause: deep });
-      expect(JSON.stringify(serializeError(deep)).match(/"type"/g)).toHaveLength(5);
+  describe('Nest logger', () => {
+    it.each([
+      ['log', ['a'], { level: 'info', msg: 'nest.log' }],
+      ['log', ['a', 'Ctx'], { msg: 'nest.log', context: 'Ctx' }],
+      ['log', ['a', 'b-1'], { msg: 'nest.log', droppedFields: 1 }], // not a context: dropped
+      ['log', ['a', 42, 'Ctx'], { context: 'Ctx' }],
+      ['log', ['a', { id: 7 }], { err: { errorType: 'Object' } }],
+      ['error', ['upload failed', new TypeError('x')], { err: { errorType: 'TypeError' } }],
+      ['error', [new Error('boom')], { level: 'error', err: { errorType: 'Error' } }],
+      [
+        'error',
+        ['a', 'Error: x\n    at f (/app/f.js:1:1)'],
+        { err: { stack: 'at f (/app/f.js:1:1)' } },
+      ],
+      ['error', ['a', undefined, 'Ctx'], { context: 'Ctx' }],
+      ['verbose', ['a', 'Ctx'], { level: 'trace', context: 'Ctx' }],
+    ] as const)(
+      'NestLogger.%s(%j): level, context and error fields only',
+      (level, args, expected) => {
+        const own = capture();
+        const [message, ...rest] = args as readonly unknown[];
+        new NestLogger(createLogger('trace', own))[level](message, ...rest);
+        expect(checked(own.lines)).toMatchObject([expected]);
+      },
+    );
+
+    it("maps Nest's own lines by context; bootstrap chatter is debug, warnings stay", () => {
+      const own = capture();
+      const nest = new NestLogger(createLogger('info', own));
+      nest.log('Mapped {/healthz, GET} route', 'RouterExplorer');
+      nest.warn('something odd', 'RouterExplorer');
+      nest.error('bootstrap failed', undefined, 'ExceptionHandler');
+      nest.log('Nest application successfully started', 'NestApplication');
+      nest.log('x', 'constructor'); // not a Nest context: plain nest.log
+      expect(checked(own.lines).map((l) => [l.level, l.msg])).toEqual([
+        ['warn', 'nest.bootstrap'],
+        ['error', 'nest.exception'],
+        ['info', 'nest.started'],
+        ['info', 'nest.log'],
+      ]);
     });
+  });
 
-    it('cuts the bound values out of a real DrizzleQueryError (message, stack)', async () => {
-      const failed: unknown = await withTenant(randomUUID(), (tx) =>
+  describe('database errors', () => {
+    const terminateIdleClient = async (db: typeof import('../src/platform/db/index.js')) => {
+      const pid = await db.withTenant(randomUUID(), async (tx) => {
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        return rows[0]?.pid;
+      });
+      // The connection is idle in the pool now; ending its backend makes pg emit 'error'.
+      await onFreshConnection((query) => query('SELECT pg_terminate_backend($1)', [pid]));
+    };
+
+    it('keeps an error as type, stable code, frame locations and cause types/codes', async () => {
+      const failure: unknown = await withTenant(randomUUID(), (tx) =>
         tx.execute(sql`SELECT ${'lan@spa.vn'}::text, ${PHONE}::text, 1 / 0`),
       ).catch((error: unknown) => error);
-      expect(String((failed as Error).message)).toContain('params: lan@spa.vn'); // as Drizzle 0.45 does
-      const serialized = serializeError(failed);
-      expect(serialized).toMatchObject({
-        message: expect.stringMatching(/^Failed query: SELECT \$1::text, \$2::text, 1 \/ 0$/),
-        stack: expect.stringMatching(/^Error: Failed query: SELECT .*\n\s+at /s),
-        cause: { message: 'division by zero', code: '22012' },
+      expect(String((failure as Error).message)).toContain('params: lan@spa.vn'); // as Drizzle 0.45
+      const fields = errorFields(failure);
+      expect(fields).toMatchObject({
+        errorType: 'DrizzleQueryError',
+        stack: expect.stringMatching(/^at /),
+        causes: [{ errorType: 'DatabaseError', code: '22012' }],
       });
-      const json = JSON.stringify(serialized);
-      expect(json).not.toMatch(/lan@spa\.vn|params:|"params"|"query"/);
-      expect(json).not.toContain(PHONE);
-      // The same through a logger: no `query`/`params` field, no bound value.
-      const own = capture();
-      createLogger('info', own).error({ err: failed }, 'request failed');
-      expect(own.lines.join('')).not.toMatch(new RegExp(`lan@spa|${PHONE}|"params"|"query"`));
-    });
-
-    it('never throws on a hostile object message (revoked Proxy)', () => {
-      const own = capture();
-      const { proxy, revoke } = Proxy.revocable({}, {});
-      revoke();
-      expect(() => new NestPinoLogger(createLogger('info', own)).error(proxy)).not.toThrow();
-      expect(own.parsed()).toMatchObject([{ level: 'error', err: { type: 'Unserializable' } }]);
-    });
-
-    it.each([
-      ['log', ['a'], { msg: 'a' }],
-      ['log', ['a', 'Ctx'], { msg: 'a', context: 'Ctx' }],
-      ['log', ['a', 'b-1'], { msg: 'a', context: 'b-1' }], // as ConsoleLogger: trailing string
-      ['log', ['a', 42, 'Ctx'], { msg: 'a', params: [42], context: 'Ctx' }],
-      ['log', ['a', { id: 7 }], { msg: 'a', params: [{ type: 'Object' }] }], // the allowlist
-      ['error', ['upload failed', new Error('x')], { params: [{ type: 'Error', message: 'x' }] }],
-      ['error', [new Error('boom')], { msg: 'boom', err: { type: 'Error', message: 'boom' } }],
-      [
-        'warn',
-        [{ message: 'sdk', config: { headers: { authorization: SECRET } } }],
-        { msg: 'sdk', err: { type: 'Object', message: 'sdk' } },
-      ],
-      ['warn', ['a', 'b', 'Ctx'], { msg: 'a', params: ['b'], context: 'Ctx' }],
-      ['log', ['a', undefined, 'Ctx'], { msg: 'a', context: 'Ctx' }],
-      ['error', ['a', 'Error: x\n    at f (f.js:1:1)'], { stack: 'Error: x\n    at f (f.js:1:1)' }],
-      ['error', ['a', 'st', 'Ctx'], { msg: 'a', stack: 'st', context: 'Ctx' }],
-      ['error', ['a', undefined, 'Ctx'], { msg: 'a', context: 'Ctx' }],
-      ['error', ['a', 'Ctx'], { msg: 'a', context: 'Ctx' }],
-    ] as const)('NestPinoLogger.%s(%j) keeps ConsoleLogger semantics', (level, args, expected) => {
-      const own = capture();
-      const [message, ...rest] = args as readonly unknown[];
-      new NestPinoLogger(createLogger('info', own))[level](message, ...rest);
-      const line = own.parsed()[0] ?? {};
-      expect(line).toMatchObject(expected);
-      expect(own.lines.join('')).not.toContain(SECRET);
-      for (const key of ['context', 'params', 'stack'] as const) {
-        if (!(key in expected)) expect(line).not.toHaveProperty(key);
-      }
+      expect(JSON.stringify(fields)).not.toMatch(new RegExp(`lan@spa|${PHONE}|division|SELECT`));
+      let deep: unknown = 'root';
+      for (let i = 0; i < 10; i++) deep = new Error(`level ${i}`, { cause: deep });
+      expect(errorFields(deep).causes).toHaveLength(4);
     });
 
     it('logs an idle database client error through the shared logger, SQLSTATE only', async () => {
@@ -681,17 +803,10 @@ describe('HTTP platform', () => {
       const own = capture();
       db.openDatabase(createLogger('info', own));
       try {
-        const pid = await db.withTenant(randomUUID(), async (tx) => {
-          const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
-          return rows[0]?.pid;
-        });
-        // The connection is idle in the pool now; ending its backend makes pg emit 'error'.
-        await onFreshConnection((query) => query('SELECT pg_terminate_backend($1)', [pid]));
+        await terminateIdleClient(db);
         await vi.waitFor(() => expect(own.parsed()).toHaveLength(1), { timeout: 5_000 });
         expect(own.parsed()[0]).toMatchObject({
-          level: 'error',
-          service: 'api',
-          msg: 'idle database client error',
+          ...{ level: 'error', service: 'api', msg: 'idle database client error' },
           code: '57P01',
         });
         expect(Object.keys(own.parsed()[0] ?? {}).sort()).toEqual(
@@ -702,7 +817,7 @@ describe('HTTP platform', () => {
       }
     });
 
-    it('forgets the app logger on closeDatabase: a later pool without one writes to stderr', async () => {
+    it('without an app logger (closeDatabase forgets it), a pool error goes to stderr', async () => {
       vi.resetModules();
       const db = await import('../src/platform/db/index.js');
       const own = capture();
@@ -711,33 +826,17 @@ describe('HTTP platform', () => {
       db.openDatabase();
       const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
       try {
-        const pid = await db.withTenant(randomUUID(), async (tx) => {
-          const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
-          return rows[0]?.pid;
-        });
-        await onFreshConnection((query) => query('SELECT pg_terminate_backend($1)', [pid]));
+        await terminateIdleClient(db);
         const written = () => stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
         await vi.waitFor(() => expect(written()).toContain('idle database client error'), {
           timeout: 5_000,
         });
+        expect(written()).toContain('"code":"57P01"');
         expect(own.lines).toEqual([]);
       } finally {
         stderr.mockRestore();
         await db.closeDatabase();
       }
-    });
-
-    it("keeps Nest's bootstrap chatter out of info, but not its warnings", () => {
-      const own = capture();
-      const nest = new NestPinoLogger(createLogger('info', own));
-      nest.log('Mapped {/healthz, GET} route', 'RouterExplorer');
-      nest.warn('something odd', 'RouterExplorer');
-      nest.error('bootstrap failed', undefined, 'ExceptionHandler'); // main() logs it as fatal
-      nest.log('Nest application successfully started', 'NestApplication');
-      expect(own.parsed().map((l) => [l.level, l.msg])).toEqual([
-        ['warn', 'something odd'],
-        ['info', 'Nest application successfully started'],
-      ]);
     });
   });
 
@@ -755,17 +854,11 @@ describe('HTTP platform', () => {
     };
 
     it.each([
-      // Unmatched: only a first segment that starts a registered route survives.
-      ['/api/nope?x=1', 404, 'NOT_FOUND', 'Not Found', '/:param/:param'],
-      [`/${PHONE}`, 404, 'NOT_FOUND', 'Not Found', '/:param'],
-      ['/0912345678', 404, 'NOT_FOUND', 'Not Found', '/:param'],
-      ['/lan@spa.vn', 404, 'NOT_FOUND', 'Not Found', '/:param'],
-      ['/nguyen-van-a', 404, 'NOT_FOUND', 'Not Found', '/:param'],
-      [`/customers/by-phone/${PHONE}`, 404, 'NOT_FOUND', 'Not Found', '/:param/:param/:param'],
-      ['/customers/lan@spa.vn', 404, 'NOT_FOUND', 'Not Found', '/:param/:param'],
-      ['/khach/nguyen-van-a/', 404, 'NOT_FOUND', 'Not Found', '/:param/:param/'],
-      ['/probe/lan@spa.vn', 404, 'NOT_FOUND', 'Not Found', '/probe/:param'],
-      [`/healthz/${PHONE}`, 404, 'NOT_FOUND', 'Not Found', '/healthz/:param'],
+      ['/api/nope?x=1', 404, 'NOT_FOUND', 'Not Found', '/:unmatched'],
+      [`/${PHONE}`, 404, 'NOT_FOUND', 'Not Found', '/:unmatched'],
+      ['/lan@spa.vn', 404, 'NOT_FOUND', 'Not Found', '/:unmatched'],
+      [`/customers/by-phone/${PHONE}`, 404, 'NOT_FOUND', 'Not Found', '/:unmatched'],
+      [`/healthz/${PHONE}`, 404, 'NOT_FOUND', 'Not Found', '/:unmatched'],
       ['/probe/db-closed', 503, 'SERVICE_UNAVAILABLE', 'Service Unavailable', '/probe/db-closed'],
       ['/probe/tx-aborted', 500, 'INTERNAL_ERROR', 'Internal Server Error', '/probe/tx-aborted'],
       [
@@ -850,19 +943,25 @@ describe('HTTP platform', () => {
       expect(switchToHttp).not.toHaveBeenCalled();
     });
 
-    it('logs 5xx with stack and requestId server side; 4xx without an error entry', async () => {
+    it('logs 5xx as error type, code and frames with the requestId; 4xx without', async () => {
       await fetch(`${baseUrl}/probe/sql`, { headers: { 'X-Request-Id': 'req-500' } });
-      const failure = linesOf('req-500').find((l) => l.msg === 'request failed');
-      expect(failure).toMatchObject({ level: 'error', code: 'INTERNAL_ERROR' });
-      expect(failure?.err).toMatchObject({ type: 'Error', code: '23505' });
-      expect((failure?.err as { stack?: string }).stack).toContain(SQL);
-      expect(out.lines.join('')).not.toContain(PHONE); // the driver's `detail` is not logged
-      expect(accessLine('req-500')).toMatchObject({ level: 'error', res: { statusCode: 500 } });
+      expect(linesOf('req-500').find((l) => l.msg === 'request failed')).toMatchObject({
+        ...{ level: 'error', code: 'INTERNAL_ERROR' },
+        err: { errorType: 'Error', code: '23505', stack: expect.stringMatching(/^at /) },
+      });
+      expect(out.lines.join('')).not.toMatch(/duplicate key|SELECT|Key \(phone\)/);
+      expect(accessLine('req-500')).toMatchObject({ level: 'error', statusCode: 500 });
+
+      const cause = { 'X-Request-Id': 'req-cause' };
+      await fetch(`${baseUrl}/probe/customers/by-phone/${PHONE}`, { headers: cause });
+      expect(linesOf('req-cause').find((l) => l.msg === 'request failed')).toMatchObject({
+        err: { errorType: 'Error', causes: [{ errorType: 'Error' }] },
+      });
 
       await fetch(`${baseUrl}/probe/s3`, { headers: { 'X-Request-Id': 'req-s3' } });
       const foreign = linesOf('req-s3').find((l) => l.msg === 'request failed');
       expect(foreign).toMatchObject({ level: 'error', code: 'INTERNAL_ERROR' });
-      expect((foreign?.err as { stack?: string }).stack).toContain('AccessDenied for');
+      expect(out.lines.join('')).not.toContain('AccessDenied');
 
       // A DbAccessError keeps its stable code in the log only (the client sees INTERNAL_ERROR).
       await fetch(`${baseUrl}/probe/tx-aborted`, { headers: { 'X-Request-Id': 'req-tx' } });
@@ -871,12 +970,11 @@ describe('HTTP platform', () => {
 
       await fetch(`${baseUrl}/probe/plain-object`, { headers: { 'X-Request-Id': 'req-obj' } });
       const plain = linesOf('req-obj').find((l) => l.msg === 'request failed');
-      expect(plain?.err).toEqual({ type: 'Object', message: 'plain' });
-      expect(out.lines.join('')).not.toContain(SECRET);
+      expect(plain?.err).toEqual({ errorType: 'Object' });
 
       await fetch(`${baseUrl}/probe/forbidden`, { headers: { 'X-Request-Id': 'req-403' } });
       expect(linesOf('req-403').map((l) => l.msg)).not.toContain('request failed');
-      expect(accessLine('req-403')).toMatchObject({ level: 'warn', res: { statusCode: 403 } });
+      expect(accessLine('req-403')).toMatchObject({ level: 'warn', statusCode: 403 });
     });
   });
 

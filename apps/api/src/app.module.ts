@@ -6,21 +6,21 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import {
   type ApiConfig,
   ApiConfigModule,
+  ConfigError,
   type Env,
   loadApiConfig,
   processEnv,
 } from './platform/config/config.module.js';
 import { DatabaseLifecycle } from './platform/db/index.js';
 import { ProblemFilter } from './platform/errors/problem.filter.js';
+import { loggerModule, NestLogger, requestLogging } from './platform/logger/http-logging.js';
 import {
+  type AppLogger,
   createLogger,
   type DestinationStream,
-  type Logger,
-  loggerModule,
-  NestPinoLogger,
-  requestLogging,
+  LOG,
   stdoutDestination,
-} from './platform/logger/http-logging.js';
+} from './platform/logger/log.js';
 
 export interface Liveness {
   status: 'ok';
@@ -54,18 +54,18 @@ export const API_PORT = 3000;
  */
 export async function createApp(
   config: ApiConfig,
-  logger: Logger = createLogger(config.logLevel),
+  logger: AppLogger = createLogger(config.logLevel),
   modules: readonly (Type | DynamicModule)[] = [],
 ): Promise<NestExpressApplication> {
   const imports = [ApiConfigModule.forRoot(config), loggerModule(logger), ...modules];
   const root = { module: AppModule, imports };
   const app = await NestFactory.create<NestExpressApplication>(root, {
-    logger: new NestPinoLogger(logger),
+    logger: new NestLogger(logger),
     // Throw bootstrap errors to the caller instead of process.abort().
     abortOnError: false,
   });
   app.disable('x-powered-by');
-  app.use(...requestLogging(logger));
+  app.use(requestLogging(logger));
   app.useGlobalFilters(new ProblemFilter(logger));
   return app;
 }
@@ -77,7 +77,7 @@ export interface MainOptions {
   /** Where the JSON log lines go (stdout by default; tests capture them). */
   destination?: DestinationStream;
   /** Builds the app (tests inject a failing step). */
-  build?: (config: ApiConfig, logger: Logger) => Promise<NestExpressApplication>;
+  build?: (config: ApiConfig, logger: AppLogger) => Promise<NestExpressApplication>;
   /** Called with 1 after a failed startup; tests replace process.exit. */
   exit?: (code: number) => void;
 }
@@ -99,10 +99,9 @@ export async function main({
   exit = (code) => process.exit(code),
 }: MainOptions = {}): Promise<NestExpressApplication | undefined> {
   let app: NestExpressApplication | undefined;
-  let logger: Logger | undefined;
-  let config: ApiConfig;
+  let logger: AppLogger | undefined;
   try {
-    config = loadApiConfig(env);
+    const config = loadApiConfig(env);
     logger = createLogger(config.logLevel, destination);
     app = await build(config, logger);
     app.enableShutdownHooks(['SIGTERM', 'SIGINT']);
@@ -110,10 +109,10 @@ export async function main({
     // and via both 127.0.0.1 and ::1 inside this one.
     await app.listen(port);
   } catch (error) {
-    // A ConfigError names variables only. Anything else keeps its stack and `cause` chain; the
-    // password is a function in the config, so no secret can reach this line.
+    // Error type, code and stack frames only, plus a ConfigError's variable names (never values).
     // Its own fatal-level logger: visible whatever LOG_LEVEL says; pino flushes it on exit.
-    createLogger('fatal', destination).fatal({ err: error }, 'startup failed');
+    const variables = error instanceof ConfigError ? [...error.missing, ...error.invalid] : [];
+    createLogger('fatal', destination).fatal(LOG.startupFailed, { err: error, variables });
     if (app !== undefined) {
       let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<void>((resolve) => {
@@ -127,6 +126,6 @@ export async function main({
   }
   // Outside the try: a logging problem here is not a failed startup.
   const bound = (app.getHttpServer().address() as AddressInfo).port;
-  logger.info({ port: bound, nodeEnv: config.nodeEnv }, 'listening');
+  logger.info(LOG.listening, { port: bound });
   return app;
 }

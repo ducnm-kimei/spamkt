@@ -17,7 +17,7 @@ import pg from 'pg';
 import { z } from 'zod';
 import * as schema from '../../db/schema/index.js';
 import { loadAppDatabaseConfig } from '../config/database.js';
-import { LOGGER, type Logger } from '../logger/http-logging.js';
+import { type AppLogger, createLogger, LOG, LOGGER } from '../logger/log.js';
 
 /**
  * Query handle given to withTenant's callback, valid only until withTenant settles. The callback
@@ -67,7 +67,7 @@ const activeTx = new AsyncLocalStorage<TxState>();
 
 let pool: pg.Pool | undefined;
 let closed = false;
-let dbLogger: Pick<Logger, 'error'> | undefined; // from openDatabase until closeDatabase
+let dbLogger: AppLogger | undefined; // from openDatabase until closeDatabase
 
 // Lazy: importing this module neither reads DB_* nor connects, so DB-free code and tests still run.
 function getPool(): pg.Pool {
@@ -76,11 +76,10 @@ function getPool(): pg.Pool {
     pool = new pg.Pool({ ...loadAppDatabaseConfig(), ...POOL_SETTINGS });
     // An idle client can fail (e.g. Postgres restarts). Without a listener the 'error' event would
     // crash the process; pg already drops that client from the pool. Only the SQLSTATE is logged.
-    const logger = dbLogger; // this pool's, for its whole life
-    pool.on('error', (error: Error & { code?: string }) => {
-      const line = { service: 'api', msg: 'idle database client error', code: error.code };
-      if (logger) logger.error({ code: line.code }, line.msg);
-      else process.stderr.write(`${JSON.stringify(line)}\n`); // no app (scripts, tests)
+    // Read when the error happens: the app logger, else (scripts, tests) a stderr one.
+    pool.on('error', (error: Error & { code?: unknown }) => {
+      const logger = dbLogger ?? createLogger('error', process.stderr);
+      logger.error(LOG.dbIdleError, { code: String(error.code) });
     });
   }
   return pool;
@@ -205,7 +204,7 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
 }
 
 /** Allows withTenant again after closeDatabase (a new pool is created lazily). */
-export function openDatabase(logger?: Pick<Logger, 'error'>): void {
+export function openDatabase(logger?: AppLogger): void {
   closed = false;
   dbLogger = logger;
 }
@@ -222,7 +221,7 @@ export async function closeDatabase(): Promise<void> {
 /** Registered in AppModule: the pool lives with the Nest app (init opens, app.close() ends it). */
 @Injectable()
 export class DatabaseLifecycle implements OnModuleInit, OnApplicationShutdown {
-  constructor(@Inject(LOGGER) private readonly logger: Logger) {}
+  constructor(@Inject(LOGGER) private readonly logger: AppLogger) {}
 
   onModuleInit(): void {
     openDatabase(this.logger);
