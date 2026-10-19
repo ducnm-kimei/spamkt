@@ -8,8 +8,10 @@ import {
   buildFields,
   createLogger,
   errorFields,
+  flushLogs,
   isValidRequestId,
   LOG,
+  LOG_EVENTS,
   type LogFields,
   UNMATCHED_ROUTE,
 } from './index.js';
@@ -201,7 +203,14 @@ describe('@spamkt/logger', () => {
     '/customers/090 123 4567',
     '/c/0901-234-567',
     `/c/${PHONE}`,
-    '/customers/42',
+    '/customers/123',
+    '/c/09/01/23/45/67',
+    '/c/:a09:b01:c23',
+    '/c/:a0901234567',
+    '/c/:id?',
+    '/s/*',
+    '/c{/:id',
+    '/c}/:id{',
     '/customers/:id/../x',
     'customers/:id',
     '/c?phone=1',
@@ -215,7 +224,11 @@ describe('@spamkt/logger', () => {
     '/healthz',
     '/customers/:id',
     '/tenant_users/:user_id/roles',
-    '/s/*',
+    '/s/*path',
+    '/{*splat}',
+    '/c{/:id}',
+    '/api/v1/s3/:key',
+    '/customers/42',
     UNMATCHED_ROUTE,
   ])('route %s is a pattern: kept', (route) => {
     expect(buildFields({ route })).toEqual({ route });
@@ -258,12 +271,57 @@ describe('@spamkt/logger', () => {
     });
   });
 
-  it('rejects codes with a run of 5+ digits but keeps SQLSTATEs', () => {
-    for (const code of ['A0901234567', 'E84901234567', `X${'A'.repeat(40)}`]) {
+  it('rejects codes with a run of 5+ digits or digit groups but keeps SQLSTATEs', () => {
+    for (const code of [
+      ...['A0901234567', 'E84901234567', `X${'A'.repeat(40)}`, 'P0901_234_567', 'TEL_090_123_4567'],
+      ...[901_234_567, 100_000, -100_000, 1.5, Number.NaN],
+    ]) {
       expect(buildFields({ code })).toEqual({ droppedFields: 1 });
     }
     for (const code of ['23505', '22P02', 'ECONNRESET', 'TX_ABORTED', 'HTTP_404']) {
       expect(buildFields({ code })).toEqual({ code });
     }
+  });
+
+  it('keeps numeric codes (zca-js, HTTP clients) in -99999..99999', () => {
+    for (const code of [-1, 0, 1003, 99_999, -99_999]) {
+      expect(buildFields({ code })).toEqual({ code });
+    }
+    const zalo = Object.assign(new Error(`send to ${PHONE}`), { code: 1003 });
+    expect(errorFields(new Error('x', { cause: zalo }))).toMatchObject({
+      causes: [{ errorType: 'Error', code: 1003 }],
+    });
+  });
+
+  it('logs an Error given as the fields argument as err', () => {
+    const own = capture();
+    const logger = createLogger('info', own);
+    const pgError = Object.assign(new Error(`dup ${PHONE}`), { code: '23505', detail: PHONE });
+    logger.error(LOG.requestFailed, pgError);
+    logger.write('error', pgError);
+    logger.error(LOG.requestFailed, { stack: 'E\n    at f (/app/x.js:1:2)' } as never);
+    const lines = checked(own.lines);
+    expect(own.lines.join('')).not.toMatch(LEAK);
+    expect(lines.map((l) => l.droppedFields)).toEqual([undefined, undefined, undefined]);
+    expect(lines.map((l) => l.err)).toMatchObject([
+      { errorType: 'Error', code: '23505', stack: expect.stringMatching(/^at /) },
+      { errorType: 'Error', code: '23505', stack: expect.stringMatching(/^at /) },
+      { errorType: 'Object', stack: 'at f (/app/x.js:1:2)' },
+    ]);
+  });
+
+  it('does not expose the raw pino instance, and flushLogs still writes', () => {
+    const logger = createLogger('info', capture());
+    expect(Object.keys(logger)).not.toContain('pino');
+    expect((logger as unknown as Record<string, unknown>).pino).toBeUndefined();
+    const pinoLike = (v: unknown) => typeof v === 'object' && v !== null && 'isLevelEnabled' in v;
+    expect(Object.values(logger).filter(pinoLike)).toEqual([]);
+    expect(() => flushLogs(logger)).not.toThrow();
+    expect(() => flushLogs(logger.child({ requestId: randomUUID() }))).not.toThrow();
+  });
+
+  it('accepts every declared event and nothing else', () => {
+    for (const event of LOG_EVENTS) expect(buildFields({ event })).toEqual({ event });
+    expect(buildFields({ event: 'request.completed' })).toEqual({ droppedFields: 1 });
   });
 });
