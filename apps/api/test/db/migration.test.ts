@@ -1,7 +1,8 @@
-// Migration 0000 (tenants, branches) as seen by spa_app, the role the API runs as, against the Compose
+// Migrations 0000 (tenants, branches) and 0001 (tenant_encryption_keys) as seen by spa_app, the role the API runs as, against the Compose
 // Postgres that `make test` migrates first. Only spa_app credentials (DB_*) are used: no superuser or
 // migrator fallback. Fixtures go through withTenant; catalog and bypass probes use the test-only
 // short-lived connections of test/support/db.ts. The isolation suite is test/isolation.
+import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { v7 as uuidv7, version as uuidVersion } from 'uuid';
@@ -10,9 +11,9 @@ import * as schema from '../../src/db/schema/index.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { onFreshConnection, sqlState } from '../support/db.js';
 
-const TABLES = ['tenants', 'branches'] as const;
+const TABLES = ['tenants', 'branches', 'tenant_encryption_keys'] as const;
 
-describe('migration 0000: tenants and branches', () => {
+describe('migrations 0000-0001: tenant tables', () => {
   const tenantId = uuidv7();
   let branchId: string;
   const query = (text: string, params?: unknown[]) => onFreshConnection((q) => q(text, params));
@@ -25,6 +26,13 @@ describe('migration 0000: tenants and branches', () => {
         .insert(schema.branches)
         .values({ tenantId, name: 'Cơ sở 1' })
         .returning();
+      await tx.insert(schema.tenantEncryptionKeys).values({
+        tenantId,
+        keyVersion: 1,
+        masterKeyVersion: 1,
+        masterKeyKcv: '0123456789abcdef',
+        wrappedDekEnc: randomBytes(64),
+      });
       return branch!.id;
     });
   });
@@ -32,6 +40,9 @@ describe('migration 0000: tenants and branches', () => {
   afterAll(async () => {
     try {
       await withTenant(tenantId, async (tx) => {
+        await tx
+          .delete(schema.tenantEncryptionKeys)
+          .where(eq(schema.tenantEncryptionKeys.tenantId, tenantId));
         await tx.delete(schema.branches).where(eq(schema.branches.tenantId, tenantId));
         await tx.delete(schema.tenants).where(eq(schema.tenants.id, tenantId));
       });
@@ -115,6 +126,31 @@ describe('migration 0000: tenants and branches', () => {
     });
   });
 
+  it.each(TABLES)('%s: explicit grants only (owner and spa_app), no PUBLIC', async (table) => {
+    const rows = await query(
+      `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee,
+              string_agg(a.privilege_type, ',' ORDER BY a.privilege_type) AS privileges
+         FROM pg_class c, aclexplode(c.relacl) a
+        WHERE c.oid = to_regclass('public.' || $1) AND a.grantee <> c.relowner
+        GROUP BY 1`,
+      [table],
+    );
+    expect(rows).toEqual([{ grantee: 'spa_app', privileges: 'DELETE,INSERT,SELECT,UPDATE' }]);
+  });
+
+  it('no default privileges grant anything to spa_app or PUBLIC (grants are per table)', async () => {
+    // The only default ACL is 010-roles.sh revoking EXECUTE on functions from PUBLIC.
+    const rows = await query(
+      `SELECT a.defaclrole::regrole::text AS role, a.defaclobjtype AS type,
+              CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END AS grantee,
+              e.privilege_type AS privilege
+         FROM pg_default_acl a, aclexplode(a.defaclacl) e ORDER BY 1, 2, 3, 4`,
+    );
+    expect(rows).toEqual([
+      { role: 'spa_migrator', type: 'f', grantee: 'spa_migrator', privilege: 'EXECUTE' },
+    ]);
+  });
+
   it.each(TABLES)('%s: query without tenant context fails on a fresh connection', async (table) => {
     // 42704: unrecognized configuration parameter "app.tenant_id".
     expect(await sqlState(query(`SELECT count(*) FROM ${table}`))).toBe('42704');
@@ -157,6 +193,8 @@ describe('migration 0000: tenants and branches', () => {
       [
         'branches.created_at',
         'branches.updated_at',
+        'tenant_encryption_keys.created_at',
+        'tenant_encryption_keys.updated_at',
         'tenants.created_at',
         'tenants.updated_at',
       ].map((col) => ({ col, data_type: 'timestamp with time zone' })),
@@ -177,6 +215,25 @@ describe('migration 0000: tenants and branches', () => {
       tx.insert(schema.branches).values({ tenantId: missing, name: 'x' }),
     );
     expect(await sqlState(insert)).toBe('23503');
+  });
+
+  it('tenant_encryption_keys: tenant-leading unique keys and composite FK to tenants', async () => {
+    const rows = await query(
+      `SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint
+        WHERE conrelid = 'public.tenant_encryption_keys'::regclass AND contype IN ('u', 'f')
+        ORDER BY conname`,
+    );
+    expect(rows).toEqual([
+      {
+        conname: 'tenant_encryption_keys_tenant_fk',
+        def: 'FOREIGN KEY (tenant_id, tenant_id) REFERENCES tenants(tenant_id, id)',
+      },
+      { conname: 'tenant_encryption_keys_tenant_id_id_key', def: 'UNIQUE (tenant_id, id)' },
+      {
+        conname: 'tenant_encryption_keys_tenant_id_key_version_key',
+        def: 'UNIQUE (tenant_id, key_version)',
+      },
+    ]);
   });
 
   it('rejects writing a row for another tenant (WITH CHECK)', async () => {
