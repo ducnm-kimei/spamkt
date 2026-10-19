@@ -1,15 +1,13 @@
 // Account-scoped echo correlation (CLAUDE.md invariant 5, zalo-channel skill, spike item 5).
-// With selfListen, Zalo echoes our own sends back as self messages, and the echo can arrive
-// BEFORE sendMessage returns its msgId (1 ms earlier in the spike). So origin is never inferred
-// from arrival order or msgType: a self message is ours only when its msgId (or cliMsgId) equals
-// what one of our sends returned. A self message that matches nothing was typed on the spa's phone
-// (`other_device`).
-//
-// Pure and timer-free: the clock is injected and the caller runs `sweep()` periodically. Every key
-// includes `channelAccountId`, so identical Zalo ids under two accounts never meet (Q-07).
-import type { InboundMessage } from '@spamkt/shared';
+// Zalo echoes our own sends back as self messages, sometimes BEFORE sendMessage returns its msgId.
+// So origin is never inferred from arrival order or msgType: a self message is ours only when its
+// msgId (or cliMsgId) equals what one of our sends returned. A matched echo gets `staff`/`campaign`
+// together with our externalMessageId; an unmatched one is `other_device` with a null id (the
+// pairing `inboundMessageSchema` enforces). Pure and timer-free: the clock is injected and the
+// caller runs `sweep()`. Every key includes `channelAccountId`, so ids never meet across accounts.
+import type { InboundMessage, MessageOrigin } from '@spamkt/shared';
 
-export type SendOrigin = 'staff' | 'campaign';
+export type SendOrigin = Extract<MessageOrigin, 'staff' | 'campaign'>;
 
 export interface PendingSend {
   channelAccountId: string;
@@ -18,14 +16,10 @@ export interface PendingSend {
   origin: SendOrigin;
 }
 
-export interface SentIds {
-  msgId: string;
-  cliMsgId?: string | null;
-}
+export type SentIds = { msgId: string; cliMsgId?: string | null };
 
 export interface EchoCorrelatorOptions {
-  /** Epoch milliseconds. */
-  now: () => number;
+  now: () => number; // epoch milliseconds
   /** How long a self message waits for an in-flight send to return; also the max send duration. */
   holdMs?: number;
   /** How long a returned msgId is remembered for an echo that arrives after the result. */
@@ -46,10 +40,11 @@ type Held = { message: InboundMessage; at: number };
 const key = (channelAccountId: string, id: string, kind: 'send' | 'msg' | 'cli' = 'send') =>
   `${channelAccountId}\u0000${kind}\u0000${id}`;
 
-const idKeys = (channelAccountId: string, msgId: string, cliMsgId?: string | null) =>
-  cliMsgId
-    ? [key(channelAccountId, msgId, 'msg'), key(channelAccountId, cliMsgId, 'cli')]
-    : [key(channelAccountId, msgId, 'msg')];
+function idKeys(channelAccountId: string, msgId: string, cliMsgId?: string | null): string[] {
+  const keys = [key(channelAccountId, msgId, 'msg')];
+  if (cliMsgId) keys.push(key(channelAccountId, cliMsgId, 'cli'));
+  return keys;
+}
 
 /** Maps iterate in insertion order, so the first keys are the oldest. */
 function trim<V>(map: Map<string, V>, max: number): void {
@@ -131,18 +126,24 @@ export class EchoCorrelator {
   /** Expires stale entries and emits held messages that can no longer wait. */
   sweep(): InboundMessage[] {
     const now = this.now();
-    for (const [k, send] of this.inFlight)
+    for (const [k, send] of this.inFlight) {
       if (now - send.at >= this.holdMs) this.inFlight.delete(k);
-    for (const [k, sent] of this.sent) if (now - sent.at >= this.sentTtlMs) this.sent.delete(k);
+    }
+    for (const [k, sent] of this.sent) {
+      if (now - sent.at >= this.sentTtlMs) this.sent.delete(k);
+    }
 
     const ready: InboundMessage[] = [];
     const still: Held[] = [];
     for (const item of this.held) {
       const match = this.match(item.message);
-      if (match) ready.push(match);
-      else if (now - item.at >= this.holdMs || !this.hasInFlight(item.message.channelAccountId)) {
+      if (match) {
+        ready.push(match);
+      } else if (now - item.at >= this.holdMs || !this.hasInFlight(item.message.channelAccountId)) {
         ready.push(this.resolve(item.message));
-      } else still.push(item);
+      } else {
+        still.push(item);
+      }
     }
     this.held = still;
     return ready;
@@ -156,9 +157,8 @@ export class EchoCorrelator {
   private match(message: InboundMessage): InboundMessage | null {
     const keys = idKeys(message.channelAccountId, message.externalEventId, message.cliMsgId);
     const sent = keys.map((k) => this.sent.get(k)).find((s) => s !== undefined);
-    return sent
-      ? { ...message, origin: sent.origin, externalMessageId: sent.externalMessageId }
-      : null;
+    if (!sent) return null;
+    return { ...message, origin: sent.origin, externalMessageId: sent.externalMessageId };
   }
 
   /** Unmatched self message: typed on another device of the spa (never `customer`). */

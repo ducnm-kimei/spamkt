@@ -1,6 +1,6 @@
 // Synthetic fixtures modelled on the zca-js 2.2.0 shapes recorded in the spike (REPORT.md items 2,
 // 3, 10). No captured data: ids, names, URLs and file names are invented.
-import { inboundMessageSchema, inboundRecallSchema } from '@spamkt/shared';
+import { inboundMessageSchema, inboundRecallSchema, UNKNOWN_MSG_TYPE } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
   normalizeMessage,
@@ -177,10 +177,26 @@ describe('normalizeMessage: unknown and malformed content', () => {
     expect(event.attachment).toBeNull();
   });
 
-  it('maps a missing msgType to "unknown"', () => {
-    const { event, supported } = ok(raw({ msgType: undefined }));
-    expect(supported).toBe(false);
-    expect(event.msgType).toBe('unknown');
+  it('maps a missing or empty msgType to UNKNOWN_MSG_TYPE', () => {
+    for (const msgType of [undefined, '', '   ', 42]) {
+      const { event, supported } = ok(raw({ msgType }));
+      expect(supported).toBe(false);
+      expect(event.msgType).toBe(UNKNOWN_MSG_TYPE);
+    }
+  });
+
+  it('keeps a message without a sender (invariant 4): senderUid is null, not a rejection', () => {
+    for (const uidFrom of [undefined, '', '   ']) {
+      const { event } = ok(raw({ uidFrom }));
+      expect(event).toMatchObject({
+        senderUid: null,
+        direction: 'inbound',
+        origin: 'customer',
+        text: 'Xin chào spa',
+      });
+    }
+    const self = ok(raw({ uidFrom: undefined }, { isSelf: true })).event;
+    expect(self).toMatchObject({ senderUid: null, direction: 'outbound', origin: 'other_device' });
   });
 
   it('a known type with the wrong content shape becomes unsupported, not an error', () => {
@@ -202,7 +218,6 @@ describe('normalizeMessage: unknown and malformed content', () => {
     ['missing msgId', raw({ msgId: undefined }), 'missing_msg_id'],
     ['empty msgId', raw({ msgId: '  ' }), 'missing_msg_id'],
     ['missing thread', raw({}, { threadId: '' }), 'missing_thread_id'],
-    ['missing sender', raw({ uidFrom: undefined }), 'missing_sender'],
     ['non-numeric ts', raw({ ts: 'yesterday' }), 'invalid_ts'],
     ['missing ts', raw({ ts: undefined }), 'invalid_ts'],
   ])('rejects %s with a stable code and no payload text', (_, input, reason) => {
@@ -293,8 +308,32 @@ describe('normalizeUndo (recall)', () => {
       threadType: 'user',
       threadId: 'uid-customer-1',
       senderUid: 'uid-customer-1',
+      isSelf: false,
       ts: new Date(TS_MS + 5000).toISOString(),
     });
+  });
+
+  it('a recall by the spa itself (CRM or phone) carries isSelf: true', () => {
+    const result = normalizeUndo(scope, undo({ isSelf: true }));
+    if (!result.ok) throw new Error(result.reason);
+    expect(inboundRecallSchema.parse(result.event)).toMatchObject({
+      isSelf: true,
+      recalledMsgId: '7000000000001',
+    });
+  });
+
+  it('a non-boolean isSelf is treated as a customer recall', () => {
+    const input = { ...undo(), isSelf: 'yes' } as unknown as RawZcaUndo;
+    const result = normalizeUndo(scope, input);
+    expect(result.ok && result.event.isSelf).toBe(false);
+  });
+
+  it('keeps a recall without a sender: senderUid is null', () => {
+    const input = undo();
+    input.data.uidFrom = undefined;
+    const result = normalizeUndo(scope, input);
+    if (!result.ok) throw new Error(result.reason);
+    expect(inboundRecallSchema.parse(result.event).senderUid).toBeNull();
   });
 
   it('recognizes a group recall by type or isGroup', () => {

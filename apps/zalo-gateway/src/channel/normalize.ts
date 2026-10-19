@@ -1,10 +1,11 @@
 // Raw zca-js listener payload → shared InboundEvent (CLAUDE.md invariants 4, 5, 7; ADR 0001).
-// Pure: no SDK import, no I/O, no logging. Field mapping follows normalize() in
-// docs/research/zca-spike/src/main.ts. The raw payload itself is kept by the ingestion stream
-// (S0-10f); this module only derives the normalized form, so a rejection never loses the event.
+// Pure: no SDK import, no I/O, no logging; mapping follows docs/research/zca-spike/src/main.ts.
+// The ingestion stream (S0-10f) keeps the raw payload, so a rejection here never loses the event.
 import {
   inboundMessageSchema,
   inboundRecallSchema,
+  UNKNOWN_MSG_TYPE,
+  type AccountScope,
   type Attachment,
   type InboundMessage,
   type InboundRecall,
@@ -24,8 +25,7 @@ export interface RawZcaMessage {
     uidFrom?: RawId;
     dName?: unknown;
     msgType?: unknown;
-    /** Epoch milliseconds, usually as a string. */
-    ts?: RawId;
+    ts?: RawId; // epoch milliseconds, usually as a string
     content?: unknown;
     quote?: { globalMsgId?: RawId } | null;
   };
@@ -43,16 +43,13 @@ export interface RawZcaUndo {
 }
 
 /** Trusted scope from the gateway's account configuration, never from the payload. */
-export interface NormalizeScope {
-  tenantId: string;
-  channelAccountId: string;
-}
+export type NormalizeScope = Pick<AccountScope, 'tenantId' | 'channelAccountId'>;
 
-/** Stable machine codes; safe to log. Never carries payload text. */
+// Stable machine codes, safe to log, never payload text. Only identity and scope fields reject
+// (invariant 4): a missing sender, name, type or content degrades to null or `unknown`.
 export type NormalizeRejection =
   | 'missing_msg_id'
   | 'missing_thread_id'
-  | 'missing_sender'
   | 'invalid_ts'
   | 'missing_recalled_msg_id'
   | 'schema_mismatch';
@@ -141,9 +138,9 @@ function mapContent(msgType: string, content: unknown): Content {
   };
 }
 
-type Envelope = { externalEventId: string; threadId: string; senderUid: string; ts: string };
+type Envelope = Pick<InboundMessage, 'externalEventId' | 'threadId' | 'senderUid' | 'ts'>;
 
-/** Fields every event needs; the first missing one is the rejection reason. */
+/** Identity fields every event needs; the first missing one is the rejection reason. */
 function envelope(
   threadId: unknown,
   d: { msgId?: unknown; uidFrom?: unknown; ts?: unknown },
@@ -152,11 +149,9 @@ function envelope(
   if (!externalEventId) return 'missing_msg_id';
   const thread = toId(threadId);
   if (!thread) return 'missing_thread_id';
-  const senderUid = toId(d.uidFrom);
-  if (!senderUid) return 'missing_sender';
   const ts = toUtc(d.ts);
   if (!ts) return 'invalid_ts';
-  return { externalEventId, threadId: thread, senderUid, ts };
+  return { externalEventId, threadId: thread, senderUid: toId(d.uidFrom), ts };
 }
 
 function result<T>(
@@ -180,7 +175,9 @@ export function normalizeMessage(
   const d = isRecord(raw.data) ? raw.data : {};
   const env = envelope(raw.threadId, d);
   if (typeof env === 'string') return { ok: false, reason: env };
-  const msgType = (typeof d.msgType === 'string' ? d.msgType.trim().slice(0, 64) : '') || 'unknown';
+
+  const rawType = typeof d.msgType === 'string' ? d.msgType.trim().slice(0, 64) : '';
+  const msgType = rawType || UNKNOWN_MSG_TYPE;
   const { text, attachment, supported } = mapContent(msgType, d.content);
   const isSelf = raw.isSelf === true;
   const parsed = inboundMessageSchema.safeParse({
@@ -210,8 +207,10 @@ export function normalizeUndo(
   const d = isRecord(raw.data) ? raw.data : {};
   const env = envelope(raw.threadId, d);
   if (typeof env === 'string') return { ok: false, reason: env };
+
   const recalledMsgId = isRecord(d.content) ? toId(d.content.globalMsgId) : null;
   if (!recalledMsgId) return { ok: false, reason: 'missing_recalled_msg_id' };
+
   const parsed = inboundRecallSchema.safeParse({
     type: 'recall',
     tenantId: scope.tenantId,
@@ -219,6 +218,7 @@ export function normalizeUndo(
     ...env,
     recalledMsgId,
     threadType: raw.type === 1 || raw.isGroup === true ? 'group' : 'user',
+    isSelf: raw.isSelf === true,
   });
   return result(parsed, true);
 }

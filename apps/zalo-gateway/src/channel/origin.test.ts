@@ -1,4 +1,4 @@
-import type { InboundMessage } from '@spamkt/shared';
+import { inboundEventSchema, type InboundMessage } from '@spamkt/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_HOLD_MS, EchoCorrelator, type PendingSend } from './origin.js';
 
@@ -187,6 +187,78 @@ describe('EchoCorrelator', () => {
       expect(small.accept(msg('h-2'))).toEqual([]);
       expect(origins(small.accept(msg('h-3')))).toEqual([['h-1', 'other_device', null]]);
       expect(small.heldCount).toBe(2);
+    });
+  });
+
+  describe('contract: origin and externalMessageId agree', () => {
+    it('every event the correlator emits passes inboundEventSchema', () => {
+      const emitted: InboundMessage[] = [];
+      const collect = (out: InboundMessage[]) => emitted.push(...out);
+      const small = new EchoCorrelator({ now: () => clock, maxEntries: 2 });
+
+      // Echo after msgId (staff), echo before msgId (campaign), cliMsgId match.
+      small.begin(send(SEND_1));
+      collect(small.complete(send(SEND_1), { msgId: 'm-after' }));
+      collect(small.accept(msg('m-after')));
+      small.begin(send(SEND_2, ACCOUNT_A, 'campaign'));
+      collect(small.accept(msg('m-before')));
+      collect(small.accept(msg('m-cli', { cliMsgId: 'cli-1' })));
+      collect(
+        small.complete(send(SEND_2, ACCOUNT_A, 'campaign'), {
+          msgId: 'm-before',
+          cliMsgId: 'cli-1',
+        }),
+      );
+      // Phone message, failed send, hold overflow, hold expiry, other account, inbound customer.
+      collect(small.accept(msg('m-phone')));
+      small.begin(send(SEND_1));
+      collect(small.accept(msg('h-1')));
+      collect(small.fail(send(SEND_1)));
+      small.begin(send(SEND_2));
+      collect(small.accept(msg('h-2')));
+      collect(small.accept(msg('h-3')));
+      collect(small.accept(msg('h-4')));
+      clock += DEFAULT_HOLD_MS;
+      collect(small.sweep());
+      collect(small.accept(msg('m-after', { channelAccountId: ACCOUNT_B })));
+      collect(
+        small.accept(
+          msg('m-cust', { direction: 'inbound', origin: 'customer', senderUid: 'uid-customer-1' }),
+        ),
+      );
+
+      expect(emitted.map((m) => m.externalEventId).sort()).toEqual(
+        [
+          'h-1',
+          'h-2',
+          'h-3',
+          'h-4',
+          'm-after',
+          'm-after',
+          'm-before',
+          'm-cli',
+          'm-cust',
+          'm-phone',
+        ].sort(),
+      );
+      for (const event of emitted) {
+        expect(inboundEventSchema.safeParse(event).success).toBe(true);
+        const ours = event.origin === 'staff' || event.origin === 'campaign';
+        expect(ours).toBe(event.externalMessageId !== null);
+      }
+      expect(origins(emitted.filter((m) => m.externalMessageId !== null))).toEqual([
+        ['m-after', 'staff', SEND_1],
+        ['m-before', 'campaign', SEND_2],
+        ['m-cli', 'campaign', SEND_2],
+      ]);
+    });
+
+    it('a provisional origin from the caller is overwritten together with its id', () => {
+      const stale = msg('m-1', { origin: 'staff', externalMessageId: SEND_2 });
+      expect(origins(correlator.accept(stale))).toEqual([['m-1', 'other_device', null]]);
+      correlator.complete(send(), { msgId: 'm-1' });
+      const parsed = inboundEventSchema.parse(correlator.accept(msg('m-1'))[0]);
+      expect(parsed).toMatchObject({ origin: 'staff', externalMessageId: SEND_1 });
     });
   });
 
