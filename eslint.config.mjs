@@ -26,6 +26,9 @@ export const ZCA_RESTRICTED_SYNTAX = [
   `TSImportType[source.value=${ZCA}]`,
 ].map((selector) => ({ selector, message: ZCA_MESSAGE }));
 
+const ENV_MESSAGE =
+  'Read configuration through apps/api/src/platform/config (loadApiConfig / API_CONFIG), not process.env.';
+
 // CLAUDE.md invariant 1: tenant data only through withTenant.
 // 1. Database drivers and connection constructors only in apps/api/src/platform/db (and the
 //    test-only probes in apps/api/test/support). Elsewhere drizzle-orm (sql, eq), drizzle-orm/pg-core
@@ -186,5 +189,27 @@ export default defineConfig(
     files: TEST_FILES,
     ignores: [`${PLATFORM_DB}/**`],
     rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: true }] },
+  },
+  // definition-of-done §2: API code reads configuration only through apps/api/src/platform/config.
+  // Core rules (not the @typescript-eslint ones above), so the zca-js / DB options stay untouched.
+  {
+    files: ['apps/api/src/**/*.{ts,mts,cts}'],
+    ignores: ['apps/api/src/platform/config/**', '**/*.test.ts'],
+    rules: {
+      'no-restricted-properties': [
+        'error',
+        { object: 'process', property: 'env', message: ENV_MESSAGE },
+      ],
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: ['process', 'node:process'].map((name) => ({
+            name,
+            importNames: ['env'],
+            message: ENV_MESSAGE,
+          })),
+        },
+      ],
+    },
   },
 );

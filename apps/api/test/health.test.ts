@@ -1,8 +1,12 @@
+// Bootstrap (main() in app.module.ts) and entry (src/main.ts) tests are at the end of this file.
 // HTTP test against a real Nest server listening on an ephemeral loopback port (no external calls).
 // /healthz is a public, tenant-free liveness probe: it reads no tenant data and has no permission,
 // so the four permission cases of definition-of-done §5 (in scope / 403 / 404 / other tenant) do not
 // apply. They start with the first protected endpoint.
-import type { AddressInfo } from 'node:net';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { type AddressInfo, createServer } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import 'reflect-metadata';
 import {
   Controller,
@@ -15,8 +19,15 @@ import {
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createApp } from '../src/app.module.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { API_PORT, createApp, main, STARTUP_CLOSE_TIMEOUT_MS } from '../src/app.module.js';
+import { type Env, loadApiConfig } from '../src/platform/config/config.module.js';
+
+// Explicit configuration: tests never depend on the ambient DB_* of the container.
+const SECRET = 'sentinel-Secret-9f3b';
+const testEnv: Env = { NODE_ENV: 'test', DB_PASSWORD: SECRET };
+const signals = ['SIGTERM', 'SIGINT'] as const;
+const listenerCounts = () => signals.map((s) => process.listenerCount(s));
 
 const urlOf = (app: INestApplication) => {
   const { port } = app.getHttpServer().address() as AddressInfo;
@@ -26,11 +37,10 @@ const urlOf = (app: INestApplication) => {
 describe('GET /healthz', () => {
   let app: NestExpressApplication;
   let baseUrl: string;
-  const signals = ['SIGTERM', 'SIGINT'] as const;
-  const listenersBefore = signals.map((s) => process.listenerCount(s));
+  const listenersBefore = listenerCounts();
 
   beforeAll(async () => {
-    app = await createApp();
+    app = await createApp(loadApiConfig(testEnv));
     await app.listen(0, '127.0.0.1');
     baseUrl = urlOf(app);
   });
@@ -64,7 +74,7 @@ describe('GET /healthz', () => {
   });
 
   it('does not register process-wide signal listeners (main.ts does)', () => {
-    expect(signals.map((s) => process.listenerCount(s))).toEqual(listenersBefore);
+    expect(listenerCounts()).toEqual(listenersBefore);
   });
 });
 
@@ -115,4 +125,136 @@ describe('decorator metadata', () => {
     expect(await res.json()).toEqual({ msg: 'hello 7', type: 'number' });
     expect((await fetch(`${urlOf(app)}/probe/x`)).status).toBe(400);
   });
+});
+
+const apiDir = fileURLToPath(new URL('..', import.meta.url));
+/** Runs src/main.ts as the dev image does (without --watch), with only the given environment. */
+const runEntry = (env: Env) =>
+  spawn(
+    process.execPath,
+    ['--conditions=@spamkt/source', '--import', '@swc-node/register/esm-register', 'src/main.ts'],
+    { cwd: apiDir, env: { PATH: process.env.PATH, ...env }, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+
+describe('bootstrap: main()', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('importing app.module neither listens, writes nor registers signal handlers', async () => {
+    const before = listenerCounts();
+    const write = vi.spyOn(process.stdout, 'write');
+    vi.resetModules();
+    const mod = await import('../src/app.module.js');
+    expect(typeof mod.main).toBe('function');
+    expect(write).not.toHaveBeenCalled();
+    expect(listenerCounts()).toEqual(before);
+  });
+
+  it('starts from an injected environment on an ephemeral port and installs shutdown hooks', async () => {
+    const lines: [string, boolean][] = [];
+    const before = listenerCounts();
+    const app = await main({ env: testEnv, port: 0, write: (l, e) => lines.push([l, e]) });
+    try {
+      expect(app).toBeDefined();
+      const { port } = app?.getHttpServer().address() as AddressInfo;
+      expect(listenerCounts()).toEqual(before.map((n) => n + 1));
+      expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200);
+      const listening = { service: 'api', msg: 'listening', port, nodeEnv: 'test' };
+      expect(lines).toEqual([[`${JSON.stringify(listening)}\n`, false]]);
+    } finally {
+      await app?.close();
+    }
+    // Nest removes its signal listeners on close.
+    expect(listenerCounts()).toEqual(before);
+  });
+
+  it('reports invalid configuration as one JSON line without values, then exits 1', async () => {
+    const lines: [string, boolean][] = [];
+    const exit = vi.fn();
+    const app = await main({
+      env: { NODE_ENV: 'production', DB_HOST: 'db', DB_PORT: SECRET, DB_PASSWORD: SECRET },
+      port: 0,
+      write: (l, e) => lines.push([l, e]),
+      exit,
+    });
+    expect(app).toBeUndefined();
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(lines).toHaveLength(1);
+    const [line, error] = lines[0] ?? ['', false];
+    expect(error).toBe(true);
+    expect(JSON.parse(line)).toMatchObject({ service: 'api', msg: 'startup failed' });
+    expect(line).toMatch(/missing DB_NAME; invalid DB_PORT/);
+    expect(line).not.toContain(SECRET);
+  });
+
+  it('exits 1 within the close timeout when a built app fails to start and never closes', async () => {
+    const blocker = createServer().listen(0); // unspecified address, as main() binds
+    await once(blocker, 'listening');
+    let built: NestExpressApplication | undefined;
+    const exit = vi.fn();
+    try {
+      const started = Date.now();
+      await main({
+        env: testEnv,
+        port: (blocker.address() as AddressInfo).port, // taken: listen() fails after the app exists
+        write: () => undefined,
+        exit,
+        build: async (config) => {
+          built = await createApp(config);
+          vi.spyOn(built, 'close').mockReturnValue(new Promise(() => undefined)); // hangs
+          return built;
+        },
+      });
+      expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+      expect(Date.now() - started).toBeLessThan(STARTUP_CLOSE_TIMEOUT_MS + 1_000);
+    } finally {
+      vi.restoreAllMocks();
+      await built?.close();
+      blocker.close();
+    }
+  });
+});
+
+// src/main.ts always starts the server on the fixed API_PORT (3000), so these tests own that port
+// in the test container; nothing else listens on it there.
+describe('entry: src/main.ts', () => {
+  it('exits 1 promptly on invalid configuration, without echoing values', async () => {
+    const child = runEntry({ NODE_ENV: 'production', DB_PASSWORD: SECRET });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+    const [code] = (await once(child, 'exit')) as [number | null];
+    expect(code).toBe(1);
+    expect(stderr).toContain('missing DB_HOST, DB_NAME');
+    expect(stderr).not.toContain(SECRET);
+  }, 30_000);
+
+  it.each(signals)(
+    'serves /healthz on API_PORT and exits promptly on %s',
+    async (signal) => {
+      const child = runEntry(testEnv);
+      let output = '';
+      child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
+      child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
+      const exited = once(child, 'exit');
+      const url = `http://127.0.0.1:${API_PORT}/healthz`;
+      try {
+        await vi.waitFor(() => expect(output).toContain('"msg":"listening"'), {
+          timeout: 20_000,
+          interval: 100,
+        });
+        expect((await fetch(url)).status).toBe(200);
+        const started = Date.now();
+        child.kill(signal);
+        const [code, by] = (await exited) as [number | null, NodeJS.Signals | null];
+        // Nest closes the server, then re-raises the signal to terminate the process.
+        expect({ code, by }).toEqual({ code: null, by: signal });
+        expect(Date.now() - started).toBeLessThan(5_000);
+        await expect(fetch(url)).rejects.toThrow();
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }
+    },
+    30_000,
+  );
 });
