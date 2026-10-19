@@ -26,6 +26,23 @@ export const ZCA_RESTRICTED_SYNTAX = [
   `TSImportType[source.value=${ZCA}]`,
 ].map((selector) => ({ selector, message: ZCA_MESSAGE }));
 
+// CLAUDE.md invariant 7: logs go only through the allowlist logger. pino (and its sonic-boom
+// stream) only inside packages/logger, so no code writes undeclared fields around it.
+const PINO_MESSAGE =
+  'pino may only be imported in packages/logger. Log through createLogger / AppLogger from @spamkt/logger.';
+const PINO = '/^(pino|sonic-boom)(\\u002F|$)/';
+const PINO_RESTRICTED_IMPORTS = {
+  paths: ['pino', 'sonic-boom'].map((name) => ({ name, message: PINO_MESSAGE })),
+  patterns: [{ group: ['pino/*', 'sonic-boom/*'], message: PINO_MESSAGE }],
+};
+const PINO_RESTRICTED_SYNTAX = [
+  `ImportExpression[source.value=${PINO}]`,
+  `ImportExpression[source.quasis.0.value.cooked=${PINO}]`,
+  `CallExpression[callee.name='require'][arguments.0.value=${PINO}]`,
+  `CallExpression[callee.name='require'][arguments.0.quasis.0.value.cooked=${PINO}]`,
+  `TSImportType[source.value=${PINO}]`,
+].map((selector) => ({ selector, message: PINO_MESSAGE }));
+
 const ENV_MESSAGE =
   'Read configuration through apps/api/src/platform/config (loadApiConfig / API_CONFIG), not process.env.';
 
@@ -54,18 +71,28 @@ const DB_RESTRICTED_SYNTAX = [
   `TSImportType[source.value=${DRIVER}]`,
 ].map((selector) => ({ selector, message: DB_MESSAGE }));
 
-const driverRules = ({ zca }) => ({
+// Every import boundary of a file in one place: flat config replaces a rule's options per block.
+const importRules = ({ zca = true, db = true, pino = true }) => ({
   '@typescript-eslint/no-restricted-imports': [
     'error',
     {
-      paths: zca ? ZCA_RESTRICTED_IMPORTS.paths : [],
+      paths: [
+        ...(zca ? ZCA_RESTRICTED_IMPORTS.paths : []),
+        ...(pino ? PINO_RESTRICTED_IMPORTS.paths : []),
+      ],
       patterns: [
         ...(zca ? ZCA_RESTRICTED_IMPORTS.patterns : []),
-        { regex: DB_DRIVER, message: DB_MESSAGE },
+        ...(pino ? PINO_RESTRICTED_IMPORTS.patterns : []),
+        ...(db ? [{ regex: DB_DRIVER, message: DB_MESSAGE }] : []),
       ],
     },
   ],
-  'no-restricted-syntax': ['error', ...(zca ? ZCA_RESTRICTED_SYNTAX : []), ...DB_RESTRICTED_SYNTAX],
+  'no-restricted-syntax': [
+    'error',
+    ...(zca ? ZCA_RESTRICTED_SYNTAX : []),
+    ...(pino ? PINO_RESTRICTED_SYNTAX : []),
+    ...(db ? DB_RESTRICTED_SYNTAX : []),
+  ],
 });
 
 const REPO = path.dirname(fileURLToPath(import.meta.url));
@@ -158,27 +185,13 @@ export default defineConfig(
   js.configs.recommended,
   tseslint.configs.recommended,
   { languageOptions: { globals: globals.node } },
-  // The zca-js ban. Flat config replaces (does not merge) a rule's options when a later block sets
-  // the same rule, so any later block that configures @typescript-eslint/no-restricted-imports or
-  // no-restricted-syntax must re-spread ZCA_RESTRICTED_IMPORTS / ZCA_RESTRICTED_SYNTAX.
-  {
-    files: ['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
-    ignores: ['apps/zalo-gateway/**'],
-    rules: {
-      '@typescript-eslint/no-restricted-imports': ['error', ZCA_RESTRICTED_IMPORTS],
-      'no-restricted-syntax': ['error', ...ZCA_RESTRICTED_SYNTAX],
-    },
-  },
-  // The database boundary, layered on the zca-js ban (re-spread by driverRules).
-  {
-    files: [ALL_FILES],
-    ignores: ['apps/zalo-gateway/**', ...DB_DRIVER_DIRS],
-    rules: driverRules({ zca: true }),
-  },
-  {
-    files: ['apps/zalo-gateway/**'],
-    rules: driverRules({ zca: false }),
-  },
+  // The zca-js, pino and database import bans. Flat config replaces (does not merge) a rule's
+  // options when a later block sets the same rule, so every block that configures
+  // @typescript-eslint/no-restricted-imports or no-restricted-syntax goes through importRules.
+  { files: [ALL_FILES], rules: importRules({}) },
+  { files: DB_DRIVER_DIRS, rules: importRules({ db: false }) },
+  { files: ['apps/zalo-gateway/**'], rules: importRules({ zca: false }) },
+  { files: ['packages/logger/**'], rules: importRules({ pino: false }) },
   {
     files: [ALL_FILES],
     ignores: [`${PLATFORM_DB}/**`],
@@ -189,6 +202,17 @@ export default defineConfig(
     files: TEST_FILES,
     ignores: [`${PLATFORM_DB}/**`],
     rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: true }] },
+  },
+  // CLAUDE.md invariant 7: app code logs only through @spamkt/logger, never console (free text).
+  {
+    files: ['apps/**'],
+    ignores: TEST_FILES,
+    rules: { 'no-console': 'error' },
+  },
+  // A command-line checker run by `make web-check`, not app code: its report is its output.
+  {
+    files: ['apps/web/tooling/check-tokens.mjs'],
+    rules: { 'no-console': 'off' },
   },
   // definition-of-done §2: API code reads configuration only through apps/api/src/platform/config.
   // Core rules (not the @typescript-eslint ones above), so the zca-js / DB options stay untouched.
