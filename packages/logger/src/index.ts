@@ -110,10 +110,13 @@ function typeOf(value: unknown): string {
   }
 }
 
+const isObject = (v: unknown): v is object => typeof v === 'object' && v !== null;
+
 /** An error as `errorType` + stable `code`; causes as types and codes (≤ 4). Never a stack. */
 export function errorFields(value: unknown): Record<string, unknown> {
   const causes: { errorType: string; code?: unknown }[] = [];
-  for (let c = read(value, 'cause'); c !== undefined && causes.length < 4; c = read(c, 'cause')) {
+  // Only an object is a cause: `{ cause: null }`, a string or a number ends the chain.
+  for (let c = read(value, 'cause'); isObject(c) && causes.length < 4; c = read(c, 'cause')) {
     causes.push({ errorType: typeOf(c), code: code(read(c, 'code')) });
   }
   return {
@@ -267,7 +270,17 @@ class Logger implements AppLogger {
       const state = STATES.get(this);
       if (!state?.pino.isLevelEnabled(level)) return;
       const [msg, fields] = typeof a === 'string' || a === undefined ? [a, b] : [b, a];
-      const entry = { ...state.bound, ...buildFields(fields) };
+      // A bound field wins: a per-line requestId/tenantId/userId is dropped and counted.
+      const line = buildFields(fields);
+      let dupes = 0;
+      for (const key of Object.keys(state.bound)) {
+        if (key in line) {
+          delete line[key];
+          dupes++;
+        }
+      }
+      if (dupes > 0) line.droppedFields = ((line.droppedFields as number) || 0) + dupes;
+      const entry = { ...state.bound, ...line };
       state.pino[level](entry, MESSAGES.has(msg) ? (msg as string) : LOG.unlisted);
     } catch {
       // A broken destination: nothing better to do.
