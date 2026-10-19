@@ -1,0 +1,188 @@
+// The allowlist logger: every leak example from the S0-04b reviews (#31, #34) as a table. A line may
+// only hold declared keys and a LOG message; no sentinel value may appear; nothing throws or blocks.
+import { randomUUID } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import * as byPackageName from '@spamkt/logger';
+import * as source from './index.js';
+import { buildFields, createLogger, errorFields, LOG, type LogFields } from './index.js';
+
+const PHONE = '0901234567';
+const SECRET = 'sentinel-Secret-9f3b';
+
+/** A pino destination collecting the JSON log lines. */
+const capture = () => {
+  const lines: string[] = [];
+  return { lines, write: (line: string) => void lines.push(line) };
+};
+
+const LINE_KEYS = new Set([
+  ...['level', 'time', 'msg', 'service', 'droppedFields'],
+  ...['requestId', 'tenantId', 'userId', 'route', 'method', 'statusCode', 'durationMs', 'code'],
+  ...['context', 'event', 'port', 'count', 'variables', 'err'],
+]);
+const ERR_KEYS = new Set(['errorType', 'code', 'stack', 'causes']);
+const FRAME_LINE = /^at (?:[\w$.<>[\] ]+ \()?(?:node:|file:\/\/|\/)[\w./@+~-]+:\d+:\d+\)?$/;
+
+/** Asserts the allowlist shape of every line; returns them parsed. */
+const checked = (lines: string[]) =>
+  lines.map((text) => {
+    const line = JSON.parse(text) as Record<string, unknown>;
+    expect(Object.keys(line).filter((k) => !LINE_KEYS.has(k))).toEqual([]);
+    expect(Object.values(LOG)).toContain(line.msg);
+    const err = (line.err ?? {}) as Record<string, unknown>;
+    expect(Object.keys(err).filter((k) => !ERR_KEYS.has(k))).toEqual([]);
+    for (const frame of String(err.stack ?? 'at /x:1:1').split('\n')) {
+      expect(frame).toMatch(FRAME_LINE);
+    }
+    return line;
+  });
+
+describe('@spamkt/logger', () => {
+  it('resolves its package name to the source module', () => {
+    expect(byPackageName).toBe(source);
+  });
+
+  const cyclic: Record<string, unknown> = { password: SECRET };
+  for (let i = 0; i < 12; i++) cyclic[`r${i}`] = cyclic;
+  const drizzleLike = Object.assign(
+    new Error(`Failed query: select $1\nparams: lan@spa.vn,${PHONE},Nguyen Van A`),
+    { query: 'select $1', params: ['lan@spa.vn', PHONE] },
+  );
+  const pgCause = Object.assign(new Error('invalid input syntax for type uuid: "lan@spa.vn"'), {
+    code: '22P02',
+    detail: `Key (phone)=(${PHONE})`,
+  });
+  const presigned = `https://s3.vn/tenants/x/photo.jpg?X-Amz-Signature=SIGSENTINEL&p=${PHONE}`;
+  const dsn = 'postgres://spa_app:DSNPASS@db:5432/spamkt';
+  const hostile = new Proxy(
+    {},
+    {
+      get: () => `${PHONE} ${SECRET}`, // every read: free text, never a valid field
+      ownKeys: () => {
+        throw new Error(SECRET);
+      },
+    },
+  );
+  const revocable = Proxy.revocable({}, {});
+  revocable.revoke();
+  // Any sentinel in a line is a leak: phones, secrets, emails, names, URLs, DSNs, SQL and params.
+  const SENTINELS = [PHONE, SECRET, 'lan@spa.vn', 'Nguyen Van A', 'SIGSENTINEL', 'DSNPASS'];
+  const LEAK = new RegExp(`${SENTINELS.join('|')}|COOKIE|params|Failed query|invalid input`, 'i');
+  const err = (message: string) => new Error(message);
+  const failed = (e: unknown): LogFields => ({ err: e });
+  type Call = (log: ReturnType<typeof createLogger>) => void;
+
+  it.each<[string, Call]>([
+    ['phone in an error message', (l) => l.error(LOG.requestFailed, failed(err(`to ${PHONE}`)))],
+    [
+      'phone written into the stack',
+      (l) => l.error(LOG.requestFailed, failed({ stack: `E: ${PHONE}\n  at /a/${PHONE}:1:1 x` })),
+    ],
+    [
+      'undeclared keys',
+      (l) => l.info(LOG.listening, { password: SECRET, token: SECRET, phone: PHONE } as LogFields),
+    ],
+    ['fields first, free text', (l) => l.write('info', { port: 1 }, `call ${PHONE}`)],
+    ['free text only', (l) => l.write('error', `${PHONE} failed`, `stack ${SECRET}`)],
+    [
+      'free text in declared fields',
+      (l) =>
+        l.info(LOG.listening, {
+          ...{ code: PHONE, route: `/c/${PHONE}`, context: `a ${SECRET}`, method: SECRET },
+          ...{ tenantId: PHONE, variables: [`${PHONE}`, 'lan@spa.vn'], event: SECRET as never },
+        }),
+    ],
+    [
+      'presigned URL and DSN',
+      (l) =>
+        l.warn(LOG.listening, {
+          ...{ url: presigned, connectionString: dsn },
+          err: err(`GET ${presigned} via ${dsn}`),
+        } as LogFields),
+    ],
+    [
+      'Drizzle message with params, pg cause',
+      (l) => l.error(LOG.requestFailed, failed(Object.assign(drizzleLike, { cause: pgCause }))),
+    ],
+    [
+      'cookie header',
+      (l) => l.info(LOG.listening, { headers: { cookie: 'zpsid=COOKIE' } } as LogFields),
+    ],
+    [
+      'plain object thrown',
+      (l) => l.error(LOG.requestFailed, failed({ message: SECRET, config: { url: presigned } })),
+    ],
+    ['thrown string', (l) => l.error(LOG.requestFailed, failed(`zpsid=COOKIE ${PHONE}`))],
+    ['cyclic object', (l) => l.info(LOG.listening, cyclic as LogFields)],
+    [
+      'cyclic cause',
+      (l) => l.error(LOG.requestFailed, failed(new Error('c', { cause: { cause: cyclic } }))),
+    ],
+    [
+      'BigInt values',
+      (l) => l.info(LOG.listening, { count: 10n, port: 1n, to: 84901234567n } as never),
+    ],
+    ['hostile Proxy', (l) => l.info(LOG.listening, hostile)],
+    ['hostile Proxy as err', (l) => l.error(LOG.requestFailed, failed(hostile))],
+    ['revoked Proxy', (l) => l.error(LOG.requestFailed, revocable.proxy)],
+    ['1 MB message', (l) => l.error(LOG.requestFailed, failed(err(`${PHONE} `.repeat(100_000))))],
+    [
+      'error(err.message, err.stack)',
+      (l) => l.write('error', drizzleLike.message, drizzleLike.stack),
+    ],
+    [
+      'child bindings',
+      (l) => l.child({ requestId: `${PHONE} x`, tenantId: PHONE }).info(LOG.listening),
+    ],
+  ])('%s: no sentinel reaches the log, nothing throws', (_name, call) => {
+    const own = capture();
+    const logger = createLogger('trace', own);
+    const started = Date.now();
+    expect(() => call(logger)).not.toThrow();
+    expect(Date.now() - started).toBeLessThan(1_000); // no deep walk: only declared keys are read
+    expect(own.lines).toHaveLength(1);
+    expect(own.lines.join('')).not.toMatch(LEAK);
+    checked(own.lines);
+  });
+
+  it('counts dropped fields and keeps the valid declared ones', () => {
+    const tenantId = randomUUID();
+    const fields = { tenantId, statusCode: 200, durationMs: 1.6, phone: PHONE, port: -1, x: 1 };
+    expect(buildFields(fields)).toEqual({
+      ...{ tenantId, statusCode: 200, durationMs: 2 },
+      droppedFields: 3,
+    });
+    const valid = { code: '23505', route: '/c/:id', method: 'GET', variables: ['DB_HOST'] };
+    expect(buildFields(valid)).toEqual(valid);
+    expect(buildFields({ event: undefined, err: undefined })).toEqual({}); // absent, not dropped
+  });
+
+  it('keeps an error as type, stable code, frame locations and bounded cause types/codes', () => {
+    class UpstreamError extends Error {
+      code = 'ECONNRESET';
+    }
+    const fields = errorFields(new UpstreamError(`call ${PHONE}`, { cause: pgCause }));
+    expect(fields).toMatchObject({
+      errorType: 'UpstreamError',
+      code: 'ECONNRESET',
+      stack: expect.stringMatching(/^at /),
+      causes: [{ errorType: 'Error', code: '22P02' }],
+    });
+    expect(JSON.stringify(fields)).not.toMatch(LEAK);
+    let deep: unknown = 'root';
+    for (let i = 0; i < 10; i++) deep = new Error(`level ${i}`, { cause: deep });
+    expect(errorFields(deep).causes).toHaveLength(4);
+  });
+
+  it('binds child fields, honours the level and names the service', () => {
+    const own = capture();
+    const logger = createLogger('info', own, 'zalo-gateway');
+    const requestId = 'req-1';
+    logger.debug(LOG.listening);
+    logger.child({ requestId }).info(LOG.listening, { port: 3000 });
+    expect(checked(own.lines)).toMatchObject([
+      { level: 'info', service: 'zalo-gateway', requestId, port: 3000, msg: 'listening' },
+    ]);
+    expect(() => createLogger('info', own, `svc ${PHONE}`)).toThrow('invalid service name');
+  });
+});
