@@ -1,16 +1,21 @@
 // Probe routes, both public and tenant-free (they read no tenant data and have no permission):
 //   GET /healthz  liveness: the process serves HTTP; touches no dependency.
-//   GET /readyz   readiness: 200 {"status":"ok"} when the spa_app pool answers `SELECT 1` (ping() of
-//                 platform/db: the pool withTenant serves from, so an exhausted or wedged pool is
-//                 not ready) and Redis answers PING, each within READINESS_TIMEOUT_MS; otherwise a
-//                 503 problem (code NOT_READY) that names neither the dependency nor its error.
+//   GET /readyz   readiness: 200 {"status":"ok"} when Postgres answers `SELECT 1` as spa_app and
+//                 withTenant's pool is not saturated (ping() of platform/db), and Redis answers
+//                 PING, each within READINESS_TIMEOUT_MS; otherwise a 503 problem (code NOT_READY)
+//                 that names neither the dependency nor its error.
+//
+// /readyz is for MONITORING ONLY (owner decision 2(a), 20/10): a burst of load that keeps requests
+// waiting for the pool for 2 s answers 503, so it must never be used to take the instance out of
+// rotation or restart it. Caddy and Compose health checks use /healthz.
 //
 // One check at a time (single-flight: concurrent requests share it) and its result is reused for
-// READINESS_CACHE_MS, so a burst of /readyz costs one pooled query and one Redis connection. The
+// READINESS_CACHE_MS, so a burst of /readyz costs one Postgres and one Redis connection. The
 // Redis probe is one short-lived connection on a socket this module owns, which the deadline
 // destroys (no retries, no background work). Shutdown (onModuleDestroy, before Nest closes the HTTP
 // server and the pool) refuses new checks, destroys the open socket, aborts an in-flight DB ping
-// (so pool.end() does not wait for it) and answers a waiting /readyz 503 at once. Errors are dropped, not logged: they may quote hosts or server messages. NOT_READY is
+// (closing its connection) and answers a waiting /readyz 503 at once. Errors are dropped, not
+// logged: they may quote hosts or server messages. NOT_READY is
 // an expected state: it is answered here (not by ProblemFilter, which logs 5xx as errors) and
 // access-logged once at warn level.
 import { Socket } from 'node:net';
@@ -82,11 +87,14 @@ export class ReadinessService implements OnModuleDestroy {
     const { signal } = this.shutdown;
     if (signal.aborted) return false;
     if (this.last && performance.now() - this.last.at < READINESS_CACHE_MS) return this.last.ready;
-    this.inflight ??= this.check().then((ready) => {
-      this.last = { ready, at: performance.now() };
-      this.inflight = undefined;
-      return ready;
-    });
+    // A check that rejects counts as not ready; either way the next call may start a new one.
+    this.inflight ??= this.check()
+      .catch(() => false)
+      .then((ready) => {
+        this.last = { ready, at: performance.now() };
+        return ready;
+      })
+      .finally(() => (this.inflight = undefined));
     const check = this.inflight;
     // One abort listener per waiting call, removed when the call settles: nothing accumulates.
     return new Promise((resolve) => {

@@ -18,5 +18,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run --config ../../vitest.config.ts --project @spamkt/shared"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
   }
 }
