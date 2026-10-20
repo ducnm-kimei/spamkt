@@ -54,6 +54,17 @@ make clean         # XÓA volume của project Compose hiện tại (kể cả D
 - **Mật khẩu DB (chỉ cho dev):** `SPA_APP_PASSWORD`, `SPA_MIGRATOR_PASSWORD` có mặc định trong `compose.yaml` / `.env.example`, không bao giờ dùng ngoài máy dev. Chỉ service `postgres` nhận cả hai; `api` và `tools` chỉ nhận `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER=spa_app`, `DB_PASSWORD` của `spa_app`. Đổi mật khẩu trong `.env` rồi chạy `make migrate` để áp vào volume đang có (ký tự `$` trong `.env` viết `$$`). `make psql` vào bằng `spa_app` qua socket trong container, **không** dùng superuser.
 - **Chỉ dùng `DB_*`:** code, tools và test chỉ được kết nối bằng các biến `DB_*` (`spa_app`), không đọc mật khẩu superuser hay `spa_migrator` từ `.env`/`compose.yaml` dù container `tools` mount cả repo. Superuser chỉ dùng bên trong service `postgres`, cho dev.
 
+## Khóa phiên Zalo dev
+
+Phiên Zalo (cookie) mà gateway dev lưu ở volume `zalodata` được mã hóa AES-256-GCM bằng một khóa 32 byte, gắn với đúng tài khoản Zalo (file của tài khoản này chép sang tài khoản khác không mở được). Không có khóa thì gateway không lưu và không đọc phiên (lỗi `CREDENTIALS_KEY_MISSING`/`CREDENTIALS_KEY_INVALID`, log chỉ có mã), nên lần nào cũng phải quét QR. Production không dùng khóa này (phiên nằm ở DB, S2).
+
+```bash
+mkdir -p ~/.config/spamkt/zalo-dev && chmod 700 ~/.config/spamkt/zalo-dev
+(umask 077 && openssl rand -base64 32 > ~/.config/spamkt/zalo-dev/credentials.zalo.key)
+```
+
+Trong `.env`: `ZALO_CREDENTIALS_KEY_HOST_FILE=/Users/<bạn>/.config/spamkt/zalo-dev/credentials.zalo.key` (đường dẫn tuyệt đối, ngoài repo, `.env` không mở rộng `~`). Profile Compose `zalo` (thêm ở PR nối gateway của S0-10; trước đó chưa có gì đọc biến này) gắn file này riêng cho `zalo-gateway` dưới dạng secret `/run/secrets/zalo_credentials_key` (biến `ZALO_CREDENTIALS_KEY_FILE`). File khóa phải là base64 chuẩn của đúng 32 byte, không cho người khác đọc, không cho nhóm/người khác ghi. Đổi hoặc mất khóa: phiên đã lưu không mở được nữa, quét QR lại (`make zalo-reset` xóa phiên cũ).
+
 ## Kiểm tra push
 
 Khóa VAPID dev chỉ dùng cho trang kiểm tra push ở máy dev (S0-11); không cấu hình thì API vẫn chạy bình thường, chỉ không có push. Chỉ `NODE_ENV=development` đọc các biến `PUSH_VAPID_*`; production và test bỏ qua, không mở file khóa. Mỗi môi trường một cặp khóa riêng; production dùng cặp khác, do chủ dự án giữ (xem `docs/research/web-push-wsm/REPORT.md` bài học 7).

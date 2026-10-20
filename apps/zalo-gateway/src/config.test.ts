@@ -23,6 +23,7 @@ describe('loadGatewayConfig', () => {
       logLevel: 'info',
       accounts: [],
       dataDir: null,
+      credentialsKeyFile: null,
     });
     expect(loadGatewayConfig({ NODE_ENV: ' ' }).nodeEnv).toBe('production');
   });
@@ -41,6 +42,7 @@ describe('loadGatewayConfig', () => {
         { tenantId: T, channelAccountId: B, kind: 'zalo_personal' },
       ],
       dataDir: '/data',
+      credentialsKeyFile: null,
     });
     expect(Object.isFrozen(config)).toBe(true);
     expect(Object.isFrozen(config.accounts)).toBe(true);
@@ -54,6 +56,18 @@ describe('loadGatewayConfig', () => {
     expect(loadGatewayConfig({ ...DEV, LOG_LEVEL: ' warn ' }).logLevel).toBe('warn');
     const err = configError({ ...DEV, ZALO_DATA_DIR: ' data/ ' });
     expect(Object.keys(err.reasons)).toEqual(['ZALO_DATA_DIR']);
+  });
+
+  it('reads the credential key file path (trimmed, absolute), never a key value', () => {
+    const path = ' /run/secrets/zalo_credentials_key\n';
+    expect(loadGatewayConfig({ ...DEV, ZALO_CREDENTIALS_KEY_FILE: path }).credentialsKeyFile).toBe(
+      '/run/secrets/zalo_credentials_key',
+    );
+    const err = configError({ ...DEV, ZALO_CREDENTIALS_KEY_FILE: 'REVWLU9OTFk=' });
+    expect(Object.keys(err.reasons)).toEqual(['ZALO_CREDENTIALS_KEY_FILE']);
+    expect(err.message).not.toContain('REVWLU9OTFk');
+    const inline = configError({ ...DEV, ZALO_CREDENTIALS_KEY: 'REVWLU9OTFk=' });
+    expect(Object.keys(inline.reasons)).toEqual(['ZALO_CREDENTIALS_KEY']); // unknown: refused
   });
 
   it('lowercases account UUIDs, so a case difference is neither a new account nor a duplicate', () => {
@@ -116,8 +130,17 @@ describe('loadGatewayConfig', () => {
   it('refuses development-only file storage and env accounts in production', () => {
     const accounts = JSON.stringify([{ tenantId: T, channelAccountId: A }]);
     for (const NODE_ENV of [undefined, '', 'production']) {
-      const err = configError({ NODE_ENV, ZALO_ACCOUNTS: accounts, ZALO_DATA_DIR: '/data' });
-      expect(Object.keys(err.reasons)).toEqual(['ZALO_ACCOUNTS', 'ZALO_DATA_DIR']);
+      const err = configError({
+        NODE_ENV,
+        ZALO_ACCOUNTS: accounts,
+        ZALO_DATA_DIR: '/data',
+        ZALO_CREDENTIALS_KEY_FILE: '/run/secrets/zalo_credentials_key',
+      });
+      expect(Object.keys(err.reasons)).toEqual([
+        'ZALO_ACCOUNTS',
+        'ZALO_DATA_DIR',
+        'ZALO_CREDENTIALS_KEY_FILE',
+      ]);
     }
     // A blank value is unset, as in development: a `${ZALO_DATA_DIR:-}` passthrough starts.
     const blanks = { ZALO_ACCOUNTS: '', ZALO_DATA_DIR: ' ', ZALO_COOKIE: '' };

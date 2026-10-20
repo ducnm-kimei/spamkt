@@ -1,6 +1,8 @@
-// Development credential files and the IPC that carries credentials: atomic 0600 writes, safe
-// per-account paths, scope checks, and credentials that never ride on a public status.
+// Development credential files and the IPC that carries credentials: AES-256-GCM sealed per
+// account, atomic 0600 writes, safe per-account paths, scope checks, and credentials that never
+// ride on a public status.
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { fstatSync } from 'node:fs';
 import {
   chmod,
@@ -20,6 +22,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadGatewayConfig } from '../config.js';
+import {
+  type CredentialKeyProvider,
+  fileKeyProvider,
+  openCredentials,
+  sealCredentials,
+} from './credential-key.js';
 import { CredentialStoreError, DevCredentialStore, type ZaloCredentials } from './credentials.js';
 import { assertIpcScope, IpcError, parseChildMessage, parseSupervisorMessage } from './ipc.js';
 
@@ -34,10 +42,21 @@ const CREDS: ZaloCredentials = {
   cookie: [{ key: 'zpw_sek', value: 'COOKIE-SENTINEL', domain: 'chat.zalo.me' }],
 };
 const SECRETS = ['IMEI-SENTINEL', 'COOKIE-SENTINEL', 'zpw_sek'];
+const KEY = randomBytes(32);
+/** Every key copy handed to the store, to check that it zeroes them after use. */
+let handed: Buffer[];
+const keys: CredentialKeyProvider = {
+  key: () => {
+    const copy = Buffer.from(KEY);
+    handed.push(copy);
+    return copy;
+  },
+};
 
 let dataDir: string;
 let store: DevCredentialStore;
-const fileOf = (id: string) => join(dataDir, 'sessions', `${id}.json`);
+const fileOf = (id: string) => join(dataDir, 'sessions', `${id}.enc`);
+const sealed = (body: string, scope = SCOPE) => sealCredentials(KEY, scope, Buffer.from(body));
 const mode = async (path: string) => (await stat(path)).mode & 0o777;
 
 async function rejection(promise: Promise<unknown>): Promise<CredentialStoreError> {
@@ -55,7 +74,8 @@ async function rejection(promise: Promise<unknown>): Promise<CredentialStoreErro
 
 beforeEach(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'zalodata-'));
-  store = new DevCredentialStore(dataDir);
+  handed = [];
+  store = new DevCredentialStore(dataDir, keys);
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -103,7 +123,7 @@ describe('DevCredentialStore', () => {
     expect((await stat(fileOf(A))).ino).not.toBe(before); // a new file renamed over the old one
     expect(await mode(fileOf(A))).toBe(0o600);
     expect((await store.load(SCOPE))?.userAgent).toBe('agent-2');
-    expect(await readdir(join(dataDir, 'sessions'))).toEqual([`${A}.json`]);
+    expect(await readdir(join(dataDir, 'sessions'))).toEqual([`${A}.enc`]);
   });
 
   it('loads and saves with an account straight from the gateway config', async () => {
@@ -198,7 +218,7 @@ describe('DevCredentialStore', () => {
 
   it('loads only from a real sessions directory, never through a symlink or a file', async () => {
     await mkdir(join(dataDir, 'real'));
-    await new DevCredentialStore(join(dataDir, 'real')).save(SCOPE, CREDS);
+    await new DevCredentialStore(join(dataDir, 'real'), keys).save(SCOPE, CREDS);
     await symlink(join(dataDir, 'real', 'sessions'), join(dataDir, 'sessions'));
     expect((await rejection(store.load(SCOPE))).code).toBe('CREDENTIALS_DIR_UNUSABLE');
     await rm(join(dataDir, 'sessions'));
@@ -224,10 +244,11 @@ describe('DevCredentialStore', () => {
   it('lowercases scope UUIDs: the same file, whatever case the caller used', async () => {
     const upper = { tenantId: T.toUpperCase(), channelAccountId: A.toUpperCase() };
     await store.save(upper, CREDS);
-    expect(await readdir(join(dataDir, 'sessions'))).toEqual([`${A}.json`]);
+    expect(await readdir(join(dataDir, 'sessions'))).toEqual([`${A}.enc`]);
     await expect(store.load(SCOPE)).resolves.toEqual(CREDS);
     await expect(store.load(upper)).resolves.toEqual(CREDS);
-    expect(JSON.parse(await readFile(fileOf(A), 'utf8'))).toMatchObject(SCOPE);
+    const plain = openCredentials(KEY, SCOPE, await readFile(fileOf(A)));
+    expect(JSON.parse(String(plain))).toMatchObject(SCOPE);
   });
 
   it.each([
@@ -245,7 +266,14 @@ describe('DevCredentialStore', () => {
   it("refuses another tenant's file for the same account id", async () => {
     await store.save(SCOPE, CREDS);
     const err = await rejection(store.load({ tenantId: T2, channelAccountId: A }));
-    expect(err.code).toBe('CREDENTIALS_SCOPE_MISMATCH');
+    expect(err.code).toBe('CREDENTIALS_DECRYPT_FAILED'); // the AAD binds the tenant
+    // Sealed for T2 but claiming T inside: the scope inside is checked too.
+    const other = { tenantId: T2, channelAccountId: A };
+    await writeFile(
+      fileOf(A),
+      sealed(JSON.stringify({ version: 1, ...SCOPE, credentials: CREDS }), other),
+    );
+    expect((await rejection(store.load(other))).code).toBe('CREDENTIALS_SCOPE_MISMATCH');
   });
 
   it.each([
@@ -257,7 +285,7 @@ describe('DevCredentialStore', () => {
     ['raw credentials without scope', JSON.stringify(CREDS)],
   ])('rejects %s with a code only, never the contents', async (_, body) => {
     await store.save(SCOPE, CREDS);
-    await writeFile(fileOf(A), body);
+    await writeFile(fileOf(A), sealed(body));
     expect((await rejection(store.load(SCOPE))).code).toBe('CREDENTIALS_INVALID');
   });
 
@@ -283,7 +311,84 @@ describe('DevCredentialStore', () => {
     await rm(fileOf(A));
     await import('node:fs/promises').then(({ mkdir }) => mkdir(fileOf(A))); // rename onto a dir fails
     expect((await rejection(store.save(SCOPE, CREDS))).code).toBe('CREDENTIALS_IO');
-    expect(await readdir(join(dataDir, 'sessions'))).toEqual([`${A}.json`]);
+    expect(await readdir(join(dataDir, 'sessions'))).toEqual([`${A}.enc`]);
+  });
+});
+
+/** Every file under `dir`, recursively. */
+async function allFiles(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true, recursive: true });
+  return entries.filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
+}
+
+describe('DevCredentialStore encryption', () => {
+  it('writes no plaintext credential anywhere, and zeroes every key copy it used', async () => {
+    await store.save(SCOPE, CREDS);
+    await store.save(SCOPE, { ...CREDS, userAgent: 'agent-2' });
+    await store.load(SCOPE);
+    const files = await allFiles(dataDir);
+    expect(files).toEqual([fileOf(A)]);
+    const bytes = await readFile(fileOf(A));
+    expect(bytes.subarray(0, 4).toString('latin1')).toBe('SPZC');
+    for (const s of [...SECRETS, 'agent-2', T, A]) expect(bytes.includes(s)).toBe(false);
+    expect(handed.length).toBe(3);
+    for (const copy of handed) expect(copy.equals(Buffer.alloc(32))).toBe(true);
+  });
+
+  it('fails closed with a wrong key, without releasing anything', async () => {
+    await store.save(SCOPE, CREDS);
+    const wrong = new DevCredentialStore(dataDir, { key: () => randomBytes(32) });
+    expect((await rejection(wrong.load(SCOPE))).code).toBe('CREDENTIALS_DECRYPT_FAILED');
+  });
+
+  it.each([
+    ['a flipped ciphertext byte', (b: Buffer) => (b[30]! ^= 1)],
+    ['a flipped tag byte', (b: Buffer) => (b[b.length - 1]! ^= 1)],
+    ['a flipped nonce byte', (b: Buffer) => (b[6]! ^= 1)],
+    ['another format byte', (b: Buffer) => (b[4] = 2)],
+  ])('refuses a tampered file: %s', async (_, tamper) => {
+    await store.save(SCOPE, CREDS);
+    const bytes = await readFile(fileOf(A));
+    tamper(bytes);
+    await writeFile(fileOf(A), bytes);
+    expect((await rejection(store.load(SCOPE))).code).toBe('CREDENTIALS_DECRYPT_FAILED');
+  });
+
+  it('refuses a truncated, empty or plaintext file', async () => {
+    await store.save(SCOPE, CREDS);
+    const bytes = await readFile(fileOf(A));
+    for (const body of [
+      bytes.subarray(0, 20),
+      Buffer.alloc(0),
+      Buffer.from(JSON.stringify(CREDS)),
+    ]) {
+      await writeFile(fileOf(A), body);
+      expect((await rejection(store.load(SCOPE))).code).toBe('CREDENTIALS_DECRYPT_FAILED');
+    }
+  });
+
+  it("refuses an account's file copied over another account's", async () => {
+    await store.save(SCOPE, CREDS);
+    await writeFile(fileOf(B), await readFile(fileOf(A)), { mode: 0o600 });
+    const err = await rejection(store.load({ tenantId: T, channelAccountId: B }));
+    expect(err.code).toBe('CREDENTIALS_DECRYPT_FAILED');
+  });
+
+  it('neither saves nor loads without a key, and says so by code only', async () => {
+    const missing = new DevCredentialStore(dataDir, {
+      key: () => {
+        throw new (class extends Error {})('/run/secrets/zalo_credentials_key');
+      },
+    });
+    expect((await rejection(missing.save(SCOPE, CREDS))).code).toBe('CREDENTIALS_KEY_INVALID');
+    expect(await allFiles(dataDir)).toEqual([]);
+    const none = new DevCredentialStore(dataDir, fileKeyProvider(null));
+    expect((await rejection(none.save(SCOPE, CREDS))).code).toBe('CREDENTIALS_KEY_MISSING');
+    await expect(lstat(join(dataDir, 'sessions'))).rejects.toThrow(); // nothing touched
+    await store.save(SCOPE, CREDS);
+    expect((await rejection(none.load(SCOPE))).code).toBe('CREDENTIALS_KEY_MISSING');
+    const err = await rejection(missing.load(SCOPE));
+    expect(String(err)).not.toContain('/run/secrets');
   });
 });
 

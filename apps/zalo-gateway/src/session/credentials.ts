@@ -1,6 +1,8 @@
 // DEVELOPMENT-ONLY Zalo credential files (production: encrypted in the DB, S2, invariant 7):
-// sessions (0700)/<channelAccountId>.json (0600), written atomically and durably, read only as a
-// small, regular, owner-only, non-symlink file bound to its tenant; errors never carry contents.
+// sessions (0700)/<channelAccountId>.enc (0600), AES-256-GCM sealed for their account under the
+// ZALO_CREDENTIALS_KEY_FILE key (credential-key.ts; no key: no save, no load), written atomically
+// and durably, read only as a small, regular, owner-only, non-symlink file bound to its tenant;
+// errors never carry contents.
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
@@ -16,6 +18,13 @@ import {
 import { join } from 'node:path';
 import { z } from 'zod';
 import { scopeId } from '../config.js';
+import {
+  type CredentialKeyProvider,
+  CredentialKeyError,
+  type CredentialKeyCode,
+  openCredentials,
+  sealCredentials,
+} from './credential-key.js';
 
 /** zca-js login credentials, opaque outside the session child. */
 export const credentialsSchema = z.strictObject({
@@ -41,6 +50,8 @@ export class CredentialStoreError extends Error {
   constructor(
     readonly code:
       | Code
+      | CredentialKeyCode
+      | 'CREDENTIALS_DECRYPT_FAILED'
       | 'CREDENTIALS_TOO_LARGE'
       | 'CREDENTIALS_IO'
       | 'CREDENTIALS_FILE_UNSAFE'
@@ -61,7 +72,7 @@ const UNSAFE_OPEN = new Set(['ELOOP', 'EISDIR', 'ENXIO']);
 const errCode = (err: unknown) => (err as { code?: unknown } | null)?.code;
 
 /** Reads to EOF (a read may return less than asked), stopping past `max` bytes; null if larger. */
-async function readAtMost(file: FileHandle, size: number, max: number): Promise<string | null> {
+async function readAtMost(file: FileHandle, size: number, max: number): Promise<Buffer | null> {
   let buffer = Buffer.alloc(Math.min(size, max) + 1);
   let total = 0;
   for (;;) {
@@ -72,60 +83,93 @@ async function readAtMost(file: FileHandle, size: number, max: number): Promise<
       buffer = grown;
     }
     const { bytesRead } = await file.read(buffer, total, buffer.length - total, null);
-    if (bytesRead === 0) return buffer.toString('utf8', 0, total);
+    if (bytesRead === 0) return buffer.subarray(0, total);
     total += bytesRead;
   }
 }
 
+/** The file's bytes, or null when there is none; only a small, regular, owner-only file. */
+async function readSafely(path: string): Promise<Buffer | null> {
+  let bytes: Buffer | null = null;
+  try {
+    const file = await open(path, READ_FLAGS);
+    try {
+      const st = await file.stat();
+      if (st.isFile() && st.size <= MAX_BYTES && (st.mode & 0o077) === 0) {
+        bytes = await readAtMost(file, st.size, MAX_BYTES);
+      }
+    } finally {
+      await file.close();
+    }
+  } catch (err) {
+    if (errCode(err) === 'ENOENT') return null;
+    const unsafe = UNSAFE_OPEN.has(errCode(err) as string);
+    throw new CredentialStoreError(unsafe ? 'CREDENTIALS_FILE_UNSAFE' : 'CREDENTIALS_IO', err);
+  }
+  // Not chmod-ed on read (root-owned or read-only mount): fix a hand-copied file with chmod 600.
+  if (bytes === null) throw new CredentialStoreError('CREDENTIALS_FILE_UNSAFE');
+  return bytes;
+}
+
+/** The credentials in a decrypted file of `scope`; the plaintext buffer is zeroed. */
+function parseFile(plaintext: Buffer, scope: CredentialScope): ZaloCredentials {
+  let saved;
+  try {
+    saved = fileSchema.safeParse(JSON.parse(plaintext.toString('utf8')));
+  } catch {
+    throw new CredentialStoreError('CREDENTIALS_INVALID'); // the parse error quotes the file
+  } finally {
+    plaintext.fill(0);
+  }
+  if (!saved.success) throw new CredentialStoreError('CREDENTIALS_INVALID');
+  const { tenantId, channelAccountId, credentials } = saved.data;
+  if (tenantId !== scope.tenantId || channelAccountId !== scope.channelAccountId) {
+    throw new CredentialStoreError('CREDENTIALS_SCOPE_MISMATCH');
+  }
+  return credentials;
+}
+
 export class DevCredentialStore {
   readonly #dir: string;
+  readonly #keys: CredentialKeyProvider;
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, keys: CredentialKeyProvider) {
     this.#dir = join(dataDir, 'sessions');
+    this.#keys = keys;
+  }
+
+  /** A copy of the key, which the caller zeroes; none → the store neither saves nor loads. */
+  #key(): Buffer {
+    try {
+      return this.#keys.key();
+    } catch (err) {
+      const code = err instanceof CredentialKeyError ? err.code : 'CREDENTIALS_KEY_INVALID';
+      throw new CredentialStoreError(code);
+    }
   }
 
   #resolve(scope: unknown): { scope: CredentialScope; path: string } {
     const parsed = argSchema.safeParse(scope);
     if (!parsed.success) throw new CredentialStoreError('CREDENTIALS_SCOPE_INVALID');
     const { tenantId, channelAccountId } = parsed.data;
-    const path = join(this.#dir, `${channelAccountId}.json`);
+    const path = join(this.#dir, `${channelAccountId}.enc`);
     return { scope: { tenantId, channelAccountId }, path };
   }
 
   /** The saved credentials of `scope`, or null (QR login follows). */
   async load(scope: CredentialScope): Promise<ZaloCredentials | null> {
     const { scope: valid, path } = this.#resolve(scope);
-    if (!(await this.#dirExists())) return null;
-    let text: string | null = null;
+    const key = this.#key();
     try {
-      const file = await open(path, READ_FLAGS);
-      try {
-        const st = await file.stat();
-        if (st.isFile() && st.size <= MAX_BYTES && (st.mode & 0o077) === 0) {
-          text = await readAtMost(file, st.size, MAX_BYTES);
-        }
-      } finally {
-        await file.close();
-      }
-    } catch (err) {
-      if (errCode(err) === 'ENOENT') return null;
-      const unsafe = UNSAFE_OPEN.has(errCode(err) as string);
-      throw new CredentialStoreError(unsafe ? 'CREDENTIALS_FILE_UNSAFE' : 'CREDENTIALS_IO', err);
+      if (!(await this.#dirExists())) return null;
+      const sealed = await readSafely(path);
+      if (sealed === null) return null;
+      const plaintext = openCredentials(key, valid, sealed);
+      if (plaintext === null) throw new CredentialStoreError('CREDENTIALS_DECRYPT_FAILED');
+      return parseFile(plaintext, valid);
+    } finally {
+      key.fill(0);
     }
-    // Not chmod-ed on read (root-owned or read-only mount): fix a hand-copied file with chmod 600.
-    if (text === null) throw new CredentialStoreError('CREDENTIALS_FILE_UNSAFE');
-    let saved;
-    try {
-      saved = fileSchema.safeParse(JSON.parse(text));
-    } catch {
-      throw new CredentialStoreError('CREDENTIALS_INVALID'); // the parse error quotes the file
-    }
-    if (!saved.success) throw new CredentialStoreError('CREDENTIALS_INVALID');
-    const { tenantId, channelAccountId, credentials } = saved.data;
-    if (tenantId !== valid.tenantId || channelAccountId !== valid.channelAccountId) {
-      throw new CredentialStoreError('CREDENTIALS_SCOPE_MISMATCH');
-    }
-    return credentials;
   }
 
   /** Atomically replaces the credentials of `scope`. */
@@ -133,14 +177,22 @@ export class DevCredentialStore {
     const { scope: valid, path } = this.#resolve(scope);
     const parsed = credentialsSchema.safeParse(credentials);
     if (!parsed.success) throw new CredentialStoreError('CREDENTIALS_INVALID');
-    const body = JSON.stringify({ version: 1, ...valid, credentials: parsed.data });
+    const key = this.#key();
+    const body = Buffer.from(JSON.stringify({ version: 1, ...valid, credentials: parsed.data }));
+    let sealed: Buffer;
+    try {
+      sealed = sealCredentials(key, valid, body);
+    } finally {
+      key.fill(0);
+      body.fill(0);
+    }
     // What load() would refuse is never written: it would cost a QR login after every restart.
-    if (Buffer.byteLength(body) > MAX_BYTES) throw new CredentialStoreError('CREDENTIALS_TOO_LARGE');
+    if (sealed.length > MAX_BYTES) throw new CredentialStoreError('CREDENTIALS_TOO_LARGE');
     const temp = join(this.#dir, `.${valid.channelAccountId}.${randomUUID()}.tmp`);
     await this.#ensureDir();
     try {
       // 'wx' (O_EXCL) never follows or reuses a path; the mode applies at creation; flush = fsync.
-      await writeFile(temp, body, { flag: 'wx', mode: FILE_MODE, flush: true });
+      await writeFile(temp, sealed, { flag: 'wx', mode: FILE_MODE, flush: true });
       await rename(temp, path);
     } catch (err) {
       await rm(temp, { force: true }).catch(() => undefined);
