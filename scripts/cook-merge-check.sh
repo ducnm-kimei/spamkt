@@ -58,7 +58,8 @@ fi
 
 if [ -n "$REVIEWED" ] && [ "$REVIEWED" != "$head" ]; then
   git merge-base --is-ancestor "$REVIEWED" "$head" 2>/dev/null || fail+=("head không chứa commit đã review ${REVIEWED:0:7}")
-  for c in $(git rev-list "$REVIEWED..$head" 2>/dev/null); do
+  # Commits already on dev (e.g. a parent PR's squash brought in by syncing a stacked child) passed their own gate.
+  for c in $(git rev-list "$REVIEWED..$head" --not origin/dev 2>/dev/null); do
     parents=$(git rev-list --parents -n1 "$c" | wc -w | tr -d ' ')
     if [ "$parents" -ne 3 ]; then fail+=("commit mới sau review: ${c:0:7} (không phải commit merge)"); continue; fi
     remerge=$(git merge-tree --write-tree "$c^1" "$c^2" 2>/dev/null | head -1)
