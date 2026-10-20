@@ -112,6 +112,53 @@ function specifier(node) {
   return undefined;
 }
 
+// Calls `check(node, specifierNode)` for every way a module is referenced: import/export
+// declarations, import(), require(), createRequire(...)(), `import x = require()`, `import('m').T`.
+function moduleReferences(check) {
+  const fromSource = (node) => node.source && check(node, node.source);
+  return {
+    ImportDeclaration: fromSource,
+    ExportAllDeclaration: fromSource,
+    ExportNamedDeclaration: fromSource,
+    ImportExpression: fromSource,
+    TSImportType: (node) => check(node, node.source ?? node.argument),
+    TSExternalModuleReference: (node) => check(node, node.expression),
+    CallExpression(node) {
+      const { callee } = node;
+      const isRequire =
+        (callee.type === 'Identifier' && callee.name === 'require') ||
+        (callee.type === 'CallExpression' && callee.callee.name === 'createRequire');
+      if (isRequire) check(node, node.arguments[0]);
+    },
+  };
+}
+
+// FakeChannel reports every send as `sent` without reaching Zalo: in production code that loses
+// messages silently (invariants 4 and 6). Bans the `@spamkt/shared/testing` subpath and any path
+// to the fake-channel module (relative, or deep through the package name), in every import form.
+// A dedicated rule, so the zca-js / DB / process.env options of the shared rules stay untouched.
+const TEST_DOUBLE = /^@spamkt\/shared\/testing(\/|$)|(^|\/)fake-channel(\.[cm]?[jt]sx?)?$/;
+const TEST_DOUBLE_PREFIX = /^@spamkt\/shared\/testing(\/|$)|(^|\/)fake-channel/;
+
+const noTestDoubles = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      testDouble: '@spamkt/shared/testing (FakeChannel) may only be imported in test files.',
+    },
+  },
+  create(context) {
+    return moduleReferences((node, source) => {
+      const spec = specifier(source);
+      if (!spec) return;
+      if ((spec.partial ? TEST_DOUBLE_PREFIX : TEST_DOUBLE).test(spec.value)) {
+        context.report({ node, messageId: 'testDouble' });
+      }
+    });
+  },
+};
+
 const dbPrivateModules = {
   meta: {
     type: 'problem',
@@ -142,22 +189,7 @@ const dbPrivateModules = {
         context.report({ node, messageId: 'testSupport' });
       }
     };
-    const fromSource = (node) => node.source && check(node, node.source);
-    return {
-      ImportDeclaration: fromSource,
-      ExportAllDeclaration: fromSource,
-      ExportNamedDeclaration: fromSource,
-      ImportExpression: fromSource,
-      TSImportType: (node) => check(node, node.source ?? node.argument),
-      TSExternalModuleReference: (node) => check(node, node.expression),
-      CallExpression(node) {
-        const { callee } = node;
-        const isRequire =
-          (callee.type === 'Identifier' && callee.name === 'require') ||
-          (callee.type === 'CallExpression' && callee.callee.name === 'createRequire');
-        if (isRequire) check(node, node.arguments[0]);
-      },
-    };
+    return moduleReferences(check);
   },
 };
 
@@ -195,16 +227,29 @@ export default defineConfig(
   { files: DB_DRIVER_DIRS, rules: importRules({ db: false }) },
   { files: ['apps/zalo-gateway/**'], rules: importRules({ zca: false }) },
   { files: ['packages/logger/**'], rules: importRules({ pino: false }) },
+  // Registered for every file: the blocks below enable its rules on different file sets.
+  {
+    plugins: {
+      spamkt: {
+        rules: { 'db-private-modules': dbPrivateModules, 'no-test-doubles': noTestDoubles },
+      },
+    },
+  },
   {
     files: [ALL_FILES],
     ignores: [`${PLATFORM_DB}/**`],
-    plugins: { spamkt: { rules: { 'db-private-modules': dbPrivateModules } } },
     rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: false }] },
   },
   {
     files: TEST_FILES,
     ignores: [`${PLATFORM_DB}/**`],
     rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: true }] },
+  },
+  // The FakeChannel test double: test files only.
+  {
+    files: [ALL_FILES],
+    ignores: TEST_FILES,
+    rules: { 'spamkt/no-test-doubles': 'error' },
   },
   // CLAUDE.md invariant 7: app and package source (every package runs inside an app) logs only
   // through @spamkt/logger: no console (global or module) and no raw stdout / stderr writes.
