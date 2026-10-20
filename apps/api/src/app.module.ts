@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import type { AddressInfo } from 'node:net';
-import { Controller, type DynamicModule, Get, Header, Module, type Type } from '@nestjs/common';
+import { type DynamicModule, Module, type Type } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import {
@@ -13,33 +13,14 @@ import {
 } from './platform/config/config.module.js';
 import { DatabaseLifecycle } from './platform/db/index.js';
 import { ProblemFilter } from './platform/errors/problem.filter.js';
-import { HealthModule } from './platform/health/readiness.js';
+import { HealthModule } from './platform/health/health.module.js';
 import { loggerModule, NestLogger, requestLogging } from './platform/logger/http-logging.js';
 import { type AppLogger, createLogger, type DestinationStream, LOG } from '@spamkt/logger';
 
-export interface Liveness {
-  status: 'ok';
-}
-
-/**
- * GET /healthz: public, tenant-free liveness probe for Caddy, Compose and the deploy check. It only
- * says the process serves HTTP; it reads no tenant data and touches no database, so it needs no
- * tenant context, permission or scope. Readiness (Postgres, Redis) is GET /readyz (HealthModule).
- */
-@Controller()
-export class HealthController {
-  @Get('healthz')
-  @Header('Cache-Control', 'no-store')
-  liveness(): Liveness {
-    return { status: 'ok' };
-  }
-}
-
-// DatabaseLifecycle closes the spa_app pool on app.close() / shutdown signals; HealthModule (/readyz)
-// destroys its open probe sockets first (onModuleDestroy, before the HTTP server closes).
+// /healthz and /readyz (HealthModule). DatabaseLifecycle closes the spa_app pool on app.close() /
+// shutdown signals, after HealthModule has refused new readiness checks (onModuleDestroy).
 @Module({
   imports: [HealthModule],
-  controllers: [HealthController],
   providers: [DatabaseLifecycle],
 })
 export class AppModule {}

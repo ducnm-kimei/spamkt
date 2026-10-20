@@ -35,9 +35,20 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { API_PORT, createApp, main, STARTUP_CLOSE_TIMEOUT_MS } from '../src/app.module.js';
 import type { Request, Response } from 'express';
 import { ConfigError, type Env, loadApiConfig } from '../src/platform/config/config.module.js';
-import { DbAccessError, withTenant } from '../src/platform/db/index.js';
+import {
+  closeDatabase,
+  DbAccessError,
+  openDatabase,
+  ping,
+  POOL_SETTINGS,
+  withTenant,
+} from '../src/platform/db/index.js';
 import { AppException, ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
-import { READINESS_TIMEOUT_MS, ReadinessService } from '../src/platform/health/readiness.js';
+import {
+  READINESS_CACHE_MS,
+  READINESS_TIMEOUT_MS,
+  ReadinessService,
+} from '../src/platform/health/health.module.js';
 import { NestLogger, REQUEST_ID_HEADER } from '../src/platform/logger/http-logging.js';
 import { createLogger, errorFields, LOG, type LogFields, UNMATCHED_ROUTE } from '@spamkt/logger';
 import { onFreshConnection, spyPoolErrorListener } from './support/db.js';
@@ -1195,13 +1206,19 @@ describe('HTTP platform', () => {
   });
 });
 
-// GET /readyz against the real Compose Postgres (as spa_app) and Redis, plus isolated failures:
-// closed ports, silent servers and a fake Redis on 127.0.0.1 inside this process. Shared services
-// are never stopped or reconfigured. /readyz is public and tenant-free (SELECT 1 reads no table), so
-// the four permission cases of definition-of-done §5 do not apply.
+// GET /readyz against the real Compose Postgres (the app's spa_app pool) and Redis, plus isolated
+// failures: an exhausted pool, closed ports, silent servers and a fake Redis on 127.0.0.1 inside
+// this process. Shared services are never stopped or reconfigured. /readyz is public and tenant-free
+// (SELECT 1 reads no table), so the four permission cases of definition-of-done §5 do not apply.
 const REDIS_SECRET = 'redis-Sentinel-77c1';
-/** The container's real spa_app password (testEnv's is deliberately wrong). */
-const readyEnv: Env = { NODE_ENV: 'test', DB_PASSWORD: process.env.DB_PASSWORD ?? SECRET };
+/** The container's real spa_app and Redis settings (testEnv's password is deliberately wrong). */
+const readyEnv: Env = {
+  NODE_ENV: 'test',
+  DB_PASSWORD: process.env.DB_PASSWORD ?? SECRET,
+  REDIS_HOST: process.env.REDIS_HOST,
+  REDIS_PORT: process.env.REDIS_PORT,
+  REDIS_PASSWORD: process.env.REDIS_PASSWORD,
+};
 
 /** A local TCP server; `onSocket` decides what each connection gets (default: read and discard,
  * never answer; reading lets it see the client's FIN). */
@@ -1245,6 +1262,26 @@ const fakeRedis = (healthy: () => boolean) =>
     });
   });
 
+/** Checks out every connection of the spa_app pool (withTenant calls parked on a gate). */
+function exhaustPool() {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let held = 0;
+  const holders = Array.from({ length: POOL_SETTINGS.max }, () =>
+    withTenant(randomUUID(), async () => {
+      held++;
+      await gate;
+    }),
+  );
+  return {
+    held: () => held,
+    release: async () => {
+      release();
+      await Promise.all(holders);
+    },
+  };
+}
+
 const cleanups: (() => Promise<unknown>)[] = [];
 
 async function startApp(env: Env = {}, lines: string[] = []) {
@@ -1272,14 +1309,8 @@ async function startApp(env: Env = {}, lines: string[] = []) {
   return { app, get, getOnce, lines };
 }
 
-/** spa_app sessions opened by the probe (application_name), as Postgres sees them. */
-const probeSessions = async () =>
-  onFreshConnection(async (query) => {
-    const rows = await query(
-      "select count(*)::int as n from pg_stat_activity where application_name = 'spamkt-readyz'",
-    );
-    return rows[0]?.n as number;
-  });
+/** Waits until a cached readiness result has expired. */
+const afterCache = () => new Promise((resolve) => setTimeout(resolve, READINESS_CACHE_MS + 50));
 
 async function expectNotReady(res: globalThis.Response) {
   expect(res.status).toBe(503);
@@ -1301,7 +1332,7 @@ describe('readiness', () => {
   });
 
   describe('GET /readyz', () => {
-    it('returns 200 when the Compose Postgres (spa_app) and Redis answer, leaving no session', async () => {
+    it('returns 200 when the Compose Postgres (spa_app pool) and Redis answer', async () => {
       const { get, lines } = await startApp();
       for (let i = 0; i < 3; i++) {
         const res = await get('/readyz');
@@ -1309,27 +1340,47 @@ describe('readiness', () => {
         expect(res.headers.get('cache-control')).toBe('no-store');
         expect(await res.json()).toEqual({ status: 'ok' });
       }
-      // Each probe said goodbye: no spa_app session of the probe stays open on the server.
-      await expect.poll(probeSessions, { timeout: 2_000 }).toBe(0);
       // Successful probes are not access-logged, like /healthz.
       expect(lines.filter((l) => l.includes('/readyz'))).toEqual([]);
     });
 
-    it('returns 503 without internals when Postgres is unreachable; /healthz stays 200', async () => {
-      const port = await closedPort();
-      const { get, lines } = await startApp({ DB_HOST: '127.0.0.1', DB_PORT: port });
-      await expectNotReady(await get('/readyz'));
-      expect((await get('/healthz')).status).toBe(200);
-      // The failure is access-logged (route and status only), never the dependency error.
-      const access = lines.map((l) => JSON.parse(l)).find((l) => l.msg === 'request completed');
-      expect(access).toMatchObject({ route: '/readyz', statusCode: 503 });
-      expect(lines.join('')).not.toMatch(new RegExp(`ECONNREFUSED|127\\.0\\.0\\.1|${SECRET}`));
+    it('shares one check among concurrent requests and reuses its result briefly', async () => {
+      const redis = await fakeRedis(() => true);
+      cleanups.push(redis.close);
+      const { get } = await startApp({ REDIS_HOST: '127.0.0.1', REDIS_PORT: redis.port });
+      const burst = await Promise.all(Array.from({ length: 25 }, () => get('/readyz')));
+      expect(burst.map((r) => r.status)).toEqual(Array(25).fill(200));
+      expect((await get('/readyz')).status).toBe(200); // within READINESS_CACHE_MS: cached
+      expect(redis.accepted()).toBe(1);
+      await afterCache();
+      expect((await get('/readyz')).status).toBe(200);
+      expect(redis.accepted()).toBe(2);
     });
 
-    it('returns 503 when Postgres refuses the spa_app password', async () => {
-      const { get } = await startApp({ DB_PASSWORD: SECRET });
+    it('returns 503 within the deadline when the spa_app pool is exhausted; /healthz stays 200', async () => {
+      const { get, lines } = await startApp();
+      const pool = exhaustPool();
+      cleanups.push(pool.release);
+      await expect.poll(pool.held, { timeout: 5_000 }).toBe(POOL_SETTINGS.max);
+      const started = performance.now();
       await expectNotReady(await get('/readyz'));
-    });
+      const elapsed = performance.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(READINESS_TIMEOUT_MS - 50);
+      expect(elapsed).toBeLessThan(READINESS_TIMEOUT_MS + 1_000);
+      expect((await get('/healthz')).status).toBe(200);
+      // Logged once, at warn (an expected state, not an error): route and status only.
+      const readyz = lines
+        .map((l) => JSON.parse(l))
+        .filter((l) => JSON.stringify(l).includes('/readyz'));
+      expect(readyz).toEqual([
+        expect.objectContaining({ level: 'warn', msg: 'request completed', statusCode: 503 }),
+      ]);
+      expect(lines.join('')).not.toMatch(new RegExp(`timed out|127\\.0\\.0\\.1|${SECRET}`));
+      // The pool recovers: the next check after the cache answers 200.
+      await pool.release();
+      await afterCache();
+      expect((await get('/readyz')).status).toBe(200);
+    }, 10_000);
 
     it('returns 503 when Redis is unreachable', async () => {
       const port = await closedPort();
@@ -1342,16 +1393,10 @@ describe('readiness', () => {
       await expectNotReady(await get('/readyz'));
     });
 
-    it.each([
-      ['Postgres', 'DB'],
-      ['Redis', 'REDIS'],
-    ])('ends a probe of a silent %s at the deadline and closes its socket', async (_, prefix) => {
+    it('ends a probe of a silent Redis at the deadline and closes its socket', async () => {
       const silent = await tcpServer();
       cleanups.push(silent.close);
-      const { get } = await startApp({
-        [`${prefix}_HOST`]: '127.0.0.1',
-        [`${prefix}_PORT`]: silent.port,
-      });
+      const { get } = await startApp({ REDIS_HOST: '127.0.0.1', REDIS_PORT: silent.port });
       const started = performance.now();
       await expectNotReady(await get('/readyz'));
       const elapsed = performance.now() - started;
@@ -1362,24 +1407,58 @@ describe('readiness', () => {
       await expect.poll(() => silent.sockets.size, { timeout: 1_000 }).toBe(0);
     });
 
-    it('recovers on the next request once Redis answers again, one connection per probe', async () => {
+    it('recovers once Redis answers again (after the cache), one connection per check', async () => {
       let healthy = false;
       const redis = await fakeRedis(() => healthy);
       cleanups.push(redis.close);
       const { get } = await startApp({ REDIS_HOST: '127.0.0.1', REDIS_PORT: redis.port });
       await expectNotReady(await get('/readyz'));
       healthy = true;
+      await expectNotReady(await get('/readyz')); // the failure is cached briefly too
+      await afterCache();
       expect((await get('/readyz')).status).toBe(200);
       expect(redis.accepted()).toBe(2);
       await expect.poll(() => redis.sockets.size, { timeout: 1_000 }).toBe(0);
     });
   });
 
+  describe('ping() of platform/db', () => {
+    afterEach(async () => {
+      await closeDatabase();
+    });
+
+    it('answers on the pool without a tenant context', async () => {
+      openDatabase();
+      await expect(ping(READINESS_TIMEOUT_MS)).resolves.toBeUndefined();
+    });
+
+    it('rejects at the deadline when every connection is checked out, then releases the late one', async () => {
+      openDatabase();
+      const pool = exhaustPool();
+      await expect.poll(pool.held, { timeout: 5_000 }).toBe(POOL_SETTINGS.max);
+      const started = performance.now();
+      await expect(ping(200)).rejects.toThrow();
+      expect(performance.now() - started).toBeLessThan(1_000);
+      await pool.release();
+      // The late checkout went back to the pool: the pool still serves withTenant and ping.
+      await expect(withTenant(randomUUID(), async () => 'ok')).resolves.toBe('ok');
+      await expect(ping(READINESS_TIMEOUT_MS)).resolves.toBeUndefined();
+    });
+
+    it('rejects with DB_CLOSED once the pool is closed', async () => {
+      await closeDatabase();
+      await expect(ping(READINESS_TIMEOUT_MS)).rejects.toMatchObject({ code: 'DB_CLOSED' });
+    });
+  });
+
   describe('shutdown', () => {
-    it('app.close() ends an in-flight probe at once (503) instead of waiting for the deadline', async () => {
+    it('app.close() ends an in-flight check at once (503) instead of waiting for the deadline', async () => {
       const silent = await tcpServer();
       cleanups.push(silent.close);
-      const { app, getOnce } = await startApp({ DB_HOST: '127.0.0.1', DB_PORT: silent.port });
+      const { app, getOnce } = await startApp({
+        REDIS_HOST: '127.0.0.1',
+        REDIS_PORT: silent.port,
+      });
       const pending = getOnce('/readyz');
       await expect.poll(() => silent.sockets.size, { timeout: 1_000 }).toBe(1);
       const started = performance.now();
@@ -1391,7 +1470,8 @@ describe('readiness', () => {
 
     it('opens no connection once shutdown has begun', async () => {
       const redis = await fakeRedis(() => true);
-      cleanups.push(redis.close);
+      cleanups.push(redis.close, closeDatabase);
+      openDatabase();
       const config = loadApiConfig({
         ...readyEnv,
         REDIS_HOST: '127.0.0.1',

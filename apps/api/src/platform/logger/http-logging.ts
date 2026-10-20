@@ -68,7 +68,10 @@ export function requestLogging(logger: AppLogger) {
       const route = routeOf(req);
       // Liveness/readiness probes (every few seconds) are logged only when they fail.
       if (PROBES.has(route) && statusCode < 400 && !aborted) return;
-      const level = statusCode >= 500 ? 'error' : statusCode >= 400 || aborted ? 'warn' : 'info';
+      // A probe's 503 (NOT_READY: a dependency is down, or shutdown) is expected: warn, not error.
+      const notReady = PROBES.has(route) && statusCode === 503 && !failed;
+      const level =
+        statusCode >= 500 && !notReady ? 'error' : statusCode >= 400 || aborted ? 'warn' : 'info';
       const event = failed ? 'request.failed' : aborted ? 'request.aborted' : undefined;
       log[level](LOG.requestCompleted, {
         ...{ method: req.method, route, statusCode, durationMs: performance.now() - started },

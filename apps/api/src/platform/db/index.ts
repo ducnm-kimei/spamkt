@@ -7,7 +7,8 @@
 // with a Drizzle handle bound to that connection only. The RLS policies read app.tenant_id, so every
 // query in fn sees only that tenant; the setting disappears at COMMIT/ROLLBACK. The pool and any
 // root Drizzle database stay private: no code path queries tenant tables without a tenant
-// (ESLint enforces the import boundary).
+// (ESLint enforces the import boundary). The one tenant-free call is ping() (GET /readyz): SELECT 1
+// on a pooled connection, no tenant context, no table.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
@@ -228,6 +229,51 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
   } finally {
     client.removeListener('error', onError);
     client.release(broken); // an error destroys the client instead of returning it to the pool
+  }
+}
+
+/**
+ * Readiness check (GET /readyz) of the pool withTenant serves from: checks out one pooled spa_app
+ * connection and runs `SELECT 1`. The only tenant-free entry point here, and safe as such: no
+ * tenant context is set and no table is read, so it can neither see nor change tenant data.
+ * Resolves when the pool answered within `timeoutMs`; rejects otherwise (DB_CLOSED, connect or
+ * query error, or the deadline, e.g. every connection is checked out). After the deadline a late
+ * checkout is released at once and the query is bounded by the same deadline (query_timeout).
+ */
+export async function ping(timeoutMs: number): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  let late = false;
+  const work = (async () => {
+    const client = await getPool().connect();
+    let broken: Error | undefined;
+    const onError = (error: Error) => {
+      broken ??= error;
+    };
+    client.on('error', onError); // as in withTenant: a dying backend must not crash the process
+    try {
+      if (late) return;
+      const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+      await client.query({ text: 'SELECT 1', query_timeout: remaining } as pg.QueryConfig);
+    } catch (error) {
+      broken ??= error as Error; // timed out or failed: destroy, do not reuse
+      throw error;
+    } finally {
+      client.removeListener('error', onError);
+      client.release(broken);
+    }
+  })();
+  work.catch(() => undefined); // after the deadline the outcome no longer matters
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      late = true;
+      reject(new Error('database ping timed out'));
+    }, timeoutMs);
+  });
+  try {
+    await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

@@ -25,7 +25,8 @@
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
 import { LOG_LEVELS, type LogLevel } from '@spamkt/logger';
 import { type ApiCryptoConfig, parseCryptoConfig } from './crypto.js';
-import { DatabaseConfigError, loadAppDatabaseConfig } from './database.js';
+import { z } from 'zod';
+import { DatabaseConfigError, loadAppDatabaseConfig, portSchema, required } from './database.js';
 
 export type { ApiCryptoConfig } from './crypto.js';
 
@@ -76,6 +77,7 @@ const DEFAULTS: Env = {
 };
 /** Where the dependencies live in the dev stack: only for an explicit NODE_ENV=development or test. */
 const DEV_DEFAULTS: Env = { DB_HOST: 'postgres', DB_NAME: 'spamkt', REDIS_HOST: 'redis' };
+const redisSchema = z.object({ REDIS_HOST: required, REDIS_PORT: portSchema });
 
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';
@@ -158,20 +160,21 @@ function parseApiConfig(env: Env): ApiConfig {
   }
   const logLevel = LOG_LEVELS.find((level) => level === effective.LOG_LEVEL?.toLowerCase());
   if (logLevel === undefined) invalid.push('LOG_LEVEL');
-  const redisHost = effective.REDIS_HOST?.trim();
-  if (!redisHost) (effective.REDIS_HOST === undefined ? missing : invalid).push('REDIS_HOST');
-  const redisPort = Number(effective.REDIS_PORT);
-  // Digits only, as DB_PORT: "6379abc", "1e3" and "0x10" are refused.
-  const portOk =
-    /^\d{1,5}$/.test(effective.REDIS_PORT ?? '') && redisPort >= 1 && redisPort <= 65_535;
-  if (!portOk) invalid.push('REDIS_PORT');
-  if (database === undefined || !keyConfig.ok || logLevel === undefined || !redisHost || !portOk) {
+  // The same zod rules as DB_HOST/DB_PORT (digits-only port, trimmed non-blank host).
+  const redisParsed = redisSchema.safeParse(effective);
+  if (!redisParsed.success) {
+    for (const name of new Set(redisParsed.error.issues.map((issue) => String(issue.path[0])))) {
+      (effective[name] === undefined ? missing : invalid).push(name);
+    }
+  }
+  if (database === undefined || !keyConfig.ok || logLevel === undefined || !redisParsed.success) {
     throw new ConfigError(missing, invalid, keyConfig.ok ? {} : keyConfig.reasons);
   }
+  const { REDIS_HOST: host, REDIS_PORT: port } = redisParsed.data;
   const redisPassword = effective.REDIS_PASSWORD; // verbatim, like DB_PASSWORD
   const redis: ApiRedisConfig = Object.freeze({
-    host: redisHost,
-    port: redisPort,
+    host,
+    port,
     ...(redisPassword === undefined ? {} : { password: () => redisPassword }),
   });
   return Object.freeze({ nodeEnv, logLevel, database, crypto: keyConfig.value, redis });
