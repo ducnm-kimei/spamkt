@@ -1,7 +1,6 @@
 import 'reflect-metadata';
 import type { AddressInfo } from 'node:net';
-import { inspect } from 'node:util';
-import { ConsoleLogger, Controller, Get, Header, Module } from '@nestjs/common';
+import { type DynamicModule, Module, type Type } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import {
@@ -13,27 +12,17 @@ import {
   processEnv,
 } from './platform/config/config.module.js';
 import { DatabaseLifecycle } from './platform/db/index.js';
+import { ProblemFilter } from './platform/errors/problem.filter.js';
+import { HealthModule } from './platform/health/health.module.js';
+import { loggerModule, NestLogger, requestLogging } from './platform/logger/http-logging.js';
+import { type AppLogger, createLogger, type DestinationStream, LOG } from '@spamkt/logger';
 
-export interface Liveness {
-  status: 'ok';
-}
-
-/**
- * GET /healthz: public, tenant-free liveness probe for Caddy, Compose and the deploy check. It only
- * says the process serves HTTP; it reads no tenant data and touches no database, so it needs no
- * tenant context, permission or scope. Readiness (DB, Redis) is a separate concern for later tasks.
- */
-@Controller()
-export class HealthController {
-  @Get('healthz')
-  @Header('Cache-Control', 'no-store')
-  liveness(): Liveness {
-    return { status: 'ok' };
-  }
-}
-
-// DatabaseLifecycle closes the spa_app pool on app.close() / shutdown signals.
-@Module({ controllers: [HealthController], providers: [DatabaseLifecycle] })
+// /healthz and /readyz (HealthModule). DatabaseLifecycle closes the spa_app pool on app.close() /
+// shutdown signals, after HealthModule has refused new readiness checks (onModuleDestroy).
+@Module({
+  imports: [HealthModule],
+  providers: [DatabaseLifecycle],
+})
 export class AppModule {}
 
 /** Fixed container port: Caddy, the Compose healthcheck and EXPOSE all use api:3000. */
@@ -41,18 +30,24 @@ export const API_PORT = 3000;
 
 /**
  * Builds the HTTP application without listening, so main() and the tests share one setup. The
- * validated configuration is provided globally (API_CONFIG); tests pass an explicit one.
- * Until the pino logger arrives (S0-04b), Nest logs only errors, as JSON lines: unhandled handler
- * errors stay visible without a second, chatty logging path.
+ * validated configuration is provided globally (API_CONFIG); tests pass an explicit one, a capture
+ * logger and probe modules. One pino logger serves Nest, access lines and errors (problem+json).
  */
-export async function createApp(config: ApiConfig): Promise<NestExpressApplication> {
-  const root = { module: AppModule, imports: [ApiConfigModule.forRoot(config)] };
+export async function createApp(
+  config: ApiConfig,
+  logger: AppLogger = createLogger(config.logLevel),
+  modules: readonly (Type | DynamicModule)[] = [],
+): Promise<NestExpressApplication> {
+  const imports = [ApiConfigModule.forRoot(config), loggerModule(logger), ...modules];
+  const root = { module: AppModule, imports };
   const app = await NestFactory.create<NestExpressApplication>(root, {
-    logger: new ConsoleLogger({ json: true, logLevels: ['error', 'fatal'] }),
+    logger: new NestLogger(logger),
     // Throw bootstrap errors to the caller instead of process.abort().
     abortOnError: false,
   });
   app.disable('x-powered-by');
+  app.use(requestLogging(logger));
+  app.useGlobalFilters(new ProblemFilter(logger));
   return app;
 }
 
@@ -60,19 +55,16 @@ export interface MainOptions {
   env?: Env;
   /** Tests listen on 0 (an ephemeral port) and read the bound port from the server. */
   port?: number;
-  /** Receives each JSON log line; `error` lines go to stderr by default, the others to stdout. */
-  write?: (line: string, error: boolean) => void;
+  /** Where the JSON log lines go (stdout by default; tests capture them). */
+  destination?: DestinationStream;
   /** Builds the app (tests inject a failing step). */
-  build?: (config: ApiConfig) => Promise<NestExpressApplication>;
+  build?: (config: ApiConfig, logger: AppLogger) => Promise<NestExpressApplication>;
   /** Called with 1 after a failed startup; tests replace process.exit. */
   exit?: (code: number) => void;
 }
 
 /** A failed startup gives app.close() this long before exiting anyway. */
 export const STARTUP_CLOSE_TIMEOUT_MS = 2_000;
-
-const defaultWrite = (line: string, error: boolean) =>
-  (error ? process.stderr : process.stdout).write(line);
 
 /**
  * Process bootstrap, called only by main.ts. Validates the configuration, starts the HTTP server
@@ -83,27 +75,30 @@ const defaultWrite = (line: string, error: boolean) =>
 export async function main({
   env = processEnv(),
   port = API_PORT,
-  write = defaultWrite,
+  destination,
   build = createApp,
   exit = (code) => process.exit(code),
 }: MainOptions = {}): Promise<NestExpressApplication | undefined> {
   let app: NestExpressApplication | undefined;
+  let logger: AppLogger | undefined;
   try {
     const config = loadApiConfig(env);
-    app = await build(config);
+    logger = createLogger(config.logLevel, destination);
+    app = await build(config, logger);
     app.enableShutdownHooks(['SIGTERM', 'SIGINT']);
     // No host: Node binds the unspecified address (dual-stack ::), reachable from other containers
     // and via both 127.0.0.1 and ::1 inside this one.
     await app.listen(port);
-    const bound = (app.getHttpServer().address() as AddressInfo).port;
-    const line = { service: 'api', msg: 'listening', port: bound, nodeEnv: config.nodeEnv };
-    write(`${JSON.stringify(line)}\n`, false);
-    return app;
   } catch (error) {
-    // A ConfigError names variables only. Anything else keeps its stack and `cause` chain; the
-    // password is a function in the config, so no secret can reach this line.
-    const err = error instanceof ConfigError ? error.message : inspect(error, { depth: 5 });
-    write(`${JSON.stringify({ service: 'api', msg: 'startup failed', err })}\n`, true);
+    // Error type and code (and those of its causes) only, plus a ConfigError's variable names and
+    // fixed reasons (never values). Its own fatal-level logger: visible whatever LOG_LEVEL says;
+    // pino flushes it on exit.
+    const config = error instanceof ConfigError ? error : undefined;
+    createLogger('fatal', destination).fatal(LOG.startupFailed, {
+      err: error,
+      variables: config === undefined ? [] : [...config.missing, ...config.invalid],
+      reasons: config?.reasons,
+    });
     if (app !== undefined) {
       let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<void>((resolve) => {
@@ -115,4 +110,8 @@ export async function main({
     exit(1);
     return undefined;
   }
+  // Outside the try: a logging problem here is not a failed startup.
+  const bound = (app.getHttpServer().address() as AddressInfo).port;
+  logger.info(LOG.listening, { port: bound });
+  return app;
 }

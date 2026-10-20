@@ -7,8 +7,9 @@
 #
 # Checks: PR open with base dev; CI checks backend, web, risk succeeded on the CURRENT head SHA; no unresolved
 # review threads; the PR is re-graded now with pr_risk.py taken from origin/dev (never the PR's copy or an
-# old label). --auto additionally requires level <= the given one and no needs-owner label. --reviewed: every
-# commit after the reviewed SHA must be a pure merge (its tree equals a clean re-merge of its parents).
+# old label). --auto additionally requires level <= the given one and no needs-owner label. --reviewed: the
+# head's content must equal a clean merge of the reviewed SHA with the dev commit the branch last merged, so
+# syncing with dev (a stacked parent's squash included) passes and any other added content fails.
 # (Owner answers to "Cần chủ dự án quyết" are checked by /cook from the owner's own messages, not here.)
 set -uo pipefail
 PR=${1:?usage: cook-merge-check.sh <PR> --auto R1|R2 | --owner [--reviewed <sha>]}; shift
@@ -57,13 +58,13 @@ if [ "$MODE" = auto ]; then
 fi
 
 if [ -n "$REVIEWED" ] && [ "$REVIEWED" != "$head" ]; then
-  git merge-base --is-ancestor "$REVIEWED" "$head" 2>/dev/null || fail+=("head không chứa commit đã review ${REVIEWED:0:7}")
-  for c in $(git rev-list "$REVIEWED..$head" 2>/dev/null); do
-    parents=$(git rev-list --parents -n1 "$c" | wc -w | tr -d ' ')
-    if [ "$parents" -ne 3 ]; then fail+=("commit mới sau review: ${c:0:7} (không phải commit merge)"); continue; fi
-    remerge=$(git merge-tree --write-tree "$c^1" "$c^2" 2>/dev/null | head -1)
-    [ "$remerge" = "$(git rev-parse "$c^{tree}")" ] || fail+=("commit merge ${c:0:7} có thay đổi ngoài phép merge (cần review lại)")
-  done
+  if ! git merge-base --is-ancestor "$REVIEWED" "$head" 2>/dev/null; then
+    fail+=("head không chứa commit đã review ${REVIEWED:0:7}")
+  elif ! synced=$(git merge-base "$head" origin/dev 2>/dev/null) || ! expected=$(git merge-tree --write-tree "$REVIEWED" "$synced" 2>/dev/null); then
+    fail+=("SHA đã review ${REVIEWED:0:7} không merge sạch với dev (cần review lại)")
+  elif [ "$(printf '%s\n' "$expected" | head -1)" != "$(git rev-parse "$head^{tree}")" ]; then
+    fail+=("head có thay đổi ngoài bản đã review ${REVIEWED:0:7} + merge dev (cần review lại)")
+  fi
 fi
 
 if [ ${#fail[@]} -eq 0 ]; then echo "OK #$PR $level ${head:0:7}"; exit 0; fi
