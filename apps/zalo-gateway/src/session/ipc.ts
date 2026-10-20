@@ -1,7 +1,5 @@
-// Supervisor ↔ session child messages (ADR 0001). Credentials travel only over the fork IPC channel
-// (never argv/env) and only in their own types; the public `status` rejects undeclared keys. Every
-// scope a message carries must be the exact tenantId + channelAccountId the child was forked for
-// (invariant 1). Errors never carry the rejected message.
+// Supervisor ↔ session child messages (ADR 0001): credentials only in their own types, every scope
+// must be the child's own account (invariant 1), errors never carry the rejected message.
 import {
   accountScopeSchema,
   sendCommandSchema,
@@ -19,10 +17,9 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('start'),
     ...scope,
-    account: accountScopeSchema,
+    account: accountScopeSchema.extend({ kind: z.literal('zalo_personal') }), // as config.ts
     credentials: credentialsSchema.nullable(),
   }),
-  /** One command from the account's serial send queue (invariant 6). */
   z.strictObject({ type: z.literal('send'), ...scope, command: sendCommandSchema }),
   z.strictObject({ type: z.literal('stop'), ...scope }),
 ]);
@@ -61,10 +58,8 @@ function parse<T extends SupervisorMessage | ChildMessage>(
   return parsed.data;
 }
 
-/** In the child: a message from the supervisor for the account this child serves. */
 export const parseSupervisorMessage = (raw: unknown, expected: IpcScope): SupervisorMessage =>
   parse(supervisorMessageSchema, raw, expected);
 
-/** In the supervisor: a message from the child forked for `expected`. */
 export const parseChildMessage = (raw: unknown, expected: IpcScope): ChildMessage =>
   parse(childMessageSchema, raw, expected);

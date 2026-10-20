@@ -1,9 +1,6 @@
-// DEVELOPMENT-ONLY store of Zalo session credentials (cookie + imei + user agent = the account).
-// Production never writes them to a file: S2 stores them encrypted in the DB (`session_enc`,
-// AES-256-GCM via the KeyProvider, invariant 7); do not reuse this for that. One JSON file per
-// account on the `zalodata` volume, <dataDir>/sessions (0700)/<channelAccountId>.json (0600 from
-// creation): named by a validated UUID, written atomically (exclusive temp file + rename), read
-// without following symlinks, bound to its tenant. Errors never carry the file's contents.
+// DEVELOPMENT-ONLY Zalo credential files (production: encrypted in the DB, S2, invariant 7):
+// sessions (0700)/<channelAccountId>.json (0600), written atomically and durably, read only as a
+// small, regular, owner-only, non-symlink file bound to its tenant; errors never carry contents.
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { chmod, mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
@@ -21,6 +18,8 @@ export type ZaloCredentials = z.infer<typeof credentialsSchema>;
 
 const scopeSchema = z.strictObject({ tenantId: z.uuid(), channelAccountId: z.uuid() });
 export type CredentialScope = z.infer<typeof scopeSchema>;
+// A GatewayAccount from the config (kind 'zalo_personal') is a scope too.
+const argSchema = scopeSchema.extend({ kind: z.literal('zalo_personal').optional() });
 const fileSchema = scopeSchema.extend({ version: z.literal(1), credentials: credentialsSchema });
 
 type Code = 'CREDENTIALS_SCOPE_INVALID' | 'CREDENTIALS_INVALID' | 'CREDENTIALS_SCOPE_MISMATCH';
@@ -30,7 +29,7 @@ export class CredentialStoreError extends Error {
 
   /** `cause`: a filesystem error (its code, e.g. ELOOP, is what the logger keeps). */
   constructor(
-    readonly code: Code | 'CREDENTIALS_IO',
+    readonly code: Code | 'CREDENTIALS_IO' | 'CREDENTIALS_FILE_UNSAFE',
     cause?: unknown,
   ) {
     super(`Zalo session credentials: ${code}`, { cause });
@@ -39,6 +38,9 @@ export class CredentialStoreError extends Error {
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
+const MAX_BYTES = 64 * 1024;
+// O_NONBLOCK: a FIFO opens at once and then fails the regular-file check instead of hanging.
+const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 export class DevCredentialStore {
   readonly #dir: string;
@@ -48,20 +50,25 @@ export class DevCredentialStore {
   }
 
   #resolve(scope: unknown): { scope: CredentialScope; path: string } {
-    const parsed = scopeSchema.safeParse(scope);
+    const parsed = argSchema.safeParse(scope);
     if (!parsed.success) throw new CredentialStoreError('CREDENTIALS_SCOPE_INVALID');
-    return { scope: parsed.data, path: join(this.#dir, `${parsed.data.channelAccountId}.json`) };
+    const { tenantId, channelAccountId } = parsed.data;
+    const path = join(this.#dir, `${channelAccountId}.json`);
+    return { scope: { tenantId, channelAccountId }, path };
   }
 
   /** The saved credentials of `scope`, or null (QR login follows). */
   async load(scope: CredentialScope): Promise<ZaloCredentials | null> {
     const { scope: valid, path } = this.#resolve(scope);
-    let text: string;
+    let text: string | null = null;
     try {
-      const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+      const file = await open(path, READ_FLAGS);
       try {
-        await file.chmod(FILE_MODE); // a hand-copied file is tightened before use
-        text = await file.readFile('utf8');
+        const st = await file.stat();
+        if (st.isFile() && st.size <= MAX_BYTES && (st.mode & 0o077) === 0) {
+          const { buffer, bytesRead } = await file.read({ buffer: Buffer.alloc(MAX_BYTES + 1) });
+          if (bytesRead <= MAX_BYTES) text = buffer.toString('utf8', 0, bytesRead);
+        }
       } finally {
         await file.close();
       }
@@ -69,6 +76,8 @@ export class DevCredentialStore {
       if ((err as { code?: unknown }).code === 'ENOENT') return null;
       throw new CredentialStoreError('CREDENTIALS_IO', err);
     }
+    // Not chmod-ed on read (root-owned or read-only mount): fix a hand-copied file with chmod 600.
+    if (text === null) throw new CredentialStoreError('CREDENTIALS_FILE_UNSAFE');
     let saved;
     try {
       saved = fileSchema.safeParse(JSON.parse(text));
@@ -96,6 +105,8 @@ export class DevCredentialStore {
       // 'wx' (O_EXCL) never follows or reuses a path; the mode applies at creation; flush = fsync.
       await writeFile(temp, body, { flag: 'wx', mode: FILE_MODE, flush: true });
       await rename(temp, path);
+      const dir = await open(this.#dir, 'r'); // the rename is durable once the directory is synced
+      await dir.sync().finally(() => dir.close());
     } catch (err) {
       await rm(temp, { force: true }).catch(() => undefined);
       throw new CredentialStoreError('CREDENTIALS_IO', err);

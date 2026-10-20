@@ -11,5 +11,10 @@
     "test": "vitest run --config ../../vitest.config.ts --project @spamkt/zalo-gateway",
     "dev": "node --conditions=@spamkt/source --watch src/main.ts",
     "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@spamkt/logger": "0.0.0",
+    "@spamkt/shared": "0.0.0",
+    "zod": "^4.6.7"
   }
 }

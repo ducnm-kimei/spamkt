@@ -102,8 +102,13 @@ describe('loadGatewayConfig', () => {
       const err = configError({ NODE_ENV, ZALO_ACCOUNTS: accounts, ZALO_DATA_DIR: '/data' });
       expect(Object.keys(err.reasons)).toEqual(['ZALO_ACCOUNTS', 'ZALO_DATA_DIR']);
     }
-    // An empty value is still a deliberate attempt to configure file storage.
-    expect(Object.keys(configError({ ZALO_DATA_DIR: '' }).reasons)).toEqual(['ZALO_DATA_DIR']);
+    // A blank value is unset, as in development: a `${ZALO_DATA_DIR:-}` passthrough starts.
+    const blanks = { ZALO_ACCOUNTS: '', ZALO_DATA_DIR: ' ', ZALO_COOKIE: '' };
+    expect(loadGatewayConfig({ NODE_ENV: 'production', ...blanks })).toMatchObject({
+      accounts: [],
+      dataDir: null,
+    });
+    expect(loadGatewayConfig({ ...DEV, ...blanks }).dataDir).toBe('/data');
   });
 
   it('lists every invalid variable at once, by name only', () => {

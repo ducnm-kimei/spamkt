@@ -1,7 +1,5 @@
-// The gateway's only logger (invariant 7): its own allowlist on @spamkt/logger, service
-// `zalo-gateway`. Lines hold message constants, validated scope, session state, stable and close
-// codes and counters; never cookies, credentials, phones, message text, raw Zalo payloads or SDK
-// error text (an error keeps its type and code only).
+// The gateway's only logger (invariant 7): an allowlist of constants, scope, state, codes and
+// counters; never cookies, credentials, phones, message text, Zalo payloads or SDK error text.
 import {
   createLogger,
   type DestinationStream,

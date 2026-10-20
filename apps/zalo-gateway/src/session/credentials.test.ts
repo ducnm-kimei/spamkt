@@ -1,9 +1,24 @@
 // Development credential files and the IPC that carries credentials: atomic 0600 writes, safe
 // per-account paths, scope checks, and credentials that never ride on a public status.
-import { lstat, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { fstatSync } from 'node:fs';
+import {
+  chmod,
+  type FileHandle,
+  lstat,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadGatewayConfig } from '../config.js';
 import { CredentialStoreError, DevCredentialStore, type ZaloCredentials } from './credentials.js';
 import { IpcError, parseChildMessage, parseSupervisorMessage } from './ipc.js';
 
@@ -83,12 +98,53 @@ describe('DevCredentialStore', () => {
     expect(await readdir(join(dataDir, 'sessions'))).toEqual([`${A}.json`]);
   });
 
-  it('tightens a hand-copied, world-readable file before reading it', async () => {
+  it('loads and saves with an account straight from the gateway config', async () => {
+    const env = { NODE_ENV: 'development', ZALO_ACCOUNTS: JSON.stringify([SCOPE]) };
+    const [account] = loadGatewayConfig(env).accounts;
+    expect(account?.kind).toBe('zalo_personal');
+    await expect(store.load(account!)).resolves.toBeNull();
+    await store.save(account!, CREDS);
+    await expect(store.load(account!)).resolves.toEqual(CREDS);
+    await expect(store.load(SCOPE)).resolves.toEqual(CREDS); // the file holds the scope only
+    const oa = { ...SCOPE, kind: 'zalo_oa' } as unknown as typeof SCOPE;
+    expect((await rejection(store.load(oa))).code).toBe('CREDENTIALS_SCOPE_INVALID');
+  });
+
+  it('refuses a group/world-readable file without changing it, and reads a 0400 one', async () => {
     await store.save(SCOPE, CREDS);
-    const { chmod } = await import('node:fs/promises');
     await chmod(fileOf(A), 0o644);
+    expect((await rejection(store.load(SCOPE))).code).toBe('CREDENTIALS_FILE_UNSAFE');
+    expect(await mode(fileOf(A))).toBe(0o644); // load never chmods (root-owned or read-only mount)
+    await chmod(fileOf(A), 0o400);
     await expect(store.load(SCOPE)).resolves.toEqual(CREDS);
-    expect(await mode(fileOf(A))).toBe(0o600);
+    expect(await mode(fileOf(A))).toBe(0o400);
+  });
+
+  it('refuses a FIFO without blocking, and a file over 64 KiB without reading it all', async () => {
+    await store.save(SCOPE, CREDS);
+    await rm(fileOf(A));
+    execFileSync('mkfifo', ['-m', '600', fileOf(A)]);
+    expect((await rejection(store.load(SCOPE))).code).toBe('CREDENTIALS_FILE_UNSAFE');
+    await rm(fileOf(A));
+    await writeFile(fileOf(A), ' '.repeat(64 * 1024 + 1), { mode: 0o600 });
+    expect((await rejection(store.load(SCOPE))).code).toBe('CREDENTIALS_FILE_UNSAFE');
+    await rm(fileOf(A));
+    await import('node:fs/promises').then(({ mkdir }) => mkdir(fileOf(A), { mode: 0o700 }));
+    expect((await rejection(store.load(SCOPE))).code).toBe('CREDENTIALS_FILE_UNSAFE');
+  });
+
+  it('fsyncs the sessions directory so the rename survives a crash', async () => {
+    const probe = await open(join(dataDir, 'probe'), 'w');
+    const proto = Object.getPrototypeOf(probe) as FileHandle;
+    await probe.close();
+    const original = proto.sync;
+    const synced: boolean[] = [];
+    vi.spyOn(proto, 'sync').mockImplementation(function (this: FileHandle) {
+      synced.push(fstatSync(this.fd).isDirectory());
+      return original.call(this);
+    });
+    await store.save(SCOPE, CREDS);
+    expect(synced).toContain(true);
   });
 
   it.each([
@@ -202,6 +258,16 @@ describe('session IPC', () => {
     ['credentials', { type: 'credentials', tenantId: T, channelAccountId: B, credentials: CREDS }],
   ])('rejects another account in the %s scope', (_, raw) => {
     expect(() => parseChildMessage(raw, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
+  });
+
+  it('rejects a start for a kind the gateway does not run', () => {
+    const start = {
+      type: 'start',
+      ...SCOPE,
+      account: { ...account, kind: 'zalo_oa' },
+      credentials: null,
+    };
+    expect(() => parseSupervisorMessage(start, SCOPE)).toThrow(new IpcError('IPC_INVALID'));
   });
 
   it("rejects a start or send for another tenant's account", () => {

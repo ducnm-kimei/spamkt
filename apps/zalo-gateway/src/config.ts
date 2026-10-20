@@ -1,9 +1,6 @@
-// Gateway configuration, validated once at startup; the only gateway module reading process.env.
-// NODE_ENV (unset/empty = production), LOG_LEVEL (info), ZALO_ACCOUNTS (JSON [{ tenantId,
-// channelAccountId }], default []), ZALO_DATA_DIR (absolute, default /data). Accounts are scope only:
-// a cookie/imei key or an unknown ZALO_* variable is rejected, so no session secret travels through
-// the environment (`docker inspect`). Both are development only (no DB in S0); production will read
-// accounts and encrypted sessions from the DB (S2). Errors name variables, never values.
+// The only gateway module reading process.env. Blank = unset. ZALO_ACCOUNTS (scope only) and
+// ZALO_DATA_DIR are development only (production: DB, S2); other ZALO_* variables are rejected so
+// no session secret travels through the environment. Errors name variables, never values.
 import { isAbsolute, normalize } from 'node:path';
 import { type LogLevel, LOG_LEVELS } from '@spamkt/logger';
 import { z } from 'zod';
@@ -28,7 +25,6 @@ export interface GatewayConfig {
   readonly nodeEnv: NodeEnv;
   readonly logLevel: LogLevel;
   readonly accounts: readonly GatewayAccount[];
-  /** Development session files live under it; null in production. */
   readonly dataDir: string | null;
 }
 
@@ -54,11 +50,10 @@ function parseJson(text: string): unknown {
   }
 }
 
-/** Throws GatewayConfigError naming every invalid variable. */
 export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
   const reasons: Record<string, string> = {};
   for (const name of Object.keys(env).sort()) {
-    if (name.startsWith('ZALO_') && !KNOWN.has(name)) {
+    if (name.startsWith('ZALO_') && !KNOWN.has(name) && !blank(env[name])) {
       reasons[name] = 'unknown variable; session secrets never come from the environment';
     }
   }
@@ -76,7 +71,7 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
   let dataDir: string | null = null;
   if (nodeEnv === 'production') {
     for (const name of KNOWN) {
-      if (env[name] !== undefined) reasons[name] = 'development only; production uses the DB (S2)';
+      if (!blank(env[name])) reasons[name] = 'development only; production uses the DB (S2)';
     }
   } else {
     if (!blank(env.ZALO_ACCOUNTS)) {
