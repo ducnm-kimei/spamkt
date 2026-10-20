@@ -19,7 +19,9 @@
 // of the attempt that succeeded) is only a lookup hint and may name a dropped duplicate.
 // There is no MAXLEN/MINID trimming here: trimming could delete entries the worker has not
 // committed yet. The stream grows until a consumer-side policy is chosen (see PR).
-// Nothing here logs; error messages never contain payloads, URLs, hosts or Redis error text.
+// Nothing here logs. Error messages are constants (no payload, URL, host or Redis error text); the
+// underlying error is the `cause`, for the gateway logger's `err` field (errorFields: type + code).
+import { errorFields } from '@spamkt/logger';
 import {
   accountScopeSchema,
   inboundEventSchema,
@@ -48,11 +50,8 @@ export const DEFAULT_COMMAND_TIMEOUT_MS = 2000;
 export const DEFAULT_READY_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 2 ** 31 - 1; // setTimeout's limit: larger values fire at once
 
-const streamScopeSchema = accountScopeSchema.pick({
-  tenantId: true,
-  channelAccountId: true,
-  kind: true,
-});
+const STREAM_SCOPE = { tenantId: true, channelAccountId: true, kind: true } as const;
+const streamScopeSchema = accountScopeSchema.pick(STREAM_SCOPE);
 
 /** Trusted account scope, from the supervisor's configuration (never from a payload). */
 export type StreamScope = Pick<AccountScope, 'tenantId' | 'channelAccountId' | 'kind'>;
@@ -83,8 +82,9 @@ export class StreamWriteError extends Error {
   constructor(
     readonly code: StreamErrorCode,
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
   }
 }
 
@@ -124,23 +124,28 @@ function positiveInt(name: string, value: number, max = Number.MAX_SAFE_INTEGER)
   return value;
 }
 
-/** JSON with bigint as decimal strings (zca ids can be numbers too large for a double). */
-function toJson(value: unknown): string {
-  let json: string | undefined;
-  try {
-    json = JSON.stringify(value, (_key, v: unknown) => (typeof v === 'bigint' ? v.toString() : v));
-  } catch (err) {
-    throw new StreamWriteError('unserializable', `payload is not JSON (${errorName(err)})`);
-  }
-  if (json === undefined) throw new StreamWriteError('unserializable', 'payload is not JSON');
-  return json;
+/** Throws on anything JSON.stringify would drop or change instead of writing it lossy. */
+function plainJson(this: unknown, key: string, v: unknown): unknown {
+  const original = (this as Record<string, unknown>)[key];
+  if (original instanceof Date && !Number.isNaN(original.getTime())) return v; // ISO string
+  if (original !== v) throw new TypeError('not plain JSON'); // another toJSON (Buffer…) changed it
+  if (typeof v === 'string' || typeof v === 'boolean' || v === null) return v;
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  const tag = typeof v === 'object' ? Object.prototype.toString.call(v) : '';
+  if (tag === '[object Object]' || tag === '[object Array]') return v;
+  throw new TypeError('not plain JSON');
 }
 
-/** A name or code safe to report: `ECONNREFUSED`, `TypeError`; never a message, host or URL. */
-export function errorName(err: unknown): string {
-  const code = (err as { code?: unknown } | null)?.code;
-  if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,31}$/.test(code)) return code;
-  return err instanceof Error && /^[A-Za-z]{1,64}$/.test(err.name) ? err.name : 'Error';
+// Plain JSON only, written exactly: null, booleans, finite numbers, strings, arrays, objects (own
+// enumerable keys, class instances too) and valid Dates (ISO). Anything else is `unserializable`,
+// never silently dropped: undefined (also as a property), functions, symbols, bigint, NaN/±Infinity,
+// Map, Set, Buffer/typed arrays, Error, other toJSON, cycles, throwing getters, revoked proxies.
+function toJson(value: unknown): string {
+  try {
+    return JSON.stringify(value, plainJson) as string; // the root passes plainJson too
+  } catch (err) {
+    throw new StreamWriteError('unserializable', 'payload is not plain JSON', { cause: err });
+  }
 }
 
 /**
@@ -183,17 +188,13 @@ export class EventStreamWriter {
       kind,
     };
     this.key = options.key ?? EVENTS_STREAM;
-    this.maxPending = positiveInt('maxPending', options.maxPending ?? DEFAULT_MAX_PENDING);
-    this.retryDeadlineMs = positiveInt(
-      'retryDeadlineMs',
-      options.retryDeadlineMs ?? DEFAULT_RETRY_DEADLINE_MS,
-    );
-    this.readyTimeoutMs = positiveInt(
-      'readyTimeoutMs',
-      options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS,
-    );
-    this.baseDelayMs = positiveInt('baseDelayMs', options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS);
-    this.maxDelayMs = positiveInt('maxDelayMs', options.maxDelayMs ?? DEFAULT_MAX_DELAY_MS);
+    type IntOption = keyof StreamWriterOptions & ('maxPending' | `${string}Ms`);
+    const int = (name: IntOption, fallback: number) => positiveInt(name, options[name] ?? fallback);
+    this.maxPending = int('maxPending', DEFAULT_MAX_PENDING);
+    this.retryDeadlineMs = int('retryDeadlineMs', DEFAULT_RETRY_DEADLINE_MS);
+    this.readyTimeoutMs = int('readyTimeoutMs', DEFAULT_READY_TIMEOUT_MS);
+    this.baseDelayMs = int('baseDelayMs', DEFAULT_BASE_DELAY_MS);
+    this.maxDelayMs = int('maxDelayMs', DEFAULT_MAX_DELAY_MS);
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.random = options.random ?? Math.random;
     this.now = options.now ?? (() => new Date());
@@ -234,8 +235,13 @@ export class EventStreamWriter {
       ) {
         throw new StreamWriteError('scope_mismatch', 'event scope differs from the writer scope');
       }
+      // The payload carries the same lowercase UUIDs as the record header.
+      const data: Record<string, unknown> = { ...parsed.data, tenantId, channelAccountId };
+      if (typeof data.externalMessageId === 'string') {
+        data.externalMessageId = data.externalMessageId.toLowerCase();
+      }
       const ref = raw === null ? [] : ['raw_append_id', raw.appendId, 'raw_id', raw.id];
-      return ['event_type', parsed.data.type, ...ref, 'payload', toJson(parsed.data)];
+      return ['event_type', parsed.data.type, ...ref, 'payload', toJson(data)];
     });
   }
 
@@ -284,11 +290,14 @@ export class EventStreamWriter {
         } catch (err) {
           // Redis stayed down until the deadline: fail what is queued too and refuse every later
           // append, so nothing written after this point can hide the lost entries (invariant 4).
-          // Anything else (an injected sleep or clock threw) still fails with a code.
-          this.failure =
-            err instanceof StreamWriteError
-              ? err
-              : new StreamWriteError('unavailable', `append failed (${errorName(err)})`);
+          // Anything else (an injected sleep or clock threw) still fails with a code. Nothing here
+          // reads the error (a revoked Proxy throws even on instanceof), so every job settles.
+          this.failure = new StreamWriteError('unavailable', 'append failed', { cause: err });
+          try {
+            if (err instanceof StreamWriteError) this.failure = err;
+          } catch {
+            // keep the wrapper
+          }
           for (const queued of this.queue.splice(0)) queued.reject(this.failure);
         }
       }
@@ -315,10 +324,7 @@ export class EventStreamWriter {
           deadline = Math.min(limit, deadline + this.clock() - started + delay);
         }
         if (this.clock() + delay > deadline) {
-          throw new StreamWriteError(
-            'unavailable',
-            `XADD failed after ${attempt} attempts (${errorName(err)})`,
-          );
+          throw new StreamWriteError('unavailable', 'XADD kept failing', { cause: err });
         }
         await this.sleep(delay);
       }
@@ -329,8 +335,8 @@ export class EventStreamWriter {
 export interface ConnectOptions {
   commandTimeoutMs?: number;
   readyTimeoutMs?: number;
-  /** Gets only `errorName(err)` of each connection error; ioredis never prints to the console. */
-  onError?: (name: string) => void;
+  /** Gets `errorFields(err)` (type + code) of each connection error; ioredis never prints. */
+  onError?: (err: ReturnType<typeof errorFields>) => void;
 }
 
 /**
@@ -358,11 +364,11 @@ export async function connectRedis(url: string, options: ConnectOptions = {}): P
     commandTimeout,
   });
   // Attached in the same tick as the constructor, before ioredis starts connecting.
-  redis.on('error', (err: unknown) => onError?.(errorName(err)));
+  redis.on('error', (err: unknown) => onError?.(errorFields(err)));
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
-      reject(new StreamWriteError('unavailable', `Redis not ready within ${readyTimeoutMs} ms`));
+      reject(new StreamWriteError('unavailable', 'Redis not ready in time'));
     }, readyTimeoutMs);
   });
   // ioredis keeps retrying the first connection itself; only `ready` ends the wait.
