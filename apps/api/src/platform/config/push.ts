@@ -5,6 +5,8 @@
 //   PUSH_VAPID_PUBLIC_KEY        base64url (no padding) of the uncompressed P-256 public point
 //                                (65 bytes, first byte 0x04): the applicationServerKey browsers use
 //   PUSH_VAPID_SUBJECT           contact of the sender: `mailto:<address>` or an `https://` URL
+//                                without credentials, on a public DNS name (no localhost, .local
+//                                or IP literal: push services reject those)
 //   PUSH_VAPID_PRIVATE_KEY_FILE  path of a file holding the base64url 32-byte private key (Compose
 //                                secret); the ONLY source of the private key
 // All three or none: a partial set lists the missing names. The private key must belong to the
@@ -14,6 +16,7 @@
 // Production, test and unset NODE_ENV ignore the PUSH_VAPID_* variables: push stays undefined, the
 // file is never opened and nothing is required. Errors name variables only, never values, file
 // contents or fs errors; the private key is a function so copies, JSON and logs never contain it.
+// It is not wiped from memory: it lives as a JS string for the process lifetime (as in crypto.ts).
 import { createECDH } from 'node:crypto';
 import { readSecretFile } from './crypto.js';
 
@@ -54,15 +57,37 @@ function decodeBase64Url(text: string, pattern: RegExp, bytes: number): Buffer |
   return decoded.length === bytes && decoded.toString('base64url') === text ? decoded : undefined;
 }
 
-function isValidSubject(text: string): boolean {
+/** A public DNS name: dotted labels ending in an alphabetic (or punycode) TLD, so no IP literal. */
+const PUBLIC_HOST_PATTERN =
+  /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/;
+
+/**
+ * Why `text` is not an acceptable VAPID subject, or undefined when it is. Push services (Apple in
+ * particular) reject a `sub` naming localhost, a local name or an IP address, and the subject is
+ * sent to every push service, so it must not carry credentials. Reasons never include the value.
+ */
+function subjectProblem(text: string): string | undefined {
   let url: URL;
   try {
     url = new URL(text);
   } catch {
-    return false;
+    return 'must be mailto:<address> or an https:// URL';
   }
-  if (url.protocol === 'https:') return url.hostname !== '' && url.username === '';
-  return url.protocol === 'mailto:' && /^[^\s@]+@[^\s@]+$/.test(url.pathname);
+  let host: string;
+  if (url.protocol === 'https:') {
+    if (url.username !== '' || url.password !== '') return 'must not contain credentials';
+    host = url.hostname; // lowercased; IPv4 forms normalised to dotted decimal, IPv6 in brackets
+  } else if (url.protocol === 'mailto:') {
+    const match = /^[^\s@]+@([^\s@]+)$/.exec(url.pathname);
+    if (match === null) return 'must be mailto:<address> or an https:// URL';
+    host = (match[1] ?? '').toLowerCase();
+  } else {
+    return 'must be mailto:<address> or an https:// URL';
+  }
+  if (!PUBLIC_HOST_PATTERN.test(host) || /\.(?:localhost|local)$/.test(host)) {
+    return 'must name a public host, not localhost, a .local name or an IP address';
+  }
+  return undefined;
 }
 
 /** The public key derived from `privateKey`, or undefined when it is not a valid P-256 scalar. */
@@ -109,7 +134,13 @@ export function parsePushConfig(
     if (publicKey === undefined || publicKey[0] !== 0x04) invalid.push(PUSH_PUBLIC_KEY);
   }
   if (subject === undefined) missing.push(PUSH_SUBJECT);
-  else if (!isValidSubject(subject)) invalid.push(PUSH_SUBJECT);
+  else {
+    const problem = subjectProblem(subject);
+    if (problem !== undefined) {
+      invalid.push(PUSH_SUBJECT);
+      reasons[PUSH_SUBJECT] = problem;
+    }
+  }
 
   let privateText: string | undefined;
   if (file === undefined) missing.push(PUSH_PRIVATE_KEY_FILE);
@@ -118,7 +149,6 @@ export function parsePushConfig(
     const privateKey =
       privateText === undefined ? undefined : decodeBase64Url(privateText, PRIVATE_KEY_PATTERN, 32);
     const derived = privateKey === undefined ? undefined : publicKeyOf(privateKey);
-    privateKey?.fill(0);
     if (derived === undefined) invalid.push(PUSH_PRIVATE_KEY_FILE);
     else if (
       publicKey !== undefined &&
@@ -130,16 +160,18 @@ export function parsePushConfig(
     }
   }
 
-  if (missing.length > 0 || invalid.length > 0 || privateText === undefined) {
-    return { ok: false, missing, invalid, reasons };
+  // No missing name means all three values are set; the checks below only narrow their types.
+  if (
+    invalid.length === 0 &&
+    publicText !== undefined &&
+    subject !== undefined &&
+    privateText !== undefined
+  ) {
+    const material = privateText;
+    return {
+      ok: true,
+      value: Object.freeze({ publicKey: publicText, subject, privateKey: () => material }),
+    };
   }
-  const material = privateText;
-  return {
-    ok: true,
-    value: Object.freeze({
-      publicKey: publicText as string,
-      subject: subject as string,
-      privateKey: () => material,
-    }),
-  };
+  return { ok: false, missing, invalid, reasons };
 }

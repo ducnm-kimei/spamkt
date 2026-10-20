@@ -88,17 +88,32 @@ describe('loadApiConfig: development VAPID', () => {
     for (const text of copies) expect(text).not.toContain(PAIR.privateKey);
   });
 
+  const PUSH_NAMES = ['PUSH_VAPID_PUBLIC_KEY', 'PUSH_VAPID_SUBJECT', 'PUSH_VAPID_PRIVATE_KEY_FILE'];
   it.each([
-    ['PUSH_VAPID_PUBLIC_KEY', ['PUSH_VAPID_SUBJECT', 'PUSH_VAPID_PRIVATE_KEY_FILE']],
-    ['PUSH_VAPID_SUBJECT', ['PUSH_VAPID_PUBLIC_KEY']],
-    ['PUSH_VAPID_PRIVATE_KEY_FILE', ['PUSH_VAPID_SUBJECT']],
-  ])('lists the missing names of a partial set (%s set)', (_c, absent) => {
-    const env: Record<string, string | undefined> = { ...base, ...push };
-    for (const name of absent) env[name] = '';
+    [['PUSH_VAPID_PUBLIC_KEY']],
+    [['PUSH_VAPID_SUBJECT']],
+    [['PUSH_VAPID_PRIVATE_KEY_FILE']],
+    [['PUSH_VAPID_PUBLIC_KEY', 'PUSH_VAPID_SUBJECT']],
+    [['PUSH_VAPID_PUBLIC_KEY', 'PUSH_VAPID_PRIVATE_KEY_FILE']],
+    [['PUSH_VAPID_SUBJECT', 'PUSH_VAPID_PRIVATE_KEY_FILE']],
+  ])('lists the missing names of a partial set (only %j set)', (set) => {
+    const env: Record<string, string | undefined> = { ...base };
+    for (const name of set) env[name] = push[name];
     const error = configError(env);
     expect({ missing: error.missing, invalid: error.invalid }).toEqual({
-      missing: absent,
+      missing: PUSH_NAMES.filter((name) => !set.includes(name)),
       invalid: [],
+    });
+  });
+
+  it('validates the private key file on its own when the public key is absent', () => {
+    const error = configError({
+      ...base,
+      PUSH_VAPID_PRIVATE_KEY_FILE: file('only-malformed', 'not-a-key'),
+    });
+    expect({ missing: error.missing, invalid: error.invalid }).toEqual({
+      missing: ['PUSH_VAPID_PUBLIC_KEY', 'PUSH_VAPID_SUBJECT'],
+      invalid: ['PUSH_VAPID_PRIVATE_KEY_FILE'],
     });
   });
 
@@ -113,14 +128,56 @@ describe('loadApiConfig: development VAPID', () => {
     expect(error.message).not.toContain(value);
   });
 
-  it.each(['dev@example.com', 'mailto:nobody', 'http://spa.example', 'https://u:p@spa.example'])(
-    'rejects the subject %j',
-    (subject) => {
-      expect(configError({ ...base, ...push, PUSH_VAPID_SUBJECT: subject }).invalid).toEqual([
-        'PUSH_VAPID_SUBJECT',
-      ]);
-    },
-  );
+  it.each([
+    ['dev@example.com', 'must be mailto:<address> or an https:// URL'],
+    ['mailto:nobody', 'must be mailto:<address> or an https:// URL'],
+    ['http://spa.example', 'must be mailto:<address> or an https:// URL'],
+    ['https://u:p@spa.example', 'must not contain credentials'],
+    ['https://u@spa.example', 'must not contain credentials'],
+    ['https://:hunter2@spa.example', 'must not contain credentials'],
+  ])('rejects the subject %j with a reason, never the value', (subject, reason) => {
+    const error = configError({ ...base, ...push, PUSH_VAPID_SUBJECT: subject });
+    expect(error.invalid).toEqual(['PUSH_VAPID_SUBJECT']);
+    expect(error.message).toContain(`PUSH_VAPID_SUBJECT (${reason})`);
+    expect(error.message).not.toContain(subject);
+    expect(error.message).not.toContain('hunter2');
+  });
+
+  it.each([
+    'mailto:dev@localhost',
+    'mailto:dev@LOCALHOST',
+    'mailto:dev@spa.localhost',
+    'mailto:dev@macbook.local',
+    'mailto:dev@127.0.0.1',
+    'mailto:dev@[127.0.0.1]',
+    'mailto:dev@[::1]',
+    'mailto:dev@10.0.0.5',
+    'https://localhost',
+    'https://localhost:3000/push',
+    'https://demo.spa.localhost',
+    'https://printer.local',
+    'https://127.0.0.1',
+    'https://127.1',
+    'https://2130706433',
+    'https://[::1]',
+    'https://192.168.1.10:8443',
+  ])('rejects the local or IP-literal subject %j', (subject) => {
+    const error = configError({ ...base, ...push, PUSH_VAPID_SUBJECT: subject });
+    expect(error.invalid).toEqual(['PUSH_VAPID_SUBJECT']);
+    expect(error.message).toContain(
+      'PUSH_VAPID_SUBJECT (must name a public host, not localhost, a .local name or an IP address)',
+    );
+  });
+
+  it.each([
+    'mailto:dev@Spa.Example.vn',
+    'https://push.spa.example/contact',
+    'https://xn--spa-xyz.xn--p1ai',
+  ])('accepts the public subject %j', (subject) => {
+    expect(loadApiConfig({ ...base, ...push, PUSH_VAPID_SUBJECT: subject }).push?.subject).toBe(
+      subject,
+    );
+  });
 
   it.each([
     ['a missing file', () => join(dir, 'missing')],

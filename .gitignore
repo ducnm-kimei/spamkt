@@ -12,3 +12,7 @@ coverage/
 next-env.d.ts
 .cook/
 __pycache__/
+
+# Dev VAPID keys (README "Kiểm tra push") live outside the repository; never commit a copy.
+vapid*/
+*.key

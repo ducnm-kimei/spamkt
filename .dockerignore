@@ -9,3 +9,7 @@ node_modules
 docs
 .env
 .env.*
+
+# Dev VAPID keys must never reach a build context (README "Kiểm tra push").
+**/vapid*
+**/*.key

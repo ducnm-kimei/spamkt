@@ -72,7 +72,7 @@ Khóa VAPID dev chỉ dùng cho trang kiểm tra push ở máy dev (S0-11); khô
    ```
 
    Lệnh từ chối ghi đè nếu file đã có: cặp khóa mới làm mọi đăng ký push cũ chết.
-2. **Cấu hình `.env`** (đã git-ignore): khóa công khai và người liên hệ dán thẳng; khóa bí mật **chỉ** khai báo đường dẫn file trên máy (đường dẫn tuyệt đối). Compose gắn file đó vào riêng service `api` dưới dạng secret `/run/secrets/push_vapid_private_key`; `web`, `tools` và image không thấy. Không bao giờ đặt `PUSH_VAPID_PRIVATE_KEY` trực tiếp (API từ chối khởi động).
+2. **Cấu hình `.env`** (đã git-ignore): khóa công khai và người liên hệ dán thẳng; khóa bí mật **chỉ** khai báo đường dẫn file trên máy, **tuyệt đối và ngoài repo** (Compose thêm `/` vào đầu nên đường dẫn tương đối không bao giờ trỏ vào repo mà thành đường dẫn không tồn tại, `make up` báo lỗi; `.gitignore`/`.dockerignore` cũng chặn `*.key` và `vapid*/`). Người liên hệ phải là email hoặc `https://` trên tên miền công khai: `localhost`, `.local`, địa chỉ IP hoặc URL có user/mật khẩu bị từ chối (dịch vụ push của Apple từ chối các subject này). Compose gắn file đó vào riêng service `api` dưới dạng secret `/run/secrets/push_vapid_private_key`; `web`, `tools` và image không thấy. Không bao giờ đặt `PUSH_VAPID_PRIVATE_KEY` trực tiếp (API từ chối khởi động).
 
    ```bash
    PUSH_VAPID_PUBLIC_KEY=<nội dung ~/.config/spamkt/vapid-dev/public.key>

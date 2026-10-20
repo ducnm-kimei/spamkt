@@ -194,10 +194,13 @@ services:
       CI: ${CI:-}
 
 # Host file of the dev VAPID private key (README "Kiểm tra push"); /dev/null when unset, so the
-# stack starts without push. A configured path that does not exist stops `make up` with an error.
+# stack starts without push. The leading "/" forces an absolute path: Compose would resolve a
+# relative one inside the repository (build context, tools mount, one `git add` from a commit), so
+# a relative value names a root path that does not exist and stops `make up` with an error, like any
+# missing file. .gitignore/.dockerignore also exclude the documented key names.
 secrets:
   push_vapid_private_key:
-    file: ${PUSH_VAPID_PRIVATE_KEY_HOST_FILE:-/dev/null}
+    file: /${PUSH_VAPID_PRIVATE_KEY_HOST_FILE:-dev/null}
 
 volumes:
   node_modules:
