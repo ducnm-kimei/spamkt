@@ -6,5 +6,7 @@
     "declaration": true,
     "sourceMap": true
   },
-  "exclude": ["src/**/*.test.ts"]
+  // fake-channel.ts is the FakeChannel test double: never compiled into dist/, so no runtime image
+  // carries it. "./testing" is exported only under the "@spamkt/source" condition (tests, dev).
+  "exclude": ["src/**/*.test.*", "src/**/*.spec.*", "src/fake-channel.ts"]
 }
