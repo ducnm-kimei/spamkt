@@ -1,12 +1,7 @@
-// The only path from the core to a channel's `send` (CLAUDE.md invariant 6, ADR 0001, zalo-channel
-// skill): one serial lane per Zalo account, priority manual > lookup > reminder > campaign, rolling
-// hour and day ceilings (campaign + reminder at most 70% of them, so staff replies keep headroom), a
-// minimum gap plus random jitter between provider calls. Lookups (zca `findUser`) share the gap but
-// start only while no staff send is queued, so they never push a staff reply back; a reply that
-// arrives during a lookup waits at most one call plus one gap. The child process builds
-// its channel inside `createQueuedChannel`, so the raw channel never leaves this module. The core's
-// BullMQ queue checks the limits again; this is the last line before Zalo. Pure: no SDK, no I/O, no
-// logging; clock, sleep and RNG are injected. Not wired into main.ts yet.
+// The only path from the core to a channel's `send` (CLAUDE.md invariant 6, ADR 0001): one serial
+// lane per Zalo account, priority manual > lookup > reminder > campaign, send-limits.ts before every
+// provider call. The child builds its channel inside `createQueuedChannel`, so the raw channel never
+// leaves this module. Pure: clocks, sleep and RNG are injected. Not wired into main.ts yet.
 import {
   accountScopeSchema,
   sendCommandSchema,
@@ -14,31 +9,34 @@ import {
   type AccountScope,
   type MessagingChannel,
   type SendCommand,
+  type SendErrorCode,
   type SendResult,
 } from '@spamkt/shared';
 import {
   createSendWindows,
+  quotaLists,
   resolveSendLimits,
   type QuotaKind,
   type QuotaSnapshot,
+  type SendClock,
   type SendLimits,
 } from './send-limits.js';
 
 /**
  * Lets a restarted child resume its counts. `reserve` runs before every provider call and must
- * persist the reservation before it resolves; if it throws or outlives `sendTimeoutMs`, nothing is
- * sent. `release` (best effort) undoes a reservation whose call was then refused (closed or
- * disconnected meanwhile). Storage is the supervisor's job (not this module's).
+ * persist `at` in each of `lists` (a bulk call counts as a send too) before it resolves; if it throws
+ * or outlives `sendTimeoutMs`, nothing is sent. `at` (epoch ms) is the latest the call may start, so
+ * a persisted slot never expires before the real one. `release` (best effort) undoes a reservation
+ * whose call was then refused. Storage is the supervisor's job (not this module's).
  */
 export interface QuotaHooks {
   initial?: QuotaSnapshot;
-  reserve?: (kind: QuotaKind, at: number) => void | Promise<void>;
-  release?: (kind: QuotaKind, at: number) => void | Promise<void>;
+  reserve?: (lists: readonly (keyof QuotaSnapshot)[], at: number) => void | Promise<void>;
+  release?: (lists: readonly (keyof QuotaSnapshot)[], at: number) => void | Promise<void>;
 }
 
-export interface SendQueueDeps {
-  /** Epoch ms. Wall clock on purpose: the snapshot must survive a restart. */
-  now: () => number;
+/** `now` is monotonic (performance.now) and runs every window; `wall` only converts snapshots. */
+export interface SendQueueDeps extends SendClock {
   /** May resolve or reject early once `signal` aborts (node:timers/promises does). */
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** Uniform in [0, 1), like Math.random. */
@@ -59,9 +57,12 @@ export type LookupError =
  * SDK's error may carry the full phone number (invariant 7), so it never leaves this module.
  */
 export class LookupRejectedError extends Error {
-  constructor(readonly code: LookupError | 'timeout' | 'failed') {
+  // A plain field, not a parameter property: Node's type stripping (gateway dev) cannot run those.
+  readonly code: LookupError | 'timeout' | 'failed';
+  constructor(code: LookupError | 'timeout' | 'failed') {
     super(`lookup rejected: ${code}`);
     this.name = 'LookupRejectedError';
+    this.code = code;
   }
 }
 
@@ -85,6 +86,7 @@ export interface SendQueueOptions {
 
 type Outcome = { ok: unknown } | { err: unknown } | 'timeout';
 type Timer = { fired: Promise<Outcome>; abort: AbortController };
+type Lane = 'manual' | 'lookup' | 'reminder' | 'campaign';
 /** `finish` and `refuse` settle a promise, so a second call is a no-op. */
 type Item = {
   kind: QuotaKind;
@@ -94,8 +96,16 @@ type Item = {
   refuse: (error: LookupError) => void;
 };
 
-const PRIORITIES = ['manual', 'lookup', 'reminder', 'campaign'] as const;
+const PRIORITIES: readonly Lane[] = ['manual', 'lookup', 'reminder', 'campaign'];
 const KINDS: readonly QuotaKind[] = ['send', 'bulk', 'lookup'];
+// Nothing reached Zalo for any of these, so each is retryable.
+const REFUSED: Record<LookupError, 'rate_limited' | 'temporary' | 'not_connected'> = {
+  rate_limited: 'rate_limited',
+  quota_unavailable: 'temporary',
+  closed: 'not_connected',
+  not_connected: 'not_connected',
+  stalled: 'not_connected',
+};
 
 type Scoped = { tenantId: string; channelAccountId: string };
 // Scope is always tenant + account (invariant 1), never the account id alone.
@@ -119,15 +129,25 @@ export function createQueuedChannel<U>(
   options: SendQueueOptions = {},
 ): QueuedChannel<U> {
   const limits = resolveSendLimits(options.limits);
-  const windows = createSendWindows(limits, options.quota?.initial, deps.now(), deps.random());
+  // A throwing RNG reads as NaN, which the windows turn into the longest jitter (conservative).
+  const random = () => {
+    try {
+      return deps.random();
+    } catch {
+      return Number.NaN;
+    }
+  };
+  const windows = createSendWindows(limits, options.quota?.initial, deps, random());
   const inner = create();
-  const lanes = new Map<(typeof PRIORITIES)[number], Item[]>(PRIORITIES.map((p) => [p, []]));
+  const lanes = new Map<Lane, Item[]>(PRIORITIES.map((p) => [p, []]));
   let running = false;
   let closed = false;
   let stalled = false;
   let wake: AbortController | undefined;
   let current: Item | undefined;
   let account: AccountScope | undefined;
+  // Set before `inner.start` resolves, so two concurrent start() calls cannot bind two accounts.
+  let binding: AccountScope | undefined;
 
   const queued = () => PRIORITIES.flatMap((p) => lanes.get(p)!);
   const remove = (item: Item) => {
@@ -148,12 +168,11 @@ export function createQueuedChannel<U>(
     }
   };
 
-  // Hands back a reserved slot that was not used (best effort: a failed release only over-counts).
   const giveBack = async (kind: QuotaKind, at: number) => {
     try {
-      await options.quota?.release?.(kind, at);
+      await options.quota?.release?.(quotaLists(kind), at);
     } catch {
-      // Over-counts only.
+      // Best effort: a failed release of an unused slot only over-counts.
     }
   };
 
@@ -192,48 +211,59 @@ export function createQueuedChannel<U>(
     return { first, call };
   };
 
-  /** Runs one provider call; a call that outlives the timeout stalls the lane until it ends. */
+  /** One provider call; a call that outlives the timeout stalls the lane until it ends. */
   const execute = async (timer: Timer, item: Item) => {
-    const { first, call } = await race(timer, item.call);
-    item.finish(first);
-    if (first !== 'timeout') return;
-    // Never a second call while this one may still reach Zalo: fail everything fast instead.
-    stalled = true;
-    refuseAll('stalled');
     try {
-      options.onStall?.();
-    } catch {
-      // The supervisor's own failure must not keep the lane stalled once the call ends.
+      // The start is counted the moment the provider call is made, never earlier.
+      windows.start(item.kind);
+      const { first, call } = await race(timer, item.call);
+      item.finish(first);
+      if (first !== 'timeout') return;
+      // Never a second call while this one may still reach Zalo: fail everything fast instead.
+      stalled = true;
+      refuseAll('stalled');
+      try {
+        options.onStall?.();
+      } catch {
+        // The supervisor's own failure must not keep the lane stalled once the call ends.
+      }
+      await call;
+      stalled = false;
+    } finally {
+      timer.abort.abort();
+      // Never throws: an unreadable clock or RNG gives the longest gap, never none.
+      windows.ended(random());
     }
-    await call;
-    stalled = false;
   };
 
   /** One pass: drops items that would wait too long, then runs the first ready item or sleeps. */
   const step = async () => {
     current = undefined;
     const at = deps.now();
-    const wait = Object.fromEntries(KINDS.map((k) => [k, windows.earliest(k, at) - at])) as Record<
-      QuotaKind,
-      number
-    >;
-    for (const item of queued()) {
-      // maxWaitMs bounds the whole stay in the queue, time spent behind other lanes included.
-      if (at - item.enqueuedAt + Math.max(0, wait[item.kind]) > limits.maxWaitMs) {
-        remove(item);
-        item.refuse('rate_limited');
+    const wait = {
+      send: windows.wait('send'),
+      bulk: windows.wait('bulk'),
+      lookup: windows.wait('lookup'),
+    };
+    for (const lane of PRIORITIES) {
+      for (const item of [...lanes.get(lane)!]) {
+        // Staff sends are refused only by a ceiling (all of them at once, so FIFO holds), never for
+        // queueing behind each other. Other lanes: maxWaitMs bounds the whole stay in the queue.
+        const waited = lane === 'manual' ? 0 : at - item.enqueuedAt;
+        if (waited + wait[item.kind] > limits.maxWaitMs) {
+          remove(item);
+          item.refuse('rate_limited');
+        }
       }
     }
-    // First ready item in priority order: a lookup-limited lookup does not hold up sends. Lookups
-    // wait while a staff send is queued, so they never take its gap.
+    // First ready item by priority; lookups wait while a staff send is queued (never take its gap).
     const pending = queued();
     const staff = lanes.get('manual')!.length > 0;
     const eligible = pending.filter((i) => i.kind !== 'lookup' || !staff);
     const item = eligible.find((i) => wait[i.kind] <= 0);
     if (!item) {
       if (pending.length === 0) return;
-      // Re-pick after the sleep, or as soon as a command arrives (a manual send goes first) or
-      // close() runs; a send never waits out a lookup's window (or the reverse).
+      // Re-pick after the sleep, or once a command arrives or close() runs.
       const kinds = KINDS.filter((k) => eligible.some((i) => i.kind === k));
       wake = new AbortController();
       await deps.sleep(Math.min(...kinds.map((k) => wait[k])), wake.signal).catch(() => undefined);
@@ -242,30 +272,30 @@ export function createQueuedChannel<U>(
     remove(item);
     current = item;
     // Checked before the reservation (no slot spent on a dead session) and right before the call.
-    if (!connected()) return item.refuse('not_connected');
-    const { kind } = item;
+    if (closed || !connected()) return item.refuse(closed ? 'closed' : 'not_connected');
     const reserve = options.quota?.reserve;
+    // Latest wall time the call may start: a reservation that takes longer is refused below.
+    const reservedAt = deps.now();
+    const stamp = deps.wall() + limits.sendTimeoutMs;
     if (reserve) {
       const reserving = await arm();
-      const reserved = reserving && (await race(reserving, () => reserve(kind, at))).first;
+      // close() during the arm ticks: never reserve (a release might fail and over-count).
+      const task = () => (closed ? Promise.reject() : reserve(quotaLists(item.kind), stamp));
+      const reserved = reserving && (await race(reserving, task)).first;
       // Unbounded, hung or failed: nothing sent, retryable (a hung one landing later over-counts).
       if (typeof reserved !== 'object' || 'err' in reserved)
-        return item.refuse('quota_unavailable');
+        return item.refuse(closed ? 'closed' : 'quota_unavailable');
     }
     // The call's timer before the final checks, so nothing runs between them and the call.
     const timer = await arm();
     // close() or a disconnect may have come during the reservation: nothing reached Zalo yet.
-    if (closed || !connected() || !timer) {
+    const live = !closed && connected();
+    if (!live || !timer || (reserve && deps.now() - reservedAt > limits.sendTimeoutMs)) {
       timer?.abort.abort();
-      if (reserve) void giveBack(kind, at);
-      return item.refuse(closed ? 'closed' : timer ? 'not_connected' : 'quota_unavailable');
+      if (reserve) void giveBack(item.kind, stamp);
+      return item.refuse(closed ? 'closed' : live ? 'quota_unavailable' : 'not_connected');
     }
-    windows.record(kind, at);
-    try {
-      await execute(timer, item);
-    } finally {
-      windows.ended(deps.now(), deps.random());
-    }
+    await execute(timer, item);
   };
 
   const pump = async () => {
@@ -274,8 +304,7 @@ export function createQueuedChannel<U>(
     try {
       while (!closed && queued().length > 0) await step();
     } catch {
-      // A throwing clock, sleep or RNG: settle everything (a no-op for an item already finished),
-      // so no promise hangs and nothing more reaches Zalo. The next command restarts the pump.
+      // A throwing clock or sleep: settle everything, so no promise hangs; the next command restarts.
       current?.refuse('quota_unavailable');
       refuseAll('quota_unavailable');
     } finally {
@@ -283,27 +312,19 @@ export function createQueuedChannel<U>(
     }
   };
 
-  const enqueue = (priority: (typeof PRIORITIES)[number], item: Omit<Item, 'enqueuedAt'>) => {
+  const enqueue = (lane: Lane, item: Omit<Item, 'enqueuedAt'>) => {
     if (closed) return item.refuse('closed');
     if (!account) return item.refuse('not_connected');
     if (stalled) return item.refuse('stalled');
-    lanes.get(priority)!.push({ ...item, enqueuedAt: deps.now() });
+    lanes.get(lane)!.push({ ...item, enqueuedAt: deps.now() });
     wake?.abort();
     void pump();
   };
 
-  const failed = (
-    command: SendCommand,
-    error: 'rate_limited' | 'not_connected' | 'temporary' | 'unknown',
-    retryable: boolean,
-  ): SendResult => ({
-    status: 'failed',
-    tenantId: command.tenantId,
-    channelAccountId: command.channelAccountId,
-    externalMessageId: command.externalMessageId,
-    error,
-    retryable,
-  });
+  const failed = (c: SendCommand, error: SendErrorCode, retryable: boolean): SendResult => {
+    const { tenantId, channelAccountId, externalMessageId } = c;
+    return { status: 'failed', tenantId, channelAccountId, externalMessageId, error, retryable };
+  };
 
   const send = async (raw: SendCommand): Promise<SendResult> => {
     const command = sendCommandSchema.parse(raw);
@@ -318,26 +339,13 @@ export function createQueuedChannel<U>(
         // Only staff replies may use the reserved 30% of each window.
         kind: lane === 'manual' ? 'send' : 'bulk',
         call: () => inner.send(command),
-        // Thrown, timed out, or a result that is invalid or about another message: Zalo may have
-        // it, so ambiguous and never retried (owner Q on #51).
+        // Thrown, timed out, invalid or about another message: ambiguous, never retried (#51 Q).
         finish: (o) =>
           resolve(
             (typeof o === 'object' && 'ok' in o && resultFor(command, o.ok)) ||
               failed(command, 'unknown', false),
           ),
-        // Nothing reached Zalo: safe for the core to retry later.
-        refuse: (e) =>
-          resolve(
-            failed(
-              command,
-              e === 'rate_limited'
-                ? 'rate_limited'
-                : e === 'quota_unavailable'
-                  ? 'temporary'
-                  : 'not_connected',
-              true,
-            ),
-          ),
+        refuse: (e) => resolve(failed(command, REFUSED[e], true)),
       });
     });
   };
@@ -362,10 +370,16 @@ export function createQueuedChannel<U>(
     start: async (scope) => {
       const parsed = accountScopeSchema.parse(scope);
       // Same tenant, account and kind (this lane's limits are for this channel kind only).
-      if (parsed.kind !== inner.kind || (account && !sameScope(account, parsed))) {
+      if (parsed.kind !== inner.kind || (binding && !sameScope(binding, parsed))) {
         throw new Error('queue is bound to another account');
       }
-      await inner.start(parsed);
+      binding = parsed;
+      try {
+        await inner.start(parsed);
+      } catch (error) {
+        if (!account) binding = undefined;
+        throw error;
+      }
       // Bound only once the channel started: commands before that fail not_connected.
       account = parsed;
     },
