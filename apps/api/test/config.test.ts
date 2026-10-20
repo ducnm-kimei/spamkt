@@ -50,6 +50,7 @@ const production: Env = {
   DB_PASSWORD: SECRET,
   CRYPTO_MASTER_KEY_FILE: file('production-key', `${KEY}\n`),
   CRYPTO_MASTER_KEY_VERSION: '1',
+  REDIS_HOST: 'redis.internal',
 };
 /** Development with an inline key, which only development/test accept. */
 const development: Env = {
@@ -93,6 +94,7 @@ describe('loadApiConfig', () => {
       'DB_NAME',
       'CRYPTO_MASTER_KEY_VERSION',
       'CRYPTO_MASTER_KEY_FILE',
+      'REDIS_HOST',
     ]);
     expect(loadApiConfig({ ...production, ...env }).nodeEnv).toBe('production');
   });
@@ -113,7 +115,7 @@ describe('loadApiConfig', () => {
     });
   });
 
-  it('starts in production with only the DB location and password (runtime image)', () => {
+  it('starts in production with only the DB location and password, key and Redis host', () => {
     const env = {
       NODE_ENV: 'production',
       DB_HOST: 'db',
@@ -121,6 +123,7 @@ describe('loadApiConfig', () => {
       DB_PASSWORD: SECRET,
       CRYPTO_MASTER_KEY_FILE: production.CRYPTO_MASTER_KEY_FILE,
       CRYPTO_MASTER_KEY_VERSION: '1',
+      REDIS_HOST: 'cache',
     };
     expect(shape(loadApiConfig(env)).database).toEqual({
       host: 'db',
@@ -138,6 +141,7 @@ describe('loadApiConfig', () => {
       'DB_PASSWORD',
       'CRYPTO_MASTER_KEY_VERSION',
       'CRYPTO_MASTER_KEY_FILE',
+      'REDIS_HOST',
     ]);
     expect(error.message).toMatch(/missing .*DB_PASSWORD/);
   });
@@ -169,6 +173,25 @@ describe('loadApiConfig', () => {
   it('is frozen, deeply', () => {
     const config = loadApiConfig(production);
     expect(Object.isFrozen(config) && Object.isFrozen(config.database)).toBe(true);
+    expect(Object.isFrozen(config.redis)).toBe(true);
+  });
+
+  it('reads Redis: dev default host, port 6379, optional password kept out of copies', () => {
+    const dev = loadApiConfig({ NODE_ENV: 'test', DB_PASSWORD: SECRET, REDIS_PASSWORD: '' });
+    expect(dev.redis).toEqual({ host: 'redis', port: 6379 });
+    const config = loadApiConfig({
+      ...production,
+      REDIS_PORT: '6380',
+      REDIS_PASSWORD: ` ${SECRET}`,
+    });
+    expect({ ...config.redis, password: undefined }).toEqual({
+      host: 'redis.internal',
+      port: 6380,
+      password: undefined,
+    });
+    expect(config.redis.password?.()).toBe(` ${SECRET}`);
+    const copies = [JSON.stringify(config), inspect(config, { depth: 10, showHidden: true })];
+    for (const text of copies) expect(text).not.toContain(SECRET);
   });
 
   it.each([
@@ -181,6 +204,13 @@ describe('loadApiConfig', () => {
     ['DB_HOST', '   '],
     ['DB_USER', 'postgres'],
     ['DB_USER', 'spa_migrator'],
+    ['REDIS_PORT', 'x'],
+    ['REDIS_PORT', '0'],
+    ['REDIS_PORT', '70000'],
+    ['REDIS_PORT', '6379abc'],
+    ['REDIS_PORT', '1e3'],
+    ['REDIS_PORT', ' 6379'],
+    ['REDIS_HOST', '   '],
   ])('rejects %s=%j and names it without its value', (name, value) => {
     const error = configError({ ...production, [name]: value });
     expect(error.invalid).toEqual([name]);

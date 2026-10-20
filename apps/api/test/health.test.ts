@@ -7,7 +7,8 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { type AddressInfo, createServer } from 'node:net';
+import { get as httpGet } from 'node:http';
+import { type AddressInfo, createServer, type Server, type Socket } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import 'reflect-metadata';
 import {
@@ -36,6 +37,7 @@ import type { Request, Response } from 'express';
 import { ConfigError, type Env, loadApiConfig } from '../src/platform/config/config.module.js';
 import { DbAccessError, withTenant } from '../src/platform/db/index.js';
 import { AppException, ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
+import { READINESS_TIMEOUT_MS, ReadinessService } from '../src/platform/health/readiness.js';
 import { NestLogger, REQUEST_ID_HEADER } from '../src/platform/logger/http-logging.js';
 import { createLogger, errorFields, LOG, type LogFields, UNMATCHED_ROUTE } from '@spamkt/logger';
 import { onFreshConnection, spyPoolErrorListener } from './support/db.js';
@@ -206,6 +208,7 @@ describe('bootstrap: main()', () => {
         DB_PASSWORD: SECRET,
         CRYPTO_MASTER_KEY: SECRET,
         CRYPTO_MASTER_KEY_VERSION: '1',
+        REDIS_HOST: 'cache',
       },
       port: 0,
       destination: out,
@@ -298,7 +301,7 @@ describe('entry: src/main.ts', () => {
     // Written synchronously, so the line survives the immediate process.exit(1).
     expect(JSON.parse(stdout)).toMatchObject({ level: 'fatal', msg: 'startup failed' });
     expect(stdout).toContain(
-      '"variables":["DB_HOST","DB_NAME","CRYPTO_MASTER_KEY_VERSION","CRYPTO_MASTER_KEY_FILE"]',
+      '"variables":["DB_HOST","DB_NAME","CRYPTO_MASTER_KEY_VERSION","CRYPTO_MASTER_KEY_FILE","REDIS_HOST"]',
     );
     expect(stdout).not.toContain(SECRET);
   }, 30_000);
@@ -1188,6 +1191,217 @@ describe('HTTP platform', () => {
         expect((error as ConfigError).invalid).toEqual(['DB_PORT', 'LOG_LEVEL']);
         expect((error as Error).message).not.toContain(SECRET);
       }
+    });
+  });
+});
+
+// GET /readyz against the real Compose Postgres (as spa_app) and Redis, plus isolated failures:
+// closed ports, silent servers and a fake Redis on 127.0.0.1 inside this process. Shared services
+// are never stopped or reconfigured. /readyz is public and tenant-free (SELECT 1 reads no table), so
+// the four permission cases of definition-of-done §5 do not apply.
+const REDIS_SECRET = 'redis-Sentinel-77c1';
+/** The container's real spa_app password (testEnv's is deliberately wrong). */
+const readyEnv: Env = { NODE_ENV: 'test', DB_PASSWORD: process.env.DB_PASSWORD ?? SECRET };
+
+/** A local TCP server; `onSocket` decides what each connection gets (default: read and discard,
+ * never answer; reading lets it see the client's FIN). */
+async function tcpServer(onSocket: (socket: Socket) => void = (socket) => void socket.resume()) {
+  const sockets = new Set<Socket>();
+  const server: Server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('error', () => undefined);
+    socket.once('close', () => sockets.delete(socket));
+    onSocket(socket);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  let accepted = 0;
+  server.on('connection', () => void accepted++);
+  return {
+    port: String(port),
+    sockets,
+    accepted: () => accepted,
+    close: async () => {
+      for (const s of sockets) s.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+/** A port nothing listens on: bound once, then released. */
+async function closedPort(): Promise<string> {
+  const server = await tcpServer();
+  await server.close();
+  return server.port;
+}
+
+/** A fake Redis answering +PONG to each PING while `healthy()`; otherwise it hangs up. */
+const fakeRedis = (healthy: () => boolean) =>
+  tcpServer((socket) => {
+    socket.on('data', (data) => {
+      if (!healthy()) socket.destroy();
+      else if (data.toString().includes('PING')) socket.write('+PONG\r\n');
+    });
+  });
+
+const cleanups: (() => Promise<unknown>)[] = [];
+
+async function startApp(env: Env = {}, lines: string[] = []) {
+  const config = loadApiConfig({ ...readyEnv, ...env });
+  const logger = createLogger('info', { write: (line: string) => void lines.push(line) });
+  const app: NestExpressApplication = await createApp(config, logger);
+  await app.listen(0, '127.0.0.1');
+  cleanups.push(() => app.close());
+  const { port } = app.getHttpServer().address() as AddressInfo;
+  const get = (path: string) => fetch(`http://127.0.0.1:${port}${path}`);
+  /** One request on its own connection (no keep-alive), so app.close() has no idle socket to wait on. */
+  const getOnce = (path: string) =>
+    new Promise<globalThis.Response>((resolve, reject) => {
+      httpGet({ host: '127.0.0.1', port, path, agent: false }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => {
+          const headers = new Headers(res.headers as Record<string, string>);
+          resolve(
+            new globalThis.Response(Buffer.concat(chunks), { status: res.statusCode, headers }),
+          );
+        });
+      }).on('error', reject);
+    });
+  return { app, get, getOnce, lines };
+}
+
+/** spa_app sessions opened by the probe (application_name), as Postgres sees them. */
+const probeSessions = async () =>
+  onFreshConnection(async (query) => {
+    const rows = await query(
+      "select count(*)::int as n from pg_stat_activity where application_name = 'spamkt-readyz'",
+    );
+    return rows[0]?.n as number;
+  });
+
+async function expectNotReady(res: globalThis.Response) {
+  expect(res.status).toBe(503);
+  expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json\b/);
+  expect(res.headers.get('cache-control')).toBe('no-store');
+  const text = await res.text();
+  const body = JSON.parse(text) as Record<string, unknown>;
+  expect(body).toMatchObject({ status: 503, code: 'NOT_READY', instance: '/readyz' });
+  expect(body.detail).toBeUndefined();
+  // No dependency name, host, port, error code or secret.
+  for (const word of ['postgres', 'redis', 'ECONN', '127.0.0.1', SECRET, REDIS_SECRET]) {
+    expect(text.toLowerCase()).not.toContain(word.toLowerCase());
+  }
+}
+
+describe('readiness', () => {
+  afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  });
+
+  describe('GET /readyz', () => {
+    it('returns 200 when the Compose Postgres (spa_app) and Redis answer, leaving no session', async () => {
+      const { get, lines } = await startApp();
+      for (let i = 0; i < 3; i++) {
+        const res = await get('/readyz');
+        expect(res.status).toBe(200);
+        expect(res.headers.get('cache-control')).toBe('no-store');
+        expect(await res.json()).toEqual({ status: 'ok' });
+      }
+      // Each probe said goodbye: no spa_app session of the probe stays open on the server.
+      await expect.poll(probeSessions, { timeout: 2_000 }).toBe(0);
+      // Successful probes are not access-logged, like /healthz.
+      expect(lines.filter((l) => l.includes('/readyz'))).toEqual([]);
+    });
+
+    it('returns 503 without internals when Postgres is unreachable; /healthz stays 200', async () => {
+      const port = await closedPort();
+      const { get, lines } = await startApp({ DB_HOST: '127.0.0.1', DB_PORT: port });
+      await expectNotReady(await get('/readyz'));
+      expect((await get('/healthz')).status).toBe(200);
+      // The failure is access-logged (route and status only), never the dependency error.
+      const access = lines.map((l) => JSON.parse(l)).find((l) => l.msg === 'request completed');
+      expect(access).toMatchObject({ route: '/readyz', statusCode: 503 });
+      expect(lines.join('')).not.toMatch(new RegExp(`ECONNREFUSED|127\\.0\\.0\\.1|${SECRET}`));
+    });
+
+    it('returns 503 when Postgres refuses the spa_app password', async () => {
+      const { get } = await startApp({ DB_PASSWORD: SECRET });
+      await expectNotReady(await get('/readyz'));
+    });
+
+    it('returns 503 when Redis is unreachable', async () => {
+      const port = await closedPort();
+      const { get } = await startApp({ REDIS_HOST: '127.0.0.1', REDIS_PORT: port });
+      await expectNotReady(await get('/readyz'));
+    });
+
+    it('returns 503 when Redis rejects AUTH (the dev Valkey has no password)', async () => {
+      const { get } = await startApp({ REDIS_PASSWORD: REDIS_SECRET });
+      await expectNotReady(await get('/readyz'));
+    });
+
+    it.each([
+      ['Postgres', 'DB'],
+      ['Redis', 'REDIS'],
+    ])('ends a probe of a silent %s at the deadline and closes its socket', async (_, prefix) => {
+      const silent = await tcpServer();
+      cleanups.push(silent.close);
+      const { get } = await startApp({
+        [`${prefix}_HOST`]: '127.0.0.1',
+        [`${prefix}_PORT`]: silent.port,
+      });
+      const started = performance.now();
+      await expectNotReady(await get('/readyz'));
+      const elapsed = performance.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(READINESS_TIMEOUT_MS - 50);
+      expect(elapsed).toBeLessThan(READINESS_TIMEOUT_MS + 1_000);
+      // Exactly one connection (no retry), and it is gone: the deadline destroyed it.
+      expect(silent.accepted()).toBe(1);
+      await expect.poll(() => silent.sockets.size, { timeout: 1_000 }).toBe(0);
+    });
+
+    it('recovers on the next request once Redis answers again, one connection per probe', async () => {
+      let healthy = false;
+      const redis = await fakeRedis(() => healthy);
+      cleanups.push(redis.close);
+      const { get } = await startApp({ REDIS_HOST: '127.0.0.1', REDIS_PORT: redis.port });
+      await expectNotReady(await get('/readyz'));
+      healthy = true;
+      expect((await get('/readyz')).status).toBe(200);
+      expect(redis.accepted()).toBe(2);
+      await expect.poll(() => redis.sockets.size, { timeout: 1_000 }).toBe(0);
+    });
+  });
+
+  describe('shutdown', () => {
+    it('app.close() ends an in-flight probe at once (503) instead of waiting for the deadline', async () => {
+      const silent = await tcpServer();
+      cleanups.push(silent.close);
+      const { app, getOnce } = await startApp({ DB_HOST: '127.0.0.1', DB_PORT: silent.port });
+      const pending = getOnce('/readyz');
+      await expect.poll(() => silent.sockets.size, { timeout: 1_000 }).toBe(1);
+      const started = performance.now();
+      await app.close();
+      expect(performance.now() - started).toBeLessThan(READINESS_TIMEOUT_MS / 2);
+      await expectNotReady(await pending);
+      await expect.poll(() => silent.sockets.size, { timeout: 1_000 }).toBe(0);
+    });
+
+    it('opens no connection once shutdown has begun', async () => {
+      const redis = await fakeRedis(() => true);
+      cleanups.push(redis.close);
+      const config = loadApiConfig({
+        ...readyEnv,
+        REDIS_HOST: '127.0.0.1',
+        REDIS_PORT: redis.port,
+      });
+      const service = new ReadinessService(config);
+      expect(await service.ready()).toBe(true);
+      service.onModuleDestroy();
+      expect(await service.ready()).toBe(false);
+      expect(redis.accepted()).toBe(1);
     });
   });
 });

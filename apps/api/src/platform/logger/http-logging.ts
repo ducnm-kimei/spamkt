@@ -45,6 +45,9 @@ export function destroyResponse(res: ServerResponse): void {
 /** The request id of `req`, set by requestLogging() (empty if the middleware did not run). */
 export const requestIdOf = (req: object) => (req as LoggedRequest).id ?? '';
 
+/** Probe routes (/healthz liveness, /readyz readiness): successful ones are not logged. */
+const PROBES = new Set(['/healthz', '/readyz']);
+
 /** The logger of the current request (bound to its requestId), if any. */
 const requestScope = new AsyncLocalStorage<AppLogger>();
 
@@ -63,8 +66,8 @@ export function requestLogging(logger: AppLogger) {
       const aborted = !failed && !res.writableEnded; // the client went away first
       const statusCode = failed ? 500 : res.statusCode;
       const route = routeOf(req);
-      // Liveness probes (every few seconds) are logged only when they fail.
-      if (route === '/healthz' && statusCode < 400 && !aborted) return;
+      // Liveness/readiness probes (every few seconds) are logged only when they fail.
+      if (PROBES.has(route) && statusCode < 400 && !aborted) return;
       const level = statusCode >= 500 ? 'error' : statusCode >= 400 || aborted ? 'warn' : 'info';
       const event = failed ? 'request.failed' : aborted ? 'request.aborted' : undefined;
       log[level](LOG.requestCompleted, {

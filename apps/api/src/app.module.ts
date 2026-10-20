@@ -13,6 +13,7 @@ import {
 } from './platform/config/config.module.js';
 import { DatabaseLifecycle } from './platform/db/index.js';
 import { ProblemFilter } from './platform/errors/problem.filter.js';
+import { HealthModule } from './platform/health/readiness.js';
 import { loggerModule, NestLogger, requestLogging } from './platform/logger/http-logging.js';
 import { type AppLogger, createLogger, type DestinationStream, LOG } from '@spamkt/logger';
 
@@ -23,7 +24,7 @@ export interface Liveness {
 /**
  * GET /healthz: public, tenant-free liveness probe for Caddy, Compose and the deploy check. It only
  * says the process serves HTTP; it reads no tenant data and touches no database, so it needs no
- * tenant context, permission or scope. Readiness (DB, Redis) is a separate concern for later tasks.
+ * tenant context, permission or scope. Readiness (Postgres, Redis) is GET /readyz (HealthModule).
  */
 @Controller()
 export class HealthController {
@@ -34,8 +35,13 @@ export class HealthController {
   }
 }
 
-// DatabaseLifecycle closes the spa_app pool on app.close() / shutdown signals.
-@Module({ controllers: [HealthController], providers: [DatabaseLifecycle] })
+// DatabaseLifecycle closes the spa_app pool on app.close() / shutdown signals; HealthModule (/readyz)
+// destroys its open probe sockets first (onModuleDestroy, before the HTTP server closes).
+@Module({
+  imports: [HealthModule],
+  controllers: [HealthController],
+  providers: [DatabaseLifecycle],
+})
 export class AppModule {}
 
 /** Fixed container port: Caddy, the Compose healthcheck and EXPOSE all use api:3000. */

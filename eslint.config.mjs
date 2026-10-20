@@ -40,7 +40,8 @@ const ENV_MESSAGE =
 
 // CLAUDE.md invariant 1: tenant data only through withTenant.
 // 1. Database drivers and connection constructors only in apps/api/src/platform/db (and the
-//    test-only probes in apps/api/test/support). Elsewhere drizzle-orm (sql, eq), drizzle-orm/pg-core
+//    test-only probes in apps/api/test/support, and the tenant-free /readyz SELECT 1 probe, which
+//    owns one short-lived connection and no pool). Elsewhere drizzle-orm (sql, eq), drizzle-orm/pg-core
 //    (schema) and drizzle-kit (migration tooling) remain allowed.
 // 2. Outside platform/db, only its public index is importable, and apps/api/test/support only from
 //    test files. Checked by resolving relative specifiers against the importing file, so `../db/x`
@@ -49,7 +50,11 @@ const DB_MESSAGE =
   'Database drivers and pools live only in apps/api/src/platform/db. Use withTenant from apps/api/src/platform/db/index.js.';
 const DB_DRIVER =
   '^(pg|pg-pool|pg-native|postgres|drizzle-orm/(node-postgres|postgres-js|pglite|pg-proxy|neon-http|neon-serverless|vercel-postgres|aws-data-api|bun-sql))(/|$)';
-const DB_DRIVER_DIRS = ['apps/api/src/platform/db/**', 'apps/api/test/support/**'];
+const DB_DRIVER_DIRS = [
+  'apps/api/src/platform/db/**',
+  'apps/api/src/platform/health/readiness.ts',
+  'apps/api/test/support/**',
+];
 
 // Every import boundary of a file in one place: flat config replaces a rule's options per block.
 // The import rule covers import/export declarations, `import type` and `import x = require()`.

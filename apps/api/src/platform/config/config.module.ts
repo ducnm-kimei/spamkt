@@ -20,6 +20,8 @@
 // ApiConfig down; loading process.env a second time in the same process is unsupported (a dev/test
 // process would then fall back to the dev key, and production never had an inline key to lose).
 // LOG_LEVEL: fatal | error | warn | info | debug | trace | silent (any case; default info).
+// REDIS_HOST (dev/test default redis), REDIS_PORT (default 6379), REDIS_PASSWORD (optional; kept
+// as a function like DB_PASSWORD): the readiness probe's target now, BullMQ's later (S0-08).
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
 import { LOG_LEVELS, type LogLevel } from '@spamkt/logger';
 import { type ApiCryptoConfig, parseCryptoConfig } from './crypto.js';
@@ -42,6 +44,13 @@ export interface ApiDatabaseConfig {
   readonly password: () => string;
 }
 
+export interface ApiRedisConfig {
+  readonly host: string;
+  readonly port: number;
+  /** AUTH password, if Redis requires one; a function so copies and logs never contain it. */
+  readonly password?: () => string;
+}
+
 export interface ApiConfig {
   readonly nodeEnv: NodeEnv;
   /** Minimum level of the API logs. */
@@ -50,6 +59,7 @@ export interface ApiConfig {
   readonly database: ApiDatabaseConfig;
   /** Master key for envelope encryption; read it through platform/crypto's KeyProvider. */
   readonly crypto: ApiCryptoConfig;
+  readonly redis: ApiRedisConfig;
 }
 
 /** The process environment. Code outside platform/config takes an Env or ApiConfig instead. */
@@ -58,9 +68,14 @@ export function processEnv(): Env {
 }
 
 /** Non-secret defaults for every environment. */
-const DEFAULTS: Env = { DB_PORT: '5432', DB_USER: 'spa_app', LOG_LEVEL: 'info' };
-/** Where the database lives in the dev stack: only for an explicit NODE_ENV=development or test. */
-const DEV_DEFAULTS: Env = { DB_HOST: 'postgres', DB_NAME: 'spamkt' };
+const DEFAULTS: Env = {
+  DB_PORT: '5432',
+  DB_USER: 'spa_app',
+  LOG_LEVEL: 'info',
+  REDIS_PORT: '6379',
+};
+/** Where the dependencies live in the dev stack: only for an explicit NODE_ENV=development or test. */
+const DEV_DEFAULTS: Env = { DB_HOST: 'postgres', DB_NAME: 'spamkt', REDIS_HOST: 'redis' };
 
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';
@@ -143,10 +158,23 @@ function parseApiConfig(env: Env): ApiConfig {
   }
   const logLevel = LOG_LEVELS.find((level) => level === effective.LOG_LEVEL?.toLowerCase());
   if (logLevel === undefined) invalid.push('LOG_LEVEL');
-  if (database === undefined || !keyConfig.ok || logLevel === undefined) {
+  const redisHost = effective.REDIS_HOST?.trim();
+  if (!redisHost) (effective.REDIS_HOST === undefined ? missing : invalid).push('REDIS_HOST');
+  const redisPort = Number(effective.REDIS_PORT);
+  // Digits only, as DB_PORT: "6379abc", "1e3" and "0x10" are refused.
+  const portOk =
+    /^\d{1,5}$/.test(effective.REDIS_PORT ?? '') && redisPort >= 1 && redisPort <= 65_535;
+  if (!portOk) invalid.push('REDIS_PORT');
+  if (database === undefined || !keyConfig.ok || logLevel === undefined || !redisHost || !portOk) {
     throw new ConfigError(missing, invalid, keyConfig.ok ? {} : keyConfig.reasons);
   }
-  return Object.freeze({ nodeEnv, logLevel, database, crypto: keyConfig.value });
+  const redisPassword = effective.REDIS_PASSWORD; // verbatim, like DB_PASSWORD
+  const redis: ApiRedisConfig = Object.freeze({
+    host: redisHost,
+    port: redisPort,
+    ...(redisPassword === undefined ? {} : { password: () => redisPassword }),
+  });
+  return Object.freeze({ nodeEnv, logLevel, database, crypto: keyConfig.value, redis });
 }
 
 export const API_CONFIG = Symbol('API_CONFIG');
@@ -164,6 +192,7 @@ export class ApiConfigModule {
       ...config,
       database: Object.freeze({ ...config.database }),
       crypto: Object.freeze({ ...config.crypto }),
+      redis: Object.freeze({ ...config.redis }),
     });
     return {
       module: ApiConfigModule,
