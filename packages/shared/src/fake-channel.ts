@@ -32,7 +32,8 @@ import {
 // provider ids only (`other_device`, `externalMessageId: null`). Correlating it is the gateway's
 // job; `emitCorrelatedEcho` is the only way to get the gateway's correlated output.
 // - `before_result`: emitted before `send` resolves, as Zalo does (spike).
-// - `after_result` (default): held until `flushEchoes()`, so the result arrives first.
+// - `after_result` (default): held until `flushEchoes()`, so the result arrives first; the echo
+//   is built at flush time, so `ts`/`receivedAt` come from the clock then, as for a late echo.
 // - `none`: no echo.
 export type FakeEchoOrder = 'before_result' | 'after_result' | 'none';
 
@@ -47,13 +48,13 @@ export interface FakeChannelOptions {
 
 const FIXED_NOW = new Date('2026-01-01T00:00:00.000Z');
 
-type Delivered = { command: SendCommand; cliMsgId: string };
+type Delivered = { command: SendCommand; msgId: string; cliMsgId: string };
 
 export class FakeChannel implements MessagingChannel {
   readonly kind: ChannelKind;
   /** Validated commands that reached `send` for the current account, including failed ones. */
   readonly sent: SendCommand[] = [];
-  /** Errors thrown by listeners; they never change the outcome of the call that emitted. */
+  /** Errors thrown by listeners (current account); they never change the emitting call's outcome. */
   readonly listenerErrors: unknown[] = [];
 
   private readonly listeners = new Set<InboundEventListener>();
@@ -64,7 +65,7 @@ export class FakeChannel implements MessagingChannel {
   private readonly media = new Map<string, MediaDownload>();
   /** Successful sends, by the provider msgId their result returned. */
   private readonly delivered = new Map<string, Delivered>();
-  private heldEchoes: InboundMessage[] = [];
+  private heldEchoes: Delivered[] = [];
   private account: AccountScope | null = null;
   private current: SessionStatus | null = null;
   private seq = 0;
@@ -102,6 +103,7 @@ export class FakeChannel implements MessagingChannel {
     this.current = null;
     this.heldEchoes = [];
     this.sent.length = 0;
+    this.listenerErrors.length = 0;
     this.failures.length = 0;
     this.media.clear();
     this.delivered.clear();
@@ -141,7 +143,7 @@ export class FakeChannel implements MessagingChannel {
 
   async send(command: SendCommand): Promise<SendResult> {
     const parsed = sendCommandSchema.parse(command);
-    this.assertScope(parsed);
+    const account = this.assertScope(parsed);
     this.sent.push(parsed);
     const base = {
       tenantId: parsed.tenantId,
@@ -159,21 +161,22 @@ export class FakeChannel implements MessagingChannel {
     const externalEventId = `fake-msg-${this.seq}`;
     const cliMsgId = `fake-cli-${this.seq}`;
     const sentAt = this.now().toISOString();
-    this.delivered.set(externalEventId, { command: parsed, cliMsgId });
+    const delivered = { command: parsed, msgId: externalEventId, cliMsgId };
+    this.delivered.set(externalEventId, delivered);
     if (this.options.echo === 'before_result') {
-      await this.emit(this.rawEcho(parsed, externalEventId, cliMsgId));
+      await this.emit(this.rawEcho(account, delivered));
     } else if (this.options.echo !== 'none') {
-      this.heldEchoes.push(this.rawEcho(parsed, externalEventId, cliMsgId));
+      this.heldEchoes.push(delivered);
     }
     return sendResultSchema.parse({ status: 'sent', ...base, externalEventId, sentAt });
   }
 
   /** Delivers echoes held by `echo: 'after_result'`, oldest first. */
   async flushEchoes(): Promise<void> {
-    this.requireAccount();
+    const account = this.requireAccount();
     const held = this.heldEchoes;
     this.heldEchoes = [];
-    for (const echo of held) await this.emit(echo);
+    for (const echo of held) await this.emit(this.rawEcho(account, echo));
   }
 
   /**
@@ -182,15 +185,14 @@ export class FakeChannel implements MessagingChannel {
    */
   async emitCorrelatedEcho(command: SendCommand, externalEventId: string): Promise<void> {
     const parsed = sendCommandSchema.parse(command);
-    this.assertScope(parsed);
+    const account = this.assertScope(parsed);
     const found = this.delivered.get(externalIdSchema.parse(externalEventId));
     if (!found || JSON.stringify(found.command) !== JSON.stringify(parsed)) {
       throw new Error('FakeChannel: no successful send of this command returned this id');
     }
-    const account = this.requireAccount();
     await this.emit(
       inboundMessageSchema.parse({
-        ...this.echoBase(account, parsed, externalEventId, found.cliMsgId),
+        ...this.echoBase(account, found),
         direction: 'outbound',
         origin: parsed.origin,
         externalMessageId: parsed.externalMessageId,
@@ -220,9 +222,7 @@ export class FakeChannel implements MessagingChannel {
     closeCode: number | null,
   ): SessionStatus {
     const at = this.now().toISOString();
-    // A probe answered for another account never counts for this one.
-    const previous =
-      this.current?.channelAccountId === account.channelAccountId ? this.current : null;
+    // `current` is always this account's: stop() clears it and start() refuses another account.
     return sessionStatusSchema.parse({
       tenantId: account.tenantId,
       channelAccountId: account.channelAccountId,
@@ -230,7 +230,7 @@ export class FakeChannel implements MessagingChannel {
       selfUid: this.selfUid(account),
       reason,
       closeCode,
-      lastProbeAt: state === 'connected' ? at : (previous?.lastProbeAt ?? null),
+      lastProbeAt: state === 'connected' ? at : (this.current?.lastProbeAt ?? null),
       at,
     });
   }
@@ -244,7 +244,7 @@ export class FakeChannel implements MessagingChannel {
     return account.selfUid ?? `fake-self-${account.channelAccountId}`;
   }
 
-  private echoBase(account: AccountScope, command: SendCommand, msgId: string, cliMsgId: string) {
+  private echoBase(account: AccountScope, { command, msgId, cliMsgId }: Delivered) {
     const now = this.now().toISOString();
     return {
       type: 'message',
@@ -266,10 +266,9 @@ export class FakeChannel implements MessagingChannel {
   }
 
   /** The provider's own echo: provider ids only, so uncorrelated (`other_device`). */
-  private rawEcho(command: SendCommand, msgId: string, cliMsgId: string): InboundMessage {
-    const account = this.requireAccount();
+  private rawEcho(account: AccountScope, delivered: Delivered): InboundMessage {
     return inboundMessageSchema.parse({
-      ...this.echoBase(account, command, msgId, cliMsgId),
+      ...this.echoBase(account, delivered),
       direction: 'outbound',
       origin: 'other_device',
       externalMessageId: null,
@@ -292,10 +291,14 @@ export class FakeChannel implements MessagingChannel {
     return this.account;
   }
 
-  private assertScope(value: { tenantId: string; channelAccountId: string }): void {
-    const { channelAccountId, tenantId } = this.requireAccount();
-    if (value.channelAccountId !== channelAccountId || value.tenantId !== tenantId) {
+  private assertScope(value: { tenantId: string; channelAccountId: string }): AccountScope {
+    const account = this.requireAccount();
+    if (
+      value.channelAccountId !== account.channelAccountId ||
+      value.tenantId !== account.tenantId
+    ) {
       throw new Error('FakeChannel: scope does not match the started account');
     }
+    return account;
   }
 }

@@ -112,7 +112,14 @@ describe('FakeChannel lifecycle', () => {
     channel.addMedia(HREF, { contentType: 'image/jpeg', bytes: new Uint8Array([1]) });
     await channel.send(command());
     channel.failNextSend('blocked');
+    const unsubscribe = channel.onEvent(() => {
+      throw new Error('listener of A');
+    });
+    await channel.setState('connected');
+    expect(channel.listenerErrors).toHaveLength(1);
     await channel.stop();
+    unsubscribe();
+    expect(channel.listenerErrors).toEqual([]);
     expect(events.at(-1)).toMatchObject({ type: 'status', state: 'disconnected' });
     await expect(channel.inject(message())).rejects.toThrow();
     await expect(channel.flushEchoes()).rejects.toThrow();
@@ -227,6 +234,19 @@ describe('FakeChannel sends', () => {
     await channel.flushEchoes();
     expect(events.at(-1)).toMatchObject({ ...RAW_ECHO, text });
     expect(channel.sent[0]?.content.text).toBe(text);
+  });
+
+  it('after_result: a held echo takes ts and receivedAt from the clock at flush time', async () => {
+    let now = new Date('2026-10-19T03:00:00.000Z');
+    const { channel, events } = await started({ now: () => now });
+    expect(await channel.send(command())).toMatchObject({ sentAt: '2026-10-19T03:00:00.000Z' });
+    now = new Date('2026-10-19T03:00:07.000Z');
+    await channel.flushEchoes();
+    expect(events.at(-1)).toMatchObject({
+      externalEventId: 'fake-msg-1',
+      ts: '2026-10-19T03:00:07.000Z',
+      receivedAt: '2026-10-19T03:00:07.000Z',
+    });
   });
 
   it('before_result: the raw echo arrives before send resolves', async () => {

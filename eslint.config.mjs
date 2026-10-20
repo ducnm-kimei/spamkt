@@ -26,15 +26,6 @@ export const ZCA_RESTRICTED_SYNTAX = [
   `TSImportType[source.value=${ZCA}]`,
 ].map((selector) => ({ selector, message: ZCA_MESSAGE }));
 
-// FakeChannel reports every send as `sent` without reaching Zalo: in production code that loses
-// messages silently (invariants 4 and 6). Core rule, so the zca-js / DB options stay untouched.
-const TESTING_IMPORTS = [
-  {
-    name: '@spamkt/shared/testing',
-    message: '@spamkt/shared/testing (FakeChannel) may only be imported in test files.',
-  },
-];
-
 const ENV_MESSAGE =
   'Read configuration through apps/api/src/platform/config (loadApiConfig / API_CONFIG), not process.env.';
 
@@ -93,6 +84,53 @@ function specifier(node) {
   return undefined;
 }
 
+// Calls `check(node, specifierNode)` for every way a module is referenced: import/export
+// declarations, import(), require(), createRequire(...)(), `import x = require()`, `import('m').T`.
+function moduleReferences(check) {
+  const fromSource = (node) => node.source && check(node, node.source);
+  return {
+    ImportDeclaration: fromSource,
+    ExportAllDeclaration: fromSource,
+    ExportNamedDeclaration: fromSource,
+    ImportExpression: fromSource,
+    TSImportType: (node) => check(node, node.source ?? node.argument),
+    TSExternalModuleReference: (node) => check(node, node.expression),
+    CallExpression(node) {
+      const { callee } = node;
+      const isRequire =
+        (callee.type === 'Identifier' && callee.name === 'require') ||
+        (callee.type === 'CallExpression' && callee.callee.name === 'createRequire');
+      if (isRequire) check(node, node.arguments[0]);
+    },
+  };
+}
+
+// FakeChannel reports every send as `sent` without reaching Zalo: in production code that loses
+// messages silently (invariants 4 and 6). Bans the `@spamkt/shared/testing` subpath and any path
+// to the fake-channel module (relative, or deep through the package name), in every import form.
+// A dedicated rule, so the zca-js / DB / process.env options of the shared rules stay untouched.
+const TEST_DOUBLE = /^@spamkt\/shared\/testing(\/|$)|(^|\/)fake-channel(\.[cm]?[jt]sx?)?$/;
+const TEST_DOUBLE_PREFIX = /^@spamkt\/shared\/testing(\/|$)|(^|\/)fake-channel/;
+
+const noTestDoubles = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      testDouble: '@spamkt/shared/testing (FakeChannel) may only be imported in test files.',
+    },
+  },
+  create(context) {
+    return moduleReferences((node, source) => {
+      const spec = specifier(source);
+      if (!spec) return;
+      if ((spec.partial ? TEST_DOUBLE_PREFIX : TEST_DOUBLE).test(spec.value)) {
+        context.report({ node, messageId: 'testDouble' });
+      }
+    });
+  },
+};
+
 const dbPrivateModules = {
   meta: {
     type: 'problem',
@@ -123,22 +161,7 @@ const dbPrivateModules = {
         context.report({ node, messageId: 'testSupport' });
       }
     };
-    const fromSource = (node) => node.source && check(node, node.source);
-    return {
-      ImportDeclaration: fromSource,
-      ExportAllDeclaration: fromSource,
-      ExportNamedDeclaration: fromSource,
-      ImportExpression: fromSource,
-      TSImportType: (node) => check(node, node.source ?? node.argument),
-      TSExternalModuleReference: (node) => check(node, node.expression),
-      CallExpression(node) {
-        const { callee } = node;
-        const isRequire =
-          (callee.type === 'Identifier' && callee.name === 'require') ||
-          (callee.type === 'CallExpression' && callee.callee.name === 'createRequire');
-        if (isRequire) check(node, node.arguments[0]);
-      },
-    };
+    return moduleReferences(check);
   },
 };
 
@@ -188,10 +211,17 @@ export default defineConfig(
     files: ['apps/zalo-gateway/**'],
     rules: driverRules({ zca: false }),
   },
+  // Registered for every file: the blocks below enable its rules on different file sets.
+  {
+    plugins: {
+      spamkt: {
+        rules: { 'db-private-modules': dbPrivateModules, 'no-test-doubles': noTestDoubles },
+      },
+    },
+  },
   {
     files: [ALL_FILES],
     ignores: [`${PLATFORM_DB}/**`],
-    plugins: { spamkt: { rules: { 'db-private-modules': dbPrivateModules } } },
     rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: false }] },
   },
   {
@@ -199,17 +229,17 @@ export default defineConfig(
     ignores: [`${PLATFORM_DB}/**`],
     rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: true }] },
   },
-  // The test double ban; the API block below re-spreads TESTING_IMPORTS.
+  // The FakeChannel test double: test files only.
   {
     files: [ALL_FILES],
     ignores: TEST_FILES,
-    rules: { 'no-restricted-imports': ['error', { paths: TESTING_IMPORTS }] },
+    rules: { 'spamkt/no-test-doubles': 'error' },
   },
   // definition-of-done §2: API code reads configuration only through apps/api/src/platform/config.
   // Core rules (not the @typescript-eslint ones above), so the zca-js / DB options stay untouched.
   {
     files: ['apps/api/src/**/*.{ts,mts,cts}'],
-    ignores: ['apps/api/src/platform/config/**', ...TEST_FILES],
+    ignores: ['apps/api/src/platform/config/**', '**/*.test.ts'],
     rules: {
       'no-restricted-properties': [
         'error',
@@ -218,14 +248,11 @@ export default defineConfig(
       'no-restricted-imports': [
         'error',
         {
-          paths: [
-            ...TESTING_IMPORTS,
-            ...['process', 'node:process'].map((name) => ({
-              name,
-              importNames: ['env'],
-              message: ENV_MESSAGE,
-            })),
-          ],
+          paths: ['process', 'node:process'].map((name) => ({
+            name,
+            importNames: ['env'],
+            message: ENV_MESSAGE,
+          })),
         },
       ],
     },
