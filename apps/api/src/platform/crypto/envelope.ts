@@ -11,7 +11,7 @@
 // error/cause.
 //
 // Binding convention: `<table>.<column>:<row id>`, e.g. `customers.allergy_note:<customer uuid>`,
-// `channel_accounts.session_enc:<account uuid>`, `tenant_encryption_keys.wrapped_dek:<key_version>`.
+// `channel_accounts.session_enc:<account uuid>`, `tenant_encryption_keys.wrapped_dek_enc:<key_version>`.
 // The scope is lower-case snake_case `table.column` (each name 1..63 characters); the row id is
 // 1..128 printable ASCII characters without spaces (a composite key joins its parts with `:`). Every
 // `:`-separated part must be non-empty and none may be a placeholder (`undefined`, `null`, `NaN`,
@@ -55,15 +55,23 @@ const MESSAGES = {
   CRYPTO_MASTER_KEY_INVALID: 'the key provider returned an invalid master key or key check value',
   CRYPTO_TENANT_CONTEXT_MISMATCH: 'the tenant id does not match the tenant of the transaction',
   CRYPTO_TENANT_MISSING: 'the tenant of the transaction does not exist',
+  CRYPTO_KEY_STORE_FAILED: 'a tenant key query failed',
+  CRYPTO_KEY_PROVIDER_FAILED: 'the key provider failed',
   CRYPTO_SENSITIVE_SERIALIZED: 'a Sensitive value cannot be serialized; reveal() it explicitly',
   CRYPTO_SENSITIVE_COERCED:
     'a Sensitive value cannot be converted to a string; reveal() it explicitly',
 } as const;
 
-/** Stable `code`; the message is fixed per code and there is never a `cause`. */
+/**
+ * Stable `code`; the message is fixed per code and there is never a `cause`. `sqlState` is set only
+ * for CRYPTO_KEY_STORE_FAILED from a failed query (the SQLSTATE, never the driver error).
+ */
 export class CryptoError extends Error {
   override readonly name = 'CryptoError';
-  constructor(readonly code: keyof typeof MESSAGES) {
+  constructor(
+    readonly code: keyof typeof MESSAGES,
+    readonly sqlState?: string,
+  ) {
     super(MESSAGES[code]);
   }
 }
@@ -74,7 +82,7 @@ const version = z.number().int().min(1).max(MAX_KEY_VERSION);
 /** `<table>.<column>:<row id>`, see the binding convention above. */
 export const BINDING = /^[a-z_][a-z0-9_]{0,62}\.[a-z_][a-z0-9_]{0,62}:[\x21-\x7e]{1,128}$/;
 const PLACEHOLDER_PART = /^(undefined|null|nan|\[object object\])$/i;
-const bindingSchema = z
+export const bindingSchema = z
   .string()
   .regex(BINDING)
   .refine((binding) => binding.split(':').every((p) => p !== '' && !PLACEHOLDER_PART.test(p)));

@@ -11,6 +11,7 @@ import {
   loadApiConfig,
   processEnv,
 } from './platform/config/config.module.js';
+import { CryptoModule } from './platform/crypto/crypto.module.js';
 import { DatabaseLifecycle } from './platform/db/index.js';
 import { ProblemFilter } from './platform/errors/problem.filter.js';
 import { HealthModule } from './platform/health/health.module.js';
@@ -20,7 +21,7 @@ import { type AppLogger, createLogger, type DestinationStream, LOG } from '@spam
 // /healthz and /readyz (HealthModule). DatabaseLifecycle closes the spa_app pool on app.close() /
 // shutdown signals, after HealthModule has refused new readiness checks (onModuleDestroy).
 @Module({
-  imports: [HealthModule],
+  imports: [HealthModule, CryptoModule],
   providers: [DatabaseLifecycle],
 })
 export class AppModule {}
