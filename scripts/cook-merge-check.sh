@@ -8,7 +8,8 @@
 # Checks: PR open with base dev; CI checks backend, web, risk succeeded on the CURRENT head SHA; no unresolved
 # review threads; the PR is re-graded now with pr_risk.py taken from origin/dev (never the PR's copy or an
 # old label). --auto additionally requires level <= the given one and no needs-owner label. --reviewed: every
-# commit after the reviewed SHA must be a pure merge (its tree equals a clean re-merge of its parents).
+# commit after the reviewed SHA that is not on dev must be a pure merge (its tree equals a clean re-merge of
+# its parents) or belong to a PR already merged into dev (a stacked parent's commits, which passed this gate).
 # (Owner answers to "Cần chủ dự án quyết" are checked by /cook from the owner's own messages, not here.)
 set -uo pipefail
 PR=${1:?usage: cook-merge-check.sh <PR> --auto R1|R2 | --owner [--reviewed <sha>]}; shift
@@ -58,13 +59,23 @@ fi
 
 if [ -n "$REVIEWED" ] && [ "$REVIEWED" != "$head" ]; then
   git merge-base --is-ancestor "$REVIEWED" "$head" 2>/dev/null || fail+=("head không chứa commit đã review ${REVIEWED:0:7}")
-  # Commits already on dev (e.g. a parent PR's squash brought in by syncing a stacked child) passed their own gate.
-  for c in $(git rev-list "$REVIEWED..$head" --not origin/dev 2>/dev/null); do
-    parents=$(git rev-list --parents -n1 "$c" | wc -w | tr -d ' ')
-    if [ "$parents" -ne 3 ]; then fail+=("commit mới sau review: ${c:0:7} (không phải commit merge)"); continue; fi
-    remerge=$(git merge-tree --write-tree "$c^1" "$c^2" 2>/dev/null | head -1)
-    [ "$remerge" = "$(git rev-parse "$c^{tree}")" ] || fail+=("commit merge ${c:0:7} có thay đổi ngoài phép merge (cần review lại)")
-  done
+  # Fail closed: without origin/dev the exclusion below would silently skip every commit.
+  if ! git rev-parse -q --verify origin/dev >/dev/null || ! after=$(git rev-list "$REVIEWED..$head" --not origin/dev); then
+    fail+=("không liệt kê được commit sau review")
+  else
+    merges=$(git rev-list --merges "$REVIEWED..$head" --not origin/dev)
+    for c in $after; do
+      if printf '%s\n' "$merges" | grep -qx "$c"; then
+        remerge=$(git merge-tree --write-tree "$c^1" "$c^2" 2>/dev/null | head -1)
+        [ "$remerge" = "$(git rev-parse "$c^{tree}")" ] || fail+=("commit merge ${c:0:7} có thay đổi ngoài phép merge (cần review lại)")
+        continue
+      fi
+      # A non-merge commit is accepted only when it belongs to a PR already merged into dev (e.g. a fix on
+      # the stacked parent, merged into this branch); a commit pushed to this PR itself still fails.
+      merged=$(gh api "repos/$repo/commits/$c/pulls" --jq '[.[]|select(.merged_at!=null and .base.ref=="dev")]|length' 2>/dev/null) || merged=0
+      [ "${merged:-0}" -gt 0 ] || fail+=("commit mới sau review: ${c:0:7} (không phải commit merge)")
+    done
+  fi
 fi
 
 if [ ${#fail[@]} -eq 0 ]; then echo "OK #$PR $level ${head:0:7}"; exit 0; fi
