@@ -26,6 +26,12 @@ x-db-app-env: &db-app-env
   <<: *db-location
   DB_USER: spa_app
   DB_PASSWORD: ${SPA_APP_PASSWORD:-spa-app-dev-only}
+# Redis (Valkey) as api and tools reach it: GET /readyz pings it, BullMQ (S0-08) will use it. The dev
+# Valkey has no password; set REDIS_PASSWORD only together with a requirepass on the redis service.
+x-redis-env: &redis-env
+  REDIS_HOST: redis
+  REDIS_PORT: '6379'
+  REDIS_PASSWORD: ${REDIS_PASSWORD:-}
 
 services:
   postgres:
@@ -84,9 +90,10 @@ services:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
     environment:
-      <<: *db-app-env
+      <<: [*db-app-env, *redis-env]
       # Dev defaults and dev-only behaviour; unset means production rules (the runtime image).
       NODE_ENV: development
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       # Master key: unset here means the api's built-in, publicly known dev key (refused in
       # production). Only api receives these. A file path must be visible inside the container.
       CRYPTO_MASTER_KEY: ${CRYPTO_MASTER_KEY:-}
@@ -155,8 +162,11 @@ services:
     # CI builds this exact tag with Buildx (cached) before `make lint` / `make test`.
     image: ${COMPOSE_PROJECT_NAME:-spamkt}-tools
     working_dir: /repo
+    # Integration tests (GET /readyz) need Redis; `make test` starts Postgres through `make migrate`.
+    depends_on:
+      redis: { condition: service_healthy }
     environment:
-      <<: *db-app-env
+      <<: [*db-app-env, *redis-env]
       CI: ${CI:-}
     volumes:
       - .:/repo
@@ -167,6 +177,9 @@ services:
   # spa_app's or the superuser's; and no other service receives them.
   migrate:
     <<: *tools
+    # Postgres only (replaces tools' Redis dependency).
+    depends_on:
+      postgres: { condition: service_healthy }
     environment:
       <<: *db-location
       DB_MIGRATOR_USER: spa_migrator

@@ -9,6 +9,9 @@
       "@spamkt/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./testing": {
+      "@spamkt/source": "./src/fake-channel.ts"
     }
   },
   "files": [

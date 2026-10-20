@@ -1,7 +1,8 @@
-// Migration 0000 (tenants, branches) as seen by spa_app, the role the API runs as, against the Compose
+// Migrations 0000 (tenants, branches) and 0001 (tenant_encryption_keys) as seen by spa_app, the role the API runs as, against the Compose
 // Postgres that `make test` migrates first. Only spa_app credentials (DB_*) are used: no superuser or
 // migrator fallback. Fixtures go through withTenant; catalog and bypass probes use the test-only
 // short-lived connections of test/support/db.ts. The isolation suite is test/isolation.
+import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { v7 as uuidv7, version as uuidVersion } from 'uuid';
@@ -10,9 +11,9 @@ import * as schema from '../../src/db/schema/index.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { onFreshConnection, sqlState } from '../support/db.js';
 
-const TABLES = ['tenants', 'branches'] as const;
+const TABLES = ['tenants', 'branches', 'tenant_encryption_keys'] as const;
 
-describe('migration 0000: tenants and branches', () => {
+describe('migrations 0000-0001: tenant tables', () => {
   const tenantId = uuidv7();
   let branchId: string;
   const query = (text: string, params?: unknown[]) => onFreshConnection((q) => q(text, params));
@@ -25,15 +26,25 @@ describe('migration 0000: tenants and branches', () => {
         .insert(schema.branches)
         .values({ tenantId, name: 'Cơ sở 1' })
         .returning();
+      await tx.insert(schema.tenantEncryptionKeys).values({
+        tenantId,
+        keyVersion: 1,
+        masterKeyVersion: 1,
+        masterKeyKcv: '0123456789abcdef',
+        wrappedDekEnc: randomBytes(64),
+        dekKcv: 'abcdef0123456789',
+      });
       return branch!.id;
     });
   });
 
   afterAll(async () => {
+    // spa_app cannot DELETE tenant_encryption_keys (owner decision 20/10 on #39) and tests have no
+    // migrator credentials, so the key row and its tenant stay behind: a random UUID v7 tenant
+    // that RLS hides from every other tenant. No test may assume an empty table.
     try {
       await withTenant(tenantId, async (tx) => {
         await tx.delete(schema.branches).where(eq(schema.branches.tenantId, tenantId));
-        await tx.delete(schema.tenants).where(eq(schema.tenants.id, tenantId));
       });
     } finally {
       await closeDatabase();
@@ -89,7 +100,21 @@ describe('migration 0000: tenants and branches', () => {
     ]);
   });
 
-  it.each(TABLES)('%s: spa_app has CRUD only', async (table) => {
+  // Table-level privileges. tenant_encryption_keys: SELECT and INSERT only (UPDATE is per column,
+  // below; no DELETE), owner decision 20/10 on #39.
+  const CRUD = { SELECT: true, INSERT: true, UPDATE: true, DELETE: true };
+  const EXPECTED_PRIVILEGES: Record<(typeof TABLES)[number], Record<string, boolean>> = {
+    tenants: CRUD,
+    branches: CRUD,
+    tenant_encryption_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
+  };
+  const EXPECTED_ACL: Record<(typeof TABLES)[number], string> = {
+    tenants: 'DELETE,INSERT,SELECT,UPDATE',
+    branches: 'DELETE,INSERT,SELECT,UPDATE',
+    tenant_encryption_keys: 'INSERT,SELECT',
+  };
+
+  it.each(TABLES)('%s: spa_app has the expected table privileges only', async (table) => {
     const privileges = [
       'SELECT',
       'INSERT',
@@ -105,14 +130,109 @@ describe('migration 0000: tenants and branches', () => {
       [table, privileges],
     );
     expect(Object.fromEntries(rows.map((r) => [r.privilege, r.granted]))).toEqual({
-      SELECT: true,
-      INSERT: true,
-      UPDATE: true,
-      DELETE: true,
+      ...EXPECTED_PRIVILEGES[table],
       TRUNCATE: false,
       REFERENCES: false,
       TRIGGER: false,
     });
+  });
+
+  it.each(TABLES)('%s: explicit grants only (owner and spa_app), no PUBLIC', async (table) => {
+    const rows = await query(
+      `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee,
+              string_agg(a.privilege_type, ',' ORDER BY a.privilege_type) AS privileges
+         FROM pg_class c, aclexplode(c.relacl) a
+        WHERE c.oid = to_regclass('public.' || $1) AND a.grantee <> c.relowner
+        GROUP BY 1`,
+      [table],
+    );
+    expect(rows).toEqual([{ grantee: 'spa_app', privileges: EXPECTED_ACL[table] }]);
+  });
+
+  it('column grants: spa_app may UPDATE only the rewrap columns of tenant_encryption_keys', async () => {
+    const rows = await query(
+      `SELECT c.relname || '.' || a.attname AS col,
+              string_agg(e.privilege_type, ',' ORDER BY e.privilege_type) AS privileges
+         FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid, aclexplode(a.attacl) e
+        WHERE c.relnamespace = 'public'::regnamespace AND a.attnum > 0 AND NOT a.attisdropped
+          AND e.grantee = 'spa_app'::regrole
+        GROUP BY 1 ORDER BY 1`,
+    );
+    expect(rows).toEqual(
+      ['master_key_kcv', 'master_key_version', 'updated_at', 'wrapped_dek_enc'].map((c) => ({
+        col: `tenant_encryption_keys.${c}`,
+        privileges: 'UPDATE',
+      })),
+    );
+  });
+
+  it('tenant_encryption_keys as spa_app: no DELETE, no UPDATE of key_version, rewrap allowed', async () => {
+    const own = eq(schema.tenantEncryptionKeys.tenantId, tenantId);
+    const remove = withTenant(tenantId, (tx) => tx.delete(schema.tenantEncryptionKeys).where(own));
+    expect(await sqlState(remove)).toBe('42501');
+    const renumber = withTenant(tenantId, (tx) =>
+      tx.update(schema.tenantEncryptionKeys).set({ keyVersion: 2 }).where(own),
+    );
+    expect(await sqlState(renumber)).toBe('42501');
+    // Owner decision 4b: the DEK check value is immutable (no column grant, plus a trigger).
+    const refingerprint = withTenant(tenantId, (tx) =>
+      tx.update(schema.tenantEncryptionKeys).set({ dekKcv: 'fedcba9876543210' }).where(own),
+    );
+    expect(await sqlState(refingerprint)).toBe('42501');
+    const wrapped = randomBytes(64);
+    const rewrapped = await withTenant(tenantId, (tx) =>
+      tx
+        .update(schema.tenantEncryptionKeys)
+        .set({ wrappedDekEnc: wrapped, masterKeyVersion: 2, masterKeyKcv: 'fedcba9876543210' })
+        .where(own)
+        .returning({ keyVersion: schema.tenantEncryptionKeys.keyVersion }),
+    );
+    expect(rewrapped).toEqual([{ keyVersion: 1 }]);
+    const [row] = await withTenant(tenantId, (tx) =>
+      tx.select().from(schema.tenantEncryptionKeys).where(own),
+    );
+    expect(row!.wrappedDekEnc.equals(wrapped)).toBe(true);
+    expect(row!.dekKcv).toBe('abcdef0123456789'); // a rewrap leaves the DEK check value as written
+  });
+
+  it('dek_kcv: a trigger rejects any change, for every role (defense in depth over the grant)', async () => {
+    const rows = await query(
+      `SELECT t.tgname, t.tgenabled, p.proname, p.prosecdef,
+              pg_get_triggerdef(t.oid) AS def, pg_get_functiondef(p.oid) AS body
+         FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+        WHERE t.tgrelid = 'public.tenant_encryption_keys'::regclass AND NOT t.tgisinternal`,
+    );
+    expect(rows).toHaveLength(1);
+    const [trigger] = rows as {
+      tgname: string;
+      tgenabled: string;
+      proname: string;
+      prosecdef: boolean;
+      def: string;
+      body: string;
+    }[];
+    expect(trigger).toMatchObject({
+      tgname: 'dek_kcv_immutable',
+      tgenabled: 'O', // fires in normal (origin) replication mode
+      proname: 'tenant_encryption_keys_dek_kcv_immutable',
+      prosecdef: false,
+    });
+    expect(trigger!.def).toMatch(/BEFORE UPDATE ON public\.tenant_encryption_keys FOR EACH ROW/);
+    expect(trigger!.def).toContain('(new.dek_kcv IS DISTINCT FROM old.dek_kcv)');
+    expect(trigger!.body).toMatch(/RAISE EXCEPTION/);
+  });
+
+  it('no default privileges grant anything to spa_app or PUBLIC (grants are per table)', async () => {
+    // The only default ACL is 010-roles.sh revoking EXECUTE on functions from PUBLIC.
+    const rows = await query(
+      `SELECT a.defaclrole::regrole::text AS role, a.defaclobjtype AS type,
+              CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END AS grantee,
+              e.privilege_type AS privilege
+         FROM pg_default_acl a, aclexplode(a.defaclacl) e ORDER BY 1, 2, 3, 4`,
+    );
+    expect(rows).toEqual([
+      { role: 'spa_migrator', type: 'f', grantee: 'spa_migrator', privilege: 'EXECUTE' },
+    ]);
   });
 
   it.each(TABLES)('%s: query without tenant context fails on a fresh connection', async (table) => {
@@ -157,6 +277,8 @@ describe('migration 0000: tenants and branches', () => {
       [
         'branches.created_at',
         'branches.updated_at',
+        'tenant_encryption_keys.created_at',
+        'tenant_encryption_keys.updated_at',
         'tenants.created_at',
         'tenants.updated_at',
       ].map((col) => ({ col, data_type: 'timestamp with time zone' })),
@@ -177,6 +299,25 @@ describe('migration 0000: tenants and branches', () => {
       tx.insert(schema.branches).values({ tenantId: missing, name: 'x' }),
     );
     expect(await sqlState(insert)).toBe('23503');
+  });
+
+  it('tenant_encryption_keys: tenant-leading unique keys and composite FK to tenants', async () => {
+    const rows = await query(
+      `SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint
+        WHERE conrelid = 'public.tenant_encryption_keys'::regclass AND contype IN ('u', 'f')
+        ORDER BY conname`,
+    );
+    expect(rows).toEqual([
+      {
+        conname: 'tenant_encryption_keys_tenant_fk',
+        def: 'FOREIGN KEY (tenant_id, tenant_id) REFERENCES tenants(tenant_id, id)',
+      },
+      { conname: 'tenant_encryption_keys_tenant_id_id_key', def: 'UNIQUE (tenant_id, id)' },
+      {
+        conname: 'tenant_encryption_keys_tenant_id_key_version_key',
+        def: 'UNIQUE (tenant_id, key_version)',
+      },
+    ]);
   });
 
   it('rejects writing a row for another tenant (WITH CHECK)', async () => {
@@ -250,5 +391,215 @@ describe('migration journal', () => {
     const sqlFiles = readdirSync(dir).filter((f) => f.endsWith('.sql'));
     expect(journal.entries.length).toBeGreaterThan(0);
     expect(journalProblems(journal.entries, sqlFiles)).toEqual([]);
+  });
+});
+
+// A FOREIGN KEY added to an existing table (ADD CONSTRAINT ... FOREIGN KEY, ADD FOREIGN KEY, or
+// ADD COLUMN ... REFERENCES) makes PostgreSQL validate it with a query on the referenced table. If
+// that table has FORCE RLS (tenants, branches, every tenant table) the policy fails without tenant
+// context (42704): declare the FK inside CREATE TABLE instead (see the header of
+// src/db/schema/index.ts). The FORCE RLS set comes from the catalog after migrating. 0000 is
+// grandfathered: it adds branches_tenant_fk while both tables are new and empty, before FORCE RLS,
+// and is already applied.
+const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
+  '0000_tenants_branches.sql': ['branches_tenant_fk'],
+};
+
+/**
+ * The statements of `text` split on `;` outside comments, quotes and dollar quotes, followed (in
+ * place of each dollar-quoted body, e.g. a DO block) by the statements inside that body.
+ */
+function sqlStatements(text: string): string[] {
+  const out: string[] = [];
+  let current = '';
+  let i = 0;
+  const dollarTag = /\$(?:[A-Za-z_]\w*)?\$/y;
+  while (i < text.length) {
+    dollarTag.lastIndex = i;
+    const tag = dollarTag.exec(text)?.[0];
+    if (text.startsWith('--', i) || text.startsWith('/*', i)) {
+      const close = text.startsWith('--', i) ? '\n' : '*/';
+      const end = text.indexOf(close, i + 2);
+      i = end < 0 ? text.length : end + close.length;
+      current += ' ';
+    } else if (text[i] === "'" || text[i] === '"') {
+      let j = i + 1; // a doubled quote is an escaped quote
+      while (j < text.length && !(text[j] === text[i] && text[j + 1] !== text[i])) {
+        j += text[j] === text[i] ? 2 : 1;
+      }
+      current += text.slice(i, j + 1);
+      i = j + 1;
+    } else if (tag) {
+      const end = text.indexOf(tag, i + tag.length);
+      out.push(...sqlStatements(text.slice(i + tag.length, end < 0 ? text.length : end)));
+      current += ' $$ ';
+      i = end < 0 ? text.length : end + tag.length;
+    } else if (text[i] === ';') {
+      out.push(current);
+      current = '';
+      i += 1;
+    } else {
+      current += text[i];
+      i += 1;
+    }
+  }
+  out.push(current);
+  return out.filter((statement) => statement.trim() !== '');
+}
+
+/** `REFERENCES <table>`, optionally quoted and schema-qualified: [schema, table]. */
+const REFERENCES = /\bREFERENCES\s+(?:"?([\w$]+)"?\s*\.\s*)?"?([\w$]+)"?/gi;
+
+/**
+ * One entry per ALTER TABLE statement (top level or inside a dollar-quoted body) that references a
+ * public table in `forceRls`: the constraint name, else `column <name>` for ADD COLUMN ...
+ * REFERENCES, else `<unnamed>`.
+ */
+function alterTableFksTo(migrationSql: string, forceRls: ReadonlySet<string>): string[] {
+  return sqlStatements(migrationSql).flatMap((fragment) => {
+    const at = /\bALTER\s+TABLE\b/i.exec(fragment);
+    if (!at) return [];
+    const statement = fragment.slice(at.index);
+    const hit = [...statement.matchAll(REFERENCES)].some(
+      ([, schema, table]) =>
+        (schema === undefined || schema.toLowerCase() === 'public') &&
+        forceRls.has(table!.toLowerCase()),
+    );
+    if (!hit) return [];
+    const constraint = /\bADD\s+CONSTRAINT\s+"?([\w$]+)"?/i.exec(statement)?.[1];
+    const column =
+      /\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"?(?!CONSTRAINT\b|FOREIGN\b)([\w$]+)"?\s+\w/i.exec(
+        statement,
+      )?.[1];
+    return [constraint ?? (column ? `column ${column}` : '<unnamed>')];
+  });
+}
+
+describe('migration SQL: foreign keys to FORCE RLS tables', () => {
+  const forceRls = new Set(['tenants', 'branches']);
+  it.each([
+    {
+      name: 'ALTER TABLE ... ADD CONSTRAINT',
+      sql: 'ALTER TABLE "x" ADD CONSTRAINT "x_tenant_fk" FOREIGN KEY ("tenant_id","tenant_id") REFERENCES "public"."tenants"("tenant_id","id");',
+      found: ['x_tenant_fk'],
+    },
+    {
+      name: 'lower case, unquoted, multi-line',
+      sql: 'alter table x\n  add constraint x_fk foreign key (tenant_id) references tenants (id);',
+      found: ['x_fk'],
+    },
+    {
+      name: 'inside CREATE TABLE',
+      sql: 'CREATE TABLE "x" ("tenant_id" uuid, CONSTRAINT "x_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id"));',
+      found: [],
+    },
+    {
+      name: 'ALTER TABLE FK to another table',
+      sql: 'ALTER TABLE "x" ADD CONSTRAINT "x_b_fk" FOREIGN KEY ("b") REFERENCES "public"."tenants_x"("id");',
+      found: [],
+    },
+    {
+      name: 'ADD COLUMN ... REFERENCES',
+      sql: 'ALTER TABLE x ADD COLUMN tenant_id uuid NOT NULL REFERENCES tenants(id);',
+      found: ['column tenant_id'],
+    },
+    {
+      name: 'ADD COLUMN IF NOT EXISTS, quoted, no column list',
+      sql: 'ALTER TABLE "x" ADD COLUMN IF NOT EXISTS "tenant_id" uuid REFERENCES "tenants";',
+      found: ['column tenant_id'],
+    },
+    {
+      name: 'ADD without COLUMN, schema-qualified',
+      sql: 'ALTER TABLE x ADD tenant_id uuid REFERENCES public.tenants (id) ON DELETE CASCADE;',
+      found: ['column tenant_id'],
+    },
+    {
+      name: 'FOREIGN KEY with no column list',
+      sql: 'ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (tenant_id) REFERENCES tenants;',
+      found: ['x_fk'],
+    },
+    {
+      name: 'unnamed ADD FOREIGN KEY, quoted schema with spaces',
+      sql: 'ALTER TABLE x ADD FOREIGN KEY (tenant_id) REFERENCES "public" . "tenants" ("id");',
+      found: ['<unnamed>'],
+    },
+    {
+      name: 'ALTER TABLE ADD COLUMN referencing another table',
+      sql: 'ALTER TABLE x ADD COLUMN b uuid REFERENCES tenants_x(id);',
+      found: [],
+    },
+    {
+      name: 'REFERENCES tenants of another schema',
+      sql: 'ALTER TABLE x ADD COLUMN b uuid REFERENCES other.tenants(id);',
+      found: [],
+    },
+    {
+      name: 'only in a comment',
+      sql: '-- ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (t) REFERENCES tenants (id);\nSELECT 1;',
+      found: [],
+    },
+    {
+      name: 'ALTER TABLE ... REFERENCES branches',
+      sql: 'ALTER TABLE "customers" ADD CONSTRAINT "customers_branch_fk" FOREIGN KEY ("tenant_id","branch_id") REFERENCES "public"."branches"("tenant_id","id");',
+      found: ['customers_branch_fk'],
+    },
+    {
+      name: 'ADD COLUMN ... REFERENCES branches',
+      sql: 'ALTER TABLE x ADD COLUMN branch_id uuid REFERENCES branches;',
+      found: ['column branch_id'],
+    },
+    {
+      name: 'FK to a table without FORCE RLS',
+      sql: 'ALTER TABLE x ADD CONSTRAINT x_y_fk FOREIGN KEY (y) REFERENCES y (id);',
+      found: [],
+    },
+    {
+      name: 'inside a DO block',
+      sql: 'DO $$ BEGIN\n  ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (t) REFERENCES tenants (id);\nEXCEPTION WHEN duplicate_object THEN NULL;\nEND $$;',
+      found: ['x_fk'],
+    },
+    {
+      name: 'inside a tagged DO block with a quoted semicolon, after another statement',
+      sql: "SELECT ';';\nDO $do$ BEGIN RAISE NOTICE 'a;b'; ALTER TABLE x ADD b uuid REFERENCES public.branches(id); END $do$;",
+      found: ['column b'],
+    },
+    {
+      name: 'CREATE TABLE inside a DO block',
+      sql: 'DO $$ BEGIN CREATE TABLE x (t uuid REFERENCES tenants (id)); END $$;',
+      found: [],
+    },
+    {
+      name: 'only in a block comment',
+      sql: '/* ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (t) REFERENCES branches (id); */ SELECT 1;',
+      found: [],
+    },
+  ])('alterTableFksTo: $name', ({ sql, found }) => {
+    expect(alterTableFksTo(sql, forceRls)).toEqual(found);
+  });
+
+  it('apps/api/db/migrations: no FK to a FORCE RLS table added with ALTER TABLE (except 0000)', async () => {
+    const rows = await onFreshConnection((q) =>
+      q(`SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relforcerowsecurity`),
+    );
+    const catalogForceRls = new Set(rows.map((r) => r.relname as string));
+    expect([...catalogForceRls]).toEqual(expect.arrayContaining([...TABLES]));
+    const dir = new URL('../../db/migrations/', import.meta.url);
+    const files = readdirSync(dir).filter((f) => f.endsWith('.sql'));
+    expect(files.length).toBeGreaterThan(0);
+    const found = Object.fromEntries(
+      files.map((f) => [
+        f,
+        alterTableFksTo(readFileSync(new URL(f, dir), 'utf8'), catalogForceRls),
+      ]),
+    );
+    const unexpected = Object.entries(found).flatMap(([f, names]) =>
+      names.filter((n) => !ALTER_FK_TO_FORCE_RLS_ALLOWED[f]?.includes(n)).map((n) => `${f}: ${n}`),
+    );
+    expect(unexpected).toEqual([]);
+    // The exception list must not outlive what it exempts.
+    for (const [f, names] of Object.entries(ALTER_FK_TO_FORCE_RLS_ALLOWED)) {
+      expect(found[f]).toEqual(names);
+    }
   });
 });
