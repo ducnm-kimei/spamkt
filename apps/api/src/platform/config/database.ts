@@ -18,14 +18,16 @@ export interface DatabaseConfig {
 
 type Env = Record<string, string | undefined>;
 
-/** TCP port, digits only: "5432abc", "1e3", " 5432" and "0x10" are refused (no Number() coercion). */
-const portSchema = z
+/** TCP port, digits only: "5432abc", "1e3", " 5432" and "0x10" are refused (no Number() coercion).
+ * Shared with the other service settings (REDIS_PORT in config.module.ts). */
+export const portSchema = z
   .string()
   .regex(/^\d{1,5}$/)
   .transform(Number)
   .pipe(z.number().int().min(1).max(65_535));
 
-const required = z.string().trim().min(1);
+/** A non-blank value, trimmed (hosts, names). */
+export const required = z.string().trim().min(1);
 const location = z.object({
   DB_HOST: required,
   DB_PORT: portSchema,

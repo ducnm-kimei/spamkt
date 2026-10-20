@@ -1,0 +1,18 @@
+# Opt-in dev Web Push (VAPID) for the S0-11 push check (README "Kiểm tra push"). Not loaded by
+# default: enable it with COMPOSE_FILE=compose.yaml:compose.push.yaml in .env, then `make up`.
+# Without it api gets no PUSH_* variable and no secret mount, and starts without push.
+# Only api receives anything; the private key reaches it ONLY as the Compose secret below (never an
+# environment value, never in a build context). PUSH_VAPID_PRIVATE_KEY_HOST_FILE must be an absolute
+# path OUTSIDE the repository, written in full (.env does not expand `~`); .gitignore/.dockerignore
+# also exclude the documented key names (vapid-dev/, *.vapid.key).
+services:
+  api:
+    environment:
+      PUSH_VAPID_PUBLIC_KEY: ${PUSH_VAPID_PUBLIC_KEY:-}
+      PUSH_VAPID_SUBJECT: ${PUSH_VAPID_SUBJECT:-}
+      PUSH_VAPID_PRIVATE_KEY_FILE: /run/secrets/push_vapid_private_key
+    secrets: [push_vapid_private_key]
+
+secrets:
+  push_vapid_private_key:
+    file: ${PUSH_VAPID_PRIVATE_KEY_HOST_FILE:?set PUSH_VAPID_PRIVATE_KEY_HOST_FILE in .env (absolute path outside the repo, README "Kiểm tra push")}
