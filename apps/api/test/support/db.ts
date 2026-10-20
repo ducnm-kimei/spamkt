@@ -54,3 +54,41 @@ export function spyPoolErrorListener() {
     on.mock.calls.find(([event]) => event === 'error')?.[1] as ((e: Error) => void) | undefined;
   return { listener, restore: () => on.mockRestore() };
 }
+
+/** Counters of the next pg.Pool created (spied through Pool#on; the pool itself is not exposed). */
+export function spyPoolCounts() {
+  const on = vi.spyOn(pg.Pool.prototype, 'on');
+  const pool = () => on.mock.contexts.find((c) => c instanceof pg.Pool) as pg.Pool | undefined;
+  return {
+    counts: () => {
+      const p = pool();
+      return p && { total: p.totalCount, idle: p.idleCount, waiting: p.waitingCount };
+    },
+    restore: () => on.mockRestore(),
+  };
+}
+
+/** Makes `new pg.Client(...)` throw `message` (a failing connection setup) until restored. */
+export function failClientConstruction(message: string) {
+  const spy = vi.spyOn(pg, 'Client').mockImplementation(function () {
+    throw new Error(message);
+  } as never);
+  return { calls: () => spy.mock.calls.length, restore: () => spy.mockRestore() };
+}
+
+/** Records the SQL text and values of every pg.Client query; `stall` makes a matching text hang. */
+export function spyClientQueries(stall?: string) {
+  const original = pg.Client.prototype.query;
+  const calls: { text: string; values: unknown }[] = [];
+  const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (
+    this: pg.Client,
+    ...args: unknown[]
+  ) {
+    const config = args[0] as string | { text: string; values?: unknown };
+    const text = typeof config === 'string' ? config : config.text;
+    calls.push({ text, values: typeof config === 'string' ? args[1] : config.values });
+    if (text === stall) return new Promise(() => undefined);
+    return (original as (...a: unknown[]) => unknown).apply(this, args);
+  } as never);
+  return { calls, restore: () => spy.mockRestore() };
+}
