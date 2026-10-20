@@ -90,10 +90,15 @@ export async function main({
     // and via both 127.0.0.1 and ::1 inside this one.
     await app.listen(port);
   } catch (error) {
-    // Error type and code (and those of its causes) only, plus a ConfigError's variable names (never values).
-    // Its own fatal-level logger: visible whatever LOG_LEVEL says; pino flushes it on exit.
-    const variables = error instanceof ConfigError ? [...error.missing, ...error.invalid] : [];
-    createLogger('fatal', destination).fatal(LOG.startupFailed, { err: error, variables });
+    // Error type and code (and those of its causes) only, plus a ConfigError's variable names and
+    // fixed reasons (never values). Its own fatal-level logger: visible whatever LOG_LEVEL says;
+    // pino flushes it on exit.
+    const config = error instanceof ConfigError ? error : undefined;
+    createLogger('fatal', destination).fatal(LOG.startupFailed, {
+      err: error,
+      variables: config === undefined ? [] : [...config.missing, ...config.invalid],
+      reasons: config?.reasons,
+    });
     if (app !== undefined) {
       let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<void>((resolve) => {

@@ -31,6 +31,22 @@ const MESSAGES = new Set<unknown>(Object.values(LOG));
 export const LOG_EVENTS = ['request.aborted', 'request.failed'] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 const EVENTS = new Set<unknown>(LOG_EVENTS);
+/** Every reason a configuration error may give for one variable (the `reasons` field): fixed text
+ * naming variables only, never a value, path or fs error. Add new reasons here. */
+export const LOG_CONFIG_REASONS = [
+  'production accepts only CRYPTO_MASTER_KEY_FILE',
+  'only PUSH_VAPID_PRIVATE_KEY_FILE is accepted',
+  'must be mailto:<address> or an https:// URL',
+  'must not contain credentials',
+  'must name a public host, not localhost, a reserved or local name or an IP address',
+  'set PUSH_VAPID_PRIVATE_KEY_HOST_FILE in .env and enable compose.push.yaml',
+  'unreadable: missing, not a regular file or too large',
+  'not a 32-byte base64url key',
+  'not a P-256 private key',
+  'does not match PUSH_VAPID_PUBLIC_KEY',
+] as const;
+export type LogConfigReason = (typeof LOG_CONFIG_REASONS)[number];
+const CONFIG_REASONS = new Set<unknown>(LOG_CONFIG_REASONS);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A request id is a UUID (any version): a client `X-Request-Id` that is not one (a phone, free
@@ -145,6 +161,8 @@ export interface LogFields {
   count?: number;
   /** Names of environment variables (a configuration error), never their values. */
   variables?: readonly string[];
+  /** Why some of those variables were refused: name -> one of LOG_CONFIG_REASONS (never a value). */
+  reasons?: Readonly<Record<string, LogConfigReason>>;
   /** Any thrown value: logged as errorFields(). */
   err?: unknown;
 }
@@ -170,6 +188,15 @@ const RULES: Record<keyof LogFields, (v: unknown) => unknown> = {
       .slice(0, 20)
       .filter((n) => typeof n === 'string' && ENV_NAME.test(n) && fewDigits(n));
     return names.length > 0 ? names : undefined;
+  },
+  reasons: (v) => {
+    if (!isPlainObject(v)) return undefined;
+    const out: Record<string, unknown> = {};
+    for (const name of Object.keys(v).slice(0, 20)) {
+      const reason = read(v, name);
+      if (ENV_NAME.test(name) && fewDigits(name) && CONFIG_REASONS.has(reason)) out[name] = reason;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
   },
   err: (v) => (v === undefined ? undefined : errorFields(v)),
 };

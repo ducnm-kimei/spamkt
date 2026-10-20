@@ -25,6 +25,7 @@
 // process lifetime and JS strings cannot be zeroed.
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { z } from 'zod';
+import type { LogConfigReason } from '@spamkt/logger';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -46,7 +47,7 @@ export type CryptoConfigResult =
       readonly invalid: string[];
       /** Groups of variables of which exactly one must be set, but none is. */
       /** Why a variable is invalid, when the name alone does not say it (never a value). */
-      readonly reasons: Readonly<Record<string, string>>;
+      readonly reasons: Readonly<Record<string, LogConfigReason>>;
     };
 
 export const MASTER_KEY_BYTES = 32;
@@ -86,8 +87,11 @@ function copyKey(source: Uint8Array): Buffer {
   return copy;
 }
 
-/** Reads a small secret file; undefined on any failure, so no fs message or path is propagated. */
-function readKeyFile(path: string): string | undefined {
+/**
+ * Reads a small secret file; undefined on any failure, so no fs message or path is propagated.
+ * Shared with push.ts (VAPID private key).
+ */
+export function readSecretFile(path: string): string | undefined {
   let fd: number | undefined;
   const buffer = Buffer.alloc(MAX_KEY_FILE_BYTES + 1);
   try {
@@ -127,7 +131,7 @@ function decodeKey(raw: string, production: boolean): Buffer | undefined {
 export function parseCryptoConfig(env: Env, production: boolean): CryptoConfigResult {
   const missing: string[] = [];
   const invalid: string[] = [];
-  const reasons: Record<string, string> = {};
+  const reasons: Record<string, LogConfigReason> = {};
 
   let masterKeyVersion = 1;
   if (env[VERSION] !== undefined) {
@@ -150,7 +154,7 @@ export function parseCryptoConfig(env: Env, production: boolean): CryptoConfigRe
     key = decodeKey(inline, production);
     if (key === undefined) invalid.push(KEY);
   } else if (file !== undefined) {
-    const text = readKeyFile(file);
+    const text = readSecretFile(file);
     key = text === undefined ? undefined : decodeKey(text, production);
     if (key === undefined) invalid.push(KEY_FILE);
   } else if (production) {
