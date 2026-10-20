@@ -50,7 +50,8 @@ export const DEFAULT_HOLD_MS = 120_000;
 export const DEFAULT_SENT_TTL_MS = 10 * 60_000;
 export const DEFAULT_MAX_ENTRIES = 1_000;
 
-type Sent = { externalMessageId: string; origin: PendingSend['origin']; at: number };
+/** `peer`: the other key stored for the same send (msgId ↔ cliMsgId); the first match consumes it. */
+type Sent = { externalMessageId: string; origin: PendingSend['origin']; at: number; peer?: string };
 type Held = { message: InboundMessage; at: number };
 type Thread = Pick<PendingSend, 'channelAccountId' | 'threadType' | 'threadId'>;
 
@@ -63,6 +64,24 @@ const threadKey = (t: Thread) => `${t.channelAccountId}\u0000${t.threadType}\u00
 
 const cliKey = (t: Thread, cliMsgId: string) =>
   key(t.channelAccountId, `${t.threadType}\u0000${t.threadId}\u0000${cliMsgId}`, 'cli');
+
+/** Only the identity fields, never text, quote or other tenant content (owner 3(a)(v)). */
+const identity = (s: PendingSend): PendingSend => ({
+  channelAccountId: s.channelAccountId,
+  externalMessageId: s.externalMessageId,
+  origin: s.origin,
+  threadType: s.threadType,
+  threadId: s.threadId,
+});
+
+/** NaN, 0, negative, fractional or Infinity would hold messages forever or match nothing. */
+function positiveInt(name: string, value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new RangeError(`EchoCorrelator: ${name} must be a finite positive integer`);
+  }
+  return value;
+}
 
 /** Maps iterate in insertion order, so the first keys are the oldest. */
 function trim<V>(map: Map<string, V>, max: number): void {
@@ -87,32 +106,47 @@ export class EchoCorrelator {
 
   constructor(options: EchoCorrelatorOptions = {}) {
     this.now = options.monotonicNow ?? (() => performance.now());
-    this.sendTimeoutMs = options.sendTimeoutMs ?? DEFAULT_SEND_TIMEOUT_MS;
-    this.holdMs = Math.max(options.holdMs ?? DEFAULT_HOLD_MS, this.sendTimeoutMs);
-    this.sentTtlMs = options.sentTtlMs ?? DEFAULT_SENT_TTL_MS;
-    this.maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
+    this.sendTimeoutMs = positiveInt(
+      'sendTimeoutMs',
+      options.sendTimeoutMs,
+      DEFAULT_SEND_TIMEOUT_MS,
+    );
+    const holdMs = positiveInt('holdMs', options.holdMs, DEFAULT_HOLD_MS);
+    this.holdMs = Math.max(holdMs, this.sendTimeoutMs);
+    this.sentTtlMs = positiveInt('sentTtlMs', options.sentTtlMs, DEFAULT_SENT_TTL_MS);
+    this.maxEntries = positiveInt('maxEntries', options.maxEntries, DEFAULT_MAX_ENTRIES);
   }
 
   /** Call right before handing the command to the SDK. */
   begin(send: PendingSend): void {
     const k = key(send.channelAccountId, send.externalMessageId);
     this.inFlight.delete(k);
-    this.inFlight.set(k, { ...send, at: this.now() });
+    this.inFlight.set(k, { ...identity(send), at: this.now() });
     trim(this.inFlight, this.maxEntries);
   }
 
-  /** The send returned its ids. Returns held messages that can now be emitted (matched or not). */
+  /**
+   * The send returned its ids. Returns held messages that can now be emitted (matched or not).
+   * Thread and origin come from the entry recorded at `begin`; `send` is only a fallback once that
+   * entry expired (owner 3(a)(iv)).
+   */
   complete(send: PendingSend, ids: SentIds): InboundMessage[] {
-    const { channelAccountId: acc, externalMessageId, origin } = send;
-    this.inFlight.delete(key(acc, externalMessageId));
-    // cliMsgId is a client timestamp (Date.now()): only a fallback when no msgId was returned, scoped
-    // to the thread and consumed by its first match (see `match`).
-    const k = ids.externalEventId
-      ? key(acc, ids.externalEventId, 'msg')
-      : ids.cliMsgId && cliKey(send, ids.cliMsgId);
-    if (k) {
+    const k0 = key(send.channelAccountId, send.externalMessageId);
+    const pending = this.inFlight.get(k0) ?? identity(send);
+    this.inFlight.delete(k0);
+    const { channelAccountId: acc, externalMessageId, origin } = pending;
+    // Both keys are kept (owner 3(a)(iii)): cliMsgId, a client timestamp scoped to the thread, still
+    // matches an echo whose msgId differs from the returned one. The first match consumes the peer.
+    const msgK = ids.externalEventId ? key(acc, ids.externalEventId, 'msg') : null;
+    const cliK = ids.cliMsgId ? cliKey(pending, ids.cliMsgId) : null;
+    const at = this.now();
+    for (const [k, peer] of [
+      [msgK, cliK],
+      [cliK, msgK],
+    ] as const) {
+      if (!k) continue;
       this.sent.delete(k);
-      this.sent.set(k, { externalMessageId, origin, at: this.now() });
+      this.sent.set(k, { externalMessageId, origin, at, ...(peer ? { peer } : {}) });
     }
     trim(this.sent, this.maxEntries);
     return this.sweep();
@@ -202,15 +236,21 @@ export class EchoCorrelator {
     const { channelAccountId: acc, externalEventId, cliMsgId } = message;
     const msgKey = key(acc, externalEventId, 'msg');
     const cli = cliMsgId ? cliKey(message, cliMsgId) : null;
-    let sent = this.sent.get(msgKey);
-    const byCli = !sent && cli ? this.sent.get(cli) : undefined;
-    if (byCli && cli) {
-      // Consumed: a second message with this cliMsgId is not ours; this msgId stays ours (replays).
-      this.sent.delete(cli);
-      this.sent.set(msgKey, byCli);
-      sent = byCli;
-    }
+    const byMsg = this.sent.get(msgKey);
+    const byCli = !byMsg && cli ? this.sent.get(cli) : undefined;
+    const sent = byMsg ?? byCli;
     if (!sent) return null;
+    // One send, one echo: the peer key is consumed, a second message with it is not ours. The
+    // matched msgId stays ours (catch-up replays).
+    if (sent.peer && this.sent.get(sent.peer)?.externalMessageId === sent.externalMessageId) {
+      this.sent.delete(sent.peer);
+    }
+    if (byCli && cli) this.sent.delete(cli);
+    this.sent.set(msgKey, {
+      externalMessageId: sent.externalMessageId,
+      origin: sent.origin,
+      at: sent.at,
+    });
     const { origin, externalMessageId } = sent;
     return { ...message, direction: 'outbound', origin, externalMessageId };
   }

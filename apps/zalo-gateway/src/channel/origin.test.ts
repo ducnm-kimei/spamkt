@@ -100,15 +100,31 @@ describe('EchoCorrelator', () => {
     ).toEqual([['m-echo', 'staff', SEND_1]]);
   });
 
-  it('a cliMsgId hit with a different msgId than our send returned is not ours', () => {
-    correlator.begin(send());
-    expect(correlator.accept(msg('m-phone', { cliMsgId: 'cli-1' }))).toEqual([]);
-    expect(
-      origins(correlator.complete(send(), { externalEventId: 'm-1', cliMsgId: 'cli-1' })),
-    ).toEqual([['m-phone', 'other_device', null]]);
-    expect(origins(correlator.accept(msg('m-1', { cliMsgId: 'cli-1' })))).toEqual([
-      ['m-1', 'staff', SEND_1],
-    ]);
+  describe('a result with both msgId and cliMsgId keeps both keys (owner 3(a)(iii))', () => {
+    it('an echo whose msgId differs from the returned one still matches by cliMsgId', () => {
+      correlator.begin(send());
+      expect(correlator.accept(msg('m-echo', { cliMsgId: 'cli-1' }))).toEqual([]);
+      expect(
+        origins(correlator.complete(send(), { externalEventId: 'm-1', cliMsgId: 'cli-1' })),
+      ).toEqual([['m-echo', 'staff', SEND_1]]);
+      // One send, one echo: the returned msgId was consumed with it; the echo's msgId stays ours.
+      expect(origins(correlator.accept(msg('m-1')))).toEqual([['m-1', 'other_device', null]]);
+      expect(origins(correlator.accept(msg('m-echo')))).toEqual([['m-echo', 'staff', SEND_1]]);
+    });
+
+    it('a msgId match consumes the cliMsgId key; replays of that msgId stay ours', () => {
+      correlator.begin(send());
+      correlator.complete(send(), { externalEventId: 'm-1', cliMsgId: 'cli-1' });
+      expect(origins(correlator.accept(msg('m-1', { cliMsgId: 'cli-1' })))).toEqual([
+        ['m-1', 'staff', SEND_1],
+      ]);
+      expect(origins(correlator.accept(msg('m-other', { cliMsgId: 'cli-1' })))).toEqual([
+        ['m-other', 'other_device', null],
+      ]);
+      expect(origins(correlator.accept(msg('m-1', { cliMsgId: 'cli-1' })))).toEqual([
+        ['m-1', 'staff', SEND_1],
+      ]);
+    });
   });
 
   it("the cliMsgId fallback is scoped to the send's thread", () => {
@@ -499,6 +515,71 @@ describe('EchoCorrelator', () => {
       expect(
         origins(correlator.complete(send(SEND_1, ACCOUNT_A), { externalEventId: 'm-1' })),
       ).toEqual([['m-1', 'staff', SEND_1]]);
+    });
+  });
+
+  describe('constructor options are validated (owner 3(a)(ii))', () => {
+    const bad = [Number.NaN, 0, -1, Number.POSITIVE_INFINITY, 1.5];
+    for (const name of ['sendTimeoutMs', 'holdMs', 'sentTtlMs', 'maxEntries'] as const) {
+      it.each(bad)(`${name} = %s throws at construction`, (value) => {
+        expect(() => new EchoCorrelator({ [name]: value })).toThrow(RangeError);
+      });
+    }
+
+    it('accepts positive integers and the defaults', () => {
+      expect(() => new EchoCorrelator()).not.toThrow();
+      expect(
+        () => new EchoCorrelator({ sendTimeoutMs: 1, holdMs: 1, sentTtlMs: 1, maxEntries: 1 }),
+      ).not.toThrow();
+    });
+  });
+
+  describe('complete() uses the send recorded at begin() (owner 3(a)(iv))', () => {
+    it('a mismatched thread/origin passed to complete() does not change the correlation', () => {
+      correlator.begin(send(SEND_1, ACCOUNT_A, 'campaign'));
+      expect(correlator.accept(msg('m-1', { cliMsgId: 'cli-1' }))).toEqual([]);
+      const wrong = send(SEND_1, ACCOUNT_A, 'staff', 'uid-customer-2', 'group');
+      expect(
+        origins(correlator.complete(wrong, { externalEventId: null, cliMsgId: 'cli-1' })),
+      ).toEqual([['m-1', 'campaign', SEND_1]]);
+    });
+
+    it('after the begin() entry expired, the passed send is the fallback', () => {
+      correlator.begin(send(SEND_1, ACCOUNT_A, 'campaign'));
+      clock += DEFAULT_SEND_TIMEOUT_MS;
+      correlator.sweep();
+      correlator.complete(send(SEND_1, ACCOUNT_A, 'staff'), { externalEventId: 'm-1' });
+      expect(origins(correlator.accept(msg('m-1')))).toEqual([['m-1', 'staff', SEND_1]]);
+    });
+  });
+
+  describe('begin() keeps identity fields only (owner 3(a)(v))', () => {
+    it('stored entries never hold message text, quote or tenant content', () => {
+      const command = {
+        ...send(),
+        tenantId: TENANT,
+        text: 'secret customer text',
+        quoteMsgId: 'q-1',
+        attachment: { url: 'https://example.invalid/a.jpg' },
+      };
+      correlator.begin(command);
+      correlator.begin({ ...command, externalMessageId: SEND_2 });
+      correlator.complete({ ...command, externalMessageId: SEND_2 }, { externalEventId: 'm-2' });
+      const inFlight = [...correlator['inFlight'].values()];
+      expect(inFlight).toHaveLength(1);
+      for (const entry of inFlight) {
+        expect(Object.keys(entry).sort()).toEqual(
+          [
+            'at',
+            'channelAccountId',
+            'externalMessageId',
+            'origin',
+            'threadId',
+            'threadType',
+          ].sort(),
+        );
+      }
+      expect(JSON.stringify([...correlator['sent'].values()])).not.toMatch(/secret|q-1|example/);
     });
   });
 });
