@@ -1,0 +1,25 @@
+{
+  "name": "@spamkt/logger",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Allowlist JSON logger (pino): declared fields only, errors as type and code only",
+  "type": "module",
+  "exports": {
+    ".": {
+      "@spamkt/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run --config ../../vitest.config.ts --project @spamkt/logger"
+  },
+  "dependencies": {
+    "pino": "^10.4.0"
+  }
+}

@@ -143,8 +143,10 @@ if (isDirectRun(process.argv[1], import.meta.url)) {
   const webRoot = resolve(process.argv[2] ?? fileURLToPath(new URL('..', import.meta.url)));
   const { files, hits } = findRawColors(webRoot);
   for (const { where, value } of hits) {
+    // eslint-disable-next-line no-console -- the make web-check CLI: its report is its output
     console.error(`${where}: raw colour ${value}; use a theme token from ${TOKEN_FILE}`);
   }
+  // eslint-disable-next-line no-console -- the make web-check CLI: its report is its output
   console.log(`check-tokens: scanned ${files} file(s), found ${hits.length} raw colour(s)`);
   if (files === 0 || hits.length > 0) process.exit(1);
 }

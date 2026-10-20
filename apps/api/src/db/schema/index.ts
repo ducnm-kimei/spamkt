@@ -5,13 +5,21 @@
 //   - RLS enabled with the tenant_isolation policy (below), so drizzle-kit's snapshot matches the
 //     database. FORCE RLS and the GRANTs to spa_app are not expressible here: they are added by
 //     hand to the generated migration SQL, in the same file as CREATE TABLE.
+//   - A foreign key to any FORCE RLS table (tenants, branches, ...) must be declared inside CREATE
+//     TABLE in the migration SQL, never as ALTER TABLE ... ADD CONSTRAINT (which drizzle-kit emits:
+//     move it by hand, same name). Adding a FK to an existing table makes PostgreSQL validate it
+//     with a query on the referenced table, whose FORCE RLS policy fails without tenant context
+//     (42704). test/db/migration.test.ts enforces this for every migration file, DO blocks
+//     included (0000 is grandfathered). Owner decision 20/10 on #39.
 //
 // updated_at: set by the database on INSERT, and by Drizzle's $onUpdate on every UPDATE built with
 // Drizzle. Raw SQL updates must set it themselves; there is no trigger.
 import { sql } from 'drizzle-orm';
 import {
   check,
+  customType,
   foreignKey,
+  integer,
   pgPolicy,
   pgTable,
   text,
@@ -80,6 +88,46 @@ export const branches = pgTable(
     unique('branches_tenant_id_id_key').on(t.tenantId, t.id),
     foreignKey({
       name: 'branches_tenant_fk',
+      columns: [t.tenantId, t.tenantId],
+      foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// PostgreSQL bytea as a Node Buffer (pg returns bytea columns as Buffer).
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
+
+// Tenant data-encryption keys (architecture.md §8 decision 8, CLAUDE.md invariant 7). One row per
+// DEK version of a tenant: versions start at 1 and only grow, and every version is kept so older
+// ciphertext stays decryptable. wrapped_dek_enc is the DEK wrapped (AES-256-GCM, S0-06c) by the
+// master key of master_key_version; master_key_kcv is that master key's key check value
+// (keyCheckValue in platform/crypto/key-provider.ts: 8 bytes as hex, not secret), so a master key
+// replaced under an unchanged version is reported as a mismatch instead of a GCM failure.
+// dek_kcv (dekCheckValue of the plain DEK) is immutable (no UPDATE grant, trigger; owner 4b on #39).
+// Written only through platform/crypto/tenant-key.repository.ts, which serializes new versions.
+export const tenantEncryptionKeys = pgTable(
+  'tenant_encryption_keys',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    keyVersion: integer('key_version').notNull(),
+    masterKeyVersion: integer('master_key_version').notNull(),
+    masterKeyKcv: text('master_key_kcv').notNull(),
+    wrappedDekEnc: bytea('wrapped_dek_enc').notNull(),
+    dekKcv: text('dek_kcv').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    check('tenant_encryption_keys_key_version_positive', sql`${t.keyVersion} > 0`),
+    check('tenant_encryption_keys_master_key_version_positive', sql`${t.masterKeyVersion} > 0`),
+    check('tenant_encryption_keys_master_key_kcv_hex', sql`${t.masterKeyKcv} ~ '^[0-9a-f]{16}$'`),
+    check('tenant_encryption_keys_dek_kcv_hex', sql`${t.dekKcv} ~ '^[0-9a-f]{16}$'`),
+    check('tenant_encryption_keys_wrapped_dek_present', sql`octet_length(${t.wrappedDekEnc}) > 0`),
+    unique('tenant_encryption_keys_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('tenant_encryption_keys_tenant_id_key_version_key').on(t.tenantId, t.keyVersion),
+    foreignKey({
+      name: 'tenant_encryption_keys_tenant_fk',
       columns: [t.tenantId, t.tenantId],
       foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
     }),

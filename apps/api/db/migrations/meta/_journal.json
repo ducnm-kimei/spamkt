@@ -8,6 +8,13 @@
       "when": 1792381229167,
       "tag": "0000_tenants_branches",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1792405780920,
+      "tag": "0001_tenant_encryption_keys",
+      "breakpoints": true
     }
   ]
 }
