@@ -76,6 +76,7 @@ function getPool(): pg.Pool {
     // crash the process; pg already drops that client from the pool. Only the SQLSTATE is logged.
     pool.on('error', (error: Error & { code?: string }) => {
       const line = { service: 'api', msg: 'idle database client error', code: error.code };
+      // eslint-disable-next-line output/no-process-write -- the pool 'error' listener writes only the SQLSTATE; S0-04b (#31) moves it onto the logger
       process.stderr.write(`${JSON.stringify(line)}\n`);
     });
   }
