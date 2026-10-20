@@ -8,11 +8,13 @@ import {
   buildFields,
   createLogger,
   errorFields,
+  type FieldSpec,
   flushLogs,
   isValidRequestId,
   LOG,
   LOG_EVENTS,
   type LogFields,
+  type LogSpec,
   UNMATCHED_ROUTE,
 } from './index.js';
 
@@ -346,6 +348,38 @@ describe('@spamkt/logger', () => {
     expect(Object.values(logger).filter(pinoLike)).toEqual([]);
     expect(() => flushLogs(logger)).not.toThrow();
     expect(() => flushLogs(logger.child({ requestId: randomUUID() }))).not.toThrow();
+  });
+
+  it('a service spec accepts only own rule names and well-formed shapes', () => {
+    const spec = (field: unknown) =>
+      ({ service: 'svc', messages: [], fields: { cookie: field as FieldSpec } }) as const;
+    // Inherited Object.prototype members are not rules: Object(raw) would log the raw value.
+    for (const bad of ['constructor', 'toString', 'hasOwnProperty', '__proto__', 'phone'])
+      expect(() => createLogger('info', capture(), spec(bad))).toThrow('invalid field spec');
+    for (const bad of [null, {}, { int: [5, 1] }, { int: [0, 1.5] }, { int: [0, 900_000_000] }])
+      expect(() => createLogger('info', capture(), spec(bad))).toThrow('invalid field spec');
+    expect(() => createLogger('info', capture(), spec({ oneOf: [{}] }))).toThrow();
+    expect(() => createLogger('info', capture(), spec('code'))).not.toThrow();
+  });
+
+  it('a service { int } range keeps negative values inside it and drops the rest', () => {
+    const out = capture();
+    const log = createLogger('info', out, {
+      service: 'svc',
+      messages: ['svc.done'],
+      fields: { delta: { int: [-50, 50] } },
+    } satisfies LogSpec<'svc.done', { delta?: number }>);
+    for (const delta of [-50, -1, 0, 50, -51, 51, 1.5, Number(PHONE)])
+      log.info('svc.done', { delta });
+    const kept = out.lines.map((l) => (JSON.parse(l) as { delta?: number }).delta);
+    expect(kept).toEqual([-50, -1, 0, 50, undefined, undefined, undefined, undefined]);
+  });
+
+  it('flushLogs takes only a logger', () => {
+    // @ts-expect-error not a logger: it would flush nothing, silently
+    flushLogs({});
+    const svc = createLogger('info', capture(), { service: 'svc', messages: ['m'], fields: {} });
+    expect(() => flushLogs(svc)).not.toThrow();
   });
 
   it('accepts every declared event and nothing else', () => {
