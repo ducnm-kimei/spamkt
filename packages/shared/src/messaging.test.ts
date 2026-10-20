@@ -188,6 +188,19 @@ describe('inbound messages', () => {
     for (const ts of ['2026-10-19T10:00:00+07:00', '2026-10-19T03:00:00Z']) {
       expect(inboundMessageSchema.parse(message({ ts })).ts).toBe('2026-10-19T03:00:00.000Z');
     }
+    // Normalizing must not produce an expanded-year string: out of range → null.
+    expect(inboundMessageSchema.parse(message({ ts: '9999-12-31T23:59:59-23:59' })).ts).toBeNull();
+  });
+
+  it('normalizes receivedAt and status at with a UTC offset; rejects them out of range', () => {
+    const local = '2026-10-19T10:00:01+07:00';
+    expect(inboundMessageSchema.parse(message({ receivedAt: local })).receivedAt).toBe(RECEIVED);
+    const status = { type: 'status', tenantId: TENANT, channelAccountId: ACCOUNT_A };
+    const alert = { ...status, state: 'taken_over', at: local };
+    expect(inboundEventSchema.parse(alert)).toMatchObject({ at: RECEIVED });
+    const far = '9999-12-31T23:59:59-23:59';
+    expect(inboundMessageSchema.safeParse(message({ receivedAt: far })).success).toBe(false);
+    expect(inboundEventSchema.safeParse({ ...alert, at: far }).success).toBe(false);
   });
 
   it.each<[string, Record<string, unknown>]>([
@@ -253,10 +266,24 @@ describe('recall, status and scope', () => {
   };
   const status = { ...scope, reason: null, closeCode: null, lastProbeAt: at, at };
 
-  it('carries isSelf on recalls; coerces 1/0 and true/false strings, else false', () => {
+  it('carries isSelf on recalls; coerces zca flags, else falls back to senderUid', () => {
     expect(inboundEventSchema.parse(recall)).toMatchObject({ type: 'recall', isSelf: true });
-    for (const isSelf of [1, 'true']) {
+    for (const isSelf of [1, 'true', '1', 'TRUE', ' True ']) {
       expect(inboundRecallSchema.parse({ ...recall, isSelf }).isSelf).toBe(true);
+    }
+    for (const isSelf of ['0', 'FALSE']) {
+      const own = { ...recall, isSelf, selfUid: 'uid-spa' };
+      expect(inboundRecallSchema.parse(own).isSelf).toBe(false);
+    }
+    // Missing or unrecognized: the spa's own uid as sender means the spa recalled it.
+    for (const isSelf of [undefined, 'yes']) {
+      const own = { ...recall, isSelf, selfUid: 'uid-spa' };
+      expect(inboundRecallSchema.parse(own)).not.toHaveProperty('selfUid');
+      expect(inboundRecallSchema.parse(own).isSelf).toBe(true);
+      expect(inboundRecallSchema.parse({ ...own, senderUid: 'uid-khach' }).isSelf).toBe(false);
+      expect(inboundRecallSchema.parse({ ...own, senderUid: null, selfUid: null }).isSelf).toBe(
+        false,
+      );
     }
     for (const isSelf of [undefined, null, 0, 'false', 2, 'yes', {}]) {
       expect(inboundEventSchema.parse({ ...recall, isSelf })).toMatchObject({
@@ -379,6 +406,12 @@ describe('recall, status and scope', () => {
       'http://169.254.169.254/latest/meta-data/',
       'http://cdn.example.test/p.jpg',
       'data:image/png;base64,AAAA',
+      'https://169.254.169.254/latest',
+      'https://2130706433/',
+      'https://[::1]/x',
+      'https://localhost:6379/',
+      'https://LOCALHOST./',
+      'https://redis.localhost/',
     ]) {
       expect(mediaRefSchema.safeParse({ ...ref, href }).success).toBe(false);
     }
@@ -422,7 +455,8 @@ describe('send commands and results', () => {
     expect(failed('blocked', false)).toBe(true);
     expect(failed('temporary', true)).toBe(true);
     // A NON_RETRYABLE error is never retried: an inconsistent flag is normalized, not rejected.
-    for (const error of ['blocked', 'invalid_recipient']) {
+    // `unknown` is ambiguous (the send may have reached the customer): reconciled, never retried.
+    for (const error of ['blocked', 'invalid_recipient', 'unknown']) {
       const parsed = sendResultSchema.parse({ status: 'failed', ...base, error, retryable: true });
       expect(parsed).toMatchObject({ status: 'failed', error, retryable: false });
     }
@@ -432,6 +466,14 @@ describe('send commands and results', () => {
     expect(sendResultSchema.parse({ ...sent, externalEventId: null })).toMatchObject({
       status: 'sent',
       externalEventId: null,
+    });
+    // JSON drops undefined keys: a missing msgId or cliMsgId still parses as a `sent` result.
+    const noId: Record<string, unknown> = { ...sent };
+    delete noId.externalEventId;
+    expect(sendResultSchema.parse(noId)).toMatchObject({ externalEventId: null, cliMsgId: null });
+    expect(sendResultSchema.parse({ ...noId, cliMsgId: '1700000000002' })).toMatchObject({
+      externalEventId: null,
+      cliMsgId: '1700000000002',
     });
     expect(sendResultSchema.safeParse({ ...sent, tenantId: undefined }).success).toBe(false);
     expect(sendResultSchema.safeParse({ status: 'sent', ...base }).success).toBe(false);
