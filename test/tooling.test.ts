@@ -83,6 +83,46 @@ describe('zca-js import boundary', () => {
   });
 });
 
+describe('FakeChannel test double boundary', () => {
+  const code =
+    "import { FakeChannel } from '@spamkt/shared/testing';\nexport const c = FakeChannel;\n";
+  const errors = async (filePath: string) => {
+    const [result] = await eslint.lintText(code, { filePath });
+    expect(result?.messages.filter((m) => m.fatal)).toEqual([]);
+    return (result?.messages ?? []).filter((m) => m.ruleId === 'no-restricted-imports');
+  };
+
+  it.each([
+    'apps/api/src/modules/chat/chat.service.ts',
+    'apps/api/src/platform/config/index.ts',
+    'apps/zalo-gateway/src/main.ts',
+    'packages/shared/src/index.ts',
+  ])('rejects it in %s', async (filePath) => {
+    const found = await errors(filePath);
+    expect(found).toHaveLength(1);
+    expect(found[0]?.message).toContain('test files');
+  });
+
+  it.each([
+    'apps/api/src/modules/chat/chat.service.test.ts',
+    'apps/zalo-gateway/src/session/worker.spec.mts',
+    'packages/shared/src/fake-channel.test.ts',
+    'apps/api/test/chat.e2e.ts',
+  ])('allows it in %s', async (filePath) => {
+    expect(await errors(filePath)).toEqual([]);
+  });
+
+  it('keeps the API process.env ban next to it', async () => {
+    const [result] = await eslint.lintText(
+      "import { env } from 'node:process';\nexport { env };\n",
+      {
+        filePath: 'apps/api/src/main.ts',
+      },
+    );
+    expect(result?.messages.map((m) => m.ruleId)).toContain('no-restricted-imports');
+  });
+});
+
 describe('research and build outputs are excluded', () => {
   it.each([
     'docs/research/zca-spike/src/main.ts',

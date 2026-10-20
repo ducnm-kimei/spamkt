@@ -26,6 +26,15 @@ export const ZCA_RESTRICTED_SYNTAX = [
   `TSImportType[source.value=${ZCA}]`,
 ].map((selector) => ({ selector, message: ZCA_MESSAGE }));
 
+// FakeChannel reports every send as `sent` without reaching Zalo: in production code that loses
+// messages silently (invariants 4 and 6). Core rule, so the zca-js / DB options stay untouched.
+const TESTING_IMPORTS = [
+  {
+    name: '@spamkt/shared/testing',
+    message: '@spamkt/shared/testing (FakeChannel) may only be imported in test files.',
+  },
+];
+
 const ENV_MESSAGE =
   'Read configuration through apps/api/src/platform/config (loadApiConfig / API_CONFIG), not process.env.';
 
@@ -190,11 +199,17 @@ export default defineConfig(
     ignores: [`${PLATFORM_DB}/**`],
     rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: true }] },
   },
+  // The test double ban; the API block below re-spreads TESTING_IMPORTS.
+  {
+    files: [ALL_FILES],
+    ignores: TEST_FILES,
+    rules: { 'no-restricted-imports': ['error', { paths: TESTING_IMPORTS }] },
+  },
   // definition-of-done §2: API code reads configuration only through apps/api/src/platform/config.
   // Core rules (not the @typescript-eslint ones above), so the zca-js / DB options stay untouched.
   {
     files: ['apps/api/src/**/*.{ts,mts,cts}'],
-    ignores: ['apps/api/src/platform/config/**', '**/*.test.ts'],
+    ignores: ['apps/api/src/platform/config/**', ...TEST_FILES],
     rules: {
       'no-restricted-properties': [
         'error',
@@ -203,11 +218,14 @@ export default defineConfig(
       'no-restricted-imports': [
         'error',
         {
-          paths: ['process', 'node:process'].map((name) => ({
-            name,
-            importNames: ['env'],
-            message: ENV_MESSAGE,
-          })),
+          paths: [
+            ...TESTING_IMPORTS,
+            ...['process', 'node:process'].map((name) => ({
+              name,
+              importNames: ['env'],
+              message: ENV_MESSAGE,
+            })),
+          ],
         },
       ],
     },

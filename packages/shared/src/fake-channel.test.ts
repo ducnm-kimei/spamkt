@@ -5,6 +5,7 @@ import type {
   InboundMessage,
   MessagingChannel,
   SendCommand,
+  SessionState,
 } from '@spamkt/shared';
 import { FakeChannel, type FakeChannelOptions } from '@spamkt/shared/testing';
 
@@ -13,7 +14,10 @@ const OTHER_TENANT = '0192f0a0-0000-7000-8000-000000000002';
 const ACCOUNT_A = '0192f0a0-0000-7000-8000-00000000000a';
 const ACCOUNT_B = '0192f0a0-0000-7000-8000-00000000000b';
 const MSG_ID = '0192f0a0-0000-7000-8000-0000000000f1';
+const OTHER_MSG_ID = '0192f0a0-0000-7000-8000-0000000000f2';
 const HREF = 'https://cdn.example.test/p.jpg';
+const NOW = '2026-01-01T00:00:00.000Z';
+const CAP = { maxBytes: 1024 };
 
 const scopeA: AccountScope = {
   tenantId: TENANT,
@@ -22,7 +26,10 @@ const scopeA: AccountScope = {
 };
 const scopeB: AccountScope = { ...scopeA, channelAccountId: ACCOUNT_B };
 
-function message(overrides: Partial<InboundMessage> = {}): InboundMessage {
+type Common = Omit<InboundMessage, 'direction' | 'origin' | 'externalMessageId'>;
+
+/** A customer message, built as its union variant literal. */
+function message(overrides: Partial<Common> = {}): InboundMessage {
   return {
     type: 'message',
     tenantId: TENANT,
@@ -33,15 +40,16 @@ function message(overrides: Partial<InboundMessage> = {}): InboundMessage {
     threadId: '4400001',
     senderUid: '4400001',
     senderName: 'Khách A',
-    direction: 'inbound',
-    origin: 'customer',
-    externalMessageId: null,
     msgType: 'webchat',
-    ts: '2026-10-19T03:00:00.000Z',
+    ts: null,
+    receivedAt: '2026-10-19T03:00:01.000Z',
     quoteMsgId: null,
     text: 'Chào spa',
     attachment: null,
     ...overrides,
+    direction: 'inbound',
+    origin: 'customer',
+    externalMessageId: null,
   };
 }
 
@@ -70,6 +78,8 @@ async function started(options: FakeChannelOptions = {}, scope = scopeA) {
   return { channel, events };
 }
 
+const messages = (events: InboundEvent[]) => events.filter((e) => e.type === 'message');
+
 describe('FakeChannel lifecycle', () => {
   it('implements MessagingChannel and starts in the configured state', async () => {
     const channel: MessagingChannel = new FakeChannel({ initialState: 'qr_required' });
@@ -77,25 +87,56 @@ describe('FakeChannel lifecycle', () => {
     await channel.start({ ...scopeA, selfUid: 'uid-spa' });
     expect(channel.status()).toMatchObject({ state: 'qr_required', selfUid: 'uid-spa' });
     await channel.stop();
-    expect(channel.status()?.state).toBe('disconnected');
+    expect(channel.status()).toBeNull();
   });
 
-  it('refuses an account of another kind or a second running account', async () => {
+  it('refuses another kind, another account or the same account under another tenant', async () => {
     await expect(new FakeChannel({ kind: 'zalo_oa' }).start(scopeA)).rejects.toThrow();
     const { channel } = await started();
     await expect(channel.start(scopeB)).rejects.toThrow();
+    await expect(channel.start({ ...scopeA, tenantId: OTHER_TENANT })).rejects.toThrow();
+    await expect(channel.send(command())).resolves.toMatchObject({ tenantId: TENANT });
   });
 
-  it('forgets the account and held echoes on stop, then serves another account', async () => {
-    const { channel, events } = await started();
+  it('leaves nothing bound when start fails', async () => {
+    const bad = 'nope' as SessionState;
+    const channel = new FakeChannel({ initialState: bad });
+    await expect(channel.start(scopeA)).rejects.toThrow();
+    expect(channel.status()).toBeNull();
+    await expect(channel.send(command())).rejects.toThrow('not started');
+  });
+
+  it('emits disconnected on stop and forgets every per-account state', async () => {
+    let now = new Date('2026-10-19T03:00:00.000Z');
+    const { channel, events } = await started({ now: () => now });
+    channel.addMedia(HREF, { contentType: 'image/jpeg', bytes: new Uint8Array([1]) });
     await channel.send(command());
+    channel.failNextSend('blocked');
     await channel.stop();
+    expect(events.at(-1)).toMatchObject({ type: 'status', state: 'disconnected' });
     await expect(channel.inject(message())).rejects.toThrow();
     await expect(channel.flushEchoes()).rejects.toThrow();
+
+    // B starts not connected: A's probe must not carry over.
+    now = new Date('2026-10-19T04:00:00.000Z');
+    const fresh = new FakeChannel({ initialState: 'qr_required', now: () => now });
+    await fresh.start(scopeA);
+    await fresh.setState('connected');
+    await fresh.stop();
+    await fresh.start(scopeB);
+    expect(fresh.status()).toMatchObject({ channelAccountId: ACCOUNT_B, lastProbeAt: null });
+
     await channel.start(scopeB);
+    expect(channel.sent).toEqual([]);
     await channel.flushEchoes();
-    expect(events.filter((e) => e.type === 'message')).toHaveLength(0);
-    expect(channel.status()).toMatchObject({ channelAccountId: ACCOUNT_B, state: 'connected' });
+    expect(messages(events)).toHaveLength(0);
+    const b = { ...command(), channelAccountId: ACCOUNT_B };
+    expect(await channel.send(b)).toMatchObject({ status: 'sent' });
+    const ref = { tenantId: TENANT, channelAccountId: ACCOUNT_B, externalEventId: '1', href: HREF };
+    await expect(channel.downloadMedia(ref, CAP)).rejects.toThrow('no media');
+    // A's msgId is forgotten; B's send got the next id.
+    await expect(channel.emitCorrelatedEcho(b, 'fake-msg-1')).rejects.toThrow('no successful send');
+    await channel.emitCorrelatedEcho(b, 'fake-msg-2');
   });
 
   it('validates its own status events like the real contract', async () => {
@@ -125,7 +166,7 @@ describe('FakeChannel events', () => {
     await channel.inject(message());
     off();
     await channel.inject(message({ externalEventId: '7700002' }));
-    expect(events.filter((e) => e.type === 'message')).toHaveLength(2);
+    expect(messages(events)).toHaveLength(2);
     expect(extra).toHaveLength(1);
   });
 
@@ -145,7 +186,7 @@ describe('FakeChannel events', () => {
     const { channel } = await started();
     await expect(channel.inject(message({ channelAccountId: ACCOUNT_B }))).rejects.toThrow();
     await expect(channel.inject(message({ tenantId: OTHER_TENANT }))).rejects.toThrow();
-    await expect(channel.inject({ ...message(), ts: 'yesterday' })).rejects.toThrow();
+    await expect(channel.inject(message({ receivedAt: 'yesterday' }))).rejects.toThrow();
   });
 
   it('scopes identical Zalo ids by account', async () => {
@@ -158,45 +199,67 @@ describe('FakeChannel events', () => {
   });
 });
 
+const RAW_ECHO = {
+  type: 'message',
+  externalEventId: 'fake-msg-1',
+  cliMsgId: 'fake-cli-1',
+  direction: 'outbound',
+  origin: 'other_device',
+  externalMessageId: null,
+  ts: NOW,
+  receivedAt: NOW,
+};
+
 describe('FakeChannel sends', () => {
-  it('sends with deterministic ids and holds the correlated echo by default', async () => {
+  it('after_result (default): result first, then the raw echo on flushEchoes', async () => {
     const { channel, events } = await started();
     const text = '   1. Bước một\n';
     const result = await channel.send(command({ content: { type: 'text', text } }));
     expect(result).toEqual({
       status: 'sent',
+      tenantId: TENANT,
       channelAccountId: ACCOUNT_A,
       externalMessageId: MSG_ID,
       externalEventId: 'fake-msg-1',
-      sentAt: '2026-01-01T00:00:00.000Z',
+      sentAt: NOW,
     });
-    expect(events.some((e) => e.type === 'message')).toBe(false);
+    expect(messages(events)).toHaveLength(0);
     await channel.flushEchoes();
-    expect(events.at(-1)).toMatchObject({
-      externalEventId: 'fake-msg-1',
-      direction: 'outbound',
-      origin: 'staff',
-      externalMessageId: MSG_ID,
-      text,
-    });
+    expect(events.at(-1)).toMatchObject({ ...RAW_ECHO, text });
     expect(channel.sent[0]?.content.text).toBe(text);
   });
 
-  it('delivers an uncorrelated echo (provider ids only) before send resolves', async () => {
+  it('before_result: the raw echo arrives before send resolves', async () => {
     const { channel, events } = await started({ echo: 'before_result' });
+    const pending = channel.send(command());
+    expect(events.at(-1)).toMatchObject(RAW_ECHO);
+    expect(await pending).toMatchObject({ status: 'sent', externalEventId: 'fake-msg-1' });
+  });
+
+  it('derives both provider ids from the counter', async () => {
+    const { channel, events } = await started({ echo: 'before_result' });
+    await channel.send(command());
+    await channel.send(command({ externalMessageId: OTHER_MSG_ID }));
+    expect(events.at(-1)).toMatchObject({ externalEventId: 'fake-msg-2', cliMsgId: 'fake-cli-2' });
+  });
+
+  it('emits a correlated echo only for a successful send and its returned id', async () => {
+    const { channel, events } = await started({ echo: 'none' });
     const cmd = command({ origin: 'campaign', priority: 'campaign' });
-    const pending = channel.send(cmd);
+    channel.failNextSend('temporary');
+    await channel.send(command({ externalMessageId: OTHER_MSG_ID }));
+    await expect(channel.emitCorrelatedEcho(cmd, 'fake-msg-1')).rejects.toThrow();
+    await channel.send(cmd);
+    await expect(channel.emitCorrelatedEcho(cmd, '7700001')).rejects.toThrow();
+    await expect(channel.emitCorrelatedEcho(command(), 'fake-msg-1')).rejects.toThrow();
+    await channel.emitCorrelatedEcho(cmd, 'fake-msg-1');
+    expect(messages(events)).toHaveLength(1);
     expect(events.at(-1)).toMatchObject({
       externalEventId: 'fake-msg-1',
       cliMsgId: 'fake-cli-1',
-      direction: 'outbound',
-      origin: 'other_device',
-      externalMessageId: null,
+      origin: 'campaign',
+      externalMessageId: MSG_ID,
     });
-    const result = await pending;
-    expect(result).toMatchObject({ status: 'sent', externalEventId: 'fake-msg-1' });
-    await channel.emitCorrelatedEcho(cmd, 'fake-msg-1');
-    expect(events.at(-1)).toMatchObject({ origin: 'campaign', externalMessageId: MSG_ID });
   });
 
   it('isolates throwing listeners: send still resolves and the error is reported', async () => {
@@ -218,10 +281,18 @@ describe('FakeChannel sends', () => {
     expect(channel.listenerErrors).toEqual(reported);
   });
 
-  it('fails sends on demand and while not connected', async () => {
+  it('fails sends on demand and while not connected, retryable per the contract', async () => {
     const { channel } = await started({ echo: 'none' });
-    channel.failNextSend('blocked', 'temporary');
-    expect(await channel.send(command())).toMatchObject({ error: 'blocked', retryable: false });
+    channel.failNextSend('blocked', 'invalid_recipient', 'temporary');
+    expect(await channel.send(command())).toEqual({
+      status: 'failed',
+      tenantId: TENANT,
+      channelAccountId: ACCOUNT_A,
+      externalMessageId: MSG_ID,
+      error: 'blocked',
+      retryable: false,
+    });
+    expect(await channel.send(command())).toMatchObject({ retryable: false });
     expect(await channel.send(command())).toMatchObject({ error: 'temporary', retryable: true });
     expect(await channel.send(command())).toMatchObject({ status: 'sent' });
     await channel.setState('disconnected', 'listener_closed', 1006);
@@ -235,17 +306,34 @@ describe('FakeChannel sends', () => {
     await expect(channel.send(command({ tenantId: OTHER_TENANT }))).rejects.toThrow();
     expect(channel.sent).toHaveLength(0);
   });
+});
 
-  it('serves only registered media, scoped to tenant and account', async () => {
+describe('FakeChannel media', () => {
+  const ref = { tenantId: TENANT, channelAccountId: ACCOUNT_A, externalEventId: '1', href: HREF };
+
+  it('serves only registered https media, scoped to tenant and account', async () => {
     const { channel } = await started();
     channel.addMedia(HREF, { contentType: 'image/jpeg', bytes: new Uint8Array([1, 2]) });
-    const ref = { tenantId: TENANT, channelAccountId: ACCOUNT_A, externalEventId: '1', href: HREF };
-    expect(await channel.downloadMedia(ref)).toEqual({
+    expect(() => channel.addMedia('http://cdn.example.test/p.jpg', {} as never)).toThrow();
+    expect(await channel.downloadMedia(ref, CAP)).toEqual({
       contentType: 'image/jpeg',
       bytes: new Uint8Array([1, 2]),
     });
-    await expect(channel.downloadMedia({ ...ref, href: `${HREF}?x` })).rejects.toThrow();
-    await expect(channel.downloadMedia({ ...ref, channelAccountId: ACCOUNT_B })).rejects.toThrow();
-    await expect(channel.downloadMedia({ ...ref, tenantId: OTHER_TENANT })).rejects.toThrow();
+    await expect(channel.downloadMedia({ ...ref, href: `${HREF}?x` }, CAP)).rejects.toThrow();
+    await expect(
+      channel.downloadMedia({ ...ref, href: 'file:///etc/passwd' }, CAP),
+    ).rejects.toThrow();
+    await expect(
+      channel.downloadMedia({ ...ref, channelAccountId: ACCOUNT_B }, CAP),
+    ).rejects.toThrow();
+    await expect(channel.downloadMedia({ ...ref, tenantId: OTHER_TENANT }, CAP)).rejects.toThrow();
+  });
+
+  it('enforces maxBytes', async () => {
+    const { channel } = await started();
+    channel.addMedia(HREF, { contentType: 'video/mp4', bytes: new Uint8Array(10) });
+    expect((await channel.downloadMedia(ref, { maxBytes: 10 })).bytes).toHaveLength(10);
+    await expect(channel.downloadMedia(ref, { maxBytes: 9 })).rejects.toThrow('maxBytes');
+    await expect(channel.downloadMedia(ref, { maxBytes: 0 })).rejects.toThrow('maxBytes');
   });
 });
