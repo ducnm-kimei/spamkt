@@ -1,6 +1,7 @@
-// The only gateway module reading process.env. Blank = unset. ZALO_ACCOUNTS (scope only) and
-// ZALO_DATA_DIR are development only (production: DB, S2); other ZALO_* variables are rejected so
-// no session secret travels through the environment. Errors name variables, never values.
+// The only gateway module reading process.env. Blank = unset. ZALO_ACCOUNTS (scope only),
+// ZALO_DATA_DIR and ZALO_CREDENTIALS_KEY_FILE (path of the dev credential key, a Compose secret; the
+// key itself never travels through the environment) are development only (production: DB, S2);
+// other ZALO_* variables are rejected. Errors name variables, never values.
 import { isAbsolute, normalize } from 'node:path';
 import { type LogLevel, LOG_LEVELS } from '@spamkt/logger';
 import { z } from 'zod';
@@ -28,9 +29,12 @@ export interface GatewayConfig {
   readonly logLevel: LogLevel;
   readonly accounts: readonly GatewayAccount[];
   readonly dataDir: string | null;
+  /** Absolute path of the credential key file; null: no key, so no credential is saved or loaded. */
+  readonly credentialsKeyFile: string | null;
 }
 
-const KNOWN = new Set(['ZALO_ACCOUNTS', 'ZALO_DATA_DIR']);
+const KEY_FILE = 'ZALO_CREDENTIALS_KEY_FILE';
+const KNOWN = new Set(['ZALO_ACCOUNTS', 'ZALO_DATA_DIR', KEY_FILE]);
 export class GatewayConfigError extends Error {
   override readonly name = 'GatewayConfigError';
   readonly code = 'CONFIG_INVALID';
@@ -75,6 +79,7 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
 
   let accounts: GatewayAccount[] = [];
   let dataDir: string | null = null;
+  let credentialsKeyFile: string | null = null;
   if (nodeEnv === 'production') {
     for (const name of KNOWN) {
       if (value(env[name]) !== undefined)
@@ -90,8 +95,17 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     const dir = value(env.ZALO_DATA_DIR);
     dataDir = dir === undefined ? '/data' : normalize(dir);
     if (!isAbsolute(dataDir)) reasons.ZALO_DATA_DIR = 'not an absolute path';
+    const keyFile = value(env[KEY_FILE]);
+    credentialsKeyFile = keyFile === undefined ? null : normalize(keyFile);
+    if (keyFile !== undefined && !isAbsolute(keyFile)) reasons[KEY_FILE] = 'not an absolute path';
   }
 
   if (Object.keys(reasons).length > 0) throw new GatewayConfigError(reasons);
-  return Object.freeze({ nodeEnv, logLevel, accounts: Object.freeze(accounts), dataDir });
+  return Object.freeze({
+    nodeEnv,
+    logLevel,
+    accounts: Object.freeze(accounts),
+    dataDir,
+    credentialsKeyFile,
+  });
 }
