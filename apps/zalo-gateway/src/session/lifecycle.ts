@@ -9,8 +9,11 @@
 // - Liveness probe every 60 s through the same socket; no answer within 20 s → the session failed.
 // - Close 3000/3003 (Zalo Web opened elsewhere) is terminal `taken_over`: never restarted. Any other
 //   close (1006 seen after 35 min – 7 h) is a failure: the child exits and the supervisor restarts it.
-// - Every waiting state has a deadline: begin → first `connected`, `disconnected` → `connected`,
-//   history request → answer. Missing it is a failure, so a session never hangs in `connecting`.
+// - One "unconfirmed since" deadline, armed by begin() (or the first drop of a confirmed session)
+//   and cleared only when a history answer confirms the socket: an SDK `connected` alone never
+//   clears it, so a socket that flaps open/close still times out. qrRequired() swaps it for a
+//   longer QR deadline. A history request also has its own deadline for the answer.
+// - Every answered probe is reported (heartbeat): the core sees freshness and a lost report heals.
 //
 // Statuses carry only stable reason codes and close codes, never SDK error text or payloads.
 import {
@@ -34,6 +37,8 @@ export const RECONNECT_TIMEOUT_MS = 120_000;
  * also bounds a QR login: a child that waits for a scan passes a longer `connectTimeoutMs`.
  */
 export const CONNECT_TIMEOUT_MS = 120_000;
+/** From the first `qrRequired()` to a confirmed connection: the owner has to open Zalo and scan. */
+export const QR_TIMEOUT_MS = 5 * 60_000;
 
 /** Timer surface injected so tests drive time; `systemScheduler` is the real one. */
 export interface Scheduler {
@@ -61,7 +66,8 @@ export type FailureReason =
   | 'probe_failed'
   | 'catch_up_timeout'
   | 'reconnect_timeout'
-  | 'connect_timeout';
+  | 'connect_timeout'
+  | 'qr_timeout';
 
 export interface SessionLifecycleOptions {
   account: AccountScope;
@@ -74,14 +80,24 @@ export interface SessionLifecycleOptions {
   report: (status: SessionStatus) => void;
   /** Called exactly once when the session ends, even if `report` threw; maps to the exit code. */
   end: (outcome: LifecycleOutcome) => void;
-  now: () => number; // epoch milliseconds, UTC
+  now: () => number; // epoch milliseconds, UTC: only for the reported ISO timestamps
+  /** Monotonic milliseconds for scheduling (a wall-clock step must not move a probe). */
+  monotonicNow?: (() => number) | undefined;
   scheduler: Scheduler;
+  /** Diagnostics when `requestHistory` throws: gets only the error's name, never its message. */
+  onRequestError?: ((errorName: string) => void) | undefined;
   /** Delays: `undefined` (unset config) keeps the default. */
   probeEveryMs?: number | undefined;
   probeTimeoutMs?: number | undefined;
   catchUpDelayMs?: number | undefined;
   reconnectTimeoutMs?: number | undefined;
   connectTimeoutMs?: number | undefined;
+  qrTimeoutMs?: number | undefined;
+}
+
+/** A token created before `setTimeout`, so a synchronous scheduler finds it (no TDZ). */
+interface Timer {
+  handle?: unknown;
 }
 
 type Phase = 'idle' | 'starting' | 'awaiting_socket' | 'connected' | 'reconnecting' | 'ended';
@@ -92,16 +108,25 @@ function toCloseCode(code: unknown): number | null {
 }
 
 export class SessionLifecycle {
-  private readonly o: Required<Omit<SessionLifecycleOptions, 'account'>>;
+  private readonly o: Required<
+    Omit<SessionLifecycleOptions, 'account' | 'monotonicNow' | 'onRequestError'>
+  >;
+  private readonly mono: () => number;
+  private readonly onRequestError: ((errorName: string) => void) | undefined;
   private readonly account: AccountScope;
   private phase: Phase = 'idle';
   private status: SessionStatus | null = null;
   private lastProbeAt: number | null = null;
-  /** Time of the history request still waiting for an answer, or null. */
+  /** Monotonic time of the history request still waiting for an answer, or null. */
   private pendingSince: number | null = null;
-  /** Last close code of a `disconnected` still waiting for `connected`. */
+  /** Last close code seen while the connection is unconfirmed. */
   private lastCloseCode: number | null = null;
-  private timers = new Set<unknown>();
+  private timers = new Set<Timer>();
+  /** The "unconfirmed since" deadline; only a confirming history answer (or the end) clears it. */
+  private deadline: Timer | null = null;
+  private qrDeadline = false;
+  /** The last status has not reached `report` successfully: never deduplicate against it. */
+  private unreported = false;
 
   constructor(options: SessionLifecycleOptions) {
     // A bad scope would only surface later, when a status fails the schema inside finish().
@@ -117,13 +142,17 @@ export class SessionLifecycle {
       catchUpDelayMs: options.catchUpDelayMs ?? CATCH_UP_DELAY_MS,
       reconnectTimeoutMs: options.reconnectTimeoutMs ?? RECONNECT_TIMEOUT_MS,
       connectTimeoutMs: options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS,
+      qrTimeoutMs: options.qrTimeoutMs ?? QR_TIMEOUT_MS,
     };
+    this.mono = options.monotonicNow ?? (() => performance.now());
+    this.onRequestError = options.onRequestError;
     for (const ms of [
       this.o.probeEveryMs,
       this.o.probeTimeoutMs,
       this.o.catchUpDelayMs,
       this.o.reconnectTimeoutMs,
       this.o.connectTimeoutMs,
+      this.o.qrTimeoutMs,
     ]) {
       if (!Number.isFinite(ms) || ms < 0) throw new RangeError('lifecycle delays must be >= 0');
     }
@@ -146,24 +175,28 @@ export class SessionLifecycle {
     if (this.phase !== 'idle') return;
     this.phase = 'starting';
     // Timers are armed before reporting: a re-entrant `report` that stops us then clears them.
-    this.after(this.o.connectTimeoutMs, () => this.fail('connect_timeout', this.lastCloseCode));
+    this.armDeadline(this.o.connectTimeoutMs, 'connect_timeout');
     this.emit('connecting', null, null);
   }
 
-  /** No usable saved session: the owner must scan a QR. */
+  /** No usable saved session: the owner must scan a QR. The first call starts the QR deadline. */
   qrRequired(): void {
     if (this.phase !== 'idle' && this.phase !== 'starting') return;
+    if (!this.qrDeadline) {
+      this.qrDeadline = true;
+      this.armDeadline(this.o.qrTimeoutMs, 'qr_timeout');
+    }
     this.emit('qr_required', 'qr_required', null);
   }
 
   /** The SDK listener reports `connected` (first time or after its own reconnect). */
   socketConnected(): void {
     if (this.phase === 'ended') return;
-    this.clearTimers();
+    // The unconfirmed deadline keeps running: only a history answer proves this socket works.
+    this.clearTimers(false);
     this.phase = 'awaiting_socket';
     this.lastProbeAt = null;
     this.pendingSince = null;
-    this.lastCloseCode = null;
     // Catch-up after EVERY connection: messages from the gap must not be lost (invariant 4).
     this.after(this.o.catchUpDelayMs, () => this.request('catch_up_timeout'));
     this.emit('connecting', null, null);
@@ -178,22 +211,17 @@ export class SessionLifecycle {
     if (this.phase !== 'awaiting_socket' && this.phase !== 'connected') return;
     const sentAt = this.pendingSince;
     this.pendingSince = null;
-    this.clearTimers();
-    const now = this.o.now();
-    this.lastProbeAt = now;
+    this.clearTimers(); // confirmed: the unconfirmed deadline goes too
+    this.lastCloseCode = null;
+    this.qrDeadline = false;
+    this.lastProbeAt = this.o.now();
     // Keep a steady cadence from the previous request, not from the answer.
-    this.after(Math.max(0, sentAt + this.o.probeEveryMs - now), () =>
+    this.after(Math.max(0, sentAt + this.o.probeEveryMs - this.mono()), () =>
       this.request('probe_timeout'),
     );
-    if (this.phase === 'awaiting_socket') {
-      this.phase = 'connected';
-      this.emit('connected', null, null);
-    } else if (this.status) {
-      // Later answers refresh `current()` without a report (statuses are emitted on change only);
-      // `at` moves with `lastProbeAt` so the snapshot never looks older than its last probe.
-      const iso = new Date(now).toISOString();
-      this.status = { ...this.status, lastProbeAt: iso, at: iso };
-    }
+    this.phase = 'connected';
+    // Every answer is reported (heartbeat): fresh `lastProbeAt`, and a lost report is repaired.
+    this.emit('connected', null, null);
   }
 
   /** The SDK listener lost its socket but may reconnect by itself (zca `disconnected`). */
@@ -210,16 +238,18 @@ export class SessionLifecycle {
     // During login the connect deadline keeps running; the session is still `connecting`.
     if (this.phase === 'starting') return;
     if (this.phase !== 'reconnecting') {
-      // Only the transition arms the deadline: zca re-emits `disconnected` after each failed retry,
-      // and re-arming would push the deadline out forever.
-      this.clearTimers();
+      this.clearTimers(false);
       this.pendingSince = null;
       this.phase = 'reconnecting';
-      this.after(this.o.reconnectTimeoutMs, () =>
-        this.fail('reconnect_timeout', this.lastCloseCode),
-      );
-    } else if (this.status?.state === 'disconnected' && this.status.closeCode === code) {
-      return; // same status again: nothing new to report
+      // Never re-armed while unconfirmed: zca re-emits `disconnected` after each failed retry and
+      // a flapping socket re-emits `connected`; either would push the deadline out forever.
+      if (!this.deadline) this.armDeadline(this.o.reconnectTimeoutMs, 'reconnect_timeout');
+    } else if (
+      !this.unreported &&
+      this.status?.state === 'disconnected' &&
+      this.status.closeCode === code
+    ) {
+      return; // same status again, already reported: nothing new
     }
     this.emit('disconnected', 'listener_disconnected', code);
   }
@@ -241,7 +271,7 @@ export class SessionLifecycle {
 
   /** Planned shutdown: clears every timer; later events are ignored and nothing is reported. */
   stop(): void {
-    this.clearTimers();
+    this.clearTimers(true);
     this.pendingSince = null;
     this.phase = 'ended';
   }
@@ -253,13 +283,17 @@ export class SessionLifecycle {
   /** Sends one history request and arms its timeout. */
   private request(onTimeout: 'catch_up_timeout' | 'probe_timeout'): void {
     if (this.phase !== 'awaiting_socket' && this.phase !== 'connected') return;
-    const sentAt = this.o.now();
+    const sentAt = this.mono();
     this.pendingSince = sentAt;
     try {
       this.o.requestHistory();
-    } catch {
-      // The SDK error text may hold request details: only the stable code leaves this module.
-      this.fail('probe_failed', null);
+    } catch (err) {
+      // The SDK error text may hold request details: only its name and a stable code leave here.
+      try {
+        this.onRequestError?.(err instanceof Error ? err.name : typeof err);
+      } finally {
+        this.fail('probe_failed', null);
+      }
       return;
     }
     // The SDK may answer (or close) synchronously: arm the timeout only if still waiting.
@@ -287,17 +321,33 @@ export class SessionLifecycle {
     }
   }
 
-  private after(ms: number, fn: () => void): void {
-    const handle = this.o.scheduler.setTimeout(() => {
-      this.timers.delete(handle);
-      fn();
-    }, ms);
-    this.timers.add(handle);
+  private armDeadline(ms: number, reason: FailureReason): void {
+    if (this.deadline) this.cancel(this.deadline);
+    const timer = this.after(ms, () => this.fail(reason, this.lastCloseCode));
+    if (this.timers.has(timer)) this.deadline = timer; // not already fired by a sync scheduler
   }
 
-  private clearTimers(): void {
-    for (const handle of this.timers) this.o.scheduler.clearTimeout(handle);
-    this.timers.clear();
+  private after(ms: number, fn: () => void): Timer {
+    const timer: Timer = {};
+    this.timers.add(timer); // before scheduling: a synchronous scheduler fires immediately
+    timer.handle = this.o.scheduler.setTimeout(() => {
+      if (!this.timers.delete(timer)) return; // cleared meanwhile
+      if (timer === this.deadline) this.deadline = null;
+      fn();
+    }, ms);
+    return timer;
+  }
+
+  private cancel(timer: Timer): void {
+    if (this.timers.delete(timer)) this.o.scheduler.clearTimeout(timer.handle);
+    if (timer === this.deadline) this.deadline = null;
+  }
+
+  /** `includeDeadline: false` keeps the unconfirmed deadline running. */
+  private clearTimers(includeDeadline = true): void {
+    for (const timer of [...this.timers]) {
+      if (includeDeadline || timer !== this.deadline) this.cancel(timer);
+    }
   }
 
   private emit(state: SessionStatus['state'], reason: string | null, closeCode: number | null) {
@@ -314,6 +364,8 @@ export class SessionLifecycle {
       lastProbeAt: this.lastProbeAt === null ? null : iso(this.lastProbeAt),
       at: iso(this.o.now()),
     });
+    this.unreported = true;
     this.o.report(this.status);
+    this.unreported = false;
   }
 }

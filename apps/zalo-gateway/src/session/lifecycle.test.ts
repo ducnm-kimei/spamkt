@@ -5,6 +5,7 @@ import {
   CONNECT_TIMEOUT_MS,
   PROBE_EVERY_MS,
   PROBE_TIMEOUT_MS,
+  QR_TIMEOUT_MS,
   RECONNECT_TIMEOUT_MS,
   SessionLifecycle,
   systemScheduler,
@@ -32,6 +33,7 @@ function setup(overrides: Partial<SessionLifecycleOptions> = {}) {
     report: (s) => statuses.push(s),
     end: (o) => outcomes.push(o),
     now: () => Date.now(),
+    monotonicNow: () => Date.now(),
     scheduler: systemScheduler,
     ...overrides,
   });
@@ -119,7 +121,10 @@ describe('SessionLifecycle', () => {
 
     vi.advanceTimersByTime(5_000);
     lifecycle.historyReceived();
-    expect(statuses).toHaveLength(2); // still connected: no new report
+    // Every answered probe is reported (heartbeat) with a fresh lastProbeAt.
+    expect(statuses).toHaveLength(3);
+    expect(statuses[2]).toBe(lifecycle.current());
+    expect(statuses[2]?.state).toBe('connected');
     expect(lifecycle.current()?.lastProbeAt).toBe(
       new Date(firstAt + PROBE_EVERY_MS + 5_000).toISOString(),
     );
@@ -164,7 +169,7 @@ describe('SessionLifecycle', () => {
     t.lifecycle.socketConnected();
     vi.advanceTimersByTime(CATCH_UP_DELAY_MS + 5 * PROBE_EVERY_MS);
     expect(t.outcomes).toEqual([]);
-    expect(t.states()).toEqual(['connecting', 'connected']);
+    expect(t.states()).toEqual(['connecting', ...Array<string>(6).fill('connected')]);
   });
 
   it('requests history again after every reconnection', () => {
@@ -290,18 +295,39 @@ describe('SessionLifecycle', () => {
       },
     };
     let clock = 1_000;
-    const { lifecycle, requestHistory, outcomes } = setup({ scheduler, now: () => clock });
+    let mono = 50;
+    const { lifecycle, requestHistory, outcomes } = setup({
+      scheduler,
+      now: () => clock,
+      monotonicNow: () => mono,
+    });
     lifecycle.socketConnected();
     expect(pending.map((t) => t.ms)).toEqual([CATCH_UP_DELAY_MS]);
     pending[0]?.fn();
     expect(requestHistory).toHaveBeenCalledTimes(1);
     expect(pending[1]?.ms).toBe(PROBE_TIMEOUT_MS);
     clock += 3_000;
+    mono += 3_000;
     lifecycle.historyReceived();
     expect(pending[1]?.cleared).toBe(true);
     expect(pending[2]?.ms).toBe(PROBE_EVERY_MS - 3_000);
     expect(lifecycle.current()?.lastProbeAt).toBe(new Date(4_000).toISOString());
     expect(outcomes).toEqual([]);
+  });
+
+  it('schedules probes on the monotonic clock: a wall-clock step back does not delay them', () => {
+    let wall = T0;
+    let mono = 0;
+    const { lifecycle, requestHistory } = setup({ now: () => wall, monotonicNow: () => mono });
+    lifecycle.socketConnected();
+    vi.advanceTimersByTime(CATCH_UP_DELAY_MS);
+    expect(requestHistory).toHaveBeenCalledTimes(1);
+    wall -= 60 * 60_000; // NTP steps the wall clock back 1 h while the answer is in flight
+    mono += 3_000;
+    lifecycle.historyReceived();
+    expect(lifecycle.current()?.lastProbeAt).toBe(new Date(wall).toISOString());
+    vi.advanceTimersByTime(PROBE_EVERY_MS - 3_000);
+    expect(requestHistory).toHaveBeenCalledTimes(2);
   });
 
   it('rejects inconsistent delays', () => {
@@ -355,10 +381,85 @@ describe('SessionLifecycle', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    it('the first connected disarms the connect deadline', () => {
+    it('a socket that flaps open/close after begin still hits the connect deadline', () => {
+      const { lifecycle, outcomes, requestHistory } = setup();
+      lifecycle.begin();
+      // zca opens the socket, the server drops it before the catch-up is even sent, zca retries.
+      // The SDK's own `connected` each time must not clear (or restart) the deadline.
+      for (let t = 0; t < CONNECT_TIMEOUT_MS - 10_000; t += 10_000) {
+        lifecycle.socketConnected();
+        vi.advanceTimersByTime(1_000);
+        lifecycle.socketDisconnected(1006);
+        vi.advanceTimersByTime(9_000);
+      }
+      expect(outcomes).toEqual([]);
+      lifecycle.socketConnected();
+      vi.advanceTimersByTime(1_000);
+      lifecycle.socketDisconnected(1006);
+      vi.advanceTimersByTime(9_000 - 1);
+      expect(outcomes).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(requestHistory).not.toHaveBeenCalled();
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'connect_timeout', closeCode: 1006 }]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a flapping socket after a drop still hits the reconnect deadline', () => {
+      const { lifecycle, connect, outcomes } = setup();
+      connect();
+      lifecycle.socketDisconnected(1006);
+      for (let i = 0; i < 4; i++) {
+        vi.advanceTimersByTime(29_000);
+        lifecycle.socketConnected();
+        vi.advanceTimersByTime(1_000);
+        lifecycle.socketDisconnected(1006);
+      }
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'reconnect_timeout', closeCode: 1006 }]);
+    });
+
+    it('the reconnect deadline is cleared only by a confirming history answer', () => {
+      const { lifecycle, connect, outcomes } = setup();
+      connect();
+      lifecycle.socketDisconnected(1006);
+      vi.advanceTimersByTime(RECONNECT_TIMEOUT_MS - 10_000);
+      connect(); // confirmed 2 s before the deadline
+      vi.advanceTimersByTime(10_000);
+      expect(outcomes).toEqual([]);
+      expect(lifecycle.current()?.state).toBe('connected');
+    });
+
+    it('qrRequired switches to the longer QR deadline, once', () => {
+      const { lifecycle, outcomes, states } = setup();
+      lifecycle.begin();
+      vi.advanceTimersByTime(10_000);
+      lifecycle.qrRequired();
+      vi.advanceTimersByTime(CONNECT_TIMEOUT_MS); // past the saved-session deadline
+      expect(outcomes).toEqual([]);
+      lifecycle.qrRequired(); // a refreshed QR does not extend it
+      vi.advanceTimersByTime(QR_TIMEOUT_MS - CONNECT_TIMEOUT_MS - 1);
+      expect(outcomes).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'qr_timeout', closeCode: null }]);
+      expect(states()).toEqual(['connecting', 'qr_required', 'qr_required', 'disconnected']);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a scanned QR confirmed by history clears the QR deadline', () => {
+      const { lifecycle, connect, outcomes } = setup({ qrTimeoutMs: 30_000 });
+      lifecycle.begin();
+      lifecycle.qrRequired();
+      vi.advanceTimersByTime(20_000);
+      connect();
+      vi.advanceTimersByTime(30_000);
+      expect(outcomes).toEqual([]);
+      expect(() => setup({ qrTimeoutMs: -1 })).toThrow(RangeError);
+    });
+
+    it('the first confirmed connection disarms the connect deadline', () => {
       const { lifecycle, connect, outcomes } = setup();
       lifecycle.begin();
-      vi.advanceTimersByTime(CONNECT_TIMEOUT_MS - 1);
+      // Confirmed (connected + catch-up answered) 1 ms before the deadline.
+      vi.advanceTimersByTime(CONNECT_TIMEOUT_MS - CATCH_UP_DELAY_MS - 1);
       connect();
       vi.advanceTimersByTime(1); // past the original connect deadline
       expect(outcomes).toEqual([]);
@@ -392,6 +493,90 @@ describe('SessionLifecycle', () => {
       expect(outcomes).toEqual([{ kind: 'terminal', reason: 'taken_over', closeCode: 3003 }]);
       expect(t.lifecycle.ended).toBe(true);
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a lost connected report is repaired by the next probe heartbeat', () => {
+      let failNext = true;
+      const reported: SessionStatus[] = [];
+      const t = setup({
+        report: (s) => {
+          if (s.state === 'connected' && failNext) {
+            failNext = false;
+            throw new Error('ipc down');
+          }
+          reported.push(s);
+        },
+      });
+      t.lifecycle.socketConnected();
+      vi.advanceTimersByTime(CATCH_UP_DELAY_MS);
+      expect(() => t.lifecycle.historyReceived()).toThrow('ipc down');
+      expect(reported.map((s) => s.state)).toEqual(['connecting']);
+      vi.advanceTimersByTime(PROBE_EVERY_MS);
+      t.lifecycle.historyReceived();
+      expect(reported.at(-1)).toMatchObject({
+        state: 'connected',
+        lastProbeAt: new Date(T0 + CATCH_UP_DELAY_MS + PROBE_EVERY_MS).toISOString(),
+      });
+    });
+
+    it('re-reports an identical disconnected status whose report failed', () => {
+      let fail = true;
+      const reported: SessionStatus[] = [];
+      const t = setup({
+        report: (s) => {
+          if (s.state === 'disconnected' && fail) throw new Error('ipc down');
+          reported.push(s);
+        },
+      });
+      t.connect();
+      expect(() => t.lifecycle.socketDisconnected(1006)).toThrow('ipc down');
+      fail = false;
+      t.lifecycle.socketDisconnected(1006);
+      expect(reported.at(-1)).toMatchObject({ state: 'disconnected', closeCode: 1006 });
+      t.lifecycle.socketDisconnected(1006);
+      expect(reported.filter((s) => s.state === 'disconnected')).toHaveLength(1);
+    });
+
+    it('works with a synchronous scheduler (no TDZ on the timer handle)', () => {
+      const sync: Scheduler = {
+        setTimeout: (fn) => {
+          fn();
+          return 0;
+        },
+        clearTimeout: () => undefined,
+      };
+      const { lifecycle, outcomes } = setup({ scheduler: sync });
+      expect(() => lifecycle.begin()).not.toThrow();
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'connect_timeout', closeCode: null }]);
+      expect(lifecycle.ended).toBe(true);
+    });
+
+    it('gives the diagnostic hook only the error name when the request throws', () => {
+      const names: string[] = [];
+      const { lifecycle, outcomes } = setup({
+        requestHistory: () => {
+          throw new TypeError('cookie=secret-value');
+        },
+        onRequestError: (name) => names.push(name),
+      });
+      lifecycle.socketConnected();
+      vi.advanceTimersByTime(CATCH_UP_DELAY_MS);
+      expect(names).toEqual(['TypeError']);
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'probe_failed', closeCode: null }]);
+    });
+
+    it('still fails when the diagnostic hook throws', () => {
+      const { lifecycle, outcomes } = setup({
+        requestHistory: () => {
+          throw new Error('x');
+        },
+        onRequestError: () => {
+          throw new Error('hook');
+        },
+      });
+      lifecycle.socketConnected();
+      expect(() => vi.advanceTimersByTime(CATCH_UP_DELAY_MS)).toThrow('hook');
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'probe_failed', closeCode: null }]);
     });
 
     it('rejects an invalid account scope at construction', () => {
@@ -446,6 +631,8 @@ describe('SessionLifecycle', () => {
         catchUpDelayMs: undefined,
         reconnectTimeoutMs: undefined,
         connectTimeoutMs: undefined,
+        qrTimeoutMs: undefined,
+        monotonicNow: undefined,
       });
       lifecycle.begin();
       lifecycle.socketConnected();
