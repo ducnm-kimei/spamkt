@@ -2,14 +2,31 @@
 // ADR 0001), the FakeChannel test double boundary and the research exclusions. Lint inputs are
 // virtual: lintText never touches the disk.
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-const eslint = new ESLint({ cwd: fileURLToPath(new URL('..', import.meta.url)) });
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+const eslint = new ESLint({ cwd: repoRoot });
+
+/** Root files of a tsconfig's program, relative to `dir`, as tsc resolves include/exclude. */
+function programFiles(configPath: string, dir: string): string[] {
+  const parsed = ts.getParsedCommandLineOfConfigFile(
+    configPath,
+    {},
+    {
+      ...ts.sys,
+      onUnRecoverableConfigFileDiagnostic: (d) => {
+        throw new Error(ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+      },
+    },
+  );
+  return (parsed?.fileNames ?? []).map((f) => f.slice(dir.length));
+}
 
 const BOUNDARY_RULES = new Set([
   '@typescript-eslint/no-restricted-imports',
@@ -183,18 +200,7 @@ describe('FakeChannel is not part of the built package', () => {
   });
 
   it('leaves fake-channel.ts out of the build (tsconfig.build.json)', () => {
-    const configPath = join(sharedDir, 'tsconfig.build.json');
-    const parsed = ts.getParsedCommandLineOfConfigFile(
-      configPath,
-      {},
-      {
-        ...ts.sys,
-        onUnRecoverableConfigFileDiagnostic: (d) => {
-          throw new Error(ts.flattenDiagnosticMessageText(d.messageText, '\n'));
-        },
-      },
-    );
-    const files = (parsed?.fileNames ?? []).map((f) => f.slice(sharedDir.length));
+    const files = programFiles(join(sharedDir, 'tsconfig.build.json'), sharedDir);
     expect(files).toContain('src/index.ts');
     expect(files.filter((f) => /fake-channel/.test(f))).toEqual([]);
   });
@@ -222,6 +228,39 @@ describe('FakeChannel is not part of the built package', () => {
     const run = resolve(['--conditions=@spamkt/source']);
     expect(run.stderr).toBe('');
     expect(run.stdout.trim()).toMatch(/\/packages\/shared\/src\/fake-channel\.ts$/);
+  });
+});
+
+// A co-located test may import @spamkt/shared/testing, which the builds (customConditions: [])
+// cannot resolve: every file the lint treats as a test (TEST_FILES) must stay out of the build.
+describe('production builds leave test files out', () => {
+  const probes = ['test', 'spec'].flatMap((kind) =>
+    ['ts', 'tsx', 'mts', 'cts'].map((ext) => `src/deep/probe.${kind}.${ext}`),
+  );
+
+  it.each(['apps/api', 'apps/zalo-gateway', 'packages/shared'])('%s', async (workspace) => {
+    // ESLint sees each probe as a test file: the FakeChannel ban is off there, on in main.ts.
+    const banned = async (file: string) =>
+      (await eslint.calculateConfigForFile(join(repoRoot, workspace, file)))?.rules?.[
+        'spamkt/no-test-doubles'
+      ];
+    expect(await banned('src/main.ts')).toBeDefined();
+    for (const probe of probes) expect(await banned(probe)).toBeUndefined();
+
+    // The real tsconfig chain, over a tree holding main.ts and the probes, all importing the fake.
+    const tmp = mkdtempSync(join(tmpdir(), 'spamkt-build-'));
+    try {
+      const dir = join(tmp, workspace, '/');
+      cpSync(join(repoRoot, 'tsconfig.base.json'), join(tmp, 'tsconfig.base.json'));
+      for (const file of ['tsconfig.json', 'tsconfig.build.json', 'src/main.ts', ...probes]) {
+        mkdirSync(dirname(join(dir, file)), { recursive: true });
+        if (file.startsWith('tsconfig')) cpSync(join(repoRoot, workspace, file), join(dir, file));
+        else writeFileSync(join(dir, file), "export * from '@spamkt/shared/testing';\n");
+      }
+      expect(programFiles(join(dir, 'tsconfig.build.json'), dir)).toEqual(['src/main.ts']);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 

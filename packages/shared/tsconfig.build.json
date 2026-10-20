@@ -8,5 +8,5 @@
   },
   // fake-channel.ts is the FakeChannel test double: never compiled into dist/, so no runtime image
   // carries it. "./testing" is exported only under the "@spamkt/source" condition (tests, dev).
-  "exclude": ["src/**/*.test.ts", "src/fake-channel.ts"]
+  "exclude": ["src/**/*.test.*", "src/**/*.spec.*", "src/fake-channel.ts"]
 }

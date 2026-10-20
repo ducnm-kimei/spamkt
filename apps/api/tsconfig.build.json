@@ -9,5 +9,7 @@
     "sourceMap": true,
     "customConditions": []
   },
-  "include": ["src"]
+  "include": ["src"],
+  // Test files (eslint.config.mjs TEST_FILES) may import @spamkt/shared/testing: never built.
+  "exclude": ["src/**/*.test.*", "src/**/*.spec.*"]
 }

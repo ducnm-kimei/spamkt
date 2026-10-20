@@ -8,7 +8,11 @@ import type {
   SendCommand,
   SessionState,
 } from '@spamkt/shared';
-import { FakeChannel, type FakeChannelOptions } from '@spamkt/shared/testing';
+import {
+  FakeChannel,
+  type FakeChannelOptions,
+  type FakeInboundInput,
+} from '@spamkt/shared/testing';
 
 const TENANT = '0192f0a0-0000-7000-8000-000000000001';
 const OTHER_TENANT = '0192f0a0-0000-7000-8000-000000000002';
@@ -120,7 +124,8 @@ describe('FakeChannel lifecycle', () => {
     expect(channel.listenerErrors).toHaveLength(1);
     await channel.stop();
     unsubscribe();
-    expect(channel.listenerErrors).toEqual([]);
+    // Errors before stop are forgotten; the one from handling `disconnected` stays visible.
+    expect(channel.listenerErrors).toEqual([new Error('listener of A')]);
     expect(events.at(-1)).toMatchObject({ type: 'status', state: 'disconnected' });
     await expect(channel.inject(message())).rejects.toThrow();
     await expect(channel.flushEchoes()).rejects.toThrow();
@@ -255,6 +260,38 @@ describe('FakeChannel events', () => {
     expect(events.at(-1)).not.toHaveProperty('selfUid');
   });
 
+  it('without a known selfUid: status selfUid null, echo senderUid null, recall isSelf null', async () => {
+    const { channel, events } = await started({ echo: 'before_result' });
+    expect(channel.status()?.selfUid).toBeNull();
+    await channel.send(command());
+    expect(events.at(-1)).toMatchObject({ type: 'message', senderUid: null });
+    await channel.inject({
+      type: 'recall',
+      tenantId: TENANT,
+      channelAccountId: ACCOUNT_A,
+      externalEventId: '7700004',
+      recalledMsgId: '7700003',
+      threadType: 'user',
+      threadId: '4400001',
+      senderUid: '900',
+      ts: null,
+      receivedAt: NOW,
+    });
+    expect(events.at(-1)).toMatchObject({ type: 'recall', isSelf: null });
+  });
+
+  it('an injected status event becomes the session state that status() and send() use', async () => {
+    const { channel, events } = await started();
+    const status = { ...channel.status(), type: 'status', state: 'taken_over', reason: 'x' };
+    await channel.inject(status as FakeInboundInput);
+    expect(events.at(-1)).toMatchObject({ type: 'status', state: 'taken_over' });
+    expect(channel.status()).toMatchObject({ state: 'taken_over', reason: 'x' });
+    expect(channel.status()).not.toHaveProperty('type');
+    expect(await channel.send(command())).toMatchObject({ error: 'not_connected' });
+    await channel.inject({ ...status, state: 'connected' } as FakeInboundInput);
+    expect(await channel.send(command())).toMatchObject({ status: 'sent' });
+  });
+
   it('scopes identical Zalo ids by account', async () => {
     const a = await started();
     const b = await started({}, scopeB);
@@ -335,8 +372,11 @@ describe('FakeChannel sends', () => {
     expect(await channel.send(next)).toMatchObject({ externalEventId: 'fake-msg-2' });
     await channel.flushEchoes();
     expect(messages(events)[0]).toMatchObject(RAW_ECHO);
+    // The gateway never received fake-msg-1, so it cannot correlate by it; cliMsgId still works.
+    await expect(channel.emitCorrelatedEcho(command(), 'fake-msg-1')).rejects.toThrow();
     await channel.emitCorrelatedEcho(command(), 'fake-cli-1');
     expect(events.at(-1)).toMatchObject({ externalEventId: 'fake-msg-1', origin: 'staff' });
+    await channel.emitCorrelatedEcho(next, 'fake-msg-2');
   });
 
   it('emits a correlated echo only for a successful send and its returned id', async () => {

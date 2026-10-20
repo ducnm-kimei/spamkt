@@ -30,13 +30,9 @@ import {
   type SessionStatus,
 } from './messaging.js';
 
-// Self echo of a successful send. Both modes emit what the provider sends: the RAW echo, with
-// provider ids only (`other_device`, `externalMessageId: null`). Correlating it is the gateway's
-// job; `emitCorrelatedEcho` is the only way to get the gateway's correlated output.
-// - `before_result`: emitted before `send` resolves, as Zalo does (spike).
-// - `after_result` (default): held until `flushEchoes()`, so the result arrives first; the echo
-//   is built at flush time, so `ts`/`receivedAt` come from the clock then, as for a late echo.
-// - `none`: no echo.
+// Self echo of a successful send: the provider's RAW echo (`other_device`, no externalMessageId);
+// only `emitCorrelatedEcho` gives the gateway's correlated output. `before_result`: before `send`
+// resolves, as Zalo does (spike). `after_result` (default): built at `flushEchoes()` time (late echo).
 export type FakeEchoOrder = 'before_result' | 'after_result' | 'none';
 
 export interface FakeChannelOptions {
@@ -100,15 +96,15 @@ export class FakeChannel implements MessagingChannel {
     await this.publish(status);
   }
 
-  /** Emits `disconnected`, then forgets the account and all its state; `start` may serve another. */
+  /** Forgets the account's state, then emits `disconnected` (its listener errors stay visible). */
   async stop(): Promise<void> {
     if (!this.account) return;
+    this.listenerErrors.length = 0;
     await this.setState('disconnected', 'stopped');
     this.account = null;
     this.current = null;
     this.heldEchoes = [];
     this.sent.length = 0;
-    this.listenerErrors.length = 0;
     this.failures.length = 0;
     this.omitMsgIds = 0;
     this.media.clear();
@@ -130,14 +126,15 @@ export class FakeChannel implements MessagingChannel {
     await this.publish(this.statusFor(account, state, reason ?? null, closeCode ?? null));
   }
 
-  // Delivers a gateway event of the started account, normalized (a recall gets selfUid for isSelf).
-  // A failing listener rejects inject with its error (not in listenerErrors); later ones skipped:
-  // not durably accepted, so the real channel does not ack and gets a re-delivery (invariant 4).
+  // Delivers a normalized gateway event; a status event becomes the session state. A failing
+  // listener rejects inject (not in listenerErrors), later ones skipped: no ack, re-delivery (inv. 4).
   async inject(event: FakeInboundInput): Promise<void> {
-    const raw =
-      event.type === 'recall' ? { selfUid: this.selfUid(this.requireAccount()), ...event } : event;
-    const parsed = inboundEventSchema.parse(raw);
+    const selfUid = this.requireAccount().selfUid ?? null;
+    const parsed = inboundEventSchema.parse(
+      event.type === 'recall' ? { selfUid, ...event } : event,
+    );
     this.assertScope(parsed);
+    if (parsed.type === 'status') this.current = sessionStatusSchema.parse(parsed);
     for (const listener of [...this.listeners]) await listener(parsed);
   }
 
@@ -146,7 +143,7 @@ export class FakeChannel implements MessagingChannel {
     this.failures.push(...codes);
   }
 
-  /** The next `count` successful sends return `externalEventId: null` (as zca may); echo as usual. */
+  /** The next `count` sends return no msgId (as zca may): only cliMsgId correlates their echo. */
   omitNextMsgId(count = 1): void {
     this.omitMsgIds += count;
   }
@@ -174,15 +171,16 @@ export class FakeChannel implements MessagingChannel {
     const cliMsgId = `fake-cli-${this.seq}`;
     const sentAt = this.now().toISOString();
     const delivered = { command: parsed, msgId: externalEventId, cliMsgId };
-    this.delivered.set(externalEventId, delivered);
+    const omitted = this.omitMsgIds > 0;
+    if (omitted) this.omitMsgIds -= 1;
+    else this.delivered.set(externalEventId, delivered);
     this.delivered.set(cliMsgId, delivered);
     if (this.options.echo === 'before_result') {
       await this.emit(this.rawEcho(account, delivered));
     } else if (this.options.echo !== 'none') {
       this.heldEchoes.push(delivered);
     }
-    const ids = { externalEventId: this.omitMsgIds > 0 ? null : externalEventId, cliMsgId };
-    if (ids.externalEventId === null) this.omitMsgIds -= 1;
+    const ids = { externalEventId: omitted ? null : externalEventId, cliMsgId };
     return sendResultSchema.parse({ status: 'sent', ...base, ...ids, sentAt });
   }
 
@@ -234,12 +232,11 @@ export class FakeChannel implements MessagingChannel {
     closeCode: number | null,
   ): SessionStatus {
     const at = this.now().toISOString();
-    // `current` is always this account's: stop() clears it and start() refuses another account.
     return sessionStatusSchema.parse({
       tenantId: account.tenantId,
       channelAccountId: account.channelAccountId,
       state,
-      selfUid: this.selfUid(account),
+      selfUid: account.selfUid ?? null,
       reason,
       closeCode,
       lastProbeAt: state === 'connected' ? at : (this.current?.lastProbeAt ?? null),
@@ -252,10 +249,6 @@ export class FakeChannel implements MessagingChannel {
     await this.emit({ type: 'status', ...status });
   }
 
-  private selfUid(account: AccountScope): string {
-    return account.selfUid ?? `fake-self-${account.channelAccountId}`;
-  }
-
   private echoBase(account: AccountScope, { command, msgId, cliMsgId }: Delivered) {
     const now = this.now().toISOString();
     return {
@@ -266,7 +259,7 @@ export class FakeChannel implements MessagingChannel {
       cliMsgId,
       threadType: command.threadType,
       threadId: command.threadId,
-      senderUid: this.selfUid(account),
+      senderUid: account.selfUid ?? null,
       senderName: null,
       msgType: 'webchat',
       ts: now,
