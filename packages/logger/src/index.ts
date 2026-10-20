@@ -181,12 +181,31 @@ export type FieldSpec =
   | { readonly int: readonly [min: number, max: number] }
   | { readonly oneOf: readonly (string | number)[] };
 
+/** The widest `{ int }` range: 8 digits, so a phone number (9+ digits) never fits. */
+const INT_SPEC_LIMIT = 99_999_999;
+const badSpec = () => new Error('invalid field spec');
+
+/** Only the rules named here: an unknown name ('constructor', 'toString') or shape throws. */
 function ruleOf(spec: FieldSpec): (v: unknown) => unknown {
   if (spec === 'uuid') return match(UUID);
-  if (typeof spec === 'string') return RULES[spec];
-  if ('oneOf' in spec) return (v) => (spec.oneOf.includes(v as string) ? v : undefined);
-  const [min, max] = spec.int;
-  return (v) => (int(max)(v) !== undefined && (v as number) >= min ? v : undefined);
+  if (typeof spec === 'string') {
+    if (!Object.hasOwn(RULES, spec)) throw badSpec();
+    return RULES[spec];
+  }
+  if (typeof spec !== 'object' || spec === null) throw badSpec();
+  if (Object.hasOwn(spec, 'oneOf') && Array.isArray((spec as { oneOf: unknown }).oneOf)) {
+    const list = (spec as { oneOf: unknown[] }).oneOf;
+    if (!list.every((c) => typeof c === 'string' || typeof c === 'number')) throw badSpec();
+    const allowed = new Set<unknown>(list);
+    return (v) => (allowed.has(v) ? v : undefined);
+  }
+  const range: unknown = Object.hasOwn(spec, 'int') ? (spec as { int: unknown }).int : undefined;
+  const [min, max] = Array.isArray(range) ? (range as unknown[]) : [];
+  const bounded = (n: unknown): n is number =>
+    Number.isSafeInteger(n) && Math.abs(n as number) <= INT_SPEC_LIMIT;
+  if (range === undefined || !bounded(min) || !bounded(max) || min > max) throw badSpec();
+  return (v) =>
+    Number.isSafeInteger(v) && (v as number) >= min && (v as number) <= max ? v : undefined;
 }
 
 /** A service's own allowlist: other messages log as LOG.unlisted, other fields are dropped. */
@@ -364,7 +383,7 @@ export function createLogger(
 
 type Flushable = Record<symbol, { flushSync?: () => void } | undefined>;
 /** Synchronously writes out what `logger` still buffers; never throws (EAGAIN, destroyed stream). */
-export function flushLogs(logger: object): void {
+export function flushLogs(logger: AppLogger | ServiceLogger<never, never, never>): void {
   try {
     (STATES.get(logger)?.pino as unknown as Flushable | undefined)?.[
       pino.symbols.streamSym
