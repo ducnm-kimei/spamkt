@@ -1,28 +1,42 @@
 // Echo correlation (invariant 5, spike item 5). Zalo echoes our sends, sometimes BEFORE sendMessage
 // returns its msgId, so a self message is ours only when its id equals what one of our sends
 // returned (`staff`/`campaign` + our externalMessageId), else `other_device` with a null id.
-// Pure and timer-free: the clock is injected, the caller runs `sweep()`. Keys include the account.
-// Invariant 4: held messages live only in memory. The caller acks the durable raw-stream entry of a
-// self message only after this correlator has EMITTED it (not when `accept` returns), and calls
+//
+// This is the gateway FAST PATH only (owner decision 1(a), 20/10). The durable correlation in the
+// core (S0-10g: unique (channel_account_id, zalo_msg_id), both arrival orders, merging a provisional
+// `other_device` row into the send row) is AUTHORITATIVE: an `other_device` emitted here is
+// provisional (gateway restart, TTL, catch-up replays, ambiguous send errors) and the core may
+// upgrade it; the core never downgrades a matched staff/campaign row. Likewise this correlator
+// never emits a self message as `other_device` while it can still be matched (drain and overflow
+// try `match` first).
+//
+// Pure and timer-free: a MONOTONIC clock is injected (default `performance.now`), so a wall-clock
+// step (NTP) never expires or freezes entries; the caller runs `sweep()`. Keys include the account
+// and the thread type. Invariant 4: held messages live only in memory, so the caller acks the
+// durable raw-stream entry of a self message only after this correlator has EMITTED it, and calls
 // `drain()` before a planned shutdown.
-import type { InboundMessage, MessageOrigin } from '@spamkt/shared';
+import type { InboundMessage, SendCommand, SendResult } from '@spamkt/shared';
 
-export type SendOrigin = Extract<MessageOrigin, 'staff' | 'campaign'>;
+/** The send being correlated: the shared command's identity (pass the SendCommand itself). */
+export type PendingSend = Pick<
+  SendCommand,
+  'channelAccountId' | 'externalMessageId' | 'origin' | 'threadType' | 'threadId'
+>;
 
-export interface PendingSend {
-  channelAccountId: string;
-  /** The thread the send goes to: an echo only appears there. */
-  threadId: string;
-  /** Our id for the outgoing message (the `messages` row created before queueing). */
-  externalMessageId: string;
-  origin: SendOrigin;
-}
-
-export type SentIds = { msgId?: string | null; cliMsgId?: string | null };
+/** The ids a `sent` result carries; either may be null (zca can succeed without `msgId`). */
+export type SentIds = Partial<
+  Pick<Extract<SendResult, { status: 'sent' }>, 'externalEventId' | 'cliMsgId'>
+>;
 
 export interface EchoCorrelatorOptions {
-  now: () => number; // epoch milliseconds
-  /** How long a self message waits for an in-flight send to return; also the max send duration. */
+  /** Monotonic milliseconds (never wall time). Defaults to `performance.now()`. */
+  monotonicNow?: () => number;
+  /** The caller's SDK send timeout: an in-flight send is forgotten only after it. */
+  sendTimeoutMs?: number;
+  /**
+   * Max wait of a held self message, even while sends to its thread keep starting. Must be at least
+   * `sendTimeoutMs` so the echo of one slow send is still matched; smaller values are raised to it.
+   */
   holdMs?: number;
   /** How long a returned msgId is remembered for an echo that arrives after the result. */
   sentTtlMs?: number;
@@ -30,20 +44,25 @@ export interface EchoCorrelatorOptions {
   maxEntries?: number;
 }
 
-/** Well past the spike's 3-second hold: a slow send must still be matched. */
-export const DEFAULT_HOLD_MS = 60_000;
+/** Well past the spike's 3-second hold; the adapter's send timeout must not exceed it. */
+export const DEFAULT_SEND_TIMEOUT_MS = 90_000;
+export const DEFAULT_HOLD_MS = 120_000;
 export const DEFAULT_SENT_TTL_MS = 10 * 60_000;
 export const DEFAULT_MAX_ENTRIES = 1_000;
 
-type Sent = { externalMessageId: string; origin: SendOrigin; at: number };
+type Sent = { externalMessageId: string; origin: PendingSend['origin']; at: number };
 type Held = { message: InboundMessage; at: number };
+type Thread = Pick<PendingSend, 'channelAccountId' | 'threadType' | 'threadId'>;
 
 // msgId and cliMsgId are separate id spaces: a kind tag keeps them from matching each other.
 const key = (channelAccountId: string, id: string, kind: 'send' | 'msg' | 'cli' = 'send') =>
   `${channelAccountId}\u0000${kind}\u0000${id}`;
 
-const sameThread = (a: InboundMessage, b: InboundMessage) =>
-  a.channelAccountId === b.channelAccountId && a.threadId === b.threadId;
+/** A user and a group with the same id are distinct threads. */
+const threadKey = (t: Thread) => `${t.channelAccountId}\u0000${t.threadType}\u0000${t.threadId}`;
+
+const cliKey = (t: Thread, cliMsgId: string) =>
+  key(t.channelAccountId, `${t.threadType}\u0000${t.threadId}\u0000${cliMsgId}`, 'cli');
 
 /** Maps iterate in insertion order, so the first keys are the oldest. */
 function trim<V>(map: Map<string, V>, max: number): void {
@@ -55,6 +74,7 @@ function trim<V>(map: Map<string, V>, max: number): void {
 
 export class EchoCorrelator {
   private readonly now: () => number;
+  private readonly sendTimeoutMs: number;
   private readonly holdMs: number;
   private readonly sentTtlMs: number;
   private readonly maxEntries: number;
@@ -65,11 +85,12 @@ export class EchoCorrelator {
   /** Self messages that arrived while a send to the same account and thread was in flight. */
   private held: Held[] = [];
 
-  constructor({ now, holdMs, sentTtlMs, maxEntries }: EchoCorrelatorOptions) {
-    this.now = now;
-    this.holdMs = holdMs ?? DEFAULT_HOLD_MS;
-    this.sentTtlMs = sentTtlMs ?? DEFAULT_SENT_TTL_MS;
-    this.maxEntries = maxEntries ?? DEFAULT_MAX_ENTRIES;
+  constructor(options: EchoCorrelatorOptions = {}) {
+    this.now = options.monotonicNow ?? (() => performance.now());
+    this.sendTimeoutMs = options.sendTimeoutMs ?? DEFAULT_SEND_TIMEOUT_MS;
+    this.holdMs = Math.max(options.holdMs ?? DEFAULT_HOLD_MS, this.sendTimeoutMs);
+    this.sentTtlMs = options.sentTtlMs ?? DEFAULT_SENT_TTL_MS;
+    this.maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
   }
 
   /** Call right before handing the command to the SDK. */
@@ -86,9 +107,9 @@ export class EchoCorrelator {
     this.inFlight.delete(key(acc, externalMessageId));
     // cliMsgId is a client timestamp (Date.now()): only a fallback when no msgId was returned, scoped
     // to the thread and consumed by its first match (see `match`).
-    const k = ids.msgId
-      ? key(acc, ids.msgId, 'msg')
-      : ids.cliMsgId && key(acc, `${send.threadId}\u0000${ids.cliMsgId}`, 'cli');
+    const k = ids.externalEventId
+      ? key(acc, ids.externalEventId, 'msg')
+      : ids.cliMsgId && cliKey(send, ids.cliMsgId);
     if (k) {
       this.sent.delete(k);
       this.sent.set(k, { externalMessageId, origin, at: this.now() });
@@ -97,7 +118,11 @@ export class EchoCorrelator {
     return this.sweep();
   }
 
-  /** The send failed: nothing it could have echoed is pending any more. */
+  /**
+   * The send failed: nothing it could have echoed is pending any more. After an ambiguous error
+   * (`unknown`, e.g. a timeout) a real echo is emitted as provisional `other_device`; the core
+   * reconciles it at catch-up and never re-sends (S0-10g).
+   */
   fail(send: Pick<PendingSend, 'channelAccountId' | 'externalMessageId'>): InboundMessage[] {
     this.inFlight.delete(key(send.channelAccountId, send.externalMessageId));
     return this.sweep();
@@ -112,15 +137,15 @@ export class EchoCorrelator {
   accept(message: InboundMessage): InboundMessage[] {
     const ready = this.sweep();
     if (message.direction !== 'outbound') return [...ready, message];
-    const queued = this.held.some((item) => sameThread(item.message, message));
+    const queued = this.held.some((item) => threadKey(item.message) === threadKey(message));
     const match = queued ? null : this.match(message);
     if (match) return [...ready, match];
     if (queued || this.hasInFlight(message)) {
       this.held.push({ message, at: this.now() });
       if (this.held.length > this.maxEntries) {
-        // Never dropped: the oldest held message is emitted unmatched instead.
+        // Never dropped: the oldest held message is emitted now, matched if it can be.
         const oldest = this.held.shift();
-        if (oldest) ready.push(this.resolve(oldest.message));
+        if (oldest) ready.push(this.emit(oldest.message));
       }
       return ready;
     }
@@ -131,7 +156,7 @@ export class EchoCorrelator {
   sweep(): InboundMessage[] {
     const now = this.now();
     for (const [k, send] of this.inFlight) {
-      if (now - send.at >= this.holdMs) this.inFlight.delete(k);
+      if (now - send.at >= this.sendTimeoutMs) this.inFlight.delete(k);
     }
     for (const [k, sent] of this.sent) {
       if (now - sent.at >= this.sentTtlMs) this.sent.delete(k);
@@ -141,7 +166,7 @@ export class EchoCorrelator {
     const still: Held[] = [];
     for (const item of this.held) {
       // Behind a message of its thread that still waits: keep arrival order.
-      const blocked = still.some((s) => sameThread(s.message, item.message));
+      const blocked = still.some((s) => threadKey(s.message) === threadKey(item.message));
       const match = blocked ? null : this.match(item.message);
       if (blocked) {
         still.push(item);
@@ -157,9 +182,9 @@ export class EchoCorrelator {
     return ready;
   }
 
-  /** Emits every held message unmatched, e.g. before shutdown, so none is lost. */
+  /** Emits every held message in order, e.g. before shutdown, so none is lost; matched if it can. */
   drain(): InboundMessage[] {
-    const out = this.held.map((item) => this.resolve(item.message));
+    const out = this.held.map((item) => this.emit(item.message));
     this.held = [];
     return out;
   }
@@ -169,15 +194,19 @@ export class EchoCorrelator {
     return this.held.length;
   }
 
+  private emit(message: InboundMessage): InboundMessage {
+    return this.match(message) ?? this.resolve(message);
+  }
+
   private match(message: InboundMessage): InboundMessage | null {
-    const { channelAccountId: acc, externalEventId, cliMsgId, threadId } = message;
+    const { channelAccountId: acc, externalEventId, cliMsgId } = message;
     const msgKey = key(acc, externalEventId, 'msg');
-    const cliKey = cliMsgId ? key(acc, `${threadId}\u0000${cliMsgId}`, 'cli') : null;
+    const cli = cliMsgId ? cliKey(message, cliMsgId) : null;
     let sent = this.sent.get(msgKey);
-    const byCli = !sent && cliKey ? this.sent.get(cliKey) : undefined;
-    if (byCli && cliKey) {
+    const byCli = !sent && cli ? this.sent.get(cli) : undefined;
+    if (byCli && cli) {
       // Consumed: a second message with this cliMsgId is not ours; this msgId stays ours (replays).
-      this.sent.delete(cliKey);
+      this.sent.delete(cli);
       this.sent.set(msgKey, byCli);
       sent = byCli;
     }
@@ -186,14 +215,15 @@ export class EchoCorrelator {
     return { ...message, direction: 'outbound', origin, externalMessageId };
   }
 
-  /** Unmatched self message: typed on another device of the spa (never `customer`). */
+  /** Unmatched self message: typed on another device of the spa (never `customer`); provisional. */
   private resolve(message: InboundMessage): InboundMessage {
     return { ...message, direction: 'outbound', origin: 'other_device', externalMessageId: null };
   }
 
-  private hasInFlight({ channelAccountId, threadId }: InboundMessage): boolean {
+  private hasInFlight(message: InboundMessage): boolean {
+    const thread = threadKey(message);
     for (const send of this.inFlight.values()) {
-      if (send.channelAccountId === channelAccountId && send.threadId === threadId) return true;
+      if (threadKey(send) === thread) return true;
     }
     return false;
   }
