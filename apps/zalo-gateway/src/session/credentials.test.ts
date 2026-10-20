@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadGatewayConfig } from '../config.js';
 import { CredentialStoreError, DevCredentialStore, type ZaloCredentials } from './credentials.js';
-import { IpcError, parseChildMessage, parseSupervisorMessage } from './ipc.js';
+import { assertIpcScope, IpcError, parseChildMessage, parseSupervisorMessage } from './ipc.js';
 
 const T = '0199f000-0000-7000-8000-000000000001';
 const T2 = '0199f000-0000-7000-8000-000000000002';
@@ -196,6 +196,25 @@ describe('DevCredentialStore', () => {
     expect(await readdir(join(dataDir, 'real'))).toEqual([]);
   });
 
+  it('loads only from a real sessions directory, never through a symlink or a file', async () => {
+    await mkdir(join(dataDir, 'real'));
+    await new DevCredentialStore(join(dataDir, 'real')).save(SCOPE, CREDS);
+    await symlink(join(dataDir, 'real', 'sessions'), join(dataDir, 'sessions'));
+    expect((await rejection(store.load(SCOPE))).code).toBe('CREDENTIALS_DIR_UNUSABLE');
+    await rm(join(dataDir, 'sessions'));
+    await writeFile(join(dataDir, 'sessions'), '');
+    expect((await rejection(store.load(SCOPE))).code).toBe('CREDENTIALS_DIR_UNUSABLE');
+  });
+
+  it('refuses to save credentials that load() could not read back (over 64 KiB)', async () => {
+    const big = { ...CREDS, cookie: [{ key: 'zpw_sek', value: 'x'.repeat(64 * 1024) }] };
+    expect((await rejection(store.save(SCOPE, big))).code).toBe('CREDENTIALS_TOO_LARGE');
+    await expect(store.load(SCOPE)).resolves.toBeNull();
+    const fits = { ...CREDS, cookie: [{ key: 'zpw_sek', value: 'x'.repeat(60 * 1024) }] };
+    await store.save(SCOPE, fits);
+    await expect(store.load(SCOPE)).resolves.toEqual(fits);
+  });
+
   it.skipIf(process.getuid?.() === 0)('refuses a sessions directory it cannot write', async () => {
     await mkdir(join(dataDir, 'sessions'), { mode: 0o500 });
     expect((await rejection(store.save(SCOPE, CREDS))).code).toBe('CREDENTIALS_DIR_UNUSABLE');
@@ -295,15 +314,16 @@ describe('session IPC', () => {
     expect(parseSupervisorMessage({ type: 'stop', ...SCOPE }, SCOPE).type).toBe('stop');
   });
 
+  it('keeps a connected status without a probe answer (shared contract, owner 20/10)', () => {
+    const unprobed = { type: 'status', ...SCOPE, status: { ...status, lastProbeAt: null } };
+    expect(parseChildMessage(unprobed, SCOPE)).toMatchObject({ status: { lastProbeAt: null } });
+  });
+
   it.each([
     ['credentials on a status message', { type: 'status', ...SCOPE, status, credentials: CREDS }],
     [
       'a cookie inside the status',
       { type: 'status', ...SCOPE, status: { ...status, cookie: 'x' } },
-    ],
-    [
-      'connected without a probe answer',
-      { type: 'status', ...SCOPE, status: { ...status, lastProbeAt: null } },
     ],
     [
       'credentials with extra keys',
@@ -371,6 +391,27 @@ describe('session IPC', () => {
     );
     const own = { type: 'send', ...SCOPE, command: { ...command, channelAccountId: A } };
     expect(parseSupervisorMessage(own, SCOPE).type).toBe('send');
+  });
+
+  it('checks tenantId and channelAccountId at every depth, and lowercases them', () => {
+    const deep = (tenantId: string, channelAccountId = A) => ({
+      ...SCOPE,
+      command: { ...SCOPE, media: [{ ref: { tenantId, channelAccountId, href: 'x' } }] },
+    });
+    expect(() => assertIpcScope(deep(T2), SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
+    expect(() => assertIpcScope(deep(T, B), SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
+    const lone = { ...SCOPE, items: [[{ tenantId: T2 }]] }; // one key alone is checked too
+    expect(() => assertIpcScope(lone, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
+    expect(() => assertIpcScope({ ...SCOPE, x: { tenantId: 1 } }, SCOPE)).toThrow(IpcError);
+    const ok = deep(T.toUpperCase(), A.toUpperCase());
+    assertIpcScope(ok, SCOPE);
+    expect(ok.command.media[0]?.ref).toMatchObject(SCOPE);
+  });
+
+  it('treats credentials as opaque zca data, not a scope', () => {
+    const cookie = [{ key: 'tenantId', value: 'x', tenantId: 'not-a-scope' }];
+    const saved = { type: 'credentials', ...SCOPE, credentials: { ...CREDS, cookie } };
+    expect(parseChildMessage(saved, SCOPE)).toEqual(saved);
   });
 
   it('never echoes the rejected message', () => {

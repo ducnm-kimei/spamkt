@@ -42,8 +42,9 @@ export class GatewayConfigError extends Error {
   }
 }
 
-/** A variable's value, or undefined when unset, empty or whitespace only. */
-const value = (v: string | undefined): string | undefined => (v?.trim() ? v : undefined);
+/** A variable's value without surrounding whitespace (as the API reads its variables), or
+ * undefined when unset, empty or whitespace only: `/data ` is `/data`, never another directory. */
+const value = (v: string | undefined): string | undefined => v?.trim() || undefined;
 /** JSON.parse quotes its input in the error, so the error is dropped. */
 function parseJson(text: string): unknown {
   try {

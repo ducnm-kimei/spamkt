@@ -42,6 +42,37 @@ export class IpcError extends Error {
   }
 }
 
+/**
+ * Checks, at every depth, that each `tenantId`/`channelAccountId` key is the child's own account
+ * (invariant 1), and lowercases them in place. `value` is zod's output (a copy, not the raw
+ * message). `credentials` is opaque zca data, not a scope, and is skipped.
+ */
+export function assertIpcScope(value: unknown, expected: IpcScope): void {
+  const want = {
+    tenantId: expected.tenantId.toLowerCase(),
+    channelAccountId: expected.channelAccountId.toLowerCase(),
+  };
+  const visit = (node: unknown): void => {
+    if (typeof node !== 'object' || node === null) return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    for (const [key, child] of Object.entries(record)) {
+      if (key === 'tenantId' || key === 'channelAccountId') {
+        if (typeof child !== 'string' || child.toLowerCase() !== want[key]) {
+          throw new IpcError('IPC_SCOPE_MISMATCH');
+        }
+        record[key] = want[key];
+      } else if (key !== 'credentials') {
+        visit(child);
+      }
+    }
+  };
+  visit(value);
+}
+
 function parse<T extends SupervisorMessage | ChildMessage>(
   schema: z.ZodType<T>,
   raw: unknown,
@@ -49,20 +80,7 @@ function parse<T extends SupervisorMessage | ChildMessage>(
 ): T {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) throw new IpcError('IPC_INVALID');
-  // The envelope and every nested object with a scope (account, command, status, result); UUIDs
-  // compare and are passed on lowercased, whatever case either side used.
-  const scoped = [parsed.data, ...Object.values(parsed.data)].filter((v) => v?.tenantId);
-  const tenantId = expected.tenantId.toLowerCase();
-  const channelAccountId = expected.channelAccountId.toLowerCase();
-  for (const s of scoped as { tenantId: string; channelAccountId: string }[]) {
-    if (
-      s.tenantId.toLowerCase() !== tenantId ||
-      s.channelAccountId.toLowerCase() !== channelAccountId
-    ) {
-      throw new IpcError('IPC_SCOPE_MISMATCH');
-    }
-    Object.assign(s, { tenantId, channelAccountId }); // zod's output: a copy, not the raw message
-  }
+  assertIpcScope(parsed.data, expected);
   return parsed.data;
 }
 

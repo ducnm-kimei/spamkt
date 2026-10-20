@@ -39,7 +39,12 @@ export class CredentialStoreError extends Error {
 
   /** `cause`: a filesystem error (its code, e.g. ELOOP, is what the logger keeps). */
   constructor(
-    readonly code: Code | 'CREDENTIALS_IO' | 'CREDENTIALS_FILE_UNSAFE' | 'CREDENTIALS_DIR_UNUSABLE',
+    readonly code:
+      | Code
+      | 'CREDENTIALS_TOO_LARGE'
+      | 'CREDENTIALS_IO'
+      | 'CREDENTIALS_FILE_UNSAFE'
+      | 'CREDENTIALS_DIR_UNUSABLE',
     cause?: unknown,
   ) {
     super(`Zalo session credentials: ${code}`, { cause });
@@ -90,6 +95,7 @@ export class DevCredentialStore {
   /** The saved credentials of `scope`, or null (QR login follows). */
   async load(scope: CredentialScope): Promise<ZaloCredentials | null> {
     const { scope: valid, path } = this.#resolve(scope);
+    if (!(await this.#dirExists())) return null;
     let text: string | null = null;
     try {
       const file = await open(path, READ_FLAGS);
@@ -128,6 +134,8 @@ export class DevCredentialStore {
     const parsed = credentialsSchema.safeParse(credentials);
     if (!parsed.success) throw new CredentialStoreError('CREDENTIALS_INVALID');
     const body = JSON.stringify({ version: 1, ...valid, credentials: parsed.data });
+    // What load() would refuse is never written: it would cost a QR login after every restart.
+    if (Buffer.byteLength(body) > MAX_BYTES) throw new CredentialStoreError('CREDENTIALS_TOO_LARGE');
     const temp = join(this.#dir, `.${valid.channelAccountId}.${randomUUID()}.tmp`);
     await this.#ensureDir();
     try {
@@ -146,6 +154,19 @@ export class DevCredentialStore {
     } catch {
       // best effort
     }
+  }
+
+  /** Whether sessions/ exists; as in save(), it must be a real directory, never a symlink. */
+  async #dirExists(): Promise<boolean> {
+    let st;
+    try {
+      st = await lstat(this.#dir);
+    } catch (err) {
+      if (errCode(err) === 'ENOENT') return false;
+      throw new CredentialStoreError('CREDENTIALS_IO', err);
+    }
+    if (!st.isDirectory()) throw new CredentialStoreError('CREDENTIALS_DIR_UNUSABLE');
+    return true;
   }
 
   /** Creates sessions/ as 0700 if missing; an existing one keeps its owner and mode (a mounted or

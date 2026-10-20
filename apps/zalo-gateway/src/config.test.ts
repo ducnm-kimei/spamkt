@@ -49,6 +49,13 @@ describe('loadGatewayConfig', () => {
     );
   });
 
+  it('trims values like the API does, so `/data ` is the mounted volume, not another path', () => {
+    expect(loadGatewayConfig({ ...DEV, ZALO_DATA_DIR: ' /data \n' }).dataDir).toBe('/data');
+    expect(loadGatewayConfig({ ...DEV, LOG_LEVEL: ' warn ' }).logLevel).toBe('warn');
+    const err = configError({ ...DEV, ZALO_DATA_DIR: ' data/ ' });
+    expect(Object.keys(err.reasons)).toEqual(['ZALO_DATA_DIR']);
+  });
+
   it('lowercases account UUIDs, so a case difference is neither a new account nor a duplicate', () => {
     const upper = { tenantId: T.toUpperCase(), channelAccountId: A.toUpperCase() };
     const env = { ...DEV, ZALO_ACCOUNTS: JSON.stringify([upper]) };
