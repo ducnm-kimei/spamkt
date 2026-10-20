@@ -26,7 +26,6 @@ export const LOG = {
   unlisted: 'log.unlisted', // a message that is not one of these
 } as const;
 export type LogMessage = (typeof LOG)[keyof typeof LOG];
-const MESSAGES = new Set<unknown>(Object.values(LOG));
 /** Every `event` a log line can carry: the Set and the type both come from this list. */
 export const LOG_EVENTS = ['request.aborted', 'request.failed'] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
@@ -200,7 +199,58 @@ const RULES: Record<keyof LogFields, (v: unknown) => unknown> = {
   },
   err: (v) => (v === undefined ? undefined : errorFields(v)),
 };
-const ALLOWED = Object.keys(RULES) as (keyof LogFields)[];
+type Rules = Readonly<Record<string, (v: unknown) => unknown>>;
+
+/** A service field's validator: a LogFields one by name, `uuid`, an integer range or constants. */
+export type FieldSpec =
+  | keyof LogFields
+  | 'uuid'
+  | { readonly int: readonly [min: number, max: number] }
+  | { readonly oneOf: readonly (string | number)[] };
+
+/** The widest `{ int }` range: 8 digits, so a phone number (9+ digits) never fits. */
+const INT_SPEC_LIMIT = 99_999_999;
+const badSpec = () => new Error('invalid field spec');
+
+/** Only the rules named here: an unknown name ('constructor', 'toString') or shape throws. */
+function ruleOf(spec: FieldSpec): (v: unknown) => unknown {
+  if (spec === 'uuid') return match(UUID);
+  if (typeof spec === 'string') {
+    if (!Object.hasOwn(RULES, spec)) throw badSpec();
+    return RULES[spec];
+  }
+  if (typeof spec !== 'object' || spec === null) throw badSpec();
+  if (Object.hasOwn(spec, 'oneOf') && Array.isArray((spec as { oneOf: unknown }).oneOf)) {
+    const list = (spec as { oneOf: unknown[] }).oneOf;
+    if (!list.every((c) => typeof c === 'string' || typeof c === 'number')) throw badSpec();
+    const allowed = new Set<unknown>(list);
+    return (v) => (allowed.has(v) ? v : undefined);
+  }
+  const range: unknown = Object.hasOwn(spec, 'int') ? (spec as { int: unknown }).int : undefined;
+  const [min, max] = Array.isArray(range) ? (range as unknown[]) : [];
+  const bounded = (n: unknown): n is number =>
+    Number.isSafeInteger(n) && Math.abs(n as number) <= INT_SPEC_LIMIT;
+  if (range === undefined || !bounded(min) || !bounded(max) || min > max) throw badSpec();
+  return (v) =>
+    Number.isSafeInteger(v) && (v as number) >= min && (v as number) <= max ? v : undefined;
+}
+
+/** A service's own allowlist: other messages log as LOG.unlisted, other fields are dropped. `scope`
+ * names the fields child() may bind (none by default). */
+export interface LogSpec<M extends string, F extends object, C = F> {
+  readonly service: string;
+  readonly messages: readonly M[];
+  readonly fields: { readonly [K in keyof F]-?: FieldSpec };
+  readonly scope?: readonly (keyof C & keyof F & string)[];
+}
+
+/** Keys the logger writes itself (pino's base, level, time, msg; droppedFields): never a field. */
+const RESERVED = new Set(['service', 'level', 'time', 'msg', 'droppedFields', 'pid', 'hostname']);
+/** A spec field name: not reserved and not an Object.prototype member ('toString', '__proto__'),
+ * which would always look present or set the prototype of a line. */
+function checkFieldName(name: string): void {
+  if (RESERVED.has(name) || name in Object.prototype) throw new Error('invalid field name');
+}
 
 /** An Error (or anything with a string stack) passed where fields are expected. */
 function isErrorLike(value: unknown): boolean {
@@ -208,6 +258,15 @@ function isErrorLike(value: unknown): boolean {
     return value instanceof Error || typeof read(value, 'stack') === 'string';
   } catch {
     return false; // revoked Proxy
+  }
+}
+
+/** `value[key]` only if it is an own property: an inherited member is never a present field. */
+function readOwn(value: object, key: string): unknown {
+  try {
+    return Object.hasOwn(value, key) ? read(value, key) : undefined;
+  } catch {
+    return undefined; // revoked Proxy
   }
 }
 
@@ -222,7 +281,7 @@ function isPlainObject(value: unknown): value is object {
  * `droppedFields`. A declared key set to undefined is absent, not dropped. An Error given as the
  * fields is logged as `{ err }`, so its type and code are kept. Anything but a plain object (a
  * primitive, an array, a Buffer, a Map...) is one dropped field, and its keys are never listed. */
-export function buildFields(fields: unknown): Record<string, unknown> {
+export function buildFields(fields: unknown, rules: Rules = RULES): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (fields === undefined || fields === null) return out;
   if (Object(fields) === fields && isErrorLike(fields)) fields = { err: fields };
@@ -234,11 +293,11 @@ export function buildFields(fields: unknown): Record<string, unknown> {
     // revoked Proxy: nothing can be listed
   }
   let dropped = keys.length;
-  for (const key of ALLOWED) {
-    const raw = read(fields, key);
+  for (const [key, rule] of Object.entries(rules)) {
+    const raw = readOwn(fields as object, key);
     let value: unknown;
     try {
-      value = raw === undefined ? undefined : RULES[key](raw);
+      value = raw === undefined ? undefined : rule(raw);
     } catch {
       // a hostile array (variables): dropped
     }
@@ -252,6 +311,7 @@ export function buildFields(fields: unknown): Record<string, unknown> {
 export type Level = Exclude<LogLevel, 'silent'>;
 type Write = (msg: LogMessage, fields?: LogFields | Error) => void;
 type ChildFields = Pick<LogFields, 'requestId' | 'tenantId' | 'userId'>;
+const API_SCOPE: readonly (keyof ChildFields)[] = ['requestId', 'tenantId', 'userId'];
 
 /** The only logger of the API: (message constant, declared fields), in either order. Made only by
  * createLogger() and child(); the constructor is not exported. */
@@ -268,11 +328,20 @@ export interface AppLogger {
   write(level: Level, a: unknown, b?: unknown): void;
 }
 
+/** The logger of another service (createLogger with a LogSpec): the same API over its own set. */
+export type ServiceLogger<M extends string, F extends object, C = F> = {
+  readonly [L in Level]: (msg: M, fields?: F | Error) => void;
+} & Pick<AppLogger, 'write'> & { child(fields: C): ServiceLogger<M, F, C> };
+
 /** The pino and the validated, frozen bound fields behind each logger: module-private, so no caller
  * can write around the allowlist or change the bound fields. */
 interface State {
   readonly pino: Pino;
   readonly bound: Readonly<Record<string, unknown>>;
+  readonly messages: ReadonlySet<unknown>;
+  readonly rules: Rules;
+  /** The rules of the fields child() may bind. */
+  readonly scope: Rules;
 }
 const STATES = new WeakMap<object, State>();
 
@@ -284,9 +353,9 @@ class Logger implements AppLogger {
 
   child(fields: ChildFields): AppLogger {
     const state = STATES.get(this) as State;
-    const valid = buildFields(fields);
+    const valid = buildFields(fields, state.scope);
     delete valid.droppedFields;
-    return new Logger({ pino: state.pino, bound: Object.freeze({ ...state.bound, ...valid }) });
+    return new Logger({ ...state, bound: Object.freeze({ ...state.bound, ...valid }) });
   }
 
   readonly fatal: Write = (a, b) => this.write('fatal', a, b);
@@ -302,17 +371,17 @@ class Logger implements AppLogger {
       if (!state?.pino.isLevelEnabled(level)) return;
       const [msg, fields] = typeof a === 'string' || a === undefined ? [a, b] : [b, a];
       // A bound field wins: a per-line requestId/tenantId/userId is dropped and counted.
-      const line = buildFields(fields);
+      const line = buildFields(fields, state.rules);
       let dupes = 0;
       for (const key of Object.keys(state.bound)) {
-        if (key in line) {
+        if (Object.hasOwn(line, key)) {
           delete line[key];
           dupes++;
         }
       }
       if (dupes > 0) line.droppedFields = ((line.droppedFields as number) || 0) + dupes;
       const entry = { ...state.bound, ...line };
-      state.pino[level](entry, MESSAGES.has(msg) ? (msg as string) : LOG.unlisted);
+      state.pino[level](entry, state.messages.has(msg) ? (msg as string) : LOG.unlisted);
     } catch {
       // A broken destination: nothing better to do.
     }
@@ -325,13 +394,40 @@ const stdoutDestination = () => pino.destination({ dest: 1, sync: false });
 
 const SERVICE = /^[a-z][a-z0-9-]{0,39}$/;
 
-/** A logger of `service` (a fixed name such as `api` or `zalo-gateway`). */
+/** The API's logger, named `service` (default `api`); or, given a LogSpec, a logger that accepts only
+ * that service's messages and fields. */
+export function createLogger<M extends string, F extends object, C = F>(
+  level: LogLevel,
+  destination: DestinationStream | undefined,
+  spec: LogSpec<M, F, C>,
+): ServiceLogger<M, F, C>;
+// Last, so that ReturnType<typeof createLogger> stays AppLogger.
+export function createLogger(
+  level: LogLevel,
+  dest?: DestinationStream,
+  service?: string,
+): AppLogger;
 export function createLogger(
   level: LogLevel,
   destination: DestinationStream = stdoutDestination(),
-  service = 'api',
+  serviceOrSpec:
+    | string
+    | (Omit<LogSpec<string, object>, 'scope'> & { readonly scope?: readonly string[] }) = 'api',
 ): AppLogger {
-  if (!SERVICE.test(service)) throw new Error('invalid service name');
+  const spec = typeof serviceOrSpec === 'string' ? undefined : serviceOrSpec;
+  const service = spec?.service ?? serviceOrSpec;
+  if (typeof service !== 'string' || !SERVICE.test(service))
+    throw new Error('invalid service name');
+  const messages = new Set<unknown>([...(spec?.messages ?? Object.values(LOG)), LOG.unlisted]);
+  const fields = Object.entries((spec?.fields ?? {}) as Record<string, FieldSpec>);
+  for (const [name] of fields) checkFieldName(name);
+  const rules: Rules = spec ? Object.fromEntries(fields.map(([k, f]) => [k, ruleOf(f)])) : RULES;
+  const scopeNames: unknown = spec ? (spec.scope ?? []) : API_SCOPE;
+  if (!Array.isArray(scopeNames) || !scopeNames.every((k) => Object.hasOwn(rules, k as string)))
+    throw new Error('invalid scope');
+  const scope: Rules = Object.fromEntries(
+    Object.entries(rules).filter(([k]) => scopeNames.includes(k)),
+  );
   const options = {
     level,
     base: { service },
@@ -339,12 +435,13 @@ export function createLogger(
     formatters: { level: (label: string) => ({ level: label }) },
     serializers: { err: (e: unknown) => e }, // already built by errorFields
   };
-  return new Logger({ pino: pino(options, destination), bound: Object.freeze({}) });
+  const bound = Object.freeze({});
+  return new Logger({ pino: pino(options, destination), bound, messages, rules, scope });
 }
 
 type Flushable = Record<symbol, { flushSync?: () => void } | undefined>;
 /** Synchronously writes out what `logger` still buffers; never throws (EAGAIN, destroyed stream). */
-export function flushLogs(logger: AppLogger): void {
+export function flushLogs(logger: AppLogger | ServiceLogger<never, never, never>): void {
   try {
     (STATES.get(logger)?.pino as unknown as Flushable | undefined)?.[
       pino.symbols.streamSym
