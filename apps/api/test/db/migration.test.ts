@@ -1,4 +1,4 @@
-// Migrations 0000 (tenants, branches) and 0001 (tenant_encryption_keys) as seen by spa_app, the role the API runs as, against the Compose
+// Migrations 0000 (tenants, branches), 0001 (tenant_encryption_keys) and 0002 (tenant_index_keys) as seen by spa_app, the role the API runs as, against the Compose
 // Postgres that `make test` migrates first. Only spa_app credentials (DB_*) are used: no superuser or
 // migrator fallback. Fixtures go through withTenant; catalog and bypass probes use the test-only
 // short-lived connections of test/support/db.ts. The isolation suite is test/isolation.
@@ -11,9 +11,9 @@ import * as schema from '../../src/db/schema/index.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { onFreshConnection, sqlState } from '../support/db.js';
 
-const TABLES = ['tenants', 'branches', 'tenant_encryption_keys'] as const;
+const TABLES = ['tenants', 'branches', 'tenant_encryption_keys', 'tenant_index_keys'] as const;
 
-describe('migrations 0000-0001: tenant tables', () => {
+describe('migrations 0000-0002: tenant tables', () => {
   const tenantId = uuidv7();
   let branchId: string;
   const query = (text: string, params?: unknown[]) => onFreshConnection((q) => q(text, params));
@@ -33,6 +33,13 @@ describe('migrations 0000-0001: tenant tables', () => {
         masterKeyKcv: '0123456789abcdef',
         wrappedDekEnc: randomBytes(64),
         dekKcv: 'abcdef0123456789',
+      });
+      await tx.insert(schema.tenantIndexKeys).values({
+        tenantId,
+        masterKeyVersion: 1,
+        masterKeyKcv: '0123456789abcdef',
+        wrappedIndexKeyEnc: randomBytes(64),
+        indexKeyKcv: 'abcdef0123456789',
       });
       return branch!.id;
     });
@@ -107,11 +114,13 @@ describe('migrations 0000-0001: tenant tables', () => {
     tenants: CRUD,
     branches: CRUD,
     tenant_encryption_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
+    tenant_index_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
   };
   const EXPECTED_ACL: Record<(typeof TABLES)[number], string> = {
     tenants: 'DELETE,INSERT,SELECT,UPDATE',
     branches: 'DELETE,INSERT,SELECT,UPDATE',
     tenant_encryption_keys: 'INSERT,SELECT',
+    tenant_index_keys: 'INSERT,SELECT',
   };
 
   it.each(TABLES)('%s: spa_app has the expected table privileges only', async (table) => {
@@ -222,6 +231,69 @@ describe('migrations 0000-0001: tenant tables', () => {
     expect(trigger!.body).toMatch(/RAISE EXCEPTION/);
   });
 
+  it('tenant_index_keys: a trigger rejects UPDATE, DELETE and TRUNCATE, for every role', async () => {
+    const rows = await query(
+      `SELECT t.tgname, t.tgenabled, p.proname, p.prosecdef, pg_get_triggerdef(t.oid) AS def
+         FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+        WHERE t.tgrelid = 'public.tenant_index_keys'::regclass AND NOT t.tgisinternal
+        ORDER BY t.tgname`,
+    );
+    const fn = { tgenabled: 'O', proname: 'tenant_index_keys_immutable', prosecdef: false };
+    expect(rows).toEqual([
+      {
+        ...fn,
+        tgname: 'tenant_index_keys_immutable',
+        def: expect.stringMatching(
+          /BEFORE DELETE OR UPDATE ON public\.tenant_index_keys FOR EACH ROW EXECUTE FUNCTION/,
+        ) as unknown,
+      },
+      {
+        ...fn,
+        tgname: 'tenant_index_keys_no_truncate',
+        def: expect.stringMatching(
+          /BEFORE TRUNCATE ON public\.tenant_index_keys FOR EACH STATEMENT EXECUTE FUNCTION/,
+        ) as unknown,
+      },
+    ]);
+  });
+
+  it('tenant_index_keys as spa_app: no UPDATE (any column), no DELETE, no TRUNCATE', async () => {
+    const own = eq(schema.tenantIndexKeys.tenantId, tenantId);
+    // Thunks, run one at a time: an eagerly created rejected promise would be unhandled meanwhile.
+    const attempts = [
+      () =>
+        withTenant(tenantId, (tx) =>
+          tx
+            .update(schema.tenantIndexKeys)
+            .set({ wrappedIndexKeyEnc: randomBytes(64) })
+            .where(own),
+        ),
+      () =>
+        withTenant(tenantId, (tx) =>
+          tx.update(schema.tenantIndexKeys).set({ updatedAt: new Date() }).where(own),
+        ),
+      () => withTenant(tenantId, (tx) => tx.delete(schema.tenantIndexKeys).where(own)),
+      () => query('TRUNCATE tenant_index_keys'),
+    ];
+    for (const attempt of attempts) expect(await sqlState(attempt())).toBe('42501');
+  });
+
+  it('tenant_index_keys: one key per tenant, tenant-leading keys and composite FK', async () => {
+    const rows = await query(
+      `SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint
+        WHERE conrelid = 'public.tenant_index_keys'::regclass AND contype IN ('u', 'f')
+        ORDER BY conname`,
+    );
+    expect(rows).toEqual([
+      {
+        conname: 'tenant_index_keys_tenant_fk',
+        def: 'FOREIGN KEY (tenant_id, tenant_id) REFERENCES tenants(tenant_id, id)',
+      },
+      { conname: 'tenant_index_keys_tenant_id_id_key', def: 'UNIQUE (tenant_id, id)' },
+      { conname: 'tenant_index_keys_tenant_id_key', def: 'UNIQUE (tenant_id)' },
+    ]);
+  });
+
   it('no default privileges grant anything to spa_app or PUBLIC (grants are per table)', async () => {
     // The only default ACL is 010-roles.sh revoking EXECUTE on functions from PUBLIC.
     const rows = await query(
@@ -279,6 +351,8 @@ describe('migrations 0000-0001: tenant tables', () => {
         'branches.updated_at',
         'tenant_encryption_keys.created_at',
         'tenant_encryption_keys.updated_at',
+        'tenant_index_keys.created_at',
+        'tenant_index_keys.updated_at',
         'tenants.created_at',
         'tenants.updated_at',
       ].map((col) => ({ col, data_type: 'timestamp with time zone' })),

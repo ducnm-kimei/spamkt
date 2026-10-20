@@ -134,3 +134,40 @@ export const tenantEncryptionKeys = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// Tenant blind-index root keys (S0-06e, owner decision 2(b) on #43). Exactly one row per tenant,
+// immutable once written: an independent random 32-byte key, never derived from a DEK, wrapped
+// (AES-256-GCM envelope, S0-06c) by the master key of master_key_version, so DEK rotation never
+// changes a blind index. master_key_kcv is that master key's KCV, index_key_kcv the KCV of the plain
+// index key (both 8 bytes as hex, not secret). spa_app holds only SELECT and INSERT, and a trigger
+// rejects UPDATE, DELETE and TRUNCATE for every role (migration 0002). Written only through
+// platform/crypto/tenant-key.repository.ts, under the tenant key lock.
+export const tenantIndexKeys = pgTable(
+  'tenant_index_keys',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    masterKeyVersion: integer('master_key_version').notNull(),
+    masterKeyKcv: text('master_key_kcv').notNull(),
+    wrappedIndexKeyEnc: bytea('wrapped_index_key_enc').notNull(),
+    indexKeyKcv: text('index_key_kcv').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    check('tenant_index_keys_master_key_version_positive', sql`${t.masterKeyVersion} > 0`),
+    check('tenant_index_keys_master_key_kcv_hex', sql`${t.masterKeyKcv} ~ '^[0-9a-f]{16}$'`),
+    check('tenant_index_keys_index_key_kcv_hex', sql`${t.indexKeyKcv} ~ '^[0-9a-f]{16}$'`),
+    check(
+      'tenant_index_keys_wrapped_index_key_present',
+      sql`octet_length(${t.wrappedIndexKeyEnc}) > 0`,
+    ),
+    unique('tenant_index_keys_tenant_id_key').on(t.tenantId),
+    unique('tenant_index_keys_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'tenant_index_keys_tenant_fk',
+      columns: [t.tenantId, t.tenantId],
+      foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();

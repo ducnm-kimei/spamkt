@@ -15,6 +15,13 @@
       "when": 1792405780920,
       "tag": "0001_tenant_encryption_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1792518795800,
+      "tag": "0002_tenant_index_keys",
+      "breakpoints": true
     }
   ]
 }
