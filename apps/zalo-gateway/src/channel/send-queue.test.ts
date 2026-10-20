@@ -12,8 +12,9 @@ import {
   createQueuedChannel,
   DEFAULT_SEND_LIMITS,
   LookupRejectedError,
-  type QuotaHooks,
+  resolveSendLimits,
   type SendLimits,
+  type SendQueueOptions,
 } from './send-queue.js';
 
 const HOUR = 3_600_000;
@@ -24,11 +25,15 @@ const account: AccountScope = { tenantId, channelAccountId, kind: 'zalo_personal
 
 type Priority = SendCommand['priority'];
 
-const command = (priority: Priority = 'manual', text = 'xin chào'): SendCommand => ({
+const command = (
+  priority: Priority = 'manual',
+  text = 'xin chào',
+  origin: SendCommand['origin'] = priority === 'campaign' ? 'campaign' : 'staff',
+): SendCommand => ({
   tenantId,
   channelAccountId,
   externalMessageId: randomUUID(),
-  origin: priority === 'campaign' ? 'campaign' : 'staff',
+  origin,
   priority,
   threadType: 'user',
   threadId: '123456789',
@@ -44,11 +49,20 @@ const flush = async () => {
 function fakeTime(randomValue = 0) {
   let now = START;
   const sleeps: { until: number; resolve: () => void }[] = [];
+  const signals: AbortSignal[] = [];
   const deps = {
     now: () => now,
-    sleep: (ms: number) =>
-      new Promise<void>((resolve) => {
-        sleeps.push({ until: now + ms, resolve });
+    // Like node:timers/promises: an aborted sleep rejects at once and no longer holds a timer.
+    sleep: (ms: number, signal?: AbortSignal) =>
+      new Promise<void>((resolve, reject) => {
+        const entry = { until: now + ms, resolve };
+        sleeps.push(entry);
+        if (!signal) return;
+        signals.push(signal);
+        signal.addEventListener('abort', () => {
+          sleeps.splice(sleeps.indexOf(entry), 1);
+          reject(new Error('aborted'));
+        });
       }),
     random: () => randomValue,
   };
@@ -67,7 +81,7 @@ function fakeTime(randomValue = 0) {
     }
     now = target;
   };
-  return { deps, advance, at: () => now };
+  return { deps, advance, at: () => now, sleeps, signals };
 }
 
 /** In-memory channel that records when each send started; never talks to Zalo. */
@@ -75,6 +89,10 @@ class FakeChannel implements MessagingChannel {
   readonly kind = 'zalo_personal' as const;
   readonly sendStarts: { at: number; command: SendCommand }[] = [];
   lookups = 0;
+  connected = true;
+  findUserArgs: unknown[][] = [];
+  lookupBehaviour: (phone: string) => Promise<string> = (phone) => Promise.resolve(`uid-${phone}`);
+  startBehaviour = () => Promise.resolve();
   behaviour: (c: SendCommand) => Promise<SendResult> = (c) =>
     Promise.resolve({
       status: 'sent',
@@ -85,40 +103,57 @@ class FakeChannel implements MessagingChannel {
       sentAt: new Date(this.clock()).toISOString(),
     });
   constructor(private readonly clock: () => number) {}
-  start = () => Promise.resolve();
+  start = () => this.startBehaviour();
   stop = () => Promise.resolve();
   onEvent = () => () => undefined;
   downloadMedia = () => Promise.reject(new Error('not used'));
-  status = (): SessionStatus | null => null;
+  status = (): SessionStatus | null => ({
+    tenantId,
+    channelAccountId,
+    state: this.connected ? 'connected' : 'disconnected',
+    selfUid: null,
+    reason: null,
+    closeCode: null,
+    lastProbeAt: new Date(START).toISOString(),
+    at: new Date(START).toISOString(),
+  });
   send(c: SendCommand): Promise<SendResult> {
     this.sendStarts.push({ at: this.clock(), command: c });
     return this.behaviour(c);
   }
-  findUser(phone: string): Promise<string> {
+  findUser(...args: [string]): Promise<string> {
     this.lookups++;
-    return Promise.resolve(`uid-${phone}`);
+    this.findUserArgs.push(args);
+    return this.lookupBehaviour(args[0]);
   }
 }
 
-function setup(opts: { random?: number; limits?: Partial<SendLimits>; quota?: QuotaHooks } = {}) {
+async function setup(
+  opts: { random?: number; start?: boolean } & Omit<SendQueueOptions, 'limits'> & {
+      limits?: Partial<SendLimits>;
+    } = {},
+) {
   const time = fakeTime(opts.random ?? 0);
   let fake: FakeChannel | undefined;
   const create = vi.fn(() => (fake = new FakeChannel(time.deps.now)));
   const channel = createQueuedChannel(create, time.deps, {
     limits: opts.limits,
     quota: opts.quota,
+    onStall: opts.onStall,
   });
+  if (opts.start !== false) await channel.start(account);
   return { ...time, channel, fake: fake!, create };
 }
 
 const starts = (fake: FakeChannel) => fake.sendStarts.map((s) => s.at - START);
 
 describe('createQueuedChannel: one serial lane per account', () => {
-  it('builds the raw channel itself, once, and never returns its send', () => {
-    const { channel, fake, create } = setup();
+  it('builds the raw channel itself, once, and never returns it or its methods', async () => {
+    const { channel, fake, create } = await setup();
     expect(create).toHaveBeenCalledTimes(1);
     expect(channel.send).not.toBe(fake.send);
     expect(Object.values(channel)).not.toContain(fake);
+    expect(Object.values(channel)).not.toContain(fake.findUser);
   });
 
   it('ships defaults no looser than ADR 0001 (Q-01 still open)', () => {
@@ -137,7 +172,7 @@ describe('createQueuedChannel: one serial lane per account', () => {
   });
 
   it('runs one provider call at a time (concurrency 1)', async () => {
-    const { channel, fake, advance } = setup();
+    const { channel, fake, advance } = await setup();
     let release!: () => void;
     fake.behaviour = (c) =>
       fake.sendStarts.length === 1
@@ -159,7 +194,7 @@ describe('createQueuedChannel: one serial lane per account', () => {
     { random: 0.5, gap: 7_500 },
     { random: 0.9999, gap: 9_999 },
   ])('spaces calls by minGap + jitter (random=$random → $gap ms)', async ({ random, gap }) => {
-    const { channel, fake, advance } = setup({ random });
+    const { channel, fake, advance } = await setup({ random });
     const results = [channel.send(command()), channel.send(command()), channel.send(command())];
     await advance(gap - 1);
     expect(starts(fake)).toEqual([0]);
@@ -171,7 +206,7 @@ describe('createQueuedChannel: one serial lane per account', () => {
   });
 
   it('sends manual before reminder before campaign, FIFO within a priority', async () => {
-    const { channel, fake, advance } = setup();
+    const { channel, fake, advance } = await setup();
     const order: Priority[] = ['campaign', 'campaign', 'reminder', 'manual', 'reminder', 'manual'];
     const sent = order.map((p, i) => channel.send(command(p, `${p}-${i}`)));
     await advance(HOUR);
@@ -188,7 +223,7 @@ describe('createQueuedChannel: one serial lane per account', () => {
   });
 
   it('lets a manual send that arrives during the gap overtake waiting campaigns', async () => {
-    const { channel, fake, advance } = setup();
+    const { channel, fake, advance } = await setup();
     const sent = [channel.send(command('campaign', 'c1')), channel.send(command('campaign', 'c2'))];
     await advance(2_000);
     sent.push(channel.send(command('manual', 'm1')));
@@ -213,7 +248,7 @@ const sentFor = (c: SendCommand): SendResult => ({
 
 describe('rolling limits', () => {
   it('holds the 21st send of the hour until the first slot expires', async () => {
-    const { channel, fake, advance } = setup({ limits: { maxWaitMs: 2 * HOUR } });
+    const { channel, fake, advance } = await setup({ limits: { maxWaitMs: 2 * HOUR } });
     const sent = Array.from({ length: 21 }, () => channel.send(command()));
     await advance(2 * HOUR);
     await Promise.all(sent);
@@ -227,7 +262,7 @@ describe('rolling limits', () => {
   });
 
   it('fails rate_limited (retryable, no provider call) when the wait passes maxWaitMs', async () => {
-    const { channel, fake, advance } = setup();
+    const { channel, fake, advance } = await setup();
     const sent = Array.from({ length: 21 }, () => channel.send(command()));
     await advance(HOUR / 2);
     const results = await Promise.all(sent);
@@ -236,18 +271,20 @@ describe('rolling limits', () => {
   });
 
   it('enforces the per-day ceiling across hours', async () => {
-    const limits = { sendsPerHour: 1_000, sendsPerDay: 3, maxWaitMs: 0 };
-    const { channel, fake, advance } = setup({ limits: { ...limits, minGapMs: 0, jitterMs: 0 } });
+    const limits = { sendsPerHour: 1_000, sendsPerDay: 3, maxWaitMs: 10 };
+    const { channel, fake, advance } = await setup({
+      limits: { ...limits, minGapMs: 1, jitterMs: 0 },
+    });
     const sent = Array.from({ length: 4 }, () => channel.send(command()));
-    await advance(1);
+    await advance(10);
     const results = await Promise.all(sent);
     expect(fake.sendStarts).toHaveLength(3);
     expect(results[3]).toMatchObject({ error: 'rate_limited', retryable: true });
   });
 
   it('allows 10 lookups an hour, rejects the 11th, and the lookup cannot send', async () => {
-    const { channel, fake, advance } = setup();
-    const found = Array.from({ length: 11 }, (_, i) => channel.lookup((c) => c.findUser(`09${i}`)));
+    const { channel, fake, advance } = await setup();
+    const found = Array.from({ length: 11 }, (_, i) => channel.lookup(`09${i}`));
     const all = Promise.allSettled(found);
     await advance(HOUR / 2);
     const settled = await all;
@@ -260,18 +297,23 @@ describe('rolling limits', () => {
     );
   });
 
-  it('gives a lookup task the channel without send', async () => {
-    const { channel, fake, advance } = setup();
-    const bypass = channel.lookup((c) => (c as unknown as MessagingChannel).send(command()));
-    const rejected = expect(bypass).rejects.toThrow(/bypasses the account queue/);
+  it('gives a lookup only findUser(phone): no task, no channel, no send', async () => {
+    const { channel, fake, advance } = await setup();
+    const typeOnly = () => {
+      // @ts-expect-error lookup takes a phone number, never a task that could reach the channel
+      void channel.lookup((c: MessagingChannel) => c.send(command()));
+    };
+    expect(typeOnly).toBeTypeOf('function');
+    const found = channel.lookup('0901');
     await advance(1);
-    await rejected;
+    await expect(found).resolves.toBe('uid-0901');
+    expect(fake.findUserArgs).toEqual([['0901']]);
     expect(fake.sendStarts).toHaveLength(0);
   });
 
   it('shares the gap between lookups and sends', async () => {
-    const { channel, fake, advance } = setup();
-    const look = channel.lookup((c) => c.findUser('0901'));
+    const { channel, fake, advance } = await setup();
+    const look = channel.lookup('0901');
     const sent = channel.send(command());
     await advance(4_999);
     expect(fake.sendStarts).toHaveLength(0);
@@ -284,7 +326,7 @@ describe('rolling limits', () => {
 describe('quota hooks for a restarted child', () => {
   it('resumes counts from the snapshot', async () => {
     const sends = Array.from({ length: 20 }, (_, i) => START - HOUR / 2 + 1_000 * i);
-    const { channel, fake, advance } = setup({ quota: { initial: { sends, lookups: [] } } });
+    const { channel, fake, advance } = await setup({ quota: { initial: { sends, lookups: [] } } });
     const result = channel.send(command());
     await advance(1);
     await expect(result).resolves.toMatchObject({ error: 'rate_limited', retryable: true });
@@ -295,7 +337,7 @@ describe('quota hooks for a restarted child', () => {
   it('sends once the oldest restored send leaves the hour', async () => {
     const sends = Array.from({ length: 20 }, (_, i) => START - HOUR / 2 + 1_000 * i);
     const quota = { initial: { sends, lookups: [] } };
-    const { channel, fake, advance } = setup({ quota, limits: { maxWaitMs: HOUR } });
+    const { channel, fake, advance } = await setup({ quota, limits: { maxWaitMs: HOUR } });
     const result = channel.send(command());
     await advance(HOUR);
     await expect(result).resolves.toMatchObject({ status: 'sent' });
@@ -303,7 +345,7 @@ describe('quota hooks for a restarted child', () => {
   });
 
   it('waits a full gap after the last restored call', async () => {
-    const { channel, fake, advance } = setup({
+    const { channel, fake, advance } = await setup({
       quota: { initial: { sends: [START - 1_000], lookups: [] } },
     });
     const sent = channel.send(command());
@@ -320,7 +362,7 @@ describe('quota hooks for a restarted child', () => {
       calls.push(`reserve:${kind}:${at - START}`);
     });
     const old = START - 25 * HOUR;
-    const { channel, fake, advance } = setup({
+    const { channel, fake, advance } = await setup({
       quota: { initial: { sends: [old], lookups: [old] }, reserve },
     });
     fake.behaviour = (c) => {
@@ -336,7 +378,7 @@ describe('quota hooks for a restarted child', () => {
 
   it('does not send when the reservation cannot be stored', async () => {
     const reserve = () => Promise.reject(new Error('redis down'));
-    const { channel, fake, advance } = setup({ quota: { reserve } });
+    const { channel, fake, advance } = await setup({ quota: { reserve } });
     const sent = channel.send(command());
     await advance(1);
     await expect(sent).resolves.toMatchObject({
@@ -351,7 +393,7 @@ describe('quota hooks for a restarted child', () => {
 
 describe('failures are never retried here', () => {
   it('reports a synchronously throwing send as ambiguous and keeps the lane running', async () => {
-    const { channel, fake, advance } = setup();
+    const { channel, fake, advance } = await setup();
     fake.behaviour = (c) => {
       if (fake.sendStarts.length === 1) throw new Error('boom');
       return Promise.resolve(sentFor(c));
@@ -364,7 +406,7 @@ describe('failures are never retried here', () => {
   });
 
   it('reports a thrown send as ambiguous (unknown, not retryable) after exactly one call', async () => {
-    const { channel, fake, advance } = setup();
+    const { channel, fake, advance } = await setup();
     fake.behaviour = () => Promise.reject(new Error('socket hang up'));
     const sent = channel.send(command());
     await advance(HOUR);
@@ -377,8 +419,9 @@ describe('failures are never retried here', () => {
     expect(channel.quota().sends).toHaveLength(1);
   });
 
-  it('reports a timeout as ambiguous and keeps the lane busy until the call ends', async () => {
-    const { channel, fake, advance } = setup();
+  it('reports a timeout as ambiguous, stalls the lane and fails the rest fast until the call ends', async () => {
+    const onStall = vi.fn();
+    const { channel, fake, advance } = await setup({ onStall });
     let finish!: () => void;
     fake.behaviour = (c) =>
       fake.sendStarts.length === 1
@@ -388,16 +431,50 @@ describe('failures are never retried here', () => {
     const second = channel.send(command());
     await advance(DEFAULT_SEND_LIMITS.sendTimeoutMs);
     await expect(first).resolves.toMatchObject({ error: 'unknown', retryable: false });
+    // Never a second call while the first may still reach Zalo; nothing waits forever either.
+    await expect(second).resolves.toMatchObject({ error: 'not_connected', retryable: true });
+    expect(channel.stalled()).toBe(true);
+    expect(onStall).toHaveBeenCalledTimes(1);
+    await expect(channel.send(command())).resolves.toMatchObject({ error: 'not_connected' });
+    await expect(channel.lookup('0901')).rejects.toMatchObject({ code: 'stalled' });
     await advance(10 * 60_000);
     expect(fake.sendStarts).toHaveLength(1);
+    expect(fake.lookups).toBe(0);
     finish();
-    await advance(5_000);
-    await expect(second).resolves.toMatchObject({ status: 'sent' });
+    await advance(1);
+    expect(channel.stalled()).toBe(false);
+    const third = channel.send(command());
+    await advance(10_000);
+    await expect(third).resolves.toMatchObject({ status: 'sent' });
     expect(fake.sendStarts).toHaveLength(2);
   });
 
+  it('times out a hung lookup the same way instead of blocking the lane', async () => {
+    const onStall = vi.fn();
+    const { channel, fake, advance } = await setup({ onStall });
+    fake.lookupBehaviour = () => new Promise<string>(() => undefined);
+    const found = channel.lookup('0901');
+    const rejected = expect(found).rejects.toMatchObject({ code: 'timeout' });
+    const sent = channel.send(command());
+    await advance(DEFAULT_SEND_LIMITS.sendTimeoutMs);
+    await rejected;
+    await expect(sent).resolves.toMatchObject({ error: 'not_connected', retryable: true });
+    expect(onStall).toHaveBeenCalledTimes(1);
+    expect(fake.sendStarts).toHaveLength(0);
+  });
+
+  it('cancels the timeout timer when the call settles first', async () => {
+    const { channel, advance, sleeps, signals } = await setup();
+    const sent = channel.send(command());
+    await advance(1);
+    await sent;
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(sleeps.filter((s) => s.until >= START + DEFAULT_SEND_LIMITS.sendTimeoutMs)).toEqual([]);
+  });
+
   it('passes the channel result through unchanged and does not retry it', async () => {
-    const { channel, fake, advance } = setup();
+    const { channel, fake, advance } = await setup();
     fake.behaviour = (c) =>
       Promise.resolve({
         status: 'failed',
@@ -415,24 +492,102 @@ describe('failures are never retried here', () => {
 });
 
 describe('guards', () => {
-  it('rejects invalid commands and commands for another account before queueing', async () => {
-    const { channel, fake } = setup();
-    expect(() => channel.send({ ...command(), content: { type: 'text', text: '  ' } })).toThrow();
-    await channel.start(account);
-    expect(() =>
+  it('rejects invalid commands and commands for another account (a rejected promise, no throw)', async () => {
+    const { channel, fake } = await setup();
+    const invalid = { ...command(), content: { type: 'text' as const, text: '  ' } };
+    let pending: Promise<SendResult> | undefined;
+    expect(() => (pending = channel.send(invalid))).not.toThrow();
+    await expect(pending).rejects.toThrow();
+    await expect(
       channel.send({ ...command(), channelAccountId: '0190a6b2-0000-7000-8000-000000000009' }),
-    ).toThrow(/another account/);
-    expect(() =>
+    ).rejects.toThrow(/another account/);
+    await expect(
       channel.send({ ...command(), tenantId: '0190a6b2-0000-7000-8000-000000000009' }),
-    ).toThrow(/another account/);
+    ).rejects.toThrow(/another account/);
     expect(fake.sendStarts).toHaveLength(0);
   });
 
+  it('refuses every command until start() succeeds (not_connected, retryable, no call)', async () => {
+    const { channel, fake, advance } = await setup({ start: false });
+    fake.startBehaviour = () => Promise.reject(new Error('login failed'));
+    await expect(channel.start(account)).rejects.toThrow('login failed');
+    const other = { ...command(), channelAccountId: '0190a6b2-0000-7000-8000-000000000009' };
+    await expect(channel.send(other)).resolves.toMatchObject({
+      status: 'failed',
+      error: 'not_connected',
+      retryable: true,
+    });
+    await expect(channel.lookup('0901')).rejects.toMatchObject({ code: 'not_connected' });
+    fake.startBehaviour = () => Promise.resolve();
+    await channel.start(account);
+    await expect(channel.send(other)).rejects.toThrow(/another account/);
+    const otherScope = { ...account, channelAccountId: other.channelAccountId };
+    await expect(channel.start(otherScope)).rejects.toThrow(/another account/);
+    await advance(HOUR);
+    expect(fake.sendStarts).toHaveLength(0);
+    expect(fake.lookups).toBe(0);
+  });
+
+  it('reports a disconnected session as not_connected (retryable) without reserving or calling', async () => {
+    const reserve = vi.fn();
+    const { channel, fake, advance } = await setup({ quota: { reserve } });
+    fake.connected = false;
+    const sent = channel.send(command());
+    await advance(1);
+    await expect(sent).resolves.toMatchObject({ error: 'not_connected', retryable: true });
+    expect(reserve).not.toHaveBeenCalled();
+    expect(fake.sendStarts).toHaveLength(0);
+  });
+
+  it('puts a campaign-origin command in the campaign lane whatever priority it claims', async () => {
+    const { channel, fake, advance } = await setup();
+    const sent = [
+      channel.send(command('manual', 'm0')),
+      channel.send(command('manual', 'x', 'campaign')),
+      channel.send(command('reminder', 'r')),
+      channel.send(command('manual', 'm1')),
+    ];
+    await advance(HOUR);
+    await Promise.all(sent);
+    expect(fake.sendStarts.map((s) => (s.command.content as { text: string }).text)).toEqual([
+      'm0',
+      'm1',
+      'r',
+      'x',
+    ]);
+  });
+
+  it('never calls the provider for an item taken off the lane when close() runs during reserve', async () => {
+    let release!: () => void;
+    const reserve = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+    const { channel, fake, advance } = await setup({ quota: { reserve } });
+    const sent = channel.send(command());
+    await advance(1);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    channel.close();
+    release();
+    await expect(sent).resolves.toMatchObject({ error: 'not_connected', retryable: true });
+    await advance(HOUR);
+    expect(fake.sendStarts).toHaveLength(0);
+  });
+
+  it('never calls findUser after close() during the reservation either', async () => {
+    let release!: () => void;
+    const reserve = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+    const { channel, fake, advance } = await setup({ quota: { reserve } });
+    const found = channel.lookup('0901').catch((e: unknown) => e);
+    await advance(1);
+    channel.close();
+    release();
+    expect(await found).toMatchObject({ code: 'closed' });
+    expect(fake.lookups).toBe(0);
+  });
+
   it('close() fails waiting items as not_connected without a provider call', async () => {
-    const { channel, fake, advance } = setup();
+    const { channel, fake, advance } = await setup();
     const first = channel.send(command());
     const waiting = channel.send(command());
-    const look = channel.lookup((c) => c.findUser('0901')).catch((e: unknown) => e);
+    const look = channel.lookup('0901').catch((e: unknown) => e);
     await advance(1);
     channel.close();
     await expect(first).resolves.toMatchObject({ status: 'sent' });
@@ -444,5 +599,75 @@ describe('guards', () => {
     await advance(HOUR);
     expect(fake.sendStarts).toHaveLength(1);
     expect(fake.lookups).toBe(0);
+  });
+});
+
+describe('limits can only be valid, never off', () => {
+  it.each([
+    { sendsPerHour: 0 },
+    { sendsPerDay: Number.NaN },
+    { lookupsPerHour: -1 },
+    { sendsPerHour: Number.POSITIVE_INFINITY },
+    { minGapMs: 0 },
+    { sendTimeoutMs: 0 },
+    { jitterMs: 1.5 },
+    { maxWaitMs: -1 },
+  ])('refuses %o at construction, before the channel exists', (limits) => {
+    const time = fakeTime();
+    const create = vi.fn(() => new FakeChannel(time.deps.now));
+    expect(() => createQueuedChannel(create, time.deps, { limits })).toThrow(RangeError);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('keeps the default for an undefined override and allows zero jitter and zero wait', () => {
+    expect(resolveSendLimits({ sendsPerHour: undefined, jitterMs: 0, maxWaitMs: 0 })).toEqual({
+      ...DEFAULT_SEND_LIMITS,
+      jitterMs: 0,
+      maxWaitMs: 0,
+    });
+  });
+
+  it('refuses a snapshot with a non-integer time', () => {
+    const time = fakeTime();
+    const create = () => new FakeChannel(time.deps.now);
+    const quota = { initial: { sends: [START, Number.NaN], lookups: [] } };
+    expect(() => createQueuedChannel(create, time.deps, { quota })).toThrow(RangeError);
+  });
+});
+
+describe('restored snapshots and mixed kinds', () => {
+  it('sorts an unsorted snapshot, so the 21st send still waits for the oldest slot', async () => {
+    const sends = Array.from({ length: 20 }, (_, i) => START - HOUR / 2 + 1_000 * i).reverse();
+    const quota = { initial: { sends, lookups: [] } };
+    const { channel, fake, advance } = await setup({ quota, limits: { maxWaitMs: HOUR } });
+    expect(channel.quota().sends).toEqual([...sends].sort((a, b) => a - b));
+    const result = channel.send(command());
+    await advance(HOUR);
+    await expect(result).resolves.toMatchObject({ status: 'sent' });
+    expect(starts(fake)).toEqual([HOUR / 2]);
+  });
+
+  it('counts a restored time from the future as now (clock stepped back)', async () => {
+    const sends = Array.from({ length: 20 }, () => START + HOUR);
+    const { channel, fake, advance } = await setup({ quota: { initial: { sends, lookups: [] } } });
+    const result = channel.send(command());
+    await advance(1);
+    await expect(result).resolves.toMatchObject({ error: 'rate_limited' });
+    expect(fake.sendStarts).toHaveLength(0);
+    expect(channel.quota().sends).toEqual(Array.from({ length: 20 }, () => START));
+  });
+
+  it('lets a send pass a lookup that waits for its own window', async () => {
+    // Ten lookups in the hour; the oldest expires 30 s from now.
+    const lookups = Array.from({ length: 10 }, (_, i) => START - HOUR + 30_000 + 1_000 * i);
+    const { channel, fake, advance } = await setup({ quota: { initial: { sends: [], lookups } } });
+    const found = channel.lookup('0901');
+    const sent = channel.send(command());
+    await advance(1);
+    await expect(sent).resolves.toMatchObject({ status: 'sent' });
+    expect(starts(fake)).toEqual([0]);
+    expect(fake.lookups).toBe(0);
+    await advance(30_000);
+    await expect(found).resolves.toBe('uid-0901');
   });
 });
