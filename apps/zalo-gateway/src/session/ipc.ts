@@ -7,9 +7,10 @@ import {
   sessionStatusSchema,
 } from '@spamkt/shared';
 import { z } from 'zod';
+import { scopeId } from '../config.js';
 import { credentialsSchema } from './credentials.js';
 
-const scope = { tenantId: z.uuid(), channelAccountId: z.uuid() };
+const scope = { tenantId: scopeId, channelAccountId: scopeId };
 export type IpcScope = { readonly tenantId: string; readonly channelAccountId: string };
 
 /** Supervisor → child. `start` comes first: saved credentials, or null to log in by QR. */
@@ -48,12 +49,19 @@ function parse<T extends SupervisorMessage | ChildMessage>(
 ): T {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) throw new IpcError('IPC_INVALID');
-  // The envelope and every nested object with a scope (account, command, status, result).
+  // The envelope and every nested object with a scope (account, command, status, result); UUIDs
+  // compare and are passed on lowercased, whatever case either side used.
   const scoped = [parsed.data, ...Object.values(parsed.data)].filter((v) => v?.tenantId);
-  for (const s of scoped as IpcScope[]) {
-    if (s.tenantId !== expected.tenantId || s.channelAccountId !== expected.channelAccountId) {
+  const tenantId = expected.tenantId.toLowerCase();
+  const channelAccountId = expected.channelAccountId.toLowerCase();
+  for (const s of scoped as { tenantId: string; channelAccountId: string }[]) {
+    if (
+      s.tenantId.toLowerCase() !== tenantId ||
+      s.channelAccountId.toLowerCase() !== channelAccountId
+    ) {
       throw new IpcError('IPC_SCOPE_MISMATCH');
     }
+    Object.assign(s, { tenantId, channelAccountId }); // zod's output: a copy, not the raw message
   }
   return parsed.data;
 }

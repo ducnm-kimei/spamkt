@@ -8,9 +8,11 @@ import { z } from 'zod';
 export type Env = Readonly<Record<string, string | undefined>>;
 export type NodeEnv = 'development' | 'test' | 'production';
 
+/** A scope UUID, lowercased (as Postgres returns it) so case never changes a match or a file name. */
+export const scopeId = z.uuid().transform((id) => id.toLowerCase());
 const accountSchema = z.strictObject({
-  tenantId: z.uuid(),
-  channelAccountId: z.uuid(),
+  tenantId: scopeId,
+  channelAccountId: scopeId,
   kind: z.literal('zalo_personal').default('zalo_personal'), // zalo_oa: Phase 2, not implemented
 });
 /** One Zalo account the gateway runs; never holds session secrets. */
@@ -40,7 +42,8 @@ export class GatewayConfigError extends Error {
   }
 }
 
-const blank = (v: string | undefined): v is undefined => v === undefined || v.trim() === '';
+/** A variable's value, or undefined when unset, empty or whitespace only. */
+const value = (v: string | undefined): string | undefined => (v?.trim() ? v : undefined);
 /** JSON.parse quotes its input in the error, so the error is dropped. */
 function parseJson(text: string): unknown {
   try {
@@ -53,7 +56,7 @@ function parseJson(text: string): unknown {
 export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
   const reasons: Record<string, string> = {};
   for (const name of Object.keys(env).sort()) {
-    if (name.startsWith('ZALO_') && !KNOWN.has(name) && !blank(env[name])) {
+    if (name.startsWith('ZALO_') && !KNOWN.has(name) && value(env[name]) !== undefined) {
       reasons[name] = 'unknown variable; session secrets never come from the environment';
     }
   }
@@ -61,9 +64,10 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
   const rawEnv = env.NODE_ENV;
   let nodeEnv: NodeEnv = 'production';
   if (rawEnv === 'development' || rawEnv === 'test') nodeEnv = rawEnv;
-  else if (!blank(rawEnv) && rawEnv !== 'production') reasons.NODE_ENV = 'not an environment';
+  else if (value(rawEnv) !== undefined && rawEnv !== 'production')
+    reasons.NODE_ENV = 'not an environment';
 
-  const rawLevel = blank(env.LOG_LEVEL) ? 'info' : env.LOG_LEVEL;
+  const rawLevel = value(env.LOG_LEVEL) ?? 'info';
   const logLevel = LOG_LEVELS.find((level) => level === rawLevel) ?? 'info';
   if (logLevel !== rawLevel) reasons.LOG_LEVEL = 'not a log level';
 
@@ -71,15 +75,18 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
   let dataDir: string | null = null;
   if (nodeEnv === 'production') {
     for (const name of KNOWN) {
-      if (!blank(env[name])) reasons[name] = 'development only; production uses the DB (S2)';
+      if (value(env[name]) !== undefined)
+        reasons[name] = 'development only; production uses the DB (S2)';
     }
   } else {
-    if (!blank(env.ZALO_ACCOUNTS)) {
-      const parsed = accountsSchema.safeParse(parseJson(env.ZALO_ACCOUNTS));
+    const accountsJson = value(env.ZALO_ACCOUNTS);
+    if (accountsJson !== undefined) {
+      const parsed = accountsSchema.safeParse(parseJson(accountsJson));
       if (parsed.success) accounts = parsed.data;
       else reasons.ZALO_ACCOUNTS = 'not a list of unique { tenantId, channelAccountId }';
     }
-    dataDir = blank(env.ZALO_DATA_DIR) ? '/data' : normalize(env.ZALO_DATA_DIR);
+    const dir = value(env.ZALO_DATA_DIR);
+    dataDir = dir === undefined ? '/data' : normalize(dir);
     if (!isAbsolute(dataDir)) reasons.ZALO_DATA_DIR = 'not an absolute path';
   }
 

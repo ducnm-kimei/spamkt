@@ -6,6 +6,7 @@ import {
   chmod,
   type FileHandle,
   lstat,
+  mkdir,
   mkdtemp,
   open,
   readdir,
@@ -60,6 +61,13 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await rm(dataDir, { recursive: true, force: true });
 });
+
+/** FileHandle.prototype, to spy on read/sync of the handles the store opens. */
+async function fileHandleProto(): Promise<FileHandle> {
+  const probe = await open(join(dataDir, 'probe'), 'w');
+  await probe.close();
+  return Object.getPrototypeOf(probe) as FileHandle;
+}
 
 describe('DevCredentialStore', () => {
   it('has nothing to load before the first QR login', async () => {
@@ -134,9 +142,7 @@ describe('DevCredentialStore', () => {
   });
 
   it('fsyncs the sessions directory so the rename survives a crash', async () => {
-    const probe = await open(join(dataDir, 'probe'), 'w');
-    const proto = Object.getPrototypeOf(probe) as FileHandle;
-    await probe.close();
+    const proto = await fileHandleProto();
     const original = proto.sync;
     const synced: boolean[] = [];
     vi.spyOn(proto, 'sync').mockImplementation(function (this: FileHandle) {
@@ -145,6 +151,64 @@ describe('DevCredentialStore', () => {
     });
     await store.save(SCOPE, CREDS);
     expect(synced).toContain(true);
+  });
+
+  it('reports a save as done when only the post-rename directory fsync fails', async () => {
+    await store.save(SCOPE, CREDS);
+    const proto = await fileHandleProto();
+    const original = proto.sync;
+    vi.spyOn(proto, 'sync').mockImplementation(function (this: FileHandle) {
+      if (fstatSync(this.fd).isDirectory()) return Promise.reject(new Error('EIO'));
+      return original.call(this);
+    });
+    await expect(store.save(SCOPE, { ...CREDS, userAgent: 'agent-2' })).resolves.toBeUndefined();
+    vi.restoreAllMocks();
+    expect((await store.load(SCOPE))?.userAgent).toBe('agent-2');
+  });
+
+  it('reads to the end when the filesystem returns short reads', async () => {
+    await store.save(SCOPE, { ...CREDS, userAgent: 'u'.repeat(1000) });
+    const proto = await fileHandleProto();
+    const original = proto.read as (...args: unknown[]) => Promise<unknown>;
+    vi.spyOn(proto, 'read').mockImplementation(function (this: FileHandle, ...args: unknown[]) {
+      const [buffer, offset, length, position] = args as [Buffer, number, number, null];
+      return original.call(this, buffer, offset, Math.min(length, 7), position) as never;
+    });
+    expect((await store.load(SCOPE))?.userAgent).toBe('u'.repeat(1000));
+  });
+
+  it('keeps an existing sessions directory as it is (owner and mode) and writes into it', async () => {
+    await mkdir(join(dataDir, 'sessions'), { mode: 0o770 });
+    await chmod(join(dataDir, 'sessions'), 0o770); // e.g. a pre-created root:node 0770 volume
+    await store.save(SCOPE, CREDS);
+    await store.save(SCOPE, CREDS);
+    expect(await mode(join(dataDir, 'sessions'))).toBe(0o770);
+    await expect(store.load(SCOPE)).resolves.toEqual(CREDS);
+  });
+
+  it('refuses a sessions path that is a file or a symlink, with a clear code', async () => {
+    await writeFile(join(dataDir, 'sessions'), '');
+    expect((await rejection(store.save(SCOPE, CREDS))).code).toBe('CREDENTIALS_DIR_UNUSABLE');
+    await rm(join(dataDir, 'sessions'));
+    await mkdir(join(dataDir, 'real'));
+    await symlink(join(dataDir, 'real'), join(dataDir, 'sessions'));
+    expect((await rejection(store.save(SCOPE, CREDS))).code).toBe('CREDENTIALS_DIR_UNUSABLE');
+    expect(await readdir(join(dataDir, 'real'))).toEqual([]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('refuses a sessions directory it cannot write', async () => {
+    await mkdir(join(dataDir, 'sessions'), { mode: 0o500 });
+    expect((await rejection(store.save(SCOPE, CREDS))).code).toBe('CREDENTIALS_DIR_UNUSABLE');
+    await chmod(join(dataDir, 'sessions'), 0o700);
+  });
+
+  it('lowercases scope UUIDs: the same file, whatever case the caller used', async () => {
+    const upper = { tenantId: T.toUpperCase(), channelAccountId: A.toUpperCase() };
+    await store.save(upper, CREDS);
+    expect(await readdir(join(dataDir, 'sessions'))).toEqual([`${A}.json`]);
+    await expect(store.load(SCOPE)).resolves.toEqual(CREDS);
+    await expect(store.load(upper)).resolves.toEqual(CREDS);
+    expect(JSON.parse(await readFile(fileOf(A), 'utf8'))).toMatchObject(SCOPE);
   });
 
   it.each([
@@ -185,7 +249,7 @@ describe('DevCredentialStore', () => {
     await rm(fileOf(A));
     await symlink(elsewhere, fileOf(A));
     const err = await rejection(store.load(SCOPE));
-    expect(err.code).toBe('CREDENTIALS_IO');
+    expect(err.code).toBe('CREDENTIALS_FILE_UNSAFE'); // not a transient IO error to retry
     expect((err.cause as { code?: unknown }).code).toBe('ELOOP');
   });
 
@@ -258,6 +322,19 @@ describe('session IPC', () => {
     ['credentials', { type: 'credentials', tenantId: T, channelAccountId: B, credentials: CREDS }],
   ])('rejects another account in the %s scope', (_, raw) => {
     expect(() => parseChildMessage(raw, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
+  });
+
+  it('matches scopes whatever their UUID case, and passes them on lowercased', () => {
+    const upper = { tenantId: T.toUpperCase(), channelAccountId: A.toUpperCase() };
+    const saved = { type: 'credentials', ...upper, credentials: CREDS };
+    expect(parseChildMessage(saved, SCOPE)).toEqual({ ...saved, ...SCOPE });
+    const msg = parseChildMessage(
+      { type: 'status', ...SCOPE, status: { ...status, ...upper } },
+      upper,
+    );
+    expect(msg).toMatchObject({ ...SCOPE, status: SCOPE });
+    const start = { type: 'start', ...SCOPE, account: { ...account, ...upper }, credentials: null };
+    expect(parseSupervisorMessage(start, upper)).toEqual({ ...start, account });
   });
 
   it('rejects a start for a kind the gateway does not run', () => {

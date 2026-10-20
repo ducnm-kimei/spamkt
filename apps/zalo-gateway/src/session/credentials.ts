@@ -3,9 +3,19 @@
 // small, regular, owner-only, non-symlink file bound to its tenant; errors never carry contents.
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
+import {
+  access,
+  type FileHandle,
+  lstat,
+  mkdir,
+  open,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { scopeId } from '../config.js';
 
 /** zca-js login credentials, opaque outside the session child. */
 export const credentialsSchema = z.strictObject({
@@ -16,8 +26,8 @@ export const credentialsSchema = z.strictObject({
 });
 export type ZaloCredentials = z.infer<typeof credentialsSchema>;
 
-const scopeSchema = z.strictObject({ tenantId: z.uuid(), channelAccountId: z.uuid() });
-export type CredentialScope = z.infer<typeof scopeSchema>;
+const scopeSchema = z.strictObject({ tenantId: scopeId, channelAccountId: scopeId });
+export type CredentialScope = z.input<typeof scopeSchema>;
 // A GatewayAccount from the config (kind 'zalo_personal') is a scope too.
 const argSchema = scopeSchema.extend({ kind: z.literal('zalo_personal').optional() });
 const fileSchema = scopeSchema.extend({ version: z.literal(1), credentials: credentialsSchema });
@@ -29,7 +39,7 @@ export class CredentialStoreError extends Error {
 
   /** `cause`: a filesystem error (its code, e.g. ELOOP, is what the logger keeps). */
   constructor(
-    readonly code: Code | 'CREDENTIALS_IO' | 'CREDENTIALS_FILE_UNSAFE',
+    readonly code: Code | 'CREDENTIALS_IO' | 'CREDENTIALS_FILE_UNSAFE' | 'CREDENTIALS_DIR_UNUSABLE',
     cause?: unknown,
   ) {
     super(`Zalo session credentials: ${code}`, { cause });
@@ -41,6 +51,26 @@ const DIR_MODE = 0o700;
 const MAX_BYTES = 64 * 1024;
 // O_NONBLOCK: a FIFO opens at once and then fails the regular-file check instead of hanging.
 const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+/** open() of a symlink (O_NOFOLLOW), a directory or a device: the file is unsafe, not a transient IO. */
+const UNSAFE_OPEN = new Set(['ELOOP', 'EISDIR', 'ENXIO']);
+const errCode = (err: unknown) => (err as { code?: unknown } | null)?.code;
+
+/** Reads to EOF (a read may return less than asked), stopping past `max` bytes; null if larger. */
+async function readAtMost(file: FileHandle, size: number, max: number): Promise<string | null> {
+  let buffer = Buffer.alloc(Math.min(size, max) + 1);
+  let total = 0;
+  for (;;) {
+    if (total === buffer.length) {
+      if (total > max) return null;
+      const grown = Buffer.alloc(Math.min(total * 2, max + 1));
+      buffer.copy(grown, 0, 0, total);
+      buffer = grown;
+    }
+    const { bytesRead } = await file.read(buffer, total, buffer.length - total, null);
+    if (bytesRead === 0) return buffer.toString('utf8', 0, total);
+    total += bytesRead;
+  }
+}
 
 export class DevCredentialStore {
   readonly #dir: string;
@@ -66,15 +96,15 @@ export class DevCredentialStore {
       try {
         const st = await file.stat();
         if (st.isFile() && st.size <= MAX_BYTES && (st.mode & 0o077) === 0) {
-          const { buffer, bytesRead } = await file.read({ buffer: Buffer.alloc(MAX_BYTES + 1) });
-          if (bytesRead <= MAX_BYTES) text = buffer.toString('utf8', 0, bytesRead);
+          text = await readAtMost(file, st.size, MAX_BYTES);
         }
       } finally {
         await file.close();
       }
     } catch (err) {
-      if ((err as { code?: unknown }).code === 'ENOENT') return null;
-      throw new CredentialStoreError('CREDENTIALS_IO', err);
+      if (errCode(err) === 'ENOENT') return null;
+      const unsafe = UNSAFE_OPEN.has(errCode(err) as string);
+      throw new CredentialStoreError(unsafe ? 'CREDENTIALS_FILE_UNSAFE' : 'CREDENTIALS_IO', err);
     }
     // Not chmod-ed on read (root-owned or read-only mount): fix a hand-copied file with chmod 600.
     if (text === null) throw new CredentialStoreError('CREDENTIALS_FILE_UNSAFE');
@@ -99,17 +129,35 @@ export class DevCredentialStore {
     if (!parsed.success) throw new CredentialStoreError('CREDENTIALS_INVALID');
     const body = JSON.stringify({ version: 1, ...valid, credentials: parsed.data });
     const temp = join(this.#dir, `.${valid.channelAccountId}.${randomUUID()}.tmp`);
+    await this.#ensureDir();
     try {
-      await mkdir(this.#dir, { recursive: true, mode: DIR_MODE });
-      await chmod(this.#dir, DIR_MODE);
       // 'wx' (O_EXCL) never follows or reuses a path; the mode applies at creation; flush = fsync.
       await writeFile(temp, body, { flag: 'wx', mode: FILE_MODE, flush: true });
       await rename(temp, path);
-      const dir = await open(this.#dir, 'r'); // the rename is durable once the directory is synced
-      await dir.sync().finally(() => dir.close());
     } catch (err) {
       await rm(temp, { force: true }).catch(() => undefined);
       throw new CredentialStoreError('CREDENTIALS_IO', err);
+    }
+    // Saved: the file is already replaced, so a failed directory fsync (it only makes the rename
+    // crash-durable) is not reported as a failed save.
+    try {
+      const dir = await open(this.#dir, 'r');
+      await dir.sync().finally(() => dir.close());
+    } catch {
+      // best effort
+    }
+  }
+
+  /** Creates sessions/ as 0700 if missing; an existing one keeps its owner and mode (a mounted or
+   * pre-created volume) but must be a real directory this process can write. */
+  async #ensureDir(): Promise<void> {
+    try {
+      await mkdir(this.#dir, { recursive: true, mode: DIR_MODE });
+      if (!(await lstat(this.#dir)).isDirectory()) throw new Error('not a directory');
+      await access(this.#dir, constants.W_OK | constants.X_OK);
+    } catch (err) {
+      const unusable = errCode(err) !== 'EIO' && errCode(err) !== 'ENOSPC';
+      throw new CredentialStoreError(unusable ? 'CREDENTIALS_DIR_UNUSABLE' : 'CREDENTIALS_IO', err);
     }
   }
 }

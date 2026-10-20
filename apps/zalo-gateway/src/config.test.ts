@@ -49,6 +49,16 @@ describe('loadGatewayConfig', () => {
     );
   });
 
+  it('lowercases account UUIDs, so a case difference is neither a new account nor a duplicate', () => {
+    const upper = { tenantId: T.toUpperCase(), channelAccountId: A.toUpperCase() };
+    const env = { ...DEV, ZALO_ACCOUNTS: JSON.stringify([upper]) };
+    expect(loadGatewayConfig(env).accounts).toEqual([
+      { tenantId: T, channelAccountId: A, kind: 'zalo_personal' },
+    ]);
+    const twice = JSON.stringify([upper, { tenantId: T, channelAccountId: A }]);
+    expect(configError({ ...DEV, ZALO_ACCOUNTS: twice }).reasons).toHaveProperty('ZALO_ACCOUNTS');
+  });
+
   it.each([
     ['a cookie', { tenantId: T, channelAccountId: A, cookie: [{ key: 'zpw_sek', value: 's' }] }],
     ['an imei', { tenantId: T, channelAccountId: A, imei: 'imei-secret' }],
