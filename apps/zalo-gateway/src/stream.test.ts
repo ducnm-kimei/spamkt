@@ -308,8 +308,9 @@ describe('EventStreamWriter records', () => {
   it.each([
     ['a circular payload', () => ((o: Record<string, unknown>) => ((o.self = o), o))({})],
     ['undefined', () => undefined],
-    ['an undefined property', () => ({ msgId: '1', text: undefined })],
     ['undefined in an array', () => ({ ids: ['1', undefined] })],
+    ['a hole in an array', () => ({ ids: ['1', , '3'] })], // eslint-disable-line no-sparse-arrays
+    ['a boxed string', () => ({ s: new String(SECRET) })],
     ['a function', () => ({ f: () => SECRET })],
     ['a symbol', () => ({ s: Symbol(SECRET) })],
     ['a bigint', () => ({ msgId: 12345678901234567890n })],
@@ -340,6 +341,92 @@ describe('EventStreamWriter records', () => {
     expect(fake.calls).toBe(0);
     // Deterministic per payload: the writer keeps accepting.
     expect(writer.accepting).toBe(true);
+  });
+
+  it('omits undefined properties like JSON.stringify (nothing lost) and round-trips', async () => {
+    const { fake, writer } = setup();
+    const payload = {
+      msgId: '1',
+      text: undefined,
+      data: { quote: undefined, n: [{ a: undefined }] },
+    };
+    await writer.appendRaw(payload);
+    const written = toMap(fake.entries[0]!.fields).payload!;
+    expect(written).toBe('{"msgId":"1","data":{"n":[{}]}}');
+    expect(written).toBe(JSON.stringify(payload));
+    expect(JSON.parse(written)).toEqual(payload); // toEqual ignores undefined properties
+  });
+
+  it('writes a status event whose parsed form keeps selfUid: undefined (taken_over)', async () => {
+    const { fake, writer } = setup();
+    const status = { ...statusEvent(), state: 'taken_over', closeCode: 3000, selfUid: undefined };
+    await writer.appendEvent(status as InboundEvent, null);
+    expect(fake.entries).toHaveLength(1);
+    const payload = JSON.parse(toMap(fake.entries[0]!.fields).payload!) as Record<string, unknown>;
+    expect(payload).toMatchObject({ type: 'status', state: 'taken_over' });
+    expect(payload).not.toHaveProperty('selfUid');
+  });
+
+  it('reads each property once: a getter runs once and its fresh object is written', async () => {
+    const { fake, writer } = setup();
+    let reads = 0;
+    await writer.appendRaw({
+      get data() {
+        reads++;
+        return { msgId: `m${reads}` };
+      },
+    });
+    expect(reads).toBe(1);
+    expect(toMap(fake.entries[0]!.fields).payload).toBe('{"data":{"msgId":"m1"}}');
+  });
+
+  it('keeps an own __proto__ key as data', async () => {
+    const { fake, writer } = setup();
+    await writer.appendRaw(JSON.parse('{"__proto__":{"x":1},"a":2}') as unknown);
+    expect(toMap(fake.entries[0]!.fields).payload).toBe('{"__proto__":{"x":1},"a":2}');
+  });
+
+  it.each([
+    [
+      'a throwing getter',
+      () =>
+        Object.defineProperty(event(), 'text', {
+          enumerable: true,
+          get: () => {
+            throw new Error(SECRET);
+          },
+        }),
+    ],
+    [
+      'a revoked Proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable(event(), {});
+        revoke();
+        return proxy;
+      },
+    ],
+  ])('rejects an event with %s as invalid_event (coded, async)', async (_name, make) => {
+    const { fake, writer } = setup();
+    let promise: Promise<unknown> | undefined;
+    expect(() => (promise = writer.appendEvent(make() as InboundEvent, null))).not.toThrow();
+    const err = await rejection(promise!);
+    expect(err.code).toBe('invalid_event');
+    expect(err.message).not.toContain(SECRET);
+    expect(fake.calls).toBe(0);
+    expect(writer.accepting).toBe(true);
+  });
+
+  it.each([
+    ['newId', { newId: () => { throw new Error(SECRET); } }], // prettier-ignore
+    ['now', { now: () => { throw new Error(SECRET); } }], // prettier-ignore
+  ])('never throws synchronously when %s throws: rejects with a code', async (_name, options) => {
+    const { fake, writer } = setup(options);
+    let promise: Promise<unknown> | undefined;
+    expect(() => (promise = writer.appendRaw({}))).not.toThrow();
+    const err = await rejection(promise!);
+    expect(err.code).toBe('unavailable');
+    expect(err.message).not.toContain(SECRET);
+    expect(fake.calls).toBe(0);
   });
 
   it('never adds trimming arguments (MAXLEN/MINID) to XADD', async () => {
@@ -614,8 +701,9 @@ describe('EventStreamWriter configuration', () => {
     'readyTimeoutMs',
     'baseDelayMs',
     'maxDelayMs',
-  ] as const)('rejects a non-positive or fractional %s', (name) => {
-    for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+  ] as const)('rejects a non-positive, fractional or too large %s', (name) => {
+    const tooLarge = name === 'maxPending' ? 2 ** 53 : 2 ** 31;
+    for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, tooLarge]) {
       expect(() => new EventStreamWriter(new FakeStream(), scope, { [name]: value })).toThrow(
         RangeError,
       );
@@ -623,7 +711,36 @@ describe('EventStreamWriter configuration', () => {
   });
 });
 
+describe('EventStreamWriter delay bounds', () => {
+  it('accepts timers up to 2^31-1 and rejects baseDelayMs > maxDelayMs', () => {
+    const max = 2 ** 31 - 1;
+    const opts = { retryDeadlineMs: max, readyTimeoutMs: max, baseDelayMs: max, maxDelayMs: max };
+    expect(() => new EventStreamWriter(new FakeStream(), scope, opts)).not.toThrow();
+    expect(
+      () => new EventStreamWriter(new FakeStream(), scope, { baseDelayMs: 300, maxDelayMs: 200 }),
+    ).toThrow(RangeError);
+    expect(() => new EventStreamWriter(new FakeStream(), scope, { baseDelayMs: 5000 })).toThrow(
+      RangeError,
+    );
+  });
+});
+
 describe('connectRedis configuration', () => {
+  it('swallows an exception thrown by onError (never escapes ioredis emit)', async () => {
+    let calls = 0;
+    const err = await rejection(
+      connectRedis('redis://127.0.0.1:1', {
+        readyTimeoutMs: 300,
+        onError: () => {
+          calls++;
+          throw new Error('onError failed');
+        },
+      }),
+    );
+    expect(err.code).toBe('unavailable');
+    expect(calls).toBeGreaterThan(0);
+  });
+
   it.each(['commandTimeoutMs', 'readyTimeoutMs'] as const)(
     'rejects a non-positive, fractional or too large %s before connecting',
     async (name) => {
