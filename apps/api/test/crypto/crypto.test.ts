@@ -386,18 +386,16 @@ describe('Sensitive<T>', () => {
     vi.restoreAllMocks();
   });
 
-  // JSON.stringify of a Sensitive throws (below); a spread copies no value.
+  // JSON.stringify and string coercion of a Sensitive throw (below); a spread copies no value.
   const forms = (value: unknown) => [
-    JSON.stringify({ ...(value as object) }),
-    String(value),
-    `${value as string}`,
+    inspect({ ...(value as object) }, { showHidden: true, depth: Infinity }),
     `${Object.keys(value as object).join()}${Object.getOwnPropertyNames(value).join()}`,
     inspect(value),
     inspect(value, { showHidden: true, depth: Infinity }),
     inspect(value, { customInspect: false }),
     inspect(value, { customInspect: false, showHidden: true, depth: Infinity, getters: true }),
     inspect({ nested: { value } }, { customInspect: false, showHidden: true, depth: Infinity }),
-    format('%s %o %O', value, value, value),
+    format('%o %O', value, value),
   ];
 
   it.each([
@@ -408,7 +406,49 @@ describe('Sensitive<T>', () => {
       expect(text).not.toContain(SENTINEL);
       expect(text).not.toContain(Buffer.from(SENTINEL).toString('hex'));
     }
-    expect(String(value)).toBe('[Sensitive]');
+    expect(inspect(value)).toBe('[Sensitive]');
+    expect(inspect({ value })).toBe('{ value: [Sensitive] }');
+  });
+
+  it.each([
+    ['a template literal', (v: unknown) => `Mã của chị: ${v as string}`],
+    ['string concatenation', (v: unknown) => 'SĐT ' + (v as string)],
+    ['String()', (v: unknown) => String(v)],
+    ['toString()', (v: unknown) => (v as object).toString()],
+    ['Number()', (v: unknown) => Number(v)],
+    ['util.format %s', (v: unknown) => format('%s', v)],
+    ['a template literal of a spread copy', (v: unknown) => `${{ ...(v as object) } as never}`],
+    ['concatenation of an Object.assign copy', (v: unknown) => '' + Object.assign({}, v)],
+  ])('refuses string coercion through %s with CRYPTO_SENSITIVE_COERCED', (_n, run) => {
+    class SensitivePhone extends Sensitive<string> {
+      readonly kind = 'phone';
+    }
+    for (const value of [secret, buffer, new SensitivePhone(SENTINEL)]) {
+      expectCryptoError(() => run(value), 'CRYPTO_SENSITIVE_COERCED', [
+        SENTINEL,
+        Buffer.from(SENTINEL).toString('hex'),
+      ]);
+    }
+  });
+
+  it.each([
+    ['a spread copy', (v: unknown) => JSON.stringify({ ...(v as object) })],
+    ['an Object.assign copy', (v: unknown) => JSON.stringify(Object.assign({}, v))],
+    [
+      'a nested spread copy',
+      (v: unknown) => JSON.stringify({ job: { cookie: { ...(v as object) } } }),
+    ],
+  ])('refuses JSON serialization of %s with CRYPTO_SENSITIVE_SERIALIZED', (_n, run) => {
+    class SensitivePhone extends Sensitive<string> {
+      readonly kind = 'phone';
+    }
+    for (const value of [secret, buffer, new SensitivePhone(SENTINEL)]) {
+      expect(Object.keys({ ...value })).toContain('toJSON');
+      expectCryptoError(() => run(value), 'CRYPTO_SENSITIVE_SERIALIZED', [
+        SENTINEL,
+        Buffer.from(SENTINEL).toString('hex'),
+      ]);
+    }
   });
 
   it.each([
@@ -508,6 +548,7 @@ describe('Sensitive<T>', () => {
         expect(Object.getOwnPropertyDescriptor(value, key)).toMatchObject({
           writable: false,
           configurable: false,
+          enumerable: key === 'toJSON' || key === Symbol.toPrimitive,
         });
       }
       expectCryptoError(() => JSON.stringify({ value }), 'CRYPTO_SENSITIVE_SERIALIZED');
@@ -578,7 +619,7 @@ describe('Sensitive<T>', () => {
       },
     });
     const console = new Console({ stdout: sink, stderr: sink });
-    console.log('%s', secret, { secret, buffer });
+    console.log(secret, { secret, buffer });
     console.error(buffer);
     console.dir({ secret }, { showHidden: true, depth: null });
     expect(lines.length).toBeGreaterThanOrEqual(3);

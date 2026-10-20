@@ -1,11 +1,14 @@
 // Sensitive<T>: a box for plaintext secrets and personal data (CLAUDE.md invariant 7). The value
 // lives in a runtime-private field, so spreads, Object.keys and util.inspect (also with showHidden
-// or customInspect: false) never see it; every string form is the fixed text "[Sensitive]".
+// or customInspect: false) never see it; util.inspect (logs, console, debugging) shows "[Sensitive]".
 // JSON.stringify throws CryptoError CRYPTO_SENSITIVE_SERIALIZED (owner decision 3a, PR #41): a
 // Sensitive put into a queue payload, a JSONB column or a response body fails loudly instead of
-// silently storing "[Sensitive]". Structured clone fails loudly too: structuredClone, v8.serialize
+// silently storing "[Sensitive]". String coercion (String(s), template literals, `'x' + s`) throws
+// CRYPTO_SENSITIVE_COERCED (owner decision 4a), so "[Sensitive]" never ends up in a Zalo message or
+// a text column. toJSON and Symbol.toPrimitive are enumerable, so a spread or Object.assign copy
+// carries them and still throws when JSON-serialized or coerced. Structured clone fails loudly too: structuredClone, v8.serialize
 // and worker postMessage would otherwise turn a Sensitive into `{}` (the private field and the
-// non-enumerable locked methods are not cloned), so every instance carries the enumerable,
+// non-enumerable or symbol-keyed locked methods are not cloned), so every instance carries the enumerable,
 // non-writable own property `notCloneable` holding a Symbol, which the serializer refuses with
 // DataCloneError ("Symbol(...) could not be cloned"). Logs stay safe: the allowlist logger (@spamkt/logger)
 // never serializes an undeclared field and logs an object as `err` by its type only. The only way
@@ -15,7 +18,7 @@
 // reveal() returns a fresh copy each time, so mutating or wiping the original or a revealed copy
 // never changes the boxed bytes. The caller wipes its own copies (`buf.fill(0)`) when it is done with them.
 //
-// Redaction is subclass-safe: toJSON, toString, Symbol.toPrimitive and util.inspect.custom are
+// The guards are subclass-safe: toJSON, toString, Symbol.toPrimitive and util.inspect.custom are
 // non-writable, non-configurable own properties of every instance, set in the base constructor, so
 // neither a subclass class field nor an assignment on the instance can replace them.
 import { inspect } from 'node:util';
@@ -26,14 +29,18 @@ const redacted = (): string => REDACTED;
 const refuseJson = (): never => {
   throw new CryptoError('CRYPTO_SENSITIVE_SERIALIZED');
 };
+const refuseCoercion = (): never => {
+  throw new CryptoError('CRYPTO_SENSITIVE_COERCED');
+};
 // Only an enumerable string-keyed own property is visited by structured clone (verified in Node 24:
 // a non-enumerable or symbol-keyed function is skipped silently), and a Symbol value cannot be cloned.
 const NOT_CLONEABLE = Symbol('Sensitive cannot be cloned; reveal() it explicitly');
+// [key, method, enumerable]: an enumerable one is copied by a spread or Object.assign.
 const LOCKED = [
-  ['toJSON', refuseJson],
-  ['toString', redacted],
-  [Symbol.toPrimitive, redacted],
-  [inspect.custom, redacted],
+  ['toJSON', refuseJson, true],
+  ['toString', refuseCoercion, false],
+  [Symbol.toPrimitive, refuseCoercion, true],
+  [inspect.custom, redacted, false],
 ] as const;
 
 // Any ArrayBuffer view (Buffer, Uint8Array and other typed arrays, DataView) is copied into a fresh
@@ -60,12 +67,12 @@ export class Sensitive<T> {
       configurable: false,
       enumerable: true,
     });
-    for (const [key, method] of LOCKED) {
+    for (const [key, method, enumerable] of LOCKED) {
       Object.defineProperty(this, key, {
         value: method,
         writable: false,
         configurable: false,
-        enumerable: false,
+        enumerable,
       });
     }
     // Subclass fields are defined after super() returns, so only a plain Sensitive is frozen here.
@@ -90,12 +97,12 @@ export class Sensitive<T> {
     return refuseJson();
   }
 
-  toString(): string {
-    return REDACTED;
+  toString(): never {
+    return refuseCoercion();
   }
 
-  [Symbol.toPrimitive](): string {
-    return REDACTED;
+  [Symbol.toPrimitive](): never {
+    return refuseCoercion();
   }
 
   [inspect.custom](): string {

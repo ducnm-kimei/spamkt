@@ -52,6 +52,8 @@ const MESSAGES = {
   CRYPTO_TENANT_CONTEXT_MISMATCH: 'the tenant id does not match the tenant of the transaction',
   CRYPTO_TENANT_MISSING: 'the tenant of the transaction does not exist',
   CRYPTO_SENSITIVE_SERIALIZED: 'a Sensitive value cannot be serialized; reveal() it explicitly',
+  CRYPTO_SENSITIVE_COERCED:
+    'a Sensitive value cannot be converted to a string; reveal() it explicitly',
 } as const;
 
 /** Stable `code`; the message is fixed per code and there is never a `cause`. */
