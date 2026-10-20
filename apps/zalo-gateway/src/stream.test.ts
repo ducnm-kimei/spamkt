@@ -5,6 +5,7 @@ import { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   connectRedis,
+  DEAD_LETTER_STREAM,
   EVENTS_STREAM,
   EventStreamWriter,
   redisStreamClient,
@@ -225,24 +226,52 @@ describe('EventStreamWriter records', () => {
   it.each([
     ['another tenant', { tenantId: OTHER_TENANT }],
     ['another account', { channelAccountId: OTHER_TENANT }],
-  ])('refuses an event for %s and writes nothing', async (_name, overrides) => {
-    const { fake, writer } = setup();
-    const err = await rejection(writer.appendEvent(event(overrides), null));
-    expect(err.code).toBe('scope_mismatch');
-    expect(fake.calls).toBe(0);
+  ])('dead-letters an event for %s under the writer scope', async (_name, overrides) => {
+    const { fake, writer } = setup({ newId: () => 'id-1' });
+    const raw = { id: '1-0', appendId: 'id-raw' };
+    const ref = await writer.appendEvent(event(overrides), raw);
+    expect(ref).toEqual({
+      id: fake.entries[0]!.id,
+      appendId: 'id-1',
+      deadLetter: 'scope_mismatch',
+    });
+    expect(fake.entries).toHaveLength(1);
+    expect(fake.entries[0]!.key).toBe(DEAD_LETTER_STREAM);
+    const fields = toMap(fake.entries[0]!.fields);
+    expect(fields).toMatchObject({
+      kind: 'event',
+      append_id: 'id-1',
+      tenant_id: scope.tenantId,
+      channel_account_id: scope.channelAccountId,
+      error_code: 'scope_mismatch',
+      raw_append_id: 'id-raw',
+      raw_id: '1-0',
+    });
+    expect(fields).not.toHaveProperty('event_type');
+    expect(JSON.parse(fields.payload!)).toEqual(JSON.parse(JSON.stringify(event(overrides))));
     expect(writer.pending).toBe(0);
+    expect(writer.accepting).toBe(true);
   });
 
   it.each([
     ['a missing threadId', { threadId: undefined }],
     ['an unknown type', { type: 'reaction' }],
     ['a tenantId that is not a UUID', { tenantId: 'tenant-1' }],
-  ])('refuses an event with %s as invalid_event and writes nothing', async (_name, overrides) => {
+  ])('dead-letters an event with %s as invalid_event, code only', async (_name, overrides) => {
     const { fake, writer } = setup();
-    const err = await rejection(writer.appendEvent(event({ text: SECRET, ...overrides }), null));
-    expect(err.code).toBe('invalid_event');
-    expect(err.message).not.toContain(SECRET);
-    expect(fake.calls).toBe(0);
+    const ref = await writer.appendEvent(event(overrides), null);
+    expect(ref.deadLetter).toBe('invalid_event');
+    expect(fake.entries.map((e) => e.key)).toEqual([DEAD_LETTER_STREAM]);
+    const fields = toMap(fake.entries[0]!.fields);
+    expect(Object.keys(fields)).toEqual([
+      ...['v', 'kind', 'append_id', 'tenant_id', 'channel_account_id', 'channel_kind'],
+      ...['appended_at', 'error_code', 'payload'],
+    ]);
+    expect(fields.error_code).toBe('invalid_event');
+    // The event as given (undefined tagged), so a normalizer bug can be replayed.
+    const payload = JSON.parse(fields.payload!) as Record<string, unknown>;
+    expect(payload.text).toBe('Chào spa');
+    if ('threadId' in overrides) expect(payload.threadId).toEqual({ $type: 'undefined' });
   });
 
   it('compares UUIDs case-insensitively and stores them lowercase', async () => {
@@ -306,40 +335,104 @@ describe('EventStreamWriter records', () => {
     return proxy;
   };
   it.each([
-    ['a circular payload', () => ((o: Record<string, unknown>) => ((o.self = o), o))({})],
-    ['undefined', () => undefined],
-    ['an undefined property', () => ({ msgId: '1', text: undefined })],
-    ['undefined in an array', () => ({ ids: ['1', undefined] })],
-    ['a function', () => ({ f: () => SECRET })],
-    ['a symbol', () => ({ s: Symbol(SECRET) })],
-    ['a bigint', () => ({ msgId: 12345678901234567890n })],
-    ['NaN', () => ({ n: Number.NaN })],
-    ['Infinity', () => ({ n: Number.POSITIVE_INFINITY })],
-    ['a Map', () => ({ m: new Map([['k', SECRET]]) })],
-    ['a Set', () => ({ s: new Set([SECRET]) })],
-    ['a Buffer', () => ({ b: Buffer.from(SECRET) })],
-    ['a Uint8Array', () => ({ b: new Uint8Array([1, 2]) })],
-    ['an Error', () => ({ e: new Error(SECRET) })],
-    ['an invalid Date', () => ({ d: new Date(Number.NaN) })],
-    ['a custom toJSON', () => ({ x: { toJSON: () => SECRET } })],
+    [
+      'a circular payload',
+      () => ((o: Record<string, unknown>) => ((o.self = o), o))({}),
+      { self: { $type: 'cycle' } },
+    ],
+    ['undefined', () => undefined, { $type: 'undefined' }],
+    [
+      'an undefined property',
+      () => ({ msgId: '1', text: undefined }),
+      { msgId: '1', text: { $type: 'undefined' } },
+    ],
+    [
+      'undefined in an array',
+      () => ({ ids: ['1', undefined] }),
+      { ids: ['1', { $type: 'undefined' }] },
+    ],
+    ['a function', () => ({ f: () => SECRET }), { f: { $type: 'function' } }],
+    ['a symbol', () => ({ s: Symbol(SECRET) }), { s: { $type: 'symbol' } }],
+    [
+      'a bigint',
+      () => ({ msgId: 12345678901234567890n }),
+      { msgId: { $type: 'bigint', value: '12345678901234567890' } },
+    ],
+    ['NaN', () => ({ n: Number.NaN }), { n: { $type: 'number', value: 'NaN' } }],
+    [
+      'Infinity',
+      () => ({ n: Number.POSITIVE_INFINITY }),
+      { n: { $type: 'number', value: 'Infinity' } },
+    ],
+    [
+      'a Map',
+      () => ({ m: new Map([['k', 1n]]) }),
+      { m: { $type: 'Map', value: [['k', { $type: 'bigint', value: '1' }]] } },
+    ],
+    ['a Set', () => ({ s: new Set(['a']) }), { s: { $type: 'Set', value: ['a'] } }],
+    ['a Buffer', () => ({ b: Buffer.from('abc') }), { b: { $type: 'bytes', value: 'YWJj' } }],
+    [
+      'a Uint8Array',
+      () => ({ b: new Uint8Array([1, 2]) }),
+      { b: { $type: 'bytes', value: 'AQI=' } },
+    ],
+    [
+      'an Error',
+      () => ({ e: new Error(SECRET) }),
+      { e: { $type: 'Error', value: { errorType: 'Error' } } },
+    ],
+    ['an invalid Date', () => ({ d: new Date(Number.NaN) }), { d: { $type: 'Date', value: null } }],
+    [
+      'a custom toJSON',
+      () => ({ x: { toJSON: () => SECRET } }),
+      { x: { toJSON: { $type: 'function' } } },
+    ],
     [
       'a throwing getter',
       () => ({
+        ok: 1,
         get x() {
           throw new Error(SECRET);
         },
       }),
+      { ok: 1, x: { $type: 'unreadable' } },
     ],
-    ['a revoked Proxy', () => ({ p: revoked() })],
-  ])('rejects %s as unserializable without writing', async (_name, make) => {
+    ['a revoked Proxy', () => ({ p: revoked() }), { p: { $type: 'unreadable' } }],
+  ])('dead-letters %s as unserializable, tagged, and keeps going', async (_name, make, tagged) => {
     const { fake, writer } = setup();
-    const err = await rejection(writer.appendRaw(make()));
-    expect(err.code).toBe('unserializable');
-    expect(err.message).toBe('payload is not plain JSON');
-    expect(err.message).not.toContain(SECRET);
-    expect(fake.calls).toBe(0);
-    // Deterministic per payload: the writer keeps accepting.
+    const ref = await writer.appendRaw(make());
+    expect(ref.deadLetter).toBe('unserializable');
+    expect(fake.entries[0]!.key).toBe(DEAD_LETTER_STREAM);
+    const fields = toMap(fake.entries[0]!.fields);
+    expect(fields).toMatchObject({ kind: 'raw', error_code: 'unserializable' });
+    expect(JSON.parse(fields.payload!)).toEqual(tagged);
+    // No function source, symbol description or error message in the record.
+    expect(fake.entries[0]!.fields.join(' ')).not.toContain(SECRET);
+    // Deterministic per payload: the writer keeps accepting and writes the next one normally.
     expect(writer.accepting).toBe(true);
+    const next = await writer.appendRaw({ n: 1 });
+    expect(next.deadLetter).toBeUndefined();
+    expect(fake.entries.map((e) => e.key)).toEqual([DEAD_LETTER_STREAM, EVENTS_STREAM]);
+  });
+
+  it('keeps an event that references a dead-lettered raw entry joinable by raw_append_id', async () => {
+    const { fake, writer } = setup({ newId: undefined });
+    const raw = await writer.appendRaw({ msgId: '7001', extra: new Map() });
+    const ev = await writer.appendEvent(event(), raw);
+    expect(ev.deadLetter).toBeUndefined();
+    expect(fake.entries.map((e) => e.key)).toEqual([DEAD_LETTER_STREAM, EVENTS_STREAM]);
+    expect(toMap(fake.entries[0]!.fields).append_id).toBe(raw.appendId);
+    expect(toMap(fake.entries[1]!.fields).raw_append_id).toBe(raw.appendId);
+  });
+
+  it('retries a dead-letter write like any other and fails unavailable if Redis stays down', async () => {
+    const { fake, writer } = setup({ retryDeadlineMs: 1000 });
+    fake.fail(2);
+    expect((await writer.appendRaw({ m: new Set() })).deadLetter).toBe('unserializable');
+    expect(fake.calls).toBe(3);
+    fake.fail(100);
+    expect((await rejection(writer.appendRaw({ m: new Set() }))).code).toBe('unavailable');
+    expect(writer.accepting).toBe(false);
   });
 
   it('never adds trimming arguments (MAXLEN/MINID) to XADD', async () => {
@@ -694,6 +787,44 @@ describe('EventStreamWriter against Redis', () => {
       raw_append_id: raw.appendId,
       raw_id: raw.id,
     });
+  });
+
+  it('dead-letters poison payloads to their own stream and keeps writing the rest', async () => {
+    const k = key();
+    const dead = key();
+    const writer = new EventStreamWriter(redisStreamClient(redis), scope, {
+      key: k,
+      deadLetterKey: dead,
+    });
+    const poison = await writer.appendRaw({ msgId: '7002', at: new Map([['k', 1n]]) });
+    const invalid = await writer.appendEvent(event({ type: 'reaction' }), poison);
+    const foreign = await writer.appendEvent(event({ tenantId: OTHER_TENANT }), null);
+    const good = await writer.appendRaw({ msgId: '7003' });
+    expect([poison, invalid, foreign, good].map((r) => r.deadLetter)).toEqual([
+      'unserializable',
+      'invalid_event',
+      'scope_mismatch',
+      undefined,
+    ]);
+    const deadEntries = (await redis.xrange(dead, '-', '+')).map(([, f]) => toMap(f));
+    expect(deadEntries.map((f) => f.error_code)).toEqual([
+      'unserializable',
+      'invalid_event',
+      'scope_mismatch',
+    ]);
+    for (const f of deadEntries) {
+      expect(f).toMatchObject({
+        tenant_id: scope.tenantId,
+        channel_account_id: scope.channelAccountId,
+      });
+    }
+    expect(JSON.parse(deadEntries[0]!.payload!)).toEqual({
+      msgId: '7002',
+      at: { $type: 'Map', value: [['k', { $type: 'bigint', value: '1' }]] },
+    });
+    expect(deadEntries[1]!.raw_append_id).toBe(poison.appendId);
+    const main = await redis.xrange(k, '-', '+');
+    expect(main.map(([id]) => id)).toEqual([good.id]);
   });
 
   it('keeps every entry: no trimming after many appends', async () => {

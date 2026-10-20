@@ -10,6 +10,10 @@
 //    the event. A rejected append is never swallowed: the caller stops acknowledging and exits so
 //    the supervisor restarts the child and the next catch-up refetches what was not written.
 //    After `unavailable` the writer refuses every later append itself, so no gap can follow.
+// 5. A payload that can never be written as is (`unserializable`, `invalid_event`,
+//    `scope_mismatch`: retrying or restarting cannot fix it) is not rejected: it goes to the
+//    dead-letter stream `zalo:events:dead` (same header, `error_code`, payload in a tagged
+//    encoding) and resolves with `deadLetter` set. The caller continues (no restart loop).
 //
 // Records always carry the scope this writer was created with (from the supervisor's account
 // configuration), never a tenant or account taken from the provider payload (invariant 1, Q-07).
@@ -32,6 +36,7 @@ import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
 
 export const EVENTS_STREAM = 'zalo:events';
+export const DEAD_LETTER_STREAM = 'zalo:events:dead';
 /** Bumped when the record layout changes, so the worker can read old and new entries. */
 export const RECORD_VERSION = '1';
 
@@ -67,15 +72,24 @@ export interface StreamClient {
 export interface StreamEntryRef {
   id: string; // of the attempt that succeeded; a duplicate may exist under an earlier id
   appendId: string;
+  /** Set when the entry went to the dead-letter stream instead (see contract item 5). */
+  deadLetter?: DeadLetterCode;
 }
 
 export type StreamErrorCode =
   | 'backpressure' // too many appends waiting: stop accepting events, never drop them
   | 'closed' // close() was called
   | 'unavailable' // XADD kept failing until the retry deadline; sticky for this writer
-  | 'unserializable' // the payload cannot be turned into JSON
+  // The three below are dead-lettered (contract item 5), never rejected:
+  | 'unserializable' // the payload is not plain JSON (see toJson)
   | 'invalid_event' // the event does not match inboundEventSchema
   | 'scope_mismatch'; // the event names another tenant or account than this writer
+
+/** Deterministic per payload: dead-lettered, never rejected. */
+const DEAD_LETTER_CODES = ['unserializable', 'invalid_event', 'scope_mismatch'] as const;
+export type DeadLetterCode = (typeof DEAD_LETTER_CODES)[number];
+const isDeadLetter = (err: unknown): err is StreamWriteError & { code: DeadLetterCode } =>
+  err instanceof StreamWriteError && (DEAD_LETTER_CODES as readonly string[]).includes(err.code);
 
 export class StreamWriteError extends Error {
   override readonly name = 'StreamWriteError';
@@ -89,8 +103,9 @@ export class StreamWriteError extends Error {
 }
 
 export interface StreamWriterOptions {
-  /** Stream key; tests use their own. */
+  /** Stream keys; tests use their own. */
   key?: string;
+  deadLetterKey?: string;
   /** Appends queued or in flight before new ones are refused with `backpressure`. */
   maxPending?: number;
   /** See DEFAULT_RETRY_DEADLINE_MS. */
@@ -111,6 +126,8 @@ export interface StreamWriterOptions {
 }
 
 interface Job {
+  key: string;
+  deadLetter?: DeadLetterCode;
   fields: string[];
   appendId: string;
   resolve: (ref: StreamEntryRef) => void;
@@ -148,12 +165,58 @@ function toJson(value: unknown): string {
   }
 }
 
+const UNREADABLE = { $type: 'unreadable' };
+/**
+ * Dead-letter encoding: never throws and loses nothing silently. JSON values stay as they are;
+ * others become `{ $type, value? }`: bigint, number (NaN/±Infinity), Date, bytes (base64), Map
+ * (entries), Set, cycle, unreadable (throwing getter, revoked proxy); undefined, function and
+ * symbol carry no value, and an Error only errorFields (no source, description or message).
+ */
+function tagged(value: unknown, seen: Set<object>): unknown {
+  try {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? value : { $type: 'number', value: String(value) };
+    }
+    if (typeof value === 'bigint') return { $type: 'bigint', value: value.toString() };
+    if (typeof value !== 'object') return { $type: typeof value };
+    if (seen.has(value)) return { $type: 'cycle' };
+    if (value instanceof Error) return { $type: 'Error', value: errorFields(value) };
+    if (value instanceof Date) return { $type: 'Date', value: value.toJSON() };
+    if (ArrayBuffer.isView(value)) {
+      const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      return { $type: 'bytes', value: bytes.toString('base64') };
+    }
+    seen.add(value);
+    try {
+      const each = (items: Iterable<unknown>) => Array.from(items, (v) => tagged(v, seen));
+      if (value instanceof Map) return { $type: 'Map', value: each(value.entries()) };
+      if (value instanceof Set) return { $type: 'Set', value: each(value) };
+      if (Array.isArray(value)) return each(value);
+      const out: Record<string, unknown> = {};
+      for (const k of Object.keys(value)) {
+        try {
+          out[k] = tagged((value as Record<string, unknown>)[k], seen);
+        } catch {
+          out[k] = UNREADABLE;
+        }
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
+  } catch {
+    return UNREADABLE;
+  }
+}
+
 /**
  * Appends one account's events to the stream, one XADD at a time in call order, so a raw entry
  * always precedes the normalized entry that references it.
  */
 export class EventStreamWriter {
   readonly key: string;
+  readonly deadLetterKey: string;
   private readonly scope: StreamScope;
   private readonly maxPending: number;
   private readonly retryDeadlineMs: number;
@@ -188,6 +251,7 @@ export class EventStreamWriter {
       kind,
     };
     this.key = options.key ?? EVENTS_STREAM;
+    this.deadLetterKey = options.deadLetterKey ?? DEAD_LETTER_STREAM;
     type IntOption = keyof StreamWriterOptions & ('maxPending' | `${string}Ms`);
     const int = (name: IntOption, fallback: number) => positiveInt(name, options[name] ?? fallback);
     this.maxPending = int('maxPending', DEFAULT_MAX_PENDING);
@@ -214,7 +278,7 @@ export class EventStreamWriter {
 
   /** The provider payload exactly as received. Resolves with where it landed. */
   appendRaw(payload: unknown): Promise<StreamEntryRef> {
-    return this.append('raw', () => ['payload', toJson(payload)]);
+    return this.append('raw', payload, [], () => ['payload', toJson(payload)]);
   }
 
   /**
@@ -223,7 +287,8 @@ export class EventStreamWriter {
    * status events. Written as `raw_append_id` (the reference) and `raw_id` (a hint only).
    */
   appendEvent(event: InboundEvent, raw: StreamEntryRef | null): Promise<StreamEntryRef> {
-    return this.append('event', () => {
+    const ref = raw === null ? [] : ['raw_append_id', raw.appendId, 'raw_id', raw.id];
+    return this.append('event', event, ref, () => {
       const parsed = inboundEventSchema.safeParse(event);
       if (!parsed.success) {
         throw new StreamWriteError('invalid_event', 'event does not match inboundEventSchema');
@@ -240,7 +305,6 @@ export class EventStreamWriter {
       if (typeof data.externalMessageId === 'string') {
         data.externalMessageId = data.externalMessageId.toLowerCase();
       }
-      const ref = raw === null ? [] : ['raw_append_id', raw.appendId, 'raw_id', raw.id];
       return ['event_type', parsed.data.type, ...ref, 'payload', toJson(data)];
     });
   }
@@ -255,7 +319,12 @@ export class EventStreamWriter {
     return new Promise((resolve) => this.drained.push(resolve));
   }
 
-  private append(kind: 'raw' | 'event', body: () => string[]): Promise<StreamEntryRef> {
+  private append(
+    kind: 'raw' | 'event',
+    input: unknown,
+    ref: string[],
+    body: () => string[],
+  ): Promise<StreamEntryRef> {
     if (this.failure) return Promise.reject(this.failure);
     if (this.closing) return Promise.reject(new StreamWriteError('closed', 'writer is closed'));
     if (this.queue.length >= this.maxPending) {
@@ -263,18 +332,30 @@ export class EventStreamWriter {
     }
     const appendId = this.newId();
     let fields: string[];
+    let key = this.key;
+    let deadLetter: DeadLetterCode | undefined;
     try {
       const { tenantId, channelAccountId, kind: channelKind } = this.scope;
       fields = [
         ...['v', RECORD_VERSION, 'kind', kind, 'append_id', appendId, 'tenant_id', tenantId],
         ...['channel_account_id', channelAccountId, 'channel_kind', channelKind],
-        ...['appended_at', this.now().toISOString(), ...body()],
+        ...['appended_at', this.now().toISOString()],
       ];
+      try {
+        fields.push(...body());
+      } catch (err) {
+        if (!isDeadLetter(err)) throw err;
+        // Only the code and the tagged payload (no error message); same header and scope.
+        deadLetter = err.code;
+        key = this.deadLetterKey;
+        const payload = JSON.stringify(tagged(input, new Set()));
+        fields.push('error_code', deadLetter, ...ref, 'payload', payload);
+      }
     } catch (err) {
       return Promise.reject(err);
     }
     return new Promise((resolve, reject) => {
-      this.queue.push({ fields, appendId, resolve, reject });
+      this.queue.push({ key, deadLetter, fields, appendId, resolve, reject });
       void this.pump();
     });
   }
@@ -285,7 +366,9 @@ export class EventStreamWriter {
     try {
       for (let job = this.queue[0]; job; job = this.queue[0]) {
         try {
-          job.resolve({ id: await this.write(job.fields), appendId: job.appendId });
+          const id = await this.write(job.key, job.fields);
+          const { appendId, deadLetter } = job;
+          job.resolve(deadLetter ? { id, appendId, deadLetter } : { id, appendId });
           this.queue.shift();
         } catch (err) {
           // Redis stayed down until the deadline: fail what is queued too and refuse every later
@@ -307,14 +390,14 @@ export class EventStreamWriter {
     }
   }
 
-  private async write(fields: readonly string[]): Promise<string> {
+  private async write(key: string, fields: readonly string[]): Promise<string> {
     const first = this.clock();
     const limit = first + this.readyTimeoutMs + this.retryDeadlineMs;
     let deadline = first + this.retryDeadlineMs;
     for (let attempt = 1; ; attempt++) {
       const started = this.clock();
       try {
-        return await this.client.xadd(this.key, fields);
+        return await this.client.xadd(key, fields);
       } catch (err) {
         const ceiling = Math.min(this.maxDelayMs, this.baseDelayMs * 2 ** (attempt - 1));
         const delay = Math.round(ceiling * (0.5 + this.random() / 2));
