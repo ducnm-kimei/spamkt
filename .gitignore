@@ -13,6 +13,7 @@ next-env.d.ts
 .cook/
 __pycache__/
 
-# Dev VAPID keys (README "Kiểm tra push") live outside the repository; never commit a copy.
-vapid*/
-*.key
+# Dev VAPID keys (README "Kiểm tra push") live outside the repository; never commit a copy. Only the
+# documented names: a source file or directory such as push/vapid.ts or vapid/ must stay tracked.
+vapid-dev/
+*.vapid.key

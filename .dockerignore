@@ -10,6 +10,7 @@ docs
 .env
 .env.*
 
-# Dev VAPID keys must never reach a build context (README "Kiểm tra push").
-**/vapid*
-**/*.key
+# Dev VAPID keys must never reach a build context (README "Kiểm tra push"). Only the documented
+# names, so source such as push/vapid.ts or a vapid/ module still reaches the image.
+**/vapid-dev
+**/*.vapid.key

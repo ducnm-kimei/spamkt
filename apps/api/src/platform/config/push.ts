@@ -1,21 +1,23 @@
 // Development-only Web Push (VAPID) configuration for the S0-11 push check (architecture.md, push;
 // CLAUDE.md invariant 7). Optional: when none of the variables is set the API starts without push.
 //
-// Variables (empty = unset, as for every other variable), read ONLY when NODE_ENV=development:
+// Variables (empty or blank = unset), read ONLY when NODE_ENV=development:
 //   PUSH_VAPID_PUBLIC_KEY        base64url (no padding) of the uncompressed P-256 public point
 //                                (65 bytes, first byte 0x04): the applicationServerKey browsers use
 //   PUSH_VAPID_SUBJECT           contact of the sender: `mailto:<address>` or an `https://` URL
-//                                without credentials, on a public DNS name (no localhost, .local
-//                                or IP literal: push services reject those)
+//                                without credentials, on a public DNS name (no localhost, IP
+//                                literal or reserved/private suffix such as .local, .test,
+//                                .example, .internal: push services reject those)
 //   PUSH_VAPID_PRIVATE_KEY_FILE  path of a file holding the base64url 32-byte private key (Compose
-//                                secret); the ONLY source of the private key
+//                                secret derived from PUSH_VAPID_PRIVATE_KEY_HOST_FILE in .env);
+//                                the ONLY source of the private key
 // All three or none: a partial set lists the missing names. The private key must belong to the
 // public key (a mismatch would make every push fail with 403 at the provider).
 // PUSH_VAPID_PRIVATE_KEY (inline) is refused in every environment: an inline value shows in
 // `docker inspect` and /proc/<pid>/environ. It is also scrubbed from process.env (config.module.ts).
 // Production, test and unset NODE_ENV ignore the PUSH_VAPID_* variables: push stays undefined, the
-// file is never opened and nothing is required. Errors name variables only, never values, file
-// contents or fs errors; the private key is a function so copies, JSON and logs never contain it.
+// file is never opened and nothing is required. Errors name variables and a fixed reason only,
+// never values, file contents or fs errors; the private key is a function so copies, JSON and logs never contain it.
 // It is not wiped from memory: it lives as a JS string for the process lifetime (as in crypto.ts).
 import { createECDH } from 'node:crypto';
 import { readSecretFile } from './crypto.js';
@@ -45,6 +47,8 @@ export const PUSH_SUBJECT = 'PUSH_VAPID_SUBJECT';
 export const PUSH_PRIVATE_KEY_FILE = 'PUSH_VAPID_PRIVATE_KEY_FILE';
 /** Refused everywhere and scrubbed from process.env. */
 export const PUSH_PRIVATE_KEY_INLINE = 'PUSH_VAPID_PRIVATE_KEY';
+/** The .env variable developers set; Compose derives PUSH_VAPID_PRIVATE_KEY_FILE from it. */
+const PUSH_PRIVATE_KEY_HOST_FILE = 'PUSH_VAPID_PRIVATE_KEY_HOST_FILE';
 
 const PUBLIC_KEY_PATTERN = /^[A-Za-z0-9_-]{87}$/; // 65 bytes, unpadded base64url
 const PRIVATE_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/; // 32 bytes, unpadded base64url
@@ -60,6 +64,9 @@ function decodeBase64Url(text: string, pattern: RegExp, bytes: number): Buffer |
 /** A public DNS name: dotted labels ending in an alphabetic (or punycode) TLD, so no IP literal. */
 const PUBLIC_HOST_PATTERN =
   /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/;
+/** Special-use and private suffixes (RFC 2606, 6761, 6762, 8375; .internal, .lan, .localdomain). */
+const RESERVED_HOST_PATTERN =
+  /(?:^|\.)(?:localhost|local|localdomain|internal|test|example|invalid|lan|home\.arpa)$/;
 
 /**
  * Why `text` is not an acceptable VAPID subject, or undefined when it is. Push services (Apple in
@@ -84,8 +91,8 @@ function subjectProblem(text: string): string | undefined {
   } else {
     return 'must be mailto:<address> or an https:// URL';
   }
-  if (!PUBLIC_HOST_PATTERN.test(host) || /\.(?:localhost|local)$/.test(host)) {
-    return 'must name a public host, not localhost, a .local name or an IP address';
+  if (!PUBLIC_HOST_PATTERN.test(host) || RESERVED_HOST_PATTERN.test(host)) {
+    return 'must name a public host, not localhost, a reserved or local name or an IP address';
   }
   return undefined;
 }
@@ -117,9 +124,10 @@ export function parsePushConfig(
     invalid.push(PUSH_PRIVATE_KEY_INLINE);
     reasons[PUSH_PRIVATE_KEY_INLINE] = `only ${PUSH_PRIVATE_KEY_FILE} is accepted`;
   }
-  const publicText = env[PUSH_PUBLIC_KEY]?.trim();
-  const subject = env[PUSH_SUBJECT]?.trim();
-  const file = env[PUSH_PRIVATE_KEY_FILE];
+  // Blank counts as unset, like empty (normalise only drops '').
+  const publicText = env[PUSH_PUBLIC_KEY]?.trim() || undefined;
+  const subject = env[PUSH_SUBJECT]?.trim() || undefined;
+  const file = env[PUSH_PRIVATE_KEY_FILE]?.trim() ? env[PUSH_PRIVATE_KEY_FILE] : undefined;
   const anySet = [publicText, subject, file].some((value) => value !== undefined);
   if (!development || !anySet) {
     return invalid.length === 0
@@ -143,14 +151,23 @@ export function parsePushConfig(
   }
 
   let privateText: string | undefined;
-  if (file === undefined) missing.push(PUSH_PRIVATE_KEY_FILE);
-  else {
+  if (file === undefined) {
+    missing.push(PUSH_PRIVATE_KEY_FILE);
+    reasons[PUSH_PRIVATE_KEY_FILE] = `set ${PUSH_PRIVATE_KEY_HOST_FILE} in .env`;
+  } else {
     privateText = readFile(file)?.trim();
     const privateKey =
       privateText === undefined ? undefined : decodeBase64Url(privateText, PRIVATE_KEY_PATTERN, 32);
     const derived = privateKey === undefined ? undefined : publicKeyOf(privateKey);
-    if (derived === undefined) invalid.push(PUSH_PRIVATE_KEY_FILE);
-    else if (
+    if (derived === undefined) {
+      invalid.push(PUSH_PRIVATE_KEY_FILE);
+      reasons[PUSH_PRIVATE_KEY_FILE] =
+        privateText === undefined
+          ? 'unreadable: missing, not a regular file or too large'
+          : privateKey === undefined
+            ? 'not a 32-byte base64url key'
+            : 'not a P-256 private key';
+    } else if (
       publicKey !== undefined &&
       !invalid.includes(PUSH_PUBLIC_KEY) &&
       !derived.equals(publicKey)

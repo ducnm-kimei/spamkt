@@ -94,13 +94,13 @@ export class ConfigError extends Error {
     readonly missing: readonly string[],
     /** Variables that are set but invalid. Their values are deliberately not reported. */
     readonly invalid: readonly string[],
-    /** Why some invalid variables are refused (names only, never values), shown after the name. */
+    /** Why some variables are missing or refused (never values), shown after the name. */
     reasons: Readonly<Record<string, string>> = {},
   ) {
-    const named = invalid.map((name) => (reasons[name] ? `${name} (${reasons[name]})` : name));
+    const named = (name: string) => (reasons[name] ? `${name} (${reasons[name]})` : name);
     const parts = [
-      missing.length > 0 && `missing ${missing.join(', ')}`,
-      invalid.length > 0 && `invalid ${named.join(', ')}`,
+      missing.length > 0 && `missing ${missing.map(named).join(', ')}`,
+      invalid.length > 0 && `invalid ${invalid.map(named).join(', ')}`,
     ].filter(Boolean);
     super(`Invalid API configuration (${parts.join('; ')}); values are not shown`);
   }

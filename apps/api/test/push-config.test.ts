@@ -38,6 +38,9 @@ const file = (name: string, content: string) => {
 };
 const PRIVATE_FILE = file('vapid-private', `${PAIR.privateKey}\n`);
 
+const UNREADABLE = 'unreadable: missing, not a regular file or too large';
+const NOT_P256 = 'not a P-256 private key';
+
 const base: Env = { NODE_ENV: 'development', DB_PASSWORD: 'db-dev' };
 const push: Env = {
   PUSH_VAPID_PUBLIC_KEY: PAIR.publicKey,
@@ -63,11 +66,32 @@ describe('loadApiConfig: development VAPID', () => {
     expect(loadApiConfig({ ...base, PUSH_VAPID_PUBLIC_KEY: '' }).push).toBeUndefined();
   });
 
+  it('treats whitespace-only values as unset', () => {
+    const blank = {
+      PUSH_VAPID_PUBLIC_KEY: ' ',
+      PUSH_VAPID_SUBJECT: '\t',
+      PUSH_VAPID_PRIVATE_KEY_FILE: '  ',
+    };
+    expect(loadApiConfig({ ...base, ...blank }).push).toBeUndefined();
+    for (const [name, value] of Object.entries(blank)) {
+      expect(loadApiConfig({ ...base, [name]: value }).push).toBeUndefined();
+    }
+    const error = configError({ ...base, ...push, PUSH_VAPID_SUBJECT: '   ' });
+    expect({ missing: error.missing, invalid: error.invalid }).toEqual({
+      missing: ['PUSH_VAPID_SUBJECT'],
+      invalid: [],
+    });
+  });
+
   it('reads the public key, subject and private key file (trimmed)', () => {
-    const config = loadApiConfig({ ...base, ...push, PUSH_VAPID_SUBJECT: ' https://spa.example ' });
+    const config = loadApiConfig({
+      ...base,
+      ...push,
+      PUSH_VAPID_SUBJECT: ' https://spa.example.vn ',
+    });
     expect({ ...config.push, privateKey: config.push?.privateKey() }).toEqual({
       publicKey: PAIR.publicKey,
-      subject: 'https://spa.example',
+      subject: 'https://spa.example.vn',
       privateKey: PAIR.privateKey,
     });
   });
@@ -104,6 +128,13 @@ describe('loadApiConfig: development VAPID', () => {
       missing: PUSH_NAMES.filter((name) => !set.includes(name)),
       invalid: [],
     });
+    // The developer sets the host-file variable in .env, so the message points there.
+    const hint = 'PUSH_VAPID_PRIVATE_KEY_FILE (set PUSH_VAPID_PRIVATE_KEY_HOST_FILE in .env)';
+    if (set.includes('PUSH_VAPID_PRIVATE_KEY_FILE')) expect(error.message).not.toContain(hint);
+    else
+      expect(error.message).toMatch(
+        /missing [^;]*PUSH_VAPID_PRIVATE_KEY_FILE \(set PUSH_VAPID_PRIVATE_KEY_HOST_FILE in \.env\)/,
+      );
   });
 
   it('validates the private key file on its own when the public key is absent', () => {
@@ -161,18 +192,30 @@ describe('loadApiConfig: development VAPID', () => {
     'https://2130706433',
     'https://[::1]',
     'https://192.168.1.10:8443',
-  ])('rejects the local or IP-literal subject %j', (subject) => {
+    'mailto:dev@spa.internal',
+    'https://push.test',
+    'mailto:a@x.example',
+    'https://example',
+    'mailto:a@x.invalid',
+    'mailto:a@router.home.arpa',
+    'https://nas.lan',
+    'mailto:dev@box.localdomain',
+    'https://SPA.Internal/contact',
+  ])('rejects the local, reserved or IP-literal subject %j', (subject) => {
     const error = configError({ ...base, ...push, PUSH_VAPID_SUBJECT: subject });
     expect(error.invalid).toEqual(['PUSH_VAPID_SUBJECT']);
     expect(error.message).toContain(
-      'PUSH_VAPID_SUBJECT (must name a public host, not localhost, a .local name or an IP address)',
+      'PUSH_VAPID_SUBJECT (must name a public host, not localhost, a reserved or local name or an IP address)',
     );
   });
 
   it.each([
     'mailto:dev@Spa.Example.vn',
-    'https://push.spa.example/contact',
+    'https://push.spa.vn/contact',
     'https://xn--spa-xyz.xn--p1ai',
+    'mailto:dev@testing.land',
+    'https://example.com.vn',
+    'https://internal.spa.vn',
   ])('accepts the public subject %j', (subject) => {
     expect(loadApiConfig({ ...base, ...push, PUSH_VAPID_SUBJECT: subject }).push?.subject).toBe(
       subject,
@@ -180,17 +223,31 @@ describe('loadApiConfig: development VAPID', () => {
   });
 
   it.each([
-    ['a missing file', () => join(dir, 'missing')],
-    ['a directory', () => dir],
-    ['a malformed key', () => file('malformed', 'not-a-key')],
-    ['a zero scalar', () => file('zero', Buffer.alloc(32).toString('base64url'))],
-    ['an oversized file', () => file('large', `${PAIR.privateKey}\n${'x'.repeat(2048)}`)],
-  ])('rejects %s as PUSH_VAPID_PRIVATE_KEY_FILE without fs details', (_c, path) => {
-    const location = path();
-    const error = configError({ ...base, ...push, PUSH_VAPID_PRIVATE_KEY_FILE: location });
-    expect(error.invalid).toEqual(['PUSH_VAPID_PRIVATE_KEY_FILE']);
-    expect(error.message).not.toMatch(/ENOENT|EISDIR|spamkt-vapid/);
-  });
+    ['a missing file', () => join(dir, 'missing'), UNREADABLE],
+    ['a directory', () => dir, UNREADABLE],
+    ['a malformed key', () => file('malformed', 'not-a-key'), 'not a 32-byte base64url key'],
+    ['a padded key', () => file('padded', `${PAIR.privateKey}=`), 'not a 32-byte base64url key'],
+    ['a zero scalar', () => file('zero', Buffer.alloc(32).toString('base64url')), NOT_P256],
+    [
+      'a scalar above the order',
+      () => file('max', Buffer.alloc(32, 0xff).toString('base64url')),
+      NOT_P256,
+    ],
+    [
+      'an oversized file',
+      () => file('large', `${PAIR.privateKey}\n${'x'.repeat(2048)}`),
+      UNREADABLE,
+    ],
+  ])(
+    'rejects %s as PUSH_VAPID_PRIVATE_KEY_FILE with a reason, without fs details',
+    (_c, path, reason) => {
+      const location = path();
+      const error = configError({ ...base, ...push, PUSH_VAPID_PRIVATE_KEY_FILE: location });
+      expect(error.invalid).toEqual(['PUSH_VAPID_PRIVATE_KEY_FILE']);
+      expect(error.message).toContain(`PUSH_VAPID_PRIVATE_KEY_FILE (${reason})`);
+      expect(error.message).not.toMatch(/ENOENT|EISDIR|spamkt-vapid/);
+    },
+  );
 
   it('rejects a private key that does not belong to the public key', () => {
     const mismatched = file('other', OTHER.privateKey);

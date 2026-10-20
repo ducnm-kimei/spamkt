@@ -72,7 +72,7 @@ Khóa VAPID dev chỉ dùng cho trang kiểm tra push ở máy dev (S0-11); khô
    ```
 
    Lệnh từ chối ghi đè nếu file đã có: cặp khóa mới làm mọi đăng ký push cũ chết.
-2. **Cấu hình `.env`** (đã git-ignore): khóa công khai và người liên hệ dán thẳng; khóa bí mật **chỉ** khai báo đường dẫn file trên máy, **tuyệt đối và ngoài repo** (Compose thêm `/` vào đầu nên đường dẫn tương đối không bao giờ trỏ vào repo mà thành đường dẫn không tồn tại, `make up` báo lỗi; `.gitignore`/`.dockerignore` cũng chặn `*.key` và `vapid*/`). Người liên hệ phải là email hoặc `https://` trên tên miền công khai: `localhost`, `.local`, địa chỉ IP hoặc URL có user/mật khẩu bị từ chối (dịch vụ push của Apple từ chối các subject này). Compose gắn file đó vào riêng service `api` dưới dạng secret `/run/secrets/push_vapid_private_key`; `web`, `tools` và image không thấy. Không bao giờ đặt `PUSH_VAPID_PRIVATE_KEY` trực tiếp (API từ chối khởi động).
+2. **Cấu hình `.env`** (đã git-ignore): khóa công khai và người liên hệ dán thẳng; khóa bí mật **chỉ** khai báo đường dẫn file trên máy, **tuyệt đối và ngoài repo**, viết đầy đủ từ `/` (`.env` **không** mở rộng `~`: `~/.config/...` thành `/~/.config/...` và `make up` báo lỗi bind mount không tìm thấy file). Compose thêm `/` vào đầu nên đường dẫn tương đối không bao giờ trỏ vào repo mà thành đường dẫn không tồn tại, `make up` báo lỗi; `.gitignore`/`.dockerignore` cũng chặn thư mục `vapid-dev/` và file `*.vapid.key`. Người liên hệ phải là email hoặc `https://` trên tên miền công khai: `localhost`, tên dành riêng/nội bộ (`.local`, `.localdomain`, `.lan`, `.internal`, `.test`, `.example`, `.invalid`, `.home.arpa`), địa chỉ IP hoặc URL có user/mật khẩu bị từ chối (dịch vụ push của Apple từ chối các subject này). Compose gắn file đó vào riêng service `api` dưới dạng secret `/run/secrets/push_vapid_private_key`; `web`, `tools` và image không thấy. Không bao giờ đặt `PUSH_VAPID_PRIVATE_KEY` trực tiếp (API từ chối khởi động).
 
    ```bash
    PUSH_VAPID_PUBLIC_KEY=<nội dung ~/.config/spamkt/vapid-dev/public.key>
@@ -80,7 +80,7 @@ Khóa VAPID dev chỉ dùng cho trang kiểm tra push ở máy dev (S0-11); khô
    PUSH_VAPID_PRIVATE_KEY_HOST_FILE=/Users/<bạn>/.config/spamkt/vapid-dev/private.key
    ```
 
-3. **`make up`** để tạo lại container `api`. Đặt thiếu biến, khóa sai định dạng hoặc khóa bí mật không khớp khóa công khai thì API dừng và báo **tên biến** (không in giá trị); đường dẫn file không tồn tại thì `make up` báo lỗi.
+3. **`make up`** để tạo lại container `api`. Thiếu `PUSH_VAPID_PRIVATE_KEY_HOST_FILE` thì lỗi ghi `missing PUSH_VAPID_PRIVATE_KEY_FILE (set PUSH_VAPID_PRIVATE_KEY_HOST_FILE in .env)`; file khóa có lý do ngắn (`unreadable…`, `not a 32-byte base64url key`, `not a P-256 private key`, `does not match PUSH_VAPID_PUBLIC_KEY`). Đặt thiếu biến, khóa sai định dạng hoặc khóa bí mật không khớp khóa công khai thì API dừng và báo **tên biến** (không in giá trị); đường dẫn file không tồn tại thì `make up` báo lỗi.
 4. Đổi cặp khóa: thiết bị phải đăng ký push lại (iPhone: gỡ và cài lại PWA rồi cấp quyền lại).
 
 Push cần ngữ cảnh an toàn (HTTPS, hoặc `localhost` trên chính máy dev); iPhone/iPad (iOS 16.4+) chỉ nhận push khi trang đã được thêm vào Màn hình chính. **Khi thử trên máy thật, không bắn push dồn dập**: dịch vụ push của Apple/Google có thể chặn hoặc hạ ưu tiên; dùng nội dung giả, mỗi lần thử cách nhau vài giây.

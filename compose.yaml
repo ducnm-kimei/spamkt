@@ -197,7 +197,9 @@ services:
 # stack starts without push. The leading "/" forces an absolute path: Compose would resolve a
 # relative one inside the repository (build context, tools mount, one `git add` from a commit), so
 # a relative value names a root path that does not exist and stops `make up` with an error, like any
-# missing file. .gitignore/.dockerignore also exclude the documented key names.
+# missing file. `~` in .env is not expanded (it becomes /~/...), so the path must be written in full.
+# .gitignore/.dockerignore also exclude the documented key names (vapid-dev/, *.vapid.key).
+# Follow-up: an opt-in compose override would avoid the "/" prefix and the /dev/null mount.
 secrets:
   push_vapid_private_key:
     file: /${PUSH_VAPID_PRIVATE_KEY_HOST_FILE:-dev/null}
