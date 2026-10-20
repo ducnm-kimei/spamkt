@@ -66,13 +66,14 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     }
   }
 
-  const rawEnv = env.NODE_ENV;
+  // As the API: unset or empty = production; whitespace only is invalid, never production.
+  const rawEnv = env.NODE_ENV === '' ? undefined : env.NODE_ENV?.trim();
   let nodeEnv: NodeEnv = 'production';
   if (rawEnv === 'development' || rawEnv === 'test') nodeEnv = rawEnv;
-  else if (value(rawEnv) !== undefined && rawEnv !== 'production')
-    reasons.NODE_ENV = 'not an environment';
+  else if (rawEnv !== undefined && rawEnv !== 'production') reasons.NODE_ENV = 'not an environment';
 
-  const rawLevel = value(env.LOG_LEVEL) ?? 'info';
+  // Any case, as the API reads LOG_LEVEL.
+  const rawLevel = value(env.LOG_LEVEL)?.toLowerCase() ?? 'info';
   const logLevel = LOG_LEVELS.find((level) => level === rawLevel) ?? 'info';
   if (logLevel !== rawLevel) reasons.LOG_LEVEL = 'not a log level';
 

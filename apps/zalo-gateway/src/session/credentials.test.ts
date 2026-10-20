@@ -474,10 +474,6 @@ describe('session IPC', () => {
   it.each([
     ['credentials on a status message', { type: 'status', ...SCOPE, status, credentials: CREDS }],
     [
-      'a cookie inside the status',
-      { type: 'status', ...SCOPE, status: { ...status, cookie: 'x' } },
-    ],
-    [
       'credentials with extra keys',
       { type: 'credentials', ...SCOPE, credentials: { ...CREDS, x: 1 } },
     ],
@@ -487,6 +483,22 @@ describe('session IPC', () => {
   ])('rejects %s from a child', (_, raw) => {
     expect(() => parseChildMessage(raw, SCOPE)).toThrow(new IpcError('IPC_INVALID'));
   });
+
+  it.each(['taken_over', 'blocked'])(
+    'never loses a %s alert over extra status keys: they are stripped, the state kept',
+    (state) => {
+      const event = {
+        ...status,
+        state,
+        type: 'status',
+        cookie: 'COOKIE-SENTINEL',
+        extra: { x: 1 },
+      };
+      const msg = parseChildMessage({ type: 'status', ...SCOPE, status: event }, SCOPE);
+      expect(msg).toEqual({ type: 'status', ...SCOPE, status: { ...status, state } });
+      expect(JSON.stringify(msg)).not.toContain('COOKIE-SENTINEL');
+    },
+  );
 
   it.each([
     ['envelope', { type: 'status', ...SCOPE, tenantId: T2, status }],
@@ -564,6 +576,15 @@ describe('session IPC', () => {
     const cookie = [{ key: 'tenantId', value: 'x', tenantId: 'not-a-scope' }];
     const saved = { type: 'credentials', ...SCOPE, credentials: { ...CREDS, cookie } };
     expect(parseChildMessage(saved, SCOPE)).toEqual(saved);
+  });
+
+  it('checks a nested `credentials` key: only the top-level start/credentials payload is opaque', () => {
+    const nested = { ...SCOPE, command: { credentials: { tenantId: T2, channelAccountId: A } } };
+    expect(() => assertIpcScope(nested, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
+    const statusLike = { type: 'status', ...SCOPE, credentials: { tenantId: T2 } };
+    expect(() => assertIpcScope(statusLike, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
+    const deep = { type: 'credentials', ...SCOPE, x: [{ credentials: { channelAccountId: B } }] };
+    expect(() => assertIpcScope(deep, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
   });
 
   it('never echoes the rejected message', () => {

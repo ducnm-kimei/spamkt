@@ -25,7 +25,24 @@ describe('loadGatewayConfig', () => {
       dataDir: null,
       credentialsKeyFile: null,
     });
-    expect(loadGatewayConfig({ NODE_ENV: ' ' }).nodeEnv).toBe('production');
+    expect(loadGatewayConfig({ NODE_ENV: '' }).nodeEnv).toBe('production');
+  });
+
+  it('trims NODE_ENV and, as the API, refuses a whitespace-only one instead of production', () => {
+    expect(loadGatewayConfig({ NODE_ENV: ' development\n' }).nodeEnv).toBe('development');
+    expect(loadGatewayConfig({ NODE_ENV: '\ttest ' }).nodeEnv).toBe('test');
+    expect(loadGatewayConfig({ NODE_ENV: ' production ' }).nodeEnv).toBe('production');
+    for (const NODE_ENV of [' ', '\t\n']) {
+      expect(Object.keys(configError({ NODE_ENV }).reasons)).toEqual(['NODE_ENV']);
+    }
+  });
+
+  it('reads LOG_LEVEL in any case, as the API does', () => {
+    expect(loadGatewayConfig({ ...DEV, LOG_LEVEL: 'DEBUG' }).logLevel).toBe('debug');
+    expect(loadGatewayConfig({ ...DEV, LOG_LEVEL: ' Warn ' }).logLevel).toBe('warn');
+    expect(Object.keys(configError({ ...DEV, LOG_LEVEL: 'VERBOSE' }).reasons)).toEqual([
+      'LOG_LEVEL',
+    ]);
   });
 
   it('reads development accounts as scope only and a default data directory', () => {

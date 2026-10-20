@@ -28,7 +28,9 @@ export type SupervisorMessage = z.infer<typeof supervisorMessageSchema>;
 
 /** Child → supervisor. `credentials`: new login info (QR scanned) for the supervisor to store. */
 export const childMessageSchema = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('status'), ...scope, status: sessionStatusSchema.strict() }),
+  // Not strict: extra keys (e.g. `type` of a forwarded SessionStatusEvent) are stripped, never a
+  // reason to drop a taken_over/blocked alert (invariant 4, as the shared schema).
+  z.strictObject({ type: z.literal('status'), ...scope, status: sessionStatusSchema }),
   z.strictObject({ type: z.literal('credentials'), ...scope, credentials: credentialsSchema }),
   z.strictObject({ type: z.literal('send_result'), ...scope, result: sendResultSchema }),
 ]);
@@ -45,32 +47,34 @@ export class IpcError extends Error {
 /**
  * Checks, at every depth, that each `tenantId`/`channelAccountId` key is the child's own account
  * (invariant 1), and lowercases them in place. `value` is zod's output (a copy, not the raw
- * message). `credentials` is opaque zca data, not a scope, and is skipped.
+ * message). Only the top-level `credentials` payload (opaque zca data, not a scope) of a `start`
+ * or `credentials` message is skipped; a `credentials` key anywhere else is checked.
  */
 export function assertIpcScope(value: unknown, expected: IpcScope): void {
   const want = {
     tenantId: expected.tenantId.toLowerCase(),
     channelAccountId: expected.channelAccountId.toLowerCase(),
   };
-  const visit = (node: unknown): void => {
+  const visit = (node: unknown, top: boolean): void => {
     if (typeof node !== 'object' || node === null) return;
     if (Array.isArray(node)) {
-      for (const item of node) visit(item);
+      for (const item of node) visit(item, false);
       return;
     }
     const record = node as Record<string, unknown>;
+    const opaque = top && (record.type === 'start' || record.type === 'credentials');
     for (const [key, child] of Object.entries(record)) {
       if (key === 'tenantId' || key === 'channelAccountId') {
         if (typeof child !== 'string' || child.toLowerCase() !== want[key]) {
           throw new IpcError('IPC_SCOPE_MISMATCH');
         }
         record[key] = want[key];
-      } else if (key !== 'credentials') {
-        visit(child);
+      } else if (!(opaque && key === 'credentials')) {
+        visit(child, false);
       }
     }
   };
-  visit(value);
+  visit(value, true);
 }
 
 function parse<T extends SupervisorMessage | ChildMessage>(
