@@ -158,12 +158,13 @@ export class EchoCorrelator {
     const keys = idKeys(message.channelAccountId, message.externalEventId, message.cliMsgId);
     const sent = keys.map((k) => this.sent.get(k)).find((s) => s !== undefined);
     if (!sent) return null;
-    return { ...message, origin: sent.origin, externalMessageId: sent.externalMessageId };
+    const { origin, externalMessageId } = sent;
+    return { ...message, direction: 'outbound', origin, externalMessageId };
   }
 
   /** Unmatched self message: typed on another device of the spa (never `customer`). */
   private resolve(message: InboundMessage): InboundMessage {
-    return { ...message, origin: 'other_device', externalMessageId: null };
+    return { ...message, direction: 'outbound', origin: 'other_device', externalMessageId: null };
   }
 
   private hasInFlight(channelAccountId: string): boolean {

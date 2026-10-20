@@ -1,4 +1,4 @@
-import { inboundEventSchema, type InboundMessage } from '@spamkt/shared';
+import { inboundEventSchema, inboundMessageSchema, type InboundMessage } from '@spamkt/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_HOLD_MS, EchoCorrelator, type PendingSend } from './origin.js';
 
@@ -16,8 +16,9 @@ beforeEach(() => {
   correlator = new EchoCorrelator({ now: () => clock });
 });
 
-function msg(id: string, overrides: Partial<InboundMessage> = {}): InboundMessage {
-  return {
+// Parsed, so every fixture is a valid variant of the discriminated union.
+function msg(id: string, overrides: Record<string, unknown> = {}): InboundMessage {
+  return inboundMessageSchema.parse({
     type: 'message',
     tenantId: TENANT,
     channelAccountId: ACCOUNT_A,
@@ -32,11 +33,12 @@ function msg(id: string, overrides: Partial<InboundMessage> = {}): InboundMessag
     externalMessageId: null,
     msgType: 'webchat',
     ts: new Date(clock).toISOString(),
+    receivedAt: new Date(clock).toISOString(),
     quoteMsgId: null,
     text: 'synthetic',
     attachment: null,
     ...overrides,
-  };
+  });
 }
 
 const send = (

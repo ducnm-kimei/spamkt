@@ -1,6 +1,8 @@
 // Raw zca-js listener payload → shared InboundEvent (CLAUDE.md invariants 4, 5, 7; ADR 0001).
 // Pure: no SDK import, no I/O, no logging; mapping follows docs/research/zca-spike/src/main.ts.
-// The ingestion stream (S0-10f) keeps the raw payload, so a rejection here never loses the event.
+// Never drops silently (invariant 4): an unmapped type or a bad cosmetic field degrades to null or
+// `unknown`; only a missing identity field rejects, and the caller then keeps the raw payload (the
+// ingestion stream of S0-10f stores it before normalizing) and dead-letters it under that reason.
 import {
   inboundMessageSchema,
   inboundRecallSchema,
@@ -42,19 +44,20 @@ export interface RawZcaUndo {
   };
 }
 
-/** Trusted scope from the gateway's account configuration, never from the payload. */
-export type NormalizeScope = Pick<AccountScope, 'tenantId' | 'channelAccountId'>;
+/** Trusted scope from the gateway config (never the payload) and the gateway's UTC receive time. */
+export type NormalizeScope = Pick<AccountScope, 'tenantId' | 'channelAccountId'> & {
+  receivedAt: string;
+};
 
-// Stable machine codes, safe to log, never payload text. Only identity and scope fields reject
-// (invariant 4): a missing sender, name, type or content degrades to null or `unknown`.
+// Stable machine codes, safe to log, never payload text. Only identity and scope fields reject: a
+// missing sender, name, type, content or ts degrades to null or `unknown`.
 export type NormalizeRejection =
-  | 'missing_msg_id'
-  | 'missing_thread_id'
-  | 'invalid_ts'
-  | 'missing_recalled_msg_id'
-  | 'schema_mismatch';
+  'missing_msg_id' | 'missing_thread_id' | 'missing_recalled_msg_id' | 'schema_mismatch';
 
-/** `supported: false` = a msgType we do not interpret, kept with its type but no text/attachment. */
+/**
+ * `supported: false` = a msgType we do not interpret, kept with its type but no text/attachment.
+ * `ok: false` is never a silent drop: the caller must dead-letter the raw payload with `reason`.
+ */
 export type NormalizeResult<T> =
   { ok: true; event: T; supported: boolean } | { ok: false; reason: NormalizeRejection };
 
@@ -149,9 +152,8 @@ function envelope(
   if (!externalEventId) return 'missing_msg_id';
   const thread = toId(threadId);
   if (!thread) return 'missing_thread_id';
-  const ts = toUtc(d.ts);
-  if (!ts) return 'invalid_ts';
-  return { externalEventId, threadId: thread, senderUid: toId(d.uidFrom), ts };
+  // A missing or invalid provider ts is null: the event is ordered by `ts ?? receivedAt`.
+  return { externalEventId, threadId: thread, senderUid: toId(d.uidFrom), ts: toUtc(d.ts) };
 }
 
 function result<T>(
@@ -182,8 +184,7 @@ export function normalizeMessage(
   const isSelf = raw.isSelf === true;
   const parsed = inboundMessageSchema.safeParse({
     type: 'message',
-    tenantId: scope.tenantId,
-    channelAccountId: scope.channelAccountId,
+    ...scope,
     ...env,
     cliMsgId: toId(d.cliMsgId),
     threadType: raw.type === 1 ? 'group' : 'user',
@@ -213,8 +214,7 @@ export function normalizeUndo(
 
   const parsed = inboundRecallSchema.safeParse({
     type: 'recall',
-    tenantId: scope.tenantId,
-    channelAccountId: scope.channelAccountId,
+    ...scope,
     ...env,
     recalledMsgId,
     threadType: raw.type === 1 || raw.isGroup === true ? 'group' : 'user',

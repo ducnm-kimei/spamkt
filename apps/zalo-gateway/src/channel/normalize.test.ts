@@ -10,12 +10,14 @@ import {
   type RawZcaUndo,
 } from './normalize.js';
 
+const TS_MS = 1_760_000_000_000; // 2025-10-09T08:53:20.000Z
+const TS_ISO = new Date(TS_MS).toISOString();
+const RECEIVED_AT = new Date(TS_MS + 250).toISOString();
 const scope = {
   tenantId: '0199a000-0000-7000-8000-000000000001',
   channelAccountId: '0199a000-0000-7000-8000-0000000000a1',
+  receivedAt: RECEIVED_AT,
 };
-const TS_MS = 1_760_000_000_000; // 2025-10-09T08:53:20.000Z
-const TS_ISO = new Date(TS_MS).toISOString();
 const CDN = 'https://cdn.example.test/media';
 
 function raw(
@@ -73,11 +75,12 @@ describe('normalizeMessage: each msgType from the spike', () => {
       externalMessageId: null,
       msgType: 'webchat',
       ts: TS_ISO,
+      receivedAt: RECEIVED_AT,
       quoteMsgId: null,
       text: 'Xin chào spa',
       attachment: null,
     });
-    expect(event.ts.endsWith('Z')).toBe(true);
+    expect(event.ts?.endsWith('Z')).toBe(true);
   });
 
   it('chat.sticker: catalogue ids in params, no link', () => {
@@ -214,23 +217,35 @@ describe('normalizeMessage: unknown and malformed content', () => {
     expect(event.attachment).toMatchObject({ href: null, thumb: null });
   });
 
+  it('keeps a message with a missing or invalid ts: ts is null, receivedAt orders it', () => {
+    for (const ts of [undefined, 'yesterday', '', 0, -1, 1e20]) {
+      const { event } = ok(raw({ ts }));
+      expect(event).toMatchObject({ ts: null, receivedAt: RECEIVED_AT, text: 'Xin chào spa' });
+    }
+  });
+
+  it('a payload with extra unknown fields is still normalized', () => {
+    const input = raw({ extraField: { nested: true } } as Partial<RawZcaMessage['data']>);
+    expect(ok({ ...input, futureFlag: 1 } as RawZcaMessage).event.text).toBe('Xin chào spa');
+  });
+
   it.each([
     ['missing msgId', raw({ msgId: undefined }), 'missing_msg_id'],
     ['empty msgId', raw({ msgId: '  ' }), 'missing_msg_id'],
     ['missing thread', raw({}, { threadId: '' }), 'missing_thread_id'],
-    ['non-numeric ts', raw({ ts: 'yesterday' }), 'invalid_ts'],
-    ['missing ts', raw({ ts: undefined }), 'invalid_ts'],
   ])('rejects %s with a stable code and no payload text', (_, input, reason) => {
     const result = normalizeMessage(scope, input);
     expect(result).toEqual({ ok: false, reason });
     expect(JSON.stringify(result)).not.toContain('Xin chào');
   });
 
-  it('rejects a scope that is not a valid account scope', () => {
-    expect(normalizeMessage({ ...scope, tenantId: 'not-a-uuid' }, raw())).toEqual({
-      ok: false,
-      reason: 'schema_mismatch',
-    });
+  it('rejects a scope that is not a valid account scope or receive time', () => {
+    for (const bad of [{ tenantId: 'not-a-uuid' }, { receivedAt: 'now' }]) {
+      expect(normalizeMessage({ ...scope, ...bad }, raw())).toEqual({
+        ok: false,
+        reason: 'schema_mismatch',
+      });
+    }
   });
 });
 
@@ -310,7 +325,16 @@ describe('normalizeUndo (recall)', () => {
       senderUid: 'uid-customer-1',
       isSelf: false,
       ts: new Date(TS_MS + 5000).toISOString(),
+      receivedAt: RECEIVED_AT,
     });
+  });
+
+  it('keeps a recall with an invalid ts: ts is null', () => {
+    const input = undo();
+    input.data.ts = 'garbage';
+    const result = normalizeUndo(scope, input);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.event).toMatchObject({ ts: null, receivedAt: RECEIVED_AT });
   });
 
   it('a recall by the spa itself (CRM or phone) carries isSelf: true', () => {
