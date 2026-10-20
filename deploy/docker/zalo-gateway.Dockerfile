@@ -26,7 +26,9 @@ COPY packages packages
 COPY apps apps
 WORKDIR /app/apps/zalo-gateway
 # Same as the `dev` script, but node is PID 1 (not npm + sh), so SIGTERM from `docker stop` reaches it.
-CMD ["node", "--conditions=@spamkt/source", "--watch", "src/main.ts"]
+# swc-node maps the `.js` specifiers of workspace sources (@spamkt/shared) to `.ts`, as in the api;
+# Node's own type stripping does not.
+CMD ["node", "--conditions=@spamkt/source", "--import", "@swc-node/register/esm-register", "--watch", "src/main.ts"]
 
 FROM deps AS build
 COPY tsconfig.base.json ./

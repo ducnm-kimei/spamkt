@@ -9,9 +9,16 @@
 // - Liveness probe every 60 s through the same socket; no answer within 20 s → the session failed.
 // - Close 3000/3003 (Zalo Web opened elsewhere) is terminal `taken_over`: never restarted. Any other
 //   close (1006 seen after 35 min – 7 h) is a failure: the child exits and the supervisor restarts it.
+// - Every waiting state has a deadline: begin → first `connected`, `disconnected` → `connected`,
+//   history request → answer. Missing it is a failure, so a session never hangs in `connecting`.
 //
 // Statuses carry only stable reason codes and close codes, never SDK error text or payloads.
-import { sessionStatusSchema, type AccountScope, type SessionStatus } from '@spamkt/shared';
+import {
+  accountScopeSchema,
+  sessionStatusSchema,
+  type AccountScope,
+  type SessionStatus,
+} from '@spamkt/shared';
 
 /** Seen in the spike: another web session took this account over. Restarting would fight it. */
 export const TAKEN_OVER_CLOSE_CODES: readonly number[] = [3000, 3003];
@@ -22,6 +29,11 @@ export const PROBE_TIMEOUT_MS = 20_000;
 export const CATCH_UP_DELAY_MS = 2_000;
 /** A `disconnected` without a new `connected` within this time is a failure, like a close. */
 export const RECONNECT_TIMEOUT_MS = 120_000;
+/**
+ * From `begin()` to the first `connected`. A saved session logged in within ~11 s in the spike. It
+ * also bounds a QR login: a child that waits for a scan passes a longer `connectTimeoutMs`.
+ */
+export const CONNECT_TIMEOUT_MS = 120_000;
 
 /** Timer surface injected so tests drive time; `systemScheduler` is the real one. */
 export interface Scheduler {
@@ -44,7 +56,12 @@ export type LifecycleOutcome =
   | { kind: 'terminal'; reason: 'taken_over'; closeCode: number };
 
 export type FailureReason =
-  'listener_closed' | 'probe_timeout' | 'probe_failed' | 'catch_up_timeout' | 'reconnect_timeout';
+  | 'listener_closed'
+  | 'probe_timeout'
+  | 'probe_failed'
+  | 'catch_up_timeout'
+  | 'reconnect_timeout'
+  | 'connect_timeout';
 
 export interface SessionLifecycleOptions {
   account: AccountScope;
@@ -55,40 +72,58 @@ export interface SessionLifecycleOptions {
   requestHistory: () => void;
   /** Receives every status change, already validated against the shared schema. */
   report: (status: SessionStatus) => void;
-  /** Called once when the session ends; the child maps it to its exit code. */
+  /** Called exactly once when the session ends, even if `report` threw; maps to the exit code. */
   end: (outcome: LifecycleOutcome) => void;
   now: () => number; // epoch milliseconds, UTC
   scheduler: Scheduler;
-  probeEveryMs?: number;
-  probeTimeoutMs?: number;
-  catchUpDelayMs?: number;
-  reconnectTimeoutMs?: number;
+  /** Delays: `undefined` (unset config) keeps the default. */
+  probeEveryMs?: number | undefined;
+  probeTimeoutMs?: number | undefined;
+  catchUpDelayMs?: number | undefined;
+  reconnectTimeoutMs?: number | undefined;
+  connectTimeoutMs?: number | undefined;
 }
 
-type Phase = 'idle' | 'awaiting_socket' | 'connected' | 'reconnecting' | 'ended';
+type Phase = 'idle' | 'starting' | 'awaiting_socket' | 'connected' | 'reconnecting' | 'ended';
+
+/** Close codes come from the SDK: anything but an integer (e.g. `undefined`) is "no code". */
+function toCloseCode(code: unknown): number | null {
+  return typeof code === 'number' && Number.isInteger(code) ? code : null;
+}
 
 export class SessionLifecycle {
-  private readonly o: Required<SessionLifecycleOptions>;
+  private readonly o: Required<Omit<SessionLifecycleOptions, 'account'>>;
+  private readonly account: AccountScope;
   private phase: Phase = 'idle';
   private status: SessionStatus | null = null;
   private lastProbeAt: number | null = null;
   /** Time of the history request still waiting for an answer, or null. */
   private pendingSince: number | null = null;
+  /** Last close code of a `disconnected` still waiting for `connected`. */
+  private lastCloseCode: number | null = null;
   private timers = new Set<unknown>();
 
   constructor(options: SessionLifecycleOptions) {
+    // A bad scope would only surface later, when a status fails the schema inside finish().
+    this.account = accountScopeSchema.parse(options.account);
     this.o = {
-      probeEveryMs: PROBE_EVERY_MS,
-      probeTimeoutMs: PROBE_TIMEOUT_MS,
-      catchUpDelayMs: CATCH_UP_DELAY_MS,
-      reconnectTimeoutMs: RECONNECT_TIMEOUT_MS,
-      ...options,
+      requestHistory: options.requestHistory,
+      report: options.report,
+      end: options.end,
+      now: options.now,
+      scheduler: options.scheduler,
+      probeEveryMs: options.probeEveryMs ?? PROBE_EVERY_MS,
+      probeTimeoutMs: options.probeTimeoutMs ?? PROBE_TIMEOUT_MS,
+      catchUpDelayMs: options.catchUpDelayMs ?? CATCH_UP_DELAY_MS,
+      reconnectTimeoutMs: options.reconnectTimeoutMs ?? RECONNECT_TIMEOUT_MS,
+      connectTimeoutMs: options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS,
     };
     for (const ms of [
       this.o.probeEveryMs,
       this.o.probeTimeoutMs,
       this.o.catchUpDelayMs,
       this.o.reconnectTimeoutMs,
+      this.o.connectTimeoutMs,
     ]) {
       if (!Number.isFinite(ms) || ms < 0) throw new RangeError('lifecycle delays must be >= 0');
     }
@@ -106,15 +141,18 @@ export class SessionLifecycle {
     return this.phase === 'ended';
   }
 
-  /** Login has started (saved session or QR). */
+  /** Login has started (saved session or QR); the first `connected` must follow in time. */
   begin(): void {
     if (this.phase !== 'idle') return;
+    this.phase = 'starting';
+    // Timers are armed before reporting: a re-entrant `report` that stops us then clears them.
+    this.after(this.o.connectTimeoutMs, () => this.fail('connect_timeout', this.lastCloseCode));
     this.emit('connecting', null, null);
   }
 
   /** No usable saved session: the owner must scan a QR. */
   qrRequired(): void {
-    if (this.phase !== 'idle') return;
+    if (this.phase !== 'idle' && this.phase !== 'starting') return;
     this.emit('qr_required', 'qr_required', null);
   }
 
@@ -125,9 +163,10 @@ export class SessionLifecycle {
     this.phase = 'awaiting_socket';
     this.lastProbeAt = null;
     this.pendingSince = null;
-    this.emit('connecting', null, null);
+    this.lastCloseCode = null;
     // Catch-up after EVERY connection: messages from the gap must not be lost (invariant 4).
     this.after(this.o.catchUpDelayMs, () => this.request('catch_up_timeout'));
+    this.emit('connecting', null, null);
   }
 
   /**
@@ -140,46 +179,64 @@ export class SessionLifecycle {
     const sentAt = this.pendingSince;
     this.pendingSince = null;
     this.clearTimers();
-    this.lastProbeAt = this.o.now();
+    const now = this.o.now();
+    this.lastProbeAt = now;
+    // Keep a steady cadence from the previous request, not from the answer.
+    this.after(Math.max(0, sentAt + this.o.probeEveryMs - now), () =>
+      this.request('probe_timeout'),
+    );
     if (this.phase === 'awaiting_socket') {
       this.phase = 'connected';
       this.emit('connected', null, null);
     } else if (this.status) {
-      // Later answers refresh `current()` without a report: statuses are emitted on change only.
-      this.status = { ...this.status, lastProbeAt: new Date(this.lastProbeAt).toISOString() };
+      // Later answers refresh `current()` without a report (statuses are emitted on change only);
+      // `at` moves with `lastProbeAt` so the snapshot never looks older than its last probe.
+      const iso = new Date(now).toISOString();
+      this.status = { ...this.status, lastProbeAt: iso, at: iso };
     }
-    // Keep a steady cadence from the previous request, not from the answer.
-    this.after(Math.max(0, sentAt + this.o.probeEveryMs - this.o.now()), () =>
-      this.request('probe_timeout'),
-    );
   }
 
   /** The SDK listener lost its socket but may reconnect by itself (zca `disconnected`). */
-  socketDisconnected(closeCode: number | null): void {
-    if (this.phase === 'ended' || this.phase === 'idle') return;
-    if (this.isTakenOver(closeCode)) {
-      this.socketClosed(closeCode);
+  socketDisconnected(closeCode?: number | null): void {
+    const code = toCloseCode(closeCode);
+    if (this.phase === 'ended') return;
+    // Before the idle/starting checks: a takeover during login is terminal too.
+    if (this.isTakenOver(code)) {
+      this.socketClosed(code);
       return;
     }
-    this.clearTimers();
-    this.pendingSince = null;
-    this.phase = 'reconnecting';
-    this.emit('disconnected', 'listener_disconnected', closeCode);
-    this.after(this.o.reconnectTimeoutMs, () => this.fail('reconnect_timeout', closeCode));
+    if (this.phase === 'idle') return;
+    this.lastCloseCode = code;
+    // During login the connect deadline keeps running; the session is still `connecting`.
+    if (this.phase === 'starting') return;
+    if (this.phase !== 'reconnecting') {
+      // Only the transition arms the deadline: zca re-emits `disconnected` after each failed retry,
+      // and re-arming would push the deadline out forever.
+      this.clearTimers();
+      this.pendingSince = null;
+      this.phase = 'reconnecting';
+      this.after(this.o.reconnectTimeoutMs, () =>
+        this.fail('reconnect_timeout', this.lastCloseCode),
+      );
+    } else if (this.status?.state === 'disconnected' && this.status.closeCode === code) {
+      return; // same status again: nothing new to report
+    }
+    this.emit('disconnected', 'listener_disconnected', code);
   }
 
   /** The SDK listener closed for good (zca `closed`); it never comes back by itself. */
-  socketClosed(closeCode: number | null): void {
+  socketClosed(closeCode?: number | null): void {
+    const code = toCloseCode(closeCode);
     if (this.phase === 'ended') return;
-    if (this.isTakenOver(closeCode)) {
-      this.finish('taken_over', 'taken_over', closeCode, {
+    if (this.isTakenOver(code)) {
+      this.finish('taken_over', 'taken_over', code, {
         kind: 'terminal',
         reason: 'taken_over',
-        closeCode,
+        closeCode: code,
       });
       return;
     }
-    this.fail('listener_closed', closeCode);
+    this.fail('listener_closed', code);
   }
 
   /** Planned shutdown: clears every timer; later events are ignored and nothing is reported. */
@@ -222,8 +279,12 @@ export class SessionLifecycle {
   ): void {
     if (this.phase === 'ended') return;
     this.stop();
-    this.emit(state, reason, closeCode);
-    this.o.end(outcome);
+    try {
+      this.emit(state, reason, closeCode);
+    } finally {
+      // The outcome must reach the child even if reporting failed, or the session hangs offline.
+      this.o.end(outcome);
+    }
   }
 
   private after(ms: number, fn: () => void): void {
@@ -240,7 +301,7 @@ export class SessionLifecycle {
   }
 
   private emit(state: SessionStatus['state'], reason: string | null, closeCode: number | null) {
-    const { tenantId, channelAccountId, selfUid } = this.o.account;
+    const { tenantId, channelAccountId, selfUid } = this.account;
     const iso = (ms: number) => new Date(ms).toISOString();
     // A schema violation here is a lifecycle bug: throwing beats reporting a wrong state.
     this.status = sessionStatusSchema.parse({

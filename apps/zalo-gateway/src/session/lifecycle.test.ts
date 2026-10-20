@@ -2,6 +2,7 @@ import { sessionStatusSchema, type AccountScope, type SessionStatus } from '@spa
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CATCH_UP_DELAY_MS,
+  CONNECT_TIMEOUT_MS,
   PROBE_EVERY_MS,
   PROBE_TIMEOUT_MS,
   RECONNECT_TIMEOUT_MS,
@@ -122,6 +123,8 @@ describe('SessionLifecycle', () => {
     expect(lifecycle.current()?.lastProbeAt).toBe(
       new Date(firstAt + PROBE_EVERY_MS + 5_000).toISOString(),
     );
+    // `at` moves with the probe: the snapshot never looks older than its last probe.
+    expect(lifecycle.current()?.at).toBe(lifecycle.current()?.lastProbeAt);
     expect(sessionStatusSchema.safeParse(lifecycle.current()).success).toBe(true);
 
     // Steady cadence from the previous request, not from the answer.
@@ -305,5 +308,151 @@ describe('SessionLifecycle', () => {
     expect(() => setup({ probeTimeoutMs: PROBE_EVERY_MS })).toThrow(RangeError);
     expect(() => setup({ catchUpDelayMs: -1 })).toThrow(RangeError);
     expect(() => setup({ reconnectTimeoutMs: Number.NaN })).toThrow(RangeError);
+  });
+  describe('deadlines', () => {
+    it('repeated disconnects do not extend the reconnect deadline or repeat the status', () => {
+      const { lifecycle, connect, outcomes, statuses } = setup();
+      connect();
+      lifecycle.socketDisconnected(1006);
+      const reported = statuses.length;
+      // zca retries and fails every 30 s: the deadline still counts from the first disconnect.
+      for (let i = 0; i < 3; i++) {
+        vi.advanceTimersByTime(30_000);
+        lifecycle.socketDisconnected(1006);
+      }
+      expect(statuses).toHaveLength(reported);
+      vi.advanceTimersByTime(RECONNECT_TIMEOUT_MS - 90_000 - 1);
+      expect(outcomes).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'reconnect_timeout', closeCode: 1006 }]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('reports a changed close code while reconnecting without re-arming the deadline', () => {
+      const { lifecycle, connect, outcomes, statuses } = setup();
+      connect();
+      lifecycle.socketDisconnected(1006);
+      vi.advanceTimersByTime(60_000);
+      lifecycle.socketDisconnected(1001);
+      expect(statuses.at(-1)).toMatchObject({ state: 'disconnected', closeCode: 1001 });
+      vi.advanceTimersByTime(RECONNECT_TIMEOUT_MS - 60_000);
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'reconnect_timeout', closeCode: 1001 }]);
+    });
+
+    it('fails when the first connection never comes after begin', () => {
+      const { lifecycle, outcomes, states } = setup();
+      lifecycle.begin();
+      // The first handshake keeps failing: zca emits disconnected and retries.
+      lifecycle.socketDisconnected(1006);
+      vi.advanceTimersByTime(60_000);
+      lifecycle.socketDisconnected(1006);
+      expect(states()).toEqual(['connecting']);
+      vi.advanceTimersByTime(CONNECT_TIMEOUT_MS - 60_000 - 1);
+      expect(outcomes).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'connect_timeout', closeCode: 1006 }]);
+      expect(states()).toEqual(['connecting', 'disconnected']);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('the first connected disarms the connect deadline', () => {
+      const { lifecycle, connect, outcomes } = setup();
+      lifecycle.begin();
+      vi.advanceTimersByTime(CONNECT_TIMEOUT_MS - 1);
+      connect();
+      vi.advanceTimersByTime(1); // past the original connect deadline
+      expect(outcomes).toEqual([]);
+      expect(lifecycle.current()?.state).toBe('connected');
+    });
+
+    it.each([
+      ['before begin', false],
+      ['after begin', true],
+    ])('disconnect 3000 %s is a takeover', (_label, started) => {
+      const { lifecycle, outcomes, statuses } = setup();
+      if (started) lifecycle.begin();
+      lifecycle.socketDisconnected(3000);
+      expect(outcomes).toEqual([{ kind: 'terminal', reason: 'taken_over', closeCode: 3000 }]);
+      expect(statuses.at(-1)?.state).toBe('taken_over');
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe('robustness', () => {
+    it('always delivers the outcome even when report throws', () => {
+      const outcomes: LifecycleOutcome[] = [];
+      const t = setup({
+        report: (s) => {
+          if (s.state !== 'connected' && s.state !== 'connecting') throw new Error('ipc down');
+        },
+        end: (o) => outcomes.push(o),
+      });
+      t.connect();
+      expect(() => t.lifecycle.socketClosed(3003)).toThrow('ipc down');
+      expect(outcomes).toEqual([{ kind: 'terminal', reason: 'taken_over', closeCode: 3003 }]);
+      expect(t.lifecycle.ended).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('rejects an invalid account scope at construction', () => {
+      expect(() => setup({ account: { ...account, tenantId: 'not-a-uuid' } })).toThrow();
+    });
+
+    it.each([undefined, Number.NaN, 1006.5])('normalizes close code %s to null', (code) => {
+      const { lifecycle, connect, outcomes, statuses } = setup();
+      connect();
+      lifecycle.socketDisconnected(code as number | null | undefined);
+      expect(statuses.at(-1)).toMatchObject({ state: 'disconnected', closeCode: null });
+      lifecycle.socketClosed(code as number | null | undefined);
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'listener_closed', closeCode: null }]);
+    });
+
+    it.each([
+      ['begin', 'connecting', (t: ReturnType<typeof setup>) => t.lifecycle.begin()],
+      ['first answer', 'connected', (t: ReturnType<typeof setup>) => t.connect()],
+      [
+        'disconnect',
+        'disconnected',
+        (t: ReturnType<typeof setup>) => {
+          t.connect();
+          t.lifecycle.socketDisconnected(1006);
+        },
+      ],
+    ] as const)('a report that stops the lifecycle on %s leaves no timer armed', (_l, on, act) => {
+      const ref: { current?: SessionLifecycle } = {};
+      const t = setup({
+        report: (s) => {
+          if (s.state === on) ref.current?.stop();
+        },
+      });
+      ref.current = t.lifecycle;
+      act(t);
+      expect(t.lifecycle.ended).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a report that stops the lifecycle on socketConnected leaves no timer armed', () => {
+      const ref: { current?: SessionLifecycle } = {};
+      const t = setup({ report: () => ref.current?.stop() });
+      ref.current = t.lifecycle;
+      t.lifecycle.socketConnected();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('keeps the default for a delay passed explicitly as undefined', () => {
+      const { lifecycle, requestHistory, outcomes } = setup({
+        probeEveryMs: undefined,
+        probeTimeoutMs: undefined,
+        catchUpDelayMs: undefined,
+        reconnectTimeoutMs: undefined,
+        connectTimeoutMs: undefined,
+      });
+      lifecycle.begin();
+      lifecycle.socketConnected();
+      vi.advanceTimersByTime(CATCH_UP_DELAY_MS);
+      expect(requestHistory).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(PROBE_TIMEOUT_MS);
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'catch_up_timeout', closeCode: null }]);
+    });
   });
 });
