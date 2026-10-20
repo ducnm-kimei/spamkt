@@ -4,6 +4,7 @@
 // it fails. Each connection is short-lived and closed here; no pool, client or Drizzle object is
 // exported. Tenant fixtures are written and read through withTenant, never through these probes.
 import pg from 'pg';
+import { vi } from 'vitest';
 import { loadAppDatabaseConfig } from '../../src/platform/config/database.js';
 import { sqlStateOf } from '../../src/platform/db/index.js';
 
@@ -44,4 +45,12 @@ export async function failureOf(run: () => unknown): Promise<unknown> {
     return error;
   }
   throw new Error('expected a failure');
+}
+
+/** Spies on pg.Pool#on to hand out the pool's 'error' listener (no pool is exposed). */
+export function spyPoolErrorListener() {
+  const on = vi.spyOn(pg.Pool.prototype, 'on');
+  const listener = () =>
+    on.mock.calls.find(([event]) => event === 'error')?.[1] as ((e: Error) => void) | undefined;
+  return { listener, restore: () => on.mockRestore() };
 }
