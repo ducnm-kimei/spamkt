@@ -13,6 +13,7 @@
     "start": "node dist/main.js"
   },
   "dependencies": {
+    "@spamkt/logger": "0.0.0",
     "@spamkt/shared": "0.0.0",
     "ioredis": "^6.0.0",
     "uuid": "^14.0.3"

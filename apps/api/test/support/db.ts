@@ -4,7 +4,9 @@
 // it fails. Each connection is short-lived and closed here; no pool, client or Drizzle object is
 // exported. Tenant fixtures are written and read through withTenant, never through these probes.
 import pg from 'pg';
+import { vi } from 'vitest';
 import { loadAppDatabaseConfig } from '../../src/platform/config/database.js';
+import { sqlStateOf } from '../../src/platform/db/index.js';
 
 export type Row = Record<string, unknown>;
 export type Query = (text: string, params?: unknown[]) => Promise<Row[]>;
@@ -20,7 +22,7 @@ export async function onFreshConnection<T>(steps: (query: Query) => Promise<T>):
   }
 }
 
-/** SQLSTATE of the rejected promise (Drizzle wraps pg errors in `cause`). Throws if it resolves. */
+/** SQLSTATE (or app error code) of the rejected promise. Throws if it resolves. */
 export async function sqlState(promise: Promise<unknown>): Promise<string | undefined> {
   try {
     await promise;
@@ -30,7 +32,63 @@ export async function sqlState(promise: Promise<unknown>): Promise<string | unde
   throw new Error('expected the statement to fail');
 }
 
+/** sqlStateOf, else the error's own `code` (DbAccessError TX_*, TenantKeyError). */
 export function errorSqlState(error: unknown): string | undefined {
-  const { code, cause } = (error ?? {}) as { code?: string; cause?: { code?: string } };
-  return code ?? cause?.code;
+  return sqlStateOf(error) ?? (error as { code?: string } | undefined)?.code;
+}
+
+/** The error `run` throws or rejects with. Throws if it succeeds. */
+export async function failureOf(run: () => unknown): Promise<unknown> {
+  try {
+    await run();
+  } catch (error) {
+    return error;
+  }
+  throw new Error('expected a failure');
+}
+
+/** Spies on pg.Pool#on to hand out the pool's 'error' listener (no pool is exposed). */
+export function spyPoolErrorListener() {
+  const on = vi.spyOn(pg.Pool.prototype, 'on');
+  const listener = () =>
+    on.mock.calls.find(([event]) => event === 'error')?.[1] as ((e: Error) => void) | undefined;
+  return { listener, restore: () => on.mockRestore() };
+}
+
+/** Counters of the next pg.Pool created (spied through Pool#on; the pool itself is not exposed). */
+export function spyPoolCounts() {
+  const on = vi.spyOn(pg.Pool.prototype, 'on');
+  const pool = () => on.mock.contexts.find((c) => c instanceof pg.Pool) as pg.Pool | undefined;
+  return {
+    counts: () => {
+      const p = pool();
+      return p && { total: p.totalCount, idle: p.idleCount, waiting: p.waitingCount };
+    },
+    restore: () => on.mockRestore(),
+  };
+}
+
+/** Makes `new pg.Client(...)` throw `message` (a failing connection setup) until restored. */
+export function failClientConstruction(message: string) {
+  const spy = vi.spyOn(pg, 'Client').mockImplementation(function () {
+    throw new Error(message);
+  } as never);
+  return { calls: () => spy.mock.calls.length, restore: () => spy.mockRestore() };
+}
+
+/** Records the SQL text and values of every pg.Client query; `stall` makes a matching text hang. */
+export function spyClientQueries(stall?: string) {
+  const original = pg.Client.prototype.query;
+  const calls: { text: string; values: unknown }[] = [];
+  const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (
+    this: pg.Client,
+    ...args: unknown[]
+  ) {
+    const config = args[0] as string | { text: string; values?: unknown };
+    const text = typeof config === 'string' ? config : config.text;
+    calls.push({ text, values: typeof config === 'string' ? args[1] : config.values });
+    if (text === stall) return new Promise(() => undefined);
+    return (original as (...a: unknown[]) => unknown).apply(this, args);
+  } as never);
+  return { calls, restore: () => spy.mockRestore() };
 }

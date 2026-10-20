@@ -37,8 +37,7 @@ psql: ## psql as spa_app (RLS applies; no superuser fallback)
 	  { echo "psql: cannot connect as spa_app. Is the stack up (make up)? On a volume created before S0-02, run make migrate once. No fallback to the superuser." >&2; exit 1; }
 	$(COMPOSE) exec postgres psql -U spa_app -d spamkt
 
-test: migrate ## Migrate the DB, start Redis, then all tests: Vitest over test/, apps/, packages/ (never docs/research)
-	$(COMPOSE) up -d --wait redis
+test: migrate ## Migrate the DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research)
 	$(TOOLS) npm test
 
 lint: ## ESLint + Prettier check (workspace typecheck joins with the first workspace)
