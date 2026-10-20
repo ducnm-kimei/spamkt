@@ -157,6 +157,8 @@ services:
     working_dir: /repo
     environment:
       <<: *db-app-env
+      # Integration tests of the gateway's Redis Stream writer (make test starts redis).
+      REDIS_URL: redis://redis:6379
       CI: ${CI:-}
     volumes:
       - .:/repo

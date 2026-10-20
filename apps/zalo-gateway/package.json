@@ -11,5 +11,8 @@
     "test": "vitest run --config ../../vitest.config.ts --project @spamkt/zalo-gateway",
     "dev": "node --conditions=@spamkt/source --watch src/main.ts",
     "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "ioredis": "^6.0.0"
   }
 }
