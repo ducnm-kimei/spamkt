@@ -1,8 +1,9 @@
 // DEVELOPMENT-ONLY Zalo credential files (production: encrypted in the DB, S2, invariant 7):
 // sessions (0700)/<channelAccountId>.enc (0600), AES-256-GCM sealed for their account under the
-// ZALO_CREDENTIALS_KEY_FILE key (credential-key.ts; no key: no save, no load), written atomically
-// and durably, read only as a small, regular, owner-only, non-symlink file bound to its tenant;
-// errors never carry contents.
+// ZALO_CREDENTIALS_KEY_FILE key (credential-key.ts; none configured: load() finds nothing, save()
+// refuses), written atomically and durably, read only as a small, regular, owner-only, non-symlink
+// file bound to its tenant; errors never carry contents. A legacy plaintext <id>.json (from before
+// encryption) is never read: load() and save() delete it.
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
@@ -13,6 +14,7 @@ import {
   open,
   rename,
   rm,
+  unlink,
   writeFile,
 } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -111,7 +113,10 @@ async function readSafely(path: string): Promise<Buffer | null> {
   return bytes;
 }
 
-/** The credentials in a decrypted file of `scope`; the plaintext buffer is zeroed. */
+/**
+ * The credentials in a decrypted file of `scope`. The plaintext Buffer is zeroed; the JSON string
+ * and parsed objects made from it cannot be, and stay on the heap until garbage-collected.
+ */
 function parseFile(plaintext: Buffer, scope: CredentialScope): ZaloCredentials {
   let saved;
   try {
@@ -129,6 +134,15 @@ function parseFile(plaintext: Buffer, scope: CredentialScope): ZaloCredentials {
   return credentials;
 }
 
+/** Deletes a legacy plaintext credential file (unlink: a symlink itself, never its target). */
+async function removeLegacy(path: string): Promise<void> {
+  try {
+    await unlink(path);
+  } catch (err) {
+    if (errCode(err) !== 'ENOENT') throw new CredentialStoreError('CREDENTIALS_IO', err);
+  }
+}
+
 export class DevCredentialStore {
   readonly #dir: string;
   readonly #keys: CredentialKeyProvider;
@@ -138,7 +152,7 @@ export class DevCredentialStore {
     this.#keys = keys;
   }
 
-  /** A copy of the key, which the caller zeroes; none → the store neither saves nor loads. */
+  /** A copy of the key, which the caller zeroes; none → the store neither saves nor reads. */
   #key(): Buffer {
     try {
       return this.#keys.key();
@@ -148,20 +162,26 @@ export class DevCredentialStore {
     }
   }
 
-  #resolve(scope: unknown): { scope: CredentialScope; path: string } {
+  #resolve(scope: unknown): { scope: CredentialScope; path: string; legacy: string } {
     const parsed = argSchema.safeParse(scope);
     if (!parsed.success) throw new CredentialStoreError('CREDENTIALS_SCOPE_INVALID');
     const { tenantId, channelAccountId } = parsed.data;
     const path = join(this.#dir, `${channelAccountId}.enc`);
-    return { scope: { tenantId, channelAccountId }, path };
+    const legacy = join(this.#dir, `${channelAccountId}.json`);
+    return { scope: { tenantId, channelAccountId }, path, legacy };
   }
 
-  /** The saved credentials of `scope`, or null (QR login follows). */
+  /**
+   * The saved credentials of `scope`, or null (QR login follows): none saved, or no key configured.
+   * A configured key that is missing, invalid or unreadable throws its code.
+   */
   async load(scope: CredentialScope): Promise<ZaloCredentials | null> {
-    const { scope: valid, path } = this.#resolve(scope);
+    const { scope: valid, path, legacy } = this.#resolve(scope);
+    if (!this.#keys.configured) return null;
     const key = this.#key();
     try {
       if (!(await this.#dirExists())) return null;
+      await removeLegacy(legacy);
       const sealed = await readSafely(path);
       if (sealed === null) return null;
       const plaintext = openCredentials(key, valid, sealed);
@@ -172,14 +192,15 @@ export class DevCredentialStore {
     }
   }
 
-  /** Atomically replaces the credentials of `scope`. */
+  /** Atomically replaces the credentials of `scope`; without a key, refuses and writes nothing. */
   async save(scope: CredentialScope, credentials: ZaloCredentials): Promise<void> {
-    const { scope: valid, path } = this.#resolve(scope);
+    const { scope: valid, path, legacy } = this.#resolve(scope);
     const parsed = credentialsSchema.safeParse(credentials);
     if (!parsed.success) throw new CredentialStoreError('CREDENTIALS_INVALID');
     const key = this.#key();
     const body = Buffer.from(JSON.stringify({ version: 1, ...valid, credentials: parsed.data }));
     let sealed: Buffer;
+    // Only these Buffers are zeroed; the JSON string and `credentials` stay on the heap until GC.
     try {
       sealed = sealCredentials(key, valid, body);
     } finally {
@@ -190,6 +211,7 @@ export class DevCredentialStore {
     if (sealed.length > MAX_BYTES) throw new CredentialStoreError('CREDENTIALS_TOO_LARGE');
     const temp = join(this.#dir, `.${valid.channelAccountId}.${randomUUID()}.tmp`);
     await this.#ensureDir();
+    await removeLegacy(legacy);
     try {
       // 'wx' (O_EXCL) never follows or reuses a path; the mode applies at creation; flush = fsync.
       await writeFile(temp, sealed, { flag: 'wx', mode: FILE_MODE, flush: true });

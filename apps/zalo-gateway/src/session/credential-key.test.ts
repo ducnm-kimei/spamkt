@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CredentialKeyError,
   fileKeyProvider,
@@ -12,6 +12,15 @@ import {
   SEAL_OVERHEAD,
   sealCredentials,
 } from './credential-key.js';
+
+/** When set, every readSync returns at most this many bytes (a filesystem with short reads). */
+const short = vi.hoisted(() => ({ max: 0 }));
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  const readSync = (fd: number, buffer: Buffer, offset: number, length: number, pos: number) =>
+    fs.readSync(fd, buffer, offset, short.max ? Math.min(length, short.max) : length, pos);
+  return { ...fs, readSync };
+});
 
 const T = '0199f000-0000-7000-8000-000000000001';
 const T2 = '0199f000-0000-7000-8000-000000000002';
@@ -27,7 +36,10 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'zalokey-'));
   path = join(dir, 'zalo_credentials_key');
 });
-afterEach(() => rm(dir, { recursive: true, force: true }));
+afterEach(async () => {
+  short.max = 0;
+  await rm(dir, { recursive: true, force: true });
+});
 
 /** The code key() throws; the error never names the key text or the path. */
 function keyError(provider: { key(): Buffer }): string {
@@ -61,16 +73,34 @@ describe('fileKeyProvider', () => {
     expect(provider.key().equals(KEY)).toBe(true);
   });
 
-  it('accepts a group-readable secret (0640), as a Compose secret may be mounted', async () => {
-    await writeFile(path, KEY_TEXT);
-    await chmod(path, 0o640);
-    expect(fileKeyProvider(path).key().equals(KEY)).toBe(true);
+  it('reads to the end when the filesystem returns short reads', async () => {
+    await writeFile(path, `\n  ${KEY_TEXT}\n`, { mode: 0o600 });
+    short.max = 5;
+    const provider = fileKeyProvider(path);
+    short.max = 0;
+    expect(provider.key().equals(KEY)).toBe(true);
+    await writeFile(path, `${KEY_TEXT}${' '.repeat(1024)}`, { mode: 0o600 });
+    short.max = 7; // still stops past 1 KiB
+    expect(keyError(fileKeyProvider(path))).toBe('CREDENTIALS_KEY_INVALID');
   });
 
   it('has no key when none is configured or the file does not exist', () => {
-    expect(keyError(fileKeyProvider(null))).toBe('CREDENTIALS_KEY_MISSING');
-    expect(keyError(fileKeyProvider(path))).toBe('CREDENTIALS_KEY_MISSING');
+    const none = fileKeyProvider(null);
+    expect(none.configured).toBe(false);
+    expect(keyError(none)).toBe('CREDENTIALS_KEY_MISSING');
+    const absent = fileKeyProvider(path);
+    expect(absent.configured).toBe(true); // configured but missing: the store reports it
+    expect(keyError(absent)).toBe('CREDENTIALS_KEY_MISSING');
   });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'reports a key file it may not open as unreadable',
+    async () => {
+      await writeFile(path, KEY_TEXT, { mode: 0o600 });
+      await chmod(path, 0o000);
+      expect(keyError(fileKeyProvider(path))).toBe('CREDENTIALS_KEY_UNREADABLE');
+    },
+  );
 
   // An alias of KEY_TEXT: the last character differs only in padding bits Node ignores.
   const last = KEY_TEXT[42]!;
@@ -92,6 +122,7 @@ describe('fileKeyProvider', () => {
   });
 
   it.each([
+    ['group-readable (0640)', 0o640],
     ['world-readable', 0o604],
     ['group-writable', 0o620],
     ['world-writable', 0o602],

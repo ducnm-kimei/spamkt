@@ -56,14 +56,14 @@ make clean         # XÓA volume của project Compose hiện tại (kể cả D
 
 ## Khóa phiên Zalo dev
 
-Phiên Zalo (cookie) mà gateway dev lưu ở volume `zalodata` được mã hóa AES-256-GCM bằng một khóa 32 byte, gắn với đúng tài khoản Zalo (file của tài khoản này chép sang tài khoản khác không mở được). Không có khóa thì gateway không lưu và không đọc phiên (lỗi `CREDENTIALS_KEY_MISSING`/`CREDENTIALS_KEY_INVALID`, log chỉ có mã), nên lần nào cũng phải quét QR. Production không dùng khóa này (phiên nằm ở DB, S2).
+Phiên Zalo (cookie) mà gateway dev lưu ở volume `zalodata` được mã hóa AES-256-GCM bằng một khóa 32 byte, gắn với đúng tài khoản Zalo (file của tài khoản này chép sang tài khoản khác không mở được). Không cấu hình khóa thì gateway không đọc phiên (coi như chưa có phiên) và không lưu (`CREDENTIALS_KEY_MISSING`), nên lần nào cũng phải quét QR. Đã cấu hình mà file khóa không có, sai hoặc không đọc được thì báo lỗi `CREDENTIALS_KEY_MISSING`/`CREDENTIALS_KEY_INVALID`/`CREDENTIALS_KEY_UNREADABLE` (log chỉ có mã). File phiên dạng rõ kiểu cũ `sessions/<id>.json` không bao giờ được đọc; gateway xóa nó khi đọc hoặc lưu phiên của tài khoản đó. Production không dùng khóa này (phiên nằm ở DB, S2).
 
 ```bash
 mkdir -p ~/.config/spamkt/zalo-dev && chmod 700 ~/.config/spamkt/zalo-dev
 (umask 077 && openssl rand -base64 32 > ~/.config/spamkt/zalo-dev/credentials.zalo.key)
 ```
 
-Trong `.env`: `ZALO_CREDENTIALS_KEY_HOST_FILE=/Users/<bạn>/.config/spamkt/zalo-dev/credentials.zalo.key` (đường dẫn tuyệt đối, ngoài repo, `.env` không mở rộng `~`). Profile Compose `zalo` (thêm ở PR nối gateway của S0-10; trước đó chưa có gì đọc biến này) gắn file này riêng cho `zalo-gateway` dưới dạng secret `/run/secrets/zalo_credentials_key` (biến `ZALO_CREDENTIALS_KEY_FILE`). File khóa phải là base64 chuẩn của đúng 32 byte, không cho người khác đọc, không cho nhóm/người khác ghi. Đổi hoặc mất khóa: phiên đã lưu không mở được nữa, quét QR lại (`make zalo-reset` xóa phiên cũ).
+Trong `.env`: `ZALO_CREDENTIALS_KEY_HOST_FILE=/Users/<bạn>/.config/spamkt/zalo-dev/credentials.zalo.key` (đường dẫn tuyệt đối, ngoài repo, `.env` không mở rộng `~`). Profile Compose `zalo` (thêm ở PR nối gateway của S0-10; trước đó chưa có gì đọc biến này) gắn file này riêng cho `zalo-gateway` dưới dạng secret `/run/secrets/zalo_credentials_key` (biến `ZALO_CREDENTIALS_KEY_FILE`). File khóa phải là base64 chuẩn của đúng 32 byte, mode 0600 (hoặc 0400): không có quyền gì cho nhóm hay người khác, kể cả 0640. Đổi hoặc mất khóa: phiên đã lưu không mở được nữa, quét QR lại (`make zalo-reset` xóa phiên cũ).
 
 ## Kiểm tra push
 

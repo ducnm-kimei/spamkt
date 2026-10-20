@@ -46,6 +46,7 @@ const KEY = randomBytes(32);
 /** Every key copy handed to the store, to check that it zeroes them after use. */
 let handed: Buffer[];
 const keys: CredentialKeyProvider = {
+  configured: true,
   key: () => {
     const copy = Buffer.from(KEY);
     handed.push(copy);
@@ -337,7 +338,7 @@ describe('DevCredentialStore encryption', () => {
 
   it('fails closed with a wrong key, without releasing anything', async () => {
     await store.save(SCOPE, CREDS);
-    const wrong = new DevCredentialStore(dataDir, { key: () => randomBytes(32) });
+    const wrong = new DevCredentialStore(dataDir, { configured: true, key: () => randomBytes(32) });
     expect((await rejection(wrong.load(SCOPE))).code).toBe('CREDENTIALS_DECRYPT_FAILED');
   });
 
@@ -376,6 +377,7 @@ describe('DevCredentialStore encryption', () => {
 
   it('neither saves nor loads without a key, and says so by code only', async () => {
     const missing = new DevCredentialStore(dataDir, {
+      configured: true,
       key: () => {
         throw new (class extends Error {})('/run/secrets/zalo_credentials_key');
       },
@@ -386,9 +388,54 @@ describe('DevCredentialStore encryption', () => {
     expect((await rejection(none.save(SCOPE, CREDS))).code).toBe('CREDENTIALS_KEY_MISSING');
     await expect(lstat(join(dataDir, 'sessions'))).rejects.toThrow(); // nothing touched
     await store.save(SCOPE, CREDS);
-    expect((await rejection(none.load(SCOPE))).code).toBe('CREDENTIALS_KEY_MISSING');
+    // Not configured: nothing to load (QR login), as documented; the saved file is left alone.
+    await expect(none.load(SCOPE)).resolves.toBeNull();
+    expect(await allFiles(dataDir)).toEqual([fileOf(A)]);
+    // Configured but unusable: the code, never null.
     const err = await rejection(missing.load(SCOPE));
+    expect(err.code).toBe('CREDENTIALS_KEY_INVALID');
     expect(String(err)).not.toContain('/run/secrets');
+    const absent = new DevCredentialStore(dataDir, fileKeyProvider(join(dataDir, 'no-such-key')));
+    expect((await rejection(absent.load(SCOPE))).code).toBe('CREDENTIALS_KEY_MISSING');
+  });
+
+  const legacyOf = (id: string) => join(dataDir, 'sessions', `${id}.json`);
+  const legacyBody = JSON.stringify({ version: 1, ...SCOPE, credentials: CREDS });
+
+  it('deletes a legacy plaintext <id>.json on load, without reading it', async () => {
+    await mkdir(join(dataDir, 'sessions'), { mode: 0o700 });
+    await writeFile(legacyOf(A), legacyBody, { mode: 0o600 });
+    await expect(store.load(SCOPE)).resolves.toBeNull(); // never used as credentials
+    expect(await allFiles(dataDir)).toEqual([]);
+    await store.save(SCOPE, CREDS);
+    await writeFile(legacyOf(A), legacyBody, { mode: 0o600 });
+    await expect(store.load(SCOPE)).resolves.toEqual(CREDS); // the sealed file only
+    expect(await allFiles(dataDir)).toEqual([fileOf(A)]);
+  });
+
+  it('deletes a legacy plaintext <id>.json on save; no plaintext remains', async () => {
+    await mkdir(join(dataDir, 'sessions'), { mode: 0o700 });
+    await writeFile(legacyOf(A), legacyBody, { mode: 0o644 });
+    await writeFile(legacyOf(B), legacyBody, { mode: 0o600 }); // another account: its own load/save
+    await store.save(SCOPE, CREDS);
+    expect((await allFiles(dataDir)).sort()).toEqual([fileOf(A), legacyOf(B)].sort());
+    await store.save({ tenantId: T, channelAccountId: B }, CREDS);
+    const files = await allFiles(dataDir);
+    expect(files.sort()).toEqual([fileOf(A), fileOf(B)].sort());
+    for (const f of files) {
+      const bytes = await readFile(f);
+      for (const s of SECRETS) expect(bytes.includes(s)).toBe(false);
+    }
+  });
+
+  it('removes a legacy symlink itself, never its target', async () => {
+    const target = join(dataDir, 'target');
+    await writeFile(target, 'keep');
+    await mkdir(join(dataDir, 'sessions'), { mode: 0o700 });
+    await symlink(target, legacyOf(A));
+    await store.save(SCOPE, CREDS);
+    await expect(lstat(legacyOf(A))).rejects.toThrow();
+    expect(await readFile(target, 'utf8')).toBe('keep');
   });
 });
 

@@ -22,7 +22,8 @@ const MAX_KEY_FILE_BYTES = 1024;
 /** Canonical base64 of 32 bytes: 43 characters plus one '='. */
 const KEY_PATTERN = /^[A-Za-z0-9+/]{43}=$/;
 
-export type CredentialKeyCode = 'CREDENTIALS_KEY_MISSING' | 'CREDENTIALS_KEY_INVALID';
+export type CredentialKeyCode =
+  'CREDENTIALS_KEY_MISSING' | 'CREDENTIALS_KEY_INVALID' | 'CREDENTIALS_KEY_UNREADABLE';
 
 export class CredentialKeyError extends Error {
   override readonly name = 'CredentialKeyError';
@@ -34,13 +35,15 @@ export class CredentialKeyError extends Error {
 
 /** Where the store gets its key: a fresh copy per call, which the caller zeroes after use. */
 export interface CredentialKeyProvider {
+  /** False when no key file is configured at all: the store then has nothing to load (QR login). */
+  readonly configured: boolean;
   key(): Buffer;
 }
 
 /**
- * The key file's 32 bytes, or why not: a regular file (FIFOs do not block), at most 1 KiB, not
- * readable by others and not writable by group or others, holding canonical base64 (surrounding
- * whitespace ignored). Every buffer that held key text or a rejected key is zeroed.
+ * The key file's 32 bytes, or why not: a regular file (FIFOs do not block), at most 1 KiB, with no
+ * group or other permission (0600/0400, like the sealed files), holding canonical base64
+ * (surrounding whitespace ignored). Every buffer that held key text or a rejected key is zeroed.
  */
 function readKeyFile(path: string): Buffer | CredentialKeyCode {
   const text = Buffer.alloc(MAX_KEY_FILE_BYTES + 1);
@@ -48,8 +51,14 @@ function readKeyFile(path: string): Buffer | CredentialKeyCode {
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
     const st = fstatSync(fd);
-    if (!st.isFile() || (st.mode & 0o027) !== 0) return 'CREDENTIALS_KEY_INVALID';
-    const length = readSync(fd, text, 0, text.length, 0);
+    if (!st.isFile() || (st.mode & 0o077) !== 0) return 'CREDENTIALS_KEY_INVALID';
+    // A read may return less than asked: read to EOF, stopping one byte past the cap.
+    let length = 0;
+    while (length < text.length) {
+      const n = readSync(fd, text, length, text.length - length, length);
+      if (n === 0) break;
+      length += n;
+    }
     if (length > MAX_KEY_FILE_BYTES) return 'CREDENTIALS_KEY_INVALID';
     const trimmed = text.toString('latin1', 0, length).trim();
     if (!KEY_PATTERN.test(trimmed)) return 'CREDENTIALS_KEY_INVALID';
@@ -61,8 +70,11 @@ function readKeyFile(path: string): Buffer | CredentialKeyCode {
     }
     return key;
   } catch (err) {
-    const missing = (err as { code?: unknown } | null)?.code === 'ENOENT';
-    return missing ? 'CREDENTIALS_KEY_MISSING' : 'CREDENTIALS_KEY_INVALID';
+    const code = (err as { code?: unknown } | null)?.code;
+    if (code === 'ENOENT') return 'CREDENTIALS_KEY_MISSING';
+    // Mode or owner of the mounted secret, not its contents: a different fix.
+    if (code === 'EACCES' || code === 'EPERM') return 'CREDENTIALS_KEY_UNREADABLE';
+    return 'CREDENTIALS_KEY_INVALID';
   } finally {
     text.fill(0);
     if (fd !== undefined) closeSync(fd);
@@ -73,6 +85,7 @@ function readKeyFile(path: string): Buffer | CredentialKeyCode {
 export function fileKeyProvider(path: string | null): CredentialKeyProvider {
   const loaded = path === null ? 'CREDENTIALS_KEY_MISSING' : readKeyFile(path);
   return Object.freeze({
+    configured: path !== null,
     key(): Buffer {
       if (typeof loaded === 'string') throw new CredentialKeyError(loaded);
       const copy = Buffer.alloc(KEY_BYTES);
