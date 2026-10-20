@@ -9,7 +9,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run --config ../../vitest.config.ts --project @spamkt/zalo-gateway",
-    "dev": "node --conditions=@spamkt/source --watch src/main.ts",
+    "dev": "node --conditions=@spamkt/source --import @swc-node/register/esm-register --watch src/main.ts",
     "start": "node dist/main.js"
   },
   "dependencies": {
@@ -18,5 +18,9 @@
     "ioredis": "^6.0.0",
     "uuid": "^14.0.3",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@swc-node/register": "^1.12.1",
+    "@swc/core": "^1.16.18"
   }
 }

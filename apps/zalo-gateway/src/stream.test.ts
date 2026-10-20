@@ -11,6 +11,7 @@ import {
   redisStreamClient,
   StreamWriteError,
   type StreamClient,
+  type StreamEntryRef,
   type StreamScope,
   type StreamWriterOptions,
 } from './stream.js';
@@ -342,15 +343,25 @@ describe('EventStreamWriter records', () => {
     ],
     ['undefined', () => undefined, { $type: 'undefined' }],
     [
-      'an undefined property',
-      () => ({ msgId: '1', text: undefined }),
-      { msgId: '1', text: { $type: 'undefined' } },
-    ],
-    [
       'undefined in an array',
       () => ({ ids: ['1', undefined] }),
       { ids: ['1', { $type: 'undefined' }] },
     ],
+    [
+      'a hole in an array',
+      () => ({ ids: ['1', , '3'] }), // eslint-disable-line no-sparse-arrays
+      { ids: ['1', { $type: 'undefined' }, '3'] },
+    ],
+    ['a boxed string', () => ({ s: new String(SECRET) }), { s: { $type: 'String' } }],
+    [
+      'an ArrayBuffer',
+      () => ({ b: new Uint8Array([1, 2]).buffer }),
+      { b: { $type: 'bytes', value: 'AQI=' } },
+    ],
+    ['a RegExp', () => ({ r: new RegExp(SECRET) }), { r: { $type: 'RegExp' } }],
+    ['a WeakMap', () => ({ w: new WeakMap() }), { w: { $type: 'WeakMap' } }],
+    ['a WeakSet', () => ({ w: new WeakSet() }), { w: { $type: 'WeakSet' } }],
+    ['a Promise', () => ({ p: Promise.resolve(SECRET) }), { p: { $type: 'Promise' } }],
     ['a function', () => ({ f: () => SECRET }), { f: { $type: 'function' } }],
     ['a symbol', () => ({ s: Symbol(SECRET) }), { s: { $type: 'symbol' } }],
     [
@@ -415,14 +426,155 @@ describe('EventStreamWriter records', () => {
     expect(fake.entries.map((e) => e.key)).toEqual([DEAD_LETTER_STREAM, EVENTS_STREAM]);
   });
 
-  it('keeps an event that references a dead-lettered raw entry joinable by raw_append_id', async () => {
+  it('omits undefined properties like JSON.stringify (nothing lost) and round-trips', async () => {
+    const { fake, writer } = setup();
+    const payload = {
+      msgId: '1',
+      text: undefined,
+      data: { quote: undefined, n: [{ a: undefined }] },
+    };
+    await writer.appendRaw(payload);
+    const written = toMap(fake.entries[0]!.fields).payload!;
+    expect(written).toBe('{"msgId":"1","data":{"n":[{}]}}');
+    expect(written).toBe(JSON.stringify(payload));
+    expect(JSON.parse(written)).toEqual(payload); // toEqual ignores undefined properties
+  });
+
+  it('writes a status event whose parsed form keeps selfUid: undefined (taken_over)', async () => {
+    const { fake, writer } = setup();
+    const status = { ...statusEvent(), state: 'taken_over', closeCode: 3000, selfUid: undefined };
+    await writer.appendEvent(status as InboundEvent, null);
+    expect(fake.entries).toHaveLength(1);
+    const payload = JSON.parse(toMap(fake.entries[0]!.fields).payload!) as Record<string, unknown>;
+    expect(payload).toMatchObject({ type: 'status', state: 'taken_over' });
+    expect(payload).not.toHaveProperty('selfUid');
+  });
+
+  it('reads each property once: a getter runs once and its fresh object is written', async () => {
+    const { fake, writer } = setup();
+    let reads = 0;
+    await writer.appendRaw({
+      get data() {
+        reads++;
+        return { msgId: `m${reads}` };
+      },
+    });
+    expect(reads).toBe(1);
+    expect(toMap(fake.entries[0]!.fields).payload).toBe('{"data":{"msgId":"m1"}}');
+  });
+
+  it('keeps an own __proto__ key as data', async () => {
+    const { fake, writer } = setup();
+    await writer.appendRaw(JSON.parse('{"__proto__":{"x":1},"a":2}') as unknown);
+    expect(toMap(fake.entries[0]!.fields).payload).toBe('{"__proto__":{"x":1},"a":2}');
+  });
+
+  it.each([
+    ['newId', { newId: () => { throw new Error(SECRET); } }], // prettier-ignore
+    ['now', { now: () => { throw new Error(SECRET); } }], // prettier-ignore
+  ])('never throws synchronously when %s throws: rejects with a code', async (_name, options) => {
+    const { fake, writer } = setup(options);
+    let promise: Promise<unknown> | undefined;
+    expect(() => (promise = writer.appendRaw({}))).not.toThrow();
+    const err = await rejection(promise!);
+    expect(err.code).toBe('unavailable');
+    expect(err.message).not.toContain(SECRET);
+    expect(fake.calls).toBe(0);
+  });
+
+  it('marks an event whose raw entry was dead-lettered with raw_dead_id, never raw_id', async () => {
     const { fake, writer } = setup({ newId: undefined });
     const raw = await writer.appendRaw({ msgId: '7001', extra: new Map() });
+    expect(raw.deadLetter).toBe('unserializable');
     const ev = await writer.appendEvent(event(), raw);
     expect(ev.deadLetter).toBeUndefined();
     expect(fake.entries.map((e) => e.key)).toEqual([DEAD_LETTER_STREAM, EVENTS_STREAM]);
     expect(toMap(fake.entries[0]!.fields).append_id).toBe(raw.appendId);
-    expect(toMap(fake.entries[1]!.fields).raw_append_id).toBe(raw.appendId);
+    const fields = toMap(fake.entries[1]!.fields);
+    expect(fields).toMatchObject({ raw_append_id: raw.appendId, raw_dead_id: raw.id });
+    expect(fields).not.toHaveProperty('raw_id');
+    // A dead-lettered event keeps the same join metadata.
+    await writer.appendEvent(event({ type: 'reaction' }), raw);
+    expect(toMap(fake.entries[2]!.fields)).toMatchObject({
+      error_code: 'invalid_event',
+      raw_append_id: raw.appendId,
+      raw_dead_id: raw.id,
+    });
+    expect(toMap(fake.entries[2]!.fields)).not.toHaveProperty('raw_id');
+  });
+
+  it.each([
+    [
+      'a throwing getter',
+      () =>
+        Object.defineProperty(event(), 'text', {
+          enumerable: true,
+          get: () => {
+            throw new Error(SECRET);
+          },
+        }),
+      { text: { $type: 'unreadable' } },
+    ],
+    [
+      'a revoked Proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable(event(), {});
+        revoke();
+        return proxy;
+      },
+      { $type: 'unreadable' },
+    ],
+  ])('dead-letters an event with %s as invalid_event', async (_name, make, payload) => {
+    const { fake, writer } = setup();
+    let promise: Promise<StreamEntryRef> | undefined;
+    expect(() => (promise = writer.appendEvent(make() as InboundEvent, null))).not.toThrow();
+    expect((await promise!).deadLetter).toBe('invalid_event');
+    expect(fake.entries[0]!.key).toBe(DEAD_LETTER_STREAM);
+    expect(JSON.parse(toMap(fake.entries[0]!.fields).payload!)).toMatchObject(payload);
+    expect(fake.entries[0]!.fields.join(' ')).not.toContain(SECRET);
+    expect(writer.accepting).toBe(true);
+  });
+
+  it.each([
+    ['undefined', () => undefined],
+    ['a number', () => 42],
+    ['an object without ids', () => ({})],
+    [
+      'a throwing getter',
+      () => ({
+        id: '1-0',
+        get appendId(): string {
+          throw new Error(SECRET);
+        },
+      }),
+    ],
+    [
+      'a revoked Proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({ id: '1-0', appendId: 'a' }, {});
+        revoke();
+        return proxy;
+      },
+    ],
+  ])('never throws synchronously on %s as the raw ref: invalid_event', async (_name, make) => {
+    const { fake, writer } = setup();
+    let promise: Promise<StreamEntryRef> | undefined;
+    const bad = make() as unknown as StreamEntryRef;
+    expect(() => (promise = writer.appendEvent(event(), bad))).not.toThrow();
+    expect((await promise!).deadLetter).toBe('invalid_event');
+    const fields = toMap(fake.entries[0]!.fields);
+    expect(fields).not.toHaveProperty('raw_append_id');
+    expect(JSON.parse(fields.payload!)).toEqual(event());
+  });
+
+  it('keeps an own __proto__ key in the dead-letter encoding', async () => {
+    const { fake, writer } = setup();
+    const payload = JSON.parse('{"__proto__":{"x":1},"a":2}') as Record<string, unknown>;
+    payload.m = new Set([1]);
+    expect((await writer.appendRaw(payload)).deadLetter).toBe('unserializable');
+    const written = toMap(fake.entries[0]!.fields).payload!;
+    expect(written).toBe('{"__proto__":{"x":1},"a":2,"m":{"$type":"Set","value":[1]}}');
+    expect(Object.keys(JSON.parse(written) as object)).toContain('__proto__');
   });
 
   it('retries a dead-letter write like any other and fails unavailable if Redis stays down', async () => {
@@ -707,8 +859,9 @@ describe('EventStreamWriter configuration', () => {
     'readyTimeoutMs',
     'baseDelayMs',
     'maxDelayMs',
-  ] as const)('rejects a non-positive or fractional %s', (name) => {
-    for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+  ] as const)('rejects a non-positive, fractional or too large %s', (name) => {
+    const tooLarge = name === 'maxPending' ? 2 ** 53 : 2 ** 31;
+    for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, tooLarge]) {
       expect(() => new EventStreamWriter(new FakeStream(), scope, { [name]: value })).toThrow(
         RangeError,
       );
@@ -716,7 +869,36 @@ describe('EventStreamWriter configuration', () => {
   });
 });
 
+describe('EventStreamWriter delay bounds', () => {
+  it('accepts timers up to 2^31-1 and rejects baseDelayMs > maxDelayMs', () => {
+    const max = 2 ** 31 - 1;
+    const opts = { retryDeadlineMs: max, readyTimeoutMs: max, baseDelayMs: max, maxDelayMs: max };
+    expect(() => new EventStreamWriter(new FakeStream(), scope, opts)).not.toThrow();
+    expect(
+      () => new EventStreamWriter(new FakeStream(), scope, { baseDelayMs: 300, maxDelayMs: 200 }),
+    ).toThrow(RangeError);
+    expect(() => new EventStreamWriter(new FakeStream(), scope, { baseDelayMs: 5000 })).toThrow(
+      RangeError,
+    );
+  });
+});
+
 describe('connectRedis configuration', () => {
+  it('swallows an exception thrown by onError (never escapes ioredis emit)', async () => {
+    let calls = 0;
+    const err = await rejection(
+      connectRedis('redis://127.0.0.1:1', {
+        readyTimeoutMs: 300,
+        onError: () => {
+          calls++;
+          throw new Error('onError failed');
+        },
+      }),
+    );
+    expect(err.code).toBe('unavailable');
+    expect(calls).toBeGreaterThan(0);
+  });
+
   it.each(['commandTimeoutMs', 'readyTimeoutMs'] as const)(
     'rejects a non-positive, fractional or too large %s before connecting',
     async (name) => {
