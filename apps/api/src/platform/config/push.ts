@@ -1,15 +1,17 @@
 // Development-only Web Push (VAPID) configuration for the S0-11 push check (architecture.md, push;
 // CLAUDE.md invariant 7). Optional: when none of the variables is set the API starts without push.
 //
-// Variables (empty or blank = unset), read ONLY when NODE_ENV=development:
+// Variables, read ONLY when NODE_ENV=development. Every PUSH_VAPID_* value is trimmed and empty or
+// blank = unset (the key file's content is trimmed too; a blank file is a malformed key):
 //   PUSH_VAPID_PUBLIC_KEY        base64url (no padding) of the uncompressed P-256 public point
 //                                (65 bytes, first byte 0x04): the applicationServerKey browsers use
 //   PUSH_VAPID_SUBJECT           contact of the sender: `mailto:<address>` or an `https://` URL
 //                                without credentials, on a public DNS name (no localhost, IP
-//                                literal or reserved/private suffix such as .local, .test,
-//                                .example, .internal: push services reject those)
+//                                literal, example.com/.net/.org or reserved/private suffix such as
+//                                .local, .test, .example, .internal: push services reject those).
+//                                An internationalised domain is accepted and stored in punycode.
 //   PUSH_VAPID_PRIVATE_KEY_FILE  path of a file holding the base64url 32-byte private key (Compose
-//                                secret derived from PUSH_VAPID_PRIVATE_KEY_HOST_FILE in .env);
+//                                secret of compose.push.yaml, from PUSH_VAPID_PRIVATE_KEY_HOST_FILE);
 //                                the ONLY source of the private key
 // All three or none: a partial set lists the missing names. The private key must belong to the
 // public key (a mismatch would make every push fail with 403 at the provider).
@@ -20,6 +22,8 @@
 // never values, file contents or fs errors; the private key is a function so copies, JSON and logs never contain it.
 // It is not wiped from memory: it lives as a JS string for the process lifetime (as in crypto.ts).
 import { createECDH } from 'node:crypto';
+import { domainToASCII } from 'node:url';
+import type { LogConfigReason } from '@spamkt/logger';
 import { readSecretFile } from './crypto.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -39,7 +43,7 @@ export type PushConfigResult =
       readonly ok: false;
       readonly missing: string[];
       readonly invalid: string[];
-      readonly reasons: Readonly<Record<string, string>>;
+      readonly reasons: Readonly<Record<string, LogConfigReason>>;
     };
 
 export const PUSH_PUBLIC_KEY = 'PUSH_VAPID_PUBLIC_KEY';
@@ -47,8 +51,6 @@ export const PUSH_SUBJECT = 'PUSH_VAPID_SUBJECT';
 export const PUSH_PRIVATE_KEY_FILE = 'PUSH_VAPID_PRIVATE_KEY_FILE';
 /** Refused everywhere and scrubbed from process.env. */
 export const PUSH_PRIVATE_KEY_INLINE = 'PUSH_VAPID_PRIVATE_KEY';
-/** The .env variable developers set; Compose derives PUSH_VAPID_PRIVATE_KEY_FILE from it. */
-const PUSH_PRIVATE_KEY_HOST_FILE = 'PUSH_VAPID_PRIVATE_KEY_HOST_FILE';
 
 const PUBLIC_KEY_PATTERN = /^[A-Za-z0-9_-]{87}$/; // 65 bytes, unpadded base64url
 const PRIVATE_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/; // 32 bytes, unpadded base64url
@@ -66,36 +68,48 @@ const PUBLIC_HOST_PATTERN =
   /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/;
 /** Special-use and private suffixes (RFC 2606, 6761, 6762, 8375; .internal, .lan, .localdomain). */
 const RESERVED_HOST_PATTERN =
-  /(?:^|\.)(?:localhost|local|localdomain|internal|test|example|invalid|lan|home\.arpa)$/;
+  /(?:^|\.)(?:localhost|local|localdomain|internal|test|example(?:\.(?:com|net|org))?|invalid|lan|home\.arpa)$/;
+const NOT_A_SUBJECT = 'must be mailto:<address> or an https:// URL';
 
 /**
- * Why `text` is not an acceptable VAPID subject, or undefined when it is. Push services (Apple in
- * particular) reject a `sub` naming localhost, a local name or an IP address, and the subject is
- * sent to every push service, so it must not carry credentials. Reasons never include the value.
+ * The normalised subject (host in lowercase punycode), or the reason `text` is not acceptable. Push
+ * services (Apple in particular) reject a `sub` naming localhost, a local name or an IP address,
+ * and the subject is sent to every push service, so it must not carry credentials. Reasons never
+ * include the value.
  */
-function subjectProblem(text: string): string | undefined {
+function parseSubject(text: string): { subject: string } | { problem: LogConfigReason } {
   let url: URL;
   try {
     url = new URL(text);
   } catch {
-    return 'must be mailto:<address> or an https:// URL';
+    return { problem: NOT_A_SUBJECT };
   }
   let host: string;
+  let subject: string;
   if (url.protocol === 'https:') {
-    if (url.username !== '' || url.password !== '') return 'must not contain credentials';
-    host = url.hostname; // lowercased; IPv4 forms normalised to dotted decimal, IPv6 in brackets
+    if (url.username !== '' || url.password !== '')
+      return { problem: 'must not contain credentials' };
+    host = url.hostname; // lowercase punycode; IPv4 forms normalised to dotted decimal, IPv6 in []
+    subject = url.href;
   } else if (url.protocol === 'mailto:') {
-    const match = /^[^\s@]+@([^\s@]+)$/.exec(url.pathname);
-    if (match === null) return 'must be mailto:<address> or an https:// URL';
-    host = (match[1] ?? '').toLowerCase();
+    // From the text, not url.pathname: the URL parser percent-encodes a Unicode domain.
+    const match = /^mailto:([^\s@]+)@([^\s@?#/%]+)$/i.exec(text); // no query, path or escapes
+    if (match === null) return { problem: NOT_A_SUBJECT };
+    host = domainToASCII(match[2] ?? ''); // lowercase punycode; '' when not a valid domain
+    subject = `mailto:${match[1] ?? ''}@${host}`;
   } else {
-    return 'must be mailto:<address> or an https:// URL';
+    return { problem: NOT_A_SUBJECT };
   }
   if (!PUBLIC_HOST_PATTERN.test(host) || RESERVED_HOST_PATTERN.test(host)) {
-    return 'must name a public host, not localhost, a reserved or local name or an IP address';
+    return {
+      problem: 'must name a public host, not localhost, a reserved or local name or an IP address',
+    };
   }
-  return undefined;
+  return { subject };
 }
+
+/** A trimmed PUSH_VAPID_* value; undefined when unset, empty or blank (one rule for every one). */
+const trimmed = (value: string | undefined) => value?.trim() || undefined;
 
 /** The public key derived from `privateKey`, or undefined when it is not a valid P-256 scalar. */
 function publicKeyOf(privateKey: Buffer): Buffer | undefined {
@@ -119,16 +133,15 @@ export function parsePushConfig(
 ): PushConfigResult {
   const missing: string[] = [];
   const invalid: string[] = [];
-  const reasons: Record<string, string> = {};
-  if (env[PUSH_PRIVATE_KEY_INLINE] !== undefined) {
+  const reasons: Record<string, LogConfigReason> = {};
+  if (trimmed(env[PUSH_PRIVATE_KEY_INLINE]) !== undefined) {
     invalid.push(PUSH_PRIVATE_KEY_INLINE);
-    reasons[PUSH_PRIVATE_KEY_INLINE] = `only ${PUSH_PRIVATE_KEY_FILE} is accepted`;
+    reasons[PUSH_PRIVATE_KEY_INLINE] = 'only PUSH_VAPID_PRIVATE_KEY_FILE is accepted';
   }
-  // Blank counts as unset, like empty (normalise only drops '').
-  const publicText = env[PUSH_PUBLIC_KEY]?.trim() || undefined;
-  const subject = env[PUSH_SUBJECT]?.trim() || undefined;
-  const file = env[PUSH_PRIVATE_KEY_FILE]?.trim() ? env[PUSH_PRIVATE_KEY_FILE] : undefined;
-  const anySet = [publicText, subject, file].some((value) => value !== undefined);
+  const publicText = trimmed(env[PUSH_PUBLIC_KEY]);
+  const subjectText = trimmed(env[PUSH_SUBJECT]);
+  const file = trimmed(env[PUSH_PRIVATE_KEY_FILE]);
+  const anySet = [publicText, subjectText, file].some((value) => value !== undefined);
   if (!development || !anySet) {
     return invalid.length === 0
       ? { ok: true, value: undefined }
@@ -141,21 +154,23 @@ export function parsePushConfig(
     publicKey = decodeBase64Url(publicText, PUBLIC_KEY_PATTERN, 65);
     if (publicKey === undefined || publicKey[0] !== 0x04) invalid.push(PUSH_PUBLIC_KEY);
   }
-  if (subject === undefined) missing.push(PUSH_SUBJECT);
+  let subject: string | undefined;
+  if (subjectText === undefined) missing.push(PUSH_SUBJECT);
   else {
-    const problem = subjectProblem(subject);
-    if (problem !== undefined) {
+    const parsed = parseSubject(subjectText);
+    if ('problem' in parsed) {
       invalid.push(PUSH_SUBJECT);
-      reasons[PUSH_SUBJECT] = problem;
-    }
+      reasons[PUSH_SUBJECT] = parsed.problem;
+    } else subject = parsed.subject;
   }
 
   let privateText: string | undefined;
   if (file === undefined) {
     missing.push(PUSH_PRIVATE_KEY_FILE);
-    reasons[PUSH_PRIVATE_KEY_FILE] = `set ${PUSH_PRIVATE_KEY_HOST_FILE} in .env`;
+    reasons[PUSH_PRIVATE_KEY_FILE] =
+      'set PUSH_VAPID_PRIVATE_KEY_HOST_FILE in .env and enable compose.push.yaml';
   } else {
-    privateText = readFile(file)?.trim();
+    privateText = readFile(file)?.trim(); // blank content is a malformed key, not a missing file
     const privateKey =
       privateText === undefined ? undefined : decodeBase64Url(privateText, PRIVATE_KEY_PATTERN, 32);
     const derived = privateKey === undefined ? undefined : publicKeyOf(privateKey);
@@ -173,7 +188,7 @@ export function parsePushConfig(
       !derived.equals(publicKey)
     ) {
       invalid.push(PUSH_PRIVATE_KEY_FILE);
-      reasons[PUSH_PRIVATE_KEY_FILE] = `does not match ${PUSH_PUBLIC_KEY}`;
+      reasons[PUSH_PRIVATE_KEY_FILE] = 'does not match PUSH_VAPID_PUBLIC_KEY';
     }
   }
 

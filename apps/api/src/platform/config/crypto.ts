@@ -25,6 +25,7 @@
 // process lifetime and JS strings cannot be zeroed.
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { z } from 'zod';
+import type { LogConfigReason } from '@spamkt/logger';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -46,7 +47,7 @@ export type CryptoConfigResult =
       readonly invalid: string[];
       /** Groups of variables of which exactly one must be set, but none is. */
       /** Why a variable is invalid, when the name alone does not say it (never a value). */
-      readonly reasons: Readonly<Record<string, string>>;
+      readonly reasons: Readonly<Record<string, LogConfigReason>>;
     };
 
 export const MASTER_KEY_BYTES = 32;
@@ -130,7 +131,7 @@ function decodeKey(raw: string, production: boolean): Buffer | undefined {
 export function parseCryptoConfig(env: Env, production: boolean): CryptoConfigResult {
   const missing: string[] = [];
   const invalid: string[] = [];
-  const reasons: Record<string, string> = {};
+  const reasons: Record<string, LogConfigReason> = {};
 
   let masterKeyVersion = 1;
   if (env[VERSION] !== undefined) {

@@ -11,6 +11,7 @@ import {
   flushLogs,
   isValidRequestId,
   LOG,
+  LOG_CONFIG_REASONS,
   LOG_EVENTS,
   type LogFields,
   UNMATCHED_ROUTE,
@@ -28,7 +29,7 @@ const capture = () => {
 const LINE_KEYS = new Set([
   ...['level', 'time', 'msg', 'service', 'droppedFields'],
   ...['requestId', 'tenantId', 'userId', 'route', 'method', 'statusCode', 'durationMs', 'code'],
-  ...['context', 'event', 'port', 'count', 'variables', 'err'],
+  ...['context', 'event', 'port', 'count', 'variables', 'reasons', 'err'],
 ]);
 const ERR_KEYS = new Set(['errorType', 'code', 'causes']);
 /** Stack or frame text: a `stack` key, an `at ` line or a path:line:col location. */
@@ -353,10 +354,50 @@ describe('@spamkt/logger', () => {
     expect(buildFields({ event: 'request.completed' })).toEqual({ droppedFields: 1 });
   });
 
+  it('keeps only declared config reasons keyed by variable names, never values', () => {
+    const reason = LOG_CONFIG_REASONS[0];
+    for (const valid of LOG_CONFIG_REASONS) {
+      expect(buildFields({ reasons: { PUSH_VAPID_SUBJECT: valid } })).toEqual({
+        reasons: { PUSH_VAPID_SUBJECT: valid },
+      });
+    }
+    // A value, a phone or a secret as the reason text or as the name: that entry is dropped.
+    expect(
+      buildFields({
+        reasons: {
+          CRYPTO_MASTER_KEY: reason,
+          PUSH_VAPID_SUBJECT: `mailto:${PHONE}@spa.vn`,
+          PUSH_VAPID_PRIVATE_KEY: SECRET,
+          [`P${PHONE}`]: reason,
+          lower_case: reason,
+        },
+      }),
+    ).toEqual({ reasons: { CRYPTO_MASTER_KEY: reason } });
+    for (const reasons of [{ X: SECRET }, [reason], reason, new Map([['X', reason]]), null]) {
+      expect(buildFields({ reasons })).toEqual({ droppedFields: 1 });
+    }
+    const own = capture();
+    createLogger('info', own).fatal(LOG.startupFailed, {
+      variables: ['PUSH_VAPID_SUBJECT'],
+      reasons: { PUSH_VAPID_SUBJECT: reason, DB_HOST: SECRET as never },
+    });
+    const [line] = checked(own.lines);
+    expect(line?.reasons).toEqual({ PUSH_VAPID_SUBJECT: reason });
+    expect(own.lines.join('')).not.toContain(SECRET);
+  });
+
   it('exports no logger constructor and no raw stream or destination', () => {
     expect(Object.keys(source).sort()).toEqual(
       [
-        ...['LOG', 'LOG_EVENTS', 'LOG_LEVELS', 'REQUEST_ID', 'UNMATCHED_ROUTE', 'buildFields'],
+        ...[
+          'LOG',
+          'LOG_CONFIG_REASONS',
+          'LOG_EVENTS',
+          'LOG_LEVELS',
+          'REQUEST_ID',
+          'UNMATCHED_ROUTE',
+          'buildFields',
+        ],
         ...['createLogger', 'errorFields', 'flushLogs', 'isLogContext', 'isValidRequestId'],
       ].sort(),
     );

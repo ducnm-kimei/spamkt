@@ -14,6 +14,7 @@ import {
   loadApiConfig,
 } from '../src/platform/config/config.module.js';
 import { parsePushConfig } from '../src/platform/config/push.js';
+import { LOG_CONFIG_REASONS } from '@spamkt/logger';
 
 function vapidPair(): { publicKey: string; privateKey: string } {
   const jwk = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({
@@ -38,13 +39,14 @@ const file = (name: string, content: string) => {
 };
 const PRIVATE_FILE = file('vapid-private', `${PAIR.privateKey}\n`);
 
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const UNREADABLE = 'unreadable: missing, not a regular file or too large';
 const NOT_P256 = 'not a P-256 private key';
 
 const base: Env = { NODE_ENV: 'development', DB_PASSWORD: 'db-dev' };
 const push: Env = {
   PUSH_VAPID_PUBLIC_KEY: PAIR.publicKey,
-  PUSH_VAPID_SUBJECT: 'mailto:dev@example.com',
+  PUSH_VAPID_SUBJECT: 'mailto:dev@spa.vn',
   PUSH_VAPID_PRIVATE_KEY_FILE: PRIVATE_FILE,
 };
 
@@ -83,17 +85,31 @@ describe('loadApiConfig: development VAPID', () => {
     });
   });
 
-  it('reads the public key, subject and private key file (trimmed)', () => {
+  it('trims every PUSH_VAPID_* value the same way (public key, subject, file path)', () => {
     const config = loadApiConfig({
       ...base,
-      ...push,
+      PUSH_VAPID_PUBLIC_KEY: ` ${PAIR.publicKey}\t`,
       PUSH_VAPID_SUBJECT: ' https://spa.example.vn ',
+      PUSH_VAPID_PRIVATE_KEY_FILE: ` ${PRIVATE_FILE}\n`,
     });
     expect({ ...config.push, privateKey: config.push?.privateKey() }).toEqual({
       publicKey: PAIR.publicKey,
-      subject: 'https://spa.example.vn',
+      subject: 'https://spa.example.vn/',
       privateKey: PAIR.privateKey,
     });
+  });
+
+  it('treats a blank inline PUSH_VAPID_PRIVATE_KEY as unset, like the other variables', () => {
+    expect(loadApiConfig({ ...base, PUSH_VAPID_PRIVATE_KEY: '  ' }).push).toBeUndefined();
+  });
+
+  it('reports a blank key file as a malformed key, not as a missing file', () => {
+    const error = configError({
+      ...base,
+      ...push,
+      PUSH_VAPID_PRIVATE_KEY_FILE: file('blank', ' \n'),
+    });
+    expect(error.reasons).toEqual({ PUSH_VAPID_PRIVATE_KEY_FILE: 'not a 32-byte base64url key' });
   });
 
   it('keeps the private key out of JSON, inspect, copies and the Nest provider value', () => {
@@ -129,12 +145,10 @@ describe('loadApiConfig: development VAPID', () => {
       invalid: [],
     });
     // The developer sets the host-file variable in .env, so the message points there.
-    const hint = 'PUSH_VAPID_PRIVATE_KEY_FILE (set PUSH_VAPID_PRIVATE_KEY_HOST_FILE in .env)';
+    const hint =
+      'PUSH_VAPID_PRIVATE_KEY_FILE (set PUSH_VAPID_PRIVATE_KEY_HOST_FILE in .env and enable compose.push.yaml)';
     if (set.includes('PUSH_VAPID_PRIVATE_KEY_FILE')) expect(error.message).not.toContain(hint);
-    else
-      expect(error.message).toMatch(
-        /missing [^;]*PUSH_VAPID_PRIVATE_KEY_FILE \(set PUSH_VAPID_PRIVATE_KEY_HOST_FILE in \.env\)/,
-      );
+    else expect(error.message).toMatch(new RegExp(`missing [^;]*${escape(hint)}`));
   });
 
   it('validates the private key file on its own when the public key is absent', () => {
@@ -162,6 +176,7 @@ describe('loadApiConfig: development VAPID', () => {
   it.each([
     ['dev@example.com', 'must be mailto:<address> or an https:// URL'],
     ['mailto:nobody', 'must be mailto:<address> or an https:// URL'],
+    ['mailto:dev@spa.vn?subject=x', 'must be mailto:<address> or an https:// URL'],
     ['http://spa.example', 'must be mailto:<address> or an https:// URL'],
     ['https://u:p@spa.example', 'must not contain credentials'],
     ['https://u@spa.example', 'must not contain credentials'],
@@ -201,6 +216,12 @@ describe('loadApiConfig: development VAPID', () => {
     'https://nas.lan',
     'mailto:dev@box.localdomain',
     'https://SPA.Internal/contact',
+    'mailto:dev@example.com',
+    'mailto:dev@EXAMPLE.ORG',
+    'https://example.net/push',
+    'https://www.example.com',
+    'mailto:dev@localhost.',
+    'mailto:dev@bad_host.vn',
   ])('rejects the local, reserved or IP-literal subject %j', (subject) => {
     const error = configError({ ...base, ...push, PUSH_VAPID_SUBJECT: subject });
     expect(error.invalid).toEqual(['PUSH_VAPID_SUBJECT']);
@@ -210,16 +231,44 @@ describe('loadApiConfig: development VAPID', () => {
   });
 
   it.each([
-    'mailto:dev@Spa.Example.vn',
-    'https://push.spa.vn/contact',
-    'https://xn--spa-xyz.xn--p1ai',
-    'mailto:dev@testing.land',
-    'https://example.com.vn',
-    'https://internal.spa.vn',
-  ])('accepts the public subject %j', (subject) => {
+    ['mailto:dev@Spa.Example.vn', 'mailto:dev@spa.example.vn'],
+    ['https://push.spa.vn/contact', 'https://push.spa.vn/contact'],
+    ['https://xn--spa-xyz.xn--p1ai', 'https://xn--spa-xyz.xn--p1ai/'],
+    ['mailto:dev@testing.land', 'mailto:dev@testing.land'],
+    ['https://example.com.vn', 'https://example.com.vn/'],
+    ['https://myexample.com', 'https://myexample.com/'],
+    ['https://internal.spa.vn', 'https://internal.spa.vn/'],
+    // Internationalised domains (Vietnamese): accepted and stored in punycode.
+    ['mailto:lan@spa-hoàmai.vn', 'mailto:lan@xn--spa-homai-v1a.vn'],
+    ['mailto:lan@SPA-HOÀMAI.VN', 'mailto:lan@xn--spa-homai-v1a.vn'],
+    ['https://spa-hoàmai.vn/lien-he', 'https://xn--spa-homai-v1a.vn/lien-he'],
+    ['mailto:lan@spa.việtnam', 'mailto:lan@spa.xn--vitnam-jk8b'],
+  ])('accepts the public subject %j (normalised to %j)', (subject, normalised) => {
     expect(loadApiConfig({ ...base, ...push, PUSH_VAPID_SUBJECT: subject }).push?.subject).toBe(
-      subject,
+      normalised,
     );
+  });
+
+  it('rejects an internationalised reserved name after normalising it', () => {
+    const error = configError({ ...base, ...push, PUSH_VAPID_SUBJECT: 'mailto:a@ví-dụ.example' });
+    expect(error.invalid).toEqual(['PUSH_VAPID_SUBJECT']);
+  });
+
+  it('exposes the fixed reasons on the error (the startup log field), never values', () => {
+    const error = configError({
+      ...base,
+      ...push,
+      PUSH_VAPID_SUBJECT: 'mailto:dev@example.com',
+      PUSH_VAPID_PRIVATE_KEY_FILE: file('other-reasons', OTHER.privateKey),
+    });
+    expect(error.reasons).toEqual({
+      PUSH_VAPID_SUBJECT:
+        'must name a public host, not localhost, a reserved or local name or an IP address',
+      PUSH_VAPID_PRIVATE_KEY_FILE: 'does not match PUSH_VAPID_PUBLIC_KEY',
+    });
+    for (const reason of Object.values(error.reasons)) {
+      expect(LOG_CONFIG_REASONS).toContain(reason);
+    }
   });
 
   it.each([

@@ -26,7 +26,7 @@
 // only, parsed by push.ts (production and test never read them); PUSH_VAPID_PRIVATE_KEY (inline) is
 // refused everywhere and scrubbed like CRYPTO_MASTER_KEY.
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
-import { LOG_LEVELS, type LogLevel } from '@spamkt/logger';
+import { LOG_LEVELS, type LogConfigReason, type LogLevel } from '@spamkt/logger';
 import { type ApiCryptoConfig, parseCryptoConfig } from './crypto.js';
 import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
 import { z } from 'zod';
@@ -94,8 +94,9 @@ export class ConfigError extends Error {
     readonly missing: readonly string[],
     /** Variables that are set but invalid. Their values are deliberately not reported. */
     readonly invalid: readonly string[],
-    /** Why some variables are missing or refused (never values), shown after the name. */
-    reasons: Readonly<Record<string, string>> = {},
+    /** Why some variables are missing or refused (fixed text, never values): shown after the name
+     * and logged as the declared `reasons` field. */
+    readonly reasons: Readonly<Record<string, LogConfigReason>> = {},
   ) {
     const named = (name: string) => (reasons[name] ? `${name} (${reasons[name]})` : name);
     const parts = [
