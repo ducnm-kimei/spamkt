@@ -11,6 +11,7 @@ import {
   inboundRecallSchema,
   mediaDownloadOptionsSchema,
   mediaRefSchema,
+  toUtcInstant,
   sendCommandSchema,
   sendResultSchema,
   sessionStatusEventSchema,
@@ -144,7 +145,7 @@ describe('inbound messages', () => {
     }
     const ours = message({ direction: 'outbound', origin: 'staff' });
     delete ours.externalMessageId;
-    expect(inboundMessageSchema.safeParse(ours).success).toBe(false);
+    expect(inboundMessageSchema.parse(ours)).toMatchObject({ origin: 'other_device' });
   });
 
   it('converts integer ids to strings instead of dropping them', () => {
@@ -214,7 +215,7 @@ describe('inbound messages', () => {
     expect(inboundEventSchema.safeParse(message(overrides)).success).toBe(false);
   });
 
-  it('requires direction, origin and externalMessageId to agree', () => {
+  it('requires direction and origin to agree; degrades a stray externalMessageId', () => {
     const ok = [
       { direction: 'inbound', origin: 'customer', externalMessageId: null },
       { direction: 'outbound', origin: 'staff', externalMessageId: MSG_ID },
@@ -228,12 +229,27 @@ describe('inbound messages', () => {
       { direction: 'inbound', origin: 'staff', externalMessageId: MSG_ID },
       { direction: 'inbound', origin: 'other_device', externalMessageId: null },
       { direction: 'outbound', origin: 'customer', externalMessageId: null },
-      { direction: 'outbound', origin: 'staff', externalMessageId: null },
-      { direction: 'inbound', origin: 'customer', externalMessageId: MSG_ID },
-      { direction: 'outbound', origin: 'other_device', externalMessageId: MSG_ID },
     ] as const;
     for (const fields of bad) {
       expect(inboundEventSchema.safeParse(message(fields)).success).toBe(false);
+    }
+    // A stray id on customer/other_device is dropped; a staff/campaign echo without a uuid is an
+    // unmatched echo (other_device). The message is kept either way (invariant 4).
+    const theirs = { externalMessageId: null };
+    const degrade = [
+      [{ direction: 'inbound', origin: 'customer', externalMessageId: MSG_ID }, theirs],
+      [{ direction: 'outbound', origin: 'other_device', externalMessageId: MSG_ID }, theirs],
+      [
+        { direction: 'outbound', origin: 'staff', externalMessageId: null },
+        { origin: 'other_device' },
+      ],
+      [
+        { direction: 'outbound', origin: 'campaign', externalMessageId: 'x' },
+        { origin: 'other_device' },
+      ],
+    ] as const;
+    for (const [fields, expected] of degrade) {
+      expect(inboundEventSchema.parse(message(fields))).toMatchObject({ ...theirs, ...expected });
     }
   });
 
@@ -281,19 +297,19 @@ describe('recall, status and scope', () => {
       expect(inboundRecallSchema.parse(own)).not.toHaveProperty('selfUid');
       expect(inboundRecallSchema.parse(own).isSelf).toBe(true);
       expect(inboundRecallSchema.parse({ ...own, senderUid: 'uid-khach' }).isSelf).toBe(false);
-      expect(inboundRecallSchema.parse({ ...own, senderUid: null, selfUid: null }).isSelf).toBe(
-        false,
-      );
+      // Unknown sender or selfUid: null, resolved by the core from the recalled row's direction.
+      expect(inboundRecallSchema.parse({ ...own, senderUid: null }).isSelf).toBeNull();
+      expect(inboundRecallSchema.parse({ ...own, selfUid: null }).isSelf).toBeNull();
     }
-    for (const isSelf of [undefined, null, 0, 'false', 2, 'yes', {}]) {
-      expect(inboundEventSchema.parse({ ...recall, isSelf })).toMatchObject({
-        type: 'recall',
-        isSelf: false,
-      });
+    for (const isSelf of [0, 'false']) {
+      expect(inboundEventSchema.parse({ ...recall, isSelf })).toMatchObject({ isSelf: false });
+    }
+    for (const isSelf of [undefined, null, 2, 'yes', {}]) {
+      expect(inboundEventSchema.parse({ ...recall, isSelf })).toMatchObject({ isSelf: null });
     }
     const missing: Record<string, unknown> = { ...recall };
     delete missing.isSelf;
-    expect(inboundRecallSchema.parse(missing).isSelf).toBe(false);
+    expect(inboundRecallSchema.parse(missing).isSelf).toBeNull();
   });
 
   it('keeps recalls with a bad ts and strips unknown keys on recalls and status', () => {
@@ -412,6 +428,10 @@ describe('recall, status and scope', () => {
       'https://localhost:6379/',
       'https://LOCALHOST./',
       'https://redis.localhost/',
+      'https://a:b@cdn.example.test/x',
+      'https://cdn.example.test@evil.test/',
+      '',
+      'not a url',
     ]) {
       expect(mediaRefSchema.safeParse({ ...ref, href }).success).toBe(false);
     }
@@ -476,6 +496,185 @@ describe('send commands and results', () => {
       cliMsgId: '1700000000002',
     });
     expect(sendResultSchema.safeParse({ ...sent, tenantId: undefined }).success).toBe(false);
-    expect(sendResultSchema.safeParse({ status: 'sent', ...base }).success).toBe(false);
+    // A successful send always parses: malformed ids and sentAt degrade, unknown keys are stripped.
+    for (const bad of [{ externalEventId: '' }, { cliMsgId: 2 ** 60 }, { sentAt: 'x' }, { x: 1 }]) {
+      expect(sendResultSchema.parse({ ...sent, ...bad })).toMatchObject({ status: 'sent' });
+    }
+    expect(sendResultSchema.parse({ status: 'sent', ...base })).toMatchObject({
+      externalEventId: null,
+      cliMsgId: null,
+      sentAt: null,
+    });
+    expect(sendResultSchema.parse({ status: 'failed', ...base, error: 'x' })).toMatchObject({
+      error: 'unknown',
+      retryable: false,
+    });
+  });
+});
+
+// Invariant 4: every non-identity field takes any value without dropping the event or throwing.
+const HOSTILE: unknown[] = [
+  undefined,
+  null,
+  '',
+  ' ',
+  0,
+  -1,
+  1.5,
+  2 ** 60,
+  Number.NaN,
+  Number.POSITIVE_INFINITY,
+  'x'.repeat(100_000),
+  '😀'.repeat(30_000),
+  {},
+  [],
+  { toString: 'x' },
+  true,
+];
+
+describe('never drops, never throws', () => {
+  const at = '2026-10-19T03:00:00.000Z';
+  const scope = { tenantId: TENANT, channelAccountId: ACCOUNT_A };
+  const cases: [string, { safeParse: (v: unknown) => { success: boolean } }, object, string[]][] = [
+    [
+      'message',
+      inboundEventSchema,
+      message({ direction: 'outbound', origin: 'staff', externalMessageId: MSG_ID }),
+      [
+        'cliMsgId',
+        'senderUid',
+        'senderName',
+        'msgType',
+        'ts',
+        'quoteMsgId',
+        'text',
+        'attachment',
+        'externalMessageId',
+      ],
+    ],
+    [
+      'recall',
+      inboundEventSchema,
+      {
+        type: 'recall',
+        ...scope,
+        externalEventId: '7700009',
+        recalledMsgId: '7700001',
+        threadType: 'user',
+        threadId: '4400001',
+        senderUid: 'u',
+        isSelf: true,
+        selfUid: 'u',
+        ts: at,
+        receivedAt: RECEIVED,
+      },
+      ['senderUid', 'isSelf', 'selfUid', 'ts'],
+    ],
+    [
+      'status',
+      inboundEventSchema,
+      {
+        type: 'status',
+        ...scope,
+        state: 'blocked',
+        reason: 'x',
+        closeCode: 1,
+        lastProbeAt: at,
+        at,
+      },
+      ['selfUid', 'reason', 'closeCode', 'lastProbeAt'],
+    ],
+    [
+      'sent result',
+      sendResultSchema,
+      { status: 'sent', ...scope, externalMessageId: MSG_ID, externalEventId: '1', sentAt: at },
+      ['externalEventId', 'cliMsgId', 'sentAt'],
+    ],
+    [
+      'failed result',
+      sendResultSchema,
+      {
+        status: 'failed',
+        ...scope,
+        externalMessageId: MSG_ID,
+        error: 'temporary',
+        retryable: true,
+      },
+      ['error', 'retryable'],
+    ],
+  ];
+
+  it.each(cases)('keeps a %s whatever its optional fields hold', (_name, schema, base, fields) => {
+    for (const field of fields) {
+      for (const value of HOSTILE) {
+        expect(
+          schema.safeParse({ ...base, [field]: value }).success,
+          `${field}=${typeof value}`,
+        ).toBe(true);
+      }
+    }
+    for (const value of HOSTILE) {
+      expect(
+        schema.safeParse({ ...base, ...Object.fromEntries(fields.map((f) => [f, value])) }).success,
+      ).toBe(true);
+    }
+  });
+
+  it('cuts long inbound text instead of rejecting it', () => {
+    const parsed = inboundMessageSchema.parse(
+      message({ text: '😀'.repeat(30_000), senderName: 'a'.repeat(5000) }),
+    );
+    expect(Array.from(parsed.text ?? '')).toHaveLength(20_000);
+    expect(parsed.senderName).toHaveLength(2000);
+  });
+
+  it('rejects only the identity fields, and never throws', () => {
+    const required = [
+      'type',
+      'tenantId',
+      'channelAccountId',
+      'externalEventId',
+      'threadType',
+      'threadId',
+      'direction',
+      'origin',
+      'receivedAt',
+    ];
+    for (const field of required) {
+      for (const value of [undefined, '', 'x'.repeat(100_000), {}, Number.NaN]) {
+        expect(() => inboundEventSchema.safeParse(message({ [field]: value }))).not.toThrow();
+        expect(inboundEventSchema.safeParse(message({ [field]: value })).success).toBe(false);
+      }
+    }
+    for (const value of [null, 42, {}, 'not a url', '']) {
+      expect(() =>
+        mediaRefSchema.safeParse({ ...scope, externalEventId: '1', href: value }),
+      ).not.toThrow();
+    }
+  });
+
+  it('reads timestamps with any explicit zone and refuses local or out-of-range ones', () => {
+    const utc = '2026-10-20T03:00:00.000Z';
+    for (const v of [
+      '2026-10-20T10:00:00+07:00',
+      '2026-10-20T10:00:00+0700',
+      '2026-10-20T10:00:00+07',
+      '2026-10-20T10:00+07:00',
+      '2026-10-20T03:00Z',
+      '2026-10-20T03:00:00.000123z',
+    ]) {
+      expect(toUtcInstant(v), v).toBe(utc);
+    }
+    for (const v of [
+      '2026-10-20T10:00:00',
+      '2026-10-20',
+      'Oct 20 2026 10:00 GMT+7',
+      '9999-12-31T23:59:59-23:59',
+      '2026-13-01T00:00Z',
+      '2026-10-20T25:00Z',
+      '',
+    ]) {
+      expect(toUtcInstant(v), v).toBeNull();
+    }
   });
 });
