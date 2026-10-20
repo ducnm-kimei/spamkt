@@ -19,11 +19,21 @@
 // CRYPTO_MASTER_KEY_FILE (crypto.ts). main() loads the configuration exactly once and passes the
 // ApiConfig down; loading process.env a second time in the same process is unsupported (a dev/test
 // process would then fall back to the dev key, and production never had an inline key to lose).
+// LOG_LEVEL: fatal | error | warn | info | debug | trace | silent (any case; default info).
+// REDIS_HOST (dev/test default redis), REDIS_PORT (default 6379), REDIS_PASSWORD (optional; kept
+// as a function like DB_PASSWORD): the readiness probe's target now, BullMQ's later (S0-08).
+// PUSH_VAPID_PUBLIC_KEY, PUSH_VAPID_SUBJECT, PUSH_VAPID_PRIVATE_KEY_FILE: optional, development
+// only, parsed by push.ts (production and test never read them); PUSH_VAPID_PRIVATE_KEY (inline) is
+// refused everywhere and scrubbed like CRYPTO_MASTER_KEY.
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
+import { LOG_LEVELS, type LogConfigReason, type LogLevel } from '@spamkt/logger';
 import { type ApiCryptoConfig, parseCryptoConfig } from './crypto.js';
-import { DatabaseConfigError, loadAppDatabaseConfig } from './database.js';
+import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
+import { z } from 'zod';
+import { DatabaseConfigError, loadAppDatabaseConfig, portSchema, required } from './database.js';
 
 export type { ApiCryptoConfig } from './crypto.js';
+export type { ApiPushConfig } from './push.js';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 export type NodeEnv = 'development' | 'test' | 'production';
@@ -40,12 +50,24 @@ export interface ApiDatabaseConfig {
   readonly password: () => string;
 }
 
+export interface ApiRedisConfig {
+  readonly host: string;
+  readonly port: number;
+  /** AUTH password, if Redis requires one; a function so copies and logs never contain it. */
+  readonly password?: () => string;
+}
+
 export interface ApiConfig {
   readonly nodeEnv: NodeEnv;
+  /** Minimum level of the API logs. */
+  readonly logLevel: LogLevel;
   /** spa_app connection settings (RLS applies); never the migrator's. */
   readonly database: ApiDatabaseConfig;
   /** Master key for envelope encryption; read it through platform/crypto's KeyProvider. */
   readonly crypto: ApiCryptoConfig;
+  readonly redis: ApiRedisConfig;
+  /** Development-only VAPID settings; undefined when unset and always outside development. */
+  readonly push?: ApiPushConfig;
 }
 
 /** The process environment. Code outside platform/config takes an Env or ApiConfig instead. */
@@ -54,9 +76,15 @@ export function processEnv(): Env {
 }
 
 /** Non-secret defaults for every environment. */
-const DEFAULTS: Env = { DB_PORT: '5432', DB_USER: 'spa_app' };
-/** Where the database lives in the dev stack: only for an explicit NODE_ENV=development or test. */
-const DEV_DEFAULTS: Env = { DB_HOST: 'postgres', DB_NAME: 'spamkt' };
+const DEFAULTS: Env = {
+  DB_PORT: '5432',
+  DB_USER: 'spa_app',
+  LOG_LEVEL: 'info',
+  REDIS_PORT: '6379',
+};
+/** Where the dependencies live in the dev stack: only for an explicit NODE_ENV=development or test. */
+const DEV_DEFAULTS: Env = { DB_HOST: 'postgres', DB_NAME: 'spamkt', REDIS_HOST: 'redis' };
+const redisSchema = z.object({ REDIS_HOST: required, REDIS_PORT: portSchema });
 
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';
@@ -66,24 +94,25 @@ export class ConfigError extends Error {
     readonly missing: readonly string[],
     /** Variables that are set but invalid. Their values are deliberately not reported. */
     readonly invalid: readonly string[],
-    /** Why some invalid variables are refused (names only, never values), shown after the name. */
-    reasons: Readonly<Record<string, string>> = {},
+    /** Why some variables are missing or refused (fixed text, never values): shown after the name
+     * and logged as the declared `reasons` field. */
+    readonly reasons: Readonly<Record<string, LogConfigReason>> = {},
   ) {
-    const named = invalid.map((name) => (reasons[name] ? `${name} (${reasons[name]})` : name));
+    const named = (name: string) => (reasons[name] ? `${name} (${reasons[name]})` : name);
     const parts = [
-      missing.length > 0 && `missing ${missing.join(', ')}`,
-      invalid.length > 0 && `invalid ${named.join(', ')}`,
+      missing.length > 0 && `missing ${missing.map(named).join(', ')}`,
+      invalid.length > 0 && `invalid ${invalid.map(named).join(', ')}`,
     ].filter(Boolean);
     super(`Invalid API configuration (${parts.join('; ')}); values are not shown`);
   }
 }
 
 /** Variables removed from the environment by every load when scrubbing (see the header). */
-const SCRUBBED_VARIABLES = ['CRYPTO_MASTER_KEY'] as const;
+const SCRUBBED_VARIABLES = ['CRYPTO_MASTER_KEY', PUSH_PRIVATE_KEY_INLINE] as const;
 
 export interface LoadApiConfigOptions {
   /**
-   * Delete CRYPTO_MASTER_KEY from `env` on every path, including failures (see the header for what
+   * Delete CRYPTO_MASTER_KEY and PUSH_VAPID_PRIVATE_KEY from `env` on every path, including failures (see the header for what
    * this does and does not protect). Defaults to true exactly when `env` is the real process.env.
    */
   readonly scrubSecrets?: boolean;
@@ -137,10 +166,48 @@ function parseApiConfig(env: Env): ApiConfig {
     missing.push(...keyConfig.missing);
     invalid.push(...keyConfig.invalid);
   }
-  if (database === undefined || !keyConfig.ok) {
-    throw new ConfigError(missing, invalid, keyConfig.ok ? {} : keyConfig.reasons);
+  const pushConfig = parsePushConfig(effective, nodeEnv === 'development');
+  if (!pushConfig.ok) {
+    missing.push(...pushConfig.missing);
+    invalid.push(...pushConfig.invalid);
   }
-  return Object.freeze({ nodeEnv, database, crypto: keyConfig.value });
+  const logLevel = LOG_LEVELS.find((level) => level === effective.LOG_LEVEL?.toLowerCase());
+  if (logLevel === undefined) invalid.push('LOG_LEVEL');
+  // The same zod rules as DB_HOST/DB_PORT (digits-only port, trimmed non-blank host).
+  const redisParsed = redisSchema.safeParse(effective);
+  if (!redisParsed.success) {
+    for (const name of new Set(redisParsed.error.issues.map((issue) => String(issue.path[0])))) {
+      (effective[name] === undefined ? missing : invalid).push(name);
+    }
+  }
+  if (
+    database === undefined ||
+    !keyConfig.ok ||
+    !pushConfig.ok ||
+    logLevel === undefined ||
+    !redisParsed.success
+  ) {
+    throw new ConfigError(missing, invalid, {
+      ...(keyConfig.ok ? {} : keyConfig.reasons),
+      ...(pushConfig.ok ? {} : pushConfig.reasons),
+    });
+  }
+  const { REDIS_HOST: host, REDIS_PORT: port } = redisParsed.data;
+  const redisPassword = effective.REDIS_PASSWORD; // verbatim, like DB_PASSWORD
+  const redis: ApiRedisConfig = Object.freeze({
+    host,
+    port,
+    ...(redisPassword === undefined ? {} : { password: () => redisPassword }),
+  });
+  const push = pushConfig.value;
+  return Object.freeze({
+    nodeEnv,
+    logLevel,
+    database,
+    crypto: keyConfig.value,
+    redis,
+    ...(push === undefined ? {} : { push }),
+  });
 }
 
 export const API_CONFIG = Symbol('API_CONFIG');
@@ -158,6 +225,8 @@ export class ApiConfigModule {
       ...config,
       database: Object.freeze({ ...config.database }),
       crypto: Object.freeze({ ...config.crypto }),
+      redis: Object.freeze({ ...config.redis }),
+      ...(config.push === undefined ? {} : { push: Object.freeze({ ...config.push }) }),
     });
     return {
       module: ApiConfigModule,

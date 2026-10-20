@@ -126,10 +126,19 @@ describe('gateway logger', () => {
 
   it('a child cannot bind fields outside the scope, and a line cannot override them', () => {
     const [line] = logged((log) => {
-      const child = log.child({ tenantId: T, channelAccountId: A, imei: 'IMEI-SENTINEL' } as never);
+      const child = log.child({
+        tenantId: T,
+        channelAccountId: A,
+        imei: 'IMEI-SENTINEL',
+        // Declared fields, but not scope: a child never binds them.
+        state: 'connected',
+        code: 'BOUND',
+      } as never);
       child.info(GATEWAY_LOG.started, { channelAccountId: R } as never);
     });
     expect(line).toEqual(expect.objectContaining({ channelAccountId: A, droppedFields: 1 }));
+    expect(line).not.toHaveProperty('state');
+    expect(line).not.toHaveProperty('code');
   });
 
   it('leaves the API logger on its own set', () => {
