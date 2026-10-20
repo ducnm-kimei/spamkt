@@ -1,12 +1,12 @@
 // Envelope codec and Sensitive<T> (S0-06c), without a database: format and bounds, authenticated
-// binding of tenant/version/purpose, sanitized errors, Sensitive leak checks (including captured
-// JSON logger output).
+// binding of tenant/version/purpose/row binding, unambiguous AAD encoding, sanitized errors,
+// Sensitive leak checks (JSON serialization throws; captured allowlist logger output).
 import { Console } from 'node:console';
 import { randomBytes } from 'node:crypto';
 import { Writable } from 'node:stream';
 import { format, inspect } from 'node:util';
 import 'reflect-metadata';
-import { ConsoleLogger } from '@nestjs/common';
+import { createLogger, LOG } from '@spamkt/logger';
 import { v7 as uuidv7 } from 'uuid';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -34,6 +34,7 @@ vi.mock('node:crypto', async (importOriginal) => {
 import {
   CryptoError,
   KEY_BYTES,
+  lengthPrefixed,
   MAX_PLAINTEXT_BYTES,
   MIN_ENVELOPE_BYTES,
   NONCE_BYTES,
@@ -44,11 +45,15 @@ import {
   VERSION_BYTES,
 } from '../../src/platform/crypto/envelope.js';
 import { Sensitive } from '../../src/platform/crypto/sensitive.js';
+import { NestLogger } from '../../src/platform/logger/http-logging.js';
 
 const SENTINEL = 'SENTINEL-plaintext-0912345678-dị-ứng';
 const KEY = randomBytes(KEY_BYTES);
 const TENANT = uuidv7();
-const ctx = { purpose: 'data', tenantId: TENANT, keyVersion: 7 } as const;
+const ROW = uuidv7();
+const BINDING = `customers.allergy_note:${ROW}`;
+const openCtx = { purpose: 'data', tenantId: TENANT, binding: BINDING } as const;
+const ctx = { ...openCtx, keyVersion: 7 } as const;
 
 /** The error `run` throws; fails the test if it does not throw. */
 function thrown(run: () => unknown): unknown {
@@ -91,7 +96,7 @@ describe('envelope format', () => {
     expect(envelope).toHaveLength(MIN_ENVELOPE_BYTES + plaintext.length);
     expect(envelope.readUInt32BE(0)).toBe(7);
     expect(readKeyVersion(envelope)).toBe(7);
-    expect(open(KEY, { purpose: 'data', tenantId: TENANT }, envelope).equals(plaintext)).toBe(true);
+    expect(open(KEY, openCtx, envelope).equals(plaintext)).toBe(true);
   });
 
   it('lays out version || nonce(12) || ciphertext || tag(16) with no plaintext in clear', () => {
@@ -112,14 +117,14 @@ describe('envelope format', () => {
 
   it('accepts tenant ids case-insensitively (canonical lower-case AAD)', () => {
     const envelope = seal(KEY, { ...ctx, tenantId: TENANT.toUpperCase() }, Buffer.from('x'));
-    expect(open(KEY, { purpose: 'data', tenantId: TENANT }, envelope).toString()).toBe('x');
+    expect(open(KEY, openCtx, envelope).toString()).toBe('x');
   });
 });
 
 describe('envelope authentication', () => {
   const envelope = seal(KEY, ctx, Buffer.from(SENTINEL));
   const openData = (key: Buffer, data: Buffer, tenantId = TENANT) =>
-    open(key, { purpose: 'data', tenantId }, data);
+    open(key, { ...openCtx, tenantId }, data);
   const flip = (index: number) => {
     const copy = Buffer.from(envelope);
     copy[index] = copy[index]! ^ 0x01;
@@ -137,6 +142,28 @@ describe('envelope authentication', () => {
   it('rejects an envelope of another purpose', () => {
     const wrapped = seal(KEY, { ...ctx, purpose: 'dek' }, randomBytes(32));
     expectCryptoError(() => openData(KEY, wrapped), 'CRYPTO_AUTH_FAILED');
+  });
+
+  it.each([
+    ['another row', `customers.allergy_note:${uuidv7()}`],
+    ['another column of the same row', `customers.skin_condition:${ROW}`],
+    ['another table', `channel_accounts.allergy_note:${ROW}`],
+    ['a prefix of the binding', BINDING.slice(0, -1)],
+  ])('rejects an envelope opened with %s as binding (same tenant/purpose/version)', (_n, b) => {
+    expectCryptoError(() => open(KEY, { ...openCtx, binding: b }, envelope), 'CRYPTO_AUTH_FAILED');
+  });
+
+  it('opens with exactly the sealed binding, also for a DEK binding', () => {
+    expect(open(KEY, { ...openCtx }, envelope).toString()).toBe(SENTINEL);
+    const dekCtx = {
+      purpose: 'dek',
+      tenantId: TENANT,
+      binding: 'tenant_encryption_keys.wrapped_dek:7',
+    } as const;
+    const wrapped = seal(KEY, { ...dekCtx, keyVersion: 7 }, Buffer.from('dek'));
+    expect(open(KEY, dekCtx, wrapped).toString()).toBe('dek');
+    const other = { ...dekCtx, binding: 'tenant_encryption_keys.wrapped_dek:8' };
+    expectCryptoError(() => open(KEY, other, wrapped), 'CRYPTO_AUTH_FAILED');
   });
 
   it.each([
@@ -189,10 +216,7 @@ describe('envelope input bounds', () => {
     ['non-UUID tenant', () => seal(KEY, { ...ctx, tenantId: 'tenant-a' }, Buffer.alloc(1))],
     ['string plaintext', () => seal(KEY, ctx, SENTINEL as unknown as Buffer)],
     ['too large plaintext', () => seal(KEY, ctx, Buffer.alloc(MAX_PLAINTEXT_BYTES + 1))],
-    [
-      'short key on open',
-      () => open(randomBytes(31), { purpose: 'data', tenantId: TENANT }, Buffer.alloc(40)),
-    ],
+    ['short key on open', () => open(randomBytes(31), openCtx, Buffer.alloc(40))],
   ])('rejects %s', (_name, run) => {
     expectCryptoError(run, 'CRYPTO_INPUT_INVALID');
   });
@@ -207,6 +231,18 @@ describe('envelope input bounds', () => {
     ['no purpose', { tenantId: TENANT, keyVersion: 7 }],
     ['no tenant', { purpose: 'data', keyVersion: 7 }],
     ['numeric tenant', { ...ctx, tenantId: 42 }],
+    ['no binding', { purpose: 'data', tenantId: TENANT, keyVersion: 7 }],
+    ['empty binding', { ...ctx, binding: '' }],
+    ['numeric binding', { ...ctx, binding: 42 }],
+    ['binding without row id', { ...ctx, binding: 'customers.allergy_note:' }],
+    ['binding without column', { ...ctx, binding: `customers:${ROW}` }],
+    ['binding with upper case', { ...ctx, binding: `Customers.note:${ROW}` }],
+    ['binding with a space', { ...ctx, binding: `customers.note:${ROW} ` }],
+    ['binding with NUL', { ...ctx, binding: `customers.note:${ROW}\0` }],
+    ['binding with non-ASCII', { ...ctx, binding: 'customers.note:dị-ứng' }],
+    ['binding with a newline', { ...ctx, binding: 'customers.note:1\nx' }],
+    ['row id over 128 characters', { ...ctx, binding: `customers.note:${'a'.repeat(129)}` }],
+    ['table over 63 characters', { ...ctx, binding: `${'a'.repeat(64)}.note:1` }],
   ];
 
   it.each(badContexts)('seal rejects a context that is %s, before any crypto work', (_n, bad) => {
@@ -224,8 +260,47 @@ describe('envelope input bounds', () => {
   });
 
   it('open checks the context before the envelope, whatever is wrong with both', () => {
-    const bad = { purpose: 'data', tenantId: 'bad' } as const;
+    const bad = { ...openCtx, tenantId: 'bad' } as const;
     expectCryptoError(() => open(KEY, bad, Buffer.alloc(3)), 'CRYPTO_INPUT_INVALID');
+  });
+});
+
+describe('AAD encoding', () => {
+  it('length-prefixes every part (uint32 big-endian byte length || UTF-8)', () => {
+    expect(lengthPrefixed(['ab', 'ứ']).toString('hex')).toBe('000000026162' + '00000003e1bba9');
+  });
+
+  it.each([
+    [
+      ['ab', 'c'],
+      ['a', 'bc'],
+    ],
+    [['a\0b'], ['a', 'b']],
+    [['a', ''], ['a']],
+    [
+      ['', 'a'],
+      ['a', ''],
+    ],
+    [['customers.note:1', '2'], ['customers.note:12']],
+    [['data', 'x'], ['data\0\0\0\x01x']],
+  ])('encodes %j and %j differently (no concatenation collision)', (a, b) => {
+    expect(lengthPrefixed(a).equals(lengthPrefixed(b))).toBe(false);
+  });
+
+  it('a binding crafted to shift into the previous field neither encodes alike nor opens', () => {
+    // Under plain concatenation, version "7" + binding "1x.y:z" would equal "71" + "x.y:z".
+    const sealed = seal(KEY, { ...ctx, keyVersion: 7, binding: 'x.y:1' }, Buffer.from(SENTINEL));
+    const shifted = Buffer.from(sealed);
+    shifted.writeUInt32BE(71, 0);
+    expectCryptoError(
+      () => open(KEY, { ...openCtx, binding: 'x.y:' }, shifted),
+      'CRYPTO_INPUT_INVALID',
+    );
+    expectCryptoError(
+      () => open(KEY, { ...openCtx, binding: 'x.y:1' }, shifted),
+      'CRYPTO_AUTH_FAILED',
+    );
+    expect(lengthPrefixed(['7', 'x.y:1']).equals(lengthPrefixed(['71', 'x.y:']))).toBe(false);
   });
 });
 
@@ -238,11 +313,10 @@ describe('envelope operational failures', () => {
   it('maps a non-authentication failure to CRYPTO_OPERATION_FAILED, without detail', () => {
     const envelope = seal(KEY, ctx, Buffer.from(SENTINEL));
     fault.decipher = true;
-    expectCryptoError(
-      () => open(KEY, { purpose: 'data', tenantId: TENANT }, envelope),
-      'CRYPTO_OPERATION_FAILED',
-      [SENTINEL, fault.detail],
-    );
+    expectCryptoError(() => open(KEY, openCtx, envelope), 'CRYPTO_OPERATION_FAILED', [
+      SENTINEL,
+      fault.detail,
+    ]);
   });
 
   it('maps a cipher failure in seal to CRYPTO_OPERATION_FAILED, without detail', () => {
@@ -270,9 +344,8 @@ describe('Sensitive<T>', () => {
     vi.restoreAllMocks();
   });
 
+  // JSON.stringify of a Sensitive throws (below); a spread copies no value.
   const forms = (value: unknown) => [
-    JSON.stringify(value),
-    JSON.stringify({ nested: { deep: [value] } }),
     JSON.stringify({ ...(value as object) }),
     String(value),
     `${value as string}`,
@@ -282,7 +355,7 @@ describe('Sensitive<T>', () => {
     inspect(value, { customInspect: false }),
     inspect(value, { customInspect: false, showHidden: true, depth: Infinity, getters: true }),
     inspect({ nested: { value } }, { customInspect: false, showHidden: true, depth: Infinity }),
-    format('%s %o %O %j', value, value, value, value),
+    format('%s %o %O', value, value, value),
     JSON.stringify(structuredClone({ value })),
   ];
 
@@ -294,8 +367,21 @@ describe('Sensitive<T>', () => {
       expect(text).not.toContain(SENTINEL);
       expect(text).not.toContain(Buffer.from(SENTINEL).toString('hex'));
     }
-    expect(JSON.stringify({ value })).toBe('{"value":"[Sensitive]"}');
     expect(String(value)).toBe('[Sensitive]');
+  });
+
+  it.each([
+    ['the value', (v: unknown) => JSON.stringify(v)],
+    ['a nested value', (v: unknown) => JSON.stringify({ job: { payload: [{ cookie: v }] } })],
+    ['a value with a replacer', (v: unknown) => JSON.stringify({ v }, (_k, x: unknown) => x)],
+    ['util.format %j', (v: unknown) => format('%j', { v })],
+  ])('refuses JSON serialization of %s with CRYPTO_SENSITIVE_SERIALIZED', (_n, run) => {
+    for (const value of [secret, buffer]) {
+      expectCryptoError(() => run(value), 'CRYPTO_SENSITIVE_SERIALIZED', [
+        SENTINEL,
+        Buffer.from(SENTINEL).toString('hex'),
+      ]);
+    }
   });
 
   it('reveals the value only through reveal()', () => {
@@ -333,7 +419,7 @@ describe('Sensitive<T>', () => {
           configurable: false,
         });
       }
-      expect(JSON.stringify({ value })).toBe('{"value":"[Sensitive]"}');
+      expectCryptoError(() => JSON.stringify({ value }), 'CRYPTO_SENSITIVE_SERIALIZED');
       for (const text of forms(value)) expect(text).not.toContain(SENTINEL);
     }
   });
@@ -363,19 +449,36 @@ describe('Sensitive<T>', () => {
     }
   });
 
-  it('never shows the value in console or the JSON logger output', () => {
+  it('never shows the value in, nor crashes, the allowlist logger and its Nest adapter', () => {
+    const lines: string[] = [];
+    const logger = createLogger('trace', { write: (line: string) => void lines.push(line) });
+    const fields = { code: secret, tenantId: secret, phone: secret, cookie: buffer, err: secret };
+    expect(() => {
+      logger.info(LOG.requestFailed, fields as never);
+      logger.error(LOG.requestFailed, { err: buffer });
+      logger.warn(secret as never);
+      logger.write('info', buffer, secret);
+      logger.child({ requestId: secret, userId: buffer } as never).info(LOG.listening);
+      const nest = new NestLogger(logger);
+      nest.log(secret, 'CustomerService');
+      nest.error(buffer, secret, 'CustomerService');
+      nest.warn({ phone: secret });
+    }).not.toThrow();
+    expect(lines).toHaveLength(8);
+    const output = lines.join('');
+    expect(output).not.toContain(SENTINEL);
+    expect(output).not.toContain(Buffer.from(SENTINEL).toString('hex'));
+    expect(output).not.toContain('[Sensitive]'); // a Sensitive is dropped, or kept only as its type
+    const first = JSON.parse(lines[0]!) as Record<string, unknown>;
+    expect(first).toMatchObject({ err: { errorType: 'Sensitive' }, droppedFields: 4 });
+  });
+
+  it('never shows the value in console output', () => {
     const lines: string[] = [];
     const capture = (chunk: unknown) => {
       lines.push(String(chunk));
       return true;
     };
-    vi.spyOn(process.stdout, 'write').mockImplementation(capture);
-    vi.spyOn(process.stderr, 'write').mockImplementation(capture);
-    const logger = new ConsoleLogger({ json: true, logLevels: ['log', 'error', 'warn'] });
-    logger.log({ msg: 'customer', phone: secret, cookie: buffer });
-    logger.error(secret);
-    logger.warn(`phone ${secret as unknown as string}`);
-    logger.log(buffer, 'Crypto');
     // A real Console (Vitest intercepts the global one) writing into the same capture.
     const sink = new Writable({
       write(chunk: Buffer, _encoding, done) {
@@ -387,7 +490,7 @@ describe('Sensitive<T>', () => {
     console.log('%s', secret, { secret, buffer });
     console.error(buffer);
     console.dir({ secret }, { showHidden: true, depth: null });
-    expect(lines.length).toBeGreaterThanOrEqual(6);
+    expect(lines.length).toBeGreaterThanOrEqual(3);
     const output = lines.join('');
     expect(output).toContain('[Sensitive]');
     expect(output).not.toContain(SENTINEL);

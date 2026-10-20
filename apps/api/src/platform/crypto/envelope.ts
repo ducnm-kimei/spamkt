@@ -3,9 +3,18 @@
 //
 //   key_version (4 bytes, unsigned big-endian) || nonce (12 bytes, random) || ciphertext || tag (16)
 //
-// The additional authenticated data binds purpose, canonical tenant UUID and key_version, so an
-// envelope moved to another tenant, purpose or version header fails authentication. Errors carry a
-// stable code and a fixed message only: never plaintext, key material or an OpenSSL error/cause.
+// The additional authenticated data binds purpose, canonical tenant UUID, key_version and the
+// caller's `binding` (where the ciphertext is stored), so an envelope moved to another tenant,
+// purpose, version header, row or column fails authentication. Each AAD part is length-prefixed
+// (uint32 big-endian byte length || UTF-8 bytes), so no two different contexts encode alike.
+// Errors carry a stable code and a fixed message only: never plaintext, key material or an OpenSSL
+// error/cause.
+//
+// Binding convention: `<table>.<column>:<row id>`, e.g. `customers.allergy_note:<customer uuid>`,
+// `channel_accounts.session_enc:<account uuid>`, `tenant_encryption_keys.wrapped_dek:<key_version>`.
+// The scope is lower-case snake_case `table.column`; the row id is 1..128 printable ASCII
+// characters without spaces (a composite key joins its parts with `:`). The row id must be known
+// before the insert (UUID v7 generated in the app), since it is sealed into the envelope.
 import { createCipheriv, createDecipheriv, type DecipherGCM, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { MASTER_KEY_BYTES, MAX_MASTER_KEY_VERSION } from '../config/crypto.js';
@@ -38,6 +47,7 @@ const MESSAGES = {
   CRYPTO_MASTER_KEY_INVALID: 'the key provider returned an invalid master key or key check value',
   CRYPTO_TENANT_CONTEXT_MISMATCH: 'the tenant id does not match the tenant of the transaction',
   CRYPTO_TENANT_MISSING: 'the tenant of the transaction does not exist',
+  CRYPTO_SENSITIVE_SERIALIZED: 'a Sensitive value cannot be serialized; reveal() it explicitly',
 } as const;
 
 /** Stable `code`; the message is fixed per code and there is never a `cause`. */
@@ -51,12 +61,23 @@ export class CryptoError extends Error {
 // The int4 bound comes from MAX_MASTER_KEY_VERSION, the one shared constant; there is no shared
 // zod schema for it yet (config and the repository each wrap the same constant).
 const version = z.number().int().min(1).max(MAX_KEY_VERSION);
-const openContextSchema = z.object({ purpose: z.enum(['dek', 'data']), tenantId: tenantIdSchema });
+/** `<table>.<column>:<row id>`, see the binding convention above. */
+export const BINDING = /^[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}:[\x21-\x7e]{1,128}$/;
+const openContextSchema = z.object({
+  purpose: z.enum(['dek', 'data']),
+  tenantId: tenantIdSchema,
+  binding: z.string().regex(BINDING),
+});
 const sealContextSchema = openContextSchema.extend({ keyVersion: version });
 
-export interface SealContext {
+export interface OpenContext {
   purpose: EnvelopePurpose;
   tenantId: string;
+  /** Where the envelope is stored: `<table>.<column>:<row id>` (required, part of the AAD). */
+  binding: string;
+}
+
+export interface SealContext extends OpenContext {
   keyVersion: number;
 }
 
@@ -67,12 +88,21 @@ function parseContext<S extends z.ZodType>(schema: S, ctx: unknown): z.infer<S> 
   return parsed.data;
 }
 
-function aad(purpose: EnvelopePurpose, tenantId: string, keyVersion: number): Buffer {
-  // Validated fields with fixed alphabets (enum, UUID, digits) separated by NUL: unambiguous.
-  return Buffer.from(
-    `spamkt-envelope-v1\0${purpose}\0${tenantId.toLowerCase()}\0${keyVersion}`,
-    'utf8',
+/** Each part as uint32 big-endian byte length || UTF-8 bytes: an injective encoding of the list. */
+export function lengthPrefixed(parts: readonly string[]): Buffer {
+  return Buffer.concat(
+    parts.flatMap((part) => {
+      const bytes = Buffer.from(part, 'utf8');
+      const length = Buffer.alloc(4);
+      length.writeUInt32BE(bytes.length, 0);
+      return [length, bytes];
+    }),
   );
+}
+
+function aad({ purpose, tenantId, binding }: OpenContext, keyVersion: number): Buffer {
+  const parts = [purpose, tenantId.toLowerCase(), String(keyVersion), binding];
+  return lengthPrefixed(['spamkt-envelope-v1', ...parts]);
 }
 
 function assertKey(key: Buffer): void {
@@ -84,7 +114,8 @@ function assertKey(key: Buffer): void {
 /** Encrypts `plaintext` under `key` with a fresh random nonce. */
 export function seal(key: Buffer, ctx: SealContext, plaintext: Buffer): Buffer {
   assertKey(key);
-  const { purpose, tenantId, keyVersion } = parseContext(sealContextSchema, ctx);
+  const context = parseContext(sealContextSchema, ctx);
+  const { keyVersion } = context;
   if (!Buffer.isBuffer(plaintext) || plaintext.length > MAX_PLAINTEXT_BYTES) {
     throw new CryptoError('CRYPTO_INPUT_INVALID');
   }
@@ -95,7 +126,7 @@ export function seal(key: Buffer, ctx: SealContext, plaintext: Buffer): Buffer {
     const cipher = createCipheriv('aes-256-gcm', key, header.subarray(VERSION_BYTES), {
       authTagLength: TAG_BYTES,
     });
-    cipher.setAAD(aad(purpose, tenantId, keyVersion));
+    cipher.setAAD(aad(context, keyVersion));
     // One copy: GCM final() returns no bytes, but it must run before getAuthTag().
     const body = cipher.update(plaintext);
     const tail = cipher.final();
@@ -125,14 +156,15 @@ export function readKeyVersion(envelope: Buffer): number {
 }
 
 /**
- * Decrypts and authenticates an envelope sealed for `purpose` and `tenantId`; the version comes
- * from its header and is authenticated too. Any tampering, wrong key, tenant or purpose rejects
+ * Decrypts and authenticates an envelope sealed for `purpose`, `tenantId` and `binding`; the
+ * version comes from its header and is authenticated too. Any tampering, wrong key, tenant,
+ * purpose or binding (an envelope copied to another row or column) rejects
  * with CRYPTO_AUTH_FAILED and releases no plaintext. Any other cipher failure (setup, memory) is
  * CRYPTO_OPERATION_FAILED, so an operational fault never looks like tampered data.
  */
-export function open(key: Buffer, ctx: Omit<SealContext, 'keyVersion'>, envelope: Buffer): Buffer {
+export function open(key: Buffer, ctx: OpenContext, envelope: Buffer): Buffer {
   assertKey(key);
-  const { purpose, tenantId } = parseContext(openContextSchema, ctx);
+  const context = parseContext(openContextSchema, ctx);
   const keyVersion = readKeyVersion(envelope);
   const tagStart = envelope.length - TAG_BYTES;
   let update: Buffer;
@@ -146,7 +178,7 @@ export function open(key: Buffer, ctx: Omit<SealContext, 'keyVersion'>, envelope
         authTagLength: TAG_BYTES,
       },
     );
-    decipher.setAAD(aad(purpose, tenantId, keyVersion));
+    decipher.setAAD(aad(context, keyVersion));
     decipher.setAuthTag(envelope.subarray(tagStart));
     update = decipher.update(envelope.subarray(HEADER_BYTES, tagStart));
   } catch {
