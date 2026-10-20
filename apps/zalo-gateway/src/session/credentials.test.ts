@@ -1,0 +1,243 @@
+// Development credential files and the IPC that carries credentials: atomic 0600 writes, safe
+// per-account paths, scope checks, and credentials that never ride on a public status.
+import { lstat, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CredentialStoreError, DevCredentialStore, type ZaloCredentials } from './credentials.js';
+import { IpcError, parseChildMessage, parseSupervisorMessage } from './ipc.js';
+
+const T = '0199f000-0000-7000-8000-000000000001';
+const T2 = '0199f000-0000-7000-8000-000000000002';
+const A = '0199f000-0000-7000-8000-0000000000a1';
+const B = '0199f000-0000-7000-8000-0000000000b2';
+const SCOPE = { tenantId: T, channelAccountId: A };
+const CREDS: ZaloCredentials = {
+  imei: 'IMEI-SENTINEL',
+  userAgent: 'Mozilla/5.0 test',
+  cookie: [{ key: 'zpw_sek', value: 'COOKIE-SENTINEL', domain: 'chat.zalo.me' }],
+};
+const SECRETS = ['IMEI-SENTINEL', 'COOKIE-SENTINEL', 'zpw_sek'];
+
+let dataDir: string;
+let store: DevCredentialStore;
+const fileOf = (id: string) => join(dataDir, 'sessions', `${id}.json`);
+const mode = async (path: string) => (await stat(path)).mode & 0o777;
+
+async function rejection(promise: Promise<unknown>): Promise<CredentialStoreError> {
+  const err = await promise.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(CredentialStoreError);
+  const text = `${String(err)} ${JSON.stringify(err)} ${(err as Error).stack}`;
+  for (const s of [...SECRETS, dataDir]) expect(text).not.toContain(s);
+  // A cause is only ever a filesystem error: never the file contents (JSON parse errors quote them).
+  expect(String((err as Error).cause ?? '')).not.toMatch(/SENTINEL|zpw_sek/);
+  return err as CredentialStoreError;
+}
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), 'zalodata-'));
+  store = new DevCredentialStore(dataDir);
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+describe('DevCredentialStore', () => {
+  it('has nothing to load before the first QR login', async () => {
+    await expect(store.load(SCOPE)).resolves.toBeNull();
+  });
+
+  it('saves and loads per account, in a 0700 directory and 0600 files', async () => {
+    const other = { ...CREDS, imei: 'imei-b' };
+    await store.save(SCOPE, CREDS);
+    await store.save({ tenantId: T, channelAccountId: B }, other);
+    await expect(store.load(SCOPE)).resolves.toEqual(CREDS);
+    await expect(store.load({ tenantId: T, channelAccountId: B })).resolves.toEqual(other);
+    expect(await mode(join(dataDir, 'sessions'))).toBe(0o700);
+    expect(await mode(fileOf(A))).toBe(0o600);
+    expect(await mode(fileOf(B))).toBe(0o600);
+  });
+
+  it('is 0600 from creation even under a permissive umask', async () => {
+    const previous = process.umask(0);
+    try {
+      await store.save(SCOPE, CREDS);
+    } finally {
+      process.umask(previous);
+    }
+    expect(await mode(fileOf(A))).toBe(0o600);
+    expect(await mode(join(dataDir, 'sessions'))).toBe(0o700);
+  });
+
+  it('replaces atomically and leaves no temp file behind', async () => {
+    await store.save(SCOPE, CREDS);
+    const before = (await stat(fileOf(A))).ino;
+    await store.save(SCOPE, { ...CREDS, userAgent: 'agent-2' });
+    expect((await stat(fileOf(A))).ino).not.toBe(before); // a new file renamed over the old one
+    expect(await mode(fileOf(A))).toBe(0o600);
+    expect((await store.load(SCOPE))?.userAgent).toBe('agent-2');
+    expect(await readdir(join(dataDir, 'sessions'))).toEqual([`${A}.json`]);
+  });
+
+  it('tightens a hand-copied, world-readable file before reading it', async () => {
+    await store.save(SCOPE, CREDS);
+    const { chmod } = await import('node:fs/promises');
+    await chmod(fileOf(A), 0o644);
+    await expect(store.load(SCOPE)).resolves.toEqual(CREDS);
+    expect(await mode(fileOf(A))).toBe(0o600);
+  });
+
+  it.each([
+    ['a traversal id', { tenantId: T, channelAccountId: '../../etc/passwd' }],
+    ['a nested path', { tenantId: T, channelAccountId: `${A}/x` }],
+    ['an absolute path', { tenantId: T, channelAccountId: '/tmp/x' }],
+    ['a missing tenant', { channelAccountId: A }],
+  ])('refuses %s before touching the filesystem', async (_, scope) => {
+    const s = scope as typeof SCOPE;
+    expect((await rejection(store.save(s, CREDS))).code).toBe('CREDENTIALS_SCOPE_INVALID');
+    expect((await rejection(store.load(s))).code).toBe('CREDENTIALS_SCOPE_INVALID');
+    await expect(lstat(join(dataDir, 'sessions'))).rejects.toThrow();
+  });
+
+  it("refuses another tenant's file for the same account id", async () => {
+    await store.save(SCOPE, CREDS);
+    const err = await rejection(store.load({ tenantId: T2, channelAccountId: A }));
+    expect(err.code).toBe('CREDENTIALS_SCOPE_MISMATCH');
+  });
+
+  it.each([
+    ['malformed JSON', '{"credentials":{"imei":"IMEI-SENTINEL"'],
+    [
+      'an unknown shape',
+      JSON.stringify({ version: 1, ...SCOPE, credentials: { cookie: 'zpw_sek' } }),
+    ],
+    ['raw credentials without scope', JSON.stringify(CREDS)],
+  ])('rejects %s with a code only, never the contents', async (_, body) => {
+    await store.save(SCOPE, CREDS);
+    await writeFile(fileOf(A), body);
+    expect((await rejection(store.load(SCOPE))).code).toBe('CREDENTIALS_INVALID');
+  });
+
+  it('refuses to read through a symlink', async () => {
+    const elsewhere = join(dataDir, 'elsewhere.json');
+    await store.save(SCOPE, CREDS);
+    await writeFile(elsewhere, await readFile(fileOf(A)));
+    await rm(fileOf(A));
+    await symlink(elsewhere, fileOf(A));
+    const err = await rejection(store.load(SCOPE));
+    expect(err.code).toBe('CREDENTIALS_IO');
+    expect((err.cause as { code?: unknown }).code).toBe('ELOOP');
+  });
+
+  it('refuses invalid credentials without writing or echoing them', async () => {
+    const bad = { ...CREDS, extra: 'COOKIE-SENTINEL' } as ZaloCredentials;
+    expect((await rejection(store.save(SCOPE, bad))).code).toBe('CREDENTIALS_INVALID');
+    await expect(store.load(SCOPE)).resolves.toBeNull();
+  });
+
+  it('cleans up the temp file when the rename fails', async () => {
+    await store.save(SCOPE, CREDS);
+    await rm(fileOf(A));
+    await import('node:fs/promises').then(({ mkdir }) => mkdir(fileOf(A))); // rename onto a dir fails
+    expect((await rejection(store.save(SCOPE, CREDS))).code).toBe('CREDENTIALS_IO');
+    expect(await readdir(join(dataDir, 'sessions'))).toEqual([`${A}.json`]);
+  });
+});
+
+describe('session IPC', () => {
+  const NOW = '2026-10-20T03:00:00.000Z';
+  const status = {
+    ...SCOPE,
+    state: 'connected',
+    selfUid: null,
+    reason: null,
+    closeCode: null,
+    lastProbeAt: NOW,
+    at: NOW,
+  };
+  const account = { ...SCOPE, kind: 'zalo_personal' };
+
+  it('passes credentials to the child in the start message', () => {
+    const start = { type: 'start', ...SCOPE, account, credentials: CREDS };
+    expect(parseSupervisorMessage(start, SCOPE)).toEqual(start);
+    const qr = { type: 'start', ...SCOPE, account, credentials: null };
+    expect(parseSupervisorMessage(qr, SCOPE)).toEqual(qr);
+  });
+
+  it('accepts status, credentials and stop messages of the expected account', () => {
+    expect(parseChildMessage({ type: 'status', ...SCOPE, status }, SCOPE).type).toBe('status');
+    const saved = { type: 'credentials', ...SCOPE, credentials: CREDS };
+    expect(parseChildMessage(saved, SCOPE)).toEqual(saved);
+    expect(parseSupervisorMessage({ type: 'stop', ...SCOPE }, SCOPE).type).toBe('stop');
+  });
+
+  it.each([
+    ['credentials on a status message', { type: 'status', ...SCOPE, status, credentials: CREDS }],
+    [
+      'a cookie inside the status',
+      { type: 'status', ...SCOPE, status: { ...status, cookie: 'x' } },
+    ],
+    [
+      'connected without a probe answer',
+      { type: 'status', ...SCOPE, status: { ...status, lastProbeAt: null } },
+    ],
+    [
+      'credentials with extra keys',
+      { type: 'credentials', ...SCOPE, credentials: { ...CREDS, x: 1 } },
+    ],
+    ['an unknown type', { type: 'eval', ...SCOPE }],
+    ['no scope', { type: 'status', status }],
+    ['a string', 'COOKIE-SENTINEL'],
+  ])('rejects %s from a child', (_, raw) => {
+    expect(() => parseChildMessage(raw, SCOPE)).toThrow(new IpcError('IPC_INVALID'));
+  });
+
+  it.each([
+    ['envelope', { type: 'status', ...SCOPE, tenantId: T2, status }],
+    ['status', { type: 'status', ...SCOPE, status: { ...status, channelAccountId: B } }],
+    ['credentials', { type: 'credentials', tenantId: T, channelAccountId: B, credentials: CREDS }],
+  ])('rejects another account in the %s scope', (_, raw) => {
+    expect(() => parseChildMessage(raw, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
+  });
+
+  it("rejects a start or send for another tenant's account", () => {
+    const start = {
+      type: 'start',
+      ...SCOPE,
+      account: { ...account, tenantId: T2 },
+      credentials: null,
+    };
+    expect(() => parseSupervisorMessage(start, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
+    const command = {
+      tenantId: T,
+      channelAccountId: B,
+      externalMessageId: '0199f000-0000-7000-8000-0000000000d4',
+      origin: 'staff',
+      priority: 'manual',
+      threadType: 'user',
+      threadId: '123',
+      content: { type: 'text', text: 'Chào chị' },
+      quoteMsgId: null,
+    };
+    expect(() => parseSupervisorMessage({ type: 'send', ...SCOPE, command }, SCOPE)).toThrow(
+      new IpcError('IPC_SCOPE_MISMATCH'),
+    );
+    const own = { type: 'send', ...SCOPE, command: { ...command, channelAccountId: A } };
+    expect(parseSupervisorMessage(own, SCOPE).type).toBe('send');
+  });
+
+  it('never echoes the rejected message', () => {
+    try {
+      parseChildMessage({ type: 'status', ...SCOPE, status, credentials: CREDS }, SCOPE);
+    } catch (err) {
+      const text = `${String(err)} ${JSON.stringify(err)}`;
+      for (const s of SECRETS) expect(text).not.toContain(s);
+      return;
+    }
+    throw new Error('expected an IpcError');
+  });
+});
