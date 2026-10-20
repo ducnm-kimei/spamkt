@@ -222,7 +222,7 @@ describe('normalizeMessage: unknown and malformed content', () => {
     expect(ok(raw({ msgType: 'chat.photo', content: 'not an object' })).supported).toBe(false);
   });
 
-  it('drops non-http(s) URLs instead of passing them on', () => {
+  it('drops non-http(s) URLs instead of passing them on, and flags the loss', () => {
     const { event, truncated } = ok(
       raw({
         msgType: 'chat.photo',
@@ -230,7 +230,7 @@ describe('normalizeMessage: unknown and malformed content', () => {
       }),
     );
     expect(event.attachment).toMatchObject({ href: null, thumb: null, description: 'Ảnh' });
-    expect(truncated).toBe(false);
+    expect(truncated).toBe(true);
   });
 
   it('keeps a message with a missing or invalid ts: ts is null, receivedAt orders it', () => {
@@ -356,6 +356,16 @@ describe('length caps: by code point, never silent', () => {
     expect(truncated).toBe(true);
   });
 
+  it.each(['zalo://open/123', 'tel:0900000000', '/relative/file.jpg', 42])(
+    'a non-http(s) URL %j is dropped and flagged',
+    (href) => {
+      const content = { href, thumb: `${CDN}/t.jpg` };
+      const { event, truncated } = ok(raw({ msgType: 'chat.photo', content }));
+      expect(event.attachment).toMatchObject({ href: null, thumb: `${CDN}/t.jpg` });
+      expect(truncated).toBe(true);
+    },
+  );
+
   it('a long caption is cut by code point and flagged', () => {
     const { event, truncated } = ok(
       raw({
@@ -464,11 +474,29 @@ describe('normalizeMessage: ids, threads, direction and quotes', () => {
   it.each([
     ['missing isSelf, no selfUid', undefined, { uidFrom: SPA }, {}],
     ['non-boolean isSelf, no selfUid', 'yes', {}, {}],
-    ['numeric isSelf, null selfUid', 1, {}, { selfUid: null }],
+    ['numeric isSelf, null selfUid', 2, {}, { selfUid: null }],
     ['missing isSelf, no sender', undefined, { uidFrom: undefined }, { selfUid: SPA }],
   ])('never guesses customer for %s: rejects for the dead-letter', (_, isSelf, data, extra) => {
     const input = { ...raw(data), isSelf } as unknown as RawZcaMessage;
     expect(normalize(input, extra)).toEqual({ ok: false, reason: 'missing_self_flag' });
+  });
+
+  it.each([
+    [true, 'outbound'],
+    [1, 'outbound'],
+    ['1', 'outbound'],
+    ['true', 'outbound'],
+    [' TRUE ', 'outbound'],
+    [false, 'inbound'],
+    [0, 'inbound'],
+    ['0', 'inbound'],
+    ['false', 'inbound'],
+  ] as const)('isSelf %j is read like a recall flag and wins over selfUid', (isSelf, direction) => {
+    // selfUid points the other way, so only the explicit flag can produce `direction`.
+    const uidFrom = direction === 'outbound' ? CUSTOMER : SPA;
+    const input = { ...raw({ uidFrom }), isSelf } as unknown as RawZcaMessage;
+    expect(ok(input, { selfUid: SPA }).event.direction).toBe(direction);
+    expect(ok(input).event.direction).toBe(direction); // no selfUid needed either
   });
 
   it('a quote carries the globalMsgId of the quoted message', () => {
@@ -602,5 +630,46 @@ describe('normalizeUndo (recall)', () => {
       ok: false,
       reason: 'missing_recalled_msg_id',
     });
+  });
+});
+
+describe('unserializable params never throw: dropped and flagged', () => {
+  const circular: Record<string, unknown> = { a: 1 };
+  circular.self = circular;
+  const throwingToJSON = {
+    toJSON() {
+      throw new Error('boom');
+    },
+  };
+  it.each([
+    ['BigInt', { size: 10n }],
+    ['circular', circular],
+    ['throwing toJSON', throwingToJSON],
+  ])('media params: %s', (_, params) => {
+    const content = { href: `${CDN}/x`, params };
+    let result: ReturnType<typeof normalize> | undefined;
+    expect(() => (result = normalize(raw({ msgType: 'chat.photo', content })))).not.toThrow();
+    if (!result?.ok) throw new Error('expected ok');
+    expect(result.event.attachment).toMatchObject({ href: `${CDN}/x`, params: null });
+    expect(result.truncated).toBe(true);
+  });
+
+  it.each([
+    ['BigInt', { id: 10n }],
+    ['throwing toJSON', { id: throwingToJSON }],
+    ['circular', { catId: circular }],
+  ])('sticker ids: %s → unsupported, message kept', (_, content) => {
+    const result = ok(raw({ msgType: 'chat.sticker', content }));
+    expect(result).toMatchObject({ supported: false, truncated: true });
+    expect(result.event.attachment).toBeNull();
+    expect(result.event.msgType).toBe('chat.sticker');
+  });
+});
+
+describe('a sticker without catalogue ids', () => {
+  it.each([{}, { id: null, catId: undefined }, { other: 1 }])('%j is unsupported', (content) => {
+    const result = ok(raw({ msgType: 'chat.sticker', content }));
+    expect(result).toMatchObject({ supported: false, truncated: false });
+    expect(result.event.attachment).toBeNull();
   });
 });

@@ -5,6 +5,7 @@ import {
   inboundMessageSchema,
   inboundRecallSchema,
   UNKNOWN_MSG_TYPE,
+  zcaFlag,
   type AccountScope,
   type Attachment,
   type InboundMessage,
@@ -57,9 +58,9 @@ export type NormalizeRejection =
   | 'missing_self_flag'
   | 'schema_mismatch';
 
-// `supported: false` = msgType kept but not interpreted. `truncated: true` = some content was longer
-// than the shared contract keeps (text or a caption cut, a URL or params dropped); the raw payload in
-// the durable stream still has it. `ok: false` is never a silent drop: the caller dead-letters it.
+// `supported: false` = msgType kept but not interpreted. `truncated: true` = some content was cut or
+// dropped (over the shared cap, a non-http(s) URL, params that cannot be serialized); the raw payload
+// in the durable stream still has it. `ok: false` is never a silent drop: the caller dead-letters it.
 export type NormalizeResult<T> =
   | { ok: true; event: T; supported: boolean; truncated: boolean }
   | { ok: false; reason: NormalizeRejection };
@@ -113,18 +114,27 @@ function bounded() {
       if (longerThan(value, max)) b.truncated = true;
       return value;
     },
-    /** Only absolute http(s) URLs (javascript:, relative, garbage → null); over-long → dropped. */
+    /** Only absolute http(s) URLs; any other (zalo:, tel:, relative, garbage) or over-long → dropped. */
     url(value: unknown): string | null {
-      if (typeof value !== 'string' || value.length === 0) return null;
-      const url = URL.parse(value);
-      if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) return null;
-      return b.fits(url.href);
+      if (value === undefined || value === null || value === '') return null;
+      const url = typeof value === 'string' ? URL.parse(value) : null;
+      if (url && (url.protocol === 'https:' || url.protocol === 'http:')) return b.fits(url.href);
+      return b.drop();
     },
-    /** Opaque JSON string; over-long → dropped (cut JSON is unreadable). */
+    /** Opaque JSON string; over-long or unserializable (BigInt, cycle, throwing toJSON) → dropped. */
     params(value: unknown): string | null {
       if (value === undefined || value === null || value === '') return null;
-      const params: unknown = typeof value === 'string' ? value : JSON.stringify(value);
-      return typeof params === 'string' ? b.fits(params) : null;
+      let params: unknown = value;
+      try {
+        if (typeof value !== 'string') params = JSON.stringify(value);
+      } catch {
+        return b.drop();
+      }
+      return typeof params === 'string' ? b.fits(params) : b.drop();
+    },
+    drop(): null {
+      b.truncated = true;
+      return null;
     },
     fits(value: string): string | null {
       if (!longerThan(value, MAX_META)) return value;
@@ -147,8 +157,11 @@ function mapContent(msgType: string, content: unknown, b: Bounded): Content {
   }
   if (!isRecord(content)) return UNSUPPORTED;
   if (msgType === 'chat.sticker') {
-    // A sticker has no CDN link of its own, only catalogue ids.
-    const params = b.params({ id: content.id, catId: content.catId, type: content.type });
+    // A sticker has no CDN link of its own, only catalogue ids; without any it is not a sticker.
+    const ids = { id: content.id, catId: content.catId, type: content.type };
+    if (Object.values(ids).every((v) => v === undefined || v === null)) return UNSUPPORTED;
+    const params = b.params(ids);
+    if (!params) return UNSUPPORTED;
     const attachment = { href: null, thumb: null, description: null, params };
     return { text: null, attachment, supported: true };
   }
@@ -232,8 +245,8 @@ function result<T>(
 /**
  * Normalizes a `message` or `old_messages` item; `receivedAt` is the gateway's UTC receive time of
  * this event. `origin` is provisional: `customer` for inbound, `other_device` for a self echo until
- * the echo correlator matches one of our sends. An explicit boolean `isSelf` wins (a stale selfUid
- * never overrides it); without one the sender is compared with `selfUid`, and when that is
+ * the echo correlator matches one of our sends. An explicit zca flag `isSelf` (same parsing as
+ * recalls: true/false, 1/0, '1'/'0', 'true'/'false') wins (a stale selfUid never overrides it); without one the sender is compared with `selfUid`, and when that is
  * impossible the message rejects (`missing_self_flag`) instead of making the spa its own customer.
  */
 export function normalizeMessage(
@@ -244,8 +257,8 @@ export function normalizeMessage(
   const head = envelope(scope, raw, receivedAt);
   if (typeof head === 'string') return { ok: false, reason: head };
   const { fields, d } = head;
-  let isSelf = head.raw.isSelf;
-  if (typeof isSelf !== 'boolean') {
+  let isSelf = zcaFlag.parse(head.raw.isSelf);
+  if (isSelf === null) {
     const selfUid = toId(scope.selfUid);
     if (!selfUid || !fields.senderUid) return { ok: false, reason: 'missing_self_flag' };
     isSelf = fields.senderUid === selfUid;

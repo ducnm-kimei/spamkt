@@ -188,7 +188,7 @@ export const inboundMessageSchema = messageByOrigin.transform((m): InboundMessag
 );
 
 /** zca boolean flag: true/false, 1/0, '1'/'0', 'true'/'false' in any case; anything else → null. */
-const zcaFlag = z.unknown().transform((v) => {
+export const zcaFlag = z.unknown().transform((v) => {
   const t = typeof v === 'string' ? v.trim().toLowerCase() : v;
   if (t === true || t === 1 || t === '1' || t === 'true') return true;
   if (t === false || t === 0 || t === '0' || t === 'false') return false;
