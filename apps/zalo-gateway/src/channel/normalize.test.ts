@@ -19,6 +19,8 @@ const scope = {
   receivedAt: RECEIVED_AT,
 };
 const CDN = 'https://cdn.example.test/media';
+// A 19-digit Zalo uid parsed as a JS number: already rounded (…800), so it must never become an id.
+const UNSAFE_UID = Number('1234567890123456789');
 
 function raw(
   overrides: Partial<RawZcaMessage['data']> = {},
@@ -233,6 +235,12 @@ describe('normalizeMessage: unknown and malformed content', () => {
     ['missing msgId', raw({ msgId: undefined }), 'missing_msg_id'],
     ['empty msgId', raw({ msgId: '  ' }), 'missing_msg_id'],
     ['missing thread', raw({}, { threadId: '' }), 'missing_thread_id'],
+    ['unsafe numeric msgId', raw({ msgId: UNSAFE_UID }), 'missing_msg_id'],
+    ['fractional msgId', raw({ msgId: 1.5 }), 'missing_msg_id'],
+    ['negative msgId', raw({ msgId: -1 }), 'missing_msg_id'],
+    ['unsafe numeric thread', raw({}, { threadId: UNSAFE_UID }), 'missing_thread_id'],
+    ['missing thread type', raw({}, { type: undefined }), 'missing_thread_type'],
+    ['unknown thread type', raw({}, { type: 2 }), 'missing_thread_type'],
   ])('rejects %s with a stable code and no payload text', (_, input, reason) => {
     const result = normalizeMessage(scope, input);
     expect(result).toEqual({ ok: false, reason });
@@ -263,6 +271,13 @@ describe('normalizeMessage: ids, threads, direction and quotes', () => {
     expect(ok(raw({ ts: TS_MS })).event.ts).toBe(TS_ISO);
   });
 
+  it('never stringifies an inexact numeric id: optional ids become null', () => {
+    for (const id of [UNSAFE_UID, 1.5, -1]) {
+      const { event } = ok(raw({ cliMsgId: id, uidFrom: id, quote: { globalMsgId: id } }));
+      expect(event).toMatchObject({ cliMsgId: null, senderUid: null, quoteMsgId: null });
+    }
+  });
+
   it('maps an empty cliMsgId and a missing display name to null', () => {
     const { event } = ok(raw({ cliMsgId: '', dName: undefined }));
     expect(event.cliMsgId).toBeNull();
@@ -277,6 +292,11 @@ describe('normalizeMessage: ids, threads, direction and quotes', () => {
       threadType,
       threadId: 'thread-9',
     });
+  });
+
+  it('without a ThreadType, isGroup decides the thread kind (same rule as recalls)', () => {
+    expect(ok(raw({}, { type: undefined, isGroup: true })).event.threadType).toBe('group');
+    expect(ok(raw({}, { type: undefined, isGroup: false })).event.threadType).toBe('user');
   });
 
   it('a self-sent message (selfListen) is outbound with provisional origin other_device', () => {
@@ -365,6 +385,13 @@ describe('normalizeUndo (recall)', () => {
       const result = normalizeUndo(scope, undo(envelope));
       expect(result.ok && result.event.threadType).toBe('group');
     }
+  });
+
+  it('rejects a recall whose thread kind is unknown instead of guessing user', () => {
+    expect(normalizeUndo(scope, undo({ type: undefined }))).toEqual({
+      ok: false,
+      reason: 'missing_thread_type',
+    });
   });
 
   it('rejects a recall without the original msgId', () => {

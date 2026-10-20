@@ -1,9 +1,8 @@
-// Raw zca-js listener payload → shared InboundEvent (CLAUDE.md invariants 4, 5, 7; ADR 0001).
-// Pure: no SDK import, no I/O, no logging; mapping follows docs/research/zca-spike/src/main.ts.
-// Never drops silently (invariant 4): an unmapped type or a bad cosmetic field degrades to null or
-// `unknown`; only a missing identity field rejects, and the caller then keeps the raw payload (the
-// ingestion stream of S0-10f stores it before normalizing) and dead-letters it under that reason.
+// Raw zca-js payload → shared InboundEvent (invariants 4, 5, 7; ADR 0001). Pure: no SDK, no I/O, no
+// logging. Never drops silently (invariant 4): a bad cosmetic field degrades to null or `unknown`;
+// only a missing identity field rejects, and the caller dead-letters the stored raw payload.
 import {
+  externalIdSchema,
   inboundMessageSchema,
   inboundRecallSchema,
   UNKNOWN_MSG_TYPE,
@@ -18,7 +17,8 @@ type RawId = string | number;
 /** The subset of a zca-js 2.2.0 `Message` (`message`, `old_messages` items) we read. */
 export interface RawZcaMessage {
   /** zca-js `ThreadType`: 0 = user, 1 = group. */
-  type: number;
+  type?: number;
+  isGroup?: boolean;
   threadId: RawId;
   isSelf: boolean;
   data: {
@@ -34,11 +34,7 @@ export interface RawZcaMessage {
 }
 
 /** The subset of a zca-js 2.2.0 `Undo` (`undo` listener event) we read. */
-export interface RawZcaUndo {
-  type?: number;
-  isGroup?: boolean;
-  threadId: RawId;
-  isSelf: boolean;
+export interface RawZcaUndo extends Omit<RawZcaMessage, 'data'> {
   data: Pick<RawZcaMessage['data'], 'msgId' | 'uidFrom' | 'ts'> & {
     content?: { globalMsgId?: RawId; cliMsgId?: RawId } | null;
   };
@@ -49,34 +45,29 @@ export type NormalizeScope = Pick<AccountScope, 'tenantId' | 'channelAccountId'>
   receivedAt: string;
 };
 
-// Stable machine codes, safe to log, never payload text. Only identity and scope fields reject: a
-// missing sender, name, type, content or ts degrades to null or `unknown`.
+// Stable machine codes, safe to log, never payload text. Only identity and scope fields reject.
 export type NormalizeRejection =
-  'missing_msg_id' | 'missing_thread_id' | 'missing_recalled_msg_id' | 'schema_mismatch';
+  | 'missing_msg_id'
+  | 'missing_thread_id'
+  | 'missing_thread_type'
+  | 'missing_recalled_msg_id'
+  | 'schema_mismatch';
 
-/**
- * `supported: false` = a msgType we do not interpret, kept with its type but no text/attachment.
- * `ok: false` is never a silent drop: the caller must dead-letter the raw payload with `reason`.
- */
+// `supported: false` = msgType kept but not interpreted. `ok: false` is never a silent drop: the
+// caller dead-letters the raw payload with `reason`.
 export type NormalizeResult<T> =
   { ok: true; event: T; supported: boolean } | { ok: false; reason: NormalizeRejection };
 
+const MEDIA = ['chat.photo', 'chat.video.msg', 'share.file', 'chat.voice', 'chat.recommended'];
+const MEDIA_TYPES = new Set<string>(MEDIA);
 /** Message types seen in the spike (REPORT.md item 2), plus link previews (`chat.recommended`). */
-export const SUPPORTED_MSG_TYPES = [
-  'webchat',
-  'chat.sticker',
-  'chat.photo',
-  'chat.video.msg',
-  'share.file',
-  'chat.voice',
-  'chat.recommended',
-] as const;
-const MEDIA_TYPES = new Set<string>(SUPPORTED_MSG_TYPES.slice(2));
+export const SUPPORTED_MSG_TYPES = ['webchat', 'chat.sticker', ...MEDIA] as const;
 
+/** A number is an id only when exact: a 19-digit uid as a JS number has already lost digits. */
 function toId(value: unknown): string | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-  const id = typeof value === 'string' ? value.trim() : '';
-  return id.length > 0 && id.length <= 128 ? id : null;
+  const exact = typeof value !== 'number' || (Number.isSafeInteger(value) && value >= 0);
+  const parsed = externalIdSchema.safeParse(typeof value === 'number' ? String(value) : value);
+  return exact && parsed.success ? parsed.data : null;
 }
 
 function toUtc(value: unknown): string | null {
@@ -86,8 +77,8 @@ function toUtc(value: unknown): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-function toText(value: unknown, max = 10_000): string | null {
-  return typeof value === 'string' && value.length > 0 ? value.slice(0, max) : null;
+function toText(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value.slice(0, 10_000) : null;
 }
 
 /** Only absolute http(s) URLs survive; anything else (javascript:, relative, garbage) is dropped. */
@@ -141,19 +132,21 @@ function mapContent(msgType: string, content: unknown): Content {
   };
 }
 
-type Envelope = Pick<InboundMessage, 'externalEventId' | 'threadId' | 'senderUid' | 'ts'>;
-
 /** Identity fields every event needs; the first missing one is the rejection reason. */
 function envelope(
-  threadId: unknown,
+  raw: Pick<RawZcaMessage, 'type' | 'isGroup' | 'threadId'>,
   d: { msgId?: unknown; uidFrom?: unknown; ts?: unknown },
-): Envelope | NormalizeRejection {
+): Record<string, unknown> | NormalizeRejection {
   const externalEventId = toId(d.msgId);
   if (!externalEventId) return 'missing_msg_id';
-  const thread = toId(threadId);
-  if (!thread) return 'missing_thread_id';
+  const threadId = toId(raw.threadId);
+  if (!threadId) return 'missing_thread_id';
+  // An unknown thread kind never defaults to 'user': a group would become a fake 1-1 customer.
+  const group = raw.type === 1 || raw.isGroup === true;
+  if (!group && raw.type !== 0 && raw.isGroup !== false) return 'missing_thread_type';
+  const threadType = group ? 'group' : 'user';
   // A missing or invalid provider ts is null: the event is ordered by `ts ?? receivedAt`.
-  return { externalEventId, threadId: thread, senderUid: toId(d.uidFrom), ts: toUtc(d.ts) };
+  return { externalEventId, threadId, threadType, senderUid: toId(d.uidFrom), ts: toUtc(d.ts) };
 }
 
 function result<T>(
@@ -175,7 +168,7 @@ export function normalizeMessage(
   raw: RawZcaMessage,
 ): NormalizeResult<InboundMessage> {
   const d = isRecord(raw.data) ? raw.data : {};
-  const env = envelope(raw.threadId, d);
+  const env = envelope(raw, d);
   if (typeof env === 'string') return { ok: false, reason: env };
 
   const rawType = typeof d.msgType === 'string' ? d.msgType.trim().slice(0, 64) : '';
@@ -187,8 +180,7 @@ export function normalizeMessage(
     ...scope,
     ...env,
     cliMsgId: toId(d.cliMsgId),
-    threadType: raw.type === 1 ? 'group' : 'user',
-    senderName: toText(d.dName, 256),
+    senderName: d.dName,
     direction: isSelf ? 'outbound' : 'inbound',
     origin: isSelf ? 'other_device' : 'customer',
     externalMessageId: null,
@@ -206,7 +198,7 @@ export function normalizeUndo(
   raw: RawZcaUndo,
 ): NormalizeResult<InboundRecall> {
   const d = isRecord(raw.data) ? raw.data : {};
-  const env = envelope(raw.threadId, d);
+  const env = envelope(raw, d);
   if (typeof env === 'string') return { ok: false, reason: env };
 
   const recalledMsgId = isRecord(d.content) ? toId(d.content.globalMsgId) : null;
@@ -217,7 +209,6 @@ export function normalizeUndo(
     ...scope,
     ...env,
     recalledMsgId,
-    threadType: raw.type === 1 || raw.isGroup === true ? 'group' : 'user',
     isSelf: raw.isSelf === true,
   });
   return result(parsed, true);

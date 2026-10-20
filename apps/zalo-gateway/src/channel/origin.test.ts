@@ -45,8 +45,10 @@ const send = (
   externalMessageId = SEND_1,
   channelAccountId = ACCOUNT_A,
   origin: PendingSend['origin'] = 'staff',
+  threadId = 'uid-customer-1',
 ): PendingSend => ({
   channelAccountId,
+  threadId,
   externalMessageId,
   origin,
 });
@@ -83,12 +85,41 @@ describe('EchoCorrelator', () => {
     ]);
   });
 
-  it('matches by cliMsgId when the echo carries it', () => {
+  it('falls back to cliMsgId only when the send returned no msgId', () => {
     correlator.begin(send());
     expect(correlator.accept(msg('m-echo', { cliMsgId: 'cli-1' }))).toEqual([]);
-    expect(origins(correlator.complete(send(), { msgId: 'm-other', cliMsgId: 'cli-1' }))).toEqual([
+    expect(origins(correlator.complete(send(), { msgId: null, cliMsgId: 'cli-1' }))).toEqual([
       ['m-echo', 'staff', SEND_1],
     ]);
+  });
+
+  it('a cliMsgId hit with a different msgId than our send returned is not ours', () => {
+    correlator.begin(send());
+    expect(correlator.accept(msg('m-phone', { cliMsgId: 'cli-1' }))).toEqual([]);
+    expect(origins(correlator.complete(send(), { msgId: 'm-1', cliMsgId: 'cli-1' }))).toEqual([
+      ['m-phone', 'other_device', null],
+    ]);
+    expect(origins(correlator.accept(msg('m-1', { cliMsgId: 'cli-1' })))).toEqual([
+      ['m-1', 'staff', SEND_1],
+    ]);
+  });
+
+  it('a send in flight to another thread does not hold self messages of this thread', () => {
+    correlator.begin(send(SEND_1, ACCOUNT_A, 'campaign', 'uid-customer-2'));
+    expect(origins(correlator.accept(msg('m-phone')))).toEqual([['m-phone', 'other_device', null]]);
+    expect(correlator.accept(msg('m-1', { threadId: 'uid-customer-2' }))).toEqual([]);
+  });
+
+  it('drain() releases every held message unmatched, e.g. before shutdown', () => {
+    correlator.begin(send());
+    expect(correlator.accept(msg('h-1'))).toEqual([]);
+    expect(correlator.accept(msg('h-2'))).toEqual([]);
+    expect(origins(correlator.drain())).toEqual([
+      ['h-1', 'other_device', null],
+      ['h-2', 'other_device', null],
+    ]);
+    expect(correlator.heldCount).toBe(0);
+    expect(origins(correlator.complete(send(), { msgId: 'h-1' }))).toEqual([]);
   });
 
   it('never matches a msgId against a cliMsgId', () => {
@@ -198,19 +229,14 @@ describe('EchoCorrelator', () => {
       const collect = (out: InboundMessage[]) => emitted.push(...out);
       const small = new EchoCorrelator({ now: () => clock, maxEntries: 2 });
 
-      // Echo after msgId (staff), echo before msgId (campaign), cliMsgId match.
+      // Echo after msgId (staff), echo before msgId (campaign), unrelated cliMsgId.
       small.begin(send(SEND_1));
       collect(small.complete(send(SEND_1), { msgId: 'm-after' }));
       collect(small.accept(msg('m-after')));
       small.begin(send(SEND_2, ACCOUNT_A, 'campaign'));
       collect(small.accept(msg('m-before')));
       collect(small.accept(msg('m-cli', { cliMsgId: 'cli-1' })));
-      collect(
-        small.complete(send(SEND_2, ACCOUNT_A, 'campaign'), {
-          msgId: 'm-before',
-          cliMsgId: 'cli-1',
-        }),
-      );
+      collect(small.complete(send(SEND_2, ACCOUNT_A, 'campaign'), { msgId: 'm-before' }));
       // Phone message, failed send, hold overflow, hold expiry, other account, inbound customer.
       collect(small.accept(msg('m-phone')));
       small.begin(send(SEND_1));
@@ -251,7 +277,6 @@ describe('EchoCorrelator', () => {
       expect(origins(emitted.filter((m) => m.externalMessageId !== null))).toEqual([
         ['m-after', 'staff', SEND_1],
         ['m-before', 'campaign', SEND_2],
-        ['m-cli', 'campaign', SEND_2],
       ]);
     });
 
