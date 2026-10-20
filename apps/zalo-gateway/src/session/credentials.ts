@@ -3,7 +3,7 @@
 // ZALO_CREDENTIALS_KEY_FILE key (credential-key.ts; none configured: load() finds nothing, save()
 // refuses), written atomically and durably, read only as a small, regular, owner-only, non-symlink
 // file bound to its tenant; errors never carry contents. A legacy plaintext <id>.json (from before
-// encryption) is never read: load() and save() delete it.
+// encryption) is never read: load() deletes it even without a key, and save() deletes it.
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
@@ -173,15 +173,17 @@ export class DevCredentialStore {
 
   /**
    * The saved credentials of `scope`, or null (QR login follows): none saved, or no key configured.
-   * A configured key that is missing, invalid or unreadable throws its code.
+   * A configured key that is missing, invalid or unreadable throws its code. A legacy plaintext
+   * <id>.json is deleted first, with or without a key; a missing sessions/ is never created.
    */
   async load(scope: CredentialScope): Promise<ZaloCredentials | null> {
     const { scope: valid, path, legacy } = this.#resolve(scope);
+    const dirExists = await this.#dirExists();
+    if (dirExists) await removeLegacy(legacy);
     if (!this.#keys.configured) return null;
     const key = this.#key();
     try {
-      if (!(await this.#dirExists())) return null;
-      await removeLegacy(legacy);
+      if (!dirExists) return null;
       const sealed = await readSafely(path);
       if (sealed === null) return null;
       const plaintext = openCredentials(key, valid, sealed);

@@ -413,6 +413,22 @@ describe('DevCredentialStore encryption', () => {
     expect(await allFiles(dataDir)).toEqual([fileOf(A)]);
   });
 
+  it('deletes a legacy plaintext <id>.json on load even with no key configured', async () => {
+    const none = new DevCredentialStore(dataDir, fileKeyProvider(null));
+    await expect(none.load(SCOPE)).resolves.toBeNull(); // no sessions/: nothing created
+    await expect(lstat(join(dataDir, 'sessions'))).rejects.toThrow();
+    await mkdir(join(dataDir, 'sessions'), { mode: 0o700 });
+    await writeFile(legacyOf(A), legacyBody, { mode: 0o600 });
+    await expect(none.load(SCOPE)).resolves.toBeNull();
+    expect(await allFiles(dataDir)).toEqual([]);
+    const target = join(dataDir, 'target');
+    await writeFile(target, 'keep');
+    await symlink(target, legacyOf(A));
+    await expect(none.load(SCOPE)).resolves.toBeNull();
+    await expect(lstat(legacyOf(A))).rejects.toThrow();
+    expect(await readFile(target, 'utf8')).toBe('keep');
+  });
+
   it('deletes a legacy plaintext <id>.json on save; no plaintext remains', async () => {
     await mkdir(join(dataDir, 'sessions'), { mode: 0o700 });
     await writeFile(legacyOf(A), legacyBody, { mode: 0o644 });
