@@ -19,7 +19,9 @@
 // CRYPTO_MASTER_KEY_FILE (crypto.ts). main() loads the configuration exactly once and passes the
 // ApiConfig down; loading process.env a second time in the same process is unsupported (a dev/test
 // process would then fall back to the dev key, and production never had an inline key to lose).
+// LOG_LEVEL: fatal | error | warn | info | debug | trace | silent (any case; default info).
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
+import { LOG_LEVELS, type LogLevel } from '@spamkt/logger';
 import { type ApiCryptoConfig, parseCryptoConfig } from './crypto.js';
 import { DatabaseConfigError, loadAppDatabaseConfig } from './database.js';
 
@@ -42,6 +44,8 @@ export interface ApiDatabaseConfig {
 
 export interface ApiConfig {
   readonly nodeEnv: NodeEnv;
+  /** Minimum level of the API logs. */
+  readonly logLevel: LogLevel;
   /** spa_app connection settings (RLS applies); never the migrator's. */
   readonly database: ApiDatabaseConfig;
   /** Master key for envelope encryption; read it through platform/crypto's KeyProvider. */
@@ -54,7 +58,7 @@ export function processEnv(): Env {
 }
 
 /** Non-secret defaults for every environment. */
-const DEFAULTS: Env = { DB_PORT: '5432', DB_USER: 'spa_app' };
+const DEFAULTS: Env = { DB_PORT: '5432', DB_USER: 'spa_app', LOG_LEVEL: 'info' };
 /** Where the database lives in the dev stack: only for an explicit NODE_ENV=development or test. */
 const DEV_DEFAULTS: Env = { DB_HOST: 'postgres', DB_NAME: 'spamkt' };
 
@@ -137,10 +141,12 @@ function parseApiConfig(env: Env): ApiConfig {
     missing.push(...keyConfig.missing);
     invalid.push(...keyConfig.invalid);
   }
-  if (database === undefined || !keyConfig.ok) {
+  const logLevel = LOG_LEVELS.find((level) => level === effective.LOG_LEVEL?.toLowerCase());
+  if (logLevel === undefined) invalid.push('LOG_LEVEL');
+  if (database === undefined || !keyConfig.ok || logLevel === undefined) {
     throw new ConfigError(missing, invalid, keyConfig.ok ? {} : keyConfig.reasons);
   }
-  return Object.freeze({ nodeEnv, database, crypto: keyConfig.value });
+  return Object.freeze({ nodeEnv, logLevel, database, crypto: keyConfig.value });
 }
 
 export const API_CONFIG = Symbol('API_CONFIG');
