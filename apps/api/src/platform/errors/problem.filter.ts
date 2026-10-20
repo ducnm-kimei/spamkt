@@ -1,7 +1,8 @@
-// Every API error is an RFC 9457 problem (definition-of-done §4) with a stable `code`: an explicit
-// business code (`new ConflictException({ code: 'SLOT_TAKEN', detail })`) or one from the status.
-// `detail` only accompanies such a code on a 4xx; framework messages, stacks, SQL and 5xx messages
-// are never sent. Unknown errors are 500 INTERNAL_ERROR, logged server side (type and code).
+// Every API error is an RFC 9457 problem (definition-of-done §4) with a stable `code`: a business
+// code from the app's own AppException (`new AppException(409, 'SLOT_TAKEN', detail)`) or one from
+// the status. `detail` only accompanies such a code on a 4xx; framework messages, stacks, SQL, 5xx
+// messages and any other error's code/detail/body are never sent. Unknown errors are 500
+// INTERNAL_ERROR, logged server side (type and code).
 import { STATUS_CODES } from 'node:http';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
 import type { Request, Response } from 'express';
@@ -33,33 +34,45 @@ const BODY_PARSER_TYPES = new Set<unknown>([
   ...['request.size.invalid', 'stream.encoding.set', 'stream.not.readable'],
 ]);
 
+/** The app's own error: the only source of a business `code` (and a 4xx `detail`) for clients. */
+export class AppException extends HttpException {
+  constructor(
+    status: number,
+    readonly code: string,
+    readonly detail?: string,
+  ) {
+    super({ code }, status);
+  }
+}
+
 function classify(error: unknown): Classified {
   // withTenant: DB_CLOSED (shutting down) → 503; TX_*/TENANT_* → 500, their code in the log only.
   if (error instanceof DbAccessError) return { status: error.code === 'DB_CLOSED' ? 503 : 500 };
-  if (error instanceof HttpException) {
+  if (error instanceof AppException) {
+    const { code, detail } = error;
     const status = error.getStatus();
-    const body = error.getResponse();
-    if (typeof body === 'object' && body !== null) {
-      const { code, detail } = body as { code?: unknown; detail?: unknown };
-      if (typeof code === 'string' && BUSINESS_CODE.test(code)) {
-        const safe = typeof detail === 'string' && detail.length <= MAX_DETAIL ? detail : undefined;
-        // toProblem turns a status outside 400–599 into a 500: a detail only on a real 4xx.
-        return { status, code, detail: status >= 400 && status < 500 ? safe : undefined };
-      }
-    }
-    return { status };
+    if (!BUSINESS_CODE.test(code)) return { status };
+    const safe = typeof detail === 'string' && detail.length <= MAX_DETAIL ? detail : undefined;
+    // toProblem turns a status outside 400–599 into a 500: a detail only on a real 4xx.
+    return { status, code, detail: status >= 400 && status < 500 ? safe : undefined };
   }
-  // Only body-parser's 4xx (by its `type`) and the router's URIError 400 are the client's; any other
-  // error is a server failure, whatever status it carries (createError(404), an S3 403...).
+  // Any other HttpException (Nest's, a library's, or Express' SyntaxError/URIError that Nest 12's
+  // ExpressAdapter.mapException turns into BadRequestException): its status only, never its body.
+  if (error instanceof HttpException) return { status: error.getStatus() };
+  // Only body-parser's 4xx (by its `type`) are the client's; any other error is a server failure,
+  // whatever status it carries (createError(404), an S3 403, an upstream response...).
   const { status, type } = (error ?? {}) as { status?: unknown; type?: unknown };
   const parser = BODY_PARSER_TYPES.has(type) && typeof status === 'number';
-  const client =
-    (parser && status >= 400 && status < 500) || (error instanceof URIError && status === 400);
-  return { status: client ? (status as number) : 500 };
+  return { status: parser && status >= 400 && status < 500 ? status : 500 };
 }
 
 export function toProblem(error: unknown, req: Request): Problem {
-  const classified = classify(error);
+  let classified: Classified;
+  try {
+    classified = classify(error);
+  } catch {
+    classified = { status: 500 }; // a hostile value (revoked Proxy, throwing getter): never rethrow
+  }
   const status = classified.status >= 400 && classified.status <= 599 ? classified.status : 500;
   const name = STATUS_CODES[status];
   const route = routeOf(req);

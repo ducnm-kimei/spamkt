@@ -18,9 +18,10 @@ import {
   Get,
   HttpException,
   Injectable,
-  InternalServerErrorException,
   Logger,
+  type MiddlewareConsumer,
   Module,
+  type NestModule,
   Param,
   Res,
   ParseIntPipe,
@@ -34,7 +35,7 @@ import { API_PORT, createApp, main, STARTUP_CLOSE_TIMEOUT_MS } from '../src/app.
 import type { Request, Response } from 'express';
 import { ConfigError, type Env, loadApiConfig } from '../src/platform/config/config.module.js';
 import { DbAccessError, withTenant } from '../src/platform/db/index.js';
-import { ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
+import { AppException, ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
 import { NestLogger, REQUEST_ID_HEADER } from '../src/platform/logger/http-logging.js';
 import { createLogger, errorFields, LOG, type LogFields, UNMATCHED_ROUTE } from '@spamkt/logger';
 import { onFreshConnection, spyPoolErrorListener } from './support/db.js';
@@ -447,12 +448,40 @@ class ProbeController {
 
   @Get('conflict')
   conflict() {
-    throw new ConflictException({ code: 'SLOT_TAKEN', detail: 'Khung giờ này vừa có người đặt.' });
+    throw new AppException(409, 'SLOT_TAKEN', 'Khung giờ này vừa có người đặt.');
+  }
+
+  @Get('foreign-coded')
+  foreignCoded() {
+    // Not the app's AppException: a code/detail in any other HttpException never reaches the client.
+    throw new ConflictException({ code: 'SLOT_TAKEN', detail: `taken by ${PHONE}` });
+  }
+
+  @Get('revoked')
+  revoked() {
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    throw revocable.proxy; // `instanceof` on it throws
+  }
+
+  @Get('throwing-getter')
+  throwingGetter() {
+    throw Object.defineProperty({}, 'status', {
+      enumerable: true,
+      get() {
+        throw new Error(`getter ${PHONE}`);
+      },
+    });
+  }
+
+  @Get('mw/:kind')
+  middlewareTarget() {
+    return { ok: true }; // never reached: the middleware below fails first
   }
 
   @Get('coded-500')
   coded500() {
-    throw new InternalServerErrorException({ code: 'PROBE_FAILED', detail: `oops ${SECRET}` });
+    throw new AppException(500, 'PROBE_FAILED', `oops ${SECRET}`);
   }
 
   @Get('boom')
@@ -507,8 +536,27 @@ class ProbeController {
   }
 }
 
+/** An upstream (S3/HTTP client) 403 with its own code/detail, as an SDK or axios would throw it. */
+const upstream403 = () =>
+  Object.assign(new Error(`AccessDenied for ${PHONE}`), {
+    status: 403,
+    response: { status: 403, data: { code: 'ACCESS_DENIED', detail: `bucket of ${PHONE}` } },
+  });
+
 @Module({ controllers: [ProbeController] })
-class ProbeModule {}
+class ProbeModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    type Next = (error: unknown) => void;
+    // Middleware errors reach Express' error handler, then Nest's mapException, then the filter.
+    consumer
+      .apply((_q: Request, _s: Response, next: Next) => next(upstream403()))
+      .forRoutes('probe/mw/raw');
+    const wrapped = () => new ForbiddenException(upstream403().response.data);
+    consumer
+      .apply((_q: Request, _s: Response, next: Next) => next(wrapped()))
+      .forRoutes('probe/mw/http');
+  }
+}
 
 @Injectable()
 class BrokenProvider {
@@ -899,6 +947,15 @@ describe('HTTP platform', () => {
       ['/probe/s3', 500, 'INTERNAL_ERROR', 'Internal Server Error', '/probe/s3'],
       ['/probe/http-error', 500, 'INTERNAL_ERROR', 'Internal Server Error', '/probe/http-error'],
       ['/probe/coded-500', 500, 'PROBE_FAILED', 'Internal Server Error', '/probe/coded-500'],
+      ['/probe/foreign-coded', 409, 'CONFLICT', 'Conflict', '/probe/foreign-coded'],
+      ['/probe/revoked', 500, 'INTERNAL_ERROR', 'Internal Server Error', '/probe/revoked'],
+      [
+        '/probe/throwing-getter',
+        500,
+        'INTERNAL_ERROR',
+        'Internal Server Error',
+        '/probe/throwing-getter',
+      ],
     ])('%s → %i %s', async (path, status, code, title, instance) => {
       const { res, body } = await problemOf(path, { headers: { 'X-Request-Id': rid('req-42') } });
       expect(res.status).toBe(status);
@@ -919,6 +976,70 @@ describe('HTTP platform', () => {
       expect(res.status).toBe(409);
       expect(body).toMatchObject({ code: 'SLOT_TAKEN', detail: 'Khung giờ này vừa có người đặt.' });
       expect(body.requestId).toBe(res.headers.get(REQUEST_ID_HEADER));
+    });
+
+    it.each([
+      ['raw', 500, 'INTERNAL_ERROR'],
+      ['http', 403, 'FORBIDDEN'],
+    ])(
+      'an upstream 403 from a middleware (%s) sends no upstream code/detail',
+      async (kind, st, code) => {
+        const headers = { 'X-Request-Id': rid(`req-mw-${kind}`) };
+        const { res, body } = await problemOf(`/probe/mw/${kind}`, { headers });
+        expect(res.status).toBe(st);
+        expect(body).toMatchObject({ status: st, code });
+        expect(body).not.toHaveProperty('detail');
+        expect(JSON.stringify(body)).not.toMatch(new RegExp(`ACCESS_DENIED|AccessDenied|${PHONE}`));
+      },
+    );
+
+    // Nest 12 re-routes an error thrown by a filter, so over HTTP the thrown value itself must be
+    // logged (not the filter's own TypeError); the direct call below shows catch() never throws.
+    it.each([
+      ['/probe/revoked', 'Unknown'],
+      ['/probe/throwing-getter', 'Object'],
+    ])('%s: a logged 500 of the thrown value, never a hang', async (path, errorType) => {
+      const headers = { 'X-Request-Id': rid(path) };
+      const res = await fetch(`${baseUrl}${path}`, { headers, signal: AbortSignal.timeout(3_000) });
+      expect(res.status).toBe(500);
+      const failed = linesOf(rid(path)).filter((l) => l.msg === 'request failed');
+      expect(failed).toEqual([
+        expect.objectContaining({ code: 'INTERNAL_ERROR', err: { errorType } }),
+      ]);
+      expect(out.lines.join('')).not.toContain(PHONE);
+    });
+
+    it('ProblemFilter.catch never throws on a hostile value; it sends the generic 500', () => {
+      const revocable = Proxy.revocable({}, {});
+      revocable.revoke();
+      const getter = Object.defineProperty({}, 'status', {
+        get() {
+          throw new Error('getter');
+        },
+      });
+      for (const hostile of [revocable.proxy, getter]) {
+        const res = {
+          headersSent: false,
+          status: vi.fn(),
+          set: vi.fn(),
+          type: vi.fn(),
+          send: vi.fn(),
+        };
+        for (const m of ['status', 'set', 'type'] as const) res[m].mockReturnValue(res);
+        const req = { originalUrl: '/x', id: 'r' };
+        const http = { getRequest: () => req, getResponse: () => res };
+        const host = {
+          getType: () => 'http',
+          switchToHttp: () => http,
+        } as unknown as ArgumentsHost;
+        const filter = new ProblemFilter(createLogger('silent'));
+        expect(() => filter.catch(hostile, host)).not.toThrow();
+        expect(res.status).toHaveBeenCalledWith(500);
+        expect(JSON.parse(res.send.mock.calls[0]?.[0] as string)).toMatchObject({
+          status: 500,
+          code: 'INTERNAL_ERROR',
+        });
+      }
     });
 
     it('answers malformed JSON (rejected by the body parser) as a 400 problem', async () => {
@@ -979,8 +1100,29 @@ describe('HTTP platform', () => {
 
     it.each([302, 200, 600])('a business code on status %i becomes a 500 without detail', (st) => {
       const req = { originalUrl: '/x', id: 'r' } as unknown as Request;
-      const problem = toProblem(new HttpException({ code: 'X_CODE', detail: PHONE }, st), req);
+      const problem = toProblem(new AppException(st, 'X_CODE', PHONE), req);
       expect(problem).toMatchObject({ status: 500, code: 'X_CODE' });
+      expect(problem).not.toHaveProperty('detail');
+    });
+
+    it.each<[string, unknown, number, string]>([
+      [
+        'HttpException body',
+        new HttpException({ code: 'X_CODE', detail: PHONE }, 409),
+        409,
+        'CONFLICT',
+      ],
+      [
+        'HttpException 5xx',
+        new HttpException({ code: 'X_CODE', detail: PHONE }, 502),
+        502,
+        'BAD_GATEWAY',
+      ],
+      ['AppException, bad code', new AppException(409, 'x-code', PHONE), 409, 'CONFLICT'],
+    ])('%s: only the status reaches the client', (_name, error, status, code) => {
+      const req = { originalUrl: '/x', id: 'r' } as unknown as Request;
+      const problem = toProblem(error, req);
+      expect(problem).toMatchObject({ status, code });
       expect(problem).not.toHaveProperty('detail');
     });
 
