@@ -30,7 +30,7 @@ export type GatewayLogFields = Pick<
 type ScopeFields = Pick<GatewayLogFields, 'tenantId' | 'channelAccountId'>;
 export type GatewayLogger = ServiceLogger<GatewayLogMessage, GatewayLogFields, ScopeFields>;
 
-const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields> = {
+const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields, ScopeFields> = {
   service: 'zalo-gateway',
   messages: Object.values(GATEWAY_LOG),
   fields: {
@@ -46,6 +46,7 @@ const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields> = {
     variables: 'variables',
     err: 'err',
   },
+  scope: ['tenantId', 'channelAccountId'],
 };
 
 export const createGatewayLogger = (level: LogLevel, destination?: DestinationStream) =>

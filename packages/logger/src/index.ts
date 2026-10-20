@@ -235,11 +235,21 @@ function ruleOf(spec: FieldSpec): (v: unknown) => unknown {
     Number.isSafeInteger(v) && (v as number) >= min && (v as number) <= max ? v : undefined;
 }
 
-/** A service's own allowlist: other messages log as LOG.unlisted, other fields are dropped. */
-export interface LogSpec<M extends string, F extends object> {
+/** A service's own allowlist: other messages log as LOG.unlisted, other fields are dropped. `scope`
+ * names the fields child() may bind (none by default). */
+export interface LogSpec<M extends string, F extends object, C = F> {
   readonly service: string;
   readonly messages: readonly M[];
   readonly fields: { readonly [K in keyof F]-?: FieldSpec };
+  readonly scope?: readonly (keyof C & keyof F & string)[];
+}
+
+/** Keys the logger writes itself (pino's base, level, time, msg; droppedFields): never a field. */
+const RESERVED = new Set(['service', 'level', 'time', 'msg', 'droppedFields', 'pid', 'hostname']);
+/** A spec field name: not reserved and not an Object.prototype member ('toString', '__proto__'),
+ * which would always look present or set the prototype of a line. */
+function checkFieldName(name: string): void {
+  if (RESERVED.has(name) || name in Object.prototype) throw new Error('invalid field name');
 }
 
 /** An Error (or anything with a string stack) passed where fields are expected. */
@@ -248,6 +258,15 @@ function isErrorLike(value: unknown): boolean {
     return value instanceof Error || typeof read(value, 'stack') === 'string';
   } catch {
     return false; // revoked Proxy
+  }
+}
+
+/** `value[key]` only if it is an own property: an inherited member is never a present field. */
+function readOwn(value: object, key: string): unknown {
+  try {
+    return Object.hasOwn(value, key) ? read(value, key) : undefined;
+  } catch {
+    return undefined; // revoked Proxy
   }
 }
 
@@ -275,7 +294,7 @@ export function buildFields(fields: unknown, rules: Rules = RULES): Record<strin
   }
   let dropped = keys.length;
   for (const [key, rule] of Object.entries(rules)) {
-    const raw = read(fields, key);
+    const raw = readOwn(fields as object, key);
     let value: unknown;
     try {
       value = raw === undefined ? undefined : rule(raw);
@@ -292,6 +311,7 @@ export function buildFields(fields: unknown, rules: Rules = RULES): Record<strin
 export type Level = Exclude<LogLevel, 'silent'>;
 type Write = (msg: LogMessage, fields?: LogFields | Error) => void;
 type ChildFields = Pick<LogFields, 'requestId' | 'tenantId' | 'userId'>;
+const API_SCOPE: readonly (keyof ChildFields)[] = ['requestId', 'tenantId', 'userId'];
 
 /** The only logger of the API: (message constant, declared fields), in either order. Made only by
  * createLogger() and child(); the constructor is not exported. */
@@ -320,6 +340,8 @@ interface State {
   readonly bound: Readonly<Record<string, unknown>>;
   readonly messages: ReadonlySet<unknown>;
   readonly rules: Rules;
+  /** The rules of the fields child() may bind. */
+  readonly scope: Rules;
 }
 const STATES = new WeakMap<object, State>();
 
@@ -331,7 +353,7 @@ class Logger implements AppLogger {
 
   child(fields: ChildFields): AppLogger {
     const state = STATES.get(this) as State;
-    const valid = buildFields(fields, state.rules);
+    const valid = buildFields(fields, state.scope);
     delete valid.droppedFields;
     return new Logger({ ...state, bound: Object.freeze({ ...state.bound, ...valid }) });
   }
@@ -352,7 +374,7 @@ class Logger implements AppLogger {
       const line = buildFields(fields, state.rules);
       let dupes = 0;
       for (const key of Object.keys(state.bound)) {
-        if (key in line) {
+        if (Object.hasOwn(line, key)) {
           delete line[key];
           dupes++;
         }
@@ -377,7 +399,7 @@ const SERVICE = /^[a-z][a-z0-9-]{0,39}$/;
 export function createLogger<M extends string, F extends object, C = F>(
   level: LogLevel,
   destination: DestinationStream | undefined,
-  spec: LogSpec<M, F>,
+  spec: LogSpec<M, F, C>,
 ): ServiceLogger<M, F, C>;
 // Last, so that ReturnType<typeof createLogger> stays AppLogger.
 export function createLogger(
@@ -388,7 +410,9 @@ export function createLogger(
 export function createLogger(
   level: LogLevel,
   destination: DestinationStream = stdoutDestination(),
-  serviceOrSpec: string | LogSpec<string, object> = 'api',
+  serviceOrSpec:
+    | string
+    | (Omit<LogSpec<string, object>, 'scope'> & { readonly scope?: readonly string[] }) = 'api',
 ): AppLogger {
   const spec = typeof serviceOrSpec === 'string' ? undefined : serviceOrSpec;
   const service = spec?.service ?? serviceOrSpec;
@@ -396,7 +420,14 @@ export function createLogger(
     throw new Error('invalid service name');
   const messages = new Set<unknown>([...(spec?.messages ?? Object.values(LOG)), LOG.unlisted]);
   const fields = Object.entries((spec?.fields ?? {}) as Record<string, FieldSpec>);
+  for (const [name] of fields) checkFieldName(name);
   const rules: Rules = spec ? Object.fromEntries(fields.map(([k, f]) => [k, ruleOf(f)])) : RULES;
+  const scopeNames: unknown = spec ? (spec.scope ?? []) : API_SCOPE;
+  if (!Array.isArray(scopeNames) || !scopeNames.every((k) => Object.hasOwn(rules, k as string)))
+    throw new Error('invalid scope');
+  const scope: Rules = Object.fromEntries(
+    Object.entries(rules).filter(([k]) => scopeNames.includes(k)),
+  );
   const options = {
     level,
     base: { service },
@@ -405,7 +436,7 @@ export function createLogger(
     serializers: { err: (e: unknown) => e }, // already built by errorFields
   };
   const bound = Object.freeze({});
-  return new Logger({ pino: pino(options, destination), bound, messages, rules });
+  return new Logger({ pino: pino(options, destination), bound, messages, rules, scope });
 }
 
 type Flushable = Record<symbol, { flushSync?: () => void } | undefined>;

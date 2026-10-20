@@ -363,6 +363,67 @@ describe('@spamkt/logger', () => {
     expect(() => createLogger('info', capture(), spec('code'))).not.toThrow();
   });
 
+  it('a service spec cannot declare a key the logger writes itself', () => {
+    for (const name of ['service', 'level', 'time', 'msg', 'droppedFields', 'pid', 'hostname']) {
+      const spec = { service: 'svc', messages: ['m'], fields: { [name]: 'code' } } as const;
+      expect(() => createLogger('info', capture(), spec)).toThrow('invalid field name');
+    }
+  });
+
+  it('a service spec cannot name a field after an Object.prototype member', () => {
+    const names = ['toString', 'constructor', 'hasOwnProperty', 'valueOf', 'isPrototypeOf'];
+    for (const name of names) {
+      const spec = { service: 'svc', messages: ['m'], fields: { [name]: 'code' } } as const;
+      expect(() => createLogger('info', capture(), spec)).toThrow('invalid field name');
+    }
+    const proto = JSON.parse('{"__proto__":"code"}') as Record<string, FieldSpec>;
+    expect(Object.hasOwn(proto, '__proto__')).toBe(true);
+    const spec = { service: 'svc', messages: ['m'], fields: proto };
+    expect(() => createLogger('info', capture(), spec)).toThrow('invalid field name');
+  });
+
+  it('reads only own fields: an inherited member is never present', () => {
+    const leak = (v: unknown) => (v === undefined ? undefined : 'leak');
+    expect(buildFields({}, { toString: leak, constructor: leak })).toEqual({});
+    expect(buildFields({ toString: 'x' }, { toString: leak })).toEqual({ toString: 'leak' });
+  });
+
+  it('child() binds only the scope fields of a spec, and only the scope of the API', () => {
+    const [a, b] = [randomUUID(), randomUUID()];
+    const out = capture();
+    type F = { tenantId?: string; otherId?: string; code?: string };
+    const fields = { tenantId: 'uuid', otherId: 'uuid', code: 'code' } as const;
+    const log = createLogger<'m', F, F>('info', out, {
+      service: 'svc',
+      messages: ['m'],
+      fields,
+      scope: ['tenantId'],
+    });
+    log.child({ tenantId: a, otherId: b, code: 'X' }).info('m');
+    expect(JSON.parse(out.lines[0] ?? '')).toEqual(
+      expect.not.objectContaining({ otherId: b, code: 'X' }),
+    );
+    expect(JSON.parse(out.lines[0] ?? '')).toMatchObject({ tenantId: a });
+    // No scope: a child binds nothing.
+    const none = capture();
+    createLogger<'m', F, F>('info', none, { service: 'svc', messages: ['m'], fields })
+      .child({ tenantId: a })
+      .info('m');
+    expect(JSON.parse(none.lines[0] ?? '')).not.toHaveProperty('tenantId');
+    // A scope naming an undeclared field is refused.
+    const bad = { service: 'svc', messages: ['m'], fields, scope: ['userId'] as never };
+    expect(() => createLogger('info', capture(), bad)).toThrow('invalid scope');
+    // The API binds requestId, tenantId and userId only.
+    const api = capture();
+    createLogger('info', api)
+      .child({ requestId: a, port: 3000, code: 'X' } as never)
+      .info(LOG.listening);
+    const [line] = checked(api.lines);
+    expect(line).toMatchObject({ requestId: a });
+    expect(line).not.toHaveProperty('port');
+    expect(line).not.toHaveProperty('code');
+  });
+
   it('a service { int } range keeps negative values inside it and drops the rest', () => {
     const out = capture();
     const log = createLogger('info', out, {
