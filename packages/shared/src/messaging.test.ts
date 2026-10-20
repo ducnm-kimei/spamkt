@@ -177,7 +177,7 @@ describe('inbound messages', () => {
   });
 
   it('keeps a message whose provider ts is missing or invalid; receivedAt is required', () => {
-    for (const ts of [undefined, null, '', 'yesterday', '2026-10-19T10:00:00', 1760842800]) {
+    for (const ts of [undefined, null, '', 'yesterday', '2026-10-19T10:00:00', {}, -9e15]) {
       const parsed = inboundMessageSchema.parse(message({ ts }));
       expect(parsed).toMatchObject({ ts: null, receivedAt: RECEIVED });
       expect(parsed.ts ?? parsed.receivedAt).toBe(RECEIVED);
@@ -225,13 +225,15 @@ describe('inbound messages', () => {
     ] as const;
     for (const fields of ok)
       expect(inboundMessageSchema.parse(message(fields))).toMatchObject(fields);
-    const bad = [
-      { direction: 'inbound', origin: 'staff', externalMessageId: MSG_ID },
-      { direction: 'inbound', origin: 'other_device', externalMessageId: null },
-      { direction: 'outbound', origin: 'customer', externalMessageId: null },
+    // direction follows origin: a missing or contradicting one is derived, never a rejection.
+    const derived = [
+      [{ direction: 'inbound', origin: 'staff', externalMessageId: MSG_ID }, 'outbound'],
+      [{ direction: 'inbound', origin: 'other_device' }, 'outbound'],
+      [{ direction: 'outbound', origin: 'customer' }, 'inbound'],
+      [{ direction: undefined, origin: 'customer' }, 'inbound'],
     ] as const;
-    for (const fields of bad) {
-      expect(inboundEventSchema.safeParse(message(fields)).success).toBe(false);
+    for (const [fields, direction] of derived) {
+      expect(inboundEventSchema.parse(message(fields))).toMatchObject({ direction });
     }
     // A stray id on customer/other_device is dropped; a staff/campaign echo without a uuid is an
     // unmatched echo (other_device). The message is kept either way (invariant 4).
@@ -332,7 +334,7 @@ describe('recall, status and scope', () => {
 
   // Owner decision 20/10: keep the transition; lastProbeAt null means "not probed yet".
   it('keeps a connected status whose lastProbeAt is missing or malformed', () => {
-    for (const lastProbeAt of [undefined, null, 'yesterday', 42]) {
+    for (const lastProbeAt of [undefined, null, 'yesterday', {}, Number.NaN]) {
       const event = { type: 'status', ...status, state: 'connected', lastProbeAt };
       expect(inboundEventSchema.parse(event)).toMatchObject({
         type: 'status',
@@ -461,6 +463,13 @@ describe('send commands and results', () => {
     }
   });
 
+  it('counts the outbound text limit in code points, like inbound', () => {
+    const ok = command({ content: { type: 'text', text: '😀'.repeat(4000) } });
+    expect(sendCommandSchema.safeParse(ok).success).toBe(true);
+    const long = command({ content: { type: 'text', text: '😀'.repeat(4001) } });
+    expect(sendCommandSchema.safeParse(long).success).toBe(false);
+  });
+
   it('sends the text exactly as written, without trimming', () => {
     const text = '   1. Bước một\n2. Bước hai\n';
     expect(sendCommandSchema.parse(command({ content: { type: 'text', text } })).content.text).toBe(
@@ -550,6 +559,7 @@ describe('never drops, never throws', () => {
         'text',
         'attachment',
         'externalMessageId',
+        'direction',
       ],
     ],
     [
@@ -636,7 +646,6 @@ describe('never drops, never throws', () => {
       'externalEventId',
       'threadType',
       'threadId',
-      'direction',
       'origin',
       'receivedAt',
     ];
@@ -662,9 +671,16 @@ describe('never drops, never throws', () => {
       '2026-10-20T10:00+07:00',
       '2026-10-20T03:00Z',
       '2026-10-20T03:00:00.000123z',
+      // zca's native ts: epoch milliseconds, as a number or a numeric string.
+      Date.parse(utc),
+      String(Date.parse(utc)),
     ]) {
-      expect(toUtcInstant(v), v).toBe(utc);
+      expect(toUtcInstant(v), String(v)).toBe(utc);
     }
+    expect(inboundMessageSchema.parse(message({ ts: String(Date.parse(utc)) })).ts).toBe(utc);
+    expect(inboundMessageSchema.parse(message({ receivedAt: Date.parse(utc) })).receivedAt).toBe(
+      utc,
+    );
     for (const v of [
       '2026-10-20T10:00:00',
       '2026-10-20',
@@ -672,9 +688,15 @@ describe('never drops, never throws', () => {
       '9999-12-31T23:59:59-23:59',
       '2026-13-01T00:00Z',
       '2026-10-20T25:00Z',
+      // Calendar roll-over is refused, not shifted to another day.
+      '2026-02-30T00:00Z',
+      '2026-10-20T24:00Z',
+      '2026-10-20T10:60+07:00',
       '',
+      Number.NaN,
+      9e15,
     ]) {
-      expect(toUtcInstant(v), v).toBeNull();
+      expect(toUtcInstant(v), String(v)).toBeNull();
     }
   });
 });

@@ -20,10 +20,11 @@ export const SESSION_STATES = [
 export const sessionStateSchema = z.enum(SESSION_STATES);
 export type SessionState = z.infer<typeof sessionStateSchema>;
 
-// Echoes: `staff`/`campaign` when the gateway matched our command (fast path), else a provisional
-// `other_device` row that the core merges with the queued row when `sent` arrives, in either order,
-// on externalEventId or (channelAccountId, threadId, cliMsgId), durably via unique
-// (channel_account_id, zalo_msg_id). staff/campaign is never downgraded (invariant 5).
+// Echoes: `staff`/`campaign` when the gateway matched our command (fast path, with a valid uuid
+// externalMessageId); an echo without one is an unmatched, provisional `other_device` row that the
+// core merges with the queued row when `sent` arrives, in either order, on externalEventId or
+// (channelAccountId, threadId, cliMsgId), durably via unique (channel_account_id, zalo_msg_id).
+// The core never downgrades a matched staff/campaign row (invariant 5).
 export const MESSAGE_ORIGINS = ['customer', 'other_device', 'staff', 'campaign'] as const;
 export const messageOriginSchema = z.enum(MESSAGE_ORIGINS);
 export type MessageOrigin = z.infer<typeof messageOriginSchema>;
@@ -47,32 +48,41 @@ export const externalIdSchema = z
 const ZONED_ISO =
   /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(:\d{2})?(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)$/i;
 
-/** ISO 8601 with Z, ±HH:MM, ±HHMM or ±HH (seconds optional) → UTC `Z`; anything else → null. */
-export function toUtcInstant(value: string): string | null {
-  const m = ZONED_ISO.exec(value.trim());
+/** Epoch ms → ISO `Z`, only inside years 0000-9999 (`toISOString` throws outside ±8.64e15). */
+const fromEpochMs = (ms: number) => {
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return null;
+  const iso = new Date(ms).toISOString();
+  return /^\d{4}-/.test(iso) ? iso : null;
+};
+
+// Epoch ms (zca's native `ts`, number or numeric string) or ISO 8601 with Z, ±HH:MM, ±HHMM or ±HH
+// (seconds optional) → UTC `Z`, else null. Roll-over (02-30, T24:00) is refused by round-trip.
+export function toUtcInstant(value: unknown): string | null {
+  if (typeof value === 'number') return fromEpochMs(value);
+  if (typeof value !== 'string') return null;
+  const v = value.trim();
+  if (/^\d{1,16}$/.test(v)) return fromEpochMs(Number(v));
+  const m = ZONED_ISO.exec(v);
   if (!m) return null;
   const [, date, hm, sec = ':00', frac = '', zone = 'Z'] = m;
   const hhmm = zone.slice(1).replace(':', '');
-  const offset = /z/i.test(zone) ? 'Z' : `${zone[0]}${hhmm.slice(0, 2)}:${hhmm.slice(2) || '00'}`;
-  const ms = Date.parse(`${date}T${hm}${sec}.${frac.slice(0, 3).padEnd(3, '0')}${offset}`);
-  if (Number.isNaN(ms)) return null;
-  const iso = new Date(ms).toISOString();
-  return /^\d{4}-/.test(iso) ? iso : null; // years 0000-9999 only
+  const offsetMin = /z/i.test(zone)
+    ? 0
+    : (zone[0] === '-' ? -1 : 1) * (Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(2) || 0));
+  const wallMs = Date.parse(`${date}T${hm}${sec}.${frac.slice(0, 3).padEnd(3, '0')}Z`);
+  if (fromEpochMs(wallMs)?.slice(0, 19) !== `${date}T${hm}${sec}`) return null; // roll-over
+  return fromEpochMs(wallMs - offsetMin * 6e4);
 }
 
 /** Required UTC instant (invariant 10): rejected only when `toUtcInstant` cannot read it. */
-export const utcTimestampSchema = z.string().transform((value, ctx) => {
-  const iso = toUtcInstant(value);
-  if (iso === null) {
-    ctx.issues.push({ code: 'custom', message: 'invalid timestamp', input: value });
-    return z.NEVER;
-  }
-  return iso;
-});
+export const utcTimestampSchema = z
+  .union([z.string(), z.number()])
+  .transform(toUtcInstant)
+  .pipe(z.string());
 
 // Optional instant (`ts`, `sentAt`, `lastProbeAt`): missing or invalid → null (invariant 4). Order
 // messages by `ts ?? receivedAt`.
-const providerTsSchema = z.string().transform(toUtcInstant).nullable().catch(null);
+const providerTsSchema = z.unknown().transform(toUtcInstant).catch(null);
 
 const nonBlank = (s: string) => s.trim().length > 0;
 
@@ -80,12 +90,7 @@ const nonBlank = (s: string) => s.trim().length > 0;
 const optionalIdSchema = externalIdSchema.nullable().catch(null);
 
 /** Keeps at most `max` code points: inbound text is cut, never rejected (invariant 4). */
-const cut = (max: number) => (s: string) =>
-  s.length <= max
-    ? s
-    : Array.from(s.slice(0, 2 * max))
-        .slice(0, max)
-        .join('');
+const cut = (max: number) => (s: string) => [...s.slice(0, 2 * max)].slice(0, max).join('');
 
 /** Cosmetic provider text (CDN links, names, captions): cut to 2000 code points; blank → null. */
 const optionalTextSchema = z.string().refine(nonBlank).transform(cut(2000)).nullable().catch(null);
@@ -149,21 +154,22 @@ const messageBase = z.object({
   attachment: messageAttachmentSchema,
 });
 
-// inbound = customer; outbound = staff/campaign (matched command id) or other_device (no id). A
-// stray id on customer/other_device → null; staff/campaign without a uuid id → other_device.
+// inbound = customer; outbound = staff/campaign (matched command id) or other_device (no id).
+// `direction` follows `origin` (missing or contradicting → derived). A stray id on
+// customer/other_device → null; staff/campaign without a uuid id → unmatched other_device.
 const messageByOrigin = z.discriminatedUnion('origin', [
   messageBase.extend({
-    direction: z.literal('inbound'),
+    direction: z.literal('inbound').catch('inbound'),
     origin: z.literal('customer'),
     externalMessageId: z.null().catch(null),
   }),
   messageBase.extend({
-    direction: z.literal('outbound'),
+    direction: z.literal('outbound').catch('outbound'),
     origin: z.literal('other_device'),
     externalMessageId: z.null().catch(null),
   }),
   messageBase.extend({
-    direction: z.literal('outbound'),
+    direction: z.literal('outbound').catch('outbound'),
     origin: sendOriginSchema,
     externalMessageId: z.uuid().nullable().catch(null),
   }),
@@ -257,7 +263,8 @@ export const sendContentSchema = z.discriminatedUnion('type', [
   // Sent exactly as written (leading indentation and newlines kept); only blank text is refused.
   z.strictObject({
     type: z.literal('text'),
-    text: z.string().max(4000).refine(nonBlank, 'blank text'),
+    // Not blank, at most 4000 code points (counted like inbound `cut`, not UTF-16 units).
+    text: z.string().refine((t) => nonBlank(t) && [...t].length <= 4000, 'blank or too long'),
   }),
 ]);
 export type SendContent = z.infer<typeof sendContentSchema>;
@@ -304,7 +311,9 @@ export const sendResultSchema = z.discriminatedUnion('status', [
     status: z.literal('sent'),
     ...resultBase,
     // Provider msgId; null when zca succeeded without `message.msgId` (never report that as failed:
-    // a retry sends twice, invariant 6). The echo is then merged on (threadId, cliMsgId).
+    // a retry sends twice, invariant 6). The echo is then merged on (threadId, cliMsgId). With both
+    // null the core keeps the provisional other_device row and the send row and reconciles them at
+    // catch-up (thread + time + text); it never re-sends.
     externalEventId: optionalIdSchema,
     /** zca `cliMsgId` of the sent message, when known; missing or malformed → null. */
     cliMsgId: optionalIdSchema,
@@ -329,9 +338,8 @@ export type SendResult = z.infer<typeof sendResultSchema>;
 // WHATWG URL normalizes IPv4 forms (decimal, hex) to dotted quads and IPv6 to `[...]`. Never
 // throws: a failed z.url() does not stop this refine, so unparseable input is refused here too.
 const isNamedPublicHost = (href: string) => {
-  if (!URL.canParse(href)) return false;
-  const url = new URL(href);
-  if (url.username || url.password) return false;
+  const url = URL.parse(href);
+  if (!url || url.username || url.password) return false;
   const host = url.hostname.toLowerCase().replace(/\.$/, '');
   if (host === 'localhost' || host.endsWith('.localhost') || host.startsWith('[')) return false;
   return !/^\d{1,3}(\.\d{1,3}){3}$/.test(host);
@@ -365,7 +373,9 @@ export type MediaDownloadOptions = z.input<typeof mediaDownloadOptionsSchema>;
 export type MediaDownload = { contentType: string; bytes: Uint8Array };
 
 // Channels await each listener; the gateway's resolves only after the durable XADD (invariant 4),
-// so no ack or catch-up cursor moves before it. A failing listener never changes `send`'s outcome.
+// so no ack or catch-up cursor moves before it. If it rejects (durable write failed), the channel
+// must not ack that event or advance the cursor, and exits so the supervisor restarts the session
+// (spike rule); catch-up then re-delivers it. A failing listener never changes `send`'s outcome.
 export type InboundEventListener = (event: InboundEvent) => void | Promise<void>;
 
 // One instance per account: the zca-js session (gateway), FakeChannel (tests), Zalo OA (Phase 2).
