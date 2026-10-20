@@ -11,6 +11,7 @@ import {
   KEY_PROVIDER,
   KeyProvider,
   KeyProviderError,
+  dekCheckValue,
   keyCheckValue,
 } from '../../src/platform/crypto/key-provider.js';
 
@@ -120,6 +121,16 @@ describe('fingerprint (key check value)', () => {
       expect(form).not.toContain(kcv);
       expect(kcv).not.toContain(form);
     }
+  });
+
+  it('dekCheckValue: deterministic 8-byte hex, domain-separated from the master-key KCV', () => {
+    const dek = Buffer.from(KEY_TEXT);
+    const value = dekCheckValue(dek);
+    expect(value).toMatch(/^[0-9a-f]{16}$/);
+    expect(dekCheckValue(Buffer.from(KEY_TEXT))).toBe(value);
+    expect(value).not.toBe(keyCheckValue(dek));
+    expect(dekCheckValue(Buffer.from('sentinel-Other-Key-0000-01234567'))).not.toBe(value);
+    expect(dek.toString('hex')).not.toContain(value);
   });
 
   it('rejects an unknown version like masterKey', async () => {

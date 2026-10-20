@@ -17,7 +17,7 @@ import {
   withTenant,
   type Tx,
 } from '../../src/platform/db/index.js';
-import { errorSqlState, onFreshConnection, sqlState } from '../support/db.js';
+import { errorSqlState, failureOf, onFreshConnection, sqlState } from '../support/db.js';
 
 interface Fixture {
   id: string;
@@ -252,16 +252,6 @@ describe('withTenant: transactions', () => {
 
 const pidOf = async (tx: Tx) =>
   (await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid;
-
-/** The synchronous or asynchronous failure of `run`, for error-shape assertions. */
-async function failureOf(run: () => unknown): Promise<unknown> {
-  try {
-    await run();
-  } catch (error) {
-    return error;
-  }
-  throw new Error('expected a failure');
-}
 
 describe('withTenant: guards', () => {
   it('rejects with TX_ABORTED when fn swallows a SQL error, and commits nothing', async () => {

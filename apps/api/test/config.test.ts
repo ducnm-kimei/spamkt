@@ -251,11 +251,11 @@ describe('loadApiConfig: master key', () => {
   });
 
   it('reads a secret file (trailing newline allowed) and an explicit version', () => {
-    const env = { ...fromFile(file('key', `${KEY}\n`)), CRYPTO_MASTER_KEY_VERSION: '4294967295' };
+    const env = { ...fromFile(file('key', `${KEY}\n`)), CRYPTO_MASTER_KEY_VERSION: '2147483647' };
     const config = loadApiConfig(env);
     expect({ key: keyOf(config), version: config.crypto.masterKeyVersion }).toEqual({
       key: KEY_TEXT,
-      version: 4_294_967_295,
+      version: 2_147_483_647,
     });
   });
 
@@ -385,6 +385,19 @@ describe('loadApiConfig: master key', () => {
     const error = configError({ ...production, CRYPTO_MASTER_KEY_VERSION: version });
     expect(error.invalid).toEqual(['CRYPTO_MASTER_KEY_VERSION']);
   });
+
+  it.each(['2147483648', '3000000000', '4294967295'])(
+    'rejects version %j above int4 (master_key_version) by name, not value',
+    (version) => {
+      const error = configError({ ...production, CRYPTO_MASTER_KEY_VERSION: version });
+      expect({ missing: error.missing, invalid: error.invalid }).toEqual({
+        missing: [],
+        invalid: ['CRYPTO_MASTER_KEY_VERSION'],
+      });
+      expect(error.message).toContain('CRYPTO_MASTER_KEY_VERSION');
+      expect(JSON.stringify(error) + error.message + inspect(error)).not.toContain(version);
+    },
+  );
 
   it('keeps the key out of copies, JSON and util.inspect, and hands out copies', () => {
     const config = loadApiConfig(fromFile(file('secret', KEY)));
