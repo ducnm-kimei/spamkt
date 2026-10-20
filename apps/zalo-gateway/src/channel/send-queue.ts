@@ -7,67 +7,19 @@
 import {
   accountScopeSchema,
   sendCommandSchema,
+  sendResultSchema,
   type AccountScope,
   type MessagingChannel,
   type SendCommand,
   type SendResult,
 } from '@spamkt/shared';
-
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
-
-/**
- * Conservative defaults: Q-01 is open and the safe rate was never measured (spike item 11). The
- * owner tunes them after the PoC; until then they only move down, never up, without a decision.
- */
-export interface SendLimits {
-  sendsPerHour: number;
-  sendsPerDay: number;
-  lookupsPerHour: number;
-  /** Minimum gap between the end of one provider call and the start of the next. */
-  minGapMs: number;
-  /** Extra random gap, uniform in [0, jitterMs), added to every `minGapMs`. */
-  jitterMs: number;
-  /** A command that would wait longer than this fails `rate_limited` (retryable) without a call. */
-  maxWaitMs: number;
-  /** After this a call is reported ambiguous and the lane stalls; the call is never abandoned. */
-  sendTimeoutMs: number;
-}
-
-export const DEFAULT_SEND_LIMITS: Readonly<SendLimits> = Object.freeze({
-  sendsPerHour: 20,
-  sendsPerDay: 150,
-  lookupsPerHour: 10,
-  minGapMs: 5_000,
-  jitterMs: 5_000,
-  maxWaitMs: 60_000,
-  sendTimeoutMs: 30_000,
-});
-
-// Zero would switch a ceiling, the gap or the timeout off; only jitter and the wait may be 0.
-const MAY_BE_ZERO: readonly (keyof SendLimits)[] = ['jitterMs', 'maxWaitMs'];
-
-/** Merges overrides (undefined keeps the default) and refuses any value that is not a safe integer. */
-export function resolveSendLimits(overrides: Partial<SendLimits> = {}): SendLimits {
-  const limits: SendLimits = { ...DEFAULT_SEND_LIMITS };
-  for (const key of Object.keys(limits) as (keyof SendLimits)[]) {
-    const value = overrides[key] ?? DEFAULT_SEND_LIMITS[key];
-    const min = MAY_BE_ZERO.includes(key) ? 0 : 1;
-    if (!Number.isSafeInteger(value) || value < min) {
-      throw new RangeError(`send limit ${key} must be an integer >= ${min}`);
-    }
-    limits[key] = value;
-  }
-  return limits;
-}
-
-export type QuotaKind = 'send' | 'lookup';
-
-/** Wall-clock (epoch ms) start times: sends of the last 24 h, lookups of the last hour. */
-export interface QuotaSnapshot {
-  sends: number[];
-  lookups: number[];
-}
+import {
+  createSendWindows,
+  resolveSendLimits,
+  type QuotaKind,
+  type QuotaSnapshot,
+  type SendLimits,
+} from './send-limits.js';
 
 /**
  * Lets a restarted child resume its counts. `reserve` runs before every provider call and must
@@ -124,19 +76,31 @@ export interface SendQueueOptions {
 }
 
 type Outcome = { ok: unknown } | { err: unknown } | 'timeout';
+/** `finish` and `refuse` settle a promise, so a second call is a no-op. */
 type Item = {
   kind: QuotaKind;
+  enqueuedAt: number;
   call: () => unknown;
   finish: (outcome: Outcome) => void;
   refuse: (error: LookupError) => void;
 };
 
 const PRIORITIES = ['manual', 'reminder', 'campaign'] as const;
+const KINDS: readonly QuotaKind[] = ['send', 'lookup'];
 
-/** Ascending, integer-checked; a restored time in the future counts as now (clock stepped back). */
-const restore = (times: number[] | undefined, at: number) => {
-  if (times?.some((t) => !Number.isSafeInteger(t))) throw new RangeError('bad quota snapshot');
-  return (times ?? []).map((t) => Math.min(t, at)).sort((a, b) => a - b);
+type Scoped = { tenantId: string; channelAccountId: string };
+// Scope is always tenant + account (invariant 1), never the account id alone.
+const sameScope = (a: Scoped, b: Scoped) =>
+  a.tenantId === b.tenantId && a.channelAccountId === b.channelAccountId;
+
+/** The channel's result, only when it is valid and about this very command. */
+const resultFor = (command: SendCommand, raw: unknown): SendResult | undefined => {
+  const parsed = sendResultSchema.safeParse(raw);
+  return parsed.success &&
+    sameScope(parsed.data, command) &&
+    parsed.data.externalMessageId === command.externalMessageId
+    ? parsed.data
+    : undefined;
 };
 
 /** Sends staff/campaign messages for one account through one serial, rate-limited lane. */
@@ -146,43 +110,15 @@ export function createQueuedChannel<U>(
   options: SendQueueOptions = {},
 ): QueuedChannel<U> {
   const limits = resolveSendLimits(options.limits);
-  const at0 = deps.now();
-  const seen = {
-    sends: restore(options.quota?.initial?.sends, at0),
-    lookups: restore(options.quota?.initial?.lookups, at0),
-  };
+  const windows = createSendWindows(limits, options.quota?.initial, deps.now());
   const inner = create();
   const lanes = new Map<(typeof PRIORITIES)[number], Item[]>(PRIORITIES.map((p) => [p, []]));
-  // A restarted child waits a full gap before its first call: the previous child may just have sent.
-  const lastStart = Math.max(0, ...seen.sends, ...seen.lookups);
-  let notBefore = lastStart > 0 ? lastStart + limits.minGapMs : 0;
   let running = false;
   let closed = false;
   let stalled = false;
   let wake: AbortController | undefined;
+  let current: Item | undefined;
   let account: AccountScope | undefined;
-
-  const prune = (at: number) => {
-    seen.sends = seen.sends.filter((t) => t > at - DAY_MS);
-    seen.lookups = seen.lookups.filter((t) => t > at - HOUR_MS);
-  };
-
-  /** Earliest time `kind` may start: the gap, then each rolling window's oldest-to-expire slot. */
-  const earliest = (kind: QuotaKind, at: number): number => {
-    prune(at);
-    let t = Math.max(at, notBefore);
-    const windows: [number[], number, number][] =
-      kind === 'send'
-        ? [
-            [seen.sends.filter((s) => s > at - HOUR_MS), limits.sendsPerHour, HOUR_MS],
-            [seen.sends, limits.sendsPerDay, DAY_MS],
-          ]
-        : [[seen.lookups, limits.lookupsPerHour, HOUR_MS]];
-    for (const [starts, max, span] of windows) {
-      if (starts.length >= max) t = Math.max(t, starts[starts.length - max]! + span);
-    }
-    return t;
-  };
 
   const queued = () => PRIORITIES.flatMap((p) => lanes.get(p)!);
   const remove = (item: Item) => {
@@ -194,20 +130,29 @@ export function createQueuedChannel<U>(
   const refuseAll = (error: LookupError) => {
     for (const lane of lanes.values()) for (const item of lane.splice(0)) item.refuse(error);
   };
+  // A status() that throws (session being torn down) counts as not connected: nothing is sent.
+  const connected = () => {
+    try {
+      return inner.status()?.state === 'connected';
+    } catch {
+      return false;
+    }
+  };
 
   /** Runs one provider call; a call that outlives the timeout stalls the lane until it ends. */
   const execute = async (item: Item) => {
     const abort = new AbortController();
+    // The timer first: if it cannot be armed, the call never starts and the item stays retryable.
+    const timeout = deps.sleep(limits.sendTimeoutMs, abort.signal).then(
+      (): Outcome => 'timeout',
+      (): Outcome => 'timeout',
+    );
     const call = Promise.resolve()
       .then(item.call)
       .then(
         (ok): Outcome => ({ ok }),
         (err: unknown): Outcome => ({ err }),
       );
-    const timeout = deps.sleep(limits.sendTimeoutMs, abort.signal).then(
-      (): Outcome => 'timeout',
-      (): Outcome => 'timeout',
-    );
     const first = await Promise.race([call, timeout]);
     abort.abort();
     item.finish(first);
@@ -215,73 +160,82 @@ export function createQueuedChannel<U>(
     // Never a second call while this one may still reach Zalo: fail everything fast instead.
     stalled = true;
     refuseAll('stalled');
-    options.onStall?.();
+    try {
+      options.onStall?.();
+    } catch {
+      // The supervisor's own failure must not keep the lane stalled once the call ends.
+    }
     await call;
     stalled = false;
+  };
+
+  /** One pass: drops items that would wait too long, then runs the first ready item or sleeps. */
+  const step = async () => {
+    current = undefined;
+    const at = deps.now();
+    const wait = {
+      send: windows.earliest('send', at) - at,
+      lookup: windows.earliest('lookup', at) - at,
+    };
+    for (const item of queued()) {
+      // maxWaitMs bounds the whole stay in the queue, time spent behind other lanes included.
+      if (at - item.enqueuedAt + Math.max(0, wait[item.kind]) > limits.maxWaitMs) {
+        remove(item);
+        item.refuse('rate_limited');
+      }
+    }
+    // First ready item in priority order: a lookup-limited lookup does not hold up sends.
+    const pending = queued();
+    const item = pending.find((i) => wait[i.kind] <= 0);
+    if (!item) {
+      if (pending.length === 0) return;
+      // Re-pick after the sleep, or as soon as a command arrives (a manual send goes first) or
+      // close() runs; a send never waits out a lookup's window (or the reverse).
+      const kinds = KINDS.filter((k) => pending.some((i) => i.kind === k));
+      wake = new AbortController();
+      await deps.sleep(Math.min(...kinds.map((k) => wait[k])), wake.signal).catch(() => undefined);
+      return;
+    }
+    remove(item);
+    current = item;
+    // Checked before the reservation (no slot spent on a dead session) and right before the call.
+    if (!connected()) return item.refuse('not_connected');
+    try {
+      await options.quota?.reserve?.(item.kind, at);
+    } catch {
+      return item.refuse('quota_unavailable');
+    }
+    // close() or a disconnect may have come during the reservation: nothing reached Zalo yet.
+    if (closed) return item.refuse('closed');
+    if (!connected()) return item.refuse('not_connected');
+    windows.record(item.kind, at);
+    try {
+      await execute(item);
+    } finally {
+      windows.ended(deps.now(), deps.random());
+    }
   };
 
   const pump = async () => {
     if (running) return;
     running = true;
     try {
-      while (!closed && queued().length > 0) {
-        const at = deps.now();
-        const wait = { send: earliest('send', at) - at, lookup: earliest('lookup', at) - at };
-        for (const item of queued()) {
-          if (wait[item.kind] > limits.maxWaitMs) {
-            remove(item);
-            item.refuse('rate_limited');
-          }
-        }
-        // First ready item in priority order: a lookup-limited lookup does not hold up sends.
-        const item = queued().find((i) => wait[i.kind] <= 0);
-        if (!item) {
-          const kinds = new Set(queued().map((i) => i.kind));
-          // Re-pick after the sleep, or as soon as a command arrives: a manual send goes first,
-          // and a send never waits out a lookup's window (or the reverse).
-          if (kinds.size === 0) continue;
-          wake = new AbortController();
-          await deps
-            .sleep(Math.min(...[...kinds].map((k) => wait[k])), wake.signal)
-            .catch(() => undefined);
-          continue;
-        }
-        remove(item);
-        if (inner.status()?.state !== 'connected') {
-          item.refuse('not_connected');
-          continue;
-        }
-        const startedAt = deps.now();
-        try {
-          await options.quota?.reserve?.(item.kind, startedAt);
-        } catch {
-          item.refuse('quota_unavailable');
-          continue;
-        }
-        // close() may have run during the reservation: the item is off the lane, so check here.
-        if (closed) {
-          item.refuse('closed');
-          continue;
-        }
-        const list = item.kind === 'send' ? seen.sends : seen.lookups;
-        list.push(startedAt);
-        list.sort((a, b) => a - b);
-        try {
-          await execute(item);
-        } finally {
-          notBefore = deps.now() + limits.minGapMs + Math.floor(deps.random() * limits.jitterMs);
-        }
-      }
+      while (!closed && queued().length > 0) await step();
+    } catch {
+      // A throwing clock, sleep or RNG: settle everything (a no-op for an item already finished),
+      // so no promise hangs and nothing more reaches Zalo. The next command restarts the pump.
+      current?.refuse('quota_unavailable');
+      refuseAll('quota_unavailable');
     } finally {
       running = false;
     }
   };
 
-  const enqueue = (priority: (typeof PRIORITIES)[number], item: Item) => {
+  const enqueue = (priority: (typeof PRIORITIES)[number], item: Omit<Item, 'enqueuedAt'>) => {
     if (closed) return item.refuse('closed');
     if (!account) return item.refuse('not_connected');
     if (stalled) return item.refuse('stalled');
-    lanes.get(priority)!.push(item);
+    lanes.get(priority)!.push({ ...item, enqueuedAt: deps.now() });
     wake?.abort();
     void pump();
   };
@@ -301,29 +255,22 @@ export function createQueuedChannel<U>(
 
   const send = async (raw: SendCommand): Promise<SendResult> => {
     const command = sendCommandSchema.parse(raw);
-    if (
-      account &&
-      (command.channelAccountId !== account.channelAccountId ||
-        command.tenantId !== account.tenantId)
-    ) {
+    if (account && !sameScope(command, account)) {
       // A caller bug, never a send: this lane and its limits belong to one account only.
       throw new Error('send command is for another account');
     }
-    // The lane follows the origin: a campaign never rides the manual lane (invariant 6).
-    const lane =
-      command.origin === 'campaign' && command.priority === 'manual'
-        ? 'campaign'
-        : command.priority;
+    // The lane follows the origin: campaign traffic always rides the campaign lane (invariant 6).
+    const lane = command.origin === 'campaign' ? 'campaign' : command.priority;
     return new Promise<SendResult>((resolve) => {
       enqueue(lane, {
         kind: 'send',
         call: () => inner.send(command),
-        // Thrown or timed out: Zalo may have it, so ambiguous and never retried (owner Q on #51).
+        // Thrown, timed out, or a result that is invalid or about another message: Zalo may have
+        // it, so ambiguous and never retried (owner Q on #51).
         finish: (o) =>
           resolve(
-            typeof o === 'object' && 'ok' in o
-              ? (o.ok as SendResult)
-              : failed(command, 'unknown', false),
+            (typeof o === 'object' && 'ok' in o && resultFor(command, o.ok)) ||
+              failed(command, 'unknown', false),
           ),
         // Nothing reached Zalo: safe for the core to retry later.
         refuse: (e) =>
@@ -361,7 +308,7 @@ export function createQueuedChannel<U>(
     kind: inner.kind,
     start: async (scope) => {
       const parsed = accountScopeSchema.parse(scope);
-      if (account && account.channelAccountId !== parsed.channelAccountId) {
+      if (account && !sameScope(account, parsed)) {
         throw new Error('queue is bound to another account');
       }
       await inner.start(parsed);
@@ -374,13 +321,11 @@ export function createQueuedChannel<U>(
     status: () => inner.status(),
     send,
     lookup,
-    quota: () => {
-      prune(deps.now());
-      return { sends: [...seen.sends], lookups: [...seen.lookups] };
-    },
+    quota: () => windows.snapshot(deps.now()),
     stalled: () => stalled,
     close: () => {
       closed = true;
+      wake?.abort();
       refuseAll('closed');
     },
   };
