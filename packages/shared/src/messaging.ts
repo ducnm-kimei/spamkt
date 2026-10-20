@@ -20,8 +20,11 @@ export const SESSION_STATES = [
 export const sessionStateSchema = z.enum(SESSION_STATES);
 export type SessionState = z.infer<typeof sessionStateSchema>;
 
-// Self echoes are classified by matching `externalMessageId`, never by arrival order:
-// `staff`/`campaign` when it matches a command we sent, otherwise `other_device` (spa's phone).
+// Echoes: `staff`/`campaign` when the gateway matched our command (fast path, with a valid uuid
+// externalMessageId); an echo without one is an unmatched, provisional `other_device` row that the
+// core merges with the queued row when `sent` arrives, in either order, on externalEventId or
+// (channelAccountId, threadId, cliMsgId), durably via unique (channel_account_id, zalo_msg_id).
+// The core never downgrades a matched staff/campaign row (invariant 5).
 export const MESSAGE_ORIGINS = ['customer', 'other_device', 'staff', 'campaign'] as const;
 export const messageOriginSchema = z.enum(MESSAGE_ORIGINS);
 export type MessageOrigin = z.infer<typeof messageOriginSchema>;
@@ -34,38 +37,75 @@ export const sendPrioritySchema = z.enum(['manual', 'reminder', 'campaign']);
 export const threadTypeSchema = z.enum(['user', 'group']);
 export type ThreadType = z.infer<typeof threadTypeSchema>;
 
-/**
- * A provider id (Zalo uid, thread id, msgId) as a string. The gateway converts numeric ids before
- * validation. Meaningless without the `channelAccountId` it was seen under (invariant 5, Q-07).
- */
-export const externalIdSchema = z.string().trim().min(1).max(128);
+// Provider id, only meaningful with its channelAccountId (invariant 5, Q-07). The gateway passes
+// strings: real Zalo ids (~19 digits) lose precision as JSON numbers; only non-negative safe
+// integers are converted, others are rejected.
+export const externalIdSchema = z
+  .union([z.string(), z.int().nonnegative().transform(String)])
+  .pipe(z.string().trim().min(1).max(128));
 
-/** UTC instant, ISO 8601 with `Z` (invariant 10). */
-export const utcTimestampSchema = z.iso.datetime();
+// Date and time with an explicit zone; local times without one are ambiguous and refused.
+const ZONED_ISO =
+  /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(:\d{2})?(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)$/i;
 
-/**
- * Provider send time: missing or invalid → null, never a rejection (invariant 4). Events always
- * carry the gateway's `receivedAt`; order them by `ts ?? receivedAt`.
- */
-const providerTsSchema = utcTimestampSchema.nullable().catch(null);
+/** Epoch ms → ISO `Z`, only inside years 0000-9999 (`toISOString` throws outside ±8.64e15). */
+const fromEpochMs = (ms: number) => {
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return null;
+  const iso = new Date(ms).toISOString();
+  return /^\d{4}-/.test(iso) ? iso : null;
+};
+
+// Epoch ms (zca's native `ts`, number or numeric string) or ISO 8601 with Z, ±HH:MM, ±HHMM or ±HH
+// (seconds optional) → UTC `Z`, else null. Roll-over (02-30, T24:00) is refused by round-trip.
+export function toUtcInstant(value: unknown): string | null {
+  if (typeof value === 'number') return fromEpochMs(value);
+  if (typeof value !== 'string') return null;
+  const v = value.trim();
+  if (/^\d{1,16}$/.test(v)) return fromEpochMs(Number(v));
+  const m = ZONED_ISO.exec(v);
+  if (!m) return null;
+  const [, date, hm, sec = ':00', frac = '', zone = 'Z'] = m;
+  const hhmm = zone.slice(1).replace(':', '');
+  const offsetMin = /z/i.test(zone)
+    ? 0
+    : (zone[0] === '-' ? -1 : 1) * (Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(2) || 0));
+  const wallMs = Date.parse(`${date}T${hm}${sec}.${frac.slice(0, 3).padEnd(3, '0')}Z`);
+  if (fromEpochMs(wallMs)?.slice(0, 19) !== `${date}T${hm}${sec}`) return null; // roll-over
+  return fromEpochMs(wallMs - offsetMin * 6e4);
+}
+
+/** Required UTC instant (invariant 10): rejected only when `toUtcInstant` cannot read it. */
+export const utcTimestampSchema = z
+  .union([z.string(), z.number()])
+  .transform(toUtcInstant)
+  .pipe(z.string());
+
+// Optional instant (`ts`, `sentAt`, `lastProbeAt`): missing or invalid → null (invariant 4). Order
+// messages by `ts ?? receivedAt`.
+const providerTsSchema = z.unknown().transform(toUtcInstant).catch(null);
 
 const nonBlank = (s: string) => s.trim().length > 0;
 
 /** Provider ids that only decorate a message: an empty, missing or malformed value becomes null. */
 const optionalIdSchema = externalIdSchema.nullable().catch(null);
 
-/** Cosmetic provider text (CDN links, names, captions): kept as given, blank or non-string → null. */
-const optionalTextSchema = z.string().refine(nonBlank).nullable().catch(null);
+/** Keeps at most `max` code points: inbound text is cut, never rejected (invariant 4). */
+const cut = (max: number) => (s: string) => [...s.slice(0, 2 * max)].slice(0, max).join('');
+
+/** Cosmetic provider text (CDN links, names, captions): cut to 2000 code points; blank → null. */
+const optionalTextSchema = z.string().refine(nonBlank).transform(cut(2000)).nullable().catch(null);
 
 /** `msgType` of a message without one (or with a blank one); such messages are still stored. */
 export const UNKNOWN_MSG_TYPE = 'unknown';
 
+// The (tenantId, channelAccountId) pair is asserted by the producer, not proven: a consumer loads
+// the channel account inside withTenant(tenantId) and fails if it is not found (invariant 1).
 const scoped = { tenantId: z.uuid(), channelAccountId: z.uuid() };
 
 /** The account's own Zalo uid, once known: tells the spa's own recalls and echoes apart. */
-const selfUid = optionalIdSchema.optional();
+const selfUid = externalIdSchema.nullable().optional();
 
-/** The account a channel instance serves. Every event and command carries the same scope. */
+/** The account a channel instance serves (strict input). Events and commands carry the same scope. */
 export const accountScopeSchema = z.strictObject({ ...scoped, kind: channelKindSchema, selfUid });
 export type AccountScope = z.infer<typeof accountScopeSchema>;
 
@@ -81,104 +121,136 @@ export const attachmentSchema = z.object({
 });
 export type Attachment = z.infer<typeof attachmentSchema>;
 
-// Invariant 4: a parse failure loses the message. Inbound events (message, recall, status) strip
-// unknown keys, since a newer gateway may add fields. Only tenantId, channelAccountId,
-// externalEventId, threadType, threadId, direction and origin (with the externalMessageId it
-// implies) reject; every cosmetic field degrades to null or `unknown`.
+/** An attachment with no usable field is no attachment. */
+const messageAttachmentSchema = attachmentSchema
+  .transform((a) => (Object.values(a).some((v) => v !== null) ? a : null))
+  .nullable()
+  .catch(null);
+
+// Invariant 4: inbound events strip unknown keys and safeParse never throws. Only scope, event
+// kind, an unreadable receivedAt/at and the row identity (externalEventId, threadType, threadId,
+// direction + origin) reject; every other field degrades (the raw payload stays in the stream).
 const messageBase = z.object({
   type: z.literal('message'),
   ...scoped,
   /** Provider message id (zca `msgId`); unique per `(channelAccountId, externalEventId)`. */
   externalEventId: externalIdSchema,
+  /** zca `cliMsgId`; on an echo it is the fallback merge key with a `sent` result's `cliMsgId`. */
   cliMsgId: optionalIdSchema,
   threadType: threadTypeSchema,
   threadId: externalIdSchema,
   senderUid: optionalIdSchema,
   senderName: optionalTextSchema,
   /** Provider type as received (`webchat`, `chat.photo`, ...); missing or blank → `unknown`. */
-  msgType: z.string().trim().min(1).catch(UNKNOWN_MSG_TYPE),
+  msgType: z.string().trim().min(1).transform(cut(2000)).catch(UNKNOWN_MSG_TYPE),
   /** Provider send time, null when missing or invalid. Order by `ts ?? receivedAt`. */
   ts: providerTsSchema,
   /** When the gateway received the event (its own UTC clock), so it is always set. */
   receivedAt: utcTimestampSchema,
   quoteMsgId: optionalIdSchema,
-  text: z.string().nullable().catch(null),
-  /** Missing, null or malformed → null (a plain text message has none). */
-  attachment: attachmentSchema.nullable().catch(null),
+  /** At most 20000 code points (longer text is cut); non-string → null. */
+  text: z.string().transform(cut(20000)).nullable().catch(null),
+  /** Missing, null, malformed or without any usable field → null (a plain text message has none). */
+  attachment: messageAttachmentSchema,
 });
 
-// inbound = customer; outbound = ours (staff/campaign, with the id of the matched send command) or
-// the spa's phone (other_device, no id). An outbound echo the gateway could not correlate is
-// other_device. The union also ties externalMessageId to origin in the inferred type.
-export const inboundMessageSchema = z.discriminatedUnion('origin', [
+// inbound = customer; outbound = staff/campaign (matched command id) or other_device (no id).
+// `direction` follows `origin` (missing or contradicting → derived). A stray id on
+// customer/other_device → null; staff/campaign without a uuid id → unmatched other_device.
+const messageByOrigin = z.discriminatedUnion('origin', [
   messageBase.extend({
-    direction: z.literal('inbound'),
+    direction: z.literal('inbound').catch('inbound'),
     origin: z.literal('customer'),
-    externalMessageId: z.null(),
+    externalMessageId: z.null().catch(null),
   }),
   messageBase.extend({
-    direction: z.literal('outbound'),
+    direction: z.literal('outbound').catch('outbound'),
     origin: z.literal('other_device'),
-    externalMessageId: z.null(),
+    externalMessageId: z.null().catch(null),
   }),
   messageBase.extend({
-    direction: z.literal('outbound'),
+    direction: z.literal('outbound').catch('outbound'),
     origin: sendOriginSchema,
-    externalMessageId: z.uuid(),
+    externalMessageId: z.uuid().nullable().catch(null),
   }),
 ]);
-export type InboundMessage = z.infer<typeof inboundMessageSchema>;
+type MessageFields = Omit<z.output<typeof messageByOrigin>, 'origin' | 'externalMessageId'>;
+type Correlation =
+  | { direction: 'inbound'; origin: 'customer'; externalMessageId: null }
+  | { direction: 'outbound'; origin: 'other_device'; externalMessageId: null }
+  | { direction: 'outbound'; origin: 'staff' | 'campaign'; externalMessageId: string };
+export type InboundMessage = MessageFields & Correlation;
+
+export const inboundMessageSchema = messageByOrigin.transform((m): InboundMessage =>
+  m.origin === 'customer' || m.externalMessageId !== null
+    ? (m as InboundMessage)
+    : { ...m, direction: 'outbound', origin: 'other_device', externalMessageId: null },
+);
+
+/** zca boolean flag: true/false, 1/0, '1'/'0', 'true'/'false' in any case; anything else → null. */
+const zcaFlag = z.unknown().transform((v) => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase() : v;
+  if (t === true || t === 1 || t === '1' || t === 'true') return true;
+  if (t === false || t === 0 || t === '0' || t === 'false') return false;
+  return null;
+});
 
 /** A message recalled by its sender (zca `undo`, which carries the original msgId). */
-export const inboundRecallSchema = z.object({
-  type: z.literal('recall'),
-  ...scoped,
-  externalEventId: externalIdSchema,
-  recalledMsgId: externalIdSchema,
-  threadType: threadTypeSchema,
-  threadId: externalIdSchema,
-  senderUid: optionalIdSchema,
-  /** zca `isSelf`: the spa recalled its own message (from CRM or the phone), not the customer. */
-  isSelf: z.boolean(),
-  ts: providerTsSchema,
-  receivedAt: utcTimestampSchema,
-});
+export const inboundRecallSchema = z
+  .object({
+    type: z.literal('recall'),
+    ...scoped,
+    externalEventId: externalIdSchema,
+    recalledMsgId: externalIdSchema,
+    threadType: threadTypeSchema,
+    threadId: externalIdSchema,
+    senderUid: optionalIdSchema,
+    // zca `isSelf` (the spa recalled its own message). Missing/unrecognized → senderUid === selfUid
+    // when both are known, else null: the core resolves it from the recalled row's direction.
+    isSelf: zcaFlag.optional(),
+    /** The account's own uid as the gateway knows it; only used for the isSelf fallback. */
+    selfUid: optionalIdSchema.optional(),
+    ts: providerTsSchema,
+    receivedAt: utcTimestampSchema,
+  })
+  .transform(({ isSelf, selfUid, ...r }) => ({
+    ...r,
+    isSelf: isSelf ?? (r.senderUid !== null && selfUid != null ? r.senderUid === selfUid : null),
+  }));
 export type InboundRecall = z.infer<typeof inboundRecallSchema>;
 
+/** `reason` of a status whose reason is not a machine code; the code itself is dropped. */
+export const UNKNOWN_STATUS_REASON = 'unknown';
+
+// Only scope, state and `at` reject a status: a malformed detail must never lose a `taken_over` or
+// `blocked` alert (invariant 4), so it degrades instead.
 const sessionStatusShape = {
   ...scoped,
   state: sessionStateSchema,
-  selfUid,
-  /** Stable machine code (`listener_closed`, `probe_timeout`, ...); never SDK error text. */
+  selfUid: optionalIdSchema.optional(),
+  /** Stable machine code (`listener_closed`, `probe_timeout`, ...); anything else → `unknown`. */
   reason: z
     .string()
     .regex(/^[a-z0-9_]{1,64}$/)
-    .nullable(),
-  /** WebSocket close code when the state came from a close (1006, 3000, 3003). */
-  closeCode: z.number().int().nullable(),
-  /** Last liveness probe that got an answer. */
-  lastProbeAt: utcTimestampSchema.nullable(),
+    .nullable()
+    .catch(({ input }) => (input == null ? null : UNKNOWN_STATUS_REASON)),
+  /** WebSocket close code when the state came from a close (1006, 3000, 3003); invalid → null. */
+  closeCode: z.int().nullable().catch(null),
+  /** Last liveness probe that got an answer; missing or invalid → null. */
+  lastProbeAt: providerTsSchema,
   at: utcTimestampSchema,
 };
 
-// Spike: a dead socket can still look open, so `connected` is only claimed after a probe answered.
-const probed = (s: { state: SessionState; lastProbeAt: string | null }) =>
-  s.state !== 'connected' || s.lastProbeAt !== null;
-const probeIssue = { path: ['lastProbeAt'], message: 'connected requires lastProbeAt' };
-
-export const sessionStatusSchema = z.object(sessionStatusShape).refine(probed, probeIssue);
+// Spike: a dead socket can still look open. A `connected` status with lastProbeAt null (missing or
+// malformed) is kept, never dropped (owner decision 20/10): the UI shows it as not probed yet.
+export const sessionStatusSchema = z.object(sessionStatusShape);
 export type SessionStatus = z.infer<typeof sessionStatusSchema>;
 
-export const sessionStatusEventSchema = z
-  .object({ type: z.literal('status'), ...sessionStatusShape })
-  .refine(probed, probeIssue);
+export const sessionStatusEventSchema = sessionStatusSchema.extend({ type: z.literal('status') });
 export type SessionStatusEvent = z.infer<typeof sessionStatusEventSchema>;
 
-/**
- * The normalized event. The raw provider payload is NOT part of it: the gateway XADDs the raw
- * payload to the durable stream first (invariant 4, zalo-channel skill), then this event, both
- * linked by `externalEventId`, so a normalization bug can be replayed from the raw copy.
- */
+// The normalized event, without the raw payload: the gateway XADDs the raw payload to the durable
+// stream first (invariant 4), then this event, linked by `externalEventId` for replay.
 export const inboundEventSchema = z.discriminatedUnion('type', [
   inboundMessageSchema,
   inboundRecallSchema,
@@ -191,16 +263,14 @@ export const sendContentSchema = z.discriminatedUnion('type', [
   // Sent exactly as written (leading indentation and newlines kept); only blank text is refused.
   z.strictObject({
     type: z.literal('text'),
-    text: z.string().max(4000).refine(nonBlank, 'blank text'),
+    // Not blank, at most 4000 code points (counted like inbound `cut`, not UTF-16 units).
+    text: z.string().refine((t) => nonBlank(t) && [...t].length <= 4000, 'blank or too long'),
   }),
 ]);
 export type SendContent = z.infer<typeof sendContentSchema>;
 
-/**
- * One outgoing message. The core creates the `messages` row (`queued`) with `externalMessageId`
- * before the command reaches the per-account queue, so the result and the echo both match it in
- * either order.
- */
+// One outgoing message. The core creates the `queued` row with `externalMessageId` before the
+// command reaches the per-account queue, so the result and the echo match it in either order.
 export const sendCommandSchema = z.strictObject({
   ...scoped,
   externalMessageId: z.uuid(),
@@ -223,64 +293,89 @@ export const sendErrorCodeSchema = z.enum([
 ]);
 export type SendErrorCode = z.infer<typeof sendErrorCodeSchema>;
 
-/** Never retried: retrying a blocked account or a bad recipient only puts the account at risk. */
-export const NON_RETRYABLE_SEND_ERRORS: readonly SendErrorCode[] = ['blocked', 'invalid_recipient'];
+// Never retried: blocked/invalid_recipient risk the account; `unknown` (e.g. a timeout after the
+// request left) may have reached the customer and is reconciled via catch-up. `temporary` and
+// `not_connected` are only for failures known to happen before the request left.
+export const NON_RETRYABLE_SEND_ERRORS: readonly SendErrorCode[] = [
+  'blocked',
+  'invalid_recipient',
+  'unknown',
+];
 
 // tenantId lets the result consumer open withTenant (invariant 1) without a lookup outside RLS.
+// Results are provider output like inbound events: unknown keys are stripped and only the scope,
+// status and externalMessageId (the row to update) reject, so a successful send always parses.
 const resultBase = { ...scoped, externalMessageId: z.uuid() };
 export const sendResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({
+  z.object({
     status: z.literal('sent'),
     ...resultBase,
-    externalEventId: externalIdSchema,
-    sentAt: utcTimestampSchema,
+    // Provider msgId; null when zca succeeded without `message.msgId` (never report that as failed:
+    // a retry sends twice, invariant 6). The echo is then merged on (threadId, cliMsgId). With both
+    // null the core keeps the provisional other_device row and the send row and reconciles them at
+    // catch-up (thread + time + text); it never re-sends.
+    externalEventId: optionalIdSchema,
+    /** zca `cliMsgId` of the sent message, when known; missing or malformed → null. */
+    cliMsgId: optionalIdSchema,
+    /** Gateway clock at send; unreadable → null (the consumer uses its own receive time). */
+    sentAt: providerTsSchema,
   }),
   z
-    .strictObject({
+    .object({
       status: z.literal('failed'),
       ...resultBase,
-      error: sendErrorCodeSchema,
-      /** Temporary errors may be retried a bounded number of times; NON_RETRYABLE ones never. */
-      retryable: z.boolean(),
+      /** Unrecognized → `unknown`, which is never retried. */
+      error: sendErrorCodeSchema.catch('unknown'),
+      /** Bounded retries for temporary errors; forced to false for NON_RETRYABLE ones. */
+      retryable: z.boolean().catch(false),
     })
-    .superRefine((r, ctx) => {
-      if (r.retryable && NON_RETRYABLE_SEND_ERRORS.includes(r.error)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['retryable'],
-          message: `${r.error} is never retried`,
-        });
-      }
-    }),
+    .transform((r) =>
+      NON_RETRYABLE_SEND_ERRORS.includes(r.error) ? { ...r, retryable: false } : r,
+    ),
 ]);
 export type SendResult = z.infer<typeof sendResultSchema>;
 
-// https only: no file:, data: or plain http (cloud metadata, internal services). The gateway
-// adapter must also check the host against its Zalo CDN allowlist before fetching; hosts are
-// configuration there, not part of this contract.
+// WHATWG URL normalizes IPv4 forms (decimal, hex) to dotted quads and IPv6 to `[...]`. Never
+// throws: a failed z.url() does not stop this refine, so unparseable input is refused here too.
+const isNamedPublicHost = (href: string) => {
+  const url = URL.parse(href);
+  if (!url || url.username || url.password) return false;
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (host === 'localhost' || host.endsWith('.localhost') || host.startsWith('[')) return false;
+  return !/^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+};
+
+// Baseline only (https, no credentials, IP-literal or localhost host), NOT the SSRF guard: the
+// gateway adapter checks its Zalo CDN host allowlist before fetching (follow-up #69).
 export const mediaRefSchema = z.strictObject({
   ...scoped,
   externalEventId: externalIdSchema,
-  href: z.url({ protocol: /^https$/ }),
+  href: z.url({ protocol: /^https$/ }).refine(isNamedPublicHost, 'host not allowed'),
 });
 export type MediaRef = z.infer<typeof mediaRefSchema>;
 
 /** Default cap for one download: Zalo videos and files can be tens of MB. */
 export const DEFAULT_MEDIA_MAX_BYTES = 50 * 1024 * 1024;
 
-/**
- * `maxBytes` caps one download: the implementation checks Content-Length first, counts bytes while
- * reading, and aborts with an error once the cap is passed, never holding more than `maxBytes`.
- * Streaming the body straight to S3 is a follow-up.
- */
-export type MediaDownloadOptions = { maxBytes: number };
+// `maxBytes` caps one download (check Content-Length, count bytes, abort past the cap). Optional,
+// defaults to and capped at DEFAULT_MEDIA_MAX_BYTES; non-positive or non-integer values are
+// rejected. Resolve with `mediaDownloadOptionsSchema.parse`. Streaming to S3 is a follow-up.
+export const mediaDownloadOptionsSchema = z
+  .strictObject({
+    maxBytes: z
+      .int()
+      .positive()
+      .transform((n) => Math.min(n, DEFAULT_MEDIA_MAX_BYTES))
+      .default(DEFAULT_MEDIA_MAX_BYTES),
+  })
+  .default({ maxBytes: DEFAULT_MEDIA_MAX_BYTES });
+export type MediaDownloadOptions = z.input<typeof mediaDownloadOptionsSchema>;
 export type MediaDownload = { contentType: string; bytes: Uint8Array };
 
-/**
- * Channels await each listener. The gateway's listener resolves only after the durable XADD of the
- * raw payload and the event (invariant 4); the channel must not ack or advance its catch-up cursor
- * before that. A listener that throws or rejects must not change the outcome of `send`.
- */
+// Channels await each listener; the gateway's resolves only after the durable XADD (invariant 4),
+// so no ack or catch-up cursor moves before it. If it rejects (durable write failed), the channel
+// must not ack that event or advance the cursor, and exits so the supervisor restarts the session
+// (spike rule); catch-up then re-delivers it. A failing listener never changes `send`'s outcome.
 export type InboundEventListener = (event: InboundEvent) => void | Promise<void>;
 
 // One instance per account: the zca-js session (gateway), FakeChannel (tests), Zalo OA (Phase 2).
@@ -292,6 +387,6 @@ export interface MessagingChannel {
   /** Subscribes to events; returns the unsubscribe function. */
   onEvent(listener: InboundEventListener): () => void;
   send(command: SendCommand): Promise<SendResult>;
-  downloadMedia(ref: MediaRef, options: MediaDownloadOptions): Promise<MediaDownload>;
+  downloadMedia(ref: MediaRef, options?: MediaDownloadOptions): Promise<MediaDownload>;
   status(): SessionStatus | null;
 }

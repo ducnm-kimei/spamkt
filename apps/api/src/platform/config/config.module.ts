@@ -19,9 +19,14 @@
 // CRYPTO_MASTER_KEY_FILE (crypto.ts). main() loads the configuration exactly once and passes the
 // ApiConfig down; loading process.env a second time in the same process is unsupported (a dev/test
 // process would then fall back to the dev key, and production never had an inline key to lose).
+// LOG_LEVEL: fatal | error | warn | info | debug | trace | silent (any case; default info).
+// REDIS_HOST (dev/test default redis), REDIS_PORT (default 6379), REDIS_PASSWORD (optional; kept
+// as a function like DB_PASSWORD): the readiness probe's target now, BullMQ's later (S0-08).
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
+import { LOG_LEVELS, type LogLevel } from '@spamkt/logger';
 import { type ApiCryptoConfig, parseCryptoConfig } from './crypto.js';
-import { DatabaseConfigError, loadAppDatabaseConfig } from './database.js';
+import { z } from 'zod';
+import { DatabaseConfigError, loadAppDatabaseConfig, portSchema, required } from './database.js';
 
 export type { ApiCryptoConfig } from './crypto.js';
 
@@ -40,12 +45,22 @@ export interface ApiDatabaseConfig {
   readonly password: () => string;
 }
 
+export interface ApiRedisConfig {
+  readonly host: string;
+  readonly port: number;
+  /** AUTH password, if Redis requires one; a function so copies and logs never contain it. */
+  readonly password?: () => string;
+}
+
 export interface ApiConfig {
   readonly nodeEnv: NodeEnv;
+  /** Minimum level of the API logs. */
+  readonly logLevel: LogLevel;
   /** spa_app connection settings (RLS applies); never the migrator's. */
   readonly database: ApiDatabaseConfig;
   /** Master key for envelope encryption; read it through platform/crypto's KeyProvider. */
   readonly crypto: ApiCryptoConfig;
+  readonly redis: ApiRedisConfig;
 }
 
 /** The process environment. Code outside platform/config takes an Env or ApiConfig instead. */
@@ -54,9 +69,15 @@ export function processEnv(): Env {
 }
 
 /** Non-secret defaults for every environment. */
-const DEFAULTS: Env = { DB_PORT: '5432', DB_USER: 'spa_app' };
-/** Where the database lives in the dev stack: only for an explicit NODE_ENV=development or test. */
-const DEV_DEFAULTS: Env = { DB_HOST: 'postgres', DB_NAME: 'spamkt' };
+const DEFAULTS: Env = {
+  DB_PORT: '5432',
+  DB_USER: 'spa_app',
+  LOG_LEVEL: 'info',
+  REDIS_PORT: '6379',
+};
+/** Where the dependencies live in the dev stack: only for an explicit NODE_ENV=development or test. */
+const DEV_DEFAULTS: Env = { DB_HOST: 'postgres', DB_NAME: 'spamkt', REDIS_HOST: 'redis' };
+const redisSchema = z.object({ REDIS_HOST: required, REDIS_PORT: portSchema });
 
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';
@@ -137,10 +158,26 @@ function parseApiConfig(env: Env): ApiConfig {
     missing.push(...keyConfig.missing);
     invalid.push(...keyConfig.invalid);
   }
-  if (database === undefined || !keyConfig.ok) {
+  const logLevel = LOG_LEVELS.find((level) => level === effective.LOG_LEVEL?.toLowerCase());
+  if (logLevel === undefined) invalid.push('LOG_LEVEL');
+  // The same zod rules as DB_HOST/DB_PORT (digits-only port, trimmed non-blank host).
+  const redisParsed = redisSchema.safeParse(effective);
+  if (!redisParsed.success) {
+    for (const name of new Set(redisParsed.error.issues.map((issue) => String(issue.path[0])))) {
+      (effective[name] === undefined ? missing : invalid).push(name);
+    }
+  }
+  if (database === undefined || !keyConfig.ok || logLevel === undefined || !redisParsed.success) {
     throw new ConfigError(missing, invalid, keyConfig.ok ? {} : keyConfig.reasons);
   }
-  return Object.freeze({ nodeEnv, database, crypto: keyConfig.value });
+  const { REDIS_HOST: host, REDIS_PORT: port } = redisParsed.data;
+  const redisPassword = effective.REDIS_PASSWORD; // verbatim, like DB_PASSWORD
+  const redis: ApiRedisConfig = Object.freeze({
+    host,
+    port,
+    ...(redisPassword === undefined ? {} : { password: () => redisPassword }),
+  });
+  return Object.freeze({ nodeEnv, logLevel, database, crypto: keyConfig.value, redis });
 }
 
 export const API_CONFIG = Symbol('API_CONFIG');
@@ -158,6 +195,7 @@ export class ApiConfigModule {
       ...config,
       database: Object.freeze({ ...config.database }),
       crypto: Object.freeze({ ...config.crypto }),
+      redis: Object.freeze({ ...config.redis }),
     });
     return {
       module: ApiConfigModule,

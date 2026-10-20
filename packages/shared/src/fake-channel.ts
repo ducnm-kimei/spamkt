@@ -1,12 +1,14 @@
 // Deterministic in-memory MessagingChannel for tests and agents (CLAUDE.md invariant 10): no
 // network, no timers, no randomness; ids come from a counter. Test-only: import it from
 // `@spamkt/shared/testing`, never from production code (enforced in eslint.config.mjs).
+import type { z } from 'zod';
 import {
   NON_RETRYABLE_SEND_ERRORS,
   accountScopeSchema,
   externalIdSchema,
   inboundEventSchema,
   inboundMessageSchema,
+  mediaDownloadOptionsSchema,
   mediaRefSchema,
   sendCommandSchema,
   sendResultSchema,
@@ -42,19 +44,25 @@ export interface FakeChannelOptions {
   initialState?: SessionState;
   echo?: FakeEchoOrder;
   now?: () => Date;
-  /** Called for each listener that throws or rejects; the error is also kept in `listenerErrors`. */
+  /** Called for each listener error outside `inject`; also kept in `listenerErrors`. */
   onListenerError?: (error: unknown, event: InboundEvent) => void;
 }
 
 const FIXED_NOW = new Date('2026-01-01T00:00:00.000Z');
 
 type Delivered = { command: SendCommand; msgId: string; cliMsgId: string };
+type Scope = { tenantId: string; channelAccountId: string };
+const sameScope = (a: Scope, b: Scope) =>
+  a.tenantId === b.tenantId && a.channelAccountId === b.channelAccountId;
+
+/** What a gateway hands the core before normalization (numeric ids, zca flags, offsets). */
+export type FakeInboundInput = z.input<typeof inboundEventSchema>;
 
 export class FakeChannel implements MessagingChannel {
   readonly kind: ChannelKind;
   /** Validated commands that reached `send` for the current account, including failed ones. */
   readonly sent: SendCommand[] = [];
-  /** Errors thrown by listeners (current account); they never change the emitting call's outcome. */
+  /** Errors of isolated listeners (current account); they never change the call's outcome. */
   readonly listenerErrors: unknown[] = [];
 
   private readonly listeners = new Set<InboundEventListener>();
@@ -62,8 +70,9 @@ export class FakeChannel implements MessagingChannel {
   private readonly now: () => Date;
   // Per-account state, all cleared by stop().
   private readonly failures: SendErrorCode[] = [];
+  private omitMsgIds = 0;
   private readonly media = new Map<string, MediaDownload>();
-  /** Successful sends, by the provider msgId their result returned. */
+  /** Successful sends, by their provider msgId and by their cliMsgId. */
   private readonly delivered = new Map<string, Delivered>();
   private heldEchoes: Delivered[] = [];
   private account: AccountScope | null = null;
@@ -82,11 +91,7 @@ export class FakeChannel implements MessagingChannel {
     if (parsed.kind !== this.kind) {
       throw new Error(`FakeChannel(${this.kind}) cannot serve a ${parsed.kind} account`);
     }
-    const bound = this.account;
-    if (
-      bound &&
-      (bound.channelAccountId !== parsed.channelAccountId || bound.tenantId !== parsed.tenantId)
-    ) {
+    if (this.account && !sameScope(this.account, parsed)) {
       throw new Error('FakeChannel already serves another account');
     }
     const state = sessionStateSchema.parse(this.options.initialState ?? 'connected');
@@ -105,6 +110,7 @@ export class FakeChannel implements MessagingChannel {
     this.sent.length = 0;
     this.listenerErrors.length = 0;
     this.failures.length = 0;
+    this.omitMsgIds = 0;
     this.media.clear();
     this.delivered.clear();
   }
@@ -124,16 +130,25 @@ export class FakeChannel implements MessagingChannel {
     await this.publish(this.statusFor(account, state, reason ?? null, closeCode ?? null));
   }
 
-  /** Delivers an event as if the provider sent it. It must belong to the started account. */
-  async inject(event: InboundEvent): Promise<void> {
-    const parsed = inboundEventSchema.parse(event);
+  // Delivers a gateway event of the started account, normalized (a recall gets selfUid for isSelf).
+  // A failing listener rejects inject with its error (not in listenerErrors); later ones skipped:
+  // not durably accepted, so the real channel does not ack and gets a re-delivery (invariant 4).
+  async inject(event: FakeInboundInput): Promise<void> {
+    const raw =
+      event.type === 'recall' ? { selfUid: this.selfUid(this.requireAccount()), ...event } : event;
+    const parsed = inboundEventSchema.parse(raw);
     this.assertScope(parsed);
-    await this.emit(parsed);
+    for (const listener of [...this.listeners]) await listener(parsed);
   }
 
   /** The next `send` calls fail with these codes, one per call, in order. */
   failNextSend(...codes: SendErrorCode[]): void {
     this.failures.push(...codes);
+  }
+
+  /** The next `count` successful sends return `externalEventId: null` (as zca may); echo as usual. */
+  omitNextMsgId(count = 1): void {
+    this.omitMsgIds += count;
   }
 
   /** Registers bytes that `downloadMedia` returns for `href` (https only, like `MediaRef`). */
@@ -145,11 +160,8 @@ export class FakeChannel implements MessagingChannel {
     const parsed = sendCommandSchema.parse(command);
     const account = this.assertScope(parsed);
     this.sent.push(parsed);
-    const base = {
-      tenantId: parsed.tenantId,
-      channelAccountId: parsed.channelAccountId,
-      externalMessageId: parsed.externalMessageId,
-    };
+    const { tenantId, channelAccountId, externalMessageId } = parsed;
+    const base = { tenantId, channelAccountId, externalMessageId };
     const forced = this.failures.shift();
     const error = forced ?? (this.current?.state === 'connected' ? null : 'not_connected');
     if (error) {
@@ -163,12 +175,15 @@ export class FakeChannel implements MessagingChannel {
     const sentAt = this.now().toISOString();
     const delivered = { command: parsed, msgId: externalEventId, cliMsgId };
     this.delivered.set(externalEventId, delivered);
+    this.delivered.set(cliMsgId, delivered);
     if (this.options.echo === 'before_result') {
       await this.emit(this.rawEcho(account, delivered));
     } else if (this.options.echo !== 'none') {
       this.heldEchoes.push(delivered);
     }
-    return sendResultSchema.parse({ status: 'sent', ...base, externalEventId, sentAt });
+    const ids = { externalEventId: this.omitMsgIds > 0 ? null : externalEventId, cliMsgId };
+    if (ids.externalEventId === null) this.omitMsgIds -= 1;
+    return sendResultSchema.parse({ status: 'sent', ...base, ...ids, sentAt });
   }
 
   /** Delivers echoes held by `echo: 'after_result'`, oldest first. */
@@ -181,12 +196,12 @@ export class FakeChannel implements MessagingChannel {
 
   /**
    * Emits the echo of `command` as the gateway delivers it once matched with its result. Throws
-   * unless `command` was sent successfully and `externalEventId` is the id its result returned.
+   * unless `command` was sent successfully and `providerId` is the msgId or cliMsgId of that send.
    */
-  async emitCorrelatedEcho(command: SendCommand, externalEventId: string): Promise<void> {
+  async emitCorrelatedEcho(command: SendCommand, providerId: string): Promise<void> {
     const parsed = sendCommandSchema.parse(command);
     const account = this.assertScope(parsed);
-    const found = this.delivered.get(externalIdSchema.parse(externalEventId));
+    const found = this.delivered.get(externalIdSchema.parse(providerId));
     if (!found || JSON.stringify(found.command) !== JSON.stringify(parsed)) {
       throw new Error('FakeChannel: no successful send of this command returned this id');
     }
@@ -200,13 +215,10 @@ export class FakeChannel implements MessagingChannel {
     );
   }
 
-  async downloadMedia(ref: MediaRef, options: MediaDownloadOptions): Promise<MediaDownload> {
+  async downloadMedia(ref: MediaRef, options?: MediaDownloadOptions): Promise<MediaDownload> {
     const parsed = mediaRefSchema.parse(ref);
     this.assertScope(parsed);
-    const { maxBytes } = options;
-    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
-      throw new Error('FakeChannel: maxBytes must be a positive integer');
-    }
+    const { maxBytes } = mediaDownloadOptionsSchema.parse(options);
     const found = this.media.get(parsed.href);
     if (!found) throw new Error('FakeChannel: no media registered for this href');
     if (found.bytes.byteLength > maxBytes) {
@@ -275,6 +287,7 @@ export class FakeChannel implements MessagingChannel {
     });
   }
 
+  /** Isolated emit: listener errors are recorded, never thrown (status events, echoes). */
   private async emit(event: InboundEvent): Promise<void> {
     for (const listener of [...this.listeners]) {
       try {
@@ -291,12 +304,9 @@ export class FakeChannel implements MessagingChannel {
     return this.account;
   }
 
-  private assertScope(value: { tenantId: string; channelAccountId: string }): AccountScope {
+  private assertScope(value: Scope): AccountScope {
     const account = this.requireAccount();
-    if (
-      value.channelAccountId !== account.channelAccountId ||
-      value.tenantId !== account.tenantId
-    ) {
+    if (!sameScope(value, account)) {
       throw new Error('FakeChannel: scope does not match the started account');
     }
     return account;

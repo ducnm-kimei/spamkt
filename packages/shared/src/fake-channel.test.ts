@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_MEDIA_MAX_BYTES } from '@spamkt/shared';
 import type {
   AccountScope,
   InboundEvent,
@@ -146,11 +147,12 @@ describe('FakeChannel lifecycle', () => {
     await channel.emitCorrelatedEcho(b, 'fake-msg-2');
   });
 
-  it('validates its own status events like the real contract', async () => {
+  it('normalizes its own status events like the real contract', async () => {
     let now = new Date('2026-10-19T03:00:00.000Z');
     const { channel, events } = await started({ now: () => now });
-    await expect(channel.setState('disconnected', 'Error: socket closed')).rejects.toThrow();
-    await expect(channel.setState('disconnected', 'listener_closed', 10.5)).rejects.toThrow();
+    await channel.setState('disconnected', 'Error: socket closed', 10.5);
+    expect(channel.status()).toMatchObject({ reason: 'unknown', closeCode: null });
+    await expect(channel.setState('nope' as SessionState)).rejects.toThrow();
     now = new Date('2026-10-19T03:05:00.000Z');
     await channel.setState('taken_over', 'session_taken_over', 3003);
     expect(channel.status()).toMatchObject({
@@ -159,7 +161,7 @@ describe('FakeChannel lifecycle', () => {
       lastProbeAt: '2026-10-19T03:00:00.000Z',
       at: '2026-10-19T03:05:00.000Z',
     });
-    expect(events.map((e) => e.type)).toEqual(['status', 'status']);
+    expect(events.map((e) => e.type)).toEqual(['status', 'status', 'status']);
   });
 });
 
@@ -196,6 +198,63 @@ describe('FakeChannel events', () => {
     await expect(channel.inject(message({ receivedAt: 'yesterday' }))).rejects.toThrow();
   });
 
+  it('rejects inject with the listener error, stops there, and keeps sends isolated', async () => {
+    const { channel, events } = await started({ echo: 'before_result' });
+    const after: InboundEvent[] = [];
+    let fail: Error | null = new Error('XADD failed');
+    channel.onEvent(async () => {
+      if (fail) throw fail;
+    });
+    channel.onEvent((event) => {
+      after.push(event);
+    });
+    await expect(channel.inject(message())).rejects.toBe(fail);
+    // Listeners before the failing one ran; later ones did not; nothing recorded as isolated.
+    expect(messages(events)).toHaveLength(1);
+    expect(after).toEqual([]);
+    expect(channel.listenerErrors).toEqual([]);
+    // send (and its echo) still isolates the same listener.
+    expect(await channel.send(command())).toMatchObject({ status: 'sent' });
+    expect(channel.listenerErrors).toEqual([fail]);
+    expect(after.at(-1)).toMatchObject({ type: 'message', origin: 'other_device' });
+    // Re-delivery once the durable write works again.
+    fail = null;
+    await channel.inject(message());
+    expect(after.at(-1)).toMatchObject({ externalEventId: '7700001', origin: 'customer' });
+  });
+
+  it('rejects inject when a sync listener throws', async () => {
+    const { channel } = await started();
+    channel.onEvent(() => {
+      throw new Error('sync boom');
+    });
+    await expect(channel.inject(message())).rejects.toThrow('sync boom');
+  });
+
+  it('normalizes gateway input: numeric ids, zca flags and the recall isSelf fallback', async () => {
+    const { channel, events } = await started({}, { ...scopeA, selfUid: '900' });
+    await channel.inject({ ...message(), externalEventId: 7700003, threadId: 4400001 });
+    expect(events.at(-1)).toMatchObject({ externalEventId: '7700003', threadId: '4400001' });
+    const recall = {
+      type: 'recall',
+      tenantId: TENANT,
+      channelAccountId: ACCOUNT_A,
+      externalEventId: '7700004',
+      recalledMsgId: '7700003',
+      threadType: 'user',
+      threadId: '4400001',
+      ts: null,
+      receivedAt: NOW,
+    } as const;
+    await channel.inject({ ...recall, senderUid: '900' });
+    expect(events.at(-1)).toMatchObject({ type: 'recall', isSelf: true });
+    await channel.inject({ ...recall, senderUid: '4400001' });
+    expect(events.at(-1)).toMatchObject({ isSelf: false });
+    await channel.inject({ ...recall, senderUid: '900', isSelf: '0' });
+    expect(events.at(-1)).toMatchObject({ isSelf: false });
+    expect(events.at(-1)).not.toHaveProperty('selfUid');
+  });
+
   it('scopes identical Zalo ids by account', async () => {
     const a = await started();
     const b = await started({}, scopeB);
@@ -228,6 +287,7 @@ describe('FakeChannel sends', () => {
       channelAccountId: ACCOUNT_A,
       externalMessageId: MSG_ID,
       externalEventId: 'fake-msg-1',
+      cliMsgId: 'fake-cli-1',
       sentAt: NOW,
     });
     expect(messages(events)).toHaveLength(0);
@@ -261,6 +321,22 @@ describe('FakeChannel sends', () => {
     await channel.send(command());
     await channel.send(command({ externalMessageId: OTHER_MSG_ID }));
     expect(events.at(-1)).toMatchObject({ externalEventId: 'fake-msg-2', cliMsgId: 'fake-cli-2' });
+  });
+
+  it('omitNextMsgId: sent without msgId, the echo still carries it, cliMsgId correlates', async () => {
+    const { channel, events } = await started();
+    channel.omitNextMsgId();
+    expect(await channel.send(command())).toMatchObject({
+      status: 'sent',
+      externalEventId: null,
+      cliMsgId: 'fake-cli-1',
+    });
+    const next = command({ externalMessageId: OTHER_MSG_ID });
+    expect(await channel.send(next)).toMatchObject({ externalEventId: 'fake-msg-2' });
+    await channel.flushEchoes();
+    expect(messages(events)[0]).toMatchObject(RAW_ECHO);
+    await channel.emitCorrelatedEcho(command(), 'fake-cli-1');
+    expect(events.at(-1)).toMatchObject({ externalEventId: 'fake-msg-1', origin: 'staff' });
   });
 
   it('emits a correlated echo only for a successful send and its returned id', async () => {
@@ -354,6 +430,17 @@ describe('FakeChannel media', () => {
     channel.addMedia(HREF, { contentType: 'video/mp4', bytes: new Uint8Array(10) });
     expect((await channel.downloadMedia(ref, { maxBytes: 10 })).bytes).toHaveLength(10);
     await expect(channel.downloadMedia(ref, { maxBytes: 9 })).rejects.toThrow('maxBytes');
-    await expect(channel.downloadMedia(ref, { maxBytes: 0 })).rejects.toThrow('maxBytes');
+    await expect(channel.downloadMedia(ref, { maxBytes: 0 })).rejects.toThrow();
+    await expect(channel.downloadMedia(ref, { maxBytes: 1.5 })).rejects.toThrow();
+  });
+
+  it('defaults maxBytes to DEFAULT_MEDIA_MAX_BYTES and caps larger values', async () => {
+    const { channel } = await started();
+    const big = new Uint8Array(DEFAULT_MEDIA_MAX_BYTES + 1);
+    channel.addMedia(HREF, { contentType: 'video/mp4', bytes: big });
+    await expect(channel.downloadMedia(ref)).rejects.toThrow('maxBytes');
+    await expect(channel.downloadMedia(ref, { maxBytes: big.length })).rejects.toThrow('maxBytes');
+    channel.addMedia(HREF, { contentType: 'video/mp4', bytes: new Uint8Array(3) });
+    expect((await channel.downloadMedia(ref)).bytes).toHaveLength(3);
   });
 });

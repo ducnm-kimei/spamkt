@@ -32,12 +32,14 @@ const KCV_BYTES = 8;
  * truncated to 8 bytes, as hex. Stored next to wrapped data keys (S0-06b), it turns a replaced key
  * under an unchanged version into CRYPTO_MASTER_KEY_MISMATCH instead of a GCM authentication error.
  */
-export function keyCheckValue(key: Buffer): string {
-  return createHmac('sha256', key)
-    .update(KCV_LABEL)
-    .digest()
-    .subarray(0, KCV_BYTES)
-    .toString('hex');
+export function keyCheckValue(key: Buffer, label = KCV_LABEL): string {
+  return createHmac('sha256', key).update(label).digest().subarray(0, KCV_BYTES).toString('hex');
+}
+
+/** Check value of a plain DEK (own label): stored once in tenant_encryption_keys.dek_kcv, checked
+ *  after every unwrap, so a rewrap that stored another DEK is detected. */
+export function dekCheckValue(dek: Buffer): string {
+  return keyCheckValue(dek, 'spamkt-dek-kcv');
 }
 
 export abstract class KeyProvider {
