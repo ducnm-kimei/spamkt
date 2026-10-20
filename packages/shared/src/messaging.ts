@@ -22,6 +22,9 @@ export type SessionState = z.infer<typeof sessionStateSchema>;
 
 // Self echoes are classified by matching `externalMessageId`, never by arrival order:
 // `staff`/`campaign` when it matches a command we sent, otherwise `other_device` (spa's phone).
+// An echo of our own send that arrives before its SendResult is emitted as `other_device`; the core
+// merges it into the queued row when the result arrives, matching on (channelAccountId,
+// externalEventId), so the outcome is the same in either order (zalo-channel skill).
 export const MESSAGE_ORIGINS = ['customer', 'other_device', 'staff', 'campaign'] as const;
 export const messageOriginSchema = z.enum(MESSAGE_ORIGINS);
 export type MessageOrigin = z.infer<typeof messageOriginSchema>;
@@ -35,21 +38,28 @@ export const threadTypeSchema = z.enum(['user', 'group']);
 export type ThreadType = z.infer<typeof threadTypeSchema>;
 
 /**
- * A provider id (Zalo uid, thread id, msgId) as a string; an integer id is converted to its decimal
- * string. Meaningless without the `channelAccountId` it was seen under (invariant 5, Q-07).
+ * A provider id (Zalo uid, thread id, msgId) as a string. Meaningless without the
+ * `channelAccountId` it was seen under (invariant 5, Q-07). The gateway must pass ids as strings:
+ * real Zalo ids are ~19 digits and lose precision as JSON numbers. Only a non-negative safe integer
+ * is converted to its decimal string; negative or unsafe numbers are rejected.
  */
 export const externalIdSchema = z
-  .union([z.string(), z.int().transform(String)])
+  .union([z.string(), z.int().nonnegative().transform(String)])
   .pipe(z.string().trim().min(1).max(128));
 
 /** UTC instant, ISO 8601 with `Z` (invariant 10). */
 export const utcTimestampSchema = z.iso.datetime();
 
 /**
- * Provider send time: missing or invalid → null, never a rejection (invariant 4). Events always
- * carry the gateway's `receivedAt`; order them by `ts ?? receivedAt`.
+ * Provider send time: an ISO 8601 instant with `Z` or a UTC offset, normalized to UTC `Z`.
+ * Missing or invalid → null, never a rejection (invariant 4). Events always carry the gateway's
+ * `receivedAt`; order them by `ts ?? receivedAt`.
  */
-const providerTsSchema = utcTimestampSchema.nullable().catch(null);
+const providerTsSchema = z.iso
+  .datetime({ offset: true })
+  .transform((s) => new Date(s).toISOString())
+  .nullable()
+  .catch(null);
 
 const nonBlank = (s: string) => s.trim().length > 0;
 
@@ -62,6 +72,8 @@ const optionalTextSchema = z.string().refine(nonBlank).nullable().catch(null);
 /** `msgType` of a message without one (or with a blank one); such messages are still stored. */
 export const UNKNOWN_MSG_TYPE = 'unknown';
 
+// The (tenantId, channelAccountId) pair is asserted by the producer, not proven: a consumer loads
+// the channel account inside withTenant(tenantId) and fails if it is not found (invariant 1).
 const scoped = { tenantId: z.uuid(), channelAccountId: z.uuid() };
 
 /** The account's own Zalo uid, once known: tells the spa's own recalls and echoes apart. */
@@ -82,6 +94,12 @@ export const attachmentSchema = z.object({
   params: optionalTextSchema,
 });
 export type Attachment = z.infer<typeof attachmentSchema>;
+
+/** An attachment with no usable field is no attachment. */
+const messageAttachmentSchema = attachmentSchema
+  .transform((a) => (Object.values(a).some((v) => v !== null) ? a : null))
+  .nullable()
+  .catch(null);
 
 // Invariant 4: a parse failure loses the message. Inbound events (message, recall, status) strip
 // unknown keys, since a newer gateway may add fields. Only tenantId, channelAccountId,
@@ -105,23 +123,24 @@ const messageBase = z.object({
   receivedAt: utcTimestampSchema,
   quoteMsgId: optionalIdSchema,
   text: z.string().nullable().catch(null),
-  /** Missing, null or malformed → null (a plain text message has none). */
-  attachment: attachmentSchema.nullable().catch(null),
+  /** Missing, null, malformed or without any usable field → null (a plain text message has none). */
+  attachment: messageAttachmentSchema,
 });
 
 // inbound = customer; outbound = ours (staff/campaign, with the id of the matched send command) or
 // the spa's phone (other_device, no id). An outbound echo the gateway could not correlate is
-// other_device. The union also ties externalMessageId to origin in the inferred type.
+// other_device. The union also ties externalMessageId to origin in the inferred type; where it
+// carries no information (customer, other_device) a missing key is read as null.
 export const inboundMessageSchema = z.discriminatedUnion('origin', [
   messageBase.extend({
     direction: z.literal('inbound'),
     origin: z.literal('customer'),
-    externalMessageId: z.null(),
+    externalMessageId: z.null().default(null),
   }),
   messageBase.extend({
     direction: z.literal('outbound'),
     origin: z.literal('other_device'),
-    externalMessageId: z.null(),
+    externalMessageId: z.null().default(null),
   }),
   messageBase.extend({
     direction: z.literal('outbound'),
@@ -142,9 +161,16 @@ export const inboundRecallSchema = z.object({
   senderUid: optionalIdSchema,
   /**
    * zca `isSelf`: the spa recalled its own message (from CRM or the phone), not the customer.
-   * Missing or non-boolean (0/1) → false: the recall is kept, never dropped (invariant 4).
+   * 1/0 and 'true'/'false' are coerced; missing or anything else → false: the recall is kept,
+   * never dropped (invariant 4).
    */
-  isSelf: z.boolean().catch(false),
+  isSelf: z
+    .union([
+      z.boolean(),
+      z.literal([1, 'true']).transform(() => true),
+      z.literal([0, 'false']).transform(() => false),
+    ])
+    .catch(false),
   ts: providerTsSchema,
   receivedAt: utcTimestampSchema,
 });
@@ -172,17 +198,15 @@ const sessionStatusShape = {
   at: utcTimestampSchema,
 };
 
-// Spike: a dead socket can still look open, so `connected` is only claimed after a probe answered.
-const probed = (s: { state: SessionState; lastProbeAt: string | null }) =>
-  s.state !== 'connected' || s.lastProbeAt !== null;
-const probeIssue = { path: ['lastProbeAt'], message: 'connected requires lastProbeAt' };
-
-export const sessionStatusSchema = z.object(sessionStatusShape).refine(probed, probeIssue);
+// Spike: a dead socket can still look open. A `connected` status with lastProbeAt null (missing or
+// malformed) is kept, never dropped (owner decision 20/10): the UI shows it as not probed yet.
+export const sessionStatusSchema = z.object(sessionStatusShape);
 export type SessionStatus = z.infer<typeof sessionStatusSchema>;
 
-export const sessionStatusEventSchema = z
-  .object({ type: z.literal('status'), ...sessionStatusShape })
-  .refine(probed, probeIssue);
+export const sessionStatusEventSchema = z.object({
+  type: z.literal('status'),
+  ...sessionStatusShape,
+});
 export type SessionStatusEvent = z.infer<typeof sessionStatusEventSchema>;
 
 /**
@@ -243,7 +267,12 @@ export const sendResultSchema = z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('sent'),
     ...resultBase,
-    externalEventId: externalIdSchema,
+    /**
+     * Provider msgId; null when zca sendMessage succeeded without `message.msgId`. A successful
+     * send is never reported as failed (a retry would message the customer twice, invariant 6);
+     * the core then fills the id from the echo, matched by externalMessageId, or a later event.
+     */
+    externalEventId: externalIdSchema.nullable(),
     sentAt: utcTimestampSchema,
   }),
   z
@@ -251,18 +280,15 @@ export const sendResultSchema = z.discriminatedUnion('status', [
       status: z.literal('failed'),
       ...resultBase,
       error: sendErrorCodeSchema,
-      /** Temporary errors may be retried a bounded number of times; NON_RETRYABLE ones never. */
+      /**
+       * Temporary errors may be retried a bounded number of times; NON_RETRYABLE ones never, so
+       * `retryable: true` with such an error is normalized to false rather than rejected.
+       */
       retryable: z.boolean(),
     })
-    .superRefine((r, ctx) => {
-      if (r.retryable && NON_RETRYABLE_SEND_ERRORS.includes(r.error)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['retryable'],
-          message: `${r.error} is never retried`,
-        });
-      }
-    }),
+    .transform((r) =>
+      NON_RETRYABLE_SEND_ERRORS.includes(r.error) ? { ...r, retryable: false } : r,
+    ),
 ]);
 export type SendResult = z.infer<typeof sendResultSchema>;
 

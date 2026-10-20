@@ -127,12 +127,24 @@ describe('inbound messages', () => {
     for (const attachment of ['x', 42, [1]]) {
       expect(inboundMessageSchema.parse(message({ attachment })).attachment).toBeNull();
     }
-    expect(inboundMessageSchema.parse(message({ attachment: {} })).attachment).toEqual({
-      href: null,
-      thumb: null,
-      description: null,
-      params: null,
-    });
+    // No usable field: a consumer checking `attachment !== null` must not see a media message.
+    for (const attachment of [{}, { href: '', thumb: 42, description: ' ', params: null }]) {
+      expect(inboundMessageSchema.parse(message({ attachment })).attachment).toBeNull();
+    }
+  });
+
+  it('reads a missing externalMessageId as null for customer and other_device', () => {
+    for (const fields of [
+      { direction: 'inbound', origin: 'customer' },
+      { direction: 'outbound', origin: 'other_device' },
+    ]) {
+      const raw = message(fields);
+      delete raw.externalMessageId;
+      expect(inboundMessageSchema.parse(raw).externalMessageId).toBeNull();
+    }
+    const ours = message({ direction: 'outbound', origin: 'staff' });
+    delete ours.externalMessageId;
+    expect(inboundMessageSchema.safeParse(ours).success).toBe(false);
   });
 
   it('converts integer ids to strings instead of dropping them', () => {
@@ -147,6 +159,14 @@ describe('inbound messages', () => {
     });
     expect(inboundMessageSchema.parse(message({ quoteMsgId: 1.5 })).quoteMsgId).toBeNull();
     expect(inboundMessageSchema.safeParse(message({ threadId: Number.NaN })).success).toBe(false);
+    // Real Zalo ids (~19 digits) must arrive as strings; numbers above 2^53 already lost digits.
+    for (const threadId of [-1, Number('2063512936018393520'), Number.MAX_SAFE_INTEGER + 1]) {
+      expect(inboundMessageSchema.safeParse(message({ threadId })).success).toBe(false);
+    }
+    expect(inboundMessageSchema.parse(message({ threadId: '2063512936018393520' })).threadId).toBe(
+      '2063512936018393520',
+    );
+    expect(inboundMessageSchema.parse(message({ senderUid: -5 })).senderUid).toBeNull();
   });
 
   it('strips unknown keys instead of rejecting', () => {
@@ -156,12 +176,18 @@ describe('inbound messages', () => {
   });
 
   it('keeps a message whose provider ts is missing or invalid; receivedAt is required', () => {
-    for (const ts of [undefined, null, '', 'yesterday', '2026-10-19T10:00:00+07:00', 1760842800]) {
+    for (const ts of [undefined, null, '', 'yesterday', '2026-10-19T10:00:00', 1760842800]) {
       const parsed = inboundMessageSchema.parse(message({ ts }));
       expect(parsed).toMatchObject({ ts: null, receivedAt: RECEIVED });
       expect(parsed.ts ?? parsed.receivedAt).toBe(RECEIVED);
     }
     expect(inboundMessageSchema.safeParse(message({ receivedAt: undefined })).success).toBe(false);
+  });
+
+  it('normalizes a provider ts with a UTC offset to Z', () => {
+    for (const ts of ['2026-10-19T10:00:00+07:00', '2026-10-19T03:00:00Z']) {
+      expect(inboundMessageSchema.parse(message({ ts })).ts).toBe('2026-10-19T03:00:00.000Z');
+    }
   });
 
   it.each<[string, Record<string, unknown>]>([
@@ -227,9 +253,12 @@ describe('recall, status and scope', () => {
   };
   const status = { ...scope, reason: null, closeCode: null, lastProbeAt: at, at };
 
-  it('carries isSelf on recalls; a missing or non-boolean isSelf becomes false', () => {
+  it('carries isSelf on recalls; coerces 1/0 and true/false strings, else false', () => {
     expect(inboundEventSchema.parse(recall)).toMatchObject({ type: 'recall', isSelf: true });
-    for (const isSelf of [undefined, null, 0, 1, 'true']) {
+    for (const isSelf of [1, 'true']) {
+      expect(inboundRecallSchema.parse({ ...recall, isSelf }).isSelf).toBe(true);
+    }
+    for (const isSelf of [undefined, null, 0, 'false', 2, 'yes', {}]) {
       expect(inboundEventSchema.parse({ ...recall, isSelf })).toMatchObject({
         type: 'recall',
         isSelf: false,
@@ -258,13 +287,21 @@ describe('recall, status and scope', () => {
     expect(sessionStatusSchema.safeParse({ ...base, state: 'starting' }).success).toBe(false);
   });
 
-  it('claims connected only after a probe answered', () => {
-    const unprobed = { ...status, lastProbeAt: null };
-    expect(sessionStatusSchema.safeParse({ ...unprobed, state: 'connected' }).success).toBe(false);
-    const event = { type: 'status', ...unprobed, state: 'connected' };
-    expect(sessionStatusEventSchema.safeParse(event).success).toBe(false);
-    expect(inboundEventSchema.safeParse(event).success).toBe(false);
-    expect(sessionStatusSchema.parse({ ...unprobed, state: 'connecting' }).lastProbeAt).toBeNull();
+  // Owner decision 20/10: keep the transition; lastProbeAt null means "not probed yet".
+  it('keeps a connected status whose lastProbeAt is missing or malformed', () => {
+    for (const lastProbeAt of [undefined, null, 'yesterday', 42]) {
+      const event = { type: 'status', ...status, state: 'connected', lastProbeAt };
+      expect(inboundEventSchema.parse(event)).toMatchObject({
+        type: 'status',
+        state: 'connected',
+        lastProbeAt: null,
+      });
+      expect(sessionStatusEventSchema.parse(event).lastProbeAt).toBeNull();
+      expect(sessionStatusSchema.parse({ ...status, state: 'connected', lastProbeAt }).state).toBe(
+        'connected',
+      );
+    }
+    expect(sessionStatusSchema.parse({ ...status, state: 'connected' }).lastProbeAt).toBe(at);
   });
 
   // Invariant 4: a malformed detail must not lose a taken_over/blocked alert.
@@ -384,10 +421,18 @@ describe('send commands and results', () => {
       sendResultSchema.safeParse({ status: 'failed', ...base, error, retryable }).success;
     expect(failed('blocked', false)).toBe(true);
     expect(failed('temporary', true)).toBe(true);
-    expect(failed('blocked', true)).toBe(false);
-    expect(failed('invalid_recipient', true)).toBe(false);
+    // A NON_RETRYABLE error is never retried: an inconsistent flag is normalized, not rejected.
+    for (const error of ['blocked', 'invalid_recipient']) {
+      const parsed = sendResultSchema.parse({ status: 'failed', ...base, error, retryable: true });
+      expect(parsed).toMatchObject({ status: 'failed', error, retryable: false });
+    }
     const sent = { status: 'sent', ...base, externalEventId: '7700002', sentAt: RECEIVED };
     expect(sendResultSchema.safeParse(sent).success).toBe(true);
+    // zca can succeed without msgId: still `sent`, never a retry that duplicates the message.
+    expect(sendResultSchema.parse({ ...sent, externalEventId: null })).toMatchObject({
+      status: 'sent',
+      externalEventId: null,
+    });
     expect(sendResultSchema.safeParse({ ...sent, tenantId: undefined }).success).toBe(false);
     expect(sendResultSchema.safeParse({ status: 'sent', ...base }).success).toBe(false);
   });
