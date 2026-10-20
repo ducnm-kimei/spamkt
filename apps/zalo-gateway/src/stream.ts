@@ -4,8 +4,8 @@
 //
 // Contract for the caller:
 // 1. `await connectRedis(...)` (resolves once Redis is ready) before opening the Zalo session.
-// 2. `appendRaw(payload)` FIRST, before parsing, normalizing or holding an echo, and await its id.
-// 3. Then `appendEvent(event, rawId)` for the normalized event (status events pass `null`).
+// 2. `appendRaw(payload)` FIRST, before parsing, normalizing or holding an echo, and await its ref.
+// 3. Then `appendEvent(event, rawRef)` for the normalized event (status events pass `null`).
 // 4. Only after both resolved: advance the catch-up cursor / call `historyReceived()` / release
 //    the event. A rejected append is never swallowed: the caller stops acknowledging and exits so
 //    the supervisor restarts the child and the next catch-up refetches what was not written.
@@ -14,7 +14,9 @@
 // Records always carry the scope this writer was created with (from the supervisor's account
 // configuration), never a tenant or account taken from the provider payload (invariant 1, Q-07).
 // Every record has an `append_id` (UUID v7) made once per append and reused by its retries: an
-// XADD that timed out may still have been applied, so the worker dedupes entries by `append_id`.
+// XADD that timed out may still have been applied, so the worker dedupes entries by `append_id`
+// (first entry wins) and joins an event to its raw entry by `raw_append_id`; `raw_id` (the stream id
+// of the attempt that succeeded) is only a lookup hint and may name a dropped duplicate.
 // There is no MAXLEN/MINID trimming here: trimming could delete entries the worker has not
 // committed yet. The stream grows until a consumer-side policy is chosen (see PR).
 // Nothing here logs; error messages never contain payloads, URLs, hosts or Redis error text.
@@ -33,15 +35,18 @@ export const RECORD_VERSION = '1';
 
 export const DEFAULT_MAX_PENDING = 1000;
 /**
- * No new XADD attempt starts later than this after an entry's first attempt. An attempt in flight
- * at the deadline still runs to `commandTimeoutMs`, so an entry waits at most
- * DEFAULT_RETRY_DEADLINE_MS + DEFAULT_COMMAND_TIMEOUT_MS (12 s) before `unavailable`.
+ * While Redis is ready, no XADD attempt starts later than this after an entry's first one; the one in
+ * flight runs to `commandTimeoutMs`: at most retryDeadlineMs + commandTimeoutMs (12 s) per entry.
+ * Time while the client is not ready (reconnecting, Valkey LOADING its AOF) extends the deadline by
+ * up to `readyTimeoutMs` per entry: worst case readyTimeoutMs + retryDeadlineMs + commandTimeoutMs.
  */
 export const DEFAULT_RETRY_DEADLINE_MS = 10_000;
 export const DEFAULT_BASE_DELAY_MS = 200;
 export const DEFAULT_MAX_DELAY_MS = 2000;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 2000;
-export const DEFAULT_READY_TIMEOUT_MS = 10_000;
+/** Startup wait in `connectRedis`, and the not-ready allowance per entry in the writer. */
+export const DEFAULT_READY_TIMEOUT_MS = 30_000;
+const MAX_TIMEOUT_MS = 2 ** 31 - 1; // setTimeout's limit: larger values fire at once
 
 const streamScopeSchema = accountScopeSchema.pick({
   tenantId: true,
@@ -55,6 +60,14 @@ export type StreamScope = Pick<AccountScope, 'tenantId' | 'channelAccountId' | '
 /** The single Redis command used: XADD with an auto id. Resolves with the entry id. */
 export interface StreamClient {
   xadd(key: string, fields: readonly string[]): Promise<string>;
+  /** False while the connection cannot take commands (reconnecting, LOADING). */
+  isReady?(): boolean;
+}
+
+/** Where an append landed. Records reference each other by `appendId`, stable across retries. */
+export interface StreamEntryRef {
+  id: string; // of the attempt that succeeded; a duplicate may exist under an earlier id
+  appendId: string;
 }
 
 export type StreamErrorCode =
@@ -82,6 +95,8 @@ export interface StreamWriterOptions {
   maxPending?: number;
   /** See DEFAULT_RETRY_DEADLINE_MS. */
   retryDeadlineMs?: number;
+  /** Not-ready time an entry may wait beyond the retry deadline; see DEFAULT_RETRY_DEADLINE_MS. */
+  readyTimeoutMs?: number;
   baseDelayMs?: number;
   maxDelayMs?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -97,13 +112,14 @@ export interface StreamWriterOptions {
 
 interface Job {
   fields: string[];
-  resolve: (id: string) => void;
+  appendId: string;
+  resolve: (ref: StreamEntryRef) => void;
   reject: (err: StreamWriteError) => void;
 }
 
-function positiveInt(name: string, value: number): number {
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new RangeError(`${name} must be a positive integer`);
+function positiveInt(name: string, value: number, max = Number.MAX_SAFE_INTEGER): number {
+  if (!Number.isSafeInteger(value) || value < 1 || value > max) {
+    throw new RangeError(`${name} must be a positive integer up to ${max}`);
   }
   return value;
 }
@@ -136,6 +152,7 @@ export class EventStreamWriter {
   private readonly scope: StreamScope;
   private readonly maxPending: number;
   private readonly retryDeadlineMs: number;
+  private readonly readyTimeoutMs: number;
   private readonly baseDelayMs: number;
   private readonly maxDelayMs: number;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -154,7 +171,9 @@ export class EventStreamWriter {
     scope: StreamScope,
     options: StreamWriterOptions = {},
   ) {
-    const parsed = streamScopeSchema.safeParse(scope);
+    // Only these fields: a full AccountScope (selfUid…) is accepted, the strict schema checks them.
+    const { tenantId: t, channelAccountId: c, kind: k } = scope;
+    const parsed = streamScopeSchema.safeParse({ tenantId: t, channelAccountId: c, kind: k });
     if (!parsed.success) throw new TypeError('invalid stream scope');
     const { tenantId, channelAccountId, kind } = parsed.data;
     // UUIDs compare case-insensitively: the config and the normalizer may differ in case.
@@ -168,6 +187,10 @@ export class EventStreamWriter {
     this.retryDeadlineMs = positiveInt(
       'retryDeadlineMs',
       options.retryDeadlineMs ?? DEFAULT_RETRY_DEADLINE_MS,
+    );
+    this.readyTimeoutMs = positiveInt(
+      'readyTimeoutMs',
+      options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS,
     );
     this.baseDelayMs = positiveInt('baseDelayMs', options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS);
     this.maxDelayMs = positiveInt('maxDelayMs', options.maxDelayMs ?? DEFAULT_MAX_DELAY_MS);
@@ -188,17 +211,17 @@ export class EventStreamWriter {
     return !this.closing && !this.failure && this.queue.length < this.maxPending;
   }
 
-  /** The provider payload exactly as received. Resolves with its stream entry id. */
-  appendRaw(payload: unknown): Promise<string> {
+  /** The provider payload exactly as received. Resolves with where it landed. */
+  appendRaw(payload: unknown): Promise<StreamEntryRef> {
     return this.append('raw', () => ['payload', toJson(payload)]);
   }
 
   /**
-   * A normalized event, validated with `inboundEventSchema`. `rawId` is the id `appendRaw`
-   * returned for its payload, so a normalization bug can be replayed from the raw entry; `null`
-   * for gateway-made status events.
+   * A normalized event, validated with `inboundEventSchema`. `raw` is what `appendRaw` returned for
+   * its payload, so a normalization bug can be replayed from the raw entry; `null` for gateway-made
+   * status events. Written as `raw_append_id` (the reference) and `raw_id` (a hint only).
    */
-  appendEvent(event: InboundEvent, rawId: string | null): Promise<string> {
+  appendEvent(event: InboundEvent, raw: StreamEntryRef | null): Promise<StreamEntryRef> {
     return this.append('event', () => {
       const parsed = inboundEventSchema.safeParse(event);
       if (!parsed.success) {
@@ -211,8 +234,8 @@ export class EventStreamWriter {
       ) {
         throw new StreamWriteError('scope_mismatch', 'event scope differs from the writer scope');
       }
-      const raw = rawId === null ? [] : ['raw_id', rawId];
-      return ['event_type', parsed.data.type, ...raw, 'payload', toJson(parsed.data)];
+      const ref = raw === null ? [] : ['raw_append_id', raw.appendId, 'raw_id', raw.id];
+      return ['event_type', parsed.data.type, ...ref, 'payload', toJson(parsed.data)];
     });
   }
 
@@ -226,17 +249,18 @@ export class EventStreamWriter {
     return new Promise((resolve) => this.drained.push(resolve));
   }
 
-  private append(kind: 'raw' | 'event', body: () => string[]): Promise<string> {
+  private append(kind: 'raw' | 'event', body: () => string[]): Promise<StreamEntryRef> {
     if (this.failure) return Promise.reject(this.failure);
     if (this.closing) return Promise.reject(new StreamWriteError('closed', 'writer is closed'));
     if (this.queue.length >= this.maxPending) {
       return Promise.reject(new StreamWriteError('backpressure', 'too many pending appends'));
     }
+    const appendId = this.newId();
     let fields: string[];
     try {
       const { tenantId, channelAccountId, kind: channelKind } = this.scope;
       fields = [
-        ...['v', RECORD_VERSION, 'kind', kind, 'append_id', this.newId(), 'tenant_id', tenantId],
+        ...['v', RECORD_VERSION, 'kind', kind, 'append_id', appendId, 'tenant_id', tenantId],
         ...['channel_account_id', channelAccountId, 'channel_kind', channelKind],
         ...['appended_at', this.now().toISOString(), ...body()],
       ];
@@ -244,7 +268,7 @@ export class EventStreamWriter {
       return Promise.reject(err);
     }
     return new Promise((resolve, reject) => {
-      this.queue.push({ fields, resolve, reject });
+      this.queue.push({ fields, appendId, resolve, reject });
       void this.pump();
     });
   }
@@ -255,12 +279,16 @@ export class EventStreamWriter {
     try {
       for (let job = this.queue[0]; job; job = this.queue[0]) {
         try {
-          job.resolve(await this.write(job.fields));
+          job.resolve({ id: await this.write(job.fields), appendId: job.appendId });
           this.queue.shift();
         } catch (err) {
           // Redis stayed down until the deadline: fail what is queued too and refuse every later
           // append, so nothing written after this point can hide the lost entries (invariant 4).
-          this.failure = err as StreamWriteError;
+          // Anything else (an injected sleep or clock threw) still fails with a code.
+          this.failure =
+            err instanceof StreamWriteError
+              ? err
+              : new StreamWriteError('unavailable', `append failed (${errorName(err)})`);
           for (const queued of this.queue.splice(0)) queued.reject(this.failure);
         }
       }
@@ -271,14 +299,21 @@ export class EventStreamWriter {
   }
 
   private async write(fields: readonly string[]): Promise<string> {
-    const deadline = this.clock() + this.retryDeadlineMs;
+    const first = this.clock();
+    const limit = first + this.readyTimeoutMs + this.retryDeadlineMs;
+    let deadline = first + this.retryDeadlineMs;
     for (let attempt = 1; ; attempt++) {
+      const started = this.clock();
       try {
         return await this.client.xadd(this.key, fields);
       } catch (err) {
-        // A client that is not ready yet fails at once; it only costs a backoff, not the budget.
         const ceiling = Math.min(this.maxDelayMs, this.baseDelayMs * 2 ** (attempt - 1));
         const delay = Math.round(ceiling * (0.5 + this.random() / 2));
+        // Waiting for a client that is not ready (reconnect, LOADING) does not use up the retry
+        // budget, but only up to readyTimeoutMs in total; then the deadline is final.
+        if (this.client.isReady?.() === false) {
+          deadline = Math.min(limit, deadline + this.clock() - started + delay);
+        }
         if (this.clock() + delay > deadline) {
           throw new StreamWriteError(
             'unavailable',
@@ -309,11 +344,18 @@ export async function connectRedis(url: string, options: ConnectOptions = {}): P
   const readyTimeoutMs = positiveInt(
     'readyTimeoutMs',
     options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS,
+    MAX_TIMEOUT_MS,
+  );
+  // 0 would mean no timeout: an XADD to a hung Redis would never settle and void every bound.
+  const commandTimeout = positiveInt(
+    'commandTimeoutMs',
+    options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,
+    MAX_TIMEOUT_MS,
   );
   const redis = new Redis(url, {
     enableOfflineQueue: false,
     maxRetriesPerRequest: 0,
-    commandTimeout: options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,
+    commandTimeout,
   });
   // Attached in the same tick as the constructor, before ioredis starts connecting.
   redis.on('error', (err: unknown) => onError?.(errorName(err)));
@@ -343,5 +385,7 @@ export function redisStreamClient(redis: Redis): StreamClient {
       if (id === null) throw new Error('XADD returned no id');
       return id;
     },
+    // Not `ready` while reconnecting or while the ready check waits out LOADING.
+    isReady: () => redis.status === 'ready',
   };
 }
