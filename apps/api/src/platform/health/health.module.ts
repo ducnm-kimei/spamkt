@@ -87,11 +87,14 @@ export class ReadinessService implements OnModuleDestroy {
     const { signal } = this.shutdown;
     if (signal.aborted) return false;
     if (this.last && performance.now() - this.last.at < READINESS_CACHE_MS) return this.last.ready;
-    this.inflight ??= this.check().then((ready) => {
-      this.last = { ready, at: performance.now() };
-      this.inflight = undefined;
-      return ready;
-    });
+    // A check that rejects counts as not ready; either way the next call may start a new one.
+    this.inflight ??= this.check()
+      .catch(() => false)
+      .then((ready) => {
+        this.last = { ready, at: performance.now() };
+        return ready;
+      })
+      .finally(() => (this.inflight = undefined));
     const check = this.inflight;
     // One abort listener per waiting call, removed when the call settles: nothing accumulates.
     return new Promise((resolve) => {

@@ -54,6 +54,7 @@ import {
 import { NestLogger, REQUEST_ID_HEADER } from '../src/platform/logger/http-logging.js';
 import { createLogger, errorFields, LOG, type LogFields, UNMATCHED_ROUTE } from '@spamkt/logger';
 import {
+  failClientConstruction,
   onFreshConnection,
   spyClientQueries,
   spyPoolCounts,
@@ -1510,6 +1511,49 @@ describe('readiness', () => {
       await expect(ping(READINESS_TIMEOUT_MS)).resolves.toBeUndefined();
     });
 
+    it('stays ready under steady load: the queue keeps refilling but no request waits the deadline', async () => {
+      const pool = spyPoolCounts();
+      cleanups.push(async () => pool.restore());
+      openDatabase();
+      let running = true;
+      // Twice as many workers as connections, each holding one for 20 ms and queueing again at once.
+      const worker = async () => {
+        while (running) {
+          await withTenant(randomUUID(), () => new Promise((r) => setTimeout(r, 20)));
+        }
+      };
+      const workers = Array.from({ length: POOL_SETTINGS.max * 2 }, worker);
+      try {
+        await expect.poll(() => pool.counts()?.waiting, { timeout: 5_000 }).toBeGreaterThan(0);
+        await expect(ping(500)).resolves.toBeUndefined();
+        expect(pool.counts()?.waiting).toBeGreaterThan(0); // still queueing: waitingCount alone lies
+      } finally {
+        running = false;
+        await Promise.all(workers);
+      }
+    });
+
+    it('clears its deadline timer and abort listener when its setup throws', async () => {
+      openDatabase();
+      const client = failClientConstruction('setup failed');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      cleanups.push(async () => (vi.useRealTimers(), client.restore()));
+      const abort = new AbortController();
+      await expect(ping(READINESS_TIMEOUT_MS, abort.signal)).rejects.toThrow('setup failed');
+      expect(client.calls()).toBe(1); // the timer and the listener were armed before it
+      expect(vi.getTimerCount()).toBe(0);
+      expect(getEventListeners(abort.signal, 'abort')).toHaveLength(0);
+    });
+
+    it("connects with the pool's own options, not a fresh read of DB_*", async () => {
+      openDatabase();
+      await withTenant(randomUUID(), async () => undefined); // the pool exists with the real env
+      vi.stubEnv('DB_HOST', '127.0.0.1');
+      vi.stubEnv('DB_PORT', await closedPort());
+      cleanups.push(async () => vi.unstubAllEnvs());
+      await expect(ping(READINESS_TIMEOUT_MS)).resolves.toBeUndefined();
+    });
+
     it('stays ready when a request briefly waits or holds a connection past the deadline', async () => {
       const pool = spyPoolCounts();
       cleanups.push(async () => pool.restore());
@@ -1545,6 +1589,28 @@ describe('readiness', () => {
     it('rejects with DB_CLOSED once the pool is closed', async () => {
       await closeDatabase();
       await expect(ping(READINESS_TIMEOUT_MS)).rejects.toMatchObject({ code: 'DB_CLOSED' });
+    });
+  });
+
+  describe('ReadinessService', () => {
+    it('answers false when the check rejects, clears the in-flight check and checks again later', async () => {
+      const service = new ReadinessService(loadApiConfig(readyEnv));
+      const internals = service as unknown as {
+        check: () => Promise<boolean>;
+        inflight?: Promise<boolean>;
+        shutdown: AbortController;
+      };
+      const check = vi
+        .spyOn(internals, 'check')
+        .mockRejectedValueOnce(new Error('probe crashed'))
+        .mockResolvedValueOnce(true);
+      expect(await Promise.all([service.ready(), service.ready()])).toEqual([false, false]);
+      expect(check).toHaveBeenCalledTimes(1); // shared single-flight
+      expect(internals.inflight).toBeUndefined();
+      expect(getEventListeners(internals.shutdown.signal, 'abort')).toHaveLength(0);
+      await afterCache();
+      expect(await service.ready()).toBe(true);
+      expect(check).toHaveBeenCalledTimes(2);
     });
   });
 

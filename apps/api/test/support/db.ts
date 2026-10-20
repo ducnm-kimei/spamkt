@@ -68,6 +68,14 @@ export function spyPoolCounts() {
   };
 }
 
+/** Makes `new pg.Client(...)` throw `message` (a failing connection setup) until restored. */
+export function failClientConstruction(message: string) {
+  const spy = vi.spyOn(pg, 'Client').mockImplementation(function () {
+    throw new Error(message);
+  } as never);
+  return { calls: () => spy.mock.calls.length, restore: () => spy.mockRestore() };
+}
+
 /** Records the SQL text and values of every pg.Client query; `stall` makes a matching text hang. */
 export function spyClientQueries(stall?: string) {
   const original = pg.Client.prototype.query;
