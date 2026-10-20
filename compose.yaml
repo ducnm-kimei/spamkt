@@ -99,6 +99,13 @@ services:
       CRYPTO_MASTER_KEY: ${CRYPTO_MASTER_KEY:-}
       CRYPTO_MASTER_KEY_FILE: ${CRYPTO_MASTER_KEY_FILE:-}
       CRYPTO_MASTER_KEY_VERSION: ${CRYPTO_MASTER_KEY_VERSION:-1}
+      # Web Push (VAPID) for the dev push check: optional, read only with NODE_ENV=development.
+      # The private key reaches ONLY api, as the Compose secret below (never an environment value,
+      # never in the web build context); the path is set only when the host file is configured.
+      PUSH_VAPID_PUBLIC_KEY: ${PUSH_VAPID_PUBLIC_KEY:-}
+      PUSH_VAPID_SUBJECT: ${PUSH_VAPID_SUBJECT:-}
+      PUSH_VAPID_PRIVATE_KEY_FILE: ${PUSH_VAPID_PRIVATE_KEY_HOST_FILE:+/run/secrets/push_vapid_private_key}
+    secrets: [push_vapid_private_key]
     volumes:
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages
@@ -185,6 +192,12 @@ services:
       DB_MIGRATOR_USER: spa_migrator
       DB_MIGRATOR_PASSWORD: ${SPA_MIGRATOR_PASSWORD:-spa-migrator-dev-only}
       CI: ${CI:-}
+
+# Host file of the dev VAPID private key (README "Kiểm tra push"); /dev/null when unset, so the
+# stack starts without push. A configured path that does not exist stops `make up` with an error.
+secrets:
+  push_vapid_private_key:
+    file: ${PUSH_VAPID_PRIVATE_KEY_HOST_FILE:-/dev/null}
 
 volumes:
   node_modules:

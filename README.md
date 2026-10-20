@@ -53,3 +53,34 @@ make clean         # XÓA volume của project Compose hiện tại (kể cả D
   - Hiện `make migrate` chỉ tạo role; S0-02b thêm migration SQL chạy bằng `spa_migrator`.
 - **Mật khẩu DB (chỉ cho dev):** `SPA_APP_PASSWORD`, `SPA_MIGRATOR_PASSWORD` có mặc định trong `compose.yaml` / `.env.example`, không bao giờ dùng ngoài máy dev. Chỉ service `postgres` nhận cả hai; `api` và `tools` chỉ nhận `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER=spa_app`, `DB_PASSWORD` của `spa_app`. Đổi mật khẩu trong `.env` rồi chạy `make migrate` để áp vào volume đang có (ký tự `$` trong `.env` viết `$$`). `make psql` vào bằng `spa_app` qua socket trong container, **không** dùng superuser.
 - **Chỉ dùng `DB_*`:** code, tools và test chỉ được kết nối bằng các biến `DB_*` (`spa_app`), không đọc mật khẩu superuser hay `spa_migrator` từ `.env`/`compose.yaml` dù container `tools` mount cả repo. Superuser chỉ dùng bên trong service `postgres`, cho dev.
+
+## Kiểm tra push
+
+Khóa VAPID dev chỉ dùng cho trang kiểm tra push ở máy dev (S0-11); không cấu hình thì API vẫn chạy bình thường, chỉ không có push. Chỉ `NODE_ENV=development` đọc các biến `PUSH_VAPID_*`; production và test bỏ qua, không mở file khóa. Mỗi môi trường một cặp khóa riêng; production dùng cặp khác, do chủ dự án giữ (xem `docs/research/web-push-wsm/REPORT.md` bài học 7).
+
+1. **Sinh khóa bằng Docker**, ghi vào thư mục **ngoài repo** (không vào git, không vào build context của image nào), quyền chỉ chủ máy đọc được:
+
+   ```bash
+   mkdir -p ~/.config/spamkt/vapid-dev && chmod 700 ~/.config/spamkt/vapid-dev
+   docker run --rm --network none --user "$(id -u):$(id -g)" \
+     -v ~/.config/spamkt/vapid-dev:/out node:24-trixie-slim node -e '
+       const { generateKeyPairSync } = require("node:crypto"); const fs = require("node:fs");
+       const jwk = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ format: "jwk" });
+       const pub = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url")]);
+       fs.writeFileSync("/out/private.key", jwk.d + "\n", { mode: 0o600, flag: "wx" });
+       fs.writeFileSync("/out/public.key", pub.toString("base64url") + "\n", { flag: "wx" });'
+   ```
+
+   Lệnh từ chối ghi đè nếu file đã có: cặp khóa mới làm mọi đăng ký push cũ chết.
+2. **Cấu hình `.env`** (đã git-ignore): khóa công khai và người liên hệ dán thẳng; khóa bí mật **chỉ** khai báo đường dẫn file trên máy (đường dẫn tuyệt đối). Compose gắn file đó vào riêng service `api` dưới dạng secret `/run/secrets/push_vapid_private_key`; `web`, `tools` và image không thấy. Không bao giờ đặt `PUSH_VAPID_PRIVATE_KEY` trực tiếp (API từ chối khởi động).
+
+   ```bash
+   PUSH_VAPID_PUBLIC_KEY=<nội dung ~/.config/spamkt/vapid-dev/public.key>
+   PUSH_VAPID_SUBJECT=mailto:<email của bạn>
+   PUSH_VAPID_PRIVATE_KEY_HOST_FILE=/Users/<bạn>/.config/spamkt/vapid-dev/private.key
+   ```
+
+3. **`make up`** để tạo lại container `api`. Đặt thiếu biến, khóa sai định dạng hoặc khóa bí mật không khớp khóa công khai thì API dừng và báo **tên biến** (không in giá trị); đường dẫn file không tồn tại thì `make up` báo lỗi.
+4. Đổi cặp khóa: thiết bị phải đăng ký push lại (iPhone: gỡ và cài lại PWA rồi cấp quyền lại).
+
+Push cần ngữ cảnh an toàn (HTTPS, hoặc `localhost` trên chính máy dev); iPhone/iPad (iOS 16.4+) chỉ nhận push khi trang đã được thêm vào Màn hình chính. **Khi thử trên máy thật, không bắn push dồn dập**: dịch vụ push của Apple/Google có thể chặn hoặc hạ ưu tiên; dùng nội dung giả, mỗi lần thử cách nhau vài giây.

@@ -1,0 +1,145 @@
+// Development-only Web Push (VAPID) configuration for the S0-11 push check (architecture.md, push;
+// CLAUDE.md invariant 7). Optional: when none of the variables is set the API starts without push.
+//
+// Variables (empty = unset, as for every other variable), read ONLY when NODE_ENV=development:
+//   PUSH_VAPID_PUBLIC_KEY        base64url (no padding) of the uncompressed P-256 public point
+//                                (65 bytes, first byte 0x04): the applicationServerKey browsers use
+//   PUSH_VAPID_SUBJECT           contact of the sender: `mailto:<address>` or an `https://` URL
+//   PUSH_VAPID_PRIVATE_KEY_FILE  path of a file holding the base64url 32-byte private key (Compose
+//                                secret); the ONLY source of the private key
+// All three or none: a partial set lists the missing names. The private key must belong to the
+// public key (a mismatch would make every push fail with 403 at the provider).
+// PUSH_VAPID_PRIVATE_KEY (inline) is refused in every environment: an inline value shows in
+// `docker inspect` and /proc/<pid>/environ. It is also scrubbed from process.env (config.module.ts).
+// Production, test and unset NODE_ENV ignore the PUSH_VAPID_* variables: push stays undefined, the
+// file is never opened and nothing is required. Errors name variables only, never values, file
+// contents or fs errors; the private key is a function so copies, JSON and logs never contain it.
+import { createECDH } from 'node:crypto';
+import { readSecretFile } from './crypto.js';
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+export interface ApiPushConfig {
+  /** base64url VAPID public key, safe to hand to browsers. */
+  readonly publicKey: string;
+  /** `mailto:` or `https:` contact sent to push services in the VAPID JWT. */
+  readonly subject: string;
+  /** base64url VAPID private key; a function so copies and logs never contain it. */
+  readonly privateKey: () => string;
+}
+
+export type PushConfigResult =
+  | { readonly ok: true; readonly value: ApiPushConfig | undefined }
+  | {
+      readonly ok: false;
+      readonly missing: string[];
+      readonly invalid: string[];
+      readonly reasons: Readonly<Record<string, string>>;
+    };
+
+export const PUSH_PUBLIC_KEY = 'PUSH_VAPID_PUBLIC_KEY';
+export const PUSH_SUBJECT = 'PUSH_VAPID_SUBJECT';
+export const PUSH_PRIVATE_KEY_FILE = 'PUSH_VAPID_PRIVATE_KEY_FILE';
+/** Refused everywhere and scrubbed from process.env. */
+export const PUSH_PRIVATE_KEY_INLINE = 'PUSH_VAPID_PRIVATE_KEY';
+
+const PUBLIC_KEY_PATTERN = /^[A-Za-z0-9_-]{87}$/; // 65 bytes, unpadded base64url
+const PRIVATE_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/; // 32 bytes, unpadded base64url
+
+/** Decodes canonical unpadded base64url of exactly `bytes` bytes; undefined otherwise. */
+function decodeBase64Url(text: string, pattern: RegExp, bytes: number): Buffer | undefined {
+  if (!pattern.test(text)) return undefined;
+  const decoded = Buffer.from(text, 'base64url');
+  // Node ignores non-zero padding bits; refuse such aliases.
+  return decoded.length === bytes && decoded.toString('base64url') === text ? decoded : undefined;
+}
+
+function isValidSubject(text: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return false;
+  }
+  if (url.protocol === 'https:') return url.hostname !== '' && url.username === '';
+  return url.protocol === 'mailto:' && /^[^\s@]+@[^\s@]+$/.test(url.pathname);
+}
+
+/** The public key derived from `privateKey`, or undefined when it is not a valid P-256 scalar. */
+function publicKeyOf(privateKey: Buffer): Buffer | undefined {
+  try {
+    const ecdh = createECDH('prime256v1');
+    ecdh.setPrivateKey(privateKey);
+    return ecdh.getPublicKey();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Parses the push variables of an already normalised environment (empty values removed). Outside
+ * development it returns `undefined` without reading anything (`readFile` is never called).
+ */
+export function parsePushConfig(
+  env: Env,
+  development: boolean,
+  readFile: (path: string) => string | undefined = readSecretFile,
+): PushConfigResult {
+  const missing: string[] = [];
+  const invalid: string[] = [];
+  const reasons: Record<string, string> = {};
+  if (env[PUSH_PRIVATE_KEY_INLINE] !== undefined) {
+    invalid.push(PUSH_PRIVATE_KEY_INLINE);
+    reasons[PUSH_PRIVATE_KEY_INLINE] = `only ${PUSH_PRIVATE_KEY_FILE} is accepted`;
+  }
+  const publicText = env[PUSH_PUBLIC_KEY]?.trim();
+  const subject = env[PUSH_SUBJECT]?.trim();
+  const file = env[PUSH_PRIVATE_KEY_FILE];
+  const anySet = [publicText, subject, file].some((value) => value !== undefined);
+  if (!development || !anySet) {
+    return invalid.length === 0
+      ? { ok: true, value: undefined }
+      : { ok: false, missing, invalid, reasons };
+  }
+
+  let publicKey: Buffer | undefined;
+  if (publicText === undefined) missing.push(PUSH_PUBLIC_KEY);
+  else {
+    publicKey = decodeBase64Url(publicText, PUBLIC_KEY_PATTERN, 65);
+    if (publicKey === undefined || publicKey[0] !== 0x04) invalid.push(PUSH_PUBLIC_KEY);
+  }
+  if (subject === undefined) missing.push(PUSH_SUBJECT);
+  else if (!isValidSubject(subject)) invalid.push(PUSH_SUBJECT);
+
+  let privateText: string | undefined;
+  if (file === undefined) missing.push(PUSH_PRIVATE_KEY_FILE);
+  else {
+    privateText = readFile(file)?.trim();
+    const privateKey =
+      privateText === undefined ? undefined : decodeBase64Url(privateText, PRIVATE_KEY_PATTERN, 32);
+    const derived = privateKey === undefined ? undefined : publicKeyOf(privateKey);
+    privateKey?.fill(0);
+    if (derived === undefined) invalid.push(PUSH_PRIVATE_KEY_FILE);
+    else if (
+      publicKey !== undefined &&
+      !invalid.includes(PUSH_PUBLIC_KEY) &&
+      !derived.equals(publicKey)
+    ) {
+      invalid.push(PUSH_PRIVATE_KEY_FILE);
+      reasons[PUSH_PRIVATE_KEY_FILE] = `does not match ${PUSH_PUBLIC_KEY}`;
+    }
+  }
+
+  if (missing.length > 0 || invalid.length > 0 || privateText === undefined) {
+    return { ok: false, missing, invalid, reasons };
+  }
+  const material = privateText;
+  return {
+    ok: true,
+    value: Object.freeze({
+      publicKey: publicText as string,
+      subject: subject as string,
+      privateKey: () => material,
+    }),
+  };
+}

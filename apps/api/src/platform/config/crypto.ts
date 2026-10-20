@@ -86,8 +86,11 @@ function copyKey(source: Uint8Array): Buffer {
   return copy;
 }
 
-/** Reads a small secret file; undefined on any failure, so no fs message or path is propagated. */
-function readKeyFile(path: string): string | undefined {
+/**
+ * Reads a small secret file; undefined on any failure, so no fs message or path is propagated.
+ * Shared with push.ts (VAPID private key).
+ */
+export function readSecretFile(path: string): string | undefined {
   let fd: number | undefined;
   const buffer = Buffer.alloc(MAX_KEY_FILE_BYTES + 1);
   try {
@@ -150,7 +153,7 @@ export function parseCryptoConfig(env: Env, production: boolean): CryptoConfigRe
     key = decodeKey(inline, production);
     if (key === undefined) invalid.push(KEY);
   } else if (file !== undefined) {
-    const text = readKeyFile(file);
+    const text = readSecretFile(file);
     key = text === undefined ? undefined : decodeKey(text, production);
     if (key === undefined) invalid.push(KEY_FILE);
   } else if (production) {
