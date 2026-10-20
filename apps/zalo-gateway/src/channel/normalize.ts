@@ -40,8 +40,11 @@ export interface RawZcaUndo extends Omit<RawZcaMessage, 'data'> {
   };
 }
 
-/** Trusted scope from the gateway config (never the payload) and the gateway's UTC receive time. */
-export type NormalizeScope = Pick<AccountScope, 'tenantId' | 'channelAccountId'> & {
+/**
+ * Trusted scope from the gateway config (never the payload) and the gateway's UTC receive time.
+ * `selfUid` (the account's own uid, once known) marks the spa's own messages when `isSelf` is absent.
+ */
+export type NormalizeScope = Pick<AccountScope, 'tenantId' | 'channelAccountId' | 'selfUid'> & {
   receivedAt: string;
 };
 
@@ -51,6 +54,7 @@ export type NormalizeRejection =
   | 'missing_thread_id'
   | 'missing_thread_type'
   | 'missing_recalled_msg_id'
+  | 'missing_self_flag'
   | 'schema_mismatch';
 
 // `supported: false` = msgType kept but not interpreted. `ok: false` is never a silent drop: the
@@ -58,7 +62,13 @@ export type NormalizeRejection =
 export type NormalizeResult<T> =
   { ok: true; event: T; supported: boolean } | { ok: false; reason: NormalizeRejection };
 
-const MEDIA = ['chat.photo', 'chat.video.msg', 'share.file', 'chat.voice', 'chat.recommended'];
+const MEDIA = [
+  'chat.photo',
+  'chat.video.msg',
+  'share.file',
+  'chat.voice',
+  'chat.recommended',
+] as const;
 const MEDIA_TYPES = new Set<string>(MEDIA);
 /** Message types seen in the spike (REPORT.md item 2), plus link previews (`chat.recommended`). */
 export const SUPPORTED_MSG_TYPES = ['webchat', 'chat.sticker', ...MEDIA] as const;
@@ -132,11 +142,20 @@ function mapContent(msgType: string, content: unknown): Content {
   };
 }
 
-/** Identity fields every event needs; the first missing one is the rejection reason. */
+/**
+ * Identity fields every event needs; the first missing one is the rejection reason. A message is the
+ * spa's own when zca says so or its sender is the account itself. Without a boolean `isSelf`, a known
+ * selfUid and sender, it is never guessed to be a customer's: the spa would become its own customer.
+ */
 function envelope(
-  raw: Pick<RawZcaMessage, 'type' | 'isGroup' | 'threadId'>,
-  d: { msgId?: unknown; uidFrom?: unknown; ts?: unknown },
-): Record<string, unknown> | NormalizeRejection {
+  scope: NormalizeScope,
+  raw: unknown,
+):
+  | { isSelf: boolean; fields: Record<string, unknown>; d: Record<string, unknown> }
+  | NormalizeRejection {
+  // Non-object input (null in an `old_messages` batch, a number) rejects; it never throws.
+  if (!isRecord(raw)) return 'schema_mismatch';
+  const d = isRecord(raw.data) ? raw.data : {};
   const externalEventId = toId(d.msgId);
   if (!externalEventId) return 'missing_msg_id';
   const threadId = toId(raw.threadId);
@@ -145,8 +164,14 @@ function envelope(
   const group = raw.type === 1 || raw.isGroup === true;
   if (!group && raw.type !== 0 && raw.isGroup !== false) return 'missing_thread_type';
   const threadType = group ? 'group' : 'user';
+  const senderUid = toId(d.uidFrom);
+  const selfUid = toId(scope.selfUid);
+  const isSelf = raw.isSelf === true || (selfUid !== null && senderUid === selfUid);
+  if (!isSelf && raw.isSelf !== false && !(selfUid && senderUid)) return 'missing_self_flag';
+  const { tenantId, channelAccountId, receivedAt } = scope;
   // A missing or invalid provider ts is null: the event is ordered by `ts ?? receivedAt`.
-  return { externalEventId, threadId, threadType, senderUid: toId(d.uidFrom), ts: toUtc(d.ts) };
+  const fields = { tenantId, channelAccountId, receivedAt, externalEventId, threadId, threadType };
+  return { isSelf, fields: { ...fields, senderUid, ts: toUtc(d.ts) }, d };
 }
 
 function result<T>(
@@ -165,22 +190,20 @@ function result<T>(
  */
 export function normalizeMessage(
   scope: NormalizeScope,
-  raw: RawZcaMessage,
+  raw: unknown, // a RawZcaMessage, unchecked
 ): NormalizeResult<InboundMessage> {
-  const d = isRecord(raw.data) ? raw.data : {};
-  const env = envelope(raw, d);
-  if (typeof env === 'string') return { ok: false, reason: env };
+  const head = envelope(scope, raw);
+  if (typeof head === 'string') return { ok: false, reason: head };
+  const { isSelf, fields, d } = head;
 
   const rawType = typeof d.msgType === 'string' ? d.msgType.trim().slice(0, 64) : '';
   const msgType = rawType || UNKNOWN_MSG_TYPE;
   const { text, attachment, supported } = mapContent(msgType, d.content);
-  const isSelf = raw.isSelf === true;
   const parsed = inboundMessageSchema.safeParse({
     type: 'message',
-    ...scope,
-    ...env,
+    ...fields,
     cliMsgId: toId(d.cliMsgId),
-    senderName: d.dName,
+    senderName: typeof d.dName === 'string' ? d.dName.slice(0, 256) : null,
     direction: isSelf ? 'outbound' : 'inbound',
     origin: isSelf ? 'other_device' : 'customer',
     externalMessageId: null,
@@ -195,21 +218,20 @@ export function normalizeMessage(
 /** Normalizes an `undo`: `content.globalMsgId` is the recalled message's msgId (spike item 10). */
 export function normalizeUndo(
   scope: NormalizeScope,
-  raw: RawZcaUndo,
+  raw: unknown, // a RawZcaUndo, unchecked
 ): NormalizeResult<InboundRecall> {
-  const d = isRecord(raw.data) ? raw.data : {};
-  const env = envelope(raw, d);
-  if (typeof env === 'string') return { ok: false, reason: env };
+  const head = envelope(scope, raw);
+  if (typeof head === 'string') return { ok: false, reason: head };
+  const { isSelf, fields, d } = head;
 
   const recalledMsgId = isRecord(d.content) ? toId(d.content.globalMsgId) : null;
   if (!recalledMsgId) return { ok: false, reason: 'missing_recalled_msg_id' };
 
   const parsed = inboundRecallSchema.safeParse({
     type: 'recall',
-    ...scope,
-    ...env,
+    ...fields,
     recalledMsgId,
-    isSelf: raw.isSelf === true,
+    isSelf,
   });
   return result(parsed, true);
 }

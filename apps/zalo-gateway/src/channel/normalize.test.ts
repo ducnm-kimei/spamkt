@@ -168,6 +168,10 @@ describe('normalizeMessage: each msgType from the spike', () => {
         'webchat',
       ].sort(),
     );
+    // The list is a literal union, so a typo in a supported type fails to compile.
+    // @ts-expect-error 'chat.unknown' is not a supported type
+    const typo: (typeof SUPPORTED_MSG_TYPES)[number] = 'chat.unknown';
+    expect(typo).toBe('chat.unknown');
   });
 });
 
@@ -278,6 +282,10 @@ describe('normalizeMessage: ids, threads, direction and quotes', () => {
     }
   });
 
+  it('caps a long display name at 256 characters', () => {
+    expect(ok(raw({ dName: 'x'.repeat(5_000) })).event.senderName).toBe('x'.repeat(256));
+  });
+
   it('maps an empty cliMsgId and a missing display name to null', () => {
     const { event } = ok(raw({ cliMsgId: '', dName: undefined }));
     expect(event.cliMsgId).toBeNull();
@@ -309,11 +317,61 @@ describe('normalizeMessage: ids, threads, direction and quotes', () => {
     });
   });
 
+  it.each([
+    ['isSelf missing', {}],
+    ['isSelf false', { isSelf: false }],
+  ])("a message from selfUid is the spa's own (%s)", (_, envelope) => {
+    const input = { ...raw({ uidFrom: 'uid-spa' }), isSelf: undefined, ...envelope };
+    const result = normalizeMessage({ ...scope, selfUid: 'uid-spa' }, input);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.event).toMatchObject({ direction: 'outbound', origin: 'other_device' });
+    expect(result.event).not.toHaveProperty('selfUid');
+  });
+
+  it('without isSelf, a known selfUid tells a customer message apart', () => {
+    const input = { ...raw(), isSelf: undefined };
+    const result = normalizeMessage({ ...scope, selfUid: 'uid-spa' }, input);
+    expect(result.ok && result.event).toMatchObject({ direction: 'inbound', origin: 'customer' });
+  });
+
+  it.each([
+    ['missing isSelf, no selfUid', undefined, { uidFrom: 'uid-spa' }, {}],
+    ['non-boolean isSelf, no selfUid', 'yes', {}, {}],
+    ['numeric isSelf, null selfUid', 1, {}, { selfUid: null }],
+    ['missing isSelf, no sender', undefined, { uidFrom: undefined }, { selfUid: 'uid-spa' }],
+  ])('never guesses customer for %s: rejects for the dead-letter', (_, isSelf, data, extra) => {
+    const input = { ...raw(data), isSelf } as unknown as RawZcaMessage;
+    expect(normalizeMessage({ ...scope, ...extra }, input)).toEqual({
+      ok: false,
+      reason: 'missing_self_flag',
+    });
+  });
+
   it('a quote carries the globalMsgId of the quoted message', () => {
     expect(ok(raw({ quote: { globalMsgId: 7000000000000 } })).event.quoteMsgId).toBe(
       '7000000000000',
     );
     expect(ok(raw({ quote: null })).event.quoteMsgId).toBeNull();
+  });
+});
+
+describe('non-object raw input', () => {
+  it.each([null, undefined, 42, 'text', [], [raw()]])(
+    '%j is schema_mismatch, never a throw',
+    (bad) => {
+      expect(normalizeMessage(scope, bad)).toEqual({ ok: false, reason: 'schema_mismatch' });
+      expect(normalizeUndo(scope, bad)).toEqual({ ok: false, reason: 'schema_mismatch' });
+    },
+  );
+
+  it('a null item in an old_messages batch does not abort the batch', () => {
+    const batch: unknown[] = [raw(), null, raw({ msgId: '7000000000002' })];
+    const results = batch.map((item) => normalizeMessage(scope, item));
+    expect(results.map((r) => (r.ok ? r.event.externalEventId : r.reason))).toEqual([
+      '7000000000001',
+      'schema_mismatch',
+      '7000000000002',
+    ]);
   });
 });
 
@@ -366,10 +424,16 @@ describe('normalizeUndo (recall)', () => {
     });
   });
 
-  it('a non-boolean isSelf is treated as a customer recall', () => {
+  it('a non-boolean isSelf without a selfUid rejects instead of guessing a customer recall', () => {
     const input = { ...undo(), isSelf: 'yes' } as unknown as RawZcaUndo;
-    const result = normalizeUndo(scope, input);
-    expect(result.ok && result.event.isSelf).toBe(false);
+    expect(normalizeUndo(scope, input)).toEqual({ ok: false, reason: 'missing_self_flag' });
+  });
+
+  it("a recall from selfUid is the spa's own even without isSelf", () => {
+    const input = { ...undo(), isSelf: undefined };
+    input.data.uidFrom = 'uid-spa';
+    const result = normalizeUndo({ ...scope, selfUid: 'uid-spa' }, input);
+    expect(result.ok && result.event.isSelf).toBe(true);
   });
 
   it('keeps a recall without a sender: senderUid is null', () => {
