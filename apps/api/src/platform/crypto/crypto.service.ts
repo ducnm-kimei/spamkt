@@ -45,14 +45,18 @@ export const MAX_BLIND_INDEX_INPUT_BYTES = 1024;
 /** Blind indexes derive from this DEK version, which is never deleted: stable across rotation. */
 const BLIND_INDEX_KEY_VERSION = 1;
 /** AAD binding of a wrapped DEK (envelope.ts convention); tenant and version are in the AAD too. */
-const dekBinding = (keyVersion: number) => `tenant_encryption_keys.wrapped_dek:${keyVersion}`;
+const dekBinding = (keyVersion: number) => `tenant_encryption_keys.wrapped_dek_enc:${keyVersion}`;
 /** A DEK record, with its plain DEK when this call already holds it (the caller zeroes it). */
 interface Dek {
   record: TenantKeyRecord;
   plain?: Buffer;
 }
-/** What appendDek's build callback rejects with when another call appended the expected version. */
-const EXISTING = Symbol('existing DEK');
+/** appendDek's build rejection: another call appended the expected DEK under this master key. */
+class ExistingDek extends Error {
+  constructor(readonly record: TenantKeyRecord) {
+    super('existing DEK');
+  }
+}
 /** Format of a key check value (keyCheckValue): 8 bytes as lowercase hex. */
 const KCV_FORMAT = /^[0-9a-f]{16}$/;
 
@@ -63,15 +67,19 @@ export class CryptoService {
     private readonly repo: TenantKeyRepository,
   ) {}
 
-  /** Creates the tenant's first DEK unless one exists; returns the current version. Idempotent. */
+  /** Creates DEK version 1 unless the tenant has a DEK (never appends); returns the newest version. */
   async initialize(tx: Tx, tenantId: string): Promise<number> {
-    return guard(async () => keyVersionOf(await this.current(tx, tenantId)));
+    return guard(async () => {
+      const latest = await this.repo.latestVersion(tx, tenantId);
+      return latest?.keyVersion ?? keyVersionOf(await this.appendDek(tx, tenantId, 1));
+    });
   }
 
   /**
    * Adds a new DEK version (under the tenant key lock) and returns it; new data is encrypted with
    * it from now on. Older versions are kept, so existing ciphertext still decrypts; nothing is
-   * re-encrypted. On a tenant without keys this creates version 1.
+   * re-encrypted. On a tenant without keys this creates version 1. Like every append, rejects with
+   * CRYPTO_MASTER_KEY_UNKNOWN if the newest DEK has a newer master key than currentVersion() (4a).
    */
   async rotate(tx: Tx, tenantId: string): Promise<number> {
     return guard(async () => keyVersionOf(await this.appendDek(tx, tenantId)));
@@ -80,21 +88,21 @@ export class CryptoService {
   /**
    * Encrypts for `binding` (where the ciphertext is stored) with the newest DEK version (see
    * current(): creates version 1 on first use, appends one after a master key upgrade). The input
-   * (a real Sensitive holding a Buffer of at most MAX_PLAINTEXT_BYTES, a valid binding) is checked
-   * first: invalid input rejects with CRYPTO_INPUT_INVALID before any query or KeyProvider call.
+   * (a real Sensitive holding a Uint8Array of at most MAX_PLAINTEXT_BYTES, a valid binding) is
+   * checked first (else CRYPTO_INPUT_INVALID, before any query); the revealed copy is always wiped.
    */
   async encrypt(
     tx: Tx,
     tenantId: string,
     binding: string,
-    plaintext: Sensitive<Buffer>,
+    plaintext: Sensitive<Uint8Array>,
   ): Promise<Buffer> {
-    const data = Sensitive.is(plaintext) ? plaintext.reveal() : undefined;
-    if (!Buffer.isBuffer(data) || data.length > MAX_PLAINTEXT_BYTES || !validBinding(binding)) {
-      if (Buffer.isBuffer(data)) data.fill(0);
-      throw new CryptoError('CRYPTO_INPUT_INVALID');
-    }
+    const data: unknown = Sensitive.is(plaintext) ? plaintext.reveal() : undefined;
+    if (!types.isUint8Array(data)) throw new CryptoError('CRYPTO_INPUT_INVALID');
     try {
+      if (data.length > MAX_PLAINTEXT_BYTES || !validBinding(binding)) {
+        throw new CryptoError('CRYPTO_INPUT_INVALID');
+      }
       return await guard(async () => {
         const { record, plain } = await this.current(tx, tenantId);
         // A DEK this call appended is used as is: no KeyProvider call while holding the lock.
@@ -147,15 +155,16 @@ export class CryptoService {
    * HKDF-SHA256(DEK version 1, salt = tenant UUID, info = purpose). Equal values give equal
    * indexes within a tenant and purpose, different ones across tenants; rotation keeps them stable.
    * The value must already be normalized (e.g. E.164 phone): no normalization happens here.
-   * Never creates a key (owner decision 1c on #43): a tenant without DEK version 1 rejects with
-   * CRYPTO_TENANT_KEY_MISSING after a read only, so a lookup works in a READ ONLY transaction.
+   * Never creates a key (owner decision 1c on #43): a tenant without DEK version 1 gets `null`
+   * after a read only (works in a READ ONLY transaction). Callers must treat `null` as "no match"
+   * (nothing can be indexed under it yet) and never store or compare it as an index.
    */
   async blindIndex(
     tx: Tx,
     tenantId: string,
     value: Sensitive<string>,
     purpose: BlindIndexPurpose = 'phone',
-  ): Promise<string> {
+  ): Promise<string | null> {
     const raw: unknown = Sensitive.is(value) ? value.reveal() : undefined;
     const text = typeof raw === 'string' ? raw : '';
     const bytes = Buffer.byteLength(text, 'utf8');
@@ -163,7 +172,7 @@ export class CryptoService {
       throw new CryptoError('CRYPTO_INPUT_INVALID');
     return guard(async () => {
       const record = await this.repo.findVersion(tx, tenantId, BLIND_INDEX_KEY_VERSION);
-      if (record === undefined) throw new CryptoError('CRYPTO_TENANT_KEY_MISSING');
+      if (record === undefined) return null;
       const dek = await this.unwrap(tenantId, record);
       const salt = Buffer.from(tenantId.toLowerCase(), 'utf8');
       let key: Buffer | undefined;
@@ -180,8 +189,7 @@ export class CryptoService {
   /**
    * The newest DEK visible to this transaction (no lock, never cached). Creates version 1 when the
    * tenant has none; appends one only when keys.currentVersion() is greater than the master key
-   * version of the newest DEK (owner 4a on #43): an older master key (rolling deploy, rollback)
-   * never appends. Nothing is rewrapped.
+   * version of the newest DEK (owner 4a on #43), never for an older one. Nothing is rewrapped.
    */
   private async current(tx: Tx, tenantId: string): Promise<Dek> {
     const latest = await this.repo.latestVersion(tx, tenantId);
@@ -194,11 +202,10 @@ export class CryptoService {
   }
 
   /**
-   * Adds the next DEK version under the tenant lock; returns it with its plain DEK. With `expected`,
-   * a call that finds another version appended meanwhile uses the newest one instead: unwrapped
-   * locally under its own master key, as is under a newer one, appended over under an older one.
-   * The master key is fetched and checked against its KCV before the lock, so the lock is never held
-   * for a KeyProvider/KMS call (a loser may fetch a master key it does not use).
+   * Adds the next DEK version under the tenant lock; returns it with its plain DEK. Under the lock,
+   * rejects with CRYPTO_MASTER_KEY_UNKNOWN if the newest DEK has a newer master key (4a). With
+   * `expected`, a loser that finds the newest DEK under its own master key uses it (unwrapped
+   * locally). The master key is fetched and KCV-checked before the lock: no KeyProvider call under it.
    */
   private async appendDek(tx: Tx, tenantId: string, expected?: number): Promise<Dek> {
     const masterKeyVersion = await fromProvider(() => this.keys.currentVersion());
@@ -208,33 +215,27 @@ export class CryptoService {
     try {
       if (keyCheckValue(master) !== masterKeyKcv)
         throw new CryptoError('CRYPTO_MASTER_KEY_MISMATCH');
-      for (let accept = expected; ; accept = undefined) {
-        try {
-          const record = await this.repo.appendVersion(tx, tenantId, (keyVersion) => {
-            // A rejection from build inserts nothing and runs no SQL: the transaction stays usable.
-            if (accept !== undefined && keyVersion !== accept) return Promise.reject(EXISTING);
-            plain = randomBytes(KEY_BYTES);
-            const ctx = { purpose: 'dek' as const, tenantId, keyVersion };
-            const wrappedDek = seal(master, { ...ctx, binding: dekBinding(keyVersion) }, plain);
-            const dekKcv = dekCheckValue(plain);
-            return Promise.resolve({ masterKeyVersion, masterKeyKcv, wrappedDek, dekKcv });
-          });
-          return { record, plain: plain! };
-        } catch (error) {
-          plain?.fill(0);
-          if (error !== EXISTING) throw error;
+      const record = await this.repo.appendVersion(tx, tenantId, async (keyVersion) => {
+        // A rejection from build inserts nothing; its only SQL is this read, so the tx stays usable.
+        if (keyVersion > 1) {
+          const latest = await this.repo.latestVersion(tx, tenantId);
+          if (latest === undefined) throw new CryptoError('CRYPTO_KEY_STORE_FAILED');
+          const newer = latest.masterKeyVersion - masterKeyVersion; // > 0: an older process (4a)
+          if (newer > 0) throw new CryptoError('CRYPTO_MASTER_KEY_UNKNOWN');
+          if (newer === 0 && keyVersion !== (expected ?? keyVersion)) throw new ExistingDek(latest);
         }
-        // The internal symbol never escapes: a re-read that finds nothing is a key store fault.
-        const existing = await this.repo.latestVersion(tx, tenantId);
-        if (existing === undefined) throw new CryptoError('CRYPTO_KEY_STORE_FAILED');
-        if (existing.masterKeyVersion > masterKeyVersion) return { record: existing };
-        if (existing.masterKeyVersion === masterKeyVersion) {
-          if (existing.masterKeyKcv !== masterKeyKcv) {
-            throw new CryptoError('CRYPTO_MASTER_KEY_MISMATCH');
-          }
-          return { record: existing, plain: unwrapWith(master, tenantId, existing) };
-        }
-      }
+        plain = randomBytes(KEY_BYTES);
+        const ctx = { purpose: 'dek' as const, tenantId, keyVersion };
+        const wrappedDek = seal(master, { ...ctx, binding: dekBinding(keyVersion) }, plain);
+        return { masterKeyVersion, masterKeyKcv, wrappedDek, dekKcv: dekCheckValue(plain) };
+      });
+      return { record, plain: plain! };
+    } catch (error) {
+      plain?.fill(0);
+      if (!(error instanceof ExistingDek)) throw error;
+      const { record } = error;
+      if (record.masterKeyKcv !== masterKeyKcv) throw new CryptoError('CRYPTO_MASTER_KEY_MISMATCH');
+      return { record, plain: unwrapWith(master, tenantId, record) };
     } finally {
       master.fill(0);
     }

@@ -11,7 +11,7 @@
 // error/cause.
 //
 // Binding convention: `<table>.<column>:<row id>`, e.g. `customers.allergy_note:<customer uuid>`,
-// `channel_accounts.session_enc:<account uuid>`, `tenant_encryption_keys.wrapped_dek:<key_version>`.
+// `channel_accounts.session_enc:<account uuid>`, `tenant_encryption_keys.wrapped_dek_enc:<key_version>`.
 // The scope is lower-case snake_case `table.column` (each name 1..63 characters); the row id is
 // 1..128 printable ASCII characters without spaces (a composite key joins its parts with `:`). Every
 // `:`-separated part must be non-empty and none may be a placeholder (`undefined`, `null`, `NaN`,
@@ -57,7 +57,6 @@ const MESSAGES = {
   CRYPTO_TENANT_MISSING: 'the tenant of the transaction does not exist',
   CRYPTO_KEY_STORE_FAILED: 'a tenant key query failed',
   CRYPTO_KEY_PROVIDER_FAILED: 'the key provider failed',
-  CRYPTO_TENANT_KEY_MISSING: 'the tenant has no data key yet',
   CRYPTO_SENSITIVE_SERIALIZED: 'a Sensitive value cannot be serialized; reveal() it explicitly',
   CRYPTO_SENSITIVE_COERCED:
     'a Sensitive value cannot be converted to a string; reveal() it explicitly',
