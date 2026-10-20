@@ -6,9 +6,6 @@
 //     await tx.update(...).set({ sessionEnc: enc }); // persisted in the same transaction
 //   });
 //
-// The caller names where the ciphertext lives (`binding`, envelope.ts convention) on both encrypt
-// and decrypt: it is authenticated, so an envelope copied to another row or column fails.
-//
 // Every tenant has independent random 32-byte DEKs, one per version, stored only wrapped by the
 // master key of KeyProvider (tenant_encryption_keys). Methods take the caller's Tx: keys are created
 // and read inside the caller's transaction, never in a nested withTenant, and nothing is cached
@@ -103,13 +100,8 @@ export class CryptoService {
         // A DEK this call appended is used as is: no KeyProvider call while holding the lock.
         const dek = plain ?? (await this.unwrap(tenantId, record));
         try {
-          const ctx = {
-            purpose: 'data' as const,
-            tenantId,
-            binding,
-            keyVersion: record.keyVersion,
-          };
-          return seal(dek, ctx, data);
+          const ctx = { tenantId, binding, keyVersion: record.keyVersion };
+          return seal(dek, { purpose: 'data', ...ctx }, data);
         } finally {
           dek.fill(0);
         }
@@ -122,11 +114,8 @@ export class CryptoService {
   /**
    * Decrypts an envelope sealed for `binding` with exactly the DEK version in its header (never
    * another version); another binding is CRYPTO_AUTH_FAILED, an invalid one CRYPTO_INPUT_INVALID.
-   * Rejects with CRYPTO_ENVELOPE_MALFORMED, CRYPTO_KEY_VERSION_UNKNOWN, CRYPTO_AUTH_FAILED
-   * (tampered, other tenant, wrong key), CRYPTO_OPERATION_FAILED (a cipher fault other than
-   * authentication, passed through from the codec), CRYPTO_DEK_UNWRAP_FAILED (stored DEK),
-   * CRYPTO_MASTER_KEY_* (key provider), CRYPTO_TENANT_* (tenant context) or
-   * CRYPTO_KEY_STORE_FAILED (key query).
+   * Also CRYPTO_ENVELOPE_MALFORMED, CRYPTO_KEY_VERSION_UNKNOWN, CRYPTO_OPERATION_FAILED (codec),
+   * CRYPTO_DEK_UNWRAP_FAILED, CRYPTO_MASTER_KEY_*, CRYPTO_TENANT_*, CRYPTO_KEY_STORE_FAILED.
    */
   async decrypt(
     tx: Tx,
@@ -167,14 +156,11 @@ export class CryptoService {
     value: Sensitive<string>,
     purpose: BlindIndexPurpose = 'phone',
   ): Promise<string> {
-    const text = Sensitive.is(value) ? value.reveal() : undefined;
-    if (
-      typeof text !== 'string' ||
-      text.length === 0 ||
-      Buffer.byteLength(text, 'utf8') > MAX_BLIND_INDEX_INPUT_BYTES
-    ) {
+    const raw: unknown = Sensitive.is(value) ? value.reveal() : undefined;
+    const text = typeof raw === 'string' ? raw : '';
+    const bytes = Buffer.byteLength(text, 'utf8');
+    if (bytes === 0 || bytes > MAX_BLIND_INDEX_INPUT_BYTES)
       throw new CryptoError('CRYPTO_INPUT_INVALID');
-    }
     return guard(async () => {
       const record = await this.repo.findVersion(tx, tenantId, BLIND_INDEX_KEY_VERSION);
       if (record === undefined) throw new CryptoError('CRYPTO_TENANT_KEY_MISSING');
@@ -192,12 +178,10 @@ export class CryptoService {
   }
 
   /**
-   * The newest DEK visible to this transaction (committed, or this transaction's own uncommitted
-   * append; readers take no lock, so it is not a serialized "latest"). The result is used only
-   * within the caller's transaction and never cached. Creates version 1 under the tenant lock when
-   * the tenant has none. Appends a DEK under the current master key only when keys.currentVersion()
-   * is greater than the master key version of the newest DEK (owner decision 4a on #43): a process
-   * still on an older master key (rolling deploy, rollback) never appends; nothing is rewrapped.
+   * The newest DEK visible to this transaction (no lock, never cached). Creates version 1 when the
+   * tenant has none; appends one only when keys.currentVersion() is greater than the master key
+   * version of the newest DEK (owner 4a on #43): an older master key (rolling deploy, rollback)
+   * never appends. Nothing is rewrapped.
    */
   private async current(tx: Tx, tenantId: string): Promise<Dek> {
     const latest = await this.repo.latestVersion(tx, tenantId);
@@ -210,14 +194,11 @@ export class CryptoService {
   }
 
   /**
-   * Adds the next DEK version under the tenant lock and returns it with its plain DEK. With
-   * `expected`, appends only if the next version is `expected`; otherwise a concurrent first use or
-   * master key upgrade appended it while this call waited, and the newest version is used instead:
-   * with its plain DEK when wrapped under this call's master key, as is when under a newer one, and
-   * appended over (the lock is held by then) when under an older one. The master key and KCV are
-   * fetched, and checked against each other (CRYPTO_MASTER_KEY_MISMATCH, nothing stored), before
-   * the lock, so the lock is never held for a KeyProvider/KMS call. Whether an append happens is
-   * known only under the lock, so a loser may fetch a master key it does not use.
+   * Adds the next DEK version under the tenant lock; returns it with its plain DEK. With `expected`,
+   * a call that finds another version appended meanwhile uses the newest one instead: unwrapped
+   * locally under its own master key, as is under a newer one, appended over under an older one.
+   * The master key is fetched and checked against its KCV before the lock, so the lock is never held
+   * for a KeyProvider/KMS call (a loser may fetch a master key it does not use).
    */
   private async appendDek(tx: Tx, tenantId: string, expected?: number): Promise<Dek> {
     const masterKeyVersion = await fromProvider(() => this.keys.currentVersion());
@@ -317,11 +298,8 @@ function unwrapWith(master: Buffer, tenantId: string, record: TenantKeyRecord): 
   try {
     if (readKeyVersion(wrappedDek) !== keyVersion)
       throw new CryptoError('CRYPTO_DEK_UNWRAP_FAILED');
-    const dek = open(
-      master,
-      { purpose: 'dek', tenantId, binding: dekBinding(keyVersion) },
-      wrappedDek,
-    );
+    const ctx = { purpose: 'dek' as const, tenantId, binding: dekBinding(keyVersion) };
+    const dek = open(master, ctx, wrappedDek);
     if (dek.length !== KEY_BYTES || dekCheckValue(dek) !== record.dekKcv) {
       dek.fill(0);
       throw new CryptoError('CRYPTO_DEK_UNWRAP_FAILED');
@@ -379,14 +357,9 @@ async function fromProvider<T>(call: () => T | Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (error) {
-    if (
-      error instanceof CryptoError ||
-      error instanceof KeyProviderError ||
-      error instanceof TenantKeyError ||
-      error instanceof DbAccessError
-    ) {
-      throw error;
-    }
-    throw new CryptoError('CRYPTO_KEY_PROVIDER_FAILED');
+    const known = [CryptoError, KeyProviderError, TenantKeyError, DbAccessError];
+    throw known.some((type) => error instanceof type)
+      ? error
+      : new CryptoError('CRYPTO_KEY_PROVIDER_FAILED');
   }
 }
