@@ -9,8 +9,8 @@
 // READINESS_CACHE_MS, so a burst of /readyz costs one pooled query and one Redis connection. The
 // Redis probe is one short-lived connection on a socket this module owns, which the deadline
 // destroys (no retries, no background work). Shutdown (onModuleDestroy, before Nest closes the HTTP
-// server and the pool) refuses new checks, destroys the open socket and answers a waiting /readyz
-// 503 at once. Errors are dropped, not logged: they may quote hosts or server messages. NOT_READY is
+// server and the pool) refuses new checks, destroys the open socket, aborts an in-flight DB ping
+// (so pool.end() does not wait for it) and answers a waiting /readyz 503 at once. Errors are dropped, not logged: they may quote hosts or server messages. NOT_READY is
 // an expected state: it is answered here (not by ProblemFilter, which logs 5xx as errors) and
 // access-logged once at warn level.
 import { Socket } from 'node:net';
@@ -70,36 +70,41 @@ function pingRedis(socket: Socket, { host, port, password }: ApiRedisConfig): Pr
 @Injectable()
 export class ReadinessService implements OnModuleDestroy {
   private readonly open = new Set<Socket>();
-  private closing = false;
+  /** Aborted by onModuleDestroy: ends waiting /readyz calls and an in-flight DB ping. */
+  private readonly shutdown = new AbortController();
   private inflight: Promise<boolean> | undefined;
   private last: { ready: boolean; at: number } | undefined;
-  private stop!: (ready: false) => void;
-  private readonly stopped = new Promise<false>((resolve) => (this.stop = resolve));
 
   constructor(@InjectApiConfig() private readonly config: ApiConfig) {}
 
   /** The shared (single-flight, briefly cached) check; false once shutdown has begun. */
   async ready(): Promise<boolean> {
-    if (this.closing) return false;
+    const { signal } = this.shutdown;
+    if (signal.aborted) return false;
     if (this.last && performance.now() - this.last.at < READINESS_CACHE_MS) return this.last.ready;
     this.inflight ??= this.check().then((ready) => {
       this.last = { ready, at: performance.now() };
       this.inflight = undefined;
       return ready;
     });
-    return Promise.race([this.inflight, this.stopped]);
+    const check = this.inflight;
+    // One abort listener per waiting call, removed when the call settles: nothing accumulates.
+    return new Promise((resolve) => {
+      const onAbort = () => resolve(false);
+      signal.addEventListener('abort', onAbort, { once: true });
+      void check.then(resolve).finally(() => signal.removeEventListener('abort', onAbort));
+    });
   }
 
   onModuleDestroy(): void {
-    this.closing = true;
-    this.stop(false);
+    this.shutdown.abort();
     for (const socket of this.open) socket.destroy();
   }
 
   /** Both probes in parallel; true only if both succeed within the deadline. */
   private async check(): Promise<boolean> {
     const results = await Promise.all([
-      ping(READINESS_TIMEOUT_MS).then(
+      ping(READINESS_TIMEOUT_MS, this.shutdown.signal).then(
         () => true,
         () => false,
       ),
@@ -111,7 +116,7 @@ export class ReadinessService implements OnModuleDestroy {
   /** Runs one probe on a fresh socket that the deadline and shutdown destroy, and that is always
    * destroyed afterwards. */
   private async probe(run: (socket: Socket) => Promise<void>): Promise<boolean> {
-    if (this.closing) return false;
+    if (this.shutdown.signal.aborted) return false;
     const socket = new Socket();
     this.open.add(socket);
     const timer = setTimeout(() => socket.destroy(), READINESS_TIMEOUT_MS);

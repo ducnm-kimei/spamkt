@@ -6,7 +6,7 @@
 // apply. They start with the first protected endpoint.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { getEventListeners, once } from 'node:events';
 import { get as httpGet } from 'node:http';
 import { type AddressInfo, createServer, type Server, type Socket } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -40,6 +40,8 @@ import {
   DbAccessError,
   openDatabase,
   ping,
+  PING_MIN_QUERY_MS,
+  PING_SQL,
   POOL_SETTINGS,
   withTenant,
 } from '../src/platform/db/index.js';
@@ -51,7 +53,12 @@ import {
 } from '../src/platform/health/health.module.js';
 import { NestLogger, REQUEST_ID_HEADER } from '../src/platform/logger/http-logging.js';
 import { createLogger, errorFields, LOG, type LogFields, UNMATCHED_ROUTE } from '@spamkt/logger';
-import { onFreshConnection, spyPoolErrorListener } from './support/db.js';
+import {
+  onFreshConnection,
+  spyClientQueries,
+  spyPoolCounts,
+  spyPoolErrorListener,
+} from './support/db.js';
 
 // Explicit configuration: tests never depend on the ambient DB_* of the container.
 const SECRET = 'sentinel-Secret-9f3b';
@@ -1432,17 +1439,73 @@ describe('readiness', () => {
       await expect(ping(READINESS_TIMEOUT_MS)).resolves.toBeUndefined();
     });
 
-    it('rejects at the deadline when every connection is checked out, then releases the late one', async () => {
+    it('runs only the fixed PING_SQL (SELECT 1): no parameters, no tenant context, no table', async () => {
+      // Invariant 1: ping() is the one tenant-free query path, so its SQL is pinned here.
+      expect(PING_SQL).toBe('SELECT 1');
       openDatabase();
-      const pool = exhaustPool();
-      await expect.poll(pool.held, { timeout: 5_000 }).toBe(POOL_SETTINGS.max);
-      const started = performance.now();
-      await expect(ping(200)).rejects.toThrow();
-      expect(performance.now() - started).toBeLessThan(1_000);
-      await pool.release();
-      // The late checkout went back to the pool: the pool still serves withTenant and ping.
-      await expect(withTenant(randomUUID(), async () => 'ok')).resolves.toBe('ok');
+      const queries = spyClientQueries();
+      cleanups.push(async () => queries.restore());
       await expect(ping(READINESS_TIMEOUT_MS)).resolves.toBeUndefined();
+      expect(queries.calls).toEqual([{ text: 'SELECT 1', values: undefined }]);
+    });
+
+    it('rejects at the deadline on an exhausted pool without queueing ahead of real requests', async () => {
+      const pool = spyPoolCounts();
+      cleanups.push(async () => pool.restore());
+      openDatabase();
+      const held = exhaustPool();
+      await expect.poll(held.held, { timeout: 5_000 }).toBe(POOL_SETTINGS.max);
+      const started = performance.now();
+      const pending = ping(200);
+      expect(pool.counts()?.waiting).toBe(0); // waits outside pg-pool's queue
+      await expect(pending).rejects.toThrow();
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(pool.counts()?.waiting).toBe(0); // no leftover waiter
+      // A real request queued afterwards is the only waiter: it gets the next freed connection.
+      const real = withTenant(randomUUID(), async () => 'ok');
+      await expect.poll(() => pool.counts()?.waiting, { timeout: 1_000 }).toBe(1);
+      await held.release();
+      await expect(real).resolves.toBe('ok');
+      // Every connection is back in the pool and usable: all of them can be checked out again.
+      expect(pool.counts()).toMatchObject({ total: POOL_SETTINGS.max, idle: POOL_SETTINGS.max });
+      const again = exhaustPool();
+      await expect.poll(again.held, { timeout: 5_000 }).toBe(POOL_SETTINGS.max);
+      await again.release();
+      await expect(ping(READINESS_TIMEOUT_MS)).resolves.toBeUndefined();
+    });
+
+    it('returns a late checkout, or one with too little time left, to the pool unqueried', async () => {
+      const pool = spyPoolCounts();
+      const queries = spyClientQueries();
+      cleanups.push(async () => (pool.restore(), queries.restore()));
+      openDatabase();
+      // Fresh pool: the deadline passes while the connection is still being opened.
+      await expect(ping(1)).rejects.toThrow();
+      await expect
+        .poll(() => pool.counts(), { timeout: 5_000 })
+        .toEqual({
+          total: 1,
+          idle: 1,
+          waiting: 0,
+        });
+      // Idle connection, but less than PING_MIN_QUERY_MS left: not queried, kept (not destroyed).
+      await expect(ping(PING_MIN_QUERY_MS - 20)).rejects.toThrow();
+      expect(pool.counts()).toEqual({ total: 1, idle: 1, waiting: 0 });
+      expect(queries.calls.filter((c) => c.text === PING_SQL)).toEqual([]);
+    });
+
+    it('rejects at once when its signal aborts while it waits for a connection', async () => {
+      openDatabase();
+      const held = exhaustPool();
+      await expect.poll(held.held, { timeout: 5_000 }).toBe(POOL_SETTINGS.max);
+      const abort = new AbortController();
+      const pending = ping(READINESS_TIMEOUT_MS, abort.signal);
+      const started = performance.now();
+      abort.abort();
+      await expect(pending).rejects.toThrow();
+      expect(performance.now() - started).toBeLessThan(100);
+      await expect(ping(READINESS_TIMEOUT_MS, abort.signal)).rejects.toThrow(); // already aborted
+      await held.release();
     });
 
     it('rejects with DB_CLOSED once the pool is closed', async () => {
@@ -1466,6 +1529,42 @@ describe('readiness', () => {
       expect(performance.now() - started).toBeLessThan(READINESS_TIMEOUT_MS / 2);
       await expectNotReady(await pending);
       await expect.poll(() => silent.sockets.size, { timeout: 1_000 }).toBe(0);
+    });
+
+    it('aborts an in-flight DB ping, so closing the pool does not wait for its query', async () => {
+      const redis = await fakeRedis(() => true);
+      const queries = spyClientQueries(PING_SQL); // Postgres "accepts but never answers"
+      cleanups.push(redis.close, async () => queries.restore(), closeDatabase);
+      openDatabase();
+      const service = new ReadinessService(
+        loadApiConfig({ ...readyEnv, REDIS_HOST: '127.0.0.1', REDIS_PORT: redis.port }),
+      );
+      const result = service.ready();
+      await expect.poll(() => queries.calls.length, { timeout: 2_000 }).toBe(1);
+      const started = performance.now();
+      service.onModuleDestroy();
+      expect(await result).toBe(false);
+      await closeDatabase();
+      expect(performance.now() - started).toBeLessThan(READINESS_TIMEOUT_MS / 4);
+    });
+
+    it('keeps no abort listener once its callers have their answer (no growth per request)', async () => {
+      const redis = await fakeRedis(() => true);
+      cleanups.push(redis.close, closeDatabase);
+      openDatabase();
+      const service = new ReadinessService(
+        loadApiConfig({ ...readyEnv, REDIS_HOST: '127.0.0.1', REDIS_PORT: redis.port }),
+      );
+      const { signal } = (service as unknown as { shutdown: AbortController }).shutdown;
+      for (let round = 0; round < 2; round++) {
+        if (round > 0) await afterCache();
+        const calls = Array.from({ length: 50 }, () => service.ready());
+        // One per waiting call, plus one of the in-flight DB ping.
+        expect(getEventListeners(signal, 'abort')).toHaveLength(51);
+        expect(await Promise.all(calls)).toEqual(Array(50).fill(true));
+        expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+      }
+      expect(redis.accepted()).toBe(2);
     });
 
     it('opens no connection once shutdown has begun', async () => {
