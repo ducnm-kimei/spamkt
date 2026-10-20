@@ -15,6 +15,10 @@
 // The scope is lower-case snake_case `table.column`; the row id is 1..128 printable ASCII
 // characters without spaces (a composite key joins its parts with `:`). The row id must be known
 // before the insert (UUID v7 generated in the app), since it is sealed into the envelope.
+// UUID-shaped row id parts are canonicalized to lower case in the AAD, exactly like tenantId: a
+// handler that names the row with an upper-case UUID from a request opens the same envelope as the
+// writer that used the lower-case id Postgres returns, instead of failing as if it were tampered.
+// Any other row id is compared byte for byte (case-sensitive).
 import { createCipheriv, createDecipheriv, type DecipherGCM, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { MASTER_KEY_BYTES, MAX_MASTER_KEY_VERSION } from '../config/crypto.js';
@@ -100,8 +104,18 @@ export function lengthPrefixed(parts: readonly string[]): Buffer {
   );
 }
 
-function aad({ purpose, tenantId, binding }: OpenContext, keyVersion: number): Buffer {
-  const parts = [purpose, tenantId.toLowerCase(), String(keyVersion), binding];
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The binding with every UUID-shaped `:`-separated row id part in lower case. */
+export function canonicalBinding(binding: string): string {
+  const [scope, ...rowId] = binding.split(':');
+  const parts = rowId.map((part) => (UUID_SHAPE.test(part) ? part.toLowerCase() : part));
+  return [scope, ...parts].join(':');
+}
+
+/** The AAD of an envelope (exported for tests): the length-prefixed list of its context parts. */
+export function aad({ purpose, tenantId, binding }: OpenContext, keyVersion: number): Buffer {
+  const parts = [purpose, tenantId.toLowerCase(), String(keyVersion), canonicalBinding(binding)];
   return lengthPrefixed(['spamkt-envelope-v1', ...parts]);
 }
 

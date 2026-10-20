@@ -5,6 +5,8 @@ import { Console } from 'node:console';
 import { randomBytes } from 'node:crypto';
 import { Writable } from 'node:stream';
 import { format, inspect } from 'node:util';
+import { serialize } from 'node:v8';
+import { MessageChannel } from 'node:worker_threads';
 import 'reflect-metadata';
 import { createLogger, LOG } from '@spamkt/logger';
 import { v7 as uuidv7 } from 'uuid';
@@ -32,6 +34,7 @@ vi.mock('node:crypto', async (importOriginal) => {
   };
 });
 import {
+  aad,
   CryptoError,
   KEY_BYTES,
   lengthPrefixed,
@@ -118,6 +121,25 @@ describe('envelope format', () => {
   it('accepts tenant ids case-insensitively (canonical lower-case AAD)', () => {
     const envelope = seal(KEY, { ...ctx, tenantId: TENANT.toUpperCase() }, Buffer.from('x'));
     expect(open(KEY, openCtx, envelope).toString()).toBe('x');
+  });
+
+  it('opens the same row named by an upper- or lower-case UUID row id (canonical binding)', () => {
+    const upper = `customers.allergy_note:${ROW.toUpperCase()}`;
+    const sealedLower = seal(KEY, ctx, Buffer.from('lower'));
+    expect(open(KEY, { ...openCtx, binding: upper }, sealedLower).toString()).toBe('lower');
+    const sealedUpper = seal(KEY, { ...ctx, binding: upper }, Buffer.from('upper'));
+    expect(open(KEY, openCtx, sealedUpper).toString()).toBe('upper');
+    const other = uuidv7();
+    const composite = `staff_shifts.note:${ROW.toUpperCase()}:${other.toUpperCase()}`;
+    const sealedComposite = seal(KEY, { ...ctx, binding: composite }, Buffer.from('c'));
+    const lowerComposite = { ...openCtx, binding: `staff_shifts.note:${ROW}:${other}` };
+    expect(open(KEY, lowerComposite, sealedComposite).toString()).toBe('c');
+  });
+
+  it('keeps a non-UUID row id case-sensitive', () => {
+    const sealed = seal(KEY, { ...ctx, binding: 'customers.note:AbC' }, Buffer.from('x'));
+    const lower = { ...openCtx, binding: 'customers.note:abc' };
+    expectCryptoError(() => open(KEY, lower, sealed), 'CRYPTO_AUTH_FAILED');
   });
 });
 
@@ -287,20 +309,40 @@ describe('AAD encoding', () => {
     expect(lengthPrefixed(a).equals(lengthPrefixed(b))).toBe(false);
   });
 
-  it('a binding crafted to shift into the previous field neither encodes alike nor opens', () => {
-    // Under plain concatenation, version "7" + binding "1x.y:z" would equal "71" + "x.y:z".
-    const sealed = seal(KEY, { ...ctx, keyVersion: 7, binding: 'x.y:1' }, Buffer.from(SENTINEL));
-    const shifted = Buffer.from(sealed);
-    shifted.writeUInt32BE(71, 0);
-    expectCryptoError(
-      () => open(KEY, { ...openCtx, binding: 'x.y:' }, shifted),
-      'CRYPTO_INPUT_INVALID',
+  // BINDING starts with a letter, so no valid context can shift a byte into the version field
+  // through open(); these tests pin aad() itself, and would fail if it regressed to concatenation.
+  it('aad() is the length-prefixed list of domain tag, purpose, tenant, version and binding', () => {
+    const parts = ['spamkt-envelope-v1', 'data', TENANT, '7', BINDING];
+    const encoded = aad(openCtx, 7);
+    expect(encoded.equals(lengthPrefixed(parts))).toBe(true);
+    expect(encoded.equals(Buffer.from(parts.join(''), 'utf8'))).toBe(false);
+    let offset = 0;
+    for (const part of parts) {
+      const length = encoded.readUInt32BE(offset);
+      expect(encoded.subarray(offset + 4, offset + 4 + length).toString('utf8')).toBe(part);
+      offset += 4 + length;
+    }
+    expect(offset).toBe(encoded.length);
+  });
+
+  it('aad() separates contexts whose plain concatenation is identical', () => {
+    // aad() does not validate (seal/open do), so a crafted binding can shift a digit: version "7"
+    // + binding "1x.y:z" and "71" + "x.y:z" concatenate alike; the lengths tell them apart.
+    const a = aad({ ...openCtx, binding: '1x.y:z' }, 7);
+    const b = aad({ ...openCtx, binding: 'x.y:z' }, 71);
+    const concat = (version: string, binding: string) =>
+      ['spamkt-envelope-v1', 'data', TENANT, version, binding].join('');
+    expect(concat('7', '1x.y:z')).toBe(concat('71', 'x.y:z'));
+    expect(a.equals(b)).toBe(false);
+  });
+
+  it('aad() canonicalizes tenant and UUID row ids, nothing else', () => {
+    const upper = { ...openCtx, tenantId: TENANT.toUpperCase(), binding: BINDING.toUpperCase() };
+    expect(aad({ ...upper, binding: `customers.allergy_note:${ROW.toUpperCase()}` }, 7)).toEqual(
+      aad(openCtx, 7),
     );
-    expectCryptoError(
-      () => open(KEY, { ...openCtx, binding: 'x.y:1' }, shifted),
-      'CRYPTO_AUTH_FAILED',
-    );
-    expect(lengthPrefixed(['7', 'x.y:1']).equals(lengthPrefixed(['71', 'x.y:']))).toBe(false);
+    const mixed = { ...openCtx, binding: 'customers.note:AbC' };
+    expect(aad(mixed, 7).equals(aad({ ...mixed, binding: 'customers.note:abc' }, 7))).toBe(false);
   });
 });
 
@@ -356,7 +398,6 @@ describe('Sensitive<T>', () => {
     inspect(value, { customInspect: false, showHidden: true, depth: Infinity, getters: true }),
     inspect({ nested: { value } }, { customInspect: false, showHidden: true, depth: Infinity }),
     format('%s %o %O', value, value, value),
-    JSON.stringify(structuredClone({ value })),
   ];
 
   it.each([
@@ -384,6 +425,36 @@ describe('Sensitive<T>', () => {
     }
   });
 
+  it.each([
+    ['structuredClone', (v: unknown) => structuredClone({ job: { payload: [v] } })],
+    ['v8.serialize', (v: unknown) => serialize({ job: { cookie: v } })],
+    [
+      'worker postMessage',
+      (v: unknown) => {
+        const { port1, port2 } = new MessageChannel();
+        try {
+          port1.postMessage({ cookie: v });
+        } finally {
+          port1.close();
+          port2.close();
+        }
+      },
+    ],
+  ])('refuses structured clone through %s, without the value', (_n, run) => {
+    class SensitivePhone extends Sensitive<string> {
+      readonly kind = 'phone';
+    }
+    for (const value of [secret, buffer, new SensitivePhone(SENTINEL)]) {
+      const error = thrown(() => run(value));
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain('could not be cloned');
+      for (const text of errorTexts(error)) {
+        expect(text).not.toContain(SENTINEL);
+        expect(text).not.toContain(Buffer.from(SENTINEL).toString('hex'));
+      }
+    }
+  });
+
   it('reveals the value only through reveal()', () => {
     expect(secret.reveal()).toBe(SENTINEL);
     expect(buffer.reveal().toString()).toBe(SENTINEL);
@@ -399,6 +470,26 @@ describe('Sensitive<T>', () => {
     revealed.fill(0);
     expect(box.reveal().toString()).toBe(SENTINEL);
     expect(box.reveal()).not.toBe(box.reveal());
+  });
+
+  it.each([
+    ['Uint8Array', () => new Uint8Array(Buffer.from(SENTINEL))],
+    ['Uint16Array', () => new Uint16Array([1, 2, 3, 4])],
+    ['DataView', () => new DataView(Uint8Array.from(Buffer.from(SENTINEL)).buffer)],
+  ])('owns a %s: outside mutation or wiping changes nothing', (_n, make) => {
+    const bytes = (view: ArrayBufferView) =>
+      Buffer.from(view.buffer, view.byteOffset, view.byteLength).toString('hex');
+    const original = make();
+    const expected = bytes(original);
+    const box = new Sensitive(original);
+    new Uint8Array(original.buffer).fill(0);
+    const revealed = box.reveal();
+    expect(revealed.constructor).toBe(original.constructor);
+    expect(bytes(revealed)).toBe(expected);
+    expect(revealed.buffer).not.toBe(original.buffer);
+    new Uint8Array(revealed.buffer).fill(0);
+    expect(bytes(box.reveal())).toBe(expected);
+    expect(box.reveal().buffer).not.toBe(box.reveal().buffer);
   });
 
   it('keeps redaction locked against instance overrides, also in subclasses', () => {
