@@ -1,12 +1,15 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import * as shared from '@spamkt/shared';
 import {
+  DEFAULT_MEDIA_MAX_BYTES,
   SESSION_STATES,
   UNKNOWN_MSG_TYPE,
+  UNKNOWN_STATUS_REASON,
   accountScopeSchema,
   inboundEventSchema,
   inboundMessageSchema,
   inboundRecallSchema,
+  mediaDownloadOptionsSchema,
   mediaRefSchema,
   sendCommandSchema,
   sendResultSchema,
@@ -132,6 +135,20 @@ describe('inbound messages', () => {
     });
   });
 
+  it('converts integer ids to strings instead of dropping them', () => {
+    const parsed = inboundMessageSchema.parse(
+      message({ externalEventId: 7700001, threadId: 4400001, senderUid: 4400001, cliMsgId: 17 }),
+    );
+    expect(parsed).toMatchObject({
+      externalEventId: '7700001',
+      threadId: '4400001',
+      senderUid: '4400001',
+      cliMsgId: '17',
+    });
+    expect(inboundMessageSchema.parse(message({ quoteMsgId: 1.5 })).quoteMsgId).toBeNull();
+    expect(inboundMessageSchema.safeParse(message({ threadId: Number.NaN })).success).toBe(false);
+  });
+
   it('strips unknown keys instead of rejecting', () => {
     const parsed = inboundEventSchema.parse(message({ provider: 'zalo_personal', cookie: 'x' }));
     expect(parsed).not.toHaveProperty('provider');
@@ -210,9 +227,17 @@ describe('recall, status and scope', () => {
   };
   const status = { ...scope, reason: null, closeCode: null, lastProbeAt: at, at };
 
-  it('carries isSelf on recalls so the core can attribute them', () => {
+  it('carries isSelf on recalls; a missing or non-boolean isSelf becomes false', () => {
     expect(inboundEventSchema.parse(recall)).toMatchObject({ type: 'recall', isSelf: true });
-    expect(inboundRecallSchema.safeParse({ ...recall, isSelf: undefined }).success).toBe(false);
+    for (const isSelf of [undefined, null, 0, 1, 'true']) {
+      expect(inboundEventSchema.parse({ ...recall, isSelf })).toMatchObject({
+        type: 'recall',
+        isSelf: false,
+      });
+    }
+    const missing: Record<string, unknown> = { ...recall };
+    delete missing.isSelf;
+    expect(inboundRecallSchema.parse(missing).isSelf).toBe(false);
   });
 
   it('keeps recalls with a bad ts and strips unknown keys on recalls and status', () => {
@@ -242,14 +267,65 @@ describe('recall, status and scope', () => {
     expect(sessionStatusSchema.parse({ ...unprobed, state: 'connecting' }).lastProbeAt).toBeNull();
   });
 
-  it('rejects free-text status reasons', () => {
-    const bad = {
-      ...status,
-      state: 'disconnected',
-      reason: 'Error: socket closed at ws://...',
-      closeCode: 1006,
-    };
-    expect(sessionStatusSchema.safeParse(bad).success).toBe(false);
+  // Invariant 4: a malformed detail must not lose a taken_over/blocked alert.
+  it('keeps status events with a bad reason, closeCode or lastProbeAt', () => {
+    for (const state of ['taken_over', 'blocked', 'disconnected'] as const) {
+      const event = {
+        type: 'status',
+        ...status,
+        state,
+        reason: 'Error: socket closed at ws://...',
+        closeCode: '3000',
+        lastProbeAt: 'yesterday',
+      };
+      expect(inboundEventSchema.parse(event)).toMatchObject({
+        type: 'status',
+        state,
+        reason: UNKNOWN_STATUS_REASON,
+        closeCode: null,
+        lastProbeAt: null,
+      });
+    }
+    const sparse = { type: 'status', ...scope, state: 'blocked', at };
+    expect(inboundEventSchema.parse(sparse)).toMatchObject({
+      reason: null,
+      closeCode: null,
+      lastProbeAt: null,
+    });
+    for (const closeCode of [1.5, Number.POSITIVE_INFINITY, Number.NaN]) {
+      expect(
+        sessionStatusSchema.parse({ ...status, state: 'taken_over', closeCode }).closeCode,
+      ).toBe(null);
+    }
+    const ok = { ...status, state: 'taken_over', reason: 'listener_closed', closeCode: 3000 };
+    expect(sessionStatusSchema.parse(ok)).toMatchObject({
+      reason: 'listener_closed',
+      closeCode: 3000,
+    });
+    expect(sessionStatusSchema.parse({ ...ok, selfUid: 4400001 }).selfUid).toBe('4400001');
+    expect(sessionStatusSchema.parse({ ...ok, selfUid: '' }).selfUid).toBeNull();
+  });
+
+  it('rejects an invalid selfUid in the account scope', () => {
+    expect(accountScopeSchema.parse({ ...scopeA, selfUid: null }).selfUid).toBeNull();
+    expect(accountScopeSchema.parse({ ...scopeA, selfUid: 4400001 }).selfUid).toBe('4400001');
+    for (const selfUid of ['', ' ', 'x'.repeat(129), 1.5, true, {}]) {
+      expect(accountScopeSchema.safeParse({ ...scopeA, selfUid }).success).toBe(false);
+    }
+  });
+
+  it('defaults and caps maxBytes for media downloads', () => {
+    expect(mediaDownloadOptionsSchema.parse(undefined)).toEqual({
+      maxBytes: DEFAULT_MEDIA_MAX_BYTES,
+    });
+    expect(mediaDownloadOptionsSchema.parse({})).toEqual({ maxBytes: DEFAULT_MEDIA_MAX_BYTES });
+    expect(mediaDownloadOptionsSchema.parse({ maxBytes: 1024 })).toEqual({ maxBytes: 1024 });
+    expect(mediaDownloadOptionsSchema.parse({ maxBytes: DEFAULT_MEDIA_MAX_BYTES * 4 })).toEqual({
+      maxBytes: DEFAULT_MEDIA_MAX_BYTES,
+    });
+    for (const maxBytes of [Number.POSITIVE_INFINITY, Number.NaN, 1.5, 0, -1, '1024', null]) {
+      expect(mediaDownloadOptionsSchema.safeParse({ maxBytes }).success).toBe(false);
+    }
   });
 
   it('reserves zalo_oa and rejects other channel kinds', () => {

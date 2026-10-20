@@ -35,10 +35,12 @@ export const threadTypeSchema = z.enum(['user', 'group']);
 export type ThreadType = z.infer<typeof threadTypeSchema>;
 
 /**
- * A provider id (Zalo uid, thread id, msgId) as a string. The gateway converts numeric ids before
- * validation. Meaningless without the `channelAccountId` it was seen under (invariant 5, Q-07).
+ * A provider id (Zalo uid, thread id, msgId) as a string; an integer id is converted to its decimal
+ * string. Meaningless without the `channelAccountId` it was seen under (invariant 5, Q-07).
  */
-export const externalIdSchema = z.string().trim().min(1).max(128);
+export const externalIdSchema = z
+  .union([z.string(), z.int().transform(String)])
+  .pipe(z.string().trim().min(1).max(128));
 
 /** UTC instant, ISO 8601 with `Z` (invariant 10). */
 export const utcTimestampSchema = z.iso.datetime();
@@ -63,9 +65,9 @@ export const UNKNOWN_MSG_TYPE = 'unknown';
 const scoped = { tenantId: z.uuid(), channelAccountId: z.uuid() };
 
 /** The account's own Zalo uid, once known: tells the spa's own recalls and echoes apart. */
-const selfUid = optionalIdSchema.optional();
+const selfUid = externalIdSchema.nullable().optional();
 
-/** The account a channel instance serves. Every event and command carries the same scope. */
+/** The account a channel instance serves (strict input). Events and commands carry the same scope. */
 export const accountScopeSchema = z.strictObject({ ...scoped, kind: channelKindSchema, selfUid });
 export type AccountScope = z.infer<typeof accountScopeSchema>;
 
@@ -138,26 +140,35 @@ export const inboundRecallSchema = z.object({
   threadType: threadTypeSchema,
   threadId: externalIdSchema,
   senderUid: optionalIdSchema,
-  /** zca `isSelf`: the spa recalled its own message (from CRM or the phone), not the customer. */
-  isSelf: z.boolean(),
+  /**
+   * zca `isSelf`: the spa recalled its own message (from CRM or the phone), not the customer.
+   * Missing or non-boolean (0/1) → false: the recall is kept, never dropped (invariant 4).
+   */
+  isSelf: z.boolean().catch(false),
   ts: providerTsSchema,
   receivedAt: utcTimestampSchema,
 });
 export type InboundRecall = z.infer<typeof inboundRecallSchema>;
 
+/** `reason` of a status whose reason is not a machine code; the code itself is dropped. */
+export const UNKNOWN_STATUS_REASON = 'unknown';
+
+// Only scope, state and `at` reject a status: a malformed detail must never lose a `taken_over` or
+// `blocked` alert (invariant 4), so it degrades instead.
 const sessionStatusShape = {
   ...scoped,
   state: sessionStateSchema,
-  selfUid,
-  /** Stable machine code (`listener_closed`, `probe_timeout`, ...); never SDK error text. */
+  selfUid: optionalIdSchema.optional(),
+  /** Stable machine code (`listener_closed`, `probe_timeout`, ...); anything else → `unknown`. */
   reason: z
     .string()
     .regex(/^[a-z0-9_]{1,64}$/)
-    .nullable(),
-  /** WebSocket close code when the state came from a close (1006, 3000, 3003). */
-  closeCode: z.number().int().nullable(),
-  /** Last liveness probe that got an answer. */
-  lastProbeAt: utcTimestampSchema.nullable(),
+    .nullable()
+    .catch(({ input }) => (input == null ? null : UNKNOWN_STATUS_REASON)),
+  /** WebSocket close code when the state came from a close (1006, 3000, 3003); invalid → null. */
+  closeCode: z.int().nullable().catch(null),
+  /** Last liveness probe that got an answer; missing or invalid → null. */
+  lastProbeAt: utcTimestampSchema.nullable().catch(null),
   at: utcTimestampSchema,
 };
 
@@ -271,9 +282,20 @@ export const DEFAULT_MEDIA_MAX_BYTES = 50 * 1024 * 1024;
 /**
  * `maxBytes` caps one download: the implementation checks Content-Length first, counts bytes while
  * reading, and aborts with an error once the cap is passed, never holding more than `maxBytes`.
+ * Optional, defaults to and is capped at DEFAULT_MEDIA_MAX_BYTES; Infinity, NaN, fractions and
+ * values <= 0 are rejected. Implementations resolve it with `mediaDownloadOptionsSchema.parse`.
  * Streaming the body straight to S3 is a follow-up.
  */
-export type MediaDownloadOptions = { maxBytes: number };
+export const mediaDownloadOptionsSchema = z
+  .strictObject({
+    maxBytes: z
+      .int()
+      .positive()
+      .transform((n) => Math.min(n, DEFAULT_MEDIA_MAX_BYTES))
+      .default(DEFAULT_MEDIA_MAX_BYTES),
+  })
+  .default({ maxBytes: DEFAULT_MEDIA_MAX_BYTES });
+export type MediaDownloadOptions = { maxBytes?: number };
 export type MediaDownload = { contentType: string; bytes: Uint8Array };
 
 /**
@@ -292,6 +314,6 @@ export interface MessagingChannel {
   /** Subscribes to events; returns the unsubscribe function. */
   onEvent(listener: InboundEventListener): () => void;
   send(command: SendCommand): Promise<SendResult>;
-  downloadMedia(ref: MediaRef, options: MediaDownloadOptions): Promise<MediaDownload>;
+  downloadMedia(ref: MediaRef, options?: MediaDownloadOptions): Promise<MediaDownload>;
   status(): SessionStatus | null;
 }
