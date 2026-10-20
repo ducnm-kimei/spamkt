@@ -7,7 +7,7 @@
 // Interim (owner decision on #23/#24): spa_app may still INSERT/DELETE tenants; S0-09 changes that.
 import { randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { branches, tenants } from '../../src/db/schema/index.js';
@@ -20,10 +20,12 @@ import {
   TenantKeyError,
   TenantKeyRepository,
 } from '../../src/platform/crypto/tenant-key.repository.js';
-import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
 import { failureOf } from '../support/db.js';
 
 const SENTINEL = 'SENTINEL-cookie-zalo-0987654321';
+/** Where the test ciphertext is "stored" (AAD binding, envelope.ts convention). */
+const ROW = `channel_accounts.session_enc:${uuidv7()}`;
 const repo = new TenantKeyRepository();
 
 function providerWith(keyText: string, version = 1): ConfigKeyProvider {
@@ -53,10 +55,16 @@ async function createTenant(): Promise<string> {
 
 const versionsOf = (id: string) =>
   withTenant(id, async (tx) => (await repo.listVersions(tx, id)).map((k) => k.keyVersion));
-const encrypt = (id: string, text: string | Buffer, svc = service) =>
-  withTenant(id, (tx) => svc.encrypt(tx, id, new Sensitive(Buffer.from(text))));
-const decrypt = (id: string, envelope: Buffer, svc = service) =>
-  withTenant(id, async (tx) => (await svc.decrypt(tx, id, envelope)).reveal());
+const encrypt = (id: string, text: string | Buffer, svc = service, binding = ROW) =>
+  withTenant(id, (tx) => svc.encrypt(tx, id, binding, new Sensitive(Buffer.from(text))));
+const decrypt = (id: string, envelope: Buffer, svc = service, binding = ROW) =>
+  withTenant(id, async (tx) => (await svc.decrypt(tx, id, binding, envelope)).reveal());
+/** Runs `fn` in a READ ONLY transaction: any write (a key append) fails with 25006. */
+const readOnly = <T>(id: string, fn: (tx: Tx) => Promise<T>) =>
+  withTenant(id, async (tx) => {
+    await tx.execute(sql`SET TRANSACTION READ ONLY`);
+    return fn(tx);
+  });
 const index = (id: string, value: string) =>
   withTenant(id, (tx) => service.blindIndex(tx, id, new Sensitive(value)));
 
@@ -121,10 +129,63 @@ describe('encrypt / decrypt', () => {
   it('does all work in the caller transaction (encrypt + decrypt in one withTenant)', async () => {
     const id = await createTenant();
     const out = await withTenant(id, async (tx) => {
-      const envelope = await service.encrypt(tx, id, new Sensitive(Buffer.from(SENTINEL)));
-      return (await service.decrypt(tx, id, envelope)).reveal().toString();
+      const envelope = await service.encrypt(tx, id, ROW, new Sensitive(Buffer.from(SENTINEL)));
+      return (await service.decrypt(tx, id, ROW, envelope)).reveal().toString();
     });
     expect(out).toBe(SENTINEL);
+  });
+
+  it('binds the ciphertext to its binding: another row or column fails authentication', async () => {
+    const id = await createTenant();
+    const envelope = await encrypt(id, SENTINEL);
+    const otherRow = `channel_accounts.session_enc:${uuidv7()}`;
+    await expectCode(
+      () => decrypt(id, envelope, service, otherRow),
+      CryptoError,
+      'CRYPTO_AUTH_FAILED',
+    );
+    const otherColumn = ROW.replace('session_enc', 'cookie_enc');
+    await expectCode(
+      () => decrypt(id, envelope, service, otherColumn),
+      CryptoError,
+      'CRYPTO_AUTH_FAILED',
+    );
+    const upperId = ROW.replace(/:.*$/, (rowId) => rowId.toUpperCase());
+    expect((await decrypt(id, envelope, service, upperId)).toString()).toBe(SENTINEL);
+  });
+
+  it.each([
+    ['missing', null],
+    ['without a row id', 'channel_accounts.session_enc'],
+    ['with an undefined row id', 'channel_accounts.session_enc:undefined'],
+    ['upper-case scope', 'Channel_accounts.session_enc:1'],
+  ])('rejects a binding %s before any key work', async (_n, binding) => {
+    const id = await createTenant();
+    const bad = binding as unknown as string;
+    await expectCode(
+      () => encrypt(id, SENTINEL, service, bad),
+      CryptoError,
+      'CRYPTO_INPUT_INVALID',
+    );
+    expect(await versionsOf(id)).toEqual([]);
+    const envelope = await encrypt(id, SENTINEL);
+    await expectCode(
+      () => decrypt(id, envelope, service, bad),
+      CryptoError,
+      'CRYPTO_INPUT_INVALID',
+    );
+  });
+
+  it('stores the DEK check value and rejects a DEK that does not match it', async () => {
+    const id = await createTenant();
+    const envelope = await encrypt(id, SENTINEL);
+    const [row] = await withTenant(id, (tx) => repo.listVersions(tx, id));
+    expect(row!.dekKcv).toMatch(/^[0-9a-f]{16}$/);
+    expect(row!.dekKcv).not.toBe(row!.masterKeyKcv);
+    const swapped = new TenantKeyRepository();
+    vi.spyOn(swapped, 'findVersion').mockResolvedValue({ ...row!, dekKcv: '0123456789abcdef' });
+    const svc = new CryptoService(providerWith(MASTER_TEXT), swapped);
+    await expectCode(() => decrypt(id, envelope, svc), CryptoError, 'CRYPTO_DEK_UNWRAP_FAILED');
   });
 });
 
@@ -292,7 +353,7 @@ describe('wrong keys and tenants', () => {
   it('refuses a tenant id that is not the transaction tenant', async () => {
     const [a, b] = [await createTenant(), await createTenant()];
     const error = await failureOf(() =>
-      withTenant(a, (tx) => service.encrypt(tx, b, new Sensitive(Buffer.from(SENTINEL)))),
+      withTenant(a, (tx) => service.encrypt(tx, b, ROW, new Sensitive(Buffer.from(SENTINEL)))),
     );
     expect(error).toBeInstanceOf(CryptoError);
     expect(error).toMatchObject({ code: 'CRYPTO_TENANT_CONTEXT_MISMATCH' });
@@ -469,11 +530,61 @@ describe('master key version change', () => {
       expect((await decrypt(id, e, v2)).toString()).toBe(`m${i}`);
     }
   });
+
+  it('uses the DEK it appended without another KeyProvider call under the lock', async () => {
+    const id = await createTenant();
+    await encrypt(id, 'old secret');
+    const provider = providerWith('test-only-master-key-s0-06d-v002', 2);
+    const masterKey = vi.spyOn(provider, 'masterKey');
+    const fingerprint = vi.spyOn(provider, 'fingerprint');
+    const fresh = await encrypt(id, SENTINEL, new CryptoService(provider, repo));
+    expect(fresh.readUInt32BE(0)).toBe(2);
+    expect(masterKey).toHaveBeenCalledTimes(1);
+    expect(fingerprint).toHaveBeenCalledTimes(1);
+  });
+
+  it('never appends for an older master key (rollback): v2 data stays CRYPTO_MASTER_KEY_UNKNOWN', async () => {
+    const id = await createTenant();
+    const old = await encrypt(id, 'old secret');
+    const fresh = await encrypt(id, SENTINEL, v2);
+    expect(await versionsOf(id)).toEqual([1, 2]);
+    // The provider is back on master key v1, older than the one wrapping DEK v2.
+    await expectCode(() => encrypt(id, 'after rollback'), CryptoError, 'CRYPTO_MASTER_KEY_UNKNOWN');
+    await expectCode(() => decrypt(id, fresh), CryptoError, 'CRYPTO_MASTER_KEY_UNKNOWN');
+    expect(await withTenant(id, (tx) => service.initialize(tx, id))).toBe(2);
+    expect(await versionsOf(id)).toEqual([1, 2]);
+    expect((await decrypt(id, old)).toString()).toBe('old secret');
+    expect((await decrypt(id, fresh, v2)).toString()).toBe(SENTINEL);
+  });
+
+  it('a loser of the upgrade race appends over a DEK wrapped under an older master key', async () => {
+    const id = await createTenant();
+    await encrypt(id, 'old secret');
+    const [v1Row] = await withTenant(id, (tx) => repo.listVersions(tx, id));
+    // DEK v2 committed under master key v1 after this call read "v1 is the newest".
+    await withTenant(id, (tx) => service.rotate(tx, id));
+    const stale = new TenantKeyRepository();
+    vi.spyOn(stale, 'latestVersion').mockResolvedValueOnce(v1Row);
+    const envelope = await encrypt(
+      id,
+      SENTINEL,
+      new CryptoService(providerWith('test-only-master-key-s0-06d-v002', 2), stale),
+    );
+    expect(envelope.readUInt32BE(0)).toBe(3);
+    const rows = await withTenant(id, (tx) => repo.listVersions(tx, id));
+    expect(rows.map((k) => [k.keyVersion, k.masterKeyVersion])).toEqual([
+      [1, 1],
+      [2, 1],
+      [3, 2],
+    ]);
+    expect((await decrypt(id, envelope, v2)).toString()).toBe(SENTINEL);
+  });
 });
 
 describe('blindIndex', () => {
   it('is equal within a tenant, different across tenants, and stable after rotation', async () => {
     const [a, b] = [await createTenant(), await createTenant()];
+    for (const id of [a, b]) await withTenant(id, (tx) => service.initialize(tx, id));
     const phone = '+84912345678';
     const first = await index(a, phone);
     expect(first).toMatch(/^[0-9a-f]{64}$/);
@@ -494,15 +605,21 @@ describe('blindIndex', () => {
     await expectCode(() => index(id, value), CryptoError, 'CRYPTO_INPUT_INVALID');
   });
 
-  it('reuses the key created on first use instead of looking version 1 up again', async () => {
+  it('never creates a key: a tenant without one is CRYPTO_TENANT_KEY_MISSING, even READ ONLY', async () => {
     const id = await createTenant();
-    const spy = vi.spyOn(repo, 'findVersion');
-    try {
-      await index(id, '+84912345678');
-      expect(spy).toHaveBeenCalledTimes(1);
-    } finally {
-      spy.mockRestore();
-    }
+    await expectCode(() => index(id, '+84912345678'), CryptoError, 'CRYPTO_TENANT_KEY_MISSING');
+    const lookup = (tx: Tx) => service.blindIndex(tx, id, new Sensitive('+84912345678'));
+    await expectCode(() => readOnly(id, lookup), CryptoError, 'CRYPTO_TENANT_KEY_MISSING');
+    // The transaction is still usable after the rejection (nothing was written or attempted).
+    const usable = await readOnly(id, async (tx) => {
+      await expectCode(() => lookup(tx), CryptoError, 'CRYPTO_TENANT_KEY_MISSING');
+      return (await tx.execute<{ one: number }>(sql`SELECT 1 AS one`)).rows[0]!.one;
+    });
+    expect(usable).toBe(1);
+    expect(await versionsOf(id)).toEqual([]);
+    // Only encrypt creates the key; then the lookup works in a READ ONLY transaction too.
+    await encrypt(id, SENTINEL);
+    expect(await readOnly(id, lookup)).toBe(await index(id, '+84912345678'));
     expect(await versionsOf(id)).toEqual([1]);
   });
 });
@@ -517,7 +634,7 @@ describe('input type checks', () => {
     const id = await createTenant();
     const raw = value as unknown as Sensitive<Buffer> & Sensitive<string>;
     await expectCode(
-      () => withTenant(id, (tx) => service.encrypt(tx, id, raw)),
+      () => withTenant(id, (tx) => service.encrypt(tx, id, ROW, raw)),
       CryptoError,
       'CRYPTO_INPUT_INVALID',
     );
@@ -544,7 +661,7 @@ describe('input checked before any key work', () => {
     ];
     const svc = new CryptoService(provider, repo);
     await expectCode(
-      () => withTenant(id, (tx) => svc.encrypt(tx, id, make() as Sensitive<Buffer>)),
+      () => withTenant(id, (tx) => svc.encrypt(tx, id, ROW, make() as Sensitive<Buffer>)),
       CryptoError,
       'CRYPTO_INPUT_INVALID',
     );
@@ -616,7 +733,7 @@ describe('concurrency and rollback', () => {
     let lost: Buffer | undefined;
     await expect(
       withTenant(id, async (tx) => {
-        lost = await service.encrypt(tx, id, new Sensitive(Buffer.from(SENTINEL)));
+        lost = await service.encrypt(tx, id, ROW, new Sensitive(Buffer.from(SENTINEL)));
         throw rollback;
       }),
     ).rejects.toBe(rollback);
@@ -631,7 +748,7 @@ describe('concurrency and rollback', () => {
     await expect(
       withTenant(id, async (tx) => {
         expect(await service.rotate(tx, id)).toBe(2);
-        lostV2 = await service.encrypt(tx, id, new Sensitive(Buffer.from(SENTINEL)));
+        lostV2 = await service.encrypt(tx, id, ROW, new Sensitive(Buffer.from(SENTINEL)));
         throw rollback;
       }),
     ).rejects.toBe(rollback);

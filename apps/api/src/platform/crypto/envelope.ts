@@ -57,6 +57,7 @@ const MESSAGES = {
   CRYPTO_TENANT_MISSING: 'the tenant of the transaction does not exist',
   CRYPTO_KEY_STORE_FAILED: 'a tenant key query failed',
   CRYPTO_KEY_PROVIDER_FAILED: 'the key provider failed',
+  CRYPTO_TENANT_KEY_MISSING: 'the tenant has no data key yet',
   CRYPTO_SENSITIVE_SERIALIZED: 'a Sensitive value cannot be serialized; reveal() it explicitly',
   CRYPTO_SENSITIVE_COERCED:
     'a Sensitive value cannot be converted to a string; reveal() it explicitly',
@@ -82,7 +83,7 @@ const version = z.number().int().min(1).max(MAX_KEY_VERSION);
 /** `<table>.<column>:<row id>`, see the binding convention above. */
 export const BINDING = /^[a-z_][a-z0-9_]{0,62}\.[a-z_][a-z0-9_]{0,62}:[\x21-\x7e]{1,128}$/;
 const PLACEHOLDER_PART = /^(undefined|null|nan|\[object object\])$/i;
-const bindingSchema = z
+export const bindingSchema = z
   .string()
   .regex(BINDING)
   .refine((binding) => binding.split(':').every((p) => p !== '' && !PLACEHOLDER_PART.test(p)));

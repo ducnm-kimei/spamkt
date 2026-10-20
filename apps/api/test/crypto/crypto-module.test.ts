@@ -8,6 +8,8 @@ import { AppModule } from '../../src/app.module.js';
 import { ApiConfigModule, loadApiConfig } from '../../src/platform/config/config.module.js';
 import { CryptoModule } from '../../src/platform/crypto/crypto.module.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
+import { loggerModule } from '../../src/platform/logger/http-logging.js';
+import { createLogger } from '@spamkt/logger';
 
 describe('CryptoModule (Nest)', () => {
   const config = loadApiConfig({
@@ -22,7 +24,11 @@ describe('CryptoModule (Nest)', () => {
     ['AppModule', AppModule],
   ])('provides CryptoService through %s', async (_name, feature) => {
     const app = await NestFactory.createApplicationContext(
-      { module: feature, imports: [ApiConfigModule.forRoot(config)] },
+      // AppModule's DatabaseLifecycle needs LOGGER, which createApp() provides globally.
+      {
+        module: feature,
+        imports: [ApiConfigModule.forRoot(config), loggerModule(createLogger('silent'))],
+      },
       { logger: false, abortOnError: false },
     );
     try {
