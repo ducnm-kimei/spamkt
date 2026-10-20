@@ -20,12 +20,15 @@
 // A Buffer or Uint8Array value is owned by the box: the constructor stores a copy and reveal()
 // returns a fresh copy each time, so mutating or wiping the original or a revealed copy never changes
 // the boxed bytes. The caller wipes its own copies (`buf.fill(0)`) when it is done with them. Other
-// ArrayBuffer views (Uint16Array, DataView, ...) are rejected with CRYPTO_INPUT_INVALID.
+// ArrayBuffer views (Uint16Array, DataView, ...) and a bare ArrayBuffer or SharedArrayBuffer are
+// rejected with CRYPTO_INPUT_INVALID. The Uint8Array check reads the internal slot
+// (util.types.isUint8Array), so a view whose prototype was swapped to Uint8Array.prototype is
+// still rejected.
 //
 // The guards are subclass-safe: toJSON, toString, Symbol.toPrimitive and util.inspect.custom are
 // non-writable, non-configurable own properties of every instance, set in the base constructor, so
 // neither a subclass class field nor an assignment on the instance can replace them.
-import { inspect } from 'node:util';
+import { inspect, types } from 'node:util';
 import { CryptoError } from './envelope.js';
 
 const REDACTED = '[Sensitive]';
@@ -51,8 +54,9 @@ const LOCKED = [
 // Never Buffer.from(bytes): a small copy is a slice of Node's shared 8 KiB pool, so its `.buffer`
 // would expose unrelated bytes next to the secret.
 const copyOf = <T>(value: T): T => {
+  if (types.isAnyArrayBuffer(value)) throw new CryptoError('CRYPTO_INPUT_INVALID');
   if (!ArrayBuffer.isView(value)) return value;
-  if (!(value instanceof Uint8Array)) throw new CryptoError('CRYPTO_INPUT_INVALID');
+  if (!types.isUint8Array(value)) throw new CryptoError('CRYPTO_INPUT_INVALID');
   const bytes = new Uint8Array(value);
   return (Buffer.isBuffer(value) ? Buffer.from(bytes.buffer) : bytes) as T;
 };

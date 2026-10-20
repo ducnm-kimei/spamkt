@@ -23,6 +23,7 @@
 // writer that used the lower-case id Postgres returns, instead of failing as if it were tampered.
 // Any other row id is compared byte for byte (case-sensitive).
 import { createCipheriv, createDecipheriv, type DecipherGCM, randomBytes } from 'node:crypto';
+import { types } from 'node:util';
 import { z } from 'zod';
 import { MASTER_KEY_BYTES, MAX_MASTER_KEY_VERSION } from '../config/crypto.js';
 import { tenantIdSchema } from '../db/index.js';
@@ -129,18 +130,20 @@ export function aad({ purpose, tenantId, binding }: OpenContext, keyVersion: num
   return lengthPrefixed(['spamkt-envelope-v1', ...parts]);
 }
 
-function assertKey(key: Buffer): void {
-  if (!Buffer.isBuffer(key) || key.length !== KEY_BYTES) {
+// Key and plaintext may be any genuine Uint8Array (a Buffer, or the copy Sensitive.reveal()
+// returns); the internal-slot check rejects other views even with a swapped prototype.
+function assertKey(key: Uint8Array): void {
+  if (!types.isUint8Array(key) || key.length !== KEY_BYTES) {
     throw new CryptoError('CRYPTO_INPUT_INVALID');
   }
 }
 
 /** Encrypts `plaintext` under `key` with a fresh random nonce. */
-export function seal(key: Buffer, ctx: SealContext, plaintext: Buffer): Buffer {
+export function seal(key: Uint8Array, ctx: SealContext, plaintext: Uint8Array): Buffer {
   assertKey(key);
   const context = parseContext(sealContextSchema, ctx);
   const { keyVersion } = context;
-  if (!Buffer.isBuffer(plaintext) || plaintext.length > MAX_PLAINTEXT_BYTES) {
+  if (!types.isUint8Array(plaintext) || plaintext.length > MAX_PLAINTEXT_BYTES) {
     throw new CryptoError('CRYPTO_INPUT_INVALID');
   }
   try {
@@ -186,7 +189,7 @@ export function readKeyVersion(envelope: Buffer): number {
  * with CRYPTO_AUTH_FAILED and releases no plaintext. Any other cipher failure (setup, memory) is
  * CRYPTO_OPERATION_FAILED, so an operational fault never looks like tampered data.
  */
-export function open(key: Buffer, ctx: OpenContext, envelope: Buffer): Buffer {
+export function open(key: Uint8Array, ctx: OpenContext, envelope: Buffer): Buffer {
   assertKey(key);
   const context = parseContext(openContextSchema, ctx);
   const keyVersion = readKeyVersion(envelope);

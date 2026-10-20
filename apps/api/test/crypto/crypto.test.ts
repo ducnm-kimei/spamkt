@@ -243,6 +243,25 @@ describe('envelope input bounds', () => {
     expectCryptoError(run, 'CRYPTO_INPUT_INVALID');
   });
 
+  it('seals and opens with a plain Uint8Array key and plaintext (what Sensitive.reveal() returns)', () => {
+    const key = new Uint8Array(KEY);
+    const plaintext = new Uint8Array(Buffer.from(SENTINEL, 'utf8'));
+    expect(Buffer.isBuffer(key) || Buffer.isBuffer(plaintext)).toBe(false);
+    const envelope = seal(new Sensitive(key).reveal(), ctx, new Sensitive(plaintext).reveal());
+    expect(open(key, openCtx, envelope).toString('utf8')).toBe(SENTINEL);
+    expect(open(KEY, openCtx, seal(key, ctx, plaintext)).toString('utf8')).toBe(SENTINEL);
+  });
+
+  it('rejects a key or plaintext that is a non-Uint8Array view with a spoofed prototype', () => {
+    const spoof = (length: number) =>
+      Object.setPrototypeOf(new Uint16Array(length), Uint8Array.prototype) as Uint8Array;
+    expectCryptoError(
+      () => seal(spoof(KEY_BYTES / 2), ctx, Buffer.alloc(1)),
+      'CRYPTO_INPUT_INVALID',
+    );
+    expectCryptoError(() => seal(KEY, ctx, spoof(2)), 'CRYPTO_INPUT_INVALID');
+  });
+
   const badContexts: [string, unknown][] = [
     ['undefined', undefined],
     ['null', null],
@@ -604,6 +623,12 @@ describe('Sensitive<T>', () => {
     ['Uint16Array', () => new Uint16Array([1, 2, 3, 4])],
     ['Int8Array', () => new Int8Array([1, 2])],
     ['DataView', () => new DataView(new ArrayBuffer(4))],
+    ['ArrayBuffer', () => new Uint8Array([1, 2, 3]).buffer],
+    ['SharedArrayBuffer', () => new SharedArrayBuffer(4)],
+    [
+      'Uint16Array with Uint8Array.prototype',
+      () => Object.setPrototypeOf(new Uint16Array([1, 2]), Uint8Array.prototype) as Uint8Array,
+    ],
   ])('rejects a %s with CRYPTO_INPUT_INVALID (only Buffer and Uint8Array)', (_n, make) => {
     expectCryptoError(() => new Sensitive(make()), 'CRYPTO_INPUT_INVALID');
   });
