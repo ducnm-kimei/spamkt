@@ -265,6 +265,23 @@ describe('envelope input bounds', () => {
     ['binding with a newline', { ...ctx, binding: 'customers.note:1\nx' }],
     ['row id over 128 characters', { ...ctx, binding: `customers.note:${'a'.repeat(129)}` }],
     ['table over 63 characters', { ...ctx, binding: `${'a'.repeat(64)}.note:1` }],
+    ['an upper-case scope', { ...ctx, binding: `CUSTOMERS.ALLERGY_NOTE:${ROW}` }],
+    ['a table starting with a digit', { ...ctx, binding: `1customers.note:${ROW}` }],
+    ['an empty table', { ...ctx, binding: `.note:${ROW}` }],
+    ['an empty column', { ...ctx, binding: `customers.:${ROW}` }],
+    ['an empty scope', { ...ctx, binding: `:${ROW}` }],
+    ['two dots in the scope', { ...ctx, binding: `customers.note.x:${ROW}` }],
+    ['an empty composite part', { ...ctx, binding: 'customers.note::' }],
+    ['a trailing empty part', { ...ctx, binding: 'customers.note:a:' }],
+    ['a leading empty part', { ...ctx, binding: `customers.note::${ROW}` }],
+    ['a middle empty part', { ...ctx, binding: `customers.note:${ROW}::${ROW}` }],
+    ...['undefined', 'null', 'NaN', 'UNDEFINED', 'Null', 'nan'].map((token): [string, unknown] => [
+      `row id ${token}`,
+      { ...ctx, binding: `customers.note:${token}` },
+    ]),
+    ['a placeholder composite part', { ...ctx, binding: `staff_shifts.note:${ROW}:undefined` }],
+    ['a placeholder from a template', { ...ctx, binding: `customers.note:${String(undefined)}` }],
+    ['[object Object]', { ...ctx, binding: `customers.note:${String({})}` }],
   ];
 
   it.each(badContexts)('seal rejects a context that is %s, before any crypto work', (_n, bad) => {
@@ -274,6 +291,17 @@ describe('envelope input bounds', () => {
   it.each(badContexts)('open rejects a context that is %s', (_n, bad) => {
     const envelope = seal(KEY, ctx, Buffer.from(SENTINEL));
     expectCryptoError(() => open(KEY, bad as typeof ctx, envelope), 'CRYPTO_INPUT_INVALID');
+  });
+
+  it.each([
+    `_audit.note_2:${ROW}`,
+    'customers.note:nullable',
+    'customers.note:NaN1',
+    `customers.note:${ROW}:undefined_x`,
+    'customers.note:[object]',
+  ])('accepts the binding %s (a placeholder only as a whole part)', (binding) => {
+    const envelope = seal(KEY, { ...ctx, binding }, Buffer.from(SENTINEL));
+    expect(open(KEY, { ...openCtx, binding }, envelope).toString()).toBe(SENTINEL);
   });
 
   it.each([undefined, '7', null])('seal rejects keyVersion %s', (keyVersion) => {
@@ -309,7 +337,7 @@ describe('AAD encoding', () => {
     expect(lengthPrefixed(a).equals(lengthPrefixed(b))).toBe(false);
   });
 
-  // BINDING starts with a letter, so no valid context can shift a byte into the version field
+  // BINDING starts with a letter or `_`, so no valid context can shift a byte into the version field
   // through open(); these tests pin aad() itself, and would fail if it regressed to concatenation.
   it('aad() is the length-prefixed list of domain tag, purpose, tenant, version and binding', () => {
     const parts = ['spamkt-envelope-v1', 'data', TENANT, '7', BINDING];
@@ -337,10 +365,19 @@ describe('AAD encoding', () => {
   });
 
   it('aad() canonicalizes tenant and UUID row ids, nothing else', () => {
-    const upper = { ...openCtx, tenantId: TENANT.toUpperCase(), binding: BINDING.toUpperCase() };
+    const upper = { ...openCtx, tenantId: TENANT.toUpperCase() };
     expect(aad({ ...upper, binding: `customers.allergy_note:${ROW.toUpperCase()}` }, 7)).toEqual(
       aad(openCtx, 7),
     );
+    // The scope is never lower-cased: an upper-case scope gives another AAD (and seal/open reject it).
+    const upperScope = { ...openCtx, binding: `CUSTOMERS.ALLERGY_NOTE:${ROW}` };
+    expect(aad(upperScope, 7).equals(aad(openCtx, 7))).toBe(false);
+    expectCryptoError(
+      () => seal(KEY, { ...ctx, ...upperScope }, Buffer.alloc(1)),
+      'CRYPTO_INPUT_INVALID',
+    );
+    const envelope = seal(KEY, ctx, Buffer.from(SENTINEL));
+    expectCryptoError(() => open(KEY, upperScope, envelope), 'CRYPTO_INPUT_INVALID');
     const mixed = { ...openCtx, binding: 'customers.note:AbC' };
     expect(aad(mixed, 7).equals(aad({ ...mixed, binding: 'customers.note:abc' }, 7))).toBe(false);
   });
@@ -495,6 +532,18 @@ describe('Sensitive<T>', () => {
     }
   });
 
+  it('is never deep-equal to another instance, whatever the values: compare reveal()', () => {
+    expect(new Sensitive('a')).not.toEqual(new Sensitive('b'));
+    expect(new Sensitive(SENTINEL)).not.toEqual(new Sensitive(SENTINEL));
+    expect(new Sensitive(SENTINEL)).not.toStrictEqual(new Sensitive(SENTINEL));
+    expect(new Sensitive(Buffer.from('a'))).not.toEqual(new Sensitive(Buffer.from('b')));
+    expect(secret).toEqual(secret);
+    expect(new Sensitive(SENTINEL).reveal()).toEqual(secret.reveal());
+    const id = Object.getOwnPropertyDescriptor(secret, 'sensitiveId');
+    expect(id).toMatchObject({ enumerable: true, writable: false, configurable: false });
+    expect(typeof id?.value).toBe('number');
+  });
+
   it('reveals the value only through reveal()', () => {
     expect(secret.reveal()).toBe(SENTINEL);
     expect(buffer.reveal().toString()).toBe(SENTINEL);
@@ -512,24 +561,51 @@ describe('Sensitive<T>', () => {
     expect(box.reveal()).not.toBe(box.reveal());
   });
 
-  it.each([
-    ['Uint8Array', () => new Uint8Array(Buffer.from(SENTINEL))],
-    ['Uint16Array', () => new Uint16Array([1, 2, 3, 4])],
-    ['DataView', () => new DataView(Uint8Array.from(Buffer.from(SENTINEL)).buffer)],
-  ])('owns a %s: outside mutation or wiping changes nothing', (_n, make) => {
-    const bytes = (view: ArrayBufferView) =>
-      Buffer.from(view.buffer, view.byteOffset, view.byteLength).toString('hex');
-    const original = make();
-    const expected = bytes(original);
+  it('owns a Uint8Array: outside mutation or wiping changes nothing', () => {
+    const original = new Uint8Array(Buffer.from(SENTINEL));
     const box = new Sensitive(original);
-    new Uint8Array(original.buffer).fill(0);
+    original.fill(0);
     const revealed = box.reveal();
-    expect(revealed.constructor).toBe(original.constructor);
-    expect(bytes(revealed)).toBe(expected);
-    expect(revealed.buffer).not.toBe(original.buffer);
-    new Uint8Array(revealed.buffer).fill(0);
-    expect(bytes(box.reveal())).toBe(expected);
+    expect(Object.getPrototypeOf(revealed)).toBe(Uint8Array.prototype);
+    expect(Buffer.from(revealed).toString()).toBe(SENTINEL);
+    expect(revealed.byteOffset).toBe(0);
+    expect(revealed.buffer.byteLength).toBe(revealed.length);
+    revealed.fill(0);
+    expect(Buffer.from(box.reveal()).toString()).toBe(SENTINEL);
     expect(box.reveal().buffer).not.toBe(box.reveal().buffer);
+  });
+
+  it('rebuilds bytes with the intrinsic constructor, never the value constructor', () => {
+    class Tagged extends Uint8Array {
+      constructor(
+        length: number,
+        readonly tag: string,
+      ) {
+        super(length);
+      }
+    }
+    const tagged = new Tagged(3, 'key');
+    tagged.set([1, 2, 3]);
+    const spoofed = Object.assign(new Uint8Array([4, 5, 6]), { constructor: Object });
+    const buffer = Object.assign(Buffer.from([7, 8, 9]), { constructor: Object });
+    const cases: [Uint8Array, object, number[]][] = [
+      [tagged, Uint8Array.prototype, [1, 2, 3]],
+      [spoofed, Uint8Array.prototype, [4, 5, 6]],
+      [buffer, Buffer.prototype, [7, 8, 9]],
+    ];
+    for (const [value, prototype, expected] of cases) {
+      const revealed = new Sensitive(value).reveal();
+      expect(Object.getPrototypeOf(revealed)).toBe(prototype);
+      expect([...revealed]).toEqual(expected);
+    }
+  });
+
+  it.each([
+    ['Uint16Array', () => new Uint16Array([1, 2, 3, 4])],
+    ['Int8Array', () => new Int8Array([1, 2])],
+    ['DataView', () => new DataView(new ArrayBuffer(4))],
+  ])('rejects a %s with CRYPTO_INPUT_INVALID (only Buffer and Uint8Array)', (_n, make) => {
+    expectCryptoError(() => new Sensitive(make()), 'CRYPTO_INPUT_INVALID');
   });
 
   it('keeps redaction locked against instance overrides, also in subclasses', () => {

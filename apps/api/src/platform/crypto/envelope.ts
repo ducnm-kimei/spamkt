@@ -12,9 +12,12 @@
 //
 // Binding convention: `<table>.<column>:<row id>`, e.g. `customers.allergy_note:<customer uuid>`,
 // `channel_accounts.session_enc:<account uuid>`, `tenant_encryption_keys.wrapped_dek:<key_version>`.
-// The scope is lower-case snake_case `table.column`; the row id is 1..128 printable ASCII
-// characters without spaces (a composite key joins its parts with `:`). The row id must be known
-// before the insert (UUID v7 generated in the app), since it is sealed into the envelope.
+// The scope is lower-case snake_case `table.column` (each name 1..63 characters); the row id is
+// 1..128 printable ASCII characters without spaces (a composite key joins its parts with `:`). Every
+// `:`-separated part must be non-empty and none may be a placeholder (`undefined`, `null`, `NaN`,
+// `[object Object]`, any case): a binding built from a missing id is rejected instead of giving
+// every such row the same AAD. The row id must be known before the insert (UUID v7 generated in the
+// app), since it is sealed into the envelope.
 // UUID-shaped row id parts are canonicalized to lower case in the AAD, exactly like tenantId: a
 // handler that names the row with an upper-case UUID from a request opens the same envelope as the
 // writer that used the lower-case id Postgres returns, instead of failing as if it were tampered.
@@ -68,11 +71,16 @@ export class CryptoError extends Error {
 // zod schema for it yet (config and the repository each wrap the same constant).
 const version = z.number().int().min(1).max(MAX_KEY_VERSION);
 /** `<table>.<column>:<row id>`, see the binding convention above. */
-export const BINDING = /^[a-z][a-z0-9_]{0,62}\.[a-z][a-z0-9_]{0,62}:[\x21-\x7e]{1,128}$/;
+export const BINDING = /^[a-z_][a-z0-9_]{0,62}\.[a-z_][a-z0-9_]{0,62}:[\x21-\x7e]{1,128}$/;
+const PLACEHOLDER_PART = /^(undefined|null|nan|\[object object\])$/i;
+const bindingSchema = z
+  .string()
+  .regex(BINDING)
+  .refine((binding) => binding.split(':').every((p) => p !== '' && !PLACEHOLDER_PART.test(p)));
 const openContextSchema = z.object({
   purpose: z.enum(['dek', 'data']),
   tenantId: tenantIdSchema,
-  binding: z.string().regex(BINDING),
+  binding: bindingSchema,
 });
 const sealContextSchema = openContextSchema.extend({ keyVersion: version });
 

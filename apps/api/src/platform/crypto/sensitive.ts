@@ -6,17 +6,21 @@
 // silently storing "[Sensitive]". String coercion (String(s), template literals, `'x' + s`) throws
 // CRYPTO_SENSITIVE_COERCED (owner decision 4a), so "[Sensitive]" never ends up in a Zalo message or
 // a text column. toJSON and Symbol.toPrimitive are enumerable, so a spread or Object.assign copy
-// carries them and still throws when JSON-serialized or coerced. Structured clone fails loudly too: structuredClone, v8.serialize
-// and worker postMessage would otherwise turn a Sensitive into `{}` (the private field and the
-// non-enumerable or symbol-keyed locked methods are not cloned), so every instance carries the enumerable,
-// non-writable own property `notCloneable` holding a Symbol, which the serializer refuses with
-// DataCloneError ("Symbol(...) could not be cloned"). Logs stay safe: the allowlist logger (@spamkt/logger)
-// never serializes an undeclared field and logs an object as `err` by its type only. The only way
-// out is reveal(), which is meant to stand out in review.
+// carries them and still throws when JSON-serialized or coerced. The enumerable, string-keyed toJSON
+// function also makes structured clone fail loudly (structuredClone, v8.serialize and worker
+// postMessage throw DataCloneError "... could not be cloned", verified on Node 24) instead of turning
+// a Sensitive into `{}`. Logs stay safe: the allowlist logger (@spamkt/logger) never serializes an
+// undeclared field and logs an object as `err` by its type only. The only way out is reveal(), which
+// is meant to stand out in review.
 //
-// A Buffer, typed array or DataView value is owned by the box: the constructor stores a copy and
-// reveal() returns a fresh copy each time, so mutating or wiping the original or a revealed copy
-// never changes the boxed bytes. The caller wipes its own copies (`buf.fill(0)`) when it is done with them.
+// Equality: every instance carries its own enumerable `sensitiveId` (a process-local counter, never
+// derived from the value), so deep equality (`toEqual`, `toStrictEqual`, `assert.deepStrictEqual`)
+// between two different instances always fails, whatever their values. Compare `reveal()` output.
+//
+// A Buffer or Uint8Array value is owned by the box: the constructor stores a copy and reveal()
+// returns a fresh copy each time, so mutating or wiping the original or a revealed copy never changes
+// the boxed bytes. The caller wipes its own copies (`buf.fill(0)`) when it is done with them. Other
+// ArrayBuffer views (Uint16Array, DataView, ...) are rejected with CRYPTO_INPUT_INVALID.
 //
 // The guards are subclass-safe: toJSON, toString, Symbol.toPrimitive and util.inspect.custom are
 // non-writable, non-configurable own properties of every instance, set in the base constructor, so
@@ -32,9 +36,7 @@ const refuseJson = (): never => {
 const refuseCoercion = (): never => {
   throw new CryptoError('CRYPTO_SENSITIVE_COERCED');
 };
-// Only an enumerable string-keyed own property is visited by structured clone (verified in Node 24:
-// a non-enumerable or symbol-keyed function is skipped silently), and a Symbol value cannot be cloned.
-const NOT_CLONEABLE = Symbol('Sensitive cannot be cloned; reveal() it explicitly');
+let nextId = 0;
 // [key, method, enumerable]: an enumerable one is copied by a spread or Object.assign.
 const LOCKED = [
   ['toJSON', refuseJson, true],
@@ -43,17 +45,16 @@ const LOCKED = [
   [inspect.custom, redacted, false],
 ] as const;
 
-// Any ArrayBuffer view (Buffer, Uint8Array and other typed arrays, DataView) is copied into a fresh
-// ArrayBuffer of its own, never Buffer.from(bytes): a small Buffer.from copy is a slice of Node's
-// shared 8 KiB pool, so its `.buffer` would expose unrelated bytes next to the secret.
-type ViewConstructor = new (buffer: ArrayBuffer) => ArrayBufferView;
+// Only Buffer and Uint8Array are boxed, rebuilt with the intrinsic constructors (never the value's
+// own `constructor`, which the caller controls). `new Uint8Array(view)` reads the internal slots and
+// copies into a fresh ArrayBuffer of its own; Buffer.from(arrayBuffer) wraps it without copying.
+// Never Buffer.from(bytes): a small copy is a slice of Node's shared 8 KiB pool, so its `.buffer`
+// would expose unrelated bytes next to the secret.
 const copyOf = <T>(value: T): T => {
   if (!ArrayBuffer.isView(value)) return value;
-  const copy = new ArrayBuffer(value.byteLength);
-  new Uint8Array(copy).set(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
-  if (Buffer.isBuffer(value)) return Buffer.from(copy) as T;
-  if (value instanceof DataView) return new DataView(copy) as T;
-  return new (value.constructor as ViewConstructor)(copy) as T;
+  if (!(value instanceof Uint8Array)) throw new CryptoError('CRYPTO_INPUT_INVALID');
+  const bytes = new Uint8Array(value);
+  return (Buffer.isBuffer(value) ? Buffer.from(bytes.buffer) : bytes) as T;
 };
 
 export class Sensitive<T> {
@@ -61,8 +62,8 @@ export class Sensitive<T> {
 
   constructor(value: T) {
     this.#value = copyOf(value);
-    Object.defineProperty(this, 'notCloneable', {
-      value: NOT_CLONEABLE,
+    Object.defineProperty(this, 'sensitiveId', {
+      value: ++nextId,
       writable: false,
       configurable: false,
       enumerable: true,
@@ -85,8 +86,8 @@ export class Sensitive<T> {
   }
 
   /**
-   * The plaintext (a fresh copy for a Buffer, typed array or DataView). Call it at the last moment and never pass the
-   * result to a logger.
+   * The plaintext (a fresh copy for a Buffer or Uint8Array). Call it at the last moment and never
+   * pass the result to a logger. Tests compare this, never the Sensitive itself (see Equality).
    */
   reveal(): T {
     return copyOf(this.#value);
