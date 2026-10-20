@@ -9,11 +9,12 @@
 // - Liveness probe every 60 s through the same socket; no answer within 20 s → the session failed.
 // - Close 3000/3003 (Zalo Web opened elsewhere) is terminal `taken_over`: never restarted. Any other
 //   close (1006 seen after 35 min – 7 h) is a failure: the child exits and the supervisor restarts it.
-// - One "unconfirmed since" deadline, armed by begin() (or the first drop of a confirmed session)
-//   and cleared only when a history answer confirms the socket: an SDK `connected` alone never
-//   clears it, so a socket that flaps open/close still times out. qrRequired() swaps it for a
-//   longer QR deadline. A history request also has its own deadline for the answer.
-// - Every answered probe is reported (heartbeat): the core sees freshness and a lost report heals.
+// - One "unconfirmed since" deadline, armed by the first event (begin, QR, SDK connected/drop) or
+//   when a confirmed session drops or reconnects, cleared only by a history answer: an SDK
+//   `connected` never clears it, so a flapping socket still times out. The first qrRequired()
+//   swaps it for the longer QR deadline; begin() after it changes nothing. A history request has
+//   its own deadline. Every answered probe is reported (heartbeat). After the end nothing is
+//   reported except the final status; a failing final report goes to `onError`, never thrown.
 //
 // Statuses carry only stable reason codes and close codes, never SDK error text or payloads.
 import {
@@ -23,24 +24,18 @@ import {
   type SessionStatus,
 } from '@spamkt/shared';
 
-/** Seen in the spike: another web session took this account over. Restarting would fight it. */
+/** Another web session took this account over (spike). Restarting would fight it. */
 export const TAKEN_OVER_CLOSE_CODES: readonly number[] = [3000, 3003];
 
 export const PROBE_EVERY_MS = 60_000;
 export const PROBE_TIMEOUT_MS = 20_000;
-/** The spike waited 2 s after `connected` before asking for history. */
 export const CATCH_UP_DELAY_MS = 2_000;
-/** A `disconnected` without a new `connected` within this time is a failure, like a close. */
 export const RECONNECT_TIMEOUT_MS = 120_000;
-/**
- * From `begin()` to the first `connected`. A saved session logged in within ~11 s in the spike. It
- * also bounds a QR login: a child that waits for a scan passes a longer `connectTimeoutMs`.
- */
+/** From `begin()` to the first confirmed connection (a saved session took ~11 s in the spike). */
 export const CONNECT_TIMEOUT_MS = 120_000;
-/** From the first `qrRequired()` to a confirmed connection: the owner has to open Zalo and scan. */
+/** From the first `qrRequired()` to a confirmed connection: the owner opens Zalo and scans. */
 export const QR_TIMEOUT_MS = 5 * 60_000;
 
-/** Timer surface injected so tests drive time; `systemScheduler` is the real one. */
 export interface Scheduler {
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
@@ -84,9 +79,9 @@ export interface SessionLifecycleOptions {
   /** Monotonic milliseconds for scheduling (a wall-clock step must not move a probe). */
   monotonicNow?: (() => number) | undefined;
   scheduler: Scheduler;
-  /** Diagnostics when `requestHistory` throws: gets only the error's name, never its message. */
-  onRequestError?: ((errorName: string) => void) | undefined;
-  /** Delays: `undefined` (unset config) keeps the default. */
+  /** `requestHistory` or the final report threw: gets only the error's name, never its message. */
+  onError?: ((errorName: string) => void) | undefined;
+  /** Delays in ms, 1 .. 2^31-1 (setTimeout's range); `undefined` keeps the default. */
   probeEveryMs?: number | undefined;
   probeTimeoutMs?: number | undefined;
   catchUpDelayMs?: number | undefined;
@@ -95,24 +90,24 @@ export interface SessionLifecycleOptions {
   qrTimeoutMs?: number | undefined;
 }
 
-/** A token created before `setTimeout`, so a synchronous scheduler finds it (no TDZ). */
+/** Created before `setTimeout`, so a synchronous scheduler finds it (no TDZ). */
 interface Timer {
   handle?: unknown;
 }
 
 type Phase = 'idle' | 'starting' | 'awaiting_socket' | 'connected' | 'reconnecting' | 'ended';
 
-/** Close codes come from the SDK: anything but an integer (e.g. `undefined`) is "no code". */
+/** Anything but an integer close code from the SDK (e.g. `undefined`) is "no code". */
 function toCloseCode(code: unknown): number | null {
   return typeof code === 'number' && Number.isInteger(code) ? code : null;
 }
 
 export class SessionLifecycle {
   private readonly o: Required<
-    Omit<SessionLifecycleOptions, 'account' | 'monotonicNow' | 'onRequestError'>
+    Omit<SessionLifecycleOptions, 'account' | 'monotonicNow' | 'onError'>
   >;
   private readonly mono: () => number;
-  private readonly onRequestError: ((errorName: string) => void) | undefined;
+  private readonly onError: ((errorName: string) => void) | undefined;
   private readonly account: AccountScope;
   private phase: Phase = 'idle';
   private status: SessionStatus | null = null;
@@ -129,33 +124,28 @@ export class SessionLifecycle {
   private unreported = false;
 
   constructor(options: SessionLifecycleOptions) {
-    // A bad scope would only surface later, when a status fails the schema inside finish().
-    this.account = accountScopeSchema.parse(options.account);
+    this.account = accountScopeSchema.parse(options.account); // fail now, not inside finish()
+    // Node clamps a delay above 2^31-1 to 1 ms: a "disabled" timeout would fire at once, in a loop.
+    const delay = (ms: number | undefined, fallback: number) => {
+      const v = ms ?? fallback;
+      if (!(v >= 1 && v <= 2_147_483_647)) throw new RangeError('lifecycle delay out of range');
+      return v;
+    };
     this.o = {
       requestHistory: options.requestHistory,
       report: options.report,
       end: options.end,
       now: options.now,
       scheduler: options.scheduler,
-      probeEveryMs: options.probeEveryMs ?? PROBE_EVERY_MS,
-      probeTimeoutMs: options.probeTimeoutMs ?? PROBE_TIMEOUT_MS,
-      catchUpDelayMs: options.catchUpDelayMs ?? CATCH_UP_DELAY_MS,
-      reconnectTimeoutMs: options.reconnectTimeoutMs ?? RECONNECT_TIMEOUT_MS,
-      connectTimeoutMs: options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS,
-      qrTimeoutMs: options.qrTimeoutMs ?? QR_TIMEOUT_MS,
+      probeEveryMs: delay(options.probeEveryMs, PROBE_EVERY_MS),
+      probeTimeoutMs: delay(options.probeTimeoutMs, PROBE_TIMEOUT_MS),
+      catchUpDelayMs: delay(options.catchUpDelayMs, CATCH_UP_DELAY_MS),
+      reconnectTimeoutMs: delay(options.reconnectTimeoutMs, RECONNECT_TIMEOUT_MS),
+      connectTimeoutMs: delay(options.connectTimeoutMs, CONNECT_TIMEOUT_MS),
+      qrTimeoutMs: delay(options.qrTimeoutMs, QR_TIMEOUT_MS),
     };
     this.mono = options.monotonicNow ?? (() => performance.now());
-    this.onRequestError = options.onRequestError;
-    for (const ms of [
-      this.o.probeEveryMs,
-      this.o.probeTimeoutMs,
-      this.o.catchUpDelayMs,
-      this.o.reconnectTimeoutMs,
-      this.o.connectTimeoutMs,
-      this.o.qrTimeoutMs,
-    ]) {
-      if (!Number.isFinite(ms) || ms < 0) throw new RangeError('lifecycle delays must be >= 0');
-    }
+    this.onError = options.onError;
     if (this.o.probeTimeoutMs >= this.o.probeEveryMs) {
       throw new RangeError('probe timeout must be shorter than the probe interval');
     }
@@ -173,15 +163,15 @@ export class SessionLifecycle {
   /** Login has started (saved session or QR); the first `connected` must follow in time. */
   begin(): void {
     if (this.phase !== 'idle') return;
-    this.phase = 'starting';
+    this.start();
     // Timers are armed before reporting: a re-entrant `report` that stops us then clears them.
-    this.armDeadline(this.o.connectTimeoutMs, 'connect_timeout');
     this.emit('connecting', null, null);
   }
 
   /** No usable saved session: the owner must scan a QR. The first call starts the QR deadline. */
   qrRequired(): void {
-    if (this.phase !== 'idle' && this.phase !== 'starting') return;
+    this.start();
+    if (this.phase !== 'starting') return;
     if (!this.qrDeadline) {
       this.qrDeadline = true;
       this.armDeadline(this.o.qrTimeoutMs, 'qr_timeout');
@@ -191,9 +181,13 @@ export class SessionLifecycle {
 
   /** The SDK listener reports `connected` (first time or after its own reconnect). */
   socketConnected(): void {
-    if (this.phase === 'ended') return;
+    this.start();
+    if (this.ended) return;
     // The unconfirmed deadline keeps running: only a history answer proves this socket works.
     this.clearTimers(false);
+    // A confirmed session reconnecting without a drop (duplicate or flapping emit) is unconfirmed.
+    if (!this.deadline) this.armDeadline(this.o.reconnectTimeoutMs, 'reconnect_timeout');
+    if (this.ended) return;
     this.phase = 'awaiting_socket';
     this.lastProbeAt = null;
     this.pendingSince = null;
@@ -215,11 +209,11 @@ export class SessionLifecycle {
     this.lastCloseCode = null;
     this.qrDeadline = false;
     this.lastProbeAt = this.o.now();
+    this.phase = 'connected'; // before scheduling: a synchronous probe may end the session
     // Keep a steady cadence from the previous request, not from the answer.
     this.after(Math.max(0, sentAt + this.o.probeEveryMs - this.mono()), () =>
       this.request('probe_timeout'),
     );
-    this.phase = 'connected';
     // Every answer is reported (heartbeat): fresh `lastProbeAt`, and a lost report is repaired.
     this.emit('connected', null, null);
   }
@@ -228,12 +222,13 @@ export class SessionLifecycle {
   socketDisconnected(closeCode?: number | null): void {
     const code = toCloseCode(closeCode);
     if (this.phase === 'ended') return;
-    // Before the idle/starting checks: a takeover during login is terminal too.
+    // First: a takeover during login is terminal too.
     if (this.isTakenOver(code)) {
       this.socketClosed(code);
       return;
     }
-    if (this.phase === 'idle') return;
+    this.start();
+    if (this.ended) return;
     this.lastCloseCode = code;
     // During login the connect deadline keeps running; the session is still `connecting`.
     if (this.phase === 'starting') return;
@@ -289,11 +284,8 @@ export class SessionLifecycle {
       this.o.requestHistory();
     } catch (err) {
       // The SDK error text may hold request details: only its name and a stable code leave here.
-      try {
-        this.onRequestError?.(err instanceof Error ? err.name : typeof err);
-      } finally {
-        this.fail('probe_failed', null);
-      }
+      this.diagnose(err);
+      this.fail('probe_failed', null);
       return;
     }
     // The SDK may answer (or close) synchronously: arm the timeout only if still waiting.
@@ -313,12 +305,29 @@ export class SessionLifecycle {
   ): void {
     if (this.phase === 'ended') return;
     this.stop();
+    // Never thrown into a timer or the SDK listener: the child must still exit through `end`.
     try {
-      this.emit(state, reason, closeCode);
-    } finally {
-      // The outcome must reach the child even if reporting failed, or the session hangs offline.
-      this.o.end(outcome);
+      this.emit(state, reason, closeCode, true);
+    } catch (err) {
+      this.diagnose(err);
     }
+    this.o.end(outcome);
+  }
+
+  /** Only the error's name leaves: SDK/report error text may hold request details. */
+  private diagnose(err: unknown): void {
+    try {
+      this.onError?.(err instanceof Error ? err.name : typeof err);
+    } catch {
+      // A broken diagnostics hook must not stop the lifecycle.
+    }
+  }
+
+  /** Any first event starts the login: the connect deadline applies with or without begin(). */
+  private start(): void {
+    if (this.phase !== 'idle') return;
+    this.phase = 'starting';
+    this.armDeadline(this.o.connectTimeoutMs, 'connect_timeout');
   }
 
   private armDeadline(ms: number, reason: FailureReason): void {
@@ -350,7 +359,13 @@ export class SessionLifecycle {
     }
   }
 
-  private emit(state: SessionStatus['state'], reason: string | null, closeCode: number | null) {
+  private emit(
+    state: SessionStatus['state'],
+    reason: string | null,
+    closeCode: number | null,
+    final = false,
+  ) {
+    if (this.ended && !final) return; // ended meanwhile (synchronous timer or re-entrant report)
     const { tenantId, channelAccountId, selfUid } = this.account;
     const iso = (ms: number) => new Date(ms).toISOString();
     // A schema violation here is a lifecycle bug: throwing beats reporting a wrong state.

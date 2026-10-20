@@ -302,15 +302,17 @@ describe('SessionLifecycle', () => {
       monotonicNow: () => mono,
     });
     lifecycle.socketConnected();
-    expect(pending.map((t) => t.ms)).toEqual([CATCH_UP_DELAY_MS]);
-    pending[0]?.fn();
+    // The first event starts the login: connect deadline, then the catch-up.
+    expect(pending.map((t) => t.ms)).toEqual([CONNECT_TIMEOUT_MS, CATCH_UP_DELAY_MS]);
+    pending[1]?.fn();
     expect(requestHistory).toHaveBeenCalledTimes(1);
-    expect(pending[1]?.ms).toBe(PROBE_TIMEOUT_MS);
+    expect(pending[2]?.ms).toBe(PROBE_TIMEOUT_MS);
     clock += 3_000;
     mono += 3_000;
     lifecycle.historyReceived();
-    expect(pending[1]?.cleared).toBe(true);
-    expect(pending[2]?.ms).toBe(PROBE_EVERY_MS - 3_000);
+    expect(pending[0]?.cleared).toBe(true);
+    expect(pending[2]?.cleared).toBe(true);
+    expect(pending[3]?.ms).toBe(PROBE_EVERY_MS - 3_000);
     expect(lifecycle.current()?.lastProbeAt).toBe(new Date(4_000).toISOString());
     expect(outcomes).toEqual([]);
   });
@@ -334,6 +336,13 @@ describe('SessionLifecycle', () => {
     expect(() => setup({ probeTimeoutMs: PROBE_EVERY_MS })).toThrow(RangeError);
     expect(() => setup({ catchUpDelayMs: -1 })).toThrow(RangeError);
     expect(() => setup({ reconnectTimeoutMs: Number.NaN })).toThrow(RangeError);
+    // setTimeout clamps anything above 2^31-1 ms to 1 ms; 0 would fire at once.
+    expect(() => setup({ qrTimeoutMs: 2 ** 31 })).toThrow(RangeError);
+    expect(() => setup({ connectTimeoutMs: 3_000_000_000 })).toThrow(RangeError);
+    expect(() => setup({ connectTimeoutMs: 0 })).toThrow(RangeError);
+    expect(() => setup({ catchUpDelayMs: 0 })).toThrow(RangeError);
+    expect(() => setup({ reconnectTimeoutMs: Number.POSITIVE_INFINITY })).toThrow(RangeError);
+    expect(() => setup({ qrTimeoutMs: 2 ** 31 - 1 })).not.toThrow();
   });
   describe('deadlines', () => {
     it('repeated disconnects do not extend the reconnect deadline or repeat the status', () => {
@@ -444,6 +453,69 @@ describe('SessionLifecycle', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
+    it('qrRequired before begin keeps the QR deadline and status; begin changes nothing', () => {
+      const { lifecycle, outcomes, states } = setup();
+      lifecycle.qrRequired();
+      lifecycle.begin();
+      expect(states()).toEqual(['qr_required']);
+      vi.advanceTimersByTime(CONNECT_TIMEOUT_MS + 60_000); // the owner is still scanning
+      expect(outcomes).toEqual([]);
+      expect(lifecycle.current()?.state).toBe('qr_required');
+      vi.advanceTimersByTime(QR_TIMEOUT_MS - CONNECT_TIMEOUT_MS - 60_000 - 1);
+      expect(outcomes).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'qr_timeout', closeCode: null }]);
+    });
+
+    it('a QR login without begin records drops like one with begin', () => {
+      const { lifecycle, outcomes, states } = setup();
+      lifecycle.qrRequired();
+      lifecycle.socketDisconnected(1006);
+      expect(states()).toEqual(['qr_required']);
+      vi.advanceTimersByTime(QR_TIMEOUT_MS);
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'qr_timeout', closeCode: 1006 }]);
+    });
+
+    it('a drop before begin starts the connect deadline and keeps its close code', () => {
+      const { lifecycle, outcomes, states } = setup();
+      lifecycle.socketDisconnected(1006);
+      lifecycle.begin(); // no-op: the login already started
+      vi.advanceTimersByTime(CONNECT_TIMEOUT_MS - 1);
+      expect(outcomes).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'connect_timeout', closeCode: 1006 }]);
+      expect(states()).toEqual(['disconnected']);
+    });
+
+    it('repeated SDK connected events on a confirmed session still time out', () => {
+      const { lifecycle, connect, outcomes, requestHistory } = setup();
+      connect();
+      requestHistory.mockClear();
+      // A duplicate/flapping `connected` every second, never a `disconnected`: each one cancels
+      // the pending catch-up, so the session must still fail on the reconnect deadline.
+      for (let t = 0; t < RECONNECT_TIMEOUT_MS - 1_000; t += 1_000) {
+        lifecycle.socketConnected();
+        vi.advanceTimersByTime(1_000);
+      }
+      expect(outcomes).toEqual([]);
+      lifecycle.socketConnected();
+      vi.advanceTimersByTime(999);
+      expect(outcomes).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(requestHistory).not.toHaveBeenCalled();
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'reconnect_timeout', closeCode: null }]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a socketConnected before begin is bounded by the connect deadline', () => {
+      const { lifecycle, outcomes } = setup();
+      for (let t = 0; t < CONNECT_TIMEOUT_MS; t += 1_000) {
+        lifecycle.socketConnected();
+        vi.advanceTimersByTime(1_000);
+      }
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'connect_timeout', closeCode: null }]);
+    });
+
     it('a scanned QR confirmed by history clears the QR deadline', () => {
       const { lifecycle, connect, outcomes } = setup({ qrTimeoutMs: 30_000 });
       lifecycle.begin();
@@ -480,19 +552,51 @@ describe('SessionLifecycle', () => {
   });
 
   describe('robustness', () => {
-    it('always delivers the outcome even when report throws', () => {
+    it('always delivers the outcome even when report throws, without rethrowing', () => {
       const outcomes: LifecycleOutcome[] = [];
+      const names: string[] = [];
       const t = setup({
         report: (s) => {
           if (s.state !== 'connected' && s.state !== 'connecting') throw new Error('ipc down');
         },
         end: (o) => outcomes.push(o),
+        onError: (name) => names.push(name),
       });
       t.connect();
-      expect(() => t.lifecycle.socketClosed(3003)).toThrow('ipc down');
+      expect(() => t.lifecycle.socketClosed(3003)).not.toThrow();
       expect(outcomes).toEqual([{ kind: 'terminal', reason: 'taken_over', closeCode: 3003 }]);
+      expect(names).toEqual(['Error']);
       expect(t.lifecycle.ended).toBe(true);
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a final report failing inside a timer is not thrown out of the timer', () => {
+      const outcomes: LifecycleOutcome[] = [];
+      const names: string[] = [];
+      const t = setup({
+        report: (s) => {
+          if (s.state === 'disconnected') throw new RangeError('ipc closed: secret');
+        },
+        end: (o) => outcomes.push(o),
+        onError: (name) => names.push(name),
+      });
+      t.connect();
+      // Probe sent at +60 s, no answer within 20 s: probe_timeout fires from a timer.
+      expect(() => vi.advanceTimersByTime(PROBE_EVERY_MS + PROBE_TIMEOUT_MS)).not.toThrow();
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'probe_timeout', closeCode: null }]);
+      expect(names).toEqual(['RangeError']);
+    });
+
+    it('a final report failing without a diagnostic hook is still swallowed', () => {
+      const outcomes: LifecycleOutcome[] = [];
+      const t = setup({
+        report: () => {
+          throw new Error('ipc down');
+        },
+        end: (o) => outcomes.push(o),
+      });
+      expect(() => t.lifecycle.socketClosed(1006)).not.toThrow();
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'listener_closed', closeCode: 1006 }]);
     });
 
     it('a lost connected report is repaired by the next probe heartbeat', () => {
@@ -545,10 +649,70 @@ describe('SessionLifecycle', () => {
         },
         clearTimeout: () => undefined,
       };
-      const { lifecycle, outcomes } = setup({ scheduler: sync });
+      const { lifecycle, outcomes, states } = setup({ scheduler: sync });
       expect(() => lifecycle.begin()).not.toThrow();
       expect(outcomes).toEqual([{ kind: 'restart', reason: 'connect_timeout', closeCode: null }]);
       expect(lifecycle.ended).toBe(true);
+      // Nothing is reported after the end: the last status stays the final one.
+      expect(states()).toEqual(['disconnected']);
+      expect(lifecycle.current()?.state).toBe('disconnected');
+      for (const act of [
+        () => lifecycle.begin(),
+        () => lifecycle.qrRequired(),
+        () => lifecycle.socketConnected(),
+        () => lifecycle.socketDisconnected(1006),
+        () => lifecycle.historyReceived(),
+      ]) {
+        act();
+      }
+      expect(states()).toEqual(['disconnected']);
+      expect(outcomes).toHaveLength(1);
+    });
+
+    it.each([
+      ['qrRequired', (l: SessionLifecycle) => l.qrRequired()],
+      ['socketConnected', (l: SessionLifecycle) => l.socketConnected()],
+      ['socketDisconnected', (l: SessionLifecycle) => l.socketDisconnected(1006)],
+    ] as const)('with a synchronous scheduler, %s first ends cleanly', (_label, act) => {
+      const sync: Scheduler = {
+        setTimeout: (fn) => {
+          fn();
+          return 0;
+        },
+        clearTimeout: () => undefined,
+      };
+      const { lifecycle, outcomes, states } = setup({ scheduler: sync });
+      act(lifecycle);
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'connect_timeout', closeCode: null }]);
+      expect(states()).toEqual(['disconnected']);
+      expect(lifecycle.ended).toBe(true);
+    });
+
+    it('a probe that runs synchronously and fails is not followed by a connected status', () => {
+      // Real timers for every delay except a probe that is already due (delay 0): it runs inline.
+      const zeroSync: Scheduler = {
+        setTimeout: (fn, ms) => (ms === 0 ? (fn(), 0) : systemScheduler.setTimeout(fn, ms)),
+        clearTimeout: (h) => systemScheduler.clearTimeout(h),
+      };
+      let mono = 0;
+      let calls = 0;
+      const { lifecycle, outcomes, states } = setup({
+        scheduler: zeroSync,
+        monotonicNow: () => mono,
+        requestHistory: () => {
+          calls += 1;
+          if (calls === 2) throw new Error('socket gone');
+        },
+      });
+      lifecycle.socketConnected();
+      vi.advanceTimersByTime(CATCH_UP_DELAY_MS); // catch-up sent at mono 0
+      mono = PROBE_EVERY_MS; // the answer comes when the next probe is already due
+      lifecycle.historyReceived();
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'probe_failed', closeCode: null }]);
+      expect(states()).toEqual(['connecting', 'disconnected']);
+      expect(lifecycle.ended).toBe(true);
+      expect(lifecycle.current()?.state).toBe('disconnected');
+      expect(vi.getTimerCount()).toBe(0);
     });
 
     it('gives the diagnostic hook only the error name when the request throws', () => {
@@ -557,7 +721,7 @@ describe('SessionLifecycle', () => {
         requestHistory: () => {
           throw new TypeError('cookie=secret-value');
         },
-        onRequestError: (name) => names.push(name),
+        onError: (name) => names.push(name),
       });
       lifecycle.socketConnected();
       vi.advanceTimersByTime(CATCH_UP_DELAY_MS);
@@ -565,17 +729,17 @@ describe('SessionLifecycle', () => {
       expect(outcomes).toEqual([{ kind: 'restart', reason: 'probe_failed', closeCode: null }]);
     });
 
-    it('still fails when the diagnostic hook throws', () => {
+    it('still fails, without throwing, when the diagnostic hook throws', () => {
       const { lifecycle, outcomes } = setup({
         requestHistory: () => {
           throw new Error('x');
         },
-        onRequestError: () => {
+        onError: () => {
           throw new Error('hook');
         },
       });
       lifecycle.socketConnected();
-      expect(() => vi.advanceTimersByTime(CATCH_UP_DELAY_MS)).toThrow('hook');
+      expect(() => vi.advanceTimersByTime(CATCH_UP_DELAY_MS)).not.toThrow();
       expect(outcomes).toEqual([{ kind: 'restart', reason: 'probe_failed', closeCode: null }]);
     });
 
