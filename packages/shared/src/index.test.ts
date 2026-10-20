@@ -10,12 +10,6 @@ describe('@spamkt/shared', () => {
     expect(byPackageName).toBe(source);
   });
 
-  // The test double lives only behind `@spamkt/shared/testing`, never in the root barrel.
-  it('does not export FakeChannel from the root barrel', () => {
-    expect(byPackageName).not.toHaveProperty('FakeChannel');
-    expect(Object.keys(byPackageName).filter((name) => /fake/i.test(name))).toEqual([]);
-  });
-
   it('displays times in Vietnam (UTC+7)', () => {
     const shown = new Intl.DateTimeFormat('en-GB', {
       timeZone: DISPLAY_TIME_ZONE,

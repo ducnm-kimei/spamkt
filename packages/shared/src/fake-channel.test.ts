@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as shared from '@spamkt/shared';
 import { DEFAULT_MEDIA_MAX_BYTES } from '@spamkt/shared';
 import type {
   AccountScope,
@@ -84,6 +85,12 @@ async function started(options: FakeChannelOptions = {}, scope = scopeA) {
 }
 
 const messages = (events: InboundEvent[]) => events.filter((e) => e.type === 'message');
+
+// The test double lives only behind `@spamkt/shared/testing`, never in the root barrel.
+it('is not exported from the root barrel', () => {
+  expect(shared).not.toHaveProperty('FakeChannel');
+  expect(Object.keys(shared).filter((name) => /fake/i.test(name))).toEqual([]);
+});
 
 describe('FakeChannel lifecycle', () => {
   it('implements MessagingChannel and starts in the configured state', async () => {
