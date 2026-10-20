@@ -135,7 +135,8 @@ export class DevCredentialStore {
     if (!parsed.success) throw new CredentialStoreError('CREDENTIALS_INVALID');
     const body = JSON.stringify({ version: 1, ...valid, credentials: parsed.data });
     // What load() would refuse is never written: it would cost a QR login after every restart.
-    if (Buffer.byteLength(body) > MAX_BYTES) throw new CredentialStoreError('CREDENTIALS_TOO_LARGE');
+    if (Buffer.byteLength(body) > MAX_BYTES)
+      throw new CredentialStoreError('CREDENTIALS_TOO_LARGE');
     const temp = join(this.#dir, `.${valid.channelAccountId}.${randomUUID()}.tmp`);
     await this.#ensureDir();
     try {
