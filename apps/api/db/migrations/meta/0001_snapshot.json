@@ -114,6 +114,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "dek_kcv": {
+          "name": "dek_kcv",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -176,6 +182,10 @@
         "tenant_encryption_keys_master_key_kcv_hex": {
           "name": "tenant_encryption_keys_master_key_kcv_hex",
           "value": "\"tenant_encryption_keys\".\"master_key_kcv\" ~ '^[0-9a-f]{16}$'"
+        },
+        "tenant_encryption_keys_dek_kcv_hex": {
+          "name": "tenant_encryption_keys_dek_kcv_hex",
+          "value": "\"tenant_encryption_keys\".\"dek_kcv\" ~ '^[0-9a-f]{16}$'"
         },
         "tenant_encryption_keys_wrapped_dek_present": {
           "name": "tenant_encryption_keys_wrapped_dek_present",

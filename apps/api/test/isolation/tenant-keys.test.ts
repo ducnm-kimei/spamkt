@@ -39,10 +39,16 @@ const RLS_VIOLATION = '42501';
 /** insufficient_privilege: a missing grant reports the same SQLSTATE as an RLS violation. */
 const NO_PRIVILEGE = '42501';
 const KCV = '0123456789abcdef';
+const DEK_KCV = 'abcdef0123456789';
 const created: string[] = [];
 
 const material = (): Promise<WrappedKeyMaterial> =>
-  Promise.resolve({ masterKeyVersion: 1, masterKeyKcv: KCV, wrappedDek: randomBytes(64) });
+  Promise.resolve({
+    masterKeyVersion: 1,
+    masterKeyKcv: KCV,
+    wrappedDek: randomBytes(64),
+    dekKcv: DEK_KCV,
+  });
 
 async function createTenant(name: string): Promise<string> {
   const id = uuidv7();
@@ -146,6 +152,7 @@ describe('TenantKeyRepository: own tenant', () => {
       );
       expect(row).toMatchObject({ tenantId: a, keyVersion: i + 1, masterKeyVersion: 1 });
       expect(row.masterKeyKcv).toBe(KCV);
+      expect(row.dekKcv).toBe(DEK_KCV);
     }
     expect(seenVersions).toEqual([1, 2, 3]);
     expect(await keysOf(a)).toEqual(wrapped.map((w, i) => `${i + 1}:${w}`));
@@ -158,6 +165,8 @@ describe('TenantKeyRepository: own tenant', () => {
     expect(latest?.keyVersion).toBe(3);
     expect(second?.wrappedDek.toString('hex')).toBe(wrapped[1]);
     expect(second?.wrappedDek).toBeInstanceOf(Buffer);
+    expect(second?.dekKcv).toBe(DEK_KCV);
+    expect(latest?.dekKcv).toBe(DEK_KCV);
     expect([missing, zero]).toEqual([undefined, undefined]);
   });
 
@@ -200,9 +209,21 @@ describe('TenantKeyRepository: own tenant', () => {
     );
     await expect(rejecting).rejects.toBe(failure);
     const invalid: WrappedKeyMaterial[] = [
-      { masterKeyVersion: 0, masterKeyKcv: KCV, wrappedDek: randomBytes(8) },
-      { masterKeyVersion: 1, masterKeyKcv: 'ABCDEF0123456789', wrappedDek: randomBytes(8) },
-      { masterKeyVersion: 1, masterKeyKcv: KCV, wrappedDek: Buffer.alloc(0) },
+      { masterKeyVersion: 0, masterKeyKcv: KCV, wrappedDek: randomBytes(8), dekKcv: DEK_KCV },
+      {
+        masterKeyVersion: 1,
+        masterKeyKcv: 'ABCDEF0123456789',
+        wrappedDek: randomBytes(8),
+        dekKcv: DEK_KCV,
+      },
+      { masterKeyVersion: 1, masterKeyKcv: KCV, wrappedDek: Buffer.alloc(0), dekKcv: DEK_KCV },
+      {
+        masterKeyVersion: 1,
+        masterKeyKcv: KCV,
+        wrappedDek: randomBytes(8),
+        dekKcv: 'ABCDEF0123456789',
+      },
+      { masterKeyVersion: 1, masterKeyKcv: KCV, wrappedDek: randomBytes(8), dekKcv: '' },
     ];
     for (const m of invalid) {
       const error = await failureOf(() =>
@@ -225,9 +246,9 @@ describe('TenantKeyRepository: own tenant', () => {
     expect(found).toEqual({ tooBig: undefined, unsafe: undefined, fraction: undefined, after: 1 });
   });
 
-  it('rejects a key version that is not positive, or duplicated (constraints)', async () => {
+  it('rejects a key version that is not positive, or duplicated, or a bad dek_kcv (constraints)', async () => {
     const a = await tenantWithKeys('Spa A');
-    const insert = (keyVersion: number) =>
+    const insert = (keyVersion: number, dekKcv = DEK_KCV) =>
       withTenant(a, (tx) =>
         tx.insert(tenantEncryptionKeys).values({
           tenantId: a,
@@ -235,11 +256,14 @@ describe('TenantKeyRepository: own tenant', () => {
           masterKeyVersion: 1,
           masterKeyKcv: KCV,
           wrappedDekEnc: randomBytes(8),
+          dekKcv,
         }),
       );
     expect(await sqlState(insert(0))).toBe('23514');
     expect(await sqlState(insert(-1))).toBe('23514');
     expect(await sqlState(insert(1))).toBe('23505');
+    expect(await sqlState(insert(2, 'ABCDEF0123456789'))).toBe('23514');
+    expect(await sqlState(insert(2, 'abc'))).toBe('23514');
   });
 
   it('rejects a key of a tenant that does not exist (composite FK)', async () => {
@@ -251,6 +275,7 @@ describe('TenantKeyRepository: own tenant', () => {
         masterKeyVersion: 1,
         masterKeyKcv: KCV,
         wrappedDekEnc: randomBytes(8),
+        dekKcv: DEK_KCV,
       }),
     );
     expect(await sqlState(insert)).toBe('23503');
@@ -425,6 +450,7 @@ describe('TenantKeyRepository: tenant A cannot touch tenant B', () => {
         masterKeyVersion: 1,
         masterKeyKcv: KCV,
         wrappedDekEnc: randomBytes(8),
+        dekKcv: DEK_KCV,
       }),
     );
     expect(await sqlState(insert)).toBe(RLS_VIOLATION);
@@ -523,6 +549,7 @@ describe('TenantKeyRepository: fail closed', () => {
         masterKeyVersion: 1,
         masterKeyKcv: KCV,
         wrappedDekEnc: randomBytes(8),
+        dekKcv: DEK_KCV,
       }),
     );
     let error: unknown;
@@ -532,7 +559,12 @@ describe('TenantKeyRepository: fail closed', () => {
         withTenant(a, async (tx) => {
           await tx.execute(sql`SET LOCAL statement_timeout = '300ms'`);
           return repo.appendVersion(tx, a, () =>
-            Promise.resolve({ masterKeyVersion: 1, masterKeyKcv: kcv, wrappedDek }),
+            Promise.resolve({
+              masterKeyVersion: 1,
+              masterKeyKcv: kcv,
+              wrappedDek,
+              dekKcv: DEK_KCV,
+            }),
           );
         }),
       );
@@ -578,7 +610,12 @@ describe('TenantKeyRepository: fail closed', () => {
     const run = withTenant(a, async (tx) => {
       await repo
         .appendVersion(tx, a, () =>
-          Promise.resolve({ masterKeyVersion: 1, masterKeyKcv: KCV, wrappedDek: randomBytes(8) }),
+          Promise.resolve({
+            masterKeyVersion: 1,
+            masterKeyKcv: KCV,
+            wrappedDek: randomBytes(8),
+            dekKcv: DEK_KCV,
+          }),
         )
         .then(() =>
           tx.insert(tenantEncryptionKeys).values({
@@ -587,6 +624,7 @@ describe('TenantKeyRepository: fail closed', () => {
             masterKeyVersion: 1,
             masterKeyKcv: KCV,
             wrappedDekEnc: randomBytes(8),
+            dekKcv: DEK_KCV,
           }),
         )
         .catch(() => null);
