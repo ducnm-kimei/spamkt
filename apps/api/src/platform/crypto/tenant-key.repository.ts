@@ -1,16 +1,12 @@
 // Storage of tenant data-encryption keys (tenant_encryption_keys, architecture.md §8 decision 8).
 // Transaction-only: every method takes the Tx of the caller's withTenant call and runs inside it,
 // so key reads and writes commit or roll back with the caller's work. The repository never opens a
-// connection, never calls withTenant (that would nest) and keeps no Tx, key or row between calls.
-//
-//   await withTenant(tenantId, (tx) => repo.appendVersion(tx, tenantId, wrap));
-//
+// connection, never calls withTenant (that would nest) and keeps no Tx, key or row between calls:
+// `await withTenant(tenantId, (tx) => repo.appendVersion(tx, tenantId, wrap))`.
 // Before any query each method checks that tenantId is the tenant of the transaction
 // (app.tenant_id), so a caller cannot bind cryptographic context (AAD, S0-06c) to one tenant while
-// RLS reads another tenant's rows. DbAccessError (TX_*) from withTenant propagates unchanged. Every
-// other query failure becomes a TenantKeyError carrying only the SQLSTATE: a driver error never
-// escapes, because its message holds the SQL and parameters (tenant id, KCV, wrapped DEK bytes).
-// A foreign-key violation (23503) is TENANT_KEY_TENANT_MISSING, anything else TENANT_KEY_DB_FAILED.
+// RLS reads another tenant's rows. Query failures never escape as driver errors, whose message
+// holds the SQL and parameters (tenant id, KCV, wrapped DEK bytes): see toTenantKeyError.
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, max, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -53,6 +49,7 @@ export interface TenantKeyRecord {
   masterKeyVersion: number;
   masterKeyKcv: string;
   wrappedDek: Buffer;
+  dekKcv: string; // dekCheckValue of the plain DEK, immutable: compare it after unwrap
   createdAt: Date;
 }
 
@@ -61,6 +58,7 @@ export interface WrappedKeyMaterial {
   masterKeyVersion: number;
   masterKeyKcv: string;
   wrappedDek: Buffer;
+  dekKcv: string;
 }
 
 /** key_version and master_key_version are int4; the config caps master-key versions at the same max. */
@@ -69,6 +67,7 @@ const materialSchema = z.object({
   masterKeyVersion: z.number().int().min(1).max(INT4_MAX),
   masterKeyKcv: z.string().regex(/^[0-9a-f]{16}$/),
   wrappedDek: z.instanceof(Buffer).refine((b) => b.length > 0),
+  dekKcv: z.string().regex(/^[0-9a-f]{16}$/),
 });
 
 const columns = {
@@ -78,6 +77,7 @@ const columns = {
   masterKeyVersion: tenantEncryptionKeys.masterKeyVersion,
   masterKeyKcv: tenantEncryptionKeys.masterKeyKcv,
   wrappedDek: tenantEncryptionKeys.wrappedDekEnc,
+  dekKcv: tenantEncryptionKeys.dekKcv,
   createdAt: tenantEncryptionKeys.createdAt,
 };
 
@@ -186,7 +186,7 @@ export class TenantKeyRepository {
     const keyVersion = (current?.latest ?? 0) + 1;
     const material = materialSchema.safeParse(await build(keyVersion));
     if (!material.success) throw new TenantKeyError('TENANT_KEY_INVALID_MATERIAL');
-    const { masterKeyVersion, masterKeyKcv, wrappedDek } = material.data;
+    const { masterKeyVersion, masterKeyKcv, wrappedDek, dekKcv } = material.data;
     const [row] = await query(() =>
       tx
         .insert(tenantEncryptionKeys)
@@ -196,6 +196,7 @@ export class TenantKeyRepository {
           masterKeyVersion,
           masterKeyKcv,
           wrappedDekEnc: wrappedDek,
+          dekKcv,
         })
         .returning(columns),
     );

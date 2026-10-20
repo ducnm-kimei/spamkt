@@ -26,6 +26,7 @@ export function gatewayReport(): GatewayReport {
 }
 
 /** Writes one JSON line describing the inert state and returns the process exit code. */
+// eslint-disable-next-line output/no-process-write -- the inert skeleton prints its one JSON report line; S0-10 moves the gateway onto the logger
 export function main(write: (line: string) => void = (line) => process.stdout.write(line)): number {
   write(`${JSON.stringify(gatewayReport())}\n`);
   return 0;

@@ -32,6 +32,7 @@ describe('migrations 0000-0001: tenant tables', () => {
         masterKeyVersion: 1,
         masterKeyKcv: '0123456789abcdef',
         wrappedDekEnc: randomBytes(64),
+        dekKcv: 'abcdef0123456789',
       });
       return branch!.id;
     });
@@ -173,6 +174,11 @@ describe('migrations 0000-0001: tenant tables', () => {
       tx.update(schema.tenantEncryptionKeys).set({ keyVersion: 2 }).where(own),
     );
     expect(await sqlState(renumber)).toBe('42501');
+    // Owner decision 4b: the DEK check value is immutable (no column grant, plus a trigger).
+    const refingerprint = withTenant(tenantId, (tx) =>
+      tx.update(schema.tenantEncryptionKeys).set({ dekKcv: 'fedcba9876543210' }).where(own),
+    );
+    expect(await sqlState(refingerprint)).toBe('42501');
     const wrapped = randomBytes(64);
     const rewrapped = await withTenant(tenantId, (tx) =>
       tx
@@ -186,6 +192,34 @@ describe('migrations 0000-0001: tenant tables', () => {
       tx.select().from(schema.tenantEncryptionKeys).where(own),
     );
     expect(row!.wrappedDekEnc.equals(wrapped)).toBe(true);
+    expect(row!.dekKcv).toBe('abcdef0123456789'); // a rewrap leaves the DEK check value as written
+  });
+
+  it('dek_kcv: a trigger rejects any change, for every role (defense in depth over the grant)', async () => {
+    const rows = await query(
+      `SELECT t.tgname, t.tgenabled, p.proname, p.prosecdef,
+              pg_get_triggerdef(t.oid) AS def, pg_get_functiondef(p.oid) AS body
+         FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+        WHERE t.tgrelid = 'public.tenant_encryption_keys'::regclass AND NOT t.tgisinternal`,
+    );
+    expect(rows).toHaveLength(1);
+    const [trigger] = rows as {
+      tgname: string;
+      tgenabled: string;
+      proname: string;
+      prosecdef: boolean;
+      def: string;
+      body: string;
+    }[];
+    expect(trigger).toMatchObject({
+      tgname: 'dek_kcv_immutable',
+      tgenabled: 'O', // fires in normal (origin) replication mode
+      proname: 'tenant_encryption_keys_dek_kcv_immutable',
+      prosecdef: false,
+    });
+    expect(trigger!.def).toMatch(/BEFORE UPDATE ON public\.tenant_encryption_keys FOR EACH ROW/);
+    expect(trigger!.def).toContain('(new.dek_kcv IS DISTINCT FROM old.dek_kcv)');
+    expect(trigger!.body).toMatch(/RAISE EXCEPTION/);
   });
 
   it('no default privileges grant anything to spa_app or PUBLIC (grants are per table)', async () => {

@@ -14,3 +14,6 @@ export const DEFAULT_LOCALE: Locale = 'vi';
 export function isLocale(value: unknown): value is Locale {
   return typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value);
 }
+
+// Test doubles (FakeChannel) never go in this barrel; they get the `@spamkt/shared/testing` subpath.
+export * from './messaging.js';
