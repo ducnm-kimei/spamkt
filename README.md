@@ -53,3 +53,46 @@ make clean         # XÓA volume của project Compose hiện tại (kể cả D
   - Hiện `make migrate` chỉ tạo role; S0-02b thêm migration SQL chạy bằng `spa_migrator`.
 - **Mật khẩu DB (chỉ cho dev):** `SPA_APP_PASSWORD`, `SPA_MIGRATOR_PASSWORD` có mặc định trong `compose.yaml` / `.env.example`, không bao giờ dùng ngoài máy dev. Chỉ service `postgres` nhận cả hai; `api` và `tools` chỉ nhận `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER=spa_app`, `DB_PASSWORD` của `spa_app`. Đổi mật khẩu trong `.env` rồi chạy `make migrate` để áp vào volume đang có (ký tự `$` trong `.env` viết `$$`). `make psql` vào bằng `spa_app` qua socket trong container, **không** dùng superuser.
 - **Chỉ dùng `DB_*`:** code, tools và test chỉ được kết nối bằng các biến `DB_*` (`spa_app`), không đọc mật khẩu superuser hay `spa_migrator` từ `.env`/`compose.yaml` dù container `tools` mount cả repo. Superuser chỉ dùng bên trong service `postgres`, cho dev.
+
+## Khóa phiên Zalo dev
+
+Phiên Zalo (cookie) mà gateway dev lưu ở volume `zalodata` được mã hóa AES-256-GCM bằng một khóa 32 byte, gắn với đúng tài khoản Zalo (file của tài khoản này chép sang tài khoản khác không mở được). Không cấu hình khóa thì gateway không đọc phiên (coi như chưa có phiên) và không lưu (`CREDENTIALS_KEY_MISSING`), nên lần nào cũng phải quét QR. Đã cấu hình mà file khóa không có, sai hoặc không đọc được thì báo lỗi `CREDENTIALS_KEY_MISSING`/`CREDENTIALS_KEY_INVALID`/`CREDENTIALS_KEY_UNREADABLE` (log chỉ có mã). File phiên dạng rõ kiểu cũ `sessions/<id>.json` không bao giờ được đọc; gateway xóa nó khi đọc (kể cả khi chưa cấu hình khóa) hoặc lưu phiên của tài khoản đó. Production không dùng khóa này (phiên nằm ở DB, S2).
+
+```bash
+mkdir -p ~/.config/spamkt/zalo-dev && chmod 700 ~/.config/spamkt/zalo-dev
+(umask 077 && openssl rand -base64 32 > ~/.config/spamkt/zalo-dev/credentials.zalo.key)
+```
+
+Trong `.env`: `ZALO_CREDENTIALS_KEY_HOST_FILE=/Users/<bạn>/.config/spamkt/zalo-dev/credentials.zalo.key` (đường dẫn tuyệt đối, ngoài repo, `.env` không mở rộng `~`). Profile Compose `zalo` (thêm ở PR nối gateway của S0-10; trước đó chưa có gì đọc biến này) gắn file này riêng cho `zalo-gateway` dưới dạng secret `/run/secrets/zalo_credentials_key` (biến `ZALO_CREDENTIALS_KEY_FILE`). File khóa phải là base64 chuẩn của đúng 32 byte, mode 0600 (hoặc 0400): không có quyền gì cho nhóm hay người khác, kể cả 0640. Đổi hoặc mất khóa: phiên đã lưu không mở được nữa, quét QR lại (`make zalo-reset` xóa phiên cũ).
+
+## Kiểm tra push
+
+Khóa VAPID dev chỉ dùng cho trang kiểm tra push ở máy dev (S0-11); không cấu hình thì API vẫn chạy bình thường, chỉ không có push. Chỉ `NODE_ENV=development` đọc các biến `PUSH_VAPID_*`; production và test bỏ qua, không mở file khóa. Mỗi môi trường một cặp khóa riêng; production dùng cặp khác, do chủ dự án giữ (xem `docs/research/web-push-wsm/REPORT.md` bài học 7).
+
+1. **Sinh khóa bằng Docker**, ghi vào thư mục **ngoài repo** (không vào git, không vào build context của image nào), quyền chỉ chủ máy đọc được:
+
+   ```bash
+   mkdir -p ~/.config/spamkt/vapid-dev && chmod 700 ~/.config/spamkt/vapid-dev
+   docker run --rm --network none --user "$(id -u):$(id -g)" \
+     -v ~/.config/spamkt/vapid-dev:/out node:24-trixie-slim node -e '
+       const { generateKeyPairSync } = require("node:crypto"); const fs = require("node:fs");
+       const jwk = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ format: "jwk" });
+       const pub = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url")]);
+       fs.writeFileSync("/out/private.key", jwk.d + "\n", { mode: 0o600, flag: "wx" });
+       fs.writeFileSync("/out/public.key", pub.toString("base64url") + "\n", { flag: "wx" });'
+   ```
+
+   Lệnh từ chối ghi đè nếu file đã có: cặp khóa mới làm mọi đăng ký push cũ chết.
+2. **Cấu hình `.env`** (đã nằm trong `.gitignore`): push là tùy chọn, chỉ bật khi thêm `COMPOSE_FILE=compose.yaml:compose.push.yaml`; không có dòng này thì `api` không nhận biến `PUSH_*` nào, không mount secret nào và chạy bình thường. Khóa công khai và người liên hệ dán thẳng; khóa bí mật **chỉ** khai báo đường dẫn file trên máy, **tuyệt đối và ngoài repo**, viết đầy đủ từ `/` (`.env` **không** mở rộng `~`; đường dẫn tương đối sẽ trỏ vào trong repo, đừng dùng). `.gitignore`/`.dockerignore` chặn thư mục `vapid-dev/` và file `*.vapid.key`. Mọi biến `PUSH_VAPID_*` được cắt khoảng trắng hai đầu; giá trị rỗng hoặc chỉ có khoảng trắng tính là chưa đặt. Người liên hệ phải là email hoặc `https://` trên tên miền công khai (tên miền tiếng Việt được nhận và chuyển sang punycode): `localhost`, `example.com/.net/.org`, tên dành riêng/nội bộ (`.local`, `.localdomain`, `.lan`, `.internal`, `.test`, `.example`, `.invalid`, `.home.arpa`), địa chỉ IP hoặc URL có user/mật khẩu bị từ chối (dịch vụ push của Apple từ chối các subject này). `compose.push.yaml` gắn file đó vào riêng service `api` dưới dạng secret `/run/secrets/push_vapid_private_key`; `web`, `tools` và image không thấy. Không bao giờ đặt `PUSH_VAPID_PRIVATE_KEY` trực tiếp (API từ chối khởi động).
+
+   ```bash
+   COMPOSE_FILE=compose.yaml:compose.push.yaml
+   PUSH_VAPID_PUBLIC_KEY=<nội dung ~/.config/spamkt/vapid-dev/public.key>
+   PUSH_VAPID_SUBJECT=mailto:<email của bạn>
+   PUSH_VAPID_PRIVATE_KEY_HOST_FILE=/Users/<bạn>/.config/spamkt/vapid-dev/private.key
+   ```
+
+3. **`make up`** để tạo lại container `api`. Thiếu `PUSH_VAPID_PRIVATE_KEY_HOST_FILE` hoặc file không tồn tại thì `make up` dừng ngay với lỗi của Compose. Cấu hình sai thì API dừng; dòng log `startup failed` có `variables` (tên biến) và `reasons` (lý do cố định theo từng biến, không bao giờ có giá trị), ví dụ `"reasons":{"PUSH_VAPID_SUBJECT":"must name a public host, …"}`; lý do của file khóa: `unreadable…`, `not a 32-byte base64url key`, `not a P-256 private key`, `does not match PUSH_VAPID_PUBLIC_KEY`. Tắt push: bỏ dòng `COMPOSE_FILE` rồi `make up`.
+4. Đổi cặp khóa: thiết bị phải đăng ký push lại (iPhone: gỡ và cài lại PWA rồi cấp quyền lại).
+
+Push cần ngữ cảnh an toàn (HTTPS, hoặc `localhost` trên chính máy dev); iPhone/iPad (iOS 16.4+) chỉ nhận push khi trang đã được thêm vào Màn hình chính. **Khi thử trên máy thật, không bắn push dồn dập**: dịch vụ push của Apple/Google có thể chặn hoặc hạ ưu tiên; dùng nội dung giả, mỗi lần thử cách nhau vài giây.

@@ -24,7 +24,7 @@ const RLS_EXEMPT: Names = {};
 /**
  * Relations WITHOUT a tenant_id column that spa_app may access at all (any table or column
  * privilege): exact `schema.table` → reason. A business table that forgot tenant_id is not listed
- * here, so it fails. Empty today: spa_app can access only tenants and branches.
+ * here, so it fails. Empty today: every relation spa_app can access has a tenant_id column.
  * drizzle.__drizzle_migrations is migrator bookkeeping that spa_app cannot access (no grant, no
  * schema USAGE), so it needs no entry; granting it would fail.
  */
