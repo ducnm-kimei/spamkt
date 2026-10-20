@@ -7,9 +7,14 @@
 // with a Drizzle handle bound to that connection only. The RLS policies read app.tenant_id, so every
 // query in fn sees only that tenant; the setting disappears at COMMIT/ROLLBACK. The pool and any
 // root Drizzle database stay private: no code path queries tenant tables without a tenant
-// (ESLint enforces the import boundary).
+// (ESLint enforces the import boundary). The one tenant-free call is ping() (GET /readyz): it runs
+// only the constant PING_SQL (`SELECT 1`: no table, no parameters, pinned by a test) on its own
+// short-lived spa_app connection, takes no SQL from its caller and sets no tenant context, so it
+// reaches no tenant data.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { Socket } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
 import { entityKind } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
@@ -93,6 +98,10 @@ const activeTx = new AsyncLocalStorage<TxState>();
 
 let pool: pg.Pool | undefined;
 let closed = false;
+/** Start time (performance.now()) of each withTenant acquire still waiting for a pool connection,
+ * oldest first: ping() reads it to tell saturation (one request waiting the whole deadline) apart
+ * from a queue that keeps refilling but is served quickly. */
+const pendingAcquires = new Set<{ since: number }>();
 let dbLogger: AppLogger | undefined; // from openDatabase until closeDatabase
 
 // Lazy: importing this module neither reads DB_* nor connects, so DB-free code and tests still run.
@@ -160,7 +169,15 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
   const outer = activeTx.getStore();
   if (outer && !outer.settled) throw new DbAccessError('TX_NESTED');
 
-  const client = await getPool().connect();
+  const p = getPool();
+  const acquire = { since: performance.now() };
+  pendingAcquires.add(acquire);
+  let client: pg.PoolClient;
+  try {
+    client = await p.connect();
+  } finally {
+    pendingAcquires.delete(acquire);
+  }
   // pg-pool removes its listener while a client is checked out; a backend that dies mid-transaction
   // would otherwise emit an unhandled 'error'. Any such error also means: destroy, do not reuse.
   let broken: Error | undefined;
@@ -228,6 +245,77 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
   } finally {
     client.removeListener('error', onError);
     client.release(broken); // an error destroys the client instead of returning it to the pool
+  }
+}
+
+/**
+ * The only SQL ping() runs: a fixed constant, never built from input, with no parameters and no
+ * table. ping() accepts no SQL, so it cannot become a query path for anything else.
+ */
+export const PING_SQL = 'SELECT 1';
+/** application_name of ping()'s own connection (visible in pg_stat_activity). */
+export const PING_APPLICATION_NAME = 'spamkt-api-readyz';
+/** How often ping() rechecks while a withTenant acquire older than the check is still waiting. */
+export const PING_SAMPLE_MS = 100;
+
+/**
+ * Readiness check (GET /readyz). The only tenant-free entry point here, and safe as such
+ * (invariant 1): no tenant context, no table, fixed SQL. PING_SQL runs on a short-lived connection
+ * of its own, opened with the pool's own connection options (spa_app, exactly what withTenant
+ * uses), never a pooled one, so ping takes no slot from withTenant's pool and never queues in it.
+ * Saturation (owner decision 2(a)) is one single withTenant acquire waiting for a connection for
+ * the whole `timeoutMs`: ping waits (rechecking every PING_SAMPLE_MS) only for acquires already
+ * waiting when it started, so a queue that keeps refilling but is served quickly stays ready.
+ * Resolves once Postgres answered and no such acquire is left, within `timeoutMs`; rejects
+ * otherwise (DB_CLOSED, connect or query error, saturation, the deadline, or `signal` aborting).
+ * Its connection never outlives the call: `finally` destroys the socket.
+ */
+export async function ping(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+  const p = getPool(); // DB_CLOSED check; creating the pool opens no connection
+  const started = performance.now();
+  const stop = new AbortController(); // the deadline, the caller's signal, or ping settling
+  const abort = () => stop.abort();
+  let timer: NodeJS.Timeout | undefined;
+  let socket: Socket | undefined;
+  try {
+    // Armed inside try: a setup step that throws below still clears the timer and the listener.
+    timer = setTimeout(abort, timeoutMs);
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    if (stop.signal.aborted) throw new Error('database ping aborted');
+    const ended = new Promise<never>((_, reject) => {
+      stop.signal.addEventListener('abort', () => reject(new Error('database ping failed')));
+    });
+    ended.catch(() => undefined);
+    const client = new pg.Client({
+      ...p.options, // the pool's own connection options: spa_app, the same server
+      password: p.options.password, // pg-pool keeps it non-enumerable, so the spread drops it
+      application_name: PING_APPLICATION_NAME,
+      connectionTimeoutMillis: timeoutMs,
+      statement_timeout: timeoutMs,
+      query_timeout: timeoutMs,
+      stream: () => (socket = new Socket()),
+    });
+    client.on('error', () => undefined); // a dying backend must not crash us; ping rejects
+    const probe = async () => {
+      await client.connect();
+      await client.query(PING_SQL);
+      await client.end(); // a clean goodbye, so Postgres logs no aborted connection
+    };
+    // A Set iterates in insertion order, so its first entry is the oldest waiting acquire.
+    const olderWaiter = () => {
+      const oldest = pendingAcquires.values().next().value;
+      return oldest !== undefined && oldest.since <= started;
+    };
+    const unsaturated = async () => {
+      while (olderWaiter()) await sleep(PING_SAMPLE_MS, undefined, { signal: stop.signal });
+    };
+    await Promise.race([Promise.all([probe(), unsaturated()]), ended]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+    stop.abort(); // ends the sampler
+    socket?.destroy();
   }
 }
 
