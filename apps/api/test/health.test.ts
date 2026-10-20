@@ -242,6 +242,8 @@ describe('bootstrap: main()', () => {
       level: 'fatal',
       msg: 'startup failed',
       variables: ['DB_NAME', 'DB_PORT', 'CRYPTO_MASTER_KEY'], // names only, no message/value
+      // The ConfigError's fixed reasons (README promises a readable cause), never a value.
+      reasons: { CRYPTO_MASTER_KEY: 'production accepts only CRYPTO_MASTER_KEY_FILE' },
       err: { errorType: 'ConfigError' },
     });
     expect(line).not.toContain(SECRET);
@@ -424,7 +426,7 @@ const rid = (name: string): string => rids.get(name) ?? (rids.set(name, randomUU
 const LINE_KEYS = new Set([
   ...['level', 'time', 'msg', 'service', 'droppedFields'],
   ...['requestId', 'tenantId', 'userId', 'route', 'method', 'statusCode', 'durationMs', 'code'],
-  ...['context', 'event', 'port', 'count', 'variables', 'err'],
+  ...['context', 'event', 'port', 'count', 'variables', 'reasons', 'err'],
 ]);
 const ERR_KEYS = new Set(['errorType', 'code', 'causes']);
 /** A stack or any frame of one (`at f (/app/f.js:1:1)`, `node:internal/...`): never logged. */
