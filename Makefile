@@ -11,7 +11,7 @@ TOOLS_NODEPS := $(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) tools
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-sql lint fmt gen gen-check migrate seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
+.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-sql lint fmt gen gen-check migrate audit-partitions audit-partitions-check seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -39,13 +39,31 @@ psql: ## psql as spa_app (RLS applies; no superuser fallback)
 	  { echo "psql: cannot connect as spa_app. Is the stack up (make up)? On a volume created before S0-02, run make migrate once. No fallback to the superuser." >&2; exit 1; }
 	$(COMPOSE) exec postgres psql -U spa_app -d spamkt
 
-# Owner-side SQL suites (apps/api/test/db/*.test.sql, each rolled back) run with psql as spa_migrator
-# in the migrate service, the only container holding that password (PGPASSWORD is set inside the
-# container, never on this command line). Vitest and the API keep spa_app's credentials alone.
-# A recipe variable, not a sub-make, so `make test` migrates once.
-RUN_TEST_SQL = $(COMPOSE) run --rm $(TOOLS_BUILD) migrate sh -c 'set -e; for f in apps/api/test/db/*.test.sql; do \
-	  echo "test-sql: $$f"; PGPASSWORD="$$DB_MIGRATOR_PASSWORD" psql --no-psqlrc -q -v ON_ERROR_STOP=1 \
-	  -h "$$DB_HOST" -p "$$DB_PORT" -U "$$DB_MIGRATOR_USER" -d "$$DB_NAME" -f "$$f"; done'
+# psql as spa_migrator inside the Compose migrate service, the only container holding that password
+# (PGPASSWORD is set inside the container, never on this command line). Vitest and the API keep
+# spa_app's credentials alone. MIGRATOR_PSQL goes inside the single-quoted RUN_MIGRATOR script.
+RUN_MIGRATOR = $(COMPOSE) run --rm $(TOOLS_BUILD) migrate sh -c
+MIGRATOR_PSQL = PGPASSWORD="$$DB_MIGRATOR_PASSWORD" psql --no-psqlrc -q -v ON_ERROR_STOP=1 \
+	  -h "$$DB_HOST" -p "$$DB_PORT" -U "$$DB_MIGRATOR_USER" -d "$$DB_NAME"
+# Owner-side SQL suites (apps/api/test/db/*.test.sql, each rolled back). A recipe variable, not a
+# sub-make, so `make test` migrates once.
+RUN_TEST_SQL = $(RUN_MIGRATOR) 'set -e; for f in apps/api/test/db/*.test.sql; do \
+	  echo "test-sql: $$f"; $(MIGRATOR_PSQL) -f "$$f"; done'
+# Audit partition maintenance: SELECT audit_logs_maintenance(min_months, check_only) (migration 0005)
+# as spa_migrator, the same call production's systemd unit makes (deploy/server/systemd/). $(1): check_only.
+# Exit codes: 0 ok (an ensure that hit lock_timeout is only a warning); 2 database unreachable; 3 runway
+# below AUDIT_MIN_MONTHS (0..3); 4 reachable but cannot log in as spa_migrator (auth or permission);
+# 5 schema not migrated (0005 missing: make migrate); 6 any other maintenance error (e.g. a malformed partition).
+AUDIT_MIN_MONTHS ?= 2
+AUDIT_MAINTENANCE = export PGHOST="$$DB_HOST" PGPORT="$$DB_PORT" PGUSER="$$DB_MIGRATOR_USER" PGDATABASE="$$DB_NAME" \
+	  PGPASSWORD="$$DB_MIGRATOR_PASSWORD"; a="audit-partitions: ALERT:"; \
+	pg_isready -q -t 10 || { echo "$$a database $$PGHOST:$$PGPORT is not reachable (not started here: make up)" >&2; exit 2; }; \
+	fn=$$(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT to_regprocedure('\''public.audit_logs_maintenance(integer,boolean)'\'') IS NOT NULL") \
+	  || { echo "$$a cannot log in to $$PGDATABASE as $$PGUSER (authentication or permission)" >&2; exit 4; }; \
+	[ "$$fn" = t ] || { echo "$$a schema not migrated: audit_logs_maintenance (0005) is missing; run make migrate" >&2; exit 5; }; \
+	out=$$(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT audit_logs_maintenance($(AUDIT_MIN_MONTHS), $(1))" 2>&1) && rc=0 || rc=$$?; \
+	[ $$rc -eq 0 ] && { echo "$$out"; exit 0; }; echo "$$out" >&2; \
+	case "$$out" in *"ALERT: audit_logs runway"*) exit 3;; esac; [ $$rc -eq 2 ] && exit 2; exit 6
 
 test: migrate ## Migrate the DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then test-sql
 	$(TOOLS) npm test
@@ -83,10 +101,20 @@ gen-check: ## make gen, then fail on any changed committed file or new untracked
 # 2. Pending migrations (apps/api/db/migrations) are applied by drizzle-kit as spa_migrator, in the
 #    Compose `migrate` service: the only container that receives spa_migrator's password (from
 #    compose.yaml, never on this command line). Both steps are idempotent; either failing stops make.
-migrate: ## Provision DB roles, then apply pending migrations as spa_migrator (idempotent)
+# 3. Then audit-partitions (same container): ensures the audit_logs partitions of the current UTC
+#    month + 3 and checks the runway, so every migrate also renews them.
+migrate: ## Provision DB roles, apply pending migrations as spa_migrator, then audit-partitions (idempotent)
 	$(COMPOSE) up -d --wait postgres
 	$(COMPOSE) exec -T -u postgres postgres sh /docker-entrypoint-initdb.d/010-roles.sh
-	$(COMPOSE) run --rm $(TOOLS_BUILD) migrate npm run db:migrate -w @spamkt/api
+	$(RUN_MIGRATOR) 'set -e; npm run db:migrate -w @spamkt/api; $(call AUDIT_MAINTENANCE,false)'
+
+# The maintenance targets never start or recreate postgres (--no-deps, no `up`): they run against the
+# database that is already up and fail with exit 2 and an ALERT line when it is not reachable.
+audit-partitions: ## Ensure audit_logs partitions (current UTC month + 3) as spa_migrator on the running DB, then check the runway
+	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(call AUDIT_MAINTENANCE,false)'
+
+audit-partitions-check: ## Alert check only on the running DB: exit 3 if fewer than AUDIT_MIN_MONTHS (2) future months are partitioned, 2 if the DB is down
+	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(call AUDIT_MAINTENANCE,true)'
 
 seed: ## DEV ONLY: demo tenant at http://demo.spa.localhost (S0-09)
 	$(COMPOSE) run --rm seed

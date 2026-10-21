@@ -36,6 +36,13 @@
       "when": 1792558957163,
       "tag": "0004_audit_anonymous_actor",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1792560009040,
+      "tag": "0005_audit_partition_attach",
+      "breakpoints": true
     }
   ]
 }

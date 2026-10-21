@@ -1,0 +1,12 @@
+# Daily audit_logs partition maintenance (see spamkt-audit-partitions.service). Persistent=true runs a
+# missed day at boot; partitions exist three months ahead, so a few missed days are harmless.
+[Unit]
+Description=Daily spamkt audit_logs partition maintenance
+
+[Timer]
+OnCalendar=*-*-* 00:15:00 UTC
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target
