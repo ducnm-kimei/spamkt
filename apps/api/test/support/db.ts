@@ -113,3 +113,17 @@ export function spyClientQueries(stall?: string) {
   } as never);
   return { calls, restore: () => spy.mockRestore() };
 }
+
+/** Makes every COMMIT first run a failing statement, so Postgres answers it ROLLBACK (an aborted
+ * transaction), until restored. */
+export function abortBeforeCommit() {
+  const original = pg.Client.prototype.query as (...a: unknown[]) => Promise<unknown>;
+  const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(async function (
+    this: pg.Client,
+    ...args: unknown[]
+  ) {
+    if (args[0] === 'COMMIT') await original.call(this, 'SELECT 1/0').catch(() => undefined);
+    return original.apply(this, args);
+  } as never);
+  return { restore: () => spy.mockRestore() };
+}

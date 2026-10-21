@@ -30,6 +30,8 @@ export type LogMessage = (typeof LOG)[keyof typeof LOG];
 export const LOG_EVENTS = ['request.aborted', 'request.failed'] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 const EVENTS = new Set<unknown>(LOG_EVENTS);
+/** Every database pool a `pool` field can name (the API's spa_app pool, the outbox relay's). */
+const DB_POOLS = new Set<unknown>(['app', 'relay'] satisfies LogFields['pool'][]);
 /** Every reason a configuration error may give for one variable (the `reasons` field): fixed text
  * naming variables only, never a value, path or fs error. Add new reasons here. */
 export const LOG_CONFIG_REASONS = [
@@ -156,6 +158,8 @@ export interface LogFields {
   code?: string | number;
   context?: string;
   event?: LogEvent;
+  /** Which database pool a line is about (the outbox relay's idle-client errors say 'relay'). */
+  pool?: 'app' | 'relay';
   port?: number;
   count?: number;
   /** Names of environment variables (a configuration error), never their values. */
@@ -179,6 +183,7 @@ const RULES: Record<keyof LogFields, (v: unknown) => unknown> = {
   code,
   context: (v) => (isLogContext(v) ? v : undefined),
   event: (v) => (EVENTS.has(v) ? v : undefined),
+  pool: (v) => (DB_POOLS.has(v) ? v : undefined),
   port: int(65_535),
   count: int(1_000_000),
   variables: (v) => {
