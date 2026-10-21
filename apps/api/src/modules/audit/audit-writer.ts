@@ -13,7 +13,13 @@
 import { Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { DbAccessError, sqlStateOf, type Tx, withTenant } from '../../platform/db/index.js';
+import {
+  abortTransaction,
+  DbAccessError,
+  sqlStateOf,
+  type Tx,
+  withTenant,
+} from '../../platform/db/index.js';
 import { AuditError, type AuditEntry, type AuditEntryOf } from './audit-entry.js';
 import { sanitizeAuditEntry, type SanitizedAuditEntry } from './audit-entry.js';
 
@@ -59,17 +65,6 @@ export class AuditWriter {
     const e = sanitizeAuditEntry(entry);
     if (!STANDALONE.has(e.action)) throw new AuditError('AUDIT_ENTRY_INVALID');
     return withTenant(tenantId, (tx) => insert(tx, e));
-  }
-}
-
-/** Puts the caller's transaction in the aborted state; it can then only roll back. */
-async function abortTransaction(tx: Tx): Promise<void> {
-  try {
-    await tx.execute(
-      sql.raw(`DO $$ BEGIN RAISE EXCEPTION 'audit entry invalid' USING ERRCODE = 'P0001'; END $$`),
-    );
-  } catch {
-    // Expected (P0001), or the tx was already aborted or settled: the AuditError follows either way.
   }
 }
 
