@@ -188,6 +188,10 @@
         }
       },
       "checkConstraints": {
+        "audit_logs_id_is_outbox_event": {
+          "name": "audit_logs_id_is_outbox_event",
+          "value": "\"audit_logs\".\"id\" = \"audit_logs\".\"outbox_event_id\""
+        },
         "audit_logs_actor_kind": {
           "name": "audit_logs_actor_kind",
           "value": "\"audit_logs\".\"actor_kind\" IN ('user', 'system', 'gateway')"
@@ -348,6 +352,12 @@
         "outbox_events_pending_idx": {
           "name": "outbox_events_pending_idx",
           "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
             {
               "expression": "created_at",
               "isExpression": false,

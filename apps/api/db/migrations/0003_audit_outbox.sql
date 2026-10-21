@@ -5,6 +5,10 @@
 --     the referenced FORCE RLS table, which fails without tenant context (42704), as in 0001/0002.
 --   * audit_logs is PARTITION BY RANGE (created_at), one partition per UTC month. drizzle-kit cannot
 --     express partitioning, so it is absent from the snapshot (see src/db/schema/index.ts).
+--   * audit_logs deviates from the house table shape on purpose (architecture note, review of #89):
+--     its primary key is (tenant_id, created_at, id) because PostgreSQL requires the partition key in
+--     every unique constraint of a partitioned table, and it has no updated_at because rows are never
+--     updated (append-only, invariant 8). Its id equals its outbox_event_id (one identity per event).
 -- Everything else (FORCE, grants, triggers, the partition function) is hand-written below the
 -- generated part. The whole file runs in the migration's single transaction, so neither table nor
 -- any partition ever exists without its protections.
@@ -41,6 +45,7 @@ CREATE TABLE "audit_logs" (
 	"device" text,
 	"request_id" uuid,
 	CONSTRAINT "audit_logs_pkey" PRIMARY KEY("tenant_id","created_at","id"),
+	CONSTRAINT "audit_logs_id_is_outbox_event" CHECK ("audit_logs"."id" = "audit_logs"."outbox_event_id"),
 	CONSTRAINT "audit_logs_actor_kind" CHECK ("audit_logs"."actor_kind" IN ('user', 'system', 'gateway')),
 	CONSTRAINT "audit_logs_user_has_actor_id" CHECK ("audit_logs"."actor_kind" <> 'user' OR "audit_logs"."actor_id" IS NOT NULL),
 	CONSTRAINT "audit_logs_action_format" CHECK ("audit_logs"."action" ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$'),
@@ -55,7 +60,7 @@ CREATE TABLE "audit_logs" (
 ALTER TABLE "audit_logs" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
 CREATE INDEX "audit_logs_object_idx" ON "audit_logs" USING btree ("tenant_id","object_type","object_id","created_at");--> statement-breakpoint
 CREATE INDEX "audit_logs_outbox_event_idx" ON "audit_logs" USING btree ("tenant_id","outbox_event_id");--> statement-breakpoint
-CREATE INDEX "outbox_events_pending_idx" ON "outbox_events" USING btree ("created_at","id") WHERE "outbox_events"."published_at" IS NULL;--> statement-breakpoint
+CREATE INDEX "outbox_events_pending_idx" ON "outbox_events" USING btree ("tenant_id","created_at","id") WHERE "outbox_events"."published_at" IS NULL;--> statement-breakpoint
 CREATE POLICY "tenant_isolation" ON "audit_logs" AS PERMISSIVE FOR ALL TO public USING (tenant_id = current_setting('app.tenant_id')::uuid) WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid);--> statement-breakpoint
 CREATE POLICY "tenant_isolation" ON "outbox_events" AS PERMISSIVE FOR ALL TO public USING (tenant_id = current_setting('app.tenant_id')::uuid) WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid);--> statement-breakpoint
 -- ===== Hand-written below. FORCE applies the policies to the owner spa_migrator too.
@@ -63,15 +68,29 @@ ALTER TABLE "outbox_events" FORCE ROW LEVEL SECURITY;
 --> statement-breakpoint
 ALTER TABLE "audit_logs" FORCE ROW LEVEL SECURITY;
 --> statement-breakpoint
--- Explicit grants: SELECT (also needed by INSERT ... RETURNING) and INSERT only, on both tables.
--- audit_logs is append-only (invariant 8). outbox_events: delivery marking belongs to the relay
--- role of S0-08, so spa_app gets no UPDATE or DELETE "in advance". No TRUNCATE (it bypasses RLS),
--- REFERENCES or TRIGGER. The REVOKE is explicit (table and, implicitly, column privileges).
+-- Explicit grants: SELECT (also needed by INSERT ... RETURNING) on both tables, and INSERT per
+-- column, never UPDATE or DELETE. audit_logs is append-only (invariant 8). outbox_events: delivery
+-- marking belongs to the relay role of S0-08, so spa_app gets no UPDATE or DELETE "in advance". No
+-- TRUNCATE (it bypasses RLS), REFERENCES or TRIGGER. The REVOKE is explicit (table and, implicitly,
+-- column privileges).
+-- Server-set columns are left out of the INSERT grant, so spa_app cannot supply them (42501, even
+-- as an explicit DEFAULT) and their DEFAULT now() always applies: audit_logs.created_at (no
+-- backdating, and the partition key, so a row always lands in the partition of the current UTC
+-- month), outbox_events.created_at / updated_at and published_at (an event is always inserted
+-- pending). now() is the transaction timestamp, so an audit row and its outbox event written in the
+-- same transaction (AuditWriter, S0-07b) share it. Consequence: a Drizzle insert() names every
+-- column (DEFAULT for the omitted ones) and is denied on both tables; writers name their columns in
+-- SQL (the AuditWriter CTE). Column privileges are not copied to partitions.
 REVOKE ALL ON TABLE "audit_logs", "outbox_events" FROM PUBLIC;
 --> statement-breakpoint
-REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE "audit_logs", "outbox_events" FROM spa_app;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE "audit_logs", "outbox_events" FROM spa_app;
 --> statement-breakpoint
-GRANT SELECT, INSERT ON TABLE "audit_logs", "outbox_events" TO spa_app;
+GRANT SELECT ON TABLE "audit_logs", "outbox_events" TO spa_app;
+--> statement-breakpoint
+GRANT INSERT ("id", "tenant_id", "outbox_event_id", "actor_kind", "actor_id", "action", "object_type",
+	"object_id", "before", "after", "ip", "device", "request_id") ON TABLE "audit_logs" TO spa_app;
+--> statement-breakpoint
+GRANT INSERT ("id", "tenant_id", "event_type", "payload_version", "payload") ON TABLE "outbox_events" TO spa_app;
 --> statement-breakpoint
 -- Append-only guard for every role, the owner included (defense in depth over the REVOKE). Invoker
 -- rights (not SECURITY DEFINER), no WHEN clause: a no-op UPDATE fails too. The row trigger on the

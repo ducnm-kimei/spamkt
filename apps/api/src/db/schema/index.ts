@@ -185,8 +185,9 @@ const DOTTED_NAME = String.raw`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`;
 
 // Transactional outbox (CLAUDE.md invariant 8, S0-07). A domain event is inserted in the same
 // transaction as the change that caused it; the relay (S0-08) publishes committed rows and will be
-// the only writer of published_at. spa_app holds SELECT and INSERT only (migration 0003): no
-// UPDATE, DELETE or TRUNCATE. payload is a versioned JSON object that must be safe to publish:
+// the only writer of published_at. spa_app holds SELECT and a column INSERT grant without
+// created_at, updated_at and published_at (migration 0003): no UPDATE, DELETE or TRUNCATE, and
+// Drizzle insert() is denied (it names every column); writers name their columns in SQL. payload is a versioned JSON object that must be safe to publish:
 // never secrets, personal, clinical or message data (the audit writer of S0-07b builds it).
 export const outboxEvents = pgTable(
   'outbox_events',
@@ -204,9 +205,10 @@ export const outboxEvents = pgTable(
     check('outbox_events_payload_version_positive', sql`${t.payloadVersion} > 0`),
     check('outbox_events_payload_object', sql`jsonb_typeof(${t.payload}) = 'object'`),
     unique('outbox_events_tenant_id_id_key').on(t.tenantId, t.id),
-    // Relay scan of undelivered events, oldest first, across tenants (S0-08).
+    // Undelivered events of one tenant, oldest first: the relay (S0-08) polls per tenant inside
+    // withTenant, so the index leads with tenant_id like every other key.
     index('outbox_events_pending_idx')
-      .on(t.createdAt, t.id)
+      .on(t.tenantId, t.createdAt, t.id)
       .where(sql`${t.publishedAt} IS NULL`),
     foreignKey({
       name: 'outbox_events_tenant_fk',
@@ -218,8 +220,9 @@ export const outboxEvents = pgTable(
 ).enableRLS();
 
 // Audit log (CLAUDE.md invariant 8, tenant-data skill, S0-07). Append-only: no updated_at; spa_app
-// holds SELECT and INSERT only, and a trigger rejects UPDATE, DELETE and TRUNCATE for every role,
-// the owner included. Each row materializes one outbox event of the same tenant (outbox_event_id),
+// holds SELECT and a column INSERT grant without created_at (always the server's now(): no
+// backdating), and a trigger rejects UPDATE, DELETE and TRUNCATE for every role, the owner
+// included. Each row materializes one outbox event of the same tenant (id = outbox_event_id),
 // written in the original operation's transaction (AuditWriter, S0-07b). before/after hold only
 // whitelisted, sanitized fields; a sensitive field is recorded as the fixed marker 'đã thay đổi'.
 //
@@ -234,9 +237,7 @@ export const outboxEvents = pgTable(
 export const auditLogs = pgTable(
   'audit_logs',
   {
-    id: uuid('id')
-      .notNull()
-      .$defaultFn(() => uuidv7()),
+    id: uuid('id').notNull(), // = outbox_event_id (CHECK)
     tenantId: uuid('tenant_id').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     outboxEventId: uuid('outbox_event_id').notNull(),
@@ -254,6 +255,7 @@ export const auditLogs = pgTable(
   (t) => [
     // Tenant-leading and chronological: also serves "latest audit entries of the tenant".
     primaryKey({ name: 'audit_logs_pkey', columns: [t.tenantId, t.createdAt, t.id] }),
+    check('audit_logs_id_is_outbox_event', sql`${t.id} = ${t.outboxEventId}`),
     check('audit_logs_actor_kind', sql`${t.actorKind} IN ('user', 'system', 'gateway')`),
     check(
       'audit_logs_user_has_actor_id',

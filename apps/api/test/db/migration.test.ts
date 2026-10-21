@@ -5,7 +5,7 @@
 // short-lived connections of test/support/db.ts. The isolation suite is test/isolation.
 import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7, version as uuidVersion } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
@@ -50,18 +50,13 @@ describe('migrations 0000-0003: tenant tables', () => {
         wrappedIndexKeyEnc: randomBytes(64),
         indexKeyKcv: 'abcdef0123456789',
       });
-      const [event] = await tx
-        .insert(schema.outboxEvents)
-        .values({ tenantId, eventType: 'tenant.updated', payloadVersion: 1, payload: {} })
-        .returning();
-      await tx.insert(schema.auditLogs).values({
-        tenantId,
-        outboxEventId: event!.id,
-        actorKind: 'system',
-        action: 'tenant.updated',
-        objectType: 'tenant',
-        objectId: tenantId,
-      });
+      // Column INSERT grants only (no server-set columns), so not Drizzle insert(): see 0003.
+      const eventId = uuidv7();
+      await tx.execute(sql`INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
+        VALUES (${eventId}, ${tenantId}, 'tenant.updated', 1, '{}')`);
+      await tx.execute(sql`INSERT INTO audit_logs
+          (id, tenant_id, outbox_event_id, actor_kind, action, object_type, object_id)
+        VALUES (${eventId}, ${tenantId}, ${eventId}, 'system', 'tenant.updated', 'tenant', ${tenantId})`);
       return branch!.id;
     });
   });
@@ -130,23 +125,23 @@ describe('migrations 0000-0003: tenant tables', () => {
 
   // Table-level privileges. tenant_encryption_keys and tenant_index_keys: SELECT and INSERT only
   // (UPDATE is per column, below; no DELETE), owner decisions 20/10 on #39 and 1(a) on #79.
-  // outbox_events and audit_logs: SELECT and INSERT only (append-only audit; S0-07a).
+  // outbox_events and audit_logs: SELECT, plus INSERT per column (below; append-only audit, S0-07a).
   const CRUD = { SELECT: true, INSERT: true, UPDATE: true, DELETE: true };
   const EXPECTED_PRIVILEGES: Record<(typeof TABLES)[number], Record<string, boolean>> = {
     tenants: CRUD,
     branches: CRUD,
     tenant_encryption_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
     tenant_index_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
-    outbox_events: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
-    audit_logs: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
+    outbox_events: { SELECT: true, INSERT: false, UPDATE: false, DELETE: false },
+    audit_logs: { SELECT: true, INSERT: false, UPDATE: false, DELETE: false },
   };
   const EXPECTED_ACL: Record<(typeof TABLES)[number], string> = {
     tenants: 'DELETE,INSERT,SELECT,UPDATE',
     branches: 'DELETE,INSERT,SELECT,UPDATE',
     tenant_encryption_keys: 'INSERT,SELECT',
     tenant_index_keys: 'INSERT,SELECT',
-    outbox_events: 'INSERT,SELECT',
-    audit_logs: 'INSERT,SELECT',
+    outbox_events: 'SELECT',
+    audit_logs: 'SELECT',
   };
 
   it.each(TABLES)('%s: spa_app has the expected table privileges only', async (table) => {
@@ -184,7 +179,7 @@ describe('migrations 0000-0003: tenant tables', () => {
     expect(rows).toEqual([{ grantee: 'spa_app', privileges: EXPECTED_ACL[table] }]);
   });
 
-  it('column grants: spa_app may UPDATE only the rewrap columns of the two key tables', async () => {
+  it('column grants: rewrap UPDATE of the key tables; audit/outbox INSERT without server-set columns', async () => {
     const rows = await query(
       `SELECT c.relname || '.' || a.attname AS col,
               string_agg(e.privilege_type, ',' ORDER BY e.privilege_type) AS privileges
@@ -198,10 +193,32 @@ describe('migrations 0000-0003: tenant tables', () => {
         col: `${table}.${c}`,
         privileges: 'UPDATE',
       }));
-    expect(rows).toEqual([
-      ...rewrap('tenant_encryption_keys', 'wrapped_dek_enc'),
-      ...rewrap('tenant_index_keys', 'wrapped_index_key_enc'),
-    ]);
+    const insert = (table: string, columns: string[]) =>
+      columns.map((c) => ({ col: `${table}.${c}`, privileges: 'INSERT' }));
+    expect(rows).toEqual(
+      [
+        // No created_at (S0-07a review of #89): always the server's now(), no backdating.
+        ...insert('audit_logs', [
+          'action',
+          'actor_id',
+          'actor_kind',
+          'after',
+          'before',
+          'device',
+          'id',
+          'ip',
+          'object_id',
+          'object_type',
+          'outbox_event_id',
+          'request_id',
+          'tenant_id',
+        ]),
+        // No created_at, updated_at or published_at: an event is always inserted pending.
+        ...insert('outbox_events', ['event_type', 'id', 'payload', 'payload_version', 'tenant_id']),
+        ...rewrap('tenant_encryption_keys', 'wrapped_dek_enc'),
+        ...rewrap('tenant_index_keys', 'wrapped_index_key_enc'),
+      ].sort((x, y) => (x.col < y.col ? -1 : 1)),
+    );
   });
 
   it('tenant_encryption_keys as spa_app: no DELETE, no UPDATE of key_version, rewrap allowed', async () => {

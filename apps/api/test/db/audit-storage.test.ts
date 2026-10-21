@@ -4,8 +4,14 @@
 // which `make test` runs as spa_migrator in the migrate service; no migrator credential reaches
 // Vitest. Table-level ACL, FORCE RLS and no-context checks of both parents are in migration.test.ts.
 // spa_app can delete neither table's rows, so fixtures stay behind under random UUID v7 tenants that
-// RLS hides from every other tenant; no test assumes an empty table.
-import { eq, sql } from 'drizzle-orm';
+// RLS hides from every other tenant; no test assumes an empty table. spa_app's INSERT grant is per
+// column and leaves out the server-set columns (audit created_at; outbox created_at, updated_at,
+// published_at), so fixtures are written with insertRow, which names only the given columns:
+// Drizzle insert() names every column and is denied. Expected partitions are always derived from
+// the database (the row's created_at or now()), never from the test machine's clock; routing at UTC
+// month boundaries and the coverage of current month + 3 are proven as spa_migrator, which may set
+// created_at, in audit-owner.test.sql after re-running audit_logs_ensure_partitions().
+import { eq, SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
@@ -15,8 +21,8 @@ import { onFreshConnection, sqlState } from '../support/db.js';
 const query = (text: string, params?: unknown[]) => onFreshConnection((q) => q(text, params));
 const TENANT_EXPR = "(tenant_id = (current_setting('app.tenant_id'::text))::uuid)";
 
-/** First instant (UTC) of the month `offset` months after the current UTC month. */
-function utcMonth(offset: number, from = new Date()): Date {
+/** First instant (UTC) of the month `offset` months after the UTC month of `from`. */
+function utcMonth(offset: number, from: Date): Date {
   return new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + offset, 1));
 }
 const partitionName = (month: Date) =>
@@ -31,38 +37,58 @@ async function newTenant(): Promise<string> {
   return tenantId;
 }
 
-async function writeEvent(tx: Tx, tenantId: string, createdAt?: Date) {
-  const [event] = await tx
-    .insert(schema.outboxEvents)
-    .values({ tenantId, eventType: 'role.updated', payloadVersion: 1, payload: { v: 1 } })
-    .returning();
-  const [audit] = await tx
-    .insert(schema.auditLogs)
-    .values({
-      tenantId,
-      outboxEventId: event!.id,
-      actorKind: 'user',
-      actorId: uuidv7(),
-      action: 'role.updated',
-      objectType: 'role',
-      objectId: uuidv7(),
-      before: { name: 'Sale' },
-      after: { name: 'Sale cấp 2' },
-      ip: '203.0.113.7',
-      device: 'mobile',
-      requestId: uuidv7(),
-      ...(createdAt && { createdAt }),
-    })
-    .returning();
-  return { event: event!, audit: audit! };
+type Values = Record<string, unknown>;
+
+/** INSERT naming only the given (snake_case) columns; JSON values are passed as JSON text. */
+function insertRow(tx: Tx, table: 'audit_logs' | 'outbox_events', values: Values) {
+  const columns = Object.keys(values);
+  const params = columns.map((c) => {
+    const value = values[c];
+    if (value instanceof SQL || value instanceof Date || value === null) return value;
+    return typeof value === 'object' ? JSON.stringify(value) : value;
+  });
+  return tx.execute(
+    sql`INSERT INTO ${sql.identifier(table)} (${sql.join(
+      columns.map((c) => sql.identifier(c)),
+      sql`, `,
+    )}) VALUES (${sql.join(
+      params.map((v) => (v instanceof SQL ? v : sql`${v}`)),
+      sql`, `,
+    )})`,
+  );
 }
 
-/** The partition (tableoid) holding the audit row `id`, read through the parent. */
-async function partitionOf(tx: Tx, id: string): Promise<string> {
-  const { rows } = await tx.execute<{ part: string }>(
-    sql`SELECT tableoid::regclass::text AS part FROM audit_logs WHERE id = ${id}`,
-  );
-  return rows[0]!.part;
+const eventValues = (tenantId: string, id = uuidv7()): Values => ({
+  id,
+  tenant_id: tenantId,
+  event_type: 'role.updated',
+  payload_version: 1,
+  payload: { v: 1 },
+});
+
+/** One outbox event and its audit row (same id, as AuditWriter will write them), read back. */
+async function writeEvent(tx: Tx, tenantId: string, audit: Values = {}) {
+  const id = uuidv7();
+  await insertRow(tx, 'outbox_events', eventValues(tenantId, id));
+  await insertRow(tx, 'audit_logs', {
+    id,
+    tenant_id: tenantId,
+    outbox_event_id: id,
+    actor_kind: 'user',
+    actor_id: uuidv7(),
+    action: 'role.updated',
+    object_type: 'role',
+    object_id: uuidv7(),
+    before: { name: 'Sale' },
+    after: { name: 'Sale cấp 2' },
+    ip: '203.0.113.7',
+    device: 'mobile',
+    request_id: uuidv7(),
+    ...audit,
+  });
+  const [event] = await tx.select().from(schema.outboxEvents).where(eq(schema.outboxEvents.id, id));
+  const [row] = await tx.select().from(schema.auditLogs).where(eq(schema.auditLogs.id, id));
+  return { event: event!, audit: row! };
 }
 
 describe('audit storage (S0-07a)', () => {
@@ -89,7 +115,7 @@ describe('audit storage (S0-07a)', () => {
       expect(rows).toEqual([{ key: 'RANGE (created_at)', default_partition: 0 }]);
     });
 
-    it('partitions cover the current UTC month and the next three, with UTC month bounds', async () => {
+    it('every partition is bounded by exactly the UTC month its name says; months are contiguous', async () => {
       const rows = await onFreshConnection(async (q) => {
         await q("SET TimeZone = 'UTC'"); // deparse the bounds in UTC
         return q(
@@ -98,13 +124,19 @@ describe('audit storage (S0-07a)', () => {
             WHERE i.inhparent = 'public.audit_logs'::regclass ORDER BY 1`,
         );
       });
-      const bounds = new Map(rows.map((r) => [r.name, r.bound]));
-      for (const offset of [0, 1, 2, 3]) {
-        const month = utcMonth(offset);
-        expect(bounds.get(partitionName(month))).toBe(
-          `FOR VALUES FROM (${boundLiteral(month)}) TO (${boundLiteral(utcMonth(offset + 1))})`,
+      // Derived from what exists (current month + 3 at migrate time, possibly earlier months), so a
+      // database migrated in an earlier month passes; coverage of now() + 3 is in the SQL suite.
+      expect(rows.length).toBeGreaterThanOrEqual(4);
+      const months = rows.map((r) => {
+        const [, year, month] = /^audit_logs_y(\d{4})m(\d{2})$/.exec(r.name as string) ?? [];
+        return new Date(Date.UTC(Number(year), Number(month) - 1, 1));
+      });
+      months.forEach((month, i) => {
+        expect(rows[i]!.bound).toBe(
+          `FOR VALUES FROM (${boundLiteral(month)}) TO (${boundLiteral(utcMonth(1, month))})`,
         );
-      }
+        if (i > 0) expect(month).toEqual(utcMonth(1, months[i - 1]!));
+      });
     });
 
     it('every partition: owner spa_migrator, ENABLE + FORCE RLS, exact tenant policy, no grants', async () => {
@@ -251,76 +283,100 @@ describe('audit storage (S0-07a)', () => {
   });
 
   describe('spa_app writes', () => {
-    it('stores an outbox event and its audit row in the current UTC month partition', async () => {
-      const rows = await withTenant(tenantA, async (tx) => ({
-        audit: await tx.select().from(schema.auditLogs).where(eq(schema.auditLogs.id, a.audit.id)),
-        event: await tx
+    it('stores an outbox event and its audit row with server time, in the partition of now() (UTC)', async () => {
+      const rows = await withTenant(tenantA, async (tx) => {
+        const written = await writeEvent(tx, tenantA);
+        const { rows: server } = await tx.execute<Values>(sql`
+          SELECT l.tableoid::regclass::text AS part,
+                 'audit_logs_' || to_char(now() AT TIME ZONE 'UTC', '"y"YYYY"m"MM') AS expected,
+                 l.created_at = now() AND e.created_at = now() AND e.updated_at = now() AS server_time
+            FROM audit_logs l JOIN outbox_events e ON e.id = l.outbox_event_id
+           WHERE l.id = ${written.audit.id}`);
+        const audit = await tx
           .select()
-          .from(schema.outboxEvents)
-          .where(eq(schema.outboxEvents.id, a.event.id)),
-        part: await partitionOf(tx, a.audit.id),
-      }));
+          .from(schema.auditLogs)
+          .where(eq(schema.auditLogs.id, a.audit.id));
+        return { written, server, audit };
+      });
+      expect(rows.server).toHaveLength(1);
+      expect(rows.server[0]!.part).toBe(rows.server[0]!.expected);
+      expect(rows.server[0]!.server_time).toBe(true);
+      expect(rows.written.audit).toMatchObject({ outboxEventId: rows.written.event.id });
+      expect(rows.written.event.publishedAt).toBeNull();
       expect(rows.audit).toEqual([a.audit]);
-      expect(rows.audit[0]).toMatchObject({ outboxEventId: a.event.id, ip: '203.0.113.7' });
-      expect(rows.event).toEqual([a.event]);
-      expect(rows.event[0]!.publishedAt).toBeNull();
-      expect(rows.part).toBe(partitionName(utcMonth(0, a.audit.createdAt)));
+      expect(a.audit).toMatchObject({ outboxEventId: a.event.id, ip: '203.0.113.7' });
     });
 
-    it('routes by UTC month at the exact boundary, whatever the session time zone', async () => {
-      const next = utcMonth(1);
-      const lastOfThisMonth = new Date(next.getTime() - 1);
-      for (const timeZone of ['UTC', 'Asia/Ho_Chi_Minh', 'America/Los_Angeles']) {
-        const parts = await withTenant(tenantA, async (tx) => {
-          await tx.execute(sql`SELECT set_config('TimeZone', ${timeZone}, true)`);
-          const before = await writeEvent(tx, tenantA, lastOfThisMonth);
-          const after = await writeEvent(tx, tenantA, next);
-          return [await partitionOf(tx, before.audit.id), await partitionOf(tx, after.audit.id)];
-        });
-        expect(parts).toEqual([partitionName(utcMonth(0)), partitionName(next)]);
-      }
-    });
-
-    it('rejects a row outside the created months and rolls back the whole transaction', async () => {
+    // Review of #89: spa_app must not backdate an audit row into an earlier partition (or forge its
+    // time), nor insert an outbox event as already published. Each case also rolls back the outbox
+    // event written earlier in the same transaction.
+    it.each([
+      ['audit_logs.created_at (now)', 'audit_logs', { created_at: new Date() }],
+      ['audit_logs.created_at (backdated)', 'audit_logs', { created_at: new Date('2026-01-01') }],
+      ['audit_logs.created_at (DEFAULT)', 'audit_logs', { created_at: sql`DEFAULT` }],
+      ['outbox_events.published_at', 'outbox_events', { published_at: new Date() }],
+      ['outbox_events.created_at', 'outbox_events', { created_at: new Date('2026-01-01') }],
+      ['outbox_events.updated_at', 'outbox_events', { updated_at: new Date() }],
+    ] as const)('spa_app cannot supply %s (42501)', async (_name, table, extra) => {
       const marker = uuidv7();
-      for (const createdAt of [utcMonth(120), new Date('2000-01-01T00:00:00Z')]) {
-        const attempt = withTenant(tenantA, async (tx) => {
-          await tx.insert(schema.outboxEvents).values({
-            id: marker,
-            tenantId: tenantA,
-            eventType: 'role.updated',
-            payloadVersion: 1,
-            payload: {},
-          });
-          await writeEvent(tx, tenantA, createdAt);
-        });
-        expect(await sqlState(attempt)).toBe('23514'); // no partition of relation found for row
-      }
+      const attempt = withTenant(tenantA, async (tx) => {
+        await insertRow(tx, 'outbox_events', eventValues(tenantA, marker));
+        if (table === 'outbox_events') {
+          await insertRow(tx, table, { ...eventValues(tenantA), ...extra });
+        } else {
+          await writeEvent(tx, tenantA, extra);
+        }
+      });
+      expect(await sqlState(attempt)).toBe('42501');
       const left = await withTenant(tenantA, (tx) =>
         tx.select().from(schema.outboxEvents).where(eq(schema.outboxEvents.id, marker)),
       );
       expect(left).toEqual([]);
     });
 
+    it('Drizzle insert() is denied on both tables (it names every column, server-set ones too)', async () => {
+      const event = withTenant(tenantA, (tx) =>
+        tx
+          .insert(schema.outboxEvents)
+          .values({ tenantId: tenantA, eventType: 'role.updated', payloadVersion: 1, payload: {} }),
+      );
+      expect(await sqlState(event)).toBe('42501');
+      const audit = withTenant(tenantA, (tx) =>
+        tx.insert(schema.auditLogs).values({
+          id: a.event.id,
+          tenantId: tenantA,
+          outboxEventId: a.event.id,
+          actorKind: 'system',
+          action: 'role.updated',
+          objectType: 'role',
+        }),
+      );
+      expect(await sqlState(audit)).toBe('42501');
+    });
+
     it('rejects malformed rows (CHECK constraints)', async () => {
-      const base = { tenantId: tenantA, outboxEventId: a.event.id, objectType: 'role' };
-      const bad: Partial<typeof schema.auditLogs.$inferInsert>[] = [
-        { actorKind: 'admin', action: 'role.updated' },
-        { actorKind: 'user', action: 'role.updated' }, // a user actor needs actor_id
-        { actorKind: 'system', action: 'Role Updated' },
-        { actorKind: 'system', action: 'role.updated', before: ['x'] },
-        { actorKind: 'system', action: 'role.updated', device: 'Mozilla/5.0 (iPhone)' },
+      const bad: Values[] = [
+        { actor_kind: 'admin', action: 'role.updated' },
+        { actor_kind: 'user', action: 'role.updated' }, // a user actor needs actor_id
+        { actor_kind: 'system', action: 'Role Updated' },
+        { actor_kind: 'system', action: 'role.updated', before: ['x'] },
+        { actor_kind: 'system', action: 'role.updated', device: 'Mozilla/5.0 (iPhone)' },
+        { actor_kind: 'system', action: 'role.updated', id: uuidv7() }, // id <> outbox_event_id
       ];
       for (const values of bad) {
         const insert = withTenant(tenantA, (tx) =>
-          tx.insert(schema.auditLogs).values({ ...base, actorKind: '', action: '', ...values }),
+          insertRow(tx, 'audit_logs', {
+            id: a.event.id,
+            tenant_id: tenantA,
+            outbox_event_id: a.event.id,
+            object_type: 'role',
+            ...values,
+          }),
         );
         expect(await sqlState(insert)).toBe('23514');
       }
       const event = withTenant(tenantA, (tx) =>
-        tx
-          .insert(schema.outboxEvents)
-          .values({ tenantId: tenantA, eventType: 'x', payloadVersion: 1, payload: [] }),
+        insertRow(tx, 'outbox_events', { ...eventValues(tenantA), event_type: 'x', payload: [] }),
       );
       expect(await sqlState(event)).toBe('23514');
     });
@@ -391,18 +447,17 @@ describe('audit storage (S0-07a)', () => {
 
     it("tenant B cannot write rows with tenant A's tenant_id (WITH CHECK)", async () => {
       const event = withTenant(tenantB, (tx) =>
-        tx
-          .insert(schema.outboxEvents)
-          .values({ tenantId: tenantA, eventType: 'role.updated', payloadVersion: 1, payload: {} }),
+        insertRow(tx, 'outbox_events', eventValues(tenantA)),
       );
       expect(await sqlState(event)).toBe('42501');
       const audit = withTenant(tenantB, (tx) =>
-        tx.insert(schema.auditLogs).values({
-          tenantId: tenantA,
-          outboxEventId: a.event.id,
-          actorKind: 'system',
+        insertRow(tx, 'audit_logs', {
+          id: a.event.id,
+          tenant_id: tenantA,
+          outbox_event_id: a.event.id,
+          actor_kind: 'system',
           action: 'role.updated',
-          objectType: 'role',
+          object_type: 'role',
         }),
       );
       expect(await sqlState(audit)).toBe('42501');
@@ -410,12 +465,13 @@ describe('audit storage (S0-07a)', () => {
 
     it("tenant B cannot reference tenant A's outbox event (tenant-qualified FK)", async () => {
       const audit = withTenant(tenantB, (tx) =>
-        tx.insert(schema.auditLogs).values({
-          tenantId: tenantB,
-          outboxEventId: a.event.id,
-          actorKind: 'system',
+        insertRow(tx, 'audit_logs', {
+          id: a.event.id,
+          tenant_id: tenantB,
+          outbox_event_id: a.event.id,
+          actor_kind: 'system',
           action: 'role.updated',
-          objectType: 'role',
+          object_type: 'role',
         }),
       );
       expect(await sqlState(audit)).toBe('23503');
