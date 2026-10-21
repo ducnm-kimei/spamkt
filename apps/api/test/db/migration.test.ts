@@ -107,8 +107,8 @@ describe('migrations 0000-0002: tenant tables', () => {
     ]);
   });
 
-  // Table-level privileges. tenant_encryption_keys: SELECT and INSERT only (UPDATE is per column,
-  // below; no DELETE), owner decision 20/10 on #39.
+  // Table-level privileges. tenant_encryption_keys and tenant_index_keys: SELECT and INSERT only
+  // (UPDATE is per column, below; no DELETE), owner decisions 20/10 on #39 and 1(a) on #79.
   const CRUD = { SELECT: true, INSERT: true, UPDATE: true, DELETE: true };
   const EXPECTED_PRIVILEGES: Record<(typeof TABLES)[number], Record<string, boolean>> = {
     tenants: CRUD,
@@ -158,7 +158,7 @@ describe('migrations 0000-0002: tenant tables', () => {
     expect(rows).toEqual([{ grantee: 'spa_app', privileges: EXPECTED_ACL[table] }]);
   });
 
-  it('column grants: spa_app may UPDATE only the rewrap columns of tenant_encryption_keys', async () => {
+  it('column grants: spa_app may UPDATE only the rewrap columns of the two key tables', async () => {
     const rows = await query(
       `SELECT c.relname || '.' || a.attname AS col,
               string_agg(e.privilege_type, ',' ORDER BY e.privilege_type) AS privileges
@@ -167,12 +167,15 @@ describe('migrations 0000-0002: tenant tables', () => {
           AND e.grantee = 'spa_app'::regrole
         GROUP BY 1 ORDER BY 1`,
     );
-    expect(rows).toEqual(
-      ['master_key_kcv', 'master_key_version', 'updated_at', 'wrapped_dek_enc'].map((c) => ({
-        col: `tenant_encryption_keys.${c}`,
+    const rewrap = (table: string, wrapped: string) =>
+      ['master_key_kcv', 'master_key_version', 'updated_at', wrapped].map((c) => ({
+        col: `${table}.${c}`,
         privileges: 'UPDATE',
-      })),
-    );
+      }));
+    expect(rows).toEqual([
+      ...rewrap('tenant_encryption_keys', 'wrapped_dek_enc'),
+      ...rewrap('tenant_index_keys', 'wrapped_index_key_enc'),
+    ]);
   });
 
   it('tenant_encryption_keys as spa_app: no DELETE, no UPDATE of key_version, rewrap allowed', async () => {
@@ -231,51 +234,80 @@ describe('migrations 0000-0002: tenant tables', () => {
     expect(trigger!.body).toMatch(/RAISE EXCEPTION/);
   });
 
-  it('tenant_index_keys: a trigger rejects UPDATE, DELETE and TRUNCATE, for every role', async () => {
+  it('tenant_index_keys: a trigger rejects any change of the key identity, for every role', async () => {
     const rows = await query(
       `SELECT t.tgname, t.tgenabled, p.proname, p.prosecdef, pg_get_triggerdef(t.oid) AS def
          FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
-        WHERE t.tgrelid = 'public.tenant_index_keys'::regclass AND NOT t.tgisinternal
-        ORDER BY t.tgname`,
+        WHERE t.tgrelid = 'public.tenant_index_keys'::regclass AND NOT t.tgisinternal`,
     );
-    const fn = { tgenabled: 'O', proname: 'tenant_index_keys_immutable', prosecdef: false };
+    // UPDATE only: no DELETE or TRUNCATE trigger, so the owner can still remove a tenant's key.
     expect(rows).toEqual([
       {
-        ...fn,
-        tgname: 'tenant_index_keys_immutable',
+        tgname: 'tenant_index_keys_identity_immutable',
+        tgenabled: 'O',
+        proname: 'tenant_index_keys_identity_immutable',
+        prosecdef: false,
         def: expect.stringMatching(
-          /BEFORE DELETE OR UPDATE ON public\.tenant_index_keys FOR EACH ROW EXECUTE FUNCTION/,
-        ) as unknown,
-      },
-      {
-        ...fn,
-        tgname: 'tenant_index_keys_no_truncate',
-        def: expect.stringMatching(
-          /BEFORE TRUNCATE ON public\.tenant_index_keys FOR EACH STATEMENT EXECUTE FUNCTION/,
+          /^CREATE TRIGGER \S+ BEFORE UPDATE ON public\.tenant_index_keys FOR EACH ROW WHEN /,
         ) as unknown,
       },
     ]);
+    const def = (rows[0] as { def: string }).def;
+    for (const column of ['id', 'tenant_id', 'index_key_kcv', 'created_at']) {
+      expect(def).toContain(`(new.${column} IS DISTINCT FROM old.${column})`);
+    }
   });
 
-  it('tenant_index_keys as spa_app: no UPDATE (any column), no DELETE, no TRUNCATE', async () => {
+  it('tenant_index_keys as spa_app: rewrap allowed; no identity change, DELETE or TRUNCATE', async () => {
     const own = eq(schema.tenantIndexKeys.tenantId, tenantId);
+    const [before] = await withTenant(tenantId, (tx) =>
+      tx.select().from(schema.tenantIndexKeys).where(own),
+    );
     // Thunks, run one at a time: an eagerly created rejected promise would be unhandled meanwhile.
     const attempts = [
       () =>
         withTenant(tenantId, (tx) =>
-          tx
-            .update(schema.tenantIndexKeys)
-            .set({ wrappedIndexKeyEnc: randomBytes(64) })
-            .where(own),
+          tx.update(schema.tenantIndexKeys).set({ indexKeyKcv: 'fedcba9876543210' }).where(own),
         ),
       () =>
         withTenant(tenantId, (tx) =>
-          tx.update(schema.tenantIndexKeys).set({ updatedAt: new Date() }).where(own),
+          tx.update(schema.tenantIndexKeys).set({ id: uuidv7() }).where(own),
+        ),
+      () =>
+        withTenant(tenantId, (tx) =>
+          tx
+            .update(schema.tenantIndexKeys)
+            .set({ createdAt: new Date(0) })
+            .where(own),
         ),
       () => withTenant(tenantId, (tx) => tx.delete(schema.tenantIndexKeys).where(own)),
       () => query('TRUNCATE tenant_index_keys'),
     ];
     for (const attempt of attempts) expect(await sqlState(attempt())).toBe('42501');
+
+    const wrapped = randomBytes(64);
+    const rewrapped = await withTenant(tenantId, (tx) =>
+      tx
+        .update(schema.tenantIndexKeys)
+        .set({
+          wrappedIndexKeyEnc: wrapped,
+          masterKeyVersion: 2,
+          masterKeyKcv: 'fedcba9876543210',
+          updatedAt: new Date(),
+        })
+        .where(own)
+        .returning({ id: schema.tenantIndexKeys.id }),
+    );
+    expect(rewrapped).toEqual([{ id: before!.id }]);
+    const [after] = await withTenant(tenantId, (tx) =>
+      tx.select().from(schema.tenantIndexKeys).where(own),
+    );
+    expect(after!.wrappedIndexKeyEnc.equals(wrapped)).toBe(true);
+    expect(after).toMatchObject({
+      masterKeyVersion: 2,
+      indexKeyKcv: before!.indexKeyKcv, // a rewrap leaves the index key check value as written
+      createdAt: before!.createdAt,
+    });
   });
 
   it('tenant_index_keys: one key per tenant, tenant-leading keys and composite FK', async () => {

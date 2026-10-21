@@ -28,22 +28,27 @@ CREATE POLICY "tenant_isolation" ON "tenant_index_keys" AS PERMISSIVE FOR ALL TO
 -- transaction, so the table never exists without its protections.
 ALTER TABLE "tenant_index_keys" FORCE ROW LEVEL SECURITY;
 --> statement-breakpoint
--- Explicit per-table grant, nothing else: SELECT and INSERT. A tenant's index key is written once
--- and never replaced (a new key would change every stored blind index of the tenant), so spa_app
--- gets no UPDATE (not even per column: unlike DEKs there is no in-place rewrap; a historical master
--- key is retained instead), no DELETE, no TRUNCATE (it bypasses RLS), REFERENCES or TRIGGER. The
--- REVOKE is explicit so a reader does not have to know that nothing was granted before.
+-- Explicit per-table grant, same as tenant_encryption_keys (owner decision 1(a) on #79, mirroring
+-- #39): SELECT and INSERT, plus UPDATE of the rewrap columns only, so a master-key change job can
+-- rewrap the index key in place. No UPDATE of id, tenant_id, index_key_kcv or created_at: the index
+-- key itself is never replaced (a new key would change every stored blind index of the tenant). No
+-- DELETE: removing the key makes every blind index of the tenant unusable. No TRUNCATE (it bypasses
+-- RLS), REFERENCES or TRIGGER. The REVOKE is explicit so a reader does not have to know that nothing
+-- was granted before.
 REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE "tenant_index_keys" FROM spa_app;
 --> statement-breakpoint
 GRANT SELECT, INSERT ON TABLE "tenant_index_keys" TO spa_app;
 --> statement-breakpoint
--- Immutable for every role, the owner included (defense in depth over the grant, same pattern as
--- tenant_encryption_keys.dek_kcv in 0001). Not SECURITY DEFINER.
-CREATE FUNCTION "tenant_index_keys_immutable"() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN RAISE EXCEPTION 'tenant_index_keys rows are immutable' USING ERRCODE = '42501'; END $$;
+GRANT UPDATE ("wrapped_index_key_enc", "master_key_version", "master_key_kcv", "updated_at") ON TABLE "tenant_index_keys" TO spa_app;
 --> statement-breakpoint
-CREATE TRIGGER "tenant_index_keys_immutable" BEFORE UPDATE OR DELETE ON "tenant_index_keys" FOR EACH ROW
-	EXECUTE FUNCTION "tenant_index_keys_immutable"();
+-- The identity of the key (id, tenant_id, index_key_kcv, created_at) is immutable for every role,
+-- the owner included (defense in depth over the grant, same pattern as dek_kcv in 0001). Only
+-- UPDATE is guarded: the owner (spa_migrator) can still DELETE a row, e.g. before deleting its
+-- tenant, as with tenant_encryption_keys. Not SECURITY DEFINER.
+CREATE FUNCTION "tenant_index_keys_identity_immutable"() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'tenant_index_keys identity columns are immutable' USING ERRCODE = '42501'; END $$;
 --> statement-breakpoint
-CREATE TRIGGER "tenant_index_keys_no_truncate" BEFORE TRUNCATE ON "tenant_index_keys" FOR EACH STATEMENT
-	EXECUTE FUNCTION "tenant_index_keys_immutable"();
+CREATE TRIGGER "tenant_index_keys_identity_immutable" BEFORE UPDATE ON "tenant_index_keys" FOR EACH ROW
+	WHEN (NEW."id" IS DISTINCT FROM OLD."id" OR NEW."tenant_id" IS DISTINCT FROM OLD."tenant_id"
+		OR NEW."index_key_kcv" IS DISTINCT FROM OLD."index_key_kcv" OR NEW."created_at" IS DISTINCT FROM OLD."created_at")
+	EXECUTE FUNCTION "tenant_index_keys_identity_immutable"();

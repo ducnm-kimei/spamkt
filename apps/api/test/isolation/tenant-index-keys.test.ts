@@ -12,7 +12,7 @@
 // no endpoint, permission or Scope.
 import { randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
-import { eq, sql } from 'drizzle-orm';
+import { eq, or, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -127,15 +127,21 @@ function holdOpen<T>(tenantId: string, take: (tx: Tx) => Promise<T>) {
   return { taken: Promise.race([signalled, ended]), release, done };
 }
 
-/** Polls pg_locks until some backend waits for a tenant key lock; fails after 5 s. */
-async function waitForUngrantedKeyLock(): Promise<void> {
+/**
+ * Polls pg_locks until some backend waits for the key lock of `tenantId` (the two-int4 advisory
+ * lock of lockTenant: classid = namespace, objid = hashtext(id) as unsigned, objsubid = 2), so a
+ * key lock awaited by another test file running in parallel cannot end the wait early. Fails
+ * after 5 s.
+ */
+async function waitForUngrantedKeyLock(tenantId: string): Promise<void> {
   const deadline = Date.now() + 5_000;
   await onFreshConnection(async (query) => {
     for (;;) {
       const [row] = await query(
         `SELECT count(*)::int AS n FROM pg_locks
-          WHERE locktype = 'advisory' AND classid = $1 AND NOT granted`,
-        [ADVISORY_LOCK_NAMESPACE.TENANT_KEY_VERSION],
+          WHERE locktype = 'advisory' AND classid = $1 AND objsubid = 2
+            AND objid::bigint = (hashtext($2)::bigint & 4294967295) AND NOT granted`,
+        [ADVISORY_LOCK_NAMESPACE.TENANT_KEY_VERSION, tenantId],
       );
       if ((row!.n as number) > 0) return;
       if (Date.now() > deadline) throw new Error('no transaction waited for the key lock');
@@ -166,6 +172,29 @@ describe('index keys: own tenant', () => {
     expect(second).toEqual({ key: first.key, created: false });
     expect(again).not.toHaveBeenCalled();
     expect(await withTenant(a, (tx) => repo.findIndexKey(tx, a.toUpperCase()))).toEqual(first.key);
+  });
+
+  it('ensureIndexKey with an existing key reads only: no key lock, no build, READ ONLY works', async () => {
+    const a = await tenantWithIndexKey('Spa A');
+    const build = vi.fn(material);
+    const seen = await readOnly(a, async (tx) => {
+      const { key, created } = await repo.ensureIndexKey(tx, a, build);
+      return { tenantId: key.tenantId, created, locks: (await keyLocks(tx)).rows[0]!.n };
+    });
+    expect(seen).toEqual({ tenantId: a, created: false, locks: 0 });
+    expect(build).not.toHaveBeenCalled();
+    // Not blocked by a transaction holding the tenant's key lock either.
+    const holder = holdOpen(a, (tx) => repo.lockTenant(tx, a));
+    try {
+      await holder.taken;
+      const timeout = new Promise<'blocked'>((resolve) => setTimeout(resolve, 2_000, 'blocked'));
+      const ensure = withTenant(a, (tx) => repo.ensureIndexKey(tx, a, build));
+      expect(await Promise.race([ensure, timeout])).toMatchObject({ created: false });
+    } finally {
+      holder.release();
+      await holder.done;
+    }
+    expect(build).not.toHaveBeenCalled();
   });
 
   it('findIndexKey never locks or writes: READ ONLY works and a held key lock does not block', async () => {
@@ -297,7 +326,7 @@ describe('index keys: concurrency', () => {
     try {
       first = await holder.taken;
       second = withTenant(a, (tx) => repo.ensureIndexKey(tx, a, build));
-      await waitForUngrantedKeyLock(); // second waits on the lock the creator still holds
+      await waitForUngrantedKeyLock(a); // second waits on the lock the creator still holds
     } finally {
       holder.release();
       await holder.done;
@@ -360,16 +389,20 @@ describe('index keys: tenant A cannot touch tenant B', () => {
           }),
         ),
       () =>
-        withTenant(a, (tx) =>
-          tx
-            .update(tenantIndexKeys)
-            .set({ wrappedIndexKeyEnc: Buffer.from('hacked') })
-            .where(eq(tenantIndexKeys.tenantId, b)),
-        ),
-      () =>
         withTenant(a, (tx) => tx.delete(tenantIndexKeys).where(eq(tenantIndexKeys.tenantId, b))),
     ];
     for (const attempt of attempts) expect(await sqlState(attempt())).toBe(DENIED);
+    // spa_app may UPDATE the rewrap columns (owner decision 1(a) on #79), but RLS hides B's row:
+    // the rewrap matches nothing, by tenant_id or by id.
+    const bId = (await withTenant(b, (tx) => repo.findIndexKey(tx, b)))!.id;
+    const rewrapped = await withTenant(a, (tx) =>
+      tx
+        .update(tenantIndexKeys)
+        .set({ wrappedIndexKeyEnc: Buffer.from('hacked'), masterKeyVersion: 9 })
+        .where(or(eq(tenantIndexKeys.tenantId, b), eq(tenantIndexKeys.id, bId)))
+        .returning({ id: tenantIndexKeys.id }),
+    );
+    expect(rewrapped).toEqual([]);
     expect(await storedKeyOf(b)).toBe(before);
     expect(await storedKeyOf(a)).toBeUndefined();
   });

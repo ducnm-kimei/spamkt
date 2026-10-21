@@ -254,22 +254,24 @@ export class TenantKeyRepository {
   }
 
   /**
-   * Returns the tenant's index key, creating it first when there is none. Takes the same tenant
-   * lock as appendVersion, then rereads in a statement after the lock (under READ COMMITTED it sees
-   * a key committed while this call waited). An existing key always wins: `build` is not called
-   * and its material never replaces the stored one (the table is immutable anyway). Otherwise
-   * `build` runs under the lock, so it must not call a KeyProvider/KMS; a rejection propagates and
-   * nothing is inserted. `created` tells which case happened. Errors as in appendVersion.
+   * Returns the tenant's index key, creating it first when there is none. Reads first without the
+   * lock (as findIndexKey), so when the key exists it takes no lock, never calls `build` and never
+   * needs the master key. Only when it is missing does it take the same tenant lock as
+   * appendVersion and reread in a statement after the lock (under READ COMMITTED it sees a key
+   * committed while this call waited). An existing key always wins: its material is never replaced
+   * by `build`'s. Otherwise `build` runs under the lock, so it must not call a KeyProvider/KMS; a
+   * rejection propagates and nothing is inserted. `created` tells which case happened. Errors as in
+   * appendVersion.
    */
   async ensureIndexKey(
     tx: Tx,
     tenantId: string,
     build: () => Promise<WrappedIndexKeyMaterial>,
   ): Promise<{ key: TenantIndexKeyRecord; created: boolean }> {
+    const found = await this.findIndexKey(tx, tenantId);
+    if (found) return { key: found, created: false };
     const id = await this.lockTenant(tx, tenantId);
-    const [existing] = await query(() =>
-      tx.select(indexColumns).from(tenantIndexKeys).where(eq(tenantIndexKeys.tenantId, id)),
-    );
+    const existing = await this.findIndexKey(tx, id);
     if (existing) return { key: existing, created: false };
     const material = indexMaterialSchema.safeParse(await build());
     if (!material.success) throw new TenantKeyError('TENANT_KEY_INVALID_MATERIAL');
