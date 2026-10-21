@@ -89,15 +89,18 @@ BEGIN
   IF bad IS NOT NULL THEN
     RAISE EXCEPTION '% owns database objects; reassign them to spa_migrator by hand', bad;
   END IF;
-  SELECT string_agg(pg_get_userbyid(r) || ': ' || nspname, ', ') INTO bad
-  FROM pg_namespace, unnest(low) AS r
-  WHERE nspname NOT IN ('pg_catalog', 'information_schema') AND nspname NOT LIKE 'pg\_toast%'
-    AND nspname NOT LIKE 'pg\_temp%' AND has_schema_privilege(r, oid, 'CREATE');
-  IF bad IS NOT NULL OR EXISTS (SELECT 1 FROM unnest(low) AS r
-       WHERE has_database_privilege(r, current_database(), 'CREATE')
-          OR has_database_privilege(r, current_database(), 'TEMPORARY')) THEN
-    RAISE EXCEPTION 'spa_app or spa_relay can still create objects (schemas: %); revoke by hand',
-      coalesce(bad, '-');
+  -- Each offender is named with its role: "spa_relay: schema public", "spa_app: database CREATE".
+  SELECT string_agg(e, ', ') INTO bad FROM (
+    SELECT pg_get_userbyid(r) || ': schema ' || nspname AS e
+    FROM pg_namespace, unnest(low) AS r
+    WHERE nspname NOT IN ('pg_catalog', 'information_schema') AND nspname NOT LIKE 'pg\_toast%'
+      AND nspname NOT LIKE 'pg\_temp%' AND has_schema_privilege(r, oid, 'CREATE')
+    UNION ALL
+    SELECT pg_get_userbyid(r) || ': database ' || p
+    FROM unnest(low) AS r, unnest(ARRAY['CREATE', 'TEMPORARY']) AS p
+    WHERE has_database_privilege(r, current_database(), p)) AS offenders;
+  IF bad IS NOT NULL THEN
+    RAISE EXCEPTION 'application roles can still create objects (%); revoke by hand', bad;
   END IF;
   -- Default privileges must never hand anything to spa_app or spa_relay, nor tables/sequences/
   -- functions that spa_migrator creates to PUBLIC: every grant is explicit, per object, in a migration.

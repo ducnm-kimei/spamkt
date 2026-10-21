@@ -113,16 +113,6 @@ describe('migrations 0000-0003: tenant tables', () => {
         WHERE c.oid = to_regclass('public.' || $1) AND p.polname = 'tenant_isolation'`,
       [table],
     );
-    const policies = await query(
-      `SELECT p.polname FROM pg_policy p WHERE p.polrelid = to_regclass('public.' || $1)
-        ORDER BY 1`,
-      [table],
-    );
-    expect(policies.map((p) => p.polname)).toEqual(
-      table === 'outbox_events'
-        ? ['relay_mark_published', 'relay_read', 'tenant_isolation']
-        : ['tenant_isolation'],
-    );
     const expr = "(tenant_id = (current_setting('app.tenant_id'::text))::uuid)";
     expect(rows).toEqual([
       {

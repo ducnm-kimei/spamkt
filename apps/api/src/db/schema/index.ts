@@ -54,20 +54,29 @@ const tenantIsolation = (to: 'public' | ('spa_app' | 'spa_migrator')[] = 'public
   });
 };
 
-// The one documented exception to withTenant (tenant-data skill, architecture §4): spa_relay reads
-// pending outbox events of every tenant and marks them published, nothing else (migration 0006).
-// Its grants are SELECT and UPDATE (published_at) on outbox_events only. These policies apply to
-// spa_relay alone, and the tenant policy no longer applies to it: a PUBLIC tenant expression would
-// fail without app.tenant_id (42704) even when OR-ed with `true`.
+// The one documented exception to withTenant (CLAUDE.md invariant 1, tenant-data skill,
+// architecture §4): spa_relay reads pending outbox events of every tenant and marks them published,
+// nothing else (migration 0006). Its grants are SELECT and UPDATE (published_at) on outbox_events
+// only. These policies apply to spa_relay alone, and the tenant policy no longer applies to it: a
+// PUBLIC tenant expression would fail without app.tenant_id (42704) even when OR-ed with `true`.
 const relayPolicies = () => [
-  pgPolicy('relay_read', { as: 'permissive', for: 'select', to: 'spa_relay', using: sql`true` }),
-  // Only a pending row may be updated, and only into a published one: no un-publish, no re-mark.
+  // Pending rows, plus rows published in the last day (enough for UPDATE ... RETURNING and for
+  // checking a mark); older published history stays out of the relay's sight.
+  pgPolicy('relay_read', {
+    as: 'permissive',
+    for: 'select',
+    to: 'spa_relay',
+    using: sql`published_at IS NULL OR published_at > now() - interval '1 day'`,
+  }),
+  // Only a pending row may be updated, and only into a published one with a plausible timestamp:
+  // not before the event was written, at most a minute ahead of the server clock (no -infinity, no
+  // far future). No un-publish, no re-mark.
   pgPolicy('relay_mark_published', {
     as: 'permissive',
     for: 'update',
     to: 'spa_relay',
     using: sql`published_at IS NULL`,
-    withCheck: sql`published_at IS NOT NULL`,
+    withCheck: sql`published_at IS NOT NULL AND published_at >= created_at AND published_at <= now() + interval '1 minute'`,
   }),
 ];
 
@@ -225,10 +234,14 @@ export const outboxEvents = pgTable(
     check('outbox_events_payload_version_positive', sql`${t.payloadVersion} > 0`),
     check('outbox_events_payload_object', sql`jsonb_typeof(${t.payload}) = 'object'`),
     unique('outbox_events_tenant_id_id_key').on(t.tenantId, t.id),
-    // Undelivered events, oldest first per tenant. The relay (S0-08) claims batches across tenants
-    // ordered by (tenant_id, created_at, id), which this partial index serves as is.
+    // Undelivered events of one tenant, oldest first: per-tenant polling inside withTenant (spa_app).
     index('outbox_events_pending_idx')
       .on(t.tenantId, t.createdAt, t.id)
+      .where(sql`${t.publishedAt} IS NULL`),
+    // Undelivered events of every tenant, oldest first: the relay (S0-08, spa_relay) claims batches
+    // across tenants ordered by (created_at, id), so no tenant waits behind another's backlog.
+    index('outbox_events_relay_claim_idx')
+      .on(t.createdAt, t.id)
       .where(sql`${t.publishedAt} IS NULL`),
     foreignKey({
       name: 'outbox_events_tenant_fk',

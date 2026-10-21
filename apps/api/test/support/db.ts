@@ -8,9 +8,9 @@
 import pg from 'pg';
 import { vi } from 'vitest';
 import {
-  type DatabaseConfig,
   loadAppDatabaseConfig,
   loadRelayDatabaseConfig,
+  type RelayDatabaseConfig,
 } from '../../src/platform/config/database.js';
 import { sqlStateOf } from '../../src/platform/db/index.js';
 
@@ -23,12 +23,15 @@ export function onFreshConnection<T>(steps: (query: Query) => Promise<T>): Promi
 }
 
 /** Runs `steps` on one fresh spa_relay connection (never sets a tenant), then closes it. */
-export function onRelayConnection<T>(steps: (query: Query) => Promise<T>): Promise<T> {
-  return onConnection(loadRelayDatabaseConfig(), steps);
+export function onRelayConnection<T>(
+  steps: (query: Query) => Promise<T>,
+  config: RelayDatabaseConfig = loadRelayDatabaseConfig(),
+): Promise<T> {
+  return onConnection(config, steps);
 }
 
 async function onConnection<T>(
-  config: DatabaseConfig,
+  config: pg.ClientConfig,
   steps: (query: Query) => Promise<T>,
 ): Promise<T> {
   const client = new pg.Client(config);

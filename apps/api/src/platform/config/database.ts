@@ -98,15 +98,20 @@ export function loadMigratorDatabaseConfig(env: Env = process.env): DatabaseConf
   };
 }
 
-/**
- * spa_relay connection settings. The password is a non-enumerable property: drivers read it, but
- * JSON.stringify, object spread and util.inspect (a logged config) leave it out.
- */
-export function loadRelayDatabaseConfig(env: Env = process.env): DatabaseConfig {
+/** spa_relay settings: the password is a function (like ApiDatabaseConfig), so JSON, util.inspect,
+ * logs and spread copies never contain it, yet a copy still connects (pg accepts a password function). */
+export interface RelayDatabaseConfig extends Omit<DatabaseConfig, 'password'> {
+  readonly password: () => string;
+}
+
+export function loadRelayDatabaseConfig(env: Env = process.env): RelayDatabaseConfig {
   const c = parse(relaySchema, env, 'outbox relay');
-  const config = { host: c.DB_HOST, port: c.DB_PORT, database: c.DB_NAME, user: c.DB_RELAY_USER };
-  return Object.defineProperty(config, 'password', {
-    value: c.DB_RELAY_PASSWORD,
-    enumerable: false,
-  }) as DatabaseConfig;
+  const secret = c.DB_RELAY_PASSWORD;
+  return Object.freeze({
+    host: c.DB_HOST,
+    port: c.DB_PORT,
+    database: c.DB_NAME,
+    user: c.DB_RELAY_USER,
+    password: () => secret,
+  });
 }
