@@ -9,7 +9,7 @@ TOOLS   := $(COMPOSE) run --rm $(TOOLS_BUILD) tools
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test lint fmt gen migrate seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
+.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-sql lint fmt gen migrate seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -37,8 +37,17 @@ psql: ## psql as spa_app (RLS applies; no superuser fallback)
 	  { echo "psql: cannot connect as spa_app. Is the stack up (make up)? On a volume created before S0-02, run make migrate once. No fallback to the superuser." >&2; exit 1; }
 	$(COMPOSE) exec postgres psql -U spa_app -d spamkt
 
-test: migrate ## Migrate the DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research)
+test: migrate ## Migrate the DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then test-sql
 	$(TOOLS) npm test
+	$(MAKE) --no-print-directory test-sql
+
+# Owner-side SQL suites (apps/api/test/db/*.test.sql, each rolled back) run with psql as spa_migrator
+# in the migrate service, the only container holding that password (PGPASSWORD is set inside the
+# container, never on this command line). Vitest and the API keep spa_app's credentials alone.
+test-sql: migrate ## Owner-side SQL suites as spa_migrator, rolled back (part of make test)
+	$(COMPOSE) run --rm $(TOOLS_BUILD) migrate sh -c 'set -e; for f in apps/api/test/db/*.test.sql; do \
+	  echo "test-sql: $$f"; PGPASSWORD="$$DB_MIGRATOR_PASSWORD" psql --no-psqlrc -q -v ON_ERROR_STOP=1 \
+	  -h "$$DB_HOST" -p "$$DB_PORT" -U "$$DB_MIGRATOR_USER" -d "$$DB_NAME" -f "$$f"; done'
 
 lint: ## ESLint + Prettier check (workspace typecheck joins with the first workspace)
 	$(TOOLS) npm run lint

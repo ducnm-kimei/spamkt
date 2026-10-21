@@ -19,9 +19,13 @@ import {
   check,
   customType,
   foreignKey,
+  index,
+  inet,
   integer,
+  jsonb,
   pgPolicy,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -171,6 +175,107 @@ export const tenantIndexKeys = pgTable(
       name: 'tenant_index_keys_tenant_fk',
       columns: [t.tenantId, t.tenantId],
       foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// Dotted lower-case event / action names, e.g. channel.connected, customer.clinical.viewed.
+const DOTTED_NAME = String.raw`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`;
+
+// Transactional outbox (CLAUDE.md invariant 8, S0-07). A domain event is inserted in the same
+// transaction as the change that caused it; the relay (S0-08) publishes committed rows and will be
+// the only writer of published_at. spa_app holds SELECT and INSERT only (migration 0003): no
+// UPDATE, DELETE or TRUNCATE. payload is a versioned JSON object that must be safe to publish:
+// never secrets, personal, clinical or message data (the audit writer of S0-07b builds it).
+export const outboxEvents = pgTable(
+  'outbox_events',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    eventType: text('event_type').notNull(),
+    payloadVersion: integer('payload_version').notNull(),
+    payload: jsonb('payload').notNull(),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    check('outbox_events_event_type_format', sql`${t.eventType} ~ ${sql.raw(`'${DOTTED_NAME}'`)}`),
+    check('outbox_events_payload_version_positive', sql`${t.payloadVersion} > 0`),
+    check('outbox_events_payload_object', sql`jsonb_typeof(${t.payload}) = 'object'`),
+    unique('outbox_events_tenant_id_id_key').on(t.tenantId, t.id),
+    // Relay scan of undelivered events, oldest first, across tenants (S0-08).
+    index('outbox_events_pending_idx')
+      .on(t.createdAt, t.id)
+      .where(sql`${t.publishedAt} IS NULL`),
+    foreignKey({
+      name: 'outbox_events_tenant_fk',
+      columns: [t.tenantId, t.tenantId],
+      foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// Audit log (CLAUDE.md invariant 8, tenant-data skill, S0-07). Append-only: no updated_at; spa_app
+// holds SELECT and INSERT only, and a trigger rejects UPDATE, DELETE and TRUNCATE for every role,
+// the owner included. Each row materializes one outbox event of the same tenant (outbox_event_id),
+// written in the original operation's transaction (AuditWriter, S0-07b). before/after hold only
+// whitelisted, sanitized fields; a sensitive field is recorded as the fixed marker 'đã thay đổi'.
+//
+// SQL-only overlay, NOT expressible in drizzle-kit and absent from its snapshot: migration 0003
+// makes this table PARTITION BY RANGE (created_at), one partition per UTC month
+// (audit_logs_yYYYYmMM) created by public.audit_logs_ensure_partitions() (current month + 3), each
+// with ENABLE + FORCE RLS, its own tenant_isolation policy, no spa_app grant and a TRUNCATE guard.
+// There is no DEFAULT partition: an insert outside the created months fails. drizzle-kit diffs
+// snapshots only, so a later db:generate leaves the partitioning alone; never let a generated
+// migration recreate this table. The primary key includes created_at because PostgreSQL requires
+// the partition key in every unique constraint of a partitioned table.
+export const auditLogs = pgTable(
+  'audit_logs',
+  {
+    id: uuid('id')
+      .notNull()
+      .$defaultFn(() => uuidv7()),
+    tenantId: uuid('tenant_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    outboxEventId: uuid('outbox_event_id').notNull(),
+    actorKind: text('actor_kind').notNull(),
+    actorId: uuid('actor_id'),
+    action: text('action').notNull(),
+    objectType: text('object_type').notNull(),
+    objectId: uuid('object_id'),
+    before: jsonb('before'),
+    after: jsonb('after'),
+    ip: inet('ip'),
+    device: text('device'),
+    requestId: uuid('request_id'),
+  },
+  (t) => [
+    // Tenant-leading and chronological: also serves "latest audit entries of the tenant".
+    primaryKey({ name: 'audit_logs_pkey', columns: [t.tenantId, t.createdAt, t.id] }),
+    check('audit_logs_actor_kind', sql`${t.actorKind} IN ('user', 'system', 'gateway')`),
+    check(
+      'audit_logs_user_has_actor_id',
+      sql`${t.actorKind} <> 'user' OR ${t.actorId} IS NOT NULL`,
+    ),
+    check('audit_logs_action_format', sql`${t.action} ~ ${sql.raw(`'${DOTTED_NAME}'`)}`),
+    check('audit_logs_object_type_format', sql`${t.objectType} ~ '^[a-z][a-z0-9_]*$'`),
+    check('audit_logs_before_object', sql`jsonb_typeof(${t.before}) = 'object'`),
+    check('audit_logs_after_object', sql`jsonb_typeof(${t.after}) = 'object'`),
+    check('audit_logs_device', sql`${t.device} IN ('desktop', 'mobile', 'tablet', 'other')`),
+    index('audit_logs_object_idx').on(t.tenantId, t.objectType, t.objectId, t.createdAt),
+    index('audit_logs_outbox_event_idx').on(t.tenantId, t.outboxEventId),
+    foreignKey({
+      name: 'audit_logs_tenant_fk',
+      columns: [t.tenantId, t.tenantId],
+      foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
+    }),
+    // Same tenant only; NO ACTION: an outbox event cannot be deleted while its audit row exists.
+    foreignKey({
+      name: 'audit_logs_outbox_event_fk',
+      columns: [t.tenantId, t.outboxEventId],
+      foreignColumns: [outboxEvents.tenantId, outboxEvents.id],
     }),
     tenantIsolation(),
   ],

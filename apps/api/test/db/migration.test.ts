@@ -1,4 +1,5 @@
-// Migrations 0000 (tenants, branches), 0001 (tenant_encryption_keys) and 0002 (tenant_index_keys) as seen by spa_app, the role the API runs as, against the Compose
+// Migrations 0000 (tenants, branches), 0001 (tenant_encryption_keys), 0002 (tenant_index_keys) and
+// 0003 (outbox_events, audit_logs) as seen by spa_app, the role the API runs as, against the Compose
 // Postgres that `make test` migrates first. Only spa_app credentials (DB_*) are used: no superuser or
 // migrator fallback. Fixtures go through withTenant; catalog and bypass probes use the test-only
 // short-lived connections of test/support/db.ts. The isolation suite is test/isolation.
@@ -11,9 +12,17 @@ import * as schema from '../../src/db/schema/index.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { onFreshConnection, sqlState } from '../support/db.js';
 
-const TABLES = ['tenants', 'branches', 'tenant_encryption_keys', 'tenant_index_keys'] as const;
+// audit_logs is the partitioned parent; its partitions are covered by test/db/audit-storage.test.ts.
+const TABLES = [
+  'tenants',
+  'branches',
+  'tenant_encryption_keys',
+  'tenant_index_keys',
+  'outbox_events',
+  'audit_logs',
+] as const;
 
-describe('migrations 0000-0002: tenant tables', () => {
+describe('migrations 0000-0003: tenant tables', () => {
   const tenantId = uuidv7();
   let branchId: string;
   const query = (text: string, params?: unknown[]) => onFreshConnection((q) => q(text, params));
@@ -40,6 +49,18 @@ describe('migrations 0000-0002: tenant tables', () => {
         masterKeyKcv: '0123456789abcdef',
         wrappedIndexKeyEnc: randomBytes(64),
         indexKeyKcv: 'abcdef0123456789',
+      });
+      const [event] = await tx
+        .insert(schema.outboxEvents)
+        .values({ tenantId, eventType: 'tenant.updated', payloadVersion: 1, payload: {} })
+        .returning();
+      await tx.insert(schema.auditLogs).values({
+        tenantId,
+        outboxEventId: event!.id,
+        actorKind: 'system',
+        action: 'tenant.updated',
+        objectType: 'tenant',
+        objectId: tenantId,
       });
       return branch!.id;
     });
@@ -109,18 +130,23 @@ describe('migrations 0000-0002: tenant tables', () => {
 
   // Table-level privileges. tenant_encryption_keys and tenant_index_keys: SELECT and INSERT only
   // (UPDATE is per column, below; no DELETE), owner decisions 20/10 on #39 and 1(a) on #79.
+  // outbox_events and audit_logs: SELECT and INSERT only (append-only audit; S0-07a).
   const CRUD = { SELECT: true, INSERT: true, UPDATE: true, DELETE: true };
   const EXPECTED_PRIVILEGES: Record<(typeof TABLES)[number], Record<string, boolean>> = {
     tenants: CRUD,
     branches: CRUD,
     tenant_encryption_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
     tenant_index_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
+    outbox_events: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
+    audit_logs: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
   };
   const EXPECTED_ACL: Record<(typeof TABLES)[number], string> = {
     tenants: 'DELETE,INSERT,SELECT,UPDATE',
     branches: 'DELETE,INSERT,SELECT,UPDATE',
     tenant_encryption_keys: 'INSERT,SELECT',
     tenant_index_keys: 'INSERT,SELECT',
+    outbox_events: 'INSERT,SELECT',
+    audit_logs: 'INSERT,SELECT',
   };
 
   it.each(TABLES)('%s: spa_app has the expected table privileges only', async (table) => {
@@ -426,8 +452,11 @@ describe('migrations 0000-0002: tenant tables', () => {
     );
     expect(rows).toEqual(
       [
+        'audit_logs.created_at', // append-only: no updated_at
         'branches.created_at',
         'branches.updated_at',
+        'outbox_events.created_at',
+        'outbox_events.updated_at',
         'tenant_encryption_keys.created_at',
         'tenant_encryption_keys.updated_at',
         'tenant_index_keys.created_at',

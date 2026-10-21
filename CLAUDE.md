@@ -15,7 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Mọi lệnh chạy trong Docker (macOS dùng OrbStack). Máy host chỉ cần Docker; không cài Node/Postgres trên host để chạy app. Stack dev do task S0-01 dựng; trước đó các lệnh dưới đây chưa chạy được.
 
 - `make up` / `make down` / `make logs s=api` / `make ps`: chạy stack dev. Web ở `http://<tenant>.spa.localhost`, API ở `/api/*` và `/healthz`.
-- `make test`, `make lint`, `make fmt`, `make gen` (OpenAPI → client TS), `make migrate`, `make seed` (chỉ dev), `make psql` (vào DB bằng role `spa_app`, RLS có hiệu lực), `make web-check`.
+- `make test` (Vitest bằng `spa_app`, rồi `make test-sql`: các file `apps/api/test/db/*.test.sql` chạy bằng `spa_migrator` trong service `migrate`, luôn rollback), `make lint`, `make fmt`, `make gen` (OpenAPI → client TS), `make migrate`, `make seed` (chỉ dev), `make psql` (vào DB bằng role `spa_app`, RLS có hiệu lực), `make web-check`.
 - `make zalo-spike` / `make zalo-logs` / `make zalo-reset`: spike Zalo (S0-10), **chỉ tài khoản Zalo thử nghiệm**.
 - Chạy stack riêng trong git worktree: đặt `COMPOSE_PROJECT_NAME=spa-<task>` và cổng riêng trong `.env` của worktree.
 - **Luồng tự động** (`/cook S0`, skill `cook`): Claude điều phối, Codex lập kế hoạch (chỉ đọc), agent Claude thực thi trong worktree, review bằng skill `code-review`, merge vào **`dev`**. Quy trình: `docs/plan/workflow/agent-workflow.md`; chuẩn xong: `docs/plan/workflow/definition-of-done.md`; task: `docs/plan/tasks/<sprint>.md`. Mọi PR vào `dev`; chỉ chủ dự án merge `dev` → `main`.
