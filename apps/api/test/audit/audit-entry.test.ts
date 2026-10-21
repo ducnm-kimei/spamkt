@@ -120,6 +120,10 @@ describe('sanitizeAuditEntry', () => {
     });
   });
 
+  it('uses a language-neutral code as the CHANGED marker (the UI translates it)', () => {
+    expect(AUDIT_CHANGED).toBe('changed');
+  });
+
   it('stores a CHANGED field only as the fixed marker, never revealing a Sensitive', () => {
     const boxes = SENTINEL_VALUES.map((value) => new Sensitive(value));
     const entry = sanitizeAuditEntry({
@@ -140,7 +144,14 @@ describe('sanitizeAuditEntry', () => {
   });
 
   it('rejects a plain value in a CHANGED field instead of storing or masking plaintext', () => {
-    for (const value of [...SENTINEL_VALUES, 'Sale cấp 2', '', 'đã thay đổi ']) {
+    for (const value of [
+      ...SENTINEL_VALUES,
+      'Sale cấp 2',
+      '',
+      'changed ',
+      'CHANGED',
+      'đã thay đổi',
+    ]) {
       rejection({
         action: 'role.updated',
         actor: user(),
@@ -280,6 +291,22 @@ describe('sanitizeAuditEntry', () => {
     });
     expect(failed.actor).toEqual({ kind: 'anonymous', id: null });
   });
+
+  it('keeps a failed login consistent: unknown_user never names a user id', () => {
+    const failed = (reason: string, objectId?: string) => ({
+      action: 'auth.login_failed',
+      actor: { kind: 'anonymous' },
+      ...(objectId ? { objectId } : {}),
+      after: { method: 'password', reason },
+    });
+    rejection(failed('unknown_user', uuidv7()));
+    expect(sanitizeAuditEntry(failed('unknown_user')).objectId).toBeNull();
+    for (const reason of ['invalid_credentials', 'locked', 'disabled']) {
+      const objectId = uuidv7();
+      expect(sanitizeAuditEntry(failed(reason, objectId)).objectId).toBe(objectId);
+      expect(sanitizeAuditEntry(failed(reason)).objectId).toBeNull(); // optional (owner decision 2(a), 21/10)
+    }
+  });
 });
 
 describe('request context (metadata: kept when well-formed, else dropped)', () => {
@@ -304,6 +331,13 @@ describe('request context (metadata: kept when well-formed, else dropped)', () =
       requestId: null,
     });
     expect(login({ ip: '203.0.113.7' }).ip).toBe('203.0.113.7');
+  });
+
+  it('keeps the IPv4 source of an IPv4-mapped IPv6 address (dual-stack listener)', () => {
+    expect(login({ ip: '::ffff:203.0.113.5' }).ip).toBe('203.0.113.5');
+    expect(login({ ip: '::FFFF:10.0.0.1' }).ip).toBe('10.0.0.1');
+    expect(login({ ip: '::ffff:999.0.0.1' }).ip).toBeNull();
+    expect(login({ ip: '::ffff:203.0.113.5%eth0' }).ip).toBe('203.0.113.5');
   });
 
   it.each([

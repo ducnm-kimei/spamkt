@@ -162,7 +162,37 @@ describe('AuditWriter.record (S0-07b)', () => {
         device: 'desktop',
         requestId: entry.context.requestId,
       });
-      expect(event.createdAt).toEqual(outbox!.createdAt);
+      // Exact UTC text with microseconds; the Date of the ORM row only has milliseconds.
+      expect(event.createdAt).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/);
+      expect(new Date(event.createdAt).getTime()).toBe(outbox!.createdAt.getTime());
+    });
+
+    it('returns created_at exactly: (tenant_id, created_at, id) finds the audit row', async () => {
+      // Several events so at least one has non-zero microseconds below the millisecond.
+      const events = await withTenant(tenantA, async (tx) => [
+        await writer.record(tx, roleUpdated()),
+        await writer.record(tx, roleUpdated()),
+      ]);
+      const found = await withTenant(tenantA, async (tx) =>
+        Promise.all(
+          events.map(async (e) => {
+            const { rows } = await tx.execute<{ n: number }>(sql`
+              SELECT count(*)::int AS n FROM audit_logs
+               WHERE tenant_id = ${tenantA}::uuid AND created_at = ${e.createdAt}::timestamptz
+                 AND id = ${e.id}::uuid`);
+            const { rows: outbox } = await tx.execute<{ n: number }>(sql`
+              SELECT count(*)::int AS n FROM outbox_events
+               WHERE created_at = ${e.createdAt}::timestamptz AND id = ${e.id}::uuid`);
+            return [rows[0]!.n, outbox[0]!.n];
+          }),
+        ),
+      );
+      expect(found).toEqual([
+        [1, 1],
+        [1, 1],
+      ]);
+      // A millisecond-truncated timestamp would miss the row unless created_at fell on a whole ms.
+      expect(events.some((e) => !e.createdAt.endsWith('000Z'))).toBe(true);
     });
 
     it('a failure after record rolls back all three', async () => {
@@ -373,7 +403,8 @@ describe('AuditWriter.record (S0-07b)', () => {
       }
       vi.restoreAllMocks();
       const text = await dump(tenant);
-      expect(text.match(new RegExp(AUDIT_CHANGED, 'g'))?.length).toBe(2 * 6 + 2); // both tables
+      // The marker as a whole JSON string (escaped once more by dump), not within action names.
+      expect(text.split(`\\"${AUDIT_CHANGED}\\"`).length - 1).toBe(2 * 6 + 2); // both tables
       expect(errors.every((e) => (e as AuditError).code === 'AUDIT_ENTRY_INVALID')).toBe(true);
       const output = `${text}${written.join('')}${errors.map((e) => inspect(e, { showHidden: true })).join('')}`;
       for (const sentinel of SENTINELS) expect(output).not.toContain(sentinel);
@@ -456,6 +487,15 @@ describe('AuditWriter.record (S0-07b)', () => {
         writer.recordStandalone(tenantA, roleUpdated() as never),
       );
       expect(notStandalone).toMatchObject({ code: 'AUDIT_ENTRY_INVALID' });
+      const unknownWithId = await failureOf(() =>
+        writer.recordStandalone(tenantA, {
+          action: 'auth.login_failed',
+          actor: { kind: 'anonymous' },
+          objectId: realV7(),
+          after: { reason: 'unknown_user' },
+        }),
+      );
+      expect(unknownWithId).toMatchObject({ code: 'AUDIT_ENTRY_INVALID' });
       const nested = await failureOf(() =>
         withTenant(tenantA, () =>
           writer.recordStandalone(tenantA, {

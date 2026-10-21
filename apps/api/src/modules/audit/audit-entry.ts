@@ -14,8 +14,8 @@ import { CHANNEL_KINDS, permissionGrantSchema } from '@spamkt/shared';
 import { z } from 'zod';
 import { Sensitive } from '../../platform/crypto/sensitive.js';
 
-/** The only value a CHANGED field is stored as. */
-export const AUDIT_CHANGED = 'đã thay đổi';
+/** The only value a CHANGED field is stored as: a language-neutral code the UI translates. */
+export const AUDIT_CHANGED = 'changed';
 
 const CODE = /^[a-z][a-z0-9_]{0,62}$/;
 const MAX_LIST = 200;
@@ -188,11 +188,13 @@ export class AuditError extends Error {
 }
 
 const ip = z.union([z.ipv4(), z.ipv6()]);
-/** A valid IP, an IPv6 zone (`fe80::1%eth0`, which inet cannot store) stripped; else null. */
+/** A valid IP, else null. IPv4-mapped IPv6 (dual-stack) becomes IPv4; an IPv6 zone is stripped. */
 function ipOf(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const zoned = /^([0-9a-f:.]+)%[\w.-]{1,64}$/i.exec(value)?.[1];
   const bare = zoned ?? value;
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(bare)?.[1];
+  if (mapped) return z.ipv4().safeParse(mapped).success ? mapped : null;
   return (zoned ? z.ipv6() : ip).safeParse(bare).success ? bare : null;
 }
 
@@ -215,6 +217,12 @@ const mask = (values: Record<string, unknown> | undefined) =>
         Object.entries(values).map(([k, v]) => [k, Sensitive.is(v) ? AUDIT_CHANGED : v]),
       );
 
+/** An unknown user has no id: a failed login with reason unknown_user cannot name one. */
+const contradicts = (d: { action: string; objectId?: string; after?: { reason?: unknown } }) =>
+  d.action === 'auth.login_failed' &&
+  d.objectId !== undefined &&
+  d.after?.reason === 'unknown_user';
+
 /** Validates an entry against its action's contract; throws AUDIT_ENTRY_INVALID otherwise. */
 export function sanitizeAuditEntry(entry: unknown): SanitizedAuditEntry {
   const action = (entry as { action?: unknown } | null | undefined)?.action;
@@ -232,6 +240,7 @@ export function sanitizeAuditEntry(entry: unknown): SanitizedAuditEntry {
     after?: Record<string, unknown>;
     context?: unknown;
   };
+  if (contradicts(data)) throw new AuditError('AUDIT_ENTRY_INVALID');
   return {
     action: data.action,
     objectType: AUDIT_ACTIONS[data.action].objectType,
