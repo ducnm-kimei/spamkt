@@ -211,6 +211,28 @@ describe('unwrap', () => {
     }
   });
 
+  it('throws INVALID_RESPONSE, not a SyntaxError, for an empty chunked 200', async () => {
+    // A stream body has no Content-Length, so openapi-fetch would call response.json() on it.
+    const { fetch } = fakeFetch(() => {
+      const body = new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
+      return new Response(body, { status: 200, headers: { 'X-Request-Id': 'req-chunked' } });
+    });
+    const client = createApiClient({ baseUrl: 'http://api.test', fetch });
+
+    const error = await unwrap(client.GET('/healthz')).catch((caught: unknown) => caught);
+    const bare = await client.GET('/healthz').catch((caught: unknown) => caught);
+
+    for (const caught of [error, bare]) {
+      expect(caught).toBeInstanceOf(ApiError);
+      expect(caught).toMatchObject({
+        status: 200,
+        code: INVALID_RESPONSE,
+        requestId: 'req-chunked',
+        problem: null,
+      });
+    }
+  });
+
   it('rejects with the fetch error when the network fails', async () => {
     const fetch = vi.fn(async () => {
       throw new TypeError('fetch failed');

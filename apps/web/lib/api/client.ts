@@ -54,14 +54,16 @@ function resolveBaseUrl(baseUrl: string): string {
 }
 
 /**
- * openapi-fetch parses a 2xx body with JSON.parse, which throws a bare SyntaxError on an HTML page.
- * Turn that into an ApiError first; the body itself never goes into the error.
+ * openapi-fetch parses a 2xx body with JSON.parse, which throws a bare SyntaxError on an HTML page,
+ * and calls response.json() on an empty body without Content-Length: 0 (e.g. chunked), which throws
+ * too. Turn both into an ApiError first; the body itself never goes into the error. 204 and HEAD have
+ * no body by definition and are left to unwrap.
  */
 const rejectNonJsonSuccess: Middleware = {
   async onResponse({ request, response }) {
     if (!response.ok || response.status === 204 || request.method === 'HEAD') return;
     const text = await response.clone().text();
-    if (text === '') return; // no body: unwrap reports it
+    if (text === '') throw ApiError.fromResponse(response, null, INVALID_RESPONSE);
     try {
       JSON.parse(text);
     } catch {
