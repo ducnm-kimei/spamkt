@@ -19,9 +19,9 @@ import { Inject, Injectable, type OnApplicationShutdown, type OnModuleInit } fro
 import { entityKind } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
-import { z } from 'zod';
 import * as schema from '../../db/schema/index.js';
 import { loadAppDatabaseConfig } from '../config/database.js';
+import { tenantIdSchema } from './internal.js';
 import { type AppLogger, createLogger, LOG } from '@spamkt/logger';
 import { LOGGER } from '../logger/http-logging.js';
 
@@ -63,22 +63,8 @@ export const POOL_SETTINGS = {
   query_timeout: 20_000,
 } as const;
 
-/** What withTenant accepts as a tenant id; repositories reuse it so both checks stay identical. */
-export const tenantIdSchema = z.uuid();
-
-/**
- * SQLSTATE of a pg error, or of a driver (Drizzle) error wrapping one as `cause`; undefined for
- * anything else, including DbAccessError (its codes are not SQLSTATEs). Repositories map on it.
- */
-export function sqlStateOf(error: unknown): string | undefined {
-  // A SQLSTATE always holds a digit, which tells it apart from a 5-letter errno such as EPIPE.
-  const isState = (v: unknown): v is string =>
-    typeof v === 'string' && /^(?=.*\d)[0-9A-Z]{5}$/.test(v);
-  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: { code?: unknown } };
-  if (error instanceof DbAccessError) return undefined;
-  if (isState(code)) return code;
-  return isState(cause?.code) ? cause.code : undefined;
-}
+// Shared with outbox-relay.ts through a leaf module (no import cycle); public from here.
+export { sqlStateOf, tenantIdSchema } from './internal.js';
 
 /**
  * First key (int4 namespace) of every transaction-scoped advisory lock the app takes, used as
@@ -347,3 +333,18 @@ export class DatabaseLifecycle implements OnModuleInit, OnApplicationShutdown {
     await closeDatabase();
   }
 }
+
+// The outbox relay (spa_relay, S0-08a2): lifecycle and one bounded batch operation, no pool or SQL.
+export {
+  closeOutboxRelay,
+  type OutboxEvent,
+  OutboxRelayError,
+  openOutboxRelay,
+  RELAY_BATCH_MAX,
+  RELAY_POOL_SETTINGS,
+  RELAY_PUBLISH_TIMEOUT_MS,
+  relayBatch,
+  type RelayBatchResult,
+  type RelayPublisher,
+  type RelayPublishResult,
+} from './outbox-relay.js';

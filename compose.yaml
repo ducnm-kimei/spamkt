@@ -15,9 +15,10 @@ x-app: &app
     redis: { condition: service_healthy }
     minio: { condition: service_healthy }
 
-# spa_app connection fields: the ONLY database credentials api, tools and (later) worker receive.
-# Superuser and spa_migrator passwords go to the postgres service; spa_migrator's also to the
-# `migrate` service (make migrate) and nowhere else.
+# spa_app connection fields: the ONLY database credentials api receives. Superuser and spa_migrator
+# passwords go to the postgres service; spa_migrator's also to the `migrate` service (make migrate)
+# and nowhere else. spa_relay's (outbox relay, S0-08) go to the postgres service and to tools (the
+# relay privilege tests); later to the worker, never to api or web.
 x-db-location: &db-location
   DB_HOST: postgres
   DB_PORT: '5432'
@@ -26,6 +27,9 @@ x-db-app-env: &db-app-env
   <<: *db-location
   DB_USER: spa_app
   DB_PASSWORD: ${SPA_APP_PASSWORD:-spa-app-dev-only}
+x-db-relay-env: &db-relay-env
+  DB_RELAY_USER: spa_relay
+  DB_RELAY_PASSWORD: ${SPA_RELAY_PASSWORD:-spa-relay-dev-only}
 # Redis (Valkey) as api and tools reach it: GET /readyz pings it, BullMQ (S0-08) will use it. The dev
 # Valkey has no password; set REDIS_PASSWORD only together with a requirepass on the redis service.
 x-redis-env: &redis-env
@@ -47,6 +51,7 @@ services:
       # volume: make migrate). Distinct dev-only defaults; override in .env.
       SPA_APP_PASSWORD: ${SPA_APP_PASSWORD:-spa-app-dev-only}
       SPA_MIGRATOR_PASSWORD: ${SPA_MIGRATOR_PASSWORD:-spa-migrator-dev-only}
+      SPA_RELAY_PASSWORD: ${SPA_RELAY_PASSWORD:-spa-relay-dev-only}
     ports: ['127.0.0.1:${POSTGRES_HOST_PORT:-55442}:5432']
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -167,7 +172,7 @@ services:
     depends_on:
       redis: { condition: service_healthy }
     environment:
-      <<: [*db-app-env, *redis-env]
+      <<: [*db-app-env, *db-relay-env, *redis-env]
       CI: ${CI:-}
     volumes:
       - .:/repo
