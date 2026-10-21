@@ -234,12 +234,8 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
   }
 }
 
-/**
- * Puts tx's transaction in the aborted state (a fixed P0001, no input in the SQL): it can then only
- * roll back, so a caller that swallows the error following this call still cannot commit
- * (withTenant ends with TX_ABORTED). For writers that refuse invalid input (AuditWriter, enqueue).
- * Never throws: an already aborted or settled tx is fine, the caller's own error follows anyway.
- */
+/** Aborts tx's transaction (fixed P0001, no input): a caller swallowing the writer's error still
+ * cannot commit (TX_ABORTED). For AuditWriter and enqueue refusing input. Never throws. */
 export async function abortTransaction(tx: Tx): Promise<void> {
   try {
     await tx.execute(
