@@ -29,6 +29,14 @@ import {
   Req,
   Res,
 } from '@nestjs/common';
+import {
+  ApiExtraModels,
+  ApiOkResponse,
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+  getSchemaPath,
+} from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { type ApiConfig, type ApiRedisConfig, InjectApiConfig } from '../config/config.module.js';
 import { ping } from '../db/index.js';
@@ -38,6 +46,7 @@ import {
   type Problem,
   toProblem,
 } from '../errors/problem.filter.js';
+import { ProbeStatusDto, ProblemDto } from '../openapi/dto.js';
 
 /** Deadline of each probe (they run in parallel): below the 3 s timeout of the Compose/Caddy probes. */
 export const READINESS_TIMEOUT_MS = 2_000;
@@ -145,18 +154,32 @@ export interface ProbeStatus {
   status: 'ok';
 }
 
+@ApiTags('health')
+@ApiExtraModels(ProblemDto)
 @Controller()
 export class HealthController {
   constructor(private readonly readiness: ReadinessService) {}
 
   @Get('healthz')
   @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'getHealthz', summary: 'Liveness: the process serves HTTP.' })
+  @ApiOkResponse({ type: ProbeStatusDto, description: 'Alive.' })
   liveness(): ProbeStatus {
     return { status: 'ok' };
   }
 
   @Get('readyz')
   @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'getReadyz',
+    summary: 'Readiness (monitoring only): Postgres and Redis answer.',
+  })
+  @ApiOkResponse({ type: ProbeStatusDto, description: 'Ready.' })
+  @ApiResponse({
+    status: 503,
+    description: 'Not ready (code NOT_READY); names no dependency.',
+    content: { [PROBLEM_CONTENT_TYPE]: { schema: { $ref: getSchemaPath(ProblemDto) } } },
+  })
   async readyz(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,

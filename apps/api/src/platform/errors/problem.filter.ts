@@ -9,21 +9,16 @@ import type { Request, Response } from 'express';
 import { DbAccessError } from '../db/index.js';
 import { destroyResponse, requestIdOf, routeOf } from '../logger/http-logging.js';
 import { type AppLogger, LOG, UNMATCHED_ROUTE } from '@spamkt/logger';
+import {
+  ERROR_CODE_PATTERN as BUSINESS_CODE,
+  PROBLEM_CONTENT_TYPE,
+  PROBLEM_DETAIL_MAX as MAX_DETAIL,
+  type Problem,
+} from '@spamkt/shared';
 
-export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
-
-const BUSINESS_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
-const MAX_DETAIL = 500;
-
-export interface Problem {
-  type: 'about:blank';
-  title: string;
-  status: number;
-  code: string;
-  instance: string;
-  requestId: string;
-  detail?: string;
-}
+// The wire contract lives in @spamkt/shared (problemSchema, which apps/web parses); re-exported so
+// existing imports keep working.
+export { PROBLEM_CONTENT_TYPE, type Problem };
 
 type Classified = { status: number; code?: string; detail?: string };
 
