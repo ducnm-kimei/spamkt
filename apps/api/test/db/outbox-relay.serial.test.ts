@@ -1,16 +1,15 @@
 // S0-08a2: relayBatch, the outbox relay's only database operation, running as spa_relay against the
 // Compose Postgres (CLAUDE.md invariants 1, 4 and 8).
 //
-// The relay claims pending rows of every tenant in (tenant_id, created_at, id) order, and other
-// suites leave pending rows behind (nobody may delete outbox rows). So fixture tenants get ids that
-// sort before every UUID v7 tenant and before the fixtures of earlier tests and runs (newer is
-// lower), and every batch uses a limit no larger than the fresh rows of its own test: a batch only
-// ever claims, locks and marks this file's rows, never those of a suite running in parallel.
+// The relay claims the oldest pending events of every tenant, and other suites leave pending rows
+// behind (nobody may delete outbox rows). So this file is a *.serial.test.ts: the root Vitest config
+// runs it after every other project, alone, and each test first drains whatever is pending (as the
+// relay would). Its batches therefore claim exactly the rows the test made.
 import { randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
 import {
   closeDatabase,
@@ -23,17 +22,7 @@ import {
   type RelayPublisher,
   withTenant,
 } from '../../src/platform/db/index.js';
-import { failureOf, onRelayConnection } from '../support/db.js';
-
-let lastPrefix = Number.POSITIVE_INFINITY;
-/** A tenant id below every UUID v7 tenant (0190… onwards) and below every earlier one made here. */
-function earlyTenantId(): string {
-  const now = 0x0100_0000_0000 - (Date.now() - 0x0190_0000_0000);
-  lastPrefix = Math.min(now, lastPrefix - 1);
-  const hex = lastPrefix.toString(16).padStart(12, '0');
-  const r = randomUUID(); // random tail; r[19] already holds the RFC 4122 variant
-  return `${hex.slice(0, 8)}-${hex.slice(8)}-7${r.slice(15, 18)}-${r.slice(19, 23)}-${r.slice(24)}`;
-}
+import { failureOf, onRelayConnection, sqlState } from '../support/db.js';
 
 interface Fixture {
   tenantId: string;
@@ -41,7 +30,7 @@ interface Fixture {
 }
 
 /** A fresh tenant with `count` pending events (one transaction, so id order is claim order). */
-async function tenantWithEvents(count: number, tenantId = earlyTenantId()): Promise<Fixture> {
+async function tenantWithEvents(count: number, tenantId = uuidv7()): Promise<Fixture> {
   const events = Array.from({ length: count }, () => uuidv7());
   await withTenant(tenantId, async (tx) => {
     await tx.insert(schema.tenants).values({ id: tenantId, tenantId, name: 'Spa relay API' });
@@ -58,7 +47,7 @@ async function publishedIds(...fixtures: Fixture[]): Promise<string[]> {
   const rows = await onRelayConnection((q) =>
     q(
       `SELECT id FROM outbox_events WHERE tenant_id = ANY($1::uuid[]) AND published_at IS NOT NULL
-        ORDER BY tenant_id, created_at, id`,
+        ORDER BY created_at, id`,
       [fixtures.map((f) => f.tenantId)],
     ),
   );
@@ -66,6 +55,11 @@ async function publishedIds(...fixtures: Fixture[]): Promise<string[]> {
 }
 
 const publishAll: RelayPublisher = async (events) => ({ published: events.map((e) => e.id) });
+
+/** Publishes every pending event, so a test's batches see only the rows it makes. */
+async function drain(): Promise<void> {
+  while ((await relayBatch(RELAY_BATCH_MAX, publishAll)).claimed > 0);
+}
 const codeOf = (error: unknown) => (error as OutboxRelayError).code;
 
 describe('relayBatch lifecycle and limits', () => {
@@ -99,34 +93,38 @@ describe('relayBatch lifecycle and limits', () => {
 
 describe('relayBatch as spa_relay', () => {
   beforeAll(() => openOutboxRelay());
+  beforeEach(drain);
   afterAll(async () => {
     await closeOutboxRelay();
     await closeDatabase();
   });
 
-  it('claims pending events of two tenants in order, publishes typed rows and marks them', async () => {
-    const first = await tenantWithEvents(2);
-    const second = await tenantWithEvents(3); // made later, so it sorts first
+  it('claims pending events of two tenants oldest first, publishes typed rows and marks them', async () => {
+    // The later tenant gets the lower id: a tenant-leading order would serve it first.
+    const [lowId, highId] = [uuidv7(), uuidv7()];
+    const first = await tenantWithEvents(2, highId);
+    const second = await tenantWithEvents(3, lowId);
     let seen: readonly OutboxEvent[] = [];
     const result = await relayBatch(5, async (events) => {
       seen = events;
       return { published: events.map((e) => e.id) };
     });
     expect(result).toEqual({ claimed: 5, published: 5 });
+    // Oldest first, whatever the tenant ids: first's transaction committed before second's began.
     expect(seen.map((e) => [e.tenantId, e.id])).toEqual([
-      ...second.events.map((id) => [second.tenantId, id]),
       ...first.events.map((id) => [first.tenantId, id]),
+      ...second.events.map((id) => [second.tenantId, id]),
     ]);
     expect(seen[0]).toEqual({
-      id: second.events[0],
-      tenantId: second.tenantId,
+      id: first.events[0],
+      tenantId: first.tenantId,
       eventType: 'tenant.updated',
       payloadVersion: 1,
       payload: { n: 0 },
       createdAt: expect.any(Date) as Date,
     });
     expect(Object.isFrozen(seen)).toBe(true);
-    expect(await publishedIds(second, first)).toEqual([...second.events, ...first.events]);
+    expect(await publishedIds(first, second)).toEqual([...first.events, ...second.events]);
   });
 
   it('claims at most `limit` rows, the first in claim order', async () => {
@@ -167,7 +165,23 @@ describe('relayBatch as spa_relay', () => {
     const publish = (async () => result()) as unknown as RelayPublisher;
     expect(codeOf(await failureOf(() => relayBatch(2, publish)))).toBe('RELAY_RESULT_INVALID');
     expect(await publishedIds(fixture)).toEqual([]);
-    await relayBatch(2, publishAll); // leave nothing of this test pending
+  });
+
+  it('locks claimed rows FOR NO KEY UPDATE: a foreign key check (FOR KEY SHARE) is not blocked', async () => {
+    const fixture = await tenantWithEvents(1);
+    const lockRow = (mode: string) =>
+      onRelayConnection((q) =>
+        q(`SELECT id FROM outbox_events WHERE id = $1 FOR ${mode} NOWAIT`, [fixture.events[0]]),
+      );
+    let keyShare: unknown;
+    let update: unknown;
+    await relayBatch(1, async (events) => {
+      keyShare = await lockRow('KEY SHARE');
+      update = await sqlState(lockRow('UPDATE'));
+      return { published: events.map((e) => e.id) };
+    });
+    expect(keyShare).toEqual([{ id: fixture.events[0] }]);
+    expect(update).toBe('55P03'); // the row is locked, just not against key share
   });
 
   it('two concurrent batches claim disjoint rows (FOR UPDATE SKIP LOCKED)', async () => {

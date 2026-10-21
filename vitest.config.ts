@@ -15,6 +15,11 @@ const serverConditions = [SOURCE_CONDITION, 'module', 'node', 'development|produ
 
 const OWN_CONFIGS = ['vitest.config.ts', 'vitest.config.mts', 'vitest.config.mjs'];
 
+// Test files that need the database to themselves (the outbox relay claims pending events of every
+// tenant, so it would race the suites that assert their events are still pending). Each workspace
+// that has some gets a second project for them, run after every other project (groupOrder 1).
+const SERIAL_TESTS = '**/*.serial.test.ts';
+
 // Every workspace must expose these. Root checks call them without --if-present, and a workspace
 // that lacks one fails here, before any test runs, instead of being skipped.
 const REQUIRED_WORKSPACE_SCRIPTS = ['build', 'test', 'typecheck'];
@@ -34,7 +39,7 @@ const workspaces = (readManifest('.').workspaces ?? [])
   .map((manifest) => dirname(manifest))
   .sort();
 
-function workspaceProject(dir: string): TestProjectInlineConfiguration {
+function workspaceProject(dir: string, serial = false): TestProjectInlineConfiguration {
   const manifest = readManifest(dir);
   const scripts = manifest.scripts ?? {};
   const missing = REQUIRED_WORKSPACE_SCRIPTS.filter((name) => !scripts[name]?.trim());
@@ -48,19 +53,30 @@ function workspaceProject(dir: string): TestProjectInlineConfiguration {
     resolve: { conditions: clientConditions },
     ssr: { resolve: { conditions: serverConditions } },
     test: {
-      name: manifest.name ?? dir,
+      name: `${manifest.name ?? dir}${serial ? ':serial' : ''}`,
       root: join(root, dir),
       // Vitest 5 only excludes node_modules and .git by default; never collect build output.
-      exclude: [...configDefaults.exclude, '**/dist/**', '**/.next/**', '**/coverage/**'],
+      exclude: [
+        ...configDefaults.exclude,
+        '**/dist/**',
+        '**/.next/**',
+        '**/coverage/**',
+        ...(serial ? [] : [SERIAL_TESTS]),
+      ],
+      ...(serial && { include: [SERIAL_TESTS], sequence: { groupOrder: 1 } }),
     },
   };
 }
+
+const hasSerialTests = (dir: string) =>
+  globSync(SERIAL_TESTS, { cwd: join(root, dir), exclude: ['**/node_modules/**'] }).length > 0;
 
 export default defineConfig({
   test: {
     projects: [
       { extends: false, test: { name: 'tooling', include: ['test/**/*.test.ts'] } },
-      ...workspaces.map(workspaceProject),
+      ...workspaces.map((dir) => workspaceProject(dir)),
+      ...workspaces.filter(hasSerialTests).map((dir) => workspaceProject(dir, true)),
     ],
   },
 });

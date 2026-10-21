@@ -84,12 +84,16 @@ export interface RelayBatchResult {
   readonly published: number;
 }
 
-// Claim order follows outbox_events_pending_idx (tenant_id, created_at, id) WHERE pending. SKIP
-// LOCKED: a concurrent relay takes other rows instead of waiting for or duplicating these.
+// Oldest first across all tenants, (created_at, id), so one busy tenant cannot starve the others
+// (a tenant-leading order would always serve the lowest tenant id first). SKIP LOCKED: a concurrent
+// relay takes other rows instead of waiting for or duplicating these. FOR NO KEY UPDATE, not FOR
+// UPDATE: the relay never changes a key, so audit_logs' foreign key checks (FOR KEY SHARE on the
+// event) are not blocked while a batch is being published.
 const CLAIM_SQL = `SELECT id, tenant_id, event_type, payload_version, payload, created_at
   FROM outbox_events WHERE published_at IS NULL
-  ORDER BY tenant_id, created_at, id LIMIT $1 FOR UPDATE SKIP LOCKED`;
+  ORDER BY created_at, id LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED`;
 // Each row by (tenant_id, id), and only while still pending (the relay policy requires it anyway).
+// published_at is always the server's now(), never a value from the caller.
 const MARK_SQL = `UPDATE outbox_events o SET published_at = now()
   FROM unnest($1::uuid[], $2::uuid[]) AS m(tenant_id, id)
   WHERE o.tenant_id = m.tenant_id AND o.id = m.id AND o.published_at IS NULL`;
@@ -125,8 +129,16 @@ function getPool(): pg.Pool {
   if (!open) throw new OutboxRelayError('RELAY_CLOSED');
   if (!pool) {
     const config = loadRelayDatabaseConfig();
-    // The password is non-enumerable (kept out of logs), so the spread drops it: pass it explicitly.
-    pool = new pg.Pool({ ...config, password: config.password, ...RELAY_POOL_SETTINGS });
+    // Named fields, never a spread of the config: its password is hidden from enumeration (kept out
+    // of logs), so a spread would silently drop it.
+    pool = new pg.Pool({
+      host: config.host,
+      port: config.port,
+      database: config.database,
+      user: config.user,
+      password: config.password,
+      ...RELAY_POOL_SETTINGS,
+    });
     // An idle client can fail (Postgres restarts); without a listener that crashes the process.
     pool.on('error', (error: Error & { code?: unknown }) => {
       const logger = relayLogger ?? createLogger('error', process.stderr);
