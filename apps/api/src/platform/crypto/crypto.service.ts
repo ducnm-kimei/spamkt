@@ -79,15 +79,15 @@ export class CryptoService {
    * returns the newest DEK version. Never appends a DEK when one exists (owner 5(a) on #43), also
    * when a process with another master key committed version 1 while this call waited for the lock.
    * A missing root is never wrapped under a master older than the newest DEK's (4a): that is
-   * CRYPTO_MASTER_KEY_UNKNOWN, checked before wrapping and again under the lock.
+   * CRYPTO_MASTER_KEY_OUTDATED, checked before wrapping and again under the lock.
    */
   async initialize(tx: Tx, tenantId: string): Promise<number> {
     return guard(async () => {
-      const latest = await this.repo.latestVersion(tx, tenantId);
-      if (latest?.hasIndexKey === true) return latest.keyVersion;
+      const latest = await this.repo.latestVersion(tx, tenantId, true);
+      if (latest?.hasIndexKey) return latest.keyVersion;
       return this.withMaster(async (master) => {
         if (latest !== undefined && master.version < latest.masterKeyVersion) {
-          throw new CryptoError('CRYPTO_MASTER_KEY_UNKNOWN');
+          throw new CryptoError('CRYPTO_MASTER_KEY_OUTDATED');
         }
         // Wrapped before any lock; dropped by createIndexKey if another writer stored a root first.
         const material = wrapNewIndexKey(master, tenantId);
@@ -103,7 +103,7 @@ export class CryptoService {
    * Adds a new DEK version (under the tenant key lock) and returns it; new data is encrypted with
    * it from now on. Older versions are kept, so existing ciphertext still decrypts; nothing is
    * re-encrypted. On a tenant without keys this creates version 1. Like every append, rejects with
-   * CRYPTO_MASTER_KEY_UNKNOWN if the newest DEK has a newer master key than currentVersion() (4a).
+   * CRYPTO_MASTER_KEY_OUTDATED if the newest DEK has a newer master key than currentVersion() (4a).
    */
   async rotate(tx: Tx, tenantId: string): Promise<number> {
     return guard(() =>
@@ -218,20 +218,20 @@ export class CryptoService {
    * The newest DEK visible to this transaction (no lock, never cached), creating what is missing:
    * DEK version 1 when the tenant has none, a new DEK only when keys.currentVersion() is greater
    * than the master key version of the newest DEK (owner 4a on #43, never for an older one), and
-   * the index root, never under an older master (4a: CRYPTO_MASTER_KEY_UNKNOWN). Steady state is
+   * the index root, never under an older master (4a: CRYPTO_MASTER_KEY_OUTDATED). Steady state is
    * one query (latestVersion also reports the root) and one currentVersion(); the master key is
    * fetched once, before the first lock, and serves both the root and the DEK. Nothing is rewrapped.
    */
   private async current(tx: Tx, tenantId: string): Promise<Dek> {
-    const latest = await this.repo.latestVersion(tx, tenantId);
+    const latest = await this.repo.latestVersion(tx, tenantId, true);
     const version = await fromProvider(() => this.keys.currentVersion());
     const reuse = latest !== undefined && version <= latest.masterKeyVersion ? latest : undefined;
-    if (reuse?.hasIndexKey === true) return { record: reuse };
+    if (reuse?.hasIndexKey) return { record: reuse };
     if (reuse !== undefined && version < reuse.masterKeyVersion) {
-      throw new CryptoError('CRYPTO_MASTER_KEY_UNKNOWN'); // no root under an older master (4a)
+      throw new CryptoError('CRYPTO_MASTER_KEY_OUTDATED'); // no root under an older master (4a)
     }
     return this.withMaster(async (master) => {
-      const material = latest?.hasIndexKey === true ? undefined : wrapNewIndexKey(master, tenantId);
+      const material = latest?.hasIndexKey ? undefined : wrapNewIndexKey(master, tenantId);
       const next = (latest?.keyVersion ?? 0) + 1;
       const dek = reuse
         ? { record: reuse, plain: openOwn(master, tenantId, reuse) }
@@ -249,7 +249,7 @@ export class CryptoService {
   /**
    * Adds the next DEK version under the tenant lock, wrapped by `master` (fetched by the caller
    * before the lock); returns it with its plain DEK. Under the lock, rejects with
-   * CRYPTO_MASTER_KEY_UNKNOWN if the newest DEK has a newer master key (4a). With a number
+   * CRYPTO_MASTER_KEY_OUTDATED if the newest DEK has a newer master key (4a). With a number
    * `expected`, a loser that finds the newest DEK under its own master key uses it (unwrapped
    * locally). With 'create', any existing DEK wins whatever its master key, without an unwrap.
    */
@@ -268,7 +268,7 @@ export class CryptoService {
           if (latest === undefined) throw new CryptoError('CRYPTO_KEY_STORE_FAILED');
           if (expected === 'create') throw new ExistingDek(latest);
           const newer = latest.masterKeyVersion - master.version; // > 0: an older process (4a)
-          if (newer > 0) throw new CryptoError('CRYPTO_MASTER_KEY_UNKNOWN');
+          if (newer > 0) throw new CryptoError('CRYPTO_MASTER_KEY_OUTDATED');
           if (newer === 0 && keyVersion !== (expected ?? keyVersion)) throw new ExistingDek(latest);
         }
         plain = randomBytes(KEY_BYTES);
@@ -304,35 +304,6 @@ export class CryptoService {
   }
 
   /**
-   * Runs `work` with the master key that wrapped a stored key (`record`), after checking the
-   * provider's fingerprint and the key itself against the stored KCV; the key is zeroed afterwards.
-   */
-  private async withStoredMaster<T>(
-    record: { masterKeyVersion: number; masterKeyKcv: string },
-    work: (master: Buffer) => T,
-  ): Promise<T> {
-    // The KCV is not secret: a plain comparison is enough.
-    if ((await this.fingerprint(record.masterKeyVersion)) !== record.masterKeyKcv) {
-      throw new CryptoError('CRYPTO_MASTER_KEY_MISMATCH');
-    }
-    const master = await this.masterKey(record.masterKeyVersion);
-    try {
-      // The provider's key itself must match the stored KCV, not only its claimed fingerprint.
-      if (keyCheckValue(master) !== record.masterKeyKcv) {
-        throw new CryptoError('CRYPTO_MASTER_KEY_MISMATCH');
-      }
-      return work(master);
-    } finally {
-      master.fill(0);
-    }
-  }
-
-  /** The plain DEK of `record`; the caller zeroes it after use. */
-  private unwrap(tenantId: string, record: TenantKeyRecord): Promise<Buffer> {
-    return this.withStoredMaster(record, (master) => unwrapWith(master, tenantId, record));
-  }
-
-  /**
    * The master key of `version` as a KEY_BYTES-long Buffer; the caller zeroes it. A Uint8Array (what
    * KMS SDKs return) is accepted and moved into a Buffer. Anything else is CRYPTO_MASTER_KEY_INVALID,
    * and rejected key material (any typed array or DataView) is zeroed before rejecting.
@@ -359,6 +330,35 @@ export class CryptoService {
       throw new CryptoError('CRYPTO_MASTER_KEY_INVALID');
     }
     return kcv;
+  }
+
+  /** The plain DEK of `record`; the caller zeroes it after use. */
+  private unwrap(tenantId: string, record: TenantKeyRecord): Promise<Buffer> {
+    return this.withStoredMaster(record, (master) => unwrapWith(master, tenantId, record));
+  }
+
+  /**
+   * Runs `work` with the master key that wrapped a stored key (`record`), after checking the
+   * provider's fingerprint and the key itself against the stored KCV; the key is zeroed afterwards.
+   */
+  private async withStoredMaster<T>(
+    record: { masterKeyVersion: number; masterKeyKcv: string },
+    work: (master: Buffer) => T,
+  ): Promise<T> {
+    // The KCV is not secret: a plain comparison is enough.
+    if ((await this.fingerprint(record.masterKeyVersion)) !== record.masterKeyKcv) {
+      throw new CryptoError('CRYPTO_MASTER_KEY_MISMATCH');
+    }
+    const master = await this.masterKey(record.masterKeyVersion);
+    try {
+      // The provider's key itself must match the stored KCV, not only its claimed fingerprint.
+      if (keyCheckValue(master) !== record.masterKeyKcv) {
+        throw new CryptoError('CRYPTO_MASTER_KEY_MISMATCH');
+      }
+      return work(master);
+    } finally {
+      master.fill(0);
+    }
   }
 }
 
@@ -408,7 +408,7 @@ const TENANT_KEY_CODES = {
   TENANT_KEY_CONTEXT_MISMATCH: 'CRYPTO_TENANT_CONTEXT_MISMATCH',
   TENANT_KEY_TENANT_MISSING: 'CRYPTO_TENANT_MISSING',
   TENANT_KEY_INVALID_MATERIAL: 'CRYPTO_MASTER_KEY_INVALID', // a bad version or KCV from the provider
-  TENANT_KEY_MASTER_OUTDATED: 'CRYPTO_MASTER_KEY_UNKNOWN', // 4a: older than the newest DEK's master
+  TENANT_KEY_MASTER_OUTDATED: 'CRYPTO_MASTER_KEY_OUTDATED', // 4a: older than the newest DEK's master
   TENANT_KEY_DB_FAILED: 'CRYPTO_KEY_STORE_FAILED',
 } as const satisfies Record<TenantKeyError['code'], CryptoError['code']>;
 

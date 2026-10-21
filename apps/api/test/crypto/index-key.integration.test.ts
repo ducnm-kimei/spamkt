@@ -173,23 +173,33 @@ async function waitForUngrantedKeyLock(tenantId: string): Promise<void> {
 }
 
 describe('independent index root', () => {
-  it('is random, wrapped under its own binding, and not derived from any DEK', async () => {
+  it('is random, wrapped under its own purpose and binding, and not derived from any DEK', async () => {
     const id = await createTenant();
     await encrypt(v1, id);
     const key = (await indexKeyOf(id))!;
     expect(key).toMatchObject({ tenantId: id, masterKeyVersion: 1 });
     const master = Buffer.from(MASTER_1);
-    const ctx = { purpose: 'dek' as const, tenantId: id };
     const binding = `tenant_index_keys.wrapped_index_key_enc:${id}`;
-    const root = open(master, { ...ctx, binding }, key.wrappedIndexKey);
+    const dekBinding = 'tenant_encryption_keys.wrapped_dek_enc:1';
+    const asRoot = { purpose: 'index' as const, tenantId: id, binding };
+    const asDek = { purpose: 'dek' as const, tenantId: id, binding: dekBinding };
+    const root = open(master, asRoot, key.wrappedIndexKey);
     expect(root).toHaveLength(32);
     expect(indexKeyCheckValue(root)).toBe(key.indexKeyKcv);
-    // A wrapped DEK never opens as an index root (other binding), and vice versa.
-    const asDek = { ...ctx, binding: 'tenant_encryption_keys.wrapped_dek_enc:1' };
-    expect(await failureOf(() => open(master, asDek, key.wrappedIndexKey))).toMatchObject({
-      code: 'CRYPTO_AUTH_FAILED',
-    });
     const [dekRow] = await withTenant(id, (tx) => repo.listVersions(tx, id));
+    // A wrapped root never opens as a DEK and a wrapped DEK never as a root: the purpose alone
+    // separates them (same binding on both sides), and so does the binding alone.
+    const authFailed = { code: 'CRYPTO_AUTH_FAILED' };
+    for (const [wrapped, ctx] of [
+      [key.wrappedIndexKey, asDek],
+      [key.wrappedIndexKey, { ...asDek, binding }],
+      [key.wrappedIndexKey, { ...asRoot, binding: dekBinding }],
+      [dekRow!.wrappedDek, asRoot],
+      [dekRow!.wrappedDek, { ...asRoot, binding: dekBinding }],
+      [dekRow!.wrappedDek, { ...asDek, binding }],
+    ] as const) {
+      expect(await failureOf(() => open(master, ctx, wrapped))).toMatchObject(authFailed);
+    }
     const dek = open(master, asDek, dekRow!.wrappedDek);
     expect(dek.equals(root)).toBe(false);
     // The token no longer comes from DEK version 1 (the S0-06d derivation).
@@ -365,8 +375,15 @@ describe('cost of encrypt (one query, one master fetch)', () => {
     const id = await createTenant();
     await rotate(v1, id);
     const ring = keyringFile({ '1': b64(MASTER_1) });
-    const { counts } = await traced(id, providerWith(MASTER_2, 2, ring));
+    const { counts, statements } = await traced(id, providerWith(MASTER_2, 2, ring));
     expect(counts).toEqual({ currentVersion: 1, fingerprint: 1, masterKey: 1 });
+    // Only the first read asks for the root; the reads under the lock (appendDek, createIndexKey)
+    // select the newest DEK without the EXISTS.
+    const newest = statements.filter((q) => /order by "tenant_encryption_keys"/i.test(q));
+    expect(newest.length).toBeGreaterThanOrEqual(3);
+    expect(newest.filter((q) => /exists \(select 1 from "tenant_index_keys"/i.test(q))).toEqual([
+      newest[0],
+    ]);
     expect(await deks(id)).toEqual([
       [1, 1],
       [2, 2],
@@ -385,15 +402,15 @@ describe('4(a) for the index root', () => {
     const provider = providerWith(MASTER_2, 2, ring);
     vi.spyOn(provider, 'currentVersion').mockReturnValue(1);
     const older = new CryptoService(provider, repo);
-    await expectCode(() => encrypt(older, id), 'CRYPTO_MASTER_KEY_UNKNOWN');
-    await expectCode(() => initialize(older, id), 'CRYPTO_MASTER_KEY_UNKNOWN');
+    await expectCode(() => encrypt(older, id), 'CRYPTO_MASTER_KEY_OUTDATED');
+    await expectCode(() => initialize(older, id), 'CRYPTO_MASTER_KEY_OUTDATED');
     // Under the lock too: a stale "no DEK" read reaches createIndexKey through the 'create' path.
     const stale = new TenantKeyRepository();
     vi.spyOn(stale, 'latestVersion').mockResolvedValueOnce(undefined);
     const create = vi.spyOn(stale, 'createIndexKey');
     await expectCode(
       () => initialize(new CryptoService(provider, stale), id),
-      'CRYPTO_MASTER_KEY_UNKNOWN',
+      'CRYPTO_MASTER_KEY_OUTDATED',
     );
     expect(create).toHaveBeenCalledOnce();
     expect(await indexKeyOf(id)).toBeUndefined();
@@ -442,7 +459,8 @@ describe('damaged roots', () => {
     id: string,
     root: Buffer,
     binding = `tenant_index_keys.wrapped_index_key_enc:${id}`,
-  ) => seal(master, { purpose: 'dek', tenantId: id, keyVersion: 1, binding }, root);
+    purpose: 'dek' | 'index' = 'index',
+  ) => seal(master, { purpose, tenantId: id, keyVersion: 1, binding }, root);
 
   it.each([
     [
@@ -466,6 +484,14 @@ describe('damaged roots', () => {
       (k: TenantIndexKeyRecord) => {
         const root = randomBytes(32);
         const w = sealRoot(k.tenantId, root, 'tenant_encryption_keys.wrapped_dek_enc:1');
+        return { ...k, wrappedIndexKey: w, indexKeyKcv: indexKeyCheckValue(root) };
+      },
+    ],
+    [
+      'a root sealed as a DEK under its own binding',
+      (k: TenantIndexKeyRecord) => {
+        const root = randomBytes(32);
+        const w = sealRoot(k.tenantId, root, undefined, 'dek');
         return { ...k, wrappedIndexKey: w, indexKeyKcv: indexKeyCheckValue(root) };
       },
     ],

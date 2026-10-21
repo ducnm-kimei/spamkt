@@ -261,10 +261,14 @@ describe('index keys: own tenant', () => {
     });
     await withTenant(a, (tx) => repo.appendVersion(tx, a, dek(1)));
     await withTenant(a, (tx) => repo.appendVersion(tx, a, dek(2)));
-    expect(await withTenant(a, (tx) => repo.latestVersion(tx, a))).toMatchObject({
+    expect(await withTenant(a, (tx) => repo.latestVersion(tx, a, true))).toMatchObject({
       keyVersion: 2,
       hasIndexKey: false,
     });
+    // Without withIndex there is no EXISTS: the record carries no hasIndexKey at all.
+    const plain = await withTenant(a, (tx) => repo.latestVersion(tx, a));
+    expect(plain).toMatchObject({ keyVersion: 2 });
+    expect(plain).not.toHaveProperty('hasIndexKey');
     const error = await failureOf(() =>
       withTenant(a, (tx) => repo.createIndexKey(tx, a, material())),
     );
@@ -274,7 +278,7 @@ describe('index keys: own tenant', () => {
     const newer = { ...material(), masterKeyVersion: 2 };
     const { created: stored } = await withTenant(a, (tx) => repo.createIndexKey(tx, a, newer));
     expect(stored).toBe(true);
-    expect(await withTenant(a, (tx) => repo.latestVersion(tx, a))).toMatchObject({
+    expect(await withTenant(a, (tx) => repo.latestVersion(tx, a, true))).toMatchObject({
       hasIndexKey: true,
     });
     // An existing key still wins over any material, whatever its master version.

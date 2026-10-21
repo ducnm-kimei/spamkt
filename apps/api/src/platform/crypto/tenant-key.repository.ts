@@ -83,6 +83,9 @@ export interface TenantIndexKeyRecord {
   createdAt: Date;
 }
 
+/** The newest DEK version and whether the tenant has its index key (latestVersion withIndex). */
+export type IndexedKey = TenantKeyRecord & { hasIndexKey: boolean };
+
 /** What the caller supplies for a new index key (wrapped before the lock; dropped if one exists). */
 export interface WrappedIndexKeyMaterial {
   masterKeyVersion: number;
@@ -163,18 +166,17 @@ export class TenantKeyRepository {
    * The newest DEK version visible to this transaction (the one new data is encrypted with), or
    * undefined. That includes a version this transaction appended and has not committed yet. It is
    * a plain READ COMMITTED read without the tenant lock, so a concurrent rotation may commit a newer
-   * version right after it returns. `hasIndexKey` tells, in the same statement, whether the tenant
-   * has its index key (so steady-state encryption needs no second query).
+   * version right after it returns. With `withIndex`, `hasIndexKey` tells in the same statement
+   * whether the tenant has its index key (so steady-state encryption needs no second query).
    */
-  async latestVersion(
-    tx: Tx,
-    tenantId: string,
-  ): Promise<(TenantKeyRecord & { hasIndexKey?: boolean }) | undefined> {
+  async latestVersion(tx: Tx, tenantId: string, withIndex: true): Promise<IndexedKey | undefined>;
+  async latestVersion(tx: Tx, tenantId: string): Promise<TenantKeyRecord | undefined>;
+  async latestVersion(tx: Tx, tenantId: string, withIndex = false) {
     const id = await assertTenantContext(tx, tenantId);
     const indexed = sql<boolean>`EXISTS (SELECT 1 FROM ${tenantIndexKeys} WHERE ${tenantIndexKeys.tenantId} = ${id}::uuid)`;
     const [row] = await query(() =>
       tx
-        .select({ ...columns, hasIndexKey: indexed })
+        .select(withIndex ? { ...columns, hasIndexKey: indexed } : columns)
         .from(tenantEncryptionKeys)
         .where(eq(tenantEncryptionKeys.tenantId, id))
         .orderBy(desc(tenantEncryptionKeys.keyVersion))

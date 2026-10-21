@@ -1,7 +1,7 @@
 // Blind-index root key of a tenant (S0-06e, owner decision 2(b) on #43). The root is 32 random
 // bytes, independent of every DEK: rotating or appending DEKs never changes a lookup token. It is
 // stored once per tenant in tenant_index_keys, wrapped directly by a master key with the envelope
-// codec (purpose 'dek', envelope key version 1) under its own mandatory binding, so a wrapped DEK
+// codec (purpose 'index', envelope key version 1) under its own mandatory binding, so a wrapped DEK
 // and a wrapped index root never open in each other's place. Tokens use a purpose-specific key
 // derived from the root with HKDF, so indexes of different purposes never compare.
 //
@@ -41,7 +41,7 @@ export const indexKeyCheckValue = (root: Buffer) => keyCheckValue(root, 'spamkt-
 export function wrapNewIndexKey(master: MasterKey, tenantId: string): WrappedIndexKeyMaterial {
   const root = randomBytes(KEY_BYTES);
   try {
-    const ctx = { purpose: 'dek' as const, tenantId, keyVersion: INDEX_KEY_VERSION };
+    const ctx = { purpose: 'index' as const, tenantId, keyVersion: INDEX_KEY_VERSION };
     return {
       masterKeyVersion: master.version,
       masterKeyKcv: master.kcv,
@@ -66,7 +66,7 @@ export function openIndexKey(
   let root: Buffer | undefined;
   try {
     if (readKeyVersion(record.wrappedIndexKey) !== INDEX_KEY_VERSION) throw unwrapFailed();
-    const ctx = { purpose: 'dek' as const, tenantId, binding: bindingOf(tenantId) };
+    const ctx = { purpose: 'index' as const, tenantId, binding: bindingOf(tenantId) };
     root = open(master, ctx, record.wrappedIndexKey);
     if (root.length !== KEY_BYTES || indexKeyCheckValue(root) !== record.indexKeyKcv) {
       throw unwrapFailed();

@@ -1,5 +1,6 @@
 // AES-256-GCM envelope codec (architecture.md §8 decision 8), node:crypto only. One format for both
-// layers: a tenant DEK wrapped by the master key ('dek') and data encrypted with a DEK ('data').
+// layers: a tenant DEK wrapped by the master key ('dek'), a blind-index root wrapped by it
+// ('index') and data encrypted with a DEK ('data').
 //
 //   key_version (4 bytes, unsigned big-endian) || nonce (12 bytes, random) || ciphertext || tag (16)
 //
@@ -41,7 +42,7 @@ export const MAX_PLAINTEXT_BYTES = 16 * 1024 * 1024;
 /** key_version is int4 in tenant_encryption_keys; versions outside 1..int4 max are malformed. */
 export const MAX_KEY_VERSION = MAX_MASTER_KEY_VERSION;
 
-export type EnvelopePurpose = 'dek' | 'data';
+export type EnvelopePurpose = 'dek' | 'index' | 'data';
 
 const MESSAGES = {
   CRYPTO_INPUT_INVALID: 'the encryption input is invalid or out of bounds',
@@ -52,6 +53,7 @@ const MESSAGES = {
   CRYPTO_DEK_UNWRAP_FAILED: 'a stored tenant data key failed authentication',
   CRYPTO_INDEX_KEY_UNWRAP_FAILED: 'a stored tenant blind-index key failed authentication',
   CRYPTO_MASTER_KEY_UNKNOWN: 'the key provider has no master key for the stored version',
+  CRYPTO_MASTER_KEY_OUTDATED: 'the current master key is older than that of the newest stored key',
   CRYPTO_MASTER_KEY_MISMATCH: 'the master key does not match the key check value stored with it',
   CRYPTO_MASTER_KEY_INVALID: 'the key provider returned an invalid master key or key check value',
   CRYPTO_TENANT_CONTEXT_MISMATCH: 'the tenant id does not match the tenant of the transaction',
@@ -88,7 +90,7 @@ export const bindingSchema = z
   .regex(BINDING)
   .refine((binding) => binding.split(':').every((p) => p !== '' && !PLACEHOLDER_PART.test(p)));
 const openContextSchema = z.object({
-  purpose: z.enum(['dek', 'data']),
+  purpose: z.enum(['dek', 'index', 'data']),
   tenantId: tenantIdSchema,
   binding: bindingSchema,
 });
