@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { Socket } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
-import { entityKind } from 'drizzle-orm';
+import { entityKind, sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import * as schema from '../../db/schema/index.js';
@@ -231,6 +231,22 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
   } finally {
     client.removeListener('error', onError);
     client.release(broken); // an error destroys the client instead of returning it to the pool
+  }
+}
+
+/**
+ * Puts tx's transaction in the aborted state (a fixed P0001, no input in the SQL): it can then only
+ * roll back, so a caller that swallows the error following this call still cannot commit
+ * (withTenant ends with TX_ABORTED). For writers that refuse invalid input (AuditWriter, enqueue).
+ * Never throws: an already aborted or settled tx is fine, the caller's own error follows anyway.
+ */
+export async function abortTransaction(tx: Tx): Promise<void> {
+  try {
+    await tx.execute(
+      sql.raw(`DO $$ BEGIN RAISE EXCEPTION 'request invalid' USING ERRCODE = 'P0001'; END $$`),
+    );
+  } catch {
+    // Expected (P0001), TX_SETTLED, or the transaction was already aborted.
   }
 }
 
