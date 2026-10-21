@@ -232,6 +232,7 @@ describe('audit storage (S0-07a)', () => {
                         FROM aclexplode(p.proacl) a WHERE a.grantee <> p.proowner) AS grants
            FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
             AND p.proname IN ('audit_logs_append_only', 'audit_logs_ensure_partitions',
+                              'audit_logs_maintenance', 'audit_logs_month_bound',
                               'audit_logs_partition_runway')
           ORDER BY 1`,
       );
@@ -244,7 +245,14 @@ describe('audit storage (S0-07a)', () => {
           grants: [],
         },
         {
-          // S0-07c monitoring query: migrator only, like the maintenance function.
+          // S0-07c daily job, bound helper and monitoring query: migrator only, like ensure.
+          fn: 'audit_logs_maintenance(integer,boolean)',
+          definer: false,
+          app_execute: false,
+          grants: [],
+        },
+        { fn: 'audit_logs_month_bound(date)', definer: false, app_execute: false, grants: [] },
+        {
           fn: 'audit_logs_partition_runway(timestamp with time zone)',
           definer: false,
           app_execute: false,

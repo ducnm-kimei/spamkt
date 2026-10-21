@@ -49,10 +49,21 @@ MIGRATOR_PSQL = PGPASSWORD="$$DB_MIGRATOR_PASSWORD" psql --no-psqlrc -q -v ON_ER
 # sub-make, so `make test` migrates once.
 RUN_TEST_SQL = $(RUN_MIGRATOR) 'set -e; for f in apps/api/test/db/*.test.sql; do \
 	  echo "test-sql: $$f"; $(MIGRATOR_PSQL) -f "$$f"; done'
-# Audit partition maintenance (apps/api/db/maintenance/audit-partitions.sql, header: production
-# invocation and alert). Fails when fewer than AUDIT_MIN_MONTHS months after the current UTC month exist.
+# Audit partition maintenance: SELECT audit_logs_maintenance(min_months, check_only) (migration 0005)
+# as spa_migrator, the same call production's systemd unit makes (deploy/server/systemd/). $(1): check_only.
+# Exit codes: 0 ok (an ensure that hit lock_timeout is only a warning); 2 database unreachable; 3 runway
+# below AUDIT_MIN_MONTHS (0..3); 4 reachable but cannot log in as spa_migrator (auth or permission);
+# 5 schema not migrated (0005 missing: make migrate); 6 any other maintenance error (e.g. a malformed partition).
 AUDIT_MIN_MONTHS ?= 2
-AUDIT_PARTITIONS = $(MIGRATOR_PSQL) -v min_months=$(AUDIT_MIN_MONTHS) -f apps/api/db/maintenance/audit-partitions.sql
+AUDIT_MAINTENANCE = export PGHOST="$$DB_HOST" PGPORT="$$DB_PORT" PGUSER="$$DB_MIGRATOR_USER" PGDATABASE="$$DB_NAME" \
+	  PGPASSWORD="$$DB_MIGRATOR_PASSWORD"; a="audit-partitions: ALERT:"; \
+	pg_isready -q -t 10 || { echo "$$a database $$PGHOST:$$PGPORT is not reachable (not started here: make up)" >&2; exit 2; }; \
+	fn=$$(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT to_regprocedure('\''public.audit_logs_maintenance(integer,boolean)'\'') IS NOT NULL") \
+	  || { echo "$$a cannot log in to $$PGDATABASE as $$PGUSER (authentication or permission)" >&2; exit 4; }; \
+	[ "$$fn" = t ] || { echo "$$a schema not migrated: audit_logs_maintenance (0005) is missing; run make migrate" >&2; exit 5; }; \
+	out=$$(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT audit_logs_maintenance($(AUDIT_MIN_MONTHS), $(1))" 2>&1) && rc=0 || rc=$$?; \
+	[ $$rc -eq 0 ] && { echo "$$out"; exit 0; }; echo "$$out" >&2; \
+	case "$$out" in *"ALERT: audit_logs runway"*) exit 3;; esac; [ $$rc -eq 2 ] && exit 2; exit 6
 
 test: migrate ## Migrate the DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then test-sql
 	$(TOOLS) npm test
@@ -95,18 +106,15 @@ gen-check: ## make gen, then fail on any changed committed file or new untracked
 migrate: ## Provision DB roles, apply pending migrations as spa_migrator, then audit-partitions (idempotent)
 	$(COMPOSE) up -d --wait postgres
 	$(COMPOSE) exec -T -u postgres postgres sh /docker-entrypoint-initdb.d/010-roles.sh
-	$(RUN_MIGRATOR) 'set -e; npm run db:migrate -w @spamkt/api; $(AUDIT_PARTITIONS)'
+	$(RUN_MIGRATOR) 'set -e; npm run db:migrate -w @spamkt/api; $(call AUDIT_MAINTENANCE,false)'
 
 # The maintenance targets never start or recreate postgres (--no-deps, no `up`): they run against the
 # database that is already up and fail with exit 2 and an ALERT line when it is not reachable.
-# Production does not use these targets: see the header of apps/api/db/maintenance/audit-partitions.sql.
-AUDIT_DB_UP = pg_isready -q -h "$$DB_HOST" -p "$$DB_PORT" -t 10 || { echo "audit-partitions: ALERT: database \
-	  $$DB_HOST:$$DB_PORT is not reachable (not started by this target; make up)" >&2; exit 2; }
 audit-partitions: ## Ensure audit_logs partitions (current UTC month + 3) as spa_migrator on the running DB, then check the runway
-	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(AUDIT_DB_UP); $(AUDIT_PARTITIONS)'
+	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(call AUDIT_MAINTENANCE,false)'
 
-audit-partitions-check: ## Alert check only on the running DB: fail if fewer than AUDIT_MIN_MONTHS (2) future months are partitioned, or the DB is down
-	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(AUDIT_DB_UP); $(AUDIT_PARTITIONS) -v check_only=on'
+audit-partitions-check: ## Alert check only on the running DB: exit 3 if fewer than AUDIT_MIN_MONTHS (2) future months are partitioned, 2 if the DB is down
+	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(call AUDIT_MAINTENANCE,true)'
 
 seed: ## DEV ONLY: demo tenant at http://demo.spa.localhost (S0-09)
 	$(COMPOSE) run --rm seed

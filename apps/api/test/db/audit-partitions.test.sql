@@ -16,6 +16,12 @@
 --   4. Idempotent re-run; runway (monitoring query) at several dates; malformed or unattached tables
 --      under an expected name (extra local CHECK, a column grant to spa_app or PUBLIC) and a bad
 --      anchor fail visibly.
+--   5. audit_logs_month_bound() is the single source of bound text: it equals the stored bound of
+--      real partitions (Nov 2099 to Feb 2100, the current month) under a session TimeZone and
+--      DateStyle that would change unpinned output. audit_logs_maintenance(), the daily job: ok with
+--      a full runway; the runway alert (55000) when months are missing, in check-only mode; a run
+--      that recreates them; a lock timeout (55P03) in the ensure step, stubbed (two sessions are
+--      needed for a real one), is only a warning and the runway is still checked; bad min_months.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
@@ -251,5 +257,97 @@ BEGIN
 	RAISE NOTICE 'audit-partitions: rollover Nov 2099 + 3 via ATTACH matches a PARTITION OF reference; no-tenant caller, lock order, Dec/Jan routing, append-only, RLS, idempotence, runway and failures ok';
 END
 $suite$;
+
+-- 5. Bound helper and the daily job.
+DO $maintenance$
+DECLARE
+	m date;
+	current_month date := date_trunc('month', now() AT TIME ZONE 'UTC')::date;
+	got text;
+	status text;
+	state text;
+	message text;
+BEGIN
+	FOREACH m IN ARRAY ARRAY['2099-11-01', '2099-12-01', '2100-01-01', '2100-02-01', current_month]::date[] LOOP
+		-- Stored bound deparsed as ensure and runway see it (their SET clauses pin UTC / ISO) ...
+		PERFORM set_config('TimeZone', 'UTC', true);
+		PERFORM set_config('DateStyle', 'ISO, YMD', true);
+		SELECT pg_get_expr(c.relpartbound, c.oid) INTO got FROM pg_class c
+		 WHERE c.oid = ('public.audit_logs_' || to_char(m, '"y"YYYY"m"MM'))::regclass;
+		-- ... and the helper called from a session whose settings would change unpinned output.
+		PERFORM set_config('TimeZone', 'Asia/Ho_Chi_Minh', true);
+		PERFORM set_config('DateStyle', 'SQL, DMY', true);
+		IF audit_logs_month_bound(m) IS DISTINCT FROM got THEN
+			RAISE EXCEPTION 'audit_logs_month_bound(%) = %, stored bound %', m, audit_logs_month_bound(m), got;
+		END IF;
+	END LOOP;
+	IF audit_logs_partition_runway('2099-11-15') <> 3 THEN
+		RAISE EXCEPTION 'runway under Asia/Ho_Chi_Minh, SQL DMY: %', audit_logs_partition_runway('2099-11-15');
+	END IF;
+	IF audit_logs_month_bound('2099-12-01') <> 'FOR VALUES FROM (''2099-12-01 00:00:00+00'') TO (''2100-01-01 00:00:00+00'')' THEN
+		RAISE EXCEPTION 'December bound is %', audit_logs_month_bound('2099-12-01');
+	END IF;
+	PERFORM set_config('TimeZone', 'UTC', true);
+	PERFORM set_config('DateStyle', 'ISO, YMD', true);
+	state := NULL;
+	BEGIN
+		PERFORM audit_logs_month_bound('2099-12-15');
+	EXCEPTION WHEN OTHERS THEN
+		GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+	END;
+	IF state IS DISTINCT FROM '22023' THEN
+		RAISE EXCEPTION 'month_bound of a mid-month date: expected 22023, got %', coalesce(state, 'success');
+	END IF;
+
+	status := audit_logs_maintenance(2, true);
+	IF status NOT LIKE 'audit-partitions: ok, runway %' THEN
+		RAISE EXCEPTION 'check-only on a full runway: %', status;
+	END IF;
+	-- Runway 1: months +2 and +3 missing (dropped, rolled back at the end).
+	EXECUTE format('DROP TABLE public.%I, public.%I', 'audit_logs_' || to_char(current_month + interval '2 months', '"y"YYYY"m"MM'),
+		'audit_logs_' || to_char(current_month + interval '3 months', '"y"YYYY"m"MM'));
+	state := NULL;
+	BEGIN
+		PERFORM audit_logs_maintenance(2, true);
+	EXCEPTION WHEN OTHERS THEN
+		GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE, message = MESSAGE_TEXT;
+	END;
+	IF state IS DISTINCT FROM '55000' OR message NOT LIKE 'audit-partitions: ALERT: audit_logs runway 1 month(s), below 2%' THEN
+		RAISE EXCEPTION 'check-only with runway 1: expected the 55000 runway alert, got % %', coalesce(state, 'success'), message;
+	END IF;
+	status := audit_logs_maintenance(2);
+	IF status NOT LIKE 'audit-partitions: ok, runway 3 month(s)%; created audit_logs_y%, audit_logs_y%' THEN
+		RAISE EXCEPTION 'maintenance did not recreate the missing months: %', status;
+	END IF;
+
+	-- A lock timeout in the ensure step (stubbed): a warning, the runway is still checked.
+	EXECUTE format('DROP TABLE public.%I, public.%I', 'audit_logs_' || to_char(current_month + interval '2 months', '"y"YYYY"m"MM'),
+		'audit_logs_' || to_char(current_month + interval '3 months', '"y"YYYY"m"MM'));
+	CREATE OR REPLACE FUNCTION public.audit_logs_ensure_partitions(
+		anchor date DEFAULT date_trunc('month', now() AT TIME ZONE 'UTC')::date) RETURNS SETOF text LANGUAGE plpgsql AS $stub$
+	BEGIN
+		RAISE EXCEPTION 'canceling statement due to lock timeout' USING ERRCODE = '55P03';
+	END $stub$;
+	status := audit_logs_maintenance(1);
+	IF status NOT LIKE 'audit-partitions: ok, runway 1 month(s)%; ensure skipped (lock timeout)' THEN
+		RAISE EXCEPTION 'a lock-timed-out ensure with runway 1 >= 1 must not fail: %', status;
+	END IF;
+	FOREACH got IN ARRAY ARRAY['2:55000', '4:22023', '-1:22023'] LOOP
+		state := NULL;
+		BEGIN
+			PERFORM audit_logs_maintenance(split_part(got, ':', 1)::int);
+		EXCEPTION WHEN OTHERS THEN
+			GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE, message = MESSAGE_TEXT;
+		END;
+		-- min_months 2 after the skipped ensure: the runway (1) alert still fires.
+		IF state IS DISTINCT FROM split_part(got, ':', 2)
+		   OR (state = '55000' AND message NOT LIKE 'audit-partitions: ALERT: audit_logs runway 1 %') THEN
+			RAISE EXCEPTION 'audit_logs_maintenance(%): expected %, got % %', split_part(got, ':', 1),
+				split_part(got, ':', 2), coalesce(state, 'success'), message;
+		END IF;
+	END LOOP;
+	RAISE NOTICE 'audit-partitions: month bound helper, maintenance ok/alert/recreate, stubbed lock timeout and bad min_months ok';
+END
+$maintenance$;
 
 ROLLBACK;

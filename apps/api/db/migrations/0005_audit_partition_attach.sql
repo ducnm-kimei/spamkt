@@ -33,7 +33,29 @@
 --    but the owner, and exactly the parent's constraints, all inherited.
 -- 3. audit_logs_partition_runway(at): how many UTC months after the month of `at` are covered
 --    without a gap (-1 when the month of `at` itself has no partition); the monitoring query.
+--    It and the ensure step build bound text with one helper, audit_logs_month_bound(month).
+-- 4. audit_logs_maintenance(min_months, check_only): the daily job, one psql -c call (systemd units
+--    in deploy/server/systemd/). Ensure (unless check_only), then the runway check. A lock timeout
+--    (55P03) in the ensure step is a WARNING, not a failure: nothing was created, the next run
+--    retries. It raises (alert) only when the runway is below min_months (0..3: ensure guarantees 3).
 -- All are migrator only: invoker rights, no EXECUTE for PUBLIC or spa_app.
+-- Postgres upgrade checklist: the ATTACH path relies on RI_Initial_Check skipping its join query
+-- when the user lacks SELECT on the referencing table (undocumented). If a release changes that,
+-- ATTACH fails with 42704 without tenant context; audit-partitions.test.sql step 0 (ensure from a
+-- session that never set app.tenant_id) catches it. Run make test-sql on every major upgrade.
+CREATE FUNCTION "audit_logs_month_bound"("month_start" date) RETURNS text LANGUAGE plpgsql STABLE
+	SET search_path TO pg_catalog, pg_temp SET "TimeZone" TO 'UTC' SET "DateStyle" TO 'ISO, YMD' AS $$
+BEGIN
+	IF month_start IS NULL OR month_start <> date_trunc('month', month_start)::date THEN
+		RAISE EXCEPTION 'audit_logs_month_bound: % is not the first day of a month', month_start USING ERRCODE = '22023';
+	END IF;
+	-- The exact text pg_get_expr(relpartbound) returns for the partition of this UTC month.
+	RETURN format('FOR VALUES FROM (%L) TO (%L)', to_char(month_start, 'YYYY-MM-DD') || ' 00:00:00+00',
+		to_char(month_start + interval '1 month', 'YYYY-MM-DD') || ' 00:00:00+00');
+END $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION "audit_logs_month_bound"(date) FROM PUBLIC;
+--> statement-breakpoint
 CREATE OR REPLACE FUNCTION "audit_logs_ensure_partitions"(
 	"anchor" date DEFAULT date_trunc('month', now() AT TIME ZONE 'UTC')::date
 ) RETURNS SETOF text LANGUAGE plpgsql
@@ -59,8 +81,7 @@ BEGIN
 	FOR i IN 0..3 LOOP
 		month_start := (anchor + make_interval(months => i))::date;
 		part := 'audit_logs_' || to_char(month_start, '"y"YYYY"m"MM');
-		bound := format('FOR VALUES FROM (%L) TO (%L)', to_char(month_start, 'YYYY-MM-DD') || ' 00:00:00+00',
-			to_char(month_start + interval '1 month', 'YYYY-MM-DD') || ' 00:00:00+00');
+		bound := public.audit_logs_month_bound(month_start);
 		rel := to_regclass(format('public.%I', part));
 		IF rel IS NULL THEN
 			EXECUTE format('CREATE TABLE public.%I (LIKE public.audit_logs INCLUDING ALL EXCLUDING INDEXES)', part);
@@ -113,11 +134,39 @@ CREATE FUNCTION "audit_logs_partition_runway"("at" timestamptz DEFAULT now()) RE
 	 WHERE NOT EXISTS (
 		SELECT 1 FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
 		 WHERE i.inhparent = 'public.audit_logs'::regclass
-		   AND pg_get_expr(c.relpartbound, c.oid) = format('FOR VALUES FROM (%L) TO (%L)',
-			date_trunc('month', at) + make_interval(months => m),
-			date_trunc('month', at) + make_interval(months => m + 1)))
+		   AND pg_get_expr(c.relpartbound, c.oid)
+		     = public.audit_logs_month_bound((date_trunc('month', at) + make_interval(months => m))::date))
 $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION "audit_logs_partition_runway"(timestamptz) FROM PUBLIC;
+--> statement-breakpoint
+CREATE FUNCTION "audit_logs_maintenance"("min_months" integer DEFAULT 2, "check_only" boolean DEFAULT false)
+	RETURNS text LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
+DECLARE
+	created text;
+	skipped boolean := false;
+	runway integer;
+BEGIN
+	IF min_months IS NULL OR min_months NOT BETWEEN 0 AND 3 OR check_only IS NULL THEN
+		RAISE EXCEPTION 'audit_logs_maintenance: min_months must be 0..3 (ensure covers 3 months)' USING ERRCODE = '22023';
+	END IF;
+	IF NOT check_only THEN
+		BEGIN
+			SELECT string_agg(p, ', ') INTO created FROM public.audit_logs_ensure_partitions() AS p;
+		EXCEPTION WHEN lock_not_available THEN
+			skipped := true;
+			RAISE WARNING 'audit-partitions: ensure skipped, lock timeout (55P03); nothing changed, the next run retries';
+		END;
+	END IF;
+	runway := public.audit_logs_partition_runway();
+	IF runway < min_months THEN
+		RAISE EXCEPTION 'audit-partitions: ALERT: audit_logs runway % month(s), below %; audit writes fail once it is exhausted',
+			runway, min_months USING ERRCODE = '55000';
+	END IF;
+	RETURN format('audit-partitions: ok, runway %s month(s) after the current UTC month (minimum %s)%s', runway, min_months,
+		CASE WHEN skipped THEN '; ensure skipped (lock timeout)' WHEN created IS NOT NULL THEN '; created ' || created ELSE '' END);
+END $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION "audit_logs_maintenance"(integer, boolean) FROM PUBLIC;
 --> statement-breakpoint
 SELECT "audit_logs_ensure_partitions"();
