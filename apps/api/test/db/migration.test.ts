@@ -234,7 +234,7 @@ describe('migrations 0000-0002: tenant tables', () => {
     expect(trigger!.body).toMatch(/RAISE EXCEPTION/);
   });
 
-  it('tenant_index_keys: a trigger rejects any change of the key identity, for every role', async () => {
+  it('tenant_index_keys: one trigger guards the key identity and the rewrap, for every role', async () => {
     const rows = await query(
       `SELECT t.tgname, t.tgenabled, p.proname, p.prosecdef, pg_get_triggerdef(t.oid) AS def
          FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
@@ -243,9 +243,9 @@ describe('migrations 0000-0002: tenant tables', () => {
     // UPDATE only: no DELETE or TRUNCATE trigger, so the owner can still remove a tenant's key.
     expect(rows).toEqual([
       {
-        tgname: 'tenant_index_keys_identity_immutable',
+        tgname: 'tenant_index_keys_guard_update',
         tgenabled: 'O',
-        proname: 'tenant_index_keys_identity_immutable',
+        proname: 'tenant_index_keys_guard_update',
         prosecdef: false,
         def: expect.stringMatching(
           /^CREATE TRIGGER \S+ BEFORE UPDATE ON public\.tenant_index_keys FOR EACH ROW WHEN /,
@@ -253,12 +253,20 @@ describe('migrations 0000-0002: tenant tables', () => {
       },
     ]);
     const def = (rows[0] as { def: string }).def;
-    for (const column of ['id', 'tenant_id', 'index_key_kcv', 'created_at']) {
+    const guarded = ['id', 'tenant_id', 'index_key_kcv', 'created_at'];
+    for (const column of [
+      ...guarded,
+      'master_key_version',
+      'wrapped_index_key_enc',
+      'master_key_kcv',
+    ]) {
       expect(def).toContain(`(new.${column} IS DISTINCT FROM old.${column})`);
     }
+    // updated_at alone does not fire the trigger (documented in 0002).
+    expect(def).not.toContain('updated_at');
   });
 
-  it('tenant_index_keys as spa_app: rewrap allowed; no identity change, DELETE or TRUNCATE', async () => {
+  it('tenant_index_keys as spa_app: only a consistent rewrap; no identity change, DELETE or TRUNCATE', async () => {
     const own = eq(schema.tenantIndexKeys.tenantId, tenantId);
     const [before] = await withTenant(tenantId, (tx) =>
       tx.select().from(schema.tenantIndexKeys).where(own),
@@ -285,29 +293,68 @@ describe('migrations 0000-0002: tenant tables', () => {
     ];
     for (const attempt of attempts) expect(await sqlState(attempt())).toBe('42501');
 
-    const wrapped = randomBytes(64);
-    const rewrapped = await withTenant(tenantId, (tx) =>
+    // Inconsistent rewraps (from version 1, kcv 0123456789abcdef): each wrap column must change
+    // together with the others, and the master key version must strictly increase.
+    const rewrapAttempts: Partial<typeof schema.tenantIndexKeys.$inferInsert>[] = [
+      { masterKeyVersion: 2 }, // version only
+      { masterKeyKcv: 'fedcba9876543210' }, // kcv only
+      { wrappedIndexKeyEnc: randomBytes(64) }, // ciphertext only
+      { masterKeyVersion: 2, masterKeyKcv: 'fedcba9876543210' }, // ciphertext unchanged
+      { masterKeyVersion: 2, wrappedIndexKeyEnc: randomBytes(64) }, // kcv unchanged
+      { wrappedIndexKeyEnc: randomBytes(64), masterKeyKcv: 'fedcba9876543210' }, // same version
+    ];
+    for (const set of rewrapAttempts) {
+      expect(
+        await sqlState(
+          withTenant(tenantId, (tx) => tx.update(schema.tenantIndexKeys).set(set).where(own)),
+        ),
+      ).toBe('23514');
+    }
+
+    // updated_at alone carries no key material and is allowed.
+    const touched = await withTenant(tenantId, (tx) =>
       tx
         .update(schema.tenantIndexKeys)
-        .set({
-          wrappedIndexKeyEnc: wrapped,
-          masterKeyVersion: 2,
-          masterKeyKcv: 'fedcba9876543210',
-          updatedAt: new Date(),
-        })
+        .set({ updatedAt: new Date() })
         .where(own)
         .returning({ id: schema.tenantIndexKeys.id }),
     );
-    expect(rewrapped).toEqual([{ id: before!.id }]);
+    expect(touched).toEqual([{ id: before!.id }]);
+
+    const rewrap = (masterKeyVersion: number, masterKeyKcv: string, wrapped: Buffer) =>
+      withTenant(tenantId, (tx) =>
+        tx
+          .update(schema.tenantIndexKeys)
+          .set({
+            wrappedIndexKeyEnc: wrapped,
+            masterKeyVersion,
+            masterKeyKcv,
+            updatedAt: new Date(),
+          })
+          .where(own)
+          .returning({ id: schema.tenantIndexKeys.id }),
+      );
+    const wrapped = randomBytes(64);
+    expect(await rewrap(3, 'fedcba9876543210', wrapped)).toEqual([{ id: before!.id }]);
     const [after] = await withTenant(tenantId, (tx) =>
       tx.select().from(schema.tenantIndexKeys).where(own),
     );
     expect(after!.wrappedIndexKeyEnc.equals(wrapped)).toBe(true);
     expect(after).toMatchObject({
-      masterKeyVersion: 2,
+      masterKeyVersion: 3,
+      masterKeyKcv: 'fedcba9876543210',
       indexKeyKcv: before!.indexKeyKcv, // a rewrap leaves the index key check value as written
       createdAt: before!.createdAt,
     });
+
+    // A full rewrap back to a lower (or the same) master key version is rejected.
+    expect(await sqlState(rewrap(2, '0123456789abcdef', randomBytes(64)))).toBe('23514');
+    expect(await sqlState(rewrap(3, '0123456789abcdef', randomBytes(64)))).toBe('23514');
+    const [unchanged] = await withTenant(tenantId, (tx) =>
+      tx.select().from(schema.tenantIndexKeys).where(own),
+    );
+    expect(unchanged!.wrappedIndexKeyEnc.equals(wrapped)).toBe(true);
+    expect(unchanged!.masterKeyVersion).toBe(3);
   });
 
   it('tenant_index_keys: one key per tenant, tenant-leading keys and composite FK', async () => {

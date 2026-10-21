@@ -140,9 +140,12 @@ export const tenantEncryptionKeys = pgTable(
 // (AES-256-GCM envelope, S0-06c) by the master key of master_key_version, so DEK rotation never
 // changes a blind index. master_key_kcv is that master key's KCV, index_key_kcv the KCV of the plain
 // index key (both 8 bytes as hex, not secret). spa_app holds SELECT, INSERT and UPDATE of the
-// rewrap columns only (as tenant_encryption_keys), and a trigger rejects any change of id,
-// tenant_id, index_key_kcv or created_at for every role (migration 0002). Written only through
-// platform/crypto/tenant-key.repository.ts, under the tenant key lock.
+// rewrap columns only (as tenant_encryption_keys). Rows are created only through
+// platform/crypto/tenant-key.repository.ts, under the tenant key lock. A rewrap of the wrap columns
+// is done by the master-key job outside the repository, with spa_app's column grants; the update
+// trigger of migration 0002 guards it for every role: id, tenant_id, index_key_kcv and created_at
+// never change, and wrapped_index_key_enc, master_key_kcv and a strictly higher master_key_version
+// change only all together.
 export const tenantIndexKeys = pgTable(
   'tenant_index_keys',
   {
