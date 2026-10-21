@@ -1,0 +1,384 @@
+{
+  "id": "8c7f141d-fa90-4b52-be31-af931cf9189b",
+  "prevId": "428d30e8-3895-48be-84c9-7676e7e78d6a",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.branches": {
+      "name": "branches",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "branches_tenant_fk": {
+          "name": "branches_tenant_fk",
+          "tableFrom": "branches",
+          "tableTo": "tenants",
+          "columnsFrom": ["tenant_id", "tenant_id"],
+          "columnsTo": ["tenant_id", "id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "branches_tenant_id_id_key": {
+          "name": "branches_tenant_id_id_key",
+          "nullsNotDistinct": false,
+          "columns": ["tenant_id", "id"]
+        }
+      },
+      "policies": {
+        "tenant_isolation": {
+          "name": "tenant_isolation",
+          "as": "PERMISSIVE",
+          "for": "ALL",
+          "to": ["public"],
+          "using": "tenant_id = current_setting('app.tenant_id')::uuid",
+          "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
+        }
+      },
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "public.tenant_encryption_keys": {
+      "name": "tenant_encryption_keys",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key_version": {
+          "name": "key_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "master_key_version": {
+          "name": "master_key_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "master_key_kcv": {
+          "name": "master_key_kcv",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "wrapped_dek_enc": {
+          "name": "wrapped_dek_enc",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "dek_kcv": {
+          "name": "dek_kcv",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "tenant_encryption_keys_tenant_fk": {
+          "name": "tenant_encryption_keys_tenant_fk",
+          "tableFrom": "tenant_encryption_keys",
+          "tableTo": "tenants",
+          "columnsFrom": ["tenant_id", "tenant_id"],
+          "columnsTo": ["tenant_id", "id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "tenant_encryption_keys_tenant_id_id_key": {
+          "name": "tenant_encryption_keys_tenant_id_id_key",
+          "nullsNotDistinct": false,
+          "columns": ["tenant_id", "id"]
+        },
+        "tenant_encryption_keys_tenant_id_key_version_key": {
+          "name": "tenant_encryption_keys_tenant_id_key_version_key",
+          "nullsNotDistinct": false,
+          "columns": ["tenant_id", "key_version"]
+        }
+      },
+      "policies": {
+        "tenant_isolation": {
+          "name": "tenant_isolation",
+          "as": "PERMISSIVE",
+          "for": "ALL",
+          "to": ["public"],
+          "using": "tenant_id = current_setting('app.tenant_id')::uuid",
+          "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
+        }
+      },
+      "checkConstraints": {
+        "tenant_encryption_keys_key_version_positive": {
+          "name": "tenant_encryption_keys_key_version_positive",
+          "value": "\"tenant_encryption_keys\".\"key_version\" > 0"
+        },
+        "tenant_encryption_keys_master_key_version_positive": {
+          "name": "tenant_encryption_keys_master_key_version_positive",
+          "value": "\"tenant_encryption_keys\".\"master_key_version\" > 0"
+        },
+        "tenant_encryption_keys_master_key_kcv_hex": {
+          "name": "tenant_encryption_keys_master_key_kcv_hex",
+          "value": "\"tenant_encryption_keys\".\"master_key_kcv\" ~ '^[0-9a-f]{16}$'"
+        },
+        "tenant_encryption_keys_dek_kcv_hex": {
+          "name": "tenant_encryption_keys_dek_kcv_hex",
+          "value": "\"tenant_encryption_keys\".\"dek_kcv\" ~ '^[0-9a-f]{16}$'"
+        },
+        "tenant_encryption_keys_wrapped_dek_present": {
+          "name": "tenant_encryption_keys_wrapped_dek_present",
+          "value": "octet_length(\"tenant_encryption_keys\".\"wrapped_dek_enc\") > 0"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.tenant_index_keys": {
+      "name": "tenant_index_keys",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "master_key_version": {
+          "name": "master_key_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "master_key_kcv": {
+          "name": "master_key_kcv",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "wrapped_index_key_enc": {
+          "name": "wrapped_index_key_enc",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "index_key_kcv": {
+          "name": "index_key_kcv",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "tenant_index_keys_tenant_fk": {
+          "name": "tenant_index_keys_tenant_fk",
+          "tableFrom": "tenant_index_keys",
+          "tableTo": "tenants",
+          "columnsFrom": ["tenant_id", "tenant_id"],
+          "columnsTo": ["tenant_id", "id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "tenant_index_keys_tenant_id_key": {
+          "name": "tenant_index_keys_tenant_id_key",
+          "nullsNotDistinct": false,
+          "columns": ["tenant_id"]
+        },
+        "tenant_index_keys_tenant_id_id_key": {
+          "name": "tenant_index_keys_tenant_id_id_key",
+          "nullsNotDistinct": false,
+          "columns": ["tenant_id", "id"]
+        }
+      },
+      "policies": {
+        "tenant_isolation": {
+          "name": "tenant_isolation",
+          "as": "PERMISSIVE",
+          "for": "ALL",
+          "to": ["public"],
+          "using": "tenant_id = current_setting('app.tenant_id')::uuid",
+          "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
+        }
+      },
+      "checkConstraints": {
+        "tenant_index_keys_master_key_version_positive": {
+          "name": "tenant_index_keys_master_key_version_positive",
+          "value": "\"tenant_index_keys\".\"master_key_version\" > 0"
+        },
+        "tenant_index_keys_master_key_kcv_hex": {
+          "name": "tenant_index_keys_master_key_kcv_hex",
+          "value": "\"tenant_index_keys\".\"master_key_kcv\" ~ '^[0-9a-f]{16}$'"
+        },
+        "tenant_index_keys_index_key_kcv_hex": {
+          "name": "tenant_index_keys_index_key_kcv_hex",
+          "value": "\"tenant_index_keys\".\"index_key_kcv\" ~ '^[0-9a-f]{16}$'"
+        },
+        "tenant_index_keys_wrapped_index_key_present": {
+          "name": "tenant_index_keys_wrapped_index_key_present",
+          "value": "octet_length(\"tenant_index_keys\".\"wrapped_index_key_enc\") > 0"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.tenants": {
+      "name": "tenants",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "tenants_tenant_id_id_key": {
+          "name": "tenants_tenant_id_id_key",
+          "nullsNotDistinct": false,
+          "columns": ["tenant_id", "id"]
+        }
+      },
+      "policies": {
+        "tenant_isolation": {
+          "name": "tenant_isolation",
+          "as": "PERMISSIVE",
+          "for": "ALL",
+          "to": ["public"],
+          "using": "tenant_id = current_setting('app.tenant_id')::uuid",
+          "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
+        }
+      },
+      "checkConstraints": {
+        "tenants_tenant_id_is_id": {
+          "name": "tenants_tenant_id_is_id",
+          "value": "\"tenants\".\"tenant_id\" = \"tenants\".\"id\""
+        }
+      },
+      "isRLSEnabled": true
+    }
+  },
+  "enums": {},
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

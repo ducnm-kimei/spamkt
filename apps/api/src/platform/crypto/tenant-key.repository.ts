@@ -1,4 +1,5 @@
-// Storage of tenant data-encryption keys (tenant_encryption_keys, architecture.md §8 decision 8).
+// Storage of tenant data-encryption keys (tenant_encryption_keys, architecture.md §8 decision 8)
+// and of the one blind-index root key per tenant (tenant_index_keys, S0-06e).
 // Transaction-only: every method takes the Tx of the caller's withTenant call and runs inside it,
 // so key reads and writes commit or roll back with the caller's work. The repository never opens a
 // connection, never calls withTenant (that would nest) and keeps no Tx, key or row between calls:
@@ -10,7 +11,7 @@
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, max, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { tenantEncryptionKeys, tenants } from '../../db/schema/index.js';
+import { tenantEncryptionKeys, tenantIndexKeys, tenants } from '../../db/schema/index.js';
 import { MAX_MASTER_KEY_VERSION } from '../config/crypto.js';
 import {
   ADVISORY_LOCK_NAMESPACE,
@@ -69,6 +70,42 @@ const materialSchema = z.object({
   wrappedDek: z.instanceof(Buffer).refine((b) => b.length > 0),
   dekKcv: z.string().regex(/^[0-9a-f]{16}$/),
 });
+
+/** The stored blind-index root key of a tenant, still wrapped: never the plain key. */
+export interface TenantIndexKeyRecord {
+  id: string;
+  tenantId: string;
+  masterKeyVersion: number;
+  masterKeyKcv: string;
+  wrappedIndexKey: Buffer;
+  indexKeyKcv: string; // KCV of the plain index key, immutable: compare it after unwrap
+  createdAt: Date;
+}
+
+/** What the caller supplies for a tenant's index key, built only when none exists yet. */
+export interface WrappedIndexKeyMaterial {
+  masterKeyVersion: number;
+  masterKeyKcv: string;
+  wrappedIndexKey: Buffer;
+  indexKeyKcv: string;
+}
+
+const indexMaterialSchema = z.object({
+  masterKeyVersion: z.number().int().min(1).max(INT4_MAX),
+  masterKeyKcv: z.string().regex(/^[0-9a-f]{16}$/),
+  wrappedIndexKey: z.instanceof(Buffer).refine((b) => b.length > 0),
+  indexKeyKcv: z.string().regex(/^[0-9a-f]{16}$/),
+});
+
+const indexColumns = {
+  id: tenantIndexKeys.id,
+  tenantId: tenantIndexKeys.tenantId,
+  masterKeyVersion: tenantIndexKeys.masterKeyVersion,
+  masterKeyKcv: tenantIndexKeys.masterKeyKcv,
+  wrappedIndexKey: tenantIndexKeys.wrappedIndexKeyEnc,
+  indexKeyKcv: tenantIndexKeys.indexKeyKcv,
+  createdAt: tenantIndexKeys.createdAt,
+};
 
 const columns = {
   id: tenantEncryptionKeys.id,
@@ -142,9 +179,10 @@ export class TenantKeyRepository {
 
   /**
    * Takes the tenant's key-version lock until the caller's transaction ends and returns the
-   * canonical tenant id. Every DEK initialization or rotation of the tenant takes it first, so they
-   * run one at a time; readers are not blocked. It is a transaction-scoped advisory lock
-   * (namespace TENANT_KEY_VERSION, hashtext of the id), not a row lock on tenants: FK checks
+   * canonical tenant id. Every DEK initialization or rotation and every index-key creation of the
+   * tenant takes it first, so they run one at a time; readers are not blocked. It is a
+   * transaction-scoped advisory lock (namespace TENANT_KEY_VERSION, hashtext of the id), not a row
+   * lock on tenants: FK checks
    * (FOR KEY SHARE on the tenant row) and other writers never wait for it, and it needs no UPDATE
    * privilege on tenants. A hash collision only makes two tenants wait for each other. Rejects
    * with TENANT_KEY_TENANT_MISSING when the tenant row is absent.
@@ -202,9 +240,59 @@ export class TenantKeyRepository {
     );
     return row!;
   }
+
+  /**
+   * The tenant's blind-index key, or undefined when it has none. A plain read: it never takes the
+   * tenant lock and never writes, so it runs in a READ ONLY transaction.
+   */
+  async findIndexKey(tx: Tx, tenantId: string): Promise<TenantIndexKeyRecord | undefined> {
+    const id = await assertTenantContext(tx, tenantId);
+    const [row] = await query(() =>
+      tx.select(indexColumns).from(tenantIndexKeys).where(eq(tenantIndexKeys.tenantId, id)),
+    );
+    return row;
+  }
+
+  /**
+   * Returns the tenant's index key, creating it first when there is none. Reads first without the
+   * lock (as findIndexKey), so when the key exists it takes no lock, never calls `build` and never
+   * needs the master key. Only when it is missing does it take the same tenant lock as
+   * appendVersion and reread in a statement after the lock (under READ COMMITTED it sees a key
+   * committed while this call waited). An existing key always wins: its material is never replaced
+   * by `build`'s. Otherwise `build` runs under the lock, so it must not call a KeyProvider/KMS; a
+   * rejection propagates and nothing is inserted. `created` tells which case happened. Errors as in
+   * appendVersion.
+   */
+  async ensureIndexKey(
+    tx: Tx,
+    tenantId: string,
+    build: () => Promise<WrappedIndexKeyMaterial>,
+  ): Promise<{ key: TenantIndexKeyRecord; created: boolean }> {
+    const found = await this.findIndexKey(tx, tenantId);
+    if (found) return { key: found, created: false };
+    const id = await this.lockTenant(tx, tenantId);
+    const existing = await this.findIndexKey(tx, id);
+    if (existing) return { key: existing, created: false };
+    const material = indexMaterialSchema.safeParse(await build());
+    if (!material.success) throw new TenantKeyError('TENANT_KEY_INVALID_MATERIAL');
+    const { masterKeyVersion, masterKeyKcv, wrappedIndexKey, indexKeyKcv } = material.data;
+    const [row] = await query(() =>
+      tx
+        .insert(tenantIndexKeys)
+        .values({
+          tenantId: id,
+          masterKeyVersion,
+          masterKeyKcv,
+          wrappedIndexKeyEnc: wrappedIndexKey,
+          indexKeyKcv,
+        })
+        .returning(indexColumns),
+    );
+    return { key: row!, created: true };
+  }
 }
 
-/** foreign_key_violation: the only foreign key of tenant_encryption_keys references tenants. */
+/** foreign_key_violation: the only foreign key of both key tables references tenants. */
 const FOREIGN_KEY_VIOLATION = '23503';
 
 /**

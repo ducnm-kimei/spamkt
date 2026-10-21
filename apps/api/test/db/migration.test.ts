@@ -1,4 +1,4 @@
-// Migrations 0000 (tenants, branches) and 0001 (tenant_encryption_keys) as seen by spa_app, the role the API runs as, against the Compose
+// Migrations 0000 (tenants, branches), 0001 (tenant_encryption_keys) and 0002 (tenant_index_keys) as seen by spa_app, the role the API runs as, against the Compose
 // Postgres that `make test` migrates first. Only spa_app credentials (DB_*) are used: no superuser or
 // migrator fallback. Fixtures go through withTenant; catalog and bypass probes use the test-only
 // short-lived connections of test/support/db.ts. The isolation suite is test/isolation.
@@ -11,9 +11,9 @@ import * as schema from '../../src/db/schema/index.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { onFreshConnection, sqlState } from '../support/db.js';
 
-const TABLES = ['tenants', 'branches', 'tenant_encryption_keys'] as const;
+const TABLES = ['tenants', 'branches', 'tenant_encryption_keys', 'tenant_index_keys'] as const;
 
-describe('migrations 0000-0001: tenant tables', () => {
+describe('migrations 0000-0002: tenant tables', () => {
   const tenantId = uuidv7();
   let branchId: string;
   const query = (text: string, params?: unknown[]) => onFreshConnection((q) => q(text, params));
@@ -33,6 +33,13 @@ describe('migrations 0000-0001: tenant tables', () => {
         masterKeyKcv: '0123456789abcdef',
         wrappedDekEnc: randomBytes(64),
         dekKcv: 'abcdef0123456789',
+      });
+      await tx.insert(schema.tenantIndexKeys).values({
+        tenantId,
+        masterKeyVersion: 1,
+        masterKeyKcv: '0123456789abcdef',
+        wrappedIndexKeyEnc: randomBytes(64),
+        indexKeyKcv: 'abcdef0123456789',
       });
       return branch!.id;
     });
@@ -100,18 +107,20 @@ describe('migrations 0000-0001: tenant tables', () => {
     ]);
   });
 
-  // Table-level privileges. tenant_encryption_keys: SELECT and INSERT only (UPDATE is per column,
-  // below; no DELETE), owner decision 20/10 on #39.
+  // Table-level privileges. tenant_encryption_keys and tenant_index_keys: SELECT and INSERT only
+  // (UPDATE is per column, below; no DELETE), owner decisions 20/10 on #39 and 1(a) on #79.
   const CRUD = { SELECT: true, INSERT: true, UPDATE: true, DELETE: true };
   const EXPECTED_PRIVILEGES: Record<(typeof TABLES)[number], Record<string, boolean>> = {
     tenants: CRUD,
     branches: CRUD,
     tenant_encryption_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
+    tenant_index_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
   };
   const EXPECTED_ACL: Record<(typeof TABLES)[number], string> = {
     tenants: 'DELETE,INSERT,SELECT,UPDATE',
     branches: 'DELETE,INSERT,SELECT,UPDATE',
     tenant_encryption_keys: 'INSERT,SELECT',
+    tenant_index_keys: 'INSERT,SELECT',
   };
 
   it.each(TABLES)('%s: spa_app has the expected table privileges only', async (table) => {
@@ -149,7 +158,7 @@ describe('migrations 0000-0001: tenant tables', () => {
     expect(rows).toEqual([{ grantee: 'spa_app', privileges: EXPECTED_ACL[table] }]);
   });
 
-  it('column grants: spa_app may UPDATE only the rewrap columns of tenant_encryption_keys', async () => {
+  it('column grants: spa_app may UPDATE only the rewrap columns of the two key tables', async () => {
     const rows = await query(
       `SELECT c.relname || '.' || a.attname AS col,
               string_agg(e.privilege_type, ',' ORDER BY e.privilege_type) AS privileges
@@ -158,12 +167,15 @@ describe('migrations 0000-0001: tenant tables', () => {
           AND e.grantee = 'spa_app'::regrole
         GROUP BY 1 ORDER BY 1`,
     );
-    expect(rows).toEqual(
-      ['master_key_kcv', 'master_key_version', 'updated_at', 'wrapped_dek_enc'].map((c) => ({
-        col: `tenant_encryption_keys.${c}`,
+    const rewrap = (table: string, wrapped: string) =>
+      ['master_key_kcv', 'master_key_version', 'updated_at', wrapped].map((c) => ({
+        col: `${table}.${c}`,
         privileges: 'UPDATE',
-      })),
-    );
+      }));
+    expect(rows).toEqual([
+      ...rewrap('tenant_encryption_keys', 'wrapped_dek_enc'),
+      ...rewrap('tenant_index_keys', 'wrapped_index_key_enc'),
+    ]);
   });
 
   it('tenant_encryption_keys as spa_app: no DELETE, no UPDATE of key_version, rewrap allowed', async () => {
@@ -220,6 +232,145 @@ describe('migrations 0000-0001: tenant tables', () => {
     expect(trigger!.def).toMatch(/BEFORE UPDATE ON public\.tenant_encryption_keys FOR EACH ROW/);
     expect(trigger!.def).toContain('(new.dek_kcv IS DISTINCT FROM old.dek_kcv)');
     expect(trigger!.body).toMatch(/RAISE EXCEPTION/);
+  });
+
+  it('tenant_index_keys: one trigger guards the key identity and the rewrap, for every role', async () => {
+    const rows = await query(
+      `SELECT t.tgname, t.tgenabled, p.proname, p.prosecdef, pg_get_triggerdef(t.oid) AS def
+         FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+        WHERE t.tgrelid = 'public.tenant_index_keys'::regclass AND NOT t.tgisinternal`,
+    );
+    // UPDATE only: no DELETE or TRUNCATE trigger, so the owner can still remove a tenant's key.
+    expect(rows).toEqual([
+      {
+        tgname: 'tenant_index_keys_guard_update',
+        tgenabled: 'O',
+        proname: 'tenant_index_keys_guard_update',
+        prosecdef: false,
+        def: expect.stringMatching(
+          /^CREATE TRIGGER \S+ BEFORE UPDATE ON public\.tenant_index_keys FOR EACH ROW WHEN /,
+        ) as unknown,
+      },
+    ]);
+    const def = (rows[0] as { def: string }).def;
+    const guarded = ['id', 'tenant_id', 'index_key_kcv', 'created_at'];
+    for (const column of [
+      ...guarded,
+      'master_key_version',
+      'wrapped_index_key_enc',
+      'master_key_kcv',
+    ]) {
+      expect(def).toContain(`(new.${column} IS DISTINCT FROM old.${column})`);
+    }
+    // updated_at alone does not fire the trigger (documented in 0002).
+    expect(def).not.toContain('updated_at');
+  });
+
+  it('tenant_index_keys as spa_app: only a consistent rewrap; no identity change, DELETE or TRUNCATE', async () => {
+    const own = eq(schema.tenantIndexKeys.tenantId, tenantId);
+    const [before] = await withTenant(tenantId, (tx) =>
+      tx.select().from(schema.tenantIndexKeys).where(own),
+    );
+    // Thunks, run one at a time: an eagerly created rejected promise would be unhandled meanwhile.
+    const attempts = [
+      () =>
+        withTenant(tenantId, (tx) =>
+          tx.update(schema.tenantIndexKeys).set({ indexKeyKcv: 'fedcba9876543210' }).where(own),
+        ),
+      () =>
+        withTenant(tenantId, (tx) =>
+          tx.update(schema.tenantIndexKeys).set({ id: uuidv7() }).where(own),
+        ),
+      () =>
+        withTenant(tenantId, (tx) =>
+          tx
+            .update(schema.tenantIndexKeys)
+            .set({ createdAt: new Date(0) })
+            .where(own),
+        ),
+      () => withTenant(tenantId, (tx) => tx.delete(schema.tenantIndexKeys).where(own)),
+      () => query('TRUNCATE tenant_index_keys'),
+    ];
+    for (const attempt of attempts) expect(await sqlState(attempt())).toBe('42501');
+
+    // Inconsistent rewraps (from version 1, kcv 0123456789abcdef): each wrap column must change
+    // together with the others, and the master key version must strictly increase.
+    const rewrapAttempts: Partial<typeof schema.tenantIndexKeys.$inferInsert>[] = [
+      { masterKeyVersion: 2 }, // version only
+      { masterKeyKcv: 'fedcba9876543210' }, // kcv only
+      { wrappedIndexKeyEnc: randomBytes(64) }, // ciphertext only
+      { masterKeyVersion: 2, masterKeyKcv: 'fedcba9876543210' }, // ciphertext unchanged
+      { masterKeyVersion: 2, wrappedIndexKeyEnc: randomBytes(64) }, // kcv unchanged
+      { wrappedIndexKeyEnc: randomBytes(64), masterKeyKcv: 'fedcba9876543210' }, // same version
+    ];
+    for (const set of rewrapAttempts) {
+      expect(
+        await sqlState(
+          withTenant(tenantId, (tx) => tx.update(schema.tenantIndexKeys).set(set).where(own)),
+        ),
+      ).toBe('23514');
+    }
+
+    // updated_at alone carries no key material and is allowed.
+    const touched = await withTenant(tenantId, (tx) =>
+      tx
+        .update(schema.tenantIndexKeys)
+        .set({ updatedAt: new Date() })
+        .where(own)
+        .returning({ id: schema.tenantIndexKeys.id }),
+    );
+    expect(touched).toEqual([{ id: before!.id }]);
+
+    const rewrap = (masterKeyVersion: number, masterKeyKcv: string, wrapped: Buffer) =>
+      withTenant(tenantId, (tx) =>
+        tx
+          .update(schema.tenantIndexKeys)
+          .set({
+            wrappedIndexKeyEnc: wrapped,
+            masterKeyVersion,
+            masterKeyKcv,
+            updatedAt: new Date(),
+          })
+          .where(own)
+          .returning({ id: schema.tenantIndexKeys.id }),
+      );
+    const wrapped = randomBytes(64);
+    expect(await rewrap(3, 'fedcba9876543210', wrapped)).toEqual([{ id: before!.id }]);
+    const [after] = await withTenant(tenantId, (tx) =>
+      tx.select().from(schema.tenantIndexKeys).where(own),
+    );
+    expect(after!.wrappedIndexKeyEnc.equals(wrapped)).toBe(true);
+    expect(after).toMatchObject({
+      masterKeyVersion: 3,
+      masterKeyKcv: 'fedcba9876543210',
+      indexKeyKcv: before!.indexKeyKcv, // a rewrap leaves the index key check value as written
+      createdAt: before!.createdAt,
+    });
+
+    // A full rewrap back to a lower (or the same) master key version is rejected.
+    expect(await sqlState(rewrap(2, '0123456789abcdef', randomBytes(64)))).toBe('23514');
+    expect(await sqlState(rewrap(3, '0123456789abcdef', randomBytes(64)))).toBe('23514');
+    const [unchanged] = await withTenant(tenantId, (tx) =>
+      tx.select().from(schema.tenantIndexKeys).where(own),
+    );
+    expect(unchanged!.wrappedIndexKeyEnc.equals(wrapped)).toBe(true);
+    expect(unchanged!.masterKeyVersion).toBe(3);
+  });
+
+  it('tenant_index_keys: one key per tenant, tenant-leading keys and composite FK', async () => {
+    const rows = await query(
+      `SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint
+        WHERE conrelid = 'public.tenant_index_keys'::regclass AND contype IN ('u', 'f')
+        ORDER BY conname`,
+    );
+    expect(rows).toEqual([
+      {
+        conname: 'tenant_index_keys_tenant_fk',
+        def: 'FOREIGN KEY (tenant_id, tenant_id) REFERENCES tenants(tenant_id, id)',
+      },
+      { conname: 'tenant_index_keys_tenant_id_id_key', def: 'UNIQUE (tenant_id, id)' },
+      { conname: 'tenant_index_keys_tenant_id_key', def: 'UNIQUE (tenant_id)' },
+    ]);
   });
 
   it('no default privileges grant anything to spa_app or PUBLIC (grants are per table)', async () => {
@@ -279,6 +430,8 @@ describe('migrations 0000-0001: tenant tables', () => {
         'branches.updated_at',
         'tenant_encryption_keys.created_at',
         'tenant_encryption_keys.updated_at',
+        'tenant_index_keys.created_at',
+        'tenant_index_keys.updated_at',
         'tenants.created_at',
         'tenants.updated_at',
       ].map((col) => ({ col, data_type: 'timestamp with time zone' })),
