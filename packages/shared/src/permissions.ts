@@ -17,7 +17,10 @@ export interface PermissionDefinition {
    * Implies non-delegable.
    */
   readonly ownerOnly: boolean;
-  /** Personal or clinical data, or destructive: separate permission, off by default for Sale/KTV. */
+  /**
+   * Personal or clinical data, or destructive: a separate permission, off by default unless the
+   * brief's default role grants it (pending owner decision for customer.clinical.*).
+   */
   readonly sensitive: boolean;
   /** Phase in which the module ships (inventory is Phase 2, enabled per plan). */
   readonly phase: 1 | 2;
@@ -27,7 +30,7 @@ const p = (module: string, flags: Partial<Omit<PermissionDefinition, 'module'>> 
   Object.freeze({ module, ownerOnly: false, sensitive: false, phase: 1, ...flags } as const);
 const SENSITIVE = { sensitive: true } as const;
 
-/** Every permission named in permissions.md §2. */
+/** Every permission named in permissions.md §2, plus `shift.view` from brief §5. */
 export const PERMISSION_CATALOGUE = Object.freeze({
   'chat.view': p('chat'),
   'chat.send': p('chat'),
@@ -49,6 +52,8 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'appointment.create': p('appointment'),
   'appointment.view': p('appointment'),
   'shift.manage': p('shift'),
+  /** See the shift schedule (brief §5: Sale "Xem", Bác sỹ/KTV "Xem / đăng ký"). */
+  'shift.view': p('shift'),
   'shift.register': p('shift'),
   'campaign.create': p('campaign'),
   'campaign.approve': p('campaign'),
@@ -79,3 +84,13 @@ export const permissionGrantSchema = z.strictObject({
   scope: permissionScopeSchema,
 });
 export type PermissionGrant = z.infer<typeof permissionGrantSchema>;
+
+/**
+ * A grant on a tenant's custom role (create/edit input): owner-only permissions (`channel.connect`)
+ * are refused at parse time, since they can never be granted to another role (invariant 3). The
+ * server's guard still enforces this and anti-escalation.
+ */
+export const customRoleGrantSchema = permissionGrantSchema.refine(
+  (grant) => !PERMISSION_CATALOGUE[grant.permission].ownerOnly,
+  { message: 'Owner-only permission cannot be granted to a custom role', path: ['permission'] },
+);

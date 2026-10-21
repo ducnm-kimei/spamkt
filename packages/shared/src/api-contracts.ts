@@ -9,14 +9,15 @@ export const PROBLEM_DETAIL_MAX = 500;
 
 // RFC 9457 problem as apps/api's toProblem builds it: `type` is always about:blank (the `code`
 // identifies the error), `instance` is the route pattern (never raw ids), `requestId` correlates
-// with the server log. `detail` is only present on a 4xx with a business code.
+// with the server log (empty when the request-id middleware did not run, e.g. a failure before it).
+// `detail` is only present on a 4xx with a business code.
 export const problemSchema = z.object({
   type: z.literal('about:blank'),
   title: z.string().min(1),
   status: z.int().min(400).max(599),
   code: errorCodeSchema,
   instance: z.string().startsWith('/'),
-  requestId: z.string().min(1),
+  requestId: z.string(),
   detail: z.string().max(PROBLEM_DETAIL_MAX).optional(),
 });
 export type Problem = z.infer<typeof problemSchema>;
@@ -51,7 +52,5 @@ export type CursorQuery = z.infer<typeof cursorQuerySchema>;
 export function pageSchema<Item extends z.ZodType>(item: Item) {
   return z.object({ items: z.array(item), nextCursor: cursorSchema.nullable() });
 }
-export interface Page<Item> {
-  items: Item[];
-  nextCursor: string | null;
-}
+/** A page of `Item` (the item schema's output type), as `pageSchema` parses it. */
+export type Page<Item> = z.infer<ReturnType<typeof pageSchema<z.ZodType<Item>>>>;

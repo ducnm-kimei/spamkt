@@ -5,12 +5,14 @@ import {
   PERMISSION_SCOPES,
   PERMISSIONS,
   RESERVED_PERMISSION_NAMESPACES,
+  customRoleGrantSchema,
   permissionGrantSchema,
   permissionSchema,
   permissionScopeSchema,
 } from './index.js';
 
-// Every permission named in docs/plan/permissions.md §2 (inventory.* as its two named actions).
+// Every permission named in docs/plan/permissions.md §2 (inventory.* as its two named actions),
+// plus shift.view (brief §5: Sale "Xem" shifts, Bác sỹ/KTV "Xem / đăng ký").
 const DOCUMENTED = [
   'chat.view',
   'chat.send',
@@ -29,6 +31,7 @@ const DOCUMENTED = [
   'appointment.create',
   'appointment.view',
   'shift.manage',
+  'shift.view',
   'shift.register',
   'campaign.create',
   'campaign.approve',
@@ -112,6 +115,47 @@ describe('permission catalogue', () => {
     }
   });
 
+  it('has shift.view as an ordinary Phase 1 permission (brief §5)', () => {
+    expect(PERMISSION_CATALOGUE['shift.view']).toEqual({
+      module: 'shift',
+      ownerOnly: false,
+      sensitive: false,
+      phase: 1,
+    });
+    expect(permissionSchema.parse('shift.view')).toBe('shift.view');
+  });
+
+  it('refuses owner-only permissions on a custom role grant, at parse time', () => {
+    const connect = { permission: 'channel.connect', scope: 'all' };
+    expect(permissionGrantSchema.safeParse(connect).success).toBe(true); // internal shape
+    const result = customRoleGrantSchema.safeParse(connect);
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual(['permission']);
+    for (const scope of PERMISSION_SCOPES) {
+      expect(customRoleGrantSchema.safeParse({ ...connect, scope }).success, scope).toBe(false);
+    }
+  });
+
+  it.each(PERMISSIONS.filter((name) => !PERMISSION_CATALOGUE[name].ownerOnly))(
+    'accepts %s on a custom role grant',
+    (permission) => {
+      expect(customRoleGrantSchema.parse({ permission, scope: 'own' })).toEqual({
+        permission,
+        scope: 'own',
+      });
+    },
+  );
+
+  it('custom role grants still reject unknown names, wildcards, scopes and extra fields', () => {
+    for (const grant of [
+      { permission: 'inventory.*', scope: 'all' },
+      { permission: 'chat.view', scope: 'tenant' },
+      { permission: 'chat.view', scope: 'all', ownerOnly: false },
+    ]) {
+      expect(customRoleGrantSchema.safeParse(grant).success, JSON.stringify(grant)).toBe(false);
+    }
+  });
+
   it('is data only: no role templates, default grants or checking logic', () => {
     const permissionExports = Object.keys(shared).filter((name) => /permission|role/i.test(name));
     expect(permissionExports.sort()).toEqual(
@@ -120,6 +164,7 @@ describe('permission catalogue', () => {
         'PERMISSION_CATALOGUE',
         'PERMISSION_SCOPES',
         'RESERVED_PERMISSION_NAMESPACES',
+        'customRoleGrantSchema',
         'permissionGrantSchema',
         'permissionSchema',
         'permissionScopeSchema',
