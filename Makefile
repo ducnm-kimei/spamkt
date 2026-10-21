@@ -11,7 +11,7 @@ TOOLS_NODEPS := $(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) tools
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-sql lint fmt gen gen-check migrate seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
+.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-sql lint fmt gen gen-check migrate audit-partitions audit-partitions-check seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -39,13 +39,20 @@ psql: ## psql as spa_app (RLS applies; no superuser fallback)
 	  { echo "psql: cannot connect as spa_app. Is the stack up (make up)? On a volume created before S0-02, run make migrate once. No fallback to the superuser." >&2; exit 1; }
 	$(COMPOSE) exec postgres psql -U spa_app -d spamkt
 
-# Owner-side SQL suites (apps/api/test/db/*.test.sql, each rolled back) run with psql as spa_migrator
-# in the migrate service, the only container holding that password (PGPASSWORD is set inside the
-# container, never on this command line). Vitest and the API keep spa_app's credentials alone.
-# A recipe variable, not a sub-make, so `make test` migrates once.
-RUN_TEST_SQL = $(COMPOSE) run --rm $(TOOLS_BUILD) migrate sh -c 'set -e; for f in apps/api/test/db/*.test.sql; do \
-	  echo "test-sql: $$f"; PGPASSWORD="$$DB_MIGRATOR_PASSWORD" psql --no-psqlrc -q -v ON_ERROR_STOP=1 \
-	  -h "$$DB_HOST" -p "$$DB_PORT" -U "$$DB_MIGRATOR_USER" -d "$$DB_NAME" -f "$$f"; done'
+# psql as spa_migrator inside the Compose migrate service, the only container holding that password
+# (PGPASSWORD is set inside the container, never on this command line). Vitest and the API keep
+# spa_app's credentials alone. MIGRATOR_PSQL goes inside the single-quoted RUN_MIGRATOR script.
+RUN_MIGRATOR = $(COMPOSE) run --rm $(TOOLS_BUILD) migrate sh -c
+MIGRATOR_PSQL = PGPASSWORD="$$DB_MIGRATOR_PASSWORD" psql --no-psqlrc -q -v ON_ERROR_STOP=1 \
+	  -h "$$DB_HOST" -p "$$DB_PORT" -U "$$DB_MIGRATOR_USER" -d "$$DB_NAME"
+# Owner-side SQL suites (apps/api/test/db/*.test.sql, each rolled back). A recipe variable, not a
+# sub-make, so `make test` migrates once.
+RUN_TEST_SQL = $(RUN_MIGRATOR) 'set -e; for f in apps/api/test/db/*.test.sql; do \
+	  echo "test-sql: $$f"; $(MIGRATOR_PSQL) -f "$$f"; done'
+# Audit partition maintenance (apps/api/db/maintenance/audit-partitions.sql, header: daily production
+# schedule and alert). Fails when fewer than AUDIT_MIN_MONTHS months after the current UTC month exist.
+AUDIT_MIN_MONTHS ?= 2
+AUDIT_PARTITIONS = $(MIGRATOR_PSQL) -v min_months=$(AUDIT_MIN_MONTHS) -f apps/api/db/maintenance/audit-partitions.sql
 
 test: migrate ## Migrate the DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then test-sql
 	$(TOOLS) npm test
@@ -83,10 +90,20 @@ gen-check: ## make gen, then fail on any changed committed file or new untracked
 # 2. Pending migrations (apps/api/db/migrations) are applied by drizzle-kit as spa_migrator, in the
 #    Compose `migrate` service: the only container that receives spa_migrator's password (from
 #    compose.yaml, never on this command line). Both steps are idempotent; either failing stops make.
-migrate: ## Provision DB roles, then apply pending migrations as spa_migrator (idempotent)
+# 3. Then audit-partitions (same container): ensures the audit_logs partitions of the current UTC
+#    month + 3 and checks the runway, so every migrate also renews them.
+migrate: ## Provision DB roles, apply pending migrations as spa_migrator, then audit-partitions (idempotent)
 	$(COMPOSE) up -d --wait postgres
 	$(COMPOSE) exec -T -u postgres postgres sh /docker-entrypoint-initdb.d/010-roles.sh
-	$(COMPOSE) run --rm $(TOOLS_BUILD) migrate npm run db:migrate -w @spamkt/api
+	$(RUN_MIGRATOR) 'set -e; npm run db:migrate -w @spamkt/api; $(AUDIT_PARTITIONS)'
+
+audit-partitions: ## Ensure audit_logs partitions (current UTC month + 3) as spa_migrator, then check the runway; run daily in production
+	$(COMPOSE) up -d --wait postgres
+	$(RUN_MIGRATOR) '$(AUDIT_PARTITIONS)'
+
+audit-partitions-check: ## Alert check only: fail if fewer than AUDIT_MIN_MONTHS (2) future months are partitioned
+	$(COMPOSE) up -d --wait postgres
+	$(RUN_MIGRATOR) '$(AUDIT_PARTITIONS) -v check_only=on'
 
 seed: ## DEV ONLY: demo tenant at http://demo.spa.localhost (S0-09)
 	$(COMPOSE) run --rm seed

@@ -1,0 +1,109 @@
+-- Hand-written (S0-07c, CLAUDE.md invariants 1 and 8, review of #89 / follow-up #90). No table changes,
+-- so there is no drizzle snapshot for this migration: drizzle-kit keeps diffing from the latest one.
+-- Merge after #92 (0004): the journal `when` of this file is newer than 0004's.
+--
+-- 1. audit_logs_ensure_partitions(): same signature, contract and checks as in 0003, but a new month
+--    is built as a standalone table and then attached, instead of CREATE TABLE ... PARTITION OF,
+--    which holds ACCESS EXCLUSIVE on audit_logs (every audit read and write blocked) until commit.
+--    ATTACH PARTITION takes SHARE UPDATE EXCLUSIVE on audit_logs, so audit inserts and reads go on.
+--    The cloned foreign keys still take SHARE ROW EXCLUSIVE on outbox_events and tenants (as with
+--    PARTITION OF): their writes wait for the few milliseconds the run holds it, and lock_timeout
+--    (3s, was 10s) bounds how long a waiting run can queue them; a timed-out run changes nothing and
+--    the next daily run retries (three months of slack).
+--    Order inside the caller's transaction: LIKE copies the parent's columns, defaults, NOT NULL
+--    and CHECK constraints as they are now (so a later CHECK change such as 0004's is followed);
+--    ENABLE + FORCE RLS, the tenant policy, REVOKE and the TRUNCATE guard are set on the empty
+--    table; ATTACH then adds the indexes, the foreign keys and the cloned UPDATE/DELETE trigger, and
+--    marks columns and constraints inherited (conislocal false, as PARTITION OF would). Nothing is
+--    visible to another session before commit, so no partition is ever reachable unprotected.
+--    ATTACH validates the cloned foreign keys with a query on outbox_events / tenants, which are
+--    FORCE RLS: without tenant context it fails (42704). So the ATTACH alone runs with the nil
+--    tenant UUID as app.tenant_id (transaction-local, then put back; a function SET clause on a
+--    placeholder needs a superuser). That hides every row, which is sound only because the table
+--    being attached was created empty a moment before in the same transaction.
+-- 2. audit_logs_partition_runway(at): how many UTC months after the month of `at` are covered
+--    without a gap (-1 when the month of `at` itself has no partition); the monitoring query.
+-- Both are migrator only: invoker rights, no EXECUTE for PUBLIC or spa_app.
+CREATE OR REPLACE FUNCTION "audit_logs_ensure_partitions"(
+	"anchor" date DEFAULT date_trunc('month', now() AT TIME ZONE 'UTC')::date
+) RETURNS SETOF text LANGUAGE plpgsql
+	SET search_path TO pg_catalog, pg_temp SET "TimeZone" TO 'UTC' SET "DateStyle" TO 'ISO, YMD'
+	SET lock_timeout TO '3s' AS $$
+DECLARE
+	parent regclass := 'public.audit_logs'::regclass;
+	tenant_expr text := '(tenant_id = (current_setting(''app.tenant_id''::text))::uuid)';
+	month_start date;
+	part text;
+	bound text;
+	rel regclass;
+	tenant text := current_setting('app.tenant_id', true);
+BEGIN
+	IF anchor IS NULL OR anchor <> date_trunc('month', anchor)::date THEN
+		RAISE EXCEPTION 'audit_logs_ensure_partitions: anchor must be the first day of a month' USING ERRCODE = '22023';
+	END IF;
+	PERFORM pg_advisory_xact_lock(hashtext('public.audit_logs_ensure_partitions'));
+	IF EXISTS (SELECT 1 FROM pg_partitioned_table WHERE partrelid = parent AND partdefid <> 0) THEN
+		RAISE EXCEPTION 'audit_logs must not have a DEFAULT partition' USING ERRCODE = '55000';
+	END IF;
+	FOR i IN 0..3 LOOP
+		month_start := (anchor + make_interval(months => i))::date;
+		part := 'audit_logs_' || to_char(month_start, '"y"YYYY"m"MM');
+		bound := format('FOR VALUES FROM (%L) TO (%L)', to_char(month_start, 'YYYY-MM-DD') || ' 00:00:00+00',
+			to_char(month_start + interval '1 month', 'YYYY-MM-DD') || ' 00:00:00+00');
+		rel := to_regclass(format('public.%I', part));
+		IF rel IS NULL THEN
+			EXECUTE format('CREATE TABLE public.%I (LIKE public.audit_logs INCLUDING ALL EXCLUDING INDEXES)', part);
+			EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', part);
+			EXECUTE format('ALTER TABLE public.%I FORCE ROW LEVEL SECURITY', part);
+			EXECUTE format('CREATE POLICY tenant_isolation ON public.%I AS PERMISSIVE FOR ALL TO public '
+				'USING (tenant_id = current_setting(''app.tenant_id'')::uuid) '
+				'WITH CHECK (tenant_id = current_setting(''app.tenant_id'')::uuid)', part);
+			EXECUTE format('REVOKE ALL ON TABLE public.%I FROM PUBLIC, spa_app', part);
+			EXECUTE format('CREATE TRIGGER audit_logs_no_truncate BEFORE TRUNCATE ON public.%I '
+				'FOR EACH STATEMENT EXECUTE FUNCTION public.audit_logs_append_only()', part);
+			PERFORM set_config('app.tenant_id', '00000000-0000-0000-0000-000000000000', true);
+			EXECUTE format('ALTER TABLE public.audit_logs ATTACH PARTITION public.%I %s', part, bound);
+			PERFORM set_config('app.tenant_id', coalesce(tenant, ''), true);
+			RETURN NEXT part;
+		ELSIF NOT EXISTS (
+			SELECT 1 FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid AND i.inhparent = parent
+			 WHERE c.oid = rel AND c.relkind = 'r' AND c.relrowsecurity AND c.relforcerowsecurity
+			   AND c.relowner = (SELECT relowner FROM pg_class WHERE oid = parent)
+			   AND pg_get_expr(c.relpartbound, c.oid) = bound
+			   AND NOT EXISTS (SELECT 1 FROM aclexplode(c.relacl) a WHERE a.grantee <> c.relowner)
+			   AND (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid) = 1
+			   AND EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = 'tenant_isolation'
+			         AND p.polpermissive AND p.polcmd = '*' AND p.polroles = '{0}'
+			         AND pg_get_expr(p.polqual, p.polrelid) = tenant_expr
+			         AND pg_get_expr(p.polwithcheck, p.polrelid) = tenant_expr)
+			   -- tgtype 27: BEFORE ROW UPDATE OR DELETE (cloned); 34: BEFORE STATEMENT TRUNCATE.
+			   AND (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = c.oid AND t.tgenabled = 'O'
+			         AND t.tgfoid = 'public.audit_logs_append_only()'::regprocedure
+			         AND (t.tgname, t.tgtype) IN (('audit_logs_append_only', 27), ('audit_logs_no_truncate', 34))) = 2
+			   -- Exactly the parent's constraints, all inherited: no local extra, none missing.
+			   AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid AND k.conislocal)
+			   AND (SELECT count(*) FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype IN ('c', 'f', 'p'))
+			     = (SELECT count(*) FROM pg_constraint k WHERE k.conrelid = parent AND k.contype IN ('c', 'f', 'p'))
+		) THEN
+			RAISE EXCEPTION 'audit partition % is not the protected partition %', part, bound USING ERRCODE = '55000';
+		END IF;
+	END LOOP;
+END $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION "audit_logs_ensure_partitions"(date) FROM PUBLIC;
+--> statement-breakpoint
+CREATE FUNCTION "audit_logs_partition_runway"("at" timestamptz DEFAULT now()) RETURNS integer
+	LANGUAGE sql STABLE
+	SET search_path TO pg_catalog, pg_temp SET "TimeZone" TO 'UTC' SET "DateStyle" TO 'ISO, YMD' AS $$
+	SELECT coalesce(min(m), 25) - 1 FROM generate_series(0, 24) AS m
+	 WHERE NOT EXISTS (
+		SELECT 1 FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+		 WHERE i.inhparent = 'public.audit_logs'::regclass
+		   AND pg_get_expr(c.relpartbound, c.oid) = format('FOR VALUES FROM (%L) TO (%L)',
+			date_trunc('month', at) + make_interval(months => m),
+			date_trunc('month', at) + make_interval(months => m + 1)))
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION "audit_logs_partition_runway"(timestamptz) FROM PUBLIC;
+--> statement-breakpoint
+SELECT "audit_logs_ensure_partitions"();

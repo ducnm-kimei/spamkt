@@ -124,6 +124,7 @@ Ranh giới module: module chỉ gọi nhau qua service được export; sự ki
 - Dev: `compose.yaml` gồm `postgres`, `redis` (Valkey), `minio`, `caddy`, `api`, `worker`, `web`, `zalo-gateway` (profile `zalo`), `tools`. Web ở `http://<tenant>.spa.localhost`.
 - Production: Docker Compose trên VPS/cloud tại Việt Nam (Viettel IDC, VNPT, FPT, CMC…), Caddy TLS, image `linux/amd64` build từ CI. Gateway scale ngang bằng cách chia tài khoản Zalo theo instance (Phase 1: 1 instance, giới hạn ~300 phiên).
 - Sao lưu: `pg_dump` hằng ngày + WAL archiving (PITR 7 ngày); bucket S3 bật versioning.
+- Bảo trì audit (S0-07c): `make audit-partitions` chạy hằng ngày (systemd timer hoặc cron trên server) tạo trước phân vùng `audit_logs` của tháng UTC hiện tại + 3 bằng `spa_migrator`; cảnh báo khi job lỗi hoặc `audit_logs_partition_runway() < 2`. Không có phân vùng DEFAULT: hết phân vùng thì mọi thao tác ghi audit bị từ chối.
 - Giám sát: Sentry (lỗi), Prometheus + Grafana (độ trễ tin, số phiên Zalo sống, tỉ lệ gửi lỗi), Loki (log). Cảnh báo khi phiên rớt hoặc tỉ lệ lỗi gửi tăng.
 
 ## 6. Phi chức năng (§13)

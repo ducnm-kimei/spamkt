@@ -29,6 +29,13 @@
       "when": 1792554963257,
       "tag": "0003_audit_outbox",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1792560009040,
+      "tag": "0005_audit_partition_attach",
+      "breakpoints": true
     }
   ]
 }

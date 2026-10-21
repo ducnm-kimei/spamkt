@@ -10,7 +10,8 @@
 // Drizzle insert() names every column and is denied. Expected partitions are always derived from
 // the database (the row's created_at or now()), never from the test machine's clock; routing at UTC
 // month boundaries and the coverage of current month + 3 are proven as spa_migrator, which may set
-// created_at, in audit-owner.test.sql after re-running audit_logs_ensure_partitions().
+// created_at, in audit-owner.test.sql after re-running audit_logs_ensure_partitions(); rollover of
+// future months through CREATE TABLE + ATTACH PARTITION (0005) in audit-partitions.test.sql.
 import { eq, SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -230,13 +231,21 @@ describe('audit storage (S0-07a)', () => {
                 ARRAY(SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END
                         FROM aclexplode(p.proacl) a WHERE a.grantee <> p.proowner) AS grants
            FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
-            AND p.proname IN ('audit_logs_append_only', 'audit_logs_ensure_partitions')
+            AND p.proname IN ('audit_logs_append_only', 'audit_logs_ensure_partitions',
+                              'audit_logs_partition_runway')
           ORDER BY 1`,
       );
       expect(rows).toEqual([
         { fn: 'audit_logs_append_only()', definer: false, app_execute: false, grants: [] },
         {
           fn: 'audit_logs_ensure_partitions(date)',
+          definer: false,
+          app_execute: false,
+          grants: [],
+        },
+        {
+          // S0-07c monitoring query: migrator only, like the maintenance function.
+          fn: 'audit_logs_partition_runway(timestamp with time zone)',
           definer: false,
           app_execute: false,
           grants: [],
