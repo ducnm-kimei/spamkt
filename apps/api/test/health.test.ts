@@ -34,7 +34,13 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { API_PORT, createApp, main, STARTUP_CLOSE_TIMEOUT_MS } from '../src/app.module.js';
 import type { Request, Response } from 'express';
-import { ConfigError, type Env, loadApiConfig } from '../src/platform/config/config.module.js';
+import { Redis } from 'ioredis';
+import {
+  ConfigError,
+  type Env,
+  loadApiConfig,
+  redisOptions,
+} from '../src/platform/config/config.module.js';
 import {
   closeDatabase,
   DbAccessError,
@@ -56,6 +62,7 @@ import { createLogger, errorFields, LOG, type LogFields, UNMATCHED_ROUTE } from 
 import { REQUEST_ID_HEADER } from '@spamkt/shared';
 import {
   failClientConstruction,
+  failureOf,
   onFreshConnection,
   spyClientQueries,
   spyPoolCounts,
@@ -1269,7 +1276,7 @@ const fakeRedis = (healthy: () => boolean) =>
   tcpServer((socket) => {
     socket.on('data', (data) => {
       if (!healthy()) socket.destroy();
-      else if (data.toString().includes('PING')) socket.write('+PONG\r\n');
+      else if (/ping/i.test(data.toString())) socket.write('+PONG\r\n');
     });
   });
 
@@ -1403,6 +1410,48 @@ describe('readiness', () => {
     it('returns 503 when Redis rejects AUTH (the dev Valkey has no password)', async () => {
       const { get } = await startApp({ REDIS_PASSWORD: REDIS_SECRET });
       await expectNotReady(await get('/readyz'));
+    });
+
+    // A test-owned ACL user on the shared Valkey (removed afterwards; nothing else is changed).
+    it('authenticates as an ACL user (REDIS_USERNAME); a wrong password answers 503', async () => {
+      const admin = new Redis(redisOptions(loadApiConfig(readyEnv).redis));
+      const user = `readyz-${randomUUID()}`;
+      cleanups.push(async () => {
+        await admin.acl('DELUSER', user);
+        admin.disconnect();
+      });
+      await admin.acl('SETUSER', user, 'on', `>${REDIS_SECRET}`, '-@all', '+ping', '+auth');
+      const ok = await startApp({ REDIS_USERNAME: user, REDIS_PASSWORD: REDIS_SECRET });
+      expect((await ok.get('/readyz')).status).toBe(200);
+      const wrong = await startApp({ REDIS_USERNAME: user, REDIS_PASSWORD: `${REDIS_SECRET}x` });
+      await expectNotReady(await wrong.get('/readyz'));
+    });
+
+    it('speaks TLS when REDIS_TLS=true (the plain dev Valkey then answers 503)', async () => {
+      const { get } = await startApp({ REDIS_TLS: 'true' });
+      await expectNotReady(await get('/readyz'));
+    });
+
+    it('validates REDIS_TLS and refuses REDIS_USERNAME without a password, without values', async () => {
+      const parse = (env: Env) => failureOf(() => loadApiConfig({ ...readyEnv, ...env }));
+      expect(await parse({ REDIS_TLS: 'yes' })).toMatchObject({ invalid: ['REDIS_TLS'] });
+      const noPassword = await parse({ REDIS_USERNAME: REDIS_SECRET, REDIS_PASSWORD: '' });
+      expect(noPassword).toBeInstanceOf(ConfigError);
+      expect(noPassword).toMatchObject({ invalid: ['REDIS_USERNAME'] });
+      expect((noPassword as Error).message).not.toContain(REDIS_SECRET);
+      const config = loadApiConfig({
+        ...readyEnv,
+        REDIS_USERNAME: 'app',
+        REDIS_PASSWORD: REDIS_SECRET,
+        REDIS_TLS: 'true',
+      });
+      expect(config.redis).toMatchObject({ username: 'app', tls: true });
+      expect(JSON.stringify(config)).not.toContain(REDIS_SECRET);
+      expect(redisOptions(config.redis)).toMatchObject({
+        username: 'app',
+        password: REDIS_SECRET,
+        tls: { servername: config.redis.host },
+      });
     });
 
     it('ends a probe of a silent Redis at the deadline and closes its socket', async () => {
