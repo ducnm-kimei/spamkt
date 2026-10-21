@@ -1,17 +1,21 @@
 -- S0-07c owner-side suite: rolling audit partition maintenance (CLAUDE.md invariant 8), run as
 -- spa_migrator by `make test` / `make test-sql` in the migrate service, in one transaction that is
 -- always rolled back (ROLLBACK at the end, or psql stopping on the first failed assertion).
+--   0. A caller without tenant context (app.tenant_id never set in this session) stays without it.
 --   1. Rollover: audit_logs_ensure_partitions(anchor) simulates a future "now" (Nov 2099) and
 --      creates exactly that month + 3, across December/January, through CREATE TABLE + ATTACH: the
 --      parent is never locked ACCESS EXCLUSIVE, the advisory lock is taken, and the caller's tenant
---      context is left as it was.
+--      context and lock_timeout are left as they were. The advisory lock is taken under the
+--      function's own lock_timeout, before the 3s one for the DDL (checked on the function source:
+--      two overlapping runs need two sessions, which this single-session suite cannot open).
 --   2. Every attached partition has exactly the shape (columns, defaults, constraints, indexes,
---      foreign keys, RLS, policy, ACL, triggers) of the current month's partition, which 0003 built
---      with PARTITION OF; spa_app has no privilege on it.
+--      foreign keys, RLS, policy, table and column ACLs, triggers) of a reference partition built
+--      here with CREATE TABLE ... PARTITION OF as 0003 did; spa_app has no privilege on it.
 --   3. Routing by UTC month at the Dec/Jan boundary under a non-UTC session; append-only and RLS
 --      hold on the new partitions; past the last month a write fails (23514).
 --   4. Idempotent re-run; runway (monitoring query) at several dates; malformed or unattached tables
---      under an expected name and a bad anchor fail visibly.
+--      under an expected name (extra local CHECK, a column grant to spa_app or PUBLIC) and a bad
+--      anchor fail visibly.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
@@ -22,9 +26,13 @@ CREATE FUNCTION public.audit_test_partition_shape(rel regclass) RETURNS jsonb LA
 SELECT jsonb_build_object(
 	'kind', c.relkind, 'rls', c.relrowsecurity, 'force', c.relforcerowsecurity,
 	'owner', c.relowner::regrole::text,
+	-- Every entry, the owner's included: the ATTACH path revokes and re-grants the owner's SELECT.
 	'acl', (SELECT coalesce(jsonb_agg(a.grantee::regrole::text || ':' || a.privilege_type
 	          ORDER BY a.grantee::regrole::text, a.privilege_type), '[]')
-	          FROM aclexplode(c.relacl) a WHERE a.grantee <> c.relowner),
+	          FROM aclexplode(c.relacl) a),
+	'column_acl', (SELECT coalesce(jsonb_agg(att.attname || ':' || a.grantee::regrole::text || ':' || a.privilege_type
+	          ORDER BY att.attname, a.grantee::regrole::text, a.privilege_type), '[]')
+	          FROM pg_attribute att CROSS JOIN LATERAL aclexplode(att.attacl) a WHERE att.attrelid = c.oid),
 	'columns', (SELECT jsonb_agg(jsonb_build_array(a.attname, format_type(a.atttypid, a.atttypmod),
 	              a.attnotnull, a.attislocal, a.attinhcount, pg_get_expr(d.adbin, d.adrelid)) ORDER BY a.attnum)
 	              FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
@@ -47,11 +55,29 @@ SELECT jsonb_build_object(
   FROM pg_class c WHERE c.oid = rel
 $$;
 
+-- 0. Caller without tenant context: first statement of this session to touch app.tenant_id.
+DO $no_tenant$
+DECLARE
+	created int;
+BEGIN
+	IF current_setting('app.tenant_id', true) IS NOT NULL THEN
+		RAISE EXCEPTION 'precondition: app.tenant_id must be unset in this session, is %', current_setting('app.tenant_id', true);
+	END IF;
+	SELECT count(*) INTO created FROM audit_logs_ensure_partitions('2097-01-01');
+	IF created <> 4 THEN
+		RAISE EXCEPTION 'without tenant context: created % partitions, expected 4', created;
+	END IF;
+	IF current_setting('app.tenant_id', true) IS NOT NULL THEN
+		RAISE EXCEPTION 'ensure_partitions left app.tenant_id = % for a caller that had none', quote_literal(current_setting('app.tenant_id', true));
+	END IF;
+END
+$no_tenant$;
+
 DO $suite$
 DECLARE
 	tenant uuid := gen_random_uuid();
 	other uuid := gen_random_uuid();
-	reference regclass := ('public.audit_logs_' || to_char(now() AT TIME ZONE 'UTC', '"y"YYYY"m"MM'))::regclass;
+	reference regclass;
 	expected text[] := ARRAY['audit_logs_y2099m11', 'audit_logs_y2099m12', 'audit_logs_y2100m01', 'audit_logs_y2100m02'];
 	created text[];
 	part text;
@@ -68,13 +94,27 @@ BEGIN
 	PERFORM set_config('app.tenant_id', tenant::text, true);
 	INSERT INTO tenants (id, tenant_id, name) VALUES (tenant, tenant, 'Partition suite');
 
-	-- 1. Rollover from a simulated "now" in November 2099.
+	-- 1. Rollover from a simulated "now" in November 2099, with a caller lock_timeout of 11s.
+	PERFORM set_config('lock_timeout', '11s', true);
 	SELECT array_agg(p ORDER BY p) INTO created FROM audit_logs_ensure_partitions('2099-11-01') AS p;
 	IF created IS DISTINCT FROM expected THEN
 		RAISE EXCEPTION 'rollover created %, expected %', created, expected;
 	END IF;
 	IF current_setting('app.tenant_id') <> tenant::text THEN
 		RAISE EXCEPTION 'ensure_partitions changed the caller''s tenant context to %', current_setting('app.tenant_id');
+	END IF;
+	IF current_setting('lock_timeout') <> '11s' THEN
+		RAISE EXCEPTION 'ensure_partitions changed the caller''s lock_timeout to %', current_setting('lock_timeout');
+	END IF;
+	PERFORM set_config('lock_timeout', '0', true);
+	-- Advisory lock first, under the function's own lock_timeout (SET clause), then 3s for the DDL.
+	IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.audit_logs_ensure_partitions(date)'::regprocedure
+	                 AND 'lock_timeout=5min' = ANY (p.proconfig)
+	                 AND strpos(p.prosrc, 'pg_advisory_xact_lock(') > 0
+	                 AND strpos(p.prosrc, 'pg_advisory_xact_lock(') < strpos(p.prosrc, 'set_config(''lock_timeout'', ''3s'', true)')
+	                 AND strpos(p.prosrc, 'set_config(''lock_timeout'', ''3s'', true)') < strpos(p.prosrc, 'CREATE TABLE')
+	                 AND strpos(p.prosrc, 'app.tenant_id'', ') = 0) THEN
+		RAISE EXCEPTION 'ensure_partitions must take the advisory lock under its own lock_timeout, then SET LOCAL 3s before any DDL, and never set app.tenant_id';
 	END IF;
 	IF EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'relation'
 	             AND relation = 'public.audit_logs'::regclass AND mode = 'AccessExclusiveLock')
@@ -84,8 +124,20 @@ BEGIN
 		RAISE EXCEPTION 'expected ATTACH locking (SHARE UPDATE EXCLUSIVE, never ACCESS EXCLUSIVE) and the advisory lock';
 	END IF;
 
-	-- 2. Same shape as the PARTITION OF partition of 0003, bounds, no spa_app privilege.
-	FOREACH part IN ARRAY expected LOOP
+	-- 2. Same shape as a reference partition built with PARTITION OF exactly as 0003's function did
+	-- (after the lock check above: PARTITION OF takes ACCESS EXCLUSIVE on the parent).
+	CREATE TABLE public.audit_logs_y2096m01 PARTITION OF public.audit_logs
+		FOR VALUES FROM ('2096-01-01 00:00:00+00') TO ('2096-02-01 00:00:00+00');
+	ALTER TABLE public.audit_logs_y2096m01 ENABLE ROW LEVEL SECURITY;
+	ALTER TABLE public.audit_logs_y2096m01 FORCE ROW LEVEL SECURITY;
+	CREATE POLICY tenant_isolation ON public.audit_logs_y2096m01 AS PERMISSIVE FOR ALL TO public
+		USING (tenant_id = current_setting('app.tenant_id')::uuid)
+		WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid);
+	REVOKE ALL ON TABLE public.audit_logs_y2096m01 FROM PUBLIC, spa_app;
+	CREATE TRIGGER audit_logs_no_truncate BEFORE TRUNCATE ON public.audit_logs_y2096m01
+		FOR EACH STATEMENT EXECUTE FUNCTION public.audit_logs_append_only();
+	reference := 'public.audit_logs_y2096m01'::regclass;
+	FOREACH part IN ARRAY expected || ARRAY['audit_logs_y2097m01', 'audit_logs_y2097m04'] LOOP
 		IF public.audit_test_partition_shape(part::regclass) IS DISTINCT FROM public.audit_test_partition_shape(reference) THEN
 			RAISE EXCEPTION 'partition % differs from %: % vs %', part, reference,
 				public.audit_test_partition_shape(part::regclass), public.audit_test_partition_shape(reference);
@@ -174,9 +226,15 @@ BEGIN
 		FOR EACH STATEMENT EXECUTE FUNCTION public.audit_logs_append_only();
 	ALTER TABLE public.audit_logs ATTACH PARTITION public.audit_logs_y2098m06
 		FOR VALUES FROM ('2098-06-01 00:00:00+00') TO ('2098-07-01 00:00:00+00');
+	-- Well-formed partitions except for one column-level grant each (spa_app, then PUBLIC).
+	PERFORM audit_logs_ensure_partitions('2098-09-01');
+	GRANT SELECT (action) ON public.audit_logs_y2098m09 TO spa_app;
+	GRANT SELECT (action) ON public.audit_logs_y2098m10 TO PUBLIC;
 	FOREACH attempt IN ARRAY ARRAY[
 		'SELECT audit_logs_ensure_partitions(''2098-01-01'')', -- unattached table under the name: 55000
 		'SELECT audit_logs_ensure_partitions(''2098-06-01'')', -- attached, but an extra local CHECK: 55000
+		'SELECT audit_logs_ensure_partitions(''2098-09-01'')', -- column grant to spa_app: 55000
+		'SELECT audit_logs_ensure_partitions(''2098-10-01'')', -- column grant to PUBLIC: 55000
 		'SELECT audit_logs_ensure_partitions(''2099-11-02'')'  -- not the first day of a month: 22023
 	] LOOP
 		state := NULL;
@@ -190,7 +248,7 @@ BEGIN
 		END IF;
 	END LOOP;
 
-	RAISE NOTICE 'audit-partitions: rollover Nov 2099 + 3 via ATTACH matches %; Dec/Jan routing, append-only, RLS, idempotence, runway and failures ok', reference;
+	RAISE NOTICE 'audit-partitions: rollover Nov 2099 + 3 via ATTACH matches a PARTITION OF reference; no-tenant caller, lock order, Dec/Jan routing, append-only, RLS, idempotence, runway and failures ok';
 END
 $suite$;
 

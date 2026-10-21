@@ -49,8 +49,8 @@ MIGRATOR_PSQL = PGPASSWORD="$$DB_MIGRATOR_PASSWORD" psql --no-psqlrc -q -v ON_ER
 # sub-make, so `make test` migrates once.
 RUN_TEST_SQL = $(RUN_MIGRATOR) 'set -e; for f in apps/api/test/db/*.test.sql; do \
 	  echo "test-sql: $$f"; $(MIGRATOR_PSQL) -f "$$f"; done'
-# Audit partition maintenance (apps/api/db/maintenance/audit-partitions.sql, header: daily production
-# schedule and alert). Fails when fewer than AUDIT_MIN_MONTHS months after the current UTC month exist.
+# Audit partition maintenance (apps/api/db/maintenance/audit-partitions.sql, header: production
+# invocation and alert). Fails when fewer than AUDIT_MIN_MONTHS months after the current UTC month exist.
 AUDIT_MIN_MONTHS ?= 2
 AUDIT_PARTITIONS = $(MIGRATOR_PSQL) -v min_months=$(AUDIT_MIN_MONTHS) -f apps/api/db/maintenance/audit-partitions.sql
 
@@ -97,13 +97,16 @@ migrate: ## Provision DB roles, apply pending migrations as spa_migrator, then a
 	$(COMPOSE) exec -T -u postgres postgres sh /docker-entrypoint-initdb.d/010-roles.sh
 	$(RUN_MIGRATOR) 'set -e; npm run db:migrate -w @spamkt/api; $(AUDIT_PARTITIONS)'
 
-audit-partitions: ## Ensure audit_logs partitions (current UTC month + 3) as spa_migrator, then check the runway; run daily in production
-	$(COMPOSE) up -d --wait postgres
-	$(RUN_MIGRATOR) '$(AUDIT_PARTITIONS)'
+# The maintenance targets never start or recreate postgres (--no-deps, no `up`): they run against the
+# database that is already up and fail with exit 2 and an ALERT line when it is not reachable.
+# Production does not use these targets: see the header of apps/api/db/maintenance/audit-partitions.sql.
+AUDIT_DB_UP = pg_isready -q -h "$$DB_HOST" -p "$$DB_PORT" -t 10 || { echo "audit-partitions: ALERT: database \
+	  $$DB_HOST:$$DB_PORT is not reachable (not started by this target; make up)" >&2; exit 2; }
+audit-partitions: ## Ensure audit_logs partitions (current UTC month + 3) as spa_migrator on the running DB, then check the runway
+	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(AUDIT_DB_UP); $(AUDIT_PARTITIONS)'
 
-audit-partitions-check: ## Alert check only: fail if fewer than AUDIT_MIN_MONTHS (2) future months are partitioned
-	$(COMPOSE) up -d --wait postgres
-	$(RUN_MIGRATOR) '$(AUDIT_PARTITIONS) -v check_only=on'
+audit-partitions-check: ## Alert check only on the running DB: fail if fewer than AUDIT_MIN_MONTHS (2) future months are partitioned, or the DB is down
+	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(AUDIT_DB_UP); $(AUDIT_PARTITIONS) -v check_only=on'
 
 seed: ## DEV ONLY: demo tenant at http://demo.spa.localhost (S0-09)
 	$(COMPOSE) run --rm seed

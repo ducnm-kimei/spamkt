@@ -1,34 +1,44 @@
 -- Hand-written (S0-07c, CLAUDE.md invariants 1 and 8, review of #89 / follow-up #90). No table changes,
 -- so there is no drizzle snapshot for this migration: drizzle-kit keeps diffing from the latest one.
--- Merge after #92 (0004): the journal `when` of this file is newer than 0004's.
 --
 -- 1. audit_logs_ensure_partitions(): same signature, contract and checks as in 0003, but a new month
 --    is built as a standalone table and then attached, instead of CREATE TABLE ... PARTITION OF,
 --    which holds ACCESS EXCLUSIVE on audit_logs (every audit read and write blocked) until commit.
 --    ATTACH PARTITION takes SHARE UPDATE EXCLUSIVE on audit_logs, so audit inserts and reads go on.
 --    The cloned foreign keys still take SHARE ROW EXCLUSIVE on outbox_events and tenants (as with
---    PARTITION OF): their writes wait for the few milliseconds the run holds it, and lock_timeout
---    (3s, was 10s) bounds how long a waiting run can queue them; a timed-out run changes nothing and
---    the next daily run retries (three months of slack).
+--    PARTITION OF): their writes wait for the few milliseconds the run holds it.
+--    Lock waits: the advisory lock that serialises runs is taken first, under the function's own
+--    lock_timeout (5min, a SET clause: a concurrent run holds it for seconds; the bound only stops a
+--    forgotten open transaction from hanging the job). Only then is lock_timeout lowered to 3s (SET
+--    LOCAL inside the function, so the SET clause restores the caller's value on exit) for the DDL and
+--    ATTACH, bounding how long a waiting run can queue writes behind it; a timed-out run changes
+--    nothing and the next daily run retries (three months of slack).
 --    Order inside the caller's transaction: LIKE copies the parent's columns, defaults, NOT NULL
 --    and CHECK constraints as they are now (so a later CHECK change such as 0004's is followed);
 --    ENABLE + FORCE RLS, the tenant policy, REVOKE and the TRUNCATE guard are set on the empty
 --    table; ATTACH then adds the indexes, the foreign keys and the cloned UPDATE/DELETE trigger, and
 --    marks columns and constraints inherited (conislocal false, as PARTITION OF would). Nothing is
 --    visible to another session before commit, so no partition is ever reachable unprotected.
---    ATTACH validates the cloned foreign keys with a query on outbox_events / tenants, which are
---    FORCE RLS: without tenant context it fails (42704). So the ATTACH alone runs with the nil
---    tenant UUID as app.tenant_id (transaction-local, then put back; a function SET clause on a
---    placeholder needs a superuser). That hides every row, which is sound only because the table
---    being attached was created empty a moment before in the same transaction.
--- 2. audit_logs_partition_runway(at): how many UTC months after the month of `at` are covered
+--    Foreign key validation without tenant context: ATTACH validates each cloned foreign key, by
+--    default with one join query on the new table and outbox_events / tenants, which are FORCE RLS;
+--    planning that query evaluates the policies' current_setting('app.tenant_id') and fails (42704)
+--    when no tenant is set. Postgres skips that query when the current user lacks SELECT on the
+--    referencing table and checks the existing rows one by one instead: none, the table was created
+--    empty in this transaction. So the owner's SELECT on the new table is revoked for the ATTACH and
+--    granted back right after (the ACL ends identical; an error aborts the whole transaction).
+--    app.tenant_id is never touched: setting it, even transaction-locally, would leave '' instead
+--    of unset in the caller's session (a placeholder GUC cannot be unset again, and a function SET
+--    clause on it needs a superuser).
+-- 2. Existing partitions are verified as in 0003, plus: no table- or column-level grant to anyone
+--    but the owner, and exactly the parent's constraints, all inherited.
+-- 3. audit_logs_partition_runway(at): how many UTC months after the month of `at` are covered
 --    without a gap (-1 when the month of `at` itself has no partition); the monitoring query.
--- Both are migrator only: invoker rights, no EXECUTE for PUBLIC or spa_app.
+-- All are migrator only: invoker rights, no EXECUTE for PUBLIC or spa_app.
 CREATE OR REPLACE FUNCTION "audit_logs_ensure_partitions"(
 	"anchor" date DEFAULT date_trunc('month', now() AT TIME ZONE 'UTC')::date
 ) RETURNS SETOF text LANGUAGE plpgsql
 	SET search_path TO pg_catalog, pg_temp SET "TimeZone" TO 'UTC' SET "DateStyle" TO 'ISO, YMD'
-	SET lock_timeout TO '3s' AS $$
+	SET lock_timeout TO '5min' AS $$
 DECLARE
 	parent regclass := 'public.audit_logs'::regclass;
 	tenant_expr text := '(tenant_id = (current_setting(''app.tenant_id''::text))::uuid)';
@@ -36,12 +46,13 @@ DECLARE
 	part text;
 	bound text;
 	rel regclass;
-	tenant text := current_setting('app.tenant_id', true);
 BEGIN
 	IF anchor IS NULL OR anchor <> date_trunc('month', anchor)::date THEN
 		RAISE EXCEPTION 'audit_logs_ensure_partitions: anchor must be the first day of a month' USING ERRCODE = '22023';
 	END IF;
+	-- Advisory wait under the SET clause's 5min, then 3s for every lock the DDL below needs.
 	PERFORM pg_advisory_xact_lock(hashtext('public.audit_logs_ensure_partitions'));
+	PERFORM set_config('lock_timeout', '3s', true);
 	IF EXISTS (SELECT 1 FROM pg_partitioned_table WHERE partrelid = parent AND partdefid <> 0) THEN
 		RAISE EXCEPTION 'audit_logs must not have a DEFAULT partition' USING ERRCODE = '55000';
 	END IF;
@@ -61,9 +72,10 @@ BEGIN
 			EXECUTE format('REVOKE ALL ON TABLE public.%I FROM PUBLIC, spa_app', part);
 			EXECUTE format('CREATE TRIGGER audit_logs_no_truncate BEFORE TRUNCATE ON public.%I '
 				'FOR EACH STATEMENT EXECUTE FUNCTION public.audit_logs_append_only()', part);
-			PERFORM set_config('app.tenant_id', '00000000-0000-0000-0000-000000000000', true);
+			-- Without SELECT, foreign key validation checks the (zero) rows one by one: see header.
+			EXECUTE format('REVOKE SELECT ON TABLE public.%I FROM %I', part, current_user);
 			EXECUTE format('ALTER TABLE public.audit_logs ATTACH PARTITION public.%I %s', part, bound);
-			PERFORM set_config('app.tenant_id', coalesce(tenant, ''), true);
+			EXECUTE format('GRANT SELECT ON TABLE public.%I TO %I', part, current_user);
 			RETURN NEXT part;
 		ELSIF NOT EXISTS (
 			SELECT 1 FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid AND i.inhparent = parent
@@ -71,6 +83,8 @@ BEGIN
 			   AND c.relowner = (SELECT relowner FROM pg_class WHERE oid = parent)
 			   AND pg_get_expr(c.relpartbound, c.oid) = bound
 			   AND NOT EXISTS (SELECT 1 FROM aclexplode(c.relacl) a WHERE a.grantee <> c.relowner)
+			   AND NOT EXISTS (SELECT 1 FROM pg_attribute att CROSS JOIN LATERAL aclexplode(att.attacl) a
+			         WHERE att.attrelid = c.oid AND a.grantee <> c.relowner)
 			   AND (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid) = 1
 			   AND EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = 'tenant_isolation'
 			         AND p.polpermissive AND p.polcmd = '*' AND p.polroles = '{0}'
