@@ -1,0 +1,109 @@
+// Background job contracts (CLAUDE.md invariants 1, 4, 6 and 7, S0-08; owner decision 1(a), 21/10).
+// A job is born as an outbox event (`queue.job`) written in the business transaction, then relayed
+// to BullMQ (S0-08c). Queues are shared by job kind (`media`, `push`, `campaign`, `reminder`), plus
+// one send queue per Zalo account (architecture §4 `send:<channel_account_id>`; BullMQ forbids ':'
+// in a queue name, so it is `send-<channel_account_id>`), all under one Redis prefix. The closed
+// catalogue fixes each type's queue kind and, per version, its data: a strict object of ids and
+// codes only (no free text, phone or content). The payload never names a queue, prefix or options.
+import { z } from 'zod';
+
+/** Outbox event type of a job, and the version of the envelope stored in its payload. */
+export const JOB_EVENT_TYPE = 'queue.job';
+export const JOB_ENVELOPE_VERSION = 1;
+
+/** The one BullMQ key prefix: every queue key starts with `spamkt:`. */
+export const QUEUE_PREFIX = 'spamkt';
+
+/** Queues shared by every tenant, one per kind of work (a slow kind does not hold up another). */
+export const SHARED_QUEUES = ['media', 'push', 'campaign', 'reminder'] as const;
+export type SharedQueueName = (typeof SHARED_QUEUES)[number];
+export type SendQueueName = `send-${string}`;
+export type QueueName = SharedQueueName | SendQueueName;
+export type QueueKind = SharedQueueName | 'send';
+
+/** A UUID, lowercased at parse time so payloads, columns and comparisons agree. */
+const uuid = z.uuid().transform((v) => v.toLowerCase());
+/** Job data: a strict object whose fields are ids or closed code sets (z.enum), nothing else. */
+const jobData = <
+  S extends Record<string, typeof uuid | z.ZodEnum<Readonly<Record<string, string>>>>,
+>(
+  shape: S,
+) => z.strictObject(shape);
+
+/** The closed job catalogue: type -> queue kind ('send': the job's Zalo account queue) and data
+ * schema per version. A new type or version is added here; enqueue and processors refuse others. */
+export const JOB_CATALOGUE = {
+  'media.download': { queue: 'media', data: { 1: jobData({ messageId: uuid }) } },
+  'push.deliver': { queue: 'push', data: { 1: jobData({ messageId: uuid }) } },
+  'campaign.dispatch': { queue: 'campaign', data: { 1: jobData({ campaignId: uuid }) } },
+  'reminder.appointment': { queue: 'reminder', data: { 1: jobData({ appointmentId: uuid }) } },
+  'message.send': { queue: 'send', data: { 1: jobData({ messageId: uuid }) } },
+} as const satisfies Record<string, { queue: QueueKind; data: Record<number, z.ZodType> }>;
+export type JobType = keyof typeof JOB_CATALOGUE;
+export const JOB_TYPES = Object.keys(JOB_CATALOGUE) as [JobType, ...JobType[]];
+
+/** The data schema of (type, version); undefined for a version this build does not know. */
+export function jobDataSchema(type: JobType, version: number): z.ZodType | undefined {
+  const versions: Record<number, z.ZodType> = JOB_CATALOGUE[type].data;
+  return Object.hasOwn(versions, version) ? versions[version] : undefined;
+}
+
+/** The send queue of one Zalo account: built only here, from a validated UUID. */
+export function sendQueueName(channelAccountId: string): SendQueueName {
+  return `send-${uuid.parse(channelAccountId)}`;
+}
+
+/** The Zalo account of a send queue name (`send-<lowercase uuid>`), else undefined. */
+export function accountOfQueue(queue: unknown): string | undefined {
+  const id = typeof queue === 'string' && queue.startsWith('send-') ? queue.slice(5) : '';
+  return uuid.safeParse(id).success && id === id.toLowerCase() ? id : undefined;
+}
+
+/** True for the name of a catalogue queue (shared, or send-<lowercase uuid>). */
+export function isQueueName(value: unknown): value is QueueName {
+  return (SHARED_QUEUES as readonly unknown[]).includes(value) || !!accountOfQueue(value);
+}
+
+export const queueKind = (queue: QueueName): QueueKind =>
+  accountOfQueue(queue) ? 'send' : (queue as SharedQueueName);
+
+export function queueOfJob(job: { type: JobType; channelAccountId?: string }): QueueName {
+  const kind = JOB_CATALOGUE[job.type].queue;
+  return kind === 'send' ? sendQueueName(job.channelAccountId ?? '') : kind;
+}
+
+const jobFields = {
+  tenantId: uuid,
+  type: z.enum(JOB_TYPES),
+  /** Version of this job type's data schema; processors register handlers per version. */
+  version: z.int().positive().max(1_000),
+  /** The Zalo account of a send job (its queue); absent on every other job. */
+  channelAccountId: uuid.optional(),
+  data: z.record(z.string(), z.unknown()),
+};
+
+/** A send job needs its account; any other job must not carry one. */
+function checkAccount(job: { type: JobType; channelAccountId?: string }, ctx: z.RefinementCtx) {
+  if ((JOB_CATALOGUE[job.type].queue === 'send') !== (job.channelAccountId !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['channelAccountId'], message: 'invalid' });
+  }
+}
+
+/** What enqueue accepts: the job without its id, its data valid for a catalogue (type, version). */
+export const jobRequestSchema = z
+  .strictObject(jobFields)
+  .superRefine(checkAccount)
+  .transform((job, ctx) => {
+    const data = jobDataSchema(job.type, job.version)?.safeParse(job.data);
+    if (data?.success) return { ...job, data: data.data as Record<string, unknown> };
+    ctx.addIssue({ code: 'custom', path: ['data'], message: 'invalid' });
+    return z.NEVER;
+  });
+export type JobRequest = z.input<typeof jobRequestSchema>;
+
+/** The job payload in the outbox and in BullMQ. jobId is the outbox event id: stable across
+ * redeliveries, so handlers make their effect idempotent on (tenantId, jobId). */
+export const jobEnvelopeSchema = z
+  .strictObject({ ...jobFields, jobId: uuid })
+  .superRefine(checkAccount);
+export type JobEnvelope = z.output<typeof jobEnvelopeSchema>;

@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { Socket } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Inject, Injectable, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
-import { entityKind } from 'drizzle-orm';
+import { entityKind, sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import * as schema from '../../db/schema/index.js';
@@ -231,6 +231,18 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
   } finally {
     client.removeListener('error', onError);
     client.release(broken); // an error destroys the client instead of returning it to the pool
+  }
+}
+
+/** Aborts tx's transaction (fixed P0001, no input): a caller swallowing the writer's error still
+ * cannot commit (TX_ABORTED). For AuditWriter and enqueue refusing input. Never throws. */
+export async function abortTransaction(tx: Tx): Promise<void> {
+  try {
+    await tx.execute(
+      sql.raw(`DO $$ BEGIN RAISE EXCEPTION 'request invalid' USING ERRCODE = 'P0001'; END $$`),
+    );
+  } catch {
+    // Expected (P0001), TX_SETTLED, or the transaction was already aborted.
   }
 }
 
