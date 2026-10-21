@@ -82,7 +82,7 @@ export interface TenantIndexKeyRecord {
   createdAt: Date;
 }
 
-/** What the caller supplies for a tenant's index key, built only when none exists yet. */
+/** What the caller supplies for a new index key (wrapped before the lock; dropped if one exists). */
 export interface WrappedIndexKeyMaterial {
   masterKeyVersion: number;
   masterKeyKcv: string;
@@ -254,28 +254,24 @@ export class TenantKeyRepository {
   }
 
   /**
-   * Returns the tenant's index key, creating it first when there is none. Reads first without the
-   * lock (as findIndexKey), so when the key exists it takes no lock, never calls `build` and never
-   * needs the master key. Only when it is missing does it take the same tenant lock as
-   * appendVersion and reread in a statement after the lock (under READ COMMITTED it sees a key
-   * committed while this call waited). An existing key always wins: its material is never replaced
-   * by `build`'s. Otherwise `build` runs under the lock, so it must not call a KeyProvider/KMS; a
-   * rejection propagates and nothing is inserted. `created` tells which case happened. Errors as in
-   * appendVersion.
+   * Stores `material` as the tenant's index key unless one exists, and returns the stored key.
+   * The caller wraps a fresh root (KeyProvider/KMS calls) before calling, outside the lock; this
+   * method only validates, takes the same tenant lock as appendVersion and rereads in a statement
+   * after the lock (under READ COMMITTED it sees a key committed while this call waited). An
+   * existing key always wins: `material` is then discarded, never stored (`created: false`).
+   * Invalid material is TENANT_KEY_INVALID_MATERIAL before any lock. Errors as in appendVersion.
    */
-  async ensureIndexKey(
+  async createIndexKey(
     tx: Tx,
     tenantId: string,
-    build: () => Promise<WrappedIndexKeyMaterial>,
+    material: WrappedIndexKeyMaterial,
   ): Promise<{ key: TenantIndexKeyRecord; created: boolean }> {
-    const found = await this.findIndexKey(tx, tenantId);
-    if (found) return { key: found, created: false };
+    const parsed = indexMaterialSchema.safeParse(material);
+    if (!parsed.success) throw new TenantKeyError('TENANT_KEY_INVALID_MATERIAL');
     const id = await this.lockTenant(tx, tenantId);
     const existing = await this.findIndexKey(tx, id);
     if (existing) return { key: existing, created: false };
-    const material = indexMaterialSchema.safeParse(await build());
-    if (!material.success) throw new TenantKeyError('TENANT_KEY_INVALID_MATERIAL');
-    const { masterKeyVersion, masterKeyKcv, wrappedIndexKey, indexKeyKcv } = material.data;
+    const { masterKeyVersion, masterKeyKcv, wrappedIndexKey, indexKeyKcv } = parsed.data;
     const [row] = await query(() =>
       tx
         .insert(tenantIndexKeys)

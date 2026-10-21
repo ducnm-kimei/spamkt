@@ -50,6 +50,7 @@ const MESSAGES = {
   CRYPTO_AUTH_FAILED: 'the envelope failed authentication',
   CRYPTO_OPERATION_FAILED: 'the cipher operation failed for a reason other than authentication',
   CRYPTO_DEK_UNWRAP_FAILED: 'a stored tenant data key failed authentication',
+  CRYPTO_INDEX_KEY_UNWRAP_FAILED: 'a stored tenant blind-index key failed authentication',
   CRYPTO_MASTER_KEY_UNKNOWN: 'the key provider has no master key for the stored version',
   CRYPTO_MASTER_KEY_MISMATCH: 'the master key does not match the key check value stored with it',
   CRYPTO_MASTER_KEY_INVALID: 'the key provider returned an invalid master key or key check value',

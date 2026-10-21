@@ -1,6 +1,6 @@
 # Vòng đời khóa mã hóa
 
-Trạng thái: nháp (S0-06e2, chờ chủ dự án duyệt) · Cập nhật: 2026-10-21
+Trạng thái: nháp (S0-06e2, S0-06e3, chờ chủ dự án duyệt) · Cập nhật: 2026-10-21
 
 Tài liệu vận hành cho master key của mã hóa phong bì (`architecture.md` §8 quyết định 8, bất biến 7 trong `CLAUDE.md`). Theo quyết định của chủ dự án ở #43: không dùng KMS, không cache khóa giữa các transaction (3); đổi master key là **một job triển khai riêng**, ứng dụng không tự bọc lại khóa khi chạy (5(a)).
 
@@ -11,7 +11,7 @@ Tài liệu vận hành cho master key của mã hóa phong bì (`architecture.m
 | Master key | File secret ngoài DB (`CRYPTO_MASTER_KEY_FILE`), mỗi khóa có số version | — | Version hiện tại bọc mọi khóa **mới**. |
 | Master key cũ được giữ lại | File keyring (`CRYPTO_MASTER_KEYRING_FILE`) | — | Chỉ để **mở** khóa đã bọc bằng version đó, không bao giờ bọc khóa mới. |
 | DEK (khóa dữ liệu) theo tenant | `tenant_encryption_keys.wrapped_dek_enc` | Master key, lưu kèm `master_key_version` + `master_key_kcv` | Thêm version mới khi `rotate` hoặc khi `encrypt` thấy master hiện tại mới hơn; DEK cũ giữ nguyên để đọc dữ liệu cũ. |
-| Khóa gốc blind index theo tenant | `tenant_index_keys.wrapped_index_key_enc` (S0-06e1) | Master key, lưu kèm `master_key_version` + `master_key_kcv` | Một khóa mỗi tenant, không bao giờ đổi; S0-06e3 đưa vào dùng. |
+| Khóa gốc blind index theo tenant | `tenant_index_keys.wrapped_index_key_enc` (S0-06e1) | Master key, lưu kèm `master_key_version` + `master_key_kcv` | 32 byte ngẫu nhiên, độc lập với mọi DEK; một khóa mỗi tenant, không bao giờ đổi (mục 7). |
 
 KCV (key check value) là dấu vân tay không bí mật của master key. Khi mở khóa, ứng dụng so KCV lưu trong DB với khóa đang cấu hình cho version đó:
 
@@ -102,4 +102,14 @@ Trước khi bỏ bất kỳ version nào khỏi keyring (chỉ trong dự án b
 
 - KMS (quyết định 3 ở #43): `KeyProvider` đã có dạng keyring nên có thể thay sau mà không sửa code gọi.
 - Tự động đổi khóa, cache khóa giữa transaction, bọc lại khóa trong ứng dụng.
-- Chuyển blind index sang khóa index độc lập và cách triển khai khi đã có token cũ: S0-06e3 bổ sung vào tài liệu này.
+
+## 7. Khóa blind index (S0-06e3)
+
+- Chỉ `encrypt` và `initialize` tạo khóa gốc (bọc bằng master hiện tại, binding `tenant_index_keys.wrapped_index_key_enc:<tenant>`); `rotate`, `decrypt`, `blindIndex` không bao giờ tạo. Khóa được bọc **trước** khi lấy lock của tenant; có tiến trình khác tạo trước thì bỏ bản của mình.
+- `blindIndex` chỉ đọc (chạy được trong `READ ONLY`): tenant chưa có khóa gốc → `null` ("không khớp"); thiếu master trong keyring → `CRYPTO_MASTER_KEY_UNKNOWN`, không bao giờ `null`; khóa gốc hỏng → `CRYPTO_INDEX_KEY_UNWRAP_FAILED`.
+- Khóa HMAC = HKDF-SHA256(khóa gốc, salt = UUID tenant, info = `spamkt-blind-index-v2` NUL mục đích). Xoay DEK và đổi master key (mục 3, giữ master cũ trong keyring) không đổi token.
+- `initialize` (S0-09 gọi khi tạo tenant) không bao giờ thêm DEK khi tenant đã có DEK, kể cả khi tiến trình khác (master cũ hơn hay mới hơn) vừa tạo v1 trong lúc nó chờ lock.
+
+**Token cũ (thuật toán S0-06d, dẫn xuất từ DEK v1):** tới S0-06e3 chưa có bảng hay cột nào lưu blind index, nên đổi thuật toán bây giờ an toàn, không cần chuyển đổi. Tenant đã có DEK từ trước mà chưa có khóa gốc nhận `null` cho tới lần `encrypt`/`initialize` kế tiếp. Nếu sau này cần đổi thuật toán khi đã lưu token: dừng mọi tiến trình ghi tra cứu, tạo khóa cho các tenant, tính lại token từ SĐT gốc đã chuẩn hóa, kiểm gộp trùng, rồi triển khai mọi tiến trình đọc/ghi cùng lúc; không trộn hai thuật toán, không dẫn xuất khóa mới từ DEK.
+
+**Hoàn tác:** revert code khi chưa lưu token nào là đủ (dòng `tenant_index_keys` thừa vô hại). Khi đã lưu token thì không quay về: giữ bảng, khóa và master key, sửa tiến tới.
