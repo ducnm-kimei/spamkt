@@ -4,12 +4,14 @@ COMPOSE ?= docker compose
 # The tools image is rebuilt (layer-cached) on every run; CI prebuilds it with Buildx and sets TOOLS_BUILD= .
 TOOLS_BUILD ?= --build
 TOOLS   := $(COMPOSE) run --rm $(TOOLS_BUILD) tools
+# The same container without Redis/Postgres, for offline work (make gen).
+TOOLS_NODEPS := $(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) tools
 # Compose project name (COMPOSE_PROJECT_NAME from the environment or .env, else `spamkt`), computed
 # once on first use; compose errors stay visible. Targets that name volumes/images check it first.
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-sql lint fmt gen migrate seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
+.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-sql lint fmt gen gen-check migrate seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -58,8 +60,23 @@ lint: ## ESLint + Prettier check (workspace typecheck joins with the first works
 fmt: ## Prettier on maintained code and config
 	$(TOOLS) npm run fmt
 
-gen: ## OpenAPI → TS client (S0-05)
-	$(TOOLS) npm run gen --workspaces --if-present
+# Generated API files: the OpenAPI spec, then the web client generated from the spec the api step
+# has just written (never from an older one).
+GENERATED_API := apps/api/openapi.json apps/web/lib/api/schema.d.ts
+# Every workspace gen script, one at a time. npm orders workspaces by the package.json patterns
+# (packages/*, apps/*), then by path within a pattern, so apps/api runs before apps/web. A failing
+# step does not stop npm from running the later ones, but npm then exits non-zero and make fails.
+GEN_CMD := npm run gen --workspaces --if-present
+
+# --no-deps: generation needs no Redis, database or running API; the spec is built offline from the
+# Nest application.
+gen: ## Every workspace gen script: OpenAPI spec (apps/api), then the web TS client from it (S0-05)
+	$(TOOLS_NODEPS) sh -ec '$(GEN_CMD)'
+
+# CI drift gate, in the same tools container as gen (the image has git; /repo is a safe.directory).
+# Run it from the main checkout: in a git worktree, .git points outside the bind-mounted repository.
+gen-check: ## make gen, then fail on any changed committed file or new untracked file it leaves
+	$(TOOLS_NODEPS) sh -ec '$(GEN_CMD); scripts/check-generated-api.sh $(GENERATED_API)'
 
 # 1. Role provisioning runs as the postgres superuser inside the postgres container (never from an
 #    app service), so it also covers volumes created before S0-02, whose init scripts never re-run.

@@ -1,6 +1,7 @@
 // `npm run gen -w apps/web` (make gen, after apps/api writes openapi.json): generates schema.d.ts,
-// the TypeScript types of the API, from the committed specification only. The specification is read
-// from disk and handed over as an object, so openapi-typescript never fetches a URL; the output has
+// the TypeScript types of the API, from the openapi.json the api gen step has just written (not
+// necessarily the committed one; make gen-check fails if either file then differs from the commit).
+// The specification is read from disk and handed over as an object, so openapi-typescript never fetches a URL; the output has
 // no timestamp or path, and the gen script formats it with Prettier, so it is byte-for-byte stable.
 import { readFile, writeFile } from 'node:fs/promises';
 import openapiTS, { astToString } from 'openapi-typescript';
