@@ -9,7 +9,7 @@ TOOLS   := $(COMPOSE) run --rm $(TOOLS_BUILD) tools
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test lint fmt gen migrate seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
+.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test lint fmt gen gen-check migrate seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -46,8 +46,16 @@ lint: ## ESLint + Prettier check (workspace typecheck joins with the first works
 fmt: ## Prettier on maintained code and config
 	$(TOOLS) npm run fmt
 
-gen: ## OpenAPI → TS client (S0-05)
-	$(TOOLS) npm run gen --workspaces --if-present
+# Generated API files, in generation order: the web client is generated from the committed OpenAPI spec.
+GENERATED_API := apps/api/openapi.json apps/web/lib/api/schema.d.ts
+
+# Sequential in one tools container (sh -e stops at the first failure). --no-deps: generation needs
+# no Redis, database or running API; the spec is built offline from the Nest application.
+gen: ## OpenAPI spec (apps/api/openapi.json), then the TS client types generated from it (S0-05)
+	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) tools sh -ec 'npm run gen -w @spamkt/api; npm run gen -w @spamkt/web'
+
+gen-check: gen ## CI drift gate: fail if make gen changes, removes or leaves untracked a generated API file
+	scripts/check-generated-api.sh $(GENERATED_API)
 
 # 1. Role provisioning runs as the postgres superuser inside the postgres container (never from an
 #    app service), so it also covers volumes created before S0-02, whose init scripts never re-run.
