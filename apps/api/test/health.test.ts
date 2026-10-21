@@ -51,8 +51,9 @@ import {
   READINESS_TIMEOUT_MS,
   ReadinessService,
 } from '../src/platform/health/health.module.js';
-import { NestLogger, REQUEST_ID_HEADER } from '../src/platform/logger/http-logging.js';
+import { NestLogger } from '../src/platform/logger/http-logging.js';
 import { createLogger, errorFields, LOG, type LogFields, UNMATCHED_ROUTE } from '@spamkt/logger';
+import { REQUEST_ID_HEADER } from '@spamkt/shared';
 import {
   failClientConstruction,
   onFreshConnection,

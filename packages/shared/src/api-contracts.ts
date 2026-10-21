@@ -4,6 +4,9 @@ import { errorCodeSchema } from './errors.js';
 
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
 
+/** Response header carrying the request id that apps/api logs (also in a problem's `requestId`). */
+export const REQUEST_ID_HEADER = 'X-Request-Id';
+
 /** apps/api never sends a longer `detail` (it drops it instead). */
 export const PROBLEM_DETAIL_MAX = 500;
 
