@@ -1,0 +1,373 @@
+// S0-07b: AuditWriter.record(tx, entry) against the real database as spa_app (CLAUDE.md invariants
+// 1, 7 and 8). The business change, the outbox event and the audit row commit or roll back together
+// because record runs one statement in the caller's withTenant transaction; tenant_id comes from
+// that transaction; sensitive values never reach either table, an error or the process output.
+// spa_app can delete neither table's rows, so every test uses fresh UUID v7 tenants (RLS hides
+// them from each other) and looks rows up by id; no test assumes an empty table.
+import { inspect } from 'node:util';
+import { eq, sql } from 'drizzle-orm';
+import { v7 as realV7 } from 'uuid';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as schema from '../../src/db/schema/index.js';
+import {
+  AUDIT_ACTION_NAMES,
+  AUDIT_CHANGED,
+  AuditError,
+} from '../../src/modules/audit/audit-entry.js';
+import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { Sensitive } from '../../src/platform/crypto/sensitive.js';
+import { closeDatabase, DbAccessError, type Tx, withTenant } from '../../src/platform/db/index.js';
+import { failureOf, spyClientQueries } from '../support/db.js';
+
+// record's id generator, so one test can force a duplicate id (a failure inside the statement).
+const ids = vi.hoisted(() => ({ next: undefined as string | undefined }));
+vi.mock('uuid', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('uuid')>();
+  return {
+    ...actual,
+    v7: (...args: Parameters<typeof actual.v7>) => {
+      const forced = ids.next;
+      ids.next = undefined;
+      return forced ?? actual.v7(...args);
+    },
+  };
+});
+
+const writer = new AuditWriter();
+const SENTINELS = [
+  'zpw_sek=COOKIE-SENTINEL-7f3a',
+  'TOKEN-SENTINEL-eyJhbGciOi',
+  'PASSWORD-SENTINEL-hunter2',
+  '0912345678',
+  'CLINICAL-SENTINEL dị ứng hải sản',
+  'MESSAGE-SENTINEL chị ơi lịch hẹn mai',
+];
+
+async function newTenant(): Promise<string> {
+  const tenantId = realV7();
+  await withTenant(tenantId, async (tx) => {
+    await tx.insert(schema.tenants).values({ id: tenantId, tenantId, name: 'Spa audit writer' });
+  });
+  return tenantId;
+}
+
+const roleUpdated = (objectId = realV7()) => ({
+  action: 'role.updated' as const,
+  actor: { kind: 'user' as const, id: realV7() },
+  objectId,
+  before: { permissions: ['chat.view:own'] },
+  after: { permissions: ['chat.view:branch'], name: AUDIT_CHANGED },
+  context: { ip: '203.0.113.7', device: 'desktop' as const, requestId: realV7() },
+});
+
+/** The outbox event, the audit rows and the branch of the given ids, as tenantId sees them. */
+async function stored(tenantId: string, eventId: string, branchId?: string) {
+  return withTenant(tenantId, async (tx) => ({
+    events: await tx.select().from(schema.outboxEvents).where(eq(schema.outboxEvents.id, eventId)),
+    audits: await tx
+      .select()
+      .from(schema.auditLogs)
+      .where(eq(schema.auditLogs.outboxEventId, eventId)),
+    branches: branchId
+      ? await tx.select().from(schema.branches).where(eq(schema.branches.id, branchId))
+      : [],
+  }));
+}
+
+/** Every outbox/audit row of the tenant, as JSON text (looks for leaked plaintext). */
+async function dump(tenantId: string): Promise<string> {
+  return withTenant(tenantId, async (tx) => {
+    const { rows } = await tx.execute(sql`
+      SELECT (SELECT coalesce(json_agg(o), '[]') FROM outbox_events o)::text AS events,
+             (SELECT coalesce(json_agg(a), '[]') FROM audit_logs a)::text AS audits`);
+    return JSON.stringify(rows);
+  });
+}
+
+const addBranch = (tx: Tx, tenantId: string) =>
+  tx
+    .insert(schema.branches)
+    .values({ tenantId, name: 'CS audit' })
+    .returning({ id: schema.branches.id });
+
+describe('AuditWriter.record (S0-07b)', () => {
+  let tenantA: string;
+  let tenantB: string;
+
+  beforeAll(async () => {
+    tenantA = await newTenant();
+    tenantB = await newTenant();
+  });
+
+  afterEach(() => {
+    ids.next = undefined;
+    vi.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await closeDatabase();
+  });
+
+  describe('atomicity with the business transaction', () => {
+    it('commits the business change, the outbox event and its audit row together', async () => {
+      const entry = roleUpdated();
+      const { branchId, event } = await withTenant(tenantA, async (tx) => {
+        const [branch] = await addBranch(tx, tenantA);
+        return { branchId: branch!.id, event: await writer.record(tx, entry) };
+      });
+      const { events, audits, branches } = await stored(tenantA, event.id, branchId);
+      expect(branches).toHaveLength(1);
+      expect(events).toHaveLength(1);
+      expect(audits).toHaveLength(1);
+      const [outbox] = events;
+      const [audit] = audits;
+      expect(outbox).toMatchObject({
+        id: event.id,
+        tenantId: tenantA,
+        eventType: 'audit.role.updated',
+        payloadVersion: 1,
+        publishedAt: null,
+        payload: {
+          action: 'role.updated',
+          actor: { kind: 'user', id: entry.actor.id },
+          object: { type: 'role', id: entry.objectId },
+          before: entry.before,
+          after: entry.after,
+        },
+      });
+      // The request context is on the audit row only, never in the published payload.
+      expect(Object.keys(outbox!.payload as object).sort()).toEqual([
+        'action',
+        'actor',
+        'after',
+        'before',
+        'object',
+      ]);
+      expect(audit).toEqual({
+        id: event.id,
+        tenantId: tenantA,
+        createdAt: outbox!.createdAt,
+        outboxEventId: event.id,
+        actorKind: 'user',
+        actorId: entry.actor.id,
+        action: 'role.updated',
+        objectType: 'role',
+        objectId: entry.objectId,
+        before: entry.before,
+        after: entry.after,
+        ip: '203.0.113.7',
+        device: 'desktop',
+        requestId: entry.context.requestId,
+      });
+      expect(event.createdAt).toEqual(outbox!.createdAt);
+    });
+
+    it('a failure after record rolls back all three', async () => {
+      let eventId = '';
+      let branchId = '';
+      const boom = new Error('business step failed');
+      const error = await failureOf(() =>
+        withTenant(tenantA, async (tx) => {
+          branchId = (await addBranch(tx, tenantA))[0]!.id;
+          eventId = (await writer.record(tx, roleUpdated())).id;
+          throw boom;
+        }),
+      );
+      expect(error).toBe(boom);
+      expect(eventId).not.toBe('');
+      expect(await stored(tenantA, eventId, branchId)).toEqual({
+        events: [],
+        audits: [],
+        branches: [],
+      });
+    });
+
+    it('a failure before record leaves nothing', async () => {
+      const tenant = await newTenant();
+      let branchId = '';
+      await failureOf(() =>
+        withTenant(tenant, async (tx) => {
+          branchId = (await addBranch(tx, tenant))[0]!.id;
+          throw new Error('before audit');
+        }),
+      );
+      const counts = await withTenant(tenant, async (tx) => ({
+        events: (await tx.select().from(schema.outboxEvents)).length,
+        audits: (await tx.select().from(schema.auditLogs)).length,
+        branches: (await tx.select().from(schema.branches).where(eq(schema.branches.id, branchId)))
+          .length,
+      }));
+      expect(counts).toEqual({ events: 0, audits: 0, branches: 0 });
+    });
+
+    it('a failure inside the audit statement rolls back the business change too, with a fixed error', async () => {
+      const existing = await withTenant(tenantA, (tx) => writer.record(tx, roleUpdated()));
+      let branchId = '';
+      const entry = roleUpdated(); // built first: it draws ids too
+      const error = await failureOf(() =>
+        withTenant(tenantA, async (tx) => {
+          branchId = (await addBranch(tx, tenantA))[0]!.id;
+          ids.next = existing.id; // duplicate outbox id: the statement fails (23505)
+          await writer.record(tx, entry);
+        }),
+      );
+      expect(error).toBeInstanceOf(AuditError);
+      expect(error).toMatchObject({ code: 'AUDIT_DB_FAILED', sqlState: '23505' });
+      expect((error as AuditError).message).toBe('writing the audit event failed');
+      expect((error as AuditError).cause).toBeUndefined();
+      const text = inspect(error, { showHidden: true, depth: 9 });
+      for (const leak of ['INSERT', 'outbox_events', existing.id, tenantA]) {
+        expect(text).not.toContain(leak);
+      }
+      const { branches, audits } = await stored(tenantA, existing.id, branchId);
+      expect(branches).toEqual([]);
+      expect(audits).toHaveLength(1); // the earlier event only
+    });
+  });
+
+  describe('one statement in the caller transaction', () => {
+    it('sends exactly one statement and writes one audit row per event, both in the caller transaction', async () => {
+      const spy = spyClientQueries();
+      const result = await withTenant(tenantA, async (tx) => {
+        const before = spy.calls.length;
+        const event = await writer.record(tx, roleUpdated());
+        const sent = spy.calls.slice(before).map((call) => call.text);
+        const { rows } = await tx.execute<{ same: boolean }>(sql`
+          SELECT bool_and(xmin::text = (txid_current() % 4294967296)::text) AS same FROM (
+            SELECT xmin FROM outbox_events WHERE id = ${event.id}
+            UNION ALL SELECT xmin FROM audit_logs WHERE outbox_event_id = ${event.id}) r`);
+        return { event, sent, sameTx: rows[0]?.same };
+      });
+      spy.restore();
+      expect(result.sent).toHaveLength(1);
+      expect(result.sent[0]).toMatch(/^\s*WITH event AS \(\s*INSERT INTO outbox_events/);
+      expect(result.sameTx).toBe(true);
+      const { audits } = await stored(tenantA, result.event.id);
+      expect(audits).toHaveLength(1);
+    });
+
+    it('keeps TX_SETTLED for a handle whose withTenant has finished, writing nothing', async () => {
+      let settled: Tx | undefined;
+      await withTenant(tenantA, async (tx) => {
+        settled = tx;
+      });
+      const spy = spyClientQueries();
+      const error = await failureOf(() => writer.record(settled!, roleUpdated()));
+      spy.restore();
+      expect(error).toBeInstanceOf(DbAccessError);
+      expect((error as DbAccessError).code).toBe('TX_SETTLED');
+      expect(spy.calls).toEqual([]);
+    });
+
+    it('rejects an invalid entry before any query', async () => {
+      const spy = spyClientQueries();
+      const error = await withTenant(tenantA, (tx) =>
+        failureOf(() => writer.record(tx, { action: 'role.renamed' } as never)),
+      );
+      const sent = spy.calls.filter((call) => call.text.includes('outbox_events'));
+      spy.restore();
+      expect(error).toMatchObject({ code: 'AUDIT_ENTRY_INVALID' });
+      expect(sent).toEqual([]);
+    });
+  });
+
+  describe('tenant isolation', () => {
+    it('takes tenant_id from the transaction; another tenant sees nothing', async () => {
+      const event = await withTenant(tenantB, (tx) => writer.record(tx, roleUpdated()));
+      const own = await stored(tenantB, event.id);
+      expect(own.events.map((e) => e.tenantId)).toEqual([tenantB]);
+      expect(own.audits.map((a) => a.tenantId)).toEqual([tenantB]);
+      expect(await stored(tenantA, event.id)).toEqual({ events: [], audits: [], branches: [] });
+    });
+
+    it('rejects an entry that names a tenant, writing nothing for either tenant', async () => {
+      const tenant = await newTenant();
+      const error = await failureOf(() =>
+        withTenant(tenant, (tx) =>
+          writer.record(tx, { ...roleUpdated(), tenantId: tenantA } as never),
+        ),
+      );
+      expect(error).toMatchObject({ code: 'AUDIT_ENTRY_INVALID' });
+      expect(await dump(tenant)).toBe(JSON.stringify([{ events: '[]', audits: '[]' }]));
+    });
+  });
+
+  describe('sensitive values', () => {
+    it('stores Sensitive changes only as the marker, in neither table, error nor process output', async () => {
+      const tenant = await newTenant();
+      const written: string[] = [];
+      for (const stream of [process.stdout, process.stderr]) {
+        const original = stream.write.bind(stream);
+        vi.spyOn(stream, 'write').mockImplementation(((chunk: unknown, ...rest: never[]) => {
+          written.push(String(chunk));
+          return original(chunk as string, ...rest);
+        }) as never);
+      }
+      const [cookie, token, password, phone, clinical, message] = SENTINELS.map(
+        (s) => new Sensitive(s),
+      );
+      const errors: unknown[] = [];
+      await withTenant(tenant, async (tx) => {
+        await writer.record(tx, {
+          action: 'campaign.config_changed',
+          actor: { kind: 'system' },
+          objectId: realV7(),
+          before: { template: message, name: clinical, audience: phone },
+          after: { template: AUDIT_CHANGED, name: token, audience: password, hourlyLimit: 20 },
+        });
+        await writer.record(tx, {
+          action: 'tenant.settings_changed',
+          actor: { kind: 'user', id: realV7() },
+          objectId: tenant,
+          after: { displayName: cookie, lockScreenPrivacy: true },
+        });
+        // Plaintext where only ids/codes or the marker are allowed: rejected, nothing stored.
+        for (const value of SENTINELS) {
+          errors.push(
+            await failureOf(() =>
+              writer.record(tx, {
+                action: 'tenant.settings_changed',
+                actor: { kind: 'user', id: realV7() },
+                after: { displayName: value, settingKeys: [value] },
+              }),
+            ),
+          );
+        }
+      });
+      vi.restoreAllMocks();
+      const text = await dump(tenant);
+      expect(text.match(new RegExp(AUDIT_CHANGED, 'g'))?.length).toBe(2 * 6 + 2); // both tables
+      expect(errors.every((e) => (e as AuditError).code === 'AUDIT_ENTRY_INVALID')).toBe(true);
+      const output = `${text}${written.join('')}${errors.map((e) => inspect(e, { showHidden: true })).join('')}`;
+      for (const sentinel of SENTINELS) expect(output).not.toContain(sentinel);
+    });
+  });
+
+  describe('action catalogue', () => {
+    it('stores every action with its own event type, action and object type', async () => {
+      const tenant = await newTenant();
+      const recorded = await withTenant(tenant, async (tx) => {
+        const out: { action: string; id: string }[] = [];
+        for (const action of AUDIT_ACTION_NAMES) {
+          out.push({
+            action,
+            id: (await writer.record(tx, { action, actor: { kind: 'gateway' } })).id,
+          });
+        }
+        return out;
+      });
+      const rows = await withTenant(tenant, async (tx) => {
+        const { rows: r } = await tx.execute<{ id: string; event_type: string; action: string }>(
+          sql`SELECT a.id, o.event_type, a.action FROM audit_logs a
+                JOIN outbox_events o ON (o.tenant_id, o.id) = (a.tenant_id, a.outbox_event_id)`,
+        );
+        return r;
+      });
+      expect(rows).toHaveLength(AUDIT_ACTION_NAMES.length);
+      for (const { action, id } of recorded) {
+        expect(rows).toContainEqual({ id, event_type: `audit.${action}`, action });
+      }
+      expect(new Set(rows.map((r) => r.action)).size).toBe(AUDIT_ACTION_NAMES.length);
+    });
+  });
+});
