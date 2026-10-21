@@ -118,25 +118,41 @@ function copyKey(source: Uint8Array): Buffer {
   return copy;
 }
 
+/** A bounded file read: the text, or why it failed (no fs message or path). */
+export type BoundedFileRead =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly failure: 'unreadable' | 'too-large' };
+
 /**
- * Reads a small secret file; undefined on any failure, so no fs message or path is propagated.
- * Shared with push.ts (VAPID private key).
+ * Reads a file of at most `maxBytes`: 'unreadable' when it is missing, not a regular file or cannot
+ * be read, 'too-large' past the bound. No fs message or path is propagated.
  */
-export function readSecretFile(path: string, maxBytes = MAX_KEY_FILE_BYTES): string | undefined {
+export function readBoundedFile(path: string, maxBytes: number): BoundedFileRead {
   let fd: number | undefined;
   const buffer = Buffer.alloc(maxBytes + 1);
   try {
     // Non-blocking open: a FIFO at the path must not hang startup (regular files are unaffected).
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-    if (!fstatSync(fd).isFile()) return undefined;
+    if (!fstatSync(fd).isFile()) return { ok: false, failure: 'unreadable' };
     const length = readSync(fd, buffer, 0, buffer.length, 0);
-    return length > maxBytes ? undefined : buffer.toString('utf8', 0, length);
+    return length > maxBytes
+      ? { ok: false, failure: 'too-large' }
+      : { ok: true, text: buffer.toString('utf8', 0, length) };
   } catch {
-    return undefined;
+    return { ok: false, failure: 'unreadable' };
   } finally {
     buffer.fill(0);
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+/**
+ * Reads a small secret file; undefined on any failure, so no fs message or path is propagated.
+ * Shared with push.ts (VAPID private key).
+ */
+export function readSecretFile(path: string, maxBytes = MAX_KEY_FILE_BYTES): string | undefined {
+  const read = readBoundedFile(path, maxBytes);
+  return read.ok ? read.text : undefined;
 }
 
 /** Decodes the canonical text (surrounding whitespace ignored) to the key, decoding only once. */

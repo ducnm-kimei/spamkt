@@ -6,6 +6,9 @@
 // apply. They start with the first protected endpoint.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { getEventListeners, once } from 'node:events';
 import { get as httpGet } from 'node:http';
 import { type AddressInfo, createServer, type Server, type Socket } from 'node:net';
@@ -34,7 +37,13 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { API_PORT, createApp, main, STARTUP_CLOSE_TIMEOUT_MS } from '../src/app.module.js';
 import type { Request, Response } from 'express';
-import { ConfigError, type Env, loadApiConfig } from '../src/platform/config/config.module.js';
+import { Redis } from 'ioredis';
+import {
+  ConfigError,
+  type Env,
+  loadApiConfig,
+  redisOptions,
+} from '../src/platform/config/config.module.js';
 import {
   closeDatabase,
   DbAccessError,
@@ -56,6 +65,7 @@ import { createLogger, errorFields, LOG, type LogFields, UNMATCHED_ROUTE } from 
 import { REQUEST_ID_HEADER } from '@spamkt/shared';
 import {
   failClientConstruction,
+  failureOf,
   onFreshConnection,
   spyClientQueries,
   spyPoolCounts,
@@ -1232,10 +1242,14 @@ const readyEnv: Env = {
 };
 
 /** A local TCP server; `onSocket` decides what each connection gets (default: read and discard,
- * never answer; reading lets it see the client's FIN). */
-async function tcpServer(onSocket: (socket: Socket) => void = (socket) => void socket.resume()) {
+ * never answer; reading lets it see the client's FIN). `allowHalfOpen`: a client's FIN does not
+ * close the server's side, so only the client destroying its socket ends the connection. */
+async function tcpServer(
+  onSocket: (socket: Socket) => void = (socket) => void socket.resume(),
+  { allowHalfOpen = false } = {},
+) {
   const sockets = new Set<Socket>();
-  const server: Server = createServer((socket) => {
+  const server: Server = createServer({ allowHalfOpen }, (socket) => {
     sockets.add(socket);
     socket.on('error', () => undefined);
     socket.once('close', () => sockets.delete(socket));
@@ -1257,6 +1271,25 @@ async function tcpServer(onSocket: (socket: Socket) => void = (socket) => void s
   };
 }
 
+/** A server that accepts, never answers and ignores the client's FIN (keeps its side open). */
+const hangingServer = () => tcpServer(undefined, { allowHalfOpen: true });
+
+/** Waits until the client side of every connection of `server` is destroyed, not just half-closed:
+ * writing to a socket the client destroyed draws a reset, which closes the server's side. Within
+ * `timeout`, well under ioredis's default disconnectTimeout (2 s), so only an immediate teardown
+ * passes. */
+async function expectClientsGone(server: { sockets: Set<Socket> }, timeout = 1_000) {
+  await expect
+    .poll(
+      () => {
+        for (const socket of server.sockets) socket.write('\r\n');
+        return server.sockets.size;
+      },
+      { timeout, interval: 50 },
+    )
+    .toBe(0);
+}
+
 /** A port nothing listens on: bound once, then released. */
 async function closedPort(): Promise<string> {
   const server = await tcpServer();
@@ -1269,7 +1302,7 @@ const fakeRedis = (healthy: () => boolean) =>
   tcpServer((socket) => {
     socket.on('data', (data) => {
       if (!healthy()) socket.destroy();
-      else if (data.toString().includes('PING')) socket.write('+PONG\r\n');
+      else if (/ping/i.test(data.toString())) socket.write('+PONG\r\n');
     });
   });
 
@@ -1295,6 +1328,18 @@ function exhaustPool(waiting = 0) {
 }
 
 const cleanups: (() => Promise<unknown>)[] = [];
+
+/** A client on the shared Valkey for test setup only (ACL users), connected explicitly: one
+ * attempt, no retries and no offline queue, so a Redis that is down fails the test at once instead
+ * of hanging it. */
+const aclAdmin = (env: Env = {}) =>
+  new Redis({
+    ...redisOptions(loadApiConfig({ ...readyEnv, ...env }).redis),
+    lazyConnect: true,
+    maxRetriesPerRequest: 0,
+    enableOfflineQueue: false,
+    retryStrategy: () => null,
+  }).on('error', () => undefined);
 
 async function startApp(env: Env = {}, lines: string[] = []) {
   const config = loadApiConfig({ ...readyEnv, ...env });
@@ -1405,6 +1450,161 @@ describe('readiness', () => {
       await expectNotReady(await get('/readyz'));
     });
 
+    // A test-owned ACL user on the shared Valkey (removed afterwards; nothing else is changed).
+    it('authenticates as an ACL user (REDIS_USERNAME); a wrong password answers 503', async () => {
+      const admin = aclAdmin();
+      const user = `readyz-${randomUUID()}`;
+      try {
+        await admin.connect();
+        await admin.acl('SETUSER', user, 'on', `>${REDIS_SECRET}`, '-@all', '+ping', '+auth');
+        try {
+          const ok = await startApp({ REDIS_USERNAME: user, REDIS_PASSWORD: REDIS_SECRET });
+          expect((await ok.get('/readyz')).status).toBe(200);
+          const wrong = await startApp({
+            REDIS_USERNAME: user,
+            REDIS_PASSWORD: `${REDIS_SECRET}x`,
+          });
+          await expectNotReady(await wrong.get('/readyz'));
+        } finally {
+          await admin.acl('DELUSER', user);
+        }
+      } finally {
+        admin.disconnect();
+      }
+    });
+
+    it('the ACL admin client fails fast (no retry, no offline queue) and is disconnected', async () => {
+      const port = await closedPort();
+      const admin = aclAdmin({ REDIS_HOST: '127.0.0.1', REDIS_PORT: port });
+      expect(admin.options).toMatchObject({ maxRetriesPerRequest: 0, enableOfflineQueue: false });
+      expect(admin.options.retryStrategy?.(1)).toBeNull();
+      const started = performance.now();
+      try {
+        await expect(admin.connect()).rejects.toThrow();
+        await expect(admin.acl('WHOAMI')).rejects.toThrow(); // no offline queue: no waiting
+      } finally {
+        admin.disconnect();
+      }
+      expect(performance.now() - started).toBeLessThan(1_000);
+      await expect.poll(() => admin.status, { timeout: 1_000 }).toBe('end');
+    });
+
+    it('speaks TLS when REDIS_TLS=true (the plain dev Valkey then answers 503)', async () => {
+      const { get } = await startApp({ REDIS_TLS: 'true' });
+      await expectNotReady(await get('/readyz'));
+    });
+
+    it('validates REDIS_TLS and refuses REDIS_USERNAME without a password, without values', async () => {
+      const parse = (env: Env) => failureOf(() => loadApiConfig({ ...readyEnv, ...env }));
+      expect(await parse({ REDIS_TLS: 'yes' })).toMatchObject({ invalid: ['REDIS_TLS'] });
+      const noPassword = await parse({ REDIS_USERNAME: REDIS_SECRET, REDIS_PASSWORD: '' });
+      expect(noPassword).toBeInstanceOf(ConfigError);
+      expect(noPassword).toMatchObject({ invalid: ['REDIS_USERNAME'] });
+      expect((noPassword as Error).message).not.toContain(REDIS_SECRET);
+      const config = loadApiConfig({
+        ...readyEnv,
+        REDIS_USERNAME: 'app',
+        REDIS_PASSWORD: REDIS_SECRET,
+        REDIS_TLS: 'true',
+      });
+      expect(config.redis).toMatchObject({ username: 'app', tls: {} });
+      expect(JSON.stringify(config)).not.toContain(REDIS_SECRET);
+      expect(redisOptions(config.redis)).toEqual({
+        host: config.redis.host,
+        port: config.redis.port,
+        username: 'app',
+        password: REDIS_SECRET,
+        tls: { servername: config.redis.host },
+      });
+    });
+
+    it('sets no TLS servername for an IP address host (not a valid SNI name)', () => {
+      for (const host of ['10.0.0.5', '::1']) {
+        const config = loadApiConfig({ ...readyEnv, REDIS_HOST: host, REDIS_TLS: 'true' });
+        expect(redisOptions(config.redis).tls).toEqual({});
+      }
+    });
+
+    it('trusts the CA certificates of REDIS_TLS_CA_FILE; refuses other files with a reason, never a value', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'redis-ca-'));
+      cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+      // A committed, test-only self-signed certificate (its key was discarded).
+      const pem = readFileSync(new URL('fixtures/redis-ca.test-only.pem', import.meta.url), 'utf8');
+      const caFile = join(dir, 'ca.pem');
+      writeFileSync(caFile, pem);
+      const config = loadApiConfig({ ...readyEnv, REDIS_TLS: 'true', REDIS_TLS_CA_FILE: caFile });
+      expect(redisOptions(config.redis).tls).toEqual({ servername: config.redis.host, ca: pem });
+      // A bundle of two is accepted; up to 1 MiB.
+      const bundle = join(dir, 'bundle.pem');
+      writeFileSync(bundle, `${pem}\n${pem}`);
+      expect(
+        loadApiConfig({ ...readyEnv, REDIS_TLS: 'true', REDIS_TLS_CA_FILE: bundle }).redis.tls,
+      ).toEqual({ ca: `${pem}\n${pem}` });
+      const write = (name: string, text: string | Buffer) => {
+        const file = join(dir, name);
+        writeFileSync(file, text);
+        return file;
+      };
+      const block = (body: string) =>
+        `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`;
+      const unreadable = 'unreadable: missing or not a regular file';
+      const notCerts = 'not a PEM file of valid certificates';
+      const parse = (env: Env) => failureOf(() => loadApiConfig({ ...readyEnv, ...env }));
+      for (const [file, reason] of [
+        [join(dir, 'missing.pem'), unreadable],
+        [dir, unreadable],
+        [write('big.pem', Buffer.alloc(1024 * 1024 + 1, 'A')), 'larger than 1 MiB'],
+        [write('ca.txt', 'not a certificate'), notCerts],
+        // PEM-shaped but not a certificate (the old regex accepted it); the body is a secret.
+        [write('fake.pem', block(`MIIB${REDIS_SECRET}`)), notCerts],
+        // One good certificate does not excuse a broken one in the same bundle.
+        [write('mixed.pem', `${pem}${block(`MIIB${REDIS_SECRET}`)}`), notCerts],
+      ] as const) {
+        const error = await parse({ REDIS_TLS: 'true', REDIS_TLS_CA_FILE: file });
+        expect(error).toBeInstanceOf(ConfigError);
+        expect(error).toMatchObject({
+          invalid: ['REDIS_TLS_CA_FILE'],
+          reasons: { REDIS_TLS_CA_FILE: reason },
+        });
+        expect((error as Error).message).not.toMatch(new RegExp(`${REDIS_SECRET}|${dir}|MIIB`));
+      }
+      // A CA without TLS is refused (it would be silently unused); no reason needed.
+      const noTls = await parse({ REDIS_TLS_CA_FILE: caFile });
+      expect(noTls).toMatchObject({ invalid: ['REDIS_TLS_CA_FILE'], reasons: {} });
+    });
+
+    it('lists every bad Redis variable in one error, cross-field rules included', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'redis-ca-'));
+      cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+      const error = await failureOf(() =>
+        loadApiConfig({
+          ...readyEnv,
+          REDIS_PORT: 'abc',
+          REDIS_USERNAME: 'app',
+          REDIS_PASSWORD: '',
+          REDIS_TLS: 'true',
+          REDIS_TLS_CA_FILE: join(dir, 'missing.pem'),
+        }),
+      );
+      expect(error).toBeInstanceOf(ConfigError);
+      expect([...(error as ConfigError).invalid].sort()).toEqual([
+        'REDIS_PORT',
+        'REDIS_TLS_CA_FILE',
+        'REDIS_USERNAME',
+      ]);
+      expect((error as ConfigError).reasons).toEqual({
+        REDIS_TLS_CA_FILE: 'unreadable: missing or not a regular file',
+      });
+      // A field failure does not hide a CA without TLS either.
+      const second = await failureOf(() =>
+        loadApiConfig({ ...readyEnv, REDIS_TLS: 'yes', REDIS_TLS_CA_FILE: join(dir, 'x.pem') }),
+      );
+      expect([...(second as ConfigError).invalid].sort()).toEqual([
+        'REDIS_TLS',
+        'REDIS_TLS_CA_FILE',
+      ]);
+    });
+
     it('ends a probe of a silent Redis at the deadline and closes its socket', async () => {
       const silent = await tcpServer();
       cleanups.push(silent.close);
@@ -1418,6 +1618,29 @@ describe('readiness', () => {
       expect(silent.accepted()).toBe(1);
       await expect.poll(() => silent.sockets.size, { timeout: 1_000 }).toBe(0);
     });
+
+    // The deadline is hard: the socket is destroyed, not half-closed and left for the server to close.
+    for (const [name, env] of [
+      ['AUTH', { REDIS_PASSWORD: REDIS_SECRET }],
+      ['the TLS handshake', { REDIS_TLS: 'true' }],
+    ] as const) {
+      it(`answers 503 at the deadline and destroys the socket when Redis never answers ${name} and ignores the FIN`, async () => {
+        const hanging = await hangingServer();
+        cleanups.push(hanging.close);
+        const { get } = await startApp({
+          REDIS_HOST: '127.0.0.1',
+          REDIS_PORT: hanging.port,
+          ...env,
+        });
+        const started = performance.now();
+        await expectNotReady(await get('/readyz'));
+        const elapsed = performance.now() - started;
+        expect(elapsed).toBeGreaterThanOrEqual(READINESS_TIMEOUT_MS - 50);
+        expect(elapsed).toBeLessThan(READINESS_TIMEOUT_MS + 500);
+        expect(hanging.accepted()).toBe(1);
+        await expectClientsGone(hanging);
+      });
+    }
 
     it('recovers once Redis answers again (after the cache), one connection per check', async () => {
       let healthy = false;
@@ -1619,7 +1842,7 @@ describe('readiness', () => {
 
   describe('shutdown', () => {
     it('app.close() ends an in-flight check at once (503) instead of waiting for the deadline', async () => {
-      const silent = await tcpServer();
+      const silent = await hangingServer();
       cleanups.push(silent.close);
       const { app, getOnce } = await startApp({
         REDIS_HOST: '127.0.0.1',
@@ -1631,7 +1854,24 @@ describe('readiness', () => {
       await app.close();
       expect(performance.now() - started).toBeLessThan(READINESS_TIMEOUT_MS / 2);
       await expectNotReady(await pending);
-      await expect.poll(() => silent.sockets.size, { timeout: 1_000 }).toBe(0);
+      await expectClientsGone(silent);
+    });
+
+    it('destroys a hanging probe socket at once, so nothing keeps the event loop alive', async () => {
+      const hanging = await hangingServer();
+      cleanups.push(hanging.close, closeDatabase);
+      openDatabase();
+      const service = new ReadinessService(
+        loadApiConfig({ ...readyEnv, REDIS_HOST: '127.0.0.1', REDIS_PORT: hanging.port }),
+      );
+      const result = service.ready();
+      await expect.poll(() => hanging.sockets.size, { timeout: 1_000 }).toBe(1);
+      const started = performance.now();
+      service.onModuleDestroy();
+      expect(await result).toBe(false);
+      expect(performance.now() - started).toBeLessThan(READINESS_TIMEOUT_MS / 4);
+      // The server never closes its side: only the client's destroy ends the connection.
+      await expectClientsGone(hanging, READINESS_TIMEOUT_MS / 4);
     });
 
     it('aborts an in-flight DB ping, so closing the pool does not wait for its query', async () => {
