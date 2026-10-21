@@ -55,7 +55,7 @@ jobs:
   # Lint and test run in the same tools image `make` uses locally. Buildx builds it with the GitHub Actions
   # layer cache and loads it under the tag compose.yaml runs, so `make` does not rebuild (TOOLS_BUILD empty).
   # Compose Postgres is started and provisioned (make migrate) before the tests so integration tests
-  # (S0-02b+) have a database; S0-05 adds the make gen drift check.
+  # (S0-02b+) have a database. The generated API drift gate runs first, on the files as committed.
   backend:
     runs-on: ubuntu-latest
     env:
@@ -72,6 +72,9 @@ jobs:
           load: true
           cache-from: type=gha,scope=tools
           cache-to: type=gha,scope=tools,mode=max
+      - name: Generated API drift
+        # Before lint/tests: make gen must reproduce the committed openapi.json and schema.d.ts exactly.
+        run: make gen-check
       - name: Lint
         run: make lint
       - name: Database

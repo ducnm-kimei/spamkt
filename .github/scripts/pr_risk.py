@@ -50,7 +50,7 @@ R2_PATTERNS = [
     (r"(?i)(_enc\b|cookie|skin_|allerg|contraindic|health_|phone_full|consent)", "dữ liệu nhạy cảm"),
     (r"tenant_id|tenantId", "điều kiện tenant"),
 ]
-GENERATED = re.compile(r"((^|/)lib/api/schema|(^|/)generated/|^apps/api/db/migrations/meta/|package-lock\.json$|\.snap$)")
+GENERATED = re.compile(r"((^|/)lib/api/schema|(^|/)generated/|^apps/api/db/migrations/meta/|^apps/api/openapi\.json$|package-lock\.json$|\.snap$)")
 DOC_ONLY = re.compile(r"\.(md|png|jpg|svg)$")
 # Tests do not count toward MAX_LINES: the limit must never push agents to drop tests to fit.
 TEST_FILE = re.compile(r"(\.(test|spec|e2e-spec)\.[jt]sx?$|(^|/)test/|(^|/)__tests__/|(^|/)testdata/)")
