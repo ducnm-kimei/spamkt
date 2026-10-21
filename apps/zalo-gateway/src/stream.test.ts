@@ -985,10 +985,12 @@ describe('connectRedis configuration', () => {
 
 // Real XADD semantics against the Compose Redis (Valkey); `make test` starts it.
 describe('EventStreamWriter against Redis', () => {
-  // The tools container gets REDIS_HOST/REDIS_PORT/REDIS_PASSWORD from compose (as the api does).
+  // The tools container gets REDIS_HOST/REDIS_PORT/REDIS_PASSWORD from compose (as the api does),
+  // and REDIS_DB: the tests' logical database, never the dev stack's.
   const { REDIS_HOST = 'redis', REDIS_PORT = '6379', REDIS_PASSWORD = '' } = process.env;
+  const { REDIS_DB = '0' } = process.env;
   const auth = REDIS_PASSWORD ? `:${encodeURIComponent(REDIS_PASSWORD)}@` : '';
-  const url = `redis://${auth}${REDIS_HOST}:${REDIS_PORT}`;
+  const url = `redis://${auth}${REDIS_HOST}:${REDIS_PORT}/${REDIS_DB}`;
   let redis: Redis;
   const keys: string[] = [];
   const key = () => {

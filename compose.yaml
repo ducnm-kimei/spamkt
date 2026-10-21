@@ -15,6 +15,15 @@ x-app: &app
     redis: { condition: service_healthy }
     minio: { condition: service_healthy }
 
+# Envelope-encryption master key, the same for api and worker (job handlers decrypt what the api
+# encrypted) and for no other service. Unset means the api's built-in, publicly known dev key
+# (refused in production). A file path must be visible inside the container.
+x-crypto-env: &crypto-env
+  CRYPTO_MASTER_KEY: ${CRYPTO_MASTER_KEY:-}
+  CRYPTO_MASTER_KEY_FILE: ${CRYPTO_MASTER_KEY_FILE:-}
+  CRYPTO_MASTER_KEY_VERSION: ${CRYPTO_MASTER_KEY_VERSION:-1}
+  CRYPTO_MASTER_KEYRING_FILE: ${CRYPTO_MASTER_KEYRING_FILE:-}
+
 # spa_app connection fields: the ONLY database credentials api receives. Superuser and spa_migrator
 # passwords go to the postgres service; spa_migrator's also to the `migrate` service (make migrate)
 # and nowhere else. spa_relay's (outbox relay, S0-08) go to the postgres service, the worker and
@@ -30,11 +39,14 @@ x-db-app-env: &db-app-env
 x-db-relay-env: &db-relay-env
   DB_RELAY_USER: spa_relay
   DB_RELAY_PASSWORD: ${SPA_RELAY_PASSWORD:-spa-relay-dev-only}
-# Redis (Valkey) as api and tools reach it: GET /readyz pings it, BullMQ (S0-08) will use it. The dev
-# Valkey has no password; set REDIS_PASSWORD only together with a requirepass on the redis service.
+# Redis (Valkey) as api, worker and tools reach it: GET /readyz pings it, BullMQ and the outbox relay
+# (S0-08) use it. The dev Valkey has no password; set REDIS_PASSWORD only together with a requirepass
+# on the redis service. The dev services use logical database 0; tools override it with 1 so test
+# queues and the dev worker never share keys (pub/sub channels are server-wide: tenant-scoped names).
 x-redis-env: &redis-env
   REDIS_HOST: redis
   REDIS_PORT: '6379'
+  REDIS_DB: '0'
   REDIS_PASSWORD: ${REDIS_PASSWORD:-}
 
 services:
@@ -95,16 +107,10 @@ services:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
     environment:
-      <<: [*db-app-env, *redis-env]
+      <<: [*db-app-env, *redis-env, *crypto-env]
       # Dev defaults and dev-only behaviour; unset means production rules (the runtime image).
       NODE_ENV: development
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      # Master key: unset here means the api's built-in, publicly known dev key (refused in
-      # production). Only api receives these. A file path must be visible inside the container.
-      CRYPTO_MASTER_KEY: ${CRYPTO_MASTER_KEY:-}
-      CRYPTO_MASTER_KEY_FILE: ${CRYPTO_MASTER_KEY_FILE:-}
-      CRYPTO_MASTER_KEY_VERSION: ${CRYPTO_MASTER_KEY_VERSION:-1}
-      CRYPTO_MASTER_KEYRING_FILE: ${CRYPTO_MASTER_KEYRING_FILE:-}
     volumes:
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages
@@ -132,7 +138,7 @@ services:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
     environment:
-      <<: [*db-app-env, *db-relay-env, *redis-env]
+      <<: [*db-app-env, *db-relay-env, *redis-env, *crypto-env]
       APP_ROLE: worker
       NODE_ENV: development
       LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -197,6 +203,7 @@ services:
       # migrated by `make test-db`, never the dev stack's (#96: the relay tests drain every pending
       # event, and the dev worker relays the dev database).
       DB_NAME: ${TEST_DB:-spamkt_test}
+      REDIS_DB: '1'
       CI: ${CI:-}
     volumes:
       - .:/repo

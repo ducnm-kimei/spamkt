@@ -51,6 +51,7 @@ import { failureOf, onFreshConnection } from '../support/db.js';
 const connection = {
   host: process.env.REDIS_HOST ?? 'redis',
   port: Number(process.env.REDIS_PORT ?? 6379),
+  db: Number(process.env.REDIS_DB ?? 0), // the tests' logical database (compose tools: 1)
   ...(process.env.REDIS_PASSWORD ? { password: process.env.REDIS_PASSWORD } : {}),
 };
 const SECRET = 'PAYLOAD-SENTINEL-0912345678';

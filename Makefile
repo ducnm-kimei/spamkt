@@ -11,6 +11,14 @@ TOOLS_NODEPS := $(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) tools
 # The tests' own database on the Compose Postgres (#96): compose.yaml gives it to tools as DB_NAME.
 # The dev stack (and its worker, which relays every pending outbox event) keeps `spamkt`.
 TEST_DB ?= spamkt_test
+DEV_DB  := spamkt
+# Fail loudly at parse time: tests drain and rewrite their database, so TEST_DB is never the dev one.
+ifneq ($(words $(TEST_DB)),1)
+$(error TEST_DB must be one database name, got '$(TEST_DB)')
+endif
+ifeq ($(shell printf '%s' '$(TEST_DB)' | tr A-Z a-z),$(DEV_DB))
+$(error TEST_DB must not be the dev database '$(DEV_DB)')
+endif
 export TEST_DB
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
@@ -35,7 +43,7 @@ logs: ## Follow logs (make logs s=api)
 ps: ## Show service status
 	$(COMPOSE) ps
 
-shell: ## Shell in the Node toolchain container
+shell: test-db ## Shell in the Node toolchain container (on the test DB TEST_DB, created if needed)
 	$(TOOLS) bash
 
 psql: ## psql as spa_app (RLS applies; no superuser fallback)

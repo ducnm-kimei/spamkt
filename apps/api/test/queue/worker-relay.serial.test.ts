@@ -3,14 +3,17 @@
 // TEST_DB: never the dev stack's, #96) and Valkey. CLAUDE.md invariants 1, 4, 7 and 8. The publisher
 // itself is covered by test/outbox/relay.serial.test.ts.
 // A serial file (vitest.config.ts): relayBatch claims the pending events of every tenant, so every
-// test starts by draining the outbox and nothing else runs meanwhile. Redis keys are test-owned: the
-// relayed jobs are removed by id after the suite (never a FLUSH or an obliterate).
+// test starts by draining the outbox and nothing else runs meanwhile. Redis is the tests' logical
+// database (REDIS_DB=1 in the Compose tools; the dev worker uses 0) and its keys are test-owned: the
+// relayed media jobs are removed by id after the suite, and only the per-test send queues (random
+// account ids) are obliterated; never a FLUSH.
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { INestApplicationContext } from '@nestjs/common';
-import { QUEUE_PREFIX } from '@spamkt/shared';
+import { QUEUE_PREFIX, sendQueueName } from '@spamkt/shared';
 import { Queue } from 'bullmq';
 import { eq, sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
@@ -28,14 +31,26 @@ import {
   closeDatabase,
   closeOutboxRelay,
   type OutboxEvent,
+  type Tx,
   openDatabase,
   openOutboxRelay,
   relayBatch,
   withTenant,
 } from '../../src/platform/db/index.js';
 import { createRelayLogger, OutboxPublisher, relayJobId } from '../../src/platform/outbox/relay.js';
-import { enqueue, type JobContext, type JobHandler } from '../../src/platform/queue/index.js';
-import { createWorker, type WorkerRegistration } from '../../src/platform/queue/worker.module.js';
+import {
+  type AccountOwnership,
+  enqueue,
+  type JobContext,
+  type JobHandler,
+  verifyAccount,
+} from '../../src/platform/queue/index.js';
+import {
+  createWorker,
+  startWorker as runWorker,
+  type WorkerOptions,
+  type WorkerRegistration,
+} from '../../src/platform/queue/worker.module.js';
 import { createLogger } from '@spamkt/logger';
 
 const env = { ...process.env, NODE_ENV: 'test', APP_ROLE: 'worker', LOG_LEVEL: 'debug' };
@@ -140,16 +155,58 @@ function recordingHandler(gate?: Promise<void>) {
   return { seen, registration };
 }
 
+const workerOptions = (
+  registrations: WorkerRegistration[],
+  destination: Writable,
+): WorkerOptions => ({ registrations, relay: { idleMs: 50, backoffMs: [50, 200] }, destination });
+
 async function startWorker(registrations: WorkerRegistration[], destination: Writable) {
-  const logger = createLogger('debug', destination);
-  const app = await createWorker(config, logger, {
-    registrations,
-    relay: { idleMs: 50, backoffMs: [50, 200] },
-    destination,
-  });
-  await app.init();
+  const app = await createWorker(
+    config,
+    createLogger('debug', destination),
+    workerOptions(registrations, destination),
+  );
+  await runWorker(app);
   return app;
 }
+
+// TEST-ONLY AccountOwnership: account -> owning tenant, checked against the tx's tenant.
+const owners = new Map<string, string>();
+const ownsAccount: AccountOwnership = async (tx, channelAccountId) => {
+  const { rows } = await tx.execute<{ tenant: string }>(
+    sql`SELECT current_setting('app.tenant_id') AS tenant`,
+  );
+  return owners.get(channelAccountId) === rows[0]?.tenant;
+};
+const sendQueues: Queue[] = []; // per-test send queues, obliterated after the suite
+afterAll(async () => {
+  for (const queue of sendQueues) await queue.obliterate({ force: true }).catch(() => undefined);
+  await Promise.allSettled(sendQueues.map((queue) => queue.close()));
+});
+/** A fresh Zalo account of `tenantId` and a client for its send queue. */
+function sendQueueOf(tenantId: string) {
+  const account = randomUUID();
+  owners.set(account, tenantId);
+  const queue = new Queue(sendQueueName(account), {
+    connection: redisOptions(config.redis),
+    prefix: QUEUE_PREFIX,
+  });
+  sendQueues.push(queue);
+  return { account, queue };
+}
+const sendRegistration = (account: string, handler: JobHandler): WorkerRegistration => ({
+  queue: sendQueueName(account),
+  handlers: { 'message.send': { 1: handler } },
+  options: { accountBelongsToTenant: ownsAccount },
+});
+const enqueueSend = (tenantId: string, account: string, tx: Tx) =>
+  verifyAccount(tx, account, ownsAccount).then((ref) =>
+    enqueue(tx, { tenantId, type: 'message.send', version: 1, data: { messageId: uuidv7() } }, ref),
+  );
+/** Open TCP sockets of this process (Postgres, Redis). */
+const sockets = () =>
+  process.getActiveResourcesInfo().filter((name) => name === 'TCPSocketWrap').length;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Closes the worker, then reopens what it closed for the rest of the file (shared module pools). */
 async function stopWorker(app: INestApplicationContext): Promise<void> {
@@ -235,6 +292,89 @@ describe('worker: lifecycle', () => {
     expect(out.lines.at(-1)).toMatchObject({ msg: 'worker.stopped', count: 1 });
   }, 20_000);
 
+  it('a send queue runs one job at a time across two worker processes (global concurrency 1)', async () => {
+    const tenantId = await newTenant();
+    const { account, queue } = sendQueueOf(tenantId);
+    let active = 0;
+    let maxActive = 0;
+    const ran: string[] = [];
+    const handler = (label: string): JobHandler => ({
+      async handle(_tx, _data, job) {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await sleep(150);
+        ran.push(`${label}:${job.jobId}`);
+        active--;
+      },
+    });
+    const out = capture();
+    const first = await startWorker([sendRegistration(account, handler('a'))], out.destination);
+    const second = await startWorker([sendRegistration(account, handler('b'))], out.destination);
+    try {
+      expect(await queue.getGlobalConcurrency()).toBe(1);
+      await withTenant(tenantId, async (tx) => {
+        for (let i = 0; i < 6; i++) await enqueueSend(tenantId, account, tx);
+      });
+      await vi.waitFor(() => expect(ran).toHaveLength(6), { timeout: 15_000 });
+      expect(await queue.getWorkersCount()).toBe(2); // both consumed the same queue
+      expect(maxActive).toBe(1);
+      expect(await queue.getJobCounts('completed', 'failed')).toEqual({ completed: 6, failed: 0 });
+    } finally {
+      await second.close();
+      await first.close();
+      openDatabase();
+      openOutboxRelay();
+    }
+  }, 30_000);
+
+  it('a registration that throws at startup closes everything started so far and exits 1', async () => {
+    const tenantId = await newTenant();
+    const { account, queue } = sendQueueOf(tenantId);
+    const noop: JobHandler = { handle: async () => undefined };
+    // The second registration is a send queue without its AccountOwnership hook: jobProcessor
+    // throws after the relay loop, Redis and the first queue's Worker have started.
+    const broken: WorkerRegistration = { ...sendRegistration(randomUUID(), noop), options: {} };
+    await closeOutboxRelay();
+    await closeDatabase(); // only this file's Redis clients stay open from here
+    await sleep(100);
+    const before = sockets();
+    const out = capture();
+    const exit = vi.fn();
+    expect(
+      await main({
+        env,
+        destination: out.destination,
+        exit,
+        buildWorker: (c, logger) =>
+          createWorker(
+            c,
+            logger,
+            workerOptions([sendRegistration(account, noop), broken], out.destination),
+          ),
+      }),
+    ).toBeUndefined();
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    const messages = out.lines.map((l) => l.msg);
+    expect(messages).toContain('startup failed');
+    expect(messages).not.toContain('worker.started');
+    expect(out.lines.at(-1)).toMatchObject({ msg: 'worker.stopped', count: 1 });
+    // Both pools closed, the started Worker gone from Redis, no socket left behind.
+    await expect(relayBatch(1, async () => ({ published: [] }))).rejects.toMatchObject({
+      code: 'RELAY_CLOSED',
+    });
+    await expect(withTenant(tenantId, async () => undefined)).rejects.toMatchObject({
+      code: 'DB_CLOSED',
+    });
+    expect(await queue.getWorkersCount()).toBe(0);
+    await vi.waitFor(() => expect(sockets()).toBe(before), { timeout: 5_000 });
+    // The relay loop stopped too: a job committed now stays pending.
+    openDatabase();
+    openOutboxRelay();
+    const jobId = await enqueueMedia(tenantId);
+    await sleep(400);
+    expect((await outboxRow(tenantId, jobId))?.publishedAt).toBeNull();
+  }, 20_000);
+
   it('APP_ROLE=worker runs main.ts without an HTTP port and exits on SIGTERM', async () => {
     const apiDir = fileURLToPath(new URL('../..', import.meta.url));
     const flags = ['--conditions=@spamkt/source', '--import', '@swc-node/register/esm-register'];
@@ -275,6 +415,25 @@ describe('APP_ROLE configuration', () => {
     const noRelay = { ...base, DB_RELAY_USER: undefined, DB_RELAY_PASSWORD: undefined };
     expect(loadApiConfig(noRelay).role).toBe('api');
     expect(loadApiConfig({ ...noRelay, APP_ROLE: '' }).role).toBe('api');
+  });
+
+  it('a worker validates the relay settings as its pool reads them: no DB_PORT default', () => {
+    for (const DB_PORT of [undefined, '']) {
+      expect(loadApiConfig({ ...base, DB_PORT }).database.port).toBe(5432); // api: the default
+      expect(errorOf({ ...base, APP_ROLE: 'worker', DB_PORT }).missing).toEqual(['DB_PORT']);
+    }
+    expect(errorOf({ ...base, APP_ROLE: 'worker', DB_PORT: '5432x' }).invalid).toEqual(['DB_PORT']);
+    expect(loadApiConfig({ ...base, APP_ROLE: 'worker' }).role).toBe('worker');
+  });
+
+  it('REDIS_DB selects the logical database; the tests run on their own (1)', () => {
+    expect(config.redis.db).toBe(1);
+    expect(redisOptions(config.redis).db).toBe(1);
+    expect(loadApiConfig({ ...base, REDIS_DB: '0' }).redis).not.toHaveProperty('db');
+    expect(loadApiConfig({ ...base, REDIS_DB: undefined }).redis).not.toHaveProperty('db');
+    for (const bad of ['16', '-1', '1x', ' 1']) {
+      expect(errorOf({ ...base, REDIS_DB: bad }).invalid).toEqual(['REDIS_DB']);
+    }
   });
 
   it('refuses an unknown role, and a worker without the spa_relay credentials', () => {

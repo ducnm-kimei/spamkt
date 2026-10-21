@@ -396,9 +396,11 @@ class Logger implements AppLogger {
   }
 }
 
-/** stdout, buffered: flushed by pino on exit, by flushLogs() on a signal. Module-private: a raw
- * stream would let callers write around the allowlist. */
-const stdoutDestination = () => pino.destination({ dest: 1, sync: false });
+/** stdout, buffered: flushed by pino on exit, by flushLogs() on a signal. One per process, shared
+ * by every logger created without a destination (api, worker, jobs...), so flushing any of them
+ * flushes all. Module-private: a raw stream would let callers write around the allowlist. */
+let stdout: DestinationStream | undefined;
+const stdoutDestination = () => (stdout ??= pino.destination({ dest: 1, sync: false }));
 
 const SERVICE = /^[a-z][a-z0-9-]{0,39}$/;
 

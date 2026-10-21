@@ -21,7 +21,7 @@ import { CryptoModule } from './platform/crypto/crypto.module.js';
 import { DatabaseLifecycle } from './platform/db/index.js';
 import { ProblemFilter } from './platform/errors/problem.filter.js';
 import { HealthModule } from './platform/health/health.module.js';
-import { createWorker } from './platform/queue/worker.module.js';
+import { createWorker, startWorker, WORKER_REGISTRATIONS } from './platform/queue/worker.module.js';
 import { loggerModule, NestLogger, requestLogging } from './platform/logger/http-logging.js';
 import { type AppLogger, createLogger, type DestinationStream, LOG } from '@spamkt/logger';
 
@@ -68,7 +68,7 @@ export interface MainOptions {
   destination?: DestinationStream;
   /** Builds the app (tests inject a failing step). */
   build?: (config: ApiConfig, logger: AppLogger) => Promise<NestExpressApplication>;
-  /** Builds the worker context for APP_ROLE=worker (tests inject one). */
+  /** Builds the worker context for APP_ROLE=worker (tests inject their registrations). */
   buildWorker?: (config: ApiConfig, logger: AppLogger) => Promise<INestApplicationContext>;
   /** Called with 1 after a failed startup; tests replace process.exit. */
   exit?: (code: number) => void;
@@ -89,7 +89,8 @@ export async function main({
   port = API_PORT,
   destination,
   build = createApp,
-  buildWorker = createWorker,
+  buildWorker = (config, logger) =>
+    createWorker(config, logger, { registrations: WORKER_REGISTRATIONS, destination }),
   exit = (code) => process.exit(code),
 }: MainOptions = {}): Promise<NestExpressApplication | undefined> {
   let app: NestExpressApplication | undefined;
@@ -99,9 +100,11 @@ export async function main({
     const config = loadApiConfig(env);
     logger = createLogger(config.logLevel, destination);
     if (config.role === 'worker') {
+      // Created and initialized (spa_app pool only); the hooks go in before anything runs, and a
+      // failing start is closed below like a failing app: relay loop, Redis, workers, both pools.
       context = await buildWorker(config, logger);
       context.enableShutdownHooks(['SIGTERM', 'SIGINT']);
-      await context.init(); // starts the relay loop and the registered processors
+      await startWorker(context);
       return undefined;
     }
     context = app = await build(config, logger);
