@@ -37,10 +37,11 @@ async function tenantWithEvents(count: number): Promise<{ tenantId: string; even
   return { tenantId, events };
 }
 
-// The claim the relay will run (S0-08a2): pending rows, ordered like outbox_events_pending_idx.
+// The claim the relay runs (S0-08a2), limited to this suite's tenants: pending rows of every tenant,
+// oldest first like outbox_events_relay_claim_idx, locked without blocking FK checks (FOR KEY SHARE).
 const CLAIM = `SELECT tenant_id, id FROM outbox_events
   WHERE published_at IS NULL AND tenant_id = ANY($1::uuid[])
-  ORDER BY tenant_id, created_at, id FOR UPDATE SKIP LOCKED LIMIT $2`;
+  ORDER BY created_at, id LIMIT $2 FOR NO KEY UPDATE SKIP LOCKED`;
 const MARK = `UPDATE outbox_events SET published_at = now()
   WHERE tenant_id = $1 AND id = $2 AND published_at IS NULL`;
 
@@ -56,12 +57,25 @@ describe('loadRelayDatabaseConfig', () => {
 
   it('parses the relay credentials and keeps the password out of serialization', () => {
     const config = loadRelayDatabaseConfig(env);
-    expect(config.password).toBe(SECRET);
+    expect(config.password()).toBe(SECRET);
     expect(config).toMatchObject({ host: 'postgres', port: 5432, database: 'spamkt' });
     expect(config.user).toBe('spa_relay');
-    for (const text of [JSON.stringify(config), inspect(config), JSON.stringify({ ...config })]) {
+    const copy = { ...config };
+    for (const text of [
+      JSON.stringify(config),
+      inspect(config),
+      JSON.stringify(copy),
+      inspect(copy),
+    ]) {
       expect(text).not.toContain(SECRET);
     }
+  });
+
+  it('a spread copy keeps the password function, and pg connects with it', async () => {
+    const copy = { ...loadRelayDatabaseConfig() };
+    expect(typeof copy.password).toBe('function');
+    const rows = await onRelayConnection((q) => q('SELECT current_user AS who'), copy);
+    expect(rows).toEqual([{ who: 'spa_relay' }]);
   });
 
   it.each([
@@ -167,9 +181,17 @@ describe('spa_relay role (010-roles.sh)', () => {
         cmd: 'w',
         roles: ['spa_relay'],
         using: '(published_at IS NULL)',
-        check: '(published_at IS NOT NULL)',
+        check:
+          "((published_at IS NOT NULL) AND (published_at >= created_at) AND (published_at <= (now() + '00:01:00'::interval)))",
       },
-      { ...base, name: 'relay_read', cmd: 'r', roles: ['spa_relay'], using: 'true', check: null },
+      {
+        ...base,
+        name: 'relay_read',
+        cmd: 'r',
+        roles: ['spa_relay'],
+        using: "((published_at IS NULL) OR (published_at > (now() - '1 day'::interval)))",
+        check: null,
+      },
       {
         ...base,
         name: 'tenant_isolation',
@@ -177,6 +199,28 @@ describe('spa_relay role (010-roles.sh)', () => {
         roles: ['spa_app', 'spa_migrator'],
         using: tenant,
         check: tenant,
+      },
+    ]);
+  });
+});
+
+describe('outbox_events pending indexes (migrations 0003, 0006)', () => {
+  it('keeps the tenant-led index for spa_app and adds the cross-tenant claim index', async () => {
+    const rows = await asApp(
+      `SELECT indexname AS name, indexdef AS def FROM pg_indexes
+        WHERE schemaname = 'public' AND tablename = 'outbox_events'
+          AND indexname IN ('outbox_events_pending_idx', 'outbox_events_relay_claim_idx')
+        ORDER BY 1`,
+    );
+    const partial = 'WHERE (published_at IS NULL)';
+    expect(rows).toEqual([
+      {
+        name: 'outbox_events_pending_idx',
+        def: `CREATE INDEX outbox_events_pending_idx ON public.outbox_events USING btree (tenant_id, created_at, id) ${partial}`,
+      },
+      {
+        name: 'outbox_events_relay_claim_idx',
+        def: `CREATE INDEX outbox_events_relay_claim_idx ON public.outbox_events USING btree (created_at, id) ${partial}`,
       },
     ]);
   });
@@ -201,11 +245,11 @@ describe('spa_relay on outbox_events (migration 0006)', () => {
       return q(
         `SELECT tenant_id, id FROM outbox_events
           WHERE published_at IS NULL AND tenant_id = ANY($1::uuid[])
-          ORDER BY tenant_id, created_at, id`,
+          ORDER BY created_at, id`,
         [[a.tenantId, b.tenantId]],
       );
     });
-    // UUID v7 tenants made in order: a < b; one transaction each, so created_at ties and id decides.
+    // a's transaction ran before b's (created_at = transaction start); within one, ids are UUID v7.
     expect(rows).toEqual([
       ...a.events.map((id) => ({ tenant_id: a.tenantId, id })),
       ...b.events.map((id) => ({ tenant_id: b.tenantId, id })),
@@ -262,7 +306,87 @@ describe('spa_relay on outbox_events (migration 0006)', () => {
     expect(row).toEqual({ published: true, untouched: true });
   });
 
-  it('two relay sessions claim disjoint rows (FOR UPDATE SKIP LOCKED)', async () => {
+  it.each([
+    ["'-infinity'::timestamptz"],
+    ["'infinity'::timestamptz"],
+    ["now() + interval '2 minutes'"],
+    ["created_at - interval '1 millisecond'"],
+    ["'2000-01-01T00:00:00Z'::timestamptz"],
+  ])('refuses published_at = %s (WITH CHECK), the row stays pending', async (value) => {
+    const { tenantId, events } = await tenantWithEvents(1);
+    const id = events[0] as string;
+    const update = relay(
+      `UPDATE outbox_events SET published_at = ${value} WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, id],
+    );
+    expect(await sqlState(update)).toBe('42501');
+    const pending = await relay(
+      `SELECT id FROM outbox_events WHERE tenant_id = $1 AND published_at IS NULL`,
+      [tenantId],
+    );
+    expect(pending).toEqual([{ id }]);
+  });
+
+  it('accepts a stamp up to a minute ahead of the server clock (clock skew)', async () => {
+    const { tenantId, events } = await tenantWithEvents(1);
+    const marked = await relay(
+      `UPDATE outbox_events SET published_at = now() + interval '30 seconds'
+        WHERE tenant_id = $1 AND id = $2 AND published_at IS NULL RETURNING id`,
+      [tenantId, events[0]],
+    );
+    expect(marked).toEqual([{ id: events[0] }]);
+  });
+
+  it('sees pending and recently published rows, not published history older than a day', async () => {
+    const { tenantId, events } = await tenantWithEvents(2);
+    const [done, open] = events as [string, string];
+    await relay(MARK, [tenantId, done]);
+    // A row published moments ago stays visible (UPDATE ... RETURNING, checking a mark).
+    const seen = await relay(
+      `SELECT id, published_at IS NULL AS pending FROM outbox_events WHERE tenant_id = $1 ORDER BY id`,
+      [tenantId],
+    );
+    expect(seen).toEqual([
+      { id: done, pending: false },
+      { id: open, pending: true },
+    ]);
+    // No role can backdate published_at (WITH CHECK above, no grant to spa_app), so a day-old row is
+    // checked against the policy's own predicate, read from the catalog (asserted above).
+    const [{ qual }] = (await asApp(
+      `SELECT pg_get_expr(polqual, polrelid) AS qual FROM pg_policy
+        WHERE polrelid = 'public.outbox_events'::regclass AND polname = 'relay_read'`,
+    )) as [{ qual: string }];
+    const visible = await relay(
+      `SELECT label FROM (VALUES
+          ('pending', NULL::timestamptz),
+          ('an hour ago', now() - interval '1 hour'),
+          ('a day and a second ago', now() - interval '1 day 1 second'),
+          ('a month ago', now() - interval '30 days')) AS v(label, published_at)
+        WHERE ${qual} ORDER BY label`,
+    );
+    expect(visible).toEqual([{ label: 'an hour ago' }, { label: 'pending' }]);
+  });
+
+  it('claims with FOR NO KEY UPDATE: FK checks (FOR KEY SHARE) are not blocked, updates are', async () => {
+    const { tenantId, events } = await tenantWithEvents(1);
+    const lock = (mode: string) =>
+      relay(`SELECT id FROM outbox_events WHERE tenant_id = $1 AND id = $2 FOR ${mode} NOWAIT`, [
+        tenantId,
+        events[0],
+      ]);
+    await onRelayConnection(async (one) => {
+      await one('BEGIN');
+      expect(await one(CLAIM, [[tenantId], 10])).toEqual([{ tenant_id: tenantId, id: events[0] }]);
+      // What audit_logs' foreign key check takes on the referenced row: granted.
+      expect(await lock('KEY SHARE')).toEqual([{ id: events[0] }]);
+      // A conflicting lock waits for the claim (NOWAIT: 55P03), so FOR UPDATE was not used instead.
+      expect(await sqlState(lock('NO KEY UPDATE'))).toBe('55P03');
+      await one('ROLLBACK');
+    });
+    expect(CLAIM).toMatch(/FOR NO KEY UPDATE SKIP LOCKED$/);
+  });
+
+  it('two relay sessions claim disjoint rows (FOR NO KEY UPDATE SKIP LOCKED)', async () => {
     const c = await tenantWithEvents(4);
     const tenants = [c.tenantId];
     const ids = (rows: Awaited<ReturnType<Query>>) => rows.map((r) => r.id as string);

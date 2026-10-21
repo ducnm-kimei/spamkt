@@ -376,6 +376,28 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "outbox_events_relay_claim_idx": {
+          "name": "outbox_events_relay_claim_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"outbox_events\".\"published_at\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -411,7 +433,7 @@
           "as": "PERMISSIVE",
           "for": "SELECT",
           "to": ["spa_relay"],
-          "using": "true"
+          "using": "published_at IS NULL OR published_at > now() - interval '1 day'"
         },
         "relay_mark_published": {
           "name": "relay_mark_published",
@@ -419,7 +441,7 @@
           "for": "UPDATE",
           "to": ["spa_relay"],
           "using": "published_at IS NULL",
-          "withCheck": "published_at IS NOT NULL"
+          "withCheck": "published_at IS NOT NULL AND published_at >= created_at AND published_at <= now() + interval '1 minute'"
         }
       },
       "checkConstraints": {
