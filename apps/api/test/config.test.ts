@@ -9,7 +9,7 @@ import 'reflect-metadata';
 import { Controller, Get, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ESLint } from 'eslint';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   API_CONFIG,
   type ApiConfig,
@@ -528,6 +528,10 @@ describe('loadApiConfig: retained master keyring', () => {
     ['an exponent', () => `{"1e0":"${OLD}"}`],
     ['a duplicate version', () => `{"1":"${OLD}","1":"${MID}"}`],
     ['a spaced duplicate', () => `{"1" : "${OLD}",\n"2":"${MID}", "1"\t:"${MID}"}`],
+    ['an escaped duplicate', () => `{"1":"${OLD}","\\u0031":"${MID}"}`],
+    ['a duplicate after a value holding a quote', () => `{"1":"\\":","2":"${MID}","2":"${MID}"}`],
+    ['two equal retained keys', () => `{"1":"${OLD}","2":"${OLD}"}`],
+    ['a retained key equal to the current key', () => `{"1":"${OLD}","2":"${KEY}"}`],
     ['the dev key', () => `{"1":"${DEV_MASTER_KEY}"}`],
     ['a 31-byte key', () => `{"1":"${Buffer.alloc(31, 7).toString('base64')}"}`],
     // Last data character bumped: non-zero padding bits, the same bytes for Node's decoder.
@@ -552,7 +556,9 @@ describe('loadApiConfig: retained master keyring', () => {
   it('accepts at most 64 retained versions (pretty-printed)', () => {
     const ring = (n: number) =>
       JSON.stringify(
-        Object.fromEntries(Array.from({ length: n }, (_, i) => [i + 1, OLD])),
+        Object.fromEntries(
+          Array.from({ length: n }, (_, i) => [i + 1, Buffer.alloc(32, i + 1).toString('base64')]),
+        ),
         null,
         2,
       );
@@ -561,6 +567,42 @@ describe('loadApiConfig: retained master keyring', () => {
       .historicalMasterKeyVersions;
     expect(versions).toEqual(Array.from({ length: 64 }, (_, i) => i + 1));
     expect(ringError(withRing(ring(65), current100))).toEqual(ringOnly);
+  });
+
+  it('zeroes every decoded key when it refuses equal keys', () => {
+    const current4 = { ...current3, CRYPTO_MASTER_KEY_VERSION: '4' };
+    const allocated: Buffer[] = [];
+    const alloc = Buffer.alloc.bind(Buffer);
+    const spy = vi.spyOn(Buffer, 'alloc').mockImplementation((...args) => {
+      const buffer = alloc(...args);
+      if (buffer.length === 32) allocated.push(buffer);
+      return buffer;
+    });
+    try {
+      expect(ringError(withRing(`{"1":"${OLD}","2":"${MID}","3":"${OLD}"}`, current4))).toEqual(
+        ringOnly,
+      );
+      expect(ringError(withRing(`{"1":"${KEY}","2":"${MID}"}`))).toEqual(ringOnly);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(allocated.length).toBeGreaterThanOrEqual(4);
+    for (const buffer of allocated) expect(buffer.every((byte) => byte === 0)).toBe(true);
+  });
+
+  it('ignores surrounding whitespace in the keyring and key file paths', () => {
+    const ring = file('ring-spaced', `{"1":"${OLD}"}`);
+    for (const padded of [` ${ring} `, `${ring}\r\n`, `\t${ring}\n`]) {
+      const env = { ...current3, CRYPTO_MASTER_KEYRING_FILE: padded };
+      expect(loadApiConfig(env).crypto.historicalMasterKey(1)?.toString()).toBe(OLD_TEXT);
+      const keyFile = {
+        ...env,
+        CRYPTO_MASTER_KEY_FILE: `${production.CRYPTO_MASTER_KEY_FILE}\r\n`,
+      };
+      expect(loadApiConfig(keyFile).crypto.masterKey().toString()).toBe(KEY_TEXT);
+    }
+    const blank = { ...current3, CRYPTO_MASTER_KEYRING_FILE: ' \n' };
+    expect(loadApiConfig(blank).crypto.historicalMasterKeyVersions).toEqual([]);
   });
 
   it.each([

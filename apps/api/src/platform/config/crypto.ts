@@ -12,11 +12,11 @@
 //   CRYPTO_MASTER_KEYRING_FILE optional path of a file holding the RETAINED older master keys, a JSON
 //                              object {"<version>": "<canonical base64 key>", ...}: every version lower
 //                              than CRYPTO_MASTER_KEY_VERSION, at most MAX_KEYRING_ENTRIES, no duplicate
-//                              names. Those keys only unwrap data keys stored under them; new keys are
+//                              names, no key byte-equal to another or to the current key. Those keys only unwrap data keys stored under them; new keys are
 //                              always wrapped with the current key. File only (no inline form), in
 //                              every environment; production refuses the dev key in it too. The
 //                              procedure is in docs/plan/crypto-key-lifecycle.md.
-// Surrounding whitespace, such as a trailing newline, is ignored for all variables.
+// Surrounding whitespace, such as a trailing newline, is ignored for all variables (file paths too).
 // Production requires CRYPTO_MASTER_KEY_FILE: an inline value would show in `docker inspect` and
 // /proc/<pid>/environ. In development/test at most one source may be set (both is refused, no silent
 // precedence), and when neither is set the key falls back to DEV_MASTER_KEY. Production refuses that
@@ -156,6 +156,22 @@ function decodeKey(raw: string, production: boolean): Buffer | undefined {
 }
 
 /**
+ * Whether a name occurs twice anywhere in `text`, valid JSON (JSON.parse silently keeps the last of
+ * duplicate names). Scans every string token in order, so a quote inside a string never desynchronises
+ * the scan whatever the values contain; names are compared decoded ("\u0031" is "1").
+ */
+function hasDuplicateName(text: string): boolean {
+  const names = new Set<string>();
+  for (const [, token, colon] of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?/g)) {
+    if (token === undefined || colon === undefined) continue; // a value, not a name
+    const name = JSON.parse(token) as string;
+    if (names.has(name)) return true;
+    names.add(name);
+  }
+  return false;
+}
+
+/**
  * Reads the keyring file: every entry must be an older version than `current` with a valid key.
  * Undefined on any failure, after zeroing the keys already decoded (all or nothing).
  */
@@ -173,11 +189,9 @@ function readKeyring(
     return undefined; // the SyntaxError message quotes the file contents
   }
   const parsed = keyringSchema.safeParse(json);
-  if (!parsed.success) return undefined;
+  if (!parsed.success || hasDuplicateName(text)) return undefined;
+  // Version names are canonical integer keys, so Object.entries lists them in ascending order.
   const entries = Object.entries(parsed.data);
-  // JSON.parse silently keeps the last of duplicate names. Validated values contain no '"', so each
-  // `"...":` in the text is a name: more names than entries means a version was given twice.
-  if ((text.match(/"[^"]*"\s*:/g) ?? []).length !== entries.length) return undefined;
   const keyring = new Map<number, Buffer>();
   for (const [name, value] of entries) {
     const version = Number(name);
@@ -212,7 +226,7 @@ export function parseCryptoConfig(env: Env, production: boolean): CryptoConfigRe
 
   let key: Buffer | undefined;
   const inline = env[KEY];
-  const file = env[KEY_FILE];
+  const file = env[KEY_FILE]?.trim() || undefined;
   if (production && inline !== undefined) {
     invalid.push(KEY);
     reasons[KEY] = `production accepts only ${KEY_FILE}`;
@@ -232,10 +246,16 @@ export function parseCryptoConfig(env: Env, production: boolean): CryptoConfigRe
   }
 
   let keyring: Map<number, Buffer> | undefined = new Map();
-  const keyringFile = env[KEYRING_FILE];
+  const keyringFile = env[KEYRING_FILE]?.trim() || undefined;
   // Checked against the current version only when that version is itself valid.
   if (keyringFile !== undefined && !missing.includes(VERSION) && !invalid.includes(VERSION)) {
     keyring = readKeyring(keyringFile, masterKeyVersion, production);
+    // A retained key equal to another or to the current one means the material was mixed up.
+    const keys = [...(keyring?.values() ?? []), ...(key === undefined ? [] : [key])];
+    if (keys.some((a, i) => keys.slice(i + 1).some((b) => a.equals(b)))) {
+      for (const historical of keyring?.values() ?? []) historical.fill(0);
+      keyring = undefined;
+    }
     if (keyring === undefined) invalid.push(KEYRING_FILE);
   }
 
@@ -251,7 +271,7 @@ export function parseCryptoConfig(env: Env, production: boolean): CryptoConfigRe
     value: Object.freeze({
       masterKeyVersion,
       masterKey: () => copyKey(material),
-      historicalMasterKeyVersions: Object.freeze([...retained.keys()].sort((a, b) => a - b)),
+      historicalMasterKeyVersions: Object.freeze([...retained.keys()]),
       historicalMasterKey: (version: number) => {
         const historical = retained.get(version);
         return historical === undefined ? undefined : copyKey(historical);
