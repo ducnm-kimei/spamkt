@@ -20,14 +20,19 @@
 // ApiConfig down; loading process.env a second time in the same process is unsupported (a dev/test
 // process would then fall back to the dev key, and production never had an inline key to lose).
 // LOG_LEVEL: fatal | error | warn | info | debug | trace | silent (any case; default info).
-// REDIS_HOST (dev/test default redis), REDIS_PORT (default 6379), REDIS_PASSWORD (optional; kept
-// as a function like DB_PASSWORD): the readiness probe's target now, BullMQ's later (S0-08).
+// REDIS_HOST (dev/test default redis; required in production), REDIS_PORT (default 6379),
+// REDIS_USERNAME (optional ACL user; needs REDIS_PASSWORD), REDIS_PASSWORD (optional; kept as a
+// function like DB_PASSWORD), REDIS_TLS (true | false, default false; true verifies the server
+// certificate against REDIS_HOST, its name or IP address), REDIS_TLS_CA_FILE (optional, needs
+// REDIS_TLS=true: path of a PEM file of the CA(s) to trust instead of the system ones, read once
+// like the *_FILE secrets): the readiness probe now, BullMQ (S0-08) later.
 // PUSH_VAPID_PUBLIC_KEY, PUSH_VAPID_SUBJECT, PUSH_VAPID_PRIVATE_KEY_FILE: optional, development
 // only, parsed by push.ts (production and test never read them); PUSH_VAPID_PRIVATE_KEY (inline) is
 // refused everywhere and scrubbed like CRYPTO_MASTER_KEY.
+import { isIP } from 'node:net';
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
 import { LOG_LEVELS, type LogConfigReason, type LogLevel } from '@spamkt/logger';
-import { type ApiCryptoConfig, parseCryptoConfig } from './crypto.js';
+import { type ApiCryptoConfig, parseCryptoConfig, readSecretFile } from './crypto.js';
 import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
 import { z } from 'zod';
 import { DatabaseConfigError, loadAppDatabaseConfig, portSchema, required } from './database.js';
@@ -53,8 +58,13 @@ export interface ApiDatabaseConfig {
 export interface ApiRedisConfig {
   readonly host: string;
   readonly port: number;
+  /** ACL user for AUTH (Redis 6+); the default user when unset. Never set without a password. */
+  readonly username?: string;
   /** AUTH password, if Redis requires one; a function so copies and logs never contain it. */
   readonly password?: () => string;
+  /** TLS with certificate verification against the host (system CAs, or REDIS_TLS_CA_FILE's);
+   * absent means plain TCP. */
+  readonly tls?: { readonly ca?: string };
 }
 
 export interface ApiConfig {
@@ -81,10 +91,30 @@ const DEFAULTS: Env = {
   DB_USER: 'spa_app',
   LOG_LEVEL: 'info',
   REDIS_PORT: '6379',
+  REDIS_TLS: 'false',
 };
 /** Where the dependencies live in the dev stack: only for an explicit NODE_ENV=development or test. */
 const DEV_DEFAULTS: Env = { DB_HOST: 'postgres', DB_NAME: 'spamkt', REDIS_HOST: 'redis' };
-const redisSchema = z.object({ REDIS_HOST: required, REDIS_PORT: portSchema });
+const redisSchema = z
+  .object({
+    REDIS_HOST: required,
+    REDIS_PORT: portSchema,
+    REDIS_USERNAME: required.optional(),
+    REDIS_PASSWORD: z.string().optional(),
+    REDIS_TLS: z.enum(['true', 'false']),
+    REDIS_TLS_CA_FILE: required.optional(),
+  })
+  // AUTH with a user but no password is not something ioredis sends: refuse the half setting.
+  .refine((v) => v.REDIS_USERNAME === undefined || v.REDIS_PASSWORD !== undefined, {
+    path: ['REDIS_USERNAME'],
+  })
+  // A CA file without TLS would be silently unused: refuse it.
+  .refine((v) => v.REDIS_TLS_CA_FILE === undefined || v.REDIS_TLS === 'true', {
+    path: ['REDIS_TLS_CA_FILE'],
+  });
+/** Upper bound of REDIS_TLS_CA_FILE: a few PEM certificates. */
+const MAX_REDIS_CA_BYTES = 65_536;
+const PEM_CERTIFICATE = /-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/;
 
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';
@@ -180,24 +210,38 @@ function parseApiConfig(env: Env): ApiConfig {
       (effective[name] === undefined ? missing : invalid).push(name);
     }
   }
+  const caFile = redisParsed.data?.REDIS_TLS_CA_FILE;
+  // Read once, like the *_FILE secrets: undefined on any failure, no fs message or path kept.
+  const redisCa =
+    caFile === undefined ? undefined : readSecretFile(caFile.trim(), MAX_REDIS_CA_BYTES);
+  const redisCaInvalid = caFile !== undefined && !PEM_CERTIFICATE.test(redisCa ?? '');
+  if (redisCaInvalid) invalid.push('REDIS_TLS_CA_FILE');
   if (
     database === undefined ||
     !keyConfig.ok ||
     !pushConfig.ok ||
     logLevel === undefined ||
-    !redisParsed.success
+    !redisParsed.success ||
+    redisCaInvalid
   ) {
     throw new ConfigError(missing, invalid, {
       ...(keyConfig.ok ? {} : keyConfig.reasons),
       ...(pushConfig.ok ? {} : pushConfig.reasons),
+      ...(redisCaInvalid && redisCa === undefined
+        ? { REDIS_TLS_CA_FILE: 'unreadable: missing, not a regular file or too large' as const }
+        : {}),
     });
   }
-  const { REDIS_HOST: host, REDIS_PORT: port } = redisParsed.data;
+  const { REDIS_HOST: host, REDIS_PORT: port, REDIS_USERNAME: username } = redisParsed.data;
   const redisPassword = effective.REDIS_PASSWORD; // verbatim, like DB_PASSWORD
   const redis: ApiRedisConfig = Object.freeze({
     host,
     port,
+    ...(username === undefined ? {} : { username }),
     ...(redisPassword === undefined ? {} : { password: () => redisPassword }),
+    ...(redisParsed.data.REDIS_TLS === 'true'
+      ? { tls: Object.freeze(redisCa === undefined ? {} : { ca: redisCa }) }
+      : {}),
   });
   const push = pushConfig.value;
   return Object.freeze({
@@ -208,6 +252,36 @@ function parseApiConfig(env: Env): ApiConfig {
     redis,
     ...(push === undefined ? {} : { push }),
   });
+}
+
+/** The connection fields shared by ioredis and BullMQ options. */
+export interface RedisConnectionOptions {
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+  tls?: { servername?: string; ca?: string };
+}
+
+/** ioredis connection options of `redis` (readiness probe, BullMQ). TLS verifies the certificate
+ * against the host: SNI servername only for a DNS name (an IP address is not a valid SNI name; Node
+ * then checks the IP against the certificate's IP SANs). The result holds the password: pass it to
+ * ioredis, never log or keep it. */
+export function redisOptions(redis: ApiRedisConfig): RedisConnectionOptions {
+  return {
+    host: redis.host,
+    port: redis.port,
+    ...(redis.username === undefined ? {} : { username: redis.username }),
+    ...(redis.password === undefined ? {} : { password: redis.password() }),
+    ...(redis.tls
+      ? {
+          tls: {
+            ...(isIP(redis.host) ? {} : { servername: redis.host }),
+            ...(redis.tls.ca === undefined ? {} : { ca: redis.tls.ca }),
+          },
+        }
+      : {}),
+  };
 }
 
 export const API_CONFIG = Symbol('API_CONFIG');
