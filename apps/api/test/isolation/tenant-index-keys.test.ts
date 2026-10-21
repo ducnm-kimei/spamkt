@@ -371,12 +371,17 @@ describe('index keys: tenant A cannot touch tenant B', () => {
     ];
     for (const attempt of attempts) expect(await sqlState(attempt())).toBe(DENIED);
     // spa_app may UPDATE the rewrap columns (owner decision 1(a) on #79), but RLS hides B's row:
-    // the rewrap matches nothing, by tenant_id or by id.
+    // the rewrap matches nothing, by tenant_id or by id. The rewrap is consistent (all three wrap
+    // columns, higher version), so it is RLS and not the update trigger that stops it.
     const bId = (await withTenant(b, (tx) => repo.findIndexKey(tx, b)))!.id;
     const rewrapped = await withTenant(a, (tx) =>
       tx
         .update(tenantIndexKeys)
-        .set({ wrappedIndexKeyEnc: Buffer.from('hacked'), masterKeyVersion: 9 })
+        .set({
+          wrappedIndexKeyEnc: Buffer.from('hacked'),
+          masterKeyVersion: 9,
+          masterKeyKcv: 'fedcba9876543210',
+        })
         .where(or(eq(tenantIndexKeys.tenantId, b), eq(tenantIndexKeys.id, bId)))
         .returning({ id: tenantIndexKeys.id }),
     );

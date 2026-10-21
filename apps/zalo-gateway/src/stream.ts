@@ -7,11 +7,23 @@
 // call `historyReceived()`, release the event. A rejection is never swallowed: the caller stops
 // acknowledging and exits; the restarted child's catch-up refetches what was not written. After
 // `unavailable` the writer refuses every later append itself, so no gap can follow.
+// 5. A payload that can never be written as is (a DeadLetterCode: retrying or restarting cannot fix
+//    it) is not rejected: it goes to `zalo:events:dead` (same header, `error_code`, payload in a
+//    tagged encoding) and resolves with `deadLetter` set. The caller continues (no restart loop).
+// 6. An event naming another tenant or account than this writer is a configuration fault, not a bad
+//    payload: it rejects with `scope_mismatch` and nothing of it is written to either stream (the
+//    other tenant's data is never stored under this scope, invariant 1). This is checked first, on
+//    the event as given, so a foreign event that is also malformed is rejected, not dead-lettered;
+//    only an event whose tenantId/channelAccountId cannot be read as a string (no foreign tenant
+//    identifiable) can reach the dead-letter path. Like `unavailable` it is
+//    sticky. The child exits with that code; the supervisor logs and alerts and does not restart
+//    the account as if the fault were transient (a restart would only hit it again).
 //
 // Records carry the writer's trusted scope, never one from the payload (invariant 1, Q-07), and an
 // `append_id` (UUID v7) reused by retries: a timed-out XADD may have been applied, so the worker
 // dedupes by `append_id` (first wins) and joins an event to its raw entry by `raw_append_id`
-// (`raw_id` is only a lookup hint). No MAXLEN/MINID: the worker trims after commit (see PR). Nothing
+// (`raw_id` is only a lookup hint into `zalo:events`; when the raw entry was dead-lettered the event
+// carries `raw_dead_id`, a hint into `zalo:events:dead`, instead). No MAXLEN/MINID: the worker trims after commit (see PR). Nothing
 // here logs; error messages are constants, the underlying error is the `cause` (errorFields).
 import { errorFields } from '@spamkt/logger';
 import {
@@ -24,6 +36,7 @@ import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
 
 export const EVENTS_STREAM = 'zalo:events';
+export const DEAD_LETTER_STREAM = 'zalo:events:dead';
 /** Bumped when the record layout changes, so the worker can read old and new entries. */
 export const RECORD_VERSION = '1';
 
@@ -58,15 +71,27 @@ export interface StreamClient {
 export interface StreamEntryRef {
   id: string; // of the attempt that succeeded; a duplicate may exist under an earlier id
   appendId: string;
+  /** Set when the entry went to the dead-letter stream instead (see contract item 5). */
+  deadLetter?: DeadLetterCode;
 }
 
 export type StreamErrorCode =
   | 'backpressure' // too many appends waiting: stop accepting events, never drop them
   | 'closed' // close() was called
   | 'unavailable' // XADD kept failing until the retry deadline; sticky for this writer
-  | 'unserializable' // the payload cannot be turned into JSON
-  | 'invalid_event' // the event does not match inboundEventSchema
-  | 'scope_mismatch'; // the event names another tenant or account than this writer
+  | 'scope_mismatch'; // an event names another tenant or account (contract item 6); sticky too
+
+/** Deterministic per payload: dead-lettered (contract item 5), never a rejection. */
+export type DeadLetterCode =
+  | 'unserializable' // the payload is not plain JSON (see plain)
+  | 'invalid_event'; // the event (or its raw reference) does not match inboundEventSchema
+
+/** Thrown inside the writer for a payload that goes to the dead-letter stream; never escapes. */
+class Poison extends Error {
+  constructor(readonly code: DeadLetterCode) {
+    super(code);
+  }
+}
 
 export class StreamWriteError extends Error {
   override readonly name = 'StreamWriteError';
@@ -80,7 +105,8 @@ export class StreamWriteError extends Error {
 }
 
 export interface StreamWriterOptions {
-  key?: string; // stream key; tests use their own
+  key?: string; // stream keys; tests use their own
+  deadLetterKey?: string;
   maxPending?: number; // appends queued or in flight before `backpressure`
   /** See DEFAULT_RETRY_DEADLINE_MS. Every `*Ms` is an integer in [1, 2^31-1]; base ≤ max delay. */
   retryDeadlineMs?: number;
@@ -95,6 +121,8 @@ export interface StreamWriterOptions {
 }
 
 interface Job {
+  key: string;
+  deadLetter?: DeadLetterCode;
   fields: string[];
   appendId: string;
   resolve: (ref: StreamEntryRef) => void;
@@ -147,9 +175,76 @@ function plain(value: unknown, seen: Set<object>): unknown {
 function toJson(value: unknown): string {
   try {
     return JSON.stringify(plain(value, new Set()));
-  } catch (err) {
-    throw new StreamWriteError('unserializable', 'payload is not plain JSON', { cause: err });
+  } catch {
+    throw new Poison('unserializable');
   }
+}
+
+const UNREADABLE = { $type: 'unreadable' };
+const base64 = (buf: ArrayBufferLike, offset = 0, length = buf.byteLength) =>
+  Buffer.from(buf, offset, length).toString('base64');
+/**
+ * Dead-letter encoding: never throws and loses nothing silently. JSON values stay as they are;
+ * others become `{ $type, value? }`: bigint, number (NaN/±Infinity), Date, bytes (typed arrays and
+ * ArrayBuffer, base64), Map (entries), Set, cycle, unreadable (throwing getter, revoked proxy);
+ * undefined, function and symbol carry no value, an Error only errorFields (no message), and any
+ * other non-plain object (RegExp, WeakMap, Promise, boxed primitive…) only its type.
+ */
+function tagged(value: unknown, seen: Set<object>): unknown {
+  try {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? value : { $type: 'number', value: String(value) };
+    }
+    if (typeof value === 'bigint') return { $type: 'bigint', value: value.toString() };
+    if (typeof value !== 'object') return { $type: typeof value };
+    if (seen.has(value)) return { $type: 'cycle' };
+    if (value instanceof Error) return { $type: 'Error', value: errorFields(value) };
+    if (value instanceof Date) return { $type: 'Date', value: value.toJSON() };
+    if (ArrayBuffer.isView(value)) {
+      return { $type: 'bytes', value: base64(value.buffer, value.byteOffset, value.byteLength) };
+    }
+    if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) {
+      return { $type: 'bytes', value: base64(value) };
+    }
+    seen.add(value);
+    try {
+      const each = (items: Iterable<unknown>) => Array.from(items, (v) => tagged(v, seen));
+      if (value instanceof Map) return { $type: 'Map', value: each(value.entries()) };
+      if (value instanceof Set) return { $type: 'Set', value: each(value) };
+      if (Array.isArray(value)) return each(value);
+      const tag = Object.prototype.toString.call(value).slice(8, -1);
+      if (tag !== 'Object') return { $type: tag };
+      // Null prototype: an own `__proto__` key stays data instead of replacing the prototype.
+      const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+      for (const k of Object.keys(value)) {
+        try {
+          out[k] = tagged((value as Record<string, unknown>)[k], seen);
+        } catch {
+          out[k] = UNREADABLE;
+        }
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
+  } catch {
+    return UNREADABLE;
+  }
+}
+
+/** Fields joining an event to its raw entry; a malformed reference makes the event invalid. */
+function rawRef(raw: StreamEntryRef | null): string[] {
+  if (raw === null) return [];
+  try {
+    const { id, appendId, deadLetter } = raw;
+    if (typeof id === 'string' && typeof appendId === 'string') {
+      return ['raw_append_id', appendId, deadLetter ? 'raw_dead_id' : 'raw_id', id];
+    }
+  } catch {
+    // a throwing getter or revoked Proxy: invalid too
+  }
+  throw new Poison('invalid_event');
 }
 
 /** `err` itself when it already has a code, else wrapped; never throws (revoked Proxy errors). */
@@ -163,13 +258,15 @@ function coded(err: unknown, code: StreamErrorCode, message: string): StreamWrit
 }
 
 /**
- * Appends one account's events to the stream, one XADD at a time in call order, so a raw entry
- * always precedes the normalized entry that references it.
+ * Appends one account's events, one XADD at a time in call order, so a raw entry is always written
+ * (to `zalo:events`, or to `zalo:events:dead` when dead-lettered) before the normalized entry that
+ * references it. Join by `raw_append_id` across both streams; `raw_id`/`raw_dead_id` say which.
  */
 export class EventStreamWriter {
   readonly key: string;
+  readonly deadLetterKey: string;
   private readonly scope: StreamScope;
-  private readonly o: Required<Omit<StreamWriterOptions, 'key'>>;
+  private readonly o: Required<Omit<StreamWriterOptions, 'key' | 'deadLetterKey'>>;
   private readonly queue: Job[] = [];
   private running = false;
   private closing = false;
@@ -189,6 +286,7 @@ export class EventStreamWriter {
     // UUIDs compare case-insensitively: the config and the normalizer may differ in case.
     this.scope = { tenantId: t.toLowerCase(), channelAccountId: c.toLowerCase(), kind: k };
     this.key = options.key ?? EVENTS_STREAM;
+    this.deadLetterKey = options.deadLetterKey ?? DEAD_LETTER_STREAM;
     type IntOption = keyof StreamWriterOptions & ('maxPending' | `${string}Ms`);
     const int = (name: IntOption, fallback: number, max = MAX_TIMEOUT_MS) =>
       positiveInt(name, options[name] ?? fallback, max);
@@ -212,47 +310,86 @@ export class EventStreamWriter {
     return this.queue.length;
   }
 
-  /** False while appends would be refused (`backpressure`, `closed` or `unavailable`). */
+  /** False while appends are refused: `backpressure`, `closed`, `unavailable`, `scope_mismatch`. */
   get accepting(): boolean {
     return !this.closing && !this.failure && this.queue.length < this.o.maxPending;
   }
 
   /** The provider payload exactly as received. Resolves with where it landed. */
   appendRaw(payload: unknown): Promise<StreamEntryRef> {
-    return this.append('raw', () => ['payload', toJson(payload)]);
+    return this.append(
+      'raw',
+      payload,
+      () => [],
+      () => ['payload', toJson(payload)],
+    );
   }
 
   /**
    * A normalized event, validated with `inboundEventSchema`. `raw` is what `appendRaw` returned for
-   * its payload (written as `raw_append_id`, the reference, and `raw_id`, a hint), so a
-   * normalization bug can be replayed; `null` for gateway-made status events.
+   * its payload (written as `raw_append_id`, the reference, and `raw_id` or `raw_dead_id`, a hint),
+   * so a normalization bug can be replayed; `null` for gateway-made status events.
    */
   appendEvent(event: InboundEvent, raw: StreamEntryRef | null): Promise<StreamEntryRef> {
-    return this.append('event', () => {
-      let parsed: ReturnType<typeof inboundEventSchema.safeParse> | null = null;
+    return this.append(
+      'event',
+      event,
+      () => {
+        this.checkScope(event); // before any dead-letter path (contract item 6)
+        return rawRef(raw);
+      },
+      (ref) => {
+        let parsed: ReturnType<typeof inboundEventSchema.safeParse> | null = null;
+        try {
+          parsed = inboundEventSchema.safeParse(event);
+        } catch {
+          // a throwing getter or a revoked Proxy: invalid too
+        }
+        if (!parsed?.success) throw new Poison('invalid_event');
+        const { tenantId, channelAccountId } = this.scope;
+        if (
+          parsed.data.tenantId.toLowerCase() !== tenantId ||
+          parsed.data.channelAccountId.toLowerCase() !== channelAccountId
+        ) {
+          // Not dead-lettered: storing it would put another tenant's data under this scope.
+          throw new StreamWriteError('scope_mismatch', 'event scope differs from the writer');
+        }
+        // The payload carries the same lowercase UUIDs as the record header.
+        const data: Record<string, unknown> = { ...parsed.data, tenantId, channelAccountId };
+        if (typeof data.externalMessageId === 'string') {
+          data.externalMessageId = data.externalMessageId.toLowerCase();
+        }
+        return ['event_type', parsed.data.type, ...ref, 'payload', toJson(data)];
+      },
+    );
+  }
+
+  /**
+   * Best-effort scope check on the event as given, run before the raw reference or the schema can
+   * dead-letter it: a readable string `tenantId`/`channelAccountId` that differs from the writer
+   * (case-insensitive) rejects with `scope_mismatch`, so a foreign event that is also malformed is
+   * never stored under this scope. A value that cannot be read (throwing getter, revoked Proxy,
+   * non-object event) or is not a string identifies no tenant: the event goes on to the normal
+   * checks (dead-letter as `invalid_event` if it fails them).
+   */
+  private checkScope(event: unknown): void {
+    const read = (name: 'tenantId' | 'channelAccountId'): string | null => {
       try {
-        parsed = inboundEventSchema.safeParse(event);
+        const value: unknown = (event as Record<string, unknown>)[name];
+        return typeof value === 'string' ? value.toLowerCase() : null;
       } catch {
-        // a throwing getter or a revoked Proxy: invalid too
+        return null; // cannot tell
       }
-      if (!parsed?.success) {
-        throw new StreamWriteError('invalid_event', 'event does not match inboundEventSchema');
-      }
-      const { tenantId, channelAccountId } = this.scope;
-      if (
-        parsed.data.tenantId.toLowerCase() !== tenantId ||
-        parsed.data.channelAccountId.toLowerCase() !== channelAccountId
-      ) {
-        throw new StreamWriteError('scope_mismatch', 'event scope differs from the writer scope');
-      }
-      // The payload carries the same lowercase UUIDs as the record header.
-      const data: Record<string, unknown> = { ...parsed.data, tenantId, channelAccountId };
-      if (typeof data.externalMessageId === 'string') {
-        data.externalMessageId = data.externalMessageId.toLowerCase();
-      }
-      const ref = raw === null ? [] : ['raw_append_id', raw.appendId, 'raw_id', raw.id];
-      return ['event_type', parsed.data.type, ...ref, 'payload', toJson(data)];
-    });
+    };
+    const { tenantId, channelAccountId } = this.scope;
+    const foreignTenant = read('tenantId');
+    const foreignAccount = read('channelAccountId');
+    if (
+      (foreignTenant !== null && foreignTenant !== tenantId) ||
+      (foreignAccount !== null && foreignAccount !== channelAccountId)
+    ) {
+      throw new StreamWriteError('scope_mismatch', 'event scope differs from the writer');
+    }
   }
 
   /** Stops accepting; resolves once every accepted append settled. Leaves Redis connected. */
@@ -262,7 +399,12 @@ export class EventStreamWriter {
     return new Promise((resolve) => this.drained.push(resolve));
   }
 
-  private append(kind: 'raw' | 'event', body: () => string[]): Promise<StreamEntryRef> {
+  private append(
+    kind: 'raw' | 'event',
+    input: unknown,
+    readRef: () => string[],
+    body: (ref: string[]) => string[],
+  ): Promise<StreamEntryRef> {
     if (this.failure) return Promise.reject(this.failure);
     if (this.closing) return Promise.reject(new StreamWriteError('closed', 'writer is closed'));
     if (this.queue.length >= this.o.maxPending) {
@@ -270,20 +412,36 @@ export class EventStreamWriter {
     }
     let appendId: string;
     let fields: string[];
+    let key = this.key;
+    let deadLetter: DeadLetterCode | undefined;
     try {
       appendId = this.o.newId();
       const { tenantId, channelAccountId, kind: channelKind } = this.scope;
       fields = [
         ...['v', RECORD_VERSION, 'kind', kind, 'append_id', appendId, 'tenant_id', tenantId],
         ...['channel_account_id', channelAccountId, 'channel_kind', channelKind],
-        ...['appended_at', this.o.now().toISOString(), ...body()],
+        ...['appended_at', this.o.now().toISOString()],
       ];
+      let ref: string[] = [];
+      try {
+        ref = readRef();
+        fields.push(...body(ref));
+      } catch (err) {
+        if (!(err instanceof Poison)) throw err;
+        // Only the code and the tagged input (no error message); same header and scope.
+        deadLetter = err.code;
+        key = this.deadLetterKey;
+        const payload = JSON.stringify(tagged(input, new Set()));
+        fields.push('error_code', deadLetter, ...ref, 'payload', payload);
+      }
     } catch (err) {
       // Every rejection has a code, and append never throws synchronously.
-      return Promise.reject(coded(err, 'unavailable', 'append failed'));
+      const failure = coded(err, 'unavailable', 'append failed');
+      if (failure.code === 'scope_mismatch') this.failure = failure; // contract item 6
+      return Promise.reject(failure);
     }
     return new Promise((resolve, reject) => {
-      this.queue.push({ fields, appendId, resolve, reject });
+      this.queue.push({ key, deadLetter, fields, appendId, resolve, reject });
       void this.pump();
     });
   }
@@ -294,7 +452,9 @@ export class EventStreamWriter {
     try {
       for (let job = this.queue[0]; job; job = this.queue[0]) {
         try {
-          job.resolve({ id: await this.write(job.fields), appendId: job.appendId });
+          const id = await this.write(job.key, job.fields);
+          const { appendId, deadLetter } = job;
+          job.resolve(deadLetter ? { id, appendId, deadLetter } : { id, appendId });
           this.queue.shift();
         } catch (err) {
           // Redis stayed down (or an injected sleep/clock threw): fail what is queued too and refuse
@@ -309,7 +469,7 @@ export class EventStreamWriter {
     }
   }
 
-  private async write(fields: readonly string[]): Promise<string> {
+  private async write(key: string, fields: readonly string[]): Promise<string> {
     const { retryDeadlineMs, readyTimeoutMs, baseDelayMs, maxDelayMs, clock } = this.o;
     const first = clock();
     const limit = first + readyTimeoutMs + retryDeadlineMs;
@@ -317,7 +477,7 @@ export class EventStreamWriter {
     for (let attempt = 1; ; attempt++) {
       const started = clock();
       try {
-        return await this.client.xadd(this.key, fields);
+        return await this.client.xadd(key, fields);
       } catch (err) {
         const ceiling = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1));
         const delay = Math.round(ceiling * (0.5 + this.o.random() / 2));
