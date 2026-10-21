@@ -5,10 +5,16 @@
 // behind (nobody may delete outbox rows). So this file is a *.serial.test.ts: the root Vitest config
 // runs it after every other project, alone, and each test first drains whatever is pending (as the
 // relay would). Its batches therefore claim exactly the rows the test made.
+//
+// The drain publishes leftovers of the database the tests run against: the tools container's DB_*
+// (make test), which today is the same Compose Postgres database that `make up` serves. So no outbox
+// relay worker (S0-08c) may run against that database while tests run, or the two would take each
+// other's rows. Follow-up: isolate the relay tests from the dev worker (see PR #95).
 import { randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
+import { buildFields, createLogger, LOG } from '@spamkt/logger';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
 import {
@@ -22,7 +28,14 @@ import {
   type RelayPublisher,
   withTenant,
 } from '../../src/platform/db/index.js';
-import { failureOf, onRelayConnection, sqlState } from '../support/db.js';
+import {
+  abortBeforeCommit,
+  failureOf,
+  onRelayConnection,
+  spyPoolCounts,
+  spyPoolErrorListener,
+  sqlState,
+} from '../support/db.js';
 
 interface Fixture {
   tenantId: string;
@@ -121,7 +134,7 @@ describe('relayBatch as spa_relay', () => {
       eventType: 'tenant.updated',
       payloadVersion: 1,
       payload: { n: 0 },
-      createdAt: expect.any(Date) as Date,
+      createdAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/) as string,
     });
     expect(Object.isFrozen(seen)).toBe(true);
     expect(await publishedIds(first, second)).toEqual([...first.events, ...second.events]);
@@ -216,7 +229,8 @@ describe('relayBatch as spa_relay', () => {
       await q('SET enable_seqscan = off');
       await q('SET enable_sort = off');
       const rows = await q(`EXPLAIN (COSTS OFF)
-        SELECT id, tenant_id, event_type, payload_version, payload, created_at
+        SELECT id, tenant_id, event_type, payload_version, payload,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_utc
           FROM outbox_events WHERE published_at IS NULL
           ORDER BY created_at, id LIMIT 10 FOR NO KEY UPDATE SKIP LOCKED`);
       return rows.map((r) => r['QUERY PLAN'] as string).join('\n');
@@ -265,6 +279,104 @@ describe('relayBatch as spa_relay', () => {
     } finally {
       await closeOutboxRelay();
       process.env.DB_RELAY_PASSWORD = saved;
+      openOutboxRelay();
+    }
+  });
+  it('hands createdAt over as the exact stored timestamp, microseconds included', async () => {
+    const fixture = await tenantWithEvents(1);
+    let createdAt = '';
+    await relayBatch(1, async (events) => {
+      createdAt = events[0]?.createdAt ?? '';
+      return { published: [] };
+    });
+    const [row] = await onRelayConnection((q) =>
+      q(
+        `SELECT created_at = $2::timestamptz AS same,
+                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS stored
+           FROM outbox_events WHERE tenant_id = $1`,
+        [fixture.tenantId, createdAt],
+      ),
+    );
+    expect(row).toEqual({ same: true, stored: createdAt });
+  });
+
+  it('reports a COMMIT that answers ROLLBACK as RELAY_COMMIT_FAILED and marks nothing', async () => {
+    const fixture = await tenantWithEvents(1);
+    const abort = abortBeforeCommit(); // Postgres answers the batch's COMMIT with ROLLBACK
+    try {
+      const error = await failureOf(() => relayBatch(1, publishAll));
+      expect(codeOf(error)).toBe('RELAY_COMMIT_FAILED');
+    } finally {
+      abort.restore();
+    }
+    expect(await publishedIds(fixture)).toEqual([]);
+  });
+
+  it('closeOutboxRelay resets its state at once: open() meanwhile gets a fresh pool', async () => {
+    const fixture = await tenantWithEvents(2);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let claimed!: () => void;
+    const inPublisher = new Promise<void>((resolve) => (claimed = resolve));
+    const slow = relayBatch(1, async (events) => {
+      claimed();
+      await held;
+      return { published: events.map((e) => e.id) };
+    });
+    await inPublisher;
+    const created = spyPoolCounts(); // the next pool created, and its client counts
+    try {
+      const closing = closeOutboxRelay(); // waits for `slow`
+      openOutboxRelay();
+      // A batch while the old pool still drains: it gets a pool of its own...
+      expect(await relayBatch(1, publishAll)).toEqual({ claimed: 1, published: 1 });
+      expect(created.counts()).toEqual({ total: 1, idle: 1, waiting: 0 });
+      release();
+      expect(await slow).toEqual({ claimed: 1, published: 1 });
+      await closing;
+      // ...which the earlier close does not end: its idle client is still there.
+      expect(created.counts()).toEqual({ total: 1, idle: 1, waiting: 0 });
+      expect(await relayBatch(1, publishAll)).toEqual({ claimed: 0, published: 0 });
+    } finally {
+      created.restore();
+      release();
+    }
+    expect(await publishedIds(fixture)).toEqual(fixture.events);
+  });
+
+  it('rejects RELAY_CONFIG_INVALID, without values, when DB_RELAY_PASSWORD is unset', async () => {
+    const saved = process.env.DB_RELAY_PASSWORD;
+    await closeOutboxRelay();
+    delete process.env.DB_RELAY_PASSWORD;
+    openOutboxRelay();
+    try {
+      const error = await failureOf(() => relayBatch(1, publishAll));
+      expect(error).toBeInstanceOf(OutboxRelayError);
+      expect(codeOf(error)).toBe('RELAY_CONFIG_INVALID');
+      expect(`${inspect(error)} ${JSON.stringify(error)}`).not.toContain(saved ?? 'spa-relay');
+    } finally {
+      await closeOutboxRelay();
+      process.env.DB_RELAY_PASSWORD = saved;
+      openOutboxRelay();
+    }
+  });
+
+  it('logs an idle relay pool error with pool: relay and its SQLSTATE only', async () => {
+    await closeOutboxRelay();
+    const lines: string[] = [];
+    const pool = spyPoolErrorListener();
+    openOutboxRelay(createLogger('info', { write: (line: string) => void lines.push(line) }));
+    try {
+      await relayBatch(1, publishAll); // creates the relay pool
+      pool.listener()?.(Object.assign(new Error('sentinel-Driver-Text'), { code: '57P01' }));
+      expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([
+        expect.objectContaining({ msg: LOG.dbIdleError, pool: 'relay', code: '57P01' }),
+      ]);
+      expect(lines.join('')).not.toContain('sentinel');
+      expect(buildFields({ pool: 'spa_relay' })).toEqual({ droppedFields: 1 }); // a fixed enum
+    } finally {
+      pool.restore();
+      await closeOutboxRelay();
       openOutboxRelay();
     }
   });

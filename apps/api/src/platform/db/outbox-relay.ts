@@ -12,17 +12,19 @@
 import pg from 'pg';
 import { z } from 'zod';
 import { type AppLogger, createLogger, LOG } from '@spamkt/logger';
-import { loadRelayDatabaseConfig } from '../config/database.js';
-import { sqlStateOf } from './index.js';
+import { DatabaseConfigError, loadRelayDatabaseConfig } from '../config/database.js';
+import { sqlStateOf, tenantIdSchema } from './internal.js';
 
 const MESSAGES = {
   RELAY_CLOSED: 'the outbox relay is not open',
+  RELAY_CONFIG_INVALID: 'the outbox relay database configuration (DB_* variables) is invalid',
   RELAY_LIMIT_INVALID: `relayBatch requires an integer limit from 1 to 100`,
   RELAY_ROW_INVALID: 'a claimed outbox row failed validation; the batch was rolled back',
   RELAY_PUBLISH_FAILED: 'the publisher failed; the batch was rolled back and stays pending',
   RELAY_PUBLISH_TIMEOUT: 'the publisher did not settle in time; the batch was rolled back',
   RELAY_RESULT_INVALID: 'the publisher returned ids outside the batch; the batch was rolled back',
   RELAY_MARK_MISMATCH: 'not every published row could be marked; the batch was rolled back',
+  RELAY_COMMIT_FAILED: 'the batch transaction did not commit; nothing was marked published',
   RELAY_DB_FAILED: 'an outbox relay database operation failed; the batch was rolled back',
 } as const;
 
@@ -69,7 +71,9 @@ export interface OutboxEvent {
   readonly eventType: string;
   readonly payloadVersion: number;
   readonly payload: Readonly<Record<string, unknown>>;
-  readonly createdAt: Date;
+  /** created_at exactly as stored, in UTC with microseconds: `2026-10-21T03:04:05.123456Z` (the
+   * format of audit-writer's createdAt). A string: a Date would drop the microseconds. */
+  readonly createdAt: string;
 }
 
 /** Ids of the events the publisher delivered; only these are marked published. */
@@ -91,7 +95,9 @@ export interface RelayBatchResult {
 // event) are not blocked while a batch is being published. Served by the partial index
 // outbox_events_relay_claim_idx (created_at, id) WHERE published_at IS NULL (migration 0006; the
 // plan is asserted in outbox-relay.serial.test.ts).
-const CLAIM_SQL = `SELECT id, tenant_id, event_type, payload_version, payload, created_at
+// created_at goes out as exact text under another name, so ORDER BY still sorts by the column.
+const CLAIM_SQL = `SELECT id, tenant_id, event_type, payload_version, payload,
+    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_utc
   FROM outbox_events WHERE published_at IS NULL
   ORDER BY created_at, id LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED`;
 // Each row by (tenant_id, id), and only while still pending (the relay policy requires it anyway).
@@ -106,11 +112,11 @@ const limitSchema = z.number().int().min(1).max(RELAY_BATCH_MAX);
 const rowSchema = z
   .object({
     id: z.uuid(),
-    tenant_id: z.uuid(),
+    tenant_id: tenantIdSchema,
     event_type: z.string().min(1),
     payload_version: z.number().int().positive(),
     payload: z.record(z.string(), z.unknown()),
-    created_at: z.date(),
+    created_at_utc: z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/),
   })
   .transform((r): OutboxEvent =>
     Object.freeze({
@@ -119,7 +125,7 @@ const rowSchema = z
       eventType: r.event_type,
       payloadVersion: r.payload_version,
       payload: r.payload,
-      createdAt: r.created_at,
+      createdAt: r.created_at_utc,
     }),
   );
 const resultSchema = z.object({ published: z.array(z.string()) });
@@ -132,7 +138,14 @@ const inFlight = new Set<Promise<unknown>>();
 function getPool(): pg.Pool {
   if (!open) throw new OutboxRelayError('RELAY_CLOSED');
   if (!pool) {
-    const config = loadRelayDatabaseConfig();
+    let config: ReturnType<typeof loadRelayDatabaseConfig>;
+    try {
+      config = loadRelayDatabaseConfig();
+    } catch (error) {
+      // Its message names the variables only, but relayBatch rejects with OutboxRelayError alone.
+      if (error instanceof DatabaseConfigError) throw new OutboxRelayError('RELAY_CONFIG_INVALID');
+      throw error;
+    }
     // Named fields: only what the config defines reaches pg. The password is a function (never in
     // logs or JSON), which pg calls on each connect.
     pool = new pg.Pool({
@@ -147,6 +160,7 @@ function getPool(): pg.Pool {
     pool.on('error', (error: Error & { code?: unknown }) => {
       const logger = relayLogger ?? createLogger('error', process.stderr);
       logger.error(LOG.dbIdleError, {
+        pool: 'relay',
         code: typeof error.code === 'string' ? error.code : undefined,
       });
     });
@@ -162,14 +176,16 @@ export function openOutboxRelay(logger?: AppLogger): void {
 
 /**
  * Refuses new batches, waits for the ones in flight (bounded by the publish timeout and the query
- * timeouts), then ends the pool. Idempotent; openOutboxRelay allows batches again.
+ * timeouts), then ends their pool. The module state is reset before the first await, as in
+ * closeDatabase: an openOutboxRelay meanwhile gets a fresh pool, never the one being ended.
+ * Idempotent; openOutboxRelay allows batches again.
  */
 export async function closeOutboxRelay(): Promise<void> {
   open = false;
-  await Promise.allSettled([...inFlight]);
   const current = pool;
   pool = undefined;
   relayLogger = undefined;
+  await Promise.allSettled([...inFlight]);
   await current?.end();
 }
 
@@ -177,12 +193,13 @@ export async function closeOutboxRelay(): Promise<void> {
  * Claims up to `limit` pending outbox events of any tenant, passes them to `publish` and marks the
  * ids it returns as published, in one spa_relay transaction. With no pending row the publisher is
  * not called. Rejects with OutboxRelayError, after rolling back so that nothing is marked:
- *   RELAY_CLOSED, RELAY_LIMIT_INVALID  before any database access;
+ *   RELAY_CLOSED, RELAY_LIMIT_INVALID, RELAY_CONFIG_INVALID  before any database access;
  *   RELAY_ROW_INVALID      a claimed row does not match the outbox contract;
  *   RELAY_PUBLISH_FAILED / RELAY_PUBLISH_TIMEOUT  the publisher threw or took too long;
  *   RELAY_RESULT_INVALID   the result is malformed or names an id that was not in the batch;
  *   RELAY_MARK_MISMATCH    fewer rows were marked than published (should never happen: we hold
  *                          their locks);
+ *   RELAY_COMMIT_FAILED    COMMIT answered ROLLBACK (the transaction had been aborted);
  *   RELAY_DB_FAILED        any database or connection error (only its SQLSTATE is kept).
  */
 export function relayBatch(limit: number, publish: RelayPublisher): Promise<RelayBatchResult> {
@@ -193,7 +210,7 @@ export function relayBatch(limit: number, publish: RelayPublisher): Promise<Rela
   try {
     p = getPool();
   } catch (error) {
-    return Promise.reject(error as Error);
+    return Promise.reject(sanitize(error));
   }
   const batch = runBatch(p, limit, publish);
   inFlight.add(batch);
@@ -242,7 +259,9 @@ async function runBatch(
         throw new OutboxRelayError('RELAY_MARK_MISMATCH');
       }
     }
-    await client.query('COMMIT');
+    // An aborted transaction answers COMMIT with ROLLBACK (no error): then nothing was marked.
+    const commit = await client.query('COMMIT');
+    if (commit.command !== 'COMMIT') throw new OutboxRelayError('RELAY_COMMIT_FAILED');
     return { claimed: events.length, published: published.length };
   } catch (error) {
     await client.query('ROLLBACK').catch((rollbackError: Error) => {
