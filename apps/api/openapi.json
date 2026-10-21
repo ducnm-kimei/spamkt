@@ -1,23 +1,6 @@
 {
   "components": {
     "schemas": {
-      "CursorQueryDto": {
-        "properties": {
-          "cursor": {
-            "description": "Opaque cursor from the previous page; absent on the first page.",
-            "maxLength": 512,
-            "minLength": 1,
-            "type": "string"
-          },
-          "limit": {
-            "default": 30,
-            "maximum": 100,
-            "minimum": 1,
-            "type": "integer"
-          }
-        },
-        "type": "object"
-      },
       "PageDto": {
         "properties": {
           "items": {

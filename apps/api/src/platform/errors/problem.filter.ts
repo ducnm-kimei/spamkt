@@ -9,17 +9,14 @@ import type { Request, Response } from 'express';
 import { DbAccessError } from '../db/index.js';
 import { destroyResponse, requestIdOf, routeOf } from '../logger/http-logging.js';
 import { type AppLogger, LOG, UNMATCHED_ROUTE } from '@spamkt/logger';
+// The wire contract lives in @spamkt/shared (problemSchema, which apps/web parses).
 import {
-  ERROR_CODE_PATTERN as BUSINESS_CODE,
-  PROBLEM_CONTENT_TYPE,
+  ERROR_CODE_PATTERN,
   errorCodeForStatus,
-  PROBLEM_DETAIL_MAX as MAX_DETAIL,
+  PROBLEM_CONTENT_TYPE,
+  PROBLEM_DETAIL_MAX,
   type Problem,
 } from '@spamkt/shared';
-
-// The wire contract lives in @spamkt/shared (problemSchema, which apps/web parses); re-exported so
-// existing imports keep working.
-export { PROBLEM_CONTENT_TYPE, type Problem };
 
 type Classified = { status: number; code?: string; detail?: string };
 
@@ -47,8 +44,9 @@ function classify(error: unknown): Classified {
   if (error instanceof AppException) {
     const { code, detail } = error;
     const status = error.getStatus();
-    if (!BUSINESS_CODE.test(code)) return { status };
-    const safe = typeof detail === 'string' && detail.length <= MAX_DETAIL ? detail : undefined;
+    if (!ERROR_CODE_PATTERN.test(code)) return { status };
+    const safe =
+      typeof detail === 'string' && detail.length <= PROBLEM_DETAIL_MAX ? detail : undefined;
     // toProblem turns a status outside 400–599 into a 500: a detail only on a real 4xx.
     return { status, code, detail: status >= 400 && status < 500 ? safe : undefined };
   }

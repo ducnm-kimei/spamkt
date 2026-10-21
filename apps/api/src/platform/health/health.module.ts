@@ -29,23 +29,12 @@ import {
   Req,
   Res,
 } from '@nestjs/common';
-import {
-  ApiExtraModels,
-  ApiOkResponse,
-  ApiOperation,
-  ApiResponse,
-  ApiTags,
-  getSchemaPath,
-} from '@nestjs/swagger';
+import { ApiOkResponse, ApiOperation, ApiResponse, ApiTags, getSchemaPath } from '@nestjs/swagger';
+import { PROBLEM_CONTENT_TYPE, type Problem } from '@spamkt/shared';
 import type { Request, Response } from 'express';
 import { type ApiConfig, type ApiRedisConfig, InjectApiConfig } from '../config/config.module.js';
 import { ping } from '../db/index.js';
-import {
-  AppException,
-  PROBLEM_CONTENT_TYPE,
-  type Problem,
-  toProblem,
-} from '../errors/problem.filter.js';
+import { AppException, toProblem } from '../errors/problem.filter.js';
 import { ProbeStatusDto, ProblemDto } from '../openapi/dto.js';
 
 /** Deadline of each probe (they run in parallel): below the 3 s timeout of the Compose/Caddy probes. */
@@ -150,12 +139,7 @@ export class ReadinessService implements OnModuleDestroy {
   }
 }
 
-export interface ProbeStatus {
-  status: 'ok';
-}
-
 @ApiTags('health')
-@ApiExtraModels(ProblemDto)
 @Controller()
 export class HealthController {
   constructor(private readonly readiness: ReadinessService) {}
@@ -164,7 +148,7 @@ export class HealthController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ operationId: 'getHealthz', summary: 'Liveness: the process serves HTTP.' })
   @ApiOkResponse({ type: ProbeStatusDto, description: 'Alive.' })
-  liveness(): ProbeStatus {
+  liveness(): ProbeStatusDto {
     return { status: 'ok' };
   }
 
@@ -183,7 +167,7 @@ export class HealthController {
   async readyz(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
-  ): Promise<ProbeStatus | Problem> {
+  ): Promise<ProbeStatusDto | Problem> {
     if (await this.readiness.ready()) return { status: 'ok' };
     res.status(503).type(PROBLEM_CONTENT_TYPE);
     return toProblem(new AppException(503, 'NOT_READY'), req);

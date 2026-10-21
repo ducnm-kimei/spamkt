@@ -12,7 +12,7 @@ import {
   Module,
   type OnApplicationShutdown,
 } from '@nestjs/common';
-import { NestApplication } from '@nestjs/core';
+import { NestApplication, NestFactory } from '@nestjs/core';
 import {
   ApiOkResponse,
   ApiOperation,
@@ -23,21 +23,11 @@ import {
 import type { OpenAPIObject } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  cursorQuerySchema,
-  errorCodeForStatus,
-  PAGE_LIMIT_DEFAULT,
-  PAGE_LIMIT_MAX,
-  PROBLEM_CONTENT_TYPE as SHARED_PROBLEM_CONTENT_TYPE,
-  problemSchema,
-} from '@spamkt/shared';
+import { createLogger } from '@spamkt/logger';
+import { errorCodeForStatus, PROBLEM_CONTENT_TYPE, problemSchema } from '@spamkt/shared';
 import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
 import { DbAccessError } from '../src/platform/db/index.js';
-import {
-  AppException,
-  PROBLEM_CONTENT_TYPE,
-  toProblem,
-} from '../src/platform/errors/problem.filter.js';
+import { AppException, ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
 import {
   createOpenApiDocument,
   OPENAPI_ENV,
@@ -55,7 +45,6 @@ type Schema = {
   minLength?: number;
   maxLength?: number;
   nullable?: boolean;
-  default?: unknown;
   properties?: Record<string, Schema>;
   required?: string[];
   $ref?: string;
@@ -288,8 +277,36 @@ describe('Problem: Swagger DTO, shared zod schema and toProblem agree', () => {
     },
   );
 
-  it('uses the shared content type and rejects what the documented schema rejects', async () => {
-    expect(PROBLEM_CONTENT_TYPE).toBe(SHARED_PROBLEM_CONTENT_TYPE);
+  it('is sent by the filter with the content type the 503 response documents', async () => {
+    const doc = await createOpenApiDocument();
+    const notReady = doc.paths['/readyz']?.get?.responses[503] as { content?: object } | undefined;
+    const documented = Object.keys(notReady?.content ?? {});
+    expect(documented).toEqual([PROBLEM_CONTENT_TYPE]);
+    // The header ProblemFilter really sends, over HTTP on an ephemeral loopback port.
+    @Controller('fails')
+    class FailingController {
+      @Get()
+      fail(): never {
+        throw new AppException(503, 'NOT_READY');
+      }
+    }
+    @Module({ controllers: [FailingController] })
+    class FailingModule {}
+    const logger = createLogger('silent');
+    const app = await NestFactory.create(FailingModule, { logger: false });
+    app.useGlobalFilters(new ProblemFilter(logger));
+    try {
+      await app.listen(0, '127.0.0.1');
+      const res = await fetch(`${await app.getUrl()}/fails`);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('content-type')?.split(';')[0]).toBe(documented[0]);
+      expect(problemSchema.parse(await res.json())).toMatchObject({ code: 'NOT_READY' });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('rejects what the documented schema rejects', async () => {
     const dto = schemaOf(await createOpenApiDocument(), 'ProblemDto');
     const valid = samples[0];
     for (const [key, value] of [
@@ -305,17 +322,13 @@ describe('Problem: Swagger DTO, shared zod schema and toProblem agree', () => {
 });
 
 describe('pagination schemas', () => {
-  it('match the shared cursor contract', async () => {
+  it('match the shared cursor contract, with no query DTO registered as a component', async () => {
     const doc = await createOpenApiDocument();
-    const query = schemaOf(doc, 'CursorQueryDto');
-    expect(query?.required).toBeUndefined();
-    expect(query?.properties?.limit).toMatchObject({
-      type: 'integer',
-      minimum: 1,
-      maximum: PAGE_LIMIT_MAX,
-      default: PAGE_LIMIT_DEFAULT,
-    });
-    expect(cursorQuerySchema.parse({})).toEqual({ limit: query?.properties?.limit?.default });
+    expect(Object.keys(doc.components?.schemas ?? {}).sort()).toEqual([
+      'PageDto',
+      'ProbeStatusDto',
+      'ProblemDto',
+    ]);
     const page = schemaOf(doc, 'PageDto');
     expect(page?.required).toEqual(['items', 'nextCursor']);
     expect(page?.properties?.nextCursor).toMatchObject({ type: 'string', nullable: true });

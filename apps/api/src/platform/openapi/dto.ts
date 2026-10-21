@@ -6,13 +6,10 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   CURSOR_MAX_LENGTH,
   ERROR_CODE_PATTERN,
-  PAGE_LIMIT_DEFAULT,
-  PAGE_LIMIT_MAX,
   type Page,
   type Problem,
   PROBLEM_DETAIL_MAX,
 } from '@spamkt/shared';
-import type { ProbeStatus } from '../health/health.module.js';
 
 /** RFC 9457 problem (application/problem+json), as toProblem builds it. */
 export class ProblemDto implements Problem {
@@ -52,28 +49,10 @@ export class ProblemDto implements Problem {
   detail?: string;
 }
 
-/** Body of a successful health probe. */
-export class ProbeStatusDto implements ProbeStatus {
+/** Body of a successful health probe (the handlers' return type too). */
+export class ProbeStatusDto {
   @ApiProperty({ enum: ['ok'] })
   status!: 'ok';
-}
-
-/** Query of every cursor-paginated list (`?cursor=&limit=`). */
-export class CursorQueryDto {
-  @ApiPropertyOptional({
-    minLength: 1,
-    maxLength: CURSOR_MAX_LENGTH,
-    description: 'Opaque cursor from the previous page; absent on the first page.',
-  })
-  cursor?: string;
-
-  @ApiPropertyOptional({
-    type: 'integer',
-    minimum: 1,
-    maximum: PAGE_LIMIT_MAX,
-    default: PAGE_LIMIT_DEFAULT,
-  })
-  limit?: number;
 }
 
 /** Envelope of one page of a list; endpoints narrow `items` to their own schema. */
@@ -91,5 +70,8 @@ export class PageDto implements Page<unknown> {
   nextCursor!: string | null;
 }
 
-/** Every reusable schema, registered even before an endpoint references it. */
-export const SHARED_MODELS = [ProblemDto, ProbeStatusDto, CursorQueryDto, PageDto];
+/**
+ * Reusable response schemas, registered even before an endpoint references them. Query DTOs are not
+ * listed: a cursor list declares `cursor` and `limit` as inline query parameters (@ApiQuery).
+ */
+export const SHARED_MODELS = [ProblemDto, ProbeStatusDto, PageDto];
