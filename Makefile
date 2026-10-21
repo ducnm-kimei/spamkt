@@ -4,6 +4,8 @@ COMPOSE ?= docker compose
 # The tools image is rebuilt (layer-cached) on every run; CI prebuilds it with Buildx and sets TOOLS_BUILD= .
 TOOLS_BUILD ?= --build
 TOOLS   := $(COMPOSE) run --rm $(TOOLS_BUILD) tools
+# The same container without Redis/Postgres, for offline work (make gen).
+TOOLS_NODEPS := $(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) tools
 # Compose project name (COMPOSE_PROJECT_NAME from the environment or .env, else `spamkt`), computed
 # once on first use; compose errors stay visible. Targets that name volumes/images check it first.
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
@@ -58,16 +60,23 @@ lint: ## ESLint + Prettier check (workspace typecheck joins with the first works
 fmt: ## Prettier on maintained code and config
 	$(TOOLS) npm run fmt
 
-# Generated API files, in generation order: the web client is generated from the committed OpenAPI spec.
+# Generated API files: the OpenAPI spec, then the web client generated from the spec the api step
+# has just written (never from an older one).
 GENERATED_API := apps/api/openapi.json apps/web/lib/api/schema.d.ts
+# Every workspace gen script, one at a time. npm orders workspaces by the package.json patterns
+# (packages/*, apps/*), then by path within a pattern, so apps/api runs before apps/web. A failing
+# step does not stop npm from running the later ones, but npm then exits non-zero and make fails.
+GEN_CMD := npm run gen --workspaces --if-present
 
-# Sequential in one tools container (sh -e stops at the first failure). --no-deps: generation needs
-# no Redis, database or running API; the spec is built offline from the Nest application.
-gen: ## OpenAPI spec (apps/api/openapi.json), then the TS client types generated from it (S0-05)
-	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) tools sh -ec 'npm run gen -w @spamkt/api; npm run gen -w @spamkt/web'
+# --no-deps: generation needs no Redis, database or running API; the spec is built offline from the
+# Nest application.
+gen: ## Every workspace gen script: OpenAPI spec (apps/api), then the web TS client from it (S0-05)
+	$(TOOLS_NODEPS) sh -ec '$(GEN_CMD)'
 
-gen-check: gen ## CI drift gate: fail if make gen changes, removes or leaves untracked a generated API file
-	scripts/check-generated-api.sh $(GENERATED_API)
+# CI drift gate, in the same tools container as gen (the image has git; /repo is a safe.directory).
+# Run it from the main checkout: in a git worktree, .git points outside the bind-mounted repository.
+gen-check: ## make gen, then fail on any changed committed file or new untracked file it leaves
+	$(TOOLS_NODEPS) sh -ec '$(GEN_CMD); scripts/check-generated-api.sh $(GENERATED_API)'
 
 # 1. Role provisioning runs as the postgres superuser inside the postgres container (never from an
 #    app service), so it also covers volumes created before S0-02, whose init scripts never re-run.
