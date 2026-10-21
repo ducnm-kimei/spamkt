@@ -4,6 +4,7 @@
   "private": true,
   "description": "Types and constants shared by api, web and zalo-gateway",
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "@spamkt/source": "./src/index.ts",

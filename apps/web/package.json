@@ -9,10 +9,13 @@
     "build": "next build",
     "typecheck": "next typegen && tsc -p tsconfig.json",
     "check:tokens": "node tooling/check-tokens.mjs",
-    "test": "vitest run --config ../../vitest.config.ts --project @spamkt/web"
+    "test": "vitest run --config ../../vitest.config.ts --project @spamkt/web",
+    "gen": "node lib/api/generate.mjs && prettier --write lib/api/schema.d.ts"
   },
   "dependencies": {
+    "@spamkt/shared": "*",
     "next": "^16.4.2",
+    "openapi-fetch": "^0.17.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -20,6 +23,7 @@
     "@tailwindcss/postcss": "^4.3.3",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "openapi-typescript": "^7.13.0",
     "postcss": "^8.5.31",
     "tailwindcss": "^4.3.3"
   }

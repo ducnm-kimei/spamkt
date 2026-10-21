@@ -8,9 +8,14 @@
 # Dependencies come from the root package-lock.json. Workspace manifests are copied by glob, so the
 # image never names other apps and keeps building as workspaces are added.
 FROM node:24-trixie-slim AS base
+# @scarf/scarf (@nestjs/swagger → swagger-ui-dist) has a postinstall that reports every install to
+# scarf.sh (CLAUDE.md invariant 10: no external calls). The root package.json's "scarfSettings":
+# {"enabled": false} turns it off for every npm ci of the repository (dev, tools image, CI, all
+# images); SCARF_ANALYTICS=false is a second guard for this image.
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
     NPM_CONFIG_FUND=false \
-    NPM_CONFIG_AUDIT=false
+    NPM_CONFIG_AUDIT=false \
+    SCARF_ANALYTICS=false
 WORKDIR /app
 
 # Manifests only, so the npm ci layers are reused until a manifest or the lockfile changes.
@@ -41,8 +46,12 @@ RUN for dir in packages/*/; do npm run build --workspace "$dir" || exit 1; done 
 
 FROM manifests AS runtime
 ENV NODE_ENV=production
+# @nestjs/swagger stays a runtime dependency (its decorators run when the controllers load), but
+# only SwaggerModule.setup (never called: no UI is served) requires swagger-ui-dist, so the UI
+# bundle and its install-telemetry package @scarf/scarf are removed from the image.
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --omit=dev --workspace @spamkt/api --loglevel=error
+    npm ci --omit=dev --workspace @spamkt/api --loglevel=error \
+  && rm -rf node_modules/swagger-ui-dist node_modules/@scarf
 COPY --from=build --parents /app/./packages/*/dist /app/./apps/api/dist ./
 # Files stay owned by root: the service user can read them but not change them.
 USER node

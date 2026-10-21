@@ -1,0 +1,336 @@
+// OpenAPI generation (make gen): built offline from the real application, deterministic, and in
+// step with the runtime Problem (toProblem) and the shared zod contracts of @spamkt/shared.
+// No network: every connection, listener or fetch attempted during generation fails the test.
+import { readFileSync } from 'node:fs';
+import { Server, Socket } from 'node:net';
+import 'reflect-metadata';
+import {
+  Controller,
+  Get,
+  HttpException,
+  Injectable,
+  Module,
+  type OnApplicationShutdown,
+} from '@nestjs/common';
+import { NestApplication, NestFactory } from '@nestjs/core';
+import {
+  ApiOkResponse,
+  ApiOperation,
+  ApiProperty,
+  type ApiPropertyOptions,
+  SwaggerModule,
+} from '@nestjs/swagger';
+import type { OpenAPIObject } from '@nestjs/swagger';
+import type { Request } from 'express';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createLogger } from '@spamkt/logger';
+import { errorCodeForStatus, PROBLEM_CONTENT_TYPE, problemSchema } from '@spamkt/shared';
+import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
+import { DbAccessError } from '../src/platform/db/index.js';
+import { AppException, ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
+import {
+  createOpenApiDocument,
+  OPENAPI_ENV,
+  OPENAPI_INFO,
+  serializeOpenApi,
+} from '../src/platform/openapi/document.js';
+import { spyPoolErrorListener } from './support/db.js';
+
+type Schema = {
+  type?: string;
+  enum?: unknown[];
+  pattern?: string;
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  nullable?: boolean;
+  properties?: Record<string, Schema>;
+  required?: string[];
+  $ref?: string;
+};
+
+const schemaOf = (doc: OpenAPIObject, name: string) =>
+  doc.components?.schemas?.[name] as Schema | undefined;
+
+/** Every way the process could reach a dependency or expose a port, made to throw (Postgres and
+ * Redis clients connect through net.Socket). */
+function forbidNetwork() {
+  const refuse = (what: string) => () => {
+    throw new Error(`OpenAPI generation must stay offline: ${what}`);
+  };
+  return [
+    vi.spyOn(Socket.prototype, 'connect').mockImplementation(refuse('socket connect')),
+    vi.spyOn(Server.prototype, 'listen').mockImplementation(refuse('listen')),
+    vi.spyOn(globalThis, 'fetch').mockImplementation(refuse('fetch')),
+    vi.spyOn(NestApplication.prototype, 'init'),
+    vi.spyOn(NestApplication.prototype, 'listen'),
+  ];
+}
+
+/** Records the application shutdown, i.e. app.close(). */
+const closed = vi.fn();
+@Injectable()
+class ShutdownProbe implements OnApplicationShutdown {
+  onApplicationShutdown(): void {
+    closed();
+  }
+}
+@Module({ providers: [ShutdownProbe] })
+class ShutdownProbeModule {}
+
+/** A test-only decorated DTO and controller, given to the real document factory. */
+function widgetModule(property: string, options: ApiPropertyOptions) {
+  class TestWidgetDto {}
+  ApiProperty(options)(TestWidgetDto.prototype, property);
+  @Controller('test-widget')
+  class TestWidgetController {
+    @Get()
+    @ApiOperation({ operationId: 'getTestWidget' })
+    @ApiOkResponse({ type: TestWidgetDto, description: 'Widget.' })
+    get(): TestWidgetDto {
+      return {};
+    }
+  }
+  @Module({ controllers: [TestWidgetController] })
+  class TestWidgetModule {}
+  return TestWidgetModule;
+}
+
+describe('OpenAPI generation', () => {
+  let spies: ReturnType<typeof forbidNetwork>;
+  let pool: ReturnType<typeof spyPoolErrorListener>;
+  beforeEach(() => {
+    closed.mockClear();
+    spies = forbidNetwork();
+    pool = spyPoolErrorListener();
+  });
+  afterEach(() => {
+    for (const spy of spies) spy.mockRestore();
+    pool.restore();
+  });
+  const calls = () => spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
+
+  it('builds the document without listening, initializing or touching DB, Redis or the network', async () => {
+    const doc = await createOpenApiDocument([ShutdownProbeModule]);
+    expect(Object.keys(doc.paths).sort()).toEqual(['/healthz', '/readyz']);
+    expect(calls()).toBe(0);
+    // The database pool attaches its 'error' listener when created: none was created.
+    expect(pool.listener()).toBeUndefined();
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails visibly when bootstrap opens a connection', async () => {
+    @Module({
+      providers: [
+        { provide: 'EAGER', useFactory: () => new Socket().connect(6379, 'openapi.invalid') },
+      ],
+    })
+    class EagerConnectionModule {}
+    await expect(createOpenApiDocument([EagerConnectionModule])).rejects.toThrow(/offline/);
+  });
+
+  it('closes the application when scanning fails', async () => {
+    const scan = vi.spyOn(SwaggerModule, 'createDocument').mockImplementationOnce(() => {
+      throw new Error('scan failed');
+    });
+    try {
+      await expect(createOpenApiDocument([ShutdownProbeModule])).rejects.toThrow('scan failed');
+      expect(closed).toHaveBeenCalledTimes(1);
+    } finally {
+      scan.mockRestore();
+    }
+  });
+
+  it('scans controllers from the application (no route list): a DTO change changes the schema', async () => {
+    const before = await createOpenApiDocument([widgetModule('label', { type: 'string' })]);
+    const after = await createOpenApiDocument([widgetModule('count', { type: 'integer' })]);
+    expect(before.paths['/test-widget']?.get?.operationId).toBe('getTestWidget');
+    expect(schemaOf(before, 'TestWidgetDto')?.properties).toEqual({ label: { type: 'string' } });
+    expect(schemaOf(after, 'TestWidgetDto')?.properties).toEqual({ count: { type: 'integer' } });
+  });
+
+  it('is deterministic and matches the committed apps/api/openapi.json (run make gen)', async () => {
+    const first = serializeOpenApi(await createOpenApiDocument());
+    const second = serializeOpenApi(await createOpenApiDocument());
+    expect(second).toBe(first);
+    const committed: unknown = JSON.parse(
+      readFileSync(new URL('../openapi.json', import.meta.url), 'utf8'),
+    );
+    expect(committed).toEqual(JSON.parse(first));
+    expect(first).toContain(`"title": "${OPENAPI_INFO.title}"`);
+  });
+
+  it('serializes with sorted keys at every level', () => {
+    const text = serializeOpenApi({ b: 1, a: { d: [{ f: 1, e: 2 }], c: 2 } } as never);
+    expect(text).toBe(
+      '{\n  "a": {\n    "c": 2,\n    "d": [\n      {\n        "e": 2,\n        "f": 1\n      }\n    ]\n  },\n  "b": 1\n}\n',
+    );
+  });
+
+  it('contains no server URL, secret or generation-only value', async () => {
+    const text = serializeOpenApi(await createOpenApiDocument());
+    expect(JSON.parse(text)).toMatchObject({ servers: [] });
+    for (const value of [DEV_MASTER_KEY, ...Object.values(OPENAPI_ENV)]) {
+      if (value !== undefined && value.length > 4) expect(text).not.toContain(value);
+    }
+    expect(text).not.toMatch(/localhost|127\.0\.0\.1|\.invalid|swagger-ui/);
+  });
+});
+
+describe('documented operations', () => {
+  it('describes the public probes with stable operationIds and their real responses', async () => {
+    const doc = await createOpenApiDocument();
+    const healthz = doc.paths['/healthz'];
+    const readyz = doc.paths['/readyz'];
+    expect(Object.keys(healthz ?? {})).toEqual(['get']);
+    expect(Object.keys(readyz ?? {})).toEqual(['get']);
+    expect(healthz?.get?.operationId).toBe('getHealthz');
+    expect(readyz?.get?.operationId).toBe('getReadyz');
+    // Public and tenant-free: no security requirement, no parameter.
+    expect(healthz?.get?.security).toBeUndefined();
+    expect(readyz?.get?.parameters).toEqual([]);
+
+    const ok = { 'application/json': { schema: { $ref: '#/components/schemas/ProbeStatusDto' } } };
+    expect(healthz?.get?.responses).toEqual({ 200: expect.objectContaining({ content: ok }) });
+    expect(readyz?.get?.responses).toEqual({
+      200: expect.objectContaining({ content: ok }),
+      503: expect.objectContaining({
+        content: {
+          'application/problem+json': { schema: { $ref: '#/components/schemas/ProblemDto' } },
+        },
+      }),
+    });
+    expect(schemaOf(doc, 'ProbeStatusDto')).toEqual({
+      type: 'object',
+      properties: { status: { type: 'string', enum: ['ok'] } },
+      required: ['status'],
+    });
+  });
+});
+
+describe('Problem: Swagger DTO, shared zod schema and toProblem agree', () => {
+  const req = (route?: string) =>
+    ({ originalUrl: '/x/123', id: 'req-1', route: route && { path: route } }) as unknown as Request;
+  const samples = [
+    toProblem(new AppException(409, 'SLOT_TAKEN', 'Giờ này đã có người đặt'), req('/slots/:id')),
+    toProblem(new AppException(503, 'NOT_READY'), req('/readyz')),
+    toProblem(new HttpException('internal text', 404), req()),
+    toProblem(new HttpException('teapot', 418), req()),
+    toProblem(new HttpException('odd', 499), req()),
+    toProblem(new DbAccessError('DB_CLOSED'), req('/x')),
+    toProblem(new Error('boom'), req('/x')),
+    // requestIdOf's fallback: the request-id middleware did not run.
+    toProblem(new HttpException('early', 400), {
+      originalUrl: '/x',
+      route: { path: '/x' },
+    } as unknown as Request),
+  ];
+
+  it('derives every status code with the shared errorCodeForStatus', () => {
+    for (let status = 400; status <= 599; status++) {
+      expect(toProblem(new HttpException('x', status), req()).code, String(status)).toBe(
+        errorCodeForStatus(status),
+      );
+    }
+    expect(samples.at(-1)?.requestId).toBe('');
+  });
+
+  /** The constraints this repository's DTOs use, checked against a runtime value. */
+  function conforms(value: unknown, schema: Schema): boolean {
+    if (schema.enum && !schema.enum.includes(value)) return false;
+    if (schema.type === 'integer') {
+      return (
+        Number.isInteger(value) &&
+        (schema.minimum === undefined || (value as number) >= schema.minimum) &&
+        (schema.maximum === undefined || (value as number) <= schema.maximum)
+      );
+    }
+    if (typeof value !== 'string' || schema.type !== 'string') return false;
+    return (
+      (schema.pattern === undefined || new RegExp(schema.pattern).test(value)) &&
+      (schema.minLength === undefined || value.length >= schema.minLength) &&
+      (schema.maxLength === undefined || value.length <= schema.maxLength)
+    );
+  }
+
+  it('documents exactly the zod fields, with the same required ones', async () => {
+    const dto = schemaOf(await createOpenApiDocument(), 'ProblemDto');
+    const shape = problemSchema.shape;
+    const keys = Object.keys(shape) as (keyof typeof shape)[];
+    const required = keys.filter((key) => !shape[key].safeParse(undefined).success);
+    expect(Object.keys(dto?.properties ?? {}).sort()).toEqual([...keys].sort());
+    expect([...(dto?.required ?? [])].sort()).toEqual([...required].sort());
+  });
+
+  it.each(samples.map((problem, index) => [`${index}:${problem.code}`, problem] as const))(
+    '%s: valid for problemSchema and for the documented schema',
+    async (_code, problem) => {
+      expect(problemSchema.parse(problem)).toEqual(problem);
+      const dto = schemaOf(await createOpenApiDocument(), 'ProblemDto');
+      for (const key of dto?.required ?? []) expect(problem).toHaveProperty(key);
+      for (const [key, value] of Object.entries(problem)) {
+        const property = dto?.properties?.[key];
+        expect(property, key).toBeDefined();
+        expect(conforms(value, property ?? {}), `${key}=${String(value)}`).toBe(true);
+      }
+    },
+  );
+
+  it('is sent by the filter with the content type the 503 response documents', async () => {
+    const doc = await createOpenApiDocument();
+    const notReady = doc.paths['/readyz']?.get?.responses[503] as { content?: object } | undefined;
+    const documented = Object.keys(notReady?.content ?? {});
+    expect(documented).toEqual([PROBLEM_CONTENT_TYPE]);
+    // The header ProblemFilter really sends, over HTTP on an ephemeral loopback port.
+    @Controller('fails')
+    class FailingController {
+      @Get()
+      fail(): never {
+        throw new AppException(503, 'NOT_READY');
+      }
+    }
+    @Module({ controllers: [FailingController] })
+    class FailingModule {}
+    const logger = createLogger('silent');
+    const app = await NestFactory.create(FailingModule, { logger: false });
+    app.useGlobalFilters(new ProblemFilter(logger));
+    try {
+      await app.listen(0, '127.0.0.1');
+      const res = await fetch(`${await app.getUrl()}/fails`);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('content-type')?.split(';')[0]).toBe(documented[0]);
+      expect(problemSchema.parse(await res.json())).toMatchObject({ code: 'NOT_READY' });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('rejects what the documented schema rejects', async () => {
+    const dto = schemaOf(await createOpenApiDocument(), 'ProblemDto');
+    const valid = samples[0];
+    for (const [key, value] of [
+      ['status', 302],
+      ['code', 'x-code'],
+      ['instance', 'x'],
+      ['detail', 'x'.repeat(501)],
+    ] as const) {
+      expect(conforms(value, dto?.properties?.[key] ?? {})).toBe(false);
+      expect(problemSchema.safeParse({ ...valid, [key]: value }).success).toBe(false);
+    }
+  });
+});
+
+describe('pagination schemas', () => {
+  it('match the shared cursor contract, with no query DTO registered as a component', async () => {
+    const doc = await createOpenApiDocument();
+    expect(Object.keys(doc.components?.schemas ?? {}).sort()).toEqual([
+      'PageDto',
+      'ProbeStatusDto',
+      'ProblemDto',
+    ]);
+    const page = schemaOf(doc, 'PageDto');
+    expect(page?.required).toEqual(['items', 'nextCursor']);
+    expect(page?.properties?.nextCursor).toMatchObject({ type: 'string', nullable: true });
+  });
+});

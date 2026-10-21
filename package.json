@@ -20,6 +20,9 @@
     "prettier": "prettier --no-error-on-unmatched-pattern package.json tsconfig.json tsconfig.base.json eslint.config.mjs vitest.config.ts compose.yaml 'test/**/*.ts' '{apps,packages}/**/*.{ts,tsx,mts,mjs,js,json,css,yaml,yml}'",
     "test": "vitest run"
   },
+  "scarfSettings": {
+    "enabled": false
+  },
   "prettier": {
     "singleQuote": true,
     "trailingComma": "all",
@@ -34,5 +37,10 @@
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.71.2",
     "vitest": "^5.0.5"
+  },
+  "overrides": {
+    "openapi-typescript": {
+      "typescript": "$typescript"
+    }
   }
 }

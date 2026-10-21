@@ -16,8 +16,8 @@ import {
   isValidRequestId,
   UNMATCHED_ROUTE,
 } from '@spamkt/logger';
+import { REQUEST_ID_HEADER } from '@spamkt/shared';
 
-export const REQUEST_ID_HEADER = 'X-Request-Id';
 /** Nest token of the app's AppLogger. */
 export const LOGGER = Symbol('LOGGER');
 
