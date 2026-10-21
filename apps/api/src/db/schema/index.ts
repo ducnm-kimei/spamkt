@@ -256,7 +256,10 @@ export const auditLogs = pgTable(
     // Tenant-leading and chronological: also serves "latest audit entries of the tenant".
     primaryKey({ name: 'audit_logs_pkey', columns: [t.tenantId, t.createdAt, t.id] }),
     check('audit_logs_id_is_outbox_event', sql`${t.id} = ${t.outboxEventId}`),
-    check('audit_logs_actor_kind', sql`${t.actorKind} IN ('user', 'system', 'gateway')`),
+    check(
+      'audit_logs_actor_kind',
+      sql`${t.actorKind} IN ('user', 'system', 'gateway', 'anonymous')`,
+    ),
     check(
       'audit_logs_user_has_actor_id',
       sql`${t.actorKind} <> 'user' OR ${t.actorId} IS NOT NULL`,

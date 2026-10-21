@@ -8,6 +8,7 @@ import {
   AUDIT_ACTION_NAMES,
   AUDIT_ACTIONS,
   AUDIT_CHANGED,
+  type AuditEntry,
   AuditError,
   sanitizeAuditEntry,
 } from '../../src/modules/audit/audit-entry.js';
@@ -123,7 +124,7 @@ describe('sanitizeAuditEntry', () => {
     const boxes = SENTINEL_VALUES.map((value) => new Sensitive(value));
     const entry = sanitizeAuditEntry({
       action: 'campaign.config_changed',
-      actor: { kind: 'system' },
+      actor: user(),
       objectId: uuidv7(),
       before: { template: boxes[5], name: boxes[0], hourlyLimit: 20 },
       after: { template: AUDIT_CHANGED, audience: boxes[2], hourlyLimit: 10 },
@@ -134,7 +135,6 @@ describe('sanitizeAuditEntry', () => {
       audience: AUDIT_CHANGED,
       hourlyLimit: 10,
     });
-    expect(entry.actor).toEqual({ kind: 'system', id: null });
     const text = JSON.stringify(entry); // JSON-safe: no Sensitive survives
     for (const sentinel of SENTINEL_VALUES) expect(text).not.toContain(sentinel);
   });
@@ -170,7 +170,25 @@ describe('sanitizeAuditEntry', () => {
       'token as a permission grant',
       { action: 'role.updated', after: { permissions: [SENTINELS.token] } },
     ],
-    ['grant without scope', { action: 'role.updated', after: { permissions: ['chat.view'] } }],
+    [
+      'grant without scope',
+      { action: 'role.updated', after: { permissions: [{ permission: 'chat.view' }] } },
+    ],
+    [
+      'unknown permission',
+      {
+        action: 'role.updated',
+        after: { permissions: [{ permission: 'chat.fly', scope: 'all' }] },
+      },
+    ],
+    [
+      'grant as a string (old form)',
+      { action: 'role.updated', after: { permissions: ['chat.view:own'] } },
+    ],
+    [
+      'zca as channel type',
+      { action: 'channel.connected', after: { channelType: 'zca', branchId: uuidv7() } },
+    ],
     [
       'Sensitive in a code field',
       { action: 'campaign.stopped', after: { reason: new Sensitive(SENTINELS.password) } },
@@ -185,18 +203,9 @@ describe('sanitizeAuditEntry', () => {
       'oversized list',
       { action: 'customer.exported', after: { branchIds: Array(201).fill(uuidv7()) } },
     ],
-    [
-      'user-agent as device',
-      { action: 'auth.login_succeeded', context: { device: 'Mozilla/5.0' } },
-    ],
-    ['bad IP', { action: 'auth.login_succeeded', context: { ip: SENTINELS.token } }],
-    [
-      'header in context',
-      { action: 'auth.login_succeeded', context: { userAgent: 'Mozilla/5.0' } },
-    ],
     ['non-uuid object id', { action: 'role.updated', objectId: SENTINELS.phone }],
   ])('rejects %s', (_case, fields) => {
-    rejection({ actor: user(), ...fields });
+    rejection({ actor: user(), objectId: uuidv7(), ...fields });
   });
 
   it.each([
@@ -204,7 +213,153 @@ describe('sanitizeAuditEntry', () => {
     ['unknown actor kind', { kind: 'admin', id: uuidv7() }],
     ['actor with a name', { kind: 'user', id: uuidv7(), name: SENTINELS.phone }],
   ])('rejects an actor: %s', (_case, actor) => {
-    rejection({ action: 'auth.login_succeeded', actor });
+    rejection({ action: 'auth.login_succeeded', actor, objectId: uuidv7() });
+  });
+
+  it('stores the shared channel kind (zalo_personal), not a library name', () => {
+    const after = { branchId: uuidv7(), channelType: 'zalo_personal' };
+    const entry = sanitizeAuditEntry({
+      action: 'channel.connected',
+      actor: user(),
+      objectId: uuidv7(),
+      after,
+    });
+    expect(entry.after).toEqual(after);
+  });
+
+  it('stores permission grants in the shared { permission, scope } form', () => {
+    const permissions = [{ permission: 'chat.view', scope: 'branch' }];
+    const entry = sanitizeAuditEntry({
+      action: 'role.created',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { permissions },
+    });
+    expect(entry.after).toEqual({ permissions });
+  });
+
+  it('requires the object id of every action that targets an object', () => {
+    const optional = ['auth.login_failed'];
+    for (const action of AUDIT_ACTION_NAMES.filter((a) => !optional.includes(a))) {
+      const actor = action === 'campaign.stopped' ? { kind: 'system' } : user();
+      rejection({ action, actor });
+      expect(sanitizeAuditEntry({ action, actor, objectId: uuidv7() }).action).toBe(action);
+    }
+    const failed = { action: 'auth.login_failed', actor: { kind: 'anonymous' } };
+    expect(sanitizeAuditEntry(failed).objectId).toBeNull();
+  });
+
+  it.each([
+    ['role.updated', { kind: 'system' }],
+    ['role.created', { kind: 'gateway' }],
+    ['customer.clinical_viewed', { kind: 'system' }],
+    ['customer.exported', { kind: 'anonymous' }],
+    ['conversation.deleted', { kind: 'gateway', id: uuidv7() }],
+    ['channel.removed', { kind: 'gateway' }],
+    ['campaign.stopped', { kind: 'gateway' }],
+    ['auth.login_succeeded', { kind: 'anonymous' }],
+    ['auth.login_failed', { kind: 'user', id: uuidv7() }],
+    ['auth.login_failed', { kind: 'anonymous', id: uuidv7() }],
+    ['auth.login_failed', { kind: 'anonymous', username: SENTINELS.phone }],
+  ])('rejects %s by actor %j', (action, actor) => {
+    rejection({ action, actor, objectId: uuidv7() });
+  });
+
+  it('lets the system stop a campaign and an anonymous caller fail a login', () => {
+    const stopped = sanitizeAuditEntry({
+      action: 'campaign.stopped',
+      actor: { kind: 'system' },
+      objectId: uuidv7(),
+      after: { reason: 'error_rate' },
+    });
+    expect(stopped.actor).toEqual({ kind: 'system', id: null });
+    const failed = sanitizeAuditEntry({
+      action: 'auth.login_failed',
+      actor: { kind: 'anonymous' },
+      after: { method: 'password', reason: 'unknown_user' },
+    });
+    expect(failed.actor).toEqual({ kind: 'anonymous', id: null });
+  });
+});
+
+describe('request context (metadata: kept when well-formed, else dropped)', () => {
+  const login = (context: unknown) =>
+    sanitizeAuditEntry({
+      action: 'auth.login_succeeded',
+      actor: user(),
+      objectId: uuidv7(),
+      context,
+    }).context;
+
+  it('accepts every request id the API accepts, including a non-v4/v7 UUID', () => {
+    for (const requestId of ['11111111-1111-1111-1111-111111111111', uuidv7()]) {
+      expect(login({ requestId }).requestId).toBe(requestId);
+    }
+  });
+
+  it('accepts a zone-scoped IPv6 address, storing it without the zone', () => {
+    expect(login({ ip: 'fe80::1%eth0', device: 'tablet' })).toEqual({
+      ip: 'fe80::1',
+      device: 'tablet',
+      requestId: null,
+    });
+    expect(login({ ip: '203.0.113.7' }).ip).toBe('203.0.113.7');
+  });
+
+  it.each([
+    ['token as IP', { ip: SENTINELS.token }],
+    ['zone on an IPv4', { ip: '10.0.0.1%eth0' }],
+    ['user-agent as device', { device: 'Mozilla/5.0' }],
+    ['phone as request id', { requestId: SENTINELS.phone }],
+    ['unknown header', { userAgent: 'Mozilla/5.0', cookie: SENTINELS.cookie }],
+    ['a string', SENTINELS.message],
+    ['a Sensitive', new Sensitive(SENTINELS.cookie)],
+  ])('drops a malformed context (%s) instead of rejecting the audit', (_case, context) => {
+    const kept = login(context);
+    expect(kept).toEqual({ ip: null, device: null, requestId: null });
+    for (const sentinel of SENTINEL_VALUES) expect(JSON.stringify(kept)).not.toContain(sentinel);
+  });
+});
+
+describe('AuditEntry type (derived from the per-action schemas)', () => {
+  it('rejects misspelt fields, wrong actors and missing object ids at compile time', () => {
+    const id = uuidv7();
+    const ok: AuditEntry[] = [
+      {
+        action: 'role.updated',
+        actor: { kind: 'user', id },
+        objectId: id,
+        after: { name: AUDIT_CHANGED },
+      },
+      { action: 'auth.login_failed', actor: { kind: 'anonymous' }, after: { reason: 'locked' } },
+    ];
+    const bad: AuditEntry[] = [
+      {
+        action: 'role.updated',
+        actor: { kind: 'user', id },
+        objectId: id,
+        // @ts-expect-error `permision` is not a field of role.updated
+        after: { permision: [] },
+      },
+      // @ts-expect-error role.updated is performed by a user only
+      { action: 'role.updated', actor: { kind: 'system' }, objectId: id },
+      // @ts-expect-error customer.clinical_viewed needs the customer id
+      { action: 'customer.clinical_viewed', actor: { kind: 'user', id } },
+      // @ts-expect-error the old library name is not a channel kind
+      {
+        action: 'channel.connected',
+        actor: { kind: 'user', id },
+        objectId: id,
+        after: { channelType: 'zca' },
+      },
+      // @ts-expect-error unknown action
+      { action: 'role.renamed', actor: { kind: 'user', id }, objectId: id },
+    ];
+    expect(ok.map((e) => sanitizeAuditEntry(e).action)).toEqual([
+      'role.updated',
+      'auth.login_failed',
+    ]);
+    for (const entry of bad) rejection(entry);
   });
 
   it.each([null, undefined, 'role.updated', 42, [], new Sensitive(SENTINELS.cookie)])(

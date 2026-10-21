@@ -29,6 +29,13 @@
       "when": 1792554963257,
       "tag": "0003_audit_outbox",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1792558957163,
+      "tag": "0004_audit_anonymous_actor",
+      "breakpoints": true
     }
   ]
 }

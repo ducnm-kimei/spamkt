@@ -1,15 +1,16 @@
 // Audit event contract (CLAUDE.md invariants 3, 7 and 8, tenant-data skill "Audit log"). A CLOSED
-// catalogue: every action names its object type and the only fields its before/after may hold.
-// Audit stores ids and codes, never business content (owner decision 1(a) on #89): no free text, no
-// URLs, headers or user-agent strings, no names, phone numbers, message content, cookies, tokens,
-// passwords or skin/health data. A field whose value is personal or free text is a CHANGED field:
-// it only records that it changed, as the fixed marker AUDIT_CHANGED. Its input must be that marker
-// or a Sensitive box, which is replaced by the marker without ever being revealed; a plain value is
-// rejected, so plaintext cannot slip through by mistake. Unknown actions, unknown fields and values
-// outside their bounded shape fail closed (AuditError AUDIT_ENTRY_INVALID, no input retained).
-// Channel: `channel.connect` stays ONE owner-only permission, but connect, QR rescan and removal are
-// three distinct stored actions (owner decision, 21/10, #83).
-// This file defines the contracts; each business operation records its event in its own task.
+// catalogue: per action its object type, whether the object id is required, the actor kinds allowed
+// and the only before/after fields. AuditEntry is derived from these schemas (z.input), so a
+// misspelt action, field or actor also fails at compile time. Audit stores ids and codes, never
+// business content (owner decision 1(a) on #89): no free text, URLs, headers, names, phone numbers,
+// message content, secrets or skin/health data. A personal or free-text field is CHANGED: stored only
+// as AUDIT_CHANGED; its input must be that marker or a Sensitive (never revealed), a plain value is
+// rejected. Anything else outside the contract fails closed (AUDIT_ENTRY_INVALID, no input kept).
+// Request context (IP, device, request id) is metadata: a malformed value is dropped, never fatal.
+// `channel.connect` is ONE owner-only permission; connect, QR rescan and removal are three actions
+// (owner decision, 21/10, #83). Each business operation records its event in its own task.
+import { isValidRequestId } from '@spamkt/logger';
+import { CHANNEL_KINDS, permissionGrantSchema } from '@spamkt/shared';
 import { z } from 'zod';
 import { Sensitive } from '../../platform/crypto/sensitive.js';
 
@@ -17,7 +18,6 @@ import { Sensitive } from '../../platform/crypto/sensitive.js';
 export const AUDIT_CHANGED = 'đã thay đổi';
 
 const CODE = /^[a-z][a-z0-9_]{0,62}$/;
-const PERMISSION_GRANT = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+:(own|assigned|branch|all)$/;
 const MAX_LIST = 200;
 
 // Field kinds: bounded shapes only. No kind accepts arbitrary text.
@@ -25,23 +25,36 @@ const code = z.string().regex(CODE);
 const uuid = z.uuid();
 const uuids = z.array(uuid).max(MAX_LIST);
 const count = z.number().int().min(0).max(2_147_483_647);
-/** `module.action:scope`, e.g. `chat.view:branch`. */
-const grants = z.array(z.string().regex(PERMISSION_GRANT)).max(MAX_LIST);
+/** `{ permission, scope }` from the shared catalogue: unknown permissions are rejected. */
+const grants = z.array(permissionGrantSchema).max(MAX_LIST);
 const changed = z.union([z.literal(AUDIT_CHANGED), z.custom<Sensitive<unknown>>(Sensitive.is)]);
 const flag = z.boolean();
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 
+// Actors. `anonymous` is an unauthenticated caller (failed login): no id, username or phone. No
+// action is performed by the Zalo gateway yet (audit_logs still allows 'gateway' for later).
+const userActor = z.strictObject({ kind: z.literal('user'), id: uuid });
+const systemActor = z.strictObject({ kind: z.literal('system'), id: uuid.optional() });
+const anonymousActor = z.strictObject({ kind: z.literal('anonymous') });
+type ActorSchema = typeof userActor | typeof systemActor | typeof anonymousActor;
+export type AuditActor = z.input<ActorSchema>;
+const BY_USER = [userActor] as const;
+const REQUIRED = uuid; // object id when the action targets an object
+const OPTIONAL = uuid.optional(); // only where none may be known (failed login)
+
+type Actors = readonly [ActorSchema, ...ActorSchema[]];
+type IdSchema = typeof REQUIRED | typeof OPTIONAL;
 type Fields = Record<string, z.ZodType>;
-interface ActionDefinition {
-  readonly objectType: string;
-  readonly fields: Fields;
-}
-const define = (objectType: string, fields: Fields = {}): ActionDefinition =>
-  Object.freeze({ objectType, fields: Object.freeze(fields) });
+const define = <const A extends Actors, O extends IdSchema, F extends Fields>(
+  objectType: string,
+  actors: A,
+  objectId: O,
+  fields = {} as F,
+) => Object.freeze({ objectType, actors, objectId, fields: Object.freeze(fields) });
 
 const roleFields = { name: changed, permissions: grants };
 const assignmentFields = { roleId: uuid, branchId: uuid };
-const channelFields = { branchId: uuid, channelType: z.enum(['zca', 'zalo_oa']) };
+const channelFields = { branchId: uuid, channelType: z.enum(CHANNEL_KINDS) };
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
@@ -57,62 +70,92 @@ const campaignFields = {
 
 /** Every auditable action. Names are dotted lowercase codes (audit_logs_action_format). */
 export const AUDIT_ACTIONS = Object.freeze({
-  'auth.login_succeeded': define('user', { method: z.enum(['password']) }),
-  'auth.login_failed': define('user', {
+  // objectId: the user who logged in.
+  'auth.login_succeeded': define('user', BY_USER, REQUIRED, { method: z.enum(['password']) }),
+  // Standalone only (AuditWriter.recordStandalone): objectId is the matched user's id, if any.
+  'auth.login_failed': define('user', [anonymousActor], OPTIONAL, {
     method: z.enum(['password']),
     reason: z.enum(['invalid_credentials', 'locked', 'disabled', 'unknown_user']),
   }),
-  'role.created': define('role', roleFields),
-  'role.updated': define('role', roleFields),
-  'role.deleted': define('role', roleFields),
-  'user_role.assigned': define('user', assignmentFields),
-  'user_role.revoked': define('user', assignmentFields),
-  'channel.connected': define('channel_account', channelFields),
-  'channel.rescanned': define('channel_account', channelFields),
-  'channel.removed': define('channel_account', channelFields),
+  'role.created': define('role', BY_USER, REQUIRED, roleFields),
+  'role.updated': define('role', BY_USER, REQUIRED, roleFields),
+  'role.deleted': define('role', BY_USER, REQUIRED, roleFields),
+  // objectId: the user whose role changed.
+  'user_role.assigned': define('user', BY_USER, REQUIRED, assignmentFields),
+  'user_role.revoked': define('user', BY_USER, REQUIRED, assignmentFields),
+  'channel.connected': define('channel_account', BY_USER, REQUIRED, channelFields),
+  'channel.rescanned': define('channel_account', BY_USER, REQUIRED, channelFields),
+  'channel.removed': define('channel_account', BY_USER, REQUIRED, channelFields),
   /** One event per view of skin/health data; `sections` names what was shown, never its content. */
-  'customer.clinical_viewed': define('customer', { sections: z.array(code).max(MAX_LIST) }),
-  'customer.phone_viewed': define('customer'),
-  'customer.exported': define('customer_export', {
+  'customer.clinical_viewed': define('customer', BY_USER, REQUIRED, {
+    sections: z.array(code).max(MAX_LIST),
+  }),
+  'customer.phone_viewed': define('customer', BY_USER, REQUIRED),
+  // objectId: the export job; its scope is in branchIds/fields.
+  'customer.exported': define('customer_export', BY_USER, REQUIRED, {
     format: z.enum(['csv', 'xlsx']),
     rowCount: count,
     branchIds: uuids,
     fields: z.array(code).max(MAX_LIST),
     fullPhone: flag,
   }),
-  'conversation.deleted': define('conversation', { branchId: uuid, channelAccountId: uuid }),
-  'campaign.created': define('campaign', campaignFields),
-  'campaign.approved': define('campaign'),
-  'campaign.stopped': define('campaign', { reason: z.enum(['manual', 'error_rate', 'completed']) }),
-  'campaign.config_changed': define('campaign', campaignFields),
-  'tenant.settings_changed': define('tenant', {
+  'conversation.deleted': define('conversation', BY_USER, REQUIRED, {
+    branchId: uuid,
+    channelAccountId: uuid,
+  }),
+  'campaign.created': define('campaign', BY_USER, REQUIRED, campaignFields),
+  'campaign.approved': define('campaign', BY_USER, REQUIRED),
+  // The system stops a campaign itself when its error rate passes the threshold (invariant 6).
+  'campaign.stopped': define('campaign', [userActor, systemActor], REQUIRED, {
+    reason: z.enum(['manual', 'error_rate', 'completed']),
+  }),
+  'campaign.config_changed': define('campaign', BY_USER, REQUIRED, campaignFields),
+  // objectId: the tenant itself.
+  'tenant.settings_changed': define('tenant', BY_USER, REQUIRED, {
     lockScreenPrivacy: flag,
     autoApproveBookings: flag,
     displayName: changed,
     settingKeys: z.array(code).max(MAX_LIST),
   }),
-} as const satisfies Record<string, ActionDefinition>);
+});
 
 export type AuditAction = keyof typeof AUDIT_ACTIONS;
 export const AUDIT_ACTION_NAMES = Object.freeze(
   Object.keys(AUDIT_ACTIONS),
 ) as readonly AuditAction[];
 
-/** Who acted: a user (id required), the system (jobs, campaigns) or the Zalo gateway. */
-export type AuditActor =
-  { kind: 'user'; id: string } | { kind: 'system'; id?: string } | { kind: 'gateway'; id?: string };
-
-export interface AuditEntry {
-  action: AuditAction;
-  actor: AuditActor;
-  /** Id of the object acted on; the object type comes from the action. */
-  objectId?: string;
-  /** Allowlisted fields of the action only; for a non-change event `after` holds its details. */
-  before?: Record<string, unknown>;
-  after?: Record<string, unknown>;
-  /** Request context: stored on the audit row only, never put in the outbox payload. */
-  context?: { ip?: string; device?: 'desktop' | 'mobile' | 'tablet' | 'other'; requestId?: string };
+const DEVICES = ['desktop', 'mobile', 'tablet', 'other'] as const;
+/** Request context: stored on the audit row only, never put in the outbox payload. */
+export interface AuditContext {
+  ip?: string;
+  device?: (typeof DEVICES)[number];
+  /** As the API accepts it (X-Request-Id): the logger's own validator. */
+  requestId?: string;
 }
+
+const entrySchemaOf = <N extends string, D extends ReturnType<typeof define>>(action: N, d: D) => {
+  const fields = d.fields as D['fields'];
+  const values = z.strictObject(fields).partial().optional();
+  return z.strictObject({
+    action: z.literal(action),
+    actor: z.union(d.actors as D['actors']),
+    objectId: d.objectId as D['objectId'],
+    before: values,
+    after: values,
+    context: z.custom<AuditContext>(() => true).optional(), // parsed leniently by contextOf
+  });
+};
+type EntrySchemas = {
+  [N in AuditAction]: ReturnType<typeof entrySchemaOf<N, (typeof AUDIT_ACTIONS)[N]>>;
+};
+/** One entry per action: action, actor kinds, objectId and fields checked at compile time. */
+export type AuditEntryOf<N extends AuditAction> = z.input<EntrySchemas[N]>;
+export type AuditEntry = { [N in AuditAction]: AuditEntryOf<N> }[AuditAction];
+
+// Built once per action: strict objects reject unknown fields at every level.
+const entrySchemas = new Map<string, z.ZodType>(
+  Object.entries(AUDIT_ACTIONS).map(([action, d]) => [action, entrySchemaOf(action, d)]),
+);
 
 /** The validated entry, every CHANGED field already replaced by AUDIT_CHANGED (JSON-safe). */
 export interface SanitizedAuditEntry {
@@ -144,34 +187,25 @@ export class AuditError extends Error {
   }
 }
 
-const actorSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('user'), id: uuid }),
-  z.strictObject({ kind: z.literal('system'), id: uuid.optional() }),
-  z.strictObject({ kind: z.literal('gateway'), id: uuid.optional() }),
-]);
-const contextSchema = z.strictObject({
-  ip: z.union([z.ipv4(), z.ipv6()]).optional(),
-  device: z.enum(['desktop', 'mobile', 'tablet', 'other']).optional(),
-  requestId: uuid.optional(),
-});
+const ip = z.union([z.ipv4(), z.ipv6()]);
+/** A valid IP, an IPv6 zone (`fe80::1%eth0`, which inet cannot store) stripped; else null. */
+function ipOf(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const zoned = /^([0-9a-f:.]+)%[\w.-]{1,64}$/i.exec(value)?.[1];
+  const bare = zoned ?? value;
+  return (zoned ? z.ipv6() : ip).safeParse(bare).success ? bare : null;
+}
 
-// Built once per action: strict objects reject unknown fields at every level.
-const entrySchemas = new Map(
-  Object.entries(AUDIT_ACTIONS).map(([action, { fields }]) => {
-    const values = z.strictObject(fields).partial().optional();
-    return [
-      action,
-      z.strictObject({
-        action: z.literal(action),
-        actor: actorSchema,
-        objectId: uuid.optional(),
-        before: values,
-        after: values,
-        context: contextSchema.optional(),
-      }),
-    ] as const;
-  }),
-);
+/** Keeps each well-formed context field and drops the rest: metadata never fails an audit. */
+function contextOf(raw: unknown): SanitizedAuditEntry['context'] {
+  const c = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+  const { device, requestId } = c;
+  return {
+    ip: ipOf(c.ip),
+    device: (DEVICES as readonly unknown[]).includes(device) ? (device as string) : null,
+    requestId: isValidRequestId(requestId) ? requestId : null,
+  };
+}
 
 /** Sensitive boxes become the marker; nothing is revealed or coerced. */
 const mask = (values: Record<string, unknown> | undefined) =>
@@ -190,19 +224,21 @@ export function sanitizeAuditEntry(entry: unknown): SanitizedAuditEntry {
       : undefined;
   const parsed = schema?.safeParse(entry);
   if (!parsed?.success) throw new AuditError('AUDIT_ENTRY_INVALID');
-  const { data } = parsed;
-  const name = data.action as AuditAction;
+  const data = parsed.data as {
+    action: AuditAction;
+    actor: { kind: AuditActor['kind']; id?: string };
+    objectId?: string;
+    before?: Record<string, unknown>;
+    after?: Record<string, unknown>;
+    context?: unknown;
+  };
   return {
-    action: name,
-    objectType: AUDIT_ACTIONS[name].objectType,
+    action: data.action,
+    objectType: AUDIT_ACTIONS[data.action].objectType,
     actor: { kind: data.actor.kind, id: data.actor.id ?? null },
     objectId: data.objectId ?? null,
     before: mask(data.before),
     after: mask(data.after),
-    context: {
-      ip: data.context?.ip ?? null,
-      device: data.context?.device ?? null,
-      requestId: data.context?.requestId ?? null,
-    },
+    context: contextOf(data.context),
   };
 }

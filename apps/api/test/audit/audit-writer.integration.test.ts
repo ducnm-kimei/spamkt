@@ -55,8 +55,11 @@ const roleUpdated = (objectId = realV7()) => ({
   action: 'role.updated' as const,
   actor: { kind: 'user' as const, id: realV7() },
   objectId,
-  before: { permissions: ['chat.view:own'] },
-  after: { permissions: ['chat.view:branch'], name: AUDIT_CHANGED },
+  before: { permissions: [{ permission: 'chat.view' as const, scope: 'own' as const }] },
+  after: {
+    permissions: [{ permission: 'chat.view' as const, scope: 'branch' as const }],
+    name: AUDIT_CHANGED as typeof AUDIT_CHANGED,
+  },
   context: { ip: '203.0.113.7', device: 'desktop' as const, requestId: realV7() },
 });
 
@@ -259,15 +262,44 @@ describe('AuditWriter.record (S0-07b)', () => {
       expect(spy.calls).toEqual([]);
     });
 
-    it('rejects an invalid entry before any query', async () => {
+    it('an invalid entry aborts the caller transaction: catching AuditError cannot commit the business change', async () => {
+      const tenant = await newTenant();
       const spy = spyClientQueries();
-      const error = await withTenant(tenantA, (tx) =>
-        failureOf(() => writer.record(tx, { action: 'role.renamed' } as never)),
+      let branchId = '';
+      let caught: unknown;
+      const error = await failureOf(() =>
+        withTenant(tenant, async (tx) => {
+          branchId = (await addBranch(tx, tenant))[0]!.id;
+          caught = await failureOf(() =>
+            writer.record(tx, { ...roleUpdated(), objectId: undefined } as never),
+          );
+          // The caller swallows the AuditError and tries to carry on and commit.
+        }),
       );
       const sent = spy.calls.filter((call) => call.text.includes('outbox_events'));
       spy.restore();
-      expect(error).toMatchObject({ code: 'AUDIT_ENTRY_INVALID' });
+      expect(caught).toMatchObject({ code: 'AUDIT_ENTRY_INVALID' });
+      expect(error).toBeInstanceOf(DbAccessError);
+      expect((error as DbAccessError).code).toBe('TX_ABORTED');
       expect(sent).toEqual([]);
+      const counts = await withTenant(tenant, async (tx) => ({
+        branches: (await tx.select().from(schema.branches).where(eq(schema.branches.id, branchId)))
+          .length,
+        audits: (await tx.select().from(schema.auditLogs)).length,
+      }));
+      expect(counts).toEqual({ branches: 0, audits: 0 });
+    });
+
+    it('rejects a standalone-only action in record, aborting the transaction', async () => {
+      const error = await failureOf(() =>
+        withTenant(tenantA, (tx) =>
+          writer.record(tx, {
+            action: 'auth.login_failed',
+            actor: { kind: 'anonymous' },
+          } as never),
+        ),
+      );
+      expect(error).toMatchObject({ code: 'AUDIT_ENTRY_INVALID' });
     });
   });
 
@@ -294,6 +326,7 @@ describe('AuditWriter.record (S0-07b)', () => {
 
   describe('sensitive values', () => {
     it('stores Sensitive changes only as the marker, in neither table, error nor process output', async () => {
+      const userId = realV7();
       const tenant = await newTenant();
       const written: string[] = [];
       for (const stream of [process.stdout, process.stderr]) {
@@ -310,7 +343,7 @@ describe('AuditWriter.record (S0-07b)', () => {
       await withTenant(tenant, async (tx) => {
         await writer.record(tx, {
           action: 'campaign.config_changed',
-          actor: { kind: 'system' },
+          actor: { kind: 'user', id: userId },
           objectId: realV7(),
           before: { template: message, name: clinical, audience: phone },
           after: { template: AUDIT_CHANGED, name: token, audience: password, hourlyLimit: 20 },
@@ -321,19 +354,23 @@ describe('AuditWriter.record (S0-07b)', () => {
           objectId: tenant,
           after: { displayName: cookie, lockScreenPrivacy: true },
         });
-        // Plaintext where only ids/codes or the marker are allowed: rejected, nothing stored.
-        for (const value of SENTINELS) {
-          errors.push(
-            await failureOf(() =>
+      });
+      // Plaintext where only ids/codes or the marker are allowed: rejected (each aborts its own
+      // transaction), nothing stored.
+      for (const value of SENTINELS) {
+        errors.push(
+          await failureOf(() =>
+            withTenant(tenant, (tx) =>
               writer.record(tx, {
                 action: 'tenant.settings_changed',
-                actor: { kind: 'user', id: realV7() },
-                after: { displayName: value, settingKeys: [value] },
+                actor: { kind: 'user', id: userId },
+                objectId: tenant,
+                after: { displayName: value as never, settingKeys: [value] },
               }),
             ),
-          );
-        }
-      });
+          ),
+        );
+      }
       vi.restoreAllMocks();
       const text = await dump(tenant);
       expect(text.match(new RegExp(AUDIT_CHANGED, 'g'))?.length).toBe(2 * 6 + 2); // both tables
@@ -346,16 +383,23 @@ describe('AuditWriter.record (S0-07b)', () => {
   describe('action catalogue', () => {
     it('stores every action with its own event type, action and object type', async () => {
       const tenant = await newTenant();
+      const actor = { kind: 'user' as const, id: realV7() };
       const recorded = await withTenant(tenant, async (tx) => {
         const out: { action: string; id: string }[] = [];
         for (const action of AUDIT_ACTION_NAMES) {
-          out.push({
-            action,
-            id: (await writer.record(tx, { action, actor: { kind: 'gateway' } })).id,
-          });
+          if (action === 'auth.login_failed') continue; // standalone only
+          const entry = { action, actor, objectId: realV7() } as Parameters<
+            typeof writer.record
+          >[1];
+          out.push({ action, id: (await writer.record(tx, entry)).id });
         }
         return out;
       });
+      const failed = await writer.recordStandalone(tenant, {
+        action: 'auth.login_failed',
+        actor: { kind: 'anonymous' },
+      });
+      recorded.push({ action: 'auth.login_failed', id: failed.id });
       const rows = await withTenant(tenant, async (tx) => {
         const { rows: r } = await tx.execute<{ id: string; event_type: string; action: string }>(
           sql`SELECT a.id, o.event_type, a.action FROM audit_logs a
@@ -368,6 +412,59 @@ describe('AuditWriter.record (S0-07b)', () => {
         expect(rows).toContainEqual({ id, event_type: `audit.${action}`, action });
       }
       expect(new Set(rows.map((r) => r.action)).size).toBe(AUDIT_ACTION_NAMES.length);
+    });
+  });
+
+  describe('recordStandalone (failure-path events)', () => {
+    it('commits a failed login although the failed operation rolls back', async () => {
+      const tenant = await newTenant();
+      let branchId = '';
+      const failure = new Error('invalid credentials');
+      let event: { id: string } | undefined;
+      try {
+        await withTenant(tenant, async (tx) => {
+          branchId = (await addBranch(tx, tenant))[0]!.id; // stands for the login attempt's writes
+          throw failure;
+        });
+      } catch (error) {
+        expect(error).toBe(failure);
+        event = await writer.recordStandalone(tenant, {
+          action: 'auth.login_failed',
+          actor: { kind: 'anonymous' },
+          after: { method: 'password', reason: 'unknown_user' },
+          context: { ip: 'fe80::1%eth0', requestId: '11111111-1111-1111-1111-111111111111' },
+        });
+      }
+      const { events, audits, branches } = await stored(tenant, event!.id, branchId);
+      expect(branches).toEqual([]);
+      expect(events).toHaveLength(1);
+      expect(audits).toEqual([
+        expect.objectContaining({
+          actorKind: 'anonymous',
+          actorId: null,
+          objectId: null,
+          action: 'auth.login_failed',
+          after: { method: 'password', reason: 'unknown_user' },
+          ip: 'fe80::1',
+          requestId: '11111111-1111-1111-1111-111111111111',
+        }),
+      ]);
+    });
+
+    it('accepts failure-path actions only, and refuses to nest in an open transaction', async () => {
+      const notStandalone = await failureOf(() =>
+        writer.recordStandalone(tenantA, roleUpdated() as never),
+      );
+      expect(notStandalone).toMatchObject({ code: 'AUDIT_ENTRY_INVALID' });
+      const nested = await failureOf(() =>
+        withTenant(tenantA, () =>
+          writer.recordStandalone(tenantA, {
+            action: 'auth.login_failed',
+            actor: { kind: 'anonymous' },
+          }),
+        ),
+      );
+      expect(nested).toMatchObject({ code: 'TX_NESTED' });
     });
   });
 });
