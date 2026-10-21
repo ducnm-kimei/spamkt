@@ -12,7 +12,10 @@
 //    tagged encoding) and resolves with `deadLetter` set. The caller continues (no restart loop).
 // 6. An event naming another tenant or account than this writer is a configuration fault, not a bad
 //    payload: it rejects with `scope_mismatch` and nothing of it is written to either stream (the
-//    other tenant's data is never stored under this scope, invariant 1). Like `unavailable` it is
+//    other tenant's data is never stored under this scope, invariant 1). This is checked first, on
+//    the event as given, so a foreign event that is also malformed is rejected, not dead-lettered;
+//    only an event whose tenantId/channelAccountId cannot be read as a string (no foreign tenant
+//    identifiable) can reach the dead-letter path. Like `unavailable` it is
 //    sticky. The child exits with that code; the supervisor logs and alerts and does not restart
 //    the account as if the fault were transient (a restart would only hit it again).
 //
@@ -331,7 +334,10 @@ export class EventStreamWriter {
     return this.append(
       'event',
       event,
-      () => rawRef(raw),
+      () => {
+        this.checkScope(event); // before any dead-letter path (contract item 6)
+        return rawRef(raw);
+      },
       (ref) => {
         let parsed: ReturnType<typeof inboundEventSchema.safeParse> | null = null;
         try {
@@ -356,6 +362,34 @@ export class EventStreamWriter {
         return ['event_type', parsed.data.type, ...ref, 'payload', toJson(data)];
       },
     );
+  }
+
+  /**
+   * Best-effort scope check on the event as given, run before the raw reference or the schema can
+   * dead-letter it: a readable string `tenantId`/`channelAccountId` that differs from the writer
+   * (case-insensitive) rejects with `scope_mismatch`, so a foreign event that is also malformed is
+   * never stored under this scope. A value that cannot be read (throwing getter, revoked Proxy,
+   * non-object event) or is not a string identifies no tenant: the event goes on to the normal
+   * checks (dead-letter as `invalid_event` if it fails them).
+   */
+  private checkScope(event: unknown): void {
+    const read = (name: 'tenantId' | 'channelAccountId'): string | null => {
+      try {
+        const value: unknown = (event as Record<string, unknown>)[name];
+        return typeof value === 'string' ? value.toLowerCase() : null;
+      } catch {
+        return null; // cannot tell
+      }
+    };
+    const { tenantId, channelAccountId } = this.scope;
+    const foreignTenant = read('tenantId');
+    const foreignAccount = read('channelAccountId');
+    if (
+      (foreignTenant !== null && foreignTenant !== tenantId) ||
+      (foreignAccount !== null && foreignAccount !== channelAccountId)
+    ) {
+      throw new StreamWriteError('scope_mismatch', 'event scope differs from the writer');
+    }
   }
 
   /** Stops accepting; resolves once every accepted append settled. Leaves Redis connected. */

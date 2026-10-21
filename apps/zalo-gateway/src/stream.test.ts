@@ -250,6 +250,69 @@ describe('EventStreamWriter records', () => {
     },
   );
 
+  it.each([
+    ['another tenant and a malformed raw ref', { tenantId: OTHER_TENANT }, {}],
+    [
+      'another account and a schema failure',
+      { channelAccountId: OTHER_TENANT, threadId: undefined },
+      null,
+    ],
+    [
+      'another tenant in upper case and an unknown type',
+      { tenantId: OTHER_TENANT.toUpperCase(), type: 'reaction' },
+      null,
+    ],
+    ['a tenantId that is not a UUID', { tenantId: 'tenant-1' }, null],
+  ])(
+    'rejects an event for %s as scope_mismatch before any dead-letter path',
+    async (_name, overrides, raw) => {
+      const { fake, writer } = setup();
+      const foreign = event({ ...overrides, text: SECRET });
+      let promise: Promise<StreamEntryRef> | undefined;
+      expect(
+        () => (promise = writer.appendEvent(foreign, raw as unknown as StreamEntryRef | null)),
+      ).not.toThrow();
+      const err = await promise!.catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(StreamWriteError);
+      expect(err).toMatchObject({ code: 'scope_mismatch' });
+      expect((err as Error).message).not.toContain(SECRET);
+      expect(fake.calls).toBe(0);
+      expect(fake.entries).toHaveLength(0);
+      expect(writer.accepting).toBe(false);
+    },
+  );
+
+  it('dead-letters an own-scope event that fails the schema', async () => {
+    const { fake, writer } = setup();
+    const ref = await writer.appendEvent(event({ threadId: undefined }), null);
+    expect(ref.deadLetter).toBe('invalid_event');
+    expect(fake.entries.map((e) => e.key)).toEqual([DEAD_LETTER_STREAM]);
+    expect(toMap(fake.entries[0]!.fields)).toMatchObject({
+      tenant_id: scope.tenantId,
+      channel_account_id: scope.channelAccountId,
+      error_code: 'invalid_event',
+    });
+    expect(writer.accepting).toBe(true);
+  });
+
+  it('dead-letters an event whose scope cannot be read (cannot tell, no foreign tenant)', async () => {
+    const { fake, writer } = setup();
+    const unreadable = Object.defineProperty(event(), 'tenantId', {
+      enumerable: true,
+      get: () => {
+        throw new Error(SECRET);
+      },
+    });
+    const ref = await writer.appendEvent(unreadable, null);
+    expect(ref.deadLetter).toBe('invalid_event');
+    expect(fake.entries.map((e) => e.key)).toEqual([DEAD_LETTER_STREAM]);
+    expect(JSON.parse(toMap(fake.entries[0]!.fields).payload!)).toMatchObject({
+      tenantId: { $type: 'unreadable' },
+    });
+    expect(fake.entries[0]!.fields.join(' ')).not.toContain(SECRET);
+    expect(writer.accepting).toBe(true);
+  });
+
   it('lets appends accepted before a scope_mismatch finish', async () => {
     const { fake, writer } = setup();
     const before = writer.appendRaw({ msgId: '7001' });
@@ -266,7 +329,7 @@ describe('EventStreamWriter records', () => {
   it.each([
     ['a missing threadId', { threadId: undefined }],
     ['an unknown type', { type: 'reaction' }],
-    ['a tenantId that is not a UUID', { tenantId: 'tenant-1' }],
+    ['a tenantId that is not a string', { tenantId: 42 }],
   ])('dead-letters an event with %s as invalid_event, code only', async (_name, overrides) => {
     const { fake, writer } = setup();
     const ref = await writer.appendEvent(event(overrides), null);
