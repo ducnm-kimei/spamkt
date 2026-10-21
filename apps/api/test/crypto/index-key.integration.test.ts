@@ -302,6 +302,110 @@ describe('only encrypt and initialize create the root', () => {
   });
 });
 
+describe('cost of encrypt (one query, one master fetch)', () => {
+  /** Runs encrypt on `id`, returning the SQL statements it sent and its KeyProvider call counts. */
+  async function traced(id: string, provider = providerWith(MASTER_1), keys = repo) {
+    const calls = {
+      currentVersion: vi.spyOn(provider, 'currentVersion'),
+      fingerprint: vi.spyOn(provider, 'fingerprint'),
+      masterKey: vi.spyOn(provider, 'masterKey'),
+    };
+    const svc = new CryptoService(provider, keys);
+    const statements: string[] = [];
+    await withTenant(id, async (tx) => {
+      // The connection under this transaction's Drizzle session (withTenant's guarded client).
+      type Client = { query: (q: string | { text: string }) => unknown };
+      const { client } = (tx as unknown as { session: { client: Client } }).session;
+      const spy = vi.spyOn(client, 'query');
+      try {
+        await svc.encrypt(tx, id, ROW, new Sensitive(Buffer.from('x')));
+      } finally {
+        for (const [q] of spy.mock.calls) {
+          statements.push(typeof q === 'string' ? q : q.text);
+        }
+        spy.mockRestore();
+      }
+    });
+    const counts = Object.fromEntries(
+      Object.entries(calls).map(([name, call]) => [name, call.mock.calls.length]),
+    );
+    return { statements, counts };
+  }
+
+  it('steady state: one key query (tenant check + latestVersion), no index-key query', async () => {
+    const id = await createTenant();
+    await initialize(v1, id);
+    const spied = new TenantKeyRepository();
+    const others = (['findIndexKey', 'createIndexKey', 'lockTenant', 'appendVersion'] as const).map(
+      (name) => vi.spyOn(spied, name),
+    );
+    const { statements, counts } = await traced(id, providerWith(MASTER_1), spied);
+    expect(statements).toHaveLength(2);
+    expect(statements[0]).toContain("current_setting('app.tenant_id')");
+    expect(statements[1]).toMatch(/from "tenant_encryption_keys"/);
+    // tenant_index_keys appears only inside latestVersion's EXISTS, never as its own statement.
+    expect(statements.filter((q) => /^\s*select[^(]*from "tenant_index_keys"/i.test(q))).toEqual(
+      [],
+    );
+    for (const other of others) expect(other).not.toHaveBeenCalled();
+    expect(counts).toEqual({ currentVersion: 1, fingerprint: 1, masterKey: 1 });
+  });
+
+  it('a DEK without a root: the root is created, with one fetch of each provider value', async () => {
+    const id = await createTenant();
+    await rotate(v1, id); // pre-e3 data: a DEK but no root
+    const { counts } = await traced(id);
+    expect(counts).toEqual({ currentVersion: 1, fingerprint: 1, masterKey: 1 });
+    expect((await indexKeyOf(id))!.masterKeyVersion).toBe(1);
+    expect(await deks(id)).toEqual([[1, 1]]);
+    expect(await index(v1, id)).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('a master upgrade with no root: one fetch serves the new DEK and the new root', async () => {
+    const id = await createTenant();
+    await rotate(v1, id);
+    const ring = keyringFile({ '1': b64(MASTER_1) });
+    const { counts } = await traced(id, providerWith(MASTER_2, 2, ring));
+    expect(counts).toEqual({ currentVersion: 1, fingerprint: 1, masterKey: 1 });
+    expect(await deks(id)).toEqual([
+      [1, 1],
+      [2, 2],
+    ]);
+    expect((await indexKeyOf(id))!.masterKeyVersion).toBe(2);
+  });
+});
+
+describe('4(a) for the index root', () => {
+  it('an older-master process never stores the root; a current-master process then does', async () => {
+    const id = await createTenant();
+    const ring = keyringFile({ '1': b64(MASTER_1) });
+    const v2 = serviceWith(MASTER_2, 2, ring);
+    expect(await rotate(v2, id)).toBe(1); // DEK v1 under master 2, no root
+    // A process whose current master is 1 while its keyring still holds 2.
+    const provider = providerWith(MASTER_2, 2, ring);
+    vi.spyOn(provider, 'currentVersion').mockReturnValue(1);
+    const older = new CryptoService(provider, repo);
+    await expectCode(() => encrypt(older, id), 'CRYPTO_MASTER_KEY_UNKNOWN');
+    await expectCode(() => initialize(older, id), 'CRYPTO_MASTER_KEY_UNKNOWN');
+    // Under the lock too: a stale "no DEK" read reaches createIndexKey through the 'create' path.
+    const stale = new TenantKeyRepository();
+    vi.spyOn(stale, 'latestVersion').mockResolvedValueOnce(undefined);
+    const create = vi.spyOn(stale, 'createIndexKey');
+    await expectCode(
+      () => initialize(new CryptoService(provider, stale), id),
+      'CRYPTO_MASTER_KEY_UNKNOWN',
+    );
+    expect(create).toHaveBeenCalledOnce();
+    expect(await indexKeyOf(id)).toBeUndefined();
+    expect(await deks(id)).toEqual([[1, 2]]);
+
+    await encrypt(v2, id);
+    expect((await indexKeyOf(id))!.masterKeyVersion).toBe(2);
+    expect(await deks(id)).toEqual([[1, 2]]);
+    expect(await index(v2, id)).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
 describe('master-key faults', () => {
   it('a missing historical master is CRYPTO_MASTER_KEY_UNKNOWN and creates no replacement', async () => {
     const id = await createTenant();
@@ -465,7 +569,6 @@ describe('initialize never appends once a DEK exists', () => {
     expect(await initialize(v2, id)).toBe(3);
     const stale = new TenantKeyRepository();
     vi.spyOn(stale, 'latestVersion').mockResolvedValueOnce(undefined);
-    vi.spyOn(stale, 'findIndexKey').mockResolvedValueOnce(undefined);
     const unwraps = vi.spyOn(stale, 'findVersion');
     const svc = serviceWith(MASTER_2, 2, keyringFile({ '1': b64(MASTER_1) }), stale);
     expect(await initialize(svc, id)).toBe(3);

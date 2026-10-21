@@ -105,7 +105,7 @@ Trước khi bỏ bất kỳ version nào khỏi keyring (chỉ trong dự án b
 
 ## 7. Khóa blind index (S0-06e3)
 
-- Chỉ `encrypt` và `initialize` tạo khóa gốc (bọc bằng master hiện tại, binding `tenant_index_keys.wrapped_index_key_enc:<tenant>`); `rotate`, `decrypt`, `blindIndex` không bao giờ tạo. Khóa được bọc **trước** khi lấy lock của tenant; có tiến trình khác tạo trước thì bỏ bản của mình.
+- Chỉ `encrypt` và `initialize` tạo khóa gốc (bọc bằng master hiện tại, binding `tenant_index_keys.wrapped_index_key_enc:<tenant>`); `rotate`, `decrypt`, `blindIndex` không bao giờ tạo. Khóa được bọc **trước** khi lấy lock của tenant; có tiến trình khác tạo trước thì bỏ bản của mình. Không bao giờ bọc bằng master cũ hơn master của DEK mới nhất (4a): `CRYPTO_MASTER_KEY_UNKNOWN`, không lưu gì (kiểm trước khi bọc và lại dưới lock).
 - `blindIndex` chỉ đọc (chạy được trong `READ ONLY`): tenant chưa có khóa gốc → `null` ("không khớp"); thiếu master trong keyring → `CRYPTO_MASTER_KEY_UNKNOWN`, không bao giờ `null`; khóa gốc hỏng → `CRYPTO_INDEX_KEY_UNWRAP_FAILED`.
 - Khóa HMAC = HKDF-SHA256(khóa gốc, salt = UUID tenant, info = `spamkt-blind-index-v2` NUL mục đích). Xoay DEK và đổi master key (mục 3, giữ master cũ trong keyring) không đổi token.
 - `initialize` (S0-09 gọi khi tạo tenant) không bao giờ thêm DEK khi tenant đã có DEK, kể cả khi tiến trình khác (master cũ hơn hay mới hơn) vừa tạo v1 trong lúc nó chờ lock.

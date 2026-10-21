@@ -251,6 +251,37 @@ describe('index keys: own tenant', () => {
     expect(await storedKeyOf(a)).toBeUndefined();
   });
 
+  it('never stores a key under a master older than the newest DEK (4a), checked under the lock', async () => {
+    const a = await createTenant('Spa A');
+    const dek = (masterKeyVersion: number) => async () => ({
+      masterKeyVersion,
+      masterKeyKcv: KCV,
+      wrappedDek: randomBytes(60),
+      dekKcv: KCV,
+    });
+    await withTenant(a, (tx) => repo.appendVersion(tx, a, dek(1)));
+    await withTenant(a, (tx) => repo.appendVersion(tx, a, dek(2)));
+    expect(await withTenant(a, (tx) => repo.latestVersion(tx, a))).toMatchObject({
+      keyVersion: 2,
+      hasIndexKey: false,
+    });
+    const error = await failureOf(() =>
+      withTenant(a, (tx) => repo.createIndexKey(tx, a, material())),
+    );
+    expect(error).toBeInstanceOf(TenantKeyError);
+    expect(error).toMatchObject({ code: 'TENANT_KEY_MASTER_OUTDATED' });
+    expect(await storedKeyOf(a)).toBeUndefined();
+    const newer = { ...material(), masterKeyVersion: 2 };
+    const { created: stored } = await withTenant(a, (tx) => repo.createIndexKey(tx, a, newer));
+    expect(stored).toBe(true);
+    expect(await withTenant(a, (tx) => repo.latestVersion(tx, a))).toMatchObject({
+      hasIndexKey: true,
+    });
+    // An existing key still wins over any material, whatever its master version.
+    const kept = await withTenant(a, (tx) => repo.createIndexKey(tx, a, material()));
+    expect(kept).toMatchObject({ created: false, key: { masterKeyVersion: 2 } });
+  });
+
   it('enforces one key per tenant and valid columns (constraints)', async () => {
     const a = await tenantWithIndexKey('Spa A');
     const b = await createTenant('Spa B');
@@ -325,6 +356,8 @@ describe('index keys: tenant A cannot touch tenant B', () => {
     const calls: Array<(tx: Tx) => Promise<unknown>> = [
       (tx) => repo.findIndexKey(tx, b),
       (tx) => repo.createIndexKey(tx, b, material()),
+      // The tenant is checked before the material: wrong tenant + invalid material is a mismatch.
+      (tx) => repo.createIndexKey(tx, b, { ...material(), masterKeyVersion: 0 }),
       (tx) => repo.findIndexKey(tx, 'not-a-uuid'),
     ];
     for (const call of calls) {
