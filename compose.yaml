@@ -99,6 +99,7 @@ services:
       CRYPTO_MASTER_KEY: ${CRYPTO_MASTER_KEY:-}
       CRYPTO_MASTER_KEY_FILE: ${CRYPTO_MASTER_KEY_FILE:-}
       CRYPTO_MASTER_KEY_VERSION: ${CRYPTO_MASTER_KEY_VERSION:-1}
+      CRYPTO_MASTER_KEYRING_FILE: ${CRYPTO_MASTER_KEYRING_FILE:-}
     volumes:
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages
