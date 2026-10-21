@@ -20,6 +20,9 @@
 // ApiConfig down; loading process.env a second time in the same process is unsupported (a dev/test
 // process would then fall back to the dev key, and production never had an inline key to lose).
 // LOG_LEVEL: fatal | error | warn | info | debug | trace | silent (any case; default info).
+// APP_ROLE: api (default: the HTTP server) | worker (no HTTP port: the outbox relay and the registered
+// BullMQ processors, S0-08c). A worker also needs the spa_relay credentials (DB_RELAY_USER,
+// DB_RELAY_PASSWORD), validated here with the rest; only the Compose worker and tools receive them.
 // REDIS_HOST (dev/test default redis; required in production), REDIS_PORT (default 6379),
 // REDIS_USERNAME (optional ACL user; needs REDIS_PASSWORD), REDIS_PASSWORD (optional; kept as a
 // function like DB_PASSWORD), REDIS_TLS (true | false, default false; true verifies the server
@@ -37,13 +40,22 @@ import { LOG_LEVELS, type LogConfigReason, type LogLevel } from '@spamkt/logger'
 import { type ApiCryptoConfig, parseCryptoConfig, readBoundedFile } from './crypto.js';
 import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
 import { z } from 'zod';
-import { DatabaseConfigError, loadAppDatabaseConfig, portSchema, required } from './database.js';
+import {
+  DatabaseConfigError,
+  loadAppDatabaseConfig,
+  loadRelayDatabaseConfig,
+  portSchema,
+  required,
+} from './database.js';
 
 export type { ApiCryptoConfig } from './crypto.js';
 export type { ApiPushConfig } from './push.js';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 export type NodeEnv = 'development' | 'test' | 'production';
+export const APP_ROLES = ['api', 'worker'] as const;
+/** What this process runs: the HTTP API, or the background worker (relay + job processors). */
+export type AppRole = (typeof APP_ROLES)[number];
 
 export interface ApiDatabaseConfig {
   readonly host: string;
@@ -71,6 +83,7 @@ export interface ApiRedisConfig {
 
 export interface ApiConfig {
   readonly nodeEnv: NodeEnv;
+  readonly role: AppRole;
   /** Minimum level of the API logs. */
   readonly logLevel: LogLevel;
   /** spa_app connection settings (RLS applies); never the migrator's. */
@@ -89,6 +102,7 @@ export function processEnv(): Env {
 
 /** Non-secret defaults for every environment. */
 const DEFAULTS: Env = {
+  APP_ROLE: 'api',
   DB_PORT: '5432',
   DB_USER: 'spa_app',
   LOG_LEVEL: 'info',
@@ -231,6 +245,21 @@ function parseApiConfig(env: Env): ApiConfig {
   }
   const logLevel = LOG_LEVELS.find((level) => level === effective.LOG_LEVEL?.toLowerCase());
   if (logLevel === undefined) invalid.push('LOG_LEVEL');
+  const role = APP_ROLES.find((r) => r === effective.APP_ROLE);
+  if (role === undefined) invalid.push('APP_ROLE');
+  let relayValid = true;
+  if (role === 'worker') {
+    try {
+      loadRelayDatabaseConfig(effective); // fail at startup; the relay pool reads it again lazily
+    } catch (error) {
+      if (!(error instanceof DatabaseConfigError)) throw error;
+      relayValid = false;
+      for (const name of error.variables) {
+        if (missing.includes(name) || invalid.includes(name)) continue; // shared DB_HOST/PORT/NAME
+        (effective[name] === undefined ? missing : invalid).push(name);
+      }
+    }
+  }
   // The same zod rules as DB_HOST/DB_PORT (digits-only port, trimmed non-blank host).
   const redisParsed = redisSchema.safeParse(effective);
   const badRedis = new Set(
@@ -253,6 +282,8 @@ function parseApiConfig(env: Env): ApiConfig {
     !keyConfig.ok ||
     !pushConfig.ok ||
     logLevel === undefined ||
+    role === undefined ||
+    !relayValid ||
     !redisParsed.success ||
     badRedis.size > 0
   ) {
@@ -282,6 +313,7 @@ function parseApiConfig(env: Env): ApiConfig {
   const push = pushConfig.value;
   return Object.freeze({
     nodeEnv,
+    role,
     logLevel,
     database,
     crypto: keyConfig.value,

@@ -1,6 +1,11 @@
 import 'reflect-metadata';
 import type { AddressInfo } from 'node:net';
-import { type DynamicModule, Module, type Type } from '@nestjs/common';
+import {
+  type DynamicModule,
+  type INestApplicationContext,
+  Module,
+  type Type,
+} from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AuditModule } from './modules/audit/audit.module.js';
@@ -16,6 +21,7 @@ import { CryptoModule } from './platform/crypto/crypto.module.js';
 import { DatabaseLifecycle } from './platform/db/index.js';
 import { ProblemFilter } from './platform/errors/problem.filter.js';
 import { HealthModule } from './platform/health/health.module.js';
+import { createWorker } from './platform/queue/worker.module.js';
 import { loggerModule, NestLogger, requestLogging } from './platform/logger/http-logging.js';
 import { type AppLogger, createLogger, type DestinationStream, LOG } from '@spamkt/logger';
 
@@ -62,6 +68,8 @@ export interface MainOptions {
   destination?: DestinationStream;
   /** Builds the app (tests inject a failing step). */
   build?: (config: ApiConfig, logger: AppLogger) => Promise<NestExpressApplication>;
+  /** Builds the worker context for APP_ROLE=worker (tests inject one). */
+  buildWorker?: (config: ApiConfig, logger: AppLogger) => Promise<INestApplicationContext>;
   /** Called with 1 after a failed startup; tests replace process.exit. */
   exit?: (code: number) => void;
 }
@@ -71,7 +79,8 @@ export const STARTUP_CLOSE_TIMEOUT_MS = 2_000;
 
 /**
  * Process bootstrap, called only by main.ts. Validates the configuration, starts the HTTP server
- * and installs SIGTERM/SIGINT shutdown hooks (`docker stop`, Ctrl+C: Nest closes the server, then
+ * (APP_ROLE=api) or the worker context without any port (APP_ROLE=worker; resolves undefined) and
+ * installs SIGTERM/SIGINT shutdown hooks (`docker stop`, Ctrl+C: Nest closes the server, then
  * re-raises the signal). A failed startup is reported as one JSON line, then whatever was built is
  * closed (bounded) and the process exits 1, so an open pool or socket never keeps it alive.
  */
@@ -80,14 +89,22 @@ export async function main({
   port = API_PORT,
   destination,
   build = createApp,
+  buildWorker = createWorker,
   exit = (code) => process.exit(code),
 }: MainOptions = {}): Promise<NestExpressApplication | undefined> {
   let app: NestExpressApplication | undefined;
+  let context: INestApplicationContext | undefined; // app, or the worker's
   let logger: AppLogger | undefined;
   try {
     const config = loadApiConfig(env);
     logger = createLogger(config.logLevel, destination);
-    app = await build(config, logger);
+    if (config.role === 'worker') {
+      context = await buildWorker(config, logger);
+      context.enableShutdownHooks(['SIGTERM', 'SIGINT']);
+      await context.init(); // starts the relay loop and the registered processors
+      return undefined;
+    }
+    context = app = await build(config, logger);
     app.enableShutdownHooks(['SIGTERM', 'SIGINT']);
     // No host: Node binds the unspecified address (dual-stack ::), reachable from other containers
     // and via both 127.0.0.1 and ::1 inside this one.
@@ -102,12 +119,12 @@ export async function main({
       variables: config === undefined ? [] : [...config.missing, ...config.invalid],
       reasons: config?.reasons,
     });
-    if (app !== undefined) {
+    if (context !== undefined) {
       let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<void>((resolve) => {
         timer = setTimeout(resolve, STARTUP_CLOSE_TIMEOUT_MS);
       });
-      await Promise.race([app.close().catch(() => undefined), timeout]);
+      await Promise.race([context.close().catch(() => undefined), timeout]);
       clearTimeout(timer);
     }
     exit(1);

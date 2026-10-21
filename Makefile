@@ -8,10 +8,14 @@ TOOLS   := $(COMPOSE) run --rm $(TOOLS_BUILD) tools
 TOOLS_NODEPS := $(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) tools
 # Compose project name (COMPOSE_PROJECT_NAME from the environment or .env, else `spamkt`), computed
 # once on first use; compose errors stay visible. Targets that name volumes/images check it first.
+# The tests' own database on the Compose Postgres (#96): compose.yaml gives it to tools as DB_NAME.
+# The dev stack (and its worker, which relays every pending outbox event) keeps `spamkt`.
+TEST_DB ?= spamkt_test
+export TEST_DB
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-sql lint fmt gen gen-check migrate audit-partitions audit-partitions-check seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
+.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-db test-sql lint fmt gen gen-check migrate audit-partitions audit-partitions-check seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -43,11 +47,13 @@ psql: ## psql as spa_app (RLS applies; no superuser fallback)
 # (PGPASSWORD is set inside the container, never on this command line). Vitest and the API keep
 # spa_app's credentials alone. MIGRATOR_PSQL goes inside the single-quoted RUN_MIGRATOR script.
 RUN_MIGRATOR = $(COMPOSE) run --rm $(TOOLS_BUILD) migrate sh -c
+# The same, on the test database.
+RUN_MIGRATOR_TEST = $(COMPOSE) run --rm $(TOOLS_BUILD) -e DB_NAME=$(TEST_DB) migrate sh -c
 MIGRATOR_PSQL = PGPASSWORD="$$DB_MIGRATOR_PASSWORD" psql --no-psqlrc -q -v ON_ERROR_STOP=1 \
 	  -h "$$DB_HOST" -p "$$DB_PORT" -U "$$DB_MIGRATOR_USER" -d "$$DB_NAME"
 # Owner-side SQL suites (apps/api/test/db/*.test.sql, each rolled back). A recipe variable, not a
 # sub-make, so `make test` migrates once.
-RUN_TEST_SQL = $(RUN_MIGRATOR) 'set -e; for f in apps/api/test/db/*.test.sql; do \
+RUN_TEST_SQL = $(RUN_MIGRATOR_TEST) 'set -e; for f in apps/api/test/db/*.test.sql; do \
 	  echo "test-sql: $$f"; $(MIGRATOR_PSQL) -f "$$f"; done'
 # Audit partition maintenance: SELECT audit_logs_maintenance(min_months, check_only) (migration 0005)
 # as spa_migrator, the same call production's systemd unit makes (deploy/server/systemd/). $(1): check_only.
@@ -65,12 +71,22 @@ AUDIT_MAINTENANCE = export PGHOST="$$DB_HOST" PGPORT="$$DB_PORT" PGUSER="$$DB_MI
 	[ $$rc -eq 0 ] && { echo "$$out"; exit 0; }; echo "$$out" >&2; \
 	case "$$out" in *"ALERT: audit_logs runway"*) exit 3;; esac; [ $$rc -eq 2 ] && exit 2; exit 6
 
-test: migrate ## Migrate the DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then test-sql
+test: test-db ## Migrate the test DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then test-sql
 	$(TOOLS) npm test
 	$(RUN_TEST_SQL)
 
-test-sql: migrate ## Owner-side SQL suites as spa_migrator, rolled back (part of make test)
+test-sql: test-db ## Owner-side SQL suites as spa_migrator on the test DB, rolled back (part of make test)
 	$(RUN_TEST_SQL)
+
+# The test database (TEST_DB) next to the dev one, provisioned exactly like it: created once by the
+# superuser inside the postgres container, then the same role script (database-level grants apply to
+# the database it connects to), migrations and audit partitions. Never touches the dev database.
+test-db: ## Create (once) and migrate the test database TEST_DB (part of make test)
+	$(COMPOSE) up -d --wait postgres
+	$(COMPOSE) exec -T -u postgres postgres sh -c \
+	  'psql -XAt -d postgres -c "SELECT datname FROM pg_database" | grep -qx "$(TEST_DB)" || createdb "$(TEST_DB)"'
+	$(COMPOSE) exec -T -u postgres -e POSTGRES_DB=$(TEST_DB) postgres sh /docker-entrypoint-initdb.d/010-roles.sh
+	$(RUN_MIGRATOR_TEST) 'set -e; npm run db:migrate -w @spamkt/api; $(call AUDIT_MAINTENANCE,false)'
 
 lint: ## ESLint + Prettier check (workspace typecheck joins with the first workspace)
 	$(TOOLS) npm run lint
