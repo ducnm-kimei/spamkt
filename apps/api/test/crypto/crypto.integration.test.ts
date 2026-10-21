@@ -575,7 +575,7 @@ describe('master key version change', () => {
     await expectCode(
       () => withTenant(id, (tx) => service.rotate(tx, id)),
       CryptoError,
-      'CRYPTO_MASTER_KEY_UNKNOWN',
+      'CRYPTO_MASTER_KEY_OUTDATED',
     );
     const rows = await withTenant(id, (tx) => repo.listVersions(tx, id));
     expect(rows.map((k) => [k.keyVersion, k.masterKeyVersion])).toEqual([
@@ -595,7 +595,7 @@ describe('master key version change', () => {
     await expectCode(
       () => encrypt(id, SENTINEL, new CryptoService(provider, stale)),
       CryptoError,
-      'CRYPTO_MASTER_KEY_UNKNOWN',
+      'CRYPTO_MASTER_KEY_OUTDATED',
     );
     // One fetch each, both before the lock; none after it (no unwrap of the newer DEK).
     for (const call of calls) {

@@ -14,7 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
 import { eq, or, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import {
   branches,
   tenantEncryptionKeys,
@@ -42,13 +42,13 @@ const KCV = '0123456789abcdef';
 const INDEX_KCV = 'abcdef0123456789';
 const created: string[] = [];
 
-const material = (): Promise<WrappedIndexKeyMaterial> =>
-  Promise.resolve({
-    masterKeyVersion: 1,
-    masterKeyKcv: KCV,
-    wrappedIndexKey: randomBytes(60),
-    indexKeyKcv: INDEX_KCV,
-  });
+/** Fresh material, as CryptoService wraps it before calling createIndexKey (outside the lock). */
+const material = (): WrappedIndexKeyMaterial => ({
+  masterKeyVersion: 1,
+  masterKeyKcv: KCV,
+  wrappedIndexKey: randomBytes(60),
+  indexKeyKcv: INDEX_KCV,
+});
 
 async function createTenant(name: string): Promise<string> {
   const id = uuidv7();
@@ -61,7 +61,7 @@ async function createTenant(name: string): Promise<string> {
 
 async function tenantWithIndexKey(name: string): Promise<string> {
   const id = await createTenant(name);
-  await withTenant(id, (tx) => repo.ensureIndexKey(tx, id, material));
+  await withTenant(id, (tx) => repo.createIndexKey(tx, id, material()));
   return id;
 }
 
@@ -151,11 +151,11 @@ async function waitForUngrantedKeyLock(tenantId: string): Promise<void> {
 }
 
 describe('index keys: own tenant', () => {
-  it('creates the key once; later calls return it without building or replacing it', async () => {
+  it('creates the key once; later calls return it and discard their own material', async () => {
     const a = await createTenant('Spa A');
     expect(await withTenant(a, (tx) => repo.findIndexKey(tx, a))).toBeUndefined();
-    const build = vi.fn(material);
-    const first = await withTenant(a, (tx) => repo.ensureIndexKey(tx, a, build));
+    const own = material();
+    const first = await withTenant(a, (tx) => repo.createIndexKey(tx, a, own));
     expect(first.created).toBe(true);
     expect(first.key).toMatchObject({
       tenantId: a,
@@ -163,38 +163,24 @@ describe('index keys: own tenant', () => {
       masterKeyKcv: KCV,
       indexKeyKcv: INDEX_KCV,
     });
-    expect(first.key.wrappedIndexKey).toBeInstanceOf(Buffer);
-    expect(build).toHaveBeenCalledTimes(1);
-    expect(build).toHaveBeenCalledWith();
+    expect(first.key.wrappedIndexKey.equals(own.wrappedIndexKey)).toBe(true);
 
-    const again = vi.fn(material);
-    const second = await withTenant(a, (tx) => repo.ensureIndexKey(tx, a.toUpperCase(), again));
+    const second = await withTenant(a, (tx) =>
+      repo.createIndexKey(tx, a.toUpperCase(), material()),
+    );
     expect(second).toEqual({ key: first.key, created: false });
-    expect(again).not.toHaveBeenCalled();
     expect(await withTenant(a, (tx) => repo.findIndexKey(tx, a.toUpperCase()))).toEqual(first.key);
   });
 
-  it('ensureIndexKey with an existing key reads only: no key lock, no build, READ ONLY works', async () => {
+  it('createIndexKey is the write path: it takes the key lock, also when a key exists', async () => {
     const a = await tenantWithIndexKey('Spa A');
-    const build = vi.fn(material);
-    const seen = await readOnly(a, async (tx) => {
-      const { key, created } = await repo.ensureIndexKey(tx, a, build);
-      return { tenantId: key.tenantId, created, locks: (await keyLocks(tx)).rows[0]!.n };
+    const stored = await storedKeyOf(a);
+    const seen = await withTenant(a, async (tx) => {
+      const { created } = await repo.createIndexKey(tx, a, material());
+      return { created, locks: (await keyLocks(tx)).rows[0]!.n };
     });
-    expect(seen).toEqual({ tenantId: a, created: false, locks: 0 });
-    expect(build).not.toHaveBeenCalled();
-    // Not blocked by a transaction holding the tenant's key lock either.
-    const holder = holdOpen(a, (tx) => repo.lockTenant(tx, a));
-    try {
-      await holder.taken;
-      const timeout = new Promise<'blocked'>((resolve) => setTimeout(resolve, 2_000, 'blocked'));
-      const ensure = withTenant(a, (tx) => repo.ensureIndexKey(tx, a, build));
-      expect(await Promise.race([ensure, timeout])).toMatchObject({ created: false });
-    } finally {
-      holder.release();
-      await holder.done;
-    }
-    expect(build).not.toHaveBeenCalled();
+    expect(seen).toEqual({ created: false, locks: 1 });
+    expect(await storedKeyOf(a)).toBe(stored);
   });
 
   it('findIndexKey never locks or writes: READ ONLY works and a held key lock does not block', async () => {
@@ -206,9 +192,9 @@ describe('index keys: own tenant', () => {
     }));
     expect(seen).toEqual({ key: a, locks: 0 });
     expect(await readOnly(b, (tx) => repo.findIndexKey(tx, b))).toBeUndefined();
-    // ensureIndexKey, by contrast, is a write path: it fails in READ ONLY (insert, 25006).
+    // createIndexKey, by contrast, is a write path: it fails in READ ONLY (insert, 25006).
     expect(
-      await failureOf(() => readOnly(b, (tx) => repo.ensureIndexKey(tx, b, material))),
+      await failureOf(() => readOnly(b, (tx) => repo.createIndexKey(tx, b, material()))),
     ).toMatchObject({ code: 'TENANT_KEY_DB_FAILED', sqlState: '25006' });
 
     const holder = holdOpen(a, (tx) => repo.lockTenant(tx, a));
@@ -230,26 +216,21 @@ describe('index keys: own tenant', () => {
     const failure = new Error('later step failed');
     let rolledBack = '';
     const run = withTenant(a, async (tx) => {
-      const { key } = await repo.ensureIndexKey(tx, a, material);
+      const { key } = await repo.createIndexKey(tx, a, material());
       rolledBack = key.wrappedIndexKey.toString('hex');
       throw failure;
     });
     await expect(run).rejects.toBe(failure);
     expect(await storedKeyOf(a)).toBeUndefined();
-    await withTenant(a, (tx) => repo.ensureIndexKey(tx, a, material));
+    await withTenant(a, (tx) => repo.createIndexKey(tx, a, material()));
     const stored = await storedKeyOf(a);
     expect(stored).toBeDefined();
     expect(stored).not.toBe(rolledBack);
   });
 
-  it('inserts nothing when build rejects or returns invalid material', async () => {
+  it('inserts nothing and takes no lock for invalid material', async () => {
     const a = await createTenant('Spa A');
-    const failure = new Error('wrap failed');
-    const rejecting = withTenant(a, (tx) =>
-      repo.ensureIndexKey(tx, a, () => Promise.reject(failure)),
-    );
-    await expect(rejecting).rejects.toBe(failure);
-    const good: WrappedIndexKeyMaterial = await material();
+    const good = material();
     const invalid: WrappedIndexKeyMaterial[] = [
       { ...good, masterKeyVersion: 0 },
       { ...good, masterKeyVersion: 2_147_483_648 },
@@ -259,13 +240,50 @@ describe('index keys: own tenant', () => {
       { ...good, wrappedIndexKey: 'not a buffer' as unknown as Buffer },
     ];
     for (const m of invalid) {
-      const error = await failureOf(() =>
-        withTenant(a, (tx) => repo.ensureIndexKey(tx, a, () => Promise.resolve(m))),
-      );
-      expect(error).toBeInstanceOf(TenantKeyError);
-      expect(error).toMatchObject({ code: 'TENANT_KEY_INVALID_MATERIAL' });
+      const locks = await withTenant(a, async (tx) => {
+        const error = await failureOf(() => repo.createIndexKey(tx, a, m));
+        expect(error).toBeInstanceOf(TenantKeyError);
+        expect(error).toMatchObject({ code: 'TENANT_KEY_INVALID_MATERIAL' });
+        return (await keyLocks(tx)).rows[0]!.n;
+      });
+      expect(locks).toBe(0);
     }
     expect(await storedKeyOf(a)).toBeUndefined();
+  });
+
+  it('never stores a key under a master older than the newest DEK (4a), checked under the lock', async () => {
+    const a = await createTenant('Spa A');
+    const dek = (masterKeyVersion: number) => async () => ({
+      masterKeyVersion,
+      masterKeyKcv: KCV,
+      wrappedDek: randomBytes(60),
+      dekKcv: KCV,
+    });
+    await withTenant(a, (tx) => repo.appendVersion(tx, a, dek(1)));
+    await withTenant(a, (tx) => repo.appendVersion(tx, a, dek(2)));
+    expect(await withTenant(a, (tx) => repo.latestVersion(tx, a, true))).toMatchObject({
+      keyVersion: 2,
+      hasIndexKey: false,
+    });
+    // Without withIndex there is no EXISTS: the record carries no hasIndexKey at all.
+    const plain = await withTenant(a, (tx) => repo.latestVersion(tx, a));
+    expect(plain).toMatchObject({ keyVersion: 2 });
+    expect(plain).not.toHaveProperty('hasIndexKey');
+    const error = await failureOf(() =>
+      withTenant(a, (tx) => repo.createIndexKey(tx, a, material())),
+    );
+    expect(error).toBeInstanceOf(TenantKeyError);
+    expect(error).toMatchObject({ code: 'TENANT_KEY_MASTER_OUTDATED' });
+    expect(await storedKeyOf(a)).toBeUndefined();
+    const newer = { ...material(), masterKeyVersion: 2 };
+    const { created: stored } = await withTenant(a, (tx) => repo.createIndexKey(tx, a, newer));
+    expect(stored).toBe(true);
+    expect(await withTenant(a, (tx) => repo.latestVersion(tx, a, true))).toMatchObject({
+      hasIndexKey: true,
+    });
+    // An existing key still wins over any material, whatever its master version.
+    const kept = await withTenant(a, (tx) => repo.createIndexKey(tx, a, material()));
+    expect(kept).toMatchObject({ created: false, key: { masterKeyVersion: 2 } });
   });
 
   it('enforces one key per tenant and valid columns (constraints)', async () => {
@@ -291,7 +309,7 @@ describe('index keys: own tenant', () => {
     const missing = uuidv7();
     expect(await sqlState(insert(missing))).toBe('23503');
     const viaRepo = await failureOf(() =>
-      withTenant(missing, (tx) => repo.ensureIndexKey(tx, missing, material)),
+      withTenant(missing, (tx) => repo.createIndexKey(tx, missing, material())),
     );
     expect(viaRepo).toMatchObject({ code: 'TENANT_KEY_TENANT_MISSING' });
   });
@@ -300,18 +318,15 @@ describe('index keys: own tenant', () => {
 describe('index keys: concurrency', () => {
   it('concurrent first use creates exactly one key; every caller gets it', async () => {
     const a = await createTenant('Spa A');
-    const build = vi.fn(material);
     const results = await Promise.all(
       Array.from({ length: 8 }, () =>
-        withTenant(a, (tx) =>
-          repo.ensureIndexKey(tx, a, async () => {
-            await tx.execute(sql`SELECT pg_sleep(0.01)`); // hold the lock while others queue
-            return build();
-          }),
-        ),
+        withTenant(a, async (tx) => {
+          const result = await repo.createIndexKey(tx, a, material());
+          await tx.execute(sql`SELECT pg_sleep(0.01)`); // hold the lock while others queue
+          return result;
+        }),
       ),
     );
-    expect(build).toHaveBeenCalledTimes(1);
     expect(results.filter((r) => r.created)).toHaveLength(1);
     expect(new Set(results.map((r) => r.key.id)).size).toBe(1);
     expect(await storedKeyOf(a)).toBe(results[0]!.key.wrappedIndexKey.toString('hex'));
@@ -319,13 +334,13 @@ describe('index keys: concurrency', () => {
 
   it('rereads after waiting for the lock: the key committed meanwhile wins', async () => {
     const a = await createTenant('Spa A');
-    const holder = holdOpen(a, (tx) => repo.ensureIndexKey(tx, a, material));
-    const build = vi.fn(material);
+    const holder = holdOpen(a, (tx) => repo.createIndexKey(tx, a, material()));
+    const late = material();
     let second: Promise<{ created: boolean; key: { id: string } }> | undefined;
     let first: { key: { id: string } } | undefined;
     try {
       first = await holder.taken;
-      second = withTenant(a, (tx) => repo.ensureIndexKey(tx, a, build));
+      second = withTenant(a, (tx) => repo.createIndexKey(tx, a, late));
       await waitForUngrantedKeyLock(a); // second waits on the lock the creator still holds
     } finally {
       holder.release();
@@ -334,7 +349,7 @@ describe('index keys: concurrency', () => {
     const result = await second!;
     expect(result.created).toBe(false);
     expect(result.key.id).toBe(first!.key.id);
-    expect(build).not.toHaveBeenCalled();
+    expect(await storedKeyOf(a)).not.toBe(late.wrappedIndexKey.toString('hex'));
   });
 });
 
@@ -342,10 +357,11 @@ describe('index keys: tenant A cannot touch tenant B', () => {
   it('rejects a tenant id that differs from the transaction tenant, before any query', async () => {
     const a = await tenantWithIndexKey('Spa A');
     const b = await createTenant('Spa B');
-    const build = vi.fn(material);
     const calls: Array<(tx: Tx) => Promise<unknown>> = [
       (tx) => repo.findIndexKey(tx, b),
-      (tx) => repo.ensureIndexKey(tx, b, build),
+      (tx) => repo.createIndexKey(tx, b, material()),
+      // The tenant is checked before the material: wrong tenant + invalid material is a mismatch.
+      (tx) => repo.createIndexKey(tx, b, { ...material(), masterKeyVersion: 0 }),
       (tx) => repo.findIndexKey(tx, 'not-a-uuid'),
     ];
     for (const call of calls) {
@@ -354,7 +370,6 @@ describe('index keys: tenant A cannot touch tenant B', () => {
       expect(error).toMatchObject({ code: 'TENANT_KEY_CONTEXT_MISMATCH' });
       expect((error as Error).message).not.toMatch(/[0-9a-f]{8}-/i);
     }
-    expect(build).not.toHaveBeenCalled();
     expect(await storedKeyOf(b)).toBeUndefined();
   });
 
@@ -425,7 +440,7 @@ describe('index keys: fail closed', () => {
     const a = await createTenant('Spa A');
     const wrapped = randomBytes(60);
     const kcv = 'fedcba9876543210';
-    // An uncommitted raw insert (no tenant lock) makes ensureIndexKey's insert wait on the unique
+    // An uncommitted raw insert (no tenant lock) makes createIndexKey's insert wait on the unique
     // index until its statement_timeout cancels it (57014).
     const holder = holdOpen(a, (tx) =>
       tx.insert(tenantIndexKeys).values({
@@ -442,14 +457,12 @@ describe('index keys: fail closed', () => {
       error = await failureOf(() =>
         withTenant(a, async (tx) => {
           await tx.execute(sql`SET LOCAL statement_timeout = '300ms'`);
-          return repo.ensureIndexKey(tx, a, () =>
-            Promise.resolve({
-              masterKeyVersion: 1,
-              masterKeyKcv: kcv,
-              wrappedIndexKey: wrapped,
-              indexKeyKcv: INDEX_KCV,
-            }),
-          );
+          return repo.createIndexKey(tx, a, {
+            masterKeyVersion: 1,
+            masterKeyKcv: kcv,
+            wrappedIndexKey: wrapped,
+            indexKeyKcv: INDEX_KCV,
+          });
         }),
       );
     } finally {
@@ -475,7 +488,7 @@ describe('index keys: fail closed', () => {
     });
     for (const run of [
       () => repo.findIndexKey(leaked!, a),
-      () => repo.ensureIndexKey(leaked!, a, material),
+      () => repo.createIndexKey(leaked!, a, material()),
     ]) {
       const error = await failureOf(run);
       expect(error).toBeInstanceOf(DbAccessError);

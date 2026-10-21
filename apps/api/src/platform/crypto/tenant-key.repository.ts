@@ -25,6 +25,7 @@ const MESSAGES = {
   TENANT_KEY_CONTEXT_MISMATCH: 'the tenant id does not match the tenant of the transaction',
   TENANT_KEY_TENANT_MISSING: 'the tenant of the transaction does not exist',
   TENANT_KEY_INVALID_MATERIAL: 'the wrapped key material is invalid',
+  TENANT_KEY_MASTER_OUTDATED: 'the master key is older than that of the newest key version',
   TENANT_KEY_DB_FAILED: 'a tenant key query failed',
 } as const;
 
@@ -82,7 +83,10 @@ export interface TenantIndexKeyRecord {
   createdAt: Date;
 }
 
-/** What the caller supplies for a tenant's index key, built only when none exists yet. */
+/** The newest DEK version and whether the tenant has its index key (latestVersion withIndex). */
+export type IndexedKey = TenantKeyRecord & { hasIndexKey: boolean };
+
+/** What the caller supplies for a new index key (wrapped before the lock; dropped if one exists). */
 export interface WrappedIndexKeyMaterial {
   masterKeyVersion: number;
   masterKeyKcv: string;
@@ -162,13 +166,17 @@ export class TenantKeyRepository {
    * The newest DEK version visible to this transaction (the one new data is encrypted with), or
    * undefined. That includes a version this transaction appended and has not committed yet. It is
    * a plain READ COMMITTED read without the tenant lock, so a concurrent rotation may commit a newer
-   * version right after it returns.
+   * version right after it returns. With `withIndex`, `hasIndexKey` tells in the same statement
+   * whether the tenant has its index key (so steady-state encryption needs no second query).
    */
-  async latestVersion(tx: Tx, tenantId: string): Promise<TenantKeyRecord | undefined> {
+  async latestVersion(tx: Tx, tenantId: string, withIndex: true): Promise<IndexedKey | undefined>;
+  async latestVersion(tx: Tx, tenantId: string): Promise<TenantKeyRecord | undefined>;
+  async latestVersion(tx: Tx, tenantId: string, withIndex = false) {
     const id = await assertTenantContext(tx, tenantId);
+    const indexed = sql<boolean>`EXISTS (SELECT 1 FROM ${tenantIndexKeys} WHERE ${tenantIndexKeys.tenantId} = ${id}::uuid)`;
     const [row] = await query(() =>
       tx
-        .select(columns)
+        .select(withIndex ? { ...columns, hasIndexKey: indexed } : columns)
         .from(tenantEncryptionKeys)
         .where(eq(tenantEncryptionKeys.tenantId, id))
         .orderBy(desc(tenantEncryptionKeys.keyVersion))
@@ -254,28 +262,31 @@ export class TenantKeyRepository {
   }
 
   /**
-   * Returns the tenant's index key, creating it first when there is none. Reads first without the
-   * lock (as findIndexKey), so when the key exists it takes no lock, never calls `build` and never
-   * needs the master key. Only when it is missing does it take the same tenant lock as
-   * appendVersion and reread in a statement after the lock (under READ COMMITTED it sees a key
-   * committed while this call waited). An existing key always wins: its material is never replaced
-   * by `build`'s. Otherwise `build` runs under the lock, so it must not call a KeyProvider/KMS; a
-   * rejection propagates and nothing is inserted. `created` tells which case happened. Errors as in
-   * appendVersion.
+   * Stores `material` as the tenant's index key unless one exists, and returns the stored key.
+   * The caller wraps a fresh root (KeyProvider/KMS calls) before calling, outside the lock; this
+   * method only validates, takes the same tenant lock as appendVersion and rereads in a statement
+   * after the lock (under READ COMMITTED it sees a key committed while this call waited). An
+   * existing key always wins: `material` is then discarded, never stored (`created: false`).
+   * Otherwise, under the lock, material wrapped under a master version older than the newest DEK's
+   * is TENANT_KEY_MASTER_OUTDATED (owner 4a on #43), nothing stored. The tenant is checked first,
+   * then invalid material is TENANT_KEY_INVALID_MATERIAL before any lock. Errors as appendVersion.
    */
-  async ensureIndexKey(
+  async createIndexKey(
     tx: Tx,
     tenantId: string,
-    build: () => Promise<WrappedIndexKeyMaterial>,
+    material: WrappedIndexKeyMaterial,
   ): Promise<{ key: TenantIndexKeyRecord; created: boolean }> {
-    const found = await this.findIndexKey(tx, tenantId);
-    if (found) return { key: found, created: false };
-    const id = await this.lockTenant(tx, tenantId);
+    const id = await assertTenantContext(tx, tenantId);
+    const parsed = indexMaterialSchema.safeParse(material);
+    if (!parsed.success) throw new TenantKeyError('TENANT_KEY_INVALID_MATERIAL');
+    await this.lockTenant(tx, id);
     const existing = await this.findIndexKey(tx, id);
     if (existing) return { key: existing, created: false };
-    const material = indexMaterialSchema.safeParse(await build());
-    if (!material.success) throw new TenantKeyError('TENANT_KEY_INVALID_MATERIAL');
-    const { masterKeyVersion, masterKeyKcv, wrappedIndexKey, indexKeyKcv } = material.data;
+    const { masterKeyVersion, masterKeyKcv, wrappedIndexKey, indexKeyKcv } = parsed.data;
+    const newest = await this.latestVersion(tx, id);
+    if (newest !== undefined && newest.masterKeyVersion > masterKeyVersion) {
+      throw new TenantKeyError('TENANT_KEY_MASTER_OUTDATED');
+    }
     const [row] = await query(() =>
       tx
         .insert(tenantIndexKeys)
