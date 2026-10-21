@@ -1,0 +1,879 @@
+import { randomUUID } from 'node:crypto';
+import { errorFields } from '@spamkt/logger';
+import type { AccountScope, InboundEvent } from '@spamkt/shared';
+import { Redis } from 'ioredis';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  connectRedis,
+  EVENTS_STREAM,
+  EventStreamWriter,
+  redisStreamClient,
+  StreamWriteError,
+  type StreamClient,
+  type StreamScope,
+  type StreamWriterOptions,
+} from './stream.js';
+
+const scope: StreamScope = {
+  tenantId: '0193a6f0-0000-7000-8000-000000000001',
+  channelAccountId: '0193a6f0-0000-7000-8000-0000000000a1',
+  kind: 'zalo_personal',
+};
+const OTHER_TENANT = '0193a6f0-0000-7000-8000-000000000002';
+const NOW = new Date('2026-10-20T03:04:05.000Z');
+const SECRET = 'zpw_sek=cookie-secret-123';
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+const event = (overrides: Record<string, unknown> = {}) =>
+  ({
+    type: 'message',
+    tenantId: scope.tenantId,
+    channelAccountId: scope.channelAccountId,
+    externalEventId: '7001',
+    cliMsgId: null,
+    threadType: 'user',
+    threadId: '4400001',
+    senderUid: '4400001',
+    senderName: null,
+    direction: 'inbound',
+    origin: 'customer',
+    externalMessageId: null,
+    msgType: 'webchat',
+    ts: null,
+    receivedAt: '2026-10-20T03:04:00.000Z',
+    quoteMsgId: null,
+    text: 'Chào spa',
+    attachment: null,
+    ...overrides,
+  }) as InboundEvent;
+
+const statusEvent = () =>
+  ({
+    type: 'status',
+    tenantId: scope.tenantId,
+    channelAccountId: scope.channelAccountId,
+    state: 'connected',
+    reason: null,
+    closeCode: null,
+    lastProbeAt: NOW.toISOString(),
+    at: NOW.toISOString(),
+  }) as InboundEvent;
+
+const toMap = (fields: readonly string[]) => {
+  const map: Record<string, string> = {};
+  for (let i = 0; i < fields.length; i += 2) map[fields[i]!] = fields[i + 1]!;
+  return map;
+};
+
+/** In-memory XADD: records every call; `fail(n)` makes the next n calls throw. */
+class FakeStream implements StreamClient {
+  readonly entries: { key: string; fields: readonly string[]; id: string }[] = [];
+  readonly attempts: (readonly string[])[] = [];
+  calls = 0;
+  /** What `isReady()` reports (ioredis: `status === 'ready'`). */
+  ready = true;
+  /** Simulated duration of each failing call (a hung Redis hits commandTimeout). */
+  onFail: () => void = () => {};
+  private failures = 0;
+  private gate: Promise<void> | null = null;
+  private open: (() => void) | null = null;
+
+  fail(n: number, message = `ECONNREFUSED redis://user:${SECRET}@redis:6379`): void {
+    this.failures = n;
+    this.message = message;
+  }
+  private message = '';
+
+  /** Holds every XADD until `release()`. */
+  block(): void {
+    this.gate = new Promise((resolve) => (this.open = resolve));
+  }
+  release(): void {
+    this.open?.();
+    this.gate = null;
+  }
+
+  isReady(): boolean {
+    return this.ready;
+  }
+
+  async xadd(key: string, fields: readonly string[]): Promise<string> {
+    this.calls++;
+    this.attempts.push([...fields]);
+    if (this.gate) await this.gate;
+    if (this.failures > 0) {
+      this.failures--;
+      this.onFail();
+      throw new Error(this.message);
+    }
+    const id = `${Date.parse('2026-10-20T00:00:00Z')}-${this.entries.length}`;
+    this.entries.push({ key, fields: [...fields], id });
+    return id;
+  }
+}
+
+/** Fake monotonic clock: `sleep` and `FakeStream.onFail` advance it. */
+function setup(options: StreamWriterOptions = {}) {
+  const fake = new FakeStream();
+  const sleeps: number[] = [];
+  let ms = 0;
+  const advance = (by: number) => (ms += by);
+  const writer = new EventStreamWriter(fake, scope, {
+    now: () => NOW,
+    clock: () => ms,
+    random: () => 0.999999,
+    sleep: async (delay) => {
+      sleeps.push(delay);
+      advance(delay);
+    },
+    ...options,
+  });
+  return { fake, writer, sleeps, advance, elapsed: () => ms };
+}
+
+async function rejection(promise: Promise<unknown>): Promise<StreamWriteError> {
+  const err = await promise.then(
+    () => {
+      throw new Error('expected a rejection');
+    },
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(StreamWriteError);
+  return err as StreamWriteError;
+}
+
+describe('EventStreamWriter records', () => {
+  it('writes the raw payload with the trusted scope, ignoring any scope inside the payload', async () => {
+    const { fake, writer } = setup({ newId: () => 'id-1' });
+    const payload = { tenant_id: OTHER_TENANT, tenantId: OTHER_TENANT, data: { msgId: '7001' } };
+    const ref = await writer.appendRaw(payload);
+
+    expect(fake.entries).toHaveLength(1);
+    expect(ref).toEqual({ id: fake.entries[0]!.id, appendId: 'id-1' });
+    expect(fake.entries[0]!.key).toBe(EVENTS_STREAM);
+    expect(toMap(fake.entries[0]!.fields)).toEqual({
+      v: '1',
+      kind: 'raw',
+      append_id: 'id-1',
+      tenant_id: scope.tenantId,
+      channel_account_id: scope.channelAccountId,
+      channel_kind: 'zalo_personal',
+      appended_at: NOW.toISOString(),
+      payload: JSON.stringify(payload),
+    });
+  });
+
+  it('keeps the scope the writer was created with, even if the caller mutates its object', async () => {
+    const mutable = { ...scope };
+    const fake = new FakeStream();
+    const writer = new EventStreamWriter(fake, mutable);
+    mutable.tenantId = OTHER_TENANT;
+    await writer.appendRaw({});
+    expect(toMap(fake.entries[0]!.fields).tenant_id).toBe(scope.tenantId);
+  });
+
+  it('accepts a full AccountScope (selfUid…) and writes only the stream scope fields', async () => {
+    const fake = new FakeStream();
+    for (const selfUid of ['uid-spa', undefined]) {
+      const full: AccountScope = { ...scope, selfUid };
+      await new EventStreamWriter(fake, full).appendRaw({});
+    }
+    for (const entry of fake.entries) {
+      expect(toMap(entry.fields)).toMatchObject({
+        tenant_id: scope.tenantId,
+        channel_account_id: scope.channelAccountId,
+        channel_kind: 'zalo_personal',
+      });
+      expect(entry.fields.join(' ')).not.toContain('uid-spa');
+    }
+    expect(fake.entries).toHaveLength(2);
+  });
+
+  it('writes the normalized event after its raw entry and references it by append_id', async () => {
+    const ids = ['id-raw', 'id-2'];
+    const { fake, writer } = setup({ newId: () => ids.shift()! });
+    const raw = await writer.appendRaw({ msgId: '7001' });
+    const eventRef = await writer.appendEvent(event(), raw);
+
+    expect(fake.entries.map((e) => toMap(e.fields).kind)).toEqual(['raw', 'event']);
+    expect(fake.entries[1]!.id).toBe(eventRef.id);
+    const { payload, ...fields } = toMap(fake.entries[1]!.fields);
+    expect(fields).toEqual({
+      v: '1',
+      kind: 'event',
+      append_id: 'id-2',
+      tenant_id: scope.tenantId,
+      channel_account_id: scope.channelAccountId,
+      channel_kind: 'zalo_personal',
+      appended_at: NOW.toISOString(),
+      event_type: 'message',
+      raw_append_id: 'id-raw',
+      raw_id: raw.id,
+    });
+    expect(JSON.parse(payload!)).toEqual(event());
+  });
+
+  it('writes a status event without raw_id', async () => {
+    const { fake, writer } = setup();
+    await writer.appendEvent(statusEvent(), null);
+    const fields = toMap(fake.entries[0]!.fields);
+    expect(fields.event_type).toBe('status');
+    expect(fields).not.toHaveProperty('raw_id');
+    expect(fields).not.toHaveProperty('raw_append_id');
+  });
+
+  it.each([
+    ['another tenant', { tenantId: OTHER_TENANT }],
+    ['another account', { channelAccountId: OTHER_TENANT }],
+  ])('refuses an event for %s and writes nothing', async (_name, overrides) => {
+    const { fake, writer } = setup();
+    const err = await rejection(writer.appendEvent(event(overrides), null));
+    expect(err.code).toBe('scope_mismatch');
+    expect(fake.calls).toBe(0);
+    expect(writer.pending).toBe(0);
+  });
+
+  it.each([
+    ['a missing threadId', { threadId: undefined }],
+    ['an unknown type', { type: 'reaction' }],
+    ['a tenantId that is not a UUID', { tenantId: 'tenant-1' }],
+  ])('refuses an event with %s as invalid_event and writes nothing', async (_name, overrides) => {
+    const { fake, writer } = setup();
+    const err = await rejection(writer.appendEvent(event({ text: SECRET, ...overrides }), null));
+    expect(err.code).toBe('invalid_event');
+    expect(err.message).not.toContain(SECRET);
+    expect(fake.calls).toBe(0);
+  });
+
+  it('compares UUIDs case-insensitively and stores them lowercase', async () => {
+    const upper = {
+      ...scope,
+      tenantId: scope.tenantId.toUpperCase(),
+      channelAccountId: scope.channelAccountId.toUpperCase(),
+    };
+    const fake = new FakeStream();
+    const writer = new EventStreamWriter(fake, upper);
+    await writer.appendEvent(event(), null);
+    await writer.appendEvent(event({ tenantId: upper.tenantId }), null);
+    for (const entry of fake.entries) {
+      expect(toMap(entry.fields)).toMatchObject({
+        tenant_id: scope.tenantId,
+        channel_account_id: scope.channelAccountId,
+      });
+    }
+    expect(fake.entries).toHaveLength(2);
+  });
+
+  it('writes plain JSON exactly: class instances by own keys, Dates as ISO strings', async () => {
+    const { fake, writer } = setup();
+    class UserMessage {
+      type = 0;
+      data = { msgId: '7001', content: 'xin chào', quote: null, ok: true, n: [1.5, -2] };
+    }
+    await writer.appendRaw(new UserMessage());
+    await writer.appendRaw({ at: new Date(NOW) });
+    expect(fake.entries.map((e) => toMap(e.fields).payload)).toEqual([
+      '{"type":0,"data":{"msgId":"7001","content":"xin chào","quote":null,"ok":true,"n":[1.5,-2]}}',
+      `{"at":"${NOW.toISOString()}"}`,
+    ]);
+  });
+
+  it('writes the payload with the same lowercase UUIDs as the header', async () => {
+    const { fake, writer } = setup();
+    const commandId = '0193A6F0-0000-7000-8000-0000000000CC';
+    await writer.appendEvent(
+      event({
+        tenantId: scope.tenantId.toUpperCase(),
+        channelAccountId: scope.channelAccountId.toUpperCase(),
+        direction: 'outbound',
+        origin: 'staff',
+        externalMessageId: commandId,
+      }),
+      null,
+    );
+    const payload = JSON.parse(toMap(fake.entries[0]!.fields).payload!) as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      tenantId: scope.tenantId,
+      channelAccountId: scope.channelAccountId,
+      origin: 'staff',
+      externalMessageId: commandId.toLowerCase(),
+    });
+  });
+
+  const revoked = () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  };
+  it.each([
+    ['a circular payload', () => ((o: Record<string, unknown>) => ((o.self = o), o))({})],
+    ['undefined', () => undefined],
+    ['undefined in an array', () => ({ ids: ['1', undefined] })],
+    ['a hole in an array', () => ({ ids: ['1', , '3'] })], // eslint-disable-line no-sparse-arrays
+    ['a boxed string', () => ({ s: new String(SECRET) })],
+    ['a function', () => ({ f: () => SECRET })],
+    ['a symbol', () => ({ s: Symbol(SECRET) })],
+    ['a bigint', () => ({ msgId: 12345678901234567890n })],
+    ['NaN', () => ({ n: Number.NaN })],
+    ['Infinity', () => ({ n: Number.POSITIVE_INFINITY })],
+    ['a Map', () => ({ m: new Map([['k', SECRET]]) })],
+    ['a Set', () => ({ s: new Set([SECRET]) })],
+    ['a Buffer', () => ({ b: Buffer.from(SECRET) })],
+    ['a Uint8Array', () => ({ b: new Uint8Array([1, 2]) })],
+    ['an Error', () => ({ e: new Error(SECRET) })],
+    ['an invalid Date', () => ({ d: new Date(Number.NaN) })],
+    ['a custom toJSON', () => ({ x: { toJSON: () => SECRET } })],
+    [
+      'a throwing getter',
+      () => ({
+        get x() {
+          throw new Error(SECRET);
+        },
+      }),
+    ],
+    ['a revoked Proxy', () => ({ p: revoked() })],
+  ])('rejects %s as unserializable without writing', async (_name, make) => {
+    const { fake, writer } = setup();
+    const err = await rejection(writer.appendRaw(make()));
+    expect(err.code).toBe('unserializable');
+    expect(err.message).toBe('payload is not plain JSON');
+    expect(err.message).not.toContain(SECRET);
+    expect(fake.calls).toBe(0);
+    // Deterministic per payload: the writer keeps accepting.
+    expect(writer.accepting).toBe(true);
+  });
+
+  it('omits undefined properties like JSON.stringify (nothing lost) and round-trips', async () => {
+    const { fake, writer } = setup();
+    const payload = {
+      msgId: '1',
+      text: undefined,
+      data: { quote: undefined, n: [{ a: undefined }] },
+    };
+    await writer.appendRaw(payload);
+    const written = toMap(fake.entries[0]!.fields).payload!;
+    expect(written).toBe('{"msgId":"1","data":{"n":[{}]}}');
+    expect(written).toBe(JSON.stringify(payload));
+    expect(JSON.parse(written)).toEqual(payload); // toEqual ignores undefined properties
+  });
+
+  it('writes a status event whose parsed form keeps selfUid: undefined (taken_over)', async () => {
+    const { fake, writer } = setup();
+    const status = { ...statusEvent(), state: 'taken_over', closeCode: 3000, selfUid: undefined };
+    await writer.appendEvent(status as InboundEvent, null);
+    expect(fake.entries).toHaveLength(1);
+    const payload = JSON.parse(toMap(fake.entries[0]!.fields).payload!) as Record<string, unknown>;
+    expect(payload).toMatchObject({ type: 'status', state: 'taken_over' });
+    expect(payload).not.toHaveProperty('selfUid');
+  });
+
+  it('reads each property once: a getter runs once and its fresh object is written', async () => {
+    const { fake, writer } = setup();
+    let reads = 0;
+    await writer.appendRaw({
+      get data() {
+        reads++;
+        return { msgId: `m${reads}` };
+      },
+    });
+    expect(reads).toBe(1);
+    expect(toMap(fake.entries[0]!.fields).payload).toBe('{"data":{"msgId":"m1"}}');
+  });
+
+  it('keeps an own __proto__ key as data', async () => {
+    const { fake, writer } = setup();
+    await writer.appendRaw(JSON.parse('{"__proto__":{"x":1},"a":2}') as unknown);
+    expect(toMap(fake.entries[0]!.fields).payload).toBe('{"__proto__":{"x":1},"a":2}');
+  });
+
+  it.each([
+    [
+      'a throwing getter',
+      () =>
+        Object.defineProperty(event(), 'text', {
+          enumerable: true,
+          get: () => {
+            throw new Error(SECRET);
+          },
+        }),
+    ],
+    [
+      'a revoked Proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable(event(), {});
+        revoke();
+        return proxy;
+      },
+    ],
+  ])('rejects an event with %s as invalid_event (coded, async)', async (_name, make) => {
+    const { fake, writer } = setup();
+    let promise: Promise<unknown> | undefined;
+    expect(() => (promise = writer.appendEvent(make() as InboundEvent, null))).not.toThrow();
+    const err = await rejection(promise!);
+    expect(err.code).toBe('invalid_event');
+    expect(err.message).not.toContain(SECRET);
+    expect(fake.calls).toBe(0);
+    expect(writer.accepting).toBe(true);
+  });
+
+  it.each([
+    ['newId', { newId: () => { throw new Error(SECRET); } }], // prettier-ignore
+    ['now', { now: () => { throw new Error(SECRET); } }], // prettier-ignore
+  ])('never throws synchronously when %s throws: rejects with a code', async (_name, options) => {
+    const { fake, writer } = setup(options);
+    let promise: Promise<unknown> | undefined;
+    expect(() => (promise = writer.appendRaw({}))).not.toThrow();
+    const err = await rejection(promise!);
+    expect(err.code).toBe('unavailable');
+    expect(err.message).not.toContain(SECRET);
+    expect(fake.calls).toBe(0);
+  });
+
+  it('never adds trimming arguments (MAXLEN/MINID) to XADD', async () => {
+    const { fake, writer } = setup();
+    await writer.appendRaw({ text: 'MAXLEN' });
+    const keys = Object.keys(toMap(fake.entries[0]!.fields));
+    expect(keys.map((k) => k.toUpperCase())).not.toContain('MAXLEN');
+    expect(keys.map((k) => k.toUpperCase())).not.toContain('MINID');
+  });
+
+  it('writes appends one at a time in call order', async () => {
+    const { fake, writer } = setup();
+    const ids = await Promise.all(Array.from({ length: 20 }, (_, i) => writer.appendRaw({ i })));
+    expect(fake.entries.map((e) => JSON.parse(toMap(e.fields).payload!) as unknown)).toEqual(
+      Array.from({ length: 20 }, (_, i) => ({ i })),
+    );
+    expect(ids.map((ref) => ref.id)).toEqual(fake.entries.map((e) => e.id));
+  });
+
+  it('gives each append its own UUID v7 append_id by default', async () => {
+    const { fake, writer } = setup({ newId: undefined });
+    await writer.appendRaw({ n: 1 });
+    await writer.appendEvent(event(), null);
+    const ids = fake.entries.map((e) => toMap(e.fields).append_id);
+    for (const id of ids) expect(id).toMatch(UUID_V7);
+    expect(new Set(ids).size).toBe(2);
+  });
+});
+
+describe('EventStreamWriter retry', () => {
+  it('retries a failing XADD with doubling, capped backoff and then resolves', async () => {
+    const { fake, writer, sleeps } = setup({ baseDelayMs: 100, maxDelayMs: 300 });
+    fake.fail(4);
+    const { id } = await writer.appendRaw({ a: 1 });
+    expect(id).toBe(fake.entries[0]!.id);
+    expect(fake.calls).toBe(5);
+    expect(sleeps).toEqual([100, 200, 300, 300]);
+  });
+
+  it('applies jitter between half and the full delay', async () => {
+    const { fake, writer, sleeps } = setup({ baseDelayMs: 100, random: () => 0 });
+    fake.fail(2);
+    await writer.appendRaw({});
+    expect(sleeps).toEqual([50, 100]);
+  });
+
+  it('reuses the same append_id for every retry of one append', async () => {
+    const { fake, writer } = setup({ newId: undefined });
+    fake.fail(3);
+    await writer.appendRaw({ n: 1 });
+    expect(fake.attempts).toHaveLength(4);
+    expect(new Set(fake.attempts.map((f) => toMap(f).append_id)).size).toBe(1);
+  });
+
+  it('references a retried raw entry by its append_id, which an applied-but-timed-out attempt shares', async () => {
+    const { fake, writer } = setup({ newId: undefined });
+    fake.fail(2); // e.g. the first XADDs timed out on the client but may have been applied
+    const raw = await writer.appendRaw({ msgId: '7001' });
+    await writer.appendEvent(event(), raw);
+    const rawAppendId = toMap(fake.attempts[0]!).append_id;
+    expect(raw.appendId).toBe(rawAppendId);
+    expect(toMap(fake.entries[1]!.fields)).toMatchObject({
+      raw_append_id: rawAppendId,
+      raw_id: raw.id,
+    });
+  });
+
+  it('survives a ~25 s not-ready phase (Valkey LOADING) without spending the retry budget', async () => {
+    const { fake, writer, elapsed } = setup();
+    fake.ready = false;
+    fake.fail(10_000, 'LOADING Redis is loading the dataset in memory');
+    fake.onFail = () => {
+      if (elapsed() >= 25_000) {
+        fake.ready = true;
+        fake.fail(0);
+      }
+    };
+    const { id } = await writer.appendRaw({ n: 1 });
+    expect(id).toBe(fake.entries[0]!.id);
+    expect(elapsed()).toBeGreaterThan(25_000);
+  });
+
+  it('bounds a client that never becomes ready by readyTimeoutMs + retryDeadlineMs', async () => {
+    const { fake, writer, elapsed } = setup({ readyTimeoutMs: 5000, retryDeadlineMs: 1000 });
+    fake.ready = false;
+    fake.fail(10_000);
+    expect((await rejection(writer.appendRaw({}))).code).toBe('unavailable');
+    expect(elapsed()).toBeGreaterThan(1000);
+    expect(elapsed()).toBeLessThanOrEqual(5000 + 1000);
+    expect(writer.accepting).toBe(false);
+  });
+
+  it('wraps any other failure (an injected sleep threw) as a sticky unavailable', async () => {
+    const { fake, writer } = setup({
+      sleep: () => Promise.reject(new TypeError(`boom ${SECRET}`)),
+    });
+    fake.fail(1);
+    const err = await rejection(writer.appendRaw({}));
+    expect(err.code).toBe('unavailable');
+    expect(err.message).toBe('append failed');
+    expect(errorFields(err).causes).toEqual([{ errorType: 'TypeError', code: undefined }]);
+    expect((await rejection(writer.appendRaw({}))).code).toBe('unavailable');
+  });
+
+  it.each([
+    ['a revoked Proxy', () => Proxy.revocable({}, {}), true],
+    [
+      'an error whose getters throw',
+      () => ({
+        proxy: Object.defineProperties(new Error(), {
+          code: {
+            get: () => {
+              throw new Error(SECRET);
+            },
+          },
+          name: {
+            get: () => {
+              throw new Error(SECRET);
+            },
+          },
+        }),
+        revoke: () => {},
+      }),
+      false,
+    ],
+  ])('settles every pending append when the failure is %s', async (_name, make, isRevoked) => {
+    const { proxy, revoke } = make();
+    if (isRevoked) revoke();
+    let calls = 0;
+    const client: StreamClient = {
+      xadd: () => {
+        calls++;
+        return Promise.reject(proxy);
+      },
+      isReady: () => true,
+    };
+    // The injected sleep rejects with the same value: it reaches the pump's catch unwrapped.
+    const writer = new EventStreamWriter(client, scope, { sleep: () => Promise.reject(proxy) });
+    const results = await Promise.allSettled([1, 2, 3].map((i) => writer.appendRaw({ i })));
+    for (const r of results) {
+      expect(r.status).toBe('rejected');
+      const err = (r as PromiseRejectedResult).reason as StreamWriteError;
+      expect(err.code).toBe('unavailable');
+      expect(err.message).not.toContain(SECRET);
+    }
+    expect(calls).toBeGreaterThan(0);
+    expect((await rejection(writer.appendRaw({}))).code).toBe('unavailable');
+    await writer.close();
+  });
+
+  it('waits out a client that is not ready yet instead of failing at once', async () => {
+    const { fake, writer, elapsed } = setup();
+    fake.fail(5, "Stream isn't writeable and enableOfflineQueue options is false");
+    await writer.appendRaw({ n: 1 });
+    expect(fake.calls).toBe(6);
+    expect(elapsed()).toBeLessThan(10_000);
+  });
+
+  it('rejects with unavailable at the deadline without leaking the Redis error text', async () => {
+    const { fake, writer, elapsed } = setup({
+      retryDeadlineMs: 1000,
+      baseDelayMs: 100,
+      maxDelayMs: 300,
+    });
+    fake.fail(100);
+    const err = await rejection(writer.appendRaw({ text: 'hello' }));
+    expect(err.code).toBe('unavailable');
+    expect(err.message).toBe('XADD kept failing');
+    expect(err.message).not.toContain(SECRET);
+    expect(fake.calls).toBe(5);
+    expect(elapsed()).toBeLessThanOrEqual(1000);
+    expect(fake.entries).toHaveLength(0);
+  });
+
+  it('bounds the total wait by retryDeadlineMs + one command timeout when Redis hangs', async () => {
+    const { fake, writer, advance, elapsed } = setup();
+    fake.onFail = () => advance(2000); // every attempt runs into commandTimeout
+    fake.fail(100);
+    expect((await rejection(writer.appendRaw({}))).code).toBe('unavailable');
+    expect(elapsed()).toBeLessThanOrEqual(10_000 + 2000);
+  });
+
+  it('fails every queued append once Redis stays down, then refuses all later ones', async () => {
+    const { fake, writer } = setup({ retryDeadlineMs: 500 });
+    fake.fail(100);
+    const results = await Promise.allSettled([
+      writer.appendRaw({ n: 1 }),
+      writer.appendRaw({ n: 2 }),
+      writer.appendRaw({ n: 3 }),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    for (const r of results) {
+      expect(((r as PromiseRejectedResult).reason as StreamWriteError).code).toBe('unavailable');
+    }
+    expect(writer.pending).toBe(0);
+
+    // Redis is back, but nothing may be written after the lost entries (no gap).
+    fake.fail(0);
+    const calls = fake.calls;
+    expect(writer.accepting).toBe(false);
+    expect((await rejection(writer.appendRaw({ n: 4 }))).code).toBe('unavailable');
+    expect((await rejection(writer.appendEvent(event(), null))).code).toBe('unavailable');
+    expect(fake.calls).toBe(calls);
+    expect(fake.entries).toHaveLength(0);
+    await expect(writer.close()).resolves.toBeUndefined();
+  });
+});
+
+describe('EventStreamWriter backpressure and shutdown', () => {
+  it('refuses appends beyond maxPending and still writes every accepted one', async () => {
+    const { fake, writer } = setup({ maxPending: 2 });
+    fake.block();
+    const first = writer.appendRaw({ n: 1 });
+    const second = writer.appendRaw({ n: 2 });
+    expect(writer.accepting).toBe(false);
+
+    const err = await rejection(writer.appendRaw({ n: 3 }));
+    expect(err.code).toBe('backpressure');
+    expect(writer.pending).toBe(2);
+
+    fake.release();
+    await Promise.all([first, second]);
+    expect(fake.entries.map((e) => toMap(e.fields).payload)).toEqual(['{"n":1}', '{"n":2}']);
+    expect(writer.accepting).toBe(true);
+  });
+
+  it('close() waits for accepted appends, then refuses new ones', async () => {
+    const { fake, writer } = setup();
+    fake.block();
+    const pending = [writer.appendRaw({ n: 1 }), writer.appendEvent(event(), null)];
+    let closed = false;
+    const closing = writer.close().then(() => (closed = true));
+
+    expect((await rejection(writer.appendRaw({ n: 2 }))).code).toBe('closed');
+    await Promise.resolve();
+    expect(closed).toBe(false);
+
+    fake.release();
+    await closing;
+    await Promise.all(pending);
+    expect(fake.entries).toHaveLength(2);
+    expect(writer.accepting).toBe(false);
+  });
+
+  it('close() resolves at the retry deadline even when Redis is down', async () => {
+    const { fake, writer, elapsed } = setup({ retryDeadlineMs: 500 });
+    fake.fail(100);
+    const append = writer.appendRaw({});
+    await writer.close();
+    expect((await rejection(append)).code).toBe('unavailable');
+    expect(elapsed()).toBeLessThanOrEqual(500);
+  });
+
+  it('close() on an idle writer resolves at once', async () => {
+    const { writer } = setup();
+    await expect(writer.close()).resolves.toBeUndefined();
+  });
+});
+
+describe('EventStreamWriter configuration', () => {
+  it.each([
+    ['tenantId', { ...scope, tenantId: 'not-a-uuid' }],
+    ['channelAccountId', { ...scope, channelAccountId: '' }],
+    ['kind', { ...scope, kind: 'sms' as StreamScope['kind'] }],
+  ])('rejects an invalid %s', (_name, bad) => {
+    expect(() => new EventStreamWriter(new FakeStream(), bad)).toThrow(TypeError);
+  });
+
+  it.each([
+    'maxPending',
+    'retryDeadlineMs',
+    'readyTimeoutMs',
+    'baseDelayMs',
+    'maxDelayMs',
+  ] as const)('rejects a non-positive, fractional or too large %s', (name) => {
+    const tooLarge = name === 'maxPending' ? 2 ** 53 : 2 ** 31;
+    for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, tooLarge]) {
+      expect(() => new EventStreamWriter(new FakeStream(), scope, { [name]: value })).toThrow(
+        RangeError,
+      );
+    }
+  });
+});
+
+describe('EventStreamWriter delay bounds', () => {
+  it('accepts timers up to 2^31-1 and rejects baseDelayMs > maxDelayMs', () => {
+    const max = 2 ** 31 - 1;
+    const opts = { retryDeadlineMs: max, readyTimeoutMs: max, baseDelayMs: max, maxDelayMs: max };
+    expect(() => new EventStreamWriter(new FakeStream(), scope, opts)).not.toThrow();
+    expect(
+      () => new EventStreamWriter(new FakeStream(), scope, { baseDelayMs: 300, maxDelayMs: 200 }),
+    ).toThrow(RangeError);
+    expect(() => new EventStreamWriter(new FakeStream(), scope, { baseDelayMs: 5000 })).toThrow(
+      RangeError,
+    );
+  });
+});
+
+describe('connectRedis configuration', () => {
+  it('swallows an exception thrown by onError (never escapes ioredis emit)', async () => {
+    let calls = 0;
+    const err = await rejection(
+      connectRedis('redis://127.0.0.1:1', {
+        readyTimeoutMs: 300,
+        onError: () => {
+          calls++;
+          throw new Error('onError failed');
+        },
+      }),
+    );
+    expect(err.code).toBe('unavailable');
+    expect(calls).toBeGreaterThan(0);
+  });
+
+  it.each(['commandTimeoutMs', 'readyTimeoutMs'] as const)(
+    'rejects a non-positive, fractional or too large %s before connecting',
+    async (name) => {
+      for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31]) {
+        await expect(connectRedis('redis://127.0.0.1:1', { [name]: value })).rejects.toThrow(
+          RangeError,
+        );
+      }
+    },
+  );
+});
+
+// Real XADD semantics against the Compose Redis (Valkey); `make test` starts it.
+describe('EventStreamWriter against Redis', () => {
+  // The tools container gets REDIS_HOST/REDIS_PORT/REDIS_PASSWORD from compose (as the api does).
+  const { REDIS_HOST = 'redis', REDIS_PORT = '6379', REDIS_PASSWORD = '' } = process.env;
+  const auth = REDIS_PASSWORD ? `:${encodeURIComponent(REDIS_PASSWORD)}@` : '';
+  const url = `redis://${auth}${REDIS_HOST}:${REDIS_PORT}`;
+  let redis: Redis;
+  const keys: string[] = [];
+  const key = () => {
+    const k = `test:zalo:events:${randomUUID()}`;
+    keys.push(k);
+    return k;
+  };
+
+  // Well below the hook timeout, so a missing Redis fails with this message, not a hook timeout.
+  beforeAll(async () => {
+    try {
+      redis = await connectRedis(url, { readyTimeoutMs: 3000 });
+    } catch (err) {
+      throw new Error('Redis not ready at REDIS_HOST:REDIS_PORT within 3 s; use make test', {
+        cause: err,
+      });
+    }
+  }, 10_000);
+  afterAll(async () => {
+    if (!redis) return;
+    if (keys.length > 0) await redis.del(...keys);
+    await redis.quit();
+  });
+
+  it('connectRedis resolves with a ready client', () => {
+    expect(redis.status).toBe('ready');
+  });
+
+  it('stores raw then event entries with increasing ids and the expected fields', async () => {
+    const k = key();
+    const writer = new EventStreamWriter(redisStreamClient(redis), scope, {
+      key: k,
+      now: () => NOW,
+    });
+    const raw = await writer.appendRaw({ msgId: '7001', text: 'xin chào' });
+    const eventRef = await writer.appendEvent(event(), raw);
+
+    const entries = await redis.xrange(k, '-', '+');
+    expect(entries.map(([id]) => id)).toEqual([raw.id, eventRef.id]);
+    expect(toMap(entries[0]![1])).toMatchObject({
+      kind: 'raw',
+      tenant_id: scope.tenantId,
+      channel_account_id: scope.channelAccountId,
+      payload: '{"msgId":"7001","text":"xin chào"}',
+    });
+    expect(toMap(entries[0]![1]).append_id).toMatch(UUID_V7);
+    expect(toMap(entries[0]![1]).append_id).toBe(raw.appendId);
+    expect(toMap(entries[1]![1])).toMatchObject({
+      kind: 'event',
+      raw_append_id: raw.appendId,
+      raw_id: raw.id,
+    });
+  });
+
+  it('keeps every entry: no trimming after many appends', async () => {
+    const k = key();
+    const writer = new EventStreamWriter(redisStreamClient(redis), scope, { key: k });
+    await Promise.all(Array.from({ length: 250 }, (_, i) => writer.appendRaw({ i })));
+    expect(await redis.xlen(k)).toBe(250);
+    const info = (await redis.call('XINFO', 'STREAM', k)) as unknown[];
+    expect(info[info.indexOf('max-deleted-entry-id') + 1]).toBe('0-0');
+  });
+
+  it('writes an append made before a fresh client is ready (no offline queue)', async () => {
+    const k = key();
+    const fresh = new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 0 });
+    fresh.on('error', () => {});
+    try {
+      expect(fresh.status).not.toBe('ready');
+      expect(redisStreamClient(fresh).isReady?.()).toBe(false);
+      const writer = new EventStreamWriter(redisStreamClient(fresh), scope, { key: k });
+      const { id } = await writer.appendRaw({ early: true });
+      expect((await redis.xrange(k, '-', '+')).map(([entryId]) => entryId)).toEqual([id]);
+    } finally {
+      fresh.disconnect();
+    }
+  });
+
+  it('times out on an unreachable Redis without printing to the console', async () => {
+    const consoleError = vi.spyOn(console, 'error');
+    const names: unknown[] = [];
+    try {
+      const err = await rejection(
+        connectRedis(`redis://user:${SECRET}@127.0.0.1:1`, {
+          readyTimeoutMs: 400,
+          onError: (fields) => names.push(fields),
+        }),
+      );
+      expect(err.code).toBe('unavailable');
+      expect(err.message).toBe('Redis not ready in time');
+      expect(names.length).toBeGreaterThan(0);
+      // errorFields only: type + code, never the message (host, port, credentials).
+      for (const fields of names) {
+        expect(fields).toEqual({ errorType: 'Error', code: 'ECONNREFUSED', causes: undefined });
+      }
+      expect(JSON.stringify(names)).not.toContain(SECRET);
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('surfaces a Redis that goes away as unavailable instead of queueing in ioredis', async () => {
+    const down = await connectRedis(url, { commandTimeoutMs: 200 });
+    try {
+      down.disconnect(); // no reconnect: every XADD fails fast
+      const writer = new EventStreamWriter(redisStreamClient(down), scope, {
+        key: key(),
+        readyTimeoutMs: 100,
+        retryDeadlineMs: 100,
+        baseDelayMs: 10,
+      });
+      expect((await rejection(writer.appendRaw({}))).code).toBe('unavailable');
+    } finally {
+      down.disconnect();
+    }
+  });
+});
