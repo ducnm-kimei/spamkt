@@ -1,10 +1,12 @@
 // Database connection settings: the only parsers of DB_* in the API. The runtime reads them through
 // loadApiConfig() (config.module.ts); the migration tooling and tests call these parsers directly.
 //
-// Two separate parsers so the runtime and tests never need migration secrets (CLAUDE.md invariant 1):
+// Separate parsers so the runtime and tests never need migration secrets (CLAUDE.md invariant 1):
 //   loadAppDatabaseConfig()       spa_app (RLS applies). api, tools, Vitest: DB_USER / DB_PASSWORD.
 //   loadMigratorDatabaseConfig()  spa_migrator, owner of the schema. Only the Compose `migrate`
 //                                 service sets DB_MIGRATOR_USER / DB_MIGRATOR_PASSWORD.
+//   loadRelayDatabaseConfig()     spa_relay, the outbox relay (S0-08): DB_RELAY_USER /
+//                                 DB_RELAY_PASSWORD, set for the worker and the test tools only.
 // Errors name the offending variables, never their values (passwords must not reach logs).
 import { z } from 'zod';
 
@@ -45,6 +47,11 @@ const appSchema = location.extend({
 const migratorSchema = location.extend({
   DB_MIGRATOR_USER: z.literal('spa_migrator'),
   DB_MIGRATOR_PASSWORD: password,
+});
+
+const relaySchema = location.extend({
+  DB_RELAY_USER: z.literal('spa_relay'),
+  DB_RELAY_PASSWORD: password,
 });
 
 export class DatabaseConfigError extends Error {
@@ -89,4 +96,22 @@ export function loadMigratorDatabaseConfig(env: Env = process.env): DatabaseConf
     user: c.DB_MIGRATOR_USER,
     password: c.DB_MIGRATOR_PASSWORD,
   };
+}
+
+/** spa_relay settings: the password is a function (like ApiDatabaseConfig), so JSON, util.inspect,
+ * logs and spread copies never contain it, yet a copy still connects (pg accepts a password function). */
+export interface RelayDatabaseConfig extends Omit<DatabaseConfig, 'password'> {
+  readonly password: () => string;
+}
+
+export function loadRelayDatabaseConfig(env: Env = process.env): RelayDatabaseConfig {
+  const c = parse(relaySchema, env, 'outbox relay');
+  const secret = c.DB_RELAY_PASSWORD;
+  return Object.freeze({
+    host: c.DB_HOST,
+    port: c.DB_PORT,
+    database: c.DB_NAME,
+    user: c.DB_RELAY_USER,
+    password: () => secret,
+  });
 }

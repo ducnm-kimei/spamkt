@@ -41,17 +41,44 @@ const id = () =>
 
 // Rows of the tenant set by withTenant (set_config('app.tenant_id', <id>, true)). No missing_ok and
 // no NULL fallback: a query without tenant context fails instead of returning nothing. Applies to
-// every role (PUBLIC); with FORCE in the migration, to the owner spa_migrator too.
-const tenantIsolation = () => {
+// every role (PUBLIC) by default; with FORCE in the migration, to the owner spa_migrator too.
+// outbox_events narrows it to spa_app and spa_migrator (migration 0006): see relayPolicies.
+const tenantIsolation = (to: 'public' | ('spa_app' | 'spa_migrator')[] = 'public') => {
   const ownTenant = sql`tenant_id = current_setting('app.tenant_id')::uuid`;
   return pgPolicy('tenant_isolation', {
     as: 'permissive',
     for: 'all',
-    to: 'public',
+    to,
     using: ownTenant,
     withCheck: ownTenant,
   });
 };
+
+// The one documented exception to withTenant (CLAUDE.md invariant 1, tenant-data skill,
+// architecture §4): spa_relay reads pending outbox events of every tenant and marks them published,
+// nothing else (migration 0006). Its grants are SELECT and UPDATE (published_at) on outbox_events
+// only. These policies apply to spa_relay alone, and the tenant policy no longer applies to it: a
+// PUBLIC tenant expression would fail without app.tenant_id (42704) even when OR-ed with `true`.
+const relayPolicies = () => [
+  // Pending rows, plus rows published in the last day (enough for UPDATE ... RETURNING and for
+  // checking a mark); older published history stays out of the relay's sight.
+  pgPolicy('relay_read', {
+    as: 'permissive',
+    for: 'select',
+    to: 'spa_relay',
+    using: sql`published_at IS NULL OR published_at > now() - interval '1 day'`,
+  }),
+  // Only a pending row may be updated, and only into a published one with a plausible timestamp:
+  // not before the event was written, at most a minute ahead of the server clock (no -infinity, no
+  // far future). No un-publish, no re-mark.
+  pgPolicy('relay_mark_published', {
+    as: 'permissive',
+    for: 'update',
+    to: 'spa_relay',
+    using: sql`published_at IS NULL`,
+    withCheck: sql`published_at IS NOT NULL AND published_at >= created_at AND published_at <= now() + interval '1 minute'`,
+  }),
+];
 
 const timestamps = () => ({
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -184,11 +211,13 @@ export const tenantIndexKeys = pgTable(
 const DOTTED_NAME = String.raw`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`;
 
 // Transactional outbox (CLAUDE.md invariant 8, S0-07). A domain event is inserted in the same
-// transaction as the change that caused it; the relay (S0-08) publishes committed rows and will be
-// the only writer of published_at. spa_app holds SELECT and a column INSERT grant without
-// created_at, updated_at and published_at (migration 0003): no UPDATE, DELETE or TRUNCATE, and
-// Drizzle insert() is denied (it names every column); writers name their columns in SQL. payload is a versioned JSON object that must be safe to publish:
-// never secrets, personal, clinical or message data (the audit writer of S0-07b builds it).
+// transaction as the change that caused it; the relay (S0-08, role spa_relay) publishes committed
+// rows and is the only writer of published_at (UPDATE of that column alone, pending rows only,
+// migration 0006; updated_at stays the insert time). spa_app holds SELECT and a column INSERT grant
+// without created_at, updated_at and published_at (migration 0003): no UPDATE, DELETE or TRUNCATE,
+// and Drizzle insert() is denied (it names every column); writers name their columns in SQL.
+// payload is a versioned JSON object that must be safe to publish: never secrets, personal,
+// clinical or message data (the audit writer of S0-07b builds it).
 export const outboxEvents = pgTable(
   'outbox_events',
   {
@@ -205,17 +234,22 @@ export const outboxEvents = pgTable(
     check('outbox_events_payload_version_positive', sql`${t.payloadVersion} > 0`),
     check('outbox_events_payload_object', sql`jsonb_typeof(${t.payload}) = 'object'`),
     unique('outbox_events_tenant_id_id_key').on(t.tenantId, t.id),
-    // Undelivered events of one tenant, oldest first: the relay (S0-08) polls per tenant inside
-    // withTenant, so the index leads with tenant_id like every other key.
+    // Undelivered events of one tenant, oldest first: per-tenant polling inside withTenant (spa_app).
     index('outbox_events_pending_idx')
       .on(t.tenantId, t.createdAt, t.id)
+      .where(sql`${t.publishedAt} IS NULL`),
+    // Undelivered events of every tenant, oldest first: the relay (S0-08, spa_relay) claims batches
+    // across tenants ordered by (created_at, id), so no tenant waits behind another's backlog.
+    index('outbox_events_relay_claim_idx')
+      .on(t.createdAt, t.id)
       .where(sql`${t.publishedAt} IS NULL`),
     foreignKey({
       name: 'outbox_events_tenant_fk',
       columns: [t.tenantId, t.tenantId],
       foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
     }),
-    tenantIsolation(),
+    tenantIsolation(['spa_app', 'spa_migrator']),
+    ...relayPolicies(),
   ],
 ).enableRLS();
 
