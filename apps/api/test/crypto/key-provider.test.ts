@@ -1,10 +1,13 @@
 // KeyProvider over the validated configuration: Nest injection by the abstract token, version
 // handling, defensive copies, and that neither the provider nor its errors disclose the master key.
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { inspect } from 'node:util';
 import 'reflect-metadata';
 import { Injectable, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { ApiConfigModule, loadApiConfig } from '../../src/platform/config/config.module.js';
 import {
   ConfigKeyProvider,
@@ -84,6 +87,109 @@ describe('ConfigKeyProvider', () => {
       inspect(provider, { depth: 10, showHidden: true, customInspect: false }),
     ];
     for (const text of texts) for (const form of KEY_FORMS) expect(text).not.toContain(form);
+    expect(JSON.parse(JSON.stringify(provider))).toEqual({ provider: 'config', version: 3 });
+  });
+});
+
+describe('ConfigKeyProvider with a retained keyring', () => {
+  // Fake retained 32-byte master keys (test only).
+  const OLD_TEXT = 'sentinel-Retained-Key-1-01234567';
+  const MID_TEXT = 'sentinel-Retained-Key-2-01234567';
+  const LEAKS = [OLD_TEXT, MID_TEXT].flatMap((text) => {
+    const bytes = Buffer.from(text);
+    return [text, bytes.toString('base64'), bytes.toString('hex')];
+  });
+  const dir = mkdtempSync(join(tmpdir(), 'spamkt-keyring-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const ringPath = join(dir, 'keyring.json');
+  writeFileSync(
+    ringPath,
+    JSON.stringify({
+      '1': Buffer.from(OLD_TEXT).toString('base64'),
+      '2': Buffer.from(MID_TEXT).toString('base64'),
+    }),
+    { mode: 0o600 },
+  );
+  const ringConfig = loadApiConfig({
+    NODE_ENV: 'test',
+    DB_HOST: 'db',
+    DB_NAME: 'spamkt',
+    DB_PASSWORD: 'unused-by-provider',
+    CRYPTO_MASTER_KEY: KEY,
+    CRYPTO_MASTER_KEY_VERSION: '3',
+    CRYPTO_MASTER_KEYRING_FILE: ringPath,
+  });
+  const provider = new ConfigKeyProvider(ringConfig);
+
+  it('wraps only with the current version and serves the retained ones by version', async () => {
+    expect(provider.currentVersion()).toBe(3);
+    expect((await provider.masterKey(3)).toString()).toBe(KEY_TEXT);
+    expect((await provider.masterKey(1)).toString()).toBe(OLD_TEXT);
+    expect((await provider.masterKey(2)).toString()).toBe(MID_TEXT);
+  });
+
+  it('fingerprints every retained key with its own key check value', async () => {
+    expect(await provider.fingerprint(1)).toBe(keyCheckValue(Buffer.from(OLD_TEXT)));
+    expect(await provider.fingerprint(2)).toBe(keyCheckValue(Buffer.from(MID_TEXT)));
+    expect(await provider.fingerprint(3)).toBe(keyCheckValue(Buffer.from(KEY_TEXT)));
+    const all = await Promise.all([1, 2, 3].map((v) => provider.fingerprint(v)));
+    expect(new Set(all).size).toBe(3);
+  });
+
+  it('hands out a fresh own-allocation copy of a retained key every time', async () => {
+    const first = await provider.masterKey(1);
+    expect({ length: first.length, bytes: first.buffer.byteLength }).toEqual({
+      length: 32,
+      bytes: 32,
+    });
+    first.fill(0);
+    expect((await provider.masterKey(1)).toString()).toBe(OLD_TEXT);
+    expect(await provider.masterKey(1)).not.toBe(await provider.masterKey(1));
+  });
+
+  it('zeroes every copy it fingerprints in the constructor', () => {
+    const copies: Buffer[] = [];
+    const track = (copy: Buffer | undefined) => {
+      if (copy !== undefined) copies.push(copy);
+      return copy;
+    };
+    const crypto = {
+      ...ringConfig.crypto,
+      masterKey: () => track(ringConfig.crypto.masterKey())!,
+      historicalMasterKey: (v: number) => track(ringConfig.crypto.historicalMasterKey(v)),
+    };
+    new ConfigKeyProvider({ ...ringConfig, crypto });
+    expect(copies).toHaveLength(3);
+    for (const copy of copies) expect(copy.every((byte) => byte === 0)).toBe(true);
+  });
+
+  it('refuses a config that lists a retained version it cannot serve', () => {
+    const crypto = { ...ringConfig.crypto, historicalMasterKey: () => undefined };
+    expect(() => new ConfigKeyProvider({ ...ringConfig, crypto })).toThrow(KeyProviderError);
+  });
+
+  it.each([0, 4, 5, Number.NaN])('rejects version %s, absent from the keyring', async (v) => {
+    for (const call of [() => provider.masterKey(v), () => provider.fingerprint(v)]) {
+      const error = await call().then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(KeyProviderError);
+      expect(error).toMatchObject({ code: 'CRYPTO_MASTER_KEY_UNKNOWN' });
+      const text = `${JSON.stringify(error)}${String(error)}${inspect(error, { showHidden: true })}`;
+      for (const leak of [...LEAKS, ...KEY_FORMS]) expect(text).not.toContain(leak);
+    }
+  });
+
+  it('never discloses a retained key through JSON, spreads, keys or inspection', () => {
+    const texts = [
+      JSON.stringify(provider),
+      JSON.stringify({ ...provider }),
+      `${Object.keys(provider).join()}${Object.getOwnPropertyNames(provider).join()}`,
+      inspect(provider, { depth: 10, showHidden: true }),
+      inspect(provider, { depth: 10, showHidden: true, customInspect: false }),
+    ];
+    for (const text of texts) for (const leak of LEAKS) expect(text).not.toContain(leak);
     expect(JSON.parse(JSON.stringify(provider))).toEqual({ provider: 'config', version: 3 });
   });
 });

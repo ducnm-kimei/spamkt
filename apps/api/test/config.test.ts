@@ -9,7 +9,7 @@ import 'reflect-metadata';
 import { Controller, Get, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ESLint } from 'eslint';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   API_CONFIG,
   type ApiConfig,
@@ -442,6 +442,192 @@ describe('loadApiConfig: master key', () => {
     expect(Object.isFrozen(config.crypto)).toBe(true);
     config.crypto.masterKey().fill(0);
     expect(keyOf(config)).toBe(KEY_TEXT);
+  });
+});
+
+describe('loadApiConfig: retained master keyring', () => {
+  // Fake retained 32-byte master keys (test only).
+  const OLD_TEXT = 'sentinel-Retained-Key-1-01234567';
+  const MID_TEXT = 'sentinel-Retained-Key-2-01234567';
+  const OLD = Buffer.from(OLD_TEXT).toString('base64');
+  const MID = Buffer.from(MID_TEXT).toString('base64');
+  const LEAKS = [...KEY_FORMS, OLD_TEXT, OLD, MID_TEXT, MID];
+  const current3: Env = { ...production, CRYPTO_MASTER_KEY_VERSION: '3' };
+  const withRing = (content: string, env: Env = current3): Env => ({
+    ...env,
+    CRYPTO_MASTER_KEYRING_FILE: file(`ring-${Math.random()}`, content),
+  });
+  const ringError = (env: Env) => {
+    const error = configError(env);
+    const text = JSON.stringify(error) + error.message + inspect(error, { showHidden: true });
+    for (const leak of [...LEAKS, env.CRYPTO_MASTER_KEYRING_FILE ?? '']) {
+      if (leak !== '') expect(text).not.toContain(leak);
+    }
+    expect(error.cause).toBeUndefined();
+    return { missing: error.missing, invalid: error.invalid };
+  };
+  const ringOnly = { missing: [], invalid: ['CRYPTO_MASTER_KEYRING_FILE'] };
+
+  it('keeps the single-key behaviour when no keyring is configured', () => {
+    for (const env of [production, development, { NODE_ENV: 'test', DB_PASSWORD: SECRET }]) {
+      const { crypto } = loadApiConfig(env);
+      expect(crypto.historicalMasterKeyVersions).toEqual([]);
+      for (const v of [0, 1, 2, crypto.masterKeyVersion]) {
+        expect(crypto.historicalMasterKey(v)).toBeUndefined();
+      }
+    }
+    expect(loadApiConfig({ ...production, CRYPTO_MASTER_KEYRING_FILE: '' }).crypto).toMatchObject({
+      historicalMasterKeyVersions: [],
+    });
+  });
+
+  it('reads older versions in production, next to the current key, as fresh own copies', () => {
+    const config = loadApiConfig(withRing(`{\n  "2": "${MID}",\n  "1": "${OLD}"\n}\n`));
+    const { crypto } = config;
+    expect(crypto.masterKeyVersion).toBe(3);
+    expect(crypto.masterKey().toString()).toBe(KEY_TEXT);
+    expect(crypto.historicalMasterKeyVersions).toEqual([1, 2]);
+    expect(Object.isFrozen(crypto.historicalMasterKeyVersions)).toBe(true);
+    expect(crypto.historicalMasterKey(1)?.toString()).toBe(OLD_TEXT);
+    expect(crypto.historicalMasterKey(2)?.toString()).toBe(MID_TEXT);
+    // The current version never comes from the keyring.
+    expect(crypto.historicalMasterKey(3)).toBeUndefined();
+    const copy = crypto.historicalMasterKey(1)!;
+    expect({ bytes: copy.buffer.byteLength, offset: copy.byteOffset }).toEqual({
+      bytes: 32,
+      offset: 0,
+    });
+    copy.fill(0);
+    expect(crypto.historicalMasterKey(1)?.toString()).toBe(OLD_TEXT);
+    expect(crypto.historicalMasterKey(1)).not.toBe(crypto.historicalMasterKey(1));
+    const texts = [
+      JSON.stringify(config),
+      JSON.stringify({ ...crypto }),
+      inspect({ ...config }, { depth: 10, showHidden: true }),
+      inspect(crypto, { depth: 10, showHidden: true, customInspect: false }),
+      String(crypto.historicalMasterKey),
+    ];
+    for (const text of texts) for (const leak of LEAKS) expect(text).not.toContain(leak);
+  });
+
+  it('accepts a keyring in development with an explicit current version', () => {
+    const env = withRing(`{"1":"${OLD}"}`, { ...development, CRYPTO_MASTER_KEY_VERSION: '2' });
+    expect(loadApiConfig(env).crypto.historicalMasterKey(1)?.toString()).toBe(OLD_TEXT);
+    // Default current version 1: no version is older, so any keyring is refused.
+    const implicit = { ...development, CRYPTO_MASTER_KEY_VERSION: undefined };
+    expect(ringError(withRing(`{"1":"${OLD}"}`, implicit))).toEqual(ringOnly);
+  });
+
+  it.each([
+    ['the current version', () => `{"3":"${OLD}"}`],
+    ['a future version', () => `{"4":"${OLD}"}`],
+    ['a version beside a future one', () => `{"1":"${OLD}","9":"${MID}"}`],
+    ['version 0', () => `{"0":"${OLD}"}`],
+    ['a negative version', () => `{"-1":"${OLD}"}`],
+    ['a leading zero', () => `{"01":"${OLD}"}`],
+    ['an exponent', () => `{"1e0":"${OLD}"}`],
+    ['a duplicate version', () => `{"1":"${OLD}","1":"${MID}"}`],
+    ['a spaced duplicate', () => `{"1" : "${OLD}",\n"2":"${MID}", "1"\t:"${MID}"}`],
+    ['an escaped duplicate', () => `{"1":"${OLD}","\\u0031":"${MID}"}`],
+    ['a duplicate after a value holding a quote', () => `{"1":"\\":","2":"${MID}","2":"${MID}"}`],
+    ['two equal retained keys', () => `{"1":"${OLD}","2":"${OLD}"}`],
+    ['a retained key equal to the current key', () => `{"1":"${OLD}","2":"${KEY}"}`],
+    ['the dev key', () => `{"1":"${DEV_MASTER_KEY}"}`],
+    ['a 31-byte key', () => `{"1":"${Buffer.alloc(31, 7).toString('base64')}"}`],
+    // Last data character bumped: non-zero padding bits, the same bytes for Node's decoder.
+    [
+      'a non-canonical key',
+      () => `{"1":"${OLD.slice(0, 42)}${String.fromCharCode(OLD.charCodeAt(42) + 1)}="}`,
+    ],
+    ['a hex key', () => `{"1":"${Buffer.from(OLD_TEXT).toString('hex')}"}`],
+    ['a nested object', () => `{"1":{"key":"${OLD}"}}`],
+    ['a numeric value', () => `{"1":12345}`],
+    ['an empty object', () => '{}'],
+    ['an array', () => `["${OLD}"]`],
+    ['null', () => 'null'],
+    ['a bare key', () => OLD],
+    ['malformed JSON', () => `{"1":"${OLD}",}`],
+    ['an empty file', () => ''],
+    ['an oversized file', () => `{"1":"${OLD}"${' '.repeat(8192)}}`],
+  ])('refuses a keyring with %s, naming only the variable', (_case, content) => {
+    expect(ringError(withRing(content()))).toEqual(ringOnly);
+  });
+
+  it('accepts at most 64 retained versions (pretty-printed)', () => {
+    const ring = (n: number) =>
+      JSON.stringify(
+        Object.fromEntries(
+          Array.from({ length: n }, (_, i) => [i + 1, Buffer.alloc(32, i + 1).toString('base64')]),
+        ),
+        null,
+        2,
+      );
+    const current100 = { ...current3, CRYPTO_MASTER_KEY_VERSION: '100' };
+    const versions = loadApiConfig(withRing(ring(64), current100)).crypto
+      .historicalMasterKeyVersions;
+    expect(versions).toEqual(Array.from({ length: 64 }, (_, i) => i + 1));
+    expect(ringError(withRing(ring(65), current100))).toEqual(ringOnly);
+  });
+
+  it('zeroes every decoded key when it refuses equal keys', () => {
+    const current4 = { ...current3, CRYPTO_MASTER_KEY_VERSION: '4' };
+    const allocated: Buffer[] = [];
+    const alloc = Buffer.alloc.bind(Buffer);
+    const spy = vi.spyOn(Buffer, 'alloc').mockImplementation((...args) => {
+      const buffer = alloc(...args);
+      if (buffer.length === 32) allocated.push(buffer);
+      return buffer;
+    });
+    try {
+      expect(ringError(withRing(`{"1":"${OLD}","2":"${MID}","3":"${OLD}"}`, current4))).toEqual(
+        ringOnly,
+      );
+      expect(ringError(withRing(`{"1":"${KEY}","2":"${MID}"}`))).toEqual(ringOnly);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(allocated.length).toBeGreaterThanOrEqual(4);
+    for (const buffer of allocated) expect(buffer.every((byte) => byte === 0)).toBe(true);
+  });
+
+  it('ignores surrounding whitespace in the keyring and key file paths', () => {
+    const ring = file('ring-spaced', `{"1":"${OLD}"}`);
+    for (const padded of [` ${ring} `, `${ring}\r\n`, `\t${ring}\n`]) {
+      const env = { ...current3, CRYPTO_MASTER_KEYRING_FILE: padded };
+      expect(loadApiConfig(env).crypto.historicalMasterKey(1)?.toString()).toBe(OLD_TEXT);
+      const keyFile = {
+        ...env,
+        CRYPTO_MASTER_KEY_FILE: `${production.CRYPTO_MASTER_KEY_FILE}\r\n`,
+      };
+      expect(loadApiConfig(keyFile).crypto.masterKey().toString()).toBe(KEY_TEXT);
+    }
+    const blank = { ...current3, CRYPTO_MASTER_KEYRING_FILE: ' \n' };
+    expect(loadApiConfig(blank).crypto.historicalMasterKeyVersions).toEqual([]);
+  });
+
+  it.each([
+    ['a missing file', () => join(dir, 'missing-ring')],
+    ['a directory', () => dir],
+  ])('refuses %s without the path or fs error', (_case, path) => {
+    const env = { ...current3, CRYPTO_MASTER_KEYRING_FILE: path() };
+    expect(ringError(env)).toEqual(ringOnly);
+    const error = configError(env);
+    for (const leak of ['ENOENT', 'EISDIR']) expect(error.message).not.toContain(leak);
+  });
+
+  it('reports a bad current version alone, without judging the keyring against it', () => {
+    const env = withRing(`{"1":"${OLD}"}`, { ...production, CRYPTO_MASTER_KEY_VERSION: 'v3' });
+    expect(ringError(env)).toEqual({ missing: [], invalid: ['CRYPTO_MASTER_KEY_VERSION'] });
+    const missing = withRing(`{"1":"${OLD}"}`, { ...production, CRYPTO_MASTER_KEY_VERSION: '' });
+    expect(ringError(missing)).toEqual({ missing: ['CRYPTO_MASTER_KEY_VERSION'], invalid: [] });
+  });
+
+  it('reports the keyring together with other bad variables', () => {
+    const env = withRing(`{"4":"${OLD}"}`, { ...current3, CRYPTO_MASTER_KEY: KEY });
+    expect(ringError(env)).toEqual({
+      missing: [],
+      invalid: ['CRYPTO_MASTER_KEY', 'CRYPTO_MASTER_KEYRING_FILE'],
+    });
   });
 });
 

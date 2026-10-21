@@ -1,9 +1,10 @@
 // KeyProvider: where envelope encryption gets the master key that wraps tenant data keys
 // (architecture.md §8 decision 8). Code depends on the abstract class (also the Nest token), so a KMS
-// or a keyring of older master keys can replace ConfigKeyProvider later without touching callers.
-// The API is keyring-shaped (every key operation names a version), but only one version is configured
-// until the owner decides on keyring/KMS scope (PR #33, question 1): planned rotation that still
-// decrypts data wrapped under an older version is not available yet.
+// can replace ConfigKeyProvider later without touching callers.
+// The API is keyring-shaped (every key operation names a version). ConfigKeyProvider wraps new keys
+// only with the current version and unwraps older ones from the optional retained keyring
+// (CRYPTO_MASTER_KEYRING_FILE, owner decisions 3 and 5(a) on #43: no KMS, no cache, master-key
+// changes by a separate deployment job; procedure in docs/plan/crypto-key-lifecycle.md).
 // The master key is never logged, serialized or kept by callers longer than one operation.
 import { createHmac } from 'node:crypto';
 import { Injectable, type Provider } from '@nestjs/common';
@@ -16,7 +17,7 @@ export class KeyProviderError extends Error {
     // Versions are not secret, but the messages stay fixed so nothing else ever slips into them.
     super(
       code === 'CRYPTO_MASTER_KEY_UNKNOWN'
-        ? 'No master key is configured for the requested version (only the current version is)'
+        ? 'No master key is configured for the requested version (neither current nor retained)'
         : 'The configured master key does not match the key check value stored for its version',
     );
   }
@@ -61,26 +62,38 @@ export abstract class KeyProvider {
 }
 
 /**
- * Serves the single master key validated by loadApiConfig (env var or secret file): every version
- * other than currentVersion() is CRYPTO_MASTER_KEY_UNKNOWN.
+ * Serves the master keys validated by loadApiConfig: the current one (env var or secret file) and the
+ * retained older ones (keyring file). Any other version is CRYPTO_MASTER_KEY_UNKNOWN. Only
+ * currentVersion() wraps new keys; a retained version only unwraps what is stored under it.
  */
 @Injectable()
 export class ConfigKeyProvider extends KeyProvider {
   // Runtime-private fields: absent from JSON.stringify, spreads, Object.keys and util.inspect.
   readonly #version: number;
   readonly #key: () => Buffer;
-  readonly #fingerprint: string;
+  readonly #historical: (version: number) => Buffer | undefined;
+  /** Key check value of every version served (current and retained); not secret. */
+  readonly #fingerprints = new Map<number, string>();
 
   constructor(@InjectApiConfig() config: ApiConfig) {
     super();
     this.#version = config.crypto.masterKeyVersion;
     this.#key = config.crypto.masterKey;
-    const key = this.#key();
-    try {
-      this.#fingerprint = keyCheckValue(key);
-    } finally {
-      key.fill(0);
+    this.#historical = config.crypto.historicalMasterKey;
+    for (const version of [...config.crypto.historicalMasterKeyVersions, this.#version]) {
+      const key = this.#copy(version);
+      if (key === undefined) throw new KeyProviderError('CRYPTO_MASTER_KEY_UNKNOWN');
+      try {
+        this.#fingerprints.set(version, keyCheckValue(key));
+      } finally {
+        key.fill(0);
+      }
     }
+  }
+
+  /** A fresh copy of the key of `version`; the current version never comes from the keyring. */
+  #copy(version: number): Buffer | undefined {
+    return version === this.#version ? this.#key() : this.#historical(version);
   }
 
   currentVersion(): number {
@@ -88,17 +101,19 @@ export class ConfigKeyProvider extends KeyProvider {
   }
 
   masterKey(version: number): Promise<Buffer> {
-    if (version !== this.#version) {
+    const key = this.#fingerprints.has(version) ? this.#copy(version) : undefined;
+    if (key === undefined) {
       return Promise.reject(new KeyProviderError('CRYPTO_MASTER_KEY_UNKNOWN'));
     }
-    return Promise.resolve(this.#key());
+    return Promise.resolve(key);
   }
 
   fingerprint(version: number): Promise<string> {
-    if (version !== this.#version) {
+    const fingerprint = this.#fingerprints.get(version);
+    if (fingerprint === undefined) {
       return Promise.reject(new KeyProviderError('CRYPTO_MASTER_KEY_UNKNOWN'));
     }
-    return Promise.resolve(this.#fingerprint);
+    return Promise.resolve(fingerprint);
   }
 
   toJSON(): { provider: 'config'; version: number } {
