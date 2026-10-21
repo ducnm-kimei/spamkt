@@ -9,21 +9,14 @@ import type { Request, Response } from 'express';
 import { DbAccessError } from '../db/index.js';
 import { destroyResponse, requestIdOf, routeOf } from '../logger/http-logging.js';
 import { type AppLogger, LOG, UNMATCHED_ROUTE } from '@spamkt/logger';
-
-export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
-
-const BUSINESS_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
-const MAX_DETAIL = 500;
-
-export interface Problem {
-  type: 'about:blank';
-  title: string;
-  status: number;
-  code: string;
-  instance: string;
-  requestId: string;
-  detail?: string;
-}
+// The wire contract lives in @spamkt/shared (problemSchema, which apps/web parses).
+import {
+  ERROR_CODE_PATTERN,
+  errorCodeForStatus,
+  PROBLEM_CONTENT_TYPE,
+  PROBLEM_DETAIL_MAX,
+  type Problem,
+} from '@spamkt/shared';
 
 type Classified = { status: number; code?: string; detail?: string };
 
@@ -51,8 +44,9 @@ function classify(error: unknown): Classified {
   if (error instanceof AppException) {
     const { code, detail } = error;
     const status = error.getStatus();
-    if (!BUSINESS_CODE.test(code)) return { status };
-    const safe = typeof detail === 'string' && detail.length <= MAX_DETAIL ? detail : undefined;
+    if (!ERROR_CODE_PATTERN.test(code)) return { status };
+    const safe =
+      typeof detail === 'string' && detail.length <= PROBLEM_DETAIL_MAX ? detail : undefined;
     // toProblem turns a status outside 400–599 into a 500: a detail only on a real 4xx.
     return { status, code, detail: status >= 400 && status < 500 ? safe : undefined };
   }
@@ -77,14 +71,12 @@ export function toProblem(error: unknown, req: Request): Problem {
   const name = STATUS_CODES[status];
   const route = routeOf(req);
   const title = name ?? (status < 500 ? 'Client Error' : 'Internal Server Error');
-  // 502 Bad Gateway → BAD_GATEWAY, unknown 4xx → CLIENT_ERROR, 500 and unknown 5xx → INTERNAL_ERROR.
-  const internal = status === 500 || (name === undefined && status >= 500);
-  const named = internal ? 'INTERNAL_ERROR' : title.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
   const problem: Problem = {
     type: 'about:blank',
     title,
     status,
-    code: classified.code ?? named,
+    // 502 Bad Gateway → BAD_GATEWAY, unknown 4xx → CLIENT_ERROR, 500 and unknown 5xx → INTERNAL_ERROR.
+    code: classified.code ?? errorCodeForStatus(status),
     // The route pattern (or /:unmatched): never raw ids, phones or tokens.
     instance: route === UNMATCHED_ROUTE ? '/:unmatched' : route,
     requestId: requestIdOf(req),
