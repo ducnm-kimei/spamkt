@@ -25,6 +25,7 @@ import type { Request } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cursorQuerySchema,
+  errorCodeForStatus,
   PAGE_LIMIT_DEFAULT,
   PAGE_LIMIT_MAX,
   PROBLEM_CONTENT_TYPE as SHARED_PROBLEM_CONTENT_TYPE,
@@ -230,7 +231,21 @@ describe('Problem: Swagger DTO, shared zod schema and toProblem agree', () => {
     toProblem(new HttpException('odd', 499), req()),
     toProblem(new DbAccessError('DB_CLOSED'), req('/x')),
     toProblem(new Error('boom'), req('/x')),
+    // requestIdOf's fallback: the request-id middleware did not run.
+    toProblem(new HttpException('early', 400), {
+      originalUrl: '/x',
+      route: { path: '/x' },
+    } as unknown as Request),
   ];
+
+  it('derives every status code with the shared errorCodeForStatus', () => {
+    for (let status = 400; status <= 599; status++) {
+      expect(toProblem(new HttpException('x', status), req()).code, String(status)).toBe(
+        errorCodeForStatus(status),
+      );
+    }
+    expect(samples.at(-1)?.requestId).toBe('');
+  });
 
   /** The constraints this repository's DTOs use, checked against a runtime value. */
   function conforms(value: unknown, schema: Schema): boolean {
@@ -259,7 +274,7 @@ describe('Problem: Swagger DTO, shared zod schema and toProblem agree', () => {
     expect([...(dto?.required ?? [])].sort()).toEqual([...required].sort());
   });
 
-  it.each(samples.map((problem) => [problem.code, problem] as const))(
+  it.each(samples.map((problem, index) => [`${index}:${problem.code}`, problem] as const))(
     '%s: valid for problemSchema and for the documented schema',
     async (_code, problem) => {
       expect(problemSchema.parse(problem)).toEqual(problem);

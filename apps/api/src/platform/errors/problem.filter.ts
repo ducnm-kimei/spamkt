@@ -12,6 +12,7 @@ import { type AppLogger, LOG, UNMATCHED_ROUTE } from '@spamkt/logger';
 import {
   ERROR_CODE_PATTERN as BUSINESS_CODE,
   PROBLEM_CONTENT_TYPE,
+  errorCodeForStatus,
   PROBLEM_DETAIL_MAX as MAX_DETAIL,
   type Problem,
 } from '@spamkt/shared';
@@ -72,14 +73,12 @@ export function toProblem(error: unknown, req: Request): Problem {
   const name = STATUS_CODES[status];
   const route = routeOf(req);
   const title = name ?? (status < 500 ? 'Client Error' : 'Internal Server Error');
-  // 502 Bad Gateway → BAD_GATEWAY, unknown 4xx → CLIENT_ERROR, 500 and unknown 5xx → INTERNAL_ERROR.
-  const internal = status === 500 || (name === undefined && status >= 500);
-  const named = internal ? 'INTERNAL_ERROR' : title.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
   const problem: Problem = {
     type: 'about:blank',
     title,
     status,
-    code: classified.code ?? named,
+    // 502 Bad Gateway → BAD_GATEWAY, unknown 4xx → CLIENT_ERROR, 500 and unknown 5xx → INTERNAL_ERROR.
+    code: classified.code ?? errorCodeForStatus(status),
     // The route pattern (or /:unmatched): never raw ids, phones or tokens.
     instance: route === UNMATCHED_ROUTE ? '/:unmatched' : route,
     requestId: requestIdOf(req),

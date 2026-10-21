@@ -40,7 +40,9 @@ export class ProblemDto implements Problem {
   })
   instance!: string;
 
-  @ApiProperty({ minLength: 1, description: 'Correlates with the server log.' })
+  @ApiProperty({
+    description: 'Correlates with the server log; empty if the request-id middleware did not run.',
+  })
   requestId!: string;
 
   @ApiPropertyOptional({

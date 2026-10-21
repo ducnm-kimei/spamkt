@@ -63,8 +63,7 @@
             "type": "string"
           },
           "requestId": {
-            "description": "Correlates with the server log.",
-            "minLength": 1,
+            "description": "Correlates with the server log; empty if the request-id middleware did not run.",
             "type": "string"
           },
           "status": {
