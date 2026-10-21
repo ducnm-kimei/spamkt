@@ -347,3 +347,18 @@ export class DatabaseLifecycle implements OnModuleInit, OnApplicationShutdown {
     await closeDatabase();
   }
 }
+
+// The outbox relay (spa_relay, S0-08a2): lifecycle and one bounded batch operation, no pool or SQL.
+export {
+  closeOutboxRelay,
+  type OutboxEvent,
+  OutboxRelayError,
+  openOutboxRelay,
+  RELAY_BATCH_MAX,
+  RELAY_POOL_SETTINGS,
+  RELAY_PUBLISH_TIMEOUT_MS,
+  relayBatch,
+  type RelayBatchResult,
+  type RelayPublisher,
+  type RelayPublishResult,
+} from './outbox-relay.js';
