@@ -88,13 +88,17 @@ export interface RelayBatchResult {
 // (a tenant-leading order would always serve the lowest tenant id first). SKIP LOCKED: a concurrent
 // relay takes other rows instead of waiting for or duplicating these. FOR NO KEY UPDATE, not FOR
 // UPDATE: the relay never changes a key, so audit_logs' foreign key checks (FOR KEY SHARE on the
-// event) are not blocked while a batch is being published.
+// event) are not blocked while a batch is being published. Served by the partial index
+// outbox_events_relay_claim_idx (created_at, id) WHERE published_at IS NULL (migration 0006; the
+// plan is asserted in outbox-relay.serial.test.ts).
 const CLAIM_SQL = `SELECT id, tenant_id, event_type, payload_version, payload, created_at
   FROM outbox_events WHERE published_at IS NULL
   ORDER BY created_at, id LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED`;
 // Each row by (tenant_id, id), and only while still pending (the relay policy requires it anyway).
-// published_at is always the server's now(), never a value from the caller.
-const MARK_SQL = `UPDATE outbox_events o SET published_at = now()
+// published_at is always the server clock, never a value from the caller: statement_timestamp(), not
+// now(). now() is the transaction start, which can precede the created_at of a row committed after
+// BEGIN but before the claim, and the relay policy refuses published_at < created_at (0006).
+const MARK_SQL = `UPDATE outbox_events o SET published_at = statement_timestamp()
   FROM unnest($1::uuid[], $2::uuid[]) AS m(tenant_id, id)
   WHERE o.tenant_id = m.tenant_id AND o.id = m.id AND o.published_at IS NULL`;
 
@@ -129,8 +133,8 @@ function getPool(): pg.Pool {
   if (!open) throw new OutboxRelayError('RELAY_CLOSED');
   if (!pool) {
     const config = loadRelayDatabaseConfig();
-    // Named fields, never a spread of the config: its password is hidden from enumeration (kept out
-    // of logs), so a spread would silently drop it.
+    // Named fields: only what the config defines reaches pg. The password is a function (never in
+    // logs or JSON), which pg calls on each connect.
     pool = new pg.Pool({
       host: config.host,
       port: config.port,

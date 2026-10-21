@@ -209,6 +209,45 @@ describe('relayBatch as spa_relay', () => {
     expect(await publishedIds(fixture)).toEqual(fixture.events);
   });
 
+  it('claims through outbox_events_relay_claim_idx (oldest first, no sort)', async () => {
+    // CLAIM_SQL of outbox-relay.ts (not exported). With a handful of rows the planner would rightly
+    // pick a sequential scan, so scans and sorts are discouraged to show which index serves the order.
+    const plan = await onRelayConnection(async (q) => {
+      await q('SET enable_seqscan = off');
+      await q('SET enable_sort = off');
+      const rows = await q(`EXPLAIN (COSTS OFF)
+        SELECT id, tenant_id, event_type, payload_version, payload, created_at
+          FROM outbox_events WHERE published_at IS NULL
+          ORDER BY created_at, id LIMIT 10 FOR NO KEY UPDATE SKIP LOCKED`);
+      return rows.map((r) => r['QUERY PLAN'] as string).join('\n');
+    });
+    expect(plan).toContain('Index Scan using outbox_events_relay_claim_idx on outbox_events');
+    expect(plan).toContain('LockRows');
+    expect(plan).not.toMatch(/Sort/);
+  });
+
+  it('marks a row committed after the batch began (published_at is the statement time)', async () => {
+    // The relay's transaction can start (BEGIN) before a writer's transaction that commits before the
+    // claim: that row's created_at is later than the relay's now(). The policy needs
+    // published_at >= created_at, so the mark must use the statement time, as MARK_SQL does.
+    await onRelayConnection(async (q) => {
+      await q('BEGIN');
+      await q('SELECT now()'); // the transaction start is now fixed
+      const late = await tenantWithEvents(1);
+      const mark = (stamp: string) =>
+        q(
+          `UPDATE outbox_events SET published_at = ${stamp}
+            WHERE tenant_id = $1 AND id = $2 AND published_at IS NULL RETURNING id`,
+          [late.tenantId, late.events[0]],
+        );
+      await q('SAVEPOINT s');
+      expect(await sqlState(mark('now()'))).toBe('42501');
+      await q('ROLLBACK TO SAVEPOINT s');
+      expect(await mark('statement_timestamp()')).toEqual([{ id: late.events[0] }]);
+      await q('COMMIT');
+    });
+  });
+
   it('reports a database failure as RELAY_DB_FAILED without driver text or credentials', async () => {
     const saved = process.env.DB_RELAY_PASSWORD;
     await closeOutboxRelay();
