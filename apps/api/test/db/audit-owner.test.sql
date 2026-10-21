@@ -8,6 +8,8 @@
 --   3. Routing is by UTC month at the exact boundary whatever the session time zone, and a row
 --      outside the created months is rejected (23514). Only the owner can set created_at: spa_app's
 --      INSERT grant leaves it out (proven in audit-storage.test.ts).
+--   4. audit_logs_actor_kind (0004, NOT VALID then VALIDATE) is validated on the parent and on every
+--      partition, a later one included, and allows 'anonymous' there (S0-07b).
 -- Run by `make test` (and make test-sql) with psql in the Compose migrate service, the only container
 -- holding the migrator credential. Everything happens in one transaction that is always rolled back:
 -- on success by the final ROLLBACK, on the first failed assertion by psql stopping (ON_ERROR_STOP)
@@ -137,7 +139,35 @@ BEGIN
 		END IF;
 	END LOOP;
 
-	RAISE NOTICE 'audit-owner: partitions cover % + 3 months; append-only holds for spa_migrator on audit_logs and %; UTC routing ok',
+	-- 4. Migration 0004 added audit_logs_actor_kind NOT VALID then validated it: validated on the
+	-- parent and inherited, validated, by every partition, including one created later (PARTITION OF).
+	EXECUTE format('CREATE TABLE public.audit_logs_suite_later PARTITION OF public.audit_logs FOR VALUES FROM (%L) TO (%L)',
+		next_month + interval '20 years', next_month + interval '20 years 1 month');
+	SELECT count(*) INTO n FROM pg_inherits h WHERE h.inhparent = 'public.audit_logs'::regclass
+	   AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid = h.inhrelid
+	                    AND c.conname = 'audit_logs_actor_kind' AND c.convalidated AND c.coninhcount = 1);
+	IF n <> 0 OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.audit_logs'::regclass
+			AND conname = 'audit_logs_actor_kind' AND convalidated
+			AND pg_get_constraintdef(oid) LIKE '%anonymous%') THEN
+		RAISE EXCEPTION 'audit_logs_actor_kind not validated on the parent and all % partitions', n;
+	END IF;
+	FOREACH got IN ARRAY ARRAY['anonymous', 'robot'] LOOP
+		state := NULL;
+		BEGIN
+			event := gen_random_uuid();
+			INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
+				VALUES (event, tenant, 'auth.login_failed', 1, '{}');
+			INSERT INTO audit_logs (id, tenant_id, created_at, outbox_event_id, actor_kind, action, object_type)
+				VALUES (event, tenant, next_month + interval '20 years', event, got, 'auth.login_failed', 'user');
+		EXCEPTION WHEN OTHERS THEN
+			GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+		END;
+		IF state IS DISTINCT FROM (CASE got WHEN 'robot' THEN '23514' END) THEN
+			RAISE EXCEPTION 'actor_kind % in the later partition: got %', got, coalesce(state, 'success');
+		END IF;
+	END LOOP;
+
+	RAISE NOTICE 'audit-owner: partitions cover % + 3 months; append-only holds for spa_migrator on audit_logs and %; UTC routing ok; actor_kind CHECK validated everywhere',
 		to_char(this_month AT TIME ZONE 'UTC', 'YYYY-MM'), part;
 END
 $suite$;

@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { type DynamicModule, Module, type Type } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { AuditModule } from './modules/audit/audit.module.js';
 import {
   type ApiConfig,
   ApiConfigModule,
@@ -20,8 +21,9 @@ import { type AppLogger, createLogger, type DestinationStream, LOG } from '@spam
 
 // /healthz and /readyz (HealthModule). DatabaseLifecycle closes the spa_app pool on app.close() /
 // shutdown signals, after HealthModule has refused new readiness checks (onModuleDestroy).
+// AuditModule provides AuditWriter (S0-07) to feature modules.
 @Module({
-  imports: [HealthModule, CryptoModule],
+  imports: [HealthModule, CryptoModule, AuditModule],
   providers: [DatabaseLifecycle],
 })
 export class AppModule {}
