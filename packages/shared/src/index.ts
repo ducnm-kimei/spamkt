@@ -1,5 +1,5 @@
 // @spamkt/shared: types, zod schemas, the permission catalog and error codes shared by every app
-// (architecture.md §3). S0-01b only proves the workspace builds and is tested; S0-05 adds the content.
+// (architecture.md §3).
 
 /** Timestamps are stored in UTC and displayed in this zone (CLAUDE.md invariant 10). */
 export const DISPLAY_TIME_ZONE = 'Asia/Ho_Chi_Minh';
@@ -17,3 +17,6 @@ export function isLocale(value: unknown): value is Locale {
 
 // Test doubles (FakeChannel) never go in this barrel; they get the `@spamkt/shared/testing` subpath.
 export * from './messaging.js';
+export * from './errors.js';
+export * from './api-contracts.js';
+export * from './permissions.js';
