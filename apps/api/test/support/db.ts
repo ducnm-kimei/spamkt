@@ -3,17 +3,35 @@
 // The probes try to bypass withTenant with raw SQL as spa_app, the role the API runs as, to prove
 // it fails. Each connection is short-lived and closed here; no pool, client or Drizzle object is
 // exported. Tenant fixtures are written and read through withTenant, never through these probes.
+// onRelayConnection does the same as spa_relay (the outbox relay role, S0-08), to prove what it can
+// and cannot do; DB_RELAY_* reach the tools container only (compose.yaml).
 import pg from 'pg';
 import { vi } from 'vitest';
-import { loadAppDatabaseConfig } from '../../src/platform/config/database.js';
+import {
+  type DatabaseConfig,
+  loadAppDatabaseConfig,
+  loadRelayDatabaseConfig,
+} from '../../src/platform/config/database.js';
 import { sqlStateOf } from '../../src/platform/db/index.js';
 
 export type Row = Record<string, unknown>;
 export type Query = (text: string, params?: unknown[]) => Promise<Row[]>;
 
 /** Runs `steps` on one fresh spa_app connection (no tenant context), then closes it. */
-export async function onFreshConnection<T>(steps: (query: Query) => Promise<T>): Promise<T> {
-  const client = new pg.Client(loadAppDatabaseConfig());
+export function onFreshConnection<T>(steps: (query: Query) => Promise<T>): Promise<T> {
+  return onConnection(loadAppDatabaseConfig(), steps);
+}
+
+/** Runs `steps` on one fresh spa_relay connection (never sets a tenant), then closes it. */
+export function onRelayConnection<T>(steps: (query: Query) => Promise<T>): Promise<T> {
+  return onConnection(loadRelayDatabaseConfig(), steps);
+}
+
+async function onConnection<T>(
+  config: DatabaseConfig,
+  steps: (query: Query) => Promise<T>,
+): Promise<T> {
+  const client = new pg.Client(config);
   await client.connect();
   try {
     return await steps(async (text, params) => (await client.query(text, params)).rows);

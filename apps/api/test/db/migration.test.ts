@@ -97,6 +97,12 @@ describe('migrations 0000-0003: tenant tables', () => {
     expect(await sqlState(query('DROP POLICY tenant_isolation ON branches'))).toBe('42501');
   });
 
+  // outbox_events: since 0006 its tenant policy applies to spa_app and spa_migrator only, and two
+  // spa_relay-only policies sit beside it (asserted in test/db/outbox-relay.test.ts).
+  const TENANT_POLICY_ROLES: Partial<Record<(typeof TABLES)[number], string[]>> = {
+    outbox_events: ['spa_app', 'spa_migrator'],
+  };
+
   it.each(TABLES)('%s: owned by spa_migrator, ENABLE + FORCE RLS, tenant policy', async (table) => {
     const rows = await query(
       `SELECT pg_get_userbyid(c.relowner) AS owner, c.relrowsecurity, c.relforcerowsecurity,
@@ -104,8 +110,18 @@ describe('migrations 0000-0003: tenant tables', () => {
               pg_get_expr(p.polqual, p.polrelid) AS using_expr,
               pg_get_expr(p.polwithcheck, p.polrelid) AS check_expr
          FROM pg_class c JOIN pg_policy p ON p.polrelid = c.oid
-        WHERE c.oid = to_regclass('public.' || $1)`,
+        WHERE c.oid = to_regclass('public.' || $1) AND p.polname = 'tenant_isolation'`,
       [table],
+    );
+    const policies = await query(
+      `SELECT p.polname FROM pg_policy p WHERE p.polrelid = to_regclass('public.' || $1)
+        ORDER BY 1`,
+      [table],
+    );
+    expect(policies.map((p) => p.polname)).toEqual(
+      table === 'outbox_events'
+        ? ['relay_mark_published', 'relay_read', 'tenant_isolation']
+        : ['tenant_isolation'],
     );
     const expr = "(tenant_id = (current_setting('app.tenant_id'::text))::uuid)";
     expect(rows).toEqual([
@@ -116,7 +132,7 @@ describe('migrations 0000-0003: tenant tables', () => {
         polname: 'tenant_isolation',
         polpermissive: true,
         polcmd: '*',
-        roles: ['-'], // PUBLIC
+        roles: TENANT_POLICY_ROLES[table] ?? ['-'], // '-': PUBLIC
         using_expr: expr,
         check_expr: expr,
       },
@@ -167,12 +183,14 @@ describe('migrations 0000-0003: tenant tables', () => {
     });
   });
 
+  // Grants to spa_relay (outbox_events only, migration 0006) are asserted in outbox-relay.test.ts.
   it.each(TABLES)('%s: explicit grants only (owner and spa_app), no PUBLIC', async (table) => {
     const rows = await query(
       `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee,
               string_agg(a.privilege_type, ',' ORDER BY a.privilege_type) AS privileges
          FROM pg_class c, aclexplode(c.relacl) a
         WHERE c.oid = to_regclass('public.' || $1) AND a.grantee <> c.relowner
+          AND a.grantee <> 'spa_relay'::regrole
         GROUP BY 1`,
       [table],
     );
