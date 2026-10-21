@@ -24,15 +24,17 @@
 // REDIS_USERNAME (optional ACL user; needs REDIS_PASSWORD), REDIS_PASSWORD (optional; kept as a
 // function like DB_PASSWORD), REDIS_TLS (true | false, default false; true verifies the server
 // certificate against REDIS_HOST, its name or IP address), REDIS_TLS_CA_FILE (optional, needs
-// REDIS_TLS=true: path of a PEM file of the CA(s) to trust instead of the system ones, read once
-// like the *_FILE secrets): the readiness probe now, BullMQ (S0-08) later.
+// REDIS_TLS=true: path of a PEM file, at most 1 MiB, of the CA certificate(s) to trust instead of
+// the system ones; read once like the *_FILE secrets and refused unless every block parses): the
+// readiness probe now, BullMQ (S0-08) later.
 // PUSH_VAPID_PUBLIC_KEY, PUSH_VAPID_SUBJECT, PUSH_VAPID_PRIVATE_KEY_FILE: optional, development
 // only, parsed by push.ts (production and test never read them); PUSH_VAPID_PRIVATE_KEY (inline) is
 // refused everywhere and scrubbed like CRYPTO_MASTER_KEY.
+import { X509Certificate } from 'node:crypto';
 import { isIP } from 'node:net';
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
 import { LOG_LEVELS, type LogConfigReason, type LogLevel } from '@spamkt/logger';
-import { type ApiCryptoConfig, parseCryptoConfig, readSecretFile } from './crypto.js';
+import { type ApiCryptoConfig, parseCryptoConfig, readBoundedFile } from './crypto.js';
 import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
 import { z } from 'zod';
 import { DatabaseConfigError, loadAppDatabaseConfig, portSchema, required } from './database.js';
@@ -95,26 +97,52 @@ const DEFAULTS: Env = {
 };
 /** Where the dependencies live in the dev stack: only for an explicit NODE_ENV=development or test. */
 const DEV_DEFAULTS: Env = { DB_HOST: 'postgres', DB_NAME: 'spamkt', REDIS_HOST: 'redis' };
-const redisSchema = z
-  .object({
-    REDIS_HOST: required,
-    REDIS_PORT: portSchema,
-    REDIS_USERNAME: required.optional(),
-    REDIS_PASSWORD: z.string().optional(),
-    REDIS_TLS: z.enum(['true', 'false']),
-    REDIS_TLS_CA_FILE: required.optional(),
-  })
-  // AUTH with a user but no password is not something ioredis sends: refuse the half setting.
-  .refine((v) => v.REDIS_USERNAME === undefined || v.REDIS_PASSWORD !== undefined, {
-    path: ['REDIS_USERNAME'],
-  })
-  // A CA file without TLS would be silently unused: refuse it.
-  .refine((v) => v.REDIS_TLS_CA_FILE === undefined || v.REDIS_TLS === 'true', {
-    path: ['REDIS_TLS_CA_FILE'],
-  });
-/** Upper bound of REDIS_TLS_CA_FILE: a few PEM certificates. */
-const MAX_REDIS_CA_BYTES = 65_536;
-const PEM_CERTIFICATE = /-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/;
+// Field rules only: the cross-field rules are checked by hand in parseApiConfig, because zod skips
+// object refinements once a field has failed (one error must still list every bad variable).
+const redisSchema = z.object({
+  REDIS_HOST: required,
+  REDIS_PORT: portSchema,
+  REDIS_USERNAME: required.optional(),
+  REDIS_PASSWORD: z.string().optional(),
+  REDIS_TLS: z.enum(['true', 'false']),
+  REDIS_TLS_CA_FILE: required.optional(),
+});
+/** Upper bound of REDIS_TLS_CA_FILE: a CA bundle. */
+const MAX_REDIS_CA_BYTES = 1024 * 1024;
+const PEM_CERTIFICATE_BLOCK = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+
+/** True when `text` holds at least one PEM certificate block and every block is a certificate
+ * that parses (what Node's TLS would load as `ca`). */
+function isCertificateBundle(text: string): boolean {
+  const blocks = text.match(PEM_CERTIFICATE_BLOCK) ?? [];
+  return (
+    blocks.length > 0 &&
+    blocks.every((block) => {
+      try {
+        new X509Certificate(block);
+        return true;
+      } catch {
+        return false; // the message may quote the contents
+      }
+    })
+  );
+}
+
+/** Reads REDIS_TLS_CA_FILE once, like the *_FILE secrets: the PEM text, or a fixed reason. */
+function readRedisCa(path: string): { ca: string } | { reason: LogConfigReason } {
+  const read = readBoundedFile(path, MAX_REDIS_CA_BYTES);
+  if (!read.ok) {
+    return {
+      reason:
+        read.failure === 'too-large'
+          ? 'larger than 1 MiB'
+          : 'unreadable: missing or not a regular file',
+    };
+  }
+  return isCertificateBundle(read.text)
+    ? { ca: read.text }
+    : { reason: 'not a PEM file of valid certificates' };
+}
 
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';
@@ -205,30 +233,34 @@ function parseApiConfig(env: Env): ApiConfig {
   if (logLevel === undefined) invalid.push('LOG_LEVEL');
   // The same zod rules as DB_HOST/DB_PORT (digits-only port, trimmed non-blank host).
   const redisParsed = redisSchema.safeParse(effective);
-  if (!redisParsed.success) {
-    for (const name of new Set(redisParsed.error.issues.map((issue) => String(issue.path[0])))) {
-      (effective[name] === undefined ? missing : invalid).push(name);
-    }
+  const badRedis = new Set(
+    redisParsed.success ? [] : redisParsed.error.issues.map((issue) => String(issue.path[0])),
+  );
+  // AUTH with a user but no password is not something ioredis sends: refuse the half setting.
+  if (effective.REDIS_USERNAME !== undefined && effective.REDIS_PASSWORD === undefined) {
+    badRedis.add('REDIS_USERNAME');
   }
-  const caFile = redisParsed.data?.REDIS_TLS_CA_FILE;
-  // Read once, like the *_FILE secrets: undefined on any failure, no fs message or path kept.
-  const redisCa =
-    caFile === undefined ? undefined : readSecretFile(caFile.trim(), MAX_REDIS_CA_BYTES);
-  const redisCaInvalid = caFile !== undefined && !PEM_CERTIFICATE.test(redisCa ?? '');
-  if (redisCaInvalid) invalid.push('REDIS_TLS_CA_FILE');
+  // A CA file without TLS would be silently unused: refuse it.
+  if (effective.REDIS_TLS_CA_FILE !== undefined && effective.REDIS_TLS !== 'true') {
+    badRedis.add('REDIS_TLS_CA_FILE');
+  }
+  const caFile = redisSchema.shape.REDIS_TLS_CA_FILE.safeParse(effective.REDIS_TLS_CA_FILE).data;
+  const redisCa = caFile === undefined ? undefined : readRedisCa(caFile);
+  if (redisCa !== undefined && 'reason' in redisCa) badRedis.add('REDIS_TLS_CA_FILE');
+  for (const name of badRedis) (effective[name] === undefined ? missing : invalid).push(name);
   if (
     database === undefined ||
     !keyConfig.ok ||
     !pushConfig.ok ||
     logLevel === undefined ||
     !redisParsed.success ||
-    redisCaInvalid
+    badRedis.size > 0
   ) {
     throw new ConfigError(missing, invalid, {
       ...(keyConfig.ok ? {} : keyConfig.reasons),
       ...(pushConfig.ok ? {} : pushConfig.reasons),
-      ...(redisCaInvalid && redisCa === undefined
-        ? { REDIS_TLS_CA_FILE: 'unreadable: missing, not a regular file or too large' as const }
+      ...(redisCa !== undefined && 'reason' in redisCa
+        ? { REDIS_TLS_CA_FILE: redisCa.reason }
         : {}),
     });
   }
@@ -240,7 +272,11 @@ function parseApiConfig(env: Env): ApiConfig {
     ...(username === undefined ? {} : { username }),
     ...(redisPassword === undefined ? {} : { password: () => redisPassword }),
     ...(redisParsed.data.REDIS_TLS === 'true'
-      ? { tls: Object.freeze(redisCa === undefined ? {} : { ca: redisCa }) }
+      ? {
+          tls: Object.freeze(
+            redisCa === undefined || 'reason' in redisCa ? {} : { ca: redisCa.ca },
+          ),
+        }
       : {}),
   });
   const push = pushConfig.value;

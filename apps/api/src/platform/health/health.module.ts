@@ -12,14 +12,14 @@
 // One check at a time (single-flight: concurrent requests share it) and its result is reused for
 // READINESS_CACHE_MS, so a burst of /readyz costs one Postgres and one Redis connection. The
 // Redis probe is one short-lived ioredis client (#62: AUTH with an optional ACL user, optional TLS,
-// RESP2, so the wire exchange is AUTH + PING as before) with reconnects, offline queue, ready check and client-info commands
-// off: one connection per check, no retries, no background work. The deadline and shutdown
-// disconnect it, and every path ends with a disconnect. Shutdown (onModuleDestroy, before Nest
-// closes the HTTP server and the pool) refuses new checks, disconnects the open client, aborts an
-// in-flight DB ping (closing its connection) and answers a waiting /readyz 503 at once. Errors are
-// dropped, not logged: they may quote hosts or server messages. NOT_READY is
-// an expected state: it is answered here (not by ProblemFilter, which logs 5xx as errors) and
-// access-logged once at warn level.
+// RESP2, so the wire exchange is AUTH + PING as before) with reconnects, offline queue, ready check
+// and client-info commands off: one connection per check, no retries, no background work. The
+// deadline and shutdown destroy its socket at once (no waiting for the server's FIN), and every
+// path ends that way. Shutdown (onModuleDestroy, before Nest closes the HTTP server and the pool)
+// refuses new checks, destroys the open client's socket, aborts an in-flight DB ping (closing its
+// connection) and answers a waiting /readyz 503 at once. Errors are dropped, not logged: they may
+// quote hosts or server messages. NOT_READY is an expected state: it is answered here (not by
+// ProblemFilter, which logs 5xx as errors) and access-logged once at warn level.
 import {
   Controller,
   Get,
@@ -43,6 +43,14 @@ import { ProbeStatusDto, ProblemDto } from '../openapi/dto.js';
 export const READINESS_TIMEOUT_MS = 2_000;
 /** How long a finished check answers /readyz without probing again. */
 export const READINESS_CACHE_MS = 1_000;
+
+/** Ends a probe client's connection at once. disconnect() alone half-closes the socket (FIN) and
+ * waits up to disconnectTimeout for the server to close its side: a server that never does would
+ * stretch the deadline and keep shutdown's event loop alive. The stream is unset before connecting. */
+function teardown(client: Redis): void {
+  client.disconnect();
+  (client.stream as Redis['stream'] | undefined)?.destroy();
+}
 
 @Injectable()
 export class ReadinessService implements OnModuleDestroy {
@@ -78,7 +86,7 @@ export class ReadinessService implements OnModuleDestroy {
 
   onModuleDestroy(): void {
     this.shutdown.abort();
-    for (const client of this.open) client.disconnect();
+    for (const client of this.open) teardown(client);
   }
 
   /** Both probes in parallel; true only if both succeed within the deadline. */
@@ -111,10 +119,11 @@ export class ReadinessService implements OnModuleDestroy {
       enableOfflineQueue: false,
       enableReadyCheck: false,
       disableClientInfo: true,
+      disconnectTimeout: 0, // teardown() destroys the socket; never wait for the server's FIN
     });
     client.on('error', () => undefined); // the awaited calls below reject instead
     this.open.add(client);
-    const timer = setTimeout(() => client.disconnect(), READINESS_TIMEOUT_MS);
+    const timer = setTimeout(() => teardown(client), READINESS_TIMEOUT_MS);
     try {
       await client.connect();
       if (password !== undefined) {
@@ -125,7 +134,7 @@ export class ReadinessService implements OnModuleDestroy {
       return false;
     } finally {
       clearTimeout(timer);
-      client.disconnect();
+      teardown(client);
       this.open.delete(client);
     }
   }
