@@ -227,31 +227,40 @@ describe('EventStreamWriter records', () => {
   it.each([
     ['another tenant', { tenantId: OTHER_TENANT }],
     ['another account', { channelAccountId: OTHER_TENANT }],
-  ])('dead-letters an event for %s under the writer scope', async (_name, overrides) => {
-    const { fake, writer } = setup({ newId: () => 'id-1' });
-    const raw = { id: '1-0', appendId: 'id-raw' };
-    const ref = await writer.appendEvent(event(overrides), raw);
-    expect(ref).toEqual({
-      id: fake.entries[0]!.id,
-      appendId: 'id-1',
-      deadLetter: 'scope_mismatch',
-    });
-    expect(fake.entries).toHaveLength(1);
-    expect(fake.entries[0]!.key).toBe(DEAD_LETTER_STREAM);
-    const fields = toMap(fake.entries[0]!.fields);
-    expect(fields).toMatchObject({
-      kind: 'event',
-      append_id: 'id-1',
-      tenant_id: scope.tenantId,
-      channel_account_id: scope.channelAccountId,
-      error_code: 'scope_mismatch',
-      raw_append_id: 'id-raw',
-      raw_id: '1-0',
-    });
-    expect(fields).not.toHaveProperty('event_type');
-    expect(JSON.parse(fields.payload!)).toEqual(JSON.parse(JSON.stringify(event(overrides))));
-    expect(writer.pending).toBe(0);
-    expect(writer.accepting).toBe(true);
+  ])(
+    'rejects an event for %s as scope_mismatch and stores nothing of it',
+    async (_name, overrides) => {
+      const { fake, writer } = setup();
+      const raw = { id: '1-0', appendId: 'id-raw' };
+      const foreign = event({ ...overrides, text: SECRET });
+      const err = await writer.appendEvent(foreign, raw).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(StreamWriteError);
+      expect(err).toMatchObject({ code: 'scope_mismatch' });
+      expect((err as Error).message).not.toContain(SECRET);
+      expect((err as Error).cause).toBeUndefined();
+      // Neither stream gets anything: the other tenant's payload is never stored under this scope.
+      expect(fake.calls).toBe(0);
+      expect(fake.entries).toHaveLength(0);
+      expect(writer.pending).toBe(0);
+      // A configuration fault, sticky like unavailable: later appends are refused with the same error.
+      expect(writer.accepting).toBe(false);
+      await expect(writer.appendRaw({ msgId: '7002' })).rejects.toBe(err);
+      await expect(writer.appendEvent(event(), null)).rejects.toBe(err);
+      expect(fake.calls).toBe(0);
+    },
+  );
+
+  it('lets appends accepted before a scope_mismatch finish', async () => {
+    const { fake, writer } = setup();
+    const before = writer.appendRaw({ msgId: '7001' });
+    const foreign = writer.appendEvent(event({ tenantId: OTHER_TENANT }), null);
+    await expect(foreign).rejects.toMatchObject({ code: 'scope_mismatch' });
+    const ref = await before;
+    expect(ref.id).toBe(fake.entries[0]!.id);
+    expect(fake.entries.map((e) => [e.key, toMap(e.fields).kind])).toEqual([
+      [EVENTS_STREAM, 'raw'],
+    ]);
+    await writer.close();
   });
 
   it.each([
@@ -980,20 +989,14 @@ describe('EventStreamWriter against Redis', () => {
     });
     const poison = await writer.appendRaw({ msgId: '7002', at: new Map([['k', 1n]]) });
     const invalid = await writer.appendEvent(event({ type: 'reaction' }), poison);
-    const foreign = await writer.appendEvent(event({ tenantId: OTHER_TENANT }), null);
     const good = await writer.appendRaw({ msgId: '7003' });
-    expect([poison, invalid, foreign, good].map((r) => r.deadLetter)).toEqual([
+    expect([poison, invalid, good].map((r) => r.deadLetter)).toEqual([
       'unserializable',
       'invalid_event',
-      'scope_mismatch',
       undefined,
     ]);
     const deadEntries = (await redis.xrange(dead, '-', '+')).map(([, f]) => toMap(f));
-    expect(deadEntries.map((f) => f.error_code)).toEqual([
-      'unserializable',
-      'invalid_event',
-      'scope_mismatch',
-    ]);
+    expect(deadEntries.map((f) => f.error_code)).toEqual(['unserializable', 'invalid_event']);
     for (const f of deadEntries) {
       expect(f).toMatchObject({
         tenant_id: scope.tenantId,
@@ -1007,6 +1010,25 @@ describe('EventStreamWriter against Redis', () => {
     expect(deadEntries[1]!.raw_append_id).toBe(poison.appendId);
     const main = await redis.xrange(k, '-', '+');
     expect(main.map(([id]) => id)).toEqual([good.id]);
+  });
+
+  it('writes nothing of a scope_mismatch event to either stream', async () => {
+    const k = key();
+    const dead = key();
+    const writer = new EventStreamWriter(redisStreamClient(redis), scope, {
+      key: k,
+      deadLetterKey: dead,
+    });
+    const raw = await writer.appendRaw({ msgId: '7004' });
+    const foreign = event({ tenantId: OTHER_TENANT, text: SECRET });
+    await expect(writer.appendEvent(foreign, raw)).rejects.toMatchObject({
+      code: 'scope_mismatch',
+    });
+    await expect(writer.appendRaw({ msgId: '7005' })).rejects.toMatchObject({
+      code: 'scope_mismatch',
+    });
+    expect((await redis.xrange(k, '-', '+')).map(([id]) => id)).toEqual([raw.id]);
+    expect(await redis.exists(dead)).toBe(0);
   });
 
   it('keeps every entry: no trimming after many appends', async () => {

@@ -10,6 +10,11 @@
 // 5. A payload that can never be written as is (a DeadLetterCode: retrying or restarting cannot fix
 //    it) is not rejected: it goes to `zalo:events:dead` (same header, `error_code`, payload in a
 //    tagged encoding) and resolves with `deadLetter` set. The caller continues (no restart loop).
+// 6. An event naming another tenant or account than this writer is a configuration fault, not a bad
+//    payload: it rejects with `scope_mismatch` and nothing of it is written to either stream (the
+//    other tenant's data is never stored under this scope, invariant 1). Like `unavailable` it is
+//    sticky. The child exits with that code; the supervisor logs and alerts and does not restart
+//    the account as if the fault were transient (a restart would only hit it again).
 //
 // Records carry the writer's trusted scope, never one from the payload (invariant 1, Q-07), and an
 // `append_id` (UUID v7) reused by retries: a timed-out XADD may have been applied, so the worker
@@ -70,13 +75,13 @@ export interface StreamEntryRef {
 export type StreamErrorCode =
   | 'backpressure' // too many appends waiting: stop accepting events, never drop them
   | 'closed' // close() was called
-  | 'unavailable'; // XADD kept failing until the retry deadline; sticky for this writer
+  | 'unavailable' // XADD kept failing until the retry deadline; sticky for this writer
+  | 'scope_mismatch'; // an event names another tenant or account (contract item 6); sticky too
 
 /** Deterministic per payload: dead-lettered (contract item 5), never a rejection. */
 export type DeadLetterCode =
   | 'unserializable' // the payload is not plain JSON (see plain)
-  | 'invalid_event' // the event (or its raw reference) does not match inboundEventSchema
-  | 'scope_mismatch'; // the event names another tenant or account than this writer
+  | 'invalid_event'; // the event (or its raw reference) does not match inboundEventSchema
 
 /** Thrown inside the writer for a payload that goes to the dead-letter stream; never escapes. */
 class Poison extends Error {
@@ -302,7 +307,7 @@ export class EventStreamWriter {
     return this.queue.length;
   }
 
-  /** False while appends would be refused (`backpressure`, `closed` or `unavailable`). */
+  /** False while appends are refused: `backpressure`, `closed`, `unavailable`, `scope_mismatch`. */
   get accepting(): boolean {
     return !this.closing && !this.failure && this.queue.length < this.o.maxPending;
   }
@@ -340,7 +345,8 @@ export class EventStreamWriter {
           parsed.data.tenantId.toLowerCase() !== tenantId ||
           parsed.data.channelAccountId.toLowerCase() !== channelAccountId
         ) {
-          throw new Poison('scope_mismatch');
+          // Not dead-lettered: storing it would put another tenant's data under this scope.
+          throw new StreamWriteError('scope_mismatch', 'event scope differs from the writer');
         }
         // The payload carries the same lowercase UUIDs as the record header.
         const data: Record<string, unknown> = { ...parsed.data, tenantId, channelAccountId };
@@ -396,7 +402,9 @@ export class EventStreamWriter {
       }
     } catch (err) {
       // Every rejection has a code, and append never throws synchronously.
-      return Promise.reject(coded(err, 'unavailable', 'append failed'));
+      const failure = coded(err, 'unavailable', 'append failed');
+      if (failure.code === 'scope_mismatch') this.failure = failure; // contract item 6
+      return Promise.reject(failure);
     }
     return new Promise((resolve, reject) => {
       this.queue.push({ key, deadLetter, fields, appendId, resolve, reject });
