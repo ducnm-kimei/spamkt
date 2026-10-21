@@ -1,6 +1,6 @@
 import { API_ERROR_CODES, PROBLEM_CONTENT_TYPE, type Problem } from '@spamkt/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_BASE_URL, ApiError, createApiClient, unwrap } from './client';
+import { API_BASE_URL, ApiError, createApiClient, INVALID_RESPONSE, unwrap } from './client';
 
 // Every test injects fetch: nothing here reaches a real service.
 function fakeFetch(response: () => Response) {
@@ -41,23 +41,26 @@ describe('createApiClient', () => {
     expect(requests[0]?.url).toBe('http://api.test/healthz');
   });
 
-  it('defaults to the /api prefix that Caddy strips, keeping the operation path', async () => {
-    // A browser resolves the relative base URL against the page; Node's Request needs an origin.
-    class PageRequest extends Request {
-      constructor(input: RequestInfo | URL, init?: RequestInit) {
-        super(
-          typeof input === 'string' ? new URL(input, 'http://demo.spa.localhost') : input,
-          init,
-        );
-      }
-    }
-    vi.stubGlobal('Request', PageRequest);
+  it('defaults to the /api prefix that Caddy strips, resolved against the page in the browser', async () => {
+    vi.stubGlobal('window', { location: { origin: 'http://demo.spa.localhost' } });
     const { fetch, requests } = fakeFetch(() => json({ status: 'ok' }, 200));
 
     await unwrap(createApiClient({ fetch }).GET('/readyz'));
 
     expect(API_BASE_URL).toBe('/api');
     expect(requests[0]?.url).toBe('http://demo.spa.localhost/api/readyz');
+  });
+
+  it('refuses a relative base URL on the server, where there is no page to resolve it against', () => {
+    // This test project runs in Node without `window`, like server components and route handlers.
+    expect(typeof window).toBe('undefined');
+    const { fetch } = fakeFetch(() => json({ status: 'ok' }, 200));
+
+    expect(() => createApiClient({ fetch })).toThrow(
+      'createApiClient: baseUrl must be an absolute http(s) URL on the server, got "/api"',
+    );
+    expect(() => createApiClient({ baseUrl: 'api.test/api', fetch })).toThrow(/absolute/);
+    expect(() => createApiClient({ baseUrl: 'http://api:3000', fetch })).not.toThrow();
   });
 
   it('preserves a caller-provided base path and ignores its trailing slash', async () => {
@@ -159,6 +162,53 @@ describe('unwrap', () => {
       requestId: '',
       problem: null,
     });
+  });
+
+  it.each([
+    ['a 204', () => new Response(null, { status: 204 })],
+    ['an empty 200', () => new Response('', { status: 200 })],
+    [
+      'an empty 200 with Content-Length: 0',
+      () => new Response('', { status: 200, headers: { 'Content-Length': '0' } }),
+    ],
+  ])('throws INVALID_RESPONSE for %s instead of returning undefined', async (_, response) => {
+    const { fetch } = fakeFetch(() => {
+      const res = response();
+      res.headers.set('X-Request-Id', 'req-empty');
+      return res;
+    });
+
+    const error = await unwrap(
+      createApiClient({ baseUrl: 'http://api.test', fetch }).GET('/healthz'),
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      code: INVALID_RESPONSE,
+      requestId: 'req-empty',
+      problem: null,
+    });
+  });
+
+  it('throws INVALID_RESPONSE, not a SyntaxError, for a 2xx that is not JSON', async () => {
+    const { fetch } = fakeFetch(
+      () =>
+        new Response('<html>Captive portal: secret-token</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+    );
+    const client = createApiClient({ baseUrl: 'http://api.test', fetch });
+
+    const error = await unwrap(client.GET('/healthz')).catch((caught: unknown) => caught);
+    // The bare call rejects the same way: no path reaches openapi-fetch's JSON.parse.
+    const bare = await client.GET('/healthz').catch((caught: unknown) => caught);
+
+    for (const caught of [error, bare]) {
+      expect(caught).toBeInstanceOf(ApiError);
+      expect(caught).toMatchObject({ status: 200, code: 'INVALID_RESPONSE', problem: null });
+      expect((caught as ApiError).message).toBe('API request failed: 200 INVALID_RESPONSE');
+    }
   });
 
   it('rejects with the fetch error when the network fails', async () => {
