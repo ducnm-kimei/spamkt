@@ -64,6 +64,10 @@ services:
       SPA_APP_PASSWORD: ${SPA_APP_PASSWORD:-spa-app-dev-only}
       SPA_MIGRATOR_PASSWORD: ${SPA_MIGRATOR_PASSWORD:-spa-migrator-dev-only}
       SPA_RELAY_PASSWORD: ${SPA_RELAY_PASSWORD:-spa-relay-dev-only}
+    # DEV ONLY marker app.environment = 'development' (server-wide, from this command line): the dev
+    # seed (apps/api/src/seed.ts, apps/api/db/dev/seed-domains.sql) refuses any database without it.
+    # The test database overrides it with 'test' (make test-db); a production deploy never sets it.
+    command: [postgres, -c, app.environment=development]
     ports: ['127.0.0.1:${POSTGRES_HOST_PORT:-55442}:5432']
     volumes:
       - pgdata:/var/lib/postgresql/data

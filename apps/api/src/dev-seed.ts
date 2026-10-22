@@ -1,6 +1,7 @@
 // DEVELOPMENT ONLY: the demo fixture of `make seed` (S0-09c; CLAUDE.md invariants 1, 7, 8). Only
 // src/seed.ts imports this module (outside platform/db, which does not export it), after its
-// NODE_ENV / SEED_ALLOW / DB_NAME guard.
+// NODE_ENV / SEED_ALLOW / DB_NAME guard; it then checks databaseEnvironment() before any write.
+// Not in the runtime image (tsconfig.build.json excludes it).
 //
 // `make seed` has two steps (owner decision 1(a) on #108):
 //   1. createSeedTenant (here, as spa_app): tenant + branches + CryptoService.initialize in ONE
@@ -11,29 +12,10 @@
 //      code connects as spa_migrator, and spa_app keeps no privilege on that table.
 // No audit event: fixtures are not a tenant-settings change by a user, and the AuditWriter catalog
 // is closed. Owner users and roles come with their schema in S1.
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { branches, tenants } from './db/schema/index.js';
 import { type Tx, withTenant } from './platform/db/index.js';
-
-/** A seed fixture: fixed ids, so every run targets the same rows. */
-export interface SeedFixture {
-  readonly tenantId: string;
-  readonly name: string;
-  readonly branches: readonly { readonly id: string; readonly name: string }[];
-}
-
-/**
- * The development demo tenant (fixed UUIDv7 ids, documented in README "Dữ liệu demo"). The tenant
- * id is repeated in apps/api/db/dev/seed-domains.sql, which maps demo.spa.localhost to it.
- */
-export const DEMO_FIXTURE: SeedFixture = Object.freeze({
-  tenantId: '0199f000-0000-7000-8000-00000000d001',
-  name: 'Spa Demo',
-  branches: Object.freeze([
-    Object.freeze({ id: '0199f000-0000-7000-8000-00000000d101', name: 'Spa Demo - Cơ sở 1' }),
-    Object.freeze({ id: '0199f000-0000-7000-8000-00000000d102', name: 'Spa Demo - Cơ sở 2' }),
-  ]),
-});
+import type { SeedFixture } from './seed.js';
 
 /** Stable code, fixed message: no id, name, SQL or credential. */
 export class SeedError extends Error {
@@ -42,6 +24,20 @@ export class SeedError extends Error {
   constructor() {
     super('the fixture tenant or branches exist with other values; left unchanged');
   }
+}
+
+/**
+ * The database's app.environment marker as spa_app sees it (null when unset): 'development' only on
+ * the dev compose's Postgres. Read through withTenant (no tenant table touched), the seed's only
+ * connection path.
+ */
+export async function databaseEnvironment(tenantId: string) {
+  const { rows } = await withTenant(tenantId, (tx) =>
+    tx.execute<{ env: string | null }>(
+      sql`SELECT nullif(current_setting('app.environment', true), '') AS env`,
+    ),
+  );
+  return rows[0]?.env ?? null;
 }
 
 /** Initializes the tenant's keys inside the given transaction (CryptoService.initialize). */
@@ -58,7 +54,7 @@ export function createSeedTenant(fixture: SeedFixture, initializeKeys: Initializ
     await tx
       .insert(tenants)
       .values({ id: tenantId, tenantId, name: fixture.name })
-      .onConflictDoNothing();
+      .onConflictDoNothing({ target: tenants.id }); // any other unique violation surfaces
     const tenant = await tx
       .select({ name: tenants.name })
       .from(tenants)
@@ -67,7 +63,7 @@ export function createSeedTenant(fixture: SeedFixture, initializeKeys: Initializ
     await tx
       .insert(branches)
       .values(fixture.branches.map((b) => ({ id: b.id, tenantId, name: b.name })))
-      .onConflictDoNothing();
+      .onConflictDoNothing({ target: branches.id });
     // RLS: only this tenant's branches. A fixture id taken by another tenant is simply absent.
     const found = new Map(
       (await tx.select({ id: branches.id, name: branches.name }).from(branches)).map((b) => [
