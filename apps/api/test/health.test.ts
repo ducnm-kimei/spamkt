@@ -47,6 +47,7 @@ import {
 import {
   closeDatabase,
   DbAccessError,
+  LOOKUP_TENANT_SQL,
   openDatabase,
   ping,
   PING_APPLICATION_NAME,
@@ -57,6 +58,7 @@ import {
 import { AppException, ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
 import {
   READINESS_CACHE_MS,
+  READINESS_LOOKUP_HOST,
   READINESS_TIMEOUT_MS,
   ReadinessService,
 } from '../src/platform/health/health.module.js';
@@ -64,6 +66,7 @@ import { NestLogger } from '../src/platform/logger/http-logging.js';
 import { createLogger, errorFields, LOG, type LogFields, UNMATCHED_ROUTE } from '@spamkt/logger';
 import { REQUEST_ID_HEADER } from '@spamkt/shared';
 import {
+  answerClientQuery,
   failClientConstruction,
   failureOf,
   onFreshConnection,
@@ -75,6 +78,7 @@ import {
 // Explicit configuration: tests never depend on the ambient DB_* of the container.
 const SECRET = 'sentinel-Secret-9f3b';
 const testEnv: Env = { NODE_ENV: 'test', DB_PASSWORD: SECRET };
+const PROBE_TENANT = randomUUID();
 const signals = ['SIGTERM', 'SIGINT'] as const;
 const listenerCounts = () => signals.map((s) => process.listenerCount(s));
 
@@ -635,7 +639,10 @@ describe('HTTP platform', () => {
   let baseUrl: string;
 
   beforeAll(async () => {
-    app = await createApp(config, createLogger(config.logLevel, out), [ProbeModule]);
+    // Probe routes are tenant routes (S0-09): a fixed resolver stands in for Host routing.
+    app = await createApp(config, createLogger(config.logLevel, out), [ProbeModule], {
+      tenantResolver: { resolve: async () => PROBE_TENANT },
+    });
     await app.listen(0, '127.0.0.1');
     baseUrl = urlOf(app);
   });
@@ -1401,6 +1408,38 @@ describe('readiness', () => {
       expect(lines.filter((l) => l.includes('/readyz'))).toEqual([]);
     });
 
+    it('is not ready when the Host lookup pool fails, ready again once it answers (#104)', async () => {
+      const failing = answerClientQuery(LOOKUP_TENANT_SQL, new Error(`no lookup ${SECRET}`));
+      cleanups.push(async () => failing.restore());
+      const { get } = await startApp();
+      await expectNotReady(await get('/readyz'));
+      failing.restore();
+      await afterCache();
+      expect((await get('/readyz')).status).toBe(200);
+    });
+
+    it('single_tenant mode does not probe the Host lookup pool', async () => {
+      const queries = spyClientQueries();
+      cleanups.push(async () => queries.restore());
+      const service = new ReadinessService(
+        loadApiConfig({
+          ...readyEnv,
+          DEPLOYMENT_MODE: 'single_tenant',
+          SINGLE_TENANT_ID: PROBE_TENANT,
+        }),
+      );
+      openDatabase();
+      cleanups.push(closeDatabase);
+      expect(await service.ready()).toBe(true);
+      expect(queries.calls.map((c) => c.text)).not.toContain(LOOKUP_TENANT_SQL);
+      const multi = new ReadinessService(loadApiConfig(readyEnv));
+      expect(await multi.ready()).toBe(true);
+      expect(queries.calls).toContainEqual({
+        text: LOOKUP_TENANT_SQL,
+        values: [READINESS_LOOKUP_HOST],
+      });
+    });
+
     it('shares one check among concurrent requests and reuses its result briefly', async () => {
       const redis = await fakeRedis(() => true);
       cleanups.push(redis.close);
@@ -1883,7 +1922,8 @@ describe('readiness', () => {
         loadApiConfig({ ...readyEnv, REDIS_HOST: '127.0.0.1', REDIS_PORT: redis.port }),
       );
       const result = service.ready();
-      await expect.poll(() => queries.calls.length, { timeout: 2_000 }).toBe(1);
+      const pings = () => queries.calls.filter((c) => c.text === PING_SQL).length;
+      await expect.poll(pings, { timeout: 2_000 }).toBe(1);
       const started = performance.now();
       service.onModuleDestroy();
       expect(await result).toBe(false);

@@ -1,9 +1,14 @@
 // Probe routes, both public and tenant-free (they read no tenant data and have no permission):
 //   GET /healthz  liveness: the process serves HTTP; touches no dependency.
 //   GET /readyz   readiness: 200 {"status":"ok"} when Postgres answers `SELECT 1` as spa_app and
-//                 withTenant's pool is not saturated (ping() of platform/db), and Redis answers
-//                 PING, each within READINESS_TIMEOUT_MS; otherwise a 503 problem (code NOT_READY)
-//                 that names neither the dependency nor its error.
+//                 withTenant's pool is not saturated (ping() of platform/db), Redis answers PING
+//                 and, in multi_tenant mode, the Host lookup pool answers a lookup of the reserved
+//                 READINESS_LOOKUP_HOST (#104), each within READINESS_TIMEOUT_MS; otherwise a 503
+//                 problem (code NOT_READY) that names neither the dependency nor its error.
+//
+// Neither probe needs a tenant: TenantMiddleware skips both, so an unknown Host never fails them.
+// Only in NODE_ENV=development, TenantMiddleware also resolves /readyz's tenant (failures ignored)
+// and returns it in X-Debug-Tenant-Id, to check Host routing locally (S0-09).
 //
 // /readyz is for MONITORING ONLY (owner decision 2(a), 20/10): a burst of load that keeps requests
 // waiting for the pool for 2 s answers 503, so it must never be used to take the instance out of
@@ -35,14 +40,17 @@ import { PROBLEM_CONTENT_TYPE, type Problem } from '@spamkt/shared';
 import type { Request, Response } from 'express';
 import { Redis } from 'ioredis';
 import { type ApiConfig, InjectApiConfig, redisOptions } from '../config/config.module.js';
-import { ping } from '../db/index.js';
+import { lookupTenantByHost, ping } from '../db/index.js';
 import { AppException, toProblem } from '../errors/problem.filter.js';
 import { ProbeStatusDto, ProblemDto } from '../openapi/dto.js';
+import { DEBUG_TENANT_HEADER } from '../tenant/tenant.js';
 
 /** Deadline of each probe (they run in parallel): below the 3 s timeout of the Compose/Caddy probes. */
 export const READINESS_TIMEOUT_MS = 2_000;
 /** How long a finished check answers /readyz without probing again. */
 export const READINESS_CACHE_MS = 1_000;
+/** Hostname the readiness check looks up (RFC 6761 reserved `.invalid`: never a tenant domain). */
+export const READINESS_LOOKUP_HOST = 'readyz.invalid';
 
 /** Ends a probe client's connection at once. disconnect() alone half-closes the socket (FIN) and
  * waits up to disconnectTimeout for the server to close its side: a server that never does would
@@ -89,14 +97,20 @@ export class ReadinessService implements OnModuleDestroy {
     for (const client of this.open) teardown(client);
   }
 
-  /** Both probes in parallel; true only if both succeed within the deadline. */
+  /** Every probe in parallel; true only if all succeed within the deadline. */
   private async check(): Promise<boolean> {
-    const results = await Promise.all([
-      ping(READINESS_TIMEOUT_MS, this.shutdown.signal).then(
+    const settled = (probe: Promise<unknown>) =>
+      probe.then(
         () => true,
         () => false,
-      ),
+      );
+    const results = await Promise.all([
+      settled(ping(READINESS_TIMEOUT_MS, this.shutdown.signal)),
       this.pingRedis(),
+      // The lookup's own deadline is LOOKUP_TENANT_TIMEOUT_MS (2 s, = READINESS_TIMEOUT_MS).
+      this.config.tenancy.mode === 'multi_tenant'
+        ? settled(lookupTenantByHost(READINESS_LOOKUP_HOST))
+        : true,
     ]);
     return results.every(Boolean);
   }
@@ -159,7 +173,16 @@ export class HealthController {
     operationId: 'getReadyz',
     summary: 'Readiness (monitoring only): Postgres and Redis answer.',
   })
-  @ApiOkResponse({ type: ProbeStatusDto, description: 'Ready.' })
+  @ApiOkResponse({
+    type: ProbeStatusDto,
+    description: 'Ready.',
+    headers: {
+      [DEBUG_TENANT_HEADER]: {
+        description: 'Development only: the tenant resolved from Host, when there is one.',
+        schema: { type: 'string', format: 'uuid' },
+      },
+    },
+  })
   @ApiResponse({
     status: 503,
     description: 'Not ready (code NOT_READY); names no dependency.',

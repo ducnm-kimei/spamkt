@@ -73,13 +73,26 @@ export function requestLogging(logger: AppLogger) {
       const level =
         statusCode >= 500 && !notReady ? 'error' : statusCode >= 400 || aborted ? 'warn' : 'info';
       const event = failed ? 'request.failed' : aborted ? 'request.aborted' : undefined;
-      log[level](LOG.requestCompleted, {
+      // req.log: the request's logger, with tenantId once TenantMiddleware bound it.
+      (req.log ?? log)[level](LOG.requestCompleted, {
         ...{ method: req.method, route, statusCode, durationMs: performance.now() - started },
         event,
       });
     });
     requestScope.run(log, next);
   };
+}
+
+/**
+ * Binds `fields` (the resolved tenantId, S0-09) to the rest of the request's logging: its access
+ * line, ProblemFilter and Nest Logger calls made while handling it. Call from a middleware, in the
+ * async context that goes on to call next().
+ */
+export function bindRequestLogger(req: object, fields: { tenantId: string }): void {
+  const r = req as LoggedRequest;
+  if (r.log === undefined) return;
+  r.log = r.log.child(fields);
+  requestScope.enterWith(r.log);
 }
 
 /** Nest's own lines, by context: bootstrap chatter is debug; no Nest text is ever kept. */

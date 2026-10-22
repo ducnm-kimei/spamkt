@@ -21,13 +21,15 @@ import { CryptoModule } from './platform/crypto/crypto.module.js';
 import { DatabaseLifecycle } from './platform/db/index.js';
 import { ProblemFilter } from './platform/errors/problem.filter.js';
 import { HealthModule } from './platform/health/health.module.js';
+import { TenantModule, type TenantResolver } from './platform/tenant/tenant.js';
 import { createWorker, startWorker, WORKER_REGISTRATIONS } from './platform/queue/worker.module.js';
 import { loggerModule, NestLogger, requestLogging } from './platform/logger/http-logging.js';
 import { type AppLogger, createLogger, type DestinationStream, LOG } from '@spamkt/logger';
 
 // /healthz and /readyz (HealthModule). DatabaseLifecycle closes the spa_app pool on app.close() /
 // shutdown signals, after HealthModule has refused new readiness checks (onModuleDestroy).
-// AuditModule provides AuditWriter (S0-07) to feature modules.
+// AuditModule provides AuditWriter (S0-07) to feature modules. createApp adds TenantModule (S0-09):
+// every route except the probes resolves its tenant from Host or SINGLE_TENANT_ID.
 @Module({
   imports: [HealthModule, CryptoModule, AuditModule],
   providers: [DatabaseLifecycle],
@@ -40,14 +42,21 @@ export const API_PORT = 3000;
 /**
  * Builds the HTTP application without listening, so main() and the tests share one setup. The
  * validated configuration is provided globally (API_CONFIG); tests pass an explicit one, a capture
- * logger and probe modules. One pino logger serves Nest, access lines and errors (problem+json).
+ * logger and probe modules, and may replace the configured tenant resolver (`tenantResolver`). One
+ * pino logger serves Nest, access lines and errors (problem+json).
  */
 export async function createApp(
   config: ApiConfig,
   logger: AppLogger = createLogger(config.logLevel),
   modules: readonly (Type | DynamicModule)[] = [],
+  { tenantResolver }: { tenantResolver?: TenantResolver } = {},
 ): Promise<NestExpressApplication> {
-  const imports = [ApiConfigModule.forRoot(config), loggerModule(logger), ...modules];
+  const imports = [
+    ApiConfigModule.forRoot(config),
+    loggerModule(logger),
+    TenantModule.forRoot(tenantResolver),
+    ...modules,
+  ];
   const root = { module: AppModule, imports };
   const app = await NestFactory.create<NestExpressApplication>(root, {
     logger: new NestLogger(logger),
