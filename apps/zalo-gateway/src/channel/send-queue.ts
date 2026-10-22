@@ -231,7 +231,8 @@ export function createQueuedChannel<U>(
         windows.start(kind);
       } catch (error) {
         if (!(error instanceof QuotaRefusedError)) throw error;
-        // Not counted and nothing sent (the pass saw wait 0, so only a clock oddity gets here).
+        // Not counted and nothing sent (the pass saw wait 0, so only a clock oddity gets here):
+        // only this item fails, and its persisted slot is given back.
         if (stamp !== undefined) void giveBack(kind, stamp);
         return item.refuse('rate_limited');
       }

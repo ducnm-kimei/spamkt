@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   bulkCeiling,
   createSendWindows,
@@ -10,6 +10,7 @@ import {
   resolveSendLimits,
   SendClockError,
   systemClock,
+  withReservation,
   type QuotaSnapshot,
   type SendClock,
 } from './send-limits.js';
@@ -590,6 +591,63 @@ describe('createSendWindows', () => {
     });
   });
 
+  describe('no snapshot (#109 review)', () => {
+    it.each([null, undefined])('treats initial %s as a fresh account: sends at once', (initial) => {
+      const { w } = windows({}, initial as QuotaSnapshot | undefined);
+      expect(w.snapshot()).toEqual({ sends: [], bulk: [], lookups: [] });
+      for (const kind of ['send', 'bulk', 'lookup'] as const) expect(w.wait(kind)).toBe(0);
+      expect(() => w.start('send')).not.toThrow();
+    });
+  });
+
+  describe('bounded at save time (#109 review)', () => {
+    it('prunes expired starts from snapshot()', () => {
+      const ctx = windows();
+      calls(ctx, 'lookup', 3);
+      ctx.c.tick(10_000);
+      calls(ctx, 'send', 1);
+      ctx.c.tick(HOUR - 1);
+      expect(ctx.w.snapshot()).toEqual({ sends: [START + 30_000], bulk: [], lookups: [] });
+    });
+
+    it('caps every reservation list at its ceiling, however many are never released', () => {
+      const limits = resolveSendLimits();
+      let stored: QuotaSnapshot | null = null;
+      let wall = START;
+      // 5 000 bulk reservations, 1 s apart, none released (each call refused afterwards).
+      for (let i = 0; i < 5_000; i++, wall += 1_000) {
+        stored = withReservation(limits, stored, quotaLists('bulk'), wall + 30_000, wall);
+      }
+      expect(stored!.sends).toHaveLength(150);
+      expect(stored!.bulk).toHaveLength(105);
+      expect(stored!.sends.at(-1)).toBe(wall - 1_000 + 30_000);
+      // A restart reads it as a bounded, full window, not as a malformed one.
+      const restart = wall + 30_000;
+      const { w } = windows({}, stored!, fakeClock(0, restart));
+      expect(w.snapshot().sends).toEqual(stored!.sends);
+      expect(w.wait('send')).toBe(stored!.sends[0]! + DAY - restart);
+      expect(w.wait('send')).toBeLessThan(DAY);
+    });
+
+    it('prunes reservations older than their span and keeps the other lists', () => {
+      const limits = resolveSendLimits();
+      const stored = { sends: [START - DAY, START - HOUR], bulk: [], lookups: [START - HOUR] };
+      expect(withReservation(limits, stored, quotaLists('lookup'), START + 30_000, START)).toEqual({
+        sends: [START - HOUR],
+        bulk: [],
+        lookups: [START + 30_000],
+      });
+    });
+
+    it('never under-counts an unusable stored list: fills it from the reservation', () => {
+      const limits = resolveSendLimits();
+      const stored = { sends: 'oops', bulk: [], lookups: [] } as unknown as QuotaSnapshot;
+      const next = withReservation(limits, stored, quotaLists('send'), START + 30_000, START);
+      expect(next.sends).toEqual(Array.from({ length: 150 }, () => START + 30_000));
+      expect(next.lookups).toEqual([]);
+    });
+  });
+
   describe('ended() swallows clock failures only (#66)', () => {
     it('treats a throwing clock as a clock failure: unreadable end, longest gap', () => {
       const { w, c } = windows();
@@ -603,7 +661,12 @@ describe('createSendWindows', () => {
       expect(w.wait('send')).toBe(GAP + JITTER - 1);
     });
 
-    it('rethrows anything that is not a clock failure', () => {
+    it('names its error class', () => {
+      expect(new SendClockError('x').name).toBe('SendClockError');
+      expect(new QuotaRefusedError('send', 1).name).toBe('QuotaRefusedError');
+    });
+
+    it('never throws on any other failure: hands it to onError and takes the longest gap', () => {
       let broken = false;
       const limits = { ...resolveSendLimits() };
       Object.defineProperty(limits, 'minGapMs', {
@@ -612,10 +675,22 @@ describe('createSendWindows', () => {
           return GAP;
         },
       });
-      const w = createSendWindows(limits, undefined, fakeClock().clock, 0);
+      const onError = vi.fn(() => {
+        throw new Error('logger down');
+      });
+      const c = fakeClock();
+      const w = createSendWindows(limits, undefined, c.clock, 0, onError);
       w.start('send');
       broken = true;
-      expect(() => w.ended(0)).toThrow(TypeError);
+      expect(() => w.ended(0)).not.toThrow();
+      expect(onError).toHaveBeenCalledWith(expect.any(TypeError));
+      broken = false;
+      expect(w.wait('send')).toBe(GAP + JITTER - 1);
+      // Without onError it is swallowed too.
+      const quiet = createSendWindows(limits, undefined, c.clock, 0);
+      quiet.start('send');
+      broken = true;
+      expect(() => quiet.ended(0)).not.toThrow();
     });
   });
 });
