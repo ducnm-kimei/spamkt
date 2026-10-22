@@ -54,6 +54,8 @@ export class AppException extends HttpException {
     status: number,
     readonly code: string,
     readonly detail?: string,
+    /** A 503's Retry-After, and quiet: expected and reported (rate-limited) by the thrower. */
+    readonly retry: Pick<Classified, 'retryAfter' | 'quiet'> = {},
   ) {
     super({ code }, status);
   }
@@ -80,7 +82,12 @@ function classify(error: unknown): Classified {
     const safe =
       typeof detail === 'string' && detail.length <= PROBLEM_DETAIL_MAX ? detail : undefined;
     // toProblem turns a status outside 400–599 into a 500: a detail only on a real 4xx.
-    return { status, code, detail: status >= 400 && status < 500 ? safe : undefined };
+    return {
+      status,
+      code,
+      detail: status >= 400 && status < 500 ? safe : undefined,
+      ...error.retry,
+    };
   }
   // Any other HttpException (Nest's, a library's, or Express' SyntaxError/URIError that Nest 12's
   // ExpressAdapter.mapException turns into BadRequestException): its status only, never its body.

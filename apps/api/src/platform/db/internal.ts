@@ -1,10 +1,8 @@
 // Helpers shared by the two pools of platform/db (index.ts: spa_app, outbox-relay.ts: spa_relay).
 // A leaf module: it imports neither of them, so they need not import each other. Private to
 // platform/db (ESLint); index.ts re-exports what the rest of the API may use.
-import { z } from 'zod';
-
-/** What withTenant accepts as a tenant id; repositories reuse it so both checks stay identical. */
-export const tenantIdSchema = z.uuid();
+/** What withTenant accepts as a tenant id; repositories and config reuse it (one check). */
+export { tenantIdSchema } from '@spamkt/shared';
 
 /**
  * SQLSTATE of a pg error, or of a driver (Drizzle) error wrapping one as `cause`; undefined for

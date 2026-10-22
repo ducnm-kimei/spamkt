@@ -1,9 +1,14 @@
 // Probe routes, both public and tenant-free (they read no tenant data and have no permission):
 //   GET /healthz  liveness: the process serves HTTP; touches no dependency.
 //   GET /readyz   readiness: 200 {"status":"ok"} when Postgres answers `SELECT 1` as spa_app and
-//                 withTenant's pool is not saturated (ping() of platform/db), and Redis answers
-//                 PING, each within READINESS_TIMEOUT_MS; otherwise a 503 problem (code NOT_READY)
-//                 that names neither the dependency nor its error.
+//                 withTenant's pool is not saturated (ping() of platform/db), Redis answers PING
+//                 and tenant resolution is ready (TenantResolver.ready(), #104), each within
+//                 READINESS_TIMEOUT_MS; otherwise a 503 problem (code NOT_READY) that names neither
+//                 the dependency nor its error.
+//
+// Neither probe needs a tenant (TenantMiddleware skips both). In NODE_ENV=development only, /readyz
+// also resolves its request's tenant, waiting no longer than the (possibly cached) check, failures
+// ignored, and returns it in X-Debug-Tenant-Id to check Host routing locally (S0-09).
 //
 // /readyz is for MONITORING ONLY (owner decision 2(a), 20/10): a burst of load that keeps requests
 // waiting for the pool for 2 s answers 503, so it must never be used to take the instance out of
@@ -24,6 +29,7 @@ import {
   Controller,
   Get,
   Header,
+  Inject,
   Injectable,
   Module,
   type OnModuleDestroy,
@@ -38,11 +44,23 @@ import { type ApiConfig, InjectApiConfig, redisOptions } from '../config/config.
 import { ping } from '../db/index.js';
 import { AppException, toProblem } from '../errors/problem.filter.js';
 import { ProbeStatusDto, ProblemDto } from '../openapi/dto.js';
+import { DEBUG_TENANT_HEADER, TENANT_RESOLVER, type TenantResolver } from '../tenant/tenant.js';
 
 /** Deadline of each probe (they run in parallel): below the 3 s timeout of the Compose/Caddy probes. */
 export const READINESS_TIMEOUT_MS = 2_000;
 /** How long a finished check answers /readyz without probing again. */
 export const READINESS_CACHE_MS = 1_000;
+
+/** `start()`'s value, or `fallback` once `ms` have passed or when it rejects (or throws). */
+function within<T, F>(start: () => Promise<T>, ms: number, fallback: F): Promise<T | F> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<F>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  // Started synchronously (an executor's throw rejects).
+  const settled = new Promise<T>((resolve) => resolve(start())).catch(() => fallback);
+  return Promise.race([settled, deadline]).finally(() => clearTimeout(timer));
+}
 
 /** Ends a probe client's connection at once. disconnect() alone half-closes the socket (FIN) and
  * waits up to disconnectTimeout for the server to close its side: a server that never does would
@@ -60,7 +78,10 @@ export class ReadinessService implements OnModuleDestroy {
   private inflight: Promise<boolean> | undefined;
   private last: { ready: boolean; at: number } | undefined;
 
-  constructor(@InjectApiConfig() private readonly config: ApiConfig) {}
+  constructor(
+    @InjectApiConfig() private readonly config: ApiConfig,
+    @Inject(TENANT_RESOLVER) private readonly resolver: TenantResolver,
+  ) {}
 
   /** The shared (single-flight, briefly cached) check; false once shutdown has begun. */
   async ready(): Promise<boolean> {
@@ -89,14 +110,16 @@ export class ReadinessService implements OnModuleDestroy {
     for (const client of this.open) teardown(client);
   }
 
-  /** Both probes in parallel; true only if both succeed within the deadline. */
+  /** Every probe in parallel; true only if all succeed within the deadline. */
   private async check(): Promise<boolean> {
     const results = await Promise.all([
-      ping(READINESS_TIMEOUT_MS, this.shutdown.signal).then(
-        () => true,
-        () => false,
+      within(
+        () => ping(READINESS_TIMEOUT_MS, this.shutdown.signal).then(() => true),
+        READINESS_TIMEOUT_MS,
+        false,
       ),
       this.pingRedis(),
+      within(() => this.resolver.ready?.() ?? Promise.resolve(true), READINESS_TIMEOUT_MS, false),
     ]);
     return results.every(Boolean);
   }
@@ -143,7 +166,11 @@ export class ReadinessService implements OnModuleDestroy {
 @ApiTags('health')
 @Controller()
 export class HealthController {
-  constructor(private readonly readiness: ReadinessService) {}
+  constructor(
+    private readonly readiness: ReadinessService,
+    @InjectApiConfig() private readonly config: ApiConfig,
+    @Inject(TENANT_RESOLVER) private readonly resolver: TenantResolver,
+  ) {}
 
   @Get('healthz')
   @Header('Cache-Control', 'no-store')
@@ -159,7 +186,16 @@ export class HealthController {
     operationId: 'getReadyz',
     summary: 'Readiness (monitoring only): Postgres and Redis answer.',
   })
-  @ApiOkResponse({ type: ProbeStatusDto, description: 'Ready.' })
+  @ApiOkResponse({
+    type: ProbeStatusDto,
+    description: 'Ready.',
+    headers: {
+      [DEBUG_TENANT_HEADER]: {
+        description: 'Development only: the tenant resolved from Host, when there is one.',
+        schema: { type: 'string', format: 'uuid' },
+      },
+    },
+  })
   @ApiResponse({
     status: 503,
     description: 'Not ready (code NOT_READY); names no dependency.',
@@ -169,7 +205,19 @@ export class HealthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<ProbeStatusDto | Problem> {
-    if (await this.readiness.ready()) return { status: 'ok' };
+    const check = this.readiness.ready();
+    let tenantId: string | undefined;
+    if (this.config.nodeEnv === 'development') {
+      // Alongside the check, never waiting longer than it (cached or not); failures ignored.
+      const after = check.then(
+        () => new Promise<undefined>((done) => setImmediate(() => done(undefined))),
+      );
+      const debug = () => Promise.race([this.resolver.resolve(req), after]);
+      tenantId = await within(debug, READINESS_TIMEOUT_MS, undefined);
+    }
+    const ready = await check;
+    if (tenantId !== undefined) res.setHeader(DEBUG_TENANT_HEADER, tenantId);
+    if (ready) return { status: 'ok' };
     res.status(503).type(PROBLEM_CONTENT_TYPE);
     return toProblem(new AppException(503, 'NOT_READY'), req);
   }

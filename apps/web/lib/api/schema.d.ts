@@ -106,6 +106,8 @@ export interface operations {
       /** @description Ready. */
       200: {
         headers: {
+          /** @description Development only: the tenant resolved from Host, when there is one. */
+          'X-Debug-Tenant-Id'?: string;
           [name: string]: unknown;
         };
         content: {

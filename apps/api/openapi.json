@@ -111,7 +111,16 @@
                 }
               }
             },
-            "description": "Ready."
+            "description": "Ready.",
+            "headers": {
+              "X-Debug-Tenant-Id": {
+                "description": "Development only: the tenant resolved from Host, when there is one.",
+                "schema": {
+                  "format": "uuid",
+                  "type": "string"
+                }
+              }
+            }
           },
           "503": {
             "content": {

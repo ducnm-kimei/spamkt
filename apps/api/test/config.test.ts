@@ -632,6 +632,97 @@ describe('loadApiConfig: retained master keyring', () => {
   });
 });
 
+describe('loadApiConfig: deployment mode (S0-09)', () => {
+  const TENANT = '0190f3e2-7a1b-7c3d-8e4f-123456789abc';
+  const failure = (env: Env) => {
+    try {
+      loadApiConfig(env);
+    } catch (error) {
+      if (!(error instanceof ConfigError)) throw error;
+      return { missing: error.missing, invalid: error.invalid, message: error.message };
+    }
+    throw new Error('expected a ConfigError');
+  };
+
+  it('defaults to multi_tenant (tenant from Host)', () => {
+    expect(loadApiConfig(production).tenancy).toEqual({ mode: 'multi_tenant' });
+    expect(loadApiConfig({ ...production, DEPLOYMENT_MODE: '' }).tenancy).toEqual({
+      mode: 'multi_tenant',
+    });
+    expect(loadApiConfig({ ...production, DEPLOYMENT_MODE: 'multi_tenant' }).tenancy).toEqual({
+      mode: 'multi_tenant',
+    });
+  });
+
+  it('single_tenant takes SINGLE_TENANT_ID, lower-cased', () => {
+    const env = { ...production, DEPLOYMENT_MODE: 'single_tenant' };
+    expect(loadApiConfig({ ...env, SINGLE_TENANT_ID: TENANT }).tenancy).toEqual({
+      mode: 'single_tenant',
+      tenantId: TENANT,
+    });
+    expect(loadApiConfig({ ...env, SINGLE_TENANT_ID: TENANT.toUpperCase() }).tenancy).toEqual({
+      mode: 'single_tenant',
+      tenantId: TENANT,
+    });
+  });
+
+  it.each<[string, Env, { missing: string[]; invalid: string[] }]>([
+    [
+      'single_tenant without an id',
+      { DEPLOYMENT_MODE: 'single_tenant' },
+      { missing: ['SINGLE_TENANT_ID'], invalid: [] },
+    ],
+    [
+      'an id that is not a UUID',
+      { DEPLOYMENT_MODE: 'single_tenant', SINGLE_TENANT_ID: 'spa-demo' },
+      { missing: [], invalid: ['SINGLE_TENANT_ID'] },
+    ],
+    [
+      'an id padded with spaces',
+      { DEPLOYMENT_MODE: 'single_tenant', SINGLE_TENANT_ID: ` ${TENANT}` },
+      { missing: [], invalid: ['SINGLE_TENANT_ID'] },
+    ],
+    [
+      'an id in multi_tenant mode (unused)',
+      { SINGLE_TENANT_ID: TENANT },
+      { missing: [], invalid: ['SINGLE_TENANT_ID'] },
+    ],
+    [
+      'an unknown mode',
+      { DEPLOYMENT_MODE: 'single' },
+      { missing: [], invalid: ['DEPLOYMENT_MODE'] },
+    ],
+    [
+      'an upper-case mode (the id is not judged against an invalid mode)',
+      { DEPLOYMENT_MODE: 'SINGLE_TENANT', SINGLE_TENANT_ID: TENANT },
+      { missing: [], invalid: ['DEPLOYMENT_MODE'] },
+    ],
+    [
+      'an invalid mode with a malformed id: only the mode is flagged',
+      { DEPLOYMENT_MODE: 'single', SINGLE_TENANT_ID: 'spa-demo' },
+      { missing: [], invalid: ['DEPLOYMENT_MODE'] },
+    ],
+    [
+      'an id that is not a valid UUID for withTenant (tenantIdSchema)',
+      {
+        DEPLOYMENT_MODE: 'single_tenant',
+        SINGLE_TENANT_ID: '0190f3e2-7a1b-7c3d-8e4f-12345678zzzz',
+      },
+      { missing: [], invalid: ['SINGLE_TENANT_ID'] },
+    ],
+  ])('refuses %s, naming the variables only', (_name, over, expected) => {
+    const result = failure({ ...production, ...over });
+    expect({ missing: result.missing, invalid: result.invalid }).toEqual(expected);
+    expect(result.message).not.toContain('spa-demo');
+    expect(result.message).not.toContain(TENANT);
+  });
+
+  it('lists a bad mode together with other bad variables', () => {
+    const result = failure({ ...production, DEPLOYMENT_MODE: 'x', LOG_LEVEL: 'loud' });
+    expect(result.invalid).toEqual(expect.arrayContaining(['DEPLOYMENT_MODE', 'LOG_LEVEL']));
+  });
+});
+
 describe('loadRedisConfig (make outbox-replay)', () => {
   it('reads REDIS_* alone, with production rules whatever NODE_ENV says', () => {
     const redis = loadRedisConfig({ REDIS_HOST: 'cache', REDIS_PASSWORD: SECRET });
@@ -693,7 +784,8 @@ describe('ApiConfigModule', () => {
       expect(shape(provided)).toEqual(shape(config));
       expect(Object.isFrozen(provided) && Object.isFrozen(provided.database)).toBe(true);
       expect(JSON.stringify(provided)).not.toContain(SECRET);
-      expect(Object.isFrozen(provided.crypto)).toBe(true);
+      expect(Object.isFrozen(provided.crypto) && Object.isFrozen(provided.tenancy)).toBe(true);
+      expect(provided.tenancy).toEqual({ mode: 'multi_tenant' });
       expect(provided.crypto.masterKey().toString()).toBe(KEY_TEXT);
       for (const form of KEY_FORMS) expect(inspect(provided, { depth: 10 })).not.toContain(form);
     } finally {

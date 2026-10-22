@@ -39,6 +39,7 @@ import { API_PORT, createApp, main, STARTUP_CLOSE_TIMEOUT_MS } from '../src/app.
 import type { Request, Response } from 'express';
 import { Redis } from 'ioredis';
 import {
+  type ApiConfig,
   ConfigError,
   type Env,
   loadApiConfig,
@@ -47,6 +48,7 @@ import {
 import {
   closeDatabase,
   DbAccessError,
+  LOOKUP_TENANT_SQL,
   openDatabase,
   ping,
   PING_APPLICATION_NAME,
@@ -60,10 +62,16 @@ import {
   READINESS_TIMEOUT_MS,
   ReadinessService,
 } from '../src/platform/health/health.module.js';
+import {
+  ConfiguredTenantResolver,
+  READINESS_LOOKUP_HOST,
+  type TenantResolver,
+} from '../src/platform/tenant/tenant.js';
 import { NestLogger } from '../src/platform/logger/http-logging.js';
 import { createLogger, errorFields, LOG, type LogFields, UNMATCHED_ROUTE } from '@spamkt/logger';
 import { REQUEST_ID_HEADER } from '@spamkt/shared';
 import {
+  answerClientQuery,
   failClientConstruction,
   failureOf,
   onFreshConnection,
@@ -75,6 +83,12 @@ import {
 // Explicit configuration: tests never depend on the ambient DB_* of the container.
 const SECRET = 'sentinel-Secret-9f3b';
 const testEnv: Env = { NODE_ENV: 'test', DB_PASSWORD: SECRET };
+const PROBE_TENANT = randomUUID();
+/** A ReadinessService outside Nest: with the configured tenant resolver, or `resolver`. */
+const readinessOf = (
+  config: ApiConfig,
+  resolver: TenantResolver = new ConfiguredTenantResolver(config),
+) => new ReadinessService(config, resolver);
 const signals = ['SIGTERM', 'SIGINT'] as const;
 const listenerCounts = () => signals.map((s) => process.listenerCount(s));
 
@@ -635,7 +649,10 @@ describe('HTTP platform', () => {
   let baseUrl: string;
 
   beforeAll(async () => {
-    app = await createApp(config, createLogger(config.logLevel, out), [ProbeModule]);
+    // Probe routes are tenant routes (S0-09): a fixed resolver stands in for Host routing.
+    app = await createApp(config, createLogger(config.logLevel, out), [ProbeModule], {
+      tenantResolver: { resolve: async () => PROBE_TENANT },
+    });
     await app.listen(0, '127.0.0.1');
     baseUrl = urlOf(app);
   });
@@ -1401,6 +1418,49 @@ describe('readiness', () => {
       expect(lines.filter((l) => l.includes('/readyz'))).toEqual([]);
     });
 
+    it('is not ready when the Host lookup pool fails, ready again once it answers (#104)', async () => {
+      const failing = answerClientQuery(LOOKUP_TENANT_SQL, new Error(`no lookup ${SECRET}`));
+      cleanups.push(async () => failing.restore());
+      const { get } = await startApp();
+      await expectNotReady(await get('/readyz'));
+      failing.restore();
+      await afterCache();
+      expect((await get('/readyz')).status).toBe(200);
+    });
+
+    it('single_tenant mode does not probe the Host lookup pool', async () => {
+      const queries = spyClientQueries();
+      cleanups.push(async () => queries.restore());
+      const single = loadApiConfig({
+        ...readyEnv,
+        DEPLOYMENT_MODE: 'single_tenant',
+        SINGLE_TENANT_ID: PROBE_TENANT,
+      });
+      openDatabase();
+      cleanups.push(closeDatabase);
+      // PROBE_TENANT does not exist: the configured resolver is not ready, without any Host lookup.
+      expect(await readinessOf(single).ready()).toBe(false);
+      expect(queries.calls.map((c) => c.text)).not.toContain(LOOKUP_TENANT_SQL);
+      const multi = readinessOf(loadApiConfig(readyEnv));
+      expect(await multi.ready()).toBe(true);
+      expect(queries.calls).toContainEqual({
+        text: LOOKUP_TENANT_SQL,
+        values: [READINESS_LOOKUP_HOST],
+      });
+    });
+
+    it('tenant resolution readiness is bounded by the deadline: a hung resolver is not ready', async () => {
+      openDatabase();
+      cleanups.push(closeDatabase);
+      const hung = readinessOf(loadApiConfig(readyEnv), {
+        resolve: async () => PROBE_TENANT,
+        ready: () => new Promise<boolean>(() => undefined),
+      });
+      const started = performance.now();
+      expect(await hung.ready()).toBe(false);
+      expect(performance.now() - started).toBeLessThan(READINESS_TIMEOUT_MS + 500);
+    });
+
     it('shares one check among concurrent requests and reuses its result briefly', async () => {
       const redis = await fakeRedis(() => true);
       cleanups.push(redis.close);
@@ -1820,7 +1880,7 @@ describe('readiness', () => {
 
   describe('ReadinessService', () => {
     it('answers false when the check rejects, clears the in-flight check and checks again later', async () => {
-      const service = new ReadinessService(loadApiConfig(readyEnv));
+      const service = readinessOf(loadApiConfig(readyEnv));
       const internals = service as unknown as {
         check: () => Promise<boolean>;
         inflight?: Promise<boolean>;
@@ -1861,7 +1921,7 @@ describe('readiness', () => {
       const hanging = await hangingServer();
       cleanups.push(hanging.close, closeDatabase);
       openDatabase();
-      const service = new ReadinessService(
+      const service = readinessOf(
         loadApiConfig({ ...readyEnv, REDIS_HOST: '127.0.0.1', REDIS_PORT: hanging.port }),
       );
       const result = service.ready();
@@ -1879,11 +1939,12 @@ describe('readiness', () => {
       const queries = spyClientQueries(PING_SQL); // Postgres "accepts but never answers"
       cleanups.push(redis.close, async () => queries.restore(), closeDatabase);
       openDatabase();
-      const service = new ReadinessService(
+      const service = readinessOf(
         loadApiConfig({ ...readyEnv, REDIS_HOST: '127.0.0.1', REDIS_PORT: redis.port }),
       );
       const result = service.ready();
-      await expect.poll(() => queries.calls.length, { timeout: 2_000 }).toBe(1);
+      const pings = () => queries.calls.filter((c) => c.text === PING_SQL).length;
+      await expect.poll(pings, { timeout: 2_000 }).toBe(1);
       const started = performance.now();
       service.onModuleDestroy();
       expect(await result).toBe(false);
@@ -1895,7 +1956,7 @@ describe('readiness', () => {
       const redis = await fakeRedis(() => true);
       cleanups.push(redis.close, closeDatabase);
       openDatabase();
-      const service = new ReadinessService(
+      const service = readinessOf(
         loadApiConfig({ ...readyEnv, REDIS_HOST: '127.0.0.1', REDIS_PORT: redis.port }),
       );
       const { signal } = (service as unknown as { shutdown: AbortController }).shutdown;
@@ -1919,7 +1980,7 @@ describe('readiness', () => {
         REDIS_HOST: '127.0.0.1',
         REDIS_PORT: redis.port,
       });
-      const service = new ReadinessService(config);
+      const service = readinessOf(config);
       expect(await service.ready()).toBe(true);
       service.onModuleDestroy();
       expect(await service.ready()).toBe(false);

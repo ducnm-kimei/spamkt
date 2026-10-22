@@ -33,6 +33,10 @@
 // REDIS_TLS=true: path of a PEM file, at most 1 MiB, of the CA certificate(s) to trust instead of
 // the system ones; read once like the *_FILE secrets and refused unless every block parses): the
 // readiness probe now, BullMQ (S0-08) later.
+// DEPLOYMENT_MODE: multi_tenant (default: the tenant comes from the request Host, S0-09) |
+// single_tenant (a dedicated installation: every request belongs to SINGLE_TENANT_ID, a UUID that is
+// required then and refused otherwise; no Host lookup ever happens). Whether that tenant exists is
+// checked at startup by platform/tenant, not here (no database access during validation).
 // PUSH_VAPID_PUBLIC_KEY, PUSH_VAPID_SUBJECT, PUSH_VAPID_PRIVATE_KEY_FILE: optional, development
 // only, parsed by push.ts (production and test never read them); PUSH_VAPID_PRIVATE_KEY (inline) is
 // refused everywhere and scrubbed like CRYPTO_MASTER_KEY.
@@ -40,6 +44,7 @@ import { X509Certificate } from 'node:crypto';
 import { isIP } from 'node:net';
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
 import { LOG_LEVELS, type LogConfigReason, type LogLevel } from '@spamkt/logger';
+import { tenantIdSchema } from '@spamkt/shared';
 import { type ApiCryptoConfig, parseCryptoConfig, readBoundedFile } from './crypto.js';
 import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
 import { z } from 'zod';
@@ -59,6 +64,16 @@ export type NodeEnv = 'development' | 'test' | 'production';
 export const APP_ROLES = ['api', 'worker'] as const;
 /** What this process runs: the HTTP API, or the background worker (relay + job processors). */
 export type AppRole = (typeof APP_ROLES)[number];
+
+export const DEPLOYMENT_MODES = ['multi_tenant', 'single_tenant'] as const;
+/** How requests find their tenant: by Host, or always the one configured tenant. */
+export type ApiTenancyConfig =
+  { readonly mode: 'multi_tenant' } | { readonly mode: 'single_tenant'; readonly tenantId: string };
+/** True when the tenant comes from the request Host (the Host lookup pool is in use): the one test
+ * of the mode, shared by tenant resolution and readiness. */
+export const routesByHost = (
+  tenancy: ApiTenancyConfig,
+): tenancy is { readonly mode: 'multi_tenant' } => tenancy.mode === 'multi_tenant';
 
 export interface ApiDatabaseConfig {
   readonly host: string;
@@ -96,6 +111,7 @@ export interface ApiConfig {
   /** Master key for envelope encryption; read it through platform/crypto's KeyProvider. */
   readonly crypto: ApiCryptoConfig;
   readonly redis: ApiRedisConfig;
+  readonly tenancy: ApiTenancyConfig;
   /** Development-only VAPID settings; undefined when unset and always outside development. */
   readonly push?: ApiPushConfig;
 }
@@ -108,6 +124,7 @@ export function processEnv(): Env {
 /** Non-secret defaults for every environment. */
 const DEFAULTS: Env = {
   APP_ROLE: 'api',
+  DEPLOYMENT_MODE: 'multi_tenant',
   DB_PORT: '5432',
   DB_USER: 'spa_app',
   LOG_LEVEL: 'info',
@@ -276,6 +293,7 @@ function parseApiConfig(env: Env): ApiConfig {
   const redis = parseRedisConfig(effective);
   missing.push(...redis.missing);
   invalid.push(...redis.invalid);
+  const tenancy = parseTenancy(effective, missing, invalid);
   if (
     database === undefined ||
     !keyConfig.ok ||
@@ -283,7 +301,8 @@ function parseApiConfig(env: Env): ApiConfig {
     logLevel === undefined ||
     role === undefined ||
     !relayValid ||
-    redis.value === undefined
+    redis.value === undefined ||
+    tenancy === undefined
   ) {
     throw new ConfigError(missing, invalid, {
       ...(keyConfig.ok ? {} : keyConfig.reasons),
@@ -299,8 +318,30 @@ function parseApiConfig(env: Env): ApiConfig {
     database,
     crypto: keyConfig.value,
     redis: redis.value,
+    tenancy,
     ...(push === undefined ? {} : { push }),
   });
+}
+
+/** DEPLOYMENT_MODE and SINGLE_TENANT_ID (lower-cased); undefined after recording the bad names.
+ * SINGLE_TENANT_ID is judged only against a valid mode: a bad mode alone is reported. */
+function parseTenancy(
+  env: Env,
+  missing: string[],
+  invalid: string[],
+): ApiTenancyConfig | undefined {
+  const mode = DEPLOYMENT_MODES.find((m) => m === env.DEPLOYMENT_MODE);
+  const id = env.SINGLE_TENANT_ID;
+  // multi_tenant refuses any id (it would be silently unused). tenantIdSchema is withTenant's check.
+  const parsed = tenantIdSchema.safeParse(id);
+  if (mode === 'multi_tenant' && id === undefined) return Object.freeze({ mode });
+  if (mode === 'single_tenant' && parsed.success) {
+    return Object.freeze({ mode, tenantId: parsed.data.toLowerCase() });
+  }
+  if (mode === undefined) invalid.push('DEPLOYMENT_MODE');
+  else if (id === undefined) missing.push('SINGLE_TENANT_ID');
+  else invalid.push('SINGLE_TENANT_ID');
+  return undefined;
 }
 
 /** Redis settings alone, for tools that need nothing else (make outbox-replay): production rules
@@ -408,6 +449,7 @@ export class ApiConfigModule {
       database: Object.freeze({ ...config.database }),
       crypto: Object.freeze({ ...config.crypto }),
       redis: Object.freeze({ ...config.redis }),
+      tenancy: Object.freeze({ ...config.tenancy }),
       ...(config.push === undefined ? {} : { push: Object.freeze({ ...config.push }) }),
     });
     return {
