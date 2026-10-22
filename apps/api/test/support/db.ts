@@ -138,9 +138,10 @@ export function answerClientQuery(text: string, answer: Row[] | Error) {
   return { restore: () => spy.mockRestore() };
 }
 
-/** Holds every pg.Client query whose text is `text` (callback or promise style) until open(), which
- * sends the held ones and lets later ones through; restore() also opens. */
-export function gateClientQuery(text: string) {
+/** Holds every pg.Client query whose text is `text` (callback or promise style; only on clients of
+ * `applicationName` when given) until open(), which sends the held ones and lets later ones
+ * through; restore() also opens. */
+export function gateClientQuery(text: string, applicationName?: string) {
   const original = pg.Client.prototype.query as (...a: unknown[]) => unknown;
   let open!: () => void;
   const opened = new Promise<void>((resolve) => (open = resolve));
@@ -150,7 +151,10 @@ export function gateClientQuery(text: string) {
     ...args: unknown[]
   ) {
     const config = args[0] as string | { text: string };
-    if ((typeof config === 'string' ? config : config.text) !== text) {
+    const name = (this as unknown as { connectionParameters: { application_name?: string } })
+      .connectionParameters.application_name;
+    const other = applicationName !== undefined && name !== applicationName;
+    if ((typeof config === 'string' ? config : config.text) !== text || other) {
       return original.apply(this, args);
     }
     held += 1;

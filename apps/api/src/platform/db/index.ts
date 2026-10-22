@@ -44,6 +44,7 @@ const MESSAGES = {
   DB_CLOSED: 'the database pool has been closed',
   HOST_INVALID: 'lookupTenantByHost requires a canonical hostname',
   HOST_LOOKUP_FAILED: 'the tenant domain lookup failed',
+  HOST_LOOKUP_BUSY: 'too many tenant domain lookups are pending',
 } as const;
 
 /** Stable `code` for the API error mapping (S0-04). Messages never include SQL or parameters. */
@@ -157,8 +158,7 @@ const assertNoSessionTenant = (row: { tenant?: string | null } | undefined) => {
 export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
   const parsed = tenantIdSchema.safeParse(tenantId);
   if (!parsed.success) throw new DbAccessError('TENANT_ID_INVALID');
-  const outer = activeTx.getStore();
-  if (outer && !outer.settled) throw new DbAccessError('TX_NESTED');
+  assertOutsideTx();
 
   const p = getPool();
   const acquire = { since: performance.now() };
@@ -322,6 +322,12 @@ export async function ping(timeoutMs: number, signal?: AbortSignal): Promise<voi
   }
 }
 
+/** Throws DbAccessError TX_NESTED inside a live withTenant callback (no nested tenant access). */
+export function assertOutsideTx(): void {
+  const outer = activeTx.getStore();
+  if (outer && !outer.settled) throw new DbAccessError('TX_NESTED');
+}
+
 /**
  * The only SQL lookupTenantByHost() runs: a fixed constant calling the SECURITY DEFINER function of
  * migration 0007 with the hostname as its single bound parameter, never interpolated.
@@ -344,7 +350,14 @@ export const LOOKUP_POOL_SETTINGS = {
   statement_timeout: LOOKUP_TENANT_TIMEOUT_MS,
   query_timeout: LOOKUP_TENANT_TIMEOUT_MS,
 } as const;
-let lookupPool: pg.Pool | undefined;
+/** The priority lane (refreshes of known hostnames): its own 1-connection pool, so lookups of
+ * unknown hostnames queued on the pool above never delay it. */
+export const PRIORITY_LOOKUP_POOL_SETTINGS = {
+  ...LOOKUP_POOL_SETTINGS,
+  application_name: 'spamkt-api-host-lookup-priority',
+  max: 1,
+} as const;
+const lookupPools = new Map<boolean, pg.Pool>();
 
 /**
  * Tenant id registered for `host` in tenant_domains, or null when none is. `host` must already be
@@ -352,25 +365,31 @@ let lookupPool: pg.Pool | undefined;
  * DbAccessError HOST_INVALID before any database access, so a caller that forgot to normalize
  * fails loudly instead of missing silently. Normalizing a raw Host header is S0-09b's job.
  *
- * Runs LOOKUP_TENANT_SQL on the LOOKUP_POOL_SETTINGS pool, outside any transaction and without
- * app.tenant_id: it neither reads nor changes a tenant context (a failed connection is destroyed).
+ * Runs LOOKUP_TENANT_SQL on the LOOKUP_POOL_SETTINGS pool (PRIORITY_LOOKUP_POOL_SETTINGS with
+ * `priority`), outside any transaction and without app.tenant_id: it neither reads nor changes a
+ * tenant context (a failed connection is destroyed).
  * Refused inside a withTenant callback (TX_NESTED), like a nested withTenant.
  * Rejects with DbAccessError only: HOST_INVALID, TX_NESTED, DB_CLOSED, or HOST_LOOKUP_FAILED for any
  * configuration, database, deadline or unexpected-result error (fixed message: no SQL, hostname or
  * driver detail).
  */
-export async function lookupTenantByHost(host: string): Promise<string | null> {
+export async function lookupTenantByHost(
+  host: string,
+  { priority = false }: { priority?: boolean } = {},
+): Promise<string | null> {
   if (!schema.isCanonicalHostname(host)) throw new DbAccessError('HOST_INVALID');
-  const outer = activeTx.getStore();
-  if (outer && !outer.settled) throw new DbAccessError('TX_NESTED');
+  assertOutsideTx();
   if (closed) throw new DbAccessError('DB_CLOSED');
   let timer: NodeJS.Timeout | undefined;
   let tenantId: unknown;
   try {
     // Inside try: an invalid DB_* configuration is a lookup failure too.
+    let lookupPool = lookupPools.get(priority);
     if (!lookupPool) {
-      lookupPool = new pg.Pool({ ...loadAppDatabaseConfig(), ...LOOKUP_POOL_SETTINGS });
+      const settings = priority ? PRIORITY_LOOKUP_POOL_SETTINGS : LOOKUP_POOL_SETTINGS;
+      lookupPool = new pg.Pool({ ...loadAppDatabaseConfig(), ...settings });
       lookupPool.on('error', onIdleError);
+      lookupPools.set(priority, lookupPool);
     }
     const lookup = lookupPool.query<{ tenant_id: unknown }>(LOOKUP_TENANT_SQL, [host]);
     lookup.catch(() => undefined); // still settles (bounded by the pool settings) after a deadline
@@ -401,9 +420,9 @@ export function openDatabase(logger?: AppLogger): void {
 export async function closeDatabase(): Promise<void> {
   closed = true;
   dbLogger = undefined;
-  const current = [pool, lookupPool];
+  const current = [pool, ...lookupPools.values()];
   pool = undefined;
-  lookupPool = undefined;
+  lookupPools.clear();
   await Promise.all(current.map((p) => p?.end()));
 }
 

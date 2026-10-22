@@ -15,8 +15,10 @@ import {
   lookupTenantByHost,
   openDatabase,
   POOL_SETTINGS,
+  PRIORITY_LOOKUP_POOL_SETTINGS,
   withTenant,
 } from '../../src/platform/db/index.js';
+import { TenantDirectory } from '../../src/platform/tenant/host.js';
 import * as schema from '../../src/db/schema/index.js';
 import {
   answerClientQuery,
@@ -266,6 +268,44 @@ describe('lookupTenantByHost', () => {
       openDatabase();
     }
     await expect(lookupTenantByHost(UNKNOWN)).resolves.toBeNull();
+  });
+
+  it('the priority lane has its own connection: a saturated unknown lane does not delay it', async () => {
+    expect(PRIORITY_LOOKUP_POOL_SETTINGS).toMatchObject({
+      max: 1,
+      connectionTimeoutMillis: LOOKUP_TENANT_TIMEOUT_MS,
+      statement_timeout: LOOKUP_TENANT_TIMEOUT_MS,
+    });
+    const gate = gateClientQuery(LOOKUP_TENANT_SQL, LOOKUP_POOL_SETTINGS.application_name);
+    try {
+      const unknown = Array.from({ length: LOOKUP_POOL_SETTINGS.max + 1 }, (_, i) =>
+        failureOf(() => lookupTenantByHost(`s009b-${i}.spa.localhost`)),
+      );
+      await expect.poll(() => gate.held(), { timeout: 5_000 }).toBe(LOOKUP_POOL_SETTINGS.max);
+      const started = performance.now();
+      await expect(lookupTenantByHost(UNKNOWN, { priority: true })).resolves.toBeNull();
+      expect(performance.now() - started).toBeLessThan(LOOKUP_TENANT_TIMEOUT_MS);
+      for (const error of await Promise.all(unknown)) {
+        expect(error).toMatchObject({ code: 'HOST_LOOKUP_FAILED' });
+      }
+    } finally {
+      gate.restore();
+      await closeDatabase();
+      openDatabase();
+    }
+  });
+
+  it('a TenantDirectory caller inside withTenant fails alone (TX_NESTED)', async () => {
+    const dir = new TenantDirectory({ lookup: lookupTenantByHost });
+    const outside = dir.resolve(UNKNOWN); // starts the shared lookup
+    const inside = await withTenant(uuidv7(), () => failureOf(() => dir.resolve(UNKNOWN)));
+    expect(inside).toMatchObject({ code: 'TX_NESTED' });
+    await expect(outside).resolves.toBeNull();
+    // A caller inside withTenant that would start the lookup fails alone too.
+    const fresh = new TenantDirectory({ lookup: lookupTenantByHost });
+    const first = withTenant(uuidv7(), () => failureOf(() => fresh.resolve(UNKNOWN)));
+    await expect(fresh.resolve(UNKNOWN)).resolves.toBeNull();
+    expect(await first).toMatchObject({ code: 'TX_NESTED' });
   });
 
   it.each([

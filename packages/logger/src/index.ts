@@ -19,6 +19,9 @@ export const LOG = {
   requestCompleted: 'request completed',
   requestFailed: 'request failed',
   dbIdleError: 'idle database client error',
+  /** Tenant resolution degraded (e.g. HOST_LOOKUP_BUSY, _STALE, _FAILED): rate-limited, with
+   * `code` and `count` only. */
+  tenantLookupDegraded: 'tenant lookup degraded',
   nestLog: 'nest.log', // any other Nest/app Logger text: only its context is kept
   nestBootstrap: 'nest.bootstrap',
   nestStarted: 'nest.started',

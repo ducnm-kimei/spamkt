@@ -16,9 +16,10 @@ type Names = Readonly<Record<string, string>>;
 /**
  * Tables WITH a tenant_id column that are exempt from the tenant RLS rules (ENABLE, FORCE, policy):
  * exact `schema.table` → reason. Never exempts ownership, privilege, role or view rules. An
- * exempt table must grant NOTHING to spa_app, spa_relay or PUBLIC (table or column level): with no
- * RLS any privilege would read or write every tenant's rows, so access is through a reviewed
- * DEFINER_FUNCTIONS entry only (exempt-table-privilege).
+ * exempt table must grant NOTHING to any role but its owner (spa_app, spa_relay, PUBLIC or any other
+ * grantee, table or column level; #104): with no RLS any privilege would read or write every
+ * tenant's rows, so access is through a reviewed DEFINER_FUNCTIONS entry only
+ * (exempt-table-privilege).
  */
 const RLS_EXEMPT: Names = {
   // S0-09a, owner decision 22/10 (option a), CLAUDE.md invariant 1. spa_app holds no privilege on
@@ -115,6 +116,11 @@ interface RelationRow {
   relayPrivileges: string[];
   /** Privileges granted to PUBLIC itself (ACL grantee 0), on the table or on any column. */
   publicPrivileges: string[];
+  /**
+   * `role-PRIVILEGE` of every other ACL grantee (table or column level): not the owner, PUBLIC,
+   * spa_app or spa_relay (those three are the fields above).
+   */
+  otherGrants: string[];
 }
 
 interface DefinerRow {
@@ -268,6 +274,7 @@ function validateCatalog(
       for (const [who, privileges] of holders) {
         for (const p of privileges) out.push(`exempt-table-privilege-${who}-${p}: ${id}`);
       }
+      for (const grant of r.otherGrants) out.push(`exempt-table-privilege-${grant}: ${id}`);
     }
     if (!r.hasTenantId || VIEW_KINDS.has(r.kind) || Object.hasOwn(exempt, id)) continue;
 
@@ -357,6 +364,12 @@ async function readCatalog(): Promise<CatalogSnapshot> {
                       UNION ALL SELECT (aclexplode(att.attacl)).* FROM pg_attribute att
                        WHERE att.attrelid = c.oid AND att.attacl IS NOT NULL) a
                      WHERE a.grantee = 0 ORDER BY 1) AS "publicPrivileges",
+              ARRAY(SELECT DISTINCT pg_get_userbyid(a.grantee) || '-' || a.privilege_type FROM (
+                      SELECT (aclexplode(c.relacl)).*
+                      UNION ALL SELECT (aclexplode(att.attacl)).* FROM pg_attribute att
+                       WHERE att.attrelid = c.oid AND att.attacl IS NOT NULL) a
+                     WHERE a.grantee NOT IN (0, c.relowner, app.oid)
+                       AND a.grantee IS DISTINCT FROM relay.oid ORDER BY 1) AS "otherGrants",
               coalesce((SELECT json_agg(json_build_object(
                           'name', pol.polname,
                           'cmd', pol.polcmd,
@@ -451,6 +464,7 @@ describe('RLS safety net: live catalog', () => {
       appPrivileges: [],
       relayPrivileges: [],
       publicPrivileges: [],
+      otherGrants: [],
     });
     // The scan does see spa_relay's privileges (it exists in every stack: S0-08).
     expect(byId.get('public.outbox_events')?.relayPrivileges).toContain('SELECT');
@@ -527,6 +541,7 @@ const relation = (over: Partial<RelationRow> = {}): RelationRow => ({
   appPrivileges: CRUD,
   relayPrivileges: [],
   publicPrivileges: [],
+  otherGrants: [],
   ...over,
 });
 const safeSnapshot = (extra: RelationRow[] = []): CatalogSnapshot => ({
@@ -825,6 +840,8 @@ describe('RLS safety net: validator', () => {
       ['spa_relay SELECT', { relayPrivileges: ['SELECT'] }, ['spa_relay-SELECT']],
       ['spa_relay UPDATE', { relayPrivileges: ['UPDATE'] }, ['spa_relay-UPDATE']],
       ['PUBLIC SELECT', { publicPrivileges: ['SELECT'] }, ['PUBLIC-SELECT']],
+      ['any other role', { otherGrants: ['spa_platform-SELECT'] }, ['spa_platform-SELECT']],
+      ['a column grant', { otherGrants: ['reporting-UPDATE'] }, ['reporting-UPDATE']],
       [
         'all three',
         { appPrivileges: ['INSERT'], relayPrivileges: ['DELETE'], publicPrivileges: ['UPDATE'] },
