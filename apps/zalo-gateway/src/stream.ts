@@ -18,6 +18,15 @@
 //    identifiable) can reach the dead-letter path. Like `unavailable` it is
 //    sticky. The child exits with that code; the supervisor logs and alerts and does not restart
 //    the account as if the fault were transient (a restart would only hit it again).
+// 7. A raw payload the normalizer rejects (`ok: false`) is recorded with `appendRejection(reason,
+//    rawRef)`: a `kind: rejection` entry in `zalo:events:dead` under the writer's own scope, with
+//    `rejection_code` (one of NORMALIZE_REJECTIONS) and the raw reference only; no `error_code`, no
+//    `payload` (the raw entry holds it). Never build an invalid event to reach item 5. A reason
+//    outside the list or a missing/malformed raw reference rejects `invalid_rejection` (a caller
+//    bug, not sticky; nothing written). It resolves only once XADD succeeded: on rejection
+//    (`unavailable` included) the caller must not acknowledge or discard the raw entry.
+//    Readers of `zalo:events:dead` switch on `kind` first: `raw`/`event` entries follow item 5
+//    (`error_code` + `payload`), `rejection` entries carry `rejection_code` and no payload.
 //
 // Records carry the writer's trusted scope, never one from the payload (invariant 1, Q-07), and an
 // `append_id` (UUID v7) reused by retries: a timed-out XADD may have been applied, so the worker
@@ -34,6 +43,7 @@ import {
 } from '@spamkt/shared';
 import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
+import { NORMALIZE_REJECTIONS, type NormalizeRejection } from './channel/normalize.js';
 
 export const EVENTS_STREAM = 'zalo:events';
 export const DEAD_LETTER_STREAM = 'zalo:events:dead';
@@ -73,13 +83,26 @@ export interface StreamEntryRef {
   appendId: string;
   /** Set when the entry went to the dead-letter stream instead (see contract item 5). */
   deadLetter?: DeadLetterCode;
+  /** Never set: keeps a RejectionRef from standing in for a raw reference (and vice versa). */
+  kind?: never;
 }
 
 export type StreamErrorCode =
   | 'backpressure' // too many appends waiting: stop accepting events, never drop them
   | 'closed' // close() was called
   | 'unavailable' // XADD kept failing until the retry deadline; sticky for this writer
-  | 'scope_mismatch'; // an event names another tenant or account (contract item 6); sticky too
+  | 'scope_mismatch' // an event names another tenant or account (contract item 6); sticky too
+  | 'invalid_rejection'; // appendRejection got a bad reason or raw reference (item 7); not sticky
+
+/** Where a rejection record landed: always the dead-letter stream (`deadLetterKey`). */
+export interface RejectionRef {
+  id: string;
+  appendId: string;
+  readonly kind: 'rejection'; // the brand: not assignable to StreamEntryRef
+}
+
+/** Exactly the normalizer's codes: nothing else (payload text, a DeadLetterCode) is written. */
+const REJECTION_CODES: ReadonlySet<string> = new Set(NORMALIZE_REJECTIONS);
 
 /** Deterministic per payload: dead-lettered (contract item 5), never a rejection. */
 export type DeadLetterCode =
@@ -237,8 +260,8 @@ function tagged(value: unknown, seen: Set<object>): unknown {
 function rawRef(raw: StreamEntryRef | null): string[] {
   if (raw === null) return [];
   try {
-    const { id, appendId, deadLetter } = raw;
-    if (typeof id === 'string' && typeof appendId === 'string') {
+    const { id, appendId, deadLetter, kind } = raw;
+    if (typeof id === 'string' && typeof appendId === 'string' && kind === undefined) {
       return ['raw_append_id', appendId, deadLetter ? 'raw_dead_id' : 'raw_id', id];
     }
   } catch {
@@ -392,11 +415,76 @@ export class EventStreamWriter {
     }
   }
 
+  /**
+   * Records that the raw payload behind `raw` (what `appendRaw` returned) could not be normalized
+   * (contract item 7): `kind: rejection` in the dead-letter stream with `rejection_code`,
+   * `raw_append_id` and `raw_id`/`raw_dead_id`, under the writer's own scope; no payload.
+   */
+  appendRejection(reason: NormalizeRejection, raw: StreamEntryRef): Promise<RejectionRef> {
+    const refused = this.refusal();
+    if (refused) return Promise.reject(refused);
+    let fields: string[];
+    let appendId: string;
+    try {
+      if (typeof reason !== 'string' || !REJECTION_CODES.has(reason) || raw === null) {
+        throw new StreamWriteError('invalid_rejection', 'invalid rejection');
+      }
+      let ref: string[];
+      try {
+        ref = rawRef(raw);
+      } catch {
+        // a malformed reference: never a dead-letter of its own
+        throw new StreamWriteError('invalid_rejection', 'invalid rejection');
+      }
+      appendId = this.o.newId();
+      fields = [...this.header('rejection', appendId), 'rejection_code', reason, ...ref];
+    } catch (err) {
+      return Promise.reject(coded(err, 'unavailable', 'append failed'));
+    }
+    return this.enqueue(this.deadLetterKey, fields, appendId).then((ref) => ({
+      id: ref.id,
+      appendId: ref.appendId,
+      kind: 'rejection' as const,
+    }));
+  }
+
   /** Stops accepting; resolves once every accepted append settled. Leaves Redis connected. */
   close(): Promise<void> {
     this.closing = true;
     if (!this.running && this.queue.length === 0) return Promise.resolve();
     return new Promise((resolve) => this.drained.push(resolve));
+  }
+
+  /** Why a new append is refused right now, or null. */
+  private refusal(): StreamWriteError | null {
+    if (this.failure) return this.failure;
+    if (this.closing) return new StreamWriteError('closed', 'writer is closed');
+    if (this.queue.length >= this.o.maxPending) {
+      return new StreamWriteError('backpressure', 'too many pending appends');
+    }
+    return null;
+  }
+
+  /** The common record header: layout version, record kind, append id and the trusted scope. */
+  private header(kind: 'raw' | 'event' | 'rejection', appendId: string): string[] {
+    const { tenantId, channelAccountId, kind: channelKind } = this.scope;
+    return [
+      ...['v', RECORD_VERSION, 'kind', kind, 'append_id', appendId, 'tenant_id', tenantId],
+      ...['channel_account_id', channelAccountId, 'channel_kind', channelKind],
+      ...['appended_at', this.o.now().toISOString()],
+    ];
+  }
+
+  private enqueue(
+    key: string,
+    fields: string[],
+    appendId: string,
+    deadLetter?: DeadLetterCode,
+  ): Promise<StreamEntryRef> {
+    return new Promise((resolve, reject) => {
+      this.queue.push({ key, deadLetter, fields, appendId, resolve, reject });
+      void this.pump();
+    });
   }
 
   private append(
@@ -405,23 +493,15 @@ export class EventStreamWriter {
     readRef: () => string[],
     body: (ref: string[]) => string[],
   ): Promise<StreamEntryRef> {
-    if (this.failure) return Promise.reject(this.failure);
-    if (this.closing) return Promise.reject(new StreamWriteError('closed', 'writer is closed'));
-    if (this.queue.length >= this.o.maxPending) {
-      return Promise.reject(new StreamWriteError('backpressure', 'too many pending appends'));
-    }
+    const refused = this.refusal();
+    if (refused) return Promise.reject(refused);
     let appendId: string;
     let fields: string[];
     let key = this.key;
     let deadLetter: DeadLetterCode | undefined;
     try {
       appendId = this.o.newId();
-      const { tenantId, channelAccountId, kind: channelKind } = this.scope;
-      fields = [
-        ...['v', RECORD_VERSION, 'kind', kind, 'append_id', appendId, 'tenant_id', tenantId],
-        ...['channel_account_id', channelAccountId, 'channel_kind', channelKind],
-        ...['appended_at', this.o.now().toISOString()],
-      ];
+      fields = this.header(kind, appendId);
       let ref: string[] = [];
       try {
         ref = readRef();
@@ -440,10 +520,7 @@ export class EventStreamWriter {
       if (failure.code === 'scope_mismatch') this.failure = failure; // contract item 6
       return Promise.reject(failure);
     }
-    return new Promise((resolve, reject) => {
-      this.queue.push({ key, deadLetter, fields, appendId, resolve, reject });
-      void this.pump();
-    });
+    return this.enqueue(key, fields, appendId, deadLetter);
   }
 
   private async pump(): Promise<void> {

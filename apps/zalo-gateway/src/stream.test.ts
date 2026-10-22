@@ -10,11 +10,13 @@ import {
   EventStreamWriter,
   redisStreamClient,
   StreamWriteError,
+  type RejectionRef,
   type StreamClient,
   type StreamEntryRef,
   type StreamScope,
   type StreamWriterOptions,
 } from './stream.js';
+import { NORMALIZE_REJECTIONS, type NormalizeRejection } from './channel/normalize.js';
 
 const scope: StreamScope = {
   tenantId: '0193a6f0-0000-7000-8000-000000000001',
@@ -686,6 +688,140 @@ describe('EventStreamWriter records', () => {
   });
 });
 
+describe('EventStreamWriter normalization rejections', () => {
+  const RAW: StreamEntryRef = { id: '1-0', appendId: 'id-raw' };
+
+  it('records rejection_code and the raw reference under the writer scope, no payload', async () => {
+    const { fake, writer } = setup({ newId: undefined });
+    const raw = await writer.appendRaw({ msgId: null, text: SECRET });
+    const ref = await writer.appendRejection('missing_msg_id', raw);
+    expect(ref).toEqual({
+      id: fake.entries[1]!.id,
+      appendId: expect.stringMatching(UUID_V7) as string,
+      kind: 'rejection',
+    });
+    expect(fake.entries.map((e) => e.key)).toEqual([EVENTS_STREAM, DEAD_LETTER_STREAM]);
+    const fields = toMap(fake.entries[1]!.fields);
+    expect(fields).toEqual({
+      v: '1',
+      kind: 'rejection',
+      append_id: ref.appendId,
+      tenant_id: scope.tenantId,
+      channel_account_id: scope.channelAccountId,
+      channel_kind: scope.kind,
+      appended_at: NOW.toISOString(),
+      rejection_code: 'missing_msg_id',
+      raw_append_id: raw.appendId,
+      raw_id: raw.id,
+    });
+    // Item 5 fields stay reserved for payload dead-letters.
+    expect(fields).not.toHaveProperty('error_code');
+    expect(fields).not.toHaveProperty('payload');
+    expect(fake.entries[1]!.fields.join(' ')).not.toContain(SECRET);
+    expect(writer.accepting).toBe(true);
+  });
+
+  it.each(NORMALIZE_REJECTIONS.map((r) => [r]))('accepts the normalizer code %s', async (r) => {
+    const { fake, writer } = setup();
+    await writer.appendRejection(r, RAW);
+    expect(toMap(fake.entries[0]!.fields).rejection_code).toBe(r);
+  });
+
+  it('references a dead-lettered raw entry by raw_dead_id', async () => {
+    const { fake, writer } = setup();
+    const raw = await writer.appendRaw({ m: new Set() });
+    await writer.appendRejection('schema_mismatch', raw);
+    const fields = toMap(fake.entries[1]!.fields);
+    expect(fields).toMatchObject({ rejection_code: 'schema_mismatch', raw_dead_id: raw.id });
+    expect(fields).not.toHaveProperty('raw_id');
+  });
+
+  it.each([
+    ['payload text (a phone number)', 'p0912345678', RAW],
+    ['snake_case text that is not a normalizer code', 'nguyen_van_a', RAW],
+    ['a dead-letter code', 'invalid_event', RAW],
+    ['another dead-letter code', 'unserializable', RAW],
+    ['a missing code', undefined, RAW],
+    ['no raw reference', 'missing_msg_id', null],
+    ['a malformed raw reference', 'missing_msg_id', { id: 1 }],
+    ['a rejection ref as raw reference', 'missing_msg_id', { ...RAW, kind: 'rejection' }],
+    [
+      'a raw reference with a throwing getter',
+      'missing_msg_id',
+      Object.defineProperty({ id: '1-0' }, 'appendId', {
+        get: () => {
+          throw new Error(SECRET);
+        },
+      }),
+    ],
+  ])('rejects %s as invalid_rejection and writes nothing', async (_n, reason, raw) => {
+    const { fake, writer } = setup();
+    let promise: Promise<unknown> | undefined;
+    expect(
+      () =>
+        (promise = writer.appendRejection(
+          reason as NormalizeRejection,
+          raw as unknown as StreamEntryRef,
+        )),
+    ).not.toThrow();
+    const err = await rejection(promise!);
+    expect(err.code).toBe('invalid_rejection');
+    expect(err.message).not.toContain(SECRET);
+    expect(fake.calls).toBe(0);
+    // A caller bug, not a configuration fault: the writer keeps accepting.
+    expect(writer.accepting).toBe(true);
+    await writer.appendRejection('missing_msg_id', RAW);
+    expect(fake.entries).toHaveLength(1);
+  });
+
+  it('keeps rejection refs and raw refs apart at compile time and at run time', async () => {
+    const { fake, writer } = setup();
+    const raw = await writer.appendRaw({ msgId: null });
+    const rejected = await writer.appendRejection('missing_msg_id', raw);
+    // @ts-expect-error a RejectionRef is not a raw reference
+    const asRaw: StreamEntryRef = rejected;
+    // @ts-expect-error a raw reference is not a RejectionRef
+    const asRejection: RejectionRef = raw;
+    expect(asRejection).toBe(raw);
+    // @ts-expect-error appendRejection takes a normalizer code only
+    await expect(writer.appendRejection('p0912345678', raw)).rejects.toMatchObject({
+      code: 'invalid_rejection',
+    });
+    // Forced through anyway, the event is dead-lettered instead of pointing raw_id at the dead stream.
+    expect((await writer.appendEvent(event(), asRaw)).deadLetter).toBe('invalid_event');
+    expect(toMap(fake.entries[2]!.fields)).not.toHaveProperty('raw_id');
+  });
+
+  it('refuses a rejection once the writer is closed', async () => {
+    const { writer } = setup();
+    await writer.close();
+    expect((await rejection(writer.appendRejection('missing_msg_id', RAW))).code).toBe('closed');
+  });
+
+  it('never resolves when the dead-letter write fails: unavailable, sticky', async () => {
+    const { fake, writer } = setup({ retryDeadlineMs: 1000 });
+    const raw = await writer.appendRaw({ msgId: null });
+    fake.fail(100);
+    const err = await rejection(writer.appendRejection('missing_msg_id', raw));
+    expect(err.code).toBe('unavailable');
+    expect(err.message).not.toContain(SECRET);
+    expect(fake.entries.map((e) => e.key)).toEqual([EVENTS_STREAM]);
+    expect(writer.accepting).toBe(false);
+  });
+
+  it('retries a failing dead-letter write with the same append_id', async () => {
+    const { fake, writer } = setup();
+    fake.fail(2);
+    const ref = await writer.appendRejection('missing_msg_id', RAW);
+    expect(fake.attempts.map((f) => toMap(f).append_id)).toEqual([
+      ref.appendId,
+      ref.appendId,
+      ref.appendId,
+    ]);
+    expect(fake.entries).toHaveLength(1);
+  });
+});
+
 describe('EventStreamWriter retry', () => {
   it('retries a failing XADD with doubling, capped backoff and then resolves', async () => {
     const { fake, writer, sleeps } = setup({ baseDelayMs: 100, maxDelayMs: 300 });
@@ -1094,6 +1230,29 @@ describe('EventStreamWriter against Redis', () => {
     });
     expect((await redis.xrange(k, '-', '+')).map(([id]) => id)).toEqual([raw.id]);
     expect(await redis.exists(dead)).toBe(0);
+  });
+
+  it('stores a normalization rejection in the dead-letter stream joined to its raw entry', async () => {
+    const k = key();
+    const dead = key();
+    const writer = new EventStreamWriter(redisStreamClient(redis), scope, {
+      key: k,
+      deadLetterKey: dead,
+    });
+    const raw = await writer.appendRaw({ threadId: '4400001', text: SECRET });
+    const rejected = await writer.appendRejection('missing_msg_id', raw);
+    const entries = await redis.xrange(dead, '-', '+');
+    expect(entries.map(([id]) => id)).toEqual([rejected.id]);
+    const fields = toMap(entries[0]![1]);
+    expect(fields).toMatchObject({
+      kind: 'rejection',
+      rejection_code: 'missing_msg_id',
+      append_id: rejected.appendId,
+      raw_append_id: raw.appendId,
+      raw_id: raw.id,
+    });
+    expect(fields).not.toHaveProperty('payload');
+    expect((await redis.xrange(k, '-', '+')).map(([id]) => id)).toEqual([raw.id]);
   });
 
   it('keeps every entry: no trimming after many appends', async () => {
