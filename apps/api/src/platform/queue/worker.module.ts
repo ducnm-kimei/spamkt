@@ -36,6 +36,7 @@ import {
   createRelayLogger,
   OutboxPublisher,
   OutboxRelayLoop,
+  type RelayAccountOwnership,
   type RelayLoopOptions,
 } from '../outbox/relay.js';
 import {
@@ -61,6 +62,9 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [];
 export interface WorkerOptions {
   readonly registrations: readonly WorkerRegistration[];
   readonly relay?: RelayLoopOptions;
+  /** The relay's send ownership provider (relay.ts, #102). Production has none until
+   * channel_accounts ships one: every send job is dead-lettered RELAY_ACCOUNT_UNVERIFIED. */
+  readonly accountOwnership?: RelayAccountOwnership;
   /** Where the worker's own log lines go: main()'s destination (shared stdout by default). */
   readonly destination?: DestinationStream;
 }
@@ -94,8 +98,13 @@ export class WorkerRuntime implements OnModuleDestroy {
     redis.on('error', (error: unknown) => logger.warn('redis.error', { err: error }));
     this.redis = redis;
     // The publisher owns its connection: it recreates one stuck on a publish (relay.ts).
-    this.publisher = new OutboxPublisher(connect, logger);
+    this.publisher = new OutboxPublisher(connect, logger, options.accountOwnership);
     this.loop = new OutboxRelayLoop(this.publisher, logger, options.relay);
+    // Deny by default (relay.ts): the relay here routes every send, whatever this worker consumes.
+    // Said once, before the first batch, instead of silently dead-lettering every send.
+    if (!options.accountOwnership) {
+      logger.warn('worker.ownership_missing', { code: 'RELAY_ACCOUNT_UNVERIFIED' });
+    }
     this.loop.start();
     for (const registration of options.registrations) {
       const { queue, handlers, options: processorOptions, concurrency = 4 } = registration;

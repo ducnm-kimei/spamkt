@@ -24,6 +24,7 @@ import {
 import {
   closeDatabase,
   closeOutboxRelay,
+  DbAccessError,
   type OutboxEvent,
   openOutboxRelay,
   RELAY_PUBLISH_TIMEOUT_MS,
@@ -37,7 +38,11 @@ import {
   OUTBOX_DEAD_LETTER,
   OutboxPublisher,
   OutboxRelayLoop,
+  type RelayAccountOwnership,
   relayJobId,
+  RELAY_OWNERSHIP_BUDGET_MS,
+  RELAY_OWNERSHIP_CONCURRENCY,
+  relayOwnership,
 } from '../../src/platform/outbox/relay.js';
 import {
   createJobLogger,
@@ -612,24 +617,48 @@ describe('make outbox-replay (the script)', () => {
   }, 60_000);
 });
 
+/** A message.send event of tenantId for `account`, as enqueue writes it (no AccountRef check). */
+async function insertSend(tenantId: string, account: string, priority = 'manual') {
+  const id = uuidv7();
+  const data = { messageId: uuidv7(), priority };
+  const job = { tenantId, type: 'message.send', version: 1, channelAccountId: account, data };
+  return insertEvent(tenantId, 'queue.job', { ...job, jobId: id }, { id });
+}
+/** TEST-ONLY RelayAccountOwnership: account -> owning tenant; records every call. */
+function ownership(owners: Record<string, string>) {
+  const calls: [string, string][] = [];
+  const owns: RelayAccountOwnership = async (tenantId, account) => {
+    calls.push([tenantId, account]);
+    return owners[account] === tenantId;
+  };
+  return { owns, calls };
+}
+/** The queues a publisher has opened on its current connection (private state, read for tests). */
+const openedQueues = (publisher: OutboxPublisher) => [
+  ...((
+    publisher as unknown as { connection?: { queues: Map<string, Queue> } }
+  ).connection?.queues.keys() ?? []),
+];
+const sendQueue = (account: string) =>
+  new Queue(sendQueueName(account), {
+    connection: redisOptions(config.redis),
+    prefix: QUEUE_PREFIX,
+  });
+
 describe('relay: send jobs (invariant 6)', () => {
   it('runs a manual send before earlier campaign sends, and never retries a send', async () => {
     const tenantId = await newTenant();
     const account = uuidv7();
     const name = sendQueueName(account);
-    const send = (priority: string) => {
-      const id = uuidv7();
-      const data = { messageId: uuidv7(), priority };
-      const job = { tenantId, type: 'message.send', version: 1, channelAccountId: account, data };
-      return insertEvent(tenantId, 'queue.job', { ...job, jobId: id }, { id });
-    };
+    const send = (priority: string) => insertSend(tenantId, account, priority);
     const ids = [
       await send('campaign'),
       await send('campaign'),
       await send('reminder'),
       await send('manual'),
     ];
-    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
+    const { owns } = ownership({ [account]: tenantId });
+    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'), owns);
     expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 4, published: 4 });
     await publisher.close();
     const queue = new Queue(name, { connection: redisOptions(config.redis), prefix: QUEUE_PREFIX });
@@ -667,6 +696,316 @@ describe('relay: send jobs (invariant 6)', () => {
       await queue.close();
     }
   }, 20_000);
+});
+
+describe('relay: send account ownership (#102)', () => {
+  it('dead-letters a foreign account before opening its queue; an owned one and other jobs pass', async () => {
+    const tenantId = await newTenant();
+    const other = await newTenant();
+    const mine = uuidv7();
+    const theirs = uuidv7();
+    const unknown = uuidv7();
+    const ids = [
+      await insertSend(tenantId, theirs),
+      await insertSend(tenantId, mine.toUpperCase()),
+      await enqueueMedia(tenantId),
+      await insertSend(tenantId, unknown),
+      await insertSend(tenantId, mine), // answered from this publish's cache
+      await insertSend(tenantId, theirs),
+    ];
+    deadEventIds.push(ids[0]!, ids[3]!, ids[5]!);
+    const { owns, calls } = ownership({ [mine]: tenantId, [theirs]: other });
+    const out = capture();
+    const logger = createRelayLogger('debug', out.destination);
+    const publisher = new OutboxPublisher(connect, logger, owns);
+    const queues = [sendQueue(mine), sendQueue(theirs), sendQueue(unknown)];
+    try {
+      expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 6, published: 6 });
+      // Asked once per (tenant, account) in a publish, with the row's tenant and the queue's
+      // (lowercased) account.
+      expect(calls).toEqual([
+        [tenantId, theirs],
+        [tenantId, mine],
+        [tenantId, unknown],
+      ]);
+      expect(openedQueues(publisher).sort()).toEqual(['media', sendQueueName(mine)].sort());
+      expect(await queues[0]!.getJob(relayJobId({ tenantId, id: ids[1]! }))).toBeDefined();
+      expect(await queues[0]!.getJob(relayJobId({ tenantId, id: ids[4]! }))).toBeDefined();
+      for (const queue of queues.slice(1)) {
+        expect(await queue.getJobCounts('waiting', 'prioritized', 'delayed')).toEqual({
+          waiting: 0,
+          prioritized: 0,
+          delayed: 0,
+        });
+      }
+      expect(await media.getJob(relayJobId({ tenantId, id: ids[2]! }))).toBeDefined();
+      const dead = await deadLetters(ids);
+      expect(dead.map((e) => [e.fields.event_id, e.fields.code])).toEqual([
+        [ids[0], 'RELAY_ACCOUNT_FOREIGN'],
+        [ids[3], 'RELAY_ACCOUNT_FOREIGN'],
+        [ids[5], 'RELAY_ACCOUNT_FOREIGN'],
+      ]);
+      expect(JSON.stringify(dead)).not.toContain(theirs);
+      expect(out.raw()).not.toContain(theirs);
+      expect(out.lines.map((l) => [l.msg, l.code, l.eventId])).toEqual([
+        ['relay.event_refused', 'RELAY_ACCOUNT_FOREIGN', ids[0]],
+        ['relay.event_refused', 'RELAY_ACCOUNT_FOREIGN', ids[3]],
+        ['relay.event_refused', 'RELAY_ACCOUNT_FOREIGN', ids[5]],
+      ]);
+    } finally {
+      await publisher.close();
+      for (const i of [1, 4]) {
+        await queues[0]!.remove(relayJobId({ tenantId, id: ids[i]! })).catch(() => undefined);
+      }
+      await Promise.allSettled(queues.map((queue) => queue.close()));
+    }
+  });
+
+  it('only a literal true routes a send; without a provider every send is refused', async () => {
+    const tenantId = await newTenant();
+    const account = uuidv7();
+    const answers: unknown[] = ['true', 1, {}, undefined, null];
+    const ids: string[] = [];
+    for (let i = 0; i < answers.length; i += 1) ids.push(await insertSend(tenantId, account));
+    const unverified = await insertSend(tenantId, account);
+    deadEventIds.push(...ids, unverified);
+    let call = 0;
+    const loose = (async () => answers[call++]) as unknown as RelayAccountOwnership;
+    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'), loose);
+    const events = await Promise.all(ids.map((id) => eventOf(tenantId, id)));
+    expect(await publisher.publish(events)).toEqual({ published: ids, failed: false });
+    expect(openedQueues(publisher)).toEqual([]);
+    await publisher.close();
+    // The production worker until channel_accounts ships its provider: deny by default. publish()
+    // alone marked nothing, so the five rows are claimed again with `unverified`.
+    const none = new OutboxPublisher(connect, createRelayLogger('silent'));
+    expect(await relayBatch(100, none.publish)).toEqual({ claimed: 6, published: 6 });
+    expect(openedQueues(none)).toEqual([]);
+    await none.close();
+    const codes = (await deadLetters([...ids, unverified])).map((e) => e.fields.code);
+    expect(codes).toEqual([
+      ...answers.map(() => 'RELAY_ACCOUNT_FOREIGN'),
+      ...answers.map(() => 'RELAY_ACCOUNT_UNVERIFIED'),
+      'RELAY_ACCOUNT_UNVERIFIED',
+    ]);
+    const queue = sendQueue(account);
+    expect(await queue.getJobCounts('waiting', 'prioritized')).toEqual({
+      waiting: 0,
+      prioritized: 0,
+    });
+    await queue.close();
+  });
+
+  it("an ownership error defers only that account's sends; other kinds, accounts and tenants go on", async () => {
+    const tenantId = await newTenant();
+    const other = await newTenant();
+    const failing = [uuidv7(), uuidv7(), uuidv7(), uuidv7()];
+    const mine = uuidv7();
+    const errors: Record<string, unknown> = {
+      [failing[0]!]: Object.assign(new Error(`lookup of ${failing[0]} failed`), {
+        code: 'ECONNRESET',
+      }),
+      [failing[1]!]: new Error(SECRET),
+      [failing[2]!]: new DbAccessError('TX_ABORTED'), // owns swallowed an SQL error: retryable
+    };
+    const calls: string[] = [];
+    const owns: RelayAccountOwnership = (tenant, account) => {
+      calls.push(account);
+      if (account === failing[0]) throw errors[account]; // a synchronous throw too
+      if (errors[account]) return Promise.reject(errors[account]);
+      if (account === mine) return Promise.resolve(true);
+      // The real wrapper: a table that does not exist yet (deploy ordering) is 42P01, retryable.
+      return relayOwnership(async (tx) => {
+        await tx.execute(sql`SELECT 1 FROM channel_accounts_not_yet_migrated`);
+        return true;
+      })(tenant, account);
+    };
+    const deferred: string[] = [];
+    for (const account of failing) deferred.push(await insertSend(tenantId, account));
+    deferred.push(await insertSend(tenantId, failing[0]!)); // the same pair: asked once
+    const published = [
+      await insertEvent(tenantId, 'chat.message_received', { note: SECRET }),
+      await enqueueMedia(tenantId),
+      await insertSend(tenantId, mine),
+      await insertEvent(other, 'chat.message_received', {}),
+    ];
+    const out = capture();
+    const logger = createRelayLogger('debug', out.destination);
+    const publisher = new OutboxPublisher(connect, logger, owns);
+    const queue = sendQueue(mine);
+    try {
+      expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 9, published: 4 });
+      expect(calls.sort()).toEqual([...failing, mine].sort());
+      expect(openedQueues(publisher).sort()).toEqual(['media', sendQueueName(mine)].sort());
+      for (const id of deferred) expect((await outboxRow(tenantId, id))?.publishedAt).toBeNull();
+      expect((await outboxRow(tenantId, published[0]!))?.publishedAt).not.toBeNull();
+      expect((await outboxRow(other, published[3]!))?.publishedAt).not.toBeNull();
+      expect(await queue.getJob(relayJobId({ tenantId, id: published[2]! }))).toBeDefined();
+      expect(await deadLetters([...deferred, ...published])).toEqual([]);
+      const lines = out.lines.filter((l) => l.msg === 'relay.event_deferred');
+      expect(lines.map((l) => [l.level, l.code, l.eventId])).toEqual(
+        deferred.map((id) => ['warn', 'RELAY_OWNERSHIP_FAILED', id]),
+      );
+      expect(lines[0]?.err).toMatchObject({ errorType: 'RelayOwnershipError' });
+      expect(out.raw()).not.toContain(SECRET);
+      for (const account of failing) expect(out.raw()).not.toContain(account);
+
+      // The provider recovers: the deferred rows are delivered on the next claim.
+      const { owns: recovered } = ownership(Object.fromEntries(failing.map((a) => [a, tenantId])));
+      const again = new OutboxPublisher(connect, createRelayLogger('silent'), recovered);
+      expect(await relayBatch(100, again.publish)).toEqual({ claimed: 5, published: 5 });
+      await again.close();
+    } finally {
+      await publisher.close();
+      await queue.remove(relayJobId({ tenantId, id: published[2]! })).catch(() => undefined);
+      await queue.close();
+      for (const account of failing) {
+        const q = sendQueue(account);
+        await q.obliterate({ force: true }).catch(() => undefined);
+        await q.close();
+      }
+    }
+  });
+
+  it('adds nothing when the batch is aborted while the provider answers', async () => {
+    const tenantId = await newTenant();
+    const id = await insertSend(tenantId, uuidv7());
+    const batch = new AbortController();
+    const owns: RelayAccountOwnership = async () => {
+      batch.abort(); // the batch timed out meanwhile
+      return true;
+    };
+    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'), owns);
+    const event = await eventOf(tenantId, id);
+    expect(await publisher.publish([event], batch.signal)).toEqual({ published: [], failed: true });
+    expect(openedQueues(publisher)).toEqual([]);
+    await publisher.close();
+    expect((await outboxRow(tenantId, id))?.publishedAt).toBeNull();
+  });
+
+  it('many slow checks fit the batch budget: answered pairs publish, the rest wait (no rollback)', async () => {
+    const tenantId = await newTenant();
+    const accounts = Array.from({ length: 12 }, () => uuidv7());
+    const ids: string[] = [];
+    for (const account of accounts) ids.push(await insertSend(tenantId, account));
+    const chat = await insertEvent(tenantId, 'chat.message_received', {});
+    let active = 0;
+    let most = 0;
+    const slow: RelayAccountOwnership = async () => {
+      most = Math.max(most, (active += 1));
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+      active -= 1;
+      return true;
+    };
+    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'), slow);
+    const started = Date.now();
+    try {
+      // 4 lanes of 1.2 s checks: two rounds (8 pairs) fit in the 3 s budget, the third does not.
+      const result = await relayBatch(100, publisher.publish);
+      expect(Date.now() - started).toBeLessThan(RELAY_OWNERSHIP_BUDGET_MS + 1_500);
+      expect(result).toEqual({ claimed: 13, published: 9 });
+      expect(most).toBe(RELAY_OWNERSHIP_CONCURRENCY);
+      expect((await outboxRow(tenantId, chat))?.publishedAt).not.toBeNull();
+      const pending = [];
+      for (const id of ids) {
+        if ((await outboxRow(tenantId, id))?.publishedAt === null) pending.push(id);
+      }
+      expect(pending).toEqual(ids.slice(8)); // asked in claim order
+    } finally {
+      await publisher.close();
+      for (const account of accounts) {
+        const q = sendQueue(account);
+        await q.obliterate({ force: true }).catch(() => undefined);
+        await q.close();
+      }
+    }
+  }, 20_000);
+
+  it('a check with no answer within the budget, or before an abort, defers and backs off', async () => {
+    const tenantId = await newTenant();
+    const id = await insertSend(tenantId, uuidv7());
+    const event = await eventOf(tenantId, id);
+    const out = capture();
+    const logger = createRelayLogger('debug', out.destination);
+    const providers: RelayAccountOwnership[] = [
+      () => new Promise<boolean>(() => undefined), // never answers
+      // A statement slower than the budget: statement_timeout (set by relayOwnership) ends it.
+      relayOwnership(async (tx) => {
+        await tx.execute(sql`SELECT pg_sleep(30)`);
+        return true;
+      }),
+    ];
+    for (const owns of providers) {
+      const publisher = new OutboxPublisher(connect, logger, owns);
+      const started = Date.now();
+      // Nothing published and a send deferred: `failed`, so the loop backs off.
+      expect(await publisher.publish([event])).toEqual({ published: [], failed: true });
+      expect(Date.now() - started).toBeLessThan(RELAY_OWNERSHIP_BUDGET_MS + 1_000);
+      await publisher.close();
+    }
+    // An abort ends the wait at once (no RELAY_PUBLISH_STUCK reset of a healthy connection).
+    const publisher = new OutboxPublisher(connect, logger, providers[0]);
+    const started = Date.now();
+    expect(await publisher.publish([event], AbortSignal.timeout(50))).toEqual({
+      published: [],
+      failed: true,
+    });
+    expect(Date.now() - started).toBeLessThan(RELAY_OWNERSHIP_BUDGET_MS);
+    await publisher.close();
+    expect(out.lines.map((l) => [l.msg, l.code])).toEqual(
+      providers.map(() => ['relay.event_deferred', 'RELAY_OWNERSHIP_FAILED']),
+    );
+    expect((await outboxRow(tenantId, id))?.publishedAt).toBeNull();
+    expect(await deadLetters([id])).toEqual([]);
+  }, 20_000);
+
+  it("make outbox-replay rechecks ownership: refused again until the account is the tenant's", async () => {
+    const tenantId = await newTenant();
+    const other = await newTenant();
+    const account = uuidv7();
+    const id = await insertSend(tenantId, account);
+    deadEventIds.push(id);
+    const owners: Record<string, string> = { [account]: other };
+    const { owns } = ownership(owners);
+    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'), owns);
+    expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 1, published: 1 });
+    await publisher.close();
+    const queue = sendQueue(account);
+    const out = capture();
+    const logger = createRelayLogger('info', out.destination);
+    const replay = async (provider?: RelayAccountOwnership) => {
+      const replaying = new OutboxPublisher(connect, logger, provider);
+      try {
+        return await replaying.replay([id]);
+      } finally {
+        await replaying.close();
+      }
+    };
+    try {
+      // Still foreign, no provider (the script today), a failing provider: nothing is added.
+      expect(await replay(owns)).toEqual(new Map([[id, 'RELAY_ACCOUNT_FOREIGN']]));
+      expect(await replay()).toEqual(new Map([[id, 'RELAY_ACCOUNT_UNVERIFIED']]));
+      const failing: RelayAccountOwnership = () => Promise.reject(new Error(SECRET));
+      expect(await replay(failing)).toEqual(new Map([[id, 'REPLAY_OWNERSHIP_FAILED']]));
+      expect(await queue.getJob(relayJobId({ tenantId, id }))).toBeUndefined();
+      expect(await redis.hget(OUTBOX_DEAD_INDEX, id)).not.toBeNull(); // kept for the operator
+      // Fixed: the account is the tenant's; the replay adds the job and clears the entry.
+      owners[account] = tenantId;
+      expect(await replay(owns)).toEqual(new Map([[id, 'REPLAYED']]));
+      expect(await queue.getJob(relayJobId({ tenantId, id }))).toBeDefined();
+      expect(await redis.hget(OUTBOX_DEAD_INDEX, id)).toBeNull();
+      expect(out.lines.map((l) => [l.msg, l.code])).toEqual([
+        ['relay.replay_skipped', 'RELAY_ACCOUNT_FOREIGN'],
+        ['relay.replay_skipped', 'RELAY_ACCOUNT_UNVERIFIED'],
+        ['relay.replay_skipped', 'REPLAY_OWNERSHIP_FAILED'],
+        ['relay.replayed', 'REPLAYED'],
+      ]);
+      expect(out.raw()).not.toContain(SECRET);
+    } finally {
+      await queue.remove(relayJobId({ tenantId, id })).catch(() => undefined);
+      await queue.close();
+    }
+  });
 });
 
 describe('relay: the loop', () => {
