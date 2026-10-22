@@ -279,7 +279,7 @@ describe('Ingress: writer backpressure is transient', () => {
     const err = await failure(ingress.message(zmsg()));
     expect(err).toMatchObject({ code: 'ingest_overloaded' });
     expect(ms).toBeGreaterThanOrEqual(5000);
-    expect(ms).toBeLessThan(5000 + 1000);
+    expect(ms).toBeLessThanOrEqual(5000 + 200); // backoff capped at 200 ms
     expect(await failure(ingress.message(zmsg()))).toBe(err);
     expect(completed).toEqual([]);
   });
@@ -544,7 +544,8 @@ describe('Ingress: durable-write failure stops and never releases', () => {
     expect((err as StreamWriteError).code).toBe('unavailable');
     fake.failFrom = Infinity;
     expect(await failure(ingress.message(zmsg()))).toBe(err);
-    expect(await failure(ingress.sweep())).toBe(err);
+    await expect(ingress.sweep()).resolves.toBeUndefined(); // sweep never rejects
+    expect(await failure(ingress.drain())).toBe(err); // drain tells shutdown code
     expect(completed).toEqual([]);
   });
 
@@ -642,5 +643,86 @@ describe('Ingress: round 2 edges', () => {
     await Promise.all(pending);
     fake.gate = null;
     expect(ingress.awaiting).toBe(0);
+  });
+});
+
+describe('Ingress: round 3 edges', () => {
+  it("an input's promise never waits on a later input's raw append", async () => {
+    let failB: (err: unknown) => void = () => {};
+    let n = 0;
+    const ref = () => ({ id: `1-${n}`, appendId: `a${n++}` });
+    let raws = 0;
+    build({
+      writer: {
+        accepting: true,
+        appendRaw: () =>
+          raws++ === 0
+            ? Promise.resolve(ref())
+            : new Promise<never>((_resolve, reject) => (failB = reject)),
+        appendEvent: () => Promise.resolve(ref()),
+        appendRejection: () => Promise.resolve({ ...ref(), kind: 'rejection' as const }),
+      },
+    });
+    const a = ingress.message(zmsg({ msgId: '7000000000001' }));
+    const b = ingress.message(zmsg({ msgId: '7000000000002' }));
+    await expect(a).resolves.toBeUndefined(); // b's raw append is still pending
+    const err = new StreamWriteError('unavailable', 'down');
+    failB(err);
+    expect(await failure(b)).toBe(err);
+    expect(await failure(ingress.message(zmsg()))).toBe(err);
+    expect(completed.map((c) => c.outcome)).toEqual(['event']);
+  });
+
+  it('a dead-lettered raw entry completes as dead_letter with the dead-stream reference', async () => {
+    await ingress.message(zmsg({ dName: 1n as unknown as string }));
+    await ingress.auxiliary('reaction', { big: 2n });
+    expect(fake.entries.map((e) => [e.key, e.f.kind])).toEqual([
+      [DEAD_LETTER_STREAM, 'raw'],
+      [EVENTS_STREAM, 'event'],
+      [DEAD_LETTER_STREAM, 'raw'],
+    ]);
+    expect(completed.map((c) => [c.outcome, c.raw.deadLetter])).toEqual([
+      ['dead_letter', 'unserializable'],
+      ['dead_letter', 'unserializable'],
+    ]);
+  });
+
+  it('a history batch that fits maxQueued waits for room instead of failing', async () => {
+    let open = () => {};
+    fake.gate = new Promise((resolve) => (open = resolve));
+    build({}, { maxPending: 2000 });
+    const queued = Array.from({ length: 500 }, (_, i) =>
+      ingress.message(zmsg({ msgId: String(7100000000000 + i) })),
+    );
+    const batch = Array.from({ length: 600 }, (_, i) => zmsg({ msgId: String(7200000000000 + i) }));
+    const done = ingress.history(batch, 0);
+    expect(ingress.awaiting).toBe(500); // the batch waits outside the backlog
+    open();
+    await Promise.all([...queued, done]);
+    fake.gate = null;
+    expect(fake.of('event')).toHaveLength(1100);
+  });
+
+  it('only a single batch over maxQueued fails at once', async () => {
+    build({ maxQueued: 3 });
+    const batch = [1, 2, 3, 4].map((i) => zmsg({ msgId: `700000000000${i}` }));
+    expect(await failure(ingress.history(batch, 0))).toMatchObject({ code: 'ingest_overloaded' });
+    expect(fake.entries).toEqual([]);
+  });
+
+  it('a history batch that cannot get room within the stall deadline fails', async () => {
+    let ms = 0;
+    fake.gate = new Promise(() => {}); // never drains
+    build({
+      maxQueued: 3,
+      stallTimeoutMs: 1000,
+      clock: () => ms,
+      sleep: (delay) => ((ms += delay), Promise.resolve()),
+    });
+    const stuck = [ingress.message(zmsg()), ingress.message(zmsg({ msgId: '7000000000002' }))];
+    const batch = [zmsg({ msgId: '7000000000003' }), zmsg({ msgId: '7000000000004' })];
+    expect(await failure(ingress.history(batch, 0))).toMatchObject({ code: 'ingest_overloaded' });
+    expect(ms).toBeGreaterThanOrEqual(1000);
+    void stuck;
   });
 });

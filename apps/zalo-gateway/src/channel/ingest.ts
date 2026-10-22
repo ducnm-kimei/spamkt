@@ -5,18 +5,36 @@
 //   one per item, plus the batch `threadType`), so raw-only auxiliary entries are recognizable.
 // • Processing (normalize, correlate, send notifications, sweep, drain) runs one step at a time in
 //   call order; an input's step starts only once ITS raw append resolved (raw first).
+// An input's promise settles on its own raw append, its own step and the appends that step issued
+// (plus earlier steps), never on later inputs.
 // `ok: false` or a throwing normalizer → `appendRejection` with the raw reference (never an invalid
 // event). A held self message keeps its raw reference until the correlator emits it, without
 // blocking other inputs; a recall of it is appended only after every held copy of it.
 // `onComplete(raw, outcome)` fires once per raw entry, after its own event/rejection append (raw-only:
 // the raw append). It is a PER-ENTRY acknowledgement (XACK, S0-10g7), never a cursor: entries
-// complete out of order. If it throws, `onError` gets the error and ingestion continues.
+// complete out of order. A dead-lettered raw entry (`raw.deadLetter`, `raw.id` in the dead stream)
+// always completes as `dead_letter`. If `onComplete` throws, `onError` gets it and ingestion goes on.
 // Writer `backpressure` is transient: refused appends wait in a bounded buffer, retried in order with
 // backoff. A backlog over `maxQueued` or a stall over `stallTimeoutMs` → `ingest_overloaded`. That,
 // any other durable-write failure or a throwing clock is sticky: inputs reject, nothing completes
 // after it, the child exits and catch-up refetches what was not completed. Nothing here logs.
 import type { InboundMessage, InboundRecall } from '@spamkt/shared';
-import { StreamWriteError, type EventStreamWriter, type StreamEntryRef } from '../stream.js';
+import type { EventStreamWriter, StreamEntryRef } from '../stream.js';
+import {
+  ADMIT_POLL_MS,
+  BACKPRESSURE_BASE_MS,
+  BACKPRESSURE_MAX_MS,
+  DEFAULT_MAX_QUEUED,
+  DEFAULT_STALL_TIMEOUT_MS,
+  IngressError,
+  isAuxiliary,
+  isBackpressure,
+  overloaded,
+  trackKey,
+  type AuxiliaryEvent,
+  type IngressOutcome,
+  type RawEnvelope,
+} from './ingest-types.js';
 import {
   normalizeMessage,
   normalizeUndo,
@@ -26,31 +44,7 @@ import {
 } from './normalize.js';
 import type { EchoCorrelator, PendingSend, SentIds } from './origin.js';
 
-/**
- * zca-js 2.2.0 listener events kept as raw only (no normalized event yet). Not listed on purpose:
- * `cipher_key` (key material, never stored), `typing` (ephemeral, high volume, no state),
- * `upload_attachment` (our own send internals) and the session events the lifecycle handles.
- */
-export const AUXILIARY_EVENTS = [
-  'reaction',
-  'old_reactions',
-  'seen_messages',
-  'delivered_messages',
-  'friend_event',
-  'group_event',
-] as const;
-export type AuxiliaryEvent = (typeof AUXILIARY_EVENTS)[number];
-const AUXILIARY: ReadonlySet<string> = new Set(AUXILIARY_EVENTS);
-
-export type RawListener = 'message' | 'undo' | 'old_messages' | AuxiliaryEvent;
-
-/** The record `appendRaw` receives: the listener name and its argument exactly as received. */
-export interface RawEnvelope {
-  listener: RawListener;
-  /** `old_messages` only: the listener's second argument, as received. */
-  threadType?: unknown;
-  payload: unknown;
-}
+export * from './ingest-types.js';
 
 export type IngressWriter = Pick<
   EventStreamWriter,
@@ -60,15 +54,6 @@ export type IngressCorrelator = Pick<
   EchoCorrelator,
   'begin' | 'complete' | 'fail' | 'sweep' | 'drain' | 'accept' | 'heldCount'
 >;
-
-/** What became of a raw entry once it may be acknowledged. */
-export type IngressOutcome = 'event' | 'dead_letter' | 'rejected' | 'raw_only';
-
-export const DEFAULT_MAX_QUEUED = 1000;
-export const DEFAULT_STALL_TIMEOUT_MS = 30_000;
-/** Backoff while the writer is full: doubles from the base, never longer than the max. */
-export const BACKPRESSURE_BASE_MS = 20;
-export const BACKPRESSURE_MAX_MS = 1000;
 
 export interface IngressOptions {
   writer: IngressWriter;
@@ -80,7 +65,7 @@ export interface IngressOptions {
   onError?: (err: unknown) => void;
   /** Cap on buffered appends and on unprocessed inputs; past it: `ingest_overloaded`. */
   maxQueued?: number;
-  /** Longest continuous writer backpressure before `ingest_overloaded`. */
+  /** Longest writer stall (or history admission wait) before `ingest_overloaded`. */
   stallTimeoutMs?: number;
   sleep?: (ms: number) => Promise<void>;
   clock?: () => number; // monotonic ms for the stall deadline
@@ -89,30 +74,10 @@ export interface IngressOptions {
   normalizeUndo?: typeof normalizeUndo;
 }
 
-export type IngressErrorCode =
-  | 'unknown_listener' // a caller bug: not sticky, nothing written
-  | 'untracked_message' // the correlator emitted a message we never gave it: sticky
-  | 'ingest_overloaded'; // backlog over maxQueued or writer stalled past stallTimeoutMs: sticky
-
-export class IngressError extends Error {
-  override readonly name = 'IngressError';
-  constructor(readonly code: IngressErrorCode) {
-    super(code); // a stable code, never payload text
-  }
-}
-
 type Kind = 'message' | 'undo' | 'raw_only' | 'malformed';
-type Thread = Pick<InboundMessage, 'channelAccountId' | 'threadType' | 'threadId'>;
 type Job = { call: () => Promise<StreamEntryRef>; settle: (p: Promise<StreamEntryRef>) => void };
-
-/** Identity the correlator keeps on every message it returns (it spreads the input). */
-const trackKey = (t: Thread, msgId: string) =>
-  [t.channelAccountId, t.threadType, t.threadId, msgId].join('\u0000');
-
-const isBackpressure = (err: unknown) =>
-  err instanceof StreamWriteError && err.code === 'backpressure';
-
-const overloaded = () => new IngressError('ingest_overloaded');
+/** The appends a step issued: its input settles once they did. */
+type Issued = Promise<unknown>[];
 
 export class Ingress {
   private readonly o: Required<IngressOptions>;
@@ -121,8 +86,8 @@ export class Ingress {
   /** Appends the writer refused as full, in call order. */
   private readonly buffer: Job[] = [];
   private pumping = false;
-  /** The latest issued append: the writer settles in order, so it settles after all earlier ones. */
-  private lastIssued: Promise<unknown> = Promise.resolve();
+  /** Collects the appends issued by the step running now (set only while it runs synchronously). */
+  private collecting: Issued | null = null;
   private steps = 0; // processing steps queued or running
   /** Raw references of messages inside the correlator, FIFO per message identity. */
   private readonly waiting = new Map<string, StreamEntryRef[]>();
@@ -150,7 +115,7 @@ export class Ingress {
     return this.steps + this.o.correlator.heldCount + recalls;
   }
 
-  /** Resolves once this message (and every earlier append) is durable, completed or held. */
+  /** Resolves once this message is durable and completed or held. */
   message(payload: unknown): Promise<void> {
     return this.ingest({ listener: 'message', payload }, 'message');
   }
@@ -161,32 +126,37 @@ export class Ingress {
   }
 
   /**
-   * An `old_messages` batch: one raw entry per item, in order. Resolves once every earlier input
-   * and every item is durable and completed or held (an empty batch too, through the same stages);
-   * a held self item completes later. A batch that is not an array is kept raw and rejected.
+   * An `old_messages` batch: one raw entry per item, in order. Resolves once every item is durable
+   * and completed or held (an empty batch after earlier steps). A batch that does not fit the step
+   * backlog waits for room up to `stallTimeoutMs`; only a batch over `maxQueued` by itself fails
+   * at once. A batch that is not an array is kept raw and rejected.
    */
   history(items: unknown, threadType: unknown): Promise<void> {
     if (!Array.isArray(items)) {
       return this.ingest({ listener: 'old_messages', threadType, payload: items }, 'malformed');
     }
-    const steps = items.map((payload: unknown) =>
-      this.ingest({ listener: 'old_messages', threadType, payload }, 'message'),
-    );
-    if (steps.length === 0) steps.push(this.run(() => undefined));
-    return Promise.all(steps).then(() => undefined);
+    const admit = () => {
+      const steps = items.map((payload: unknown) =>
+        this.ingest({ listener: 'old_messages', threadType, payload }, 'message'),
+      );
+      if (steps.length === 0) steps.push(this.run(() => this.collect(() => undefined)));
+      return Promise.all(steps).then(() => undefined);
+    };
+    if (this.failure || this.steps + items.length <= this.o.maxQueued) return admit();
+    if (items.length > this.o.maxQueued) return this.reject(overloaded());
+    return this.room(items.length).then(admit);
   }
 
   /** An auxiliary listener event (AUXILIARY_EVENTS): preserved raw, completed once durable. */
   auxiliary(listener: AuxiliaryEvent, payload: unknown): Promise<void> {
-    if (typeof listener !== 'string' || !AUXILIARY.has(listener)) {
-      return Promise.reject(new IngressError('unknown_listener'));
-    }
+    if (!isAuxiliary(listener)) return Promise.reject(new IngressError('unknown_listener'));
     return this.ingest({ listener, payload }, 'raw_only');
   }
 
   /**
    * Right before the SDK send: ordered after every input received so far. The send notifications
-   * never reject (fire and forget is safe): a failure is sticky and surfaces through the inputs.
+   * and `sweep` never reject (fire and forget is safe): a failure is sticky and surfaces through
+   * the inputs. `drain` rejects, so shutdown code learns that not everything was written.
    */
   sendStarted(send: PendingSend): Promise<void> {
     return this.quiet(() => this.o.correlator.begin(send));
@@ -202,16 +172,43 @@ export class Ingress {
 
   /** Run periodically: emits held self messages that can no longer wait. */
   sweep(): Promise<void> {
-    return this.run(() => this.emit(this.o.correlator.sweep()));
+    return this.quiet(() => this.emit(this.o.correlator.sweep()));
   }
 
   /** Before a planned shutdown: emits every held message (and its recalls). */
   drain(): Promise<void> {
-    return this.run(() => this.emit(this.o.correlator.drain()));
+    return this.run(() => this.collect(() => this.emit(this.o.correlator.drain())));
   }
 
-  private quiet(step: () => void): Promise<void> {
-    return this.run(step).catch(() => undefined);
+  private quiet(fn: () => void): Promise<void> {
+    return this.run(() => this.collect(fn)).catch(() => undefined);
+  }
+
+  /** Runs a synchronous part of a step and returns the appends it issued. */
+  private collect(fn: () => void): Issued {
+    const issued: Issued = [];
+    this.collecting = issued;
+    try {
+      fn();
+    } finally {
+      this.collecting = null;
+    }
+    return issued;
+  }
+
+  /** Waits (polling) until `n` more steps fit the backlog, at most `stallTimeoutMs`. */
+  private async room(n: number): Promise<void> {
+    const deadline = this.o.clock() + this.o.stallTimeoutMs;
+    while (!this.failure && this.steps + n > this.o.maxQueued) {
+      if (this.o.clock() >= deadline) return this.reject(overloaded());
+      await this.o.sleep(ADMIT_POLL_MS);
+    }
+  }
+
+  /** Makes `error` the sticky failure and rejects with it. */
+  private reject(error: unknown): Promise<never> {
+    this.fail(error);
+    return Promise.reject(this.failure!.error);
   }
 
   private ingest(envelope: RawEnvelope, kind: Kind): Promise<void> {
@@ -220,20 +217,22 @@ export class Ingress {
     try {
       receivedAt = this.o.now().toISOString(); // when the listener delivered it
     } catch (err) {
-      this.fail(err); // never a silent drop: the child restarts and catch-up refetches it
-      return Promise.reject(err);
+      return this.reject(err); // never a silent drop: the child restarts and catch-up refetches it
     }
     const raw = this.issue(() => this.o.writer.appendRaw(envelope));
-    return this.run(async () => this.process(envelope.payload, kind, await raw, receivedAt));
+    return this.run(async () => {
+      const ref = await raw;
+      return [raw, ...this.collect(() => this.process(envelope.payload, kind, ref, receivedAt))];
+    });
   }
 
   private process(payload: unknown, kind: Kind, raw: StreamEntryRef, receivedAt: string): void {
     if (kind === 'raw_only') return this.complete(raw, 'raw_only');
-    if (kind === 'malformed') return this.reject('schema_mismatch', raw);
+    if (kind === 'malformed') return this.rejection('schema_mismatch', raw);
     const { scope } = this.o;
     if (kind === 'undo') {
       const result = this.normalize(() => this.o.normalizeUndo(scope, payload, receivedAt));
-      if (!result.ok) return this.reject(result.reason, raw);
+      if (!result.ok) return this.rejection(result.reason, raw);
       const target = trackKey(result.event, result.event.recalledMsgId);
       if (!this.waiting.has(target)) return this.append(result.event, raw);
       const held = this.recalls.get(target);
@@ -242,7 +241,7 @@ export class Ingress {
       return;
     }
     const result = this.normalize(() => this.o.normalizeMessage(scope, payload, receivedAt));
-    if (!result.ok) return this.reject(result.reason, raw);
+    if (!result.ok) return this.rejection(result.reason, raw);
     const k = trackKey(result.event, result.event.externalEventId);
     const queue = this.waiting.get(k);
     if (queue) queue.push(raw);
@@ -259,7 +258,7 @@ export class Ingress {
     }
   }
 
-  private reject(reason: NormalizeRejection, raw: StreamEntryRef): void {
+  private rejection(reason: NormalizeRejection, raw: StreamEntryRef): void {
     this.issue(
       () => this.o.writer.appendRejection(reason, raw).then(() => raw),
       () => this.complete(raw, 'rejected'),
@@ -299,7 +298,7 @@ export class Ingress {
     let settle!: Job['settle'];
     const done = new Promise<StreamEntryRef>((resolve) => (settle = resolve));
     done.then(then, (err: unknown) => this.fail(err));
-    this.lastIssued = done;
+    this.collecting?.push(done);
     if (this.failure) settle(Promise.reject(this.failure.error));
     else if (this.buffer.length === 0 && this.o.writer.accepting) settle(this.call(call));
     else if (this.buffer.length >= this.o.maxQueued) this.fail(overloaded(), settle);
@@ -365,7 +364,7 @@ export class Ingress {
   private complete(raw: StreamEntryRef, outcome: IngressOutcome): void {
     if (this.failure) return; // nothing is acknowledged after a failure
     try {
-      this.o.onComplete(raw, outcome);
+      this.o.onComplete(raw, raw.deadLetter ? 'dead_letter' : outcome);
     } catch (err) {
       try {
         this.o.onError(err);
@@ -377,23 +376,20 @@ export class Ingress {
 
   /**
    * One processing step at a time, in call order; the first failure stops every later step. The
-   * result settles after the step and every append issued so far.
+   * result settles after the step and the appends it issued, never on later inputs.
    */
-  private run(step: () => Promise<void> | void): Promise<void> {
+  private run(step: () => Promise<Issued> | Issued): Promise<void> {
     if (this.failure) return Promise.reject(this.failure.error);
-    if (this.steps >= this.o.maxQueued) {
-      this.fail(overloaded());
-      return Promise.reject(this.failure!.error);
-    }
+    if (this.steps >= this.o.maxQueued) return this.reject(overloaded());
     this.steps++;
-    const next = this.tail.then(async () => {
+    const next = this.tail.then(() => {
       if (this.failure) throw this.failure.error;
-      await step();
+      return step();
     });
-    this.tail = next.catch((error: unknown) => this.fail(error)).finally(() => void this.steps--);
-    return next.then(async () => {
-      await this.lastIssued;
-      if (this.failure) throw this.failure.error;
-    });
+    this.tail = next.then(
+      () => void this.steps--,
+      (error: unknown) => void (this.steps--, this.fail(error)),
+    );
+    return next.then(async (issued) => void (await Promise.all(issued)));
   }
 }
