@@ -399,7 +399,7 @@ class Logger implements AppLogger {
   }
 }
 
-/** stdout, buffered: flushed by pino on exit, by flushLogs() on a signal. One per process, shared
+/** stdout, buffered: flushed by pino on exit, by `await flushLogs()` on a signal. One per process, shared
  * by every logger created without a destination (api, worker, jobs...), so flushing any of them
  * flushes all. Module-private: a raw stream would let callers write around the allowlist. */
 let stdout: DestinationStream | undefined;
@@ -452,13 +452,43 @@ export function createLogger(
   return new Logger({ pino: pino(options, destination), bound, messages, rules, scope });
 }
 
-type Flushable = Record<symbol, { flushSync?: () => void } | undefined>;
-/** Synchronously writes out what `logger` still buffers; never throws (EAGAIN, destroyed stream). */
-export function flushLogs(logger: AppLogger | ServiceLogger<never, never, never>): void {
+/** The part of pino's async stdout stream (SonicBoom) that flushLogs uses. `_writing` is SonicBoom's
+ * own flag for a write handed to the thread pool and not yet completed. */
+interface Flushable {
+  readonly _writing?: unknown;
+  flushSync?: () => void;
+  once?: (event: string, listener: () => void) => unknown;
+  off?: (event: string, listener: () => void) => unknown;
+}
+/** How long flushLogs waits for a write in flight (then writes out the rest anyway). */
+const FLUSH_TIMEOUT_MS = 1_000;
+
+/** Writes out what `logger` still buffers, ending with the write in flight; never rejects (EAGAIN,
+ * destroyed stream). The async stdout stream hands each line to the thread pool, and flushSync()
+ * skips a line already handed over: a process ending right after (Nest re-raises SIGTERM after its
+ * hooks) would lose it, typically the last line (`worker.stopped`, #107). So first wait, bounded,
+ * for that write to complete ('drain', or 'error'), then write the rest synchronously. */
+export async function flushLogs(
+  logger: AppLogger | ServiceLogger<never, never, never>,
+  timeoutMs = FLUSH_TIMEOUT_MS,
+): Promise<void> {
   try {
-    (STATES.get(logger)?.pino as unknown as Flushable | undefined)?.[
+    const stream = (STATES.get(logger)?.pino as unknown as Record<symbol, Flushable | undefined>)?.[
       pino.symbols.streamSym
-    ]?.flushSync?.();
+    ];
+    if (stream === undefined || typeof stream.flushSync !== 'function') return;
+    if (stream._writing === true && stream.once !== undefined && stream.off !== undefined) {
+      let done!: () => void;
+      const settled = new Promise<void>((resolve) => (done = resolve));
+      const timer = setTimeout(done, timeoutMs);
+      stream.once('drain', done);
+      stream.once('error', done);
+      await settled;
+      clearTimeout(timer);
+      stream.off('drain', done);
+      stream.off('error', done);
+    }
+    stream.flushSync();
   } catch {
     // The process is ending and stdout is gone or full.
   }
