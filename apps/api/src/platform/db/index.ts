@@ -44,6 +44,7 @@ const MESSAGES = {
   DB_CLOSED: 'the database pool has been closed',
   HOST_INVALID: 'lookupTenantByHost requires a canonical hostname',
   HOST_LOOKUP_FAILED: 'the tenant domain lookup failed',
+  HOST_LOOKUP_BUSY: 'too many tenant domain lookups are pending',
 } as const;
 
 /** Stable `code` for the API error mapping (S0-04). Messages never include SQL or parameters. */

@@ -28,6 +28,8 @@ export const API_ERROR_CODES = {
   FORBIDDEN: 'FORBIDDEN',
   /** Unknown route, or a record outside the user's scope or tenant (invariant 2): never 403. */
   NOT_FOUND: 'NOT_FOUND',
+  /** 404: the request's Host names no tenant (unknown or malformed: indistinguishable). */
+  TENANT_NOT_FOUND: 'TENANT_NOT_FOUND',
   METHOD_NOT_ALLOWED: 'METHOD_NOT_ALLOWED',
   CONFLICT: 'CONFLICT',
   PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE',

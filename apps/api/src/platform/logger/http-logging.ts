@@ -42,6 +42,13 @@ export function destroyResponse(res: ServerResponse): void {
   res.destroy();
 }
 
+/** Responses whose 5xx is expected and already reported elsewhere (rate-limited): a warn line. */
+const expectedUnavailable = new WeakSet<object>();
+/** Logs the access line of `res` as a warn, not an error (ProblemFilter's quiet 503s). */
+export function markExpectedUnavailable(res: object): void {
+  expectedUnavailable.add(res);
+}
+
 /** The request id of `req`, set by requestLogging() (empty if the middleware did not run). */
 export const requestIdOf = (req: object) => (req as LoggedRequest).id ?? '';
 
@@ -69,7 +76,9 @@ export function requestLogging(logger: AppLogger) {
       // Liveness/readiness probes (every few seconds) are logged only when they fail.
       if (PROBES.has(route) && statusCode < 400 && !aborted) return;
       // A probe's 503 (NOT_READY: a dependency is down, or shutdown) is expected: warn, not error.
-      const notReady = PROBES.has(route) && statusCode === 503 && !failed;
+      // So is a quiet 503 (markExpectedUnavailable: e.g. too many pending Host lookups).
+      const notReady =
+        (PROBES.has(route) || expectedUnavailable.has(res)) && statusCode === 503 && !failed;
       const level =
         statusCode >= 500 && !notReady ? 'error' : statusCode >= 400 || aborted ? 'warn' : 'info';
       const event = failed ? 'request.failed' : aborted ? 'request.aborted' : undefined;

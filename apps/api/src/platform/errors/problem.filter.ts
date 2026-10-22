@@ -3,14 +3,21 @@
 // the status. `detail` only accompanies such a code on a 4xx; framework messages, stacks, SQL, 5xx
 // messages and any other error's code/detail/body are never sent. Unknown errors are 500
 // INTERNAL_ERROR, logged server side (type and code).
-// Tenant resolution (S0-09b, #104): a malformed Host (HOST_INVALID) is the same 404 TENANT_NOT_FOUND
-// as an unknown one, so a client cannot tell them apart; a directory lookup failure
-// (HOST_LOOKUP_FAILED: database, deadline or too many pending lookups) is a 503 with Retry-After.
+// Tenant resolution (S0-09b, #104): a directory lookup failure (HOST_LOOKUP_FAILED: database or
+// deadline) is a 503 with Retry-After, logged; too many pending lookups (HOST_LOOKUP_BUSY) is the
+// same 503, not logged per request (the directory warns, rate-limited). HOST_INVALID stays a logged
+// 500: the tenant resolver answers a malformed Host itself (404 TENANT_NOT_FOUND) before any lookup,
+// so reaching lookupTenantByHost with a non-canonical name is a server bug.
 import { STATUS_CODES } from 'node:http';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { DbAccessError } from '../db/index.js';
-import { destroyResponse, requestIdOf, routeOf } from '../logger/http-logging.js';
+import {
+  destroyResponse,
+  markExpectedUnavailable,
+  requestIdOf,
+  routeOf,
+} from '../logger/http-logging.js';
 import { type AppLogger, LOG, UNMATCHED_ROUTE } from '@spamkt/logger';
 // The wire contract lives in @spamkt/shared (problemSchema, which apps/web parses).
 import {
@@ -21,10 +28,16 @@ import {
   type Problem,
 } from '@spamkt/shared';
 
-type Classified = { status: number; code?: string; detail?: string };
+export type Classified = {
+  status: number;
+  code?: string;
+  detail?: string;
+  /** Retry-After header (seconds). */
+  retryAfter?: number;
+  /** An expected, already-reported 5xx: no `request failed` line, a warn access line. */
+  quiet?: boolean;
+};
 
-/** Code of the 404 for an unknown or malformed Host: the same problem either way. */
-export const TENANT_NOT_FOUND = 'TENANT_NOT_FOUND';
 /** Retry-After (seconds) of a 503 for a failed tenant directory lookup. */
 export const HOST_LOOKUP_RETRY_AFTER_S = 1;
 
@@ -48,10 +61,18 @@ export class AppException extends HttpException {
 
 function classify(error: unknown): Classified {
   // withTenant: DB_CLOSED (shutting down) → 503; TX_*/TENANT_* → 500, their code in the log only.
+  // Host lookups: HOST_LOOKUP_FAILED/BUSY → 503 + Retry-After; HOST_INVALID is one of the 500s.
   if (error instanceof DbAccessError) {
-    if (error.code === 'HOST_INVALID') return { status: 404, code: TENANT_NOT_FOUND };
-    const unavailable = error.code === 'DB_CLOSED' || error.code === 'HOST_LOOKUP_FAILED';
-    return { status: unavailable ? 503 : 500 };
+    switch (error.code) {
+      case 'DB_CLOSED':
+        return { status: 503 };
+      case 'HOST_LOOKUP_FAILED':
+        return { status: 503, retryAfter: HOST_LOOKUP_RETRY_AFTER_S };
+      case 'HOST_LOOKUP_BUSY':
+        return { status: 503, retryAfter: HOST_LOOKUP_RETRY_AFTER_S, quiet: true };
+      default:
+        return { status: 500 };
+    }
   }
   if (error instanceof AppException) {
     const { code, detail } = error;
@@ -72,21 +93,19 @@ function classify(error: unknown): Classified {
   return { status: parser && status >= 400 && status < 500 ? status : 500 };
 }
 
-function isHostLookupFailure(error: unknown): boolean {
+function safeClassify(error: unknown): Classified {
   try {
-    return error instanceof DbAccessError && error.code === 'HOST_LOOKUP_FAILED';
+    return classify(error);
   } catch {
-    return false; // a revoked Proxy
+    return { status: 500 }; // a hostile value (revoked Proxy, throwing getter): never rethrow
   }
 }
 
-export function toProblem(error: unknown, req: Request): Problem {
-  let classified: Classified;
-  try {
-    classified = classify(error);
-  } catch {
-    classified = { status: 500 }; // a hostile value (revoked Proxy, throwing getter): never rethrow
-  }
+export function toProblem(
+  error: unknown,
+  req: Request,
+  classified: Classified = safeClassify(error),
+): Problem {
   const status = classified.status >= 400 && classified.status <= 599 ? classified.status : 500;
   const name = STATUS_CODES[status];
   const route = routeOf(req);
@@ -112,14 +131,17 @@ export function sendProblem(
   res: Response,
   fallback: AppLogger,
 ): void {
-  const problem = toProblem(error, req);
+  const classified = safeClassify(error);
+  const problem = toProblem(error, req, classified);
   const log = (req as Request & { log?: AppLogger }).log ?? fallback;
-  if (problem.status >= 500) log.error(LOG.requestFailed, { err: error, code: problem.code });
+  const quiet = classified.quiet === true && problem.status >= 500;
+  if (quiet) markExpectedUnavailable(res);
+  else if (problem.status >= 500) log.error(LOG.requestFailed, { err: error, code: problem.code });
   if (res.headersSent) {
     destroyResponse(res); // a partial response cannot become a problem; cut it off (logged as error)
     return;
   }
-  if (isHostLookupFailure(error)) res.set('Retry-After', String(HOST_LOOKUP_RETRY_AFTER_S));
+  if (classified.retryAfter !== undefined) res.set('Retry-After', String(classified.retryAfter));
   res
     .status(problem.status)
     .set('Cache-Control', 'no-store')
