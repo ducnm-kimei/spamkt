@@ -243,12 +243,7 @@ export function withReservation(
   });
 }
 
-/**
- * The supervisor's ceiling check before `reserve` (defence in depth: a child that ignores its own
- * windows is refused): whether a call of `kind` at `at` would exceed a window of `stored`. Only the
- * ceilings; the gap and the call in flight stay the child's. A start after `at` counts as `at`; an
- * unusable list counts as full, as a restore would.
- */
+/** Whether a call of `kind` at `at` exceeds a ceiling of `stored` (supervisor: report only). */
 export function quotaWindowFull(
   limits: SendLimits,
   stored: QuotaSnapshot | null,

@@ -51,7 +51,7 @@ const statePath = (id = A) => join(quotaDir, `${id}.json`);
 const markerPath = (id = A) => join(quotaDir, `${id}.init`);
 const blocked = (code: QuotaStoreCode) => ({ ok: false, code, retryable: false });
 const unavailable = (code: QuotaStoreCode) => ({ outcome: 'unavailable', code });
-const RECORDED = { outcome: 'recorded' };
+const RECORDED = { outcome: 'recorded', overCeiling: false };
 
 type Op = keyof QuotaFs;
 const OPS: readonly Op[] = ['lstat', 'mkdir', 'open', 'readdir', 'rename', 'rm', 'writeFile'];
@@ -149,10 +149,11 @@ describe('DevQuotaStore', () => {
     });
   });
 
-  describe('refuses a reservation once the stored windows are full (defence in depth)', () => {
+  describe('records over a stored ceiling and reports it; the child is the one enforcer', () => {
     // Tighter limits (only lowering is allowed, Q-01) keep the number of fsync'd writes small.
     const tight = resolveSendLimits({ sendsPerHour: 5, sendsPerDay: 6, lookupsPerHour: 2 });
     const tightStore = () => new DevQuotaStore(dataDir, tight, { wallNow: () => now });
+    const OVER = { outcome: 'recorded', overCeiling: true };
 
     it('per kind and window, at the resolved limits', async () => {
       const s = tightStore();
@@ -160,19 +161,16 @@ describe('DevQuotaStore', () => {
         await expect(s.reserve(ACC, 'bulk', now)).resolves.toEqual(RECORDED);
       }
       // The bulk share is full; staff sends keep their headroom; lookups have their own window.
-      await expect(s.reserve(ACC, 'bulk', now)).resolves.toEqual(unavailable('QUOTA_WINDOW_FULL'));
+      await expect(s.reserve(ACC, 'bulk', now)).resolves.toEqual(OVER);
       await expect(s.reserve(ACC, 'send', now)).resolves.toEqual(RECORDED);
-      await expect(s.reserve(ACC, 'send', now)).resolves.toEqual(RECORDED);
-      await expect(s.reserve(ACC, 'send', now)).resolves.toEqual(unavailable('QUOTA_WINDOW_FULL'));
+      await expect(s.reserve(ACC, 'send', now)).resolves.toEqual(OVER);
       for (let i = 0; i < tight.lookupsPerHour; i++) await s.reserve(ACC, 'lookup', now);
-      await expect(s.reserve(ACC, 'lookup', now)).resolves.toEqual(
-        unavailable('QUOTA_WINDOW_FULL'),
-      );
-      // The hour frees up, the day (6) does not: one more send, then the day refuses.
+      await expect(s.reserve(ACC, 'lookup', now)).resolves.toEqual(OVER);
+      // The hour frees up, the day (6) does not.
       now += HOUR;
-      await expect(s.reserve(ACC, 'send', now)).resolves.toEqual(RECORDED);
-      await expect(s.reserve(ACC, 'send', now)).resolves.toEqual(unavailable('QUOTA_WINDOW_FULL'));
+      await expect(s.reserve(ACC, 'send', now)).resolves.toEqual(OVER);
       const state = await s.load(ACC);
+      // Every reservation is kept (capped at the largest ceiling): never an under-count.
       expect(state.ok && state.snapshot?.sends).toHaveLength(tight.sendsPerDay);
     });
 
@@ -495,5 +493,108 @@ describe('DevQuotaStore', () => {
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(QuotaStoreError);
     expect(String((err as Error).message)).not.toContain('0912345678');
+  });
+
+  describe('fix round 2', () => {
+    /** The real fs, with every opened handle changed by `patch`. */
+    const patchHandles = (patch: (h: fsp.FileHandle) => void): QuotaFs =>
+      ({
+        ...fsp,
+        open: async (...args: Parameters<typeof fsp.open>) => {
+          const handle = await fsp.open(...args);
+          patch(handle);
+          return handle;
+        },
+      }) as QuotaFs;
+    const injected = () => Object.assign(new Error('injected'), { code: 'EIO' });
+
+    it('a clock stepped back an hour: future starts count as now and prune with the windows', async () => {
+      const s = store();
+      await s.reserve(ACC, 'lookup', NOW);
+      await s.reserve(ACC, 'lookup', NOW + 1);
+      now = NOW - HOUR;
+      await expect(s.reserve(ACC, 'send', now)).resolves.toMatchObject({ outcome: 'recorded' });
+      await expect(s.load(ACC)).resolves.toMatchObject({
+        snapshot: { sends: [now], lookups: [now, now] },
+      });
+      // An hour after the step (the old clock's NOW) they have expired, not an hour later.
+      now = NOW;
+      await s.reserve(ACC, 'lookup', now);
+      await expect(s.load(ACC)).resolves.toMatchObject({ snapshot: { lookups: [now] } });
+    });
+
+    it('load clamps stored future starts in the snapshot it returns', async () => {
+      await store().reserve(ACC, 'send', NOW);
+      now = NOW - HOUR;
+      await expect(store().load(ACC)).resolves.toMatchObject({ snapshot: { sends: [now] } });
+    });
+
+    it('fsyncs the parent of every directory mkdir made, up to the first that existed', async () => {
+      const opened: string[] = [];
+      const fs = faultyFs((op, path) => {
+        if (op === 'open') opened.push(path);
+        return undefined;
+      });
+      const deep = join(dataDir, 'a', 'b');
+      const s = new DevQuotaStore(deep, limits, { wallNow: () => now, fs });
+      await expect(s.reserve(ACC, 'send', NOW)).resolves.toEqual(RECORDED);
+      expect(opened).toEqual(expect.arrayContaining([deep, join(dataDir, 'a'), dataDir]));
+    });
+
+    it('makes quota/ again when it disappears while running', async () => {
+      const s = store();
+      await s.reserve(ACC, 'send', NOW);
+      await rm(quotaDir, { recursive: true });
+      await expect(s.reserve(ACC, 'send', NOW)).resolves.toEqual(unavailable('QUOTA_STATE_IO'));
+      await expect(s.reserve(ACC, 'send', NOW)).resolves.toEqual(RECORDED);
+      expect((await readdir(quotaDir)).sort()).toEqual([`${A}.init`, `${A}.json`]);
+    });
+
+    it('a failing close() never replaces the first error (or fails a good write)', async () => {
+      const fs = patchHandles((h) => {
+        const close = h.close.bind(h);
+        h.close = async () => {
+          await close();
+          throw injected();
+        };
+      });
+      await expect(store(fs).reserve(ACC, 'send', NOW)).resolves.toEqual(RECORDED);
+      await chmod(statePath(), 0o640);
+      await expect(store(fs).load(ACC)).resolves.toEqual(blocked('QUOTA_STATE_UNSAFE'));
+    });
+
+    it.each([0o777, 0o720, 0o702])('quota/ writable by others (%o) → blocked', async (mode) => {
+      await store().reserve(ACC, 'send', NOW);
+      await chmod(quotaDir, mode);
+      await expect(store().load(ACC)).resolves.toEqual(blocked('QUOTA_STATE_UNSAFE'));
+      await expect(store().reserve(ACC, 'send', NOW)).resolves.toEqual(
+        unavailable('QUOTA_STATE_UNSAFE'),
+      );
+    });
+
+    it.runIf(process.getuid !== undefined)(
+      'quota/ or a state of another user → blocked',
+      async () => {
+        await store().reserve(ACC, 'send', NOW);
+        const otherDir = {
+          ...fsp,
+          lstat: (async (path: string) => {
+            const st = await fsp.lstat(path);
+            if (path === quotaDir) st.uid += 1;
+            return st;
+          }) as typeof fsp.lstat,
+        } as QuotaFs;
+        await expect(store(otherDir).load(ACC)).resolves.toEqual(blocked('QUOTA_STATE_UNSAFE'));
+        const otherFile = patchHandles((h) => {
+          const stat = h.stat.bind(h);
+          h.stat = (async () => {
+            const st = await stat();
+            st.uid += 1;
+            return st;
+          }) as typeof h.stat;
+        });
+        await expect(store(otherFile).load(ACC)).resolves.toEqual(blocked('QUOTA_STATE_UNSAFE'));
+      },
+    );
   });
 });
