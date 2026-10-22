@@ -1,22 +1,27 @@
 // Listener input → durable stream (invariants 4, 5; stream.ts contract items 2–4 and 7). The zca-js
 // adapter (S0-10g8/g9) calls this with the listener's arguments as received; nothing here imports
-// zca-js. Per input, in arrival order:
-//   1. `appendRaw` is ENQUEUED synchronously, before normalization or correlation, wrapped as
-//      `{ listener, payload }` (`old_messages`: one entry per item, plus the batch `threadType`), so
-//      the worker can tell a raw-only auxiliary entry from a message still waiting for its event.
+// zca-js. Every call (inputs, send notifications, sweep, drain) is one step of a single chain, run
+// in call order. Per input:
+//   1. `appendRaw` FIRST, before normalization or correlation, wrapped as `{ listener, payload }`
+//      (`old_messages`: one entry per item, plus the batch `threadType`), so the worker can tell a
+//      raw-only auxiliary entry from a message still waiting for its event.
 //   2. Once that raw entry is durable: normalize. `ok: false`, or a normalizer that throws, is
 //      recorded with `appendRejection` and the raw reference; an invalid event is never built.
-//   3. Messages go through the echo correlator. Customer messages and recalls are appended at once;
-//      a held self message keeps its raw reference here until the correlator emits it (on a later
-//      input, `sendCompleted`, `sendFailed`, `sweep` or `drain`), so it never blocks other threads.
+//   3. Messages go through the echo correlator. Customer messages are appended at once; a held self
+//      message keeps its raw reference here until the correlator emits it (on a later input,
+//      `sendCompleted`, `sendFailed`, `sweep` or `drain`), so it never blocks other threads. A
+//      recall of a held message waits for it and is appended right after it, never before.
 //   4. `onComplete(raw, outcome)` is called once per raw entry, only after its event or rejection
 //      append resolved (raw-only auxiliary entries: after the raw append). It is the only signal
-//      that may release the entry (future XACK, catch-up cursor).
-// A durable-write failure (raw, event or rejection append) is sticky: the call rejects, every later
-// call rejects with the same error and no completion is released after it. The child must exit;
-// the restarted child's catch-up refetches what was not completed. Nothing here logs.
-import type { InboundMessage } from '@spamkt/shared';
-import type { EventStreamWriter, StreamEntryRef } from '../stream.js';
+//      that may release the entry (future XACK, catch-up cursor). If it throws, `onError` gets the
+//      error and ingestion continues: the entry is durable either way.
+// Writer `backpressure` is transient: the append is retried after a bounded backoff, in place, so
+// order is kept. Any other durable-write failure (raw, event or rejection append) is sticky: the
+// call rejects, every later call rejects with the same error and no completion is released after
+// it. The child must exit; the restarted child's catch-up refetches what was not completed.
+// Nothing here logs.
+import type { InboundMessage, InboundRecall } from '@spamkt/shared';
+import { StreamWriteError, type EventStreamWriter, type StreamEntryRef } from '../stream.js';
 import {
   normalizeMessage,
   normalizeUndo,
@@ -58,7 +63,7 @@ export type IngressWriter = Pick<
 >;
 export type IngressCorrelator = Pick<
   EchoCorrelator,
-  'begin' | 'complete' | 'fail' | 'sweep' | 'drain' | 'accept'
+  'begin' | 'complete' | 'fail' | 'sweep' | 'drain' | 'accept' | 'heldCount'
 >;
 
 /** What became of a raw entry once it may be released. */
@@ -70,6 +75,9 @@ export interface IngressOptions {
   /** Trusted scope from the configuration (never the payload). */
   scope: NormalizeScope;
   onComplete: (raw: StreamEntryRef, outcome: IngressOutcome) => void;
+  /** Gets what `onComplete` threw (a caller bug); must not log payload content. */
+  onError?: (err: unknown) => void;
+  sleep?: (ms: number) => Promise<void>; // backoff while the writer reports backpressure
   now?: () => Date; // receive time of each input
   normalizeMessage?: typeof normalizeMessage; // tests inject a throwing one
   normalizeUndo?: typeof normalizeUndo;
@@ -89,11 +97,19 @@ export class IngressError extends Error {
   }
 }
 
+/** Backoff while the writer is full: doubles from the base, never longer than the max. */
+export const BACKPRESSURE_BASE_MS = 20;
+export const BACKPRESSURE_MAX_MS = 1000;
+
 type Kind = 'message' | 'undo' | 'raw_only' | 'malformed';
+type Thread = Pick<InboundMessage, 'channelAccountId' | 'threadType' | 'threadId'>;
 
 /** Identity the correlator keeps on every message it returns (it spreads the input). */
-const trackKey = (m: InboundMessage) =>
-  [m.channelAccountId, m.threadType, m.threadId, m.externalEventId].join('\u0000');
+const trackKey = (t: Thread, msgId: string) =>
+  [t.channelAccountId, t.threadType, t.threadId, msgId].join('\u0000');
+
+const isBackpressure = (err: unknown) =>
+  err instanceof StreamWriteError && err.code === 'backpressure';
 
 export class Ingress {
   private readonly o: Required<IngressOptions>;
@@ -101,20 +117,23 @@ export class Ingress {
   private failure: { error: unknown } | null = null;
   /** Raw references of messages inside the correlator, FIFO per message identity. */
   private readonly waiting = new Map<string, StreamEntryRef[]>();
-  private waitingCount = 0;
+  /** Recalls of a held message, by the recalled message's identity: appended right after it. */
+  private readonly recalls = new Map<string, { event: InboundRecall; raw: StreamEntryRef }[]>();
 
   constructor(options: IngressOptions) {
     this.o = {
       now: () => new Date(),
       normalizeMessage,
       normalizeUndo,
+      onError: () => undefined,
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       ...options,
     };
   }
 
-  /** Raw entries durable but not yet released (held self messages), for health metrics. */
+  /** Held self messages (raw entries durable, not yet released), for health metrics. */
   get awaiting(): number {
-    return this.waitingCount;
+    return this.o.correlator.heldCount;
   }
 
   /** Resolves once this message is completed or held by the correlator. */
@@ -122,14 +141,16 @@ export class Ingress {
     return this.ingest({ listener: 'message', payload }, 'message');
   }
 
+  /** Resolves once the recall is completed or waits for its held target. */
   undo(payload: unknown): Promise<void> {
     return this.ingest({ listener: 'undo', payload }, 'undo');
   }
 
   /**
-   * An `old_messages` batch: one raw entry per item, in order. Resolves once every item is durable
-   * and completed or held (the liveness probe may count it as an answer then); a held self item
-   * completes later. A batch that is not an array is kept as one raw entry and rejected.
+   * An `old_messages` batch: one raw entry per item, in order. Resolves once every earlier input
+   * and every item is durable and completed or held (the liveness probe may count it as an answer
+   * then; an empty batch goes through the same chain); a held self item completes later. A batch
+   * that is not an array is kept as one raw entry and rejected.
    */
   history(items: unknown, threadType: unknown): Promise<void> {
     if (!Array.isArray(items)) {
@@ -138,6 +159,7 @@ export class Ingress {
     const steps = items.map((payload: unknown) =>
       this.ingest({ listener: 'old_messages', threadType, payload }, 'message'),
     );
+    if (steps.length === 0) steps.push(this.run(() => Promise.resolve()));
     return Promise.all(steps).then(() => undefined);
   }
 
@@ -149,43 +171,44 @@ export class Ingress {
     return this.ingest({ listener, payload }, 'raw_only');
   }
 
-  /** Right before the SDK send: synchronous, so an echo arriving next is held, not misfiled. */
-  sendStarted(send: PendingSend): void {
-    this.o.correlator.begin(send);
+  /**
+   * Call right before the SDK send (no need to await it first): queued after every input received
+   * so far, so a self message that arrived before the send is not held as its echo, and before any
+   * echo that arrives after it.
+   */
+  sendStarted(send: PendingSend): Promise<void> {
+    return this.run(() => Promise.resolve(this.o.correlator.begin(send)));
   }
 
   sendCompleted(send: PendingSend, ids: SentIds): Promise<void> {
-    return this.flush(() => this.o.correlator.complete(send, ids));
+    return this.run(() => this.emit(this.o.correlator.complete(send, ids)));
   }
 
   sendFailed(send: Pick<PendingSend, 'channelAccountId' | 'externalMessageId'>): Promise<void> {
-    return this.flush(() => this.o.correlator.fail(send));
+    return this.run(() => this.emit(this.o.correlator.fail(send)));
   }
 
   /** Run periodically: emits held self messages that can no longer wait. */
   sweep(): Promise<void> {
-    return this.flush(() => this.o.correlator.sweep());
+    return this.run(() => this.emit(this.o.correlator.sweep()));
   }
 
-  /** Before a planned shutdown: emits and completes every held message. */
+  /** Before a planned shutdown: emits and completes every held message (and its recalls). */
   drain(): Promise<void> {
-    return this.flush(() => this.o.correlator.drain());
+    return this.run(() => this.emit(this.o.correlator.drain()));
   }
 
   private ingest(envelope: RawEnvelope, kind: Kind): Promise<void> {
-    if (this.failure) return Promise.reject(this.failure.error);
-    let raw: Promise<StreamEntryRef>;
     let receivedAt: string;
     try {
-      receivedAt = this.o.now().toISOString();
-      // Enqueued now, in arrival order, before anything reads the payload.
-      raw = this.o.writer.appendRaw(envelope);
+      receivedAt = this.o.now().toISOString(); // when the listener delivered it
     } catch (err) {
-      raw = Promise.reject(err);
-      receivedAt = '';
+      return Promise.reject(err);
     }
-    raw.catch(() => undefined); // surfaced by the step below, never unhandled
-    return this.run(async () => this.process(envelope.payload, kind, await raw, receivedAt));
+    return this.run(async () => {
+      const raw = await this.durable(() => this.o.writer.appendRaw(envelope));
+      await this.process(envelope.payload, kind, raw, receivedAt);
+    });
   }
 
   private async process(
@@ -200,14 +223,16 @@ export class Ingress {
     if (kind === 'undo') {
       const result = this.normalize(() => this.o.normalizeUndo(scope, payload, receivedAt));
       if (!result.ok) return this.reject(result.reason, raw);
-      await this.o.writer.appendEvent(result.event, raw);
-      return this.complete(raw, 'event');
+      const target = trackKey(result.event, result.event.recalledMsgId);
+      if (!this.waiting.has(target)) return this.append(result.event, raw);
+      const held = this.recalls.get(target) ?? [];
+      this.recalls.set(target, [...held, { event: result.event, raw }]);
+      return;
     }
     const result = this.normalize(() => this.o.normalizeMessage(scope, payload, receivedAt));
     if (!result.ok) return this.reject(result.reason, raw);
-    const k = trackKey(result.event);
+    const k = trackKey(result.event, result.event.externalEventId);
     this.waiting.set(k, [...(this.waiting.get(k) ?? []), raw]);
-    this.waitingCount++;
     await this.emit(this.o.correlator.accept(result.event));
   }
 
@@ -221,35 +246,62 @@ export class Ingress {
   }
 
   private async reject(reason: NormalizeRejection, raw: StreamEntryRef): Promise<void> {
-    await this.o.writer.appendRejection(reason, raw);
+    await this.durable(() => this.o.writer.appendRejection(reason, raw));
     this.complete(raw, 'rejected');
   }
 
-  /** Appends each emitted message with its own raw reference, then releases that entry. */
+  private async append(event: InboundMessage | InboundRecall, raw: StreamEntryRef): Promise<void> {
+    await this.durable(() => this.o.writer.appendEvent(event, raw));
+    this.complete(raw, 'event');
+  }
+
+  /** Appends each emitted message with its own raw reference, then the recalls waiting for it. */
   private async emit(messages: readonly InboundMessage[]): Promise<void> {
     for (const message of messages) {
-      const k = trackKey(message);
+      const k = trackKey(message, message.externalEventId);
       const queue = this.waiting.get(k);
       const raw = queue?.shift();
       if (!raw) throw new IngressError('untracked_message', 'emitted message has no raw entry');
       if (queue?.length === 0) this.waiting.delete(k);
-      this.waitingCount--;
-      await this.o.writer.appendEvent(message, raw);
-      this.complete(raw, 'event');
+      await this.append(message, raw);
+      const recalls = this.recalls.get(k) ?? [];
+      this.recalls.delete(k);
+      for (const recall of recalls) await this.append(recall.event, recall.raw);
     }
   }
 
-  private complete(raw: StreamEntryRef, outcome: IngressOutcome): void {
-    this.o.onComplete(raw, outcome);
+  /** Retries an append the writer refused as full; any other rejection is final. */
+  private async durable<T>(append: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await append();
+      } catch (err) {
+        if (!isBackpressure(err)) throw err;
+        const delay = Math.min(
+          BACKPRESSURE_MAX_MS,
+          BACKPRESSURE_BASE_MS * 2 ** Math.min(attempt, 16),
+        );
+        await this.o.sleep(delay);
+      }
+    }
   }
 
-  private flush(emitted: () => InboundMessage[]): Promise<void> {
-    if (this.failure) return Promise.reject(this.failure.error);
-    return this.run(() => this.emit(emitted()));
+  /** The caller's callback failing never stops ingestion: the entry is durable either way. */
+  private complete(raw: StreamEntryRef, outcome: IngressOutcome): void {
+    try {
+      this.o.onComplete(raw, outcome);
+    } catch (err) {
+      try {
+        this.o.onError(err);
+      } catch {
+        // a throwing onError must not stop ingestion either
+      }
+    }
   }
 
   /** One step at a time, in call order; the first failure stops every later step. */
   private run(step: () => Promise<void>): Promise<void> {
+    if (this.failure) return Promise.reject(this.failure.error);
     const next = this.tail.then(() => {
       if (this.failure) throw this.failure.error;
       return step();
