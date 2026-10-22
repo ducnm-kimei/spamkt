@@ -8,12 +8,16 @@
 //   (zca-js needs the whole quoted message, the command has only its id).
 // • Inputs feed the Ingress; session events drive SessionLifecycle. stop() and every end: socket
 //   off, `drain()`, a final status, `onEnd` once. Only stable codes leave (invariant 7).
+// • Media: media.ts, only for this account's references; outside the send lane and its quota.
 import {
   sendCommandSchema,
   sessionStatusSchema,
   toUtcInstant,
   type AccountScope,
   type InboundEventListener,
+  type MediaDownload,
+  type MediaDownloadOptions,
+  type MediaRef,
   type MessagingChannel,
   type SendCommand,
   type SendResult,
@@ -27,6 +31,7 @@ import {
   type Scheduler,
 } from '../session/lifecycle.js';
 import { IngressError, type Ingress } from './ingest.js';
+import { downloadMedia, type MediaFetch } from './media.js';
 import { DEFAULT_HOLD_MS, identity, type PendingSend, type SentIds } from './origin.js';
 import { resolveSendLimits } from './send-limits.js';
 import {
@@ -70,6 +75,8 @@ export interface ZcaChannelOptions {
   scheduler?: Scheduler;
   sweepEveryMs?: number;
   correlatorHoldMs?: number; // the EchoCorrelator's holdMs behind `ingress`
+  fetchMedia?: MediaFetch; // default globalThis.fetch (tests inject a fake: no network)
+  mediaTimeoutMs?: number;
 }
 
 /** The account's channel: the zca adapter inside its own per-account send queue. */
@@ -180,7 +187,11 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
     return this.#final ?? this.#lifecycle?.current() ?? null;
   }
   findUser = () => Promise.reject(new ZcaPortError('unsupported'));
-  downloadMedia = () => Promise.reject(new ZcaPortError('unsupported'));
+  downloadMedia(ref: MediaRef, options?: MediaDownloadOptions): Promise<MediaDownload> {
+    const { fetchMedia = globalThis.fetch, mediaTimeoutMs: timeoutMs } = this.#o;
+    const deps = { account: this.#account, fetch: fetchMedia, scheduler: this.#scheduler };
+    return downloadMedia(ref, options, { ...deps, timeoutMs });
+  }
 
   async send(command: SendCommand): Promise<SendResult> {
     if (!this.#live()) return failed(command, 'not_connected', true);

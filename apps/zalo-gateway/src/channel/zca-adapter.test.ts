@@ -7,6 +7,7 @@ import { EventStreamWriter, type StreamClient } from '../stream.js';
 import { Ingress, IngressError, type EntryContext } from './ingest.js';
 import { EchoCorrelator } from './origin.js';
 import { DEFAULT_SEND_LIMITS } from './send-limits.js';
+import { MediaError, type MediaFetch, type MediaResponse } from './media.js';
 import { createZcaChannel, START_BUDGET, type SessionEnd, type ZcaIngress } from './zca-adapter.js';
 import { QR_EVENT, type QrEvent, type ZcaApi, type ZcaClient } from './zca-port.js';
 
@@ -125,7 +126,13 @@ function fakeTime() {
   return { deps, scheduler, advance };
 }
 
-function setup(o: { credentials?: typeof CREDS | null; ingress?: Partial<ZcaIngress> } = {}) {
+function setup(
+  o: {
+    credentials?: typeof CREDS | null;
+    ingress?: Partial<ZcaIngress>;
+    fetchMedia?: MediaFetch;
+  } = {},
+) {
   const time = fakeTime();
   const redis = new FakeRedis();
   const writer = new EventStreamWriter(redis, account, { now: () => new Date(START) });
@@ -177,6 +184,7 @@ function setup(o: { credentials?: typeof CREDS | null; ingress?: Partial<ZcaIngr
       onError: (c) => void errors.push(c),
       sdk: () => client,
       scheduler: time.scheduler,
+      fetchMedia: o.fetchMedia,
     },
     time.deps,
   );
@@ -658,5 +666,40 @@ describe('zca adapter history requests', () => {
     });
     await s.advance(60_000);
     expect(s.ends).toEqual([{ kind: 'restart', reason: 'probe_failed', closeCode: null }]);
+  });
+});
+
+describe('zca adapter media downloads', () => {
+  const mediaRef = (channelAccountId = ACCOUNT) => ({
+    tenantId: TENANT,
+    channelAccountId,
+    externalEventId: '9001',
+    href: 'https://f21-zpc.zdn.vn/jpg/1/a.jpg',
+  });
+
+  it("downloads this account's references only, outside the send lane and its quota", async () => {
+    const fetchMedia = vi.fn<MediaFetch>(
+      async () =>
+        new Response(new Uint8Array([7, 8]), {
+          headers: { 'content-type': 'image/png' },
+        }) as unknown as MediaResponse,
+    );
+    const s = setup({ fetchMedia });
+    await expect(s.channel.downloadMedia(mediaRef())).rejects.toMatchObject({
+      code: 'not_started',
+    });
+    await s.connect();
+    const quota = s.channel.quota();
+    await expect(s.channel.downloadMedia(mediaRef())).resolves.toEqual({
+      contentType: 'image/png',
+      bytes: new Uint8Array([7, 8]),
+    });
+    const other = '0199a000-0000-7000-8000-0000000000a2';
+    const refused = s.channel.downloadMedia(mediaRef(other));
+    await expect(refused).rejects.toBeInstanceOf(MediaError);
+    await expect(refused).rejects.toMatchObject({ code: 'scope_mismatch' });
+    expect(fetchMedia).toHaveBeenCalledOnce();
+    expect(s.channel.quota()).toEqual(quota);
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
   });
 });
