@@ -1,5 +1,5 @@
-# Dev stack: postgres, redis (Valkey), minio, api, web, caddy; tools is opt-in (profile `tools`).
-# Worker and zalo-gateway arrive with their tasks (S0-04+, S0-10).
+# Dev stack: postgres, redis (Valkey), minio, api, worker, web, caddy; tools is opt-in (profile
+# `tools`). zalo-gateway arrives with its task (S0-10).
 # Worktrees set COMPOSE_PROJECT_NAME and the *_HOST_PORT values in their .env so containers,
 # volumes, image tags and host ports do not collide. Defaults below match .env.example.
 # DEV ONLY: every credential in this file is a local development value, never a real secret.
@@ -15,10 +15,19 @@ x-app: &app
     redis: { condition: service_healthy }
     minio: { condition: service_healthy }
 
+# Envelope-encryption master key, the same for api and worker (job handlers decrypt what the api
+# encrypted) and for no other service. Unset means the api's built-in, publicly known dev key
+# (refused in production). A file path must be visible inside the container.
+x-crypto-env: &crypto-env
+  CRYPTO_MASTER_KEY: ${CRYPTO_MASTER_KEY:-}
+  CRYPTO_MASTER_KEY_FILE: ${CRYPTO_MASTER_KEY_FILE:-}
+  CRYPTO_MASTER_KEY_VERSION: ${CRYPTO_MASTER_KEY_VERSION:-1}
+  CRYPTO_MASTER_KEYRING_FILE: ${CRYPTO_MASTER_KEYRING_FILE:-}
+
 # spa_app connection fields: the ONLY database credentials api receives. Superuser and spa_migrator
 # passwords go to the postgres service; spa_migrator's also to the `migrate` service (make migrate)
-# and nowhere else. spa_relay's (outbox relay, S0-08) go to the postgres service and to tools (the
-# relay privilege tests); later to the worker, never to api or web.
+# and nowhere else. spa_relay's (outbox relay, S0-08) go to the postgres service, the worker and
+# tools (the relay privilege tests), never to api or web.
 x-db-location: &db-location
   DB_HOST: postgres
   DB_PORT: '5432'
@@ -30,11 +39,14 @@ x-db-app-env: &db-app-env
 x-db-relay-env: &db-relay-env
   DB_RELAY_USER: spa_relay
   DB_RELAY_PASSWORD: ${SPA_RELAY_PASSWORD:-spa-relay-dev-only}
-# Redis (Valkey) as api and tools reach it: GET /readyz pings it, BullMQ (S0-08) will use it. The dev
-# Valkey has no password; set REDIS_PASSWORD only together with a requirepass on the redis service.
+# Redis (Valkey) as api, worker and tools reach it: GET /readyz pings it, BullMQ and the outbox relay
+# (S0-08) use it. The dev Valkey has no password; set REDIS_PASSWORD only together with a requirepass
+# on the redis service. The dev services use logical database 0; tools override it with 1 so test
+# queues and the dev worker never share keys (pub/sub channels are server-wide: tenant-scoped names).
 x-redis-env: &redis-env
   REDIS_HOST: redis
   REDIS_PORT: '6379'
+  REDIS_DB: '0'
   REDIS_PASSWORD: ${REDIS_PASSWORD:-}
 
 services:
@@ -95,16 +107,10 @@ services:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
     environment:
-      <<: [*db-app-env, *redis-env]
+      <<: [*db-app-env, *redis-env, *crypto-env]
       # Dev defaults and dev-only behaviour; unset means production rules (the runtime image).
       NODE_ENV: development
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      # Master key: unset here means the api's built-in, publicly known dev key (refused in
-      # production). Only api receives these. A file path must be visible inside the container.
-      CRYPTO_MASTER_KEY: ${CRYPTO_MASTER_KEY:-}
-      CRYPTO_MASTER_KEY_FILE: ${CRYPTO_MASTER_KEY_FILE:-}
-      CRYPTO_MASTER_KEY_VERSION: ${CRYPTO_MASTER_KEY_VERSION:-1}
-      CRYPTO_MASTER_KEYRING_FILE: ${CRYPTO_MASTER_KEYRING_FILE:-}
     volumes:
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages
@@ -122,6 +128,26 @@ services:
       timeout: 3s
       start_period: 30s
       retries: 20
+
+  # The API image in its worker role (APP_ROLE=worker, S0-08c): the outbox relay (spa_relay) and the
+  # registered BullMQ processors (spa_app, withTenant). No port and no healthcheck. `docker stop`
+  # sends SIGTERM: polling stops, the batch and the jobs in flight finish, then Redis and both
+  # pools close; the grace period covers the relay's 10 s publish bound. It relays the dev database
+  # only: `make test` uses its own database (TEST_DB), so tests and this worker never share rows.
+  worker:
+    <<: *app
+    build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
+    environment:
+      <<: [*db-app-env, *db-relay-env, *redis-env, *crypto-env]
+      APP_ROLE: worker
+      NODE_ENV: development
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      - ./apps/api:/app/apps/api
+      - ./packages:/app/packages
+      - ./tsconfig.base.json:/app/tsconfig.base.json:ro
+      - /app/apps/api/node_modules
+    stop_grace_period: 30s
 
   web:
     <<: *app
@@ -173,6 +199,11 @@ services:
       redis: { condition: service_healthy }
     environment:
       <<: [*db-app-env, *db-relay-env, *redis-env]
+      # Tests (make test, make shell) use their own database on the same server, created and
+      # migrated by `make test-db`, never the dev stack's (#96: the relay tests drain every pending
+      # event, and the dev worker relays the dev database).
+      DB_NAME: ${TEST_DB:-spamkt_test}
+      REDIS_DB: '1'
       CI: ${CI:-}
     volumes:
       - .:/repo

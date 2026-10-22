@@ -20,7 +20,13 @@
 // ApiConfig down; loading process.env a second time in the same process is unsupported (a dev/test
 // process would then fall back to the dev key, and production never had an inline key to lose).
 // LOG_LEVEL: fatal | error | warn | info | debug | trace | silent (any case; default info).
-// REDIS_HOST (dev/test default redis; required in production), REDIS_PORT (default 6379),
+// APP_ROLE: api (default: the HTTP server) | worker (no HTTP port: the outbox relay and the registered
+// BullMQ processors, S0-08c). A worker also needs the spa_relay settings (DB_RELAY_USER,
+// DB_RELAY_PASSWORD, and DB_HOST/DB_PORT/DB_NAME set explicitly: the relay pool reads the raw
+// environment, without the defaults below), validated here with the rest; only the Compose worker
+// and tools receive the relay credentials.
+// REDIS_HOST (dev/test default redis; required in production), REDIS_PORT (default 6379), REDIS_DB
+// (logical database 0-15, default 0; the Compose test tools use 1, apart from the dev stack's 0),
 // REDIS_USERNAME (optional ACL user; needs REDIS_PASSWORD), REDIS_PASSWORD (optional; kept as a
 // function like DB_PASSWORD), REDIS_TLS (true | false, default false; true verifies the server
 // certificate against REDIS_HOST, its name or IP address), REDIS_TLS_CA_FILE (optional, needs
@@ -37,13 +43,22 @@ import { LOG_LEVELS, type LogConfigReason, type LogLevel } from '@spamkt/logger'
 import { type ApiCryptoConfig, parseCryptoConfig, readBoundedFile } from './crypto.js';
 import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
 import { z } from 'zod';
-import { DatabaseConfigError, loadAppDatabaseConfig, portSchema, required } from './database.js';
+import {
+  DatabaseConfigError,
+  loadAppDatabaseConfig,
+  loadRelayDatabaseConfig,
+  portSchema,
+  required,
+} from './database.js';
 
 export type { ApiCryptoConfig } from './crypto.js';
 export type { ApiPushConfig } from './push.js';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 export type NodeEnv = 'development' | 'test' | 'production';
+export const APP_ROLES = ['api', 'worker'] as const;
+/** What this process runs: the HTTP API, or the background worker (relay + job processors). */
+export type AppRole = (typeof APP_ROLES)[number];
 
 export interface ApiDatabaseConfig {
   readonly host: string;
@@ -60,6 +75,8 @@ export interface ApiDatabaseConfig {
 export interface ApiRedisConfig {
   readonly host: string;
   readonly port: number;
+  /** Logical database (SELECT); absent means 0. */
+  readonly db?: number;
   /** ACL user for AUTH (Redis 6+); the default user when unset. Never set without a password. */
   readonly username?: string;
   /** AUTH password, if Redis requires one; a function so copies and logs never contain it. */
@@ -71,6 +88,7 @@ export interface ApiRedisConfig {
 
 export interface ApiConfig {
   readonly nodeEnv: NodeEnv;
+  readonly role: AppRole;
   /** Minimum level of the API logs. */
   readonly logLevel: LogLevel;
   /** spa_app connection settings (RLS applies); never the migrator's. */
@@ -89,6 +107,7 @@ export function processEnv(): Env {
 
 /** Non-secret defaults for every environment. */
 const DEFAULTS: Env = {
+  APP_ROLE: 'api',
   DB_PORT: '5432',
   DB_USER: 'spa_app',
   LOG_LEVEL: 'info',
@@ -102,6 +121,12 @@ const DEV_DEFAULTS: Env = { DB_HOST: 'postgres', DB_NAME: 'spamkt', REDIS_HOST: 
 const redisSchema = z.object({
   REDIS_HOST: required,
   REDIS_PORT: portSchema,
+  REDIS_DB: z
+    .string()
+    .regex(/^\d{1,2}$/)
+    .transform(Number)
+    .pipe(z.number().int().max(15))
+    .optional(),
   REDIS_USERNAME: required.optional(),
   REDIS_PASSWORD: z.string().optional(),
   REDIS_TLS: z.enum(['true', 'false']),
@@ -231,6 +256,23 @@ function parseApiConfig(env: Env): ApiConfig {
   }
   const logLevel = LOG_LEVELS.find((level) => level === effective.LOG_LEVEL?.toLowerCase());
   if (logLevel === undefined) invalid.push('LOG_LEVEL');
+  const role = APP_ROLES.find((r) => r === effective.APP_ROLE);
+  if (role === undefined) invalid.push('APP_ROLE');
+  let relayValid = true;
+  if (role === 'worker') {
+    // The relay pool (db/outbox-relay.ts) loads its settings lazily from the raw environment with
+    // this very loader and no defaults: validate exactly that, so a worker that starts can connect.
+    try {
+      loadRelayDatabaseConfig({ ...env });
+    } catch (error) {
+      if (!(error instanceof DatabaseConfigError)) throw error;
+      relayValid = false;
+      for (const name of error.variables) {
+        if (missing.includes(name) || invalid.includes(name)) continue; // shared DB_HOST/PORT/NAME
+        (env[name] === undefined || env[name] === '' ? missing : invalid).push(name);
+      }
+    }
+  }
   const redis = parseRedisConfig(effective);
   missing.push(...redis.missing);
   invalid.push(...redis.invalid);
@@ -239,6 +281,8 @@ function parseApiConfig(env: Env): ApiConfig {
     !keyConfig.ok ||
     !pushConfig.ok ||
     logLevel === undefined ||
+    role === undefined ||
+    !relayValid ||
     redis.value === undefined
   ) {
     throw new ConfigError(missing, invalid, {
@@ -250,6 +294,7 @@ function parseApiConfig(env: Env): ApiConfig {
   const push = pushConfig.value;
   return Object.freeze({
     nodeEnv,
+    role,
     logLevel,
     database,
     crypto: keyConfig.value,
@@ -291,11 +336,17 @@ function parseRedisConfig(effective: Env) {
     redisCa !== undefined && 'reason' in redisCa ? { REDIS_TLS_CA_FILE: redisCa.reason } : {};
   if (!redisParsed.success || badRedis.size > 0)
     return { missing, invalid, reasons, value: undefined };
-  const { REDIS_HOST: host, REDIS_PORT: port, REDIS_USERNAME: username } = redisParsed.data;
+  const {
+    REDIS_HOST: host,
+    REDIS_PORT: port,
+    REDIS_DB: db,
+    REDIS_USERNAME: username,
+  } = redisParsed.data;
   const redisPassword = effective.REDIS_PASSWORD; // verbatim, like DB_PASSWORD
   const value: ApiRedisConfig = Object.freeze({
     host,
     port,
+    ...(db ? { db } : {}),
     ...(username === undefined ? {} : { username }),
     ...(redisPassword === undefined ? {} : { password: () => redisPassword }),
     ...(redisParsed.data.REDIS_TLS === 'true'
@@ -313,6 +364,7 @@ function parseRedisConfig(effective: Env) {
 export interface RedisConnectionOptions {
   host: string;
   port: number;
+  db?: number;
   username?: string;
   password?: string;
   tls?: { servername?: string; ca?: string };
@@ -326,6 +378,7 @@ export function redisOptions(redis: ApiRedisConfig): RedisConnectionOptions {
   return {
     host: redis.host,
     port: redis.port,
+    ...(redis.db ? { db: redis.db } : {}),
     ...(redis.username === undefined ? {} : { username: redis.username }),
     ...(redis.password === undefined ? {} : { password: redis.password() }),
     ...(redis.tls
