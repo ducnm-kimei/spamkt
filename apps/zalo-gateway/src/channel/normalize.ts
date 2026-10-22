@@ -47,16 +47,20 @@ export interface RawZcaUndo extends Omit<RawZcaMessage, 'data'> {
  */
 export type NormalizeScope = Pick<AccountScope, 'tenantId' | 'channelAccountId' | 'selfUid'>;
 
-// Stable machine codes, safe to log, never payload text. Only identity and scope fields reject.
-export type NormalizeRejection =
-  | 'missing_msg_id'
-  | 'missing_thread_id'
-  | 'missing_thread_type'
-  | 'invalid_thread_type'
-  | 'conflicting_thread_type'
-  | 'missing_recalled_msg_id'
-  | 'missing_self_flag'
-  | 'schema_mismatch';
+// Stable machine codes, safe to log, never payload text. Only identity and scope fields reject. The
+// runtime list is the single source of truth: the stream writer accepts exactly these as
+// `rejection_code`.
+export const NORMALIZE_REJECTIONS = [
+  'missing_msg_id',
+  'missing_thread_id',
+  'missing_thread_type',
+  'invalid_thread_type',
+  'conflicting_thread_type',
+  'missing_recalled_msg_id',
+  'missing_self_flag',
+  'schema_mismatch',
+] as const;
+export type NormalizeRejection = (typeof NORMALIZE_REJECTIONS)[number];
 
 // `supported: false` = msgType kept but not interpreted. `truncated: true` = some content was cut or
 // dropped (over the shared cap, a non-http(s) URL, params that cannot be serialized); the raw payload
