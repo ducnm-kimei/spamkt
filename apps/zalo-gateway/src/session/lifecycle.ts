@@ -98,7 +98,7 @@ interface Timer {
 type Phase = 'idle' | 'starting' | 'awaiting_socket' | 'connected' | 'reconnecting' | 'ended';
 
 /** Anything but an integer close code from the SDK (e.g. `undefined`) is "no code". */
-function toCloseCode(code: unknown): number | null {
+export function toCloseCode(code: unknown): number | null {
   return typeof code === 'number' && Number.isInteger(code) ? code : null;
 }
 

@@ -1,0 +1,381 @@
+// The zca-js 2.2.0 session transport (invariant 5, ADR 0001), the ONLY gateway module importing
+// zca-js (zca-port.test.ts checks it): one account's SDK session as payload-free events and Ingress
+// inputs. Not constructed yet; the session child wires it later in S0-10 (g9: the send queue).
+// • SDK from an injected factory (tests: a fake), `selfListen: true`, logging and update checks off.
+// • Login: saved credentials (validated first) or QR. A QR carries its expiry; a scan clears it
+//   (name/avatar never read); declined ends the login (`qr_declined`); expired is renewed at most
+//   `maxQrRenewals` times (`qr_expired`). `credentials` is reported once the login succeeded;
+//   invalid login info fails it (`credentials_invalid`). stop() settles a pending login (`stopped`)
+//   and aborts the current QR attempt (after a renewal: through that attempt's first event).
+// • Inputs get message, undo, old_messages and auxiliary events as received; `history` only once
+//   the batch is durable, else `history_failed` (invariant 4). Session events carry only the close
+//   code (the child exits on a close, spike rule 1); `retryOnClose: false`, as zca-js cannot cancel
+//   its reconnect after stop(). A listener `error` (e.g. an undecodable frame) is `listener_error`
+//   plus a catch-up; LISTENER_ERROR_LIMIT within the window is fatal. After stop() only a no-op
+//   `error` handler stays. `requestHistory` (catch-up, probe: spike rule 2) needs an open socket.
+// • `sendText` returns the msgId (spike rule 3). zca-js 2.2.0 sets `clientId: Date.now()` inside
+//   sendMessage and neither takes nor returns it: `cliMsgId` is null, correlation uses msgId only.
+// • `fatal` (once): the child must exit (`consumer_failed`: onEvent threw or rejected, e.g.
+//   credentials not persisted; `listener_errors`). Errors carry stable codes only: no SDK text, QR
+//   image, cookie or payload in any error or event (invariant 7).
+import { LoginQRCallbackEventType, ThreadType, Zalo, type Credentials } from 'zca-js';
+import type { SendCommand } from '@spamkt/shared';
+import { AUXILIARY_EVENTS, type AuxiliaryEvent } from './ingest-types.js';
+import type { SentIds } from './origin.js';
+import { credentialsSchema, type ZaloCredentials } from '../session/credentials-schema.js';
+import { toCloseCode } from '../session/lifecycle.js';
+
+/** zca-js 2.2.0 renews nothing by itself: its QR expires 100 s after generation (loginQR.js). */
+export const ZCA_QR_TTL_MS = 100_000;
+export const QR_EVENT = LoginQRCallbackEventType;
+export const DEFAULT_MAX_QR_RENEWALS = 5;
+export const LISTENER_ERROR_LIMIT = 3;
+export const LISTENER_ERROR_WINDOW_MS = 60_000;
+
+/** The SDK options this port always uses. */
+export const SDK_OPTIONS = { selfListen: true, checkUpdate: false, logging: false } as const;
+
+/** The parts of zca-js this port uses, structurally, so tests inject a fake. */
+export interface ZcaListener {
+  on(event: string, handler: (...args: unknown[]) => void): unknown;
+  start(options: { retryOnClose: boolean }): void;
+  stop(): void;
+  removeAllListeners(): unknown;
+  requestOldMessages(threadType: ThreadType, lastMsgId?: string | null): void;
+}
+export interface ZcaApi {
+  readonly listener: ZcaListener;
+  sendMessage(
+    text: string,
+    threadId: string,
+    type: ThreadType,
+  ): Promise<{ message: { msgId: number | string } | null }>;
+}
+export interface QrEvent {
+  type: LoginQRCallbackEventType;
+  data: unknown;
+  actions: { retry?: () => unknown; abort?: () => unknown } | null;
+}
+export interface ZcaClient {
+  login(credentials: Credentials): Promise<ZcaApi>;
+  loginQR(options: { language: string }, callback: (event: QrEvent) => unknown): Promise<ZcaApi>;
+}
+export type ZcaSdkFactory = (options: typeof SDK_OPTIONS) => ZcaClient;
+
+/** The real SDK. zca-js's typed EventEmitter is narrower than ZcaListener's string events. */
+export const zcaSdk: ZcaSdkFactory = (options) => new Zalo(options) as unknown as ZcaClient;
+
+/** What the listener feeds: an Ingress is one. Returned promises are observed here. */
+export interface ZcaInputs {
+  message(payload: unknown): unknown;
+  undo(payload: unknown): unknown;
+  history(batch: unknown, threadType: unknown): unknown;
+  auxiliary(listener: AuxiliaryEvent, payload: unknown, ...rest: unknown[]): unknown;
+}
+
+export type ZcaPortEvent =
+  | { type: 'qr'; image: string; expiresAt: string }
+  | { type: 'qr_cleared'; reason: 'expired' | 'scanned' | 'declined' }
+  | { type: 'credentials'; credentials: ZaloCredentials }
+  | { type: 'connected' }
+  | { type: 'history' }
+  | { type: 'disconnected' | 'closed'; closeCode: number | null }
+  | { type: 'error'; code: 'listener_error' | 'input_failed' | 'history_failed' | 'qr_invalid' }
+  | { type: 'fatal'; code: 'consumer_failed' | 'listener_errors' };
+
+export type ZcaPortErrorCode =
+  | 'invalid_credentials' // saved credentials fail the schema: never sent to the SDK
+  | 'credentials_invalid' // a QR login's new login info fails the schema: the login fails
+  | 'login_failed'
+  | 'qr_failed'
+  | 'qr_declined' // the owner declined on the phone: not renewed
+  | 'qr_expired' // expired after maxQrRenewals renewals
+  | 'login_in_progress'
+  | 'not_logged_in'
+  | 'already_logged_in'
+  | 'already_started'
+  | 'start_failed'
+  | 'not_connected' // no open socket: zca-js would drop the request silently
+  | 'stopped'
+  | 'history_failed'
+  | 'send_failed';
+
+export class ZcaPortError extends Error {
+  override readonly name = 'ZcaPortError';
+  constructor(readonly code: ZcaPortErrorCode) {
+    super(code); // a stable code, never SDK text
+  }
+}
+
+export interface ZcaPortOptions {
+  inputs: ZcaInputs;
+  onEvent: (event: ZcaPortEvent) => unknown;
+  sdk?: ZcaSdkFactory;
+  language?: string;
+  now?: () => number; // wall clock (epoch ms) for a QR's expiry
+  clock?: () => number; // monotonic ms for the listener error window
+  maxQrRenewals?: number; // expired QRs renewed per login (default DEFAULT_MAX_QR_RENEWALS)
+}
+
+const THREAD = { user: ThreadType.User, group: ThreadType.Group } as const;
+const quietly = (step: () => unknown) => {
+  try {
+    step();
+  } catch {
+    // cleanup goes on; nothing of the SDK error is kept
+  }
+};
+/** Runs `call`; a throw, or a rejection of any thenable it returns, goes to `failed`. */
+const observe = (call: () => unknown, failed: () => void, done?: () => void): void =>
+  void Promise.try(call).then(() => done?.(), failed);
+
+export class ZcaPort {
+  readonly #o: Required<Omit<ZcaPortOptions, 'sdk'>>;
+  readonly #client: ZcaClient;
+  #api: ZcaApi | null = null;
+  #loggingIn = false;
+  #stopped = false;
+  #started = false;
+  #open = false; // the socket answered `connected` and has not closed since
+  #fatal = false;
+  #errors: number[] = []; // listener error times in the window
+  #abortQr: (() => unknown) | null = null;
+  #cancelLogin: ((code: ZcaPortErrorCode) => void) | null = null;
+  #qrRenewals = 0;
+  #loginInfo: ZaloCredentials | null = null; // emitted once the login succeeded
+
+  constructor(options: ZcaPortOptions) {
+    const { inputs, onEvent } = options;
+    this.#o = {
+      inputs,
+      onEvent,
+      language: options.language ?? 'vi',
+      now: options.now ?? Date.now,
+      clock: options.clock ?? (() => performance.now()),
+      maxQrRenewals: options.maxQrRenewals ?? DEFAULT_MAX_QR_RENEWALS,
+    };
+    this.#client = (options.sdk ?? zcaSdk)(SDK_OPTIONS);
+  }
+
+  /** Logs in with saved credentials; throws ZcaPortError (the child falls back to QR). */
+  loginSaved(credentials: ZaloCredentials): Promise<void> {
+    const parsed = credentialsSchema.safeParse(credentials);
+    if (!parsed.success) return Promise.reject(new ZcaPortError('invalid_credentials'));
+    return this.#login('login_failed', () => this.#client.login(parsed.data as Credentials));
+  }
+
+  /** Logs in by QR: `qr` / `qr_cleared` events, then `credentials` once logged in. */
+  loginQR(): Promise<void> {
+    return this.#login('qr_failed', () =>
+      this.#client.loginQR({ language: this.#o.language }, (event) => this.#qr(event)),
+    );
+  }
+
+  /** Subscribes the listener and opens the socket; after `start_failed` it may be called again. */
+  start(): void {
+    const l = this.#ready().listener;
+    if (this.#started) throw new ZcaPortError('already_started');
+    const on = (event: string, handler: (...args: unknown[]) => void) =>
+      l.on(event, (...args: unknown[]) => {
+        if (!this.#stopped) handler(...args);
+      });
+    const closed = (type: 'disconnected' | 'closed', code: unknown) => {
+      this.#open = false;
+      this.#emit({ type, closeCode: toCloseCode(code) });
+    };
+    on('connected', () => {
+      this.#open = true;
+      this.#emit({ type: 'connected' });
+    });
+    on('disconnected', (code) => closed('disconnected', code));
+    on('closed', (code) => closed('closed', code));
+    on('error', () => this.#listenerError()); // SDK text dropped
+    on('message', (m) => this.#input(() => this.#o.inputs.message(m)));
+    on('undo', (u) => this.#input(() => this.#o.inputs.undo(u)));
+    on('old_messages', (batch, threadType) =>
+      this.#input(
+        () => this.#o.inputs.history(batch, threadType),
+        'history_failed',
+        () => this.#emit({ type: 'history' }), // only once the batch is durable
+      ),
+    );
+    for (const name of AUXILIARY_EVENTS) {
+      on(name, (payload, ...rest) =>
+        this.#input(() => this.#o.inputs.auxiliary(name, payload, ...rest)),
+      );
+    }
+    try {
+      l.start({ retryOnClose: false });
+    } catch {
+      this.#detach(l);
+      throw new ZcaPortError('start_failed');
+    }
+    this.#started = true;
+  }
+
+  /** Catch-up and the liveness probe: the answer arrives as `history` (old_messages). */
+  requestHistory(threadType: SendCommand['threadType'] = 'user', lastMsgId?: string): void {
+    const api = this.#ready();
+    if (!this.#open) throw new ZcaPortError('not_connected');
+    try {
+      api.listener.requestOldMessages(THREAD[threadType], lastMsgId ?? null);
+    } catch {
+      throw new ZcaPortError('history_failed');
+    }
+  }
+
+  /** One text send; the caller (send queue, g9) has already reserved quota and called sendStarted. */
+  async sendText(
+    text: string,
+    threadId: string,
+    threadType: SendCommand['threadType'],
+  ): Promise<SentIds> {
+    const api = this.#ready();
+    let id: unknown;
+    try {
+      id = (await api.sendMessage(text, threadId, THREAD[threadType])).message?.msgId;
+    } catch {
+      throw new ZcaPortError('send_failed');
+    }
+    const valid = (typeof id === 'number' && Number.isSafeInteger(id)) || typeof id === 'string';
+    // cliMsgId: zca-js 2.2.0 keeps its clientId to itself (see the header).
+    return { externalEventId: valid && String(id) !== '' ? String(id) : null, cliMsgId: null };
+  }
+
+  /** Stops the socket, drops the data handlers and settles a pending login. Idempotent. */
+  stop(): void {
+    if (this.#stopped) return;
+    this.#stopped = true;
+    this.#open = false;
+    const abort = this.#abortQr;
+    this.#abortQr = null;
+    quietly(() => abort?.());
+    this.#cancelLogin?.('stopped');
+    const listener = this.#api?.listener;
+    if (listener) {
+      quietly(() => listener.stop());
+      this.#detach(listener);
+    }
+    this.#api = null;
+  }
+
+  /** Every handler off, then a no-op `error` sink: zca-js may still emit one from a closing socket. */
+  #detach(listener: ZcaListener): void {
+    quietly(() => listener.removeAllListeners());
+    quietly(() => listener.on('error', () => undefined));
+  }
+
+  async #login(code: ZcaPortErrorCode, run: () => Promise<ZcaApi>): Promise<void> {
+    if (this.#stopped) throw new ZcaPortError('stopped');
+    if (this.#loggingIn) throw new ZcaPortError('login_in_progress');
+    if (this.#api) throw new ZcaPortError('already_logged_in');
+    this.#loggingIn = true;
+    this.#loginInfo = null;
+    this.#qrRenewals = 0;
+    const cancelled = Promise.withResolvers<never>();
+    this.#cancelLogin = (end) => cancelled.reject(new ZcaPortError(end));
+    // Settled by the SDK or by #cancelLogin, whichever first. An API resolved after a cancel never
+    // started its listener (no socket), so there is nothing to close.
+    const pending = Promise.try(run);
+    pending.catch(() => undefined);
+    let api: ZcaApi;
+    try {
+      api = await Promise.race([pending, cancelled.promise]);
+    } catch (err) {
+      throw err instanceof ZcaPortError ? err : new ZcaPortError(this.#stopped ? 'stopped' : code);
+    } finally {
+      this.#loggingIn = false;
+      this.#cancelLogin = null;
+      this.#abortQr = null;
+    }
+    if (this.#stopped) throw new ZcaPortError('stopped');
+    this.#api = api;
+    const credentials = this.#loginInfo;
+    this.#loginInfo = null;
+    if (credentials) this.#emit({ type: 'credentials', credentials });
+  }
+
+  #qr(event: QrEvent): void {
+    if (this.#stopped) return void quietly(() => event.actions?.abort?.()); // e.g. a renewed QR
+    this.#abortQr = event.actions?.abort ?? null; // always the current attempt's
+    switch (event.type) {
+      case LoginQRCallbackEventType.QRCodeGenerated: {
+        const image = (event.data as { image?: unknown } | null)?.image;
+        if (typeof image !== 'string')
+          return void this.#emit({ type: 'error', code: 'qr_invalid' });
+        const expiresAt = new Date(this.#o.now() + ZCA_QR_TTL_MS).toISOString();
+        return void this.#emit({ type: 'qr', image, expiresAt });
+      }
+      case LoginQRCallbackEventType.QRCodeExpired: {
+        this.#emit({ type: 'qr_cleared', reason: 'expired' });
+        if (this.#qrRenewals++ >= this.#o.maxQrRenewals) return this.#endQr('qr_expired');
+        // retry() moves to a new attempt; the expired one's abort no longer settles anything.
+        this.#abortQr = null;
+        return void quietly(() => event.actions?.retry?.());
+      }
+      case LoginQRCallbackEventType.QRCodeDeclined:
+        this.#emit({ type: 'qr_cleared', reason: 'declined' });
+        return this.#endQr('qr_declined');
+      case LoginQRCallbackEventType.QRCodeScanned:
+        return void this.#emit({ type: 'qr_cleared', reason: 'scanned' }); // name/avatar unread
+      case LoginQRCallbackEventType.GotLoginInfo: {
+        const data = { ...(event.data as object), language: this.#o.language };
+        const parsed = credentialsSchema.safeParse(data);
+        if (!parsed.success) return this.#endQr('credentials_invalid');
+        this.#loginInfo = parsed.data;
+        return;
+      }
+    }
+  }
+
+  /** Ends a QR login: aborts the SDK's loop and settles the login with `code` even if it does not. */
+  #endQr(code: ZcaPortErrorCode): void {
+    const abort = this.#abortQr;
+    this.#abortQr = null;
+    this.#cancelLogin?.(code);
+    quietly(() => abort?.());
+  }
+
+  #ready(): ZcaApi {
+    if (this.#stopped) throw new ZcaPortError('stopped');
+    if (!this.#api) throw new ZcaPortError('not_logged_in');
+    return this.#api;
+  }
+
+  /** Non-fatal unless repeated: a dropped frame is caught up through the normal history path. */
+  #listenerError(): void {
+    const now = this.#o.clock();
+    this.#errors = [...this.#errors.filter((t) => now - t < LISTENER_ERROR_WINDOW_MS), now];
+    this.#emit({ type: 'error', code: 'listener_error' });
+    if (this.#errors.length >= LISTENER_ERROR_LIMIT) return this.#fail('listener_errors');
+    if (!this.#open) return; // nothing to ask; a reconnect catches up anyway
+    try {
+      this.requestHistory();
+    } catch {
+      this.#emit({ type: 'error', code: 'history_failed' });
+    }
+  }
+
+  #fail(code: Extract<ZcaPortEvent, { type: 'fatal' }>['code']): void {
+    if (this.#fatal) return;
+    this.#fatal = true;
+    this.#emit({ type: 'fatal', code });
+  }
+
+  #emit(event: ZcaPortEvent): void {
+    if (this.#stopped) return; // e.g. an ingest settling after stop()
+    // A consumer that fails (credentials not persisted, history not forwarded) is fatal.
+    observe(
+      () => this.#o.onEvent(event),
+      () => event.type !== 'fatal' && this.#fail('consumer_failed'),
+    );
+  }
+
+  #input(
+    call: () => unknown,
+    code: 'input_failed' | 'history_failed' = 'input_failed',
+    done?: () => void,
+  ): void {
+    observe(call, () => this.#emit({ type: 'error', code }), done);
+  }
+}

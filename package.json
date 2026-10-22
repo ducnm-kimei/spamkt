@@ -12,7 +12,7 @@
   },
   "scripts": {
     "lint": "npm run lint:eslint && npm run lint:format && npm run typecheck",
-    "lint:eslint": "eslint . --max-warnings=0",
+    "lint:eslint": "eslint . --config eslint.config.mjs --max-warnings=0",
     "lint:format": "npm run prettier -- --check",
     "typecheck": "tsc -p tsconfig.json && npm run typecheck --workspaces",
     "build": "npm run build --workspaces",
