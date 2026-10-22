@@ -188,6 +188,21 @@ export const quotaSnapshotSchema = z.strictObject(
 );
 
 /**
+ * Supervisor side, before spawning a child: the stored snapshot (null/undefined: none yet) or
+ * `malformed`. Fail-closed (#109): a malformed one blocks the account instead of being sent, so a
+ * child is never spawned, and never respawned in a loop, with it (h2).
+ */
+export function parseQuotaSnapshot(
+  stored: unknown,
+): { ok: true; snapshot: QuotaSnapshot | null } | { ok: false; code: 'QUOTA_SNAPSHOT_MALFORMED' } {
+  if (stored == null) return { ok: true, snapshot: null };
+  const parsed = quotaSnapshotSchema.safeParse(stored);
+  return parsed.success
+    ? { ok: true, snapshot: parsed.data }
+    : { ok: false, code: 'QUOTA_SNAPSHOT_MALFORMED' };
+}
+
+/**
  * Wall-clock times of one list, sorted, pruned to its span at `now` and capped to the newest `cap`
  * (only those can ever decide a wait). A malformed entry or hole counts as `now`, never as none; one
  * after `latest` counts as `latest`. Undefined for a list that is not an array or is longer than

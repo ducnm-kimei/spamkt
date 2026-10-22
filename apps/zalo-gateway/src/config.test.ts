@@ -203,6 +203,11 @@ describe('loadGatewayConfig', () => {
     });
     expect(loadGatewayConfig({ ...DEV, ZALO_DEV_HTTP: 'false' }).devHttp).toBeNull();
     expect(loadGatewayConfig({ NODE_ENV: 'test' }).devHttp).toBeNull();
+    // Switching it off is allowed in production too (a shared .env); only enabling it is refused.
+    expect(loadGatewayConfig({ ...R, ZALO_DEV_HTTP: ' false ' }).devHttp).toBeNull();
+    expect(Object.keys(configError({ ...R, ZALO_DEV_HTTP: 'TRUE' }).reasons)).toEqual([
+      'ZALO_DEV_HTTP',
+    ]);
     for (const ZALO_DEV_HTTP of ['1', 'yes', 'TRUE', '127.0.0.1:58080']) {
       expect(Object.keys(configError({ ...DEV, ZALO_DEV_HTTP }).reasons)).toEqual([
         'ZALO_DEV_HTTP',

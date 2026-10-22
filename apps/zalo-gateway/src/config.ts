@@ -1,7 +1,7 @@
 // The only gateway module reading process.env. Blank = unset. ZALO_ACCOUNTS (scope only),
 // ZALO_DATA_DIR and ZALO_CREDENTIALS_KEY_FILE (path of the dev credential key, a Compose secret; the
 // key itself never travels through the environment) are development only (production: DB, S2);
-// ZALO_DEV_HTTP (true | false, default false) is development only too: the dev QR page listens on
+// ZALO_DEV_HTTP (true | false, default false; production accepts only false): the dev QR page is on
 // DEV_HTTP inside the container (Compose publishes it on 127.0.0.1 only). Other ZALO_* variables
 // are rejected. REDIS_HOST (dev/test default redis; required in production), REDIS_PORT (default
 // 6379), REDIS_DB (0-15, default 0), REDIS_PASSWORD (optional, kept as a function) as the API reads
@@ -107,8 +107,11 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
   let devHttp: typeof DEV_HTTP | null = null;
   if (nodeEnv === 'production') {
     for (const name of KNOWN) {
-      if (value(env[name]) !== undefined)
+      const set = value(env[name]);
+      // Switching the dev QR page off is harmless anywhere (a shared .env); only enabling it is not.
+      if (set !== undefined && !(name === 'ZALO_DEV_HTTP' && set === 'false')) {
         reasons[name] = 'development only; production uses the DB (S2)';
+      }
     }
   } else {
     const accountsJson = value(env.ZALO_ACCOUNTS);

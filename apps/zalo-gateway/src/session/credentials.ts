@@ -69,18 +69,21 @@ const UNSAFE_OPEN = new Set(['ELOOP', 'EISDIR', 'ENXIO']);
 const errCode = (err: unknown) => (err as { code?: unknown } | null)?.code;
 
 /**
- * Reads to EOF (a read may return less than asked) into one buffer of `max + 1` bytes (the file may
- * have grown since its stat), so nothing is reallocated; null if it holds more than `max`.
+ * Reads to EOF (a read may return less than asked) into a buffer sized from fstat; only a file
+ * that grew since is read again, once, into a `max + 1` buffer. Null if it holds more than `max`.
  */
-async function readAtMost(file: FileHandle, max: number): Promise<Buffer | null> {
-  const buffer = Buffer.alloc(max + 1);
-  let total = 0;
-  while (total < buffer.length) {
-    const { bytesRead } = await file.read(buffer, total, buffer.length - total, null);
-    if (bytesRead === 0) return buffer.subarray(0, total);
-    total += bytesRead;
-  }
-  return null;
+async function readAtMost(file: FileHandle, size: number, max: number): Promise<Buffer | null> {
+  const read = async (length: number) => {
+    const buffer = Buffer.alloc(length);
+    for (let total = 0; ;) {
+      const { bytesRead } = await file.read(buffer, total, length - total, total);
+      if (bytesRead === 0) return buffer.subarray(0, total);
+      total += bytesRead;
+      if (total === length) return null; // filled: more may follow
+    }
+  };
+  const first = Math.min(size, max) + 1;
+  return (await read(first)) ?? (first > max ? null : await read(max + 1));
 }
 
 /** The file's bytes, or null when there is none; only a small, regular, owner-only file. */
@@ -91,7 +94,7 @@ async function readSafely(path: string): Promise<Buffer | null> {
     try {
       const st = await file.stat();
       if (st.isFile() && st.size <= MAX_BYTES && (st.mode & 0o077) === 0) {
-        bytes = await readAtMost(file, MAX_BYTES);
+        bytes = await readAtMost(file, st.size, MAX_BYTES);
       }
     } finally {
       await file.close();

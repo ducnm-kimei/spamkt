@@ -2,7 +2,10 @@
 // at every depth must be the child's own account (invariant 1; a nested scope therefore equals the
 // envelope's), errors never carry the rejected message. A send and a quota reservation are
 // request/reply pairs correlated by `requestId` (PendingRequests). A child never calls the
-// provider before the supervisor acknowledged its reservation as `recorded` (durably stored, h1).
+// provider before the supervisor acknowledged its reservation as `recorded` (durably stored, h1);
+// the supervisor records it at its own clock (reservationTime), never at the child's `at`.
+// A send whose result does not come in time is an ambiguous outcome: never retried (the queue
+// runs it once, `unknown` is non-retryable); a late result still completes the row (`late`).
 import { randomUUID } from 'node:crypto';
 import {
   accountScopeSchema,
@@ -21,8 +24,11 @@ export type IpcScope = { readonly tenantId: string; readonly channelAccountId: s
 /** A request's correlation id: a UUID, lowercased like a scope. */
 const requestId = scopeId;
 
-/** Base64 of a QR PNG (zca-js QRCodeGenerated `image`, a few KiB): never logged or persisted. */
-export const MAX_QR_IMAGE_CHARS = 32 * 1024;
+/**
+ * Base64 of a QR PNG (zca-js QRCodeGenerated `image`): never logged or persisted. The spike did not
+ * measure it, so the bound is wide; the owner checklist (j2) records the real size.
+ */
+export const MAX_QR_IMAGE_CHARS = 256 * 1024;
 /** A QR the child reports must expire within this; zca-js renews it itself (QRCodeExpired). */
 export const MAX_QR_TTL_MS = 5 * 60 * 1000;
 // The PNG signature, then base64 only.
@@ -38,7 +44,11 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
     ...scope,
     account: accountScopeSchema.extend({ kind: z.literal('zalo_personal') }), // as config.ts
     credentials: credentialsSchema.nullable(),
-    /** The persisted quota windows to restore (null: none yet), see createSendWindows. */
+    /**
+     * The persisted quota windows to restore (null: none yet). The supervisor checks what it stored
+     * with parseQuotaSnapshot() BEFORE spawning: a malformed one blocks the account (fail-closed,
+     * #109) and is never respawned in a loop (h2). So a malformed one here is a programming error.
+     */
     quota: quotaSnapshotSchema.nullable(),
   }),
   z.strictObject({ type: z.literal('send'), ...scope, requestId, command: sendCommandSchema }),
@@ -73,7 +83,8 @@ export const childMessageSchema = z.discriminatedUnion('type', [
     ...scope,
     reason: z.enum(['expired', 'scanned', 'declined']),
   }),
-  // Asks to count a provider call of `kind` starting at `at` (wall clock, epoch ms).
+  // Asks to count a provider call of `kind` about to start; `at` (the child's wall clock, epoch ms)
+  // is only checked against the supervisor's clock (reservationTime), never recorded.
   z.strictObject({
     type: z.literal('quota_request'),
     ...scope,
@@ -162,6 +173,18 @@ export function parseChildMessage(
   return message;
 }
 
+export type QuotaRequest = Extract<ChildMessage, { type: 'quota_request' }>;
+/** How far a quota request's `at` may be from the supervisor's clock. */
+export const MAX_QUOTA_SKEW_MS = 60_000;
+
+/**
+ * Supervisor side: the time to record a reservation at, which is its own `now` (a stale or skewed
+ * child clock must never put a call outside the windows), or null when the request's `at` is more
+ * than MAX_QUOTA_SKEW_MS away from `now`: answer `unavailable`, the call must not start.
+ */
+export const reservationTime = (request: QuotaRequest, now: number): number | null =>
+  Math.abs(request.at - now) <= MAX_QUOTA_SKEW_MS ? now : null;
+
 /** The reply a request awaits: its type and what it must echo (the send's row, the quota kind). */
 export type AwaitedReply =
   | { readonly type: 'send_result'; readonly externalMessageId: string }
@@ -172,6 +195,9 @@ type Reply =
 
 /** Requests one side may have open at once (sends wait in the queue, not here). */
 export const MAX_PENDING_REQUESTS = 1_000;
+/** Dropped sends whose late result is still taken (`late`): the newest ones, for this long. */
+export const MAX_LATE_SENDS = 1_000;
+export const LATE_SEND_TTL_MS = 15 * 60 * 1000;
 
 const replyKey = (r: AwaitedReply) =>
   r.type === 'send_result'
@@ -184,37 +210,76 @@ const replyKey = (r: AwaitedReply) =>
  */
 export class PendingRequests {
   readonly #open = new Map<string, string>();
+  /** Dropped sends, oldest first: requestId → [reply key, dropped at]. */
+  readonly #dropped = new Map<string, readonly [string, number]>();
+  readonly #now: () => number;
 
-  /** Opens a request and returns its id (fresh by default); an id already open is refused. */
+  constructor(now: () => number = Date.now) {
+    this.#now = now;
+  }
+
+  /** Opens a request and returns its id (a fresh UUID by default); an id already open is refused. */
   open(awaited: AwaitedReply, id: string = randomUUID()): string {
-    const key = id.toLowerCase();
-    if (this.#open.has(key)) throw new IpcError('IPC_DUPLICATE_REQUEST');
+    const parsed = requestId.safeParse(id);
+    if (!parsed.success) throw new IpcError('IPC_INVALID');
+    const key = parsed.data;
+    if (this.#open.has(key) || this.#dropped.has(key)) throw new IpcError('IPC_DUPLICATE_REQUEST');
     if (this.#open.size >= MAX_PENDING_REQUESTS) throw new IpcError('IPC_TOO_MANY_PENDING');
     this.#open.set(key, replyKey(awaited));
     return key;
   }
 
   /**
-   * Settles the request `reply` (already parsed) answers. An unknown id, or a reply of another type
-   * or echo, throws IPC_UNCORRELATED and leaves every request open: the real reply may still come.
+   * Settles the request `reply` (already parsed) answers: `settled`, or `late` for the result of a
+   * send dropped at most LATE_SEND_TTL_MS ago (record its msgId; the row stays never retried). An
+   * unknown id, or a reply of another type or echo, throws IPC_UNCORRELATED and leaves every
+   * request open: the real reply may still come.
    */
-  settle(reply: Reply): void {
+  settle(reply: Reply): 'settled' | 'late' {
     const awaited: AwaitedReply =
       reply.type === 'send_result'
         ? { type: reply.type, externalMessageId: reply.result.externalMessageId }
         : { type: reply.type, kind: reply.kind };
-    if (this.#open.get(reply.requestId) !== replyKey(awaited)) {
-      throw new IpcError('IPC_UNCORRELATED');
+    const key = replyKey(awaited);
+    if (this.#open.get(reply.requestId) === key) {
+      this.#open.delete(reply.requestId);
+      return 'settled';
     }
-    this.#open.delete(reply.requestId);
+    this.#expire();
+    if (this.#dropped.get(reply.requestId)?.[0] === key) {
+      this.#dropped.delete(reply.requestId);
+      return 'late';
+    }
+    throw new IpcError('IPC_UNCORRELATED');
   }
 
-  /** Gives up on a request (timeout, child gone): a late reply to it is then uncorrelated. */
+  /**
+   * Gives up on a request (timeout, child gone). A dropped send keeps taking its late result for
+   * LATE_SEND_TTL_MS (newest MAX_LATE_SENDS); a late quota acknowledgement is uncorrelated.
+   */
   drop(id: string): boolean {
-    return this.#open.delete(id.toLowerCase());
+    const key = id.toLowerCase();
+    const awaited = this.#open.get(key);
+    if (awaited === undefined) return false;
+    this.#open.delete(key);
+    if (awaited.startsWith('send_result:')) {
+      this.#expire();
+      this.#dropped.set(key, [awaited, this.#now()]);
+      const oldest = this.#dropped.keys().next();
+      if (this.#dropped.size > MAX_LATE_SENDS && !oldest.done) this.#dropped.delete(oldest.value);
+    }
+    return true;
   }
 
   get size(): number {
     return this.#open.size;
+  }
+
+  #expire(): void {
+    const cutoff = this.#now() - LATE_SEND_TTL_MS;
+    for (const [id, [, at]] of this.#dropped) {
+      if (at > cutoff) break;
+      this.#dropped.delete(id);
+    }
   }
 }

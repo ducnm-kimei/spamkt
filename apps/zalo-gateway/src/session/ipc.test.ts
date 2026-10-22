@@ -5,17 +5,22 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { MAX_RESTORED_STARTS } from '../channel/send-limits.js';
+import { MAX_RESTORED_STARTS, parseQuotaSnapshot } from '../channel/send-limits.js';
 import type { ZaloCredentials } from './credentials-schema.js';
 import {
   assertIpcScope,
   IpcError,
+  LATE_SEND_TTL_MS,
+  MAX_LATE_SENDS,
   MAX_PENDING_REQUESTS,
+  MAX_QUOTA_SKEW_MS,
   MAX_QR_IMAGE_CHARS,
   MAX_QR_TTL_MS,
   parseChildMessage,
   parseSupervisorMessage,
   PendingRequests,
+  type QuotaRequest,
+  reservationTime,
 } from './ipc.js';
 
 const T = '0199f000-0000-7000-8000-000000000001';
@@ -405,6 +410,55 @@ describe('request correlation', () => {
     expect(pending.drop(late)).toBe(false);
   });
 
+  it('opens only UUID ids, as every reply carries', () => {
+    const pending = new PendingRequests();
+    for (const id of ['send-42', '', `${REQ} `]) {
+      const err = ipcError(() => pending.open({ type: 'quota_ack', kind: 'send' }, id));
+      expect(err.code).toBe('IPC_INVALID');
+    }
+    expect(pending.size).toBe(0);
+  });
+
+  it('takes the late result of a dropped send as `late`, once, within its TTL', () => {
+    let now = NOW;
+    const pending = new PendingRequests(() => now);
+    pending.open({ type: 'send_result', externalMessageId: EXT }, REQ);
+    expect(pending.drop(REQ)).toBe(true);
+    expect(pending.size).toBe(0);
+    // A result naming another row is still uncorrelated, and the id cannot be reopened.
+    const otherRow = sendResult(result('0199f000-0000-7000-8000-0000000000f7'));
+    expect(ipcError(() => pending.settle(otherRow)).code).toBe('IPC_UNCORRELATED');
+    const reopen = () => pending.open({ type: 'send_result', externalMessageId: EXT }, REQ);
+    expect(ipcError(reopen).code).toBe('IPC_DUPLICATE_REQUEST');
+    now += LATE_SEND_TTL_MS - 1;
+    expect(pending.settle(sendResult(result()))).toBe('late');
+    const replay = sendResult(result());
+    expect(ipcError(() => pending.settle(replay)).code).toBe('IPC_UNCORRELATED');
+    // After the TTL a late result is unknown.
+    const id = pending.open({ type: 'send_result', externalMessageId: EXT });
+    pending.drop(id);
+    now += LATE_SEND_TTL_MS;
+    const expired = sendResult(result(EXT, id));
+    expect(ipcError(() => pending.settle(expired)).code).toBe('IPC_UNCORRELATED');
+  });
+
+  it('keeps only the newest MAX_LATE_SENDS dropped sends', () => {
+    const pending = new PendingRequests(() => NOW);
+    const first = pending.open({ type: 'send_result', externalMessageId: EXT });
+    pending.drop(first);
+    for (let i = 0; i < MAX_LATE_SENDS; i++) {
+      pending.drop(pending.open({ type: 'send_result', externalMessageId: EXT }));
+    }
+    const late = sendResult(result(EXT, first));
+    expect(ipcError(() => pending.settle(late)).code).toBe('IPC_UNCORRELATED');
+  });
+
+  it('settles a reply to an open request as `settled`', () => {
+    const pending = new PendingRequests();
+    pending.open({ type: 'send_result', externalMessageId: EXT }, REQ);
+    expect(pending.settle(sendResult(result()))).toBe('settled');
+  });
+
   it('bounds the requests open at once', () => {
     const pending = new PendingRequests();
     for (let i = 0; i < MAX_PENDING_REQUESTS; i++)
@@ -461,5 +515,44 @@ describe('IPC module graph', () => {
       'session/ipc.ts',
     ]);
     expect(specifiers.filter((s) => s.startsWith('node:fs'))).toEqual([]);
+  });
+});
+
+describe('supervisor-side quota checks', () => {
+  const request = (at: number): QuotaRequest => ({
+    type: 'quota_request',
+    ...SCOPE,
+    requestId: REQ,
+    kind: 'send',
+    at,
+  });
+
+  it('records a reservation at its own clock, never at the child time', () => {
+    for (const at of [NOW, NOW - MAX_QUOTA_SKEW_MS, NOW + MAX_QUOTA_SKEW_MS, NOW - 1_000]) {
+      expect(reservationTime(request(at), NOW)).toBe(NOW);
+    }
+  });
+
+  it.each([
+    ['older than the skew', NOW - MAX_QUOTA_SKEW_MS - 1],
+    ['a day old (would be pruned at once)', NOW - 24 * 60 * 60 * 1000],
+    ['in the future beyond the skew', NOW + MAX_QUOTA_SKEW_MS + 1],
+    ['zero', 0],
+  ])('answers unavailable for a request time %s', (_, at) => {
+    expect(reservationTime(request(at), NOW)).toBeNull();
+  });
+
+  it('validates a stored snapshot before spawning: none, well-formed, or malformed', () => {
+    expect(parseQuotaSnapshot(null)).toEqual({ ok: true, snapshot: null });
+    expect(parseQuotaSnapshot(undefined)).toEqual({ ok: true, snapshot: null });
+    expect(parseQuotaSnapshot(QUOTA)).toEqual({ ok: true, snapshot: QUOTA });
+    for (const bad of [
+      { ...QUOTA, sends: [1.5] },
+      { ...QUOTA, bulk: Array(MAX_RESTORED_STARTS + 1).fill(1) },
+      { ...QUOTA, extra: [] },
+      'not a snapshot',
+    ]) {
+      expect(parseQuotaSnapshot(bad)).toEqual({ ok: false, code: 'QUOTA_SNAPSHOT_MALFORMED' });
+    }
   });
 });
