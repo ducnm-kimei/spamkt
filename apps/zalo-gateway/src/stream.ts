@@ -27,6 +27,16 @@
 //    (`unavailable` included) the caller must not acknowledge or discard the raw entry.
 //    Readers of `zalo:events:dead` switch on `kind` first: `raw`/`event` entries follow item 5
 //    (`error_code` + `payload`), `rejection` entries carry `rejection_code` and no payload.
+// 8. Waiting instead of `backpressure`: `admit(() => writer.appendRaw(x))` (or appendEvent /
+//    appendRejection) runs the producer synchronously once a queue slot exists, in FIFO order of
+//    `admit` calls, and resolves with `{ written }`, the producer's durable-write promise. The
+//    slot check and the call happen in one turn, so no other caller can take the slot in between;
+//    a freed slot wakes the oldest waiter at once (no polling). At most `maxAdmissionWaiters`
+//    wait, each up to `admissionTimeoutMs` (one deadline per waiter). Exceeding either rejects
+//    with `admission_overflow` / `admission_timeout`, and like `unavailable` that is sticky: every
+//    waiter and every later append or admission is refused, while appends already queued are still
+//    written. `close()` rejects waiters with `closed`; a sticky failure rejects them with itself.
+//    The append methods called directly keep refusing at once with `backpressure` when full.
 //
 // Records carry the writer's trusted scope, never one from the payload (invariant 1, Q-07), and an
 // `append_id` (UUID v7) reused by retries: a timed-out XADD may have been applied, so the worker
@@ -51,6 +61,9 @@ export const DEAD_LETTER_STREAM = 'zalo:events:dead';
 export const RECORD_VERSION = '1';
 
 export const DEFAULT_MAX_PENDING = 1000;
+export const DEFAULT_MAX_ADMISSION_WAITERS = 16;
+/** Longer than one entry's worst case (readyTimeout + retryDeadline + commandTimeout = 42 s). */
+export const DEFAULT_ADMISSION_TIMEOUT_MS = 60_000;
 /**
  * While Redis is ready no XADD attempt starts later than this after an entry's first one; the one in
  * flight runs to commandTimeoutMs (12 s per entry). Not-ready time (reconnect, LOADING) extends it by
@@ -92,7 +105,14 @@ export type StreamErrorCode =
   | 'closed' // close() was called
   | 'unavailable' // XADD kept failing until the retry deadline; sticky for this writer
   | 'scope_mismatch' // an event names another tenant or account (contract item 6); sticky too
-  | 'invalid_rejection'; // appendRejection got a bad reason or raw reference (item 7); not sticky
+  | 'invalid_rejection' // appendRejection got a bad reason or raw reference (item 7); not sticky
+  | 'admission_overflow' // more than maxAdmissionWaiters waiting in admit (item 8); sticky
+  | 'admission_timeout'; // an admit waited longer than admissionTimeoutMs (item 8); sticky
+
+/** What `admit` resolves with: the admitted append's durable-write promise (wrapped, not awaited). */
+export interface Admission<T> {
+  readonly written: Promise<T>;
+}
 
 /** Where a rejection record landed: always the dead-letter stream (`deadLetterKey`). */
 export interface RejectionRef {
@@ -131,6 +151,10 @@ export interface StreamWriterOptions {
   key?: string; // stream keys; tests use their own
   deadLetterKey?: string;
   maxPending?: number; // appends queued or in flight before `backpressure`
+  maxAdmissionWaiters?: number; // `admit` calls waiting for a slot before `admission_overflow`
+  admissionTimeoutMs?: number; // per waiter, from its `admit` call, before `admission_timeout`
+  /** Starts a one-shot timer, returns its cancel function; setTimeout by default. */
+  timer?: (fire: () => void, ms: number) => () => void;
   /** See DEFAULT_RETRY_DEADLINE_MS. Every `*Ms` is an integer in [1, 2^31-1]; base ≤ max delay. */
   retryDeadlineMs?: number;
   readyTimeoutMs?: number; // not-ready allowance per entry beyond the retry deadline
@@ -150,6 +174,12 @@ interface Job {
   appendId: string;
   resolve: (ref: StreamEntryRef) => void;
   reject: (err: StreamWriteError) => void;
+}
+
+interface Waiter {
+  admitNow: () => void; // invokes the producer and resolves the admission
+  reject: (err: StreamWriteError) => void;
+  cancel: () => void; // clears the deadline timer
 }
 
 function positiveInt(name: string, value: number, max = Number.MAX_SAFE_INTEGER): number {
@@ -295,6 +325,7 @@ export class EventStreamWriter {
   private closing = false;
   private failure: StreamWriteError | null = null;
   private drained: (() => void)[] = [];
+  private readonly waiters: Waiter[] = [];
 
   constructor(
     private readonly client: StreamClient,
@@ -310,11 +341,24 @@ export class EventStreamWriter {
     this.scope = { tenantId: t.toLowerCase(), channelAccountId: c.toLowerCase(), kind: k };
     this.key = options.key ?? EVENTS_STREAM;
     this.deadLetterKey = options.deadLetterKey ?? DEAD_LETTER_STREAM;
-    type IntOption = keyof StreamWriterOptions & ('maxPending' | `${string}Ms`);
+    type IntOption = keyof StreamWriterOptions &
+      ('maxPending' | 'maxAdmissionWaiters' | `${string}Ms`);
     const int = (name: IntOption, fallback: number, max = MAX_TIMEOUT_MS) =>
       positiveInt(name, options[name] ?? fallback, max);
     this.o = {
       maxPending: int('maxPending', DEFAULT_MAX_PENDING, Number.MAX_SAFE_INTEGER),
+      maxAdmissionWaiters: int(
+        'maxAdmissionWaiters',
+        DEFAULT_MAX_ADMISSION_WAITERS,
+        Number.MAX_SAFE_INTEGER,
+      ),
+      admissionTimeoutMs: int('admissionTimeoutMs', DEFAULT_ADMISSION_TIMEOUT_MS),
+      timer:
+        options.timer ??
+        ((fire, ms) => {
+          const handle = setTimeout(fire, ms);
+          return () => clearTimeout(handle);
+        }),
       retryDeadlineMs: int('retryDeadlineMs', DEFAULT_RETRY_DEADLINE_MS),
       readyTimeoutMs: int('readyTimeoutMs', DEFAULT_READY_TIMEOUT_MS),
       baseDelayMs: int('baseDelayMs', DEFAULT_BASE_DELAY_MS),
@@ -326,6 +370,50 @@ export class EventStreamWriter {
       newId: options.newId ?? uuidv7,
     };
     if (this.o.baseDelayMs > this.o.maxDelayMs) throw new RangeError('baseDelayMs > maxDelayMs');
+  }
+
+  /** `admit` calls waiting for a queue slot. */
+  get admissionWaiters(): number {
+    return this.waiters.length;
+  }
+
+  /**
+   * Admits one append in FIFO order (contract item 8). `produce` must synchronously call one of
+   * this writer's append methods and return its promise; it runs only when a slot is free, never
+   * after a refusal. Resolves with `{ written }` once it ran; rejects (and never runs it) with
+   * `closed`, `admission_overflow`, `admission_timeout` or the writer's sticky failure.
+   */
+  admit<T>(produce: () => Promise<T>): Promise<Admission<T>> {
+    const refused = this.failure ?? (this.closing ? this.closedError() : null);
+    if (refused) return Promise.reject(refused);
+    return new Promise((resolve, reject) => {
+      const admitNow = () => {
+        let written: Promise<T>;
+        try {
+          written = produce();
+        } catch (err) {
+          written = Promise.reject(coded(err, 'unavailable', 'append failed'));
+        }
+        resolve({ written });
+      };
+      if (this.waiters.length === 0 && this.queue.length < this.o.maxPending) {
+        admitNow();
+        return;
+      }
+      if (this.waiters.length >= this.o.maxAdmissionWaiters) {
+        reject(this.failAdmission('admission_overflow', 'too many waiting admissions'));
+        return;
+      }
+      const waiter: Waiter = {
+        admitNow,
+        reject,
+        cancel: this.o.timer(() => {
+          waiter.cancel = () => {}; // fired: nothing left to clear
+          this.failAdmission('admission_timeout', 'admission waited too long');
+        }, this.o.admissionTimeoutMs),
+      };
+      this.waiters.push(waiter);
+    });
   }
 
   /** Appends queued or in flight. */
@@ -451,6 +539,7 @@ export class EventStreamWriter {
   /** Stops accepting; resolves once every accepted append settled. Leaves Redis connected. */
   close(): Promise<void> {
     this.closing = true;
+    this.rejectWaiters(this.failure ?? this.closedError());
     if (!this.running && this.queue.length === 0) return Promise.resolve();
     return new Promise((resolve) => this.drained.push(resolve));
   }
@@ -458,11 +547,42 @@ export class EventStreamWriter {
   /** Why a new append is refused right now, or null. */
   private refusal(): StreamWriteError | null {
     if (this.failure) return this.failure;
-    if (this.closing) return new StreamWriteError('closed', 'writer is closed');
+    if (this.closing) return this.closedError();
     if (this.queue.length >= this.o.maxPending) {
       return new StreamWriteError('backpressure', 'too many pending appends');
     }
     return null;
+  }
+
+  private closedError(): StreamWriteError {
+    return new StreamWriteError('closed', 'writer is closed');
+  }
+
+  /** Sticky admission failure (contract item 8): queued appends are still written. */
+  private failAdmission(code: StreamErrorCode, message: string): StreamWriteError {
+    this.failure ??= new StreamWriteError(code, message);
+    this.rejectWaiters(this.failure);
+    return this.failure;
+  }
+
+  private rejectWaiters(err: StreamWriteError): void {
+    for (const waiter of this.waiters.splice(0)) {
+      waiter.cancel();
+      waiter.reject(err);
+    }
+  }
+
+  /** Runs the oldest waiters' producers while slots are free, in this same turn. */
+  private wake(): void {
+    while (this.waiters.length > 0 && this.queue.length < this.o.maxPending) {
+      if (this.failure || this.closing) {
+        this.rejectWaiters(this.failure ?? this.closedError());
+        return;
+      }
+      const waiter = this.waiters.shift()!;
+      waiter.cancel();
+      waiter.admitNow(); // a producer that enqueued nothing leaves the slot to the next waiter
+    }
   }
 
   /** The common record header: layout version, record kind, append id and the trusted scope. */
@@ -517,7 +637,10 @@ export class EventStreamWriter {
     } catch (err) {
       // Every rejection has a code, and append never throws synchronously.
       const failure = coded(err, 'unavailable', 'append failed');
-      if (failure.code === 'scope_mismatch') this.failure = failure; // contract item 6
+      if (failure.code === 'scope_mismatch') {
+        this.failure = failure; // contract item 6
+        this.rejectWaiters(failure);
+      }
       return Promise.reject(failure);
     }
     return this.enqueue(key, fields, appendId, deadLetter);
@@ -533,11 +656,13 @@ export class EventStreamWriter {
           const { appendId, deadLetter } = job;
           job.resolve(deadLetter ? { id, appendId, deadLetter } : { id, appendId });
           this.queue.shift();
+          this.wake();
         } catch (err) {
           // Redis stayed down (or an injected sleep/clock threw): fail what is queued too and refuse
           // every later append, so nothing written after this can hide lost entries (invariant 4).
           this.failure = coded(err, 'unavailable', 'append failed');
           for (const queued of this.queue.splice(0)) queued.reject(this.failure);
+          this.rejectWaiters(this.failure);
         }
       }
     } finally {
