@@ -3,8 +3,8 @@
 // tenant and marks them published, nothing else (migration 0006 policies and grants). This module is
 // the only code that connects as spa_relay. It keeps its pool, clients and SQL private and offers one
 // narrow operation, relayBatch(): claim a bounded batch, hand validated rows to a publisher, mark the
-// ones the publisher confirms, all in one transaction. Nothing here takes SQL, table names or
-// columns from its caller.
+// ones the publisher confirms, all in one transaction; plus readRelayEvents() for the dead-letter
+// replay (read only). Nothing here takes SQL, table names or columns from its caller.
 //
 // Delivery is at least once: a row is marked only after the publisher confirmed it, inside the
 // transaction that holds its row lock. A crash between publication and COMMIT leaves it pending, so
@@ -107,6 +107,13 @@ const CLAIM_SQL = `SELECT id, tenant_id, event_type, payload_version, payload,
 const MARK_SQL = `UPDATE outbox_events o SET published_at = statement_timestamp()
   FROM unnest($1::uuid[], $2::uuid[]) AS m(tenant_id, id)
   WHERE o.tenant_id = m.tenant_id AND o.id = m.id AND o.published_at IS NULL`;
+
+// The rows of given ids, read only. The relay_read policy (0006) shows pending rows and those
+// published in the last day; older rows are invisible here (replay them as spa_migrator).
+const READ_SQL = `SELECT id, tenant_id, event_type, payload_version, payload,
+    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_utc,
+    published_at IS NULL AS pending
+  FROM outbox_events WHERE id = ANY($1::uuid[]) ORDER BY created_at, id`;
 
 const limitSchema = z.number().int().min(1).max(RELAY_BATCH_MAX);
 const rowSchema = z
@@ -215,6 +222,27 @@ export function relayBatch(limit: number, publish: RelayPublisher): Promise<Rela
   const batch = runBatch(p, limit, publish);
   inFlight.add(batch);
   return batch.finally(() => inFlight.delete(batch));
+}
+
+/** The outbox events of `ids` (at most RELAY_BATCH_MAX UUIDs) visible to spa_relay, oldest first,
+ * each with whether it is still pending: the dead-letter replay re-reads refused rows with it.
+ * Rejects with OutboxRelayError. */
+export async function readRelayEvents(
+  ids: readonly string[],
+): Promise<(OutboxEvent & { pending: boolean })[]> {
+  if (!z.array(z.uuid()).max(RELAY_BATCH_MAX).safeParse(ids).success) {
+    throw new OutboxRelayError('RELAY_LIMIT_INVALID');
+  }
+  try {
+    const { rows } = await getPool().query(READ_SQL, [ids]);
+    return rows.map((row: { pending?: unknown }) => {
+      const parsed = rowSchema.safeParse(row);
+      if (!parsed.success) throw new OutboxRelayError('RELAY_ROW_INVALID');
+      return { ...parsed.data, pending: row.pending !== false };
+    });
+  } catch (error) {
+    throw sanitize(error);
+  }
 }
 
 async function runBatch(

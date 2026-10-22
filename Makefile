@@ -11,7 +11,7 @@ TOOLS_NODEPS := $(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) tools
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-sql lint fmt gen gen-check migrate audit-partitions audit-partitions-check seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
+.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-sql lint fmt gen gen-check migrate audit-partitions audit-partitions-check outbox-replay seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -115,6 +115,11 @@ audit-partitions: ## Ensure audit_logs partitions (current UTC month + 3) as spa
 
 audit-partitions-check: ## Alert check only on the running DB: exit 3 if fewer than AUDIT_MIN_MONTHS (2) future months are partitioned, 2 if the DB is down
 	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(call AUDIT_MAINTENANCE,true)'
+
+# Dead-lettered outbox events (Redis Stream spamkt:outbox:dead; alert on XLEN > 0), after the fix.
+outbox-replay: ## Re-dispatch dead-lettered outbox events as spa_relay (IDS="[--forget] <event uuid> ..."; rows of the last day)
+	$(COMPOSE) run --rm $(TOOLS_BUILD) tools \
+	  npm run -s outbox:replay -w @spamkt/api -- $(IDS)
 
 seed: ## DEV ONLY: demo tenant at http://demo.spa.localhost (S0-09)
 	$(COMPOSE) run --rm seed

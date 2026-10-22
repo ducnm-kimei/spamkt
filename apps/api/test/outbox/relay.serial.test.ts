@@ -1,0 +1,900 @@
+// S0-08c1: the outbox relay's publisher and loop (platform/outbox/relay.ts) over relayBatch, against
+// the real Compose Postgres and Valkey. CLAUDE.md invariants 1, 4, 7 and 8. A serial file
+// (vitest.config.ts): relayBatch claims the pending events of every tenant, so every test starts by
+// draining the outbox and nothing else runs meanwhile. Redis keys are test-owned: the relayed jobs
+// and the dead-letter entries are removed by id after the suite (never a FLUSH or an obliterate).
+import { execFile } from 'node:child_process';
+import { createServer, type Socket } from 'node:net';
+import { Writable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { QUEUE_PREFIX, sendQueueName } from '@spamkt/shared';
+import { Queue, Worker } from 'bullmq';
+import { eq, sql } from 'drizzle-orm';
+import { Redis } from 'ioredis';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as schema from '../../src/db/schema/index.js';
+import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import {
+  type ApiConfig,
+  loadApiConfig,
+  redisOptions,
+} from '../../src/platform/config/config.module.js';
+import {
+  closeDatabase,
+  closeOutboxRelay,
+  type OutboxEvent,
+  openOutboxRelay,
+  RELAY_PUBLISH_TIMEOUT_MS,
+  relayBatch,
+  withTenant,
+} from '../../src/platform/db/index.js';
+import {
+  createRelayLogger,
+  eventChannel,
+  OUTBOX_DEAD_INDEX,
+  OUTBOX_DEAD_LETTER,
+  OutboxPublisher,
+  OutboxRelayLoop,
+  relayJobId,
+} from '../../src/platform/outbox/relay.js';
+import {
+  createJobLogger,
+  enqueue,
+  type JobContext,
+  type JobHandler,
+  jobProcessor,
+} from '../../src/platform/queue/index.js';
+
+const SECRET = 'PAYLOAD-SENTINEL-0912345678';
+const config: ApiConfig = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
+const redis = new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 });
+const subscriber = new Redis(redisOptions(config.redis));
+/** The publisher's own connection (it disconnects it on close() and reset()). */
+const connect = () => redis.duplicate();
+const media = new Queue('media', { connection: redisOptions(config.redis), prefix: QUEUE_PREFIX });
+const jobIds: string[] = []; // relayed jobs, removed after the suite
+
+/** Dead-letter entries of these event ids, as field maps (the stream is shared: filtered by id). */
+async function deadLetters(eventIds: readonly string[]) {
+  return (await redis.xrange(OUTBOX_DEAD_LETTER, '-', '+'))
+    .map(([entryId, fields]) => ({
+      entryId,
+      fields: Object.fromEntries(fields.flatMap((v, i) => (i % 2 ? [] : [[v, fields[i + 1]]]))),
+    }))
+    .filter((e) => eventIds.includes(e.fields.event_id as string));
+}
+const deadEventIds: string[] = []; // their entries are removed after the suite
+
+/** Captures JSON log lines (raw text too, to prove what never appears). */
+function capture() {
+  const lines: Record<string, unknown>[] = [];
+  let raw = '';
+  const destination = new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      raw += chunk.toString();
+      for (const line of chunk.toString().split('\n').filter(Boolean)) {
+        lines.push(JSON.parse(line) as Record<string, unknown>);
+      }
+      done();
+    },
+  });
+  return { destination, lines, raw: () => raw };
+}
+
+/** Publishes nothing: marks every pending row of every tenant (this file runs alone). */
+async function drain(): Promise<void> {
+  for (;;) {
+    const { claimed } = await relayBatch(100, async (events) => ({
+      published: events.map((e) => e.id),
+    }));
+    if (claimed === 0) return;
+  }
+}
+
+beforeAll(() => openOutboxRelay());
+beforeEach(drain);
+afterAll(async () => {
+  await Promise.allSettled(jobIds.map((id) => media.remove(id)));
+  const entries = (await deadLetters(deadEventIds)).map((e) => e.entryId);
+  if (entries.length > 0) await redis.xdel(OUTBOX_DEAD_LETTER, ...entries);
+  if (deadEventIds.length > 0) await redis.hdel(OUTBOX_DEAD_INDEX, ...deadEventIds);
+  await media.close();
+  redis.disconnect();
+  subscriber.disconnect();
+  await closeOutboxRelay();
+  await closeDatabase();
+});
+
+async function newTenant(): Promise<string> {
+  const tenantId = uuidv7();
+  await withTenant(tenantId, async (tx) => {
+    await tx.insert(schema.tenants).values({ id: tenantId, tenantId, name: 'Spa relay' });
+  });
+  return tenantId;
+}
+
+/** Writes an outbox event as spa_app in the tenant's transaction (any type, version, payload). */
+async function insertEvent(
+  tenantId: string,
+  eventType: string,
+  payload: Record<string, unknown>,
+  { version = 1, id = uuidv7() } = {},
+): Promise<string> {
+  await withTenant(tenantId, (tx) =>
+    tx.execute(sql`
+      INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
+      VALUES (${id}::uuid, ${tenantId}::uuid, ${eventType}, ${version}, ${JSON.stringify(payload)}::jsonb)`),
+  );
+  return id;
+}
+
+const outboxRow = async (tenantId: string, id: string) =>
+  (
+    await withTenant(tenantId, (tx) =>
+      tx.select().from(schema.outboxEvents).where(eq(schema.outboxEvents.id, id)),
+    )
+  )[0];
+
+/** The event as relayBatch hands it over, read back as spa_app. */
+async function eventOf(tenantId: string, id: string): Promise<OutboxEvent> {
+  const row = await outboxRow(tenantId, id);
+  if (!row) throw new Error('no such event');
+  return {
+    id,
+    tenantId,
+    eventType: row.eventType,
+    payloadVersion: row.payloadVersion,
+    payload: row.payload as Record<string, unknown>,
+    createdAt: '2026-10-21T00:00:00.000000Z',
+  };
+}
+
+async function enqueueMedia(tenantId: string, messageId = uuidv7()): Promise<string> {
+  const { jobId } = await withTenant(tenantId, (tx) =>
+    enqueue(tx, { tenantId, type: 'media.download', version: 1, data: { messageId } }),
+  );
+  jobIds.push(relayJobId({ tenantId, id: jobId }));
+  return jobId;
+}
+
+/** A TEST-ONLY media.download handler: records what it saw, writes one branch per job (its id is the
+ * job id, so a second run of the same job is a 23505, i.e. job.duplicate). */
+function recordingHandler(gate?: Promise<void>) {
+  const seen: { tenant: string; user: string; job: JobContext }[] = [];
+  const handler: JobHandler = {
+    async handle(tx, _data, job) {
+      const { rows } = await tx.execute<{ tenant: string; user: string }>(
+        sql`SELECT current_setting('app.tenant_id') AS tenant, current_user AS "user"`,
+      );
+      seen.push({ ...rows[0]!, job });
+      await gate;
+      await tx.insert(schema.branches).values({ id: job.jobId, tenantId: job.tenantId, name: 'b' });
+    },
+  };
+  return { seen, handler };
+}
+
+const jobState = async (tenantId: string, id: string) =>
+  (await media.getJob(relayJobId({ tenantId, id })))?.getState();
+
+describe('relay: committed jobs reach BullMQ', () => {
+  it('adds a committed job to its queue under a deterministic id; it runs once as spa_app', async () => {
+    const tenantId = await newTenant();
+    const { seen, handler } = recordingHandler();
+    const processor = jobProcessor(
+      'media',
+      { 'media.download': { 1: handler } },
+      createJobLogger('silent'),
+    );
+    const worker = new Worker('media', processor, {
+      connection: { ...redisOptions(config.redis), maxRetriesPerRequest: null },
+      prefix: QUEUE_PREFIX,
+    });
+    const out = capture();
+    const publisher = new OutboxPublisher(connect, createRelayLogger('debug', out.destination));
+    try {
+      const jobId = await enqueueMedia(tenantId);
+      expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 1, published: 1 });
+      await vi.waitFor(async () => expect(await jobState(tenantId, jobId)).toBe('completed'), {
+        timeout: 10_000,
+      });
+      expect(relayJobId({ tenantId, id: jobId })).toBe(`${tenantId}_${jobId}`);
+      expect(seen).toEqual([{ tenant: tenantId, user: 'spa_app', job: expect.anything() }]);
+      expect(seen[0]?.job).toMatchObject({ tenantId, jobId });
+      expect((await outboxRow(tenantId, jobId))?.publishedAt).not.toBeNull();
+      const job = await media.getJob(relayJobId({ tenantId, id: jobId }));
+      // Retained 2 days (> the 1-day replay window), so a replay finds the job id.
+      expect(job?.opts).toMatchObject({
+        attempts: 8,
+        removeOnComplete: { age: 172_800 },
+        removeOnFail: { age: 172_800 },
+      });
+
+      // Replay of a completed job (a crash after Redis accepted it, before the mark): the retained
+      // job id adds nothing and the handler does not run again.
+      expect(await publisher.publish([await eventOf(tenantId, jobId)])).toEqual({
+        published: [jobId],
+        failed: false,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect((await media.getJob(relayJobId({ tenantId, id: jobId })))?.timestamp).toBe(
+        job?.timestamp,
+      );
+      expect(await jobState(tenantId, jobId)).toBe('completed');
+      expect(seen).toHaveLength(1);
+      // A second pass finds nothing pending.
+      expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 0, published: 0 });
+      expect(out.lines).toEqual([]);
+    } finally {
+      await worker.close();
+      await publisher.close();
+    }
+  }, 20_000);
+
+  it('enqueues the parsed envelope: ids written in upper case reach BullMQ and the handler lowercased', async () => {
+    const tenantId = await newTenant();
+    const id = uuidv7();
+    const messageId = uuidv7();
+    const upper = {
+      tenantId: tenantId.toUpperCase(),
+      type: 'media.download',
+      version: 1,
+      data: { messageId: messageId.toUpperCase() },
+      jobId: id.toUpperCase(),
+    };
+    await insertEvent(tenantId, 'queue.job', upper, { id });
+    jobIds.push(relayJobId({ tenantId, id }));
+    const seen: unknown[] = [];
+    const processor = jobProcessor(
+      'media',
+      { 'media.download': { 1: { handle: async (_tx, data) => void seen.push(data) } } },
+      createJobLogger('silent'),
+    );
+    const worker = new Worker('media', processor, {
+      connection: { ...redisOptions(config.redis), maxRetriesPerRequest: null },
+      prefix: QUEUE_PREFIX,
+    });
+    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
+    try {
+      expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 1, published: 1 });
+      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 10_000 });
+      expect(seen).toEqual([{ messageId }]);
+      expect((await media.getJob(relayJobId({ tenantId, id })))?.data).toEqual({
+        tenantId,
+        type: 'media.download',
+        version: 1,
+        data: { messageId },
+        jobId: id,
+      });
+    } finally {
+      await worker.close();
+      await publisher.close();
+    }
+  }, 20_000);
+
+  it('never relays a job whose transaction rolled back', async () => {
+    const tenantId = await newTenant();
+    let jobId = '';
+    await expect(
+      withTenant(tenantId, async (tx) => {
+        ({ jobId } = await enqueue(tx, {
+          tenantId,
+          type: 'media.download',
+          version: 1,
+          data: { messageId: uuidv7() },
+        }));
+        throw new Error('business rollback');
+      }),
+    ).rejects.toThrow('business rollback');
+    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
+    expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 0, published: 0 });
+    await publisher.close();
+    expect(await outboxRow(tenantId, jobId)).toBeUndefined();
+    expect(await media.getJob(relayJobId({ tenantId, id: jobId }))).toBeUndefined();
+  });
+
+  it('a replay between publication and marking keeps one job', async () => {
+    const tenantId = await newTenant();
+    const jobId = await enqueueMedia(tenantId);
+    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
+    // Published, then the process "crashed" before marking: the row is still pending.
+    await publisher.publish([await eventOf(tenantId, jobId)]);
+    expect((await outboxRow(tenantId, jobId))?.publishedAt).toBeNull();
+    const first = await media.getJob(relayJobId({ tenantId, id: jobId }));
+    expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 1, published: 1 });
+    await publisher.close();
+    expect((await outboxRow(tenantId, jobId))?.publishedAt).not.toBeNull();
+    const jobs = await media.getJobs(['waiting', 'prioritized', 'delayed', 'active', 'completed']);
+    expect(jobs.filter((j) => (j.data as { jobId?: string }).jobId === jobId)).toHaveLength(1);
+    expect((await media.getJob(relayJobId({ tenantId, id: jobId })))?.timestamp).toBe(
+      first?.timestamp,
+    );
+    await media.remove(relayJobId({ tenantId, id: jobId })); // no later worker may run it
+  });
+});
+
+describe('relay: refused events go to the dead letter (owner 1(a) on #99)', () => {
+  it('dead-letters unsupported versions, malformed or foreign jobs and bad types with ids and codes only, and marks them', async () => {
+    const tenantId = await newTenant();
+    const other = await newTenant();
+    const envelope = (id: string, tenant = tenantId) => ({
+      tenantId: tenant,
+      type: 'media.download',
+      version: 1,
+      data: { messageId: uuidv7() },
+      jobId: id,
+    });
+    const v2 = uuidv7();
+    const foreign = uuidv7();
+    const wrongId = uuidv7();
+    const badData = uuidv7();
+    const ids = [
+      await insertEvent(tenantId, 'queue.job', envelope(v2), { version: 2, id: v2 }),
+      await insertEvent(tenantId, 'queue.job', envelope(foreign, other), { id: foreign }),
+      await insertEvent(tenantId, 'queue.job', envelope(uuidv7()), { id: wrongId }),
+      await insertEvent(tenantId, 'queue.job', { ...envelope(uuidv7()), note: SECRET }),
+      await insertEvent(tenantId, 'chat.message_received', { tenantId: other, note: SECRET }),
+      await insertEvent(
+        tenantId,
+        'queue.job',
+        { ...envelope(badData), data: { messageId: SECRET } },
+        { id: badData },
+      ),
+    ];
+    deadEventIds.push(...ids);
+    const out = capture();
+    const publisher = new OutboxPublisher(connect, createRelayLogger('debug', out.destination));
+    expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 6, published: 6 });
+    // The outbox CHECK refuses such a type; the relay rechecks it before building a channel.
+    const badType = { ...(await eventOf(tenantId, ids[4]!)), eventType: `t:${other}:x` };
+    expect(await publisher.publish([badType])).toEqual({ published: [ids[4]], failed: false });
+    await publisher.close();
+    for (const id of ids) {
+      expect((await outboxRow(tenantId, id))?.publishedAt).not.toBeNull(); // = dead-lettered
+      expect(await media.getJob(relayJobId({ tenantId, id }))).toBeUndefined();
+    }
+    const codes = [
+      'RELAY_VERSION_UNSUPPORTED',
+      'RELAY_TENANT_MISMATCH',
+      'RELAY_JOB_INVALID',
+      'RELAY_JOB_INVALID',
+      'RELAY_TENANT_MISMATCH',
+      'RELAY_JOB_INVALID',
+    ];
+    const dead = await deadLetters(ids);
+    expect(dead.map((e) => e.fields)).toEqual([
+      ...ids.map((id, i) => ({
+        event_id: id,
+        tenant_id: tenantId,
+        event_type: i === 4 ? 'chat.message_received' : 'queue.job',
+        code: codes[i],
+        refused_at: expect.stringMatching(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/),
+      })),
+      expect.objectContaining({ event_id: ids[4], event_type: '', code: 'RELAY_TYPE_INVALID' }),
+    ]);
+    expect(JSON.stringify(dead)).not.toContain(SECRET);
+    expect(JSON.stringify(dead)).not.toContain(other);
+    // Indexed by event id: both entries of ids[4], in order.
+    expect(await redis.hget(OUTBOX_DEAD_INDEX, ids[4]!)).toBe(
+      dead
+        .filter((e) => e.fields.event_id === ids[4])
+        .map((e) => e.entryId)
+        .join(' '),
+    );
+    expect(out.lines.map((l) => [l.level, l.msg, l.code, l.eventId])).toEqual([
+      ...ids.map((id, i) => ['warn', 'relay.event_refused', codes[i], id]),
+      ['warn', 'relay.event_refused', 'RELAY_TYPE_INVALID', ids[4]],
+    ]);
+    expect(out.raw()).not.toContain(SECRET);
+    expect(out.raw()).not.toContain(other);
+    // Nothing left to claim: a refused event no longer holds up the oldest-first queue.
+    expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 0, published: 0 });
+  });
+
+  it('marks nothing when the dead-letter XADD fails', async () => {
+    const tenantId = await newTenant();
+    const id = await insertEvent(tenantId, 'queue.job', { note: SECRET }, { version: 2 });
+    const dead = new Redis({
+      host: config.redis.host,
+      port: 1,
+      lazyConnect: true,
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 0,
+      retryStrategy: () => null,
+    });
+    dead.on('error', () => undefined);
+    const out = capture();
+    const publisher = new OutboxPublisher(() => dead, createRelayLogger('debug', out.destination));
+    expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 1, published: 0 });
+    dead.disconnect();
+    expect((await outboxRow(tenantId, id))?.publishedAt).toBeNull();
+    expect(out.lines.filter((l) => l.msg !== 'redis.error').map((l) => [l.msg, l.code])).toEqual([
+      ['relay.event_failed', 'RELAY_REDIS_FAILED'],
+    ]);
+    expect(out.raw()).not.toContain(SECRET);
+  });
+
+  it('accepts what the outbox CHECK accepts: long types, tenant ids in any case', async () => {
+    const tenantId = await newTenant();
+    const longType = `a.${'b'.repeat(200)}`;
+    const ids = [
+      await insertEvent(tenantId, longType, {}),
+      await insertEvent(tenantId, 'chat.message_received', { tenantId: tenantId.toUpperCase() }),
+    ];
+    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
+    expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 2, published: 2 });
+    await publisher.close();
+    expect(await deadLetters(ids)).toEqual([]);
+  });
+
+  /** What an older build wrote: a dead-letter entry for `id`, indexed. */
+  async function oldDeadLetter(id: string): Promise<void> {
+    const entry = await redis.xadd(
+      OUTBOX_DEAD_LETTER,
+      '*',
+      'event_id',
+      id,
+      'code',
+      'RELAY_JOB_INVALID',
+    );
+    await redis.hset(OUTBOX_DEAD_INDEX, id, entry!);
+  }
+
+  it('make outbox-replay re-dispatches a dead-lettered event once it is accepted', async () => {
+    const tenantId = await newTenant();
+    const fixed = await enqueueMedia(tenantId);
+    const refused = await insertEvent(tenantId, 'queue.job', { note: SECRET }, { version: 2 });
+    const gone = uuidv7(); // a dead-letter entry whose row spa_relay cannot see
+    // An older build refused `fixed` (dead letter + mark); this build accepts it.
+    await relayBatch(100, async () => {
+      await oldDeadLetter(fixed);
+      return { published: [fixed] };
+    });
+    await oldDeadLetter(gone);
+    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
+    expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 1, published: 1 });
+    expect(await media.getJob(relayJobId({ tenantId, id: fixed }))).toBeUndefined();
+    // Dead-lettered, but its batch rolled back: still pending, so the loop's, not the replay's.
+    const pending = await insertEvent(tenantId, 'chat.message_received', {});
+    await oldDeadLetter(pending);
+    deadEventIds.push(fixed, refused, gone, pending);
+
+    const out = capture();
+    const replaying = new OutboxPublisher(connect, createRelayLogger('info', out.destination));
+    const notDead = uuidv7();
+    expect(await replaying.replay([fixed, refused, gone, notDead, pending])).toEqual(
+      new Map([
+        [fixed, 'REPLAYED'],
+        [refused, 'RELAY_VERSION_UNSUPPORTED'],
+        [gone, 'REPLAY_ROW_UNAVAILABLE'],
+        [notDead, 'REPLAY_NOT_DEAD'],
+        [pending, 'REPLAY_STILL_PENDING'],
+      ]),
+    );
+    const job = await media.getJob(relayJobId({ tenantId, id: fixed }));
+    expect(job?.data).toMatchObject({ tenantId, jobId: fixed, type: 'media.download' });
+    expect((await outboxRow(tenantId, pending))?.publishedAt).toBeNull();
+    // The replayed entry is gone (stream and index); the others stay for the operator.
+    const left = [refused, gone, pending];
+    expect((await deadLetters([fixed, ...left])).map((e) => e.fields.event_id).sort()).toEqual(
+      left.sort(),
+    );
+    expect(await redis.hget(OUTBOX_DEAD_INDEX, fixed)).toBeNull();
+    expect(out.lines.map((l) => [l.msg, l.code])).toEqual([
+      ['relay.replayed', 'REPLAYED'],
+      ['relay.replay_skipped', 'RELAY_VERSION_UNSUPPORTED'],
+      ['relay.replay_skipped', 'REPLAY_ROW_UNAVAILABLE'],
+      ['relay.replay_skipped', 'REPLAY_NOT_DEAD'],
+      ['relay.replay_skipped', 'REPLAY_STILL_PENDING'],
+    ]);
+    expect(out.raw()).not.toContain(SECRET);
+
+    // --forget removes the entries of a row it cannot (or need not) replay, without reading it.
+    expect(await replaying.replay([gone, refused], true)).toEqual(
+      new Map([
+        [gone, 'REPLAY_FORGOTTEN'],
+        [refused, 'REPLAY_FORGOTTEN'],
+      ]),
+    );
+    await replaying.close();
+    await publisher.close();
+    expect(await deadLetters([gone, refused])).toEqual([]);
+    expect(await redis.hmget(OUTBOX_DEAD_INDEX, gone, refused)).toEqual([null, null]);
+  });
+
+  it('replay reads only the requested entries, however long the stream', async () => {
+    const tenantId = await newTenant();
+    const fixed = await enqueueMedia(tenantId);
+    await relayBatch(100, async () => {
+      await oldDeadLetter(fixed);
+      return { published: [fixed] };
+    });
+    deadEventIds.push(fixed);
+    const filler = redis.pipeline();
+    for (let i = 0; i < 2_000; i += 1) filler.xadd(OUTBOX_DEAD_LETTER, '*', 'event_id', uuidv7());
+    const fillerIds = ((await filler.exec()) ?? []).map(([, id]) => id as string);
+    const conn = redis.duplicate();
+    const commands: string[] = [];
+    const send = conn.sendCommand.bind(conn);
+    vi.spyOn(conn, 'sendCommand').mockImplementation((command, stream) => {
+      commands.push(command.name.toLowerCase());
+      return send(command, stream);
+    });
+    const replaying = new OutboxPublisher(() => conn, createRelayLogger('silent'));
+    try {
+      expect(await replaying.replay([fixed])).toEqual(new Map([[fixed, 'REPLAYED']]));
+    } finally {
+      await replaying.close();
+      await redis.xdel(OUTBOX_DEAD_LETTER, ...fillerIds);
+    }
+    expect(commands.filter((c) => /^x(range|revrange|read|len)$/.test(c))).toEqual([]);
+    expect(commands).toContain('hget');
+    expect(await media.getJob(relayJobId({ tenantId, id: fixed }))).toBeDefined();
+  });
+
+  it('replay records a Redis failure for each id and carries on', async () => {
+    const ids = [uuidv7(), uuidv7()];
+    const dead = new Redis({
+      host: config.redis.host,
+      port: 1,
+      lazyConnect: true,
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 0,
+      retryStrategy: () => null,
+    });
+    const out = capture();
+    const replaying = new OutboxPublisher(() => dead, createRelayLogger('info', out.destination));
+    expect(await replaying.replay(ids)).toEqual(
+      new Map(ids.map((id) => [id, 'REPLAY_REDIS_FAILED'])),
+    );
+    await replaying.close();
+    const skipped = out.lines.filter((l) => l.msg === 'relay.replay_skipped');
+    expect(skipped.map((l) => [l.eventId, l.code])).toEqual(
+      ids.map((id) => [id, 'REPLAY_REDIS_FAILED']),
+    );
+    expect(skipped.every((l) => !('err' in l))).toBe(true);
+  });
+});
+
+describe('make outbox-replay (the script)', () => {
+  const run = promisify(execFile);
+  const script = (args: string[], env: Record<string, string | undefined>) =>
+    run(
+      process.execPath,
+      [
+        '--conditions=@spamkt/source',
+        '--import',
+        '@swc-node/register/esm-register',
+        'src/platform/outbox/replay.ts',
+        ...args,
+      ],
+      { cwd: fileURLToPath(new URL('../..', import.meta.url)), env: env as NodeJS.ProcessEnv },
+    ).then(
+      ({ stdout }) => ({ code: 0, stdout }),
+      (error: { code: number; stdout: string }) => ({ code: error.code, stdout: error.stdout }),
+    );
+  const lines = (stdout: string) =>
+    stdout
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const env = { ...process.env, NODE_ENV: undefined }; // production rules: no NODE_ENV at all
+
+  it('needs no NODE_ENV, prints codes only, a summary, and exits 1 unless all were replayed', async () => {
+    const id = uuidv7();
+    const { code, stdout } = await script([id], env);
+    expect(code).toBe(1);
+    expect(lines(stdout).map((l) => [l.msg, l.code])).toEqual([
+      ['relay.replay_skipped', 'REPLAY_NOT_DEAD'],
+      ['relay.replay_done', 'REPLAY_INCOMPLETE'],
+    ]);
+  }, 30_000);
+
+  it('reports a Redis failure per id without error text, and bad configuration or usage as code 2', async () => {
+    const id = uuidv7();
+    const down = await script([id], { ...env, REDIS_PORT: '1' });
+    expect(down.code).toBe(1);
+    expect(down.stdout).not.toMatch(/stack|message|at .*\.ts/);
+    expect(
+      lines(down.stdout)
+        .filter((l) => l.msg !== 'redis.error')
+        .map((l) => l.code),
+    ).toEqual(['REPLAY_REDIS_FAILED', 'REPLAY_INCOMPLETE']);
+    const config = await script([id], { ...env, REDIS_HOST: undefined, NODE_ENV: 'development' });
+    expect([config.code, lines(config.stdout).map((l) => l.code)]).toEqual([
+      2,
+      ['REPLAY_CONFIG_INVALID'],
+    ]);
+    const usage = await script(['--forget', 'not-a-uuid'], env);
+    expect([usage.code, lines(usage.stdout).map((l) => l.code)]).toEqual([2, ['REPLAY_USAGE']]);
+  }, 60_000);
+});
+
+describe('relay: send jobs (invariant 6)', () => {
+  it('runs a manual send before earlier campaign sends, and never retries a send', async () => {
+    const tenantId = await newTenant();
+    const account = uuidv7();
+    const name = sendQueueName(account);
+    const send = (priority: string) => {
+      const id = uuidv7();
+      const data = { messageId: uuidv7(), priority };
+      const job = { tenantId, type: 'message.send', version: 1, channelAccountId: account, data };
+      return insertEvent(tenantId, 'queue.job', { ...job, jobId: id }, { id });
+    };
+    const ids = [
+      await send('campaign'),
+      await send('campaign'),
+      await send('reminder'),
+      await send('manual'),
+    ];
+    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
+    expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 4, published: 4 });
+    await publisher.close();
+    const queue = new Queue(name, { connection: redisOptions(config.redis), prefix: QUEUE_PREFIX });
+    const order: string[] = [];
+    const worker = new Worker(
+      name,
+      async (job) => {
+        order.push((job.data as { data: { priority: string } }).data.priority);
+        throw new Error('ambiguous send'); // a failed send is reconciled (S0-10g), never resent
+      },
+      {
+        connection: { ...redisOptions(config.redis), maxRetriesPerRequest: null },
+        prefix: QUEUE_PREFIX,
+        concurrency: 1,
+      },
+    );
+    try {
+      await vi.waitFor(() => expect(order).toHaveLength(4), { timeout: 10_000 });
+      expect(order).toEqual(['manual', 'reminder', 'campaign', 'campaign']);
+      for (const id of ids) {
+        const job = await queue.getJob(relayJobId({ tenantId, id }));
+        await vi.waitFor(async () => expect(await job?.getState()).toBe('failed'));
+        expect(job?.opts).toMatchObject({
+          attempts: 1,
+          removeOnComplete: { age: 172_800 },
+          removeOnFail: { age: 172_800 },
+        });
+        expect(job?.attemptsMade).toBe(1);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(order).toHaveLength(4); // no retry
+    } finally {
+      await worker.close();
+      await Promise.allSettled(ids.map((id) => queue.remove(relayJobId({ tenantId, id }))));
+      await queue.close();
+    }
+  }, 20_000);
+});
+
+describe('relay: the loop', () => {
+  /** A stand-in publisher: confirms nothing, so every row stays pending and is claimed again. */
+  const stub = (publish: (events: readonly OutboxEvent[], signal?: AbortSignal) => unknown) =>
+    ({ publish }) as unknown as OutboxPublisher;
+
+  it('treats a batch as full by its claimed count, not its published count', async () => {
+    const tenantId = await newTenant();
+    await insertEvent(tenantId, 'chat.message_received', {});
+    await insertEvent(tenantId, 'chat.message_received', {});
+    let calls = 0;
+    const publisher = stub(async () => {
+      calls += 1;
+      return { published: [], failed: false };
+    });
+    const loop = new OutboxRelayLoop(publisher, createRelayLogger('silent'), {
+      batchSize: 2,
+      idleMs: 60_000,
+    });
+    loop.start();
+    await vi.waitFor(() => expect(calls).toBeGreaterThan(2));
+    await loop.stop();
+  });
+
+  it('restarts after stop()', async () => {
+    const tenantId = await newTenant();
+    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
+    const loop = new OutboxRelayLoop(publisher, createRelayLogger('silent'), { idleMs: 10 });
+    loop.start();
+    await loop.stop();
+    loop.start();
+    loop.start(); // idempotent while running
+    const id = await insertEvent(tenantId, 'chat.message_received', {});
+    await vi.waitFor(async () =>
+      expect((await outboxRow(tenantId, id))?.publishedAt).not.toBeNull(),
+    );
+    await loop.stop();
+    await loop.stop(); // idempotent
+    const later = await insertEvent(tenantId, 'chat.message_received', {});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await outboxRow(tenantId, later))?.publishedAt).toBeNull(); // stopped
+    await publisher.close();
+  });
+
+  it('aborts a publish that timed out and waits for it before the next batch', async () => {
+    const tenantId = await newTenant();
+    await insertEvent(tenantId, 'chat.message_received', {});
+    let active = 0;
+    let overlap = false;
+    const aborted: boolean[] = [];
+    const publisher = stub(async (_events, signal) => {
+      overlap ||= active > 0;
+      active += 1;
+      await new Promise((resolve) => signal?.addEventListener('abort', resolve, { once: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300)); // still busy after the abort
+      aborted.push(signal?.aborted ?? false);
+      active -= 1;
+      return { published: [], failed: true };
+    });
+    const out = capture();
+    const loop = new OutboxRelayLoop(publisher, createRelayLogger('debug', out.destination), {
+      backoffMs: [1, 1],
+    });
+    loop.start();
+    await vi.waitFor(() => expect(aborted).toHaveLength(2), {
+      timeout: 3 * RELAY_PUBLISH_TIMEOUT_MS,
+    });
+    await loop.stop();
+    expect(overlap).toBe(false);
+    expect(aborted.length).toBeGreaterThanOrEqual(2); // a third batch may start before stop()
+    expect(aborted.every(Boolean)).toBe(true);
+    expect(out.lines.filter((l) => l.code === 'RELAY_PUBLISH_TIMEOUT').length).toBeGreaterThan(0);
+  }, 40_000);
+
+  it('resets a connection whose add never settles: stop() stays bounded, the next run delivers', async () => {
+    const tenantId = await newTenant();
+    const jobId = await enqueueMedia(tenantId);
+    // A "Redis" that accepts the connection and never answers: BullMQ's add never settles.
+    const sockets: Socket[] = [];
+    const silent = createServer((socket) => void sockets.push(socket));
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+    const port = (silent.address() as { port: number }).port;
+    const opened: Redis[] = [];
+    const publisher = new OutboxPublisher(() => {
+      const conn = opened.length === 0 ? new Redis({ host: '127.0.0.1', port }) : connect();
+      opened.push(conn);
+      return conn;
+    }, createRelayLogger('silent'));
+    const out = capture();
+    const logger = createRelayLogger('debug', out.destination);
+    const loop = new OutboxRelayLoop(publisher, logger, { graceMs: 200, backoffMs: [1, 1] });
+    try {
+      loop.start();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      const stopping = Date.now();
+      await loop.stop();
+      expect(Date.now() - stopping).toBeLessThan(RELAY_PUBLISH_TIMEOUT_MS + 3_000);
+      expect(out.lines.map((l) => [l.msg, l.code])).toEqual([
+        ['relay.batch_failed', 'RELAY_PUBLISH_TIMEOUT'],
+        ['relay.publisher_reset', 'RELAY_PUBLISH_STUCK'],
+      ]);
+      expect(out.lines[1]).not.toHaveProperty('err');
+      await vi.waitFor(() => expect(opened[0]?.status).toBe('end')); // the stuck one is destroyed
+      expect((await outboxRow(tenantId, jobId))?.publishedAt).toBeNull(); // rolled back
+      // Started again: a new connection, the job delivered once, nothing more on the old one.
+      loop.start();
+      await vi.waitFor(async () =>
+        expect((await outboxRow(tenantId, jobId))?.publishedAt).not.toBeNull(),
+      );
+      await loop.stop();
+      expect(opened).toHaveLength(2);
+      expect(sockets).toHaveLength(1);
+      expect(await jobState(tenantId, jobId)).toBeDefined();
+    } finally {
+      await loop.stop();
+      await publisher.close();
+      for (const socket of sockets) socket.destroy();
+      silent.close();
+    }
+  }, 30_000);
+
+  it('publishes nothing once aborted or closed, and opens no queue after close()', async () => {
+    const tenantId = await newTenant();
+    const jobId = await enqueueMedia(tenantId);
+    const event = await eventOf(tenantId, jobId);
+    const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
+    const result = await publisher.publish([event], AbortSignal.abort());
+    expect(result).toEqual({ published: [], failed: true });
+    await publisher.close();
+    expect(await publisher.publish([event])).toEqual({ published: [], failed: true });
+    expect(await media.getJob(relayJobId({ tenantId, id: jobId }))).toBeUndefined();
+  });
+});
+
+describe('relay: other events go to tenant pub/sub', () => {
+  it('publishes on t:<tenant>:<type> with the envelope, audit events included, and marks them', async () => {
+    const tenantId = await newTenant();
+    const other = await newTenant();
+    const received: { channel: string; message: Record<string, unknown> }[] = [];
+    const onMessage = (_pattern: string, channel: string, message: string) =>
+      received.push({ channel, message: JSON.parse(message) as Record<string, unknown> });
+    subscriber.on('pmessage', onMessage);
+    await subscriber.psubscribe(`t:${tenantId}:*`, `t:${other}:*`);
+    try {
+      const thingId = uuidv7();
+      const id = await insertEvent(tenantId, 'chat.message_received', { thingId });
+      const audit = await new AuditWriter().recordStandalone(tenantId, {
+        action: 'auth.login_failed',
+        actor: { kind: 'anonymous' },
+      });
+      const audits = () =>
+        withTenant(tenantId, async (tx) => (await tx.select().from(schema.auditLogs)).length);
+      expect(await audits()).toBe(1);
+
+      const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
+      expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 2, published: 2 });
+      await publisher.close();
+      await vi.waitFor(() => expect(received).toHaveLength(2));
+      expect(received).toEqual([
+        {
+          channel: eventChannel(tenantId, 'chat.message_received'),
+          message: {
+            eventId: id,
+            tenantId,
+            type: 'chat.message_received',
+            version: 1,
+            data: { thingId },
+          },
+        },
+        {
+          channel: `t:${tenantId}:audit.auth.login_failed`,
+          message: expect.objectContaining({
+            eventId: audit.id,
+            tenantId,
+            type: 'audit.auth.login_failed',
+            version: 1,
+          }),
+        },
+      ]);
+      expect(received.some((r) => r.channel.includes(other))).toBe(false);
+      expect((await outboxRow(tenantId, id))?.publishedAt).not.toBeNull();
+      expect((await outboxRow(tenantId, audit.id))?.publishedAt).not.toBeNull();
+      expect(await audits()).toBe(1); // the relay never writes audit_logs
+      // A second pass publishes nothing more.
+      expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 0, published: 0 });
+    } finally {
+      await subscriber.punsubscribe();
+      subscriber.off('pmessage', onMessage);
+    }
+  });
+
+  it('leaves events pending when Redis fails, and the loop backs off without logging payloads', async () => {
+    const tenantId = await newTenant();
+    const first = await insertEvent(tenantId, 'chat.message_received', { note: SECRET });
+    const second = await insertEvent(tenantId, 'chat.message_received', { note: SECRET });
+    const dead = new Redis({
+      host: config.redis.host,
+      port: 1,
+      lazyConnect: true,
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 0,
+      retryStrategy: () => null,
+    });
+    dead.on('error', () => undefined); // the worker's connection logs these (redis.error)
+    const out = capture();
+    const logger = createRelayLogger('debug', out.destination);
+    const publisher = new OutboxPublisher(() => dead, logger);
+    expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 2, published: 0 });
+    const loop = new OutboxRelayLoop(publisher, logger, { idleMs: 10, backoffMs: [20, 40] });
+    loop.start();
+    await vi.waitFor(() =>
+      expect(out.lines.filter((l) => l.msg === 'relay.event_failed').length).toBeGreaterThan(3),
+    );
+    await loop.stop();
+    dead.disconnect();
+    for (const id of [first, second]) {
+      expect((await outboxRow(tenantId, id))?.publishedAt).toBeNull();
+    }
+    // One failure per batch: the first event fails, the second is not tried.
+    const failed = out.lines.filter((l) => l.msg === 'relay.event_failed');
+    expect(failed.every((l) => l.eventId === first && l.code === 'RELAY_REDIS_FAILED')).toBe(true);
+    expect(failed[0]).toMatchObject({ level: 'error', tenantId, err: expect.any(Object) });
+    expect(out.raw()).not.toContain(SECRET);
+
+    // Redis back: the same events are delivered and marked.
+    const working = new OutboxPublisher(connect, logger);
+    expect(await relayBatch(100, working.publish)).toEqual({ claimed: 2, published: 2 });
+    await working.close();
+  });
+});

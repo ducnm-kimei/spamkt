@@ -78,7 +78,10 @@ const request = (tenantId: string, data: Record<string, unknown> = { messageId: 
   version: 1,
   data,
 });
-const sendRequest = (tenantId: string) => ({ ...request(tenantId), type: 'message.send' as const });
+const sendRequest = (tenantId: string) => ({
+  ...request(tenantId, { messageId: uuidv7(), priority: 'manual' }),
+  type: 'message.send' as const,
+});
 /** A send job's envelope as the relay (or an attacker) would put it in BullMQ. */
 const sendEnvelope = (tenantId: string, channelAccountId: string) => ({
   ...sendRequest(tenantId),
@@ -152,19 +155,19 @@ describe('job catalogue and schemas (@spamkt/shared)', () => {
     const jobId = uuidv7();
     const upper = {
       ...sendRequest(tenantId.toUpperCase()),
-      data: { messageId: messageId.toUpperCase() },
+      data: { messageId: messageId.toUpperCase(), priority: 'manual' },
       channelAccountId: account.toUpperCase(),
       jobId: jobId.toUpperCase(),
     };
     expect(jobEnvelopeSchema.parse(upper)).toEqual({
       ...sendRequest(tenantId),
-      data: { messageId: messageId.toUpperCase() }, // the envelope checks data shape only
+      data: { messageId: messageId.toUpperCase(), priority: 'manual' }, // data shape only
       channelAccountId: account,
       jobId,
     });
     const upperRequest: Record<string, unknown> = { ...upper };
     delete upperRequest.jobId;
-    expect(jobRequestSchema.parse(upperRequest).data).toEqual({ messageId });
+    expect(jobRequestSchema.parse(upperRequest).data).toEqual({ messageId, priority: 'manual' });
   });
 
   it.each([
@@ -189,7 +192,20 @@ describe('job catalogue and schemas (@spamkt/shared)', () => {
     ['a non-UUID id', request(uuidv7(), { messageId: SECRET })],
     ['missing data fields', request(uuidv7(), {})],
     ['data of another type', request(uuidv7(), { campaignId: uuidv7() })],
-  ])('rejects a request with %s', (_, value) => {
+    // Invariant 6: a send job names its priority from a closed set.
+    ...['', 'urgent', 'MANUAL', 1].map((priority) => [
+      `a send priority of ${JSON.stringify(priority)}`,
+      {
+        ...sendRequest(uuidv7()),
+        channelAccountId: randomUUID(),
+        data: { messageId: uuidv7(), priority },
+      },
+    ]),
+    [
+      'a send job without its priority',
+      { ...sendRequest(uuidv7()), channelAccountId: randomUUID(), data: { messageId: uuidv7() } },
+    ],
+  ] as [string, unknown][])('rejects a request with %s', (_, value) => {
     expect(jobRequestSchema.safeParse(value).success).toBe(false);
   });
 
@@ -269,7 +285,7 @@ describe('enqueue(tx, job)', () => {
       const ref = await verifyAccount(tx, account.toUpperCase(), ownsAccount);
       const upper = {
         ...sendRequest(tenantId.toUpperCase()),
-        data: { messageId: messageId.toUpperCase() },
+        data: { messageId: messageId.toUpperCase(), priority: 'manual' },
       };
       return enqueue(tx, upper, ref);
     });
@@ -277,7 +293,7 @@ describe('enqueue(tx, job)', () => {
     expect(row?.tenantId).toBe(tenantId);
     expect(row?.payload).toEqual({
       ...sendRequest(tenantId),
-      data: { messageId },
+      data: { messageId, priority: 'manual' },
       channelAccountId: account,
       jobId,
     });

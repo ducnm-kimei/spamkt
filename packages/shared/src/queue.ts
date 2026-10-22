@@ -37,10 +37,18 @@ export const JOB_CATALOGUE = {
   'push.deliver': { queue: 'push', data: { 1: jobData({ messageId: uuid }) } },
   'campaign.dispatch': { queue: 'campaign', data: { 1: jobData({ campaignId: uuid }) } },
   'reminder.appointment': { queue: 'reminder', data: { 1: jobData({ appointmentId: uuid }) } },
-  'message.send': { queue: 'send', data: { 1: jobData({ messageId: uuid }) } },
+  'message.send': {
+    queue: 'send',
+    data: { 1: jobData({ messageId: uuid, priority: z.enum(['manual', 'reminder', 'campaign']) }) },
+  },
 } as const satisfies Record<string, { queue: QueueKind; data: Record<number, z.ZodType> }>;
 export type JobType = keyof typeof JOB_CATALOGUE;
 export const JOB_TYPES = Object.keys(JOB_CATALOGUE) as [JobType, ...JobType[]];
+
+/** BullMQ priority of a send job by its data.priority (1 runs first): staff chat before
+ * appointment reminders before campaigns (CLAUDE.md invariant 6, zalo-channel skill). */
+export const SEND_PRIORITY = { manual: 1, reminder: 2, campaign: 3 } as const;
+export type SendPriority = keyof typeof SEND_PRIORITY;
 
 /** The data schema of (type, version); undefined for a version this build does not know. */
 export function jobDataSchema(type: JobType, version: number): z.ZodType | undefined {
