@@ -1052,21 +1052,42 @@ describe('EventStreamWriter backpressure and shutdown', () => {
   });
 });
 
-/** Injected admission timers: `fire(i)` runs the i-th one; `active` counts uncancelled ones. */
+/** Injected admission timers on their own fake time: `advance` fires what falls due, in order. */
 function fakeTimers() {
-  const all: { fire: () => void; ms: number }[] = [];
-  const active = new Set<number>();
+  let now = 0;
+  const steps: number[] = [];
+  const pending = new Map<number, { fire: () => void; due: number }>();
+  let cancelThrows = false;
   const timer = (fire: () => void, ms: number) => {
-    const i = all.push({ fire, ms }) - 1;
-    active.add(i);
-    return () => active.delete(i);
+    const i = steps.push(ms) - 1;
+    pending.set(i, { fire, due: now + ms });
+    return () => {
+      pending.delete(i);
+      if (cancelThrows) throw new Error('cancel failed');
+    };
   };
-  const fire = (i: number) => {
-    active.delete(i);
-    all[i]!.fire();
+  const advance = (ms: number) => {
+    const until = now + ms;
+    for (;;) {
+      const due = [...pending].filter(([, t]) => t.due <= until);
+      const next = due.sort((x, y) => x[1].due - y[1].due)[0];
+      if (!next) break;
+      pending.delete(next[0]);
+      now = next[1].due;
+      next[1].fire();
+    }
+    now = until;
   };
-  return { timer, all, active, fire };
+  return {
+    timer,
+    steps,
+    advance,
+    active: () => pending.size,
+    throwOnCancel: () => (cancelThrows = true),
+  };
 }
+
+const STALL_MS = 30_000 + 10_000 + 2000 + 10_000; // entry worst case + margin, by default
 
 function admissionSetup(options: StreamWriterOptions = {}) {
   const timers = fakeTimers();
@@ -1108,11 +1129,11 @@ describe('EventStreamWriter admission', () => {
     expect(fake.calls).toBe(2); // no duplicate enqueue, no refused probe
     expect(payloads()).toEqual(['{"n":1}', '{"n":2}']);
     expect(writer.admissionWaiters).toBe(0);
-    expect(timers.active.size).toBe(0);
+    expect(timers.active()).toBe(0);
   });
 
-  it('admits waiters in FIFO order and keeps one deadline per waiter', async () => {
-    const { fake, writer, timers, payloads } = admissionSetup({ admissionTimeoutMs: 700 });
+  it('admits waiters in FIFO order', async () => {
+    const { fake, writer, timers, payloads } = admissionSetup();
     fake.block();
     const first = writer.appendRaw({ n: 0 });
     const order: number[] = [];
@@ -1122,15 +1143,14 @@ describe('EventStreamWriter admission', () => {
         return writer.appendRaw({ n });
       }),
     );
-    expect(timers.all.map((t) => t.ms)).toEqual([700, 700, 700]);
+    expect(timers.steps).toEqual([STALL_MS]); // one stall timer for all waiters
     fake.release();
     await first;
     const written = await Promise.all(admitted);
     await Promise.all(written.map((a) => a.written));
     expect(order).toEqual([1, 2, 3]);
     expect(payloads()).toEqual(['{"n":0}', '{"n":1}', '{"n":2}', '{"n":3}']);
-    expect(timers.all).toHaveLength(3); // progress never re-arms a deadline
-    expect(timers.active.size).toBe(0);
+    expect(timers.active()).toBe(0);
   });
 
   it('wakes the oldest waiter in the same turn, before any later producer can take its slot', async () => {
@@ -1181,6 +1201,36 @@ describe('EventStreamWriter admission', () => {
     expect(payloads()).toEqual(['{"n":0}', '{"n":1}']);
   });
 
+  it('rejects an async or double-appending producer with invalid_admission (not sticky)', async () => {
+    const { fake, writer, payloads } = admissionSetup({ maxPending: 2 });
+    fake.block();
+    const first = writer.appendRaw({ n: 0 });
+    let late: Promise<StreamEntryRef> | undefined;
+    const asyncProducer = writer.admit(async () => {
+      await Promise.resolve();
+      late = writer.appendRaw({ n: 'late' });
+      return late;
+    });
+    const filler = writer.appendRaw({ n: 1 }); // the queue is full again
+    expect((await rejection(asyncProducer)).code).toBe('invalid_admission');
+    await new Promise((resolve) => setImmediate(resolve)); // let the producer's late append run
+    expect((await rejection(late!)).code).toBe('backpressure');
+
+    const twice = writer.admit(() => {
+      void writer.appendRaw({ n: 'x' });
+      return writer.appendRaw({ n: 'y' });
+    });
+    const next = writer.admit(() => writer.appendRaw({ n: 2 }));
+    fake.release();
+    await Promise.all([first, filler]);
+    expect((await rejection(twice)).code).toBe('invalid_admission');
+    await (
+      await next
+    ).written; // the slot went on to the next waiter
+    expect(payloads()).toEqual(['{"n":0}', '{"n":1}', '{"n":"x"}', '{"n":2}']);
+    expect(writer.accepting).toBe(true);
+  });
+
   it('fails sticky with admission_overflow beyond maxAdmissionWaiters; accepted writes finish', async () => {
     const { fake, writer, timers, payloads } = admissionSetup({ maxAdmissionWaiters: 2 });
     fake.block();
@@ -1192,7 +1242,7 @@ describe('EventStreamWriter admission', () => {
       expect((await rejection(p)).code).toBe('admission_overflow');
     }
     expect(writer.admissionWaiters).toBe(0);
-    expect(timers.active.size).toBe(0);
+    expect(timers.active()).toBe(0);
     expect((await rejection(writer.admit(produce))).code).toBe('admission_overflow');
     expect((await rejection(writer.appendRaw({}))).code).toBe('admission_overflow');
 
@@ -1202,18 +1252,20 @@ describe('EventStreamWriter admission', () => {
     expect(payloads()).toEqual(['{"n":0}']);
   });
 
-  it('fails sticky with admission_timeout at the deadline and removes waiters and timers', async () => {
-    const { fake, writer, timers, payloads } = admissionSetup({ admissionTimeoutMs: 500 });
+  it('fails sticky with admission_timeout when no append completes for the stall bound', async () => {
+    const { fake, writer, timers, payloads } = admissionSetup();
     fake.block();
     const first = writer.appendRaw({ n: 0 });
     const produce = vi.fn(() => writer.appendRaw({}));
     const a = writer.admit(produce);
     const b = writer.admit(produce);
-    timers.fire(0);
+    timers.advance(STALL_MS - 1);
+    expect(writer.admissionWaiters).toBe(2);
+    timers.advance(1);
     expect((await rejection(a)).code).toBe('admission_timeout');
     expect((await rejection(b)).code).toBe('admission_timeout');
     expect(writer.admissionWaiters).toBe(0);
-    expect(timers.active.size).toBe(0);
+    expect(timers.active()).toBe(0);
     expect((await rejection(writer.admit(produce))).code).toBe('admission_timeout');
 
     fake.release();
@@ -1221,6 +1273,88 @@ describe('EventStreamWriter admission', () => {
     await writer.close();
     expect(produce).not.toHaveBeenCalled();
     expect(payloads()).toEqual(['{"n":0}']);
+  });
+
+  it('lets 16 waiters through a slow but moving Redis (6 s per entry, 102 s in total)', async () => {
+    const timers = fakeTimers();
+    const fake = new FakeStream();
+    const slow: StreamClient = {
+      xadd: async (key, fields) => {
+        await Promise.resolve();
+        timers.advance(6000);
+        return fake.xadd(key, fields);
+      },
+    };
+    const writer = new EventStreamWriter(slow, scope, { maxPending: 1, timer: timers.timer });
+    const first = writer.appendRaw({ n: 0 });
+    const admitted = Array.from({ length: 16 }, (_, i) =>
+      writer.admit(() => writer.appendRaw({ n: i + 1 })),
+    );
+    await first;
+    for (const a of admitted) await (await a).written;
+    expect(fake.entries).toHaveLength(17);
+    expect(writer.accepting).toBe(true);
+    expect(timers.active()).toBe(0);
+  });
+
+  it('chains the stall timer beyond 2^31-1 ms instead of firing early', async () => {
+    const max = 2 ** 31 - 1;
+    const { fake, writer, timers } = admissionSetup({ readyTimeoutMs: max, retryDeadlineMs: max });
+    fake.block();
+    const first = writer.appendRaw({});
+    const waiting = writer.admit(() => writer.appendRaw({}));
+    timers.advance(max);
+    expect(writer.admissionWaiters).toBe(1);
+    timers.advance(max + 2000 + 10_000);
+    expect((await rejection(waiting)).code).toBe('admission_timeout');
+    expect(timers.steps).toEqual([max, max, 12_000]);
+    fake.release();
+    await first;
+  });
+
+  it('settles waiters and keeps a successful XADD successful when cancel() throws', async () => {
+    const { fake, writer, timers, payloads } = admissionSetup();
+    timers.throwOnCancel();
+    fake.block();
+    const first = writer.appendRaw({ n: 0 });
+    const a = writer.admit(() => writer.appendRaw({ n: 1 }));
+    fake.release();
+    await first;
+    await (
+      await a
+    ).written;
+    expect(payloads()).toEqual(['{"n":0}', '{"n":1}']);
+    expect(writer.accepting).toBe(true);
+
+    fake.block();
+    const second = writer.appendRaw({ n: 2 });
+    const waiting = [
+      writer.admit(() => writer.appendRaw({})),
+      writer.admit(() => writer.appendRaw({})),
+    ];
+    const closing = writer.close();
+    for (const p of waiting) expect((await rejection(p)).code).toBe('closed');
+    fake.release();
+    await Promise.all([closing, second]);
+  });
+
+  it('marks written as observed: unawaited failed writes raise no unhandledRejection', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const { fake, writer } = admissionSetup({ maxPending: 2, retryDeadlineMs: 500 });
+      fake.fail(100);
+      const a = await writer.admit(() => writer.appendRaw({ n: 1 }));
+      const b = await writer.admit(() => writer.appendRaw({ n: 2 }));
+      await writer.close();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect((await rejection(a.written)).code).toBe('unavailable');
+      expect((await rejection(b.written)).code).toBe('unavailable');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 
   it('close() rejects waiting admissions with closed and settles accepted writes', async () => {
@@ -1231,7 +1365,7 @@ describe('EventStreamWriter admission', () => {
     const waiting = writer.admit(produce);
     const closing = writer.close();
     expect((await rejection(waiting)).code).toBe('closed');
-    expect(timers.active.size).toBe(0);
+    expect(timers.active()).toBe(0);
     expect((await rejection(writer.admit(produce))).code).toBe('closed');
     fake.release();
     await Promise.all([closing, first]);
@@ -1247,7 +1381,7 @@ describe('EventStreamWriter admission', () => {
     const waiting = [writer.admit(produce), writer.admit(produce)];
     for (const p of [...queued, ...waiting]) expect((await rejection(p)).code).toBe('unavailable');
     expect(writer.admissionWaiters).toBe(0);
-    expect(timers.active.size).toBe(0);
+    expect(timers.active()).toBe(0);
     expect(produce).not.toHaveBeenCalled();
     expect((await rejection(writer.admit(produce))).code).toBe('unavailable');
   });
@@ -1262,7 +1396,7 @@ describe('EventStreamWriter admission', () => {
     await first;
     expect((await rejection((await foreign).written)).code).toBe('scope_mismatch');
     expect((await rejection(after)).code).toBe('scope_mismatch');
-    expect(timers.active.size).toBe(0);
+    expect(timers.active()).toBe(0);
     expect(fake.entries).toHaveLength(1);
   });
 
@@ -1300,6 +1434,16 @@ describe('EventStreamWriter admission', () => {
       DEAD_LETTER_STREAM,
     ]);
   });
+
+  it('requires admissionTimeoutMs above one entry worst case', () => {
+    const make = (o: StreamWriterOptions) => () =>
+      new EventStreamWriter(new FakeStream(), scope, o);
+    expect(make({ admissionTimeoutMs: 42_000 })).toThrow(RangeError);
+    expect(make({ admissionTimeoutMs: 42_001 })).not.toThrow();
+    expect(make({ readyTimeoutMs: 60_000, admissionTimeoutMs: 60_000 })).toThrow(RangeError);
+    expect(make({ commandTimeoutMs: 5000, admissionTimeoutMs: 43_000 })).toThrow(RangeError);
+    expect(make({ readyTimeoutMs: 60_000 })).not.toThrow(); // the default follows the worst case
+  });
 });
 
 describe('EventStreamWriter configuration', () => {
@@ -1315,12 +1459,14 @@ describe('EventStreamWriter configuration', () => {
     'maxPending',
     'maxAdmissionWaiters',
     'admissionTimeoutMs',
+    'commandTimeoutMs',
     'retryDeadlineMs',
     'readyTimeoutMs',
     'baseDelayMs',
     'maxDelayMs',
   ] as const)('rejects a non-positive, fractional or too large %s', (name) => {
-    const tooLarge = name === 'maxPending' || name === 'maxAdmissionWaiters' ? 2 ** 53 : 2 ** 31;
+    const unbounded: string[] = ['maxPending', 'maxAdmissionWaiters', 'admissionTimeoutMs'];
+    const tooLarge = unbounded.includes(name) ? 2 ** 53 : 2 ** 31;
     for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, tooLarge]) {
       expect(() => new EventStreamWriter(new FakeStream(), scope, { [name]: value })).toThrow(
         RangeError,
