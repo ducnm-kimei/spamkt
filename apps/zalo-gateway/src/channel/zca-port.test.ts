@@ -1,0 +1,346 @@
+// The zca-js port against a fake SDK: no network, no real Zalo (invariant 10).
+import { EventEmitter } from 'node:events';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { AUXILIARY_EVENTS } from './ingest-types.js';
+import {
+  QR_EVENT,
+  SDK_OPTIONS,
+  ZCA_QR_TTL_MS,
+  ZcaPort,
+  ZcaPortError,
+  type QrEvent,
+  type ZcaApi,
+  type ZcaClient,
+  type ZcaPortEvent,
+} from './zca-port.js';
+
+const SECRET = 'cookie=zpw_sek_SECRET display_name=Chị Lan';
+const CREDS = { imei: 'imei-1', userAgent: 'UA/1', cookie: [{ key: 'zpw_sek', value: 'x' }] };
+const NOW = Date.parse('2026-10-22T03:00:00.000Z');
+
+class FakeListener extends EventEmitter {
+  start = vi.fn();
+  stop = vi.fn();
+  requestOldMessages = vi.fn();
+}
+
+function setup(overrides: Partial<ZcaClient> = {}) {
+  const listener = new FakeListener();
+  const api: ZcaApi = {
+    listener,
+    sendMessage: vi.fn(async () => ({ message: { msgId: 7_000_000_001 } })),
+  };
+  let qrCallback: ((event: QrEvent) => unknown) | undefined;
+  const qrDone = Promise.withResolvers<ZcaApi>();
+  const client: ZcaClient = {
+    login: vi.fn(async () => api),
+    loginQR: vi.fn((_options, callback) => {
+      qrCallback = callback;
+      return qrDone.promise;
+    }),
+    ...overrides,
+  };
+  const sdk = vi.fn(() => client);
+  const events: ZcaPortEvent[] = [];
+  const inputs = {
+    message: vi.fn(),
+    undo: vi.fn(),
+    history: vi.fn(),
+    auxiliary: vi.fn(),
+  };
+  const port = new ZcaPort({ sdk, inputs, onEvent: (e) => events.push(e), now: () => NOW });
+  const qr = (event: QrEvent) => qrCallback!(event);
+  return { port, sdk, client, api, listener, events, inputs, qr, qrDone };
+}
+
+async function started() {
+  const s = setup();
+  await s.port.loginSaved(CREDS);
+  s.port.start();
+  return s;
+}
+
+const codeOf = async (p: Promise<unknown> | (() => unknown)) => {
+  try {
+    await (typeof p === 'function' ? p() : p);
+  } catch (err) {
+    expect(err).toBeInstanceOf(ZcaPortError);
+    expect(String((err as Error).message)).not.toContain('SECRET');
+    return (err as ZcaPortError).code;
+  }
+  throw new Error('expected a ZcaPortError');
+};
+
+describe('ZcaPort login', () => {
+  it('builds the SDK with selfListen on, logging and update checks off', () => {
+    const { sdk } = setup();
+    expect(sdk).toHaveBeenCalledWith({ selfListen: true, checkUpdate: false, logging: false });
+    expect(SDK_OPTIONS).toEqual({ selfListen: true, checkUpdate: false, logging: false });
+  });
+
+  it('logs in with valid saved credentials', async () => {
+    const { port, client } = setup();
+    await port.loginSaved(CREDS);
+    expect(client.login).toHaveBeenCalledWith(CREDS);
+  });
+
+  it('never sends malformed saved credentials to the SDK', async () => {
+    const { port, client } = setup();
+    const bad = { ...CREDS, imei: '' };
+    expect(await codeOf(port.loginSaved(bad))).toBe('invalid_credentials');
+    expect(client.login).not.toHaveBeenCalled();
+  });
+
+  it('maps an SDK login failure to a stable code without its text', async () => {
+    const { port } = setup({ login: vi.fn(async () => Promise.reject(new Error(SECRET))) });
+    expect(await codeOf(port.loginSaved(CREDS))).toBe('login_failed');
+    // a failed saved login leaves the port free for a QR login
+    expect(await codeOf(port.requestHistory.bind(port))).toBe('not_logged_in');
+  });
+
+  it('refuses a second login', async () => {
+    const { port } = setup();
+    await port.loginSaved(CREDS);
+    expect(await codeOf(port.loginSaved(CREDS))).toBe('already_logged_in');
+    expect(await codeOf(port.loginQR())).toBe('already_logged_in');
+  });
+
+  it('runs the QR lifecycle as payload-free events and renews expired or declined QRs', async () => {
+    const { port, events, qr, qrDone, client } = setup();
+    const login = port.loginQR();
+    expect(client.loginQR).toHaveBeenCalledWith({ language: 'vi' }, expect.any(Function));
+    const retry = vi.fn();
+    const abort = vi.fn();
+    const actions = { retry, abort };
+    qr({ type: QR_EVENT.QRCodeGenerated, data: { image: 'iVBORw0KGgoAAAA', token: 't' }, actions });
+    qr({ type: QR_EVENT.QRCodeExpired, data: null, actions });
+    qr({ type: QR_EVENT.QRCodeDeclined, data: { code: 'c' }, actions });
+    qr({ type: QR_EVENT.QRCodeScanned, data: { display_name: SECRET, avatar: SECRET }, actions });
+    qr({
+      type: QR_EVENT.GotLoginInfo,
+      data: { cookie: CREDS.cookie, imei: 'imei-2', userAgent: 'UA/2' },
+      actions: null,
+    });
+    qrDone.resolve(setup().api);
+    await login;
+    expect(retry).toHaveBeenCalledTimes(2);
+    expect(abort).not.toHaveBeenCalled();
+    expect(events).toEqual([
+      {
+        type: 'qr',
+        image: 'iVBORw0KGgoAAAA',
+        expiresAt: new Date(NOW + ZCA_QR_TTL_MS).toISOString(),
+      },
+      { type: 'qr_cleared', reason: 'expired' },
+      { type: 'qr_cleared', reason: 'declined' },
+      { type: 'qr_cleared', reason: 'scanned' },
+      {
+        type: 'credentials',
+        credentials: { cookie: CREDS.cookie, imei: 'imei-2', userAgent: 'UA/2', language: 'vi' },
+      },
+    ]);
+    expect(JSON.stringify(events)).not.toContain('SECRET');
+  });
+
+  it('reports invalid QR data and login info by code only', async () => {
+    const { port, events, qr } = setup();
+    void port.loginQR().catch(() => undefined);
+    qr({ type: QR_EVENT.QRCodeGenerated, data: { token: SECRET }, actions: null });
+    qr({ type: QR_EVENT.GotLoginInfo, data: { cookie: SECRET, imei: '' }, actions: null });
+    expect(events).toEqual([
+      { type: 'error', code: 'qr_invalid' },
+      { type: 'error', code: 'credentials_invalid' },
+    ]);
+    port.stop();
+  });
+
+  it('maps a QR login failure, and aborts a pending QR on stop', async () => {
+    const failing = setup({ loginQR: vi.fn(async () => Promise.reject(new Error(SECRET))) });
+    expect(await codeOf(failing.port.loginQR())).toBe('qr_failed');
+
+    const { port, qr, qrDone, events } = setup();
+    const login = port.loginQR();
+    const abort = vi.fn(() => qrDone.reject(new Error(SECRET)));
+    qr({ type: QR_EVENT.QRCodeGenerated, data: { image: 'iVBORw0KGgo' }, actions: { abort } });
+    port.stop();
+    expect(abort).toHaveBeenCalledOnce();
+    expect(await codeOf(login)).toBe('stopped');
+    qr({ type: QR_EVENT.QRCodeExpired, data: null, actions: null });
+    expect(events).toHaveLength(1); // nothing after stop
+    expect(await codeOf(port.loginSaved(CREDS))).toBe('stopped');
+  });
+
+  it('stops a session that finished logging in after stop()', async () => {
+    const { port, qrDone, api } = setup();
+    const login = port.loginQR();
+    port.stop();
+    qrDone.resolve(api);
+    expect(await codeOf(login)).toBe('stopped');
+    expect(api.listener.stop).toHaveBeenCalled();
+  });
+});
+
+describe('ZcaPort listener', () => {
+  it('needs a login first', async () => {
+    const { port } = setup();
+    expect(await codeOf(() => port.start())).toBe('not_logged_in');
+  });
+
+  it('subscribes the Ingress events and the session events only, then starts', async () => {
+    const { listener } = await started();
+    expect(listener.start).toHaveBeenCalledWith({ retryOnClose: true });
+    expect(new Set(listener.eventNames())).toEqual(
+      new Set([
+        'connected',
+        'disconnected',
+        'closed',
+        'error',
+        'message',
+        'undo',
+        'old_messages',
+        ...AUXILIARY_EVENTS,
+      ]),
+    );
+    for (const never of ['cipher_key', 'typing', 'upload_attachment']) {
+      expect(listener.listenerCount(never)).toBe(0);
+    }
+  });
+
+  it('starts once, and maps a failing socket start', async () => {
+    const { port } = await started();
+    expect(await codeOf(() => port.start())).toBe('already_started');
+    const s = setup();
+    await s.port.loginSaved(CREDS);
+    s.listener.start.mockImplementation(() => {
+      throw new Error(SECRET);
+    });
+    expect(await codeOf(() => s.port.start())).toBe('start_failed');
+  });
+
+  it('forwards listener arguments to the inputs as received', async () => {
+    const { listener, inputs, events } = await started();
+    const message = { type: 0, threadId: 't', isSelf: false, data: { msgId: '1' } };
+    listener.emit('message', message);
+    listener.emit('undo', { data: { content: { globalMsgId: '1' } } });
+    listener.emit('old_messages', [message], 0);
+    for (const name of AUXILIARY_EVENTS) listener.emit(name, { name }, true);
+    expect(inputs.message).toHaveBeenCalledWith(message);
+    expect(inputs.undo).toHaveBeenCalledWith({ data: { content: { globalMsgId: '1' } } });
+    expect(inputs.history).toHaveBeenCalledWith([message], 0);
+    for (const name of AUXILIARY_EVENTS) {
+      expect(inputs.auxiliary).toHaveBeenCalledWith(name, { name }, true);
+    }
+    expect(events).toEqual([{ type: 'history' }]);
+  });
+
+  it('reports session events with close codes only, never SDK text', async () => {
+    const { listener, events } = await started();
+    listener.emit('connected');
+    listener.emit('disconnected', 1006, SECRET);
+    listener.emit('closed', 3000, SECRET);
+    listener.emit('closed', 'x', SECRET);
+    listener.emit('error', new Error(SECRET));
+    expect(events).toEqual([
+      { type: 'connected' },
+      { type: 'disconnected', closeCode: 1006 },
+      { type: 'closed', closeCode: 3000 },
+      { type: 'closed', closeCode: null },
+      { type: 'error', code: 'listener_error' },
+    ]);
+  });
+
+  it('reports a throwing or rejecting input without throwing into the SDK', async () => {
+    const { listener, inputs, events } = await started();
+    inputs.message.mockImplementation(() => {
+      throw new Error(SECRET);
+    });
+    inputs.undo.mockImplementation(() => Promise.reject(new Error(SECRET)));
+    expect(() => listener.emit('message', {})).not.toThrow();
+    listener.emit('undo', {});
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events).toEqual([
+      { type: 'error', code: 'input_failed' },
+      { type: 'error', code: 'input_failed' },
+    ]);
+  });
+
+  it('requests history for the catch-up and the liveness probe', async () => {
+    const { port, listener } = await started();
+    port.requestHistory();
+    port.requestHistory('group', '42');
+    expect(listener.requestOldMessages.mock.calls).toEqual([
+      [0, null],
+      [1, '42'],
+    ]);
+    listener.requestOldMessages.mockImplementation(() => {
+      throw new Error(SECRET);
+    });
+    expect(await codeOf(() => port.requestHistory())).toBe('history_failed');
+  });
+
+  it('stops the socket, drops every handler and ignores later events', async () => {
+    const { port, listener, events, inputs } = await started();
+    listener.stop.mockImplementation(() => {
+      throw new Error(SECRET);
+    });
+    port.stop();
+    port.stop();
+    expect(listener.stop).toHaveBeenCalledOnce();
+    expect(listener.eventNames()).toEqual([]);
+    listener.emit('message', {});
+    expect(inputs.message).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+    expect(await codeOf(() => port.requestHistory())).toBe('stopped');
+  });
+});
+
+describe('ZcaPort sendText', () => {
+  it('returns the provider msgId for echo correlation', async () => {
+    const { port, api } = await started();
+    expect(await port.sendText('hi', 'uid-1', 'user')).toEqual({
+      externalEventId: '7000000001',
+      cliMsgId: null,
+    });
+    expect(api.sendMessage).toHaveBeenCalledWith('hi', 'uid-1', 0);
+  });
+
+  it('returns null ids when zca succeeds without a msgId', async () => {
+    const { port, api } = await started();
+    vi.mocked(api.sendMessage).mockResolvedValueOnce({ message: null });
+    vi.mocked(api.sendMessage).mockResolvedValueOnce({ message: { msgId: '' } });
+    expect(await port.sendText('hi', 'g', 'group')).toEqual({
+      externalEventId: null,
+      cliMsgId: null,
+    });
+    expect(await port.sendText('hi', 'g', 'group')).toEqual({
+      externalEventId: null,
+      cliMsgId: null,
+    });
+    expect(api.sendMessage).toHaveBeenCalledWith('hi', 'g', 1);
+  });
+
+  it('maps a send failure to send_failed without its text', async () => {
+    const { port, api } = await started();
+    vi.mocked(api.sendMessage).mockRejectedValueOnce(new Error(SECRET));
+    expect(await codeOf(port.sendText('hi', 'uid-1', 'user'))).toBe('send_failed');
+  });
+});
+
+// Invariant 5: inside the gateway only this port imports zca-js (the ESLint ban covers the rest).
+describe('zca-js import boundary inside the gateway', () => {
+  it('is only zca-port.ts', () => {
+    const src = join(import.meta.dirname, '..');
+    const files = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter(
+      (f) => f.endsWith('.ts') && !f.endsWith('.test.ts'),
+    );
+    const importers = files.filter((f) =>
+      /from\s+['"]zca-js|import\(\s*['"`]zca-js|require\(\s*['"`]zca-js/.test(
+        readFileSync(join(src, f), 'utf8'),
+      ),
+    );
+    expect(importers.map((f) => relative(src, join(src, f)))).toEqual(['channel/zca-port.ts']);
+  });
+});

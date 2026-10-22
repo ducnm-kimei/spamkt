@@ -270,7 +270,9 @@ describe('research and build outputs are excluded', () => {
     'docs/research/web-push-wsm/ref/sw.js',
     'apps/api/dist/main.js',
     'apps/web/.next/server/app/page.js',
-    'node_modules/zca-js/index.js',
+    // Not a real package: zca-js (S0-10g8) ships its own eslint.config.js, which ESLint 10 takes as
+    // the nearest config for an explicit path inside it. Linting the repo never enters node_modules.
+    'node_modules/some-package/index.js',
   ])('ignores %s', async (filePath) => {
     expect(await eslint.isPathIgnored(filePath)).toBe(true);
   });
