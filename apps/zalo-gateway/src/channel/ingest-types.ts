@@ -25,6 +25,7 @@ export interface RawEnvelope {
   threadType?: unknown; // `old_messages` only: the listener's second argument
   rest?: unknown[]; // auxiliary events: every listener argument after the first
   invalid?: true; // `old_messages` whose batch was not an array: replay rejects it the same way
+  receivedAt?: string; // the arrival time stamped on enqueue, reused by replay
   payload: unknown;
 }
 

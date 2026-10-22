@@ -6,7 +6,8 @@
 //   sticky `ingest_stalled`; it exceeds the writer's own bound, so a writer fault is reported
 //   first. An `old_messages` batch is one
 //   command issuing items one by one.
-//   Inputs are copied (structuredClone) and stamped with their receive time on arrival.
+//   Inputs are copied (structuredClone) and stamped with their receive time on arrival (kept in
+//   the raw envelope as `receivedAt`, so a replay reuses it).
 // • Raw first: each item's raw append (`{ listener, payload }`, history adds `threadType`) is
 //   durable before its normalizer or correlator runs. Every append goes through
 //   `writer.admit` (FIFO, waits instead of `backpressure`); nothing here buffers or retries.
@@ -248,14 +249,14 @@ export class Ingress {
   }
 
   /**
-   * Re-processes a raw entry already in `zalo:events` (raw-consumer recovery, S0-10g7): the live
-   * path without the raw append, `raw` being that entry. `envelope` is its stored payload; one that
-   * is not a known envelope is rejected `schema_mismatch`. Resolves like `message`.
+   * The live path for raw entry `raw` already in the stream, `envelope` its stored payload (unknown
+   * → `schema_mismatch`), at its stored `receivedAt` (else `fallback`, else now). Like `message`.
    */
-  replay(raw: StreamEntryRef, envelope: unknown, receivedAt?: string): Promise<void> {
+  replay(raw: StreamEntryRef, envelope: unknown, fallback?: string): Promise<void> {
     const [stored, mode] = replayMode(envelope);
+    const time = typeof stored.receivedAt === 'string' ? stored.receivedAt : fallback;
     return this.enqueue(async (self, at) => {
-      await this.ingest(stored, mode, receivedAt ?? at, self, raw);
+      await this.ingest(stored, mode, time ?? at, self, raw);
       return true;
     });
   }
@@ -377,7 +378,8 @@ export class Ingress {
     stored?: StreamEntryRef,
   ) {
     const { writer, scope } = this.o;
-    const raw = stored ?? (await (await this.admit(() => writer.appendRaw(envelope))).written);
+    const record = { ...envelope, receivedAt: at };
+    const raw = stored ?? (await (await this.admit(() => writer.appendRaw(record))).written);
     if (this.failure) return;
     const ctx: EntryContext = { raw, seq: ++this.seq };
     if (self) this.waiters.set(ctx.seq, self);

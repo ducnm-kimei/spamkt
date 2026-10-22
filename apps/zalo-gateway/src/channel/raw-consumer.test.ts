@@ -12,15 +12,15 @@ import {
   type StreamEntryRef,
   type StreamScope,
 } from '../stream.js';
-import { Ingress, type EntryContext } from './ingest.js';
+import { Ingress, type EntryContext, type IngressOptions } from './ingest.js';
 import type { RawZcaMessage } from './normalize.js';
 import { EchoCorrelator, type PendingSend } from './origin.js';
 import {
-  CONSUMER,
   GROUP_PREFIX,
   RawConsumer,
   RawConsumerError,
   redisRawClient,
+  type RawConsumerOptions,
   type RawStreamClient,
   type RawStreamEntry,
 } from './raw-consumer.js';
@@ -97,7 +97,11 @@ describe('RawConsumer against Redis', () => {
   }
 
   /** One account child: writer, Ingress (real correlator) and consumer on the given streams. */
-  function child(s: { key: string; dead: string }, o: { maxDeliveries?: number } = {}) {
+  interface ChildOptions {
+    consumer?: Partial<RawConsumerOptions>;
+    ingress?: Partial<IngressOptions>;
+  }
+  function child(s: { key: string; dead: string }, o: ChildOptions = {}) {
     const writer = new EventStreamWriter(redisStreamClient(redis), scope, {
       key: s.key,
       deadLetterKey: s.dead,
@@ -111,6 +115,7 @@ describe('RawConsumer against Redis', () => {
       scope: { tenantId: TENANT, channelAccountId: ACCOUNT, selfUid: SPA },
       onComplete: (raw) => consumer!.complete(raw),
       onFatal: (err) => void fatal.push(err),
+      ...o.ingress,
     });
     consumer = new RawConsumer({
       client: redisRawClient(redis),
@@ -120,8 +125,10 @@ describe('RawConsumer against Redis', () => {
       key: s.key,
       pollMs: 5,
       onError: (err) => void errors.push(err),
-      ...o,
+      onFatal: (err) => void fatal.push(err),
+      ...o.consumer,
     });
+    keys.push(consumer.attemptsKey);
     return { writer, ingress, consumer, fatal, errors };
   }
 
@@ -194,31 +201,81 @@ describe('RawConsumer against Redis', () => {
     const foreign = new EventStreamWriter(redisStreamClient(redis), other, { key: s.key });
     await foreign.appendRaw({ listener: 'message', payload: message('8001') });
     await a.ingress.message(message('8002')); // live, completed before any tail read
+    const header = ['kind', 'raw', 'tenant_id', TENANT, 'channel_account_id', ACCOUNT, 'append_id'];
+    const envelope = JSON.stringify({ listener: 'message', payload: message('8003') });
+    await redis.xadd(
+      s.key,
+      '*',
+      'v',
+      '2',
+      ...header,
+      'x',
+      'channel_kind',
+      'zalo_personal',
+      'payload',
+      envelope,
+    );
+    await redis.xadd(
+      s.key,
+      '*',
+      'v',
+      '1',
+      ...header,
+      'y',
+      'channel_kind',
+      'zalo_oa',
+      'payload',
+      envelope,
+    );
     await redis.xreadgroup('GROUP', 'core', 'worker', 'COUNT', 10, 'STREAMS', s.key, '>');
-    expect(await pendingCount(s.key, 'core')).toBe(3);
+    expect(await pendingCount(s.key, 'core')).toBe(5);
 
-    const b = child(s); // recovers the three entries: only the own raw one is replayed
+    const b = child(s); // recovers the five entries: only the own current-layout raw is replayed
     await b.consumer.recover();
     const all = await fields(s.key);
     const events = all.filter((f) => f.kind === 'event');
     expect(
       events.map((f) => (JSON.parse(f.payload!) as { externalEventId: string }).externalEventId),
-    ).toEqual(['8002', '8002']); // replayed once more (the core dedupes), never 8001
+    ).toEqual(['8002', '8002']); // replayed once more (the core dedupes), never 8001 or 8003
     expect(all.filter((f) => f.channel_account_id === OTHER_ACCOUNT)).toHaveLength(1);
     expect(await pendingCount(s.key, b.consumer.group)).toBe(0);
-    expect(await pendingCount(s.key, 'core')).toBe(3); // untouched
+    expect(await pendingCount(s.key, 'core')).toBe(5); // untouched
   });
 
-  it('parks an entry delivered maxDeliveries times with one replay_exhausted rejection', async () => {
+  /** A child that dies inside the replay of its first own entry (its attempt counted). */
+  async function crashInReplay(s: { key: string; dead: string }) {
+    let entered!: () => void;
+    const replayed = new Promise<void>((resolve) => (entered = resolve));
+    const consumer = new RawConsumer({
+      client: redisRawClient(redis),
+      scope,
+      key: s.key,
+      maxAttempts: 2,
+      ingress: {
+        replay: () => {
+          entered();
+          return new Promise<void>(() => undefined); // never finishes: the child dies here
+        },
+        drain: () => new Promise<void>(() => undefined),
+      },
+      writer: { admit: () => Promise.reject(new Error('unused')), appendRejection: unused },
+      onFatal: () => undefined,
+    });
+    void consumer.recover();
+    await replayed;
+  }
+  const unused = () => Promise.reject(new Error('unused'));
+
+  it('parks a true poison entry once, after maxAttempts replays died inside it', async () => {
     const s = streams();
-    const a = child(s, { maxDeliveries: 3 });
+    const a = child(s, { consumer: { maxAttempts: 2 } });
     await a.consumer.recover();
     const raw = await a.writer.appendRaw({ listener: 'message', payload: message('9001') });
-    await redis.xreadgroup('GROUP', a.consumer.group, CONSUMER, 'STREAMS', s.key, '>');
-    await redis.xclaim(s.key, a.consumer.group, CONSUMER, 0, raw.id); // 2 deliveries
-    await redis.xclaim(s.key, a.consumer.group, CONSUMER, 0, raw.id); // 3: crashed each time
+    await crashInReplay(s);
+    await crashInReplay(s);
+    expect(await redis.hget(a.consumer.attemptsKey, raw.id)).toBe('2');
 
-    const b = child(s, { maxDeliveries: 3 });
+    const b = child(s, { consumer: { maxAttempts: 2 } });
     await b.consumer.recover();
     expect((await fields(s.key)).filter((f) => f.kind === 'event')).toEqual([]);
     const dead = await fields(s.dead);
@@ -227,8 +284,43 @@ describe('RawConsumer against Redis', () => {
     ]);
     expect(dead[0]!.payload).toBeUndefined();
     expect(await pendingCount(s.key, b.consumer.group)).toBe(0);
-    await child(s, { maxDeliveries: 3 }).consumer.recover();
+    await until(async () => (await redis.hlen(b.consumer.attemptsKey)) === 0); // removed with XACK
+    await child(s, { consumer: { maxAttempts: 2 } }).consumer.recover();
     expect(await fields(s.dead)).toHaveLength(1); // parked once, never again
+  });
+
+  it('never counts restarts that failed before the entry was tried (Redis down)', async () => {
+    const s = streams();
+    const a = child(s, { consumer: { maxAttempts: 2 } });
+    await a.consumer.recover();
+    a.consumer.start();
+    await a.ingress.sendStarted(send);
+    void a.ingress.message(message('9101', true)).catch(() => undefined); // held, then crash
+    await until(() => a.consumer.inFlight === 1);
+    await a.consumer.stop();
+    const down = Promise.reject(new Error('redis down'));
+    down.catch(() => undefined);
+    for (const failing of ['claim', 'attempt', 'claim', 'attempt', 'pending', 'attempt'] as const) {
+      const client: RawStreamClient = { ...redisRawClient(redis), [failing]: () => down };
+      const consumer = new RawConsumer({
+        client,
+        scope,
+        key: s.key,
+        maxAttempts: 2,
+        ingress: a.ingress,
+        writer: a.writer,
+        onFatal: () => undefined,
+      });
+      await expect(consumer.recover()).rejects.toThrow('redis down');
+    }
+    const b = child(s, { consumer: { maxAttempts: 2 } });
+    await b.consumer.recover();
+    const events = (await fields(s.key)).filter((f) => f.kind === 'event');
+    expect(
+      events.map((f) => (JSON.parse(f.payload!) as { externalEventId: string }).externalEventId),
+    ).toEqual(['9101']);
+    expect(await fields(s.dead)).toEqual([]);
+    expect(await pendingCount(s.key, b.consumer.group)).toBe(0);
   });
 
   it('rejects an unreadable stored payload once and acks it (no rejection on the next start)', async () => {
@@ -251,7 +343,7 @@ describe('RawConsumer against Redis', () => {
     expect(await pendingCount(s.key, b.consumer.group)).toBe(0);
   });
 
-  it('replays each stored listener kind as the live path would, with the stored receive time', async () => {
+  it('replays each stored listener kind as the live path would, with the stored receivedAt', async () => {
     const s = streams();
     const a = child(s);
     await a.consumer.recover();
@@ -280,6 +372,25 @@ describe('RawConsumer against Redis', () => {
     expect(liveDead.map((f) => f.rejection_code)).toEqual(['schema_mismatch']);
   });
 
+  it('uses the envelope receivedAt, appended_at only for an entry without one', async () => {
+    const s = streams();
+    const a = child(s);
+    await a.consumer.recover();
+    await a.ingress.message(message('4101'));
+    const [raw, live] = await fields(s.key);
+    const stamp = (JSON.parse(raw!.payload!) as { receivedAt: string }).receivedAt;
+    expect((JSON.parse(live!.payload!) as { receivedAt: string }).receivedAt).toBe(stamp);
+    const old = await a.writer.appendRaw({ listener: 'message', payload: message('4102') });
+    await child(s).consumer.recover();
+    const all = await fields(s.key);
+    const at = (id: string) =>
+      all
+        .filter((f) => f.kind === 'event' && f.raw_id === id)
+        .map((f) => (JSON.parse(f.payload!) as { receivedAt: string }).receivedAt);
+    expect(at(raw!.id!)).toEqual([stamp, stamp]); // live, then replayed: the same arrival time
+    expect(at(old.id)).toEqual([all.find((f) => f.id === old.id)!.appended_at]);
+  });
+
   it('acks live entries once terminal, whether completion comes before or after the tail read', async () => {
     const s = streams();
     const a = child(s);
@@ -300,22 +411,71 @@ describe('RawConsumer against Redis', () => {
     expect(self.origin).toBe('staff');
     expect(a.errors).toEqual([]);
   });
+
+  it('stop() acks completions the tail had not read yet; a restart replays nothing', async () => {
+    const s = streams();
+    const a = child(s, { consumer: { pollMs: 60_000 } });
+    await a.consumer.recover();
+    a.consumer.start(); // one empty read, then a long sleep: no poll before stop
+    await a.ingress.message(message('6101'));
+    await a.ingress.message({ ...message('6102'), data: {} }); // rejected
+    await a.ingress.drain();
+    await a.consumer.stop(); // wakes the tail, reads to the end, waits for the XACKs
+    expect(await pendingCount(s.key, a.consumer.group)).toBe(0);
+    const before = [(await fields(s.key)).length, (await fields(s.dead)).length];
+    await child(s).consumer.recover();
+    expect([(await fields(s.key)).length, (await fields(s.dead)).length]).toEqual(before);
+  });
+
+  it('recreates a lost group at the last id seen (never $) and keeps tracking live entries', async () => {
+    const s = streams();
+    const a = child(s);
+    await a.consumer.recover();
+    a.consumer.start();
+    await a.ingress.message(message('6201'));
+    await until(async () => (await pendingCount(s.key, a.consumer.group)) === 0);
+    await redis.xgroup('DESTROY', s.key, a.consumer.group);
+    await a.ingress.sendStarted(send);
+    void a.ingress.message(message('6202', true)).catch(() => undefined); // held
+    await until(() => a.consumer.inFlight === 1);
+    expect(await pendingCount(s.key, a.consumer.group)).toBe(1); // in the recreated group's PEL
+    expect(a.errors.length).toBeGreaterThan(0); // the NOGROUP read was reported
+    expect(a.fatal).toEqual([]);
+    await a.consumer.stop();
+  });
+
+  it('recovery replays one entry at a time, so a small Ingress FIFO never overflows', async () => {
+    const s = streams();
+    const a = child(s);
+    await a.consumer.recover();
+    for (const id of ['6301', '6302', '6303', '6304', '6305']) {
+      await a.writer.appendRaw({ listener: 'message', payload: message(id) });
+    }
+    const b = child(s, { ingress: { maxCommands: 2 }, consumer: { batch: 100 } });
+    await b.consumer.recover();
+    expect((await fields(s.key)).filter((f) => f.kind === 'event')).toHaveLength(5);
+    expect(b.fatal).toEqual([]);
+  });
 });
 
 /** In-memory group, enough for the edge cases. */
 class FakeGroup implements RawStreamClient {
   acked: string[] = [];
   failAck = false;
+  failRead = false;
   queue: RawStreamEntry[] = [];
   createGroup = () => Promise.resolve();
   pending = () => Promise.resolve([]);
   claim = () => Promise.resolve([]);
+  attempt = () => Promise.resolve(1);
   read = (_k: string, _g: string, _c: string, count: number) =>
-    Promise.resolve(this.queue.splice(0, count));
-  ack = (_k: string, _g: string, ids: string[]) => {
+    this.failRead
+      ? Promise.reject(new Error('LOADING'))
+      : Promise.resolve(this.queue.splice(0, count));
+  ack = (_k: string, _g: string, _a: string, ids: string[]) => {
     if (this.failAck) return Promise.reject(new Error('redis down'));
     this.acked.push(...ids);
-    return Promise.resolve(ids.length);
+    return Promise.resolve();
   };
 }
 
@@ -323,12 +483,20 @@ describe('RawConsumer edge cases', () => {
   const unused = () => Promise.reject(new Error('unused'));
   const ownRaw = (id: string): RawStreamEntry => ({
     id,
-    fields: { kind: 'raw', tenant_id: TENANT, channel_account_id: ACCOUNT, append_id: `a-${id}` },
+    fields: {
+      v: '1',
+      kind: 'raw',
+      tenant_id: TENANT,
+      channel_account_id: ACCOUNT,
+      channel_kind: 'zalo_personal',
+      append_id: `a-${id}`,
+    },
   });
 
-  function setup(o: { maxTracked?: number } = {}) {
+  function setup(o: Partial<RawConsumerOptions> = {}) {
     const client = new FakeGroup();
     const errors: unknown[] = [];
+    const fatal: unknown[] = [];
     const replayed: StreamEntryRef[] = [];
     const consumer = new RawConsumer({
       client,
@@ -343,9 +511,10 @@ describe('RawConsumer edge cases', () => {
       writer: { admit: () => Promise.reject(new Error('unused')), appendRejection: unused },
       pollMs: 1,
       onError: (err) => void errors.push(err),
+      onFatal: (err) => void fatal.push(err),
       ...o,
     });
-    return { client, consumer, errors, replayed };
+    return { client, consumer, errors, replayed, fatal };
   }
   const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -376,5 +545,35 @@ describe('RawConsumer edge cases', () => {
     await t.consumer.stop();
     expect(t.errors).toHaveLength(1);
     expect(t.replayed).toEqual([]);
+  });
+
+  it('read errors lasting readFailureMs are fatal once and end the tail', async () => {
+    let now = 0;
+    const t = setup({ clock: () => now, readFailureMs: 1000 });
+    await t.consumer.recover();
+    t.client.failRead = true;
+    t.consumer.start();
+    await tick();
+    expect(t.fatal).toEqual([]);
+    now = 1000;
+    await tick();
+    expect(t.fatal).toEqual([new RawConsumerError('tail_failed')]);
+    const reported = t.errors.length;
+    await tick();
+    expect(t.errors).toHaveLength(reported); // no silent loop after the fatal
+    await t.consumer.stop();
+  });
+
+  it('a stop during recovery is final: recover does not go live, start and recover refuse', async () => {
+    const t = setup();
+    let release!: () => void;
+    t.client.pending = () => new Promise((resolve) => (release = () => resolve([])));
+    const recovering = t.consumer.recover();
+    await tick();
+    await t.consumer.stop();
+    release();
+    await recovering;
+    expect(() => t.consumer.start()).toThrow(RawConsumerError);
+    await expect(t.consumer.recover()).rejects.toBeInstanceOf(RawConsumerError);
   });
 });

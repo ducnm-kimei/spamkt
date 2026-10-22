@@ -1,35 +1,30 @@
 // Raw recovery through a per-account consumer group on the shared `zalo:events` (invariant 4,
-// S0-10g7). Crash recovery comes from the stream itself, not from Zalo history retention: a raw
-// entry is durable before it is interpreted (ingest.ts), and it leaves this account's gateway
-// group only once the Ingress reported it terminal, so an entry a dead child left unfinished (a
-// held self echo included) is re-processed by the next child.
-// • Group `gateway:<channelAccountId>` (lowercase), consumer `gateway`: one child per account (the
-//   supervisor restarts a child only after it exited). Every XACK names this group; the core's
-//   groups are never touched. The group is created at `$`: earlier entries are other accounts'.
-// • The stream is shared: only `kind: raw` entries of the trusted tenant + account are fed to the
-//   Ingress. Others (other accounts, normalized events, a future layout) are XACKed in this group
-//   at once, never interpreted, so output never loops back into ingestion.
-// • `recover()` runs before the Zalo session opens: first the entries an earlier child read but
-//   never finished (XPENDING + XCLAIM, `batch` at a time), then those no child read yet (`>` until
-//   empty). Own raw entries go through `Ingress.replay` (no new raw append), then a drain barrier:
-//   the sends behind replayed self echoes died with that child, so they leave provisional
-//   `other_device` and the core upgrades them (owner decision 1(a)).
-// • Poison: an entry already delivered `maxDeliveries` times (each crashing child's attempt
-//   counts) is parked, not replayed: a `replay_exhausted` rejection (the durable marker, joined by
-//   `raw_append_id`), then XACK. A rejected entry is XACKed once its rejection is durable, so it is
-//   never re-rejected after a restart (except a crash in between: once more, bounded by the cap).
-// • `start()` then tails the group (`>`, `batch` at a time, polled every `pollMs`, never BLOCK on
-//   the writer's connection) only so live raw entries sit in the PEL; `complete` (the Ingress
-//   `onComplete`) XACKs one once it is terminal. A completion that comes before the tail read its
-//   entry is kept and XACKed on delivery. Both id sets hold at most `maxTracked` ids (oldest
-//   dropped: that entry is replayed after the next restart, the core dedupes by Zalo msgId).
-// • A dead-lettered raw entry is in `zalo:events:dead`, never in this group: never XACKed here.
-// Cost: each account's child reads every account's entries once (shared stream). Nothing logs;
-// XACK and tail read errors go to `onError` (ids only, never fields).
+// S0-10g7): an entry leaves this account's gateway group only once the Ingress reported it
+// terminal, so what a dead child left unfinished (a held self echo too) is re-processed by the
+// next child from the stream, not from Zalo history.
+// • Group `gateway:<channelAccountId>` (created at `$`), consumer `gateway`: one child per account.
+//   Every XACK names this group (never a core group). Only `kind: raw` entries of this record
+//   version, tenant, account and channel kind reach the Ingress; anything else (other accounts,
+//   normalized output, another layout) is XACKed here untouched, never interpreted.
+// • `recover()`, before the session opens: entries an earlier child left pending (XPENDING +
+//   XCLAIM, a `batch` page at a time), then unread ones (`>` until empty). Own entries go one at a
+//   time through `Ingress.replay` (no new raw) and a drain (their sends died with that child:
+//   provisional `other_device`, decision 1(a)): at most two Ingress commands wait.
+// • Poison: a durable attempt marker (HINCRBY, removed with the XACK) is counted right before an
+//   entry's own replay, so a failure before it (Redis down) never counts; after `maxAttempts`
+//   replays died in it, the entry is parked (`replay_exhausted` rejection, then XACK). A rejected
+//   entry is XACKed once its rejection is durable: a restart never rejects it again.
+// • `start()` polls `>` every `pollMs` (no BLOCK on the writer's connection) so live raw entries
+//   sit in the PEL until `complete` (the Ingress `onComplete`); a completion before the read is
+//   XACKed on delivery, `stop()` reads to the end first. NOGROUP recreates the group at the last
+//   id seen; read errors for `readFailureMs` call `onFatal` (the child exits). Id sets keep
+//   `maxTracked` (oldest dropped: replayed after a restart). Dead-lettered raws are not here.
+// Nothing logs; Redis errors go to `onError` (never entry fields).
 import type { Redis } from 'ioredis';
 import {
   EVENTS_STREAM,
   positiveInt,
+  RECORD_VERSION,
   type EventStreamWriter,
   type StreamEntryRef,
   type StreamScope,
@@ -39,31 +34,24 @@ import type { Ingress } from './ingest.js';
 export const GROUP_PREFIX = 'gateway:';
 export const CONSUMER = 'gateway';
 export const DEFAULT_BATCH = 100;
-export const DEFAULT_MAX_DELIVERIES = 5;
+export const DEFAULT_MAX_ATTEMPTS = 3;
 export const DEFAULT_POLL_MS = 250;
 export const DEFAULT_MAX_TRACKED = 10_000;
+export const DEFAULT_READ_FAILURE_MS = 60_000; // > the writer's own outage bound (52 s default)
 
 export interface RawStreamEntry {
   id: string;
   fields: Readonly<Partial<Record<string, string>>>;
 }
 
-/** The consumer-group commands used (redisRawClient over ioredis; tests may fake it). */
+/** The commands used (redisRawClient; tests may fake it). See redisRawClient for each. */
 export interface RawStreamClient {
-  /** XGROUP CREATE key group $ MKSTREAM; an existing group is kept. */
-  createGroup(key: string, group: string): Promise<void>;
-  /** XPENDING summary rows after `after` (exclusive, `-` for the start), oldest first. */
-  pending(
-    key: string,
-    group: string,
-    after: string,
-    count: number,
-  ): Promise<{ id: string; deliveries: number }[]>;
-  /** XCLAIM (min-idle 0) to `consumer`; entries trimmed meanwhile are left out. */
+  createGroup(key: string, group: string, from: string): Promise<void>;
+  pending(key: string, group: string, after: string, count: number): Promise<string[]>;
   claim(key: string, group: string, consumer: string, ids: string[]): Promise<RawStreamEntry[]>;
-  /** XREADGROUP … STREAMS key `>` without BLOCK. */
   read(key: string, group: string, consumer: string, count: number): Promise<RawStreamEntry[]>;
-  ack(key: string, group: string, ids: string[]): Promise<number>;
+  attempt(attemptsKey: string, id: string): Promise<number>; // attempts so far, this one included
+  ack(key: string, group: string, attemptsKey: string, ids: string[]): Promise<void>;
 }
 
 export interface RawConsumerOptions {
@@ -71,24 +59,23 @@ export interface RawConsumerOptions {
   scope: StreamScope; // trusted, the writer's (never from a payload)
   ingress: Pick<Ingress, 'replay' | 'drain'>;
   writer: Pick<EventStreamWriter, 'admit' | 'appendRejection'>;
+  onFatal: (err: unknown) => unknown; // the tail failed for readFailureMs: the child exits
+  onError?: (err: unknown) => unknown; // XACK/read errors (the entry stays pending)
   key?: string;
   batch?: number;
-  maxDeliveries?: number;
+  maxAttempts?: number;
   pollMs?: number;
   maxTracked?: number;
-  sleep?: (ms: number) => Promise<void>;
-  /** XACK or tail read failures (the entry stays pending: replayed after a restart). */
-  onError?: (err: unknown) => unknown;
+  readFailureMs?: number;
+  clock?: () => number; // monotonic ms
 }
 
 export class RawConsumerError extends Error {
   override readonly name = 'RawConsumerError';
-  constructor(readonly code: 'invalid_state') {
+  constructor(readonly code: 'invalid_state' | 'tail_failed') {
     super(code);
   }
 }
-
-type Phase = 'idle' | 'recovering' | 'live' | 'stopped';
 
 /** Adds `id`, dropping the oldest beyond `max` (insertion order). */
 function remember(set: Set<string>, id: string, max: number): void {
@@ -104,82 +91,80 @@ function json(text: string | undefined): unknown {
   }
 }
 
-function isoOrUndefined(text: string | undefined): string | undefined {
-  const ms = text === undefined ? Number.NaN : Date.parse(text);
-  return Number.isNaN(ms) ? undefined : new Date(ms).toISOString();
+/** Stream id order (`ms-seq`). */
+function later(a: string, b: string): boolean {
+  const [am = 0n, as = 0n] = a.split('-').map(BigInt);
+  const [bm = 0n, bs = 0n] = b.split('-').map(BigInt);
+  return am > bm || (am === bm && as > bs);
 }
 
 export class RawConsumer {
   readonly key: string;
   readonly group: string;
-  private readonly own: { tenantId: string; channelAccountId: string };
+  readonly attemptsKey: string;
+  private readonly own: Pick<StreamScope, 'tenantId' | 'channelAccountId' | 'kind'>;
   private readonly o: Required<Omit<RawConsumerOptions, 'key' | 'scope'>>;
   private readonly delivered = new Set<string>(); // own raw ids in the PEL, not yet terminal
   private readonly early = new Set<string>(); // terminal before the tail delivered them
-  private phase: Phase = 'idle';
+  private readonly acks = new Set<Promise<void>>();
+  private phase: 'idle' | 'recovering' | 'live' | 'stopped' = 'idle';
   private loop: Promise<void> | null = null;
+  private wake: (() => void) | null = null;
+  private lastId = '0-0'; // the newest id read or completed: where a lost group is recreated
+  private failingSince: number | null = null;
 
   constructor(options: RawConsumerOptions) {
-    const { scope } = options;
-    this.own = {
-      tenantId: scope.tenantId.toLowerCase(),
-      channelAccountId: scope.channelAccountId.toLowerCase(),
-    };
+    const { tenantId, channelAccountId, kind } = options.scope;
+    const [t, c] = [tenantId.toLowerCase(), channelAccountId.toLowerCase()];
+    this.own = { tenantId: t, channelAccountId: c, kind };
     this.key = options.key ?? EVENTS_STREAM;
     this.group = GROUP_PREFIX + this.own.channelAccountId;
+    this.attemptsKey = `${this.key}:attempts:${this.group}`;
+    const int = positiveInt;
     this.o = {
       ...options,
-      batch: positiveInt('batch', options.batch ?? DEFAULT_BATCH),
-      maxDeliveries: positiveInt('maxDeliveries', options.maxDeliveries ?? DEFAULT_MAX_DELIVERIES),
-      pollMs: positiveInt('pollMs', options.pollMs ?? DEFAULT_POLL_MS),
-      maxTracked: positiveInt('maxTracked', options.maxTracked ?? DEFAULT_MAX_TRACKED),
-      sleep: options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+      batch: int('batch', options.batch ?? DEFAULT_BATCH),
+      maxAttempts: int('maxAttempts', options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS),
+      pollMs: int('pollMs', options.pollMs ?? DEFAULT_POLL_MS),
+      maxTracked: int('maxTracked', options.maxTracked ?? DEFAULT_MAX_TRACKED),
+      readFailureMs: int('readFailureMs', options.readFailureMs ?? DEFAULT_READ_FAILURE_MS),
+      clock: options.clock ?? (() => performance.now()),
       onError: options.onError ?? (() => undefined),
     };
   }
 
-  /** Own raw ids read and not yet terminal (recovery and live). */
+  /** Own raw ids read and not yet terminal. */
   get inFlight(): number {
     return this.delivered.size;
   }
 
-  /**
-   * The Ingress `onComplete`: XACKs the entry in this group once it is terminal (a self echo: after
-   * the correlator emitted it and its event is durable); every outcome is terminal. Never throws or
-   * rejects.
-   */
+  /** The Ingress `onComplete` (any outcome; a self echo once emitted + durable). Never rejects. */
   complete(raw: StreamEntryRef): Promise<void> {
     if (raw.deadLetter || this.phase === 'stopped') return Promise.resolve();
+    this.seen(raw.id);
     if (this.delivered.delete(raw.id)) return this.ack([raw.id]);
     remember(this.early, raw.id, this.o.maxTracked);
     return Promise.resolve();
   }
 
-  /**
-   * Before the Zalo session opens; once. Resolves after every unfinished own raw entry was
-   * re-processed or parked. A rejection (Redis, Ingress or writer failure): the child exits and the
-   * next one recovers again.
-   */
+  /** Once, before the session opens. Rejects on a Redis/Ingress failure: the child exits. */
   async recover(): Promise<void> {
     if (this.phase !== 'idle') throw new RawConsumerError('invalid_state');
     this.phase = 'recovering';
-    const { client: c, batch, maxDeliveries } = this.o;
-    await c.createGroup(this.key, this.group);
-    for (let after = '-'; ;) {
-      const rows = await c.pending(this.key, this.group, after, batch);
-      if (rows.length === 0) break;
-      after = rows.at(-1)!.id;
-      const ids = (park: boolean) =>
-        rows.filter((r) => r.deliveries >= maxDeliveries === park).map((r) => r.id);
-      await this.process(await this.claim(ids(true)), true);
-      await this.process(await this.claim(ids(false)), false);
+    const { client: c, batch } = this.o;
+    await c.createGroup(this.key, this.group, '$');
+    for (let after = '-'; this.phase === 'recovering';) {
+      const ids = await c.pending(this.key, this.group, after, batch);
+      if (ids.length === 0) break;
+      after = ids.at(-1)!;
+      await this.process(await c.claim(this.key, this.group, CONSUMER, ids));
     }
-    for (;;) {
+    while (this.phase === 'recovering') {
       const entries = await c.read(this.key, this.group, CONSUMER, batch);
       if (entries.length === 0) break;
-      await this.process(entries, false);
+      await this.process(entries);
     }
-    this.phase = 'live';
+    if (this.phase === 'recovering') this.phase = 'live';
   }
 
   /** After `recover`: tails the group so live raw entries are in the PEL until `complete`. */
@@ -188,86 +173,113 @@ export class RawConsumer {
     this.loop = this.tail();
   }
 
-  /** Ends the tail (within one poll); later completions are not acknowledged. */
+  /** Ends the tail, reads what is left (acks completions it delivers), waits for XACKs in flight. */
   async stop(): Promise<void> {
+    const live = this.loop !== null && this.phase === 'live';
     this.phase = 'stopped';
+    this.wake?.();
     await this.loop;
+    while (live && (await this.poll()) >= this.o.batch) continue;
+    while (this.acks.size > 0) await Promise.all(this.acks);
   }
 
-  private claim(ids: string[]): Promise<RawStreamEntry[]> {
-    if (ids.length === 0) return Promise.resolve([]);
-    return this.o.client.claim(this.key, this.group, CONSUMER, ids);
-  }
-
-  /** The entry as a raw reference when it is this account's raw entry, else null. */
+  /** This account's raw entry in the current layout, as a raw reference; else null. */
   private ownRaw({ id, fields: f }: RawStreamEntry): StreamEntryRef | null {
-    const { tenantId, channelAccountId } = this.own;
+    const { tenantId, channelAccountId, kind } = this.own;
     const mine = f.tenant_id === tenantId && f.channel_account_id === channelAccountId;
-    if (!mine || f.kind !== 'raw' || f.append_id === undefined) return null;
-    return { id, appendId: f.append_id };
+    if (!mine || f.v !== RECORD_VERSION || f.channel_kind !== kind || f.kind !== 'raw') return null;
+    return f.append_id === undefined ? null : { id, appendId: f.append_id };
   }
 
-  /** One recovery batch: foreign entries XACKed, own ones parked or replayed, then drained. */
-  private async process(entries: RawStreamEntry[], park: boolean): Promise<void> {
-    const { ingress, writer, maxTracked } = this.o;
+  private seen(id: string): void {
+    if (later(id, this.lastId)) this.lastId = id;
+  }
+
+  /** One recovery page: own entries one at a time (marker, then park or replay), others XACKed. */
+  private async process(entries: RawStreamEntry[]): Promise<void> {
+    const { client: c, ingress, writer, maxTracked } = this.o;
     const others: string[] = [];
-    const replays: Promise<void>[] = [];
     for (const entry of entries) {
+      this.seen(entry.id);
       const raw = this.ownRaw(entry);
-      if (!raw) {
-        others.push(entry.id);
-        continue;
-      }
+      if (!raw) others.push(entry.id);
+      if (!raw || this.phase !== 'recovering') continue;
       remember(this.delivered, raw.id, maxTracked);
-      if (park) {
+      if ((await c.attempt(this.attemptsKey, raw.id)) > this.o.maxAttempts) {
+        const park = () => writer.appendRejection('replay_exhausted', raw);
         await (
-          await writer.admit(() => writer.appendRejection('replay_exhausted', raw))
+          await writer.admit(park)
         ).written;
         await this.complete(raw);
-      } else {
-        const { payload, appended_at } = entry.fields;
-        replays.push(ingress.replay(raw, json(payload), isoOrUndefined(appended_at)));
+        continue;
       }
+      const done = ingress.replay(raw, json(entry.fields.payload), entry.fields.appended_at);
+      await ingress.drain();
+      await done;
     }
     if (others.length > 0) await this.ack(others);
-    if (replays.length === 0) return;
-    await ingress.drain();
-    await Promise.all(replays);
   }
 
   private async tail(): Promise<void> {
-    const { client: c, batch, pollMs, maxTracked, sleep } = this.o;
     while (this.phase === 'live') {
-      let entries: RawStreamEntry[] = [];
-      try {
-        entries = await c.read(this.key, this.group, CONSUMER, batch);
-      } catch (err) {
-        this.report(err);
-      }
-      const done: string[] = [];
-      for (const entry of entries) {
-        // Recorded synchronously after the read: a completion is either before (early) or after.
-        if (!this.ownRaw(entry) || this.early.delete(entry.id)) done.push(entry.id);
-        else remember(this.delivered, entry.id, maxTracked);
-      }
-      if (done.length > 0) await this.ack(done);
-      if (entries.length < batch && this.phase === 'live') await sleep(pollMs);
+      if ((await this.poll()) >= this.o.batch || this.phase !== 'live') continue;
+      const timer = setTimeout(() => this.wake?.(), this.o.pollMs);
+      await new Promise<void>((resolve) => (this.wake = resolve));
+      clearTimeout(timer);
     }
   }
 
-  private async ack(ids: string[]): Promise<void> {
+  /** One `>` read: completed and foreign entries XACKed, the others tracked. Entries read. */
+  private async poll(): Promise<number> {
+    let entries: RawStreamEntry[];
     try {
-      await this.o.client.ack(this.key, this.group, ids);
+      entries = await this.o.client.read(this.key, this.group, CONSUMER, this.o.batch);
+      this.failingSince = null;
     } catch (err) {
-      this.report(err);
+      await this.readFailed(err);
+      return 0;
+    }
+    const done: string[] = [];
+    for (const entry of entries) {
+      this.seen(entry.id);
+      // Synchronous after the read: a completion is either already in `early` or comes later.
+      if (!this.ownRaw(entry) || this.early.delete(entry.id)) done.push(entry.id);
+      else remember(this.delivered, entry.id, this.o.maxTracked);
+    }
+    if (done.length > 0) await this.ack(done);
+    return entries.length;
+  }
+
+  private async readFailed(err: unknown): Promise<void> {
+    this.report(this.o.onError, err);
+    if (this.phase !== 'live') return;
+    const now = this.o.clock();
+    this.failingSince ??= now;
+    if (now - this.failingSince >= this.o.readFailureMs) {
+      this.phase = 'stopped';
+      this.report(this.o.onFatal, new RawConsumerError('tail_failed'));
+    } else if (err instanceof Error && err.message.startsWith('NOGROUP')) {
+      // Never `$`: entries after the last one seen would be skipped.
+      await this.o.client
+        .createGroup(this.key, this.group, this.lastId)
+        .catch((e: unknown) => this.report(this.o.onError, e));
     }
   }
 
-  private report(err: unknown): void {
+  private ack(ids: string[]): Promise<void> {
+    const p = this.o.client
+      .ack(this.key, this.group, this.attemptsKey, ids)
+      .catch((err: unknown) => this.report(this.o.onError, err));
+    this.acks.add(p);
+    void p.then(() => this.acks.delete(p));
+    return p;
+  }
+
+  private report(hook: (err: unknown) => unknown, err: unknown): void {
     try {
-      void Promise.resolve(this.o.onError(err)).catch(() => undefined);
+      void Promise.resolve(hook(err)).catch(() => undefined);
     } catch {
-      // a throwing onError is dropped
+      // a throwing hook is dropped
     }
   }
 }
@@ -277,7 +289,7 @@ type Reply = [string, string[] | null];
 function parseEntries(reply: unknown): RawStreamEntry[] {
   const out: RawStreamEntry[] = [];
   for (const item of (reply ?? []) as (Reply | null)[]) {
-    if (!item || !item[1]) continue; // an entry trimmed while pending
+    if (!item?.[1]) continue; // an entry trimmed while pending
     const fields = Object.create(null) as Record<string, string>;
     for (let i = 0; i + 1 < item[1].length; i += 2) fields[item[1][i]!] = item[1][i + 1]!;
     out.push({ id: item[0], fields });
@@ -285,42 +297,42 @@ function parseEntries(reply: unknown): RawStreamEntry[] {
   return out;
 }
 
-/** The consumer-group commands over ioredis, on the writer's connection (none of them blocks). */
+/**
+ * Over ioredis, on the writer's connection (nothing blocks): XGROUP CREATE … MKSTREAM (an existing
+ * group kept), XPENDING ids after `after` (exclusive), XCLAIM min-idle 0 (trimmed entries left
+ * out), XREADGROUP `>`, HINCRBY of the attempt marker, XACK + HDEL in one MULTI.
+ */
 export function redisRawClient(redis: Redis): RawStreamClient {
   return {
-    async createGroup(key, group) {
+    async createGroup(key, group, from) {
       try {
-        await redis.xgroup('CREATE', key, group, '$', 'MKSTREAM');
+        await redis.xgroup('CREATE', key, group, from, 'MKSTREAM');
       } catch (err) {
         if (!(err instanceof Error && err.message.startsWith('BUSYGROUP'))) throw err;
       }
     },
     async pending(key, group, after, count) {
       const start = after === '-' ? '-' : `(${after}`;
-      const rows = (await redis.xpending(key, group, start, '+', count)) as [
-        string,
-        string,
-        number,
-        number,
-      ][];
-      return rows.map(([id, , , deliveries]) => ({ id, deliveries }));
+      const rows = (await redis.xpending(key, group, start, '+', count)) as [string][];
+      return rows.map(([id]) => id);
     },
-    async claim(key, group, consumer, ids) {
-      return parseEntries(await redis.xclaim(key, group, consumer, 0, ...ids));
-    },
+    claim: async (key, group, consumer, ids) =>
+      parseEntries(await redis.xclaim(key, group, consumer, 0, ...ids)),
     async read(key, group, consumer, count) {
-      const reply = (await redis.xreadgroup(
-        'GROUP',
-        group,
-        consumer,
-        'COUNT',
-        count,
-        'STREAMS',
-        key,
-        '>',
-      )) as [string, Reply[]][] | null;
+      const args = ['COUNT', count, 'STREAMS', key, '>'] as const;
+      const reply = (await redis.xreadgroup('GROUP', group, consumer, ...args)) as
+        [string, Reply[]][] | null;
       return parseEntries(reply?.[0]?.[1]);
     },
-    ack: (key, group, ids) => redis.xack(key, group, ...ids),
+    attempt: (attemptsKey, id) => redis.hincrby(attemptsKey, id, 1),
+    async ack(key, group, attemptsKey, ids) {
+      const replies = await redis
+        .multi()
+        .xack(key, group, ...ids)
+        .hdel(attemptsKey, ...ids)
+        .exec();
+      const failed = replies?.find(([err]) => err);
+      if (!replies || failed) throw failed?.[0] ?? new Error('MULTI aborted');
+    },
   };
 }

@@ -1309,8 +1309,9 @@ describe('send scope and auxiliary arguments (S0-10g6d fix round 1)', () => {
     await t.ingress.auxiliary('old_reactions', reactions, true);
     await t.ingress.auxiliary('reaction', { r: 1 });
     const [a, b] = t.redis.entries.map((e) => JSON.parse(e.fields.payload!) as object);
-    expect(a).toEqual({ listener: 'old_reactions', payload: reactions, rest: [true] });
-    expect(b).toEqual({ listener: 'reaction', payload: { r: 1 } });
+    const receivedAt = expect.any(String) as string; // the arrival stamp, reused by replay
+    expect(a).toEqual({ listener: 'old_reactions', payload: reactions, rest: [true], receivedAt });
+    expect(b).toEqual({ listener: 'reaction', payload: { r: 1 }, receivedAt });
   });
 });
 
