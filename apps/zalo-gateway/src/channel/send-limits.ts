@@ -28,7 +28,11 @@ export interface SendLimits {
   /**
    * Longest time a campaign, reminder or lookup may spend queued; one that would exceed it fails
    * `rate_limited` (retryable) without a call. Staff sends ignore it (only a ceiling refuses them).
-   * It covers the first gap after a restart (`sendTimeoutMs + minGapMs + jitterMs`).
+   * The lane runs one call at a time, so a command queued behind a call in flight waits for that
+   * call (up to `sendTimeoutMs`, after which the lane stalls and refuses everything) and then one
+   * gap (`minGapMs + jitterMs`). `maxWaitMs` covers that sum so the next command behind one call is
+   * never refused for that alone. The first gap after a restart is shorter: at most one gap,
+   * because it counts from `min(now, lastStart + sendTimeoutMs)`.
    */
   maxWaitMs: number;
   /** After this a call is reported ambiguous and the lane stalls; the call is never abandoned. */
@@ -65,8 +69,9 @@ const TIGHTEN_ONLY: Partial<Record<keyof SendLimits, 'max' | 'min'>> = {
 export const bulkCeiling = (ceiling: number) => Math.floor((ceiling * 7) / 10);
 
 /**
- * Merges overrides (undefined keeps the default) and refuses an unknown key, any value that is not
- * a safe integer in [1, MAX_TIMER_MS], that loosens a default, or that would switch a limit off.
+ * Merges overrides (an absent or undefined key keeps the default) and refuses an unknown key, a
+ * null, any value that is not a safe integer in [1, MAX_TIMER_MS], that loosens a default, or that
+ * would switch a limit off.
  */
 export function resolveSendLimits(overrides: Partial<SendLimits> = {}): SendLimits {
   const limits: SendLimits = { ...DEFAULT_SEND_LIMITS };
@@ -75,16 +80,18 @@ export function resolveSendLimits(overrides: Partial<SendLimits> = {}): SendLimi
     if (!Object.hasOwn(limits, key)) throw new RangeError(`unknown send limit ${key}`);
   }
   for (const key of Object.keys(limits) as (keyof SendLimits)[]) {
-    const value = overrides[key] ?? DEFAULT_SEND_LIMITS[key];
-    if (!Number.isSafeInteger(value) || value < 1 || value > MAX_TIMER_MS) {
+    // JSON has no undefined: a null is a broken config value, never "use the default".
+    const value: unknown = overrides[key] === undefined ? DEFAULT_SEND_LIMITS[key] : overrides[key];
+    if (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > MAX_TIMER_MS) {
       throw new RangeError(`send limit ${key} must be an integer in [1, ${MAX_TIMER_MS}]`);
     }
+    const n = value as number;
     const bound = TIGHTEN_ONLY[key];
     const fallback = DEFAULT_SEND_LIMITS[key];
-    if ((bound === 'max' && value > fallback) || (bound === 'min' && value < fallback)) {
+    if ((bound === 'max' && n > fallback) || (bound === 'min' && n < fallback)) {
       throw new RangeError(`send limit ${key} may only be tightened until Q-01 is answered`);
     }
-    limits[key] = value;
+    limits[key] = n;
   }
   if (limits.maxWaitMs < limits.sendTimeoutMs + limits.minGapMs + limits.jitterMs) {
     throw new RangeError('send limit maxWaitMs must be >= sendTimeoutMs + minGapMs + jitterMs');
@@ -102,13 +109,44 @@ export type QuotaKind = 'send' | 'bulk' | 'lookup';
 /** Wall-clock (epoch ms) start times: every send, the bulk subset of them, lookups. */
 export interface QuotaSnapshot {
   sends: number[];
-  bulk?: number[];
+  bulk: number[];
   lookups: number[];
 }
 
+type QuotaList = keyof QuotaSnapshot;
+
+const QUOTA_LISTS: Readonly<Record<QuotaKind, readonly QuotaList[]>> = {
+  send: ['sends'],
+  bulk: ['sends', 'bulk'],
+  lookup: ['lookups'],
+};
+
 /** The snapshot lists a call of `kind` counts in: what the supervisor persists per reservation. */
-export const quotaLists = (kind: QuotaKind): readonly (keyof QuotaSnapshot)[] =>
-  kind === 'bulk' ? ['sends', 'bulk'] : kind === 'send' ? ['sends'] : ['lookups'];
+export const quotaLists = (kind: QuotaKind): readonly QuotaList[] => QUOTA_LISTS[kind];
+
+interface QuotaWindow {
+  list: QuotaList;
+  span: number;
+  max: number;
+}
+
+/**
+ * The one table of windows. A call of `kind` is refused by every window on its lists; each list is
+ * pruned to its longest span and never holds more than its largest ceiling.
+ */
+const quotaWindows = (limits: SendLimits): readonly QuotaWindow[] => [
+  { list: 'sends', span: HOUR_MS, max: limits.sendsPerHour },
+  { list: 'sends', span: DAY_MS, max: limits.sendsPerDay },
+  { list: 'bulk', span: HOUR_MS, max: bulkCeiling(limits.sendsPerHour) },
+  { list: 'bulk', span: DAY_MS, max: bulkCeiling(limits.sendsPerDay) },
+  { list: 'lookups', span: HOUR_MS, max: limits.lookupsPerHour },
+];
+
+/**
+ * A restored list longer than this is not a snapshot this code wrote (start() never lets a list
+ * exceed its ceiling): it is not scanned, and its window counts as full from the restart.
+ */
+export const MAX_RESTORED_STARTS = 1_000;
 
 /**
  * `now` is monotonic (performance.now): every window and gap is measured on it, so a wall-clock
@@ -122,26 +160,48 @@ export interface SendClock {
 
 export const systemClock: SendClock = { now: () => performance.now(), wall: () => Date.now() };
 
+/** A clock threw or read a non-finite value; nothing changed. */
+export class SendClockError extends RangeError {}
+
+/** start() refused a call: it was not counted and nothing changed. `waitMs` > 0. */
+export class QuotaRefusedError extends Error {
+  constructor(
+    readonly kind: QuotaKind,
+    readonly waitMs: number,
+  ) {
+    super(`quota refused a ${kind} call for ${waitMs} ms`);
+    this.name = 'QuotaRefusedError';
+  }
+}
+
 export interface SendWindows {
   /** Ms until a call of `kind` may start (0: now), given the gap, a call in flight and every window. */
   wait(kind: QuotaKind): number;
-  /** Counts a provider call of `kind` starting now; it is in flight until `ended`. */
+  /**
+   * Counts a provider call of `kind` starting now; it is in flight until `ended`. Throws
+   * QuotaRefusedError, without counting it, if `wait(kind)` is not 0 (a gap, a call in flight or a
+   * ceiling), and SendClockError on a broken clock.
+   */
   start(kind: QuotaKind): void;
-  /** The call in flight ended now; the next gap is `minGapMs` + jitter from `random` in [0, 1). */
+  /**
+   * The call in flight ended now; the next gap is `minGapMs` + jitter from `random` in [0, 1). No
+   * call in flight (start() refused or threw): nothing to end, nothing changes.
+   */
   ended(random: number): void;
   /** Wall-clock copy for the supervisor to persist. */
   snapshot(): QuotaSnapshot;
 }
 
-const SPANS = { sends: DAY_MS, bulk: DAY_MS, lookups: HOUR_MS };
-
 /**
- * Rolling windows over call start times. `initial` is a restarted child's snapshot (wall clock); a
- * malformed entry is dropped, never thrown on, so one bad snapshot cannot crash-loop the child. The
- * snapshot keeps start times only, so the end of the previous child's last call is unknown: it
- * ended within `sendTimeoutMs` of its start or, if it outlived that, before this child started (a
- * stall makes the supervisor replace the child). The first gap (with jitter from `random`)
- * therefore counts from `min(now, lastStart + sendTimeoutMs)`.
+ * Rolling windows over call start times. `initial` is a restarted child's snapshot (wall clock). It
+ * never throws (one bad snapshot must not crash-loop the child) and never under-counts: a malformed
+ * entry counts as a start at the restart, a missing or malformed `sends`/`lookups` list or one
+ * longer than MAX_RESTORED_STARTS fills its window from the restart, and a missing or malformed
+ * `bulk` list is taken as every restored send (bulk is a subset of sends). The snapshot keeps start
+ * times only, so the end of the previous child's last call is unknown: it ended within
+ * `sendTimeoutMs` of its start or, if it outlived that, before this child started (a stall makes
+ * the supervisor replace the child). The first gap (with jitter from `random`) therefore counts
+ * from `min(now, lastStart + sendTimeoutMs)`.
  */
 export function createSendWindows(
   limits: SendLimits,
@@ -150,10 +210,20 @@ export function createSendWindows(
   random: number,
 ): SendWindows {
   let last = -Infinity;
-  /** Monotonic reading, never moving back; a non-finite reading throws before any state changes. */
+  /** A clock that throws or reads non-finite is a SendClockError; nothing else is. */
+  const read = (source: () => number, name: string) => {
+    let t: number;
+    try {
+      t = source();
+    } catch (cause) {
+      throw new SendClockError(`${name} clock failed`, { cause });
+    }
+    if (!Number.isFinite(t)) throw new SendClockError(`${name} clock reading must be finite`);
+    return t;
+  };
+  /** Monotonic reading, never moving back; a bad reading throws before any state changes. */
   const now = () => {
-    const t = clock.now();
-    if (!Number.isFinite(t)) throw new RangeError('send clock reading must be finite');
+    const t = read(() => clock.now(), 'send');
     last = Math.max(last, t);
     // A call whose end could not be read: its gap counts from the first reading after it.
     if (pendingGap !== undefined) {
@@ -162,11 +232,7 @@ export function createSendWindows(
     }
     return last;
   };
-  const wallNow = () => {
-    const t = clock.wall();
-    if (!Number.isFinite(t)) throw new RangeError('send wall clock reading must be finite');
-    return t;
-  };
+  const wallNow = () => read(() => clock.wall(), 'send wall');
   // A broken RNG reading takes the longest jitter (conservative) rather than throwing.
   const gap = (r: number) => {
     const clamped = Number.isFinite(r) ? Math.min(Math.max(r, 0), 1 - Number.EPSILON) : 1;
@@ -176,70 +242,84 @@ export function createSendWindows(
   let notBefore = -Infinity;
   let inFlight = false;
 
+  const windows = quotaWindows(limits);
+  const span = { sends: 0, bulk: 0, lookups: 0 };
+  const cap = { sends: 0, bulk: 0, lookups: 0 };
+  for (const w of windows) {
+    span[w.list] = Math.max(span[w.list], w.span);
+    cap[w.list] = Math.max(cap[w.list], w.max);
+  }
+  const ceilings = {} as Record<QuotaKind, readonly QuotaWindow[]>;
+  for (const kind of Object.keys(QUOTA_LISTS) as QuotaKind[]) {
+    ceilings[kind] = windows.filter((w) => QUOTA_LISTS[kind].includes(w.list));
+  }
+
   const mono0 = now();
   const wall0 = wallNow();
-  // Wall time → monotonic; a time in the future (wall clock stepped back) counts as now.
-  const restore = (times: unknown) =>
-    (Array.isArray(times) ? times : [])
-      .filter((t): t is number => typeof t === 'number' && Number.isFinite(t))
-      .map((t) => mono0 - Math.max(0, wall0 - t))
-      .sort((a, b) => a - b);
-  const lists: Record<keyof QuotaSnapshot, number[]> = {
-    sends: restore(initial?.sends),
-    bulk: restore(initial?.bulk),
-    lookups: restore(initial?.lookups),
+  /** Wall time → monotonic, sorted, pruned and capped; undefined for an unusable list. */
+  const restore = (list: QuotaList): number[] | undefined => {
+    const times: unknown = initial?.[list];
+    if (!Array.isArray(times) || times.length > MAX_RESTORED_STARTS) return undefined;
+    return (
+      // A malformed entry or hole counts as now; a time in the future (wall clock stepped back) too.
+      Array.from(times, (t: unknown) =>
+        Number.isSafeInteger(t) ? mono0 - Math.max(0, wall0 - (t as number)) : mono0,
+      )
+        .filter((t) => t > mono0 - span[list])
+        .sort((a, b) => a - b)
+        // Only the newest `cap` starts can ever decide a wait.
+        .slice(-cap[list])
+    );
+  };
+  const full = (list: QuotaList) => Array.from({ length: cap[list] }, () => mono0);
+  const sends = initial === undefined ? [] : (restore('sends') ?? full('sends'));
+  const lists: Record<QuotaList, number[]> = {
+    sends,
+    bulk: initial === undefined ? [] : (restore('bulk') ?? sends.slice(-cap.bulk)),
+    lookups: initial === undefined ? [] : (restore('lookups') ?? full('lookups')),
   };
   const prune = (at: number) => {
-    for (const key of Object.keys(lists) as (keyof QuotaSnapshot)[]) {
-      const fresh = lists[key].findIndex((t) => t > at - SPANS[key]);
+    for (const key of Object.keys(lists) as QuotaList[]) {
+      const fresh = lists[key].findIndex((t) => t > at - span[key]);
       lists[key].splice(0, fresh < 0 ? lists[key].length : fresh);
     }
   };
-  prune(mono0);
-  const latest = Math.max(...Object.values(lists).map((l) => l.at(-1) ?? -Infinity));
+  let latest = -Infinity;
+  for (const l of Object.values(lists)) latest = Math.max(latest, l.at(-1) ?? -Infinity);
   if (latest > -Infinity) notBefore = Math.min(mono0, latest + limits.sendTimeoutMs) + gap(random);
 
-  const send: [keyof QuotaSnapshot, number, number][] = [
-    ['sends', limits.sendsPerHour, HOUR_MS],
-    ['sends', limits.sendsPerDay, DAY_MS],
-  ];
-  const ceilings: Record<QuotaKind, [keyof QuotaSnapshot, number, number][]> = {
-    send,
-    bulk: [
-      ...send,
-      ['bulk', bulkCeiling(limits.sendsPerHour), HOUR_MS],
-      ['bulk', bulkCeiling(limits.sendsPerDay), DAY_MS],
-    ],
-    lookup: [['lookups', limits.lookupsPerHour, HOUR_MS]],
+  const waitAt = (kind: QuotaKind, at: number) => {
+    let t = Math.max(at, notBefore);
+    // Its end is unknown, but no call starts sooner than one gap from now.
+    if (inFlight) t = Math.max(t, at + limits.minGapMs);
+    for (const { list, max, span: windowSpan } of ceilings[kind]) {
+      const starts = lists[list];
+      // Sorted: count back from the newest start still inside the window, at most `max` of them.
+      let n = 0;
+      while (n < max && n < starts.length && starts[starts.length - 1 - n]! > at - windowSpan) n++;
+      // The oldest start still counted against the ceiling frees the next slot when it expires.
+      if (n >= max) t = Math.max(t, starts[starts.length - max]! + windowSpan);
+    }
+    return t - at;
   };
 
   return {
-    wait(kind) {
-      const at = now();
-      let t = Math.max(at, notBefore);
-      // Its end is unknown, but no call starts sooner than one gap from now.
-      if (inFlight) t = Math.max(t, at + limits.minGapMs);
-      for (const [list, max, span] of ceilings[kind]) {
-        const starts = lists[list];
-        // Sorted: count back from the newest start still inside the window.
-        let n = 0;
-        while (n < starts.length && starts[starts.length - 1 - n]! > at - span) n++;
-        // The oldest start still counted against the ceiling frees the next slot when it expires.
-        if (n >= max) t = Math.max(t, starts[starts.length - max]! + span);
-      }
-      return t - at;
-    },
+    wait: (kind) => waitAt(kind, now()),
     start(kind) {
       const at = now();
-      for (const key of quotaLists(kind)) lists[key].push(at);
+      const wait = waitAt(kind, at);
+      if (wait > 0) throw new QuotaRefusedError(kind, wait);
+      for (const key of QUOTA_LISTS[kind]) lists[key].push(at);
       inFlight = true;
       prune(at);
     },
     ended(random) {
+      if (!inFlight) return;
       inFlight = false;
       try {
         notBefore = now() + gap(random);
-      } catch {
+      } catch (error) {
+        if (!(error instanceof SendClockError)) throw error;
         // Unreadable end: the gap counts from the next good reading, which is after the end.
         pendingGap = gap(Number.NaN);
       }

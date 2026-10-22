@@ -311,7 +311,9 @@ describe('rolling limits', () => {
 describe('quota hooks for a restarted child', () => {
   it('resumes counts from the snapshot', async () => {
     const sends = Array.from({ length: 20 }, (_, i) => START - HOUR / 2 + 1_000 * i);
-    const { channel, fake, advance } = await setup({ quota: { initial: { sends, lookups: [] } } });
+    const { channel, fake, advance } = await setup({
+      quota: { initial: { sends, bulk: [], lookups: [] } },
+    });
     const result = channel.send(command());
     await advance(1);
     await expect(result).resolves.toMatchObject({ error: 'rate_limited', retryable: true });
@@ -321,7 +323,7 @@ describe('quota hooks for a restarted child', () => {
 
   it('sends once the oldest restored send leaves the hour', async () => {
     const sends = Array.from({ length: 20 }, (_, i) => START - HOUR / 2 + 1_000 * i);
-    const quota = { initial: { sends, lookups: [] } };
+    const quota = { initial: { sends, bulk: [], lookups: [] } };
     const { channel, fake, advance } = await setup({ quota, limits: { maxWaitMs: HOUR } });
     const result = channel.send(command());
     await advance(HOUR);
@@ -331,7 +333,7 @@ describe('quota hooks for a restarted child', () => {
 
   it('counts the first gap from the restart when the last restored call may just have ended', async () => {
     const { channel, fake, advance } = await setup({
-      quota: { initial: { sends: [START - 1_000], lookups: [] } },
+      quota: { initial: { sends: [START - 1_000], bulk: [], lookups: [] } },
     });
     const sent = channel.send(command());
     await advance(4_999);
@@ -348,7 +350,7 @@ describe('quota hooks for a restarted child', () => {
     });
     const old = START - 25 * HOUR;
     const { channel, fake, advance } = await setup({
-      quota: { initial: { sends: [old], lookups: [old] }, reserve },
+      quota: { initial: { sends: [old], bulk: [], lookups: [old] }, reserve },
     });
     fake.behaviour = (c) => {
       calls.push('send');
@@ -606,19 +608,20 @@ describe('limits and snapshots are checked at construction', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it('drops malformed snapshot entries instead of refusing to start (no restart loop)', () => {
+  it('counts malformed snapshot entries as starts now instead of refusing to start', () => {
     const time = fakeTime();
     const create = vi.fn(() => new FakeChannel(time.deps.now));
-    const quota = { initial: { sends: [START, Number.NaN, null as never], lookups: [] } };
+    const sends = [START, Number.NaN, null as never];
+    const quota = { initial: { sends, bulk: [], lookups: [] } };
     const channel = createQueuedChannel(create, time.deps, { quota });
-    expect(channel.quota()).toEqual({ sends: [START], bulk: [], lookups: [] });
+    expect(channel.quota()).toEqual({ sends: [START, START, START], bulk: [], lookups: [] });
   });
 });
 
 describe('restored snapshots and mixed kinds', () => {
   it('sorts an unsorted snapshot, so the 21st send still waits for the oldest slot', async () => {
     const sends = Array.from({ length: 20 }, (_, i) => START - HOUR / 2 + 1_000 * i).reverse();
-    const quota = { initial: { sends, lookups: [] } };
+    const quota = { initial: { sends, bulk: [], lookups: [] } };
     const { channel, fake, advance } = await setup({ quota, limits: { maxWaitMs: HOUR } });
     expect(channel.quota().sends).toEqual([...sends].sort((a, b) => a - b));
     const result = channel.send(command());
@@ -629,7 +632,9 @@ describe('restored snapshots and mixed kinds', () => {
 
   it('counts a restored time from the future as now (clock stepped back)', async () => {
     const sends = Array.from({ length: 20 }, () => START + HOUR);
-    const { channel, fake, advance } = await setup({ quota: { initial: { sends, lookups: [] } } });
+    const { channel, fake, advance } = await setup({
+      quota: { initial: { sends, bulk: [], lookups: [] } },
+    });
     const result = channel.send(command());
     await advance(1);
     await expect(result).resolves.toMatchObject({ error: 'rate_limited' });
@@ -640,7 +645,9 @@ describe('restored snapshots and mixed kinds', () => {
   it('lets a send pass a lookup that waits for its own window', async () => {
     // Ten lookups in the hour; the oldest expires 30 s from now.
     const lookups = Array.from({ length: 10 }, (_, i) => START - HOUR + 30_000 + 1_000 * i);
-    const { channel, fake, advance } = await setup({ quota: { initial: { sends: [], lookups } } });
+    const { channel, fake, advance } = await setup({
+      quota: { initial: { sends: [], bulk: [], lookups } },
+    });
     const found = channel.lookup('0901');
     const sent = channel.send(command());
     await advance(1);
@@ -887,7 +894,7 @@ describe("owner's fix round (20/10)", () => {
       // The hour is full; its oldest send expires 3 s from now.
       const sends = Array.from({ length: 20 }, (_, i) => START - HOUR + 3_000 + 1_000 * i);
       const { channel, fake, advance } = await setup({
-        quota: { initial: { sends, lookups: [] } },
+        quota: { initial: { sends, bulk: [], lookups: [] } },
       });
       const reply = channel.send(command('manual', 'reply'));
       const found = channel.lookup('0901');
@@ -1052,7 +1059,7 @@ describe("owner's final fix round 3(a)/5(a) (20/10)", () => {
       // 14 sends in the hour: 6 slots left, the oldest frees 50 minutes from now.
       const sends = Array.from({ length: 14 }, (_, i) => START - 10 * 60_000 + i);
       const { channel, fake, advance } = await setup({
-        quota: { initial: { sends, lookups: [] } },
+        quota: { initial: { sends, bulk: [], lookups: [] } },
       });
       const sent = Array.from({ length: 10 }, (_, i) => channel.send(command('manual', `m${i}`)));
       await advance(10 * 60_000);
