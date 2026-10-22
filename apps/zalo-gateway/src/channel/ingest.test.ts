@@ -1,6 +1,6 @@
-// Ingress regressions (S0-10g6c). One test (or more) per finding class of the closed PR #119
-// (.cook/S0-10g6r/findings.md) that applies to the core; send notifications, the stall guard and
-// auxiliary listeners come with S0-10g6d. Synthetic fixtures only; no Redis, no Zalo.
+// Ingress regressions (S0-10g6c core, S0-10g6d notifications, stall guard, auxiliary events). One
+// test (or more) per finding class of the closed PR #119 (.cook/S0-10g6r/findings.md) and per
+// acceptance check of .cook/S0-10g6r/plan.json. Synthetic fixtures only; no Redis, no Zalo.
 import type { InboundMessage } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -14,6 +14,7 @@ import {
   type StreamWriterOptions,
 } from '../stream.js';
 import {
+  AUXILIARY_EVENTS,
   Ingress,
   IngressError,
   type EntryContext,
@@ -22,7 +23,7 @@ import {
   type IngressOutcome,
 } from './ingest.js';
 import { normalizeMessage, type RawZcaMessage, type RawZcaUndo } from './normalize.js';
-import { EchoCorrelator, type PendingSend } from './origin.js';
+import { DEFAULT_HOLD_MS, EchoCorrelator, type PendingSend } from './origin.js';
 
 const TENANT = '0199a000-0000-7000-8000-000000000001';
 const ACCOUNT = '0199a000-0000-7000-8000-0000000000a1';
@@ -149,7 +150,7 @@ afterEach(async () => {
 interface SetupOptions {
   writer?: StreamWriterOptions;
   ingress?: Partial<IngressOptions>;
-  correlator?: IngressCorrelator;
+  correlator?: Partial<IngressCorrelator>;
 }
 
 function setup(o: SetupOptions = {}) {
@@ -165,9 +166,25 @@ function setup(o: SetupOptions = {}) {
   const completed: { raw: StreamEntryRef; outcome: IngressOutcome }[] = [];
   const fatal: unknown[] = [];
   const errors: unknown[] = [];
+  const timers: { fire: () => void; ms: number; cancelled: boolean }[] = [];
+  const stub: IngressCorrelator = {
+    accept: () => [],
+    drain: () => [],
+    begin: () => undefined,
+    complete: () => [],
+    fail: () => [],
+    sweep: () => [],
+    ...o.correlator,
+  };
   const ingress = new Ingress({
     writer,
-    correlator: o.correlator ?? correlator,
+    correlator: o.correlator ? stub : correlator,
+    clock: () => clock,
+    timer: (fire, ms) => {
+      const t = { fire, ms, cancelled: false };
+      timers.push(t);
+      return () => void (t.cancelled = true);
+    },
     scope: { tenantId: TENANT, channelAccountId: ACCOUNT, selfUid: SPA },
     onComplete: (r, outcome) => void completed.push({ raw: r, outcome }),
     onFatal: (err) => void fatal.push(err),
@@ -177,7 +194,18 @@ function setup(o: SetupOptions = {}) {
   });
   const outcomes = () => completed.map((c) => c.outcome);
   const advance = (ms: number) => (clock += ms);
-  return { redis, writer, correlator, ingress, completed, outcomes, fatal, errors, advance };
+  return {
+    redis,
+    writer,
+    correlator,
+    ingress,
+    completed,
+    outcomes,
+    fatal,
+    errors,
+    advance,
+    timers,
+  };
 }
 
 /** Records how a promise settled, without leaving it unobserved. */
@@ -198,7 +226,7 @@ describe('raw first', () => {
     const norm = vi.fn(normalizeMessage);
     const inner = new EchoCorrelator<EntryContext>();
     const accept = vi.fn((m: InboundMessage, c: EntryContext) => inner.accept(m, c));
-    const correlator: IngressCorrelator = { accept, drain: () => inner.drain() };
+    const correlator: Partial<IngressCorrelator> = { accept, drain: () => inner.drain() };
     const s = setup({ ingress: { now, normalizeMessage: norm }, correlator });
     s.redis.hold();
     const done = track(s.ingress.message(raw('7001')));
@@ -320,7 +348,7 @@ describe('outcomes and rejections', () => {
   });
 
   it('a dead-lettered event completes once as dead_letter', async () => {
-    const correlator: IngressCorrelator = {
+    const correlator: Partial<IngressCorrelator> = {
       // A correlator bug producing an invalid event: the writer dead-letters it (contract item 5).
       accept: (message, context) => [
         { message: { ...message, threadType: 'bogus' } as unknown as InboundMessage, context },
@@ -607,7 +635,7 @@ describe('held self echoes (correlator context)', () => {
 
   it('carries the context, not an identity lookup: changed identity fields keep their raw ref', async () => {
     const held: { message: InboundMessage; context: EntryContext }[] = [];
-    const correlator: IngressCorrelator = {
+    const correlator: Partial<IngressCorrelator> = {
       accept: (message, context) => {
         held.unshift({ message, context }); // reorders
         return [];
@@ -633,7 +661,7 @@ describe('held self echoes (correlator context)', () => {
   it('a customer message carries one context through the correlator, no shadow table', async () => {
     const inner = new EchoCorrelator<EntryContext>();
     const contexts: EntryContext[] = [];
-    const correlator: IngressCorrelator = {
+    const correlator: Partial<IngressCorrelator> = {
       accept: (message, context) => {
         contexts.push(context);
         return inner.accept(message, context);
@@ -955,5 +983,283 @@ describe('latency envelope (Redis round trips)', () => {
     const live = track(t.ingress.message(raw('9001')));
     expect(await stepsUntil(t, live)).toBe(2 * n + 2);
     expect(batch.status).toBe('resolved');
+  });
+});
+
+describe('send notifications (S0-10g6d)', () => {
+  it('an earlier self message with a delayed raw write is accepted before a later begin', async () => {
+    const begin = vi.fn();
+    const inner = new EchoCorrelator<EntryContext>();
+    const t = setup({
+      correlator: {
+        accept: (m, c) => inner.accept(m, c),
+        drain: () => inner.drain(),
+        begin: (send) => {
+          begin();
+          inner.begin(send);
+        },
+      },
+    });
+    t.redis.hold();
+    void t.ingress.message(raw('7001', { self: true })); // typed on the spa's phone
+    const started = track(t.ingress.sendStarted(pending()));
+    await settle();
+    expect([begin.mock.calls.length, started.status]).toEqual([0, 'pending']); // SDK must wait
+    t.redis.step(); // the earlier raw: accepted with no send in flight, so not held
+    await settle();
+    expect(started.status).toBe('resolved');
+    expect(begin).toHaveBeenCalledOnce();
+    t.redis.open();
+    await settle();
+    const ev = JSON.parse(t.redis.entries[1]!.fields.payload!) as InboundMessage;
+    expect(ev.origin).toBe('other_device');
+    expect(inner.heldCount).toBe(0);
+  });
+
+  it('sendCompleted releases the held echo matched as staff; it is appended and acked', async () => {
+    const t = setup();
+    await t.ingress.sendStarted(pending());
+    const echo = track(t.ingress.message(raw('7001', { self: true })));
+    await settle();
+    expect(t.correlator.heldCount).toBe(1);
+    await t.ingress.sendCompleted(pending(), { externalEventId: '7001', cliMsgId: null });
+    await settle();
+    expect(echo.status).toBe('resolved');
+    const ev = JSON.parse(t.redis.entries[1]!.fields.payload!) as InboundMessage;
+    expect([ev.origin, ev.externalMessageId]).toEqual(['staff', SEND_1]);
+    expect(t.outcomes()).toEqual(['event']);
+  });
+
+  it('sendFailed and a timed-out sweep release held echoes as provisional other_device', async () => {
+    const t = setup();
+    await t.ingress.sendStarted(pending());
+    void t.ingress.message(raw('7001', { self: true }));
+    await t.ingress.sendFailed(pending());
+    await t.ingress.sendStarted(pending('1000000000000000003'));
+    void t.ingress.message(raw('7002', { self: true, threadId: '1000000000000000003' }));
+    await settle();
+    expect(t.correlator.heldCount).toBe(1);
+    t.advance(DEFAULT_HOLD_MS);
+    await t.ingress.sweep();
+    await settle();
+    expect(t.correlator.heldCount).toBe(0);
+    expect(t.redis.log).toEqual(['raw:message', 'event:7001', 'raw:message', 'event:7002']);
+    expect(t.outcomes()).toEqual(['event', 'event']);
+  });
+
+  it('copies the send on arrival: a later mutation by the caller is not what begin sees', async () => {
+    const seen: string[] = [];
+    const t = setup({ correlator: { begin: (send) => void seen.push(send.threadId) } });
+    t.redis.hold();
+    void t.ingress.message(raw('1'));
+    const send = pending();
+    const started = t.ingress.sendStarted(send);
+    send.threadId = 'mutated';
+    t.redis.open();
+    await started;
+    expect(seen).toEqual([CUSTOMER]);
+  });
+
+  it('ignored notifications never raise unhandledRejection; an awaiting caller sees the failure', async () => {
+    const t = setup({ ingress: { maxCommands: 1 } });
+    void t.ingress.sendStarted(pending());
+    void t.ingress.sendCompleted(pending(), { externalEventId: '1' });
+    void t.ingress.sendFailed(pending()); // overflow: sticky
+    void t.ingress.sweep();
+    void t.ingress.drain();
+    await settle();
+    expect(t.fatal).toHaveLength(1);
+    await expect(t.ingress.sendStarted(pending())).rejects.toBeInstanceOf(IngressError);
+    await expect(t.ingress.sweep()).rejects.toBeInstanceOf(IngressError);
+  });
+
+  it('notifications, sweep and drain queue normally while the writer is saturated', async () => {
+    const t = setup({ writer: { maxPending: 1 } });
+    t.redis.hold();
+    void t.writer.appendRaw({ other: true });
+    const calls = [
+      t.ingress.message(raw('7001')),
+      t.ingress.sendStarted(pending()),
+      t.ingress.sweep(),
+      t.ingress.sendFailed(pending()),
+      t.ingress.drain(),
+    ].map(track);
+    await settle();
+    expect(calls.every((c) => c.status === 'pending')).toBe(true);
+    t.redis.open();
+    await settle();
+    expect(calls.map((c) => c.status)).toEqual(Array(5).fill('resolved'));
+    expect(t.fatal).toEqual([]);
+  });
+
+  it('a failure from sweep alone is reported at once (quiet account), once', async () => {
+    const boom = new Error('correlator');
+    const t = setup({
+      correlator: {
+        sweep: () => {
+          throw boom;
+        },
+      },
+    });
+    void t.ingress.sweep(); // nobody awaits it, no later input arrives
+    await settle();
+    expect(t.fatal).toEqual([boom]);
+    void t.ingress.sweep();
+    await settle();
+    expect(t.fatal).toEqual([boom]);
+  });
+
+  it('a released echo whose append fails is fatal at once and never acked', async () => {
+    const t = setup();
+    await t.ingress.sendStarted(pending());
+    const echo = track(t.ingress.message(raw('7001', { self: true })));
+    await settle();
+    t.redis.failNext = 1;
+    void t.ingress.sendFailed(pending()); // fire and forget
+    await settle();
+    expect(t.fatal).toHaveLength(1);
+    expect(echo.status).toBe('rejected');
+    expect(t.completed).toEqual([]);
+  });
+
+  it('a throwing correlator clock in begin is sticky; sendStarted rejects (do not send)', async () => {
+    const boom = new Error('monotonic');
+    const t = setup({
+      correlator: {
+        begin: () => {
+          throw boom;
+        },
+      },
+    });
+    await expect(t.ingress.sendStarted(pending())).rejects.toBe(boom);
+    expect(t.fatal).toEqual([boom]);
+  });
+});
+
+describe('stall guard (S0-10g6d)', () => {
+  it('queued commands without progress for stallTimeoutMs fail once with ingest_stalled', async () => {
+    const t = setup({ ingress: { stallTimeoutMs: 1000 } });
+    t.redis.hold(); // the raw XADD never completes
+    const m = track(t.ingress.message(raw('7001')));
+    const s = track(t.ingress.sendStarted(pending()));
+    await settle();
+    expect(t.timers).toHaveLength(1);
+    expect(t.timers[0]!.ms).toBe(1000);
+    t.advance(400);
+    t.timers[0]!.fire(); // early (no progress yet, but only 400 ms): re-armed for the rest
+    expect(t.fatal).toEqual([]);
+    expect(t.timers[1]!.ms).toBe(600);
+    t.advance(600);
+    t.timers[1]!.fire();
+    await settle();
+    expect([m.status, s.status]).toEqual(['rejected', 'rejected']);
+    expect((m.error as IngressError).code).toBe('ingest_stalled');
+    expect(t.fatal).toEqual([m.error]);
+    t.redis.open();
+    await settle();
+    expect(t.completed).toEqual([]);
+  });
+
+  it('each completed step restarts the bound; an empty queue never fails', async () => {
+    const t = setup({ ingress: { stallTimeoutMs: 1000 } });
+    t.redis.hold();
+    void t.ingress.history([raw('1'), raw('2')], 0);
+    await settle();
+    t.advance(900);
+    t.redis.step(); // item 1 raw: progress
+    await settle();
+    t.advance(900);
+    t.timers[0]!.fire(); // 900 ms since the last progress: re-armed
+    expect(t.fatal).toEqual([]);
+    t.redis.open();
+    await settle();
+    t.advance(10_000);
+    for (const timer of t.timers.slice(1)) timer.fire(); // queue empty: nothing to stall
+    expect(t.fatal).toEqual([]);
+  });
+
+  it('a throwing stall clock or timer is sticky and reported', async () => {
+    const boom = new Error('clock');
+    const t = setup({
+      ingress: {
+        clock: () => {
+          throw boom;
+        },
+      },
+    });
+    await expect(t.ingress.message(raw('1'))).rejects.toBe(boom);
+    expect(t.fatal).toEqual([boom]);
+    expect(t.redis.log).toEqual([]);
+    const u = setup({
+      ingress: {
+        timer: () => {
+          throw boom;
+        },
+      },
+    });
+    await expect(u.ingress.sweep()).rejects.toBe(boom);
+    expect(u.fatal).toEqual([boom]);
+  });
+
+  it('fail() cancels the stall timer', async () => {
+    const t = setup({ ingress: { maxCommands: 1 } });
+    t.redis.hold();
+    void t.ingress.message(raw('1'));
+    void t.ingress.message(raw('2')); // overflow
+    await settle();
+    expect(t.timers[0]!.cancelled).toBe(true);
+    t.redis.open();
+  });
+
+  it('rejects a stallTimeoutMs beyond the timer limit; undefined takes the default', () => {
+    expect(() => setup({ ingress: { stallTimeoutMs: 2 ** 31 } })).toThrow(RangeError);
+    expect(() => setup({ ingress: { stallTimeoutMs: undefined } })).not.toThrow();
+  });
+});
+
+describe('pending barriers count toward maxCommands', () => {
+  it('repeated probes behind a stuck output cannot grow memory without bound', async () => {
+    const t = setup({ ingress: { maxCommands: 2 } });
+    t.redis.hold();
+    void t.ingress.message(raw('1'));
+    await settle();
+    t.redis.step(); // raw; its event stays in flight
+    await settle();
+    void t.ingress.history([], 0); // each barrier waits for that event
+    void t.ingress.history([], 0);
+    await settle();
+    expect(t.ingress.queued).toBe(0);
+    const third = track(t.ingress.history([], 0));
+    await settle();
+    expect((third.error as IngressError).code).toBe('ingest_overloaded');
+    t.redis.open();
+  });
+});
+
+describe('auxiliary raw-only events (S0-10g6d)', () => {
+  it('keeps each listed event raw and completes it raw_only, in order', async () => {
+    const t = setup();
+    for (const name of AUXILIARY_EVENTS) await t.ingress.auxiliary(name, { name });
+    expect(t.redis.log).toEqual(AUXILIARY_EVENTS.map((n) => `raw:${n}`));
+    expect(t.outcomes()).toEqual(AUXILIARY_EVENTS.map(() => 'raw_only'));
+  });
+
+  it('never accepts key material or ephemeral events; a caller bug is not sticky', async () => {
+    const t = setup();
+    for (const name of ['cipher_key', 'typing', 'upload_attachment', 'message']) {
+      const err = await t.ingress.auxiliary(name as never, {}).catch((e: unknown) => e);
+      expect((err as IngressError).code).toBe('unknown_listener');
+    }
+    expect(t.redis.entries).toEqual([]);
+    expect(t.fatal).toEqual([]);
+    await t.ingress.auxiliary('reaction', {});
+    expect(t.outcomes()).toEqual(['raw_only']);
+  });
+
+  it('a dead-lettered auxiliary raw completes as dead_letter', async () => {
+    const t = setup();
+    await t.ingress.auxiliary('seen_messages', { n: 1n });
+    expect(t.redis.log).toEqual(['!raw:seen_messages']);
+    expect(t.outcomes()).toEqual(['dead_letter']);
   });
 });

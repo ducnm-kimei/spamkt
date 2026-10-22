@@ -1,0 +1,17 @@
+# zalo-gateway
+
+Service riêng chạy zca-js (ADR 0001). Hướng dẫn chạy và kiểm thử với tài khoản thử nghiệm sẽ bổ sung khi nối adapter (S0-10g8/g9).
+
+## Ingress: listener → `zalo:events` (`src/channel/ingest.ts`)
+
+- Mỗi lời gọi (tin, thu hồi, lịch sử, sự kiện phụ, thông báo gửi, `sweep`, `drain`) là một lệnh trong một hàng FIFO có giới hạn (`maxCommands`, tính cả rào đang chờ). Đầy → `ingest_overloaded`; hàng lệnh không tiến triển trong `stallTimeoutMs` (60 s) → `ingest_stalled`. Cả hai là lỗi dính: `onFatal`, tiến trình con thoát, lấy bù lại.
+- Raw ghi bền trước khi chuẩn hóa hay ghép echo. Mọi lần ghi qua `writer.admit` (chờ chỗ theo FIFO, không thăm dò, không bộ đệm riêng).
+- Adapter chỉ gọi SDK gửi sau khi promise `sendStarted` resolve (khi đó `begin` đã chạy sau mọi tin tới trước); reject = không gửi.
+- `onComplete` là ack từng entry (XACK, g7), không phải con trỏ: entry xong không theo thứ tự.
+- `history` (cả rỗng, cả không phải mảng) và `drain` là rào: chờ mọi entry trước nó ghi bền và xả echo đang giữ. Echo xả ra mang `other_device` tạm; lõi nâng lại khi ghép bền (quyết định 1(a)). Hệ quả: lần dò sống 60 s có thể xả sớm echo của một lệnh gửi đang bay; g8 xem lại (#120).
+
+**Bộ nhớ:** lệnh trong hàng (≤ `maxCommands`) + output đang ghi (≤ `outputWindow`) + context trong correlator (≤ `maxEntries`) + các khoảng hoàn tất gọn + job/waiter của writer. Đầu vào được chép (`structuredClone`) khi nhận, nên một lô `old_messages` chiếm thêm O(kích thước lô) tới khi xử lý xong. g8/g9 phải giới hạn kích thước trang lịch sử (hoặc spool bền) nếu cần trần heap tuyệt đối.
+
+**Ghi lặp lịch sử:** mỗi item zca-js giao đều được lưu raw trước khi diễn giải, nên trả lời dò sống bằng cả lịch sử gần đây tốn 2 XADD mỗi item mỗi lần (test: 3 item × 2 lần = 12 entry; dò rỗng = 0). Ingress không khử trùng (cache cục bộ không an toàn); lõi khử trùng theo `(channel_account_id, zalo_msg_id)`. g8/g9 dùng mốc lịch sử tăng dần nếu zca-js có, nếu không thì đo chi phí này.
+
+**Độ trễ:** FIFO nghiêm ngặt: mỗi item tốn một vòng XADD raw nối tiếp, output đi song song trong cửa sổ. Một tin trực tiếp tốn 2 vòng Redis, cộng 2N vòng nếu đứng sau lô lấy bù N item (test đếm vòng). Đo một lần (Docker trên macOS, XADD giả 2 ms, tin trực tiếp mỗi 4 ms): p95 21–38 ms khi có echo đang giữ; p95 ≈ 620–635 ms sau lô 100 item. Khi Redis lỗi, chờ tới hạn của writer (`admissionTimeoutMs`, mặc định 52 s) rồi lỗi dính. Mục tiêu < 2 s p95 chỉ đúng khi lô lấy bù nhỏ và Redis khỏe; p95 thật đo ở dashboard khi có adapter + worker.
