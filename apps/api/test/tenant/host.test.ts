@@ -1,5 +1,6 @@
 // S0-09b1: Host normalization, the tenant cache and the problem mapping of tenant resolution
 // errors (#104). No database; one local HTTP server for the raw-byte Host and access-line tests.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
@@ -22,7 +23,9 @@ import {
   normalizeHost,
   PENDING_MAX,
   REFRESH_PENDING_MAX,
+  RECENT_TTL_MS,
   STALE_GRACE_MS,
+  STALE_RETRY_MS,
   TenantDirectory,
   WARN_INTERVAL_MS,
 } from '../../src/platform/tenant/host.js';
@@ -176,7 +179,9 @@ function directory(
 ) {
   let now = 1_000;
   const answers = new Map<string, string | null>();
-  const lookup = vi.fn(async (host: string) => answers.get(host) ?? null);
+  const lookup = vi.fn<(host: string, options?: { priority: boolean }) => Promise<string | null>>(
+    async (host) => answers.get(host) ?? null,
+  );
   const lines: { level: string; msg: string; code?: string; count?: number }[] = [];
   const logger = createLogger('info', {
     write: (line: string) => void lines.push(JSON.parse(line) as (typeof lines)[number]),
@@ -258,7 +263,7 @@ describe('TenantDirectory', () => {
     await t.dir.resolve('m9.vn');
     expect(t.lookup).not.toHaveBeenCalled();
     await t.dir.resolve('m0.vn'); // evicted
-    expect(t.lookup).toHaveBeenCalledExactlyOnceWith('m0.vn');
+    expect(t.lookup).toHaveBeenCalledExactlyOnceWith('m0.vn', { priority: false });
   });
 
   it('never caches a failure, and passes the error through', async () => {
@@ -291,8 +296,8 @@ describe('TenantDirectory', () => {
     t.lookup.mockClear();
     for (const h of ['a.vn', 'c.vn', 'd.vn']) await t.dir.resolve(h);
     expect(t.lookup).not.toHaveBeenCalled();
-    await t.dir.resolve('b.vn'); // evicted: looked up again
-    expect(t.lookup).toHaveBeenCalledExactlyOnceWith('b.vn');
+    await t.dir.resolve('b.vn'); // evicted: looked up again, still in the priority lane
+    expect(t.lookup).toHaveBeenCalledExactlyOnceWith('b.vn', { priority: true });
   });
 
   it('holds at most 1024 entries by default', async () => {
@@ -372,14 +377,55 @@ describe('TenantDirectory', () => {
     const gate = deferred<string | null>();
     r.lookup.mockReturnValueOnce(gate.promise);
     const refreshing = r.dir.resolve('a.vn');
-    expect(await r.dir.resolve('b.vn')).toBe(B); // cap full: stale B, no 503
+    expect(await r.dir.resolve('b.vn')).toBe(B); // cap full: stale B, no 503, logged as STALE
+    expect(r.lines.map((l) => l.code)).toEqual(['HOST_LOOKUP_STALE']);
     r.advance(STALE_GRACE_MS);
     await expect(r.dir.resolve('b.vn')).rejects.toMatchObject({ code: 'HOST_LOOKUP_BUSY' });
+    expect(r.lines.map((l) => l.code)).toEqual(['HOST_LOOKUP_STALE', 'HOST_LOOKUP_BUSY']);
     gate.resolve(A);
     expect(await refreshing).toBe(A);
   });
 
-  it('serves a stale tenant for STALE_GRACE_MS when its refresh fails, logged once', async () => {
+  it('refreshes take the priority lane: a saturated unknown lane never delays them', async () => {
+    const t = directory();
+    t.answers.set('known.vn', A);
+    await t.dir.resolve('known.vn');
+    expect(t.lookup).toHaveBeenLastCalledWith('known.vn', { priority: false }); // first sight
+    t.advance(CACHE_TTL_MS);
+    // The unknown lane's lookups hang (its pool is saturated); priority lookups answer.
+    t.lookup.mockImplementation(async (host, options) =>
+      options?.priority ? (t.answers.get(host) ?? null) : new Promise<never>(() => undefined),
+    );
+    for (let i = 0; i < 200; i++) void t.dir.resolve(`r${i}.vn`).catch(() => 0);
+    const started = performance.now();
+    expect(await t.dir.resolve('known.vn')).toBe(A); // within the deadline: at once
+    expect(performance.now() - started).toBeLessThan(100);
+    expect(t.lookup).toHaveBeenLastCalledWith('known.vn', { priority: true });
+    expect(t.lookup.mock.calls.filter(([, o]) => o?.priority === false)).toHaveLength(
+      1 + PENDING_MAX,
+    );
+  });
+
+  it('an evicted tenant keeps the priority lane (recently known), until RECENT_TTL_MS', async () => {
+    const t = directory({ max: 1, pendingMax: 1 });
+    t.answers.set('a.vn', A).set('b.vn', B);
+    await t.dir.resolve('a.vn');
+    await t.dir.resolve('b.vn'); // evicts a.vn from the cache
+    expect(t.dir.size).toBe(1);
+    const hung = new Promise<never>(() => undefined);
+    t.lookup.mockImplementation(async (host, options) =>
+      options?.priority ? (t.answers.get(host) ?? null) : hung,
+    );
+    void t.dir.resolve('random.vn').catch(() => 0); // the unknown lane is now full
+    await expect(t.dir.resolve('other.vn')).rejects.toMatchObject({ code: 'HOST_LOOKUP_BUSY' });
+    expect(await t.dir.resolve('a.vn')).toBe(A); // evicted, still known: priority lane
+    expect(t.lookup).toHaveBeenLastCalledWith('a.vn', { priority: true });
+    // b.vn was evicted in turn; once RECENT_TTL_MS has passed it is unknown again.
+    t.advance(RECENT_TTL_MS);
+    await expect(t.dir.resolve('b.vn')).rejects.toMatchObject({ code: 'HOST_LOOKUP_BUSY' });
+  });
+
+  it('serves a stale tenant for STALE_GRACE_MS when its refresh fails, logged rate-limited', async () => {
     const t = directory();
     t.answers.set('a.vn', A);
     await t.dir.resolve('a.vn');
@@ -388,21 +434,40 @@ describe('TenantDirectory', () => {
     expect(await t.dir.resolve('a.vn')).toBe(A);
     t.advance(STALE_GRACE_MS - 1);
     expect(await t.dir.resolve('a.vn')).toBe(A);
-    expect(t.lookup).toHaveBeenCalledTimes(3); // each request after expiry still tries a refresh
+    // One background refresh since (backed off), failed too.
+    await vi.waitFor(() => expect(t.lookup).toHaveBeenCalledTimes(3));
     t.advance(1);
     await expect(t.dir.resolve('a.vn')).rejects.toMatchObject({ code: 'HOST_LOOKUP_FAILED' });
-    expect(t.lines).toEqual([
-      expect.objectContaining({
-        level: 'warn',
-        msg: LOG.tenantLookupDegraded,
-        code: 'HOST_LOOKUP_STALE',
-        count: 1,
-      }),
+    expect(t.lines.map(({ level, msg, code, count }) => ({ level, msg, code, count }))).toEqual([
+      { level: 'warn', msg: LOG.tenantLookupDegraded, code: 'HOST_LOOKUP_STALE', count: 1 },
+      { level: 'warn', msg: LOG.tenantLookupDegraded, code: 'HOST_LOOKUP_FAILED', count: 1 },
     ]);
     expect(JSON.stringify(t.lines)).not.toContain('a.vn');
     // Once the database answers again, the fresh mapping replaces it.
     t.lookup.mockImplementation(async () => B);
     expect(await t.dir.resolve('a.vn')).toBe(B);
+  });
+
+  it('after a failed refresh, answers stale at once and retries once per STALE_RETRY_MS', async () => {
+    const t = directory();
+    t.answers.set('a.vn', A);
+    await t.dir.resolve('a.vn');
+    t.advance(CACHE_TTL_MS);
+    t.lookup.mockRejectedValueOnce(failed());
+    expect(await t.dir.resolve('a.vn')).toBe(A); // the failed refresh
+    // Now the database hangs: no request waits on it any more.
+    const hang = deferred<string | null>();
+    t.lookup.mockReturnValue(hang.promise);
+    const started = performance.now();
+    for (let i = 0; i < 100; i++) expect(await t.dir.resolve('a.vn')).toBe(A);
+    expect(t.lookup).toHaveBeenCalledTimes(2); // no new attempt within STALE_RETRY_MS
+    t.advance(STALE_RETRY_MS);
+    for (let i = 0; i < 100; i++) expect(await t.dir.resolve('a.vn')).toBe(A);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(t.lookup).toHaveBeenCalledTimes(3); // one background attempt, still pending
+    hang.resolve(B); // the database answers: the fresh mapping replaces the stale one
+    await vi.waitFor(async () => expect(await t.dir.resolve('a.vn')).toBe(B));
+    expect(t.lookup).toHaveBeenCalledTimes(3);
   });
 
   it('a miss after expiry is not served stale: the tenant is gone', async () => {
@@ -431,7 +496,7 @@ describe('TenantDirectory', () => {
     await held;
   });
 
-  it('clear() empties the caches, keeps in-flight lookups shared, and they fill nothing', async () => {
+  it('clear() empties the caches; pre-clear lookups are not joined and fill nothing', async () => {
     const t = directory();
     t.answers.set('a.vn', A);
     await t.dir.resolve('a.vn');
@@ -441,12 +506,43 @@ describe('TenantDirectory', () => {
     const before = t.dir.resolve('b.vn');
     t.dir.clear();
     expect([t.dir.size, t.dir.missSize]).toEqual([0, 0]);
-    const after = t.dir.resolve('b.vn'); // joins the in-flight lookup: no second database call
+    t.answers.set('b.vn', A);
+    const after = t.dir.resolve('b.vn'); // a new lookup, not the pre-clear one
+    expect(await after).toBe(A);
+    expect(t.lookup).toHaveBeenCalledTimes(4);
     gate.resolve(B);
-    expect(await before).toBe(B); // its callers still get the answer
-    expect(await after).toBe(B);
-    expect(t.lookup).toHaveBeenCalledTimes(3);
-    expect(t.dir.size).toBe(0);
+    expect(await before).toBe(B); // its own callers still get its answer
+    expect(await t.dir.resolve('b.vn')).toBe(A); // which filled nothing
+    expect(t.lookup).toHaveBeenCalledTimes(4);
+  });
+
+  it('logs failed lookups (HOST_LOOKUP_FAILED) at most once per interval, with their count', async () => {
+    const t = directory();
+    t.lookup.mockRejectedValue(failed());
+    for (let i = 0; i < 50; i++) await t.dir.resolve(`f${i}.vn`).catch(() => undefined);
+    t.advance(WARN_INTERVAL_MS);
+    await t.dir.resolve('g.vn').catch(() => undefined);
+    expect(t.lines.map(({ level, msg, code, count }) => ({ level, msg, code, count }))).toEqual([
+      { level: 'warn', msg: LOG.tenantLookupDegraded, code: 'HOST_LOOKUP_FAILED', count: 1 },
+      { level: 'warn', msg: LOG.tenantLookupDegraded, code: 'HOST_LOOKUP_FAILED', count: 50 },
+    ]);
+  });
+
+  it('runs a shared lookup outside the async context of the caller that started it', async () => {
+    const als = new AsyncLocalStorage<string>();
+    const seen: (string | undefined)[] = [];
+    const gate = deferred<string | null>();
+    const dir = new TenantDirectory({
+      lookup: async () => {
+        seen.push(als.getStore());
+        return gate.promise;
+      },
+    });
+    const first = als.run('caller-a', () => dir.resolve('a.vn'));
+    const second = als.run('caller-b', () => dir.resolve('a.vn'));
+    gate.resolve(A);
+    expect(await Promise.all([first, second])).toEqual([A, A]);
+    expect(seen).toEqual([undefined]);
   });
 
   it('uses performance.now() by default (monotonic, not Date.now())', async () => {
@@ -508,15 +604,12 @@ describe('problem mapping of tenant resolution errors (#104)', () => {
     ]);
   });
 
-  it('HOST_LOOKUP_FAILED is a sanitized 503 with Retry-After, logged by code only', () => {
+  it('HOST_LOOKUP_FAILED is a sanitized 503 with Retry-After, without a per-request error line', () => {
     const { headers, body, lines } = send(new DbAccessError('HOST_LOOKUP_FAILED'));
     expect(body).toMatchObject({ status: 503, code: 'SERVICE_UNAVAILABLE' });
     expect(body).not.toHaveProperty('detail');
     expect(headers['Retry-After']).toBe(String(HOST_LOOKUP_RETRY_AFTER_S));
-    expect(lines.map((l) => JSON.parse(l) as object)).toMatchObject([
-      { level: 'error', err: { errorType: 'DbAccessError', code: 'HOST_LOOKUP_FAILED' } },
-    ]);
-    expect(lines.join('')).not.toMatch(/lookup failed|tenant domain/);
+    expect(lines).toEqual([]); // the directory warns, rate-limited
   });
 
   it('HOST_LOOKUP_BUSY is the same 503 with Retry-After, without a per-request error line', () => {
@@ -526,7 +619,7 @@ describe('problem mapping of tenant resolution errors (#104)', () => {
     expect(lines).toEqual([]);
   });
 
-  it('a busy 503 access line is a warn; a failed lookup’s stays an error', async () => {
+  it('busy and failed lookups’ 503 access lines are warns; other 503s stay errors', async () => {
     const lines: { level: string; msg: string }[] = [];
     const logger = createLogger('info', {
       write: (line: string) => void lines.push(JSON.parse(line) as (typeof lines)[number]),
@@ -540,7 +633,12 @@ describe('problem mapping of tenant resolution errors (#104)', () => {
         type: (type: string) => (rs.setHeader('Content-Type', type), res),
         send: (body: string) => (rs.end(body), res),
       });
-      const code = rq.url === '/busy' ? 'HOST_LOOKUP_BUSY' : 'HOST_LOOKUP_FAILED';
+      const code =
+        rq.url === '/busy'
+          ? 'HOST_LOOKUP_BUSY'
+          : rq.url === '/failed'
+            ? 'HOST_LOOKUP_FAILED'
+            : 'DB_CLOSED';
       logging(rq, rs, () =>
         sendProblem(new DbAccessError(code), rq as Request, res as unknown as Response, logger),
       );
@@ -548,16 +646,17 @@ describe('problem mapping of tenant resolution errors (#104)', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
       const { port } = server.address() as AddressInfo;
-      for (const path of ['/busy', '/failed']) {
+      for (const path of ['/busy', '/failed', '/closed']) {
         const res = await fetch(`http://127.0.0.1:${port}${path}`);
         expect(res.status).toBe(503);
-        expect(res.headers.get('retry-after')).toBe('1');
+        expect(res.headers.get('retry-after')).toBe(path === '/closed' ? null : '1');
         await res.text();
       }
       await vi.waitFor(() =>
-        expect(lines.filter((l) => l.msg === LOG.requestCompleted)).toHaveLength(2),
+        expect(lines.filter((l) => l.msg === LOG.requestCompleted)).toHaveLength(3),
       );
       expect(lines.map(({ level, msg }) => [level, msg])).toEqual([
+        ['warn', LOG.requestCompleted],
         ['warn', LOG.requestCompleted],
         ['error', LOG.requestFailed],
         ['error', LOG.requestCompleted],

@@ -4,10 +4,10 @@
 // messages and any other error's code/detail/body are never sent. Unknown errors are 500
 // INTERNAL_ERROR, logged server side (type and code).
 // Tenant resolution (S0-09b, #104): a directory lookup failure (HOST_LOOKUP_FAILED: database or
-// deadline) is a 503 with Retry-After, logged; too many pending lookups (HOST_LOOKUP_BUSY) is the
-// same 503, not logged per request (the directory warns, rate-limited). HOST_INVALID stays a logged
-// 500: the tenant resolver answers a malformed Host itself (404 TENANT_NOT_FOUND) before any lookup,
-// so reaching lookupTenantByHost with a non-canonical name is a server bug.
+// deadline) and too many pending lookups (HOST_LOOKUP_BUSY) are a 503 with Retry-After, not logged
+// per request (the directory warns, rate-limited; the access line is a warn). HOST_INVALID stays a
+// logged 500: the tenant resolver answers a malformed Host itself (404 TENANT_NOT_FOUND) before any
+// lookup, so reaching lookupTenantByHost with a non-canonical name is a server bug.
 import { STATUS_CODES } from 'node:http';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
 import type { Request, Response } from 'express';
@@ -61,13 +61,12 @@ export class AppException extends HttpException {
 
 function classify(error: unknown): Classified {
   // withTenant: DB_CLOSED (shutting down) → 503; TX_*/TENANT_* → 500, their code in the log only.
-  // Host lookups: HOST_LOOKUP_FAILED/BUSY → 503 + Retry-After; HOST_INVALID is one of the 500s.
+  // Host lookups: HOST_LOOKUP_FAILED/BUSY → quiet 503 + Retry-After; HOST_INVALID is a 500.
   if (error instanceof DbAccessError) {
     switch (error.code) {
       case 'DB_CLOSED':
         return { status: 503 };
       case 'HOST_LOOKUP_FAILED':
-        return { status: 503, retryAfter: HOST_LOOKUP_RETRY_AFTER_S };
       case 'HOST_LOOKUP_BUSY':
         return { status: 503, retryAfter: HOST_LOOKUP_RETRY_AFTER_S, quiet: true };
       default:
