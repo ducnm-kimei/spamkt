@@ -1,7 +1,7 @@
-// `SEED_ALLOW=dev make seed`: DEVELOPMENT ONLY demo tenant "Spa Demo" with two branches at
-// http://demo.spa.localhost (S0-09c). Runs in the Compose `seed` service (tools image), the only
-// container besides `migrate` that holds spa_migrator's password, used solely for the
-// tenant_domains row (platform/db/dev-seed.ts). Tenant data goes through withTenant as spa_app.
+// `SEED_ALLOW=dev make seed`, step 1 of 2: DEVELOPMENT ONLY demo tenant "Spa Demo" with two branches
+// (S0-09c). Runs in the Compose `seed` service (tools image) with spa_app's credentials only: tenant,
+// branches and keys go through withTenant (src/dev-seed.ts). Step 2, the demo.spa.localhost
+// row in tenant_domains, is apps/api/db/dev/seed-domains.sql in the `migrate` service (Makefile).
 //
 // The guard runs first and imports nothing that connects or builds key material: it refuses unless
 // NODE_ENV=development, SEED_ALLOW=dev (passed by the Makefile from the invocation, never a default)
@@ -19,7 +19,7 @@ const SEED_DB_HOST = 'postgres';
 const LOG_SPEC = {
   service: 'seed',
   messages: ['seed.refused', 'seed.done', 'seed.failed'] as const,
-  fields: { code: 'code', tenantId: 'tenantId', count: 'count', err: 'err' },
+  fields: { code: 'code', tenantId: 'tenantId', keyVersion: { int: [1, 1_000_000] }, err: 'err' },
 } as const;
 type SeedLogFields = { [K in keyof typeof LOG_SPEC.fields]?: unknown };
 const logger = createLogger<(typeof LOG_SPEC.messages)[number], SeedLogFields>(
@@ -42,14 +42,16 @@ if (refusal !== undefined) {
   logger.error('seed.refused', { code: refusal });
   process.exitCode = 2;
 } else {
-  // Loaded only after the guard passed.
-  const [{ NestFactory }, config, { CryptoModule }, { CryptoService }, db] = await Promise.all([
-    import('@nestjs/core'),
-    import('./platform/config/config.module.js'),
-    import('./platform/crypto/crypto.module.js'),
-    import('./platform/crypto/crypto.service.js'),
-    import('./platform/db/index.js'),
-  ]);
+  // Loaded only after the guard passed. dev-seed is not part of platform/db.
+  const [{ NestFactory }, config, { CryptoModule }, { CryptoService }, db, seed] =
+    await Promise.all([
+      import('@nestjs/core'),
+      import('./platform/config/config.module.js'),
+      import('./platform/crypto/crypto.module.js'),
+      import('./platform/crypto/crypto.service.js'),
+      import('./platform/db/index.js'),
+      import('./dev-seed.js'),
+    ]);
   try {
     const apiConfig = config.loadApiConfig(env); // the api's crypto settings; scrubs inline keys
     const app = await NestFactory.createApplicationContext(
@@ -58,17 +60,15 @@ if (refusal !== undefined) {
     );
     try {
       const crypto = app.get(CryptoService);
-      const keyVersion = await db.seedTenant(
-        db.DEMO_FIXTURE,
-        (tx, tenantId) => crypto.initialize(tx, tenantId),
-        env,
+      const keyVersion = await seed.createSeedTenant(seed.DEMO_FIXTURE, (tx, tenantId) =>
+        crypto.initialize(tx, tenantId),
       );
-      logger.info('seed.done', { tenantId: db.DEMO_FIXTURE.tenantId, count: keyVersion });
+      logger.info('seed.done', { tenantId: seed.DEMO_FIXTURE.tenantId, keyVersion });
     } finally {
       await Promise.allSettled([app.close(), db.closeDatabase()]);
     }
   } catch (error) {
-    const code = error instanceof db.SeedError ? error.code : 'SEED_FAILED';
+    const code = error instanceof seed.SeedError ? error.code : 'SEED_FAILED';
     logger.error('seed.failed', { code, err: error });
     process.exitCode = 1;
   }

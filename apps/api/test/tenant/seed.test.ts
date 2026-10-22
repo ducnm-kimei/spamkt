@@ -1,16 +1,19 @@
-// S0-09c: the development seed (src/seed.ts, platform/db/dev-seed.ts).
+// S0-09c: step 1 of the development seed (src/seed.ts, src/dev-seed.ts), as spa_app on the
+// test database, once per `make test` (the normal Vitest run; no container here has the migrator
+// password). Step 2 (apps/api/db/dev/seed-domains.sql: the tenant_domains row, then lookup_tenant
+// resolving it) is covered as spa_migrator by apps/api/test/db/seed-domains.test.sql, rolled back.
 //   - Guard: the real entry point, spawned, refuses every disallowed NODE_ENV / SEED_ALLOW / DB_NAME /
-//     DB_HOST before any database access (exit 2, one fixed code). Runs in the normal suite.
-//   - Database: idempotent reruns, concurrency, rollback, partial completion, conflicts, and Host
-//     resolution of the seeded domain through the real resolver and lookup_tenant (the "real lookup
-//     hit"). These need spa_migrator (the directory write), so `make test` runs this file a second
-//     time in the Compose `seed` container on the TEST database (SEED_DB_TESTS=required); the normal
-//     tools run has no migrator password and skips that part.
+//     DB_HOST before any database access (exit 2, one fixed code).
+//   - Database: idempotent reruns, concurrency, rollback and conflicts. No unbounded growth: the demo
+//     fixture has fixed ids; other fixtures roll back, or are deleted (no key rows, which spa_app
+//     cannot delete) after the test.
+//   - Host resolution of demo.spa.localhost through the real ConfiguredTenantResolver over a stub
+//     directory answering what lookup_tenant answers once step 2 ran (proven in the SQL suite).
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '@spamkt/logger';
 import {
   branches,
@@ -22,26 +25,26 @@ import { loadApiConfig } from '../../src/platform/config/config.module.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { ConfigKeyProvider } from '../../src/platform/crypto/key-provider.js';
 import { TenantKeyRepository } from '../../src/platform/crypto/tenant-key.repository.js';
-import {
-  closeDatabase,
-  createSeedTenant,
-  DEMO_FIXTURE,
-  lookupTenantByHost,
-  registerSeedDomain,
-  SeedError,
-  type SeedFixture,
-  seedTenant,
-  withTenant,
-} from '../../src/platform/db/index.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { createSeedTenant, DEMO_FIXTURE, type SeedFixture } from '../../src/dev-seed.js';
 import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { ConfiguredTenantResolver } from '../../src/platform/tenant/tenant.js';
 import { failureOf, onFreshConnection, sqlState } from '../support/db.js';
 
+/** The directory after seed-domains.sql: demo.spa.localhost only (see the SQL suite). */
+const directory = vi.hoisted(() => ({ calls: [] as string[] }));
+vi.mock('../../src/platform/db/index.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/platform/db/index.js')>();
+  return {
+    ...real,
+    lookupTenantByHost: async (host: string) => {
+      directory.calls.push(host);
+      return host === 'demo.spa.localhost' ? '0199f000-0000-7000-8000-00000000d001' : null;
+    },
+  };
+});
+
 const API_DIR = fileURLToPath(new URL('../..', import.meta.url));
-const HAS_MIGRATOR = Boolean(process.env.DB_MIGRATOR_PASSWORD);
-if (process.env.SEED_DB_TESTS === 'required' && !HAS_MIGRATOR) {
-  throw new Error('SEED_DB_TESTS=required but DB_MIGRATOR_* is not set (run through make test)');
-}
 
 afterAll(async () => {
   await closeDatabase();
@@ -92,147 +95,133 @@ describe('seed guard (before any database access)', () => {
     },
     60_000,
   );
+});
 
-  it('registers only canonical *.spa.localhost hostnames, before connecting', async () => {
-    for (const hostname of ['evil.example.com', 'Demo.spa.localhost', 'spa.localhost', 'a..b']) {
-      const error = await failureOf(() => registerSeedDomain({ tenantId: uuidv7(), hostname }, {}));
-      expect(error).toBeInstanceOf(SeedError);
-      expect((error as SeedError).code).toBe('SEED_DOMAIN_INVALID');
+describe('seed step 1 on the database (spa_app)', () => {
+  const config = loadApiConfig({
+    NODE_ENV: 'test',
+    DB_HOST: process.env.DB_HOST,
+    DB_NAME: process.env.DB_NAME,
+    DB_PASSWORD: process.env.DB_PASSWORD,
+  });
+  const crypto = new CryptoService(new ConfigKeyProvider(config), new TenantKeyRepository());
+  const initialize = (tx: Parameters<CryptoService['initialize']>[0], id: string) =>
+    crypto.initialize(tx, id);
+  const fresh = (): SeedFixture => ({
+    tenantId: uuidv7(),
+    name: `Spa ${uuidv7().slice(-12)}`,
+    branches: [
+      { id: uuidv7(), name: 'Cơ sở 1' },
+      { id: uuidv7(), name: 'Cơ sở 2' },
+    ],
+  });
+  /** Everything the seed owns for a tenant, read under RLS. */
+  const snapshot = (tenantId: string) =>
+    withTenant(tenantId, async (tx) => ({
+      tenants: await tx.select().from(tenants),
+      branches: await tx.select().from(branches).orderBy(branches.id),
+      keys: await tx.select().from(tenantEncryptionKeys),
+      indexKeys: await tx.select().from(tenantIndexKeys),
+    }));
+
+  it('seeds the demo fixture; a rerun changes nothing (tenant, branches, keys)', async () => {
+    expect(await createSeedTenant(DEMO_FIXTURE, initialize)).toBe(1);
+    const first = await snapshot(DEMO_FIXTURE.tenantId);
+    expect(await createSeedTenant(DEMO_FIXTURE, initialize)).toBe(1);
+    expect(await snapshot(DEMO_FIXTURE.tenantId)).toEqual(first);
+    expect(first.tenants.map((t) => t.name)).toEqual(['Spa Demo']);
+    expect(first.branches.map((b) => b.id)).toEqual(DEMO_FIXTURE.branches.map((b) => b.id));
+    expect(first.keys).toHaveLength(1);
+    expect(first.indexKeys).toHaveLength(1);
+  });
+
+  it('concurrent runs converge on one tenant and two branches (then deleted)', async () => {
+    const fixture = fresh();
+    // No key rows (spa_app cannot delete them), so the fixture can be removed afterwards.
+    const noKeys = async () => 1;
+    try {
+      const runs = [1, 2, 3].map(() => createSeedTenant(fixture, noKeys));
+      expect(await Promise.all(runs)).toEqual([1, 1, 1]);
+      const state = await snapshot(fixture.tenantId);
+      expect(state.tenants).toHaveLength(1);
+      expect(state.branches.map((b) => b.name)).toEqual(fixture.branches.map((b) => b.name));
+    } finally {
+      await withTenant(fixture.tenantId, async (tx) => {
+        await tx.delete(branches);
+        await tx.delete(tenants);
+      });
     }
+    expect((await snapshot(fixture.tenantId)).tenants).toEqual([]);
+  });
+
+  it('a failure in the creation transaction rolls back tenant, branches and keys together', async () => {
+    const fixture = fresh();
+    const failing = async (tx: Parameters<typeof initialize>[0], id: string) => {
+      await initialize(tx, id);
+      throw new Error('injected');
+    };
+    expect(await failureOf(() => createSeedTenant(fixture, failing))).toMatchObject({
+      message: 'injected',
+    });
+    expect(await snapshot(fixture.tenantId)).toEqual({
+      tenants: [],
+      branches: [],
+      keys: [],
+      indexKeys: [],
+    });
+  });
+
+  it('keeps conflicting fixture rows (SEED_FIXTURE_CONFLICT, nothing renamed or added)', async () => {
+    await createSeedTenant(DEMO_FIXTURE, initialize);
+    const before = await snapshot(DEMO_FIXTURE.tenantId);
+    const renamed = { ...DEMO_FIXTURE, name: 'Renamed' };
+    expect(await failureOf(() => createSeedTenant(renamed, initialize))).toMatchObject({
+      code: 'SEED_FIXTURE_CONFLICT',
+    });
+    // Another tenant whose branch id is the demo's: rolled back, nothing of it remains.
+    const thief = { ...fresh(), branches: [DEMO_FIXTURE.branches[0]!] };
+    expect(await failureOf(() => createSeedTenant(thief, initialize))).toMatchObject({
+      code: 'SEED_FIXTURE_CONFLICT',
+    });
+    expect((await snapshot(thief.tenantId)).tenants).toEqual([]);
+    expect(await snapshot(DEMO_FIXTURE.tenantId)).toEqual(before);
+    const names = await withTenant(DEMO_FIXTURE.tenantId, (tx) =>
+      tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, DEMO_FIXTURE.tenantId)),
+    );
+    expect(names).toEqual([{ name: 'Spa Demo' }]);
+  });
+
+  it('leaves spa_app without any privilege on tenant_domains', async () => {
+    const insert = `INSERT INTO public.tenant_domains (id, tenant_id, hostname)
+      VALUES ('${uuidv7()}', '${DEMO_FIXTURE.tenantId}', 'x.spa.localhost')`;
+    expect(await sqlState(onFreshConnection((q) => q(insert)))).toBe('42501');
   });
 });
 
-describe.runIf(HAS_MIGRATOR)(
-  'seed on the database (spa_app + the migrator directory write)',
-  () => {
-    const config = loadApiConfig({
-      NODE_ENV: 'test',
-      DB_HOST: process.env.DB_HOST,
-      DB_NAME: process.env.DB_NAME,
-      DB_PASSWORD: process.env.DB_PASSWORD,
-    });
-    const crypto = new CryptoService(new ConfigKeyProvider(config), new TenantKeyRepository());
-    const initialize = (tx: Parameters<CryptoService['initialize']>[0], id: string) =>
-      crypto.initialize(tx, id);
-    const env = process.env;
-    const fresh = (): SeedFixture => {
-      const tag = uuidv7().slice(-12);
-      return {
-        tenantId: uuidv7(),
-        name: `Spa ${tag}`,
-        branches: [
-          { id: uuidv7(), name: 'Cơ sở 1' },
-          { id: uuidv7(), name: 'Cơ sở 2' },
-        ],
-        hostname: `s009c-${tag}.spa.localhost`,
-      };
-    };
-    /** Everything the seed owns for a tenant, read under RLS. */
-    const snapshot = (tenantId: string) =>
-      withTenant(tenantId, async (tx) => ({
-        tenants: await tx.select().from(tenants),
-        branches: await tx.select().from(branches).orderBy(branches.id),
-        keys: await tx.select().from(tenantEncryptionKeys),
-        indexKeys: await tx.select().from(tenantIndexKeys),
-      }));
-
-    it('seeds the demo fixture; a rerun changes nothing (keys, branches, domain)', async () => {
-      expect(await seedTenant(DEMO_FIXTURE, initialize, env)).toBe(1);
-      const first = await snapshot(DEMO_FIXTURE.tenantId);
-      expect(await seedTenant(DEMO_FIXTURE, initialize, env)).toBe(1);
-      const second = await snapshot(DEMO_FIXTURE.tenantId);
-      expect(second).toEqual(first);
-      expect(first.tenants.map((t) => t.name)).toEqual(['Spa Demo']);
-      expect(first.branches.map((b) => b.id)).toEqual(DEMO_FIXTURE.branches.map((b) => b.id));
-      expect(first.keys).toHaveLength(1);
-      expect(first.indexKeys).toHaveLength(1);
-      expect(await lookupTenantByHost(DEMO_FIXTURE.hostname)).toBe(DEMO_FIXTURE.tenantId);
-    });
-
-    it('resolves Host demo.spa.localhost to the demo tenant through the real resolver', async () => {
-      await seedTenant(DEMO_FIXTURE, initialize, env);
-      const resolver = new ConfiguredTenantResolver(config, createLogger('silent')); // multi_tenant
-      const req = (host: string, extra: Record<string, string> = {}) =>
-        ({ headers: { host, ...extra }, headersDistinct: { host: [host] } }) as never;
-      try {
-        expect(await resolver.resolve(req('demo.spa.localhost'))).toBe(DEMO_FIXTURE.tenantId);
-        expect(await resolver.resolve(req('DEMO.spa.localhost:8093'))).toBe(DEMO_FIXTURE.tenantId);
-        // Forwarding and tenant headers select nothing; an unregistered sibling is a 404.
-        const spoofed = req('s009c-unregistered.spa.localhost', {
-          'x-forwarded-host': 'demo.spa.localhost',
-          forwarded: 'host=demo.spa.localhost',
-          'x-tenant-id': DEMO_FIXTURE.tenantId,
-        });
-        const error = await failureOf(() => resolver.resolve(spoofed));
-        expect((error as AppException).getStatus()).toBe(404);
-      } finally {
-        resolver.onApplicationShutdown();
-      }
-    });
-
-    it('concurrent runs converge: one tenant, two branches, key version 1, one mapping', async () => {
-      const fixture = fresh();
-      const versions = await Promise.all([1, 2, 3].map(() => seedTenant(fixture, initialize, env)));
-      expect(versions).toEqual([1, 1, 1]);
-      const state = await snapshot(fixture.tenantId);
-      expect(state.tenants).toHaveLength(1);
-      expect(state.branches).toHaveLength(2);
-      expect(state.keys).toHaveLength(1);
-      expect(await lookupTenantByHost(fixture.hostname)).toBe(fixture.tenantId);
-    });
-
-    it('a failure in the creation transaction rolls back tenant, branches and keys together', async () => {
-      const fixture = fresh();
-      const failing = async (tx: Parameters<typeof initialize>[0], id: string) => {
-        await initialize(tx, id);
-        throw new Error('injected');
-      };
-      expect(await failureOf(() => seedTenant(fixture, failing, env))).toMatchObject({
-        message: 'injected',
+describe('Host demo.spa.localhost after step 2 (stub directory)', () => {
+  it('resolves to the demo tenant through the real resolver; spoofing selects nothing', async () => {
+    const config = loadApiConfig({ NODE_ENV: 'test', DB_PASSWORD: 'unused' }); // multi_tenant
+    const resolver = new ConfiguredTenantResolver(config, createLogger('silent'));
+    const req = (host: string, extra: Record<string, string> = {}) =>
+      ({ headers: { host, ...extra }, headersDistinct: { host: [host] } }) as never;
+    try {
+      expect(await resolver.resolve(req('demo.spa.localhost'))).toBe(DEMO_FIXTURE.tenantId);
+      expect(await resolver.resolve(req('DEMO.spa.localhost:8093'))).toBe(DEMO_FIXTURE.tenantId);
+      const spoofed = req('s009c-unregistered.spa.localhost', {
+        'x-forwarded-host': 'demo.spa.localhost',
+        forwarded: 'host=demo.spa.localhost',
+        'x-tenant-id': DEMO_FIXTURE.tenantId,
       });
-      expect(await snapshot(fixture.tenantId)).toEqual({
-        tenants: [],
-        branches: [],
-        keys: [],
-        indexKeys: [],
-      });
-      expect(await lookupTenantByHost(fixture.hostname)).toBeNull();
-    });
-
-    it('a rerun completes a seed that stopped after the tenant commit', async () => {
-      const fixture = fresh();
-      await createSeedTenant(fixture, initialize);
-      const before = await snapshot(fixture.tenantId);
-      expect(await lookupTenantByHost(fixture.hostname)).toBeNull(); // committed but unroutable
-      await seedTenant(fixture, initialize, env);
-      expect(await snapshot(fixture.tenantId)).toEqual(before);
-      expect(await lookupTenantByHost(fixture.hostname)).toBe(fixture.tenantId);
-    });
-
-    it('keeps conflicting fixture rows and domains (fixed codes, no takeover)', async () => {
-      const owner = fresh();
-      await seedTenant(owner, initialize, env);
-      // Same tenant id, another name: nothing is renamed.
-      const renamed = { ...owner, name: 'Renamed' };
-      expect(await failureOf(() => seedTenant(renamed, initialize, env))).toMatchObject({
-        code: 'SEED_FIXTURE_CONFLICT',
-      });
-      // Another tenant claiming the owner's hostname: its tenant is created, the domain is kept.
-      const claimant = { ...fresh(), hostname: owner.hostname };
-      expect(await failureOf(() => seedTenant(claimant, initialize, env))).toMatchObject({
-        code: 'SEED_DOMAIN_CONFLICT',
-      });
-      expect(await lookupTenantByHost(owner.hostname)).toBe(owner.tenantId);
-      const names = await withTenant(owner.tenantId, (tx) =>
-        tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, owner.tenantId)),
+      expect(((await failureOf(() => resolver.resolve(spoofed))) as AppException).getStatus()).toBe(
+        404,
       );
-      expect(names).toEqual([{ name: owner.name }]);
-    });
-
-    it('leaves spa_app without any privilege on tenant_domains', async () => {
-      const insert = `INSERT INTO public.tenant_domains (id, tenant_id, hostname)
-      VALUES ('${uuidv7()}', '${DEMO_FIXTURE.tenantId}', 'x.spa.localhost')`;
-      expect(await sqlState(onFreshConnection((q) => q(insert)))).toBe('42501');
-    });
-  },
-);
+      // The directory saw canonical hostnames only.
+      expect(directory.calls).toEqual(
+        expect.arrayContaining(['demo.spa.localhost', 's009c-unregistered.spa.localhost']),
+      );
+      expect(directory.calls.every((h) => h === h.toLowerCase() && !h.includes(':'))).toBe(true);
+    } finally {
+      resolver.onApplicationShutdown();
+    }
+  });
+});

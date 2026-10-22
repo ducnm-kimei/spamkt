@@ -455,15 +455,3 @@ export {
   type RelayPublisher,
   type RelayPublishResult,
 } from './outbox-relay.js';
-
-// DEVELOPMENT ONLY (S0-09c): the `make seed` fixture, called by src/seed.ts alone. Its directory
-// write needs DB_MIGRATOR_*, which only the Compose `migrate` and `seed` containers receive.
-export {
-  createSeedTenant,
-  DEMO_FIXTURE,
-  type InitializeKeys,
-  registerSeedDomain,
-  SeedError,
-  type SeedFixture,
-  seedTenant,
-} from './dev-seed.js';

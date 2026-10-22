@@ -79,15 +79,8 @@ AUDIT_MAINTENANCE = export PGHOST="$$DB_HOST" PGPORT="$$DB_PORT" PGUSER="$$DB_MI
 	[ $$rc -eq 0 ] && { echo "$$out"; exit 0; }; echo "$$out" >&2; \
 	case "$$out" in *"ALERT: audit_logs runway"*) exit 3;; esac; [ $$rc -eq 2 ] && exit 2; exit 6
 
-# The seed's database tests (S0-09c) need spa_migrator for their tenant_domains rows: they run in the
-# Compose `seed` container (the only one with spa_app's and the migrator's credentials), on TEST_DB.
-RUN_SEED_TEST = $(COMPOSE) run --rm $(TOOLS_BUILD) -e DB_NAME=$(TEST_DB) -e NODE_ENV=test \
-	  -e SEED_DB_TESTS=required seed npx vitest run --project @spamkt/api \
-	  apps/api/test/tenant/seed.test.ts
-
-test: test-db ## Migrate the test DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), the seed's DB tests, then test-sql
+test: test-db ## Migrate the test DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then test-sql
 	$(TOOLS) npm test
-	$(RUN_SEED_TEST)
 	$(RUN_TEST_SQL)
 
 test-sql: test-db ## Owner-side SQL suites as spa_migrator on the test DB, rolled back (part of make test)
@@ -153,11 +146,15 @@ outbox-replay: ## Re-dispatch dead-lettered outbox events as spa_relay (IDS="[--
 	$(COMPOSE) run --rm --build worker npm run -s outbox:replay -- $(IDS)
 
 # DEV ONLY (S0-09c): Spa Demo + 2 branches + demo.spa.localhost on the dev database, rerun-safe.
-# Refused here unless SEED_ALLOW=dev is given on the invocation, and again inside the container
-# (NODE_ENV=development, DB_NAME=spamkt). Run make migrate first.
+# Refused here unless SEED_ALLOW=dev is given on the invocation. Run make migrate first. Two steps:
+#   1. the `seed` service as spa_app (refuses unless NODE_ENV=development, DB_NAME=spamkt): tenant,
+#      branches, keys;
+#   2. the `migrate` service (the only holder of spa_migrator's password) runs the fixed
+#      apps/api/db/dev/seed-domains.sql (refuses unless the database is spamkt): the tenant_domains row.
 seed: ## DEV ONLY: SEED_ALLOW=dev make seed -> demo tenant at http://demo.spa.localhost (S0-09)
 	@test "$(SEED_ALLOW)" = dev || { echo "make seed: DEV ONLY; run SEED_ALLOW=dev make seed" >&2; exit 2; }
 	$(COMPOSE) run --rm $(TOOLS_BUILD) -e SEED_ALLOW=dev seed
+	$(RUN_MIGRATOR) '$(MIGRATOR_PSQL) -f apps/api/db/dev/seed-domains.sql'
 
 web-check: ## Web: no raw colours, tokens up to date
 	$(TOOLS) npm run check:tokens -w apps/web
