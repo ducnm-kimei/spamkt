@@ -127,10 +127,8 @@ const quietly = (step: () => unknown) => {
     // cleanup goes on; nothing of the SDK error is kept
   }
 };
-/**
- * zca-js 2.2.0 loginCookie throws exactly this ZaloApiError (name `ZcaApiError`) when Zalo answered
- * but gave no login info (expired or revoked cookie); HTTP and network failures throw otherwise.
- */
+// zca-js 2.2.0 loginCookie throws exactly this when Zalo answered without login info (expired or
+// revoked cookie); HTTP and network failures throw otherwise.
 const authRejected = (err: unknown) =>
   err instanceof Error && err.name === 'ZcaApiError' && err.message === 'Đăng nhập thất bại';
 /** Runs `call`; a throw, or a rejection of any thenable it returns, goes to `failed`. */

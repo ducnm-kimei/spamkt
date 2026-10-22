@@ -125,7 +125,6 @@ type Scoped = { tenantId: string; channelAccountId: string };
 const sameScope = (a: Scoped, b: Scoped) =>
   a.tenantId === b.tenantId && a.channelAccountId === b.channelAccountId;
 
-/** A failed result for `c` (also used by the adapter, so the shape cannot drift). */
 export const failed = (c: SendCommand, error: SendErrorCode, retryable: boolean): SendResult => {
   const { tenantId, channelAccountId, externalMessageId } = c;
   return { status: 'failed', tenantId, channelAccountId, externalMessageId, error, retryable };

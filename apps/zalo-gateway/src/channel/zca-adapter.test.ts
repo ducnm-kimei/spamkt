@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import type { SendCommand, SessionStatus } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventStreamWriter, type StreamClient } from '../stream.js';
-import { Ingress, type EntryContext } from './ingest.js';
+import { Ingress, IngressError, type EntryContext } from './ingest.js';
 import { EchoCorrelator } from './origin.js';
 import { DEFAULT_SEND_LIMITS } from './send-limits.js';
 import { createZcaChannel, START_BUDGET, type SessionEnd, type ZcaIngress } from './zca-adapter.js';
@@ -323,16 +323,34 @@ describe('zca adapter sends', () => {
     expect(s.ingress.sendCompleted).toHaveBeenCalledOnce();
   });
 
-  it('a rejected sendStarted sends nothing', async () => {
-    const s = setup();
-    await s.connect();
-    s.ingress.sendStarted.mockImplementationOnce(() => Promise.reject(new Error('ingest_stalled')));
-    await expect(s.channel.send(command())).resolves.toMatchObject({
-      status: 'failed',
-      error: 'temporary',
-      retryable: true,
-    });
-    expect(s.api.sendMessage).not.toHaveBeenCalled();
+  it.each([
+    ['invalid_send', 'invalid_command', false], // a bug of this command: never retried
+    ['scope_mismatch', 'invalid_command', false],
+    ['ingest_stalled', 'not_connected', true], // sticky: the child exits, retry after restart
+    ['ingest_overloaded', 'not_connected', true],
+  ] as const)(
+    'a sendStarted rejected with %s sends nothing: %s',
+    async (code, error, retryable) => {
+      const s = setup();
+      await s.connect();
+      s.ingress.sendStarted.mockImplementationOnce(() => Promise.reject(new IngressError(code)));
+      await expect(s.channel.send(command())).resolves.toMatchObject({
+        status: 'failed',
+        error,
+        retryable,
+      });
+      expect(s.api.sendMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses a send timeout that is not shorter than the correlator hold', () => {
+    const time = fakeTime();
+    const options = { ingress: {} as ZcaIngress, onCredentials: vi.fn(), onEnd: vi.fn() };
+    const limits = { limits: { sendTimeoutMs: 30_000 } };
+    expect(() =>
+      createZcaChannel({ ...options, correlatorHoldMs: 30_000 }, time.deps, limits),
+    ).toThrow(RangeError);
+    expect(() => createZcaChannel(options, time.deps, limits)).not.toThrow(); // default 120 s
   });
 
   it('a sendStarted slower than its budget sends nothing and is undone later', async () => {
@@ -592,5 +610,53 @@ describe('zca adapter send races', () => {
     ).resolves.toMatchObject({ status: 'failed', error: 'quote_unsupported', retryable: false });
     expect(s.ingress.sendStarted).not.toHaveBeenCalled();
     expect(s.api.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('refuses a quoted command for good even while the session is down', async () => {
+    const s = setup();
+    await s.channel.start(account); // not confirmed: a plain command gets not_connected
+    await expect(
+      s.channel.send({ ...command(), quoteMsgId: '7000000000001' }),
+    ).resolves.toMatchObject({ status: 'failed', error: 'quote_unsupported', retryable: false });
+  });
+});
+
+describe('zca adapter history requests', () => {
+  it('probes with the user thread only; catch-ups ask user and group', async () => {
+    const s = setup();
+    await s.connect(); // catch-up after connected: user + group
+    expect(s.listener.requestOldMessages.mock.calls).toEqual([
+      [0, null],
+      [1, null],
+    ]);
+    await s.advance(60_000); // the liveness probe
+    expect(s.listener.requestOldMessages.mock.calls.slice(2)).toEqual([[0, null]]);
+  });
+
+  it('a failed group request neither fails the probe nor skips the user request', async () => {
+    const s = setup();
+    s.listener.requestOldMessages.mockImplementation((type: number) => {
+      if (type === 1) throw new Error(SECRET_TEXT);
+    });
+    await s.connect();
+    expect(s.statuses.at(-1)).toBe('connected'); // the user catch-up was answered
+    expect(s.errors).toContain('history_failed');
+    expect(s.ends).toEqual([]);
+    await s.advance(60_000); // the next request retries the group catch-up
+    expect(s.listener.requestOldMessages.mock.calls.slice(2)).toEqual([
+      [0, null],
+      [1, null],
+    ]);
+    expect(s.ends).toEqual([]);
+  });
+
+  it('the probe fails only when no request went out', async () => {
+    const s = setup();
+    await s.connect();
+    s.listener.requestOldMessages.mockImplementation(() => {
+      throw new Error(SECRET_TEXT);
+    });
+    await s.advance(60_000);
+    expect(s.ends).toEqual([{ kind: 'restart', reason: 'probe_failed', closeCode: null }]);
   });
 });
