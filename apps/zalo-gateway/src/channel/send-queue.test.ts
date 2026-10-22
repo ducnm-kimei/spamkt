@@ -9,8 +9,31 @@ import type {
 } from '@spamkt/shared';
 import { FakeChannel as SharedFakeChannel } from '@spamkt/shared/testing';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_SEND_LIMITS, type SendLimits } from './send-limits.js';
+import { DEFAULT_SEND_LIMITS, type QuotaKind, type SendLimits } from './send-limits.js';
 import { createQueuedChannel, LookupRejectedError, type SendQueueOptions } from './send-queue.js';
+
+// Lets a test make windows.start() refuse (QuotaRefusedError) although the pass saw wait 0: the
+// real windows never do that in a serial lane, so only a wrapper can reach that branch.
+const refuseStarts = vi.hoisted(() => ({ next: 0 }));
+vi.mock('./send-limits.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./send-limits.js')>();
+  return {
+    ...real,
+    createSendWindows: (...args: Parameters<typeof real.createSendWindows>) => {
+      const windows = real.createSendWindows(...args);
+      return {
+        ...windows,
+        start: (kind: QuotaKind) => {
+          if (refuseStarts.next > 0) {
+            refuseStarts.next--;
+            throw new real.QuotaRefusedError(kind, 1);
+          }
+          windows.start(kind);
+        },
+      };
+    },
+  };
+});
 
 const HOUR = 3_600_000;
 const START = Date.UTC(2026, 9, 20, 2, 0, 0);
@@ -1208,9 +1231,39 @@ describe("owner's final fix round 3(a)/5(a) (20/10)", () => {
     await expect(channel.send(otherCommand)).rejects.toThrow(/another account/);
   });
 
-  it('runs under Node type stripping: no parameter properties in the module', () => {
-    const source = readFileSync(new URL('./send-queue.ts', import.meta.url), 'utf8');
-    expect(source).not.toMatch(/constructor\([^)]*\b(readonly|private|public|protected)\s/);
+  it.each(['./send-queue.ts', './send-limits.ts'])(
+    'runs under Node type stripping: no parameter properties in %s',
+    (file) => {
+      const source = readFileSync(new URL(file, import.meta.url), 'utf8');
+      expect(source).toMatch(/constructor\(/);
+      expect(source).not.toMatch(/constructor\([^)]*\b(readonly|private|public|protected)\s/);
+    },
+  );
+
+  it('reports a start() refused by the windows as rate_limited, uncounted and released', async () => {
+    const release = vi.fn();
+    const { channel, fake, advance } = await setup({ quota: { reserve: vi.fn(), release } });
+    refuseStarts.next = 1;
+    const first = command();
+    const refused = channel.send(first);
+    // Queued behind the refused item: it must not be failed with it.
+    const queued = channel.send(command('campaign'));
+    await advance(1);
+    await expect(refused).resolves.toMatchObject({ error: 'rate_limited', retryable: true });
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(channel.stalled()).toBe(false);
+    // Only that item failed: the queued campaign send still goes out, with no gap owed.
+    await expect(queued).resolves.toMatchObject({ status: 'sent' });
+    expect(starts(fake)).toEqual([0]);
+    const next = channel.send(command());
+    await advance(HOUR);
+    await expect(next).resolves.toMatchObject({ status: 'sent' });
+    expect(fake.sendStarts).toHaveLength(2);
+    // The refused start was never counted: one counted start per provider call.
+    expect(channel.quota().sends).toEqual(fake.sendStarts.map((s) => s.at));
+    expect(fake.sendStarts.map((s) => s.command.externalMessageId)).not.toContain(
+      first.externalMessageId,
+    );
   });
 });
 
