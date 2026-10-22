@@ -6,6 +6,7 @@ import { describe, expect, it, vi, type Mock } from 'vitest';
 import { AUXILIARY_EVENTS } from './ingest-types.js';
 import {
   DEFAULT_MAX_QR_RENEWALS,
+  LISTENER_ERROR_WINDOW_MS,
   QR_EVENT,
   SDK_OPTIONS,
   ZCA_QR_TTL_MS,
@@ -63,7 +64,11 @@ function setup(overrides: Partial<ZcaClient> = {}, options: Partial<ZcaPortOptio
   return { port, sdk, client, api, listener, events, inputs, qr, qrDone };
 }
 
-/** zca-js 2.2.0 loginQR: retry() locks the call to a new attempt; only its latest abort settles it. */
+/**
+ * zca-js 2.2.0 loginQR as in loginQR.js: each attempt has its own abort; retry() resolves the
+ * outer promise with a NEW attempt, so an older abort settles nothing. An attempt loads the login
+ * page and generates its QR asynchronously: `generate()` is that step, emitting its first event.
+ */
 function zcaLikeQr() {
   const aborts: Mock[] = [];
   let callback: (event: QrEvent) => unknown = () => undefined;
@@ -73,20 +78,20 @@ function zcaLikeQr() {
       const abort = vi.fn(() => reject(new Error(SECRET)));
       aborts.push(abort);
       current = { retry: () => resolve(attempt()), abort };
-      callback({
-        type: QR_EVENT.QRCodeGenerated,
-        data: { image: 'iVBORw0KGgo' },
-        actions: current,
-      });
     });
   const loginQR = vi.fn((_options: unknown, cb: (event: QrEvent) => unknown) => {
     callback = cb;
     return attempt();
   });
-  const expire = () => callback({ type: QR_EVENT.QRCodeExpired, data: null, actions: current });
-  const decline = () =>
-    callback({ type: QR_EVENT.QRCodeDeclined, data: { code: 'c' }, actions: current });
-  return { loginQR, aborts, expire, decline };
+  const send = (type: QrEvent['type'], data: unknown = null) =>
+    callback({ type, data, actions: current });
+  return {
+    loginQR,
+    aborts,
+    generate: () => send(QR_EVENT.QRCodeGenerated, { image: 'iVBORw0KGgo' }),
+    expire: () => send(QR_EVENT.QRCodeExpired),
+    decline: () => send(QR_EVENT.QRCodeDeclined, { code: 'c' }),
+  };
 }
 
 async function started() {
@@ -134,6 +139,15 @@ describe('ZcaPort login', () => {
     expect(await codeOf(port.requestHistory.bind(port))).toBe('not_logged_in');
   });
 
+  it('refuses a login while one is in progress', async () => {
+    const { port, qrDone, api } = setup();
+    const first = port.loginQR();
+    expect(await codeOf(port.loginSaved(CREDS))).toBe('login_in_progress');
+    expect(await codeOf(port.loginQR())).toBe('login_in_progress');
+    qrDone.resolve(api);
+    await first;
+  });
+
   it('refuses a second login', async () => {
     const { port } = setup();
     await port.loginSaved(CREDS);
@@ -177,17 +191,42 @@ describe('ZcaPort login', () => {
     expect(JSON.stringify(events)).not.toContain('SECRET');
   });
 
-  it('reports invalid QR data and login info by code only', async () => {
+  it('reports invalid QR data by code only', async () => {
     const { port, events, qr, qrDone, api } = setup();
     const login = port.loginQR();
     qr({ type: QR_EVENT.QRCodeGenerated, data: { token: SECRET }, actions: null });
-    qr({ type: QR_EVENT.GotLoginInfo, data: { cookie: SECRET, imei: '' }, actions: null });
     qrDone.resolve(api);
     await login;
-    expect(events).toEqual([
-      { type: 'error', code: 'qr_invalid' },
-      { type: 'error', code: 'credentials_invalid' },
-    ]);
+    expect(events).toEqual([{ type: 'error', code: 'qr_invalid' }]);
+  });
+
+  it('fails a QR login whose login info cannot be saved, never running it', async () => {
+    const { port, events, qr, qrDone, api } = setup();
+    const login = port.loginQR();
+    qr({ type: QR_EVENT.GotLoginInfo, data: { cookie: SECRET, imei: '' }, actions: null });
+    expect(await codeOf(login)).toBe('credentials_invalid');
+    qrDone.resolve(api); // zca-js finishing its loginCookie afterwards changes nothing
+    await Promise.resolve();
+    expect(events).toEqual([]);
+    expect(await codeOf(() => port.start())).toBe('not_logged_in');
+  });
+
+  it('reports a failing credentials consumer as fatal', async () => {
+    const events: ZcaPortEvent[] = [];
+    const onEvent = (e: ZcaPortEvent) => {
+      events.push(e);
+      return e.type === 'credentials' ? Promise.reject(new Error(SECRET)) : undefined;
+    };
+    const { port, qr, qrDone, api } = setup({}, { onEvent });
+    const login = port.loginQR();
+    const data = { cookie: CREDS.cookie, imei: 'imei-2', userAgent: 'UA/2' };
+    qr({ type: QR_EVENT.GotLoginInfo, data, actions: null });
+    qrDone.resolve(api);
+    await login;
+    await vi.waitFor(() =>
+      expect(events.at(-1)).toEqual({ type: 'fatal', code: 'consumer_failed' }),
+    );
+    expect(events.map((e) => e.type)).toEqual(['credentials', 'fatal']);
   });
 
   it('never reports login info of a login that then fails', async () => {
@@ -204,8 +243,11 @@ describe('ZcaPort login', () => {
     const zca = zcaLikeQr();
     const { port, events } = setup({ loginQR: zca.loginQR });
     const login = port.loginQR();
+    zca.generate();
     zca.expire(); // the port calls retry(): a new attempt, a new QR, a new abort
+    zca.generate();
     zca.expire();
+    zca.generate();
     expect(zca.aborts).toHaveLength(3);
     port.stop();
     expect(await codeOf(login)).toBe('stopped');
@@ -213,10 +255,25 @@ describe('ZcaPort login', () => {
     expect(events.map((e) => e.type)).toEqual(['qr', 'qr_cleared', 'qr', 'qr_cleared', 'qr']);
   });
 
+  it('cancels a renewed attempt on stop before its QR, through its first event', async () => {
+    const zca = zcaLikeQr();
+    const { port, events } = setup({ loginQR: zca.loginQR });
+    const login = port.loginQR();
+    zca.generate();
+    zca.expire(); // attempt 2 is loading: no abort of its own reached the port yet
+    port.stop();
+    expect(await codeOf(login)).toBe('stopped');
+    expect(zca.aborts.map((a) => a.mock.calls.length)).toEqual([0, 0]); // the stale one is not used
+    zca.generate(); // attempt 2's first event: aborted at once, nothing reported
+    expect(zca.aborts.map((a) => a.mock.calls.length)).toEqual([0, 1]);
+    expect(events.map((e) => e.type)).toEqual(['qr', 'qr_cleared']);
+  });
+
   it('ends the login on a declined QR, never renewing it', async () => {
     const zca = zcaLikeQr();
     const { port, events } = setup({ loginQR: zca.loginQR });
     const login = port.loginQR();
+    zca.generate();
     zca.decline();
     expect(await codeOf(login)).toBe('qr_declined');
     expect(zca.aborts).toHaveLength(1); // no new attempt
@@ -228,9 +285,10 @@ describe('ZcaPort login', () => {
     const zca = zcaLikeQr();
     const { port, events } = setup({ loginQR: zca.loginQR }, { maxQrRenewals: 2 });
     const login = port.loginQR();
-    zca.expire();
-    zca.expire();
-    zca.expire(); // the third expiry is not renewed
+    for (let i = 0; i < 3; i++) {
+      zca.generate();
+      zca.expire(); // the third expiry is not renewed
+    }
     expect(await codeOf(login)).toBe('qr_expired');
     expect(zca.aborts.map((a) => a.mock.calls.length)).toEqual([0, 0, 1]);
     expect(events.filter((e) => e.type === 'qr')).toHaveLength(3);
@@ -240,7 +298,10 @@ describe('ZcaPort login', () => {
     const zca = zcaLikeQr();
     const { port } = setup({ loginQR: zca.loginQR });
     const login = port.loginQR();
-    for (let i = 0; i < 6; i++) zca.expire();
+    for (let i = 0; i < 6; i++) {
+      zca.generate();
+      zca.expire();
+    }
     expect(await codeOf(login)).toBe('qr_expired');
     expect(zca.aborts).toHaveLength(DEFAULT_MAX_QR_RENEWALS + 1);
   });
@@ -350,7 +411,7 @@ describe('ZcaPort listener', () => {
     for (const name of AUXILIARY_EVENTS) {
       expect(inputs.auxiliary).toHaveBeenCalledWith(name, { name }, true);
     }
-    expect(events).toEqual([{ type: 'history' }]);
+    await vi.waitFor(() => expect(events).toEqual([{ type: 'history' }]));
   });
 
   it('reports history only once the batch is durable, and a failed ingest as history_failed', async () => {
@@ -375,11 +436,12 @@ describe('ZcaPort listener', () => {
         return rejecting();
       },
     });
-    const s = setup({}, { onEvent: () => rejecting() });
+    const fatal = vi.fn();
+    const s = setup({}, { onEvent: (e) => (e.type === 'fatal' ? fatal() : rejecting()) });
     await s.port.loginSaved(CREDS);
     s.port.start();
-    s.inputs.message.mockReturnValueOnce(rejecting());
-    expect(() => s.listener.emit('message', {})).not.toThrow();
+    expect(() => s.listener.emit('connected')).not.toThrow();
+    await vi.waitFor(() => expect(fatal).toHaveBeenCalledOnce()); // the rejection was seen
     const { listener, inputs, events } = await started();
     inputs.undo.mockReturnValueOnce(rejecting());
     listener.emit('undo', {});
@@ -392,7 +454,8 @@ describe('ZcaPort listener', () => {
     listener.emit('disconnected', 1006, SECRET);
     listener.emit('closed', 3000, SECRET);
     listener.emit('closed', 'x', SECRET);
-    listener.emit('error', new Error(SECRET));
+    listener.emit('error', new Error(SECRET)); // closed: no catch-up to ask for
+    expect(listener.requestOldMessages).not.toHaveBeenCalled();
     expect(events).toEqual([
       { type: 'connected' },
       { type: 'disconnected', closeCode: 1006 },
@@ -410,16 +473,47 @@ describe('ZcaPort listener', () => {
     inputs.undo.mockImplementation(() => Promise.reject(new Error(SECRET)));
     expect(() => listener.emit('message', {})).not.toThrow();
     listener.emit('undo', {});
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(events).toEqual([
-      { type: 'error', code: 'input_failed' },
-      { type: 'error', code: 'input_failed' },
+    await vi.waitFor(() =>
+      expect(events).toEqual([
+        { type: 'error', code: 'input_failed' },
+        { type: 'error', code: 'input_failed' },
+      ]),
+    );
+  });
+
+  it('requests history only on an open socket', async () => {
+    const { port, listener } = await started();
+    expect(await codeOf(() => port.requestHistory())).toBe('not_connected'); // not connected yet
+    listener.emit('connected');
+    port.requestHistory();
+    listener.emit('closed', 1006, SECRET);
+    expect(await codeOf(() => port.requestHistory())).toBe('not_connected');
+    expect(listener.requestOldMessages).toHaveBeenCalledOnce();
+  });
+
+  it('catches up after a listener error, and restarts on repeated errors', async () => {
+    let t = 0;
+    const s = setup({}, { clock: () => t });
+    await s.port.loginSaved(CREDS);
+    s.port.start();
+    s.listener.emit('connected');
+    s.listener.emit('error', new Error(SECRET)); // e.g. a frame zca-js could not decode
+    expect(s.listener.requestOldMessages).toHaveBeenCalledWith(0, null);
+    t += LISTENER_ERROR_WINDOW_MS; // the first one leaves the window
+    s.listener.emit('error', new Error(SECRET));
+    s.listener.emit('error', new Error(SECRET));
+    expect(s.events.filter((e) => e.type === 'fatal')).toEqual([]);
+    s.listener.emit('error', new Error(SECRET)); // 3 within the window
+    s.listener.emit('error', new Error(SECRET));
+    expect(s.events.filter((e) => e.type === 'fatal')).toEqual([
+      { type: 'fatal', code: 'listener_errors' },
     ]);
+    expect(s.listener.requestOldMessages).toHaveBeenCalledTimes(3);
   });
 
   it('requests history for the catch-up and the liveness probe', async () => {
     const { port, listener } = await started();
+    listener.emit('connected');
     port.requestHistory();
     port.requestHistory('group', '42');
     expect(listener.requestOldMessages.mock.calls).toEqual([

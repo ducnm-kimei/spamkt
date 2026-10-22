@@ -4,7 +4,8 @@
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 import ts from 'typescript';
@@ -287,8 +288,13 @@ describe('research and build outputs are excluded', () => {
     expect(pkg.scripts['lint:eslint']).toMatch(new RegExp(`^eslint \\. --config ${LINT_CONFIG} `));
   });
 
-  it('never lints an installed package, even when named explicitly', async () => {
-    await expect(eslint.lintFiles(['node_modules/zca-js'])).rejects.toThrow(/ignored/);
+  it('ignores the installed zca-js wherever npm put it, its own eslint.config.js included', async () => {
+    // Resolved as the gateway resolves it (hoisted or nested), never a hard-coded location.
+    const entry = createRequire(join(repoRoot, 'apps/zalo-gateway/package.json')).resolve('zca-js');
+    const pkg = entry.slice(0, entry.lastIndexOf('zca-js') + 'zca-js'.length);
+    for (const file of [entry, join(pkg, 'dist/index.js'), join(pkg, 'eslint.config.js')]) {
+      expect(await eslint.isPathIgnored(relative(repoRoot, file))).toBe(true);
+    }
   });
 
   it('does not report the zca-js import in the spike code', async () => {
