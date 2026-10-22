@@ -1,8 +1,10 @@
 // Listener input → durable stream (invariants 4, 5, 7; stream.ts contract items 2–8), called by the
 // zca-js adapter (S0-10g8/g9) with the listener's arguments as received; no zca-js import here.
 // • Every public call enqueues ONE command into one bounded FIFO, run by one pump; a full queue
-//   (pending barriers included) is a sticky `ingest_overloaded`, and no progress for
-//   `stallTimeoutMs` while commands wait a sticky `ingest_stalled`. An `old_messages` batch is one
+//   (pending barriers included) is a sticky `ingest_overloaded`, and no progress (a step done, an
+//   admission granted, an append durable) for `stallTimeoutMs` while commands or outputs wait a
+//   sticky `ingest_stalled`; it exceeds the writer's own bound, so a writer fault is reported
+//   first. An `old_messages` batch is one
 //   command issuing items one by one.
 //   Inputs are copied (structuredClone) and stamped with their receive time on arrival.
 // • Raw first: each item's raw append (`{ listener, payload }`, history adds `threadType`) is
@@ -17,7 +19,8 @@
 //   dead-lettered raw: the raw append). It is a per-entry ack (XACK, S0-10g7), never a cursor:
 //   entries finish out of order. Its throw or rejection goes to `onError`, ingestion goes on.
 // • Send notifications and `sweep` run in that same order: `sendStarted` resolves once `begin` ran
-//   after every earlier input's raw step; the adapter calls the SDK only then (S0-10g8).
+//   after every earlier input's raw step; the adapter calls the SDK only then (S0-10g8). A send of
+//   another account than the trusted scope rejects that call only (`scope_mismatch`: do not send).
 // • message/undo/auxiliary resolve on their own entry's durability (a held echo stays pending).
 //   history (also empty), drain: a barrier over every entry issued before it; it drains held
 //   echoes first (provisional `other_device`, the core upgrades it) and ignores later work.
@@ -25,6 +28,7 @@
 //   once, at once; pending calls reject with it, no completion after it. Returned promises are
 //   observed (ignoring one never raises unhandledRejection). Nothing here logs.
 import type { InboundMessage } from '@spamkt/shared';
+import { StallTimer, type Timer } from '../stall.js';
 import {
   positiveInt,
   type EventStreamWriter,
@@ -34,7 +38,7 @@ import {
 import {
   DEFAULT_MAX_COMMANDS,
   DEFAULT_OUTPUT_WINDOW,
-  DEFAULT_STALL_TIMEOUT_MS,
+  STALL_MARGIN_MS,
   IngressError,
   isAuxiliary,
   type AuxiliaryEvent,
@@ -54,7 +58,7 @@ export * from './ingest-types.js';
 
 export type IngressWriter = Pick<
   EventStreamWriter,
-  'admit' | 'appendRaw' | 'appendEvent' | 'appendRejection'
+  'admit' | 'appendRaw' | 'appendEvent' | 'appendRejection' | 'maxStallMs'
 >;
 /** What the ingress calls; an `EchoCorrelator<EntryContext>` is one. */
 export interface IngressCorrelator {
@@ -79,10 +83,10 @@ export interface IngressOptions {
   onError?: (err: unknown) => unknown;
   maxCommands?: number;
   outputWindow?: number;
-  stallTimeoutMs?: number; // above the writer's admission bound (its own fault reported first)
+  /** > writer.maxStallMs (its own fault is reported first); default: that + STALL_MARGIN_MS. */
+  stallTimeoutMs?: number;
   clock?: () => number; // monotonic ms for the stall bound
-  /** Starts a one-shot timer, returns its cancel function; setTimeout by default. */
-  timer?: (fire: () => void, ms: number) => () => void;
+  timer?: Timer; // an unref'd setTimeout by default (an idle ingress keeps no timer anyway)
   now?: () => Date; // receive time, read on arrival (enqueue)
   normalizeMessage?: typeof normalizeMessage; // tests inject throwing ones
   normalizeUndo?: typeof normalizeUndo;
@@ -99,7 +103,7 @@ interface Command extends Waiter {
 }
 
 /** Copied on arrival, so a later mutation by the caller is not stored; uncloneable: as is. */
-function snapshot(value: unknown): unknown {
+function snapshot<T>(value: T): T {
   try {
     return structuredClone(value);
   } catch {
@@ -125,8 +129,7 @@ export class Ingress {
   private readonly barriers: (Waiter & { upTo: number })[] = [];
   private outputs = 0; // issued outputs not yet settled
   private wake: (() => void) | null = null; // the pump, waiting for a window slot
-  private lastProgress = 0;
-  private cancelStall: (() => void) | null = null;
+  private readonly stall: StallTimer;
 
   constructor(options: IngressOptions) {
     const o = options; // an explicit `undefined` takes the default too
@@ -137,20 +140,30 @@ export class Ingress {
       outputWindow: positiveInt('outputWindow', o.outputWindow ?? DEFAULT_OUTPUT_WINDOW),
       stallTimeoutMs: positiveInt(
         'stallTimeoutMs',
-        o.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS,
-        2 ** 31 - 1,
+        o.stallTimeoutMs ?? o.writer.maxStallMs + STALL_MARGIN_MS,
       ),
       clock: o.clock ?? (() => performance.now()),
       timer:
         o.timer ??
         ((fire, ms) => {
           const handle = setTimeout(fire, ms);
+          handle.unref();
           return () => clearTimeout(handle);
         }),
       now: o.now ?? (() => new Date()),
       normalizeMessage: o.normalizeMessage ?? normalizeMessage,
       normalizeUndo: o.normalizeUndo ?? normalizeUndo,
     };
+    if (this.o.stallTimeoutMs <= o.writer.maxStallMs) {
+      throw new RangeError('Ingress: stallTimeoutMs must exceed writer.maxStallMs');
+    }
+    this.stall = new StallTimer({
+      ...this.o,
+      ms: this.o.stallTimeoutMs,
+      busy: () => this.queue.length > 0 || this.outputs > 0,
+      onStall: () => this.fail(new IngressError('ingest_stalled')),
+      onError: (err) => this.fail(err),
+    });
   }
 
   /** Commands waiting in the FIFO (inputs, notifications, barriers not yet run). */
@@ -171,12 +184,16 @@ export class Ingress {
     return this.raw({ listener: 'undo', payload: snapshot(payload) }, 'undo');
   }
 
-  /** An AUXILIARY_EVENTS listener event: preserved raw, completed `raw_only` once durable. */
-  auxiliary(listener: AuxiliaryEvent, payload: unknown): Promise<void> {
+  /**
+   * An AUXILIARY_EVENTS listener event with all its arguments (e.g. `old_reactions`' isGroup in
+   * `rest`): preserved raw, completed `raw_only` once durable.
+   */
+  auxiliary(listener: AuxiliaryEvent, payload: unknown, ...rest: unknown[]): Promise<void> {
     if (!isAuxiliary(listener)) {
       return observed(Promise.reject(new IngressError('unknown_listener')));
     }
-    return this.raw({ listener, payload: snapshot(payload) }, 'raw_only');
+    const args = rest.length > 0 ? { rest: snapshot(rest) } : {};
+    return this.raw({ listener, payload: snapshot(payload), ...args }, 'raw_only');
   }
 
   /**
@@ -203,18 +220,16 @@ export class Ingress {
    * they ran and the held echoes they released were issued (acked like any output).
    */
   sendStarted(send: PendingSend): Promise<void> {
-    const copy = snapshot(send) as PendingSend;
-    return this.control(() => this.o.correlator.begin(copy));
+    return this.notify(send, (copy) => this.o.correlator.begin(copy));
   }
 
   sendCompleted(send: PendingSend, ids: SentIds): Promise<void> {
-    const [copy, sent] = snapshot([send, ids]) as [PendingSend, SentIds];
-    return this.control(() => this.o.correlator.complete(copy, sent));
+    const sent = snapshot(ids);
+    return this.notify(send, (copy) => this.o.correlator.complete(copy, sent));
   }
 
   sendFailed(send: Pick<PendingSend, 'channelAccountId' | 'externalMessageId'>): Promise<void> {
-    const copy = snapshot(send) as PendingSend;
-    return this.control(() => this.o.correlator.fail(copy));
+    return this.notify(send, (copy) => this.o.correlator.fail(copy));
   }
 
   /** Run periodically: emits held self messages that can no longer wait. */
@@ -232,6 +247,19 @@ export class Ingress {
       await this.ingest(envelope, mode, at, self);
       return true;
     });
+  }
+
+  /** Copied on arrival; a send of another account is an adapter bug: rejects, not sticky. */
+  private notify<S extends Pick<PendingSend, 'channelAccountId'>>(
+    send: S,
+    step: (copy: S) => Correlated<EntryContext>[] | void,
+  ): Promise<void> {
+    const copy = snapshot(send);
+    const own = this.o.scope.channelAccountId.toLowerCase();
+    if (typeof copy?.channelAccountId !== 'string' || copy.channelAccountId.toLowerCase() !== own) {
+      return observed(Promise.reject(new IngressError('scope_mismatch')));
+    }
+    return this.control(() => step(copy));
   }
 
   private control(step: () => Correlated<EntryContext>[] | void): Promise<void> {
@@ -254,12 +282,12 @@ export class Ingress {
         const held = this.queue.length + this.barriers.length;
         if (held >= this.o.maxCommands) throw new IngressError('ingest_overloaded');
         at = this.o.now().toISOString();
-        if (this.queue.length === 0) this.progress();
       } catch (err) {
         this.fail(err);
         return reject(this.failure!.error);
       }
       this.queue.push({ next: (self) => next(self, at), resolve, reject });
+      if (!this.stall.armed) this.stall.mark(); // starts the bound; a throwing clock fails all
       void this.pump();
     });
     return observed(promise);
@@ -274,12 +302,13 @@ export class Ingress {
         const done = await command.next(command);
         if (this.failure) break;
         if (done) this.queue.shift();
-        this.progress();
+        this.stall.mark();
       }
     } catch (err) {
       this.fail(err);
     } finally {
       this.pumping = false;
+      this.idle();
     }
   }
 
@@ -349,10 +378,16 @@ export class Ingress {
   }
 
   /** Never appends after fail(): a refusing producer makes no append (`invalid_admission`). */
-  private admit<T>(append: () => Promise<T>) {
-    return this.o.writer.admit(() =>
+  private async admit<T>(append: () => Promise<T>) {
+    const admission = await this.o.writer.admit(() =>
       this.failure ? Promise.reject(this.failure.error) : append(),
     );
+    this.stall.mark(); // progress: a granted admission, then its durable write
+    void admission.written.then(
+      () => this.stall.mark(),
+      () => undefined,
+    );
+    return admission;
   }
 
   private settled(): void {
@@ -360,6 +395,12 @@ export class Ingress {
     const wake = this.wake;
     this.wake = null;
     wake?.();
+    this.idle();
+  }
+
+  /** Nothing queued or in flight: no stall timer stays pending. */
+  private idle(): void {
+    if (this.queue.length === 0 && this.outputs === 0) this.stall.stop();
   }
 
   /** Captures the prefix issued so far, releases earlier held echoes, waits for its durability. */
@@ -400,32 +441,11 @@ export class Ingress {
     else r.splice(i, 0, [seq, seq]);
   }
 
-  /** Restarts the stall bound: queued commands must progress within stallTimeoutMs. */
-  private progress(): void {
-    this.lastProgress = this.o.clock();
-    if (!this.cancelStall) this.arm(this.o.stallTimeoutMs);
-  }
-
-  private arm(ms: number): void {
-    this.cancelStall = this.o.timer(() => {
-      this.cancelStall = null;
-      if (this.failure || this.queue.length === 0) return;
-      try {
-        const left = this.lastProgress + this.o.stallTimeoutMs - this.o.clock();
-        if (left > 0) this.arm(Math.ceil(left));
-        else this.fail(new IngressError('ingest_stalled'));
-      } catch (err) {
-        this.fail(err);
-      }
-    }, ms);
-  }
-
   /** The one sticky transition: reports once, settles every pending call and barrier. */
   private fail(error: unknown): void {
     if (this.failure) return;
     this.failure = { error };
-    this.cancelStall?.();
-    this.cancelStall = null;
+    this.stall.stop();
     const pending = [...this.queue.splice(0), ...this.waiters.values(), ...this.barriers.splice(0)];
     this.waiters.clear();
     for (const w of pending) w.reject(error);

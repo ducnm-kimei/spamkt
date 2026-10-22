@@ -23,6 +23,7 @@ export const isAuxiliary = (name: unknown): name is AuxiliaryEvent =>
 export interface RawEnvelope {
   listener: 'message' | 'undo' | 'old_messages' | AuxiliaryEvent;
   threadType?: unknown; // `old_messages` only: the listener's second argument
+  rest?: unknown[]; // auxiliary events: every listener argument after the first
   payload: unknown;
 }
 
@@ -37,11 +38,12 @@ export type IngressOutcome = 'event' | 'dead_letter' | 'rejected' | 'raw_only';
 
 export const DEFAULT_MAX_COMMANDS = 1000;
 export const DEFAULT_OUTPUT_WINDOW = 64;
-/** Above the writer's default admission stall bound (52 s), so the writer reports its own fault. */
-export const DEFAULT_STALL_TIMEOUT_MS = 60_000;
+/** Default stallTimeoutMs = writer.maxStallMs (94 s with writer defaults) + this margin. */
+export const STALL_MARGIN_MS = 10_000;
 
 export type IngressErrorCode =
   | 'unknown_listener' // a caller bug: that call only, nothing written
+  | 'scope_mismatch' // a send notification for another account: that call only (do not send)
   | 'ingest_overloaded' // the command queue (pending barriers included) is full: sticky
   | 'ingest_stalled'; // queued commands made no progress for stallTimeoutMs: sticky
 

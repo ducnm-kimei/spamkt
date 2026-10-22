@@ -17,6 +17,7 @@ import {
   AUXILIARY_EVENTS,
   Ingress,
   IngressError,
+  STALL_MARGIN_MS,
   type EntryContext,
   type IngressCorrelator,
   type IngressOptions,
@@ -166,7 +167,7 @@ function setup(o: SetupOptions = {}) {
   const completed: { raw: StreamEntryRef; outcome: IngressOutcome }[] = [];
   const fatal: unknown[] = [];
   const errors: unknown[] = [];
-  const timers: { fire: () => void; ms: number; cancelled: boolean }[] = [];
+  const timers: { fire: () => void; ms: number; cancelled: boolean; fired: boolean }[] = [];
   const stub: IngressCorrelator = {
     accept: () => [],
     drain: () => [],
@@ -181,7 +182,15 @@ function setup(o: SetupOptions = {}) {
     correlator: o.correlator ? stub : correlator,
     clock: () => clock,
     timer: (fire, ms) => {
-      const t = { fire, ms, cancelled: false };
+      const t = {
+        ms,
+        cancelled: false,
+        fired: false,
+        fire: () => {
+          t.fired = true;
+          fire();
+        },
+      };
       timers.push(t);
       return () => void (t.cancelled = true);
     },
@@ -1137,20 +1146,37 @@ describe('send notifications (S0-10g6d)', () => {
 });
 
 describe('stall guard (S0-10g6d)', () => {
-  it('queued commands without progress for stallTimeoutMs fail once with ingest_stalled', async () => {
-    const t = setup({ ingress: { stallTimeoutMs: 1000 } });
+  /** Fires every pending ingress timer, as if its time had come. */
+  const tick = (t: ReturnType<typeof setup>) => {
+    for (const timer of t.timers.filter((x) => !x.cancelled && !x.fired)) timer.fire();
+  };
+  const bound = (t: ReturnType<typeof setup>) => t.writer.maxStallMs + STALL_MARGIN_MS;
+
+  it('defaults above the writer bound and rejects a configured value not above it', () => {
+    const t = setup();
+    expect(bound(t)).toBe(94_000 + STALL_MARGIN_MS);
+    const max = t.writer.maxStallMs;
+    expect(() => setup({ ingress: { stallTimeoutMs: max } })).toThrow(RangeError);
+    expect(() => setup({ ingress: { stallTimeoutMs: max + 1 } })).not.toThrow();
+    expect(() => setup({ ingress: { stallTimeoutMs: undefined } })).not.toThrow();
+    // A larger writer bound moves the default with it.
+    const big = setup({ writer: { readyTimeoutMs: 600_000 } });
+    expect(bound(big)).toBeGreaterThan(600_000);
+  });
+
+  it('queued commands without progress fail once with ingest_stalled', async () => {
+    const t = setup();
     t.redis.hold(); // the raw XADD never completes
     const m = track(t.ingress.message(raw('7001')));
     const s = track(t.ingress.sendStarted(pending()));
     await settle();
-    expect(t.timers).toHaveLength(1);
-    expect(t.timers[0]!.ms).toBe(1000);
+    expect(t.timers.map((x) => x.ms)).toEqual([bound(t)]);
     t.advance(400);
-    t.timers[0]!.fire(); // early (no progress yet, but only 400 ms): re-armed for the rest
+    tick(t); // early: re-armed for the rest, no failure
     expect(t.fatal).toEqual([]);
-    expect(t.timers[1]!.ms).toBe(600);
-    t.advance(600);
-    t.timers[1]!.fire();
+    expect(t.timers[1]!.ms).toBe(bound(t) - 400);
+    t.advance(bound(t));
+    tick(t);
     await settle();
     expect([m.status, s.status]).toEqual(['rejected', 'rejected']);
     expect((m.error as IngressError).code).toBe('ingest_stalled');
@@ -1160,22 +1186,68 @@ describe('stall guard (S0-10g6d)', () => {
     expect(t.completed).toEqual([]);
   });
 
-  it('each completed step restarts the bound; an empty queue never fails', async () => {
-    const t = setup({ ingress: { stallTimeoutMs: 1000 } });
+  it('1000 echoes released by one drain onto slow but working Redis never trip it', async () => {
+    const t = setup();
+    t.correlator.begin(pending());
+    for (let i = 0; i < 1000; i++) void t.ingress.message(raw(String(10_000 + i), { self: true }));
+    await settle(50);
+    expect(t.correlator.heldCount).toBe(1000);
     t.redis.hold();
-    void t.ingress.history([raw('1'), raw('2')], 0);
+    const d = track(t.ingress.drain()); // one step, 1000 outputs through a 64-slot window
     await settle();
-    t.advance(900);
+    for (let i = 0; i < 1000 && d.status === 'pending'; i++) {
+      t.advance(5_000); // each write far under the bound; the step as a whole far over it
+      tick(t);
+      t.redis.step();
+      await settle(5);
+    }
+    await settle();
+    expect(d.status).toBe('resolved');
+    expect(t.fatal).toEqual([]);
+    expect(t.outcomes().filter((o) => o === 'event')).toHaveLength(1000);
+  });
+
+  it('reports the writer fault first when the writer itself stalls (large writer bound)', async () => {
+    const writerTimers: (() => void)[] = [];
+    const t = setup({
+      writer: {
+        maxPending: 1,
+        readyTimeoutMs: 600_000,
+        timer: (fire) => {
+          writerTimers.push(fire);
+          return () => undefined;
+        },
+      },
+    });
+    t.redis.hold();
+    void t.writer.appendRaw({ other: true }).catch(() => undefined);
+    const m = track(t.ingress.message(raw('7001')));
+    await settle();
+    t.advance(t.writer.maxStallMs - 1); // past the writer's admission bound, under ours
+    writerTimers.shift()!();
+    tick(t);
+    await settle();
+    expect((m.error as StreamWriteError).code).toBe('admission_timeout');
+    expect(t.fatal).toEqual([m.error]);
+    t.redis.open();
+  });
+
+  it('each completed step restarts the bound; an idle ingress keeps no timer', async () => {
+    const t = setup();
+    t.redis.hold();
+    const h = t.ingress.history([raw('1'), raw('2')], 0);
+    await settle();
+    t.advance(bound(t) - 100);
     t.redis.step(); // item 1 raw: progress
     await settle();
-    t.advance(900);
-    t.timers[0]!.fire(); // 900 ms since the last progress: re-armed
+    t.advance(bound(t) - 100);
+    tick(t); // under the bound since the last progress: re-armed
     expect(t.fatal).toEqual([]);
     t.redis.open();
+    await h;
+    await t.ingress.drain();
     await settle();
-    t.advance(10_000);
-    for (const timer of t.timers.slice(1)) timer.fire(); // queue empty: nothing to stall
-    expect(t.fatal).toEqual([]);
+    expect(t.timers.every((x) => x.cancelled || x.fired)).toBe(true);
   });
 
   it('a throwing stall clock or timer is sticky and reported', async () => {
@@ -1210,10 +1282,35 @@ describe('stall guard (S0-10g6d)', () => {
     expect(t.timers[0]!.cancelled).toBe(true);
     t.redis.open();
   });
+});
 
-  it('rejects a stallTimeoutMs beyond the timer limit; undefined takes the default', () => {
-    expect(() => setup({ ingress: { stallTimeoutMs: 2 ** 31 } })).toThrow(RangeError);
-    expect(() => setup({ ingress: { stallTimeoutMs: undefined } })).not.toThrow();
+describe('send scope and auxiliary arguments (S0-10g6d fix round 1)', () => {
+  it('a send of another account rejects that call (do not send), not sticky', async () => {
+    const begin = vi.fn();
+    const t = setup({ correlator: { begin } });
+    const foreign = { ...pending(), channelAccountId: '0199a000-0000-7000-8000-0000000000b2' };
+    for (const call of [
+      t.ingress.sendStarted(foreign),
+      t.ingress.sendCompleted(foreign, { externalEventId: '1' }),
+      t.ingress.sendFailed(foreign),
+    ]) {
+      const err = await call.catch((e: unknown) => e);
+      expect((err as IngressError).code).toBe('scope_mismatch');
+    }
+    expect(begin).not.toHaveBeenCalled();
+    expect(t.fatal).toEqual([]);
+    await t.ingress.sendStarted({ ...pending(), channelAccountId: ACCOUNT.toUpperCase() });
+    expect(begin).toHaveBeenCalledOnce();
+  });
+
+  it('keeps every auxiliary listener argument as received (old_reactions isGroup)', async () => {
+    const t = setup();
+    const reactions = [{ rMsg: [{ gMsgID: '1' }] }];
+    await t.ingress.auxiliary('old_reactions', reactions, true);
+    await t.ingress.auxiliary('reaction', { r: 1 });
+    const [a, b] = t.redis.entries.map((e) => JSON.parse(e.fields.payload!) as object);
+    expect(a).toEqual({ listener: 'old_reactions', payload: reactions, rest: [true] });
+    expect(b).toEqual({ listener: 'reaction', payload: { r: 1 } });
   });
 });
 

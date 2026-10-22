@@ -4,7 +4,7 @@ Service riêng chạy zca-js (ADR 0001). Hướng dẫn chạy và kiểm thử 
 
 ## Ingress: listener → `zalo:events` (`src/channel/ingest.ts`)
 
-- Mỗi lời gọi (tin, thu hồi, lịch sử, sự kiện phụ, thông báo gửi, `sweep`, `drain`) là một lệnh trong một hàng FIFO có giới hạn (`maxCommands`, tính cả rào đang chờ). Đầy → `ingest_overloaded`; hàng lệnh không tiến triển trong `stallTimeoutMs` (60 s) → `ingest_stalled`. Cả hai là lỗi dính: `onFatal`, tiến trình con thoát, lấy bù lại.
+- Mỗi lời gọi (tin, thu hồi, lịch sử, sự kiện phụ, thông báo gửi, `sweep`, `drain`) là một lệnh trong một hàng FIFO có giới hạn (`maxCommands`, tính cả rào đang chờ). Đầy → `ingest_overloaded`; không tiến triển (một bước xong, một admission được cấp, một lần ghi bền) trong `stallTimeoutMs` → `ingest_stalled`. Mặc định = `writer.maxStallMs` (94 s với writer mặc định) + 10 s, và phải lớn hơn `writer.maxStallMs`, nên lỗi của writer luôn được báo trước. Cả hai là lỗi dính: `onFatal`, tiến trình con thoát, lấy bù lại.
 - Raw ghi bền trước khi chuẩn hóa hay ghép echo. Mọi lần ghi qua `writer.admit` (chờ chỗ theo FIFO, không thăm dò, không bộ đệm riêng).
 - Adapter chỉ gọi SDK gửi sau khi promise `sendStarted` resolve (khi đó `begin` đã chạy sau mọi tin tới trước); reject = không gửi.
 - `onComplete` là ack từng entry (XACK, g7), không phải con trỏ: entry xong không theo thứ tự.
