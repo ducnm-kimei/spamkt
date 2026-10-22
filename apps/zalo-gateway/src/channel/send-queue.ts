@@ -14,6 +14,7 @@ import {
 } from '@spamkt/shared';
 import {
   createSendWindows,
+  QuotaRefusedError,
   quotaLists,
   resolveSendLimits,
   type QuotaKind,
@@ -212,10 +213,18 @@ export function createQueuedChannel<U>(
   };
 
   /** One provider call; a call that outlives the timeout stalls the lane until it ends. */
-  const execute = async (timer: Timer, item: Item) => {
+  const execute = async (timer: Timer, item: Item, stamp?: number) => {
     try {
-      // The start is counted the moment the provider call is made, never earlier.
-      windows.start(item.kind);
+      try {
+        // The start is counted the moment the provider call is made, never earlier.
+        windows.start(item.kind);
+      } catch (error) {
+        if (!(error instanceof QuotaRefusedError)) throw error;
+        // Not counted and nothing sent (the pass saw wait 0, so only a clock oddity gets here):
+        // only this item fails, and its persisted slot is given back.
+        if (stamp !== undefined) void giveBack(item.kind, stamp);
+        return item.refuse('rate_limited');
+      }
       const { first, call } = await race(timer, item.call);
       item.finish(first);
       if (first !== 'timeout') return;
@@ -295,7 +304,7 @@ export function createQueuedChannel<U>(
       if (reserve) void giveBack(item.kind, stamp);
       return item.refuse(closed ? 'closed' : live ? 'quota_unavailable' : 'not_connected');
     }
-    await execute(timer, item);
+    await execute(timer, item, reserve ? stamp : undefined);
   };
 
   const pump = async () => {
