@@ -16,12 +16,14 @@
 // durable raw-stream entry of a self message only after this correlator has EMITTED it, and calls
 // `drain()` before a planned shutdown.
 //
-// Opaque context (S0-10g6b): `new EchoCorrelator<C>()` takes a caller context with each accepted
-// message (e.g. its raw-stream ref) and returns it with that message, exactly once, whatever path
-// emits it (matched, unmatched, held, timeout, overflow, drain). The context rides beside the
-// message in an envelope: it is never matched on, never copied into the message, and the caller
-// needs no identity-keyed lookup (duplicate ids keep their own contexts). Default
-// `EchoCorrelator` callers pass no context and keep receiving bare messages.
+// Opaque context (S0-10g6b): `accept(message, context)` and every emitting method returns
+// `{ message, context }`, the context passed with THAT message, exactly once, whatever path emits
+// it (matched, unmatched, held, timeout, overflow, drain). It is never matched on, never copied
+// into the message (so never serialized into the shared event), and the caller needs no
+// identity-keyed lookup (duplicate ids keep their own contexts). `EchoCorrelator` without a type
+// argument takes no context and emits `context: undefined`. Keep the context SMALL PLAIN DATA (a
+// raw-stream ref plus a work sequence number), never closures, ack callbacks or raw payloads: up
+// to `maxEntries` held entries pin their context for the hold window (`holdMs`).
 import type { InboundMessage, SendCommand, SendResult } from '@spamkt/shared';
 
 /** The send being correlated: the shared command's identity (pass the SendCommand itself). */
@@ -61,13 +63,7 @@ export const DEFAULT_MAX_ENTRIES = 1_000;
 type Sent = { externalMessageId: string; origin: PendingSend['origin']; at: number; peer?: string };
 /** An emitted message with the context its caller passed to `accept`. */
 export type Correlated<C> = { message: InboundMessage; context: C };
-/** What each method emits: bare messages for the default (context-free) correlator. */
-export type Emitted<C> = [C] extends [undefined] ? InboundMessage : Correlated<C>;
-/** The context argument of `accept`: absent for the default correlator, required otherwise. */
-type ContextArg<C> = [C] extends [undefined] ? [] : [context: C];
-/** `context` is absent (not undefined) when the caller passed none: that entry emits bare. */
-type Entry<C> = { message: InboundMessage; context?: C };
-type Held<C> = { entry: Entry<C>; at: number };
+type Held<C> = { entry: Correlated<C>; at: number };
 type Thread = Pick<PendingSend, 'channelAccountId' | 'threadType' | 'threadId'>;
 
 // msgId and cliMsgId are separate id spaces: a kind tag keeps them from matching each other.
@@ -145,7 +141,7 @@ export class EchoCorrelator<C = undefined> {
    * Thread and origin come from the entry recorded at `begin`; `send` is only a fallback once that
    * entry expired (owner 3(a)(iv)).
    */
-  complete(send: PendingSend, ids: SentIds): Emitted<C>[] {
+  complete(send: PendingSend, ids: SentIds): Correlated<C>[] {
     const k0 = key(send.channelAccountId, send.externalMessageId);
     const pending = this.inFlight.get(k0) ?? identity(send);
     this.inFlight.delete(k0);
@@ -172,7 +168,7 @@ export class EchoCorrelator<C = undefined> {
    * (`unknown`, e.g. a timeout) a real echo is emitted as provisional `other_device`; the core
    * reconciles it at catch-up and never re-sends (S0-10g).
    */
-  fail(send: Pick<PendingSend, 'channelAccountId' | 'externalMessageId'>): Emitted<C>[] {
+  fail(send: Pick<PendingSend, 'channelAccountId' | 'externalMessageId'>): Correlated<C>[] {
     this.inFlight.delete(key(send.channelAccountId, send.externalMessageId));
     return this.sweep();
   }
@@ -182,15 +178,24 @@ export class EchoCorrelator<C = undefined> {
    * send to its thread is in flight, otherwise emitted as `other_device`. Returns every ready
    * message in order; a held one comes back later from `complete`, `fail`, `sweep` or `drain`.
    * Self messages of one thread come out in arrival order: a later one waits behind a held one.
-   * `context` (typed correlators only) comes back with this message, never with another.
+   * `context` comes back with this message, never with another; the default correlator omits it.
    */
-  accept(message: InboundMessage, ...context: ContextArg<C>): Emitted<C>[] {
-    const entry: Entry<C> = context.length > 0 ? { message, context: context[0] } : { message };
-    const ready = this.expire();
-    if (message.direction !== 'outbound') return this.out([...ready, entry]);
+  accept(this: EchoCorrelator<undefined>, message: InboundMessage): Correlated<undefined>[];
+  accept(message: InboundMessage, context: C): Correlated<C>[];
+  accept(message: InboundMessage, context?: C): Correlated<C | undefined>[] {
+    // Omitted only through the `EchoCorrelator<undefined>` overload, where C is undefined.
+    const entry: Correlated<C> = { message, context: context as C };
+    const ready = this.sweep();
+    if (message.direction !== 'outbound') {
+      ready.push(entry);
+      return ready;
+    }
     const queued = this.held.some((item) => threadKey(item.entry.message) === threadKey(message));
     const match = queued ? null : this.match(message);
-    if (match) return this.out([...ready, { ...entry, message: match }]);
+    if (match) {
+      ready.push(this.withMessage(entry, match));
+      return ready;
+    }
     if (queued || this.hasInFlight(message)) {
       this.held.push({ entry, at: this.now() });
       if (this.held.length > this.maxEntries) {
@@ -198,17 +203,14 @@ export class EchoCorrelator<C = undefined> {
         const oldest = this.held.shift();
         if (oldest) ready.push(this.emit(oldest.entry));
       }
-      return this.out(ready);
+      return ready;
     }
-    return this.out([...ready, { ...entry, message: this.resolve(message) }]);
+    ready.push(this.withMessage(entry, this.resolve(message)));
+    return ready;
   }
 
   /** Expires stale entries and emits held messages that can no longer wait. */
-  sweep(): Emitted<C>[] {
-    return this.out(this.expire());
-  }
-
-  private expire(): Entry<C>[] {
+  sweep(): Correlated<C>[] {
     const now = this.now();
     for (const [k, send] of this.inFlight) {
       if (now - send.at >= this.sendTimeoutMs) this.inFlight.delete(k);
@@ -217,7 +219,7 @@ export class EchoCorrelator<C = undefined> {
       if (now - sent.at >= this.sentTtlMs) this.sent.delete(k);
     }
 
-    const ready: Entry<C>[] = [];
+    const ready: Correlated<C>[] = [];
     const still: Held<C>[] = [];
     for (const item of this.held) {
       const { message } = item.entry;
@@ -227,9 +229,9 @@ export class EchoCorrelator<C = undefined> {
       if (blocked) {
         still.push(item);
       } else if (match) {
-        ready.push({ ...item.entry, message: match });
+        ready.push(this.withMessage(item.entry, match));
       } else if (now - item.at >= this.holdMs || !this.hasInFlight(message)) {
-        ready.push({ ...item.entry, message: this.resolve(message) });
+        ready.push(this.withMessage(item.entry, this.resolve(message)));
       } else {
         still.push(item);
       }
@@ -239,10 +241,10 @@ export class EchoCorrelator<C = undefined> {
   }
 
   /** Emits every held message in order, e.g. before shutdown, so none is lost; matched if it can. */
-  drain(): Emitted<C>[] {
+  drain(): Correlated<C>[] {
     const out = this.held.map((item) => this.emit(item.entry));
     this.held = [];
-    return this.out(out);
+    return out;
   }
 
   /** Held self messages, for health metrics. */
@@ -250,13 +252,13 @@ export class EchoCorrelator<C = undefined> {
     return this.held.length;
   }
 
-  private emit(entry: Entry<C>): Entry<C> {
-    return { ...entry, message: this.match(entry.message) ?? this.resolve(entry.message) };
+  private emit(entry: Correlated<C>): Correlated<C> {
+    return this.withMessage(entry, this.match(entry.message) ?? this.resolve(entry.message));
   }
 
-  /** Entries accepted with a context keep their envelope; context-free ones emit bare messages. */
-  private out(entries: Entry<C>[]): Emitted<C>[] {
-    return entries.map((e) => ('context' in e ? e : e.message) as Emitted<C>);
+  /** The one place an emitted message gets its context: the entry's own, never a looked-up one. */
+  private withMessage(entry: Correlated<C>, message: InboundMessage): Correlated<C> {
+    return { message, context: entry.context };
   }
 
   private match(message: InboundMessage): InboundMessage | null {

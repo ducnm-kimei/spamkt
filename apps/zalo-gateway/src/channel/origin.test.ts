@@ -61,8 +61,10 @@ const send = (
   origin,
 });
 
-const origins = (messages: InboundMessage[]) =>
+const ids = (messages: InboundMessage[]) =>
   messages.map((m) => [m.externalEventId, m.origin, m.externalMessageId]);
+/** Every emitting method returns `{ message, context }`; these assertions read the message. */
+const origins = (out: Correlated<unknown>[]) => ids(out.map((o) => o.message));
 
 describe('EchoCorrelator', () => {
   it('echo AFTER msgId: matched to the send immediately', () => {
@@ -237,7 +239,7 @@ describe('EchoCorrelator', () => {
       origin: 'customer',
       senderUid: 'uid-customer-1',
     });
-    expect(correlator.accept(inbound)).toEqual([inbound]);
+    expect(correlator.accept(inbound)).toEqual([{ message: inbound, context: undefined }]);
   });
 
   describe('TTL expiry with the injected clock', () => {
@@ -427,7 +429,7 @@ describe('EchoCorrelator', () => {
   describe('contract: origin and externalMessageId agree', () => {
     it('every event the correlator emits passes inboundEventSchema', () => {
       const emitted: InboundMessage[] = [];
-      const collect = (out: InboundMessage[]) => emitted.push(...out);
+      const collect = (out: Correlated<undefined>[]) => emitted.push(...out.map((o) => o.message));
       const small = new EchoCorrelator({ monotonicNow: () => clock, maxEntries: 2 });
 
       // Echo after msgId (staff), echo before msgId (campaign), unrelated cliMsgId.
@@ -475,7 +477,7 @@ describe('EchoCorrelator', () => {
         const ours = event.origin === 'staff' || event.origin === 'campaign';
         expect(ours).toBe(event.externalMessageId !== null);
       }
-      expect(origins(emitted.filter((m) => m.externalMessageId !== null))).toEqual([
+      expect(ids(emitted.filter((m) => m.externalMessageId !== null))).toEqual([
         ['m-after', 'staff', SEND_1],
         ['m-before', 'campaign', SEND_2],
       ]);
@@ -485,7 +487,7 @@ describe('EchoCorrelator', () => {
       const stale = msg('m-1', { origin: 'staff', externalMessageId: SEND_2 });
       expect(origins(correlator.accept(stale))).toEqual([['m-1', 'other_device', null]]);
       correlator.complete(send(), { externalEventId: 'm-1' });
-      const parsed = inboundEventSchema.parse(correlator.accept(msg('m-1'))[0]);
+      const parsed = inboundEventSchema.parse(correlator.accept(msg('m-1'))[0]?.message);
       expect(parsed).toMatchObject({ origin: 'staff', externalMessageId: SEND_1 });
     });
   });
@@ -720,14 +722,33 @@ describe('EchoCorrelator', () => {
       expect(inboundEventSchema.safeParse(out?.message).success).toBe(true);
     });
 
-    it('default correlator still emits bare messages, identical to before', () => {
+    it('the default correlator emits the same envelope shape with an undefined context', () => {
       correlator.begin(send());
-      const held = correlator.accept(msg('m-1'));
-      expect(held).toEqual([]);
+      expect(correlator.accept(msg('m-1'))).toEqual([]);
       const out = correlator.complete(send(), { externalEventId: 'm-1' });
-      expect(out[0]).not.toHaveProperty('context');
-      expect(out[0]).not.toHaveProperty('message');
+      expect(out).toHaveLength(1);
+      expect(Object.keys(out[0] ?? {}).sort()).toEqual(['context', 'message']);
+      expect(out[0]?.context).toBeUndefined();
       expect(origins(out)).toEqual([['m-1', 'staff', SEND_1]]);
+    });
+
+    it('a caller generic over the context compiles without casts', () => {
+      // The shape ingress will have: its own context type parameter, passed straight through.
+      class Relay<T> {
+        readonly correlator = new EchoCorrelator<T>({ monotonicNow: () => clock });
+        take(message: InboundMessage, context: T): Correlated<T>[] {
+          return this.correlator.accept(message, context);
+        }
+        flush(): Correlated<T>[] {
+          return this.correlator.drain();
+        }
+      }
+      const relay = new Relay<Ref>();
+      relay.correlator.begin(send());
+      const r = ref('1-0');
+      expect(relay.take(msg('m-1'), r)).toEqual([]);
+      const [out] = relay.flush();
+      expect(out?.context).toBe(r);
     });
 
     it('types: the default correlator takes no context, a typed one requires it', () => {
