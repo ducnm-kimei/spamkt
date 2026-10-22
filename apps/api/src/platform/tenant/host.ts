@@ -11,27 +11,26 @@
 // header bytes as latin1, so a Unicode name sent as raw UTF-8 arrives as mojibake: only ASCII is
 // accepted, and an IDN must be sent as its punycode A-labels (what browsers and HTTP clients do).
 //
-// The directory caches, on a monotonic clock measured from when each lookup started (a hit never
-// extends an entry):
-// - positive answers (hostname → tenant) for CACHE_TTL_MS, at most CACHE_MAX (LRU). A directory
-//   edit is visible within five minutes; restarting the API makes it visible at once (no
-//   distributed invalidation in S0). When the refresh of an expired entry fails, the old tenant is
-//   still served for up to STALE_GRACE_MS after expiry (a short database outage does not take every
-//   tenant down), then the failure is passed on.
-// - misses (no tenant) for MISS_TTL_MS, at most MISS_MAX, in a separate LRU: a flood of unknown
-//   hosts neither evicts tenants nor reaches the database on every request. Failures are never
-//   cached.
-// Concurrent lookups of one hostname share one database call (single-flight). Pending lookups are
-// capped separately for refreshes of known (cached, expired) hostnames and for unknown ones, so a
-// flood of random hosts cannot starve a known tenant: beyond its cap, a request fails fast with
-// HOST_LOOKUP_BUSY (503) instead of queueing without bound behind the 2-connection lookup pool (a
-// known one is served stale within the grace instead). Busy and stale events are logged as a warn
-// at most once per WARN_INTERVAL_MS each (code and count only, never a hostname).
+// The directory caches (monotonic clock, from when each lookup started; a hit never extends):
+// - tenants for CACHE_TTL_MS, at most CACHE_MAX (LRU): a directory edit shows within five minutes,
+//   or at once after a restart. If an expired entry's refresh fails, the old tenant is served for up
+//   to STALE_GRACE_MS after expiry: at once (stale-while-revalidate), refreshed in the background at
+//   most once per STALE_RETRY_MS, so a database outage adds no per-request latency.
+// - misses for MISS_TTL_MS, at most MISS_MAX, in a separate LRU: random hosts neither evict tenants
+//   nor reach the database on every request. Failures are never cached.
+// One hostname's concurrent lookups share one call (single-flight), run outside the first caller's
+// async context (a caller inside withTenant fails alone, TX_NESTED). Known hostnames (cached, even
+// expired, or a tenant within RECENT_TTL_MS: RECENT_MAX, LRU) take the priority lane
+// (lookupTenantByHost's own 1-connection pool, REFRESH_PENDING_MAX pending), unknown ones the other
+// (PENDING_MAX): random hosts never delay a known tenant, even evicted. After a restart the set is
+// empty, so each tenant's first request takes the unknown lane (accepted). Beyond its cap a request
+// fails fast with HOST_LOOKUP_BUSY (503), or a known one is served stale within the grace. Busy,
+// stale and failed lookups warn at most once per WARN_INTERVAL_MS per code (code and count only).
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { domainToASCII } from 'node:url';
-import { isIP } from 'node:net';
 import { type AppLogger, LOG } from '@spamkt/logger';
 import { isCanonicalHostname } from '../../db/schema/index.js';
-import { DbAccessError } from '../db/index.js';
+import { assertOutsideTx, DbAccessError } from '../db/index.js';
 
 /** Longest raw Host value considered: a 253-character name, a trailing dot and ":65535". */
 export const HOST_HEADER_MAX = 260;
@@ -57,10 +56,11 @@ export function normalizeHost(
   if (port !== undefined && Number(port) > 65_535) return undefined;
   // One terminal DNS dot is the same name. WHATWG domain-to-ASCII lower-cases and turns numeric
   // forms (127.1, 0x7f.0.0.1) into dotted IPv4; the canonical check (the CHECK of tenant_domains)
-  // then refuses empty labels, a remaining dot, bad hyphens, long labels and numeric last labels.
+  // then refuses empty labels, a remaining dot, bad hyphens, long labels and numeric last labels,
+  // hence every IPv4 form (RAW_HOST already refused IPv6).
   const name = rawName!.endsWith('.') ? rawName!.slice(0, -1) : rawName!;
   const ascii = domainToASCII(name);
-  return isCanonicalHostname(ascii) && isIP(ascii) === 0 ? ascii : undefined;
+  return isCanonicalHostname(ascii) ? ascii : undefined;
 }
 
 /** Most hostnames kept in the positive cache (least recently used evicted first). */
@@ -69,53 +69,57 @@ export const CACHE_MAX = 1024;
 export const CACHE_TTL_MS = 300_000;
 /** How long after expiry a tenant is still served when its refresh fails. */
 export const STALE_GRACE_MS = 60_000;
+/** After a failed refresh: the stale tenant is answered at once, refreshed at most this often. */
+export const STALE_RETRY_MS = 5_000;
 /** Most unknown hostnames kept in the miss cache, and how long a miss is remembered. */
 export const MISS_MAX = 1024;
 export const MISS_TTL_MS = 30_000;
+/** Hostnames that resolved to a tenant recently: they keep the priority lane after eviction. */
+export const RECENT_MAX = 8192;
+export const RECENT_TTL_MS = 6 * 3_600_000;
 /** Most distinct unknown hostnames being looked up at once (waiters on one hostname share one). */
 export const PENDING_MAX = 16;
-/** Most distinct known hostnames being refreshed at once: never taken by unknown hostnames. */
+/** Most distinct known hostnames being looked up at once, in the priority lane. */
 export const REFRESH_PENDING_MAX = 16;
-/** Busy and stale events are logged at most once per this interval (each). */
+/** Busy, stale and failed lookups are logged at most once per this interval (each). */
 export const WARN_INTERVAL_MS = 60_000;
 
 export interface TenantDirectoryOptions {
   /** canonical hostname → tenant id or null; lookupTenantByHost in production. */
-  readonly lookup: (host: string) => Promise<string | null>;
-  /** Receives the rate-limited busy/stale warnings; none are logged without it. */
+  readonly lookup: (host: string, options: { priority: boolean }) => Promise<string | null>;
+  /** Receives the rate-limited warnings; none are logged without it. */
   readonly logger?: AppLogger;
   /** Monotonic milliseconds (tests inject a fake clock). */
   readonly now?: () => number;
   readonly max?: number;
-  readonly ttlMs?: number;
-  readonly staleGraceMs?: number;
   readonly missMax?: number;
-  readonly missTtlMs?: number;
   readonly pendingMax?: number;
   readonly refreshPendingMax?: number;
 }
 
-type Entry = { tenantId: string; expires: number };
-type DegradedCode = 'HOST_LOOKUP_BUSY' | 'HOST_LOOKUP_STALE';
+/** retryAt: set once a refresh failed (stale answered at once; time of the next refresh). */
+type Entry = { tenantId: string; expires: number; retryAt?: number };
+type DegradedCode = 'HOST_LOOKUP_BUSY' | 'HOST_LOOKUP_STALE' | 'HOST_LOOKUP_FAILED';
 
 /** Bounded, absolute-TTL LRU caches (tenants, misses) with bounded single-flight lookups. */
 export class TenantDirectory {
   private readonly entries = new Map<string, Entry>();
   private readonly misses = new Map<string, number>();
+  /** Hostname → until when it counts as known (priority lane), cached or not. */
+  private readonly recent = new Map<string, number>();
   private readonly pending = new Map<string, Promise<string | null>>();
   private pendingUnknown = 0;
   private pendingRefresh = 0;
   /** Bumped by clear(): a lookup that started before it never fills a cache after it. */
   private generation = 0;
   private readonly warned = new Map<DegradedCode, { at: number; count: number }>();
+  /** Runs a lookup in the async context of construction, never in its first caller's. */
+  private readonly detached = AsyncLocalStorage.snapshot();
   private readonly lookup: TenantDirectoryOptions['lookup'];
   private readonly logger: AppLogger | undefined;
   private readonly now: () => number;
   private readonly max: number;
-  private readonly ttlMs: number;
-  private readonly staleGraceMs: number;
   private readonly missMax: number;
-  private readonly missTtlMs: number;
   private readonly pendingMax: number;
   private readonly refreshPendingMax: number;
 
@@ -124,24 +128,33 @@ export class TenantDirectory {
     this.logger = options.logger;
     this.now = options.now ?? (() => performance.now());
     this.max = options.max ?? CACHE_MAX;
-    this.ttlMs = options.ttlMs ?? CACHE_TTL_MS;
-    this.staleGraceMs = options.staleGraceMs ?? STALE_GRACE_MS;
     this.missMax = options.missMax ?? MISS_MAX;
-    this.missTtlMs = options.missTtlMs ?? MISS_TTL_MS;
     this.pendingMax = options.pendingMax ?? PENDING_MAX;
     this.refreshPendingMax = options.refreshPendingMax ?? REFRESH_PENDING_MAX;
   }
 
   /** Cached or looked-up tenant id of a canonical hostname, or null when none is registered.
-   * Rejects with the lookup's error (unless a stale tenant may be served), or DbAccessError
-   * HOST_LOOKUP_BUSY when too many lookups of its kind are pending. */
+   * Rejects with TX_NESTED inside withTenant (this caller only), with the lookup's error (unless a
+   * stale tenant may be served), or with HOST_LOOKUP_BUSY when its lane's lookups are capped. */
   resolve(host: string): Promise<string | null> {
+    try {
+      assertOutsideTx();
+    } catch (error) {
+      return Promise.reject(error);
+    }
     const now = this.now();
     const hit = this.entries.get(host);
     if (hit !== undefined) {
       this.entries.delete(host);
       this.entries.set(host, hit); // most recently used; expiry unchanged
       if (now < hit.expires) return Promise.resolve(hit.tenantId);
+      if (hit.retryAt !== undefined && this.servable(hit, now)) {
+        if (now >= hit.retryAt && !this.pending.has(host)) {
+          hit.retryAt = now + STALE_RETRY_MS;
+          this.start(host, hit, now)?.catch(() => undefined); // in the background
+        }
+        return this.stale(hit);
+      }
     }
     const missUntil = this.misses.get(host);
     if (missUntil !== undefined) {
@@ -151,50 +164,20 @@ export class TenantDirectory {
         return Promise.resolve(null);
       }
     }
-    const shared = this.pending.get(host);
-    if (shared !== undefined) return shared;
-    const known = hit !== undefined;
-    if (
-      known ? this.pendingRefresh >= this.refreshPendingMax : this.pendingUnknown >= this.pendingMax
-    ) {
-      this.warn('HOST_LOOKUP_BUSY');
-      if (known && this.servable(hit, now)) return Promise.resolve(hit.tenantId);
-      return Promise.reject(new DbAccessError('HOST_LOOKUP_BUSY'));
-    }
-    const generation = this.generation;
-    if (known) this.pendingRefresh++;
-    else this.pendingUnknown++;
-    const lookup: Promise<string | null> = Promise.resolve()
-      .then(() => this.lookup(host))
-      .then(
-        (tenantId) => {
-          if (generation === this.generation) this.store(host, tenantId, now);
-          return tenantId;
-        },
-        (error: unknown) => {
-          // Only the entry this refresh started from, while it is within its grace.
-          const stale = this.entries.get(host);
-          if (stale !== undefined && stale === hit && this.servable(stale, this.now())) {
-            this.warn('HOST_LOOKUP_STALE');
-            return stale.tenantId;
-          }
-          throw error;
-        },
-      )
-      .finally(() => {
-        if (known) this.pendingRefresh--;
-        else this.pendingUnknown--;
-        if (this.pending.get(host) === lookup) this.pending.delete(host);
-      });
-    this.pending.set(host, lookup);
-    return lookup;
+    const lookup = this.pending.get(host) ?? this.start(host, hit, now);
+    if (lookup !== undefined) return lookup;
+    if (hit !== undefined && this.servable(hit, now)) return this.stale(hit);
+    this.warn('HOST_LOOKUP_BUSY');
+    return Promise.reject(new DbAccessError('HOST_LOOKUP_BUSY'));
   }
 
-  /** Forgets every cached answer (shutdown); in-flight lookups finish but fill nothing. */
+  /** Forgets every cached answer (shutdown); in-flight lookups finish, unjoined, filling nothing. */
   clear(): void {
     this.generation++;
     this.entries.clear();
     this.misses.clear();
+    this.recent.clear();
+    this.pending.clear();
   }
 
   /** Cached tenants (tests and diagnostics; never the hostnames themselves). */
@@ -207,15 +190,65 @@ export class TenantDirectory {
     return this.misses.size;
   }
 
+  /** Starts the single-flight lookup of `host` in its lane; undefined when that lane is full. */
+  private start(host: string, hit: Entry | undefined, now: number) {
+    const recent = this.recent.get(host);
+    const priority = hit !== undefined || (recent !== undefined && now < recent);
+    const full = priority
+      ? this.pendingRefresh >= this.refreshPendingMax
+      : this.pendingUnknown >= this.pendingMax;
+    if (full) return undefined;
+    const generation = this.generation;
+    if (priority) this.pendingRefresh++;
+    else this.pendingUnknown++;
+    const lookup: Promise<string | null> = Promise.resolve()
+      .then(() => this.detached(() => this.lookup(host, { priority })))
+      .then(
+        (tenantId) => {
+          if (generation === this.generation) this.store(host, tenantId, now);
+          return tenantId;
+        },
+        (error: unknown) => {
+          // Only the entry this refresh started from, while it is within its grace.
+          const stale = this.entries.get(host);
+          if (stale !== undefined && stale === hit && this.servable(stale, this.now())) {
+            stale.retryAt = this.now() + STALE_RETRY_MS;
+            return this.stale(stale);
+          }
+          if (error instanceof DbAccessError && error.code === 'HOST_LOOKUP_FAILED') {
+            this.warn('HOST_LOOKUP_FAILED');
+          }
+          throw error;
+        },
+      )
+      .finally(() => {
+        if (priority) this.pendingRefresh--;
+        else this.pendingUnknown--;
+        if (this.pending.get(host) === lookup) this.pending.delete(host);
+      });
+    this.pending.set(host, lookup);
+    return lookup;
+  }
+
+  private stale(entry: Entry): Promise<string> {
+    this.warn('HOST_LOOKUP_STALE');
+    return Promise.resolve(entry.tenantId);
+  }
+
   private servable(entry: Entry, now: number): boolean {
-    return now < entry.expires + this.staleGraceMs;
+    return now < entry.expires + STALE_GRACE_MS;
   }
 
   private store(host: string, tenantId: string | null, started: number): void {
     this.entries.delete(host);
     this.misses.delete(host);
-    if (tenantId === null) setBounded(this.misses, host, started + this.missTtlMs, this.missMax);
-    else setBounded(this.entries, host, { tenantId, expires: started + this.ttlMs }, this.max);
+    this.recent.delete(host);
+    if (tenantId === null) {
+      setBounded(this.misses, host, started + MISS_TTL_MS, this.missMax);
+    } else {
+      setBounded(this.entries, host, { tenantId, expires: started + CACHE_TTL_MS }, this.max);
+      setBounded(this.recent, host, started + RECENT_TTL_MS, RECENT_MAX);
+    }
   }
 
   /** A warn per code at most once per WARN_INTERVAL_MS, with how many events it stands for. */
