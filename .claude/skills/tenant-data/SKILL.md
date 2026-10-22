@@ -10,7 +10,7 @@ Nguồn chuẩn: brief §4 (multi-tenant), §5 (phân quyền), §7 (dữ liệu
 ## Cách ly tenant
 
 - Mọi bảng nghiệp vụ có `tenant_id uuid not null`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, policy `tenant_id = current_setting('app.tenant_id')::uuid` (USING và WITH CHECK) **trong cùng migration** với `CREATE TABLE`, kèm `GRANT` tường minh cho `spa_app`.
-- Truy cập chỉ qua `withTenant(tenantId, (tx) => …)` của `apps/api/src/platform/db`. Job BullMQ, Zalo gateway, script seed cũng vậy. Ngoại lệ duy nhất: relay outbox (`spa_relay`) và bảng toàn hệ thống của Super Admin (`spa_platform`); không thêm ngoại lệ khác.
+- Truy cập chỉ qua `withTenant(tenantId, (tx) => …)` của `apps/api/src/platform/db`. Job BullMQ, Zalo gateway, script seed cũng vậy. Ngoại lệ duy nhất: relay outbox (`spa_relay`), bảng toàn hệ thống của Super Admin (`spa_platform`) và bảng định tuyến `tenant_domains` (chỉ hostname → `tenant_id`, không bật RLS, `spa_app` không có quyền trên bảng, chỉ tra qua hàm `lookup_tenant(host)` trả `tenant_id`); không thêm ngoại lệ khác.
 - Unique index và FK tổng hợp bắt đầu bằng `tenant_id`. Bảng con tham chiếu `(tenant_id, id)` của bảng cha để không trỏ chéo tenant.
 - Object storage: key `tenants/<tenant_id>/…`. Redis key, kênh pub/sub, payload job mang `tenant_id`; không có cache key chung giữa tenant.
 - Super Admin không đọc dữ liệu khách hay tin nhắn của tenant.
