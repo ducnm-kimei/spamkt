@@ -327,10 +327,19 @@ describe('worker: lifecycle', () => {
       await withTenant(tenantId, async (tx) => {
         for (let i = 0; i < 6; i++) await enqueueSend(tenantId, account, tx);
       });
-      await vi.waitFor(() => expect(ran).toHaveLength(6), { timeout: 15_000 });
+      // A job is done when BullMQ records it, after its handler returned and its transaction
+      // committed: waiting on `ran` alone could catch the last job still active (#107).
+      await vi.waitFor(
+        async () => {
+          const { completed = 0, failed = 0 } = await queue.getJobCounts('completed', 'failed');
+          expect(completed + failed).toBe(6);
+        },
+        { timeout: 15_000, interval: 50 },
+      );
+      expect(await queue.getJobCounts('completed', 'failed')).toEqual({ completed: 6, failed: 0 });
+      expect(ran).toHaveLength(6);
       expect(await queue.getWorkersCount()).toBe(2); // both consumed the same queue
       expect(maxActive).toBe(1);
-      expect(await queue.getJobCounts('completed', 'failed')).toEqual({ completed: 6, failed: 0 });
     } finally {
       await second.close();
       await first.close();

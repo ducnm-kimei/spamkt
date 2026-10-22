@@ -24,7 +24,13 @@ import { HealthModule } from './platform/health/health.module.js';
 import { TenantModule, type TenantResolver } from './platform/tenant/tenant.js';
 import { createWorker, startWorker, WORKER_REGISTRATIONS } from './platform/queue/worker.module.js';
 import { loggerModule, NestLogger, requestLogging } from './platform/logger/http-logging.js';
-import { type AppLogger, createLogger, type DestinationStream, LOG } from '@spamkt/logger';
+import {
+  type AppLogger,
+  createLogger,
+  type DestinationStream,
+  flushLogs,
+  LOG,
+} from '@spamkt/logger';
 
 // /healthz and /readyz (HealthModule). DatabaseLifecycle closes the spa_app pool on app.close() /
 // shutdown signals, after HealthModule has refused new readiness checks (onModuleDestroy).
@@ -124,9 +130,10 @@ export async function main({
   } catch (error) {
     // Error type and code (and those of its causes) only, plus a ConfigError's variable names and
     // fixed reasons (never values). Its own fatal-level logger: visible whatever LOG_LEVEL says;
-    // pino flushes it on exit.
+    // flushed before exit (pino's exit-time flush skips a write in flight, #107).
     const config = error instanceof ConfigError ? error : undefined;
-    createLogger('fatal', destination).fatal(LOG.startupFailed, {
+    const fatal = createLogger('fatal', destination);
+    fatal.fatal(LOG.startupFailed, {
       err: error,
       variables: config === undefined ? [] : [...config.missing, ...config.invalid],
       reasons: config?.reasons,
@@ -139,6 +146,7 @@ export async function main({
       await Promise.race([context.close().catch(() => undefined), timeout]);
       clearTimeout(timer);
     }
+    await flushLogs(fatal);
     exit(1);
     return undefined;
   }

@@ -1,6 +1,11 @@
 // The allowlist logger: every leak example from the S0-04b reviews (#31, #34) as a table. A line may
 // only hold declared keys and a LOG message; no sentinel value may appear; nothing throws or blocks.
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pino } from 'pino';
 import { describe, expect, it } from 'vitest';
 import * as byPackageName from '@spamkt/logger';
 import * as source from './index.js';
@@ -341,14 +346,78 @@ describe('@spamkt/logger', () => {
     expect(own.lines.join('')).not.toMatch(STACK_TEXT);
   });
 
-  it('does not expose the raw pino instance, and flushLogs still writes', () => {
+  it('does not expose the raw pino instance, and flushLogs still writes', async () => {
     const logger = createLogger('info', capture());
     expect(Object.keys(logger)).not.toContain('pino');
     expect((logger as unknown as Record<string, unknown>).pino).toBeUndefined();
     const pinoLike = (v: unknown) => typeof v === 'object' && v !== null && 'isLevelEnabled' in v;
     expect(Object.values(logger).filter(pinoLike)).toEqual([]);
-    expect(() => flushLogs(logger)).not.toThrow();
-    expect(() => flushLogs(logger.child({ requestId: randomUUID() }))).not.toThrow();
+    await expect(flushLogs(logger)).resolves.toBeUndefined();
+    await expect(flushLogs(logger.child({ requestId: randomUUID() }))).resolves.toBeUndefined();
+  });
+
+  // #107: the async stdout stream hands a line to the thread pool, and flushSync() skips it; a
+  // process ending right after (SIGTERM re-raised by Nest) lost its last line.
+  /** A SonicBoom-like stream whose writes complete when `complete()` is called. */
+  const slowStream = () => {
+    const lines: string[] = [];
+    const pending: string[] = [];
+    const stream = Object.assign(new EventEmitter(), {
+      _writing: false,
+      synced: [] as string[],
+      write(line: string) {
+        pending.push(line);
+        stream._writing = true;
+      },
+      flushSync: () => void stream.synced.push(...pending.splice(0)),
+      complete() {
+        lines.push(...pending.splice(0));
+        stream._writing = false;
+        stream.emit('drain');
+      },
+    });
+    return { lines, stream };
+  };
+
+  it('flushLogs waits for the write in flight before the synchronous flush', async () => {
+    const { lines, stream } = slowStream();
+    const logger = createLogger('info', stream);
+    logger.info(LOG.listening, { port: 1 });
+    let flushed = false;
+    const flushing = flushLogs(logger).then(() => (flushed = true));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(flushed).toBe(false); // still in flight: not reported as written
+    stream.complete();
+    await flushing;
+    expect(lines).toHaveLength(1);
+    expect(stream.synced).toEqual([]); // nothing written twice or out of order
+  });
+
+  it('flushLogs gives up on a write that never completes, after its timeout', async () => {
+    const { stream } = slowStream();
+    const logger = createLogger('info', stream);
+    logger.info(LOG.listening, { port: 1 });
+    const started = Date.now();
+    await expect(flushLogs(logger, 100)).resolves.toBeUndefined();
+    expect(Date.now() - started).toBeGreaterThanOrEqual(90);
+    expect(stream.synced).toHaveLength(1); // then writes it out synchronously anyway
+    expect(stream.listenerCount('drain') + stream.listenerCount('error')).toBe(0);
+  });
+
+  it('after flushLogs, every line of a real async pino destination is on disk', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'logger-'));
+    const fd = openSync(join(dir, 'out.log'), 'w');
+    try {
+      const logger = createLogger('info', pino.destination({ dest: fd, sync: false }));
+      for (let port = 1; port <= 50; port++) logger.info(LOG.listening, { port });
+      await flushLogs(logger);
+      const written = readFileSync(join(dir, 'out.log'), 'utf8').split('\n').filter(Boolean);
+      expect(written).toHaveLength(50);
+      expect(JSON.parse(written.at(-1) as string)).toMatchObject({ port: 50 });
+    } finally {
+      closeSync(fd);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('a service spec accepts only own rule names and well-formed shapes', () => {
@@ -437,11 +506,11 @@ describe('@spamkt/logger', () => {
     expect(kept).toEqual([-50, -1, 0, 50, undefined, undefined, undefined, undefined]);
   });
 
-  it('flushLogs takes only a logger', () => {
+  it('flushLogs takes only a logger', async () => {
     // @ts-expect-error not a logger: it would flush nothing, silently
-    flushLogs({});
+    await flushLogs({});
     const svc = createLogger('info', capture(), { service: 'svc', messages: ['m'], fields: {} });
-    expect(() => flushLogs(svc)).not.toThrow();
+    await expect(flushLogs(svc)).resolves.toBeUndefined();
   });
 
   it('accepts every declared event and nothing else', () => {
