@@ -14,6 +14,7 @@ import {
 } from '@spamkt/shared';
 import {
   createSendWindows,
+  QuotaRefusedError,
   quotaLists,
   resolveSendLimits,
   type QuotaKind,
@@ -71,25 +72,38 @@ export interface QueuedChannel<U> extends MessagingChannel {
   /** Rate-limited `findUser(phone)` on the same serial lane: its own hourly window and lane. */
   lookup(phone: string): Promise<U>;
   quota(): QuotaSnapshot;
-  /** True while a timed-out provider call is still running: every command fails fast meanwhile. */
+  /**
+   * True once a provider call outlived `sendTimeoutMs`. Terminal: the session is suspect, so this
+   * queue never calls the provider again (even after that call ends) until the child is replaced.
+   */
   stalled(): boolean;
-  /** Fails every waiting item without a provider call. The in-flight call, if any, finishes. */
-  close(): void;
+  /**
+   * Terminal: fails every waiting item without a provider call, refuses any later start(), unbinds
+   * the account and stops the channel (resolves once it stopped; a stop failure is swallowed). The
+   * in-flight call, if any, finishes.
+   */
+  close(): Promise<void>;
 }
 
 export interface SendQueueOptions {
   limits?: Partial<SendLimits>;
   quota?: QuotaHooks;
-  /** Called once per stall: the supervisor should restart the child (the session is suspect). */
+  /** Called once, on the stall: the supervisor must replace the child (the session is suspect). */
   onStall?: () => void;
 }
 
 type Outcome = { ok: unknown } | { err: unknown } | 'timeout';
 type Timer = { fired: Promise<Outcome>; abort: AbortController };
 type Lane = 'manual' | 'lookup' | 'reminder' | 'campaign';
+/** Every item of a lane has the same kind, so a pass only looks at the head of each lane. */
+const LANE_KIND: Record<Lane, QuotaKind> = {
+  manual: 'send',
+  lookup: 'lookup',
+  reminder: 'bulk',
+  campaign: 'bulk',
+};
 /** `finish` and `refuse` settle a promise, so a second call is a no-op. */
 type Item = {
-  kind: QuotaKind;
   enqueuedAt: number;
   call: () => unknown;
   finish: (outcome: Outcome) => void;
@@ -97,7 +111,6 @@ type Item = {
 };
 
 const PRIORITIES: readonly Lane[] = ['manual', 'lookup', 'reminder', 'campaign'];
-const KINDS: readonly QuotaKind[] = ['send', 'bulk', 'lookup'];
 // Nothing reached Zalo for any of these, so each is retryable.
 const REFUSED: Record<LookupError, 'rate_limited' | 'temporary' | 'not_connected'> = {
   rate_limited: 'rate_limited',
@@ -146,15 +159,16 @@ export function createQueuedChannel<U>(
   let wake: AbortController | undefined;
   let current: Item | undefined;
   let account: AccountScope | undefined;
-  // Set before `inner.start` resolves, so two concurrent start() calls cannot bind two accounts.
+  // Set before `inner.start` resolves, so two concurrent start() calls cannot bind two accounts;
+  // `starting` is that one inner.start, shared by every start() for the same scope.
   let binding: AccountScope | undefined;
+  let starting: Promise<void> | undefined;
+  let stopping: Promise<void> | undefined;
 
-  const queued = () => PRIORITIES.flatMap((p) => lanes.get(p)!);
-  const remove = (item: Item) => {
-    for (const lane of lanes.values()) {
-      const i = lane.indexOf(item);
-      if (i >= 0) lane.splice(i, 1);
-    }
+  const queued = () => {
+    let n = 0;
+    for (const lane of lanes.values()) n += lane.length;
+    return n;
   };
   const refuseAll = (error: LookupError) => {
     for (const lane of lanes.values()) for (const item of lane.splice(0)) item.refuse(error);
@@ -176,30 +190,28 @@ export function createQueuedChannel<U>(
     }
   };
 
-  /** A `sendTimeoutMs` timer, or undefined if the sleep throws or rejects at once (not armed). */
-  const arm = async (): Promise<Timer | undefined> => {
+  /**
+   * A `sendTimeoutMs` timer, or undefined if the sleep throws (not armed: nothing starts). A sleep
+   * that rejects, at once or later, counts as the timeout firing: the call is then unbounded, so it
+   * is reported ambiguous and stalls the lane for good (never a second call without a bound). No
+   * tick counting: node:timers/promises never rejects for our valid delay and fresh signal.
+   */
+  const arm = (): Timer | undefined => {
     const abort = new AbortController();
-    let broken = false;
     try {
-      const fired = deps.sleep(limits.sendTimeoutMs, abort.signal).then(
+      const fired = Promise.resolve(deps.sleep(limits.sendTimeoutMs, abort.signal)).then(
         (): Outcome => 'timeout',
-        (): Outcome => {
-          broken ||= !abort.signal.aborted;
-          return 'timeout';
-        },
+        (): Outcome => 'timeout',
       );
-      // A sleep that rejects at once (bad options or signal) has run its handler after these ticks.
-      for (let i = 0; i < 3; i++) await Promise.resolve();
-      if (!broken) return { fired, abort };
+      return { fired, abort };
     } catch {
-      // Not armed: the caller starts nothing.
+      abort.abort();
+      return undefined;
     }
-    abort.abort();
-    return undefined;
   };
 
-  /** Starts `task` under an armed timer; a timer that fails later counts as a timeout. */
-  const race = async (timer: Timer, task: () => unknown) => {
+  /** Starts `task` under an armed timer; a late settlement of `task` is ignored (never rejects). */
+  const race = async (timer: Timer, task: () => unknown): Promise<Outcome> => {
     const call = Promise.resolve()
       .then(task)
       .then(
@@ -208,27 +220,33 @@ export function createQueuedChannel<U>(
       );
     const first = await Promise.race([call, timer.fired]);
     timer.abort.abort();
-    return { first, call };
+    return first;
   };
 
-  /** One provider call; a call that outlives the timeout stalls the lane until it ends. */
-  const execute = async (timer: Timer, item: Item) => {
+  /** One provider call; a call that outlives the timeout stalls the lane for good. */
+  const execute = async (timer: Timer, item: Item, kind: QuotaKind, stamp?: number) => {
     try {
-      // The start is counted the moment the provider call is made, never earlier.
-      windows.start(item.kind);
-      const { first, call } = await race(timer, item.call);
+      try {
+        // The start is counted the moment the provider call is made, never earlier.
+        windows.start(kind);
+      } catch (error) {
+        if (!(error instanceof QuotaRefusedError)) throw error;
+        // Not counted and nothing sent (the pass saw wait 0, so only a clock oddity gets here).
+        if (stamp !== undefined) void giveBack(kind, stamp);
+        return item.refuse('rate_limited');
+      }
+      const first = await race(timer, item.call);
       item.finish(first);
       if (first !== 'timeout') return;
-      // Never a second call while this one may still reach Zalo: fail everything fast instead.
+      // The call may still reach Zalo, and its late end proves nothing about the session: never
+      // call the provider again on it. Fail everything fast; the supervisor replaces the child.
       stalled = true;
       refuseAll('stalled');
       try {
         options.onStall?.();
       } catch {
-        // The supervisor's own failure must not keep the lane stalled once the call ends.
+        // The supervisor's own failure changes nothing: the lane stays stalled.
       }
-      await call;
-      stalled = false;
     } finally {
       timer.abort.abort();
       // Never throws: an unreadable clock or RNG gives the longest gap, never none.
@@ -236,7 +254,17 @@ export function createQueuedChannel<U>(
     }
   };
 
-  /** One pass: drops items that would wait too long, then runs the first ready item or sleeps. */
+  /** Resolves on the sleep or on `signal`, whichever first, even if the sleep ignores the signal. */
+  const nap = (ms: number, signal: AbortSignal) => {
+    const woken = new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
+    return Promise.race([deps.sleep(ms, signal).catch(() => undefined), woken]);
+  };
+
+  /**
+   * One pass, O(lanes + refused): drops items that would wait too long, then runs the first ready
+   * item or sleeps. A lane is FIFO with one kind (LANE_KIND), so only its head can be ready and
+   * its expired items are a prefix (`enqueuedAt` reads the monotonic clock).
+   */
   const step = async () => {
     current = undefined;
     const at = deps.now();
@@ -245,31 +273,37 @@ export function createQueuedChannel<U>(
       bulk: windows.wait('bulk'),
       lookup: windows.wait('lookup'),
     };
-    for (const lane of PRIORITIES) {
-      for (const item of [...lanes.get(lane)!]) {
-        // Staff sends are refused only by a ceiling (all of them at once, so FIFO holds), never for
-        // queueing behind each other. Other lanes: maxWaitMs bounds the whole stay in the queue.
-        const waited = lane === 'manual' ? 0 : at - item.enqueuedAt;
-        if (waited + wait[item.kind] > limits.maxWaitMs) {
-          remove(item);
-          item.refuse('rate_limited');
-        }
+    for (const [lane, items] of lanes) {
+      // Staff sends are refused only by a ceiling (all of them at once, so FIFO holds), never for
+      // queueing behind each other. Other lanes: maxWaitMs bounds the whole stay in the queue.
+      while (items.length > 0) {
+        const waited = lane === 'manual' ? 0 : at - items[0]!.enqueuedAt;
+        if (waited + wait[LANE_KIND[lane]] <= limits.maxWaitMs) break;
+        items.shift()!.refuse('rate_limited');
       }
     }
-    // First ready item by priority; lookups wait while a staff send is queued (never take its gap).
-    const pending = queued();
+    // First ready lane by priority; lookups wait while a staff send is queued (never take its gap).
     const staff = lanes.get('manual')!.length > 0;
-    const eligible = pending.filter((i) => i.kind !== 'lookup' || !staff);
-    const item = eligible.find((i) => wait[i.kind] <= 0);
-    if (!item) {
-      if (pending.length === 0) return;
-      // Re-pick after the sleep, or once a command arrives or close() runs.
-      const kinds = KINDS.filter((k) => eligible.some((i) => i.kind === k));
+    let ready: Lane | undefined;
+    let sleep = Infinity;
+    for (const lane of PRIORITIES) {
+      if (lanes.get(lane)!.length === 0 || (lane === 'lookup' && staff)) continue;
+      const w = wait[LANE_KIND[lane]];
+      if (w <= 0) {
+        ready = lane;
+        break;
+      }
+      sleep = Math.min(sleep, w);
+    }
+    if (!ready) {
+      if (sleep === Infinity) return;
+      // Re-pick after the sleep, or at once when a command arrives or close() runs.
       wake = new AbortController();
-      await deps.sleep(Math.min(...kinds.map((k) => wait[k])), wake.signal).catch(() => undefined);
+      await nap(sleep, wake.signal);
       return;
     }
-    remove(item);
+    const kind = LANE_KIND[ready];
+    const item = lanes.get(ready)!.shift()!;
     current = item;
     // Checked before the reservation (no slot spent on a dead session) and right before the call.
     if (closed || !connected()) return item.refuse(closed ? 'closed' : 'not_connected');
@@ -278,31 +312,34 @@ export function createQueuedChannel<U>(
     const reservedAt = deps.now();
     const stamp = deps.wall() + limits.sendTimeoutMs;
     if (reserve) {
-      const reserving = await arm();
+      const reserving = arm();
       // close() during the arm ticks: never reserve (a release might fail and over-count).
-      const task = () => (closed ? Promise.reject() : reserve(quotaLists(item.kind), stamp));
-      const reserved = reserving && (await race(reserving, task)).first;
+      const task = () => (closed ? Promise.reject() : reserve(quotaLists(kind), stamp));
+      const reserved = reserving && (await race(reserving, task));
       // Unbounded, hung or failed: nothing sent, retryable (a hung one landing later over-counts).
       if (typeof reserved !== 'object' || 'err' in reserved)
         return item.refuse(closed ? 'closed' : 'quota_unavailable');
     }
     // The call's timer before the final checks, so nothing runs between them and the call.
-    const timer = await arm();
+    const timer = arm();
     // close() or a disconnect may have come during the reservation: nothing reached Zalo yet.
     const live = !closed && connected();
+    // Not redundant with the reservation's own timer: timers fire late, never early, so a reserve
+    // can resolve after sendTimeoutMs of monotonic time with its timer not yet run, leaving `stamp`
+    // earlier than the real start (a persisted slot expiring before the real one).
     if (!live || !timer || (reserve && deps.now() - reservedAt > limits.sendTimeoutMs)) {
       timer?.abort.abort();
-      if (reserve) void giveBack(item.kind, stamp);
+      if (reserve) void giveBack(kind, stamp);
       return item.refuse(closed ? 'closed' : live ? 'quota_unavailable' : 'not_connected');
     }
-    await execute(timer, item);
+    await execute(timer, item, kind, reserve ? stamp : undefined);
   };
 
   const pump = async () => {
     if (running) return;
     running = true;
     try {
-      while (!closed && queued().length > 0) await step();
+      while (!closed && !stalled && queued() > 0) await step();
     } catch {
       // A throwing clock or sleep: settle everything, so no promise hangs; the next command restarts.
       current?.refuse('quota_unavailable');
@@ -335,9 +372,8 @@ export function createQueuedChannel<U>(
     // The lane follows the origin: campaign traffic always rides the campaign lane (invariant 6).
     const lane = command.origin === 'campaign' ? 'campaign' : command.priority;
     return new Promise<SendResult>((resolve) => {
+      // Only staff replies (manual lane, kind `send`) may use the reserved 30% of each window.
       enqueue(lane, {
-        // Only staff replies may use the reserved 30% of each window.
-        kind: lane === 'manual' ? 'send' : 'bulk',
         call: () => inner.send(command),
         // Thrown, timed out, invalid or about another message: ambiguous, never retried (#51 Q).
         finish: (o) =>
@@ -353,7 +389,6 @@ export function createQueuedChannel<U>(
   const lookup = (phone: string): Promise<U> =>
     new Promise<U>((resolve, reject) => {
       enqueue('lookup', {
-        kind: 'lookup',
         call: () => inner.findUser(phone),
         finish: (o) =>
           o === 'timeout'
@@ -369,19 +404,32 @@ export function createQueuedChannel<U>(
     kind: inner.kind,
     start: async (scope) => {
       const parsed = accountScopeSchema.parse(scope);
+      // Both terminal: a closed or stalled queue never binds again; the child is replaced.
+      if (closed || stalled) throw new Error(`queue is ${closed ? 'closed' : 'stalled'}`);
       // Same tenant, account and kind (this lane's limits are for this channel kind only).
       if (parsed.kind !== inner.kind || (binding && !sameScope(binding, parsed))) {
         throw new Error('queue is bound to another account');
       }
-      binding = parsed;
-      try {
-        await inner.start(parsed);
-      } catch (error) {
-        if (!account) binding = undefined;
-        throw error;
+      // A concurrent or repeated start() for the same scope shares the one inner.start.
+      if (!starting) {
+        binding = parsed;
+        const attempt = Promise.resolve()
+          .then(() => inner.start(parsed))
+          .then(() => {
+            // close() during the start: the channel is being stopped, so nothing is bound.
+            if (closed) throw new Error('queue is closed');
+            // Bound only once the channel started: commands before that fail not_connected.
+            account = parsed;
+          });
+        starting = attempt;
+        // A failed start may be retried; one that lost to close() stays unbound for good.
+        attempt.catch(() => {
+          if (starting !== attempt) return;
+          starting = undefined;
+          binding = undefined;
+        });
       }
-      // Bound only once the channel started: commands before that fail not_connected.
-      account = parsed;
+      await starting;
     },
     stop: () => inner.stop(),
     onEvent: (listener) => inner.onEvent(listener),
@@ -392,9 +440,18 @@ export function createQueuedChannel<U>(
     quota: () => windows.snapshot(),
     stalled: () => stalled,
     close: () => {
-      closed = true;
-      wake?.abort();
-      refuseAll('closed');
+      if (!stopping) {
+        closed = true;
+        account = undefined;
+        binding = undefined;
+        wake?.abort();
+        refuseAll('closed');
+        // Stopped even if start() never ran: the channel was built here, so it is ours to stop.
+        stopping = Promise.resolve()
+          .then(() => inner.stop())
+          .catch(() => undefined);
+      }
+      return stopping;
     },
   };
 }
