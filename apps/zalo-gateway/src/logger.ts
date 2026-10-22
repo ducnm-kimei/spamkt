@@ -16,6 +16,8 @@ export const GATEWAY_LOG = {
   sessionState: 'session.state',
   credentialsSaved: 'session.credentials_saved',
   credentialsRejected: 'session.credentials_rejected',
+  sessionError: 'session.error', // a child's stable diagnostic code (worker.ts)
+  sessionExit: 'session.exit', // the child's exit kind and code
   childExited: 'supervisor.child_exited',
   childRestartScheduled: 'supervisor.child_restart_scheduled',
   ipcRejected: 'ipc.rejected',
