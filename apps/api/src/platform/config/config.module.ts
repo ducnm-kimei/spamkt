@@ -231,6 +231,45 @@ function parseApiConfig(env: Env): ApiConfig {
   }
   const logLevel = LOG_LEVELS.find((level) => level === effective.LOG_LEVEL?.toLowerCase());
   if (logLevel === undefined) invalid.push('LOG_LEVEL');
+  const redis = parseRedisConfig(effective);
+  missing.push(...redis.missing);
+  invalid.push(...redis.invalid);
+  if (
+    database === undefined ||
+    !keyConfig.ok ||
+    !pushConfig.ok ||
+    logLevel === undefined ||
+    redis.value === undefined
+  ) {
+    throw new ConfigError(missing, invalid, {
+      ...(keyConfig.ok ? {} : keyConfig.reasons),
+      ...(pushConfig.ok ? {} : pushConfig.reasons),
+      ...redis.reasons,
+    });
+  }
+  const push = pushConfig.value;
+  return Object.freeze({
+    nodeEnv,
+    logLevel,
+    database,
+    crypto: keyConfig.value,
+    redis: redis.value,
+    ...(push === undefined ? {} : { push }),
+  });
+}
+
+/** Redis settings alone, for tools that need nothing else (make outbox-replay): production rules
+ * whatever NODE_ENV says, so REDIS_HOST is required (no dev default). Throws ConfigError. */
+export function loadRedisConfig(env: Env = processEnv()): ApiRedisConfig {
+  const set = Object.entries(env).filter(([, value]) => value !== undefined && value !== '');
+  const redis = parseRedisConfig({ ...DEFAULTS, ...Object.fromEntries(set) });
+  if (redis.value === undefined) throw new ConfigError(redis.missing, redis.invalid, redis.reasons);
+  return redis.value;
+}
+
+function parseRedisConfig(effective: Env) {
+  const missing: string[] = [];
+  const invalid: string[] = [];
   // The same zod rules as DB_HOST/DB_PORT (digits-only port, trimmed non-blank host).
   const redisParsed = redisSchema.safeParse(effective);
   const badRedis = new Set(
@@ -248,25 +287,13 @@ function parseApiConfig(env: Env): ApiConfig {
   const redisCa = caFile === undefined ? undefined : readRedisCa(caFile);
   if (redisCa !== undefined && 'reason' in redisCa) badRedis.add('REDIS_TLS_CA_FILE');
   for (const name of badRedis) (effective[name] === undefined ? missing : invalid).push(name);
-  if (
-    database === undefined ||
-    !keyConfig.ok ||
-    !pushConfig.ok ||
-    logLevel === undefined ||
-    !redisParsed.success ||
-    badRedis.size > 0
-  ) {
-    throw new ConfigError(missing, invalid, {
-      ...(keyConfig.ok ? {} : keyConfig.reasons),
-      ...(pushConfig.ok ? {} : pushConfig.reasons),
-      ...(redisCa !== undefined && 'reason' in redisCa
-        ? { REDIS_TLS_CA_FILE: redisCa.reason }
-        : {}),
-    });
-  }
+  const reasons: Record<string, LogConfigReason> =
+    redisCa !== undefined && 'reason' in redisCa ? { REDIS_TLS_CA_FILE: redisCa.reason } : {};
+  if (!redisParsed.success || badRedis.size > 0)
+    return { missing, invalid, reasons, value: undefined };
   const { REDIS_HOST: host, REDIS_PORT: port, REDIS_USERNAME: username } = redisParsed.data;
   const redisPassword = effective.REDIS_PASSWORD; // verbatim, like DB_PASSWORD
-  const redis: ApiRedisConfig = Object.freeze({
+  const value: ApiRedisConfig = Object.freeze({
     host,
     port,
     ...(username === undefined ? {} : { username }),
@@ -279,15 +306,7 @@ function parseApiConfig(env: Env): ApiConfig {
         }
       : {}),
   });
-  const push = pushConfig.value;
-  return Object.freeze({
-    nodeEnv,
-    logLevel,
-    database,
-    crypto: keyConfig.value,
-    redis,
-    ...(push === undefined ? {} : { push }),
-  });
+  return { missing, invalid, reasons, value };
 }
 
 /** The connection fields shared by ioredis and BullMQ options. */

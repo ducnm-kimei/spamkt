@@ -117,8 +117,8 @@ audit-partitions-check: ## Alert check only on the running DB: exit 3 if fewer t
 	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(call AUDIT_MAINTENANCE,true)'
 
 # Dead-lettered outbox events (Redis Stream spamkt:outbox:dead; alert on XLEN > 0), after the fix.
-outbox-replay: ## Re-dispatch dead-lettered outbox events as spa_relay (IDS="<event uuid> ..."; rows of the last day)
-	$(COMPOSE) run --rm $(TOOLS_BUILD) -e NODE_ENV=development tools \
+outbox-replay: ## Re-dispatch dead-lettered outbox events as spa_relay (IDS="[--forget] <event uuid> ..."; rows of the last day)
+	$(COMPOSE) run --rm $(TOOLS_BUILD) tools \
 	  npm run -s outbox:replay -w @spamkt/api -- $(IDS)
 
 seed: ## DEV ONLY: demo tenant at http://demo.spa.localhost (S0-09)

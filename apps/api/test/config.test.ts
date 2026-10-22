@@ -18,6 +18,7 @@ import {
   type Env,
   InjectApiConfig,
   loadApiConfig,
+  loadRedisConfig,
 } from '../src/platform/config/config.module.js';
 import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
 import {
@@ -628,6 +629,26 @@ describe('loadApiConfig: retained master keyring', () => {
       missing: [],
       invalid: ['CRYPTO_MASTER_KEY', 'CRYPTO_MASTER_KEYRING_FILE'],
     });
+  });
+});
+
+describe('loadRedisConfig (make outbox-replay)', () => {
+  it('reads REDIS_* alone, with production rules whatever NODE_ENV says', () => {
+    const redis = loadRedisConfig({ REDIS_HOST: 'cache', REDIS_PASSWORD: SECRET });
+    expect(redis).toEqual({ host: 'cache', port: 6379, password: expect.any(Function) });
+    expect(redis.password?.()).toBe(SECRET);
+    expect(JSON.stringify(redis)).not.toContain(SECRET);
+    // No dev default host, no database, crypto or push settings needed.
+    for (const NODE_ENV of ['development', 'test', undefined]) {
+      expect(() => loadRedisConfig({ NODE_ENV })).toThrow(ConfigError);
+      expect(() => loadRedisConfig({ NODE_ENV })).toThrow(/missing REDIS_HOST/);
+    }
+    expect(() => loadRedisConfig({ REDIS_HOST: 'cache', REDIS_PORT: '0x10' })).toThrow(
+      /invalid REDIS_PORT/,
+    );
+    expect(() => loadRedisConfig({ REDIS_HOST: 'cache', REDIS_USERNAME: 'u' })).toThrow(
+      /invalid REDIS_USERNAME/,
+    );
   });
 });
 
