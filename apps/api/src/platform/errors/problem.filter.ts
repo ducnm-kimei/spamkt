@@ -3,6 +3,9 @@
 // the status. `detail` only accompanies such a code on a 4xx; framework messages, stacks, SQL, 5xx
 // messages and any other error's code/detail/body are never sent. Unknown errors are 500
 // INTERNAL_ERROR, logged server side (type and code).
+// Tenant resolution (S0-09b, #104): a malformed Host (HOST_INVALID) is the same 404 TENANT_NOT_FOUND
+// as an unknown one, so a client cannot tell them apart; a directory lookup failure
+// (HOST_LOOKUP_FAILED: database, deadline or too many pending lookups) is a 503 with Retry-After.
 import { STATUS_CODES } from 'node:http';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
 import type { Request, Response } from 'express';
@@ -19,6 +22,11 @@ import {
 } from '@spamkt/shared';
 
 type Classified = { status: number; code?: string; detail?: string };
+
+/** Code of the 404 for an unknown or malformed Host: the same problem either way. */
+export const TENANT_NOT_FOUND = 'TENANT_NOT_FOUND';
+/** Retry-After (seconds) of a 503 for a failed tenant directory lookup. */
+export const HOST_LOOKUP_RETRY_AFTER_S = 1;
 
 /** body-parser's (raw-body's) error types: the request itself was malformed. */
 const BODY_PARSER_TYPES = new Set<unknown>([
@@ -40,7 +48,11 @@ export class AppException extends HttpException {
 
 function classify(error: unknown): Classified {
   // withTenant: DB_CLOSED (shutting down) → 503; TX_*/TENANT_* → 500, their code in the log only.
-  if (error instanceof DbAccessError) return { status: error.code === 'DB_CLOSED' ? 503 : 500 };
+  if (error instanceof DbAccessError) {
+    if (error.code === 'HOST_INVALID') return { status: 404, code: TENANT_NOT_FOUND };
+    const unavailable = error.code === 'DB_CLOSED' || error.code === 'HOST_LOOKUP_FAILED';
+    return { status: unavailable ? 503 : 500 };
+  }
   if (error instanceof AppException) {
     const { code, detail } = error;
     const status = error.getStatus();
@@ -58,6 +70,14 @@ function classify(error: unknown): Classified {
   const { status, type } = (error ?? {}) as { status?: unknown; type?: unknown };
   const parser = BODY_PARSER_TYPES.has(type) && typeof status === 'number';
   return { status: parser && status >= 400 && status < 500 ? status : 500 };
+}
+
+function isHostLookupFailure(error: unknown): boolean {
+  try {
+    return error instanceof DbAccessError && error.code === 'HOST_LOOKUP_FAILED';
+  } catch {
+    return false; // a revoked Proxy
+  }
 }
 
 export function toProblem(error: unknown, req: Request): Problem {
@@ -99,6 +119,7 @@ export function sendProblem(
     destroyResponse(res); // a partial response cannot become a problem; cut it off (logged as error)
     return;
   }
+  if (isHostLookupFailure(error)) res.set('Retry-After', String(HOST_LOOKUP_RETRY_AFTER_S));
   res
     .status(problem.status)
     .set('Cache-Control', 'no-store')
