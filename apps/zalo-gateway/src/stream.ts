@@ -18,6 +18,13 @@
 //    identifiable) can reach the dead-letter path. Like `unavailable` it is
 //    sticky. The child exits with that code; the supervisor logs and alerts and does not restart
 //    the account as if the fault were transient (a restart would only hit it again).
+// 7. A raw payload the normalizer rejects (`ok: false`) is recorded with `appendRejection(rejection,
+//    rawRef)`: a `kind: rejection` entry in `zalo:events:dead` with the stable `error_code` and the
+//    raw reference only (no payload: the raw entry already holds it). Never build an invalid event
+//    to reach item 5. Its scope must be this writer's (else `scope_mismatch`, sticky, nothing
+//    written); a missing raw reference, unreadable scope or bad code rejects `invalid_rejection`
+//    (a caller bug, not sticky). It resolves only once XADD succeeded: on rejection (`unavailable`
+//    included) the caller must not acknowledge or discard the raw entry.
 //
 // Records carry the writer's trusted scope, never one from the payload (invariant 1, Q-07), and an
 // `append_id` (UUID v7) reused by retries: a timed-out XADD may have been applied, so the worker
@@ -34,6 +41,7 @@ import {
 } from '@spamkt/shared';
 import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
+import type { NormalizeRejection } from './channel/normalize.js';
 
 export const EVENTS_STREAM = 'zalo:events';
 export const DEAD_LETTER_STREAM = 'zalo:events:dead';
@@ -79,7 +87,21 @@ export type StreamErrorCode =
   | 'backpressure' // too many appends waiting: stop accepting events, never drop them
   | 'closed' // close() was called
   | 'unavailable' // XADD kept failing until the retry deadline; sticky for this writer
-  | 'scope_mismatch'; // an event names another tenant or account (contract item 6); sticky too
+  | 'scope_mismatch' // an event names another tenant or account (contract item 6); sticky too
+  | 'invalid_rejection'; // appendRejection got no raw reference, scope or code (item 7); not sticky
+
+/** A normalizer `ok: false` for one stored raw payload, with the scope the caller normalized in. */
+export interface NormalizationRejection {
+  tenantId: string;
+  channelAccountId: string;
+  code: NormalizeRejection;
+}
+
+/** Where a rejection record landed: always the dead-letter stream (`deadLetterKey`). */
+export type RejectionRef = Pick<StreamEntryRef, 'id' | 'appendId'>;
+
+/** Stable machine code: lowercase snake_case, so no payload text can ride along in `error_code`. */
+const REJECTION_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
 /** Deterministic per payload: dead-lettered (contract item 5), never a rejection. */
 export type DeadLetterCode =
@@ -392,6 +414,45 @@ export class EventStreamWriter {
     }
   }
 
+  /**
+   * Records that the raw payload behind `raw` (what `appendRaw` returned) could not be normalized
+   * (contract item 7). Written to the dead-letter stream as `kind: rejection` with `error_code`,
+   * `raw_append_id` and `raw_id`/`raw_dead_id`; no payload. Resolves only once stored.
+   */
+  appendRejection(rejection: NormalizationRejection, raw: StreamEntryRef): Promise<RejectionRef> {
+    return this.append(
+      'rejection',
+      null,
+      () => {
+        const invalid = () => new StreamWriteError('invalid_rejection', 'invalid rejection');
+        let code: unknown;
+        let foreign: boolean;
+        try {
+          const { tenantId, channelAccountId } = rejection;
+          code = rejection.code;
+          if (typeof tenantId !== 'string' || typeof channelAccountId !== 'string') throw invalid();
+          foreign =
+            tenantId.toLowerCase() !== this.scope.tenantId ||
+            channelAccountId.toLowerCase() !== this.scope.channelAccountId;
+        } catch {
+          throw invalid(); // also a throwing getter or revoked Proxy
+        }
+        // Checked first: a foreign rejection is never stored under this scope (invariant 1).
+        if (foreign) {
+          throw new StreamWriteError('scope_mismatch', 'rejection scope differs from the writer');
+        }
+        if (typeof code !== 'string' || !REJECTION_CODE.test(code) || raw === null) throw invalid();
+        try {
+          return ['error_code', code, ...rawRef(raw)];
+        } catch {
+          throw invalid(); // a malformed reference: never fall back to a dead-letter of its own
+        }
+      },
+      (ref) => ref,
+      this.deadLetterKey,
+    );
+  }
+
   /** Stops accepting; resolves once every accepted append settled. Leaves Redis connected. */
   close(): Promise<void> {
     this.closing = true;
@@ -400,10 +461,11 @@ export class EventStreamWriter {
   }
 
   private append(
-    kind: 'raw' | 'event',
+    kind: 'raw' | 'event' | 'rejection',
     input: unknown,
     readRef: () => string[],
     body: (ref: string[]) => string[],
+    target = this.key,
   ): Promise<StreamEntryRef> {
     if (this.failure) return Promise.reject(this.failure);
     if (this.closing) return Promise.reject(new StreamWriteError('closed', 'writer is closed'));
@@ -412,7 +474,7 @@ export class EventStreamWriter {
     }
     let appendId: string;
     let fields: string[];
-    let key = this.key;
+    let key = target;
     let deadLetter: DeadLetterCode | undefined;
     try {
       appendId = this.o.newId();
