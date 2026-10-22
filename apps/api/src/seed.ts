@@ -1,0 +1,125 @@
+// `SEED_ALLOW=dev make seed`, step 1 of 2: DEVELOPMENT ONLY demo tenant "Spa Demo" with two branches
+// (S0-09c). Runs in the Compose `seed` service (tools image, from source) with spa_app's credentials
+// only: tenant, branches and keys go through withTenant (src/dev-seed.ts). Step 2, the
+// demo.spa.localhost row in tenant_domains, is apps/api/db/dev/seed-domains.sql in the `migrate`
+// service (Makefile). Never in the runtime image: tsconfig.build.json excludes this file and dev-seed.
+//
+// Two guards, both required:
+//   1. seedRefusal(env), before importing anything that connects or builds key material: NODE_ENV
+//      must be development, SEED_ALLOW=dev (passed by the Makefile from the invocation, never a
+//      default), and the target the dev database `spamkt` on the Compose `postgres` host.
+//   2. On the spa_app connection, before any write: the database must carry the dev-only marker
+//      app.environment = 'development' (DEV_DATABASE_ENVIRONMENT), which only the dev compose sets
+//      (compose.yaml `postgres` command). Test (`spamkt_test`, app.environment = 'test') and any
+//      production database never carry it.
+// Logs codes only (no names, hostnames, SQL or secrets). Exit: 0 seeded (or already complete),
+// 1 failed (a rerun completes a partial seed), 2 refused.
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createLogger } from '@spamkt/logger';
+import { type Env, processEnv } from './platform/config/config.module.js';
+
+/** The only database and host the seed writes to (compose.yaml `seed` service). */
+const SEED_DATABASE = 'spamkt';
+const SEED_DB_HOST = 'postgres';
+/** The marker the dev compose sets on its Postgres server (current_setting('app.environment')). */
+export const DEV_DATABASE_ENVIRONMENT = 'development';
+
+/** A seed fixture: fixed ids, so every run targets the same rows. */
+export interface SeedFixture {
+  readonly tenantId: string;
+  readonly name: string;
+  readonly branches: readonly { readonly id: string; readonly name: string }[];
+}
+
+/**
+ * The development demo tenant (fixed UUIDv7 ids, documented in README "Dữ liệu demo"). The single
+ * source of these ids in TypeScript; apps/api/db/dev/seed-domains.sql repeats the tenant id as a
+ * literal and apps/api/test/tenant/seed.test.ts checks that they match.
+ */
+export const DEMO_FIXTURE: SeedFixture = Object.freeze({
+  tenantId: '0199f000-0000-7000-8000-00000000d001',
+  name: 'Spa Demo',
+  branches: Object.freeze([
+    Object.freeze({ id: '0199f000-0000-7000-8000-00000000d101', name: 'Spa Demo - Cơ sở 1' }),
+    Object.freeze({ id: '0199f000-0000-7000-8000-00000000d102', name: 'Spa Demo - Cơ sở 2' }),
+  ]),
+});
+
+/** Guard 1 (pure): the refusal code for this environment, or undefined when it may proceed. */
+export function seedRefusal(env: Env) {
+  if (env.NODE_ENV !== 'development') return 'SEED_NOT_DEVELOPMENT';
+  if (env.SEED_ALLOW !== 'dev') return 'SEED_NOT_ALLOWED';
+  if (env.DB_NAME !== SEED_DATABASE || env.DB_HOST !== SEED_DB_HOST) return 'SEED_WRONG_DATABASE';
+  return undefined;
+}
+
+/** Guard 2 (pure): the refusal code for the database's app.environment, or undefined. */
+export function databaseRefusal(databaseEnvironment: string | null) {
+  return databaseEnvironment === DEV_DATABASE_ENVIRONMENT ? undefined : 'SEED_NOT_DEV_DATABASE';
+}
+
+const LOG_SPEC = {
+  service: 'seed',
+  messages: ['seed.refused', 'seed.done', 'seed.failed'] as const,
+  fields: { code: 'code', tenantId: 'tenantId', keyVersion: { int: [1, 1_000_000] }, err: 'err' },
+} as const;
+type SeedLogFields = { [K in keyof typeof LOG_SPEC.fields]?: unknown };
+
+async function main() {
+  const logger = createLogger<(typeof LOG_SPEC.messages)[number], SeedLogFields>(
+    'info',
+    undefined,
+    LOG_SPEC,
+  );
+  const env = processEnv();
+  const refusal = seedRefusal(env);
+  if (refusal !== undefined) {
+    logger.error('seed.refused', { code: refusal });
+    process.exitCode = 2;
+    return;
+  }
+  // Loaded only after guard 1 passed. dev-seed is not part of platform/db.
+  const [{ NestFactory }, config, { CryptoModule }, { CryptoService }, db, seed] =
+    await Promise.all([
+      import('@nestjs/core'),
+      import('./platform/config/config.module.js'),
+      import('./platform/crypto/crypto.module.js'),
+      import('./platform/crypto/crypto.service.js'),
+      import('./platform/db/index.js'),
+      import('./dev-seed.js'),
+    ]);
+  try {
+    const dbRefusal = databaseRefusal(await seed.databaseEnvironment(DEMO_FIXTURE.tenantId));
+    if (dbRefusal !== undefined) {
+      logger.error('seed.refused', { code: dbRefusal });
+      process.exitCode = 2;
+      return;
+    }
+    const apiConfig = config.loadApiConfig(env); // the api's crypto settings; scrubs inline keys
+    const app = await NestFactory.createApplicationContext(
+      { module: CryptoModule, imports: [config.ApiConfigModule.forRoot(apiConfig)] },
+      { logger: false, abortOnError: false },
+    );
+    try {
+      const crypto = app.get(CryptoService);
+      const keyVersion = await seed.createSeedTenant(DEMO_FIXTURE, (tx, tenantId) =>
+        crypto.initialize(tx, tenantId),
+      );
+      logger.info('seed.done', { tenantId: DEMO_FIXTURE.tenantId, keyVersion });
+    } finally {
+      await app.close();
+    }
+  } catch (error) {
+    const code = error instanceof seed.SeedError ? error.code : 'SEED_FAILED';
+    logger.error('seed.failed', { code, err: error });
+    process.exitCode = 1;
+  } finally {
+    await db.closeDatabase();
+  }
+}
+
+// Runs only as the entry point (the Compose `seed` service); importing it (tests) has no effect.
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}

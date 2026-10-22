@@ -64,6 +64,10 @@ services:
       SPA_APP_PASSWORD: ${SPA_APP_PASSWORD:-spa-app-dev-only}
       SPA_MIGRATOR_PASSWORD: ${SPA_MIGRATOR_PASSWORD:-spa-migrator-dev-only}
       SPA_RELAY_PASSWORD: ${SPA_RELAY_PASSWORD:-spa-relay-dev-only}
+    # DEV ONLY marker app.environment = 'development' (server-wide, from this command line): the dev
+    # seed (apps/api/src/seed.ts, apps/api/db/dev/seed-domains.sql) refuses any database without it.
+    # The test database overrides it with 'test' (make test-db); a production deploy never sets it.
+    command: [postgres, -c, app.environment=development]
     ports: ['127.0.0.1:${POSTGRES_HOST_PORT:-55442}:5432']
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -209,7 +213,8 @@ services:
       - .:/repo
       - node_modules:/repo/node_modules
 
-  # Same image as tools; used only by `make migrate` to run drizzle-kit migrate as spa_migrator.
+  # Same image as tools; runs owner-side work as spa_migrator: drizzle-kit migrate (make migrate), the
+  # SQL suites, audit partitions and the fixed dev seed SQL (make seed step 2).
   # Its environment REPLACES tools' (YAML merge is shallow): spa_migrator's credentials only, never
   # spa_app's or the superuser's; and no other service receives them.
   migrate:
@@ -222,6 +227,34 @@ services:
       DB_MIGRATOR_USER: spa_migrator
       DB_MIGRATOR_PASSWORD: ${SPA_MIGRATOR_PASSWORD:-spa-migrator-dev-only}
       CI: ${CI:-}
+
+  # DEV ONLY: `SEED_ALLOW=dev make seed` step 1 (S0-09c, apps/api/src/seed.ts): demo tenant, branches
+  # and keys on the DEV database `spamkt` (its environment replaces tools', so never the test
+  # database), with spa_app's credentials and the api's crypto settings only. Step 2 (tenant_domains)
+  # runs in `migrate`, still the only service with spa_migrator's password. SEED_ALLOW is deliberately
+  # not set here: the Makefile passes it from the invocation, so a bare `compose run seed` is refused.
+  seed:
+    <<: *tools
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      <<: [*db-app-env, *crypto-env]
+      NODE_ENV: development
+      CI: ${CI:-}
+    # The api's paths too (read-only), so CRYPTO_MASTER_KEY_FILE / CRYPTO_MASTER_KEYRING_FILE resolve
+    # to the same file as in api: relative to apps/api (both run from there), or /app/apps/api/... and
+    # /app/packages/... absolute.
+    volumes:
+      - .:/repo
+      - node_modules:/repo/node_modules
+      - ./apps/api:/app/apps/api:ro
+      - ./packages:/app/packages:ro
+    # From apps/api (the tools entrypoint starts in /repo): its tsconfig enables Nest's decorators.
+    command:
+      - sh
+      - -c
+      - cd apps/api && exec node --conditions=@spamkt/source
+        --import @swc-node/register/esm-register src/seed.ts
 
 volumes:
   node_modules:

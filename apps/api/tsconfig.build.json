@@ -11,5 +11,6 @@
   },
   "include": ["src"],
   // Test files (eslint.config.mjs TEST_FILES) may import @spamkt/shared/testing: never built.
-  "exclude": ["src/**/*.test.*", "src/**/*.spec.*"]
+  // The dev seed (make seed, S0-09c) runs from source in the tools image only: never in dist/.
+  "exclude": ["src/**/*.test.*", "src/**/*.spec.*", "src/seed.ts", "src/dev-seed.ts"]
 }

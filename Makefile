@@ -89,11 +89,15 @@ test-sql: test-db ## Owner-side SQL suites as spa_migrator on the test DB, rolle
 # The test database (TEST_DB) next to the dev one, provisioned exactly like it: created once by the
 # superuser inside the postgres container, then the same role script (database-level grants apply to
 # the database it connects to), migrations and audit partitions. Never touches the dev database.
+# app.environment = 'test' replaces the dev server's 'development' marker here, so the dev seed
+# refuses the test database (S0-09c).
 test-db: ## Create (once) and migrate the test database TEST_DB (part of make test)
 	$(COMPOSE) up -d --wait postgres
 	$(COMPOSE) exec -T -u postgres postgres sh -c \
 	  'psql -XAt -d postgres -c "SELECT datname FROM pg_database" | grep -qx "$(TEST_DB)" || createdb "$(TEST_DB)"'
 	$(COMPOSE) exec -T -u postgres -e POSTGRES_DB=$(TEST_DB) postgres sh /docker-entrypoint-initdb.d/010-roles.sh
+	$(COMPOSE) exec -T -u postgres postgres psql -Xq -v ON_ERROR_STOP=1 -d postgres \
+	  -c "ALTER DATABASE \"$(TEST_DB)\" SET app.environment = 'test'"
 	$(RUN_MIGRATOR_TEST) 'set -e; npm run db:migrate -w @spamkt/api; $(call AUDIT_MAINTENANCE,false)'
 
 lint: ## ESLint + Prettier check (workspace typecheck joins with the first workspace)
@@ -145,8 +149,16 @@ audit-partitions-check: ## Alert check only on the running DB: exit 3 if fewer t
 outbox-replay: ## Re-dispatch dead-lettered outbox events as spa_relay (IDS="[--forget] <event uuid> ..."; rows of the last day)
 	$(COMPOSE) run --rm --build worker npm run -s outbox:replay -- $(IDS)
 
-seed: ## DEV ONLY: demo tenant at http://demo.spa.localhost (S0-09)
-	$(COMPOSE) run --rm seed
+# DEV ONLY (S0-09c): Spa Demo + 2 branches + demo.spa.localhost on the dev database, rerun-safe.
+# Refused here unless SEED_ALLOW=dev is given on the invocation. Run make migrate first. Two steps:
+#   1. the `seed` service as spa_app (refuses unless NODE_ENV=development, DB_NAME=spamkt and the
+#      database carries the dev compose's app.environment = 'development'): tenant, branches, keys;
+#   2. the `migrate` service (the only holder of spa_migrator's password) runs the fixed
+#      apps/api/db/dev/seed-domains.sql (same database and marker checks): the tenant_domains row.
+seed: ## DEV ONLY: SEED_ALLOW=dev make seed -> demo tenant at http://demo.spa.localhost (S0-09)
+	@test "$(SEED_ALLOW)" = dev || { echo "make seed: DEV ONLY; run SEED_ALLOW=dev make seed" >&2; exit 2; }
+	$(COMPOSE) run --rm $(TOOLS_BUILD) -e SEED_ALLOW=dev seed
+	$(RUN_MIGRATOR) '$(MIGRATOR_PSQL) -f apps/api/db/dev/seed-domains.sql'
 
 web-check: ## Web: no raw colours, tokens up to date
 	$(TOOLS) npm run check:tokens -w apps/web
