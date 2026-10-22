@@ -1,0 +1,872 @@
+// Ingress regressions (S0-10g6c). One test (or more) per finding class of the closed PR #119
+// (.cook/S0-10g6r/findings.md) that applies to the core; send notifications, the stall guard and
+// auxiliary listeners come with S0-10g6d. Synthetic fixtures only; no Redis, no Zalo.
+import type { InboundMessage } from '@spamkt/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEAD_LETTER_STREAM,
+  EVENTS_STREAM,
+  EventStreamWriter,
+  StreamWriteError,
+  type StreamClient,
+  type StreamEntryRef,
+  type StreamScope,
+  type StreamWriterOptions,
+} from '../stream.js';
+import {
+  Ingress,
+  IngressError,
+  type EntryContext,
+  type IngressCorrelator,
+  type IngressOptions,
+  type IngressOutcome,
+} from './ingest.js';
+import { normalizeMessage, type RawZcaMessage, type RawZcaUndo } from './normalize.js';
+import { EchoCorrelator, type PendingSend } from './origin.js';
+
+const TENANT = '0199a000-0000-7000-8000-000000000001';
+const ACCOUNT = '0199a000-0000-7000-8000-0000000000a1';
+const OTHER_TENANT = '0199a000-0000-7000-8000-000000000002';
+const SEND_1 = '0199a000-0000-7000-8000-00000000c001';
+const scope: StreamScope = { tenantId: TENANT, channelAccountId: ACCOUNT, kind: 'zalo_personal' };
+const CUSTOMER = '1000000000000000001';
+const SPA = '2000000000000000002';
+const TS_MS = 1_760_000_000_000;
+const SECRET_TEXT = 'Nội dung bí mật của khách';
+
+function raw(
+  msgId: string,
+  { self = false, threadId = CUSTOMER, text = 'Xin chào spa' } = {},
+): RawZcaMessage {
+  return {
+    type: 0,
+    threadId,
+    isSelf: self,
+    data: {
+      msgId,
+      cliMsgId: `cli-${msgId}`,
+      uidFrom: self ? SPA : CUSTOMER,
+      dName: 'Khách Thử Nghiệm',
+      msgType: 'webchat',
+      ts: String(TS_MS),
+      content: text,
+    },
+  };
+}
+
+const undo = (msgId: string, recalled: string, self = true): RawZcaUndo => ({
+  type: 0,
+  threadId: CUSTOMER,
+  isSelf: self,
+  data: {
+    msgId,
+    uidFrom: self ? SPA : CUSTOMER,
+    ts: String(TS_MS),
+    content: { globalMsgId: recalled },
+  },
+});
+
+const pending = (threadId = CUSTOMER): PendingSend => ({
+  channelAccountId: ACCOUNT,
+  externalMessageId: SEND_1,
+  origin: 'staff',
+  threadType: 'user',
+  threadId,
+});
+
+/** XADD in memory. `hold()`: every call waits for `step()` (one at a time, in order). */
+class FakeRedis implements StreamClient {
+  readonly entries: { key: string; fields: Record<string, string>; id: string }[] = [];
+  private gated = false;
+  private readonly gates: (() => void)[] = [];
+  failNext = 0;
+  calls = 0;
+  delayMs = 0; // simulated Redis round trip (real timers)
+
+  hold(): void {
+    this.gated = true;
+  }
+  open(): void {
+    this.gated = false;
+    for (const g of this.gates.splice(0)) g();
+  }
+  get waiting(): number {
+    return this.gates.length;
+  }
+  step(): void {
+    this.gates.shift()?.();
+  }
+
+  async xadd(key: string, fields: readonly string[]): Promise<string> {
+    this.calls++;
+    if (this.gated) await new Promise<void>((resolve) => this.gates.push(resolve));
+    if (this.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.delayMs));
+    if (this.failNext > 0) {
+      this.failNext--;
+      throw new Error(`redis down ${SECRET_TEXT}`);
+    }
+    const map: Record<string, string> = {};
+    for (let i = 0; i < fields.length; i += 2) map[fields[i]!] = fields[i + 1]!;
+    const id = `${TS_MS}-${this.entries.length}`;
+    this.entries.push({ key, fields: map, id });
+    return id;
+  }
+
+  /** `kind:detail` per entry, in stream order: raw:<listener>, event:<msgId>, rejection:<code>. */
+  get log(): string[] {
+    return this.entries.map(({ key, fields }) => {
+      const dead = key === DEAD_LETTER_STREAM ? '!' : '';
+      if (fields.kind === 'raw') {
+        const env = JSON.parse(fields.payload ?? 'null') as { listener?: string } | null;
+        return `${dead}raw:${env?.listener ?? '?'}`;
+      }
+      if (fields.kind === 'rejection') return `rejection:${fields.rejection_code}`;
+      const payload = JSON.parse(fields.payload ?? '{}') as Record<string, unknown>;
+      const id =
+        payload.type === 'recall'
+          ? `recall:${String(payload.recalledMsgId)}`
+          : payload.externalEventId;
+      return `${dead}event:${String(id)}`;
+    });
+  }
+}
+
+/** Lets every pending promise and Redis step settle (no real timers involved). */
+async function settle(rounds = 20): Promise<void> {
+  for (let i = 0; i < rounds; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+let unhandled: unknown[] = [];
+const onUnhandled = (err: unknown) => unhandled.push(err);
+beforeEach(() => {
+  unhandled = [];
+  process.on('unhandledRejection', onUnhandled);
+});
+afterEach(async () => {
+  await settle();
+  process.off('unhandledRejection', onUnhandled);
+  expect(unhandled).toEqual([]);
+});
+
+interface SetupOptions {
+  writer?: StreamWriterOptions;
+  ingress?: Partial<IngressOptions>;
+  correlator?: IngressCorrelator;
+}
+
+function setup(o: SetupOptions = {}) {
+  const redis = new FakeRedis();
+  let clock = 0;
+  const writer = new EventStreamWriter(redis, scope, {
+    now: () => new Date(TS_MS),
+    clock: () => clock,
+    sleep: () => Promise.reject(new Error('no retry in tests')), // a failed XADD is final at once
+    ...o.writer,
+  });
+  const correlator = new EchoCorrelator<EntryContext>({ monotonicNow: () => clock });
+  const completed: { raw: StreamEntryRef; outcome: IngressOutcome }[] = [];
+  const fatal: unknown[] = [];
+  const errors: unknown[] = [];
+  const ingress = new Ingress({
+    writer,
+    correlator: o.correlator ?? correlator,
+    scope: { tenantId: TENANT, channelAccountId: ACCOUNT, selfUid: SPA },
+    onComplete: (r, outcome) => void completed.push({ raw: r, outcome }),
+    onFatal: (err) => void fatal.push(err),
+    onError: (err) => void errors.push(err),
+    now: () => new Date(TS_MS + 250),
+    ...o.ingress,
+  });
+  const outcomes = () => completed.map((c) => c.outcome);
+  const advance = (ms: number) => (clock += ms);
+  return { redis, writer, correlator, ingress, completed, outcomes, fatal, errors, advance };
+}
+
+/** Records how a promise settled, without leaving it unobserved. */
+function track(p: Promise<unknown>) {
+  const state: { status: 'pending' | 'resolved' | 'rejected'; error?: unknown } = {
+    status: 'pending',
+  };
+  p.then(
+    () => (state.status = 'resolved'),
+    (error: unknown) => Object.assign(state, { status: 'rejected', error }),
+  );
+  return state;
+}
+
+describe('raw first', () => {
+  it('runs no clock, normalizer or correlator before the raw append is durable', async () => {
+    const now = vi.fn(() => new Date(TS_MS));
+    const norm = vi.fn(normalizeMessage);
+    const inner = new EchoCorrelator<EntryContext>();
+    const accept = vi.fn((m: InboundMessage, c: EntryContext) => inner.accept(m, c));
+    const correlator: IngressCorrelator = { accept, drain: () => inner.drain() };
+    const s = setup({ ingress: { now, normalizeMessage: norm }, correlator });
+    s.redis.hold();
+    const done = track(s.ingress.message(raw('7001')));
+    await settle();
+    expect(s.redis.waiting).toBe(1); // the raw XADD is in flight
+    expect([now.mock.calls.length, norm.mock.calls.length, accept.mock.calls.length]).toEqual([
+      0, 0, 0,
+    ]);
+    s.redis.open();
+    await settle();
+    expect(done.status).toBe('resolved');
+    expect(norm).toHaveBeenCalledOnce();
+    expect(accept).toHaveBeenCalledOnce();
+    expect(s.redis.log).toEqual(['raw:message', 'event:7001']);
+  });
+
+  it('keeps the listener envelope and the history threadType in the raw entry', async () => {
+    const t = setup();
+    await t.ingress.history([raw('7001')], 0);
+    const env = JSON.parse(t.redis.entries[0]!.fields.payload!) as Record<string, unknown>;
+    expect(env).toMatchObject({ listener: 'old_messages', threadType: 0 });
+    expect(env.payload).toMatchObject({ data: { msgId: '7001' } });
+  });
+
+  it('a throwing receive clock after the raw append is sticky, reported at once, never acked', async () => {
+    const boom = new Error('clock');
+    const t = setup({
+      ingress: {
+        now: () => {
+          throw boom;
+        },
+      },
+    });
+    await expect(t.ingress.message(raw('7001'))).rejects.toBe(boom);
+    expect(t.redis.log).toEqual(['raw:message']);
+    expect(t.completed).toEqual([]);
+    expect(t.fatal).toEqual([boom]);
+    await expect(t.ingress.message(raw('7002'))).rejects.toBe(boom);
+    expect(t.redis.log).toEqual(['raw:message']); // nothing after the failure
+  });
+
+  it('a throwing correlator clock is sticky too; no history item is dropped silently', async () => {
+    const boom = new Error('monotonic');
+    const s = setup({
+      correlator: {
+        accept: () => {
+          throw boom;
+        },
+        drain: () => [],
+      },
+    });
+    await expect(s.ingress.history([raw('7001'), raw('7002')], 0)).rejects.toBe(boom);
+    expect(s.redis.log).toEqual(['raw:old_messages']); // the second item never ran
+    expect(s.fatal).toEqual([boom]);
+    expect(s.completed).toEqual([]);
+  });
+});
+
+describe('outcomes and rejections', () => {
+  it('rejects with the exact raw reference when the normalizer says no or throws', async () => {
+    const t = setup({
+      ingress: {
+        normalizeUndo: () => {
+          throw new Error(SECRET_TEXT);
+        },
+      },
+    });
+    await t.ingress.message({ ...raw('x'), data: { ...raw('x').data, msgId: undefined } });
+    await t.ingress.undo(undo('9001', '7001'));
+    await t.ingress.history('not an array', 0);
+    expect(t.redis.log).toEqual([
+      'raw:message',
+      'rejection:missing_msg_id',
+      'raw:undo',
+      'rejection:schema_mismatch',
+      'raw:old_messages',
+      'rejection:schema_mismatch',
+    ]);
+    const [r0, j0, r1, j1, r2, j2] = t.redis.entries;
+    expect(j0!.fields.raw_append_id).toBe(r0!.fields.append_id);
+    expect(j1!.fields.raw_append_id).toBe(r1!.fields.append_id);
+    expect(j2!.fields.raw_append_id).toBe(r2!.fields.append_id);
+    expect(t.outcomes()).toEqual(['rejected', 'rejected', 'rejected']);
+    expect(t.completed.map((c) => c.raw.appendId)).toEqual(
+      [r0, r1, r2].map((r) => r!.fields.append_id),
+    );
+  });
+
+  it('a dead-lettered event completes once as dead_letter', async () => {
+    const correlator: IngressCorrelator = {
+      // A correlator bug producing an invalid event: the writer dead-letters it (contract item 5).
+      accept: (message, context) => [
+        { message: { ...message, threadType: 'bogus' } as unknown as InboundMessage, context },
+      ],
+      drain: () => [],
+    };
+    const s = setup({ correlator });
+    await s.ingress.message(raw('7001'));
+    expect(s.redis.log).toEqual(['raw:message', '!event:7001']);
+    expect(s.outcomes()).toEqual(['dead_letter']);
+  });
+
+  it('a dead-lettered raw entry completes once as dead_letter and is never interpreted', async () => {
+    const norm = vi.fn(normalizeMessage);
+    const t = setup({ ingress: { normalizeMessage: norm } });
+    const poison = { ...raw('7001'), extra: 10n }; // bigint: not plain JSON
+    await t.ingress.message(poison);
+    await t.ingress.undo({ ...undo('9001', '7001'), extra: 10n });
+    await t.ingress.history([poison], 0);
+    await t.ingress.history({ extra: 10n }, 0);
+    expect(t.redis.log).toEqual([
+      '!raw:message',
+      '!raw:undo',
+      '!raw:old_messages',
+      '!raw:old_messages',
+    ]);
+    expect(t.outcomes()).toEqual(['dead_letter', 'dead_letter', 'dead_letter', 'dead_letter']);
+    expect(t.completed.every((c) => c.raw.deadLetter === 'unserializable')).toBe(true);
+    expect(norm).not.toHaveBeenCalled();
+  });
+});
+
+describe('writer admission (no ingress buffer, no polling)', () => {
+  it('waits for writer capacity instead of failing on backpressure; no duplicate appends', async () => {
+    const t = setup({ writer: { maxPending: 1 } });
+    t.redis.hold();
+    // A competing producer fills the only slot.
+    const other = t.writer.appendRaw({ other: true });
+    const inputs = [t.ingress.message(raw('7001')), t.ingress.message(raw('7002'))];
+    await settle();
+    expect(t.writer.admissionWaiters).toBe(1); // the pump's single admission request
+    for (let i = 0; i < 5; i++) {
+      t.redis.step();
+      await settle();
+    }
+    await Promise.all([other, ...inputs]);
+    expect(t.fatal).toEqual([]);
+    expect(t.redis.calls).toBe(5);
+    expect(t.redis.log).toEqual([
+      'raw:?',
+      'raw:message',
+      'event:7001',
+      'raw:message',
+      'event:7002',
+    ]);
+  });
+
+  it('a stalled writer admission ends in the writer deadline and a sticky fatal ingress', async () => {
+    const fires: (() => void)[] = [];
+    const t = setup({
+      writer: {
+        maxPending: 1,
+        timer: (fire) => {
+          fires.push(fire);
+          return () => undefined;
+        },
+      },
+    });
+    t.redis.hold();
+    void t.writer.appendRaw({ other: true }).catch(() => undefined);
+    const m = track(t.ingress.message(raw('7001')));
+    await settle();
+    t.advance(60_000);
+    fires.shift()!();
+    await settle();
+    expect(m.status).toBe('rejected');
+    expect((m.error as StreamWriteError).code).toBe('admission_timeout');
+    expect(t.fatal).toHaveLength(1);
+    t.redis.open();
+  });
+
+  it('a durable-write failure is sticky: one onFatal, every pending call settles', async () => {
+    const t = setup();
+    t.redis.hold();
+    const a = track(t.ingress.message(raw('7001')));
+    const h = track(t.ingress.history([raw('7002')], 0));
+    const d = track(t.ingress.drain());
+    await settle();
+    t.redis.failNext = 1;
+    t.redis.step();
+    await settle();
+    expect([a.status, h.status, d.status]).toEqual(['rejected', 'rejected', 'rejected']);
+    expect(a.error).toBe(h.error);
+    expect((a.error as StreamWriteError).code).toBe('unavailable');
+    expect(t.fatal).toEqual([a.error]);
+    expect(String((a.error as Error).message)).not.toContain(SECRET_TEXT);
+    expect(t.ingress.queued).toBe(0);
+    t.redis.open();
+  });
+});
+
+describe('bounded command queue', () => {
+  it('one queue entry per call, a history batch included; overflow is one sticky fatal', async () => {
+    const t = setup({ ingress: { maxCommands: 3 } });
+    t.redis.hold();
+    const calls = [
+      t.ingress.history([raw('1'), raw('2'), raw('3'), raw('4'), raw('5')], 0),
+      t.ingress.message(raw('6')),
+      t.ingress.drain(),
+    ].map(track);
+    expect(t.ingress.queued).toBe(3);
+    const over = track(t.ingress.message(raw('7')));
+    await settle();
+    expect(over.status).toBe('rejected');
+    expect((over.error as IngressError).code).toBe('ingest_overloaded');
+    expect(calls.map((c) => c.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    expect(t.fatal).toEqual([over.error]);
+    t.redis.open();
+    await settle();
+    expect(t.completed).toEqual([]); // nothing acknowledged after the failure
+    await expect(t.ingress.history([], 0)).rejects.toBe(over.error);
+  });
+
+  it('a batch many times larger than maxPending, the queue and the window completes', async () => {
+    const t = setup({ writer: { maxPending: 2 }, ingress: { maxCommands: 2, outputWindow: 2 } });
+    const items = Array.from({ length: 60 }, (_, i) => raw(String(8000 + i)));
+    await t.ingress.history(items, 0);
+    expect(t.redis.entries).toHaveLength(120);
+    expect(t.outcomes()).toEqual(Array(60).fill('event'));
+    expect(t.fatal).toEqual([]);
+    expect(t.ingress.awaiting).toBe(0);
+  });
+
+  it('later inputs never overtake an admitted history batch', async () => {
+    const t = setup();
+    t.redis.hold();
+    const h = t.ingress.history([raw('1'), raw('2'), raw('3')], 0);
+    const m = t.ingress.message(raw('4'));
+    const u = t.ingress.undo(undo('9', '4', false));
+    t.redis.open();
+    await Promise.all([h, m, u]);
+    const order = t.redis.log.filter((e) => e.startsWith('raw'));
+    expect(order).toEqual([
+      'raw:old_messages',
+      'raw:old_messages',
+      'raw:old_messages',
+      'raw:message',
+      'raw:undo',
+    ]);
+  });
+
+  it('empty history and drain queue normally while the writer is saturated', async () => {
+    const t = setup({ writer: { maxPending: 1 } });
+    t.redis.hold();
+    void t.writer.appendRaw({ other: true });
+    const m = track(t.ingress.message(raw('7001')));
+    const probe = track(t.ingress.history([], 0));
+    const d = track(t.ingress.drain());
+    await settle();
+    expect([m.status, probe.status, d.status]).toEqual(['pending', 'pending', 'pending']);
+    t.redis.open();
+    await settle();
+    expect([m.status, probe.status, d.status]).toEqual(['resolved', 'resolved', 'resolved']);
+    expect(t.fatal).toEqual([]);
+  });
+
+  it('ignored calls create no unhandled rejection before or after a failure', async () => {
+    const t = setup({ ingress: { maxCommands: 1 } });
+    void t.ingress.message(raw('1'));
+    void t.ingress.message(raw('2')); // overflow: sticky
+    void t.ingress.drain();
+    void t.ingress.history([], 0);
+    void t.ingress.undo(undo('9', '1'));
+    await settle();
+    expect(t.fatal).toHaveLength(1);
+    // An awaiting caller still sees the failure.
+    await expect(t.ingress.drain()).rejects.toBeInstanceOf(IngressError);
+  });
+});
+
+describe('pipelined outputs', () => {
+  it('issues the next raw append before the previous output is durable, within the window', async () => {
+    const t = setup({ ingress: { outputWindow: 1 } });
+    t.redis.hold();
+    const a = track(t.ingress.message(raw('7001')));
+    const b = track(t.ingress.message(raw('7002')));
+    await settle();
+    t.redis.step(); // A raw
+    await settle();
+    // A's event and B's raw are both queued in the writer before A's event is durable.
+    expect(t.writer.pending).toBe(2);
+    t.redis.step(); // A event
+    await settle();
+    expect(a.status).toBe('resolved');
+    expect(b.status).toBe('pending');
+    t.redis.open();
+    await settle();
+    expect(b.status).toBe('resolved');
+    expect(t.redis.log).toEqual(['raw:message', 'event:7001', 'raw:message', 'event:7002']);
+  });
+
+  it('a full output window makes the pump wait for a settled output, event-driven', async () => {
+    const t = setup({ ingress: { outputWindow: 1 } });
+    t.correlator.begin(pending());
+    void t.ingress.message(raw('7001', { self: true }));
+    void t.ingress.message(raw('7002', { self: true }));
+    await settle();
+    t.redis.hold();
+    const d = track(t.ingress.drain()); // releases two held echoes: two outputs, window of one
+    await settle();
+    expect(t.writer.pending).toBe(1); // the second output waits for a window slot
+    t.redis.step();
+    await settle();
+    expect(t.writer.pending).toBe(1); // woken by the settled output, not by a poll
+    t.redis.step();
+    await settle();
+    expect(d.status).toBe('resolved');
+    expect(t.redis.log.slice(-2)).toEqual(['event:7001', 'event:7002']);
+  });
+});
+
+describe('held self echoes (correlator context)', () => {
+  it('customers and recalls pass a held echo; the recall is durable before the echo', async () => {
+    const t = setup();
+    t.correlator.begin(pending());
+    const echo = track(t.ingress.message(raw('7001', { self: true })));
+    await t.ingress.message(raw('7002')); // a customer: not behind the held echo
+    await t.ingress.undo(undo('9001', '7001')); // the recall of the held echo: appended now
+    expect(echo.status).toBe('pending');
+    expect(t.correlator.heldCount).toBe(1);
+    expect(t.redis.log).toEqual([
+      'raw:message',
+      'raw:message',
+      'event:7002',
+      'raw:undo',
+      'event:recall:7001',
+    ]);
+    expect(t.ingress.awaiting).toBe(1);
+    await t.ingress.drain();
+    expect(echo.status).toBe('resolved');
+    expect(t.redis.log.at(-1)).toBe('event:7001');
+    // Per-entry acks out of order: the held echo's raw entry is acknowledged last.
+    expect(t.completed.map((c) => c.raw.id)).toEqual([1, 3, 0].map((i) => t.redis.entries[i]!.id));
+  });
+
+  it('duplicate held copies keep distinct raw refs; no recall is woven between them', async () => {
+    const t = setup();
+    t.correlator.begin(pending());
+    void t.ingress.message(raw('7001', { self: true }));
+    void t.ingress.history([raw('7001', { self: true })], 0); // catch-up replay of the same msgId
+    await t.ingress.undo(undo('9001', '7001'));
+    expect(t.correlator.heldCount).toBe(0); // the history barrier drained both
+    await t.ingress.drain();
+    const raws = t.redis.entries.filter((e) => e.fields.kind === 'raw');
+    const events = t.redis.entries.filter((e) => e.fields.kind === 'event');
+    expect(events.map((e) => e.fields.raw_append_id)).toEqual([
+      raws[0]!.fields.append_id,
+      raws[1]!.fields.append_id,
+      raws[2]!.fields.append_id,
+    ]);
+    expect(t.redis.log.slice(-4)).toEqual([
+      'event:7001',
+      'event:7001',
+      'raw:undo',
+      'event:recall:7001',
+    ]);
+  });
+
+  it('carries the context, not an identity lookup: changed identity fields keep their raw ref', async () => {
+    const held: { message: InboundMessage; context: EntryContext }[] = [];
+    const correlator: IngressCorrelator = {
+      accept: (message, context) => {
+        held.unshift({ message, context }); // reorders
+        return [];
+      },
+      drain: () =>
+        held.splice(0).map(({ message, context }) => ({
+          message: { ...message, externalEventId: `x${message.externalEventId}` },
+          context,
+        })),
+    };
+    const s = setup({ correlator });
+    void s.ingress.message(raw('7001', { self: true }));
+    void s.ingress.message(raw('7001', { self: true }));
+    await s.ingress.drain();
+    const [r0, r1, e0, e1] = s.redis.entries;
+    expect([e0!.fields.raw_append_id, e1!.fields.raw_append_id]).toEqual([
+      r1!.fields.append_id,
+      r0!.fields.append_id,
+    ]);
+    for (const e of s.redis.entries) expect(e.fields.payload ?? '').not.toContain('"seq"');
+  });
+
+  it('a customer message carries one context through the correlator, no shadow table', async () => {
+    const inner = new EchoCorrelator<EntryContext>();
+    const contexts: EntryContext[] = [];
+    const correlator: IngressCorrelator = {
+      accept: (message, context) => {
+        contexts.push(context);
+        return inner.accept(message, context);
+      },
+      drain: () => inner.drain(),
+    };
+    const s = setup({ correlator });
+    await s.ingress.message(raw('7001'));
+    expect(contexts).toHaveLength(1);
+    expect(Object.keys(contexts[0]!).sort()).toEqual(['raw', 'seq']);
+    expect(contexts[0]!.raw).toEqual(s.completed[0]!.raw);
+    expect(Object.keys(s.ingress).filter((k) => /waiting|recall|track/i.test(k))).toEqual([]);
+  });
+
+  it('own-call isolation: A resolves on its own output; B failing later leaves A resolved', async () => {
+    const t = setup();
+    t.redis.hold();
+    const a = track(t.ingress.message(raw('7001')));
+    const b = track(t.ingress.message(raw('7002')));
+    await settle();
+    t.redis.step(); // A raw
+    await settle();
+    t.redis.step(); // A event (FIFO ahead of B's raw)
+    await settle();
+    expect(a.status).toBe('resolved');
+    t.redis.failNext = 1;
+    t.redis.step(); // B raw fails
+    await settle();
+    expect([a.status, b.status]).toEqual(['resolved', 'rejected']);
+    expect(t.outcomes()).toEqual(['event']);
+    t.redis.open();
+  });
+
+  it('no hook fires before its own terminal append is durable', async () => {
+    const t = setup();
+    t.redis.hold();
+    void t.ingress.message(raw('7001'));
+    await settle();
+    t.redis.step(); // raw
+    await settle();
+    expect(t.completed).toEqual([]); // the event is still in flight
+    t.redis.step();
+    await settle();
+    expect(t.outcomes()).toEqual(['event']);
+  });
+});
+
+describe('durable prefix barriers', () => {
+  it('history([]) stays pending while an earlier output is not durable, then resolves', async () => {
+    const t = setup();
+    t.redis.hold();
+    void t.ingress.message(raw('7001'));
+    const probe = track(t.ingress.history([], 0));
+    await settle();
+    t.redis.step(); // raw
+    await settle();
+    expect(probe.status).toBe('pending'); // the event append is not durable yet
+    t.redis.step();
+    await settle();
+    expect(probe.status).toBe('resolved');
+  });
+
+  it('history([]) and drain reject after a sticky failure (no false liveness)', async () => {
+    const t = setup({ ingress: { maxCommands: 1 } });
+    void t.ingress.message(raw('1'));
+    void t.ingress.message(raw('2'));
+    await expect(t.ingress.history([], 0)).rejects.toBeInstanceOf(IngressError);
+    await expect(t.ingress.drain()).rejects.toBeInstanceOf(IngressError);
+  });
+
+  it('a barrier flushes earlier held echoes and ignores later work', async () => {
+    const t = setup();
+    t.correlator.begin(pending());
+    t.redis.hold();
+    void t.ingress.message(raw('7001', { self: true }));
+    const d = track(t.ingress.drain());
+    const later = track(t.ingress.message(raw('7002')));
+    await settle();
+    t.redis.step(); // echo raw (held)
+    await settle();
+    t.redis.step(); // the drained echo's event
+    await settle();
+    expect(d.status).toBe('resolved'); // the later raw append is still not written
+    expect(later.status).toBe('pending');
+    expect(t.redis.log).toEqual(['raw:message', 'event:7001']);
+    const flushed = JSON.parse(t.redis.entries[1]!.fields.payload!) as InboundMessage;
+    expect(flushed.origin).toBe('other_device'); // provisional; the core may upgrade it
+    t.redis.open();
+    await settle();
+    expect(later.status).toBe('resolved');
+  });
+
+  it('a nonempty history resolves on its own prefix even while a later message stalls', async () => {
+    const t = setup();
+    t.redis.hold();
+    const h = track(t.ingress.history([raw('1'), raw('2')], 0));
+    const later = track(t.ingress.message(raw('3')));
+    for (let i = 0; i < 4; i++) {
+      await settle();
+      t.redis.step();
+    }
+    await settle();
+    expect(h.status).toBe('resolved');
+    expect(later.status).toBe('pending');
+    t.redis.open();
+    await settle();
+    expect(later.status).toBe('resolved');
+  });
+
+  it('a barrier pending on a held prefix rejects when a later output fails', async () => {
+    const t = setup();
+    t.redis.hold();
+    void t.ingress.message(raw('7001'));
+    const probe = track(t.ingress.history([], 0));
+    await settle();
+    t.redis.step(); // raw
+    await settle();
+    t.redis.failNext = 1;
+    t.redis.step(); // its event fails
+    await settle();
+    expect(probe.status).toBe('rejected');
+    expect(t.fatal).toHaveLength(1);
+    t.redis.open();
+  });
+
+  it('keeps compact watermark state behind a held echo', async () => {
+    const t = setup();
+    t.correlator.begin(pending());
+    void t.ingress.message(raw('7001', { self: true }));
+    for (let i = 0; i < 50; i++) await t.ingress.message(raw(String(8000 + i)));
+    const ranges = (t.ingress as unknown as { ranges: unknown[] }).ranges;
+    expect(ranges).toHaveLength(1); // one interval, not 50 completion records
+    expect(t.ingress.awaiting).toBe(1);
+    await t.ingress.drain();
+    expect(ranges).toHaveLength(0);
+    expect(t.ingress.awaiting).toBe(0);
+  });
+});
+
+describe('history amplification (documented, not deduplicated)', () => {
+  it('re-preserves every delivered item; an empty probe writes nothing', async () => {
+    const t = setup();
+    const batch = [raw('1'), raw('2'), raw('3')];
+    await t.ingress.history(batch, 0);
+    await t.ingress.history(batch, 0);
+    expect(t.redis.entries).toHaveLength(12); // 2 × (raw + event) per item, per delivery
+    await t.ingress.history([], 0);
+    expect(t.redis.entries).toHaveLength(12);
+  });
+});
+
+describe('callbacks and fatal reporting', () => {
+  it('a throwing or rejecting onComplete is called once, reported, and never stops ingestion', async () => {
+    const calls: string[] = [];
+    let n = 0;
+    const t = setup({
+      ingress: {
+        onComplete: () => {
+          calls.push('c');
+          if (n++ === 0) throw new Error('xack bug');
+          return Promise.reject(new Error('xack async'));
+        },
+      },
+    });
+    await t.ingress.message(raw('7001'));
+    await t.ingress.message(raw('7002'));
+    await settle();
+    expect(calls).toEqual(['c', 'c']);
+    expect(t.errors.map((e) => (e as Error).message)).toEqual(['xack bug', 'xack async']);
+    expect(t.fatal).toEqual([]);
+    expect(t.redis.log).toEqual(['raw:message', 'event:7001', 'raw:message', 'event:7002']);
+  });
+
+  it('reports a fatal error at once, once, even if onFatal and onError throw or reject', async () => {
+    let fatal = 0;
+    const t = setup({
+      ingress: {
+        maxCommands: 1,
+        onFatal: () => {
+          fatal++;
+          throw new Error('reporter');
+        },
+        onError: () => Promise.reject(new Error('reporter 2')),
+      },
+    });
+    void t.ingress.message(raw('1'));
+    void t.ingress.drain(); // a quiet-account barrier overflows: fatal without any later input
+    expect(fatal).toBe(1);
+    void t.ingress.drain();
+    await settle();
+    expect(fatal).toBe(1);
+  });
+
+  it('a scope mismatch is fatal, nothing foreign is written, diagnostics carry no payload', async () => {
+    const t = setup({
+      ingress: { scope: { tenantId: OTHER_TENANT, channelAccountId: ACCOUNT, selfUid: SPA } },
+    });
+    const err = await t.ingress
+      .message(raw('7001', { text: SECRET_TEXT }))
+      .catch((e: unknown) => e);
+    expect((err as StreamWriteError).code).toBe('scope_mismatch');
+    expect(t.redis.log).toEqual(['raw:message']);
+    expect(t.fatal).toEqual([err]);
+    expect(JSON.stringify(t.fatal.map((e) => (e as Error).message))).not.toContain(SECRET_TEXT);
+    expect(t.completed).toEqual([]);
+  });
+});
+
+describe('options', () => {
+  it.each([0, -1, 1.5, Number.NaN])('rejects maxCommands / outputWindow = %s', (v) => {
+    expect(() => setup({ ingress: { maxCommands: v } })).toThrow(RangeError);
+    expect(() => setup({ ingress: { outputWindow: v } })).toThrow(RangeError);
+  });
+
+  it('counts queued commands and issued-but-unfinished entries without overlap', async () => {
+    const t = setup();
+    t.correlator.begin(pending());
+    t.redis.hold();
+    void t.ingress.message(raw('7001', { self: true }));
+    void t.ingress.message(raw('7002'));
+    expect([t.ingress.queued, t.ingress.awaiting]).toEqual([2, 0]);
+    t.redis.step(); // echo raw: held
+    await settle();
+    expect([t.ingress.queued, t.ingress.awaiting]).toEqual([1, 1]);
+    t.redis.step(); // customer raw
+    await settle();
+    expect([t.ingress.queued, t.ingress.awaiting]).toEqual([0, 2]); // held + output in flight
+    t.redis.open();
+    await settle();
+    expect([t.ingress.queued, t.ingress.awaiting]).toEqual([0, 1]);
+  });
+});
+
+// Keep the shared stream names referenced: entries land in exactly these two streams.
+it('writes only to the two configured streams', async () => {
+  const t = setup();
+  await t.ingress.message(raw('7001'));
+  expect(new Set(t.redis.entries.map((e) => e.key))).toEqual(new Set([EVENTS_STREAM]));
+});
+
+// Synthetic latency envelope (README): XADD round trip 2 ms, a live message every 4 ms. It
+// measures orchestration only; production p95 is measured at the dashboard once g8/g9 exist.
+describe('latency envelope', () => {
+  const p95 = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.ceil(xs.length * 0.95) - 1]!;
+
+  async function live(t: ReturnType<typeof setup>, n: number): Promise<number[]> {
+    const took: number[] = [];
+    const calls: Promise<void>[] = [];
+    for (let i = 0; i < n; i++) {
+      const start = performance.now();
+      calls.push(
+        t.ingress
+          .message(raw(String(9000 + i)))
+          .then(() => void took.push(performance.now() - start)),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 4));
+    }
+    await Promise.all(calls);
+    return took;
+  }
+
+  it('live messages: about two Redis round trips each, no hold-window or polling delay', async () => {
+    const t = setup();
+    t.correlator.begin(pending()); // a held echo must not delay customers
+    void t.ingress.message(raw('7001', { self: true }));
+    t.redis.delayMs = 2;
+    const took = await live(t, 40);
+    expect(p95(took)).toBeLessThan(100);
+  });
+
+  it('behind a 100-item catch-up batch: bounded by the batch, under 2 s in this envelope', async () => {
+    const t = setup();
+    t.redis.delayMs = 2;
+    const batch = t.ingress.history(
+      Array.from({ length: 100 }, (_, i) => raw(String(8000 + i))),
+      0,
+    );
+    const took = await live(t, 10);
+    await batch;
+    expect(p95(took)).toBeLessThan(2000);
+  });
+});
