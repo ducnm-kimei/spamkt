@@ -142,7 +142,7 @@ audit-partitions-check: ## Alert check only on the running DB: exit 3 if fewer t
 
 # Dead-lettered outbox events (Redis Stream spamkt:outbox:dead; alert on XLEN > 0), after the fix.
 # In the worker container: the dev database and Redis DB 0 (tools use the test ones), worker config.
-outbox-replay: ## Re-dispatch dead-lettered outbox events as spa_relay (IDS="<event uuid> ..."; rows of the last day)
+outbox-replay: ## Re-dispatch dead-lettered outbox events as spa_relay (IDS="[--forget] <event uuid> ..."; rows of the last day)
 	$(COMPOSE) run --rm --build worker npm run -s outbox:replay -- $(IDS)
 
 seed: ## DEV ONLY: demo tenant at http://demo.spa.localhost (S0-09)

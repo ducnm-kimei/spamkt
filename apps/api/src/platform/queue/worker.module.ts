@@ -89,10 +89,12 @@ export class WorkerRuntime implements OnModuleDestroy {
     const { config, logger, options } = this;
     openOutboxRelay(this.appLogger);
     // Fails fast instead of queueing while Redis is down: the batch stops, its rows stay pending.
-    const redis = new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 });
+    const connect = () => new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 });
+    const redis = connect(); // queue settings below
     redis.on('error', (error: unknown) => logger.warn('redis.error', { err: error }));
     this.redis = redis;
-    this.publisher = new OutboxPublisher(redis, logger);
+    // The publisher owns its connection: it recreates one stuck on a publish (relay.ts).
+    this.publisher = new OutboxPublisher(connect, logger);
     this.loop = new OutboxRelayLoop(this.publisher, logger, options.relay);
     this.loop.start();
     for (const registration of options.registrations) {

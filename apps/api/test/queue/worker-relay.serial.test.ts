@@ -246,7 +246,10 @@ describe('worker: committed jobs reach BullMQ and run in withTenant', () => {
 
       // Replay (a crash after Redis accepted it, before the mark): the retained job id adds nothing.
       const job = await media.getJob(relayJobId({ tenantId, id: jobId }));
-      const publisher = new OutboxPublisher(redis, createRelayLogger('debug', out.destination));
+      const publisher = new OutboxPublisher(
+        () => redis.duplicate(),
+        createRelayLogger('debug', out.destination),
+      );
       expect(await publisher.publish([await eventOf(tenantId, jobId)])).toEqual({
         published: [jobId],
         failed: false,

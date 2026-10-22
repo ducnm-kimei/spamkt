@@ -111,7 +111,8 @@ const MARK_SQL = `UPDATE outbox_events o SET published_at = statement_timestamp(
 // The rows of given ids, read only. The relay_read policy (0006) shows pending rows and those
 // published in the last day; older rows are invisible here (replay them as spa_migrator).
 const READ_SQL = `SELECT id, tenant_id, event_type, payload_version, payload,
-    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_utc
+    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_utc,
+    published_at IS NULL AS pending
   FROM outbox_events WHERE id = ANY($1::uuid[]) ORDER BY created_at, id`;
 
 const limitSchema = z.number().int().min(1).max(RELAY_BATCH_MAX);
@@ -223,18 +224,21 @@ export function relayBatch(limit: number, publish: RelayPublisher): Promise<Rela
   return batch.finally(() => inFlight.delete(batch));
 }
 
-/** The outbox events of `ids` (at most RELAY_BATCH_MAX UUIDs) visible to spa_relay, oldest first:
- * the dead-letter replay re-reads refused rows with it. Rejects with OutboxRelayError. */
-export async function readRelayEvents(ids: readonly string[]): Promise<OutboxEvent[]> {
+/** The outbox events of `ids` (at most RELAY_BATCH_MAX UUIDs) visible to spa_relay, oldest first,
+ * each with whether it is still pending: the dead-letter replay re-reads refused rows with it.
+ * Rejects with OutboxRelayError. */
+export async function readRelayEvents(
+  ids: readonly string[],
+): Promise<(OutboxEvent & { pending: boolean })[]> {
   if (!z.array(z.uuid()).max(RELAY_BATCH_MAX).safeParse(ids).success) {
     throw new OutboxRelayError('RELAY_LIMIT_INVALID');
   }
   try {
     const { rows } = await getPool().query(READ_SQL, [ids]);
-    return rows.map((row: unknown) => {
+    return rows.map((row: { pending?: unknown }) => {
       const parsed = rowSchema.safeParse(row);
       if (!parsed.success) throw new OutboxRelayError('RELAY_ROW_INVALID');
-      return parsed.data;
+      return { ...parsed.data, pending: row.pending !== false };
     });
   } catch (error) {
     throw sanitize(error);
