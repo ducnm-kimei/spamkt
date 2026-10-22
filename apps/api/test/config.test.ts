@@ -693,9 +693,22 @@ describe('loadApiConfig: deployment mode (S0-09)', () => {
       { missing: [], invalid: ['DEPLOYMENT_MODE'] },
     ],
     [
-      'an upper-case mode',
+      'an upper-case mode (the id is not judged against an invalid mode)',
       { DEPLOYMENT_MODE: 'SINGLE_TENANT', SINGLE_TENANT_ID: TENANT },
-      { missing: [], invalid: ['DEPLOYMENT_MODE', 'SINGLE_TENANT_ID'] },
+      { missing: [], invalid: ['DEPLOYMENT_MODE'] },
+    ],
+    [
+      'an invalid mode with a malformed id: only the mode is flagged',
+      { DEPLOYMENT_MODE: 'single', SINGLE_TENANT_ID: 'spa-demo' },
+      { missing: [], invalid: ['DEPLOYMENT_MODE'] },
+    ],
+    [
+      'an id that is not a valid UUID for withTenant (tenantIdSchema)',
+      {
+        DEPLOYMENT_MODE: 'single_tenant',
+        SINGLE_TENANT_ID: '0190f3e2-7a1b-7c3d-8e4f-12345678zzzz',
+      },
+      { missing: [], invalid: ['SINGLE_TENANT_ID'] },
     ],
   ])('refuses %s, naming the variables only', (_name, over, expected) => {
     const result = failure({ ...production, ...over });

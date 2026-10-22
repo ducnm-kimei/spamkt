@@ -46,6 +46,7 @@ import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
 import { LOG_LEVELS, type LogConfigReason, type LogLevel } from '@spamkt/logger';
 import { type ApiCryptoConfig, parseCryptoConfig, readBoundedFile } from './crypto.js';
 import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
+import { tenantIdSchema } from '../db/index.js';
 import { z } from 'zod';
 import {
   DatabaseConfigError,
@@ -68,6 +69,11 @@ export const DEPLOYMENT_MODES = ['multi_tenant', 'single_tenant'] as const;
 /** How requests find their tenant: by Host, or always the one configured tenant. */
 export type ApiTenancyConfig =
   { readonly mode: 'multi_tenant' } | { readonly mode: 'single_tenant'; readonly tenantId: string };
+/** True when the tenant comes from the request Host (the Host lookup pool is in use): the one test
+ * of the mode, shared by tenant resolution and readiness. */
+export const routesByHost = (
+  tenancy: ApiTenancyConfig,
+): tenancy is { readonly mode: 'multi_tenant' } => tenancy.mode === 'multi_tenant';
 
 export interface ApiDatabaseConfig {
   readonly host: string;
@@ -317,19 +323,33 @@ function parseApiConfig(env: Env): ApiConfig {
   });
 }
 
-/** DEPLOYMENT_MODE and SINGLE_TENANT_ID (lower-cased); undefined after recording the bad names. */
-function parseTenancy(effective: Env, missing: string[], invalid: string[]) {
+/** DEPLOYMENT_MODE and SINGLE_TENANT_ID (lower-cased); undefined after recording the bad names.
+ * SINGLE_TENANT_ID is judged only against a valid mode: a bad mode alone is reported. */
+function parseTenancy(
+  effective: Env,
+  missing: string[],
+  invalid: string[],
+): ApiTenancyConfig | undefined {
   const mode = DEPLOYMENT_MODES.find((m) => m === effective.DEPLOYMENT_MODE);
   const id = effective.SINGLE_TENANT_ID;
-  if (mode === undefined) invalid.push('DEPLOYMENT_MODE');
-  if (mode === 'single_tenant' && id === undefined) missing.push('SINGLE_TENANT_ID');
-  // A UUID in single_tenant mode; any value in multi_tenant mode would be silently unused.
-  const validId = mode === 'single_tenant' && id !== undefined && z.uuid().safeParse(id).success;
-  if (id !== undefined && !validId) invalid.push('SINGLE_TENANT_ID');
-  if (mode === 'multi_tenant' && id === undefined) return Object.freeze({ mode });
-  if (mode === 'single_tenant' && validId && id !== undefined) {
-    return Object.freeze({ mode, tenantId: id.toLowerCase() });
+  if (mode === undefined) {
+    invalid.push('DEPLOYMENT_MODE');
+    return undefined;
   }
+  if (mode === 'multi_tenant') {
+    // Any value would be silently unused.
+    if (id === undefined) return Object.freeze({ mode });
+    invalid.push('SINGLE_TENANT_ID');
+    return undefined;
+  }
+  if (id === undefined) {
+    missing.push('SINGLE_TENANT_ID');
+    return undefined;
+  }
+  // The same check as withTenant's (tenantIdSchema), so the configured id is always usable there.
+  const parsed = tenantIdSchema.safeParse(id);
+  if (parsed.success) return Object.freeze({ mode, tenantId: parsed.data.toLowerCase() });
+  invalid.push('SINGLE_TENANT_ID');
   return undefined;
 }
 

@@ -52,8 +52,10 @@ export function markExpectedUnavailable(res: object): void {
 /** The request id of `req`, set by requestLogging() (empty if the middleware did not run). */
 export const requestIdOf = (req: object) => (req as LoggedRequest).id ?? '';
 
-/** Probe routes (/healthz liveness, /readyz readiness): successful ones are not logged. */
-const PROBES = new Set(['/healthz', '/readyz']);
+/** The probe routes (/healthz liveness, /readyz readiness): tenant-free (TenantMiddleware skips
+ * them), and logged only when they fail. The one list both use. */
+export const PROBE_ROUTES = ['/healthz', '/readyz'] as const;
+const PROBES = new Set<string>(PROBE_ROUTES);
 
 /** The logger of the current request (bound to its requestId), if any. */
 const requestScope = new AsyncLocalStorage<AppLogger>();

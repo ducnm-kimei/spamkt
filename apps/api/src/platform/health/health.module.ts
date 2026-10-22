@@ -2,13 +2,15 @@
 //   GET /healthz  liveness: the process serves HTTP; touches no dependency.
 //   GET /readyz   readiness: 200 {"status":"ok"} when Postgres answers `SELECT 1` as spa_app and
 //                 withTenant's pool is not saturated (ping() of platform/db), Redis answers PING
-//                 and, in multi_tenant mode, the Host lookup pool answers a lookup of the reserved
-//                 READINESS_LOOKUP_HOST (#104), each within READINESS_TIMEOUT_MS; otherwise a 503
-//                 problem (code NOT_READY) that names neither the dependency nor its error.
+//                 and tenant resolution is ready (TenantResolver.ready(): in multi_tenant mode the
+//                 Host lookup pool answers a lookup of a reserved name (#104), in single_tenant
+//                 mode SINGLE_TENANT_ID was found), each within READINESS_TIMEOUT_MS; otherwise a
+//                 503 problem (code NOT_READY) that names neither the dependency nor its error.
 //
 // Neither probe needs a tenant: TenantMiddleware skips both, so an unknown Host never fails them.
-// Only in NODE_ENV=development, TenantMiddleware also resolves /readyz's tenant (failures ignored)
-// and returns it in X-Debug-Tenant-Id, to check Host routing locally (S0-09).
+// Only in NODE_ENV=development, /readyz also resolves its request's tenant (in parallel with the
+// check and within the same deadline, failures ignored) and returns it in X-Debug-Tenant-Id, to
+// check Host routing locally (S0-09).
 //
 // /readyz is for MONITORING ONLY (owner decision 2(a), 20/10): a burst of load that keeps requests
 // waiting for the pool for 2 s answers 503, so it must never be used to take the instance out of
@@ -29,6 +31,7 @@ import {
   Controller,
   Get,
   Header,
+  Inject,
   Injectable,
   Module,
   type OnModuleDestroy,
@@ -40,17 +43,27 @@ import { PROBLEM_CONTENT_TYPE, type Problem } from '@spamkt/shared';
 import type { Request, Response } from 'express';
 import { Redis } from 'ioredis';
 import { type ApiConfig, InjectApiConfig, redisOptions } from '../config/config.module.js';
-import { lookupTenantByHost, ping } from '../db/index.js';
+import { ping } from '../db/index.js';
 import { AppException, toProblem } from '../errors/problem.filter.js';
 import { ProbeStatusDto, ProblemDto } from '../openapi/dto.js';
-import { DEBUG_TENANT_HEADER } from '../tenant/tenant.js';
+import { DEBUG_TENANT_HEADER, TENANT_RESOLVER, type TenantResolver } from '../tenant/tenant.js';
 
 /** Deadline of each probe (they run in parallel): below the 3 s timeout of the Compose/Caddy probes. */
 export const READINESS_TIMEOUT_MS = 2_000;
 /** How long a finished check answers /readyz without probing again. */
 export const READINESS_CACHE_MS = 1_000;
-/** Hostname the readiness check looks up (RFC 6761 reserved `.invalid`: never a tenant domain). */
-export const READINESS_LOOKUP_HOST = 'readyz.invalid';
+
+/** `start()`'s value, or `fallback` once `ms` have passed or when it rejects (or throws). */
+function within<T, F>(start: () => Promise<T>, ms: number, fallback: F): Promise<T | F> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<F>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  const settled = Promise.resolve()
+    .then(start)
+    .catch(() => fallback);
+  return Promise.race([settled, deadline]).finally(() => clearTimeout(timer));
+}
 
 /** Ends a probe client's connection at once. disconnect() alone half-closes the socket (FIN) and
  * waits up to disconnectTimeout for the server to close its side: a server that never does would
@@ -68,7 +81,10 @@ export class ReadinessService implements OnModuleDestroy {
   private inflight: Promise<boolean> | undefined;
   private last: { ready: boolean; at: number } | undefined;
 
-  constructor(@InjectApiConfig() private readonly config: ApiConfig) {}
+  constructor(
+    @InjectApiConfig() private readonly config: ApiConfig,
+    @Inject(TENANT_RESOLVER) private readonly resolver: TenantResolver,
+  ) {}
 
   /** The shared (single-flight, briefly cached) check; false once shutdown has begun. */
   async ready(): Promise<boolean> {
@@ -107,10 +123,7 @@ export class ReadinessService implements OnModuleDestroy {
     const results = await Promise.all([
       settled(ping(READINESS_TIMEOUT_MS, this.shutdown.signal)),
       this.pingRedis(),
-      // The lookup's own deadline is LOOKUP_TENANT_TIMEOUT_MS (2 s, = READINESS_TIMEOUT_MS).
-      this.config.tenancy.mode === 'multi_tenant'
-        ? settled(lookupTenantByHost(READINESS_LOOKUP_HOST))
-        : true,
+      within(() => this.resolver.ready?.() ?? Promise.resolve(true), READINESS_TIMEOUT_MS, false),
     ]);
     return results.every(Boolean);
   }
@@ -157,7 +170,11 @@ export class ReadinessService implements OnModuleDestroy {
 @ApiTags('health')
 @Controller()
 export class HealthController {
-  constructor(private readonly readiness: ReadinessService) {}
+  constructor(
+    private readonly readiness: ReadinessService,
+    @InjectApiConfig() private readonly config: ApiConfig,
+    @Inject(TENANT_RESOLVER) private readonly resolver: TenantResolver,
+  ) {}
 
   @Get('healthz')
   @Header('Cache-Control', 'no-store')
@@ -192,7 +209,15 @@ export class HealthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<ProbeStatusDto | Problem> {
-    if (await this.readiness.ready()) return { status: 'ok' };
+    // Development only: started alongside the check, bounded by the same deadline.
+    const debug =
+      this.config.nodeEnv === 'development'
+        ? within(() => this.resolver.resolve(req), READINESS_TIMEOUT_MS, undefined)
+        : undefined;
+    const ready = await this.readiness.ready();
+    const tenantId = await debug;
+    if (tenantId !== undefined) res.setHeader(DEBUG_TENANT_HEADER, tenantId);
+    if (ready) return { status: 'ok' };
     res.status(503).type(PROBLEM_CONTENT_TYPE);
     return toProblem(new AppException(503, 'NOT_READY'), req);
   }
