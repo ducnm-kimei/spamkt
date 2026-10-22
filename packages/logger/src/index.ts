@@ -19,6 +19,9 @@ export const LOG = {
   requestCompleted: 'request completed',
   requestFailed: 'request failed',
   dbIdleError: 'idle database client error',
+  /** The Host → tenant directory refused (HOST_LOOKUP_BUSY) or served stale (HOST_LOOKUP_STALE):
+   * rate-limited, with `code` and `count` only. */
+  tenantLookupDegraded: 'tenant lookup degraded',
   nestLog: 'nest.log', // any other Nest/app Logger text: only its context is kept
   nestBootstrap: 'nest.bootstrap',
   nestStarted: 'nest.started',
