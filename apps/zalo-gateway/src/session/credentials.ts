@@ -27,15 +27,10 @@ import {
   openCredentials,
   sealCredentials,
 } from './credential-key.js';
+import { credentialsSchema, type ZaloCredentials } from './credentials-schema.js';
 
-/** zca-js login credentials, opaque outside the session child. */
-export const credentialsSchema = z.strictObject({
-  imei: z.string().min(1).max(512),
-  userAgent: z.string().min(1).max(1024),
-  cookie: z.union([z.array(z.json()), z.record(z.string(), z.json())]),
-  language: z.string().max(16).optional(),
-});
-export type ZaloCredentials = z.infer<typeof credentialsSchema>;
+/** Re-exported for callers of the store; the schema itself lives in credentials-schema.ts. */
+export type { ZaloCredentials };
 
 const scopeSchema = z.strictObject({ tenantId: scopeId, channelAccountId: scopeId });
 export type CredentialScope = z.input<typeof scopeSchema>;
@@ -73,21 +68,19 @@ const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBL
 const UNSAFE_OPEN = new Set(['ELOOP', 'EISDIR', 'ENXIO']);
 const errCode = (err: unknown) => (err as { code?: unknown } | null)?.code;
 
-/** Reads to EOF (a read may return less than asked), stopping past `max` bytes; null if larger. */
-async function readAtMost(file: FileHandle, size: number, max: number): Promise<Buffer | null> {
-  let buffer = Buffer.alloc(Math.min(size, max) + 1);
+/**
+ * Reads to EOF (a read may return less than asked) into one buffer of `max + 1` bytes (the file may
+ * have grown since its stat), so nothing is reallocated; null if it holds more than `max`.
+ */
+async function readAtMost(file: FileHandle, max: number): Promise<Buffer | null> {
+  const buffer = Buffer.alloc(max + 1);
   let total = 0;
-  for (;;) {
-    if (total === buffer.length) {
-      if (total > max) return null;
-      const grown = Buffer.alloc(Math.min(total * 2, max + 1));
-      buffer.copy(grown, 0, 0, total);
-      buffer = grown;
-    }
+  while (total < buffer.length) {
     const { bytesRead } = await file.read(buffer, total, buffer.length - total, null);
     if (bytesRead === 0) return buffer.subarray(0, total);
     total += bytesRead;
   }
+  return null;
 }
 
 /** The file's bytes, or null when there is none; only a small, regular, owner-only file. */
@@ -98,7 +91,7 @@ async function readSafely(path: string): Promise<Buffer | null> {
     try {
       const st = await file.stat();
       if (st.isFile() && st.size <= MAX_BYTES && (st.mode & 0o077) === 0) {
-        bytes = await readAtMost(file, st.size, MAX_BYTES);
+        bytes = await readAtMost(file, MAX_BYTES);
       }
     } finally {
       await file.close();

@@ -1,6 +1,5 @@
-// Development credential files and the IPC that carries credentials: AES-256-GCM sealed per
-// account, atomic 0600 writes, safe per-account paths, scope checks, and credentials that never
-// ride on a public status.
+// Development credential files: AES-256-GCM sealed per account, atomic 0600 writes, safe
+// per-account paths and scope checks. The IPC that carries credentials: ipc.test.ts.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fstatSync } from 'node:fs';
@@ -29,7 +28,6 @@ import {
   sealCredentials,
 } from './credential-key.js';
 import { CredentialStoreError, DevCredentialStore, type ZaloCredentials } from './credentials.js';
-import { assertIpcScope, IpcError, parseChildMessage, parseSupervisorMessage } from './ipc.js';
 
 const T = '0199f000-0000-7000-8000-000000000001';
 const T2 = '0199f000-0000-7000-8000-000000000002';
@@ -452,165 +450,5 @@ describe('DevCredentialStore encryption', () => {
     await store.save(SCOPE, CREDS);
     await expect(lstat(legacyOf(A))).rejects.toThrow();
     expect(await readFile(target, 'utf8')).toBe('keep');
-  });
-});
-
-describe('session IPC', () => {
-  const NOW = '2026-10-20T03:00:00.000Z';
-  const status = {
-    ...SCOPE,
-    state: 'connected',
-    selfUid: null,
-    reason: null,
-    closeCode: null,
-    lastProbeAt: NOW,
-    at: NOW,
-  };
-  const account = { ...SCOPE, kind: 'zalo_personal' };
-
-  it('passes credentials to the child in the start message', () => {
-    const start = { type: 'start', ...SCOPE, account, credentials: CREDS };
-    expect(parseSupervisorMessage(start, SCOPE)).toEqual(start);
-    const qr = { type: 'start', ...SCOPE, account, credentials: null };
-    expect(parseSupervisorMessage(qr, SCOPE)).toEqual(qr);
-  });
-
-  it('accepts status, credentials and stop messages of the expected account', () => {
-    expect(parseChildMessage({ type: 'status', ...SCOPE, status }, SCOPE).type).toBe('status');
-    const saved = { type: 'credentials', ...SCOPE, credentials: CREDS };
-    expect(parseChildMessage(saved, SCOPE)).toEqual(saved);
-    expect(parseSupervisorMessage({ type: 'stop', ...SCOPE }, SCOPE).type).toBe('stop');
-  });
-
-  it('keeps a connected status without a probe answer (shared contract, owner 20/10)', () => {
-    const unprobed = { type: 'status', ...SCOPE, status: { ...status, lastProbeAt: null } };
-    expect(parseChildMessage(unprobed, SCOPE)).toMatchObject({ status: { lastProbeAt: null } });
-  });
-
-  it.each([
-    ['credentials on a status message', { type: 'status', ...SCOPE, status, credentials: CREDS }],
-    [
-      'credentials with extra keys',
-      { type: 'credentials', ...SCOPE, credentials: { ...CREDS, x: 1 } },
-    ],
-    ['an unknown type', { type: 'eval', ...SCOPE }],
-    ['no scope', { type: 'status', status }],
-    ['a string', 'COOKIE-SENTINEL'],
-  ])('rejects %s from a child', (_, raw) => {
-    expect(() => parseChildMessage(raw, SCOPE)).toThrow(new IpcError('IPC_INVALID'));
-  });
-
-  it.each(['taken_over', 'blocked'])(
-    'never loses a %s alert over extra status keys: they are stripped, the state kept',
-    (state) => {
-      const event = {
-        ...status,
-        state,
-        type: 'status',
-        cookie: 'COOKIE-SENTINEL',
-        extra: { x: 1 },
-      };
-      const msg = parseChildMessage({ type: 'status', ...SCOPE, status: event }, SCOPE);
-      expect(msg).toEqual({ type: 'status', ...SCOPE, status: { ...status, state } });
-      expect(JSON.stringify(msg)).not.toContain('COOKIE-SENTINEL');
-    },
-  );
-
-  it.each([
-    ['envelope', { type: 'status', ...SCOPE, tenantId: T2, status }],
-    ['status', { type: 'status', ...SCOPE, status: { ...status, channelAccountId: B } }],
-    ['credentials', { type: 'credentials', tenantId: T, channelAccountId: B, credentials: CREDS }],
-  ])('rejects another account in the %s scope', (_, raw) => {
-    expect(() => parseChildMessage(raw, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
-  });
-
-  it('matches scopes whatever their UUID case, and passes them on lowercased', () => {
-    const upper = { tenantId: T.toUpperCase(), channelAccountId: A.toUpperCase() };
-    const saved = { type: 'credentials', ...upper, credentials: CREDS };
-    expect(parseChildMessage(saved, SCOPE)).toEqual({ ...saved, ...SCOPE });
-    const msg = parseChildMessage(
-      { type: 'status', ...SCOPE, status: { ...status, ...upper } },
-      upper,
-    );
-    expect(msg).toMatchObject({ ...SCOPE, status: SCOPE });
-    const start = { type: 'start', ...SCOPE, account: { ...account, ...upper }, credentials: null };
-    expect(parseSupervisorMessage(start, upper)).toEqual({ ...start, account });
-  });
-
-  it('rejects a start for a kind the gateway does not run', () => {
-    const start = {
-      type: 'start',
-      ...SCOPE,
-      account: { ...account, kind: 'zalo_oa' },
-      credentials: null,
-    };
-    expect(() => parseSupervisorMessage(start, SCOPE)).toThrow(new IpcError('IPC_INVALID'));
-  });
-
-  it("rejects a start or send for another tenant's account", () => {
-    const start = {
-      type: 'start',
-      ...SCOPE,
-      account: { ...account, tenantId: T2 },
-      credentials: null,
-    };
-    expect(() => parseSupervisorMessage(start, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
-    const command = {
-      tenantId: T,
-      channelAccountId: B,
-      externalMessageId: '0199f000-0000-7000-8000-0000000000d4',
-      origin: 'staff',
-      priority: 'manual',
-      threadType: 'user',
-      threadId: '123',
-      content: { type: 'text', text: 'Chào chị' },
-      quoteMsgId: null,
-    };
-    expect(() => parseSupervisorMessage({ type: 'send', ...SCOPE, command }, SCOPE)).toThrow(
-      new IpcError('IPC_SCOPE_MISMATCH'),
-    );
-    const own = { type: 'send', ...SCOPE, command: { ...command, channelAccountId: A } };
-    expect(parseSupervisorMessage(own, SCOPE).type).toBe('send');
-  });
-
-  it('checks tenantId and channelAccountId at every depth, and lowercases them', () => {
-    const deep = (tenantId: string, channelAccountId = A) => ({
-      ...SCOPE,
-      command: { ...SCOPE, media: [{ ref: { tenantId, channelAccountId, href: 'x' } }] },
-    });
-    expect(() => assertIpcScope(deep(T2), SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
-    expect(() => assertIpcScope(deep(T, B), SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
-    const lone = { ...SCOPE, items: [[{ tenantId: T2 }]] }; // one key alone is checked too
-    expect(() => assertIpcScope(lone, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
-    expect(() => assertIpcScope({ ...SCOPE, x: { tenantId: 1 } }, SCOPE)).toThrow(IpcError);
-    const ok = deep(T.toUpperCase(), A.toUpperCase());
-    assertIpcScope(ok, SCOPE);
-    expect(ok.command.media[0]?.ref).toMatchObject(SCOPE);
-  });
-
-  it('treats credentials as opaque zca data, not a scope', () => {
-    const cookie = [{ key: 'tenantId', value: 'x', tenantId: 'not-a-scope' }];
-    const saved = { type: 'credentials', ...SCOPE, credentials: { ...CREDS, cookie } };
-    expect(parseChildMessage(saved, SCOPE)).toEqual(saved);
-  });
-
-  it('checks a nested `credentials` key: only the top-level start/credentials payload is opaque', () => {
-    const nested = { ...SCOPE, command: { credentials: { tenantId: T2, channelAccountId: A } } };
-    expect(() => assertIpcScope(nested, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
-    const statusLike = { type: 'status', ...SCOPE, credentials: { tenantId: T2 } };
-    expect(() => assertIpcScope(statusLike, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
-    const deep = { type: 'credentials', ...SCOPE, x: [{ credentials: { channelAccountId: B } }] };
-    expect(() => assertIpcScope(deep, SCOPE)).toThrow(new IpcError('IPC_SCOPE_MISMATCH'));
-  });
-
-  it('never echoes the rejected message', () => {
-    try {
-      parseChildMessage({ type: 'status', ...SCOPE, status, credentials: CREDS }, SCOPE);
-    } catch (err) {
-      const text = `${String(err)} ${JSON.stringify(err)}`;
-      for (const s of SECRETS) expect(text).not.toContain(s);
-      return;
-    }
-    throw new Error('expected an IpcError');
   });
 });

@@ -5,6 +5,9 @@ const T = '0199f000-0000-7000-8000-000000000001';
 const A = '0199f000-0000-7000-8000-0000000000a1';
 const B = '0199f000-0000-7000-8000-0000000000b2';
 const DEV = { NODE_ENV: 'development' };
+/** Production needs a Redis host; every production case below names one. */
+const R = { REDIS_HOST: 'redis.internal' };
+const DEV_REDIS = { host: 'redis', port: 6379, db: 0, password: null };
 
 function configError(env: Record<string, string | undefined>): GatewayConfigError {
   try {
@@ -17,23 +20,25 @@ function configError(env: Record<string, string | undefined>): GatewayConfigErro
 }
 
 describe('loadGatewayConfig', () => {
-  it('defaults to production with no accounts and no session files', () => {
-    expect(loadGatewayConfig({})).toEqual({
+  it('defaults to production with no accounts, no session files and no dev HTTP', () => {
+    expect(loadGatewayConfig(R)).toEqual({
       nodeEnv: 'production',
       logLevel: 'info',
       accounts: [],
       dataDir: null,
       credentialsKeyFile: null,
+      redis: { ...DEV_REDIS, host: 'redis.internal' },
+      devHttp: null,
     });
-    expect(loadGatewayConfig({ NODE_ENV: '' }).nodeEnv).toBe('production');
+    expect(loadGatewayConfig({ ...R, NODE_ENV: '' }).nodeEnv).toBe('production');
   });
 
   it('trims NODE_ENV and, as the API, refuses a whitespace-only one instead of production', () => {
     expect(loadGatewayConfig({ NODE_ENV: ' development\n' }).nodeEnv).toBe('development');
     expect(loadGatewayConfig({ NODE_ENV: '\ttest ' }).nodeEnv).toBe('test');
-    expect(loadGatewayConfig({ NODE_ENV: ' production ' }).nodeEnv).toBe('production');
+    expect(loadGatewayConfig({ ...R, NODE_ENV: ' production ' }).nodeEnv).toBe('production');
     for (const NODE_ENV of [' ', '\t\n']) {
-      expect(Object.keys(configError({ NODE_ENV }).reasons)).toEqual(['NODE_ENV']);
+      expect(Object.keys(configError({ ...R, NODE_ENV }).reasons)).toEqual(['NODE_ENV']);
     }
   });
 
@@ -60,6 +65,8 @@ describe('loadGatewayConfig', () => {
       ],
       dataDir: '/data',
       credentialsKeyFile: null,
+      redis: DEV_REDIS,
+      devHttp: null,
     });
     expect(Object.isFrozen(config)).toBe(true);
     expect(Object.isFrozen(config.accounts)).toBe(true);
@@ -148,20 +155,23 @@ describe('loadGatewayConfig', () => {
     const accounts = JSON.stringify([{ tenantId: T, channelAccountId: A }]);
     for (const NODE_ENV of [undefined, '', 'production']) {
       const err = configError({
+        ...R,
         NODE_ENV,
         ZALO_ACCOUNTS: accounts,
         ZALO_DATA_DIR: '/data',
         ZALO_CREDENTIALS_KEY_FILE: '/run/secrets/zalo_credentials_key',
+        ZALO_DEV_HTTP: 'true',
       });
       expect(Object.keys(err.reasons)).toEqual([
         'ZALO_ACCOUNTS',
         'ZALO_DATA_DIR',
         'ZALO_CREDENTIALS_KEY_FILE',
+        'ZALO_DEV_HTTP',
       ]);
     }
     // A blank value is unset, as in development: a `${ZALO_DATA_DIR:-}` passthrough starts.
     const blanks = { ZALO_ACCOUNTS: '', ZALO_DATA_DIR: ' ', ZALO_COOKIE: '' };
-    expect(loadGatewayConfig({ NODE_ENV: 'production', ...blanks })).toMatchObject({
+    expect(loadGatewayConfig({ ...R, NODE_ENV: 'production', ...blanks })).toMatchObject({
       accounts: [],
       dataDir: null,
     });
@@ -170,6 +180,7 @@ describe('loadGatewayConfig', () => {
 
   it('lists every invalid variable at once, by name only', () => {
     const err = configError({
+      ...R,
       NODE_ENV: 'staging-0901234567',
       LOG_LEVEL: 'verbose-0901234567',
       ZALO_DATA_DIR: 'relative/0901234567',
@@ -183,5 +194,50 @@ describe('loadGatewayConfig', () => {
     expect(configError({ ...DEV, ZALO_DATA_DIR: 'relative/0901234567' }).message).not.toContain(
       '0901234567',
     );
+  });
+
+  it('serves the dev QR page only when asked, inside the container on 0.0.0.0:58080', () => {
+    expect(loadGatewayConfig({ ...DEV, ZALO_DEV_HTTP: ' true ' }).devHttp).toEqual({
+      host: '0.0.0.0',
+      port: 58080,
+    });
+    expect(loadGatewayConfig({ ...DEV, ZALO_DEV_HTTP: 'false' }).devHttp).toBeNull();
+    expect(loadGatewayConfig({ NODE_ENV: 'test' }).devHttp).toBeNull();
+    for (const ZALO_DEV_HTTP of ['1', 'yes', 'TRUE', '127.0.0.1:58080']) {
+      expect(Object.keys(configError({ ...DEV, ZALO_DEV_HTTP }).reasons)).toEqual([
+        'ZALO_DEV_HTTP',
+      ]);
+    }
+  });
+
+  it('reads Redis as the API does, with a dev default host and a required production one', () => {
+    const env = { ...DEV, REDIS_HOST: ' valkey ', REDIS_PORT: '6380', REDIS_DB: '15' };
+    const redis = loadGatewayConfig({ ...env, REDIS_PASSWORD: 'PASS-SENTINEL' }).redis;
+    expect(redis).toMatchObject({ host: 'valkey', port: 6380, db: 15 });
+    expect(redis.password?.()).toBe('PASS-SENTINEL');
+    expect(JSON.stringify(redis)).not.toContain('PASS-SENTINEL');
+    expect(loadGatewayConfig({ ...DEV, REDIS_PASSWORD: '' }).redis.password).toBeNull();
+    expect(loadGatewayConfig({ ...R, REDIS_TLS: 'false' }).redis.host).toBe('redis.internal');
+    for (const NODE_ENV of [undefined, 'production']) {
+      expect(configError({ NODE_ENV, REDIS_HOST: ' ' }).reasons).toEqual({
+        REDIS_HOST: 'required in production',
+      });
+    }
+  });
+
+  it.each([
+    ['REDIS_PORT', '0'],
+    ['REDIS_PORT', '65536'],
+    ['REDIS_PORT', '6e3'],
+    ['REDIS_PORT', '-1'],
+    ['REDIS_DB', '16'],
+    ['REDIS_DB', '0x1'],
+    ['REDIS_USERNAME', 'zalo-user-7'],
+    ['REDIS_TLS', 'true'],
+    ['REDIS_TLS_CA_FILE', '/run/secrets/ca.pem'],
+  ])('refuses %s=%s instead of ignoring it, without echoing it', (name, raw) => {
+    const err = configError({ ...DEV, [name]: raw });
+    expect(Object.keys(err.reasons)).toEqual([name]);
+    expect(err.message).not.toContain(raw);
   });
 });

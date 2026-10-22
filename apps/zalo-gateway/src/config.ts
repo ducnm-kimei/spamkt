@@ -1,7 +1,12 @@
 // The only gateway module reading process.env. Blank = unset. ZALO_ACCOUNTS (scope only),
 // ZALO_DATA_DIR and ZALO_CREDENTIALS_KEY_FILE (path of the dev credential key, a Compose secret; the
 // key itself never travels through the environment) are development only (production: DB, S2);
-// other ZALO_* variables are rejected. Errors name variables, never values.
+// ZALO_DEV_HTTP (true | false, default false) is development only too: the dev QR page listens on
+// DEV_HTTP inside the container (Compose publishes it on 127.0.0.1 only). Other ZALO_* variables
+// are rejected. REDIS_HOST (dev/test default redis; required in production), REDIS_PORT (default
+// 6379), REDIS_DB (0-15, default 0), REDIS_PASSWORD (optional, kept as a function) as the API reads
+// them; REDIS_USERNAME, REDIS_TLS=true and REDIS_TLS_CA_FILE are not supported yet and refused, never
+// ignored (a plaintext connection where TLS was asked). Errors name variables, never values.
 import { isAbsolute, normalize } from 'node:path';
 import { type LogLevel, LOG_LEVELS } from '@spamkt/logger';
 import { z } from 'zod';
@@ -31,10 +36,29 @@ export interface GatewayConfig {
   readonly dataDir: string | null;
   /** Absolute path of the credential key file; null: no key, so no credential is saved or loaded. */
   readonly credentialsKeyFile: string | null;
+  readonly redis: GatewayRedisConfig;
+  /** The development QR page's listener; null: off (always in production). */
+  readonly devHttp: typeof DEV_HTTP | null;
 }
 
+export interface GatewayRedisConfig {
+  readonly host: string;
+  readonly port: number;
+  readonly db: number;
+  /** A function, so that logging the config never prints it; null: no AUTH. */
+  readonly password: (() => string) | null;
+}
+
+/** Inside the dev container only; the host side is Compose's 127.0.0.1 port mapping. */
+export const DEV_HTTP = Object.freeze({ host: '0.0.0.0', port: 58080 });
+
 const KEY_FILE = 'ZALO_CREDENTIALS_KEY_FILE';
-const KNOWN = new Set(['ZALO_ACCOUNTS', 'ZALO_DATA_DIR', KEY_FILE]);
+const KNOWN = new Set(['ZALO_ACCOUNTS', 'ZALO_DATA_DIR', KEY_FILE, 'ZALO_DEV_HTTP']);
+/** Digits only (no sign, exponent, hex or fraction), within [min, max]; else undefined. */
+const intIn = (v: string, min: number, max: number): number | undefined => {
+  const n = /^\d{1,5}$/.test(v) ? Number(v) : NaN;
+  return n >= min && n <= max ? n : undefined;
+};
 export class GatewayConfigError extends Error {
   override readonly name = 'GatewayConfigError';
   readonly code = 'CONFIG_INVALID';
@@ -80,6 +104,7 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
   let accounts: GatewayAccount[] = [];
   let dataDir: string | null = null;
   let credentialsKeyFile: string | null = null;
+  let devHttp: typeof DEV_HTTP | null = null;
   if (nodeEnv === 'production') {
     for (const name of KNOWN) {
       if (value(env[name]) !== undefined)
@@ -98,8 +123,12 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     const keyFile = value(env[KEY_FILE]);
     credentialsKeyFile = keyFile === undefined ? null : normalize(keyFile);
     if (keyFile !== undefined && !isAbsolute(keyFile)) reasons[KEY_FILE] = 'not an absolute path';
+    const http = value(env.ZALO_DEV_HTTP) ?? 'false';
+    devHttp = http === 'true' ? DEV_HTTP : null;
+    if (http !== 'true' && http !== 'false') reasons.ZALO_DEV_HTTP = 'not true or false';
   }
 
+  const redis = readRedis(env, nodeEnv, reasons);
   if (Object.keys(reasons).length > 0) throw new GatewayConfigError(reasons);
   return Object.freeze({
     nodeEnv,
@@ -107,5 +136,30 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     accounts: Object.freeze(accounts),
     dataDir,
     credentialsKeyFile,
+    redis,
+    devHttp,
+  });
+}
+
+/** The Redis connection (event stream, quota store); adds to `reasons` what it refuses. */
+function readRedis(env: Env, nodeEnv: NodeEnv, reasons: Record<string, string>) {
+  const host = value(env.REDIS_HOST) ?? (nodeEnv === 'production' ? undefined : 'redis');
+  if (host === undefined) reasons.REDIS_HOST = 'required in production';
+  const port = intIn(value(env.REDIS_PORT) ?? '6379', 1, 65_535);
+  if (port === undefined) reasons.REDIS_PORT = 'not a port';
+  const db = intIn(value(env.REDIS_DB) ?? '0', 0, 15);
+  if (db === undefined) reasons.REDIS_DB = 'not a database number 0-15';
+  for (const name of ['REDIS_USERNAME', 'REDIS_TLS', 'REDIS_TLS_CA_FILE']) {
+    const set = value(env[name]);
+    if (set !== undefined && !(name === 'REDIS_TLS' && set === 'false')) {
+      reasons[name] = 'not supported by the gateway yet';
+    }
+  }
+  const password = env.REDIS_PASSWORD === '' ? undefined : env.REDIS_PASSWORD; // verbatim, as the API
+  return Object.freeze({
+    host: host ?? '',
+    port: port ?? 0,
+    db: db ?? 0,
+    password: password === undefined ? null : () => password,
   });
 }

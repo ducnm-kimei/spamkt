@@ -1,0 +1,465 @@
+// Session IPC contracts: account scope at every depth, credentials only in their own messages,
+// bounded and expiring QR codes, validated quota snapshots, and request/reply correlation. A
+// rejection never echoes the message (credentials, QR images, message text).
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { MAX_RESTORED_STARTS } from '../channel/send-limits.js';
+import type { ZaloCredentials } from './credentials-schema.js';
+import {
+  assertIpcScope,
+  IpcError,
+  MAX_PENDING_REQUESTS,
+  MAX_QR_IMAGE_CHARS,
+  MAX_QR_TTL_MS,
+  parseChildMessage,
+  parseSupervisorMessage,
+  PendingRequests,
+} from './ipc.js';
+
+const T = '0199f000-0000-7000-8000-000000000001';
+const T2 = '0199f000-0000-7000-8000-000000000002';
+const A = '0199f000-0000-7000-8000-0000000000a1';
+const B = '0199f000-0000-7000-8000-0000000000b2';
+const SCOPE = { tenantId: T, channelAccountId: A };
+const CREDS: ZaloCredentials = {
+  imei: 'IMEI-SENTINEL',
+  userAgent: 'Mozilla/5.0 test',
+  cookie: [{ key: 'zpw_sek', value: 'COOKIE-SENTINEL', domain: 'chat.zalo.me' }],
+};
+const SECRETS = ['IMEI-SENTINEL', 'COOKIE-SENTINEL', 'zpw_sek'];
+const REQ = '0199f000-0000-7000-8000-0000000000e5';
+const EXT = '0199f000-0000-7000-8000-0000000000d4';
+const COMMAND = {
+  ...SCOPE,
+  externalMessageId: EXT,
+  origin: 'staff',
+  priority: 'manual',
+  threadType: 'user',
+  threadId: '123',
+  content: { type: 'text', text: 'Chào chị' },
+  quoteMsgId: null,
+};
+const QUOTA = { sends: [1_760_000_000_000], bulk: [], lookups: [1_760_000_000_001] };
+const PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const NOW = Date.parse('2026-10-20T03:00:00.000Z');
+const inMs = (ms: number) => new Date(NOW + ms).toISOString();
+const sent = (externalMessageId = EXT) => ({
+  status: 'sent',
+  ...SCOPE,
+  externalMessageId,
+  externalEventId: '9001',
+  cliMsgId: null,
+  sentAt: inMs(0),
+});
+
+/** The IpcError `fn` throws; its text never holds any of `secrets`. */
+function ipcError(fn: () => unknown, secrets: readonly string[] = []): IpcError {
+  try {
+    fn();
+  } catch (err) {
+    expect(err).toBeInstanceOf(IpcError);
+    const text = `${String(err)} ${JSON.stringify(err)} ${(err as Error).stack}`;
+    for (const s of secrets) expect(text).not.toContain(s);
+    return err as IpcError;
+  }
+  throw new Error('expected an IpcError');
+}
+
+describe('session IPC', () => {
+  const AT = inMs(0);
+  const status = {
+    ...SCOPE,
+    state: 'connected',
+    selfUid: null,
+    reason: null,
+    closeCode: null,
+    lastProbeAt: AT,
+    at: AT,
+  };
+  const account = { ...SCOPE, kind: 'zalo_personal' };
+
+  it('passes credentials and the quota snapshot to the child in the start message', () => {
+    const start = { type: 'start', ...SCOPE, account, credentials: CREDS, quota: null };
+    expect(parseSupervisorMessage(start, SCOPE)).toEqual(start);
+    const qr = { type: 'start', ...SCOPE, account, credentials: null, quota: QUOTA };
+    expect(parseSupervisorMessage(qr, SCOPE)).toEqual(qr);
+  });
+
+  it('accepts status, credentials and stop messages of the expected account', () => {
+    expect(parseChildMessage({ type: 'status', ...SCOPE, status }, SCOPE).type).toBe('status');
+    const saved = { type: 'credentials', ...SCOPE, credentials: CREDS };
+    expect(parseChildMessage(saved, SCOPE)).toEqual(saved);
+    expect(parseSupervisorMessage({ type: 'stop', ...SCOPE }, SCOPE).type).toBe('stop');
+  });
+
+  it('keeps a connected status without a probe answer (shared contract, owner 20/10)', () => {
+    const unprobed = { type: 'status', ...SCOPE, status: { ...status, lastProbeAt: null } };
+    expect(parseChildMessage(unprobed, SCOPE)).toMatchObject({ status: { lastProbeAt: null } });
+  });
+
+  it.each([
+    ['credentials on a status message', { type: 'status', ...SCOPE, status, credentials: CREDS }],
+    [
+      'credentials with extra keys',
+      { type: 'credentials', ...SCOPE, credentials: { ...CREDS, x: 1 } },
+    ],
+    ['an unknown type', { type: 'eval', ...SCOPE }],
+    ['no scope', { type: 'status', status }],
+    ['a string', 'COOKIE-SENTINEL'],
+  ])('rejects %s from a child', (_, raw) => {
+    expect(ipcError(() => parseChildMessage(raw, SCOPE), SECRETS).code).toBe('IPC_INVALID');
+  });
+
+  it.each(['taken_over', 'blocked'])(
+    'never loses a %s alert over extra status keys: they are stripped, the state kept',
+    (state) => {
+      const event = {
+        ...status,
+        state,
+        type: 'status',
+        cookie: 'COOKIE-SENTINEL',
+        extra: { x: 1 },
+      };
+      const msg = parseChildMessage({ type: 'status', ...SCOPE, status: event }, SCOPE);
+      expect(msg).toEqual({ type: 'status', ...SCOPE, status: { ...status, state } });
+      expect(JSON.stringify(msg)).not.toContain('COOKIE-SENTINEL');
+    },
+  );
+
+  it.each([
+    ['envelope', { type: 'status', ...SCOPE, tenantId: T2, status }],
+    ['status', { type: 'status', ...SCOPE, status: { ...status, channelAccountId: B } }],
+    ['credentials', { type: 'credentials', tenantId: T, channelAccountId: B, credentials: CREDS }],
+  ])('rejects another account in the %s scope', (_, raw) => {
+    expect(ipcError(() => parseChildMessage(raw, SCOPE), SECRETS).code).toBe('IPC_SCOPE_MISMATCH');
+  });
+
+  it('matches scopes whatever their UUID case, and passes them on lowercased', () => {
+    const upper = { tenantId: T.toUpperCase(), channelAccountId: A.toUpperCase() };
+    const saved = { type: 'credentials', ...upper, credentials: CREDS };
+    expect(parseChildMessage(saved, SCOPE)).toEqual({ ...saved, ...SCOPE });
+    const msg = parseChildMessage(
+      { type: 'status', ...SCOPE, status: { ...status, ...upper } },
+      upper,
+    );
+    expect(msg).toMatchObject({ ...SCOPE, status: SCOPE });
+    const start = {
+      type: 'start',
+      ...SCOPE,
+      account: { ...account, ...upper },
+      credentials: null,
+      quota: null,
+    };
+    expect(parseSupervisorMessage(start, upper)).toEqual({ ...start, account });
+  });
+
+  it('rejects a start for a kind the gateway does not run', () => {
+    const start = {
+      type: 'start',
+      ...SCOPE,
+      account: { ...account, kind: 'zalo_oa' },
+      credentials: null,
+      quota: null,
+    };
+    expect(ipcError(() => parseSupervisorMessage(start, SCOPE)).code).toBe('IPC_INVALID');
+  });
+
+  it("rejects a start or send for another tenant's account", () => {
+    const start = {
+      type: 'start',
+      ...SCOPE,
+      account: { ...account, tenantId: T2 },
+      credentials: null,
+      quota: null,
+    };
+    expect(ipcError(() => parseSupervisorMessage(start, SCOPE)).code).toBe('IPC_SCOPE_MISMATCH');
+    const send = { type: 'send', ...SCOPE, requestId: REQ, command: { ...COMMAND, tenantId: T2 } };
+    const err = ipcError(() => parseSupervisorMessage(send, SCOPE), ['Chào chị']);
+    expect(err.code).toBe('IPC_SCOPE_MISMATCH');
+    const own = { ...send, command: COMMAND };
+    expect(parseSupervisorMessage(own, SCOPE).type).toBe('send');
+  });
+
+  it('checks tenantId and channelAccountId at every depth, and lowercases them', () => {
+    const deep = (tenantId: string, channelAccountId = A) => ({
+      ...SCOPE,
+      command: { ...SCOPE, media: [{ ref: { tenantId, channelAccountId, href: 'x' } }] },
+    });
+    expect(ipcError(() => assertIpcScope(deep(T2), SCOPE)).code).toBe('IPC_SCOPE_MISMATCH');
+    expect(ipcError(() => assertIpcScope(deep(T, B), SCOPE)).code).toBe('IPC_SCOPE_MISMATCH');
+    const lone = { ...SCOPE, items: [[{ tenantId: T2 }]] }; // one key alone is checked too
+    expect(ipcError(() => assertIpcScope(lone, SCOPE)).code).toBe('IPC_SCOPE_MISMATCH');
+    ipcError(() => assertIpcScope({ ...SCOPE, x: { tenantId: 1 } }, SCOPE));
+    const ok = deep(T.toUpperCase(), A.toUpperCase());
+    assertIpcScope(ok, SCOPE);
+    expect(ok.command.media[0]?.ref).toMatchObject(SCOPE);
+  });
+
+  it('treats credentials as opaque zca data, not a scope', () => {
+    const cookie = [{ key: 'tenantId', value: 'x', tenantId: 'not-a-scope' }];
+    const saved = { type: 'credentials', ...SCOPE, credentials: { ...CREDS, cookie } };
+    expect(parseChildMessage(saved, SCOPE)).toEqual(saved);
+  });
+
+  it('checks a nested `credentials` key: only the top-level start/credentials payload is opaque', () => {
+    const nested = { ...SCOPE, command: { credentials: { tenantId: T2, channelAccountId: A } } };
+    expect(ipcError(() => assertIpcScope(nested, SCOPE)).code).toBe('IPC_SCOPE_MISMATCH');
+    const statusLike = { type: 'status', ...SCOPE, credentials: { tenantId: T2 } };
+    expect(ipcError(() => assertIpcScope(statusLike, SCOPE)).code).toBe('IPC_SCOPE_MISMATCH');
+    const deep = { type: 'credentials', ...SCOPE, x: [{ credentials: { channelAccountId: B } }] };
+    expect(ipcError(() => assertIpcScope(deep, SCOPE)).code).toBe('IPC_SCOPE_MISMATCH');
+  });
+});
+
+describe('QR messages', () => {
+  const qr = (image = PNG, expiresAt = inMs(60_000)) => ({
+    type: 'qr',
+    ...SCOPE,
+    image,
+    expiresAt,
+  });
+
+  it('accepts a PNG QR that is still valid, and its end', () => {
+    expect(parseChildMessage(qr(), SCOPE, NOW)).toEqual(qr());
+    expect(parseChildMessage(qr(PNG, inMs(MAX_QR_TTL_MS)), SCOPE, NOW).type).toBe('qr');
+    for (const reason of ['expired', 'scanned', 'declined']) {
+      const cleared = { type: 'qr_cleared', ...SCOPE, reason };
+      expect(parseChildMessage(cleared, SCOPE, NOW)).toEqual(cleared);
+    }
+  });
+
+  it.each([
+    ['over the size bound', PNG + 'A'.repeat(MAX_QR_IMAGE_CHARS)],
+    ['not a PNG', Buffer.from('<svg>QR-SENTINEL</svg>').toString('base64')],
+    ['not base64', `${PNG}<script>QR-SENTINEL</script>`],
+    ['a data URL', `data:image/png;base64,${PNG}`],
+    ['empty', ''],
+  ])('rejects an image %s without echoing it', (_, image) => {
+    const err = ipcError(() => parseChildMessage(qr(image), SCOPE, NOW), [PNG, 'QR-SENTINEL']);
+    expect(err.code).toBe('IPC_INVALID');
+  });
+
+  it.each([
+    ['already expired', inMs(0)],
+    ['expired long ago', inMs(-60_000)],
+    ['valid for longer than the bound', inMs(MAX_QR_TTL_MS + 1)],
+  ])('rejects a QR %s without echoing it', (_, expiresAt) => {
+    const err = ipcError(() => parseChildMessage(qr(PNG, expiresAt), SCOPE, NOW), [PNG]);
+    expect(err.code).toBe('IPC_QR_EXPIRED');
+  });
+
+  it("rejects another account's QR, an unreadable expiry, an unknown end and extra keys", () => {
+    const other = { ...qr(), channelAccountId: B };
+    const err = ipcError(() => parseChildMessage(other, SCOPE, NOW), [PNG]);
+    expect(err.code).toBe('IPC_SCOPE_MISMATCH');
+    expect(ipcError(() => parseChildMessage(qr(PNG, 'soon'), SCOPE, NOW)).code).toBe('IPC_INVALID');
+    const cleared = { type: 'qr_cleared', ...SCOPE, reason: 'stolen' };
+    expect(ipcError(() => parseChildMessage(cleared, SCOPE, NOW)).code).toBe('IPC_INVALID');
+    const extra = { ...qr(), credentials: CREDS };
+    expect(ipcError(() => parseChildMessage(extra, SCOPE, NOW), SECRETS).code).toBe('IPC_INVALID');
+  });
+});
+
+describe('quota messages', () => {
+  const start = (quota: unknown) => ({
+    type: 'start',
+    ...SCOPE,
+    account: { ...SCOPE, kind: 'zalo_personal' },
+    credentials: null,
+    quota,
+  });
+  const request = { type: 'quota_request', ...SCOPE, requestId: REQ, kind: 'send', at: NOW };
+  const ack = { type: 'quota_ack', ...SCOPE, requestId: REQ, kind: 'send', outcome: 'recorded' };
+
+  it('restores a well-formed snapshot on start', () => {
+    expect(parseSupervisorMessage(start(QUOTA), SCOPE)).toMatchObject({ quota: QUOTA });
+    const longest = Array.from({ length: MAX_RESTORED_STARTS }, (_, i) => i);
+    const full = { sends: longest, bulk: [], lookups: [] };
+    expect(parseSupervisorMessage(start(full), SCOPE)).toMatchObject({ quota: full });
+  });
+
+  it.each([
+    ['a missing quota', undefined],
+    ['a missing list', { sends: [], bulk: [] }],
+    ['an unknown list', { ...QUOTA, campaign: [] }],
+    ['a negative start', { ...QUOTA, sends: [-1] }],
+    ['a fractional start', { ...QUOTA, sends: [1.5] }],
+    ['an unsafe integer', { ...QUOTA, sends: [2 ** 53] }],
+    ['a string start', { ...QUOTA, lookups: ['1760000000000'] }],
+    ['a list over MAX_RESTORED_STARTS', { ...QUOTA, bulk: Array(MAX_RESTORED_STARTS + 1).fill(1) }],
+    ['a list that is not an array', { ...QUOTA, sends: {} }],
+  ])('rejects a start with %s', (_, quota) => {
+    expect(ipcError(() => parseSupervisorMessage(start(quota), SCOPE)).code).toBe('IPC_INVALID');
+  });
+
+  it('carries a reservation request and its acknowledgement', () => {
+    for (const kind of ['send', 'bulk', 'lookup']) {
+      expect(parseChildMessage({ ...request, kind }, SCOPE)).toEqual({ ...request, kind });
+    }
+    for (const outcome of ['recorded', 'unavailable']) {
+      expect(parseSupervisorMessage({ ...ack, outcome }, SCOPE)).toEqual({ ...ack, outcome });
+    }
+  });
+
+  it.each([
+    ['an unknown kind', { kind: 'broadcast' }],
+    ['a negative time', { at: -1 }],
+    ['a fractional time', { at: NOW + 0.5 }],
+    ['no requestId', { requestId: undefined }],
+    ['a non-UUID requestId', { requestId: '1' }],
+  ])('rejects a quota request with %s', (_, patch) => {
+    const raw = { ...request, ...patch };
+    expect(ipcError(() => parseChildMessage(raw, SCOPE)).code).toBe('IPC_INVALID');
+  });
+
+  it('rejects an acknowledgement with an unknown outcome or for another account', () => {
+    const maybe = { ...ack, outcome: 'maybe' };
+    expect(ipcError(() => parseSupervisorMessage(maybe, SCOPE)).code).toBe('IPC_INVALID');
+    const other = { ...ack, tenantId: T2 };
+    expect(ipcError(() => parseSupervisorMessage(other, SCOPE)).code).toBe('IPC_SCOPE_MISMATCH');
+    const otherRequest = { ...request, channelAccountId: B };
+    const err = ipcError(() => parseChildMessage(otherRequest, SCOPE));
+    expect(err.code).toBe('IPC_SCOPE_MISMATCH');
+  });
+});
+
+describe('request correlation', () => {
+  const result = (externalMessageId = EXT, requestId = REQ) => ({
+    type: 'send_result',
+    ...SCOPE,
+    requestId,
+    result: sent(externalMessageId),
+  });
+  const sendResult = (raw: unknown) => {
+    const message = parseChildMessage(raw, SCOPE);
+    if (message.type !== 'send_result') throw new Error('expected a send_result');
+    return message;
+  };
+  const quotaAck = (raw: Record<string, unknown>) => {
+    const ack = { type: 'quota_ack', ...SCOPE, requestId: REQ, kind: 'send', outcome: 'recorded' };
+    const message = parseSupervisorMessage({ ...ack, ...raw }, SCOPE);
+    if (message.type !== 'quota_ack') throw new Error('expected a quota_ack');
+    return message;
+  };
+
+  it('requires a requestId on a send and its result, lowercased like a scope', () => {
+    const send = { type: 'send', ...SCOPE, requestId: REQ.toUpperCase(), command: COMMAND };
+    expect(parseSupervisorMessage(send, SCOPE)).toMatchObject({ requestId: REQ });
+    const bare = { ...send, requestId: undefined };
+    const err = ipcError(() => parseSupervisorMessage(bare, SCOPE), ['Chào chị']);
+    expect(err.code).toBe('IPC_INVALID');
+    expect(ipcError(() => parseChildMessage({ ...result(), requestId: 7 }, SCOPE)).code).toBe(
+      'IPC_INVALID',
+    );
+  });
+
+  it('rejects a result whose nested scope is not the envelope scope', () => {
+    const nested = { ...result(), result: { ...sent(), channelAccountId: B } };
+    expect(ipcError(() => parseChildMessage(nested, SCOPE)).code).toBe('IPC_SCOPE_MISMATCH');
+    const envelope = { ...result(), tenantId: T2 };
+    expect(ipcError(() => parseChildMessage(envelope, SCOPE)).code).toBe('IPC_SCOPE_MISMATCH');
+  });
+
+  it('opens fresh, unique, lowercase ids and refuses an id already open', () => {
+    const pending = new PendingRequests();
+    const ids = new Set(
+      Array.from({ length: 100 }, () => pending.open({ type: 'quota_ack', kind: 'send' })),
+    );
+    expect(ids.size).toBe(100);
+    for (const id of ids) expect(id).toBe(id.toLowerCase());
+    pending.open({ type: 'send_result', externalMessageId: EXT }, REQ);
+    const again = () =>
+      pending.open({ type: 'send_result', externalMessageId: EXT }, REQ.toUpperCase());
+    expect(ipcError(again).code).toBe('IPC_DUPLICATE_REQUEST');
+  });
+
+  it('settles a send only with its own result, and only once', () => {
+    const pending = new PendingRequests();
+    pending.open({ type: 'send_result', externalMessageId: EXT }, REQ);
+    const unknownId = '0199f000-0000-7000-8000-0000000000f6';
+    const otherRow = '0199f000-0000-7000-8000-0000000000f7';
+    for (const reply of [sendResult(result(EXT, unknownId)), sendResult(result(otherRow))]) {
+      expect(ipcError(() => pending.settle(reply)).code).toBe('IPC_UNCORRELATED');
+    }
+    expect(ipcError(() => pending.settle(quotaAck({}))).code).toBe('IPC_UNCORRELATED');
+    expect(pending.size).toBe(1); // still open: the real result may still come
+    pending.settle(sendResult(result()));
+    expect(pending.size).toBe(0);
+    const replay = sendResult(result());
+    expect(ipcError(() => pending.settle(replay)).code).toBe('IPC_UNCORRELATED');
+  });
+
+  it('settles a quota request only with an acknowledgement of its kind; dropped takes none', () => {
+    const pending = new PendingRequests();
+    const id = pending.open({ type: 'quota_ack', kind: 'lookup' });
+    const wrongKind = quotaAck({ requestId: id, kind: 'send' });
+    expect(ipcError(() => pending.settle(wrongKind)).code).toBe('IPC_UNCORRELATED');
+    pending.settle(quotaAck({ requestId: id, kind: 'lookup', outcome: 'unavailable' }));
+    const late = pending.open({ type: 'quota_ack', kind: 'send' });
+    expect(pending.drop(late.toUpperCase())).toBe(true);
+    const lateAck = quotaAck({ requestId: late });
+    expect(ipcError(() => pending.settle(lateAck)).code).toBe('IPC_UNCORRELATED');
+    expect(pending.drop(late)).toBe(false);
+  });
+
+  it('bounds the requests open at once', () => {
+    const pending = new PendingRequests();
+    for (let i = 0; i < MAX_PENDING_REQUESTS; i++)
+      pending.open({ type: 'quota_ack', kind: 'send' });
+    const over = () => pending.open({ type: 'quota_ack', kind: 'send' });
+    expect(ipcError(over).code).toBe('IPC_TOO_MANY_PENDING');
+  });
+});
+
+describe('malformed messages', () => {
+  const deep: Record<string, unknown> = {};
+  let node = deep;
+  for (let i = 0; i < 5_000; i++) {
+    const next: Record<string, unknown> = {};
+    node.x = next;
+    node = next;
+  }
+
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['a number', 42],
+    ['an array', [{ type: 'status' }]],
+    ['a type that is not a string', { type: { toString: 1 }, ...SCOPE }],
+    ['a __proto__ key', JSON.parse(`{"type":"stop","tenantId":"${T}","__proto__":{"x":1}}`)],
+    ['a deeply nested value', { type: 'quota_request', ...SCOPE, requestId: REQ, kind: deep }],
+    ['a huge string', { type: 'qr_cleared', ...SCOPE, reason: 'x'.repeat(1_000_000) }],
+  ])('rejects %s with an IpcError, never another exception', (_, raw) => {
+    ipcError(() => parseChildMessage(raw, SCOPE));
+    ipcError(() => parseSupervisorMessage(raw, SCOPE));
+  });
+});
+
+describe('IPC module graph', () => {
+  it('never pulls filesystem storage (node:fs, the credential store) into the IPC', () => {
+    const src = join(dirname(fileURLToPath(import.meta.url)), '..');
+    const seen = new Set<string>();
+    const specifiers: string[] = [];
+    const walk = (file: string) => {
+      if (seen.has(file)) return;
+      seen.add(file);
+      for (const [, spec = ''] of readFileSync(file, 'utf8').matchAll(
+        /^(?:import|export)\b[^;]*?from '([^']+)'/gm,
+      )) {
+        specifiers.push(spec);
+        if (spec.startsWith('.')) walk(join(dirname(file), spec.replace(/\.js$/, '.ts')));
+      }
+    };
+    walk(join(src, 'session/ipc.ts'));
+    expect([...seen].map((f) => f.slice(src.length + 1)).sort()).toEqual([
+      'channel/send-limits.ts',
+      'config.ts',
+      'session/credentials-schema.ts',
+      'session/ipc.ts',
+    ]);
+    expect(specifiers.filter((s) => s.startsWith('node:fs'))).toEqual([]);
+  });
+});
