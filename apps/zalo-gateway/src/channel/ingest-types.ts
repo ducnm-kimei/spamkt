@@ -43,6 +43,7 @@ export const STALL_MARGIN_MS = 10_000;
 
 export type IngressErrorCode =
   | 'unknown_listener' // a caller bug: that call only, nothing written
+  | 'invalid_send' // a malformed send notification: that call only (do not send)
   | 'scope_mismatch' // a send notification for another account: that call only (do not send)
   | 'ingest_overloaded' // the command queue (pending barriers included) is full: sticky
   | 'ingest_stalled'; // queued commands made no progress for stallTimeoutMs: sticky

@@ -1360,3 +1360,44 @@ describe('auxiliary raw-only events (S0-10g6d)', () => {
     expect(t.outcomes()).toEqual(['dead_letter']);
   });
 });
+
+describe('send notification shape (S0-10g6d fix round 2)', () => {
+  it('an upper-case account id still matches its echo as staff (trusted form)', async () => {
+    const t = setup();
+    const upper = { ...pending(), channelAccountId: ACCOUNT.toUpperCase() };
+    await t.ingress.sendStarted(upper);
+    const echo = track(t.ingress.message(raw('7001', { self: true })));
+    await settle();
+    expect(t.correlator.heldCount).toBe(1);
+    await t.ingress.sendCompleted(upper, { externalEventId: '7001', cliMsgId: null });
+    await settle();
+    expect(echo.status).toBe('resolved');
+    const ev = JSON.parse(t.redis.entries[1]!.fields.payload!) as InboundMessage;
+    expect([ev.origin, ev.externalMessageId]).toEqual(['staff', SEND_1]);
+  });
+
+  it('a malformed send rejects that call only (do not send) and never reaches the correlator', async () => {
+    const calls = vi.fn();
+    const t = setup({ correlator: { begin: calls, complete: calls, fail: calls } });
+    const bad: [string, Promise<void>][] = [
+      ['no externalMessageId', t.ingress.sendStarted({ ...pending(), externalMessageId: '' })],
+      ['bad thread type', t.ingress.sendStarted({ ...pending(), threadType: 'x' as never })],
+      ['not an object', t.ingress.sendStarted(null as never)],
+      ['no result ids', t.ingress.sendCompleted(pending(), null as never)],
+      [
+        'ids of the wrong type',
+        t.ingress.sendCompleted(pending(), { externalEventId: 7 as never }),
+      ],
+      ['failed without id', t.ingress.sendFailed({ channelAccountId: ACCOUNT } as never)],
+    ];
+    for (const [, call] of bad) {
+      const err = await call.catch((e: unknown) => e);
+      expect((err as IngressError).code).toBe('invalid_send');
+    }
+    expect(calls).not.toHaveBeenCalled();
+    expect(t.fatal).toEqual([]);
+    expect(t.ingress.queued).toBe(0);
+    await t.ingress.sendFailed(pending()); // the ingress still works
+    expect(calls).toHaveBeenCalledOnce();
+  });
+});

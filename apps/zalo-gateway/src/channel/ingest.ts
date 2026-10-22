@@ -27,7 +27,8 @@
 // • The first durable-write, admission, clock, correlator or overload error is sticky: `onFatal`
 //   once, at once; pending calls reject with it, no completion after it. Returned promises are
 //   observed (ignoring one never raises unhandledRejection). Nothing here logs.
-import type { InboundMessage } from '@spamkt/shared';
+import { sendCommandSchema, type InboundMessage } from '@spamkt/shared';
+import { z } from 'zod';
 import { StallTimer, type Timer } from '../stall.js';
 import {
   positiveInt,
@@ -101,6 +102,23 @@ interface Waiter {
 interface Command extends Waiter {
   next: (self: Waiter) => Promise<boolean>;
 }
+
+// A send notification's identity, checked before queuing; parsing also copies it (unknown keys and
+// the content are dropped). `SentIds`: either id may be null or absent (zca without msgId).
+const SEND = z.object(
+  sendCommandSchema.pick({
+    channelAccountId: true,
+    externalMessageId: true,
+    origin: true,
+    threadType: true,
+    threadId: true,
+  }).shape,
+);
+const SEND_ID = SEND.pick({ channelAccountId: true, externalMessageId: true });
+const SENT_IDS = z.object({
+  externalEventId: z.string().nullish(),
+  cliMsgId: z.string().nullish(),
+});
 
 /** Copied on arrival, so a later mutation by the caller is not stored; uncloneable: as is. */
 function snapshot<T>(value: T): T {
@@ -220,16 +238,17 @@ export class Ingress {
    * they ran and the held echoes they released were issued (acked like any output).
    */
   sendStarted(send: PendingSend): Promise<void> {
-    return this.notify(send, (copy) => this.o.correlator.begin(copy));
+    return this.notify(SEND, send, (copy) => this.o.correlator.begin(copy));
   }
 
   sendCompleted(send: PendingSend, ids: SentIds): Promise<void> {
-    const sent = snapshot(ids);
-    return this.notify(send, (copy) => this.o.correlator.complete(copy, sent));
+    const sent = SENT_IDS.safeParse(ids);
+    if (!sent.success) return observed(Promise.reject(new IngressError('invalid_send')));
+    return this.notify(SEND, send, (copy) => this.o.correlator.complete(copy, sent.data));
   }
 
   sendFailed(send: Pick<PendingSend, 'channelAccountId' | 'externalMessageId'>): Promise<void> {
-    return this.notify(send, (copy) => this.o.correlator.fail(copy));
+    return this.notify(SEND_ID, send, (copy) => this.o.correlator.fail(copy));
   }
 
   /** Run periodically: emits held self messages that can no longer wait. */
@@ -249,16 +268,25 @@ export class Ingress {
     });
   }
 
-  /** Copied on arrival; a send of another account is an adapter bug: rejects, not sticky. */
-  private notify<S extends Pick<PendingSend, 'channelAccountId'>>(
-    send: S,
+  /**
+   * A malformed send (`invalid_send`) or one of another account (`scope_mismatch`) is an adapter bug:
+   * that call rejects (do not send), not sticky, and never reaches the correlator. The account id is
+   * replaced by the trusted scope's form, so the correlator's case-sensitive keys match the echo.
+   */
+  private notify<S extends { channelAccountId: string }>(
+    schema: z.ZodType<S>,
+    send: unknown,
     step: (copy: S) => Correlated<EntryContext>[] | void,
   ): Promise<void> {
-    const copy = snapshot(send);
-    const own = this.o.scope.channelAccountId.toLowerCase();
-    if (typeof copy?.channelAccountId !== 'string' || copy.channelAccountId.toLowerCase() !== own) {
-      return observed(Promise.reject(new IngressError('scope_mismatch')));
+    const parsed = schema.safeParse(send);
+    const own = this.o.scope.channelAccountId;
+    let refused: IngressError | null = null;
+    if (!parsed.success) refused = new IngressError('invalid_send');
+    else if (parsed.data.channelAccountId.toLowerCase() !== own.toLowerCase()) {
+      refused = new IngressError('scope_mismatch');
     }
+    if (refused || !parsed.success) return observed(Promise.reject(refused));
+    const copy = { ...parsed.data, channelAccountId: own };
     return this.control(() => step(copy));
   }
 
