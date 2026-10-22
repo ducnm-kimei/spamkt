@@ -164,6 +164,7 @@ export const loggerModule = (logger: AppLogger): DynamicModule => ({
   global: true,
   providers: [
     { provide: LOGGER, useValue: logger },
+    // Awaited by Nest: the last line's async write completes before the signal is re-raised (#107).
     { provide: 'LOG_FLUSH', useValue: { onApplicationShutdown: () => flushLogs(logger) } },
   ],
   exports: [LOGGER],
