@@ -430,7 +430,7 @@ describe('failures are never retried here', () => {
     expect(channel.quota().sends).toHaveLength(1);
   });
 
-  it('reports a timeout as ambiguous, stalls the lane and fails the rest fast until the call ends', async () => {
+  it('reports a timeout as ambiguous and stalls the lane for good, even after the call ends', async () => {
     const onStall = vi.fn();
     const { channel, fake, advance } = await setup({ onStall });
     let finish!: () => void;
@@ -451,13 +451,16 @@ describe('failures are never retried here', () => {
     await advance(10 * 60_000);
     expect(fake.sendStarts).toHaveLength(1);
     expect(fake.lookups).toBe(0);
+    // Its late settlement reopens nothing: the session is suspect until the child is replaced.
     finish();
     await advance(1);
-    expect(channel.stalled()).toBe(false);
+    expect(channel.stalled()).toBe(true);
     const third = channel.send(command());
-    await advance(10_000);
-    await expect(third).resolves.toMatchObject({ status: 'sent' });
-    expect(fake.sendStarts).toHaveLength(2);
+    await advance(HOUR);
+    await expect(third).resolves.toMatchObject({ error: 'not_connected', retryable: true });
+    await expect(channel.start(account)).rejects.toThrow(/stalled/);
+    expect(fake.sendStarts).toHaveLength(1);
+    expect(onStall).toHaveBeenCalledTimes(1);
   });
 
   it('times out a hung lookup the same way instead of blocking the lane', async () => {
@@ -738,7 +741,7 @@ describe('review round 2: exception safety, scope and result checks', () => {
     expect(fake.sendStarts).toHaveLength(1);
   });
 
-  it('recovers from a stall even when onStall throws', async () => {
+  it('stays stalled when onStall throws, and the late result is ignored', async () => {
     const onStall = vi.fn(() => {
       throw new Error('supervisor down');
     });
@@ -755,10 +758,11 @@ describe('review round 2: exception safety, scope and result checks', () => {
     expect(channel.stalled()).toBe(true);
     finish();
     await advance(1);
-    expect(channel.stalled()).toBe(false);
+    expect(channel.stalled()).toBe(true);
     const next = channel.send(command());
     await advance(10_000);
-    await expect(next).resolves.toMatchObject({ status: 'sent' });
+    await expect(next).resolves.toMatchObject({ error: 'not_connected', retryable: true });
+    expect(fake.sendStarts).toHaveLength(1);
   });
 
   it('takes the longest jitter when the RNG throws, and keeps sending', async () => {
@@ -978,22 +982,10 @@ describe("owner's fix round (20/10)", () => {
     expect(fake.lookups).toBe(0);
   });
 
-  it.each([
-    ['rejects at once', () => Promise.reject(new Error('bad timer'))],
-    [
-      'rejects after a tick',
-      async () => {
-        await null;
-        throw new Error('bad timer');
-      },
-    ],
-    [
-      'throws',
-      () => {
-        throw new Error('bad timer');
-      },
-    ],
-  ])('never calls the provider when the timeout timer %s', async (_, broken) => {
+  it('never calls the provider when the timeout timer throws', async () => {
+    const broken = () => {
+      throw new Error('bad timer');
+    };
     const onStall = vi.fn();
     const reserve = vi.fn();
     const release = vi.fn();
@@ -1016,6 +1008,44 @@ describe("owner's fix round (20/10)", () => {
     await advance(1);
     await expect(next).resolves.toMatchObject({ status: 'sent' });
   });
+
+  // No tick counting (#66): a timer that rejects, however soon, is a timer that fired. The call it
+  // was bounding is ambiguous and the lane is stalled for good, so there is never a second call.
+  it.each([
+    ['at once', () => Promise.reject(new Error('bad timer'))],
+    [
+      'after many ticks',
+      async () => {
+        for (let i = 0; i < 10; i++) await null;
+        throw new Error('bad timer');
+      },
+    ],
+  ])(
+    'treats a call timer that rejects %s as a timeout: unknown, then stalled',
+    async (_, broken) => {
+      const onStall = vi.fn();
+      const { channel, fake, advance, deps } = await setup({ onStall });
+      const sleep = deps.sleep;
+      deps.sleep = (ms, signal) =>
+        ms === DEFAULT_SEND_LIMITS.sendTimeoutMs ? broken() : sleep(ms, signal);
+      fake.behaviour = () => new Promise<SendResult>(() => undefined);
+      const sent = channel.send(command());
+      const queuedBehind = channel.send(command());
+      await advance(1);
+      await expect(sent).resolves.toMatchObject({ error: 'unknown', retryable: false });
+      await expect(queuedBehind).resolves.toMatchObject({
+        error: 'not_connected',
+        retryable: true,
+      });
+      expect(channel.stalled()).toBe(true);
+      expect(onStall).toHaveBeenCalledTimes(1);
+      deps.sleep = sleep;
+      const later = channel.send(command());
+      await advance(HOUR);
+      await expect(later).resolves.toMatchObject({ error: 'not_connected' });
+      expect(fake.sendStarts.length).toBeLessThanOrEqual(1);
+    },
+  );
 
   it('hands the reservation back when the call is refused after it (closed or disconnected)', async () => {
     let finish!: () => void;
@@ -1285,5 +1315,199 @@ describe('with the shared FakeChannel (@spamkt/shared/testing)', () => {
     expect(found).toBe('uid-0901');
     expect(shared.sent).toHaveLength(2);
     expect(channel.quota().sends).toEqual([START, START + DEFAULT_SEND_LIMITS.minGapMs]);
+  });
+});
+
+describe('S0-10g2: startup and provider stalls are terminally safe (#66)', () => {
+  const other = { ...account, channelAccountId: '0190a6b2-0000-7000-8000-000000000009' };
+  const texts = (fake: FakeChannel) =>
+    fake.sendStarts.map((s) => (s.command.content as { text: string }).text);
+
+  describe('start()', () => {
+    it('shares one inner.start between concurrent start() calls for the same scope', async () => {
+      const { channel, fake } = await setup({ start: false });
+      let finish!: () => void;
+      const inner = vi.fn(() => new Promise<void>((r) => (finish = r)));
+      fake.startBehaviour = inner;
+      const first = channel.start(account);
+      const second = channel.start({ ...account });
+      await flush();
+      expect(inner).toHaveBeenCalledTimes(1);
+      finish();
+      await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined]);
+      // Already started: a later start() for the same scope does not start the channel again.
+      await channel.start(account);
+      expect(inner).toHaveBeenCalledTimes(1);
+      await expect(channel.start(other)).rejects.toThrow(/another account/);
+    });
+
+    it('fails every concurrent caller of a failed start, then lets a retry start again', async () => {
+      const { channel, fake, advance } = await setup({ start: false });
+      const inner = vi.fn(() => Promise.reject(new Error('login failed')));
+      fake.startBehaviour = inner;
+      const results = await Promise.allSettled([channel.start(account), channel.start(account)]);
+      expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected']);
+      expect(inner).toHaveBeenCalledTimes(1);
+      await expect(channel.send(command())).resolves.toMatchObject({ error: 'not_connected' });
+      fake.startBehaviour = () => Promise.resolve();
+      await channel.start(account);
+      const sent = channel.send(command());
+      await advance(1);
+      await expect(sent).resolves.toMatchObject({ status: 'sent' });
+    });
+
+    it('refuses a foreign scope while the same-scope start is still in flight', async () => {
+      const { channel, fake } = await setup({ start: false });
+      let finish!: () => void;
+      const inner = vi.fn(() => new Promise<void>((r) => (finish = r)));
+      fake.startBehaviour = inner;
+      const first = channel.start(account);
+      await expect(channel.start(other)).rejects.toThrow(/another account/);
+      const otherTenant = { ...account, tenantId: other.channelAccountId };
+      await expect(channel.start(otherTenant)).rejects.toThrow(/another account/);
+      finish();
+      await first;
+      expect(inner).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('close()', () => {
+    it('stops the inner channel once, refuses later start() and unbinds the account', async () => {
+      const { channel, fake } = await setup();
+      const stop = vi.spyOn(fake, 'stop');
+      const closing = [channel.close(), channel.close()];
+      await expect(Promise.all(closing)).resolves.toEqual([undefined, undefined]);
+      expect(stop).toHaveBeenCalledTimes(1);
+      await expect(channel.start(account)).rejects.toThrow(/closed/);
+      // Unbound: a command for any account is refused (closed), never a send.
+      const foreign = { ...command(), channelAccountId: other.channelAccountId };
+      await expect(channel.send(foreign)).resolves.toMatchObject({
+        error: 'not_connected',
+        retryable: true,
+      });
+      await expect(channel.lookup('0901')).rejects.toMatchObject({ code: 'closed' });
+      expect(fake.sendStarts).toHaveLength(0);
+    });
+
+    it('swallows a failing inner stop', async () => {
+      const { channel, fake } = await setup();
+      fake.stop = () => Promise.reject(new Error('socket gone'));
+      await expect(channel.close()).resolves.toBeUndefined();
+    });
+
+    it('wins over a start() still in flight: that start rejects and binds nothing', async () => {
+      const { channel, fake, advance } = await setup({ start: false });
+      let finish!: () => void;
+      fake.startBehaviour = () => new Promise<void>((r) => (finish = r));
+      const starting = channel.start(account);
+      await flush();
+      const closing = channel.close();
+      finish();
+      await expect(starting).rejects.toThrow(/closed/);
+      await closing;
+      const sent = channel.send(command());
+      await advance(HOUR);
+      await expect(sent).resolves.toMatchObject({ error: 'not_connected' });
+      expect(fake.sendStarts).toHaveLength(0);
+    });
+  });
+
+  describe('a stall is terminal', () => {
+    it('ignores a late failure of a timed-out lookup and never calls the provider again', async () => {
+      const onStall = vi.fn();
+      const { channel, fake, advance } = await setup({ onStall });
+      let fail!: () => void;
+      fake.lookupBehaviour = () =>
+        new Promise<string>((_, reject) => (fail = () => reject(new Error('late'))));
+      const found = channel.lookup('0901');
+      const rejected = expect(found).rejects.toMatchObject({ code: 'timeout' });
+      await advance(DEFAULT_SEND_LIMITS.sendTimeoutMs);
+      await rejected;
+      fail();
+      await advance(HOUR);
+      expect(channel.stalled()).toBe(true);
+      const results = [channel.send(command('manual')), channel.send(command('campaign'))];
+      await expect(channel.lookup('0902')).rejects.toMatchObject({ code: 'stalled' });
+      await advance(HOUR);
+      await expect(Promise.all(results)).resolves.toMatchObject([
+        { error: 'not_connected', retryable: true },
+        { error: 'not_connected', retryable: true },
+      ]);
+      expect(fake.lookups).toBe(1);
+      expect(fake.sendStarts).toHaveLength(0);
+      expect(onStall).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a timed-out send unknown (never retryable) even when it later succeeds', async () => {
+      const { channel, fake, advance } = await setup();
+      let finish!: () => void;
+      fake.behaviour = (c) => new Promise((resolve) => (finish = () => resolve(sentFor(c))));
+      const sent = channel.send(command());
+      await advance(DEFAULT_SEND_LIMITS.sendTimeoutMs);
+      finish();
+      await advance(1);
+      await expect(sent).resolves.toMatchObject({ error: 'unknown', retryable: false });
+      expect(channel.quota().sends).toHaveLength(1);
+    });
+  });
+
+  it('wakes for a staff send even when the injected sleep ignores its abort signal', async () => {
+    const { channel, fake, deps, advance } = await setup({ limits: { sendsPerHour: 10 } });
+    // Window sleeps only end on time: the wake must not depend on the sleep honouring the signal.
+    const sleep = deps.sleep;
+    deps.sleep = (ms, signal) =>
+      ms === DEFAULT_SEND_LIMITS.sendTimeoutMs ? sleep(ms, signal) : sleep(ms);
+    // Use up the campaign share (7 of 10); 50 s before the first slot frees, one more campaign
+    // makes the pump sleep those 50 s on a sleep that a wake cannot cut short.
+    const bulk = Array.from({ length: 7 }, (_, i) => channel.send(command('campaign', `c${i}`)));
+    await advance(60_000);
+    await Promise.all(bulk);
+    await advance(HOUR - 60_000 - 50_000);
+    const late = channel.send(command('campaign', 'late'));
+    await advance(1);
+    expect(fake.sendStarts).toHaveLength(7);
+    const staff = channel.send(command('manual', 'staff'));
+    await advance(1);
+    await expect(staff).resolves.toMatchObject({ status: 'sent' });
+    expect(texts(fake)).toHaveLength(8);
+    expect(texts(fake).at(-1)).toBe('staff');
+    await advance(60_000);
+    await expect(late).resolves.toMatchObject({ status: 'sent' });
+  });
+
+  it('keeps the lane going after a refused start, with no gap owed', async () => {
+    const release = vi.fn();
+    const { channel, fake, advance } = await setup({ quota: { reserve: vi.fn(), release } });
+    refuseStarts.next = 1;
+    const first = command();
+    const refused = channel.send(first);
+    await advance(1);
+    await expect(refused).resolves.toMatchObject({ error: 'rate_limited', retryable: true });
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(fake.sendStarts).toHaveLength(0);
+    expect(channel.quota().sends).toEqual([]);
+    expect(channel.stalled()).toBe(false);
+    // The lane keeps going, with no gap owed: the refused start never reached the provider.
+    const next = channel.send(command());
+    await advance(1);
+    await expect(next).resolves.toMatchObject({ status: 'sent' });
+    expect(starts(fake)).toEqual([1]);
+    expect(fake.sendStarts[0]?.command.externalMessageId).not.toBe(first.externalMessageId);
+  });
+
+  it('expires a long lane prefix and keeps FIFO for the rest', async () => {
+    const { channel, fake, advance } = await setup();
+    const early = Array.from({ length: 2_000 }, (_, i) =>
+      channel.send(command('campaign', `a${i}`)),
+    );
+    await advance(5 * 60_000);
+    const results = await Promise.all(early);
+    const sent = fake.sendStarts.length;
+    expect(sent).toBeGreaterThan(0);
+    expect(results.filter((r) => r.status === 'sent')).toHaveLength(sent);
+    expect(results.filter((r) => r.status === 'failed' && r.error === 'rate_limited')).toHaveLength(
+      2_000 - sent,
+    );
+    expect(texts(fake)).toEqual(Array.from({ length: sent }, (_, i) => `a${i}`));
   });
 });
