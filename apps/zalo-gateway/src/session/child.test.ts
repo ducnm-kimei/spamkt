@@ -33,22 +33,21 @@ const LOADER = manifest.scripts
   .split(' --watch')[0]!
   .split(' ');
 
-function fakeProcess(argv: string[], withSend = true) {
+function fakeProcess(args: string[], withSend = true) {
   const handlers = new Map<string, ((m?: unknown) => void)[]>();
   const sent: unknown[] = [];
   const exit = vi.fn();
-  const proc: ChildProcess = {
-    argv: ['node', 'child.ts', ...argv],
-    send: withSend
-      ? (message, callback) => {
-          sent.push(message);
-          callback(null);
-          return true;
-        }
-      : undefined,
-    on: (event, listener) => handlers.set(event, [...(handlers.get(event) ?? []), listener]),
-    exit,
+  type Send = (message: unknown, callback: (err: Error | null) => void) => boolean;
+  const send: Send = (message, callback) => {
+    sent.push(message);
+    callback(null);
+    return true;
   };
+  const on = (event: string, listener: (m?: unknown) => void) =>
+    handlers.set(event, [...(handlers.get(event) ?? []), listener]);
+  const argv = ['node', 'child.ts', ...args];
+  // Only what runChild uses of `process`.
+  const proc = { argv, send: withSend ? send : undefined, on, exit } as unknown as ChildProcess;
   const emit = (event: string, m?: unknown) => handlers.get(event)?.forEach((h) => h(m));
   return { proc, sent, exit, emit, handlers };
 }

@@ -446,7 +446,7 @@ describe('session worker sends and quota', () => {
       expect(result).toMatchObject({ status: 'failed', error: 'temporary', retryable: true });
     }
     expect(s.codes).toEqual(
-      expect.arrayContaining(['quota_unavailable', 'quota_timeout', 'quota_ack_uncorrelated']),
+      expect.arrayContaining(['quota_unavailable', 'quota_timeout', 'quota_uncorrelated']),
     );
   });
 

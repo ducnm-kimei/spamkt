@@ -8,42 +8,34 @@ import { redisRawClient } from '../channel/raw-consumer.js';
 import { connectRedis, redisStreamClient } from '../stream.js';
 import { CHILD_EXIT, SessionWorker, type WorkerDeps, type WorkerStore } from './worker.js';
 
-/** The parts of `process` the child uses (tests pass a fake). */
-export interface ChildProcess {
-  argv: readonly string[];
-  send?: ((message: unknown, callback: (err: Error | null) => void) => boolean) | undefined;
-  on(event: 'message' | 'disconnect' | 'SIGTERM' | 'SIGINT', fn: (m?: unknown) => void): unknown;
-  exit(code: number): never | void;
-}
+export type ChildProcess = Pick<NodeJS.Process, 'argv' | 'send' | 'on' | 'exit'>;
 
 /** A code's first occurrence at once, then one line per window with the count of the rest. */
 export function throttled(report: (code: string, count: number) => void, windowMs = 60_000) {
   const counts = new Map<string, number>();
-  const later = (code: string) =>
+  const flush = (code: string): unknown =>
     setTimeout(() => {
       const count = counts.get(code) ?? 0;
-      if (count === 0) return void counts.delete(code);
-      report(code, count);
       counts.set(code, 0);
-      later(code);
+      if (count === 0) return void counts.delete(code); // a quiet window: forgotten
+      report(code, count);
+      flush(code);
     }, windowMs).unref();
   return (code: string) => {
     const count = counts.get(code);
-    if (count !== undefined) return void counts.set(code, count + 1);
+    counts.set(code, (count ?? -1) + 1);
+    if (count !== undefined) return;
     report(code, 1);
-    counts.set(code, 0);
-    later(code);
+    flush(code);
   };
 }
 
 /** Opens the account's Redis from the gateway configuration (password never in a URL, #118). */
 export async function openStore(env: Env, log: GatewayLogger): Promise<WorkerStore> {
   const config = loadGatewayConfig(env); // GatewayConfigError: the worker blocks
-  // ioredis retries every ≤2 s and reports each attempt: only the stable code, throttled.
   const warn = throttled((code, count) => log.warn(GATEWAY_LOG.sessionError, { code, count }));
-  const redis = await connectRedis(config.redis, {
-    onError: ({ code }) => warn(typeof code === 'string' ? code : 'REDIS_ERROR'),
-  });
+  const onError = ({ code }: { code?: unknown }) => warn(typeof code === 'string' ? code : 'REDIS');
+  const redis = await connectRedis(config.redis, { onError }); // ioredis reports every retry
   return {
     stream: redisStreamClient(redis),
     raw: redisRawClient(redis),
@@ -51,7 +43,6 @@ export async function openStore(env: Env, log: GatewayLogger): Promise<WorkerSto
   };
 }
 
-/** Wires the worker to `proc`; null (exit `blocked` already asked) when not a valid forked child. */
 export function runChild(
   proc: ChildProcess,
   env: Env,
@@ -69,10 +60,7 @@ export function runChild(
   const scoped = log.child(scope);
   const worker = new SessionWorker({
     scope,
-    post: (message) =>
-      new Promise<void>((resolve, reject) => {
-        send(message, (err) => (err ? reject(err) : resolve()));
-      }),
+    post: (message) => new Promise((ok, no) => void send(message, (e) => (e ? no(e) : ok()))),
     exit: (code) => {
       scoped.info(GATEWAY_LOG.sessionExit, { code: `EXIT_${code}` });
       proc.exit(code);
@@ -83,9 +71,7 @@ export function runChild(
   });
   proc.on('message', (m) => worker.handle(m));
   // The supervisor is gone (or asks to stop): drain and exit, never run orphaned.
-  for (const event of ['disconnect', 'SIGTERM', 'SIGINT'] as const) {
-    proc.on(event, () => void worker.stop());
-  }
+  for (const event of ['disconnect', 'SIGTERM', 'SIGINT']) proc.on(event, () => void worker.stop());
   return worker;
 }
 
