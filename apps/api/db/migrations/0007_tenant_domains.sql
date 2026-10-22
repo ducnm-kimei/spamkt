@@ -12,7 +12,6 @@ CREATE TABLE "tenant_domains" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "tenant_domains_hostname_key" UNIQUE("hostname"),
-	CONSTRAINT "tenant_domains_tenant_id_id_key" UNIQUE("tenant_id","id"),
 	CONSTRAINT "tenant_domains_hostname_canonical" CHECK (char_length("tenant_domains"."hostname") <= 253 AND "tenant_domains"."hostname" ~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$' AND "tenant_domains"."hostname" !~ '\.[0-9]+$'),
 	CONSTRAINT "tenant_domains_tenant_fk" FOREIGN KEY ("tenant_id","tenant_id") REFERENCES "public"."tenants"("tenant_id","id") ON DELETE no action ON UPDATE no action
 );
@@ -28,6 +27,7 @@ REVOKE ALL ON TABLE "tenant_domains" FROM PUBLIC;
 -- read). Hardening:
 --   - SET search_path = pg_catalog: no object of the caller's choosing (pg_temp, public, ...) can be
 --     resolved; the table and the operator are schema-qualified anyway.
+--   - the argument is referenced as $1, never by its bare name, so no column can shadow it.
 --   - static SQL, exact equality on the canonical hostname, no dynamic SQL, no pattern matching: the
 --     caller learns the tenant UUID of one exact registered hostname, or NULL. No hostname list, no
 --     prefix probing, no other column. STRICT: NULL in, NULL out.
@@ -36,7 +36,7 @@ REVOKE ALL ON TABLE "tenant_domains" FROM PUBLIC;
 CREATE FUNCTION public.lookup_tenant(host text) RETURNS uuid
 	LANGUAGE sql STABLE STRICT SECURITY DEFINER PARALLEL SAFE
 	SET search_path = pg_catalog
-	AS $$ SELECT d.tenant_id FROM public.tenant_domains AS d WHERE d.hostname OPERATOR(pg_catalog.=) host $$;
+	AS $$ SELECT d.tenant_id FROM public.tenant_domains AS d WHERE d.hostname OPERATOR(pg_catalog.=) $1 $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION public.lookup_tenant(text) FROM PUBLIC;
 --> statement-breakpoint

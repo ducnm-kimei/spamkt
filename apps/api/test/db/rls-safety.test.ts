@@ -15,7 +15,10 @@ type Names = Readonly<Record<string, string>>;
 
 /**
  * Tables WITH a tenant_id column that are exempt from the tenant RLS rules (ENABLE, FORCE, policy):
- * exact `schema.table` → reason. Never exempts ownership, privilege, role or view rules.
+ * exact `schema.table` → reason. Never exempts ownership, privilege, role or view rules. An
+ * exempt table must grant NOTHING to spa_app, spa_relay or PUBLIC (table or column level): with no
+ * RLS any privilege would read or write every tenant's rows, so access is through a reviewed
+ * DEFINER_FUNCTIONS entry only (exempt-table-privilege).
  */
 const RLS_EXEMPT: Names = {
   // S0-09a, owner decision 22/10 (option a), CLAUDE.md invariant 1. spa_app holds no privilege on
@@ -58,6 +61,7 @@ interface Lists {
 const SHIPPED: Lists = { exempt: RLS_EXEMPT, globals: GLOBAL_TABLES, definers: DEFINER_FUNCTIONS };
 
 const APP_ROLE = 'spa_app';
+const RELAY_ROLE = 'spa_relay';
 const ALL_PRIVILEGES = [
   'SELECT',
   'INSERT',
@@ -107,6 +111,10 @@ interface RelationRow {
    * any of its columns (SELECT, INSERT, UPDATE, REFERENCES can be granted per column).
    */
   appPrivileges: string[];
+  /** Effective privileges of spa_relay, table or column level, like appPrivileges. */
+  relayPrivileges: string[];
+  /** Privileges granted to PUBLIC itself (ACL grantee 0), on the table or on any column. */
+  publicPrivileges: string[];
 }
 
 interface DefinerRow {
@@ -251,6 +259,16 @@ function validateCatalog(
     if (access && r.kind === 'v' && !r.securityInvoker)
       out.push(`view-not-security-invoker: ${id}`);
     if (access && r.kind === 'm' && r.hasTenantId) out.push(`matview-with-tenant-data: ${id}`);
+    if (r.hasTenantId && Object.hasOwn(exempt, id)) {
+      const holders = [
+        [APP_ROLE, r.appPrivileges],
+        [RELAY_ROLE, r.relayPrivileges],
+        ['PUBLIC', r.publicPrivileges],
+      ] as const;
+      for (const [who, privileges] of holders) {
+        for (const p of privileges) out.push(`exempt-table-privilege-${who}-${p}: ${id}`);
+      }
+    }
     if (!r.hasTenantId || VIEW_KINDS.has(r.kind) || Object.hasOwn(exempt, id)) continue;
 
     if (!r.rls) out.push(`rls-disabled: ${id}`);
@@ -292,6 +310,11 @@ const NON_SYSTEM = `n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'`;
 const ROLE_COLUMNS = `r.rolname AS name, r.rolsuper AS superuser, r.rolbypassrls AS "bypassRls",
   r.rolcreatedb AS "createDb", r.rolcreaterole AS "createRole", r.rolreplication AS replication`;
 const APP = `app AS (SELECT oid FROM pg_roles WHERE rolname = $1)`;
+// Effective table- or column-level privileges of role oid `who` on pg_class c, from $2.
+const PRIVILEGES_OF = (who: string) => `ARRAY(SELECT p FROM unnest($2::text[]) AS p
+  WHERE has_table_privilege(${who}, c.oid, p)
+     OR (p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
+         AND has_any_column_privilege(${who}, c.oid, p)))`;
 // The DEFINER_FUNCTIONS key of pg_proc p in pg_namespace n: argument types only (not
 // pg_get_function_identity_arguments, which includes argument names).
 const SIGNATURE_SQL = `format('%I.%I(%s)', n.nspname, p.proname, oidvectortypes(p.proargtypes))`;
@@ -327,10 +350,13 @@ async function readCatalog(): Promise<CatalogSnapshot> {
               EXISTS (SELECT 1 FROM unnest(c.reloptions) AS o
                        WHERE o ~* '^security_invoker=(t|tr|tru|true|y|ye|yes|on|1)$')
                 AS "securityInvoker",
-              ARRAY(SELECT p FROM unnest($2::text[]) AS p
-                     WHERE has_table_privilege(app.oid, c.oid, p)
-                        OR (p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
-                            AND has_any_column_privilege(app.oid, c.oid, p))) AS "appPrivileges",
+              ${PRIVILEGES_OF('app.oid')} AS "appPrivileges",
+              coalesce(${PRIVILEGES_OF('relay.oid')}, '{}') AS "relayPrivileges",
+              ARRAY(SELECT DISTINCT a.privilege_type FROM (
+                      SELECT (aclexplode(c.relacl)).*
+                      UNION ALL SELECT (aclexplode(att.attacl)).* FROM pg_attribute att
+                       WHERE att.attrelid = c.oid AND att.attacl IS NOT NULL) a
+                     WHERE a.grantee = 0 ORDER BY 1) AS "publicPrivileges",
               coalesce((SELECT json_agg(json_build_object(
                           'name', pol.polname,
                           'cmd', pol.polcmd,
@@ -342,9 +368,10 @@ async function readCatalog(): Promise<CatalogSnapshot> {
                           'check', pg_get_expr(pol.polwithcheck, pol.polrelid)) ORDER BY pol.polname)
                           FROM pg_policy pol WHERE pol.polrelid = c.oid), '[]') AS policies
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, app
+         LEFT JOIN pg_roles relay ON relay.rolname = $3
         WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm') AND ${NON_SYSTEM}
         ORDER BY 1, 2`,
-      [APP_ROLE, ALL_PRIVILEGES],
+      [APP_ROLE, ALL_PRIVILEGES, RELAY_ROLE],
     );
     // Every definer function, EXECUTE or not: a trigger fires it on spa_app's writes regardless.
     const definerFunctions = await query(
@@ -422,7 +449,11 @@ describe('RLS safety net: live catalog', () => {
       hasTenantId: true,
       rls: false,
       appPrivileges: [],
+      relayPrivileges: [],
+      publicPrivileges: [],
     });
+    // The scan does see spa_relay's privileges (it exists in every stack: S0-08).
+    expect(byId.get('public.outbox_events')?.relayPrivileges).toContain('SELECT');
     expect(snapshot.definerFunctions).toContainEqual({
       signature: 'public.lookup_tenant(text)',
       ownerElevated: false,
@@ -494,6 +525,8 @@ const relation = (over: Partial<RelationRow> = {}): RelationRow => ({
   securityInvoker: false,
   policies: [tenantPolicy()],
   appPrivileges: CRUD,
+  relayPrivileges: [],
+  publicPrivileges: [],
   ...over,
 });
 const safeSnapshot = (extra: RelationRow[] = []): CatalogSnapshot => ({
@@ -751,6 +784,7 @@ describe('RLS safety net: validator', () => {
       rls: false,
       force: false,
       policies: [],
+      appPrivileges: [],
     });
     const exempt = { 'public.tenant_domains': 'global Host → tenant routing' };
     const fn = 'public.lookup_tenant(text)';
@@ -780,7 +814,37 @@ describe('RLS safety net: validator', () => {
       expect(validateCatalog(snapshot, { exempt })).toEqual([
         'app-owns: table tenant_domains',
         'app-privilege-TRUNCATE: public.tenant_domains',
+        'exempt-table-privilege-spa_app-SELECT: public.tenant_domains',
+        'exempt-table-privilege-spa_app-TRUNCATE: public.tenant_domains',
       ]);
+    });
+
+    it.each<[string, Partial<RelationRow>, string[]]>([
+      ['spa_app SELECT (table or column)', { appPrivileges: ['SELECT'] }, ['spa_app-SELECT']],
+      ['spa_app UPDATE', { appPrivileges: ['UPDATE'] }, ['spa_app-UPDATE']],
+      ['spa_relay SELECT', { relayPrivileges: ['SELECT'] }, ['spa_relay-SELECT']],
+      ['spa_relay UPDATE', { relayPrivileges: ['UPDATE'] }, ['spa_relay-UPDATE']],
+      ['PUBLIC SELECT', { publicPrivileges: ['SELECT'] }, ['PUBLIC-SELECT']],
+      [
+        'all three',
+        { appPrivileges: ['INSERT'], relayPrivileges: ['DELETE'], publicPrivileges: ['UPDATE'] },
+        ['spa_app-INSERT', 'spa_relay-DELETE', 'PUBLIC-UPDATE'],
+      ],
+    ])('an exempt table with any privilege (%s) is a problem', (_name, over, expected) => {
+      const snapshot = safeSnapshot([{ ...domains, ...over }]);
+      expect(validateCatalog(snapshot, { exempt })).toEqual(
+        expected.map((e) => `exempt-table-privilege-${e}: public.tenant_domains`),
+      );
+      // Without the exemption the RLS rules apply instead (and still fail).
+      expect(validateCatalog(snapshot)).toContain('rls-disabled: public.tenant_domains');
+    });
+
+    it('relay or PUBLIC privileges on a non-exempt tenant table are not this rule', () => {
+      const snapshot = safeSnapshot([
+        domains,
+        newRel({ relayPrivileges: ['SELECT'], publicPrivileges: ['SELECT'] }),
+      ]);
+      expect(validateCatalog(snapshot, { exempt })).toEqual([]);
     });
 
     it.each<ListCase>([
@@ -853,6 +917,8 @@ describe('RLS safety net: validator', () => {
           'bad-definer-function: public.f',
           'stale-definer-function: public.f',
           'stale-global-table: settings',
+          // Listed (even malformed), so its privileges are checked as an exempt table's.
+          ...CRUD.map((p) => `exempt-table-privilege-spa_app-${p}: public.tenants`),
         ],
       },
     ])('reports $name', ({ lists, rows = [], definerFunctions = [], expected }) => {

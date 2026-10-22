@@ -66,7 +66,7 @@ BEGIN
 	-- The body, whitespace-normalized: one static statement on the qualified table, exact equality.
 	SELECT count(*) INTO n FROM pg_proc p WHERE p.oid = fn
 	   AND regexp_replace(btrim(p.prosrc), '\s+', ' ', 'g') =
-	       'SELECT d.tenant_id FROM public.tenant_domains AS d WHERE d.hostname OPERATOR(pg_catalog.=) host';
+	       'SELECT d.tenant_id FROM public.tenant_domains AS d WHERE d.hostname OPERATOR(pg_catalog.=) $1';
 	IF n <> 1 THEN RAISE EXCEPTION 'lookup_tenant: unexpected body'; END IF;
 	-- EXECUTE: owner and spa_app, nobody else (no PUBLIC entry, grantee 0).
 	SELECT count(*) INTO n FROM pg_proc p, aclexplode(p.proacl) a

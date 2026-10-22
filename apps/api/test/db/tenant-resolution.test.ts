@@ -9,10 +9,12 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   closeDatabase,
   DbAccessError,
+  LOOKUP_POOL_SETTINGS,
   LOOKUP_TENANT_SQL,
   LOOKUP_TENANT_TIMEOUT_MS,
   lookupTenantByHost,
   openDatabase,
+  POOL_SETTINGS,
   withTenant,
 } from '../../src/platform/db/index.js';
 import * as schema from '../../src/db/schema/index.js';
@@ -20,6 +22,7 @@ import {
   answerClientQuery,
   errorSqlState,
   failureOf,
+  gateClientQuery,
   onFreshConnection,
   onRelayConnection,
   spyClientQueries,
@@ -134,6 +137,7 @@ describe('lookupTenantByHost', () => {
     ['254 characters', `${`${'a'.repeat(63)}.`.repeat(3)}${'a'.repeat(62)}`],
     ['not a string', 42 as unknown as string],
   ])('rejects a non-canonical host (%s) before any database access', async (_name, host) => {
+    expect(schema.isCanonicalHostname(host)).toBe(false);
     const spy = spyClientQueries();
     try {
       const error = await failureOf(() => lookupTenantByHost(host));
@@ -148,6 +152,7 @@ describe('lookupTenantByHost', () => {
   it('accepts a 253-character canonical host', async () => {
     const host = `${`${'a'.repeat(63)}.`.repeat(3)}${'a'.repeat(61)}`;
     expect(host).toHaveLength(253);
+    expect(schema.isCanonicalHostname(host)).toBe(true);
     await expect(lookupTenantByHost(host)).resolves.toBeNull();
   });
 
@@ -183,6 +188,81 @@ describe('lookupTenantByHost', () => {
     } finally {
       vi.unstubAllEnvs();
       await closeDatabase();
+      openDatabase();
+    }
+    await expect(lookupTenantByHost(UNKNOWN)).resolves.toBeNull();
+  });
+
+  it.each([
+    ['DB_USER', 'postgres'],
+    ['DB_PORT', 'not-a-port'],
+    ['DB_HOST', ' '],
+  ])('maps an invalid DB configuration (%s) to HOST_LOOKUP_FAILED', async (name, value) => {
+    await closeDatabase();
+    vi.stubEnv(name, value);
+    openDatabase();
+    try {
+      const error = await failureOf(() => lookupTenantByHost(UNKNOWN));
+      expect(error).toBeInstanceOf(DbAccessError);
+      expect(error).toMatchObject({ code: 'HOST_LOOKUP_FAILED' });
+      expect(String(error)).not.toMatch(/DB_|postgres|not-a-port/);
+    } finally {
+      vi.unstubAllEnvs();
+      await closeDatabase();
+      openDatabase();
+    }
+    await expect(lookupTenantByHost(UNKNOWN)).resolves.toBeNull();
+  });
+
+  it('uses its own tiny pool: a saturated withTenant pool does not delay it', async () => {
+    expect(LOOKUP_POOL_SETTINGS).toMatchObject({
+      max: 2,
+      connectionTimeoutMillis: LOOKUP_TENANT_TIMEOUT_MS,
+      statement_timeout: LOOKUP_TENANT_TIMEOUT_MS,
+      query_timeout: LOOKUP_TENANT_TIMEOUT_MS,
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let held = 0;
+    // Every withTenant connection checked out, plus one more withTenant queued for a slot.
+    const holders = Array.from({ length: POOL_SETTINGS.max + 1 }, () =>
+      withTenant(uuidv7(), async () => {
+        held += 1;
+        await gate;
+      }),
+    );
+    try {
+      await expect.poll(() => held, { timeout: 5_000 }).toBe(POOL_SETTINGS.max);
+      const started = performance.now();
+      await expect(lookupTenantByHost(UNKNOWN)).resolves.toBeNull();
+      expect(performance.now() - started).toBeLessThan(LOOKUP_TENANT_TIMEOUT_MS);
+    } finally {
+      release();
+      await Promise.all(holders);
+    }
+  });
+
+  it('a saturated lookup pool fails within the deadline (acquire included): HOST_LOOKUP_FAILED', async () => {
+    const gate = gateClientQuery(LOOKUP_TENANT_SQL);
+    try {
+      const started = performance.now();
+      // Two lookups hold both connections on a hung query; the third waits to acquire one.
+      const errors = await Promise.all(
+        Array.from({ length: LOOKUP_POOL_SETTINGS.max + 1 }, (_, i) =>
+          failureOf(() => lookupTenantByHost(`s009a-${i}.spa.localhost`)),
+        ),
+      );
+      const elapsed = performance.now() - started;
+      expect(gate.held()).toBe(LOOKUP_POOL_SETTINGS.max);
+      for (const error of errors) {
+        expect(error).toBeInstanceOf(DbAccessError);
+        expect(error).toMatchObject({ code: 'HOST_LOOKUP_FAILED' });
+      }
+      expect(elapsed).toBeGreaterThanOrEqual(LOOKUP_TENANT_TIMEOUT_MS - 50);
+      expect(elapsed).toBeLessThan(LOOKUP_TENANT_TIMEOUT_MS + 1_000);
+    } finally {
+      gate.restore();
+      await closeDatabase(); // waits for the released queries to settle
       openDatabase();
     }
     await expect(lookupTenantByHost(UNKNOWN)).resolves.toBeNull();

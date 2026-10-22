@@ -515,11 +515,6 @@
           "name": "tenant_domains_hostname_key",
           "nullsNotDistinct": false,
           "columns": ["hostname"]
-        },
-        "tenant_domains_tenant_id_id_key": {
-          "name": "tenant_domains_tenant_id_id_key",
-          "nullsNotDistinct": false,
-          "columns": ["tenant_id", "id"]
         }
       },
       "policies": {},
