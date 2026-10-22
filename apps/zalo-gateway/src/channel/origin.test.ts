@@ -4,6 +4,7 @@ import {
   DEFAULT_HOLD_MS,
   DEFAULT_SEND_TIMEOUT_MS,
   EchoCorrelator,
+  type Correlated,
   type PendingSend,
 } from './origin.js';
 
@@ -60,8 +61,10 @@ const send = (
   origin,
 });
 
-const origins = (messages: InboundMessage[]) =>
+const ids = (messages: InboundMessage[]) =>
   messages.map((m) => [m.externalEventId, m.origin, m.externalMessageId]);
+/** Every emitting method returns `{ message, context }`; these assertions read the message. */
+const origins = (out: Correlated<unknown>[]) => ids(out.map((o) => o.message));
 
 describe('EchoCorrelator', () => {
   it('echo AFTER msgId: matched to the send immediately', () => {
@@ -236,7 +239,7 @@ describe('EchoCorrelator', () => {
       origin: 'customer',
       senderUid: 'uid-customer-1',
     });
-    expect(correlator.accept(inbound)).toEqual([inbound]);
+    expect(correlator.accept(inbound)).toEqual([{ message: inbound, context: undefined }]);
   });
 
   describe('TTL expiry with the injected clock', () => {
@@ -426,7 +429,7 @@ describe('EchoCorrelator', () => {
   describe('contract: origin and externalMessageId agree', () => {
     it('every event the correlator emits passes inboundEventSchema', () => {
       const emitted: InboundMessage[] = [];
-      const collect = (out: InboundMessage[]) => emitted.push(...out);
+      const collect = (out: Correlated<undefined>[]) => emitted.push(...out.map((o) => o.message));
       const small = new EchoCorrelator({ monotonicNow: () => clock, maxEntries: 2 });
 
       // Echo after msgId (staff), echo before msgId (campaign), unrelated cliMsgId.
@@ -474,7 +477,7 @@ describe('EchoCorrelator', () => {
         const ours = event.origin === 'staff' || event.origin === 'campaign';
         expect(ours).toBe(event.externalMessageId !== null);
       }
-      expect(origins(emitted.filter((m) => m.externalMessageId !== null))).toEqual([
+      expect(ids(emitted.filter((m) => m.externalMessageId !== null))).toEqual([
         ['m-after', 'staff', SEND_1],
         ['m-before', 'campaign', SEND_2],
       ]);
@@ -484,7 +487,7 @@ describe('EchoCorrelator', () => {
       const stale = msg('m-1', { origin: 'staff', externalMessageId: SEND_2 });
       expect(origins(correlator.accept(stale))).toEqual([['m-1', 'other_device', null]]);
       correlator.complete(send(), { externalEventId: 'm-1' });
-      const parsed = inboundEventSchema.parse(correlator.accept(msg('m-1'))[0]);
+      const parsed = inboundEventSchema.parse(correlator.accept(msg('m-1'))[0]?.message);
       expect(parsed).toMatchObject({ origin: 'staff', externalMessageId: SEND_1 });
     });
   });
@@ -580,6 +583,182 @@ describe('EchoCorrelator', () => {
         );
       }
       expect(JSON.stringify([...correlator['sent'].values()])).not.toMatch(/secret|q-1|example/);
+    });
+  });
+
+  describe('opaque context (S0-10g6b)', () => {
+    // A raw-stream ref stands in for the ingress context; identity is by reference.
+    type Ref = { raw: string };
+    let typed: EchoCorrelator<Ref>;
+    beforeEach(() => {
+      typed = new EchoCorrelator<Ref>({ monotonicNow: () => clock, maxEntries: 2 });
+    });
+    const ref = (raw: string): Ref => ({ raw });
+    const pairs = (out: Correlated<Ref>[]) =>
+      out.map((o) => [o.message.externalEventId, o.message.origin, o.context.raw]);
+
+    it('a customer message passes through with its own context object', () => {
+      typed.begin(send());
+      const r = ref('1-0');
+      const out = typed.accept(msg('c-1', { direction: 'inbound', origin: 'customer' }), r);
+      expect(out).toHaveLength(1);
+      expect(out[0]?.context).toBe(r);
+      expect(typed.heldCount).toBe(0);
+    });
+
+    it('matched (echo after msgId) and unmatched paths return the context once', () => {
+      typed.begin(send());
+      expect(typed.complete(send(), { externalEventId: 'm-1' })).toEqual([]);
+      const r1 = ref('1-0');
+      const [matched] = typed.accept(msg('m-1'), r1);
+      expect(matched?.context).toBe(r1);
+      expect(matched?.message.origin).toBe('staff');
+      const r2 = ref('2-0');
+      const [other] = typed.accept(msg('m-2'), r2);
+      expect(other?.context).toBe(r2);
+      expect(other?.message.origin).toBe('other_device');
+    });
+
+    it('held echo: the changed message keeps its context on complete and on fail', () => {
+      typed.begin(send(SEND_1));
+      const r1 = ref('1-0');
+      expect(typed.accept(msg('m-1'), r1)).toEqual([]);
+      const done = typed.complete(send(SEND_1), { externalEventId: 'm-1' });
+      expect(pairs(done)).toEqual([['m-1', 'staff', '1-0']]);
+      expect(done[0]?.context).toBe(r1);
+      expect(done[0]?.message.externalMessageId).toBe(SEND_1);
+
+      typed.begin(send(SEND_2));
+      const r2 = ref('2-0');
+      expect(typed.accept(msg('m-2'), r2)).toEqual([]);
+      const failed = typed.fail(send(SEND_2));
+      expect(pairs(failed)).toEqual([['m-2', 'other_device', '2-0']]);
+      expect(failed[0]?.context).toBe(r2);
+      expect(typed.heldCount).toBe(0);
+    });
+
+    it('timeout via sweep and via the next accept return each context once', () => {
+      typed.begin(send());
+      typed.accept(msg('m-1'), ref('1-0'));
+      clock += DEFAULT_HOLD_MS;
+      expect(pairs(typed.sweep())).toEqual([['m-1', 'other_device', '1-0']]);
+      expect(typed.sweep()).toEqual([]);
+
+      typed.begin(send(SEND_2));
+      typed.accept(msg('m-2'), ref('2-0'));
+      clock += DEFAULT_HOLD_MS;
+      const out = typed.accept(
+        msg('c-1', { direction: 'inbound', origin: 'customer' }),
+        ref('3-0'),
+      );
+      expect(out.map((o) => o.context.raw)).toEqual(['2-0', '3-0']);
+      expect(typed.drain()).toEqual([]);
+    });
+
+    it('overflow emits the oldest held message with its own context', () => {
+      typed.begin(send());
+      typed.accept(msg('m-1'), ref('1-0'));
+      typed.accept(msg('m-2'), ref('2-0'));
+      const out = typed.accept(msg('m-3'), ref('3-0'));
+      expect(pairs(out)).toEqual([['m-1', 'other_device', '1-0']]);
+      expect(typed.heldCount).toBe(2);
+      expect(pairs(typed.drain())).toEqual([
+        ['m-2', 'other_device', '2-0'],
+        ['m-3', 'other_device', '3-0'],
+      ]);
+    });
+
+    it('duplicate identities keep distinct contexts in arrival order', () => {
+      typed.begin(send());
+      const a = ref('1-0');
+      const b = ref('2-0');
+      typed.accept(msg('m-1'), a);
+      typed.accept(msg('m-1'), b);
+      const out = typed.complete(send(), { externalEventId: 'm-1' });
+      expect(out.map((o) => o.context)).toEqual([a, b]);
+      expect(out[0]?.context).toBe(a);
+      expect(out[1]?.context).toBe(b);
+      expect(out.map((o) => o.message.origin)).toEqual(['staff', 'staff']);
+    });
+
+    it('reordered emissions keep the right context per message', () => {
+      // Thread 1 holds behind SEND_1; thread 2 holds behind SEND_2; SEND_2 returns first.
+      typed.begin(send(SEND_1, ACCOUNT_A, 'staff', 'uid-1'));
+      typed.begin(send(SEND_2, ACCOUNT_A, 'staff', 'uid-2'));
+      typed.accept(msg('m-1', { threadId: 'uid-1' }), ref('1-0'));
+      typed.accept(msg('m-2', { threadId: 'uid-2' }), ref('2-0'));
+      const first = typed.complete(send(SEND_2, ACCOUNT_A, 'staff', 'uid-2'), {
+        externalEventId: 'm-2',
+      });
+      expect(pairs(first)).toEqual([['m-2', 'staff', '2-0']]);
+      const second = typed.complete(send(SEND_1, ACCOUNT_A, 'staff', 'uid-1'), {
+        externalEventId: 'm-1',
+      });
+      expect(pairs(second)).toEqual([['m-1', 'staff', '1-0']]);
+    });
+
+    it('drain returns every held context exactly once, matched where it can', () => {
+      typed.begin(send());
+      typed.accept(msg('m-1'), ref('1-0'));
+      typed.complete(send(SEND_2), { externalEventId: 'm-2' });
+      typed.accept(msg('m-2'), ref('2-0'));
+      expect(pairs(typed.drain())).toEqual([
+        ['m-1', 'other_device', '1-0'],
+        ['m-2', 'staff', '2-0'],
+      ]);
+      expect(typed.drain()).toEqual([]);
+      expect(typed.heldCount).toBe(0);
+    });
+
+    it('context never appears in the emitted message or its serialized event', () => {
+      typed.begin(send());
+      typed.complete(send(), { externalEventId: 'm-1' });
+      const secret = { raw: '9-0', marker: 'context-only' } as Ref;
+      const [out] = typed.accept(msg('m-1'), secret);
+      expect(out?.context).toBe(secret);
+      expect(Object.keys(out ?? {}).sort()).toEqual(['context', 'message']);
+      expect(out?.message).not.toHaveProperty('context');
+      expect(JSON.stringify(out?.message)).not.toContain('context-only');
+      expect(inboundEventSchema.safeParse(out?.message).success).toBe(true);
+    });
+
+    it('the default correlator emits the same envelope shape with an undefined context', () => {
+      correlator.begin(send());
+      expect(correlator.accept(msg('m-1'))).toEqual([]);
+      const out = correlator.complete(send(), { externalEventId: 'm-1' });
+      expect(out).toHaveLength(1);
+      expect(Object.keys(out[0] ?? {}).sort()).toEqual(['context', 'message']);
+      expect(out[0]?.context).toBeUndefined();
+      expect(origins(out)).toEqual([['m-1', 'staff', SEND_1]]);
+    });
+
+    it('a caller generic over the context compiles without casts', () => {
+      // The shape ingress will have: its own context type parameter, passed straight through.
+      class Relay<T> {
+        readonly correlator = new EchoCorrelator<T>({ monotonicNow: () => clock });
+        take(message: InboundMessage, context: T): Correlated<T>[] {
+          return this.correlator.accept(message, context);
+        }
+        flush(): Correlated<T>[] {
+          return this.correlator.drain();
+        }
+      }
+      const relay = new Relay<Ref>();
+      relay.correlator.begin(send());
+      const r = ref('1-0');
+      expect(relay.take(msg('m-1'), r)).toEqual([]);
+      const [out] = relay.flush();
+      expect(out?.context).toBe(r);
+    });
+
+    it('types: the default correlator takes no context, a typed one requires it', () => {
+      const check = () => {
+        // @ts-expect-error a context-free correlator has no context argument
+        correlator.accept(msg('m-1'), ref('1-0'));
+        // @ts-expect-error a typed correlator needs the context of each message
+        typed.accept(msg('m-1'));
+      };
+      expect(check).toBeTypeOf('function');
     });
   });
 });
