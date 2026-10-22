@@ -106,7 +106,9 @@ export class IpcError extends Error {
       | 'IPC_QR_EXPIRED'
       | 'IPC_UNCORRELATED'
       | 'IPC_DUPLICATE_REQUEST'
-      | 'IPC_TOO_MANY_PENDING',
+      | 'IPC_TOO_MANY_PENDING'
+      | 'IPC_TIMEOUT' // no reply within the wait's deadline (the request is dropped)
+      | 'IPC_DROPPED', // the request was given up (drop, dropAll) before its reply
   ) {
     super(`Rejected IPC message: ${code}`);
   }
@@ -204,18 +206,61 @@ const replyKey = (r: AwaitedReply) =>
     ? `send_result:${r.externalMessageId.toLowerCase()}`
     : `quota_ack:${r.kind}`;
 
+/** The timers a wait runs on: setTimeout by default (the lifecycle's Scheduler fits). */
+export interface IpcTimers {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+const systemTimers: IpcTimers = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+type Waiter = { resolve: (reply: Reply) => void; reject: (err: IpcError) => void; timer: unknown };
+
 /**
  * Open requests of one side, by `requestId`: the supervisor's sends, a child's quota requests. A
  * reply settles only the request it names, with the reply type and echo that request awaits.
+ * `wait` also owns the caller's resolver and deadline (#118): one place settles, drops and times
+ * out, so no timer outlives its request and no timeout fires after the reply. `now` is monotonic
+ * (performance.now by default): a wall-clock step never expires a late-send tombstone early.
  */
 export class PendingRequests {
   readonly #open = new Map<string, string>();
   /** Dropped sends, oldest first: requestId → [reply key, dropped at]. */
   readonly #dropped = new Map<string, readonly [string, number]>();
+  readonly #waiters = new Map<string, Waiter>();
   readonly #now: () => number;
+  readonly #timers: IpcTimers;
 
-  constructor(now: () => number = Date.now) {
+  constructor(now: () => number = () => performance.now(), timers: IpcTimers = systemTimers) {
     this.#now = now;
+    this.#timers = timers;
+  }
+
+  /**
+   * Opens a request (as `open`) and waits for its reply: `reply` resolves with the reply `settle`
+   * took, or rejects IPC_TIMEOUT after `timeoutMs` (then dropped, as `drop`) or IPC_DROPPED. The
+   * promise is observed: ignoring it never raises unhandledRejection.
+   */
+  wait(
+    awaited: AwaitedReply,
+    timeoutMs: number,
+    id?: string,
+  ): { id: string; reply: Promise<Reply> } {
+    const key = this.open(awaited, id);
+    const reply = new Promise<Reply>((resolve, reject) => {
+      const timer = this.#timers.setTimeout(() => this.#give(key, 'IPC_TIMEOUT'), timeoutMs);
+      this.#waiters.set(key, { resolve, reject, timer });
+    });
+    reply.catch(() => undefined);
+    return { id: key, reply };
+  }
+
+  /** Drops every open request (shutdown); returns how many. */
+  dropAll(): number {
+    const ids = [...this.#open.keys()];
+    for (const id of ids) this.drop(id);
+    return ids.length;
   }
 
   /** Opens a request and returns its id (a fresh UUID by default); an id already open is refused. */
@@ -243,6 +288,10 @@ export class PendingRequests {
     const key = replyKey(awaited);
     if (this.#open.get(reply.requestId) === key) {
       this.#open.delete(reply.requestId);
+      const waiter = this.#waiters.get(reply.requestId);
+      this.#waiters.delete(reply.requestId);
+      if (waiter) this.#timers.clearTimeout(waiter.timer);
+      waiter?.resolve(reply);
       return 'settled';
     }
     this.#expire();
@@ -258,7 +307,16 @@ export class PendingRequests {
    * LATE_SEND_TTL_MS (newest MAX_LATE_SENDS); a late quota acknowledgement is uncorrelated.
    */
   drop(id: string): boolean {
-    const key = id.toLowerCase();
+    return this.#give(id.toLowerCase(), 'IPC_DROPPED');
+  }
+
+  #give(key: string, code: 'IPC_TIMEOUT' | 'IPC_DROPPED'): boolean {
+    const waiter = this.#waiters.get(key);
+    this.#waiters.delete(key);
+    if (waiter) {
+      this.#timers.clearTimeout(waiter.timer);
+      waiter.reject(new IpcError(code));
+    }
     const awaited = this.#open.get(key);
     if (awaited === undefined) return false;
     this.#open.delete(key);
@@ -280,6 +338,49 @@ export class PendingRequests {
     for (const [id, [, at]] of this.#dropped) {
       if (at > cutoff) break;
       this.#dropped.delete(id);
+    }
+  }
+}
+
+/** Answers kept for re-delivered requests: the newest ones, for this long. */
+export const MAX_ANSWERED_REQUESTS = 1_000;
+export const ANSWERED_TTL_MS = 15 * 60 * 1000;
+
+/**
+ * Requests already answered, by `requestId` (a child's sends, h2's supervisor side): a request
+ * delivered again within ANSWERED_TTL_MS gets the same answer and is never run twice. Bounded to
+ * the newest MAX_ANSWERED_REQUESTS; `now` is monotonic like PendingRequests'.
+ */
+export class AnsweredRequests<T> {
+  readonly #answers = new Map<string, { value: T; at: number }>();
+  readonly #now: () => number;
+
+  constructor(now: () => number = () => performance.now()) {
+    this.#now = now;
+  }
+
+  get(id: string): T | undefined {
+    this.#expire();
+    return this.#answers.get(id.toLowerCase())?.value;
+  }
+
+  set(id: string, value: T): void {
+    const key = id.toLowerCase();
+    this.#answers.delete(key); // re-inserted as the newest
+    this.#answers.set(key, { value, at: this.#now() });
+    this.#expire();
+  }
+
+  get size(): number {
+    return this.#answers.size;
+  }
+
+  /** Oldest first: over the bound or past the TTL. */
+  #expire(): void {
+    const now = this.#now();
+    for (const [key, { at }] of this.#answers) {
+      if (this.#answers.size <= MAX_ANSWERED_REQUESTS && now - at < ANSWERED_TTL_MS) break;
+      this.#answers.delete(key);
     }
   }
 }
