@@ -11,17 +11,17 @@
 // campaign) and run once (attempts 1): an ambiguous send is reconciled from the channel echo
 // (S0-10g), never resent (owner on #63). Other jobs retry with backoff.
 // Send ownership (#102): before a send queue is opened or a job added, the injected
-// RelayAccountOwnership must answer `true` for (row tenant, the queue's account); anything else
-// dead-letters RELAY_ACCOUNT_FOREIGN. Answers are cached per (tenant, account) for one publish()
-// call. Without a provider every send is dead-lettered RELAY_ACCOUNT_UNVERIFIED: deny by default
-// until channel_accounts ships a trusted AccountOwnership (relayOwnership runs it as spa_app in
-// withTenant; spa_relay gains no table); the worker warns at startup when it consumes send queues
-// without one. A provider error that fails the same way on every attempt (isPermanentDbError, or
-// SQLSTATE class 42: missing table, column or grant) dead-letters RELAY_OWNERSHIP_ERROR, so it never
-// holds up the oldest-first claim; any other error, or no answer within RELAY_OWNERSHIP_TIMEOUT_MS
-// (or before the batch is aborted), is transient: the batch stops and the event stays pending.
-// Replay goes through the same gate. The replay script installs no provider today, so it refuses
-// every send event (RELAY_ACCOUNT_UNVERIFIED) until one is wired there too. The send processor's
+// RelayAccountOwnership must answer for (row tenant, the queue's account). `true` routes the job,
+// `false` dead-letters RELAY_ACCOUNT_FOREIGN. Without a provider every send is dead-lettered
+// RELAY_ACCOUNT_UNVERIFIED: deny by default until channel_accounts ships a trusted AccountOwnership
+// (relayOwnership runs it as spa_app in withTenant; spa_relay gains no table); the worker warns at
+// startup. Each batch asks once per (tenant, account), RELAY_OWNERSHIP_CONCURRENCY at a time, all
+// within RELAY_OWNERSHIP_BUDGET_MS (or until the batch aborts), before publishing anything, so the
+// checks never make the batch time out. An error or a missing answer is never a refusal: that
+// pair's events stay pending (relay.event_deferred) and are asked again on a later claim, while the
+// rest of the batch (other kinds, accounts and tenants) is published. A batch that published nothing
+// and deferred some backs off. The replay script installs no provider today, so it refuses every
+// send event (RELAY_ACCOUNT_UNVERIFIED) until one is wired there too (#114). The send processor's
 // own check (#97) stays as the second defence.
 // Dead letter (owner 1(a) on #99): a refused event (bad version, envelope, data, tenant, type or
 // account) is XADDed to the Redis Stream `spamkt:outbox:dead` (event_id, tenant_id, event_type,
@@ -69,10 +69,9 @@ import {
   readRelayEvents,
   relayBatch,
   type RelayPublishResult,
-  sqlStateOf,
   withTenant,
 } from '../db/index.js';
-import { type AccountOwnership, isPermanentDbError } from '../queue/index.js';
+import type { AccountOwnership } from '../queue/index.js';
 
 /** Events claimed per batch (row locks are held while they are published). */
 export const RELAY_BATCH_SIZE = 50;
@@ -119,6 +118,7 @@ const RELAY_LOG_SPEC = {
     'worker.stopped',
     'worker.ownership_missing',
     'relay.event_refused',
+    'relay.event_deferred',
     'relay.event_failed',
     'relay.batch_failed',
     'relay.publisher_reset',
@@ -141,9 +141,12 @@ type Refusal =
   | 'RELAY_TYPE_INVALID'
   | 'RELAY_TENANT_MISMATCH'
   | 'RELAY_ACCOUNT_FOREIGN'
-  | 'RELAY_ACCOUNT_UNVERIFIED'
-  | 'RELAY_OWNERSHIP_ERROR';
+  | 'RELAY_ACCOUNT_UNVERIFIED';
 type Delivery = () => Promise<unknown>;
+/** An accepted event: its delivery, and for a send job the (tenant, account) to prove first. */
+type Plan = { readonly deliver: Delivery; readonly owner?: Owner };
+type Owner = readonly [tenantId: string, channelAccountId: string];
+const ownerKey = ([tenantId, account]: Owner) => `${tenantId}:${account}`;
 /** Per event id: replayed or forgotten (entries deleted), refused again (its code), or skipped. */
 export type ReplayOutcome =
   | 'REPLAYED'
@@ -152,38 +155,33 @@ export type ReplayOutcome =
   | `REPLAY_${'NOT_DEAD' | 'STILL_PENDING' | 'ROW_UNAVAILABLE' | 'DB_FAILED' | 'REDIS_FAILED' | 'OWNERSHIP_FAILED'}`;
 
 /** Whether channelAccountId is a Zalo account of tenantId (the trusted provider of send routing).
- * Only `true` routes the job; errors are classified (see the header). */
+ * Only `true` routes the job, `false` refuses it; an error or no answer defers it (see the header). */
 export type RelayAccountOwnership = (
   tenantId: string,
   channelAccountId: string,
 ) => Promise<boolean>;
-/** How long one ownership answer may take, well within the batch's publish timeout. */
-export const RELAY_OWNERSHIP_TIMEOUT_MS = 2_000;
+/** All ownership checks of one batch end within this, well inside RELAY_PUBLISH_TIMEOUT_MS. */
+export const RELAY_OWNERSHIP_BUDGET_MS = 3_000;
+/** Checks of one batch in flight at once (spa_app connections it may hold). */
+export const RELAY_OWNERSHIP_CONCURRENCY = 4;
 /** The AccountOwnership of enqueue and the send processor, run as spa_app in withTenant(tenantId),
- * its statements bounded server side so a check abandoned on timeout frees its connection. */
+ * its statements bounded by the budget server side. */
 export const relayOwnership =
   (owns: AccountOwnership): RelayAccountOwnership =>
   (tenantId, channelAccountId) =>
     withTenant(tenantId, async (tx) => {
-      const ms = String(RELAY_OWNERSHIP_TIMEOUT_MS);
+      const ms = String(RELAY_OWNERSHIP_BUDGET_MS);
       await tx.execute(sql`SELECT set_config('statement_timeout', ${ms}, true)`);
       return owns(tx, channelAccountId);
     });
-const OWNERSHIP_DEADLINE = new Error('the account ownership check timed out or was aborted');
-/** The ownership provider failed (its error is the cause): a permanent failure is dead-lettered
- * (RELAY_OWNERSHIP_ERROR), any other leaves the event pending. */
+const OWNERSHIP_DEADLINE = new Error('the account ownership check ran out of time or was aborted');
+/** No answer for a (tenant, account): its cause is the provider's error or OWNERSHIP_DEADLINE. */
 class RelayOwnershipError extends Error {
   override readonly name = 'RelayOwnershipError';
-  readonly permanent: boolean;
   constructor(cause: unknown) {
-    super('the account ownership provider failed', { cause });
-    this.permanent =
-      cause !== OWNERSHIP_DEADLINE &&
-      (isPermanentDbError(cause) || (sqlStateOf(cause)?.startsWith('42') ?? false));
+    super('the account ownership check gave no answer', { cause });
   }
 }
-/** Ownership answers of one publish() call, by `<tenant>:<account>`. */
-type Answers = Map<string, boolean>;
 /** A Redis connection of the publisher and the queues opened on it. */
 type Connection = { readonly redis: Redis; readonly queues: Map<QueueName, Queue> };
 /** UUIDs compared case-insensitively. */
@@ -203,46 +201,56 @@ export class OutboxPublisher {
     private readonly ownership?: RelayAccountOwnership,
   ) {}
 
-  /** A RelayPublisher: the delivered (or dead-lettered) ids, and whether Redis failed (the loop then
-   * backs off). Stops before the next event once `signal` aborts or close(). It keeps the connection
-   * it started on: after a reset() it never writes to the new one. */
+  /** A RelayPublisher: the delivered (or dead-lettered) ids, and whether the batch failed (Redis, or
+   * nothing published while sends were deferred: the loop then backs off). Stops before the next
+   * event once `signal` aborts or close(). It keeps the connection it started on: after a reset() it
+   * never writes to the new one. */
   readonly publish = async (
     events: readonly OutboxEvent[],
     signal?: AbortSignal,
   ): Promise<RelayPublishResult & { failed: boolean }> => {
     const published: string[] = [];
     const c = this.closed ? undefined : this.current();
-    const answers: Answers = new Map();
-    for (const event of events) {
-      if (!c || signal?.aborted || this.closed) return { published, failed: true };
+    if (!c) return { published, failed: true };
+    const plans = events.map((event) => this.plan(event, c));
+    const owners = new Map<string, Owner>();
+    for (const plan of plans) {
+      if (typeof plan !== 'string' && plan.owner) owners.set(ownerKey(plan.owner), plan.owner);
+    }
+    const answers = await this.ask(owners, signal);
+    let deferred = 0;
+    for (const [i, event] of events.entries()) {
+      if (signal?.aborted || this.closed) return { published, failed: true };
       const ids = { eventId: event.id, tenantId: event.tenantId };
-      try {
-        let route: Delivery | Refusal;
-        let cause: unknown;
-        try {
-          route = await this.route(event, c, answers, signal);
-        } catch (error) {
-          if (!(error instanceof RelayOwnershipError && error.permanent)) throw error;
-          route = 'RELAY_OWNERSHIP_ERROR';
-          cause = error;
+      let plan = plans[i]!;
+      if (typeof plan !== 'string' && plan.owner) {
+        const answer = answers.get(ownerKey(plan.owner));
+        if (answer === false) plan = 'RELAY_ACCOUNT_FOREIGN';
+        else if (answer !== true) {
+          // Left pending, retried on a later claim; the rest of the batch goes on.
+          deferred += 1;
+          this.logger.warn('relay.event_deferred', {
+            ...ids,
+            code: 'RELAY_OWNERSHIP_FAILED',
+            err: answer ?? new RelayOwnershipError(OWNERSHIP_DEADLINE),
+          });
+          continue;
         }
-        // The ownership check may have outlived the batch: nothing is written after an abort.
-        if (signal?.aborted || this.closed) return { published, failed: true };
-        if (typeof route === 'string') {
-          await this.deadLetter(c, event, route);
-          this.logger.warn('relay.event_refused', { ...ids, code: route, err: cause });
+      }
+      try {
+        if (typeof plan === 'string') {
+          await this.deadLetter(c, event, plan);
+          this.logger.warn('relay.event_refused', { ...ids, code: plan });
         } else {
-          await route();
+          await plan.deliver();
         }
         published.push(event.id);
       } catch (error) {
-        const code =
-          error instanceof RelayOwnershipError ? 'RELAY_OWNERSHIP_FAILED' : 'RELAY_REDIS_FAILED';
-        this.logger.error('relay.event_failed', { ...ids, code, err: error });
+        this.logger.error('relay.event_failed', { ...ids, code: 'RELAY_REDIS_FAILED', err: error });
         return { published, failed: true };
       }
     }
-    return { published, failed: false };
+    return { published, failed: deferred > 0 && published.length === 0 };
   };
 
   /** make outbox-replay: per id, finds its dead-letter entries (index field), re-reads a published
@@ -258,13 +266,21 @@ export class OutboxPublisher {
         const entries = (await c.redis.hget(OUTBOX_DEAD_INDEX, id))?.split(' ') ?? [];
         const [row] = entries.length > 0 && !forget ? await readRelayEvents([id]) : [];
         tenantId = row?.tenantId;
-        const route = row && !row.pending && (await this.route(row, c, new Map()));
+        let route: Plan | ReplayOutcome | undefined =
+          row && !row.pending ? this.plan(row, c) : undefined;
+        if (route && typeof route !== 'string' && route.owner) {
+          const key = ownerKey(route.owner);
+          const answer = (await this.ask(new Map([[key, route.owner]]))).get(key);
+          if (answer !== true) {
+            route = answer === false ? 'RELAY_ACCOUNT_FOREIGN' : 'REPLAY_OWNERSHIP_FAILED';
+          }
+        }
         if (entries.length === 0) outcome = 'REPLAY_NOT_DEAD';
         else if (row?.pending) outcome = 'REPLAY_STILL_PENDING';
         else if (typeof route === 'string') outcome = route;
         else if (!forget && !route) outcome = 'REPLAY_ROW_UNAVAILABLE';
         else {
-          if (route) await route();
+          if (route) await route.deliver();
           await c.redis
             .multi()
             .xdel(OUTBOX_DEAD_LETTER, ...entries)
@@ -273,14 +289,7 @@ export class OutboxPublisher {
           outcome = forget ? 'REPLAY_FORGOTTEN' : 'REPLAYED';
         }
       } catch (error) {
-        outcome =
-          error instanceof RelayOwnershipError
-            ? error.permanent
-              ? 'RELAY_OWNERSHIP_ERROR'
-              : 'REPLAY_OWNERSHIP_FAILED'
-            : error instanceof OutboxRelayError
-              ? 'REPLAY_DB_FAILED'
-              : 'REPLAY_REDIS_FAILED';
+        outcome = error instanceof OutboxRelayError ? 'REPLAY_DB_FAILED' : 'REPLAY_REDIS_FAILED';
       }
       const fields = { eventId: id, tenantId, code: outcome };
       if (outcome === 'REPLAYED' || outcome === 'REPLAY_FORGOTTEN') {
@@ -320,12 +329,8 @@ export class OutboxPublisher {
     return this.connection;
   }
 
-  private async route(
-    event: OutboxEvent,
-    c: Connection,
-    answers: Answers,
-    signal?: AbortSignal,
-  ): Promise<Delivery | Refusal> {
+  /** An event's refusal, or its delivery (no queue is opened until it runs). */
+  private plan(event: OutboxEvent, c: Connection): Plan | Refusal {
     const payload = event.payload;
     if (event.eventType === JOB_EVENT_TYPE) {
       if (event.payloadVersion !== JOB_ENVELOPE_VERSION) return 'RELAY_VERSION_UNSUPPORTED';
@@ -337,23 +342,14 @@ export class OutboxPublisher {
       const job = { ...envelope, data: data.data as Record<string, unknown> };
       const queue = queueOfJob(job);
       const account = accountOfQueue(queue);
-      if (account !== undefined) {
-        // Before the queue is opened or the job added (#102).
-        if (!this.ownership) return 'RELAY_ACCOUNT_UNVERIFIED';
-        const key = `${event.tenantId}:${account}`;
-        let owned = answers.get(key);
-        if (owned === undefined) {
-          owned = (await this.owns(this.ownership, event.tenantId, account, signal)) === true;
-          answers.set(key, owned);
-        }
-        if (!owned) return 'RELAY_ACCOUNT_FOREIGN';
-      }
+      if (account !== undefined && !this.ownership) return 'RELAY_ACCOUNT_UNVERIFIED';
       const options =
         account !== undefined
           ? { ...SEND_JOB_OPTIONS, priority: SEND_PRIORITY[job.data.priority as SendPriority] }
           : RELAYED_JOB_OPTIONS;
       const jobId = relayJobId(event);
-      return () => this.queue(c, queue).add(job.type, job, { ...options, jobId });
+      const deliver = () => this.queue(c, queue).add(job.type, job, { ...options, jobId });
+      return account === undefined ? { deliver } : { deliver, owner: [event.tenantId, account] };
     }
     if (!EVENT_TYPE.test(event.eventType)) return 'RELAY_TYPE_INVALID';
     if (Object.hasOwn(payload, 'tenantId') && !same(payload.tenantId, event.tenantId)) {
@@ -366,19 +362,45 @@ export class OutboxPublisher {
       version: event.payloadVersion,
       data: payload,
     });
-    return () => c.redis.publish(eventChannel(event.tenantId, event.eventType), message);
+    return {
+      deliver: () => c.redis.publish(eventChannel(event.tenantId, event.eventType), message),
+    };
   }
 
-  /** The provider's answer within RELAY_OWNERSHIP_TIMEOUT_MS and before `signal` aborts; any
-   * failure as a RelayOwnershipError. */
+  /** The provider's answer per (tenant, account), asked once each, RELAY_OWNERSHIP_CONCURRENCY at a
+   * time, all within RELAY_OWNERSHIP_BUDGET_MS and before `signal` aborts. A pair with no answer
+   * maps to its RelayOwnershipError, or is missing (never asked before the deadline). */
+  private async ask(owners: ReadonlyMap<string, Owner>, signal?: AbortSignal) {
+    const answers = new Map<string, boolean | RelayOwnershipError>();
+    const ownership = this.ownership;
+    if (!ownership || owners.size === 0) return answers;
+    const budget = AbortSignal.timeout(RELAY_OWNERSHIP_BUDGET_MS);
+    const deadline = signal ? AbortSignal.any([signal, budget]) : budget;
+    const todo = [...owners];
+    const next = async () => {
+      for (let item = todo.shift(); item && !deadline.aborted; item = todo.shift()) {
+        const [key, [tenantId, account]] = item;
+        answers.set(
+          key,
+          await this.owns(ownership, tenantId, account, deadline).then(
+            (answer) => answer === true,
+            (error: unknown) => new RelayOwnershipError(error),
+          ),
+        );
+      }
+    };
+    const lanes = Math.min(RELAY_OWNERSHIP_CONCURRENCY, todo.length);
+    await Promise.all(Array.from({ length: lanes }, next));
+    return answers;
+  }
+
+  /** The provider's answer, or a rejection once `deadline` aborts (the call itself is abandoned). */
   private async owns(
     ownership: RelayAccountOwnership,
     tenantId: string,
     account: string,
-    signal?: AbortSignal,
+    deadline: AbortSignal,
   ): Promise<unknown> {
-    const timeout = AbortSignal.timeout(RELAY_OWNERSHIP_TIMEOUT_MS);
-    const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let onAbort = (): void => undefined;
     try {
       return await new Promise((resolve, reject) => {
@@ -389,8 +411,6 @@ export class OutboxPublisher {
           .then(() => ownership(tenantId, account))
           .then(resolve, reject);
       });
-    } catch (error) {
-      throw new RelayOwnershipError(error);
     } finally {
       deadline.removeEventListener('abort', onAbort);
     }

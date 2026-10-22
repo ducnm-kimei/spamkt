@@ -28,7 +28,7 @@ try {
   code = 'REPLAY_FAILED';
   openOutboxRelay();
   // No ownership provider yet (relay.ts, #102): a send event is refused again,
-  // RELAY_ACCOUNT_UNVERIFIED, until channel_accounts ships one and it is passed here too.
+  // RELAY_ACCOUNT_UNVERIFIED, until channel_accounts ships one and it is passed here too (#114).
   const publisher = new OutboxPublisher(
     () => new Redis({ ...redisOptions(redis), maxRetriesPerRequest: 1 }),
     logger,

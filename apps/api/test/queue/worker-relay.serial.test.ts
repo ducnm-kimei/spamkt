@@ -394,7 +394,7 @@ describe('worker: lifecycle', () => {
     }
   }, 20_000);
 
-  it('warns once at startup when it consumes a send queue without an ownership provider', async () => {
+  it('warns once, before the first batch, whenever the relay runs without an ownership provider', async () => {
     const tenantId = await newTenant();
     const noop: JobHandler = { handle: async () => undefined };
     const warned = (out: ReturnType<typeof capture>) =>
@@ -402,7 +402,8 @@ describe('worker: lifecycle', () => {
     const cases: [WorkerRegistration[], RelayAccountOwnership | null | undefined, number][] = [
       [[sendRegistration(sendQueueOf(tenantId).account, noop)], null, 1],
       [[sendRegistration(sendQueueOf(tenantId).account, noop)], undefined, 0], // relayOwnership(ownsAccount)
-      [[recordingHandler().registration], null, 0], // no send queue: nothing to warn about
+      [[recordingHandler().registration], null, 1], // no send queue: the relay still routes sends
+      [[], null, 1], // a relay-only worker (production today)
     ];
     for (const [registrations, ownership, count] of cases) {
       const out = capture();
@@ -411,6 +412,10 @@ describe('worker: lifecycle', () => {
       expect(warned(out)).toHaveLength(count);
       if (count > 0) {
         expect(warned(out)[0]).toMatchObject({ level: 'warn', code: 'RELAY_ACCOUNT_UNVERIFIED' });
+        const messages = out.lines.map((l) => l.msg);
+        expect(messages.indexOf('worker.ownership_missing')).toBeLessThan(
+          messages.indexOf('worker.started'),
+        );
       }
     }
   }, 20_000);
