@@ -3,17 +3,19 @@
 // validated both ways, scoped to this account. `start` opens Redis (config and credentials only
 // now); a send before `running` or while stopping is refused unsent; a provider call waits for the
 // supervisor's `recorded` quota ack. `history` comes only once durable (zca-port), so liveness
-// follows durability. Probe failure, 1006, a sticky ingest fault: exit `restart`; 3000/3003 or a
-// declined/expired QR: `terminal`; a scope or config fault: `blocked`. Shutdown: intake closed,
-// queued sends refused, the in-flight one settles via the queue timeout (ambiguous = `unknown`,
-// never resent), correlation drained, tail + writer flushed, Redis and IPC closed, QR withdrawn,
-// then `exit`, within shutdownTimeoutMs. Only stable codes leave (never credentials, QR, text).
+// follows durability. Exit kinds, the most severe wins: probe failure, 1006, a sticky fault, any
+// start failure: `restart`; 3000/3003 or a declined/expired QR: `terminal`; scope/config: `blocked`.
+// Shutdown: intake closed, queued sends refused, the in-flight one settles via the queue timeout
+// (ambiguous = `unknown`, never resent), correlation drained, tail + writer + Redis flushed, one
+// final status, QR withdrawn, IPC flushed, `exit`: all within shutdownTimeoutMs. Codes only leave.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sessionStatusSchema, type SendCommand, type SendResult } from '@spamkt/shared';
+import { ZodError } from 'zod';
 import { type EntryContext, Ingress } from '../channel/ingest.js';
 import { EchoCorrelator } from '../channel/origin.js';
 import { RawConsumer, type RawStreamClient } from '../channel/raw-consumer.js';
-import { resolveSendLimits, type QuotaSnapshot, type SendLimits } from '../channel/send-limits.js';
+import { resolveSendLimits, systemClock, type QuotaSnapshot } from '../channel/send-limits.js';
+import type { SendLimits } from '../channel/send-limits.js';
 import { failed, type QueuedChannel, type SendQueueDeps } from '../channel/send-queue.js';
 import { createZcaChannel } from '../channel/zca-adapter.js';
 import type { ZcaSdkFactory } from '../channel/zca-port.js';
@@ -28,8 +30,10 @@ import { systemScheduler, type Scheduler } from './lifecycle.js';
  */
 export const CHILD_EXIT = { stopped: 0, restart: 1, terminal: 64, blocked: 78 } as const;
 export type ExitKind = keyof typeof CHILD_EXIT;
+const SEVERITY: Record<ExitKind, number> = { stopped: 0, restart: 1, terminal: 2, blocked: 3 };
 export const QUOTA_TIMEOUT_MS = 10_000; // < sendTimeoutMs, whose own bound comes later
 export const SHUTDOWN_TIMEOUT_MS = 120_000; // > sendTimeoutMs + the writer's worst flush
+export const EXIT_GRACE_MS = 1_000; // the final IPC posts' minimum time, past the deadline too
 
 /** The account's Redis, opened once `start` arrived; `close` never rejects. */
 export type WorkerStore = { stream: StreamClient; raw: RawStreamClient; close(): Promise<void> };
@@ -49,8 +53,7 @@ export interface WorkerDeps {
 }
 
 const systemTime: SendQueueDeps = {
-  now: () => performance.now(),
-  wall: Date.now,
+  ...systemClock,
   random: Math.random,
   sleep: (ms, signal) => sleep(ms, undefined, { signal }),
 };
@@ -69,10 +72,14 @@ export class SessionWorker {
   #consumer: RawConsumer | null = null;
   #channel: QueuedChannel<never> | null = null;
   readonly #sends = new Map<string, { command: SendCommand; done: Promise<void> }>();
+  readonly #begun = new Set<string>(); // externalMessageIds whose provider call may have started
+  readonly #results = new Map<string, { result: SendResult; at: number }>(); // answered, by request
   readonly #quota = new ipc.PendingRequests();
   readonly #waiting = new Map<string, Waiter>(); // the quota requests' resolvers and timers
   readonly #outbox = new Set<Promise<void>>();
   #qrShown = false;
+  #final = false; // a final status was posted
+  #end: { kind: ExitKind; reason: string | null } | null = null; // reason null: already reported
   #down: Promise<void> | null = null;
 
   constructor(deps: WorkerDeps) {
@@ -99,8 +106,8 @@ export class SessionWorker {
     else void this.stop();
   }
 
+  /** Planned: `stop`, a signal, the IPC channel gone. */
   stop(): Promise<void> {
-    // planned: `stop`, signal, IPC disconnect
     return this.#finish('stopped', null);
   }
 
@@ -125,6 +132,9 @@ export class SessionWorker {
         onFatal: (err) => this.#fatal(err),
         onError: () => this.#report('complete_failed'),
       }));
+      // The adapter notifies right before its provider call: from here a send may have reached Zalo.
+      const started = ingress.sendStarted.bind(ingress);
+      ingress.sendStarted = (send) => (this.#begun.add(send.externalMessageId), started(send));
       const consumer = (this.#consumer = new RawConsumer({
         ...{ client: store.raw, scope: account, ingress, writer },
         onFatal: () => void this.#finish('restart', 'raw_tail_failed'),
@@ -137,10 +147,13 @@ export class SessionWorker {
       await this.#channel.start(account);
       if (!this.#down) this.#phase = 'running';
     } catch (err) {
-      if (this.#channel || this.#down) return; // a channel start failure ended through onEnd
-      const blocked = err instanceof GatewayConfigError;
-      const reason = blocked ? 'config_invalid' : 'start_failed';
-      void this.#finish(blocked ? 'blocked' : 'restart', reason);
+      if (this.#down) return; // stopping already
+      // Every start failure ends the child; the channel's own end (onEnd) may still refine it.
+      const blocked = err instanceof GatewayConfigError || err instanceof ZodError;
+      void this.#finish(
+        blocked ? 'blocked' : 'restart',
+        blocked ? 'config_invalid' : 'start_failed',
+      );
     }
   }
 
@@ -164,47 +177,78 @@ export class SessionWorker {
       this.#time,
       {
         limits,
-        quota: { initial: m.quota ?? undefined, reserve: (lists) => this.#reserve(lists) },
-        onStall: () => void this.#finish('restart', 'send_stalled'),
+        quota: { initial: m.quota ?? undefined, reserve: (lists, at) => this.#reserve(lists, at) },
+        // A call outliving its timeout after our own shutdown began is that shutdown's, not a fault.
+        onStall: () => void (this.#down || this.#finish('restart', 'send_stalled')),
       },
     );
     channel.onEvent((event) => {
       if (event.type !== 'status') return;
       if (event.state === 'connected') this.#clearQr('scanned');
+      // Our close() makes the adapter say `stopped`: the worker's own reason replaces it.
+      if (this.#down && event.reason === 'stopped' && this.#end?.reason) return;
+      this.#final ||= this.#down !== null;
       void this.#post({ type: 'status', ...scope, status: event });
     });
     return channel;
   }
 
   #send(requestId: string, command: SendCommand): void {
-    if (this.#sends.has(requestId)) return this.#report('duplicate_request'); // never twice
+    const answered = this.#results.get(requestId);
+    // Re-delivered after its answer: the same result again, the provider is never called twice.
+    if (answered && this.#time.now() - answered.at < ipc.LATE_SEND_TTL_MS) {
+      return this.#reply(requestId, answered.result);
+    }
+    if (this.#sends.has(requestId)) return this.#report('duplicate_request'); // in flight
     if (this.#phase !== 'running' || !this.#channel) {
       return this.#reply(requestId, failed(command, 'not_connected', true)); // unsent
     }
     const done = this.#channel
       .send(command)
       .catch(() => failed(command, 'unknown', false)) // ambiguous: never retried
-      .then((result) => void (this.#sends.delete(requestId) && this.#reply(requestId, result)));
+      .then((result) => {
+        if (!this.#sends.delete(requestId)) return; // answered at the shutdown deadline
+        this.#begun.delete(command.externalMessageId);
+        this.#remember(requestId, result);
+        this.#reply(requestId, result);
+      });
     this.#sends.set(requestId, { command, done });
+  }
+
+  /** Bounded and expiring, like PendingRequests' late sends (ipc.ts). */
+  #remember(requestId: string, result: SendResult): void {
+    const now = this.#time.now();
+    this.#results.set(requestId, { result, at: now });
+    for (const [id, { at }] of this.#results) {
+      if (this.#results.size <= ipc.MAX_LATE_SENDS && now - at < ipc.LATE_SEND_TTL_MS) break;
+      this.#results.delete(id);
+    }
   }
 
   #reply(requestId: string, result: SendResult): void {
     void this.#post({ type: 'send_result', ...this.#d.scope, requestId, result });
   }
 
-  /** The queue's reserve hook: resolves only on `recorded`, so the provider is called after it. */
-  #reserve(lists: readonly (keyof QuotaSnapshot)[]): Promise<void> {
+  /**
+   * The queue's reserve hook: resolves only on `recorded`, so the provider is called after it.
+   * `at` is the queue's latest start (wall + sendTimeoutMs), sent unchanged: after its skew check
+   * the supervisor (h2) records max(at, its own now), so a slot never expires before the real call.
+   */
+  #reserve(lists: readonly (keyof QuotaSnapshot)[], at: number): Promise<void> {
     if (this.#down) return Promise.reject(new Error('stopping'));
     const kind = lists.includes('bulk') ? 'bulk' : lists.includes('lookups') ? 'lookup' : 'send';
     const id = this.#quota.open({ type: 'quota_ack', kind });
-    const at = Math.trunc(this.#time.wall());
     return new Promise<void>((resolve, reject) => {
       const ms = this.#d.quotaTimeoutMs ?? QUOTA_TIMEOUT_MS;
       const timer = this.#scheduler.setTimeout(() => this.#settle(id, false, 'quota_timeout'), ms);
       this.#waiting.set(id, { resolve, reject, timer });
-      this.#post({ type: 'quota_request', ...this.#d.scope, requestId: id, kind, at }).catch(() =>
-        this.#settle(id, false, 'quota_post_failed'),
-      );
+      this.#post({
+        type: 'quota_request',
+        ...this.#d.scope,
+        requestId: id,
+        kind,
+        at: Math.ceil(at),
+      }).catch(() => this.#settle(id, false, 'quota_post_failed'));
     });
   }
 
@@ -234,19 +278,24 @@ export class SessionWorker {
     void this.#finish(scope ? 'blocked' : 'restart', scope ? 'scope_mismatch' : 'ingest_failed');
   }
 
-  /** Once. `reason` null: the channel already reported the final status. */
+  /** The first end wins unless a later one is more severe (a drain fault never downgrades it). */
   #finish(kind: ExitKind, reason: string | null): Promise<void> {
-    this.#down ??= this.#shutdown(kind, reason);
-    return this.#down;
+    const end = this.#end;
+    if (!end || SEVERITY[kind] > SEVERITY[end.kind]) this.#end = { kind, reason };
+    else if (kind === end.kind && reason === null) end.reason = null; // the channel reported it
+    return (this.#down ??= this.#shutdown());
   }
 
-  async #shutdown(kind: ExitKind, reason: string | null): Promise<void> {
-    this.#phase = 'stopping'; // intake closed
+  /** A promise that resolves after `ms` on the injected scheduler, and its cancel. */
+  #after(ms: number): [Promise<true>, () => void] {
     let timer: unknown;
-    const ms = this.#d.shutdownTimeoutMs ?? SHUTDOWN_TIMEOUT_MS;
-    const deadline = new Promise<true>(
-      (r) => (timer = this.#scheduler.setTimeout(() => r(true), ms)),
-    );
+    const fired = new Promise<true>((r) => (timer = this.#scheduler.setTimeout(() => r(true), ms)));
+    return [fired, () => this.#scheduler.clearTimeout(timer)];
+  }
+
+  async #shutdown(): Promise<void> {
+    this.#phase = 'stopping'; // intake closed
+    const [deadline, cancel] = this.#after(this.#d.shutdownTimeoutMs ?? SHUTDOWN_TIMEOUT_MS);
     const step = (run: () => Promise<unknown> | undefined, code: string) =>
       Promise.try(run).catch(() => this.#report(code));
     const flush = async () => {
@@ -256,28 +305,37 @@ export class SessionWorker {
       await step(() => this.#ingress?.drain(), 'drain_failed'); // send notices, held echoes
       await step(() => this.#consumer?.stop(), 'raw_stop_failed'); // XACKs settled
       await step(() => this.#writer?.close(), 'writer_close_failed');
+      await this.#store?.close();
       return false;
     };
-    const timedOut = await Promise.race([flush(), deadline]);
-    if (timedOut) this.#report('shutdown_timeout');
+    if (await Promise.race([flush(), deadline])) this.#report('shutdown_timeout');
     for (const [requestId, { command }] of this.#sends) {
-      this.#sends.delete(requestId); // still in flight: ambiguous, never resent
-      this.#reply(requestId, failed(command, 'unknown', false));
+      this.#sends.delete(requestId); // unknown only if the provider call may have started
+      const begun = this.#begun.has(command.externalMessageId);
+      this.#reply(requestId, failed(command, begun ? 'unknown' : 'not_connected', !begun));
     }
     for (const id of [...this.#waiting.keys()]) this.#settle(id, false, 'quota_stopped');
     this.#clearQr('expired');
-    if (reason !== null) this.#finalStatus(kind === 'blocked' ? 'blocked' : 'disconnected', reason);
-    if (!timedOut) await this.#store?.close();
-    this.#scheduler.clearTimeout(timer);
-    while (this.#outbox.size > 0) await Promise.allSettled([...this.#outbox]);
-    this.#d.exit(CHILD_EXIT[kind]);
+    const { kind, reason } = this.#end!;
+    if (reason !== null && !this.#final) this.#finalStatus(kind, reason);
+    // Bounded too: a supervisor that stops reading cannot keep the child alive.
+    const [grace, cancelGrace] = this.#after(EXIT_GRACE_MS);
+    const posted = (async () => {
+      while (this.#outbox.size > 0) await Promise.allSettled([...this.#outbox]);
+    })();
+    await Promise.race([posted, Promise.all([deadline, grace])]);
+    cancel();
+    cancelGrace();
+    this.#d.exit(CHILD_EXIT[this.#end!.kind]);
   }
 
-  #finalStatus(state: 'blocked' | 'disconnected', reason: string): void {
+  #finalStatus(kind: ExitKind, reason: string): void {
     const last = this.#channel?.status();
     const status = sessionStatusSchema.parse({
-      ...{ ...this.#d.scope, state, reason, closeCode: null, selfUid: last?.selfUid ?? null },
-      ...{ lastProbeAt: last?.lastProbeAt ?? null, at: new Date(this.#time.wall()).toISOString() },
+      ...this.#d.scope,
+      ...{ state: kind === 'blocked' ? 'blocked' : 'disconnected', reason, closeCode: null },
+      ...{ selfUid: last?.selfUid ?? null, lastProbeAt: last?.lastProbeAt ?? null },
+      at: new Date(this.#time.wall()).toISOString(),
     });
     void this.#post({ type: 'status', ...this.#d.scope, status });
   }

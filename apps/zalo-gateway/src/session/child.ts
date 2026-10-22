@@ -16,13 +16,33 @@ export interface ChildProcess {
   exit(code: number): never | void;
 }
 
+/** A code's first occurrence at once, then one line per window with the count of the rest. */
+export function throttled(report: (code: string, count: number) => void, windowMs = 60_000) {
+  const counts = new Map<string, number>();
+  const later = (code: string) =>
+    setTimeout(() => {
+      const count = counts.get(code) ?? 0;
+      if (count === 0) return void counts.delete(code);
+      report(code, count);
+      counts.set(code, 0);
+      later(code);
+    }, windowMs).unref();
+  return (code: string) => {
+    const count = counts.get(code);
+    if (count !== undefined) return void counts.set(code, count + 1);
+    report(code, 1);
+    counts.set(code, 0);
+    later(code);
+  };
+}
+
 /** Opens the account's Redis from the gateway configuration (password never in a URL, #118). */
 export async function openStore(env: Env, log: GatewayLogger): Promise<WorkerStore> {
   const config = loadGatewayConfig(env); // GatewayConfigError: the worker blocks
+  // ioredis retries every ≤2 s and reports each attempt: only the stable code, throttled.
+  const warn = throttled((code, count) => log.warn(GATEWAY_LOG.sessionError, { code, count }));
   const redis = await connectRedis(config.redis, {
-    // ioredis reconnects by itself; only the error's stable code is logged (never host or URL).
-    onError: ({ code }) =>
-      log.warn(GATEWAY_LOG.sessionError, { code: typeof code === 'string' ? code : 'REDIS_ERROR' }),
+    onError: ({ code }) => warn(typeof code === 'string' ? code : 'REDIS_ERROR'),
   });
   return {
     stream: redisStreamClient(redis),

@@ -3,6 +3,7 @@
 import { EventEmitter } from 'node:events';
 import type { SendCommand } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import type { RawStreamClient, RawStreamEntry } from '../channel/raw-consumer.js';
 import { DEFAULT_SEND_LIMITS } from '../channel/send-limits.js';
 import { QR_EVENT, type QrEvent, type ZcaApi, type ZcaClient } from '../channel/zca-port.js';
@@ -160,8 +161,16 @@ function fakeTime() {
   return { deps, scheduler, advance };
 }
 
-function setup(o: { store?: FakeStore; open?: () => Promise<WorkerStore> } = {}) {
+type Options = { store?: FakeStore; open?: () => Promise<WorkerStore>; shutdownTimeoutMs?: number };
+function setup(o: Options = {}) {
   const time = fakeTime();
+  /** `stuck`: the supervisor stops reading IPC; `breakWall`: the next wall-clock read throws. */
+  const io = { stuck: false, breakWall: false };
+  const wall = () => {
+    if (!io.breakWall) return time.deps.wall();
+    io.breakWall = false;
+    throw new Error('clock');
+  };
   const store = o.store ?? new FakeStore();
   const listener = new FakeListener();
   const api = {
@@ -183,13 +192,14 @@ function setup(o: { store?: FakeStore; open?: () => Promise<WorkerStore> } = {})
   const sdk = vi.fn(() => client);
   const worker = new SessionWorker({
     scope: SCOPE,
-    post: async (m) => void posted.push(m),
+    post: (m) => (posted.push(m), io.stuck ? new Promise(() => undefined) : Promise.resolve()),
     exit: (code) => void exits.push(code),
     open,
     onError: (code) => void codes.push(code),
-    time: time.deps,
+    time: { ...time.deps, wall },
     scheduler: time.scheduler,
     sdk,
+    shutdownTimeoutMs: o.shutdownTimeoutMs,
   });
   const start = (credentials: typeof CREDS | null = CREDS) =>
     worker.handle({
@@ -227,7 +237,7 @@ function setup(o: { store?: FakeStore; open?: () => Promise<WorkerStore> } = {})
   const results = () => of('send_result').map((m) => [m.requestId, m.result]);
   const qrEvent = (type: QrEvent['type'], data: unknown = null) =>
     qr!({ type, data, actions: null });
-  const s = { ...time, store, listener, api, client, sdk, open, worker, posted, exits, codes };
+  const s = { ...time, io, store, listener, api, client, sdk, open, worker, posted, exits, codes };
   const all = { ...s, start, of, states, connect, send, ack, results, qrEvent };
   running.push(all);
   return all;
@@ -330,7 +340,13 @@ describe('session worker start', () => {
     s.worker.handle({ type: 'stop', tenantId: TENANT, channelAccountId: OTHER });
     await until(() => s.exits.length > 0);
     expect(s.exits).toEqual([CHILD_EXIT.blocked]);
-    expect(s.states().at(-1)).toBe('blocked:ipc_scope_mismatch');
+    // Exactly one final status: the adapter's `stopped` (our own close) is replaced, not added.
+    expect(s.states()).toEqual([
+      'connecting:',
+      'connecting:',
+      'connected:',
+      'blocked:ipc_scope_mismatch',
+    ]);
     expect(s.store.closed).toBe(true);
   });
 
@@ -396,7 +412,7 @@ describe('session worker sends and quota', () => {
     await s.connect();
     s.send(REQ_1);
     await until(() => s.of('quota_request').length === 1);
-    expect(s.of('quota_request')[0]).toMatchObject({ kind: 'send', at: START + 2_000 });
+    expect(s.of('quota_request')[0]).toMatchObject({ kind: 'send', at: START + 2_000 + TIMEOUT }); // the queue's latest start, as is
     await s.advance(1_000);
     expect(s.api.sendMessage).not.toHaveBeenCalled();
     s.ack();
@@ -546,5 +562,106 @@ describe('session worker shutdown', () => {
     );
     expect(text).not.toContain(COOKIE);
     expect(text).not.toContain(QR_IMAGE);
+  });
+});
+
+describe('session worker end paths (review round 1)', () => {
+  it('a channel start failing before the adapter can end it still exits (restart)', async () => {
+    const s = setup();
+    s.sdk.mockImplementation(() => {
+      s.io.breakWall = true; // the next wall read is the lifecycle's begin(), before the login
+      return s.client;
+    });
+    s.start();
+    await until(() => s.exits.length > 0);
+    expect(s.exits).toEqual([CHILD_EXIT.restart]);
+    expect(s.client.login).not.toHaveBeenCalled();
+    expect(s.states()).toEqual(['disconnected:start_failed']); // one final status
+  });
+
+  it('a scope or schema fault while building the channel blocks', async () => {
+    const s = setup();
+    s.sdk.mockImplementation(() => {
+      throw new ZodError([]);
+    });
+    s.start();
+    await until(() => s.exits.length > 0);
+    expect(s.exits).toEqual([CHILD_EXIT.blocked]);
+    expect(s.states()).toEqual(['blocked:config_invalid']);
+  });
+
+  it('a stall during the takeover drain never downgrades `terminal` to `restart`', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.sendMessage.mockImplementation(() => new Promise(() => undefined));
+    s.send(REQ_1);
+    await until(() => s.of('quota_request').length === 1);
+    s.ack();
+    await until(() => s.api.sendMessage.mock.calls.length === 1);
+    const gate = Promise.withResolvers<void>();
+    s.store.gate = gate.promise; // the drain waits for this raw entry
+    s.listener.emit('message', message('9101'));
+    s.listener.emit('closed', 3000);
+    await s.advance(TIMEOUT); // the send outlives its timeout: the lane stalls (restart)
+    expect(s.codes).not.toContain('shutdown_timeout');
+    s.store.gate = null;
+    gate.resolve();
+    await until(() => s.exits.length > 0);
+    expect(s.exits).toEqual([CHILD_EXIT.terminal]);
+    expect(s.states().filter((x) => !x.startsWith('connect'))).toEqual(['taken_over:taken_over']);
+  });
+
+  it('exits at the deadline even when the supervisor stops reading IPC', async () => {
+    const s = setup();
+    await s.connect();
+    s.io.stuck = true;
+    void s.worker.stop();
+    await s.advance(SHUTDOWN_TIMEOUT_MS - 1);
+    expect(s.exits).toEqual([]);
+    await s.advance(1);
+    await until(() => s.exits.length > 0);
+    expect(s.exits).toEqual([CHILD_EXIT.stopped]);
+  });
+
+  it('a re-delivered send gets its first result again, never a second provider call', async () => {
+    const s = setup();
+    await s.connect();
+    s.send(REQ_1);
+    await until(() => s.of('quota_request').length === 1);
+    s.ack();
+    await until(() => s.results().length === 1);
+    s.send(REQ_1);
+    await until(() => s.results().length === 2);
+    await s.advance(TIMEOUT);
+    expect(s.results()[1]).toEqual(s.results()[0]);
+    expect(s.of('quota_request')).toHaveLength(1);
+    expect(s.api.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it('at the deadline: never-started sends are retryable, only a started one is unknown', async () => {
+    const waiting = setup({ shutdownTimeoutMs: 5_000 });
+    await waiting.connect();
+    waiting.send(REQ_1); // its quota is never acknowledged
+    await until(() => waiting.of('quota_request').length === 1);
+    void waiting.worker.stop();
+    await waiting.advance(5_000);
+    await until(() => waiting.exits.length > 0);
+    expect(waiting.results()).toEqual([
+      [REQ_1, expect.objectContaining({ error: 'not_connected', retryable: true })],
+    ]);
+
+    const started = setup({ shutdownTimeoutMs: 5_000 });
+    await started.connect();
+    started.api.sendMessage.mockImplementation(() => new Promise(() => undefined));
+    started.send(REQ_1);
+    await until(() => started.of('quota_request').length === 1);
+    started.ack();
+    await until(() => started.api.sendMessage.mock.calls.length === 1);
+    void started.worker.stop();
+    await started.advance(5_000);
+    await until(() => started.exits.length > 0);
+    expect(started.results()).toEqual([
+      [REQ_1, expect.objectContaining({ error: 'unknown', retryable: false })],
+    ]);
   });
 });

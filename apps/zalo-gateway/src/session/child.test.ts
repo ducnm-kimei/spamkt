@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createGatewayLogger } from '../logger.js';
-import { openStore, runChild, type ChildProcess } from './child.js';
+import { openStore, runChild, throttled, type ChildProcess } from './child.js';
 import { CHILD_EXIT } from './worker.js';
 
 const TENANT = '0199c000-0000-7000-8000-000000000001';
@@ -130,6 +130,29 @@ function forkChild(
     child.on('exit', (code) => resolve({ code, messages, output })),
   );
 }
+
+describe('throttled Redis error logs', () => {
+  it('logs a code once at once, then one summary per window, then nothing when quiet', () => {
+    vi.useFakeTimers();
+    try {
+      const lines: [string, number][] = [];
+      const warn = throttled((code, count) => void lines.push([code, count]), 60_000);
+      for (let i = 0; i < 30; i++) warn('ECONNREFUSED'); // one reconnect attempt each ≤2 s
+      warn('ETIMEDOUT');
+      expect(lines).toEqual([
+        ['ECONNREFUSED', 1],
+        ['ETIMEDOUT', 1],
+      ]);
+      vi.advanceTimersByTime(60_000);
+      expect(lines.slice(2)).toEqual([['ECONNREFUSED', 29]]);
+      vi.advanceTimersByTime(60_000); // quiet window: the code is forgotten
+      warn('ECONNREFUSED');
+      expect(lines.slice(3)).toEqual([['ECONNREFUSED', 1]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('forked session child (development loader)', () => {
   it('exits 0 on stop and on supervisor disconnect, without starting anything', async () => {
