@@ -201,7 +201,16 @@ const sendRegistration = (account: string, handler: JobHandler): WorkerRegistrat
 });
 const enqueueSend = (tenantId: string, account: string, tx: Tx) =>
   verifyAccount(tx, account, ownsAccount).then((ref) =>
-    enqueue(tx, { tenantId, type: 'message.send', version: 1, data: { messageId: uuidv7() } }, ref),
+    enqueue(
+      tx,
+      {
+        tenantId,
+        type: 'message.send',
+        version: 1,
+        data: { messageId: uuidv7(), priority: 'manual' },
+      },
+      ref,
+    ),
   );
 /** Open TCP sockets of this process (Postgres, Redis). */
 const sockets = () =>

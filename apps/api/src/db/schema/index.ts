@@ -208,7 +208,7 @@ export const tenantIndexKeys = pgTable(
 ).enableRLS();
 
 // Dotted lower-case event / action names, e.g. channel.connected, customer.clinical.viewed.
-const DOTTED_NAME = String.raw`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`;
+export const DOTTED_NAME = String.raw`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`;
 
 // Transactional outbox (CLAUDE.md invariant 8, S0-07). A domain event is inserted in the same
 // transaction as the change that caused it; the relay (S0-08, role spa_relay) publishes committed

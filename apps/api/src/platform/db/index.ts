@@ -355,6 +355,7 @@ export {
   RELAY_BATCH_MAX,
   RELAY_POOL_SETTINGS,
   RELAY_PUBLISH_TIMEOUT_MS,
+  readRelayEvents,
   relayBatch,
   type RelayBatchResult,
   type RelayPublisher,
