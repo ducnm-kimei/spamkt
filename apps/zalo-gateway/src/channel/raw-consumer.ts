@@ -1,18 +1,11 @@
 // Raw recovery through a per-account consumer group on the shared `zalo:events` (invariant 4,
-// S0-10g7; README): an own raw entry leaves the group only once the Ingress reported it terminal,
-// so the next child re-processes what a dead one left unfinished, from the stream.
-// • Group `gateway:<account>` (at `$`), consumer `gateway`; XACKs only ever name it. Only `kind:
-//   raw` entries of this version, tenant, account and channel kind reach the Ingress; anything
-//   else is XACKed untouched.
-// • `recover()` (before the session): pending entries (XPENDING + XCLAIM by page), then unread ones
-//   (`>`), each own one alone through `Ingress.replay` (no new raw) + drain. A durable attempt
-//   marker is counted right before each replay; beyond `maxAttempts` the entry is parked: a
-//   `replay_exhausted` rejection with its raw ref, XACKed here only (the raw stays to re-drive).
-// • `start()` polls `>` (no BLOCK on the writer's connection) so live raw entries stay in the PEL
-//   until `complete` (Ingress `onComplete`), even if it came first. `stop()` acks until it read to
-//   the end and its XACKs settled. Unfinished entries are never dropped (`maxTracked` of them
-//   stop the reads). NOGROUP recreates the group before the oldest unfinished entry read (re-read
-//   finished ones are XACKed); read errors for `readFailureMs` call `onFatal`. Nothing logs.
+// S0-10g7; details in README): an own raw entry leaves group `gateway:<account>` only once the
+// Ingress reported it terminal; XACKs name only that group; only `kind: raw` entries of this
+// version, tenant, account and channel kind reach the Ingress (others are XACKed untouched).
+// `recover()` replays what a dead child left (pending, then unread) one entry at a time, counting a
+// durable attempt marker first; beyond `maxAttempts`, or corrupt, the entry is parked (a rejection
+// with its raw ref; the raw stays). `start()` polls `>` so live entries stay in the PEL until
+// `complete`; unfinished ones and completions are never dropped. Nothing logs.
 import type { Redis } from 'ioredis';
 import {
   EVENTS_STREAM,
@@ -26,11 +19,6 @@ import type { Ingress } from './ingest.js';
 
 export const GROUP_PREFIX = 'gateway:';
 export const CONSUMER = 'gateway';
-export const DEFAULT_BATCH = 100;
-export const DEFAULT_MAX_ATTEMPTS = 5;
-export const DEFAULT_POLL_MS = 250;
-export const DEFAULT_MAX_TRACKED = 10_000;
-export const DEFAULT_READ_FAILURE_MS = 60_000; // > the writer's own outage bound (52 s default)
 
 export interface RawStreamEntry {
   id: string;
@@ -39,7 +27,7 @@ export interface RawStreamEntry {
 
 /** The commands used (redisRawClient; tests may fake it). See redisRawClient for each. */
 export interface RawStreamClient {
-  createGroup(key: string, group: string, from: string): Promise<void>;
+  createGroup(key: string, group: string, from: string): Promise<string>; // its last-delivered id
   pending(key: string, group: string, after: string, count: number): Promise<string[]>;
   claim(key: string, group: string, consumer: string, ids: string[]): Promise<RawStreamEntry[]>;
   read(key: string, group: string, consumer: string, count: number): Promise<RawStreamEntry[]>;
@@ -65,7 +53,7 @@ export interface RawConsumerOptions {
 
 export class RawConsumerError extends Error {
   override readonly name = 'RawConsumerError';
-  constructor(readonly code: 'invalid_state' | 'tail_failed') {
+  constructor(readonly code: 'invalid_state' | 'tail_failed' | 'malformed_entry') {
     super(code);
   }
 }
@@ -78,12 +66,11 @@ function json(text: string | undefined): unknown {
   }
 }
 
-const parts = (id: string) => id.split('-').map(BigInt) as [bigint, bigint?];
+const parts = (id: string) => id.split('-').map(BigInt) as [bigint, bigint?]; // ms, seq
 function later(a: string, b: string): boolean {
   const [[am, as = 0n], [bm, bs = 0n]] = [parts(a), parts(b)];
   return am > bm || (am === bm && as > bs);
 }
-/** The stream id just before `id` (a group created there delivers `id` again). */
 function before(id: string): string {
   const [ms, seq = 0n] = parts(id);
   return seq > 0n ? `${ms}-${seq - 1n}` : ms > 0n ? `${ms - 1n}-18446744073709551615` : '0';
@@ -100,6 +87,7 @@ export class RawConsumer {
   private readonly acks = new Set<Promise<void>>();
   private phase: 'idle' | 'recovering' | 'live' | 'stopping' | 'stopped' = 'idle';
   private loop: Promise<void> | null = null;
+  private recovery: Promise<void> | null = null;
   private wake: (() => void) | null = null;
   private readThrough = '0-0'; // the newest id read from the group
   private failingSince: number | null = null;
@@ -114,11 +102,11 @@ export class RawConsumer {
     const int = positiveInt;
     this.o = {
       ...options,
-      batch: int('batch', options.batch ?? DEFAULT_BATCH),
-      maxAttempts: int('maxAttempts', options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS),
-      pollMs: int('pollMs', options.pollMs ?? DEFAULT_POLL_MS),
-      maxTracked: int('maxTracked', options.maxTracked ?? DEFAULT_MAX_TRACKED),
-      readFailureMs: int('readFailureMs', options.readFailureMs ?? DEFAULT_READ_FAILURE_MS),
+      batch: int('batch', options.batch ?? 100),
+      maxAttempts: int('maxAttempts', options.maxAttempts ?? 5),
+      pollMs: int('pollMs', options.pollMs ?? 250),
+      maxTracked: int('maxTracked', options.maxTracked ?? 10_000),
+      readFailureMs: int('readFailureMs', options.readFailureMs ?? 60_000), // > writer's 52 s
       clock: options.clock ?? (() => performance.now()),
       onError: options.onError ?? (() => undefined),
     };
@@ -128,17 +116,21 @@ export class RawConsumer {
   complete(raw: StreamEntryRef): Promise<void> {
     if (raw.deadLetter || this.phase === 'stopped') return Promise.resolve();
     if (this.delivered.delete(raw.id)) return this.ack([raw.id]);
-    const unread = later(raw.id, this.readThrough); // `early` full: stays pending, replayed
-    if (unread && this.early.size < this.o.maxTracked) this.early.add(raw.id);
+    if (later(raw.id, this.readThrough)) this.early.add(raw.id); // never dropped
+    if (this.early.size >= this.o.maxTracked) this.wake?.(); // full: the tail reads forward
     return Promise.resolve();
   }
 
-  /** Once, before the session opens. Rejects on a Redis/Ingress failure: the child exits. */
-  async recover(): Promise<void> {
-    if (this.phase !== 'idle') throw new RawConsumerError('invalid_state');
+  /** Once, before the session opens. Rejects on a failure or a stop: the child exits. */
+  recover(): Promise<void> {
+    if (this.phase !== 'idle') return Promise.reject(new RawConsumerError('invalid_state'));
     this.phase = 'recovering';
+    return (this.recovery = this.recoverAll());
+  }
+
+  private async recoverAll(): Promise<void> {
     const { client: c, batch } = this.o;
-    await c.createGroup(this.key, this.group, '$');
+    this.seen(await c.createGroup(this.key, this.group, '$'));
     for (let after = '-'; this.phase === 'recovering';) {
       const ids = await c.pending(this.key, this.group, after, batch);
       if (ids.length === 0) break;
@@ -150,32 +142,43 @@ export class RawConsumer {
       if (entries.length === 0) break;
       await this.process(entries);
     }
-    if (this.phase === 'recovering') this.phase = 'live';
+    if (this.phase !== 'recovering') throw new RawConsumerError('invalid_state'); // stopped
+    this.phase = 'live';
   }
 
-  /** After `recover`: tails the group so live raw entries are in the PEL until `complete`. */
   start(): void {
     if (this.phase !== 'live' || this.loop) throw new RawConsumerError('invalid_state');
     this.loop = this.tail();
   }
 
-  /** Ends the tail, reads what is left (acks completions it delivers), waits for XACKs in flight. */
+  /** Awaits recovery's current entry and the tail, reads to the end, settles in-flight XACKs. */
   async stop(): Promise<void> {
     const live = this.loop !== null && this.phase === 'live';
     if (this.phase !== 'stopped') this.phase = 'stopping'; // completions are still acked
     this.wake?.();
-    await this.loop;
+    await Promise.allSettled([this.recovery, this.loop]);
     while (live && (await this.poll()) >= this.o.batch) continue;
     while (this.acks.size > 0) await Promise.all(this.acks);
     this.phase = 'stopped';
   }
 
-  /** This account's raw entry in the current layout, as a raw reference; else null. */
+  /** This account's raw entry in the current layout (`appendId` '' when missing); else null. */
   private ownRaw({ id, fields: f }: RawStreamEntry): StreamEntryRef | null {
     const { tenantId, channelAccountId, kind } = this.own;
     const mine = f.tenant_id === tenantId && f.channel_account_id === channelAccountId;
     if (!mine || f.v !== RECORD_VERSION || f.channel_kind !== kind || f.kind !== 'raw') return null;
-    return f.append_id === undefined ? null : { id, appendId: f.append_id };
+    return { id, appendId: f.append_id ?? '' };
+  }
+
+  /** A durable rejection (joined by `raw_id` when the append id is missing), then the XACK. */
+  private async park(raw: StreamEntryRef, code: 'replay_exhausted' | 'schema_mismatch') {
+    const { writer } = this.o;
+    if (raw.appendId === '') this.report(this.o.onError, new RawConsumerError('malformed_entry'));
+    this.delivered.add(raw.id);
+    await (
+      await writer.admit(() => writer.appendRejection(code, raw))
+    ).written;
+    await this.complete(raw);
   }
 
   private seen(id: string): void {
@@ -184,7 +187,7 @@ export class RawConsumer {
 
   /** One recovery page: own entries one at a time (marker, then park or replay), others XACKed. */
   private async process(entries: RawStreamEntry[]): Promise<void> {
-    const { client: c, ingress, writer } = this.o;
+    const { client: c, ingress } = this.o;
     const others: string[] = [];
     for (const entry of entries) {
       this.seen(entry.id);
@@ -192,11 +195,9 @@ export class RawConsumer {
       if (!raw) others.push(entry.id);
       if (!raw || this.phase !== 'recovering') continue;
       this.delivered.add(raw.id);
-      if ((await c.attempt(this.attemptsKey, raw.id)) > this.o.maxAttempts) {
-        const park = () => writer.appendRejection('replay_exhausted', raw);
-        const { written } = await writer.admit(park);
-        await written;
-        await this.complete(raw);
+      const bad = raw.appendId === ''; // corrupt: rejected, never replayed
+      if (bad || (await c.attempt(this.attemptsKey, raw.id)) > this.o.maxAttempts) {
+        await this.park(raw, bad ? 'schema_mismatch' : 'replay_exhausted');
         continue;
       }
       const done = ingress.replay(raw, json(entry.fields.payload), entry.fields.appended_at);
@@ -208,7 +209,8 @@ export class RawConsumer {
 
   private async tail(): Promise<void> {
     while (this.phase === 'live') {
-      const full = this.delivered.size >= this.o.maxTracked; // backpressure: no new reads
+      const max = this.o.maxTracked; // backpressure, unless completions wait for a read too
+      const full = this.delivered.size >= max && this.early.size < max;
       if (!full && (await this.poll()) >= this.o.batch) continue;
       if (this.phase !== 'live') break;
       const timer = setTimeout(() => this.wake?.(), this.o.pollMs);
@@ -228,13 +230,16 @@ export class RawConsumer {
       return 0;
     }
     const done: string[] = [];
-    for (const { id, fields } of entries) {
-      // Synchronous after the read: a completion is either already in `early` or comes later.
-      // Re-read up to readThrough (a recreated group) and not tracked: finished already.
-      const reread = !later(id, this.readThrough) && !this.delivered.has(id);
-      if (!this.ownRaw({ id, fields }) || this.early.delete(id) || reread) done.push(id);
-      else this.delivered.add(id);
+    const malformed: StreamEntryRef[] = [];
+    for (const entry of entries) {
+      // Sync after the read (a completion is in `early` or comes later); re-read: finished.
+      const raw = this.ownRaw(entry);
+      const reread = !later(entry.id, this.readThrough) && !this.delivered.has(entry.id);
+      if (!raw || this.early.delete(entry.id) || reread) done.push(entry.id);
+      else if (raw.appendId === '') malformed.push(raw);
+      else this.delivered.add(entry.id);
     }
+    for (const raw of malformed) await this.park(raw, 'schema_mismatch');
     for (const { id } of entries) this.seen(id);
     for (const id of this.early) if (!later(id, this.readThrough)) this.early.delete(id);
     if (done.length > 0) await this.ack(done);
@@ -250,13 +255,13 @@ export class RawConsumer {
       this.phase = 'stopped';
       this.report(this.o.onFatal, new RawConsumerError('tail_failed'));
     } else if (err instanceof Error && err.message.startsWith('NOGROUP')) {
-      // Never `$`: unread entries would be skipped; before the oldest unfinished one, so it is
-      // in the new PEL again.
+      // Never `$` (unread entries skipped): just before the oldest unfinished one read.
       let from = this.readThrough;
       for (const id of this.delivered) if (later(from, before(id))) from = before(id);
-      await this.o.client
-        .createGroup(this.key, this.group, from)
-        .catch((e: unknown) => this.report(this.o.onError, e));
+      await this.o.client.createGroup(this.key, this.group, from).then(
+        (at) => this.seen(at),
+        (e: unknown) => this.report(this.o.onError, e),
+      );
     }
   }
 
@@ -272,7 +277,7 @@ export class RawConsumer {
   private report(hook: (err: unknown) => unknown, err: unknown): void {
     void Promise.resolve(err)
       .then(hook)
-      .catch(() => undefined); // a throwing hook is dropped
+      .catch(() => undefined);
   }
 }
 
@@ -289,11 +294,7 @@ function parseEntries(reply: unknown): RawStreamEntry[] {
   return out;
 }
 
-/**
- * Over ioredis, on the writer's connection (nothing blocks): XGROUP CREATE … MKSTREAM (an existing
- * group kept), XPENDING ids after `after` (exclusive), XCLAIM min-idle 0 (trimmed entries left
- * out), XREADGROUP `>`, HINCRBY of the attempt marker, XACK + HDEL in one MULTI.
- */
+// Over ioredis on the writer's connection (nothing blocks). XCLAIM leaves trimmed entries out.
 export function redisRawClient(redis: Redis): RawStreamClient {
   return {
     async createGroup(key, group, from) {
@@ -302,6 +303,9 @@ export function redisRawClient(redis: Redis): RawStreamClient {
       } catch (err) {
         if (!(err instanceof Error && err.message.startsWith('BUSYGROUP'))) throw err;
       }
+      const groups = (await redis.xinfo('GROUPS', key)) as unknown[][];
+      const info = groups.find((g) => g[g.indexOf('name') + 1] === group) ?? [];
+      return String(info[info.indexOf('last-delivered-id') + 1] ?? '0-0');
     },
     async pending(key, group, after, count) {
       const start = after === '-' ? '-' : `(${after}`;
@@ -318,11 +322,8 @@ export function redisRawClient(redis: Redis): RawStreamClient {
     },
     attempt: (attemptsKey, id) => redis.hincrby(attemptsKey, id, 1),
     async ack(key, group, attemptsKey, ids) {
-      const replies = await redis
-        .multi()
-        .xack(key, group, ...ids)
-        .hdel(attemptsKey, ...ids)
-        .exec();
+      const tx = redis.multi().xack(key, group, ...ids);
+      const replies = await tx.hdel(attemptsKey, ...ids).exec();
       const failed = replies?.find(([err]) => err);
       if (!replies || failed) throw failed?.[0] ?? new Error('MULTI aborted');
     },

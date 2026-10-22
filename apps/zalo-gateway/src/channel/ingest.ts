@@ -383,8 +383,8 @@ export class Ingress {
     stored?: StreamEntryRef,
   ) {
     const { writer, scope } = this.o;
-    const record = { ...envelope, receivedAt: at };
-    const raw = stored ?? (await (await this.admit(() => writer.appendRaw(record))).written);
+    const append = () => writer.appendRaw({ ...envelope, receivedAt: at });
+    const raw = stored ?? (await (await this.admit(append)).written);
     if (this.failure) return;
     const ctx: EntryContext = { raw, seq: ++this.seq };
     if (self) this.waiters.set(ctx.seq, self);
