@@ -6,7 +6,8 @@
 //   sticky `ingest_stalled`; it exceeds the writer's own bound, so a writer fault is reported
 //   first. An `old_messages` batch is one
 //   command issuing items one by one.
-//   Inputs are copied (structuredClone) and stamped with their receive time on arrival.
+//   Inputs are copied (structuredClone) and stamped with their receive time on arrival (kept in
+//   the raw envelope as `receivedAt`, so a replay reuses it).
 // • Raw first: each item's raw append (`{ listener, payload }`, history adds `threadType`) is
 //   durable before its normalizer or correlator runs. Every append goes through
 //   `writer.admit` (FIFO, waits instead of `backpressure`); nothing here buffers or retries.
@@ -21,6 +22,7 @@
 // • Send notifications and `sweep` run in that same order: `sendStarted` resolves once `begin` ran
 //   after every earlier input's raw step; the adapter calls the SDK only then (S0-10g8). A send of
 //   another account than the trusted scope rejects that call only (`scope_mismatch`: do not send).
+// • `replay` (S0-10g7, raw-consumer.ts) re-processes an entry already in the stream: no new raw.
 // • message/undo/auxiliary resolve on their own entry's durability (a held echo stays pending).
 //   history (also empty), drain: a barrier over every entry issued before it; it drains held
 //   echoes first (provisional `other_device`, the core upgrades it) and ignores later work.
@@ -119,6 +121,24 @@ const SENT_IDS = z.object({
   externalEventId: z.string().nullish(),
   cliMsgId: z.string().nullish(),
 });
+
+function iso(value: unknown): string | undefined {
+  const ms = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  return !Number.isNaN(ms) && new Date(ms).toISOString() === value ? value : undefined;
+}
+
+/** How a stored raw envelope is processed again; anything unexpected is `malformed`. */
+function replayMode(value: unknown): [RawEnvelope, Mode] {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return [{ listener: 'message', payload: value }, 'malformed'];
+  }
+  const envelope = value as RawEnvelope;
+  const { listener, invalid } = envelope;
+  if (listener === 'undo') return [envelope, 'undo'];
+  if (isAuxiliary(listener)) return [envelope, 'raw_only'];
+  const message = listener === 'message' || listener === 'old_messages';
+  return [envelope, message && invalid === undefined ? 'message' : 'malformed'];
+}
 
 /** Copied on arrival, so a later mutation by the caller is not stored; uncloneable: as is. */
 function snapshot<T>(value: T): T {
@@ -223,12 +243,26 @@ export class Ingress {
     const mode = Array.isArray(batch) ? 'message' : 'malformed';
     const items = Array.isArray(batch) ? batch.map(snapshot) : [snapshot(batch)];
     const type = snapshot(threadType);
+    const flag = mode === 'malformed' ? { invalid: true as const } : {};
     let i = 0;
     return this.enqueue(async (self, at) => {
       if (i >= items.length) return this.barrier(self);
       const payload: unknown = items[i++];
-      await this.ingest({ listener: 'old_messages', threadType: type, payload }, mode, at);
+      await this.ingest({ listener: 'old_messages', threadType: type, payload, ...flag }, mode, at);
       return false;
+    });
+  }
+
+  /**
+   * The live path for raw entry `raw` already in the stream, `envelope` its stored payload (unknown
+   * → `schema_mismatch`), at its stored ISO `receivedAt` (else `fallback`, else now). Like `message`.
+   */
+  replay(raw: StreamEntryRef, envelope: unknown, fallback?: string): Promise<void> {
+    const [stored, mode] = replayMode(envelope);
+    const time = iso(stored.receivedAt) ?? iso(fallback); // exact toISOString form only
+    return this.enqueue(async (self, at) => {
+      await this.ingest(stored, mode, time ?? at, self, raw);
+      return true;
     });
   }
 
@@ -340,10 +374,17 @@ export class Ingress {
     }
   }
 
-  /** Raw first: durable before the receive clock, the normalizer or the correlator. */
-  private async ingest(envelope: RawEnvelope, mode: Mode, at: string, self?: Waiter) {
+  /** Raw first: durable before the normalizer or the correlator (`stored`: replay, already is). */
+  private async ingest(
+    envelope: RawEnvelope,
+    mode: Mode,
+    at: string,
+    self?: Waiter,
+    stored?: StreamEntryRef,
+  ) {
     const { writer, scope } = this.o;
-    const raw = await (await this.admit(() => writer.appendRaw(envelope))).written;
+    const append = () => writer.appendRaw({ ...envelope, receivedAt: at });
+    const raw = stored ?? (await (await this.admit(append)).written);
     if (this.failure) return;
     const ctx: EntryContext = { raw, seq: ++this.seq };
     if (self) this.waiters.set(ctx.seq, self);

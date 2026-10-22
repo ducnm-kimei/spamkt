@@ -20,8 +20,9 @@
 //    the account as if the fault were transient (a restart would only hit it again).
 // 7. A raw payload the normalizer rejects (`ok: false`) is recorded with `appendRejection(reason,
 //    rawRef)`: a `kind: rejection` entry in `zalo:events:dead` under the writer's own scope, with
-//    `rejection_code` (one of NORMALIZE_REJECTIONS) and the raw reference only; no `error_code`, no
-//    `payload` (the raw entry holds it). Never build an invalid event to reach item 5. A reason
+//    `rejection_code` (NORMALIZE_REJECTIONS, or PARK_REJECTIONS from raw recovery) and the raw
+//    reference only; no `error_code`, no `payload` (the raw entry holds it and stays in
+//    `zalo:events`, so a parked entry can be re-driven). Never build an invalid event to reach item 5. A reason
 //    outside the list or a missing/malformed raw reference rejects `invalid_rejection` (a caller
 //    bug, not sticky; nothing written). It resolves only once XADD succeeded: on rejection
 //    (`unavailable` included) the caller must not acknowledge or discard the raw entry.
@@ -132,8 +133,14 @@ export interface RejectionRef {
   readonly kind: 'rejection'; // the brand: not assignable to StreamEntryRef
 }
 
-/** Exactly the normalizer's codes: nothing else (payload text, a DeadLetterCode) is written. */
-const REJECTION_CODES: ReadonlySet<string> = new Set(NORMALIZE_REJECTIONS);
+/**
+ * Gateway-made rejection codes: `replay_exhausted` parks a raw entry whose recovery replay was
+ * attempted `maxAttempts` times (raw-consumer.ts); the raw entry itself stays in the stream.
+ */
+export const PARK_REJECTIONS = ['replay_exhausted'] as const;
+export type RejectionCode = NormalizeRejection | (typeof PARK_REJECTIONS)[number];
+/** Exactly these codes: nothing else (payload text, a DeadLetterCode) is written. */
+const REJECTION_CODES: ReadonlySet<string> = new Set([...NORMALIZE_REJECTIONS, ...PARK_REJECTIONS]);
 
 /** Deterministic per payload: dead-lettered (contract item 5), never a rejection. */
 export type DeadLetterCode =
@@ -568,11 +575,11 @@ export class EventStreamWriter {
    * (contract item 7): `kind: rejection` in the dead-letter stream with `rejection_code`,
    * `raw_append_id` and `raw_id`/`raw_dead_id`, under the writer's own scope; no payload.
    */
-  appendRejection(reason: NormalizeRejection, raw: StreamEntryRef): Promise<RejectionRef> {
+  appendRejection(reason: RejectionCode, raw: StreamEntryRef): Promise<RejectionRef> {
     return this.track(this.rejection(reason, raw));
   }
 
-  private rejection(reason: NormalizeRejection, raw: StreamEntryRef): Promise<RejectionRef> {
+  private rejection(reason: RejectionCode, raw: StreamEntryRef): Promise<RejectionRef> {
     const refused = this.refusal();
     if (refused) return Promise.reject(refused);
     let fields: string[];

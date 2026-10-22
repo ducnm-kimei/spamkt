@@ -24,6 +24,8 @@ export interface RawEnvelope {
   listener: 'message' | 'undo' | 'old_messages' | AuxiliaryEvent;
   threadType?: unknown; // `old_messages` only: the listener's second argument
   rest?: unknown[]; // auxiliary events: every listener argument after the first
+  invalid?: true; // non-array `old_messages` batch: replay rejects it too (absent before g7)
+  receivedAt?: string; // the arrival time stamped on enqueue, reused by replay
   payload: unknown;
 }
 
