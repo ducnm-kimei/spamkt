@@ -1082,6 +1082,7 @@ function fakeTimers() {
     timer,
     steps,
     advance,
+    now: () => now,
     active: () => pending.size,
     throwOnCancel: () => (cancelThrows = true),
   };
@@ -1091,7 +1092,13 @@ const STALL_MS = 30_000 + 10_000 + 2000 + 10_000; // entry worst case + margin, 
 
 function admissionSetup(options: StreamWriterOptions = {}) {
   const timers = fakeTimers();
-  const ctx = setup({ maxPending: 1, timer: timers.timer, ...options });
+  const ctx = setup({
+    maxPending: 1,
+    timer: timers.timer,
+    clock: timers.now,
+    sleep: async (delay) => timers.advance(delay),
+    ...options,
+  });
   const payloads = () => ctx.fake.entries.map((e) => toMap(e.fields).payload);
   return { ...ctx, timers, payloads };
 }
@@ -1201,7 +1208,7 @@ describe('EventStreamWriter admission', () => {
     expect(payloads()).toEqual(['{"n":0}', '{"n":1}']);
   });
 
-  it('rejects an async or double-appending producer with invalid_admission (not sticky)', async () => {
+  it('rejects an async producer with invalid_admission, not sticky', async () => {
     const { fake, writer, payloads } = admissionSetup({ maxPending: 2 });
     fake.block();
     const first = writer.appendRaw({ n: 0 });
@@ -1216,40 +1223,101 @@ describe('EventStreamWriter admission', () => {
     await new Promise((resolve) => setImmediate(resolve)); // let the producer's late append run
     expect((await rejection(late!)).code).toBe('backpressure');
 
-    const twice = writer.admit(() => {
-      void writer.appendRaw({ n: 'x' });
-      return writer.appendRaw({ n: 'y' });
-    });
     const next = writer.admit(() => writer.appendRaw({ n: 2 }));
     fake.release();
     await Promise.all([first, filler]);
-    expect((await rejection(twice)).code).toBe('invalid_admission');
     await (
       await next
-    ).written; // the slot went on to the next waiter
-    expect(payloads()).toEqual(['{"n":0}', '{"n":1}', '{"n":"x"}', '{"n":2}']);
+    ).written;
+    expect(payloads()).toEqual(['{"n":0}', '{"n":1}', '{"n":2}']);
     expect(writer.accepting).toBe(true);
   });
 
-  it('fails sticky with admission_overflow beyond maxAdmissionWaiters; accepted writes finish', async () => {
+  it('fails sticky with invalid_admission when a producer appends twice; both stay observed', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const { fake, writer, payloads } = admissionSetup({ maxPending: 3, retryDeadlineMs: 500 });
+      fake.block();
+      const first = writer.appendRaw({ n: 0 });
+      const twice = writer.admit(() => {
+        void writer.appendRaw({ n: 'x' });
+        return writer.appendRaw({ n: 'y' });
+      });
+      expect((await rejection(twice)).code).toBe('invalid_admission');
+      expect((await rejection(writer.appendRaw({}))).code).toBe('invalid_admission');
+      fake.release();
+      await first;
+      await writer.close();
+      expect(payloads()).toEqual(['{"n":0}', '{"n":"x"}', '{"n":"y"}']); // queued ones still written
+
+      const down = admissionSetup({ maxPending: 3, retryDeadlineMs: 500 });
+      down.fake.fail(100);
+      const admitted = down.writer.admit(() => {
+        void down.writer.appendRaw({ n: 'x' });
+        return down.writer.appendRaw({ n: 'y' });
+      });
+      expect((await rejection(admitted)).code).toBe('invalid_admission');
+      await down.writer.close(); // both appends fail with nobody awaiting them
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('hands out the recorded append as written even if the producer throws or returns another promise', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const { fake, writer } = admissionSetup({ maxPending: 2 });
+      const thrown = await writer.admit(() => {
+        void writer.appendRaw({ n: 1 });
+        throw new Error('log failed');
+      });
+      const other = await writer.admit(() => {
+        void writer.appendRaw({ n: 2 });
+        return Promise.reject(new Error('other'));
+      });
+      const refs = [await thrown.written, await other.written];
+      expect(refs.map((r) => (r as StreamEntryRef).id)).toEqual(fake.entries.map((e) => e.id));
+      expect(fake.entries).toHaveLength(2); // no duplicate
+
+      const down = admissionSetup({ maxPending: 2, retryDeadlineMs: 500 });
+      down.fake.fail(100);
+      const failed = await down.writer.admit(() => {
+        void down.writer.appendRaw({ n: 3 });
+        throw new Error('log failed');
+      });
+      await down.writer.close();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect((await rejection(failed.written)).code).toBe('unavailable');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('rejects only the admission beyond maxAdmissionWaiters with admission_overflow', async () => {
     const { fake, writer, timers, payloads } = admissionSetup({ maxAdmissionWaiters: 2 });
     fake.block();
     const first = writer.appendRaw({ n: 0 });
-    const produce = vi.fn(() => writer.appendRaw({}));
-    const waiting = [writer.admit(produce), writer.admit(produce)];
-    const over = writer.admit(produce);
-    for (const p of [over, ...waiting]) {
-      expect((await rejection(p)).code).toBe('admission_overflow');
-    }
-    expect(writer.admissionWaiters).toBe(0);
-    expect(timers.active()).toBe(0);
-    expect((await rejection(writer.admit(produce))).code).toBe('admission_overflow');
-    expect((await rejection(writer.appendRaw({}))).code).toBe('admission_overflow');
+    const waiting = [1, 2].map((n) => writer.admit(() => writer.appendRaw({ n })));
+    const over = vi.fn(() => writer.appendRaw({ n: 'over' }));
+    expect((await rejection(writer.admit(over))).code).toBe('admission_overflow');
+    expect(writer.admissionWaiters).toBe(2);
 
     fake.release();
     await first;
-    expect(produce).not.toHaveBeenCalled();
-    expect(payloads()).toEqual(['{"n":0}']);
+    for (const a of waiting) await (await a).written;
+    await (
+      await writer.admit(() => writer.appendRaw({ n: 3 }))
+    ).written; // not sticky
+    expect(over).not.toHaveBeenCalled();
+    expect(payloads()).toEqual(['{"n":0}', '{"n":1}', '{"n":2}', '{"n":3}']);
+    expect(timers.active()).toBe(0);
   });
 
   it('fails sticky with admission_timeout when no append completes for the stall bound', async () => {
@@ -1285,7 +1353,11 @@ describe('EventStreamWriter admission', () => {
         return fake.xadd(key, fields);
       },
     };
-    const writer = new EventStreamWriter(slow, scope, { maxPending: 1, timer: timers.timer });
+    const writer = new EventStreamWriter(slow, scope, {
+      maxPending: 1,
+      timer: timers.timer,
+      clock: timers.now,
+    });
     const first = writer.appendRaw({ n: 0 });
     const admitted = Array.from({ length: 16 }, (_, i) =>
       writer.admit(() => writer.appendRaw({ n: i + 1 })),
@@ -1295,6 +1367,7 @@ describe('EventStreamWriter admission', () => {
     expect(fake.entries).toHaveLength(17);
     expect(writer.accepting).toBe(true);
     expect(timers.active()).toBe(0);
+    expect(timers.steps).toEqual([STALL_MS, 48_000]); // lazily re-armed, not per append
   });
 
   it('chains the stall timer beyond 2^31-1 ms instead of firing early', async () => {
@@ -1398,6 +1471,19 @@ describe('EventStreamWriter admission', () => {
     expect((await rejection(after)).code).toBe('scope_mismatch');
     expect(timers.active()).toBe(0);
     expect(fake.entries).toHaveLength(1);
+  });
+
+  it('keeps the first sticky failure: scope_mismatch is not masked by a later XADD failure', async () => {
+    const { fake, writer } = admissionSetup({ maxPending: 2, retryDeadlineMs: 500 });
+    fake.block();
+    const queued = writer.appendRaw({});
+    const foreign = writer.appendEvent(event({ tenantId: OTHER_TENANT }), null);
+    expect((await rejection(foreign)).code).toBe('scope_mismatch');
+    fake.fail(100);
+    fake.release();
+    expect((await rejection(queued)).code).toBe('scope_mismatch');
+    expect((await rejection(writer.appendRaw({}))).code).toBe('scope_mismatch');
+    expect((await rejection(writer.admit(() => writer.appendRaw({})))).code).toBe('scope_mismatch');
   });
 
   it('keeps the event and rejection record contracts through admit', async () => {
