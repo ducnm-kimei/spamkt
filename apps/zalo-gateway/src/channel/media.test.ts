@@ -5,6 +5,7 @@ import {
   allowedMediaUrl,
   DEFAULT_MEDIA_TIMEOUT_MS,
   downloadMedia,
+  looksLikeHtml,
   MediaError,
   safeContentType,
   type MediaDeps,
@@ -44,8 +45,12 @@ function timers() {
   return { scheduler, due, fire };
 }
 
-const respond = (body: ConstructorParameters<typeof Response>[0], init: ResponseInit = {}) =>
-  new Response(body, { status: 200, ...init }) as unknown as MediaResponse;
+// A string body would default to text/plain (an error page): media answers default to image/jpeg.
+type Init = { status?: number; headers?: Record<string, string> };
+const respond = (body: ConstructorParameters<typeof Response>[0], init: Init = {}) => {
+  const headers = { 'content-type': 'image/jpeg', ...init.headers };
+  return new Response(body, { status: 200, ...init, headers }) as unknown as MediaResponse;
+};
 
 function setup(fetch: MediaFetch, extra: Partial<MediaDeps> = {}) {
   const t = timers();
@@ -86,8 +91,6 @@ describe('media host allowlist', () => {
   });
 
   it.each([
-    'http://f21-zpc.zdn.vn/a.jpg', // not https
-    'https://user:pw@f21-zpc.zdn.vn/a.jpg', // credentials
     'https://f21-zpc.zdn.vn:8443/a.jpg', // non-default port
     'https://evilzdn.vn/a.jpg', // suffix without a dot boundary
     'https://zdn.vn.evil.test/a.jpg',
@@ -97,22 +100,24 @@ describe('media host allowlist', () => {
     'https://2130706433/a', // decimal IPv4
     'https://[::1]/a',
     'https://10.0.0.5/a',
-    'file:///etc/passwd',
     'not a url',
   ])('refuses %s', (href) => {
     expect(allowedMediaUrl(href)).toBeNull();
   });
 
   it('never calls the fetcher for a refused host, IP or credentials', async () => {
-    for (const href of [
-      'https://cdn.example.test/m',
-      'https://f21-zpc.zdn.vn:444/m',
-      'https://169.254.169.254/latest',
-      'https://u:p@f21-zpc.zdn.vn/m',
+    // https, credentials, IP literals and localhost: mediaRefSchema; host and port: the allowlist.
+    for (const [href, code] of [
+      ['https://cdn.example.test/m', 'host_not_allowed'],
+      ['https://f21-zpc.zdn.vn:444/m', 'host_not_allowed'],
+      ['http://f21-zpc.zdn.vn/m', 'invalid_ref'],
+      ['https://169.254.169.254/latest', 'invalid_ref'],
+      ['https://[::1]/m', 'invalid_ref'],
+      ['https://localhost/m', 'invalid_ref'],
+      ['https://u:p@f21-zpc.zdn.vn/m', 'invalid_ref'],
     ]) {
       const s = setup(async () => respond('x'));
-      const code = /169|u:p/.test(href) ? 'invalid_ref' : 'host_not_allowed';
-      await expectCode(downloadMedia(ref(href), undefined, s.deps), code);
+      await expectCode(downloadMedia(ref(href), undefined, s.deps), code!);
       expect(s.fetch).not.toHaveBeenCalled();
     }
   });
@@ -132,7 +137,9 @@ describe('media scope', () => {
     await expectCode(downloadMedia(ref(), undefined, s.deps), 'not_started');
     const t = setup(async () => respond('x'));
     await expectCode(downloadMedia({ ...ref(), extra: 1 }, undefined, t.deps), 'invalid_ref');
-    await expectCode(downloadMedia(ref(), { maxBytes: 0 }, t.deps), 'invalid_ref');
+    for (const bad of [{ maxBytes: 0 }, { maxBytes: 1.5 }, { maxBytes: 1, extra: 1 }]) {
+      await expectCode(downloadMedia(ref(), bad as never, t.deps), 'invalid_options');
+    }
     expect(s.fetch).not.toHaveBeenCalled();
     expect(t.fetch).not.toHaveBeenCalled();
   });
@@ -198,26 +205,62 @@ describe('media download', () => {
     const s = setup(async () => ({ status: 200, headers, body: { getReader } as never }));
     await expectCode(downloadMedia(ref(), { maxBytes: 10 }, s.deps), 'too_large');
     expect(getReader).not.toHaveBeenCalled();
-    for (const length of ['abc', '-1', String(DEFAULT_MEDIA_MAX_BYTES + 1)]) {
-      const t = setup(async () => respond('x', { headers: { 'content-length': length } }));
-      await expectCode(downloadMedia(ref(), { maxBytes: 1e12 }, t.deps), 'too_large');
+    const over = setup(async () =>
+      respond('x', { headers: { 'content-length': String(DEFAULT_MEDIA_MAX_BYTES + 1) } }),
+    );
+    await expectCode(downloadMedia(ref(), { maxBytes: 1e12 }, over.deps), 'too_large'); // capped
+  });
+
+  it('fails an unreadable Content-Length as bad_response, not too_large', async () => {
+    for (const length of ['abc', '-1', '100, 100', '1e3']) {
+      const s = setup(async () => respond('x', { headers: { 'content-length': length } }));
+      await expectCode(downloadMedia(ref(), undefined, s.deps), 'bad_response');
     }
   });
 
-  it('aborts a stream that outgrows maxBytes despite a small or missing Content-Length', async () => {
+  it('aborts a stream that outgrows maxBytes without a Content-Length', async () => {
     const chunks = [new Uint8Array(6), new Uint8Array(6), new Uint8Array(6)];
     let signal: AbortSignal | undefined;
     const s = setup(async (_url, init) => {
       signal = init.signal;
-      return respond(stream(chunks, true), { headers: { 'content-length': '4' } });
+      return respond(stream(chunks, true));
     });
     await expectCode(downloadMedia(ref(), { maxBytes: 10 }, s.deps), 'too_large');
     expect(signal?.aborted).toBe(true);
-    const t = setup(async () => respond(stream(chunks)));
-    await expectCode(downloadMedia(ref(), { maxBytes: 10 }, t.deps), 'too_large');
-    const exact = setup(async () => respond(stream(chunks.slice(0, 2))));
+    const exact = setup(async () => respond(stream(chunks.slice(0, 2).map((c) => c.fill(1)))));
     const got = await downloadMedia(ref(), { maxBytes: 12 }, exact.deps);
-    expect(got.bytes.byteLength).toBe(12);
+    expect(got.bytes).toEqual(new Uint8Array(12).fill(1));
+  });
+
+  it('fills a declared length in place and fails a body that disagrees with it', async () => {
+    const parts = [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5])];
+    const ok = setup(async () => respond(stream(parts), { headers: { 'content-length': '5' } }));
+    const got = await downloadMedia(ref(), undefined, ok.deps);
+    expect(got.bytes).toEqual(new Uint8Array([1, 2, 3, 4, 5]));
+    expect(got.bytes.buffer.byteLength).toBe(5); // one allocation of the declared size
+    for (const length of ['4', '6']) {
+      const s = setup(async () =>
+        respond(stream(parts), { headers: { 'content-length': length } }),
+      );
+      await expectCode(downloadMedia(ref(), undefined, s.deps), 'bad_response');
+    }
+  });
+
+  it('refuses an empty body or an error page as bad_content', async () => {
+    const html = new TextEncoder().encode('\uFEFF \n<!DOCTYPE html><html>expired</html>');
+    for (const res of [
+      respond(null),
+      respond(new Uint8Array(0)),
+      respond('x', { headers: { 'content-length': '0' } }),
+      respond('Link expired', { headers: { 'content-type': 'text/plain; charset=utf-8' } }),
+      respond('%PDF', { headers: { 'content-type': 'TEXT/HTML' } }),
+      respond(html, { headers: { 'content-type': 'image/jpeg' } }),
+      respond('<html><body>404</body></html>'),
+    ]) {
+      const s = setup(async () => res);
+      await expectCode(downloadMedia(ref(), undefined, s.deps), 'bad_content');
+    }
+    expect(looksLikeHtml(new TextEncoder().encode('%PDF-1.7 <html>'))).toBe(false);
   });
 
   it('times out a fetch that never answers and aborts its signal', async () => {

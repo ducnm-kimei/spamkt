@@ -2,13 +2,18 @@
 // 7, 10). Only an https URL on an allowlisted Zalo CDN host, scoped to the account that serves it,
 // ever reaches the fetcher. Decisions:
 // • Hosts: suffixes observed in the spike (REPORT.md item 2: `*.zdn.vn`, `*.dlmd.me`), default
-//   port only, no credentials, no IP literal. Conservative: the j2 owner checklist confirms them.
+//   port only; https, no credentials, no IP literal or localhost come from mediaRefSchema (and no
+//   IP literal ends in an allowlisted suffix). Conservative: the j2 owner checklist confirms them.
 //   The names are Zalo's; a DNS answer pointing them at a private address is not re-checked here.
 // • Redirects are refused, not followed (`redirect: 'manual'`, any 3xx or `redirected` fails):
 //   nothing observed redirects, and refusing leaves no second URL to validate.
 // • Bounds: Content-Length above maxBytes fails before the body is read; the streamed count
-//   aborts past maxBytes; one overall timeout aborts the request and the body read.
-// • contentType: known media types pass, anything else (text/html, SVG, malformed) is stored as
+//   aborts past maxBytes; one overall timeout aborts the request and the body read. A declared
+//   length is allocated once and filled in place (peak ≈ maxBytes); a body that disagrees with it
+//   is `bad_response`.
+// • An empty body, a text/html or text/plain answer, or a body that sniffs as HTML is
+//   `bad_content` (retryable): an expired link's error page is never stored as the attachment.
+// • contentType: known media types pass, anything else (SVG, malformed) is stored as
 //   application/octet-stream, so a stored file is never served as an active document.
 // • Errors carry a stable code only: never the URL, a header or a byte of the body.
 // Not a send: it never touches the per-account send queue or its quota (send-queue.ts passes
@@ -27,12 +32,15 @@ export const ZALO_CDN_HOST_SUFFIXES: readonly string[] = ['zdn.vn', 'dlmd.me'];
 export const DEFAULT_MEDIA_TIMEOUT_MS = 60_000;
 
 export type MediaErrorCode =
-  | 'invalid_ref'
-  | 'not_started'
+  | 'invalid_ref' // drop the reference
+  | 'invalid_options' // a caller bug
+  | 'not_started' // no account bound: before start(), after stop() or a session end
   | 'scope_mismatch'
   | 'host_not_allowed'
   | 'redirect_refused'
   | 'http_error'
+  | 'bad_response' // unreadable Content-Length or a body that disagrees with it
+  | 'bad_content' // empty or an error page: retryable while the link lives
   | 'too_large'
   | 'timeout'
   | 'fetch_failed';
@@ -60,10 +68,10 @@ export interface MediaResponse {
 export type MediaFetch = (url: string, init: MediaRequestInit) => Promise<MediaResponse>;
 
 export interface MediaDeps {
-  account: AccountScope | null; // the account this channel serves; null before start()
+  account: AccountScope | null; // the account this channel serves; null when none is bound
   fetch: MediaFetch;
   scheduler: Scheduler;
-  timeoutMs?: number;
+  timeoutMs?: number | undefined; // range-checked by the adapter
 }
 
 const SAFE_TYPES = new Set([
@@ -73,23 +81,31 @@ const SAFE_TYPES = new Set([
   'application/pdf',
 ]);
 const FALLBACK_TYPE = 'application/octet-stream';
+const ERROR_PAGE_TYPES = new Set(['text/html', 'text/plain']);
+const HTML_STARTS = ['<!doctype html', '<html', '<head', '<body', '<title', '<script'];
 
-/** The fetchable URL, or null: https, an allowlisted host, default port, no credentials. */
+/** The fetchable URL of an href mediaRefSchema accepted, or null: allowlisted host, default port. */
 export function allowedMediaUrl(href: string): string | null {
   const url = URL.parse(href);
-  if (!url || url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+  if (!url || url.port) return null;
   const host = url.hostname.toLowerCase();
-  // WHATWG URL turns every IPv4 form into a dotted quad and IPv6 into `[...]`.
-  if (host.startsWith('[') || /^[\d.]+$/.test(host)) return null;
-  const ok = ZALO_CDN_HOST_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`));
-  if (!ok) return null;
+  if (!ZALO_CDN_HOST_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`))) return null;
   url.hash = '';
   return url.href;
 }
 
+const mimeOf = (header: string | null) => (header ?? '').split(';')[0]!.trim().toLowerCase();
+
 export function safeContentType(header: string | null): string {
-  const type = (header ?? '').split(';')[0]!.trim().toLowerCase();
+  const type = mimeOf(header);
   return SAFE_TYPES.has(type) ? type : FALLBACK_TYPE;
+}
+
+/** True when the body starts (after a BOM and whitespace) like an HTML document. */
+export function looksLikeHtml(bytes: Uint8Array): boolean {
+  const head = new TextDecoder('latin1').decode(bytes.subarray(0, 512));
+  const text = head.replace(/^(\u00ef\u00bb\u00bf)?\s*/, '').toLowerCase();
+  return HTML_STARTS.some((start) => text.startsWith(start));
 }
 
 export async function downloadMedia(
@@ -97,11 +113,11 @@ export async function downloadMedia(
   options: MediaDownloadOptions | undefined,
   deps: MediaDeps,
 ): Promise<MediaDownload> {
+  const opts = mediaDownloadOptionsSchema.safeParse(options);
+  if (!opts.success) throw new MediaError('invalid_options');
+  const { maxBytes } = opts.data;
   const parsed = mediaRefSchema.safeParse(ref);
   if (!parsed.success) throw new MediaError('invalid_ref');
-  const opts = mediaDownloadOptionsSchema.safeParse(options);
-  if (!opts.success) throw new MediaError('invalid_ref');
-  const { maxBytes } = opts.data;
   const { account } = deps;
   if (!account) throw new MediaError('not_started');
   const { tenantId, channelAccountId, href } = parsed.data;
@@ -114,50 +130,73 @@ export async function downloadMedia(
 
   const abort = new AbortController();
   let timedOut = false;
-  // Rejects on the timeout; the abort in `finally` settles it unobserved.
-  const aborted = new Promise<never>((_, reject) => {
-    abort.signal.addEventListener('abort', () => reject(new MediaError('timeout')));
-  });
-  aborted.catch(() => undefined);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  // One listener: the timeout (or the end, in `finally`) settles the fetch race and cancels the
+  // body, which ends a pending read; each read then checks `timedOut`.
+  const stopped = new Promise<never>((_, reject) =>
+    abort.signal.addEventListener('abort', () => {
+      reader?.cancel().catch(() => undefined);
+      reject(new MediaError('timeout'));
+    }),
+  );
+  stopped.catch(() => undefined);
   const timer = deps.scheduler.setTimeout(() => {
     timedOut = true;
     abort.abort();
   }, deps.timeoutMs ?? DEFAULT_MEDIA_TIMEOUT_MS);
-  // Every await races the abort: a fetcher or stream that ignores the signal still stops here.
-  const bounded = <T>(p: Promise<T>) => Promise.race([p, aborted]);
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
     const init = { method: 'GET', redirect: 'manual', credentials: 'omit', signal: abort.signal };
-    const res = await bounded(deps.fetch(url, init as MediaRequestInit));
+    // Raced: a fetcher that ignores the signal still stops at the timeout.
+    const res = await Promise.race([deps.fetch(url, init as MediaRequestInit), stopped]);
     if (res.redirected === true || (res.status >= 300 && res.status < 400)) {
       throw new MediaError('redirect_refused');
     }
     if (res.status !== 200) throw new MediaError('http_error');
-    const declared = res.headers.get('content-length');
-    if (declared !== null && !(/^\d+$/.test(declared.trim()) && Number(declared) <= maxBytes)) {
-      throw new MediaError('too_large');
+    if (ERROR_PAGE_TYPES.has(mimeOf(res.headers.get('content-type')))) {
+      throw new MediaError('bad_content');
     }
+    const header = res.headers.get('content-length');
+    const declared = header === null ? null : /^\d+$/.test(header.trim()) ? Number(header) : NaN;
+    if (Number.isNaN(declared)) throw new MediaError('bad_response');
+    if (declared !== null && declared > maxBytes) throw new MediaError('too_large');
+    if (declared === 0) throw new MediaError('bad_content');
+
+    // Known length: one buffer, filled in place. Unknown: chunks, joined at the end.
+    const buffer = declared === null ? null : new Uint8Array(declared);
     const chunks: Uint8Array[] = [];
     let total = 0;
     reader = res.body?.getReader();
-    for (;;) {
-      if (!reader) break;
-      const { done, value } = await bounded(reader.read());
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (timedOut) throw new MediaError('timeout');
       if (done) break;
+      if (total + value.byteLength > maxBytes) throw new MediaError('too_large');
+      if (buffer) {
+        if (total + value.byteLength > buffer.byteLength) throw new MediaError('bad_response');
+        buffer.set(value, total);
+      } else {
+        chunks.push(value);
+      }
       total += value.byteLength;
-      if (total > maxBytes) throw new MediaError('too_large');
-      chunks.push(value);
     }
-    const bytes = new Uint8Array(total);
-    let at = 0;
-    for (const c of chunks) bytes.set(c, (at += c.byteLength) - c.byteLength);
+    if (total === 0) throw new MediaError('bad_content');
+    if (buffer && total !== buffer.byteLength) throw new MediaError('bad_response'); // truncated
+    let bytes = buffer;
+    if (!bytes) {
+      bytes = new Uint8Array(total);
+      let at = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, at);
+        at += chunk.byteLength;
+      }
+    }
+    if (looksLikeHtml(bytes)) throw new MediaError('bad_content');
     return { contentType: safeContentType(res.headers.get('content-type')), bytes };
   } catch (err) {
     if (err instanceof MediaError) throw err;
     throw new MediaError(timedOut ? 'timeout' : 'fetch_failed'); // the cause may hold the URL
   } finally {
     deps.scheduler.clearTimeout(timer);
-    abort.abort();
-    reader?.cancel().catch(() => undefined);
+    abort.abort(); // also cancels the body
   }
 }

@@ -701,5 +701,36 @@ describe('zca adapter media downloads', () => {
     expect(fetchMedia).toHaveBeenCalledOnce();
     expect(s.channel.quota()).toEqual(quota);
     expect(s.api.sendMessage).not.toHaveBeenCalled();
+    await s.channel.stop();
+    await expect(s.channel.downloadMedia(mediaRef())).rejects.toMatchObject({
+      code: 'not_started',
+    });
+    expect(fetchMedia).toHaveBeenCalledOnce();
+  });
+
+  it('unbinds the account at a session end', async () => {
+    const fetchMedia = vi.fn<MediaFetch>();
+    const s = setup({ fetchMedia });
+    await s.connect();
+    s.listener.emit('closed', 3000, 'x'); // another device took the session over
+    await flush();
+    expect(s.ends).not.toEqual([]);
+    await expect(s.channel.downloadMedia(mediaRef())).rejects.toMatchObject({
+      code: 'not_started',
+    });
+    expect(fetchMedia).not.toHaveBeenCalled();
+  });
+
+  it('range-checks mediaTimeoutMs at construction', () => {
+    const time = fakeTime();
+    const options = { ingress: {} as ZcaIngress, onCredentials: () => undefined, onEnd: () => {} };
+    for (const bad of [0, -1, 1.5, Number.NaN, 2 ** 31]) {
+      expect(() => createZcaChannel({ ...options, mediaTimeoutMs: bad }, time.deps)).toThrow(
+        RangeError,
+      );
+    }
+    for (const ok of [1, 2 ** 31 - 1, undefined]) {
+      expect(() => createZcaChannel({ ...options, mediaTimeoutMs: ok }, time.deps)).not.toThrow();
+    }
   });
 });

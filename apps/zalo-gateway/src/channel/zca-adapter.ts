@@ -8,7 +8,8 @@
 //   (zca-js needs the whole quoted message, the command has only its id).
 // • Inputs feed the Ingress; session events drive SessionLifecycle. stop() and every end: socket
 //   off, `drain()`, a final status, `onEnd` once. Only stable codes leave (invariant 7).
-// • Media: media.ts, only for this account's references; outside the send lane and its quota.
+// • Media: media.ts, only for this account's references and only while the session runs (the
+//   account is unbound at stop() and every end); outside the send lane and its quota.
 import {
   sendCommandSchema,
   sessionStatusSchema,
@@ -33,7 +34,7 @@ import {
 import { IngressError, type Ingress } from './ingest.js';
 import { downloadMedia, type MediaFetch } from './media.js';
 import { DEFAULT_HOLD_MS, identity, type PendingSend, type SentIds } from './origin.js';
-import { resolveSendLimits } from './send-limits.js';
+import { MAX_TIMER_MS, resolveSendLimits } from './send-limits.js';
 import {
   createQueuedChannel,
   failed,
@@ -76,7 +77,7 @@ export interface ZcaChannelOptions {
   sweepEveryMs?: number;
   correlatorHoldMs?: number; // the EchoCorrelator's holdMs behind `ingress`
   fetchMedia?: MediaFetch; // default globalThis.fetch (tests inject a fake: no network)
-  mediaTimeoutMs?: number;
+  mediaTimeoutMs?: number; // 1 .. 2^31-1 (setTimeout's range); default DEFAULT_MEDIA_TIMEOUT_MS
 }
 
 /** The account's channel: the zca adapter inside its own per-account send queue. */
@@ -89,6 +90,13 @@ export function createZcaChannel(
   // A send outliving the hold would see its early echo emitted as other_device (origin.ts).
   if (!(sendTimeoutMs < (options.correlatorHoldMs ?? DEFAULT_HOLD_MS))) {
     throw new RangeError('sendTimeoutMs must be shorter than the correlator holdMs');
+  }
+  const media = options.mediaTimeoutMs;
+  if (
+    media !== undefined &&
+    !(Number.isSafeInteger(media) && media >= 1 && media <= MAX_TIMER_MS)
+  ) {
+    throw new RangeError('mediaTimeoutMs must be an integer in [1, 2^31-1]');
   }
   const budget = Math.floor(sendTimeoutMs * START_BUDGET);
   const queued = createQueuedChannel(() => new ZcaAdapter(options, deps, budget), deps, queue);
@@ -327,6 +335,7 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
 
   /** Socket off, timers cleared, then the ingress drained; shared by stop() and every end. */
   #shutdown(): Promise<void> {
+    this.#account = null; // no media download once stopped or ended (#finalStatus ran before)
     this.#down ??= (async () => {
       for (const t of [this.#sweep, this.#catchUpTimer])
         if (t !== null) this.#scheduler.clearTimeout(t);
