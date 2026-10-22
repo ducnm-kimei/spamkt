@@ -6,6 +6,7 @@
 //
 // TODO(Q-01): a separate, lower quota for customers who are not Zalo friends. The gateway does not
 // know friendship; the core (campaign, S0-10g and later) applies it once Q-01 has numbers.
+import { z } from 'zod';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -108,7 +109,8 @@ export function resolveSendLimits(overrides: Partial<SendLimits> = {}): SendLimi
 }
 
 /** `send` is a staff (manual) send; `bulk` a campaign or reminder send, which is also a send. */
-export type QuotaKind = 'send' | 'bulk' | 'lookup';
+export const quotaKindSchema = z.enum(['send', 'bulk', 'lookup']);
+export type QuotaKind = z.infer<typeof quotaKindSchema>;
 
 /** Wall-clock (epoch ms) start times: every send, the bulk subset of them, lookups. */
 export interface QuotaSnapshot {
@@ -174,6 +176,31 @@ const quotaBounds = (limits: SendLimits) => {
  * It is not scanned, and its window counts as full from the restart.
  */
 export const MAX_RESTORED_STARTS = 1_000;
+
+/**
+ * A snapshot as it crosses the session IPC (start message): exactly the lists of the table, each of
+ * at most MAX_RESTORED_STARTS wall-clock starts (non-negative safe integers). Strict, unlike a
+ * restore (createSendWindows, which never under-counts what it cannot read): what the supervisor
+ * sends was written by withReservation(), so anything else is a bug and is refused.
+ */
+export const quotaSnapshotSchema = z.strictObject(
+  perList(() => z.array(z.int().nonnegative()).max(MAX_RESTORED_STARTS)),
+);
+
+/**
+ * Supervisor side, before spawning a child: the stored snapshot (null/undefined: none yet) or
+ * `malformed`. Fail-closed (#109): a malformed one blocks the account instead of being sent, so a
+ * child is never spawned, and never respawned in a loop, with it (h2).
+ */
+export function parseQuotaSnapshot(
+  stored: unknown,
+): { ok: true; snapshot: QuotaSnapshot | null } | { ok: false; code: 'QUOTA_SNAPSHOT_MALFORMED' } {
+  if (stored == null) return { ok: true, snapshot: null };
+  const parsed = quotaSnapshotSchema.safeParse(stored);
+  return parsed.success
+    ? { ok: true, snapshot: parsed.data }
+    : { ok: false, code: 'QUOTA_SNAPSHOT_MALFORMED' };
+}
 
 /**
  * Wall-clock times of one list, sorted, pruned to its span at `now` and capped to the newest `cap`

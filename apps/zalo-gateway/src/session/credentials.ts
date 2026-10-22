@@ -27,15 +27,10 @@ import {
   openCredentials,
   sealCredentials,
 } from './credential-key.js';
+import { credentialsSchema, type ZaloCredentials } from './credentials-schema.js';
 
-/** zca-js login credentials, opaque outside the session child. */
-export const credentialsSchema = z.strictObject({
-  imei: z.string().min(1).max(512),
-  userAgent: z.string().min(1).max(1024),
-  cookie: z.union([z.array(z.json()), z.record(z.string(), z.json())]),
-  language: z.string().max(16).optional(),
-});
-export type ZaloCredentials = z.infer<typeof credentialsSchema>;
+/** Re-exported for callers of the store; the schema itself lives in credentials-schema.ts. */
+export type { ZaloCredentials };
 
 const scopeSchema = z.strictObject({ tenantId: scopeId, channelAccountId: scopeId });
 export type CredentialScope = z.input<typeof scopeSchema>;
@@ -73,21 +68,22 @@ const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBL
 const UNSAFE_OPEN = new Set(['ELOOP', 'EISDIR', 'ENXIO']);
 const errCode = (err: unknown) => (err as { code?: unknown } | null)?.code;
 
-/** Reads to EOF (a read may return less than asked), stopping past `max` bytes; null if larger. */
+/**
+ * Reads to EOF (a read may return less than asked) into a buffer sized from fstat; only a file
+ * that grew since is read again, once, into a `max + 1` buffer. Null if it holds more than `max`.
+ */
 async function readAtMost(file: FileHandle, size: number, max: number): Promise<Buffer | null> {
-  let buffer = Buffer.alloc(Math.min(size, max) + 1);
-  let total = 0;
-  for (;;) {
-    if (total === buffer.length) {
-      if (total > max) return null;
-      const grown = Buffer.alloc(Math.min(total * 2, max + 1));
-      buffer.copy(grown, 0, 0, total);
-      buffer = grown;
+  const read = async (length: number) => {
+    const buffer = Buffer.alloc(length);
+    for (let total = 0; ;) {
+      const { bytesRead } = await file.read(buffer, total, length - total, total);
+      if (bytesRead === 0) return buffer.subarray(0, total);
+      total += bytesRead;
+      if (total === length) return null; // filled: more may follow
     }
-    const { bytesRead } = await file.read(buffer, total, buffer.length - total, null);
-    if (bytesRead === 0) return buffer.subarray(0, total);
-    total += bytesRead;
-  }
+  };
+  const first = Math.min(size, max) + 1;
+  return (await read(first)) ?? (first > max ? null : await read(max + 1));
 }
 
 /** The file's bytes, or null when there is none; only a small, regular, owner-only file. */
