@@ -64,6 +64,7 @@ import {
 import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
 import { NORMALIZE_REJECTIONS, type NormalizeRejection } from './channel/normalize.js';
+import { MAX_TIMEOUT_MS, StallTimer } from './stall.js';
 
 export const EVENTS_STREAM = 'zalo:events';
 export const DEAD_LETTER_STREAM = 'zalo:events:dead';
@@ -85,7 +86,6 @@ export const DEFAULT_MAX_DELAY_MS = 2000;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 2000;
 /** Startup wait in `connectRedis`, and the not-ready allowance per entry in the writer. */
 export const DEFAULT_READY_TIMEOUT_MS = 30_000;
-const MAX_TIMEOUT_MS = 2 ** 31 - 1; // setTimeout's limit: larger values fire at once
 
 const STREAM_SCOPE = { tenantId: true, channelAccountId: true, kind: true } as const;
 const streamScopeSchema = accountScopeSchema.pick(STREAM_SCOPE);
@@ -343,9 +343,7 @@ export class EventStreamWriter {
   private drained: (() => void)[] = [];
   private readonly waiters: Waiter[] = [];
   private recording: Promise<unknown>[] | null = null; // append promises made during an admit
-  private stallCancel: (() => void) | null = null;
-  private stallGen = 0; // a timer from an older generation is stale and does nothing
-  private lastProgress = 0; // clock() of the last completed append or first waiter
+  private readonly stall: StallTimer; // while admits wait: a completed append is progress
 
   constructor(
     private readonly client: StreamClient,
@@ -400,6 +398,23 @@ export class EventStreamWriter {
     if (this.o.admissionTimeoutMs <= worst) {
       throw new RangeError('admissionTimeoutMs must exceed one entry worst case');
     }
+    this.stall = new StallTimer({
+      ...this.o,
+      ms: this.o.admissionTimeoutMs,
+      busy: () => this.waiters.length > 0,
+      onStall: () => this.failSticky(new StreamWriteError('admission_timeout', 'appends stalled')),
+      onError: (err, source) =>
+        this.failSticky(coded(err, 'unavailable', `admission ${source} failed`)),
+    });
+  }
+
+  /**
+   * The longest an `admit` plus its own append can take before this writer fails by itself
+   * (admissionTimeoutMs + one entry's worst case). A caller's own stall bound must exceed it.
+   */
+  get maxStallMs(): number {
+    const { admissionTimeoutMs, readyTimeoutMs, retryDeadlineMs, commandTimeoutMs } = this.o;
+    return admissionTimeoutMs + readyTimeoutMs + retryDeadlineMs + commandTimeoutMs;
   }
 
   /** `admit` calls waiting for a queue slot. */
@@ -445,8 +460,7 @@ export class EventStreamWriter {
         return;
       }
       this.waiters.push({ admitNow, reject });
-      if (this.waiters.length === 1 && this.markProgress())
-        this.armStall(this.o.admissionTimeoutMs);
+      if (this.waiters.length === 1) this.stall.mark();
     });
   }
 
@@ -617,69 +631,18 @@ export class EventStreamWriter {
   }
 
   private rejectWaiters(err: StreamWriteError): void {
-    this.cancelStall();
+    this.stall.stop();
     for (const waiter of this.waiters.splice(0)) waiter.reject(err);
-  }
-
-  /**
-   * One stall timer while admits wait. It is not re-armed per completion: when it fires it checks
-   * the time since the last progress and sleeps again for the rest (chained above 2^31-1 ms).
-   */
-  private armStall(ms: number): void {
-    const gen = ++this.stallGen;
-    try {
-      this.stallCancel = this.o.timer(
-        () => {
-          if (gen !== this.stallGen) return; // stale: cancelled or replaced
-          this.stallCancel = null;
-          if (this.waiters.length === 0) return;
-          let rest: number;
-          try {
-            rest = this.lastProgress + this.o.admissionTimeoutMs - this.o.clock();
-          } catch (err) {
-            this.failSticky(coded(err, 'unavailable', 'admission clock failed'));
-            return;
-          }
-          if (rest > 0) this.armStall(rest);
-          else this.failSticky(new StreamWriteError('admission_timeout', 'appends stalled'));
-        },
-        Math.max(1, Math.min(Math.ceil(ms), MAX_TIMEOUT_MS)),
-      );
-    } catch (err) {
-      this.failSticky(coded(err, 'unavailable', 'admission timer failed'));
-    }
-  }
-
-  /** Records progress now; false (and sticky-failed) when the injected clock throws. */
-  private markProgress(): boolean {
-    try {
-      this.lastProgress = this.o.clock();
-      return true;
-    } catch (err) {
-      this.failSticky(coded(err, 'unavailable', 'admission clock failed'));
-      return false;
-    }
-  }
-
-  private cancelStall(): void {
-    const cancel = this.stallCancel;
-    this.stallCancel = null;
-    this.stallGen++; // a timer whose cancel threw stays harmless when it fires
-    try {
-      cancel?.();
-    } catch {
-      // an injected cancel that throws: ignored, see stallGen
-    }
   }
 
   /** After a completed append: admit the oldest waiters into free slots, in this same turn. */
   private progress(): void {
     if (this.waiters.length === 0) return;
-    if (!this.markProgress()) return;
+    if (!this.stall.mark()) return;
     while (this.waiters.length > 0 && this.queue.length < this.o.maxPending) {
       this.waiters.shift()!.admitNow(); // without an enqueue the slot goes to the next waiter
     }
-    if (this.waiters.length === 0) this.cancelStall();
+    if (this.waiters.length === 0) this.stall.stop();
   }
 
   /** The common record header: layout version, record kind, append id and the trusted scope. */

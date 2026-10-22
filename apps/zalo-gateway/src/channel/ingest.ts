@@ -1,7 +1,11 @@
 // Listener input → durable stream (invariants 4, 5, 7; stream.ts contract items 2–8), called by the
 // zca-js adapter (S0-10g8/g9) with the listener's arguments as received; no zca-js import here.
-// • Every public call enqueues ONE command into one bounded FIFO, run by one pump; a full queue is
-//   a sticky `ingest_overloaded`. An `old_messages` batch is one command issuing items one by one.
+// • Every public call enqueues ONE command into one bounded FIFO, run by one pump; a full queue
+//   (pending barriers included) is a sticky `ingest_overloaded`, and no progress (a step done, an
+//   admission granted, an append durable) for `stallTimeoutMs` while commands or outputs wait a
+//   sticky `ingest_stalled`; it exceeds the writer's own bound, so a writer fault is reported
+//   first. An `old_messages` batch is one
+//   command issuing items one by one.
 //   Inputs are copied (structuredClone) and stamped with their receive time on arrival.
 // • Raw first: each item's raw append (`{ listener, payload }`, history adds `threadType`) is
 //   durable before its normalizer or correlator runs. Every append goes through
@@ -14,14 +18,18 @@
 // • `onComplete(raw, outcome)` fires once per raw entry after ITS terminal append is durable (a
 //   dead-lettered raw: the raw append). It is a per-entry ack (XACK, S0-10g7), never a cursor:
 //   entries finish out of order. Its throw or rejection goes to `onError`, ingestion goes on.
-// • message/undo resolve on their own entry's durability (a held echo keeps its promise pending).
+// • Send notifications and `sweep` run in that same order: `sendStarted` resolves once `begin` ran
+//   after every earlier input's raw step; the adapter calls the SDK only then (S0-10g8). A send of
+//   another account than the trusted scope rejects that call only (`scope_mismatch`: do not send).
+// • message/undo/auxiliary resolve on their own entry's durability (a held echo stays pending).
 //   history (also empty), drain: a barrier over every entry issued before it; it drains held
 //   echoes first (provisional `other_device`, the core upgrades it) and ignores later work.
 // • The first durable-write, admission, clock, correlator or overload error is sticky: `onFatal`
 //   once, at once; pending calls reject with it, no completion after it. Returned promises are
-//   observed (ignoring one never raises unhandledRejection). Nothing here logs. Every wait of the
-//   pump ends within the writer's admission and retry deadlines (stream.ts item 8).
-import type { InboundMessage } from '@spamkt/shared';
+//   observed (ignoring one never raises unhandledRejection). Nothing here logs.
+import { sendCommandSchema, type InboundMessage } from '@spamkt/shared';
+import { z } from 'zod';
+import { StallTimer, type Timer } from '../stall.js';
 import {
   positiveInt,
   type EventStreamWriter,
@@ -31,7 +39,10 @@ import {
 import {
   DEFAULT_MAX_COMMANDS,
   DEFAULT_OUTPUT_WINDOW,
+  STALL_MARGIN_MS,
   IngressError,
+  isAuxiliary,
+  type AuxiliaryEvent,
   type EntryContext,
   type IngressOutcome,
   type RawEnvelope,
@@ -42,18 +53,24 @@ import {
   type NormalizeResult,
   type NormalizeScope,
 } from './normalize.js';
-import type { Correlated } from './origin.js';
+import type { Correlated, PendingSend, SentIds } from './origin.js';
 
 export * from './ingest-types.js';
 
 export type IngressWriter = Pick<
   EventStreamWriter,
-  'admit' | 'appendRaw' | 'appendEvent' | 'appendRejection'
+  'admit' | 'appendRaw' | 'appendEvent' | 'appendRejection' | 'maxStallMs'
 >;
 /** What the ingress calls; an `EchoCorrelator<EntryContext>` is one. */
 export interface IngressCorrelator {
   accept(message: InboundMessage, context: EntryContext): Correlated<EntryContext>[];
   drain(): Correlated<EntryContext>[];
+  begin(send: PendingSend): void;
+  complete(send: PendingSend, ids: SentIds): Correlated<EntryContext>[];
+  fail(
+    send: Pick<PendingSend, 'channelAccountId' | 'externalMessageId'>,
+  ): Correlated<EntryContext>[];
+  sweep(): Correlated<EntryContext>[];
 }
 
 export interface IngressOptions {
@@ -67,12 +84,16 @@ export interface IngressOptions {
   onError?: (err: unknown) => unknown;
   maxCommands?: number;
   outputWindow?: number;
+  /** > writer.maxStallMs (its own fault is reported first); default: that + STALL_MARGIN_MS. */
+  stallTimeoutMs?: number;
+  clock?: () => number; // monotonic ms for the stall bound
+  timer?: Timer; // an unref'd setTimeout by default (an idle ingress keeps no timer anyway)
   now?: () => Date; // receive time, read on arrival (enqueue)
   normalizeMessage?: typeof normalizeMessage; // tests inject throwing ones
   normalizeUndo?: typeof normalizeUndo;
 }
 
-type Mode = 'message' | 'undo' | 'malformed';
+type Mode = 'message' | 'undo' | 'malformed' | 'raw_only';
 interface Waiter {
   resolve: () => void;
   reject: (err: unknown) => void;
@@ -82,8 +103,25 @@ interface Command extends Waiter {
   next: (self: Waiter) => Promise<boolean>;
 }
 
+// A send notification's identity, checked before queuing; parsing also copies it (unknown keys and
+// the content are dropped). `SentIds`: either id may be null or absent (zca without msgId).
+const SEND = z.object(
+  sendCommandSchema.pick({
+    channelAccountId: true,
+    externalMessageId: true,
+    origin: true,
+    threadType: true,
+    threadId: true,
+  }).shape,
+);
+const SEND_ID = SEND.pick({ channelAccountId: true, externalMessageId: true });
+const SENT_IDS = z.object({
+  externalEventId: z.string().nullish(),
+  cliMsgId: z.string().nullish(),
+});
+
 /** Copied on arrival, so a later mutation by the caller is not stored; uncloneable: as is. */
-function snapshot(value: unknown): unknown {
+function snapshot<T>(value: T): T {
   try {
     return structuredClone(value);
   } catch {
@@ -105,10 +143,11 @@ export class Ingress {
   private seq = 0; // last entry issued
   private through = 0; // every entry ≤ through is terminal (durable-through watermark)
   private readonly ranges: [number, number][] = []; // terminal beyond a gap: sorted, disjoint
-  private readonly waiters = new Map<number, Waiter>(); // message/undo calls by seq
+  private readonly waiters = new Map<number, Waiter>(); // message/undo/auxiliary calls by seq
   private readonly barriers: (Waiter & { upTo: number })[] = [];
   private outputs = 0; // issued outputs not yet settled
   private wake: (() => void) | null = null; // the pump, waiting for a window slot
+  private readonly stall: StallTimer;
 
   constructor(options: IngressOptions) {
     const o = options; // an explicit `undefined` takes the default too
@@ -117,13 +156,35 @@ export class Ingress {
       onError: o.onError ?? (() => undefined),
       maxCommands: positiveInt('maxCommands', o.maxCommands ?? DEFAULT_MAX_COMMANDS),
       outputWindow: positiveInt('outputWindow', o.outputWindow ?? DEFAULT_OUTPUT_WINDOW),
+      stallTimeoutMs: positiveInt(
+        'stallTimeoutMs',
+        o.stallTimeoutMs ?? o.writer.maxStallMs + STALL_MARGIN_MS,
+      ),
+      clock: o.clock ?? (() => performance.now()),
+      timer:
+        o.timer ??
+        ((fire, ms) => {
+          const handle = setTimeout(fire, ms);
+          handle.unref();
+          return () => clearTimeout(handle);
+        }),
       now: o.now ?? (() => new Date()),
       normalizeMessage: o.normalizeMessage ?? normalizeMessage,
       normalizeUndo: o.normalizeUndo ?? normalizeUndo,
     };
+    if (this.o.stallTimeoutMs <= o.writer.maxStallMs) {
+      throw new RangeError('Ingress: stallTimeoutMs must exceed writer.maxStallMs');
+    }
+    this.stall = new StallTimer({
+      ...this.o,
+      ms: this.o.stallTimeoutMs,
+      busy: () => this.queue.length > 0 || this.outputs > 0,
+      onStall: () => this.fail(new IngressError('ingest_stalled')),
+      onError: (err) => this.fail(err),
+    });
   }
 
-  /** Commands waiting in the FIFO (inputs and barriers). */
+  /** Commands waiting in the FIFO (inputs, notifications, barriers not yet run). */
   get queued(): number {
     return this.queue.length;
   }
@@ -139,6 +200,18 @@ export class Ingress {
 
   undo(payload: unknown): Promise<void> {
     return this.raw({ listener: 'undo', payload: snapshot(payload) }, 'undo');
+  }
+
+  /**
+   * An AUXILIARY_EVENTS listener event with all its arguments (e.g. `old_reactions`' isGroup in
+   * `rest`): preserved raw, completed `raw_only` once durable.
+   */
+  auxiliary(listener: AuxiliaryEvent, payload: unknown, ...rest: unknown[]): Promise<void> {
+    if (!isAuxiliary(listener)) {
+      return observed(Promise.reject(new IngressError('unknown_listener')));
+    }
+    const args = rest.length > 0 ? { rest: snapshot(rest) } : {};
+    return this.raw({ listener, payload: snapshot(payload), ...args }, 'raw_only');
   }
 
   /**
@@ -159,6 +232,30 @@ export class Ingress {
     });
   }
 
+  /**
+   * Resolves once `begin` ran, after every earlier input's raw step: the adapter awaits it before
+   * the SDK call (a rejection means do not send). The other notifications and `sweep` resolve once
+   * they ran and the held echoes they released were issued (acked like any output).
+   */
+  sendStarted(send: PendingSend): Promise<void> {
+    return this.notify(SEND, send, (copy) => this.o.correlator.begin(copy));
+  }
+
+  sendCompleted(send: PendingSend, ids: SentIds): Promise<void> {
+    const sent = SENT_IDS.safeParse(ids);
+    if (!sent.success) return observed(Promise.reject(new IngressError('invalid_send')));
+    return this.notify(SEND, send, (copy) => this.o.correlator.complete(copy, sent.data));
+  }
+
+  sendFailed(send: Pick<PendingSend, 'channelAccountId' | 'externalMessageId'>): Promise<void> {
+    return this.notify(SEND_ID, send, (copy) => this.o.correlator.fail(copy));
+  }
+
+  /** Run periodically: emits held self messages that can no longer wait. */
+  sweep(): Promise<void> {
+    return this.control(() => this.o.correlator.sweep());
+  }
+
   /** Before a planned shutdown: a barrier (see history) that releases every held echo. */
   drain(): Promise<void> {
     return this.enqueue((self) => this.barrier(self));
@@ -172,6 +269,36 @@ export class Ingress {
   }
 
   /**
+   * A malformed send (`invalid_send`) or one of another account (`scope_mismatch`) is an adapter bug:
+   * that call rejects (do not send), not sticky, and never reaches the correlator. The account id is
+   * replaced by the trusted scope's form, so the correlator's case-sensitive keys match the echo.
+   */
+  private notify<S extends { channelAccountId: string }>(
+    schema: z.ZodType<S>,
+    send: unknown,
+    step: (copy: S) => Correlated<EntryContext>[] | void,
+  ): Promise<void> {
+    const parsed = schema.safeParse(send);
+    const own = this.o.scope.channelAccountId;
+    let refused: IngressError | null = null;
+    if (!parsed.success) refused = new IngressError('invalid_send');
+    else if (parsed.data.channelAccountId.toLowerCase() !== own.toLowerCase()) {
+      refused = new IngressError('scope_mismatch');
+    }
+    if (refused || !parsed.success) return observed(Promise.reject(refused));
+    const copy = { ...parsed.data, channelAccountId: own };
+    return this.control(() => step(copy));
+  }
+
+  private control(step: () => Correlated<EntryContext>[] | void): Promise<void> {
+    return this.enqueue(async (self) => {
+      await this.emit(step() ?? []);
+      self.resolve();
+      return true;
+    });
+  }
+
+  /**
    * The single entry point: sticky failure and capacity are checked before anything is kept. The
    * arrival time is stamped here (a throwing clock is sticky; catch-up refetches the input).
    */
@@ -180,13 +307,15 @@ export class Ingress {
       if (this.failure) return reject(this.failure.error);
       let at: string;
       try {
-        if (this.queue.length >= this.o.maxCommands) throw new IngressError('ingest_overloaded');
+        const held = this.queue.length + this.barriers.length;
+        if (held >= this.o.maxCommands) throw new IngressError('ingest_overloaded');
         at = this.o.now().toISOString();
       } catch (err) {
         this.fail(err);
         return reject(this.failure!.error);
       }
       this.queue.push({ next: (self) => next(self, at), resolve, reject });
+      if (!this.stall.armed) this.stall.mark(); // starts the bound; a throwing clock fails all
       void this.pump();
     });
     return observed(promise);
@@ -201,11 +330,13 @@ export class Ingress {
         const done = await command.next(command);
         if (this.failure) break;
         if (done) this.queue.shift();
+        this.stall.mark();
       }
     } catch (err) {
       this.fail(err);
     } finally {
       this.pumping = false;
+      this.idle();
     }
   }
 
@@ -217,6 +348,7 @@ export class Ingress {
     const ctx: EntryContext = { raw, seq: ++this.seq };
     if (self) this.waiters.set(ctx.seq, self);
     if (raw.deadLetter) return this.finish(ctx, 'dead_letter'); // never interpreted
+    if (mode === 'raw_only') return this.finish(ctx, 'raw_only');
     if (mode === 'malformed') return this.rejection(ctx, { ok: false, reason: 'schema_mismatch' });
     if (mode === 'undo') {
       const r = this.normalize(() => this.o.normalizeUndo(scope, envelope.payload, at));
@@ -274,10 +406,16 @@ export class Ingress {
   }
 
   /** Never appends after fail(): a refusing producer makes no append (`invalid_admission`). */
-  private admit<T>(append: () => Promise<T>) {
-    return this.o.writer.admit(() =>
+  private async admit<T>(append: () => Promise<T>) {
+    const admission = await this.o.writer.admit(() =>
       this.failure ? Promise.reject(this.failure.error) : append(),
     );
+    this.stall.mark(); // progress: a granted admission, then its durable write
+    void admission.written.then(
+      () => this.stall.mark(),
+      () => undefined,
+    );
+    return admission;
   }
 
   private settled(): void {
@@ -285,6 +423,12 @@ export class Ingress {
     const wake = this.wake;
     this.wake = null;
     wake?.();
+    this.idle();
+  }
+
+  /** Nothing queued or in flight: no stall timer stays pending. */
+  private idle(): void {
+    if (this.queue.length === 0 && this.outputs === 0) this.stall.stop();
   }
 
   /** Captures the prefix issued so far, releases earlier held echoes, waits for its durability. */
@@ -329,6 +473,7 @@ export class Ingress {
   private fail(error: unknown): void {
     if (this.failure) return;
     this.failure = { error };
+    this.stall.stop();
     const pending = [...this.queue.splice(0), ...this.waiters.values(), ...this.barriers.splice(0)];
     this.waiters.clear();
     for (const w of pending) w.reject(error);
