@@ -37,7 +37,13 @@ import {
   relayBatch,
   withTenant,
 } from '../../src/platform/db/index.js';
-import { createRelayLogger, OutboxPublisher, relayJobId } from '../../src/platform/outbox/relay.js';
+import {
+  createRelayLogger,
+  OutboxPublisher,
+  type RelayAccountOwnership,
+  relayJobId,
+  relayOwnership,
+} from '../../src/platform/outbox/relay.js';
 import {
   type AccountOwnership,
   enqueue,
@@ -158,13 +164,23 @@ function recordingHandler(gate?: Promise<void>) {
 const workerOptions = (
   registrations: WorkerRegistration[],
   destination: Writable,
-): WorkerOptions => ({ registrations, relay: { idleMs: 50, backoffMs: [50, 200] }, destination });
+  accountOwnership: RelayAccountOwnership = relayOwnership(ownsAccount),
+): WorkerOptions => ({
+  registrations,
+  relay: { idleMs: 50, backoffMs: [50, 200] },
+  destination,
+  accountOwnership,
+});
 
-async function startWorker(registrations: WorkerRegistration[], destination: Writable) {
+async function startWorker(
+  registrations: WorkerRegistration[],
+  destination: Writable,
+  accountOwnership?: RelayAccountOwnership,
+) {
   const app = await createWorker(
     config,
     createLogger('debug', destination),
-    workerOptions(registrations, destination),
+    workerOptions(registrations, destination, accountOwnership),
   );
   await runWorker(app);
   return app;
@@ -347,6 +363,36 @@ describe('worker: lifecycle', () => {
       openOutboxRelay();
     }
   }, 30_000);
+
+  it('the send processor still refuses a foreign account a too-trusting relay let through (#97)', async () => {
+    const tenantId = await newTenant();
+    const other = await newTenant();
+    const { account, queue } = sendQueueOf(tenantId);
+    const { jobId } = await withTenant(tenantId, (tx) => enqueueSend(tenantId, account, tx));
+    owners.set(account, other); // the account moved (or the relay's provider is wrong)
+    const handled: string[] = [];
+    const handler: JobHandler = { handle: async (_tx, _data, job) => void handled.push(job.jobId) };
+    const out = capture();
+    // A provider that answers yes to everything: only the processor's own check is left.
+    const app = await startWorker([sendRegistration(account, handler)], out.destination, () =>
+      Promise.resolve(true),
+    );
+    try {
+      const id = relayJobId({ tenantId, id: jobId });
+      await vi.waitFor(
+        async () => expect(await (await queue.getJob(id))?.getState()).toBe('failed'),
+        {
+          timeout: 10_000,
+        },
+      );
+      const job = await queue.getJob(id);
+      expect(job?.failedReason).toBe('the Zalo account is not an account of the job tenant');
+      expect(job?.attemptsMade).toBe(1);
+      expect(handled).toEqual([]);
+    } finally {
+      await stopWorker(app);
+    }
+  }, 20_000);
 
   it('a registration that throws at startup closes everything started so far and exits 1', async () => {
     const tenantId = await newTenant();
