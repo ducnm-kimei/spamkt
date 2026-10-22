@@ -244,6 +244,27 @@ export function withReservation(
 }
 
 /**
+ * The supervisor's ceiling check before `reserve` (defence in depth: a child that ignores its own
+ * windows is refused): whether a call of `kind` at `at` would exceed a window of `stored`. Only the
+ * ceilings; the gap and the call in flight stay the child's. A start after `at` counts as `at`; an
+ * unusable list counts as full, as a restore would.
+ */
+export function quotaWindowFull(
+  limits: SendLimits,
+  stored: QuotaSnapshot | null,
+  kind: QuotaKind,
+  at: number,
+): boolean {
+  if (stored == null) return false;
+  const { windows, bounds } = quotaBounds(limits);
+  return windows.some(({ list, span, max }) => {
+    if (!QUOTA_LISTS[kind].includes(list)) return false;
+    const times = boundList(stored[list], bounds[list], at, at);
+    return times === undefined || times.filter((t) => t > at - span).length >= max;
+  });
+}
+
+/**
  * `now` is monotonic (performance.now): every window and gap is measured on it, so a wall-clock
  * step (NTP, VM resume) neither stalls the lane nor drops a real start. `wall` (epoch ms) is read
  * only to convert the persisted snapshot, which must outlive the process.
