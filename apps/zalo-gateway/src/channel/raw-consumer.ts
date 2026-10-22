@@ -1,11 +1,9 @@
-// Raw recovery through a per-account consumer group on the shared `zalo:events` (invariant 4,
-// S0-10g7; details in README): an own raw entry leaves group `gateway:<account>` only once the
-// Ingress reported it terminal; XACKs name only that group; only `kind: raw` entries of this
-// version, tenant, account and channel kind reach the Ingress (others are XACKed untouched).
-// `recover()` replays what a dead child left (pending, then unread) one entry at a time, counting a
-// durable attempt marker first; beyond `maxAttempts`, or corrupt, the entry is parked (a rejection
-// with its raw ref; the raw stays). `start()` polls `>` so live entries stay in the PEL until
-// `complete`; unfinished ones and completions are never dropped. Nothing logs.
+// Raw recovery via group `gateway:<account>` on the shared `zalo:events` (invariant 4, S0-10g7;
+// README): an own raw entry is XACKed (only ever in this group) once the Ingress reported it
+// terminal; other accounts' and non-raw entries are XACKed untouched. `recover()` replays what a
+// dead child left one entry at a time after a durable attempt marker; beyond `maxAttempts`, or
+// malformed (other layout, no append id), it is parked (rejection with its raw ref, raw kept).
+// `start()` polls `>`; unfinished entries and completions are never dropped. Nothing logs.
 import type { Redis } from 'ioredis';
 import {
   EVENTS_STREAM,
@@ -71,6 +69,7 @@ function later(a: string, b: string): boolean {
   const [[am, as = 0n], [bm, bs = 0n]] = [parts(a), parts(b)];
   return am > bm || (am === bm && as > bs);
 }
+const max = (a: string, b: string) => (later(a, b) ? a : b);
 function before(id: string): string {
   const [ms, seq = 0n] = parts(id);
   return seq > 0n ? `${ms}-${seq - 1n}` : ms > 0n ? `${ms - 1n}-18446744073709551615` : '0';
@@ -130,7 +129,7 @@ export class RawConsumer {
 
   private async recoverAll(): Promise<void> {
     const { client: c, batch } = this.o;
-    this.seen(await c.createGroup(this.key, this.group, '$'));
+    this.readThrough = await c.createGroup(this.key, this.group, '$');
     for (let after = '-'; this.phase === 'recovering';) {
       const ids = await c.pending(this.key, this.group, after, batch);
       if (ids.length === 0) break;
@@ -148,7 +147,7 @@ export class RawConsumer {
 
   start(): void {
     if (this.phase !== 'live' || this.loop) throw new RawConsumerError('invalid_state');
-    this.loop = this.tail();
+    this.loop = this.tail().catch(() => this.fail()); // e.g. a park the writer refused
   }
 
   /** Awaits recovery's current entry and the tail, reads to the end, settles in-flight XACKs. */
@@ -162,12 +161,13 @@ export class RawConsumer {
     this.phase = 'stopped';
   }
 
-  /** This account's raw entry in the current layout (`appendId` '' when missing); else null. */
+  /** This account's raw entry; `appendId` '' when malformed (other layout, no append id). */
   private ownRaw({ id, fields: f }: RawStreamEntry): StreamEntryRef | null {
     const { tenantId, channelAccountId, kind } = this.own;
     const mine = f.tenant_id === tenantId && f.channel_account_id === channelAccountId;
-    if (!mine || f.v !== RECORD_VERSION || f.channel_kind !== kind || f.kind !== 'raw') return null;
-    return { id, appendId: f.append_id ?? '' };
+    if (!mine || f.kind !== 'raw') return null;
+    const valid = f.v === RECORD_VERSION && f.channel_kind === kind && f.append_id !== undefined;
+    return { id, appendId: valid ? f.append_id! : '' };
   }
 
   /** A durable rejection (joined by `raw_id` when the append id is missing), then the XACK. */
@@ -181,16 +181,11 @@ export class RawConsumer {
     await this.complete(raw);
   }
 
-  private seen(id: string): void {
-    if (later(id, this.readThrough)) this.readThrough = id;
-  }
-
-  /** One recovery page: own entries one at a time (marker, then park or replay), others XACKed. */
   private async process(entries: RawStreamEntry[]): Promise<void> {
     const { client: c, ingress } = this.o;
     const others: string[] = [];
     for (const entry of entries) {
-      this.seen(entry.id);
+      this.readThrough = max(entry.id, this.readThrough);
       const raw = this.ownRaw(entry);
       if (!raw) others.push(entry.id);
       if (!raw || this.phase !== 'recovering') continue;
@@ -219,7 +214,7 @@ export class RawConsumer {
     }
   }
 
-  /** One `>` read: completed and foreign entries XACKed, the others tracked. Entries read. */
+  /** One `>` read; resolves with the number of entries read. */
   private async poll(): Promise<number> {
     let entries: RawStreamEntry[];
     try {
@@ -240,7 +235,7 @@ export class RawConsumer {
       else this.delivered.add(entry.id);
     }
     for (const raw of malformed) await this.park(raw, 'schema_mismatch');
-    for (const { id } of entries) this.seen(id);
+    for (const { id } of entries) this.readThrough = max(id, this.readThrough);
     for (const id of this.early) if (!later(id, this.readThrough)) this.early.delete(id);
     if (done.length > 0) await this.ack(done);
     return entries.length;
@@ -252,17 +247,22 @@ export class RawConsumer {
     const now = this.o.clock();
     this.failingSince ??= now;
     if (now - this.failingSince >= this.o.readFailureMs) {
-      this.phase = 'stopped';
-      this.report(this.o.onFatal, new RawConsumerError('tail_failed'));
+      this.fail();
     } else if (err instanceof Error && err.message.startsWith('NOGROUP')) {
       // Never `$` (unread entries skipped): just before the oldest unfinished one read.
       let from = this.readThrough;
       for (const id of this.delivered) if (later(from, before(id))) from = before(id);
       await this.o.client.createGroup(this.key, this.group, from).then(
-        (at) => this.seen(at),
+        (at) => void (this.readThrough = max(at, this.readThrough)),
         (e: unknown) => this.report(this.o.onError, e),
       );
     }
+  }
+
+  private fail(): void {
+    if (this.phase === 'stopped') return; // once
+    this.phase = 'stopped';
+    this.report(this.o.onFatal, new RawConsumerError('tail_failed'));
   }
 
   private ack(ids: string[]): Promise<void> {

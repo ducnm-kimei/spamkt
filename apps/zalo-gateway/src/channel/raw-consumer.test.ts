@@ -198,7 +198,7 @@ describe('RawConsumer against Redis', () => {
     expect(b.fatal).toEqual([]);
   });
 
-  it('never feeds other accounts or normalized output, and never acks a core group', async () => {
+  it('never feeds other accounts or normalized output, parks own other-layout raws, spares core', async () => {
     const s = streams();
     await redis.xgroup('CREATE', s.key, 'core', '0', 'MKSTREAM');
     const a = child(s);
@@ -208,7 +208,7 @@ describe('RawConsumer against Redis', () => {
     await a.ingress.message(message('8002')); // live, completed before any tail read
     const header = ['kind', 'raw', 'tenant_id', TENANT, 'channel_account_id', ACCOUNT, 'append_id'];
     const envelope = JSON.stringify({ listener: 'message', payload: message('8003') });
-    await redis.xadd(
+    const v2 = await redis.xadd(
       s.key,
       '*',
       'v',
@@ -220,7 +220,7 @@ describe('RawConsumer against Redis', () => {
       'payload',
       envelope,
     );
-    await redis.xadd(
+    const oa = await redis.xadd(
       s.key,
       '*',
       'v',
@@ -245,6 +245,16 @@ describe('RawConsumer against Redis', () => {
     expect(all.filter((f) => f.channel_account_id === OTHER_ACCOUNT)).toHaveLength(1);
     expect(await pendingCount(s.key, b.consumer.group)).toBe(0);
     expect(await pendingCount(s.key, 'core')).toBe(5); // untouched
+    // Own raws of another layout: a rejection + onError, never interpreted nor silently acked.
+    const dead = (await fields(s.dead)).map((f) => [f.rejection_code, f.raw_id, f.raw_append_id]);
+    expect(dead).toEqual([
+      ['schema_mismatch', v2, ''],
+      ['schema_mismatch', oa, ''],
+    ]);
+    expect(b.errors).toEqual([
+      new RawConsumerError('malformed_entry'),
+      new RawConsumerError('malformed_entry'),
+    ]);
   });
 
   /** A child that dies inside the replay of its first own entry (its attempt counted). */
@@ -725,6 +735,30 @@ describe('RawConsumer edge cases', () => {
     await expect(recovering).rejects.toEqual(new RawConsumerError('invalid_state'));
     expect(() => t.consumer.start()).toThrow(RawConsumerError);
     await expect(t.consumer.recover()).rejects.toBeInstanceOf(RawConsumerError);
+  });
+
+  it('a tail failure (the writer refuses a park) reaches onFatal once, never unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (err: unknown) => unhandled.push(err);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const t = setup();
+      await t.consumer.recover();
+      t.consumer.start();
+      const broken = { ...ownRaw('1-0').fields, append_id: undefined }; // no append id
+      t.client.queue.push({ id: '1-0', fields: broken }, ownRaw('2-0'));
+      await tick();
+      expect(t.fatal).toEqual([new RawConsumerError('tail_failed')]);
+      expect(t.errors).toEqual([new RawConsumerError('malformed_entry')]);
+      expect(t.client.queue).toEqual([]); // the tail stopped after that read
+      await t.consumer.stop();
+      await tick();
+      expect(t.fatal).toHaveLength(1);
+      expect(t.client.acked).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
   });
 
   it('never drops a completion: a full early set makes the tail read forward (capacity 1)', async () => {
