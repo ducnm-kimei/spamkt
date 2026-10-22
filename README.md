@@ -31,6 +31,7 @@ make web-build     # build Next production như CI    · make build-images: imag
 make shell         # bash trong container Node (tools)
 make migrate       # tạo/cập nhật role DB (idempotent, giữ dữ liệu)
 make psql          # psql bằng role spa_app (RLS có hiệu lực)
+SEED_ALLOW=dev make seed  # CHỈ DEV: tenant demo tại http://demo.spa.localhost (mục "Dữ liệu demo")
 make clean         # XÓA volume của project Compose hiện tại (kể cả DB, phiên Zalo)
 ```
 
@@ -53,6 +54,23 @@ make clean         # XÓA volume của project Compose hiện tại (kể cả D
   - Hiện `make migrate` chỉ tạo role; S0-02b thêm migration SQL chạy bằng `spa_migrator`.
 - **Mật khẩu DB (chỉ cho dev):** `SPA_APP_PASSWORD`, `SPA_MIGRATOR_PASSWORD` có mặc định trong `compose.yaml` / `.env.example`, không bao giờ dùng ngoài máy dev. Chỉ service `postgres` nhận cả hai; `api` và `tools` chỉ nhận `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER=spa_app`, `DB_PASSWORD` của `spa_app`. Đổi mật khẩu trong `.env` rồi chạy `make migrate` để áp vào volume đang có (ký tự `$` trong `.env` viết `$$`). `make psql` vào bằng `spa_app` qua socket trong container, **không** dùng superuser.
 - **Chỉ dùng `DB_*`:** code, tools và test chỉ được kết nối bằng các biến `DB_*` (`spa_app`), không đọc mật khẩu superuser hay `spa_migrator` từ `.env`/`compose.yaml` dù container `tools` mount cả repo. Superuser chỉ dùng bên trong service `postgres`, cho dev.
+
+## Dữ liệu demo (`make seed`, chỉ dev)
+
+```bash
+make migrate
+SEED_ALLOW=dev make seed     # chạy lại bao nhiêu lần cũng được
+make up
+curl -i -H 'Host: demo.spa.localhost' http://127.0.0.1/readyz   # hoặc mở http://demo.spa.localhost/readyz
+```
+
+- Tạo tenant **Spa Demo** với 2 cơ sở và domain `demo.spa.localhost`, id cố định (`DEMO_FIXTURE` trong `apps/api/src/platform/db/dev-seed.ts`): tenant `0199f000-0000-7000-8000-00000000d001`, cơ sở `…d101`, `…d102`. Ở dev, `/readyz` của host đó trả header `X-Debug-Tenant-Id` bằng id tenant (lần gọi đầu tiên có thể chưa có, khi tra cứu chưa kịp xong). Host chưa đăng ký dưới `spa.localhost` → 404 `TENANT_NOT_FOUND` (trừ `/healthz`, `/readyz` luôn không cần tenant).
+- **Chỉ dev:** `make seed` không có `SEED_ALLOW=dev` thì dừng ngay; trong container script còn từ chối nếu `NODE_ENV` khác `development`, `DB_NAME` khác `spamkt` (không bao giờ chạy trên DB test `spamkt_test`) hoặc DB không phải service `postgres` của Compose. Từ chối thì thoát mã 2, chưa kết nối DB.
+- Tenant, cơ sở và khóa mã hóa (`CryptoService.initialize`) tạo trong **một** transaction `withTenant` bằng `spa_app`: lỗi thì không còn gì. Chạy lại không đổi tên, không thêm cơ sở, không xoay khóa; bản ghi trùng id mà khác dữ liệu → `SEED_FIXTURE_CONFLICT`, giữ nguyên.
+- Dòng `tenant_domains` ghi bằng `spa_migrator` (chủ bảng) qua một kết nối ngắn, chỉ trong container `seed`; `spa_app` vẫn không có quyền gì trên bảng này. Domain đã thuộc tenant khác → `SEED_DOMAIN_CONFLICT`, giữ nguyên. Nếu seed dừng sau khi tạo tenant mà trước khi ghi domain, chạy lại là đủ.
+- API cache Host → tenant tối đa 5 phút mỗi tiến trình: đổi/xóa domain thì chờ 5 phút hoặc `make restart`.
+- Chưa có user, role hay chủ sở hữu: S1 thêm khi có schema phân quyền.
+- Gỡ dữ liệu demo: `make clean` (xóa cả volume DB dev).
 
 ## Khóa phiên Zalo dev
 
