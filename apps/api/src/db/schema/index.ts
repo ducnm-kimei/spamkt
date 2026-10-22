@@ -126,6 +126,46 @@ export const branches = pgTable(
   ],
 ).enableRLS();
 
+// Canonical hostname of tenant_domains (S0-09): lower-case ASCII (IDN as punycode), LDH labels of
+// 1-63 characters without a leading or trailing hyphen, at least two labels, no trailing dot, no
+// port, last label not all digits (no IPv4 literal), at most 253 characters. The same pattern
+// bounds lookupTenantByHost (platform/db) before any database access; S0-09b normalizes raw Host
+// into this form. The CHECK makes a non-canonical spelling impossible to store, so the exact
+// equality of lookup_tenant() can never match a case or whitespace variant.
+export const HOSTNAME_MAX_LENGTH = 253;
+export const CANONICAL_HOSTNAME = String.raw`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`;
+const NUMERIC_LAST_LABEL = String.raw`\.[0-9]+$`;
+
+// Global Host → tenant routing directory (S0-09a; owner decision 22/10, option a; CLAUDE.md
+// invariant 1). Routing precedes tenant identity, so this one table has NO RLS: it holds only
+// hostname → tenant_id (+ id, timestamps), never tenant business data. spa_app has NO privilege on
+// it: the only access is the SECURITY DEFINER function public.lookup_tenant(host) of migration 0007
+// (owner spa_migrator, fixed search_path, exact equality, returns the tenant UUID or NULL), called
+// through lookupTenantByHost. Exempt in RLS_EXEMPT of test/db/rls-safety.test.ts. Both SaaS
+// subdomains and custom domains are explicit rows; a hostname maps to exactly one tenant.
+export const tenantDomains = pgTable(
+  'tenant_domains',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    hostname: text('hostname').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    check(
+      'tenant_domains_hostname_canonical',
+      sql`char_length(${t.hostname}) <= ${sql.raw(String(HOSTNAME_MAX_LENGTH))} AND ${t.hostname} ~ ${sql.raw(`'${CANONICAL_HOSTNAME}'`)} AND ${t.hostname} !~ ${sql.raw(`'${NUMERIC_LAST_LABEL}'`)}`,
+    ),
+    unique('tenant_domains_hostname_key').on(t.hostname),
+    unique('tenant_domains_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'tenant_domains_tenant_fk',
+      columns: [t.tenantId, t.tenantId],
+      foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
+    }),
+  ],
+);
+
 // PostgreSQL bytea as a Node Buffer (pg returns bytea columns as Buffer).
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 

@@ -7,10 +7,13 @@
 // with a Drizzle handle bound to that connection only. The RLS policies read app.tenant_id, so every
 // query in fn sees only that tenant; the setting disappears at COMMIT/ROLLBACK. The pool and any
 // root Drizzle database stay private: no code path queries tenant tables without a tenant
-// (ESLint enforces the import boundary). The one tenant-free call is ping() (GET /readyz): it runs
+// (ESLint enforces the import boundary). There are two tenant-free calls. ping() (GET /readyz) runs
 // only the constant PING_SQL (`SELECT 1`: no table, no parameters, pinned by a test) on its own
 // short-lived spa_app connection, takes no SQL from its caller and sets no tenant context, so it
-// reaches no tenant data.
+// reaches no tenant data. lookupTenantByHost() (S0-09) runs only the constant
+// LOOKUP_TENANT_SQL calling public.lookup_tenant($1), the SECURITY DEFINER function that is
+// spa_app's only access to the global routing table tenant_domains (owner decision 22/10, option a).
+// It returns a tenant UUID or null and reads no tenant business table.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { Socket } from 'node:net';
@@ -39,6 +42,8 @@ const MESSAGES = {
   TX_TAMPERED: 'the callback ended the transaction or changed its tenant; rolled back',
   TENANT_CONTEXT_LEAKED: 'a session-level tenant context was found; the connection was discarded',
   DB_CLOSED: 'the database pool has been closed',
+  HOST_INVALID: 'lookupTenantByHost requires a canonical hostname',
+  HOST_LOOKUP_FAILED: 'the tenant domain lookup failed',
 } as const;
 
 /** Stable `code` for the API error mapping (S0-04). Messages never include SQL or parameters. */
@@ -315,6 +320,61 @@ export async function ping(timeoutMs: number, signal?: AbortSignal): Promise<voi
     stop.abort(); // ends the sampler
     socket?.destroy();
   }
+}
+
+/**
+ * The only SQL lookupTenantByHost() runs: a fixed constant calling the SECURITY DEFINER function of
+ * migration 0007 with the hostname as its single bound parameter, never interpolated.
+ */
+export const LOOKUP_TENANT_SQL = 'SELECT public.lookup_tenant($1::text) AS tenant_id';
+/** Client-side deadline of one lookup (the request path waits on it); the server's
+ * statement_timeout of POOL_SETTINGS still applies. */
+export const LOOKUP_TENANT_TIMEOUT_MS = 2_000;
+const canonicalHostname = new RegExp(schema.CANONICAL_HOSTNAME);
+const numericLastLabel = /\.[0-9]+$/;
+
+/**
+ * Tenant id registered for `host` in tenant_domains, or null when none is. `host` must already be
+ * canonical (the CHECK of tenant_domains: lower-case ASCII LDH labels, at least two, no trailing
+ * dot, no port, last label not numeric, at most HOSTNAME_MAX_LENGTH characters); anything else
+ * rejects with DbAccessError HOST_INVALID before any database access, so a caller that forgot to
+ * normalize fails loudly instead of missing silently. Normalizing a raw Host header is S0-09b's job.
+ *
+ * Runs LOOKUP_TENANT_SQL on a pooled spa_app connection, outside any transaction and without
+ * app.tenant_id: it neither reads nor changes a tenant context, and the connection returns to the
+ * pool as it came (destroyed on error). Refused inside a withTenant callback (TX_NESTED), like a
+ * nested withTenant, so it can never wait for a second pooled connection while holding one.
+ * Rejects with DbAccessError only: HOST_INVALID, TX_NESTED, DB_CLOSED, or HOST_LOOKUP_FAILED for any
+ * database, timeout or unexpected-result error (fixed message: no SQL, hostname or driver detail).
+ */
+export async function lookupTenantByHost(host: string): Promise<string | null> {
+  if (
+    typeof host !== 'string' ||
+    host.length > schema.HOSTNAME_MAX_LENGTH ||
+    !canonicalHostname.test(host) ||
+    numericLastLabel.test(host)
+  ) {
+    throw new DbAccessError('HOST_INVALID');
+  }
+  const outer = activeTx.getStore();
+  if (outer && !outer.settled) throw new DbAccessError('TX_NESTED');
+  const p = getPool();
+  let tenantId: unknown;
+  try {
+    const result = await p.query<{ tenant_id: unknown }>({
+      text: LOOKUP_TENANT_SQL,
+      values: [host],
+      query_timeout: LOOKUP_TENANT_TIMEOUT_MS,
+    } as pg.QueryConfig<[string]>);
+    if (result.rows.length !== 1) throw new Error('unexpected lookup result');
+    tenantId = result.rows[0]!.tenant_id;
+  } catch {
+    throw new DbAccessError('HOST_LOOKUP_FAILED');
+  }
+  if (tenantId === null) return null;
+  const parsed = tenantIdSchema.safeParse(tenantId);
+  if (!parsed.success) throw new DbAccessError('HOST_LOOKUP_FAILED');
+  return parsed.data;
 }
 
 /** Allows withTenant again after closeDatabase (a new pool is created lazily). */

@@ -15,11 +15,14 @@ type Names = Readonly<Record<string, string>>;
 
 /**
  * Tables WITH a tenant_id column that are exempt from the tenant RLS rules (ENABLE, FORCE, policy):
- * exact `schema.table` → reason. Never exempts ownership, privilege, role or view rules. Empty today.
- * S0-09 adds one line: 'public.tenant_domains': 'Global Host → tenant routing, read before any
- * tenant context exists',
+ * exact `schema.table` → reason. Never exempts ownership, privilege, role or view rules.
  */
-const RLS_EXEMPT: Names = {};
+const RLS_EXEMPT: Names = {
+  // S0-09a, owner decision 22/10 (option a), CLAUDE.md invariant 1. spa_app holds no privilege on
+  // it (so it is not in GLOBAL_TABLES either): its only access is public.lookup_tenant(text).
+  'public.tenant_domains':
+    'Global Host → tenant routing (hostname → tenant_id only), read before any tenant context exists',
+};
 
 /**
  * Relations WITHOUT a tenant_id column that spa_app may access at all (any table or column
@@ -36,10 +39,16 @@ const GLOBAL_TABLES: Names = {};
  * needs no EXECUTE from the writer): exact `schema.name(type, type)` → reason, argument TYPES only,
  * no argument names, identifiers quoted only when needed (SIGNATURE_SQL), for example
  * 'public.lookup_tenant(text)'. They run with their owner's rights, so each one is a possible way
- * around RLS and must be reviewed. Empty today. A listed function owned by a superuser or
- * BYPASSRLS role still fails.
+ * around RLS and must be reviewed. A listed function owned by a superuser or BYPASSRLS role still
+ * fails.
  */
-const DEFINER_FUNCTIONS: Names = {};
+const DEFINER_FUNCTIONS: Names = {
+  // S0-09a (migration 0007): owner spa_migrator, search_path pg_catalog, static exact equality on
+  // the canonical hostname, returns only the tenant UUID or NULL; hardening asserted in
+  // test/db/tenant-domains.test.sql and test/db/tenant-resolution.test.ts.
+  'public.lookup_tenant(text)':
+    'Host → tenant UUID routing over tenant_domains only; reads no tenant business table',
+};
 
 interface Lists {
   exempt: Names;
@@ -407,6 +416,19 @@ describe('RLS safety net: live catalog', () => {
     // privileges or schema (if spa_app ever gets access, the validator reports unlisted-global).
     expect(byId.get('drizzle.__drizzle_migrations')).toMatchObject({ hasTenantId: false });
     expect(snapshot.currentUser).toBe(APP_ROLE);
+    // The one RLS exemption (S0-09a): no RLS, and no privilege at all for spa_app; reached only
+    // through the listed definer function, owned by an ordinary role and executable by spa_app.
+    expect(byId.get('public.tenant_domains')).toMatchObject({
+      hasTenantId: true,
+      rls: false,
+      appPrivileges: [],
+    });
+    expect(snapshot.definerFunctions).toContainEqual({
+      signature: 'public.lookup_tenant(text)',
+      ownerElevated: false,
+      executable: true,
+      triggerOn: [],
+    });
 
     // The reference policy: if a PostgreSQL upgrade deparses it differently, only this fails;
     // update TENANT_SHAPE after checking the new form.

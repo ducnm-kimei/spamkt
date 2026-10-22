@@ -114,6 +114,30 @@ export function spyClientQueries(stall?: string) {
   return { calls, restore: () => spy.mockRestore() };
 }
 
+/** Makes the pg.Client query whose text is `text` settle with `answer` (rows, or an Error to reject
+ * with) without reaching Postgres, until restored; callback (pool.query) and promise styles. */
+export function answerClientQuery(text: string, answer: Row[] | Error) {
+  const original = pg.Client.prototype.query as (...a: unknown[]) => unknown;
+  const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (
+    this: pg.Client,
+    ...args: unknown[]
+  ) {
+    const config = args[0] as string | { text: string };
+    if ((typeof config === 'string' ? config : config.text) !== text) {
+      return original.apply(this, args);
+    }
+    const result = answer instanceof Error ? undefined : { rows: answer };
+    const callback = args.findLast((a) => typeof a === 'function') as
+      ((error: Error | null, res?: { rows: Row[] }) => void) | undefined;
+    if (callback) {
+      queueMicrotask(() => (result ? callback(null, result) : callback(answer as Error)));
+      return undefined;
+    }
+    return result ? Promise.resolve(result) : Promise.reject(answer as Error);
+  } as never);
+  return { restore: () => spy.mockRestore() };
+}
+
 /** Makes every COMMIT first run a failing statement, so Postgres answers it ROLLBACK (an aborted
  * transaction), until restored. */
 export function abortBeforeCommit() {

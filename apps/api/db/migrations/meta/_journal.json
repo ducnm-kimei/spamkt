@@ -50,6 +50,13 @@
       "when": 1792572446910,
       "tag": "0006_outbox_relay",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1792638628870,
+      "tag": "0007_tenant_domains",
+      "breakpoints": true
     }
   ]
 }
