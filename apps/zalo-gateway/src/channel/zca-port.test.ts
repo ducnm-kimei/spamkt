@@ -2,7 +2,7 @@
 import { EventEmitter } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 import { AUXILIARY_EVENTS } from './ingest-types.js';
 import {
   QR_EVENT,
@@ -53,6 +53,30 @@ function setup(overrides: Partial<ZcaClient> = {}) {
   const port = new ZcaPort({ sdk, inputs, onEvent: (e) => events.push(e), now: () => NOW });
   const qr = (event: QrEvent) => qrCallback!(event);
   return { port, sdk, client, api, listener, events, inputs, qr, qrDone };
+}
+
+/** zca-js 2.2.0 loginQR: retry() locks the call to a new attempt; only its latest abort settles it. */
+function zcaLikeQr() {
+  const aborts: Mock[] = [];
+  let callback: (event: QrEvent) => unknown = () => undefined;
+  let current = { retry: (): unknown => undefined, abort: (): unknown => undefined };
+  const attempt = (): Promise<ZcaApi> =>
+    new Promise((resolve, reject) => {
+      const abort = vi.fn(() => reject(new Error(SECRET)));
+      aborts.push(abort);
+      current = { retry: () => resolve(attempt()), abort };
+      callback({
+        type: QR_EVENT.QRCodeGenerated,
+        data: { image: 'iVBORw0KGgo' },
+        actions: current,
+      });
+    });
+  const loginQR = vi.fn((_options: unknown, cb: (event: QrEvent) => unknown) => {
+    callback = cb;
+    return attempt();
+  });
+  const expire = () => callback({ type: QR_EVENT.QRCodeExpired, data: null, actions: current });
+  return { loginQR, aborts, expire };
 }
 
 async function started() {
@@ -123,6 +147,7 @@ describe('ZcaPort login', () => {
       data: { cookie: CREDS.cookie, imei: 'imei-2', userAgent: 'UA/2' },
       actions: null,
     });
+    expect(events.map((e) => e.type)).not.toContain('credentials'); // not before the login works
     qrDone.resolve(setup().api);
     await login;
     expect(retry).toHaveBeenCalledTimes(2);
@@ -145,15 +170,55 @@ describe('ZcaPort login', () => {
   });
 
   it('reports invalid QR data and login info by code only', async () => {
-    const { port, events, qr } = setup();
-    void port.loginQR().catch(() => undefined);
+    const { port, events, qr, qrDone, api } = setup();
+    const login = port.loginQR();
     qr({ type: QR_EVENT.QRCodeGenerated, data: { token: SECRET }, actions: null });
     qr({ type: QR_EVENT.GotLoginInfo, data: { cookie: SECRET, imei: '' }, actions: null });
+    qrDone.resolve(api);
+    await login;
     expect(events).toEqual([
       { type: 'error', code: 'qr_invalid' },
       { type: 'error', code: 'credentials_invalid' },
     ]);
+  });
+
+  it('never reports login info of a login that then fails', async () => {
+    const { port, events, qr, qrDone } = setup();
+    const login = port.loginQR();
+    const data = { cookie: CREDS.cookie, imei: 'imei-2', userAgent: 'UA/2' };
+    qr({ type: QR_EVENT.GotLoginInfo, data, actions: null });
+    qrDone.reject(new Error(SECRET)); // e.g. zca's loginCookie after GotLoginInfo
+    expect(await codeOf(login)).toBe('qr_failed');
+    expect(events).toEqual([]);
+  });
+
+  it('renews like zca-js 2.2.0 and aborts the latest QR on stop', async () => {
+    const zca = zcaLikeQr();
+    const { port, events } = setup({ loginQR: zca.loginQR });
+    const login = port.loginQR();
+    zca.expire(); // the port calls retry(): a new attempt, a new QR, a new abort
+    zca.expire();
+    expect(zca.aborts).toHaveLength(3);
     port.stop();
+    expect(await codeOf(login)).toBe('stopped');
+    expect(zca.aborts.map((a) => a.mock.calls.length)).toEqual([0, 0, 1]);
+    expect(events.map((e) => e.type)).toEqual(['qr', 'qr_cleared', 'qr', 'qr_cleared', 'qr']);
+  });
+
+  it('settles a login on stop even if the SDK never does, aborting any later QR', async () => {
+    let late: (event: QrEvent) => unknown = () => undefined;
+    const { port } = setup({
+      loginQR: vi.fn((_options, callback) => {
+        late = callback;
+        return new Promise<ZcaApi>(() => undefined); // never settles by itself
+      }),
+    });
+    const login = port.loginQR();
+    port.stop(); // before any QR: no abort action known yet
+    expect(await codeOf(login)).toBe('stopped');
+    const abort = vi.fn();
+    late({ type: QR_EVENT.QRCodeGenerated, data: { image: 'iVBORw0KGgo' }, actions: { abort } });
+    expect(abort).toHaveBeenCalledOnce();
   });
 
   it('maps a QR login failure, and aborts a pending QR on stop', async () => {
@@ -183,6 +248,16 @@ describe('ZcaPort login', () => {
 });
 
 describe('ZcaPort listener', () => {
+  it('starts with retryOnClose off and never restarts the socket after stop', async () => {
+    const { port, listener, events } = await started();
+    expect(listener.start).toHaveBeenCalledWith({ retryOnClose: false });
+    port.stop();
+    listener.emit('disconnected', 1006, SECRET);
+    listener.emit('closed', 1006, SECRET);
+    expect(listener.start).toHaveBeenCalledOnce();
+    expect(events).toEqual([]);
+  });
+
   it('needs a login first', async () => {
     const { port } = setup();
     expect(await codeOf(() => port.start())).toBe('not_logged_in');
@@ -190,7 +265,6 @@ describe('ZcaPort listener', () => {
 
   it('subscribes the Ingress events and the session events only, then starts', async () => {
     const { listener } = await started();
-    expect(listener.start).toHaveBeenCalledWith({ retryOnClose: true });
     expect(new Set(listener.eventNames())).toEqual(
       new Set([
         'connected',
@@ -208,15 +282,18 @@ describe('ZcaPort listener', () => {
     }
   });
 
-  it('starts once, and maps a failing socket start', async () => {
+  it('starts once, and may start again after a failing socket start', async () => {
     const { port } = await started();
     expect(await codeOf(() => port.start())).toBe('already_started');
     const s = setup();
     await s.port.loginSaved(CREDS);
-    s.listener.start.mockImplementation(() => {
+    s.listener.start.mockImplementationOnce(() => {
       throw new Error(SECRET);
     });
     expect(await codeOf(() => s.port.start())).toBe('start_failed');
+    s.port.start();
+    expect(s.listener.start).toHaveBeenCalledTimes(2);
+    expect(s.listener.listenerCount('message')).toBe(1); // no handler left over from the failure
   });
 
   it('forwards listener arguments to the inputs as received', async () => {
@@ -289,7 +366,8 @@ describe('ZcaPort listener', () => {
     port.stop();
     port.stop();
     expect(listener.stop).toHaveBeenCalledOnce();
-    expect(listener.eventNames()).toEqual([]);
+    expect(listener.eventNames()).toEqual(['error']); // a no-op sink only
+    expect(() => listener.emit('error', new Error(SECRET))).not.toThrow(); // no ERR_UNHANDLED_ERROR
     listener.emit('message', {});
     expect(inputs.message).not.toHaveBeenCalled();
     expect(events).toEqual([]);
@@ -329,18 +407,31 @@ describe('ZcaPort sendText', () => {
   });
 });
 
-// Invariant 5: inside the gateway only this port imports zca-js (the ESLint ban covers the rest).
+// Invariant 5: inside the gateway only this port imports zca-js (ESLint only keeps it in the
+// gateway). Every form: static, side-effect, re-export, type, dynamic import and require.
 describe('zca-js import boundary inside the gateway', () => {
-  it('is only zca-port.ts', () => {
+  const SDK = ['zca', 'js'].join('-'); // never spelled out here, so this file cannot match itself
+  const IMPORT = new RegExp(
+    `(\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)['"\`]${SDK}(['"\`/])`,
+  );
+
+  it.each([
+    `import { Zalo } from '${SDK}';`,
+    `import '${SDK}';`,
+    `export * from "${SDK}";`,
+    `import type { API } from '${SDK}';`,
+    `const z = await import(\`${SDK}/dist/x.js\`);`,
+    `const z = require('${SDK}');`,
+  ])('detects %s', (line) => {
+    expect(IMPORT.test(line)).toBe(true);
+  });
+
+  it('finds it only in channel/zca-port.ts (test files included)', () => {
     const src = join(import.meta.dirname, '..');
-    const files = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter(
-      (f) => f.endsWith('.ts') && !f.endsWith('.test.ts'),
+    const files = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((f) =>
+      /\.[cm]?[jt]sx?$/.test(f),
     );
-    const importers = files.filter((f) =>
-      /from\s+['"]zca-js|import\(\s*['"`]zca-js|require\(\s*['"`]zca-js/.test(
-        readFileSync(join(src, f), 'utf8'),
-      ),
-    );
+    const importers = files.filter((f) => IMPORT.test(readFileSync(join(src, f), 'utf8')));
     expect(importers.map((f) => relative(src, join(src, f)))).toEqual(['channel/zca-port.ts']);
   });
 });

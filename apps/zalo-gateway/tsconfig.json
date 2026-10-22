@@ -6,8 +6,15 @@
     // Same as packages/shared: resolve @spamkt/* imports to TypeScript source while typechecking.
     "customConditions": ["@spamkt/source"],
     // zca-js 2.2.0 ships types at its root index.d.ts as `export * from "./dist"`, a directory
-    // import NodeNext cannot resolve (every export then looks missing): point at the real entry.
-    "paths": { "zca-js": ["../../node_modules/zca-js/dist/index.d.ts"] }
+    // import NodeNext cannot resolve (every export then looks missing): point at the real entry,
+    // installed in this workspace or hoisted to the root. Neither there: tsc fails on zca-port.ts
+    // (missing exports), never silently.
+    "paths": {
+      "zca-js": [
+        "./node_modules/zca-js/dist/index.d.ts",
+        "../../node_modules/zca-js/dist/index.d.ts"
+      ]
+    }
   },
   "include": ["src"]
 }
