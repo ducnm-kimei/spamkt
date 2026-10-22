@@ -125,6 +125,17 @@ describe('ZcaPort login', () => {
     expect(client.login).toHaveBeenCalledWith(CREDS);
   });
 
+  it('tells an expired saved session (Zalo answered, no login info) from a transient failure', async () => {
+    const rejected = Object.assign(new Error('Đăng nhập thất bại'), { name: 'ZcaApiError' });
+    const a = setup({ login: vi.fn(async () => Promise.reject(rejected)) });
+    expect(await codeOf(a.port.loginSaved(CREDS))).toBe('credentials_rejected');
+    const http = Object.assign(new Error('Failed to fetch login info: Bad Gateway'), {
+      name: 'ZcaApiError',
+    });
+    const b = setup({ login: vi.fn(async () => Promise.reject(http)) });
+    expect(await codeOf(b.port.loginSaved(CREDS))).toBe('login_failed');
+  });
+
   it('never sends malformed saved credentials to the SDK', async () => {
     const { port, client } = setup();
     const bad = { ...CREDS, imei: '' };

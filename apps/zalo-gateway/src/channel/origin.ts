@@ -77,7 +77,7 @@ const cliKey = (t: Thread, cliMsgId: string) =>
   key(t.channelAccountId, `${t.threadType}\u0000${t.threadId}\u0000${cliMsgId}`, 'cli');
 
 /** Only the identity fields, never text, quote or other tenant content (owner 3(a)(v)). */
-const identity = (s: PendingSend): PendingSend => ({
+export const identity = (s: PendingSend): PendingSend => ({
   channelAccountId: s.channelAccountId,
   externalMessageId: s.externalMessageId,
   origin: s.origin,

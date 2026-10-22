@@ -86,7 +86,8 @@ export type ZcaPortEvent =
 export type ZcaPortErrorCode =
   | 'invalid_credentials' // saved credentials fail the schema: never sent to the SDK
   | 'credentials_invalid' // a QR login's new login info fails the schema: the login fails
-  | 'login_failed'
+  | 'credentials_rejected' // Zalo answered a saved login without login info: expired or revoked
+  | 'login_failed' // anything else (network, HTTP, SDK): transient, the saved session may be fine
   | 'qr_failed'
   | 'qr_declined' // the owner declined on the phone: not renewed
   | 'qr_expired' // expired after maxQrRenewals renewals
@@ -94,6 +95,7 @@ export type ZcaPortErrorCode =
   | 'not_logged_in'
   | 'already_logged_in'
   | 'already_started'
+  | 'unsupported' // not in this port yet (lookup by phone, media download)
   | 'start_failed'
   | 'not_connected' // no open socket: zca-js would drop the request silently
   | 'stopped'
@@ -125,6 +127,10 @@ const quietly = (step: () => unknown) => {
     // cleanup goes on; nothing of the SDK error is kept
   }
 };
+// zca-js 2.2.0 loginCookie throws exactly this when Zalo answered without login info (expired or
+// revoked cookie); HTTP and network failures throw otherwise.
+const authRejected = (err: unknown) =>
+  err instanceof Error && err.name === 'ZcaApiError' && err.message === 'Đăng nhập thất bại';
 /** Runs `call`; a throw, or a rejection of any thenable it returns, goes to `failed`. */
 const observe = (call: () => unknown, failed: () => void, done?: () => void): void =>
   void Promise.try(call).then(() => done?.(), failed);
@@ -161,7 +167,7 @@ export class ZcaPort {
   loginSaved(credentials: ZaloCredentials): Promise<void> {
     const parsed = credentialsSchema.safeParse(credentials);
     if (!parsed.success) return Promise.reject(new ZcaPortError('invalid_credentials'));
-    return this.#login('login_failed', () => this.#client.login(parsed.data as Credentials));
+    return this.#login('login_failed', () => this.#client.login(parsed.data as Credentials), true);
   }
 
   /** Logs in by QR: `qr` / `qr_cleared` events, then `credentials` once logged in. */
@@ -265,7 +271,7 @@ export class ZcaPort {
     quietly(() => listener.on('error', () => undefined));
   }
 
-  async #login(code: ZcaPortErrorCode, run: () => Promise<ZcaApi>): Promise<void> {
+  async #login(code: ZcaPortErrorCode, run: () => Promise<ZcaApi>, saved = false): Promise<void> {
     if (this.#stopped) throw new ZcaPortError('stopped');
     if (this.#loggingIn) throw new ZcaPortError('login_in_progress');
     if (this.#api) throw new ZcaPortError('already_logged_in');
@@ -282,7 +288,9 @@ export class ZcaPort {
     try {
       api = await Promise.race([pending, cancelled.promise]);
     } catch (err) {
-      throw err instanceof ZcaPortError ? err : new ZcaPortError(this.#stopped ? 'stopped' : code);
+      if (err instanceof ZcaPortError) throw err;
+      if (this.#stopped) throw new ZcaPortError('stopped');
+      throw new ZcaPortError(saved && authRejected(err) ? 'credentials_rejected' : code);
     } finally {
       this.#loggingIn = false;
       this.#cancelLogin = null;
