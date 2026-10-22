@@ -171,6 +171,11 @@ const DATA_SQLSTATES = new Set('22P02 22023 22001 22003 22007 22008 22012 23502 
 const PERMANENT_JOB_CODES = new Set<JobErrorCode>(['JOB_INVALID', 'JOB_ACCOUNT_FOREIGN']);
 const PERMANENT_DB_CODES = new Set(['TENANT_ID_INVALID', 'TX_NESTED', 'TX_ABORTED', 'TX_TAMPERED']);
 
+/** A database error that fails the same way on every attempt (also the relay's ownership check). */
+export const isPermanentDbError = (error: unknown) =>
+  (error instanceof DbAccessError && PERMANENT_DB_CODES.has(error.code)) ||
+  DATA_SQLSTATES.has(sqlStateOf(error) ?? '');
+
 /** A handler failure as `duplicate` (23505), or the fixed error BullMQ gets. */
 function classify(error: unknown): FixedJobError | 'duplicate' {
   if (error instanceof JobRejectedError) return error;
@@ -179,8 +184,7 @@ function classify(error: unknown): FixedJobError | 'duplicate' {
   const permanent =
     error instanceof UnrecoverableError ||
     (error instanceof JobError && PERMANENT_JOB_CODES.has(error.code)) ||
-    (error instanceof DbAccessError && PERMANENT_DB_CODES.has(error.code)) ||
-    (sqlState !== undefined && DATA_SQLSTATES.has(sqlState));
+    isPermanentDbError(error);
   return permanent
     ? new JobRejectedError('JOB_HANDLER_REJECTED')
     : new JobError('JOB_HANDLER_FAILED', sqlState);

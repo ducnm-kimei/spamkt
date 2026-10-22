@@ -101,6 +101,11 @@ export class WorkerRuntime implements OnModuleDestroy {
     this.publisher = new OutboxPublisher(connect, logger, options.accountOwnership);
     this.loop = new OutboxRelayLoop(this.publisher, logger, options.relay);
     this.loop.start();
+    // Deny by default (relay.ts): say so once instead of silently dead-lettering every send.
+    const sends = options.registrations.some((r) => accountOfQueue(r.queue) !== undefined);
+    if (sends && !options.accountOwnership) {
+      logger.warn('worker.ownership_missing', { code: 'RELAY_ACCOUNT_UNVERIFIED' });
+    }
     for (const registration of options.registrations) {
       const { queue, handlers, options: processorOptions, concurrency = 4 } = registration;
       const processor = jobProcessor(queue, handlers, this.jobLogger, processorOptions);

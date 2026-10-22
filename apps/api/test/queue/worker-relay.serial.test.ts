@@ -164,18 +164,18 @@ function recordingHandler(gate?: Promise<void>) {
 const workerOptions = (
   registrations: WorkerRegistration[],
   destination: Writable,
-  accountOwnership: RelayAccountOwnership = relayOwnership(ownsAccount),
+  accountOwnership: RelayAccountOwnership | null = relayOwnership(ownsAccount), // null: none
 ): WorkerOptions => ({
   registrations,
   relay: { idleMs: 50, backoffMs: [50, 200] },
   destination,
-  accountOwnership,
+  accountOwnership: accountOwnership ?? undefined,
 });
 
 async function startWorker(
   registrations: WorkerRegistration[],
   destination: Writable,
-  accountOwnership?: RelayAccountOwnership,
+  accountOwnership?: RelayAccountOwnership | null,
 ) {
   const app = await createWorker(
     config,
@@ -391,6 +391,27 @@ describe('worker: lifecycle', () => {
       expect(handled).toEqual([]);
     } finally {
       await stopWorker(app);
+    }
+  }, 20_000);
+
+  it('warns once at startup when it consumes a send queue without an ownership provider', async () => {
+    const tenantId = await newTenant();
+    const noop: JobHandler = { handle: async () => undefined };
+    const warned = (out: ReturnType<typeof capture>) =>
+      out.lines.filter((l) => l.msg === 'worker.ownership_missing');
+    const cases: [WorkerRegistration[], RelayAccountOwnership | null | undefined, number][] = [
+      [[sendRegistration(sendQueueOf(tenantId).account, noop)], null, 1],
+      [[sendRegistration(sendQueueOf(tenantId).account, noop)], undefined, 0], // relayOwnership(ownsAccount)
+      [[recordingHandler().registration], null, 0], // no send queue: nothing to warn about
+    ];
+    for (const [registrations, ownership, count] of cases) {
+      const out = capture();
+      const app = await startWorker(registrations, out.destination, ownership);
+      await stopWorker(app);
+      expect(warned(out)).toHaveLength(count);
+      if (count > 0) {
+        expect(warned(out)[0]).toMatchObject({ level: 'warn', code: 'RELAY_ACCOUNT_UNVERIFIED' });
+      }
     }
   }, 20_000);
 
