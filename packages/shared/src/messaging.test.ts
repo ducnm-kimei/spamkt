@@ -485,7 +485,7 @@ describe('send commands and results', () => {
     expect(failed('temporary', true)).toBe(true);
     // A NON_RETRYABLE error is never retried: an inconsistent flag is normalized, not rejected.
     // `unknown` is ambiguous (the send may have reached the customer): reconciled, never retried.
-    for (const error of ['blocked', 'invalid_recipient', 'unknown']) {
+    for (const error of ['blocked', 'invalid_recipient', 'unknown', 'quote_unsupported']) {
       const parsed = sendResultSchema.parse({ status: 'failed', ...base, error, retryable: true });
       expect(parsed).toMatchObject({ status: 'failed', error, retryable: false });
     }

@@ -1,27 +1,21 @@
-// The zca-js MessagingChannel of one Zalo account (invariants 4-7, ADR 0001), over ZcaPort (the only
-// zca-js importer). Built ONLY through createZcaChannel, i.e. inside createQueuedChannel: the raw
-// adapter never leaves this module, so no send bypasses the per-account queue (invariant 6).
-// • Sends: `sendStarted` (the correlator's begin) is awaited before the SDK call; a rejection, or no
-//   answer within START_BUDGET of sendTimeoutMs, means nothing is sent (`temporary`, retryable) and a
-//   late begin is undone with `sendFailed`. Then ONE sendText: its msgId goes to `sendCompleted`, a
-//   throw to `sendFailed`. A success without msgId stays `sent` (the core correlates, decision
-//   1(a)); an SDK throw is `unknown`, never retried (the request may have left). The queue's own
-//   sendTimeoutMs race bounds the call: after it the lane stalls for good (no later provider call);
-//   the SDK call is not abandoned here, so a late msgId still reaches the correlator. Notification
-//   failures (ingress) never rewrite a send's result: they go to `onError`.
-// • Inputs: the port feeds the Ingress directly (message, undo, old_messages, auxiliary); listener
-//   session events drive SessionLifecycle, whose statuses are this channel's `status()` and its
-//   `onEvent` status events. Catch-up and probes ask both thread types; `input_failed` asks again.
-// • `sweep()` runs every `sweepEveryMs`; `stop()` stops the socket first, then `drain()`s the ingress
-//   (held echoes are emitted as provisional other_device; the core upgrades them).
-// • `onEnd` once: the child exits (supervisor restarts unless `terminal`). Only stable codes leave
-//   this module: never message text, phone numbers, cookies or QR images in errors (invariant 7).
+// The zca-js MessagingChannel of one Zalo account (invariants 4-7, ADR 0001) over ZcaPort, built ONLY
+// inside createQueuedChannel: no send bypasses the per-account queue (invariant 6).
+// • Send: await `sendStarted` (≤ START_BUDGET of sendTimeoutMs, session still up) or send nothing;
+//   such a begin is undone with `sendFailed` unless a newer attempt of the command began. Then ONE
+//   sendText: msgId → `sendCompleted`, throw → `sendFailed` + `unknown` (never retried). No msgId
+//   stays `sent` (1(a)). The queue's timeout race stalls the lane for good; a late msgId still
+//   reaches the correlator. Notice failures never rewrite a result. Quotes: `quote_unsupported`
+//   (zca-js needs the whole quoted message, the command has only its id).
+// • Inputs feed the Ingress; session events drive SessionLifecycle. Catch-up asks both thread types.
+// • stop() and every end: socket off, `drain()`, a final status; `onEnd` once after the drain.
+//   Only stable codes leave: never text, phone numbers, cookies or QR images (invariant 7).
 import {
+  sessionStatusSchema,
+  toUtcInstant,
   type AccountScope,
   type InboundEventListener,
   type MessagingChannel,
   type SendCommand,
-  type SendErrorCode,
   type SendResult,
   type SessionStatus,
 } from '@spamkt/shared';
@@ -33,64 +27,49 @@ import {
   type Scheduler,
 } from '../session/lifecycle.js';
 import type { Ingress } from './ingest.js';
-import type { PendingSend, SentIds } from './origin.js';
+import { identity, type PendingSend, type SentIds } from './origin.js';
 import { resolveSendLimits } from './send-limits.js';
 import {
   createQueuedChannel,
+  failed,
   type QueuedChannel,
   type SendQueueDeps,
   type SendQueueOptions,
   type UserLookup,
 } from './send-queue.js';
-import { ZcaPort, ZcaPortError, type ZcaPortEvent, type ZcaSdkFactory } from './zca-port.js';
+import {
+  ZcaPort,
+  ZcaPortError,
+  type ZcaInputs,
+  type ZcaPortEvent,
+  type ZcaSdkFactory,
+} from './zca-port.js';
 
 export const DEFAULT_SWEEP_EVERY_MS = 10_000;
 /** Share of sendTimeoutMs that `sendStarted` may take; the rest is left to the SDK call. */
 export const START_BUDGET = 1 / 3;
+/** Least time between two `input_failed` catch-ups; more triggers collapse into one follow-up. */
+export const CATCH_UP_EVERY_MS = 5_000;
 
-export type ZcaIngress = Pick<
-  Ingress,
-  | 'message'
-  | 'undo'
-  | 'history'
-  | 'auxiliary'
-  | 'sendStarted'
-  | 'sendCompleted'
-  | 'sendFailed'
-  | 'sweep'
-  | 'drain'
->;
-
+export type ZcaIngress = ZcaInputs &
+  Pick<Ingress, 'sendStarted' | 'sendCompleted' | 'sendFailed' | 'sweep' | 'drain'>;
+type PortFatal = Extract<ZcaPortEvent, { type: 'fatal' }>['code'];
 export type SessionEnd =
   | LifecycleOutcome
-  | {
-      kind: 'restart';
-      reason: 'consumer_failed' | 'listener_errors' | 'login_failed';
-      closeCode: null;
-    };
-
-export type ZcaChannelErrorCode = 'already_started' | 'media_unsupported' | 'lookup_unsupported';
-export class ZcaChannelError extends Error {
-  readonly code: ZcaChannelErrorCode; // a plain field: Node type stripping has no parameter props
-  constructor(code: ZcaChannelErrorCode) {
-    super(code);
-    this.name = 'ZcaChannelError';
-    this.code = code;
-  }
-}
+  | { kind: 'terminal'; reason: 'qr_declined' | 'qr_expired'; closeCode: null }
+  | { kind: 'restart'; reason: PortFatal | 'login_failed'; closeCode: null };
 
 export interface ZcaChannelOptions {
   ingress: ZcaIngress;
-  /** Saved login info (decrypted by the child); without it, or if refused, a QR login runs. */
+  /** Saved login info; only a rejection by Zalo falls back to QR (else `restart`, kept as is). */
   credentials?: ZaloCredentials | null;
   /** New login info after a QR login: must persist before resolving (a rejection is fatal). */
   onCredentials: (credentials: ZaloCredentials) => unknown;
   /** QR shown / cleared, for the owner's connect screen (a rejection is fatal). Never logged. */
   onQr?: (event: Extract<ZcaPortEvent, { type: 'qr' | 'qr_cleared' }>) => unknown;
-  /** Called once when the session ends: the child exits. */
+  /** Once, after the drain: the child exits (`terminal`: the supervisor waits for the owner). */
   onEnd: (end: SessionEnd) => void;
-  /** Stable codes only (`input_failed`, `send_notice_failed`, ...). */
-  onError?: (code: string) => void;
+  onError?: (code: string) => void; // stable codes only
   sdk?: ZcaSdkFactory;
   scheduler?: Scheduler;
   sweepEveryMs?: number;
@@ -106,23 +85,6 @@ export function createZcaChannel(
   return createQueuedChannel(() => new ZcaAdapter(options, deps, startBudgetMs), deps, queue);
 }
 
-const identity = (c: SendCommand): PendingSend => ({
-  channelAccountId: c.channelAccountId,
-  externalMessageId: c.externalMessageId,
-  origin: c.origin,
-  threadType: c.threadType,
-  threadId: c.threadId,
-});
-
-const failed = (c: SendCommand, error: SendErrorCode, retryable: boolean): SendResult => ({
-  status: 'failed',
-  tenantId: c.tenantId,
-  channelAccountId: c.channelAccountId,
-  externalMessageId: c.externalMessageId,
-  error,
-  retryable,
-});
-
 class ZcaAdapter implements MessagingChannel, UserLookup<never> {
   readonly kind = 'zalo_personal' as const;
   readonly #o: ZcaChannelOptions;
@@ -131,46 +93,52 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
   readonly #port: ZcaPort;
   readonly #scheduler: Scheduler;
   readonly #listeners = new Set<InboundEventListener>();
+  /** externalMessageId → its latest attempt: a late undo never cancels a newer attempt's begin. */
+  readonly #attempts = new Map<string, number>();
+  #attempt = 0;
+  #account: AccountScope | null = null;
   #lifecycle: SessionLifecycle | null = null;
-  #started = false;
-  #stopping: Promise<void> | null = null;
+  #final: SessionStatus | null = null;
+  #down: Promise<void> | null = null; // stop or end: socket off, ingress drained
   #ended = false;
   #sweep: unknown = null;
+  #lastCatchUp = -Infinity;
+  #catchUpTimer: unknown = null;
 
   constructor(options: ZcaChannelOptions, deps: SendQueueDeps, startBudgetMs: number) {
     this.#o = options;
     this.#deps = deps;
     this.#startBudgetMs = startBudgetMs;
     this.#scheduler = options.scheduler ?? systemScheduler;
-    this.#port = new ZcaPort({
-      inputs: options.ingress,
-      onEvent: (event) => this.#onPortEvent(event),
-      ...(options.sdk ? { sdk: options.sdk } : {}),
-      now: deps.wall,
-      clock: deps.now,
-    });
+    const onEvent = (event: ZcaPortEvent) => this.#onPortEvent(event);
+    const { ingress: inputs, sdk } = options;
+    this.#port = new ZcaPort({ inputs, onEvent, sdk, now: deps.wall, clock: deps.now });
   }
 
   async start(account: AccountScope): Promise<void> {
-    if (this.#started) throw new ZcaChannelError('already_started');
-    this.#started = true;
-    const lifecycle = new SessionLifecycle({
-      account, // validated by the queue and again by the lifecycle
+    if (this.#lifecycle) throw new ZcaPortError('already_started');
+    this.#account = account; // validated by the queue and again by the lifecycle
+    this.#lifecycle = new SessionLifecycle({
+      account,
       requestHistory: () => this.#requestHistory(),
       report: (status) => this.#publish(status),
-      end: (outcome) => this.#end(outcome),
+      end: (outcome) => this.#end(outcome, true),
       now: this.#deps.wall,
       monotonicNow: this.#deps.now,
       scheduler: this.#scheduler,
       onError: () => this.#report('lifecycle_error'),
     });
-    this.#lifecycle = lifecycle;
-    lifecycle.begin();
+    this.#lifecycle.begin();
     try {
       await this.#login();
       this.#port.start();
     } catch (err) {
-      if (!this.#stopping) this.#end({ kind: 'restart', reason: 'login_failed', closeCode: null });
+      const code = err instanceof ZcaPortError ? err.code : 'start_failed';
+      // Declined or expired QR: terminal, the supervisor waits for the owner (no QR loop).
+      const owner = code === 'qr_declined' || code === 'qr_expired';
+      if (!this.#down) {
+        this.#end(owner ? { kind: 'terminal', reason: code, closeCode: null } : LOGIN_FAILED);
+      }
       throw err instanceof ZcaPortError ? err : new ZcaPortError('start_failed');
     }
     this.#scheduleSweep();
@@ -182,25 +150,18 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
       try {
         return await this.#port.loginSaved(saved);
       } catch (err) {
-        if (err instanceof ZcaPortError && err.code === 'stopped') throw err;
-        this.#report('saved_login_failed'); // falls back to QR, like the spike
+        // Transient (network, HTTP): restart with backoff, the saved session is probably fine.
+        const code = err instanceof ZcaPortError ? err.code : null;
+        if (code !== 'invalid_credentials' && code !== 'credentials_rejected') throw err;
+        this.#report('saved_login_rejected');
       }
     }
     await this.#port.loginQR();
   }
 
   stop(): Promise<void> {
-    this.#stopping ??= (async () => {
-      this.#clearSweep();
-      this.#port.stop(); // no input after this point
-      this.#lifecycle?.stop();
-      try {
-        await this.#o.ingress.drain(); // held echoes out, every earlier entry durable
-      } catch {
-        this.#report('drain_failed'); // not acked: the stream redelivers, catch-up refetches
-      }
-    })();
-    return this.#stopping;
+    if (!this.#ended) this.#finalStatus('stopped'); // an end already has its final status
+    return this.#shutdown();
   }
 
   onEvent(listener: InboundEventListener): () => void {
@@ -209,15 +170,19 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
   }
 
   status(): SessionStatus | null {
-    return this.#lifecycle?.current() ?? null;
+    return this.#final ?? this.#lifecycle?.current() ?? null;
   }
 
+  findUser = () => Promise.reject(new ZcaPortError('unsupported'));
+  downloadMedia = () => Promise.reject(new ZcaPortError('unsupported'));
+
   async send(command: SendCommand): Promise<SendResult> {
-    if (!this.#lifecycle || this.#stopping || this.#ended) {
-      return failed(command, 'not_connected', true);
-    }
+    if (!this.#live()) return failed(command, 'not_connected', true);
+    if (command.quoteMsgId !== null) return failed(command, 'quote_unsupported', false);
     const send = identity(command);
-    if (!(await this.#begin(send))) return failed(command, 'temporary', true);
+    const begun = await this.#begin(send);
+    if (begun !== 'ok') return failed(command, begun, true);
+    const at = this.#deps.wall();
     let ids: SentIds;
     try {
       ids = await this.#port.sendText(command.content.text, command.threadId, command.threadType);
@@ -229,52 +194,37 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
     }
     // Not awaited: a failing ingress must neither delay nor rewrite a send that happened.
     this.#notice(this.#o.ingress.sendCompleted(send, ids));
-    return {
-      status: 'sent',
-      tenantId: command.tenantId,
-      channelAccountId: command.channelAccountId,
-      externalMessageId: command.externalMessageId,
-      externalEventId: ids.externalEventId ?? null,
-      cliMsgId: ids.cliMsgId ?? null,
-      sentAt: this.#isoNow(),
-    };
+    const { tenantId, channelAccountId, externalMessageId } = command;
+    const { externalEventId = null, cliMsgId = null } = ids;
+    const scope = { tenantId, channelAccountId, externalMessageId };
+    return { status: 'sent', ...scope, externalEventId, cliMsgId, sentAt: toUtcInstant(at) };
   }
 
-  /** True once begin ran within the budget and the channel is still live: the SDK may be called. */
-  async #begin(send: PendingSend): Promise<boolean> {
+  /** 'ok' once begin ran within the budget and the session is still up: the SDK may be called. */
+  async #begin(send: PendingSend): Promise<'ok' | 'temporary' | 'not_connected'> {
+    const id = send.externalMessageId;
+    const attempt = ++this.#attempt;
+    this.#attempts.set(id, attempt);
+    const latest = () => this.#attempts.get(id) === attempt;
     const t0 = this.#deps.now();
     const started = this.#o.ingress.sendStarted(send);
     const abort = new AbortController();
     const budget = Promise.try(() => this.#deps.sleep(this.#startBudgetMs, abort.signal));
-    const ok = await Promise.race([
-      started.then(
-        () => true,
-        () => false,
-      ),
-      budget.then(
-        () => false,
-        () => false,
-      ),
-    ]);
+    const no = () => false;
+    const ok = await Promise.race([started.then(() => true, no), budget.then(no, no)]);
     abort.abort();
     // Timers fire late, never early: the monotonic check also catches a late budget timer.
-    const live = ok && this.#deps.now() - t0 <= this.#startBudgetMs && !this.#stopping;
-    if (!live) {
-      // A begin that ran (now or later) is undone, so the correlator does not wait for this send.
-      void started.then(
-        () => this.#notice(this.#o.ingress.sendFailed(send)),
-        () => undefined,
-      );
-    }
-    return live;
+    const inTime = ok && this.#deps.now() - t0 <= this.#startBudgetMs;
+    const result = !inTime ? 'temporary' : this.#live() ? 'ok' : 'not_connected';
+    // Not sent: undo a begin that ran (now or later), unless a newer attempt began since.
+    if (result !== 'ok')
+      void started.then(() => latest() && this.#notice(this.#o.ingress.sendFailed(send)), no);
+    void started.finally(() => latest() && this.#attempts.delete(id)).catch(no);
+    return result;
   }
 
-  findUser(): Promise<never> {
-    return Promise.reject(new ZcaChannelError('lookup_unsupported'));
-  }
-
-  downloadMedia(): Promise<never> {
-    return Promise.reject(new ZcaChannelError('media_unsupported'));
+  #live(): boolean {
+    return !this.#down && !this.#ended && this.status()?.state === 'connected';
   }
 
   /** A throw or rejection here is fatal in the port (`consumer_failed`): the child exits. */
@@ -298,8 +248,7 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
         return lifecycle?.socketClosed(event.closeCode);
       case 'error':
         this.#report(event.code);
-        // A rejected input is sticky in the ingress (its onFatal exits the child) or a refused
-        // call; either way ask Zalo again for what may be missing (#129).
+        // The ingress refused an input (sticky: its onFatal exits the child): ask again (#129).
         if (event.code === 'input_failed') this.#catchUp();
         return;
       case 'fatal':
@@ -313,7 +262,18 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
     this.#port.requestHistory('group');
   }
 
+  /** At most one request pair per CATCH_UP_EVERY_MS; triggers in between share one follow-up. */
   #catchUp(): void {
+    if (this.#catchUpTimer !== null || this.#down) return;
+    const wait = this.#lastCatchUp + CATCH_UP_EVERY_MS - this.#deps.now();
+    if (wait > 0) {
+      this.#catchUpTimer = this.#scheduler.setTimeout(() => {
+        this.#catchUpTimer = null;
+        this.#catchUp();
+      }, wait);
+      return;
+    }
+    this.#lastCatchUp = this.#deps.now();
     try {
       this.#requestHistory();
     } catch {
@@ -329,42 +289,57 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
     }
   }
 
-  #end(end: SessionEnd): void {
+  /** Socket off, timers cleared, then the ingress drained; shared by stop() and every end. */
+  #shutdown(): Promise<void> {
+    this.#down ??= (async () => {
+      for (const t of [this.#sweep, this.#catchUpTimer])
+        if (t !== null) this.#scheduler.clearTimeout(t);
+      this.#port.stop(); // no input after this point (a pending QR login settles `stopped`)
+      this.#lifecycle?.stop();
+      // Held echoes out, every earlier entry durable; on failure the stream redelivers.
+      await this.#o.ingress.drain().catch(() => this.#report('drain_failed'));
+    })();
+    return this.#down;
+  }
+
+  /** `reported`: the lifecycle already published its final status (close, probe, deadlines). */
+  #end(end: SessionEnd, reported = false): void {
     if (this.#ended) return;
     this.#ended = true;
-    this.#clearSweep();
-    this.#lifecycle?.stop();
-    this.#port.stop(); // the session is over (a pending QR login settles `stopped`)
-    try {
-      this.#o.onEnd(end);
-    } catch {
-      this.#report('end_failed');
-    }
+    if (!reported) this.#finalStatus(end.reason);
+    void this.#shutdown()
+      .then(() => this.#o.onEnd(end))
+      .catch(() => this.#report('end_failed'));
+  }
+
+  /** Once, unless the lifecycle reported its own end: the queue and health views see the drop. */
+  #finalStatus(reason: string): void {
+    const account = this.#account;
+    const last = this.#lifecycle?.current();
+    if (this.#final || !account) return;
+    this.#final = sessionStatusSchema.parse({
+      ...{ tenantId: account.tenantId, channelAccountId: account.channelAccountId, reason },
+      ...{ state: 'disconnected', selfUid: last?.selfUid ?? null, closeCode: null },
+      lastProbeAt: last?.lastProbeAt ?? null,
+      at: toUtcInstant(this.#deps.wall()),
+    });
+    this.#publish(this.#final);
   }
 
   #scheduleSweep(): void {
-    if (this.#stopping || this.#ended) return;
+    if (this.#down) return;
     this.#sweep = this.#scheduler.setTimeout(() => {
-      this.#notice(this.#o.ingress.sweep(), 'sweep_failed');
-      this.#scheduleSweep();
+      this.#sweep = null;
+      // Re-armed only once this sweep settled: sweeps never pile up in a backed-up ingress.
+      void this.#o.ingress
+        .sweep()
+        .catch(() => this.#report('sweep_failed'))
+        .finally(() => this.#scheduleSweep());
     }, this.#o.sweepEveryMs ?? DEFAULT_SWEEP_EVERY_MS);
   }
 
-  #clearSweep(): void {
-    if (this.#sweep !== null) this.#scheduler.clearTimeout(this.#sweep);
-    this.#sweep = null;
-  }
-
-  #notice(promise: Promise<void>, code = 'send_notice_failed'): void {
-    promise.catch(() => this.#report(code));
-  }
-
-  #isoNow(): string | null {
-    try {
-      return new Date(this.#deps.wall()).toISOString();
-    } catch {
-      return null; // the consumer uses its own receive time
-    }
+  #notice(promise: Promise<void>): void {
+    promise.catch(() => this.#report('send_notice_failed'));
   }
 
   #report(code: string): void {
@@ -375,3 +350,5 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
     }
   }
 }
+
+const LOGIN_FAILED: SessionEnd = { kind: 'restart', reason: 'login_failed', closeCode: null };

@@ -195,6 +195,7 @@ function setup(o: { credentials?: typeof CREDS | null; ingress?: Partial<ZcaIngr
   return {
     ...time,
     redis,
+    real,
     ingress,
     listener,
     api,
@@ -422,52 +423,174 @@ describe('zca adapter inputs and session', () => {
     expect(s.listener.requestOldMessages).toHaveBeenCalledTimes(4);
   });
 
-  it('sweeps periodically and drains before stopping', async () => {
-    const s = setup();
+  it('coalesces a burst of failed inputs into at most two catch-ups', async () => {
+    const s = setup({
+      ingress: { message: vi.fn(() => Promise.reject(new Error('ingest_overloaded'))) },
+    });
     await s.connect();
+    for (let i = 0; i < 50; i++) s.listener.emit('message', message(String(i), 'webchat'));
     await s.advance(10_000);
-    expect(s.ingress.sweep).toHaveBeenCalled();
-    const sweeps = s.ingress.sweep.mock.calls.length;
+    expect(s.errors.filter((c) => c === 'input_failed')).toHaveLength(50);
+    expect(s.listener.requestOldMessages).toHaveBeenCalledTimes(2 + 2 * 2); // connect + 2 pairs
+  });
+
+  it('sweeps periodically, never overlapping, and drains before stopping', async () => {
+    const s = setup();
+    const slow = Promise.withResolvers<void>();
+    s.ingress.sweep.mockImplementationOnce(() => slow.promise);
+    await s.connect();
+    await s.advance(30_000);
+    expect(s.ingress.sweep).toHaveBeenCalledOnce(); // the first one has not settled yet
+    slow.resolve();
+    await s.advance(10_000);
+    expect(s.ingress.sweep).toHaveBeenCalledTimes(2);
     await s.channel.close();
     expect(s.listener.stop).toHaveBeenCalled();
     expect(s.ingress.drain).toHaveBeenCalledOnce();
+    expect(s.channel.status()).toMatchObject({ state: 'disconnected', reason: 'stopped' });
     await s.advance(60_000);
-    expect(s.ingress.sweep).toHaveBeenCalledTimes(sweeps);
+    expect(s.ingress.sweep).toHaveBeenCalledTimes(2);
   });
 
   it.each([
     [1006, { kind: 'restart', reason: 'listener_closed', closeCode: 1006 }],
     [3003, { kind: 'terminal', reason: 'taken_over', closeCode: 3003 }],
-  ])('a close %i ends the session once', async (code, end) => {
+  ])('a close %i drains, then ends the session once', async (code, end) => {
     const s = setup();
     await s.connect();
+    const pending = Promise.withResolvers<{ message: { msgId: number } }>();
+    s.api.sendMessage.mockImplementationOnce(() => pending.promise);
+    void s.channel.send(command());
+    await s.advance(0);
+    s.listener.emit('message', message('9001', 'webchat', 'x', true)); // held: our send is in flight
+    await flush();
+    expect(s.redis.events).toEqual([]);
+    s.ingress.drain.mockImplementationOnce(async () => {
+      expect(s.ends).toEqual([]); // onEnd only after the drain
+      return s.real.drain();
+    });
     s.listener.emit('closed', code);
     s.listener.emit('closed', code);
     await flush();
     expect(s.ends).toEqual([end]);
+    expect(s.errors).not.toContain('drain_failed'); // the in-drain assertion held
+    expect(s.redis.events).toEqual([expect.objectContaining({ externalEventId: '9001' })]);
     expect(s.channel.status()?.state).not.toBe('connected');
   });
 
-  it('repeated listener errors are fatal: the child exits', async () => {
+  it('a fatal port error publishes a final disconnected status and refuses sends', async () => {
     const s = setup();
     await s.connect();
     for (let i = 0; i < 3; i++) s.listener.emit('error', new Error(SECRET_TEXT));
     await flush();
     expect(s.ends).toEqual([{ kind: 'restart', reason: 'listener_errors', closeCode: null }]);
+    expect(s.channel.status()).toMatchObject({ state: 'disconnected', reason: 'listener_errors' });
+    expect(s.statuses.filter((st) => st === 'disconnected')).toHaveLength(1);
+    await expect(s.channel.send(command())).resolves.toMatchObject({ error: 'not_connected' });
+    expect(s.ingress.sendStarted).not.toHaveBeenCalled();
     expect(s.errors.every((c) => /^[a-z_]+$/.test(c))).toBe(true);
   });
 
-  it('falls back to a QR login and hands over the new credentials', async () => {
+  it('falls back to a QR login only when Zalo rejects the saved session', async () => {
     const s = setup();
-    vi.mocked(s.client.login).mockRejectedValueOnce(new Error(SECRET_TEXT));
+    const rejected = Object.assign(new Error('Đăng nhập thất bại'), { name: 'ZcaApiError' });
+    vi.mocked(s.client.login).mockRejectedValueOnce(rejected);
     void s.channel.start(account).catch(() => undefined);
     await flush();
     s.qrEvent(QR_EVENT.QRCodeGenerated, { image: 'iVBORw0KGgo' });
-    s.qrEvent(QR_EVENT.GotLoginInfo, CREDS);
     await flush();
-    expect(s.errors).toContain('saved_login_failed');
+    expect(s.errors).toContain('saved_login_rejected');
     expect(s.onQr).toHaveBeenCalledWith(expect.objectContaining({ type: 'qr' }));
     expect(s.statuses).toContain('qr_required');
     await s.channel.close();
+    expect(s.ends).toEqual([]); // a planned stop is no session end
+  });
+
+  it('a transient saved-login failure restarts without a QR', async () => {
+    const s = setup();
+    vi.mocked(s.client.login).mockRejectedValueOnce(new TypeError(`fetch failed ${SECRET_TEXT}`));
+    await expect(s.channel.start(account)).rejects.toMatchObject({ code: 'login_failed' });
+    await flush();
+    expect(s.client.loginQR).not.toHaveBeenCalled();
+    expect(s.ends).toEqual([{ kind: 'restart', reason: 'login_failed', closeCode: null }]);
+  });
+
+  it.each([
+    [QR_EVENT.QRCodeDeclined, 'qr_declined'],
+    [QR_EVENT.QRCodeExpired, 'qr_expired'],
+  ])('a QR that ends with %s is terminal: the owner must act', async (type, reason) => {
+    const s = setup({ credentials: null });
+    const started = s.channel.start(account).catch((err: unknown) => err);
+    await flush();
+    s.qrEvent(QR_EVENT.QRCodeGenerated, { image: 'iVBORw0KGgo' });
+    // An expired QR is renewed DEFAULT_MAX_QR_RENEWALS times first.
+    for (let i = 0; i < (type === QR_EVENT.QRCodeExpired ? 6 : 1); i++) s.qrEvent(type);
+    expect(await started).toMatchObject({ code: reason });
+    await flush();
+    expect(s.ends).toEqual([{ kind: 'terminal', reason, closeCode: null }]);
+    expect(s.channel.status()).toMatchObject({ state: 'disconnected', reason });
+  });
+});
+
+describe('zca adapter send races', () => {
+  it('a late undo of a timed-out begin never cancels the retry: its early echo stays staff', async () => {
+    const s = setup();
+    await s.connect();
+    const slow = Promise.withResolvers<void>();
+    s.ingress.sendStarted.mockImplementationOnce(async (send) => {
+      await slow.promise;
+      return s.real.sendStarted(send);
+    });
+    const first = s.channel.send(command());
+    await s.advance(Math.floor(TIMEOUT * START_BUDGET));
+    await expect(first).resolves.toMatchObject({ error: 'temporary', retryable: true });
+    const result = Promise.withResolvers<{ message: { msgId: number } }>();
+    s.api.sendMessage.mockImplementationOnce(() => result.promise);
+    const retry = s.channel.send(command()); // the core retries the same command
+    await s.advance(10_000);
+    expect(s.api.sendMessage).toHaveBeenCalledOnce();
+    slow.resolve(); // attempt 1's begin runs now, after attempt 2's
+    await flush();
+    s.listener.emit('message', message('9002', 'webchat', 'x', true));
+    await flush();
+    result.resolve({ message: { msgId: 9002 } });
+    await expect(retry).resolves.toMatchObject({ status: 'sent' });
+    await flush();
+    expect(s.ingress.sendFailed).not.toHaveBeenCalled();
+    expect(s.redis.events).toEqual([
+      expect.objectContaining({
+        externalEventId: '9002',
+        origin: 'staff',
+        externalMessageId: SEND_1,
+      }),
+    ]);
+  });
+
+  it('a socket drop while waiting for sendStarted sends nothing (not_connected)', async () => {
+    const s = setup();
+    await s.connect();
+    const slow = Promise.withResolvers<void>();
+    s.ingress.sendStarted.mockImplementationOnce(async (send) => {
+      await slow.promise;
+      return s.real.sendStarted(send);
+    });
+    const result = s.channel.send(command());
+    await s.advance(0);
+    s.listener.emit('disconnected', 1006);
+    slow.resolve();
+    await expect(result).resolves.toMatchObject({ error: 'not_connected', retryable: true });
+    await flush();
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
+    expect(s.ingress.sendFailed).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a quoted command instead of sending it without its quote', async () => {
+    const s = setup();
+    await s.connect();
+    await expect(
+      s.channel.send({ ...command(), quoteMsgId: '7000000000001' }),
+    ).resolves.toMatchObject({ status: 'failed', error: 'quote_unsupported', retryable: false });
+    expect(s.ingress.sendStarted).not.toHaveBeenCalled();
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
   });
 });

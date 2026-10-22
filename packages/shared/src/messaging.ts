@@ -290,6 +290,7 @@ export const sendErrorCodeSchema = z.enum([
   'invalid_recipient',
   'temporary',
   'unknown',
+  'quote_unsupported', // the channel cannot send this quote: refused, never sent without it
 ]);
 export type SendErrorCode = z.infer<typeof sendErrorCodeSchema>;
 
@@ -300,6 +301,7 @@ export const NON_RETRYABLE_SEND_ERRORS: readonly SendErrorCode[] = [
   'blocked',
   'invalid_recipient',
   'unknown',
+  'quote_unsupported',
 ];
 
 // tenantId lets the result consumer open withTenant (invariant 1) without a lookup outside RLS.

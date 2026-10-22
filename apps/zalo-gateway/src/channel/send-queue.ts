@@ -125,6 +125,12 @@ type Scoped = { tenantId: string; channelAccountId: string };
 const sameScope = (a: Scoped, b: Scoped) =>
   a.tenantId === b.tenantId && a.channelAccountId === b.channelAccountId;
 
+/** A failed result for `c` (also used by the adapter, so the shape cannot drift). */
+export const failed = (c: SendCommand, error: SendErrorCode, retryable: boolean): SendResult => {
+  const { tenantId, channelAccountId, externalMessageId } = c;
+  return { status: 'failed', tenantId, channelAccountId, externalMessageId, error, retryable };
+};
+
 /** The channel's result, only when it is valid and about this very command. */
 const resultFor = (command: SendCommand, raw: unknown): SendResult | undefined => {
   const parsed = sendResultSchema.safeParse(raw);
@@ -357,11 +363,6 @@ export function createQueuedChannel<U>(
     lanes.get(lane)!.push({ ...item, enqueuedAt: deps.now() });
     wake?.abort();
     void pump();
-  };
-
-  const failed = (c: SendCommand, error: SendErrorCode, retryable: boolean): SendResult => {
-    const { tenantId, channelAccountId, externalMessageId } = c;
-    return { status: 'failed', tenantId, channelAccountId, externalMessageId, error, retryable };
   };
 
   const send = async (raw: SendCommand): Promise<SendResult> => {
