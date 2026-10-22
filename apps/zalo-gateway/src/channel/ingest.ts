@@ -2,8 +2,9 @@
 // zca-js adapter (S0-10g8/g9) with the listener's arguments as received; no zca-js import here.
 // • Every public call enqueues ONE command into one bounded FIFO, run by one pump; a full queue is
 //   a sticky `ingest_overloaded`. An `old_messages` batch is one command issuing items one by one.
+//   Inputs are copied (structuredClone) and stamped with their receive time on arrival.
 // • Raw first: each item's raw append (`{ listener, payload }`, history adds `threadType`) is
-//   durable before its receive time, normalizer or correlator runs. Every append goes through
+//   durable before its normalizer or correlator runs. Every append goes through
 //   `writer.admit` (FIFO, waits instead of `backpressure`); nothing here buffers or retries.
 // • Outputs (event / rejection) are issued without awaiting their durability, at most
 //   `outputWindow` at a time; the next raw step overlaps them. Held self echoes carry their
@@ -21,7 +22,12 @@
 //   observed (ignoring one never raises unhandledRejection). Nothing here logs. Every wait of the
 //   pump ends within the writer's admission and retry deadlines (stream.ts item 8).
 import type { InboundMessage } from '@spamkt/shared';
-import type { EventStreamWriter, RejectionRef, StreamEntryRef } from '../stream.js';
+import {
+  positiveInt,
+  type EventStreamWriter,
+  type RejectionRef,
+  type StreamEntryRef,
+} from '../stream.js';
 import {
   DEFAULT_MAX_COMMANDS,
   DEFAULT_OUTPUT_WINDOW,
@@ -61,7 +67,7 @@ export interface IngressOptions {
   onError?: (err: unknown) => unknown;
   maxCommands?: number;
   outputWindow?: number;
-  now?: () => Date; // receive time, read after the raw append is durable
+  now?: () => Date; // receive time, read on arrival (enqueue)
   normalizeMessage?: typeof normalizeMessage; // tests inject throwing ones
   normalizeUndo?: typeof normalizeUndo;
 }
@@ -74,6 +80,15 @@ interface Waiter {
 /** `next` runs one step; true once the command is done and leaves the queue. */
 interface Command extends Waiter {
   next: (self: Waiter) => Promise<boolean>;
+}
+
+/** Copied on arrival, so a later mutation by the caller is not stored; uncloneable: as is. */
+function snapshot(value: unknown): unknown {
+  try {
+    return structuredClone(value);
+  } catch {
+    return value; // a function, symbol or proxy: the writer dead-letters it anyway
+  }
 }
 
 /** Observed at once: ignoring the result never raises unhandledRejection; awaiting still rejects. */
@@ -96,21 +111,16 @@ export class Ingress {
   private wake: (() => void) | null = null; // the pump, waiting for a window slot
 
   constructor(options: IngressOptions) {
+    const o = options; // an explicit `undefined` takes the default too
     this.o = {
-      onError: () => undefined,
-      maxCommands: DEFAULT_MAX_COMMANDS,
-      outputWindow: DEFAULT_OUTPUT_WINDOW,
-      now: () => new Date(),
-      normalizeMessage,
-      normalizeUndo,
-      ...options,
+      ...o,
+      onError: o.onError ?? (() => undefined),
+      maxCommands: positiveInt('maxCommands', o.maxCommands ?? DEFAULT_MAX_COMMANDS),
+      outputWindow: positiveInt('outputWindow', o.outputWindow ?? DEFAULT_OUTPUT_WINDOW),
+      now: o.now ?? (() => new Date()),
+      normalizeMessage: o.normalizeMessage ?? normalizeMessage,
+      normalizeUndo: o.normalizeUndo ?? normalizeUndo,
     };
-    for (const name of ['maxCommands', 'outputWindow'] as const) {
-      const v = this.o[name];
-      if (!Number.isSafeInteger(v) || v < 1) {
-        throw new RangeError(`Ingress: ${name} must be a positive integer`);
-      }
-    }
   }
 
   /** Commands waiting in the FIFO (inputs and barriers). */
@@ -124,26 +134,27 @@ export class Ingress {
   }
 
   message(payload: unknown): Promise<void> {
-    return this.raw({ listener: 'message', payload }, 'message');
+    return this.raw({ listener: 'message', payload: snapshot(payload) }, 'message');
   }
 
   undo(payload: unknown): Promise<void> {
-    return this.raw({ listener: 'undo', payload }, 'undo');
+    return this.raw({ listener: 'undo', payload: snapshot(payload) }, 'undo');
   }
 
   /**
    * An `old_messages` batch, issued item by item, then a barrier. Resolves once every entry issued
-   * before its end is terminal. A non-array batch is kept raw and rejected (`schema_mismatch`).
+   * before its end is terminal. A non-array batch is kept raw and rejected (`schema_mismatch`),
+   * then the same barrier runs.
    */
-  history(items: unknown, threadType: unknown): Promise<void> {
-    if (!Array.isArray(items)) {
-      return this.raw({ listener: 'old_messages', threadType, payload: items }, 'malformed');
-    }
+  history(batch: unknown, threadType: unknown): Promise<void> {
+    const mode = Array.isArray(batch) ? 'message' : 'malformed';
+    const items = Array.isArray(batch) ? batch.map(snapshot) : [snapshot(batch)];
+    const type = snapshot(threadType);
     let i = 0;
-    return this.enqueue(async (self) => {
+    return this.enqueue(async (self, at) => {
       if (i >= items.length) return this.barrier(self);
       const payload: unknown = items[i++];
-      await this.ingest({ listener: 'old_messages', threadType, payload }, 'message');
+      await this.ingest({ listener: 'old_messages', threadType: type, payload }, mode, at);
       return false;
     });
   }
@@ -154,21 +165,28 @@ export class Ingress {
   }
 
   private raw(envelope: RawEnvelope, mode: Mode): Promise<void> {
-    return this.enqueue(async (self) => {
-      await this.ingest(envelope, mode, self);
+    return this.enqueue(async (self, at) => {
+      await this.ingest(envelope, mode, at, self);
       return true;
     });
   }
 
-  /** The single entry point: sticky failure and capacity are checked before anything is kept. */
-  private enqueue(next: Command['next']): Promise<void> {
+  /**
+   * The single entry point: sticky failure and capacity are checked before anything is kept. The
+   * arrival time is stamped here (a throwing clock is sticky; catch-up refetches the input).
+   */
+  private enqueue(next: (self: Waiter, receivedAt: string) => Promise<boolean>): Promise<void> {
     const promise = new Promise<void>((resolve, reject) => {
       if (this.failure) return reject(this.failure.error);
-      if (this.queue.length >= this.o.maxCommands) {
-        this.fail(new IngressError('ingest_overloaded'));
+      let at: string;
+      try {
+        if (this.queue.length >= this.o.maxCommands) throw new IngressError('ingest_overloaded');
+        at = this.o.now().toISOString();
+      } catch (err) {
+        this.fail(err);
         return reject(this.failure!.error);
       }
-      this.queue.push({ next, resolve, reject });
+      this.queue.push({ next: (self) => next(self, at), resolve, reject });
       void this.pump();
     });
     return observed(promise);
@@ -192,22 +210,21 @@ export class Ingress {
   }
 
   /** Raw first: durable before the receive clock, the normalizer or the correlator. */
-  private async ingest(envelope: RawEnvelope, mode: Mode, self?: Waiter): Promise<void> {
+  private async ingest(envelope: RawEnvelope, mode: Mode, at: string, self?: Waiter) {
     const { writer, scope } = this.o;
-    const raw = await (await writer.admit(() => writer.appendRaw(envelope))).written;
+    const raw = await (await this.admit(() => writer.appendRaw(envelope))).written;
     if (this.failure) return;
     const ctx: EntryContext = { raw, seq: ++this.seq };
     if (self) this.waiters.set(ctx.seq, self);
     if (raw.deadLetter) return this.finish(ctx, 'dead_letter'); // never interpreted
     if (mode === 'malformed') return this.rejection(ctx, { ok: false, reason: 'schema_mismatch' });
-    const receivedAt = this.o.now().toISOString(); // a throw is sticky: the entry is never acked
     if (mode === 'undo') {
-      const r = this.normalize(() => this.o.normalizeUndo(scope, envelope.payload, receivedAt));
+      const r = this.normalize(() => this.o.normalizeUndo(scope, envelope.payload, at));
       return r.ok
         ? this.output(ctx, () => writer.appendEvent(r.event, raw))
         : this.rejection(ctx, r);
     }
-    const r = this.normalize(() => this.o.normalizeMessage(scope, envelope.payload, receivedAt));
+    const r = this.normalize(() => this.o.normalizeMessage(scope, envelope.payload, at));
     if (!r.ok) return this.rejection(ctx, r);
     await this.emit(this.o.correlator.accept(r.event, ctx));
   }
@@ -240,7 +257,7 @@ export class Ingress {
       await new Promise<void>((resolve) => (this.wake = resolve));
     }
     if (this.failure) return;
-    const { written } = await this.o.writer.admit(append);
+    const { written } = await this.admit(append);
     this.outputs++;
     void written.then(
       (ref) => {
@@ -253,6 +270,13 @@ export class Ingress {
         this.settled();
         this.fail(err);
       },
+    );
+  }
+
+  /** Never appends after fail(): a refusing producer makes no append (`invalid_admission`). */
+  private admit<T>(append: () => Promise<T>) {
+    return this.o.writer.admit(() =>
+      this.failure ? Promise.reject(this.failure.error) : append(),
     );
   }
 

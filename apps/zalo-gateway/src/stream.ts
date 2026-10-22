@@ -198,7 +198,7 @@ interface Waiter {
   reject: (err: StreamWriteError) => void;
 }
 
-function positiveInt(name: string, value: number, max = Number.MAX_SAFE_INTEGER): number {
+export function positiveInt(name: string, value: number, max = Number.MAX_SAFE_INTEGER): number {
   if (!Number.isSafeInteger(value) || value < 1 || value > max) {
     throw new RangeError(`${name} must be a positive integer up to ${max}`);
   }

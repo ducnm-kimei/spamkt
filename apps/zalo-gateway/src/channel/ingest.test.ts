@@ -81,7 +81,6 @@ class FakeRedis implements StreamClient {
   private readonly gates: (() => void)[] = [];
   failNext = 0;
   calls = 0;
-  delayMs = 0; // simulated Redis round trip (real timers)
 
   hold(): void {
     this.gated = true;
@@ -100,7 +99,6 @@ class FakeRedis implements StreamClient {
   async xadd(key: string, fields: readonly string[]): Promise<string> {
     this.calls++;
     if (this.gated) await new Promise<void>((resolve) => this.gates.push(resolve));
-    if (this.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.delayMs));
     if (this.failNext > 0) {
       this.failNext--;
       throw new Error(`redis down ${SECRET_TEXT}`);
@@ -195,7 +193,7 @@ function track(p: Promise<unknown>) {
 }
 
 describe('raw first', () => {
-  it('runs no clock, normalizer or correlator before the raw append is durable', async () => {
+  it('runs no normalizer or correlator before the raw append is durable', async () => {
     const now = vi.fn(() => new Date(TS_MS));
     const norm = vi.fn(normalizeMessage);
     const inner = new EchoCorrelator<EntryContext>();
@@ -207,7 +205,9 @@ describe('raw first', () => {
     await settle();
     expect(s.redis.waiting).toBe(1); // the raw XADD is in flight
     expect([now.mock.calls.length, norm.mock.calls.length, accept.mock.calls.length]).toEqual([
-      0, 0, 0,
+      1,
+      0,
+      0, // only the arrival stamp
     ]);
     s.redis.open();
     await settle();
@@ -215,6 +215,37 @@ describe('raw first', () => {
     expect(norm).toHaveBeenCalledOnce();
     expect(accept).toHaveBeenCalledOnce();
     expect(s.redis.log).toEqual(['raw:message', 'event:7001']);
+  });
+
+  it('stamps receivedAt on arrival, not after the queue wait', async () => {
+    let wall = TS_MS;
+    const t = setup({ ingress: { now: () => new Date(wall) } });
+    t.redis.hold();
+    void t.ingress.message(raw('7001'));
+    const h = t.ingress.history([raw('7002'), raw('7003')], 0);
+    wall += 60_000; // the inputs wait in the queue and behind slow Redis
+    t.redis.open();
+    await h;
+    const events = t.redis.entries.filter((e) => e.fields.kind === 'event');
+    const stamps = events.map((e) => (JSON.parse(e.fields.payload!) as InboundMessage).receivedAt);
+    expect(stamps).toEqual(Array(3).fill(new Date(TS_MS).toISOString()));
+  });
+
+  it('stores the input as received even if the caller mutates it later', async () => {
+    const t = setup();
+    t.redis.hold();
+    const live = raw('7001');
+    const items = [raw('7002')];
+    void t.ingress.message(live);
+    const h = t.ingress.history(items, 0);
+    live.data.content = 'changed';
+    items[0]!.data.msgId = '9999';
+    items.push(raw('7003'));
+    t.redis.open();
+    await h;
+    expect(t.redis.log).toEqual(['raw:message', 'event:7001', 'raw:old_messages', 'event:7002']);
+    const stored = JSON.parse(t.redis.entries[0]!.fields.payload!) as { payload: RawZcaMessage };
+    expect(stored.payload.data.content).toBe('Xin chào spa');
   });
 
   it('keeps the listener envelope and the history threadType in the raw entry', async () => {
@@ -225,7 +256,7 @@ describe('raw first', () => {
     expect(env.payload).toMatchObject({ data: { msgId: '7001' } });
   });
 
-  it('a throwing receive clock after the raw append is sticky, reported at once, never acked', async () => {
+  it('a throwing receive clock is sticky, reported at once, nothing acked', async () => {
     const boom = new Error('clock');
     const t = setup({
       ingress: {
@@ -235,11 +266,10 @@ describe('raw first', () => {
       },
     });
     await expect(t.ingress.message(raw('7001'))).rejects.toBe(boom);
-    expect(t.redis.log).toEqual(['raw:message']);
     expect(t.completed).toEqual([]);
     expect(t.fatal).toEqual([boom]);
     await expect(t.ingress.message(raw('7002'))).rejects.toBe(boom);
-    expect(t.redis.log).toEqual(['raw:message']); // nothing after the failure
+    expect(t.redis.log).toEqual([]); // nothing kept: the restarted child's catch-up refetches it
   });
 
   it('a throwing correlator clock is sticky too; no history item is dropped silently', async () => {
@@ -370,6 +400,22 @@ describe('writer admission (no ingress buffer, no polling)', () => {
     expect((m.error as StreamWriteError).code).toBe('admission_timeout');
     expect(t.fatal).toHaveLength(1);
     t.redis.open();
+  });
+
+  it('never appends after a failure, even when a waiting admission is granted later', async () => {
+    const t = setup({ writer: { maxPending: 1 }, ingress: { maxCommands: 1 } });
+    t.redis.hold();
+    const other = t.writer.appendRaw({ other: true }); // fills the only slot
+    const m = track(t.ingress.message(raw('7001'))); // its admission waits
+    await settle();
+    expect(t.writer.admissionWaiters).toBe(1);
+    void t.ingress.drain(); // overflow: sticky while the admission still waits
+    t.redis.open();
+    await other;
+    await settle();
+    expect(m.status).toBe('rejected');
+    expect(t.redis.log).toEqual(['raw:?']); // only the other producer's entry
+    expect(t.fatal).toHaveLength(1);
   });
 
   it('a durable-write failure is sticky: one onFatal, every pending call settles', async () => {
@@ -697,20 +743,44 @@ describe('durable prefix barriers', () => {
     expect(later.status).toBe('resolved');
   });
 
-  it('a barrier pending on a held prefix rejects when a later output fails', async () => {
+  it('a barrier over a held echo stays resolved when a later output fails', async () => {
     const t = setup();
+    t.correlator.begin(pending());
     t.redis.hold();
-    void t.ingress.message(raw('7001'));
+    void t.ingress.message(raw('7001', { self: true })); // held: in the probe's prefix
     const probe = track(t.ingress.history([], 0));
+    const later = track(t.ingress.message(raw('7002')));
     await settle();
-    t.redis.step(); // raw
+    t.redis.step(); // echo raw (held)
+    await settle();
+    expect(probe.status).toBe('pending'); // the drained echo's event is not durable yet
+    t.redis.step(); // the drained echo's event
+    await settle();
+    expect(probe.status).toBe('resolved');
+    t.redis.step(); // the later raw
     await settle();
     t.redis.failNext = 1;
-    t.redis.step(); // its event fails
+    t.redis.step(); // the later event fails: sticky
     await settle();
-    expect(probe.status).toBe('rejected');
+    expect([probe.status, later.status]).toEqual(['resolved', 'rejected']);
     expect(t.fatal).toHaveLength(1);
-    t.redis.open();
+  });
+
+  it('a non-array history is a barrier too: rejection first, then held echoes drained', async () => {
+    const t = setup();
+    t.correlator.begin(pending());
+    void t.ingress.message(raw('7001', { self: true }));
+    await settle();
+    expect(t.correlator.heldCount).toBe(1);
+    await t.ingress.history(null, 0);
+    expect(t.correlator.heldCount).toBe(0);
+    expect(t.redis.log).toEqual([
+      'raw:message',
+      'raw:old_messages',
+      'rejection:schema_mismatch',
+      'event:7001',
+    ]);
+    expect(t.ingress.awaiting).toBe(0);
   });
 
   it('keeps compact watermark state behind a held echo', async () => {
@@ -802,6 +872,23 @@ describe('options', () => {
     expect(() => setup({ ingress: { outputWindow: v } })).toThrow(RangeError);
   });
 
+  it('an option passed as undefined takes its default', async () => {
+    const t = setup({
+      ingress: {
+        normalizeMessage: undefined,
+        normalizeUndo: undefined,
+        now: undefined,
+        onError: undefined,
+        maxCommands: undefined,
+        outputWindow: undefined,
+      },
+    });
+    await t.ingress.message(raw('7001'));
+    await t.ingress.undo(undo('9001', '7001', false));
+    expect(t.redis.log).toEqual(['raw:message', 'event:7001', 'raw:undo', 'event:recall:7001']);
+    expect(t.fatal).toEqual([]);
+  });
+
   it('counts queued commands and issued-but-unfinished entries without overlap', async () => {
     const t = setup();
     t.correlator.begin(pending());
@@ -828,45 +915,45 @@ it('writes only to the two configured streams', async () => {
   expect(new Set(t.redis.entries.map((e) => e.key))).toEqual(new Set([EVENTS_STREAM]));
 });
 
-// Synthetic latency envelope (README): XADD round trip 2 ms, a live message every 4 ms. It
-// measures orchestration only; production p95 is measured at the dashboard once g8/g9 exist.
-describe('latency envelope', () => {
-  const p95 = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.ceil(xs.length * 0.95) - 1]!;
-
-  async function live(t: ReturnType<typeof setup>, n: number): Promise<number[]> {
-    const took: number[] = [];
-    const calls: Promise<void>[] = [];
-    for (let i = 0; i < n; i++) {
-      const start = performance.now();
-      calls.push(
-        t.ingress
-          .message(raw(String(9000 + i)))
-          .then(() => void took.push(performance.now() - start)),
-      );
-      await new Promise((resolve) => setTimeout(resolve, 4));
+// Latency, counted in Redis round trips (deterministic; a wall-clock measurement with a 2 ms XADD
+// is recorded in the PR): a live message costs its own two XADDs, plus whatever is ahead in FIFO.
+describe('latency envelope (Redis round trips)', () => {
+  async function stepsUntil(t: ReturnType<typeof setup>, state: { status: string }) {
+    let steps = 0;
+    await settle();
+    while (state.status === 'pending') {
+      t.redis.step();
+      steps++;
+      await settle(5);
     }
-    await Promise.all(calls);
-    return took;
+    return steps;
   }
 
-  it('live messages: about two Redis round trips each, no hold-window or polling delay', async () => {
+  it('a customer behind a held echo needs only its own two XADDs (no hold-window delay)', async () => {
     const t = setup();
-    t.correlator.begin(pending()); // a held echo must not delay customers
-    void t.ingress.message(raw('7001', { self: true }));
-    t.redis.delayMs = 2;
-    const took = await live(t, 40);
-    expect(p95(took)).toBeLessThan(100);
+    t.correlator.begin(pending());
+    t.redis.hold();
+    void t.ingress.message(raw('7001', { self: true })); // held
+    await settle();
+    t.redis.step();
+    await settle();
+    const live = track(t.ingress.message(raw('7002')));
+    expect(await stepsUntil(t, live)).toBe(2);
+    expect(t.correlator.heldCount).toBe(1);
   });
 
-  it('behind a 100-item catch-up batch: bounded by the batch, under 2 s in this envelope', async () => {
+  it('behind a catch-up batch of N items: bounded by 2N + 2 round trips, never more', async () => {
     const t = setup();
-    t.redis.delayMs = 2;
-    const batch = t.ingress.history(
-      Array.from({ length: 100 }, (_, i) => raw(String(8000 + i))),
-      0,
+    t.redis.hold();
+    const n = 50;
+    const batch = track(
+      t.ingress.history(
+        Array.from({ length: n }, (_, i) => raw(String(8000 + i))),
+        0,
+      ),
     );
-    const took = await live(t, 10);
-    await batch;
-    expect(p95(took)).toBeLessThan(2000);
+    const live = track(t.ingress.message(raw('9001')));
+    expect(await stepsUntil(t, live)).toBe(2 * n + 2);
+    expect(batch.status).toBe('resolved');
   });
 });
