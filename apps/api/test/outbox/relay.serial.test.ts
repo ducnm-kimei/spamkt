@@ -1009,9 +1009,24 @@ describe('relay: send account ownership (#102)', () => {
 });
 
 describe('relay: the loop', () => {
-  /** A stand-in publisher: confirms nothing, so every row stays pending and is claimed again. */
-  const stub = (publish: (events: readonly OutboxEvent[], signal?: AbortSignal) => unknown) =>
-    ({ publish }) as unknown as OutboxPublisher;
+  /** A stand-in publisher: confirms nothing, so every row stays pending and is claimed again. It is
+   * everything the loop may call (no cast hides a missing method, #121) and counts its resets. */
+  const stub = (publish: OutboxPublisher['publish']) => {
+    const publisher = {
+      resets: 0,
+      publish,
+      reset: () => void (publisher.resets += 1),
+    } satisfies Pick<OutboxPublisher, 'publish' | 'reset'> & { resets: number };
+    return publisher;
+  };
+  /** Settles once `signal` aborts, at once if it already has: stop() may land while the next batch
+   * is still claiming, before publish is called (#121). An 'abort' listener added to an aborted
+   * signal never fires. */
+  const aborts = (signal?: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      if (signal?.aborted) resolve();
+      else signal?.addEventListener('abort', () => resolve(), { once: true });
+    });
 
   it('treats a batch as full by its claimed count, not its published count', async () => {
     const tenantId = await newTenant();
@@ -1060,7 +1075,7 @@ describe('relay: the loop', () => {
     const publisher = stub(async (_events, signal) => {
       overlap ||= active > 0;
       active += 1;
-      await new Promise((resolve) => signal?.addEventListener('abort', resolve, { once: true }));
+      await aborts(signal);
       await new Promise((resolve) => setTimeout(resolve, 300)); // still busy after the abort
       aborted.push(signal?.aborted ?? false);
       active -= 1;
@@ -1079,6 +1094,9 @@ describe('relay: the loop', () => {
     expect(aborted.length).toBeGreaterThanOrEqual(2); // a third batch may start before stop()
     expect(aborted.every(Boolean)).toBe(true);
     expect(out.lines.filter((l) => l.code === 'RELAY_PUBLISH_TIMEOUT').length).toBeGreaterThan(0);
+    // Every publish settled within the grace once aborted: no healthy connection was reset.
+    expect(publisher.resets).toBe(0);
+    expect(out.lines.filter((l) => l.code === 'RELAY_PUBLISH_STUCK')).toEqual([]);
   }, 40_000);
 
   it('resets a connection whose add never settles: stop() stays bounded, the next run delivers', async () => {
