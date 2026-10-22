@@ -2,15 +2,13 @@
 //   GET /healthz  liveness: the process serves HTTP; touches no dependency.
 //   GET /readyz   readiness: 200 {"status":"ok"} when Postgres answers `SELECT 1` as spa_app and
 //                 withTenant's pool is not saturated (ping() of platform/db), Redis answers PING
-//                 and tenant resolution is ready (TenantResolver.ready(): in multi_tenant mode the
-//                 Host lookup pool answers a lookup of a reserved name (#104), in single_tenant
-//                 mode SINGLE_TENANT_ID was found), each within READINESS_TIMEOUT_MS; otherwise a
-//                 503 problem (code NOT_READY) that names neither the dependency nor its error.
+//                 and tenant resolution is ready (TenantResolver.ready(), #104), each within
+//                 READINESS_TIMEOUT_MS; otherwise a 503 problem (code NOT_READY) that names neither
+//                 the dependency nor its error.
 //
-// Neither probe needs a tenant: TenantMiddleware skips both, so an unknown Host never fails them.
-// Only in NODE_ENV=development, /readyz also resolves its request's tenant (in parallel with the
-// check and within the same deadline, failures ignored) and returns it in X-Debug-Tenant-Id, to
-// check Host routing locally (S0-09).
+// Neither probe needs a tenant (TenantMiddleware skips both). In NODE_ENV=development only, /readyz
+// also resolves its request's tenant, waiting no longer than the (possibly cached) check, failures
+// ignored, and returns it in X-Debug-Tenant-Id to check Host routing locally (S0-09).
 //
 // /readyz is for MONITORING ONLY (owner decision 2(a), 20/10): a burst of load that keeps requests
 // waiting for the pool for 2 s answers 503, so it must never be used to take the instance out of
@@ -59,9 +57,8 @@ function within<T, F>(start: () => Promise<T>, ms: number, fallback: F): Promise
   const deadline = new Promise<F>((resolve) => {
     timer = setTimeout(() => resolve(fallback), ms);
   });
-  const settled = Promise.resolve()
-    .then(start)
-    .catch(() => fallback);
+  // Started synchronously (an executor's throw rejects).
+  const settled = new Promise<T>((resolve) => resolve(start())).catch(() => fallback);
   return Promise.race([settled, deadline]).finally(() => clearTimeout(timer));
 }
 
@@ -115,13 +112,12 @@ export class ReadinessService implements OnModuleDestroy {
 
   /** Every probe in parallel; true only if all succeed within the deadline. */
   private async check(): Promise<boolean> {
-    const settled = (probe: Promise<unknown>) =>
-      probe.then(
-        () => true,
-        () => false,
-      );
     const results = await Promise.all([
-      settled(ping(READINESS_TIMEOUT_MS, this.shutdown.signal)),
+      within(
+        () => ping(READINESS_TIMEOUT_MS, this.shutdown.signal).then(() => true),
+        READINESS_TIMEOUT_MS,
+        false,
+      ),
       this.pingRedis(),
       within(() => this.resolver.ready?.() ?? Promise.resolve(true), READINESS_TIMEOUT_MS, false),
     ]);
@@ -209,13 +205,17 @@ export class HealthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<ProbeStatusDto | Problem> {
-    // Development only: started alongside the check, bounded by the same deadline.
-    const debug =
-      this.config.nodeEnv === 'development'
-        ? within(() => this.resolver.resolve(req), READINESS_TIMEOUT_MS, undefined)
-        : undefined;
-    const ready = await this.readiness.ready();
-    const tenantId = await debug;
+    const check = this.readiness.ready();
+    let tenantId: string | undefined;
+    if (this.config.nodeEnv === 'development') {
+      // Alongside the check, never waiting longer than it (cached or not); failures ignored.
+      const after = check.then(
+        () => new Promise<undefined>((done) => setImmediate(() => done(undefined))),
+      );
+      const debug = () => Promise.race([this.resolver.resolve(req), after]);
+      tenantId = await within(debug, READINESS_TIMEOUT_MS, undefined);
+    }
+    const ready = await check;
     if (tenantId !== undefined) res.setHeader(DEBUG_TENANT_HEADER, tenantId);
     if (ready) return { status: 'ok' };
     res.status(503).type(PROBLEM_CONTENT_TYPE);

@@ -13,7 +13,7 @@ import { eq } from 'drizzle-orm';
 import type { Request } from 'express';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createLogger } from '@spamkt/logger';
+import { createLogger, LOG } from '@spamkt/logger';
 import { createApp, main } from '../../src/app.module.js';
 import { tenants } from '../../src/db/schema/index.js';
 import { type Env, loadApiConfig } from '../../src/platform/config/config.module.js';
@@ -24,9 +24,13 @@ import {
   withTenant,
 } from '../../src/platform/db/index.js';
 import { READINESS_TIMEOUT_MS } from '../../src/platform/health/health.module.js';
+import { PENDING_MAX } from '../../src/platform/tenant/host.js';
 import {
+  ConfiguredTenantResolver,
   DEBUG_TENANT_HEADER,
+  READINESS_LOOKUP_HOST,
   SINGLE_TENANT_RETRY_MS,
+  TENANT_UNAVAILABLE as UNAVAILABLE,
   TenantConfigError,
   tenantIdOf,
   type TenantResolver,
@@ -40,6 +44,8 @@ const directory = vi.hoisted(() => ({
   /** withTenant fails as if the database did not answer; tenantChecks counts its calls. */
   dbDown: false,
   tenantChecks: 0,
+  /** When set, every lookup waits on it. */
+  hang: undefined as Promise<string> | undefined,
 }));
 vi.mock('../../src/platform/db/index.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../src/platform/db/index.js')>();
@@ -48,6 +54,7 @@ vi.mock('../../src/platform/db/index.js', async (importOriginal) => {
     lookupTenantByHost: async (host: string) => {
       directory.calls.push(host);
       if (directory.fail) throw new real.DbAccessError('HOST_LOOKUP_FAILED');
+      if (directory.hang) return directory.hang;
       return directory.hosts.get(host) ?? real.lookupTenantByHost(host);
     },
     withTenant: ((...args: Parameters<typeof real.withTenant>) => {
@@ -86,10 +93,15 @@ interface Reply {
   body: string;
 }
 
-/** One GET with an explicit Host (fetch cannot set it) on its own connection. */
-function get(port: number, path: string, headers: Record<string, string>): Promise<Reply> {
+/** One request with an explicit Host (fetch cannot set it) and no body, on its own connection. */
+function send(
+  method: string,
+  port: number,
+  path: string,
+  headers: Record<string, string>,
+): Promise<Reply> {
   return new Promise((resolve, reject) => {
-    httpRequest({ host: '127.0.0.1', port, path, headers, agent: false }, (res) => {
+    httpRequest({ host: '127.0.0.1', port, path, headers, agent: false, method }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (c: string) => (body += c));
@@ -99,20 +111,8 @@ function get(port: number, path: string, headers: Record<string, string>): Promi
       .end();
   });
 }
-
-/** One POST with an explicit Host and no body. */
-function post(port: number, path: string, headers: Record<string, string>): Promise<Reply> {
-  return new Promise((resolve, reject) => {
-    httpRequest({ host: '127.0.0.1', port, path, headers, agent: false, method: 'POST' }, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (c: string) => (body += c));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
-    })
-      .on('error', reject)
-      .end();
-  });
-}
+const get = (port: number, path: string, headers: Record<string, string>) =>
+  send('GET', port, path, headers);
 
 /** A raw HTTP request (repeated headers, raw UTF-8 bytes); resolves with the status code. */
 function rawStatus(port: number, head: string): Promise<number> {
@@ -158,6 +158,7 @@ beforeEach(() => {
   directory.calls = [];
   directory.dbDown = false;
   directory.tenantChecks = 0;
+  directory.hang = undefined;
 });
 
 afterEach(async () => {
@@ -296,9 +297,26 @@ describe('multi_tenant (default): tenant from Host', () => {
     expect(directory.calls).not.toContain('nobody.spa.localhost');
     // Other methods on a probe path are ordinary routes: the tenant is resolved first.
     directory.fail = false;
-    expect(problemOf(await post(port, '/healthz', { host: 'nobody.spa.localhost' }))).toEqual(
-      NOT_FOUND,
-    );
+    for (const path of ['/healthz', '/HEALTHZ/']) {
+      const res = await send('POST', port, path, { host: 'nobody.spa.localhost' });
+      expect(problemOf(res), path).toEqual(NOT_FOUND);
+    }
+  });
+
+  it('probe exclusion covers every spelling the router accepts (trailing slash, any case)', async () => {
+    const port = await start();
+    const host = 'nobody.spa.localhost';
+    for (const path of ['/healthz/', '/HEALTHZ', '/Healthz/', '/readyz/', '/READYZ', '/ReadyZ/']) {
+      for (const method of ['GET', 'HEAD']) {
+        const res = await send(method, port, `${path}?x=1`, { host });
+        expect(res.status, `${method} ${path}`).not.toBe(404);
+        if (path.toLowerCase().startsWith('/healthz')) expect(res.status).toBe(200);
+      }
+    }
+    expect(directory.calls).not.toContain(host);
+    // Not a probe: tenant first.
+    expect((await get(port, '/healthzz', { host })).status).toBe(404);
+    expect(directory.calls).toContain(host);
   });
 
   it('a resolver that throws synchronously answers through next(error); the server lives on', async () => {
@@ -317,18 +335,19 @@ describe('multi_tenant (default): tenant from Host', () => {
     expect((await get(port, '/healthz', { host: 'a.spa.localhost' })).status).toBe(200);
   });
 
-  it('development /readyz stays within the probe budget when the debug resolution hangs', async () => {
+  it('development /readyz never waits on the debug resolution longer than the check', async () => {
     const port = await start(
       { NODE_ENV: 'development' },
       { resolve: () => new Promise<string>(() => undefined) },
     );
-    const started = performance.now();
-    const res = await get(port, '/readyz', { host: 'a.spa.localhost' });
-    const elapsed = performance.now() - started;
-    expect(res.status).toBe(200);
-    expect(res.headers[DEBUG_TENANT_HEADER.toLowerCase()]).toBeUndefined();
-    expect(elapsed).toBeGreaterThanOrEqual(READINESS_TIMEOUT_MS - 50);
-    expect(elapsed).toBeLessThan(3_000);
+    for (let i = 0; i < 2; i++) {
+      // The first check runs (Postgres, Redis); the second is the cached answer.
+      const started = performance.now();
+      const res = await get(port, '/readyz', { host: 'a.spa.localhost' });
+      expect(res.status).toBe(200);
+      expect(res.headers[DEBUG_TENANT_HEADER.toLowerCase()]).toBeUndefined();
+      expect(performance.now() - started).toBeLessThan(i === 0 ? READINESS_TIMEOUT_MS : 200);
+    }
   });
 
   it('X-Debug-Tenant-Id on /readyz only in development, only when resolved', async () => {
@@ -337,6 +356,9 @@ describe('multi_tenant (default): tenant from Host', () => {
     expect(res.headers[DEBUG_TENANT_HEADER.toLowerCase()]).toBeUndefined();
     await app?.close();
     port = await start({ NODE_ENV: 'development' });
+    res = await get(port, '/readyz', { host: 'a.spa.localhost' });
+    expect(res.headers[DEBUG_TENANT_HEADER.toLowerCase()]).toBe(A);
+    // A cached readiness answer still carries a cached tenant.
     res = await get(port, '/readyz', { host: 'a.spa.localhost' });
     expect(res.headers[DEBUG_TENANT_HEADER.toLowerCase()]).toBe(A);
     for (const host of ['nobody.spa.localhost', '127.0.0.1']) {
@@ -351,6 +373,37 @@ describe('multi_tenant (default): tenant from Host', () => {
     // Never on another route, even in development.
     res = await get(port, '/probe/tenant', { host: 'a.spa.localhost' });
     expect(res.headers[DEBUG_TENANT_HEADER.toLowerCase()]).toBeUndefined();
+  });
+});
+
+describe('readiness of the Host lookup path', () => {
+  const resolver = (logger = createLogger('silent')) =>
+    new ConfiguredTenantResolver(loadApiConfig(env), logger);
+
+  it('goes through the directory: one lookup of the reserved name, then its cached miss', async () => {
+    const r = resolver();
+    expect(await r.ready()).toBe(true);
+    expect(await r.ready()).toBe(true);
+    expect(directory.calls).toEqual([READINESS_LOOKUP_HOST]);
+  });
+
+  it('respects the directory caps: a full unknown lane is not ready, with no extra lookup', async () => {
+    const r = resolver();
+    const gate = Promise.withResolvers<string>();
+    directory.hang = gate.promise;
+    const flood = Array.from({ length: PENDING_MAX }, (_, i) =>
+      r.resolve({
+        headers: { host: `r${i}.vn` },
+        headersDistinct: { host: [`r${i}.vn`] },
+      } as never),
+    );
+    expect(await r.ready()).toBe(false);
+    expect(directory.calls).not.toContain(READINESS_LOOKUP_HOST);
+    expect(directory.calls).toHaveLength(PENDING_MAX);
+    gate.resolve(A);
+    await Promise.all(flood);
+    directory.hang = undefined;
+    expect(await r.ready()).toBe(true);
   });
 });
 
@@ -372,20 +425,29 @@ describe('single_tenant: always SINGLE_TENANT_ID', () => {
     directory.dbDown = true;
     const port = await start({ DEPLOYMENT_MODE: 'single_tenant', SINGLE_TENANT_ID: id });
     expect(parsed()).toContainEqual(
-      expect.objectContaining({ level: 'warn', msg: 'single tenant unverified' }),
+      expect.objectContaining({ level: 'warn', msg: LOG.tenantLookupDegraded, code: UNAVAILABLE }),
     );
-    const refused = await get(port, '/probe/tenant', { host: 'spa.vn' });
-    expect(refused.status).toBe(503);
-    expect(refused.headers['retry-after']).toBe('1');
+    lines = [];
+    for (let i = 0; i < 3; i++) {
+      const refused = await get(port, '/probe/tenant', { host: 'spa.vn' });
+      expect(refused.status).toBe(503);
+      expect(refused.headers['retry-after']).toBe(String(SINGLE_TENANT_RETRY_MS / 1000));
+      expect(problemOf(refused)).toMatchObject({ code: UNAVAILABLE });
+    }
+    // Rate-limited: one warn for the three, no per-request error line, warn access lines.
+    expect(parsed().filter((l) => l.msg === LOG.tenantLookupDegraded)).toEqual([
+      expect.objectContaining({ level: 'warn', code: UNAVAILABLE, count: 1 }),
+    ]);
+    expect(parsed().filter((l) => l.level === 'error')).toEqual([]);
+    expect(parsed().filter((l) => l.msg === LOG.requestCompleted)).toHaveLength(3);
     expect(problemOf(await get(port, '/readyz', { host: 'spa.vn' }))).toMatchObject({
       status: 503,
       code: 'NOT_READY',
     });
+    expect(lines.join('')).not.toContain(id);
     directory.dbDown = false;
     const res = await get(port, '/probe/tenant', { host: 'spa.vn' });
     expect(JSON.parse(res.body)).toEqual({ tenantId: id });
-    const unverified = parsed().filter((l) => l.msg === 'single tenant unverified');
-    expect(JSON.stringify(unverified)).not.toContain(id);
   });
 
   it('retries the check in the background until the database answers', async () => {
@@ -402,24 +464,31 @@ describe('single_tenant: always SINGLE_TENANT_ID', () => {
     expect(directory.tenantChecks).toBe(checks); // verified: no more retries
   }, 20_000);
 
-  it('a tenant found missing once the database answers stays a 503, reported once', async () => {
-    directory.dbDown = true;
-    const missing = randomUUID();
-    const port = await start({ DEPLOYMENT_MODE: 'single_tenant', SINGLE_TENANT_ID: missing });
-    directory.dbDown = false;
-    for (let i = 0; i < 2; i++) {
+  it('a tenant found missing once the database answers fails like startup: exit 1', async () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      directory.dbDown = true;
+      const missing = randomUUID();
+      const port = await start({ DEPLOYMENT_MODE: 'single_tenant', SINGLE_TENANT_ID: missing });
+      directory.dbDown = false;
       expect((await get(port, '/probe/tenant', { host: 'spa.vn' })).status).toBe(503);
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(parsed()).toContainEqual(
+        expect.objectContaining({
+          level: 'fatal',
+          msg: LOG.startupFailed,
+          err: expect.objectContaining({ code: 'SINGLE_TENANT_NOT_FOUND' }),
+        }),
+      );
+      expect(lines.join('')).not.toContain(missing);
+      // The background retry stopped.
+      const checks = directory.tenantChecks;
+      await new Promise((resolve) => setTimeout(resolve, SINGLE_TENANT_RETRY_MS + 200));
+      expect(directory.tenantChecks).toBe(checks);
+    } finally {
+      exit.mockRestore();
     }
-    const reports = parsed().filter(
-      (l) => l.level === 'error' && l.msg === 'single tenant unverified',
-    );
-    expect(reports).toEqual([
-      expect.objectContaining({
-        err: expect.objectContaining({ code: 'SINGLE_TENANT_NOT_FOUND' }),
-      }),
-    ]);
-    expect(lines.join('')).not.toContain(missing);
-  });
+  }, 20_000);
 
   it('the configured tenant id is matched case-insensitively', async () => {
     const id = await createTenant();

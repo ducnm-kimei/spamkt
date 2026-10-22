@@ -1,23 +1,13 @@
 // Request tenant resolution (S0-09b; architecture.md §4, CLAUDE.md invariants 1-2):
-//
 //   multi_tenant  (default)  raw Host → normalizeHost → TenantDirectory (cache) → lookupTenantByHost
-//   single_tenant            always the configured SINGLE_TENANT_ID: Host is never read (an IP,
-//                            localhost or a service name all work), no directory lookup, no fallback
-//
-// single_tenant checks at startup that SINGLE_TENANT_ID names a tenant (read through withTenant,
-// under RLS). A missing tenant is a configuration error: startup fails. A database that does not
-// answer is not: the API starts, /readyz reports NOT_READY and every request is a 503 until a check
-// succeeds (retried in the background every SINGLE_TENANT_RETRY_MS and on each readiness check).
-//
-// TenantMiddleware runs on every HTTP route except the tenant-free probes (PROBE_ROUTES, excluded
-// with Nest's router matcher), after request logging and before controllers. It stores the tenant id
-// server-side (tenantIdOf; nothing a client sends can set it) and binds it to the request's logger.
-// An unknown or malformed Host is one indistinguishable 404 TENANT_NOT_FOUND (nothing echoed); a
-// failed lookup is a 503 with Retry-After (ProblemFilter). The id only names the tenant: it grants no
-// permission or branch scope and opens no transaction; data access still goes through withTenant
-// (RLS), and permission checks belong to each endpoint. A Host lookup is not an audited event (no
-// tenant data is read). The worker never loads this module. OpenAPI generation builds the app
-// without init, so the startup check (onApplicationBootstrap) never touches the database there.
+//   single_tenant            always the configured SINGLE_TENANT_ID: Host is never read, no lookup
+// single_tenant checks SINGLE_TENANT_ID through withTenant (RLS). Missing: startup fails, or the
+// process exits 1 if found missing later. Database unavailable: /readyz is NOT_READY and requests
+// get 503 TENANT_UNAVAILABLE until a check succeeds (every SINGLE_TENANT_RETRY_MS, and on demand).
+// TenantMiddleware (every route but GET/HEAD of the probes, in any spelling the router accepts)
+// stores the tenant id server-side (tenantIdOf) and binds it to the request's logger; an unknown or
+// malformed Host is one 404 TENANT_NOT_FOUND. The id grants no permission and opens no transaction:
+// data access still goes through withTenant (RLS).
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   type DynamicModule,
@@ -30,29 +20,29 @@ import {
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
   Optional,
-  RequestMethod,
 } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { type AppLogger, LOG } from '@spamkt/logger';
 import { API_ERROR_CODES } from '@spamkt/shared';
 import { tenants } from '../../db/schema/index.js';
 import { type ApiConfig, InjectApiConfig, routesByHost } from '../config/config.module.js';
-import { DbAccessError, lookupTenantByHost, withTenant } from '../db/index.js';
+import { lookupTenantByHost, withTenant } from '../db/index.js';
 import { AppException } from '../errors/problem.filter.js';
 import { bindRequestLogger, LOGGER, PROBE_ROUTES } from '../logger/http-logging.js';
-import { normalizeHost, TenantDirectory } from './host.js';
+import { normalizeHost, TenantDirectory, WARN_INTERVAL_MS } from './host.js';
 
 /** Development-only response header of a resolved GET /readyz (HealthController). */
 export const DEBUG_TENANT_HEADER = 'X-Debug-Tenant-Id';
 /** Hostname the readiness check looks up (RFC 6761 reserved `.invalid`: never a tenant domain). */
 export const READINESS_LOOKUP_HOST = 'readyz.invalid';
-/** single_tenant: how often an unverified configured tenant is checked again in the background. */
+/** single_tenant: how often an unverified configured tenant is checked again in the background,
+ * and the Retry-After (s) of TENANT_UNAVAILABLE. */
 export const SINGLE_TENANT_RETRY_MS = 5_000;
 
-/** Request → tenant id; rejects with the 404 or a DbAccessError (503). */
+/** Request → tenant id; rejects with the 404, a 503 or a DbAccessError (503). */
 export interface TenantResolver {
   resolve(req: IncomingMessage): Promise<string>;
-  /** Readiness of tenant resolution (the Host lookup pool, or the configured tenant verified);
+  /** Readiness of tenant resolution (a directory lookup, or the configured tenant verified);
    * omitted means always ready. */
   ready?(): Promise<boolean>;
 }
@@ -67,16 +57,16 @@ export class TenantConfigError extends Error {
   }
 }
 
+/** 503 of single_tenant while its tenant is unverified (the database has not answered yet). */
+export const TENANT_UNAVAILABLE = 'TENANT_UNAVAILABLE';
 const notFound = () => new AppException(404, API_ERROR_CODES.TENANT_NOT_FOUND);
+const PROBE_PATHS = new Set<string>(PROBE_ROUTES);
 
-/** Every Host value of the request: Node keeps only the first in headers.host. */
-function hostValues(req: IncomingMessage): string[] {
-  const values: string[] = [];
-  const raw = req.rawHeaders;
-  for (let i = 0; i + 1 < raw.length; i += 2) {
-    if (raw[i]!.toLowerCase() === 'host') values.push(raw[i + 1]!);
-  }
-  return values;
+/** GET/HEAD of a probe in any spelling Express routes there (any case, one trailing slash). */
+function isProbe(req: IncomingMessage & { originalUrl?: string }): boolean {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  const path = (req.originalUrl ?? req.url ?? '').split('?')[0]!.toLowerCase();
+  return PROBE_PATHS.has(path.endsWith('/') ? path.slice(0, -1) : path);
 }
 
 /** The resolver of the configured deployment mode. */
@@ -89,7 +79,8 @@ export class ConfiguredTenantResolver
   private verified = false;
   private verifying: Promise<boolean> | undefined;
   private retry: NodeJS.Timeout | undefined;
-  private reportedMissing = false;
+  /** TENANT_UNAVAILABLE answers since the last (rate-limited) warn. */
+  private refused = { at: -Infinity, count: 0 };
 
   constructor(
     @InjectApiConfig() private readonly config: ApiConfig,
@@ -101,25 +92,24 @@ export class ConfiguredTenantResolver
   async resolve(req: IncomingMessage): Promise<string> {
     const { tenancy } = this.config;
     if (!routesByHost(tenancy)) {
-      if (!this.verified && !(await this.verify())) throw new DbAccessError('HOST_LOOKUP_FAILED');
+      if (!this.verified && !(await this.verify())) throw this.unavailable();
       return tenancy.tenantId;
     }
-    const host = normalizeHost(req.headers.host, hostValues(req));
+    // headersDistinct: every Host value (headers.host keeps only the first).
+    const host = normalizeHost(req.headers.host, req.headersDistinct.host ?? []);
     if (host === undefined) throw notFound();
     const tenantId = await this.directory.resolve(host);
     if (tenantId === null) throw notFound();
     return tenantId;
   }
 
-  ready(): Promise<boolean> {
-    if (!routesByHost(this.config.tenancy)) {
-      return this.verified ? Promise.resolve(true) : this.verify();
-    }
-    // The lookup's own deadline is LOOKUP_TENANT_TIMEOUT_MS (2 s).
-    return lookupTenantByHost(READINESS_LOOKUP_HOST).then(
-      () => true,
-      () => false,
-    );
+  async ready(): Promise<boolean> {
+    if (!routesByHost(this.config.tenancy)) return this.verified || this.verify();
+    // Through the directory: its lane caps apply (busy is not ready), a cached miss answers.
+    return this.directory
+      .resolve(READINESS_LOOKUP_HOST)
+      .then(() => true)
+      .catch(() => false);
   }
 
   /** single_tenant: a missing tenant fails startup; an unavailable database is retried. */
@@ -129,7 +119,7 @@ export class ConfiguredTenantResolver
     try {
       exists = await this.tenantExists();
     } catch (error) {
-      this.logger?.warn(LOG.singleTenantUnverified, { err: error });
+      this.logger?.warn(LOG.tenantLookupDegraded, { code: TENANT_UNAVAILABLE, err: error });
       this.retry = setInterval(() => void this.verify(), SINGLE_TENANT_RETRY_MS);
       this.retry.unref();
       return;
@@ -143,25 +133,40 @@ export class ConfiguredTenantResolver
     this.directory.clear();
   }
 
-  /** One check at a time; true once the configured tenant is found. */
+  /** One check at a time; true once the configured tenant is found. Missing once the database
+   * answers: the startup failure, late (no fallback); the process exits 1. */
   private verify(): Promise<boolean> {
     this.verifying ??= this.tenantExists()
       .then(
         (exists) => {
-          if (exists) {
-            this.verified = true;
-            clearInterval(this.retry);
-          } else if (!this.reportedMissing) {
-            // Missing once the database answers: stay unready (503), say so once, never fall back.
-            this.reportedMissing = true;
-            this.logger?.error(LOG.singleTenantUnverified, { err: new TenantConfigError() });
-          }
-          return exists;
+          clearInterval(this.retry);
+          if (!exists) this.fail();
+          return (this.verified = exists);
         },
         () => false,
       )
       .finally(() => (this.verifying = undefined));
     return this.verifying;
+  }
+
+  private fail(): void {
+    this.logger?.fatal(LOG.startupFailed, { err: new TenantConfigError() });
+    process.exit(1);
+  }
+
+  /** 503 TENANT_UNAVAILABLE (Retry-After, quiet); a warn with the count at most once a minute. */
+  private unavailable(): AppException {
+    this.refused.count++;
+    const now = performance.now();
+    if (now - this.refused.at >= WARN_INTERVAL_MS) {
+      const { count } = this.refused;
+      this.logger?.warn(LOG.tenantLookupDegraded, { code: TENANT_UNAVAILABLE, count });
+      this.refused = { at: now, count: 0 };
+    }
+    return new AppException(503, TENANT_UNAVAILABLE, undefined, {
+      retryAfter: SINGLE_TENANT_RETRY_MS / 1000,
+      quiet: true,
+    });
   }
 
   private async tenantExists(): Promise<boolean> {
@@ -184,7 +189,8 @@ export class TenantMiddleware implements NestMiddleware {
   constructor(@Inject(TENANT_RESOLVER) private readonly resolver: TenantResolver) {}
 
   use(req: IncomingMessage, _res: ServerResponse, next: (error?: unknown) => void): void {
-    void this.handle(req, next);
+    if (isProbe(req)) next();
+    else void this.handle(req, next);
   }
 
   /** Any throw (synchronous or not) before next() goes to next(error); next() runs exactly once,
@@ -202,10 +208,8 @@ export class TenantMiddleware implements NestMiddleware {
   }
 }
 
-/**
- * Provides TENANT_RESOLVER (the configured one, or `resolver` from tests) to the whole app and
- * applies TenantMiddleware to every route except the probes (GET/HEAD PROBE_ROUTES).
- */
+/** Provides TENANT_RESOLVER (the configured one, or `resolver` from tests) to the whole app and
+ * applies TenantMiddleware to every route (it skips the probes itself). */
 @Module({})
 export class TenantModule implements NestModule {
   static forRoot(resolver?: TenantResolver): DynamicModule {
@@ -222,13 +226,6 @@ export class TenantModule implements NestModule {
   }
 
   configure(consumer: MiddlewareConsumer): void {
-    consumer
-      .apply(TenantMiddleware)
-      .exclude(
-        ...PROBE_ROUTES.flatMap((path) =>
-          [RequestMethod.GET, RequestMethod.HEAD].map((method) => ({ path, method })),
-        ),
-      )
-      .forRoutes('{*path}');
+    consumer.apply(TenantMiddleware).forRoutes('{*path}');
   }
 }

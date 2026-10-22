@@ -1,5 +1,9 @@
 // @spamkt/shared: types, zod schemas, the permission catalog and error codes shared by every app
 // (architecture.md §3).
+import { z } from 'zod';
+
+/** A tenant id as withTenant accepts it (UUID); the API's config and data layer share this check. */
+export const tenantIdSchema = z.uuid();
 
 /** Timestamps are stored in UTC and displayed in this zone (CLAUDE.md invariant 10). */
 export const DISPLAY_TIME_ZONE = 'Asia/Ho_Chi_Minh';

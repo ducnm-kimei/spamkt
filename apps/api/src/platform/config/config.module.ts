@@ -44,9 +44,9 @@ import { X509Certificate } from 'node:crypto';
 import { isIP } from 'node:net';
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
 import { LOG_LEVELS, type LogConfigReason, type LogLevel } from '@spamkt/logger';
+import { tenantIdSchema } from '@spamkt/shared';
 import { type ApiCryptoConfig, parseCryptoConfig, readBoundedFile } from './crypto.js';
 import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
-import { tenantIdSchema } from '../db/index.js';
 import { z } from 'zod';
 import {
   DatabaseConfigError,
@@ -326,30 +326,21 @@ function parseApiConfig(env: Env): ApiConfig {
 /** DEPLOYMENT_MODE and SINGLE_TENANT_ID (lower-cased); undefined after recording the bad names.
  * SINGLE_TENANT_ID is judged only against a valid mode: a bad mode alone is reported. */
 function parseTenancy(
-  effective: Env,
+  env: Env,
   missing: string[],
   invalid: string[],
 ): ApiTenancyConfig | undefined {
-  const mode = DEPLOYMENT_MODES.find((m) => m === effective.DEPLOYMENT_MODE);
-  const id = effective.SINGLE_TENANT_ID;
-  if (mode === undefined) {
-    invalid.push('DEPLOYMENT_MODE');
-    return undefined;
-  }
-  if (mode === 'multi_tenant') {
-    // Any value would be silently unused.
-    if (id === undefined) return Object.freeze({ mode });
-    invalid.push('SINGLE_TENANT_ID');
-    return undefined;
-  }
-  if (id === undefined) {
-    missing.push('SINGLE_TENANT_ID');
-    return undefined;
-  }
-  // The same check as withTenant's (tenantIdSchema), so the configured id is always usable there.
+  const mode = DEPLOYMENT_MODES.find((m) => m === env.DEPLOYMENT_MODE);
+  const id = env.SINGLE_TENANT_ID;
+  // multi_tenant refuses any id (it would be silently unused). tenantIdSchema is withTenant's check.
   const parsed = tenantIdSchema.safeParse(id);
-  if (parsed.success) return Object.freeze({ mode, tenantId: parsed.data.toLowerCase() });
-  invalid.push('SINGLE_TENANT_ID');
+  if (mode === 'multi_tenant' && id === undefined) return Object.freeze({ mode });
+  if (mode === 'single_tenant' && parsed.success) {
+    return Object.freeze({ mode, tenantId: parsed.data.toLowerCase() });
+  }
+  if (mode === undefined) invalid.push('DEPLOYMENT_MODE');
+  else if (id === undefined) missing.push('SINGLE_TENANT_ID');
+  else invalid.push('SINGLE_TENANT_ID');
   return undefined;
 }
 
