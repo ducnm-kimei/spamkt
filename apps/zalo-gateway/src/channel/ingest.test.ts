@@ -184,13 +184,41 @@ describe('Ingress: raw first, then the normalized event', () => {
     expect(seen).toEqual([['raw']]);
   });
 
-  it('concurrent inputs are processed one at a time in arrival order', async () => {
+  it('raw appends are issued on arrival, in order, before earlier inputs are processed', async () => {
     await Promise.all([
       ingress.message(zmsg({ msgId: '7000000000001' })),
       ingress.message(zmsg({ msgId: '7000000000002' })),
     ]);
-    expect(fake.kinds).toEqual(['raw', 'event', 'raw', 'event']);
-    expect(eventFor(2)).toMatchObject({ externalEventId: '7000000000002' });
+    expect(fake.kinds).toEqual(['raw', 'raw', 'event', 'event']);
+    expect(eventFor(1)).toMatchObject({ externalEventId: '7000000000002' });
+  });
+
+  it('appends overlap: N inputs keep N raw appends in flight at once', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const slow = <T>(value: T) => {
+      peak = Math.max(peak, ++inFlight);
+      return new Promise<T>((resolve) =>
+        setTimeout(() => {
+          inFlight--;
+          resolve(value);
+        }, 5),
+      );
+    };
+    let n = 0;
+    const ref = () => ({ id: `1-${n}`, appendId: `a${n++}` });
+    build({
+      writer: {
+        accepting: true,
+        appendRaw: () => slow(ref()),
+        appendEvent: () => slow(ref()),
+        appendRejection: () => slow({ ...ref(), kind: 'rejection' as const }),
+      },
+    });
+    const ids = Array.from({ length: 10 }, (_, i) => `70000000000${10 + i}`);
+    await Promise.all(ids.map((msgId) => ingress.message(zmsg({ msgId }))));
+    expect(peak).toBeGreaterThanOrEqual(10);
+    expect(completed).toHaveLength(10);
   });
 });
 
@@ -223,8 +251,51 @@ describe('Ingress: writer backpressure is transient', () => {
     await Promise.all([other, first, second]);
     fake.gate = null;
     expect(sleeps.slice(0, 3)).toEqual([20, 40, 80]);
-    expect(fake.kinds).toEqual(['raw', 'raw', 'event', 'raw', 'event']);
-    expect(eventFor(3)).toMatchObject({ externalEventId: '7000000000002' });
+    expect(fake.kinds).toEqual(['raw', 'raw', 'raw', 'event', 'event']);
+    expect(eventFor(2)).toMatchObject({ externalEventId: '7000000000002' });
+  });
+
+  const refusing = (code: 'backpressure' | 'unavailable' = 'backpressure') => {
+    const refuse = () => Promise.reject(new StreamWriteError(code, 'refused'));
+    return {
+      accepting: false,
+      appendRaw: refuse,
+      appendEvent: refuse,
+      appendRejection: () => Promise.reject(new StreamWriteError(code, 'refused')),
+    };
+  };
+
+  it('prolonged backpressure fails with ingest_overloaded within the stall deadline', async () => {
+    let ms = 0;
+    build({
+      writer: refusing(),
+      stallTimeoutMs: 5000,
+      clock: () => ms,
+      sleep: (delay) => {
+        ms += delay;
+        return Promise.resolve();
+      },
+    });
+    const err = await failure(ingress.message(zmsg()));
+    expect(err).toMatchObject({ code: 'ingest_overloaded' });
+    expect(ms).toBeGreaterThanOrEqual(5000);
+    expect(ms).toBeLessThan(5000 + 1000);
+    expect(await failure(ingress.message(zmsg()))).toBe(err);
+    expect(completed).toEqual([]);
+  });
+
+  it('the local buffer is bounded by maxQueued', async () => {
+    build({ writer: refusing(), maxQueued: 2, sleep: () => new Promise(() => {}) });
+    const all = [1, 2, 3].map((i) => failure(ingress.message(zmsg({ msgId: `700000000000${i}` }))));
+    const errors = await Promise.all(all);
+    expect(errors.every((e) => (e as IngressError).code === 'ingest_overloaded')).toBe(true);
+  });
+
+  it('a final refusal (unavailable) is sticky at once, no backoff', async () => {
+    const sleeps: number[] = [];
+    build({ writer: refusing('unavailable'), sleep: async (ms) => void sleeps.push(ms) });
+    expect(await failure(ingress.message(zmsg()))).toMatchObject({ code: 'unavailable' });
+    expect(sleeps).toEqual([]);
   });
 });
 
@@ -494,7 +565,7 @@ describe('Ingress: durable-write failure stops and never releases', () => {
     await ingress.sendStarted(send);
     await ingress.message(self('8000000000001'));
     fake.failFrom = 1;
-    await failure(ingress.sendCompleted(send, { externalEventId: '8000000000001' }));
+    await ingress.sendCompleted(send, { externalEventId: '8000000000001' }); // never rejects
     expect(completed).toEqual([]);
     expect(await failure(ingress.message(zmsg()))).toBeInstanceOf(StreamWriteError);
   });
@@ -506,5 +577,70 @@ describe('Ingress: durable-write failure stops and never releases', () => {
     const err = await failure(ingress.drain());
     expect(err).toMatchObject({ code: 'untracked_message' });
     expect(fake.entries).toEqual([]);
+  });
+});
+
+describe('Ingress: round 2 edges', () => {
+  it('send notifications never reject, even ignored after a sticky failure', async () => {
+    fake.failFrom = 0;
+    await failure(ingress.message(zmsg()));
+    const ignored = [
+      ingress.sendStarted(send),
+      ingress.sendCompleted(send, { externalEventId: '8000000000001' }),
+      ingress.sendFailed(send),
+    ];
+    await expect(Promise.all(ignored)).resolves.toEqual([undefined, undefined, undefined]);
+  });
+
+  it('a throwing clock is a sticky failure, never a silent drop', async () => {
+    const boom = new Error('clock');
+    build({
+      now: () => {
+        throw boom;
+      },
+    });
+    expect(await failure(ingress.message(zmsg()))).toBe(boom);
+    expect(await failure(ingress.history([], 0))).toBe(boom);
+    expect(fake.entries).toEqual([]);
+  });
+
+  it('a recall waits for every held copy of its target: message, message, recall', async () => {
+    await ingress.sendStarted(send);
+    await ingress.message(self('8000000000001'));
+    await ingress.history([self('8000000000001')], 0);
+    await ingress.undo({
+      type: 0,
+      threadId: CUSTOMER,
+      isSelf: true,
+      data: { msgId: '8000000000002', uidFrom: SPA, content: { globalMsgId: '8000000000001' } },
+    });
+    expect(ingress.awaiting).toBe(3); // two held copies and the recall
+    await ingress.drain();
+    expect(fake.of('event').map((e) => e.event_type)).toEqual(['message', 'message', 'recall']);
+    expect(ingress.awaiting).toBe(0);
+  });
+
+  it('a dead-lettered event is reported as dead_letter, not event', async () => {
+    build({
+      normalizeMessage: (s, raw, at) => {
+        const result = normalizeMessage(s, raw, at);
+        if (!result.ok) return result;
+        return { ...result, event: { ...result.event, receivedAt: 'not a time' } };
+      },
+    });
+    await ingress.message(zmsg());
+    expect(fake.entries.map((e) => e.key)).toEqual([EVENTS_STREAM, DEAD_LETTER_STREAM]);
+    expect(completed.map((c) => c.outcome)).toEqual(['dead_letter']);
+  });
+
+  it('awaiting counts inputs not yet processed', async () => {
+    let open = () => {};
+    fake.gate = new Promise((resolve) => (open = resolve));
+    const pending = [ingress.message(zmsg()), ingress.auxiliary('reaction', {})];
+    expect(ingress.awaiting).toBe(2);
+    open();
+    await Promise.all(pending);
+    fake.gate = null;
+    expect(ingress.awaiting).toBe(0);
   });
 });
