@@ -1,25 +1,18 @@
 // Raw recovery through a per-account consumer group on the shared `zalo:events` (invariant 4,
-// S0-10g7): an entry leaves this account's gateway group only once the Ingress reported it
-// terminal, so what a dead child left unfinished (a held self echo too) is re-processed by the
-// next child from the stream, not from Zalo history.
-// • Group `gateway:<channelAccountId>` (created at `$`), consumer `gateway`: one child per account.
-//   Every XACK names this group (never a core group). Only `kind: raw` entries of this record
-//   version, tenant, account and channel kind reach the Ingress; anything else (other accounts,
-//   normalized output, another layout) is XACKed here untouched, never interpreted.
-// • `recover()`, before the session opens: entries an earlier child left pending (XPENDING +
-//   XCLAIM, a `batch` page at a time), then unread ones (`>` until empty). Own entries go one at a
-//   time through `Ingress.replay` (no new raw) and a drain (their sends died with that child:
-//   provisional `other_device`, decision 1(a)): at most two Ingress commands wait.
-// • Poison: a durable attempt marker (HINCRBY, removed with the XACK) is counted right before an
-//   entry's own replay, so a failure before it (Redis down) never counts; after `maxAttempts`
-//   replays died in it, the entry is parked (`replay_exhausted` rejection, then XACK). A rejected
-//   entry is XACKed once its rejection is durable: a restart never rejects it again.
-// • `start()` polls `>` every `pollMs` (no BLOCK on the writer's connection) so live raw entries
-//   sit in the PEL until `complete` (the Ingress `onComplete`); a completion before the read is
-//   XACKed on delivery, `stop()` reads to the end first. NOGROUP recreates the group at the last
-//   id seen; read errors for `readFailureMs` call `onFatal` (the child exits). Id sets keep
-//   `maxTracked` (oldest dropped: replayed after a restart). Dead-lettered raws are not here.
-// Nothing logs; Redis errors go to `onError` (never entry fields).
+// S0-10g7; README): an own raw entry leaves the group only once the Ingress reported it terminal,
+// so the next child re-processes what a dead one left unfinished, from the stream.
+// • Group `gateway:<account>` (at `$`), consumer `gateway`; XACKs only ever name it. Only `kind:
+//   raw` entries of this version, tenant, account and channel kind reach the Ingress; anything
+//   else is XACKed untouched.
+// • `recover()` (before the session): pending entries (XPENDING + XCLAIM by page), then unread ones
+//   (`>`), each own one alone through `Ingress.replay` (no new raw) + drain. A durable attempt
+//   marker is counted right before each replay; beyond `maxAttempts` the entry is parked: a
+//   `replay_exhausted` rejection with its raw ref, XACKed here only (the raw stays to re-drive).
+// • `start()` polls `>` (no BLOCK on the writer's connection) so live raw entries stay in the PEL
+//   until `complete` (Ingress `onComplete`), even if it came first. `stop()` acks until it read to
+//   the end and its XACKs settled. Unfinished entries are never dropped (`maxTracked` of them
+//   stop the reads). NOGROUP recreates the group before the oldest unfinished entry read (re-read
+//   finished ones are XACKed); read errors for `readFailureMs` call `onFatal`. Nothing logs.
 import type { Redis } from 'ioredis';
 import {
   EVENTS_STREAM,
@@ -34,7 +27,7 @@ import type { Ingress } from './ingest.js';
 export const GROUP_PREFIX = 'gateway:';
 export const CONSUMER = 'gateway';
 export const DEFAULT_BATCH = 100;
-export const DEFAULT_MAX_ATTEMPTS = 3;
+export const DEFAULT_MAX_ATTEMPTS = 5;
 export const DEFAULT_POLL_MS = 250;
 export const DEFAULT_MAX_TRACKED = 10_000;
 export const DEFAULT_READ_FAILURE_MS = 60_000; // > the writer's own outage bound (52 s default)
@@ -77,12 +70,6 @@ export class RawConsumerError extends Error {
   }
 }
 
-/** Adds `id`, dropping the oldest beyond `max` (insertion order). */
-function remember(set: Set<string>, id: string, max: number): void {
-  if (set.size >= max) set.delete(set.values().next().value!);
-  set.add(id);
-}
-
 function json(text: string | undefined): unknown {
   try {
     return text === undefined ? undefined : (JSON.parse(text) as unknown);
@@ -91,11 +78,15 @@ function json(text: string | undefined): unknown {
   }
 }
 
-/** Stream id order (`ms-seq`). */
+const parts = (id: string) => id.split('-').map(BigInt) as [bigint, bigint?];
 function later(a: string, b: string): boolean {
-  const [am = 0n, as = 0n] = a.split('-').map(BigInt);
-  const [bm = 0n, bs = 0n] = b.split('-').map(BigInt);
+  const [[am, as = 0n], [bm, bs = 0n]] = [parts(a), parts(b)];
   return am > bm || (am === bm && as > bs);
+}
+/** The stream id just before `id` (a group created there delivers `id` again). */
+function before(id: string): string {
+  const [ms, seq = 0n] = parts(id);
+  return seq > 0n ? `${ms}-${seq - 1n}` : ms > 0n ? `${ms - 1n}-18446744073709551615` : '0';
 }
 
 export class RawConsumer {
@@ -105,12 +96,12 @@ export class RawConsumer {
   private readonly own: Pick<StreamScope, 'tenantId' | 'channelAccountId' | 'kind'>;
   private readonly o: Required<Omit<RawConsumerOptions, 'key' | 'scope'>>;
   private readonly delivered = new Set<string>(); // own raw ids in the PEL, not yet terminal
-  private readonly early = new Set<string>(); // terminal before the tail delivered them
+  private readonly early = new Set<string>(); // terminal, not read yet (ids after readThrough)
   private readonly acks = new Set<Promise<void>>();
-  private phase: 'idle' | 'recovering' | 'live' | 'stopped' = 'idle';
+  private phase: 'idle' | 'recovering' | 'live' | 'stopping' | 'stopped' = 'idle';
   private loop: Promise<void> | null = null;
   private wake: (() => void) | null = null;
-  private lastId = '0-0'; // the newest id read or completed: where a lost group is recreated
+  private readThrough = '0-0'; // the newest id read from the group
   private failingSince: number | null = null;
 
   constructor(options: RawConsumerOptions) {
@@ -133,17 +124,12 @@ export class RawConsumer {
     };
   }
 
-  /** Own raw ids read and not yet terminal. */
-  get inFlight(): number {
-    return this.delivered.size;
-  }
-
   /** The Ingress `onComplete` (any outcome; a self echo once emitted + durable). Never rejects. */
   complete(raw: StreamEntryRef): Promise<void> {
     if (raw.deadLetter || this.phase === 'stopped') return Promise.resolve();
-    this.seen(raw.id);
     if (this.delivered.delete(raw.id)) return this.ack([raw.id]);
-    remember(this.early, raw.id, this.o.maxTracked);
+    const unread = later(raw.id, this.readThrough); // `early` full: stays pending, replayed
+    if (unread && this.early.size < this.o.maxTracked) this.early.add(raw.id);
     return Promise.resolve();
   }
 
@@ -176,11 +162,12 @@ export class RawConsumer {
   /** Ends the tail, reads what is left (acks completions it delivers), waits for XACKs in flight. */
   async stop(): Promise<void> {
     const live = this.loop !== null && this.phase === 'live';
-    this.phase = 'stopped';
+    if (this.phase !== 'stopped') this.phase = 'stopping'; // completions are still acked
     this.wake?.();
     await this.loop;
     while (live && (await this.poll()) >= this.o.batch) continue;
     while (this.acks.size > 0) await Promise.all(this.acks);
+    this.phase = 'stopped';
   }
 
   /** This account's raw entry in the current layout, as a raw reference; else null. */
@@ -192,24 +179,23 @@ export class RawConsumer {
   }
 
   private seen(id: string): void {
-    if (later(id, this.lastId)) this.lastId = id;
+    if (later(id, this.readThrough)) this.readThrough = id;
   }
 
   /** One recovery page: own entries one at a time (marker, then park or replay), others XACKed. */
   private async process(entries: RawStreamEntry[]): Promise<void> {
-    const { client: c, ingress, writer, maxTracked } = this.o;
+    const { client: c, ingress, writer } = this.o;
     const others: string[] = [];
     for (const entry of entries) {
       this.seen(entry.id);
       const raw = this.ownRaw(entry);
       if (!raw) others.push(entry.id);
       if (!raw || this.phase !== 'recovering') continue;
-      remember(this.delivered, raw.id, maxTracked);
+      this.delivered.add(raw.id);
       if ((await c.attempt(this.attemptsKey, raw.id)) > this.o.maxAttempts) {
         const park = () => writer.appendRejection('replay_exhausted', raw);
-        await (
-          await writer.admit(park)
-        ).written;
+        const { written } = await writer.admit(park);
+        await written;
         await this.complete(raw);
         continue;
       }
@@ -222,7 +208,9 @@ export class RawConsumer {
 
   private async tail(): Promise<void> {
     while (this.phase === 'live') {
-      if ((await this.poll()) >= this.o.batch || this.phase !== 'live') continue;
+      const full = this.delivered.size >= this.o.maxTracked; // backpressure: no new reads
+      if (!full && (await this.poll()) >= this.o.batch) continue;
+      if (this.phase !== 'live') break;
       const timer = setTimeout(() => this.wake?.(), this.o.pollMs);
       await new Promise<void>((resolve) => (this.wake = resolve));
       clearTimeout(timer);
@@ -240,12 +228,15 @@ export class RawConsumer {
       return 0;
     }
     const done: string[] = [];
-    for (const entry of entries) {
-      this.seen(entry.id);
+    for (const { id, fields } of entries) {
       // Synchronous after the read: a completion is either already in `early` or comes later.
-      if (!this.ownRaw(entry) || this.early.delete(entry.id)) done.push(entry.id);
-      else remember(this.delivered, entry.id, this.o.maxTracked);
+      // Re-read up to readThrough (a recreated group) and not tracked: finished already.
+      const reread = !later(id, this.readThrough) && !this.delivered.has(id);
+      if (!this.ownRaw({ id, fields }) || this.early.delete(id) || reread) done.push(id);
+      else this.delivered.add(id);
     }
+    for (const { id } of entries) this.seen(id);
+    for (const id of this.early) if (!later(id, this.readThrough)) this.early.delete(id);
     if (done.length > 0) await this.ack(done);
     return entries.length;
   }
@@ -259,9 +250,12 @@ export class RawConsumer {
       this.phase = 'stopped';
       this.report(this.o.onFatal, new RawConsumerError('tail_failed'));
     } else if (err instanceof Error && err.message.startsWith('NOGROUP')) {
-      // Never `$`: entries after the last one seen would be skipped.
+      // Never `$`: unread entries would be skipped; before the oldest unfinished one, so it is
+      // in the new PEL again.
+      let from = this.readThrough;
+      for (const id of this.delivered) if (later(from, before(id))) from = before(id);
       await this.o.client
-        .createGroup(this.key, this.group, this.lastId)
+        .createGroup(this.key, this.group, from)
         .catch((e: unknown) => this.report(this.o.onError, e));
     }
   }
@@ -276,11 +270,9 @@ export class RawConsumer {
   }
 
   private report(hook: (err: unknown) => unknown, err: unknown): void {
-    try {
-      void Promise.resolve(hook(err)).catch(() => undefined);
-    } catch {
-      // a throwing hook is dropped
-    }
+    void Promise.resolve(err)
+      .then(hook)
+      .catch(() => undefined); // a throwing hook is dropped
   }
 }
 

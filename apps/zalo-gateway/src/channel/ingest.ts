@@ -122,6 +122,11 @@ const SENT_IDS = z.object({
   cliMsgId: z.string().nullish(),
 });
 
+function iso(value: unknown): string | undefined {
+  const ms = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  return !Number.isNaN(ms) && new Date(ms).toISOString() === value ? value : undefined;
+}
+
 /** How a stored raw envelope is processed again; anything unexpected is `malformed`. */
 function replayMode(value: unknown): [RawEnvelope, Mode] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -250,11 +255,11 @@ export class Ingress {
 
   /**
    * The live path for raw entry `raw` already in the stream, `envelope` its stored payload (unknown
-   * → `schema_mismatch`), at its stored `receivedAt` (else `fallback`, else now). Like `message`.
+   * → `schema_mismatch`), at its stored ISO `receivedAt` (else `fallback`, else now). Like `message`.
    */
   replay(raw: StreamEntryRef, envelope: unknown, fallback?: string): Promise<void> {
     const [stored, mode] = replayMode(envelope);
-    const time = typeof stored.receivedAt === 'string' ? stored.receivedAt : fallback;
+    const time = iso(stored.receivedAt) ?? iso(fallback); // exact toISOString form only
     return this.enqueue(async (self, at) => {
       await this.ingest(stored, mode, time ?? at, self, raw);
       return true;
