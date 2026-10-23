@@ -22,8 +22,12 @@ const SKIPPED_DIRS = new Set([
 const EXTENSIONS = /\.(?:[cm]?[jt]sx?|css|scss|mdx?|html|json|svg|webmanifest)$/;
 const SCRIPT = /\.(?:[cm]?[jt]sx?|mdx)$/;
 const STYLE = /\.(?:css|scss)$/;
-// The only place a colour value may be written: a `--color-*` token in the theme file.
-const TOKEN_FILE = 'app/globals.css';
+// The only place a colour value may be written: a `--color-*` token in the theme file (shared with
+// tooling/brand-tokens.mjs, which reads the tokens).
+export const TOKEN_FILE = 'app/globals.css';
+// The sRGB hex copies of those tokens that `npm run gen:pwa` writes for the manifest and theme-color
+// (no CSS variables there). Generated from TOKEN_FILE and drift-tested, so its hex is not hand-written.
+export const GENERATED_COLOR_FILE = 'lib/generated/brand-colors.ts';
 const TOKEN_LINE = /^\s*--color-[\w-]+\s*:/;
 // A bare word is a raw colour only if CSS knows it as one: the 148 named colours plus the system
 // colours. Other words (`text-[larger]`, `border-[thin]`, `stroke: none`, `transparent`) are not.
@@ -101,8 +105,9 @@ export function findRawColors(webRoot) {
   const hits = [];
   let files = 0;
   for (const file of walk(webRoot)) {
-    files += 1;
     const name = relative(webRoot, file).split(sep).join('/');
+    if (name === GENERATED_COLOR_FILE) continue;
+    files += 1;
     const rules = RULES.filter((rule) => rule.files.test(name));
     readFileSync(file, 'utf8')
       .split('\n')
@@ -127,7 +132,7 @@ export function findRawColors(webRoot) {
  * @param {string | undefined} argv1
  * @param {string} moduleUrl
  */
-function isDirectRun(argv1, moduleUrl) {
+export function isDirectRun(argv1, moduleUrl) {
   if (argv1 === undefined) return false;
   const self = realpathSync(fileURLToPath(moduleUrl));
   return [argv1, `${argv1}${extname(self)}`].some((candidate) => {

@@ -14,5 +14,12 @@
       "Đặt lịch qua link",
       "Campaign tự động"
     ]
+  },
+  "offline": {
+    "title": "Mất kết nối",
+    "heading": "Bạn đang ngoại tuyến",
+    "body": "Không kết nối được tới {product}. Hãy kiểm tra Wi-Fi hoặc dữ liệu di động rồi thử lại.",
+    "note": "Tin nhắn của khách vẫn được lưu trên máy chủ và sẽ hiện lại khi có mạng.",
+    "retry": "Thử lại"
   }
 }

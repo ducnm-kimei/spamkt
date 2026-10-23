@@ -46,11 +46,12 @@ ENV NODE_ENV=production \
     PORT=3000
 # The standalone tree mirrors the repository (tracing root = repo root), so server.js sits under
 # apps/web/. Static assets are not part of it and go next to that server's .next directory.
-# apps/web/public/ does not exist yet; copy it to ./apps/web/public here once it does.
+# public/ (manifest icons, offline shell) is not part of it either and goes next to server.js.
 # Files stay owned by root: the service user can read them but not change them. Only .next/cache
 # (ISR and image optimisation) is writable by `node`.
 COPY --from=build /app/apps/web/.next/standalone ./
 COPY --from=build /app/apps/web/.next/static ./apps/web/.next/static
+COPY --from=build /app/apps/web/public ./apps/web/public
 RUN mkdir -p apps/web/.next/cache && chown node:node apps/web/.next/cache
 USER node
 WORKDIR /app/apps/web
