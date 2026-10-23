@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { pino } from 'pino';
 import { describe, expect, it } from 'vitest';
 import * as byPackageName from '@spamkt/logger';
-import * as source from './index.js';
+import * as source from './index.ts';
 import {
   buildFields,
   createLogger,
@@ -22,7 +22,7 @@ import {
   type LogFields,
   type LogSpec,
   UNMATCHED_ROUTE,
-} from './index.js';
+} from './index.ts';
 
 const PHONE = '0901234567';
 const SECRET = 'sentinel-Secret-9f3b';

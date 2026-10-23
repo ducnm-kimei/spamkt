@@ -1,6 +1,6 @@
 import { STATUS_CODES } from 'node:http';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import * as shared from './index.js';
+import * as shared from './index.ts';
 import {
   API_ERROR_CODES,
   errorCodeForStatus,
@@ -14,7 +14,7 @@ import {
   pageSchema,
   problemSchema,
   type Page,
-} from './index.js';
+} from './index.ts';
 import { z } from 'zod';
 
 // Shapes apps/api sends today (toProblem in apps/api/src/platform/errors/problem.filter.ts).
