@@ -59,10 +59,23 @@ RUN_MIGRATOR = $(COMPOSE) run --rm $(TOOLS_BUILD) migrate sh -c
 RUN_MIGRATOR_TEST = $(COMPOSE) run --rm $(TOOLS_BUILD) -e DB_NAME=$(TEST_DB) migrate sh -c
 MIGRATOR_PSQL = PGPASSWORD="$$DB_MIGRATOR_PASSWORD" psql --no-psqlrc -q -v ON_ERROR_STOP=1 \
 	  -h "$$DB_HOST" -p "$$DB_PORT" -U "$$DB_MIGRATOR_USER" -d "$$DB_NAME"
-# Owner-side SQL suites (apps/api/test/db/*.test.sql, each rolled back). A recipe variable, not a
-# sub-make, so `make test` migrates once.
+# Owner-side SQL suites (apps/api/test/db/*.test.sql, each rolled back), then the rollback catalog
+# fixtures (S1-01): the script writes one transaction per fixture, psql runs it and the same script
+# validates psql's output, failing on any missing snapshot. Owner group: spa_migrator in the migrate
+# service. Superuser group: psql as postgres inside the postgres container (as test-db does), fed
+# from a FILE the migrate service writes, never from a container's stdout (the tools entrypoint may
+# print npm output there); the checking container removes it. A recipe variable, not a sub-make, so
+# `make test` migrates once.
+CATALOG_FIXTURES := node apps/api/test/support/db-catalog-fixtures.ts
+SUPERUSER_FIXTURES_SQL := .test-tmp/catalog-fixtures-superuser.sql
 RUN_TEST_SQL = $(RUN_MIGRATOR_TEST) 'set -e; for f in apps/api/test/db/*.test.sql; do \
-	  echo "test-sql: $$f"; $(MIGRATOR_PSQL) -f "$$f"; done'
+	  echo "test-sql: $$f"; $(MIGRATOR_PSQL) -f "$$f"; done; \
+	  $(CATALOG_FIXTURES) sql owner | $(MIGRATOR_PSQL) -At | $(CATALOG_FIXTURES) check owner; \
+	  mkdir -p .test-tmp; $(CATALOG_FIXTURES) sql superuser > $(SUPERUSER_FIXTURES_SQL)' && \
+	$(COMPOSE) exec -T -u postgres postgres psql -XAtq -v ON_ERROR_STOP=1 -d $(TEST_DB) \
+	  < $(SUPERUSER_FIXTURES_SQL) \
+	  | $(COMPOSE) run --rm --no-deps -T $(TOOLS_BUILD) tools \
+	    sh -c '$(CATALOG_FIXTURES) check superuser; s=$$?; rm -rf .test-tmp; exit $$s'
 # Audit partition maintenance: SELECT audit_logs_maintenance(min_months, check_only) (migration 0005)
 # as spa_migrator, the same call production's systemd unit makes (deploy/server/systemd/). $(1): check_only.
 # Exit codes: 0 ok (an ensure that hit lock_timeout is only a warning); 2 database unreachable; 3 runway
@@ -83,7 +96,7 @@ test: test-db ## Migrate the test DB, then all tests: Vitest over test/, apps/, 
 	$(TOOLS) npm test
 	$(RUN_TEST_SQL)
 
-test-sql: test-db ## Owner-side SQL suites as spa_migrator on the test DB, rolled back (part of make test)
+test-sql: test-db ## Rolled-back SQL suites and catalog fixtures as spa_migrator, then fixtures as the postgres superuser (part of make test)
 	$(RUN_TEST_SQL)
 
 # The test database (TEST_DB) next to the dev one, provisioned exactly like it: created once by the
