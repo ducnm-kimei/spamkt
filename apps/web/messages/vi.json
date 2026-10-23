@@ -36,6 +36,7 @@
       "unsupported": "Trình duyệt này không hỗ trợ thông báo đẩy. Hãy thử Chrome, Edge, Firefox hoặc Safari bản mới.",
       "denied": "Bạn đã chặn thông báo cho trang này. Hãy cho phép lại trong cài đặt trang của trình duyệt (hoặc Cài đặt > Thông báo trên điện thoại) rồi tải lại trang."
     },
+    "needsRegistration": "Chưa có đăng ký với máy chủ trên trang này. Bấm \"Đăng ký thiết bị\" trước rồi gửi thử.",
     "existing": "Trình duyệt này đã có đăng ký nhận thông báo. Bấm \"Đăng ký thiết bị\" để gắn lại với máy chủ; trình duyệt không hỏi quyền lần nữa.",
     "registeredUntil": "Đã đăng ký với máy chủ đến {time}. Máy chủ quên đăng ký khi hết hạn hoặc khi khởi động lại; khi đó hãy đăng ký lại.",
     "actions": {

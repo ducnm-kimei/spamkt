@@ -5,14 +5,13 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import messages from '../../messages/vi.json';
 import { vapidPublicKeyFrom } from '../../lib/push-support';
+import { UUID } from '../../lib/uuid'; // the service worker's own check of the same id
 import { PushCheckClient } from './push-check-client';
 
 export const metadata: Metadata = {
   title: messages.pushCheck.title,
   robots: { index: false, follow: false },
 };
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export default async function PushCheckPage({ searchParams }: PageProps<'/push-check'>) {
   if (process.env.NODE_ENV !== 'development') notFound();

@@ -14,6 +14,7 @@ const VAPID = createECDH('prime256v1').generateKeys('base64url');
 const REGISTRATION: Registration = {
   handle: randomBytes(32).toString('base64url'),
   expiresAt: '2099-01-01T00:00:00.000Z',
+  endpoint: 'https://fcm.googleapis.com/fcm/send/demo',
 };
 
 afterEach(() => {
@@ -46,18 +47,41 @@ describe('PushCheckView', () => {
     expect(html).toContain(escaped(t.warning));
   });
 
-  it('shows no action before the browser is checked, nor when push is unavailable', () => {
+  it('shows no action before the browser is checked, nor without a VAPID key', () => {
     const checking = view({ state: { support: null, existing: false } });
     expect(checking).toContain(escaped(t.checking));
     expect(checking).not.toContain('<button');
-    const ios = view({
-      state: { support: { ok: false, reason: 'ios_needs_install' }, existing: false },
-    });
-    expect(ios).toContain(escaped(t.support.ios_needs_install));
-    expect(ios).not.toContain('<button');
     const off = view({ configured: false });
     expect(off).toContain(escaped(t.notConfigured));
     expect(off).not.toContain('<button');
+  });
+
+  it.each(['ios_needs_install', 'denied'] as const)(
+    'keeps both buttons mounted but inactive when push is unavailable (%s)',
+    (reason) => {
+      // A refused prompt turns support into 'denied' right after the tap: the pressed button must
+      // stay in the DOM so keyboard focus does not fall back to <body>.
+      const html = view({ state: { support: { ok: false, reason }, existing: false } });
+      expect(html).toContain(escaped(t.support[reason]));
+      expect(html.match(/<button[^>]*aria-disabled="true"/g)).toHaveLength(2);
+    },
+  );
+
+  it('announces that registering comes first when "send test" has no registration', () => {
+    const html = view({
+      needsRegistration: true,
+      state: { support: { ok: true }, existing: true, outcome: 'sent' },
+    });
+    expect(html).toMatch(
+      new RegExp(
+        `aria-live="polite"[^>]*>${escaped(t.needsRegistration).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}<`,
+      ),
+    );
+  });
+
+  it('hides the "notification opened" banner once the page says it should', () => {
+    expect(view({ opened: true })).toContain(escaped(t.opened));
+    expect(view({ opened: false })).not.toContain(escaped(t.opened));
   });
 
   it('keeps the test button inactive until registered, and both while pending', () => {

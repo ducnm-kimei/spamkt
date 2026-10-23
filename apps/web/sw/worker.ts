@@ -11,6 +11,7 @@ import { cleanupOutdatedCaches, matchPrecache, precacheAndRoute } from 'workbox-
 import type { PrecacheEntry } from 'workbox-precaching';
 import { registerRoute } from 'workbox-routing';
 import { CacheFirst } from 'workbox-strategies';
+import { UUID } from '../lib/uuid';
 
 // Mirrors apps/api/src/modules/push/push-payload.ts (test/service-worker.test.ts checks they agree).
 export const PUSH_PAYLOAD_VERSION = 1;
@@ -30,8 +31,6 @@ export const CLICK_PATHS = new Map<string, (id: string) => string>([
   ['diagnostic', (id) => `/push-check?id=${id}`],
 ]);
 const FALLBACK_PATH = '/';
-/** RFC 9562 UUID (versions 1–8, RFC variant), as the API generates them. */
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 // The worker globals used here: the web tsconfig has the DOM library, not ServiceWorkerGlobalScope.
 interface Extendable {

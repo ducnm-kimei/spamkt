@@ -1,12 +1,15 @@
 'use client';
 // Interactive part of /push-check (S0-11f). PushCheckView renders a given state and is what tests
-// render; PushCheckClient binds it to useDevPush. Buttons use aria-disabled rather than disabled
-// while an action runs, so keyboard focus stays on the button that was pressed.
+// render; PushCheckClient binds it to useDevPush. Once the browser is checked the buttons stay
+// mounted and use aria-disabled rather than disabled (while an action runs, or when push becomes
+// unavailable, e.g. a refused prompt), so keyboard focus stays on the button that was pressed.
 import { DISPLAY_TIME_ZONE } from '@spamkt/shared';
+import { useState } from 'react';
 import messages from '../../messages/vi.json';
 import { type DevPushState, useDevPush } from '../../lib/use-dev-push';
 
 const t = messages.pushCheck;
+const guides = [t.guide.android, t.guide.ios, t.guide.desktop];
 const time = new Intl.DateTimeFormat('vi-VN', {
   hour: '2-digit',
   minute: '2-digit',
@@ -20,8 +23,10 @@ export interface PushCheckViewProps {
   readonly state: DevPushState;
   /** The server has a VAPID public key (push is configured). */
   readonly configured: boolean;
-  /** The page was opened by tapping the test notification. */
+  /** Show that the test notification was tapped (until the next action). */
   readonly opened: boolean;
+  /** "Send test" was pressed without a registration (the tap reload, an older subscription). */
+  readonly needsRegistration?: boolean;
   readonly onRegister: () => void;
   readonly onTest: () => void;
 }
@@ -31,7 +36,8 @@ const button =
   'focus-visible:outline-brand aria-disabled:cursor-not-allowed aria-disabled:opacity-60';
 
 /** The live status line: the latest outcome, else what the page knows so far. */
-function statusText({ state, configured }: PushCheckViewProps): string {
+function statusText({ state, configured, needsRegistration }: PushCheckViewProps): string {
+  if (needsRegistration) return t.needsRegistration;
   if (state.outcome) return t.outcome[state.outcome];
   if (!configured) return t.notConfigured;
   if (!state.support) return t.checking;
@@ -44,7 +50,6 @@ export function PushCheckView(props: PushCheckViewProps) {
   const usable = configured && state.support?.ok === true;
   const busy = state.pending !== undefined;
   const expiresAt = state.registration && time.format(new Date(state.registration.expiresAt));
-  const guides = [t.guide.android, t.guide.ios, t.guide.desktop];
 
   return (
     <main className="mx-auto flex min-h-dvh max-w-2xl flex-col gap-6 px-4 py-12">
@@ -71,20 +76,20 @@ export function PushCheckView(props: PushCheckViewProps) {
         {expiresAt && (
           <p className="text-sm text-ink-muted">{t.registeredUntil.replace('{time}', expiresAt)}</p>
         )}
-        {usable && (
+        {configured && state.support && (
           <div className="flex flex-wrap gap-3">
             <button
               type="button"
-              aria-disabled={busy}
-              onClick={onRegister}
+              aria-disabled={!usable || busy}
+              onClick={usable ? onRegister : undefined}
               className={`${button} bg-brand text-brand-ink`}
             >
               {state.pending === 'register' ? t.actions.registering : t.actions.register}
             </button>
             <button
               type="button"
-              aria-disabled={busy || !state.registration}
-              onClick={onTest}
+              aria-disabled={!usable || busy || !state.registration}
+              onClick={usable ? onTest : undefined}
               className={`${button} border border-line text-ink`}
             >
               {state.pending === 'test' ? t.actions.testing : t.actions.test}
@@ -115,13 +120,23 @@ export function PushCheckView(props: PushCheckViewProps) {
 
 export function PushCheckClient({ publicKey, opened }: { publicKey?: string; opened: boolean }) {
   const { state, register, sendTest } = useDevPush(publicKey);
+  const [acted, setActed] = useState(false);
+  const [needsRegistration, setNeedsRegistration] = useState(false);
+  /** Runs synchronously in the click: register() must request permission inside the tap. */
+  const press = (action: () => void, missing = false) => {
+    if (state.pending) return;
+    setActed(true);
+    setNeedsRegistration(missing);
+    if (!missing) action();
+  };
   return (
     <PushCheckView
       state={state}
       configured={publicKey !== undefined}
-      opened={opened}
-      onRegister={register}
-      onTest={sendTest}
+      opened={opened && !acted}
+      needsRegistration={needsRegistration}
+      onRegister={() => press(register)}
+      onTest={() => press(sendTest, !state.registration)}
     />
   );
 }
