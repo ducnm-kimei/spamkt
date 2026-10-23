@@ -59,10 +59,18 @@ RUN_MIGRATOR = $(COMPOSE) run --rm $(TOOLS_BUILD) migrate sh -c
 RUN_MIGRATOR_TEST = $(COMPOSE) run --rm $(TOOLS_BUILD) -e DB_NAME=$(TEST_DB) migrate sh -c
 MIGRATOR_PSQL = PGPASSWORD="$$DB_MIGRATOR_PASSWORD" psql --no-psqlrc -q -v ON_ERROR_STOP=1 \
 	  -h "$$DB_HOST" -p "$$DB_PORT" -U "$$DB_MIGRATOR_USER" -d "$$DB_NAME"
-# Owner-side SQL suites (apps/api/test/db/*.test.sql, each rolled back). A recipe variable, not a
+# Owner-side SQL suites (apps/api/test/db/*.test.sql, each rolled back), then the rollback catalog
+# fixtures (S1-01): the script writes one transaction per fixture, psql runs it (spa_migrator in the
+# migrate service; the superuser group inside the postgres container, as test-db does) and the same
+# script validates psql's output, failing on any missing snapshot. A recipe variable, not a
 # sub-make, so `make test` migrates once.
+CATALOG_FIXTURES := node apps/api/test/support/db-catalog-fixtures.ts
 RUN_TEST_SQL = $(RUN_MIGRATOR_TEST) 'set -e; for f in apps/api/test/db/*.test.sql; do \
-	  echo "test-sql: $$f"; $(MIGRATOR_PSQL) -f "$$f"; done'
+	  echo "test-sql: $$f"; $(MIGRATOR_PSQL) -f "$$f"; done; \
+	  $(CATALOG_FIXTURES) sql owner | $(MIGRATOR_PSQL) -At | $(CATALOG_FIXTURES) check owner' && \
+	$(COMPOSE) run --rm --no-deps -T tools $(CATALOG_FIXTURES) sql superuser \
+	  | $(COMPOSE) exec -T -u postgres postgres psql -XAtq -v ON_ERROR_STOP=1 -d $(TEST_DB) \
+	  | $(COMPOSE) run --rm --no-deps -T tools $(CATALOG_FIXTURES) check superuser
 # Audit partition maintenance: SELECT audit_logs_maintenance(min_months, check_only) (migration 0005)
 # as spa_migrator, the same call production's systemd unit makes (deploy/server/systemd/). $(1): check_only.
 # Exit codes: 0 ok (an ensure that hit lock_timeout is only a warning); 2 database unreachable; 3 runway

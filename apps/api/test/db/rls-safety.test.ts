@@ -1,479 +1,97 @@
-// S0-03 RLS safety net (CLAUDE.md invariants 1 and 3). One pure validator over a catalog snapshot:
-// the live test feeds it what spa_app reads from pg_catalog of the Compose database; the negative
-// tests feed it synthetic rows for each failure mode. So a relation, grant, role membership or
-// function added later without its protections turns this suite red, without any test creating
-// real objects (no DDL, no migrator or superuser credentials).
-//
-// Policies are checked structurally: a permissive policy that applies to spa_app may only use the
-// tenant predicate `tenant_id = current_setting('app.tenant_id')::uuid` (see TENANT_SHAPE), and
-// every command spa_app holds a privilege for must be covered by one. Per-table behaviour (rows of
-// tenant B invisible from tenant A) is covered by test/isolation.
+// S0-03 / S1-01 RLS safety net (CLAUDE.md invariants 1, 3 and 8). One pure validator
+// (test/support/db-catalog-validator.ts) over one catalog snapshot (test/support/db-catalog.ts):
+// the live test feeds it what spa_app reads from pg_catalog of the Compose test database; the
+// synthetic tests below feed it rows for each failure mode; the rollback fixtures of
+// test/support/db-catalog-fixtures.ts (make test-sql) create each violation for real as
+// spa_migrator or the superuser and feed it the same snapshot. This file uses spa_app only.
 import { describe, expect, it } from 'vitest';
+import {
+  readCatalog,
+  SIGNATURE_SQL,
+  type CatalogSnapshot,
+  type DefinerRow,
+  type GrantRow,
+  type PolicyRow,
+  type RelationRow,
+  type RoleRow,
+} from '../support/db-catalog.js';
+import {
+  FUNCTION_KEY,
+  listProblems,
+  validateCatalog,
+  type ValidateOptions,
+} from '../support/db-catalog-validator.js';
+import {
+  APP_ROLE,
+  FORBIDDEN_PRIVILEGES,
+  PLATFORM_ROLE,
+  PRIVILEGE_CONTRACT,
+  RELAY_ROLE,
+  SEQUENCE_CONTRACT,
+  SHIPPED,
+  TENANT_SHAPE,
+  type Lists,
+  type Names,
+} from '../support/db-safety-contract.js';
 import { onFreshConnection } from '../support/db.js';
 
-type Names = Readonly<Record<string, string>>;
-
-/**
- * Tables WITH a tenant_id column that are exempt from the tenant RLS rules (ENABLE, FORCE, policy):
- * exact `schema.table` → reason. Never exempts ownership, privilege, role or view rules. An
- * exempt table must grant NOTHING to any role but its owner (spa_app, spa_relay, PUBLIC or any other
- * grantee, table or column level; #104): with no RLS any privilege would read or write every
- * tenant's rows, so access is through a reviewed DEFINER_FUNCTIONS entry only
- * (exempt-table-privilege).
- */
-const RLS_EXEMPT: Names = {
-  // S0-09a, owner decision 22/10 (option a), CLAUDE.md invariant 1. spa_app holds no privilege on
-  // it (so it is not in GLOBAL_TABLES either): its only access is public.lookup_tenant(text).
-  'public.tenant_domains':
-    'Global Host → tenant routing (hostname → tenant_id only), read before any tenant context exists',
-};
-
-/**
- * Relations WITHOUT a tenant_id column that spa_app may access at all (any table or column
- * privilege): exact `schema.table` → reason. A business table that forgot tenant_id is not listed
- * here, so it fails. Empty today: every relation spa_app can access has a tenant_id column.
- * drizzle.__drizzle_migrations is migrator bookkeeping that spa_app cannot access (no grant, no
- * schema USAGE), so it needs no entry; granting it would fail.
- */
-const GLOBAL_TABLES: Names = {};
-
-/**
- * SECURITY DEFINER functions in non-system schemas that spa_app may EXECUTE, or that a trigger
- * fires on a relation spa_app can write (INSERT/UPDATE/DELETE, table or column grant; a trigger
- * needs no EXECUTE from the writer): exact `schema.name(type, type)` → reason, argument TYPES only,
- * no argument names, identifiers quoted only when needed (SIGNATURE_SQL), for example
- * 'public.lookup_tenant(text)'. They run with their owner's rights, so each one is a possible way
- * around RLS and must be reviewed. A listed function owned by a superuser or BYPASSRLS role still
- * fails.
- */
-const DEFINER_FUNCTIONS: Names = {
-  // S0-09a (migration 0007): owner spa_migrator, search_path pg_catalog, static exact equality on
-  // the canonical hostname, returns only the tenant UUID or NULL; hardening asserted in
-  // test/db/tenant-domains.test.sql and test/db/tenant-resolution.test.ts.
-  'public.lookup_tenant(text)':
-    'Host → tenant UUID routing over tenant_domains only; reads no tenant business table',
-};
-
-interface Lists {
-  exempt: Names;
-  globals: Names;
-  definers: Names;
-}
-const SHIPPED: Lists = { exempt: RLS_EXEMPT, globals: GLOBAL_TABLES, definers: DEFINER_FUNCTIONS };
-
-const APP_ROLE = 'spa_app';
-const RELAY_ROLE = 'spa_relay';
-const ALL_PRIVILEGES = [
-  'SELECT',
-  'INSERT',
-  'UPDATE',
-  'DELETE',
-  'TRUNCATE',
-  'REFERENCES',
-  'TRIGGER',
-];
-const FORBIDDEN_PRIVILEGES = new Set(['TRUNCATE', 'REFERENCES', 'TRIGGER']);
-const COMMANDS = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] as const;
-type Command = (typeof COMMANDS)[number];
-
-interface RoleRow {
-  name: string;
-  superuser: boolean;
-  bypassRls: boolean;
-  createDb: boolean;
-  createRole: boolean;
-  replication: boolean;
-}
-
-interface PolicyRow {
-  name: string;
-  /** pg_policy.polcmd: '*' (ALL), 'r' (SELECT), 'a' (INSERT), 'w' (UPDATE), 'd' (DELETE). */
-  cmd: '*' | 'r' | 'a' | 'w' | 'd';
-  permissive: boolean;
-  /** Policy roles include PUBLIC or a role whose privileges spa_app has. */
-  appliesToApp: boolean;
-  using: string | null;
-  check: string | null;
-}
-
-interface RelationRow {
-  schema: string;
-  name: string;
-  /** pg_class.relkind: r table (incl. partitions), p partitioned, f foreign, v view, m matview. */
-  kind: 'r' | 'p' | 'f' | 'v' | 'm';
-  hasTenantId: boolean;
-  rls: boolean;
-  force: boolean;
-  /** Views only: reloptions has security_invoker set to true. */
-  securityInvoker: boolean;
-  policies: PolicyRow[];
-  /**
-   * Effective privileges of spa_app (directly, through PUBLIC or membership), on the table or on
-   * any of its columns (SELECT, INSERT, UPDATE, REFERENCES can be granted per column).
-   */
-  appPrivileges: string[];
-  /** Effective privileges of spa_relay, table or column level, like appPrivileges. */
-  relayPrivileges: string[];
-  /** Privileges granted to PUBLIC itself (ACL grantee 0), on the table or on any column. */
-  publicPrivileges: string[];
-  /**
-   * `role-PRIVILEGE` of every other ACL grantee (table or column level): not the owner, PUBLIC,
-   * spa_app or spa_relay (those three are the fields above).
-   */
-  otherGrants: string[];
-}
-
-interface DefinerRow {
-  /** `schema.name(type, type)`, see SIGNATURE_SQL. */
-  signature: string;
-  /** The owner is a superuser or has BYPASSRLS. */
-  ownerElevated: boolean;
-  /** spa_app has EXECUTE on it. */
-  executable: boolean;
-  /** Relations spa_app can write (INSERT/UPDATE/DELETE) that have a trigger calling it. */
-  triggerOn: string[];
-}
-
-interface CatalogSnapshot {
-  currentUser: string;
-  role: RoleRow | null;
-  /** Every role spa_app is a member of (pg_auth_members, recursively, any INHERIT/SET option). */
-  memberOf: RoleRow[];
-  /** CREATE / TEMPORARY that spa_app holds on the current database. */
-  databasePrivileges: string[];
-  /** Non-system relations of kinds r, p, f, v, m, with or without tenant_id or privileges. */
-  relations: RelationRow[];
-  /** Every SECURITY DEFINER function in non-system schemas, with how spa_app reaches it. */
-  definerFunctions: DefinerRow[];
-  /** Every object spa_app owns (pg_shdepend), in any schema, including system ones. */
-  appOwned: string[];
-  /** Objects, in any schema, owned by another role spa_app is a member of. */
-  ownedByAppRoles: string[];
-  /** Schemas where spa_app has CREATE. */
-  appCreateSchemas: string[];
-}
-
-// The tenant predicate as pg_get_expr deparses it, tolerant only of cosmetic differences: parens,
-// an optional pg_catalog. qualifier, an optional ::text on the literal, operand order. Anything
-// else fails: `... OR true`, `IS NOT NULL`, another setting or column, evil.current_setting, and
-// the missing_ok form (it returns NULL, an empty result instead of an error, which invariant 1
-// forbids). The live test also accepts the exact deparse of public.tenants.tenant_isolation after
-// checking that one against this shape, so a cosmetic deparse change in a PostgreSQL upgrade fails
-// a single, clear assertion instead of every table.
-const SETTING = String.raw`\(*(?:pg_catalog\.)?current_setting\('app\.tenant_id'(?:::text)?\)\)*::uuid`;
-const TENANT_SHAPE = new RegExp(
-  String.raw`^\(*(?:tenant_id = ${SETTING}|${SETTING} = tenant_id)\)*$`,
-);
-const normalize = (expr: string) => expr.replace(/\s+/g, ' ').trim();
-const matchesShape = (expr: string | null) => expr !== null && TENANT_SHAPE.test(normalize(expr));
-
-const POLICY_COMMANDS: Record<PolicyRow['cmd'], readonly Command[]> = {
-  '*': COMMANDS,
-  r: ['SELECT'],
-  a: ['INSERT'],
-  w: ['UPDATE'],
-  d: ['DELETE'],
-};
-
-function mapProblems(name: string, map: Names, key: RegExp): string[] {
-  return Object.entries(map)
-    .filter(([entry, reason]) => !key.test(entry) || reason.trim() === '')
-    .map(([entry]) => `bad-${name}: ${entry}`);
-}
-const RELATION_KEY = /^[^.\s]+\.[^.\s]+$/;
-const FUNCTION_KEY = /^[^.\s]+\.[^.\s(]+\(.*\)$/;
-const listProblems = (lists: Lists) => [
-  ...mapProblems('exemption', lists.exempt, RELATION_KEY),
-  ...mapProblems('global-table', lists.globals, RELATION_KEY),
-  ...mapProblems('definer-function', lists.definers, FUNCTION_KEY),
-];
-
-function roleProblems(role: RoleRow): string[] {
-  const flags = [
-    ['superuser', role.superuser],
-    ['bypassrls', role.bypassRls],
-    ['createdb', role.createDb],
-    ['createrole', role.createRole],
-    ['replication', role.replication],
-  ] as const;
-  return flags.filter(([, on]) => on).map(([flag]) => `role-${flag}: ${role.name}`);
-}
-
-const VIEW_KINDS = new Set(['v', 'm']);
-
-/**
- * Every safety violation in the snapshot as `category: subject`; empty means safe. `accepted` are
- * exact predicate strings accepted besides TENANT_SHAPE (the live reference deparse).
- */
-function validateCatalog(
-  snapshot: CatalogSnapshot,
-  partial: Partial<Lists> = {},
-  accepted: ReadonlySet<string> = new Set(),
-): string[] {
-  const lists: Lists = { exempt: {}, globals: {}, definers: {}, ...partial };
-  const { exempt, globals, definers } = lists;
-  const isTenant = (e: string | null) => e !== null && (accepted.has(e) || matchesShape(e));
-  const out = listProblems(lists);
-
-  const { role } = snapshot;
-  if (!role) out.push(`role-missing: ${APP_ROLE}`);
-  else {
-    if (snapshot.currentUser !== role.name)
-      out.push(`not-connected-as-app: ${snapshot.currentUser}`);
-    out.push(...roleProblems(role));
-  }
-  // Any membership is refused, like 010-roles.sh: even NOINHERIT / SET-only grants other rights.
-  for (const member of snapshot.memberOf) {
-    out.push(`role-membership: ${member.name}`);
-    if (member.name.startsWith('pg_')) out.push(`role-member-of-predefined: ${member.name}`);
-    out.push(...roleProblems(member));
-  }
-  out.push(...snapshot.databasePrivileges.map((p) => `app-database-privilege-${p}: current`));
-  out.push(...snapshot.appOwned.map((object) => `app-owns: ${object}`));
-  out.push(...snapshot.ownedByAppRoles.map((object) => `app-member-of-owner: ${object}`));
-  out.push(...snapshot.appCreateSchemas.map((schema) => `app-create-schema: ${schema}`));
-
-  // Reachable: callable by spa_app, or fired by a trigger on one of spa_app's writes.
-  const reachable = snapshot.definerFunctions.filter((f) => f.executable || f.triggerOn.length > 0);
-  const signatures = new Set(reachable.map((f) => f.signature));
-  for (const f of reachable) {
-    if (!Object.hasOwn(definers, f.signature))
-      out.push(`unlisted-security-definer: ${f.signature}`);
-    if (f.ownerElevated) out.push(`security-definer-elevated-owner: ${f.signature}`);
-  }
-  for (const key of Object.keys(definers)) {
-    if (!signatures.has(key)) out.push(`stale-definer-function: ${key}`);
-  }
-
-  const ids = new Map(snapshot.relations.map((r) => [`${r.schema}.${r.name}`, r]));
-  for (const key of Object.keys(exempt)) {
-    const r = ids.get(key);
-    if (!r?.hasTenantId || VIEW_KINDS.has(r.kind)) out.push(`stale-exemption: ${key}`);
-  }
-  for (const key of Object.keys(globals)) {
-    if (ids.get(key)?.hasTenantId !== false) out.push(`stale-global-table: ${key}`);
-  }
-
-  for (const [id, r] of ids) {
-    const access = r.appPrivileges.length > 0;
-    for (const p of r.appPrivileges.filter((p) => FORBIDDEN_PRIVILEGES.has(p))) {
-      out.push(`app-privilege-${p}: ${id}`);
-    }
-    if (access && !r.hasTenantId && !Object.hasOwn(globals, id)) out.push(`unlisted-global: ${id}`);
-    // A view runs with its owner's rights unless security_invoker: the owner (table owner) is not
-    // subject to non-FORCE RLS, and a matview is a copy that has no RLS at all.
-    if (access && r.kind === 'v' && !r.securityInvoker)
-      out.push(`view-not-security-invoker: ${id}`);
-    if (access && r.kind === 'm' && r.hasTenantId) out.push(`matview-with-tenant-data: ${id}`);
-    if (r.hasTenantId && Object.hasOwn(exempt, id)) {
-      const holders = [
-        [APP_ROLE, r.appPrivileges],
-        [RELAY_ROLE, r.relayPrivileges],
-        ['PUBLIC', r.publicPrivileges],
-      ] as const;
-      for (const [who, privileges] of holders) {
-        for (const p of privileges) out.push(`exempt-table-privilege-${who}-${p}: ${id}`);
-      }
-      for (const grant of r.otherGrants) out.push(`exempt-table-privilege-${grant}: ${id}`);
-    }
-    if (!r.hasTenantId || VIEW_KINDS.has(r.kind) || Object.hasOwn(exempt, id)) continue;
-
-    if (!r.rls) out.push(`rls-disabled: ${id}`);
-    if (!r.force) out.push(`rls-not-forced: ${id}`);
-    // Permissive policies are OR-ed: one with any expression other than the tenant predicate
-    // opens the table. A NULL expression grants nothing (PostgreSQL treats a missing USING of a
-    // SELECT/DELETE policy and a missing WITH CHECK of an INSERT policy as deny), except that a
-    // missing WITH CHECK of an ALL or UPDATE policy falls back to its USING.
-    const permissive = r.policies.filter((p) => p.appliesToApp && p.permissive);
-    for (const p of permissive) {
-      if ([p.using, p.check].some((e) => e !== null && !isTenant(e))) {
-        out.push(`non-tenant-permissive-policy: ${id}.${p.name}`);
-      }
-    }
-    if (permissive.length === 0) {
-      out.push(`no-policy: ${id}`);
-      continue;
-    }
-    const covers = (p: PolicyRow, command: Command): boolean => {
-      const check = p.check ?? (p.cmd === '*' || p.cmd === 'w' ? p.using : null);
-      return (
-        POLICY_COMMANDS[p.cmd].includes(command) &&
-        (command === 'INSERT' || isTenant(p.using)) &&
-        (command === 'SELECT' || command === 'DELETE' || isTenant(check))
-      );
-    };
-    // Commands spa_app has no privilege for are denied before RLS and need no policy.
-    for (const command of COMMANDS) {
-      if (r.appPrivileges.includes(command) && !permissive.some((p) => covers(p, command))) {
-        out.push(`no-tenant-policy-${command}: ${id}`);
-      }
-    }
-  }
-  return out;
-}
-
-// Reserved PostgreSQL namespaces: catalogs, information_schema, pg_toast, pg_temp_N, ...
-const NON_SYSTEM = `n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'`;
-const ROLE_COLUMNS = `r.rolname AS name, r.rolsuper AS superuser, r.rolbypassrls AS "bypassRls",
-  r.rolcreatedb AS "createDb", r.rolcreaterole AS "createRole", r.rolreplication AS replication`;
-const APP = `app AS (SELECT oid FROM pg_roles WHERE rolname = $1)`;
-// Effective table- or column-level privileges of role oid `who` on pg_class c, from $2.
-const PRIVILEGES_OF = (who: string) => `ARRAY(SELECT p FROM unnest($2::text[]) AS p
-  WHERE has_table_privilege(${who}, c.oid, p)
-     OR (p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
-         AND has_any_column_privilege(${who}, c.oid, p)))`;
-// The DEFINER_FUNCTIONS key of pg_proc p in pg_namespace n: argument types only (not
-// pg_get_function_identity_arguments, which includes argument names).
-const SIGNATURE_SQL = `format('%I.%I(%s)', n.nspname, p.proname, oidvectortypes(p.proargtypes))`;
-
-async function readCatalog(): Promise<CatalogSnapshot> {
-  return onFreshConnection(async (query) => {
-    const [who] = await query('SELECT current_user AS name');
-    const [role] = await query(`SELECT ${ROLE_COLUMNS} FROM pg_roles r WHERE r.rolname = $1`, [
-      APP_ROLE,
-    ]);
-    // Every pg_auth_members row, whatever its INHERIT / SET options, like 010-roles.sh.
-    const memberOf = await query(
-      `WITH RECURSIVE ${APP}, m(oid) AS (
-         SELECT a.roleid FROM pg_auth_members a, app WHERE a.member = app.oid
-         UNION SELECT a.roleid FROM pg_auth_members a JOIN m ON a.member = m.oid)
-       SELECT ${ROLE_COLUMNS} FROM pg_roles r JOIN m ON r.oid = m.oid ORDER BY 1`,
-      [APP_ROLE],
-    );
-    const [db] = await query(
-      `WITH ${APP} SELECT ARRAY(SELECT p FROM unnest('{CREATE,TEMPORARY}'::text[]) AS p
-         WHERE has_database_privilege(app.oid, current_database(), p)) AS privileges FROM app`,
-      [APP_ROLE],
-    );
-    // pg_class directly (not information_schema, which hides relations without privileges), every
-    // non-system schema; partitions are kind r.
-    const relations = await query(
-      `WITH ${APP}
-       SELECT n.nspname AS schema, c.relname AS name, c.relkind AS kind, c.relrowsecurity AS rls,
-              c.relforcerowsecurity AS force,
-              EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid
-                        AND a.attname = 'tenant_id' AND a.attnum > 0 AND NOT a.attisdropped)
-                AS "hasTenantId",
-              EXISTS (SELECT 1 FROM unnest(c.reloptions) AS o
-                       WHERE o ~* '^security_invoker=(t|tr|tru|true|y|ye|yes|on|1)$')
-                AS "securityInvoker",
-              ${PRIVILEGES_OF('app.oid')} AS "appPrivileges",
-              coalesce(${PRIVILEGES_OF('relay.oid')}, '{}') AS "relayPrivileges",
-              ARRAY(SELECT DISTINCT a.privilege_type FROM (
-                      SELECT (aclexplode(c.relacl)).*
-                      UNION ALL SELECT (aclexplode(att.attacl)).* FROM pg_attribute att
-                       WHERE att.attrelid = c.oid AND att.attacl IS NOT NULL) a
-                     WHERE a.grantee = 0 ORDER BY 1) AS "publicPrivileges",
-              ARRAY(SELECT DISTINCT pg_get_userbyid(a.grantee) || '-' || a.privilege_type FROM (
-                      SELECT (aclexplode(c.relacl)).*
-                      UNION ALL SELECT (aclexplode(att.attacl)).* FROM pg_attribute att
-                       WHERE att.attrelid = c.oid AND att.attacl IS NOT NULL) a
-                     WHERE a.grantee NOT IN (0, c.relowner, app.oid)
-                       AND a.grantee IS DISTINCT FROM relay.oid ORDER BY 1) AS "otherGrants",
-              coalesce((SELECT json_agg(json_build_object(
-                          'name', pol.polname,
-                          'cmd', pol.polcmd,
-                          'permissive', pol.polpermissive,
-                          'appliesToApp', '{0}'::oid[] && pol.polroles OR EXISTS (
-                             SELECT 1 FROM unnest(pol.polroles) AS pr(oid)
-                              WHERE pr.oid <> 0 AND pg_has_role(app.oid, pr.oid, 'USAGE')),
-                          'using', pg_get_expr(pol.polqual, pol.polrelid),
-                          'check', pg_get_expr(pol.polwithcheck, pol.polrelid)) ORDER BY pol.polname)
-                          FROM pg_policy pol WHERE pol.polrelid = c.oid), '[]') AS policies
-         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, app
-         LEFT JOIN pg_roles relay ON relay.rolname = $3
-        WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm') AND ${NON_SYSTEM}
-        ORDER BY 1, 2`,
-      [APP_ROLE, ALL_PRIVILEGES, RELAY_ROLE],
-    );
-    // Every definer function, EXECUTE or not: a trigger fires it on spa_app's writes regardless.
-    const definerFunctions = await query(
-      `WITH ${APP}
-       SELECT ${SIGNATURE_SQL} AS signature,
-              (o.rolsuper OR o.rolbypassrls) AS "ownerElevated",
-              has_function_privilege(app.oid, p.oid, 'EXECUTE') AS executable,
-              ARRAY(SELECT DISTINCT t.tgrelid::regclass::text FROM pg_trigger t
-                     WHERE t.tgfoid = p.oid AND EXISTS (
-                       SELECT 1 FROM unnest('{INSERT,UPDATE,DELETE}'::text[]) AS w
-                        WHERE has_table_privilege(app.oid, t.tgrelid, w)
-                           OR (w <> 'DELETE' AND has_any_column_privilege(app.oid, t.tgrelid, w)))
-                     ORDER BY 1) AS "triggerOn"
-         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-         JOIN pg_roles o ON o.oid = p.proowner, app
-        WHERE p.prosecdef AND ${NON_SYSTEM}
-        ORDER BY 1`,
-      [APP_ROLE],
-    );
-    const owned = await query(
-      `WITH ${APP} SELECT pg_describe_object(d.classid, d.objid, d.objsubid) AS object
-         FROM pg_shdepend d, app
-        WHERE d.refclassid = 'pg_authid'::regclass AND d.refobjid = app.oid AND d.deptype = 'o'
-          AND d.dbid IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()))
-        ORDER BY 1`,
-      [APP_ROLE],
-    );
-    // Membership in an owner role gives its rights (DDL, ALTER ... DISABLE RLS) without owning.
-    const ownedByAppRoles = await query(
-      `WITH ${APP}, objects(object, owner) AS (
-         SELECT 'relation ' || c.oid::regclass::text, c.relowner FROM pg_class c
-         UNION ALL SELECT 'schema ' || n.nspname, n.nspowner FROM pg_namespace n
-         UNION ALL SELECT 'function ' || p.oid::regprocedure::text, p.proowner FROM pg_proc p)
-       SELECT o.object || ' (owner ' || pg_get_userbyid(o.owner) || ')' AS object FROM objects o, app
-        WHERE o.owner <> app.oid AND pg_has_role(app.oid, o.owner, 'MEMBER') ORDER BY 1`,
-      [APP_ROLE],
-    );
-    const create = await query(
-      `WITH ${APP} SELECT n.nspname AS schema FROM pg_namespace n, app
-        WHERE has_schema_privilege(app.oid, n.oid, 'CREATE') ORDER BY 1`,
-      [APP_ROLE],
-    );
-    return {
-      currentUser: String(who!.name),
-      role: (role as RoleRow | undefined) ?? null,
-      memberOf: memberOf as unknown as RoleRow[],
-      databasePrivileges: (db?.privileges as string[] | undefined) ?? [],
-      relations: relations as unknown as RelationRow[],
-      definerFunctions: definerFunctions as unknown as DefinerRow[],
-      appOwned: owned.map((row) => String(row.object)),
-      ownedByAppRoles: ownedByAppRoles.map((row) => String(row.object)),
-      appCreateSchemas: create.map((row) => String(row.schema)),
-    };
-  });
-}
+const sorted = (list: string[]) => [...list].sort();
 
 describe('RLS safety net: live catalog', () => {
-  it('spa_app is safe and every relation in every schema is protected', async () => {
-    const snapshot = await readCatalog();
+  it('runtime roles are safe and every relation in every schema is protected', async () => {
+    const snapshot = await readCatalog((text) => onFreshConnection((query) => query(text)));
     // Guard against an empty or wrongly filtered scan passing silently.
     const byId = new Map(snapshot.relations.map((r) => [`${r.schema}.${r.name}`, r]));
-    expect(byId.get('public.tenants')).toMatchObject({ hasTenantId: true, rls: true, force: true });
-    expect(byId.get('public.branches')).toMatchObject({
-      hasTenantId: true,
-      rls: true,
-      force: true,
-    });
+    for (const id of ['public.tenants', 'public.branches']) {
+      expect(byId.get(id)).toMatchObject({
+        hasTenantId: true,
+        tenantIdType: 'uuid',
+        tenantIdNotNull: true,
+        rls: true,
+        force: true,
+      });
+    }
     // Seen although spa_app has no grant or schema USAGE there: the scan is not limited by
-    // privileges or schema (if spa_app ever gets access, the validator reports unlisted-global).
+    // privileges or schema.
     expect(byId.get('drizzle.__drizzle_migrations')).toMatchObject({ hasTenantId: false });
+    expect(snapshot.sequences.map((s) => s.id)).toContain('drizzle.__drizzle_migrations_id_seq');
     expect(snapshot.currentUser).toBe(APP_ROLE);
-    // The one RLS exemption (S0-09a): no RLS, and no privilege at all for spa_app; reached only
+    expect(snapshot.roles.map((r) => r.name)).toEqual([APP_ROLE, RELAY_ROLE]);
+    // The one RLS exemption (S0-09a): no RLS, and no privilege at all for anyone; reached only
     // through the listed definer function, owned by an ordinary role and executable by spa_app.
     expect(byId.get('public.tenant_domains')).toMatchObject({
       hasTenantId: true,
+      tenantIdType: 'uuid',
       rls: false,
-      appPrivileges: [],
-      relayPrivileges: [],
+      grants: [],
       publicPrivileges: [],
       otherGrants: [],
     });
-    // The scan does see spa_relay's privileges (it exists in every stack: S0-08).
-    expect(byId.get('public.outbox_events')?.relayPrivileges).toContain('SELECT');
+    // Relay privileges are read for spa_relay explicitly, not for the connected role.
+    expect(byId.get('public.outbox_events')?.grants).toContainEqual({
+      role: RELAY_ROLE,
+      privilege: 'UPDATE',
+      column: 'published_at',
+      grantable: false,
+    });
     expect(snapshot.definerFunctions).toContainEqual({
       signature: 'public.lookup_tenant(text)',
       ownerElevated: false,
-      executable: true,
+      executableBy: [APP_ROLE],
       triggerOn: [],
     });
+    // Audit partitions are linked to their parent (trigger reachability).
+    expect(snapshot.partitions.map((p) => p.parent)).toContain('public.audit_logs');
+    // The only default ACL is 010-roles.sh revoking EXECUTE on functions from PUBLIC.
+    expect(snapshot.defaultAcls).toEqual([
+      {
+        role: 'spa_migrator',
+        schema: null,
+        type: 'f',
+        grantee: 'spa_migrator',
+        privilege: 'EXECUTE',
+      },
+    ]);
 
     // The reference policy: if a PostgreSQL upgrade deparses it differently, only this fails;
     // update TENANT_SHAPE after checking the new form.
@@ -484,7 +102,15 @@ describe('RLS safety net: live catalog', () => {
     expect(reference?.check, 'deparsed tenant_isolation WITH CHECK').toMatch(TENANT_SHAPE);
     const accepted = new Set([reference!.using!, reference!.check!]);
 
-    expect(validateCatalog(snapshot, SHIPPED, accepted)).toEqual([]);
+    expect(
+      validateCatalog(snapshot, {
+        lists: SHIPPED,
+        contract: PRIVILEGE_CONTRACT,
+        sequences: SEQUENCE_CONTRACT,
+        accepted,
+        connectedAs: APP_ROLE,
+      }),
+    ).toEqual([]);
   });
 });
 
@@ -511,14 +137,22 @@ describe('RLS safety net: DEFINER_FUNCTIONS key form', () => {
 
 const TENANT_EXPR = "(tenant_id = (current_setting('app.tenant_id'::text))::uuid)";
 const CRUD = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
-const ROLE: RoleRow = {
-  name: APP_ROLE,
+const grants = (role: string, privileges: string[], column: string | null = null): GrantRow[] =>
+  privileges.map((privilege) => ({ role, privilege, column, grantable: false }));
+const role = (name: string, over: Partial<RoleRow> = {}): RoleRow => ({
+  name,
   superuser: false,
   bypassRls: false,
   createDb: false,
   createRole: false,
   replication: false,
-};
+  memberOf: [],
+  databasePrivileges: [],
+  owned: [],
+  ownedByMemberships: [],
+  createSchemas: [],
+  ...over,
+});
 const ROLE_FLAGS = ['superuser', 'bypassRls', 'createDb', 'createRole', 'replication'] as const;
 const tenantPolicy = (over: Partial<PolicyRow> = {}): PolicyRow => ({
   name: 'tenant_isolation',
@@ -529,43 +163,57 @@ const tenantPolicy = (over: Partial<PolicyRow> = {}): PolicyRow => ({
   check: TENANT_EXPR,
   ...over,
 });
-const relation = (over: Partial<RelationRow> = {}): RelationRow => ({
+type RelationInput = Partial<RelationRow> & { app?: string[]; relay?: string[] };
+const relation = ({ app = CRUD, relay = [], ...over }: RelationInput = {}): RelationRow => ({
   schema: 'public',
   name: 'tenants',
   kind: 'r',
   hasTenantId: true,
+  tenantIdType: 'uuid',
+  tenantIdNotNull: true,
   rls: true,
   force: true,
   securityInvoker: false,
   policies: [tenantPolicy()],
-  appPrivileges: CRUD,
-  relayPrivileges: [],
+  grants: [...grants(APP_ROLE, app), ...grants(RELAY_ROLE, relay)],
   publicPrivileges: [],
   otherGrants: [],
   ...over,
 });
 const safeSnapshot = (extra: RelationRow[] = []): CatalogSnapshot => ({
   currentUser: APP_ROLE,
-  role: ROLE,
-  memberOf: [],
-  databasePrivileges: [],
+  roles: [role(APP_ROLE), role(RELAY_ROLE)],
   relations: [relation(), relation({ name: 'branches' }), ...extra],
+  sequences: [],
   definerFunctions: [],
-  appOwned: [],
-  ownedByAppRoles: [],
-  appCreateSchemas: [],
+  partitions: [],
+  cascades: [],
+  tenantSettings: [],
+  functionTenantSettings: [],
+  defaultAcls: [],
 });
+const check = (snapshot: CatalogSnapshot, options: ValidateOptions = {}) =>
+  validateCatalog(snapshot, options);
 // A new relation in a non-public schema, so a public-only scan could not have caught it.
-const newRel = (over: Partial<RelationRow> = {}) =>
+const newRel = (over: RelationInput = {}) =>
   relation({ schema: 'crm', name: 'customers', ...over });
-const globalRel = (over: Partial<RelationRow> = {}) =>
-  newRel({ hasTenantId: false, rls: false, force: false, policies: [], ...over });
+const globalRel = (over: RelationInput = {}) =>
+  newRel({
+    hasTenantId: false,
+    tenantIdType: null,
+    tenantIdNotNull: false,
+    rls: false,
+    force: false,
+    policies: [],
+    ...over,
+  });
 const policies = (...list: PolicyRow[]) => newRel({ policies: list });
 const missing = (...commands: string[]) =>
   commands.map((c) => `no-tenant-policy-${c}: crm.customers`);
 const ALL_MISSING = missing('SELECT', 'INSERT', 'UPDATE', 'DELETE');
 const nonTenant = (name = 'tenant_isolation') =>
   `non-tenant-permissive-policy: crm.customers.${name}`;
+const notExplicit = (name = 'tenant_isolation') => `policy-not-explicit: crm.customers.${name}`;
 const selectPolicy = tenantPolicy({ name: 's', cmd: 'r', check: null });
 const insertPolicy = tenantPolicy({ name: 'i', cmd: 'a', using: null });
 
@@ -593,7 +241,7 @@ describe('RLS safety net: validator', () => {
     },
     {
       name: 'plain CREATE TABLE, even without any grant',
-      row: newRel({ rls: false, force: false, policies: [], appPrivileges: [] }),
+      row: newRel({ rls: false, force: false, policies: [], app: [] }),
       expected: [
         'rls-disabled: crm.customers',
         'rls-not-forced: crm.customers',
@@ -620,7 +268,7 @@ describe('RLS safety net: validator', () => {
       name: 'INSERT policy without WITH CHECK (denies, does not cover)',
       row: newRel({
         policies: [selectPolicy, tenantPolicy({ name: 'i', cmd: 'a', using: null, check: null })],
-        appPrivileges: ['SELECT', 'INSERT'],
+        app: ['SELECT', 'INSERT'],
       }),
       expected: missing('INSERT'),
     },
@@ -628,6 +276,29 @@ describe('RLS safety net: validator', () => {
       name: 'per-command policies without DELETE',
       row: policies(selectPolicy, insertPolicy, tenantPolicy({ name: 'u', cmd: 'w' })),
       expected: missing('DELETE'),
+    },
+    {
+      name: 'ALL policy with USING only (no reliance on the WITH CHECK fallback)',
+      row: policies(tenantPolicy({ check: null })),
+      expected: [notExplicit(), ...missing('INSERT', 'UPDATE')],
+    },
+    {
+      name: 'UPDATE policy with USING only',
+      row: policies(
+        selectPolicy,
+        insertPolicy,
+        tenantPolicy({ name: 'u', cmd: 'w', check: null }),
+        tenantPolicy({ name: 'd', cmd: 'd', check: null }),
+      ),
+      expected: [notExplicit('u'), ...missing('UPDATE')],
+    },
+    {
+      name: 'USING and WITH CHECK split over two ALL policies',
+      row: policies(
+        tenantPolicy({ name: 'p_read', check: null }),
+        tenantPolicy({ name: 'p_write', using: null }),
+      ),
+      expected: [notExplicit('p_read'), notExplicit('p_write'), ...missing('UPDATE')],
     },
     ...[
       "((tenant_id = (current_setting('app.tenant_id'::text))::uuid) OR true)",
@@ -657,20 +328,50 @@ describe('RLS safety net: validator', () => {
       row: policies(tenantPolicy({ check: 'true' })),
       expected: [nonTenant(), ...missing('INSERT', 'UPDATE')],
     },
+    {
+      name: 'tenant_id of another type',
+      row: newRel({ tenantIdType: 'text' }),
+      expected: ['tenant-id-not-uuid: crm.customers'],
+    },
+    {
+      name: 'nullable tenant_id',
+      row: newRel({ tenantIdNotNull: false }),
+      expected: ['tenant-id-nullable: crm.customers'],
+    },
+    {
+      name: 'nullable tenant_id on a partition nobody can access',
+      row: newRel({ name: 'customers_p1', tenantIdNotNull: false, app: [] }),
+      expected: ['tenant-id-nullable: crm.customers_p1'],
+    },
+    {
+      name: 'foreign table with tenant_id',
+      row: newRel({ kind: 'f', rls: false, force: false, policies: [], app: [] }),
+      expected: [
+        'foreign-table-with-tenant-id: crm.customers',
+        'no-policy: crm.customers',
+        'rls-disabled: crm.customers',
+        'rls-not-forced: crm.customers',
+      ],
+    },
     ...[...FORBIDDEN_PRIVILEGES].map((privilege) => ({
-      name: `${privilege} (table or column) on a listed global table`,
-      row: globalRel({ name: 'settings', appPrivileges: ['SELECT', privilege] }),
-      expected: [`app-privilege-${privilege}: crm.settings`],
+      name: `${privilege} on a listed global table`,
+      row: globalRel({ name: 'settings', app: ['SELECT', privilege] }),
+      expected: [`forbidden-privilege-spa_app-${privilege}: crm.settings`],
       globals: { 'crm.settings': 'global settings' },
     })),
     {
       name: 'business table without tenant_id that spa_app can read (table or column grant)',
-      row: globalRel({ appPrivileges: ['SELECT'] }),
+      row: globalRel({ app: ['SELECT'] }),
+      expected: ['unlisted-global: crm.customers'],
+    },
+    {
+      name: 'business table without tenant_id that only spa_relay can read',
+      row: globalRel({ app: [], relay: ['SELECT'] }),
       expected: ['unlisted-global: crm.customers'],
     },
     {
       name: 'view without security_invoker',
-      row: globalRel({ kind: 'v', name: 'v', appPrivileges: ['SELECT'] }),
+      row: globalRel({ kind: 'v', name: 'v', app: ['SELECT'] }),
       expected: ['view-not-security-invoker: crm.v'],
       globals: { 'crm.v': 'reporting view' },
     },
@@ -682,7 +383,7 @@ describe('RLS safety net: validator', () => {
         rls: false,
         force: false,
         policies: [],
-        appPrivileges: ['SELECT'],
+        app: ['SELECT'],
       }),
       expected: ['view-not-security-invoker: crm.v'],
     },
@@ -694,44 +395,33 @@ describe('RLS safety net: validator', () => {
         rls: false,
         force: false,
         policies: [],
-        appPrivileges: ['SELECT'],
+        app: ['SELECT'],
       }),
       expected: ['matview-with-tenant-data: crm.mv'],
     },
     {
       name: 'matview without tenant_id, not listed',
-      row: globalRel({ kind: 'm', name: 'mv', appPrivileges: ['SELECT'] }),
+      row: globalRel({ kind: 'm', name: 'mv', app: ['SELECT'] }),
       expected: ['unlisted-global: crm.mv'],
     },
-  ])('fails: $name', ({ row, expected, globals = {} }) => {
-    expect(validateCatalog(safeSnapshot([row]), { globals })).toEqual(expected);
+  ])('fails: $name', ({ row, expected = [], globals = {} }) => {
+    expect(check(safeSnapshot([row]), { lists: { globals } })).toEqual(sorted(expected));
   });
 
   it.each<RelationCase>([
     { name: 'valid tenant table in a non-public schema', row: newRel() },
     {
-      name: 'ALL policy with USING only (WITH CHECK falls back)',
-      row: policies(tenantPolicy({ check: null })),
-    },
-    {
-      name: 'USING and WITH CHECK on two ALL policies',
-      row: policies(
-        tenantPolicy({ name: 'p_read', check: null }),
-        tenantPolicy({ name: 'p_write', using: null }),
-      ),
-    },
-    {
       name: 'append-only table: SELECT + INSERT granted, SELECT + INSERT policies',
-      row: newRel({ policies: [selectPolicy, insertPolicy], appPrivileges: ['SELECT', 'INSERT'] }),
+      row: newRel({ policies: [selectPolicy, insertPolicy], app: ['SELECT', 'INSERT'] }),
     },
     {
       name: 'tenant table spa_app has no privilege on, with a policy',
-      row: newRel({ policies: [selectPolicy], appPrivileges: [] }),
+      row: newRel({ policies: [selectPolicy], app: [] }),
     },
-    { name: 'global table spa_app cannot access, unlisted', row: globalRel({ appPrivileges: [] }) },
+    { name: 'global table no runtime role can access, unlisted', row: globalRel({ app: [] }) },
     {
       name: 'listed global table',
-      row: globalRel({ name: 'settings', appPrivileges: ['SELECT'] }),
+      row: globalRel({ name: 'settings', app: ['SELECT'] }),
       globals: { 'crm.settings': 'global settings' },
     },
     ...[
@@ -760,10 +450,17 @@ describe('RLS safety net: validator', () => {
       ),
     },
     {
-      name: 'policy for an unrelated role ignoring the tenant',
+      name: 'policy for an unrelated role ignoring the tenant (the relay policies)',
       row: policies(
         tenantPolicy(),
-        tenantPolicy({ name: 'other', appliesToApp: false, using: 'true' }),
+        tenantPolicy({
+          name: 'relay_read',
+          cmd: 'r',
+          appliesToApp: false,
+          using: 'true',
+          check: null,
+        }),
+        tenantPolicy({ name: 'other', appliesToApp: false, using: 'true', check: null }),
       ),
     },
     {
@@ -775,21 +472,181 @@ describe('RLS safety net: validator', () => {
         force: false,
         policies: [],
         securityInvoker: true,
+        tenantIdNotNull: false,
       }),
     },
     {
       name: 'matview spa_app cannot access',
-      row: newRel({ kind: 'm', name: 'mv', appPrivileges: [] }),
+      row: newRel({ kind: 'm', name: 'mv', app: [] }),
     },
   ])('passes: $name', ({ row, globals = {} }) => {
-    expect(validateCatalog(safeSnapshot([row]), { globals })).toEqual([]);
+    expect(check(safeSnapshot([row]), { lists: { globals } })).toEqual([]);
   });
 
   it('accepts the exact live reference deparse, and only that, besides TENANT_SHAPE', () => {
     const upgraded = "(tenant_id = CAST(current_setting('app.tenant_id') AS uuid))";
     const row = policies(tenantPolicy({ using: upgraded, check: upgraded }));
-    expect(validateCatalog(safeSnapshot([row]), {}, new Set([upgraded]))).toEqual([]);
-    expect(validateCatalog(safeSnapshot([row]))).toEqual([nonTenant(), ...ALL_MISSING]);
+    expect(check(safeSnapshot([row]), { accepted: new Set([upgraded]) })).toEqual([]);
+    expect(check(safeSnapshot([row]))).toEqual(sorted([nonTenant(), ...ALL_MISSING]));
+  });
+
+  describe('settings, sequences and default privileges', () => {
+    it.each<[string, Partial<CatalogSnapshot>, string[]]>([
+      [
+        'database default',
+        { tenantSettings: ['all roles in current database'] },
+        ['tenant-setting: all roles in current database'],
+      ],
+      ['role default', { tenantSettings: ['role spa_app'] }, ['tenant-setting: role spa_app']],
+      [
+        'function SET clause (invoker or definer)',
+        { functionTenantSettings: ['public.f()'] },
+        ['function-tenant-setting: public.f()'],
+      ],
+      [
+        'sequence privilege of a runtime role or PUBLIC',
+        { sequences: [{ id: 'public.s', grants: ['PUBLIC-USAGE', 'spa_app-USAGE'] }] },
+        ['sequence-privilege-PUBLIC-USAGE: public.s', 'sequence-privilege-spa_app-USAGE: public.s'],
+      ],
+      [
+        'default ACL granting to another role',
+        {
+          defaultAcls: [
+            {
+              role: 'spa_migrator',
+              schema: 'public',
+              type: 'r',
+              grantee: 'spa_app',
+              privilege: 'SELECT',
+            },
+            {
+              role: 'spa_migrator',
+              schema: null,
+              type: 'f',
+              grantee: 'PUBLIC',
+              privilege: 'EXECUTE',
+            },
+          ],
+        },
+        [
+          'default-acl: spa_migrator * f PUBLIC-EXECUTE',
+          'default-acl: spa_migrator public r spa_app-SELECT',
+        ],
+      ],
+    ])('fails: %s', (_name, patch, expected) => {
+      expect(check({ ...safeSnapshot(), ...patch })).toEqual(sorted(expected));
+    });
+
+    it('passes: the owner-only function EXECUTE default ACL and a listed sequence privilege', () => {
+      const snapshot = {
+        ...safeSnapshot(),
+        defaultAcls: [
+          {
+            role: 'spa_migrator',
+            schema: null,
+            type: 'f',
+            grantee: 'spa_migrator',
+            privilege: 'EXECUTE',
+          },
+        ],
+        sequences: [{ id: 'public.s', grants: ['spa_app-USAGE'] }],
+      };
+      expect(check(snapshot, { sequences: { 'public.s': ['spa_app-USAGE'] } })).toEqual([]);
+      expect(check(safeSnapshot(), { sequences: { 'public.s': ['spa_app-USAGE'] } })).toEqual([
+        'stale-sequence-contract: public.s',
+      ]);
+    });
+  });
+
+  describe('privilege contract', () => {
+    const contract = {
+      [APP_ROLE]: {
+        'public.tenants': { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] as const },
+        'public.branches': { table: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] as const },
+        'public.keys': { table: ['SELECT'] as const, columns: { UPDATE: ['wrapped'] } },
+      },
+      [RELAY_ROLE]: {},
+    };
+    const keys = (over: RelationInput = {}) =>
+      relation({
+        name: 'keys',
+        app: ['SELECT'],
+        grants: [...grants(APP_ROLE, ['SELECT']), ...grants(APP_ROLE, ['UPDATE'], 'wrapped')],
+        ...over,
+      });
+
+    it('passes when every runtime role holds exactly its contract', () => {
+      expect(check(safeSnapshot([keys()]), { contract })).toEqual([]);
+    });
+
+    it.each<[string, GrantRow[], string[]]>([
+      [
+        'an extra table privilege',
+        [...grants(APP_ROLE, ['SELECT', 'DELETE']), ...grants(APP_ROLE, ['UPDATE'], 'wrapped')],
+        ['privilege-spa_app-DELETE: public.keys'],
+      ],
+      [
+        'a table-wide grant where only a column is allowed',
+        grants(APP_ROLE, ['SELECT', 'UPDATE']),
+        ['privilege-spa_app-UPDATE: public.keys'],
+      ],
+      [
+        'a column outside the allowed ones',
+        [
+          ...grants(APP_ROLE, ['SELECT']),
+          ...grants(APP_ROLE, ['UPDATE'], 'wrapped'),
+          ...grants(APP_ROLE, ['UPDATE'], 'key_version'),
+        ],
+        ['column-privilege-spa_app-UPDATE: public.keys.key_version'],
+      ],
+      [
+        'a grant option',
+        [
+          { role: APP_ROLE, privilege: 'SELECT', column: null, grantable: true },
+          ...grants(APP_ROLE, ['UPDATE'], 'wrapped'),
+        ],
+        ['grant-option-spa_app-SELECT: public.keys'],
+      ],
+      [
+        'a privilege of a role with an empty contract (PUBLIC or membership included)',
+        [
+          ...grants(APP_ROLE, ['SELECT']),
+          ...grants(APP_ROLE, ['UPDATE'], 'wrapped'),
+          ...grants(RELAY_ROLE, ['SELECT']),
+        ],
+        ['privilege-spa_relay-SELECT: public.keys'],
+      ],
+      [
+        'a listed privilege that is missing',
+        grants(APP_ROLE, ['SELECT']),
+        ['missing-column-privilege-spa_app-UPDATE: public.keys.wrapped'],
+      ],
+    ])('fails: %s', (_name, held, expected) => {
+      expect(check(safeSnapshot([keys({ grants: held })]), { contract })).toEqual(sorted(expected));
+    });
+
+    it('spa_platform: optional and absent passes; present, nothing unlisted', () => {
+      const withPlatform = (held: GrantRow[]) => {
+        const snapshot = safeSnapshot([keys()]);
+        snapshot.roles.push(role(PLATFORM_ROLE));
+        snapshot.relations[0]!.grants.push(...held);
+        return snapshot;
+      };
+      expect(check(withPlatform([]), { contract })).toEqual([]);
+      expect(check(withPlatform(grants(PLATFORM_ROLE, ['INSERT'])), { contract })).toEqual([
+        'privilege-spa_platform-INSERT: public.tenants',
+      ]);
+    });
+
+    it('the shipped contract is well-formed and keeps TRUNCATE, REFERENCES, TRIGGER out', () => {
+      expect(listProblems(SHIPPED, PRIVILEGE_CONTRACT)).toEqual([]);
+      const bad = { [APP_ROLE]: { 'public.t': { table: ['TRUNCATE' as const] }, t: {} }, ops: {} };
+      expect(listProblems({ exempt: {}, globals: {}, definers: {} }, bad)).toEqual([
+        'bad-contract-spa_app-TRUNCATE: public.t',
+        'bad-contract-relation: spa_app t',
+        'bad-contract-role: ops',
+      ]);
+    });
   });
 
   describe('allowlists', () => {
@@ -799,69 +656,68 @@ describe('RLS safety net: validator', () => {
       rls: false,
       force: false,
       policies: [],
-      appPrivileges: [],
+      app: [],
     });
     const exempt = { 'public.tenant_domains': 'global Host → tenant routing' };
     const fn = 'public.lookup_tenant(text)';
     const definer = (over: Partial<DefinerRow> = {}): DefinerRow => ({
       signature: fn,
       ownerElevated: false,
-      executable: true,
+      executableBy: [APP_ROLE],
       triggerOn: [],
       ...over,
     });
-    const trigger = { executable: false, triggerOn: ['crm.notes'] };
+    const notes = newRel({ name: 'notes' });
+    const trigger = { executableBy: [], triggerOn: ['crm.notes'] };
 
     it('an exact, reasoned exemption skips only the RLS rules of that table', () => {
-      expect(validateCatalog(safeSnapshot([domains]), { exempt })).toEqual([]);
+      expect(check(safeSnapshot([domains]), { lists: { exempt } })).toEqual([]);
       // The same name in another schema stays protected.
       const elsewhere = { ...domains, schema: 'crm' };
-      expect(validateCatalog(safeSnapshot([domains, elsewhere]), { exempt })).toEqual([
+      expect(check(safeSnapshot([domains, elsewhere]), { lists: { exempt } })).toEqual([
+        'no-policy: crm.tenant_domains',
         'rls-disabled: crm.tenant_domains',
         'rls-not-forced: crm.tenant_domains',
-        'no-policy: crm.tenant_domains',
       ]);
     });
 
-    it('never exempts ownership or privilege rules', () => {
-      const snapshot = safeSnapshot([{ ...domains, appPrivileges: ['SELECT', 'TRUNCATE'] }]);
-      snapshot.appOwned = ['table tenant_domains'];
-      expect(validateCatalog(snapshot, { exempt })).toEqual([
-        'app-owns: table tenant_domains',
-        'app-privilege-TRUNCATE: public.tenant_domains',
-        'exempt-table-privilege-spa_app-SELECT: public.tenant_domains',
-        'exempt-table-privilege-spa_app-TRUNCATE: public.tenant_domains',
+    it('never exempts ownership, privilege or tenant_id type rules', () => {
+      const snapshot = safeSnapshot([
+        { ...domains, grants: grants(APP_ROLE, ['SELECT', 'TRUNCATE']), tenantIdNotNull: false },
       ]);
+      snapshot.roles[0] = role(APP_ROLE, { owned: ['table tenant_domains'] });
+      expect(check(snapshot, { lists: { exempt } })).toEqual(
+        sorted([
+          'owns-spa_app: table tenant_domains',
+          'forbidden-privilege-spa_app-TRUNCATE: public.tenant_domains',
+          'exempt-table-privilege-spa_app-SELECT: public.tenant_domains',
+          'exempt-table-privilege-spa_app-TRUNCATE: public.tenant_domains',
+          'tenant-id-nullable: public.tenant_domains',
+        ]),
+      );
     });
 
     it.each<[string, Partial<RelationRow>, string[]]>([
-      ['spa_app SELECT (table or column)', { appPrivileges: ['SELECT'] }, ['spa_app-SELECT']],
-      ['spa_app UPDATE', { appPrivileges: ['UPDATE'] }, ['spa_app-UPDATE']],
-      ['spa_relay SELECT', { relayPrivileges: ['SELECT'] }, ['spa_relay-SELECT']],
-      ['spa_relay UPDATE', { relayPrivileges: ['UPDATE'] }, ['spa_relay-UPDATE']],
-      ['PUBLIC SELECT', { publicPrivileges: ['SELECT'] }, ['PUBLIC-SELECT']],
-      ['any other role', { otherGrants: ['spa_platform-SELECT'] }, ['spa_platform-SELECT']],
-      ['a column grant', { otherGrants: ['reporting-UPDATE'] }, ['reporting-UPDATE']],
       [
-        'all three',
-        { appPrivileges: ['INSERT'], relayPrivileges: ['DELETE'], publicPrivileges: ['UPDATE'] },
-        ['spa_app-INSERT', 'spa_relay-DELETE', 'PUBLIC-UPDATE'],
+        'spa_app SELECT (table or column)',
+        { grants: grants(APP_ROLE, ['SELECT']) },
+        ['spa_app-SELECT'],
       ],
+      ['spa_relay UPDATE', { grants: grants(RELAY_ROLE, ['UPDATE']) }, ['spa_relay-UPDATE']],
+      [
+        'spa_platform SELECT',
+        { grants: grants(PLATFORM_ROLE, ['SELECT']) },
+        ['spa_platform-SELECT'],
+      ],
+      ['PUBLIC SELECT', { publicPrivileges: ['SELECT'] }, ['PUBLIC-SELECT']],
+      ['any other role', { otherGrants: ['reporting-SELECT'] }, ['reporting-SELECT']],
     ])('an exempt table with any privilege (%s) is a problem', (_name, over, expected) => {
       const snapshot = safeSnapshot([{ ...domains, ...over }]);
-      expect(validateCatalog(snapshot, { exempt })).toEqual(
+      expect(check(snapshot, { lists: { exempt } })).toEqual(
         expected.map((e) => `exempt-table-privilege-${e}: public.tenant_domains`),
       );
       // Without the exemption the RLS rules apply instead (and still fail).
-      expect(validateCatalog(snapshot)).toContain('rls-disabled: public.tenant_domains');
-    });
-
-    it('relay or PUBLIC privileges on a non-exempt tenant table are not this rule', () => {
-      const snapshot = safeSnapshot([
-        domains,
-        newRel({ relayPrivileges: ['SELECT'], publicPrivileges: ['SELECT'] }),
-      ]);
-      expect(validateCatalog(snapshot, { exempt })).toEqual([]);
+      expect(check(snapshot)).toContain('rls-disabled: public.tenant_domains');
     });
 
     it.each<ListCase>([
@@ -873,8 +729,14 @@ describe('RLS safety net: validator', () => {
       {
         name: 'exemption: relation has no tenant_id',
         lists: { exempt: { 'crm.settings': 'x' }, globals: { 'crm.settings': 'y' } },
-        rows: [globalRel({ name: 'settings' })],
+        rows: [globalRel({ name: 'settings', app: ['SELECT'] })],
         expected: ['stale-exemption: crm.settings'],
+      },
+      {
+        name: 'exemption: the table has ENABLE + FORCE RLS (unneeded)',
+        lists: { exempt },
+        rows: [{ ...domains, rls: true, force: true }],
+        expected: ['unneeded-exemption: public.tenant_domains'],
       },
       {
         name: 'global: no relation',
@@ -887,9 +749,21 @@ describe('RLS safety net: validator', () => {
         expected: ['stale-global-table: public.tenants'],
       },
       {
+        name: 'global: no runtime role can access it (unused)',
+        lists: { globals: { 'crm.settings': 'x' } },
+        rows: [globalRel({ name: 'settings', app: [] })],
+        expected: ['unused-global-table: crm.settings'],
+      },
+      {
         name: 'SECURITY DEFINER function not listed',
         lists: {},
         definerFunctions: [definer()],
+        expected: [`unlisted-security-definer: ${fn}`],
+      },
+      {
+        name: 'SECURITY DEFINER function executable by spa_relay only, not listed',
+        lists: {},
+        definerFunctions: [definer({ executableBy: [RELAY_ROLE] })],
         expected: [`unlisted-security-definer: ${fn}`],
       },
       {
@@ -901,19 +775,14 @@ describe('RLS safety net: validator', () => {
       {
         name: 'SECURITY DEFINER trigger function without EXECUTE, on a writable relation, not listed',
         lists: {},
+        rows: [notes],
         definerFunctions: [definer(trigger)],
         expected: [`unlisted-security-definer: ${fn}`],
       },
       {
-        name: 'SECURITY DEFINER trigger function listed but owned by a superuser/BYPASSRLS role',
-        lists: { definers: { [fn]: 'copy to history' } },
-        definerFunctions: [definer({ ...trigger, ownerElevated: true })],
-        expected: [`security-definer-elevated-owner: ${fn}`],
-      },
-      {
-        name: 'definer function listed but neither executable nor fired by a writable trigger',
+        name: 'definer function listed but neither executable nor fired by a reachable trigger',
         lists: { definers: { [fn]: 'host routing' } },
-        definerFunctions: [definer({ executable: false })],
+        definerFunctions: [definer({ executableBy: [] })],
         expected: [`stale-definer-function: ${fn}`],
       },
       {
@@ -934,27 +803,73 @@ describe('RLS safety net: validator', () => {
           'bad-definer-function: public.f',
           'stale-definer-function: public.f',
           'stale-global-table: settings',
+          'unneeded-exemption: public.tenants',
           // Listed (even malformed), so its privileges are checked as an exempt table's.
           ...CRUD.map((p) => `exempt-table-privilege-spa_app-${p}: public.tenants`),
         ],
       },
     ])('reports $name', ({ lists, rows = [], definerFunctions = [], expected }) => {
-      expect(validateCatalog({ ...safeSnapshot(rows), definerFunctions }, lists)).toEqual(expected);
+      expect(check({ ...safeSnapshot(rows), definerFunctions }, { lists })).toEqual(
+        sorted(expected),
+      );
+    });
+
+    describe('trigger reachability', () => {
+      // crm.notes_p1 is a partition of crm.notes; crm.items references crm.notes_p1 ON DELETE
+      // CASCADE and carries the definer trigger; only `writable` is granted to spa_app.
+      const reach = (writable: string, edges: Partial<CatalogSnapshot>) =>
+        check({
+          ...safeSnapshot(
+            ['notes', 'notes_p1', 'items'].map((name) =>
+              newRel({ name, app: name === writable ? CRUD : [] }),
+            ),
+          ),
+          definerFunctions: [definer({ executableBy: [], triggerOn: ['crm.items'] })],
+          ...edges,
+        });
+      const partitions = [{ parent: 'crm.notes', child: 'crm.notes_p1' }];
+      const cascades = [{ referenced: 'crm.notes_p1', referencing: 'crm.items' }];
+
+      it.each<[string, string, Partial<CatalogSnapshot>]>([
+        ['through partition routing, then a cascade', 'notes', { partitions, cascades }],
+        [
+          'from a partition up to its parent',
+          'notes_p1',
+          {
+            partitions,
+            cascades: [],
+            definerFunctions: [definer({ executableBy: [], triggerOn: ['crm.notes'] })],
+          },
+        ],
+        [
+          'through a cascade cycle',
+          'notes',
+          {
+            cascades: [
+              { referenced: 'crm.notes', referencing: 'crm.notes_p1' },
+              { referenced: 'crm.notes_p1', referencing: 'crm.notes' },
+              { referenced: 'crm.notes_p1', referencing: 'crm.items' },
+            ],
+          },
+        ],
+      ])('reaches the trigger %s', (_name, writable, edges) => {
+        expect(reach(writable, edges)).toEqual([`unlisted-security-definer: ${fn}`]);
+      });
+
+      it('does not reach it without an edge from a writable relation', () => {
+        expect(reach('notes', { partitions })).toEqual([]);
+        expect(reach('none', { partitions, cascades })).toEqual([]);
+      });
     });
 
     it('a listed SECURITY DEFINER function owned by an ordinary role passes', () => {
       const snapshot = { ...safeSnapshot(), definerFunctions: [definer()] };
-      expect(validateCatalog(snapshot, { definers: { [fn]: 'host routing' } })).toEqual([]);
+      expect(check(snapshot, { lists: { definers: { [fn]: 'host routing' } } })).toEqual([]);
     });
 
-    it('a listed SECURITY DEFINER trigger function owned by an ordinary role passes', () => {
-      const snapshot = { ...safeSnapshot(), definerFunctions: [definer(trigger)] };
-      expect(validateCatalog(snapshot, { definers: { [fn]: 'copy to history' } })).toEqual([]);
-    });
-
-    it('a SECURITY DEFINER function spa_app can neither call nor fire is out of scope', () => {
-      const unreachable = definer({ executable: false, ownerElevated: true });
-      expect(validateCatalog({ ...safeSnapshot(), definerFunctions: [unreachable] })).toEqual([]);
+    it('a SECURITY DEFINER function no runtime role can call nor fire is out of scope', () => {
+      const unreachable = definer({ executableBy: [], ownerElevated: true });
+      expect(check({ ...safeSnapshot(), definerFunctions: [unreachable] })).toEqual([]);
     });
 
     it('the shipped lists are well-formed', () => {
@@ -963,63 +878,91 @@ describe('RLS safety net: validator', () => {
   });
 
   it.each([
-    { name: 'role missing', patch: { role: null }, expected: ['role-missing: spa_app'] },
     {
-      name: 'connected as another role',
-      patch: { currentUser: 'spa_migrator' },
-      expected: ['not-connected-as-app: spa_migrator'],
+      name: 'spa_app missing',
+      patch: { roles: [role(RELAY_ROLE)] },
+      expected: ['role-missing: spa_app'],
+    },
+    {
+      name: 'spa_relay missing',
+      patch: { roles: [role(APP_ROLE)] },
+      expected: ['role-missing: spa_relay'],
     },
     ...ROLE_FLAGS.map((flag) => ({
       name: `own attribute ${flag}`,
-      patch: { role: { ...ROLE, [flag]: true } },
+      patch: { roles: [role(APP_ROLE, { [flag]: true }), role(RELAY_ROLE)] },
       expected: [`role-${flag.toLowerCase()}: spa_app`],
     })),
     {
-      name: 'member of an ordinary role (any INHERIT/SET option)',
-      patch: { memberOf: [{ ...ROLE, name: 'ops' }] },
-      expected: ['role-membership: ops'],
+      name: 'spa_relay member of an ordinary role (any INHERIT/SET option)',
+      patch: { roles: [role(APP_ROLE), role(RELAY_ROLE, { memberOf: [role('ops')] })] },
+      expected: ['role-membership-spa_relay: ops'],
     },
     {
       name: 'member of a predefined role',
-      patch: { memberOf: [{ ...ROLE, name: 'pg_write_all_data' }] },
+      patch: {
+        roles: [role(APP_ROLE, { memberOf: [role('pg_write_all_data')] }), role(RELAY_ROLE)],
+      },
       expected: [
-        'role-membership: pg_write_all_data',
-        'role-member-of-predefined: pg_write_all_data',
+        'role-membership-spa_app: pg_write_all_data',
+        'role-member-of-predefined-spa_app: pg_write_all_data',
       ],
     },
     ...ROLE_FLAGS.map((flag) => ({
       name: `member of a role with ${flag}`,
-      patch: { memberOf: [{ ...ROLE, name: 'ops', [flag]: true }] },
-      expected: ['role-membership: ops', `role-${flag.toLowerCase()}: ops`],
+      patch: {
+        roles: [role(APP_ROLE, { memberOf: [role('ops', { [flag]: true })] }), role(RELAY_ROLE)],
+      },
+      expected: ['role-membership-spa_app: ops', `role-${flag.toLowerCase()}: ops`],
     })),
     {
       name: 'member of an owner role',
-      patch: { ownedByAppRoles: ['relation tenants (owner spa_migrator)'] },
-      expected: ['app-member-of-owner: relation tenants (owner spa_migrator)'],
+      patch: {
+        roles: [
+          role(APP_ROLE, { ownedByMemberships: ['relation tenants (owner spa_migrator)'] }),
+          role(RELAY_ROLE),
+        ],
+      },
+      expected: ['member-of-owner-spa_app: relation tenants (owner spa_migrator)'],
     },
     {
       name: 'owns objects',
-      patch: { appOwned: ['table crm.customers', 'schema crm', 'function crm.f()'] },
-      expected: [
-        'app-owns: table crm.customers',
-        'app-owns: schema crm',
-        'app-owns: function crm.f()',
-      ],
+      patch: {
+        roles: [role(APP_ROLE), role(RELAY_ROLE, { owned: ['table crm.customers', 'schema crm'] })],
+      },
+      expected: ['owns-spa_relay: schema crm', 'owns-spa_relay: table crm.customers'],
     },
     {
       name: 'CREATE on a schema',
-      patch: { appCreateSchemas: ['crm'] },
-      expected: ['app-create-schema: crm'],
+      patch: { roles: [role(APP_ROLE, { createSchemas: ['crm'] }), role(RELAY_ROLE)] },
+      expected: ['create-schema-spa_app: crm'],
     },
     {
       name: 'CREATE and TEMPORARY on the database',
-      patch: { databasePrivileges: ['CREATE', 'TEMPORARY'] },
+      patch: {
+        roles: [role(APP_ROLE, { databasePrivileges: ['CREATE', 'TEMPORARY'] }), role(RELAY_ROLE)],
+      },
       expected: [
-        'app-database-privilege-CREATE: current',
-        'app-database-privilege-TEMPORARY: current',
+        'database-privilege-spa_app-CREATE: current',
+        'database-privilege-spa_app-TEMPORARY: current',
       ],
     },
-  ])('fails on spa_app: $name', ({ patch, expected }) => {
-    expect(validateCatalog({ ...safeSnapshot(), ...patch })).toEqual(expected);
+    {
+      name: 'spa_platform present with an elevated attribute',
+      patch: {
+        roles: [role(APP_ROLE), role(RELAY_ROLE), role(PLATFORM_ROLE, { bypassRls: true })],
+      },
+      expected: ['role-bypassrls: spa_platform'],
+    },
+  ])('fails on runtime roles: $name', ({ patch, expected }) => {
+    expect(check({ ...safeSnapshot(), ...patch })).toEqual(sorted(expected));
+  });
+
+  it('the connection identity is checked only when asked, separately from the roles checked', () => {
+    const snapshot = { ...safeSnapshot(), currentUser: 'spa_migrator' };
+    expect(check(snapshot)).toEqual([]);
+    expect(check(snapshot, { connectedAs: APP_ROLE })).toEqual([
+      'not-connected-as-spa_app: spa_migrator',
+    ]);
   });
 });

@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { onFreshConnection, sqlState } from '../support/db.js';
+import { APP_ROLE, PRIVILEGE_CONTRACT } from '../support/db-safety-contract.js';
 
 // audit_logs is the partitioned parent; its partitions are covered by test/db/audit-storage.test.ts.
 const TABLES = [
@@ -129,26 +130,31 @@ describe('migrations 0000-0003: tenant tables', () => {
     ]);
   });
 
-  // Table-level privileges. tenant_encryption_keys and tenant_index_keys: SELECT and INSERT only
-  // (UPDATE is per column, below; no DELETE), owner decisions 20/10 on #39 and 1(a) on #79.
-  // outbox_events and audit_logs: SELECT, plus INSERT per column (below; append-only audit, S0-07a).
-  const CRUD = { SELECT: true, INSERT: true, UPDATE: true, DELETE: true };
-  const EXPECTED_PRIVILEGES: Record<(typeof TABLES)[number], Record<string, boolean>> = {
-    tenants: CRUD,
-    branches: CRUD,
-    tenant_encryption_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
-    tenant_index_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
-    outbox_events: { SELECT: true, INSERT: false, UPDATE: false, DELETE: false },
-    audit_logs: { SELECT: true, INSERT: false, UPDATE: false, DELETE: false },
-  };
-  const EXPECTED_ACL: Record<(typeof TABLES)[number], string> = {
-    tenants: 'DELETE,INSERT,SELECT,UPDATE',
-    branches: 'DELETE,INSERT,SELECT,UPDATE',
-    tenant_encryption_keys: 'INSERT,SELECT',
-    tenant_index_keys: 'INSERT,SELECT',
-    outbox_events: 'SELECT',
-    audit_logs: 'SELECT',
-  };
+  // Table- and column-level privileges come from the shared contract (test/support/
+  // db-safety-contract.ts, with the owner decisions behind each entry); the catalog validator
+  // checks the same contract for every role and relation, these tests read the ACLs directly.
+  const appContract = (table: string) => PRIVILEGE_CONTRACT[APP_ROLE]?.[`public.${table}`] ?? {};
+  const tablePrivileges = (table: string): readonly string[] => appContract(table).table ?? [];
+  const EXPECTED_PRIVILEGES = Object.fromEntries(
+    TABLES.map((table) => [
+      table,
+      Object.fromEntries(
+        ['SELECT', 'INSERT', 'UPDATE', 'DELETE'].map((p) => [
+          p,
+          tablePrivileges(table).includes(p),
+        ]),
+      ),
+    ]),
+  ) as Record<(typeof TABLES)[number], Record<string, boolean>>;
+  const EXPECTED_ACL = Object.fromEntries(
+    TABLES.map((table) => [table, [...tablePrivileges(table)].sort().join(',')]),
+  ) as Record<(typeof TABLES)[number], string>;
+  it.each(TABLES)(
+    '%s: the contract lists it for spa_app (the derivation is not empty)',
+    (table) => {
+      expect(tablePrivileges(table)).toContain('SELECT');
+    },
+  );
 
   it.each(TABLES)('%s: spa_app has the expected table privileges only', async (table) => {
     const privileges = [
@@ -196,37 +202,15 @@ describe('migrations 0000-0003: tenant tables', () => {
           AND e.grantee = 'spa_app'::regrole
         GROUP BY 1 ORDER BY 1`,
     );
-    const rewrap = (table: string, wrapped: string) =>
-      ['master_key_kcv', 'master_key_version', 'updated_at', wrapped].map((c) => ({
-        col: `${table}.${c}`,
-        privileges: 'UPDATE',
-      }));
-    const insert = (table: string, columns: string[]) =>
-      columns.map((c) => ({ col: `${table}.${c}`, privileges: 'INSERT' }));
-    expect(rows).toEqual(
-      [
-        // No created_at (S0-07a review of #89): always the server's now(), no backdating.
-        ...insert('audit_logs', [
-          'action',
-          'actor_id',
-          'actor_kind',
-          'after',
-          'before',
-          'device',
-          'id',
-          'ip',
-          'object_id',
-          'object_type',
-          'outbox_event_id',
-          'request_id',
-          'tenant_id',
-        ]),
-        // No created_at, updated_at or published_at: an event is always inserted pending.
-        ...insert('outbox_events', ['event_type', 'id', 'payload', 'payload_version', 'tenant_id']),
-        ...rewrap('tenant_encryption_keys', 'wrapped_dek_enc'),
-        ...rewrap('tenant_index_keys', 'wrapped_index_key_enc'),
-      ].sort((x, y) => (x.col < y.col ? -1 : 1)),
-    );
+    const expected = TABLES.flatMap((table) =>
+      Object.entries(appContract(table).columns ?? {}).flatMap(([privilege, columns]) =>
+        (columns ?? []).map((c) => ({ col: `${table}.${c}`, privileges: privilege })),
+      ),
+    ).sort((x, y) => (x.col < y.col ? -1 : 1));
+    // Rewrap columns of the key tables; audit/outbox INSERT without server-set columns.
+    expect(expected.map((e) => e.col)).toContain('tenant_index_keys.wrapped_index_key_enc');
+    expect(expected.map((e) => e.col)).not.toContain('audit_logs.created_at');
+    expect(rows).toEqual(expected);
   });
 
   it('tenant_encryption_keys as spa_app: no DELETE, no UPDATE of key_version, rewrap allowed', async () => {

@@ -1,0 +1,167 @@
+// The reviewed database safety contract (CLAUDE.md invariants 1, 3 and 8): runtime roles, the
+// exact privileges each may hold, and the reasoned exception lists. One source for the catalog
+// validator (db-catalog-validator.ts), its live test (test/db/rls-safety.test.ts), the rollback
+// fixtures (db-catalog-fixtures.ts) and the migration test. No Vitest import: the fixtures run it
+// under plain Node (type stripping), so imports here carry their .ts extension.
+
+export type Names = Readonly<Record<string, string>>;
+
+export const APP_ROLE = 'spa_app';
+export const RELAY_ROLE = 'spa_relay';
+/** S1-03 provisions it; until then it may be absent, and once present it holds nothing unlisted. */
+export const PLATFORM_ROLE = 'spa_platform';
+
+/** Login roles the application runs as: every check applies to each one present. */
+export const RUNTIME_ROLES: readonly { name: string; required: boolean }[] = [
+  { name: APP_ROLE, required: true },
+  { name: RELAY_ROLE, required: true },
+  { name: PLATFORM_ROLE, required: false },
+];
+
+export const ALL_PRIVILEGES = [
+  'SELECT',
+  'INSERT',
+  'UPDATE',
+  'DELETE',
+  'TRUNCATE',
+  'REFERENCES',
+  'TRIGGER',
+] as const;
+export type Privilege = (typeof ALL_PRIVILEGES)[number];
+/** Privileges PostgreSQL can grant per column. */
+export const COLUMN_PRIVILEGES = ['SELECT', 'INSERT', 'UPDATE', 'REFERENCES'] as const;
+export type ColumnPrivilege = (typeof COLUMN_PRIVILEGES)[number];
+/** Never granted to a runtime role: TRUNCATE bypasses RLS; REFERENCES and TRIGGER are DDL-ish. */
+export const FORBIDDEN_PRIVILEGES: ReadonlySet<string> = new Set([
+  'TRUNCATE',
+  'REFERENCES',
+  'TRIGGER',
+]);
+export const COMMANDS = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] as const;
+export type Command = (typeof COMMANDS)[number];
+
+/** What one role may hold on one relation: table-level privileges, and per-column ones. */
+export interface TableContract {
+  table?: readonly Privilege[];
+  columns?: Readonly<Partial<Record<ColumnPrivilege, readonly string[]>>>;
+}
+/** role -> `schema.table` -> privileges. Deny by default: anything else held is a violation. */
+export type PrivilegeContract = Readonly<Record<string, Readonly<Record<string, TableContract>>>>;
+
+const CRUD: readonly Privilege[] = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
+// Rewrap only (owner decisions 20/10 on #39 and 1(a) on #79): no DELETE, no key identity change.
+const rewrap = (wrapped: string) => ['master_key_kcv', 'master_key_version', 'updated_at', wrapped];
+
+/**
+ * Effective privileges (direct, through PUBLIC or a membership) of each runtime role, exactly:
+ * an extra privilege, a table-wide grant where only columns are allowed, a grant option, or a
+ * listed privilege that is missing all fail. Partitions inherit nothing: access goes through the
+ * partitioned parent.
+ */
+export const PRIVILEGE_CONTRACT: PrivilegeContract = {
+  [APP_ROLE]: {
+    'public.tenants': { table: CRUD },
+    'public.branches': { table: CRUD },
+    'public.tenant_encryption_keys': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: rewrap('wrapped_dek_enc') },
+    },
+    'public.tenant_index_keys': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: rewrap('wrapped_index_key_enc') },
+    },
+    // Append-only and server-stamped (S0-07a): no created_at, updated_at or published_at.
+    'public.outbox_events': {
+      table: ['SELECT'],
+      columns: { INSERT: ['event_type', 'id', 'payload', 'payload_version', 'tenant_id'] },
+    },
+    'public.audit_logs': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'action',
+          'actor_id',
+          'actor_kind',
+          'after',
+          'before',
+          'device',
+          'id',
+          'ip',
+          'object_id',
+          'object_type',
+          'outbox_event_id',
+          'request_id',
+          'tenant_id',
+        ],
+      },
+    },
+  },
+  // The outbox relay (S0-08, CLAUDE.md invariant 1 exception 1).
+  [RELAY_ROLE]: {
+    'public.outbox_events': { table: ['SELECT'], columns: { UPDATE: ['published_at'] } },
+  },
+  // Empty until S1-03 lists what tenant creation needs.
+  [PLATFORM_ROLE]: {},
+};
+
+/** Sequences a runtime role or PUBLIC may use: `schema.sequence` -> `role-PRIVILEGE` list. */
+export const SEQUENCE_CONTRACT: Readonly<Record<string, readonly string[]>> = {};
+
+/**
+ * Tables WITH a tenant_id column that are exempt from the tenant RLS rules (ENABLE, FORCE, policy):
+ * exact `schema.table` → reason. Never exempts ownership, privilege, role or view rules, nor the
+ * tenant_id type rules. An exempt table must grant NOTHING to any role but its owner (spa_app,
+ * spa_relay, PUBLIC or any other grantee, table or column level; #104): access is through a
+ * reviewed DEFINER_FUNCTIONS entry only. An entry whose table has ENABLE + FORCE RLS is unneeded.
+ */
+export const RLS_EXEMPT: Names = {
+  // S0-09a, owner decision 22/10 (option a), CLAUDE.md invariant 1. spa_app holds no privilege on
+  // it (so it is not in GLOBAL_TABLES either): its only access is public.lookup_tenant(text).
+  'public.tenant_domains':
+    'Global Host → tenant routing (hostname → tenant_id only), read before any tenant context exists',
+};
+
+/**
+ * Relations WITHOUT a tenant_id column that a runtime role may access at all: exact
+ * `schema.table` → reason. A business table that forgot tenant_id is not listed here, so it fails;
+ * an entry no runtime role can access is unused. Empty today. drizzle.__drizzle_migrations is
+ * migrator bookkeeping that no runtime role can access, so it needs no entry.
+ */
+export const GLOBAL_TABLES: Names = {};
+
+/**
+ * SECURITY DEFINER functions in non-system schemas that a runtime role may EXECUTE, or that a
+ * trigger fires on a relation a runtime role can write, directly, through partition routing or
+ * through an ON DELETE / ON UPDATE action: exact `schema.name(type, type)` → reason (argument
+ * TYPES only, identifiers quoted only when needed). A listed function owned by a superuser or
+ * BYPASSRLS role still fails.
+ */
+export const DEFINER_FUNCTIONS: Names = {
+  // S0-09a (migration 0007): owner spa_migrator, search_path pg_catalog, static exact equality on
+  // the canonical hostname, returns only the tenant UUID or NULL; hardening asserted in
+  // test/db/tenant-domains.test.sql and test/db/tenant-resolution.test.ts.
+  'public.lookup_tenant(text)':
+    'Host → tenant UUID routing over tenant_domains only; reads no tenant business table',
+};
+
+export interface Lists {
+  exempt: Names;
+  globals: Names;
+  definers: Names;
+}
+export const SHIPPED: Lists = {
+  exempt: RLS_EXEMPT,
+  globals: GLOBAL_TABLES,
+  definers: DEFINER_FUNCTIONS,
+};
+
+// The tenant predicate as pg_get_expr deparses it, tolerant only of cosmetic differences: parens,
+// an optional pg_catalog. qualifier, an optional ::text on the literal, operand order. Anything
+// else fails: `... OR true`, `IS NOT NULL`, another setting or column, evil.current_setting, and
+// the missing_ok form (it returns NULL, an empty result instead of an error, which invariant 1
+// forbids).
+const SETTING = String.raw`\(*(?:pg_catalog\.)?current_setting\('app\.tenant_id'(?:::text)?\)\)*::uuid`;
+export const TENANT_SHAPE = new RegExp(
+  String.raw`^\(*(?:tenant_id = ${SETTING}|${SETTING} = tenant_id)\)*$`,
+);
+export const normalizeExpression = (expr: string) => expr.replace(/\s+/g, ' ').trim();
