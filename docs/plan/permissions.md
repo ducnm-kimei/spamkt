@@ -1,6 +1,6 @@
 # Ma trận phân quyền
 
-Brief: §5 · Trạng thái: nháp · Cập nhật: 2026-10-17
+Brief: §5 · Trạng thái: nháp (§4–§6, §9 thêm cho S1, chờ duyệt) · Cập nhật: 2026-10-23
 
 Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` trong `phạm vi`. Danh mục quyền do hệ thống định nghĩa (`packages/shared/src/permissions.ts`), tenant chỉ tích chọn và chọn phạm vi.
 
@@ -32,10 +32,11 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `appointment.create` | all | branch | — | assigned (nháp) | — |
 | `appointment.view` | all | branch | own | assigned | own |
 | `shift.manage` | all | branch | — | — | — |
+| `shift.view` | all | branch | branch | branch | branch |
 | `shift.register` | — | — | own | — | own |
 | `campaign.create`, `campaign.approve` | all | branch | — | — | — |
 | `report.view` | all | branch | own | own | own |
-| `inventory.*` (Phase 2, bật theo gói) | all | branch | view | — | `inventory.consume` |
+| `inventory.*` (Phase 2, bật theo gói) | all | branch | `inventory.view` | — | `inventory.consume` |
 | `tenant.settings`, `subscription.manage` | all | — | — | — | — |
 
 ## 3. Quy tắc custom role
@@ -44,10 +45,41 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 2. **Chống leo thang:** người tạo/sửa role không cấp được quyền hoặc phạm vi lớn hơn của chính mình (so theo từng quyền, thứ tự `own < assigned < branch < all`).
 3. Role "Chủ sở hữu" không sửa/xóa được; luôn còn ít nhất 1 user mang role này trong tenant.
 4. `channel.connect` chỉ thuộc Chủ sở hữu.
-5. Quyền nhạy cảm (`customer.export`, `customer.phone.full`, `conversation.delete`, `customer.clinical.*`) mặc định tắt cho Sale/KTV.
+5. Quyền nhạy cảm (`customer.export`, `customer.phone.full`, `conversation.delete`) mặc định tắt cho Sale/KTV. `customer.clinical.*` là quyền riêng (ghi log mỗi lần xem, cần đồng ý của khách): Sale không có; KTV có phạm vi `assigned` theo brief §5.
 6. Mọi thay đổi quyền ghi audit log; cache quyền trong Redis bị xóa ngay.
+7. Mỗi quyền chỉ nhận các phạm vi có nghĩa với nó (ví dụ `tenant.settings` chỉ `all`, `shift.register` chỉ `own`); danh sách phạm vi hợp lệ nằm cùng danh mục ở `packages/shared` (S1-05).
 
-## 4–7. (dành cho chi tiết theo module, viết cùng user story TEN)
+Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 21/10/2026 (#83, #87): KTV `customer.clinical.*` `assigned`; Bác sỹ `inventory.view`; phạm vi hợp lệ theo từng quyền; `channel.connect` là một quyền, audit ghi rõ kết nối/quét lại/gỡ; thêm `shift.view`.
+
+## 4. Quyền hiệu lực (S1, `US-TEN-10`…`US-TEN-18`)
+
+1. **Gán role:** `user_branch_roles (user, branch | null, role)`; `branch_id` null = toàn chuỗi (`erd.md` §4). Cơ sở `archived` và user không `active` không có quyền.
+2. **Hợp các gán:** quyền hiệu lực của user với quyền `p` là hợp của mọi gán có `p`. Một gán ở cơ sở B với scope `branch` cho phạm vi "cơ sở B"; gán toàn chuỗi với scope `branch` cho "mọi cơ sở"; scope `all` luôn là toàn tenant; `assigned`/`own` không giới hạn thêm theo cơ sở (đối tượng được chỉ định / của chính mình ở bất kỳ cơ sở nào). Kết quả là một `Scope` (`all` \| tập cơ sở \| `assigned` \| `own`, có thể kết hợp) mà repository dịch thành điều kiện SQL. **Bộ chọn cơ sở trên giao diện chỉ là bộ lọc**, không đổi quyền.
+3. **Thao tác lên một nhân viên khác** (`user.manage`): đối tượng nằm trong phạm vi nếu có ít nhất một gán ở cơ sở trong phạm vi (xem, gán/gỡ role ở cơ sở đó). Thao tác ảnh hưởng toàn tài khoản (khóa, mở khóa, tạo link đặt lại mật khẩu, thu hồi phiên, sửa SĐT/email) cần **mọi** gán của đối tượng nằm trong phạm vi, và người thao tác không yếu hơn đối tượng (mục 6). Không thỏa → 403 `USER_OUTSIDE_SCOPE` nếu người thao tác thấy được đối tượng, 404 nếu không thấy.
+4. **Cache:** `perm:<tenant>:<user>` (Redis) chứa quyền hiệu lực đã tính; mọi thay đổi role, `role_permissions`, `user_branch_roles`, trạng thái user hoặc cơ sở xóa cache của những user bị ảnh hưởng **sau khi commit**, và request kế tiếp không được dùng giá trị cũ (`US-TEN-17`). Redis lỗi → tính từ DB.
+
+## 5. 403 và 404
+
+| Tình huống | Mã | `code` |
+| --- | --- | --- |
+| Chưa đăng nhập, token hết hạn, phiên bị thu hồi, tenant `suspended` | 401 | `UNAUTHENTICATED` |
+| Thiếu quyền chức năng `module.action` (ở bất kỳ phạm vi nào) | 403 | `PERMISSION_DENIED` |
+| Có quyền nhưng vượt khi cấp quyền/role (chống leo thang) | 403 | `ROLE_ESCALATION` |
+| Có quyền, bản ghi tồn tại nhưng ngoài phạm vi | 404 | `NOT_FOUND` |
+| Bản ghi của tenant khác (RLS không thấy) | 404 | `NOT_FOUND` |
+| Route của Super Admin gọi từ host tenant, hoặc ngược lại | 404 | `NOT_FOUND` |
+
+Thân lỗi 404 giống hệt nhau cho "không tồn tại", "ngoài phạm vi", "tenant khác". Danh sách và bộ đếm chỉ tính bản ghi trong phạm vi.
+
+## 6. Chống leo thang (chi tiết quy tắc 3.2)
+
+- **Tạo/sửa role:** với mỗi `(p, s)` trong role mới, người thao tác phải có `p` với phạm vi hiệu lực ≥ `s` (thứ tự `own < assigned < branch < all`; với `branch`, phạm vi của người thao tác phải phủ mọi cơ sở mà role này đang được gán). Quyền `ownerOnly` không bao giờ cấp được.
+- **Gán role cho nhân viên ở cơ sở B:** người thao tác cần `user.manage` phủ B, và mọi `(p, s)` của role phải ≤ quyền hiệu lực của người thao tác **tại B**.
+- **Sửa role đang được gán:** người thao tác phải được phép gán role mới đó ở mọi cơ sở nơi nó đang gán.
+- **"Không yếu hơn đối tượng":** người thao tác có mọi quyền của đối tượng với phạm vi ≥ (trên các cơ sở liên quan). Chỉ Chủ sở hữu thao tác được với Chủ sở hữu.
+- Hàm thuần, test dạng bảng (DoD §5); cùng một hàm dùng cho API, giao diện (ẩn ô không chọn được) và bộ test S1-20.
+
+## 7. (dành cho chi tiết theo module S2+)
 
 ## 8. Bốn ca test bắt buộc
 
@@ -61,4 +93,9 @@ Với sự kiện realtime/push: user không có quyền xem hội thoại khôn
 
 ## 9. Câu hỏi mở về phân quyền
 
-Chưa có. Thêm câu hỏi dạng `P-NN` khi phát sinh; cook không tự trả lời thay chủ dự án.
+Thêm câu hỏi dạng `P-NN` khi phát sinh; cook không tự trả lời thay chủ dự án.
+
+| ID | Câu hỏi | Lựa chọn | Đề xuất | Cần trước | Trạng thái |
+| --- | --- | --- | --- | --- | --- |
+| P-01 | Tenant có được **sửa** 4 role hệ thống Quản lý, Bác sỹ, Sale, KTV không (Chủ sở hữu chắc chắn không)? Brief §5 gọi là "template", tenant "nhân bản và chỉnh". | (a) chỉ đọc; muốn khác thì nhân bản thành custom role; (b) sửa được, có nút "khôi phục mặc định"; (c) sửa được chỉ phạm vi, không thêm/bớt quyền | (a): khớp chữ "template", nâng cấp template về sau không đụng chỉnh sửa của tenant, ma trận §2 luôn đúng với role hệ thống | S1-13 | Đã chốt (24/10): (a) |
+| P-02 | Ai được **xem nhật ký thao tác** (audit log) trong tenant? Brief chỉ nói "ghi", danh mục quyền chưa có quyền xem. | (a) thêm quyền `audit.view` (Chủ sở hữu `all`; Quản lý mặc định tắt, bật được với `branch`); (b) chỉ Chủ sở hữu, gắn vào `tenant.settings`, không thêm quyền; (c) chưa làm màn xem ở Phase 1 | (a): tách quyền rõ, đúng mô hình `module.action` | S1-21 | Đã chốt (24/10): (a) quyền `audit.view` |
