@@ -9,6 +9,7 @@ import {
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AuditModule } from './modules/audit/audit.module.js';
+import { DevPushModule } from './modules/push/dev-push.module.js';
 import {
   type ApiConfig,
   ApiConfigModule,
@@ -35,7 +36,8 @@ import {
 // /healthz and /readyz (HealthModule). DatabaseLifecycle closes the spa_app pool on app.close() /
 // shutdown signals, after HealthModule has refused new readiness checks (onModuleDestroy).
 // AuditModule provides AuditWriter (S0-07) to feature modules. createApp adds TenantModule (S0-09):
-// every route except the probes resolves its tenant from Host or SINGLE_TENANT_ID.
+// every route except the probes resolves its tenant from Host or SINGLE_TENANT_ID. DevPushModule
+// (S0-11c): the push check routes and sender in development only, an empty module otherwise.
 @Module({
   imports: [HealthModule, CryptoModule, AuditModule],
   providers: [DatabaseLifecycle],
@@ -61,6 +63,7 @@ export async function createApp(
     ApiConfigModule.forRoot(config),
     loggerModule(logger),
     TenantModule.forRoot(tenantResolver),
+    DevPushModule.register(config),
     ...modules,
   ];
   const root = { module: AppModule, imports };

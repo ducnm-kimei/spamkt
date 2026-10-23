@@ -1,6 +1,97 @@
 {
   "components": {
     "schemas": {
+      "DevPushSubscribeRequestDto": {
+        "properties": {
+          "subscription": {
+            "$ref": "#/components/schemas/DevPushSubscriptionDto"
+          }
+        },
+        "required": ["subscription"],
+        "type": "object"
+      },
+      "DevPushSubscribeResponseDto": {
+        "properties": {
+          "expiresAt": {
+            "description": "Then (or on any API restart) the registration is gone: register again.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "handle": {
+            "description": "Opaque; selects this registration only.",
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "type": "string"
+          },
+          "vapidPublicKey": {
+            "description": "VAPID applicationServerKey.",
+            "maxLength": 87,
+            "minLength": 87,
+            "type": "string"
+          }
+        },
+        "required": ["handle", "expiresAt", "vapidPublicKey"],
+        "type": "object"
+      },
+      "DevPushSubscriptionDto": {
+        "properties": {
+          "endpoint": {
+            "format": "uri",
+            "maxLength": 2048,
+            "pattern": "^https://",
+            "type": "string"
+          },
+          "expirationTime": {
+            "description": "Ignored.",
+            "minimum": 0,
+            "nullable": true,
+            "type": "number"
+          },
+          "keys": {
+            "$ref": "#/components/schemas/DevPushSubscriptionKeysDto"
+          }
+        },
+        "required": ["endpoint", "keys"],
+        "type": "object"
+      },
+      "DevPushSubscriptionKeysDto": {
+        "properties": {
+          "auth": {
+            "description": "16-byte secret.",
+            "maxLength": 30,
+            "pattern": "^[A-Za-z0-9_-]+={0,2}$",
+            "type": "string"
+          },
+          "p256dh": {
+            "description": "P-256 point.",
+            "maxLength": 100,
+            "pattern": "^[A-Za-z0-9_-]+={0,2}$",
+            "type": "string"
+          }
+        },
+        "required": ["p256dh", "auth"],
+        "type": "object"
+      },
+      "DevPushTestRequestDto": {
+        "properties": {
+          "handle": {
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "type": "string"
+          }
+        },
+        "required": ["handle"],
+        "type": "object"
+      },
+      "DevPushTestResponseDto": {
+        "properties": {
+          "status": {
+            "description": "The push service accepted the notification.",
+            "enum": ["accepted"],
+            "type": "string"
+          }
+        },
+        "required": ["status"],
+        "type": "object"
+      },
       "PageDto": {
         "properties": {
           "items": {
@@ -78,6 +169,186 @@
   },
   "openapi": "3.0.0",
   "paths": {
+    "/dev/push/subscribe": {
+      "post": {
+        "operationId": "devPushSubscribe",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DevPushSubscribeRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevPushSubscribeResponseDto"
+                }
+              }
+            },
+            "description": "Registered."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Malformed JSON (BAD_REQUEST) or subscription (PUSH_SUBSCRIPTION_INVALID)."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Cross-origin request (FORBIDDEN)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Push not configured (PUSH_NOT_CONFIGURED)."
+          }
+        },
+        "summary": "Development only (absent in production): register a browser push subscription.",
+        "tags": ["dev-push"]
+      }
+    },
+    "/dev/push/test": {
+      "post": {
+        "operationId": "devPushTest",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DevPushTestRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevPushTestResponseDto"
+                }
+              }
+            },
+            "description": "Accepted by the push service."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Malformed JSON or handle (BAD_REQUEST)."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Cross-origin request (FORBIDDEN)."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown or expired handle (PUSH_REGISTRATION_NOT_FOUND)."
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Subscription gone (PUSH_SUBSCRIPTION_EXPIRED)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tested moments ago (PUSH_TEST_COOLDOWN); see Retry-After."
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Push service refused (PUSH_AUTH_REJECTED, PUSH_DELIVERY_FAILED)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Push not configured (PUSH_NOT_CONFIGURED)."
+          }
+        },
+        "summary": "Development only (absent in production): send the fixed test notification.",
+        "tags": ["dev-push"]
+      }
+    },
     "/healthz": {
       "get": {
         "operationId": "getHealthz",
