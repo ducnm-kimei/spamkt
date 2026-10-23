@@ -1,0 +1,187 @@
+# ERD
+
+Brief: §4, §5, §12, §13 · Trạng thái: nháp (phần S0 đã có trong code; phần S1 chờ duyệt) · Cập nhật: 2026-10-23
+
+File này viết dần theo sprint. Hiện có: **Hạ tầng** (S0, đã chạy), **Tổ chức**, **Người dùng & quyền**, **Nền tảng** (S1). Các nhóm Kênh Zalo, Chat, Khách hàng, Dịch vụ & lịch, Ca làm, Campaign, Thông báo, Kho (brief §12) viết khi lập kế hoạch S2–S8.
+
+Quy ước chung (skill `tenant-data`, `erd`): khóa chính `id uuid` (UUID v7, sinh ở app); bảng nghiệp vụ có `tenant_id uuid not null`, `created_at`, `updated_at timestamptz`; `ENABLE` + `FORCE ROW LEVEL SECURITY` + policy `tenant_isolation` (USING + WITH CHECK theo `current_setting('app.tenant_id')`) + `GRANT` tường minh trong cùng migration; unique và FK tổng hợp bắt đầu bằng `tenant_id`, bảng con tham chiếu `(tenant_id, id)` của bảng cha; không cấp `TRUNCATE`, `REFERENCES`, `TRIGGER`.
+
+## 1. Sơ đồ
+
+```mermaid
+erDiagram
+  %% Tổ chức
+  tenants ||--o{ branches : "có"
+  tenants ||--o{ tenant_domains : "định tuyến"
+  tenants ||--|| subscriptions : "gói hiện tại"
+  plans ||--o{ subscriptions : "áp dụng"
+  %% Người dùng & quyền
+  tenants ||--o{ users : "có"
+  users ||--|| user_credentials : "mật khẩu"
+  users ||--o{ user_credential_tokens : "link kích hoạt / đặt lại"
+  users ||--o{ user_sessions : "đăng nhập"
+  user_sessions ||--o{ refresh_tokens : "xoay vòng"
+  users ||--o{ otp_challenges : "OTP"
+  tenants ||--o{ roles : "có"
+  roles ||--o{ role_permissions : "quyền + scope"
+  users ||--o{ user_branch_roles : "được gán"
+  roles ||--o{ user_branch_roles : "gán"
+  branches |o--o{ user_branch_roles : "tại cơ sở (null = toàn chuỗi)"
+  %% Nền tảng (toàn hệ thống)
+  platform_admins ||--o{ platform_sessions : "đăng nhập"
+  platform_sessions ||--o{ platform_refresh_tokens : "xoay vòng"
+  platform_admins ||--o{ platform_audit_logs : "thực hiện"
+  %% Hạ tầng (S0)
+  tenants ||--o{ tenant_encryption_keys : "DEK"
+  tenants ||--|| tenant_index_keys : "khóa blind index"
+  tenants ||--o{ outbox_events : "sự kiện"
+  outbox_events ||--o| audit_logs : "ghi kèm"
+```
+
+## 2. Phạm vi bảng và role DB
+
+| Bảng | Loại | `spa_app` | `spa_platform` | Ghi chú |
+| --- | --- | --- | --- | --- |
+| `tenants` | tenant (RLS) | SELECT, UPDATE (cột hồ sơ/cấu hình) — **thu INSERT, DELETE** (#24 b) | SELECT chéo tenant (Q-14), UPDATE `status`, `name` | |
+| `branches` | tenant | CRUD (không DELETE: chỉ `archived`) | — (tạo qua `provision_tenant`, Q-14) | |
+| `tenant_domains` | toàn hệ thống (định tuyến, S0-09) | chỉ `lookup_tenant(host)` | SELECT, INSERT, DELETE | |
+| `plans` | toàn hệ thống | SELECT | CRUD | danh mục gói |
+| `subscriptions` | tenant | SELECT; UPDATE chỉ cột bộ đếm | SELECT chéo tenant (Q-14), INSERT/UPDATE | |
+| `users`, `user_credentials`, `user_credential_tokens`, `user_sessions`, `refresh_tokens`, `otp_challenges`, `roles`, `role_permissions`, `user_branch_roles` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
+| `platform_admins`, `platform_sessions`, `platform_refresh_tokens` | toàn hệ thống | **không** | CRUD | không có `tenant_id` |
+| `platform_audit_logs` | toàn hệ thống, append-only | **không** | INSERT, SELECT | |
+| `audit_logs`, `outbox_events` | tenant (S0) | như S0 | không; bản ghi `platform` ghi qua `provision_tenant`/hàm tương tự hoặc set_config theo tenant đích (Q-14, Q-17) | thêm `actor_kind = 'platform'` |
+
+Lưới an toàn (S0-03, mở rộng ở S1-01/S1-03): mọi bảng có `tenant_id` bật RLS + FORCE + policy; bảng toàn hệ thống nằm trong danh sách miễn có lý do; `spa_app` không có quyền trên bảng `platform_*`; `spa_platform` chỉ có quyền trên danh sách ở bảng trên (test âm cho mỗi bảng khác).
+
+## 3. Tổ chức
+
+### `tenants` (S0, S1 bổ sung)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | S0: `CHECK tenant_id = id` |
+| `name` | text not null | tên hiển thị |
+| `slug` | text not null | S1. `UNIQUE (slug)` toàn cục, `CHECK slug ~ '^[a-z0-9](-?[a-z0-9]){2,39}$'`; chỉ `spa_platform` đặt |
+| `status` | text not null default `active` | S1. `active` \| `suspended` |
+| `settings` | jsonb not null default `{}` | S1. `brandColor`, `logoKey` (S3 `tenants/<id>/branding/…`), `loginOtp` (`off` mặc định, Q-05); cấu hình sau này (riêng tư màn hình khóa — S3) thêm khóa mới, kiểm bằng zod |
+| `created_at`, `updated_at` | timestamptz | |
+
+### `branches` (S0, S1 bổ sung)
+
+`address text`, `phone_e164 text` (SĐT cơ sở, không phải dữ liệu khách), `status text not null default 'active'` (`active` \| `archived`), `archived_at timestamptz`. Unique `(tenant_id, lower(name)) WHERE status = 'active'`. Không xóa cứng (dữ liệu nghiệp vụ sau này tham chiếu cơ sở). Giờ mở cửa, số giường: S4/S5.
+
+### `tenant_domains` (S0-09)
+
+Giữ nguyên; S1 thêm `is_default boolean not null default false` (subdomain `<slug>.<TENANT_ROOT_DOMAIN>`, không gỡ được), unique `(tenant_id) WHERE is_default`. Ghi bằng `spa_platform`; sau khi ghi, phát `tenant_domains.changed` (Redis pub/sub) để các instance xóa cache phân giải.
+
+### `plans` (S1, toàn hệ thống)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id` | uuid | |
+| `code` | text unique | `trial`, … (Q-18) |
+| `name` | text | |
+| `max_branches`, `max_users` | integer not null | `CHECK > 0` |
+| `features` | text[] not null default `{}` | tính năng theo gói, ví dụ `inventory` (Phase 2) |
+| `price_note` | text | chỉ hiển thị; không thanh toán ở Phase 1 |
+| `active` | boolean | gói ngừng bán vẫn giữ cho tenant cũ |
+
+### `subscriptions` (S1, tenant)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id)`: một gói hiện tại mỗi tenant (lịch sử đổi gói nằm ở audit) |
+| `plan_id` | uuid → `plans` | FK tới bảng toàn hệ thống |
+| `branch_quota`, `user_quota` | integer not null | mặc định theo gói, Super Admin ghi đè được |
+| `used_branches`, `used_users` | integer not null | bộ đếm, cập nhật **cùng transaction** khi tạo/ngừng cơ sở, tạo/khóa user (trigger hoặc service; `spa_app` chỉ UPDATE hai cột này). Lý do: kiểm hạn mức cần khóa hàng (`SELECT … FOR UPDATE`), và Super Admin xem số dùng mà không đọc `users`/`branches` chéo tenant |
+| `starts_at`, `ends_at` | timestamptz | `ends_at` null = không hạn |
+
+## 4. Người dùng & quyền
+
+### `users`
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
+| `full_name` | text not null | |
+| `phone_e164` | text | chuẩn hóa E.164; `UNIQUE (tenant_id, phone_e164)` |
+| `email` | text | lưu chữ thường (`CHECK email = lower(email)`); `UNIQUE (tenant_id, email)` |
+| `status` | text not null | `invited` \| `active` \| `disabled`; `CHECK (phone_e164 IS NOT NULL OR email IS NOT NULL)` |
+| `last_login_at` | timestamptz | |
+| `disabled_at` | timestamptz | |
+
+SĐT/email nhân viên lưu rõ để đăng nhập và hiển thị cho người có `user.manage`; không log (logger redact). Không gộp user giữa tenant (quyết định 1).
+
+### `user_credentials`
+
+`tenant_id`, `user_id` (PK `(tenant_id, user_id)`, FK → `users`), `password_hash text not null` (argon2id, chuỗi PHC), `password_changed_at`, `failed_count int not null default 0`, `locked_until timestamptz`, `lockout_level smallint` (thời gian khóa nhân đôi). Tách khỏi `users` để truy vấn danh sách nhân viên không bao giờ chạm hash. Cột TOTP (nếu Q-05 chọn TOTP) thêm sau với hậu tố `_enc`.
+
+### `user_credential_tokens`
+
+`id`, `tenant_id`, `user_id`, `purpose` (`activation` \| `password_reset`), `token_hash bytea not null` (`UNIQUE`, SHA-256 của token 32 byte ngẫu nhiên), `expires_at`, `used_at`, `created_by` (user hoặc null khi Super Admin tạo). Tạo token mới cùng mục đích thì token cũ bị đánh dấu dùng (`used_at`). Cách cấp chờ Q-15.
+
+### `user_sessions`
+
+`id`, `tenant_id`, `user_id`, `created_at`, `last_seen_at`, `idle_expires_at` (trượt 30 ngày), `expires_at` (tuyệt đối 90 ngày), `revoked_at`, `revoke_reason` (`self` \| `manager` \| `user_disabled` \| `password_changed` \| `refresh_reuse` \| `tenant_suspended`), `device_label text` (rút từ User-Agent, ≤ 80 ký tự), `last_ip inet`, `otp_verified_at`. Index `(tenant_id, user_id) WHERE revoked_at IS NULL`. Access JWT mang `sid`; phiên bị thu hồi được đẩy vào Redis (`revoked:<tenant>:<sid>`, sống bằng hạn access token) để chặn ngay.
+
+### `refresh_tokens`
+
+`id`, `tenant_id`, `session_id` (FK → `user_sessions` ON DELETE CASCADE), `token_hash bytea UNIQUE`, `issued_at`, `expires_at`, `used_at`. Dùng lại token có `used_at` → thu hồi cả phiên. Job dọn dòng hết hạn > 7 ngày.
+
+### `otp_challenges`
+
+`id`, `tenant_id`, `user_id`, `session_draft_id uuid` (ràng buộc với bước mật khẩu đã qua), `code_hash bytea`, `channel text`, `expires_at` (5 phút), `attempts`, `resend_count`, `consumed_at`. Chỉ dùng khi tenant bật OTP (mặc định tắt).
+
+### `roles`
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
+| `name` | text not null | `UNIQUE (tenant_id, lower(name))` |
+| `system_key` | text | `owner` \| `manager` \| `doctor` \| `sale` \| `technician`; null với custom role; `UNIQUE (tenant_id, system_key)` |
+| `is_system` | boolean not null | `CHECK (is_system = (system_key IS NOT NULL))` |
+| `based_on_role_id` | uuid | role được nhân bản từ đó (chỉ để hiển thị) |
+| `version` | integer not null default 1 | khóa lạc quan |
+| `created_by` | uuid | null với role hệ thống |
+
+Role hệ thống seed khi tạo tenant từ template trong `packages/shared`. Role `owner` bất biến: trigger từ chối UPDATE/DELETE trên `roles`/`role_permissions` của role `owner` (lớp hai, sau kiểm ở service).
+
+### `role_permissions`
+
+`tenant_id`, `role_id`, `permission_key text`, `scope text CHECK (scope IN ('own','assigned','branch','all'))`. PK `(tenant_id, role_id, permission_key)`; FK `(tenant_id, role_id)` → `roles` ON DELETE CASCADE. `permission_key` kiểm theo danh mục ở `packages/shared` (zod) khi ghi; không có bảng `permissions` trong DB (quyết định 3). `channel.connect` chỉ có trên role `owner`: `CHECK (permission_key <> 'channel.connect')` không viết được vì phụ thuộc role, nên chặn bằng trigger + service + zod.
+
+### `user_branch_roles`
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | |
+| `user_id` | uuid | FK `(tenant_id, user_id)` → `users` |
+| `branch_id` | uuid null | FK `(tenant_id, branch_id)` → `branches`; **null = toàn chuỗi** (mọi cơ sở, kể cả cơ sở tạo sau) |
+| `role_id` | uuid | FK `(tenant_id, role_id)` → `roles` (không cascade: xóa role đang gán bị từ chối) |
+| `created_by` | uuid | |
+
+`UNIQUE NULLS NOT DISTINCT (tenant_id, user_id, branch_id)`: một role mỗi cơ sở, tối đa một role toàn chuỗi. Role `owner` chỉ gán với `branch_id IS NULL` (trigger). "Còn ít nhất một chủ sở hữu `active`": kiểm trong service sau khi khóa hàng `tenants` (`SELECT … FOR UPDATE`) — mọi thao tác gỡ role owner / khóa user cùng đi qua khóa này.
+
+## 5. Nền tảng (toàn hệ thống, không `tenant_id`, chỉ `spa_platform`)
+
+- `platform_admins`: `id`, `email` unique (chữ thường), `full_name`, `password_hash`, `totp_secret_enc bytea` (Q-16; mã hóa bằng khóa nền tảng riêng lấy qua `KeyProvider`, không dùng DEK của tenant), `status` (`active` \| `disabled`), `failed_count`, `locked_until`, `last_login_at`, timestamps.
+- `platform_sessions`, `platform_refresh_tokens`: như `user_sessions` / `refresh_tokens`, bỏ `tenant_id`.
+- `platform_audit_logs`: `id`, `created_at`, `admin_id`, `action`, `target_tenant_id` (null nếu không gắn tenant), `before`, `after`, `ip`, `request_id`. Append-only (`REVOKE UPDATE, DELETE` + trigger), không phân vùng (lượng nhỏ). Danh mục hành động đóng như `audit-entry.ts`.
+
+## 6. Hạ tầng (S0, đã có trong code)
+
+- `tenant_encryption_keys`, `tenant_index_keys` (S0-06): DEK theo tenant bọc bằng master key; khóa blind index.
+- `outbox_events` (S0-07/08): relay bằng `spa_relay`.
+- `audit_logs` (S0-07): phân vùng tháng, append-only. S1: thêm `'platform'` vào `CHECK actor_kind` và các hành động mới (`AUD-audit-log.md`).
+- `tenant_domains` (S0-09): ở mục 3.
+
+## 7. Quyết định thiết kế
+
+1. **User thuộc tenant, không có user toàn cục.** Đăng nhập luôn trên host của tenant nên tenant đã biết trước khi xác thực; mọi bảng user/phiên dưới RLS, **không thêm ngoại lệ nào cho bất biến 1**. Hệ quả: một người làm cho hai thương hiệu spa có hai tài khoản riêng.
+2. **Không có bảng `login_attempts`.** Đếm theo IP ở Redis (cửa sổ trượt, key mang `tenant_id`), khóa theo tài khoản ở `user_credentials`, lịch sử ở `audit_logs` (`auth.login_failed`). Tránh một bảng ghi nhiều, trùng với audit.
+3. **Danh mục quyền ở code (`packages/shared`), không ở DB.** Brief §12 liệt kê `permissions`; danh mục do hệ thống định nghĩa và đổi theo phiên bản code, nên giữ một nguồn sự thật. `role_permissions.permission_key` kiểm bằng zod; test khẳng định mọi khóa trong DB thuộc danh mục.
+4. **Role toàn chuỗi = `branch_id` null** thay vì gán từng cơ sở: cơ sở mới tự có hiệu lực cho Chủ sở hữu; giữ đúng một bảng gán.
+5. **Super Admin tách hẳn khỏi tenant:** bảng, phiên, khóa ký JWT, host và role DB riêng. Mọi chỗ `spa_platform` chạm bảng có `tenant_id` là ngoại lệ của bất biến 1 → **Q-14** (chưa quyết; phương án đề xuất ở mục 2 là (a) của Q-14).
+6. **Bộ đếm sử dụng trong `subscriptions`** thay vì đếm `users`/`branches` chéo tenant.
+7. **Refresh token trong cookie `HttpOnly`, access token trong bộ nhớ app.** Cần guard same-origin/CSRF dùng chung (S1-02, #147) trước endpoint đổi trạng thái đầu tiên dùng cookie.
