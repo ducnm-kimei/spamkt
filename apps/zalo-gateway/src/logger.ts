@@ -21,6 +21,8 @@ export const GATEWAY_LOG = {
   childExited: 'supervisor.child_exited',
   childRestartScheduled: 'supervisor.child_restart_scheduled',
   ipcRejected: 'ipc.rejected',
+  devHttpStarted: 'dev_http.started', // the development QR/send server (dev/server.ts)
+  devHttpRejected: 'dev_http.rejected', // a refused request: its stable code only
 } as const;
 export type GatewayLogMessage = (typeof GATEWAY_LOG)[keyof typeof GATEWAY_LOG];
 
