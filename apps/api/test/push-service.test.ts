@@ -1,5 +1,6 @@
 // Development push check service and payload builder (S0-11b). Every send goes to a mocked
 // transport or a mocked web-push module: no test contacts Apple, FCM, Mozilla or any other service.
+import { createECDH } from 'node:crypto';
 import { parse as legacyParse } from 'node:url';
 import type { Request, Response } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -38,11 +39,19 @@ const CONFIG: ApiPushConfig = Object.freeze({
   privateKey: () => PRIVATE_KEY,
 });
 const ID = '0192f0c4-7a3b-7c2d-8e9f-0123456789ab';
+/** Real P-256 points (generated locally): subscribe() checks the point is on the curve. */
+const POINTS = Array.from({ length: 5 }, () => {
+  const ecdh = createECDH('prime256v1');
+  ecdh.generateKeys();
+  return ecdh.getPublicKey().toString('base64url');
+});
 const sub = (n: number): DevPushSubscription => ({
   endpoint: `https://fcm.googleapis.com/fcm/send/device-${n}`,
   expirationTime: null,
-  keys: { p256dh: `B${String(n).padStart(85, 'K')}A`, auth: 'A'.repeat(22) },
+  keys: { p256dh: POINTS[n]!, auth: 'A'.repeat(22) },
 });
+/** What the service stores and sends: the browser's expirationTime is ignored. */
+const stored = (n: number) => ({ endpoint: sub(n).endpoint, keys: sub(n).keys });
 const failure = (statusCode?: number) =>
   Object.assign(new Error(`provider body for ${sub(1).endpoint}`), { statusCode, body: 'secret' });
 
@@ -111,6 +120,8 @@ describe('DevPushService', () => {
       { ...sub(1), endpoint: 'https://127.0.0.1;.push.apple.com/x' },
       { ...sub(1), endpoint: 'http://169.254.169.254/latest' },
       { ...sub(1), keys: { p256dh: `C${sub(1).keys.p256dh.slice(1)}`, auth: 'A'.repeat(22) } },
+      // Right shape (65 bytes, 0x04 first) but not a point on P-256.
+      { ...sub(1), keys: { p256dh: `B${'A'.repeat(86)}`, auth: 'A'.repeat(22) } },
       { ...sub(1), extra: 'x' },
     ];
     for (const subscription of bad) {
@@ -145,7 +156,7 @@ describe('DevPushService', () => {
     await expect(svc.test(first.handle)).resolves.toEqual({ status: 'accepted' });
     expect(transport).toHaveBeenCalledTimes(1);
     const [target, payload, options] = transport.mock.calls[0]!;
-    expect(target).toEqual(sub(1));
+    expect(target).toEqual(stored(1));
     expect(options).toEqual({
       TTL: 300,
       timeout: 10_000,
@@ -209,33 +220,41 @@ describe('DevPushService', () => {
     await expect(svc.test(kept.handle)).resolves.toEqual({ status: 'accepted' });
   });
 
-  it('a 410 also removes a newer registration of the endpoint made during the send', async () => {
+  it('a stale 410 never removes a registration of the endpoint made during the send', async () => {
     const svc = service();
-    const other = svc.subscribe(sub(2));
     const old = svc.subscribe(sub(1));
     let renewed = '';
     transport.mockImplementationOnce(() => {
-      renewed = svc.subscribe(sub(1)).handle;
+      renewed = svc.subscribe(sub(1)).handle; // the page re-subscribed while the send was in flight
       return Promise.reject(failure(410));
     });
     expect((await rejection(svc.test(old.handle))).status).toBe(410);
-    expect((await rejection(svc.test(renewed))).status).toBe(404);
     expect(svc.size).toBe(1);
-    await expect(svc.test(other.handle)).resolves.toEqual({ status: 'accepted' });
+    expect((await rejection(svc.test(old.handle))).status).toBe(404);
+    await expect(svc.test(renewed)).resolves.toEqual({ status: 'accepted' });
   });
 
-  it.each([401, 403])('a %i (VAPID key mismatch) removes the registration', async (statusCode) => {
+  it('a 410 clears the endpoint cooldown: re-subscribe and test again at once', async () => {
+    const svc = service();
+    transport.mockRejectedValueOnce(failure(410));
+    expect((await rejection(svc.test(svc.subscribe(sub(1)).handle))).status).toBe(410);
+    await expect(svc.test(svc.subscribe(sub(1)).handle)).resolves.toEqual({ status: 'accepted' });
+  });
+
+  it.each([401, 403])('a %i (VAPID JWT refused) keeps the registration', async (statusCode) => {
     const svc = service();
     const { handle } = svc.subscribe(sub(1));
-    const kept = svc.subscribe(sub(2));
     transport.mockRejectedValueOnce(failure(statusCode));
-    expect(await rejection(svc.test(handle))).toMatchObject({
-      status: 409,
-      code: DEV_PUSH_ERROR_CODES.VAPID_MISMATCH,
+    const error = await svc.test(handle).catch((e: unknown) => e);
+    expect(await rejection(Promise.reject(error))).toMatchObject({
+      status: 502,
+      code: DEV_PUSH_ERROR_CODES.AUTH_REJECTED,
+      quiet: true,
     });
+    expect(problemLogLines(error)).toEqual([]);
+    expect(svc.size).toBe(1);
     clock += DEV_PUSH_TEST_COOLDOWN_MS;
-    expect((await rejection(svc.test(handle))).status).toBe(404);
-    await expect(svc.test(kept.handle)).resolves.toEqual({ status: 'accepted' });
+    await expect(svc.test(handle)).resolves.toEqual({ status: 'accepted' });
   });
 
   it.each([429, 500, 503, 400, 413, undefined])(
@@ -394,6 +413,8 @@ describe('safeText', () => {
     ['  Xin \n\n chào\u0007\tbạn  ', 'Xin chào bạn'],
     ['\u202eabc\u202c Lan\u200b\u2066x\u2069\ufeff', 'abc Lanx'],
     ['\u200b\u200f\u00ad\ufeff', 'fallback'],
+    ['Lan \u{1f468}\u200d\u{1f469}\u200d\u{1f467}', 'Lan \u{1f468}\u200d\u{1f469}\u200d\u{1f467}'], // ZWJ kept
+    ['Nguye\u0302\u0303n', 'Nguy\u1ec5n'], // NFC
   ])('%j → %j', (value, expected) => {
     expect(safeText(value, 20, 'fallback')).toBe(expected);
   });
@@ -402,6 +423,9 @@ describe('safeText', () => {
     expect(Array.from(safeText('😀'.repeat(200), PUSH_TITLE_MAX, '-'))).toHaveLength(
       PUSH_TITLE_MAX,
     );
+    const family = '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}';
+    expect(safeText(family.repeat(5), 3, '-')).toBe(`${family.repeat(2)}…`);
+    expect(safeText('Nguye\u0302\u0303n'.repeat(5), 6, '-')).toBe('Nguy\u1ec5…');
     const body = safeText('a'.repeat(1000), PUSH_BODY_MAX, '-');
     expect(body).toHaveLength(PUSH_BODY_MAX);
     expect(body.endsWith('…')).toBe(true);

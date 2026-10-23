@@ -117,8 +117,8 @@ export const DEV_PUSH_ERROR_CODES = {
   REGISTRATION_NOT_FOUND: 'PUSH_REGISTRATION_NOT_FOUND',
   /** The push service reported the subscription gone (404/410); it was removed: 410. */
   SUBSCRIPTION_EXPIRED: 'PUSH_SUBSCRIPTION_EXPIRED',
-  /** 401/403: the subscription was made with another VAPID key; removed, subscribe again: 409. */
-  VAPID_MISMATCH: 'PUSH_VAPID_MISMATCH',
+  /** 401/403, VAPID JWT refused (key, server clock): kept, 502; resubscribe if the key changed. */
+  AUTH_REJECTED: 'PUSH_AUTH_REJECTED',
   /** subscribe() got a subscription the contract refuses (direct callers): 400. */
   INVALID_SUBSCRIPTION: 'PUSH_SUBSCRIPTION_INVALID',
   /** A test was sent to this endpoint moments ago (any handle): 429 with Retry-After. */

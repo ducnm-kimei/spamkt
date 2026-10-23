@@ -28,30 +28,30 @@ export interface PushPayloadInput {
 }
 
 const uuid = z.uuid(); // the rule every other id check (and the service worker) uses
+const graphemes = new Intl.Segmenter('vi', { granularity: 'grapheme' });
 
 /**
- * WSM's safeText: strings only, format characters (bidi overrides, zero-width, BOM: \p{Cf}) removed,
- * control characters and whitespace runs collapsed to one space,
- * trimmed, cut to `max` characters (code points, so no split surrogate pair); else the fallback.
+ * WSM's safeText: strings only, NFC, format characters (\p{Cf}: bidi overrides, zero-width, BOM)
+ * removed except ZWNJ/ZWJ (emoji sequences), controls and whitespace runs collapsed to one space,
+ * trimmed, cut to `max` grapheme clusters (never splitting an emoji or a combining mark).
  */
 export function safeText(value: unknown, max: number, fallback: string): string {
   if (typeof value !== 'string') return fallback;
   const text = value
-    .replace(/\p{Cf}+/gu, '')
+    .normalize('NFC')
+    .replace(/[^\P{Cf}\u200c\u200d]+/gu, '')
     .replace(/[\s\p{Cc}]+/gu, ' ')
     .trim();
   if (text === '') return fallback;
-  const chars = Array.from(text);
-  if (chars.length <= max) return text;
-  const cut = chars.slice(0, max - 1).join('');
+  const parts = Array.from(graphemes.segment(text), (part) => part.segment);
+  if (parts.length <= max) return text;
+  const cut = parts.slice(0, max - 1).join('');
   return `${cut.trimEnd()}…`;
 }
 
 export function buildPushPayload(input: PushPayloadInput) {
-  if (
-    !(PUSH_KINDS as readonly string[]).includes(input.kind) ||
-    !uuid.safeParse(input.id).success
-  ) {
+  const kinds: readonly string[] = PUSH_KINDS;
+  if (!kinds.includes(input.kind) || !uuid.safeParse(input.id).success) {
     throw new TypeError('invalid push payload input'); // fixed text: never echoes the input
   }
   const base = { v: PUSH_PAYLOAD_VERSION, kind: input.kind, id: input.id.toLowerCase() } as const;

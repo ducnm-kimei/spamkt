@@ -1,14 +1,11 @@
-// Development-only push check service (S0-11; CLAUDE.md invariants 2, 7, 10): a bounded, expiring,
-// process-local map of browser subscriptions under opaque random handles (lost on API restart: the
-// page registers again; deliberately no table), and one fixed synthetic notification to the one
-// registration a handle selects: no recipient, content or broadcast input. Production push (S3)
-// needs authenticated tenant_id + user_id ownership under withTenant/RLS, permission checks at send
-// time and tenant privacy settings, and must not reuse these handles. Refuses to exist outside
-// development. Logs nothing; errors are fixed-code AppExceptions (5xx quiet), never an endpoint,
-// key, payload or provider response. Lifetimes and cooldowns use a monotonic clock.
-import { randomBytes } from 'node:crypto';
+// Development-only push check (S0-11; invariants 2, 7, 10): a bounded, expiring, process-local map
+// of subscriptions under opaque handles (lost on restart; no table), one fixed synthetic notification
+// to the registration a handle selects, no recipient/content/broadcast input. S3 push needs tenant +
+// user ownership under withTenant/RLS and send-time permission checks; never reuse these handles.
+// Development only. Logs nothing; errors are fixed codes (5xx quiet), never endpoint/key/payload.
+import { ECDH, randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import webpush from 'web-push';
+import webpush, { type RequestOptions } from 'web-push';
 import {
   DEV_PUSH_ERROR_CODES as CODES,
   type DevPushSubscribeResponse,
@@ -28,26 +25,19 @@ export const DEV_PUSH_REGISTRATION_TTL_MS = 60 * 60_000;
 export const DEV_PUSH_TEST_COOLDOWN_MS = 5_000;
 const SEND_TIMEOUT_MS = 10_000;
 
-export interface PushSendOptions {
-  readonly TTL: number;
-  readonly timeout: number;
-  readonly vapidDetails: { subject: string; publicKey: string; privateKey: string };
-}
 /** Delivers one payload; rejects with an error whose numeric `statusCode` is the service's answer. */
 export type PushTransport = (
   subscription: DevPushSubscription,
   payload: string,
-  options: PushSendOptions,
+  options: RequestOptions,
 ) => Promise<unknown>;
 
 /** web-push, to allowlisted endpoints only (checked again where the request leaves). Tests
  * replace it or mock the module: they never reach a service. */
-export const webPushTransport: PushTransport = (subscription, payload, options) => {
-  if (!isPushServiceEndpoint(subscription.endpoint)) {
-    return Promise.reject(new TypeError('endpoint refused'));
-  }
-  return webpush.sendNotification(subscription, payload, options);
-};
+export const webPushTransport: PushTransport = (subscription, payload, options) =>
+  isPushServiceEndpoint(subscription.endpoint)
+    ? webpush.sendNotification(subscription, payload, options)
+    : Promise.reject(new TypeError('endpoint refused'));
 
 export interface DevPushServiceOptions {
   readonly nodeEnv: NodeEnv;
@@ -59,8 +49,18 @@ export interface DevPushServiceOptions {
 }
 
 interface Registration {
-  readonly subscription: DevPushSubscription;
+  readonly subscription: Pick<DevPushSubscription, 'endpoint' | 'keys'>;
   readonly expiresAt: number;
+  readonly seq: number; // creation order, against sends in flight
+}
+
+/** p256dh is on P-256 (the browser-safe shared contract checks only its shape). */
+function onCurve(p256dh: string): boolean {
+  try {
+    return ECDH.convertKey(Buffer.from(p256dh, 'base64url'), 'prime256v1').length > 0;
+  } catch {
+    return false;
+  }
 }
 
 const QUIET = { quiet: true } as const;
@@ -73,9 +73,9 @@ export class DevPushService {
   private readonly transport: PushTransport;
   private readonly now: () => number;
   private readonly max: number;
+  private seq = 0;
 
   constructor(options: DevPushServiceOptions) {
-    // Defence in depth: the module registers this service only in development as well.
     if (options.nodeEnv !== 'development') throw new Error('DevPushService is development-only');
     this.push = options.push;
     this.transport = options.transport ?? webPushTransport;
@@ -90,31 +90,35 @@ export class DevPushService {
   }
 
   /** Registers under a new handle; the endpoint's previous registration (and handle) goes, and
-   * the oldest when full. Re-checks the contract: callers that skipped parsing cannot bypass it. */
+   * the oldest when full. Re-checks the contract: callers that skipped parsing cannot bypass it.
+   * The browser's expirationTime is ignored: the registration lives DEV_PUSH_REGISTRATION_TTL_MS. */
   subscribe(subscription: DevPushSubscription): DevPushSubscribeResponse {
     const push = this.requireConfig();
     const parsed = devPushSubscriptionSchema.safeParse(subscription);
-    if (!parsed.success) throw new AppException(400, CODES.INVALID_SUBSCRIPTION);
-    const valid = parsed.data;
+    if (!parsed.success || !onCurve(parsed.data.keys.p256dh)) {
+      throw new AppException(400, CODES.INVALID_SUBSCRIPTION);
+    }
+    const { endpoint, keys } = parsed.data;
     this.purgeExpired();
-    this.removeEndpoint(valid.endpoint);
+    this.removeEndpoint(endpoint);
     while (this.registrations.size >= this.max) {
       const oldest = this.registrations.keys().next().value;
       if (oldest === undefined) break;
       this.remove(oldest);
     }
     const handle = randomBytes(32).toString('base64url');
-    this.registrations.set(handle, {
-      subscription: valid,
-      expiresAt: this.now() + DEV_PUSH_REGISTRATION_TTL_MS,
-    });
-    this.handleByEndpoint.set(valid.endpoint, handle);
-    const expiresAt = new Date(Date.now() + DEV_PUSH_REGISTRATION_TTL_MS).toISOString();
-    return { handle, expiresAt, vapidPublicKey: push.publicKey };
+    const [now, wall] = [this.now(), Date.now()]; // one instant: both expiries agree
+    const expiresAt = now + DEV_PUSH_REGISTRATION_TTL_MS;
+    const seq = ++this.seq;
+    this.registrations.set(handle, { subscription: { endpoint, keys }, expiresAt, seq });
+    this.handleByEndpoint.set(endpoint, handle);
+    const iso = new Date(wall + DEV_PUSH_REGISTRATION_TTL_MS).toISOString();
+    return { handle, expiresAt: iso, vapidPublicKey: push.publicKey };
   }
 
-  /** Sends the diagnostic notification to the registration `handle` selects. 404/410 (gone) and
-   * 401/403 (VAPID mismatch) remove that endpoint's registration; anything else keeps it. No retry. */
+  /** Sends the diagnostic notification to the registration `handle` selects. 404/410 (gone) remove
+   * the endpoint's registrations made before the send (never a newer one) and its cooldown;
+   * anything else keeps them. No retry. */
   async test(handle: string): Promise<{ status: 'accepted' }> {
     const push = this.requireConfig();
     this.purgeExpired();
@@ -128,6 +132,7 @@ export class DevPushService {
       throw new AppException(429, CODES.TEST_COOLDOWN, undefined, { retryAfter });
     }
     this.lastTestByEndpoint.set(endpoint, now); // also blocks a concurrent second send
+    const started = ++this.seq;
     try {
       await this.transport(registration.subscription, diagnosticPayload(false), {
         TTL: PUSH_TTL_S,
@@ -139,19 +144,14 @@ export class DevPushService {
         },
       });
     } catch (error) {
-      let status: unknown; // web-push's WebPushError.statusCode: the service's HTTP answer
-      try {
-        status = (error as { statusCode?: unknown } | null)?.statusCode;
-      } catch {
-        // a hostile getter: treated as a transient failure
-      }
+      const status = (error as { statusCode?: unknown } | null)?.statusCode; // WebPushError
       if (status === 404 || status === 410) {
-        this.removeEndpoint(endpoint); // the endpoint itself is gone, whichever handle holds it
+        this.removeEndpoint(endpoint, started);
+        this.lastTestByEndpoint.delete(endpoint); // re-subscribe and test again at once
         throw new AppException(410, CODES.SUBSCRIPTION_EXPIRED);
       }
       if (status === 401 || status === 403) {
-        this.removeEndpoint(endpoint);
-        throw new AppException(409, CODES.VAPID_MISMATCH);
+        throw new AppException(502, CODES.AUTH_REJECTED, undefined, QUIET);
       }
       throw new AppException(502, CODES.DELIVERY_FAILED, undefined, QUIET);
     }
@@ -164,9 +164,10 @@ export class DevPushService {
     return this.push;
   }
 
-  private removeEndpoint(endpoint: string): void {
-    const handle = this.handleByEndpoint.get(endpoint);
-    if (handle !== undefined) this.remove(handle);
+  /** Removes the endpoint's registration, only if created before `before` when given. */
+  private removeEndpoint(endpoint: string, before = Infinity): void {
+    const handle = this.handleByEndpoint.get(endpoint) ?? '';
+    if ((this.registrations.get(handle)?.seq ?? Infinity) < before) this.remove(handle);
   }
 
   private remove(handle: string): void {
