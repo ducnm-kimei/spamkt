@@ -24,8 +24,18 @@ import type { OpenAPIObject } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '@spamkt/logger';
-import { errorCodeForStatus, PROBLEM_CONTENT_TYPE, problemSchema } from '@spamkt/shared';
+import {
+  devPushSubscribeRequestSchema,
+  devPushSubscribeResponseSchema,
+  devPushTestRequestSchema,
+  devPushTestResponseSchema,
+  errorCodeForStatus,
+  PROBLEM_CONTENT_TYPE,
+  problemSchema,
+} from '@spamkt/shared';
+import type { z } from 'zod';
 import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
+import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
 import { DbAccessError } from '../src/platform/db/index.js';
 import { AppException, ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
 import {
@@ -113,7 +123,12 @@ describe('OpenAPI generation', () => {
 
   it('builds the document without listening, initializing or touching DB, Redis or the network', async () => {
     const doc = await createOpenApiDocument([ShutdownProbeModule]);
-    expect(Object.keys(doc.paths).sort()).toEqual(['/healthz', '/readyz']);
+    expect(Object.keys(doc.paths).sort()).toEqual([
+      '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
+      '/dev/push/test',
+      '/healthz',
+      '/readyz',
+    ]);
     expect(calls()).toBe(0);
     // The database pool attaches its 'error' listener when created: none was created.
     expect(pool.listener()).toBeUndefined();
@@ -206,6 +221,65 @@ describe('documented operations', () => {
       properties: { status: { type: 'string', enum: ['ok'] } },
       required: ['status'],
     });
+  });
+});
+
+describe('development push check (S0-11c)', () => {
+  it('documents both operations with their bodies and problem answers', async () => {
+    const doc = await createOpenApiDocument();
+    for (const [path, operationId, request, response] of [
+      [
+        '/dev/push/subscribe',
+        'devPushSubscribe',
+        'DevPushSubscribeRequestDto',
+        'DevPushSubscribeResponseDto',
+      ],
+      ['/dev/push/test', 'devPushTest', 'DevPushTestRequestDto', 'DevPushTestResponseDto'],
+    ] as const) {
+      const operation = doc.paths[path]?.post;
+      expect(Object.keys(doc.paths[path] ?? {})).toEqual(['post']);
+      expect(operation?.operationId).toBe(operationId);
+      expect(operation?.summary).toMatch(/^Development only \(absent in production\)/);
+      expect(operation?.requestBody).toMatchObject({
+        required: true,
+        content: { 'application/json': { schema: { $ref: `#/components/schemas/${request}` } } },
+      });
+      const responses = operation?.responses ?? {};
+      expect(responses[200]).toMatchObject({
+        content: { 'application/json': { schema: { $ref: `#/components/schemas/${response}` } } },
+      });
+      for (const status of [400, 403, 415, 503]) {
+        expect(Object.keys((responses[status] as { content?: object }).content ?? {})).toEqual([
+          PROBLEM_CONTENT_TYPE,
+        ]);
+      }
+    }
+  });
+
+  it('declares the Retry-After header of the 429 cooldown', async () => {
+    const doc = await createOpenApiDocument();
+    const cooldown = doc.paths['/dev/push/test']?.post?.responses[429] as
+      { headers?: Record<string, { schema?: object }> } | undefined;
+    expect(cooldown?.headers?.['Retry-After']?.schema).toEqual({ type: 'integer', minimum: 1 });
+  });
+
+  it('documents exactly the fields of the shared zod contracts, with the same required ones', async () => {
+    const doc = await createOpenApiDocument();
+    const pairs: [string, z.ZodObject][] = [
+      ['DevPushSubscribeRequestDto', devPushSubscribeRequestSchema],
+      ['DevPushSubscriptionDto', devPushSubscribeRequestSchema.shape.subscription],
+      ['DevPushSubscriptionKeysDto', devPushSubscribeRequestSchema.shape.subscription.shape.keys],
+      ['DevPushSubscribeResponseDto', devPushSubscribeResponseSchema],
+      ['DevPushTestRequestDto', devPushTestRequestSchema],
+      ['DevPushTestResponseDto', devPushTestResponseSchema],
+    ];
+    for (const [name, schema] of pairs) {
+      const dto = schemaOf(doc, name);
+      const keys = Object.keys(schema.shape);
+      const required = keys.filter((key) => !schema.shape[key]!.safeParse(undefined).success);
+      expect(Object.keys(dto?.properties ?? {}).sort(), name).toEqual([...keys].sort());
+      expect([...(dto?.required ?? [])].sort(), name).toEqual([...required].sort());
+    }
   });
 });
 
@@ -325,6 +399,7 @@ describe('pagination schemas', () => {
   it('match the shared cursor contract, with no query DTO registered as a component', async () => {
     const doc = await createOpenApiDocument();
     expect(Object.keys(doc.components?.schemas ?? {}).sort()).toEqual([
+      ...Object.keys(DEV_PUSH_MODELS).sort(),
       'PageDto',
       'ProbeStatusDto',
       'ProblemDto',

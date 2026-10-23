@@ -3,10 +3,15 @@
 // database pool is never opened, no readiness check) and no port is bound. The configuration is
 // synthetic and validated by loadApiConfig: no secret, no ambient environment. Swagger UI is never
 // mounted; the document is only written to apps/api/openapi.json by `make gen` (generate.ts).
+// The development-only push check routes (S0-11c) are documented too, for apps/web's typed client:
+// their module is added with an inert development configuration (no VAPID: no key file is read,
+// the sender is never called). The application itself is built with NODE_ENV=test, so createApp
+// registers nothing for them, as in production.
 import type { DynamicModule, INestApplication, Type } from '@nestjs/common';
 import { DocumentBuilder, type OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
 import { createLogger } from '@spamkt/logger';
 import { createApp } from '../../app.module.js';
+import { DevPushModule } from '../../modules/push/dev-push.module.js';
 import { type Env, loadApiConfig } from '../config/config.module.js';
 import { SHARED_MODELS } from './dto.js';
 
@@ -40,6 +45,17 @@ export function documentOf(app: INestApplication): OpenAPIObject {
   return SwaggerModule.createDocument(app, config, { extraModels: SHARED_MODELS });
 }
 
+/** The documented development-only routes, with push unconfigured whatever the environment. */
+function developmentModules(): DynamicModule[] {
+  return [
+    DevPushModule.register({
+      nodeEnv: 'development',
+      push: undefined,
+      tenancy: { mode: 'multi_tenant' },
+    }),
+  ];
+}
+
 /**
  * Builds the application with the synthetic configuration and a silent logger, scans it, then
  * closes it, also when scanning fails. `modules` are added like createApp's (tests only).
@@ -48,7 +64,10 @@ export async function createOpenApiDocument(
   modules: readonly (Type | DynamicModule)[] = [],
 ): Promise<OpenAPIObject> {
   const config = loadApiConfig(OPENAPI_ENV, { scrubSecrets: false });
-  const app = await createApp(config, createLogger('silent'), modules);
+  const app = await createApp(config, createLogger('silent'), [
+    ...developmentModules(),
+    ...modules,
+  ]);
   try {
     return documentOf(app);
   } finally {
