@@ -182,6 +182,6 @@ Role hệ thống seed khi tạo tenant từ template trong `packages/shared`. R
 2. **Không có bảng `login_attempts`.** Đếm theo IP ở Redis (cửa sổ trượt, key mang `tenant_id`), khóa theo tài khoản ở `user_credentials`, lịch sử ở `audit_logs` (`auth.login_failed`). Tránh một bảng ghi nhiều, trùng với audit.
 3. **Danh mục quyền ở code (`packages/shared`), không ở DB.** Brief §12 liệt kê `permissions`; danh mục do hệ thống định nghĩa và đổi theo phiên bản code, nên giữ một nguồn sự thật. `role_permissions.permission_key` kiểm bằng zod; test khẳng định mọi khóa trong DB thuộc danh mục.
 4. **Role toàn chuỗi = `branch_id` null** thay vì gán từng cơ sở: cơ sở mới tự có hiệu lực cho Chủ sở hữu; giữ đúng một bảng gán.
-5. **Super Admin tách hẳn khỏi tenant:** bảng, phiên, khóa ký JWT, host và role DB riêng. Mọi chỗ `spa_platform` chạm bảng có `tenant_id` là ngoại lệ của bất biến 1 → **Q-14** (chưa quyết; phương án đề xuất ở mục 2 là (a) của Q-14).
+5. **Super Admin tách hẳn khỏi tenant:** bảng, phiên, khóa ký JWT, host và role DB riêng. Mọi chỗ `spa_platform` chạm bảng có `tenant_id` là ngoại lệ của bất biến 1 → **Q-14**, đã chốt (a) ngày 24/10; ngoại lệ (3) của bất biến 1 trong `CLAUDE.md`, quyền theo bảng ở mục 2.
 6. **Bộ đếm sử dụng trong `subscriptions`** thay vì đếm `users`/`branches` chéo tenant.
 7. **Refresh token trong cookie `HttpOnly`, access token trong bộ nhớ app.** Cần guard same-origin/CSRF dùng chung (S1-02, #147) trước endpoint đổi trạng thái đầu tiên dùng cookie.

@@ -115,7 +115,7 @@ Ranh giới module: module chỉ gọi nhau qua service được export; sự ki
 
 - **Phân giải tenant:** theo `Host` (subdomain `<slug>.<domain gốc>` hoặc tên miền riêng trong `tenant_domains`), cache trong tiến trình có TTL. Chế độ `DEPLOYMENT_MODE=single_tenant` cho bản cài riêng.
 - **RLS:** mỗi request/job mở transaction, `set_config('app.tenant_id', $1, true)`, policy `tenant_id = current_setting('app.tenant_id')::uuid`. Thiếu biến → `current_setting` báo lỗi → truy vấn lỗi (fail closed).
-- **Role DB:** `spa_migrator` (sở hữu bảng, chạy migration), `spa_app` (API + worker, không `BYPASSRLS`), `spa_relay` (chỉ đọc/đánh dấu `outbox_events` của mọi tenant, ngoại lệ duy nhất được ghi trong `tenant-data`), `spa_platform` (Super Admin: bảng toàn hệ thống, không đọc dữ liệu khách).
+- **Role DB:** `spa_migrator` (sở hữu bảng, chạy migration), `spa_app` (API + worker, không `BYPASSRLS`), `spa_relay` (chỉ đọc/đánh dấu `outbox_events` của mọi tenant, ngoại lệ (1) của bất biến 1), `spa_platform` (Super Admin, ngoại lệ (3) của bất biến 1: bảng toàn hệ thống, đọc chéo chỉ `tenants`/`subscriptions`, không đọc dữ liệu khách).
 - **RBAC có phạm vi:** quyền `module.action` + scope `all|branch|assigned|own`, gán theo `user_branch_roles`. Guard NestJS nạp quyền từ cache Redis theo phiên (xóa khi role đổi), repository nhận `Scope` để thêm điều kiện `branch_id` / người phụ trách. Chi tiết: `permissions.md`.
 - **Đăng nhập:** SĐT/email + mật khẩu (argon2id), OTP tuỳ chọn, JWT access ngắn hạn (15 phút) + refresh token xoay vòng lưu DB (thu hồi được → đăng xuất từ xa).
 
