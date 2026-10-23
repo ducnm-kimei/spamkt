@@ -106,7 +106,7 @@ export class Supervisor {
   readonly #scheduler: Scheduler;
   readonly #now: () => number;
   readonly #wall: () => number;
-  #stopping: Promise<void> | null = null;
+  #stopping: Promise<{ timedOut: boolean }> | null = null;
 
   constructor(deps: SupervisorDeps) {
     this.#d = deps;
@@ -193,8 +193,11 @@ export class Supervisor {
     return result;
   }
 
-  /** Stops every child and launch (bounded), then the queued writes (a retry: one last try). */
-  stop(): Promise<void> {
+  /**
+   * Stops every child and launch (bounded), then the queued writes (a retry: one last try).
+   * `timedOut`: a child outlived its kill bound or the writes their flush bound (STOP_TIMEOUT).
+   */
+  stop(): Promise<{ timedOut: boolean }> {
     return (this.#stopping ??= (async () => {
       const slots = [...this.#slots.values()];
       const exits = slots.map((slot) => {
@@ -207,6 +210,7 @@ export class Supervisor {
       for (const slot of slots) slot.wake?.();
       const flushed = await this.#within(Promise.all(slots.map((s) => s.writes)), STOP_FLUSH_MS);
       if (!gone || !flushed) this.#d.log.error(GATEWAY_LOG.sessionError, { code: 'STOP_TIMEOUT' });
+      return { timedOut: !gone || !flushed };
     })());
   }
 

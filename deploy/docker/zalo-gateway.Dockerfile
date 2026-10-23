@@ -1,12 +1,13 @@
 # syntax=docker/dockerfile:1.7-labs
 # apps/zalo-gateway image (build context: repository root).
-#   dev     : all workspace dependencies + source, `node --watch` (Compose mounts the source, S0-10)
+#   dev     : all workspace dependencies + source, runs as the non-root `node` user without --watch
+#             (Compose's `zalo-gateway`, profile `zalo`), its sessions on the zalodata volume at /data
 #   build   : compiles packages/* (internal libraries such as @spamkt/shared), then the gateway
 #   runtime : the gateway's production dependencies + the compiled dist/ of packages/* and the
 #             gateway, runs as the non-root `node` user
 # Dependencies come from the root package-lock.json. Workspace manifests are copied by glob, so the
 # image never names other apps and keeps building as workspaces are added.
-# Inert until S0-10: the process prints one JSON line and exits 0 (no Zalo SDK, session or network).
+# Production has no account source until S2 (DB): the runtime image exits 78 (invalid configuration).
 FROM node:24-trixie-slim AS base
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
     NPM_CONFIG_FUND=false \
@@ -21,14 +22,19 @@ FROM manifests AS deps
 RUN --mount=type=cache,target=/root/.npm npm ci --loglevel=error
 
 FROM deps AS dev
+# The sessions' directory for the non-root user: a new named volume mounted here takes this owner
+# and mode (0700), so the gateway's ownership checks pass without running anything as root.
+RUN install -d -o node -g node -m 0700 /data
 COPY tsconfig.base.json ./
 COPY packages packages
 COPY apps apps
 WORKDIR /app/apps/zalo-gateway
-# Same as the `dev` script, but node is PID 1 (not npm + sh), so SIGTERM from `docker stop` reaches it.
+# The `dev` script without --watch (a file save must not restart every Zalo session), node as PID 1
+# (not npm + sh), so SIGTERM from `docker stop` reaches it.
 # swc-node maps the `.js` specifiers of workspace sources (@spamkt/shared) to `.ts`, as in the api;
 # Node's own type stripping does not.
-CMD ["node", "--conditions=@spamkt/source", "--import", "@swc-node/register/esm-register", "--watch", "src/main.ts"]
+USER node
+CMD ["node", "--conditions=@spamkt/source", "--import", "@swc-node/register/esm-register", "src/main.ts"]
 
 FROM deps AS build
 COPY tsconfig.base.json ./

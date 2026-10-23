@@ -23,7 +23,7 @@ export TEST_DB
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-db test-sql lint fmt gen gen-check migrate audit-partitions audit-partitions-check outbox-replay seed web-check web-build build-images zalo-spike zalo-logs zalo-reset clean
+.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-db test-sql lint fmt gen gen-check migrate audit-partitions audit-partitions-check outbox-replay seed web-check web-build build-images zalo-spike zalo-logs zalo-token zalo-reset clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -171,13 +171,24 @@ build-images: ## Build the production (runtime) images of api, web and zalo-gate
 	  docker build -f deploy/docker/$$app.Dockerfile --target runtime -t $(PROJECT)-$$app:runtime . || exit 1; \
 	done
 
-zalo-spike: ## Start the Zalo gateway spike (TEST account only, S0-10)
-	$(COMPOSE) --profile zalo up -d --build zalo-gateway
+# DEV ONLY, TEST Zalo accounts only (CLAUDE.md invariant 10): the gateway under the Compose profile
+# `zalo`, never started by `make up` or `make test`. Accounts come from ZALO_ACCOUNTS in .env.
+zalo-spike: ## Start the Zalo gateway + dev QR page on 127.0.0.1:ZALO_HOST_PORT (TEST account only, S0-10)
+	$(COMPOSE) --profile zalo up -d --build --wait zalo-gateway
+	@echo "zalo-spike: dev page http://$$($(COMPOSE) --profile zalo port zalo-gateway 58080); access code: make zalo-token"
 
 zalo-logs: ## Follow the Zalo gateway logs
 	$(COMPOSE) --profile zalo logs -f zalo-gateway
 
-zalo-reset: ## Stop the spike and DELETE its saved Zalo session
+# A new token at every gateway start, kept in the zalodata volume (0600) and never logged; printed
+# only here, on request, to this terminal: paste it once into the dev page.
+zalo-token: ## Print the dev page's access code (/data/dev-http-token of the running gateway)
+	@$(COMPOSE) --profile zalo exec -T zalo-gateway cat /data/dev-http-token || \
+	  { echo "zalo-token: gateway not running or dev page off (make zalo-spike, ZALO_DEV_HTTP=true)" >&2; exit 1; }
+
+# Only this project's gateway state, the zalodata volume: sealed sessions, send quota, the dev page's
+# token and send keys. PostgreSQL, Redis (zalo:events) and every other volume are left alone.
+zalo-reset: ## Stop the gateway and DELETE its saved Zalo sessions, quota and dev page state
 	$(NEED_PROJECT)
 	$(COMPOSE) --profile zalo rm -sf zalo-gateway
 	docker volume rm -f $(PROJECT)_zalodata

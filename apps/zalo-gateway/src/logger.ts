@@ -13,6 +13,8 @@ import { SESSION_STATES, type SessionState } from '@spamkt/shared';
 export const GATEWAY_LOG = {
   configInvalid: 'gateway.config_invalid',
   started: 'gateway.started',
+  startFailed: 'gateway.start_failed', // its stable code only (main.ts)
+  stopped: 'gateway.stopped', // STOPPED, STOP_FAILED, STOP_TIMEOUT or STOP_FORCED, with durationMs
   sessionState: 'session.state',
   credentialsSaved: 'session.credentials_saved',
   credentialsRejected: 'session.credentials_rejected',

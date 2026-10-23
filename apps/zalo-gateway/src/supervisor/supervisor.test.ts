@@ -311,7 +311,7 @@ describe('Supervisor', () => {
     const stopped = s.supervisor.stop();
     a.exit(CHILD_EXIT.stopped);
     b.exit(CHILD_EXIT.stopped);
-    await expect(stopped).resolves.toBeUndefined();
+    await expect(stopped).resolves.toEqual({ timedOut: false });
   });
 
   it('a cross-account message after the end still blocks: restart cancelled, persisted', async () => {
@@ -682,13 +682,13 @@ describe('Supervisor', () => {
     await flush();
     const b = s.childOf(B.channelAccountId)[0]!;
     b.kill = () => true; // SIGKILL ignored: no exit ever comes
-    let done = false;
-    void s.supervisor.stop().then(() => (done = true));
+    let done: { timedOut: boolean } | null = null;
+    void s.supervisor.stop().then((r) => (done = r));
     await s.advance(STOP_KILL_MS + STOP_FLUSH_MS - 1);
-    expect(done).toBe(false);
+    expect(done).toBeNull();
     release();
     await s.advance(1);
-    expect(done).toBe(true);
+    expect(done).toEqual({ timedOut: true }); // observable to main.ts (exit 1)
     expect(s.logs().map((l) => l.code)).toContain('STOP_TIMEOUT');
     expect(s.supervisor.state(A.channelAccountId)).toBe('blocked'); // stored, not 'stopped'
   });
