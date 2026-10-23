@@ -53,7 +53,7 @@ import {
   ping,
   PING_APPLICATION_NAME,
   PING_SQL,
-  POOL_SETTINGS,
+  poolMax,
   withTenant,
 } from '../src/platform/db/index.js';
 import { AppException, ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
@@ -886,9 +886,16 @@ describe('HTTP platform', () => {
     };
 
     it('keeps an error as type, stable code and cause types/codes, never a stack', async () => {
-      const failure: unknown = await withTenant(randomUUID(), (tx) =>
-        tx.execute(sql`SELECT ${'lan@spa.vn'}::text, ${PHONE}::text, 1 / 0`),
-      ).catch((error: unknown) => error);
+      // A fresh module with the real DB_* of the container: the app's own pool (testEnv's wrong
+      // password) stays untouched for the other tests.
+      vi.resetModules();
+      const db = await import('../src/platform/db/index.js');
+      const failure: unknown = await db
+        .withTenant(randomUUID(), (tx) =>
+          tx.execute(sql`SELECT ${'lan@spa.vn'}::text, ${PHONE}::text, 1 / 0`),
+        )
+        .catch((error: unknown) => error)
+        .finally(db.closeDatabase);
       expect(String((failure as Error).message)).toContain('params: lan@spa.vn'); // as Drizzle 0.45
       const fields = errorFields(failure);
       expect(fields).toMatchObject({
@@ -1249,9 +1256,13 @@ describe('HTTP platform', () => {
 // this process. Shared services are never stopped or reconfigured. /readyz is public and tenant-free
 // (SELECT 1 reads no table), so the four permission cases of definition-of-done §5 do not apply.
 const REDIS_SECRET = 'redis-Sentinel-77c1';
-/** The container's real spa_app and Redis settings (testEnv's password is deliberately wrong). */
+/** The container's real spa_app and Redis settings (testEnv's password is deliberately wrong); the
+ * app's pool connects with exactly these (ApiConfig.database, #30), so the test database too. */
 const readyEnv: Env = {
   NODE_ENV: 'test',
+  DB_HOST: process.env.DB_HOST,
+  DB_PORT: process.env.DB_PORT,
+  DB_NAME: process.env.DB_NAME,
   DB_PASSWORD: process.env.DB_PASSWORD ?? SECRET,
   REDIS_HOST: process.env.REDIS_HOST,
   REDIS_PORT: process.env.REDIS_PORT,
@@ -1329,7 +1340,7 @@ function exhaustPool(waiting = 0) {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
   let held = 0;
-  const holders = Array.from({ length: POOL_SETTINGS.max + waiting }, () =>
+  const holders = Array.from({ length: poolMax() + waiting }, () =>
     withTenant(randomUUID(), async () => {
       held++;
       await gate;
@@ -1478,7 +1489,7 @@ describe('readiness', () => {
       const { get, lines } = await startApp();
       const pool = exhaustPool(1);
       cleanups.push(pool.release);
-      await expect.poll(pool.held, { timeout: 5_000 }).toBe(POOL_SETTINGS.max);
+      await expect.poll(pool.held, { timeout: 5_000 }).toBe(poolMax());
       const started = performance.now();
       await expectNotReady(await get('/readyz'));
       const elapsed = performance.now() - started;
@@ -1783,7 +1794,7 @@ describe('readiness', () => {
       cleanups.push(async () => pool.restore());
       openDatabase();
       const busy = exhaustPool(); // every connection checked out, nobody waiting: still ready
-      await expect.poll(busy.held, { timeout: 5_000 }).toBe(POOL_SETTINGS.max);
+      await expect.poll(busy.held, { timeout: 5_000 }).toBe(poolMax());
       await expect(ping(READINESS_TIMEOUT_MS)).resolves.toBeUndefined();
       const real = withTenant(randomUUID(), async () => 'ok'); // now one request waits
       await expect.poll(() => pool.counts()?.waiting, { timeout: 1_000 }).toBe(1);
@@ -1791,7 +1802,7 @@ describe('readiness', () => {
       await expect(ping(300)).rejects.toThrow();
       expect(performance.now() - started).toBeGreaterThanOrEqual(300 - 20);
       expect(performance.now() - started).toBeLessThan(300 + 200);
-      expect(pool.counts()).toMatchObject({ total: POOL_SETTINGS.max, waiting: 1 }); // just `real`
+      expect(pool.counts()).toMatchObject({ total: poolMax(), waiting: 1 }); // just `real`
       await busy.release();
       await expect(real).resolves.toBe('ok');
       await expect(ping(READINESS_TIMEOUT_MS)).resolves.toBeUndefined();
@@ -1808,7 +1819,7 @@ describe('readiness', () => {
           await withTenant(randomUUID(), () => new Promise((r) => setTimeout(r, 20)));
         }
       };
-      const workers = Array.from({ length: POOL_SETTINGS.max * 2 }, worker);
+      const workers = Array.from({ length: poolMax() * 2 }, worker);
       try {
         await expect.poll(() => pool.counts()?.waiting, { timeout: 5_000 }).toBeGreaterThan(0);
         await expect(ping(500)).resolves.toBeUndefined();

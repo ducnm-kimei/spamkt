@@ -19,6 +19,8 @@ export const LOG = {
   requestCompleted: 'request completed',
   requestFailed: 'request failed',
   dbIdleError: 'idle database client error',
+  /** withTenant found a session-level tenant context and destroyed that connection (`code` only). */
+  dbTenantContextLeaked: 'tenant context leaked; connection discarded',
   /** Tenant resolution degraded (e.g. HOST_LOOKUP_BUSY, _STALE, _FAILED): rate-limited, with
    * `code` and `count` only. */
   tenantLookupDegraded: 'tenant lookup degraded',

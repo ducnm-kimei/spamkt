@@ -66,8 +66,12 @@ vi.mock('../../src/platform/db/index.js', async (importOriginal) => {
 });
 
 const SECRET = 'sentinel-Secret-4c1d';
+// The container's real spa_app settings: the app's pool connects with exactly these (#30).
 const env: Env = {
   NODE_ENV: 'test',
+  DB_HOST: process.env.DB_HOST,
+  DB_PORT: process.env.DB_PORT,
+  DB_NAME: process.env.DB_NAME,
   DB_PASSWORD: process.env.DB_PASSWORD ?? SECRET,
   REDIS_HOST: process.env.REDIS_HOST,
 };

@@ -4,9 +4,11 @@
 // migration tooling. Everything else receives an ApiConfig or an explicit Env, so tests never
 // mutate the global environment. The configuration is validated once, before Nest starts.
 //
-// Variables: NODE_ENV (development | test | production; unset or empty = production), DB_HOST,
+// Variables: NODE_ENV (development | test | production; unset or empty = production; an invalid
+// value is reported with every other error, the rest judged by the production rules), DB_HOST,
 // DB_PORT (default 5432), DB_NAME, DB_USER (default and only value spa_app), DB_PASSWORD (never a
-// default). Only an explicit NODE_ENV=development|test adds DB_HOST=postgres and DB_NAME=spamkt, so
+// default), DB_POOL_MAX (size of withTenant's pool, 1-100, default 10). The DB defaults live in
+// database.ts (APP_DATABASE_DEFAULTS), so the pool and this validation can never disagree. Only an explicit NODE_ENV=development|test adds DB_HOST=postgres and DB_NAME=spamkt, so
 // a deployment that forgets NODE_ENV never points at the dev database. The HTTP port is not
 // configurable: the topology fixes it (Caddy upstream, healthcheck, EXPOSE 3000). Errors name the
 // variables, never their values. Migrator credentials are never part of the runtime configuration.
@@ -49,6 +51,7 @@ import { type ApiCryptoConfig, parseCryptoConfig, readBoundedFile } from './cryp
 import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
 import { z } from 'zod';
 import {
+  APP_DATABASE_DEFAULTS,
   DatabaseConfigError,
   loadAppDatabaseConfig,
   loadRelayDatabaseConfig,
@@ -60,7 +63,8 @@ export type { ApiCryptoConfig } from './crypto.js';
 export type { ApiPushConfig } from './push.js';
 
 export type Env = Readonly<Record<string, string | undefined>>;
-export type NodeEnv = 'development' | 'test' | 'production';
+export const NODE_ENVS = ['development', 'test', 'production'] as const;
+export type NodeEnv = (typeof NODE_ENVS)[number];
 export const APP_ROLES = ['api', 'worker'] as const;
 /** What this process runs: the HTTP API, or the background worker (relay + job processors). */
 export type AppRole = (typeof APP_ROLES)[number];
@@ -80,6 +84,8 @@ export interface ApiDatabaseConfig {
   readonly port: number;
   readonly database: string;
   readonly user: string;
+  /** Size of withTenant's pool (DB_POOL_MAX); not a pg.Client option. */
+  readonly poolMax: number;
   /**
    * A function, as pg accepts (`new pg.Client(config.database)`): copies, spreads, JSON.stringify,
    * util.inspect and pino never contain the secret itself.
@@ -125,8 +131,7 @@ export function processEnv(): Env {
 const DEFAULTS: Env = {
   APP_ROLE: 'api',
   DEPLOYMENT_MODE: 'multi_tenant',
-  DB_PORT: '5432',
-  DB_USER: 'spa_app',
+  ...APP_DATABASE_DEFAULTS,
   LOG_LEVEL: 'info',
   REDIS_PORT: '6379',
   REDIS_TLS: 'false',
@@ -237,10 +242,14 @@ export function loadApiConfig(
 }
 
 function parseApiConfig(env: Env): ApiConfig {
-  const nodeEnv = env.NODE_ENV === undefined || env.NODE_ENV === '' ? 'production' : env.NODE_ENV;
-  if (nodeEnv !== 'development' && nodeEnv !== 'test' && nodeEnv !== 'production') {
-    throw new ConfigError([], ['NODE_ENV']);
-  }
+  const rawNodeEnv =
+    env.NODE_ENV === undefined || env.NODE_ENV === '' ? 'production' : env.NODE_ENV;
+  const knownNodeEnv = NODE_ENVS.find((name) => name === rawNodeEnv);
+  // An invalid NODE_ENV does not stop validation: it is reported with every other bad variable,
+  // which are judged meanwhile by the strictest rules (production: no dev defaults).
+  const nodeEnv = knownNodeEnv ?? 'production';
+  const missing: string[] = [];
+  const invalid: string[] = knownNodeEnv === undefined ? ['NODE_ENV'] : [];
 
   // An empty value counts as unset, so `DB_PORT=` in a .env falls back to the default (or is missing).
   const effective: Record<string, string | undefined> =
@@ -249,8 +258,6 @@ function parseApiConfig(env: Env): ApiConfig {
     if (value !== undefined && value !== '') effective[key] = value;
   }
 
-  const missing: string[] = [];
-  const invalid: string[] = [];
   let database: ApiDatabaseConfig | undefined;
   try {
     const { password, ...location } = loadAppDatabaseConfig(effective);
@@ -295,6 +302,7 @@ function parseApiConfig(env: Env): ApiConfig {
   invalid.push(...redis.invalid);
   const tenancy = parseTenancy(effective, missing, invalid);
   if (
+    knownNodeEnv === undefined ||
     database === undefined ||
     !keyConfig.ok ||
     !pushConfig.ok ||

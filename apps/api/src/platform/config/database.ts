@@ -2,7 +2,8 @@
 // loadApiConfig() (config.module.ts); the migration tooling and tests call these parsers directly.
 //
 // Separate parsers so the runtime and tests never need migration secrets (CLAUDE.md invariant 1):
-//   loadAppDatabaseConfig()       spa_app (RLS applies). api, tools, Vitest: DB_USER / DB_PASSWORD.
+//   loadAppDatabaseConfig()       spa_app (RLS applies). api, tools, Vitest: DB_USER / DB_PASSWORD
+//                                 (DB_PORT, DB_USER and DB_POOL_MAX have defaults).
 //   loadMigratorDatabaseConfig()  spa_migrator, owner of the schema. Only the Compose `migrate`
 //                                 service sets DB_MIGRATOR_USER / DB_MIGRATOR_PASSWORD.
 //   loadRelayDatabaseConfig()     spa_relay, the outbox relay (S0-08): DB_RELAY_USER /
@@ -42,7 +43,25 @@ const appSchema = location.extend({
   // The application role is fixed: a misconfigured env must not run the app as another role.
   DB_USER: z.literal('spa_app'),
   DB_PASSWORD: password,
+  DB_POOL_MAX: z
+    .string()
+    .regex(/^\d{1,3}$/)
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(100)),
 });
+
+/** Size of the spa_app pool of withTenant when DB_POOL_MAX is unset. */
+export const DEFAULT_DB_POOL_MAX = 10;
+/**
+ * Defaults of the spa_app settings, applied by loadAppDatabaseConfig itself, so loadApiConfig (which
+ * builds the API's pool settings) and every direct caller (tools, tests) agree (#30). Never a
+ * password, host or database name.
+ */
+export const APP_DATABASE_DEFAULTS = {
+  DB_PORT: '5432',
+  DB_USER: 'spa_app',
+  DB_POOL_MAX: String(DEFAULT_DB_POOL_MAX),
+} as const;
 
 const migratorSchema = location.extend({
   DB_MIGRATOR_USER: z.literal('spa_migrator'),
@@ -76,14 +95,26 @@ function parse<S extends z.ZodType>(schema: S, env: Env, purpose: string): z.out
   return result.data;
 }
 
-export function loadAppDatabaseConfig(env: Env = process.env): DatabaseConfig {
-  const c = parse(appSchema, env, 'application');
+/** spa_app settings plus the size of withTenant's pool (DB_POOL_MAX). */
+export interface AppDatabaseConfig extends DatabaseConfig {
+  readonly poolMax: number;
+}
+
+/** spa_app settings; an empty value counts as unset (then APP_DATABASE_DEFAULTS, or missing). */
+export function loadAppDatabaseConfig(env: Env = process.env): AppDatabaseConfig {
+  const set = Object.entries(env).filter(([, value]) => value !== undefined && value !== '');
+  const c = parse(
+    appSchema,
+    { ...APP_DATABASE_DEFAULTS, ...Object.fromEntries(set) },
+    'application',
+  );
   return {
     host: c.DB_HOST,
     port: c.DB_PORT,
     database: c.DB_NAME,
     user: c.DB_USER,
     password: c.DB_PASSWORD,
+    poolMax: c.DB_POOL_MAX,
   };
 }
 
