@@ -1,0 +1,42 @@
+// The supervisor (ADR 0001) from config, dev stores and the real child fork; inert until j1.
+import { fork } from 'node:child_process';
+import { extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveSendLimits } from '../channel/send-limits.js';
+import { type Env, type GatewayAccount, GatewayConfigError, loadGatewayConfig } from '../config.js';
+import { createGatewayLogger } from '../logger.js';
+import { fileKeyProvider } from '../session/credential-key.js';
+import { DevCredentialStore } from '../session/credentials.js';
+import { DevQuotaStore } from './quota-store.js';
+import { type SessionChild, Supervisor, type SupervisorDeps } from './supervisor.js';
+
+export const CHILD_MODULE = fileURLToPath(
+  new URL(`../session/child${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
+);
+
+/** What the child reads (config.ts): never the key file, the account list or other secrets. */
+const CHILD_ENV = 'NODE_ENV LOG_LEVEL REDIS_HOST REDIS_PORT REDIS_DB REDIS_PASSWORD'.split(' ');
+const REFUSED = ['REDIS_USERNAME', 'REDIS_TLS', 'REDIS_TLS_CA_FILE']; // the child refuses them too
+export const childEnv = (env: Env) =>
+  Object.fromEntries([...CHILD_ENV, ...REFUSED].flatMap((k) => (env[k] ? [[k, env[k]]] : [])));
+
+/** Scope in argv (two UUIDs), credentials only in the IPC `start`; loader flags are inherited. */
+export function forkChild(env: Env): (account: GatewayAccount) => SessionChild {
+  const options = { serialization: 'json', env: childEnv(env) } as const;
+  return (account) => fork(CHILD_MODULE, [account.tenantId, account.channelAccountId], options);
+}
+
+export function createSupervisor(env: Env, o: Partial<SupervisorDeps> = {}): Supervisor {
+  const config = loadGatewayConfig(env);
+  const dataDir = config.dataDir;
+  if (dataDir === null) throw new GatewayConfigError({ ZALO_DATA_DIR: 'development only' });
+  return new Supervisor({
+    ...o, // each default below is built only when not overridden (no key file read then)
+    accounts: o.accounts ?? config.accounts,
+    fork: o.fork ?? forkChild(env),
+    credentials:
+      o.credentials ?? new DevCredentialStore(dataDir, fileKeyProvider(config.credentialsKeyFile)),
+    quota: o.quota ?? new DevQuotaStore(dataDir, resolveSendLimits()), // the children's limits
+    log: o.log ?? createGatewayLogger(config.logLevel),
+  });
+}

@@ -1,0 +1,355 @@
+// The gateway's supervisor (ADR 0001, invariants 5-7): one child per account (injected fork);
+// credentials leave the encrypted store only in the IPC `start`. A child's end is decided once its
+// IPC is drained, by the highest verdict (ORDER, even one raised later); a restart concerns that
+// account only, 10 s doubling to 5 min, at most 10 crashes a rolling hour. Persisted: a takeover,
+// another terminal end, a scope fault, an exhausted budget; a config/key/state fault: memory only.
+import type { GatewayAccount } from '../config.js';
+import { GATEWAY_LOG, type GatewayLogger, type GatewayLogMessage } from '../logger.js';
+import { CredentialStoreError, type DevCredentialStore } from '../session/credentials.js';
+import * as ipc from '../session/ipc.js';
+import { systemScheduler, type Scheduler } from '../session/lifecycle.js';
+import { CHILD_EXIT, type ExitKind, SHUTDOWN_TIMEOUT_MS as DRAIN_MS } from '../session/worker.js';
+import { type DevQuotaStore, isRetryable, type TerminalReason } from './quota-store.js';
+
+export const RESTART_BASE_MS = 10_000;
+export const RESTART_MAX_MS = 5 * 60_000;
+export const MAX_RESTARTS_PER_HOUR = 10; // ADR 0001: more crashes in a rolling hour block
+export const HEALTHY_RUN_MS = 10 * 60_000; // a healthy run: the next wait is 10 s again
+export const STOP_KILL_MS = DRAIN_MS + 15_000; // the child's drain, exit grace, margin: SIGKILL
+export const IPC_SETTLE_MS = 2_000; // after `exit`, the last IPC messages may still come
+export const STOP_FLUSH_MS = 30_000; // stop()'s bound past the kill, then on pending writes
+
+/** What the supervisor needs of a forked child (node's ChildProcess fits). */
+export interface SessionChild {
+  readonly pid?: number | undefined;
+  readonly connected: boolean;
+  send(message: ipc.SupervisorMessage, callback: (error: Error | null) => void): boolean;
+  on(event: 'message', listener: (message: unknown) => void): unknown;
+  on(event: 'exit', listener: (code: number | null) => void): unknown;
+  on(event: 'disconnect' | 'error', listener: () => void): unknown;
+  kill(signal?: NodeJS.Signals): boolean;
+}
+type Resting = 'terminal' | 'blocked' | 'stopped';
+export type AccountState = 'idle' | 'starting' | 'running' | 'waiting' | Resting;
+
+export interface SupervisorDeps {
+  accounts: readonly GatewayAccount[];
+  fork: (account: GatewayAccount) => SessionChild;
+  credentials: Pick<DevCredentialStore, 'load' | 'save'>;
+  quota: Pick<DevQuotaStore, 'load' | 'reserve' | 'markTerminal'>;
+  log: GatewayLogger;
+  scheduler?: Scheduler;
+  now?: () => number; // monotonic: restart budget and backoff
+  wallNow?: () => number; // epoch ms: the quota skew check
+}
+
+/** Verdicts from low to high, whatever their order of arrival: the highest wins; none restarts. */
+const ORDER = 'stopped unknown_terminal qr_declined config taken_over blocked'.split(' ');
+type Verdict = TerminalReason | 'stopped' | 'config'; // `config`: a 78 blocked in memory only
+const kindOf = (v: Verdict): ExitKind =>
+  v === 'stopped' ? v : v === 'config' || v === 'blocked' ? 'blocked' : 'terminal';
+const markOf = (v: Verdict) => (v === 'stopped' || v === 'config' ? null : v);
+class Run {
+  verdict: Verdict | null = null;
+  code: number | null | undefined = undefined; // undefined: not exited; null: a signal
+  ipcClosed = false;
+  finished = false; // its end was decided (a later verdict still applies, see #raise)
+  reasons = new Set<string>(); // status reasons seen (exit 64 and 78 are told apart by them)
+  timer: unknown = null; // SIGKILL before the exit, the IPC settle wait after it
+  readonly done = Promise.withResolvers<void>();
+  child!: SessionChild;
+  gen = 0; // the slot's generation when forked
+  startedAt = 0; // monotonic
+}
+class Slot {
+  state: AccountState = 'idle';
+  gen = 0;
+  run: Run | null = null;
+  launching: Promise<void> | null = null; // a launch preparing (stores read)
+  timer: unknown = null; // the scheduled restart
+  restarts: number[] = []; // monotonic times of crashes within the rolling hour (the budget)
+  step = 0; // the backoff exponent, reset after a healthy run
+  writes = Promise.resolve(); // saves, reservations, marker writes, in order; never rejects
+  wake: (() => void) | null = null; // ends a marker retry's wait (stop: one final attempt)
+  scope!: ipc.IpcScope;
+  log!: GatewayLogger;
+  constructor(readonly account: GatewayAccount) {}
+}
+type Prepared = { start: ipc.SupervisorMessage } | { kind: 'restart' | Resting; code: string };
+
+export class Supervisor {
+  readonly #d: SupervisorDeps;
+  readonly #slots = new Map<string, Slot>();
+  readonly #scheduler: Scheduler;
+  readonly #now: () => number;
+  readonly #wall: () => number;
+  #stopping: Promise<void> | null = null;
+
+  constructor(deps: SupervisorDeps) {
+    this.#d = deps;
+    this.#scheduler = deps.scheduler ?? systemScheduler;
+    this.#now = deps.now ?? (() => performance.now());
+    this.#wall = deps.wallNow ?? Date.now;
+    for (const account of deps.accounts) {
+      const scope = { tenantId: account.tenantId, channelAccountId: account.channelAccountId };
+      const slot = Object.assign(new Slot(account), { scope, log: deps.log.child(scope) });
+      this.#slots.set(account.channelAccountId, slot);
+    }
+  }
+
+  /** Launches the accounts never started; idempotent (a running, waiting or ended one is kept). */
+  start(): void {
+    for (const slot of this.#slots.values()) if (slot.state === 'idle') void this.#launch(slot);
+  }
+
+  state(channelAccountId: string): AccountState | undefined {
+    return this.#slots.get(channelAccountId.toLowerCase())?.state;
+  }
+
+  /** Stops every child and launch (bounded), then the queued writes (a retry: one last try). */
+  stop(): Promise<void> {
+    return (this.#stopping ??= (async () => {
+      const slots = [...this.#slots.values()];
+      const exits = slots.map((slot) => {
+        this.#scheduler.clearTimeout(slot.timer);
+        slot.timer = null;
+        if (slot.state === 'waiting' || slot.state === 'idle') slot.state = 'stopped';
+        return slot.run ? this.#stopChild(slot, slot.run, 'stopped') : slot.launching;
+      });
+      const gone = await this.#within(Promise.all(exits), STOP_KILL_MS + STOP_FLUSH_MS);
+      for (const slot of slots) slot.wake?.();
+      const flushed = await this.#within(Promise.all(slots.map((s) => s.writes)), STOP_FLUSH_MS);
+      if (!gone || !flushed) this.#d.log.error(GATEWAY_LOG.sessionError, { code: 'STOP_TIMEOUT' });
+    })());
+  }
+
+  #launch(slot: Slot): Promise<void> {
+    if (this.#stopping || slot.run || slot.launching) return Promise.resolve();
+    slot.state = 'starting';
+    return (slot.launching = this.#prepare(slot)
+      .catch((): Prepared => ({ kind: 'blocked', code: 'SUPERVISOR_PREPARE_FAILED' }))
+      .then((prepared) => {
+        slot.launching = null;
+        if (slot.state !== 'starting') return; // a late verdict ended the account meanwhile
+        if ('start' in prepared)
+          return this.#stopping ? void (slot.state = 'stopped') : this.#spawn(slot, prepared.start);
+        slot.log.warn(GATEWAY_LOG.sessionError, { code: prepared.code });
+        this.#ended(slot, prepared.kind, prepared.code, null, false); // transient IO: no budget
+      }));
+  }
+
+  /** The `start` message, or why not: retryable IO restarts; a marker, bad state or key does not. */
+  async #prepare(slot: Slot): Promise<Prepared> {
+    const quota = await this.#d.quota.load(slot.account);
+    if (!quota.ok) return { kind: quota.retryable ? 'restart' : 'blocked', code: quota.code };
+    const marked = quota.terminal?.reason; // as stored: blocked stays blocked after a reboot
+    if (marked) return { kind: marked === 'blocked' ? marked : 'terminal', code: 'MARKED' };
+    const credentials = await this.#d.credentials.load(slot.account).catch((err: unknown) => {
+      const code = err instanceof CredentialStoreError ? err.code : 'CREDENTIALS_IO';
+      return { kind: code === 'CREDENTIALS_IO' ? 'restart' : 'blocked', code } as const;
+    });
+    if (credentials && 'kind' in credentials) return credentials;
+    const { account, scope } = slot;
+    const raw = { type: 'start', ...scope, account, credentials, quota: quota.snapshot };
+    return { start: ipc.parseSupervisorMessage(raw, scope) };
+  }
+
+  #spawn(slot: Slot, start: ipc.SupervisorMessage): void {
+    let child: SessionChild;
+    try {
+      child = this.#d.fork(slot.account);
+    } catch {
+      return this.#ended(slot, 'restart', 'FORK_FAILED', null, false);
+    }
+    const run = Object.assign(new Run(), { child, gen: ++slot.gen, startedAt: this.#now() });
+    slot.run = run;
+    slot.state = 'running';
+    child.on('message', (raw: unknown) => this.#onMessage(slot, run, raw));
+    child.on('exit', (code: number | null) => this.#onExit(slot, run, code));
+    child.on('disconnect', () => this.#onDisconnect(slot, run));
+    child.on('error', () => {
+      slot.log.warn(GATEWAY_LOG.sessionError, { code: 'CHILD_PROCESS_ERROR' });
+      if (child.pid !== undefined) return;
+      run.ipcClosed = true; // never spawned: no exit, no IPC follows
+      this.#onExit(slot, run, null);
+    });
+    void this.#post(run, start).then((ok) => ok || this.#signal(run, 'SIGTERM'));
+  }
+
+  #onMessage(slot: Slot, run: Run, raw: unknown): void {
+    // Generation-bound; the current child's messages count even after its exit (until the next).
+    if (run.gen !== slot.gen) {
+      return slot.log.warn(GATEWAY_LOG.ipcRejected, { code: 'IPC_STALE_CHILD' });
+    }
+    let m: ipc.ChildMessage;
+    try {
+      m = ipc.parseChildMessage(raw, slot.scope, this.#wall());
+    } catch (err) {
+      const code = err instanceof ipc.IpcError ? err.code : 'IPC_INVALID';
+      slot.log.warn(GATEWAY_LOG.ipcRejected, { code });
+      if (code === 'IPC_SCOPE_MISMATCH') void this.#stopChild(slot, run, 'blocked');
+      return;
+    }
+    if (m.type === 'quota_request') return this.#queue(slot, () => this.#reserve(slot, run, m));
+    if (m.type === 'credentials') {
+      const save = () => this.#d.credentials.save(slot.account, m.credentials);
+      const saved = () => slot.log.info(GATEWAY_LOG.credentialsSaved);
+      return this.#queue(slot, () => save().then(saved), GATEWAY_LOG.credentialsRejected);
+    }
+    if (m.type !== 'status') return; // send results: no sends yet (j1); QR notices: S0-10i
+    const { state, closeCode, reason } = m.status;
+    slot.log.info(GATEWAY_LOG.sessionState, { state, closeCode: closeCode ?? undefined });
+    if (reason) run.reasons.add(reason);
+    if (state === 'taken_over') this.#raise(slot, run, 'taken_over');
+  }
+
+  /** In order after the account's earlier writes; a failure is logged and never blocks the rest. */
+  #queue(
+    slot: Slot,
+    write: () => Promise<void>,
+    msg: GatewayLogMessage = GATEWAY_LOG.sessionError,
+  ) {
+    const failed = (err: unknown) => slot.log.warn(msg, { err }); // its type and code only
+    slot.writes = slot.writes.then(write).then(() => undefined, failed);
+  }
+
+  /** Stores the call at max(at, now) past the skew check (#118), then answers (none: over-count). */
+  async #reserve(slot: Slot, run: Run, m: ipc.QuotaRequest): Promise<void> {
+    if (run.code !== undefined) return; // exited: nothing to answer, nothing reserved
+    const now = ipc.reservationTime(m, this.#wall());
+    const result =
+      now === null
+        ? ({ outcome: 'unavailable', code: 'QUOTA_CLOCK_SKEW' } as const)
+        : await this.#d.quota.reserve(slot.account, m.kind, Math.max(m.at, now)); // never rejects
+    const warn = (code: string) => slot.log.warn(GATEWAY_LOG.sessionError, { code });
+    if (result.outcome === 'unavailable') warn(result.code);
+    else if (result.overCeiling) warn('QUOTA_OVER_CEILING'); // recorded all the same (h1)
+    const ack = { type: 'quota_ack', ...slot.scope, requestId: m.requestId, kind: m.kind } as const;
+    void this.#post(run, { ...ack, outcome: result.outcome });
+  }
+
+  /** Usually right before a normal `exit`: no warning; SIGKILL only if no exit ever follows. */
+  #onDisconnect(slot: Slot, run: Run): void {
+    run.ipcClosed = true;
+    if (run.code !== undefined) return this.#finish(slot, run);
+    run.timer ??= this.#scheduler.setTimeout(() => this.#signal(run, 'SIGKILL'), STOP_KILL_MS);
+  }
+
+  #onExit(slot: Slot, run: Run, code: number | null): void {
+    if (run.code !== undefined) return;
+    run.code = code;
+    if (run.timer !== null) this.#scheduler.clearTimeout(run.timer);
+    run.timer = null;
+    if (run.ipcClosed) return this.#finish(slot, run);
+    run.timer = this.#scheduler.setTimeout(() => this.#finish(slot, run), IPC_SETTLE_MS);
+  }
+
+  /** The child's end, once its IPC is drained; idempotent. */
+  #finish(slot: Slot, run: Run): void {
+    if (run.timer !== null) this.#scheduler.clearTimeout(run.timer);
+    run.timer = null;
+    if (slot.run !== run) return;
+    slot.run = null;
+    run.finished = true;
+    const seen = (...reasons: string[]) => reasons.some((r) => run.reasons.has(r));
+    // Exit 64 and 78 by the reason the child reported; without one, never a QR or scope fault.
+    const qr = seen('qr_declined', 'qr_expired');
+    if (run.code === CHILD_EXIT.terminal) raise(run, qr ? 'qr_declined' : 'unknown_terminal');
+    const scope = seen('scope_mismatch', 'ipc_scope_mismatch');
+    if (run.code === CHILD_EXIT.blocked) raise(run, scope ? 'blocked' : 'config');
+    if (this.#stopping) raise(run, 'stopped');
+    if (this.#now() - run.startedAt >= HEALTHY_RUN_MS) slot.step = 0;
+    const v = run.verdict; // none: 1, a crash, a signal, an exit 0 nobody asked for
+    const code = `EXIT_${(v ?? 'restart').toUpperCase()}`;
+    slot.log.warn(GATEWAY_LOG.childExited, { code });
+    this.#ended(slot, v ? kindOf(v) : 'restart', code, v && markOf(v));
+    run.done.resolve(); // after the marker write is queued: stop() awaits it
+  }
+
+  /** Raises `run`'s verdict; raised after its end, it still applies (restart cancelled, persisted). */
+  #raise(slot: Slot, run: Run, v: Verdict): void {
+    if (!raise(run, v) || !run.finished) return;
+    this.#scheduler.clearTimeout(slot.timer); // a pending restart is cancelled
+    slot.timer = null;
+    this.#ended(slot, kindOf(v), `LATE_${v.toUpperCase()}`, markOf(v));
+  }
+
+  /** What follows an end: a backoff restart (`crash`: counted in the budget), or the account rests. */
+  #ended(slot: Slot, kind: ExitKind, code: string, mark: TerminalReason | null, crash = true) {
+    if (kind === 'restart' && !this.#stopping) {
+      const now = this.#now();
+      slot.restarts = slot.restarts.filter((t) => now - t < 60 * 60_000);
+      if (slot.restarts.length < MAX_RESTARTS_PER_HOUR || !crash) {
+        if (crash) slot.restarts.push(now);
+        return this.#restartLater(slot, code, slot.restarts.length);
+      }
+      slot.log.error(GATEWAY_LOG.childExited, { code: 'RESTART_BUDGET_EXHAUSTED' });
+      [kind, mark] = ['blocked', 'blocked'];
+    }
+    slot.state = kind === 'restart' ? 'stopped' : kind;
+    if (mark !== null) this.#queue(slot, () => this.#mark(slot, mark));
+  }
+
+  /** Persists the end; retries a retryable failure (unref'd backoff, one last try on stop()). */
+  async #mark(slot: Slot, reason: TerminalReason): Promise<void> {
+    for (let delay = RESTART_BASE_MS; ; delay = Math.min(delay * 2, RESTART_MAX_MS)) {
+      try {
+        return await this.#d.quota.markTerminal(slot.account, reason);
+      } catch (err) {
+        slot.log.error(GATEWAY_LOG.sessionError, { err }); // its type and code only
+        if (!isRetryable(err) || this.#stopping) return;
+      }
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const timer = this.#scheduler.setTimeout(() => resolve(), delay);
+      (timer as { unref?: () => void } | null)?.unref?.();
+      slot.wake = () => resolve();
+      await promise;
+      this.#scheduler.clearTimeout(timer);
+      slot.wake = null;
+    }
+  }
+
+  #restartLater(slot: Slot, code: string, attempt: number): void {
+    const delay = Math.min(RESTART_BASE_MS * 2 ** slot.step++, RESTART_MAX_MS);
+    slot.state = 'waiting';
+    slot.log.info(GATEWAY_LOG.childRestartScheduled, { code, attempt, durationMs: delay });
+    slot.timer = this.#scheduler.setTimeout(() => {
+      slot.timer = null;
+      void this.#launch(slot);
+    }, delay);
+  }
+
+  /** Raises `run`'s verdict first (it still applies after the end), then stops a live child. */
+  #stopChild(slot: Slot, run: Run, verdict: 'stopped' | 'blocked'): Promise<void> {
+    this.#raise(slot, run, verdict);
+    if (run.code !== undefined) return run.done.promise;
+    const stop = { type: 'stop', ...slot.scope } as const;
+    void this.#post(run, stop).then((ok) => ok || this.#signal(run, 'SIGTERM'));
+    run.timer ??= this.#scheduler.setTimeout(() => this.#signal(run, 'SIGKILL'), STOP_KILL_MS);
+    return run.done.promise;
+  }
+
+  #signal(run: Run, signal: NodeJS.Signals): void {
+    if (run.code === undefined) run.child.kill(signal);
+  }
+
+  #post(run: Run, message: ipc.SupervisorMessage): Promise<boolean> {
+    if (run.code !== undefined || !run.child.connected) return Promise.resolve(false);
+    return new Promise((resolve) => void run.child.send(message, (error) => resolve(!error)));
+  }
+
+  async #within(work: Promise<unknown>, ms: number): Promise<boolean> {
+    const { promise: late, resolve } = Promise.withResolvers<false>();
+    const timer = this.#scheduler.setTimeout(() => resolve(false), ms);
+    const settled = await Promise.race([work.then(() => true), late]);
+    this.#scheduler.clearTimeout(timer);
+    return settled;
+  }
+}
+
+/** Raises `run`'s verdict to `verdict` unless a higher one is already there; true if raised. */
+function raise(run: Run, verdict: Verdict): boolean {
+  if (run.verdict !== null && ORDER.indexOf(verdict) <= ORDER.indexOf(run.verdict)) return false;
+  run.verdict = verdict;
+  return true;
+}
