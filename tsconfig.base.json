@@ -5,6 +5,10 @@
     "lib": ["ES2024"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    // packages/*/src import each other as './x.ts' (Turbopack, Vitest and Node resolve that
+    // natively); emitted dist/ code gets './x.js'.
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
     "types": ["node"],
     "strict": true,
     "noUncheckedIndexedAccess": true,

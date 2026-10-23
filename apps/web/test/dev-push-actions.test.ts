@@ -370,16 +370,33 @@ describe('sendTest', () => {
 
 describe('perform', () => {
   const idle: DevPushState = { support: { ok: true }, existing: false };
+  /** perform()'s update applied to `state`, as React applies it to the latest state. */
+  const after = async (
+    win: BrowserWindow,
+    state: DevPushState,
+    action: Parameters<typeof perform>[1],
+    options?: Parameters<typeof perform>[2],
+  ) => (await perform(win, action, options))(state);
 
   it('reports unsupported without running the action when there is no service worker', async () => {
     const b = fakeBrowser({});
     const action = vi.fn();
     const win = { ...b.win, navigator: { userAgent: ANDROID } } as BrowserWindow;
-    await expect(perform(win, { ...idle, pending: 'register' }, action)).resolves.toEqual({
-      support: { ok: false, reason: 'unsupported' },
-      existing: false,
-    });
+    const state = await after(win, { ...idle, pending: 'register', outcome: 'sent' }, action);
+    expect(state).toEqual({ support: { ok: false, reason: 'unsupported' }, existing: false });
     expect(action).not.toHaveBeenCalled();
+  });
+
+  it('keeps iOS Safari on "install first" when Notification is missing', async () => {
+    const b = fakeBrowser({});
+    const safari = {
+      ...b.win,
+      Notification: undefined,
+      PushManager: undefined,
+      navigator: { userAgent: IPHONE, serviceWorker: { ready: b.env.ready } },
+    } as unknown as BrowserWindow;
+    const state = await after(safari, idle, vi.fn());
+    expect(state.support).toEqual({ ok: false, reason: 'ios_needs_install' });
   });
 
   it('settles (so the lock is released) when building the API client throws', async () => {
@@ -387,7 +404,7 @@ describe('perform', () => {
     const api = () => {
       throw new Error('no window');
     };
-    const state = await perform(b.win, { ...idle, pending: 'test' }, vi.fn(), { api });
+    const state = await after(b.win, { ...idle, pending: 'test' }, vi.fn(), { api });
     expect(state).toEqual({ ...idle, pending: undefined, outcome: 'failed' });
   });
 
@@ -396,35 +413,72 @@ describe('perform', () => {
     const action = () => {
       throw new Error('boom');
     };
-    const state = await perform(b.win, idle, action, { api: b.api });
+    const state = await after(b.win, idle, action, { api: b.api });
     expect(state.outcome).toBe('failed');
   });
 
   it('keeps a still-valid registration when the API was never reached', async () => {
     const previous = { ...idle, existing: true, registration: b0() };
-    const b = fakeBrowser({ responses: [] });
-    const state = await perform(b.win, previous, (env) => register(env, VAPID), { api: b.api });
+    const b = fakeBrowser({ permission: 'granted', existing: fakeSubscription(VAPID) });
+    const state = await after(b.win, previous, (env) => register(env, VAPID), { api: b.api });
     expect(state).toMatchObject({ outcome: 'failed', registration: previous.registration });
   });
 
   it('drops the registration when the server says it is gone', async () => {
     const previous = { ...idle, existing: true, registration: b0() };
     const b = fakeBrowser({ responses: [() => problem(404, 'PUSH_REGISTRATION_NOT_FOUND')] });
-    const state = await perform(b.win, previous, (env) => sendTest(env, b0()), { api: b.api });
+    const state = await after(b.win, previous, (env) => sendTest(env, b0()), { api: b.api });
     expect(state).toMatchObject({ outcome: 'registration_lost', registration: undefined });
   });
 
   it('reads `existing` from the browser, also after the API refused the registration', async () => {
     const b = fakeBrowser({ responses: [() => problem(503, 'PUSH_NOT_CONFIGURED')] });
-    const state = await perform(b.win, idle, (env) => register(env, VAPID), { api: b.api });
+    const state = await after(b.win, idle, (env) => register(env, VAPID), { api: b.api });
     expect(state).toMatchObject({ outcome: 'not_configured', existing: true });
     expect(b.current()).not.toBeNull(); // subscribed in the browser before the API answered
   });
 
+  it('merges onto the latest state: an `existing` learnt meanwhile survives', async () => {
+    const b = fakeBrowser({});
+    const notReady = { ...b.win, navigator: { ...b.win.navigator } } as BrowserWindow;
+    const update = await perform(notReady, async () => ({ outcome: 'no_worker' }), {
+      ready: new Promise(() => undefined), // the worker never answers: `existing` is unknown
+      api: b.api,
+    });
+    const latest = { ...idle, existing: true, pending: 'register' as const }; // set by the mount effect
+    expect(update(latest)).toMatchObject({ existing: true, outcome: 'no_worker' });
+    expect(update(latest).pending).toBeUndefined();
+  });
+
   it('starts the action synchronously, so the permission prompt stays in the tap', () => {
     const b = fakeBrowser({});
-    void perform(b.win, idle, (env) => register(env, VAPID), { api: b.api });
+    void perform(b.win, (env) => register(env, VAPID), { api: b.api });
     expect(b.Notification.requestPermission).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('register when the VAPID key changed', () => {
+  it('drops the old registration when the POST fails after its subscription was replaced', async () => {
+    const stale = fakeSubscription(OTHER_VAPID);
+    const b = fakeBrowser({ permission: 'granted', existing: stale, responses: [] }); // network down
+    await expect(register(b.env, VAPID)).resolves.toEqual({
+      outcome: 'failed',
+      registration: null,
+    });
+    expect(stale.unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a refused unsubscribe instead of subscribing over it', async () => {
+    const stale = fakeSubscription(OTHER_VAPID);
+    stale.unsubscribe.mockResolvedValue(false);
+    const b = fakeBrowser({
+      permission: 'granted',
+      existing: stale,
+      responses: [() => subscribed()],
+    });
+    await expect(register(b.env, VAPID)).resolves.toEqual({ outcome: 'unsubscribe_failed' });
+    expect(b.pushManager.subscribe).not.toHaveBeenCalled();
+    expect(b.requests).toHaveLength(0);
   });
 });
 

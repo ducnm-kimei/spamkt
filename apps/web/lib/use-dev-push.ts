@@ -33,6 +33,7 @@ export type Outcome =
   | 'auth_rejected'
   | 'key_mismatch'
   | 'no_worker'
+  | 'unsubscribe_failed'
   | 'failed';
 
 export interface Registration {
@@ -89,6 +90,7 @@ const currentSubscription = (env: DevPushEnv, waitMs = 0) =>
  * restart) never creates a second one; a subscription under another key is replaced.
  */
 export async function register(env: DevPushEnv, publicKey: string): Promise<Result> {
+  let replaced = false; // the previous registration's browser subscription is gone
   try {
     const permission =
       env.Notification.permission === 'granted'
@@ -102,7 +104,11 @@ export async function register(env: DevPushEnv, publicKey: string): Promise<Resu
     if (!worker) return { outcome: 'no_worker' };
     const existing = await worker.pushManager.getSubscription();
     const reused = existing !== null && sameKey(existing.options.applicationServerKey, key);
-    if (existing && !reused) await existing.unsubscribe();
+    if (existing && !reused) {
+      // Subscribing under a new key while the old subscription remains fails (InvalidStateError).
+      if (!(await existing.unsubscribe())) return { outcome: 'unsubscribe_failed' };
+      replaced = true;
+    }
     const subscription = reused
       ? existing
       : await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
@@ -123,9 +129,11 @@ export async function register(env: DevPushEnv, publicKey: string): Promise<Resu
     return { outcome: reused ? 'reused' : 'registered', registration };
   } catch (error) {
     // The API answered with a problem: the previous handle no longer stands. Anything else
-    // (network, browser) never reached it: keep the previous one.
+    // (network, browser) never reached it: keep the previous one, unless its browser
+    // subscription was just replaced (its endpoint is gone).
     const answered = (error as { answered?: Outcome } | null)?.answered;
-    return answered ? { outcome: answered, registration: null } : { outcome: 'failed' };
+    if (answered) return { outcome: answered, registration: null };
+    return replaced ? { outcome: 'failed', registration: null } : { outcome: 'failed' };
   }
 }
 
@@ -175,41 +183,45 @@ export interface PerformOptions {
   readonly api?: () => ApiClient;
 }
 
+export type StateUpdate = (latest: DevPushState) => DevPushState;
+
 /**
- * Runs one action and returns the state that follows; never rejects, so the caller always
- * releases its lock. The action starts synchronously (the permission prompt stays in the tap).
+ * Runs one action and resolves to the update that follows, applied to the LATEST state (an
+ * `existing` that arrived meanwhile is kept); never rejects, so the caller always releases its
+ * lock. The action starts synchronously (the permission prompt stays in the tap). Every path
+ * settles `pending` and replaces `outcome`, so no earlier outcome is left standing.
  */
 export async function perform(
   win: BrowserWindow,
-  previous: DevPushState,
   action: (env: DevPushEnv) => Promise<Result>,
   options: PerformOptions = {},
-): Promise<DevPushState> {
-  const settled = { ...previous, pending: undefined };
+): Promise<StateUpdate> {
+  const support = () => detectPushSupport(win); // a refused prompt turns into 'denied'
   let env: DevPushEnv;
   let running: Promise<Result>;
   try {
     const container = win.navigator.serviceWorker;
     if (!container || !win.Notification) {
-      return { ...settled, support: { ok: false, reason: 'unsupported' } };
+      // Same detection order as on mount: iOS Safari stays 'ios_needs_install'.
+      const now = support();
+      return (s) => ({ ...s, pending: undefined, outcome: undefined, support: now });
     }
     const ready = options.ready ?? container.ready;
     env = { Notification: win.Notification, ready, api: (options.api ?? createApiClient)() };
     running = action(env);
   } catch {
-    return { ...settled, outcome: 'failed' };
+    return (s) => ({ ...s, pending: undefined, outcome: 'failed' });
   }
   const result = await running.catch((): Result => ({ outcome: 'failed' }));
   const subscription = await currentSubscription(env).catch(() => undefined);
-  return {
-    support: detectPushSupport(win), // a refused prompt turns into 'denied'
-    existing: subscription === undefined ? previous.existing : subscription !== null,
+  const now = support();
+  return (s) => ({
+    support: now,
+    existing: subscription === undefined ? s.existing : subscription !== null,
     registration:
-      result.registration === undefined
-        ? previous.registration
-        : (result.registration ?? undefined),
+      result.registration === undefined ? s.registration : (result.registration ?? undefined),
     outcome: result.outcome,
-  };
+  });
 }
 
 export function useDevPush(publicKey: string | undefined) {
@@ -239,8 +251,8 @@ export function useDevPush(publicKey: string | undefined) {
     if (busy.current || !publicKey) return;
     busy.current = true;
     setState((s) => ({ ...s, pending, outcome: undefined }));
-    void perform(window, state, action, { ready: ready.current })
-      .then(setState)
+    void perform(window, action, { ready: ready.current })
+      .then((update) => setState(update))
       .finally(() => {
         busy.current = false;
       });

@@ -1,6 +1,6 @@
 // HTTP contracts shared by apps/api (response shape, later Swagger DTOs) and apps/web (parsing).
 import { z } from 'zod';
-import { errorCodeSchema } from './errors.js';
+import { errorCodeSchema } from './errors.ts';
 
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
 

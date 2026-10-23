@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as byPackageName from '@spamkt/shared';
-import * as source from './index.js';
-import { DEFAULT_LOCALE, DISPLAY_TIME_ZONE, isLocale, type Locale } from './index.js';
+import * as source from './index.ts';
+import { DEFAULT_LOCALE, DISPLAY_TIME_ZONE, isLocale, type Locale } from './index.ts';
 
 describe('@spamkt/shared', () => {
   // Consumers import the package by name. Without a build, that must resolve to the TypeScript
