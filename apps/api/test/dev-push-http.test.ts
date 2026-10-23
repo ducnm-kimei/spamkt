@@ -30,6 +30,7 @@ import {
   type NodeEnv,
 } from '../src/platform/config/config.module.js';
 import { AppException } from '../src/platform/errors/problem.filter.js';
+import { normalizeHost } from '../src/platform/tenant/host.js';
 import { DevPushModule } from '../src/modules/push/dev-push.module.js';
 import {
   DEV_PUSH_REGISTRATION_TTL_MS,
@@ -68,7 +69,8 @@ const TENANTS = new Map([
  * so the guard's own one-Host check is what refuses a repeated Host here. */
 const tenantResolver = {
   resolve: async (req: IncomingMessage) => {
-    const id = TENANTS.get(req.headers.host?.split(':')[0] ?? '');
+    const host = req.headers.host ?? '';
+    const id = TENANTS.get(normalizeHost(host, [host]) ?? '');
     if (id === undefined) throw new AppException(404, 'TENANT_NOT_FOUND');
     return id;
   },
@@ -392,6 +394,33 @@ describe('development: cross-origin requests', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('rejects an Origin whose scheme is not the one the request used', async () => {
+    const host = await start();
+    for (const site of ['same-origin', undefined]) {
+      const reply = await post(
+        host,
+        '/dev/push/subscribe',
+        { subscription: sub(0) },
+        {
+          origin: `https://${host}`,
+          'sec-fetch-site': site,
+        },
+      );
+      expect(problemOf(reply, 403).code).toBe('FORBIDDEN');
+    }
+  });
+
+  it('compares host names as tenant resolution does (case, trailing dot)', async () => {
+    await start();
+    for (const [host, origin] of [
+      [at('ACME.spa.localhost.'), `http://${at('acme.spa.localhost')}`],
+      [at('acme.spa.localhost'), `http://${at('Acme.Spa.Localhost.')}`],
+    ]) {
+      const reply = await post(host!, '/dev/push/subscribe', { subscription: sub(0) }, { origin });
+      expect(reply.status).toBe(200);
+    }
+  });
+
   it('accepts a same-origin request without Sec-Fetch-Site (older browsers)', async () => {
     const host = await start();
     const reply = await post(
@@ -403,6 +432,21 @@ describe('development: cross-origin requests', () => {
       },
     );
     expect(reply.status).toBe(200);
+  });
+});
+
+describe('development: caching', () => {
+  it('answers no-store on success, guard refusals and service problems alike', async () => {
+    const host = await start();
+    const replies = [
+      await subscribe(host, 0),
+      await post(host, '/dev/push/test', { handle: 'A'.repeat(43) }), // service 404
+      await post(host, '/dev/push/test', { handle: 'x' }), // schema 400
+      await post(host, '/dev/push/test', {}, { origin: 'http://evil.example' }), // guard 403
+      await post(host, '/dev/push/test', {}, { 'content-type': 'text/plain' }), // guard 415
+    ];
+    expect(replies.map((r) => r.status)).toEqual([200, 404, 400, 403, 415]);
+    for (const reply of replies) expect(reply.headers['cache-control']).toBe('no-store');
   });
 });
 

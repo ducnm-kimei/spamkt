@@ -12,9 +12,11 @@
 // browser subscription and the opaque handle it got back; the sender delivers one fixed synthetic
 // notification. Authenticated 403/scope tests start in S1 with real push (S3), which gets its own
 // permission-filtered contracts and never reuses these handles.
-// Requests must be same-origin (exactly one Origin, its host equal to the one resolved Host;
-// Sec-Fetch-Site, when sent, 'same-origin') and declare Content-Type application/json, then parse with the strict @spamkt/shared schemas. Errors are
-// problem+json with fixed codes; answers are no-store. Nothing here logs a body, endpoint or key.
+// Requests must be same-origin (exactly one Origin, its scheme the request's and its host and port
+// those of the one Host, names compared as tenant resolution normalizes them; Sec-Fetch-Site, when
+// sent, 'same-origin') and declare Content-Type application/json, then parse with the strict
+// @spamkt/shared schemas. Errors are problem+json with fixed codes; every answer (problems
+// included) is no-store. Nothing here logs a body, endpoint or key.
 import {
   Body,
   type CanActivate,
@@ -41,7 +43,7 @@ import {
   ApiTags,
   getSchemaPath,
 } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import {
   API_ERROR_CODES,
   DEV_PUSH_ENDPOINT_MAX,
@@ -55,6 +57,7 @@ import {
 import { type ApiConfig, routesByHost } from '../../platform/config/config.module.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { ProblemDto } from '../../platform/openapi/dto.js';
+import { normalizeHost } from '../../platform/tenant/host.js';
 import { tenantIdOf } from '../../platform/tenant/tenant.js';
 import { DevPushService } from './dev-push.service.js';
 
@@ -127,16 +130,28 @@ function only(req: Pick<Request, 'headersDistinct'>, name: string): string | und
   return values?.length === 1 ? values[0] : undefined;
 }
 
-/** True when the browser says the request comes from a page of this very origin. */
-export function isSameOrigin(req: Pick<Request, 'headersDistinct'>): boolean {
+/** Host name as tenant resolution sees it (normalizeHost: case, trailing dot, IDN), or undefined. */
+const hostName = (host: string) => normalizeHost(host, [host]);
+
+/** True when the browser says the request comes from a page of this very origin: the scheme the
+ * request used (req.protocol; no trust proxy is configured, so the connection's own), the port
+ * and the normalized host name of the one Host header. */
+export function isSameOrigin(req: Pick<Request, 'headersDistinct' | 'protocol'>): boolean {
   const sites = req.headersDistinct['sec-fetch-site'];
   if (sites !== undefined && (sites.length !== 1 || sites[0] !== 'same-origin')) return false;
   const origin = only(req, 'origin');
-  const host = only(req, 'host')?.toLowerCase();
-  if (origin === undefined || host === undefined || host === '') return false;
+  const host = only(req, 'host');
+  if (origin === undefined || host === undefined) return false;
   try {
     const url = new URL(origin);
-    return (url.protocol === 'http:' || url.protocol === 'https:') && url.host === host;
+    const expected = new URL(`${req.protocol}://${host}`); // default ports elided on both sides
+    const name = hostName(host);
+    return (
+      url.protocol === expected.protocol &&
+      url.port === expected.port &&
+      name !== undefined &&
+      hostName(url.host) === name
+    );
   } catch {
     return false; // includes Origin: null (sandboxed frame, file:, opaque redirect)
   }
@@ -154,11 +169,14 @@ function tenantOf(req: Request): string {
   return tenantId;
 }
 
-/** A resolved tenant and same origin first (403 FORBIDDEN), then JSON (415). */
+/** Every answer of these routes is no-store (ProblemFilter also sets it on problems); then a
+ * resolved tenant and same origin (403 FORBIDDEN), then JSON (415). */
 @Injectable()
 export class DevPushRequestGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
-    const req = context.switchToHttp().getRequest<Request>();
+    const http = context.switchToHttp();
+    http.getResponse<Response>().setHeader('Cache-Control', 'no-store');
+    const req = http.getRequest<Request>();
     tenantOf(req);
     if (!isSameOrigin(req)) throw new AppException(403, API_ERROR_CODES.FORBIDDEN);
     if (mediaType(req) !== 'application/json') {

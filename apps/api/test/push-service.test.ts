@@ -62,7 +62,13 @@ const failure = (statusCode?: number) =>
 let clock = 1_000_000;
 const now = () => clock;
 let transport: ReturnType<typeof vi.fn<PushTransport>>;
-const service = (options: { maxRegistrations?: number; push?: ApiPushConfig | undefined } = {}) =>
+const service = (
+  options: {
+    maxRegistrations?: number;
+    maxTotalRegistrations?: number;
+    push?: ApiPushConfig | undefined;
+  } = {},
+) =>
   new DevPushService({
     nodeEnv: 'development',
     push: CONFIG,
@@ -176,6 +182,47 @@ describe('DevPushService', () => {
     expect(transport).not.toHaveBeenCalled();
     expect(svc.size).toBe(1); // still there for its own tenant
     await expect(svc.test(T, handle)).resolves.toEqual({ status: 'accepted' });
+  });
+
+  describe("one tenant never touches another tenant's registrations", () => {
+    const B = '0192f0c4-7a3b-7c2d-8e9f-00000000000b';
+
+    it("subscribing A's endpoint in B keeps A's registration and handle", async () => {
+      const svc = service();
+      const a = svc.subscribe(T, sub(1));
+      const b = svc.subscribe(B, sub(1));
+      expect(svc.size).toBe(2);
+      await expect(svc.test(T, a.handle)).resolves.toEqual({ status: 'accepted' });
+      await expect(svc.test(B, b.handle)).resolves.toEqual({ status: 'accepted' });
+    });
+
+    it("B's test of the same endpoint does not put A in cooldown", async () => {
+      const svc = service();
+      const a = svc.subscribe(T, sub(1));
+      const b = svc.subscribe(B, sub(1));
+      await svc.test(B, b.handle);
+      expect((await rejection(svc.test(B, b.handle))).status).toBe(429);
+      await expect(svc.test(T, a.handle)).resolves.toEqual({ status: 'accepted' });
+    });
+
+    it('B filling its own quota evicts only B, never A', async () => {
+      const svc = service({ maxRegistrations: 2 });
+      const a = svc.subscribe(T, sub(1));
+      const flood = [1, 2, 3, 4].map((n) => svc.subscribe(B, sub(n)).handle);
+      expect(svc.size).toBe(3); // A's one + B's newest two
+      await expect(svc.test(T, a.handle)).resolves.toEqual({ status: 'accepted' });
+      expect((await rejection(svc.test(B, flood[0]!))).status).toBe(404);
+      await expect(svc.test(B, flood[3]!)).resolves.toEqual({ status: 'accepted' });
+    });
+
+    it('keeps a global upper bound across tenants (oldest overall first)', () => {
+      const svc = service({ maxRegistrations: 5, maxTotalRegistrations: 3 });
+      svc.subscribe(T, sub(1));
+      svc.subscribe(B, sub(2));
+      svc.subscribe(T, sub(3));
+      svc.subscribe(B, sub(4));
+      expect(svc.size).toBe(3);
+    });
   });
 
   it('a transport refusal (a contract bug) is a logged 500 naming no endpoint, not a quiet 502', async () => {
