@@ -218,6 +218,9 @@ describe('loadGatewayConfig', () => {
       const env = { ...DEV, ZALO_DEV_HTTP: 'true', ZALO_DEV_HTTP_ORIGIN: origin };
       expect(Object.keys(configError(env).reasons)).toEqual(['ZALO_DEV_HTTP_ORIGIN']);
     }
+    // Off: a stale or odd origin has no effect and never blocks the gateway.
+    const off = { ...DEV, ZALO_DEV_HTTP: 'false', ZALO_DEV_HTTP_ORIGIN: 'http://spa.localhost:1' };
+    expect(loadGatewayConfig(off).devHttp).toBeNull();
     const prod = { ...R, ZALO_DEV_HTTP_ORIGIN: 'http://localhost:58080' };
     expect(Object.keys(configError(prod).reasons)).toEqual(['ZALO_DEV_HTTP_ORIGIN']);
     expect(loadGatewayConfig({ ...DEV, ZALO_DEV_HTTP: 'false' }).devHttp).toBeNull();

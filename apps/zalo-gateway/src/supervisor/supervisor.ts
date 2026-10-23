@@ -75,7 +75,7 @@ class Run {
   child!: SessionChild;
   gen = 0; // the slot's generation when forked
   startedAt = 0; // monotonic
-  readonly sends = new Set<string>(); // send ids posted to it, no result yet: dropped at its end
+  readonly sends = new Set<string>(); // its open send requests: dropped (`unknown`) at its end
 }
 class Slot {
   state: AccountState = 'idle';
@@ -134,9 +134,10 @@ export class Supervisor {
 
   /**
    * Posts `command` to its account's current child (whose queue rate-limits it, invariant 6) and
-   * resolves with its result, never rejects: not running, `not_connected`; no result in time, a
-   * failed post, the child's end or (at once) an id it holds unanswered, `unknown`. requestId: the
-   * externalMessageId, for `attempt` > 0 a UUID derived from it (a re-sent one: the stored answer).
+   * resolves with its result, never rejects: not running or the post provably never left
+   * (child.send threw), `not_connected`; no result in time, a failed delivery, the child's end or
+   * the id still open, `unknown`. requestId: the externalMessageId, for `attempt` > 0 a UUID
+   * derived from it (a re-sent one: the child's stored answer).
    */
   async send(command: SendCommand, attempt = 0): Promise<SendResult> {
     const slot = this.#slots.get(command.channelAccountId.toLowerCase());
@@ -147,7 +148,6 @@ export class Supervisor {
     const id = command.externalMessageId.toLowerCase();
     const requestId = attempt === 0 ? id : uuidv5(String(attempt), id);
     const unknown = failed(command, 'unknown', false);
-    if (run.sends.has(requestId)) return unknown;
     const raw = { type: 'send', ...slot.scope, requestId, command };
     const awaited = { type: 'send_result', externalMessageId: id } as const;
     let message: ipc.SupervisorMessage;
@@ -161,11 +161,18 @@ export class Supervisor {
       return code === 'IPC_DUPLICATE_REQUEST' ? unknown : failed(command, 'invalid_command', false);
     }
     run.sends.add(wait.id);
-    void this.#post(run, message).then((ok) => ok || this.#sends.drop(wait.id));
-    return wait.reply.then(
+    let unsent = false;
+    try {
+      run.child.send(message, (error) => void (error && this.#sends.drop(wait.id))); // delivery?
+    } catch {
+      unsent = this.#sends.drop(wait.id); // never queued: provably unsent
+    }
+    const result = await wait.reply.then(
       (r) => (r.type === 'send_result' ? r.result : unknown),
-      () => unknown,
+      () => (unsent ? failed(command, 'not_connected', true) : unknown),
     );
+    run.sends.delete(wait.id); // settled or timed out: its outcome is final for the caller
+    return result;
   }
 
   /** Stops every child and launch (bounded), then the queued writes (a retry: one last try). */
@@ -263,7 +270,6 @@ export class Supervisor {
     if (m.type === 'qr_cleared') return void (slot.qr = null);
     if (m.type === 'send_result') {
       try {
-        run.sends.delete(m.requestId);
         this.#sends.settle(m); // `late`: past its wait, already reported `unknown`
       } catch {
         slot.log.warn(GATEWAY_LOG.ipcRejected, { code: 'IPC_UNCORRELATED' });

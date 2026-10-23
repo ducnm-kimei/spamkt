@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGatewayLogger } from '../logger.js';
 import { CredentialStoreError } from '../session/credentials.js';
-import { LATE_SEND_TTL_MS, MAX_QUOTA_SKEW_MS, type SupervisorMessage } from '../session/ipc.js';
+import { MAX_QUOTA_SKEW_MS, type SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
 import { QuotaStoreError } from './quota-store.js';
 import {
@@ -42,8 +42,10 @@ class FakeChild extends EventEmitter implements SessionChild {
   connected = true;
   pid: number | undefined = 4242;
   failSend = false;
+  throwSend = false; // never queued (the channel refused it synchronously)
 
   send(message: SupervisorMessage, callback: (error: Error | null) => void): boolean {
+    if (this.throwSend) throw new Error('ERR_IPC_CHANNEL_CLOSED');
     if (!this.failSend) this.sent.push(structuredClone(message));
     queueMicrotask(() => callback(this.failSend ? new Error('EPIPE') : null));
     return true;
@@ -901,22 +903,27 @@ describe('Supervisor view() and send()', () => {
     await expect(lost).resolves.toMatchObject({ error: 'unknown' });
   });
 
-  it('answers at once, unposted, an id the child still holds unanswered (no 120 s hold)', async () => {
+  it('answers a still-open id at once (no 120 s hold) and posts each id once', async () => {
     const { a } = await started(s);
     const c = command();
     const first = s.supervisor.send(c);
-    await s.advance(SEND_RESULT_MS + LATE_SEND_TTL_MS); // timed out; its late-result window over
+    await flush();
+    await expect(s.supervisor.send(c)).resolves.toMatchObject({ error: 'unknown' }); // open: no hold
+    await s.advance(SEND_RESULT_MS);
     await expect(first).resolves.toMatchObject({ error: 'unknown' });
-    const again = s.supervisor.send(c); // the child may still hold it (manual lane: no bound)
-    await flush();
-    await expect(again).resolves.toMatchObject({ error: 'unknown', retryable: false });
+    await expect(s.supervisor.send(c)).resolves.toMatchObject({ error: 'unknown' }); // timed out
     expect(a.of('send')).toHaveLength(1);
-    a.emit('message', sentResult(c, c.externalMessageId)); // its result at last: re-sendable
-    const third = s.supervisor.send(c);
-    await flush();
-    expect(a.of('send')).toHaveLength(2);
-    a.emit('message', sentResult(c, c.externalMessageId));
-    await expect(third).resolves.toMatchObject({ status: 'sent' });
+  });
+
+  it('reports `not_connected` (retryable) only when the post provably never left', async () => {
+    const { a } = await started(s);
+    a.throwSend = true;
+    const thrown = s.supervisor.send(command());
+    await expect(thrown).resolves.toMatchObject({ error: 'not_connected', retryable: true });
+    a.throwSend = false;
+    a.failSend = true; // the callback's error: it may have been delivered
+    const failedPost = s.supervisor.send(command(A, '0199c000-0000-7000-8000-00000000e004'));
+    await expect(failedPost).resolves.toMatchObject({ error: 'unknown', retryable: false });
   });
 
   it('uses a distinct, deterministic requestId per attempt', async () => {

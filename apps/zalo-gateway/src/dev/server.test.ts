@@ -4,6 +4,8 @@
 // deduplicated by idempotency key in a 0600 file that survives a restart (a retryable never-sent
 // failure retries as a new attempt; an expired key is refused), only via supervisor.send, stable
 // codes, and logs without message text, QR, token or cookies.
+import { createHash } from 'node:crypto';
+import * as fsp from 'node:fs/promises';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -17,9 +19,11 @@ import {
   DEV_TOKEN_FILE,
   DevServerError,
   KEY_SKEW_MS,
+  MAX_ATTEMPTS,
   MAX_BODY_BYTES,
   SEND_KEY_TTL_MS,
   SENDS_FILE,
+  SENDS_KEY_FILE,
   startDevServer,
 } from './server.js';
 
@@ -68,13 +72,17 @@ async function setup(view: Partial<AccountView> = {}) {
     ),
   };
   const config = { ...base, dataDir };
+  const io = { fail: false }; // a failing disk for the store's writes
+  const writeFile = ((...args: Parameters<typeof fsp.writeFile>) =>
+    io.fail ? Promise.reject(new Error('EIO')) : fsp.writeFile(...args)) as typeof fsp.writeFile;
+  const fs = { ...fsp, writeFile };
   const tokenFile = join(dataDir, DEV_TOKEN_FILE);
   const bearer = { origin: ORIGIN, authorization: '' };
   /** (Re)starts the server on the same data dir; a restart writes a new token. */
   const start = async () => {
     await server?.close();
     server = await startDevServer({
-      ...{ config, supervisor, log, now: () => now, wallNow: () => wall },
+      ...{ config, supervisor, log, now: () => now, wallNow: () => wall, fs },
       listen: { host: '127.0.0.1', port: 0 },
     });
     bearer.authorization = `Bearer ${(await readFile(tokenFile, 'utf8')).trim()}`;
@@ -112,7 +120,7 @@ async function setup(view: Partial<AccountView> = {}) {
     });
   return {
     ...{ call, login, send, supervisor, results, lines, bearer, accessToken, tokenFile, config },
-    ...{ start, dataDir },
+    ...{ start, dataDir, io },
     advance: (ms: number) => void ((now += ms), (wall += ms)),
   };
 }
@@ -143,7 +151,7 @@ const fail = (
     error,
     retryable: retry,
   }) as const;
-const flush = () => new Promise((r) => setTimeout(r, 20));
+const flush = () => new Promise((r) => setTimeout(r, 150)); // durable writes (fsync) first
 
 describe('startDevServer', () => {
   it('refuses to start outside development, with ZALO_DEV_HTTP off or no data dir', async () => {
@@ -365,6 +373,63 @@ describe('startDevServer', () => {
       status: 'sent',
     });
     expect(t.supervisor.send).toHaveBeenCalledTimes(5);
+  });
+
+  it('starts no send unless its `unknown` record is durably written (STATE_IO)', async () => {
+    const t = await setup();
+    const auth = await t.login();
+    t.io.fail = true;
+    const res = await t.send(auth, sendBody());
+    expect(res).toMatchObject({ status: 503, body: { code: 'STATE_IO' } });
+    expect(t.supervisor.send).not.toHaveBeenCalled();
+    t.io.fail = false; // nothing was sent: the key is still usable
+    const ok = t.send(auth, sendBody());
+    await flush();
+    expect(t.supervisor.send).toHaveBeenCalledTimes(1);
+    t.results[0]!(sentResult(t.supervisor.send.mock.calls[0]![0]));
+    expect((await ok).body).toEqual({ status: 'sent' });
+  });
+
+  it('caps the attempts of a key at MAX_ATTEMPTS (the stored state stays loadable)', async () => {
+    const t = await setup();
+    let auth = await t.login();
+    for (let n = 0; n < MAX_ATTEMPTS; n++) {
+      const r = t.send(auth, sendBody());
+      await flush();
+      t.results[n]!(fail(t.supervisor.send.mock.calls[n]![0], 'not_connected', true));
+      expect((await r).body).toMatchObject({ error: 'not_connected' });
+    }
+    const over = await t.send(auth, sendBody());
+    expect(over).toMatchObject({ status: 409, body: { code: 'ATTEMPTS_EXHAUSTED' } });
+    expect(t.supervisor.send.mock.calls.map(([, n]) => n)).toEqual([...Array(MAX_ATTEMPTS).keys()]);
+    await t.start();
+    auth = await t.login();
+    expect((await t.send(auth, sendBody())).body).toEqual({ code: 'ATTEMPTS_EXHAUSTED' });
+  });
+
+  it('stores an HMAC fingerprint (key file 0600, kept across restarts), never a plain hash', async () => {
+    const t = await setup();
+    const auth = await t.login();
+    const r = t.send(auth, sendBody());
+    await flush();
+    t.results[0]!(sentResult(t.supervisor.send.mock.calls[0]![0]));
+    await r;
+    const keyFile = join(t.dataDir, SENDS_KEY_FILE);
+    expect((await stat(keyFile)).mode & 0o777).toBe(0o600);
+    const hmacKey = await readFile(keyFile, 'utf8');
+    const stored = await readFile(join(t.dataDir, SENDS_FILE), 'utf8');
+    const plain = createHash('sha256')
+      .update(JSON.stringify([A.channelAccountId, 'user', '123456789', TEXT]))
+      .digest('hex');
+    expect(stored).not.toContain(plain);
+    expect(stored).not.toContain(TEXT);
+    await t.start();
+    expect(await readFile(keyFile, 'utf8')).toBe(hmacKey);
+    const conflict = await t.send(await t.login(), sendBody({ text: 'another' }));
+    expect(conflict).toMatchObject({ status: 409, body: { code: 'IDEMPOTENCY_CONFLICT' } });
+    await writeFile(keyFile, 'short');
+    await expect(t.start()).rejects.toMatchObject({ code: 'DEV_HTTP_STATE_INVALID' });
+    server = null;
   });
 
   it('keeps the outcomes in a 0600 file across a restart; one in flight becomes unknown', async () => {

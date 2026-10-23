@@ -9,7 +9,7 @@
 // its 24 h life, then is refused (KEY_EXPIRED): never sent twice; only a retryable never-sent
 // failure lets it try again (a new attempt, a new IPC requestId). Logs carry codes only (inv. 7).
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import * as fsp from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { type GatewayAccount, type GatewayConfig, parseJson, scopeId } from '../config.js';
 import { GATEWAY_LOG, type GatewayLogger } from '../logger.js';
 import type { Supervisor } from '../supervisor/supervisor.js';
+import { type DevFs, fingerprint, fingerprintKey, readOptional, writeDurable } from './store.js';
 
 export const MAX_BODY_BYTES = 32 * 1024; // 4000 code points of text, JSON-escaped, with room
 export const MAX_URL_CHARS = 256;
@@ -29,6 +30,8 @@ export const KEY_SKEW_MS = 5 * 60_000; // a key's time may be this far ahead of 
 export const COOKIE = 'zalo_dev_sid';
 export const DEV_TOKEN_FILE = 'dev-http-token';
 export const SENDS_FILE = 'dev-http-sends.json';
+export const SENDS_KEY_FILE = 'dev-http-sends.key'; // the fingerprints' HMAC key
+export const MAX_ATTEMPTS = 10; // per key: retries of a retryable never-sent failure
 
 export class DevServerError extends Error {
   override readonly name = 'DevServerError';
@@ -52,6 +55,7 @@ export interface DevServerDeps {
   now?: () => number; // monotonic: session expiry
   wallNow?: () => number; // epoch ms: idempotency key age
   listen?: { host: string; port: number }; // tests: 127.0.0.1:0; default config.devHttp
+  fs?: DevFs; // tests: a failing write
 }
 
 /** The text limit is sendCommandSchema's (code points), checked on the built command. */
@@ -70,7 +74,10 @@ type Outcome = z.infer<typeof outcomeSchema>;
 /** f: content fingerprint; n: the last attempt; o: final outcome, null: may retry (never sent). */
 const entrySchema = z.strictObject({
   f: z.string().regex(/^[0-9a-f]{64}$/),
-  n: z.int().min(0).max(1_000),
+  n: z
+    .int()
+    .min(0)
+    .max(MAX_ATTEMPTS - 1),
   o: outcomeSchema.nullable(),
 });
 const sendsSchema = z.record(z.uuid({ version: 'v7' }), entrySchema);
@@ -91,23 +98,20 @@ export async function startDevServer(deps: DevServerDeps) {
   const origins = new Set(devHttp.origins);
   const hosts = new Set(devHttp.origins.map((o) => new URL(o).host));
 
-  // Sends of the last 24 h; an unreadable or invalid file refuses the start (never forgets keys).
-  const sendsFile = join(dataDir, SENDS_FILE);
-  const stored = await readFile(sendsFile, 'utf8').catch((err: NodeJS.ErrnoException) => {
-    if (err.code === 'ENOENT') return '{}';
-    throw new DevServerError('DEV_HTTP_STATE_INVALID');
-  });
-  const parsedSends = sendsSchema.safeParse(parseJson(stored));
-  if (!parsedSends.success) throw new DevServerError('DEV_HTTP_STATE_INVALID');
+  // Sends of the last 24 h; an unreadable or invalid file or key refuses the start (no key lost).
+  const [fs, sendsFile] = [deps.fs ?? fsp, join(dataDir, SENDS_FILE)];
+  const invalid = () => Promise.reject(new DevServerError('DEV_HTTP_STATE_INVALID'));
+  const stored = await readOptional(fs, sendsFile).catch(invalid);
+  const parsedSends = sendsSchema.safeParse(parseJson(stored ?? '{}'));
+  const hmacKey = await fingerprintKey(fs, join(dataDir, SENDS_KEY_FILE)).catch(invalid);
+  if (!parsedSends.success || hmacKey === null) throw new DevServerError('DEV_HTTP_STATE_INVALID');
   const sends = new Map(Object.entries(parsedSends.data));
   const running = new Map<string, Promise<Outcome>>(); // keys whose attempt is in flight
   let writes = Promise.resolve();
-  /** Replaces the file (0600, renamed into place); the next write waits for this one. */
+  /** Durable replacement (store.ts); the next write waits for this one. */
   const save = () => {
-    const [text, tmp] = [JSON.stringify(Object.fromEntries(sends)), `${sendsFile}.tmp`];
-    const done = writes
-      .then(() => writeFile(tmp, text, { mode: 0o600 }))
-      .then(() => rename(tmp, sendsFile));
+    const text = JSON.stringify(Object.fromEntries(sends));
+    const done = writes.then(() => writeDurable(fs, sendsFile, text));
     writes = done.catch(() => undefined);
     return done;
   };
@@ -115,8 +119,8 @@ export async function startDevServer(deps: DevServerDeps) {
   // A new token each start, the file replaced (never followed: `wx` after removal).
   const access = token();
   const tokenFile = join(dataDir, DEV_TOKEN_FILE);
-  await rm(tokenFile, { force: true });
-  await writeFile(tokenFile, `${access}\n`, { mode: 0o600, flag: 'wx' });
+  await fs.rm(tokenFile, { force: true });
+  await fs.writeFile(tokenFile, `${access}\n`, { mode: 0o600, flag: 'wx' });
 
   const session = (req: IncomingMessage) => {
     const cookies = (req.headers.cookie ?? '').split(';').map((c) => c.trim().split('='));
@@ -168,7 +172,7 @@ export async function startDevServer(deps: DevServerDeps) {
       if (before)
         sends.set(key, before); // nothing sent: the key stays as it was
       else sends.delete(key);
-      throw new HttpError(503, 'STATE_UNAVAILABLE');
+      throw new HttpError(503, 'STATE_IO');
     });
     const result = await supervisor.send(command, n); // never rejects
     const o: Outcome =
@@ -176,7 +180,7 @@ export async function startDevServer(deps: DevServerDeps) {
         ? { status: result.status === 'sent' ? 'sent' : 'unknown' }
         : { status: 'failed', error: result.error, retryable: result.retryable };
     sends.set(key, { f, n, o: o.status === 'failed' && o.retryable ? null : o });
-    await save().catch(() => log.warn(GATEWAY_LOG.devHttpRejected, { code: 'STATE_UNAVAILABLE' }));
+    await save().catch(() => log.warn(GATEWAY_LOG.devHttpRejected, { code: 'STATE_IO' }));
     return o;
   };
 
@@ -197,14 +201,13 @@ export async function startDevServer(deps: DevServerDeps) {
     for (const k of sends.keys()) {
       if (wall() - keyTime(k) >= SEND_KEY_TTL_MS && !running.has(k)) sends.delete(k); // refused now
     }
-    const f = sha256(JSON.stringify([channelAccountId, threadType, threadId, text])).toString(
-      'hex',
-    );
+    const f = fingerprint(hmacKey, [channelAccountId, threadType, threadId, text]);
     const known = sends.get(key);
     if (known && known.f !== f) throw new HttpError(409, 'IDEMPOTENCY_CONFLICT');
     const inFlight = running.get(key);
     if (inFlight) return inFlight;
     if (known?.o) return known.o;
+    if (known && known.n + 1 >= MAX_ATTEMPTS) throw new HttpError(409, 'ATTEMPTS_EXHAUSTED');
     if (!known && sends.size >= MAX_SENDS) throw new HttpError(429, 'TOO_MANY_SENDS');
     const outcome = attempt(key, f, command.data).finally(() => running.delete(key));
     running.set(key, outcome);
@@ -231,6 +234,7 @@ export async function startDevServer(deps: DevServerDeps) {
       const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
       if (bearer === undefined || !same(bearer, access)) throw new HttpError(401, 'TOKEN_INVALID');
       const [sid, csrf] = [token(), token()];
+      for (const [sid, { at }] of sessions) if (now() - at >= SESSION_TTL_MS) sessions.delete(sid);
       if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value!);
       sessions.set(sid, { csrf, at: now() });
       const maxAge = SESSION_TTL_MS / 1000;

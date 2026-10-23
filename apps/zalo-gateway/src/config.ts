@@ -136,7 +136,7 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     const http = value(env.ZALO_DEV_HTTP) ?? 'false';
     const list = value(env[ORIGINS])?.split(',');
     const origins = Object.freeze(list?.map((o) => o.trim()) ?? [...DEV_HTTP_ORIGINS]);
-    if (!origins.every(devOrigin)) reasons[ORIGINS] = 'not loopback http origins';
+    if (http === 'true' && !origins.every(devOrigin)) reasons[ORIGINS] = 'not loopback origins';
     devHttp = http === 'true' ? Object.freeze({ ...DEV_HTTP, origins }) : null;
     if (http !== 'true' && http !== 'false') reasons.ZALO_DEV_HTTP = 'not true or false';
   }
