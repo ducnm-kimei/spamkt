@@ -5,6 +5,9 @@
 // permission (authentication starts in S1-07), so definition-of-done §5 permission cases do not
 // apply. Nothing contacts an external service.
 import { randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { type IncomingMessage, request as httpRequest } from 'node:http';
 import { type AddressInfo, connect } from 'node:net';
@@ -29,6 +32,7 @@ import { PROBLEM_CONTENT_TYPE, problemSchema } from '@spamkt/shared';
 import { createApp } from '../src/app.module.js';
 import {
   type ApiConfig,
+  type Env,
   loadApiConfig,
   type NodeEnv,
 } from '../src/platform/config/config.module.js';
@@ -138,21 +142,22 @@ afterEach(async () => {
   lookup = 'ok';
 });
 
-function configOf(nodeEnv: NodeEnv, single: boolean): ApiConfig {
+function configOf(nodeEnv: NodeEnv, single: boolean, env: Env): ApiConfig {
   const tenancy = single ? { DEPLOYMENT_MODE: 'single_tenant', SINGLE_TENANT_ID: TENANT } : {};
   return {
     ...loadApiConfig({
       NODE_ENV: nodeEnv === 'production' ? 'test' : nodeEnv,
       DB_PASSWORD: 'x',
       ...tenancy,
+      ...env,
     }),
     nodeEnv,
   };
 }
 
-async function start({ nodeEnv = 'test' as NodeEnv, single = false } = {}) {
+async function start({ nodeEnv = 'test' as NodeEnv, single = false, env = {} as Env } = {}) {
   app = await createApp(
-    configOf(nodeEnv, single),
+    configOf(nodeEnv, single, env),
     createLogger('silent'),
     [SameOriginProbeModule],
     {
@@ -175,7 +180,7 @@ function send(
   method: string,
   host: string,
   path: string,
-  body: string | undefined = '{"name":"x"}',
+  body: string | null = '{"name":"x"}',
   headers: Record<string, string | undefined> = {},
 ): Promise<Reply> {
   const all: Record<string, string> = {
@@ -188,7 +193,8 @@ function send(
     if (value === undefined) delete all[name];
     else all[name] = value;
   }
-  const payload = method === 'GET' || method === 'HEAD' ? undefined : body;
+  // null: no body at all (no Content-Length, no Transfer-Encoding).
+  const payload = method === 'GET' || method === 'HEAD' || body === null ? undefined : body;
   // Node sends no length for a DELETE body by default: declare it.
   if (payload !== undefined) all['content-length'] = String(Buffer.byteLength(payload));
   return new Promise((resolve, reject) => {
@@ -213,6 +219,7 @@ function codeOf(reply: Reply, status: number): string {
 }
 
 const UNSAFE = ['POST', 'PUT', 'PATCH', 'DELETE'] as const;
+const BODY = '{"name":"x"}';
 const ITEMS = '/sot/items';
 
 describe('global policy on a route without controller guards', () => {
@@ -226,7 +233,7 @@ describe('global policy on a route without controller guards', () => {
   it.each(UNSAFE)('%s from another origin: 403 FORBIDDEN, no handler', async (method) => {
     const host = await start();
     for (const origin of ['http://evil.example', `http://${at('other.spa.localhost')}`]) {
-      expect(codeOf(await send(method, host, ITEMS, undefined, { origin }), 403)).toBe('FORBIDDEN');
+      expect(codeOf(await send(method, host, ITEMS, BODY, { origin }), 403)).toBe('FORBIDDEN');
     }
     expect(calls).toEqual([]);
   });
@@ -251,7 +258,7 @@ describe('global policy on a route without controller guards', () => {
     ['another port', { origin: 'http://acme.spa.localhost:1' }],
   ] as const)('rejects %s with 403 before the handler', async (_name, headers) => {
     const host = await start();
-    expect(codeOf(await send('POST', host, ITEMS, undefined, headers), 403)).toBe('FORBIDDEN');
+    expect(codeOf(await send('POST', host, ITEMS, BODY, headers), 403)).toBe('FORBIDDEN');
     expect(calls).toEqual([]);
   });
 
@@ -265,7 +272,7 @@ describe('global policy on a route without controller guards', () => {
     const host = await start();
     for (const site of ['same-origin', undefined]) {
       const headers = { origin: `https://${host}`, 'sec-fetch-site': site };
-      expect(codeOf(await send('POST', host, ITEMS, undefined, headers), 403)).toBe('FORBIDDEN');
+      expect(codeOf(await send('POST', host, ITEMS, BODY, headers), 403)).toBe('FORBIDDEN');
     }
     expect(calls).toEqual([]);
   });
@@ -276,7 +283,7 @@ describe('global policy on a route without controller guards', () => {
       [at('ACME.spa.localhost.'), `http://${at('acme.spa.localhost')}`],
       [at('acme.spa.localhost'), `http://${at('Acme.Spa.Localhost.')}`],
     ] as const) {
-      expect((await send('POST', host, ITEMS, undefined, { origin })).status).toBe(200);
+      expect((await send('POST', host, ITEMS, BODY, { origin })).status).toBe(200);
     }
     // Host without a port and Origin with the scheme's default one name the same origin.
     const req = {
@@ -289,7 +296,7 @@ describe('global policy on a route without controller guards', () => {
 
   it('accepts a same-origin request without Sec-Fetch-Site (older browsers)', async () => {
     const host = await start();
-    const reply = await send('POST', host, ITEMS, undefined, { 'sec-fetch-site': undefined });
+    const reply = await send('POST', host, ITEMS, BODY, { 'sec-fetch-site': undefined });
     expect(reply.status).toBe(200);
   });
 
@@ -306,7 +313,7 @@ describe('global policy on a route without controller guards', () => {
     expect(calls.length).toBe(status === 200 ? 1 : 0);
   });
 
-  it('lets an empty JSON request through to endpoint validation (not 415)', async () => {
+  it('lets an empty JSON request (Content-Length 0) through to endpoint validation', async () => {
     const host = await start();
     expect((await send('POST', host, ITEMS, '')).status).toBe(200);
     expect(calls).toHaveLength(1);
@@ -341,7 +348,7 @@ describe('global policy on a route without controller guards', () => {
   it.each(['GET', 'HEAD'] as const)('%s is never refused for origin or media type', async (m) => {
     const host = await start();
     const headers = { origin: 'http://evil.example', 'sec-fetch-site': 'cross-site' };
-    const reply = await send(m, host, ITEMS, undefined, {
+    const reply = await send(m, host, ITEMS, BODY, {
       ...headers,
       'content-type': 'text/plain',
     });
@@ -350,13 +357,13 @@ describe('global policy on a route without controller guards', () => {
 
   it('OPTIONS gets no CSRF or JSON refusal', async () => {
     const host = await start();
-    const reply = await send('OPTIONS', host, ITEMS, undefined, { origin: 'http://evil.example' });
+    const reply = await send('OPTIONS', host, ITEMS, BODY, { origin: 'http://evil.example' });
     expect([403, 415]).not.toContain(reply.status);
   });
 
   it.each(['development', 'production'] as const)('applies in NODE_ENV=%s too', async (nodeEnv) => {
     const host = await start({ nodeEnv });
-    const reply = await send('POST', host, ITEMS, undefined, { origin: 'http://evil.example' });
+    const reply = await send('POST', host, ITEMS, BODY, { origin: 'http://evil.example' });
     expect(codeOf(reply, 403)).toBe('FORBIDDEN');
     expect(calls).toEqual([]);
   });
@@ -366,7 +373,7 @@ describe('single_tenant (Host never read for the tenant)', () => {
   it.each(UNSAFE)('%s: same policy, against the request Host', async (method) => {
     const host = await start({ single: true });
     expect((await send(method, host, ITEMS)).status).toBe(200);
-    const cross = await send(method, host, ITEMS, undefined, { origin: 'http://evil.example' });
+    const cross = await send(method, host, ITEMS, BODY, { origin: 'http://evil.example' });
     expect(codeOf(cross, 403)).toBe('FORBIDDEN');
     const plain = await send(method, host, ITEMS, 'x', { 'content-type': 'text/plain' });
     expect(codeOf(plain, 415)).toBe('UNSUPPORTED_MEDIA_TYPE');
@@ -378,7 +385,7 @@ describe('ordering with tenant resolution and the body parser', () => {
   it('an unknown Host is the tenant 404, even cross-origin', async () => {
     await start();
     const host = at('attacker.example.net');
-    const reply = await send('POST', host, ITEMS, undefined, { origin: 'http://evil.example' });
+    const reply = await send('POST', host, ITEMS, BODY, { origin: 'http://evil.example' });
     expect(codeOf(reply, 404)).toBe('TENANT_NOT_FOUND');
     expect(calls).toEqual([]);
   });
@@ -386,7 +393,7 @@ describe('ordering with tenant resolution and the body parser', () => {
   it('a failed tenant lookup is the 503 with Retry-After, even cross-origin', async () => {
     const host = await start();
     lookup = 'fail';
-    const reply = await send('POST', host, ITEMS, undefined, { origin: 'http://evil.example' });
+    const reply = await send('POST', host, ITEMS, BODY, { origin: 'http://evil.example' });
     expect(codeOf(reply, 503)).toBe('SERVICE_UNAVAILABLE');
     expect(Number(reply.headers['retry-after'])).toBeGreaterThanOrEqual(1);
     expect(calls).toEqual([]);
@@ -400,7 +407,103 @@ describe('ordering with tenant resolution and the body parser', () => {
   });
 });
 
+describe('requests without a body', () => {
+  it.each(UNSAFE)('%s without a body needs no media type, but same origin', async (method) => {
+    const host = await start();
+    for (const type of [undefined, 'text/plain']) {
+      const reply = await send(method, host, ITEMS, null, { 'content-type': type });
+      expect(reply.status).toBe(200);
+    }
+    const cross = await send(method, host, ITEMS, null, {
+      origin: 'http://evil.example',
+      'content-type': undefined,
+    });
+    expect(codeOf(cross, 403)).toBe('FORBIDDEN');
+    expect(calls.map((c) => c.method)).toEqual([method, method]);
+  });
+
+  it('a chunked body (Transfer-Encoding, no Content-Length) still needs JSON', async () => {
+    const host = await start();
+    const reply = await new Promise<number>((resolve, reject) => {
+      const headers = { host, origin: `http://${host}`, 'content-type': 'text/plain' };
+      const req = httpRequest(
+        { host: '127.0.0.1', port, path: ITEMS, method: 'POST', headers },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on('error', reject);
+      req.write('x');
+      req.end();
+    });
+    expect(reply).toBe(415);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('TRUST_PROXY (TLS terminated by a reverse proxy)', () => {
+  const https = (host: string) => ({ origin: `https://${host}`, 'x-forwarded-proto': 'https' });
+
+  it('trusted proxy: X-Forwarded-Proto https matches an https Origin', async () => {
+    const host = await start({ env: { TRUST_PROXY: 'loopback' } });
+    expect((await send('POST', host, ITEMS, BODY, https(host))).status).toBe(200);
+    // ...and the http Origin no longer matches the forwarded scheme.
+    const http = await send('POST', host, ITEMS, BODY, { 'x-forwarded-proto': 'https' });
+    expect(codeOf(http, 403)).toBe('FORBIDDEN');
+  });
+
+  it('a peer outside TRUST_PROXY cannot set the scheme', async () => {
+    const host = await start({ env: { TRUST_PROXY: '10.0.0.1' } });
+    expect(codeOf(await send('POST', host, ITEMS, BODY, https(host)), 403)).toBe('FORBIDDEN');
+  });
+
+  it('unset: a spoofed X-Forwarded-Proto is ignored', async () => {
+    const host = await start();
+    expect(codeOf(await send('POST', host, ITEMS, BODY, https(host)), 403)).toBe('FORBIDDEN');
+    const plain = await send('POST', host, ITEMS, BODY, { 'x-forwarded-proto': 'https' });
+    expect(plain.status).toBe(200);
+  });
+});
+
+describe('single_tenant opened by IP, localhost or a one-label name', () => {
+  it.each([
+    ['192.168.1.10', 'http://192.168.1.10'],
+    ['localhost:8080', 'http://localhost:8080'],
+    ['LOCALHOST:8080', 'http://localhost:8080'],
+    ['spa:8080', 'http://spa:8080'],
+    ['[::1]:8080', 'http://[::1]:8080'],
+    ['192.168.1.10:80', 'http://192.168.1.10'],
+  ])('Host %s with Origin %s is same-origin', async (host, origin) => {
+    await start({ single: true });
+    expect((await send('POST', host, ITEMS, BODY, { origin })).status).toBe(200);
+  });
+
+  it.each([
+    ['192.168.1.10', 'http://192.168.1.11'],
+    ['localhost:8080', 'http://localhost:8081'],
+    ['localhost:8080', 'https://localhost:8080'],
+    ['localhost:8080', 'http://127.0.0.1:8080'],
+    ['localhost:8080', 'http://localhost:8080/path'],
+    ['localhost:8080', 'http://user@localhost:8080'],
+  ])('Host %s with Origin %s is refused', async (host, origin) => {
+    await start({ single: true });
+    expect(codeOf(await send('POST', host, ITEMS, BODY, { origin }), 403)).toBe('FORBIDDEN');
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('explicit exemptions', () => {
+  it('no production route is exempt beyond the allowlist', () => {
+    const ALLOWED: string[] = []; // paths under apps/api/src; add one only with a review
+    const src = fileURLToPath(new URL('../src', import.meta.url));
+    const users = readdirSync(src, { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('.ts'))
+      .filter((file) => /^\s*@SameOriginExempt\(/m.test(readFileSync(join(src, file), 'utf8')))
+      .map((file) => file.split(sep).join('/'));
+    expect(users).toEqual(ALLOWED);
+  });
+
   it('@SameOriginExempt() on a controller or route skips the policy, nothing else', async () => {
     const host = await start();
     const headers = { origin: 'http://evil.example', 'content-type': 'text/plain' };
@@ -418,7 +521,7 @@ describe('explicit exemptions', () => {
     await start();
     for (const path of ['/healthz', '/HEALTHZ', '/healthz/']) {
       for (const method of ['GET', 'HEAD']) {
-        const reply = await send(method, at('nobody.example'), path, undefined, {
+        const reply = await send(method, at('nobody.example'), path, BODY, {
           origin: undefined,
           'sec-fetch-site': undefined,
           'content-type': undefined,
@@ -454,12 +557,16 @@ describe('assertSameOriginJson', () => {
 
   it('throws 403 then 415, in that order', () => {
     const host = ['acme.spa.localhost'];
-    const ok = { host, origin: ['http://acme.spa.localhost'] };
+    const ok = { host, origin: ['http://acme.spa.localhost'], 'content-length': ['2'] };
     expect(thrown({ ...ok, 'content-type': ['application/json'] })).toBeUndefined();
     expect(thrown({ ...ok, 'content-type': ['text/plain'] })).toEqual([
       415,
       'UNSUPPORTED_MEDIA_TYPE',
     ]);
     expect(thrown({ host, 'content-type': ['text/plain'] })).toEqual([403, 'FORBIDDEN']);
+    // No body (no length, or 0): no media type needed.
+    expect(thrown({ ...ok, 'content-length': ['0'], 'content-type': ['text/plain'] })).toBe(
+      undefined,
+    );
   });
 });

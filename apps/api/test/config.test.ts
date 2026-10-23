@@ -863,3 +863,42 @@ describe('process.env boundary (ESLint)', () => {
     expect(await ruleIds(code, 'apps/api/src/platform/config/x.ts')).toEqual([]);
   });
 });
+
+describe('TRUST_PROXY', () => {
+  const dev = { NODE_ENV: 'development', DB_PASSWORD: SECRET };
+
+  it('trusts no proxy when unset, empty or false', () => {
+    for (const value of [undefined, '', 'false']) {
+      expect(loadApiConfig({ ...dev, TRUST_PROXY: value }).trustProxy).toBeUndefined();
+    }
+  });
+
+  it('accepts named ranges, IPs and CIDR ranges, comma-separated', () => {
+    const value = ' loopback, uniquelocal ,10.0.0.1,172.18.0.0/16,fd00::/8,::1 ';
+    expect(loadApiConfig({ ...dev, TRUST_PROXY: value }).trustProxy).toEqual([
+      'loopback',
+      'uniquelocal',
+      '10.0.0.1',
+      '172.18.0.0/16',
+      'fd00::/8',
+      '::1',
+    ]);
+  });
+
+  it.each([
+    'true',
+    '1',
+    '2',
+    '0.0.0.0/0',
+    '::/0',
+    '10.0.0.0/33',
+    '10.0.0.0/8/1',
+    'caddy',
+    'loopback,',
+    '*',
+  ])('refuses %s (it would trust a client header, or is no address)', (value) => {
+    const error = configError({ ...dev, TRUST_PROXY: value });
+    expect(error.invalid).toEqual(['TRUST_PROXY']);
+    expect(error.message).not.toContain(value);
+  });
+});

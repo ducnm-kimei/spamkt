@@ -56,7 +56,6 @@ import {
 import { type ApiConfig, routesByHost } from '../../platform/config/config.module.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { ProblemDto } from '../../platform/openapi/dto.js';
-import { assertSameOriginJson } from '../../platform/security/same-origin.guard.js';
 import { tenantIdOf } from '../../platform/tenant/tenant.js';
 import { DevPushService } from './dev-push.service.js';
 
@@ -130,8 +129,8 @@ function tenantOf(req: Request): string {
 }
 
 /** Every answer of these routes is no-store (ProblemFilter also sets it on problems); then a
- * resolved tenant and same origin (403 FORBIDDEN), then JSON (415). The global SameOriginGuard
- * runs first and applies the same policy (assertSameOriginJson). */
+ * resolved tenant (403 FORBIDDEN). Same origin (403) and JSON (415) are the global
+ * SameOriginGuard's, which runs before this guard. */
 @Injectable()
 export class DevPushRequestGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
@@ -139,7 +138,6 @@ export class DevPushRequestGuard implements CanActivate {
     http.getResponse<Response>().setHeader('Cache-Control', 'no-store');
     const req = http.getRequest<Request>();
     tenantOf(req);
-    assertSameOriginJson(req); // also global (SameOriginGuard); kept here as this route's contract
     return true;
   }
 }

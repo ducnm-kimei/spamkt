@@ -74,6 +74,8 @@ export async function createApp(
     abortOnError: false,
   });
   app.disable('x-powered-by');
+  // req.protocol from X-Forwarded-Proto only when the peer is a configured proxy (TRUST_PROXY).
+  if (config.trustProxy !== undefined) app.set('trust proxy', [...config.trustProxy]);
   app.use(requestLogging(logger));
   app.useGlobalFilters(new ProblemFilter(logger));
   // Same-origin + JSON on every unsafe method, any NODE_ENV or tenancy mode (S1-02): guards run

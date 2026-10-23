@@ -42,6 +42,12 @@
 // PUSH_VAPID_PUBLIC_KEY, PUSH_VAPID_SUBJECT, PUSH_VAPID_PRIVATE_KEY_FILE: optional, development
 // only, parsed by push.ts (production and test never read them); PUSH_VAPID_PRIVATE_KEY (inline) is
 // refused everywhere and scrubbed like CRYPTO_MASTER_KEY.
+// TRUST_PROXY: unset (default; also `false`) = no proxy is trusted: req.protocol is the scheme of
+// the connection itself and X-Forwarded-* are ignored. Otherwise a comma-separated list of the
+// reverse proxies' addresses (Express 'trust proxy'): loopback | linklocal | uniquelocal, an IP or a
+// CIDR range. Then X-Forwarded-Proto from such an address gives req.protocol (Caddy terminating TLS:
+// the same-origin check compares the browser's https Origin with it). `true`, hop counts and /0
+// ranges are refused: they would trust a client's own X-Forwarded-* header.
 import { X509Certificate } from 'node:crypto';
 import { isIP } from 'node:net';
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
@@ -120,7 +126,31 @@ export interface ApiConfig {
   readonly tenancy: ApiTenancyConfig;
   /** Development-only VAPID settings; undefined when unset and always outside development. */
   readonly push?: ApiPushConfig;
+  /** Addresses of trusted reverse proxies (Express 'trust proxy'); absent: none is trusted. */
+  readonly trustProxy?: readonly string[];
 }
+
+/** Express' named ranges ('trust proxy' accepts them by name). */
+const PROXY_RANGES = new Set(['loopback', 'linklocal', 'uniquelocal']);
+
+/** One TRUST_PROXY entry: a named range, an IP, or an IP/prefix with a prefix of at least 1. */
+function isProxyAddress(entry: string): boolean {
+  if (PROXY_RANGES.has(entry)) return true;
+  const [ip = '', prefix, ...rest] = entry.split('/');
+  const family = isIP(ip);
+  if (family === 0 || rest.length > 0) return false;
+  if (prefix === undefined) return true;
+  return (
+    /^\d{1,3}$/.test(prefix) && Number(prefix) >= 1 && Number(prefix) <= (family === 4 ? 32 : 128)
+  );
+}
+
+/** TRUST_PROXY: `false` is none (undefined); otherwise 1-16 valid proxy addresses. */
+export const trustProxySchema = z
+  .string()
+  .trim()
+  .transform((raw) => (raw === 'false' ? undefined : raw.split(',').map((e) => e.trim())))
+  .pipe(z.array(z.string().refine(isProxyAddress)).min(1).max(16).optional());
 
 /** The process environment. Code outside platform/config takes an Env or ApiConfig instead. */
 export function processEnv(): Env {
@@ -301,6 +331,8 @@ function parseApiConfig(env: Env): ApiConfig {
   missing.push(...redis.missing);
   invalid.push(...redis.invalid);
   const tenancy = parseTenancy(effective, missing, invalid);
+  const trustProxy = trustProxySchema.optional().safeParse(effective.TRUST_PROXY);
+  if (!trustProxy.success) invalid.push('TRUST_PROXY');
   if (
     knownNodeEnv === undefined ||
     database === undefined ||
@@ -310,7 +342,8 @@ function parseApiConfig(env: Env): ApiConfig {
     role === undefined ||
     !relayValid ||
     redis.value === undefined ||
-    tenancy === undefined
+    tenancy === undefined ||
+    !trustProxy.success
   ) {
     throw new ConfigError(missing, invalid, {
       ...(keyConfig.ok ? {} : keyConfig.reasons),
@@ -328,6 +361,7 @@ function parseApiConfig(env: Env): ApiConfig {
     redis: redis.value,
     tenancy,
     ...(push === undefined ? {} : { push }),
+    ...(trustProxy.data === undefined ? {} : { trustProxy: Object.freeze(trustProxy.data) }),
   });
 }
 
@@ -459,6 +493,9 @@ export class ApiConfigModule {
       redis: Object.freeze({ ...config.redis }),
       tenancy: Object.freeze({ ...config.tenancy }),
       ...(config.push === undefined ? {} : { push: Object.freeze({ ...config.push }) }),
+      ...(config.trustProxy === undefined
+        ? {}
+        : { trustProxy: Object.freeze([...config.trustProxy]) }),
     });
     return {
       module: ApiConfigModule,
