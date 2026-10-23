@@ -36,7 +36,18 @@ const nextConfig = {
   output: 'standalone',
   outputFileTracingRoot: repoRoot,
   // Turbopack must share the tracing root, otherwise Next warns and infers a root on its own.
-  turbopack: { root: repoRoot, resolveAlias: workspaceSourceAliases() },
+  turbopack: {
+    root: repoRoot,
+    resolveAlias: workspaceSourceAliases(),
+    // Those sources are NodeNext TypeScript ('./errors.js' means './errors.ts') and Turbopack has
+    // no extensionAlias: the loader rewrites their relative specifiers. Paths are relative to root.
+    rules: {
+      '*.ts': {
+        condition: { path: /^packages\/[^/]+\/src\// },
+        loaders: [join(appDir, 'tooling/workspace-source-loader.cjs')],
+      },
+    },
+  },
   // No allowedDevOrigins: `next dev` already allows '**.localhost' (any depth), which covers the
   // tenant hosts <tenant>.spa.localhost for /_next/* and HMR.
   poweredByHeader: false,
