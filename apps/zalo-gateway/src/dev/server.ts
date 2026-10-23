@@ -269,10 +269,11 @@ export async function startDevServer(deps: DevServerDeps) {
     if (!qr) throw new HttpError(404, 'QR_NOT_AVAILABLE');
     return { image: qr.image, expiresAt: qr.expiresAt };
   };
+  /** A static file writes its own response; handle() then writes nothing (headersSent). */
   const page =
-    (asset: PageAsset): Handler =>
-    () =>
-      asset;
+    ({ type, body }: PageAsset): Handler =>
+    (_req, res) =>
+      void res.writeHead(200, { 'content-type': type }).end(body);
   /** [method, path parts ('*': any one part), needs a session, handler]. */
   const routes: [string, string[], boolean, Handler][] = [
     ['GET', [''], false, page(PAGES.html)],
@@ -283,7 +284,6 @@ export async function startDevServer(deps: DevServerDeps) {
     ['GET', ['api', 'accounts', '*', 'qr'], true, qr],
     ['POST', ['api', 'accounts', '*', 'send'], true, (req, _res, p) => send(account(p[2]!), req)],
   ];
-  const assets = new Set<unknown>(Object.values(PAGES));
 
   const handle = (req: IncomingMessage, res: ServerResponse) => {
     res.setHeader('cache-control', 'no-store');
@@ -292,12 +292,7 @@ export async function startDevServer(deps: DevServerDeps) {
     for (const [name, value] of Object.entries(PAGE_HEADERS)) res.setHeader(name, value);
     void route(req, res)
       .then(
-        (body) => {
-          if (!assets.has(body)) return [200, body] as const;
-          const { type, body: text } = body as PageAsset;
-          res.writeHead(200, { 'content-type': type }).end(text);
-          return [200, null] as const; // written
-        },
+        (body) => [200, body] as const,
         (err: unknown) => {
           const { status, code } = err instanceof HttpError ? err : new HttpError(500, 'INTERNAL');
           const routine = status === 401 || status === 403 || status === 404; // polls, probes
