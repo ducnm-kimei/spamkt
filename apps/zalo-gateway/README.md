@@ -12,7 +12,7 @@ Mọi lệnh chạy ở thư mục gốc repo, trong Docker. `docker compose …
 
 ### 1. Khóa phiên và tài khoản
 
-1. Tạo khóa phiên theo README gốc, mục "Khóa phiên Zalo dev": file ngoài repo, base64 của đúng 32 byte, mode `0600`; Linux: chủ file là uid `1000` (user `node` trong container), ví dụ `sudo chown 1000 <file>`. Không đặt khóa thì gateway vẫn chạy nhưng không lưu phiên: lần nào khởi động cũng phải quét QR.
+1. Tạo khóa phiên theo README gốc (**bắt buộc** cho nghiệm thu; chỉ bỏ qua khi chạy thử nhanh trên máy), mục "Khóa phiên Zalo dev": file ngoài repo, base64 của đúng 32 byte, mode `0600`; Linux: chủ file là uid `1000` (user `node` trong container), ví dụ `sudo chown 1000 <file>`. Không đặt khóa thì gateway vẫn chạy nhưng không lưu phiên: lần nào khởi động cũng phải quét QR.
 2. Trong `.env`:
 
    ```bash
@@ -40,8 +40,9 @@ Mọi lệnh chạy ở thư mục gốc repo, trong Docker. `docker compose …
 - Chỉ khi `NODE_ENV=development` và `ZALO_DEV_HTTP=true` (mặc định của profile). Trong container nghe `0.0.0.0:58080`; máy host chỉ publish `127.0.0.1:${ZALO_HOST_PORT}` (mặc định `http://127.0.0.1:58080`), không qua Caddy, không mở ra mạng LAN.
 - Chỉ nhận đúng các Host/Origin trong `ZALO_DEV_HTTP_ORIGIN` (mặc định `http://127.0.0.1:<ZALO_HOST_PORT>`, `http://localhost:<ZALO_HOST_PORT>`); mở bằng địa chỉ khác bị từ chối (`HOST_REJECTED`/`ORIGIN_REJECTED`).
 - Dán kết quả `make zalo-token` vào ô "Mã truy cập", chọn tài khoản: trang hiện trạng thái và mã QR khi cần đăng nhập (quét bằng app Zalo trên điện thoại của tài khoản thử nghiệm).
-- "Gửi thử" đi qua supervisor vào hàng đợi gửi của tài khoản (không đường tắt), nên chịu hạn mức: cách nhau ≥ 5 giây (+ ngẫu nhiên tới 5 giây), 20 tin/giờ, 150 tin/ngày. Hết hạn mức thì tin chờ trong hàng.
-- Kết quả "Không rõ kết quả" (`unknown`): **không bao giờ tự gửi lại**, kể cả bấm lại cùng tin. Mở điện thoại kiểm tra tin đã tới chưa; chưa tới thì soạn tin mới. Chỉ lỗi chắc chắn chưa gửi mới có nút "Thử lại".
+- "Gửi thử" đi qua supervisor vào hàng đợi gửi của tài khoản (không đường tắt), nên chịu hạn mức: cách nhau ≥ 5 giây (+ ngẫu nhiên tới 5 giây), 20 tin/giờ, 150 tin/ngày. Đã chạm trần giờ/ngày thì "Gửi thử" bị từ chối ngay với `rate_limited` (không nằm chờ trong hàng).
+- Kết quả "Không rõ kết quả" (`unknown`): gateway **không bao giờ tự gửi lại**. Bấm "Gửi thử" lần nữa là tạo một tin **mới** (id mới), khách có thể nhận hai lần: luôn kiểm tra trên điện thoại trước, chỉ gửi lại khi chắc tin chưa tới.
+- Nút "Thử lại" chỉ hiện khi lỗi chắc chắn chưa gửi (lỗi `retryable`), khi mất phản hồi hoặc khi gặp 503; nút này dùng lại **đúng id cũ**, server giữ kết quả theo id nên không bao giờ gửi trùng.
 
 ### 4. Sự cố và khôi phục
 
@@ -60,7 +61,7 @@ Mọi lệnh chạy ở thư mục gốc repo, trong Docker. `docker compose …
 
 ## Nghiệm thu của chủ dự án (tài khoản thử nghiệm)
 
-Chưa làm; điều kiện để đóng S0-10 (`docs/plan/tasks/S0.md`). Cần: tài khoản Zalo thử nghiệm của spa (Q-02) đăng nhập trên một điện thoại, và một tài khoản Zalo khác đóng vai khách. Chạy theo thứ tự; mục 9 làm cuối vì cần reset. Không trả lời Q-01 (tốc độ gửi an toàn) hay Q-07 (`uid` giữa hai tài khoản) bằng bài thử này.
+Chưa làm; điều kiện để đóng S0-10 (`docs/plan/tasks/S0.md`). Cần: khóa phiên đã cấu hình (bước 1.1), tài khoản Zalo thử nghiệm của spa (Q-02) đăng nhập trên một điện thoại, và một tài khoản Zalo khác đóng vai khách. Chạy theo thứ tự; mục 9 làm cuối vì cần reset. Không trả lời Q-01 (tốc độ gửi an toàn) hay Q-07 (`uid` giữa hai tài khoản) bằng bài thử này.
 
 Theo dõi: `make zalo-logs | grep -E 'session.state|credentials_saved|child_exited|restart_scheduled'` và lệnh `XREVRANGE` ở trên.
 
@@ -72,7 +73,7 @@ Theo dõi: `make zalo-logs | grep -E 'session.state|credentials_saved|child_exit
 | 4 | Trang dev: "Gửi thử" tới `uid` của khách (lấy `threadId` ở bước 3) | Trang báo "Đã gửi."; khách nhận tin; entry `origin staff` mang `externalMessageId` = khóa của lần bấm (ghép echo). Nếu thấy `other_device` thay vì `staff`: ghi lại (echo bị xả sớm, #120; lõi ghép bền ở S2) | [ ] |
 | 5 | Trả lời khách bằng app điện thoại của tài khoản thử nghiệm | Entry `origin other_device`, không bị nhầm thành `staff` | [ ] |
 | 6 | Khách thu hồi một tin đã gửi | Entry `event_type recall` có `recalledMsgId` = `externalEventId` của tin gốc | [ ] |
-| 7 | Tắt mạng 5 phút (tắt Wi-Fi máy dev, hoặc `docker compose --profile zalo stop zalo-gateway`); trong lúc đó khách gửi vài tin; bật lại (`make zalo-spike` nếu đã stop). Không tắt lâu hơn nhiều: mỗi lần nối lại thất bại có thể tính vào giới hạn 10 lần/giờ | Sau khi nối lại có lấy bù; **mọi** tin gửi trong lúc mất mạng đều có trong stream, không thiếu tin nào (trùng thì được, lõi khử trùng); `XLEN zalo:events:dead` không tăng | [ ] |
+| 7 | **Bắt buộc:** cắt mạng máy dev 5 phút (tắt Wi-Fi / chế độ máy bay); trong lúc đó khách gửi vài tin; bật lại. Không tắt lâu hơn nhiều: mỗi lần nối lại thất bại có thể tính vào giới hạn 10 lần/giờ. *Thêm (tùy chọn):* `docker compose --profile zalo stop zalo-gateway`, khách gửi tin, `make zalo-spike` (dừng có kế hoạch rồi khôi phục) | Đóng bất thường hoặc dò sống thất bại → `child_exited`, `restart_scheduled` (backoff) → `connected` → lấy bù; **mọi** tin gửi trong lúc mất mạng đều có trong stream, không thiếu tin nào (trùng thì được, lõi khử trùng); `XLEN zalo:events:dead` không tăng | [ ] |
 | 8 | Gửi thử 3 tin liên tiếp từ trang dev | Các tin tới khách cách nhau ≥ 5 giây; không cố gửi tới 20 tin để thử trần (trần giờ/ngày đã có test tự động) | [ ] |
 | 9 | Mở Zalo Web bằng tài khoản thử nghiệm | `session.state` `taken_over`, `closeCode` `3000`/`3003`; không có `restart_scheduled`; `restart` container vẫn không tự đăng nhập. Khôi phục theo mục "Phiên bị chiếm" | [ ] |
 
