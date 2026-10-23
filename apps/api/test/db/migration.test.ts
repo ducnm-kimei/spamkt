@@ -659,24 +659,17 @@ function sqlStatements(text: string): string[] {
   return out.filter((statement) => statement.trim() !== '');
 }
 
-/** `REFERENCES <table>`, optionally quoted and schema-qualified: [schema, table]. */
-const REFERENCES = /\bREFERENCES\s+(?:"?([\w$]+)"?\s*\.\s*)?"?([\w$]+)"?/gi;
-
 /**
  * One entry per ALTER TABLE statement (top level or inside a dollar-quoted body) that references a
- * public table in `forceRls`: the constraint name, else `column <name>` for ADD COLUMN ...
- * REFERENCES, else `<unnamed>`.
+ * table in `forceRls` (keys from qualifiedKey, as in FkCatalog), or a dynamic REFERENCES target:
+ * the constraint name, else `column <name>` for ADD COLUMN ... REFERENCES, else `<unnamed>`.
  */
 function alterTableFksTo(migrationSql: string, forceRls: ReadonlySet<string>): string[] {
   return sqlStatements(migrationSql).flatMap((fragment) => {
     const at = /\bALTER\s+TABLE\b/i.exec(fragment);
     if (!at) return [];
     const statement = fragment.slice(at.index);
-    const hit = [...statement.matchAll(REFERENCES)].some(
-      ([, schema, table]) =>
-        (schema === undefined || schema.toLowerCase() === 'public') &&
-        forceRls.has(table!.toLowerCase()),
-    );
+    const hit = referencedTables(statement).some((ref) => ref === UNRESOLVED || forceRls.has(ref));
     if (!hit) return [];
     const constraint = /\bADD\s+CONSTRAINT\s+"?([\w$]+)"?/i.exec(statement)?.[1];
     const column =
@@ -693,6 +686,8 @@ function alterTableFksTo(migrationSql: string, forceRls: ReadonlySet<string>): s
 // referenced table has FORCE RLS. Targets resolve against the catalog (migrated state) and the
 // declarations of the same file; an operation whose table or constraint resolves to neither
 // (dynamic SQL, unknown name, keyword outside an ALTER TABLE) is reported, not ignored.
+// ALTER COLUMN ... TYPE on a column of a FK (either side) can rebuild and revalidate that FK, so it
+// is reported when the FK involves a FORCE RLS table.
 
 /** Relations and constraints fkValidationsTo resolves against; keys from qualifiedKey. */
 interface FkCatalog {
@@ -700,12 +695,15 @@ interface FkCatalog {
   forceRls: ReadonlySet<string>;
   /** table -> constraint name -> referenced table (FOREIGN KEY) or null (other constraint). */
   constraints: ReadonlyMap<string, ReadonlyMap<string, string | null>>;
+  /** table -> column -> the other table of each FK the column belongs to (either side). */
+  fkColumns: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>;
 }
 
 const UNRESOLVED = '<unresolved>';
 const IDENT = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)`;
-// Not followed by more of a name, so dynamic `public.%I` does not resolve to `public.public`.
-const NAME_END = String.raw`(?!\s*\.)(?![\w$"%])`;
+// Not followed by more of a name, so dynamic SQL does not resolve to a prefix: `public.%I`, a
+// literal ending the name before `|| suffix`, or a non-ASCII letter (IDENT is ASCII only).
+const NAME_END = String.raw`(?!\s*\.)(?!\s*'?\s*\|\|)(?![\w$"%]|[^\x00-\x7F])`;
 const QNAME = String.raw`(${IDENT})(?:\s*\.\s*(${IDENT}))?${NAME_END}`;
 const ALTER_TABLE_HEAD = new RegExp(
   String.raw`^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:${QNAME})?`,
@@ -724,13 +722,21 @@ const CONSTRAINT_DECL = new RegExp(
   String.raw`(?<!\b(?:VALIDATE|DROP|ALTER|RENAME)\s+)\bCONSTRAINT\s+(${IDENT})\s+([A-Za-z]+)`,
   'gi',
 );
+// ALTER [COLUMN] <name> [SET DATA] right before a TYPE keyword of an ALTER TABLE clause.
+const ALTER_COLUMN_BEFORE_TYPE = new RegExp(
+  String.raw`\bALTER\s+(?:COLUMN\s+)?(${IDENT})${NAME_END}\s+(?:SET\s+DATA\s+)?$`,
+  'i',
+);
 const VALIDATION_OP = new RegExp(
   String.raw`\b(ATTACH\s+PARTITION|VALIDATE\s+CONSTRAINT)\b(?:\s+(${IDENT})${NAME_END})?`,
   'gi',
 );
 
 function identName(raw: string): string {
-  return raw.startsWith('"') ? raw.slice(1, -1).replace(/""/g, '"') : raw.toLowerCase();
+  // PostgreSQL folds unquoted names in ASCII only.
+  return raw.startsWith('"')
+    ? raw.slice(1, -1).replace(/""/g, '"')
+    : raw.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
 function quoteIdent(name: string): string {
@@ -758,7 +764,9 @@ function referencedTables(text: string): string[] {
 type ClauseKind = 'alter-table' | 'create-table' | 'alter-index' | 'alter-domain' | 'other';
 
 function clauses(statement: string): { kind: ClauseKind; table: string | null; text: string }[] {
-  const starts = [0, ...[...statement.matchAll(CLAUSE_HEAD)].map((m) => m.index)];
+  const heads = [...statement.matchAll(CLAUSE_HEAD)].map((m) => m.index);
+  const leading = statement.slice(0, heads[0] ?? statement.length).trim() !== '';
+  const starts = leading ? [0, ...heads] : heads;
   return starts.map((start, i) => {
     const text = statement.slice(start, starts[i + 1] ?? statement.length);
     const alter = ALTER_TABLE_HEAD.exec(text);
@@ -799,7 +807,26 @@ function fkValidationsTo(migrationSql: string, catalog: FkCatalog): string[] {
   const hazard = (ref: string | null | undefined) =>
     ref != null && (ref === UNRESOLVED || catalog.forceRls.has(ref));
 
-  return all.flatMap(({ kind, table, text }) =>
+  const columnTypes = all.flatMap(({ kind, table, text }) =>
+    kind !== 'alter-table'
+      ? []
+      : [...text.matchAll(/\bTYPE\b/gi)].flatMap((m) => {
+          const label = 'alter column type';
+          const column = ALTER_COLUMN_BEFORE_TYPE.exec(text.slice(0, m.index))?.[1];
+          if (table === null || column === undefined) return [`${label} ${UNRESOLVED}`];
+          if (!catalog.tables.has(table) && !created.has(table)) return [`${label} ${UNRESOLVED}`];
+          const name = identName(column);
+          const partners = catalog.fkColumns.get(table)?.get(name) ?? [];
+          const fkHazard =
+            partners.length > 0 &&
+            (catalog.forceRls.has(table) || partners.some((p) => catalog.forceRls.has(p)));
+          // A FK declared in this file is not in the catalog by column: any one to FORCE RLS counts.
+          const localHazard = (tableRefs.get(table) ?? []).some(hazard);
+          return fkHazard || localHazard ? [`${label} ${table}.${quoteIdent(name)}`] : [];
+        }),
+  );
+
+  const operations = all.flatMap(({ kind, table, text }) =>
     [...text.matchAll(VALIDATION_OP)].flatMap(([, op, name]) => {
       const attach = /^ATTACH/i.test(op!);
       const label = attach ? 'attach partition' : 'validate constraint';
@@ -825,6 +852,7 @@ function fkValidationsTo(migrationSql: string, catalog: FkCatalog): string[] {
         : [];
     }),
   );
+  return [...operations, ...columnTypes];
 }
 
 /** FkCatalog rows from pg_class / pg_constraint, as read by fkCatalogOf. */
@@ -835,12 +863,22 @@ interface FkCatalogRow {
   conname: string | null;
   ref_schema: string | null;
   ref_table: string | null;
+  /** FK only: the referencing columns, then the referenced columns. */
+  columns: string[] | null;
+  ref_columns: string[] | null;
 }
 
 function fkCatalogOf(rows: readonly FkCatalogRow[]): FkCatalog {
   const tables = new Set<string>();
   const forceRls = new Set<string>();
   const constraints = new Map<string, Map<string, string | null>>();
+  const fkColumns = new Map<string, Map<string, string[]>>();
+  const addFkColumns = (table: string, columns: string[] | null, partner: string) => {
+    const byColumn = fkColumns.get(table) ?? new Map<string, string[]>();
+    fkColumns.set(table, byColumn);
+    for (const column of columns ?? [])
+      byColumn.set(column, [...(byColumn.get(column) ?? []), partner]);
+  };
   for (const row of rows) {
     const table = qualifiedKey(row.schema, row.table);
     tables.add(table);
@@ -848,18 +886,20 @@ function fkCatalogOf(rows: readonly FkCatalogRow[]): FkCatalog {
     if (row.conname === null) continue;
     const names = constraints.get(table) ?? new Map<string, string | null>();
     constraints.set(table, names);
-    names.set(
-      row.conname,
+    const ref =
       row.ref_schema === null || row.ref_table === null
         ? null
-        : qualifiedKey(row.ref_schema, row.ref_table),
-    );
+        : qualifiedKey(row.ref_schema, row.ref_table);
+    names.set(row.conname, ref);
+    if (ref === null) continue;
+    addFkColumns(table, row.columns, ref);
+    addFkColumns(ref, row.ref_columns, table);
   }
-  return { tables, forceRls, constraints };
+  return { tables, forceRls, constraints, fkColumns };
 }
 
 describe('migration SQL: foreign keys to FORCE RLS tables', () => {
-  const forceRls = new Set(['tenants', 'branches']);
+  const forceRls = new Set(['public.tenants', 'public.branches', 'app."Tenant Keys"']);
   it.each([
     {
       name: 'ALTER TABLE ... ADD CONSTRAINT',
@@ -956,6 +996,21 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
       sql: '/* ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (t) REFERENCES branches (id); */ SELECT 1;',
       found: [],
     },
+    {
+      name: 'FORCE RLS table outside public, quoted name with a space',
+      sql: 'ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (t) REFERENCES app."Tenant Keys" (id);',
+      found: ['x_fk'],
+    },
+    {
+      name: 'same name, unquoted (folds to another table)',
+      sql: 'ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (t) REFERENCES app.tenant_keys (id);',
+      found: [],
+    },
+    {
+      name: 'dynamic REFERENCES target in a DO block',
+      sql: "DO $$ BEGIN EXECUTE 'ALTER TABLE x ADD COLUMN b uuid REFERENCES ' || t; END $$;",
+      found: ['column b'],
+    },
   ])('alterTableFksTo: $name', ({ sql, found }) => {
     expect(alterTableFksTo(sql, forceRls)).toEqual(found);
   });
@@ -967,6 +1022,7 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     conname: string | null = null,
     ref: [string, string] | null = null,
     force = false,
+    columns: [string[], string[]] | null = null,
   ): FkCatalogRow => ({
     schema,
     table,
@@ -974,18 +1030,25 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     conname,
     ref_schema: ref?.[0] ?? null,
     ref_table: ref?.[1] ?? null,
+    columns: columns?.[0] ?? null,
+    ref_columns: columns?.[1] ?? null,
   });
+  const tenantFk: [string[], string[]] = [
+    ['tenant_id', 'tenant_id'],
+    ['tenant_id', 'id'],
+  ];
   const catalog = fkCatalogOf([
     fk('public', 'tenants', null, null, true),
     fk('public', 'branches', 'branches_tenant_fk', ['public', 'tenants'], true),
-    fk('public', 'audit_logs', 'audit_logs_tenant_fk', ['public', 'tenants'], true),
+    fk('public', 'audit_logs', 'audit_logs_tenant_fk', ['public', 'tenants'], true, tenantFk),
     fk('public', 'audit_logs', 'audit_logs_actor_kind', null, true),
     fk('public', 'audit_logs', 'Audit_Mixed_fk', ['public', 'branches'], true),
     fk('public', 'Mixed Parent', 'mixed_fk', ['public', 'tenants']),
     fk('other', 'parent', 'other_parent_fk', ['public', 'tenants']),
     fk('public', 'plain'),
     fk('public', 'y'),
-    fk('public', 'to_y', 'to_y_fk', ['public', 'y']),
+    fk('public', 'to_y', 'to_y_fk', ['public', 'y'], false, [['y_id'], ['id']]),
+    fk('public', 'b'),
   ]);
   it.each([
     {
@@ -1158,6 +1221,66 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
       sql: 'SELECT 1;\nALTER TABLE audit_logs ALTER COLUMN action SET NOT NULL;\nALTER TABLE audit_logs DROP CONSTRAINT audit_logs_actor_kind;\nCREATE INDEX i ON plain (t);',
       found: [],
     },
+    {
+      name: 'concatenated table name: the literal ends on a full identifier',
+      sql: "DO $$ BEGIN EXECUTE 'ALTER TABLE plain' || suffix || ' ATTACH PARTITION p DEFAULT'; END $$;",
+      found: ['attach partition <unresolved>'],
+    },
+    {
+      name: 'concatenated constraint name: the literal ends on a full identifier',
+      sql: "DO $$ BEGIN EXECUTE 'ALTER TABLE audit_logs VALIDATE CONSTRAINT audit_logs_actor_kind'||s; END $$;",
+      found: ['validate constraint <unresolved>'],
+    },
+    {
+      name: 'non-ASCII unquoted name is not truncated to its ASCII prefix',
+      sql: 'ALTER TABLE bảng ATTACH PARTITION p DEFAULT;',
+      found: ['attach partition <unresolved>'],
+    },
+    {
+      name: 'ALTER COLUMN TYPE on the referencing column of a FK to tenants',
+      sql: 'ALTER TABLE audit_logs ALTER COLUMN tenant_id TYPE text USING tenant_id::text;',
+      found: ['alter column type public.audit_logs.tenant_id'],
+    },
+    {
+      name: 'SET DATA TYPE on a referenced column of FORCE RLS tenants',
+      sql: 'ALTER TABLE "public"."tenants" ALTER "id" SET DATA TYPE text;',
+      found: ['alter column type public.tenants.id'],
+    },
+    {
+      name: 'ALTER COLUMN TYPE in a DO block, after other actions',
+      sql: 'DO $t$ BEGIN ALTER TABLE audit_logs ALTER COLUMN action SET NOT NULL, ALTER tenant_id TYPE uuid; END $t$;',
+      found: ['alter column type public.audit_logs.tenant_id'],
+    },
+    {
+      name: 'ALTER COLUMN TYPE on a column outside any FK',
+      sql: 'ALTER TABLE audit_logs ALTER COLUMN action TYPE varchar(200);',
+      found: [],
+    },
+    {
+      name: 'ALTER COLUMN TYPE on a FK between tables without FORCE RLS',
+      sql: 'ALTER TABLE to_y ALTER COLUMN y_id TYPE bigint;\nALTER TABLE y ALTER COLUMN id TYPE bigint;',
+      found: [],
+    },
+    {
+      name: 'ALTER COLUMN TYPE: same-file FK to tenants on the table',
+      sql: 'ALTER TABLE plain ADD COLUMN t uuid REFERENCES tenants (id);\nALTER TABLE plain ALTER COLUMN t TYPE text;',
+      found: ['alter column type public.plain.t'],
+    },
+    {
+      name: 'ALTER COLUMN TYPE on an unknown table',
+      sql: 'ALTER TABLE nowhere ALTER COLUMN a TYPE int;',
+      found: ['alter column type <unresolved>'],
+    },
+    {
+      name: 'ALTER COLUMN TYPE on a dynamic column',
+      sql: "DO $$ BEGIN EXECUTE 'ALTER TABLE audit_logs ALTER COLUMN ' || c || ' TYPE text'; END $$;",
+      found: ['alter column type <unresolved>'],
+    },
+    {
+      name: 'ALTER COLUMN TYPE on a dynamic table',
+      sql: "DO $$ BEGIN EXECUTE format('ALTER TABLE %I ALTER COLUMN tenant_id TYPE text', t); END $$;",
+      found: ['alter column type <unresolved>'],
+    },
   ])('fkValidationsTo: $name', ({ sql, found }) => {
     expect(fkValidationsTo(sql, catalog)).toEqual(found);
   });
@@ -1165,7 +1288,15 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
   it('apps/api/db/migrations: no FK validated against a FORCE RLS table (except 0000, 0005)', async () => {
     const rows = (await onFreshConnection((q) =>
       q(`SELECT n.nspname AS schema, c.relname AS table, c.relforcerowsecurity AS force,
-                k.conname, rn.nspname AS ref_schema, r.relname AS ref_table
+                k.conname, rn.nspname AS ref_schema, r.relname AS ref_table,
+                CASE WHEN k.contype = 'f' THEN ARRAY(
+                  SELECT a.attname::text FROM unnest(k.conkey) WITH ORDINALITY u(n, o)
+                    JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.n ORDER BY u.o)
+                END AS columns,
+                CASE WHEN k.contype = 'f' THEN ARRAY(
+                  SELECT a.attname::text FROM unnest(k.confkey) WITH ORDINALITY u(n, o)
+                    JOIN pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = u.n ORDER BY u.o)
+                END AS ref_columns
            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
            LEFT JOIN pg_constraint k ON k.conrelid = c.oid
            LEFT JOIN pg_class r ON r.oid = k.confrelid AND k.contype = 'f'
@@ -1175,10 +1306,12 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
             AND n.nspname NOT LIKE 'pg\\_%'`),
     )) as unknown as FkCatalogRow[];
     const catalog = fkCatalogOf(rows);
-    const catalogForceRls = new Set(
-      rows.filter((r) => r.schema === 'public' && r.force).map((r) => r.table),
+    expect([...catalog.forceRls]).toEqual(expect.arrayContaining(TABLES.map((t) => `public.${t}`)));
+    // Both sides of the tenant FKs are known by column (ALTER COLUMN ... TYPE).
+    expect(catalog.fkColumns.get('public.audit_logs')?.get('tenant_id')).toContain(
+      'public.tenants',
     );
-    expect([...catalogForceRls]).toEqual(expect.arrayContaining([...TABLES]));
+    expect(catalog.fkColumns.get('public.tenants')?.get('id')).toContain('public.branches');
     // The audit_logs FKs that 0005's ATTACH validates are visible to the detector.
     expect([...(catalog.constraints.get('public.audit_logs') ?? new Map()).values()]).toEqual(
       expect.arrayContaining(['public.tenants', 'public.outbox_events']),
@@ -1189,7 +1322,7 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     const found = Object.fromEntries(
       files.map((f) => {
         const text = readFileSync(new URL(f, dir), 'utf8');
-        return [f, [...alterTableFksTo(text, catalogForceRls), ...fkValidationsTo(text, catalog)]];
+        return [f, [...alterTableFksTo(text, catalog.forceRls), ...fkValidationsTo(text, catalog)]];
       }),
     );
     const unexpected = Object.entries(found).flatMap(([f, names]) =>
