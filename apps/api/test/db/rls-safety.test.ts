@@ -22,8 +22,8 @@ import {
   PLATFORM_ROLE,
   PRIVILEGE_CONTRACT,
   RELAY_ROLE,
-  SEQUENCE_CONTRACT,
   SHIPPED,
+  SHIPPED_OPTIONS,
   TENANT_SHAPE,
   type Lists,
   type Names,
@@ -115,9 +115,7 @@ describe('RLS safety net: live catalog', () => {
 
     expect(
       validateCatalog(snapshot, {
-        lists: SHIPPED,
-        contract: PRIVILEGE_CONTRACT,
-        sequences: SEQUENCE_CONTRACT,
+        ...SHIPPED_OPTIONS,
         accepted,
         connectedAs: APP_ROLE,
       }),

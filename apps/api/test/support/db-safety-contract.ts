@@ -179,6 +179,13 @@ export const SHIPPED: Lists = {
   policies: POLICY_EXCEPTIONS,
 };
 
+/** Validator options of every shipped check: the live test, the fixture baseline, the gate. */
+export const SHIPPED_OPTIONS = {
+  lists: SHIPPED,
+  contract: PRIVILEGE_CONTRACT,
+  sequences: SEQUENCE_CONTRACT,
+};
+
 // The tenant predicate as pg_get_expr deparses it, tolerant only of cosmetic differences: parens,
 // an optional pg_catalog. qualifier, an optional ::text on the literal, operand order. Anything
 // else fails: `... OR true`, `IS NOT NULL`, another setting or column, evil.current_setting, and

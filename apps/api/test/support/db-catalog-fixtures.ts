@@ -14,12 +14,12 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { CATALOG_SQL, parseSnapshot } from './db-catalog.ts';
-import { validateCatalog, type ValidateOptions } from './db-catalog-validator.ts';
+import { validateCatalog } from './db-catalog-validator.ts';
 import {
   APP_ROLE,
   PRIVILEGE_CONTRACT,
-  SEQUENCE_CONTRACT,
   SHIPPED,
+  SHIPPED_OPTIONS,
   type PrivilegeContract,
   type TableContract,
 } from './db-safety-contract.ts';
@@ -434,12 +434,6 @@ function mergeContract(allow: Fixture['allow'] = {}): PrivilegeContract {
   return merged;
 }
 
-const BASE: ValidateOptions = {
-  lists: SHIPPED,
-  contract: PRIVILEGE_CONTRACT,
-  sequences: SEQUENCE_CONTRACT,
-};
-
 /** Problems per fixture of `group` from psql -At output; empty when every fixture holds. */
 export function checkOutput(group: Group, output: string): string[] {
   const snapshots = new Map<string, unknown>();
@@ -452,13 +446,13 @@ export function checkOutput(group: Group, output: string): string[] {
     const after = snapshots.get(`${f.name}\nafter`);
     if (before === undefined || after === undefined)
       return [`${f.name}: no snapshot (psql failed?)`];
-    const baseline = validateCatalog(parseSnapshot(before), BASE);
+    const baseline = validateCatalog(parseSnapshot(before), SHIPPED_OPTIONS);
     if (baseline.length > 0) return [`${f.name}: baseline not clean: ${baseline.join(', ')}`];
     const snapshot = parseSnapshot(after);
     const got = validateCatalog(snapshot, {
-      lists: { ...SHIPPED, ...f.lists },
+      lists: { ...SHIPPED_OPTIONS.lists, ...f.lists },
       contract: mergeContract(f.allow),
-      sequences: { ...SEQUENCE_CONTRACT, ...f.sequences },
+      sequences: { ...SHIPPED_OPTIONS.sequences, ...f.sequences },
     });
     const roles = snapshot.roles.map((r) => r.name);
     const want = [...(typeof f.expected === 'function' ? f.expected(roles) : f.expected)].sort();
