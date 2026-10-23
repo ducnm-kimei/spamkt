@@ -221,8 +221,12 @@ describe('loadGatewayConfig', () => {
     // Off: a stale or odd origin has no effect and never blocks the gateway.
     const off = { ...DEV, ZALO_DEV_HTTP: 'false', ZALO_DEV_HTTP_ORIGIN: 'http://spa.localhost:1' };
     expect(loadGatewayConfig(off).devHttp).toBeNull();
-    const prod = { ...R, ZALO_DEV_HTTP_ORIGIN: 'http://localhost:58080' };
-    expect(Object.keys(configError(prod).reasons)).toEqual(['ZALO_DEV_HTTP_ORIGIN']);
+    // Production: with the dev server off (unset or false) its origins are ignored, never refused.
+    const origin = { ZALO_DEV_HTTP_ORIGIN: 'http://localhost:18080' };
+    expect(loadGatewayConfig({ ...R, ...origin }).devHttp).toBeNull();
+    expect(loadGatewayConfig({ ...R, ...origin, ZALO_DEV_HTTP: 'false' }).devHttp).toBeNull();
+    const on = { ...R, ...origin, ZALO_DEV_HTTP: 'true' };
+    expect(Object.keys(configError(on).reasons)).toEqual(['ZALO_DEV_HTTP', 'ZALO_DEV_HTTP_ORIGIN']);
     expect(loadGatewayConfig({ ...DEV, ZALO_DEV_HTTP: 'false' }).devHttp).toBeNull();
     expect(loadGatewayConfig({ NODE_ENV: 'test' }).devHttp).toBeNull();
     // Switching it off is allowed in production too (a shared .env); only enabling it is refused.

@@ -198,7 +198,7 @@ export async function startDevServer(deps: DevServerDeps) {
     const key = command.data.externalMessageId;
     const age = wall() - keyTime(key);
     if (!(age < SEND_KEY_TTL_MS && age >= -KEY_SKEW_MS)) throw new HttpError(409, 'KEY_EXPIRED');
-    for (const k of sends.keys()) {
+    for (const k of sends.size >= MAX_SENDS ? sends.keys() : []) {
       if (wall() - keyTime(k) >= SEND_KEY_TTL_MS && !running.has(k)) sends.delete(k); // refused now
     }
     const f = fingerprint(hmacKey, [channelAccountId, threadType, threadId, text]);
@@ -273,7 +273,8 @@ export async function startDevServer(deps: DevServerDeps) {
         (body) => [200, body] as const,
         (err: unknown) => {
           const { status, code } = err instanceof HttpError ? err : new HttpError(500, 'INTERNAL');
-          log[status === 404 ? 'debug' : 'warn'](GATEWAY_LOG.devHttpRejected, { code }); // polls
+          const routine = status === 401 || status === 403 || status === 404; // polls, probes
+          log[routine ? 'debug' : 'warn'](GATEWAY_LOG.devHttpRejected, { code });
           res.setHeader('connection', 'close'); // its body may be unread: never drained on keep-alive
           return [status, { code }] as const;
         },
@@ -290,17 +291,24 @@ export async function startDevServer(deps: DevServerDeps) {
   );
   server.maxConnections = 32;
   const { host, port } = deps.listen ?? devHttp;
+  const dropToken = () => fs.rm(tokenFile, { force: true }).catch(() => undefined);
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => resolve());
+  }).catch(async (err: unknown) => {
+    await dropToken(); // no server: no token left looking valid
+    throw err;
   });
+  // A later server error is logged, never thrown: it must not end the gateway and its children.
+  server.on('error', () => log.error(GATEWAY_LOG.devHttpRejected, { code: 'SERVER_ERROR' }));
   log.info(GATEWAY_LOG.devHttpStarted, { count: accounts.size }); // never the token
   return {
     port: (server.address() as AddressInfo).port,
+    http: server, // tests: its error events
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();
         server.close(() => resolve());
-      }),
+      }).then(dropToken),
   };
 }

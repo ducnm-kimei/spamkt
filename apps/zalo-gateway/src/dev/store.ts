@@ -6,10 +6,16 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type * as fsp from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-export type DevFs = Pick<typeof fsp, 'open' | 'readFile' | 'rename' | 'rm' | 'writeFile'>;
+export type DevFs = Pick<typeof fsp, 'lstat' | 'open' | 'readFile' | 'rename' | 'rm' | 'writeFile'>;
 
-/** The old file or the new one, never a partial one, and the rename survives a crash. */
+/** The old file or the new one, never a partial one, and the rename survives a crash. A target
+ * that exists and is not a regular file (a symlink, a directory) is refused, never replaced. */
 export async function writeDurable(fs: DevFs, path: string, text: string): Promise<void> {
+  const target = await fs.lstat(path).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  });
+  if (target && !target.isFile()) throw new Error('DEV_STATE_NOT_A_FILE');
   const temp = join(dirname(path), `.${randomUUID()}.tmp`);
   try {
     // 'wx' (O_EXCL) never follows or reuses a path; the mode applies at creation; flush = fsync.

@@ -6,7 +6,7 @@
 // codes, and logs without message text, QR, token or cookies.
 import { createHash } from 'node:crypto';
 import * as fsp from 'node:fs/promises';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -432,6 +432,47 @@ describe('startDevServer', () => {
     await writeFile(keyFile, 'short');
     await expect(t.start()).rejects.toMatchObject({ code: 'DEV_HTTP_STATE_INVALID' });
     server = null;
+  });
+
+  it('removes the token on close() and on a failed listen; survives a later server error', async () => {
+    const t = await setup();
+    server!.http.emit('error', Object.assign(new Error('boom'), { code: 'EMFILE' }));
+    expect(t.lines.some((l) => l.includes('SERVER_ERROR'))).toBe(true);
+    const busy = server!.port;
+    const log = createGatewayLogger('silent');
+    const second = startDevServer({
+      ...{ config: t.config, supervisor: t.supervisor, log },
+      listen: { host: '127.0.0.1', port: busy },
+    });
+    await expect(second).rejects.toMatchObject({ code: 'EADDRINUSE' });
+    await expect(stat(t.tokenFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    await t.start(); // a new token again
+    await server!.close();
+    await expect(stat(t.tokenFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    server = null;
+  });
+
+  it('never replaces a store that is not a regular file (a symlink): STATE_IO, unsent', async () => {
+    const t = await setup();
+    const auth = await t.login();
+    const elsewhere = join(t.dataDir, 'elsewhere.json');
+    await writeFile(elsewhere, '{}');
+    await symlink(elsewhere, join(t.dataDir, SENDS_FILE));
+    const res = await t.send(auth, sendBody());
+    expect(res).toMatchObject({ status: 503, body: { code: 'STATE_IO' } });
+    expect(t.supervisor.send).not.toHaveBeenCalled();
+    expect(await readFile(elsewhere, 'utf8')).toBe('{}');
+  });
+
+  it('logs routine 401/403/404 at debug, not warn', async () => {
+    const t = await setup();
+    await t.call('GET', '/api/accounts');
+    await t.call('POST', '/api/session', { headers: { origin: ORIGIN } });
+    const rejected = t.lines
+      .map((l) => JSON.parse(l) as { msg: string; level: unknown; code?: string })
+      .filter((l) => l.msg === 'dev_http.rejected');
+    expect(rejected.map((l) => l.code)).toEqual(['SESSION_REQUIRED', 'TOKEN_INVALID']);
+    for (const l of rejected) expect(['debug', 20]).toContain(l.level);
   });
 
   it('keeps the outcomes in a 0600 file across a restart; one in flight becomes unknown', async () => {

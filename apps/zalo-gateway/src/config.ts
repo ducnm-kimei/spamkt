@@ -116,7 +116,9 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     for (const name of KNOWN) {
       const set = value(env[name]);
       // Switching the dev QR page off is harmless anywhere (a shared .env); only enabling it is not.
-      if (set !== undefined && !(name === 'ZALO_DEV_HTTP' && set === 'false')) {
+      // With it off, its origins have no effect: ignored, never refused.
+      const off = (value(env.ZALO_DEV_HTTP) ?? 'false') === 'false';
+      if (set !== undefined && !(off && (name === 'ZALO_DEV_HTTP' || name === ORIGINS))) {
         reasons[name] = 'development only; production uses the DB (S2)';
       }
     }
