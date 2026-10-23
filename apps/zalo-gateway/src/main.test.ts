@@ -1,7 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { globSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  globSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { isDirectRun } from './entry.js';
@@ -29,6 +37,22 @@ afterAll(() => {
 // The dev loader (runtime.test.ts): main.ts imports ./entry.js, a `.js` specifier that plain type
 // stripping cannot map to entry.ts. A non-zero exit or a hang makes execFileSync throw.
 const LOADER = ['--conditions=@spamkt/source', '--import', '@swc-node/register/esm-register'];
+/**
+ * Every source file `file` reaches through relative imports: static (single or multi-line, either
+ * quote), side-effect, `export … from` and dynamic `import()`, with or without the `.js` extension.
+ */
+function sourceGraph(file: string, seen = new Set<string>()): Set<string> {
+  if (seen.has(file)) return seen;
+  seen.add(file);
+  const specifier = /\b(?:from|import)\s*\(?\s*(['"])(\.{1,2}\/[^'"]+)\1/g;
+  for (const [, , spec] of readFileSync(file, 'utf8').matchAll(specifier)) {
+    const base = join(dirname(file), spec!.replace(/\.js$/, ''));
+    const found = [`${base}.ts`, join(base, 'index.ts'), base].find((f) => existsSync(f));
+    if (found?.endsWith('.ts')) sourceGraph(found, seen);
+  }
+  return seen;
+}
+
 const runEntry = (path: string) =>
   execFileSync(process.execPath, ['--no-warnings', ...LOADER, path], {
     cwd: fileURLToPath(new URL('..', import.meta.url)),
@@ -81,12 +105,10 @@ describe('@spamkt/zalo-gateway skeleton', () => {
   });
 
   it('keeps the entry guard out of main.ts: the session child never imports the inert main', () => {
-    const child = readFileSync(
-      fileURLToPath(new URL('./session/child.ts', import.meta.url)),
-      'utf8',
-    );
-    expect(child).toContain("from '../entry.js'");
-    expect(child).not.toMatch(/from '\.\.\/main(\.js)?'/);
+    const graph = sourceGraph(fileURLToPath(new URL('./session/child.ts', import.meta.url)));
+    expect(graph).toContain(fileURLToPath(new URL('./entry.ts', import.meta.url)));
+    expect(graph).toContain(fileURLToPath(new URL('./session/worker.ts', import.meta.url))); // walked
+    expect(graph).not.toContain(entry); // not directly, not through any other module
     expect(Object.keys(mainModule)).not.toContain('isDirectRun');
   });
 

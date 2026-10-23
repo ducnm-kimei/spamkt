@@ -216,11 +216,11 @@ export class Supervisor {
   /** Stores the call at max(at, now) past the skew check (#118), then answers (none: over-count). */
   async #reserve(slot: Slot, run: Run, m: ipc.QuotaRequest): Promise<void> {
     if (run.code !== undefined) return; // exited: nothing to answer, nothing reserved
-    const now = ipc.reservationTime(m, this.#wall());
+    const at = ipc.reservationTime(m, this.#wall()); // max(at, now), null when skewed
     const result =
-      now === null
+      at === null
         ? ({ outcome: 'unavailable', code: 'QUOTA_CLOCK_SKEW' } as const)
-        : await this.#d.quota.reserve(slot.account, m.kind, Math.max(m.at, now)); // never rejects
+        : await this.#d.quota.reserve(slot.account, m.kind, at); // never rejects
     const warn = (code: string) => slot.log.warn(GATEWAY_LOG.sessionError, { code });
     if (result.outcome === 'unavailable') warn(result.code);
     else if (result.overCeiling) warn('QUOTA_OVER_CEILING'); // recorded all the same (h1)

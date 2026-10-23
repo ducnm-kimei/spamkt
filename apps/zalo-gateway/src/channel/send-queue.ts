@@ -67,6 +67,20 @@ export class LookupRejectedError extends Error {
   }
 }
 
+/**
+ * Thrown by `start` for the account scope it is given (the trusted start payload): deterministic, so
+ * a session child blocks on it instead of restarting into the same fault (and another Zalo login).
+ * The lifecycle re-checks the scope this already validated, so it never fails there first.
+ */
+export class AccountScopeError extends Error {
+  readonly reason: 'config_invalid' | 'scope_mismatch';
+  constructor(reason: 'config_invalid' | 'scope_mismatch', message: string) {
+    super(message);
+    this.name = 'AccountScopeError';
+    this.reason = reason;
+  }
+}
+
 /** `send` here is the queued one; the channel's own `send` stays inside this module. */
 export interface QueuedChannel<U> extends MessagingChannel {
   /** Rate-limited `findUser(phone)` on the same serial lane: its own hourly window and lane. */
@@ -404,12 +418,14 @@ export function createQueuedChannel<U>(
   return {
     kind: inner.kind,
     start: async (scope) => {
-      const parsed = accountScopeSchema.parse(scope);
+      const checked = accountScopeSchema.safeParse(scope); // the ZodError's input never leaves
+      if (!checked.success) throw new AccountScopeError('config_invalid', 'invalid account scope');
+      const parsed = checked.data;
       // Both terminal: a closed or stalled queue never binds again; the child is replaced.
       if (closed || stalled) throw new Error(`queue is ${closed ? 'closed' : 'stalled'}`);
       // Same tenant, account and kind (this lane's limits are for this channel kind only).
       if (parsed.kind !== inner.kind || (binding && !sameScope(binding, parsed))) {
-        throw new Error('queue is bound to another account');
+        throw new AccountScopeError('scope_mismatch', 'queue is bound to another account');
       }
       // A concurrent or repeated start() for the same scope shares the one inner.start.
       if (!starting) {

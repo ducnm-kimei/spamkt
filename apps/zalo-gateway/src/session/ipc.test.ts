@@ -531,9 +531,12 @@ describe('supervisor-side quota checks', () => {
     at,
   });
 
-  it('passes the skew check with its own clock (the supervisor records max(at, now))', () => {
-    for (const at of [NOW, NOW - MAX_QUOTA_SKEW_MS, NOW + MAX_QUOTA_SKEW_MS, NOW - 1_000]) {
-      expect(reservationTime(request(at), NOW)).toBe(NOW);
+  it('records a reservation at max(at, its own clock) within the skew', () => {
+    for (const at of [NOW, NOW - MAX_QUOTA_SKEW_MS, NOW - 1_000]) {
+      expect(reservationTime(request(at), NOW)).toBe(NOW); // a stale child clock: never in the past
+    }
+    for (const at of [NOW + 1, NOW + MAX_QUOTA_SKEW_MS]) {
+      expect(reservationTime(request(at), NOW)).toBe(at); // ahead: the slot outlives the call start
     }
   });
 

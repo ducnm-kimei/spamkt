@@ -95,22 +95,19 @@ describe('createSupervisor', () => {
     });
   });
 
-  it('passes the non-secret runtime (PATH, HOME, TMPDIR, proxies, extra CA) and nothing else', () => {
+  it('passes the non-secret runtime (PATH, HOME, TMPDIR, extra CA), never a proxy URL', () => {
     const runtime = {
       PATH: '/usr/bin',
       HOME: '/home/node',
       TMPDIR: '/tmp',
-      HTTP_PROXY: 'http://proxy:3128',
-      HTTPS_PROXY: 'http://proxy:3128',
-      NO_PROXY: 'redis',
-      http_proxy: 'http://proxy:3128',
-      https_proxy: 'http://proxy:3128',
-      no_proxy: 'redis',
       NODE_EXTRA_CA_CERTS: '/etc/ssl/extra.pem',
     };
+    const proxy = 'http://user:pass@proxy:3128'; // may carry credentials
     const child = childEnv({
       ...env,
       ...runtime,
+      ...{ HTTP_PROXY: proxy, HTTPS_PROXY: proxy, NO_PROXY: 'redis', NODE_USE_ENV_PROXY: '1' },
+      ...{ http_proxy: proxy, https_proxy: proxy, no_proxy: 'redis' },
       AWS_SECRET_ACCESS_KEY: 's',
       NODE_OPTIONS: '-r x',
     });

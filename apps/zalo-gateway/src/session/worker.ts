@@ -2,18 +2,19 @@
 // opens (#127), durable ingress, the queued zca channel; IPC validated and scoped both ways. Liveness
 // follows durability (`history` only once durable). Exit kinds, the most severe wins: `restart`
 // (probe, 1006, sticky fault, start failure), `terminal` (3000/3003, QR declined/expired), `blocked`
-// (scope; config: a GatewayConfigError, or a ZodError only while reading it). Shutdown, bounded by
-// shutdownTimeoutMs: intake closed, queued sends refused unsent, in-flight ones settle (ambiguous =
-// `unknown`, never resent), drain, flush, one final status, exit.
+// (by origin: scope, a GatewayConfigError, an AccountScopeError of the start payload; any other
+// ZodError, i.e. runtime data, restarts). Shutdown, bounded by shutdownTimeoutMs: intake closed,
+// queued sends refused unsent, in-flight ones settle (ambiguous = `unknown`, never resent), drain,
+// flush, one final status, exit.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sessionStatusSchema, type SendCommand, type SendResult } from '@spamkt/shared';
-import { ZodError } from 'zod';
 import { type EntryContext, Ingress } from '../channel/ingest.js';
 import { EchoCorrelator } from '../channel/origin.js';
 import { RawConsumer, type RawStreamClient } from '../channel/raw-consumer.js';
 import { resolveSendLimits, systemClock, type QuotaSnapshot } from '../channel/send-limits.js';
 import type { SendLimits } from '../channel/send-limits.js';
-import { failed, type QueuedChannel, type SendQueueDeps } from '../channel/send-queue.js';
+import { AccountScopeError, failed, type QueuedChannel } from '../channel/send-queue.js';
+import type { SendQueueDeps } from '../channel/send-queue.js';
 import { createZcaChannel } from '../channel/zca-adapter.js';
 import type { ZcaSdkFactory } from '../channel/zca-port.js';
 import { GatewayConfigError } from '../config.js';
@@ -104,13 +105,11 @@ export class SessionWorker {
   async #start(m: Start): Promise<void> {
     if (this.#phase !== 'idle') return this.#report('start_refused'); // started or stopping
     this.#phase = 'starting';
-    let configuring = true; // a ZodError only blocks while the configuration is read
     try {
       const limits = resolveSendLimits();
       const opening = this.#d.open();
       this.#opening = opening.catch(() => undefined);
       const store = (this.#store = await opening);
-      configuring = false;
       if (this.#down) return;
       const { account } = m;
       const writer = (this.#writer = new EventStreamWriter(store.stream, account));
@@ -140,7 +139,7 @@ export class SessionWorker {
       if (!this.#down) this.#phase = 'running';
     } catch (err) {
       // Every start failure ends the child (unless stopping); the channel's onEnd may refine it.
-      if (!this.#down) void this.#finish(...fault(err, 'start_failed', configuring));
+      if (!this.#down) void this.#finish(...fault(err, 'start_failed'));
     }
   }
 
@@ -295,12 +294,16 @@ export class SessionWorker {
 }
 
 /**
- * Scope and configuration faults block (a restart would only hit them again); the rest restart,
- * including a ZodError outside config reading (a payload or schema parse in ingest/writer/channel).
+ * Classified by origin. Scope and configuration faults block (a restart would only hit them again,
+ * with another Zalo login): the writer's scope check, the gateway configuration, the start payload's
+ * account scope (AccountScopeError). Everything else restarts, a ZodError included: past those
+ * checks one only comes from runtime data (ingest/writer payloads).
  */
-const fault = (err: unknown, otherwise: string, configuring = false): [ExitKind, string] =>
+const fault = (err: unknown, otherwise: string): [ExitKind, string] =>
   err instanceof StreamWriteError && err.code === 'scope_mismatch'
     ? ['blocked', 'scope_mismatch']
-    : err instanceof GatewayConfigError || (configuring && err instanceof ZodError)
-      ? ['blocked', 'config_invalid']
-      : ['restart', otherwise];
+    : err instanceof AccountScopeError
+      ? ['blocked', err.reason]
+      : err instanceof GatewayConfigError
+        ? ['blocked', 'config_invalid']
+        : ['restart', otherwise];
