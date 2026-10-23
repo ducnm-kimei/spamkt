@@ -5,7 +5,6 @@
 // another terminal end, a scope fault, an exhausted budget; a config/key/state fault: memory only.
 // view() and send() serve the dev server (S0-10i1; the core, j1): the last status and the current QR
 // (in memory only, cleared on scan/decline/expiry/connect/exit), sends to the current child only.
-import { randomUUID } from 'node:crypto';
 import type { SendCommand, SendResult, SessionStatus } from '@spamkt/shared';
 import { failed } from '../channel/send-queue.js';
 import type { GatewayAccount } from '../config.js';
@@ -23,7 +22,11 @@ export const HEALTHY_RUN_MS = 10 * 60_000; // a healthy run: the next wait is 10
 export const STOP_KILL_MS = DRAIN_MS + 15_000; // the child's drain, exit grace, margin: SIGKILL
 export const IPC_SETTLE_MS = 2_000; // after `exit`, the last IPC messages may still come
 export const STOP_FLUSH_MS = 30_000; // stop()'s bound past the kill, then on pending writes
-/** A send's result wait (the child's queue wait + call bound + margin); past it: `unknown`. */
+/**
+ * A send's result wait; past it: `unknown`, though the child may still send it later. A `manual`
+ * send has no queue-wait bound (send-queue.ts), so many queued staff sends can outlast it; the
+ * core's send path (j1, #118) decides the real bound. Dev server: one send at a time per click.
+ */
 export const SEND_RESULT_MS = DRAIN_MS;
 
 /** What the supervisor needs of a forked child (node's ChildProcess fits). */
@@ -134,7 +137,9 @@ export class Supervisor {
   /**
    * Posts `command` to its account's current child (whose queue rate-limits it, invariant 6) and
    * resolves with its result; never rejects. Not running: `not_connected` (unsent). No result in
-   * SEND_RESULT_MS, a failed post or the child's end: `unknown`, never resent by anyone.
+   * SEND_RESULT_MS, a failed post, the child's end or the same id still open: `unknown`, never
+   * resent. The requestId is the externalMessageId, so a re-sent command gets the child's stored
+   * answer (AnsweredRequests, ipc.ts) instead of a second call.
    */
   async send(command: SendCommand): Promise<SendResult> {
     const slot = this.#slots.get(command.channelAccountId.toLowerCase());
@@ -143,7 +148,7 @@ export class Supervisor {
       return failed(command, 'not_connected', true);
     }
     let message: ipc.SupervisorMessage;
-    const raw = { type: 'send', ...slot.scope, requestId: randomUUID(), command };
+    const raw = { type: 'send', ...slot.scope, requestId: command.externalMessageId, command };
     try {
       message = ipc.parseSupervisorMessage(raw, slot.scope); // another account's command: refused
     } catch {
@@ -153,8 +158,9 @@ export class Supervisor {
     let wait: ReturnType<ipc.PendingRequests['wait']>;
     try {
       wait = this.#sends.wait(awaited, SEND_RESULT_MS, raw.requestId);
-    } catch {
-      return failed(command, 'temporary', true); // too many open: nothing posted
+    } catch (err) {
+      const full = err instanceof ipc.IpcError && err.code === 'IPC_TOO_MANY_PENDING';
+      return full ? failed(command, 'temporary', true) : failed(command, 'unknown', false);
     }
     run.sends.add(wait.id);
     void this.#post(run, message).then((ok) => ok || this.#sends.drop(wait.id));
@@ -257,7 +263,9 @@ export class Supervisor {
       const saved = () => slot.log.info(GATEWAY_LOG.credentialsSaved);
       return this.#queue(slot, () => save().then(saved), GATEWAY_LOG.credentialsRejected);
     }
-    if (m.type === 'qr') return void (slot.qr = { image: m.image, expiresAt: m.expiresAt });
+    if (m.type === 'qr') {
+      return void (run.finished || (slot.qr = { image: m.image, expiresAt: m.expiresAt }));
+    }
     if (m.type === 'qr_cleared') return void (slot.qr = null);
     if (m.type === 'send_result') {
       try {
@@ -269,7 +277,7 @@ export class Supervisor {
     }
     const { state, closeCode, reason } = m.status;
     slot.log.info(GATEWAY_LOG.sessionState, { state, closeCode: closeCode ?? undefined });
-    slot.session = { state, reason };
+    if (!run.finished) slot.session = { state, reason }; // a gone child's status: verdict only
     if (state === 'connected') slot.qr = null;
     if (reason) run.reasons.add(reason);
     if (state === 'taken_over') this.#raise(slot, run, 'taken_over');
@@ -323,7 +331,7 @@ export class Supervisor {
     if (slot.run !== run) return;
     slot.run = null;
     run.finished = true;
-    slot.qr = null;
+    [slot.qr, slot.session] = [null, null];
     for (const id of run.sends) this.#sends.drop(id); // its waiters resolve `unknown`
     const seen = (...reasons: string[]) => reasons.some((r) => run.reasons.has(r));
     // Exit 64 and 78 by the reason the child reported; without one, never a QR or scope fault.

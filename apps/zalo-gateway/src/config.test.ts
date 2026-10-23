@@ -200,7 +200,26 @@ describe('loadGatewayConfig', () => {
     expect(loadGatewayConfig({ ...DEV, ZALO_DEV_HTTP: ' true ' }).devHttp).toEqual({
       host: '0.0.0.0',
       port: 58080,
+      origins: ['http://127.0.0.1:58080', 'http://localhost:58080'],
     });
+    const ZALO_DEV_HTTP_ORIGIN = ' http://localhost:18080 , http://127.0.0.1:18080 ';
+    expect(
+      loadGatewayConfig({ ...DEV, ZALO_DEV_HTTP: 'true', ZALO_DEV_HTTP_ORIGIN }).devHttp?.origins,
+    ).toEqual(['http://localhost:18080', 'http://127.0.0.1:18080']);
+    for (const origin of [
+      'http://localhost',
+      'http://localhost:58080/',
+      'https://localhost:58080',
+      'http://evil.example:58080',
+      'http://0.0.0.0:58080',
+      'http://localhost:58080,',
+      'localhost:58080',
+    ]) {
+      const env = { ...DEV, ZALO_DEV_HTTP: 'true', ZALO_DEV_HTTP_ORIGIN: origin };
+      expect(Object.keys(configError(env).reasons)).toEqual(['ZALO_DEV_HTTP_ORIGIN']);
+    }
+    const prod = { ...R, ZALO_DEV_HTTP_ORIGIN: 'http://localhost:58080' };
+    expect(Object.keys(configError(prod).reasons)).toEqual(['ZALO_DEV_HTTP_ORIGIN']);
     expect(loadGatewayConfig({ ...DEV, ZALO_DEV_HTTP: 'false' }).devHttp).toBeNull();
     expect(loadGatewayConfig({ NODE_ENV: 'test' }).devHttp).toBeNull();
     // Switching it off is allowed in production too (a shared .env); only enabling it is refused.

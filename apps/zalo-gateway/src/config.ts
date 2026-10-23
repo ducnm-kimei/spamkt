@@ -2,7 +2,9 @@
 // ZALO_DATA_DIR and ZALO_CREDENTIALS_KEY_FILE (path of the dev credential key, a Compose secret; the
 // key itself never travels through the environment) are development only (production: DB, S2);
 // ZALO_DEV_HTTP (true | false, default false; production accepts only false): the dev QR page is on
-// DEV_HTTP inside the container (Compose publishes it on 127.0.0.1 only). Other ZALO_* variables
+// DEV_HTTP inside the container (Compose publishes it on 127.0.0.1 only); ZALO_DEV_HTTP_ORIGIN: the
+// browser origins it accepts (comma-separated http://localhost|127.0.0.1:<port>, default
+// DEV_HTTP_ORIGINS; development only, like ZALO_DEV_HTTP). Other ZALO_* variables
 // are rejected. REDIS_HOST (dev/test default redis; required in production), REDIS_PORT (default
 // 6379), REDIS_DB (0-15, default 0), REDIS_PASSWORD (optional, kept as a function) as the API reads
 // them; REDIS_USERNAME, REDIS_TLS=true and REDIS_TLS_CA_FILE are not supported yet and refused, never
@@ -38,7 +40,7 @@ export interface GatewayConfig {
   readonly credentialsKeyFile: string | null;
   readonly redis: GatewayRedisConfig;
   /** The development QR page's listener; null: off (always in production). */
-  readonly devHttp: typeof DEV_HTTP | null;
+  readonly devHttp: DevHttpConfig | null;
 }
 
 export interface GatewayRedisConfig {
@@ -51,9 +53,15 @@ export interface GatewayRedisConfig {
 
 /** Inside the dev container only; the host side is Compose's 127.0.0.1 port mapping. */
 export const DEV_HTTP = Object.freeze({ host: '0.0.0.0', port: 58080 });
+export const DEV_HTTP_ORIGINS = Object.freeze(['http://127.0.0.1:58080', 'http://localhost:58080']);
+export type DevHttpConfig = typeof DEV_HTTP & { readonly origins: readonly string[] };
+/** A loopback http origin as browsers send it (explicit port, no path): the published address. */
+const devOrigin = (o: string) =>
+  URL.parse(o)?.origin === o && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(o);
 
 const KEY_FILE = 'ZALO_CREDENTIALS_KEY_FILE';
 const KNOWN = new Set(['ZALO_ACCOUNTS', 'ZALO_DATA_DIR', KEY_FILE, 'ZALO_DEV_HTTP']);
+KNOWN.add('ZALO_DEV_HTTP_ORIGIN');
 /** Digits only (no sign, exponent, hex or fraction), within [min, max]; else undefined. */
 const intIn = (v: string, min: number, max: number): number | undefined => {
   const n = /^\d{1,5}$/.test(v) ? Number(v) : NaN;
@@ -104,7 +112,7 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
   let accounts: GatewayAccount[] = [];
   let dataDir: string | null = null;
   let credentialsKeyFile: string | null = null;
-  let devHttp: typeof DEV_HTTP | null = null;
+  let devHttp: DevHttpConfig | null = null;
   if (nodeEnv === 'production') {
     for (const name of KNOWN) {
       const set = value(env[name]);
@@ -127,7 +135,12 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     credentialsKeyFile = keyFile === undefined ? null : normalize(keyFile);
     if (keyFile !== undefined && !isAbsolute(keyFile)) reasons[KEY_FILE] = 'not an absolute path';
     const http = value(env.ZALO_DEV_HTTP) ?? 'false';
-    devHttp = http === 'true' ? DEV_HTTP : null;
+    const rawOrigins = value(env.ZALO_DEV_HTTP_ORIGIN)
+      ?.split(',')
+      .map((o) => o.trim());
+    const origins = Object.freeze(rawOrigins ?? [...DEV_HTTP_ORIGINS]);
+    if (!origins.every(devOrigin)) reasons.ZALO_DEV_HTTP_ORIGIN = 'not loopback http origins';
+    devHttp = http === 'true' ? Object.freeze({ ...DEV_HTTP, origins }) : null;
     if (http !== 'true' && http !== 'false') reasons.ZALO_DEV_HTTP = 'not true or false';
   }
 

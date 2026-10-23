@@ -817,9 +817,22 @@ describe('Supervisor view() and send()', () => {
     qr(a);
     a.exit(CHILD_EXIT.restart);
     await flush();
-    expect(s.supervisor.view(A.channelAccountId)).toMatchObject({ state: 'waiting', qr: null });
+    expect(s.supervisor.view(A.channelAccountId)).toEqual({
+      state: 'waiting',
+      session: null, // the gone child's `connected` is not shown any more
+      qr: null,
+    });
     expect(s.supervisor.view('0199c000-0000-7000-8000-0000000000ff')).toBeUndefined();
     expect(s.lines.join('')).not.toContain(QR_IMAGE);
+  });
+
+  it('keeps no QR or status of a run that already ended (IPC settle window)', async () => {
+    const { a } = await started(s);
+    a.exit(CHILD_EXIT.restart, true); // exit first, IPC still open
+    await s.advance(2_000); // settle timer: the run is finished, its messages still accepted
+    qr(a);
+    status(a, A, 'connected', 'login');
+    expect(s.supervisor.view(A.channelAccountId)).toMatchObject({ session: null, qr: null });
   });
 
   it('posts a validated send to the current child and resolves with its result', async () => {
@@ -828,11 +841,28 @@ describe('Supervisor view() and send()', () => {
     const pending = s.supervisor.send(c);
     await flush();
     const [posted] = a.of('send');
-    expect(posted).toMatchObject({ type: 'send', ...A, command: c });
+    expect(posted).toMatchObject({
+      type: 'send',
+      ...A,
+      requestId: c.externalMessageId,
+      command: c,
+    });
     expect(b.of('send')).toEqual([]);
+    const duplicate = s.supervisor.send(c); // the same id still open: never posted twice
+    await expect(duplicate).resolves.toMatchObject({ error: 'unknown', retryable: false });
     a.emit('message', sentResult(c, posted!.requestId));
     await expect(pending).resolves.toMatchObject({ status: 'sent', externalEventId: '777' });
     expect(s.lines.join('')).not.toContain('Xin chao');
+
+    // Re-sent once answered: the same requestId again, which the child answers from AnsweredRequests.
+    const again = s.supervisor.send(c);
+    await flush();
+    expect(a.of('send').map((m) => m.requestId)).toEqual([
+      c.externalMessageId,
+      c.externalMessageId,
+    ]);
+    a.emit('message', sentResult(c, c.externalMessageId));
+    await expect(again).resolves.toMatchObject({ status: 'sent' });
   });
 
   it("refuses unsent when not running or for another account's command", async () => {
