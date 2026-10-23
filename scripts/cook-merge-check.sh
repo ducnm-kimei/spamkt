@@ -5,7 +5,8 @@
 #   scripts/cook-merge-check.sh <PR> --auto R1|R2 [--reviewed <sha>]   # auto-merge by cook
 #   scripts/cook-merge-check.sh <PR> --owner      [--reviewed <sha>]   # owner said `merge #<PR>` in the session
 #
-# Checks: PR open with base dev; CI checks backend, web, risk succeeded on the CURRENT head SHA; no unresolved
+# Checks: PR open with base dev; local CI (scripts/cook-local-ci.sh, replaces GitHub Actions since 23/10/2026)
+# passed on the CURRENT head SHA; no unresolved
 # review threads; the PR is re-graded now with pr_risk.py taken from origin/dev (never the PR's copy or an
 # old label). --auto additionally requires level <= the given one and no needs-owner label. --reviewed: the
 # head's content must equal a clean merge of the reviewed SHA with the dev commit the branch last merged, so
@@ -32,11 +33,13 @@ read -r state base head labels < <(printf '%s' "$info" | python3 -c 'import json
 [ "$base" = "dev" ] || fail+=("base là $base, chưa phải dev (merge PR cha trước, đồng bộ §2b)")
 
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
-runs=$(gh api "repos/$repo/commits/$head/check-runs?per_page=100" 2>/dev/null) || runs='{"check_runs":[]}'
-for c in backend web risk; do
-  concl=$(printf '%s' "$runs" | python3 -c 'import json,sys;n=sys.argv[1];r=[x for x in json.load(sys.stdin)["check_runs"] if x["name"]==n];r.sort(key=lambda x:x.get("started_at") or "");print(r[-1]["conclusion"] if r else "missing")' "$c")
-  [ "$concl" = "success" ] || fail+=("check '$c' trên ${head:0:7}: $concl")
-done
+main=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}') # .cook lives in the main checkout
+lci="$main/.cook/local-ci/$head.json"
+if [ ! -f "$lci" ]; then
+  fail+=("chưa chạy test trên máy cho ${head:0:7}: scripts/cook-local-ci.sh $PR")
+elif ! python3 -c 'import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get("ok") is True else 1)' "$lci"; then
+  fail+=("test trên máy ${head:0:7} không xanh: $(cat "$lci")")
+fi
 
 owner=${repo%/*} name=${repo#*/}
 open_threads=$(gh api graphql -f query="query{repository(owner:\"$owner\",name:\"$name\"){pullRequest(number:$PR){reviewThreads(first:100){nodes{isResolved}}}}}" \

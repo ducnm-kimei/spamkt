@@ -81,7 +81,7 @@ Khi làm trong các vùng sau, phải dùng đúng skill dự án và gắn nhã
 - [ ] PR vào **`dev`**, dùng mẫu `.github/pull_request_template.md`, tiêu đề `S0-02: <mô tả>` (PR con: `S0-02a: …`).
 - [ ] **PR nhỏ:** ≤ 8 file và ≤ 400 dòng viết tay (không tính test, file sinh tự động, lockfile; không bao giờ cắt test để vừa giới hạn); chỉ một việc. Vượt thì tách PR nối tiếp (`agent-workflow.md` §2a).
 - [ ] **Mô tả PR đủ để review không cần hỏi lại:** tóm tắt, cách review, đã kiểm chứng, rủi ro và cách hoàn tác, file sinh tự động.
-- [ ] CI xanh; review bằng skill `code-review` không còn phát hiện mức nghiêm trọng chưa xử lý.
+- [ ] Test trên máy (`scripts/cook-local-ci.sh`) xanh trên head cuối; review bằng skill `code-review` không còn phát hiện mức nghiêm trọng chưa xử lý.
 - [ ] Merge kiểu **squash**, xóa nhánh sau khi merge.
 
 ## 9. Tài liệu

@@ -1,10 +1,10 @@
 name: ci
 
+# GitHub Actions is off by owner decision (23/10/2026): tests run on the machine via scripts/cook-local-ci.sh,
+# and the workflow is also disabled in the repo settings. Kept for manual runs only (workflow_dispatch);
+# the `risk` job only acts on pull_request events, so a manual run does backend + web.
 on:
-  push:
-    branches: [main, dev]
-  # Every PR, including stacked PRs whose base is another task branch (agent-workflow.md §2b).
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
