@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { CATALOG_SQL, parseSnapshot } from './db-catalog.ts';
 import { validateCatalog } from './db-catalog-validator.ts';
-import { PRIVILEGE_CONTRACT, SEQUENCE_CONTRACT, SHIPPED } from './db-safety-contract.ts';
+import { SHIPPED_OPTIONS } from './db-safety-contract.ts';
 
 export interface GateResult {
   code: 0 | 1 | 2;
@@ -29,11 +29,7 @@ export function gate(output: string): GateResult {
   }
   let problems: string[];
   try {
-    problems = validateCatalog(parseSnapshot(rows[0]), {
-      lists: SHIPPED,
-      contract: PRIVILEGE_CONTRACT,
-      sequences: SEQUENCE_CONTRACT,
-    });
+    problems = validateCatalog(parseSnapshot(rows[0]), SHIPPED_OPTIONS);
   } catch {
     return { code: 2, lines: ['catalog-gate: inspection failed (unreadable snapshot)'] };
   }
