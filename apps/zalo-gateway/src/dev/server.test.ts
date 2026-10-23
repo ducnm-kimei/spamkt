@@ -121,6 +121,9 @@ async function setup(view: Partial<AccountView> = {}) {
   return {
     ...{ call, login, send, supervisor, results, lines, bearer, accessToken, tokenFile, config },
     ...{ start, dataDir, io },
+    /** Waits until supervisor.send was called `n` times (the store's fsyncs come first). */
+    called: (n: number) =>
+      vi.waitFor(() => expect(supervisor.send).toHaveBeenCalledTimes(n), { timeout: 5_000 }),
     advance: (ms: number) => void ((now += ms), (wall += ms)),
   };
 }
@@ -151,7 +154,6 @@ const fail = (
     error,
     retryable: retry,
   }) as const;
-const flush = () => new Promise((r) => setTimeout(r, 150)); // durable writes (fsync) first
 
 describe('startDevServer', () => {
   it('refuses to start outside development, with ZALO_DEV_HTTP off or no data dir', async () => {
@@ -289,7 +291,7 @@ describe('startDevServer', () => {
     let auth = await t.login();
     const first = t.send(auth, sendBody());
     const again = t.send(auth, sendBody({ idempotencyKey: KEY.toUpperCase() })); // repeated click
-    await flush();
+    await t.called(1);
     expect(t.supervisor.send).toHaveBeenCalledTimes(1);
     const [command, attempt] = t.supervisor.send.mock.calls[0]!;
     expect(attempt).toBe(0);
@@ -342,7 +344,7 @@ describe('startDevServer', () => {
     const unknown = t.send(auth, sendBody());
     const limited = t.send(auth, sendBody({ idempotencyKey: key2 }));
     const offline = t.send(auth, sendBody({ idempotencyKey: key3 }));
-    await flush();
+    await t.called(3);
     const [c1, c2, c3] = t.supervisor.send.mock.calls.map(([c]) => c);
     t.results[0]!(fail(c1!, 'unknown', false));
     t.results[1]!(fail(c2!, 'rate_limited', true));
@@ -359,7 +361,7 @@ describe('startDevServer', () => {
 
     // Retried with the same key: attempt 1 (a new IPC requestId), sent once; then final.
     const retried = [key2, key3].map((k) => t.send(auth, sendBody({ idempotencyKey: k })));
-    await flush();
+    await t.called(5);
     expect(t.supervisor.send.mock.calls.slice(3).map(([c, n]) => [c.externalMessageId, n])).toEqual(
       [
         [key2, 1],
@@ -384,7 +386,7 @@ describe('startDevServer', () => {
     expect(t.supervisor.send).not.toHaveBeenCalled();
     t.io.fail = false; // nothing was sent: the key is still usable
     const ok = t.send(auth, sendBody());
-    await flush();
+    await t.called(1);
     expect(t.supervisor.send).toHaveBeenCalledTimes(1);
     t.results[0]!(sentResult(t.supervisor.send.mock.calls[0]![0]));
     expect((await ok).body).toEqual({ status: 'sent' });
@@ -395,7 +397,7 @@ describe('startDevServer', () => {
     let auth = await t.login();
     for (let n = 0; n < MAX_ATTEMPTS; n++) {
       const r = t.send(auth, sendBody());
-      await flush();
+      await t.called(n + 1);
       t.results[n]!(fail(t.supervisor.send.mock.calls[n]![0], 'not_connected', true));
       expect((await r).body).toMatchObject({ error: 'not_connected' });
     }
@@ -411,7 +413,7 @@ describe('startDevServer', () => {
     const t = await setup();
     const auth = await t.login();
     const r = t.send(auth, sendBody());
-    await flush();
+    await t.called(1);
     t.results[0]!(sentResult(t.supervisor.send.mock.calls[0]![0]));
     await r;
     const keyFile = join(t.dataDir, SENDS_KEY_FILE);
@@ -437,11 +439,11 @@ describe('startDevServer', () => {
     let auth = await t.login();
     const key2 = '0199c000-0000-7000-8000-00000000e002';
     const sent = t.send(auth, sendBody());
-    await flush();
+    await t.called(1);
     t.results[0]!(sentResult(t.supervisor.send.mock.calls[0]![0]));
     await sent;
     const pending = t.send(auth, sendBody({ idempotencyKey: key2 })).catch(() => null);
-    await flush();
+    await t.called(2);
     const file = join(t.dataDir, SENDS_FILE);
     expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect(await readFile(file, 'utf8')).not.toContain(TEXT);
