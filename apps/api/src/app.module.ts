@@ -6,7 +6,7 @@ import {
   Module,
   type Type,
 } from '@nestjs/common';
-import { NestFactory } from '@nestjs/core';
+import { NestFactory, Reflector } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { DevPushModule } from './modules/push/dev-push.module.js';
@@ -22,6 +22,7 @@ import { CryptoModule } from './platform/crypto/crypto.module.js';
 import { DatabaseLifecycle } from './platform/db/index.js';
 import { ProblemFilter } from './platform/errors/problem.filter.js';
 import { HealthModule } from './platform/health/health.module.js';
+import { SameOriginGuard } from './platform/security/same-origin.guard.js';
 import { TenantModule, type TenantResolver } from './platform/tenant/tenant.js';
 import { createWorker, startWorker, WORKER_REGISTRATIONS } from './platform/queue/worker.module.js';
 import { loggerModule, NestLogger, requestLogging } from './platform/logger/http-logging.js';
@@ -51,7 +52,7 @@ export const API_PORT = 3000;
  * Builds the HTTP application without listening, so main() and the tests share one setup. The
  * validated configuration is provided globally (API_CONFIG); tests pass an explicit one, a capture
  * logger and probe modules, and may replace the configured tenant resolver (`tenantResolver`). One
- * pino logger serves Nest, access lines and errors (problem+json).
+ * pino logger serves Nest, access lines and errors (problem+json). SameOriginGuard is global.
  */
 export async function createApp(
   config: ApiConfig,
@@ -75,6 +76,9 @@ export async function createApp(
   app.disable('x-powered-by');
   app.use(requestLogging(logger));
   app.useGlobalFilters(new ProblemFilter(logger));
+  // Same-origin + JSON on every unsafe method, any NODE_ENV or tenancy mode (S1-02): guards run
+  // after TenantMiddleware and the body parser, before any controller guard or handler.
+  app.useGlobalGuards(new SameOriginGuard(app.get(Reflector)));
   return app;
 }
 

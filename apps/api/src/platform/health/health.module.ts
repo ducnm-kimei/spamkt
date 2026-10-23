@@ -6,7 +6,7 @@
 //                 READINESS_TIMEOUT_MS; otherwise a 503 problem (code NOT_READY) that names neither
 //                 the dependency nor its error.
 //
-// Neither probe needs a tenant (TenantMiddleware skips both). In NODE_ENV=development only, /readyz
+// Neither probe needs a tenant (TenantMiddleware skips both) nor an Origin (@SameOriginExempt). In NODE_ENV=development only, /readyz
 // also resolves its request's tenant, waiting no longer than the (possibly cached) check, failures
 // ignored, and returns it in X-Debug-Tenant-Id to check Host routing locally (S0-09).
 //
@@ -44,6 +44,7 @@ import { type ApiConfig, InjectApiConfig, redisOptions } from '../config/config.
 import { ping } from '../db/index.js';
 import { AppException, toProblem } from '../errors/problem.filter.js';
 import { ProbeStatusDto, ProblemDto } from '../openapi/dto.js';
+import { SameOriginExempt } from '../security/same-origin.guard.js';
 import { DEBUG_TENANT_HEADER, TENANT_RESOLVER, type TenantResolver } from '../tenant/tenant.js';
 
 /** Deadline of each probe (they run in parallel): below the 3 s timeout of the Compose/Caddy probes. */
@@ -165,6 +166,7 @@ export class ReadinessService implements OnModuleDestroy {
 
 @ApiTags('health')
 @Controller()
+@SameOriginExempt() // probes: no browser origin (GET/HEAD only today; explicit for any future method)
 export class HealthController {
   constructor(
     private readonly readiness: ReadinessService,
