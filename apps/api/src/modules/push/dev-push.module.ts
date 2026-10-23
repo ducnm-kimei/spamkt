@@ -12,9 +12,8 @@
 // browser subscription and the opaque handle it got back; the sender delivers one fixed synthetic
 // notification. Authenticated 403/scope tests start in S1 with real push (S3), which gets its own
 // permission-filtered contracts and never reuses these handles.
-// Requests must be same-origin (exactly one Origin, its scheme the request's and its host and port
-// those of the one Host, names compared as tenant resolution normalizes them; Sec-Fetch-Site, when
-// sent, 'same-origin') and declare Content-Type application/json, then parse with the strict
+// Requests must be same-origin and declare Content-Type application/json (the shared policy of
+// platform/security/same-origin.guard.ts, global since S1-02), then parse with the strict
 // @spamkt/shared schemas. Errors are problem+json with fixed codes; every answer (problems
 // included) is no-store. Nothing here logs a body, endpoint or key.
 import {
@@ -57,7 +56,6 @@ import {
 import { type ApiConfig, routesByHost } from '../../platform/config/config.module.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { ProblemDto } from '../../platform/openapi/dto.js';
-import { normalizeHost } from '../../platform/tenant/host.js';
 import { tenantIdOf } from '../../platform/tenant/tenant.js';
 import { DevPushService } from './dev-push.service.js';
 
@@ -123,45 +121,6 @@ export const DEV_PUSH_MODELS = {
   DevPushTestResponseDto,
 };
 
-/** The one value of a header, from headersDistinct (headers.host keeps only the first Host and
- * Node joins repeated Origin values): absent or repeated is undefined. */
-function only(req: Pick<Request, 'headersDistinct'>, name: string): string | undefined {
-  const values = req.headersDistinct[name];
-  return values?.length === 1 ? values[0] : undefined;
-}
-
-/** Host name as tenant resolution sees it (normalizeHost: case, trailing dot, IDN), or undefined. */
-const hostName = (host: string) => normalizeHost(host, [host]);
-
-/** True when the browser says the request comes from a page of this very origin: the scheme the
- * request used (req.protocol; no trust proxy is configured, so the connection's own), the port
- * and the normalized host name of the one Host header. */
-export function isSameOrigin(req: Pick<Request, 'headersDistinct' | 'protocol'>): boolean {
-  const sites = req.headersDistinct['sec-fetch-site'];
-  if (sites !== undefined && (sites.length !== 1 || sites[0] !== 'same-origin')) return false;
-  const origin = only(req, 'origin');
-  const host = only(req, 'host');
-  if (origin === undefined || host === undefined) return false;
-  try {
-    const url = new URL(origin);
-    const expected = new URL(`${req.protocol}://${host}`); // default ports elided on both sides
-    const name = hostName(host);
-    return (
-      url.protocol === expected.protocol &&
-      url.port === expected.port &&
-      name !== undefined &&
-      hostName(url.host) === name
-    );
-  } catch {
-    return false; // includes Origin: null (sandboxed frame, file:, opaque redirect)
-  }
-}
-
-/** The declared media type, without parameters: an empty JSON POST is the schema's 400, not 415
- * (req.is() answers null for a request without a body). */
-const mediaType = (req: Pick<Request, 'headers'>) =>
-  req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase();
-
 /** The tenant TenantMiddleware resolved from Host; never missing after it (a 403 if it were). */
 function tenantOf(req: Request): string {
   const tenantId = tenantIdOf(req);
@@ -170,7 +129,8 @@ function tenantOf(req: Request): string {
 }
 
 /** Every answer of these routes is no-store (ProblemFilter also sets it on problems); then a
- * resolved tenant and same origin (403 FORBIDDEN), then JSON (415). */
+ * resolved tenant (403 FORBIDDEN). Same origin (403) and JSON (415) are the global
+ * SameOriginGuard's, which runs before this guard. */
 @Injectable()
 export class DevPushRequestGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
@@ -178,10 +138,6 @@ export class DevPushRequestGuard implements CanActivate {
     http.getResponse<Response>().setHeader('Cache-Control', 'no-store');
     const req = http.getRequest<Request>();
     tenantOf(req);
-    if (!isSameOrigin(req)) throw new AppException(403, API_ERROR_CODES.FORBIDDEN);
-    if (mediaType(req) !== 'application/json') {
-      throw new AppException(415, API_ERROR_CODES.UNSUPPORTED_MEDIA_TYPE);
-    }
     return true;
   }
 }
