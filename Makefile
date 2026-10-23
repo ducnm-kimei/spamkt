@@ -23,7 +23,7 @@ export TEST_DB
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-db test-sql lint fmt gen gen-check migrate audit-partitions audit-partitions-check outbox-replay seed web-check web-build build-images zalo-spike zalo-logs zalo-token zalo-reset clean
+.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate audit-partitions audit-partitions-check outbox-replay seed web-check web-build build-images zalo-spike zalo-logs zalo-token zalo-reset clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -92,9 +92,24 @@ AUDIT_MAINTENANCE = export PGHOST="$$DB_HOST" PGPORT="$$DB_PORT" PGUSER="$$DB_MI
 	[ $$rc -eq 0 ] && { echo "$$out"; exit 0; }; echo "$$out" >&2; \
 	case "$$out" in *"ALERT: audit_logs runway"*) exit 3;; esac; [ $$rc -eq 2 ] && exit 2; exit 6
 
-test: test-db ## Migrate the test DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then test-sql
+# The catalog gate (S1-01c): the shared reader, validator and contracts of test/db/rls-safety.test.ts
+# against the database just migrated, as spa_migrator in the migrate service (runtime roles are
+# checked by name). Any violation, or a failed inspection, fails the recipe.
+CATALOG_GATE := node apps/api/test/support/db-catalog-check.ts
+# Every migration run, dev (make migrate) or test (make test-db): migrations, then audit partition
+# maintenance (in a subshell: it always exits), then the catalog gate on the same DB_NAME.
+MIGRATE_STEPS = set -e; npm run db:migrate -w @spamkt/api; ( $(call AUDIT_MAINTENANCE,false) ); \
+	  $(CATALOG_GATE) sql | $(MIGRATOR_PSQL) -At | $(CATALOG_GATE) check
+
+test: test-db ## Migrate the test DB, then all tests: Vitest over test/, apps/, packages/ (never docs/research), then test-sql and test-migrate-gate
 	$(TOOLS) npm test
 	$(RUN_TEST_SQL)
+	$(MAKE) --no-print-directory test-migrate-gate
+
+# Gate wiring regression (S1-01c): on a scratch database, a committed violation makes the migrate
+# steps fail and its removal makes them pass again; the database is always dropped.
+test-migrate-gate: ## Scratch DB: the catalog gate fails migrate on a committed violation, passes after cleanup (part of make test)
+	MAKE="$(MAKE)" COMPOSE="$(COMPOSE)" sh apps/api/test/db/migrate-gate.test.sh
 
 test-sql: test-db ## Rolled-back SQL suites and catalog fixtures as spa_migrator, then fixtures as the postgres superuser (part of make test)
 	$(RUN_TEST_SQL)
@@ -104,14 +119,14 @@ test-sql: test-db ## Rolled-back SQL suites and catalog fixtures as spa_migrator
 # the database it connects to), migrations and audit partitions. Never touches the dev database.
 # app.environment = 'test' replaces the dev server's 'development' marker here, so the dev seed
 # refuses the test database (S0-09c).
-test-db: ## Create (once) and migrate the test database TEST_DB (part of make test)
+test-db: ## Create (once) and migrate the test database TEST_DB, with the catalog gate (part of make test)
 	$(COMPOSE) up -d --wait postgres
 	$(COMPOSE) exec -T -u postgres postgres sh -c \
 	  'psql -XAt -d postgres -c "SELECT datname FROM pg_database" | grep -qx "$(TEST_DB)" || createdb "$(TEST_DB)"'
 	$(COMPOSE) exec -T -u postgres -e POSTGRES_DB=$(TEST_DB) postgres sh /docker-entrypoint-initdb.d/010-roles.sh
 	$(COMPOSE) exec -T -u postgres postgres psql -Xq -v ON_ERROR_STOP=1 -d postgres \
 	  -c "ALTER DATABASE \"$(TEST_DB)\" SET app.environment = 'test'"
-	$(RUN_MIGRATOR_TEST) 'set -e; npm run db:migrate -w @spamkt/api; $(call AUDIT_MAINTENANCE,false)'
+	$(RUN_MIGRATOR_TEST) '$(MIGRATE_STEPS)'
 
 lint: ## ESLint + Prettier check (workspace typecheck joins with the first workspace)
 	$(TOOLS) npm run lint
@@ -144,10 +159,12 @@ gen-check: ## make gen, then fail on any changed committed file or new untracked
 #    compose.yaml, never on this command line). Both steps are idempotent; either failing stops make.
 # 3. Then audit-partitions (same container): ensures the audit_logs partitions of the current UTC
 #    month + 3 and checks the runway, so every migrate also renews them.
-migrate: ## Provision DB roles, apply pending migrations as spa_migrator, then audit-partitions (idempotent)
+# 4. Then the catalog gate (MIGRATE_STEPS): a database that breaks the RLS / privilege contracts
+#    fails make migrate, whichever migration or manual change caused it.
+migrate: ## Provision DB roles, apply pending migrations as spa_migrator, audit-partitions, then the catalog gate (idempotent)
 	$(COMPOSE) up -d --wait postgres
 	$(COMPOSE) exec -T -u postgres postgres sh /docker-entrypoint-initdb.d/010-roles.sh
-	$(RUN_MIGRATOR) 'set -e; npm run db:migrate -w @spamkt/api; $(call AUDIT_MAINTENANCE,false)'
+	$(RUN_MIGRATOR) '$(MIGRATE_STEPS)'
 
 # The maintenance targets never start or recreate postgres (--no-deps, no `up`): they run against the
 # database that is already up and fail with exit 2 and an ALERT line when it is not reachable.
