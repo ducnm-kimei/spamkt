@@ -28,7 +28,7 @@ import {
   type SendResult,
   type SessionState,
   type SessionStatus,
-} from './messaging.js';
+} from './messaging.ts';
 
 // Self echo of a successful send: the provider's RAW echo (`other_device`, no externalMessageId);
 // only `emitCorrelatedEcho` gives the gateway's correlated output. `before_result`: before `send`

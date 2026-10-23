@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import * as shared from './index.js';
+import * as shared from './index.ts';
 import {
   PERMISSION_CATALOGUE,
   PERMISSION_SCOPES,
@@ -9,7 +9,7 @@ import {
   permissionGrantSchema,
   permissionSchema,
   permissionScopeSchema,
-} from './index.js';
+} from './index.ts';
 
 // Every permission named in docs/plan/permissions.md §2 (inventory.* as its two named actions),
 // plus shift.view (brief §5: Sale "Xem" shifts, Bác sỹ/KTV "Xem / đăng ký").

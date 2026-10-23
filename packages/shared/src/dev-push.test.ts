@@ -10,7 +10,7 @@ import {
   devPushTestRequestSchema,
   devPushTestResponseSchema,
   isPushServiceEndpoint,
-} from './index.js';
+} from './index.ts';
 
 const P256DH = `B${'A'.repeat(86)}`; // 87 base64url characters = 65 bytes
 const AUTH = `${'x'.repeat(21)}A`; // 22 characters = 16 bytes, unused low bits zero
