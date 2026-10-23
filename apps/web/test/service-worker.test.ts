@@ -110,6 +110,7 @@ async function click(data: unknown) {
 }
 
 type FakeWindow = WindowClientLike & {
+  id: string;
   focus: ReturnType<typeof vi.fn>;
   navigate: ReturnType<typeof vi.fn>;
 };
@@ -157,27 +158,15 @@ describe('caching and lifecycle', () => {
     expect(listeners.has('install')).toBe(false);
   });
 
-  it('development: one runtime route, for GET page navigations only; the rest goes to the network', () => {
+  it('development: one runtime route, for GET navigations only (it answers with their preload)', () => {
     expect(workboxAtImport.routes).toHaveLength(1);
     const [match] = workboxAtImport.routes[0] as [
       (options: { request: Partial<Request>; url: URL }) => boolean,
     ];
     const at = (mode: RequestMode, path: string, method = 'GET') =>
       match({ request: { mode, method }, url: new URL(path, ORIGIN) });
-    for (const path of ['/', '/chat/1', '/push-check?id=x', '/apiary', '/healthz/x']) {
+    for (const path of ['/', '/chat/1', '/push-check?id=x', '/api/export.csv', '/healthz']) {
       expect(at('navigate', path)).toBe(true);
-    }
-    for (const path of [
-      '/api',
-      '/api/customers/export.csv',
-      '/api/auth/callback?code=x',
-      '/healthz',
-      '/readyz',
-      '/sw.js',
-      '/dist/sw.js',
-      '/_next/static/chunks/a.js',
-    ]) {
-      expect(at('navigate', path)).toBe(false); // an API or probe answer, never the offline page
     }
     expect(at('navigate', '/chat/1', 'POST')).toBe(false); // a form submission is never replayed
     for (const [mode, path] of [
@@ -215,11 +204,22 @@ describe('caching and lifecycle', () => {
   });
 
   describe('a navigation', () => {
-    const handler = () =>
-      (workboxAtImport.routes[0] as unknown[])[1] as (options: {
+    type Handler = (options: {
+      request: Request;
+      url: URL;
+      event?: { preloadResponse?: Promise<Response | undefined> };
+    }) => Promise<Response>;
+    /** The route handler, given the URL of the request as Workbox does. */
+    const handler =
+      () =>
+      (options: {
         request: Request;
         event?: { preloadResponse?: Promise<Response | undefined> };
-      }) => Promise<Response>;
+      }) =>
+        ((workboxAtImport.routes[0] as unknown[])[1] as Handler)({
+          ...options,
+          url: new URL(options.request.url),
+        });
     const request = { mode: 'navigate', url: `${ORIGIN}/chat/123` } as unknown as Request;
     const caches = { open: vi.fn(), match: vi.fn() };
     const offline = () =>
@@ -263,9 +263,9 @@ describe('caching and lifecycle', () => {
     it.each([
       ['fetch rejects', () => undefined, () => Promise.reject(new TypeError('Failed to fetch'))],
       [
-        'the preload rejects',
+        'the preload and the one fetch after it reject',
         () => ({ preloadResponse: Promise.reject(new TypeError('x')) }),
-        vi.fn(),
+        () => Promise.reject(new TypeError('Failed to fetch')),
       ],
     ])(
       'offline (%s): the cached offline.html for the ORIGINAL request, no redirect',
@@ -280,6 +280,50 @@ describe('caching and lifecycle', () => {
         expect(response.headers.get('location')).toBeNull();
       },
     );
+
+    it('a rejected preload is retried once with fetch, whose response is returned', async () => {
+      const network = new Response('<html>chat</html>');
+      const fetch = vi.fn().mockResolvedValue(network);
+      vi.stubGlobal('fetch', fetch);
+      const event = { preloadResponse: Promise.reject(new TypeError('preload failed')) };
+      await expect(handler()({ request, event })).resolves.toBe(network);
+      expect(fetch.mock.calls).toEqual([[request]]);
+      expect(wb.matchPrecache).not.toHaveBeenCalled();
+    });
+
+    describe.each([
+      '/api',
+      '/api/customers/export.csv',
+      '/api/auth/callback?code=x',
+      '/healthz',
+      '/readyz',
+      '/sw.js',
+      '/dist/sw.js',
+      '/_next/static/chunks/a.js',
+    ])('a non-page navigation (%s)', (path) => {
+      const other = { mode: 'navigate', url: `${ORIGIN}${path}` } as unknown as Request;
+
+      it('answers with its preload: the browser never requests it twice', async () => {
+        const preloaded = new Response('{}');
+        const fetch = vi.fn();
+        vi.stubGlobal('fetch', fetch);
+        const event = { preloadResponse: Promise.resolve(preloaded) };
+        await expect(handler()({ request: other, event })).resolves.toBe(preloaded);
+        expect(fetch).not.toHaveBeenCalled();
+      });
+
+      it('without a preload, fetches it once and returns the answer untouched', async () => {
+        const network = new Response('ok', { status: 503 });
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(network));
+        await expect(handler()({ request: other })).resolves.toBe(network);
+      });
+
+      it('offline: a network error, never the offline page', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+        await expect(handler()({ request: other })).rejects.toThrow('Failed to fetch');
+        expect(wb.matchPrecache).not.toHaveBeenCalled();
+      });
+    });
 
     it('a slow network (well past 4 s) is waited for and returned as-is, never replaced', async () => {
       vi.useFakeTimers();
@@ -481,9 +525,8 @@ describe('notificationclick', () => {
   it.each(cases)('openWindow branch (no window), %s', async (_case, data, expected) => {
     const close = await click(data);
     expect(close).toHaveBeenCalledOnce();
-    // Every window of the app, and which of them this worker controls.
+    // Only windows this worker controls: navigate() works on no other.
     expect(scope.clients.matchAll.mock.calls).toEqual([
-      [{ type: 'window', includeUncontrolled: true }],
       [{ type: 'window', includeUncontrolled: false }],
     ]);
     expect(scope.clients.openWindow.mock.calls).toEqual([[expected]]);

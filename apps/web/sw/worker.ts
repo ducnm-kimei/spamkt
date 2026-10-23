@@ -20,7 +20,7 @@ export const PUSH_BODY_MAX = 160;
 export const GENERIC_PUSH_TITLE = 'spamkt';
 export const GENERIC_PUSH_BODY = 'Bạn có thông báo mới';
 export const OFFLINE_URL = '/offline.html';
-/** Navigations that are not app pages (API, probes, the worker): always straight to the network. */
+/** GET navigations that are not app pages (API, probes, the worker): network only, no offline page. */
 export const NON_PAGE = /^\/(?:api(?:\/|$)|healthz$|readyz$|sw\.js$|dist\/|_next\/)/;
 export const STATIC_CACHE = 'next-static';
 const STATIC_EXPIRATION = { maxEntries: 200, maxAgeSeconds: 30 * 86_400, purgeOnQuotaError: true };
@@ -44,7 +44,6 @@ export interface NotificationClickLike extends Extendable {
   readonly notification: { readonly data: unknown; close(): void };
 }
 export interface WindowClientLike {
-  readonly id: string;
   readonly focused: boolean;
   readonly visibilityState: string;
   focus(): Promise<WindowClientLike>;
@@ -130,14 +129,10 @@ export function clickTarget(data: unknown, origin: string): string {
 }
 
 // navigate() needs a window this worker controls: take one (focused, else visible, else any), focus
-// it while the click allows, then navigate. Only uncontrolled windows (e.g. after Shift+Reload),
-// none, or a failed step: open the target in a new window (focusing the old one would not show it).
+// it while the click allows, then navigate. No controlled window (none, or only uncontrolled ones
+// such as after Shift+Reload) or a failed step: open the target in a new window.
 async function openTarget(scope: WorkerScope, url: string): Promise<void> {
-  const query = (includeUncontrolled: boolean) =>
-    scope.clients.matchAll({ type: 'window', includeUncontrolled });
-  const [all, controlled] = await Promise.all([query(true), query(false)]);
-  const ids = new Set(controlled.map((c) => c.id));
-  const windows = all.filter((c) => ids.has(c.id));
+  const windows = await scope.clients.matchAll({ type: 'window', includeUncontrolled: false });
   const client =
     windows.find((c) => c.focused) ??
     windows.find((c) => c.visibilityState === 'visible') ??
@@ -152,11 +147,16 @@ async function openTarget(scope: WorkerScope, url: string): Promise<void> {
   await scope.clients.openWindow(url);
 }
 
-/** Preloaded (or fetched) response, however slow; only a network error gets the offline shell. */
-async function navigate(request: Request, event: unknown): Promise<Response> {
+/**
+ * The preloaded response (never discarded, so no second GET), else one fetch, however slow. Only an
+ * app page that fails on the network gets the offline shell; other errors stay network errors.
+ */
+async function navigate(request: Request, event: unknown, page: boolean): Promise<Response> {
   const { preloadResponse } = (event ?? {}) as { preloadResponse?: Promise<Response | undefined> };
+  const network = async () => (await preloadResponse?.catch(() => undefined)) ?? fetch(request);
+  if (!page) return network();
   try {
-    return (await preloadResponse) ?? (await fetch(request));
+    return await network();
   } catch {
     return (await matchPrecache(OFFLINE_URL)) ?? Response.error();
   }
@@ -169,9 +169,8 @@ export function installWorker(scope: WorkerScope, manifest: Manifest, cacheStati
   clientsClaim(); // first install only in practice: an update activates once old windows are gone
   enableNavigationPreload();
   registerRoute(
-    ({ request, url }) =>
-      request.mode === 'navigate' && request.method === 'GET' && !NON_PAGE.test(url.pathname),
-    ({ request, event }) => navigate(request, event),
+    ({ request }) => request.mode === 'navigate' && request.method === 'GET',
+    ({ request, event, url }) => navigate(request, event, !NON_PAGE.test(url.pathname)),
   );
   // Content-hashed or build-id URLs: a cached copy is always right. Off in dev (same URL, new code).
   if (cacheStatic) {
