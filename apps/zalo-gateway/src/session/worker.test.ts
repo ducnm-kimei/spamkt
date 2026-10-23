@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import type { RawStreamClient, RawStreamEntry } from '../channel/raw-consumer.js';
 import { DEFAULT_SEND_LIMITS } from '../channel/send-limits.js';
+import { AccountScopeError } from '../channel/send-queue.js';
 import { QR_EVENT, type QrEvent, type ZcaApi, type ZcaClient } from '../channel/zca-port.js';
 import { GatewayConfigError } from '../config.js';
 import { EventStreamWriter, EVENTS_STREAM, type StreamClient } from '../stream.js';
@@ -579,15 +580,37 @@ describe('session worker end paths (review round 1)', () => {
     expect(s.states()).toEqual(['disconnected:start_failed']); // one final status
   });
 
-  it('a scope or schema fault while building the channel blocks', async () => {
+  it('a schema fault while building the channel restarts (not a configuration fault)', async () => {
     const s = setup();
     s.sdk.mockImplementation(() => {
       throw new ZodError([]);
     });
     s.start();
     await until(() => s.exits.length > 0);
+    expect(s.exits).toEqual([CHILD_EXIT.restart]);
+    expect(s.states()).toEqual(['disconnected:start_failed']);
+  });
+
+  it('a schema fault from runtime data (the store) restarts', async () => {
+    const s = setup({ open: () => Promise.reject(new ZodError([])) });
+    s.start();
+    await until(() => s.exits.length > 0);
+    expect(s.exits).toEqual([CHILD_EXIT.restart]);
+    expect(s.states()).toEqual(['disconnected:start_failed']);
+  });
+
+  it.each([
+    ['config_invalid', 'invalid account scope'],
+    ['scope_mismatch', 'queue is bound to another account'],
+  ] as const)('the start payload’s account scope fault (%s) blocks', async (reason, message) => {
+    const s = setup();
+    s.sdk.mockImplementation(() => {
+      throw new AccountScopeError(reason, message);
+    });
+    s.start();
+    await until(() => s.exits.length > 0);
     expect(s.exits).toEqual([CHILD_EXIT.blocked]);
-    expect(s.states()).toEqual(['blocked:config_invalid']);
+    expect(s.states()).toEqual([`blocked:${reason}`]);
   });
 
   it('a stall during the takeover drain never downgrades `terminal` to `restart`', async () => {

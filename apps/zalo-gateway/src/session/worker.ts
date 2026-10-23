@@ -2,17 +2,19 @@
 // opens (#127), durable ingress, the queued zca channel; IPC validated and scoped both ways. Liveness
 // follows durability (`history` only once durable). Exit kinds, the most severe wins: `restart`
 // (probe, 1006, sticky fault, start failure), `terminal` (3000/3003, QR declined/expired), `blocked`
-// (scope/config). Shutdown, bounded by shutdownTimeoutMs: intake closed, queued sends refused unsent,
-// in-flight ones settle (ambiguous = `unknown`, never resent), drain, flush, one final status, exit.
+// (by origin: scope, a GatewayConfigError, an AccountScopeError of the start payload; any other
+// ZodError, i.e. runtime data, restarts). Shutdown, bounded by shutdownTimeoutMs: intake closed,
+// queued sends refused unsent, in-flight ones settle (ambiguous = `unknown`, never resent), drain,
+// flush, one final status, exit.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sessionStatusSchema, type SendCommand, type SendResult } from '@spamkt/shared';
-import { ZodError } from 'zod';
 import { type EntryContext, Ingress } from '../channel/ingest.js';
 import { EchoCorrelator } from '../channel/origin.js';
 import { RawConsumer, type RawStreamClient } from '../channel/raw-consumer.js';
 import { resolveSendLimits, systemClock, type QuotaSnapshot } from '../channel/send-limits.js';
 import type { SendLimits } from '../channel/send-limits.js';
-import { failed, type QueuedChannel, type SendQueueDeps } from '../channel/send-queue.js';
+import { AccountScopeError, failed, type QueuedChannel } from '../channel/send-queue.js';
+import type { SendQueueDeps } from '../channel/send-queue.js';
 import { createZcaChannel } from '../channel/zca-adapter.js';
 import type { ZcaSdkFactory } from '../channel/zca-port.js';
 import { GatewayConfigError } from '../config.js';
@@ -291,10 +293,17 @@ export class SessionWorker {
   }
 }
 
-/** Scope and configuration faults block (a restart would only hit them again); the rest restart. */
+/**
+ * Classified by origin. Scope and configuration faults block (a restart would only hit them again,
+ * with another Zalo login): the writer's scope check, the gateway configuration, the start payload's
+ * account scope (AccountScopeError). Everything else restarts, a ZodError included: past those
+ * checks one only comes from runtime data (ingest/writer payloads).
+ */
 const fault = (err: unknown, otherwise: string): [ExitKind, string] =>
   err instanceof StreamWriteError && err.code === 'scope_mismatch'
     ? ['blocked', 'scope_mismatch']
-    : err instanceof GatewayConfigError || err instanceof ZodError
-      ? ['blocked', 'config_invalid']
-      : ['restart', otherwise];
+    : err instanceof AccountScopeError
+      ? ['blocked', err.reason]
+      : err instanceof GatewayConfigError
+        ? ['blocked', 'config_invalid']
+        : ['restart', otherwise];

@@ -10,7 +10,12 @@ import type {
 import { FakeChannel as SharedFakeChannel } from '@spamkt/shared/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SEND_LIMITS, type QuotaKind, type SendLimits } from './send-limits.js';
-import { createQueuedChannel, LookupRejectedError, type SendQueueOptions } from './send-queue.js';
+import {
+  AccountScopeError,
+  createQueuedChannel,
+  LookupRejectedError,
+  type SendQueueOptions,
+} from './send-queue.js';
 
 // Lets a test make windows.start() refuse (QuotaRefusedError) although the pass saw wait 0: the
 // real windows never do that in a serial lane, so only a wrapper can reach that branch.
@@ -1081,9 +1086,22 @@ describe("owner's fix round (20/10)", () => {
     expect(release).not.toHaveBeenCalled();
   });
 
+  it('refuses an invalid account scope with a typed error that carries no input', async () => {
+    const { channel } = await setup();
+    const invalid = { ...account, tenantId: 'not-a-uuid-0912345678' };
+    const err: unknown = await channel.start(invalid).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AccountScopeError);
+    expect(err).toMatchObject({ reason: 'config_invalid' });
+    expect(String((err as Error).message)).not.toContain('0912345678');
+  });
+
   it('refuses to rebind start() to another channel kind', async () => {
     const { channel, fake, advance } = await setup();
     await expect(channel.start({ ...account, kind: 'zalo_oa' })).rejects.toThrow(/another account/);
+    await expect(channel.start({ ...account, kind: 'zalo_oa' })).rejects.toMatchObject({
+      name: 'AccountScopeError',
+      reason: 'scope_mismatch',
+    });
     const sent = channel.send(command());
     await advance(1);
     await expect(sent).resolves.toMatchObject({ status: 'sent' });

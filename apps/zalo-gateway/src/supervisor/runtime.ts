@@ -17,8 +17,16 @@ export const CHILD_MODULE = fileURLToPath(
 /** What the child reads (config.ts): never the key file, the account list or other secrets. */
 const CHILD_ENV = 'NODE_ENV LOG_LEVEL REDIS_HOST REDIS_PORT REDIS_DB REDIS_PASSWORD'.split(' ');
 const REFUSED = ['REDIS_USERNAME', 'REDIS_TLS', 'REDIS_TLS_CA_FILE']; // the child refuses them too
+/**
+ * Non-secret process runtime (#118); a private CA the child needs to log in. No HTTP(S)_PROXY or
+ * NO_PROXY: Node ignores them without NODE_USE_ENV_PROXY, zca-js needs an explicit agent and a proxy
+ * URL may carry credentials. An outbound proxy for the child is a follow-up for such a deployment.
+ */
+const RUNTIME = ['PATH', 'HOME', 'TMPDIR', 'NODE_EXTRA_CA_CERTS'];
 export const childEnv = (env: Env) =>
-  Object.fromEntries([...CHILD_ENV, ...REFUSED].flatMap((k) => (env[k] ? [[k, env[k]]] : [])));
+  Object.fromEntries(
+    [...CHILD_ENV, ...REFUSED, ...RUNTIME].flatMap((k) => (env[k] ? [[k, env[k]]] : [])),
+  );
 
 /** Scope in argv (two UUIDs), credentials only in the IPC `start`; loader flags are inherited. */
 export function forkChild(env: Env): (account: GatewayAccount) => SessionChild {

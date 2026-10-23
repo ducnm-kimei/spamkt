@@ -85,14 +85,35 @@ describe('createSupervisor', () => {
       ...env,
       REDIS_HOST: 'redis',
       REDIS_PASSWORD: 'pw',
-      HOME: '/root',
       ZALO_DEV_HTTP: 'true',
+      DATABASE_URL: 'postgres://secret',
     };
     expect(childEnv(parent)).toEqual({
       NODE_ENV: 'test',
       REDIS_HOST: 'redis',
       REDIS_PASSWORD: 'pw',
     });
+  });
+
+  it('passes the non-secret runtime (PATH, HOME, TMPDIR, extra CA), never a proxy URL', () => {
+    const runtime = {
+      PATH: '/usr/bin',
+      HOME: '/home/node',
+      TMPDIR: '/tmp',
+      NODE_EXTRA_CA_CERTS: '/etc/ssl/extra.pem',
+    };
+    const proxy = 'http://user:pass@proxy:3128'; // may carry credentials
+    const child = childEnv({
+      ...env,
+      ...runtime,
+      ...{ HTTP_PROXY: proxy, HTTPS_PROXY: proxy, NO_PROXY: 'redis', NODE_USE_ENV_PROXY: '1' },
+      ...{ http_proxy: proxy, https_proxy: proxy, no_proxy: 'redis' },
+      AWS_SECRET_ACCESS_KEY: 's',
+      NODE_OPTIONS: '-r x',
+    });
+    expect(child).toEqual({ NODE_ENV: 'test', ...runtime });
+    expect(child).not.toHaveProperty('ZALO_CREDENTIALS_KEY_FILE');
+    expect(child).not.toHaveProperty('ZALO_ACCOUNTS');
   });
 
   it('builds no default that is overridden (no key file read)', () => {
