@@ -20,9 +20,9 @@ export function isLocale(value: unknown): value is Locale {
 }
 
 // Test doubles (FakeChannel) never go in this barrel; they get the `@spamkt/shared/testing` subpath.
-export * from './messaging.js';
-export * from './errors.js';
-export * from './api-contracts.js';
-export * from './permissions.js';
-export * from './queue.js';
-export * from './dev-push.js';
+export * from './messaging.ts';
+export * from './errors.ts';
+export * from './api-contracts.ts';
+export * from './permissions.ts';
+export * from './queue.ts';
+export * from './dev-push.ts';
