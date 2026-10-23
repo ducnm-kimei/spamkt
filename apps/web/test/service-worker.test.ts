@@ -1,0 +1,429 @@
+// S0-11e: the real service worker module (sw/worker.ts) runs against faked service worker globals.
+// Workbox is mocked only to record what the worker asks it to cache; no network, no push service.
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NotificationClickLike, PushEventLike, WindowClientLike } from '../sw/worker';
+
+const wb = vi.hoisted(() => ({
+  precacheAndRoute: vi.fn(),
+  cleanupOutdatedCaches: vi.fn(),
+  matchPrecache: vi.fn(),
+  registerRoute: vi.fn(),
+  clientsClaim: vi.fn(),
+}));
+vi.mock('workbox-precaching', () => ({
+  precacheAndRoute: wb.precacheAndRoute,
+  cleanupOutdatedCaches: wb.cleanupOutdatedCaches,
+  matchPrecache: wb.matchPrecache,
+}));
+vi.mock('workbox-routing', () => ({ registerRoute: wb.registerRoute }));
+vi.mock('workbox-core', () => ({ clientsClaim: wb.clientsClaim }));
+
+const ORIGIN = 'https://demo.spa.localhost';
+const ID = '0199f1c2-7a4b-7c3d-8e9f-a0b1c2d3e4f5';
+const MANIFEST = [{ url: '/offline.html', revision: 'r1' }];
+const listeners = new Map<string, (event: never) => void>();
+const scope = {
+  location: { origin: ORIGIN },
+  registration: { showNotification: vi.fn(), getNotifications: vi.fn() },
+  clients: { matchAll: vi.fn(), openWindow: vi.fn() },
+  addEventListener: (type: string, listener: (event: never) => void) => {
+    listeners.set(type, listener);
+  },
+  skipWaiting: vi.fn(),
+  __WB_MANIFEST: MANIFEST,
+};
+vi.stubGlobal('self', scope);
+const worker = await import('../sw/worker');
+
+/** The API payload builder the worker mirrors (apps/api/src/modules/push/push-payload.ts). */
+interface ApiPushPayload {
+  PUSH_PAYLOAD_VERSION: number;
+  PUSH_KINDS: readonly string[];
+  PUSH_TITLE_MAX: number;
+  PUSH_BODY_MAX: number;
+  GENERIC_PUSH_TITLE: string;
+  GENERIC_PUSH_BODY: string;
+  DIAGNOSTIC_PREVIEW: { sender: string; text: string };
+  safeText(value: unknown, max: number, fallback: string): string;
+  diagnosticPayload(privacy: boolean, id?: string): string;
+}
+// Loaded by path, not by a static import: the web image builds (and type-checks) apps/web alone.
+const api = (await import(
+  /* @vite-ignore */ fileURLToPath(
+    new URL('../../api/src/modules/push/push-payload.ts', import.meta.url),
+  )
+)) as ApiPushPayload;
+const workboxAtImport = {
+  precache: [...wb.precacheAndRoute.mock.calls],
+  routes: [...wb.registerRoute.mock.calls],
+  cleanups: wb.cleanupOutdatedCaches.mock.calls.length,
+  claims: wb.clientsClaim.mock.calls.length,
+};
+
+const shown = () =>
+  scope.registration.showNotification.mock.calls as [string, NotificationOptions][];
+
+function push(data: PushEventLike['data']) {
+  const waits: Promise<unknown>[] = [];
+  const event: PushEventLike = { data, waitUntil: (promise) => void waits.push(promise) };
+  (listeners.get('push') as (event: PushEventLike) => void)(event);
+  return waits;
+}
+const json = (value: unknown) => ({ json: () => value });
+const text = (body: string) => ({ json: () => JSON.parse(body) as unknown });
+/** The last notification the worker showed. */
+function lastShown() {
+  const call = shown().at(-1);
+  if (!call) throw new Error('no notification shown');
+  return { title: call[0], options: call[1] };
+}
+
+async function click(data: unknown) {
+  const close = vi.fn();
+  const waits: Promise<unknown>[] = [];
+  const event: NotificationClickLike = {
+    notification: { data, close },
+    waitUntil: (promise) => void waits.push(promise),
+  };
+  (listeners.get('notificationclick') as (event: NotificationClickLike) => void)(event);
+  expect(waits).toHaveLength(1);
+  await Promise.all(waits);
+  return close;
+}
+
+function windowClient(url: string) {
+  const client: WindowClientLike & {
+    focus: ReturnType<typeof vi.fn>;
+    navigate: ReturnType<typeof vi.fn>;
+  } = {
+    url,
+    focus: vi.fn(async () => client),
+    navigate: vi.fn(async (to: string) => ({ ...client, url: to })),
+  };
+  return client;
+}
+
+beforeEach(() => {
+  scope.registration.showNotification.mockReset().mockResolvedValue(undefined);
+  scope.registration.getNotifications.mockReset();
+  scope.clients.matchAll.mockReset().mockResolvedValue([]);
+  scope.clients.openWindow.mockReset().mockResolvedValue(null);
+});
+afterEach(() => {
+  expect(scope.registration.getNotifications).not.toHaveBeenCalled();
+  expect(scope.skipWaiting).not.toHaveBeenCalled();
+});
+
+describe('caching and lifecycle', () => {
+  it('precaches only the build manifest, with exact URLs, and cleans obsolete precaches', () => {
+    expect(workboxAtImport.precache).toEqual([[MANIFEST, { cleanURLs: false }]]);
+    expect(workboxAtImport.cleanups).toBe(1);
+    expect(workboxAtImport.claims).toBe(1);
+  });
+
+  it('never calls skipWaiting: an update waits until no window uses the old worker', () => {
+    const source = readFileSync(new URL('../sw/worker.ts', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/skipWaiting\(/);
+    expect(listeners.has('install')).toBe(false);
+  });
+
+  it('has one runtime route, for navigations only: API, RSC, static and HMR requests pass through', () => {
+    expect(workboxAtImport.routes).toHaveLength(1);
+    const [match] = workboxAtImport.routes[0] as [
+      (options: { request: Partial<Request> }) => boolean,
+    ];
+    expect(match({ request: { mode: 'navigate', url: `${ORIGIN}/chat/1` } })).toBe(true);
+    for (const [mode, path] of [
+      ['cors', '/api/customers'],
+      ['same-origin', '/api/dev/push/subscribe'],
+      ['cors', '/chat/1?_rsc=abc'],
+      ['no-cors', '/_next/static/chunks/a.js'],
+      ['cors', '/_next/webpack-hmr'],
+    ] as const) {
+      expect(match({ request: { mode, url: `${ORIGIN}${path}` } })).toBe(false);
+    }
+  });
+
+  describe('a navigation', () => {
+    const handler = () =>
+      (workboxAtImport.routes[0] as unknown[])[1] as (options: {
+        request: Request;
+      }) => Promise<Response>;
+    const request = { mode: 'navigate', url: `${ORIGIN}/chat/123` } as unknown as Request;
+    const caches = { open: vi.fn(), match: vi.fn() };
+    beforeEach(() => {
+      vi.stubGlobal('caches', caches);
+      wb.matchPrecache.mockReset();
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.stubGlobal('self', scope);
+      expect(caches.open).not.toHaveBeenCalled(); // nothing personalised is ever stored
+    });
+
+    it('goes to the network and returns its response untouched (no HTML is cached)', async () => {
+      const network = new Response('<html>chat</html>', { status: 200 });
+      const fetch = vi.fn().mockResolvedValue(network);
+      vi.stubGlobal('fetch', fetch);
+      await expect(handler()({ request })).resolves.toBe(network);
+      expect(fetch).toHaveBeenCalledWith(request);
+      expect(wb.matchPrecache).not.toHaveBeenCalled();
+    });
+
+    it('offline: answers the ORIGINAL request with the cached offline.html body, not a redirect', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+      const offline = new Response('<h1>Bạn đang ngoại tuyến</h1>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+      wb.matchPrecache.mockResolvedValue(offline);
+      const response = await handler()({ request });
+      expect(wb.matchPrecache).toHaveBeenCalledWith('/offline.html');
+      // Served for /chat/123 itself, so the page's "Thử lại" (href="") reloads /chat/123.
+      expect(response).toBe(offline);
+      expect(response.status).toBe(200);
+      expect(response.redirected).toBe(false);
+      expect(response.headers.get('location')).toBeNull();
+    });
+
+    it('offline with no precached shell: a network error, never another page', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+      wb.matchPrecache.mockResolvedValue(undefined);
+      const response = await handler()({ request });
+      expect(response.type).toBe('error');
+    });
+  });
+});
+
+describe('push', () => {
+  const valid = { v: 1, kind: 'diagnostic', id: ID, title: 'Chị Lan', body: 'Em đặt lịch 15h' };
+
+  it('shows the cleaned text of a valid payload, waiting on showNotification', () => {
+    const pending = Promise.resolve();
+    scope.registration.showNotification.mockReturnValue(pending);
+    const waits = push(json(valid));
+    expect(waits).toEqual([pending]);
+    expect(lastShown()).toEqual({
+      title: 'Chị Lan',
+      options: {
+        body: 'Em đặt lịch 15h',
+        icon: '/icons/icon-192.png',
+        lang: 'vi',
+        tag: `diagnostic:${ID}`,
+        data: { kind: 'diagnostic', id: ID },
+      },
+    });
+  });
+
+  it('copies only the revalidated kind and id into notification data, never a URL', () => {
+    push(
+      json({
+        ...valid,
+        id: ID.toUpperCase(),
+        url: 'https://evil.example/login',
+        data: { url: 'https://evil.example' },
+        target: '//evil.example',
+      }),
+    );
+    expect(lastShown().options.data).toEqual({ kind: 'diagnostic', id: ID });
+    expect(JSON.stringify(lastShown())).not.toContain('evil');
+  });
+
+  it.each([
+    ['no data', null],
+    ['malformed JSON', text('{"v":1,')],
+    ['JSON null', text('null')],
+    ['a JSON string', text('"hello"')],
+    ['an array', json([valid])],
+    ['an unknown kind', json({ ...valid, kind: 'chat' })],
+    ['a kind that is not a string', json({ ...valid, kind: ['diagnostic'] })],
+    ['an unknown version', json({ ...valid, v: 2 })],
+    ['no version', json({ ...valid, v: undefined })],
+    ['a malformed id', json({ ...valid, id: `${ID}x` })],
+    ['an id that is a URL', json({ ...valid, id: 'https://evil.example' })],
+    ['a numeric id', json({ ...valid, id: 42 })],
+  ])('falls back to generic copy and no data for %s', (_case, data) => {
+    const waits = push(data);
+    expect(waits).toHaveLength(1);
+    expect(lastShown()).toEqual({
+      title: worker.GENERIC_PUSH_TITLE,
+      options: { body: worker.GENERIC_PUSH_BODY, icon: '/icons/icon-192.png', lang: 'vi' },
+    });
+  });
+
+  it.each([
+    ['null', null],
+    ['an object', { text: 'x' }],
+    ['a number', 7],
+    ['an array', ['Chị Lan']],
+    ['empty', ''],
+    ['whitespace only', ' \n\t  '],
+    ['format characters only', '​‮﻿'],
+  ])('uses generic text when title and body are %s', (_case, value) => {
+    push(json({ ...valid, title: value, body: value }));
+    expect(lastShown().title).toBe(worker.GENERIC_PUSH_TITLE);
+    expect(lastShown().options.body).toBe(worker.GENERIC_PUSH_BODY);
+    expect(lastShown().options.data).toEqual({ kind: 'diagnostic', id: ID });
+  });
+
+  it('collapses whitespace and controls (no fake second line) and bounds the length', () => {
+    push(json({ ...valid, title: '  Chị\n\nLan\t\u0007 ', body: 'x'.repeat(500) }));
+    expect(lastShown().title).toBe('Chị Lan');
+    const body = lastShown().options.body ?? '';
+    expect(Array.from(body)).toHaveLength(worker.PUSH_BODY_MAX);
+    expect(body.endsWith('…')).toBe(true);
+  });
+
+  it('privacy payload from the API: nothing but the generic copy reaches the lock screen', () => {
+    push(text(api.diagnosticPayload(true, ID)));
+    const notice = JSON.stringify(lastShown());
+    expect(lastShown().title).toBe(worker.GENERIC_PUSH_TITLE);
+    expect(lastShown().options.body).toBe(worker.GENERIC_PUSH_BODY);
+    expect(notice).not.toContain(api.DIAGNOSTIC_PREVIEW.sender);
+    expect(notice).not.toContain(api.DIAGNOSTIC_PREVIEW.text);
+  });
+
+  it('non-private payload from the API: shows its bounded preview', () => {
+    push(text(api.diagnosticPayload(false, ID)));
+    expect(lastShown().title).toBe(api.DIAGNOSTIC_PREVIEW.sender);
+    expect(lastShown().options.body).toBe(api.DIAGNOSTIC_PREVIEW.text);
+  });
+
+  it('never groups through getNotifications (WSM REPORT §2.1)', () => {
+    const source = readFileSync(new URL('../sw/worker.ts', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/\.getNotifications\s*\(/);
+    push(json(valid));
+    push(json(valid));
+    expect(shown()).toHaveLength(2);
+  });
+});
+
+describe('safeText (same rules and limits as the API)', () => {
+  it('mirrors the API constants', () => {
+    expect(worker.PUSH_PAYLOAD_VERSION).toBe(api.PUSH_PAYLOAD_VERSION);
+    expect(worker.PUSH_KINDS).toEqual(api.PUSH_KINDS);
+    expect(worker.PUSH_TITLE_MAX).toBe(api.PUSH_TITLE_MAX);
+    expect(worker.PUSH_BODY_MAX).toBe(api.PUSH_BODY_MAX);
+    expect(worker.GENERIC_PUSH_TITLE).toBe(api.GENERIC_PUSH_TITLE);
+    expect(worker.GENERIC_PUSH_BODY).toBe(api.GENERIC_PUSH_BODY);
+  });
+
+  it.each([
+    undefined,
+    null,
+    12,
+    true,
+    {},
+    ['a'],
+    '',
+    '   ',
+    'Chị Lan',
+    'a\r\nb c\td',
+    '‮evil‬ name',
+    'zero​width﻿',
+    'family 👨‍👩‍👧 and flag 🇻🇳',
+    'Tiéng Viẹt', // decomposed: NFC
+    'x'.repeat(200),
+    '👨‍👩‍👧'.repeat(100),
+    `${'ạ'.repeat(79)}  tail`,
+  ])('agrees with the API for %j', (value) => {
+    for (const max of [api.PUSH_TITLE_MAX, api.PUSH_BODY_MAX, 5]) {
+      expect(worker.safeText(value, max, 'fallback')).toBe(api.safeText(value, max, 'fallback'));
+    }
+  });
+
+  it('never splits an emoji when cutting', () => {
+    const cut = worker.safeText('👨‍👩‍👧'.repeat(10), 4, 'f');
+    expect(cut).toBe('👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧…');
+  });
+});
+
+describe('notificationclick', () => {
+  const diagnostic = `${ORIGIN}/push-check?id=${ID}`;
+  const fallback = `${ORIGIN}/`;
+  const hostile = [
+    'https://evil.example/login',
+    '//evil.example/login',
+    'javascript:alert(1)',
+    '/\\evil.example',
+    'data:text/html,<script>alert(1)</script>',
+  ];
+  const cases: [string, unknown, string][] = [
+    ['a valid diagnostic id', { kind: 'diagnostic', id: ID }, diagnostic],
+    ['an upper-case id', { kind: 'diagnostic', id: ID.toUpperCase() }, diagnostic],
+    ...hostile.flatMap((url): [string, unknown, string][] => [
+      [
+        `a URL beside a valid id (${url})`,
+        { kind: 'diagnostic', id: ID, url, href: url },
+        diagnostic,
+      ],
+      [`a URL as the id (${url})`, { kind: 'diagnostic', id: url }, fallback],
+      [`a URL as data (${url})`, url, fallback],
+    ]),
+    ['an id with a path appended', { kind: 'diagnostic', id: `${ID}/../../x` }, fallback],
+    ['an unknown kind', { kind: 'chat', id: ID }, fallback],
+    ['no data', null, fallback],
+    ['a number', 42, fallback],
+  ];
+
+  it.each(cases)('openWindow branch, %s', async (_case, data, expected) => {
+    const close = await click(data);
+    expect(close).toHaveBeenCalledOnce();
+    expect(scope.clients.matchAll).toHaveBeenCalledWith({
+      type: 'window',
+      includeUncontrolled: true,
+    });
+    expect(scope.clients.openWindow.mock.calls).toEqual([[expected]]);
+    expect(new URL(expected).origin).toBe(ORIGIN);
+  });
+
+  it.each(cases)('existing-window branch, %s', async (_case, data, expected) => {
+    const open = windowClient(`${ORIGIN}/chat/1`);
+    scope.clients.matchAll.mockResolvedValue([open]);
+    await click(data);
+    expect(open.navigate.mock.calls).toEqual([[expected]]);
+    expect(open.focus).toHaveBeenCalledOnce();
+    expect(scope.clients.openWindow).not.toHaveBeenCalled();
+  });
+
+  it('flows from a hostile push to a locally built target', async () => {
+    push(json({ v: 1, kind: 'diagnostic', id: ID, url: 'https://evil.example' }));
+    await click(lastShown().options.data);
+    expect(scope.clients.openWindow.mock.calls).toEqual([[diagnostic]]);
+  });
+
+  it('opens a window when the existing one cannot be navigated (uncontrolled)', async () => {
+    const open = windowClient(`${ORIGIN}/`);
+    open.navigate.mockRejectedValue(new TypeError('not controlled'));
+    scope.clients.matchAll.mockResolvedValue([open]);
+    await click({ kind: 'diagnostic', id: ID });
+    expect(scope.clients.openWindow.mock.calls).toEqual([[diagnostic]]);
+  });
+
+  it('opens a window when navigate() resolves null', async () => {
+    const open = windowClient(`${ORIGIN}/`);
+    open.navigate.mockResolvedValue(null);
+    scope.clients.matchAll.mockResolvedValue([open]);
+    await click(null);
+    expect(scope.clients.openWindow.mock.calls).toEqual([[fallback]]);
+  });
+
+  it('never navigates a window of another origin', async () => {
+    const foreign = windowClient('https://evil.example/');
+    scope.clients.matchAll.mockResolvedValue([foreign, windowClient('not a url')]);
+    await click({ kind: 'diagnostic', id: ID });
+    expect(foreign.navigate).not.toHaveBeenCalled();
+    expect(scope.clients.openWindow.mock.calls).toEqual([[diagnostic]]);
+  });
+
+  it('keeps the navigation when focus() is refused', async () => {
+    const open = windowClient(`${ORIGIN}/`);
+    open.focus.mockRejectedValue(new Error('no activation'));
+    scope.clients.matchAll.mockResolvedValue([open]);
+    await click(null);
+    expect(open.navigate).toHaveBeenCalledOnce();
+    expect(scope.clients.openWindow).not.toHaveBeenCalled();
+  });
+});

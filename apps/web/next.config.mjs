@@ -1,6 +1,8 @@
 import { globSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PHASE_DEVELOPMENT_SERVER } from 'next/constants.js';
+import { SW_PUBLIC_PATH, SW_URL, buildServiceWorker } from './tooling/build-sw.mjs';
 
 // Repository root: npm workspaces hoist dependencies there, so standalone output must trace files
 // from the root, not from apps/web. The server then lands at .next/standalone/apps/web/server.js.
@@ -38,6 +40,31 @@ const nextConfig = {
   // No allowedDevOrigins: `next dev` already allows '**.localhost' (any depth), which covers the
   // tenant hosts <tenant>.spa.localhost for /_next/* and HMR.
   poweredByHeader: false,
+  // The service worker keeps a stable URL at the root (scope /) while the generated file lives in
+  // the ignored public/dist/ (tooling/build-sw.mjs).
+  rewrites: async () => ({
+    beforeFiles: [{ source: SW_URL, destination: SW_PUBLIC_PATH }],
+  }),
+  // Revalidated on every update check (the registration also sets updateViaCache: 'none'), so a
+  // deploy reaches installed apps; same-origin script only.
+  headers: async () => [
+    {
+      source: SW_URL,
+      headers: [
+        { key: 'Cache-Control', value: 'no-cache, max-age=0, must-revalidate' },
+        { key: 'Content-Type', value: 'text/javascript; charset=utf-8' },
+        { key: 'Content-Security-Policy', value: "default-src 'self'" },
+      ],
+    },
+  ],
 };
 
-export default nextConfig;
+/**
+ * `next dev` first writes a development worker (public shell only); `next build` leaves it to the
+ * `build` script, which needs .next/static.
+ * @param {string} phase
+ */
+export default async function config(phase) {
+  if (phase === PHASE_DEVELOPMENT_SERVER) await buildServiceWorker({ mode: 'development' });
+  return nextConfig;
+}

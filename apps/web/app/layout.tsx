@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import messages from '../messages/vi.json';
 import './globals.css';
 import { brandColors } from '../lib/generated/brand-colors';
+import { PwaRegistration } from '../lib/pwa-registration';
 
 // app/manifest.ts is linked automatically. iOS reads the home-screen name and icon from these
 // tags, not from the manifest, and only an installed (standalone) PWA may receive Web Push there.
@@ -32,7 +33,10 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <html lang="vi">
-      <body className="min-h-dvh bg-surface font-sans text-ink antialiased">{children}</body>
+      <body className="min-h-dvh bg-surface font-sans text-ink antialiased">
+        {children}
+        <PwaRegistration />
+      </body>
     </html>
   );
 }
