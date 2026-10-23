@@ -28,7 +28,8 @@ export type QuotaAccount = z.input<typeof argSchema>; // a config GatewayAccount
 type Scope = z.infer<typeof scopeSchema>;
 
 /** Why an account must not be restarted automatically, even after a supervisor restart. */
-export const terminalReasonSchema = z.enum(['taken_over', 'qr_declined', 'blocked']);
+const REASONS = ['taken_over', 'qr_declined', 'unknown_terminal', 'blocked'] as const;
+export const terminalReasonSchema = z.enum(REASONS);
 export type TerminalReason = z.infer<typeof terminalReasonSchema>;
 const terminalSchema = z.strictObject({ reason: terminalReasonSchema, at: z.int().nonnegative() });
 export type TerminalMarker = z.infer<typeof terminalSchema>;
@@ -53,6 +54,7 @@ export type QuotaStoreCode =
 
 /** Codes of a failed attempt, not of a stored state: retry later, never block the account. */
 const RETRYABLE: ReadonlySet<QuotaStoreCode> = new Set(['QUOTA_STATE_IO', 'QUOTA_CLOCK_FAILED']);
+export const isRetryable = (e: unknown) => e instanceof QuotaStoreError && RETRYABLE.has(e.code);
 
 export class QuotaStoreError extends Error {
   override readonly name = 'QuotaStoreError';
@@ -63,8 +65,6 @@ export class QuotaStoreError extends Error {
     this.code = code;
   }
 }
-
-export const isRetryable = (e: unknown) => e instanceof QuotaStoreError && RETRYABLE.has(e.code);
 
 /**
  * The snapshot for the `start` message (null: never initialized) and the terminal marker (non-null:

@@ -145,6 +145,11 @@ const started = async (s: Setup) => {
   await flush();
   return { a: s.childOf(A.channelAccountId)[0]!, b: s.childOf(B.channelAccountId)[0]! };
 };
+const status = (child: FakeChild, scope: typeof A, state: string, reason: string) => {
+  const at = new Date(START).toISOString();
+  const s = { ...scope, state, reason, closeCode: null, lastProbeAt: null, at };
+  child.emit('message', { type: 'status', ...scope, status: s });
+};
 const quotaRequest = (requestId: string, at: number, scope = A) => ({
   type: 'quota_request',
   ...scope,
@@ -245,15 +250,76 @@ describe('Supervisor', () => {
     );
   });
 
-  it('a terminal exit without a takeover is a declined or expired QR; blocked is not restarted', async () => {
+  it('exit 64 and 78 by the reason the child reported; unknown ones stay conservative', async () => {
     const { a, b } = await started(s);
-    a.exit(CHILD_EXIT.terminal);
-    b.exit(CHILD_EXIT.blocked);
+    a.exit(CHILD_EXIT.terminal); // no reason seen
+    b.exit(CHILD_EXIT.blocked); // a configuration fault (no scope reason)
     await s.advance(60 * 60_000);
     expect(s.children).toEqual([a, b]);
-    expect(s.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[0], 'qr_declined');
-    expect(s.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[1], 'blocked');
+    expect(s.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[0], 'unknown_terminal');
+    expect(s.quota.markTerminal).toHaveBeenCalledTimes(1); // 78 without a scope reason: memory only
     expect(s.supervisor.state(B.channelAccountId)).toBe('blocked');
+
+    const t = setup();
+    const { a: ta, b: tb } = await started(t);
+    status(ta, A, 'disconnected', 'qr_declined');
+    ta.exit(CHILD_EXIT.terminal);
+    status(tb, B, 'blocked', 'scope_mismatch');
+    tb.exit(CHILD_EXIT.blocked);
+    await t.advance(60 * 60_000);
+    expect(t.children).toEqual([ta, tb]);
+    expect(t.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[0], 'qr_declined');
+    expect(t.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[1], 'blocked');
+  });
+
+  it('a config exit 78 blocks in memory only; a reboot starts it again', async () => {
+    const { b } = await started(s);
+    status(b, B, 'blocked', 'config_invalid');
+    b.exit(CHILD_EXIT.blocked);
+    await s.advance(60 * 60_000);
+    expect(s.supervisor.state(B.channelAccountId)).toBe('blocked');
+    expect(s.quota.markTerminal).not.toHaveBeenCalled();
+  });
+
+  it('transient prepare and fork failures retry without using the crash budget', async () => {
+    s.quota.load.mockResolvedValue({ ok: false, code: 'QUOTA_STATE_IO', retryable: true } as never);
+    s.supervisor.start();
+    await s.advance(3 * 60 * 60_000); // dozens of attempts, many within an hour
+    expect(s.quota.load.mock.calls.length).toBeGreaterThan(2 * MAX_RESTARTS_PER_HOUR);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('waiting');
+    expect(s.quota.markTerminal).not.toHaveBeenCalled();
+    s.quota.load.mockResolvedValue({ ok: true, snapshot: null, terminal: null } as never);
+    s.fork.mockImplementation(() => {
+      throw new Error('EAGAIN');
+    });
+    await s.advance(3 * 60 * 60_000);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('waiting');
+    expect(s.quota.markTerminal).not.toHaveBeenCalled();
+  });
+
+  it('a write that fails never blocks the queue; stop() still resolves', async () => {
+    const { a, b } = await started(s);
+    s.quota.reserve.mockRejectedValueOnce(new Error('boom'));
+    a.emit('message', quotaRequest(REQ_1, s.wall()));
+    a.emit('message', { type: 'credentials', ...A, credentials: CREDS });
+    await flush();
+    expect(s.credentials.save).toHaveBeenCalledWith(ACCOUNTS[0], CREDS);
+    const stopped = s.supervisor.stop();
+    a.exit(CHILD_EXIT.stopped);
+    b.exit(CHILD_EXIT.stopped);
+    await expect(stopped).resolves.toBeUndefined();
+  });
+
+  it('a cross-account message after the end still blocks: restart cancelled, persisted', async () => {
+    const { a } = await started(s);
+    a.exit(CHILD_EXIT.restart);
+    await flush();
+    expect(s.supervisor.state(A.channelAccountId)).toBe('waiting');
+    a.emit('message', quotaRequest(REQ_1, s.wall(), B)); // late, before the next child
+    await s.advance(60 * 60_000);
+    expect(s.childOf(A.channelAccountId)).toEqual([a]);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('blocked');
+    expect(s.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[0], 'blocked');
   });
 
   it('starts nothing for a stored terminal marker or a bad state; retries transient IO', async () => {
@@ -419,7 +485,9 @@ describe('Supervisor', () => {
     a.emit('message', { type: 'credentials', ...A, credentials: { ...CREDS, imei: 'imei-2' } });
     await flush();
     expect(s.credentials.save.mock.calls.map(([, c]) => c.imei)).toEqual(['imei-1', 'imei-2']);
-    expect(s.logs().map((l) => [l.msg, l.code])).toEqual(
+    expect(
+      s.logs().map((l) => [l.msg, l.code ?? (l.err as { code?: string } | undefined)?.code]),
+    ).toEqual(
       expect.arrayContaining([
         ['session.credentials_rejected', 'CREDENTIALS_KEY_MISSING'],
         ['session.credentials_saved', undefined],

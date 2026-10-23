@@ -11,7 +11,7 @@ import { GatewayConfigError } from '../config.js';
 import { createGatewayLogger } from '../logger.js';
 import type { SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
-import { CHILD_MODULE, createSupervisor } from './runtime.js';
+import { CHILD_MODULE, childEnv, createSupervisor } from './runtime.js';
 import type { SessionChild } from './supervisor.js';
 
 const A = {
@@ -80,6 +80,21 @@ describe('createSupervisor', () => {
     );
   });
 
+  it('gives the child only what it reads: never the key file or the account list', () => {
+    const parent = {
+      ...env,
+      REDIS_HOST: 'redis',
+      REDIS_PASSWORD: 'pw',
+      HOME: '/root',
+      ZALO_DEV_HTTP: 'true',
+    };
+    expect(childEnv(parent)).toEqual({
+      NODE_ENV: 'test',
+      REDIS_HOST: 'redis',
+      REDIS_PASSWORD: 'pw',
+    });
+  });
+
   it('builds no default that is overridden (no key file read)', () => {
     const badKey = { ...env, ZALO_CREDENTIALS_KEY_FILE: join(dir, 'missing-key') };
     const credentials = { load: async () => null, save: async () => undefined };
@@ -114,10 +129,10 @@ describe('createSupervisor', () => {
     expect(start).toMatchObject({ type: 'start', credentials: CREDS });
     expect(start.type === 'start' && start.quota?.sends).toHaveLength(1);
 
-    second.children[0]!.exit(CHILD_EXIT.terminal); // QR declined: stays down across restarts
+    second.children[0]!.exit(CHILD_EXIT.terminal); // no reason reported: unknown_terminal, stays down
     await second.supervisor.stop(); // no polling: the marker is stored once it resolves
     const state = join(dir, 'data', 'quota', `${A.channelAccountId}.json`);
-    expect(readFileSync(state, 'utf8')).toContain('"reason":"qr_declined"');
+    expect(readFileSync(state, 'utf8')).toContain('"reason":"unknown_terminal"');
     expect(second.supervisor.state(A.channelAccountId)).toBe('terminal');
     const third = boot();
     await until(() => third.supervisor.state(A.channelAccountId) === 'terminal');
