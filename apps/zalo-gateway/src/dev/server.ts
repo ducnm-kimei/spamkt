@@ -1,5 +1,5 @@
-// Development-only JSON server (S0-10 dev QR page; the page itself is S0-10i2): account status, the
-// current login QR and test sends; refused unless NODE_ENV=development and ZALO_DEV_HTTP=true
+// Development-only server of the S0-10 dev QR page (dev/page.ts, static) and its JSON API: account
+// status, the current login QR and test sends; refused unless NODE_ENV=development and ZALO_DEV_HTTP=true
 // (product connect/re-scan stays owner-only, invariant 3). Sends go only through the supervisor to
 // the child's per-account queue (invariant 6). A session needs the token written at start to
 // <dataDir>/DEV_TOKEN_FILE (0600: Compose-network clients can forge any header); Host and Origin
@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { type GatewayAccount, type GatewayConfig, parseJson, scopeId } from '../config.js';
 import { GATEWAY_LOG, type GatewayLogger } from '../logger.js';
 import type { Supervisor } from '../supervisor/supervisor.js';
+import { PAGE_HEADERS, type PageAsset, PAGES } from './page.js';
 import { type DevFs, fingerprint, fingerprintKey, readOptional, writeDurable } from './store.js';
 
 export const MAX_BODY_BYTES = 32 * 1024; // 4000 code points of text, JSON-escaped, with room
@@ -39,6 +40,7 @@ export class DevServerError extends Error {
     super(`The development server cannot start: ${code}`);
   }
 }
+type Handler = (req: IncomingMessage, res: ServerResponse, path: string[]) => unknown;
 class HttpError extends Error {
   constructor(
     readonly status: number,
@@ -225,49 +227,69 @@ export async function startDevServer(deps: DevServerDeps) {
       throw new HttpError(403, 'ORIGIN_REJECTED');
     }
     const path = new URL(req.url ?? '/', 'http://localhost').pathname.split('/').slice(1);
-    const at = (method: string, ...parts: string[]) =>
-      req.method === method &&
-      path.length === parts.length &&
-      parts.every((p, i) => p === '*' || p === path[i]);
+    const found = routes.find(
+      ([method, parts]) =>
+        req.method === method &&
+        path.length === parts.length &&
+        parts.every((p, i) => p === '*' || p === path[i]),
+    );
+    if (!found) throw new HttpError(404, 'NOT_FOUND');
+    const [, , needsSession, handler] = found;
+    if (needsSession) session(req);
+    return handler(req, res, path);
+  };
 
-    if (at('POST', 'api', 'session')) {
-      const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
-      if (bearer === undefined || !same(bearer, access)) throw new HttpError(401, 'TOKEN_INVALID');
-      const [sid, csrf] = [token(), token()];
-      for (const [sid, { at }] of sessions) if (now() - at >= SESSION_TTL_MS) sessions.delete(sid);
-      if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value!);
-      sessions.set(sid, { csrf, at: now() });
-      const maxAge = SESSION_TTL_MS / 1000;
-      const cookie = `${COOKIE}=${sid}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=${maxAge}`;
-      res.setHeader('set-cookie', cookie);
-      return { csrfToken: csrf };
-    }
-    if (!at('GET', 'api', 'accounts') && !at('GET', 'api', 'accounts', '*', 'qr')) {
-      if (!at('POST', 'api', 'accounts', '*', 'send')) throw new HttpError(404, 'NOT_FOUND');
-    }
-    session(req);
-    if (path.length === 2) {
-      const list = [...accounts.values()].map(({ tenantId, channelAccountId }) => {
-        const view = supervisor.view(channelAccountId);
-        const { state = 'idle', session: s = null, qr = null } = view ?? {};
-        return {
-          ...{ tenantId, channelAccountId, state, session: s?.state ?? null },
-          ...{ reason: s?.reason ?? null, qrExpiresAt: qr?.expiresAt ?? null },
-        };
-      });
-      return { accounts: list };
-    }
-    const found = account(path[2] ?? '');
-    if (req.method === 'POST') return send(found, req);
-    const qr = supervisor.view(found.channelAccountId)?.qr;
+  const openSession: Handler = (req, res) => {
+    const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+    if (bearer === undefined || !same(bearer, access)) throw new HttpError(401, 'TOKEN_INVALID');
+    const [sid, csrf] = [token(), token()];
+    for (const [sid, { at }] of sessions) if (now() - at >= SESSION_TTL_MS) sessions.delete(sid);
+    if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value!);
+    sessions.set(sid, { csrf, at: now() });
+    const maxAge = SESSION_TTL_MS / 1000;
+    const cookie = `${COOKIE}=${sid}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=${maxAge}`;
+    res.setHeader('set-cookie', cookie);
+    return { csrfToken: csrf };
+  };
+  const list: Handler = () => ({
+    accounts: [...accounts.values()].map(({ tenantId, channelAccountId }) => {
+      const {
+        state = 'idle',
+        session: s = null,
+        qr = null,
+      } = supervisor.view(channelAccountId) ?? {};
+      return {
+        ...{ tenantId, channelAccountId, state, session: s?.state ?? null },
+        ...{ reason: s?.reason ?? null, qrExpiresAt: qr?.expiresAt ?? null },
+      };
+    }),
+  });
+  const qr: Handler = (_req, _res, path) => {
+    const qr = supervisor.view(account(path[2] ?? '').channelAccountId)?.qr;
     if (!qr) throw new HttpError(404, 'QR_NOT_AVAILABLE');
     return { image: qr.image, expiresAt: qr.expiresAt };
   };
+  /** A static file writes its own response; handle() then writes nothing (headersSent). */
+  const page =
+    ({ type, body }: PageAsset): Handler =>
+    (_req, res) =>
+      void res.writeHead(200, { 'content-type': type }).end(body);
+  /** [method, path parts ('*': any one part), needs a session, handler]. */
+  const routes: [string, string[], boolean, Handler][] = [
+    ['GET', [''], false, page(PAGES.html)],
+    ['GET', ['app.js'], false, page(PAGES.js)],
+    ['GET', ['app.css'], false, page(PAGES.css)],
+    ['POST', ['api', 'session'], false, openSession],
+    ['GET', ['api', 'accounts'], true, list],
+    ['GET', ['api', 'accounts', '*', 'qr'], true, qr],
+    ['POST', ['api', 'accounts', '*', 'send'], true, (req, _res, p) => send(account(p[2]!), req)],
+  ];
 
   const handle = (req: IncomingMessage, res: ServerResponse) => {
     res.setHeader('cache-control', 'no-store');
     res.setHeader('content-type', 'application/json; charset=utf-8');
     res.setHeader('x-content-type-options', 'nosniff');
+    for (const [name, value] of Object.entries(PAGE_HEADERS)) res.setHeader(name, value);
     void route(req, res)
       .then(
         (body) => [200, body] as const,
