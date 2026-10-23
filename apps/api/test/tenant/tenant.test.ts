@@ -9,22 +9,16 @@ import { connect, type AddressInfo } from 'node:net';
 import 'reflect-metadata';
 import { Controller, Get, Logger, Module, Req } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { eq } from 'drizzle-orm';
 import type { Request } from 'express';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLogger, LOG } from '@spamkt/logger';
 import { createApp, main } from '../../src/app.module.js';
-import { tenants } from '../../src/db/schema/index.js';
 import { type Env, loadApiConfig } from '../../src/platform/config/config.module.js';
-import {
-  closeDatabase,
-  DbAccessError,
-  openDatabase,
-  withTenant,
-} from '../../src/platform/db/index.js';
+import { closeDatabase, DbAccessError, openDatabase } from '../../src/platform/db/index.js';
 import { READINESS_TIMEOUT_MS } from '../../src/platform/health/health.module.js';
 import { PENDING_MAX } from '../../src/platform/tenant/host.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 import {
   ConfiguredTenantResolver,
   DEBUG_TENANT_HEADER,
@@ -135,13 +129,8 @@ function rawStatus(port: number, head: string): Promise<number> {
   });
 }
 
-const created: string[] = [];
-async function createTenant(): Promise<string> {
-  const id = uuidv7();
-  created.push(id);
-  await withTenant(id, (tx) => tx.insert(tenants).values({ id, tenantId: id, name: 'Spa Test' }));
-  return id;
-}
+// Fresh retained tenants, created as spa_platform (test/support/tenant-fixture.ts, S1-03d).
+const createTenant = () => createTestTenant('Spa Test');
 
 let app: NestExpressApplication | undefined;
 let lines: string[] = [];
@@ -174,10 +163,6 @@ afterEach(async () => {
 });
 
 afterAll(async () => {
-  openDatabase();
-  for (const id of created) {
-    await withTenant(id, (tx) => tx.delete(tenants).where(eq(tenants.id, id)));
-  }
   await closeDatabase();
 });
 

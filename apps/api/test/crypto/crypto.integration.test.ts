@@ -1,16 +1,14 @@
 // CryptoService (S0-06c) against the Compose Postgres as spa_app. Every call runs inside the
-// caller's withTenant transaction; fixtures are created through withTenant (cleanup: see afterEach).
+// caller's withTenant transaction; tenants are created as spa_platform (test/support/tenant-fixture.ts,
+// S1-03d) and every key operation runs through withTenant as spa_app.
 // Covers: round trips, rotation keeping old ciphertext readable, exact-version decryption, wrong
 // master key / DEK, tenant-swapped envelopes, blind indexes, concurrent first use and rotation,
 // rollback and the absence of any process-local key cache.
-//
-// Interim (owner decision on #23/#24): spa_app may still INSERT/DELETE tenants; S0-09 changes that.
 import { randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { branches, tenants } from '../../src/db/schema/index.js';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { loadApiConfig } from '../../src/platform/config/config.module.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { CryptoError, MAX_PLAINTEXT_BYTES, open } from '../../src/platform/crypto/envelope.js';
@@ -22,6 +20,7 @@ import {
 } from '../../src/platform/crypto/tenant-key.repository.js';
 import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
 import { failureOf } from '../support/db.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 const SENTINEL = 'SENTINEL-cookie-zalo-0987654321';
 /** Where the test ciphertext is "stored" (AAD binding, envelope.ts convention). */
@@ -43,15 +42,7 @@ function providerWith(keyText: string, version = 1): ConfigKeyProvider {
 const MASTER_TEXT = 'test-only-master-key-s0-06c-0001';
 const service = new CryptoService(providerWith(MASTER_TEXT), repo);
 
-const created: string[] = [];
-async function createTenant(): Promise<string> {
-  const id = uuidv7();
-  created.push(id);
-  await withTenant(id, async (tx) => {
-    await tx.insert(tenants).values({ id, tenantId: id, name: `crypto ${id}` });
-  });
-  return id;
-}
+const createTenant = () => createTestTenant('crypto');
 
 const versionsOf = (id: string) =>
   withTenant(id, async (tx) => (await repo.listVersions(tx, id)).map((k) => k.keyVersion));
@@ -77,23 +68,10 @@ async function expectCode(run: () => Promise<unknown>, type: unknown, code: stri
   expect(text).not.toContain(MASTER_TEXT);
 }
 
-// Leftover rows: spa_app has no DELETE on tenant_encryption_keys (owner decision 20/10 on #39) and
-// tests have no migrator credentials, so a tenant that got a key stays in the test database with
-// its keys; only branches and tenants without keys are removed. RLS hides them from every other
-// tenant, and every assertion reads only the test's own tenants (never an empty-table count).
-afterEach(async () => {
-  const ids = created.splice(0);
-  await Promise.all(
-    ids.map((id) =>
-      withTenant(id, async (tx) => {
-        await tx.delete(branches).where(eq(branches.tenantId, id));
-        if ((await repo.latestVersion(tx, id)) === undefined) {
-          await tx.delete(tenants).where(eq(tenants.id, id));
-        }
-      }),
-    ),
-  );
-});
+// Leftover rows: spa_app has no DELETE on tenant_encryption_keys (owner decision 20/10 on #39) and no
+// runtime role deletes tenants, so every tenant stays in the test database with its keys. RLS hides
+// them from every other tenant, and every assertion reads only the test's own tenants (never an
+// empty-table count).
 
 afterAll(closeDatabase);
 

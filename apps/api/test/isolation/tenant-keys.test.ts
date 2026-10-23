@@ -3,21 +3,18 @@
 // test/support/db.ts. Each test creates its own tenants and reads only those.
 //
 // Leftover rows: spa_app has no DELETE on tenant_encryption_keys (owner decision 20/10 on #39) and
-// tests have no migrator credentials (compose.yaml), so a tenant that got a key stays in the test
-// database with its keys; only tenants without keys are removed. They are random UUID v7 tenants
-// that RLS hides from every other tenant, so no assertion may depend on an empty table.
+// tenants are created as spa_platform and retained (test/support/tenant-fixture.ts, S1-03d), so
+// every tenant stays in the test database with its keys. They are random UUID v7 tenants that RLS
+// hides from every other tenant, so no assertion may depend on an empty table.
 //
 // Permission cases (definition-of-done §5): own-tenant access succeeds and foreign rows stay
 // invisible (below); 403/404 do not apply because this infrastructure repository has no endpoint,
 // permission or Scope.
-//
-// Interim (owner decision on #23/#24): spa_app may still INSERT/DELETE tenants, so fixtures create
-// tenants as spa_app inside withTenant(newId). S0-09 moves tenant creation to the platform role.
 import { randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { branches, tenantEncryptionKeys, tenants } from '../../src/db/schema/index.js';
 import {
   TenantKeyError,
@@ -33,6 +30,7 @@ import {
   type Tx,
 } from '../../src/platform/db/index.js';
 import { failureOf, onFreshConnection, sqlState } from '../support/db.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 const repo = new TenantKeyRepository();
 const RLS_VIOLATION = '42501';
@@ -40,7 +38,6 @@ const RLS_VIOLATION = '42501';
 const NO_PRIVILEGE = '42501';
 const KCV = '0123456789abcdef';
 const DEK_KCV = 'abcdef0123456789';
-const created: string[] = [];
 
 const material = (): Promise<WrappedKeyMaterial> =>
   Promise.resolve({
@@ -50,14 +47,7 @@ const material = (): Promise<WrappedKeyMaterial> =>
     dekKcv: DEK_KCV,
   });
 
-async function createTenant(name: string): Promise<string> {
-  const id = uuidv7();
-  created.push(id);
-  await withTenant(id, async (tx) => {
-    await tx.insert(tenants).values({ id, tenantId: id, name });
-  });
-  return id;
-}
+const createTenant = (name: string) => createTestTenant(name);
 
 /** Tenant with `count` key versions. */
 async function tenantWithKeys(name: string, count = 1): Promise<string> {
@@ -73,28 +63,6 @@ const keysOf = (id: string) =>
   withTenant(id, async (tx) =>
     (await repo.listVersions(tx, id)).map((k) => `${k.keyVersion}:${k.wrappedDek.toString('hex')}`),
   );
-
-afterEach(async () => {
-  const ids = [...created];
-  const results = await Promise.allSettled(
-    ids.map((id) =>
-      withTenant(id, async (tx) => {
-        await tx.delete(branches).where(eq(branches.tenantId, id));
-        const [key] = await tx
-          .select({ id: tenantEncryptionKeys.id })
-          .from(tenantEncryptionKeys)
-          .where(eq(tenantEncryptionKeys.tenantId, id))
-          .limit(1);
-        if (!key) await tx.delete(tenants).where(eq(tenants.id, id));
-      }),
-    ),
-  );
-  ids.forEach((id, i) => {
-    if (results[i]!.status === 'fulfilled') created.splice(created.indexOf(id), 1);
-  });
-  const errors = results.flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
-  if (errors.length > 0) throw new AggregateError(errors, 'tenant key fixture cleanup failed');
-});
 
 afterAll(closeDatabase);
 
