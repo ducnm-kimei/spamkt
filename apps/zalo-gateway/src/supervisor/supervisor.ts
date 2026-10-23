@@ -26,6 +26,7 @@ export const STOP_FLUSH_MS = 30_000; // stop()'s bound past the kill, then on pe
 // A send's result wait; past it `unknown`, though the child may still send it: a `manual` send has
 // no queue-wait bound (send-queue.ts). The core's send path (j1, #118) decides the real bound.
 export const SEND_RESULT_MS = 120_000;
+export const MAX_SEND_ATTEMPT = 10; // the highest `attempt` of send(); the dev server stays below
 
 /** What the supervisor needs of a forked child (node's ChildProcess fits). */
 export interface SessionChild {
@@ -39,7 +40,7 @@ export interface SessionChild {
 }
 type Resting = 'terminal' | 'blocked' | 'stopped';
 export type AccountState = 'idle' | 'starting' | 'running' | 'waiting' | Resting;
-type Qr = { readonly image: string; readonly expiresAt: string };
+type Qr = Readonly<Pick<Extract<ipc.ChildMessage, { type: 'qr' }>, 'image' | 'expiresAt'>>;
 /** An account as the dev server sees it: never credentials; the QR only while unexpired. */
 export interface AccountView {
   readonly state: AccountState;
@@ -56,6 +57,8 @@ export interface SupervisorDeps {
   scheduler?: Scheduler;
   now?: () => number; // monotonic: restart budget and backoff
   wallNow?: () => number; // epoch ms: the quota skew check
+  /** A send's result after its wait ended (`unknown` given): its msgId for the row (j1). */
+  onLateResult?: (account: GatewayAccount, requestId: string, result: SendResult) => void;
 }
 
 /** Verdicts from low to high, whatever their order of arrival: the highest wins; none restarts. */
@@ -89,6 +92,8 @@ class Slot {
   wake: (() => void) | null = null; // ends a marker retry's wait (stop: one final attempt)
   session: AccountView['session'] = null;
   qr: Qr | null = null;
+  pending!: ipc.PendingRequests; // its own send requests: one stuck account never fills another's
+  readonly inflight = new Map<string, Promise<SendResult>>(); // by requestId: a repeat joins it
   scope!: ipc.IpcScope;
   log!: GatewayLogger;
   constructor(readonly account: GatewayAccount) {}
@@ -101,7 +106,6 @@ export class Supervisor {
   readonly #scheduler: Scheduler;
   readonly #now: () => number;
   readonly #wall: () => number;
-  readonly #sends: ipc.PendingRequests;
   #stopping: Promise<void> | null = null;
 
   constructor(deps: SupervisorDeps) {
@@ -109,10 +113,10 @@ export class Supervisor {
     this.#scheduler = deps.scheduler ?? systemScheduler;
     this.#now = deps.now ?? (() => performance.now());
     this.#wall = deps.wallNow ?? Date.now;
-    this.#sends = new ipc.PendingRequests(this.#now, this.#scheduler);
     for (const account of deps.accounts) {
       const scope = { tenantId: account.tenantId, channelAccountId: account.channelAccountId };
-      const slot = Object.assign(new Slot(account), { scope, log: deps.log.child(scope) });
+      const pending = new ipc.PendingRequests(this.#now, this.#scheduler);
+      const slot = Object.assign(new Slot(account), { scope, pending, log: deps.log.child(scope) });
       this.#slots.set(account.channelAccountId, slot);
     }
   }
@@ -135,9 +139,10 @@ export class Supervisor {
   /**
    * Posts `command` to its account's current child (whose queue rate-limits it, invariant 6) and
    * resolves with its result, never rejects: not running or the post provably never left
-   * (child.send threw), `not_connected`; no result in time, a failed delivery, the child's end or
-   * the id still open, `unknown`. requestId: the externalMessageId, for `attempt` > 0 a UUID
-   * derived from it (a re-sent one: the child's stored answer).
+   * (child.send threw; the id stays usable), `not_connected`; no result in time, a failed delivery,
+   * the child's end or an id that timed out, `unknown`; the same id in flight: that call's result.
+   * requestId: the externalMessageId, for `attempt` 1..MAX_SEND_ATTEMPT a UUID derived from it (a
+   * re-sent one: the child's stored answer); any other `attempt`: `invalid_command`, unposted.
    */
   async send(command: SendCommand, attempt = 0): Promise<SendResult> {
     const slot = this.#slots.get(command.channelAccountId.toLowerCase());
@@ -145,8 +150,21 @@ export class Supervisor {
     if (!slot || !run || run.code !== undefined || this.#stopping || !run.child.connected) {
       return failed(command, 'not_connected', true);
     }
+    if (!Number.isInteger(attempt) || attempt < 0 || attempt > MAX_SEND_ATTEMPT) {
+      return failed(command, 'invalid_command', false);
+    }
     const id = command.externalMessageId.toLowerCase();
     const requestId = attempt === 0 ? id : uuidv5(String(attempt), id);
+    const joined = slot.inflight.get(requestId);
+    if (joined) return joined;
+    const result = this.#postSend(slot, run, command, requestId);
+    slot.inflight.set(requestId, result);
+    void result.finally(() => slot.inflight.delete(requestId));
+    return result;
+  }
+
+  async #postSend(slot: Slot, run: Run, command: SendCommand, requestId: string) {
+    const id = command.externalMessageId.toLowerCase();
     const unknown = failed(command, 'unknown', false);
     const raw = { type: 'send', ...slot.scope, requestId, command };
     const awaited = { type: 'send_result', externalMessageId: id } as const;
@@ -154,7 +172,7 @@ export class Supervisor {
     let wait: ReturnType<ipc.PendingRequests['wait']>;
     try {
       message = ipc.parseSupervisorMessage(raw, slot.scope); // another account's: refused
-      wait = this.#sends.wait(awaited, SEND_RESULT_MS, requestId);
+      wait = slot.pending.wait(awaited, SEND_RESULT_MS, requestId);
     } catch (err) {
       const code = err instanceof ipc.IpcError ? err.code : 'IPC_INVALID';
       if (code === 'IPC_TOO_MANY_PENDING') return failed(command, 'temporary', true);
@@ -163,9 +181,9 @@ export class Supervisor {
     run.sends.add(wait.id);
     let unsent = false;
     try {
-      run.child.send(message, (error) => void (error && this.#sends.drop(wait.id))); // delivery?
+      run.child.send(message, (error) => void (error && slot.pending.drop(wait.id))); // delivery?
     } catch {
-      unsent = this.#sends.drop(wait.id); // never queued: provably unsent
+      unsent = slot.pending.forget(wait.id); // never queued: no late marker, the id stays usable
     }
     const result = await wait.reply.then(
       (r) => (r.type === 'send_result' ? r.result : unknown),
@@ -265,12 +283,13 @@ export class Supervisor {
       const saved = () => slot.log.info(GATEWAY_LOG.credentialsSaved);
       return this.#queue(slot, () => save().then(saved), GATEWAY_LOG.credentialsRejected);
     }
-    if (m.type === 'qr' && !run.finished) slot.qr = { image: m.image, expiresAt: m.expiresAt };
+    const gone = run.finished || run.code !== undefined; // exited: its QR/status are stale
+    if (m.type === 'qr' && !gone) slot.qr = { image: m.image, expiresAt: m.expiresAt };
     if (m.type === 'qr') return;
     if (m.type === 'qr_cleared') return void (slot.qr = null);
     if (m.type === 'send_result') {
       try {
-        this.#sends.settle(m); // `late`: past its wait, already reported `unknown`
+        if (slot.pending.settle(m) === 'late') this.#late(slot, m.requestId, m.result);
       } catch {
         slot.log.warn(GATEWAY_LOG.ipcRejected, { code: 'IPC_UNCORRELATED' });
       }
@@ -278,10 +297,20 @@ export class Supervisor {
     }
     const { state, closeCode, reason } = m.status;
     slot.log.info(GATEWAY_LOG.sessionState, { state, closeCode: closeCode ?? undefined });
-    if (!run.finished) slot.session = { state, reason }; // a gone child's status: verdict only
+    if (!gone) slot.session = { state, reason }; // a gone child's status: its verdict only
     if (state === 'connected') slot.qr = null;
     if (reason) run.reasons.add(reason);
     if (state === 'taken_over') this.#raise(slot, run, 'taken_over');
+  }
+
+  /** A late result (its caller got `unknown`) goes to the hook; logged by code only. */
+  #late(slot: Slot, requestId: string, result: SendResult): void {
+    slot.log.info(GATEWAY_LOG.sessionError, { code: 'LATE_SEND_RESULT' });
+    try {
+      this.#d.onLateResult?.(slot.account, requestId, result);
+    } catch {
+      slot.log.warn(GATEWAY_LOG.sessionError, { code: 'LATE_RESULT_HOOK_FAILED' });
+    }
   }
 
   /** In order after the account's earlier writes; a failure is logged and never blocks the rest. */
@@ -333,7 +362,7 @@ export class Supervisor {
     slot.run = null;
     run.finished = true;
     [slot.qr, slot.session] = [null, null];
-    for (const id of run.sends) this.#sends.drop(id); // its waiters resolve `unknown`
+    for (const id of run.sends) slot.pending.drop(id); // its waiters resolve `unknown`
     const seen = (...reasons: string[]) => reasons.some((r) => run.reasons.has(r));
     // Exit 64 and 78 by the reason the child reported; without one, never a QR or scope fault.
     const qr = seen('qr_declined', 'qr_expired');

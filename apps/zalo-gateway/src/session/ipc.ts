@@ -312,7 +312,13 @@ export class PendingRequests {
     return this.#give(id.toLowerCase(), 'IPC_DROPPED');
   }
 
-  #give(key: string, code: 'IPC_TIMEOUT' | 'IPC_DROPPED'): boolean {
+  /** Gives up on a request that provably never left (its post threw): no late marker, so the
+   * same id may be opened again. Its waiter rejects IPC_DROPPED. */
+  forget(id: string): boolean {
+    return this.#give(id.toLowerCase(), 'IPC_DROPPED', false);
+  }
+
+  #give(key: string, code: 'IPC_TIMEOUT' | 'IPC_DROPPED', marker = true): boolean {
     const waiter = this.#waiters.get(key);
     this.#waiters.delete(key);
     if (waiter) {
@@ -322,7 +328,7 @@ export class PendingRequests {
     const awaited = this.#open.get(key);
     if (awaited === undefined) return false;
     this.#open.delete(key);
-    if (awaited.startsWith('send_result:')) {
+    if (marker && awaited.startsWith('send_result:')) {
       this.#expire();
       this.#dropped.set(key, [awaited, this.#now()]);
       const oldest = this.#dropped.keys().next();
