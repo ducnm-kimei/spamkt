@@ -1,6 +1,6 @@
 // Web Push capability detection (S0-11f), ported from WSM ref/push-support.ts. It reads only the
 // browser objects it is given, never globals: server rendering has none, and tests inject them.
-import { decodeBase64Url } from '@spamkt/shared';
+import { decodeBase64Url, devPushSubscribeResponseSchema } from '@spamkt/shared';
 
 export type PushSupportReason = 'ios_needs_install' | 'insecure' | 'unsupported' | 'denied';
 export type PushSupport = { ok: true } | { ok: false; reason: PushSupportReason };
@@ -59,11 +59,15 @@ export function applicationServerKey(publicKey: string): Uint8Array<ArrayBuffer>
   return new Uint8Array(bytes);
 }
 
+/** The API's form of the key (shared contract): canonical unpadded base64url, 87 characters, of a
+ * P-256 point. A padded key the API would refuse is refused here too. */
+const vapidKeySchema = devPushSubscribeResponseSchema.shape.vapidPublicKey;
+
 /** PUSH_VAPID_PUBLIC_KEY when it is a usable key (unset or malformed: push not configured). Server
  * only: the page passes this public value, and nothing else, to the browser. */
 export function vapidPublicKeyFrom(env: Record<string, string | undefined>): string | undefined {
   const value = env.PUSH_VAPID_PUBLIC_KEY?.trim();
-  return value && applicationServerKey(value) ? value : undefined;
+  return value && vapidKeySchema.safeParse(value).success ? value : undefined;
 }
 
 /** True when an existing subscription was made with this key (a new key needs a new one). */

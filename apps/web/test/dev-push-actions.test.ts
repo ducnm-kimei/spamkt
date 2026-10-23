@@ -12,10 +12,13 @@ import {
   type PushSupportEnv,
 } from '../lib/push-support';
 import {
+  perform,
   register,
   sendTest,
   WORKER_TIMEOUT_MS,
+  type BrowserWindow,
   type DevPushEnv,
+  type DevPushState,
   type Registration,
 } from '../lib/use-dev-push';
 
@@ -24,7 +27,6 @@ const VAPID = publicKeyOf();
 const OTHER_VAPID = publicKeyOf();
 const HANDLE = randomBytes(32).toString('base64url');
 const LATER = '2099-01-01T00:00:00.000Z';
-const REGISTRATION: Registration = { handle: HANDLE, expiresAt: LATER };
 
 afterEach(() => {
   vi.useRealTimers();
@@ -100,6 +102,8 @@ describe('VAPID public key', () => {
     expect(vapidPublicKeyFrom({ PUSH_VAPID_PUBLIC_KEY: 'not-a-key' })).toBeUndefined();
     const compressed = Buffer.alloc(65, 2).toString('base64url');
     expect(vapidPublicKeyFrom({ PUSH_VAPID_PUBLIC_KEY: compressed })).toBeUndefined();
+    // The API accepts only the canonical unpadded form (parsePushConfig): so does the page.
+    expect(vapidPublicKeyFrom({ PUSH_VAPID_PUBLIC_KEY: `${VAPID}=` })).toBeUndefined();
   });
 
   it('compares a subscription key byte for byte', () => {
@@ -138,6 +142,7 @@ const problem = (status: number, code: string) =>
   );
 const subscribed = (handle = HANDLE, vapidPublicKey = VAPID) =>
   json({ handle, expiresAt: LATER, vapidPublicKey });
+const accepted = () => json({ status: 'accepted' });
 
 function fakeBrowser(options: {
   permission?: NotificationPermission;
@@ -164,12 +169,23 @@ function fakeBrowser(options: {
     permission: options.permission ?? 'default',
     requestPermission: vi.fn(async () => options.answer ?? 'granted'),
   };
-  const env = {
+  const ready = options.ready ?? Promise.resolve({ pushManager });
+  const api = () =>
+    createApiClient({ baseUrl: 'https://demo.spa.localhost/api', fetch: fetch as never });
+  const env = { Notification, ready, api: api() } as unknown as DevPushEnv;
+  /** A window for perform(): secure, push-capable, this Notification and service worker. */
+  const win = {
+    isSecureContext: true,
+    PushManager: class {},
     Notification,
-    ready: options.ready ?? Promise.resolve({ pushManager }),
-    api: createApiClient({ baseUrl: 'https://demo.spa.localhost/api', fetch: fetch as never }),
-  } as unknown as DevPushEnv;
-  return { env, pushManager, Notification, requests, current: () => current };
+    navigator: { userAgent: ANDROID, serviceWorker: { ready } },
+  } as unknown as BrowserWindow;
+  const regOf = (handle = HANDLE): Registration => ({
+    handle,
+    expiresAt: LATER,
+    endpoint: current!.endpoint,
+  });
+  return { env, win, api, pushManager, Notification, requests, current: () => current, regOf };
 }
 
 describe('register', () => {
@@ -182,7 +198,8 @@ describe('register', () => {
     expect(b.Notification.requestPermission).toHaveBeenCalledTimes(1);
 
     resolveReady({ pushManager: b.pushManager });
-    await expect(pending).resolves.toEqual({ outcome: 'registered', registration: REGISTRATION });
+    const result = await pending;
+    expect(result).toEqual({ outcome: 'registered', registration: b.regOf() });
     expect(b.pushManager.subscribe).toHaveBeenCalledTimes(1);
     const [options] = b.pushManager.subscribe.mock.calls[0] as unknown as [
       PushSubscriptionOptionsInit,
@@ -228,15 +245,34 @@ describe('register', () => {
     expect(b.pushManager.subscribe).toHaveBeenCalledTimes(1);
   });
 
-  it('reports a server running with another key', async () => {
+  it('compares the server key by bytes: another key is a mismatch', async () => {
     const b = fakeBrowser({ responses: [() => subscribed(HANDLE, OTHER_VAPID)] });
-    await expect(register(b.env, VAPID)).resolves.toEqual({ outcome: 'key_mismatch' });
+    await expect(register(b.env, VAPID)).resolves.toEqual({
+      outcome: 'key_mismatch',
+      registration: null,
+    });
   });
 
-  it('maps the API problems and network failures', async () => {
+  it.each([
+    ['an empty body', {}],
+    ['a missing handle', { expiresAt: LATER, vapidPublicKey: VAPID }],
+    ['a malformed handle', { handle: 'short', expiresAt: LATER, vapidPublicKey: VAPID }],
+    ['a padded key', { handle: HANDLE, expiresAt: LATER, vapidPublicKey: `${VAPID}=` }],
+  ])('treats a 2xx with %s as a failure, not a registration', async (_case, body) => {
+    const b = fakeBrowser({ responses: [() => json(body)] });
+    await expect(register(b.env, VAPID)).resolves.toEqual({
+      outcome: 'failed',
+      registration: null,
+    });
+  });
+
+  it('drops the previous handle on an API problem, keeps it when the API never answered', async () => {
     const off = fakeBrowser({ responses: [() => problem(503, 'PUSH_NOT_CONFIGURED')] });
-    await expect(register(off.env, VAPID)).resolves.toEqual({ outcome: 'not_configured' });
-    const down = fakeBrowser({ responses: [] });
+    await expect(register(off.env, VAPID)).resolves.toEqual({
+      outcome: 'not_configured',
+      registration: null,
+    });
+    const down = fakeBrowser({ responses: [] }); // network failure: no registration field
     await expect(register(down.env, VAPID)).resolves.toEqual({ outcome: 'failed' });
   });
 
@@ -256,15 +292,26 @@ describe('register', () => {
 });
 
 describe('sendTest', () => {
-  it('sends the handle only and keeps the registration', async () => {
-    const b = fakeBrowser({ responses: [() => json({ status: 'accepted' })] });
-    await expect(sendTest(b.env, REGISTRATION)).resolves.toEqual({
-      outcome: 'sent',
-      registration: REGISTRATION,
-    });
+  const registration: Registration = { handle: HANDLE, expiresAt: LATER, endpoint: 'https://x' };
+
+  it('sends the handle only; the registration stays', async () => {
+    const b = fakeBrowser({ responses: [accepted] });
+    await expect(sendTest(b.env, registration)).resolves.toEqual({ outcome: 'sent' });
     expect(b.requests).toEqual([
       { url: 'https://demo.spa.localhost/api/dev/push/test', body: { handle: HANDLE } },
     ]);
+  });
+
+  it('leaves expiry to the server, whatever the device clock says', async () => {
+    const b = fakeBrowser({ responses: [accepted] });
+    const past = { ...registration, expiresAt: '2000-01-01T00:00:00.000Z' }; // clock far ahead
+    await expect(sendTest(b.env, past)).resolves.toEqual({ outcome: 'sent' });
+    expect(b.requests).toHaveLength(1);
+  });
+
+  it('refuses a 2xx that is not the contract', async () => {
+    const b = fakeBrowser({ responses: [() => json({ status: 'queued' })] });
+    await expect(sendTest(b.env, registration)).resolves.toEqual({ outcome: 'failed' });
   });
 
   it.each([
@@ -273,27 +320,30 @@ describe('sendTest', () => {
     [502, 'PUSH_DELIVERY_FAILED', 'failed'],
   ])('keeps the registration on %i %s', async (status, code, outcome) => {
     const b = fakeBrowser({ responses: [() => problem(status, code)] });
-    await expect(sendTest(b.env, REGISTRATION)).resolves.toEqual({
-      outcome,
-      registration: REGISTRATION,
-    });
+    await expect(sendTest(b.env, registration)).resolves.toEqual({ outcome });
   });
 
-  it('drops the registration and the dead browser subscription on 410', async () => {
+  it('on 410 drops the registration and the browser subscription it was made from', async () => {
     const existing = fakeSubscription(VAPID);
     const b = fakeBrowser({
       existing,
       responses: [() => problem(410, 'PUSH_SUBSCRIPTION_EXPIRED')],
     });
-    await expect(sendTest(b.env, REGISTRATION)).resolves.toEqual({ outcome: 'expired' });
+    await expect(sendTest(b.env, b.regOf())).resolves.toEqual({
+      outcome: 'expired',
+      registration: null,
+    });
     expect(existing.unsubscribe).toHaveBeenCalledTimes(1);
   });
 
-  it('does not call the API for a registration past its expiry', async () => {
-    const b = fakeBrowser({});
-    const result = await sendTest(b.env, { handle: HANDLE, expiresAt: '2000-01-01T00:00:00Z' });
-    expect(result).toEqual({ outcome: 'registration_lost' });
-    expect(b.requests).toHaveLength(0);
+  it('on 410 never removes a newer browser subscription', async () => {
+    const newer = fakeSubscription(VAPID);
+    const b = fakeBrowser({
+      existing: newer,
+      responses: [() => problem(410, 'PUSH_SUBSCRIPTION_EXPIRED')],
+    });
+    await expect(sendTest(b.env, registration)).resolves.toMatchObject({ outcome: 'expired' });
+    expect(newer.unsubscribe).not.toHaveBeenCalled();
   });
 
   it('recovers from an API restart by re-registering the same browser subscription', async () => {
@@ -302,16 +352,83 @@ describe('sendTest', () => {
         () => subscribed(),
         () => problem(404, 'PUSH_REGISTRATION_NOT_FOUND'), // the API forgot it on restart
         () => subscribed('n'.repeat(43)),
-        () => json({ status: 'accepted' }),
+        accepted,
       ],
     });
     const first = await register(b.env, VAPID);
     const lost = await sendTest(b.env, first.registration!);
-    expect(lost).toEqual({ outcome: 'registration_lost' });
+    expect(lost).toEqual({ outcome: 'registration_lost', registration: null });
     const again = await register(b.env, VAPID);
     expect(again).toMatchObject({ outcome: 'reused', registration: { handle: 'n'.repeat(43) } });
-    await expect(sendTest(b.env, again.registration!)).resolves.toMatchObject({ outcome: 'sent' });
+    await expect(sendTest(b.env, again.registration!)).resolves.toEqual({ outcome: 'sent' });
     expect(b.pushManager.subscribe).toHaveBeenCalledTimes(1); // no duplicate subscription
     expect(b.current()!.unsubscribe).not.toHaveBeenCalled();
   });
 });
+
+// --- perform (what useDevPush runs on a tap) ------------------------------------------------------
+
+describe('perform', () => {
+  const idle: DevPushState = { support: { ok: true }, existing: false };
+
+  it('reports unsupported without running the action when there is no service worker', async () => {
+    const b = fakeBrowser({});
+    const action = vi.fn();
+    const win = { ...b.win, navigator: { userAgent: ANDROID } } as BrowserWindow;
+    await expect(perform(win, { ...idle, pending: 'register' }, action)).resolves.toEqual({
+      support: { ok: false, reason: 'unsupported' },
+      existing: false,
+    });
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it('settles (so the lock is released) when building the API client throws', async () => {
+    const b = fakeBrowser({});
+    const api = () => {
+      throw new Error('no window');
+    };
+    const state = await perform(b.win, { ...idle, pending: 'test' }, vi.fn(), { api });
+    expect(state).toEqual({ ...idle, pending: undefined, outcome: 'failed' });
+  });
+
+  it('settles when the action itself throws synchronously', async () => {
+    const b = fakeBrowser({});
+    const action = () => {
+      throw new Error('boom');
+    };
+    const state = await perform(b.win, idle, action, { api: b.api });
+    expect(state.outcome).toBe('failed');
+  });
+
+  it('keeps a still-valid registration when the API was never reached', async () => {
+    const previous = { ...idle, existing: true, registration: b0() };
+    const b = fakeBrowser({ responses: [] });
+    const state = await perform(b.win, previous, (env) => register(env, VAPID), { api: b.api });
+    expect(state).toMatchObject({ outcome: 'failed', registration: previous.registration });
+  });
+
+  it('drops the registration when the server says it is gone', async () => {
+    const previous = { ...idle, existing: true, registration: b0() };
+    const b = fakeBrowser({ responses: [() => problem(404, 'PUSH_REGISTRATION_NOT_FOUND')] });
+    const state = await perform(b.win, previous, (env) => sendTest(env, b0()), { api: b.api });
+    expect(state).toMatchObject({ outcome: 'registration_lost', registration: undefined });
+  });
+
+  it('reads `existing` from the browser, also after the API refused the registration', async () => {
+    const b = fakeBrowser({ responses: [() => problem(503, 'PUSH_NOT_CONFIGURED')] });
+    const state = await perform(b.win, idle, (env) => register(env, VAPID), { api: b.api });
+    expect(state).toMatchObject({ outcome: 'not_configured', existing: true });
+    expect(b.current()).not.toBeNull(); // subscribed in the browser before the API answered
+  });
+
+  it('starts the action synchronously, so the permission prompt stays in the tap', () => {
+    const b = fakeBrowser({});
+    void perform(b.win, idle, (env) => register(env, VAPID), { api: b.api });
+    expect(b.Notification.requestPermission).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** A registration from an earlier tap. */
+function b0(): Registration {
+  return { handle: 'p'.repeat(43), expiresAt: LATER, endpoint: 'https://fcm.googleapis.com/x' };
+}

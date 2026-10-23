@@ -1,12 +1,24 @@
 'use client';
 // Actions of the development push check (/push-check, S0-11f), through the generated API client.
-// register() and sendTest() take every browser object as input, so tests drive them with fakes
-// and never reach a push service; useDevPush() binds them to the real browser. The handle lives in
-// React state only (never storage): it dies with the page, as the API forgets it on restart.
-import { DEV_PUSH_ERROR_CODES as CODES, devPushSubscriptionSchema } from '@spamkt/shared';
+// register(), sendTest() and perform() take every browser object as input, so tests drive them
+// with fakes and never reach a push service; useDevPush() binds them to the real browser. The
+// handle lives in React state only (never storage): it dies with the page, as the API forgets it
+// on restart. Expiry is the server's call (404/410), never the device clock's.
+import {
+  DEV_PUSH_ERROR_CODES as CODES,
+  devPushSubscribeResponseSchema,
+  devPushSubscriptionSchema,
+  devPushTestResponseSchema,
+} from '@spamkt/shared';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, createApiClient, unwrap, type ApiClient } from './api/client';
-import { applicationServerKey, detectPushSupport, sameKey, type PushSupport } from './push-support';
+import {
+  applicationServerKey,
+  detectPushSupport,
+  sameKey,
+  type PushSupport,
+  type PushSupportEnv,
+} from './push-support';
 
 export type Outcome =
   | 'registered'
@@ -26,12 +38,15 @@ export type Outcome =
 export interface Registration {
   readonly handle: string;
   readonly expiresAt: string;
+  /** The browser subscription it was made from (the 410 cleanup removes only that one). */
+  readonly endpoint: string;
 }
 
 export interface Result {
   readonly outcome: Outcome;
-  /** The registration to keep afterwards (undefined: none, register again). */
-  readonly registration?: Registration;
+  /** The registration afterwards: a new one, null (gone: register again) or, when the server
+   * never answered, undefined (the previous one is kept). */
+  readonly registration?: Registration | null;
 }
 
 type Worker = { readonly pushManager: Pick<PushManager, 'getSubscription' | 'subscribe'> };
@@ -41,7 +56,6 @@ export interface DevPushEnv {
   /** navigator.serviceWorker.ready, taken on mount so a tap does not wait for it first. */
   readonly ready: Promise<Worker>;
   readonly api: ApiClient;
-  readonly now?: () => number;
 }
 
 /** How long a tap waits for the service worker (lib/pwa-registration.tsx) to become active. */
@@ -63,6 +77,10 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined>
   const timeout = new Promise<undefined>((resolve) => (timer = setTimeout(resolve, ms)));
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
+
+/** The browser's subscription now; undefined when the worker is not ready yet (unknown). */
+const currentSubscription = (env: DevPushEnv, waitMs = 0) =>
+  withTimeout(env.ready, waitMs).then((worker) => worker?.pushManager.getSubscription());
 
 /**
  * Must be called straight from the tap: the permission prompt is requested before anything is
@@ -90,38 +108,47 @@ export async function register(env: DevPushEnv, publicKey: string): Promise<Resu
       : await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
     const parsed = devPushSubscriptionSchema.safeParse(subscription.toJSON());
     if (!parsed.success) return { outcome: 'failed' };
-    const data = await unwrap(
+    const body = await unwrap(
       env.api.POST('/dev/push/subscribe', { body: { subscription: parsed.data } }),
-    );
-    if (data.vapidPublicKey !== publicKey) return { outcome: 'key_mismatch' };
-    const registration = { handle: data.handle, expiresAt: data.expiresAt };
+    ).catch((error: unknown) => {
+      throw error instanceof ApiError ? { answered: outcomeOf(error) } : error;
+    });
+    const data = devPushSubscribeResponseSchema.safeParse(body);
+    if (!data.success) return { outcome: 'failed', registration: null };
+    if (!sameKey(applicationServerKey(data.data.vapidPublicKey)?.buffer, key)) {
+      return { outcome: 'key_mismatch', registration: null };
+    }
+    const { handle, expiresAt } = data.data;
+    const registration = { handle, expiresAt, endpoint: parsed.data.endpoint };
     return { outcome: reused ? 'reused' : 'registered', registration };
   } catch (error) {
-    return { outcome: outcomeOf(error) };
+    // The API answered with a problem: the previous handle no longer stands. Anything else
+    // (network, browser) never reached it: keep the previous one.
+    const answered = (error as { answered?: Outcome } | null)?.answered;
+    return answered ? { outcome: answered, registration: null } : { outcome: 'failed' };
   }
 }
 
 /** Asks the API to send the fixed test notification to this registration only. */
 export async function sendTest(env: DevPushEnv, registration: Registration): Promise<Result> {
-  if (Date.parse(registration.expiresAt) <= (env.now ?? Date.now)()) {
-    return { outcome: 'registration_lost' };
-  }
   try {
-    await unwrap(env.api.POST('/dev/push/test', { body: { handle: registration.handle } }));
-    return { outcome: 'sent', registration };
+    const body = await unwrap(
+      env.api.POST('/dev/push/test', { body: { handle: registration.handle } }),
+    );
+    if (!devPushTestResponseSchema.safeParse(body).success) return { outcome: 'failed' };
+    return { outcome: 'sent' };
   } catch (error) {
     const outcome = outcomeOf(error);
-    if (outcome === 'registration_lost') return { outcome };
+    if (outcome === 'registration_lost') return { outcome, registration: null };
     if (outcome === 'expired') {
-      // The push service dropped it: drop the browser's copy too, so registering makes a new one.
-      const worker = await withTimeout(env.ready, WORKER_TIMEOUT_MS).catch(() => undefined);
-      await worker?.pushManager
-        .getSubscription()
-        .then((subscription) => subscription?.unsubscribe())
+      // The push service dropped it: drop the browser's copy too (only that one, never a newer
+      // subscription), so registering makes a new one.
+      await currentSubscription(env, WORKER_TIMEOUT_MS)
+        .then((s) => (s?.endpoint === registration.endpoint ? s.unsubscribe() : undefined))
         .catch(() => undefined);
-      return { outcome };
+      return { outcome, registration: null };
     }
-    return { outcome, registration };
+    return { outcome };
   }
 }
 
@@ -130,11 +157,59 @@ export type Pending = 'register' | 'test';
 export interface DevPushState {
   /** null until mounted: the server renders without browser objects. */
   readonly support: PushSupport | null;
-  /** The browser already holds a push subscription (from an earlier visit). */
+  /** The browser holds a push subscription (from an earlier visit or this one). */
   readonly existing: boolean;
   readonly registration?: Registration;
   readonly pending?: Pending;
   readonly outcome?: Outcome;
+}
+
+/** The browser objects perform() reads (`window` in the app, a fake in tests). */
+export type BrowserWindow = PushSupportEnv & {
+  readonly navigator: { readonly serviceWorker?: { readonly ready: Promise<Worker> } };
+  readonly Notification?: DevPushEnv['Notification'];
+};
+
+export interface PerformOptions {
+  readonly ready?: Promise<Worker>;
+  readonly api?: () => ApiClient;
+}
+
+/**
+ * Runs one action and returns the state that follows; never rejects, so the caller always
+ * releases its lock. The action starts synchronously (the permission prompt stays in the tap).
+ */
+export async function perform(
+  win: BrowserWindow,
+  previous: DevPushState,
+  action: (env: DevPushEnv) => Promise<Result>,
+  options: PerformOptions = {},
+): Promise<DevPushState> {
+  const settled = { ...previous, pending: undefined };
+  let env: DevPushEnv;
+  let running: Promise<Result>;
+  try {
+    const container = win.navigator.serviceWorker;
+    if (!container || !win.Notification) {
+      return { ...settled, support: { ok: false, reason: 'unsupported' } };
+    }
+    const ready = options.ready ?? container.ready;
+    env = { Notification: win.Notification, ready, api: (options.api ?? createApiClient)() };
+    running = action(env);
+  } catch {
+    return { ...settled, outcome: 'failed' };
+  }
+  const result = await running.catch((): Result => ({ outcome: 'failed' }));
+  const subscription = await currentSubscription(env).catch(() => undefined);
+  return {
+    support: detectPushSupport(win), // a refused prompt turns into 'denied'
+    existing: subscription === undefined ? previous.existing : subscription !== null,
+    registration:
+      result.registration === undefined
+        ? previous.registration
+        : (result.registration ?? undefined),
+    outcome: result.outcome,
+  };
 }
 
 export function useDevPush(publicKey: string | undefined) {
@@ -145,7 +220,7 @@ export function useDevPush(publicKey: string | undefined) {
   useEffect(() => {
     const support = detectPushSupport(window);
     setState((s) => ({ ...s, support }));
-    if (!support.ok) return;
+    if (!support.ok || !navigator.serviceWorker) return;
     let live = true;
     ready.current = navigator.serviceWorker.ready;
     ready.current
@@ -164,21 +239,10 @@ export function useDevPush(publicKey: string | undefined) {
     if (busy.current || !publicKey) return;
     busy.current = true;
     setState((s) => ({ ...s, pending, outcome: undefined }));
-    const env: DevPushEnv = {
-      Notification: window.Notification,
-      ready: ready.current ?? navigator.serviceWorker.ready,
-      api: createApiClient(),
-    };
-    void action(env)
-      .catch((): Result => ({ outcome: 'failed' }))
-      .then(({ outcome, registration }) => {
+    void perform(window, state, action, { ready: ready.current })
+      .then(setState)
+      .finally(() => {
         busy.current = false;
-        setState((s) => ({
-          support: detectPushSupport(window), // a refused prompt turns into 'denied'
-          existing: registration !== undefined || (s.existing && outcome !== 'expired'),
-          registration,
-          outcome,
-        }));
       });
   };
 
