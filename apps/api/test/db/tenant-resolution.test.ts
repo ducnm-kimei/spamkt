@@ -14,7 +14,7 @@ import {
   LOOKUP_TENANT_TIMEOUT_MS,
   lookupTenantByHost,
   openDatabase,
-  POOL_SETTINGS,
+  poolMax,
   PRIORITY_LOOKUP_POOL_SETTINGS,
   withTenant,
 } from '../../src/platform/db/index.js';
@@ -227,14 +227,14 @@ describe('lookupTenantByHost', () => {
     const gate = new Promise<void>((resolve) => (release = resolve));
     let held = 0;
     // Every withTenant connection checked out, plus one more withTenant queued for a slot.
-    const holders = Array.from({ length: POOL_SETTINGS.max + 1 }, () =>
+    const holders = Array.from({ length: poolMax() + 1 }, () =>
       withTenant(uuidv7(), async () => {
         held += 1;
         await gate;
       }),
     );
     try {
-      await expect.poll(() => held, { timeout: 5_000 }).toBe(POOL_SETTINGS.max);
+      await expect.poll(() => held, { timeout: 5_000 }).toBe(poolMax());
       const started = performance.now();
       await expect(lookupTenantByHost(UNKNOWN)).resolves.toBeNull();
       expect(performance.now() - started).toBeLessThan(LOOKUP_TENANT_TIMEOUT_MS);

@@ -24,7 +24,7 @@ import { entityKind, sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import * as schema from '../../db/schema/index.js';
-import { DEFAULT_DB_POOL_MAX, loadAppDatabaseConfig } from '../config/database.js';
+import { loadAppDatabaseConfig } from '../config/database.js';
 import { tenantIdSchema } from './internal.js';
 import { type AppLogger, createLogger, LOG } from '@spamkt/logger';
 import { LOGGER } from '../logger/http-logging.js';
@@ -43,6 +43,7 @@ const MESSAGES = {
   TX_TAMPERED: 'the callback ended the transaction or changed its tenant; rolled back',
   TENANT_CONTEXT_LEAKED: 'a session-level tenant context was found; the connection was discarded',
   DB_CLOSED: 'the database pool has been closed',
+  DB_CONFIG_CONFLICT: 'openDatabase got another configuration while the pools are open',
   HOST_INVALID: 'lookupTenantByHost requires a canonical hostname',
   HOST_LOOKUP_FAILED: 'the tenant domain lookup failed',
   HOST_LOOKUP_BUSY: 'too many tenant domain lookups are pending',
@@ -57,10 +58,9 @@ export class DbAccessError extends Error {
 }
 
 /** spa_app pool settings (no credentials). Timeouts bound every connection, query and transaction.
- * `max` is the default; the configured DB_POOL_MAX (ApiDatabaseConfig.poolMax) replaces it. */
+ * The size is not here: it is DB_POOL_MAX (ApiDatabaseConfig.poolMax), read with poolMax(). */
 export const POOL_SETTINGS = {
   application_name: 'spamkt-api',
-  max: DEFAULT_DB_POOL_MAX,
   connectionTimeoutMillis: 5_000, // fail instead of waiting forever for a free connection
   idleTimeoutMillis: 30_000,
   keepAlive: true,
@@ -121,6 +121,11 @@ const waitersOf = (p: pg.Pool) => {
   if (!waiters) pendingAcquires.set(p, (waiters = new Set()));
   return waiters;
 };
+
+/** The size of withTenant's pool: the open pool's, else the one it will be created with. */
+export function poolMax(): number {
+  return pool?.options.max ?? connection().poolMax;
+}
 
 // Lazy: importing this module neither reads DB_* nor connects, so DB-free code and tests still run.
 function getPool(): pg.Pool {
@@ -195,7 +200,8 @@ async function acquire(p: pg.Pool): Promise<pg.PoolClient> {
  * Rejects with DbAccessError:
  *   TENANT_ID_INVALID, TX_NESTED, DB_CLOSED  before any database access;
  *   TENANT_CONTEXT_LEAKED  the pooled connection arrived with a session-level app.tenant_id
- *                (destroyed; fn never ran);
+ *                (destroyed; fn never ran), or another tenant's session-level app.tenant_id was
+ *                found after COMMIT (fn's work IS committed and may include that tenant's rows);
  *   TX_ABORTED   fn swallowed a SQL error, so Postgres can only roll back;
  *   TX_TAMPERED  at the end of fn, the transaction is not the one BEGIN opened (raw COMMIT/ROLLBACK)
  *                or app.tenant_id is not this tenant. A switch away and back inside fn is not
@@ -203,9 +209,9 @@ async function acquire(p: pg.Pool): Promise<pg.PoolClient> {
  * If fn or a query throws, the transaction is rolled back and the original error propagates.
  * Whatever the outcome, a connection whose session keeps an app.tenant_id after the transaction
  * (fn set one with set_config(..., false)) or whose state is unknown (ROLLBACK failed, the backend
- * died, TX_TAMPERED) is destroyed, never returned to the pool. A leak found after a successful
- * COMMIT does not fail the call: fn's work is committed under this tenant (checked just before),
- * so an error would only invite a duplicating retry; it is logged instead (#26).
+ * died, TX_TAMPERED) is destroyed, never returned to the pool. A leak of this same tenant found
+ * after a successful COMMIT does not fail the call (logged instead, #26): the tenant was checked
+ * just before COMMIT and stayed the same, so an error would only invite a duplicating retry.
  */
 export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
   const parsed = tenantIdSchema.safeParse(tenantId);
@@ -263,7 +269,13 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
     const [commit, after] = (await client.query(
       `COMMIT; ${SESSION_TENANT_SQL}`,
     )) as unknown as Rows;
-    if (after.rows[0]?.tenant) broken = reportLeak();
+    const leaked = after.rows[0]?.tenant;
+    if (leaked) {
+      broken = reportLeak();
+      // Another tenant: fn switched away and back, so its committed work may include that
+      // tenant's rows. Never reported as a success.
+      if (leaked.toLowerCase() !== parsed.data.toLowerCase()) throw broken;
+    }
     if (commit.command !== 'COMMIT') throw new DbAccessError('TX_ABORTED');
     return result;
   } catch (error) {
@@ -460,12 +472,29 @@ export async function lookupTenantByHost(
   return parsed.data;
 }
 
+/** The settings a configuration connects with (undefined: DB_* through the same parser). */
+function settingsOf(config?: ApiDatabaseConfig): string | undefined {
+  try {
+    const c = config ?? loadAppDatabaseConfig();
+    const secret = typeof c.password === 'function' ? c.password() : c.password;
+    return JSON.stringify([c.host, c.port, c.database, c.user, c.poolMax, secret]);
+  } catch {
+    return undefined; // an invalid environment never matches
+  }
+}
+
 /**
  * Allows withTenant again after closeDatabase (a new pool is created lazily). `database` is the
  * validated configuration (ApiConfig.database, as DatabaseLifecycle passes it); without it, the
  * pools read DB_* through loadAppDatabaseConfig (scripts, tests): the same parser and defaults.
+ * Throws DB_CONFIG_CONFLICT if pools are open with another configuration (closeDatabase first).
  */
 export function openDatabase(logger?: AppLogger, database?: ApiDatabaseConfig): void {
+  // The pools never connect with different settings: change them only after closeDatabase.
+  const open = !closed && (pool !== undefined || lookupPools.size > 0);
+  if (open && (settingsOf(database) ?? '') !== settingsOf(dbConfig)) {
+    throw new DbAccessError('DB_CONFIG_CONFLICT');
+  }
   closed = false;
   dbLogger = logger;
   dbConfig = database;

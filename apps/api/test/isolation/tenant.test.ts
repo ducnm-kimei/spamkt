@@ -16,6 +16,7 @@ import {
   closeDatabase,
   DbAccessError,
   openDatabase,
+  poolMax,
   POOL_SETTINGS,
   withTenant,
   type Tx,
@@ -358,6 +359,35 @@ describe('withTenant: guards', () => {
     }
   });
 
+  it('rejects TENANT_CONTEXT_LEAKED when another tenant leaks past COMMIT; logs, destroys', async () => {
+    const [a, b] = await twoTenants();
+    const log = captureLog();
+    openDatabase(log.logger);
+    try {
+      let pidA = 0;
+      const run = withTenant(a.id, async (tx) => {
+        pidA = await pidOf(tx);
+        // Away to B at session level, a write, then back to A locally: the pre-COMMIT check sees A.
+        await tx.execute(sql`SELECT set_config('app.tenant_id', ${b.id}, false)`);
+        await tx.insert(branches).values({ tenantId: b.id, name: 'cài cắm' });
+        await tx.execute(sql`SELECT set_config('app.tenant_id', ${a.id}, true)`);
+        return 'saved';
+      });
+      expect(await sqlState(run)).toBe('TENANT_CONTEXT_LEAKED'); // never reported as a success
+      // Undetectable before COMMIT (#26 lint follow-up): the write is committed, hence the error.
+      expect((await snapshot(b.id)).branches).toEqual(
+        expect.arrayContaining([expect.stringMatching(/:cài cắm$/)]),
+      );
+      expect(log.lines).toEqual([
+        expect.objectContaining({ msg: LOG.dbTenantContextLeaked, code: 'TENANT_CONTEXT_LEAKED' }),
+      ]);
+      expect(await withTenant(a.id, pidOf)).not.toBe(pidA);
+      await expect.poll(() => backendAlive(pidA), { timeout: 2_000 }).toBe(false);
+    } finally {
+      openDatabase();
+    }
+  });
+
   it('destroys the connection when fn commits, sets a session-level tenant and then throws', async () => {
     const [a, b] = await twoTenants();
     let pidA = 0;
@@ -513,7 +543,7 @@ describe('withTenant: guards', () => {
     const [a] = await twoTenants();
     // More attempts than the pool size (10): a leaked slot would make a later call wait for a free
     // connection and fail with pg-pool's acquire timeout (5 s) instead of the backend's own error.
-    for (let i = 0; i < POOL_SETTINGS.max + 2; i++) {
+    for (let i = 0; i < poolMax() + 2; i++) {
       const started = performance.now();
       const error = await failureOf(() =>
         withTenant(a.id, (tx) => tx.execute(sql`SELECT pg_terminate_backend(pg_backend_pid())`)),
@@ -619,6 +649,33 @@ describe('pool configuration (#30, #26, #62)', () => {
     }
   });
 
+  it('refuses another configuration while the pools are open (DB_CONFIG_CONFLICT)', async () => {
+    vi.resetModules();
+    const fresh = await import('../../src/platform/db/index.js');
+    const config = validated();
+    try {
+      fresh.openDatabase(undefined, config);
+      expect(await fresh.withTenant(uuidv7(), async () => 1)).toBe(1); // the pool is open
+      fresh.openDatabase(undefined, { ...config }); // same settings: allowed
+      fresh.openDatabase(); // DB_* of the process: the same settings here, allowed
+      const others = [
+        { ...config, poolMax: 3 },
+        { ...config, port: 1 },
+        { ...config, password: () => 'another' },
+      ];
+      for (const other of others) {
+        expect(() => fresh.openDatabase(undefined, other)).toThrow(
+          expect.objectContaining({ code: 'DB_CONFIG_CONFLICT' }),
+        );
+      }
+      await fresh.closeDatabase();
+      fresh.openDatabase(undefined, { ...config, poolMax: 3 }); // after closing: allowed
+      expect(fresh.poolMax()).toBe(3);
+    } finally {
+      await fresh.closeDatabase();
+    }
+  });
+
   it('the Nest app opens the pool with its validated ApiConfig.database', async () => {
     vi.resetModules();
     const { createApp } = await import('../../src/app.module.js');
@@ -643,11 +700,13 @@ describe('pool configuration (#30, #26, #62)', () => {
     let held = 0;
     let second = false;
     fresh.openDatabase(undefined, { ...validated(), poolMax: 1 });
+    expect(fresh.poolMax()).toBe(1);
     const holder = fresh.withTenant(uuidv7(), async () => {
       held++;
       await gate;
     });
     await expect.poll(() => held, { timeout: 2_000 }).toBe(1);
+    expect(fresh.poolMax()).toBe(1); // the open pool's own size
     const waiter = fresh
       .withTenant(uuidv7(), async () => {
         second = true;
