@@ -45,6 +45,7 @@ class FakeChild extends EventEmitter implements SessionChild {
   }
   exit(code: number): void {
     this.connected = false;
+    this.emit('disconnect');
     this.emit('exit', code, null);
   }
 }
@@ -79,27 +80,33 @@ describe('createSupervisor', () => {
     );
   });
 
+  it('builds no default that is overridden (no key file read)', () => {
+    const badKey = { ...env, ZALO_CREDENTIALS_KEY_FILE: join(dir, 'missing-key') };
+    const credentials = { load: async () => null, save: async () => undefined };
+    const log = createGatewayLogger('silent');
+    expect(() => createSupervisor(badKey, { credentials, log })).not.toThrow();
+  });
+
   it('saves credentials sealed, restores them after a restart, records quota durably', async () => {
     const first = boot();
     await until(() => first.children[0]?.sent.length === 1);
     const child = first.children[0]!;
     expect(child.sent[0]).toMatchObject({ type: 'start', credentials: null, quota: null });
 
-    child.emit('message', { type: 'credentials', ...A, credentials: CREDS });
     const requestId = '0199d000-0000-7000-8000-00000000d001';
     const request = { type: 'quota_request', ...A, requestId, kind: 'send', at: Date.now() };
     child.emit('message', request);
     await until(() => child.sent.some((m) => m.type === 'quota_ack'));
     expect(child.sent.at(-1)).toMatchObject({ type: 'quota_ack', requestId, outcome: 'recorded' });
-    const sealed = join(dir, 'data', 'sessions', `${A.channelAccountId}.enc`);
-    await until(() => existsSync(sealed));
-    expect(statSync(sealed).mode & 0o777).toBe(0o600);
-    expect(readFileSync(sealed).toString('latin1')).not.toContain(COOKIE);
 
     const stopped = first.supervisor.stop();
     await until(() => child.sent.some((m) => m.type === 'stop'));
+    child.emit('message', { type: 'credentials', ...A, credentials: CREDS }); // during its drain
     child.exit(CHILD_EXIT.stopped);
-    await stopped;
+    await stopped; // no polling: stop() resolved once the sealed file was stored
+    const sealed = join(dir, 'data', 'sessions', `${A.channelAccountId}.enc`);
+    expect(statSync(sealed).mode & 0o777).toBe(0o600);
+    expect(readFileSync(sealed).toString('latin1')).not.toContain(COOKIE);
 
     const second = boot();
     await until(() => second.children[0]?.sent.length === 1);
@@ -108,9 +115,10 @@ describe('createSupervisor', () => {
     expect(start.type === 'start' && start.quota?.sends).toHaveLength(1);
 
     second.children[0]!.exit(CHILD_EXIT.terminal); // QR declined: stays down across restarts
-    await until(() => second.supervisor.state(A.channelAccountId) === 'terminal');
+    await second.supervisor.stop(); // no polling: the marker is stored once it resolves
     const state = join(dir, 'data', 'quota', `${A.channelAccountId}.json`);
-    await until(() => readFileSync(state, 'utf8').includes('"reason":"qr_declined"'));
+    expect(readFileSync(state, 'utf8')).toContain('"reason":"qr_declined"');
+    expect(second.supervisor.state(A.channelAccountId)).toBe('terminal');
     const third = boot();
     await until(() => third.supervisor.state(A.channelAccountId) === 'terminal');
     expect(third.children).toEqual([]);

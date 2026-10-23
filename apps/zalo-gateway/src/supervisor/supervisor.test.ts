@@ -1,7 +1,9 @@
 // The supervisor with fake children (never a real process or Zalo): one child per account, restart
 // only the account whose child failed (10 s doubling to 5 min, blocked past the rolling-hour
-// budget), never restart terminal/blocked/stop-requested children, generation-bound IPC, quota
-// acknowledgements only once recorded, and logs without secrets.
+// budget, reset after a healthy run), a takeover always terminal, terminal/blocked ends persisted
+// (retried) and never restarted, stop-requested children never restarted, idempotent start(), a
+// stop() that waits for pending writes, generation-bound IPC, quota acknowledged only once
+// recorded, and logs without secrets.
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGatewayLogger } from '../logger.js';
@@ -9,6 +11,8 @@ import { CredentialStoreError } from '../session/credentials.js';
 import { MAX_QUOTA_SKEW_MS, type SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
 import {
+  HEALTHY_RUN_MS,
+  IPC_SETTLE_MS,
   MAX_RESTARTS_PER_HOUR,
   RESTART_BASE_MS,
   RESTART_MAX_MS,
@@ -47,9 +51,15 @@ class FakeChild extends EventEmitter implements SessionChild {
     return true;
   }
 
-  exit(code: number | null): void {
-    this.connected = false;
+  /** As node usually does: `disconnect` (IPC drained), then `exit`; `ipcOpen`: exit first. */
+  exit(code: number | null, ipcOpen = false): void {
+    if (!ipcOpen) this.closeIpc();
     this.emit('exit', code, null);
+  }
+
+  closeIpc(): void {
+    this.connected = false;
+    this.emit('disconnect');
   }
 
   of<T extends SupervisorMessage['type']>(type: T) {
@@ -240,7 +250,7 @@ describe('Supervisor', () => {
     await s.advance(60 * 60_000);
     expect(s.children).toEqual([a, b]);
     expect(s.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[0], 'qr_declined');
-    expect(s.quota.markTerminal).toHaveBeenCalledTimes(1); // a config fault recurs by itself
+    expect(s.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[1], 'blocked');
     expect(s.supervisor.state(B.channelAccountId)).toBe('blocked');
   });
 
@@ -251,7 +261,12 @@ describe('Supervisor', () => {
         snapshot: null,
         terminal: { reason: 'taken_over', at: 1 },
       } as never)
-      .mockResolvedValueOnce({ ok: false, code: 'QUOTA_STATE_IO', retryable: true } as never);
+      .mockResolvedValueOnce({ ok: false, code: 'QUOTA_STATE_IO', retryable: true } as never)
+      .mockResolvedValueOnce({
+        ok: true,
+        snapshot: null,
+        terminal: { reason: 'blocked', at: 1 },
+      } as never);
     s.supervisor.start();
     await flush();
     expect(s.children).toEqual([]);
@@ -259,7 +274,8 @@ describe('Supervisor', () => {
     expect(s.supervisor.state(B.channelAccountId)).toBe('waiting');
     expect(s.quota.markTerminal).not.toHaveBeenCalled(); // a loaded marker is kept as it is
     await s.advance(RESTART_BASE_MS);
-    expect(s.forks).toEqual([B.channelAccountId]);
+    expect(s.forks).toEqual([]);
+    expect(s.supervisor.state(B.channelAccountId)).toBe('blocked'); // the stored reason is kept
 
     const t = setup();
     t.quota.load.mockResolvedValue({
@@ -330,25 +346,26 @@ describe('Supervisor', () => {
     expect(s.logs().map((l) => l.code)).toContain('IPC_STALE_CHILD');
   });
 
-  it('acknowledges quota as recorded only once stored, at max(at, now), once per request', async () => {
+  it('acknowledges quota as recorded only once stored, at max(at, now)', async () => {
     const { a } = await started(s);
+    let store = () => undefined as void;
+    s.quota.reserve.mockImplementationOnce(
+      () => new Promise((r) => (store = () => r({ outcome: 'recorded', overCeiling: false }))),
+    );
     a.emit('message', quotaRequest(REQ_1, s.wall() + 5_000));
     await flush();
     expect(s.quota.reserve).toHaveBeenCalledWith(ACCOUNTS[0], 'send', s.wall() + 5_000);
+    expect(a.of('quota_ack')).toEqual([]); // not stored yet
+    store();
+    await flush();
     a.emit('message', quotaRequest(REQ_2, s.wall() - 5_000));
-    a.emit('message', quotaRequest(REQ_2, s.wall() - 5_000)); // re-delivered while in flight
     await flush();
     expect(s.quota.reserve).toHaveBeenLastCalledWith(ACCOUNTS[0], 'send', s.wall());
-    a.emit('message', quotaRequest(REQ_1, s.wall())); // re-delivered after its answer
-    await flush();
-    expect(s.quota.reserve).toHaveBeenCalledTimes(2);
-    expect(a.of('quota_ack').map((m) => [m.requestId, m.outcome])).toEqual([
-      [REQ_1, 'recorded'],
-      [REQ_2, 'recorded'],
-      [REQ_1, 'recorded'],
+    expect(a.of('quota_ack')).toEqual([
+      { type: 'quota_ack', ...A, requestId: REQ_1, kind: 'send', outcome: 'recorded' },
+      { type: 'quota_ack', ...A, requestId: REQ_2, kind: 'send', outcome: 'recorded' },
     ]);
   });
-
   it('answers unavailable for a skewed clock or an unstored reservation; logs over-ceiling', async () => {
     const { a } = await started(s);
     a.emit('message', quotaRequest(REQ_1, s.wall() + MAX_QUOTA_SKEW_MS + 1));
@@ -386,17 +403,14 @@ describe('Supervisor', () => {
 
   it('saves reported credentials in order; never logs them or a QR', async () => {
     const { a } = await started(s);
-    const notices: unknown[] = [];
-    const t = setup({ onNotice: (_account, notice) => void notices.push(notice.type) });
-    const { a: ta } = await started(t);
-    ta.emit('message', {
+
+    a.emit('message', {
       type: 'qr',
       ...A,
       image: QR_IMAGE,
       expiresAt: new Date(START + 60_000).toISOString(),
     });
-    ta.emit('message', { type: 'qr_cleared', ...A, reason: 'scanned' });
-    expect(notices).toEqual(['qr', 'qr_cleared']);
+    a.emit('message', { type: 'qr_cleared', ...A, reason: 'scanned' });
 
     s.credentials.save.mockRejectedValueOnce(new CredentialStoreError('CREDENTIALS_KEY_MISSING'));
     a.emit('message', { type: 'credentials', ...A, credentials: CREDS });
@@ -409,7 +423,7 @@ describe('Supervisor', () => {
         ['session.credentials_saved', undefined],
       ]),
     );
-    for (const text of [...s.lines, ...t.lines]) {
+    for (const text of s.lines) {
       expect(text).not.toContain(COOKIE);
       expect(text).not.toContain(QR_IMAGE);
       expect(text).not.toContain('0912345678');
@@ -425,6 +439,7 @@ describe('Supervisor', () => {
     await s.advance(60 * 60_000);
     expect(s.childOf(A.channelAccountId)).toEqual([a]);
     expect(s.supervisor.state(A.channelAccountId)).toBe('blocked');
+    expect(s.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[0], 'blocked'); // after a reboot too
     expect(s.quota.reserve).not.toHaveBeenCalled();
   });
 
@@ -438,11 +453,137 @@ describe('Supervisor', () => {
     await s.advance(RESTART_BASE_MS);
     expect(s.childOf(A.channelAccountId)).toHaveLength(2); // not asked to stop: restarted
   });
+
+  it('a disconnect right before the exit is normal: no warning, no kill timer', async () => {
+    const { a } = await started(s);
+    a.exit(CHILD_EXIT.restart); // disconnect, then exit
+    await s.advance(STOP_KILL_MS + RESTART_BASE_MS);
+    expect(a.signals).toEqual([]);
+    expect(s.logs().map((l) => l.code)).not.toContain('CHILD_KILLED');
+    expect(s.logs().map((l) => l.code)).not.toContain('IPC_DISCONNECTED');
+  });
+
   it('a fork that never spawned restarts like a crash', async () => {
     const { a } = await started(s);
     a.pid = undefined;
     a.emit('error', new Error('spawn ENOENT'));
     await s.advance(RESTART_BASE_MS);
     expect(s.childOf(A.channelAccountId)).toHaveLength(2);
+  });
+
+  describe('takeover always wins', () => {
+    const takenOver = (child: FakeChild) => {
+      const status = { ...A, state: 'taken_over', reason: 'taken_over', closeCode: 3003 };
+      const at = new Date(START).toISOString();
+      child.emit('message', { type: 'status', ...A, status: { ...status, lastProbeAt: null, at } });
+    };
+    const expectTakenOver = async (child: FakeChild) => {
+      await s.advance(24 * 60 * 60_000);
+      expect(s.childOf(A.channelAccountId)).toEqual([child]);
+      expect(s.supervisor.state(A.channelAccountId)).toBe('terminal');
+      expect(s.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[0], 'taken_over');
+    };
+
+    it('over an exit 1 (a drain fault after the takeover)', async () => {
+      const { a } = await started(s);
+      takenOver(a);
+      a.exit(CHILD_EXIT.restart);
+      await expectTakenOver(a);
+    });
+
+    it('over a stop the supervisor asked for', async () => {
+      const { a, b } = await started(s);
+      const stopped = s.supervisor.stop();
+      await flush();
+      takenOver(a);
+      a.exit(CHILD_EXIT.stopped);
+      b.exit(CHILD_EXIT.stopped);
+      await stopped;
+      expect(s.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[0], 'taken_over');
+      expect(s.supervisor.state(A.channelAccountId)).toBe('terminal');
+    });
+
+    it('when the taken_over status arrives after the exit, before the IPC is drained', async () => {
+      const { a } = await started(s);
+      a.exit(CHILD_EXIT.terminal, true);
+      takenOver(a);
+      a.closeIpc();
+      await expectTakenOver(a);
+      expect(s.quota.markTerminal).not.toHaveBeenCalledWith(ACCOUNTS[0], 'qr_declined');
+    });
+
+    it('an exit whose IPC never closes is decided after IPC_SETTLE_MS', async () => {
+      const { a } = await started(s);
+      a.exit(CHILD_EXIT.restart, true);
+      await s.advance(IPC_SETTLE_MS - 1);
+      expect(s.supervisor.state(A.channelAccountId)).toBe('running');
+      await s.advance(1);
+      expect(s.supervisor.state(A.channelAccountId)).toBe('waiting');
+    });
+  });
+
+  it('retries a failed marker write with backoff, never relaunching meanwhile; stop() waits', async () => {
+    const io = () => Object.assign(new Error('x'), { code: 'QUOTA_STATE_IO' });
+    s.quota.markTerminal.mockRejectedValueOnce(io()).mockRejectedValueOnce(io());
+    const { a, b } = await started(s);
+    a.exit(CHILD_EXIT.terminal);
+    await flush();
+    expect(s.quota.markTerminal).toHaveBeenCalledTimes(1);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('terminal'); // in memory meanwhile
+    s.supervisor.start();
+    await flush();
+    expect(s.childOf(A.channelAccountId)).toEqual([a]);
+    let done = false;
+    void s.supervisor.stop().then(() => (done = true));
+    b.exit(CHILD_EXIT.stopped);
+    await s.advance(RESTART_BASE_MS);
+    expect(s.quota.markTerminal).toHaveBeenCalledTimes(2);
+    expect(done).toBe(false);
+    await s.advance(2 * RESTART_BASE_MS);
+    expect(s.quota.markTerminal).toHaveBeenCalledTimes(3);
+    expect(done).toBe(true);
+  });
+
+  it('stop() resolves only once queued credential saves are stored', async () => {
+    const { a, b } = await started(s);
+    let saved = () => undefined as void;
+    s.credentials.save.mockImplementationOnce(() => new Promise<void>((r) => (saved = r)));
+    a.emit('message', { type: 'credentials', ...A, credentials: CREDS });
+    let done = false;
+    void s.supervisor.stop().then(() => (done = true));
+    a.exit(CHILD_EXIT.stopped);
+    b.exit(CHILD_EXIT.stopped);
+    await flush();
+    expect(done).toBe(false);
+    saved();
+    await flush();
+    expect(done).toBe(true);
+  });
+
+  it('start() is idempotent: running, waiting and ended accounts are kept', async () => {
+    const { a, b } = await started(s);
+    s.supervisor.start();
+    await flush();
+    expect(s.forks).toHaveLength(2);
+    a.exit(CHILD_EXIT.restart);
+    b.exit(CHILD_EXIT.blocked);
+    await flush();
+    s.supervisor.start();
+    await s.advance(RESTART_BASE_MS - 1);
+    expect(s.forks).toHaveLength(2); // the backoff holds, blocked stays down
+    await s.advance(1);
+    expect(s.forks).toEqual([A.channelAccountId, B.channelAccountId, A.channelAccountId]);
+  });
+
+  it('waits 10 s again after a healthy run', async () => {
+    await started(s);
+    for (const wait of [10_000, 20_000, 40_000]) {
+      s.childOf(A.channelAccountId).at(-1)!.exit(1);
+      await s.advance(wait);
+    }
+    await s.advance(HEALTHY_RUN_MS);
+    s.childOf(A.channelAccountId).at(-1)!.exit(1);
+    await s.advance(RESTART_BASE_MS);
+    expect(s.childOf(A.channelAccountId)).toHaveLength(5);
   });
 });
