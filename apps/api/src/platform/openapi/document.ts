@@ -47,7 +47,13 @@ export function documentOf(app: INestApplication): OpenAPIObject {
 
 /** The documented development-only routes, with push unconfigured whatever the environment. */
 function developmentModules(): DynamicModule[] {
-  return [DevPushModule.register({ nodeEnv: 'development', push: undefined })];
+  return [
+    DevPushModule.register({
+      nodeEnv: 'development',
+      push: undefined,
+      tenancy: { mode: 'multi_tenant' },
+    }),
+  ];
 }
 
 /**

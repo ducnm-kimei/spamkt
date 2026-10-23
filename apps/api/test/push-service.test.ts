@@ -40,6 +40,8 @@ const CONFIG: ApiPushConfig = Object.freeze({
   subject: 'mailto:dev@spamkt.vn',
   privateKey: () => PRIVATE_KEY,
 });
+/** The tenant every registration below belongs to (resolved by TenantMiddleware in the app). */
+const T = '0192f0c4-7a3b-7c2d-8e9f-00000000000a';
 const ID = '0192f0c4-7a3b-7c2d-8e9f-0123456789ab';
 /** Real P-256 points (generated locally): subscribe() checks the point is on the curve. */
 const POINTS = Array.from({ length: 5 }, () => {
@@ -123,8 +125,8 @@ describe('DevPushService', () => {
 
   it('answers PUSH_NOT_CONFIGURED without VAPID configuration', async () => {
     const svc = service({ push: undefined });
-    expect(() => svc.subscribe(sub(1))).toThrow(AppException);
-    const error = await svc.test('h'.repeat(43)).catch((e: unknown) => e);
+    expect(() => svc.subscribe(T, sub(1))).toThrow(AppException);
+    const error = await svc.test(T, 'h'.repeat(43)).catch((e: unknown) => e);
     expect(await rejection(Promise.reject(error))).toMatchObject({
       status: 503,
       code: DEV_PUSH_ERROR_CODES.NOT_CONFIGURED,
@@ -147,7 +149,7 @@ describe('DevPushService', () => {
     for (const subscription of bad) {
       let error: unknown;
       try {
-        svc.subscribe(subscription as DevPushSubscription);
+        svc.subscribe(T, subscription as DevPushSubscription);
       } catch (e) {
         error = e;
       }
@@ -163,11 +165,24 @@ describe('DevPushService', () => {
     expect(webpush.sendNotification).not.toHaveBeenCalled();
   });
 
+  it("answers another tenant's handle like an unknown one and sends nothing", async () => {
+    const svc = service();
+    const { handle } = svc.subscribe(T, sub(1));
+    const other = '0192f0c4-7a3b-7c2d-8e9f-00000000000b';
+    expect(await rejection(svc.test(other, handle))).toMatchObject({
+      status: 404,
+      code: DEV_PUSH_ERROR_CODES.REGISTRATION_NOT_FOUND,
+    });
+    expect(transport).not.toHaveBeenCalled();
+    expect(svc.size).toBe(1); // still there for its own tenant
+    await expect(svc.test(T, handle)).resolves.toEqual({ status: 'accepted' });
+  });
+
   it('a transport refusal (a contract bug) is a logged 500 naming no endpoint, not a quiet 502', async () => {
     const svc = service();
-    const { handle } = svc.subscribe(sub(1));
+    const { handle } = svc.subscribe(T, sub(1));
     transport.mockRejectedValueOnce(new PushEndpointRefusedError('push endpoint refused'));
-    const error = await svc.test(handle).catch((e: unknown) => e);
+    const error = await svc.test(T, handle).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(PushEndpointRefusedError);
     const lines = problemLogLines(error);
     expect(lines).toHaveLength(1);
@@ -177,14 +192,14 @@ describe('DevPushService', () => {
 
   it('sends the diagnostic payload to the one registration a handle selects, TTL 300', async () => {
     const svc = service();
-    const first = svc.subscribe(sub(1));
-    svc.subscribe(sub(2));
+    const first = svc.subscribe(T, sub(1));
+    svc.subscribe(T, sub(2));
     expect(first.handle).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(first.vapidPublicKey).toBe(CONFIG.publicKey);
     expect(devPushSubscribeResponseSchema.parse(first)).toEqual(first); // the response contract
     expect(Date.parse(first.expiresAt)).toBe(clock + DEV_PUSH_REGISTRATION_TTL_MS);
 
-    await expect(svc.test(first.handle)).resolves.toEqual({ status: 'accepted' });
+    await expect(svc.test(T, first.handle)).resolves.toEqual({ status: 'accepted' });
     expect(transport).toHaveBeenCalledTimes(1);
     const [target, payload, options] = transport.mock.calls[0]!;
     expect(target).toEqual(stored(1));
@@ -209,28 +224,28 @@ describe('DevPushService', () => {
 
   it('rejects unknown, expired and replaced handles with 404', async () => {
     const svc = service();
-    expect(await rejection(svc.test('x'.repeat(43)))).toMatchObject({
+    expect(await rejection(svc.test(T, 'x'.repeat(43)))).toMatchObject({
       status: 404,
       code: DEV_PUSH_ERROR_CODES.REGISTRATION_NOT_FOUND,
     });
-    const old = svc.subscribe(sub(1));
-    const renewed = svc.subscribe(sub(1)); // same endpoint: one registration, new handle
+    const old = svc.subscribe(T, sub(1));
+    const renewed = svc.subscribe(T, sub(1)); // same endpoint: one registration, new handle
     expect(svc.size).toBe(1);
-    expect((await rejection(svc.test(old.handle))).status).toBe(404);
-    await expect(svc.test(renewed.handle)).resolves.toEqual({ status: 'accepted' });
+    expect((await rejection(svc.test(T, old.handle))).status).toBe(404);
+    await expect(svc.test(T, renewed.handle)).resolves.toEqual({ status: 'accepted' });
 
     clock += DEV_PUSH_REGISTRATION_TTL_MS;
-    expect((await rejection(svc.test(renewed.handle))).status).toBe(404);
+    expect((await rejection(svc.test(T, renewed.handle))).status).toBe(404);
     expect(svc.size).toBe(0);
     expect(transport).toHaveBeenCalledTimes(1);
   });
 
   it('is bounded: the oldest registration goes when full', async () => {
     const svc = service({ maxRegistrations: 3 });
-    const handles = [1, 2, 3, 4].map((n) => svc.subscribe(sub(n)).handle);
+    const handles = [1, 2, 3, 4].map((n) => svc.subscribe(T, sub(n)).handle);
     expect(svc.size).toBe(3);
-    expect((await rejection(svc.test(handles[0]!))).status).toBe(404);
-    for (const handle of handles.slice(1)) await svc.test(handle);
+    expect((await rejection(svc.test(T, handles[0]!))).status).toBe(404);
+    for (const handle of handles.slice(1)) await svc.test(T, handle);
     expect(transport.mock.calls.map(([target]) => target.endpoint)).toEqual(
       [2, 3, 4].map((n) => sub(n).endpoint),
     );
@@ -238,45 +253,47 @@ describe('DevPushService', () => {
 
   it.each([404, 410])('a %i deletes only the affected registration', async (statusCode) => {
     const svc = service();
-    const gone = svc.subscribe(sub(1));
-    const kept = svc.subscribe(sub(2));
+    const gone = svc.subscribe(T, sub(1));
+    const kept = svc.subscribe(T, sub(2));
     transport.mockRejectedValueOnce(failure(statusCode));
-    expect(await rejection(svc.test(gone.handle))).toMatchObject({
+    expect(await rejection(svc.test(T, gone.handle))).toMatchObject({
       status: 410,
       code: DEV_PUSH_ERROR_CODES.SUBSCRIPTION_EXPIRED,
     });
     expect(svc.size).toBe(1);
     clock += DEV_PUSH_TEST_COOLDOWN_MS;
-    expect((await rejection(svc.test(gone.handle))).status).toBe(404);
-    await expect(svc.test(kept.handle)).resolves.toEqual({ status: 'accepted' });
+    expect((await rejection(svc.test(T, gone.handle))).status).toBe(404);
+    await expect(svc.test(T, kept.handle)).resolves.toEqual({ status: 'accepted' });
   });
 
   it('a stale 410 never removes a registration of the endpoint made during the send', async () => {
     const svc = service();
-    const old = svc.subscribe(sub(1));
+    const old = svc.subscribe(T, sub(1));
     let renewed = '';
     transport.mockImplementationOnce(() => {
-      renewed = svc.subscribe(sub(1)).handle; // the page re-subscribed while the send was in flight
+      renewed = svc.subscribe(T, sub(1)).handle; // the page re-subscribed while the send was in flight
       return Promise.reject(failure(410));
     });
-    expect((await rejection(svc.test(old.handle))).status).toBe(410);
+    expect((await rejection(svc.test(T, old.handle))).status).toBe(410);
     expect(svc.size).toBe(1);
-    expect((await rejection(svc.test(old.handle))).status).toBe(404);
-    await expect(svc.test(renewed)).resolves.toEqual({ status: 'accepted' });
+    expect((await rejection(svc.test(T, old.handle))).status).toBe(404);
+    await expect(svc.test(T, renewed)).resolves.toEqual({ status: 'accepted' });
   });
 
   it('a 410 clears the endpoint cooldown: re-subscribe and test again at once', async () => {
     const svc = service();
     transport.mockRejectedValueOnce(failure(410));
-    expect((await rejection(svc.test(svc.subscribe(sub(1)).handle))).status).toBe(410);
-    await expect(svc.test(svc.subscribe(sub(1)).handle)).resolves.toEqual({ status: 'accepted' });
+    expect((await rejection(svc.test(T, svc.subscribe(T, sub(1)).handle))).status).toBe(410);
+    await expect(svc.test(T, svc.subscribe(T, sub(1)).handle)).resolves.toEqual({
+      status: 'accepted',
+    });
   });
 
   it.each([401, 403])('a %i (VAPID JWT refused) keeps the registration', async (statusCode) => {
     const svc = service();
-    const { handle } = svc.subscribe(sub(1));
+    const { handle } = svc.subscribe(T, sub(1));
     transport.mockRejectedValueOnce(failure(statusCode));
-    const error = await svc.test(handle).catch((e: unknown) => e);
+    const error = await svc.test(T, handle).catch((e: unknown) => e);
     expect(await rejection(Promise.reject(error))).toMatchObject({
       status: 502,
       code: DEV_PUSH_ERROR_CODES.AUTH_REJECTED,
@@ -285,16 +302,16 @@ describe('DevPushService', () => {
     expect(problemLogLines(error)).toEqual([]);
     expect(svc.size).toBe(1);
     clock += DEV_PUSH_TEST_COOLDOWN_MS;
-    await expect(svc.test(handle)).resolves.toEqual({ status: 'accepted' });
+    await expect(svc.test(T, handle)).resolves.toEqual({ status: 'accepted' });
   });
 
   it.each([429, 500, 503, 400, 413, undefined])(
     'keeps the registration on a %s failure and exposes nothing of it',
     async (statusCode) => {
       const svc = service();
-      const { handle } = svc.subscribe(sub(1));
+      const { handle } = svc.subscribe(T, sub(1));
       transport.mockRejectedValueOnce(failure(statusCode));
-      const error = await svc.test(handle).catch((e: unknown) => e);
+      const error = await svc.test(T, handle).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(AppException);
       expect((error as AppException).getStatus()).toBe(502);
       expect((error as AppException).code).toBe(DEV_PUSH_ERROR_CODES.DELIVERY_FAILED);
@@ -306,58 +323,60 @@ describe('DevPushService', () => {
       }
       expect(svc.size).toBe(1);
       clock += DEV_PUSH_TEST_COOLDOWN_MS;
-      await expect(svc.test(handle)).resolves.toEqual({ status: 'accepted' });
+      await expect(svc.test(T, handle)).resolves.toEqual({ status: 'accepted' });
     },
   );
 
   it('rate-limits tests of one handle without calling the transport', async () => {
     const svc = service();
-    const { handle } = svc.subscribe(sub(1));
-    const sends = await Promise.allSettled([svc.test(handle), svc.test(handle)]);
+    const { handle } = svc.subscribe(T, sub(1));
+    const sends = await Promise.allSettled([svc.test(T, handle), svc.test(T, handle)]);
     expect(sends.map((s) => s.status)).toEqual(['fulfilled', 'rejected']);
     clock += 1_200;
-    expect(await rejection(svc.test(handle))).toEqual({
+    expect(await rejection(svc.test(T, handle))).toEqual({
       status: 429,
       code: DEV_PUSH_ERROR_CODES.TEST_COOLDOWN,
       retryAfter: 4,
     });
     clock += DEV_PUSH_TEST_COOLDOWN_MS;
-    await svc.test(handle);
+    await svc.test(T, handle);
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
   it('a send still in flight after the cooldown blocks a second send to the endpoint', async () => {
     const svc = service();
-    const { handle } = svc.subscribe(sub(1));
+    const { handle } = svc.subscribe(T, sub(1));
     let settle: () => void = () => undefined;
     transport.mockImplementationOnce(
       () => new Promise((resolve) => (settle = () => resolve({ statusCode: 201 }))),
     );
-    const slow = svc.test(handle);
+    const slow = svc.test(T, handle);
     clock += 3 * DEV_PUSH_TEST_COOLDOWN_MS; // web-push's timeout is per idle socket: still sending
     expect(svc.size).toBe(1); // purgeExpired runs and drops the cooldown, not the in-flight marker
-    expect(await rejection(svc.test(handle))).toEqual({
+    expect(await rejection(svc.test(T, handle))).toEqual({
       status: 429,
       code: DEV_PUSH_ERROR_CODES.TEST_COOLDOWN,
       retryAfter: 5,
     });
-    const renewed = svc.subscribe(sub(1)).handle; // a new handle does not get around it either
-    expect((await rejection(svc.test(renewed))).status).toBe(429);
+    const renewed = svc.subscribe(T, sub(1)).handle; // a new handle does not get around it either
+    expect((await rejection(svc.test(T, renewed))).status).toBe(429);
     expect(transport).toHaveBeenCalledTimes(1);
     settle();
     await expect(slow).resolves.toEqual({ status: 'accepted' });
-    await expect(svc.test(renewed)).resolves.toEqual({ status: 'accepted' });
+    await expect(svc.test(T, renewed)).resolves.toEqual({ status: 'accepted' });
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
   it('the cooldown follows the endpoint: subscribing it again does not reset it', async () => {
     const svc = service();
-    await svc.test(svc.subscribe(sub(1)).handle);
-    const again = svc.subscribe(sub(1)).handle;
-    expect(await rejection(svc.test(again))).toMatchObject({ status: 429, retryAfter: 5 });
-    await expect(svc.test(svc.subscribe(sub(2)).handle)).resolves.toEqual({ status: 'accepted' });
+    await svc.test(T, svc.subscribe(T, sub(1)).handle);
+    const again = svc.subscribe(T, sub(1)).handle;
+    expect(await rejection(svc.test(T, again))).toMatchObject({ status: 429, retryAfter: 5 });
+    await expect(svc.test(T, svc.subscribe(T, sub(2)).handle)).resolves.toEqual({
+      status: 'accepted',
+    });
     clock += DEV_PUSH_TEST_COOLDOWN_MS;
-    await expect(svc.test(again)).resolves.toEqual({ status: 'accepted' });
+    await expect(svc.test(T, again)).resolves.toEqual({ status: 'accepted' });
   });
 
   it('cooldowns are monotonic; lifetimes follow the wall clock the browser reads expiresAt on', async () => {
@@ -367,24 +386,24 @@ describe('DevPushService', () => {
       ...{ nodeEnv: 'development', push: CONFIG, transport },
       ...{ now: () => mono, wall: () => wall },
     });
-    const { handle, expiresAt } = svc.subscribe(sub(1));
+    const { handle, expiresAt } = svc.subscribe(T, sub(1));
     expect(Date.parse(expiresAt)).toBe(wall + DEV_PUSH_REGISTRATION_TTL_MS);
-    await svc.test(handle);
+    await svc.test(T, handle);
     wall -= 3_600_000; // the wall clock steps back 1 h: the cooldown is unaffected
-    expect((await rejection(svc.test(handle))).retryAfter).toBe(5);
+    expect((await rejection(svc.test(T, handle))).retryAfter).toBe(5);
     mono += DEV_PUSH_TEST_COOLDOWN_MS;
-    await expect(svc.test(handle)).resolves.toEqual({ status: 'accepted' });
+    await expect(svc.test(T, handle)).resolves.toEqual({ status: 'accepted' });
     // The host slept 2 h (the monotonic clock stood still): expired exactly when the browser says.
     wall = Date.parse(expiresAt) - 1;
     expect(svc.size).toBe(1);
     wall += 1;
     expect(svc.size).toBe(0);
-    expect((await rejection(svc.test(handle))).status).toBe(404);
+    expect((await rejection(svc.test(T, handle))).status).toBe(404);
   });
 
   it('defaults to performance.now for cooldowns and Date.now for lifetimes', () => {
     const svc = new DevPushService({ nodeEnv: 'development', push: CONFIG, transport });
-    const { expiresAt } = svc.subscribe(sub(1));
+    const { expiresAt } = svc.subscribe(T, sub(1));
     const left = Date.parse(expiresAt) - Date.now();
     expect(left).toBeGreaterThan(DEV_PUSH_REGISTRATION_TTL_MS - 5_000);
     expect(left).toBeLessThanOrEqual(DEV_PUSH_REGISTRATION_TTL_MS);

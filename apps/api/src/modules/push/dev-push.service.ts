@@ -1,6 +1,7 @@
 // Development-only push check (S0-11; invariants 2, 7, 10): a bounded, expiring, process-local map
 // of subscriptions under opaque handles (lost on restart; no table), one fixed synthetic notification
-// to the registration a handle selects, no recipient/content/broadcast input. S3 push needs tenant +
+// to the registration a handle selects, no recipient/content/broadcast input. Each registration is
+// bound to the tenant its request resolved (TenantMiddleware): another tenant's handle is unknown. S3 push needs tenant +
 // user ownership under withTenant/RLS and send-time permission checks; never reuse these handles.
 // Logs nothing: fixed-code errors, 5xx quiet (a transport refusal is a bug: a logged 500). Monotonic
 // cooldowns; lifetimes on the wall clock, as the browser reads expiresAt.
@@ -33,7 +34,9 @@ export type PushTransport = (
   options: RequestOptions,
 ) => Promise<unknown>;
 
-export class PushEndpointRefusedError extends Error {} // the contract let it through: a bug
+export class PushEndpointRefusedError extends Error {
+  override readonly name = 'PushEndpointRefusedError'; // the contract let it through: a bug
+}
 
 /** web-push, to allowlisted endpoints only (checked again where the request leaves). Tests
  * replace it or mock the module: they never reach a service. */
@@ -52,6 +55,7 @@ export interface DevPushServiceOptions {
 }
 
 interface Registration {
+  readonly tenantId: string;
   readonly subscription: Pick<DevPushSubscription, 'endpoint' | 'keys'>;
   readonly expiresAt: number;
 }
@@ -94,7 +98,7 @@ export class DevPushService {
   /** Registers under a new handle; the endpoint's previous registration (and handle) goes, and
    * the oldest when full. Re-checks the contract: callers that skipped parsing cannot bypass it.
    * The browser's expirationTime is ignored: the registration lives DEV_PUSH_REGISTRATION_TTL_MS. */
-  subscribe(subscription: DevPushSubscription): DevPushSubscribeResponse {
+  subscribe(tenantId: string, subscription: DevPushSubscription): DevPushSubscribeResponse {
     const push = this.requireConfig();
     const parsed = devPushSubscriptionSchema.safeParse(subscription);
     if (!parsed.success || !onCurve(parsed.data.keys.p256dh)) {
@@ -110,20 +114,23 @@ export class DevPushService {
     }
     const handle = randomBytes(32).toString('base64url');
     const expiresAt = this.wall() + DEV_PUSH_REGISTRATION_TTL_MS; // exactly what the browser gets
-    this.registrations.set(handle, { subscription: { endpoint, keys }, expiresAt });
+    this.registrations.set(handle, { tenantId, subscription: { endpoint, keys }, expiresAt });
     this.handleByEndpoint.set(endpoint, handle);
     return { handle, expiresAt: new Date(expiresAt).toISOString(), vapidPublicKey: push.publicKey };
   }
 
-  /** Sends the diagnostic notification to the registration `handle` selects. 404/410 (gone) remove
+  /** Sends the diagnostic notification to the registration `handle` selects in `tenantId` (one of
+   * another tenant is the same 404 as an unknown handle). 404/410 (gone) remove
    * that registration (not one re-subscribed during the send) and the endpoint's cooldown; else
    * kept, 401/403 (VAPID JWT refused: key, clock skew, subject) with their own code. No retry. One
    * send per endpoint at a time: web-push's timeout is per socket idle, not a whole-send deadline. */
-  async test(handle: string): Promise<{ status: 'accepted' }> {
+  async test(tenantId: string, handle: string): Promise<{ status: 'accepted' }> {
     const push = this.requireConfig();
     this.purgeExpired();
     const registration = this.registrations.get(handle);
-    if (registration === undefined) throw new AppException(404, CODES.REGISTRATION_NOT_FOUND);
+    if (registration === undefined || registration.tenantId !== tenantId) {
+      throw new AppException(404, CODES.REGISTRATION_NOT_FOUND);
+    }
     const { endpoint } = registration.subscription;
     const now = this.now();
     const last = this.lastTestByEndpoint.get(endpoint);

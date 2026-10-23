@@ -1,16 +1,19 @@
-// Development-only push check endpoints (S0-11c; CLAUDE.md invariants 2, 7, 10). DevPushModule
-// .register(config) returns an empty module unless config.nodeEnv is 'development': production,
-// test and unset NODE_ENV have no route, no DevPushService (the sender) and no VAPID access (the
-// config never reads the key file outside development, push.ts). The service refuses to exist
-// outside development too. Exact paths, no global prefix: /healthz and /readyz are untouched;
-// Caddy serves them as /api/dev/push/*. The tenant middleware still resolves Host like any route.
+// Development-only push check endpoints (S0-11c; CLAUDE.md invariants 1, 2, 7, 10). DevPushModule
+// .register(config) returns an empty module unless config.nodeEnv is 'development' and tenants are
+// routed by Host (multi_tenant): production, test and unset NODE_ENV have no route, no
+// DevPushService (the sender) and no VAPID access (the config never reads the key file outside
+// development, push.ts). The service refuses to exist outside development too. Exact paths, no
+// global prefix: /healthz and /readyz are untouched; Caddy serves them as /api/dev/push/*.
+// TenantMiddleware runs first on purpose: an unknown Host is its 404 before any check here, so the
+// Host the origin is compared with is a tenant's host, and every registration is bound to that
+// tenant (a handle from another tenant's host is the same 404 as an unknown one).
 //
 // No authentication (S0 has none): the routes take no recipient, tenant, URL or text, only a
 // browser subscription and the opaque handle it got back; the sender delivers one fixed synthetic
 // notification. Authenticated 403/scope tests start in S1 with real push (S3), which gets its own
 // permission-filtered contracts and never reuses these handles.
-// Requests must be same-origin (Origin required, its host equal to Host; Sec-Fetch-Site, when sent,
-// 'same-origin') and application/json, then parse with the strict @spamkt/shared schemas. Errors are
+// Requests must be same-origin (exactly one Origin, its host equal to the one resolved Host;
+// Sec-Fetch-Site, when sent, 'same-origin') and declare Content-Type application/json, then parse with the strict @spamkt/shared schemas. Errors are
 // problem+json with fixed codes; answers are no-store. Nothing here logs a body, endpoint or key.
 import {
   Body,
@@ -24,6 +27,7 @@ import {
   Injectable,
   Module,
   Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -33,6 +37,7 @@ import {
   ApiProperty,
   ApiPropertyOptional,
   ApiResponse,
+  type ApiResponseOptions,
   ApiTags,
   getSchemaPath,
 } from '@nestjs/swagger';
@@ -47,9 +52,10 @@ import {
   devPushTestRequestSchema,
   PROBLEM_CONTENT_TYPE,
 } from '@spamkt/shared';
-import type { ApiConfig } from '../../platform/config/config.module.js';
+import { type ApiConfig, routesByHost } from '../../platform/config/config.module.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { ProblemDto } from '../../platform/openapi/dto.js';
+import { tenantIdOf } from '../../platform/tenant/tenant.js';
 import { DevPushService } from './dev-push.service.js';
 
 const HANDLE_PATTERN = '^[A-Za-z0-9_-]{43}$';
@@ -114,16 +120,19 @@ export const DEV_PUSH_MODELS = {
   DevPushTestResponseDto,
 };
 
-/** One header value: a repeated header (array) is refused like a missing one. */
-const single = (value: string | string[] | undefined) =>
-  typeof value === 'string' ? value : undefined;
+/** The one value of a header, from headersDistinct (headers.host keeps only the first Host and
+ * Node joins repeated Origin values): absent or repeated is undefined. */
+function only(req: Pick<Request, 'headersDistinct'>, name: string): string | undefined {
+  const values = req.headersDistinct[name];
+  return values?.length === 1 ? values[0] : undefined;
+}
 
 /** True when the browser says the request comes from a page of this very origin. */
-export function isSameOrigin(req: Pick<Request, 'headers'>): boolean {
-  const site = req.headers['sec-fetch-site'];
-  if (site !== undefined && site !== 'same-origin') return false;
-  const origin = single(req.headers.origin);
-  const host = single(req.headers.host)?.toLowerCase();
+export function isSameOrigin(req: Pick<Request, 'headersDistinct'>): boolean {
+  const sites = req.headersDistinct['sec-fetch-site'];
+  if (sites !== undefined && (sites.length !== 1 || sites[0] !== 'same-origin')) return false;
+  const origin = only(req, 'origin');
+  const host = only(req, 'host')?.toLowerCase();
   if (origin === undefined || host === undefined || host === '') return false;
   try {
     const url = new URL(origin);
@@ -133,21 +142,35 @@ export function isSameOrigin(req: Pick<Request, 'headers'>): boolean {
   }
 }
 
-/** Same origin first (403 FORBIDDEN), then a JSON body (415 UNSUPPORTED_MEDIA_TYPE). */
+/** The declared media type, without parameters: an empty JSON POST is the schema's 400, not 415
+ * (req.is() answers null for a request without a body). */
+const mediaType = (req: Pick<Request, 'headers'>) =>
+  req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase();
+
+/** The tenant TenantMiddleware resolved from Host; never missing after it (a 403 if it were). */
+function tenantOf(req: Request): string {
+  const tenantId = tenantIdOf(req);
+  if (tenantId === undefined) throw new AppException(403, API_ERROR_CODES.FORBIDDEN);
+  return tenantId;
+}
+
+/** A resolved tenant and same origin first (403 FORBIDDEN), then JSON (415). */
 @Injectable()
 export class DevPushRequestGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<Request>();
+    tenantOf(req);
     if (!isSameOrigin(req)) throw new AppException(403, API_ERROR_CODES.FORBIDDEN);
-    if (req.is('application/json') !== 'application/json') {
+    if (mediaType(req) !== 'application/json') {
       throw new AppException(415, API_ERROR_CODES.UNSUPPORTED_MEDIA_TYPE);
     }
     return true;
   }
 }
 
-const problem = (status: number, description: string) =>
+const problem = (status: number, description: string, extra: ApiResponseOptions = {}) =>
   ApiResponse({
+    ...extra,
     status,
     description,
     content: { [PROBLEM_CONTENT_TYPE]: { schema: { $ref: getSchemaPath(ProblemDto) } } },
@@ -175,10 +198,10 @@ export class DevPushController {
   @problem(403, 'Cross-origin request (FORBIDDEN).')
   @problem(415, 'Not application/json (UNSUPPORTED_MEDIA_TYPE).')
   @problem(503, `Push not configured (${DEV_PUSH_ERROR_CODES.NOT_CONFIGURED}).`)
-  subscribe(@Body() body: unknown): DevPushSubscribeResponse {
+  subscribe(@Req() req: Request, @Body() body: unknown): DevPushSubscribeResponse {
     const parsed = devPushSubscribeRequestSchema.safeParse(body);
     if (!parsed.success) throw new AppException(400, DEV_PUSH_ERROR_CODES.INVALID_SUBSCRIPTION);
-    return this.push.subscribe(parsed.data.subscription);
+    return this.push.subscribe(tenantOf(req), parsed.data.subscription);
   }
 
   @Post('test')
@@ -195,24 +218,34 @@ export class DevPushController {
   @problem(404, `Unknown or expired handle (${DEV_PUSH_ERROR_CODES.REGISTRATION_NOT_FOUND}).`)
   @problem(410, `Subscription gone (${DEV_PUSH_ERROR_CODES.SUBSCRIPTION_EXPIRED}).`)
   @problem(415, 'Not application/json (UNSUPPORTED_MEDIA_TYPE).')
-  @problem(429, `Tested moments ago (${DEV_PUSH_ERROR_CODES.TEST_COOLDOWN}); see Retry-After.`)
+  @problem(429, `Tested moments ago (${DEV_PUSH_ERROR_CODES.TEST_COOLDOWN}).`, {
+    headers: {
+      'Retry-After': {
+        description: 'Seconds to wait before testing this endpoint again.',
+        schema: { type: 'integer', minimum: 1 },
+      },
+    },
+  })
   @problem(
     502,
     `Push service refused (${DEV_PUSH_ERROR_CODES.AUTH_REJECTED}, ${DEV_PUSH_ERROR_CODES.DELIVERY_FAILED}).`,
   )
   @problem(503, `Push not configured (${DEV_PUSH_ERROR_CODES.NOT_CONFIGURED}).`)
-  async test(@Body() body: unknown): Promise<DevPushTestResponse> {
+  async test(@Req() req: Request, @Body() body: unknown): Promise<DevPushTestResponse> {
     const parsed = devPushTestRequestSchema.safeParse(body);
     if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
-    return this.push.test(parsed.data.handle);
+    return this.push.test(tenantOf(req), parsed.data.handle);
   }
 }
 
 @Module({})
 export class DevPushModule {
-  /** The diagnostic routes and sender in development; nothing at all in any other environment. */
-  static register(config: Pick<ApiConfig, 'nodeEnv' | 'push'>): DynamicModule {
-    if (config.nodeEnv !== 'development') return { module: DevPushModule };
+  /** The diagnostic routes and sender in development with Host-routed tenants; nothing at all in
+   * any other environment, nor in single_tenant (it never reads Host, so no host to bind to). */
+  static register(config: Pick<ApiConfig, 'nodeEnv' | 'push' | 'tenancy'>): DynamicModule {
+    if (config.nodeEnv !== 'development' || !routesByHost(config.tenancy)) {
+      return { module: DevPushModule };
+    }
     const { nodeEnv, push } = config;
     return {
       module: DevPushModule,

@@ -256,6 +256,13 @@ describe('development push check (S0-11c)', () => {
     }
   });
 
+  it('declares the Retry-After header of the 429 cooldown', async () => {
+    const doc = await createOpenApiDocument();
+    const cooldown = doc.paths['/dev/push/test']?.post?.responses[429] as
+      { headers?: Record<string, { schema?: object }> } | undefined;
+    expect(cooldown?.headers?.['Retry-After']?.schema).toEqual({ type: 'integer', minimum: 1 });
+  });
+
   it('documents exactly the fields of the shared zod contracts, with the same required ones', async () => {
     const doc = await createOpenApiDocument();
     const pairs: [string, z.ZodObject][] = [

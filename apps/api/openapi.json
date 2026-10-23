@@ -322,7 +322,16 @@
                 }
               }
             },
-            "description": "Tested moments ago (PUSH_TEST_COOLDOWN); see Retry-After."
+            "description": "Tested moments ago (PUSH_TEST_COOLDOWN).",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before testing this endpoint again.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
           },
           "502": {
             "content": {

@@ -2,11 +2,13 @@
 // loopback port. web-push is mocked: no test contacts Apple, FCM, Mozilla or any other service.
 // These diagnostics are development-only and unauthenticated (S0 has no auth): the permission cases
 // of definition-of-done §5 (in scope / 403 / 404 / other tenant) are deferred to S1, when real push
-// (S3) gets authenticated, permission-filtered routes. Here: scoped registration and send, request
-// validation, same-origin and JSON checks, unknown/expired handles, and absence outside development.
+// (S3) gets authenticated, permission-filtered routes. Here: scoped registration and send, handles
+// bound to the tenant of their Host, request validation, same-origin and JSON checks on a resolved
+// tenant host, unknown/expired handles, and absence outside development and in single_tenant.
 import { createECDH, randomUUID } from 'node:crypto';
-import { request as httpRequest } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { once } from 'node:events';
+import { type IncomingMessage, request as httpRequest } from 'node:http';
+import { type AddressInfo, connect } from 'node:net';
 import 'reflect-metadata';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -27,6 +29,7 @@ import {
   loadApiConfig,
   type NodeEnv,
 } from '../src/platform/config/config.module.js';
+import { AppException } from '../src/platform/errors/problem.filter.js';
 import { DevPushModule } from '../src/modules/push/dev-push.module.js';
 import {
   DEV_PUSH_REGISTRATION_TTL_MS,
@@ -56,7 +59,23 @@ const sub = (n: number): DevPushSubscription => ({
   keys: { p256dh: POINTS[n]!, auth: 'A'.repeat(22) },
 });
 const TENANT = randomUUID();
-const tenantResolver = { resolve: async () => TENANT };
+const OTHER_TENANT = randomUUID();
+const TENANTS = new Map([
+  ['acme.spa.localhost', TENANT],
+  ['other.spa.localhost', OTHER_TENANT],
+]);
+/** Host name → tenant like the directory; it reads headers.host (the first Host only) on purpose,
+ * so the guard's own one-Host check is what refuses a repeated Host here. */
+const tenantResolver = {
+  resolve: async (req: IncomingMessage) => {
+    const id = TENANTS.get(req.headers.host?.split(':')[0] ?? '');
+    if (id === undefined) throw new AppException(404, 'TENANT_NOT_FOUND');
+    return id;
+  },
+};
+let port = 0;
+/** The Host (and same-origin Origin host) of a tenant name on the test server. */
+const at = (name: string) => `${name}:${port}`;
 
 /** A pino destination collecting the JSON log lines. */
 const lines: string[] = [];
@@ -88,9 +107,10 @@ async function start(nodeEnv: NodeEnv = 'development', push: ApiPushConfig | nul
     },
   );
   await app.listen(0, '127.0.0.1');
-  const { port } = app.getHttpServer().address() as AddressInfo;
-  return `127.0.0.1:${port}`;
+  port = (app.getHttpServer().address() as AddressInfo).port;
+  return at('acme.spa.localhost');
 }
+const healthz = () => fetch(`http://127.0.0.1:${port}/healthz`);
 
 interface Reply {
   status: number;
@@ -98,7 +118,8 @@ interface Reply {
   text: string;
 }
 
-/** A raw POST: node:http lets the test choose Origin, Sec-Fetch-Site and Content-Type freely. */
+/** A raw POST to the loopback server with Host `host`: node:http lets the test choose Host,
+ * Origin, Sec-Fetch-Site and Content-Type freely. */
 function post(
   host: string,
   path: string,
@@ -107,6 +128,7 @@ function post(
 ): Promise<Reply> {
   const text = typeof body === 'string' ? body : JSON.stringify(body);
   const all: Record<string, string> = {
+    host,
     'content-type': 'application/json',
     origin: `http://${host}`,
     'sec-fetch-site': 'same-origin',
@@ -116,7 +138,8 @@ function post(
     else all[name] = value;
   }
   return new Promise((resolve, reject) => {
-    const req = httpRequest(`http://${host}${path}`, { method: 'POST', headers: all }, (res) => {
+    const options = { host: '127.0.0.1', port, path, method: 'POST', headers: all };
+    const req = httpRequest(options, (res) => {
       let data = '';
       res.setEncoding('utf8');
       res.on('data', (chunk: string) => (data += chunk));
@@ -210,6 +233,17 @@ describe('development: registration and send', () => {
 });
 
 describe('development: unknown and expired handles', () => {
+  it("answers a handle used from another tenant's host like an unknown one", async () => {
+    const host = await start();
+    const handle = handleOf(await subscribe(host, 0));
+    const other = at('other.spa.localhost');
+    const reply = await post(other, '/dev/push/test', { handle });
+    expect(problemOf(reply, 404)).toMatchObject({ code: CODES.REGISTRATION_NOT_FOUND });
+    expect(send).not.toHaveBeenCalled();
+    send.mockResolvedValueOnce({ statusCode: 201, body: '', headers: {} });
+    expect((await post(host, '/dev/push/test', { handle })).status).toBe(200); // still its own
+  });
+
   it('rejects a well-formed handle nobody registered', async () => {
     const host = await start();
     const reply = await post(host, '/dev/push/test', { handle: 'A'.repeat(43) });
@@ -274,6 +308,14 @@ describe('development: invalid requests', () => {
     expect(reply.text).not.toContain('attacker');
   });
 
+  it.each([
+    ['/dev/push/subscribe', CODES.INVALID_SUBSCRIPTION],
+    ['/dev/push/test', 'BAD_REQUEST'],
+  ] as const)('answers an empty JSON body on %s with 400, not 415', async (path, code) => {
+    const host = await start();
+    expect(problemOf(await post(host, path, ''), 400).code).toBe(code);
+  });
+
   it.each(['text/plain', 'application/x-www-form-urlencoded', undefined])(
     'requires application/json (content type %s: 415)',
     async (type) => {
@@ -296,6 +338,7 @@ describe('development: invalid requests', () => {
 describe('development: cross-origin requests', () => {
   it.each([
     ['another origin', { origin: 'http://evil.spa.localhost' }],
+    ["another tenant's host", { origin: 'http://other.spa.localhost' }],
     ['another port', { origin: 'http://127.0.0.1:1' }],
     ['no Origin', { origin: undefined }],
     ['Origin null', { origin: 'null' }],
@@ -311,6 +354,40 @@ describe('development: cross-origin requests', () => {
     ] as const) {
       const reply = await post(host, path, body, headers);
       expect(problemOf(reply, 403).code).toBe('FORBIDDEN');
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rejects a Host naming no tenant before any check, even with a matching Origin', async () => {
+    await start();
+    const host = at('attacker.example.net'); // DNS rebinding to the dev box, a direct port
+    const reply = await post(host, '/dev/push/subscribe', { subscription: sub(0) });
+    expect(problemOf(reply, 404).code).toBe('TENANT_NOT_FOUND');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rejects a repeated Host or Origin with 403', async () => {
+    const host = await start();
+    const body = JSON.stringify({ subscription: sub(0) });
+    for (const extra of [`Host: ${at('other.spa.localhost')}`, 'Origin: http://evil.example']) {
+      const socket = connect(port, '127.0.0.1');
+      await once(socket, 'connect');
+      socket.end(
+        [
+          'POST /dev/push/subscribe HTTP/1.1',
+          `Host: ${host}`,
+          `Origin: http://${host}`,
+          extra,
+          'Content-Type: application/json',
+          `Content-Length: ${Buffer.byteLength(body)}`,
+          'Connection: close',
+          '',
+          body,
+        ].join('\r\n'),
+      );
+      let text = '';
+      for await (const chunk of socket) text += String(chunk);
+      expect(text.split('\r\n', 1)[0]).toBe('HTTP/1.1 403 Forbidden');
     }
     expect(send).not.toHaveBeenCalled();
   });
@@ -332,8 +409,8 @@ describe('development: cross-origin requests', () => {
 describe('development without VAPID', () => {
   it('boots with the probes intact and answers 503 PUSH_NOT_CONFIGURED', async () => {
     const host = await start('development', null);
-    const healthz = await fetch(`http://${host}/healthz`);
-    expect(healthz.status).toBe(200);
+    const probe = await healthz();
+    expect(probe.status).toBe(200);
     const reply = await subscribe(host, 0);
     expect(problemOf(reply, 503).code).toBe(CODES.NOT_CONFIGURED);
     const test = await post(host, '/dev/push/test', { handle: 'A'.repeat(43) });
@@ -353,12 +430,22 @@ describe('outside development', () => {
       expect(() => app?.get(DevPushService, { strict: false })).toThrow();
       expect(privateKey).not.toHaveBeenCalled();
       expect(send).not.toHaveBeenCalled();
-      expect((await fetch(`http://${host}/healthz`)).status).toBe(200);
+      expect((await healthz()).status).toBe(200);
     },
   );
 
   it.each(['test', 'production'] as const)('%s: register() adds nothing', (nodeEnv) => {
-    expect(DevPushModule.register({ nodeEnv, push: PUSH })).toEqual({ module: DevPushModule });
+    const tenancy = { mode: 'multi_tenant' } as const;
+    expect(DevPushModule.register({ nodeEnv, push: PUSH, tenancy })).toEqual({
+      module: DevPushModule,
+    });
+  });
+
+  it('development in single_tenant (Host never read): register() adds nothing', () => {
+    const tenancy = { mode: 'single_tenant', tenantId: TENANT } as const;
+    expect(DevPushModule.register({ nodeEnv: 'development', push: PUSH, tenancy })).toEqual({
+      module: DevPushModule,
+    });
   });
 
   it('refuses to build the sender outside development (defense in the service)', () => {

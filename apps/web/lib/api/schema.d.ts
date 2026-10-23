@@ -272,9 +272,11 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Tested moments ago (PUSH_TEST_COOLDOWN); see Retry-After. */
+      /** @description Tested moments ago (PUSH_TEST_COOLDOWN). */
       429: {
         headers: {
+          /** @description Seconds to wait before testing this endpoint again. */
+          'Retry-After'?: number;
           [name: string]: unknown;
         };
         content: {
