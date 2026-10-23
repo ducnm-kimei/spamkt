@@ -57,6 +57,13 @@
       "when": 1792638628870,
       "tag": "0007_tenant_domains",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1792781786409,
+      "tag": "0008_platform_bootstrap_grants",
+      "breakpoints": true
     }
   ]
 }

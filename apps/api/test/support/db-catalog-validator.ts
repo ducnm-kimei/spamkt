@@ -6,7 +6,14 @@
 // tenant predicate (TENANT_SHAPE), an ALL or UPDATE policy must state both USING and WITH CHECK
 // (no reliance on PostgreSQL's fallback), and every command spa_app holds a privilege for must be
 // covered. Per-table behaviour (rows of tenant B invisible from tenant A) is test/isolation's job.
-import type { CatalogSnapshot, PolicyRow, RelationRow, RoleFlags, RoleRow } from './db-catalog.ts';
+import type {
+  CatalogSnapshot,
+  GrantRow,
+  PolicyRow,
+  RelationRow,
+  RoleFlags,
+  RoleRow,
+} from './db-catalog.ts';
 import {
   APP_ROLE,
   COMMANDS,
@@ -278,7 +285,14 @@ export function validateCatalog(
       out.push(`view-not-security-invoker: ${id}`);
     if (access && r.kind === 'm' && r.hasTenantId) out.push(`matview-with-tenant-data: ${id}`);
     if (r.hasTenantId && Object.hasOwn(exempt, id)) {
-      for (const g of r.grants) out.push(`exempt-table-privilege-${g.role}-${g.privilege}: ${id}`);
+      // Only a table-level privilege the contract lists for that role on this table (spa_platform on
+      // tenant_domains, S1-03); never PUBLIC, another grantee or a column grant.
+      const listed = (g: GrantRow) =>
+        g.column === null &&
+        options.contract?.[g.role]?.[id]?.table?.includes(g.privilege as never);
+      for (const g of r.grants.filter((g) => !listed(g))) {
+        out.push(`exempt-table-privilege-${g.role}-${g.privilege}: ${id}`);
+      }
       for (const p of r.publicPrivileges) out.push(`exempt-table-privilege-PUBLIC-${p}: ${id}`);
       for (const grant of r.otherGrants) out.push(`exempt-table-privilege-${grant}: ${id}`);
     }

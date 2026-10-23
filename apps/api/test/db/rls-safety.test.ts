@@ -51,17 +51,33 @@ describe('RLS safety net: live catalog', () => {
     expect(byId.get('drizzle.__drizzle_migrations')).toMatchObject({ hasTenantId: false });
     expect(snapshot.sequences.map((s) => s.id)).toContain('drizzle.__drizzle_migrations_id_seq');
     expect(snapshot.currentUser).toBe(APP_ROLE);
-    expect(snapshot.roles.map((r) => r.name)).toEqual([APP_ROLE, RELAY_ROLE]);
-    // The one RLS exemption (S0-09a): no RLS, and no privilege at all for anyone; reached only
-    // through the listed definer function, owned by an ordinary role and executable by spa_app.
+    expect(snapshot.roles.map((r) => r.name).sort()).toEqual(
+      [APP_ROLE, RELAY_ROLE, PLATFORM_ROLE].sort(),
+    );
+    // The one RLS exemption (S0-09a): no RLS; no privilege for spa_app, PUBLIC or anyone else
+    // (spa_app goes through the listed definer function, owned by an ordinary role), only
+    // spa_platform's table-level SELECT, INSERT, DELETE (S1-03b, migration 0008).
     expect(byId.get('public.tenant_domains')).toMatchObject({
       hasTenantId: true,
       tenantIdType: 'uuid',
       rls: false,
-      grants: [],
       publicPrivileges: [],
       otherGrants: [],
     });
+    expect(
+      byId
+        .get('public.tenant_domains')
+        ?.grants.map((g) => `${g.role}-${g.privilege}-${g.column ?? '*'}-${g.grantable}`)
+        .sort(),
+    ).toEqual(['DELETE', 'INSERT', 'SELECT'].map((p) => `${PLATFORM_ROLE}-${p}-*-false`));
+    // spa_platform on tenants: INSERT only, under the ordinary tenant policy (TO public).
+    const tenants = byId.get('public.tenants');
+    expect(tenants?.grants.filter((g) => g.role === PLATFORM_ROLE)).toEqual(
+      grants(PLATFORM_ROLE, ['INSERT']),
+    );
+    expect(tenants?.policies.find((p) => p.name === 'tenant_isolation')?.appliesTo).toContain(
+      PLATFORM_ROLE,
+    );
     // Relay privileges are read for spa_relay explicitly, not for the connected role.
     expect(byId.get('public.outbox_events')?.grants).toContainEqual({
       role: RELAY_ROLE,
@@ -177,7 +193,7 @@ const relation = ({ app = CRUD, relay = [], ...over }: RelationInput = {}): Rela
 });
 const safeSnapshot = (extra: RelationRow[] = []): CatalogSnapshot => ({
   currentUser: APP_ROLE,
-  roles: [role(APP_ROLE), role(RELAY_ROLE)],
+  roles: [role(APP_ROLE), role(RELAY_ROLE), role(PLATFORM_ROLE)],
   relations: [relation(), relation({ name: 'branches' }), ...extra],
   sequences: [],
   definerFunctions: [],
@@ -651,21 +667,31 @@ describe('RLS safety net: validator', () => {
       );
     });
 
-    it('spa_platform: optional and absent passes; present, nothing unlisted', () => {
-      const withPlatform = (held: GrantRow[]) => {
+    it('spa_platform: required; holds exactly its contract, under a tenant policy', () => {
+      const listed = {
+        ...contract,
+        [PLATFORM_ROLE]: { 'public.tenants': { table: ['INSERT'] as const } },
+      };
+      const withInsert = (appliesTo = [APP_ROLE, RELAY_ROLE, PLATFORM_ROLE]) => {
         const snapshot = safeSnapshot([keys()]);
-        snapshot.roles.push(role(PLATFORM_ROLE));
-        snapshot.relations[0]!.grants.push(...held);
+        snapshot.relations[0]!.grants.push(...grants(PLATFORM_ROLE, ['INSERT']));
+        snapshot.relations[0]!.policies = [tenantPolicy({ appliesTo })];
         return snapshot;
       };
-      expect(validateCatalog(withPlatform([]), { contract })).toEqual([]);
-      expect(
-        validateCatalog(withPlatform(grants(PLATFORM_ROLE, ['INSERT'])), { contract }),
-      ).toEqual([
-        // The synthetic tenant policy applies to spa_app and spa_relay only.
+      expect(validateCatalog(withInsert(), { contract: listed })).toEqual([]);
+      // Listed, but no tenant policy applies to it: still a problem.
+      expect(validateCatalog(withInsert([APP_ROLE, RELAY_ROLE]), { contract: listed })).toEqual([
         'no-tenant-policy-spa_platform-INSERT: public.tenants',
+      ]);
+      expect(validateCatalog(withInsert(), { contract })).toEqual([
         'privilege-spa_platform-INSERT: public.tenants',
       ]);
+      expect(validateCatalog(safeSnapshot([keys()]), { contract: listed })).toEqual([
+        'missing-privilege-spa_platform-INSERT: public.tenants',
+      ]);
+      const absent = safeSnapshot([keys()]);
+      absent.roles = absent.roles.filter((r) => r.name !== PLATFORM_ROLE);
+      expect(validateCatalog(absent, { contract })).toEqual(['role-missing: spa_platform']);
     });
 
     it('the shipped contract is well-formed and keeps TRUNCATE, REFERENCES, TRIGGER out', () => {
@@ -732,6 +758,42 @@ describe('RLS safety net: validator', () => {
           'tenant-id-nullable: public.tenant_domains',
         ]),
       );
+    });
+
+    it('passes only the table-level privileges the contract lists on an exempt table', () => {
+      const listed = {
+        [PLATFORM_ROLE]: {
+          'public.tenant_domains': { table: ['SELECT', 'INSERT', 'DELETE'] as const },
+        },
+      };
+      const held = (g: GrantRow[]) => ({
+        ...safeSnapshot(),
+        relations: [{ ...domains, grants: g }],
+      });
+      const platform = grants(PLATFORM_ROLE, ['SELECT', 'INSERT', 'DELETE']);
+      const options = { lists: { exempt }, contract: listed };
+      expect(validateCatalog(held(platform), options)).toEqual([]);
+      expect(
+        validateCatalog(
+          held([
+            ...platform,
+            ...grants(PLATFORM_ROLE, ['UPDATE']),
+            ...grants(PLATFORM_ROLE, ['UPDATE'], 'hostname'),
+            ...grants(APP_ROLE, ['SELECT']),
+          ]),
+          options,
+        ),
+      ).toEqual(
+        sorted([
+          'column-privilege-spa_platform-UPDATE: public.tenant_domains.hostname',
+          'exempt-table-privilege-spa_app-SELECT: public.tenant_domains',
+          'exempt-table-privilege-spa_platform-UPDATE: public.tenant_domains',
+          'privilege-spa_app-SELECT: public.tenant_domains',
+          'privilege-spa_platform-UPDATE: public.tenant_domains',
+        ]),
+      );
+      // Without a contract, every privilege on an exempt table is a problem.
+      expect(validateCatalog(held(platform), { lists: { exempt } })).toHaveLength(3);
     });
 
     it.each<[string, Partial<RelationRow>, string[]]>([
@@ -960,6 +1022,12 @@ describe('RLS safety net: validator', () => {
       patch: { roles: [role(APP_ROLE)] },
       expected: ['role-missing: spa_relay'],
     },
+    {
+      name: 'spa_platform missing (required since S1-03b)',
+      patch: { roles: [role(APP_ROLE), role(RELAY_ROLE)] },
+      noPlatform: true,
+      expected: ['role-missing: spa_platform'],
+    },
     ...ROLE_FLAGS.map((flag) => ({
       name: `own attribute ${flag}`,
       patch: { roles: [role(APP_ROLE, { [flag]: true }), role(RELAY_ROLE)] },
@@ -1026,8 +1094,13 @@ describe('RLS safety net: validator', () => {
       },
       expected: ['role-bypassrls: spa_platform'],
     },
-  ])('fails on runtime roles: $name', ({ patch, expected }) => {
-    expect(validateCatalog({ ...safeSnapshot(), ...patch })).toEqual(sorted(expected));
+  ])('fails on runtime roles: $name', ({ patch, expected, ...c }) => {
+    // spa_platform is required: cases about the other roles get a clean one unless they set it.
+    const roles =
+      'noPlatform' in c || patch.roles.some((r) => r.name === PLATFORM_ROLE)
+        ? patch.roles
+        : [...patch.roles, role(PLATFORM_ROLE)];
+    expect(validateCatalog({ ...safeSnapshot(), roles })).toEqual(sorted(expected));
   });
 
   it('the connection identity is checked only when asked, separately from the roles checked', () => {

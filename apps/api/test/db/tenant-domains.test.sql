@@ -1,6 +1,7 @@
 -- S0-09a owner-side suite (CLAUDE.md invariant 1; owner decision 22/10, option a), run as
 -- spa_migrator, the owner of tenant_domains and public.lookup_tenant(text):
---   1. Catalog: tenant_domains has no RLS and no privilege for anyone but its owner; lookup_tenant is
+--   1. Catalog: tenant_domains has no RLS and no privilege for anyone but its owner and spa_platform
+--      (SELECT, INSERT, DELETE, table level, migration 0008, S1-03b); lookup_tenant is
 --      SECURITY DEFINER, owned by spa_migrator (not superuser, NOBYPASSRLS), search_path pinned to
 --      pg_catalog, STABLE STRICT SQL returning uuid, static exact-equality body on the qualified
 --      table, EXECUTE for spa_migrator (owner) and spa_app only: not PUBLIC, not spa_relay.
@@ -42,7 +43,9 @@ BEGIN
 	   AND o.rolname = 'spa_migrator';
 	IF n <> 1 THEN RAISE EXCEPTION 'tenant_domains: expected no RLS and owner spa_migrator'; END IF;
 	SELECT count(*) INTO n FROM pg_class c, aclexplode(c.relacl) a
-	 WHERE c.oid = tbl AND a.grantee <> c.relowner;
+	 WHERE c.oid = tbl AND a.grantee <> c.relowner
+	   AND NOT (a.grantee = 'spa_platform'::regrole AND NOT a.is_grantable
+	            AND a.privilege_type IN ('SELECT', 'INSERT', 'DELETE'));
 	IF n <> 0 THEN RAISE EXCEPTION 'tenant_domains: % ACL entries for non-owners', n; END IF;
 	FOREACH who IN ARRAY ARRAY['spa_app', 'spa_relay'] LOOP
 		FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] LOOP
