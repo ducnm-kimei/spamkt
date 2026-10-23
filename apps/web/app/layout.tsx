@@ -1,7 +1,8 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import messages from '../messages/vi.json';
 import './globals.css';
+import { readTokenCss, tokenHex } from '../lib/brand-tokens.mjs';
 
 // app/manifest.ts is linked automatically. iOS reads the home-screen name and icon from these
 // tags, not from the manifest, and only an installed (standalone) PWA may receive Web Push there.
@@ -17,6 +18,16 @@ export const metadata: Metadata = {
   // Next emits only the standard `mobile-web-app-capable` for appleWebApp.capable; older iOS
   // versions still look for the Apple-prefixed name.
   other: { 'apple-mobile-web-app-capable': 'yes' },
+};
+
+// Browser chrome colour per scheme, from the same brand token as the manifest's theme_color (the
+// manifest itself can only carry the light value).
+const tokenCss = readTokenCss();
+export const viewport: Viewport = {
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: tokenHex(tokenCss, 'brand', 'light') },
+    { media: '(prefers-color-scheme: dark)', color: tokenHex(tokenCss, 'brand', 'dark') },
+  ],
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {

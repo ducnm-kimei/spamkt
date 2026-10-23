@@ -9,6 +9,7 @@
     "build": "next build",
     "typecheck": "next typegen && tsc -p tsconfig.json",
     "check:tokens": "node tooling/check-tokens.mjs",
+    "gen:pwa": "node tooling/generate-pwa-assets.mjs",
     "test": "vitest run --config ../../vitest.config.ts --project @spamkt/web",
     "gen": "node lib/api/generate.mjs && prettier --write lib/api/schema.d.ts"
   },
