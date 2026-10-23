@@ -4,7 +4,6 @@
 // an update (at most once per UPDATE_CHECK_INTERVAL_MS); the new worker then waits (no skipWaiting).
 import { useEffect } from 'react';
 
-export const SW_URL = '/sw.js';
 export const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 /** The browser objects used here, injected so tests can drive them. */
@@ -24,7 +23,9 @@ export function startServiceWorker({
   now = Date.now,
 }: RegistrationEnv): () => void {
   const container = navigator.serviceWorker;
-  if (!container) return () => undefined; // insecure context or unsupported browser
+  // Inlined by next.config.mjs `env` from tooling/build-sw.mjs (the one definition).
+  const url = process.env.SW_URL;
+  if (!container || !url) return () => undefined; // insecure context or unsupported browser
 
   let stopped = false;
   let registration: Pick<ServiceWorkerRegistration, 'update'> | undefined;
@@ -32,7 +33,7 @@ export function startServiceWorker({
 
   const register = () => {
     // updateViaCache 'none': the browser never answers an update check from its HTTP cache.
-    container.register(SW_URL, { scope: '/', updateViaCache: 'none' }).then(
+    container.register(url, { scope: '/', updateViaCache: 'none' }).then(
       (result) => {
         if (!stopped) registration = result;
       },

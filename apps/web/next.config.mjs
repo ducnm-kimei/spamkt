@@ -1,7 +1,7 @@
 import { globSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PHASE_DEVELOPMENT_SERVER } from 'next/constants.js';
+import { PHASE_DEVELOPMENT_SERVER, PHASE_PRODUCTION_BUILD } from 'next/constants.js';
 import { SW_PUBLIC_PATH, SW_URL, buildServiceWorker } from './tooling/build-sw.mjs';
 
 // Repository root: npm workspaces hoist dependencies there, so standalone output must trace files
@@ -40,6 +40,8 @@ const nextConfig = {
   // No allowedDevOrigins: `next dev` already allows '**.localhost' (any depth), which covers the
   // tenant hosts <tenant>.spa.localhost for /_next/* and HMR.
   poweredByHeader: false,
+  // One source for the worker URL: lib/pwa-registration.tsx reads it as process.env.SW_URL.
+  env: { SW_URL },
   // The service worker keeps a stable URL at the root (scope /) while the generated file lives in
   // the ignored public/dist/ (tooling/build-sw.mjs).
   rewrites: async () => ({
@@ -60,11 +62,12 @@ const nextConfig = {
 };
 
 /**
- * `next dev` first writes a development worker (public shell only); `next build` leaves it to the
- * `build` script, which needs .next/static.
+ * `next dev` and `next build` write the worker first (it precaches the public shell only, so it
+ * needs no build output): every way of building the app ships a fresh one.
  * @param {string} phase
  */
 export default async function config(phase) {
   if (phase === PHASE_DEVELOPMENT_SERVER) await buildServiceWorker({ mode: 'development' });
+  if (phase === PHASE_PRODUCTION_BUILD) await buildServiceWorker({ mode: 'production' });
   return nextConfig;
 }

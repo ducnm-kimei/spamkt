@@ -1,8 +1,8 @@
 // Service worker (S0-11e), bundled with local Workbox by tooling/build-sw.mjs; served at /sw.js.
 // Ports web-push-wsm/ref/sw.js. Precaches the public shell only (install never waits on app chunks);
-// /_next/static is cached on use (production); never HTML, RSC or API. A navigation that fails or
-// stalls past NAVIGATION_TIMEOUT_MS gets the cached /offline.html IN PLACE (its href="" reloads that
-// URL). No skipWaiting. Payloads are untrusted: safeText, generic copy unless kind, version and UUID
+// /_next/static is cached on use (production); never HTML, RSC or API. A page navigation (GET)
+// that fails on the network gets the cached /offline.html IN PLACE (its href="" reloads that URL).
+// No skipWaiting. Payloads are untrusted: safeText, generic copy unless kind, version and UUID
 // check out (privacy: the server sends generic copy). No getNotifications grouping (REPORT §2.1).
 import { clientsClaim } from 'workbox-core';
 import { ExpirationPlugin } from 'workbox-expiration';
@@ -20,7 +20,8 @@ export const PUSH_BODY_MAX = 160;
 export const GENERIC_PUSH_TITLE = 'spamkt';
 export const GENERIC_PUSH_BODY = 'Bạn có thông báo mới';
 export const OFFLINE_URL = '/offline.html';
-export const NAVIGATION_TIMEOUT_MS = 4000;
+/** Navigations that are not app pages (API, probes, the worker): always straight to the network. */
+export const NON_PAGE = /^\/(?:api(?:\/|$)|healthz$|readyz$|sw\.js$|dist\/|_next\/)/;
 export const STATIC_CACHE = 'next-static';
 const STATIC_EXPIRATION = { maxEntries: 200, maxAgeSeconds: 30 * 86_400, purgeOnQuotaError: true };
 const ICON_URL = '/icons/icon-192.png';
@@ -43,7 +44,7 @@ export interface NotificationClickLike extends Extendable {
   readonly notification: { readonly data: unknown; close(): void };
 }
 export interface WindowClientLike {
-  readonly url: string;
+  readonly id: string;
   readonly focused: boolean;
   readonly visibilityState: string;
   focus(): Promise<WindowClientLike>;
@@ -69,10 +70,8 @@ interface WorkerEvents {
 // Firefox before 125 has no Intl.Segmenter: cut by code point there.
 const graphemes = Intl.Segmenter && new Intl.Segmenter('vi', { granularity: 'grapheme' });
 
-/**
- * The API's safeText: strings only, NFC, format characters removed (ZWNJ/ZWJ and emoji tags kept),
- * whitespace and control runs collapsed to one space (no fake second line), cut to `max` graphemes.
- */
+// The API's safeText: strings only, NFC, format characters removed (ZWNJ/ZWJ, emoji tags kept),
+// whitespace/control runs collapsed to one space (no fake second line), cut to `max` graphemes.
 export function safeText(value: unknown, max: number, fallback: string): string {
   if (typeof value !== 'string') return fallback;
   const text = value
@@ -130,11 +129,15 @@ export function clickTarget(data: unknown, origin: string): string {
   return new URL(path ?? FALLBACK_PATH, origin).href;
 }
 
-// A window this worker controls (focused, else visible, else any): focus while the click still
-// allows it, then navigate. No such window, or either step fails: open one.
+// navigate() needs a window this worker controls: take one (focused, else visible, else any), focus
+// it while the click allows, then navigate. Only uncontrolled windows (e.g. after Shift+Reload),
+// none, or a failed step: open the target in a new window (focusing the old one would not show it).
 async function openTarget(scope: WorkerScope, url: string): Promise<void> {
-  const all = await scope.clients.matchAll({ type: 'window', includeUncontrolled: false });
-  const windows = all.filter((client) => client.url.startsWith(`${scope.location.origin}/`));
+  const query = (includeUncontrolled: boolean) =>
+    scope.clients.matchAll({ type: 'window', includeUncontrolled });
+  const [all, controlled] = await Promise.all([query(true), query(false)]);
+  const ids = new Set(controlled.map((c) => c.id));
+  const windows = all.filter((c) => ids.has(c.id));
   const client =
     windows.find((c) => c.focused) ??
     windows.find((c) => c.visibilityState === 'visible') ??
@@ -149,18 +152,14 @@ async function openTarget(scope: WorkerScope, url: string): Promise<void> {
   await scope.clients.openWindow(url);
 }
 
-/** Preloaded (or fetched) response, unless it fails or takes longer than NAVIGATION_TIMEOUT_MS. */
+/** Preloaded (or fetched) response, however slow; only a network error gets the offline shell. */
 async function navigate(request: Request, event: unknown): Promise<Response> {
   const { preloadResponse } = (event ?? {}) as { preloadResponse?: Promise<Response | undefined> };
-  const network = Promise.resolve(preloadResponse)
-    .then((response) => response ?? fetch(request))
-    .catch(() => undefined); // offline: the shell below
-  const timeout = new Promise<undefined>((resolve) => {
-    const timer = setTimeout(resolve, NAVIGATION_TIMEOUT_MS);
-    void network.finally(() => clearTimeout(timer));
-  });
-  const response = await Promise.race([network, timeout]);
-  return response ?? (await matchPrecache(OFFLINE_URL)) ?? Response.error();
+  try {
+    return (await preloadResponse) ?? (await fetch(request));
+  } catch {
+    return (await matchPrecache(OFFLINE_URL)) ?? Response.error();
+  }
 }
 
 export function installWorker(scope: WorkerScope, manifest: Manifest, cacheStatic: boolean): void {
@@ -170,7 +169,8 @@ export function installWorker(scope: WorkerScope, manifest: Manifest, cacheStati
   clientsClaim(); // first install only in practice: an update activates once old windows are gone
   enableNavigationPreload();
   registerRoute(
-    ({ request }) => request.mode === 'navigate',
+    ({ request, url }) =>
+      request.mode === 'navigate' && request.method === 'GET' && !NON_PAGE.test(url.pathname),
     ({ request, event }) => navigate(request, event),
   );
   // Content-hashed or build-id URLs: a cached copy is always right. Off in dev (same URL, new code).

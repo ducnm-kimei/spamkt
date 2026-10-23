@@ -113,17 +113,18 @@ type FakeWindow = WindowClientLike & {
   focus: ReturnType<typeof vi.fn>;
   navigate: ReturnType<typeof vi.fn>;
 };
+/** A window of this origin (matchAll never returns others); `id` names it in the tests. */
 function windowClient(
-  url: string,
+  id: string,
   state: Partial<Pick<WindowClientLike, 'focused' | 'visibilityState'>> = {},
 ) {
   const client: FakeWindow = {
-    url,
+    id,
     focused: false,
     visibilityState: 'hidden',
     ...state,
     focus: vi.fn(async () => client),
-    navigate: vi.fn(async (to: string) => ({ ...client, url: to })),
+    navigate: vi.fn(async () => ({ ...client })),
   };
   return client;
 }
@@ -156,12 +157,29 @@ describe('caching and lifecycle', () => {
     expect(listeners.has('install')).toBe(false);
   });
 
-  it('development: one runtime route, for navigations only; API, RSC, static and HMR pass through', () => {
+  it('development: one runtime route, for GET page navigations only; the rest goes to the network', () => {
     expect(workboxAtImport.routes).toHaveLength(1);
     const [match] = workboxAtImport.routes[0] as [
-      (options: { request: Partial<Request> }) => boolean,
+      (options: { request: Partial<Request>; url: URL }) => boolean,
     ];
-    expect(match({ request: { mode: 'navigate', url: `${ORIGIN}/chat/1` } })).toBe(true);
+    const at = (mode: RequestMode, path: string, method = 'GET') =>
+      match({ request: { mode, method }, url: new URL(path, ORIGIN) });
+    for (const path of ['/', '/chat/1', '/push-check?id=x', '/apiary', '/healthz/x']) {
+      expect(at('navigate', path)).toBe(true);
+    }
+    for (const path of [
+      '/api',
+      '/api/customers/export.csv',
+      '/api/auth/callback?code=x',
+      '/healthz',
+      '/readyz',
+      '/sw.js',
+      '/dist/sw.js',
+      '/_next/static/chunks/a.js',
+    ]) {
+      expect(at('navigate', path)).toBe(false); // an API or probe answer, never the offline page
+    }
+    expect(at('navigate', '/chat/1', 'POST')).toBe(false); // a form submission is never replayed
     for (const [mode, path] of [
       ['cors', '/api/customers'],
       ['same-origin', '/api/dev/push/subscribe'],
@@ -169,7 +187,7 @@ describe('caching and lifecycle', () => {
       ['no-cors', '/_next/static/chunks/a.js'],
       ['cors', '/_next/webpack-hmr'],
     ] as const) {
-      expect(match({ request: { mode, url: `${ORIGIN}${path}` } })).toBe(false);
+      expect(at(mode, path)).toBe(false);
     }
   });
 
@@ -263,34 +281,18 @@ describe('caching and lifecycle', () => {
       },
     );
 
-    it('a stalled network ("lie-fi"): offline.html in place after NAVIGATION_TIMEOUT_MS', async () => {
-      vi.useFakeTimers();
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(() => new Promise<Response>(() => undefined)),
-      );
-      let settled: Response | undefined;
-      void handler()({ request }).then((response) => (settled = response));
-      await vi.advanceTimersByTimeAsync(worker.NAVIGATION_TIMEOUT_MS - 1);
-      expect(settled).toBeUndefined();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(worker.NAVIGATION_TIMEOUT_MS).toBe(4000);
-      expect(await settled?.text()).toContain('Bạn đang ngoại tuyến');
-      expect(wb.matchPrecache).toHaveBeenCalledWith('/offline.html');
-    });
-
-    it('a slow but answering network wins before the timeout and leaves no timer behind', async () => {
+    it('a slow network (well past 4 s) is waited for and returned as-is, never replaced', async () => {
       vi.useFakeTimers();
       const network = new Response('<html>chat</html>');
       vi.stubGlobal(
         'fetch',
-        vi.fn(() => new Promise((resolve) => setTimeout(() => resolve(network), 3000))),
+        vi.fn(() => new Promise((resolve) => setTimeout(() => resolve(network), 30_000))),
       );
       const pending = handler()({ request });
-      await vi.advanceTimersByTimeAsync(3000);
+      await vi.advanceTimersByTimeAsync(30_000);
       await expect(pending).resolves.toBe(network);
-      expect(vi.getTimerCount()).toBe(0);
       expect(wb.matchPrecache).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
     });
 
     it('offline with no precached shell: a network error, never another page', async () => {
@@ -476,14 +478,14 @@ describe('notificationclick', () => {
     ['a number', 42, fallback],
   ];
 
-  it.each(cases)('openWindow branch (no controlled window), %s', async (_case, data, expected) => {
+  it.each(cases)('openWindow branch (no window), %s', async (_case, data, expected) => {
     const close = await click(data);
     expect(close).toHaveBeenCalledOnce();
-    // Only windows this worker controls: an uncontrolled one is never navigated.
-    expect(scope.clients.matchAll).toHaveBeenCalledWith({
-      type: 'window',
-      includeUncontrolled: false,
-    });
+    // Every window of the app, and which of them this worker controls.
+    expect(scope.clients.matchAll.mock.calls).toEqual([
+      [{ type: 'window', includeUncontrolled: true }],
+      [{ type: 'window', includeUncontrolled: false }],
+    ]);
     expect(scope.clients.openWindow.mock.calls).toEqual([[expected]]);
     expect(new URL(expected).origin).toBe(ORIGIN);
   });
@@ -491,7 +493,7 @@ describe('notificationclick', () => {
   it.each(cases)(
     'existing-window branch, %s: focus first, then navigate',
     async (_c, data, expected) => {
-      const open = windowClient(`${ORIGIN}/chat/1`, { visibilityState: 'visible' });
+      const open = windowClient('chat', { visibilityState: 'visible' });
       scope.clients.matchAll.mockResolvedValue([open]);
       await click(data);
       expect(open.focus).toHaveBeenCalledOnce();
@@ -515,9 +517,9 @@ describe('notificationclick', () => {
   });
 
   it('prefers the focused window, then a visible one, over the first match', async () => {
-    const background = windowClient(`${ORIGIN}/a`);
-    const visible = windowClient(`${ORIGIN}/b`, { visibilityState: 'visible' });
-    const focused = windowClient(`${ORIGIN}/c`, { focused: true, visibilityState: 'visible' });
+    const background = windowClient('a');
+    const visible = windowClient('b', { visibilityState: 'visible' });
+    const focused = windowClient('c', { focused: true, visibilityState: 'visible' });
     scope.clients.matchAll.mockResolvedValue([background, visible, focused]);
     await click(null);
     expect(focused.navigate).toHaveBeenCalledOnce();
@@ -537,7 +539,7 @@ describe('notificationclick', () => {
   });
 
   it('opens a window when focus() is refused (activation expired), without navigating', async () => {
-    const open = windowClient(`${ORIGIN}/`);
+    const open = windowClient('home');
     open.focus.mockRejectedValue(new Error('InvalidAccessError'));
     scope.clients.matchAll.mockResolvedValue([open]);
     await click({ kind: 'diagnostic', id: ID });
@@ -546,7 +548,7 @@ describe('notificationclick', () => {
   });
 
   it('opens a window when navigate() fails', async () => {
-    const open = windowClient(`${ORIGIN}/`);
+    const open = windowClient('home');
     open.navigate.mockRejectedValue(new TypeError('navigation failed'));
     scope.clients.matchAll.mockResolvedValue([open]);
     await click({ kind: 'diagnostic', id: ID });
@@ -554,19 +556,43 @@ describe('notificationclick', () => {
   });
 
   it('opens a window when navigate() resolves null', async () => {
-    const open = windowClient(`${ORIGIN}/`);
+    const open = windowClient('home');
     open.navigate.mockResolvedValue(null);
     scope.clients.matchAll.mockResolvedValue([open]);
     await click(null);
     expect(scope.clients.openWindow.mock.calls).toEqual([[fallback]]);
   });
 
-  it('never focuses or navigates a window of another origin', async () => {
-    const foreign = windowClient('https://evil.example/', { focused: true });
-    scope.clients.matchAll.mockResolvedValue([foreign, windowClient('not a url')]);
+  /** matchAll answers: `all` with uncontrolled windows, `controlled` without. */
+  function windows(all: FakeWindow[], controlled: FakeWindow[]) {
+    scope.clients.matchAll.mockImplementation(async ({ includeUncontrolled }) =>
+      includeUncontrolled ? all : controlled,
+    );
+  }
+
+  it('an uncontrolled window only (e.g. after Shift+Reload): opens the target, never navigates it', async () => {
+    const uncontrolled = windowClient('hard-reloaded', {
+      focused: true,
+      visibilityState: 'visible',
+    });
+    windows([uncontrolled], []);
     await click({ kind: 'diagnostic', id: ID });
-    expect(foreign.focus).not.toHaveBeenCalled();
-    expect(foreign.navigate).not.toHaveBeenCalled();
+    expect(uncontrolled.navigate).not.toHaveBeenCalled();
+    expect(uncontrolled.focus).not.toHaveBeenCalled();
     expect(scope.clients.openWindow.mock.calls).toEqual([[diagnostic]]);
+  });
+
+  it('prefers a controlled window, even hidden, over a focused uncontrolled one', async () => {
+    const uncontrolled = windowClient('hard-reloaded', {
+      focused: true,
+      visibilityState: 'visible',
+    });
+    const controlled = windowClient('app');
+    windows([uncontrolled, controlled], [controlled]);
+    await click(null);
+    expect(uncontrolled.navigate).not.toHaveBeenCalled();
+    expect(controlled.focus).toHaveBeenCalledOnce();
+    expect(controlled.navigate.mock.calls).toEqual([[fallback]]);
+    expect(scope.clients.openWindow).not.toHaveBeenCalled();
   });
 });

@@ -8,27 +8,24 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ReactElement } from 'react';
 import { PHASE_DEVELOPMENT_SERVER, PHASE_PRODUCTION_BUILD } from 'next/constants.js';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import config from '../next.config.mjs';
 import { SW_FILE, SW_PUBLIC_PATH, SW_URL, buildServiceWorker } from '../tooling/build-sw.mjs';
 import {
   PwaRegistration,
-  SW_URL as REGISTERED_URL,
   UPDATE_CHECK_INTERVAL_MS,
   startServiceWorker,
   type RegistrationEnv,
 } from '../lib/pwa-registration';
 import RootLayout from '../app/layout';
 
-const buildSw = vi.hoisted(() => ({ dev: vi.fn() }));
+const buildSw = vi.hoisted(() => ({ fromConfig: vi.fn() }));
 vi.mock('../tooling/build-sw.mjs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../tooling/build-sw.mjs')>();
   return {
     ...actual,
     buildServiceWorker: (options?: Parameters<typeof actual.buildServiceWorker>[0]) =>
-      options?.mode === 'development' && !options.outFile
-        ? buildSw.dev(options) // next.config's dev build: recorded, never writes into the repo
-        : actual.buildServiceWorker(options),
+      options?.outFile ? actual.buildServiceWorker(options) : buildSw.fromConfig(options), // next.config's build: recorded, never writes into the repo
   };
 });
 
@@ -124,7 +121,7 @@ describe('buildServiceWorker', () => {
 
 describe('serving and shipping', () => {
   it('next.config serves the worker at /sw.js, revalidated, from public/dist', async () => {
-    const nextConfig = await config(PHASE_PRODUCTION_BUILD);
+    const nextConfig = await config('phase-export');
     expect(SW_URL).toBe('/sw.js');
     expect(SW_FILE).toBe(`public${SW_PUBLIC_PATH}`);
     const rewrites = await nextConfig.rewrites?.();
@@ -136,21 +133,26 @@ describe('serving and shipping', () => {
       value: 'no-cache, max-age=0, must-revalidate',
     });
     expect(sw).toContainEqual({ key: 'Content-Type', value: 'text/javascript; charset=utf-8' });
-    expect(buildSw.dev).not.toHaveBeenCalled();
+    expect(nextConfig.env).toEqual({ SW_URL }); // the registration's only source for the URL
+    expect(buildSw.fromConfig).not.toHaveBeenCalled();
   });
 
-  it('next dev writes the development worker first', async () => {
-    await config(PHASE_DEVELOPMENT_SERVER);
-    expect(buildSw.dev).toHaveBeenCalledWith({ mode: 'development' });
+  it.each([
+    [PHASE_DEVELOPMENT_SERVER, 'development'],
+    [PHASE_PRODUCTION_BUILD, 'production'],
+  ])('%s writes a fresh %s worker first, however next is invoked', async (phase, mode) => {
+    buildSw.fromConfig.mockClear();
+    await config(phase);
+    expect(buildSw.fromConfig.mock.calls).toEqual([[{ mode }]]);
   });
 
-  it('next build is followed by the worker build, whose output the runtime image copies', () => {
+  it('the image build runs next build, and the runtime image copies public/ with the worker', () => {
     const scripts = (
       JSON.parse(readFileSync(appFile('package.json'), 'utf8')) as {
         scripts: Record<string, string>;
       }
     ).scripts;
-    expect(scripts.build).toBe('next build && node tooling/build-sw.mjs');
+    expect(scripts.build).toBe('next build');
     const dockerfile = repoFile('deploy/docker/web.Dockerfile');
     expect(dockerfile).toContain('npm run build --workspace @spamkt/web');
     expect(dockerfile).toContain('COPY --from=build /app/apps/web/public ./apps/web/public');
@@ -193,12 +195,23 @@ describe('registration', () => {
   }
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+  beforeEach(() => vi.stubEnv('SW_URL', SW_URL)); // what next.config `env` inlines
+  afterEach(() => vi.unstubAllEnvs());
+
   it('registers /sw.js once for the whole origin, bypassing the HTTP cache', async () => {
     const { environment, register } = env();
     startServiceWorker(environment);
     await settle();
-    expect(REGISTERED_URL).toBe(SW_URL);
     expect(register.mock.calls).toEqual([['/sw.js', { scope: '/', updateViaCache: 'none' }]]);
+  });
+
+  it('registers nothing when the build did not provide the worker URL', async () => {
+    vi.stubEnv('SW_URL', undefined);
+    const { environment, register, document } = env();
+    startServiceWorker(environment);
+    await settle();
+    expect(register).not.toHaveBeenCalled();
+    expect(document.listeners.size).toBe(0);
   });
 
   it('waits for the load event before registering', () => {

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Builds the service worker (S0-11e): bundles sw/worker.ts with Workbox from node_modules (no CDN)
-// and injects the precache manifest (the public shell only) at `self.__WB_MANIFEST`. Production (the
-// `build` script, after `next build`) writes into public/, which the standalone image copies, and
-// enables runtime caching of /_next/static; `--dev` (next.config.mjs, before `next dev`) does not.
+// and injects the precache manifest (the public shell only) at `self.__WB_MANIFEST`. next.config.mjs
+// runs it before `next dev` (development: no /_next/static caching) and `next build` (production,
+// into public/, which the standalone image copies). CLI: `node tooling/build-sw.mjs [--dev]`.
 // Output public/dist/sw.js (served at /sw.js; dist/ is ignored by VCS, lint and the Docker context).
 import { createHash } from 'node:crypto';
 import { globSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -34,11 +34,8 @@ function listFiles(dir, pattern) {
 const contentRevision = (file) =>
   createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 32);
 
-/**
- * Precache manifest: the public shell with content revisions. App chunks stay out, so install (and
- * with it push) never depends on fetching them.
- * @param {string} publicDir
- */
+/** The public shell with content revisions: no app chunk, so install (and push) never waits on one.
+ * @param {string} publicDir */
 export function precacheManifest(publicDir) {
   return listFiles(publicDir, SHELL_FILES).map((path) => ({
     url: `/${path}`,
