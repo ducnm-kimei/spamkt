@@ -886,6 +886,9 @@ describe('HTTP platform', () => {
     };
 
     it('keeps an error as type, stable code and cause types/codes, never a stack', async () => {
+      // The real DB_* of the container, not the app's pool (testEnv's password is wrong).
+      await closeDatabase();
+      openDatabase();
       const failure: unknown = await withTenant(randomUUID(), (tx) =>
         tx.execute(sql`SELECT ${'lan@spa.vn'}::text, ${PHONE}::text, 1 / 0`),
       ).catch((error: unknown) => error);
@@ -1249,9 +1252,13 @@ describe('HTTP platform', () => {
 // this process. Shared services are never stopped or reconfigured. /readyz is public and tenant-free
 // (SELECT 1 reads no table), so the four permission cases of definition-of-done §5 do not apply.
 const REDIS_SECRET = 'redis-Sentinel-77c1';
-/** The container's real spa_app and Redis settings (testEnv's password is deliberately wrong). */
+/** The container's real spa_app and Redis settings (testEnv's password is deliberately wrong); the
+ * app's pool connects with exactly these (ApiConfig.database, #30), so the test database too. */
 const readyEnv: Env = {
   NODE_ENV: 'test',
+  DB_HOST: process.env.DB_HOST,
+  DB_PORT: process.env.DB_PORT,
+  DB_NAME: process.env.DB_NAME,
   DB_PASSWORD: process.env.DB_PASSWORD ?? SECRET,
   REDIS_HOST: process.env.REDIS_HOST,
   REDIS_PORT: process.env.REDIS_PORT,

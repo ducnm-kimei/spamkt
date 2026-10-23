@@ -84,7 +84,7 @@ describe('loadApiConfig', () => {
   it.each(['development', 'test'])('applies dev defaults only for NODE_ENV=%s', (nodeEnv) => {
     expect(shape(loadApiConfig({ NODE_ENV: nodeEnv, DB_PASSWORD: SECRET, DB_PORT: '' }))).toEqual({
       nodeEnv,
-      database: { host: 'postgres', port: 5432, database: 'spamkt', user: 'spa_app' },
+      database: { host: 'postgres', port: 5432, database: 'spamkt', user: 'spa_app', poolMax: 10 },
       password: SECRET,
     });
   });
@@ -111,7 +111,13 @@ describe('loadApiConfig', () => {
   it('reads an explicitly injected environment', () => {
     expect(shape(loadApiConfig(production))).toEqual({
       nodeEnv: 'production',
-      database: { host: 'db.internal', port: 6432, database: 'spamkt', user: 'spa_app' },
+      database: {
+        host: 'db.internal',
+        port: 6432,
+        database: 'spamkt',
+        user: 'spa_app',
+        poolMax: 10,
+      },
       password: SECRET,
     });
   });
@@ -131,6 +137,7 @@ describe('loadApiConfig', () => {
       port: 5432,
       database: 'spamkt',
       user: 'spa_app',
+      poolMax: 10,
     });
   });
 
@@ -147,12 +154,60 @@ describe('loadApiConfig', () => {
     expect(error.message).toMatch(/missing .*DB_PASSWORD/);
   });
 
-  it('reports only NODE_ENV when it is invalid', () => {
-    const error = configError({ NODE_ENV: 'staging' });
+  it('reports only NODE_ENV when it is invalid and everything else is valid', () => {
+    const error = configError({ ...production, NODE_ENV: 'staging' });
     expect({ missing: error.missing, invalid: error.invalid }).toEqual({
       missing: [],
       invalid: ['NODE_ENV'],
     });
+  });
+
+  it('keeps validating after an invalid NODE_ENV, by the production rules (#30)', () => {
+    const error = configError({ NODE_ENV: 'staging', DB_PORT: 'x', LOG_LEVEL: 'loud' });
+    expect({ missing: error.missing, invalid: error.invalid }).toEqual({
+      missing: [
+        'DB_HOST',
+        'DB_NAME',
+        'DB_PASSWORD',
+        'CRYPTO_MASTER_KEY_VERSION',
+        'CRYPTO_MASTER_KEY_FILE',
+        'REDIS_HOST',
+      ],
+      invalid: ['NODE_ENV', 'DB_PORT', 'LOG_LEVEL'],
+    });
+  });
+
+  it('applies the same DB defaults as loadAppDatabaseConfig, which the pool reads (#30)', () => {
+    const env = { DB_HOST: 'db', DB_NAME: 'spamkt', DB_PASSWORD: SECRET };
+    const { password, ...validated } = loadApiConfig({
+      ...production,
+      ...env,
+      DB_PORT: undefined,
+      DB_USER: undefined,
+    }).database;
+    expect(password()).toBe(SECRET);
+    for (const omitted of [env, { ...env, DB_PORT: '', DB_USER: '', DB_POOL_MAX: '' }]) {
+      expect(loadAppDatabaseConfig(omitted)).toEqual({ ...validated, password: SECRET });
+    }
+    expect(validated).toEqual({
+      host: 'db',
+      port: 5432,
+      database: 'spamkt',
+      user: 'spa_app',
+      poolMax: 10,
+    });
+  });
+
+  it.each([
+    ['1', 1],
+    ['100', 100],
+  ])('reads DB_POOL_MAX=%s', (value, max) => {
+    expect(loadApiConfig({ ...production, DB_POOL_MAX: value }).database.poolMax).toBe(max);
+    expect(loadAppDatabaseConfig({ ...production, DB_POOL_MAX: value }).poolMax).toBe(max);
+  });
+
+  it.each(['0', '101', '-1', '1e1', ' 5', 'ten'])('refuses DB_POOL_MAX=%j', (value) => {
+    expect(configError({ ...production, DB_POOL_MAX: value }).invalid).toEqual(['DB_POOL_MAX']);
   });
 
   it('keeps the password out of copies, JSON and util.inspect but usable by pg', () => {
@@ -346,7 +401,7 @@ describe('loadApiConfig: master key', () => {
   });
 
   it.each([
-    ['an invalid NODE_ENV', { NODE_ENV: 'staging' }, /invalid NODE_ENV\)/],
+    ['an invalid NODE_ENV', { NODE_ENV: 'staging' }, /invalid NODE_ENV\b/],
     ['production (inline refused)', { NODE_ENV: 'production' }, PRODUCTION_INLINE],
     ['a malformed key', { CRYPTO_MASTER_KEY: 'not-a-key' }, /invalid CRYPTO_MASTER_KEY\)/],
     ['a missing password', { DB_PASSWORD: undefined }, /missing DB_PASSWORD/],

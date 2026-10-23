@@ -10,14 +10,23 @@ import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { branches, tenants } from '../../src/db/schema/index.js';
+import { createLogger, type DestinationStream, LOG } from '@spamkt/logger';
+import { loadAppDatabaseConfig } from '../../src/platform/config/database.js';
 import {
   closeDatabase,
   DbAccessError,
+  openDatabase,
   POOL_SETTINGS,
   withTenant,
   type Tx,
 } from '../../src/platform/db/index.js';
-import { errorSqlState, failureOf, onFreshConnection, sqlState } from '../support/db.js';
+import {
+  answerClientQuery,
+  errorSqlState,
+  failureOf,
+  onFreshConnection,
+  sqlState,
+} from '../support/db.js';
 
 interface Fixture {
   id: string;
@@ -56,6 +65,21 @@ const snapshot = (id: string) =>
   }));
 
 const RLS_VIOLATION = '42501'; // new row violates row-level security policy
+
+/** Log lines written to it, parsed. */
+function captureLog() {
+  const lines: Record<string, unknown>[] = [];
+  const stream: DestinationStream = {
+    write: (line: string) => void lines.push(JSON.parse(line) as Record<string, unknown>),
+  };
+  return { lines, logger: createLogger('info', stream) };
+}
+
+/** Whether backend `pid` still exists (spa_app sees its own role's sessions). */
+const backendAlive = (pid: number) =>
+  onFreshConnection(
+    async (q) => (await q('SELECT 1 FROM pg_stat_activity WHERE pid = $1', [pid])).length > 0,
+  );
 
 // Attempt every deletion; ids stay listed until their deletion succeeded; report all failures.
 afterEach(async () => {
@@ -299,21 +323,85 @@ describe('withTenant: guards', () => {
     expect(await snapshot(b.id)).toEqual(before);
   });
 
-  it('rejects the leaking call (not the next one) when fn sets a session-level tenant', async () => {
+  it('keeps a committed call that set a session-level tenant, logs it and destroys the connection', async () => {
+    const [a, b] = await twoTenants();
+    const log = captureLog();
+    openDatabase(log.logger);
+    try {
+      let pidA = 0;
+      const result = await withTenant(a.id, async (tx) => {
+        pidA = await pidOf(tx);
+        await tx.update(tenants).set({ name: 'Spa A2' }).where(eq(tenants.id, a.id));
+        await tx.execute(sql`SELECT set_config('app.tenant_id', ${a.id}, false)`);
+        return 'saved';
+      });
+      // Committed under A (checked before COMMIT): an error would only invite a duplicating retry.
+      expect(result).toBe('saved');
+      expect((await snapshot(a.id)).tenants).toEqual([`${a.id}:Spa A2`]);
+      expect(log.lines).toEqual([
+        expect.objectContaining({
+          level: 'error',
+          msg: LOG.dbTenantContextLeaked,
+          code: 'TENANT_CONTEXT_LEAKED',
+        }),
+      ]);
+      // That connection was destroyed; the next caller (another tenant) gets a clean one.
+      const next = await withTenant(b.id, async (tx) => ({
+        pid: await pidOf(tx),
+        own: (await tx.select({ id: branches.id }).from(branches)).map((r) => r.id),
+      }));
+      expect(next.own).toEqual([b.branchId]);
+      expect(next.pid).not.toBe(pidA);
+      await expect.poll(() => backendAlive(pidA), { timeout: 2_000 }).toBe(false);
+    } finally {
+      openDatabase();
+    }
+  });
+
+  it('destroys the connection when fn commits, sets a session-level tenant and then throws', async () => {
+    const [a, b] = await twoTenants();
+    let pidA = 0;
+    const failure = new Error('boom');
+    const run = withTenant(a.id, async (tx) => {
+      pidA = await pidOf(tx);
+      await tx.execute(sql`COMMIT`);
+      await tx.execute(sql`SELECT set_config('app.tenant_id', ${a.id}, false)`);
+      await tx.execute(sql`BEGIN`);
+      throw failure;
+    });
+    await expect(run).rejects.toBe(failure);
+    // Before #26 this connection went back to the pool and B's call failed TENANT_CONTEXT_LEAKED.
+    const next = await withTenant(b.id, async (tx) => ({
+      pid: await pidOf(tx),
+      own: (await tx.select({ id: branches.id }).from(branches)).map((r) => r.id),
+    }));
+    expect(next.own).toEqual([b.branchId]);
+    expect(next.pid).not.toBe(pidA);
+    await expect.poll(() => backendAlive(pidA), { timeout: 2_000 }).toBe(false);
+  });
+
+  it('destroys the connection when ROLLBACK fails, keeping the original error', async () => {
     const [a] = await twoTenants();
     let pidA = 0;
-    const leak = withTenant(a.id, async (tx) => {
-      pidA = await pidOf(tx);
-      await tx.execute(sql`SELECT set_config('app.tenant_id', ${a.id}, false)`);
-    });
-    expect(await sqlState(leak)).toBe('TENANT_CONTEXT_LEAKED');
-    // That connection was destroyed; the next caller gets a clean one.
-    const next = await withTenant(a.id, async (tx) => ({
-      pid: await pidOf(tx),
-      branches: (await tx.select().from(branches)).length,
-    }));
-    expect(next.pid).not.toBe(pidA);
-    expect(next.branches).toBe(1);
+    const failure = new Error('boom');
+    const rollback = answerClientQuery(
+      "ROLLBACK; SELECT current_setting('app.tenant_id', true) AS tenant",
+      new Error('rollback failed'),
+    );
+    try {
+      const run = withTenant(a.id, async (tx) => {
+        pidA = await pidOf(tx);
+        await tx.insert(branches).values({ tenantId: a.id, name: 'không được lưu' });
+        throw failure;
+      });
+      await expect(run).rejects.toBe(failure);
+    } finally {
+      rollback.restore();
+    }
+    // Still in its transaction: reusing it would run the next caller inside A's transaction.
+    expect(await withTenant(a.id, pidOf)).not.toBe(pidA);
+    await expect.poll(() => backendAlive(pidA), { timeout: 2_000 }).toBe(false);
+    expect((await snapshot(a.id)).branches).toEqual([`${a.branchId}:Spa A - CS1`]);
   });
 
   it('makes the tx and its builders unusable once withTenant has settled', async () => {
@@ -339,6 +427,37 @@ describe('withTenant: guards', () => {
       own: (await tx.select({ id: branches.id }).from(branches)).map((r) => r.id),
     }));
     expect(seen).toEqual({ pid: pidA, stale: 'TX_SETTLED', own: [b.branchId] });
+  });
+
+  it('guards tx.query, tx.with and tx._ too: usable inside, TX_SETTLED without SQL after', async () => {
+    const [a] = await twoTenants();
+    let stale: (() => unknown)[] = [];
+    const inside = await withTenant(a.id, async (tx) => {
+      const own = tx.$with('own').as(tx.select({ id: branches.id }).from(branches));
+      // Built inside, never awaited there: before #26 these reached the driver after settling.
+      const pending = [tx.query.branches.findMany(), tx.with(own).select().from(own)];
+      const internals = tx as unknown as { _: { session: { execute: (q: unknown) => unknown } } };
+      stale = [
+        ...pending.map((p) => () => p),
+        () => tx.query.branches.findMany(),
+        () => tx.query.branches.findFirst({ where: eq(branches.tenantId, a.id) }),
+        () => tx.with(own).select().from(own),
+        () => tx.$with('again'),
+        () => internals._.session.execute(sql`SELECT 1`),
+      ];
+      return {
+        relational: (await tx.query.branches.findMany()).map((r) => r.id),
+        cte: (await tx.with(own).select().from(own)).map((r) => r.id),
+      };
+    });
+    expect(inside).toEqual({ relational: [a.branchId], cte: [a.branchId] });
+    for (const run of stale) {
+      const error = await failureOf(run);
+      expect(error).toBeInstanceOf(DbAccessError);
+      expect(error).toMatchObject({ code: 'TX_SETTLED' });
+      expect(String((error as Error).message)).not.toMatch(/select|params|branches|[0-9a-f]{8}-/i);
+      expect((error as { cause?: unknown }).cause).toBeUndefined();
+    }
   });
 
   it('refuses tx.transaction() at runtime', async () => {
@@ -392,12 +511,16 @@ describe('withTenant: guards', () => {
 
   it('discards connections that die mid-transaction without leaking pool slots', async () => {
     const [a] = await twoTenants();
-    // More attempts than the pool size (10): a leaked slot would make a later call time out (5 s).
-    for (let i = 0; i < 12; i++) {
-      const kill = withTenant(a.id, (tx) =>
-        tx.execute(sql`SELECT pg_terminate_backend(pg_backend_pid())`),
+    // More attempts than the pool size (10): a leaked slot would make a later call wait for a free
+    // connection and fail with pg-pool's acquire timeout (5 s) instead of the backend's own error.
+    for (let i = 0; i < POOL_SETTINGS.max + 2; i++) {
+      const started = performance.now();
+      const error = await failureOf(() =>
+        withTenant(a.id, (tx) => tx.execute(sql`SELECT pg_terminate_backend(pg_backend_pid())`)),
       );
-      await expect(kill).rejects.toBeDefined();
+      expect(errorSqlState(error)).toBe('57P01'); // admin_shutdown: the backend died, no timeout
+      expect(String((error as Error).message)).not.toMatch(/timeout/i);
+      expect(performance.now() - started).toBeLessThan(POOL_SETTINGS.connectionTimeoutMillis);
     }
     expect((await snapshot(a.id)).branches).toHaveLength(1);
   }, 20_000);
@@ -460,8 +583,7 @@ describe('pool lifecycle', () => {
     const { createApp } = await import('../../src/app.module.js');
     const { loadApiConfig } = await import('../../src/platform/config/config.module.js');
     const fresh = await import('../../src/platform/db/index.js');
-    // Explicit config for createApp(); the pool still reads DB_* itself until issue #26.
-    const config = loadApiConfig({ NODE_ENV: 'test', DB_PASSWORD: 'unused-by-pool' });
+    const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
     const id = uuidv7();
     for (let round = 0; round < 2; round++) {
       const app = await createApp(config);
@@ -473,6 +595,81 @@ describe('pool lifecycle', () => {
       });
     }
   });
+});
+
+describe('pool configuration (#30, #26, #62)', () => {
+  /** spa_app settings in ApiDatabaseConfig form (password as a function), from the test env. */
+  const validated = () => {
+    const { password, ...location } = loadAppDatabaseConfig();
+    return { ...location, password: () => password };
+  };
+
+  it('connects with the configuration given to openDatabase, not DB_* of the process', async () => {
+    vi.resetModules();
+    const fresh = await import('../../src/platform/db/index.js');
+    const count = (tx: Tx) => tx.select().from(tenants);
+    try {
+      fresh.openDatabase(undefined, { ...validated(), password: () => 'not-the-password' });
+      expect(await sqlState(fresh.withTenant(uuidv7(), count))).toBe('28P01'); // auth failed
+      await fresh.closeDatabase();
+      fresh.openDatabase(undefined, validated());
+      expect(await fresh.withTenant(uuidv7(), count)).toEqual([]);
+    } finally {
+      await fresh.closeDatabase();
+    }
+  });
+
+  it('the Nest app opens the pool with its validated ApiConfig.database', async () => {
+    vi.resetModules();
+    const { createApp } = await import('../../src/app.module.js');
+    const { loadApiConfig } = await import('../../src/platform/config/config.module.js');
+    const fresh = await import('../../src/platform/db/index.js');
+    // The process env still holds the right password: only the config's reaches the pool.
+    const config = loadApiConfig({ ...process.env, NODE_ENV: 'test', DB_PASSWORD: 'wrong-one' });
+    const app = await createApp(config, createLogger('silent'));
+    await app.init();
+    try {
+      expect(await sqlState(fresh.withTenant(uuidv7(), async () => 1))).toBe('28P01');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('sizes the pool from poolMax, and ping ignores waiters of a pool closed meanwhile', async () => {
+    vi.resetModules();
+    const fresh = await import('../../src/platform/db/index.js');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let held = 0;
+    let second = false;
+    fresh.openDatabase(undefined, { ...validated(), poolMax: 1 });
+    const holder = fresh.withTenant(uuidv7(), async () => {
+      held++;
+      await gate;
+    });
+    await expect.poll(() => held, { timeout: 2_000 }).toBe(1);
+    const waiter = fresh
+      .withTenant(uuidv7(), async () => {
+        second = true;
+      })
+      .catch(() => 'rejected');
+    // One connection only: the second call waits (it would run at once with the default 10).
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(second).toBe(false);
+    await expect(fresh.ping(150)).rejects.toThrow(); // saturated: one call waited the deadline
+    // Close (the old pool's waiter is still queued) and reopen: the new pool has no waiter.
+    const closing = fresh.closeDatabase();
+    fresh.openDatabase(undefined, validated());
+    try {
+      await expect(fresh.ping(1_000)).resolves.toBeUndefined();
+    } finally {
+      release();
+      await holder;
+      await waiter;
+      await closing;
+      await fresh.closeDatabase();
+    }
+  }, 15_000);
 });
 
 describe('without withTenant, tenant tables error (never an empty result)', () => {
@@ -488,7 +685,8 @@ describe('without withTenant, tenant tables error (never an empty result)', () =
   });
 
   // withTenant reads the setting a reused connection carries before setting its own and rejects
-  // (TENANT_CONTEXT_LEAKED) unless it is unset or empty. The raw same-connection sequence after
+  // (TENANT_CONTEXT_LEAKED) unless it is unset or empty; every end of a transaction destroys a
+  // connection that keeps one (withTenant: guards). The raw same-connection sequence after
   // COMMIT/ROLLBACK (empty setting, uuid cast fails) is in test/db/migration.test.ts.
   it.each([
     ['commit', async () => undefined],
