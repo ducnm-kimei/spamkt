@@ -100,7 +100,10 @@ async function setup(view: Partial<AccountView> = {}) {
   const jar = { cookie: '' }; // the browser's cookie store, shared by the tabs
   const storage = new Map<string, string>(); // the origin's localStorage, shared by the tabs
   const paths: string[] = []; // every request path, all tabs
-  const gate = { qr: null as Promise<void> | null }; // holds the /qr requests while set
+  // Holds the /qr or /api/accounts requests while set; `lose`: the next /send reply is lost.
+  const gate = { qr: null as Promise<void> | null, accounts: null as Promise<void> | null };
+  const lose = { send: false };
+  const bodies: unknown[] = []; // the /send request bodies
 
   /** Loads the page's script in a new tab (same cookies and localStorage). */
   const open = (o: { host?: string } = {}) => {
@@ -116,10 +119,18 @@ async function setup(view: Partial<AccountView> = {}) {
     ) => {
       paths.push(path);
       if (path.endsWith('/qr')) await gate.qr;
+      if (path === '/api/accounts') await gate.accounts;
+      if (path.endsWith('/send')) bodies.push(JSON.parse(init.body!));
       const headers = { ...init.headers, ...(jar.cookie ? { cookie: jar.cookie } : {}) };
       if (o.host) Object.assign(headers, { host: o.host });
       if (init.method === 'POST') Object.assign(headers, { origin: ORIGIN });
-      const res = await raw(init.method, path, headers, init.body);
+      const pending = raw(init.method, path, headers, init.body);
+      if (path.endsWith('/send') && lose.send) {
+        lose.send = false; // the request reaches the server; its reply never comes back
+        pending.catch(() => undefined);
+        throw new TypeError('fetch failed');
+      }
+      const res = await pending;
       const set = res.headers['set-cookie'] as string[] | undefined;
       if (set) jar.cookie = set[0]!.split(';')[0]!;
       return { status: res.status, json: async () => JSON.parse(res.text) as unknown };
@@ -172,6 +183,7 @@ async function setup(view: Partial<AccountView> = {}) {
   const settle = () => new Promise((r) => setTimeout(r, 50));
   return {
     ...{ open, supervisor, results, views, clock, storage, accessToken, called, paths, gate },
+    ...{ lose, bodies },
     settle,
   };
 }
@@ -469,5 +481,116 @@ describe('dev page', () => {
     bad.$('login').fire('submit');
     await vi.waitFor(() => expect(bad.$('loginMsg').textContent).toContain('ZALO_DEV_HTTP_ORIGIN'));
     expect(t.supervisor.send).not.toHaveBeenCalled();
+  });
+
+  it('"Gửi thử" of the same message after a lost reply reuses its key, never a new one', async () => {
+    const t = await setup();
+    const tab = t.open();
+    await tab.login();
+    t.lose.send = true;
+    tab.submit();
+    await vi.waitFor(() => expect(tab.$('retry').hidden).toBe(false));
+    await t.called(1); // it did reach the queue
+    tab.submit(); // "Gửi thử" again, same account and text
+    await vi.waitFor(() => expect(t.bodies).toHaveLength(2));
+    const keys = t.bodies.map((b) => (b as { idempotencyKey: string }).idempotencyKey);
+    expect(keys[1]).toBe(keys[0]);
+    t.results[0]!(sent(t.supervisor.send.mock.calls[0]![0]));
+    await vi.waitFor(() => expect(tab.$('result').textContent).toBe('Đã gửi.'));
+    expect(t.supervisor.send).toHaveBeenCalledTimes(1); // no duplicate
+    expect(tab.$('result').textContent).not.toContain('lần thử 1'); // shown: the final outcome
+
+    // A final result ends it: the same text again is a new message, a new key.
+    tab.submit();
+    await t.called(2);
+    expect(t.supervisor.send.mock.calls[1]![0].externalMessageId).not.toBe(keys[0]);
+    // A pending retry, then another text: a new key too.
+    t.results[1]!(failed(t.supervisor.send.mock.calls[1]![0], 'not_connected', true));
+    await vi.waitFor(() => expect(tab.$('retry').hidden).toBe(false));
+    tab.submit('Tin khac');
+    await t.called(3);
+    const third = t.supervisor.send.mock.calls[2]!;
+    expect(third[0].externalMessageId).not.toBe(
+      t.supervisor.send.mock.calls[1]![0].externalMessageId,
+    );
+    expect(third[1]).toBe(0);
+  });
+
+  it("a stale tab's lost session never clears another tab's newer login", async () => {
+    const t = await setup();
+    const a = t.open();
+    await a.login();
+    const first = t.storage.get('zaloDevCsrf');
+    let release = () => {};
+    t.gate.accounts = new Promise((r) => (release = r));
+    a.poll(); // sent with the first session's CSRF token, held
+    const b = t.open();
+    b.$('token').value = t.accessToken;
+    b.$('login').fire('submit');
+    await vi.waitFor(() => expect(t.storage.get('zaloDevCsrf')).not.toBe(first));
+    const second = t.storage.get('zaloDevCsrf');
+    t.gate.accounts = null;
+    release(); // a's poll now meets b's cookie: CSRF_INVALID
+    await vi.waitFor(() => expect(a.$('login').hidden).toBe(false));
+    await vi.waitFor(() => expect(b.$('account').value).toBe(A_ID));
+    expect(t.storage.get('zaloDevCsrf')).toBe(second); // kept
+    b.poll();
+    await t.settle();
+    expect(b.$('login').hidden).toBe(true);
+    expect(b.polling()).toBe(1);
+  });
+
+  it('opens one session per login click, however many submits', async () => {
+    const t = await setup();
+    const tab = t.open();
+    tab.$('token').value = t.accessToken;
+    tab.$('login').fire('submit');
+    expect(tab.$('loginBtn').disabled).toBe(true);
+    tab.$('token').value = t.accessToken;
+    tab.$('login').fire('submit');
+    await vi.waitFor(() => expect(tab.$('account').value).toBe(A_ID));
+    expect(t.paths.filter((p) => p === '/api/session')).toHaveLength(1);
+    expect(tab.$('loginBtn').disabled).toBe(false);
+  });
+
+  it('keeps polling when no account matches the selection', async () => {
+    const t = await setup({ qr: qrFor(60_000) });
+    const tab = t.open();
+    await tab.login();
+    await vi.waitFor(() => expect(tab.$('qr').src).not.toBe(''));
+    tab.$('account').value = 'gone';
+    tab.poll();
+    await vi.waitFor(() => expect(tab.$('status').textContent).toBe('Chọn tài khoản.'));
+    expect(tab.$('qr').src).toBe('');
+    expect(tab.polling()).toBe(1);
+  });
+
+  it('a sign-out clears the send result, the retry and the poll backoff', async () => {
+    const t = await setup();
+    const tab = t.open();
+    await tab.login();
+    tab.submit();
+    await t.called(1);
+    t.results[0]!(failed(t.supervisor.send.mock.calls[0]![0], 'not_connected', true));
+    await vi.waitFor(() => expect(tab.$('retry').hidden).toBe(false));
+    t.supervisor.view.mockImplementation(() => {
+      throw new Error('boom');
+    });
+    const before = tab.delays.length;
+    for (let i = 0; i < 3; i++) {
+      tab.poll();
+      await vi.waitFor(() => expect(tab.delays.length).toBe(before + i + 1));
+    }
+    expect(tab.delays.slice(before)).toEqual([3000, 6000, 12000]);
+    t.storage.set('zaloDevCsrf', 'stale');
+    tab.poll();
+    await vi.waitFor(() => expect(tab.$('login').hidden).toBe(false));
+    expect(tab.$('result').textContent).toBe('');
+    expect(tab.$('retry').hidden).toBe(true);
+    tab.$('token').value = t.accessToken;
+    tab.$('login').fire('submit');
+    await vi.waitFor(() => expect(tab.$('conn').textContent).toContain('thử lại sau 3 giây'));
+    expect(tab.delays.at(-1)).toBe(3000);
+    expect(tab.$('result').textContent).toBe('');
   });
 });
