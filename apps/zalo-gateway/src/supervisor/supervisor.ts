@@ -3,6 +3,11 @@
 // IPC is drained, by the highest verdict (ORDER, even one raised later); a restart concerns that
 // account only, 10 s doubling to 5 min, at most 10 crashes a rolling hour. Persisted: a takeover,
 // another terminal end, a scope fault, an exhausted budget; a config/key/state fault: memory only.
+// view() and send() serve the dev server (S0-10i1; the core, j1): the last status and the current QR
+// (in memory only, cleared on scan/decline/expiry/connect/exit), sends to the current child only.
+import { randomUUID } from 'node:crypto';
+import type { SendCommand, SendResult, SessionStatus } from '@spamkt/shared';
+import { failed } from '../channel/send-queue.js';
 import type { GatewayAccount } from '../config.js';
 import { GATEWAY_LOG, type GatewayLogger, type GatewayLogMessage } from '../logger.js';
 import { CredentialStoreError, type DevCredentialStore } from '../session/credentials.js';
@@ -18,6 +23,8 @@ export const HEALTHY_RUN_MS = 10 * 60_000; // a healthy run: the next wait is 10
 export const STOP_KILL_MS = DRAIN_MS + 15_000; // the child's drain, exit grace, margin: SIGKILL
 export const IPC_SETTLE_MS = 2_000; // after `exit`, the last IPC messages may still come
 export const STOP_FLUSH_MS = 30_000; // stop()'s bound past the kill, then on pending writes
+/** A send's result wait (the child's queue wait + call bound + margin); past it: `unknown`. */
+export const SEND_RESULT_MS = DRAIN_MS;
 
 /** What the supervisor needs of a forked child (node's ChildProcess fits). */
 export interface SessionChild {
@@ -31,6 +38,13 @@ export interface SessionChild {
 }
 type Resting = 'terminal' | 'blocked' | 'stopped';
 export type AccountState = 'idle' | 'starting' | 'running' | 'waiting' | Resting;
+type Qr = { readonly image: string; readonly expiresAt: string };
+/** An account as the dev server sees it: never credentials; the QR only while unexpired. */
+export interface AccountView {
+  readonly state: AccountState;
+  readonly session: Pick<SessionStatus, 'state' | 'reason'> | null; // the child's last status
+  readonly qr: Qr | null;
+}
 
 export interface SupervisorDeps {
   accounts: readonly GatewayAccount[];
@@ -60,6 +74,7 @@ class Run {
   child!: SessionChild;
   gen = 0; // the slot's generation when forked
   startedAt = 0; // monotonic
+  readonly sends = new Set<string>(); // its open send requests: dropped (`unknown`) at its end
 }
 class Slot {
   state: AccountState = 'idle';
@@ -71,6 +86,8 @@ class Slot {
   step = 0; // the backoff exponent, reset after a healthy run
   writes = Promise.resolve(); // saves, reservations, marker writes, in order; never rejects
   wake: (() => void) | null = null; // ends a marker retry's wait (stop: one final attempt)
+  session: AccountView['session'] = null;
+  qr: Qr | null = null;
   scope!: ipc.IpcScope;
   log!: GatewayLogger;
   constructor(readonly account: GatewayAccount) {}
@@ -83,6 +100,7 @@ export class Supervisor {
   readonly #scheduler: Scheduler;
   readonly #now: () => number;
   readonly #wall: () => number;
+  readonly #sends: ipc.PendingRequests;
   #stopping: Promise<void> | null = null;
 
   constructor(deps: SupervisorDeps) {
@@ -90,6 +108,7 @@ export class Supervisor {
     this.#scheduler = deps.scheduler ?? systemScheduler;
     this.#now = deps.now ?? (() => performance.now());
     this.#wall = deps.wallNow ?? Date.now;
+    this.#sends = new ipc.PendingRequests(this.#now, this.#scheduler);
     for (const account of deps.accounts) {
       const scope = { tenantId: account.tenantId, channelAccountId: account.channelAccountId };
       const slot = Object.assign(new Slot(account), { scope, log: deps.log.child(scope) });
@@ -104,6 +123,48 @@ export class Supervisor {
 
   state(channelAccountId: string): AccountState | undefined {
     return this.#slots.get(channelAccountId.toLowerCase())?.state;
+  }
+
+  view(channelAccountId: string): AccountView | undefined {
+    const slot = this.#slots.get(channelAccountId.toLowerCase());
+    if (slot?.qr && !(Date.parse(slot.qr.expiresAt) > this.#wall())) slot.qr = null;
+    return slot && { state: slot.state, session: slot.session, qr: slot.qr };
+  }
+
+  /**
+   * Posts `command` to its account's current child (whose queue rate-limits it, invariant 6) and
+   * resolves with its result; never rejects. Not running: `not_connected` (unsent). No result in
+   * SEND_RESULT_MS, a failed post or the child's end: `unknown`, never resent by anyone.
+   */
+  async send(command: SendCommand): Promise<SendResult> {
+    const slot = this.#slots.get(command.channelAccountId.toLowerCase());
+    const run = slot?.run;
+    if (!slot || !run || run.code !== undefined || this.#stopping || !run.child.connected) {
+      return failed(command, 'not_connected', true);
+    }
+    let message: ipc.SupervisorMessage;
+    const raw = { type: 'send', ...slot.scope, requestId: randomUUID(), command };
+    try {
+      message = ipc.parseSupervisorMessage(raw, slot.scope); // another account's command: refused
+    } catch {
+      return failed(command, 'invalid_command', false);
+    }
+    const awaited = { type: 'send_result', externalMessageId: command.externalMessageId } as const;
+    let wait: ReturnType<ipc.PendingRequests['wait']>;
+    try {
+      wait = this.#sends.wait(awaited, SEND_RESULT_MS, raw.requestId);
+    } catch {
+      return failed(command, 'temporary', true); // too many open: nothing posted
+    }
+    run.sends.add(wait.id);
+    void this.#post(run, message).then((ok) => ok || this.#sends.drop(wait.id));
+    const unknown = failed(command, 'unknown', false);
+    const result = await wait.reply.then(
+      (r) => (r.type === 'send_result' ? r.result : unknown),
+      () => unknown,
+    );
+    run.sends.delete(wait.id);
+    return result;
   }
 
   /** Stops every child and launch (bounded), then the queued writes (a retry: one last try). */
@@ -196,9 +257,20 @@ export class Supervisor {
       const saved = () => slot.log.info(GATEWAY_LOG.credentialsSaved);
       return this.#queue(slot, () => save().then(saved), GATEWAY_LOG.credentialsRejected);
     }
-    if (m.type !== 'status') return; // send results: no sends yet (j1); QR notices: S0-10i
+    if (m.type === 'qr') return void (slot.qr = { image: m.image, expiresAt: m.expiresAt });
+    if (m.type === 'qr_cleared') return void (slot.qr = null);
+    if (m.type === 'send_result') {
+      try {
+        this.#sends.settle(m); // `late`: past its wait, already reported `unknown`
+      } catch {
+        slot.log.warn(GATEWAY_LOG.ipcRejected, { code: 'IPC_UNCORRELATED' });
+      }
+      return;
+    }
     const { state, closeCode, reason } = m.status;
     slot.log.info(GATEWAY_LOG.sessionState, { state, closeCode: closeCode ?? undefined });
+    slot.session = { state, reason };
+    if (state === 'connected') slot.qr = null;
     if (reason) run.reasons.add(reason);
     if (state === 'taken_over') this.#raise(slot, run, 'taken_over');
   }
@@ -251,6 +323,8 @@ export class Supervisor {
     if (slot.run !== run) return;
     slot.run = null;
     run.finished = true;
+    slot.qr = null;
+    for (const id of run.sends) this.#sends.drop(id); // its waiters resolve `unknown`
     const seen = (...reasons: string[]) => reasons.some((r) => run.reasons.has(r));
     // Exit 64 and 78 by the reason the child reported; without one, never a QR or scope fault.
     const qr = seen('qr_declined', 'qr_expired');

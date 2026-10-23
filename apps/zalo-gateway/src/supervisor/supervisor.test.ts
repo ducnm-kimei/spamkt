@@ -17,6 +17,7 @@ import {
   MAX_RESTARTS_PER_HOUR,
   RESTART_BASE_MS,
   RESTART_MAX_MS,
+  SEND_RESULT_MS,
   type SessionChild,
   STOP_FLUSH_MS,
   STOP_KILL_MS,
@@ -748,5 +749,125 @@ describe('Supervisor', () => {
     s.childOf(A.channelAccountId).at(-1)!.exit(1);
     await s.advance(RESTART_BASE_MS);
     expect(s.childOf(A.channelAccountId)).toHaveLength(5);
+  });
+});
+
+// S0-10i1: the dev server's hooks. The QR lives in memory only, while unexpired and while the child
+// that showed it runs; a send reaches only the current child and an ambiguous end is `unknown`.
+describe('Supervisor view() and send()', () => {
+  let s: Setup;
+  beforeEach(() => {
+    s = setup();
+  });
+  const qr = (child: FakeChild, ttlMs = 60_000) =>
+    child.emit('message', {
+      type: 'qr',
+      ...A,
+      image: QR_IMAGE,
+      expiresAt: new Date(s.wall() + ttlMs).toISOString(),
+    });
+  const command = (scope = A, id = '0199c000-0000-7000-8000-00000000e001') => ({
+    ...scope,
+    externalMessageId: id,
+    origin: 'staff' as const,
+    priority: 'manual' as const,
+    threadType: 'user' as const,
+    threadId: '123456789',
+    content: { type: 'text' as const, text: 'Xin chao' },
+    quoteMsgId: null,
+  });
+  const sentResult = (c: ReturnType<typeof command>, requestId: string) => ({
+    type: 'send_result',
+    ...A,
+    requestId,
+    result: {
+      status: 'sent',
+      ...A,
+      externalMessageId: c.externalMessageId,
+      externalEventId: '777',
+      cliMsgId: '888',
+      sentAt: START,
+    },
+  });
+
+  it('shows the QR until cleared, expired, connected or the child ends', async () => {
+    const { a } = await started(s);
+    expect(s.supervisor.view(A.channelAccountId)).toEqual({
+      state: 'running',
+      session: null,
+      qr: null,
+    });
+    qr(a);
+    expect(s.supervisor.view(A.channelAccountId.toUpperCase())?.qr?.image).toBe(QR_IMAGE);
+    expect(s.supervisor.view(B.channelAccountId)?.qr).toBeNull(); // per account
+    a.emit('message', { type: 'qr_cleared', ...A, reason: 'declined' });
+    expect(s.supervisor.view(A.channelAccountId)?.qr).toBeNull();
+
+    qr(a, 30_000);
+    await s.advance(30_000);
+    expect(s.supervisor.view(A.channelAccountId)?.qr).toBeNull(); // expired by the wall clock
+
+    qr(a);
+    status(a, A, 'connected', 'login');
+    expect(s.supervisor.view(A.channelAccountId)).toMatchObject({
+      session: { state: 'connected', reason: 'login' },
+      qr: null,
+    });
+
+    qr(a);
+    a.exit(CHILD_EXIT.restart);
+    await flush();
+    expect(s.supervisor.view(A.channelAccountId)).toMatchObject({ state: 'waiting', qr: null });
+    expect(s.supervisor.view('0199c000-0000-7000-8000-0000000000ff')).toBeUndefined();
+    expect(s.lines.join('')).not.toContain(QR_IMAGE);
+  });
+
+  it('posts a validated send to the current child and resolves with its result', async () => {
+    const { a, b } = await started(s);
+    const c = command();
+    const pending = s.supervisor.send(c);
+    await flush();
+    const [posted] = a.of('send');
+    expect(posted).toMatchObject({ type: 'send', ...A, command: c });
+    expect(b.of('send')).toEqual([]);
+    a.emit('message', sentResult(c, posted!.requestId));
+    await expect(pending).resolves.toMatchObject({ status: 'sent', externalEventId: '777' });
+    expect(s.lines.join('')).not.toContain('Xin chao');
+  });
+
+  it("refuses unsent when not running or for another account's command", async () => {
+    await expect(s.supervisor.send(command())).resolves.toMatchObject({
+      status: 'failed',
+      error: 'not_connected',
+      retryable: true,
+    });
+    const { a } = await started(s);
+    const foreign = { ...command(), tenantId: '0199c000-0000-7000-8000-000000000002' };
+    await expect(s.supervisor.send(foreign)).resolves.toMatchObject({ error: 'invalid_command' });
+    expect(a.of('send')).toEqual([]);
+  });
+
+  it('reports `unknown` (never resent) on timeout, a failed post or the child ending', async () => {
+    const { a } = await started(s);
+    const timedOut = s.supervisor.send(command());
+    await s.advance(SEND_RESULT_MS);
+    await expect(timedOut).resolves.toMatchObject({ error: 'unknown', retryable: false });
+    const [late] = a.of('send');
+    a.emit('message', sentResult(command(), late!.requestId)); // late: taken, no warning
+    expect(s.logs().filter((l) => l.msg === 'ipc.rejected')).toEqual([]);
+
+    const id2 = '0199c000-0000-7000-8000-00000000e002';
+    const ended = s.supervisor.send(command(A, id2));
+    await flush();
+    a.exit(CHILD_EXIT.restart);
+    await expect(ended).resolves.toMatchObject({ error: 'unknown' });
+    expect(a.of('send')).toHaveLength(2); // each posted once
+
+    await s.advance(RESTART_BASE_MS);
+    const next = s.childOf(A.channelAccountId).at(-1)!;
+    expect(next).not.toBe(a);
+    next.failSend = true;
+    const lost = s.supervisor.send(command(A, '0199c000-0000-7000-8000-00000000e003'));
+    await expect(lost).resolves.toMatchObject({ error: 'unknown' });
   });
 });
