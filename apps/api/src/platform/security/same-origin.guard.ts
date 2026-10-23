@@ -12,13 +12,14 @@
 // test keeps an allowlist). It is this policy's own metadata: it grants no tenant-free routing
 // (TenantMiddleware decides that from the method and path) and no authentication exemption.
 import {
+  applyDecorators,
   type CanActivate,
-  type CustomDecorator,
   type ExecutionContext,
   Injectable,
   SetMetadata,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { ApiExtension } from '@nestjs/swagger';
 import { API_ERROR_CODES } from '@spamkt/shared';
 import type { Request } from 'express';
 import { AppException } from '../errors/problem.filter.js';
@@ -28,9 +29,15 @@ export const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTION
 
 const SAME_ORIGIN_EXEMPT = Symbol('SAME_ORIGIN_EXEMPT');
 
+/** OpenAPI extension marking exempt operations: the document then omits the policy's 403/415. */
+export const SAME_ORIGIN_EXEMPT_EXTENSION = 'x-same-origin-exempt';
+
 /** Explicit opt-out of the same-origin/JSON policy for a controller or route. */
-export const SameOriginExempt = (): CustomDecorator<symbol> =>
-  SetMetadata(SAME_ORIGIN_EXEMPT, true);
+export const SameOriginExempt = (): MethodDecorator & ClassDecorator =>
+  applyDecorators(
+    SetMetadata(SAME_ORIGIN_EXEMPT, true),
+    ApiExtension(SAME_ORIGIN_EXEMPT_EXTENSION, true),
+  );
 
 /** The one value of a header, from headersDistinct (headers.host keeps only the first Host and
  * Node joins repeated Origin values): absent or repeated is undefined. */

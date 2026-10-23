@@ -7,13 +7,29 @@
 // their module is added with an inert development configuration (no VAPID: no key file is read,
 // the sender is never called). The application itself is built with NODE_ENV=test, so createApp
 // registers nothing for them, as in production.
+// Answers of the request pipeline, not of a controller, are declared here once and merged into
+// every operation they apply to (withPipelineResponses): TenantMiddleware's 404/503 on every
+// operation but the probes' GET/HEAD (the routes it skips), SameOriginGuard's 403/415 on every
+// unsafe method not marked exempt. An operation's own answer with the same status keeps its
+// description first and its headers win; the pipeline cause is appended to it.
 import type { DynamicModule, INestApplication, Type } from '@nestjs/common';
-import { DocumentBuilder, type OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
+import {
+  DocumentBuilder,
+  type OpenAPIObject,
+  type OperationObject,
+  type ReferenceObject,
+  type ResponseObject,
+  SwaggerModule,
+} from '@nestjs/swagger';
+import { API_ERROR_CODES } from '@spamkt/shared';
 import { createLogger } from '@spamkt/logger';
 import { createApp } from '../../app.module.js';
 import { DevPushModule } from '../../modules/push/dev-push.module.js';
 import { type Env, loadApiConfig } from '../config/config.module.js';
-import { SHARED_MODELS } from './dto.js';
+import { PROBE_ROUTES } from '../logger/http-logging.js';
+import { SAFE_METHODS, SAME_ORIGIN_EXEMPT_EXTENSION } from '../security/same-origin.guard.js';
+import { TENANT_UNAVAILABLE } from '../tenant/tenant.js';
+import { problemResponse, RETRY_AFTER_HEADER, SHARED_MODELS } from './dto.js';
 
 /**
  * Generation-only environment. NODE_ENV=test uses the built-in dev master key; DB_PASSWORD is a
@@ -35,6 +51,66 @@ export const OPENAPI_INFO = {
   description: 'Generated from apps/api by `make gen`; do not edit apps/api/openapi.json by hand.',
 } as const;
 
+/** TenantMiddleware's answers. HOST_LOOKUP_FAILED / HOST_LOOKUP_BUSY are internal causes (logs
+ * only): the wire code stays the sanitized SERVICE_UNAVAILABLE. */
+export const TENANT_RESPONSES: Readonly<Record<number, ResponseObject>> = {
+  404: problemResponse(
+    `Tenant resolution: the Host names no tenant (${API_ERROR_CODES.TENANT_NOT_FOUND}).`,
+  ),
+  503: problemResponse(
+    `Tenant resolution unavailable: ${API_ERROR_CODES.SERVICE_UNAVAILABLE} (directory lookup ` +
+      'failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in ' +
+      `single_tenant, ${TENANT_UNAVAILABLE}; retry after Retry-After.`,
+    { headers: RETRY_AFTER_HEADER('Seconds to wait before retrying tenant resolution.') },
+  ),
+};
+
+/** SameOriginGuard's answers to an unsafe method. */
+export const SAME_ORIGIN_RESPONSES: Readonly<Record<number, ResponseObject>> = {
+  403: problemResponse(`Not a same-origin request (${API_ERROR_CODES.FORBIDDEN}).`),
+  415: problemResponse(`Body not application/json (${API_ERROR_CODES.UNSUPPORTED_MEDIA_TYPE}).`),
+};
+
+const PROBE_PATHS = new Set<string>(PROBE_ROUTES);
+const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'] as const;
+
+/** `operation`'s answer for `status` with `added` merged in (see the header). */
+function merge(own: ResponseObject | ReferenceObject | undefined, added: ResponseObject) {
+  if (own === undefined) return structuredClone(added);
+  if ('$ref' in own) return own;
+  const headers = { ...structuredClone(added.headers), ...own.headers };
+  return {
+    ...structuredClone(added),
+    ...own,
+    description: `${own.description} ${added.description}`,
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
+  };
+}
+
+function addResponses(operation: OperationObject, added: Readonly<Record<number, ResponseObject>>) {
+  for (const [status, response] of Object.entries(added)) {
+    operation.responses[status] = merge(operation.responses[status], response);
+  }
+}
+
+/** Merges the request pipeline's answers into the operations of `document` (in place). */
+export function withPipelineResponses(document: OpenAPIObject): OpenAPIObject {
+  for (const [path, item] of Object.entries(document.paths)) {
+    for (const method of METHODS) {
+      const operation = item[method];
+      if (operation === undefined) continue;
+      const safe = SAFE_METHODS.has(method.toUpperCase());
+      const exempt =
+        (operation as unknown as Record<string, unknown>)[SAME_ORIGIN_EXEMPT_EXTENSION] === true;
+      if (!safe && !exempt) addResponses(operation, SAME_ORIGIN_RESPONSES);
+      if (!(PROBE_PATHS.has(path) && (method === 'get' || method === 'head'))) {
+        addResponses(operation, TENANT_RESPONSES);
+      }
+    }
+  }
+  return document;
+}
+
 /** The document of an application created but not initialized. */
 export function documentOf(app: INestApplication): OpenAPIObject {
   const config = new DocumentBuilder()
@@ -42,7 +118,9 @@ export function documentOf(app: INestApplication): OpenAPIObject {
     .setDescription(OPENAPI_INFO.description)
     .setVersion(OPENAPI_INFO.version)
     .build();
-  return SwaggerModule.createDocument(app, config, { extraModels: SHARED_MODELS });
+  return withPipelineResponses(
+    SwaggerModule.createDocument(app, config, { extraModels: SHARED_MODELS }),
+  );
 }
 
 /** The documented development-only routes, with push unconfigured whatever the environment. */

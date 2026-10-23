@@ -2,12 +2,20 @@
 // values come from toProblem and the controllers, and @spamkt/shared's zod schemas stay the source
 // of truth (test/openapi.test.ts compares the three). Decorators are explicit, with no
 // @nestjs/swagger CLI plugin: the API compiles with tsc (build) and SWC (dev, tests) alike.
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiResponse,
+  getSchemaPath,
+  type HeadersObject,
+  type ResponseObject,
+} from '@nestjs/swagger';
 import {
   CURSOR_MAX_LENGTH,
   ERROR_CODE_PATTERN,
   type Page,
   type Problem,
+  PROBLEM_CONTENT_TYPE,
   PROBLEM_DETAIL_MAX,
 } from '@spamkt/shared';
 
@@ -48,6 +56,36 @@ export class ProblemDto implements Problem {
   })
   detail?: string;
 }
+
+/** What a problem response may add to its description: response headers (e.g. Retry-After). */
+export interface ProblemResponseOptions {
+  readonly headers?: HeadersObject;
+}
+
+/** An OpenAPI response whose body is a ProblemDto as application/problem+json. */
+export function problemResponse(
+  description: string,
+  { headers }: ProblemResponseOptions = {},
+): ResponseObject {
+  return {
+    description,
+    ...(headers === undefined ? {} : { headers: { ...headers } }),
+    content: { [PROBLEM_CONTENT_TYPE]: { schema: { $ref: getSchemaPath(ProblemDto) } } },
+  };
+}
+
+/** Documents a problem answer of an operation (say which codes in `description`). */
+export const ApiProblemResponse = (
+  status: number,
+  description: string,
+  options: ProblemResponseOptions = {},
+): MethodDecorator & ClassDecorator =>
+  ApiResponse({ status, ...problemResponse(description, options) });
+
+/** Retry-After header (seconds) of a problem the client may retry. */
+export const RETRY_AFTER_HEADER = (description: string): HeadersObject => ({
+  'Retry-After': { description, schema: { type: 'integer', minimum: 1 } },
+});
 
 /** Body of a successful health probe (the handlers' return type too). */
 export class ProbeStatusDto {

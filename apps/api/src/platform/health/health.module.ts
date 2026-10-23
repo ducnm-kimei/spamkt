@@ -36,14 +36,14 @@ import {
   Req,
   Res,
 } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation, ApiResponse, ApiTags, getSchemaPath } from '@nestjs/swagger';
+import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { PROBLEM_CONTENT_TYPE, type Problem } from '@spamkt/shared';
 import type { Request, Response } from 'express';
 import { Redis } from 'ioredis';
 import { type ApiConfig, InjectApiConfig, redisOptions } from '../config/config.module.js';
 import { ping } from '../db/index.js';
 import { AppException, toProblem } from '../errors/problem.filter.js';
-import { ProbeStatusDto, ProblemDto } from '../openapi/dto.js';
+import { ApiProblemResponse, ProbeStatusDto } from '../openapi/dto.js';
 import { DEBUG_TENANT_HEADER, TENANT_RESOLVER, type TenantResolver } from '../tenant/tenant.js';
 
 /** Deadline of each probe (they run in parallel): below the 3 s timeout of the Compose/Caddy probes. */
@@ -196,11 +196,7 @@ export class HealthController {
       },
     },
   })
-  @ApiResponse({
-    status: 503,
-    description: 'Not ready (code NOT_READY); names no dependency.',
-    content: { [PROBLEM_CONTENT_TYPE]: { schema: { $ref: getSchemaPath(ProblemDto) } } },
-  })
+  @ApiProblemResponse(503, 'Not ready (code NOT_READY); names no dependency.')
   async readyz(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,

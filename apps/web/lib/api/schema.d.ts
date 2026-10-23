@@ -176,7 +176,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Cross-origin request (FORBIDDEN). */
+      /** @description Not a same-origin request (FORBIDDEN). */
       403: {
         headers: {
           [name: string]: unknown;
@@ -185,7 +185,16 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
         headers: {
           [name: string]: unknown;
@@ -194,9 +203,11 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Push not configured (PUSH_NOT_CONFIGURED). */
+      /** @description Push not configured (PUSH_NOT_CONFIGURED). Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
       503: {
         headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
           [name: string]: unknown;
         };
         content: {
@@ -236,7 +247,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Cross-origin request (FORBIDDEN). */
+      /** @description Not a same-origin request (FORBIDDEN). */
       403: {
         headers: {
           [name: string]: unknown;
@@ -245,7 +256,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Unknown or expired handle (PUSH_REGISTRATION_NOT_FOUND). */
+      /** @description Unknown or expired handle (PUSH_REGISTRATION_NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
         headers: {
           [name: string]: unknown;
@@ -263,7 +274,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
         headers: {
           [name: string]: unknown;
@@ -292,9 +303,11 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Push not configured (PUSH_NOT_CONFIGURED). */
+      /** @description Push not configured (PUSH_NOT_CONFIGURED). Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
       503: {
         headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
           [name: string]: unknown;
         };
         content: {
