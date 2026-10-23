@@ -607,9 +607,14 @@ describe('migration journal', () => {
 // context (42704): declare the FK inside CREATE TABLE instead (see the header of
 // src/db/schema/index.ts). The FORCE RLS set comes from the catalog after migrating. 0000 is
 // grandfathered: it adds branches_tenant_fk while both tables are new and empty, before FORCE RLS,
-// and is already applied.
+// and is already applied. ATTACH PARTITION and VALIDATE CONSTRAINT validate FKs as well (see
+// fkValidationsTo). 0005 is reviewed: audit_logs_ensure_partitions() attaches each new, empty month
+// after revoking the owner's SELECT on it, so the cloned FKs are checked row by row (zero rows)
+// instead of by a join query on the FORCE RLS tables (header of 0005; audit-partitions.test.sql
+// step 0 catches a Postgres release that changes this).
 const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   '0000_tenants_branches.sql': ['branches_tenant_fk'],
+  '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
 };
 
 /**
@@ -654,24 +659,17 @@ function sqlStatements(text: string): string[] {
   return out.filter((statement) => statement.trim() !== '');
 }
 
-/** `REFERENCES <table>`, optionally quoted and schema-qualified: [schema, table]. */
-const REFERENCES = /\bREFERENCES\s+(?:"?([\w$]+)"?\s*\.\s*)?"?([\w$]+)"?/gi;
-
 /**
  * One entry per ALTER TABLE statement (top level or inside a dollar-quoted body) that references a
- * public table in `forceRls`: the constraint name, else `column <name>` for ADD COLUMN ...
- * REFERENCES, else `<unnamed>`.
+ * table in `forceRls` (keys from qualifiedKey, as in FkCatalog), or a dynamic REFERENCES target:
+ * the constraint name, else `column <name>` for ADD COLUMN ... REFERENCES, else `<unnamed>`.
  */
 function alterTableFksTo(migrationSql: string, forceRls: ReadonlySet<string>): string[] {
   return sqlStatements(migrationSql).flatMap((fragment) => {
     const at = /\bALTER\s+TABLE\b/i.exec(fragment);
     if (!at) return [];
     const statement = fragment.slice(at.index);
-    const hit = [...statement.matchAll(REFERENCES)].some(
-      ([, schema, table]) =>
-        (schema === undefined || schema.toLowerCase() === 'public') &&
-        forceRls.has(table!.toLowerCase()),
-    );
+    const hit = referencedTables(statement).some((ref) => ref === UNRESOLVED || forceRls.has(ref));
     if (!hit) return [];
     const constraint = /\bADD\s+CONSTRAINT\s+"?([\w$]+)"?/i.exec(statement)?.[1];
     const column =
@@ -682,8 +680,226 @@ function alterTableFksTo(migrationSql: string, forceRls: ReadonlySet<string>): s
   });
 }
 
+// ATTACH PARTITION and VALIDATE CONSTRAINT validate foreign keys with no REFERENCES in the
+// statement: ATTACH validates every FK of the partitioned parent (cloned onto the new partition),
+// VALIDATE CONSTRAINT checks a NOT VALID FK. Both fail without tenant context (42704) when the
+// referenced table has FORCE RLS. Targets resolve against the catalog (migrated state) and the
+// declarations of the same file; an operation whose table or constraint resolves to neither
+// (dynamic SQL, unknown name, keyword outside an ALTER TABLE) is reported, not ignored.
+// ALTER COLUMN ... TYPE on a column of a FK (either side) can rebuild and revalidate that FK, so it
+// is reported when the FK involves a FORCE RLS table.
+
+/** Relations and constraints fkValidationsTo resolves against; keys from qualifiedKey. */
+interface FkCatalog {
+  tables: ReadonlySet<string>;
+  forceRls: ReadonlySet<string>;
+  /** table -> constraint name -> referenced table (FOREIGN KEY) or null (other constraint). */
+  constraints: ReadonlyMap<string, ReadonlyMap<string, string | null>>;
+  /** table -> column -> the other table of each FK the column belongs to (either side). */
+  fkColumns: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>;
+}
+
+const UNRESOLVED = '<unresolved>';
+const IDENT = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)`;
+// Not followed by more of a name, so dynamic SQL does not resolve to a prefix: `public.%I`, a
+// literal ending the name before `|| suffix`, or a non-ASCII letter (IDENT is ASCII only).
+const NAME_END = String.raw`(?!\s*\.)(?!\s*'?\s*\|\|)(?![\w$"%]|[^\x00-\x7F])`;
+const QNAME = String.raw`(${IDENT})(?:\s*\.\s*(${IDENT}))?${NAME_END}`;
+const ALTER_TABLE_HEAD = new RegExp(
+  String.raw`^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:${QNAME})?`,
+  'i',
+);
+const CREATE_TABLE_HEAD = new RegExp(
+  String.raw`^CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:(?:TEMP|TEMPORARY|UNLOGGED)\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:${QNAME})?`,
+  'i',
+);
+/** Where a DDL clause starts inside one statement (dynamic SQL can hold several). */
+const CLAUSE_HEAD =
+  /\b(?:ALTER|CREATE)\s+(?:(?:OR\s+REPLACE|GLOBAL|LOCAL|TEMP|TEMPORARY|UNLOGGED|FOREIGN|MATERIALIZED|UNIQUE)\s+)*(?:TABLE|INDEX|DOMAIN|VIEW|FUNCTION|PROCEDURE|TRIGGER|SEQUENCE)\b/gi;
+const REFERENCES_QNAME = new RegExp(String.raw`\bREFERENCES\s+(?:${QNAME})?`, 'i');
+// A constraint being declared (not VALIDATE / DROP / ALTER / RENAME CONSTRAINT): name, next word.
+const CONSTRAINT_DECL = new RegExp(
+  String.raw`(?<!\b(?:VALIDATE|DROP|ALTER|RENAME)\s+)\bCONSTRAINT\s+(${IDENT})\s+([A-Za-z]+)`,
+  'gi',
+);
+// ALTER [COLUMN] <name> [SET DATA] right before a TYPE keyword of an ALTER TABLE clause.
+const ALTER_COLUMN_BEFORE_TYPE = new RegExp(
+  String.raw`\bALTER\s+(?:COLUMN\s+)?(${IDENT})${NAME_END}\s+(?:SET\s+DATA\s+)?$`,
+  'i',
+);
+const VALIDATION_OP = new RegExp(
+  String.raw`\b(ATTACH\s+PARTITION|VALIDATE\s+CONSTRAINT)\b(?:\s+(${IDENT})${NAME_END})?`,
+  'gi',
+);
+
+function identName(raw: string): string {
+  // PostgreSQL folds unquoted names in ASCII only.
+  return raw.startsWith('"')
+    ? raw.slice(1, -1).replace(/""/g, '"')
+    : raw.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
+function quoteIdent(name: string): string {
+  return /^[a-z_][a-z0-9_$]*$/.test(name) ? name : `"${name.replace(/"/g, '""')}"`;
+}
+
+function qualifiedKey(schema: string, table: string): string {
+  return `${quoteIdent(schema)}.${quoteIdent(table)}`;
+}
+
+/** A QNAME match as a key (unqualified means `public`), else null. */
+function qnameKey(first: string | undefined, second: string | undefined): string | null {
+  if (first === undefined) return null;
+  return second === undefined
+    ? qualifiedKey('public', identName(first))
+    : qualifiedKey(identName(first), identName(second));
+}
+
+/** All REFERENCES targets in `text`, `<unresolved>` for a dynamic one. */
+function referencedTables(text: string): string[] {
+  const all = new RegExp(REFERENCES_QNAME.source, 'gi');
+  return [...text.matchAll(all)].map((m) => qnameKey(m[1], m[2]) ?? UNRESOLVED);
+}
+
+type ClauseKind = 'alter-table' | 'create-table' | 'alter-index' | 'alter-domain' | 'other';
+
+function clauses(statement: string): { kind: ClauseKind; table: string | null; text: string }[] {
+  const heads = [...statement.matchAll(CLAUSE_HEAD)].map((m) => m.index);
+  const leading = statement.slice(0, heads[0] ?? statement.length).trim() !== '';
+  const starts = leading ? [0, ...heads] : heads;
+  return starts.map((start, i) => {
+    const text = statement.slice(start, starts[i + 1] ?? statement.length);
+    const alter = ALTER_TABLE_HEAD.exec(text);
+    if (alter) return { kind: 'alter-table', table: qnameKey(alter[1], alter[2]), text };
+    const create = CREATE_TABLE_HEAD.exec(text);
+    if (create) return { kind: 'create-table', table: qnameKey(create[1], create[2]), text };
+    if (/^ALTER\s+INDEX\b/i.test(text)) return { kind: 'alter-index', table: null, text };
+    if (/^ALTER\s+DOMAIN\b/i.test(text)) return { kind: 'alter-domain', table: null, text };
+    return { kind: 'other', table: null, text };
+  });
+}
+
+/**
+ * One entry per ATTACH PARTITION / VALIDATE CONSTRAINT (top level or in a dollar-quoted body) that
+ * validates a FK to a table in `catalog.forceRls`: `attach partition <parent>` or `validate
+ * constraint <table>.<name>`; `<unresolved>` in place of a target that cannot be resolved.
+ */
+function fkValidationsTo(migrationSql: string, catalog: FkCatalog): string[] {
+  const all = sqlStatements(migrationSql).flatMap(clauses);
+  // Declarations in this file: tables created, FK targets and named constraints per table.
+  const created = new Set<string>();
+  const tableRefs = new Map<string, string[]>();
+  const declared = new Map<string, Map<string, string | null>>();
+  for (const { kind, table, text } of all) {
+    if ((kind !== 'alter-table' && kind !== 'create-table') || table === null) continue;
+    if (kind === 'create-table') created.add(table);
+    tableRefs.set(table, [...(tableRefs.get(table) ?? []), ...referencedTables(text)]);
+    const names = declared.get(table) ?? new Map<string, string | null>();
+    declared.set(table, names);
+    for (const m of text.matchAll(CONSTRAINT_DECL)) {
+      const isFk = /^(?:FOREIGN|REFERENCES)$/i.test(m[2]!);
+      names.set(
+        identName(m[1]!),
+        isFk ? (referencedTables(text.slice(m.index))[0] ?? UNRESOLVED) : null,
+      );
+    }
+  }
+  const hazard = (ref: string | null | undefined) =>
+    ref != null && (ref === UNRESOLVED || catalog.forceRls.has(ref));
+
+  const columnTypes = all.flatMap(({ kind, table, text }) =>
+    kind !== 'alter-table'
+      ? []
+      : [...text.matchAll(/\bTYPE\b/gi)].flatMap((m) => {
+          const label = 'alter column type';
+          const column = ALTER_COLUMN_BEFORE_TYPE.exec(text.slice(0, m.index))?.[1];
+          if (table === null || column === undefined) return [`${label} ${UNRESOLVED}`];
+          if (!catalog.tables.has(table) && !created.has(table)) return [`${label} ${UNRESOLVED}`];
+          const name = identName(column);
+          const partners = catalog.fkColumns.get(table)?.get(name) ?? [];
+          const fkHazard =
+            partners.length > 0 &&
+            (catalog.forceRls.has(table) || partners.some((p) => catalog.forceRls.has(p)));
+          // A FK declared in this file is not in the catalog by column: any one to FORCE RLS counts.
+          const localHazard = (tableRefs.get(table) ?? []).some(hazard);
+          return fkHazard || localHazard ? [`${label} ${table}.${quoteIdent(name)}`] : [];
+        }),
+  );
+
+  const operations = all.flatMap(({ kind, table, text }) =>
+    [...text.matchAll(VALIDATION_OP)].flatMap(([, op, name]) => {
+      const attach = /^ATTACH/i.test(op!);
+      const label = attach ? 'attach partition' : 'validate constraint';
+      // ALTER INDEX ... ATTACH PARTITION attaches an index; ALTER DOMAIN validates a CHECK.
+      if ((attach && kind === 'alter-index') || (!attach && kind === 'alter-domain')) return [];
+      if (kind !== 'alter-table' || table === null) return [`${label} ${UNRESOLVED}`];
+      if (attach) {
+        if (!catalog.tables.has(table) && !created.has(table)) return [`${label} ${UNRESOLVED}`];
+        const refs = [
+          ...(catalog.constraints.get(table)?.values() ?? []),
+          ...(tableRefs.get(table) ?? []),
+        ];
+        return refs.some(hazard) ? [`${label} ${table}`] : [];
+      }
+      if (name === undefined) return [`${label} ${UNRESOLVED}`];
+      const constraint = identName(name);
+      const known = [catalog.constraints.get(table), declared.get(table)].filter((names) =>
+        names?.has(constraint),
+      );
+      if (known.length === 0) return [`${label} ${UNRESOLVED}`];
+      return known.some((names) => hazard(names?.get(constraint)))
+        ? [`${label} ${table}.${quoteIdent(constraint)}`]
+        : [];
+    }),
+  );
+  return [...operations, ...columnTypes];
+}
+
+/** FkCatalog rows from pg_class / pg_constraint, as read by fkCatalogOf. */
+interface FkCatalogRow {
+  schema: string;
+  table: string;
+  force: boolean;
+  conname: string | null;
+  ref_schema: string | null;
+  ref_table: string | null;
+  /** FK only: the referencing columns, then the referenced columns. */
+  columns: string[] | null;
+  ref_columns: string[] | null;
+}
+
+function fkCatalogOf(rows: readonly FkCatalogRow[]): FkCatalog {
+  const tables = new Set<string>();
+  const forceRls = new Set<string>();
+  const constraints = new Map<string, Map<string, string | null>>();
+  const fkColumns = new Map<string, Map<string, string[]>>();
+  const addFkColumns = (table: string, columns: string[] | null, partner: string) => {
+    const byColumn = fkColumns.get(table) ?? new Map<string, string[]>();
+    fkColumns.set(table, byColumn);
+    for (const column of columns ?? [])
+      byColumn.set(column, [...(byColumn.get(column) ?? []), partner]);
+  };
+  for (const row of rows) {
+    const table = qualifiedKey(row.schema, row.table);
+    tables.add(table);
+    if (row.force) forceRls.add(table);
+    if (row.conname === null) continue;
+    const names = constraints.get(table) ?? new Map<string, string | null>();
+    constraints.set(table, names);
+    const ref =
+      row.ref_schema === null || row.ref_table === null
+        ? null
+        : qualifiedKey(row.ref_schema, row.ref_table);
+    names.set(row.conname, ref);
+    if (ref === null) continue;
+    addFkColumns(table, row.columns, ref);
+    addFkColumns(ref, row.ref_columns, table);
+  }
+  return { tables, forceRls, constraints, fkColumns };
+}
+
 describe('migration SQL: foreign keys to FORCE RLS tables', () => {
-  const forceRls = new Set(['tenants', 'branches']);
+  const forceRls = new Set(['public.tenants', 'public.branches', 'app."Tenant Keys"']);
   it.each([
     {
       name: 'ALTER TABLE ... ADD CONSTRAINT',
@@ -780,25 +996,334 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
       sql: '/* ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (t) REFERENCES branches (id); */ SELECT 1;',
       found: [],
     },
+    {
+      name: 'FORCE RLS table outside public, quoted name with a space',
+      sql: 'ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (t) REFERENCES app."Tenant Keys" (id);',
+      found: ['x_fk'],
+    },
+    {
+      name: 'same name, unquoted (folds to another table)',
+      sql: 'ALTER TABLE x ADD CONSTRAINT x_fk FOREIGN KEY (t) REFERENCES app.tenant_keys (id);',
+      found: [],
+    },
+    {
+      name: 'dynamic REFERENCES target in a DO block',
+      sql: "DO $$ BEGIN EXECUTE 'ALTER TABLE x ADD COLUMN b uuid REFERENCES ' || t; END $$;",
+      found: ['column b'],
+    },
   ])('alterTableFksTo: $name', ({ sql, found }) => {
     expect(alterTableFksTo(sql, forceRls)).toEqual(found);
   });
 
-  it('apps/api/db/migrations: no FK to a FORCE RLS table added with ALTER TABLE (except 0000)', async () => {
-    const rows = await onFreshConnection((q) =>
-      q(`SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-          WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relforcerowsecurity`),
+  // A catalog as fkCatalogOf builds it: tenants/branches FORCE RLS; parents with and without FKs.
+  const fk = (
+    schema: string,
+    table: string,
+    conname: string | null = null,
+    ref: [string, string] | null = null,
+    force = false,
+    columns: [string[], string[]] | null = null,
+  ): FkCatalogRow => ({
+    schema,
+    table,
+    force,
+    conname,
+    ref_schema: ref?.[0] ?? null,
+    ref_table: ref?.[1] ?? null,
+    columns: columns?.[0] ?? null,
+    ref_columns: columns?.[1] ?? null,
+  });
+  const tenantFk: [string[], string[]] = [
+    ['tenant_id', 'tenant_id'],
+    ['tenant_id', 'id'],
+  ];
+  const catalog = fkCatalogOf([
+    fk('public', 'tenants', null, null, true),
+    fk('public', 'branches', 'branches_tenant_fk', ['public', 'tenants'], true),
+    fk('public', 'audit_logs', 'audit_logs_tenant_fk', ['public', 'tenants'], true, tenantFk),
+    fk('public', 'audit_logs', 'audit_logs_actor_kind', null, true),
+    fk('public', 'audit_logs', 'Audit_Mixed_fk', ['public', 'branches'], true),
+    fk('public', 'Mixed Parent', 'mixed_fk', ['public', 'tenants']),
+    fk('other', 'parent', 'other_parent_fk', ['public', 'tenants']),
+    fk('public', 'plain'),
+    fk('public', 'y'),
+    fk('public', 'to_y', 'to_y_fk', ['public', 'y'], false, [['y_id'], ['id']]),
+    fk('public', 'b'),
+  ]);
+  it.each([
+    {
+      name: 'ATTACH PARTITION to a parent with a catalog FK to tenants (no REFERENCES)',
+      sql: "ALTER TABLE audit_logs ATTACH PARTITION audit_logs_2027_01 FOR VALUES FROM ('2027-01-01') TO ('2027-02-01');",
+      found: ['attach partition public.audit_logs'],
+    },
+    {
+      name: 'ATTACH: lower case, ONLY, quoted and schema-qualified, multi-line',
+      sql: 'alter table if exists only "public" . "audit_logs"\n  attach partition "public"."p" default;',
+      found: ['attach partition public.audit_logs'],
+    },
+    {
+      name: 'ATTACH: unquoted mixed case folds to lower case',
+      sql: 'ALTER TABLE Public.Audit_Logs ATTACH PARTITION p DEFAULT;',
+      found: ['attach partition public.audit_logs'],
+    },
+    {
+      name: 'ATTACH: quoted case-sensitive parent',
+      sql: 'ALTER TABLE "Mixed Parent" ATTACH PARTITION p DEFAULT;',
+      found: ['attach partition public."Mixed Parent"'],
+    },
+    {
+      name: 'ATTACH: parent in another schema with a FK to public.tenants',
+      sql: 'ALTER TABLE other.parent ATTACH PARTITION other.p DEFAULT;',
+      found: ['attach partition other.parent'],
+    },
+    {
+      name: 'ATTACH: parent without FK',
+      sql: 'ALTER TABLE plain ATTACH PARTITION p DEFAULT;',
+      found: [],
+    },
+    {
+      name: 'ATTACH: parent whose FK targets a table without FORCE RLS',
+      sql: 'ALTER TABLE to_y ATTACH PARTITION p DEFAULT;',
+      found: [],
+    },
+    {
+      name: 'ATTACH: same-file parent created with REFERENCES tenants',
+      sql: 'CREATE TABLE "p_new" ("tenant_id" uuid REFERENCES "public"."tenants"("id")) PARTITION BY LIST ("tenant_id");\nALTER TABLE p_new ATTACH PARTITION p_new_1 DEFAULT;',
+      found: ['attach partition public.p_new'],
+    },
+    {
+      name: 'ATTACH: same-file parent created without FK',
+      sql: 'CREATE TABLE p_new (t uuid) PARTITION BY LIST (t);\nALTER TABLE p_new ATTACH PARTITION p_new_1 DEFAULT;',
+      found: [],
+    },
+    {
+      name: 'ATTACH: same-file FK added to the parent by ALTER TABLE ADD COLUMN',
+      sql: 'ALTER TABLE plain ADD COLUMN b uuid REFERENCES branches;\nALTER TABLE plain ATTACH PARTITION p DEFAULT;',
+      found: ['attach partition public.plain'],
+    },
+    {
+      name: 'ATTACH: parent unknown to catalog and file',
+      sql: 'ALTER TABLE nowhere ATTACH PARTITION p DEFAULT;',
+      found: ['attach partition <unresolved>'],
+    },
+    {
+      name: 'ATTACH: dynamic parent in a DO block',
+      sql: "DO $$ BEGIN EXECUTE format('ALTER TABLE %I ATTACH PARTITION p DEFAULT', 'audit_logs'); END $$;",
+      found: ['attach partition <unresolved>'],
+    },
+    {
+      name: 'ATTACH: dynamic schema-qualified parent does not resolve to its schema',
+      sql: "DO $$ BEGIN EXECUTE format('ALTER TABLE public.%I ATTACH PARTITION p DEFAULT', 'plain'); END $$;",
+      found: ['attach partition <unresolved>'],
+    },
+    {
+      name: 'ATTACH: 0005 style, fixed parent and dynamic partition in a tagged function body',
+      sql: "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $fn$\nBEGIN\n\t-- ALTER TABLE plain ATTACH PARTITION x;\n\tEXECUTE format('ALTER TABLE public.audit_logs ATTACH PARTITION public.%I %s', part, bound);\nEND $fn$;",
+      found: ['attach partition public.audit_logs'],
+    },
+    {
+      name: 'ALTER INDEX ... ATTACH PARTITION (an index)',
+      sql: 'ALTER INDEX audit_logs_idx ATTACH PARTITION audit_logs_2027_01_idx;',
+      found: [],
+    },
+    {
+      name: 'DETACH PARTITION',
+      sql: 'ALTER TABLE audit_logs DETACH PARTITION audit_logs_2026_01;',
+      found: [],
+    },
+    {
+      name: 'CREATE TABLE ... PARTITION OF',
+      sql: "CREATE TABLE audit_logs_2027_01 PARTITION OF audit_logs FOR VALUES FROM ('2027-01-01') TO ('2027-02-01');",
+      found: [],
+    },
+    {
+      name: 'VALIDATE CONSTRAINT of a catalog FK to tenants',
+      sql: 'ALTER TABLE "public"."audit_logs" VALIDATE CONSTRAINT "audit_logs_tenant_fk";',
+      found: ['validate constraint public.audit_logs.audit_logs_tenant_fk'],
+    },
+    {
+      name: 'VALIDATE CONSTRAINT of a quoted case-sensitive catalog FK',
+      sql: 'ALTER TABLE audit_logs VALIDATE CONSTRAINT "Audit_Mixed_fk";',
+      found: ['validate constraint public.audit_logs."Audit_Mixed_fk"'],
+    },
+    {
+      name: 'VALIDATE CONSTRAINT: unquoted name folds to lower case (no such constraint)',
+      sql: 'ALTER TABLE audit_logs VALIDATE CONSTRAINT Audit_Mixed_fk;',
+      found: ['validate constraint <unresolved>'],
+    },
+    {
+      name: 'VALIDATE CONSTRAINT of a catalog CHECK',
+      sql: 'ALTER TABLE audit_logs VALIDATE CONSTRAINT audit_logs_actor_kind;',
+      found: [],
+    },
+    {
+      name: 'VALIDATE CONSTRAINT of a catalog FK to a table without FORCE RLS',
+      sql: 'ALTER TABLE to_y VALIDATE CONSTRAINT to_y_fk;',
+      found: [],
+    },
+    {
+      name: '0004 style: same-file NOT VALID CHECK then VALIDATE',
+      sql: 'ALTER TABLE "plain" ADD CONSTRAINT "plain_kind" CHECK ("k" IN (\'a\')) NOT VALID;--> statement-breakpoint\nALTER TABLE "plain" VALIDATE CONSTRAINT "plain_kind";',
+      found: [],
+    },
+    {
+      name: 'same-file NOT VALID FK to tenants then VALIDATE',
+      sql: 'ALTER TABLE plain ADD CONSTRAINT plain_fk FOREIGN KEY (t) REFERENCES tenants (id) NOT VALID;\nALTER TABLE plain VALIDATE CONSTRAINT plain_fk;',
+      found: ['validate constraint public.plain.plain_fk'],
+    },
+    {
+      name: 'same-file NOT VALID FK to a table without FORCE RLS then VALIDATE',
+      sql: 'ALTER TABLE plain ADD CONSTRAINT plain_y_fk FOREIGN KEY (t) REFERENCES y (id) NOT VALID;\nALTER TABLE plain VALIDATE CONSTRAINT plain_y_fk;',
+      found: [],
+    },
+    {
+      name: 'same-file CHECK does not hide a catalog FK of the same name',
+      sql: 'ALTER TABLE audit_logs ADD CONSTRAINT audit_logs_tenant_fk CHECK (true) NOT VALID;\nALTER TABLE audit_logs VALIDATE CONSTRAINT audit_logs_tenant_fk;',
+      found: ['validate constraint public.audit_logs.audit_logs_tenant_fk'],
+    },
+    {
+      name: 'two VALIDATE CONSTRAINT actions in one ALTER TABLE',
+      sql: 'ALTER TABLE audit_logs VALIDATE CONSTRAINT audit_logs_actor_kind, VALIDATE CONSTRAINT audit_logs_tenant_fk;',
+      found: ['validate constraint public.audit_logs.audit_logs_tenant_fk'],
+    },
+    {
+      name: 'VALIDATE CONSTRAINT of an unknown constraint',
+      sql: 'ALTER TABLE plain VALIDATE CONSTRAINT nowhere_fk;',
+      found: ['validate constraint <unresolved>'],
+    },
+    {
+      name: 'VALIDATE CONSTRAINT in a tagged DO block with a quoted semicolon',
+      sql: "SELECT ';';\nDO $v$ BEGIN RAISE NOTICE 'a;b'; ALTER TABLE public.audit_logs VALIDATE CONSTRAINT \"audit_logs_tenant_fk\"; END $v$;",
+      found: ['validate constraint public.audit_logs.audit_logs_tenant_fk'],
+    },
+    {
+      name: 'VALIDATE CONSTRAINT on a concatenated dynamic table',
+      sql: "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || quote_ident(t) || ' VALIDATE CONSTRAINT c'; END $$;",
+      found: ['validate constraint <unresolved>'],
+    },
+    {
+      name: 'VALIDATE CONSTRAINT text outside any ALTER TABLE',
+      sql: "DO $$ DECLARE s text := 'VALIDATE CONSTRAINT audit_logs_tenant_fk'; BEGIN EXECUTE 'ALTER TABLE audit_logs ' || s; END $$;",
+      found: ['validate constraint <unresolved>'],
+    },
+    {
+      name: 'ALTER DOMAIN ... VALIDATE CONSTRAINT (a domain CHECK)',
+      sql: 'ALTER DOMAIN phone VALIDATE CONSTRAINT phone_format;',
+      found: [],
+    },
+    {
+      name: 'only in comments',
+      sql: '-- ALTER TABLE audit_logs ATTACH PARTITION p DEFAULT;\n/* ALTER TABLE audit_logs VALIDATE CONSTRAINT audit_logs_tenant_fk; */ SELECT 1;',
+      found: [],
+    },
+    {
+      name: 'harmless statements',
+      sql: 'SELECT 1;\nALTER TABLE audit_logs ALTER COLUMN action SET NOT NULL;\nALTER TABLE audit_logs DROP CONSTRAINT audit_logs_actor_kind;\nCREATE INDEX i ON plain (t);',
+      found: [],
+    },
+    {
+      name: 'concatenated table name: the literal ends on a full identifier',
+      sql: "DO $$ BEGIN EXECUTE 'ALTER TABLE plain' || suffix || ' ATTACH PARTITION p DEFAULT'; END $$;",
+      found: ['attach partition <unresolved>'],
+    },
+    {
+      name: 'concatenated constraint name: the literal ends on a full identifier',
+      sql: "DO $$ BEGIN EXECUTE 'ALTER TABLE audit_logs VALIDATE CONSTRAINT audit_logs_actor_kind'||s; END $$;",
+      found: ['validate constraint <unresolved>'],
+    },
+    {
+      name: 'non-ASCII unquoted name is not truncated to its ASCII prefix',
+      sql: 'ALTER TABLE bảng ATTACH PARTITION p DEFAULT;',
+      found: ['attach partition <unresolved>'],
+    },
+    {
+      name: 'ALTER COLUMN TYPE on the referencing column of a FK to tenants',
+      sql: 'ALTER TABLE audit_logs ALTER COLUMN tenant_id TYPE text USING tenant_id::text;',
+      found: ['alter column type public.audit_logs.tenant_id'],
+    },
+    {
+      name: 'SET DATA TYPE on a referenced column of FORCE RLS tenants',
+      sql: 'ALTER TABLE "public"."tenants" ALTER "id" SET DATA TYPE text;',
+      found: ['alter column type public.tenants.id'],
+    },
+    {
+      name: 'ALTER COLUMN TYPE in a DO block, after other actions',
+      sql: 'DO $t$ BEGIN ALTER TABLE audit_logs ALTER COLUMN action SET NOT NULL, ALTER tenant_id TYPE uuid; END $t$;',
+      found: ['alter column type public.audit_logs.tenant_id'],
+    },
+    {
+      name: 'ALTER COLUMN TYPE on a column outside any FK',
+      sql: 'ALTER TABLE audit_logs ALTER COLUMN action TYPE varchar(200);',
+      found: [],
+    },
+    {
+      name: 'ALTER COLUMN TYPE on a FK between tables without FORCE RLS',
+      sql: 'ALTER TABLE to_y ALTER COLUMN y_id TYPE bigint;\nALTER TABLE y ALTER COLUMN id TYPE bigint;',
+      found: [],
+    },
+    {
+      name: 'ALTER COLUMN TYPE: same-file FK to tenants on the table',
+      sql: 'ALTER TABLE plain ADD COLUMN t uuid REFERENCES tenants (id);\nALTER TABLE plain ALTER COLUMN t TYPE text;',
+      found: ['alter column type public.plain.t'],
+    },
+    {
+      name: 'ALTER COLUMN TYPE on an unknown table',
+      sql: 'ALTER TABLE nowhere ALTER COLUMN a TYPE int;',
+      found: ['alter column type <unresolved>'],
+    },
+    {
+      name: 'ALTER COLUMN TYPE on a dynamic column',
+      sql: "DO $$ BEGIN EXECUTE 'ALTER TABLE audit_logs ALTER COLUMN ' || c || ' TYPE text'; END $$;",
+      found: ['alter column type <unresolved>'],
+    },
+    {
+      name: 'ALTER COLUMN TYPE on a dynamic table',
+      sql: "DO $$ BEGIN EXECUTE format('ALTER TABLE %I ALTER COLUMN tenant_id TYPE text', t); END $$;",
+      found: ['alter column type <unresolved>'],
+    },
+  ])('fkValidationsTo: $name', ({ sql, found }) => {
+    expect(fkValidationsTo(sql, catalog)).toEqual(found);
+  });
+
+  it('apps/api/db/migrations: no FK validated against a FORCE RLS table (except 0000, 0005)', async () => {
+    const rows = (await onFreshConnection((q) =>
+      q(`SELECT n.nspname AS schema, c.relname AS table, c.relforcerowsecurity AS force,
+                k.conname, rn.nspname AS ref_schema, r.relname AS ref_table,
+                CASE WHEN k.contype = 'f' THEN ARRAY(
+                  SELECT a.attname::text FROM unnest(k.conkey) WITH ORDINALITY u(n, o)
+                    JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.n ORDER BY u.o)
+                END AS columns,
+                CASE WHEN k.contype = 'f' THEN ARRAY(
+                  SELECT a.attname::text FROM unnest(k.confkey) WITH ORDINALITY u(n, o)
+                    JOIN pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = u.n ORDER BY u.o)
+                END AS ref_columns
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           LEFT JOIN pg_constraint k ON k.conrelid = c.oid
+           LEFT JOIN pg_class r ON r.oid = k.confrelid AND k.contype = 'f'
+           LEFT JOIN pg_namespace rn ON rn.oid = r.relnamespace
+          WHERE c.relkind IN ('r', 'p')
+            AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+            AND n.nspname NOT LIKE 'pg\\_%'`),
+    )) as unknown as FkCatalogRow[];
+    const catalog = fkCatalogOf(rows);
+    expect([...catalog.forceRls]).toEqual(expect.arrayContaining(TABLES.map((t) => `public.${t}`)));
+    // Both sides of the tenant FKs are known by column (ALTER COLUMN ... TYPE).
+    expect(catalog.fkColumns.get('public.audit_logs')?.get('tenant_id')).toContain(
+      'public.tenants',
     );
-    const catalogForceRls = new Set(rows.map((r) => r.relname as string));
-    expect([...catalogForceRls]).toEqual(expect.arrayContaining([...TABLES]));
+    expect(catalog.fkColumns.get('public.tenants')?.get('id')).toContain('public.branches');
+    // The audit_logs FKs that 0005's ATTACH validates are visible to the detector.
+    expect([...(catalog.constraints.get('public.audit_logs') ?? new Map()).values()]).toEqual(
+      expect.arrayContaining(['public.tenants', 'public.outbox_events']),
+    );
     const dir = new URL('../../db/migrations/', import.meta.url);
     const files = readdirSync(dir).filter((f) => f.endsWith('.sql'));
     expect(files.length).toBeGreaterThan(0);
     const found = Object.fromEntries(
-      files.map((f) => [
-        f,
-        alterTableFksTo(readFileSync(new URL(f, dir), 'utf8'), catalogForceRls),
-      ]),
+      files.map((f) => {
+        const text = readFileSync(new URL(f, dir), 'utf8');
+        return [f, [...alterTableFksTo(text, catalog.forceRls), ...fkValidationsTo(text, catalog)]];
+      }),
     );
     const unexpected = Object.entries(found).flatMap(([f, names]) =>
       names.filter((n) => !ALTER_FK_TO_FORCE_RLS_ALLOWED[f]?.includes(n)).map((n) => `${f}: ${n}`),
