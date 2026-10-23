@@ -794,6 +794,24 @@ describe('RLS safety net: validator', () => {
       );
       // Without a contract, every privilege on an exempt table is a problem.
       expect(validateCatalog(held(platform), { lists: { exempt } })).toHaveLength(3);
+      // Listing spa_app (or spa_relay) on an exempt table is itself a contract error, and the
+      // grant still fails: only spa_platform may hold a privilege there.
+      const app = {
+        ...listed,
+        [APP_ROLE]: { 'public.tenant_domains': { table: ['SELECT'] as const } },
+      };
+      expect(
+        validateCatalog(held([...platform, ...grants(APP_ROLE, ['SELECT'])]), {
+          lists: { exempt },
+          contract: app,
+        }),
+      ).toEqual([
+        'bad-contract-exempt-spa_app: public.tenant_domains',
+        'exempt-table-privilege-spa_app-SELECT: public.tenant_domains',
+      ]);
+      expect(listProblems({ exempt, globals: {}, definers: {}, policies: {} }, app)).toEqual([
+        'bad-contract-exempt-spa_app: public.tenant_domains',
+      ]);
     });
 
     it.each<[string, Partial<RelationRow>, string[]]>([
@@ -1100,7 +1118,7 @@ describe('RLS safety net: validator', () => {
       'noPlatform' in c || patch.roles.some((r) => r.name === PLATFORM_ROLE)
         ? patch.roles
         : [...patch.roles, role(PLATFORM_ROLE)];
-    expect(validateCatalog({ ...safeSnapshot(), roles })).toEqual(sorted(expected));
+    expect(validateCatalog({ ...safeSnapshot(), ...patch, roles })).toEqual(sorted(expected));
   });
 
   it('the connection identity is checked only when asked, separately from the roles checked', () => {

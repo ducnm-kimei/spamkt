@@ -10,7 +10,10 @@ import { v7 as uuidv7, version as uuidVersion } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { loadAppDatabaseConfig } from '../../src/platform/config/database.js';
+import {
+  loadAppDatabaseConfig,
+  type RelayDatabaseConfig,
+} from '../../src/platform/config/database.js';
 import { onFreshConnection, onRelayConnection, sqlState, type Query } from '../support/db.js';
 
 // audit_logs is the partitioned parent; its partitions are covered by test/db/audit-storage.test.ts.
@@ -174,20 +177,38 @@ describe('migrations 0000-0003: tenant tables', () => {
     });
   });
 
-  // Grants to spa_relay (outbox_events only, migration 0006) are asserted in outbox-relay.test.ts,
-  // spa_platform's (migration 0008) in the suite below.
-  it.each(TABLES)('%s: explicit grants only (owner and spa_app), no PUBLIC', async (table) => {
-    const rows = await query(
-      `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee,
-              string_agg(a.privilege_type, ',' ORDER BY a.privilege_type) AS privileges
-         FROM pg_class c, aclexplode(c.relacl) a
-        WHERE c.oid = to_regclass('public.' || $1) AND a.grantee <> c.relowner
-          AND a.grantee NOT IN ('spa_relay'::regrole, 'spa_platform'::regrole)
-        GROUP BY 1`,
-      [table],
-    );
-    expect(rows).toEqual([{ grantee: 'spa_app', privileges: EXPECTED_ACL[table] }]);
-  });
+  // Grants to spa_relay (outbox_events only, migration 0006) are asserted in outbox-relay.test.ts;
+  // spa_app's column grants in the next test. spa_platform (migration 0008): INSERT on tenants only,
+  // no column grant anywhere.
+  it.each(TABLES)(
+    '%s: explicit grants only (owner, spa_app, spa_platform), no PUBLIC',
+    async (table) => {
+      const [found] = await query(`SELECT to_regclass('public.' || $1) IS NOT NULL AS found`, [
+        table,
+      ]);
+      expect(found, `public.${table} exists`).toEqual({ found: true });
+      const acl = (from: string, extra = '') =>
+        query(
+          `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee,
+                string_agg(a.privilege_type, ',' ORDER BY a.privilege_type) AS privileges
+           FROM ${from}
+          WHERE c.oid = to_regclass('public.' || $1) AND a.grantee <> c.relowner
+            AND a.grantee <> 'spa_relay'::regrole ${extra}
+          GROUP BY 1 ORDER BY 1`,
+          [table],
+        );
+      expect(await acl('pg_class c, aclexplode(c.relacl) a')).toEqual([
+        { grantee: 'spa_app', privileges: EXPECTED_ACL[table] },
+        ...(table === 'tenants' ? [{ grantee: 'spa_platform', privileges: 'INSERT' }] : []),
+      ]);
+      expect(
+        await acl(
+          'pg_class c JOIN pg_attribute t ON t.attrelid = c.oid, aclexplode(t.attacl) a',
+          `AND a.grantee <> 'spa_app'::regrole`,
+        ),
+      ).toEqual([]);
+    },
+  );
 
   it('column grants: rewrap UPDATE of the key tables; audit/outbox INSERT without server-set columns', async () => {
     const rows = await query(
@@ -543,26 +564,32 @@ describe('migrations 0000-0003: tenant tables', () => {
 // is emulated as a transaction-local app.tenant_id. Every write is rolled back: spa_platform has no
 // DELETE on tenants, so nothing it creates here may persist.
 describe('migration 0008: spa_platform bootstrap grants', () => {
-  const { host, port, database } = loadAppDatabaseConfig();
-  const secret = process.env.DB_PLATFORM_PASSWORD ?? '';
-  const config = Object.freeze({
-    host,
-    port,
-    database,
-    user: 'spa_platform',
-    password: () => secret,
-  });
-  const platform = <T>(steps: (q: Query) => Promise<T>) => onRelayConnection(steps, config);
-  /** Runs `steps` in a transaction scoped to `tenant` (set_config local), then rolls back. */
+  /** Read when a probe connects (never at collection); fails by variable name, never value. */
+  const platformConfig = (): RelayDatabaseConfig => {
+    const { DB_PLATFORM_USER: user, DB_PLATFORM_PASSWORD: secret } = process.env;
+    if (user !== 'spa_platform' || !secret) {
+      throw new Error('DB_PLATFORM_USER=spa_platform and DB_PLATFORM_PASSWORD must be set (tools)');
+    }
+    const { host, port, database } = loadAppDatabaseConfig();
+    return Object.freeze({ host, port, database, user, password: () => secret });
+  };
+  const platform = <T>(steps: (q: Query) => Promise<T>) =>
+    onRelayConnection(steps, platformConfig());
+  /** Runs `steps` in a transaction scoped to `tenant` (set_config local), then rolls back. A failed
+   * ROLLBACK never replaces the error of `steps`, the SQLSTATE under test. */
   const asTenant = (tenant: string, steps: (q: Query) => Promise<unknown>) =>
     platform(async (q) => {
       await q('BEGIN');
+      let result: unknown;
       try {
         await q(`SELECT set_config('app.tenant_id', $1, true)`, [tenant]);
-        return await steps(q);
-      } finally {
-        await q('ROLLBACK');
+        result = await steps(q);
+      } catch (error) {
+        await q('ROLLBACK').catch(() => undefined);
+        throw error;
       }
+      await q('ROLLBACK');
+      return result;
     });
   const insertTenant = (q: Query, id: string, tenantId = id) =>
     q(`INSERT INTO tenants (id, tenant_id, name) VALUES ($1, $2, 'Spa platform')`, [id, tenantId]);
@@ -603,6 +630,18 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
       { table: 'tenant_domains', held: 'DELETE,INSERT,SELECT' },
       { table: 'tenants', held: 'INSERT' },
     ]);
+    // Every listed table exists (has_table_privilege(NULL, ...) would hide a missing one), and no
+    // column of any relation grants spa_platform anything (the matrix sees table level only).
+    const [check] = await platform((q) =>
+      q(
+        `SELECT bool_and(to_regclass('public.' || t) IS NOT NULL) AS all_exist,
+                (SELECT count(*)::int FROM pg_attribute t, aclexplode(t.attacl) a
+                  WHERE a.grantee = 'spa_platform'::regrole) AS column_grants
+           FROM unnest($1::text[]) AS t`,
+        [tables],
+      ),
+    );
+    expect(check).toEqual({ all_exist: true, column_grants: 0 });
     const [fn] = await platform((q) =>
       q(`SELECT has_function_privilege('public.lookup_tenant(text)', 'EXECUTE') AS lookup`),
     );

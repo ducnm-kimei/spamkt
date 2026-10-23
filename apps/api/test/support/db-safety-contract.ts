@@ -117,9 +117,9 @@ export const SEQUENCE_CONTRACT: Readonly<Record<string, readonly string[]>> = {}
  * exact `schema.table` → reason. Never exempts ownership, privilege, role or view rules, nor the
  * tenant_id type rules. An exempt table must grant NOTHING to any role but its owner (spa_app,
  * spa_relay, PUBLIC or any other grantee, table or column level; #104), except the table-level
- * privileges PRIVILEGE_CONTRACT lists for a runtime role on it (spa_platform on tenant_domains,
- * S1-03); spa_app's access is through a reviewed DEFINER_FUNCTIONS entry only. An entry whose table
- * has ENABLE + FORCE RLS is unneeded.
+ * privileges PRIVILEGE_CONTRACT lists for spa_platform on it (tenant_domains, S1-03; a contract
+ * entry for any other role on an exempt table is itself an error). spa_app's access is through a
+ * reviewed DEFINER_FUNCTIONS entry only. An entry whose table has ENABLE + FORCE RLS is unneeded.
  */
 export const RLS_EXEMPT: Names = {
   // S0-09a, owner decision 22/10 (option a), CLAUDE.md invariant 1. spa_app holds no privilege on

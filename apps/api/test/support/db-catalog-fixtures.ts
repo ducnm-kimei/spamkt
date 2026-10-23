@@ -29,7 +29,7 @@ interface Fixture {
   name: string;
   group: Group;
   sql: string;
-  /** Exact problems after the change; a function gets the runtime roles present (spa_platform). */
+  /** Exact problems after the change; a function gets the runtime roles present. */
   expected: string[] | ((roles: readonly string[]) => string[]);
   contains?: boolean;
   lists?: Partial<typeof SHIPPED>;
@@ -65,9 +65,6 @@ const cascade = `${tenantTable('public.s1fx_parent')}
   GRANT SELECT, DELETE ON public.s1fx_parent TO spa_app;`;
 const inCurrentDatabase = (statement: string) =>
   `DO $d$ BEGIN EXECUTE format(${statement}, current_database()); END $d$;`;
-// S1-03 provisions spa_platform: create it only where it does not exist yet.
-const ensurePlatform = `DO $r$ BEGIN
-  IF to_regrole('spa_platform') IS NULL THEN CREATE ROLE spa_platform LOGIN; END IF; END $r$;`;
 const viaPublic = (roles: readonly string[]) =>
   roles.filter((r) => r !== APP_ROLE).map((r) => `privilege-${r}-SELECT: public.tenant_index_keys`);
 const sequenceViaPublic = (roles: readonly string[]) => [
@@ -372,24 +369,39 @@ export const FIXTURES: readonly Fixture[] = [
     ],
   }),
   superuser({
-    name: 'spa_platform present without privileges (control)',
-    sql: ensurePlatform,
+    name: 'spa_platform re-granted exactly its contract (control)',
+    sql: `REVOKE ALL ON public.tenant_domains FROM spa_platform;
+          GRANT SELECT, INSERT, DELETE ON public.tenant_domains TO spa_platform;`,
     expected: [],
   }),
   superuser({
+    name: 'spa_platform missing a contract privilege',
+    sql: 'REVOKE DELETE ON public.tenant_domains FROM spa_platform;',
+    expected: ['missing-privilege-spa_platform-DELETE: public.tenant_domains'],
+  }),
+  superuser({
+    name: 'spa_app listed in the contract and granted on the RLS-exempt tenant_domains',
+    sql: 'GRANT SELECT ON public.tenant_domains TO spa_app;',
+    allow: { [APP_ROLE]: { 'public.tenant_domains': { table: ['SELECT'] } } },
+    expected: [
+      'bad-contract-exempt-spa_app: public.tenant_domains',
+      'exempt-table-privilege-spa_app-SELECT: public.tenant_domains',
+    ],
+  }),
+  superuser({
     name: 'privilege received through PUBLIC, with spa_platform present',
-    sql: `${ensurePlatform} GRANT SELECT ON public.tenant_index_keys TO PUBLIC;`,
+    sql: 'GRANT SELECT ON public.tenant_index_keys TO PUBLIC;',
     // The marker makes the fixture fail if spa_platform did not end up present.
     expected: (roles) => [...viaPublic(roles), ...(roles.includes('spa_platform') ? [] : ['?'])],
   }),
   superuser({
     name: 'sequence SELECT for PUBLIC, with spa_platform present',
-    sql: `${ensurePlatform} CREATE SEQUENCE public.s1fx_seq; GRANT SELECT ON SEQUENCE public.s1fx_seq TO PUBLIC;`,
+    sql: 'CREATE SEQUENCE public.s1fx_seq; GRANT SELECT ON SEQUENCE public.s1fx_seq TO PUBLIC;',
     expected: sequenceViaPublic,
   }),
   superuser({
     name: 'spa_platform with an unlisted privilege',
-    sql: `${ensurePlatform} GRANT SELECT ON public.tenants TO spa_platform;`,
+    sql: 'GRANT SELECT ON public.tenants TO spa_platform;',
     expected: ['privilege-spa_platform-SELECT: public.tenants'],
   }),
 ];

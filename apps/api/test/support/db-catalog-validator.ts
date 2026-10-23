@@ -17,6 +17,7 @@ import type {
 import {
   APP_ROLE,
   COMMANDS,
+  PLATFORM_ROLE,
   FORBIDDEN_PRIVILEGES,
   RUNTIME_ROLES,
   TENANT_SHAPE,
@@ -73,6 +74,11 @@ export function listProblems(lists: Lists, contract: PrivilegeContract = {}): st
       ...(known.has(role) ? [] : [`bad-contract-role: ${role}`]),
       ...Object.entries(tables).flatMap(([id, c]) => [
         ...(RELATION_KEY.test(id) ? [] : [`bad-contract-relation: ${role} ${id}`]),
+        // An RLS-exempt table may list privileges for spa_platform only (S1-03); spa_app and
+        // spa_relay reach it through a reviewed definer function, never a grant.
+        ...(Object.hasOwn(lists.exempt, id) && role !== PLATFORM_ROLE
+          ? [`bad-contract-exempt-${role}: ${id}`]
+          : []),
         ...[...(c.table ?? []), ...Object.keys(c.columns ?? {})]
           .filter((p) => FORBIDDEN_PRIVILEGES.has(p))
           .map((p) => `bad-contract-${role}-${p}: ${id}`),
@@ -285,9 +291,10 @@ export function validateCatalog(
       out.push(`view-not-security-invoker: ${id}`);
     if (access && r.kind === 'm' && r.hasTenantId) out.push(`matview-with-tenant-data: ${id}`);
     if (r.hasTenantId && Object.hasOwn(exempt, id)) {
-      // Only a table-level privilege the contract lists for that role on this table (spa_platform on
-      // tenant_domains, S1-03); never PUBLIC, another grantee or a column grant.
+      // Only a table-level privilege the contract lists for spa_platform on this table (S1-03);
+      // never spa_app, spa_relay, PUBLIC, another grantee or a column grant.
       const listed = (g: GrantRow) =>
+        g.role === PLATFORM_ROLE &&
         g.column === null &&
         options.contract?.[g.role]?.[id]?.table?.includes(g.privilege as never);
       for (const g of r.grants.filter((g) => !listed(g))) {
