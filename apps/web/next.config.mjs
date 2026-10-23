@@ -30,6 +30,12 @@ function workspaceSourceAliases() {
   return aliases;
 }
 
+/** Applies tooling/workspace-source-loader.cjs to the workspace packages' TypeScript sources. */
+const workspaceSourceRule = {
+  condition: { path: /^packages\/[^/]+\/src\// },
+  loaders: [join(appDir, 'tooling/workspace-source-loader.cjs')],
+};
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Self-contained server + traced node_modules for the runtime image (deploy/docker/web.Dockerfile).
@@ -41,12 +47,9 @@ const nextConfig = {
     resolveAlias: workspaceSourceAliases(),
     // Those sources are NodeNext TypeScript ('./errors.js' means './errors.ts') and Turbopack has
     // no extensionAlias: the loader rewrites their relative specifiers. Paths are relative to root.
-    rules: {
-      '*.ts': {
-        condition: { path: /^packages\/[^/]+\/src\// },
-        loaders: [join(appDir, 'tooling/workspace-source-loader.cjs')],
-      },
-    },
+    rules: Object.fromEntries(
+      ['*.ts', '*.tsx', '*.mts'].map((glob) => [glob, workspaceSourceRule]),
+    ),
   },
   // No allowedDevOrigins: `next dev` already allows '**.localhost' (any depth), which covers the
   // tenant hosts <tenant>.spa.localhost for /_next/* and HMR.
