@@ -62,7 +62,9 @@ type PortFatal = Extract<ZcaPortEvent, { type: 'fatal' }>['code'];
 export type SessionEnd =
   | LifecycleOutcome
   | { kind: 'terminal'; reason: 'qr_declined' | 'qr_expired'; closeCode: null }
-  | { kind: 'restart'; reason: PortFatal | 'login_failed'; closeCode: null };
+  | { kind: 'restart'; reason: PortFatal | StartFailure; closeCode: null };
+/** `listener_start_failed`: logged in, but the listener did not start (#129). */
+type StartFailure = 'login_failed' | 'listener_start_failed';
 
 export interface ZcaChannelOptions {
   ingress: ZcaIngress;
@@ -154,14 +156,18 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
       onError: () => this.#report('lifecycle_error'),
     });
     this.#lifecycle.begin();
+    let reason: StartFailure = 'login_failed';
     try {
       await this.#login();
+      reason = 'listener_start_failed';
       this.#port.start();
     } catch (err) {
       const code = err instanceof ZcaPortError ? err.code : 'start_failed';
       // Declined or expired QR: terminal, the supervisor waits for the owner (no QR loop).
       const owner = code === 'qr_declined' || code === 'qr_expired';
-      const end: SessionEnd = owner ? { kind: 'terminal', reason: code, closeCode: null } : FAILED;
+      const end: SessionEnd = owner
+        ? { kind: 'terminal', reason: code, closeCode: null }
+        : { kind: 'restart', reason, closeCode: null };
       if (!this.#down) this.#end(end);
       throw err instanceof ZcaPortError ? err : new ZcaPortError('start_failed');
     }
@@ -394,4 +400,3 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
 }
 
 const PERMANENT: readonly string[] = ['invalid_send', 'scope_mismatch'];
-const FAILED: SessionEnd = { kind: 'restart', reason: 'login_failed', closeCode: null };

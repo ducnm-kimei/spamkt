@@ -65,6 +65,7 @@ import {
 import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
 import { NORMALIZE_REJECTIONS, type NormalizeRejection } from './channel/normalize.js';
+import type { GatewayRedisConfig } from './config.js';
 import { MAX_TIMEOUT_MS, StallTimer } from './stall.js';
 
 export const EVENTS_STREAM = 'zalo:events';
@@ -772,20 +773,24 @@ export interface ConnectOptions {
 /**
  * ioredis connection, resolved once ready. Commands fail fast while disconnected (no offline queue,
  * no silent resend) so the writer's deadline and backpressure apply; ioredis reconnects in the
- * background. The `error` listener comes first: without one ioredis prints host and port.
+ * background. The `error` listener comes first: without one ioredis prints host and port. `target`:
+ * the gateway config (its password never goes into a URL, #118) or a URL (tests).
  */
-export async function connectRedis(url: string, options: ConnectOptions = {}): Promise<Redis> {
+export async function connectRedis(
+  target: string | GatewayRedisConfig,
+  options: ConnectOptions = {},
+): Promise<Redis> {
   const { onError } = options;
   const ms = (name: 'readyTimeoutMs' | 'commandTimeoutMs', fallback: number) =>
     positiveInt(name, options[name] ?? fallback, MAX_TIMEOUT_MS);
   const readyTimeoutMs = ms('readyTimeoutMs', DEFAULT_READY_TIMEOUT_MS);
   // 0 would mean no timeout: an XADD to a hung Redis would never settle and void every bound.
   const commandTimeout = ms('commandTimeoutMs', DEFAULT_COMMAND_TIMEOUT_MS);
-  const redis = new Redis(url, {
-    enableOfflineQueue: false,
-    maxRetriesPerRequest: 0,
-    commandTimeout,
-  });
+  const common = { enableOfflineQueue: false, maxRetriesPerRequest: 0, commandTimeout };
+  const redis =
+    typeof target === 'string'
+      ? new Redis(target, common)
+      : new Redis({ ...common, ...target, password: target.password?.() });
   // Attached in the same tick as the constructor, before ioredis starts connecting.
   redis.on('error', (err: unknown) => {
     try {

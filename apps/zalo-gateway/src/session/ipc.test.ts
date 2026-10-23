@@ -8,8 +8,12 @@ import { describe, expect, it } from 'vitest';
 import { MAX_RESTORED_STARTS, parseQuotaSnapshot } from '../channel/send-limits.js';
 import type { ZaloCredentials } from './credentials-schema.js';
 import {
+  ANSWERED_TTL_MS,
+  AnsweredRequests,
   assertIpcScope,
   IpcError,
+  type IpcTimers,
+  MAX_ANSWERED_REQUESTS,
   LATE_SEND_TTL_MS,
   MAX_LATE_SENDS,
   MAX_PENDING_REQUESTS,
@@ -554,5 +558,126 @@ describe('supervisor-side quota checks', () => {
     ]) {
       expect(parseQuotaSnapshot(bad)).toEqual({ ok: false, code: 'QUOTA_SNAPSHOT_MALFORMED' });
     }
+  });
+});
+
+describe('waiting for replies (PendingRequests owns resolvers and deadlines, #118)', () => {
+  /** Manual timers: `fire(ms)` advances and runs every timer then due. */
+  function manualTimers() {
+    let t = 0;
+    const due = new Map<object, { at: number; fn: () => void }>();
+    const timers: IpcTimers = {
+      setTimeout: (fn, ms) => {
+        const handle = {};
+        due.set(handle, { at: t + ms, fn });
+        return handle;
+      },
+      clearTimeout: (handle) => void due.delete(handle as object),
+    };
+    const fire = (ms: number) => {
+      t += ms;
+      for (const [handle, { at, fn }] of [...due]) {
+        if (at > t) continue;
+        due.delete(handle);
+        fn();
+      }
+    };
+    return { timers, fire, armed: () => due.size };
+  }
+  const ack = (requestId: string, kind = 'send', outcome = 'recorded') => {
+    const raw = { type: 'quota_ack', ...SCOPE, requestId, kind, outcome };
+    const message = parseSupervisorMessage(raw, SCOPE);
+    if (message.type !== 'quota_ack') throw new Error('expected a quota_ack');
+    return message;
+  };
+
+  it('resolves with the reply settle took, and clears its deadline', async () => {
+    const m = manualTimers();
+    const pending = new PendingRequests(() => NOW, m.timers);
+    const { id, reply } = pending.wait({ type: 'quota_ack', kind: 'send' }, 10_000);
+    expect(m.armed()).toBe(1);
+    expect(pending.settle(ack(id, 'send', 'unavailable'))).toBe('settled');
+    await expect(reply).resolves.toMatchObject({ requestId: id, outcome: 'unavailable' });
+    expect(m.armed()).toBe(0);
+    m.fire(10_000); // nothing left to time out
+    expect(pending.size).toBe(0);
+  });
+
+  it('times out once: rejects IPC_TIMEOUT, drops the request, a late ack is uncorrelated', async () => {
+    const m = manualTimers();
+    const pending = new PendingRequests(() => NOW, m.timers);
+    const { id, reply } = pending.wait({ type: 'quota_ack', kind: 'bulk' }, 10_000);
+    m.fire(9_999);
+    expect(pending.size).toBe(1);
+    m.fire(1);
+    await expect(reply).rejects.toMatchObject({ code: 'IPC_TIMEOUT' });
+    expect(pending.size).toBe(0);
+    expect(ipcError(() => pending.settle(ack(id, 'bulk'))).code).toBe('IPC_UNCORRELATED');
+  });
+
+  it('a timed-out send still takes its late result as `late`', async () => {
+    const m = manualTimers();
+    const pending = new PendingRequests(() => NOW, m.timers);
+    const { reply } = pending.wait({ type: 'send_result', externalMessageId: EXT }, 1_000, REQ);
+    m.fire(1_000);
+    await expect(reply).rejects.toMatchObject({ code: 'IPC_TIMEOUT' });
+    const raw = { type: 'send_result', ...SCOPE, requestId: REQ, result: sent() };
+    const late = parseChildMessage(raw, SCOPE);
+    if (late.type !== 'send_result') throw new Error('expected a send_result');
+    expect(pending.settle(late)).toBe('late');
+  });
+
+  it('drop and dropAll reject waiters IPC_DROPPED and clear every deadline', async () => {
+    const m = manualTimers();
+    const pending = new PendingRequests(() => NOW, m.timers);
+    const one = pending.wait({ type: 'quota_ack', kind: 'send' }, 10_000);
+    const two = pending.wait({ type: 'quota_ack', kind: 'lookup' }, 10_000);
+    pending.open({ type: 'quota_ack', kind: 'bulk' }); // a plain open has no waiter
+    expect(pending.drop(one.id.toUpperCase())).toBe(true);
+    await expect(one.reply).rejects.toMatchObject({ code: 'IPC_DROPPED' });
+    expect(pending.dropAll()).toBe(2);
+    await expect(two.reply).rejects.toMatchObject({ code: 'IPC_DROPPED' });
+    expect(pending.size).toBe(0);
+    expect(m.armed()).toBe(0);
+  });
+
+  it('an ignored rejected wait never raises unhandledRejection; open errors throw', async () => {
+    const unhandled: unknown[] = [];
+    const on = (err: unknown) => unhandled.push(err);
+    process.on('unhandledRejection', on);
+    try {
+      const pending = new PendingRequests(() => NOW, manualTimers().timers);
+      const { id } = pending.wait({ type: 'quota_ack', kind: 'send' }, 1, REQ);
+      pending.drop(id);
+      const again = () => pending.wait({ type: 'quota_ack', kind: 'send' }, 1, 'nope');
+      expect(ipcError(again).code).toBe('IPC_INVALID');
+      await new Promise((r) => setImmediate(r));
+    } finally {
+      process.off('unhandledRejection', on);
+    }
+    expect(unhandled).toEqual([]);
+  });
+});
+
+describe('answered requests', () => {
+  it('returns the same answer for a re-delivered id (any case) within the TTL', () => {
+    let now = NOW;
+    const answered = new AnsweredRequests<string>(() => now);
+    answered.set(REQ, 'sent:9001');
+    expect(answered.get(REQ.toUpperCase())).toBe('sent:9001');
+    now += ANSWERED_TTL_MS - 1;
+    expect(answered.get(REQ)).toBe('sent:9001');
+    now += 1;
+    expect(answered.get(REQ)).toBeUndefined();
+    expect(answered.size).toBe(0);
+  });
+
+  it('keeps only the newest MAX_ANSWERED_REQUESTS', () => {
+    const answered = new AnsweredRequests<number>(() => NOW);
+    const id = (i: number) => `0199f000-0000-7000-8000-${String(i).padStart(12, '0')}`;
+    for (let i = 0; i <= MAX_ANSWERED_REQUESTS; i++) answered.set(id(i), i);
+    expect(answered.size).toBe(MAX_ANSWERED_REQUESTS);
+    expect(answered.get(id(0))).toBeUndefined();
+    expect(answered.get(id(MAX_ANSWERED_REQUESTS))).toBe(MAX_ANSWERED_REQUESTS);
   });
 });
