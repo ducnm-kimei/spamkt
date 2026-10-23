@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import {
   existsSync,
   globSync,
@@ -12,10 +13,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { DEV_HTTP, DEV_HTTP_ORIGINS, type Env } from './config.js';
 import { isDirectRun } from './entry.js';
+import { createGatewayLogger, GATEWAY_LOG } from './logger.js';
 import * as mainModule from './main.js';
+import type { GatewayDeps, GatewayProcess } from './main.js';
 
-const { GATEWAY_MODE, gatewayReport, main } = mainModule;
+const { EXIT, main } = mainModule;
 
 const entry = fileURLToPath(new URL('./main.ts', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -35,7 +39,7 @@ afterAll(() => {
 });
 
 // The dev loader (runtime.test.ts): main.ts imports ./entry.js, a `.js` specifier that plain type
-// stripping cannot map to entry.ts. A non-zero exit or a hang makes execFileSync throw.
+// stripping cannot map to entry.ts.
 const LOADER = ['--conditions=@spamkt/source', '--import', '@swc-node/register/esm-register'];
 /**
  * Every source file `file` reaches through relative imports: static (single or multi-line, either
@@ -53,43 +57,167 @@ function sourceGraph(file: string, seen = new Set<string>()): Set<string> {
   return seen;
 }
 
-const runEntry = (path: string) =>
-  execFileSync(process.execPath, ['--no-warnings', ...LOADER, path], {
-    cwd: fileURLToPath(new URL('..', import.meta.url)),
-    encoding: 'utf8',
-    timeout: 60_000,
-  });
+const A = {
+  tenantId: '0199e000-0000-7000-8000-000000000001',
+  channelAccountId: '0199e000-0000-7000-8000-0000000000a1',
+};
+const devEnv = (extra: Env = {}): Env => ({
+  NODE_ENV: 'development',
+  ZALO_ACCOUNTS: JSON.stringify([A]),
+  ZALO_DATA_DIR: join(scratch, 'data'),
+  ZALO_DEV_HTTP: 'true',
+  ...extra,
+});
 
-describe('@spamkt/zalo-gateway skeleton', () => {
+/** A fake process (signals only), supervisor and dev server; the log lines as parsed JSON. */
+function harness(
+  o: { stop?: () => Promise<void>; dev?: () => Promise<{ close(): Promise<void> }> } = {},
+) {
+  const proc = new EventEmitter();
+  const calls: string[] = [];
+  const lines: Record<string, unknown>[] = [];
+  const supervisor = vi.fn(() => ({
+    start: () => void calls.push('start'),
+    stop: o.stop ?? (async () => void calls.push('stop')),
+    view: () => undefined,
+    send: () => Promise.reject(new Error('unused')),
+  }));
+  const devServer = vi.fn(o.dev ?? (async () => ({ close: async () => void calls.push('close') })));
+  const deps: Partial<GatewayDeps> = {
+    supervisor: supervisor as unknown as GatewayDeps['supervisor'],
+    devServer,
+    log: (level) =>
+      createGatewayLogger(level, { write: (l: string) => void lines.push(JSON.parse(l)) }),
+  };
+  const run = (env: Env, extra: Partial<GatewayDeps> = {}) =>
+    main(env, proc as unknown as GatewayProcess, { ...deps, ...extra });
+  const signal = (s: NodeJS.Signals = 'SIGTERM') => proc.emit(s);
+  const msgs = () => lines.map((l) => l.msg);
+  return { proc, calls, lines, msgs, supervisor, devServer, run, signal };
+}
+const tick = () => new Promise((r) => setTimeout(r, 5));
+const until = async (check: () => boolean) => {
+  for (let i = 0; i < 400 && !check(); i++) await tick();
+  expect(check()).toBe(true);
+};
+
+describe('gateway entry (main.ts)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('has no side effects on import', async () => {
+  it('has no side effects on import: no output, no signal handler, no timer', async () => {
     const write = vi.spyOn(process.stdout, 'write');
+    const before = ['SIGTERM', 'SIGINT'].map((s) => process.listenerCount(s));
     vi.resetModules();
     const mod = await import('./main.js');
-    expect(mod.GATEWAY_MODE).toBe('inert');
+    expect(typeof mod.main).toBe('function');
     expect(write).not.toHaveBeenCalled();
+    expect(['SIGTERM', 'SIGINT'].map((s) => process.listenerCount(s))).toEqual(before);
   });
 
-  it('reports an inert gateway that holds no Zalo session', () => {
-    expect(gatewayReport()).toEqual({
-      service: 'zalo-gateway',
-      mode: GATEWAY_MODE,
-      sessions: 0,
-      message: expect.stringContaining('no Zalo session'),
+  it('starts the supervisor and the dev server, then on SIGTERM stops them in order and exits 0', async () => {
+    const h = harness();
+    const done = h.run(devEnv());
+    await until(() => h.msgs().includes(GATEWAY_LOG.started));
+    expect(h.calls).toEqual(['start']);
+    expect(h.devServer).toHaveBeenCalledOnce();
+    const [devDeps] = h.devServer.mock.calls[0] as unknown as Parameters<GatewayDeps['devServer']>;
+    expect(devDeps.config.devHttp?.port).toBe(DEV_HTTP.port);
+    expect(h.proc.listenerCount('SIGTERM')).toBe(1);
+    h.signal();
+    expect(await done).toBe(EXIT.ok);
+    expect(h.calls).toEqual(['start', 'stop', 'close']); // children drained before the page closes
+    expect(h.lines.at(-1)).toMatchObject({ msg: GATEWAY_LOG.stopped, code: 'STOPPED' });
+    expect(h.lines.find((l) => l.msg === GATEWAY_LOG.started)).toMatchObject({ count: 1 });
+    expect(h.proc.listenerCount('SIGTERM') + h.proc.listenerCount('SIGINT')).toBe(0);
+  });
+
+  it.each([
+    ['NODE_ENV=test', devEnv({ NODE_ENV: 'test', ZALO_DEV_HTTP: undefined })],
+    ['ZALO_DEV_HTTP=false', devEnv({ ZALO_DEV_HTTP: 'false' })],
+    ['ZALO_DEV_HTTP unset', devEnv({ ZALO_DEV_HTTP: undefined })],
+  ])('never starts the dev server with %s (SIGINT stops too)', async (_, env) => {
+    const h = harness();
+    const done = h.run(env);
+    await until(() => h.msgs().includes(GATEWAY_LOG.started));
+    h.signal('SIGINT');
+    expect(await done).toBe(EXIT.ok);
+    expect(h.devServer).not.toHaveBeenCalled();
+    expect(h.calls).toEqual(['start', 'stop']);
+  });
+
+  it('exits 78 on an invalid configuration, naming variables only, without starting anything', async () => {
+    const h = harness();
+    const secret = 'zpw_sek_should_never_be_logged';
+    const code = await h.run(devEnv({ ZALO_COOKIE: secret, ZALO_DATA_DIR: 'relative' }));
+    expect(code).toBe(EXIT.config);
+    expect(h.supervisor).not.toHaveBeenCalled();
+    const invalid = h.lines.find((l) => l.msg === GATEWAY_LOG.configInvalid);
+    expect(invalid?.variables).toEqual(['ZALO_COOKIE', 'ZALO_DATA_DIR']);
+    expect(JSON.stringify(h.lines)).not.toContain(secret);
+    expect(h.proc.listenerCount('SIGTERM')).toBe(0);
+  });
+
+  it('exits 78 in production: no account source before S2', async () => {
+    const h = harness();
+    // The real composition (createSupervisor), which refuses to run without ZALO_DATA_DIR.
+    const code = await h.run(
+      { NODE_ENV: 'production', REDIS_HOST: 'redis' },
+      { supervisor: undefined },
+    );
+    expect(code).toBe(EXIT.config);
+    expect(h.lines.find((l) => l.msg === GATEWAY_LOG.configInvalid)?.variables).toEqual([
+      'ZALO_DATA_DIR',
+    ]);
+  });
+
+  it('exits 1 when the dev server cannot start, after stopping the supervisor', async () => {
+    const h = harness({
+      dev: () => Promise.reject(Object.assign(new Error('x'), { code: 'EADDRINUSE' })),
     });
-    // Never pretend to be online: session states are reported only once S0-10 holds real sessions.
-    expect(JSON.stringify(gatewayReport())).not.toMatch(/connected|qr_required|connecting/i);
+    expect(await h.run(devEnv())).toBe(EXIT.failed);
+    expect(h.calls).toEqual(['start', 'stop']);
+    expect(h.lines.find((l) => l.msg === GATEWAY_LOG.startFailed)).toMatchObject({
+      code: 'EADDRINUSE',
+    });
   });
 
-  it('writes exactly one JSON line and exits with 0', () => {
-    const lines: string[] = [];
-    expect(main((line) => lines.push(line))).toBe(0);
-    expect(lines).toHaveLength(1);
-    expect(lines[0]?.endsWith('\n')).toBe(true);
-    expect(JSON.parse(lines[0] ?? '')).toEqual(gatewayReport());
+  it('stops what has started when the signal comes during the start', async () => {
+    const dev = Promise.withResolvers<{ close(): Promise<void> }>();
+    const h = harness({ dev: () => dev.promise });
+    const done = h.run(devEnv());
+    await until(() => h.devServer.mock.calls.length === 1);
+    h.signal();
+    dev.resolve({ close: async () => void h.calls.push('close') });
+    expect(await done).toBe(EXIT.ok);
+    expect(h.calls).toEqual(['start', 'stop', 'close']);
+  });
+
+  it('bounds the stop: a hung supervisor gives 1 (STOP_TIMEOUT); a second signal gives up at once', async () => {
+    const hung = harness({ stop: () => new Promise(() => undefined) });
+    const done = hung.run(devEnv(), { shutdownMs: 20 });
+    await until(() => hung.msgs().includes(GATEWAY_LOG.started));
+    hung.signal();
+    expect(await done).toBe(EXIT.failed);
+    expect(hung.lines.at(-1)).toMatchObject({ msg: GATEWAY_LOG.stopped, code: 'STOP_TIMEOUT' });
+
+    const forced = harness({ stop: () => new Promise(() => undefined) });
+    const next = forced.run(devEnv());
+    await until(() => forced.msgs().includes(GATEWAY_LOG.started));
+    forced.signal();
+    forced.signal('SIGINT');
+    expect(await next).toBe(EXIT.failed);
+    expect(forced.lines.at(-1)).toMatchObject({ code: 'STOP_FORCED' });
+  });
+
+  it('exits 1 when the stop itself fails', async () => {
+    const h = harness({ stop: () => Promise.reject(new Error('boom')) });
+    const done = h.run(devEnv());
+    await until(() => h.msgs().includes(GATEWAY_LOG.started));
+    h.signal();
+    expect(await done).toBe(EXIT.failed);
+    expect(h.lines.at(-1)).toMatchObject({ code: 'STOP_FAILED' });
   });
 
   it.each([
@@ -104,7 +232,7 @@ describe('@spamkt/zalo-gateway skeleton', () => {
     expect(isDirectRun(argv1, pathToFileURL(realModule).href)).toBe(expected);
   });
 
-  it('keeps the entry guard out of main.ts: the session child never imports the inert main', () => {
+  it('keeps the entry guard out of main.ts: the session child never imports main', () => {
     const graph = sourceGraph(fileURLToPath(new URL('./session/child.ts', import.meta.url)));
     expect(graph).toContain(fileURLToPath(new URL('./entry.ts', import.meta.url)));
     expect(graph).toContain(fileURLToPath(new URL('./session/worker.ts', import.meta.url))); // walked
@@ -112,13 +240,130 @@ describe('@spamkt/zalo-gateway skeleton', () => {
     expect(Object.keys(mainModule)).not.toContain('isDirectRun');
   });
 
+  /** Runs `path` with the dev loader; SIGTERM once it logs `gateway.started` (if `stop`). */
+  const runEntry = (path: string, env: Env, stop: boolean) =>
+    new Promise<{ code: number | null; msgs: unknown[] }>((resolve, reject) => {
+      const child = spawn(process.execPath, ['--no-warnings', ...LOADER, path], {
+        cwd: fileURLToPath(new URL('..', import.meta.url)),
+        env: { PATH: process.env.PATH, ...env },
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+      let out = '';
+      let signalled = !stop;
+      child.stdout.on('data', (chunk: Buffer) => {
+        out += chunk.toString('utf8');
+        if (signalled || !out.includes(`"${GATEWAY_LOG.started}"`)) return;
+        signalled = true; // once: a second one would mean "stop waiting"
+        child.kill('SIGTERM');
+      });
+      child.on('error', reject);
+      child.on('exit', (code) => {
+        clearTimeout(timer);
+        const msgs = out
+          .trim()
+          .split('\n')
+          .map((l) => (JSON.parse(l) as { msg: unknown }).msg);
+        resolve({ code, msgs });
+      });
+    });
+
   it.each([
     ['its own path', entry],
     ['a symlinked entry', join(scratch, 'gateway.ts')],
     ['a symlinked directory', join(`${scratch}-dir`, 'gateway.ts')],
-  ])('runs as an executable via %s and exits cleanly', (_, path) => {
-    const lines = runEntry(path).trim().split('\n');
-    expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([gatewayReport()]);
+  ])('runs as an executable via %s until SIGTERM, then exits 0', async (_, path) => {
+    const env = { NODE_ENV: 'test', ZALO_DATA_DIR: join(scratch, 'run'), REDIS_HOST: '127.0.0.1' };
+    const { code, msgs } = await runEntry(path, env, true);
+    expect(msgs).toEqual([GATEWAY_LOG.started, GATEWAY_LOG.stopped]);
+    expect(code).toBe(EXIT.ok);
+  });
+
+  it('as an executable, exits 78 on its own in production', async () => {
+    const { code, msgs } = await runEntry(entry, { NODE_ENV: 'production' }, false);
+    expect(msgs).toEqual([GATEWAY_LOG.configInvalid, GATEWAY_LOG.stopped]);
+    expect(code).toBe(EXIT.config);
+  });
+});
+
+// The local Docker profile (compose.yaml, Makefile, .env.example): text checks, no Docker needed.
+describe('local Docker profile', () => {
+  const read = (file: string) => readFileSync(join(repoRoot, file), 'utf8');
+  const compose = read('compose.yaml');
+  /** A top-level service's block: its indented lines up to the next service or section. */
+  const service = (name: string) => {
+    const match = new RegExp(`\\n  ${name}:\\n((?:    .*\\n|\\s*\\n)+)`).exec(compose);
+    expect(match, name).not.toBeNull();
+    return match![1]!;
+  };
+  const zalo = service('zalo-gateway');
+  const makefile = read('Makefile');
+  const recipe = (target: string) =>
+    new RegExp(`\\n${target}:[^\\n]*\\n((?:\\t.*\\n)+)`).exec(makefile)?.[1] ?? '';
+
+  it('is opt-in: only the `zalo` profile starts the gateway; `make up` never names a profile', () => {
+    expect(zalo).toMatch(/^ {4}profiles: \[zalo\]$/m);
+    expect(recipe('up')).not.toContain('--profile');
+    expect(recipe('zalo-spike')).toContain('--profile zalo up');
+    expect(compose.match(/^ {2}zalo-gateway:$/gm)).toHaveLength(1);
+  });
+
+  it('runs as non-root on the dev image, depending on Redis only, with its own volume', () => {
+    expect(zalo).toMatch(/^ {4}user: node$/m);
+    expect(zalo).toContain('target: dev');
+    expect(zalo).toMatch(/depends_on:\n\s+redis: \{ condition: service_healthy \}\n\s{4}\S/);
+    expect(zalo).toMatch(/^ {4}volumes: \[zalodata:\/data\]$/m);
+    expect(zalo).not.toMatch(/DB_|POSTGRES|SPA_|CRYPTO_|\.\/apps|\.:\//);
+    const dockerfile = read('deploy/docker/zalo-gateway.Dockerfile');
+    expect(dockerfile).toContain('install -d -o node -g node -m 0700 /data');
+  });
+
+  it('publishes the dev page on 127.0.0.1 only, at the container port the gateway listens on', () => {
+    const ports = /^ {4}ports: (.*)$/m.exec(zalo)?.[1];
+    expect(ports).toBe(`['127.0.0.1:\${ZALO_HOST_PORT:-58080}:${DEV_HTTP.port}']`);
+    expect(read('deploy/docker/Caddyfile')).not.toMatch(/zalo|58080/i);
+  });
+
+  it('accepts the Host/Origin of the published port: the defaults agree everywhere', () => {
+    const host = /^ZALO_HOST_PORT=(\d+)$/m.exec(read('.env.example'))?.[1];
+    expect(host).toBe(String(DEV_HTTP.port));
+    expect(DEV_HTTP_ORIGINS).toEqual([`http://127.0.0.1:${host}`, `http://localhost:${host}`]);
+    const p = '${ZALO_HOST_PORT:-58080}';
+    expect(zalo).toContain(
+      `ZALO_DEV_HTTP_ORIGIN: \${ZALO_DEV_HTTP_ORIGIN:-http://127.0.0.1:${p},http://localhost:${p}}`,
+    );
+  });
+
+  it('passes only the ZALO_* variables the gateway knows, the key only as a read-only secret', () => {
+    const names = [...zalo.matchAll(/^ {6}(ZALO_\w+):/gm)].map((m) => m[1]).sort();
+    expect(names).toEqual([
+      'ZALO_ACCOUNTS',
+      'ZALO_CREDENTIALS_KEY_FILE',
+      'ZALO_DATA_DIR',
+      'ZALO_DEV_HTTP',
+      'ZALO_DEV_HTTP_ORIGIN',
+    ]);
+    expect(zalo).toContain(
+      'ZALO_CREDENTIALS_KEY_FILE: ${ZALO_CREDENTIALS_KEY_HOST_FILE:+/run/secrets/zalo_credentials_key}',
+    );
+    expect(zalo).toMatch(/^ {4}secrets: \[zalo_credentials_key\]$/m);
+    expect(zalo).toContain('NODE_ENV: development');
+    expect(zalo).not.toContain('--watch');
+  });
+
+  it("zalo-reset deletes only this project's gateway volume, never PostgreSQL or Redis", () => {
+    const reset = recipe('zalo-reset');
+    expect(reset).toContain('docker volume rm -f $(PROJECT)_zalodata');
+    expect([...reset.matchAll(/volume rm[^\n]*/g)].map((m) => m[0])).toEqual([
+      'volume rm -f $(PROJECT)_zalodata',
+    ]);
+    expect(reset).not.toMatch(/pgdata|redisdata|miniodata|down|-v\b|--volumes/);
+  });
+
+  it('zalo-token prints the token from the running gateway, never through the logs', () => {
+    const token = recipe('zalo-token');
+    expect(token).toContain('exec -T zalo-gateway cat /data/dev-http-token');
+    expect(token).not.toContain('logs');
   });
 });
 

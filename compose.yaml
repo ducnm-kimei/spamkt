@@ -256,9 +256,50 @@ services:
       - cd apps/api && exec node --conditions=@spamkt/source
         --import @swc-node/register/esm-register src/seed.ts
 
+  # DEV ONLY, TEST Zalo accounts only (CLAUDE.md invariant 10): the gateway (S0-10), started only by
+  # `make zalo-spike` (profile `zalo`), never by `make up`, `make test` or CI. It gets Redis (the
+  # `zalo:events` stream, DB 0 as the dev worker) and its own volume, never a database credential.
+  # Sessions are sealed (AES-256-GCM) with the key mounted read-only as a Compose secret; without
+  # ZALO_CREDENTIALS_KEY_HOST_FILE nothing is saved (QR every start). Runs as the image's non-root
+  # `node` (uid 1000; the dev image creates /data for it, so a new volume takes that owner): on a
+  # Linux host the key file must be owned by uid 1000, mode 0600. The dev page listens on
+  # 0.0.0.0:58080 in the container and is published on 127.0.0.1 only, no Caddy route; its accepted
+  # Host/Origin follow ZALO_HOST_PORT. No --watch: a file save must not restart every Zalo session
+  # (`make zalo-spike` rebuilds). Redis keeps appendonly and nothing here trims `zalo:events` (#127).
+  zalo-gateway:
+    profiles: [zalo]
+    build: { context: ., dockerfile: deploy/docker/zalo-gateway.Dockerfile, target: dev }
+    image: ${COMPOSE_PROJECT_NAME:-spamkt}-zalo-gateway-dev
+    restart: unless-stopped
+    user: node
+    depends_on:
+      redis: { condition: service_healthy }
+    environment:
+      <<: *redis-env
+      NODE_ENV: development
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      ZALO_ACCOUNTS: ${ZALO_ACCOUNTS:-}
+      ZALO_DATA_DIR: /data
+      ZALO_CREDENTIALS_KEY_FILE: ${ZALO_CREDENTIALS_KEY_HOST_FILE:+/run/secrets/zalo_credentials_key}
+      ZALO_DEV_HTTP: ${ZALO_DEV_HTTP:-true}
+      ZALO_DEV_HTTP_ORIGIN: ${ZALO_DEV_HTTP_ORIGIN:-http://127.0.0.1:${ZALO_HOST_PORT:-58080},http://localhost:${ZALO_HOST_PORT:-58080}}
+    secrets: [zalo_credentials_key]
+    command:
+      [node, --conditions=@spamkt/source, --import, '@swc-node/register/esm-register', src/main.ts]
+    ports: ['127.0.0.1:${ZALO_HOST_PORT:-58080}:58080']
+    volumes: [zalodata:/data]
+    # main.ts SHUTDOWN_MS (205 s): children drain and flush before Docker's SIGKILL.
+    stop_grace_period: 4m
+
+secrets:
+  # Unset: /dev/null, never read (ZALO_CREDENTIALS_KEY_FILE stays empty: no key, QR every start).
+  zalo_credentials_key:
+    file: ${ZALO_CREDENTIALS_KEY_HOST_FILE:-/dev/null}
+
 volumes:
   node_modules:
   pgdata:
   redisdata:
   miniodata:
   caddydata:
+  zalodata:
