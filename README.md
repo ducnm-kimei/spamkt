@@ -87,7 +87,7 @@ Trong `.env`: `ZALO_CREDENTIALS_KEY_HOST_FILE=/Users/<bạn>/.config/spamkt/zalo
 
 ## Kiểm tra push
 
-Khóa VAPID dev chỉ dùng cho trang kiểm tra push ở máy dev (S0-11); không cấu hình thì API vẫn chạy bình thường, chỉ không có push. Chỉ `NODE_ENV=development` đọc các biến `PUSH_VAPID_*`; production và test bỏ qua, không mở file khóa. Mỗi môi trường một cặp khóa riêng; production dùng cặp khác, do chủ dự án giữ (xem `docs/research/web-push-wsm/REPORT.md` bài học 7).
+Khóa VAPID dev chỉ dùng cho trang kiểm tra push ở máy dev (S0-11); không cấu hình thì API vẫn chạy bình thường, chỉ không có push. Chỉ `NODE_ENV=development` đọc các biến `PUSH_VAPID_*`; production và test bỏ qua, không mở file khóa. Mỗi môi trường một cặp khóa riêng; production dùng cặp khác; ai giữ và sao lưu ở đâu là câu hỏi mở Q-11 (`docs/plan/open-questions.md`; bài học 7 của `docs/research/web-push-wsm/REPORT.md`).
 
 1. **Sinh khóa bằng Docker**, ghi vào thư mục **ngoài repo** (không vào git, không vào build context của image nào), quyền chỉ chủ máy đọc được:
 
@@ -112,7 +112,61 @@ Khóa VAPID dev chỉ dùng cho trang kiểm tra push ở máy dev (S0-11); khô
    PUSH_VAPID_PRIVATE_KEY_HOST_FILE=/Users/<bạn>/.config/spamkt/vapid-dev/private.key
    ```
 
-3. **`make up`** để tạo lại container `api`. Thiếu `PUSH_VAPID_PRIVATE_KEY_HOST_FILE` hoặc file không tồn tại thì `make up` dừng ngay với lỗi của Compose. Cấu hình sai thì API dừng; dòng log `startup failed` có `variables` (tên biến) và `reasons` (lý do cố định theo từng biến, không bao giờ có giá trị), ví dụ `"reasons":{"PUSH_VAPID_SUBJECT":"must name a public host, …"}`; lý do của file khóa: `unreadable…`, `not a 32-byte base64url key`, `not a P-256 private key`, `does not match PUSH_VAPID_PUBLIC_KEY`. Tắt push: bỏ dòng `COMPOSE_FILE` rồi `make up`.
-4. Đổi cặp khóa: thiết bị phải đăng ký push lại (iPhone: gỡ và cài lại PWA rồi cấp quyền lại).
+   Biến nào tới service nào: `api` nhận cả ba (khóa công khai, subject, file khóa bí mật qua secret); `web` **chỉ** nhận `PUSH_VAPID_PUBLIC_KEY`, lúc chạy (không phải `NEXT_PUBLIC_*`, nên không bị ghi vào bản build), để trang `/push-check` đưa cho trình duyệt làm `applicationServerKey`. Không đưa subject hay khóa bí mật cho `web`.
 
-Push cần ngữ cảnh an toàn (HTTPS, hoặc `localhost` trên chính máy dev); iPhone/iPad (iOS 16.4+) chỉ nhận push khi trang đã được thêm vào Màn hình chính. **Khi thử trên máy thật, không bắn push dồn dập**: dịch vụ push của Apple/Google có thể chặn hoặc hạ ưu tiên; dùng nội dung giả, mỗi lần thử cách nhau vài giây.
+3. **`make up`** để tạo lại **cả `api` và `web`** (Compose tạo lại container nào có biến môi trường đổi). Nếu `web` còn chạy bản cũ không có khóa công khai, trang báo "chưa cấu hình VAPID" dù `api` đã có khóa; đổi khóa mà `web` chưa tạo lại thì trang báo khóa không khớp. Chắc chắn nhất: `make down && make up`. Thiếu `PUSH_VAPID_PRIVATE_KEY_HOST_FILE` hoặc file không tồn tại thì `make up` dừng ngay với lỗi của Compose. Cấu hình sai thì API dừng; dòng log `startup failed` có `variables` (tên biến) và `reasons` (lý do cố định theo từng biến, không bao giờ có giá trị), ví dụ `"reasons":{"PUSH_VAPID_SUBJECT":"must name a public host, …"}`; lý do của file khóa: `unreadable…`, `not a 32-byte base64url key`, `not a P-256 private key`, `does not match PUSH_VAPID_PUBLIC_KEY`. Tắt push: bỏ dòng `COMPOSE_FILE` rồi `make up`.
+4. Đổi cặp khóa: thiết bị phải đăng ký push lại (iPhone: gỡ và cài lại PWA rồi cấp quyền lại).
+5. **Tạo tenant demo** nếu chưa có: `SEED_ALLOW=dev make seed` (mục "Dữ liệu demo"). Endpoint push gắn mỗi đăng ký với tenant phân giải từ Host, nên phải mở trang trên host của một tenant; host chưa đăng ký trả 404 `TENANT_NOT_FOUND`. Endpoint chỉ có ở `DEPLOYMENT_MODE=multi_tenant` (mặc định).
+6. **Mở trang** `http://demo.spa.localhost/push-check` (đổi `HTTP_HOST_PORT` thì thêm `:<cổng>`). Tenant được phân giải theo **tên host** trong bảng `tenant_domains`, không theo slug; seed chỉ ghi `demo.spa.localhost`, nên host khác phải có dòng riêng trong `tenant_domains`, nếu không là 404 `TENANT_NOT_FOUND`.
+
+### Thử trên máy tính
+
+Dùng Chrome, Edge hoặc Firefox trên chính máy dev: các trình duyệt này tự trỏ `*.localhost` về máy mình và coi `http://*.localhost` là ngữ cảnh an toàn, nên không cần HTTPS. Không dùng Safari cho bước này: Safari không tự phân giải `*.localhost` về loopback, nên `demo.spa.localhost` có thể không mở được (hướng dẫn trên trang cũng chỉ ghi Chrome, Edge, Firefox).
+
+1. Bấm **Đăng ký thiết bị**, cho phép thông báo khi trình duyệt hỏi (lời hỏi xuất phát từ chính cú bấm). Trang hiện hạn của đăng ký (giờ Việt Nam).
+2. Bấm **Gửi thông báo thử**: API gửi một thông báo cố định, nội dung giả (TTL 300 giây) tới **đúng** đăng ký đó, không gửi cho ai khác. Hai lần thử cùng một thiết bị phải cách nhau ít nhất 5 giây (429 kèm thời gian chờ).
+3. Bấm vào thông báo: trình duyệt mở lại `/push-check` (đường tự dựng từ id, không lấy từ payload) và trang báo đã mở thông báo. Việc mở lại tải lại trang, nên muốn thử tiếp phải bấm **Đăng ký thiết bị** lần nữa (trình duyệt dùng lại đăng ký cũ).
+
+Không thấy thông báo: kiểm tra quyền thông báo của trang và của hệ điều hành (macOS: Cài đặt hệ thống → Thông báo → trình duyệt), chế độ Tập trung/Không làm phiền.
+
+### Thử trên điện thoại thật (tùy chọn)
+
+Không bắt buộc: luồng này đã kiểm chứng trên iPhone và Android ở WSM (`docs/research/web-push-wsm/REPORT.md` §1). Agent không chạy bước này.
+
+Điện thoại cần mở trang qua **HTTPS** với chứng chỉ máy tin. Stack dev hiện **không** làm được việc này: Caddy chỉ được publish trên loopback `127.0.0.1:${HTTP_HOST_PORT:-80}`, HTTP thuần (`auto_https off`), nên điện thoại không vào được; vào qua IP LAN bằng HTTP thì trang không phải ngữ cảnh an toàn và báo không hỗ trợ. Hai cách thực tế (repo chưa có cấu hình cho cách nào; chọn origin nào là câu hỏi Q-12 ở `docs/plan/open-questions.md`):
+
+- **Tunnel HTTPS** (ví dụ Cloudflare Tunnel, ngrok, Tailscale Funnel) trỏ vào Caddy của máy dev. Dễ nhất vì chứng chỉ hợp lệ sẵn, nhưng trang lộ ra Internet trong lúc chạy tunnel: chỉ bật khi đang thử, tắt ngay sau đó.
+- **TLS trong LAN** bằng `mkcert`: tạo CA cục bộ, cài và tin CA đó trên điện thoại (iOS: cài hồ sơ rồi bật tin cậy trong Cài đặt → Cài đặt chung → Giới thiệu → Cài đặt tin cậy chứng nhận), cho Caddy nghe địa chỉ LAN với chứng chỉ đó và dùng một tên máy phân giải được từ điện thoại.
+
+Với cả hai cách, hiện còn bốn chỗ chặn ở cấu hình dev, cần một PR riêng trước khi thử: (1) Caddy chỉ nhận host `*.spa.localhost`, và tên host mới phải có dòng trong `tenant_domains` (seed chỉ ghi `demo.spa.localhost`), nếu không API trả 404 `TENANT_NOT_FOUND`; (2) API so scheme của `Origin` (`https`) với kết nối Caddy → API (`http`, chưa cấu hình `trust proxy`), nên đăng ký bị từ chối 403 `FORBIDDEN` khi TLS kết thúc trước API; (3) `apps/web/next.config.mjs` không đặt `allowedDevOrigins`, `next dev` chỉ cho `**.localhost`, nên trên host tunnel/LAN các request `/_next/*` và HMR bị chặn, trang không hydrate và nút Đăng ký không làm gì; (4) với cách LAN, `compose.yaml` publish Caddy chỉ trên `127.0.0.1:${HTTP_HOST_PORT:-80}`, phải đổi cả cổng publish đó.
+
+- **Android**: mở bằng Chrome, bấm Đăng ký (cài PWA lên màn hình chính là tùy chọn).
+- **iPhone/iPad (iOS 16.4+)**: phải mở bằng Safari → Chia sẻ → **Thêm vào Màn hình chính**, rồi mở app từ biểu tượng đó; trong tab Safari thường, trang báo cần cài trước và không xin quyền.
+
+**Khi thử trên máy thật, không bắn push dồn dập**: dịch vụ push của Apple/Google có thể chặn hoặc hạ ưu tiên, Chrome Android có thể gắn cờ "thông báo rác" mà server không hề biết (WSM: 16 thông báo trong 4 phút không bấm). Chỉ dùng nội dung giả, mỗi lần thử cách nhau vài giây, và bấm vào thông báo nhận được.
+
+### Giới hạn của bản dev
+
+- Đăng ký nằm **trong bộ nhớ** của tiến trình `api`: không có bảng DB, tối đa 20 đăng ký mỗi tenant (đầy thì bỏ cái cũ nhất của chính tenant đó) và 200 cho cả tiến trình, mỗi đăng ký sống **1 giờ**.
+- Khởi động lại `api` (`make up` khi đổi cấu hình, `make restart`, lưu file code của API, vì tiến trình chạy `node --watch` tự khởi động lại) là **mất hết** handle: trang báo đăng ký không còn, bấm **Đăng ký thiết bị** lại.
+- Không có xác thực, không có người nhận theo quyền, không có chế độ riêng tư theo tenant: handle chỉ chọn được đúng đăng ký mà trình duyệt đó vừa tạo.
+- Ngoài `NODE_ENV=development`, `/push-check` là trang **404** (bản build production là 404 tĩnh) và API không có route `/api/dev/push/*`, không tạo bộ gửi và không đọc file khóa.
+
+### Bàn giao production (S1/S3)
+
+Bản dev ở trên **không** được dùng lại cho push thật: không gửi nghiệp vụ nào qua handle dev. Push production (module PUSH, S3; nền xác thực S1) phải có các điểm dưới đây; mỗi điểm mang theo một bài học WSM (`docs/research/web-push-wsm/REPORT.md` §2, đánh số theo bài học).
+
+| Hạng mục | Yêu cầu | Bài học WSM | Sprint |
+| --- | --- | --- | --- |
+| Lưu subscription | Bảng có `tenant_id` + `user_id`, chủ lấy từ phiên đăng nhập ở server (không từ body); `ENABLE` + `FORCE ROW LEVEL SECURITY` + policy trong cùng migration; mọi truy cập qua `withTenant` (bất biến 1). Endpoint/khóa của subscription không bao giờ ghi log. | — | S1 (bảng, đăng ký) / S3 |
+| Đăng xuất | Hủy đăng ký push **trước** khi đăng xuất/hết phiên; server tách subscription khỏi user khi đăng xuất. | 9 | S1 |
+| Giới hạn thiết bị | Tối đa N thiết bị mỗi user (WSM: 10), bỏ cái cũ nhất. | 8 | S3 |
+| Người nhận theo quyền | Chỉ user **đang** có quyền xem hội thoại, lọc ở server ngay trước khi gửi, gồm phân công đã thu hồi hoặc xóa mềm; có test cho ca vừa bị thu hồi (bất biến 2). Push và realtime dùng cùng bộ lọc. | 13 | S3 |
+| Chỉ tin live | Không đẩy push từ đường lấy bù/đồng bộ sau khi gateway kết nối lại (bất biến 4, 5); chặn theo tuổi tin ở server (WSM: 120 s), vì Apple không tôn trọng `TTL: 0`; `TTL` 300 s. | 2, 3 | S3 |
+| Chống bão | Cooldown theo người nhận + hội thoại ở server (iOS không gộp thông báo; Chrome gắn cờ rác mà vẫn trả `201`); tra subscription trước, ghi cooldown sau (người không có subscription không bị trừ); theo dõi tỉ lệ bấm. Không dùng `getNotifications` để gộp. | 1, 4, 10 | S3 |
+| Van tắt khẩn cấp | Biến env tắt push / hạn mức chấp nhận giá trị `0` (kiểm rỗng tường minh, không `Number(v) \|\| DEFAULT`), có test cho `'0'`. | 11 | S3 |
+| Dọn subscription | Gửi lỗi `404`/`410` thì xóa đúng subscription đó; lỗi tạm thời thì giữ; không vòng lặp gửi lại; không lộ thân lỗi của dịch vụ push. | 8 | S3 |
+| Chế độ riêng tư | Tenant bật riêng tư thì payload **không chứa** tên người gửi và nội dung (không chỉ ẩn khi hiển thị); tắt thì nội dung qua `safeText` (bất biến 7). `push-payload.ts` đã có nhánh riêng tư; cài đặt theo tenant và chữ hiển thị (Q-13) làm ở S3. | 6 | S3 |
+| Đường mở khi bấm | Giữ cách của worker: URL tự dựng từ id đã kiểm, loại thông báo theo danh sách trắng, không lấy URL từ payload. | 5 | S3 |
+| Khóa VAPID | Mỗi môi trường một cặp, sinh trên chính server, cất dạng file secret (không env inline, không gửi qua chat/AI), có người giữ và bản sao lưu; mất khóa là mọi subscription chết, iPhone phải cài lại PWA (Q-11). | 7 | trước khi bật production |
+| Cài PWA trên iOS | Màn hướng dẫn "Thêm vào Màn hình chính" trước khi xin quyền (`apps/web/lib/push-support.ts`). | 12 | S3 |

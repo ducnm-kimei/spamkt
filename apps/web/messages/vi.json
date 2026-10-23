@@ -81,7 +81,7 @@
         ]
       },
       "desktop": {
-        "title": "Máy tính (Chrome, Edge, Firefox, Safari)",
+        "title": "Máy tính (Chrome, Edge, Firefox)",
         "steps": [
           "Mở trang này và bấm \"Đăng ký thiết bị\".",
           "Chọn \"Cho phép\" khi trình duyệt hỏi quyền thông báo.",
