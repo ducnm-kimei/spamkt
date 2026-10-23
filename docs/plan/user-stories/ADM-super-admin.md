@@ -28,7 +28,7 @@ Super Admin là nhân sự của nhà cung cấp phần mềm, không thuộc te
 - [ ] Tạo xong mở được `http://<slug>.spa.localhost` ở dev; phân giải tenant theo host thấy tenant mới trong ≤ 5 phút (TTL cache S0-09) hoặc ngay nếu cache được xóa.
 - [ ] `spa_app` không còn quyền `INSERT/DELETE` trên `tenants` (quyết định #24 (b)); seed và test tạo tenant qua đường của `spa_platform`.
 
-**Ghi chú:** domain gốc phụ thuộc Q-03 (cấu hình được, dev `spa.localhost`). Audit US-AUD-03.
+**Ghi chú:** domain gốc `spa-co.shop` (Q-03, chốt 23/10; vẫn là cấu hình, dev `spa.localhost`). Audit US-AUD-03.
 **Ưu tiên:** Must · **Ước lượng:** L
 
 ## US-ADM-03: Danh sách tenant
