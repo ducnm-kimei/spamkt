@@ -87,7 +87,7 @@ Trong `.env`: `ZALO_CREDENTIALS_KEY_HOST_FILE=/Users/<bạn>/.config/spamkt/zalo
 
 ## Kiểm tra push
 
-Khóa VAPID dev chỉ dùng cho trang kiểm tra push ở máy dev (S0-11); không cấu hình thì API vẫn chạy bình thường, chỉ không có push. Chỉ `NODE_ENV=development` đọc các biến `PUSH_VAPID_*`; production và test bỏ qua, không mở file khóa. Mỗi môi trường một cặp khóa riêng; production dùng cặp khác, do chủ dự án giữ (xem `docs/research/web-push-wsm/REPORT.md` bài học 7).
+Khóa VAPID dev chỉ dùng cho trang kiểm tra push ở máy dev (S0-11); không cấu hình thì API vẫn chạy bình thường, chỉ không có push. Chỉ `NODE_ENV=development` đọc các biến `PUSH_VAPID_*`; production và test bỏ qua, không mở file khóa. Mỗi môi trường một cặp khóa riêng; production dùng cặp khác; ai giữ và sao lưu ở đâu là câu hỏi mở Q-11 (`docs/plan/open-questions.md`; bài học 7 của `docs/research/web-push-wsm/REPORT.md`).
 
 1. **Sinh khóa bằng Docker**, ghi vào thư mục **ngoài repo** (không vào git, không vào build context của image nào), quyền chỉ chủ máy đọc được:
 
@@ -117,11 +117,11 @@ Khóa VAPID dev chỉ dùng cho trang kiểm tra push ở máy dev (S0-11); khô
 3. **`make up`** để tạo lại **cả `api` và `web`** (Compose tạo lại container nào có biến môi trường đổi). Nếu `web` còn chạy bản cũ không có khóa công khai, trang báo "chưa cấu hình VAPID" dù `api` đã có khóa; đổi khóa mà `web` chưa tạo lại thì trang báo khóa không khớp. Chắc chắn nhất: `make down && make up`. Thiếu `PUSH_VAPID_PRIVATE_KEY_HOST_FILE` hoặc file không tồn tại thì `make up` dừng ngay với lỗi của Compose. Cấu hình sai thì API dừng; dòng log `startup failed` có `variables` (tên biến) và `reasons` (lý do cố định theo từng biến, không bao giờ có giá trị), ví dụ `"reasons":{"PUSH_VAPID_SUBJECT":"must name a public host, …"}`; lý do của file khóa: `unreadable…`, `not a 32-byte base64url key`, `not a P-256 private key`, `does not match PUSH_VAPID_PUBLIC_KEY`. Tắt push: bỏ dòng `COMPOSE_FILE` rồi `make up`.
 4. Đổi cặp khóa: thiết bị phải đăng ký push lại (iPhone: gỡ và cài lại PWA rồi cấp quyền lại).
 5. **Tạo tenant demo** nếu chưa có: `SEED_ALLOW=dev make seed` (mục "Dữ liệu demo"). Endpoint push gắn mỗi đăng ký với tenant phân giải từ Host, nên phải mở trang trên host của một tenant; host chưa đăng ký trả 404 `TENANT_NOT_FOUND`. Endpoint chỉ có ở `DEPLOYMENT_MODE=multi_tenant` (mặc định).
-6. **Mở trang** `http://demo.spa.localhost/push-check` (thay `demo` bằng slug tenant khác nếu có; đổi `HTTP_HOST_PORT` thì thêm `:<cổng>`).
+6. **Mở trang** `http://demo.spa.localhost/push-check` (đổi `HTTP_HOST_PORT` thì thêm `:<cổng>`). Tenant được phân giải theo **tên host** trong bảng `tenant_domains`, không theo slug; seed chỉ ghi `demo.spa.localhost`, nên host khác phải có dòng riêng trong `tenant_domains`, nếu không là 404 `TENANT_NOT_FOUND`.
 
 ### Thử trên máy tính
 
-Dùng Chrome, Edge hoặc Firefox trên chính máy dev: trình duyệt coi `http://*.localhost` là ngữ cảnh an toàn nên không cần HTTPS (Safari có thể báo "không phải ngữ cảnh an toàn", khi đó dùng trình duyệt khác).
+Dùng Chrome, Edge hoặc Firefox trên chính máy dev: các trình duyệt này tự trỏ `*.localhost` về máy mình và coi `http://*.localhost` là ngữ cảnh an toàn, nên không cần HTTPS. Không dùng Safari cho bước này: Safari không tự phân giải `*.localhost` về loopback, nên `demo.spa.localhost` có thể không mở được (hướng dẫn trên trang cũng chỉ ghi Chrome, Edge, Firefox).
 
 1. Bấm **Đăng ký thiết bị**, cho phép thông báo khi trình duyệt hỏi (lời hỏi xuất phát từ chính cú bấm). Trang hiện hạn của đăng ký (giờ Việt Nam).
 2. Bấm **Gửi thông báo thử**: API gửi một thông báo cố định, nội dung giả (TTL 300 giây) tới **đúng** đăng ký đó, không gửi cho ai khác. Hai lần thử cùng một thiết bị phải cách nhau ít nhất 5 giây (429 kèm thời gian chờ).
@@ -133,12 +133,12 @@ Không thấy thông báo: kiểm tra quyền thông báo của trang và của 
 
 Không bắt buộc: luồng này đã kiểm chứng trên iPhone và Android ở WSM (`docs/research/web-push-wsm/REPORT.md` §1). Agent không chạy bước này.
 
-Điện thoại cần mở trang qua **HTTPS** với chứng chỉ máy tin. Stack dev hiện **không** làm được việc này: Caddy chỉ nghe `127.0.0.1:80`, HTTP thuần (`auto_https off`), nên điện thoại không vào được; vào qua IP LAN bằng HTTP thì trang không phải ngữ cảnh an toàn và báo không hỗ trợ. Hai cách thực tế (repo chưa có cấu hình cho cách nào; chọn origin nào là câu hỏi Q-12 ở `docs/plan/open-questions.md`):
+Điện thoại cần mở trang qua **HTTPS** với chứng chỉ máy tin. Stack dev hiện **không** làm được việc này: Caddy chỉ được publish trên loopback `127.0.0.1:${HTTP_HOST_PORT:-80}`, HTTP thuần (`auto_https off`), nên điện thoại không vào được; vào qua IP LAN bằng HTTP thì trang không phải ngữ cảnh an toàn và báo không hỗ trợ. Hai cách thực tế (repo chưa có cấu hình cho cách nào; chọn origin nào là câu hỏi Q-12 ở `docs/plan/open-questions.md`):
 
 - **Tunnel HTTPS** (ví dụ Cloudflare Tunnel, ngrok, Tailscale Funnel) trỏ vào Caddy của máy dev. Dễ nhất vì chứng chỉ hợp lệ sẵn, nhưng trang lộ ra Internet trong lúc chạy tunnel: chỉ bật khi đang thử, tắt ngay sau đó.
 - **TLS trong LAN** bằng `mkcert`: tạo CA cục bộ, cài và tin CA đó trên điện thoại (iOS: cài hồ sơ rồi bật tin cậy trong Cài đặt → Cài đặt chung → Giới thiệu → Cài đặt tin cậy chứng nhận), cho Caddy nghe địa chỉ LAN với chứng chỉ đó và dùng một tên máy phân giải được từ điện thoại.
 
-Với cả hai cách, hiện còn hai chỗ chặn ở code dev, cần một PR riêng trước khi thử: (1) Caddy chỉ nhận host `*.spa.localhost`, và tên host mới phải có dòng trong `tenant_domains` (seed chỉ ghi `demo.spa.localhost`), nếu không API trả 404 `TENANT_NOT_FOUND`; (2) API so scheme của `Origin` (`https`) với kết nối Caddy → API (`http`, chưa cấu hình `trust proxy`), nên đăng ký bị từ chối 403 `FORBIDDEN` khi TLS kết thúc trước API.
+Với cả hai cách, hiện còn bốn chỗ chặn ở cấu hình dev, cần một PR riêng trước khi thử: (1) Caddy chỉ nhận host `*.spa.localhost`, và tên host mới phải có dòng trong `tenant_domains` (seed chỉ ghi `demo.spa.localhost`), nếu không API trả 404 `TENANT_NOT_FOUND`; (2) API so scheme của `Origin` (`https`) với kết nối Caddy → API (`http`, chưa cấu hình `trust proxy`), nên đăng ký bị từ chối 403 `FORBIDDEN` khi TLS kết thúc trước API; (3) `apps/web/next.config.mjs` không đặt `allowedDevOrigins`, `next dev` chỉ cho `**.localhost`, nên trên host tunnel/LAN các request `/_next/*` và HMR bị chặn, trang không hydrate và nút Đăng ký không làm gì; (4) với cách LAN, `compose.yaml` publish Caddy chỉ trên `127.0.0.1:${HTTP_HOST_PORT:-80}`, phải đổi cả cổng publish đó.
 
 - **Android**: mở bằng Chrome, bấm Đăng ký (cài PWA lên màn hình chính là tùy chọn).
 - **iPhone/iPad (iOS 16.4+)**: phải mở bằng Safari → Chia sẻ → **Thêm vào Màn hình chính**, rồi mở app từ biểu tượng đó; trong tab Safari thường, trang báo cần cài trước và không xin quyền.
