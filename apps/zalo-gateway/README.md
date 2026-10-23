@@ -1,6 +1,86 @@
 # zalo-gateway
 
-Service riêng chạy zca-js (ADR 0001). Hướng dẫn chạy và kiểm thử với tài khoản thử nghiệm sẽ bổ sung khi nối adapter (S0-10g8/g9).
+Service riêng chạy zca-js (ADR 0001): supervisor fork một tiến trình con cho mỗi tài khoản Zalo, ghi sự kiện vào Redis Stream `zalo:events`. Ở S0 chỉ chạy trên máy dev, qua profile Compose `zalo`; `make up`, `make test` và CI không bao giờ khởi động nó. Kết quả PoC và các lỗi đã vá: [báo cáo spike](../../docs/research/zca-spike/REPORT.md).
+
+> **Chỉ dùng tài khoản Zalo thử nghiệm** (bất biến 10; `open-questions.md` Q-02). Không dùng tài khoản thật của spa, không nhắn khách thật.
+>
+> **Khi gateway đang chạy, không mở Zalo Web hay Zalo PC bằng tài khoản đó.** Zalo chỉ cho một phiên web: mở thêm sẽ đá phiên của gateway ra (mã `3000`/`3003`) và tài khoản dừng hẳn, không tự đăng nhập lại. Zalo PC chưa kiểm chứng, coi như cũng có thể đá phiên (spike mục 9). App Zalo trên điện thoại vẫn dùng bình thường.
+
+## Vận hành (dev, tài khoản thử nghiệm)
+
+Mọi lệnh chạy ở thư mục gốc repo, trong Docker. `docker compose …` tự đọc `COMPOSE_PROJECT_NAME` trong `.env` (worktree: thêm `ZALO_HOST_PORT` riêng).
+
+### 1. Khóa phiên và tài khoản
+
+1. Tạo khóa phiên theo README gốc, mục "Khóa phiên Zalo dev": file ngoài repo, base64 của đúng 32 byte, mode `0600`; Linux: chủ file là uid `1000` (user `node` trong container), ví dụ `sudo chown 1000 <file>`. Không đặt khóa thì gateway vẫn chạy nhưng không lưu phiên: lần nào khởi động cũng phải quét QR.
+2. Trong `.env`:
+
+   ```bash
+   ZALO_CREDENTIALS_KEY_HOST_FILE=/Users/<bạn>/.config/spamkt/zalo-dev/credentials.zalo.key
+   ZALO_ACCOUNTS=[{"tenantId":"0199f000-0000-7000-8000-00000000d001","channelAccountId":"<uuid cố định>"}]
+   ```
+
+   `channelAccountId` là UUID tự sinh (`uuidgen | tr A-Z a-z`), giữ nguyên giữa các lần chạy: phiên, bộ đếm hạn mức và consumer group gắn theo id này. `ZALO_ACCOUNTS` chỉ chứa phạm vi, không bao giờ chứa cookie hay mật khẩu. Sai cấu hình: gateway thoát mã `78`, log `gateway.config_invalid` chỉ có tên biến.
+
+### 2. Lệnh
+
+| Lệnh | Việc |
+| --- | --- |
+| `make zalo-spike` | Build và chạy `zalo-gateway`, chờ healthy, in địa chỉ trang dev. Docker không tự khởi động lại container (`restart: 'no'`): gateway thoát hay máy khởi động lại thì chạy lại lệnh này. |
+| `make zalo-logs` | Theo dõi log JSON (chỉ có mã, không có cookie, token hay nội dung tin). |
+| `make zalo-token` | In mã truy cập trang dev (`/data/dev-http-token`, mode `0600`). Mã đổi sau **mỗi** lần gateway khởi động. |
+| `docker compose --profile zalo restart zalo-gateway` | Khởi động lại, dùng phiên đã lưu. |
+| `docker compose --profile zalo stop zalo-gateway` | Dừng êm: con xả hàng gửi và ghi bền trước (tối đa 4 phút). |
+| `make zalo-reset` | Dừng gateway và **xóa** volume `zalodata`: phiên đã mã hóa, bộ đếm hạn mức gửi, dấu "dừng hẳn", mã truy cập và sổ gửi thử của trang dev. Không đụng Postgres, Redis (`zalo:events` còn nguyên). |
+
+> **Không dùng `make zalo-reset` để gửi được thêm tin.** Lệnh này xóa cả bộ đếm 20 tin/giờ, 150 tin/ngày. Sau khi reset, tự đếm số tin đã gửi trong giờ/ngày đó và không vượt hạn mức (Q-01 còn mở).
+
+### 3. Trang dev (QR và gửi thử)
+
+- Chỉ khi `NODE_ENV=development` và `ZALO_DEV_HTTP=true` (mặc định của profile). Trong container nghe `0.0.0.0:58080`; máy host chỉ publish `127.0.0.1:${ZALO_HOST_PORT}` (mặc định `http://127.0.0.1:58080`), không qua Caddy, không mở ra mạng LAN.
+- Chỉ nhận đúng các Host/Origin trong `ZALO_DEV_HTTP_ORIGIN` (mặc định `http://127.0.0.1:<ZALO_HOST_PORT>`, `http://localhost:<ZALO_HOST_PORT>`); mở bằng địa chỉ khác bị từ chối (`HOST_REJECTED`/`ORIGIN_REJECTED`).
+- Dán kết quả `make zalo-token` vào ô "Mã truy cập", chọn tài khoản: trang hiện trạng thái và mã QR khi cần đăng nhập (quét bằng app Zalo trên điện thoại của tài khoản thử nghiệm).
+- "Gửi thử" đi qua supervisor vào hàng đợi gửi của tài khoản (không đường tắt), nên chịu hạn mức: cách nhau ≥ 5 giây (+ ngẫu nhiên tới 5 giây), 20 tin/giờ, 150 tin/ngày. Hết hạn mức thì tin chờ trong hàng.
+- Kết quả "Không rõ kết quả" (`unknown`): **không bao giờ tự gửi lại**, kể cả bấm lại cùng tin. Mở điện thoại kiểm tra tin đã tới chưa; chưa tới thì soạn tin mới. Chỉ lỗi chắc chắn chưa gửi mới có nút "Thử lại".
+
+### 4. Sự cố và khôi phục
+
+- **Đóng bất thường, dò sống không phản hồi** (`1006`, 20 giây không có `old_messages`): con thoát, supervisor khởi động lại riêng tài khoản đó (10 giây, nhân đôi tới 5 phút) bằng phiên đã lưu rồi lấy bù tin. Quá 10 lần trong một giờ: tài khoản bị chặn (`RESTART_BUDGET_EXHAUSTED`), không tự chạy lại.
+- **Phiên bị chiếm** (`session.state` = `taken_over`, `closeCode` `3000`/`3003`): tài khoản dừng hẳn và dấu này được lưu, khởi động lại container cũng không tự đăng nhập. Gateway không tự giành lại; chủ dự án quyết định kết nối lại: đóng Zalo Web/PC, `make zalo-reset`, `make zalo-spike`, quét QR mới. Reset xóa cả bộ đếm hạn mức (xem cảnh báo trên).
+- **Gateway chết giữa chừng**: raw đã ghi bền trước khi xử lý. Mỗi tài khoản có consumer group `gateway:<channelAccountId>` trên `zalo:events`; khi khởi động, trước khi mở phiên Zalo, con xử lý lại entry đã đọc mà chưa xong rồi entry chưa ai đọc. Entry lỗi quá 5 lần bị "đỗ": rejection `replay_exhausted` ghi vào `zalo:events:dead`, raw vẫn còn trong `zalo:events` (chưa có công cụ chạy lại). Kiểm tra:
+
+  ```bash
+  docker compose exec redis valkey-cli XINFO GROUPS zalo:events          # pending của gateway:<id>
+  docker compose exec redis valkey-cli XLEN zalo:events:dead             # > 0: có entry bị đỗ/từ chối
+  docker compose exec redis valkey-cli XREVRANGE zalo:events + - COUNT 10   # sự kiện mới nhất
+  ```
+
+  Entry `kind=event` có `event_type` (`message`, `recall`, `status`, …) và `payload` JSON (`origin`, `msgType`, `ts`, …). Stream chứa nội dung tin của tài khoản thử nghiệm: chỉ xem trên máy dev, không dán ra ngoài. Ở S0 chưa có gì đọc hay cắt `zalo:events` (#127).
+- **Hoàn tác**: `docker compose --profile zalo stop zalo-gateway`, `make zalo-reset`, xóa `ZALO_ACCOUNTS` khỏi `.env`. Xóa luôn sự kiện trong Redis: `make clean` (xóa **mọi** volume, cả DB dev).
+
+## Nghiệm thu của chủ dự án (tài khoản thử nghiệm)
+
+Chưa làm; điều kiện để đóng S0-10 (`docs/plan/tasks/S0.md`). Cần: tài khoản Zalo thử nghiệm của spa (Q-02) đăng nhập trên một điện thoại, và một tài khoản Zalo khác đóng vai khách. Chạy theo thứ tự; mục 9 làm cuối vì cần reset. Không trả lời Q-01 (tốc độ gửi an toàn) hay Q-07 (`uid` giữa hai tài khoản) bằng bài thử này.
+
+Theo dõi: `make zalo-logs | grep -E 'session.state|credentials_saved|child_exited|restart_scheduled'` và lệnh `XREVRANGE` ở trên.
+
+| # | Bước | Quan sát mong đợi | Kết quả |
+| --- | --- | --- | --- |
+| 1 | `make zalo-spike`, mở trang dev, nhập `make zalo-token`, quét QR | `session.state` `qr_required` → `connected`; `session.credentials_saved` | [ ] |
+| 2 | `docker compose --profile zalo restart zalo-gateway` | Về `connected`, không có `qr_required`, không cần quét | [ ] |
+| 3 | Từ tài khoản "khách" gửi: văn bản, sticker, ảnh, video, tệp, ghi âm | Mỗi tin một entry `event_type message`, `origin customer`, `msgType` theo báo cáo spike mục 2 (`webchat`, `chat.sticker`, `chat.photo`, `chat.video.msg`, `share.file`, `chat.voice`) | [ ] |
+| 4 | Trang dev: "Gửi thử" tới `uid` của khách (lấy `threadId` ở bước 3) | Trang báo "Đã gửi."; khách nhận tin; entry `origin staff` mang `externalMessageId` = khóa của lần bấm (ghép echo). Nếu thấy `other_device` thay vì `staff`: ghi lại (echo bị xả sớm, #120; lõi ghép bền ở S2) | [ ] |
+| 5 | Trả lời khách bằng app điện thoại của tài khoản thử nghiệm | Entry `origin other_device`, không bị nhầm thành `staff` | [ ] |
+| 6 | Khách thu hồi một tin đã gửi | Entry `event_type recall` có `recalledMsgId` = `externalEventId` của tin gốc | [ ] |
+| 7 | Tắt mạng 5 phút (tắt Wi-Fi máy dev, hoặc `docker compose --profile zalo stop zalo-gateway`); trong lúc đó khách gửi vài tin; bật lại (`make zalo-spike` nếu đã stop). Không tắt lâu hơn nhiều: mỗi lần nối lại thất bại có thể tính vào giới hạn 10 lần/giờ | Sau khi nối lại có lấy bù; **mọi** tin gửi trong lúc mất mạng đều có trong stream, không thiếu tin nào (trùng thì được, lõi khử trùng); `XLEN zalo:events:dead` không tăng | [ ] |
+| 8 | Gửi thử 3 tin liên tiếp từ trang dev | Các tin tới khách cách nhau ≥ 5 giây; không cố gửi tới 20 tin để thử trần (trần giờ/ngày đã có test tự động) | [ ] |
+| 9 | Mở Zalo Web bằng tài khoản thử nghiệm | `session.state` `taken_over`, `closeCode` `3000`/`3003`; không có `restart_scheduled`; `restart` container vẫn không tự đăng nhập. Khôi phục theo mục "Phiên bị chiếm" | [ ] |
+
+Ghi kết quả (ngày, phiên bản `zca-js`, tài khoản thử nghiệm dạng che, mục lỗi + dòng log có mã, không dán cookie, token hay SĐT đầy đủ) vào PR nghiệm thu hoặc bảng dưới:
+
+| Ngày | Người chạy | Mục đạt | Mục lỗi / ghi chú |
+| --- | --- | --- | --- |
+| | | | |
 
 ## Ingress: listener → `zalo:events` (`src/channel/ingest.ts`)
 

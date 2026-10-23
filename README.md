@@ -83,7 +83,7 @@ mkdir -p ~/.config/spamkt/zalo-dev && chmod 700 ~/.config/spamkt/zalo-dev
 (umask 077 && openssl rand -base64 32 > ~/.config/spamkt/zalo-dev/credentials.zalo.key)
 ```
 
-Trong `.env`: `ZALO_CREDENTIALS_KEY_HOST_FILE=/Users/<bạn>/.config/spamkt/zalo-dev/credentials.zalo.key` (đường dẫn tuyệt đối, ngoài repo, `.env` không mở rộng `~`). Profile Compose `zalo` (thêm ở PR nối gateway của S0-10; trước đó chưa có gì đọc biến này) gắn file này riêng cho `zalo-gateway` dưới dạng secret `/run/secrets/zalo_credentials_key` (biến `ZALO_CREDENTIALS_KEY_FILE`). File khóa phải là base64 chuẩn của đúng 32 byte, mode 0600 (hoặc 0400): không có quyền gì cho nhóm hay người khác, kể cả 0640. Đổi hoặc mất khóa: phiên đã lưu không mở được nữa, quét QR lại (`make zalo-reset` xóa phiên cũ).
+Trong `.env`: `ZALO_CREDENTIALS_KEY_HOST_FILE=/Users/<bạn>/.config/spamkt/zalo-dev/credentials.zalo.key` (đường dẫn tuyệt đối, ngoài repo, `.env` không mở rộng `~`). Profile Compose `zalo` (`make zalo-spike`) gắn file này chỉ đọc, riêng cho `zalo-gateway`, dưới dạng secret `/run/secrets/zalo_credentials_key` (biến `ZALO_CREDENTIALS_KEY_FILE`). File khóa phải là base64 chuẩn của đúng 32 byte, mode 0600 (hoặc 0400): không có quyền gì cho nhóm hay người khác, kể cả 0640. Trên Linux, chủ file phải là uid 1000 (user `node` trong container). Cách chạy gateway, trang dev và nghiệm thu: [`apps/zalo-gateway/README.md`](apps/zalo-gateway/README.md). Đổi hoặc mất khóa: phiên đã lưu không mở được nữa, quét QR lại (`make zalo-reset` xóa phiên cũ).
 
 ## Kiểm tra push
 
