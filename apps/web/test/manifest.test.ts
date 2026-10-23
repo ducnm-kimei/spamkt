@@ -5,8 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import manifest from '../app/manifest';
-import { readTokenCss, tokenHex } from '../lib/brand-tokens.mjs';
-import { ICON_SIZES, iconScanlines, offlineHtml } from '../tooling/generate-pwa-assets.mjs';
+import { readTokenCss, tokenHex } from '../tooling/brand-tokens.mjs';
+import {
+  ICON_SIZES,
+  brandColorsModule,
+  iconScanlines,
+  offlineHtml,
+} from '../tooling/generate-pwa-assets.mjs';
 import { metadata, viewport } from '../app/layout';
 import messages from '../messages/vi.json';
 
@@ -73,6 +78,38 @@ describe('tokenHex', () => {
     );
     expect(() => tokenHex(css.replace(darkBlock, ''), 'brand', 'dark')).toThrow(/brand \(dark\)/);
     expect(() => tokenHex(css, 'no-such-token', 'light')).toThrow(/not found/);
+  });
+
+  it('ignores comments and accepts @theme modifiers', () => {
+    const light = tokenHex(css, 'brand', 'light');
+    const decl = /--color-brand\s*:[^;]*;/.exec(lightBlock)?.[0] ?? '';
+    const darkDecl = /--color-brand\s*:[^;]*;/.exec(darkRoot)?.[0] ?? '';
+    expect(darkDecl).not.toBe(decl);
+    // Stray braces and a commented-out (dark) declaration ahead of the real one change nothing.
+    const commented = lightBlock
+      .replace('{', `{ /* } ${darkDecl} */`)
+      .replace(decl, `/* { */ ${decl}`);
+    expect(tokenHex(css.replace(lightBlock, commented), 'brand', 'light')).toBe(light);
+    expect(tokenHex(css.replace('@theme {', '@theme inline {'), 'brand', 'light')).toBe(light);
+    expect(tokenHex(css.replace('@theme {', '@theme static {'), 'brand', 'light')).toBe(light);
+  });
+
+  it('fails loudly on OKLCH forms the converter does not support', () => {
+    const decl = /--color-brand\s*:[^;]*;/.exec(lightBlock)?.[0] ?? '';
+    const value = /:\s*([^;]*);/.exec(decl)?.[1] ?? '';
+    // Lightness as a 0–1 number and a hue in deg are the same colour.
+    const asNumber = value.replace(/([\d.]+)%/, (_, l: string) => String(Number(l) / 100));
+    const withDeg = value.replace(/\)$/, 'deg)');
+    for (const same of [asNumber, withDeg]) {
+      expect(tokenHex(css.replace(decl, `--color-brand: ${same};`), 'brand', 'light')).toBe(
+        tokenHex(css, 'brand', 'light'),
+      );
+    }
+    for (const bad of [value.replace(/\)$/, ' / 50%)'), value.replace(/[\d.]+\)$/, 'none)')]) {
+      expect(() => tokenHex(css.replace(decl, `--color-brand: ${bad};`), 'brand', 'light')).toThrow(
+        /not supported/,
+      );
+    }
   });
 });
 
@@ -194,6 +231,12 @@ describe('generated PWA assets (tooling/generate-pwa-assets.mjs)', () => {
       expect(png.scanlines.equals(iconScanlines(size, css))).toBe(true);
     },
   );
+
+  it('commits lib/generated/brand-colors.ts exactly as generated from the tokens', () => {
+    // On failure, rerun `npm run gen:pwa -w apps/web` and commit lib/generated/brand-colors.ts.
+    const committed = fileURLToPath(new URL('../lib/generated/brand-colors.ts', import.meta.url));
+    expect(readFileSync(committed, 'utf8')).toBe(brandColorsModule(css));
+  });
 
   it('commits offline.html exactly as generated from messages/vi.json', () => {
     // On failure, rerun `npm run gen:pwa -w apps/web` and commit public/offline.html.

@@ -52,9 +52,6 @@ ENV NODE_ENV=production \
 COPY --from=build /app/apps/web/.next/standalone ./
 COPY --from=build /app/apps/web/.next/static ./apps/web/.next/static
 COPY --from=build /app/apps/web/public ./apps/web/public
-# lib/brand-tokens.mjs reads the theme colours from app/globals.css at its source path whenever the
-# root layout renders at runtime (theme-color meta); file tracing does not pick a stylesheet up.
-COPY --from=build /app/apps/web/app/globals.css ./apps/web/app/globals.css
 RUN mkdir -p apps/web/.next/cache && chown node:node apps/web/.next/cache
 USER node
 WORKDIR /app/apps/web

@@ -46,6 +46,19 @@ function run(args: string[], cwd = WEB_ROOT) {
 }
 
 describe('findRawColors: raw colours are reported', () => {
+  it('skips only the generated brand-colors module, not its neighbours', () => {
+    const hex = "export const c = '#a53c75';";
+    const { hits } = scan({
+      'lib/generated/brand-colors.ts': hex,
+      'lib/generated/other.ts': hex,
+      'lib/brand-colors.ts': hex,
+    });
+    expect(hits).toEqual([
+      'lib/brand-colors.ts:1:19 #a53c75',
+      'lib/generated/other.ts:1:19 #a53c75',
+    ]);
+  });
+
   it('reports every hex length and case, with file:line:col', () => {
     const { hits } = scan({
       'app/page.tsx': [

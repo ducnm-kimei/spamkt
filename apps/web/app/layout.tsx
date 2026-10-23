@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import messages from '../messages/vi.json';
 import './globals.css';
-import { readTokenCss, tokenHex } from '../lib/brand-tokens.mjs';
+import { brandColors } from '../lib/generated/brand-colors';
 
 // app/manifest.ts is linked automatically. iOS reads the home-screen name and icon from these
 // tags, not from the manifest, and only an installed (standalone) PWA may receive Web Push there.
@@ -21,12 +21,11 @@ export const metadata: Metadata = {
 };
 
 // Browser chrome colour per scheme, from the same brand token as the manifest's theme_color (the
-// manifest itself can only carry the light value).
-const tokenCss = readTokenCss();
+// manifest itself can only carry the light value). Generated hex, so nothing is read at runtime.
 export const viewport: Viewport = {
   themeColor: [
-    { media: '(prefers-color-scheme: light)', color: tokenHex(tokenCss, 'brand', 'light') },
-    { media: '(prefers-color-scheme: dark)', color: tokenHex(tokenCss, 'brand', 'dark') },
+    { media: '(prefers-color-scheme: light)', color: brandColors.light.brand },
+    { media: '(prefers-color-scheme: dark)', color: brandColors.dark.brand },
   ],
 };
 

@@ -1,21 +1,20 @@
 // Colour tokens of app/globals.css as sRGB, for the places that cannot use CSS variables: the web
-// manifest, <meta name="theme-color"> and the generated PWA icons (tooling/generate-pwa-assets.mjs).
-// Plain JavaScript so the Node generator and the Next app share it without a build step.
+// manifest, <meta name="theme-color"> and the PWA icons. Used only at generation time by
+// tooling/generate-pwa-assets.mjs, which commits the results (lib/generated/brand-colors.ts, icons);
+// the app never reads or parses the stylesheet at runtime.
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-// Resolved from this module, not the working directory. A `new URL(..., import.meta.url)` would make
-// Turbopack bundle the stylesheet as CSS; this path is read as text (the runtime image copies the file).
-const TOKEN_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'app', 'globals.css');
+import { TOKEN_FILE } from './check-tokens.mjs';
 
 /** The theme file as text: the only place colour values are written (make web-check). */
 export function readTokenCss() {
-  return readFileSync(TOKEN_FILE, 'utf8');
+  return readFileSync(join(fileURLToPath(new URL('..', import.meta.url)), TOKEN_FILE), 'utf8');
 }
 
 /**
- * Body of the first `<opener> { ... }` block in `css` (balanced braces), or undefined.
+ * Body of the first `<opener> { ... }` block in `css` (balanced braces), or undefined. Expects
+ * comment-free CSS.
  * @param {string} css
  * @param {RegExp} opener
  * @returns {string | undefined}
@@ -32,39 +31,52 @@ function cssBlock(css, opener) {
   return undefined;
 }
 
-// Light values live in Tailwind's `@theme` block, dark overrides in `:root` inside the dark media
-// query. Each scheme is read from its own block, so the order of blocks in the file does not matter.
+// Light values live in Tailwind's `@theme` block (with or without a modifier such as `inline` or
+// `static`), dark overrides in `:root` inside the dark media query. Each scheme is read from its own
+// block, so the order of blocks in the file does not matter.
 /** @type {Record<'light' | 'dark', (css: string) => string | undefined>} */
 const SCHEME_BLOCKS = {
-  light: (css) => cssBlock(css, /@theme\s*\{/),
+  light: (css) => cssBlock(css, /@theme(?:\s+[\w-]+)*\s*\{/),
   dark: (css) => {
     const media = cssBlock(css, /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{/);
     return media === undefined ? undefined : cssBlock(media, /:root\s*\{/);
   },
 };
 
+// The OKLCH forms this converter understands: lightness as a percentage or a 0–1 number, a plain
+// chroma and a hue with an optional `deg`. Anything else (alpha, `none`, percentage chroma, other
+// colour functions) fails generation with a message instead of producing a wrong colour.
+const OKLCH = /^oklch\(\s*([\d.]+)(%?)\s+([\d.]+)\s+([\d.]+)(?:deg)?\s*\)$/;
+
 /**
  * Returns the OKLCH token `--color-<name>` of the given scheme as sRGB bytes. Throws when the token
- * is not in the block of its scheme.
+ * is not in the block of its scheme or has a form the converter does not support.
  * @param {string} css
  * @param {string} name
  * @param {'light' | 'dark'} scheme
  * @returns {[number, number, number]}
  */
 export function tokenRgb(css, name, scheme) {
-  const block = SCHEME_BLOCKS[scheme](css) ?? '';
-  const match = new RegExp(
-    String.raw`--color-${name}\s*:\s*oklch\(\s*([\d.]+)%\s+([\d.]+)\s+([\d.]+)\s*\)`,
-  ).exec(block);
-  if (!match) throw new Error(`Colour token --color-${name} (${scheme}) not found in globals.css`);
-  const [lightness, chroma, hue] = match.slice(1, 4).map(Number);
-  return oklchToSrgb(Number(lightness) / 100, Number(chroma), Number(hue));
+  // Comments could hold braces or a commented-out declaration; neither may affect the result.
+  const block = SCHEME_BLOCKS[scheme](css.replace(/\/\*[\s\S]*?\*\//g, '')) ?? '';
+  const declared = new RegExp(String.raw`--color-${name}\s*:\s*([^;}]+)`).exec(block)?.[1]?.trim();
+  if (declared === undefined) {
+    throw new Error(`Colour token --color-${name} (${scheme}) not found in ${TOKEN_FILE}`);
+  }
+  const match = OKLCH.exec(declared);
+  if (!match) {
+    throw new Error(
+      `Colour token --color-${name} (${scheme}) = "${declared}" is not supported by ` +
+        'tooling/brand-tokens.mjs: write it as oklch(L% C H) without alpha or none, or extend the parser',
+    );
+  }
+  const [lightness = NaN, chroma = NaN, hue = NaN] = [match[1], match[3], match[4]].map(Number);
+  return oklchToSrgb(match[2] ? lightness / 100 : lightness, chroma, hue);
 }
 
 /**
  * The token as sRGB hex. Manifest and theme-color values are parsed by browsers and the Android
- * WebAPK minting service, which do not all understand OKLCH, while make web-check forbids writing a
- * raw colour anywhere but the token file. Converting here keeps the token file the only source.
+ * WebAPK minting service, which do not all understand OKLCH.
  * @param {string} css
  * @param {string} name
  * @param {'light' | 'dark'} scheme

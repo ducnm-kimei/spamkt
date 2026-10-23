@@ -1,15 +1,14 @@
 import type { MetadataRoute } from 'next';
-import { readTokenCss, tokenHex } from '../lib/brand-tokens.mjs';
+import { brandColors } from '../lib/generated/brand-colors';
 import messages from '../messages/vi.json';
 
 // Web App Manifest, served at /manifest.webmanifest and linked by Next from every page. Installing
 // the PWA ("Thêm vào Màn hình chính") is what lets iOS 16.4+ receive Web Push at all
-// (docs/research/web-push-wsm/REPORT.md §12), so scope and start_url stay at the root: one install
-// covers every screen of the tenant host it was added from. Prerendered at build time. Colours
-// come from the theme tokens (lib/brand-tokens.mjs), the same ones the icons are painted with.
+// (docs/research/web-push-wsm/REPORT.md §1, gate G1), so scope and start_url stay at the root: one
+// install covers every screen of the tenant host it was added from. Prerendered at build time.
+// Colours are the theme tokens as sRGB hex, generated with the icons (npm run gen:pwa -w apps/web).
 
 export default function manifest(): MetadataRoute.Manifest {
-  const css = readTokenCss();
   const t = messages.meta;
   return {
     id: '/',
@@ -23,8 +22,8 @@ export default function manifest(): MetadataRoute.Manifest {
     display: 'standalone',
     // A manifest field holds one value and has no media queries, so it carries the light scheme.
     // Dark mode gets its own media-specific <meta name="theme-color"> from layout.tsx (viewport).
-    theme_color: tokenHex(css, 'brand', 'light'),
-    background_color: tokenHex(css, 'surface', 'light'),
+    theme_color: brandColors.light.brand,
+    background_color: brandColors.light.surface,
     icons: [
       { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
       { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
