@@ -1,9 +1,8 @@
-// Web Push payload builder (CLAUDE.md invariant 7; WSM REPORT §2 lessons 5 and 6). Pure: the
-// caller states privacy explicitly. With privacy on, the payload has no sender and no message text
-// at all (not merely hidden by the service worker): the push service and the lock screen only ever
-// see the generic copy. A payload never carries a URL; the service worker builds the click target
-// itself from `kind` and the UUID `id`. Tenant privacy settings and real conversations are S3 work.
+// Web Push payload builder (CLAUDE.md invariant 7; WSM REPORT §2.5, §2.6). Pure; privacy is explicit:
+// on, the payload has no sender or text at all (push service and lock screen see generic copy). No
+// URL ever: the worker builds the click target from `kind` and the UUID `id`. Tenant settings: S3.
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 
 /** Notification kinds the service worker accepts (a whitelist on both sides). */
 export const PUSH_KINDS = ['diagnostic'] as const;
@@ -28,24 +27,19 @@ export interface PushPayloadInput {
   readonly preview?: { readonly sender?: unknown; readonly text?: unknown };
 }
 
-export interface PushPayload {
-  readonly v: typeof PUSH_PAYLOAD_VERSION;
-  readonly kind: PushKind;
-  readonly id: string;
-  readonly title: string;
-  readonly body: string;
-}
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const uuid = z.uuid(); // the rule every other id check (and the service worker) uses
 
 /**
- * WSM's safeText: strings only, control characters and whitespace runs collapsed to one space,
+ * WSM's safeText: strings only, format characters (bidi overrides, zero-width, BOM: \p{Cf}) removed,
+ * control characters and whitespace runs collapsed to one space,
  * trimmed, cut to `max` characters (code points, so no split surrogate pair); else the fallback.
  */
 export function safeText(value: unknown, max: number, fallback: string): string {
   if (typeof value !== 'string') return fallback;
-  // eslint-disable-next-line no-control-regex -- removing control characters is the point
-  const text = value.replace(/[\s\u0000-\u001f\u007f-\u009f\u2028\u2029]+/gu, ' ').trim();
+  const text = value
+    .replace(/\p{Cf}+/gu, '')
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .trim();
   if (text === '') return fallback;
   const chars = Array.from(text);
   if (chars.length <= max) return text;
@@ -53,8 +47,11 @@ export function safeText(value: unknown, max: number, fallback: string): string 
   return `${cut.trimEnd()}…`;
 }
 
-export function buildPushPayload(input: PushPayloadInput): PushPayload {
-  if (!(PUSH_KINDS as readonly string[]).includes(input.kind) || !UUID.test(input.id)) {
+export function buildPushPayload(input: PushPayloadInput) {
+  if (
+    !(PUSH_KINDS as readonly string[]).includes(input.kind) ||
+    !uuid.safeParse(input.id).success
+  ) {
     throw new TypeError('invalid push payload input'); // fixed text: never echoes the input
   }
   const base = { v: PUSH_PAYLOAD_VERSION, kind: input.kind, id: input.id.toLowerCase() } as const;

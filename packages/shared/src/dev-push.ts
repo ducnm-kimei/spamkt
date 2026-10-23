@@ -1,53 +1,85 @@
-// Development-only push check contracts (S0-11): POST /api/dev/push/subscribe registers one browser
-// subscription and returns an opaque handle; POST /api/dev/push/test sends one fixed synthetic
-// notification to the registration that handle selects. Nothing here names a user, tenant,
-// recipient, URL or message text: these diagnostics can never target or broadcast to anyone else.
-// Real push (S3) gets its own authenticated, permission-filtered contracts; never reuse these.
+// Development-only push check contracts (S0-11): subscribe registers one browser subscription and
+// returns an opaque handle; test sends one fixed synthetic notification to the registration that
+// handle selects. No user, tenant, recipient, URL or text can be named: nothing can be targeted or
+// broadcast. Real push (S3) gets its own authenticated, permission-filtered contracts.
 import { z } from 'zod';
 
 /** Longest accepted endpoint. Real ones (FCM, Apple, Mozilla, WNS) stay well under 1 KiB. */
 export const DEV_PUSH_ENDPOINT_MAX = 2048;
 
-// Hosts of the browser push services (Chrome/Edge-Android/Samsung: FCM; Safari/iOS: Apple;
-// Firefox: Mozilla; Edge desktop: WNS). The API POSTs to the endpoint, so any other host is refused
-// rather than letting a request make the API call an arbitrary server.
-const PUSH_SERVICE_HOSTS = ['fcm.googleapis.com', 'android.googleapis.com', 'web.push.apple.com'];
-const PUSH_SERVICE_SUFFIXES = [
-  '.push.apple.com',
-  '.push.services.mozilla.com',
-  '.notify.windows.com',
-];
+// Browser push services (FCM: Chrome, Android, Samsung; Apple; Mozilla; WNS: Edge desktop). The
+// API POSTs to the endpoint, so any other host is refused (no request makes it call a server).
+const PUSH_HOSTS = ['fcm.googleapis.com', 'android.googleapis.com', 'web.push.apple.com'];
+const PUSH_SUFFIXES = ['.push.apple.com', '.push.services.mozilla.com', '.notify.windows.com'];
+/** Lower-case DNS labels, no trailing dot. */
+const DNS_HOST =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+/** Where WHATWG URL and Node's legacy url.parse (web-push sends with it) split hosts differently. */
+const AMBIGUOUS = /[\s;{}\\|^`<>]/;
 
-/** True for an `https:` URL on a known push service host, default port, without credentials. */
+/**
+ * An `https:` URL on a push service host, in canonical form: the string equals its WHATWG
+ * serialisation and its authority is the bare DNS host (no port, credentials or ambiguous
+ * character), so every URL parser, web-push's included, connects to the host checked here.
+ */
 export function isPushServiceEndpoint(value: string): boolean {
+  if (value.length > DEV_PUSH_ENDPOINT_MAX || !value.startsWith('https://')) return false;
   let url: URL;
   try {
     url = new URL(value);
   } catch {
     return false;
   }
-  if (url.protocol !== 'https:' || url.port !== '' || url.username !== '' || url.password !== '') {
-    return false;
-  }
+  const authority = value.slice('https://'.length).split(/[/?#]/, 1)[0] ?? '';
   const host = url.hostname;
+  if (url.href !== value || AMBIGUOUS.test(authority) || authority !== host) return false;
   return (
-    PUSH_SERVICE_HOSTS.includes(host) || PUSH_SERVICE_SUFFIXES.some((end) => host.endsWith(end))
+    DNS_HOST.test(host) &&
+    (PUSH_HOSTS.includes(host) || PUSH_SUFFIXES.some((end) => host.endsWith(end)))
   );
 }
 
-/** base64url of `bytes` bytes, unpadded as browsers send it (padding tolerated). */
-const base64Url = (chars: number, pad: number) =>
-  z.string().regex(new RegExp(`^[A-Za-z0-9_-]{${chars}}={0,${pad}}$`));
+const BASE64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+/** Canonical base64url (unpadded or exactly padded, unused bits zero) as bytes; else undefined.
+ * No Buffer: apps/web uses this file too. */
+export function decodeBase64Url(text: string): Uint8Array | undefined {
+  const body = text.replace(/={1,2}$/, '');
+  if (body !== text && text.length % 4 !== 0) return undefined;
+  if (!/^[A-Za-z0-9_-]*$/.test(body) || body.length % 4 === 1) return undefined;
+  const bytes = new Uint8Array(Math.floor((body.length * 6) / 8));
+  let acc = 0;
+  let bits = 0;
+  let i = 0;
+  for (const ch of body) {
+    acc = (acc << 6) | BASE64URL.indexOf(ch);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes[i++] = (acc >> bits) & 0xff;
+    }
+    acc &= (1 << bits) - 1;
+  }
+  return acc === 0 ? bytes : undefined;
+}
+
+/** An uncompressed P-256 public point: 65 bytes, 0x04 first. */
+function isP256Point(value: string): boolean {
+  const bytes = decodeBase64Url(value);
+  return bytes?.length === 65 && bytes[0] === 0x04;
+}
 
 /** PushSubscription.toJSON() as browsers send it; every other field is refused. */
 export const devPushSubscriptionSchema = z.strictObject({
-  endpoint: z.string().max(DEV_PUSH_ENDPOINT_MAX).refine(isPushServiceEndpoint),
+  endpoint: z.string().refine(isPushServiceEndpoint),
   expirationTime: z.number().nonnegative().nullable().optional(),
   keys: z.strictObject({
-    /** Uncompressed P-256 public key: 65 bytes. */
-    p256dh: base64Url(87, 1),
+    p256dh: z.string().max(100).refine(isP256Point),
     /** Authentication secret: 16 bytes. */
-    auth: base64Url(22, 2),
+    auth: z
+      .string()
+      .max(30)
+      .refine((v) => decodeBase64Url(v)?.length === 16),
   }),
 });
 export type DevPushSubscription = z.infer<typeof devPushSubscriptionSchema>;
@@ -65,7 +97,7 @@ export const devPushSubscribeResponseSchema = z.strictObject({
   /** When the registration is forgotten (also lost on any API restart): register again. */
   expiresAt: z.iso.datetime(),
   /** The VAPID public key the subscription must have been created with (applicationServerKey). */
-  vapidPublicKey: base64Url(87, 0),
+  vapidPublicKey: z.string().length(87).refine(isP256Point), // unpadded
 });
 export type DevPushSubscribeResponse = z.infer<typeof devPushSubscribeResponseSchema>;
 
@@ -85,7 +117,11 @@ export const DEV_PUSH_ERROR_CODES = {
   REGISTRATION_NOT_FOUND: 'PUSH_REGISTRATION_NOT_FOUND',
   /** The push service reported the subscription gone (404/410); it was removed: 410. */
   SUBSCRIPTION_EXPIRED: 'PUSH_SUBSCRIPTION_EXPIRED',
-  /** A test was sent to this handle moments ago: 429 with Retry-After. */
+  /** 401/403: the subscription was made with another VAPID key; removed, subscribe again: 409. */
+  VAPID_MISMATCH: 'PUSH_VAPID_MISMATCH',
+  /** subscribe() got a subscription the contract refuses (direct callers): 400. */
+  INVALID_SUBSCRIPTION: 'PUSH_SUBSCRIPTION_INVALID',
+  /** A test was sent to this endpoint moments ago (any handle): 429 with Retry-After. */
   TEST_COOLDOWN: 'PUSH_TEST_COOLDOWN',
   /** The push service refused or did not answer; the registration is kept: 502. */
   DELIVERY_FAILED: 'PUSH_DELIVERY_FAILED',

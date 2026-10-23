@@ -1,10 +1,17 @@
 // Development push check service and payload builder (S0-11b). Every send goes to a mocked
 // transport or a mocked web-push module: no test contacts Apple, FCM, Mozilla or any other service.
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { parse as legacyParse } from 'node:url';
+import type { Request, Response } from 'express';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
-import { DEV_PUSH_ERROR_CODES, type DevPushSubscription } from '@spamkt/shared';
+import { createLogger } from '@spamkt/logger';
+import {
+  DEV_PUSH_ERROR_CODES,
+  type DevPushSubscription,
+  isPushServiceEndpoint,
+} from '@spamkt/shared';
 import type { ApiPushConfig } from '../src/platform/config/config.module.js';
-import { AppException } from '../src/platform/errors/problem.filter.js';
+import { AppException, sendProblem } from '../src/platform/errors/problem.filter.js';
 import {
   DEV_PUSH_REGISTRATION_TTL_MS,
   DEV_PUSH_TEST_COOLDOWN_MS,
@@ -34,7 +41,7 @@ const ID = '0192f0c4-7a3b-7c2d-8e9f-0123456789ab';
 const sub = (n: number): DevPushSubscription => ({
   endpoint: `https://fcm.googleapis.com/fcm/send/device-${n}`,
   expirationTime: null,
-  keys: { p256dh: `B${String(n).padStart(86, 'K')}`, auth: 'A'.repeat(22) },
+  keys: { p256dh: `B${String(n).padStart(85, 'K')}A`, auth: 'A'.repeat(22) },
 });
 const failure = (statusCode?: number) =>
   Object.assign(new Error(`provider body for ${sub(1).endpoint}`), { statusCode, body: 'secret' });
@@ -53,8 +60,23 @@ async function rejection(promise: Promise<unknown>) {
   );
   expect(error).toBeInstanceOf(AppException);
   const app = error as AppException;
-  return { status: app.getStatus(), code: app.code, retryAfter: app.retry.retryAfter };
+  const { retryAfter, quiet } = app.retry;
+  return { status: app.getStatus(), code: app.code, retryAfter, quiet };
 }
+
+/** The log lines sendProblem writes for `error` (fake request and response). */
+function problemLogLines(error: unknown): string[] {
+  const res = { headersSent: false } as Record<string, unknown>;
+  for (const name of ['set', 'status', 'type', 'send']) res[name] = () => res;
+  const lines: string[] = [];
+  const logger = createLogger('info', { write: (line: string) => void lines.push(line) });
+  sendProblem(error, { originalUrl: '/x' } as Request, res as unknown as Response, logger);
+  return lines;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 beforeEach(() => {
   clock = 1_000_000;
@@ -73,10 +95,41 @@ describe('DevPushService', () => {
   it('answers PUSH_NOT_CONFIGURED without VAPID configuration', async () => {
     const svc = service({ push: undefined });
     expect(() => svc.subscribe(sub(1))).toThrow(AppException);
-    expect(await rejection(svc.test('h'.repeat(43)))).toMatchObject({
+    const error = await svc.test('h'.repeat(43)).catch((e: unknown) => e);
+    expect(await rejection(Promise.reject(error))).toMatchObject({
       status: 503,
       code: DEV_PUSH_ERROR_CODES.NOT_CONFIGURED,
+      quiet: true,
     });
+    expect(problemLogLines(error)).toEqual([]); // expected: no `request failed` error line
+    expect(problemLogLines(new Error('x'))).toHaveLength(1); // the helper does see logged errors
+  });
+
+  it('subscribe() enforces the contract itself; the transport, the endpoint allowlist', async () => {
+    const svc = service();
+    const bad = [
+      { ...sub(1), endpoint: 'https://127.0.0.1;.push.apple.com/x' },
+      { ...sub(1), endpoint: 'http://169.254.169.254/latest' },
+      { ...sub(1), keys: { p256dh: `C${sub(1).keys.p256dh.slice(1)}`, auth: 'A'.repeat(22) } },
+      { ...sub(1), extra: 'x' },
+    ];
+    for (const subscription of bad) {
+      let error: unknown;
+      try {
+        svc.subscribe(subscription as DevPushSubscription);
+      } catch (e) {
+        error = e;
+      }
+      expect(error).toBeInstanceOf(AppException);
+      expect((error as AppException).getStatus()).toBe(400);
+      expect((error as AppException).code).toBe(DEV_PUSH_ERROR_CODES.INVALID_SUBSCRIPTION);
+    }
+    expect(svc.size).toBe(0);
+    const vapidDetails = { subject: '', publicKey: '', privateKey: '' };
+    await expect(
+      webPushTransport(bad[0]!, '{}', { TTL: 300, timeout: 1, vapidDetails }),
+    ).rejects.toThrow('endpoint refused');
+    expect(webpush.sendNotification).not.toHaveBeenCalled();
   });
 
   it('sends the diagnostic payload to the one registration a handle selects, TTL 300', async () => {
@@ -85,7 +138,9 @@ describe('DevPushService', () => {
     svc.subscribe(sub(2));
     expect(first.handle).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(first.vapidPublicKey).toBe(CONFIG.publicKey);
-    expect(first.expiresAt).toBe(new Date(clock + DEV_PUSH_REGISTRATION_TTL_MS).toISOString());
+    const expiresIn = Date.parse(first.expiresAt) - Date.now();
+    expect(expiresIn).toBeGreaterThan(DEV_PUSH_REGISTRATION_TTL_MS - 5_000);
+    expect(expiresIn).toBeLessThanOrEqual(DEV_PUSH_REGISTRATION_TTL_MS);
 
     await expect(svc.test(first.handle)).resolves.toEqual({ status: 'accepted' });
     expect(transport).toHaveBeenCalledTimes(1);
@@ -154,8 +209,9 @@ describe('DevPushService', () => {
     await expect(svc.test(kept.handle)).resolves.toEqual({ status: 'accepted' });
   });
 
-  it('keeps a newer registration of the same endpoint made while a 410 send was pending', async () => {
+  it('a 410 also removes a newer registration of the endpoint made during the send', async () => {
     const svc = service();
+    const other = svc.subscribe(sub(2));
     const old = svc.subscribe(sub(1));
     let renewed = '';
     transport.mockImplementationOnce(() => {
@@ -163,10 +219,26 @@ describe('DevPushService', () => {
       return Promise.reject(failure(410));
     });
     expect((await rejection(svc.test(old.handle))).status).toBe(410);
-    await expect(svc.test(renewed)).resolves.toEqual({ status: 'accepted' });
+    expect((await rejection(svc.test(renewed))).status).toBe(404);
+    expect(svc.size).toBe(1);
+    await expect(svc.test(other.handle)).resolves.toEqual({ status: 'accepted' });
   });
 
-  it.each([429, 500, 503, 400, 403, undefined])(
+  it.each([401, 403])('a %i (VAPID key mismatch) removes the registration', async (statusCode) => {
+    const svc = service();
+    const { handle } = svc.subscribe(sub(1));
+    const kept = svc.subscribe(sub(2));
+    transport.mockRejectedValueOnce(failure(statusCode));
+    expect(await rejection(svc.test(handle))).toMatchObject({
+      status: 409,
+      code: DEV_PUSH_ERROR_CODES.VAPID_MISMATCH,
+    });
+    clock += DEV_PUSH_TEST_COOLDOWN_MS;
+    expect((await rejection(svc.test(handle))).status).toBe(404);
+    await expect(svc.test(kept.handle)).resolves.toEqual({ status: 'accepted' });
+  });
+
+  it.each([429, 500, 503, 400, 413, undefined])(
     'keeps the registration on a %s failure and exposes nothing of it',
     async (statusCode) => {
       const svc = service();
@@ -176,6 +248,8 @@ describe('DevPushService', () => {
       expect(error).toBeInstanceOf(AppException);
       expect((error as AppException).getStatus()).toBe(502);
       expect((error as AppException).code).toBe(DEV_PUSH_ERROR_CODES.DELIVERY_FAILED);
+      expect((error as AppException).retry.quiet).toBe(true);
+      expect(problemLogLines(error)).toEqual([]);
       const exposed = JSON.stringify([error, (error as AppException).getResponse(), String(error)]);
       for (const secret of ['fcm.googleapis', 'device-1', 'secret', 'provider', PRIVATE_KEY]) {
         expect(exposed).not.toContain(secret);
@@ -200,6 +274,60 @@ describe('DevPushService', () => {
     clock += DEV_PUSH_TEST_COOLDOWN_MS;
     await svc.test(handle);
     expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('the cooldown follows the endpoint: subscribing it again does not reset it', async () => {
+    const svc = service();
+    await svc.test(svc.subscribe(sub(1)).handle);
+    const again = svc.subscribe(sub(1)).handle;
+    expect(await rejection(svc.test(again))).toMatchObject({ status: 429, retryAfter: 5 });
+    await expect(svc.test(svc.subscribe(sub(2)).handle)).resolves.toEqual({ status: 'accepted' });
+    clock += DEV_PUSH_TEST_COOLDOWN_MS;
+    await expect(svc.test(again)).resolves.toEqual({ status: 'accepted' });
+  });
+
+  it('uses a monotonic clock: a wall-clock step changes neither cooldown nor lifetime', async () => {
+    const svc = new DevPushService({ nodeEnv: 'development', push: CONFIG, transport });
+    const { handle } = svc.subscribe(sub(1));
+    await svc.test(handle);
+    const wall = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(wall - 3_600_000);
+    const { retryAfter } = await rejection(svc.test(handle));
+    expect(retryAfter).toBeGreaterThanOrEqual(1);
+    expect(retryAfter).toBeLessThanOrEqual(5);
+    vi.spyOn(Date, 'now').mockReturnValue(wall + 2 * DEV_PUSH_REGISTRATION_TTL_MS);
+    expect(svc.size).toBe(1);
+  });
+
+  it("the allowlist and web-push's legacy url.parse agree on every accepted host", () => {
+    const accepted = [
+      'https://fcm.googleapis.com/fcm/send/abc:def',
+      'https://web.push.apple.com/QGx1',
+      'https://updates.push.services.mozilla.com/wpush/v2/gAAA',
+      'https://wns2-par02p.notify.windows.com/w/?token=BQYAAA',
+    ];
+    for (const endpoint of accepted) {
+      expect(isPushServiceEndpoint(endpoint)).toBe(true);
+      expect(legacyParse(endpoint).hostname).toBe(new URL(endpoint).hostname);
+    }
+    // Hosts on which the two parsers disagree (web-push would connect to `127.0.0.1`, `redis`...).
+    const differentials = ['127.0.0.1;', 'redis{', 'redis}', 'redis|', 'redis^', 'redis`']
+      .concat(['redis<x>', 'redis '])
+      .map((prefix) => `https://${prefix}.push.apple.com/x`);
+    for (const endpoint of differentials) {
+      let whatwg: string | undefined;
+      try {
+        whatwg = new URL(endpoint).hostname;
+      } catch {
+        whatwg = undefined;
+      }
+      expect(whatwg === undefined || legacyParse(endpoint).hostname !== whatwg).toBe(true);
+      expect(isPushServiceEndpoint(endpoint)).toBe(false);
+    }
+    // Both parsers agree on these, but the raw string is not canonical (tab stripped, `\` as `/`).
+    for (const endpoint of ['https://redis\t.push.apple.com/x', 'https://x\\.push.apple.com/']) {
+      expect(isPushServiceEndpoint(endpoint)).toBe(false);
+    }
   });
 
   it('the default transport is web-push (mocked here), with the given options', async () => {
@@ -264,6 +392,8 @@ describe('safeText', () => {
     ['', 'fallback'],
     [' \n\t\u0000 ', 'fallback'],
     ['  Xin \n\n chào\u0007\tbạn  ', 'Xin chào bạn'],
+    ['\u202eabc\u202c Lan\u200b\u2066x\u2069\ufeff', 'abc Lanx'],
+    ['\u200b\u200f\u00ad\ufeff', 'fallback'],
   ])('%j → %j', (value, expected) => {
     expect(safeText(value, 20, 'fallback')).toBe(expected);
   });
