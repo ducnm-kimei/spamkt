@@ -10,6 +10,7 @@ import { createGatewayLogger } from '../logger.js';
 import { CredentialStoreError } from '../session/credentials.js';
 import { MAX_QUOTA_SKEW_MS, type SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
+import { QuotaStoreError } from './quota-store.js';
 import {
   HEALTHY_RUN_MS,
   IPC_SETTLE_MS,
@@ -17,6 +18,7 @@ import {
   RESTART_BASE_MS,
   RESTART_MAX_MS,
   type SessionChild,
+  STOP_FLUSH_MS,
   STOP_KILL_MS,
   Supervisor,
   type SupervisorDeps,
@@ -522,8 +524,8 @@ describe('Supervisor', () => {
     });
   });
 
-  it('retries a failed marker write with backoff, never relaunching meanwhile; stop() waits', async () => {
-    const io = () => Object.assign(new Error('x'), { code: 'QUOTA_STATE_IO' });
+  it('retries a retryable marker failure; stop() wakes it for one final attempt', async () => {
+    const io = () => new QuotaStoreError('QUOTA_STATE_IO');
     s.quota.markTerminal.mockRejectedValueOnce(io()).mockRejectedValueOnce(io());
     const { a, b } = await started(s);
     a.exit(CHILD_EXIT.terminal);
@@ -533,17 +535,110 @@ describe('Supervisor', () => {
     s.supervisor.start();
     await flush();
     expect(s.childOf(A.channelAccountId)).toEqual([a]);
+    await s.advance(RESTART_BASE_MS);
+    expect(s.quota.markTerminal).toHaveBeenCalledTimes(2);
     let done = false;
     void s.supervisor.stop().then(() => (done = true));
     b.exit(CHILD_EXIT.stopped);
-    await s.advance(RESTART_BASE_MS);
-    expect(s.quota.markTerminal).toHaveBeenCalledTimes(2);
-    expect(done).toBe(false);
-    await s.advance(2 * RESTART_BASE_MS);
+    await flush(); // no 20 s wait: stop() woke the retry
     expect(s.quota.markTerminal).toHaveBeenCalledTimes(3);
     expect(done).toBe(true);
   });
 
+  it('gives up a non-retryable marker failure; the account rests, later writes still run', async () => {
+    s.quota.markTerminal.mockRejectedValueOnce(new QuotaStoreError('QUOTA_STATE_CORRUPT'));
+    const { a } = await started(s);
+    a.exit(CHILD_EXIT.terminal);
+    await s.advance(60 * 60_000);
+    expect(s.quota.markTerminal).toHaveBeenCalledTimes(1);
+    expect(s.logs().map((l) => (l.err as { code?: string } | undefined)?.code)).toContain(
+      'QUOTA_STATE_CORRUPT',
+    );
+    s.supervisor.start();
+    await flush();
+    expect(s.childOf(A.channelAccountId)).toEqual([a]);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('terminal');
+    a.emit('message', { type: 'credentials', ...A, credentials: CREDS }); // its last message
+    await flush();
+    expect(s.credentials.save).toHaveBeenCalledWith(ACCOUNTS[0], CREDS); // behind the failure
+  });
+
+  describe('a cross-account message blocks over any order of arrival', () => {
+    it('after the exit, within the IPC settle window', async () => {
+      const { a } = await started(s);
+      a.exit(CHILD_EXIT.restart, true);
+      a.emit('message', quotaRequest(REQ_1, s.wall(), B));
+      a.closeIpc();
+      await s.advance(60 * 60_000);
+      expect(s.childOf(A.channelAccountId)).toEqual([a]);
+      expect(s.supervisor.state(A.channelAccountId)).toBe('blocked');
+      expect(s.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[0], 'blocked');
+    });
+
+    it('during a requested stop, and over a takeover', async () => {
+      const { a, b } = await started(s);
+      const stopped = s.supervisor.stop();
+      await flush();
+      a.emit('message', {
+        type: 'status',
+        ...A,
+        status: {
+          ...{ ...A, state: 'taken_over', reason: 'taken_over', closeCode: 3000 },
+          ...{ lastProbeAt: null, at: new Date(START).toISOString() },
+        },
+      });
+      a.emit('message', quotaRequest(REQ_1, s.wall(), B));
+      a.exit(CHILD_EXIT.stopped);
+      b.exit(CHILD_EXIT.stopped);
+      await stopped;
+      expect(s.supervisor.state(A.channelAccountId)).toBe('blocked');
+      expect(s.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[0], 'blocked');
+      expect(s.quota.markTerminal).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('stop() is bounded when a child never exits, and waits for a launch in progress', async () => {
+    let release = () => undefined as void;
+    s.quota.load.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          release = () =>
+            r({ ok: true, snapshot: null, terminal: { reason: 'blocked', at: 1 } } as never);
+        }),
+    );
+    s.supervisor.start();
+    await flush();
+    const b = s.childOf(B.channelAccountId)[0]!;
+    b.kill = () => true; // SIGKILL ignored: no exit ever comes
+    let done = false;
+    void s.supervisor.stop().then(() => (done = true));
+    await s.advance(STOP_KILL_MS + STOP_FLUSH_MS - 1);
+    expect(done).toBe(false);
+    release();
+    await s.advance(1);
+    expect(done).toBe(true);
+    expect(s.logs().map((l) => l.code)).toContain('STOP_TIMEOUT');
+    expect(s.supervisor.state(A.channelAccountId)).toBe('blocked'); // stored, not 'stopped'
+  });
+
+  it('stop() waits for a quota reservation being stored', async () => {
+    const { a, b } = await started(s);
+    let store = () => undefined as void;
+    s.quota.reserve.mockImplementationOnce(
+      () => new Promise((r) => (store = () => r({ outcome: 'recorded', overCeiling: false }))),
+    );
+    a.emit('message', quotaRequest(REQ_1, s.wall()));
+    await flush();
+    let done = false;
+    void s.supervisor.stop().then(() => (done = true));
+    a.exit(CHILD_EXIT.stopped);
+    b.exit(CHILD_EXIT.stopped);
+    await flush();
+    expect(done).toBe(false);
+    store();
+    await flush();
+    expect(done).toBe(true);
+  });
   it('stop() resolves only once queued credential saves are stored', async () => {
     const { a, b } = await started(s);
     let saved = () => undefined as void;

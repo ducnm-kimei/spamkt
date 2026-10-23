@@ -64,6 +64,8 @@ export class QuotaStoreError extends Error {
   }
 }
 
+export const isRetryable = (e: unknown) => e instanceof QuotaStoreError && RETRYABLE.has(e.code);
+
 /**
  * The snapshot for the `start` message (null: never initialized) and the terminal marker (non-null:
  * never restart automatically), or why it cannot start: `retryable` or blocked.

@@ -23,7 +23,7 @@ export const forkChild = (account: GatewayAccount): SessionChild =>
 /** The supervisor for `env`, not started. GatewayConfigError: invalid, or production (DB, S2). */
 export function createSupervisor(env: Env, o: Partial<SupervisorDeps> = {}): Supervisor {
   const config = loadGatewayConfig(env);
-  const { dataDir } = config;
+  const dataDir = config.dataDir;
   if (dataDir === null) throw new GatewayConfigError({ ZALO_DATA_DIR: 'development only' });
   return new Supervisor({
     ...o, // each default below is built only when not overridden (no key file read then)
