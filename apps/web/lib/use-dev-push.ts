@@ -113,7 +113,9 @@ export async function register(env: DevPushEnv, publicKey: string): Promise<Resu
       ? existing
       : await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
     const parsed = devPushSubscriptionSchema.safeParse(subscription.toJSON());
-    if (!parsed.success) return { outcome: 'failed' };
+    if (!parsed.success) {
+      return replaced ? { outcome: 'failed', registration: null } : { outcome: 'failed' };
+    }
     const body = await unwrap(
       env.api.POST('/dev/push/subscribe', { body: { subscription: parsed.data } }),
     ).catch((error: unknown) => {

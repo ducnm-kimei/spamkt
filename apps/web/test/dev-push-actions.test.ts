@@ -468,6 +468,30 @@ describe('register when the VAPID key changed', () => {
     expect(stale.unsubscribe).toHaveBeenCalledTimes(1);
   });
 
+  it('drops the old registration when the replacement subscription is not the contract', async () => {
+    const stale = fakeSubscription(OTHER_VAPID);
+    const b = fakeBrowser({
+      permission: 'granted',
+      existing: stale,
+      responses: [() => subscribed()],
+    });
+    const broken = fakeSubscription(VAPID);
+    vi.spyOn(broken, 'toJSON').mockReturnValue({
+      ...broken.toJSON(),
+      endpoint: 'https://evil.test/x',
+    });
+    b.pushManager.subscribe.mockResolvedValueOnce(broken);
+    await expect(register(b.env, VAPID)).resolves.toEqual({
+      outcome: 'failed',
+      registration: null,
+    });
+    expect(stale.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(b.requests).toHaveLength(0);
+    // Without a replaced subscription, the same refusal keeps the previous registration.
+    const same = fakeBrowser({ permission: 'granted', existing: broken });
+    await expect(register(same.env, VAPID)).resolves.toEqual({ outcome: 'failed' });
+  });
+
   it('reports a refused unsubscribe instead of subscribing over it', async () => {
     const stale = fakeSubscription(OTHER_VAPID);
     stale.unsubscribe.mockResolvedValue(false);
