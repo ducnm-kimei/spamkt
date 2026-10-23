@@ -3,7 +3,7 @@
 // envelope's), errors never carry the rejected message. A send and a quota reservation are
 // request/reply pairs correlated by `requestId` (PendingRequests). A child never calls the
 // provider before the supervisor acknowledged its reservation as `recorded` (durably stored, h1);
-// the supervisor records it at its own clock (reservationTime), never at the child's `at`.
+// past the ±MAX_QUOTA_SKEW_MS check (reservationTime) the supervisor records it at max(at, its now).
 // A send whose result does not come in time is an ambiguous outcome: never retried (the queue
 // runs it once, `unknown` is non-retryable); a late result still completes the row (`late`).
 import { randomUUID } from 'node:crypto';
@@ -83,8 +83,9 @@ export const childMessageSchema = z.discriminatedUnion('type', [
     ...scope,
     reason: z.enum(['expired', 'scanned', 'declined']),
   }),
-  // Asks to count a provider call of `kind` about to start; `at` (the child's wall clock, epoch ms)
-  // is only checked against the supervisor's clock (reservationTime), never recorded.
+  // Asks to count a provider call of `kind` about to start; `at` (the child's wall clock, epoch ms,
+  // the call's latest start) is checked against the supervisor's clock (reservationTime), then the
+  // supervisor records max(at, its now): never earlier than either clock.
   z.strictObject({
     type: z.literal('quota_request'),
     ...scope,
@@ -180,9 +181,11 @@ export type QuotaRequest = Extract<ChildMessage, { type: 'quota_request' }>;
 export const MAX_QUOTA_SKEW_MS = 60_000;
 
 /**
- * Supervisor side: the time to record a reservation at, which is its own `now` (a stale or skewed
- * child clock must never put a call outside the windows), or null when the request's `at` is more
- * than MAX_QUOTA_SKEW_MS away from `now`: answer `unavailable`, the call must not start.
+ * Supervisor side, the skew check: null when the request's `at` is more than MAX_QUOTA_SKEW_MS away
+ * from `now` (answer `unavailable`, the call must not start), else the supervisor's own `now`. The
+ * supervisor then records the reservation at max(at, now) (#118): a stale or skewed child clock
+ * never puts it in the past, and a child slightly ahead (its `at` is the call's latest start) never
+ * sees the slot expire before the call.
  */
 export const reservationTime = (request: QuotaRequest, now: number): number | null =>
   Math.abs(request.at - now) <= MAX_QUOTA_SKEW_MS ? now : null;

@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { GATEWAY_MODE, gatewayReport, isDirectRun, main } from './main.js';
+import { isDirectRun } from './entry.js';
+import * as mainModule from './main.js';
+
+const { GATEWAY_MODE, gatewayReport, main } = mainModule;
 
 const entry = fileURLToPath(new URL('./main.ts', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -23,9 +26,15 @@ afterAll(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
+// The dev loader (runtime.test.ts): main.ts imports ./entry.js, a `.js` specifier that plain type
+// stripping cannot map to entry.ts. A non-zero exit or a hang makes execFileSync throw.
+const LOADER = ['--conditions=@spamkt/source', '--import', '@swc-node/register/esm-register'];
 const runEntry = (path: string) =>
-  // Node 24 strips the types itself; a non-zero exit or a hang makes execFileSync throw.
-  execFileSync(process.execPath, ['--no-warnings', path], { encoding: 'utf8', timeout: 10_000 });
+  execFileSync(process.execPath, ['--no-warnings', ...LOADER, path], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
 
 describe('@spamkt/zalo-gateway skeleton', () => {
   afterEach(() => {
@@ -69,6 +78,16 @@ describe('@spamkt/zalo-gateway skeleton', () => {
     ['no argv[1] (REPL, -e)', undefined, false],
   ])('isDirectRun: %s → %s', (_, argv1, expected) => {
     expect(isDirectRun(argv1, pathToFileURL(realModule).href)).toBe(expected);
+  });
+
+  it('keeps the entry guard out of main.ts: the session child never imports the inert main', () => {
+    const child = readFileSync(
+      fileURLToPath(new URL('./session/child.ts', import.meta.url)),
+      'utf8',
+    );
+    expect(child).toContain("from '../entry.js'");
+    expect(child).not.toMatch(/from '\.\.\/main(\.js)?'/);
+    expect(Object.keys(mainModule)).not.toContain('isDirectRun');
   });
 
   it.each([

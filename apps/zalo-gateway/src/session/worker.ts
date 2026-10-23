@@ -2,8 +2,9 @@
 // opens (#127), durable ingress, the queued zca channel; IPC validated and scoped both ways. Liveness
 // follows durability (`history` only once durable). Exit kinds, the most severe wins: `restart`
 // (probe, 1006, sticky fault, start failure), `terminal` (3000/3003, QR declined/expired), `blocked`
-// (scope/config). Shutdown, bounded by shutdownTimeoutMs: intake closed, queued sends refused unsent,
-// in-flight ones settle (ambiguous = `unknown`, never resent), drain, flush, one final status, exit.
+// (scope; config: a GatewayConfigError, or a ZodError only while reading it). Shutdown, bounded by
+// shutdownTimeoutMs: intake closed, queued sends refused unsent, in-flight ones settle (ambiguous =
+// `unknown`, never resent), drain, flush, one final status, exit.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sessionStatusSchema, type SendCommand, type SendResult } from '@spamkt/shared';
 import { ZodError } from 'zod';
@@ -103,11 +104,13 @@ export class SessionWorker {
   async #start(m: Start): Promise<void> {
     if (this.#phase !== 'idle') return this.#report('start_refused'); // started or stopping
     this.#phase = 'starting';
+    let configuring = true; // a ZodError only blocks while the configuration is read
     try {
       const limits = resolveSendLimits();
       const opening = this.#d.open();
       this.#opening = opening.catch(() => undefined);
       const store = (this.#store = await opening);
+      configuring = false;
       if (this.#down) return;
       const { account } = m;
       const writer = (this.#writer = new EventStreamWriter(store.stream, account));
@@ -137,7 +140,7 @@ export class SessionWorker {
       if (!this.#down) this.#phase = 'running';
     } catch (err) {
       // Every start failure ends the child (unless stopping); the channel's onEnd may refine it.
-      if (!this.#down) void this.#finish(...fault(err, 'start_failed'));
+      if (!this.#down) void this.#finish(...fault(err, 'start_failed', configuring));
     }
   }
 
@@ -291,10 +294,13 @@ export class SessionWorker {
   }
 }
 
-/** Scope and configuration faults block (a restart would only hit them again); the rest restart. */
-const fault = (err: unknown, otherwise: string): [ExitKind, string] =>
+/**
+ * Scope and configuration faults block (a restart would only hit them again); the rest restart,
+ * including a ZodError outside config reading (a payload or schema parse in ingest/writer/channel).
+ */
+const fault = (err: unknown, otherwise: string, configuring = false): [ExitKind, string] =>
   err instanceof StreamWriteError && err.code === 'scope_mismatch'
     ? ['blocked', 'scope_mismatch']
-    : err instanceof GatewayConfigError || err instanceof ZodError
+    : err instanceof GatewayConfigError || (configuring && err instanceof ZodError)
       ? ['blocked', 'config_invalid']
       : ['restart', otherwise];

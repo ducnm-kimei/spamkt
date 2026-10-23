@@ -579,15 +579,24 @@ describe('session worker end paths (review round 1)', () => {
     expect(s.states()).toEqual(['disconnected:start_failed']); // one final status
   });
 
-  it('a scope or schema fault while building the channel blocks', async () => {
+  it('a schema fault while building the channel restarts (not a configuration fault)', async () => {
     const s = setup();
     s.sdk.mockImplementation(() => {
       throw new ZodError([]);
     });
     s.start();
     await until(() => s.exits.length > 0);
+    expect(s.exits).toEqual([CHILD_EXIT.restart]);
+    expect(s.states()).toEqual(['disconnected:start_failed']);
+  });
+
+  it('a schema fault while reading the configuration blocks', async () => {
+    const s = setup({ open: () => Promise.reject(new ZodError([])) });
+    s.start();
+    await until(() => s.exits.length > 0);
     expect(s.exits).toEqual([CHILD_EXIT.blocked]);
     expect(s.states()).toEqual(['blocked:config_invalid']);
+    expect(s.sdk).not.toHaveBeenCalled();
   });
 
   it('a stall during the takeover drain never downgrades `terminal` to `restart`', async () => {

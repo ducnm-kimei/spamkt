@@ -17,8 +17,13 @@ export const CHILD_MODULE = fileURLToPath(
 /** What the child reads (config.ts): never the key file, the account list or other secrets. */
 const CHILD_ENV = 'NODE_ENV LOG_LEVEL REDIS_HOST REDIS_PORT REDIS_DB REDIS_PASSWORD'.split(' ');
 const REFUSED = ['REDIS_USERNAME', 'REDIS_TLS', 'REDIS_TLS_CA_FILE']; // the child refuses them too
+/** Non-secret process runtime (#118): without a proxy or a private CA the child cannot log in. */
+const PROXY = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'].flatMap((k) => [k, k.toLowerCase()]);
+const RUNTIME = ['PATH', 'HOME', 'TMPDIR', ...PROXY, 'NODE_EXTRA_CA_CERTS'];
 export const childEnv = (env: Env) =>
-  Object.fromEntries([...CHILD_ENV, ...REFUSED].flatMap((k) => (env[k] ? [[k, env[k]]] : [])));
+  Object.fromEntries(
+    [...CHILD_ENV, ...REFUSED, ...RUNTIME].flatMap((k) => (env[k] ? [[k, env[k]]] : [])),
+  );
 
 /** Scope in argv (two UUIDs), credentials only in the IPC `start`; loader flags are inherited. */
 export function forkChild(env: Env): (account: GatewayAccount) => SessionChild {

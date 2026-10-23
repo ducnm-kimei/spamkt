@@ -3,7 +3,7 @@
 // `start`, credentials only in that message (never argv or env). Logs carry codes only.
 import { scopeId, loadGatewayConfig, type Env } from '../config.js';
 import { createGatewayLogger, GATEWAY_LOG, type GatewayLogger } from '../logger.js';
-import { isDirectRun } from '../main.js';
+import { isDirectRun } from '../entry.js';
 import { redisRawClient } from '../channel/raw-consumer.js';
 import { connectRedis, redisStreamClient } from '../stream.js';
 import { CHILD_EXIT, SessionWorker, type WorkerDeps, type WorkerStore } from './worker.js';

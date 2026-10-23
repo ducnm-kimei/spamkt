@@ -531,7 +531,7 @@ describe('supervisor-side quota checks', () => {
     at,
   });
 
-  it('records a reservation at its own clock, never at the child time', () => {
+  it('passes the skew check with its own clock (the supervisor records max(at, now))', () => {
     for (const at of [NOW, NOW - MAX_QUOTA_SKEW_MS, NOW + MAX_QUOTA_SKEW_MS, NOW - 1_000]) {
       expect(reservationTime(request(at), NOW)).toBe(NOW);
     }
