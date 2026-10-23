@@ -234,7 +234,7 @@ describe('startDevServer', () => {
     expect((await t.call('GET', `/api/${'x'.repeat(300)}`)).status).toBe(414);
   });
 
-  it('needs the session cookie and its CSRF token; every response is no-store', async () => {
+  it('needs the session cookie and its CSRF token; every response is no-store, unframeable', async () => {
     const t = await setup();
     const res = await t.call('POST', '/api/session', { headers: t.bearer });
     expect(res.headers['cache-control']).toBe('no-store');
@@ -256,6 +256,8 @@ describe('startDevServer', () => {
     }
     const ok = await t.call('GET', '/api/accounts', { headers: auth });
     expect(ok.headers['cache-control']).toBe('no-store');
+    expect(ok.headers['x-frame-options']).toBe('DENY'); // the page's headers on the API too
+    expect(ok.headers['content-security-policy']).toContain("default-src 'none'");
     expect(ok.body).toEqual({
       accounts: [{ ...A, state: 'running', session: null, reason: null, qrExpiresAt: null }],
     });
