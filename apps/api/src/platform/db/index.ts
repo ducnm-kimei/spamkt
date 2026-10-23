@@ -14,6 +14,9 @@
 // LOOKUP_TENANT_SQL calling public.lookup_tenant($1), the SECURITY DEFINER function that is
 // spa_app's only access to the global routing table tenant_domains (owner decision 22/10, option a).
 // It returns a tenant UUID or null, reads no tenant business table and runs on its own tiny pool.
+// The Super Admin helpers withPlatform / withPlatformTenant (S1-03, CLAUDE.md invariant 1
+// exception 3) run the same transaction as spa_platform on a private lazy pool; ESLint lets only
+// apps/api/src/modules/platform, the dev seed entry and tests import them, and nothing re-export them.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { Socket } from 'node:net';
@@ -24,7 +27,7 @@ import { entityKind, sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import * as schema from '../../db/schema/index.js';
-import { loadAppDatabaseConfig } from '../config/database.js';
+import { loadAppDatabaseConfig, loadPlatformDatabaseConfig } from '../config/database.js';
 import { tenantIdSchema } from './internal.js';
 import { type AppLogger, createLogger, LOG } from '@spamkt/logger';
 import { LOGGER } from '../logger/http-logging.js';
@@ -217,8 +220,19 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
   const parsed = tenantIdSchema.safeParse(tenantId);
   if (!parsed.success) throw new DbAccessError('TENANT_ID_INVALID');
   assertOutsideTx();
+  return runTransaction(await acquire(getPool()), parsed.data, fn);
+}
 
-  const client = await acquire(getPool());
+/**
+ * The transaction of withTenant, withPlatform and withPlatformTenant on `client`, released (or
+ * destroyed) here: every guarantee documented on withTenant. `tenant` is set transaction-locally;
+ * null (withPlatform) sets none and requires that none appears, before COMMIT or in the session.
+ */
+async function runTransaction<T>(
+  client: pg.PoolClient,
+  tenant: string | null,
+  fn: (tx: Tx) => Promise<T>,
+): Promise<T> {
   // pg-pool removes its listener while a client is checked out; a backend that dies mid-transaction
   // would otherwise emit an unhandled 'error'. Any such error also means: destroy, do not reuse.
   let broken: Error | undefined;
@@ -240,11 +254,18 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
   try {
     await client.query('BEGIN');
     // Parameterized, never interpolated. Also checks the connection arrived without a tenant.
-    const begun = await client.query<TenantRow>(
-      `SELECT current_setting('app.tenant_id', true) AS tenant,
-              set_config('app.tenant_id', $1, true), set_config('app.tx_marker', $2, true)`,
-      [parsed.data, marker],
-    );
+    const begun =
+      tenant === null
+        ? await client.query<TenantRow>(
+            `SELECT current_setting('app.tenant_id', true) AS tenant,
+                    set_config('app.tx_marker', $1, true)`,
+            [marker],
+          )
+        : await client.query<TenantRow>(
+            `SELECT current_setting('app.tenant_id', true) AS tenant,
+                    set_config('app.tenant_id', $1, true), set_config('app.tx_marker', $2, true)`,
+            [tenant, marker],
+          );
     if (begun.rows[0]?.tenant) throw reportLeak();
     const tx = guard(drizzle({ client: guardedClient as unknown as pg.PoolClient, schema }), state);
     let result: T;
@@ -261,8 +282,9 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
       .catch((error: { code?: string }) => {
         throw error.code === '25P02' ? new DbAccessError('TX_ABORTED') : error;
       });
-    const now = check.rows[0] as { tenant?: string; marker?: string } | undefined;
-    if (now?.tenant !== parsed.data || now.marker !== marker) {
+    const now = check.rows[0] as { tenant?: string | null; marker?: string } | undefined;
+    // Without a tenant, current_setting gives NULL (never set) or '' (reset): both mean none.
+    if ((now?.tenant || null) !== tenant || now?.marker !== marker) {
       throw new DbAccessError('TX_TAMPERED');
     }
     // One round trip: COMMIT, then the session's own tenant, checked whatever COMMIT did.
@@ -272,9 +294,9 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
     const leaked = after.rows[0]?.tenant;
     if (leaked) {
       broken = reportLeak();
-      // Another tenant: fn switched away and back, so its committed work may include that
-      // tenant's rows. Never reported as a success.
-      if (leaked.toLowerCase() !== parsed.data.toLowerCase()) throw broken;
+      // Another tenant (or any, for withPlatform): fn switched away and back, so its committed
+      // work may include that tenant's rows. Never reported as a success.
+      if (tenant === null || leaked.toLowerCase() !== tenant.toLowerCase()) throw broken;
     }
     if (commit.command !== 'COMMIT') throw new DbAccessError('TX_ABORTED');
     return result;
@@ -299,6 +321,53 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
     client.removeListener('error', onError);
     client.release(broken); // an error destroys the client instead of returning it to the pool
   }
+}
+
+/** Pool settings of withPlatform / withPlatformTenant (spa_platform, S1-03): small, own name. */
+export const PLATFORM_POOL_SETTINGS = {
+  ...POOL_SETTINGS,
+  application_name: 'spamkt-api-platform',
+  max: 2,
+} as const;
+let platformPool: pg.Pool | undefined;
+
+// Lazy like getPool: DB_PLATFORM_* are read (loadPlatformDatabaseConfig) only on first use, so the
+// worker, generation and DB-free paths never need them. Private: no pool or client is exported.
+function getPlatformPool(): pg.Pool {
+  if (closed) throw new DbAccessError('DB_CLOSED');
+  if (!platformPool) {
+    const { host, port, database, user, password } = loadPlatformDatabaseConfig();
+    platformPool = new pg.Pool({ host, port, database, user, password, ...PLATFORM_POOL_SETTINGS });
+    platformPool.on('error', onIdleError);
+  }
+  return platformPool;
+}
+
+/**
+ * Super Admin access without a tenant (CLAUDE.md invariant 1 exception 3), as spa_platform: a
+ * transaction with NO app.tenant_id, so every tenant table's policy fails closed; only what
+ * spa_platform is granted without RLS (tenant_domains) works. Lint restricts the import to
+ * apps/api/src/modules/platform, the dev seed entry and tests. Same guarantees and DbAccessError
+ * codes as withTenant (nesting, swallowed errors, tampering, leaked contexts, settled tx).
+ */
+export async function withPlatform<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+  assertOutsideTx();
+  return runTransaction(await acquire(getPlatformPool()), null, fn);
+}
+
+/**
+ * spa_platform scoped to ONE target tenant: app.tenant_id set transaction-locally, as withTenant
+ * does, so its writes pass the ordinary tenant policy (WITH CHECK) for that tenant only. Its grants
+ * are the bootstrap ones (migration 0008), not spa_app's: same import restriction as withPlatform.
+ */
+export async function withPlatformTenant<T>(
+  tenantId: string,
+  fn: (tx: Tx) => Promise<T>,
+): Promise<T> {
+  const parsed = tenantIdSchema.safeParse(tenantId);
+  if (!parsed.success) throw new DbAccessError('TENANT_ID_INVALID');
+  assertOutsideTx();
+  return runTransaction(await acquire(getPlatformPool()), parsed.data, fn);
 }
 
 /** Aborts tx's transaction (fixed P0001, no input): a caller swallowing the writer's error still
@@ -500,13 +569,15 @@ export function openDatabase(logger?: AppLogger, database?: ApiDatabaseConfig): 
   dbConfig = database;
 }
 
-/** Ends the pool; withTenant rejects with DB_CLOSED until openDatabase (idempotent). */
+/** Ends the pools; withTenant and the platform helpers reject with DB_CLOSED until openDatabase
+ * (idempotent). */
 export async function closeDatabase(): Promise<void> {
   closed = true;
   dbLogger = undefined;
   dbConfig = undefined;
-  const current = [pool, ...lookupPools.values()];
+  const current = [pool, platformPool, ...lookupPools.values()];
   pool = undefined;
+  platformPool = undefined;
   lookupPools.clear();
   await Promise.all(current.map((p) => p?.end()));
 }

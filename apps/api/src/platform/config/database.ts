@@ -8,6 +8,9 @@
 //                                 service sets DB_MIGRATOR_USER / DB_MIGRATOR_PASSWORD.
 //   loadRelayDatabaseConfig()     spa_relay, the outbox relay (S0-08): DB_RELAY_USER /
 //                                 DB_RELAY_PASSWORD, set for the worker and the test tools only.
+//   loadPlatformDatabaseConfig()  spa_platform, Super Admin (S1-03): DB_PLATFORM_USER /
+//                                 DB_PLATFORM_PASSWORD, set for api and tools; read lazily by
+//                                 withPlatform / withPlatformTenant, never by the worker.
 // Errors name the offending variables, never their values (passwords must not reach logs).
 import { z } from 'zod';
 
@@ -71,6 +74,11 @@ const migratorSchema = location.extend({
 const relaySchema = location.extend({
   DB_RELAY_USER: z.literal('spa_relay'),
   DB_RELAY_PASSWORD: password,
+});
+
+const platformSchema = location.extend({
+  DB_PLATFORM_USER: z.literal('spa_platform'),
+  DB_PLATFORM_PASSWORD: password,
 });
 
 export class DatabaseConfigError extends Error {
@@ -143,6 +151,21 @@ export function loadRelayDatabaseConfig(env: Env = process.env): RelayDatabaseCo
     port: c.DB_PORT,
     database: c.DB_NAME,
     user: c.DB_RELAY_USER,
+    password: () => secret,
+  });
+}
+
+/** spa_platform settings (CLAUDE.md invariant 1 exception 3), password hidden like the relay's. */
+export type PlatformDatabaseConfig = RelayDatabaseConfig;
+
+export function loadPlatformDatabaseConfig(env: Env = process.env): PlatformDatabaseConfig {
+  const c = parse(platformSchema, env, 'platform');
+  const secret = c.DB_PLATFORM_PASSWORD;
+  return Object.freeze({
+    host: c.DB_HOST,
+    port: c.DB_PORT,
+    database: c.DB_NAME,
+    user: c.DB_PLATFORM_USER,
     password: () => secret,
   });
 }

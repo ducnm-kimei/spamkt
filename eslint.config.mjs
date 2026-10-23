@@ -159,18 +159,52 @@ const noTestDoubles = {
   },
 };
 
+// CLAUDE.md invariant 1 exception 3 (S1-03): withPlatform / withPlatformTenant (spa_platform) only in
+// apps/api/src/modules/platform, the dev seed entry and tests. Everywhere else a reference to the
+// public index that can reach them is refused: the names (aliases included), a namespace import,
+// and forms that hand over the whole module (import(), require(), import x = require()). A
+// re-export of them (or `export *`) is refused everywhere, so no module can widen the fence.
+const PLATFORM_HELPERS = new Set(['withPlatform', 'withPlatformTenant']);
+const isHelper = (id) => PLATFORM_HELPERS.has(id?.name ?? id?.value);
+function platformReference(node) {
+  switch (node.type) {
+    case 'ImportDeclaration':
+      return node.specifiers.some(
+        (s) =>
+          s.type === 'ImportNamespaceSpecifier' ||
+          (s.type === 'ImportSpecifier' && isHelper(s.imported)),
+      );
+    case 'ExportAllDeclaration':
+      return true;
+    case 'ExportNamedDeclaration':
+      return node.specifiers.some((s) => isHelper(s.local));
+    case 'TSImportType':
+      return isHelper(node.qualifier); // types only, unless it names a helper
+    default:
+      return true; // import(), require(), createRequire()(), import x = require(): whole module
+  }
+}
+
 const dbPrivateModules = {
   meta: {
     type: 'problem',
-    schema: [{ type: 'object', properties: { allowTestSupport: { type: 'boolean' } } }],
+    schema: [
+      {
+        type: 'object',
+        properties: { allowTestSupport: { type: 'boolean' }, allowPlatform: { type: 'boolean' } },
+      },
+    ],
     messages: {
       private:
         'Import apps/api/src/platform/db only through its index.js (withTenant); its other modules are private.',
       testSupport: 'apps/api/test/support is for test files only.',
+      platform:
+        'withPlatform / withPlatformTenant (spa_platform) are only for apps/api/src/modules/platform, the dev seed and tests, and are never re-exported.',
     },
   },
   create(context) {
     const allowTestSupport = context.options[0]?.allowTestSupport === true;
+    const allowPlatform = context.options[0]?.allowPlatform === true;
     const check = (node, source) => {
       const spec = specifier(source);
       if (!spec) return;
@@ -185,6 +219,9 @@ const dbPrivateModules = {
       const inside = (dir) => target === dir || target.startsWith(`${dir}/`);
       if (inside(PLATFORM_DB) && (spec.partial || !PUBLIC_DB.test(target))) {
         context.report({ node, messageId: 'private' });
+      } else if (PUBLIC_DB.test(target) && platformReference(node)) {
+        const reexport = node.type.startsWith('Export');
+        if (reexport || !allowPlatform) context.report({ node, messageId: 'platform' });
       } else if (inside(TEST_SUPPORT) && !allowTestSupport) {
         context.report({ node, messageId: 'testSupport' });
       }
@@ -241,9 +278,15 @@ export default defineConfig(
     rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: false }] },
   },
   {
+    files: ['apps/api/src/modules/platform/**', 'apps/api/src/seed.ts'],
+    rules: { 'spamkt/db-private-modules': ['error', { allowPlatform: true }] },
+  },
+  {
     files: TEST_FILES,
     ignores: [`${PLATFORM_DB}/**`],
-    rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: true }] },
+    rules: {
+      'spamkt/db-private-modules': ['error', { allowTestSupport: true, allowPlatform: true }],
+    },
   },
   // The FakeChannel test double: test files only.
   {
