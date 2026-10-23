@@ -21,5 +21,73 @@
     "body": "Không kết nối được tới {product}. Hãy kiểm tra Wi-Fi hoặc dữ liệu di động rồi thử lại.",
     "note": "Tin nhắn của khách vẫn được lưu trên máy chủ và sẽ hiện lại khi có mạng.",
     "retry": "Thử lại"
+  },
+  "pushCheck": {
+    "title": "Kiểm tra thông báo đẩy",
+    "badge": "Chỉ dùng khi phát triển",
+    "lead": "Đăng ký thiết bị này nhận thông báo đẩy rồi gửi một thông báo thử. Thông báo thử là nội dung mẫu cố định, không chứa dữ liệu khách hàng.",
+    "opened": "Bạn vừa mở thông báo thử. Thông báo đẩy hoạt động đầy đủ trên thiết bị này.",
+    "checking": "Đang kiểm tra trình duyệt…",
+    "notConfigured": "Máy chủ chưa cấu hình khóa VAPID. Xem mục \"Kiểm tra push\" trong README rồi khởi động lại stack.",
+    "support": {
+      "ok": "Trình duyệt này hỗ trợ thông báo đẩy.",
+      "ios_needs_install": "Trên iPhone và iPad, thông báo đẩy chỉ hoạt động khi ứng dụng đã được thêm vào Màn hình chính (iOS 16.4 trở lên). Hãy cài theo hướng dẫn bên dưới rồi mở lại trang này từ biểu tượng trên Màn hình chính.",
+      "insecure": "Trang phải mở qua HTTPS (hoặc một địa chỉ .localhost) thì trình duyệt mới cho đăng ký thông báo đẩy.",
+      "unsupported": "Trình duyệt này không hỗ trợ thông báo đẩy. Hãy thử Chrome, Edge, Firefox hoặc Safari bản mới.",
+      "denied": "Bạn đã chặn thông báo cho trang này. Hãy cho phép lại trong cài đặt trang của trình duyệt (hoặc Cài đặt > Thông báo trên điện thoại) rồi tải lại trang."
+    },
+    "needsRegistration": "Chưa có đăng ký với máy chủ trên trang này. Bấm \"Đăng ký thiết bị\" trước rồi gửi thử.",
+    "existing": "Trình duyệt này đã có đăng ký nhận thông báo. Bấm \"Đăng ký thiết bị\" để gắn lại với máy chủ; trình duyệt không hỏi quyền lần nữa.",
+    "registeredUntil": "Đã đăng ký với máy chủ đến {time}. Máy chủ quên đăng ký khi hết hạn hoặc khi khởi động lại; khi đó hãy đăng ký lại.",
+    "actions": {
+      "register": "Đăng ký thiết bị",
+      "registering": "Đang đăng ký…",
+      "test": "Gửi thông báo thử",
+      "testing": "Đang gửi…"
+    },
+    "outcome": {
+      "registered": "Đã đăng ký thiết bị này. Bấm \"Gửi thông báo thử\" để kiểm tra.",
+      "reused": "Đã gắn đăng ký sẵn có của trình duyệt với máy chủ. Bấm \"Gửi thông báo thử\" để kiểm tra.",
+      "sent": "Dịch vụ push đã nhận thông báo thử. Thông báo thường hiện sau vài giây; bấm vào thông báo để quay lại trang này.",
+      "permission_denied": "Bạn đã từ chối quyền thông báo nên không đăng ký được.",
+      "permission_dismissed": "Chưa có quyền thông báo. Bấm \"Đăng ký thiết bị\" rồi chọn \"Cho phép\".",
+      "not_configured": "Máy chủ chưa cấu hình khóa VAPID. Xem mục \"Kiểm tra push\" trong README.",
+      "registration_lost": "Máy chủ không còn đăng ký này (đã hết hạn hoặc máy chủ vừa khởi động lại). Bấm \"Đăng ký thiết bị\" để đăng ký lại.",
+      "expired": "Dịch vụ push báo đăng ký đã hết hiệu lực nên đã được gỡ. Bấm \"Đăng ký thiết bị\" để tạo đăng ký mới.",
+      "cooldown": "Bạn vừa gửi thử. Đợi vài giây rồi gửi lại.",
+      "auth_rejected": "Dịch vụ push từ chối khóa VAPID của máy chủ. Kiểm tra cặp khóa và đồng hồ máy chủ; nếu vừa đổi khóa, hãy đăng ký lại.",
+      "key_mismatch": "Khóa VAPID của trang khác khóa của máy chủ. Khởi động lại stack để hai bên dùng cùng một khóa rồi đăng ký lại.",
+      "no_worker": "Service worker chưa sẵn sàng. Tải lại trang rồi thử lại.",
+      "unsubscribe_failed": "Không gỡ được đăng ký cũ (tạo bằng khóa VAPID khác) của trình duyệt. Tắt thông báo cho trang này trong cài đặt trình duyệt rồi bật lại, sau đó đăng ký lại.",
+      "failed": "Không thực hiện được. Kiểm tra kết nối rồi thử lại."
+    },
+    "warning": "Không bấm gửi thử liên tục trên máy thật: Chrome có thể coi thông báo là rác và mời bạn hủy đăng ký.",
+    "guide": {
+      "title": "Cài ứng dụng lên thiết bị",
+      "android": {
+        "title": "Android (Chrome)",
+        "steps": [
+          "Mở trang này bằng Chrome.",
+          "Bấm menu ⋮ rồi chọn \"Thêm vào Màn hình chính\" hoặc \"Cài đặt ứng dụng\".",
+          "Có thể kiểm tra ngay trong Chrome; cài đặt chỉ giúp mở nhanh hơn."
+        ]
+      },
+      "ios": {
+        "title": "iPhone, iPad (iOS 16.4 trở lên)",
+        "steps": [
+          "Mở trang này bằng Safari.",
+          "Bấm nút Chia sẻ rồi chọn \"Thêm vào MH chính\".",
+          "Mở ứng dụng từ biểu tượng trên Màn hình chính rồi vào lại trang này."
+        ]
+      },
+      "desktop": {
+        "title": "Máy tính (Chrome, Edge, Firefox, Safari)",
+        "steps": [
+          "Mở trang này và bấm \"Đăng ký thiết bị\".",
+          "Chọn \"Cho phép\" khi trình duyệt hỏi quyền thông báo.",
+          "Bật thông báo cho trình duyệt trong cài đặt của hệ điều hành nếu thông báo không hiện."
+        ]
+      }
+    }
   }
 }
