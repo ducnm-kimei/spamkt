@@ -17,6 +17,10 @@ import { DEV_HTTP, DEV_HTTP_ORIGINS, type Env } from './config.js';
 import { isDirectRun } from './entry.js';
 import { createGatewayLogger, GATEWAY_LOG } from './logger.js';
 import * as mainModule from './main.js';
+import type { Scheduler } from './session/lifecycle.js';
+import type { SupervisorMessage } from './session/ipc.js';
+import { createSupervisor } from './supervisor/runtime.js';
+import type { SessionChild } from './supervisor/supervisor.js';
 import type { GatewayDeps, GatewayProcess } from './main.js';
 
 const { EXIT, main } = mainModule;
@@ -71,18 +75,30 @@ const devEnv = (extra: Env = {}): Env => ({
 
 /** A fake process (signals only), supervisor and dev server; the log lines as parsed JSON. */
 function harness(
-  o: { stop?: () => Promise<void>; dev?: () => Promise<{ close(): Promise<void> }> } = {},
+  o: {
+    stop?: () => Promise<{ timedOut: boolean }>;
+    start?: () => void;
+    dev?: () => Promise<{ close(): Promise<void> }>;
+  } = {},
 ) {
   const proc = new EventEmitter();
   const calls: string[] = [];
   const lines: Record<string, unknown>[] = [];
   const supervisor = vi.fn(() => ({
-    start: () => void calls.push('start'),
-    stop: o.stop ?? (async () => void calls.push('stop')),
+    start: o.start ?? (() => void calls.push('start')),
+    stop:
+      o.stop ??
+      (async () => {
+        calls.push('stop');
+        return { timedOut: false };
+      }),
     view: () => undefined,
     send: () => Promise.reject(new Error('unused')),
   }));
-  const devServer = vi.fn(o.dev ?? (async () => ({ close: async () => void calls.push('close') })));
+  const devServer = vi.fn(async () => {
+    calls.push('dev');
+    return (o.dev ?? (async () => ({ close: async () => void calls.push('close') })))();
+  });
   const deps: Partial<GatewayDeps> = {
     supervisor: supervisor as unknown as GatewayDeps['supervisor'],
     devServer,
@@ -120,14 +136,14 @@ describe('gateway entry (main.ts)', () => {
     const h = harness();
     const done = h.run(devEnv());
     await until(() => h.msgs().includes(GATEWAY_LOG.started));
-    expect(h.calls).toEqual(['start']);
+    expect(h.calls).toEqual(['dev', 'start']); // the page's state and port checked before any login
     expect(h.devServer).toHaveBeenCalledOnce();
     const [devDeps] = h.devServer.mock.calls[0] as unknown as Parameters<GatewayDeps['devServer']>;
     expect(devDeps.config.devHttp?.port).toBe(DEV_HTTP.port);
     expect(h.proc.listenerCount('SIGTERM')).toBe(1);
     h.signal();
     expect(await done).toBe(EXIT.ok);
-    expect(h.calls).toEqual(['start', 'stop', 'close']); // children drained before the page closes
+    expect(h.calls).toEqual(['dev', 'start', 'stop', 'close']); // children drained, then the page
     expect(h.lines.at(-1)).toMatchObject({ msg: GATEWAY_LOG.stopped, code: 'STOPPED' });
     expect(h.lines.find((l) => l.msg === GATEWAY_LOG.started)).toMatchObject({ count: 1 });
     expect(h.proc.listenerCount('SIGTERM') + h.proc.listenerCount('SIGINT')).toBe(0);
@@ -172,18 +188,31 @@ describe('gateway entry (main.ts)', () => {
     ]);
   });
 
-  it('exits 1 when the dev server cannot start, after stopping the supervisor', async () => {
+  it('exits 1 when the dev server cannot start, before any account starts', async () => {
     const h = harness({
       dev: () => Promise.reject(Object.assign(new Error('x'), { code: 'EADDRINUSE' })),
     });
     expect(await h.run(devEnv())).toBe(EXIT.failed);
-    expect(h.calls).toEqual(['start', 'stop']);
+    expect(h.calls).toEqual(['dev', 'stop']); // no supervisor.start(): no Zalo login
     expect(h.lines.find((l) => l.msg === GATEWAY_LOG.startFailed)).toMatchObject({
       code: 'EADDRINUSE',
     });
   });
 
-  it('stops what has started when the signal comes during the start', async () => {
+  it('closes the dev server when the supervisor fails to start', async () => {
+    const h = harness({
+      start: () => {
+        throw new Error('fork');
+      },
+    });
+    expect(await h.run(devEnv())).toBe(EXIT.failed);
+    expect(h.calls).toEqual(['dev', 'stop', 'close']);
+    expect(h.lines.find((l) => l.msg === GATEWAY_LOG.startFailed)).toMatchObject({
+      code: 'START_FAILED',
+    });
+  });
+
+  it('never starts the accounts when the signal comes during the start', async () => {
     const dev = Promise.withResolvers<{ close(): Promise<void> }>();
     const h = harness({ dev: () => dev.promise });
     const done = h.run(devEnv());
@@ -191,10 +220,50 @@ describe('gateway entry (main.ts)', () => {
     h.signal();
     dev.resolve({ close: async () => void h.calls.push('close') });
     expect(await done).toBe(EXIT.ok);
-    expect(h.calls).toEqual(['start', 'stop', 'close']);
+    expect(h.calls).toEqual(['dev', 'stop', 'close']);
   });
 
-  it('bounds the stop: a hung supervisor gives 1 (STOP_TIMEOUT); a second signal gives up at once', async () => {
+  it('reports a real supervisor stop past its own bounds: STOP_TIMEOUT and exit 1', async () => {
+    // The real composition, a child that never exits and a scheduler whose timers fire at once, so
+    // the supervisor's kill and flush bounds (STOP_KILL_MS + STOP_FLUSH_MS) run out immediately.
+    const children: SessionChild[] = [];
+    const fork = () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 4242,
+        connected: true,
+        send: (_m: SupervisorMessage, cb: (e: Error | null) => void) => (
+          setImmediate(() => cb(null)),
+          true
+        ),
+        kill: () => true, // ignored: the child outlives every bound
+      });
+      children.push(child);
+      return child;
+    };
+    const scheduler = {
+      setTimeout: (fn: () => void) => setImmediate(fn),
+      clearTimeout: clearImmediate,
+    };
+    const h = harness();
+    const env = devEnv({
+      NODE_ENV: 'test',
+      ZALO_DEV_HTTP: undefined,
+      ZALO_DATA_DIR: join(scratch, 'real'),
+    });
+    const done = h.run(env, {
+      supervisor: (e, o, config) =>
+        createSupervisor(e, { ...o, fork, scheduler: scheduler as Scheduler }, config),
+    });
+    await until(() => children.length > 0 && h.msgs().includes(GATEWAY_LOG.started));
+    h.signal();
+    expect(await done).toBe(EXIT.failed);
+    expect(h.lines).toContainEqual(
+      expect.objectContaining({ msg: GATEWAY_LOG.sessionError, code: 'STOP_TIMEOUT' }),
+    );
+    expect(h.lines.at(-1)).toMatchObject({ msg: GATEWAY_LOG.stopped, code: 'STOP_TIMEOUT' });
+  });
+
+  it('bounds the stop: a hung supervisor gives 1 past SHUTDOWN_MS; a second signal gives up at once', async () => {
     const hung = harness({ stop: () => new Promise(() => undefined) });
     const done = hung.run(devEnv(), { shutdownMs: 20 });
     await until(() => hung.msgs().includes(GATEWAY_LOG.started));
@@ -316,6 +385,34 @@ describe('local Docker profile', () => {
     expect(zalo).not.toMatch(/DB_|POSTGRES|SPA_|CRYPTO_|\.\/apps|\.:\//);
     const dockerfile = read('deploy/docker/zalo-gateway.Dockerfile');
     expect(dockerfile).toContain('install -d -o node -g node -m 0700 /data');
+  });
+
+  it('the dev image itself runs as node without --watch; Compose does not override its command', () => {
+    const dockerfile = read('deploy/docker/zalo-gateway.Dockerfile');
+    const dev = /\nFROM deps AS dev\n([\s\S]*?)\nFROM /.exec(dockerfile)?.[1] ?? '';
+    expect(dev).toMatch(/^USER node\nCMD \["node", /m);
+    expect(
+      dev
+        .split('\n')
+        .filter((l) => !l.startsWith('#'))
+        .join('\n'),
+    ).not.toContain('--watch');
+    expect(zalo).not.toMatch(/^ {4}(command|entrypoint):/m);
+  });
+
+  it('is never restarted by Docker and has a healthcheck for `up --wait`', () => {
+    expect(zalo).toMatch(/^ {4}restart: 'no'$/m);
+    expect(zalo).toMatch(/^ {4}healthcheck:\n {6}test:/m);
+    expect(zalo).toContain("fetch('http://127.0.0.1:58080/')");
+    expect(recipe('zalo-spike')).toContain('up -d --build --wait zalo-gateway');
+  });
+
+  it('falls back to an empty committed placeholder secret, never a host device file', () => {
+    expect(compose).toContain(
+      'file: ${ZALO_CREDENTIALS_KEY_HOST_FILE:-./deploy/dev/zalo-key.placeholder}',
+    );
+    expect(compose).not.toMatch(/file: (\$\{[^}]*:-)?\/dev\//); // no host device file
+    expect(readFileSync(join(repoRoot, 'deploy/dev/zalo-key.placeholder'), 'utf8')).toBe('');
   });
 
   it('publishes the dev page on 127.0.0.1 only, at the container port the gateway listens on', () => {

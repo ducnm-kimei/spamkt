@@ -264,13 +264,16 @@ services:
   # `node` (uid 1000; the dev image creates /data for it, so a new volume takes that owner): on a
   # Linux host the key file must be owned by uid 1000, mode 0600. The dev page listens on
   # 0.0.0.0:58080 in the container and is published on 127.0.0.1 only, no Caddy route; its accepted
-  # Host/Origin follow ZALO_HOST_PORT. No --watch: a file save must not restart every Zalo session
-  # (`make zalo-spike` rebuilds). Redis keeps appendonly and nothing here trims `zalo:events` (#127).
+  # Host/Origin follow ZALO_HOST_PORT. The image's CMD has no --watch: a file save must not restart
+  # every Zalo session (`make zalo-spike` rebuilds). Never restarted by Docker: the supervisor
+  # restarts accounts itself, a gateway exit (78 config, 1 failure) stays down, and nothing comes
+  # back after a host restart without `make zalo-spike`. Redis keeps appendonly and nothing here
+  # trims `zalo:events` (#127).
   zalo-gateway:
     profiles: [zalo]
     build: { context: ., dockerfile: deploy/docker/zalo-gateway.Dockerfile, target: dev }
     image: ${COMPOSE_PROJECT_NAME:-spamkt}-zalo-gateway-dev
-    restart: unless-stopped
+    restart: 'no'
     user: node
     depends_on:
       redis: { condition: service_healthy }
@@ -284,17 +287,29 @@ services:
       ZALO_DEV_HTTP: ${ZALO_DEV_HTTP:-true}
       ZALO_DEV_HTTP_ORIGIN: ${ZALO_DEV_HTTP_ORIGIN:-http://127.0.0.1:${ZALO_HOST_PORT:-58080},http://localhost:${ZALO_HOST_PORT:-58080}}
     secrets: [zalo_credentials_key]
-    command:
-      [node, --conditions=@spamkt/source, --import, '@swc-node/register/esm-register', src/main.ts]
     ports: ['127.0.0.1:${ZALO_HOST_PORT:-58080}:58080']
     volumes: [zalodata:/data]
+    # Liveness for `make zalo-spike` (up --wait): the dev page answers (any status: its Host check
+    # refuses this probe with a 403, logged at debug), or, with the page off, the process runs.
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "process.env.ZALO_DEV_HTTP !== 'true' ? process.exit(0) : fetch('http://127.0.0.1:58080/').then(() => process.exit(0), () => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      start_interval: 2s
+      retries: 3
     # main.ts SHUTDOWN_MS (205 s): children drain and flush before Docker's SIGKILL.
     stop_grace_period: 4m
 
 secrets:
-  # Unset: /dev/null, never read (ZALO_CREDENTIALS_KEY_FILE stays empty: no key, QR every start).
+  # Unset: an empty committed placeholder, never read (ZALO_CREDENTIALS_KEY_FILE stays empty: no
+  # key, so no saved session). A repository file, not /dev/null: Docker Desktop does not share /dev.
   zalo_credentials_key:
-    file: ${ZALO_CREDENTIALS_KEY_HOST_FILE:-/dev/null}
+    file: ${ZALO_CREDENTIALS_KEY_HOST_FILE:-./deploy/dev/zalo-key.placeholder}
 
 volumes:
   node_modules:

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7-labs
 # apps/zalo-gateway image (build context: repository root).
-#   dev     : all workspace dependencies + source; Compose's `zalo-gateway` (profile `zalo`) runs it
-#             as `node` without --watch, its sessions on the zalodata volume at /data
+#   dev     : all workspace dependencies + source, runs as the non-root `node` user without --watch
+#             (Compose's `zalo-gateway`, profile `zalo`), its sessions on the zalodata volume at /data
 #   build   : compiles packages/* (internal libraries such as @spamkt/shared), then the gateway
 #   runtime : the gateway's production dependencies + the compiled dist/ of packages/* and the
 #             gateway, runs as the non-root `node` user
@@ -29,10 +29,12 @@ COPY tsconfig.base.json ./
 COPY packages packages
 COPY apps apps
 WORKDIR /app/apps/zalo-gateway
-# Same as the `dev` script, but node is PID 1 (not npm + sh), so SIGTERM from `docker stop` reaches it.
+# The `dev` script without --watch (a file save must not restart every Zalo session), node as PID 1
+# (not npm + sh), so SIGTERM from `docker stop` reaches it.
 # swc-node maps the `.js` specifiers of workspace sources (@spamkt/shared) to `.ts`, as in the api;
 # Node's own type stripping does not.
-CMD ["node", "--conditions=@spamkt/source", "--import", "@swc-node/register/esm-register", "--watch", "src/main.ts"]
+USER node
+CMD ["node", "--conditions=@spamkt/source", "--import", "@swc-node/register/esm-register", "src/main.ts"]
 
 FROM deps AS build
 COPY tsconfig.base.json ./

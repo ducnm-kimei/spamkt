@@ -1,16 +1,6 @@
 # zalo-gateway
 
-Service riêng chạy zca-js (ADR 0001). Kết quả và cảnh báo của spike: `docs/research/zca-spike/REPORT.md`.
-
-## Chạy dev (chỉ tài khoản Zalo thử nghiệm)
-
-1. Trong `.env`: `ZALO_ACCOUNTS` (phạm vi tài khoản), nên đặt `ZALO_CREDENTIALS_KEY_HOST_FILE` (README gốc, "Khóa phiên Zalo dev"), đổi `ZALO_HOST_PORT` nếu trùng cổng (`.env.example`).
-2. `make zalo-spike`: dựng và chạy service `zalo-gateway` (profile `zalo`; `make up` không chạy nó) với user `node`, Redis của stack dev, volume `zalodata` ở `/data`. Trang dev chỉ ở `http://127.0.0.1:<ZALO_HOST_PORT>`, không qua Caddy.
-3. `make zalo-token` in mã truy cập ra terminal (tạo mới mỗi lần gateway khởi động, không ghi log); dán vào trang, quét QR bằng tài khoản thử nghiệm. Không mở Zalo Web cùng tài khoản trong lúc chạy (phiên bị chiếm, `taken_over`).
-4. `make zalo-logs` xem log (chỉ mã, không cookie hay nội dung tin). `docker compose stop zalo-gateway` (hoặc SIGTERM/SIGINT) dừng mọi tiến trình con, chờ chúng xả hàng gửi và ghi bền (tối đa ~3,5 phút); tín hiệu thứ hai thôi chờ. Mã thoát: 0 dừng sạch, 1 lỗi khởi động/dừng, 78 cấu hình sai.
-5. `make zalo-reset` xóa volume `zalodata` (phiên, hạn mức gửi, trạng thái trang dev) của đúng project này; không đụng PostgreSQL, Redis hay volume khác. Xóa hạn mức gửi nghĩa là bộ đếm tin/giờ, tin/ngày bắt đầu lại: không reset liên tục để gửi thêm.
-
-Sửa code xong chạy lại `make zalo-spike` (không có `--watch`: lưu file không được làm mọi phiên Zalo đăng nhập lại).
+Service riêng chạy zca-js (ADR 0001). Hướng dẫn chạy và kiểm thử với tài khoản thử nghiệm sẽ bổ sung khi nối adapter (S0-10g8/g9).
 
 ## Ingress: listener → `zalo:events` (`src/channel/ingest.ts`)
 

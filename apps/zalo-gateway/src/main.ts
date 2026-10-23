@@ -1,12 +1,14 @@
 // apps/zalo-gateway: the only workspace allowed to import zca-js (CLAUDE.md invariant 5, ADR 0001).
 // The process runs the supervisor (one child process per Zalo account) and, only with
 // NODE_ENV=development and ZALO_DEV_HTTP=true, the development QR/test-send page (dev/server.ts).
-// Importing this module starts nothing. Run directly, it runs until SIGTERM/SIGINT, then stops the
-// children (each drains and flushes) and the dev server within SHUTDOWN_MS; a second signal gives
-// up waiting. Exit code: 0 stopped cleanly, 1 a start or stop failure, 78 (EX_CONFIG) an invalid
-// configuration. Production has no account source until S2 (DB): it exits 78.
+// Importing this module starts nothing. Run directly, it parses the configuration once, starts the
+// dev server first (its state and port are checked before any child logs in to Zalo), then the
+// accounts, and runs until SIGTERM/SIGINT. It then stops the children (each drains and flushes) and
+// the dev server; a stop past the supervisor's bounds (STOP_TIMEOUT) or SHUTDOWN_MS, or a second
+// signal, is a failure. Exit code: 0 stopped cleanly, 1 a start or stop failure, 78 (EX_CONFIG) an
+// invalid configuration. Production has no account source until S2 (DB): it exits 78.
 import { flushLogs } from '@spamkt/logger';
-import { type Env, GatewayConfigError, loadGatewayConfig } from './config.js';
+import { type Env, type GatewayConfig, GatewayConfigError, loadGatewayConfig } from './config.js';
 import { startDevServer } from './dev/server.js';
 import { isDirectRun } from './entry.js';
 import { createGatewayLogger, GATEWAY_LOG, type GatewayLogger } from './logger.js';
@@ -14,7 +16,7 @@ import { createSupervisor } from './supervisor/runtime.js';
 import { STOP_FLUSH_MS, STOP_KILL_MS, type Supervisor } from './supervisor/supervisor.js';
 
 export const EXIT = Object.freeze({ ok: 0, failed: 1, config: 78 });
-/** The supervisor's own bounds (children, then queued writes) plus the dev server's close. */
+/** A backstop past the supervisor's own bounds (children, then queued writes) and the dev server. */
 export const SHUTDOWN_MS = STOP_KILL_MS + 2 * STOP_FLUSH_MS + 10_000;
 const SIGNALS = ['SIGTERM', 'SIGINT'] as const;
 
@@ -22,9 +24,9 @@ type GatewaySupervisor = Pick<Supervisor, 'start' | 'stop' | 'view' | 'send'>;
 type DevServer = Pick<Awaited<ReturnType<typeof startDevServer>>, 'close'>;
 export type GatewayProcess = Pick<NodeJS.Process, 'on' | 'off'>;
 export interface GatewayDeps {
-  supervisor: (env: Env, o: { log: GatewayLogger }) => GatewaySupervisor;
+  supervisor: (env: Env, o: { log: GatewayLogger }, config: GatewayConfig) => GatewaySupervisor;
   devServer: (deps: Parameters<typeof startDevServer>[0]) => Promise<DevServer>;
-  log: (level: ReturnType<typeof loadGatewayConfig>['logLevel']) => GatewayLogger;
+  log: (level: GatewayConfig['logLevel']) => GatewayLogger;
   shutdownMs: number;
 }
 
@@ -57,11 +59,12 @@ export async function main(
   try {
     const config = loadGatewayConfig(env);
     log = makeLog(config.logLevel);
-    supervisor = (deps.supervisor ?? createSupervisor)(env, { log });
-    supervisor.start();
+    supervisor = (deps.supervisor ?? createSupervisor)(env, { log }, config); // forks nothing yet
     if (config.nodeEnv === 'development' && config.devHttp) {
       dev = await (deps.devServer ?? startDevServer)({ config, supervisor, log });
     }
+    // A failure here still closes the dev server below; a signal meanwhile: no Zalo login at all.
+    if (signals === 0) supervisor.start();
     log.info(GATEWAY_LOG.started, { count: config.accounts.length });
     await requested.promise;
   } catch (err) {
@@ -77,12 +80,10 @@ export async function main(
   const started = performance.now();
   const [sup, server] = [supervisor, dev];
   const stopping = (async () => {
-    await sup?.stop(); // children drain and flush first; the dev page keeps answering meanwhile
+    const result = await sup?.stop(); // children drain and flush first; the page still answers
     await server?.close();
-  })().then(
-    () => 'STOPPED',
-    () => 'STOP_FAILED',
-  );
+    return result?.timedOut ? 'STOP_TIMEOUT' : 'STOPPED';
+  })().catch(() => 'STOP_FAILED');
   let timer: NodeJS.Timeout | undefined;
   const outcome = await Promise.race([
     stopping,

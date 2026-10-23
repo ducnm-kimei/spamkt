@@ -3,7 +3,13 @@ import { fork } from 'node:child_process';
 import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveSendLimits } from '../channel/send-limits.js';
-import { type Env, type GatewayAccount, GatewayConfigError, loadGatewayConfig } from '../config.js';
+import {
+  type Env,
+  type GatewayAccount,
+  type GatewayConfig,
+  GatewayConfigError,
+  loadGatewayConfig,
+} from '../config.js';
 import { createGatewayLogger } from '../logger.js';
 import { fileKeyProvider } from '../session/credential-key.js';
 import { DevCredentialStore } from '../session/credentials.js';
@@ -34,8 +40,12 @@ export function forkChild(env: Env): (account: GatewayAccount) => SessionChild {
   return (account) => fork(CHILD_MODULE, [account.tenantId, account.channelAccountId], options);
 }
 
-export function createSupervisor(env: Env, o: Partial<SupervisorDeps> = {}): Supervisor {
-  const config = loadGatewayConfig(env);
+/** `config`: already parsed from `env` (main.ts), else parsed here; `env` itself only for the child. */
+export function createSupervisor(
+  env: Env,
+  o: Partial<SupervisorDeps> = {},
+  config: GatewayConfig = loadGatewayConfig(env),
+): Supervisor {
   const dataDir = config.dataDir;
   if (dataDir === null) throw new GatewayConfigError({ ZALO_DATA_DIR: 'development only' });
   return new Supervisor({
