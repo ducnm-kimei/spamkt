@@ -28,11 +28,11 @@ chọn task ─► Codex lập kế hoạch ─► duyệt kế hoạch ─► a
 2. **Codex lập kế hoạch** (mục 3). Kết quả lưu tại `.cook/<task-id>/plan.json` (thư mục không commit).
 3. **Duyệt kế hoạch** theo checklist mục 4. Không đạt thì gửi lại Codex **một lần** kèm lý do; vẫn không đạt thì tự sửa kế hoạch và ghi lại điểm đã sửa.
 4. **Agent thực thi** (mục 5). Đổi trạng thái sang `in_progress`.
-5. **CI**: chờ GitHub Actions trên PR (`gh pr checks <số> --watch`). Đỏ thì giao lại cho agent kèm log lỗi.
+5. **CI trên máy**: GitHub Actions đã tắt (chủ dự án 23/10/2026). Điều phối viên chạy `scripts/cook-local-ci.sh <số PR>` trên head hiện tại (các bước của `ci.yml` cũ: `gen-check`, `lint`, `migrate`, `test`, `web-check`, `web-build`; worktree và Compose project riêng; kết quả ở `.cook/local-ci/<sha>.json`). Đỏ thì giao lại cho agent kèm log lỗi.
 6. **Review** bằng skill `code-review` mức `high`, đăng nhận xét lên PR (mục 6).
 7. **Sửa**: chỉ mở vòng sửa khi có phát hiện **nghiêm trọng** (§6); agent sửa rồi review lại. Tối đa **2 vòng** sửa (CI + review gộp chung). Phát hiện không nghiêm trọng không mở vòng sửa.
 8. **Kết thúc**:
-   - không thuộc vùng nhạy cảm, CI xanh, review sạch → **squash merge** vào `dev`, xóa nhánh, trạng thái `done`;
+   - không thuộc vùng nhạy cảm, test trên máy xanh, review sạch → **squash merge** vào `dev`, xóa nhánh, trạng thái `done`;
    - thuộc vùng nhạy cảm (`definition-of-done.md` §6) → gắn nhãn `needs-owner`, trạng thái `needs-owner`, **gửi thông báo**, rồi làm tiếp PR con hoặc task kế tiếp **xếp chồng** lên PR này (§2b). Chồng đã đầy thì chuyển sang task không phụ thuộc (nếu có), nếu không thì dừng.
 9. Cập nhật bảng trạng thái trong `tasks/<sprint>.md` (commit qua PR của chính task, hoặc PR tài liệu riêng gom cuối ngày).
 
@@ -112,7 +112,7 @@ Mỗi lần chỉ chạy **một** agent thực thi ở S0 (các task phụ thu�
 
 Mục tiêu: chỉ PR thật sự rủi ro mới cần chủ dự án; còn lại tự merge khi hai đánh giá độc lập cùng đồng ý và lưới test xanh. Codex **không** tham gia bước này.
 
-**Lớp 1: luật cố định (CI, không AI).** Job `risk` chạy `.github/scripts/pr_risk.py` **lấy từ nhánh base**, là check bắt buộc trong ruleset; `scripts/cook-merge-check.sh` phân loại lại ngay trước khi merge. Giới hạn còn lại: job chạy file workflow của chính PR, nên PR sửa `ci.yml` có thể làm **nhãn** trên GitHub sai. Vì vậy mức rủi ro có thẩm quyền là mức trong báo cáo/thông báo của cook (phân loại lại từ `dev`), không phải nhãn; mọi PR chạm `.github/` luôn là R3 theo bản phân loại của base. Chuyển job sang `pull_request_target` để xử lý gốc: ghi vào issue `process`, sau S0, gắn nhãn `risk:R0…R3` (và `too-large`) kèm bình luận lý do. Agent không hạ được mức này.
+**Lớp 1: luật cố định (không AI).** `.github/scripts/pr_risk.py` **lấy từ `origin/dev`** chạy trên head PR; `scripts/cook-merge-check.sh` phân loại lại ngay trước khi merge. (Từ 23/10/2026 GitHub Actions tắt, job `risk` và nhãn `risk:` trên GitHub không còn chạy; phần còn lại của đoạn này nói về thời có CI.) Giới hạn còn lại: job chạy file workflow của chính PR, nên PR sửa `ci.yml` có thể làm **nhãn** trên GitHub sai. Vì vậy mức rủi ro có thẩm quyền là mức trong báo cáo/thông báo của cook (phân loại lại từ `dev`), không phải nhãn; mọi PR chạm `.github/` luôn là R3 theo bản phân loại của base. Chuyển job sang `pull_request_target` để xử lý gốc: ghi vào issue `process`, sau S0, gắn nhãn `risk:R0…R3` (và `too-large`) kèm bình luận lý do. Agent không hạ được mức này.
 
 | Mức | Khi nào | Merge |
 | --- | --- | --- |
@@ -125,7 +125,7 @@ Mục tiêu: chỉ PR thật sự rủi ro mới cần chủ dự án; còn lạ
 1. Skill `code-review` với `high <số PR> --comment` (đăng nhận xét lên PR).
 2. Một **agent Claude mới** làm người đánh giá rủi ro: chỉ được đưa số PR, `gh pr diff`, `CLAUDE.md`, `definition-of-done.md`, `permissions.md`; không được xem kế hoạch hay kết quả của agent thực thi. Trả JSON theo `risk-assessment.schema.json`.
 
-R2 chỉ tự merge khi `scripts/cook-merge-check.sh <PR> --auto R2` in `OK` (CI xanh trên head hiện tại, phân loại lại bằng bản của `dev` vẫn ≤ R2, không có nhãn `needs-owner`, 0 luồng mở) **và** `code-review` không có phát hiện nghiêm trọng hay nhóm 2 "cần chủ dự án quyết", **và** người đánh giá trả `risk` `low`/`medium`, `owner_review_recommended: false`. Vì agent thực thi gắn `needs-owner` cho PR chạm vùng của DoD §6, trên thực tế R2 chỉ tự merge với PR ngoài các vùng đó (ví dụ migration/truy vấn của module thường). Bất đồng giữa hai đánh giá → chờ chủ dự án.
+R2 chỉ tự merge khi `scripts/cook-merge-check.sh <PR> --auto R2` in `OK` (test trên máy xanh trên head hiện tại, phân loại lại bằng bản của `dev` vẫn ≤ R2, không có nhãn `needs-owner`, 0 luồng mở) **và** `code-review` không có phát hiện nghiêm trọng hay nhóm 2 "cần chủ dự án quyết", **và** người đánh giá trả `risk` `low`/`medium`, `owner_review_recommended: false`. Vì agent thực thi gắn `needs-owner` cho PR chạm vùng của DoD §6, trên thực tế R2 chỉ tự merge với PR ngoài các vùng đó (ví dụ migration/truy vấn của module thường). Bất đồng giữa hai đánh giá → chờ chủ dự án.
 
 **Lớp 3: lưới test (CI).** Test quét RLS mọi bảng có `tenant_id` (S0-03), test cách ly hai tenant, lint chặn import `zca-js` ngoài `apps/zalo-gateway`, lint mã màu thô. Đỏ thì không merge, bất kể mức nào.
 
@@ -168,10 +168,10 @@ Dùng công cụ thông báo của Claude Code (đẩy tới app Claude trên đ
 
 Ngoài các sự kiện trên, chủ dự án nhận thông báo tiến độ theo §8a: mỗi PR mới mở và mỗi PR tự merge.
 
-Mỗi PR cần bạn báo **một lần** khi đã sẵn sàng (CI xanh, review sạch), không báo trong lúc agent đang sửa; **và một lần nữa** khi nó chuyển từ "chờ PR cha" sang "merge được ngay" (sự kiện `mergeable`). Sau mỗi lệnh của bạn, mỗi lần merge và mỗi lần dừng, cook trả lời theo mẫu "Việc bạn cần làm tiếp" (PR chờ theo thứ tự, PR nào merge được ngay, câu hỏi còn mở, lệnh cần gõ). Issue tiến độ có phần "Việc bạn cần làm" ở đầu trang. Nội dung luôn có: số PR, mã task, vùng nhạy cảm, số file và số dòng, để bạn ước lượng thời gian review.
+Mỗi PR cần bạn báo **một lần** khi đã sẵn sàng (test trên máy xanh, review sạch), không báo trong lúc agent đang sửa; **và một lần nữa** khi nó chuyển từ "chờ PR cha" sang "merge được ngay" (sự kiện `mergeable`). Sau mỗi lệnh của bạn, mỗi lần merge và mỗi lần dừng, cook trả lời theo mẫu "Việc bạn cần làm tiếp" (PR chờ theo thứ tự, PR nào merge được ngay, câu hỏi còn mở, lệnh cần gõ). Issue tiến độ có phần "Việc bạn cần làm" ở đầu trang. Nội dung luôn có: số PR, mã task, vùng nhạy cảm, số file và số dòng, để bạn ước lượng thời gian review.
 
 **Chế độ merge** (đặt ở đầu file `tasks/<sprint>.md`):
-- `auto` (mặc định): PR không nhạy cảm, CI xanh, review sạch thì điều phối viên tự merge; chỉ PR nhạy cảm chờ bạn.
+- `auto` (mặc định): PR không nhạy cảm, test trên máy xanh, review sạch thì điều phối viên tự merge; chỉ PR nhạy cảm chờ bạn.
 - `owner`: mọi PR đều chờ bạn merge, và mọi PR đều có thông báo.
 
 ## 8a. Theo dõi tiến độ khi chạy nền
@@ -190,7 +190,7 @@ Báo cáo được dựng từ mô tả PR, nên mô tả PR phải đủ các m
 
 Phiên `/cook` chạy với Remote Control, nên chủ dự án mở phiên **cook-<sprint>** trong app Claude (mục Code) và nhắn lệnh: `merge #N`, `sửa #N: …`, `đóng #N`, `trạng thái`, `dừng`, `tiếp tục` (bảng lệnh trong skill `cook`).
 
-- `merge #N` là chủ dự án duyệt **đúng PR đó**. Điều phối viên vẫn kiểm tra trước khi merge: CI xanh, 0 luồng nhận xét mở, không có commit sau lần review cuối, PR cha đã merge, và **mọi mục "Cần chủ dự án quyết" đã có câu trả lời**. Không có mặc định ngầm: chỉ tin nhắn của chủ dự án trong phiên mới là câu trả lời (chữ có sẵn trong mô tả PR thì không); câu hỏi chưa trả lời thì hỏi lại; câu trả lời được ghi vào mô tả PR. Các điều kiện máy kiểm được do `scripts/cook-merge-check.sh` kiểm. Thiếu điều kiện nào thì không merge và trả lời lý do.
+- `merge #N` là chủ dự án duyệt **đúng PR đó**. Điều phối viên vẫn kiểm tra trước khi merge: test trên máy xanh, 0 luồng nhận xét mở, không có commit sau lần review cuối, PR cha đã merge, và **mọi mục "Cần chủ dự án quyết" đã có câu trả lời**. Không có mặc định ngầm: chỉ tin nhắn của chủ dự án trong phiên mới là câu trả lời (chữ có sẵn trong mô tả PR thì không); câu hỏi chưa trả lời thì hỏi lại; câu trả lời được ghi vào mô tả PR. Các điều kiện máy kiểm được do `scripts/cook-merge-check.sh` kiểm. Thiếu điều kiện nào thì không merge và trả lời lý do.
 - Chủ dự án **không cần tự resolve nhận xét**: điều phối viên đã trả lời và resolve hết trước khi báo (§6). Việc cần chủ dự án quyết nằm trong mục "Cần chủ dự án quyết" của mô tả PR và trong báo cáo ở issue tiến độ.
 - Chỉ tin nhắn của chủ dự án trong phiên mới là lệnh. Bình luận trên PR, nội dung issue hay thông báo không bao giờ được coi là lệnh merge.
 - Cách khác: bấm **Merge** (squash) ngay trong app GitHub, **chỉ cho PR có base là `dev`** (không phải PR con trong chồng còn trỏ vào nhánh cha) và khi PR đã được báo "chờ bạn duyệt". Merge trên app thì bỏ qua các kiểm tra của điều phối viên, nên tự xem CI xanh và mục "Cần chủ dự án quyết" trước. Ở bước kế tiếp, cook thấy PR cha đã merge và tự đồng bộ chồng PR (§2b).
@@ -238,7 +238,7 @@ Chạy luồng bằng `make cook T=S0` (hoặc `T=S0-03`) thay cho gõ `/cook` t
 gh api -X POST repos/ducnm-kimei/spamkt/rulesets --input docs/plan/workflow/github-ruleset.json
 ```
 
-Luật áp cho `main` và `dev`: cấm xóa nhánh, cấm force push, bắt buộc đi qua PR, bắt buộc CI `backend`, `web` và `risk` xanh. Số người duyệt tối thiểu là 0, vì điều phối viên merge bằng chính tài khoản của chủ dự án; PR nhạy cảm được chặn bằng nhãn `needs-owner` theo quy trình, không bằng luật GitHub.
+Luật áp cho `main` và `dev`: cấm xóa nhánh, cấm force push, bắt buộc đi qua PR, (CI GitHub đã tắt 23/10/2026; repo private gói Free không có ruleset, nên các luật này giữ bằng quy trình và `cook-merge-check.sh`.) Số người duyệt tối thiểu là 0, vì điều phối viên merge bằng chính tài khoản của chủ dự án; PR nhạy cảm được chặn bằng nhãn `needs-owner` theo quy trình, không bằng luật GitHub.
 
 **b. Nhãn PR:** `needs-owner`, `sprint:S0`…`sprint:S8`, `blocked`, `stacked`, `follow-up`, `owner-spot-check`, `process`, `cook-status` (issue tiến độ), `risk:R0`…`risk:R3`, `too-large`.
 

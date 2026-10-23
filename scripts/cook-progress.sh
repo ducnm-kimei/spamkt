@@ -159,7 +159,7 @@ labels = [l["name"] for l in d["labels"]]
 import os
 risk = (f"risk:{os.environ['COOK_LEVEL']}" if os.environ.get("COOK_LEVEL")
         else next((l for l in labels if l.startswith("risk:")), "risk:?"))
-head = {"opened": "🆕 PR mới", "ready": "✅ PR sẵn sàng (CI xanh, review sạch)", "needs-owner": "⏳ Cần bạn review",
+head = {"opened": "🆕 PR mới", "ready": "✅ PR sẵn sàng (test trên máy xanh, review sạch)", "needs-owner": "⏳ Cần bạn review",
         "merged": "🔀 Đã merge", "blocked": "⛔ Bị chặn",
         "mergeable": "🟢 Giờ duyệt được (PR cha đã merge)", "fixing": "🔧 Đang sửa theo yêu cầu của bạn"}.get(ev, ev)
 sections = {}
