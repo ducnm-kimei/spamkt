@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGatewayLogger } from '../logger.js';
 import { CredentialStoreError } from '../session/credentials.js';
-import { MAX_QUOTA_SKEW_MS, type SupervisorMessage } from '../session/ipc.js';
+import { MAX_PENDING_REQUESTS, MAX_QUOTA_SKEW_MS, type SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
 import { QuotaStoreError } from './quota-store.js';
 import {
@@ -16,6 +16,7 @@ import {
   IPC_SETTLE_MS,
   MAX_RESTARTS_PER_HOUR,
   RESTART_BASE_MS,
+  MAX_SEND_ATTEMPT,
   RESTART_MAX_MS,
   SEND_RESULT_MS,
   type SessionChild,
@@ -828,9 +829,12 @@ describe('Supervisor view() and send()', () => {
     expect(s.lines.join('')).not.toContain(QR_IMAGE);
   });
 
-  it('keeps no QR or status of a run that already ended (IPC settle window)', async () => {
+  it('keeps no QR or status of an exited child (inside and after the IPC settle window)', async () => {
     const { a } = await started(s);
-    a.exit(CHILD_EXIT.restart, true); // exit first, IPC still open
+    a.exit(CHILD_EXIT.restart, true); // exit first, IPC still open: run.code set, not finished
+    qr(a);
+    status(a, A, 'connected', 'login');
+    expect(s.supervisor.view(A.channelAccountId)).toMatchObject({ session: null, qr: null });
     await s.advance(2_000); // settle timer: the run is finished, its messages still accepted
     qr(a);
     status(a, A, 'connected', 'login');
@@ -850,8 +854,6 @@ describe('Supervisor view() and send()', () => {
       command: c,
     });
     expect(b.of('send')).toEqual([]);
-    const duplicate = s.supervisor.send(c); // the same id still open: never posted twice
-    await expect(duplicate).resolves.toMatchObject({ error: 'unknown', retryable: false });
     a.emit('message', sentResult(c, posted!.requestId));
     await expect(pending).resolves.toMatchObject({ status: 'sent', externalEventId: '777' });
     expect(s.lines.join('')).not.toContain('Xin chao');
@@ -903,15 +905,68 @@ describe('Supervisor view() and send()', () => {
     await expect(lost).resolves.toMatchObject({ error: 'unknown' });
   });
 
-  it('answers a still-open id at once (no 120 s hold) and posts each id once', async () => {
+  it('joins a repeat of an id in flight: one post, the same result for both callers', async () => {
     const { a } = await started(s);
     const c = command();
     const first = s.supervisor.send(c);
+    const second = s.supervisor.send(c); // a double click or a job retry
     await flush();
-    await expect(s.supervisor.send(c)).resolves.toMatchObject({ error: 'unknown' }); // open: no hold
+    expect(a.of('send')).toHaveLength(1);
+    a.emit('message', sentResult(c, c.externalMessageId));
+    await expect(first).resolves.toMatchObject({ status: 'sent' });
+    await expect(second).resolves.toMatchObject({ status: 'sent' });
+
+    const timedOut = s.supervisor.send(command(A, '0199c000-0000-7000-8000-00000000e005'));
     await s.advance(SEND_RESULT_MS);
-    await expect(first).resolves.toMatchObject({ error: 'unknown' });
-    await expect(s.supervisor.send(c)).resolves.toMatchObject({ error: 'unknown' }); // timed out
+    await expect(timedOut).resolves.toMatchObject({ error: 'unknown' });
+    const again = s.supervisor.send(command(A, '0199c000-0000-7000-8000-00000000e005'));
+    await expect(again).resolves.toMatchObject({ error: 'unknown' }); // its late marker: unposted
+    expect(a.of('send')).toHaveLength(2);
+  });
+
+  it('hands a late result to onLateResult (logged by code only)', async () => {
+    const onLateResult = vi.fn();
+    s = setup({ onLateResult });
+    const { a } = await started(s);
+    const c = command();
+    const pending = s.supervisor.send(c);
+    await s.advance(SEND_RESULT_MS);
+    await expect(pending).resolves.toMatchObject({ error: 'unknown' });
+    a.emit('message', sentResult(c, c.externalMessageId));
+    expect(onLateResult).toHaveBeenCalledWith(
+      ACCOUNTS[0],
+      c.externalMessageId,
+      expect.objectContaining({ status: 'sent', externalEventId: '777' }),
+    );
+    expect(s.logs().map((l) => l.code)).toContain('LATE_SEND_RESULT');
+    expect(s.lines.join('')).not.toContain('Xin chao');
+  });
+
+  it('keeps one pending table per account: a full account never blocks another', async () => {
+    const { a, b } = await started(s);
+    const id = (i: number) => `0199c000-0000-7000-8000-${i.toString(16).padStart(12, '0')}`;
+    for (let i = 0; i < MAX_PENDING_REQUESTS; i++) void s.supervisor.send(command(A, id(i)));
+    await flush();
+    const full = s.supervisor.send(command(A, id(MAX_PENDING_REQUESTS)));
+    await expect(full).resolves.toMatchObject({ error: 'temporary', retryable: true });
+    const other = s.supervisor.send(command(B, id(1)));
+    await flush();
+    expect(b.of('send')).toHaveLength(1);
+    const r = sentResult(command(B, id(1)), id(1));
+    b.emit('message', { ...r, ...B, result: { ...r.result, ...B } });
+    await expect(other).resolves.toMatchObject({ status: 'sent' });
+    expect(a.of('send')).toHaveLength(MAX_PENDING_REQUESTS);
+  });
+
+  it('refuses an attempt outside 0..MAX_SEND_ATTEMPT, unposted', async () => {
+    const { a } = await started(s);
+    for (const attempt of [-1, 1.5, Number.NaN, MAX_SEND_ATTEMPT + 1]) {
+      const r = s.supervisor.send(command(), attempt);
+      await expect(r).resolves.toMatchObject({ error: 'invalid_command', retryable: false });
+    }
+    expect(a.of('send')).toEqual([]);
+    void s.supervisor.send(command(), MAX_SEND_ATTEMPT);
+    await flush();
     expect(a.of('send')).toHaveLength(1);
   });
 
@@ -921,6 +976,11 @@ describe('Supervisor view() and send()', () => {
     const thrown = s.supervisor.send(command());
     await expect(thrown).resolves.toMatchObject({ error: 'not_connected', retryable: true });
     a.throwSend = false;
+    const retried = s.supervisor.send(command()); // the same id: no late marker, posted now
+    await flush();
+    expect(a.of('send')).toHaveLength(1);
+    a.emit('message', sentResult(command(), command().externalMessageId));
+    await expect(retried).resolves.toMatchObject({ status: 'sent' });
     a.failSend = true; // the callback's error: it may have been delivered
     const failedPost = s.supervisor.send(command(A, '0199c000-0000-7000-8000-00000000e004'));
     await expect(failedPost).resolves.toMatchObject({ error: 'unknown', retryable: false });
