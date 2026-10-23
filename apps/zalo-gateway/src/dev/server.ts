@@ -1,43 +1,39 @@
 // Development-only JSON server (S0-10 dev QR page; the page itself is S0-10i2): account status, the
-// current login QR and test sends. Product connect/re-scan is owner-only (invariant 3); this is a
-// local harness, refused unless NODE_ENV=development and ZALO_DEV_HTTP=true (config.ts). Sends go
-// only through the supervisor to the child's per-account queue (invariant 6). Protections: a
-// session needs the access token written at start to <dataDir>/DEV_TOKEN_FILE (0600; any process
-// on the Compose network can reach the port, headers alone prove nothing); Host and Origin from
-// ZALO_DEV_HTTP_ORIGIN (DNS rebinding, cross-site; Origin required on every POST, refused if foreign
-// on a GET); a session cookie (HttpOnly, SameSite=Strict) plus a CSRF header on every other call;
-// bounded inputs; `Cache-Control: no-store`; stable error codes. A send's idempotency key is its
-// externalMessageId and IPC requestId: a repeated click gets the first outcome (24 h here, then the
-// child's AnsweredRequests), never a second send; an ambiguous one is `unknown`, never resent. In
-// production the core's unique externalMessageId is the dedup. Never logs or echoes message text,
-// the QR, the token or credentials (invariant 7): logs carry codes only.
+// current login QR and test sends; refused unless NODE_ENV=development and ZALO_DEV_HTTP=true
+// (product connect/re-scan stays owner-only, invariant 3). Sends go only through the supervisor to
+// the child's per-account queue (invariant 6). A session needs the token written at start to
+// <dataDir>/DEV_TOKEN_FILE (0600: Compose-network clients can forge any header); Host and Origin
+// come from ZALO_DEV_HTTP_ORIGIN; then a cookie (HttpOnly, SameSite=Strict) plus a CSRF header.
+// Dedup authority of the dev harness (production: the core's unique externalMessageId): a key (a
+// UUIDv7 per click, the externalMessageId) keeps its outcome in <dataDir>/SENDS_FILE (0600) for
+// its 24 h life, then is refused (KEY_EXPIRED): never sent twice; only a retryable never-sent
+// failure lets it try again (a new attempt, a new IPC requestId). Logs carry codes only (inv. 7).
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { rm, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { type SendCommand, sendCommandSchema, threadTypeSchema } from '@spamkt/shared';
 import { z } from 'zod';
-import type { GatewayAccount, GatewayConfig } from '../config.js';
-import { scopeId } from '../config.js';
+import { type GatewayAccount, type GatewayConfig, parseJson, scopeId } from '../config.js';
 import { GATEWAY_LOG, type GatewayLogger } from '../logger.js';
-import { AnsweredRequests } from '../session/ipc.js';
 import type { Supervisor } from '../supervisor/supervisor.js';
 
 export const MAX_BODY_BYTES = 32 * 1024; // 4000 code points of text, JSON-escaped, with room
 export const MAX_URL_CHARS = 256;
-export const MAX_SESSIONS = 16;
+export const MAX_SESSIONS = 64;
 export const SESSION_TTL_MS = 12 * 60 * 60_000;
-export const MAX_SENDS = 1_000; // idempotency keys kept (in flight or answered), oldest evicted
+export const MAX_SENDS = 1_000; // keys of the last 24 h; full: refused, never evicted
 export const SEND_KEY_TTL_MS = 24 * 60 * 60_000;
+export const KEY_SKEW_MS = 5 * 60_000; // a key's time may be this far ahead of the server's
 export const COOKIE = 'zalo_dev_sid';
 export const DEV_TOKEN_FILE = 'dev-http-token';
+export const SENDS_FILE = 'dev-http-sends.json';
 
 export class DevServerError extends Error {
   override readonly name = 'DevServerError';
-  readonly code = 'DEV_HTTP_DISABLED';
-  constructor() {
-    super('The development server needs NODE_ENV=development and ZALO_DEV_HTTP=true');
+  constructor(readonly code: 'DEV_HTTP_DISABLED' | 'DEV_HTTP_STATE_INVALID' = 'DEV_HTTP_DISABLED') {
+    super(`The development server cannot start: ${code}`);
   }
 }
 class HttpError extends Error {
@@ -53,43 +49,68 @@ export interface DevServerDeps {
   config: Pick<GatewayConfig, 'nodeEnv' | 'devHttp' | 'accounts' | 'dataDir'>;
   supervisor: Pick<Supervisor, 'view' | 'send'>;
   log: GatewayLogger;
-  now?: () => number; // monotonic: session and idempotency expiry
+  now?: () => number; // monotonic: session expiry
+  wallNow?: () => number; // epoch ms: idempotency key age
   listen?: { host: string; port: number }; // tests: 127.0.0.1:0; default config.devHttp
 }
-export interface DevServer {
-  readonly port: number;
-  close(): Promise<void>;
-}
 
-/** Without the code points check of sendCommandSchema, which runs on the built command. */
+/** The text limit is sendCommandSchema's (code points), checked on the built command. */
 const sendBody = z.strictObject({
-  idempotencyKey: z.uuid(),
+  idempotencyKey: z.uuid({ version: 'v7' }),
   threadType: threadTypeSchema,
   threadId: z.string().max(64),
-  text: z.string().max(MAX_BODY_BYTES),
+  text: z.string(),
 });
-type Outcome =
-  | { status: 'sent' }
-  | { status: 'unknown' }
-  | { status: 'failed'; error: string; retryable: boolean };
-type Entry = { fingerprint: string; outcome: Promise<Outcome> };
+const outcomeSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('sent') }),
+  z.strictObject({ status: z.literal('unknown') }),
+  z.strictObject({ status: z.literal('failed'), error: z.string(), retryable: z.boolean() }),
+]);
+type Outcome = z.infer<typeof outcomeSchema>;
+/** f: content fingerprint; n: the last attempt; o: final outcome, null: may retry (never sent). */
+const entrySchema = z.strictObject({
+  f: z.string().regex(/^[0-9a-f]{64}$/),
+  n: z.int().min(0).max(1_000),
+  o: outcomeSchema.nullable(),
+});
+const sendsSchema = z.record(z.uuid({ version: 'v7' }), entrySchema);
 
-const token = () => randomBytes(32).toString('hex'); // lowercase: AnsweredRequests keys
+const token = () => randomBytes(32).toString('hex');
 const sha256 = (text: string) => createHash('sha256').update(text).digest();
 const same = (a: string, b: string) => timingSafeEqual(sha256(a), sha256(b));
+const keyTime = (key: string) => parseInt(key.replace(/-/g, '').slice(0, 12), 16); // UUIDv7 ms
 
-export async function startDevServer(deps: DevServerDeps): Promise<DevServer> {
+export async function startDevServer(deps: DevServerDeps) {
   const { config, supervisor, log } = deps;
   const { nodeEnv, devHttp, dataDir } = config;
-  if (nodeEnv !== 'development' || devHttp === null || dataDir === null) {
-    throw new DevServerError();
-  }
+  if (nodeEnv !== 'development' || !devHttp || !dataDir) throw new DevServerError();
   const now = deps.now ?? (() => performance.now());
+  const wall = deps.wallNow ?? Date.now;
   const accounts = new Map(config.accounts.map((a) => [a.channelAccountId, a]));
-  const sessions = new AnsweredRequests<string>(now, SESSION_TTL_MS, MAX_SESSIONS); // sid → csrf
-  const sends = new AnsweredRequests<Entry>(now, SEND_KEY_TTL_MS, MAX_SENDS);
+  const sessions = new Map<string, { csrf: string; at: number }>(); // oldest first
   const origins = new Set(devHttp.origins);
   const hosts = new Set(devHttp.origins.map((o) => new URL(o).host));
+
+  // Sends of the last 24 h; an unreadable or invalid file refuses the start (never forgets keys).
+  const sendsFile = join(dataDir, SENDS_FILE);
+  const stored = await readFile(sendsFile, 'utf8').catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return '{}';
+    throw new DevServerError('DEV_HTTP_STATE_INVALID');
+  });
+  const parsedSends = sendsSchema.safeParse(parseJson(stored));
+  if (!parsedSends.success) throw new DevServerError('DEV_HTTP_STATE_INVALID');
+  const sends = new Map(Object.entries(parsedSends.data));
+  const running = new Map<string, Promise<Outcome>>(); // keys whose attempt is in flight
+  let writes = Promise.resolve();
+  /** Replaces the file (0600, renamed into place); the next write waits for this one. */
+  const save = () => {
+    const [text, tmp] = [JSON.stringify(Object.fromEntries(sends)), `${sendsFile}.tmp`];
+    const done = writes
+      .then(() => writeFile(tmp, text, { mode: 0o600 }))
+      .then(() => rename(tmp, sendsFile));
+    writes = done.catch(() => undefined);
+    return done;
+  };
 
   // A new token each start, the file replaced (never followed: `wx` after removal).
   const access = token();
@@ -100,10 +121,11 @@ export async function startDevServer(deps: DevServerDeps): Promise<DevServer> {
   const session = (req: IncomingMessage) => {
     const cookies = (req.headers.cookie ?? '').split(';').map((c) => c.trim().split('='));
     const sid = cookies.find(([name]) => name === COOKIE)?.[1];
-    const csrf = sid && /^[0-9a-f]{64}$/.test(sid) ? sessions.get(sid) : undefined;
-    if (csrf === undefined) throw new HttpError(401, 'SESSION_REQUIRED');
+    const found = sid === undefined ? undefined : sessions.get(sid);
+    if (!found || now() - found.at >= SESSION_TTL_MS) throw new HttpError(401, 'SESSION_REQUIRED');
     const sent = req.headers['x-csrf-token'];
-    if (typeof sent !== 'string' || !same(sent, csrf)) throw new HttpError(403, 'CSRF_INVALID');
+    if (typeof sent !== 'string' || !same(sent, found.csrf))
+      throw new HttpError(403, 'CSRF_INVALID');
   };
 
   const account = (id: string) => {
@@ -130,26 +152,35 @@ export async function startDevServer(deps: DevServerDeps): Promise<DevServer> {
       req.on('error', () => reject(new HttpError(400, 'INVALID_REQUEST')));
       req.on('end', () => {
         if (size > MAX_BODY_BYTES) return reject(new HttpError(413, 'PAYLOAD_TOO_LARGE'));
-        try {
-          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-        } catch {
-          reject(new HttpError(400, 'INVALID_JSON')); // the parser's message quotes the input
-        }
+        const json = parseJson(Buffer.concat(chunks).toString('utf8'));
+        if (json === undefined) reject(new HttpError(400, 'INVALID_JSON'));
+        else resolve(json);
       });
     });
   };
 
-  const outcomeOf = async (command: SendCommand): Promise<Outcome> => {
-    const result = await supervisor.send(command); // never rejects
-    if (result.status === 'sent') return { status: 'sent' };
-    if (result.error === 'unknown') return { status: 'unknown' };
-    return { status: 'failed', error: result.error, retryable: result.retryable };
+  /** One attempt: stored as `unknown` before it starts (a restart mid-send never resends it). */
+  const attempt = async (key: string, f: string, command: SendCommand): Promise<Outcome> => {
+    const before = sends.get(key);
+    const n = before ? before.n + 1 : 0;
+    sends.set(key, { f, n, o: { status: 'unknown' } });
+    await save().catch(() => {
+      if (before)
+        sends.set(key, before); // nothing sent: the key stays as it was
+      else sends.delete(key);
+      throw new HttpError(503, 'STATE_UNAVAILABLE');
+    });
+    const result = await supervisor.send(command, n); // never rejects
+    const o: Outcome =
+      result.status === 'sent' || result.error === 'unknown'
+        ? { status: result.status === 'sent' ? 'sent' : 'unknown' }
+        : { status: 'failed', error: result.error, retryable: result.retryable };
+    sends.set(key, { f, n, o: o.status === 'failed' && o.retryable ? null : o });
+    await save().catch(() => log.warn(GATEWAY_LOG.devHttpRejected, { code: 'STATE_UNAVAILABLE' }));
+    return o;
   };
 
-  /**
-   * The same key again: the first submission's outcome (in flight or answered), never a resend;
-   * a retryable never-sent failure (not_connected, temporary) is forgotten, so the key may retry.
-   */
+  /** The same key again: its attempt in flight or its final outcome; expired: refused. */
   const send = async ({ tenantId, channelAccountId }: GatewayAccount, req: IncomingMessage) => {
     const parsed = sendBody.safeParse(await readJson(req));
     if (!parsed.success) throw new HttpError(400, 'INVALID_REQUEST');
@@ -160,20 +191,23 @@ export async function startDevServer(deps: DevServerDeps): Promise<DevServer> {
       ...{ content: { type: 'text', text }, quoteMsgId: null },
     });
     if (!command.success) throw new HttpError(400, 'INVALID_REQUEST');
-    const hash = sha256(JSON.stringify([channelAccountId, threadType, threadId, text]));
-    const fingerprint = hash.toString('hex');
     const key = command.data.externalMessageId;
+    const age = wall() - keyTime(key);
+    if (!(age < SEND_KEY_TTL_MS && age >= -KEY_SKEW_MS)) throw new HttpError(409, 'KEY_EXPIRED');
+    for (const k of sends.keys()) {
+      if (wall() - keyTime(k) >= SEND_KEY_TTL_MS && !running.has(k)) sends.delete(k); // refused now
+    }
+    const f = sha256(JSON.stringify([channelAccountId, threadType, threadId, text])).toString(
+      'hex',
+    );
     const known = sends.get(key);
-    if (known && known.fingerprint !== fingerprint) {
-      throw new HttpError(409, 'IDEMPOTENCY_CONFLICT'); // another message under the same key
-    }
-    if (known) return known.outcome;
-    const entry = { fingerprint, outcome: outcomeOf(command.data) };
-    sends.set(key, entry);
-    const outcome = await entry.outcome;
-    if (outcome.status === 'failed' && outcome.retryable && sends.get(key) === entry) {
-      sends.delete(key);
-    }
+    if (known && known.f !== f) throw new HttpError(409, 'IDEMPOTENCY_CONFLICT');
+    const inFlight = running.get(key);
+    if (inFlight) return inFlight;
+    if (known?.o) return known.o;
+    if (!known && sends.size >= MAX_SENDS) throw new HttpError(429, 'TOO_MANY_SENDS');
+    const outcome = attempt(key, f, command.data).finally(() => running.delete(key));
+    running.set(key, outcome);
     return outcome;
   };
 
@@ -197,7 +231,8 @@ export async function startDevServer(deps: DevServerDeps): Promise<DevServer> {
       const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
       if (bearer === undefined || !same(bearer, access)) throw new HttpError(401, 'TOKEN_INVALID');
       const [sid, csrf] = [token(), token()];
-      sessions.set(sid, csrf);
+      if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value!);
+      sessions.set(sid, { csrf, at: now() });
       const maxAge = SESSION_TTL_MS / 1000;
       const cookie = `${COOKIE}=${sid}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=${maxAge}`;
       res.setHeader('set-cookie', cookie);
@@ -229,15 +264,13 @@ export async function startDevServer(deps: DevServerDeps): Promise<DevServer> {
     res.setHeader('cache-control', 'no-store');
     res.setHeader('content-type', 'application/json; charset=utf-8');
     res.setHeader('x-content-type-options', 'nosniff');
-    res.setHeader('referrer-policy', 'no-referrer');
-    res.setHeader('x-frame-options', 'DENY');
     void route(req, res)
       .then(
         (body) => [200, body] as const,
         (err: unknown) => {
           const { status, code } = err instanceof HttpError ? err : new HttpError(500, 'INTERNAL');
           log[status === 404 ? 'debug' : 'warn'](GATEWAY_LOG.devHttpRejected, { code }); // polls
-          if (status === 413) res.setHeader('connection', 'close');
+          res.setHeader('connection', 'close'); // its body may be unread: never drained on keep-alive
           return [status, { code }] as const;
         },
       )

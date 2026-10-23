@@ -2,9 +2,8 @@
 // ZALO_DATA_DIR and ZALO_CREDENTIALS_KEY_FILE (path of the dev credential key, a Compose secret; the
 // key itself never travels through the environment) are development only (production: DB, S2);
 // ZALO_DEV_HTTP (true | false, default false; production accepts only false): the dev QR page is on
-// DEV_HTTP inside the container (Compose publishes it on 127.0.0.1 only); ZALO_DEV_HTTP_ORIGIN: the
-// browser origins it accepts (comma-separated http://localhost|127.0.0.1:<port>, default
-// DEV_HTTP_ORIGINS; development only, like ZALO_DEV_HTTP). Other ZALO_* variables
+// DEV_HTTP inside the container (Compose publishes it on 127.0.0.1 only); ZALO_DEV_HTTP_ORIGIN, dev
+// only: the origins it accepts (comma-separated, default DEV_HTTP_ORIGINS). Other ZALO_* variables
 // are rejected. REDIS_HOST (dev/test default redis; required in production), REDIS_PORT (default
 // 6379), REDIS_DB (0-15, default 0), REDIS_PASSWORD (optional, kept as a function) as the API reads
 // them; REDIS_USERNAME, REDIS_TLS=true and REDIS_TLS_CA_FILE are not supported yet and refused, never
@@ -60,8 +59,8 @@ const devOrigin = (o: string) =>
   URL.parse(o)?.origin === o && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(o);
 
 const KEY_FILE = 'ZALO_CREDENTIALS_KEY_FILE';
-const KNOWN = new Set(['ZALO_ACCOUNTS', 'ZALO_DATA_DIR', KEY_FILE, 'ZALO_DEV_HTTP']);
-KNOWN.add('ZALO_DEV_HTTP_ORIGIN');
+const ORIGINS = 'ZALO_DEV_HTTP_ORIGIN';
+const KNOWN = new Set(['ZALO_ACCOUNTS', 'ZALO_DATA_DIR', KEY_FILE, 'ZALO_DEV_HTTP', ORIGINS]);
 /** Digits only (no sign, exponent, hex or fraction), within [min, max]; else undefined. */
 const intIn = (v: string, min: number, max: number): number | undefined => {
   const n = /^\d{1,5}$/.test(v) ? Number(v) : NaN;
@@ -82,7 +81,7 @@ export class GatewayConfigError extends Error {
  * undefined when unset, empty or whitespace only: `/data ` is `/data`, never another directory. */
 const value = (v: string | undefined): string | undefined => v?.trim() || undefined;
 /** JSON.parse quotes its input in the error, so the error is dropped. */
-function parseJson(text: string): unknown {
+export function parseJson(text: string): unknown {
   try {
     return JSON.parse(text) as unknown;
   } catch {
@@ -135,11 +134,9 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     credentialsKeyFile = keyFile === undefined ? null : normalize(keyFile);
     if (keyFile !== undefined && !isAbsolute(keyFile)) reasons[KEY_FILE] = 'not an absolute path';
     const http = value(env.ZALO_DEV_HTTP) ?? 'false';
-    const rawOrigins = value(env.ZALO_DEV_HTTP_ORIGIN)
-      ?.split(',')
-      .map((o) => o.trim());
-    const origins = Object.freeze(rawOrigins ?? [...DEV_HTTP_ORIGINS]);
-    if (!origins.every(devOrigin)) reasons.ZALO_DEV_HTTP_ORIGIN = 'not loopback http origins';
+    const list = value(env[ORIGINS])?.split(',');
+    const origins = Object.freeze(list?.map((o) => o.trim()) ?? [...DEV_HTTP_ORIGINS]);
+    if (!origins.every(devOrigin)) reasons[ORIGINS] = 'not loopback http origins';
     devHttp = http === 'true' ? Object.freeze({ ...DEV_HTTP, origins }) : null;
     if (http !== 'true' && http !== 'false') reasons.ZALO_DEV_HTTP = 'not true or false';
   }

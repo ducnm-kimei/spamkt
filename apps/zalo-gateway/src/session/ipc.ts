@@ -351,18 +351,13 @@ export const ANSWERED_TTL_MS = 15 * 60 * 1000;
 /**
  * Requests already answered, by `requestId` (a child's sends, h2's supervisor side): a request
  * delivered again within ANSWERED_TTL_MS gets the same answer and is never run twice. Bounded to
- * the newest MAX_ANSWERED_REQUESTS; `now` is monotonic like PendingRequests'. Other bounds: the
- * dev server's sessions and idempotency keys.
+ * the newest MAX_ANSWERED_REQUESTS; `now` is monotonic like PendingRequests'.
  */
 export class AnsweredRequests<T> {
   readonly #answers = new Map<string, { value: T; at: number }>();
   readonly #now: () => number;
 
-  constructor(
-    now: () => number = () => performance.now(),
-    readonly ttlMs = ANSWERED_TTL_MS,
-    readonly max = MAX_ANSWERED_REQUESTS,
-  ) {
+  constructor(now: () => number = () => performance.now()) {
     this.#now = now;
   }
 
@@ -378,10 +373,6 @@ export class AnsweredRequests<T> {
     this.#expire();
   }
 
-  delete(id: string): void {
-    this.#answers.delete(id.toLowerCase());
-  }
-
   get size(): number {
     return this.#answers.size;
   }
@@ -390,7 +381,7 @@ export class AnsweredRequests<T> {
   #expire(): void {
     const now = this.#now();
     for (const [key, { at }] of this.#answers) {
-      if (this.#answers.size <= this.max && now - at < this.ttlMs) break;
+      if (this.#answers.size <= MAX_ANSWERED_REQUESTS && now - at < ANSWERED_TTL_MS) break;
       this.#answers.delete(key);
     }
   }

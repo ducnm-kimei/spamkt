@@ -6,6 +6,7 @@
 // view() and send() serve the dev server (S0-10i1; the core, j1): the last status and the current QR
 // (in memory only, cleared on scan/decline/expiry/connect/exit), sends to the current child only.
 import type { SendCommand, SendResult, SessionStatus } from '@spamkt/shared';
+import { v5 as uuidv5 } from 'uuid';
 import { failed } from '../channel/send-queue.js';
 import type { GatewayAccount } from '../config.js';
 import { GATEWAY_LOG, type GatewayLogger, type GatewayLogMessage } from '../logger.js';
@@ -22,12 +23,9 @@ export const HEALTHY_RUN_MS = 10 * 60_000; // a healthy run: the next wait is 10
 export const STOP_KILL_MS = DRAIN_MS + 15_000; // the child's drain, exit grace, margin: SIGKILL
 export const IPC_SETTLE_MS = 2_000; // after `exit`, the last IPC messages may still come
 export const STOP_FLUSH_MS = 30_000; // stop()'s bound past the kill, then on pending writes
-/**
- * A send's result wait; past it: `unknown`, though the child may still send it later. A `manual`
- * send has no queue-wait bound (send-queue.ts), so many queued staff sends can outlast it; the
- * core's send path (j1, #118) decides the real bound. Dev server: one send at a time per click.
- */
-export const SEND_RESULT_MS = DRAIN_MS;
+// A send's result wait; past it `unknown`, though the child may still send it: a `manual` send has
+// no queue-wait bound (send-queue.ts). The core's send path (j1, #118) decides the real bound.
+export const SEND_RESULT_MS = 120_000;
 
 /** What the supervisor needs of a forked child (node's ChildProcess fits). */
 export interface SessionChild {
@@ -77,7 +75,7 @@ class Run {
   child!: SessionChild;
   gen = 0; // the slot's generation when forked
   startedAt = 0; // monotonic
-  readonly sends = new Set<string>(); // its open send requests: dropped (`unknown`) at its end
+  readonly sends = new Set<string>(); // send ids posted to it, no result yet: dropped at its end
 }
 class Slot {
   state: AccountState = 'idle';
@@ -136,41 +134,38 @@ export class Supervisor {
 
   /**
    * Posts `command` to its account's current child (whose queue rate-limits it, invariant 6) and
-   * resolves with its result; never rejects. Not running: `not_connected` (unsent). No result in
-   * SEND_RESULT_MS, a failed post, the child's end or the same id still open: `unknown`, never
-   * resent. The requestId is the externalMessageId, so a re-sent command gets the child's stored
-   * answer (AnsweredRequests, ipc.ts) instead of a second call.
+   * resolves with its result, never rejects: not running, `not_connected`; no result in time, a
+   * failed post, the child's end or (at once) an id it holds unanswered, `unknown`. requestId: the
+   * externalMessageId, for `attempt` > 0 a UUID derived from it (a re-sent one: the stored answer).
    */
-  async send(command: SendCommand): Promise<SendResult> {
+  async send(command: SendCommand, attempt = 0): Promise<SendResult> {
     const slot = this.#slots.get(command.channelAccountId.toLowerCase());
     const run = slot?.run;
     if (!slot || !run || run.code !== undefined || this.#stopping || !run.child.connected) {
       return failed(command, 'not_connected', true);
     }
+    const id = command.externalMessageId.toLowerCase();
+    const requestId = attempt === 0 ? id : uuidv5(String(attempt), id);
+    const unknown = failed(command, 'unknown', false);
+    if (run.sends.has(requestId)) return unknown;
+    const raw = { type: 'send', ...slot.scope, requestId, command };
+    const awaited = { type: 'send_result', externalMessageId: id } as const;
     let message: ipc.SupervisorMessage;
-    const raw = { type: 'send', ...slot.scope, requestId: command.externalMessageId, command };
-    try {
-      message = ipc.parseSupervisorMessage(raw, slot.scope); // another account's command: refused
-    } catch {
-      return failed(command, 'invalid_command', false);
-    }
-    const awaited = { type: 'send_result', externalMessageId: command.externalMessageId } as const;
     let wait: ReturnType<ipc.PendingRequests['wait']>;
     try {
-      wait = this.#sends.wait(awaited, SEND_RESULT_MS, raw.requestId);
+      message = ipc.parseSupervisorMessage(raw, slot.scope); // another account's: refused
+      wait = this.#sends.wait(awaited, SEND_RESULT_MS, requestId);
     } catch (err) {
-      const full = err instanceof ipc.IpcError && err.code === 'IPC_TOO_MANY_PENDING';
-      return full ? failed(command, 'temporary', true) : failed(command, 'unknown', false);
+      const code = err instanceof ipc.IpcError ? err.code : 'IPC_INVALID';
+      if (code === 'IPC_TOO_MANY_PENDING') return failed(command, 'temporary', true);
+      return code === 'IPC_DUPLICATE_REQUEST' ? unknown : failed(command, 'invalid_command', false);
     }
     run.sends.add(wait.id);
     void this.#post(run, message).then((ok) => ok || this.#sends.drop(wait.id));
-    const unknown = failed(command, 'unknown', false);
-    const result = await wait.reply.then(
+    return wait.reply.then(
       (r) => (r.type === 'send_result' ? r.result : unknown),
       () => unknown,
     );
-    run.sends.delete(wait.id);
-    return result;
   }
 
   /** Stops every child and launch (bounded), then the queued writes (a retry: one last try). */
@@ -263,12 +258,12 @@ export class Supervisor {
       const saved = () => slot.log.info(GATEWAY_LOG.credentialsSaved);
       return this.#queue(slot, () => save().then(saved), GATEWAY_LOG.credentialsRejected);
     }
-    if (m.type === 'qr') {
-      return void (run.finished || (slot.qr = { image: m.image, expiresAt: m.expiresAt }));
-    }
+    if (m.type === 'qr' && !run.finished) slot.qr = { image: m.image, expiresAt: m.expiresAt };
+    if (m.type === 'qr') return;
     if (m.type === 'qr_cleared') return void (slot.qr = null);
     if (m.type === 'send_result') {
       try {
+        run.sends.delete(m.requestId);
         this.#sends.settle(m); // `late`: past its wait, already reported `unknown`
       } catch {
         slot.log.warn(GATEWAY_LOG.ipcRejected, { code: 'IPC_UNCORRELATED' });

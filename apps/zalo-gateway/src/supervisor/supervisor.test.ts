@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGatewayLogger } from '../logger.js';
 import { CredentialStoreError } from '../session/credentials.js';
-import { MAX_QUOTA_SKEW_MS, type SupervisorMessage } from '../session/ipc.js';
+import { LATE_SEND_TTL_MS, MAX_QUOTA_SKEW_MS, type SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
 import { QuotaStoreError } from './quota-store.js';
 import {
@@ -899,5 +899,34 @@ describe('Supervisor view() and send()', () => {
     next.failSend = true;
     const lost = s.supervisor.send(command(A, '0199c000-0000-7000-8000-00000000e003'));
     await expect(lost).resolves.toMatchObject({ error: 'unknown' });
+  });
+
+  it('answers at once, unposted, an id the child still holds unanswered (no 120 s hold)', async () => {
+    const { a } = await started(s);
+    const c = command();
+    const first = s.supervisor.send(c);
+    await s.advance(SEND_RESULT_MS + LATE_SEND_TTL_MS); // timed out; its late-result window over
+    await expect(first).resolves.toMatchObject({ error: 'unknown' });
+    const again = s.supervisor.send(c); // the child may still hold it (manual lane: no bound)
+    await flush();
+    await expect(again).resolves.toMatchObject({ error: 'unknown', retryable: false });
+    expect(a.of('send')).toHaveLength(1);
+    a.emit('message', sentResult(c, c.externalMessageId)); // its result at last: re-sendable
+    const third = s.supervisor.send(c);
+    await flush();
+    expect(a.of('send')).toHaveLength(2);
+    a.emit('message', sentResult(c, c.externalMessageId));
+    await expect(third).resolves.toMatchObject({ status: 'sent' });
+  });
+
+  it('uses a distinct, deterministic requestId per attempt', async () => {
+    const { a } = await started(s);
+    const c = command();
+    for (const attempt of [1, 2, 1]) void s.supervisor.send(c, attempt);
+    await flush();
+    const ids = a.of('send').map((m) => m.requestId);
+    expect(ids).toHaveLength(2); // attempt 1 again: still open, not posted twice
+    expect(new Set([...ids, c.externalMessageId]).size).toBe(3);
+    expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/);
   });
 });
