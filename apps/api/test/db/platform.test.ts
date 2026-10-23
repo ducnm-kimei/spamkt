@@ -8,6 +8,12 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { tenants } from '../../src/db/schema/index.js';
+import { main } from '../../src/app.module.js';
+import {
+  ConfigError,
+  loadApiConfig,
+  withPlatformDatabase,
+} from '../../src/platform/config/config.module.js';
 import {
   DatabaseConfigError,
   loadPlatformDatabaseConfig,
@@ -25,13 +31,8 @@ import {
 import { sqlState } from '../support/db.js';
 
 const SECRET = 'platform-test-secret';
-const ENV = {
-  DB_HOST: 'postgres',
-  DB_PORT: '5432',
-  DB_NAME: 'spamkt',
-  DB_PLATFORM_USER: 'spa_platform',
-  DB_PLATFORM_PASSWORD: SECRET,
-};
+const ENV = { DB_PLATFORM_USER: 'spa_platform', DB_PLATFORM_PASSWORD: SECRET };
+const AT = { host: 'postgres', port: 5432, database: 'spamkt' };
 
 const insertTenant = (tx: Tx, id: string, tenantId = id) =>
   tx.insert(tenants).values({ id, tenantId, name: 'Spa platform' });
@@ -50,8 +51,9 @@ afterAll(async () => {
 
 describe('loadPlatformDatabaseConfig', () => {
   it('parses spa_platform and keeps the password out of serialization', () => {
-    const config = loadPlatformDatabaseConfig(ENV);
-    expect(config).toMatchObject({ host: 'postgres', port: 5432, user: 'spa_platform' });
+    // DB_HOST / DB_PORT / DB_NAME are never read: the location is spa_app's validated one.
+    const config = loadPlatformDatabaseConfig(AT, { ...ENV, DB_HOST: 'evil', DB_PORT: '1' });
+    expect(config).toMatchObject({ ...AT, user: 'spa_platform' });
     expect(config.password()).toBe(SECRET);
     expect(JSON.stringify(config)).not.toContain(SECRET);
     expect(Object.isFrozen(config)).toBe(true);
@@ -64,13 +66,61 @@ describe('loadPlatformDatabaseConfig', () => {
   ])('refuses %o, naming the variables only', (over, variables) => {
     let error: unknown;
     try {
-      loadPlatformDatabaseConfig({ ...ENV, ...over });
+      loadPlatformDatabaseConfig(AT, { ...ENV, ...over });
     } catch (e) {
       error = e;
     }
     expect(error).toBeInstanceOf(DatabaseConfigError);
     expect((error as DatabaseConfigError).variables).toEqual(variables);
     expect(String((error as Error).message)).not.toContain(SECRET);
+  });
+});
+
+describe('withPlatformDatabase (api startup)', () => {
+  const api = () => loadApiConfig({ NODE_ENV: 'test', DB_PASSWORD: 'x' }, { scrubSecrets: false });
+
+  it("takes spa_app's validated location, never DB_HOST/DB_PORT/DB_NAME again", () => {
+    const config = api();
+    const { platformDatabase } = withPlatformDatabase(config, { ...ENV, DB_HOST: 'evil' });
+    expect(platformDatabase).toMatchObject({
+      host: config.database.host,
+      port: config.database.port,
+      database: config.database.database,
+      user: 'spa_platform',
+    });
+  });
+
+  it.each([
+    [{}, ['DB_PLATFORM_PASSWORD', 'DB_PLATFORM_USER'], []],
+    [{ DB_PLATFORM_USER: 'spa_app', DB_PLATFORM_PASSWORD: SECRET }, [], ['DB_PLATFORM_USER']],
+  ])('refuses %o with a ConfigError naming the variables only', (env, missing, invalid) => {
+    let error: unknown;
+    try {
+      withPlatformDatabase(api(), env);
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(ConfigError);
+    expect([...(error as ConfigError).missing].sort()).toEqual(missing);
+    expect((error as ConfigError).invalid).toEqual(invalid);
+    expect((error as Error).message).not.toContain(SECRET);
+  });
+
+  it('main() refuses to start the api without DB_PLATFORM_* (exit 1, names logged)', async () => {
+    const out: string[] = [];
+    const exit = vi.fn();
+    await main({
+      env: { NODE_ENV: 'test', DB_PASSWORD: 'x' },
+      port: 0,
+      destination: { write: (l: string) => void out.push(l) },
+      exit,
+    });
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(out.map((l) => JSON.parse(l) as object)).toContainEqual(
+      expect.objectContaining({
+        variables: expect.arrayContaining(['DB_PLATFORM_USER', 'DB_PLATFORM_PASSWORD']),
+      }),
+    );
   });
 });
 
@@ -88,12 +138,15 @@ describe('withPlatform', () => {
       who: 'spa_platform',
       app: PLATFORM_POOL_SETTINGS.application_name,
     });
-    expect(row.tenant || null).toBeNull();
+    expect(row.tenant).toBeNull();
   });
 
   it('fails closed on a tenant table: no context for the policy, no ACL for reads', async () => {
-    // INSERT on tenants is granted, so this failure is the policy's missing app.tenant_id (42704).
-    expect(await sqlState(withPlatform((tx) => insertTenant(tx, uuidv7())))).toBe('42704');
+    // INSERT on tenants is granted, so this failure is the policy's missing app.tenant_id: 42704,
+    // or 22P02 ('' is no uuid) on a session where the setting exists.
+    expect(['42704', '22P02']).toContain(
+      await sqlState(withPlatform((tx) => insertTenant(tx, uuidv7()))),
+    );
     for (const table of ['tenants', 'branches', 'tenant_encryption_keys', 'audit_logs']) {
       const state = await sqlState(
         withPlatform((tx) => tx.execute(sql.raw(`SELECT 1 FROM ${table}`))),
@@ -122,8 +175,20 @@ describe('withPlatform', () => {
     expect(['TX_TAMPERED', 'TENANT_CONTEXT_LEAKED']).toContain(await sqlState(session));
     // The connection was destroyed: the next calls start clean.
     for (let i = 0; i < PLATFORM_POOL_SETTINGS.max + 1; i++) {
-      expect((await withPlatform(tenantSetting)) || null).toBeNull();
+      expect(await withPlatform(tenantSetting)).toBeNull();
     }
+  });
+
+  it('rejects a set-then-reset tenant (TX_TAMPERED) and rolls its writes back', async () => {
+    const x = uuidv7();
+    const run = withPlatform(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.tenant_id', ${x}, true)`);
+      await insertTenant(tx, x);
+      await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
+    });
+    expect(await sqlState(run)).toBe('TX_TAMPERED');
+    expect(await seenBy(x)).toEqual([]);
+    expect(await withPlatform(tenantSetting)).toBeNull();
   });
 
   it('rejects with TX_ABORTED when the callback swallows a SQL error', async () => {
@@ -137,7 +202,7 @@ describe('withPlatform', () => {
 describe('withPlatformTenant', () => {
   it('rejects a malformed tenant id before any database access', async () => {
     const run = withPlatformTenant('not-a-uuid', async () => 1);
-    await expect(run).rejects.toBeInstanceOf(DbAccessError);
+    await expect(run).rejects.toThrow(/^withPlatformTenant requires/);
     expect(await sqlState(run)).toBe('TENANT_ID_INVALID');
   });
 
@@ -173,7 +238,8 @@ describe('withPlatformTenant', () => {
     for (let i = 0; i < 3 * PLATFORM_POOL_SETTINGS.max; i++) {
       const a = uuidv7();
       expect(await withPlatformTenant(a, tenantSetting)).toBe(a);
-      expect((await withPlatform(tenantSetting)) || null).toBeNull();
+      // NULL, not even '': withPlatform's pool never held a tenant.
+      expect(await withPlatform(tenantSetting)).toBeNull();
     }
   });
 
@@ -196,8 +262,11 @@ describe('nesting and lifecycle', () => {
   };
   for (const [o, run] of Object.entries(outer)) {
     for (const [i, call] of Object.entries(inner)) {
-      it(`rejects ${i} inside ${o} (TX_NESTED)`, async () => {
-        expect(await sqlState(run(call))).toBe('TX_NESTED');
+      it(`rejects ${i} inside ${o} (TX_NESTED, named in the message)`, async () => {
+        const error = await run(call).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(DbAccessError);
+        expect(error).toMatchObject({ code: 'TX_NESTED' });
+        expect((error as Error).message).toMatch(new RegExp(`^${i} cannot be nested`));
       });
     }
   }
@@ -208,6 +277,18 @@ describe('nesting and lifecycle', () => {
     expect(await sqlState(withPlatformTenant(uuidv7(), async () => 1))).toBe('DB_CLOSED');
     openDatabase();
     expect(await withPlatform(async () => 1)).toBe(1);
+  });
+
+  it('refuses other platform settings while its pools are open (DB_CONFIG_CONFLICT)', async () => {
+    await withPlatform(async () => 1);
+    const other = loadPlatformDatabaseConfig(AT, ENV);
+    let error: unknown;
+    try {
+      openDatabase(undefined, undefined, other);
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toMatchObject({ code: 'DB_CONFIG_CONFLICT' });
   });
 
   it('reads DB_PLATFORM_* lazily: a missing password fails the call, not withTenant', async () => {

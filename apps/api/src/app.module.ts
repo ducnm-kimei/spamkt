@@ -16,6 +16,7 @@ import {
   ConfigError,
   type Env,
   loadApiConfig,
+  withPlatformDatabase,
   processEnv,
 } from './platform/config/config.module.js';
 import { CryptoModule } from './platform/crypto/crypto.module.js';
@@ -131,7 +132,8 @@ export async function main({
       await startWorker(context);
       return undefined;
     }
-    context = app = await build(config, logger);
+    // The api alone also gets spa_platform's settings (S1-03): missing or invalid, a ConfigError.
+    context = app = await build(withPlatformDatabase(config, env), logger);
     app.enableShutdownHooks(['SIGTERM', 'SIGINT']);
     // No host: Node binds the unspecified address (dual-stack ::), reachable from other containers
     // and via both 127.0.0.1 and ::1 inside this one.

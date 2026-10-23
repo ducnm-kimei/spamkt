@@ -27,7 +27,11 @@ import { entityKind, sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import * as schema from '../../db/schema/index.js';
-import { loadAppDatabaseConfig, loadPlatformDatabaseConfig } from '../config/database.js';
+import {
+  loadAppDatabaseConfig,
+  loadPlatformDatabaseConfig,
+  type PlatformDatabaseConfig,
+} from '../config/database.js';
 import { tenantIdSchema } from './internal.js';
 import { type AppLogger, createLogger, LOG } from '@spamkt/logger';
 import { LOGGER } from '../logger/http-logging.js';
@@ -55,8 +59,12 @@ const MESSAGES = {
 /** Stable `code` for the API error mapping (S0-04). Messages never include SQL or parameters. */
 export class DbAccessError extends Error {
   override readonly name = 'DbAccessError';
-  constructor(readonly code: keyof typeof MESSAGES) {
-    super(MESSAGES[code]);
+  /** `helper` names the entry point in the message (withTenant unless a platform helper). */
+  constructor(
+    readonly code: keyof typeof MESSAGES,
+    helper: Helper = 'withTenant',
+  ) {
+    super(MESSAGES[code].replace('withTenant', helper));
   }
 }
 
@@ -86,8 +94,10 @@ export const ADVISORY_LOCK_NAMESPACE = {
   TENANT_KEY_VERSION: 0x54_4b_56_31, // 'TKV1'
 } as const;
 
+type Helper = 'withTenant' | 'withPlatform' | 'withPlatformTenant';
 interface TxState {
   settled: boolean;
+  helper: Helper;
 }
 // Set while a callback runs, so a nested withTenant fails fast instead of waiting for a second
 // pooled connection (which deadlocks once the pool is exhausted).
@@ -158,10 +168,10 @@ function guard<T>(value: T, state: TxState): T {
   if (!isEntity && proto !== Object.prototype && proto !== null) return value;
   return new Proxy(value as object, {
     get(target, key) {
-      if (state.settled) throw new DbAccessError('TX_SETTLED');
+      if (state.settled) throw new DbAccessError('TX_SETTLED', state.helper);
       if (key === 'transaction') {
         return () => {
-          throw new DbAccessError('TX_NESTED');
+          throw new DbAccessError('TX_NESTED', state.helper);
         };
       }
       const member: unknown = Reflect.get(target, key, target);
@@ -220,19 +230,25 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
   const parsed = tenantIdSchema.safeParse(tenantId);
   if (!parsed.success) throw new DbAccessError('TENANT_ID_INVALID');
   assertOutsideTx();
-  return runTransaction(await acquire(getPool()), parsed.data, fn);
+  return runTransaction(await acquire(getPool()), parsed.data, fn, 'withTenant');
 }
 
 /**
  * The transaction of withTenant, withPlatform and withPlatformTenant on `client`, released (or
- * destroyed) here: every guarantee documented on withTenant. `tenant` is set transaction-locally;
- * null (withPlatform) sets none and requires that none appears, before COMMIT or in the session.
+ * destroyed) here: every guarantee documented on withTenant. `tenant` is set transaction-locally.
+ * null (withPlatform) sets none and is stricter: its own pool's sessions never held a tenant, so
+ * app.tenant_id must read NULL at BEGIN, before COMMIT and after the transaction. A set-then-reset
+ * ('' at the end) is TX_TAMPERED, and any other value destroys the connection.
  */
 async function runTransaction<T>(
   client: pg.PoolClient,
   tenant: string | null,
   fn: (tx: Tx) => Promise<T>,
+  helper: Helper,
 ): Promise<T> {
+  // withPlatform: the setting must never have existed in this session (NULL, not even '').
+  const dirty = (value: string | null | undefined) =>
+    tenant === null ? value !== null && value !== undefined : Boolean(value);
   // pg-pool removes its listener while a client is checked out; a backend that dies mid-transaction
   // would otherwise emit an unhandled 'error'. Any such error also means: destroy, do not reuse.
   let broken: Error | undefined;
@@ -240,11 +256,11 @@ async function runTransaction<T>(
     broken ??= error;
   };
   client.on('error', onError);
-  const state: TxState = { settled: false };
+  const state: TxState = { settled: false, helper };
   // Last line of defence below the guarded handle: the client refuses queries after settling.
   const guardedClient = {
     query: (...args: Parameters<pg.PoolClient['query']>) => {
-      if (state.settled) throw new DbAccessError('TX_SETTLED');
+      if (state.settled) throw new DbAccessError('TX_SETTLED', helper);
       return (client.query as (...a: unknown[]) => unknown)(...args);
     },
   };
@@ -266,7 +282,7 @@ async function runTransaction<T>(
                     set_config('app.tenant_id', $1, true), set_config('app.tx_marker', $2, true)`,
             [tenant, marker],
           );
-    if (begun.rows[0]?.tenant) throw reportLeak();
+    if (dirty(begun.rows[0]?.tenant)) throw reportLeak();
     const tx = guard(drizzle({ client: guardedClient as unknown as pg.PoolClient, schema }), state);
     let result: T;
     try {
@@ -283,8 +299,9 @@ async function runTransaction<T>(
         throw error.code === '25P02' ? new DbAccessError('TX_ABORTED') : error;
       });
     const now = check.rows[0] as { tenant?: string | null; marker?: string } | undefined;
-    // Without a tenant, current_setting gives NULL (never set) or '' (reset): both mean none.
-    if ((now?.tenant || null) !== tenant || now?.marker !== marker) {
+    // Exactly the value set at BEGIN: the tenant, or for withPlatform NULL (never set; '' means it
+    // was set and reset inside fn, possibly after writing that tenant's rows).
+    if ((now?.tenant ?? null) !== tenant || now?.marker !== marker) {
       throw new DbAccessError('TX_TAMPERED');
     }
     // One round trip: COMMIT, then the session's own tenant, checked whatever COMMIT did.
@@ -292,11 +309,11 @@ async function runTransaction<T>(
       `COMMIT; ${SESSION_TENANT_SQL}`,
     )) as unknown as Rows;
     const leaked = after.rows[0]?.tenant;
-    if (leaked) {
+    if (dirty(leaked)) {
       broken = reportLeak();
       // Another tenant (or any, for withPlatform): fn switched away and back, so its committed
       // work may include that tenant's rows. Never reported as a success.
-      if (tenant === null || leaked.toLowerCase() !== tenant.toLowerCase()) throw broken;
+      if (tenant === null || leaked!.toLowerCase() !== tenant.toLowerCase()) throw broken;
     }
     if (commit.command !== 'COMMIT') throw new DbAccessError('TX_ABORTED');
     return result;
@@ -310,7 +327,7 @@ async function runTransaction<T>(
     // connection is unusable. Either way: keep the original error and destroy the client.
     await (client.query(`ROLLBACK; ${SESSION_TENANT_SQL}`) as unknown as Promise<Rows>).then(
       ([, after]) => {
-        if (after.rows[0]?.tenant) broken ??= reportLeak();
+        if (dirty(after.rows[0]?.tenant)) broken ??= reportLeak();
       },
       (rollbackError: Error) => {
         broken ??= rollbackError;
@@ -329,18 +346,33 @@ export const PLATFORM_POOL_SETTINGS = {
   application_name: 'spamkt-api-platform',
   max: 2,
 } as const;
-let platformPool: pg.Pool | undefined;
+/** One pool per helper: withPlatform's sessions never see a withPlatformTenant tenant, so the
+ * strict NULL check of runTransaction holds for every healthy connection. */
+const platformPools = new Map<'free' | 'tenant', pg.Pool>();
+/** The api's validated spa_platform settings (openDatabase); unset, scripts and tests read
+ * DB_PLATFORM_* through the same parser, at the spa_app location. */
+let platformConfig: PlatformDatabaseConfig | undefined;
 
-// Lazy like getPool: DB_PLATFORM_* are read (loadPlatformDatabaseConfig) only on first use, so the
-// worker, generation and DB-free paths never need them. Private: no pool or client is exported.
-function getPlatformPool(): pg.Pool {
+// Lazy like getPool: the worker, generation and DB-free paths never need DB_PLATFORM_*. Always at
+// spa_app's validated location (same server and database). Private: no pool or client is exported.
+function getPlatformPool(kind: 'free' | 'tenant'): pg.Pool {
   if (closed) throw new DbAccessError('DB_CLOSED');
-  if (!platformPool) {
-    const { host, port, database, user, password } = loadPlatformDatabaseConfig();
-    platformPool = new pg.Pool({ host, port, database, user, password, ...PLATFORM_POOL_SETTINGS });
-    platformPool.on('error', onIdleError);
+  let p = platformPools.get(kind);
+  if (!p) {
+    const { location } = connection();
+    const c = platformConfig ?? loadPlatformDatabaseConfig(location);
+    p = new pg.Pool({
+      host: location.host,
+      port: location.port,
+      database: location.database,
+      user: c.user,
+      password: c.password,
+      ...PLATFORM_POOL_SETTINGS,
+    });
+    p.on('error', onIdleError);
+    platformPools.set(kind, p);
   }
-  return platformPool;
+  return p;
 }
 
 /**
@@ -351,8 +383,8 @@ function getPlatformPool(): pg.Pool {
  * codes as withTenant (nesting, swallowed errors, tampering, leaked contexts, settled tx).
  */
 export async function withPlatform<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
-  assertOutsideTx();
-  return runTransaction(await acquire(getPlatformPool()), null, fn);
+  assertOutsideTx('withPlatform');
+  return runTransaction(await acquire(getPlatformPool('free')), null, fn, 'withPlatform');
 }
 
 /**
@@ -365,9 +397,10 @@ export async function withPlatformTenant<T>(
   fn: (tx: Tx) => Promise<T>,
 ): Promise<T> {
   const parsed = tenantIdSchema.safeParse(tenantId);
-  if (!parsed.success) throw new DbAccessError('TENANT_ID_INVALID');
-  assertOutsideTx();
-  return runTransaction(await acquire(getPlatformPool()), parsed.data, fn);
+  if (!parsed.success) throw new DbAccessError('TENANT_ID_INVALID', 'withPlatformTenant');
+  assertOutsideTx('withPlatformTenant');
+  const client = await acquire(getPlatformPool('tenant'));
+  return runTransaction(client, parsed.data, fn, 'withPlatformTenant');
 }
 
 /** Aborts tx's transaction (fixed P0001, no input): a caller swallowing the writer's error still
@@ -454,9 +487,9 @@ export async function ping(timeoutMs: number, signal?: AbortSignal): Promise<voi
 }
 
 /** Throws DbAccessError TX_NESTED inside a live withTenant callback (no nested tenant access). */
-export function assertOutsideTx(): void {
+export function assertOutsideTx(helper: Helper = 'withTenant'): void {
   const outer = activeTx.getStore();
-  if (outer && !outer.settled) throw new DbAccessError('TX_NESTED');
+  if (outer && !outer.settled) throw new DbAccessError('TX_NESTED', helper);
 }
 
 /**
@@ -542,11 +575,15 @@ export async function lookupTenantByHost(
 }
 
 /** The settings a configuration connects with (undefined: DB_* through the same parser). */
-function settingsOf(config?: ApiDatabaseConfig): string | undefined {
+function settingsOf(
+  config?: ApiDatabaseConfig,
+  platform?: PlatformDatabaseConfig,
+): string | undefined {
   try {
     const c = config ?? loadAppDatabaseConfig();
     const secret = typeof c.password === 'function' ? c.password() : c.password;
-    return JSON.stringify([c.host, c.port, c.database, c.user, c.poolMax, secret]);
+    const p = platform && [platform.user, platform.password()];
+    return JSON.stringify([c.host, c.port, c.database, c.user, c.poolMax, secret, p]);
   } catch {
     return undefined; // an invalid environment never matches
   }
@@ -556,17 +593,24 @@ function settingsOf(config?: ApiDatabaseConfig): string | undefined {
  * Allows withTenant again after closeDatabase (a new pool is created lazily). `database` is the
  * validated configuration (ApiConfig.database, as DatabaseLifecycle passes it); without it, the
  * pools read DB_* through loadAppDatabaseConfig (scripts, tests): the same parser and defaults.
- * Throws DB_CONFIG_CONFLICT if pools are open with another configuration (closeDatabase first).
+ * `platform` (ApiConfig.platformDatabase, api only) is spa_platform's, at the same location; without
+ * it the platform helpers read DB_PLATFORM_* lazily (tests). Throws DB_CONFIG_CONFLICT if pools are
+ * open with another configuration (closeDatabase first).
  */
-export function openDatabase(logger?: AppLogger, database?: ApiDatabaseConfig): void {
+export function openDatabase(
+  logger?: AppLogger,
+  database?: ApiDatabaseConfig,
+  platform?: PlatformDatabaseConfig,
+): void {
   // The pools never connect with different settings: change them only after closeDatabase.
-  const open = !closed && (pool !== undefined || lookupPools.size > 0);
-  if (open && (settingsOf(database) ?? '') !== settingsOf(dbConfig)) {
+  const open = !closed && (pool !== undefined || lookupPools.size > 0 || platformPools.size > 0);
+  if (open && (settingsOf(database, platform) ?? '') !== settingsOf(dbConfig, platformConfig)) {
     throw new DbAccessError('DB_CONFIG_CONFLICT');
   }
   closed = false;
   dbLogger = logger;
   dbConfig = database;
+  platformConfig = platform;
 }
 
 /** Ends the pools; withTenant and the platform helpers reject with DB_CLOSED until openDatabase
@@ -575,9 +619,10 @@ export async function closeDatabase(): Promise<void> {
   closed = true;
   dbLogger = undefined;
   dbConfig = undefined;
-  const current = [pool, platformPool, ...lookupPools.values()];
+  platformConfig = undefined;
+  const current = [pool, ...platformPools.values(), ...lookupPools.values()];
   pool = undefined;
-  platformPool = undefined;
+  platformPools.clear();
   lookupPools.clear();
   await Promise.all(current.map((p) => p?.end()));
 }
@@ -591,7 +636,7 @@ export class DatabaseLifecycle implements OnModuleInit, OnApplicationShutdown {
   ) {}
 
   onModuleInit(): void {
-    openDatabase(this.logger, this.config.database);
+    openDatabase(this.logger, this.config.database, this.config.platformDatabase);
   }
 
   async onApplicationShutdown(): Promise<void> {

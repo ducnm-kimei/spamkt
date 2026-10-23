@@ -60,7 +60,9 @@ import {
   APP_DATABASE_DEFAULTS,
   DatabaseConfigError,
   loadAppDatabaseConfig,
+  loadPlatformDatabaseConfig,
   loadRelayDatabaseConfig,
+  type PlatformDatabaseConfig,
   portSchema,
   required,
 } from './database.js';
@@ -120,6 +122,8 @@ export interface ApiConfig {
   readonly logLevel: LogLevel;
   /** spa_app connection settings (RLS applies); never the migrator's. */
   readonly database: ApiDatabaseConfig;
+  /** spa_platform's (S1-03), at database's location: set by withPlatformDatabase for the api only. */
+  readonly platformDatabase?: PlatformDatabaseConfig;
   /** Master key for envelope encryption; read it through platform/crypto's KeyProvider. */
   readonly crypto: ApiCryptoConfig;
   readonly redis: ApiRedisConfig;
@@ -363,6 +367,28 @@ function parseApiConfig(env: Env): ApiConfig {
     ...(push === undefined ? {} : { push }),
     ...(trustProxy.data === undefined ? {} : { trustProxy: Object.freeze(trustProxy.data) }),
   });
+}
+
+/**
+ * The api's spa_platform settings (withPlatform / withPlatformTenant, S1-03), validated at startup by
+ * main() for APP_ROLE=api only: DB_PLATFORM_USER / DB_PLATFORM_PASSWORD, at config.database's
+ * validated location, so spa_platform reaches the same server and database as spa_app. The worker,
+ * the seed and OpenAPI generation never call it. Throws ConfigError naming the variables only.
+ */
+export function withPlatformDatabase(config: ApiConfig, env: Env = processEnv()): ApiConfig {
+  try {
+    return Object.freeze({
+      ...config,
+      platformDatabase: loadPlatformDatabaseConfig(config.database, env),
+    });
+  } catch (error) {
+    if (!(error instanceof DatabaseConfigError)) throw error;
+    const unset = (name: string) => env[name] === undefined || env[name] === '';
+    throw new ConfigError(
+      error.variables.filter(unset),
+      error.variables.filter((name) => !unset(name)),
+    );
+  }
 }
 
 /** DEPLOYMENT_MODE and SINGLE_TENANT_ID (lower-cased); undefined after recording the bad names.

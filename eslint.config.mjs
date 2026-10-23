@@ -222,11 +222,46 @@ const dbPrivateModules = {
       } else if (PUBLIC_DB.test(target) && platformReference(node)) {
         const reexport = node.type.startsWith('Export');
         if (reexport || !allowPlatform) context.report({ node, messageId: 'platform' });
+        if (node.type === 'ImportDeclaration') {
+          for (const s of node.specifiers) {
+            if (s.type === 'ImportNamespaceSpecifier' || isHelper(s.imported))
+              bound.add(s.local.name);
+          }
+        }
       } else if (inside(TEST_SUPPORT) && !allowTestSupport) {
         context.report({ node, messageId: 'testSupport' });
       }
     };
-    return moduleReferences(check);
+    // Local re-exports, checked once every import is known: exporting a binding of a helper or of
+    // the namespace (`export { wp }`, `export { db as x }`, `export default wp`, `export const x =
+    // wp` or `= db.withPlatform`). Wrapping a helper in a named service function is the design and
+    // stays allowed: what apps/api/src/modules/platform exports is a review decision.
+    const bound = new Set();
+    const exported = [];
+    const refersToHelper = (e) =>
+      (e?.type === 'Identifier' && bound.has(e.name)) ||
+      (e?.type === 'MemberExpression' && refersToHelper(e.object)) ||
+      ((e?.type === 'TSAsExpression' || e?.type === 'TSNonNullExpression') &&
+        refersToHelper(e.expression));
+    const references = moduleReferences(check);
+    return {
+      ...references,
+      ExportNamedDeclaration(node) {
+        references.ExportNamedDeclaration(node);
+        if (!node.source) exported.push(node);
+      },
+      ExportDefaultDeclaration: (node) => exported.push(node),
+      'Program:exit'() {
+        for (const node of exported) {
+          const leaks =
+            node.type === 'ExportDefaultDeclaration'
+              ? refersToHelper(node.declaration)
+              : node.specifiers.some((s) => bound.has(s.local.name)) ||
+                (node.declaration?.declarations ?? []).some((d) => refersToHelper(d.init));
+          if (leaks) context.report({ node, messageId: 'platform' });
+        }
+      },
+    };
   },
 };
 

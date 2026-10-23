@@ -73,6 +73,9 @@ const env: Env = {
   DB_PORT: process.env.DB_PORT,
   DB_NAME: process.env.DB_NAME,
   DB_PASSWORD: process.env.DB_PASSWORD ?? SECRET,
+  // The api validates spa_platform's settings at startup (S1-03c).
+  DB_PLATFORM_USER: 'spa_platform',
+  DB_PLATFORM_PASSWORD: process.env.DB_PLATFORM_PASSWORD ?? SECRET,
   REDIS_HOST: process.env.REDIS_HOST,
 };
 const A = uuidv7();
