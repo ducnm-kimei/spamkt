@@ -8,6 +8,7 @@ import webpush from 'web-push';
 import { createLogger } from '@spamkt/logger';
 import {
   DEV_PUSH_ERROR_CODES,
+  devPushSubscribeResponseSchema,
   type DevPushSubscription,
   isPushServiceEndpoint,
 } from '@spamkt/shared';
@@ -17,6 +18,7 @@ import {
   DEV_PUSH_REGISTRATION_TTL_MS,
   DEV_PUSH_TEST_COOLDOWN_MS,
   DevPushService,
+  PushEndpointRefusedError,
   type PushTransport,
   webPushTransport,
 } from '../src/modules/push/dev-push.service.js';
@@ -34,7 +36,7 @@ vi.mock('web-push', () => ({ default: { sendNotification: vi.fn() } }));
 
 const PRIVATE_KEY = 'synthetic-private-key-material';
 const CONFIG: ApiPushConfig = Object.freeze({
-  publicKey: `B${'P'.repeat(86)}`,
+  publicKey: `B${'P'.repeat(85)}A`, // canonical: 65 bytes, 0x04 first, unused low bits zero
   subject: 'mailto:dev@spamkt.vn',
   privateKey: () => PRIVATE_KEY,
 });
@@ -59,7 +61,18 @@ let clock = 1_000_000;
 const now = () => clock;
 let transport: ReturnType<typeof vi.fn<PushTransport>>;
 const service = (options: { maxRegistrations?: number; push?: ApiPushConfig | undefined } = {}) =>
-  new DevPushService({ nodeEnv: 'development', push: CONFIG, transport, now, ...options });
+  new DevPushService({ nodeEnv: 'development', push: CONFIG, transport, now, wall: now, ...options });
+
+/** web-push's own parser (legacy url.parse), without Node 24's DEP0169 warning in the test output. */
+function legacyHost(endpoint: string): string | null {
+  const saved = process.noDeprecation;
+  process.noDeprecation = true;
+  try {
+    return legacyParse(endpoint).hostname;
+  } finally {
+    process.noDeprecation = saved;
+  }
+}
 
 /** The AppException `promise` rejects with, as {status, code, retryAfter}. */
 async function rejection(promise: Promise<unknown>) {
@@ -117,7 +130,7 @@ describe('DevPushService', () => {
   it('subscribe() enforces the contract itself; the transport, the endpoint allowlist', async () => {
     const svc = service();
     const bad = [
-      { ...sub(1), endpoint: 'https://127.0.0.1;.push.apple.com/x' },
+      { ...sub(1), endpoint: 'https://127.0.0.1;.push.services.mozilla.com/x' },
       { ...sub(1), endpoint: 'http://169.254.169.254/latest' },
       { ...sub(1), keys: { p256dh: `C${sub(1).keys.p256dh.slice(1)}`, auth: 'A'.repeat(22) } },
       // Right shape (65 bytes, 0x04 first) but not a point on P-256.
@@ -139,8 +152,20 @@ describe('DevPushService', () => {
     const vapidDetails = { subject: '', publicKey: '', privateKey: '' };
     await expect(
       webPushTransport(bad[0]!, '{}', { TTL: 300, timeout: 1, vapidDetails }),
-    ).rejects.toThrow('endpoint refused');
+    ).rejects.toThrow(PushEndpointRefusedError);
     expect(webpush.sendNotification).not.toHaveBeenCalled();
+  });
+
+  it('a transport refusal (a contract bug) is a logged 500 naming no endpoint, not a quiet 502', async () => {
+    const svc = service();
+    const { handle } = svc.subscribe(sub(1));
+    transport.mockRejectedValueOnce(new PushEndpointRefusedError('push endpoint refused'));
+    const error = await svc.test(handle).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PushEndpointRefusedError);
+    const lines = problemLogLines(error);
+    expect(lines).toHaveLength(1);
+    expect(lines.join()).not.toContain('device-1');
+    expect(svc.size).toBe(1);
   });
 
   it('sends the diagnostic payload to the one registration a handle selects, TTL 300', async () => {
@@ -149,9 +174,8 @@ describe('DevPushService', () => {
     svc.subscribe(sub(2));
     expect(first.handle).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(first.vapidPublicKey).toBe(CONFIG.publicKey);
-    const expiresIn = Date.parse(first.expiresAt) - Date.now();
-    expect(expiresIn).toBeGreaterThan(DEV_PUSH_REGISTRATION_TTL_MS - 5_000);
-    expect(expiresIn).toBeLessThanOrEqual(DEV_PUSH_REGISTRATION_TTL_MS);
+    expect(devPushSubscribeResponseSchema.parse(first)).toEqual(first); // the response contract
+    expect(Date.parse(first.expiresAt)).toBe(clock + DEV_PUSH_REGISTRATION_TTL_MS);
 
     await expect(svc.test(first.handle)).resolves.toEqual({ status: 'accepted' });
     expect(transport).toHaveBeenCalledTimes(1);
@@ -295,6 +319,30 @@ describe('DevPushService', () => {
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
+  it('a send still in flight after the cooldown blocks a second send to the endpoint', async () => {
+    const svc = service();
+    const { handle } = svc.subscribe(sub(1));
+    let settle: () => void = () => undefined;
+    transport.mockImplementationOnce(
+      () => new Promise((resolve) => (settle = () => resolve({ statusCode: 201 }))),
+    );
+    const slow = svc.test(handle);
+    clock += 3 * DEV_PUSH_TEST_COOLDOWN_MS; // web-push's timeout is per idle socket: still sending
+    expect(svc.size).toBe(1); // purgeExpired runs and drops the cooldown, not the in-flight marker
+    expect(await rejection(svc.test(handle))).toEqual({
+      status: 429,
+      code: DEV_PUSH_ERROR_CODES.TEST_COOLDOWN,
+      retryAfter: 5,
+    });
+    const renewed = svc.subscribe(sub(1)).handle; // a new handle does not get around it either
+    expect((await rejection(svc.test(renewed))).status).toBe(429);
+    expect(transport).toHaveBeenCalledTimes(1);
+    settle();
+    await expect(slow).resolves.toEqual({ status: 'accepted' });
+    await expect(svc.test(renewed)).resolves.toEqual({ status: 'accepted' });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
   it('the cooldown follows the endpoint: subscribing it again does not reset it', async () => {
     const svc = service();
     await svc.test(svc.subscribe(sub(1)).handle);
@@ -305,17 +353,36 @@ describe('DevPushService', () => {
     await expect(svc.test(again)).resolves.toEqual({ status: 'accepted' });
   });
 
-  it('uses a monotonic clock: a wall-clock step changes neither cooldown nor lifetime', async () => {
-    const svc = new DevPushService({ nodeEnv: 'development', push: CONFIG, transport });
-    const { handle } = svc.subscribe(sub(1));
+  it('cooldowns are monotonic; lifetimes follow the wall clock the browser reads expiresAt on', async () => {
+    let mono = 50;
+    let wall = Date.UTC(2026, 9, 23, 8);
+    const svc = new DevPushService({
+      ...{ nodeEnv: 'development', push: CONFIG, transport },
+      ...{ now: () => mono, wall: () => wall },
+    });
+    const { handle, expiresAt } = svc.subscribe(sub(1));
+    expect(Date.parse(expiresAt)).toBe(wall + DEV_PUSH_REGISTRATION_TTL_MS);
     await svc.test(handle);
-    const wall = Date.now();
-    vi.spyOn(Date, 'now').mockReturnValue(wall - 3_600_000);
-    const { retryAfter } = await rejection(svc.test(handle));
-    expect(retryAfter).toBeGreaterThanOrEqual(1);
-    expect(retryAfter).toBeLessThanOrEqual(5);
-    vi.spyOn(Date, 'now').mockReturnValue(wall + 2 * DEV_PUSH_REGISTRATION_TTL_MS);
+    wall -= 3_600_000; // the wall clock steps back 1 h: the cooldown is unaffected
+    expect((await rejection(svc.test(handle))).retryAfter).toBe(5);
+    mono += DEV_PUSH_TEST_COOLDOWN_MS;
+    await expect(svc.test(handle)).resolves.toEqual({ status: 'accepted' });
+    // The host slept 2 h (the monotonic clock stood still): expired exactly when the browser says.
+    wall = Date.parse(expiresAt) - 1;
     expect(svc.size).toBe(1);
+    wall += 1;
+    expect(svc.size).toBe(0);
+    expect((await rejection(svc.test(handle))).status).toBe(404);
+  });
+
+  it('defaults to performance.now for cooldowns and Date.now for lifetimes', () => {
+    const svc = new DevPushService({ nodeEnv: 'development', push: CONFIG, transport });
+    const { expiresAt } = svc.subscribe(sub(1));
+    const left = Date.parse(expiresAt) - Date.now();
+    expect(left).toBeGreaterThan(DEV_PUSH_REGISTRATION_TTL_MS - 5_000);
+    expect(left).toBeLessThanOrEqual(DEV_PUSH_REGISTRATION_TTL_MS);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(expiresAt));
+    expect(svc.size).toBe(0);
   });
 
   it("the allowlist and web-push's legacy url.parse agree on every accepted host", () => {
@@ -325,14 +392,18 @@ describe('DevPushService', () => {
       'https://updates.push.services.mozilla.com/wpush/v2/gAAA',
       'https://wns2-par02p.notify.windows.com/w/?token=BQYAAA',
     ];
+    // The longest host accepted: 253 characters.
+    const host253 = `${Array(3).fill('a'.repeat(63)).join('.')}.${'b'.repeat(35)}.push.services.mozilla.com`;
+    expect(host253).toHaveLength(253);
+    accepted.push(`https://${host253}/x`);
     for (const endpoint of accepted) {
       expect(isPushServiceEndpoint(endpoint)).toBe(true);
-      expect(legacyParse(endpoint).hostname).toBe(new URL(endpoint).hostname);
+      expect(legacyHost(endpoint)).toBe(new URL(endpoint).hostname);
     }
     // Hosts on which the two parsers disagree (web-push would connect to `127.0.0.1`, `redis`...).
     const differentials = ['127.0.0.1;', 'redis{', 'redis}', 'redis|', 'redis^', 'redis`']
-      .concat(['redis<x>', 'redis '])
-      .map((prefix) => `https://${prefix}.push.apple.com/x`);
+      .concat(['redis<x>', 'redis ', `c${host253.slice(0, 63)}`]) // the last: a 254+ char host
+      .map((prefix) => `https://${prefix}.push.services.mozilla.com/x`);
     for (const endpoint of differentials) {
       let whatwg: string | undefined;
       try {
@@ -340,11 +411,12 @@ describe('DevPushService', () => {
       } catch {
         whatwg = undefined;
       }
-      expect(whatwg === undefined || legacyParse(endpoint).hostname !== whatwg).toBe(true);
+      expect(whatwg === undefined || legacyHost(endpoint) !== whatwg).toBe(true);
       expect(isPushServiceEndpoint(endpoint)).toBe(false);
     }
     // Both parsers agree on these, but the raw string is not canonical (tab stripped, `\` as `/`).
-    for (const endpoint of ['https://redis\t.push.apple.com/x', 'https://x\\.push.apple.com/']) {
+    const notCanonical = ['https://redis\t.push.services.mozilla.com/x', 'https://x\\.notify.windows.com/'];
+    for (const endpoint of notCanonical) {
       expect(isPushServiceEndpoint(endpoint)).toBe(false);
     }
   });
@@ -404,6 +476,7 @@ describe('buildPushPayload', () => {
 });
 
 describe('safeText', () => {
+  const ENGLAND = '\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}';
   it.each([
     [null, 'fallback'],
     [42, 'fallback'],
@@ -415,6 +488,9 @@ describe('safeText', () => {
     ['\u200b\u200f\u00ad\ufeff', 'fallback'],
     ['Lan \u{1f468}\u200d\u{1f469}\u200d\u{1f467}', 'Lan \u{1f468}\u200d\u{1f469}\u200d\u{1f467}'], // ZWJ kept
     ['Nguye\u0302\u0303n', 'Nguy\u1ec5n'], // NFC
+    ['\u{1f469}\u200d\u2764\ufe0f\u200d\u{1f468}', '\u{1f469}\u200d\u2764\ufe0f\u200d\u{1f468}'], // couple
+    [ENGLAND, ENGLAND], // tag characters kept
+    ['\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645', '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645'], // ZWNJ
   ])('%j → %j', (value, expected) => {
     expect(safeText(value, 20, 'fallback')).toBe(expected);
   });
@@ -426,6 +502,14 @@ describe('safeText', () => {
     const family = '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}';
     expect(safeText(family.repeat(5), 3, '-')).toBe(`${family.repeat(2)}…`);
     expect(safeText('Nguye\u0302\u0303n'.repeat(5), 6, '-')).toBe('Nguy\u1ec5…');
+    // Vietnamese NFD text: the cut never separates a letter from its marks.
+    const nfd = 'Chi\u0323 o\u031b\u0309 \u0111a\u0302u'.normalize('NFD').repeat(20);
+    const cut = safeText(nfd, PUSH_BODY_MAX, '-');
+    expect(cut).toBe(cut.normalize('NFC'));
+    expect(cut.slice(0, -1)).toBe(nfd.normalize('NFC').slice(0, cut.length - 1).trimEnd());
+    const vn = '\u{1f1fb}\u{1f1f3}'; // 🇻🇳: two regional indicators, one grapheme
+    expect(safeText(`a${vn.repeat(10)}`, 4, '-')).toBe(`a${vn.repeat(2)}…`);
+    expect(safeText(ENGLAND.repeat(10), 3, '-')).toBe(`${ENGLAND.repeat(2)}…`);
     const body = safeText('a'.repeat(1000), PUSH_BODY_MAX, '-');
     expect(body).toHaveLength(PUSH_BODY_MAX);
     expect(body.endsWith('…')).toBe(true);

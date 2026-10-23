@@ -2,7 +2,8 @@
 // of subscriptions under opaque handles (lost on restart; no table), one fixed synthetic notification
 // to the registration a handle selects, no recipient/content/broadcast input. S3 push needs tenant +
 // user ownership under withTenant/RLS and send-time permission checks; never reuse these handles.
-// Development only. Logs nothing; errors are fixed codes (5xx quiet), never endpoint/key/payload.
+// Logs nothing: fixed-code errors, 5xx quiet (a transport refusal is a bug: a logged 500). Monotonic
+// cooldowns; lifetimes on the wall clock, as the browser reads expiresAt.
 import { ECDH, randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import webpush, { type RequestOptions } from 'web-push';
@@ -32,26 +33,27 @@ export type PushTransport = (
   options: RequestOptions,
 ) => Promise<unknown>;
 
+export class PushEndpointRefusedError extends Error {} // the contract let it through: a bug
+
 /** web-push, to allowlisted endpoints only (checked again where the request leaves). Tests
  * replace it or mock the module: they never reach a service. */
 export const webPushTransport: PushTransport = (subscription, payload, options) =>
   isPushServiceEndpoint(subscription.endpoint)
     ? webpush.sendNotification(subscription, payload, options)
-    : Promise.reject(new TypeError('endpoint refused'));
+    : Promise.reject(new PushEndpointRefusedError('push endpoint refused'));
 
 export interface DevPushServiceOptions {
   readonly nodeEnv: NodeEnv;
   readonly push: ApiPushConfig | undefined;
   readonly transport?: PushTransport;
-  /** Monotonic milliseconds (default performance.now). */
-  readonly now?: () => number;
+  readonly now?: () => number; // monotonic ms: cooldowns (default performance.now)
+  readonly wall?: () => number; // wall-clock ms: lifetimes (default Date.now)
   readonly maxRegistrations?: number;
 }
 
 interface Registration {
   readonly subscription: Pick<DevPushSubscription, 'endpoint' | 'keys'>;
   readonly expiresAt: number;
-  readonly seq: number; // creation order, against sends in flight
 }
 
 /** p256dh is on P-256 (the browser-safe shared contract checks only its shape). */
@@ -63,23 +65,23 @@ function onCurve(p256dh: string): boolean {
   }
 }
 
-const QUIET = { quiet: true } as const;
-
 export class DevPushService {
   private readonly registrations = new Map<string, Registration>(); // insertion order = age
   private readonly handleByEndpoint = new Map<string, string>();
   private readonly lastTestByEndpoint = new Map<string, number>();
+  private readonly sending = new Set<string>(); // endpoints with a send in flight
   private readonly push: ApiPushConfig | undefined;
   private readonly transport: PushTransport;
   private readonly now: () => number;
+  private readonly wall: () => number;
   private readonly max: number;
-  private seq = 0;
 
   constructor(options: DevPushServiceOptions) {
     if (options.nodeEnv !== 'development') throw new Error('DevPushService is development-only');
     this.push = options.push;
     this.transport = options.transport ?? webPushTransport;
     this.now = options.now ?? (() => performance.now());
+    this.wall = options.wall ?? Date.now;
     this.max = options.maxRegistrations ?? DEV_PUSH_MAX_REGISTRATIONS;
   }
 
@@ -107,18 +109,16 @@ export class DevPushService {
       this.remove(oldest);
     }
     const handle = randomBytes(32).toString('base64url');
-    const [now, wall] = [this.now(), Date.now()]; // one instant: both expiries agree
-    const expiresAt = now + DEV_PUSH_REGISTRATION_TTL_MS;
-    const seq = ++this.seq;
-    this.registrations.set(handle, { subscription: { endpoint, keys }, expiresAt, seq });
+    const expiresAt = this.wall() + DEV_PUSH_REGISTRATION_TTL_MS; // exactly what the browser gets
+    this.registrations.set(handle, { subscription: { endpoint, keys }, expiresAt });
     this.handleByEndpoint.set(endpoint, handle);
-    const iso = new Date(wall + DEV_PUSH_REGISTRATION_TTL_MS).toISOString();
-    return { handle, expiresAt: iso, vapidPublicKey: push.publicKey };
+    return { handle, expiresAt: new Date(expiresAt).toISOString(), vapidPublicKey: push.publicKey };
   }
 
   /** Sends the diagnostic notification to the registration `handle` selects. 404/410 (gone) remove
-   * the endpoint's registrations made before the send (never a newer one) and its cooldown;
-   * anything else keeps them. No retry. */
+   * that registration (not one re-subscribed during the send) and the endpoint's cooldown; else
+   * kept, 401/403 (VAPID JWT refused: key, clock skew, subject) with their own code. No retry. One
+   * send per endpoint at a time: web-push's timeout is per socket idle, not a whole-send deadline. */
   async test(handle: string): Promise<{ status: 'accepted' }> {
     const push = this.requireConfig();
     this.purgeExpired();
@@ -127,12 +127,13 @@ export class DevPushService {
     const { endpoint } = registration.subscription;
     const now = this.now();
     const last = this.lastTestByEndpoint.get(endpoint);
-    if (last !== undefined) {
-      const retryAfter = Math.max(1, Math.ceil((last + DEV_PUSH_TEST_COOLDOWN_MS - now) / 1000));
+    if (last !== undefined || this.sending.has(endpoint)) {
+      const wait = (last ?? now) + DEV_PUSH_TEST_COOLDOWN_MS - now;
+      const retryAfter = Math.max(1, Math.ceil(wait / 1000));
       throw new AppException(429, CODES.TEST_COOLDOWN, undefined, { retryAfter });
     }
-    this.lastTestByEndpoint.set(endpoint, now); // also blocks a concurrent second send
-    const started = ++this.seq;
+    this.lastTestByEndpoint.set(endpoint, now);
+    this.sending.add(endpoint); // purgeExpired never clears it: only the settled send does
     try {
       await this.transport(registration.subscription, diagnosticPayload(false), {
         TTL: PUSH_TTL_S,
@@ -144,44 +145,43 @@ export class DevPushService {
         },
       });
     } catch (error) {
+      if (error instanceof PushEndpointRefusedError) throw error; // fixed text, no endpoint
       const status = (error as { statusCode?: unknown } | null)?.statusCode; // WebPushError
       if (status === 404 || status === 410) {
-        this.removeEndpoint(endpoint, started);
+        this.remove(handle); // a no-op if re-subscribed meanwhile: that handle is newer
         this.lastTestByEndpoint.delete(endpoint); // re-subscribe and test again at once
         throw new AppException(410, CODES.SUBSCRIPTION_EXPIRED);
       }
-      if (status === 401 || status === 403) {
-        throw new AppException(502, CODES.AUTH_REJECTED, undefined, QUIET);
-      }
-      throw new AppException(502, CODES.DELIVERY_FAILED, undefined, QUIET);
+      const code = status === 401 || status === 403 ? CODES.AUTH_REJECTED : CODES.DELIVERY_FAILED;
+      throw new AppException(502, code, undefined, { quiet: true });
+    } finally {
+      this.sending.delete(endpoint);
     }
     return { status: 'accepted' };
   }
 
   private requireConfig(): ApiPushConfig {
     if (this.push === undefined)
-      throw new AppException(503, CODES.NOT_CONFIGURED, undefined, QUIET);
+      throw new AppException(503, CODES.NOT_CONFIGURED, undefined, { quiet: true });
     return this.push;
   }
 
-  /** Removes the endpoint's registration, only if created before `before` when given. */
-  private removeEndpoint(endpoint: string, before = Infinity): void {
-    const handle = this.handleByEndpoint.get(endpoint) ?? '';
-    if ((this.registrations.get(handle)?.seq ?? Infinity) < before) this.remove(handle);
+  private removeEndpoint(endpoint: string): void {
+    const handle = this.handleByEndpoint.get(endpoint);
+    if (handle !== undefined) this.remove(handle);
   }
 
   private remove(handle: string): void {
     const registration = this.registrations.get(handle);
     if (registration === undefined) return;
     this.registrations.delete(handle);
-    const endpoint = registration.subscription.endpoint;
-    if (this.handleByEndpoint.get(endpoint) === handle) this.handleByEndpoint.delete(endpoint);
+    this.handleByEndpoint.delete(registration.subscription.endpoint); // one handle per endpoint
   }
 
   private purgeExpired(): void {
-    const now = this.now();
+    const [now, wall] = [this.now(), this.wall()];
     for (const [handle, registration] of this.registrations) {
-      if (registration.expiresAt <= now) this.remove(handle);
+      if (registration.expiresAt <= wall) this.remove(handle);
     }
     for (const [endpoint, last] of this.lastTestByEndpoint) {
       if (now - last >= DEV_PUSH_TEST_COOLDOWN_MS) this.lastTestByEndpoint.delete(endpoint);

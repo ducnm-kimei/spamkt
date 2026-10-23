@@ -32,14 +32,14 @@ const graphemes = new Intl.Segmenter('vi', { granularity: 'grapheme' });
 
 /**
  * WSM's safeText: strings only, NFC, format characters (\p{Cf}: bidi overrides, zero-width, BOM)
- * removed except ZWNJ/ZWJ (emoji sequences), controls and whitespace runs collapsed to one space,
+ * removed except ZWNJ/ZWJ and tags (emoji sequences, flags), controls and whitespace runs collapsed to one space,
  * trimmed, cut to `max` grapheme clusters (never splitting an emoji or a combining mark).
  */
 export function safeText(value: unknown, max: number, fallback: string): string {
   if (typeof value !== 'string') return fallback;
   const text = value
     .normalize('NFC')
-    .replace(/[^\P{Cf}\u200c\u200d]+/gu, '')
+    .replace(/[^\P{Cf}\u200c\u200d\u{e0020}-\u{e007f}]+/gu, '')
     .replace(/[\s\p{Cc}]+/gu, ' ')
     .trim();
   if (text === '') return fallback;

@@ -7,10 +7,11 @@ import { z } from 'zod';
 /** Longest accepted endpoint. Real ones (FCM, Apple, Mozilla, WNS) stay well under 1 KiB. */
 export const DEV_PUSH_ENDPOINT_MAX = 2048;
 
-// Browser push services (FCM: Chrome, Android, Samsung; Apple; Mozilla; WNS: Edge desktop). The
-// API POSTs to the endpoint, so any other host is refused (no request makes it call a server).
-const PUSH_HOSTS = ['fcm.googleapis.com', 'android.googleapis.com', 'web.push.apple.com'];
-const PUSH_SUFFIXES = ['.push.apple.com', '.push.services.mozilla.com', '.notify.windows.com'];
+// Browser push services (FCM: Chrome, Android, Samsung; Safari; Mozilla; WNS: Edge desktop). The
+// API POSTs to the endpoint, so any other host is refused (no request makes it call a server). Not
+// android.googleapis.com (web-push sends its legacy /gcm/send without VAPID) nor APNs api hosts.
+const PUSH_HOSTS = ['fcm.googleapis.com', 'web.push.apple.com'];
+const PUSH_SUFFIXES = ['.push.services.mozilla.com', '.notify.windows.com'];
 /** Lower-case DNS labels, no trailing dot. */
 const DNS_HOST =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -34,6 +35,7 @@ export function isPushServiceEndpoint(value: string): boolean {
   const host = url.hostname;
   if (url.href !== value || AMBIGUOUS.test(authority) || authority !== host) return false;
   return (
+    host.length <= 253 && // longer: url.parse (web-push) yields '' and https.request dials localhost
     DNS_HOST.test(host) &&
     (PUSH_HOSTS.includes(host) || PUSH_SUFFIXES.some((end) => host.endsWith(end)))
   );

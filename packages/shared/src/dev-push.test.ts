@@ -25,7 +25,6 @@ describe('devPushSubscriptionSchema', () => {
   it.each([
     'https://fcm.googleapis.com/fcm/send/abc:def',
     'https://web.push.apple.com/QGx1',
-    'https://api.push.apple.com/3/device/x',
     'https://updates.push.services.mozilla.com/wpush/v2/gAAA',
     'https://wns2-par02p.notify.windows.com/w/?token=BQYAAA',
   ])('accepts a push service endpoint %s', (endpoint) => {
@@ -36,18 +35,18 @@ describe('devPushSubscriptionSchema', () => {
     'http://fcm.googleapis.com/fcm/send/x',
     'https://fcm.googleapis.com:8443/fcm/send/x',
     // Parser differentials: WHATWG URL and web-push's legacy url.parse would pick different hosts.
-    'https://127.0.0.1;.push.apple.com/x',
-    'https://redis{.push.apple.com/',
-    'https://redis}.push.apple.com/',
-    'https://redis|.push.apple.com/',
-    'https://redis^.push.apple.com/',
-    'https://redis`.push.apple.com/',
-    'https://redis<.push.apple.com/',
-    'https://redis\\.push.apple.com/',
-    'https://redis%2f.push.apple.com/',
-    'https://redis .push.apple.com/',
-    'https://redis\t.push.apple.com/',
-    'https://a_b.push.apple.com/', // not a DNS label
+    'https://127.0.0.1;.push.services.mozilla.com/x',
+    'https://redis{.push.services.mozilla.com/',
+    'https://redis}.push.services.mozilla.com/',
+    'https://redis|.push.services.mozilla.com/',
+    'https://redis^.push.services.mozilla.com/',
+    'https://redis`.push.services.mozilla.com/',
+    'https://redis<.push.services.mozilla.com/',
+    'https://redis\\.push.services.mozilla.com/',
+    'https://redis%2f.push.services.mozilla.com/',
+    'https://redis .push.services.mozilla.com/',
+    'https://redis\t.push.services.mozilla.com/',
+    'https://a_b.push.services.mozilla.com/', // not a DNS label
     // Non-canonical forms: the raw string must equal its serialisation.
     'https://fcm.googleapis.com:443/fcm/send/x',
     'https://FCM.googleapis.com/fcm/send/x',
@@ -62,6 +61,11 @@ describe('devPushSubscriptionSchema', () => {
     'https://fcm.googleapis.com.evil.example/x',
     'https://push.apple.com.evil.example/x',
     'https://notify.windows.com/x', // the suffix needs a label before it
+    'https://api.push.apple.com/3/device/x', // APNs provider API, not Web Push
+    'https://api.sandbox.push.apple.com/3/device/x',
+    'https://android.googleapis.com/gcm/send/abc', // legacy GCM: web-push sends it without VAPID
+    // A host over 253 characters: url.parse (web-push) yields '' and https.request dials localhost.
+    `https://${Array(5).fill('a'.repeat(60)).join('.')}.push.services.mozilla.com/x`,
     'https://127.0.0.1/x',
     'https://localhost/x',
     'javascript:alert(1)',
