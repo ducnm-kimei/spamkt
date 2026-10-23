@@ -61,7 +61,14 @@ let clock = 1_000_000;
 const now = () => clock;
 let transport: ReturnType<typeof vi.fn<PushTransport>>;
 const service = (options: { maxRegistrations?: number; push?: ApiPushConfig | undefined } = {}) =>
-  new DevPushService({ nodeEnv: 'development', push: CONFIG, transport, now, wall: now, ...options });
+  new DevPushService({
+    nodeEnv: 'development',
+    push: CONFIG,
+    transport,
+    now,
+    wall: now,
+    ...options,
+  });
 
 /** web-push's own parser (legacy url.parse), without Node 24's DEP0169 warning in the test output. */
 function legacyHost(endpoint: string): string | null {
@@ -402,7 +409,7 @@ describe('DevPushService', () => {
     }
     // Hosts on which the two parsers disagree (web-push would connect to `127.0.0.1`, `redis`...).
     const differentials = ['127.0.0.1;', 'redis{', 'redis}', 'redis|', 'redis^', 'redis`']
-      .concat(['redis<x>', 'redis ', `c${host253.slice(0, 63)}`]) // the last: a 254+ char host
+      .concat(['redis<x>', 'redis ', Array(4).fill('a'.repeat(60)).join('.')]) // last: 269-char host
       .map((prefix) => `https://${prefix}.push.services.mozilla.com/x`);
     for (const endpoint of differentials) {
       let whatwg: string | undefined;
@@ -415,7 +422,10 @@ describe('DevPushService', () => {
       expect(isPushServiceEndpoint(endpoint)).toBe(false);
     }
     // Both parsers agree on these, but the raw string is not canonical (tab stripped, `\` as `/`).
-    const notCanonical = ['https://redis\t.push.services.mozilla.com/x', 'https://x\\.notify.windows.com/'];
+    const notCanonical = [
+      'https://redis\t.push.services.mozilla.com/x',
+      'https://x\\.notify.windows.com/',
+    ];
     for (const endpoint of notCanonical) {
       expect(isPushServiceEndpoint(endpoint)).toBe(false);
     }
@@ -490,7 +500,10 @@ describe('safeText', () => {
     ['Nguye\u0302\u0303n', 'Nguy\u1ec5n'], // NFC
     ['\u{1f469}\u200d\u2764\ufe0f\u200d\u{1f468}', '\u{1f469}\u200d\u2764\ufe0f\u200d\u{1f468}'], // couple
     [ENGLAND, ENGLAND], // tag characters kept
-    ['\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645', '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645'], // ZWNJ
+    [
+      '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645',
+      '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645',
+    ], // ZWNJ
   ])('%j → %j', (value, expected) => {
     expect(safeText(value, 20, 'fallback')).toBe(expected);
   });
@@ -506,7 +519,12 @@ describe('safeText', () => {
     const nfd = 'Chi\u0323 o\u031b\u0309 \u0111a\u0302u'.normalize('NFD').repeat(20);
     const cut = safeText(nfd, PUSH_BODY_MAX, '-');
     expect(cut).toBe(cut.normalize('NFC'));
-    expect(cut.slice(0, -1)).toBe(nfd.normalize('NFC').slice(0, cut.length - 1).trimEnd());
+    expect(cut.slice(0, -1)).toBe(
+      nfd
+        .normalize('NFC')
+        .slice(0, cut.length - 1)
+        .trimEnd(),
+    );
     const vn = '\u{1f1fb}\u{1f1f3}'; // 🇻🇳: two regional indicators, one grapheme
     expect(safeText(`a${vn.repeat(10)}`, 4, '-')).toBe(`a${vn.repeat(2)}…`);
     expect(safeText(ENGLAND.repeat(10), 3, '-')).toBe(`${ENGLAND.repeat(2)}…`);

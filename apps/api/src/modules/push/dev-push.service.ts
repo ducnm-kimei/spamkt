@@ -81,7 +81,7 @@ export class DevPushService {
     this.push = options.push;
     this.transport = options.transport ?? webPushTransport;
     this.now = options.now ?? (() => performance.now());
-    this.wall = options.wall ?? Date.now;
+    this.wall = options.wall ?? (() => Date.now());
     this.max = options.maxRegistrations ?? DEV_PUSH_MAX_REGISTRATIONS;
   }
 

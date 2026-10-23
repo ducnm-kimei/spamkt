@@ -39,7 +39,7 @@ export function safeText(value: unknown, max: number, fallback: string): string 
   if (typeof value !== 'string') return fallback;
   const text = value
     .normalize('NFC')
-    .replace(/[^\P{Cf}\u200c\u200d\u{e0020}-\u{e007f}]+/gu, '')
+    .replace(/[^\P{Cf}\u200c-\u200d\u{e0020}-\u{e007f}]+/gu, '')
     .replace(/[\s\p{Cc}]+/gu, ' ')
     .trim();
   if (text === '') return fallback;
