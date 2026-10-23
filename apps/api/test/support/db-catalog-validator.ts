@@ -43,6 +43,7 @@ const VIEW_KINDS = new Set(['v', 'm']);
 const WRITES = new Set(['INSERT', 'UPDATE', 'DELETE']);
 export const RELATION_KEY = /^[^.\s]+\.[^.\s]+$/;
 export const FUNCTION_KEY = /^[^.\s]+\.[^.\s(]+\(.*\)$/;
+const POLICY_KEY = /^[^.\s]+\.[^.\s]+\.[^.\s]+$/;
 
 export const matchesShape = (expr: string | null) =>
   expr !== null && TENANT_SHAPE.test(normalizeExpression(expr));
@@ -60,11 +61,12 @@ export function listProblems(lists: Lists, contract: PrivilegeContract = {}): st
     ...mapProblems('exemption', lists.exempt, RELATION_KEY),
     ...mapProblems('global-table', lists.globals, RELATION_KEY),
     ...mapProblems('definer-function', lists.definers, FUNCTION_KEY),
+    ...mapProblems('policy-exception', lists.policies, POLICY_KEY),
     ...Object.entries(contract).flatMap(([role, tables]) => [
       ...(known.has(role) ? [] : [`bad-contract-role: ${role}`]),
       ...Object.entries(tables).flatMap(([id, c]) => [
         ...(RELATION_KEY.test(id) ? [] : [`bad-contract-relation: ${role} ${id}`]),
-        ...(c.table ?? [])
+        ...[...(c.table ?? []), ...Object.keys(c.columns ?? {})]
           .filter((p) => FORBIDDEN_PRIVILEGES.has(p))
           .map((p) => `bad-contract-${role}-${p}: ${id}`),
       ]),
@@ -186,7 +188,7 @@ export function validateCatalog(
   snapshot: CatalogSnapshot,
   options: ValidateOptions = {},
 ): string[] {
-  const lists: Lists = { exempt: {}, globals: {}, definers: {}, ...options.lists };
+  const lists: Lists = { exempt: {}, globals: {}, definers: {}, policies: {}, ...options.lists };
   const { exempt, globals, definers } = lists;
   const accepted = options.accepted ?? new Set<string>();
   const isTenant = (e: string | null) => e !== null && (accepted.has(e) || matchesShape(e));
@@ -204,6 +206,8 @@ export function validateCatalog(
 
   // A tenant default would make a query without withTenant silently succeed (invariant 1).
   out.push(...snapshot.tenantSettings.map((s) => `tenant-setting: ${s}`));
+  // Any other source (ALTER SYSTEM, postgresql.conf, a connection option) shows in the session.
+  if (snapshot.sessionTenantId) out.push('tenant-setting: current session');
   out.push(...snapshot.functionTenantSettings.map((f) => `function-tenant-setting: ${f}`));
   // Default privileges: only the owner's own (the owner-only function EXECUTE of 010-roles.sh).
   for (const d of snapshot.defaultAcls) {
@@ -217,9 +221,14 @@ export function validateCatalog(
       out.push(`sequence-privilege-${g}: ${s.id}`);
     }
   }
-  const sequenceIds = new Set(snapshot.sequences.map((s) => s.id));
-  for (const id of Object.keys(sequences).filter((id) => !sequenceIds.has(id))) {
-    out.push(`stale-sequence-contract: ${id}`);
+  const held = new Map(snapshot.sequences.map((s) => [s.id, s.grants]));
+  for (const [id, allowed] of Object.entries(sequences)) {
+    const grants = held.get(id);
+    if (!grants) out.push(`stale-sequence-contract: ${id}`);
+    else
+      for (const g of allowed.filter((g) => !grants.includes(g))) {
+        out.push(`missing-sequence-privilege-${g}: ${id}`);
+      }
   }
 
   const reached = reachedByWrites(snapshot);
@@ -237,6 +246,7 @@ export function validateCatalog(
   }
 
   const ids = new Map(snapshot.relations.map((r) => [`${r.schema}.${r.name}`, r]));
+  const seenPolicies = new Set<string>();
   const runtimeAccess = (r: RelationRow) => r.grants.length > 0;
   for (const key of Object.keys(exempt)) {
     const r = ids.get(key);
@@ -251,7 +261,6 @@ export function validateCatalog(
   if (options.contract) out.push(...privilegeContractProblems(snapshot, ids, options.contract));
 
   for (const [id, r] of ids) {
-    const appPrivileges = privilegesOf(r, APP_ROLE);
     const access = runtimeAccess(r);
     for (const g of r.grants.filter((g) => FORBIDDEN_PRIVILEGES.has(g.privilege))) {
       out.push(`forbidden-privilege-${g.role}-${g.privilege}: ${id}`);
@@ -278,31 +287,42 @@ export function validateCatalog(
     if (!r.rls) out.push(`rls-disabled: ${id}`);
     if (!r.force) out.push(`rls-not-forced: ${id}`);
     // Permissive policies are OR-ed: one with any expression other than the tenant predicate opens
-    // the table. ALL and UPDATE policies must state both expressions: a missing WITH CHECK silently
-    // reuses USING, which is easy to widen by accident.
-    const permissive = r.policies.filter((p) => p.appliesToApp && p.permissive);
+    // the table to the runtime roles it applies to, unless it is a reviewed POLICY_EXCEPTIONS entry.
+    // ALL and UPDATE policies must state both expressions: a missing WITH CHECK silently reuses
+    // USING, which is easy to widen by accident.
+    const permissive = r.policies.filter((p) => p.permissive && p.appliesTo.length > 0);
+    const reviewed = (p: PolicyRow) => Object.hasOwn(lists.policies, `${id}.${p.name}`);
     for (const p of permissive) {
-      if ([p.using, p.check].some((e) => e !== null && !isTenant(e))) {
+      seenPolicies.add(`${id}.${p.name}`);
+      if (!reviewed(p) && [p.using, p.check].some((e) => e !== null && !isTenant(e))) {
         out.push(`non-tenant-permissive-policy: ${id}.${p.name}`);
       }
       if ((p.cmd === '*' || p.cmd === 'w') && (p.using === null || p.check === null)) {
         out.push(`policy-not-explicit: ${id}.${p.name}`);
       }
     }
-    if (permissive.length === 0) {
-      out.push(`no-policy: ${id}`);
-      continue;
-    }
+    // spa_app needs a tenant policy on every tenant table; then no-policy says it all for it.
+    const noAppPolicy = !permissive.some((p) => p.appliesTo.includes(APP_ROLE));
+    if (noAppPolicy) out.push(`no-policy: ${id}`);
     const covers = (p: PolicyRow, command: Command): boolean =>
       POLICY_COMMANDS[p.cmd].includes(command) &&
-      (command === 'INSERT' || isTenant(p.using)) &&
-      (command === 'SELECT' || command === 'DELETE' || isTenant(p.check));
-    // Commands spa_app has no privilege for are denied before RLS and need no policy.
-    for (const command of COMMANDS) {
-      if (appPrivileges.includes(command) && !permissive.some((p) => covers(p, command))) {
-        out.push(`no-tenant-policy-${command}: ${id}`);
+      (reviewed(p) ||
+        ((command === 'INSERT' || isTenant(p.using)) &&
+          (command === 'SELECT' || command === 'DELETE' || isTenant(p.check))));
+    // Commands a role has no privilege for are denied before RLS and need no policy.
+    for (const { name: role } of RUNTIME_ROLES) {
+      const held = privilegesOf(r, role);
+      if (role === APP_ROLE && noAppPolicy) continue;
+      const mine = permissive.filter((p) => p.appliesTo.includes(role));
+      for (const command of COMMANDS) {
+        if (held.includes(command) && !mine.some((p) => covers(p, command))) {
+          out.push(`no-tenant-policy-${role}-${command}: ${id}`);
+        }
       }
     }
+  }
+  for (const key of Object.keys(lists.policies).filter((k) => !seenPolicies.has(k))) {
+    out.push(`stale-policy-exception: ${key}`);
   }
   return [...new Set(out)].sort();
 }

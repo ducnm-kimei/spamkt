@@ -11,6 +11,8 @@ coverage/
 *.tsbuildinfo
 next-env.d.ts
 .cook/
+# make test-sql: the superuser catalog fixture script, removed after each run.
+.test-tmp/
 __pycache__/
 
 # Dev VAPID keys (README "Kiểm tra push") live outside the repository; never commit a copy. Only the

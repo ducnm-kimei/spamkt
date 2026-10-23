@@ -15,12 +15,7 @@ import {
   type RelationRow,
   type RoleRow,
 } from '../support/db-catalog.js';
-import {
-  FUNCTION_KEY,
-  listProblems,
-  validateCatalog,
-  type ValidateOptions,
-} from '../support/db-catalog-validator.js';
+import { FUNCTION_KEY, listProblems, validateCatalog } from '../support/db-catalog-validator.js';
 import {
   APP_ROLE,
   FORBIDDEN_PRIVILEGES,
@@ -158,7 +153,7 @@ const tenantPolicy = (over: Partial<PolicyRow> = {}): PolicyRow => ({
   name: 'tenant_isolation',
   cmd: '*',
   permissive: true,
-  appliesToApp: true,
+  appliesTo: [APP_ROLE, RELAY_ROLE],
   using: TENANT_EXPR,
   check: TENANT_EXPR,
   ...over,
@@ -189,11 +184,10 @@ const safeSnapshot = (extra: RelationRow[] = []): CatalogSnapshot => ({
   partitions: [],
   cascades: [],
   tenantSettings: [],
+  sessionTenantId: null,
   functionTenantSettings: [],
   defaultAcls: [],
 });
-const check = (snapshot: CatalogSnapshot, options: ValidateOptions = {}) =>
-  validateCatalog(snapshot, options);
 // A new relation in a non-public schema, so a public-only scan could not have caught it.
 const newRel = (over: RelationInput = {}) =>
   relation({ schema: 'crm', name: 'customers', ...over });
@@ -209,7 +203,7 @@ const globalRel = (over: RelationInput = {}) =>
   });
 const policies = (...list: PolicyRow[]) => newRel({ policies: list });
 const missing = (...commands: string[]) =>
-  commands.map((c) => `no-tenant-policy-${c}: crm.customers`);
+  commands.map((c) => `no-tenant-policy-spa_app-${c}: crm.customers`);
 const ALL_MISSING = missing('SELECT', 'INSERT', 'UPDATE', 'DELETE');
 const nonTenant = (name = 'tenant_isolation') =>
   `non-tenant-permissive-policy: crm.customers.${name}`;
@@ -256,7 +250,7 @@ describe('RLS safety net: validator', () => {
     },
     {
       name: 'tenant policy restricted to roles spa_app is not in',
-      row: policies(tenantPolicy({ appliesToApp: false })),
+      row: policies(tenantPolicy({ appliesTo: [RELAY_ROLE] })),
       expected: ['no-policy: crm.customers'],
     },
     {
@@ -327,6 +321,25 @@ describe('RLS safety net: validator', () => {
       name: 'canonical USING, WITH CHECK widened',
       row: policies(tenantPolicy({ check: 'true' })),
       expected: [nonTenant(), ...missing('INSERT', 'UPDATE')],
+    },
+    {
+      name: 'non-tenant policy for spa_relay only (USING true)',
+      row: policies(
+        tenantPolicy(),
+        tenantPolicy({
+          name: 'relay_open',
+          cmd: 'r',
+          appliesTo: [RELAY_ROLE],
+          using: 'true',
+          check: null,
+        }),
+      ),
+      expected: [nonTenant('relay_open')],
+    },
+    {
+      name: 'spa_relay privilege without a policy applying to it',
+      row: newRel({ policies: [tenantPolicy({ appliesTo: [APP_ROLE] })], relay: ['SELECT'] }),
+      expected: ['no-tenant-policy-spa_relay-SELECT: crm.customers'],
     },
     {
       name: 'tenant_id of another type',
@@ -405,7 +418,7 @@ describe('RLS safety net: validator', () => {
       expected: ['unlisted-global: crm.mv'],
     },
   ])('fails: $name', ({ row, expected = [], globals = {} }) => {
-    expect(check(safeSnapshot([row]), { lists: { globals } })).toEqual(sorted(expected));
+    expect(validateCatalog(safeSnapshot([row]), { lists: { globals } })).toEqual(sorted(expected));
   });
 
   it.each<RelationCase>([
@@ -450,18 +463,12 @@ describe('RLS safety net: validator', () => {
       ),
     },
     {
-      name: 'policy for an unrelated role ignoring the tenant (the relay policies)',
-      row: policies(
-        tenantPolicy(),
-        tenantPolicy({
-          name: 'relay_read',
-          cmd: 'r',
-          appliesToApp: false,
-          using: 'true',
-          check: null,
-        }),
-        tenantPolicy({ name: 'other', appliesToApp: false, using: 'true', check: null }),
-      ),
+      name: 'policy for a role that is not a runtime role, ignoring the tenant',
+      row: policies(tenantPolicy(), tenantPolicy({ name: 'other', appliesTo: [], using: 'true' })),
+    },
+    {
+      name: 'spa_relay privilege covered by a tenant policy applying to it (PUBLIC)',
+      row: newRel({ relay: ['SELECT'] }),
     },
     {
       name: 'security_invoker view over tenant tables',
@@ -480,14 +487,14 @@ describe('RLS safety net: validator', () => {
       row: newRel({ kind: 'm', name: 'mv', app: [] }),
     },
   ])('passes: $name', ({ row, globals = {} }) => {
-    expect(check(safeSnapshot([row]), { lists: { globals } })).toEqual([]);
+    expect(validateCatalog(safeSnapshot([row]), { lists: { globals } })).toEqual([]);
   });
 
   it('accepts the exact live reference deparse, and only that, besides TENANT_SHAPE', () => {
     const upgraded = "(tenant_id = CAST(current_setting('app.tenant_id') AS uuid))";
     const row = policies(tenantPolicy({ using: upgraded, check: upgraded }));
-    expect(check(safeSnapshot([row]), { accepted: new Set([upgraded]) })).toEqual([]);
-    expect(check(safeSnapshot([row]))).toEqual(sorted([nonTenant(), ...ALL_MISSING]));
+    expect(validateCatalog(safeSnapshot([row]), { accepted: new Set([upgraded]) })).toEqual([]);
+    expect(validateCatalog(safeSnapshot([row]))).toEqual(sorted([nonTenant(), ...ALL_MISSING]));
   });
 
   describe('settings, sequences and default privileges', () => {
@@ -534,7 +541,7 @@ describe('RLS safety net: validator', () => {
         ],
       ],
     ])('fails: %s', (_name, patch, expected) => {
-      expect(check({ ...safeSnapshot(), ...patch })).toEqual(sorted(expected));
+      expect(validateCatalog({ ...safeSnapshot(), ...patch })).toEqual(sorted(expected));
     });
 
     it('passes: the owner-only function EXECUTE default ACL and a listed sequence privilege', () => {
@@ -551,10 +558,27 @@ describe('RLS safety net: validator', () => {
         ],
         sequences: [{ id: 'public.s', grants: ['spa_app-USAGE'] }],
       };
-      expect(check(snapshot, { sequences: { 'public.s': ['spa_app-USAGE'] } })).toEqual([]);
-      expect(check(safeSnapshot(), { sequences: { 'public.s': ['spa_app-USAGE'] } })).toEqual([
-        'stale-sequence-contract: public.s',
+      expect(validateCatalog(snapshot, { sequences: { 'public.s': ['spa_app-USAGE'] } })).toEqual(
+        [],
+      );
+      expect(
+        validateCatalog(safeSnapshot(), { sequences: { 'public.s': ['spa_app-USAGE'] } }),
+      ).toEqual(['stale-sequence-contract: public.s']);
+      // Both ways: an allowed privilege that is no longer held is reported too.
+      const revoked = { ...safeSnapshot(), sequences: [{ id: 'public.s', grants: [] }] };
+      expect(validateCatalog(revoked, { sequences: { 'public.s': ['spa_app-USAGE'] } })).toEqual([
+        'missing-sequence-privilege-spa_app-USAGE: public.s',
       ]);
+    });
+
+    it('fails on app.tenant_id in the reading session (ALTER SYSTEM, postgresql.conf, ...)', () => {
+      const snapshot = {
+        ...safeSnapshot(),
+        sessionTenantId: '00000000-0000-7000-8000-000000000001',
+      };
+      expect(validateCatalog(snapshot)).toEqual(['tenant-setting: current session']);
+      // '' is what a placeholder reverts to after a rolled-back SET: no default.
+      expect(validateCatalog({ ...safeSnapshot(), sessionTenantId: '' })).toEqual([]);
     });
   });
 
@@ -576,7 +600,7 @@ describe('RLS safety net: validator', () => {
       });
 
     it('passes when every runtime role holds exactly its contract', () => {
-      expect(check(safeSnapshot([keys()]), { contract })).toEqual([]);
+      expect(validateCatalog(safeSnapshot([keys()]), { contract })).toEqual([]);
     });
 
     it.each<[string, GrantRow[], string[]]>([
@@ -622,7 +646,9 @@ describe('RLS safety net: validator', () => {
         ['missing-column-privilege-spa_app-UPDATE: public.keys.wrapped'],
       ],
     ])('fails: %s', (_name, held, expected) => {
-      expect(check(safeSnapshot([keys({ grants: held })]), { contract })).toEqual(sorted(expected));
+      expect(validateCatalog(safeSnapshot([keys({ grants: held })]), { contract })).toEqual(
+        sorted(expected),
+      );
     });
 
     it('spa_platform: optional and absent passes; present, nothing unlisted', () => {
@@ -632,17 +658,28 @@ describe('RLS safety net: validator', () => {
         snapshot.relations[0]!.grants.push(...held);
         return snapshot;
       };
-      expect(check(withPlatform([]), { contract })).toEqual([]);
-      expect(check(withPlatform(grants(PLATFORM_ROLE, ['INSERT'])), { contract })).toEqual([
+      expect(validateCatalog(withPlatform([]), { contract })).toEqual([]);
+      expect(
+        validateCatalog(withPlatform(grants(PLATFORM_ROLE, ['INSERT'])), { contract }),
+      ).toEqual([
+        // The synthetic tenant policy applies to spa_app and spa_relay only.
+        'no-tenant-policy-spa_platform-INSERT: public.tenants',
         'privilege-spa_platform-INSERT: public.tenants',
       ]);
     });
 
     it('the shipped contract is well-formed and keeps TRUNCATE, REFERENCES, TRIGGER out', () => {
       expect(listProblems(SHIPPED, PRIVILEGE_CONTRACT)).toEqual([]);
-      const bad = { [APP_ROLE]: { 'public.t': { table: ['TRUNCATE' as const] }, t: {} }, ops: {} };
-      expect(listProblems({ exempt: {}, globals: {}, definers: {} }, bad)).toEqual([
+      const bad = {
+        [APP_ROLE]: {
+          'public.t': { table: ['TRUNCATE' as const], columns: { REFERENCES: ['id'] } },
+          t: {},
+        },
+        ops: {},
+      };
+      expect(listProblems({ exempt: {}, globals: {}, definers: {}, policies: {} }, bad)).toEqual([
         'bad-contract-spa_app-TRUNCATE: public.t',
+        'bad-contract-spa_app-REFERENCES: public.t',
         'bad-contract-relation: spa_app t',
         'bad-contract-role: ops',
       ]);
@@ -671,10 +708,10 @@ describe('RLS safety net: validator', () => {
     const trigger = { executableBy: [], triggerOn: ['crm.notes'] };
 
     it('an exact, reasoned exemption skips only the RLS rules of that table', () => {
-      expect(check(safeSnapshot([domains]), { lists: { exempt } })).toEqual([]);
+      expect(validateCatalog(safeSnapshot([domains]), { lists: { exempt } })).toEqual([]);
       // The same name in another schema stays protected.
       const elsewhere = { ...domains, schema: 'crm' };
-      expect(check(safeSnapshot([domains, elsewhere]), { lists: { exempt } })).toEqual([
+      expect(validateCatalog(safeSnapshot([domains, elsewhere]), { lists: { exempt } })).toEqual([
         'no-policy: crm.tenant_domains',
         'rls-disabled: crm.tenant_domains',
         'rls-not-forced: crm.tenant_domains',
@@ -686,7 +723,7 @@ describe('RLS safety net: validator', () => {
         { ...domains, grants: grants(APP_ROLE, ['SELECT', 'TRUNCATE']), tenantIdNotNull: false },
       ]);
       snapshot.roles[0] = role(APP_ROLE, { owned: ['table tenant_domains'] });
-      expect(check(snapshot, { lists: { exempt } })).toEqual(
+      expect(validateCatalog(snapshot, { lists: { exempt } })).toEqual(
         sorted([
           'owns-spa_app: table tenant_domains',
           'forbidden-privilege-spa_app-TRUNCATE: public.tenant_domains',
@@ -713,11 +750,11 @@ describe('RLS safety net: validator', () => {
       ['any other role', { otherGrants: ['reporting-SELECT'] }, ['reporting-SELECT']],
     ])('an exempt table with any privilege (%s) is a problem', (_name, over, expected) => {
       const snapshot = safeSnapshot([{ ...domains, ...over }]);
-      expect(check(snapshot, { lists: { exempt } })).toEqual(
+      expect(validateCatalog(snapshot, { lists: { exempt } })).toEqual(
         expected.map((e) => `exempt-table-privilege-${e}: public.tenant_domains`),
       );
       // Without the exemption the RLS rules apply instead (and still fail).
-      expect(check(snapshot)).toContain('rls-disabled: public.tenant_domains');
+      expect(validateCatalog(snapshot)).toContain('rls-disabled: public.tenant_domains');
     });
 
     it.each<ListCase>([
@@ -809,7 +846,7 @@ describe('RLS safety net: validator', () => {
         ],
       },
     ])('reports $name', ({ lists, rows = [], definerFunctions = [], expected }) => {
-      expect(check({ ...safeSnapshot(rows), definerFunctions }, { lists })).toEqual(
+      expect(validateCatalog({ ...safeSnapshot(rows), definerFunctions }, { lists })).toEqual(
         sorted(expected),
       );
     });
@@ -818,7 +855,7 @@ describe('RLS safety net: validator', () => {
       // crm.notes_p1 is a partition of crm.notes; crm.items references crm.notes_p1 ON DELETE
       // CASCADE and carries the definer trigger; only `writable` is granted to spa_app.
       const reach = (writable: string, edges: Partial<CatalogSnapshot>) =>
-        check({
+        validateCatalog({
           ...safeSnapshot(
             ['notes', 'notes_p1', 'items'].map((name) =>
               newRel({ name, app: name === writable ? CRUD : [] }),
@@ -864,16 +901,51 @@ describe('RLS safety net: validator', () => {
 
     it('a listed SECURITY DEFINER function owned by an ordinary role passes', () => {
       const snapshot = { ...safeSnapshot(), definerFunctions: [definer()] };
-      expect(check(snapshot, { lists: { definers: { [fn]: 'host routing' } } })).toEqual([]);
+      expect(validateCatalog(snapshot, { lists: { definers: { [fn]: 'host routing' } } })).toEqual(
+        [],
+      );
     });
 
     it('a SECURITY DEFINER function no runtime role can call nor fire is out of scope', () => {
       const unreachable = definer({ executableBy: [], ownerElevated: true });
-      expect(check({ ...safeSnapshot(), definerFunctions: [unreachable] })).toEqual([]);
+      expect(validateCatalog({ ...safeSnapshot(), definerFunctions: [unreachable] })).toEqual([]);
     });
 
     it('the shipped lists are well-formed', () => {
       expect(listProblems(SHIPPED)).toEqual([]);
+    });
+
+    describe('policy exceptions', () => {
+      const open = tenantPolicy({
+        name: 'relay_read',
+        cmd: 'r',
+        appliesTo: [RELAY_ROLE],
+        using: '(published_at IS NULL)',
+        check: null,
+      });
+      const outbox = newRel({ policies: [tenantPolicy(), open], relay: ['SELECT'] });
+      const policies = { 'crm.customers.relay_read': 'outbox relay' };
+
+      it('a reviewed non-tenant policy passes and covers its command for its role', () => {
+        expect(validateCatalog(safeSnapshot([outbox]), { lists: { policies } })).toEqual([]);
+        expect(validateCatalog(safeSnapshot([outbox]))).toEqual([
+          'non-tenant-permissive-policy: crm.customers.relay_read',
+        ]);
+      });
+
+      it('an entry whose policy is gone, or malformed, is reported', () => {
+        expect(validateCatalog(safeSnapshot(), { lists: { policies } })).toEqual([
+          'stale-policy-exception: crm.customers.relay_read',
+        ]);
+        expect(
+          validateCatalog(safeSnapshot([outbox]), {
+            lists: { policies: { ...policies, 'crm.relay_read': ' ' } },
+          }),
+        ).toEqual([
+          'bad-policy-exception: crm.relay_read',
+          'stale-policy-exception: crm.relay_read',
+        ]);
+      });
     });
   });
 
@@ -955,13 +1027,13 @@ describe('RLS safety net: validator', () => {
       expected: ['role-bypassrls: spa_platform'],
     },
   ])('fails on runtime roles: $name', ({ patch, expected }) => {
-    expect(check({ ...safeSnapshot(), ...patch })).toEqual(sorted(expected));
+    expect(validateCatalog({ ...safeSnapshot(), ...patch })).toEqual(sorted(expected));
   });
 
   it('the connection identity is checked only when asked, separately from the roles checked', () => {
     const snapshot = { ...safeSnapshot(), currentUser: 'spa_migrator' };
-    expect(check(snapshot)).toEqual([]);
-    expect(check(snapshot, { connectedAs: APP_ROLE })).toEqual([
+    expect(validateCatalog(snapshot)).toEqual([]);
+    expect(validateCatalog(snapshot, { connectedAs: APP_ROLE })).toEqual([
       'not-connected-as-spa_app: spa_migrator',
     ]);
   });

@@ -4,12 +4,7 @@
 // (db-catalog-fixtures.ts, run through psql as spa_migrator or the superuser) use the same SQL.
 // Runtime roles are evaluated explicitly by name, never as current_user: a migrator or superuser
 // connection still reports spa_app's and spa_relay's privileges. No Vitest import (plain Node).
-import {
-  ALL_PRIVILEGES,
-  APP_ROLE,
-  COLUMN_PRIVILEGES,
-  RUNTIME_ROLES,
-} from './db-safety-contract.ts';
+import { ALL_PRIVILEGES, COLUMN_PRIVILEGES, RUNTIME_ROLES } from './db-safety-contract.ts';
 
 export interface RoleFlags {
   name: string;
@@ -39,8 +34,8 @@ export interface PolicyRow {
   /** pg_policy.polcmd: '*' (ALL), 'r' (SELECT), 'a' (INSERT), 'w' (UPDATE), 'd' (DELETE). */
   cmd: '*' | 'r' | 'a' | 'w' | 'd';
   permissive: boolean;
-  /** Policy roles include PUBLIC or a role whose privileges spa_app has. */
-  appliesToApp: boolean;
+  /** Runtime roles it applies to: through PUBLIC or a role whose privileges they have. */
+  appliesTo: string[];
   using: string | null;
   check: string | null;
 }
@@ -117,6 +112,11 @@ export interface CatalogSnapshot {
   cascades: { referenced: string; referencing: string }[];
   /** app.tenant_id defaults for this database (pg_db_role_setting), e.g. `role spa_app`. */
   tenantSettings: string[];
+  /**
+   * app.tenant_id of the reading session (missing_ok): read first on a fresh connection, anything
+   * but NULL or '' is a default from some source (ALTER SYSTEM, postgresql.conf, settings above).
+   */
+  sessionTenantId: string | null;
   /** Non-system functions whose SET clause (proconfig) sets app.tenant_id. */
   functionTenantSettings: string[];
   defaultAcls: DefaultAclRow[];
@@ -138,7 +138,6 @@ const TENANT_SETTING = `lower(split_part(cfg, '=', 1)) = 'app.tenant_id'`;
 /** One row, one column `snapshot` (jsonb): the whole CatalogSnapshot. */
 export const CATALOG_SQL = `WITH
   runtime AS (SELECT oid, rolname FROM pg_roles WHERE rolname IN (${literals(RUNTIME_ROLES.map((r) => r.name))})),
-  app AS (SELECT oid FROM pg_roles WHERE rolname = '${APP_ROLE}'),
   privs(p) AS (SELECT unnest(ARRAY[${literals(ALL_PRIVILEGES)}])),
   db AS (SELECT oid FROM pg_database WHERE datname = current_database()),
   objects(object, owner) AS (
@@ -147,6 +146,7 @@ export const CATALOG_SQL = `WITH
     UNION ALL SELECT 'function ' || p.oid::regprocedure::text, p.proowner FROM pg_proc p)
 SELECT jsonb_build_object(
   'currentUser', current_user,
+  'sessionTenantId', current_setting('app.tenant_id', true),
   'roles', ${agg(
     `jsonb_build_object(${ROLE_FLAGS('r')},
       'memberOf', (WITH RECURSIVE m(oid) AS (
@@ -176,9 +176,10 @@ SELECT jsonb_build_object(
                                   WHERE o ~* '^security_invoker=(t|tr|tru|true|y|ye|yes|on|1)$'),
       'policies', ${agg(
         `jsonb_build_object('name', pol.polname, 'cmd', pol.polcmd, 'permissive', pol.polpermissive,
-          'appliesToApp', '{0}'::oid[] && pol.polroles OR EXISTS (
-             SELECT 1 FROM unnest(pol.polroles) AS pr(oid), app
-              WHERE pr.oid <> 0 AND pg_has_role(app.oid, pr.oid, 'USAGE')),
+          'appliesTo', to_jsonb(ARRAY(SELECT rt.rolname FROM runtime rt
+             WHERE '{0}'::oid[] && pol.polroles OR EXISTS (
+               SELECT 1 FROM unnest(pol.polroles) AS pr(oid)
+                WHERE pr.oid <> 0 AND pg_has_role(rt.oid, pr.oid, 'USAGE')) ORDER BY 1)),
           'using', pg_get_expr(pol.polqual, pol.polrelid),
           'check', pg_get_expr(pol.polwithcheck, pol.polrelid))`,
         'FROM pg_policy pol WHERE pol.polrelid = c.oid',

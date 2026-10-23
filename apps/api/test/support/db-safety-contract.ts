@@ -144,15 +144,31 @@ export const DEFINER_FUNCTIONS: Names = {
     'Host → tenant UUID routing over tenant_domains only; reads no tenant business table',
 };
 
+/**
+ * Permissive policies on tenant tables that apply to a runtime role WITHOUT the tenant predicate:
+ * exact `schema.table.policy` → reason. Every other permissive policy that applies to spa_app,
+ * spa_relay or spa_platform must use TENANT_SHAPE. A listed policy still counts as covering its
+ * commands for the roles it applies to; an entry whose policy is gone is stale.
+ */
+export const POLICY_EXCEPTIONS: Names = {
+  // S0-08 (migration 0006, CLAUDE.md invariant 1 exception 1): the relay reads pending events of
+  // every tenant and only marks published_at; asserted in test/db/outbox-relay.test.ts.
+  'public.outbox_events.relay_read': 'Outbox relay: reads recent or pending events of all tenants',
+  'public.outbox_events.relay_mark_published':
+    'Outbox relay: sets published_at once, bounded by created_at and now()',
+};
+
 export interface Lists {
   exempt: Names;
   globals: Names;
   definers: Names;
+  policies: Names;
 }
 export const SHIPPED: Lists = {
   exempt: RLS_EXEMPT,
   globals: GLOBAL_TABLES,
   definers: DEFINER_FUNCTIONS,
+  policies: POLICY_EXCEPTIONS,
 };
 
 // The tenant predicate as pg_get_expr deparses it, tolerant only of cosmetic differences: parens,

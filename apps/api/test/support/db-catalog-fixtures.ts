@@ -16,6 +16,7 @@ import { pathToFileURL } from 'node:url';
 import { CATALOG_SQL, parseSnapshot } from './db-catalog.ts';
 import { validateCatalog, type ValidateOptions } from './db-catalog-validator.ts';
 import {
+  APP_ROLE,
   PRIVILEGE_CONTRACT,
   SEQUENCE_CONTRACT,
   SHIPPED,
@@ -28,7 +29,8 @@ interface Fixture {
   name: string;
   group: Group;
   sql: string;
-  expected: string[];
+  /** Exact problems after the change; a function gets the runtime roles present (spa_platform). */
+  expected: string[] | ((roles: readonly string[]) => string[]);
   contains?: boolean;
   lists?: Partial<typeof SHIPPED>;
   /** Extra allowed privileges, merged into PRIVILEGE_CONTRACT. */
@@ -63,6 +65,15 @@ const cascade = `${tenantTable('public.s1fx_parent')}
   GRANT SELECT, DELETE ON public.s1fx_parent TO spa_app;`;
 const inCurrentDatabase = (statement: string) =>
   `DO $d$ BEGIN EXECUTE format(${statement}, current_database()); END $d$;`;
+// S1-03 provisions spa_platform: create it only where it does not exist yet.
+const ensurePlatform = `DO $r$ BEGIN
+  IF to_regrole('spa_platform') IS NULL THEN CREATE ROLE spa_platform LOGIN; END IF; END $r$;`;
+const viaPublic = (roles: readonly string[]) =>
+  roles.filter((r) => r !== APP_ROLE).map((r) => `privilege-${r}-SELECT: public.tenant_index_keys`);
+const sequenceViaPublic = (roles: readonly string[]) => [
+  'sequence-privilege-PUBLIC-SELECT: public.s1fx_seq',
+  ...roles.map((r) => `sequence-privilege-${r}-SELECT: public.s1fx_seq`),
+];
 const foreignServer = `CREATE FOREIGN DATA WRAPPER s1fx_fdw; CREATE SERVER s1fx_srv FOREIGN DATA WRAPPER s1fx_fdw;`;
 
 const owner = (f: Omit<Fixture, 'group'>): Fixture => ({ ...f, group: 'owner' });
@@ -119,6 +130,32 @@ export const FIXTURES: readonly Fixture[] = [
     expected: ['policy-not-explicit: public.s1fx_t.u'],
   }),
   owner({
+    name: 'non-tenant policy for spa_relay on a tenant table',
+    sql: `${tenantTable('public.s1fx_t')} CREATE POLICY relay_open ON public.s1fx_t FOR SELECT TO spa_relay USING (true);`,
+    expected: ['non-tenant-permissive-policy: public.s1fx_t.relay_open'],
+  }),
+  owner({
+    name: 'reviewed non-tenant policy for spa_relay (control)',
+    sql: `${tenantTable('public.s1fx_t')} CREATE POLICY relay_open ON public.s1fx_t FOR SELECT TO spa_relay USING (true);
+      GRANT SELECT ON public.s1fx_t TO spa_relay;`,
+    lists: { policies: { ...SHIPPED.policies, 'public.s1fx_t.relay_open': 'fixture' } },
+    allow: { spa_relay: { 'public.s1fx_t': { table: ['SELECT'] } } },
+    expected: [],
+  }),
+  owner({
+    name: 'spa_relay privilege on a tenant table without a policy for it',
+    sql: `${tenantTable('public.s1fx_t', undefined, false)}
+      CREATE POLICY tenant_isolation ON public.s1fx_t TO spa_app USING (${TENANT}) WITH CHECK (${TENANT});
+      GRANT SELECT ON public.s1fx_t TO spa_relay;`,
+    allow: { spa_relay: { 'public.s1fx_t': { table: ['SELECT'] } } },
+    expected: ['no-tenant-policy-spa_relay-SELECT: public.s1fx_t'],
+  }),
+  owner({
+    name: 'app.tenant_id set in the session (any source of a default)',
+    sql: `SET app.tenant_id = ${UUID};`,
+    expected: ['tenant-setting: current session'],
+  }),
+  owner({
     name: 'explicit per-command policies (control)',
     sql:
       tenantTable('public.s1fx_t', undefined, false) +
@@ -162,11 +199,13 @@ export const FIXTURES: readonly Fixture[] = [
   owner({
     name: 'sequence SELECT for PUBLIC',
     sql: 'CREATE SEQUENCE public.s1fx_seq; GRANT SELECT ON SEQUENCE public.s1fx_seq TO PUBLIC;',
-    expected: [
-      'sequence-privilege-PUBLIC-SELECT: public.s1fx_seq',
-      'sequence-privilege-spa_app-SELECT: public.s1fx_seq',
-      'sequence-privilege-spa_relay-SELECT: public.s1fx_seq',
-    ],
+    expected: sequenceViaPublic,
+  }),
+  owner({
+    name: 'listed sequence privilege revoked',
+    sql: 'CREATE SEQUENCE public.s1fx_seq;',
+    sequences: { 'public.s1fx_seq': ['spa_app-USAGE'] },
+    expected: ['missing-sequence-privilege-spa_app-USAGE: public.s1fx_seq'],
   }),
   owner({
     name: 'listed sequence privilege (control)',
@@ -198,12 +237,16 @@ export const FIXTURES: readonly Fixture[] = [
   owner({
     name: 'unlisted DELETE for spa_relay',
     sql: 'GRANT DELETE ON public.outbox_events TO spa_relay;',
-    expected: ['privilege-spa_relay-DELETE: public.outbox_events'],
+    // No policy lets spa_relay delete: RLS would still deny it, but the grant is reported twice.
+    expected: [
+      'no-tenant-policy-spa_relay-DELETE: public.outbox_events',
+      'privilege-spa_relay-DELETE: public.outbox_events',
+    ],
   }),
   owner({
     name: 'privilege received through PUBLIC',
     sql: 'GRANT SELECT ON public.tenant_index_keys TO PUBLIC;',
-    expected: ['privilege-spa_relay-SELECT: public.tenant_index_keys'],
+    expected: viaPublic,
   }),
   owner({
     name: 'grant option',
@@ -313,6 +356,7 @@ export const FIXTURES: readonly Fixture[] = [
     sql: `CREATE ROLE s1fx_ops NOLOGIN; GRANT DELETE ON public.outbox_events TO s1fx_ops;
           GRANT s1fx_ops TO spa_relay;`,
     expected: [
+      'no-tenant-policy-spa_relay-DELETE: public.outbox_events',
       'privilege-spa_relay-DELETE: public.outbox_events',
       'role-membership-spa_relay: s1fx_ops',
     ],
@@ -329,12 +373,23 @@ export const FIXTURES: readonly Fixture[] = [
   }),
   superuser({
     name: 'spa_platform present without privileges (control)',
-    sql: 'CREATE ROLE spa_platform LOGIN;',
+    sql: ensurePlatform,
     expected: [],
   }),
   superuser({
+    name: 'privilege received through PUBLIC, with spa_platform present',
+    sql: `${ensurePlatform} GRANT SELECT ON public.tenant_index_keys TO PUBLIC;`,
+    // The marker makes the fixture fail if spa_platform did not end up present.
+    expected: (roles) => [...viaPublic(roles), ...(roles.includes('spa_platform') ? [] : ['?'])],
+  }),
+  superuser({
+    name: 'sequence SELECT for PUBLIC, with spa_platform present',
+    sql: `${ensurePlatform} CREATE SEQUENCE public.s1fx_seq; GRANT SELECT ON SEQUENCE public.s1fx_seq TO PUBLIC;`,
+    expected: sequenceViaPublic,
+  }),
+  superuser({
     name: 'spa_platform with an unlisted privilege',
-    sql: 'CREATE ROLE spa_platform LOGIN; GRANT SELECT ON public.tenants TO spa_platform;',
+    sql: `${ensurePlatform} GRANT SELECT ON public.tenants TO spa_platform;`,
     expected: ['privilege-spa_platform-SELECT: public.tenants'],
   }),
 ];
@@ -387,12 +442,14 @@ export function checkOutput(group: Group, output: string): string[] {
       return [`${f.name}: no snapshot (psql failed?)`];
     const baseline = validateCatalog(parseSnapshot(before), BASE);
     if (baseline.length > 0) return [`${f.name}: baseline not clean: ${baseline.join(', ')}`];
-    const got = validateCatalog(parseSnapshot(after), {
+    const snapshot = parseSnapshot(after);
+    const got = validateCatalog(snapshot, {
       lists: { ...SHIPPED, ...f.lists },
       contract: mergeContract(f.allow),
       sequences: { ...SEQUENCE_CONTRACT, ...f.sequences },
     });
-    const want = [...f.expected].sort();
+    const roles = snapshot.roles.map((r) => r.name);
+    const want = [...(typeof f.expected === 'function' ? f.expected(roles) : f.expected)].sort();
     const ok = f.contains
       ? want.every((p) => got.includes(p))
       : JSON.stringify(got) === JSON.stringify(want);
