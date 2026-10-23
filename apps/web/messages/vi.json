@@ -58,6 +58,7 @@
       "auth_rejected": "Dịch vụ push từ chối khóa VAPID của máy chủ. Kiểm tra cặp khóa và đồng hồ máy chủ; nếu vừa đổi khóa, hãy đăng ký lại.",
       "key_mismatch": "Khóa VAPID của trang khác khóa của máy chủ. Khởi động lại stack để hai bên dùng cùng một khóa rồi đăng ký lại.",
       "no_worker": "Service worker chưa sẵn sàng. Tải lại trang rồi thử lại.",
+      "unsubscribe_failed": "Không gỡ được đăng ký cũ (tạo bằng khóa VAPID khác) của trình duyệt. Tắt thông báo cho trang này trong cài đặt trình duyệt rồi bật lại, sau đó đăng ký lại.",
       "failed": "Không thực hiện được. Kiểm tra kết nối rồi thử lại."
     },
     "warning": "Không bấm gửi thử liên tục trên máy thật: Chrome có thể coi thông báo là rác và mời bạn hủy đăng ký.",
