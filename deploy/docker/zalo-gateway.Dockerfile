@@ -31,8 +31,8 @@ COPY apps apps
 WORKDIR /app/apps/zalo-gateway
 # The `dev` script without --watch (a file save must not restart every Zalo session), node as PID 1
 # (not npm + sh), so SIGTERM from `docker stop` reaches it.
-# swc-node maps the `.js` specifiers of workspace sources (@spamkt/shared) to `.ts`, as in the api;
-# Node's own type stripping does not.
+# swc-node maps the gateway's own `.js` specifiers to `.ts`, as in the api (Node's own type
+# stripping does not); workspace sources (@spamkt/shared) already import `./x.ts` directly.
 USER node
 CMD ["node", "--conditions=@spamkt/source", "--import", "@swc-node/register/esm-register", "src/main.ts"]
 

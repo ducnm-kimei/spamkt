@@ -7,15 +7,16 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-/** A relative specifier ending in .js/.mjs/.cjs after from, import or import(. */
+/** A relative specifier ending in .js/.mjs/.cjs/.jsx after from, import or import(. */
 const RELATIVE_JS =
-  /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"`](\.{1,2}\/[^'"`]+\.[cm]?js)['"`]/g;
+  /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"`](\.{1,2}\/[^'"`]+\.(?:[cm]?js|jsx))['"`]/g;
 
 describe('workspace package sources', () => {
   const files = globSync('packages/*/src/**/*.{ts,tsx,mts,cts}', { cwd: root });
 
   it('are found', () => {
-    expect(files.length).toBeGreaterThan(5);
+    // Only proves the glob and root are right (an empty list would pass the next test vacuously).
+    expect(files.length).toBeGreaterThan(0);
   });
 
   it('import each other by their .ts file, never by the emitted .js name', () => {
@@ -33,6 +34,8 @@ describe('workspace package sources', () => {
       "import { b } from '../b.mjs';",
       "import './c.js';",
       'await import(`./d.js`);',
+      "import { E } from './e.jsx';",
+      "import { f } from './f.cjs';",
       "import { ok } from './ok.ts';",
       "import z from 'zod';",
     ].join('\n');
@@ -41,6 +44,8 @@ describe('workspace package sources', () => {
       '../b.mjs',
       './c.js',
       './d.js',
+      './e.jsx',
+      './f.cjs',
     ]);
   });
 });
