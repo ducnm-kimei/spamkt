@@ -243,6 +243,22 @@ export function withReservation(
   });
 }
 
+/** Whether a call of `kind` at `at` exceeds a ceiling of `stored` (supervisor: report only). */
+export function quotaWindowFull(
+  limits: SendLimits,
+  stored: QuotaSnapshot | null,
+  kind: QuotaKind,
+  at: number,
+): boolean {
+  if (stored == null) return false;
+  const { windows, bounds } = quotaBounds(limits);
+  return windows.some(({ list, span, max }) => {
+    if (!QUOTA_LISTS[kind].includes(list)) return false;
+    const times = boundList(stored[list], bounds[list], at, at);
+    return times === undefined || times.filter((t) => t > at - span).length >= max;
+  });
+}
+
 /**
  * `now` is monotonic (performance.now): every window and gap is measured on it, so a wall-clock
  * step (NTP, VM resume) neither stalls the lane nor drops a real start. `wall` (epoch ms) is read
