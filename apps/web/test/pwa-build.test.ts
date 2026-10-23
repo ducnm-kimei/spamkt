@@ -40,63 +40,63 @@ const SHELL = [
   'icons/icon-512.png',
   'offline.html',
 ];
-const STATIC_FILES = {
-  'chunks/0a1b2c3d4e5f.js': 'console.log(1)',
-  'chunks/9f8e7d6c.css': 'body{}',
-  'media/4d3c2b1a-s.p.woff2': 'font',
-  'b1d-build-id/_buildManifest.js': 'self.__BUILD_MANIFEST={}',
-  'chunks/0a1b2c3d4e5f.js.map': '{}',
-  'b1d-build-id/_clientMiddlewareManifest.json': '[]',
-  'media/photo.4f3e.png': 'png',
-};
-
 const temp = mkdtempSync(join(tmpdir(), 'spamkt-sw-'));
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
 
-/** A copy of the real public shell (plus files that must stay out) and a fake .next/static. */
+/** A copy of the real public shell, plus files that must stay out of the precache. */
 function fixture(name: string) {
   const root = join(temp, name);
   const publicDir = join(root, 'public');
-  const staticDir = join(root, 'static');
   for (const file of SHELL) {
     mkdirSync(dirname(join(publicDir, file)), { recursive: true });
     copyFileSync(appFile(`public/${file}`), join(publicDir, file));
   }
-  mkdirSync(join(publicDir, 'dist'), { recursive: true });
-  writeFileSync(join(publicDir, 'dist/sw.js'), 'old worker');
-  writeFileSync(join(publicDir, 'notes.txt'), 'not shell');
-  for (const [file, body] of Object.entries(STATIC_FILES)) {
-    mkdirSync(dirname(join(staticDir, file)), { recursive: true });
-    writeFileSync(join(staticDir, file), body);
+  for (const [file, body] of Object.entries({
+    'dist/sw.js': 'old worker',
+    'notes.txt': 'not shell',
+    'icons/drafts/x.png': 'nested',
+    '_next/static/chunks/a.js': 'app chunk',
+  })) {
+    mkdirSync(dirname(join(publicDir, file)), { recursive: true });
+    writeFileSync(join(publicDir, file), body);
   }
-  return { publicDir, staticDir, outFile: join(root, 'out/sw.js') };
+  return { publicDir, outFile: join(root, 'out/sw.js') };
 }
 
 const sha = (path: string) =>
   createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 32);
 
 describe('buildServiceWorker', () => {
-  it('production: revisioned public shell plus immutable Next static files, nothing else', async () => {
-    const dirs = fixture('prod');
-    const { manifest, code } = await buildServiceWorker({ mode: 'production', ...dirs });
-    expect(manifest).toEqual([
-      ...SHELL.map((file) => ({ url: `/${file}`, revision: sha(join(dirs.publicDir, file)) })),
-      { url: '/_next/static/b1d-build-id/_buildManifest.js', revision: null },
-      { url: '/_next/static/chunks/0a1b2c3d4e5f.js', revision: null },
-      { url: '/_next/static/chunks/9f8e7d6c.css', revision: null },
-      { url: '/_next/static/media/4d3c2b1a-s.p.woff2', revision: null },
-    ]);
-    for (const { url, revision } of manifest) {
-      expect(code).toContain(url);
-      if (revision) expect(code).toContain(revision);
-    }
-    expect(readFileSync(dirs.outFile, 'utf8')).toBe(code);
+  it.each(['production', 'development'] as const)(
+    '%s: precaches the revisioned public shell only, never app chunks',
+    async (mode) => {
+      const dirs = fixture(`shell-${mode}`);
+      const { manifest, code } = await buildServiceWorker({ mode, ...dirs });
+      expect(manifest).toEqual(
+        SHELL.map((file) => ({ url: `/${file}`, revision: sha(join(dirs.publicDir, file)) })),
+      );
+      for (const { url, revision } of manifest) {
+        expect(code).toContain(url);
+        expect(code).toContain(revision);
+      }
+      expect(code).not.toContain('/_next/static/chunks/');
+      expect(readFileSync(dirs.outFile, 'utf8')).toBe(code);
+    },
+  );
+
+  it('production caches /_next/static on use; development never does', async () => {
+    const production = await buildServiceWorker({ mode: 'production', ...fixture('p') });
+    expect(production.code).toMatch(/workbox:expiration:\d/);
+    expect(production.code).toContain('"next-static"');
+    const development = await buildServiceWorker({ mode: 'development', ...fixture('d') });
+    expect(development.code).toMatch(/installWorker\([^)]*,\s*false\s*\)/);
   });
 
   it('bundles Workbox locally: no CDN, no importScripts, no grouping, no forced activation', async () => {
     const { code } = await buildServiceWorker({ mode: 'production', ...fixture('local') });
     expect(code).toMatch(/workbox:precaching:\d/);
     expect(code).toMatch(/workbox:routing:\d/);
+    expect(code).toMatch(/workbox:navigation-preload:\d/);
     expect(code).not.toMatch(/importScripts|__WB_MANIFEST/);
     // The one absolute URL is the documentation link inside a Workbox warning text.
     expect(code.match(/https?:\/\/[^\s"'`]+/g)).toEqual(['https://bit.ly/wb-precache']);
@@ -119,19 +119,6 @@ describe('buildServiceWorker', () => {
       m.find((e) => e.url === '/offline.html')?.revision;
     expect(revision(after.manifest)).not.toBe(revision(before.manifest));
     expect(after.code).not.toBe(before.code);
-  });
-
-  it('development: the public shell only, without needing .next (dev chunks and HMR stay out)', async () => {
-    const dirs = { ...fixture('dev'), staticDir: join(temp, 'missing') };
-    const { manifest } = await buildServiceWorker({ mode: 'development', ...dirs });
-    expect(manifest.map((entry) => entry.url)).toEqual(SHELL.map((file) => `/${file}`));
-  });
-
-  it('production without next build output fails instead of shipping an empty manifest', async () => {
-    const dirs = { ...fixture('nobuild'), staticDir: join(temp, 'missing') };
-    await expect(buildServiceWorker({ mode: 'production', ...dirs })).rejects.toThrow(
-      /run next build first/,
-    );
   });
 });
 

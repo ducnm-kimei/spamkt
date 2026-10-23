@@ -11,6 +11,7 @@ const wb = vi.hoisted(() => ({
   matchPrecache: vi.fn(),
   registerRoute: vi.fn(),
   clientsClaim: vi.fn(),
+  enableNavigationPreload: vi.fn(),
 }));
 vi.mock('workbox-precaching', () => ({
   precacheAndRoute: wb.precacheAndRoute,
@@ -19,10 +20,23 @@ vi.mock('workbox-precaching', () => ({
 }));
 vi.mock('workbox-routing', () => ({ registerRoute: wb.registerRoute }));
 vi.mock('workbox-core', () => ({ clientsClaim: wb.clientsClaim }));
+vi.mock('workbox-navigation-preload', () => ({ enable: wb.enableNavigationPreload }));
+// Records the options the worker passes, as the real classes would receive them.
+vi.mock('workbox-strategies', () => ({
+  CacheFirst: class {
+    constructor(readonly options: unknown) {}
+  },
+}));
+vi.mock('workbox-expiration', () => ({
+  ExpirationPlugin: class {
+    constructor(readonly options: unknown) {}
+  },
+}));
 
 const ORIGIN = 'https://demo.spa.localhost';
 const ID = '0199f1c2-7a4b-7c3d-8e9f-a0b1c2d3e4f5';
 const MANIFEST = [{ url: '/offline.html', revision: 'r1' }];
+const ICON = '/icons/icon-192.png';
 const listeners = new Map<string, (event: never) => void>();
 const scope = {
   location: { origin: ORIGIN },
@@ -55,15 +69,17 @@ const api = (await import(
     new URL('../../api/src/modules/push/push-payload.ts', import.meta.url),
   )
 )) as ApiPushPayload;
+// At import NODE_ENV is 'test', so the module ran as the development worker (no static caching).
 const workboxAtImport = {
   precache: [...wb.precacheAndRoute.mock.calls],
   routes: [...wb.registerRoute.mock.calls],
   cleanups: wb.cleanupOutdatedCaches.mock.calls.length,
   claims: wb.clientsClaim.mock.calls.length,
+  preloads: wb.enableNavigationPreload.mock.calls.length,
 };
 
-const shown = () =>
-  scope.registration.showNotification.mock.calls as [string, NotificationOptions][];
+type Options = NotificationOptions & { renotify?: boolean };
+const shown = () => scope.registration.showNotification.mock.calls as [string, Options][];
 
 function push(data: PushEventLike['data']) {
   const waits: Promise<unknown>[] = [];
@@ -93,12 +109,19 @@ async function click(data: unknown) {
   return close;
 }
 
-function windowClient(url: string) {
-  const client: WindowClientLike & {
-    focus: ReturnType<typeof vi.fn>;
-    navigate: ReturnType<typeof vi.fn>;
-  } = {
+type FakeWindow = WindowClientLike & {
+  focus: ReturnType<typeof vi.fn>;
+  navigate: ReturnType<typeof vi.fn>;
+};
+function windowClient(
+  url: string,
+  state: Partial<Pick<WindowClientLike, 'focused' | 'visibilityState'>> = {},
+) {
+  const client: FakeWindow = {
     url,
+    focused: false,
+    visibilityState: 'hidden',
+    ...state,
     focus: vi.fn(async () => client),
     navigate: vi.fn(async (to: string) => ({ ...client, url: to })),
   };
@@ -123,13 +146,17 @@ describe('caching and lifecycle', () => {
     expect(workboxAtImport.claims).toBe(1);
   });
 
+  it('enables navigation preload, so a navigation never waits for the worker to boot', () => {
+    expect(workboxAtImport.preloads).toBe(1);
+  });
+
   it('never calls skipWaiting: an update waits until no window uses the old worker', () => {
     const source = readFileSync(new URL('../sw/worker.ts', import.meta.url), 'utf8');
     expect(source).not.toMatch(/skipWaiting\(/);
     expect(listeners.has('install')).toBe(false);
   });
 
-  it('has one runtime route, for navigations only: API, RSC, static and HMR requests pass through', () => {
+  it('development: one runtime route, for navigations only; API, RSC, static and HMR pass through', () => {
     expect(workboxAtImport.routes).toHaveLength(1);
     const [match] = workboxAtImport.routes[0] as [
       (options: { request: Partial<Request> }) => boolean,
@@ -146,46 +173,124 @@ describe('caching and lifecycle', () => {
     }
   });
 
+  it('production: also caches same-origin /_next/static on use, CacheFirst, bounded', () => {
+    wb.registerRoute.mockClear();
+    const quiet = { ...scope, addEventListener: () => undefined };
+    worker.installWorker(quiet, MANIFEST, true);
+    const routes = wb.registerRoute.mock.calls;
+    expect(routes).toHaveLength(2);
+    const [match, strategy] = routes[1] as [
+      (options: { url: URL; sameOrigin: boolean }) => boolean,
+      { options: { cacheName: string; plugins: { options: unknown }[] } },
+    ];
+    const at = (path: string, sameOrigin = true) => ({ url: new URL(path, ORIGIN), sameOrigin });
+    expect(match(at('/_next/static/chunks/0a1b.js'))).toBe(true);
+    expect(match(at('/_next/static/media/f.woff2'))).toBe(true);
+    for (const path of ['/api/customers', '/_next/image?url=x', '/_next/webpack-hmr', '/chat/1']) {
+      expect(match(at(path))).toBe(false);
+    }
+    expect(match(at('https://cdn.example/_next/static/chunks/a.js', false))).toBe(false);
+    expect(strategy.options.cacheName).toBe(worker.STATIC_CACHE);
+    expect(strategy.options.plugins.map((plugin) => plugin.options)).toEqual([
+      { maxEntries: 200, maxAgeSeconds: 30 * 24 * 60 * 60, purgeOnQuotaError: true },
+    ]);
+  });
+
   describe('a navigation', () => {
     const handler = () =>
       (workboxAtImport.routes[0] as unknown[])[1] as (options: {
         request: Request;
+        event?: { preloadResponse?: Promise<Response | undefined> };
       }) => Promise<Response>;
     const request = { mode: 'navigate', url: `${ORIGIN}/chat/123` } as unknown as Request;
     const caches = { open: vi.fn(), match: vi.fn() };
+    const offline = () =>
+      new Response('<h1>Bạn đang ngoại tuyến</h1>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
     beforeEach(() => {
       vi.stubGlobal('caches', caches);
-      wb.matchPrecache.mockReset();
+      wb.matchPrecache.mockReset().mockImplementation(async () => offline());
     });
     afterEach(() => {
+      vi.useRealTimers();
       vi.unstubAllGlobals();
       vi.stubGlobal('self', scope);
       expect(caches.open).not.toHaveBeenCalled(); // nothing personalised is ever stored
     });
 
-    it('goes to the network and returns its response untouched (no HTML is cached)', async () => {
+    it('uses the preloaded response when there is one (no second request)', async () => {
+      const preloaded = new Response('<html>chat</html>');
+      const fetch = vi.fn();
+      vi.stubGlobal('fetch', fetch);
+      const event = { preloadResponse: Promise.resolve(preloaded) };
+      await expect(handler()({ request, event })).resolves.toBe(preloaded);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['no preload', { preloadResponse: Promise.resolve(undefined) }],
+      ['no preloadResponse field', {}],
+      ['no event', undefined],
+    ])('%s: fetches and returns the response untouched (no HTML is cached)', async (_c, event) => {
       const network = new Response('<html>chat</html>', { status: 200 });
       const fetch = vi.fn().mockResolvedValue(network);
       vi.stubGlobal('fetch', fetch);
-      await expect(handler()({ request })).resolves.toBe(network);
+      await expect(handler()({ request, event })).resolves.toBe(network);
       expect(fetch).toHaveBeenCalledWith(request);
       expect(wb.matchPrecache).not.toHaveBeenCalled();
     });
 
-    it('offline: answers the ORIGINAL request with the cached offline.html body, not a redirect', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
-      const offline = new Response('<h1>Bạn đang ngoại tuyến</h1>', {
-        status: 200,
-        headers: { 'content-type': 'text/html; charset=utf-8' },
-      });
-      wb.matchPrecache.mockResolvedValue(offline);
-      const response = await handler()({ request });
+    it.each([
+      ['fetch rejects', () => undefined, () => Promise.reject(new TypeError('Failed to fetch'))],
+      [
+        'the preload rejects',
+        () => ({ preloadResponse: Promise.reject(new TypeError('x')) }),
+        vi.fn(),
+      ],
+    ])(
+      'offline (%s): the cached offline.html for the ORIGINAL request, no redirect',
+      async (_c, event, fetch) => {
+        vi.stubGlobal('fetch', fetch);
+        const response = await handler()({ request, event: event() });
+        expect(wb.matchPrecache).toHaveBeenCalledWith('/offline.html');
+        // Served for /chat/123 itself, so the page's "Thử lại" (href="") reloads /chat/123.
+        expect(await response.text()).toContain('Bạn đang ngoại tuyến');
+        expect(response.status).toBe(200);
+        expect(response.redirected).toBe(false);
+        expect(response.headers.get('location')).toBeNull();
+      },
+    );
+
+    it('a stalled network ("lie-fi"): offline.html in place after NAVIGATION_TIMEOUT_MS', async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => new Promise<Response>(() => undefined)),
+      );
+      let settled: Response | undefined;
+      void handler()({ request }).then((response) => (settled = response));
+      await vi.advanceTimersByTimeAsync(worker.NAVIGATION_TIMEOUT_MS - 1);
+      expect(settled).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(worker.NAVIGATION_TIMEOUT_MS).toBe(4000);
+      expect(await settled?.text()).toContain('Bạn đang ngoại tuyến');
       expect(wb.matchPrecache).toHaveBeenCalledWith('/offline.html');
-      // Served for /chat/123 itself, so the page's "Thử lại" (href="") reloads /chat/123.
-      expect(response).toBe(offline);
-      expect(response.status).toBe(200);
-      expect(response.redirected).toBe(false);
-      expect(response.headers.get('location')).toBeNull();
+    });
+
+    it('a slow but answering network wins before the timeout and leaves no timer behind', async () => {
+      vi.useFakeTimers();
+      const network = new Response('<html>chat</html>');
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => new Promise((resolve) => setTimeout(() => resolve(network), 3000))),
+      );
+      const pending = handler()({ request });
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(pending).resolves.toBe(network);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(wb.matchPrecache).not.toHaveBeenCalled();
     });
 
     it('offline with no precached shell: a network error, never another page', async () => {
@@ -209,9 +314,11 @@ describe('push', () => {
       title: 'Chị Lan',
       options: {
         body: 'Em đặt lịch 15h',
-        icon: '/icons/icon-192.png',
+        icon: ICON,
+        badge: ICON, // no monochrome asset yet, as in ref/sw.js
         lang: 'vi',
         tag: `diagnostic:${ID}`,
+        renotify: true, // same tag again alerts again
         data: { kind: 'diagnostic', id: ID },
       },
     });
@@ -249,7 +356,7 @@ describe('push', () => {
     expect(waits).toHaveLength(1);
     expect(lastShown()).toEqual({
       title: worker.GENERIC_PUSH_TITLE,
-      options: { body: worker.GENERIC_PUSH_BODY, icon: '/icons/icon-192.png', lang: 'vi' },
+      options: { body: worker.GENERIC_PUSH_BODY, icon: ICON, badge: ICON, lang: 'vi' }, // no tag
     });
   });
 
@@ -259,8 +366,8 @@ describe('push', () => {
     ['a number', 7],
     ['an array', ['Chị Lan']],
     ['empty', ''],
-    ['whitespace only', ' \n\t  '],
-    ['format characters only', '​‮﻿'],
+    ['whitespace only', ' \n\t\u00a0 '],
+    ['format characters only', '\u200b\u202e\ufeff'],
   ])('uses generic text when title and body are %s', (_case, value) => {
     push(json({ ...valid, title: value, body: value }));
     expect(lastShown().title).toBe(worker.GENERIC_PUSH_TITLE);
@@ -320,11 +427,11 @@ describe('safeText (same rules and limits as the API)', () => {
     '',
     '   ',
     'Chị Lan',
-    'a\r\nb c\td',
-    '‮evil‬ name',
-    'zero​width﻿',
+    'a\r\nb\u2028c\td',
+    '\u202eevil\u202c name',
+    'zero\u200bwidth\ufeff',
     'family 👨‍👩‍👧 and flag 🇻🇳',
-    'Tiéng Viẹt', // decomposed: NFC
+    'Tie\u0301ng Vie\u0323t', // decomposed: NFC
     'x'.repeat(200),
     '👨‍👩‍👧'.repeat(100),
     `${'ạ'.repeat(79)}  tail`,
@@ -364,28 +471,63 @@ describe('notificationclick', () => {
     ]),
     ['an id with a path appended', { kind: 'diagnostic', id: `${ID}/../../x` }, fallback],
     ['an unknown kind', { kind: 'chat', id: ID }, fallback],
+    ['a prototype key as kind', { kind: 'constructor', id: ID }, fallback],
     ['no data', null, fallback],
     ['a number', 42, fallback],
   ];
 
-  it.each(cases)('openWindow branch, %s', async (_case, data, expected) => {
+  it.each(cases)('openWindow branch (no controlled window), %s', async (_case, data, expected) => {
     const close = await click(data);
     expect(close).toHaveBeenCalledOnce();
+    // Only windows this worker controls: an uncontrolled one is never navigated.
     expect(scope.clients.matchAll).toHaveBeenCalledWith({
       type: 'window',
-      includeUncontrolled: true,
+      includeUncontrolled: false,
     });
     expect(scope.clients.openWindow.mock.calls).toEqual([[expected]]);
     expect(new URL(expected).origin).toBe(ORIGIN);
   });
 
-  it.each(cases)('existing-window branch, %s', async (_case, data, expected) => {
-    const open = windowClient(`${ORIGIN}/chat/1`);
-    scope.clients.matchAll.mockResolvedValue([open]);
-    await click(data);
-    expect(open.navigate.mock.calls).toEqual([[expected]]);
-    expect(open.focus).toHaveBeenCalledOnce();
-    expect(scope.clients.openWindow).not.toHaveBeenCalled();
+  it.each(cases)(
+    'existing-window branch, %s: focus first, then navigate',
+    async (_c, data, expected) => {
+      const open = windowClient(`${ORIGIN}/chat/1`, { visibilityState: 'visible' });
+      scope.clients.matchAll.mockResolvedValue([open]);
+      await click(data);
+      expect(open.focus).toHaveBeenCalledOnce();
+      expect(open.navigate.mock.calls).toEqual([[expected]]);
+      const [focusOrder] = open.focus.mock.invocationCallOrder;
+      const [navigateOrder] = open.navigate.mock.invocationCallOrder;
+      expect(focusOrder).toBeLessThan(navigateOrder ?? 0);
+      expect(scope.clients.openWindow).not.toHaveBeenCalled();
+    },
+  );
+
+  it('every whitelisted kind has its own click path; a kind without one opens /', async () => {
+    expect([...worker.CLICK_PATHS.keys()]).toEqual([...worker.PUSH_KINDS]);
+    const kinds = worker.PUSH_KINDS as string[];
+    kinds.push('conversation'); // as if S3 whitelisted a kind and forgot its path
+    try {
+      expect(worker.clickTarget({ kind: 'conversation', id: ID }, ORIGIN)).toBe(fallback);
+    } finally {
+      kinds.pop();
+    }
+  });
+
+  it('prefers the focused window, then a visible one, over the first match', async () => {
+    const background = windowClient(`${ORIGIN}/a`);
+    const visible = windowClient(`${ORIGIN}/b`, { visibilityState: 'visible' });
+    const focused = windowClient(`${ORIGIN}/c`, { focused: true, visibilityState: 'visible' });
+    scope.clients.matchAll.mockResolvedValue([background, visible, focused]);
+    await click(null);
+    expect(focused.navigate).toHaveBeenCalledOnce();
+    scope.clients.matchAll.mockResolvedValue([background, visible]);
+    await click(null);
+    expect(visible.navigate).toHaveBeenCalledOnce();
+    expect(background.navigate).not.toHaveBeenCalled();
+    scope.clients.matchAll.mockResolvedValue([background]);
+    await click(null);
+    expect(background.navigate).toHaveBeenCalledOnce();
   });
 
   it('flows from a hostile push to a locally built target', async () => {
@@ -394,9 +536,18 @@ describe('notificationclick', () => {
     expect(scope.clients.openWindow.mock.calls).toEqual([[diagnostic]]);
   });
 
-  it('opens a window when the existing one cannot be navigated (uncontrolled)', async () => {
+  it('opens a window when focus() is refused (activation expired), without navigating', async () => {
     const open = windowClient(`${ORIGIN}/`);
-    open.navigate.mockRejectedValue(new TypeError('not controlled'));
+    open.focus.mockRejectedValue(new Error('InvalidAccessError'));
+    scope.clients.matchAll.mockResolvedValue([open]);
+    await click({ kind: 'diagnostic', id: ID });
+    expect(open.navigate).not.toHaveBeenCalled();
+    expect(scope.clients.openWindow.mock.calls).toEqual([[diagnostic]]);
+  });
+
+  it('opens a window when navigate() fails', async () => {
+    const open = windowClient(`${ORIGIN}/`);
+    open.navigate.mockRejectedValue(new TypeError('navigation failed'));
     scope.clients.matchAll.mockResolvedValue([open]);
     await click({ kind: 'diagnostic', id: ID });
     expect(scope.clients.openWindow.mock.calls).toEqual([[diagnostic]]);
@@ -410,20 +561,12 @@ describe('notificationclick', () => {
     expect(scope.clients.openWindow.mock.calls).toEqual([[fallback]]);
   });
 
-  it('never navigates a window of another origin', async () => {
-    const foreign = windowClient('https://evil.example/');
+  it('never focuses or navigates a window of another origin', async () => {
+    const foreign = windowClient('https://evil.example/', { focused: true });
     scope.clients.matchAll.mockResolvedValue([foreign, windowClient('not a url')]);
     await click({ kind: 'diagnostic', id: ID });
+    expect(foreign.focus).not.toHaveBeenCalled();
     expect(foreign.navigate).not.toHaveBeenCalled();
     expect(scope.clients.openWindow.mock.calls).toEqual([[diagnostic]]);
-  });
-
-  it('keeps the navigation when focus() is refused', async () => {
-    const open = windowClient(`${ORIGIN}/`);
-    open.focus.mockRejectedValue(new Error('no activation'));
-    scope.clients.matchAll.mockResolvedValue([open]);
-    await click(null);
-    expect(open.navigate).toHaveBeenCalledOnce();
-    expect(scope.clients.openWindow).not.toHaveBeenCalled();
   });
 });

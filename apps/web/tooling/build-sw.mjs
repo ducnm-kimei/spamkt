@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 // Builds the service worker (S0-11e): bundles sw/worker.ts with Workbox from node_modules (no CDN)
-// and injects the precache manifest at `self.__WB_MANIFEST`. Production (the `build` script, after
-// `next build`): public shell + immutable .next/static files, into public/ which the standalone image
-// copies. `--dev` (next.config.mjs, before `next dev`): public shell only, never dev chunks or HMR.
-// Output public/dist/sw.js (served at /sw.js): dist/ is ignored by VCS, ESLint, Prettier, web-check
-// and the Docker build context. Deterministic: same inputs, same bytes.
+// and injects the precache manifest (the public shell only) at `self.__WB_MANIFEST`. Production (the
+// `build` script, after `next build`) writes into public/, which the standalone image copies, and
+// enables runtime caching of /_next/static; `--dev` (next.config.mjs, before `next dev`) does not.
+// Output public/dist/sw.js (served at /sw.js; dist/ is ignored by VCS, lint and the Docker context).
 import { createHash } from 'node:crypto';
-import { existsSync, globSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { globSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -15,14 +14,11 @@ import { isDirectRun } from './check-tokens.mjs';
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
 /** Script URL; never change it, or installed clients keep the old worker. */
 export const SW_URL = '/sw.js';
-/** Where the worker is served from public/ (the rewrite target of SW_URL)... */
+/** Where the worker is served from public/ (the rewrite target of SW_URL), and so written. */
 export const SW_PUBLIC_PATH = '/dist/sw.js';
-/** ...and so written, relative to the app. */
 export const SW_FILE = `public${SW_PUBLIC_PATH}`;
 /** The public shell (S0-11d): identical for every tenant and user, no data in it. */
 export const SHELL_FILES = /^(?:offline\.html|icons\/[\w-]+\.png)$/;
-/** Next build output whose URL changes with its content or build id: the URL is its revision. */
-export const STATIC_FILES = /\.(?:js|css|woff2)$/;
 
 /** Sorted `/`-separated paths of the files under `dir` matching `pattern`.
  * @param {string} dir @param {RegExp} pattern */
@@ -39,34 +35,24 @@ const contentRevision = (file) =>
   createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 32);
 
 /**
- * @param {{ mode: 'development' | 'production', publicDir: string, staticDir: string }} options
- * @returns {{ url: string, revision: string | null }[]}
+ * Precache manifest: the public shell with content revisions. App chunks stay out, so install (and
+ * with it push) never depends on fetching them.
+ * @param {string} publicDir
  */
-export function precacheManifest({ mode, publicDir, staticDir }) {
-  const shell = listFiles(publicDir, SHELL_FILES).map((path) => ({
+export function precacheManifest(publicDir) {
+  return listFiles(publicDir, SHELL_FILES).map((path) => ({
     url: `/${path}`,
     revision: contentRevision(join(publicDir, path)),
   }));
-  if (mode === 'development') return shell;
-  if (!existsSync(staticDir)) throw new Error(`build-sw: no ${staticDir}; run next build first`);
-  const files = listFiles(staticDir, STATIC_FILES).map((path) => ({
-    url: `/_next/static/${path}`,
-    revision: null,
-  }));
-  return [...shell, ...files];
 }
 
-/**
- * @param {{ mode?: 'development' | 'production', publicDir?: string, staticDir?: string,
- *   outFile?: string }} [options]
- */
+/** @param {{ mode?: 'development' | 'production', publicDir?: string, outFile?: string }} [options] */
 export async function buildServiceWorker({
   mode = 'production',
   publicDir = join(APP_DIR, 'public'),
-  staticDir = join(APP_DIR, '.next/static'),
   outFile = join(APP_DIR, SW_FILE),
 } = {}) {
-  const manifest = precacheManifest({ mode, publicDir, staticDir });
+  const manifest = precacheManifest(publicDir);
   const result = await build({
     entryPoints: [join(APP_DIR, 'sw/worker.ts')],
     absWorkingDir: APP_DIR,
@@ -82,7 +68,7 @@ export async function buildServiceWorker({
     logLevel: 'silent',
     define: {
       'self.__WB_MANIFEST': JSON.stringify(manifest),
-      // Workbox drops its development logging when this is 'production'.
+      // 'production': Workbox drops its dev logging; the worker caches /_next/static.
       'process.env.NODE_ENV': JSON.stringify(mode),
     },
   });

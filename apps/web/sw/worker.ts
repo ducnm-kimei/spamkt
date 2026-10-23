@@ -1,18 +1,16 @@
 // Service worker (S0-11e), bundled with local Workbox by tooling/build-sw.mjs; served at /sw.js.
-// Ports docs/research/web-push-wsm/ref/sw.js. Caches only the build's precache manifest (public
-// shell, immutable Next static files): never HTML, RSC or API responses. A failed navigation is
-// answered IN PLACE with the cached /offline.html (its "Thử lại", href="", reloads that URL). No
-// skipWaiting: an update waits until no window uses the old worker. Push payloads are untrusted
-// (safeText; generic copy unless kind, version and UUID check out; privacy = the server sends
-// generic copy only). No getNotifications grouping (REPORT.md §2.1). Click targets are built here.
+// Ports web-push-wsm/ref/sw.js. Precaches the public shell only (install never waits on app chunks);
+// /_next/static is cached on use (production); never HTML, RSC or API. A navigation that fails or
+// stalls past NAVIGATION_TIMEOUT_MS gets the cached /offline.html IN PLACE (its href="" reloads that
+// URL). No skipWaiting. Payloads are untrusted: safeText, generic copy unless kind, version and UUID
+// check out (privacy: the server sends generic copy). No getNotifications grouping (REPORT §2.1).
 import { clientsClaim } from 'workbox-core';
-import {
-  cleanupOutdatedCaches,
-  matchPrecache,
-  precacheAndRoute,
-  type PrecacheEntry,
-} from 'workbox-precaching';
+import { ExpirationPlugin } from 'workbox-expiration';
+import { enable as enableNavigationPreload } from 'workbox-navigation-preload';
+import { cleanupOutdatedCaches, matchPrecache, precacheAndRoute } from 'workbox-precaching';
+import type { PrecacheEntry } from 'workbox-precaching';
 import { registerRoute } from 'workbox-routing';
+import { CacheFirst } from 'workbox-strategies';
 
 // Mirrors apps/api/src/modules/push/push-payload.ts (test/service-worker.test.ts checks they agree).
 export const PUSH_PAYLOAD_VERSION = 1;
@@ -22,8 +20,14 @@ export const PUSH_BODY_MAX = 160;
 export const GENERIC_PUSH_TITLE = 'spamkt';
 export const GENERIC_PUSH_BODY = 'Bạn có thông báo mới';
 export const OFFLINE_URL = '/offline.html';
+export const NAVIGATION_TIMEOUT_MS = 4000;
+export const STATIC_CACHE = 'next-static';
+const STATIC_EXPIRATION = { maxEntries: 200, maxAgeSeconds: 30 * 86_400, purgeOnQuotaError: true };
 const ICON_URL = '/icons/icon-192.png';
-const DIAGNOSTIC_PATH = '/push-check';
+/** Click path per notification kind; a kind without one (or anything else) opens FALLBACK_PATH. */
+export const CLICK_PATHS = new Map<string, (id: string) => string>([
+  ['diagnostic', (id) => `/push-check?id=${id}`],
+]);
 const FALLBACK_PATH = '/';
 /** RFC 9562 UUID (versions 1–8, RFC variant), as the API generates them. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -40,14 +44,14 @@ export interface NotificationClickLike extends Extendable {
 }
 export interface WindowClientLike {
   readonly url: string;
+  readonly focused: boolean;
+  readonly visibilityState: string;
   focus(): Promise<WindowClientLike>;
   navigate(url: string): Promise<WindowClientLike | null>;
 }
 export interface WorkerScope {
   readonly location: { readonly origin: string };
-  readonly registration: {
-    showNotification(title: string, options: NotificationOptions): Promise<void>;
-  };
+  readonly registration: { showNotification(title: string, options: Options): Promise<void> };
   readonly clients: {
     matchAll(options: WindowQuery): Promise<WindowClientLike[]>;
     openWindow(url: string): Promise<unknown>;
@@ -55,20 +59,19 @@ export interface WorkerScope {
   addEventListener<K extends keyof WorkerEvents>(type: K, on: (e: WorkerEvents[K]) => void): void;
 }
 type WindowQuery = { type: 'window'; includeUncontrolled: boolean };
+type Options = NotificationOptions & { renotify?: boolean }; // renotify: not in lib.dom
+type Manifest = (PrecacheEntry | string)[];
 interface WorkerEvents {
   push: PushEventLike;
   notificationclick: NotificationClickLike;
 }
 
-const graphemes =
-  typeof Intl.Segmenter === 'function'
-    ? new Intl.Segmenter('vi', { granularity: 'grapheme' })
-    : null;
+// Firefox before 125 has no Intl.Segmenter: cut by code point there.
+const graphemes = Intl.Segmenter && new Intl.Segmenter('vi', { granularity: 'grapheme' });
 
 /**
- * The API's safeText, again, because this file trusts no payload: strings only, NFC, format
- * characters removed (bidi overrides, zero-width; ZWNJ/ZWJ and emoji tags kept), whitespace and
- * control runs collapsed to one space (no fake second line), trimmed, cut to `max` graphemes.
+ * The API's safeText: strings only, NFC, format characters removed (ZWNJ/ZWJ and emoji tags kept),
+ * whitespace and control runs collapsed to one space (no fake second line), cut to `max` graphemes.
  */
 export function safeText(value: unknown, max: number, fallback: string): string {
   if (typeof value !== 'string') return fallback;
@@ -81,11 +84,8 @@ export function safeText(value: unknown, max: number, fallback: string): string 
   const parts = graphemes
     ? Array.from(graphemes.segment(text), (part) => part.segment)
     : Array.from(text);
-  const cut = parts
-    .slice(0, max - 1)
-    .join('')
-    .trimEnd();
-  return parts.length <= max ? text : `${cut}…`;
+  const head = parts.slice(0, max - 1).join('');
+  return parts.length <= max ? text : `${head.trimEnd()}…`;
 }
 
 /** `{ kind, id }` when `value` names a known notification kind with a UUID id; else undefined. */
@@ -106,83 +106,96 @@ function readPayload(data: PushEventLike['data']): unknown {
 }
 
 /** Title and options for a push. Notification data holds only the revalidated kind and id. */
-export function notificationFor(payload: unknown): { title: string; options: NotificationOptions } {
-  const base = { icon: ICON_URL, lang: 'vi' };
+export function notificationFor(payload: unknown): { title: string; options: Options } {
+  // No monochrome badge asset yet: the app icon, as ref/sw.js does.
+  const base = { icon: ICON_URL, badge: ICON_URL, lang: 'vi' };
   const known = target(payload);
   if (!known || (payload as Record<string, unknown>).v !== PUSH_PAYLOAD_VERSION) {
     return { title: GENERIC_PUSH_TITLE, options: { ...base, body: GENERIC_PUSH_BODY } };
   }
   const { title, body } = payload as Record<string, unknown>;
+  const text = safeText(body, PUSH_BODY_MAX, GENERIC_PUSH_BODY);
+  // renotify: a later push with the same tag alerts again instead of replacing silently.
   const tag = `${known.kind}:${known.id}`;
   return {
     title: safeText(title, PUSH_TITLE_MAX, GENERIC_PUSH_TITLE),
-    options: { ...base, tag, data: known, body: safeText(body, PUSH_BODY_MAX, GENERIC_PUSH_BODY) },
+    options: { ...base, tag, renotify: true, data: known, body: text },
   };
 }
 
 /** Same-origin URL built from fixed paths and a revalidated UUID; never from a payload string. */
 export function clickTarget(data: unknown, origin: string): string {
   const known = target(data);
-  const path = known ? `${DIAGNOSTIC_PATH}?id=${known.id}` : FALLBACK_PATH;
-  return new URL(path, origin).href;
+  const path = known && CLICK_PATHS.get(known.kind)?.(known.id);
+  return new URL(path ?? FALLBACK_PATH, origin).href;
 }
 
-function originOf(url: string): string | undefined {
-  try {
-    return new URL(url).origin; // not URL.parse: Safari before 18 lacks it
-  } catch {
-    return undefined;
-  }
-}
-
-/** Reuses a window of this origin (navigate, then focus); otherwise, or if that fails, opens one. */
+// A window this worker controls (focused, else visible, else any): focus while the click still
+// allows it, then navigate. No such window, or either step fails: open one.
 async function openTarget(scope: WorkerScope, url: string): Promise<void> {
-  const windows = await scope.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  const existing = windows.find((client) => originOf(client.url) === scope.location.origin);
-  if (existing) {
+  const all = await scope.clients.matchAll({ type: 'window', includeUncontrolled: false });
+  const windows = all.filter((client) => client.url.startsWith(`${scope.location.origin}/`));
+  const client =
+    windows.find((c) => c.focused) ??
+    windows.find((c) => c.visibilityState === 'visible') ??
+    windows[0];
+  if (client) {
     try {
-      const navigated = await existing.navigate(url);
-      if (navigated) {
-        await navigated.focus().catch(() => undefined);
-        return;
-      }
+      if (await (await client.focus()).navigate(url)) return;
     } catch {
-      // An uncontrolled window cannot be navigated by the worker: open a new one instead.
+      // focus refused (no user activation left) or navigation failed: open a window instead
     }
   }
   await scope.clients.openWindow(url);
 }
 
-export function installWorker(scope: WorkerScope, manifest: (PrecacheEntry | string)[]): void {
+/** Preloaded (or fetched) response, unless it fails or takes longer than NAVIGATION_TIMEOUT_MS. */
+async function navigate(request: Request, event: unknown): Promise<Response> {
+  const { preloadResponse } = (event ?? {}) as { preloadResponse?: Promise<Response | undefined> };
+  const network = Promise.resolve(preloadResponse)
+    .then((response) => response ?? fetch(request))
+    .catch(() => undefined); // offline: the shell below
+  const timeout = new Promise<undefined>((resolve) => {
+    const timer = setTimeout(resolve, NAVIGATION_TIMEOUT_MS);
+    void network.finally(() => clearTimeout(timer));
+  });
+  const response = await Promise.race([network, timeout]);
+  return response ?? (await matchPrecache(OFFLINE_URL)) ?? Response.error();
+}
+
+export function installWorker(scope: WorkerScope, manifest: Manifest, cacheStatic: boolean): void {
   // cleanURLs off: /offline must not quietly serve /offline.html; only exact manifest URLs match.
   precacheAndRoute(manifest, { cleanURLs: false });
   cleanupOutdatedCaches();
   clientsClaim(); // first install only in practice: an update activates once old windows are gone
-
+  enableNavigationPreload();
   registerRoute(
     ({ request }) => request.mode === 'navigate',
-    async ({ request }) => {
-      try {
-        return await fetch(request);
-      } catch {
-        return (await matchPrecache(OFFLINE_URL)) ?? Response.error();
-      }
-    },
+    ({ request, event }) => navigate(request, event),
   );
-
+  // Content-hashed or build-id URLs: a cached copy is always right. Off in dev (same URL, new code).
+  if (cacheStatic) {
+    registerRoute(
+      ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/_next/static/'),
+      new CacheFirst({
+        cacheName: STATIC_CACHE,
+        plugins: [new ExpirationPlugin(STATIC_EXPIRATION)],
+      }),
+    );
+  }
   scope.addEventListener('push', (event) => {
     const { title, options } = notificationFor(readPayload(event.data));
     event.waitUntil(scope.registration.showNotification(title, options));
   });
-
   scope.addEventListener('notificationclick', (event) => {
     event.notification.close();
     event.waitUntil(openTarget(scope, clickTarget(event.notification.data, scope.location.origin)));
   });
 }
 
-// esbuild `define` replaces `self.__WB_MANIFEST` (the cast is type-only) with the build's manifest.
+// esbuild `define` replaces `self.__WB_MANIFEST` (the cast is type-only) and NODE_ENV.
 installWorker(
   self as unknown as WorkerScope,
-  (self as unknown as { __WB_MANIFEST: (PrecacheEntry | string)[] }).__WB_MANIFEST,
+  (self as unknown as { __WB_MANIFEST: Manifest }).__WB_MANIFEST,
+  process.env.NODE_ENV === 'production',
 );
