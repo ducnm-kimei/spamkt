@@ -6,11 +6,13 @@ import { Server, Socket } from 'node:net';
 import 'reflect-metadata';
 import {
   Controller,
+  Delete,
   Get,
   HttpException,
   Injectable,
   Module,
   type OnApplicationShutdown,
+  Post,
 } from '@nestjs/common';
 import { NestApplication, NestFactory } from '@nestjs/core';
 import {
@@ -42,8 +44,12 @@ import {
   createOpenApiDocument,
   OPENAPI_ENV,
   OPENAPI_INFO,
+  SAME_ORIGIN_RESPONSES,
   serializeOpenApi,
+  TENANT_RESPONSES,
 } from '../src/platform/openapi/document.js';
+import { ApiProblemResponse, RETRY_AFTER_HEADER } from '../src/platform/openapi/dto.js';
+import { SameOriginExempt } from '../src/platform/security/same-origin.guard.js';
 import { spyPoolErrorListener } from './support/db.js';
 
 type Schema = {
@@ -407,5 +413,126 @@ describe('pagination schemas', () => {
     const page = schemaOf(doc, 'PageDto');
     expect(page?.required).toEqual(['items', 'nextCursor']);
     expect(page?.properties?.nextCursor).toMatchObject({ type: 'string', nullable: true });
+  });
+});
+
+/** Test-only operations: a tenant-bound GET, POST (with its own 404/503) and DELETE, an exempt POST. */
+function pipelineModule() {
+  @Controller('test-pipeline')
+  class TestPipelineController {
+    @Get()
+    @ApiOperation({ operationId: 'getTestPipeline' })
+    @ApiOkResponse({ description: 'Ok.' })
+    get(): void {}
+
+    @Post()
+    @ApiOperation({ operationId: 'postTestPipeline' })
+    @ApiOkResponse({ description: 'Ok.' })
+    @ApiProblemResponse(404, 'No such thing (THING_NOT_FOUND).')
+    @ApiProblemResponse(503, 'Busy (THING_BUSY).', { headers: RETRY_AFTER_HEADER('Own wait.') })
+    post(): void {}
+
+    @Delete()
+    @ApiOperation({ operationId: 'deleteTestPipeline' })
+    @ApiOkResponse({ description: 'Ok.' })
+    remove(): void {}
+
+    @Post('exempt')
+    @SameOriginExempt()
+    @ApiOperation({ operationId: 'postTestPipelineExempt' })
+    @ApiOkResponse({ description: 'Ok.' })
+    exempt(): void {}
+  }
+  @Module({ controllers: [TestPipelineController] })
+  class TestPipelineModule {}
+  return TestPipelineModule;
+}
+
+type DocumentedResponse = {
+  description: string;
+  headers?: Record<string, { description?: string; schema?: object }>;
+  content?: Record<string, { schema?: object }>;
+};
+const PROBLEM = { [PROBLEM_CONTENT_TYPE]: { schema: { $ref: '#/components/schemas/ProblemDto' } } };
+
+describe('pipeline responses, declared once (S1-02b)', () => {
+  const responses = (doc: OpenAPIObject, path: string, method: 'get' | 'post' | 'delete') =>
+    (doc.paths[path]?.[method]?.responses ?? {}) as Record<string, DocumentedResponse>;
+
+  it('ApiProblemResponse documents application/problem+json with the shared ProblemDto', async () => {
+    const doc = await createOpenApiDocument([pipelineModule()]);
+    const own = responses(doc, '/test-pipeline', 'post');
+    expect(own[404]?.content).toEqual(PROBLEM);
+    expect(own[503]?.content).toEqual(PROBLEM);
+    expect(responses(doc, '/readyz', 'get')[503]).toEqual({
+      description: 'Not ready (code NOT_READY); names no dependency.',
+      content: PROBLEM,
+    });
+  });
+
+  it('adds the tenant 404/503 (with Retry-After) to any tenant-bound operation automatically', async () => {
+    const doc = await createOpenApiDocument([pipelineModule()]);
+    const get = responses(doc, '/test-pipeline', 'get');
+    expect(Object.keys(get).sort()).toEqual(['200', '404', '503']);
+    expect(get[404]).toEqual({ description: TENANT_RESPONSES[404]!.description, content: PROBLEM });
+    expect(get[404]?.description).toContain('TENANT_NOT_FOUND');
+    expect(get[503]?.headers?.['Retry-After']?.schema).toEqual({ type: 'integer', minimum: 1 });
+    expect(get[503]?.content).toEqual(PROBLEM);
+  });
+
+  it('keeps HOST_LOOKUP_* internal: the documented wire code is SERVICE_UNAVAILABLE', () => {
+    const text = TENANT_RESPONSES[503]!.description;
+    expect(text).toMatch(/^Tenant resolution unavailable: SERVICE_UNAVAILABLE \(/);
+    expect(text).toMatch(/internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent/);
+    const req = { originalUrl: '/x' } as Request;
+    expect(toProblem(new DbAccessError('HOST_LOOKUP_FAILED'), req)).toMatchObject({
+      status: 503,
+      code: 'SERVICE_UNAVAILABLE',
+    });
+  });
+
+  it('adds the same-origin 403/415 to unsafe methods only, never to exempt operations', async () => {
+    const doc = await createOpenApiDocument([pipelineModule()]);
+    for (const method of ['post', 'delete'] as const) {
+      const ops = responses(doc, '/test-pipeline', method);
+      expect(ops[403]?.description).toBe(SAME_ORIGIN_RESPONSES[403]!.description);
+      expect(ops[415]?.description).toBe(SAME_ORIGIN_RESPONSES[415]!.description);
+      expect(ops[403]?.content).toEqual(PROBLEM);
+    }
+    expect(responses(doc, '/test-pipeline', 'get')[403]).toBeUndefined();
+    const exempt = responses(doc, '/test-pipeline/exempt', 'post');
+    expect(Object.keys(exempt).sort()).toEqual(['200', '404', '503']);
+  });
+
+  it("merges into an endpoint's own 404/503: its description first, its headers kept", async () => {
+    const doc = await createOpenApiDocument([pipelineModule()]);
+    const own = responses(doc, '/test-pipeline', 'post');
+    expect(own[404]?.description).toBe(
+      `No such thing (THING_NOT_FOUND). ${TENANT_RESPONSES[404]!.description}`,
+    );
+    expect(own[503]?.description).toBe(`Busy (THING_BUSY). ${TENANT_RESPONSES[503]!.description}`);
+    expect(own[503]?.headers?.['Retry-After']?.description).toBe('Own wait.');
+    expect(own[404]?.headers).toBeUndefined();
+  });
+
+  it('dev-push keeps its own errors, now merged with the pipeline ones', async () => {
+    const doc = await createOpenApiDocument();
+    const test = responses(doc, '/dev/push/test', 'post');
+    expect(test[404]?.description).toMatch(
+      /^Unknown or expired handle \(PUSH_REGISTRATION_NOT_FOUND\)\. Tenant resolution/,
+    );
+    expect(test[503]?.description).toMatch(/^Push not configured \(PUSH_NOT_CONFIGURED\)\. Tenant/);
+    expect(test[503]?.headers?.['Retry-After']).toBeDefined();
+    expect(test[429]?.headers?.['Retry-After']?.description).toBe(
+      'Seconds to wait before testing this endpoint again.',
+    );
+    expect(test[403]?.description).toBe(SAME_ORIGIN_RESPONSES[403]!.description);
+    expect(test[415]?.description).toBe(SAME_ORIGIN_RESPONSES[415]!.description);
+  });
+
+  it("leaves the probes' contracts unchanged (no tenant or same-origin answers)", async () => {
+    const doc = await createOpenApiDocument();
+    expect(Object.keys(responses(doc, '/healthz', 'get'))).toEqual(['200']);
+    expect(Object.keys(responses(doc, '/readyz', 'get')).sort()).toEqual(['200', '503']);
   });
 });

@@ -37,10 +37,7 @@ import {
   ApiOperation,
   ApiProperty,
   ApiPropertyOptional,
-  ApiResponse,
-  type ApiResponseOptions,
   ApiTags,
-  getSchemaPath,
 } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import {
@@ -51,11 +48,10 @@ import {
   devPushSubscribeRequestSchema,
   type DevPushTestResponse,
   devPushTestRequestSchema,
-  PROBLEM_CONTENT_TYPE,
 } from '@spamkt/shared';
 import { type ApiConfig, routesByHost } from '../../platform/config/config.module.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
-import { ProblemDto } from '../../platform/openapi/dto.js';
+import { ApiProblemResponse, RETRY_AFTER_HEADER } from '../../platform/openapi/dto.js';
 import { tenantIdOf } from '../../platform/tenant/tenant.js';
 import { DevPushService } from './dev-push.service.js';
 
@@ -142,14 +138,6 @@ export class DevPushRequestGuard implements CanActivate {
   }
 }
 
-const problem = (status: number, description: string, extra: ApiResponseOptions = {}) =>
-  ApiResponse({
-    ...extra,
-    status,
-    description,
-    content: { [PROBLEM_CONTENT_TYPE]: { schema: { $ref: getSchemaPath(ProblemDto) } } },
-  });
-
 @ApiTags('dev-push')
 @Controller('dev/push')
 @UseGuards(DevPushRequestGuard)
@@ -165,13 +153,11 @@ export class DevPushController {
   })
   @ApiBody({ type: DevPushSubscribeRequestDto })
   @ApiOkResponse({ type: DevPushSubscribeResponseDto, description: 'Registered.' })
-  @problem(
+  @ApiProblemResponse(
     400,
     `Malformed JSON (BAD_REQUEST) or subscription (${DEV_PUSH_ERROR_CODES.INVALID_SUBSCRIPTION}).`,
   )
-  @problem(403, 'Cross-origin request (FORBIDDEN).')
-  @problem(415, 'Not application/json (UNSUPPORTED_MEDIA_TYPE).')
-  @problem(503, `Push not configured (${DEV_PUSH_ERROR_CODES.NOT_CONFIGURED}).`)
+  @ApiProblemResponse(503, `Push not configured (${DEV_PUSH_ERROR_CODES.NOT_CONFIGURED}).`)
   subscribe(@Req() req: Request, @Body() body: unknown): DevPushSubscribeResponse {
     const parsed = devPushSubscribeRequestSchema.safeParse(body);
     if (!parsed.success) throw new AppException(400, DEV_PUSH_ERROR_CODES.INVALID_SUBSCRIPTION);
@@ -187,24 +173,20 @@ export class DevPushController {
   })
   @ApiBody({ type: DevPushTestRequestDto })
   @ApiOkResponse({ type: DevPushTestResponseDto, description: 'Accepted by the push service.' })
-  @problem(400, 'Malformed JSON or handle (BAD_REQUEST).')
-  @problem(403, 'Cross-origin request (FORBIDDEN).')
-  @problem(404, `Unknown or expired handle (${DEV_PUSH_ERROR_CODES.REGISTRATION_NOT_FOUND}).`)
-  @problem(410, `Subscription gone (${DEV_PUSH_ERROR_CODES.SUBSCRIPTION_EXPIRED}).`)
-  @problem(415, 'Not application/json (UNSUPPORTED_MEDIA_TYPE).')
-  @problem(429, `Tested moments ago (${DEV_PUSH_ERROR_CODES.TEST_COOLDOWN}).`, {
-    headers: {
-      'Retry-After': {
-        description: 'Seconds to wait before testing this endpoint again.',
-        schema: { type: 'integer', minimum: 1 },
-      },
-    },
+  @ApiProblemResponse(400, 'Malformed JSON or handle (BAD_REQUEST).')
+  @ApiProblemResponse(
+    404,
+    `Unknown or expired handle (${DEV_PUSH_ERROR_CODES.REGISTRATION_NOT_FOUND}).`,
+  )
+  @ApiProblemResponse(410, `Subscription gone (${DEV_PUSH_ERROR_CODES.SUBSCRIPTION_EXPIRED}).`)
+  @ApiProblemResponse(429, `Tested moments ago (${DEV_PUSH_ERROR_CODES.TEST_COOLDOWN}).`, {
+    headers: RETRY_AFTER_HEADER('Seconds to wait before testing this endpoint again.'),
   })
-  @problem(
+  @ApiProblemResponse(
     502,
     `Push service refused (${DEV_PUSH_ERROR_CODES.AUTH_REJECTED}, ${DEV_PUSH_ERROR_CODES.DELIVERY_FAILED}).`,
   )
-  @problem(503, `Push not configured (${DEV_PUSH_ERROR_CODES.NOT_CONFIGURED}).`)
+  @ApiProblemResponse(503, `Push not configured (${DEV_PUSH_ERROR_CODES.NOT_CONFIGURED}).`)
   async test(@Req() req: Request, @Body() body: unknown): Promise<DevPushTestResponse> {
     const parsed = devPushTestRequestSchema.safeParse(body);
     if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
