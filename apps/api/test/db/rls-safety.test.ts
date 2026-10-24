@@ -71,15 +71,24 @@ describe('RLS safety net: live catalog', () => {
         .sort(),
     ).toEqual(['DELETE', 'INSERT', 'SELECT'].map((p) => `${PLATFORM_ROLE}-${p}-*-false`));
     // spa_platform on tenants: INSERT, and UPDATE of name, status, updated_at (S1-04b, 0011),
-    // under the ordinary tenant policy (TO public).
+    // under its own tenant-predicate policies, plus SELECT of id for the maintenance directory
+    // (S1-06c, 0019, the reviewed platform_directory exception). The tenant policy itself applies
+    // to spa_app and spa_migrator only since 0019.
     const tenants = byId.get('public.tenants');
     expect(tenants?.grants.filter((g) => g.role === PLATFORM_ROLE)).toEqual([
       ...grants(PLATFORM_ROLE, ['INSERT']),
+      ...grants(PLATFORM_ROLE, ['SELECT'], 'id'),
       ...['name', 'status', 'updated_at'].flatMap((c) => grants(PLATFORM_ROLE, ['UPDATE'], c)),
     ]);
-    expect(tenants?.policies.find((p) => p.name === 'tenant_isolation')?.appliesTo).toContain(
+    expect(tenants?.policies.find((p) => p.name === 'tenant_isolation')?.appliesTo).not.toContain(
       PLATFORM_ROLE,
     );
+    expect(
+      tenants?.policies
+        .filter((p) => p.appliesTo.includes(PLATFORM_ROLE))
+        .map((p) => p.name)
+        .sort(),
+    ).toEqual(['platform_directory', 'platform_insert', 'platform_update']);
     // Relay privileges are read for spa_relay explicitly, not for the connected role.
     expect(byId.get('public.outbox_events')?.grants).toContainEqual({
       role: RELAY_ROLE,

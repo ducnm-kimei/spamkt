@@ -356,13 +356,19 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     // An existing row is left as it is: spa_platform cannot read, rename or overwrite it.
     await insertTenantIfAbsent(id, 'Spa B', freshSlug());
     expect((await snapshot(id)).tenants.map((t) => [t.name, t.slug])).toEqual([['Spa A', slug]]);
-    // Why the helper names no conflict target: inferring one needs SELECT on its columns, which
-    // spa_platform still does not hold (0008 gives INSERT, 0011 column UPDATEs only). A later
-    // SELECT grant (Q-14 (a)) makes this succeed: then the helper may name its target (revisit
-    // tenant-bootstrap.ts).
-    const targeted = withPlatformTenant(id, (tx) =>
+    // A conflict target needs SELECT on its columns: since the tenant directory (S1-06c, 0019,
+    // SELECT (id) for spa_platform) the id target is accepted and still changes nothing; the
+    // helper keeps no target so that a slug held by another tenant is skipped as well. A target
+    // on any other column is still refused (42501).
+    await withPlatformTenant(id, (tx) =>
       tx.insert(tenants).values({ id, tenantId: id, name: 'Spa B', slug }).onConflictDoNothing({
         target: tenants.id,
+      }),
+    );
+    expect((await snapshot(id)).tenants.map((t) => [t.name, t.slug])).toEqual([['Spa A', slug]]);
+    const targeted = withPlatformTenant(id, (tx) =>
+      tx.insert(tenants).values({ id, tenantId: id, name: 'Spa B', slug }).onConflictDoNothing({
+        target: tenants.slug,
       }),
     );
     expect(await sqlState(targeted)).toBe('42501');

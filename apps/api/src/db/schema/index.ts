@@ -110,6 +110,36 @@ export const TENANT_STATUSES = ['active', 'suspended'] as const;
 // Writes by column (migration 0011): spa_app UPDATEs name, settings, updated_at only; spa_platform
 // INSERTs and UPDATEs name, status, updated_at only. Nobody at runtime changes id, tenant_id, slug
 // or created_at. settings is a JSON object, validated by zod at the API boundary (S1-12).
+// Tenant directory (S1-06c, migration 0019; CLAUDE.md invariant 1 exception 3, Q-14 (a)):
+// spa_platform also SELECTs the id column of every tenant (platform_directory, USING true), so the
+// maintenance scheduler can enumerate tenants without a tenant context; no other column. The tenant
+// policy applies to spa_app and spa_migrator only (a PUBLIC tenant expression would fail without
+// app.tenant_id even when OR-ed with the directory policy, see relayPolicies); spa_platform's
+// INSERT and UPDATE keep the same tenant predicate through their own policies.
+const platformTenantPolicies = () => {
+  const ownTenant = sql`tenant_id = current_setting('app.tenant_id')::uuid`;
+  return [
+    pgPolicy('platform_directory', {
+      as: 'permissive',
+      for: 'select',
+      to: 'spa_platform',
+      using: sql`true`,
+    }),
+    pgPolicy('platform_insert', {
+      as: 'permissive',
+      for: 'insert',
+      to: 'spa_platform',
+      withCheck: ownTenant,
+    }),
+    pgPolicy('platform_update', {
+      as: 'permissive',
+      for: 'update',
+      to: 'spa_platform',
+      using: ownTenant,
+      withCheck: ownTenant,
+    }),
+  ];
+};
 export const tenants = pgTable(
   'tenants',
   {
@@ -131,7 +161,8 @@ export const tenants = pgTable(
     check('tenants_settings_object', sql`jsonb_typeof(${t.settings}) = 'object'`),
     unique('tenants_tenant_id_id_key').on(t.tenantId, t.id),
     unique('tenants_slug_key').on(t.slug),
-    tenantIsolation(),
+    tenantIsolation(['spa_app', 'spa_migrator']),
+    ...platformTenantPolicies(),
   ],
 ).enableRLS();
 

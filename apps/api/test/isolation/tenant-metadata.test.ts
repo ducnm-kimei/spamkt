@@ -115,8 +115,9 @@ describe('spa_platform: name and status, tenant-scoped', () => {
     ['slug', sql`UPDATE tenants SET slug = 'spa-renamed'`],
     ['settings', sql`UPDATE tenants SET settings = '{}'`],
     ['tenant_id', sql`UPDATE tenants SET tenant_id = tenant_id`],
-    // No SELECT grant: a WHERE or RETURNING on tenant columns is refused too.
-    ['a WHERE on id', sql`UPDATE tenants SET status = 'suspended' WHERE id IS NOT NULL`],
+    // No SELECT grant beyond id (the directory, S1-06c): a WHERE or RETURNING on any other
+    // tenant column is refused too.
+    ['a WHERE on status', sql`UPDATE tenants SET status = 'suspended' WHERE status = 'active'`],
     ['RETURNING', sql`UPDATE tenants SET status = 'suspended' RETURNING status`],
     ['DELETE', sql`DELETE FROM tenants`],
   ])('is denied %s (42501)', async (_what, statement) => {
