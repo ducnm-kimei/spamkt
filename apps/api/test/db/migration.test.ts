@@ -287,6 +287,15 @@ describe('migrations 0000-0003: tenant tables', () => {
           'status',
           'updated_at',
         ].map((c) => ({ col: `users.${c}`, privileges: 'UPDATE' })),
+        // Role name / version and grant scope (S1-05b, 0015): never keys or provenance.
+        ...['name', 'updated_at', 'version'].map((c) => ({
+          col: `roles.${c}`,
+          privileges: 'UPDATE',
+        })),
+        ...['scope', 'updated_at'].map((c) => ({
+          col: `role_permissions.${c}`,
+          privileges: 'UPDATE',
+        })),
         // Hash and lockout state (S1-05a, 0014): never tenant_id, user_id, created_at, nor
         // password_changed_at (set by a trigger).
         ...['failed_count', 'locked_until', 'lockout_level', 'password_hash', 'updated_at'].map(

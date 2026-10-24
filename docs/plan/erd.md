@@ -49,7 +49,9 @@ erDiagram
 | `subscriptions` | tenant (RLS, S1-04d, migration 0013) | SELECT; UPDATE chỉ `used_branches`, `used_users` (không `updated_at`) | INSERT; UPDATE `plan_id`, `branch_quota`, `user_quota`, `starts_at`, `ends_at`, `updated_at` dưới policy tenant; không SELECT, không DELETE — SELECT chéo tenant chờ Q-14 (S1-16) | không có policy đọc chéo tenant ở S1-04 |
 | `users` | tenant (RLS, S1-05a, migration 0014) | SELECT, INSERT; UPDATE chỉ `full_name`, `phone_e164`, `email`, `status`, `last_login_at`, `disabled_at`, `updated_at`; không DELETE (khóa bằng `disabled`) | **không** | không có cột mật khẩu |
 | `user_credentials` | tenant (RLS, S1-05a, migration 0014) | SELECT, INSERT; UPDATE chỉ `password_hash`, `failed_count`, `locked_until`, `lockout_level`, `updated_at`; không DELETE | **không** | `password_changed_at` do trigger đặt |
-| `user_credential_tokens`, `user_sessions`, `refresh_tokens`, `otp_challenges`, `roles`, `role_permissions`, `user_branch_roles` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
+| `roles` | tenant (RLS, S1-05b, migration 0015) | SELECT, INSERT, DELETE; UPDATE chỉ `name`, `version`, `updated_at` | **không** | trigger bảo vệ role `owner` |
+| `role_permissions` | tenant (RLS, S1-05b, migration 0015) | SELECT, INSERT, DELETE; UPDATE chỉ `scope`, `updated_at` | **không** | trigger: grant của `owner` bất biến, `channel.connect` chỉ trên `owner` |
+| `user_credential_tokens`, `user_sessions`, `refresh_tokens`, `otp_challenges`, `user_branch_roles` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
 | `platform_admins`, `platform_sessions`, `platform_refresh_tokens` | toàn hệ thống | **không** | CRUD | không có `tenant_id` |
 | `platform_audit_logs` | toàn hệ thống, append-only | **không** | INSERT, SELECT | |
 | `audit_logs`, `outbox_events` | tenant (S0) | như S0 | không; bản ghi `platform` ghi qua `provision_tenant`/hàm tương tự hoặc set_config theo tenant đích (Q-14, Q-17) | thêm `actor_kind = 'platform'` |
@@ -153,15 +155,15 @@ CHECK thêm (S1-05a): `full_name` không rỗng, `phone_e164` đúng E.164, `ema
 | `name` | text not null | `UNIQUE (tenant_id, lower(name))` |
 | `system_key` | text | `owner` \| `manager` \| `doctor` \| `sale` \| `technician`; null với custom role; `UNIQUE (tenant_id, system_key)` |
 | `is_system` | boolean not null | `CHECK (is_system = (system_key IS NOT NULL))` |
-| `based_on_role_id` | uuid | role được nhân bản từ đó (chỉ để hiển thị) |
-| `version` | integer not null default 1 | khóa lạc quan |
-| `created_by` | uuid | null với role hệ thống |
+| `based_on_role_id` | uuid | role được nhân bản từ đó (chỉ để hiển thị); FK `(tenant_id, based_on_role_id)` → `roles` `ON DELETE SET NULL (based_on_role_id)` |
+| `version` | integer not null default 1 | khóa lạc quan; `CHECK (version >= 1)` |
+| `created_by` | uuid | null với role hệ thống; FK `(tenant_id, created_by)` → `users` |
 
-Role hệ thống seed khi tạo tenant từ template trong `packages/shared`. Role `owner` bất biến: trigger từ chối UPDATE/DELETE trên `roles`/`role_permissions` của role `owner` (lớp hai, sau kiểm ở service).
+CHECK thêm (S1-05b): `name` không rỗng; role hệ thống không có `created_by`, `based_on_role_id`. Role hệ thống seed khi tạo tenant từ template trong `packages/shared`. Role `owner` bất biến: trigger từ chối UPDATE (kể cả không đổi gì) và DELETE trên `roles`/`role_permissions` của role `owner` (lớp hai, sau kiểm ở service); `system_key`/`is_system` của mọi role không đổi được (không nâng custom role thành `owner`); INSERT role `owner` vẫn được (seed); grant của `owner` chỉ INSERT được trong chính transaction đã tạo role `owner` (so `xmin`), sau đó cố định; TRUNCATE hai bảng bị chặn bằng trigger mức câu lệnh. Migration cần sửa dòng của `owner` tắt trigger tạm thời trong transaction của nó (ghi ở đầu migration 0015). Hàm trigger thường (SECURITY INVOKER), `search_path` cố định, lỗi 42501.
 
 ### `role_permissions`
 
-`tenant_id`, `role_id`, `permission_key text`, `scope text CHECK (scope IN ('own','assigned','branch','all'))`. PK `(tenant_id, role_id, permission_key)`; FK `(tenant_id, role_id)` → `roles` ON DELETE CASCADE. `permission_key` kiểm theo danh mục ở `packages/shared` (zod) khi ghi; không có bảng `permissions` trong DB (quyết định 3). `channel.connect` chỉ có trên role `owner`: `CHECK (permission_key <> 'channel.connect')` không viết được vì phụ thuộc role, nên chặn bằng trigger + service + zod.
+`tenant_id`, `role_id`, `permission_key text`, `scope text CHECK (scope IN ('own','assigned','branch','all'))`. `created_at`, `updated_at`; `permission_key` CHECK dạng `a.b(.c)`. PK `(tenant_id, role_id, permission_key)`; FK `(tenant_id, role_id)` → `roles` ON DELETE CASCADE. `permission_key` kiểm theo danh mục ở `packages/shared` (zod) khi ghi; không có bảng `permissions` trong DB (quyết định 3). `channel.connect` chỉ có trên role `owner`: `CHECK (permission_key <> 'channel.connect')` không viết được vì phụ thuộc role, nên chặn bằng trigger + service + zod. Trigger (migration 0015) kiểm cả role cũ (OLD) và mới (NEW): không chuyển grant vào/ra role `owner`; `channel.connect` chỉ INSERT/UPDATE được lên role `owner`.
 
 ### `user_branch_roles`
 

@@ -99,6 +99,17 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         UPDATE: ['failed_count', 'locked_until', 'lockout_level', 'password_hash', 'updated_at'],
       },
     },
+    // Roles and their grants (S1-05b, migration 0015): rename / version a role, change a grant's
+    // scope; never a key, the system key, the creator or the clone source. Owner rows are further
+    // protected by triggers.
+    'public.roles': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['name', 'updated_at', 'version'] },
+    },
+    'public.role_permissions': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['scope', 'updated_at'] },
+    },
     'public.tenant_encryption_keys': {
       table: ['SELECT', 'INSERT'],
       columns: { UPDATE: rewrap('wrapped_dek_enc') },
@@ -140,8 +151,9 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // Tenant bootstrap only (S1-03b, migration 0008): INSERT under the ordinary tenant policy (no
   // SELECT, so no RETURNING), and the routing directory. Temporary INSERT until provision_tenant
   // (S1-16). UPDATE of name, status (suspension) and updated_at, still under the tenant policy
-  // (S1-04b, migration 0011). Nothing on branches, keys, audit or outbox, nor on users or
-  // user_credentials (S1-05a, erd.md §2: tenant users only through provision_tenant, S1-16).
+  // (S1-04b, migration 0011). Nothing on branches, keys, audit or outbox, nor on users,
+  // user_credentials, roles or role_permissions (S1-05a/b, erd.md §2: written at tenant creation
+  // only through provision_tenant, S1-16).
   [PLATFORM_ROLE]: {
     'public.tenants': { table: ['INSERT'], columns: { UPDATE: ['name', 'status', 'updated_at'] } },
     'public.tenant_domains': { table: ['SELECT', 'INSERT', 'DELETE'] },
