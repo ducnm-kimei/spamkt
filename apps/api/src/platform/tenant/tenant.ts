@@ -1,6 +1,7 @@
 // Request tenant resolution (S0-09b; architecture.md §4, CLAUDE.md invariants 1-2):
 //   multi_tenant  (default)  raw Host → normalizeHost → TenantDirectory (cache) → lookupTenantByHost
-//   single_tenant            always the configured SINGLE_TENANT_ID: Host is never read, no lookup
+//   single_tenant            always the configured SINGLE_TENANT_ID: no lookup (Host is read only
+//                            by the host isolation below, never to choose a tenant)
 // single_tenant checks SINGLE_TENANT_ID through withTenant (RLS). Missing: startup fails, or the
 // process exits 1 if found missing later. Database unavailable: /readyz is NOT_READY and requests
 // get 503 TENANT_UNAVAILABLE until a check succeeds (every SINGLE_TENANT_RETRY_MS, and on demand).
@@ -8,6 +9,15 @@
 // stores the tenant id server-side (tenantIdOf) and binds it to the request's logger; an unknown or
 // malformed Host is one 404 TENANT_NOT_FOUND. The id grants no permission and opens no transaction:
 // data access still goes through withTenant (RLS).
+// Host isolation (S1-03i), first, in both deployment modes: the platform routes (/platform and
+// /platform/*, any case: Caddy strips /api, so /api/platform/* arrives as /platform/*) are served on
+// PLATFORM_HOST only, with no tenant lookup; every other route there is refused. Platform
+// controllers live in modules/platform and only they use the prefix (a test walks the controller
+// metadata). Either mismatch, and a target Express would not route as plain origin-form (see
+// routedPath), is one 404 NOT_FOUND before any lookup and before SameOriginGuard (guards run after
+// middleware). The platform host is recognized from the
+// raw Host only (normalizeHost: never X-Forwarded-Host, so TRUST_PROXY cannot select it); probes
+// stay exempt on every host.
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   type DynamicModule,
@@ -61,11 +71,39 @@ export class TenantConfigError extends Error {
 export const TENANT_UNAVAILABLE = 'TENANT_UNAVAILABLE';
 const notFound = () => new AppException(404, API_ERROR_CODES.TENANT_NOT_FOUND);
 const PROBE_PATHS = new Set<string>(PROBE_ROUTES);
+/** Internal path prefix of the Super Admin API (public /api/platform, Caddy strips /api): the one
+ * source for the middleware and the controller-metadata test. */
+export const PLATFORM_ROUTE_PREFIX = '/platform';
+
+/** Characters that send parseurl (what Express routes on) from its fast path to url.parse, whose
+ * lenient rewriting (a backslash becomes '/', a fragment is dropped) no string check follows. A
+ * backslash is refused anywhere (defense in depth). */
+const UNROUTED = /[\t\n\f\r #\u00a0\ufeff\\]/;
+
+/**
+ * The lower-cased pathname Express routes `url` to (Express matches case-insensitively), or
+ * undefined (refused with 404) unless parseurl would take its fast path: an origin-form target
+ * without the characters of UNROUTED. Then parseurl's pathname is exactly what precedes the first
+ * '?', so the middleware classifies the very path the router matches.
+ */
+export function routedPath(url: string): string | undefined {
+  if (!url.startsWith('/') || UNROUTED.test(url)) return undefined;
+  return url.split('?', 1)[0]!.toLowerCase();
+}
+
+/** The API surface of a routed path (/platformish is not /platform); undefined when refused. */
+export function surfaceOf(url: string): 'platform' | 'tenant' | undefined {
+  const path = routedPath(url);
+  if (path === undefined) return undefined;
+  const platform = path === PLATFORM_ROUTE_PREFIX || path.startsWith(`${PLATFORM_ROUTE_PREFIX}/`);
+  return platform ? 'platform' : 'tenant';
+}
 
 /** GET/HEAD of a probe in any spelling Express routes there (any case, one trailing slash). */
 function isProbe(req: IncomingMessage & { originalUrl?: string }): boolean {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
-  const path = (req.originalUrl ?? req.url ?? '').split('?')[0]!.toLowerCase();
+  const path = routedPath(req.originalUrl ?? req.url ?? '');
+  if (path === undefined) return false;
   return PROBE_PATHS.has(path.endsWith('/') ? path.slice(0, -1) : path);
 }
 
@@ -186,11 +224,25 @@ export const tenantIdOf = (req: object): string | undefined => resolved.get(req)
 
 @Injectable()
 export class TenantMiddleware implements NestMiddleware {
-  constructor(@Inject(TENANT_RESOLVER) private readonly resolver: TenantResolver) {}
+  constructor(
+    @Inject(TENANT_RESOLVER) private readonly resolver: TenantResolver,
+    @InjectApiConfig() private readonly config: ApiConfig,
+  ) {}
 
-  use(req: IncomingMessage, _res: ServerResponse, next: (error?: unknown) => void): void {
-    if (isProbe(req)) next();
-    else void this.handle(req, next);
+  use(
+    req: IncomingMessage & { originalUrl?: string },
+    _res: ServerResponse,
+    next: (error?: unknown) => void,
+  ): void {
+    if (isProbe(req)) return next();
+    const surface = surfaceOf(req.originalUrl ?? req.url ?? '');
+    const host = normalizeHost(req.headers.host, req.headersDistinct.host ?? []);
+    const onPlatformHost = host !== undefined && host === this.config.platformHost;
+    if (surface === undefined || (surface === 'platform') !== onPlatformHost) {
+      return next(new AppException(404, API_ERROR_CODES.NOT_FOUND));
+    }
+    if (surface === 'platform') return next(); // tenant-free: no lookup, no tenantIdOf
+    void this.handle(req, next);
   }
 
   /** Any throw (synchronous or not) before next() goes to next(error); next() runs exactly once,
