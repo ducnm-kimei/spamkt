@@ -13,6 +13,9 @@
     },
     "./testing": {
       "@spamkt/source": "./src/fake-channel.ts"
+    },
+    "./testing/eventually": {
+      "@spamkt/source": "./src/eventually.ts"
     }
   },
   "files": [

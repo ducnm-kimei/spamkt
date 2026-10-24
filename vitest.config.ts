@@ -22,6 +22,15 @@ const OWN_CONFIGS = ['vitest.config.ts', 'vitest.config.mts', 'vitest.config.mjs
 // alone, also apart from another workspace's serial project. Its workspace's `test` script names it.
 const SERIAL_TESTS = '**/*.serial.test.ts';
 
+// Workspaces whose tests wait on real IO: child processes compiling TypeScript with SWC, HTTP to a
+// dev server, fsynced files (zalo-gateway); Postgres and Valkey round trips (api). Well under a
+// second idle, seconds under machine load (local CI beside other stacks, #202), so Vitest's 5 s
+// test and 10 s hook defaults raced them. Their tests and hooks get SLOW_TEST_MS instead; waits
+// inside a test use `eventually` from @spamkt/shared/testing/eventually (10 s), which stays well
+// inside it. An explicit per-test timeout still wins.
+const SLOW_WORKSPACES = new Set(['apps/api', 'apps/zalo-gateway']);
+const SLOW_TEST_MS = 30_000;
+
 // Every workspace must expose these. Root checks call them without --if-present, and a workspace
 // that lacks one fails here, before any test runs, instead of being skipped.
 const REQUIRED_WORKSPACE_SCRIPTS = ['build', 'test', 'typecheck'];
@@ -59,6 +68,7 @@ function workspaceProject(dir: string, serialGroup?: number): TestProjectInlineC
     test: {
       name: `${manifest.name ?? dir}${serial ? ':serial' : ''}`,
       root: join(root, dir),
+      ...(SLOW_WORKSPACES.has(dir) && { testTimeout: SLOW_TEST_MS, hookTimeout: SLOW_TEST_MS }),
       // Vitest 5 only excludes node_modules and .git by default; never collect build output.
       exclude: [
         ...configDefaults.exclude,

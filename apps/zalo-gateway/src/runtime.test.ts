@@ -4,11 +4,12 @@
 // ../config.js, @spamkt/shared → its .ts source), and a forked session child inherits the loader
 // through process.execArgv (ADR 0001: one child process per account), so it imports the same
 // sources without being given any flag.
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { afterAll, describe, expect, it } from 'vitest';
 
 const gateway = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -25,6 +26,11 @@ const SCOPE = {
   tenantId: '0199f000-0000-7000-8000-000000000001',
   channelAccountId: '0199f000-0000-7000-8000-0000000000a1',
 };
+
+/** Two Node processes, each compiling the sources with SWC on first import: seconds under load. Run
+ * async (never blocking the worker), the child killed past CHILD_MS, the test bounded just above. */
+const CHILD_MS = 60_000;
+const CHILD_TEST_MS = CHILD_MS + 5_000;
 
 const dir = mkdtempSync(join(tmpdir(), 'gateway-runtime-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -69,15 +75,19 @@ describe('development source loader', () => {
     expect(dockerfile.replace(/", "/g, '","')).toContain(`CMD ${cmd}`);
   });
 
-  it('resolves .js specifiers to TypeScript sources, in the process and in a forked child', () => {
-    const out = execFileSync(
-      process.execPath,
-      [...LOADER, parent, ipcUrl, child, JSON.stringify(SCOPE)],
-      { cwd: gateway, encoding: 'utf8', timeout: 60_000, env: { PATH: process.env.PATH } },
-    );
-    expect(JSON.parse(out.trim())).toEqual({
-      parent: 'stop',
-      child: { type: 'qr_cleared', execArgv: LOADER },
-    });
-  });
+  it(
+    'resolves .js specifiers to TypeScript sources, in the process and in a forked child',
+    async () => {
+      const { stdout: out } = await promisify(execFile)(
+        process.execPath,
+        [...LOADER, parent, ipcUrl, child, JSON.stringify(SCOPE)],
+        { cwd: gateway, encoding: 'utf8', timeout: CHILD_MS, env: { PATH: process.env.PATH } },
+      );
+      expect(JSON.parse(out.trim())).toEqual({
+        parent: 'stop',
+        child: { type: 'qr_cleared', execArgv: LOADER },
+      });
+    },
+    CHILD_TEST_MS,
+  );
 });
