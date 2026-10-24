@@ -53,6 +53,15 @@ import {
 } from '../../src/platform/queue/index.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
+// Every test is a chain of real Postgres and Valkey round trips (claims, BullMQ adds, commits):
+// well under a second idle, seconds under machine load. vi.waitFor's 1 s default and Vitest's 5 s
+// test default both raced that; these bounds are generous, and a wait stays inside its test's
+// timeout so a real failure still reports its own assertion.
+const WAIT_MS = 10_000;
+const TEST_MS = 30_000;
+const eventually = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: WAIT_MS });
+vi.setConfig({ testTimeout: TEST_MS }); // this file only; explicit per-test bounds still win
+
 const SECRET = 'PAYLOAD-SENTINEL-0912345678';
 const config: ApiConfig = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
 const redis = new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 });
@@ -673,7 +682,7 @@ describe('relay: send jobs (invariant 6)', () => {
       expect(order).toEqual(['manual', 'reminder', 'campaign', 'campaign']);
       for (const id of ids) {
         const job = await queue.getJob(relayJobId({ tenantId, id }));
-        await vi.waitFor(async () => expect(await job?.getState()).toBe('failed'));
+        await eventually(async () => expect(await job?.getState()).toBe('failed'));
         expect(job?.opts).toMatchObject({
           attempts: 1,
           removeOnComplete: { age: 172_800 },
@@ -1035,7 +1044,7 @@ describe('relay: the loop', () => {
       idleMs: 60_000,
     });
     loop.start();
-    await vi.waitFor(() => expect(calls).toBeGreaterThan(2));
+    await eventually(() => expect(calls).toBeGreaterThan(2));
     await loop.stop();
   });
 
@@ -1048,7 +1057,7 @@ describe('relay: the loop', () => {
     loop.start();
     loop.start(); // idempotent while running
     const id = await insertEvent(tenantId, 'chat.message_received', {});
-    await vi.waitFor(async () =>
+    await eventually(async () =>
       expect((await outboxRow(tenantId, id))?.publishedAt).not.toBeNull(),
     );
     await loop.stop();
@@ -1111,7 +1120,7 @@ describe('relay: the loop', () => {
     const loop = new OutboxRelayLoop(publisher, logger, { graceMs: 200, backoffMs: [1, 1] });
     try {
       loop.start();
-      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      await eventually(() => expect(sockets).toHaveLength(1));
       const stopping = Date.now();
       await loop.stop();
       expect(Date.now() - stopping).toBeLessThan(RELAY_PUBLISH_TIMEOUT_MS + 3_000);
@@ -1120,11 +1129,11 @@ describe('relay: the loop', () => {
         ['relay.publisher_reset', 'RELAY_PUBLISH_STUCK'],
       ]);
       expect(out.lines[1]).not.toHaveProperty('err');
-      await vi.waitFor(() => expect(opened[0]?.status).toBe('end')); // the stuck one is destroyed
+      await eventually(() => expect(opened[0]?.status).toBe('end')); // the stuck one is destroyed
       expect((await outboxRow(tenantId, jobId))?.publishedAt).toBeNull(); // rolled back
       // Started again: a new connection, the job delivered once, nothing more on the old one.
       loop.start();
-      await vi.waitFor(async () =>
+      await eventually(async () =>
         expect((await outboxRow(tenantId, jobId))?.publishedAt).not.toBeNull(),
       );
       await loop.stop();
@@ -1137,7 +1146,7 @@ describe('relay: the loop', () => {
       for (const socket of sockets) socket.destroy();
       silent.close();
     }
-  }, 30_000);
+  }, 60_000); // 3 waits of WAIT_MS and the bounded stop (RELAY_PUBLISH_TIMEOUT_MS + 3 s)
 
   it('publishes nothing once aborted or closed, and opens no queue after close()', async () => {
     const tenantId = await createTestTenant();
@@ -1175,7 +1184,7 @@ describe('relay: other events go to tenant pub/sub', () => {
       const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
       expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 2, published: 2 });
       await publisher.close();
-      await vi.waitFor(() => expect(received).toHaveLength(2));
+      await eventually(() => expect(received).toHaveLength(2));
       expect(received).toEqual([
         {
           channel: eventChannel(tenantId, 'chat.message_received'),
@@ -1228,7 +1237,7 @@ describe('relay: other events go to tenant pub/sub', () => {
     expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 2, published: 0 });
     const loop = new OutboxRelayLoop(publisher, logger, { idleMs: 10, backoffMs: [20, 40] });
     loop.start();
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(out.lines.filter((l) => l.msg === 'relay.event_failed').length).toBeGreaterThan(3),
     );
     await loop.stop();

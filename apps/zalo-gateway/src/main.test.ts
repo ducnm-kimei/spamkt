@@ -309,6 +309,10 @@ describe('gateway entry (main.ts)', () => {
     expect(Object.keys(mainModule)).not.toContain('isDirectRun');
   });
 
+  /** A gateway process compiling its sources with SWC on start: seconds under load. The child is
+   * killed past ENTRY_MS; the test is bounded just above it, not by Vitest's 5 s default. */
+  const ENTRY_MS = 60_000;
+  const ENTRY_TEST_MS = ENTRY_MS + 5_000;
   /** Runs `path` with the dev loader; SIGTERM once it logs `gateway.started` (if `stop`). */
   const runEntry = (path: string, env: Env, stop: boolean) =>
     new Promise<{ code: number | null; msgs: unknown[] }>((resolve, reject) => {
@@ -317,7 +321,7 @@ describe('gateway entry (main.ts)', () => {
         env: { PATH: process.env.PATH, ...env },
         stdio: ['ignore', 'pipe', 'inherit'],
       });
-      const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+      const timer = setTimeout(() => child.kill('SIGKILL'), ENTRY_MS);
       let out = '';
       let signalled = !stop;
       child.stdout.on('data', (chunk: Buffer) => {
@@ -341,18 +345,30 @@ describe('gateway entry (main.ts)', () => {
     ['its own path', entry],
     ['a symlinked entry', join(scratch, 'gateway.ts')],
     ['a symlinked directory', join(`${scratch}-dir`, 'gateway.ts')],
-  ])('runs as an executable via %s until SIGTERM, then exits 0', async (_, path) => {
-    const env = { NODE_ENV: 'test', ZALO_DATA_DIR: join(scratch, 'run'), REDIS_HOST: '127.0.0.1' };
-    const { code, msgs } = await runEntry(path, env, true);
-    expect(msgs).toEqual([GATEWAY_LOG.started, GATEWAY_LOG.stopped]);
-    expect(code).toBe(EXIT.ok);
-  });
+  ])(
+    'runs as an executable via %s until SIGTERM, then exits 0',
+    async (_, path) => {
+      const env = {
+        NODE_ENV: 'test',
+        ZALO_DATA_DIR: join(scratch, 'run'),
+        REDIS_HOST: '127.0.0.1',
+      };
+      const { code, msgs } = await runEntry(path, env, true);
+      expect(msgs).toEqual([GATEWAY_LOG.started, GATEWAY_LOG.stopped]);
+      expect(code).toBe(EXIT.ok);
+    },
+    ENTRY_TEST_MS,
+  );
 
-  it('as an executable, exits 78 on its own in production', async () => {
-    const { code, msgs } = await runEntry(entry, { NODE_ENV: 'production' }, false);
-    expect(msgs).toEqual([GATEWAY_LOG.configInvalid, GATEWAY_LOG.stopped]);
-    expect(code).toBe(EXIT.config);
-  });
+  it(
+    'as an executable, exits 78 on its own in production',
+    async () => {
+      const { code, msgs } = await runEntry(entry, { NODE_ENV: 'production' }, false);
+      expect(msgs).toEqual([GATEWAY_LOG.configInvalid, GATEWAY_LOG.stopped]);
+      expect(code).toBe(EXIT.config);
+    },
+    ENTRY_TEST_MS,
+  );
 });
 
 // The local Docker profile (compose.yaml, Makefile, .env.example): text checks, no Docker needed.

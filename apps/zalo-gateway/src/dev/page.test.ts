@@ -24,6 +24,14 @@ const ORIGIN = `http://${HOST}`;
 const PNG = 'iVBORw0KGgoAAAANSUhEUgQRPNG==';
 const T0 = Date.parse('2026-10-23T03:00:00.000Z');
 
+/** Every page action is a real HTTP round trip to the dev server, often several (a send, then the
+ * status poll it triggers): well under a second idle, seconds under machine load. vi.waitFor's 1 s
+ * default raced that; this bound is generous yet stays inside the test timeout (PAGE_TEST_MS), so a
+ * real failure still reports its own assertion. */
+const WAIT_MS = 10_000;
+const PAGE_TEST_MS = 30_000;
+const eventually = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: WAIT_MS });
+
 let server: Awaited<ReturnType<typeof startDevServer>> | null = null;
 const dirs: string[] = [];
 afterEach(async () => {
@@ -164,7 +172,7 @@ async function setup(view: Partial<AccountView> = {}) {
       login: async () => {
         $('token').value = ` ${accessToken} `;
         $('login').fire('submit');
-        await vi.waitFor(() => expect($('account').value).toBe(A_ID));
+        await eventually(() => expect($('account').value).toBe(A_ID));
       },
       choose: (id: string) => {
         $('account').value = id;
@@ -178,8 +186,7 @@ async function setup(view: Partial<AccountView> = {}) {
       },
     };
   };
-  const called = (n: number) =>
-    vi.waitFor(() => expect(supervisor.send).toHaveBeenCalledTimes(n), { timeout: 5_000 });
+  const called = (n: number) => eventually(() => expect(supervisor.send).toHaveBeenCalledTimes(n));
   const settle = () => new Promise((r) => setTimeout(r, 50));
   return {
     ...{ open, supervisor, results, views, clock, storage, accessToken, called, paths, gate },
@@ -200,7 +207,7 @@ const failed = (c: SendCommand, error: 'unknown' | 'not_connected', retryable: b
   reply(c, { status: 'failed', error, retryable });
 const qrFor = (ms: number) => ({ image: PNG, expiresAt: new Date(T0 + ms).toISOString() });
 
-describe('dev page', () => {
+describe('dev page', { timeout: PAGE_TEST_MS }, () => {
   it('has no HTML injection sink, inline script/style/handler or external origin', () => {
     const all = Object.values(PAGES)
       .map((p) => p.body)
@@ -255,11 +262,11 @@ describe('dev page', () => {
     expect(tab.$('app').hidden).toBe(false);
     expect(tab.$('status').textContent).toContain('Đang chạy');
     const other = t.open(); // a second tab or a reload: no token again
-    await vi.waitFor(() => expect(other.$('account').value).toBe(A_ID));
+    await eventually(() => expect(other.$('account').value).toBe(A_ID));
     expect(other.$('login').hidden).toBe(true);
     tab.poll(); // the first tab keeps working alongside
     other.poll();
-    await t.settle();
+    await eventually(() => expect([tab.polling(), other.polling()]).toEqual([1, 1]));
     for (const x of [tab, other]) {
       expect(x.$('login').hidden).toBe(true);
       expect(x.polling()).toBe(1);
@@ -270,7 +277,7 @@ describe('dev page', () => {
     const t = await setup({ qr: qrFor(60_000) });
     const tab = t.open();
     await tab.login();
-    await vi.waitFor(() => expect(tab.$('qr').src).toBe(`data:image/png;base64,${PNG}`));
+    await eventually(() => expect(tab.$('qr').src).toBe(`data:image/png;base64,${PNG}`));
     expect(tab.$('qrBox').hidden).toBe(false);
     expect(tab.$('qrTime').textContent).toContain('60 giây');
     t.clock.now += 60_000;
@@ -284,7 +291,7 @@ describe('dev page', () => {
     expect(fetched()).toBe(1);
     for (let i = 0; i < 3; i++) {
       tab.poll();
-      await t.settle();
+      await eventually(() => expect(tab.polling()).toBe(1)); // answered: the next poll is set
     }
     expect(fetched()).toBe(1);
     expect(tab.$('qr').src).toBe('');
@@ -292,13 +299,13 @@ describe('dev page', () => {
     // A new QR, then connected: cleared by the poll.
     t.views[A_ID] = { state: 'running', session: null, qr: qrFor(180_000) };
     tab.poll();
-    await vi.waitFor(() => expect(tab.$('qr').src).not.toBe(''));
+    await eventually(() => expect(tab.$('qr').src).not.toBe(''));
     t.views[A_ID] = {
       ...{ state: 'running', qr: qrFor(180_000) },
       session: { state: 'connected', reason: null },
     };
     tab.poll();
-    await vi.waitFor(() => expect(tab.$('qr').src).toBe(''));
+    await eventually(() => expect(tab.$('qr').src).toBe(''));
     expect(tab.$('status').textContent).toContain('Đã kết nối');
   });
 
@@ -306,7 +313,7 @@ describe('dev page', () => {
     const t = await setup({ qr: { ...qrFor(60_000), image: '"><img src=x>' } });
     const tab = t.open();
     await tab.login();
-    await vi.waitFor(() => expect(t.paths.some((p) => p.endsWith('/qr'))).toBe(true));
+    await eventually(() => expect(t.paths.some((p) => p.endsWith('/qr'))).toBe(true));
     await t.settle();
     expect(tab.$('qr').src).toBe('');
     expect(tab.$('qrBox').hidden).toBe(true);
@@ -318,9 +325,9 @@ describe('dev page', () => {
     let release = () => {};
     t.gate.qr = new Promise((r) => (release = r));
     await tab.login();
-    await vi.waitFor(() => expect(t.paths.some((p) => p.endsWith('/qr'))).toBe(true));
+    await eventually(() => expect(t.paths.some((p) => p.endsWith('/qr'))).toBe(true));
     tab.choose(B_ID); // B has no QR
-    await vi.waitFor(() => expect(tab.polling()).toBe(1)); // B's status shown, next poll set
+    await eventually(() => expect(tab.polling()).toBe(1)); // B's status shown, next poll set
     release();
     await t.settle();
     expect(tab.$('qr').src).toBe('');
@@ -329,10 +336,10 @@ describe('dev page', () => {
     // Back on A, the QR request in flight; then the session is lost.
     t.gate.qr = new Promise((r) => (release = r));
     tab.choose(A_ID);
-    await vi.waitFor(() => expect(t.paths.filter((p) => p.endsWith('/qr'))).toHaveLength(2));
+    await eventually(() => expect(t.paths.filter((p) => p.endsWith('/qr'))).toHaveLength(2));
     t.storage.set('zaloDevCsrf', 'stale');
     tab.choose(A_ID); // its status poll fails: CSRF_INVALID
-    await vi.waitFor(() => expect(tab.$('login').hidden).toBe(false));
+    await eventually(() => expect(tab.$('login').hidden).toBe(false));
     release();
     await t.settle();
     expect(tab.$('qr').src).toBe('');
@@ -352,7 +359,7 @@ describe('dev page', () => {
     const [first, attempt] = t.supervisor.send.mock.calls[0]!;
     expect(attempt).toBe(0);
     t.results[0]!(sent(first));
-    await vi.waitFor(() => expect(tab.$('result').textContent).toBe('Đã gửi.'));
+    await eventually(() => expect(tab.$('result').textContent).toBe('Đã gửi.'));
     expect(tab.$('send').disabled).toBe(false);
     expect(t.supervisor.send).toHaveBeenCalledTimes(1);
     tab.submit();
@@ -371,7 +378,7 @@ describe('dev page', () => {
     await t.called(1);
     const [command] = t.supervisor.send.mock.calls[0]!;
     t.results[0]!(failed(command, 'not_connected', true));
-    await vi.waitFor(() => expect(tab.$('retry').hidden).toBe(false));
+    await eventually(() => expect(tab.$('retry').hidden).toBe(false));
     expect(tab.$('result').textContent).toContain('not_connected');
     tab.poll();
     expect(t.supervisor.send).toHaveBeenCalledTimes(1); // nothing automatic
@@ -383,7 +390,7 @@ describe('dev page', () => {
     expect(retried.channelAccountId).toBe(A_ID);
     expect(attempt).toBe(1);
     t.results[1]!(sent(retried));
-    await vi.waitFor(() => expect(tab.$('result').textContent).toBe('Đã gửi.'));
+    await eventually(() => expect(tab.$('result').textContent).toBe('Đã gửi.'));
     expect(t.supervisor.send).toHaveBeenCalledTimes(2);
   });
 
@@ -394,7 +401,7 @@ describe('dev page', () => {
     tab.submit();
     await t.called(1);
     t.results[0]!(failed(t.supervisor.send.mock.calls[0]![0], 'not_connected', true));
-    await vi.waitFor(() => expect(tab.$('retry').hidden).toBe(false));
+    await eventually(() => expect(tab.$('retry').hidden).toBe(false));
     tab.choose(B_ID);
     expect(tab.$('retry').hidden).toBe(true);
     tab.$('retry').fire('click');
@@ -405,7 +412,7 @@ describe('dev page', () => {
     await t.called(2);
     tab.choose(B_ID);
     t.results[1]!(failed(t.supervisor.send.mock.calls[1]![0], 'not_connected', true));
-    await vi.waitFor(() => expect(tab.$('send').disabled).toBe(false));
+    await eventually(() => expect(tab.$('send').disabled).toBe(false));
     expect(tab.$('retry').hidden).toBe(true);
     tab.$('retry').fire('click');
     await t.settle();
@@ -420,7 +427,7 @@ describe('dev page', () => {
     tab.submit();
     await t.called(1);
     t.results[0]!(failed(t.supervisor.send.mock.calls[0]![0], 'unknown', false));
-    await vi.waitFor(() => expect(tab.$('result').textContent).toContain('không tự gửi lại'));
+    await eventually(() => expect(tab.$('result').textContent).toContain('không tự gửi lại'));
     expect(tab.$('result').textContent).toContain('kiểm tra trên điện thoại');
     expect(tab.$('retry').hidden).toBe(true);
     tab.$('retry').fire('click');
@@ -434,14 +441,14 @@ describe('dev page', () => {
     const t = await setup({ qr: qrFor(60_000) });
     const tab = t.open();
     await tab.login();
-    await vi.waitFor(() => expect(tab.$('qr').src).not.toBe(''));
+    await eventually(() => expect(tab.$('qr').src).not.toBe(''));
     t.supervisor.view.mockImplementation(() => {
       throw new Error('boom');
     });
     const before = tab.delays.length;
     for (let i = 0; i < 6; i++) {
       tab.poll();
-      await vi.waitFor(() => expect(tab.delays.length).toBe(before + i + 1));
+      await eventually(() => expect(tab.delays.length).toBe(before + i + 1));
     }
     expect(tab.delays.slice(before)).toEqual([3000, 6000, 12000, 24000, 30000, 30000]);
     expect(tab.$('conn').textContent).toContain('Đang mất kết nối tới server (INTERNAL)');
@@ -451,7 +458,7 @@ describe('dev page', () => {
 
     t.supervisor.view.mockImplementation((id) => t.views[id]);
     tab.poll();
-    await vi.waitFor(() => expect(tab.$('conn').textContent).toBe(''));
+    await eventually(() => expect(tab.$('conn').textContent).toBe(''));
     expect(tab.delays.at(-1)).toBe(3000);
   });
 
@@ -461,25 +468,25 @@ describe('dev page', () => {
     await tab.login();
 
     const wrong = t.open({ host: 'localhost:9999' }); // the page opened on an address not allowed
-    await vi.waitFor(() => expect(wrong.$('conn').textContent).toContain('HOST_REJECTED'));
+    await eventually(() => expect(wrong.$('conn').textContent).toContain('HOST_REJECTED'));
     expect(wrong.$('conn').textContent).toContain('ZALO_DEV_HTTP_ORIGIN');
     expect(wrong.$('login').hidden).toBe(true);
     expect(wrong.polling()).toBe(0); // stopped: a reload after fixing the address
     expect(t.storage.has('zaloDevCsrf')).toBe(true); // the session stays
     wrong.submit();
-    await vi.waitFor(() => expect(wrong.$('result').textContent).toContain('HOST_REJECTED'));
+    await eventually(() => expect(wrong.$('result').textContent).toContain('HOST_REJECTED'));
     expect(wrong.$('login').hidden).toBe(true);
 
     t.storage.set('zaloDevCsrf', 'stale');
     const other = t.open();
-    await vi.waitFor(() => expect(other.$('login').hidden).toBe(false));
+    await eventually(() => expect(other.$('login').hidden).toBe(false));
     expect(other.$('loginMsg').textContent).toContain('nhập lại mã truy cập');
     expect(t.storage.has('zaloDevCsrf')).toBe(false);
     expect(other.polling()).toBe(0);
     const bad = t.open({ host: 'localhost:9999' });
     bad.$('token').value = t.accessToken;
     bad.$('login').fire('submit');
-    await vi.waitFor(() => expect(bad.$('loginMsg').textContent).toContain('ZALO_DEV_HTTP_ORIGIN'));
+    await eventually(() => expect(bad.$('loginMsg').textContent).toContain('ZALO_DEV_HTTP_ORIGIN'));
     expect(t.supervisor.send).not.toHaveBeenCalled();
   });
 
@@ -489,14 +496,14 @@ describe('dev page', () => {
     await tab.login();
     t.lose.send = true;
     tab.submit();
-    await vi.waitFor(() => expect(tab.$('retry').hidden).toBe(false));
+    await eventually(() => expect(tab.$('retry').hidden).toBe(false));
     await t.called(1); // it did reach the queue
     tab.submit(); // "Gửi thử" again, same account and text
-    await vi.waitFor(() => expect(t.bodies).toHaveLength(2));
+    await eventually(() => expect(t.bodies).toHaveLength(2));
     const keys = t.bodies.map((b) => (b as { idempotencyKey: string }).idempotencyKey);
     expect(keys[1]).toBe(keys[0]);
     t.results[0]!(sent(t.supervisor.send.mock.calls[0]![0]));
-    await vi.waitFor(() => expect(tab.$('result').textContent).toBe('Đã gửi.'));
+    await eventually(() => expect(tab.$('result').textContent).toBe('Đã gửi.'));
     expect(t.supervisor.send).toHaveBeenCalledTimes(1); // no duplicate
     expect(tab.$('result').textContent).not.toContain('lần thử 1'); // shown: the final outcome
 
@@ -506,7 +513,7 @@ describe('dev page', () => {
     expect(t.supervisor.send.mock.calls[1]![0].externalMessageId).not.toBe(keys[0]);
     // A pending retry, then another text: a new key too.
     t.results[1]!(failed(t.supervisor.send.mock.calls[1]![0], 'not_connected', true));
-    await vi.waitFor(() => expect(tab.$('retry').hidden).toBe(false));
+    await eventually(() => expect(tab.$('retry').hidden).toBe(false));
     tab.submit('Tin khac');
     await t.called(3);
     const third = t.supervisor.send.mock.calls[2]!;
@@ -527,17 +534,16 @@ describe('dev page', () => {
     const b = t.open();
     b.$('token').value = t.accessToken;
     b.$('login').fire('submit');
-    await vi.waitFor(() => expect(t.storage.get('zaloDevCsrf')).not.toBe(first));
+    await eventually(() => expect(t.storage.get('zaloDevCsrf')).not.toBe(first));
     const second = t.storage.get('zaloDevCsrf');
     t.gate.accounts = null;
     release(); // a's poll now meets b's cookie: CSRF_INVALID
-    await vi.waitFor(() => expect(a.$('login').hidden).toBe(false));
-    await vi.waitFor(() => expect(b.$('account').value).toBe(A_ID));
+    await eventually(() => expect(a.$('login').hidden).toBe(false));
+    await eventually(() => expect(b.$('account').value).toBe(A_ID));
     expect(t.storage.get('zaloDevCsrf')).toBe(second); // kept
     b.poll();
-    await t.settle();
+    await eventually(() => expect(b.polling()).toBe(1));
     expect(b.$('login').hidden).toBe(true);
-    expect(b.polling()).toBe(1);
   });
 
   it('opens one session per login click, however many submits', async () => {
@@ -548,7 +554,7 @@ describe('dev page', () => {
     expect(tab.$('loginBtn').disabled).toBe(true);
     tab.$('token').value = t.accessToken;
     tab.$('login').fire('submit');
-    await vi.waitFor(() => expect(tab.$('account').value).toBe(A_ID));
+    await eventually(() => expect(tab.$('account').value).toBe(A_ID));
     expect(t.paths.filter((p) => p === '/api/session')).toHaveLength(1);
     expect(tab.$('loginBtn').disabled).toBe(false);
   });
@@ -557,10 +563,10 @@ describe('dev page', () => {
     const t = await setup({ qr: qrFor(60_000) });
     const tab = t.open();
     await tab.login();
-    await vi.waitFor(() => expect(tab.$('qr').src).not.toBe(''));
+    await eventually(() => expect(tab.$('qr').src).not.toBe(''));
     tab.$('account').value = 'gone';
     tab.poll();
-    await vi.waitFor(() => expect(tab.$('status').textContent).toBe('Chọn tài khoản.'));
+    await eventually(() => expect(tab.$('status').textContent).toBe('Chọn tài khoản.'));
     expect(tab.$('qr').src).toBe('');
     expect(tab.polling()).toBe(1);
   });
@@ -572,24 +578,24 @@ describe('dev page', () => {
     tab.submit();
     await t.called(1);
     t.results[0]!(failed(t.supervisor.send.mock.calls[0]![0], 'not_connected', true));
-    await vi.waitFor(() => expect(tab.$('retry').hidden).toBe(false));
+    await eventually(() => expect(tab.$('retry').hidden).toBe(false));
     t.supervisor.view.mockImplementation(() => {
       throw new Error('boom');
     });
     const before = tab.delays.length;
     for (let i = 0; i < 3; i++) {
       tab.poll();
-      await vi.waitFor(() => expect(tab.delays.length).toBe(before + i + 1));
+      await eventually(() => expect(tab.delays.length).toBe(before + i + 1));
     }
     expect(tab.delays.slice(before)).toEqual([3000, 6000, 12000]);
     t.storage.set('zaloDevCsrf', 'stale');
     tab.poll();
-    await vi.waitFor(() => expect(tab.$('login').hidden).toBe(false));
+    await eventually(() => expect(tab.$('login').hidden).toBe(false));
     expect(tab.$('result').textContent).toBe('');
     expect(tab.$('retry').hidden).toBe(true);
     tab.$('token').value = t.accessToken;
     tab.$('login').fire('submit');
-    await vi.waitFor(() => expect(tab.$('conn').textContent).toContain('thử lại sau 3 giây'));
+    await eventually(() => expect(tab.$('conn').textContent).toContain('thử lại sau 3 giây'));
     expect(tab.delays.at(-1)).toBe(3000);
     expect(tab.$('result').textContent).toBe('');
   });

@@ -81,7 +81,12 @@ afterEach(async () => {
   await rm(dataDir, { recursive: true, force: true });
 });
 
-describe('DevQuotaStore', () => {
+// Real files, each write fsynced (file, then directory: several fsyncs per reservation). Under IO
+// load one fsync can take seconds, so a test of a few writes outlives Vitest's 5 s default; the
+// bound is IO time, not a wait on any timer of the store (it has none).
+const IO_BOUND_MS = 30_000;
+
+describe('DevQuotaStore', { timeout: IO_BOUND_MS }, () => {
   it('starts a never-initialized account with no snapshot and creates nothing on load', async () => {
     await expect(store().load(ACC)).resolves.toEqual({ ok: true, snapshot: null, terminal: null });
     await expect(lstat(quotaDir)).rejects.toMatchObject({ code: 'ENOENT' });
