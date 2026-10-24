@@ -973,6 +973,25 @@ describe('PLATFORM_HOST and TENANT_ROOT_DOMAIN (S1-03h)', () => {
     }
   });
 
+  it('neither requires nor keeps them for the worker, which serves no HTTP', () => {
+    const worker = {
+      ...production,
+      APP_ROLE: 'worker',
+      DB_RELAY_USER: 'spa_relay',
+      DB_RELAY_PASSWORD: SECRET,
+      PLATFORM_HOST: undefined,
+      TENANT_ROOT_DOMAIN: undefined,
+    };
+    const config = loadApiConfig(worker);
+    expect(config.role).toBe('worker');
+    expect(hosts(config)).toEqual({ platformHost: undefined, tenantRootDomain: undefined });
+    // Not even validated: a worker sharing the api's environment file starts either way.
+    expect(hosts(loadApiConfig({ ...worker, PLATFORM_HOST: 'x y' }))).toEqual({
+      platformHost: undefined,
+      tenantRootDomain: undefined,
+    });
+  });
+
   it('refuses the platform host as the tenants root domain', () => {
     const same = { ...production, PLATFORM_HOST: 'spa-co.shop' };
     expect(configError(same).invalid).toEqual(['PLATFORM_HOST']);

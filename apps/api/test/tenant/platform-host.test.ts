@@ -4,10 +4,15 @@
 // routes read no tenant data and need no permission (platform authentication is S1-15+), so the
 // definition-of-done §5 permission cases do not apply. Nothing contacts an external service.
 import { randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join, relative, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type IncomingMessage, request as httpRequest } from 'node:http';
 import { type AddressInfo, connect } from 'node:net';
 import 'reflect-metadata';
 import { Controller, Get, HttpCode, Module, Post, Req } from '@nestjs/common';
+import { PATH_METADATA } from '@nestjs/common/constants';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { Request } from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -17,7 +22,12 @@ import { createApp } from '../../src/app.module.js';
 import { type Env, loadApiConfig } from '../../src/platform/config/config.module.js';
 import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { normalizeHost } from '../../src/platform/tenant/host.js';
-import { surfaceOf, tenantIdOf } from '../../src/platform/tenant/tenant.js';
+import {
+  PLATFORM_ROUTE_PREFIX,
+  routedPath,
+  surfaceOf,
+  tenantIdOf,
+} from '../../src/platform/tenant/tenant.js';
 
 const TENANT = randomUUID();
 const PLATFORM = 'admin.spa.localhost'; // PLATFORM_HOST's test default
@@ -170,7 +180,14 @@ describe('surfaceOf', () => {
     ['/platform/', 'platform'],
     ['/platform/tenants?x=1', 'platform'],
     ['/PLATFORM/Probe', 'platform'],
-    ['/platform#x', 'platform'],
+    ['/platform#x', undefined],
+    ['/platform\\probe#x', undefined],
+    ['/platform\\probe?#', undefined],
+    ['/platform\\probe', undefined],
+    ['/things?q=a\\b', undefined],
+    ['/platform probe', undefined],
+    ['/platform\tprobe', undefined],
+    ['/platform\u00a0probe', undefined],
     ['/platformish', 'tenant'],
     ['/platform-x/y', 'tenant'],
     ['/things/platform', 'tenant'],
@@ -180,6 +197,76 @@ describe('surfaceOf', () => {
     ['', undefined],
   ])('%s is %s', (url, surface) => {
     expect(surfaceOf(url)).toBe(surface);
+  });
+});
+
+describe('routedPath: the pathname Express routes on (parseurl)', () => {
+  // parseurl is Express' own dependency (not ours): loaded untyped, for this comparison only.
+  const parseurl = createRequire(import.meta.url)('parseurl') as (req: { url: string }) => {
+    pathname: string;
+  };
+
+  it.each([
+    '/platform/probe',
+    '/PLATFORM/Probe/?a=1&b=/platform',
+    '/things?next=/platform/x',
+    '/platform%2fprobe',
+    '/%70latform/probe',
+    '/a/../platform',
+    '//platform/x',
+    '/platform;x',
+    '/platform?',
+  ])('%s: identical to parseurl', (url) => {
+    expect(routedPath(url)).toBe(parseurl({ url }).pathname.toLowerCase());
+  });
+});
+
+describe('platform routes are declared in modules/platform only', () => {
+  type Callable = (...args: never[]) => unknown;
+  const src = fileURLToPath(new URL('../../src/', import.meta.url));
+  const paths = (value: unknown): string[] =>
+    (Array.isArray(value) ? value : [value ?? '']).map(String);
+  /** Every route path (controller path joined with each handler path) of a controller class. */
+  const routes = (target: Callable): string[] => {
+    const handlers = Object.getOwnPropertyNames(target.prototype)
+      .map((name) => (target.prototype as Record<string, unknown>)[name])
+      .filter(
+        (h): h is Callable => typeof h === 'function' && Reflect.hasMetadata(PATH_METADATA, h),
+      );
+    return paths(Reflect.getMetadata(PATH_METADATA, target)).flatMap((base) =>
+      handlers.flatMap((h) =>
+        paths(Reflect.getMetadata(PATH_METADATA, h)).map((p) =>
+          `/${base}/${p}`.replace(/\/+/g, '/').toLowerCase(),
+        ),
+      ),
+    );
+  };
+  const files = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory()
+        ? files(join(dir, e.name))
+        : e.name.endsWith('.ts')
+          ? [join(dir, e.name)]
+          : [],
+    );
+
+  it('every controller path matches its module', async () => {
+    const found: { file: string; route: string }[] = [];
+    for (const file of files(src).filter((f) => readFileSync(f, 'utf8').includes('@Controller('))) {
+      const exports = (await import(pathToFileURL(file).href)) as Record<string, unknown>;
+      for (const value of Object.values(exports)) {
+        if (typeof value !== 'function' || !Reflect.hasMetadata(PATH_METADATA, value)) continue;
+        for (const route of routes(value as Callable))
+          found.push({ file: relative(src, file), route });
+      }
+    }
+    expect(found.length).toBeGreaterThan(0); // the scan sees controllers (the probes at least)
+    for (const { file, route } of found) {
+      const inPlatform = file.startsWith(['modules', 'platform', ''].join(sep));
+      const platformRoute = surfaceOf(route) === 'platform';
+      expect({ file, route, platformRoute }).toEqual({ file, route, platformRoute: inPlatform });
+    }
+    expect(surfaceOf(PLATFORM_ROUTE_PREFIX)).toBe('platform');
   });
 });
 
@@ -292,6 +379,28 @@ describe('the platform host comes from the one raw Host header', () => {
     expect(calls).toEqual([]);
     expect(lookups).toBe(0);
   });
+
+  it.each(['/platform\\probe#x', '/platform\\probe?#', '/PLATFORM\\probe#x'])(
+    'refuses %s on a tenant host before routing (Express would route it to /platform/probe)',
+    async (target) => {
+      await start();
+      expect(await raw([`GET ${target} HTTP/1.1`, 'Host: acme.spa.localhost'])).toBe(404);
+      expect(await raw([`GET ${target} HTTP/1.1`, `Host: ${PLATFORM}`])).toBe(404);
+      expect(calls).toEqual([]);
+      expect(lookups).toBe(0);
+    },
+  );
+
+  it.each(['/things\\#x', '/things?#', '/x\\..\\things#x', '/healthz#x'])(
+    'refuses %s on PLATFORM_HOST before routing',
+    async (target) => {
+      await start();
+      expect(await raw([`GET ${target} HTTP/1.1`, `Host: ${PLATFORM}`])).toBe(404);
+      expect(await raw([`GET ${target} HTTP/1.1`, 'Host: acme.spa.localhost'])).toBe(404);
+      expect(calls).toEqual([]);
+      expect(lookups).toBe(0);
+    },
+  );
 
   it('follows a configured PLATFORM_HOST, not the dev default', async () => {
     await start({ env: { PLATFORM_HOST: 'ops.spa.localhost' } });

@@ -50,7 +50,8 @@
 // ranges are refused: they would trust a client's own X-Forwarded-* header.
 // PLATFORM_HOST (Super Admin surface, S1-03; dev/test default admin.spa.localhost) and
 // TENANT_ROOT_DOMAIN (parent of the tenants' <slug> subdomains; dev/test default spa.localhost):
-// required in production, where the owner chose admin.spa-co.shop and spa-co.shop (Q-03), never
+// read for APP_ROLE=api only (the worker serves no HTTP: absent from its config, never required);
+// required there in production, where the owner chose admin.spa-co.shop and spa-co.shop (Q-03), never
 // hardcoded. Each must already be a canonical hostname (schema.isCanonicalHostname, the form
 // normalizeHost gives a Host header and tenant_domains stores): lower-case, no scheme, port, path or
 // trailing dot, no IP literal. They must differ. Custom tenant domains (tenant_domains) need not lie
@@ -140,10 +141,11 @@ export interface ApiConfig {
   readonly push?: ApiPushConfig;
   /** Addresses of trusted reverse proxies (Express 'trust proxy'); absent: none is trusted. */
   readonly trustProxy?: readonly string[];
-  /** Canonical hostname of the Super Admin surface (PLATFORM_HOST): no tenant lives there. */
-  readonly platformHost: string;
-  /** Canonical parent domain of the tenants' subdomains (TENANT_ROOT_DOMAIN). */
-  readonly tenantRootDomain: string;
+  /** Canonical hostname of the Super Admin surface (PLATFORM_HOST): no tenant lives there. Set
+   * for APP_ROLE=api only; absent, no host is the platform's (platform routes are 404 everywhere). */
+  readonly platformHost?: string;
+  /** Canonical parent domain of the tenants' subdomains (TENANT_ROOT_DOMAIN); api only. */
+  readonly tenantRootDomain?: string;
 }
 
 /** Express' named ranges ('trust proxy' accepts them by name). */
@@ -357,7 +359,8 @@ function parseApiConfig(env: Env): ApiConfig {
   const tenancy = parseTenancy(effective, missing, invalid);
   const trustProxy = trustProxySchema.optional().safeParse(effective.TRUST_PROXY);
   if (!trustProxy.success) invalid.push('TRUST_PROXY');
-  const hosts = parseHosts(effective, missing, invalid);
+  // An invalid APP_ROLE is judged as the api (strictest: the hosts are checked too).
+  const hosts = role === 'worker' ? {} : parseHosts(effective, missing, invalid);
   if (
     knownNodeEnv === undefined ||
     database === undefined ||
