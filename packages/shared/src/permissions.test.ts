@@ -6,6 +6,7 @@ import {
   PERMISSIONS,
   RESERVED_PERMISSION_NAMESPACES,
   customRoleGrantSchema,
+  isValidPermissionScope,
   permissionGrantSchema,
   permissionSchema,
   permissionScopeSchema,
@@ -40,7 +41,39 @@ const DOCUMENTED = [
   'inventory.consume',
   'tenant.settings',
   'subscription.manage',
+  'audit.view',
 ];
+
+// permissions.md §3.7, written out independently of the catalogue.
+const VALID_SCOPES: Record<string, string[]> = {
+  'channel.connect': ['all'],
+  'tenant.settings': ['all'],
+  'subscription.manage': ['all'],
+  'chat.assign': ['branch', 'all'],
+  'user.manage': ['branch', 'all'],
+  'role.manage': ['branch', 'all'],
+  'customer.export': ['branch', 'all'],
+  'conversation.delete': ['branch', 'all'],
+  'appointment.approve': ['branch', 'all'],
+  'shift.manage': ['branch', 'all'],
+  'campaign.create': ['branch', 'all'],
+  'campaign.approve': ['branch', 'all'],
+  'inventory.view': ['branch', 'all'],
+  'audit.view': ['branch', 'all'],
+  'chat.view': ['assigned', 'branch', 'all'],
+  'chat.send': ['assigned', 'branch', 'all'],
+  'customer.view': ['assigned', 'branch', 'all'],
+  'customer.edit': ['assigned', 'branch', 'all'],
+  'customer.clinical.view': ['assigned', 'branch', 'all'],
+  'customer.clinical.note': ['assigned', 'branch', 'all'],
+  'customer.phone.full': ['assigned', 'branch', 'all'],
+  'appointment.create': ['assigned', 'branch', 'all'],
+  'inventory.consume': ['assigned', 'branch', 'all'],
+  'shift.view': ['own', 'branch', 'all'],
+  'report.view': ['own', 'branch', 'all'],
+  'appointment.view': ['own', 'assigned', 'branch', 'all'],
+  'shift.register': ['own'],
+};
 
 const entries = Object.entries(PERMISSION_CATALOGUE);
 const named = (flag: 'ownerOnly' | 'sensitive') =>
@@ -118,12 +151,45 @@ describe('permission catalogue', () => {
   it('has shift.view as an ordinary Phase 1 permission (brief §5)', () => {
     expect(PERMISSION_CATALOGUE['shift.view']).toEqual({
       module: 'shift',
+      scopes: ['own', 'branch', 'all'],
       ownerOnly: false,
       sensitive: false,
       phase: 1,
     });
     expect(permissionSchema.parse('shift.view')).toBe('shift.view');
   });
+
+  it('has audit.view as a delegable, non-sensitive permission (P-02 (a))', () => {
+    expect(PERMISSION_CATALOGUE['audit.view']).toEqual({
+      module: 'audit',
+      scopes: ['branch', 'all'],
+      ownerOnly: false,
+      sensitive: false,
+      phase: 1,
+    });
+  });
+
+  it('lists the valid scopes of permissions.md §3.7, narrowest first and frozen', () => {
+    expect(Object.keys(VALID_SCOPES).sort()).toEqual([...PERMISSIONS].sort());
+    for (const [name, definition] of entries) {
+      expect([...definition.scopes], name).toEqual(VALID_SCOPES[name]);
+      expect(Object.isFrozen(definition.scopes), name).toBe(true);
+      const order = definition.scopes.map((scope) => PERMISSION_SCOPES.indexOf(scope));
+      expect(order, name).toEqual([...order].sort((a, b) => a - b));
+    }
+  });
+
+  // Every catalogue permission against all four scopes.
+  it.each(PERMISSIONS.flatMap((p) => PERMISSION_SCOPES.map((s) => [p, s] as const)))(
+    'grant %s at %s is valid only when §3.7 allows it',
+    (permission, scope) => {
+      const valid = VALID_SCOPES[permission]?.includes(scope) ?? false;
+      expect(isValidPermissionScope(permission, scope)).toBe(valid);
+      const result = permissionGrantSchema.safeParse({ permission, scope });
+      expect(result.success).toBe(valid);
+      if (!valid) expect(result.error?.issues.map((issue) => issue.path)).toEqual([['scope']]);
+    },
+  );
 
   it('refuses owner-only permissions on a custom role grant, at parse time', () => {
     const connect = { permission: 'channel.connect', scope: 'all' };
@@ -137,12 +203,14 @@ describe('permission catalogue', () => {
   });
 
   it.each(PERMISSIONS.filter((name) => !PERMISSION_CATALOGUE[name].ownerOnly))(
-    'accepts %s on a custom role grant',
+    'accepts %s on a custom role grant at each of its valid scopes only',
     (permission) => {
-      expect(customRoleGrantSchema.parse({ permission, scope: 'own' })).toEqual({
-        permission,
-        scope: 'own',
-      });
+      for (const scope of PERMISSION_SCOPES) {
+        const valid = VALID_SCOPES[permission]?.includes(scope) ?? false;
+        const result = customRoleGrantSchema.safeParse({ permission, scope });
+        expect(result.success, scope).toBe(valid);
+        if (valid) expect(result.data).toEqual({ permission, scope });
+      }
     },
   );
 
@@ -156,7 +224,7 @@ describe('permission catalogue', () => {
     }
   });
 
-  it('is data only: no role templates, default grants or checking logic', () => {
+  it('is data only: the catalogue, its scope check and the role templates, no checking logic', () => {
     const permissionExports = Object.keys(shared).filter((name) => /permission|role/i.test(name));
     expect(permissionExports.sort()).toEqual(
       [
@@ -164,7 +232,10 @@ describe('permission catalogue', () => {
         'PERMISSION_CATALOGUE',
         'PERMISSION_SCOPES',
         'RESERVED_PERMISSION_NAMESPACES',
+        'SYSTEM_ROLE_KEYS',
+        'SYSTEM_ROLE_TEMPLATES',
         'customRoleGrantSchema',
+        'isValidPermissionScope',
         'permissionGrantSchema',
         'permissionSchema',
         'permissionScopeSchema',
@@ -172,7 +243,7 @@ describe('permission catalogue', () => {
     );
     for (const [name, definition] of entries) {
       expect(Object.keys(definition).sort(), name).toEqual(
-        ['module', 'ownerOnly', 'phase', 'sensitive'].sort(),
+        ['module', 'ownerOnly', 'phase', 'scopes', 'sensitive'].sort(),
       );
     }
   });

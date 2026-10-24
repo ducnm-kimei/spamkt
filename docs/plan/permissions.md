@@ -1,6 +1,6 @@
 # Ma trận phân quyền
 
-Brief: §5 · Trạng thái: nháp (§4–§6, §9 thêm cho S1, chờ duyệt) · Cập nhật: 2026-10-23
+Brief: §5 · Trạng thái: nháp (§4–§6, §9 thêm cho S1, chờ duyệt) · Cập nhật: 2026-10-24
 
 Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` trong `phạm vi`. Danh mục quyền do hệ thống định nghĩa (`packages/shared/src/permissions.ts`), tenant chỉ tích chọn và chọn phạm vi.
 
@@ -36,8 +36,12 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `shift.register` | — | — | own | — | own |
 | `campaign.create`, `campaign.approve` | all | branch | — | — | — |
 | `report.view` | all | branch | own | own | own |
-| `inventory.*` (Phase 2, bật theo gói) | all | branch | `inventory.view` | — | `inventory.consume` |
+| `inventory.view` (Phase 2, bật theo gói) | all | branch | all | — | — |
+| `inventory.consume` (Phase 2, bật theo gói) | all | branch | — | — | assigned (vật tư buổi làm) |
 | `tenant.settings`, `subscription.manage` | all | — | — | — | — |
+| `audit.view` (xem nhật ký thao tác) | all | — (mặc định tắt, bật được với `branch`) | — | — | — |
+
+Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/system-role-templates.ts`); test đọc bảng này và so từng ô, nên sửa ô nào phải sửa template trong cùng PR. Ô đầu tiên của mỗi cột là phạm vi (`all`/`branch`/`assigned`/`own`) hoặc `—` (không cấp). Role hệ thống là template chỉ đọc (P-01): muốn khác thì nhân bản thành custom role.
 
 ## 3. Quy tắc custom role
 
@@ -47,9 +51,20 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 4. `channel.connect` chỉ thuộc Chủ sở hữu.
 5. Quyền nhạy cảm (`customer.export`, `customer.phone.full`, `conversation.delete`) mặc định tắt cho Sale/KTV. `customer.clinical.*` là quyền riêng (ghi log mỗi lần xem, cần đồng ý của khách): Sale không có; KTV có phạm vi `assigned` theo brief §5.
 6. Mọi thay đổi quyền ghi audit log; cache quyền trong Redis bị xóa ngay.
-7. Mỗi quyền chỉ nhận các phạm vi có nghĩa với nó (ví dụ `tenant.settings` chỉ `all`, `shift.register` chỉ `own`); danh sách phạm vi hợp lệ nằm cùng danh mục ở `packages/shared` (S1-05).
+7. Mỗi quyền chỉ nhận các phạm vi có nghĩa với nó; danh sách nằm cùng danh mục ở `packages/shared/src/permissions.ts` (`scopes`), và schema cấp quyền từ chối cặp quyền/phạm vi không hợp lệ:
 
-Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 21/10/2026 (#83, #87): KTV `customer.clinical.*` `assigned`; Bác sỹ `inventory.view`; phạm vi hợp lệ theo từng quyền; `channel.connect` là một quyền, audit ghi rõ kết nối/quét lại/gỡ; thêm `shift.view`.
+   | Phạm vi hợp lệ | Quyền |
+   | --- | --- |
+   | `all` | `channel.connect`, `tenant.settings`, `subscription.manage` |
+   | `branch`, `all` | `chat.assign`, `user.manage`, `role.manage`, `customer.export`, `conversation.delete`, `appointment.approve`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `audit.view` |
+   | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `appointment.create`, `inventory.consume` |
+   | `own`, `branch`, `all` | `shift.view`, `report.view` |
+   | `own`, `assigned`, `branch`, `all` | `appointment.view` |
+   | `own` | `shift.register` |
+
+   `own` chỉ dùng khi bản ghi thuộc về chính user (lịch hẹn, ca làm, báo cáo của mình); `assigned` chỉ dùng khi bản ghi được chỉ định cho user (khách, hội thoại, lịch hẹn, buổi làm); thao tác quản lý dừng ở `branch`.
+
+Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 21/10/2026 (#83, #87): KTV `customer.clinical.*` `assigned`; Bác sỹ `inventory.view`; phạm vi hợp lệ theo từng quyền; `channel.connect` là một quyền, audit ghi rõ kết nối/quét lại/gỡ; thêm `shift.view`. Ngày 24/10/2026 (S1-05d): thêm `audit.view` theo P-02 (a); tách `inventory.*` thành hai quyền có phạm vi rõ (Bác sỹ `inventory.view` `all`, KTV `inventory.consume` `assigned`); thêm bảng phạm vi hợp lệ.
 
 ## 4. Quyền hiệu lực (S1, `US-TEN-10`…`US-TEN-18`)
 
