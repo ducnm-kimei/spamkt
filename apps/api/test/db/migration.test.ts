@@ -287,6 +287,11 @@ describe('migrations 0000-0003: tenant tables', () => {
           'status',
           'updated_at',
         ].map((c) => ({ col: `users.${c}`, privileges: 'UPDATE' })),
+        // The role of an assignment (S1-05c, 0016): never the user, branch or creator.
+        ...['role_id', 'updated_at'].map((c) => ({
+          col: `user_branch_roles.${c}`,
+          privileges: 'UPDATE',
+        })),
         // Role name / version and grant scope (S1-05b, 0015): never keys or provenance.
         ...['name', 'updated_at', 'version'].map((c) => ({
           col: `roles.${c}`,

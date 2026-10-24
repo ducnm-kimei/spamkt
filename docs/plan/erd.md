@@ -51,7 +51,8 @@ erDiagram
 | `user_credentials` | tenant (RLS, S1-05a, migration 0014) | SELECT, INSERT; UPDATE chỉ `password_hash`, `failed_count`, `locked_until`, `lockout_level`, `updated_at`; không DELETE | **không** | `password_changed_at` do trigger đặt |
 | `roles` | tenant (RLS, S1-05b, migration 0015) | SELECT, INSERT, DELETE; UPDATE chỉ `name`, `version`, `updated_at` | **không** | trigger bảo vệ role `owner` |
 | `role_permissions` | tenant (RLS, S1-05b, migration 0015) | SELECT, INSERT, DELETE; UPDATE chỉ `scope`, `updated_at` | **không** | trigger: grant của `owner` bất biến, `channel.connect` chỉ trên `owner` |
-| `user_credential_tokens`, `user_sessions`, `refresh_tokens`, `otp_challenges`, `user_branch_roles` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
+| `user_branch_roles` | tenant (RLS, S1-05c, migration 0016) | SELECT, INSERT, DELETE; UPDATE chỉ `role_id`, `updated_at` (chuyển cơ sở = xóa + thêm) | **không** | trigger: role `owner` chỉ gán toàn chuỗi |
+| `user_credential_tokens`, `user_sessions`, `refresh_tokens`, `otp_challenges` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
 | `platform_admins`, `platform_sessions`, `platform_refresh_tokens` | toàn hệ thống | **không** | CRUD | không có `tenant_id` |
 | `platform_audit_logs` | toàn hệ thống, append-only | **không** | INSERT, SELECT | |
 | `audit_logs`, `outbox_events` | tenant (S0) | như S0 | không; bản ghi `platform` ghi qua `provision_tenant`/hàm tương tự hoặc set_config theo tenant đích (Q-14, Q-17) | thêm `actor_kind = 'platform'` |
@@ -169,13 +170,13 @@ CHECK thêm (S1-05b): `name` không rỗng; role hệ thống không có `create
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
-| `id`, `tenant_id` | uuid | |
+| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
 | `user_id` | uuid | FK `(tenant_id, user_id)` → `users` |
 | `branch_id` | uuid null | FK `(tenant_id, branch_id)` → `branches`; **null = toàn chuỗi** (mọi cơ sở, kể cả cơ sở tạo sau) |
 | `role_id` | uuid | FK `(tenant_id, role_id)` → `roles` (không cascade: xóa role đang gán bị từ chối) |
-| `created_by` | uuid | |
+| `created_by` | uuid | null với gán lúc seed; FK `(tenant_id, created_by)` → `users` |
 
-`UNIQUE NULLS NOT DISTINCT (tenant_id, user_id, branch_id)`: một role mỗi cơ sở, tối đa một role toàn chuỗi. Role `owner` chỉ gán với `branch_id IS NULL` (trigger). "Còn ít nhất một chủ sở hữu `active`": kiểm trong service sau khi khóa hàng `tenants` (`SELECT … FOR UPDATE`) — mọi thao tác gỡ role owner / khóa user cùng đi qua khóa này.
+Có `created_at`, `updated_at`; index `(tenant_id, role_id)`, `(tenant_id, branch_id)`, `(tenant_id, created_by)` cho mỗi FK. Cơ sở đang được gán cũng không xóa được (FK không cascade). `UNIQUE NULLS NOT DISTINCT (tenant_id, user_id, branch_id)`: một role mỗi cơ sở, tối đa một role toàn chuỗi. Role `owner` chỉ gán với `branch_id IS NULL` (trigger INSERT/UPDATE OF `role_id`, `branch_id`, migration 0016, hàm SECURITY INVOKER, lỗi 42501; áp cả cho chủ bảng). Luôn còn ít nhất một gán `owner` toàn chuỗi: constraint trigger `last_owner` (DEFERRABLE INITIALLY DEFERRED, kiểm lúc COMMIT nên bàn giao trong một transaction theo thứ tự nào cũng được) khóa hàng `tenants` (`FOR NO KEY UPDATE`) rồi từ chối (42501, `LAST_OWNER`) khi xóa/đổi role gán owner cuối cùng; hai transaction đồng thời gỡ hai owner cuối thì chỉ một thành công. TRUNCATE bị chặn. "Chủ sở hữu còn lại phải `active`" (khóa user) vẫn là quy tắc service (S1-09/S1-13) sau khi khóa hàng `tenants` (`SELECT … FOR UPDATE`).
 
 ## 5. Nền tảng (toàn hệ thống, không `tenant_id`, chỉ `spa_platform`)
 

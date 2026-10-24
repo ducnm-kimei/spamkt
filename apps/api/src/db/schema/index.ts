@@ -709,3 +709,59 @@ export const rolePermissions = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// A user's role at one branch, or chain-wide with branch_id NULL (S1-05c, erd.md §4 and §7
+// decision 4; CLAUDE.md invariants 1-3). At most one role per user per branch and one chain-wide
+// role (UNIQUE NULLS NOT DISTINCT). Every reference is tenant-leading, so a user, role, branch or
+// creator of another tenant cannot be named (23503). A role in use cannot be deleted (no cascade).
+// The owner role is assigned chain-wide only: a trigger (migration 0016) refuses it with a branch
+// on INSERT and UPDATE. The last chain-wide owner assignment of a tenant cannot be deleted or
+// re-roled (deferred constraint trigger, LAST_OWNER, migration 0016); that the remaining owner
+// user is also active is the service rule of S1-09 / S1-13 under the tenants row lock. TRUNCATE is
+// refused.
+// Writes by column (migration 0016): spa_app SELECTs, INSERTs and DELETEs, UPDATEs role_id and
+// updated_at only (a move to another branch is a delete plus an insert).
+export const userBranchRoles = pgTable(
+  'user_branch_roles',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    branchId: uuid('branch_id'),
+    roleId: uuid('role_id').notNull(),
+    createdBy: uuid('created_by'),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('user_branch_roles_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('user_branch_roles_user_branch_key')
+      .on(t.tenantId, t.userId, t.branchId)
+      .nullsNotDistinct(),
+    // One index per tenant-leading FK, so a delete or key update of a role, branch or user does
+    // not scan the table for its references.
+    index('user_branch_roles_role_idx').on(t.tenantId, t.roleId),
+    index('user_branch_roles_branch_idx').on(t.tenantId, t.branchId),
+    index('user_branch_roles_created_by_idx').on(t.tenantId, t.createdBy),
+    foreignKey({
+      name: 'user_branch_roles_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    foreignKey({
+      name: 'user_branch_roles_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }),
+    foreignKey({
+      name: 'user_branch_roles_role_fk',
+      columns: [t.tenantId, t.roleId],
+      foreignColumns: [roles.tenantId, roles.id],
+    }),
+    foreignKey({
+      name: 'user_branch_roles_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();

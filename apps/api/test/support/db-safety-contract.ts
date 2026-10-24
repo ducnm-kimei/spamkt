@@ -110,6 +110,12 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT', 'DELETE'],
       columns: { UPDATE: ['scope', 'updated_at'] },
     },
+    // Role assignments (S1-05c, migration 0016): change an assignment's role only; a branch move
+    // is a delete plus an insert. Owner chain-wide only (trigger).
+    'public.user_branch_roles': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['role_id', 'updated_at'] },
+    },
     'public.tenant_encryption_keys': {
       table: ['SELECT', 'INSERT'],
       columns: { UPDATE: rewrap('wrapped_dek_enc') },
@@ -152,7 +158,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // SELECT, so no RETURNING), and the routing directory. Temporary INSERT until provision_tenant
   // (S1-16). UPDATE of name, status (suspension) and updated_at, still under the tenant policy
   // (S1-04b, migration 0011). Nothing on branches, keys, audit or outbox, nor on users,
-  // user_credentials, roles or role_permissions (S1-05a/b, erd.md §2: written at tenant creation
+  // user_credentials, roles, role_permissions or user_branch_roles (S1-05a-c, erd.md §2: written at tenant creation
   // only through provision_tenant, S1-16).
   [PLATFORM_ROLE]: {
     'public.tenants': { table: ['INSERT'], columns: { UPDATE: ['name', 'status', 'updated_at'] } },
