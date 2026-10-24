@@ -1,7 +1,8 @@
 // Permission catalogue (brief §5, docs/plan/permissions.md §1-§3, CLAUDE.md invariants 2-3). DATA
-// ONLY: the names the system defines, which tenants tick and give a scope in their roles. It holds no
-// role templates or default grants, and checks nothing: the server's guard enforces permission and
-// scope, refuses escalation and keeps owner-only permissions with the owner role.
+// ONLY: the names the system defines and the scopes each one accepts (permissions.md §3.7), which
+// tenants tick and give a scope in their roles. It checks nothing else: the server's guard enforces
+// permission and scope, refuses escalation and keeps owner-only permissions with the owner role.
+// The five system-role templates built from it live in system-role-templates.ts.
 import { z } from 'zod';
 
 /** Data scopes, narrowest first: `own < assigned < branch < all` (permissions.md §3 rule 2). */
@@ -9,9 +10,13 @@ export const PERMISSION_SCOPES = ['own', 'assigned', 'branch', 'all'] as const;
 export const permissionScopeSchema = z.enum(PERMISSION_SCOPES);
 export type PermissionScope = z.infer<typeof permissionScopeSchema>;
 
+type Scopes = readonly [PermissionScope, ...PermissionScope[]];
+
 export interface PermissionDefinition {
   /** Business module: the first segment of the name. */
   readonly module: string;
+  /** The only scopes this permission accepts, narrowest first (permissions.md §3.7). */
+  readonly scopes: Scopes;
   /**
    * Only the "Chủ sở hữu" role holds it; it cannot be granted to any other role (invariant 3).
    * Implies non-delegable.
@@ -19,53 +24,81 @@ export interface PermissionDefinition {
   readonly ownerOnly: boolean;
   /**
    * Personal or clinical data, or destructive: a separate permission, off by default unless the
-   * brief's default role grants it (pending owner decision for customer.clinical.*).
+   * brief's default role grants it (KTV holds customer.clinical.* `assigned`, owner decision #87).
    */
   readonly sensitive: boolean;
   /** Phase in which the module ships (inventory is Phase 2, enabled per plan). */
   readonly phase: 1 | 2;
 }
 
-const p = (module: string, flags: Partial<Omit<PermissionDefinition, 'module'>> = {}) =>
-  Object.freeze({ module, ownerOnly: false, sensitive: false, phase: 1, ...flags } as const);
+type Flags = Partial<Pick<PermissionDefinition, 'ownerOnly' | 'sensitive' | 'phase'>>;
+const p = <const S extends Scopes>(module: string, scopes: S, flags: Flags = {}) =>
+  Object.freeze({
+    module,
+    scopes: Object.freeze(scopes),
+    ownerOnly: false,
+    sensitive: false,
+    phase: 1,
+    ...flags,
+  }) as Readonly<Omit<PermissionDefinition, 'scopes'> & { scopes: S }>;
 const SENSITIVE = { sensitive: true } as const;
 
-/** Every permission named in permissions.md §2, plus `shift.view` from brief §5. */
+// Scope sets (permissions.md §3.7). `own` only where a record belongs to the user (their
+// appointments, shifts, reports); `assigned` only where records are assigned to a user (customers,
+// conversations, appointments, treatment sessions); management actions stop at `branch`.
+const ALL = ['all'] as const;
+const OWN = ['own'] as const;
+const BRANCH = ['branch', 'all'] as const;
+const ASSIGNED = ['assigned', 'branch', 'all'] as const;
+const OWN_BRANCH = ['own', 'branch', 'all'] as const;
+const EVERY = PERMISSION_SCOPES;
+
+/** Every permission named in permissions.md §2 (`shift.view` from brief §5, `audit.view` P-02). */
 export const PERMISSION_CATALOGUE = Object.freeze({
-  'chat.view': p('chat'),
-  'chat.send': p('chat'),
-  'chat.assign': p('chat'),
-  'user.manage': p('user'),
-  'role.manage': p('role'),
+  'chat.view': p('chat', ASSIGNED),
+  'chat.send': p('chat', ASSIGNED),
+  'chat.assign': p('chat', BRANCH),
+  'user.manage': p('user', BRANCH),
+  'role.manage': p('role', BRANCH),
   /** Connect, re-scan the QR code of, or remove a Zalo account. */
-  'channel.connect': p('channel', { ownerOnly: true }),
-  'customer.view': p('customer'),
-  'customer.edit': p('customer'),
+  'channel.connect': p('channel', ALL, { ownerOnly: true }),
+  'customer.view': p('customer', ASSIGNED),
+  'customer.edit': p('customer', ASSIGNED),
   /** Skin/health data: each view is audit-logged and needs the customer's consent (invariant 7). */
-  'customer.clinical.view': p('customer', SENSITIVE),
-  'customer.clinical.note': p('customer', SENSITIVE),
+  'customer.clinical.view': p('customer', ASSIGNED, SENSITIVE),
+  'customer.clinical.note': p('customer', ASSIGNED, SENSITIVE),
   /** Unmasked phone numbers; without it the API returns `09xx xxx 123`. */
-  'customer.phone.full': p('customer', SENSITIVE),
-  'customer.export': p('customer', SENSITIVE),
-  'conversation.delete': p('conversation', SENSITIVE),
-  'appointment.approve': p('appointment'),
-  'appointment.create': p('appointment'),
-  'appointment.view': p('appointment'),
-  'shift.manage': p('shift'),
+  'customer.phone.full': p('customer', ASSIGNED, SENSITIVE),
+  'customer.export': p('customer', BRANCH, SENSITIVE),
+  'conversation.delete': p('conversation', BRANCH, SENSITIVE),
+  'appointment.approve': p('appointment', BRANCH),
+  'appointment.create': p('appointment', ASSIGNED),
+  'appointment.view': p('appointment', EVERY),
+  'shift.manage': p('shift', BRANCH),
   /** See the shift schedule (brief §5: Sale "Xem", Bác sỹ/KTV "Xem / đăng ký"). */
-  'shift.view': p('shift'),
-  'shift.register': p('shift'),
-  'campaign.create': p('campaign'),
-  'campaign.approve': p('campaign'),
-  'report.view': p('report'),
+  'shift.view': p('shift', OWN_BRANCH),
+  'shift.register': p('shift', OWN),
+  'campaign.create': p('campaign', BRANCH),
+  'campaign.approve': p('campaign', BRANCH),
+  'report.view': p('report', OWN_BRANCH),
   // `inventory.*` is a reserved namespace, never a grant: only the actions permissions.md names.
-  'inventory.view': p('inventory', { phase: 2 }),
-  'inventory.consume': p('inventory', { phase: 2 }),
-  'tenant.settings': p('tenant'),
-  'subscription.manage': p('subscription'),
+  'inventory.view': p('inventory', BRANCH, { phase: 2 }),
+  'inventory.consume': p('inventory', ASSIGNED, { phase: 2 }),
+  'tenant.settings': p('tenant', ALL),
+  'subscription.manage': p('subscription', ALL),
+  /**
+   * Read the tenant's audit log (owner decision P-02 (a), 24/10): Quản lý may get `branch`. But
+   * audit_logs has no branch_id yet: until S1-23 adds branch attribution and the branch filter,
+   * the API must treat `audit.view` at `branch` as not grantable.
+   */
+  'audit.view': p('audit', BRANCH),
 } as const satisfies Record<string, PermissionDefinition>);
 
 export type Permission = keyof typeof PERMISSION_CATALOGUE;
+
+/** The scopes permission `P` accepts. */
+export type PermissionScopeOf<P extends Permission> =
+  (typeof PERMISSION_CATALOGUE)[P]['scopes'][number];
 
 export const PERMISSIONS = Object.freeze(Object.keys(PERMISSION_CATALOGUE)) as readonly [
   Permission,
@@ -78,11 +111,32 @@ export const permissionSchema = z.enum(PERMISSIONS);
 /** Modules whose future actions are reserved: new names there extend this catalogue only. */
 export const RESERVED_PERMISSION_NAMESPACES = ['inventory'] as const;
 
-/** One permission with its scope, as stored on a role. A shape only: it decides nothing. */
-export const permissionGrantSchema = z.strictObject({
+/** Whether `permission` accepts `scope` (permissions.md §3.7). */
+export const isValidPermissionScope = (permission: Permission, scope: PermissionScope): boolean =>
+  (PERMISSION_CATALOGUE[permission].scopes as readonly PermissionScope[]).includes(scope);
+
+/**
+ * A grant as recorded in an audit snapshot (`role.*` before/after): a known permission and one of
+ * the four scopes, WITHOUT the per-permission scope check, so history written before a §3.7 change
+ * (or the state being replaced) is still recordable. Never use it to validate a write.
+ */
+export const auditPermissionGrantSchema = z.strictObject({
   permission: permissionSchema,
   scope: permissionScopeSchema,
 });
+
+/**
+ * One permission with its scope, as written on a role (create/edit). Rejects a scope the
+ * permission does not accept (`tenant.settings` at `branch`, `shift.register` at `all`); it
+ * decides nothing else.
+ */
+export const permissionGrantSchema = auditPermissionGrantSchema.refine(
+  (grant) => isValidPermissionScope(grant.permission, grant.scope),
+  {
+    message: 'Scope is not valid for this permission',
+    path: ['scope'],
+  },
+);
 export type PermissionGrant = z.infer<typeof permissionGrantSchema>;
 
 /**

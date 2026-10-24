@@ -10,7 +10,7 @@
 // `channel.connect` is ONE owner-only permission; connect, QR rescan and removal are three actions
 // (owner decision, 21/10, #83). Each business operation records its event in its own task.
 import { isValidRequestId } from '@spamkt/logger';
-import { CHANNEL_KINDS, permissionGrantSchema } from '@spamkt/shared';
+import { CHANNEL_KINDS, auditPermissionGrantSchema } from '@spamkt/shared';
 import { z } from 'zod';
 import { Sensitive } from '../../platform/crypto/sensitive.js';
 
@@ -25,8 +25,11 @@ const code = z.string().regex(CODE);
 const uuid = z.uuid();
 const uuids = z.array(uuid).max(MAX_LIST);
 const count = z.number().int().min(0).max(2_147_483_647);
-/** `{ permission, scope }` from the shared catalogue: unknown permissions are rejected. */
-const grants = z.array(permissionGrantSchema).max(MAX_LIST);
+/**
+ * `{ permission, scope }` snapshots: unknown permissions and scopes are rejected, but not a pair the
+ * catalogue no longer accepts, so a role's history stays recordable after a scope-set change.
+ */
+const grants = z.array(auditPermissionGrantSchema).max(MAX_LIST);
 const changed = z.union([z.literal(AUDIT_CHANGED), z.custom<Sensitive<unknown>>(Sensitive.is)]);
 const flag = z.boolean();
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
