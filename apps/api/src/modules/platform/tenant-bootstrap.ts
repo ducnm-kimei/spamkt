@@ -4,9 +4,9 @@
 //
 // Creates the tenant row only when it is absent and never reads, renames or deletes one:
 // `INSERT ... ON CONFLICT DO NOTHING` without a conflict target needs INSERT alone (no SELECT, no
-// RETURNING, no UPDATE). A target (`ON CONFLICT (id)`) would need SELECT on its columns, which
-// spa_platform does not have under the current grants of 0008 (42501, test/tenant/seed.test.ts).
-// Without a target every unique violation is skipped. tenants' unique keys are (id), (tenant_id, id)
+// RETURNING, no UPDATE). A target needs SELECT on its columns: spa_platform reads only tenants.id
+// (the maintenance directory, 0019), so `ON CONFLICT (id)` would work but not skip a slug held by
+// another tenant (test/tenant/seed.test.ts). Without a target every unique violation is skipped. tenants' unique keys are (id), (tenant_id, id)
 // and (slug) (S1-04b), and id = tenant_id, so a skipped insert is either a row with this id or
 // another tenant holding this slug. Both look alike here; the caller's read-back, under RLS (its
 // own tenant only), tells them apart: no row means the insert was skipped for another tenant's

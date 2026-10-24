@@ -42,7 +42,7 @@ erDiagram
 
 | Bảng | Loại | `spa_app` | `spa_platform` | Ghi chú |
 | --- | --- | --- | --- | --- |
-| `tenants` | tenant (RLS) | SELECT; UPDATE chỉ cột `name`, `settings`, `updated_at` (S1-04b, migration 0011) — **thu INSERT, DELETE** (#24 b, 0009) | INSERT (0008); UPDATE chỉ cột `name`, `status`, `updated_at` dưới policy tenant (S1-04b); chưa có SELECT — đọc chéo tenant chờ Q-14 | `updated_at` có trong quyền vì `$onUpdate` của Drizzle luôn ghi cột này |
+| `tenants` | tenant (RLS) | SELECT; UPDATE chỉ cột `name`, `settings`, `updated_at` (S1-04b, migration 0011) — **thu INSERT, DELETE** (#24 b, 0009) | INSERT (0008); UPDATE chỉ cột `name`, `status`, `updated_at` dưới policy tenant (S1-04b); SELECT chỉ cột `id` của **mọi** tenant (thư mục bảo trì, S1-06c, migration 0019, Q-14 (a): policy `platform_directory` `USING (true)`, có trong `POLICY_EXCEPTIONS`); không cột nào khác | `updated_at` có trong quyền vì `$onUpdate` của Drizzle luôn ghi cột này; từ 0019 policy `tenant_isolation` chỉ áp cho `spa_app`, `spa_migrator`, INSERT/UPDATE của `spa_platform` đi qua `platform_insert`/`platform_update` (cùng điều kiện tenant); `modules/platform/maintenance-tenant.repository.ts` phân trang id theo keyset |
 | `branches` | tenant | CRUD (không DELETE: chỉ `archived`) | — (tạo qua `provision_tenant`, Q-14) | |
 | `tenant_domains` | toàn hệ thống (định tuyến, S0-09) | chỉ `lookup_tenant(host)` | SELECT, INSERT, DELETE | |
 | `plans` | toàn hệ thống (S1-04c, migration 0012; trong `GLOBAL_TABLES`) | SELECT | CRUD (SELECT, INSERT, UPDATE, DELETE) | danh mục gói, không có `tenant_id`, không RLS; không chứa dữ liệu tenant hay cá nhân |
