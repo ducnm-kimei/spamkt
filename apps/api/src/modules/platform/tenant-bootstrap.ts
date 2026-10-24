@@ -5,11 +5,16 @@
 // Creates the tenant row only when it is absent and never reads, renames or deletes one:
 // `INSERT ... ON CONFLICT DO NOTHING` without a conflict target needs INSERT alone (no SELECT, no
 // RETURNING, no UPDATE). A target (`ON CONFLICT (id)`) would need SELECT on its columns, which
-// spa_platform does not have (42501, proven in test/tenant/seed.test.ts). Without a target every
-// unique violation is skipped, but tenants' only unique keys are (id) and (tenant_id, id), and
-// id = tenant_id, so any conflict is a row with this id. The unique key serializes concurrent
-// callers: a second insert of the same id waits for the first transaction, then does nothing. Everything the tenant owns (branches, keys, and checking
-// that an existing row carries the expected values) is the caller's next withTenant transaction.
+// spa_platform does not have under the current grants of 0008 (42501, test/tenant/seed.test.ts).
+// Without a target every unique violation is skipped, but tenants' only unique keys are (id) and
+// (tenant_id, id), and id = tenant_id, so any conflict is a row with this id. That set is pinned by
+// test/tenant/seed.test.ts: a new unique key (e.g. UNIQUE (slug)) fails it, so this helper is
+// revisited then. The caller's read-back tells a skipped insert (row absent) from an existing row.
+// The unique key serializes concurrent callers: a second insert of the same id waits for the first
+// transaction, then does nothing.
+//
+// Everything the tenant owns (branches, keys, and checking that an existing row carries the
+// expected values) is the caller's next withTenant transaction.
 // The two stages are separate transactions on separate pools, so a crash in between leaves a bare
 // tenant row that a rerun completes; atomic provisioning (provision_tenant) is S1-16.
 import { tenants } from '../../db/schema/index.js';

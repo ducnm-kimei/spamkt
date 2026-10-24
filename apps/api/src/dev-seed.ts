@@ -23,12 +23,21 @@ import { insertTenantIfAbsent } from './modules/platform/tenant-bootstrap.js';
 import { type Tx, withTenant } from './platform/db/index.js';
 import type { SeedFixture } from './seed.js';
 
+/** For src/seed.ts, which ends every pool (spa_app's and spa_platform's) after its run. */
+export { closeDatabase } from './platform/db/index.js';
+
+const SEED_ERRORS = {
+  SEED_FIXTURE_CONFLICT: 'the fixture tenant or branches exist with other values; left unchanged',
+  // The platform stage committed nothing visible: its targetless ON CONFLICT skipped the insert
+  // for another unique key, or the row is not this tenant's (tenant-bootstrap.ts).
+  SEED_TENANT_MISSING: 'the fixture tenant row is absent after the platform stage',
+} as const;
+
 /** Stable code, fixed message: no id, name, SQL or credential. */
 export class SeedError extends Error {
   override readonly name = 'SeedError';
-  readonly code = 'SEED_FIXTURE_CONFLICT';
-  constructor() {
-    super('the fixture tenant or branches exist with other values; left unchanged');
+  constructor(readonly code: keyof typeof SEED_ERRORS = 'SEED_FIXTURE_CONFLICT') {
+    super(SEED_ERRORS[code]);
   }
 }
 
@@ -63,7 +72,8 @@ export async function createSeedTenant(fixture: SeedFixture, initializeKeys: Ini
       .select({ name: tenants.name })
       .from(tenants)
       .where(eq(tenants.id, tenantId));
-    if (tenant.length !== 1 || tenant[0]!.name !== fixture.name) throw new SeedError();
+    if (tenant.length === 0) throw new SeedError('SEED_TENANT_MISSING');
+    if (tenant[0]!.name !== fixture.name) throw new SeedError();
     await tx
       .insert(branches)
       .values(fixture.branches.map((b) => ({ id: b.id, tenantId, name: b.name })))

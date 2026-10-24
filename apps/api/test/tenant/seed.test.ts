@@ -1,6 +1,6 @@
 // S0-09c: step 1 of the development seed (src/seed.ts, src/dev-seed.ts), as spa_platform (the
-// tenant row, S1-03f) and spa_app (the rest) on the test database, once per `make test` (the normal Vitest run; no container here has the migrator
-// password). Step 2 (apps/api/db/dev/seed-domains.sql: the tenant_domains row, then lookup_tenant
+// tenant row, S1-03f) and spa_app (the rest) on the test database, once per `make test` (the
+// normal Vitest run; no container here has the migrator password). Step 2 (apps/api/db/dev/seed-domains.sql: the tenant_domains row, then lookup_tenant
 // resolving it) is covered as spa_migrator by apps/api/test/db/seed-domains.test.sql, rolled back.
 //   - Guard 1: seedRefusal(env) refuses every disallowed NODE_ENV / SEED_ALLOW / DB_NAME / DB_HOST
 //     (in-process table); the real entry point, spawned once, exits 2 with one fixed line.
@@ -38,6 +38,18 @@ import { databaseRefusal, DEMO_FIXTURE, type SeedFixture, seedRefusal } from '..
 import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { ConfiguredTenantResolver } from '../../src/platform/tenant/tenant.js';
 import { failureOf, onFreshConnection, sqlState } from '../support/db.js';
+
+/** The platform stage, real unless a test makes it skip the insert (a silently skipped insert). */
+const bootstrap = vi.hoisted(() => ({ skip: false }));
+vi.mock('../../src/modules/platform/tenant-bootstrap.js', async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import('../../src/modules/platform/tenant-bootstrap.js')>();
+  return {
+    ...real,
+    insertTenantIfAbsent: (id: string, name: string) =>
+      bootstrap.skip ? Promise.resolve() : real.insertTenantIfAbsent(id, name),
+  };
+});
 
 /** The directory after seed-domains.sql: demo.spa.localhost only (see the SQL suite). */
 const directory = vi.hoisted(() => ({ calls: [] as string[] }));
@@ -181,25 +193,63 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     expect(first.indexKeys.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('concurrent runs converge on one tenant, two branches and one key version', async () => {
+  it('concurrent runs converge on one tenant and two branches', async () => {
     const fixture = fresh();
-    const runs = [1, 2, 3].map(() => createSeedTenant(fixture, initialize));
+    // No key rows: the tenant stays behind (never deleted), so its keys would pile up run after
+    // run; key convergence is the demo rerun's (above) and CryptoService's own suites.
+    const noKeys = async () => 1;
+    const runs = [1, 2, 3].map(() => createSeedTenant(fixture, noKeys));
     expect(await Promise.all(runs)).toEqual([1, 1, 1]);
     const state = await snapshot(fixture.tenantId);
     expect(state.tenants.map((t) => t.name)).toEqual([fixture.name]);
     expect(state.branches.map((b) => b.name)).toEqual(fixture.branches.map((b) => b.name));
-    expect(state.keys.map((k) => k.keyVersion)).toEqual([1]);
-    expect(state.indexKeys).toHaveLength(1);
+    expect(state).toMatchObject({ keys: [], indexKeys: [] });
   });
 
-  it('the platform stage inserts an absent tenant only, with INSERT alone (no SELECT/UPDATE)', async () => {
+  it("pins tenants' unique keys: the platform stage's targetless ON CONFLICT relies on them", async () => {
+    // ON CONFLICT DO NOTHING without a target skips every unique (or exclusion) violation; with
+    // only (id) and (tenant_id, id), and id = tenant_id, a skip means "a row with this id exists".
+    // A new key (S1-04's UNIQUE (slug)) fails this test: revisit tenant-bootstrap.ts then.
+    const rows = await onFreshConnection((q) =>
+      q(`SELECT pg_get_indexdef(indexrelid) AS def FROM pg_index
+          WHERE indrelid = 'public.tenants'::regclass AND (indisunique OR indisexclusion)
+          ORDER BY 1`),
+    );
+    expect(rows.map((r) => r.def)).toEqual([
+      'CREATE UNIQUE INDEX tenants_pkey ON public.tenants USING btree (id)',
+      'CREATE UNIQUE INDEX tenants_tenant_id_id_key ON public.tenants USING btree (tenant_id, id)',
+    ]);
+  });
+
+  it('a skipped platform insert is SEED_TENANT_MISSING, not a fixture conflict', async () => {
+    const fixture = fresh();
+    bootstrap.skip = true;
+    try {
+      expect(await failureOf(() => createSeedTenant(fixture, initialize))).toMatchObject({
+        code: 'SEED_TENANT_MISSING',
+        message: 'the fixture tenant row is absent after the platform stage',
+      });
+    } finally {
+      bootstrap.skip = false;
+    }
+    expect(await snapshot(fixture.tenantId)).toEqual({
+      tenants: [],
+      branches: [],
+      keys: [],
+      indexKeys: [],
+    });
+  });
+
+  it('the platform stage inserts an absent tenant only, with the INSERT grant of 0008 alone', async () => {
     const id = uuidv7();
     // Concurrent: the unique key makes the others wait, then do nothing (no error, no second row).
     await Promise.all(['Spa A', 'Spa A', 'Spa A'].map((name) => insertTenantIfAbsent(id, name)));
     // An existing row is left as it is: spa_platform cannot read, rename or overwrite it.
     await insertTenantIfAbsent(id, 'Spa B');
     expect((await snapshot(id)).tenants.map((t) => t.name)).toEqual(['Spa A']);
-    // Why the helper names no conflict target: inferring one needs SELECT on its columns.
+    // Why the helper names no conflict target: inferring one needs SELECT on its columns, which
+    // the current grants (0008) do not give spa_platform. A later SELECT grant (Q-14 (a)) makes
+    // this succeed: then the helper may name its target (revisit tenant-bootstrap.ts).
     const targeted = withPlatformTenant(id, (tx) =>
       tx.insert(tenants).values({ id, tenantId: id, name: 'Spa B' }).onConflictDoNothing({
         target: tenants.id,
