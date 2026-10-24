@@ -18,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
 import { closeDatabase, withTenant, type Tx } from '../../src/platform/db/index.js';
 import { onFreshConnection, sqlState } from '../support/db.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 const query = (text: string, params?: unknown[]) => onFreshConnection((q) => q(text, params));
 const TENANT_EXPR = "(tenant_id = (current_setting('app.tenant_id'::text))::uuid)";
@@ -29,14 +30,6 @@ function utcMonth(offset: number, from: Date): Date {
 const partitionName = (month: Date) =>
   `audit_logs_y${month.getUTCFullYear()}m${String(month.getUTCMonth() + 1).padStart(2, '0')}`;
 const boundLiteral = (month: Date) => `'${month.toISOString().slice(0, 10)} 00:00:00+00'`;
-
-async function newTenant(): Promise<string> {
-  const tenantId = uuidv7();
-  await withTenant(tenantId, async (tx) => {
-    await tx.insert(schema.tenants).values({ id: tenantId, tenantId, name: 'Spa audit' });
-  });
-  return tenantId;
-}
 
 type Values = Record<string, unknown>;
 
@@ -98,8 +91,8 @@ describe('audit storage (S0-07a)', () => {
   let a: Awaited<ReturnType<typeof writeEvent>>;
 
   beforeAll(async () => {
-    tenantA = await newTenant();
-    tenantB = await newTenant();
+    tenantA = await createTestTenant();
+    tenantB = await createTestTenant();
     a = await withTenant(tenantA, (tx) => writeEvent(tx, tenantA));
   });
 

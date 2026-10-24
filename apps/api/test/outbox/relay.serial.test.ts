@@ -51,6 +51,7 @@ import {
   type JobHandler,
   jobProcessor,
 } from '../../src/platform/queue/index.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 const SECRET = 'PAYLOAD-SENTINEL-0912345678';
 const config: ApiConfig = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
@@ -111,14 +112,6 @@ afterAll(async () => {
   await closeOutboxRelay();
   await closeDatabase();
 });
-
-async function newTenant(): Promise<string> {
-  const tenantId = uuidv7();
-  await withTenant(tenantId, async (tx) => {
-    await tx.insert(schema.tenants).values({ id: tenantId, tenantId, name: 'Spa relay' });
-  });
-  return tenantId;
-}
 
 /** Writes an outbox event as spa_app in the tenant's transaction (any type, version, payload). */
 async function insertEvent(
@@ -186,7 +179,7 @@ const jobState = async (tenantId: string, id: string) =>
 
 describe('relay: committed jobs reach BullMQ', () => {
   it('adds a committed job to its queue under a deterministic id; it runs once as spa_app', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const { seen, handler } = recordingHandler();
     const processor = jobProcessor(
       'media',
@@ -239,7 +232,7 @@ describe('relay: committed jobs reach BullMQ', () => {
   }, 20_000);
 
   it('enqueues the parsed envelope: ids written in upper case reach BullMQ and the handler lowercased', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const id = uuidv7();
     const messageId = uuidv7();
     const upper = {
@@ -280,7 +273,7 @@ describe('relay: committed jobs reach BullMQ', () => {
   }, 20_000);
 
   it('never relays a job whose transaction rolled back', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     let jobId = '';
     await expect(
       withTenant(tenantId, async (tx) => {
@@ -301,7 +294,7 @@ describe('relay: committed jobs reach BullMQ', () => {
   });
 
   it('a replay between publication and marking keeps one job', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const jobId = await enqueueMedia(tenantId);
     const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
     // Published, then the process "crashed" before marking: the row is still pending.
@@ -322,8 +315,8 @@ describe('relay: committed jobs reach BullMQ', () => {
 
 describe('relay: refused events go to the dead letter (owner 1(a) on #99)', () => {
   it('dead-letters unsupported versions, malformed or foreign jobs and bad types with ids and codes only, and marks them', async () => {
-    const tenantId = await newTenant();
-    const other = await newTenant();
+    const tenantId = await createTestTenant();
+    const other = await createTestTenant();
     const envelope = (id: string, tenant = tenantId) => ({
       tenantId: tenant,
       type: 'media.download',
@@ -399,7 +392,7 @@ describe('relay: refused events go to the dead letter (owner 1(a) on #99)', () =
   });
 
   it('marks nothing when the dead-letter XADD fails', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const id = await insertEvent(tenantId, 'queue.job', { note: SECRET }, { version: 2 });
     const dead = new Redis({
       host: config.redis.host,
@@ -422,7 +415,7 @@ describe('relay: refused events go to the dead letter (owner 1(a) on #99)', () =
   });
 
   it('accepts what the outbox CHECK accepts: long types, tenant ids in any case', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const longType = `a.${'b'.repeat(200)}`;
     const ids = [
       await insertEvent(tenantId, longType, {}),
@@ -448,7 +441,7 @@ describe('relay: refused events go to the dead letter (owner 1(a) on #99)', () =
   }
 
   it('make outbox-replay re-dispatches a dead-lettered event once it is accepted', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const fixed = await enqueueMedia(tenantId);
     const refused = await insertEvent(tenantId, 'queue.job', { note: SECRET }, { version: 2 });
     const gone = uuidv7(); // a dead-letter entry whose row spa_relay cannot see
@@ -510,7 +503,7 @@ describe('relay: refused events go to the dead letter (owner 1(a) on #99)', () =
   });
 
   it('replay reads only the requested entries, however long the stream', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const fixed = await enqueueMedia(tenantId);
     await relayBatch(100, async () => {
       await oldDeadLetter(fixed);
@@ -647,7 +640,7 @@ const sendQueue = (account: string) =>
 
 describe('relay: send jobs (invariant 6)', () => {
   it('runs a manual send before earlier campaign sends, and never retries a send', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const account = uuidv7();
     const name = sendQueueName(account);
     const send = (priority: string) => insertSend(tenantId, account, priority);
@@ -700,8 +693,8 @@ describe('relay: send jobs (invariant 6)', () => {
 
 describe('relay: send account ownership (#102)', () => {
   it('dead-letters a foreign account before opening its queue; an owned one and other jobs pass', async () => {
-    const tenantId = await newTenant();
-    const other = await newTenant();
+    const tenantId = await createTestTenant();
+    const other = await createTestTenant();
     const mine = uuidv7();
     const theirs = uuidv7();
     const unknown = uuidv7();
@@ -762,7 +755,7 @@ describe('relay: send account ownership (#102)', () => {
   });
 
   it('only a literal true routes a send; without a provider every send is refused', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const account = uuidv7();
     const answers: unknown[] = ['true', 1, {}, undefined, null];
     const ids: string[] = [];
@@ -797,8 +790,8 @@ describe('relay: send account ownership (#102)', () => {
   });
 
   it("an ownership error defers only that account's sends; other kinds, accounts and tenants go on", async () => {
-    const tenantId = await newTenant();
-    const other = await newTenant();
+    const tenantId = await createTestTenant();
+    const other = await createTestTenant();
     const failing = [uuidv7(), uuidv7(), uuidv7(), uuidv7()];
     const mine = uuidv7();
     const errors: Record<string, unknown> = {
@@ -868,7 +861,7 @@ describe('relay: send account ownership (#102)', () => {
   });
 
   it('adds nothing when the batch is aborted while the provider answers', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const id = await insertSend(tenantId, uuidv7());
     const batch = new AbortController();
     const owns: RelayAccountOwnership = async () => {
@@ -884,7 +877,7 @@ describe('relay: send account ownership (#102)', () => {
   });
 
   it('many slow checks fit the batch budget: answered pairs publish, the rest wait (no rollback)', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const accounts = Array.from({ length: 12 }, () => uuidv7());
     const ids: string[] = [];
     for (const account of accounts) ids.push(await insertSend(tenantId, account));
@@ -922,7 +915,7 @@ describe('relay: send account ownership (#102)', () => {
   }, 20_000);
 
   it('a check with no answer within the budget, or before an abort, defers and backs off', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const id = await insertSend(tenantId, uuidv7());
     const event = await eventOf(tenantId, id);
     const out = capture();
@@ -960,8 +953,8 @@ describe('relay: send account ownership (#102)', () => {
   }, 20_000);
 
   it("make outbox-replay rechecks ownership: refused again until the account is the tenant's", async () => {
-    const tenantId = await newTenant();
-    const other = await newTenant();
+    const tenantId = await createTestTenant();
+    const other = await createTestTenant();
     const account = uuidv7();
     const id = await insertSend(tenantId, account);
     deadEventIds.push(id);
@@ -1029,7 +1022,7 @@ describe('relay: the loop', () => {
     });
 
   it('treats a batch as full by its claimed count, not its published count', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     await insertEvent(tenantId, 'chat.message_received', {});
     await insertEvent(tenantId, 'chat.message_received', {});
     let calls = 0;
@@ -1047,7 +1040,7 @@ describe('relay: the loop', () => {
   });
 
   it('restarts after stop()', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
     const loop = new OutboxRelayLoop(publisher, createRelayLogger('silent'), { idleMs: 10 });
     loop.start();
@@ -1067,7 +1060,7 @@ describe('relay: the loop', () => {
   });
 
   it('aborts a publish that timed out and waits for it before the next batch', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     await insertEvent(tenantId, 'chat.message_received', {});
     let active = 0;
     let overlap = false;
@@ -1100,7 +1093,7 @@ describe('relay: the loop', () => {
   }, 40_000);
 
   it('resets a connection whose add never settles: stop() stays bounded, the next run delivers', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const jobId = await enqueueMedia(tenantId);
     // A "Redis" that accepts the connection and never answers: BullMQ's add never settles.
     const sockets: Socket[] = [];
@@ -1147,7 +1140,7 @@ describe('relay: the loop', () => {
   }, 30_000);
 
   it('publishes nothing once aborted or closed, and opens no queue after close()', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const jobId = await enqueueMedia(tenantId);
     const event = await eventOf(tenantId, jobId);
     const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
@@ -1161,8 +1154,8 @@ describe('relay: the loop', () => {
 
 describe('relay: other events go to tenant pub/sub', () => {
   it('publishes on t:<tenant>:<type> with the envelope, audit events included, and marks them', async () => {
-    const tenantId = await newTenant();
-    const other = await newTenant();
+    const tenantId = await createTestTenant();
+    const other = await createTestTenant();
     const received: { channel: string; message: Record<string, unknown> }[] = [];
     const onMessage = (_pattern: string, channel: string, message: string) =>
       received.push({ channel, message: JSON.parse(message) as Record<string, unknown> });
@@ -1217,7 +1210,7 @@ describe('relay: other events go to tenant pub/sub', () => {
   });
 
   it('leaves events pending when Redis fails, and the loop backs off without logging payloads', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const first = await insertEvent(tenantId, 'chat.message_received', { note: SECRET });
     const second = await insertEvent(tenantId, 'chat.message_received', { note: SECRET });
     const dead = new Redis({

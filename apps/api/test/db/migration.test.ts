@@ -1,8 +1,9 @@
 // Migrations 0000 (tenants, branches), 0001 (tenant_encryption_keys), 0002 (tenant_index_keys) and
 // 0003 (outbox_events, audit_logs) as seen by spa_app, the role the API runs as, against the Compose
 // Postgres that `make test` migrates first. Only spa_app credentials (DB_*) are used: no superuser or
-// migrator fallback. Fixtures go through withTenant; catalog and bypass probes use the test-only
-// short-lived connections of test/support/db.ts. The isolation suite is test/isolation.
+// migrator fallback. The fixture tenant row is created as spa_platform (test/support/tenant-fixture.ts),
+// everything it owns through withTenant; catalog and bypass probes use the test-only short-lived
+// connections of test/support/db.ts. The isolation suite is test/isolation.
 import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { eq, sql } from 'drizzle-orm';
@@ -15,6 +16,7 @@ import {
   type RelayDatabaseConfig,
 } from '../../src/platform/config/database.js';
 import { onFreshConnection, onRelayConnection, sqlState, type Query } from '../support/db.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 // audit_logs is the partitioned parent; its partitions are covered by test/db/audit-storage.test.ts.
 const TABLES = [
@@ -33,8 +35,8 @@ describe('migrations 0000-0003: tenant tables', () => {
 
   beforeAll(async () => {
     // A populated table, so "missing context" cases cannot pass on a zero-row scan.
+    await createTestTenant('Spa test', tenantId);
     branchId = await withTenant(tenantId, async (tx) => {
-      await tx.insert(schema.tenants).values({ id: tenantId, tenantId, name: 'Spa test' });
       const [branch] = await tx
         .insert(schema.branches)
         .values({ tenantId, name: 'Cơ sở 1' })
@@ -67,8 +69,9 @@ describe('migrations 0000-0003: tenant tables', () => {
 
   afterAll(async () => {
     // spa_app cannot DELETE tenant_encryption_keys (owner decision 20/10 on #39) and tests have no
-    // migrator credentials, so the key row and its tenant stay behind: a random UUID v7 tenant
-    // that RLS hides from every other tenant. No test may assume an empty table.
+    // migrator credentials, so the key row and its tenant stay behind (tenants are never deleted,
+    // test/support/tenant-fixture.ts): a random UUID v7 tenant that RLS hides from every other
+    // tenant. No test may assume an empty table.
     try {
       await withTenant(tenantId, async (tx) => {
         await tx.delete(schema.branches).where(eq(schema.branches.tenantId, tenantId));

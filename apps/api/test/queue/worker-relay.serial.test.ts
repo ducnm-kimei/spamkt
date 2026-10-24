@@ -58,6 +58,7 @@ import {
   type WorkerRegistration,
 } from '../../src/platform/queue/worker.module.js';
 import { createLogger } from '@spamkt/logger';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 const env = { ...process.env, NODE_ENV: 'test', APP_ROLE: 'worker', LOG_LEVEL: 'debug' };
 const config: ApiConfig = loadApiConfig(env);
@@ -102,14 +103,6 @@ afterAll(async () => {
   await closeOutboxRelay();
   await closeDatabase();
 });
-
-async function newTenant(): Promise<string> {
-  const tenantId = uuidv7();
-  await withTenant(tenantId, async (tx) => {
-    await tx.insert(schema.tenants).values({ id: tenantId, tenantId, name: 'Spa relay' });
-  });
-  return tenantId;
-}
 
 const outboxRow = async (tenantId: string, id: string) =>
   (
@@ -245,7 +238,7 @@ const jobState = async (tenantId: string, id: string) =>
 
 describe('worker: committed jobs reach BullMQ and run in withTenant', () => {
   it('relays a committed job to its queue under a deterministic id and runs it once as spa_app', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const out = capture();
     const { seen, registration } = recordingHandler();
     const app = await startWorker([registration], out.destination);
@@ -287,7 +280,7 @@ describe('worker: committed jobs reach BullMQ and run in withTenant', () => {
 
 describe('worker: lifecycle', () => {
   it('on shutdown stops polling, finishes the active job, then closes Redis and both pools', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
     const { seen, registration } = recordingHandler(gate);
@@ -321,7 +314,7 @@ describe('worker: lifecycle', () => {
   }, 20_000);
 
   it('a send queue runs one job at a time across two worker processes (global concurrency 1)', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const { account, queue } = sendQueueOf(tenantId);
     let active = 0;
     let maxActive = 0;
@@ -365,8 +358,8 @@ describe('worker: lifecycle', () => {
   }, 30_000);
 
   it('the send processor still refuses a foreign account a too-trusting relay let through (#97)', async () => {
-    const tenantId = await newTenant();
-    const other = await newTenant();
+    const tenantId = await createTestTenant();
+    const other = await createTestTenant();
     const { account, queue } = sendQueueOf(tenantId);
     const { jobId } = await withTenant(tenantId, (tx) => enqueueSend(tenantId, account, tx));
     owners.set(account, other); // the account moved (or the relay's provider is wrong)
@@ -395,7 +388,7 @@ describe('worker: lifecycle', () => {
   }, 20_000);
 
   it('warns once, before the first batch, whenever the relay runs without an ownership provider', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const noop: JobHandler = { handle: async () => undefined };
     const warned = (out: ReturnType<typeof capture>) =>
       out.lines.filter((l) => l.msg === 'worker.ownership_missing');
@@ -421,7 +414,7 @@ describe('worker: lifecycle', () => {
   }, 20_000);
 
   it('a registration that throws at startup closes everything started so far and exits 1', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const { account, queue } = sendQueueOf(tenantId);
     const noop: JobHandler = { handle: async () => undefined };
     // The second registration is a send queue without its AccountOwnership hook: jobProcessor
