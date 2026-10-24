@@ -292,6 +292,19 @@ describe('migrations 0000-0003: tenant tables', () => {
           col: `user_branch_roles.${c}`,
           privileges: 'UPDATE',
         })),
+        // Session activity, idle expiry, revocation; refresh token used marker (S1-06a, 0017).
+        ...[
+          'idle_expires_at',
+          'last_ip',
+          'last_seen_at',
+          'revoke_reason',
+          'revoked_at',
+          'updated_at',
+        ].map((c) => ({ col: `user_sessions.${c}`, privileges: 'UPDATE' })),
+        ...['updated_at', 'used_at'].map((c) => ({
+          col: `refresh_tokens.${c}`,
+          privileges: 'UPDATE',
+        })),
         // Role name / version and grant scope (S1-05b, 0015): never keys or provenance.
         ...['name', 'updated_at', 'version'].map((c) => ({
           col: `roles.${c}`,

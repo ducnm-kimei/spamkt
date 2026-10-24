@@ -116,6 +116,27 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT', 'DELETE'],
       columns: { UPDATE: ['role_id', 'updated_at'] },
     },
+    // Login sessions (S1-06a, migration 0017): activity, idle expiry and revocation only (final
+    // once set, trigger); never the user, the absolute expiry, the device label or the OTP marker.
+    // DELETE takes the session's refresh tokens with it (cascade).
+    'public.user_sessions': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: {
+        UPDATE: [
+          'idle_expires_at',
+          'last_ip',
+          'last_seen_at',
+          'revoke_reason',
+          'revoked_at',
+          'updated_at',
+        ],
+      },
+    },
+    // Refresh-token digests (S1-06a, migration 0017): mark used (final, trigger), delete expired.
+    'public.refresh_tokens': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['updated_at', 'used_at'] },
+    },
     'public.tenant_encryption_keys': {
       table: ['SELECT', 'INSERT'],
       columns: { UPDATE: rewrap('wrapped_dek_enc') },
@@ -159,7 +180,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // (S1-16). UPDATE of name, status (suspension) and updated_at, still under the tenant policy
   // (S1-04b, migration 0011). Nothing on branches, keys, audit or outbox, nor on users,
   // user_credentials, roles, role_permissions or user_branch_roles (S1-05a-c, erd.md §2: written at tenant creation
-  // only through provision_tenant, S1-16).
+  // only through provision_tenant, S1-16), nor on user_sessions or refresh_tokens (S1-06a).
   [PLATFORM_ROLE]: {
     'public.tenants': { table: ['INSERT'], columns: { UPDATE: ['name', 'status', 'updated_at'] } },
     'public.tenant_domains': { table: ['SELECT', 'INSERT', 'DELETE'] },

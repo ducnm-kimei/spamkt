@@ -765,3 +765,114 @@ export const userBranchRoles = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// Why a session was revoked (erd.md §4; US-TEN-03, 05-07; tenant suspension, S1-16).
+export const SESSION_REVOKE_REASONS = [
+  'self',
+  'manager',
+  'user_disabled',
+  'password_changed',
+  'refresh_reuse',
+  'tenant_suspended',
+] as const;
+// device_label is derived from the User-Agent ("iPhone · Safari"), never the raw header.
+export const SESSION_DEVICE_LABEL_MAX = 80;
+// Tokens are stored as the SHA-256 digest of a random value, never the value itself.
+export const TOKEN_HASH_BYTES = 32;
+
+// A staff login session on one device (S1-06a, erd.md §4; US-TEN-03, 06, 07; CLAUDE.md invariants 1
+// and 7). Sliding idle expiry (idle_expires_at, 30 days) within an absolute one (expires_at, 90
+// days). A session is effective only while revoked_at IS NULL and both expiries lie in the future;
+// now() cannot appear in an index predicate, so the partial index covers the unrevoked part and
+// the caller adds `idle_expires_at > now() AND expires_at > now()`. A revocation is final: a
+// trigger (migration 0017) refuses clearing or changing revoked_at / revoke_reason once set, for
+// every role. last_ip and device_label are personal data: never log them.
+// Writes by column (migration 0017): spa_app SELECTs, INSERTs and DELETEs (its refresh tokens
+// follow by cascade), UPDATEs activity (last_seen_at, last_ip), idle expiry and revocation only;
+// never id, tenant_id, user_id, expires_at, device_label, otp_verified_at (set at issue) or
+// created_at.
+export const userSessions = pgTable(
+  'user_sessions',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    idleExpiresAt: timestamp('idle_expires_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    revokeReason: text('revoke_reason', { enum: SESSION_REVOKE_REASONS }),
+    deviceLabel: text('device_label'),
+    lastIp: inet('last_ip'),
+    otpVerifiedAt: timestamp('otp_verified_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('user_sessions_tenant_id_id_key').on(t.tenantId, t.id),
+    check(
+      'user_sessions_revoke_reason',
+      sql`${t.revokeReason} IN (${inList(SESSION_REVOKE_REASONS)})`,
+    ),
+    check(
+      'user_sessions_revoked_with_reason',
+      sql`(${t.revokedAt} IS NULL) = (${t.revokeReason} IS NULL)`,
+    ),
+    check('user_sessions_idle_within_absolute', sql`${t.idleExpiresAt} <= ${t.expiresAt}`),
+    check(
+      'user_sessions_device_label_length',
+      sql`char_length(${t.deviceLabel}) BETWEEN 1 AND ${sql.raw(String(SESSION_DEVICE_LABEL_MAX))}`,
+    ),
+    // "Active sessions of a user" (US-TEN-06/07, revoke all on disable or password change); it also
+    // serves the user foreign key for unrevoked rows (users are never deleted: no DELETE grant).
+    index('user_sessions_active_idx')
+      .on(t.tenantId, t.userId)
+      .where(sql`${t.revokedAt} IS NULL`),
+    foreignKey({
+      name: 'user_sessions_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// One refresh token of a session (S1-06a, erd.md §4; US-TEN-03; CLAUDE.md invariant 7). Only its
+// SHA-256 digest is stored (32 bytes), unique per tenant (tenant-leading, resolving the ERD's
+// shorthand UNIQUE): the refresh endpoint knows the tenant from the Host before the lookup. used_at
+// marks a rotated token; presenting it again revokes the whole session (S1-07), so once set it
+// cannot be cleared or changed (trigger, migration 0017). Deleted with its own session (ON DELETE
+// CASCADE on the tenant-leading key); the cleanup job (S1-06d) deletes rows expired more than seven
+// days ago. Never log token_hash.
+// Writes by column (migration 0017): spa_app SELECTs, INSERTs and DELETEs, UPDATEs used_at and
+// updated_at only.
+export const refreshTokens = pgTable(
+  'refresh_tokens',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    sessionId: uuid('session_id').notNull(),
+    tokenHash: bytea('token_hash').notNull(),
+    issuedAt: timestamp('issued_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('refresh_tokens_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('refresh_tokens_tenant_id_token_hash_key').on(t.tenantId, t.tokenHash),
+    check(
+      'refresh_tokens_token_hash_sha256',
+      sql`octet_length(${t.tokenHash}) = ${sql.raw(String(TOKEN_HASH_BYTES))}`,
+    ),
+    check('refresh_tokens_expires_after_issue', sql`${t.expiresAt} > ${t.issuedAt}`),
+    // The cascade from user_sessions and a session's token list; expiry for the cleanup job.
+    index('refresh_tokens_session_idx').on(t.tenantId, t.sessionId),
+    index('refresh_tokens_expires_idx').on(t.tenantId, t.expiresAt),
+    foreignKey({
+      name: 'refresh_tokens_session_fk',
+      columns: [t.tenantId, t.sessionId],
+      foreignColumns: [userSessions.tenantId, userSessions.id],
+    }).onDelete('cascade'),
+    tenantIsolation(),
+  ],
+).enableRLS();

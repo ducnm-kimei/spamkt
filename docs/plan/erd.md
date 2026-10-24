@@ -52,7 +52,9 @@ erDiagram
 | `roles` | tenant (RLS, S1-05b, migration 0015) | SELECT, INSERT, DELETE; UPDATE chỉ `name`, `version`, `updated_at` | **không** | trigger bảo vệ role `owner` |
 | `role_permissions` | tenant (RLS, S1-05b, migration 0015) | SELECT, INSERT, DELETE; UPDATE chỉ `scope`, `updated_at` | **không** | trigger: grant của `owner` bất biến, `channel.connect` chỉ trên `owner` |
 | `user_branch_roles` | tenant (RLS, S1-05c, migration 0016) | SELECT, INSERT, DELETE; UPDATE chỉ `role_id`, `updated_at` (chuyển cơ sở = xóa + thêm) | **không** | trigger: role `owner` chỉ gán toàn chuỗi |
-| `user_credential_tokens`, `user_sessions`, `refresh_tokens`, `otp_challenges` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
+| `user_sessions` | tenant (RLS, S1-06a, migration 0017) | SELECT, INSERT, DELETE; UPDATE chỉ `last_seen_at`, `idle_expires_at`, `last_ip`, `revoked_at`, `revoke_reason`, `updated_at` | **không** | trigger: thu hồi là vĩnh viễn |
+| `refresh_tokens` | tenant (RLS, S1-06a, migration 0017) | SELECT, INSERT, DELETE; UPDATE chỉ `used_at`, `updated_at` | **không** | trigger: `used_at` đặt rồi không đổi |
+| `user_credential_tokens`, `otp_challenges` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
 | `platform_admins`, `platform_sessions`, `platform_refresh_tokens` | toàn hệ thống | **không** | CRUD | không có `tenant_id` |
 | `platform_audit_logs` | toàn hệ thống, append-only | **không** | INSERT, SELECT | |
 | `audit_logs`, `outbox_events` | tenant (S0) | như S0 | không; bản ghi `platform` ghi qua `provision_tenant`/hàm tương tự hoặc set_config theo tenant đích (Q-14, Q-17) | thêm `actor_kind = 'platform'` |
@@ -138,11 +140,11 @@ CHECK thêm (S1-05a): `full_name` không rỗng, `phone_e164` đúng E.164, `ema
 
 ### `user_sessions`
 
-`id`, `tenant_id`, `user_id`, `created_at`, `last_seen_at`, `idle_expires_at` (trượt 30 ngày), `expires_at` (tuyệt đối 90 ngày), `revoked_at`, `revoke_reason` (`self` \| `manager` \| `user_disabled` \| `password_changed` \| `refresh_reuse` \| `tenant_suspended`), `device_label text` (rút từ User-Agent, ≤ 80 ký tự), `last_ip inet`, `otp_verified_at`. Index `(tenant_id, user_id) WHERE revoked_at IS NULL`. Access JWT mang `sid`; phiên bị thu hồi được đẩy vào Redis (`revoked:<tenant>:<sid>`, sống bằng hạn access token) để chặn ngay.
+`id`, `tenant_id`, `user_id`, `created_at`, `last_seen_at`, `idle_expires_at` (trượt 30 ngày), `expires_at` (tuyệt đối 90 ngày), `revoked_at`, `revoke_reason` (`self` \| `manager` \| `user_disabled` \| `password_changed` \| `refresh_reuse` \| `tenant_suspended`), `device_label text` (rút từ User-Agent, ≤ 80 ký tự), `last_ip inet`, `otp_verified_at`. Index `(tenant_id, user_id) WHERE revoked_at IS NULL`. Phiên còn hiệu lực = `revoked_at IS NULL AND idle_expires_at > now() AND expires_at > now()` (không đặt `now()` trong điều kiện index). S1-06a (migration 0017): `UNIQUE (tenant_id, id)`, FK `(tenant_id, user_id)` → `users` (không cascade); CHECK `revoke_reason` thuộc danh sách trên, `revoked_at` có giá trị đúng khi có `revoke_reason`, `idle_expires_at <= expires_at`, `device_label` 1–80 ký tự; thu hồi là vĩnh viễn (trigger `keep_once_set`, lỗi 42501, áp cả chủ bảng). Xóa phiên kéo theo refresh token của phiên đó. Access JWT mang `sid`; phiên bị thu hồi được đẩy vào Redis (`revoked:<tenant>:<sid>`, sống bằng hạn access token) để chặn ngay.
 
 ### `refresh_tokens`
 
-`id`, `tenant_id`, `session_id` (FK → `user_sessions` ON DELETE CASCADE), `token_hash bytea UNIQUE`, `issued_at`, `expires_at`, `used_at`. Dùng lại token có `used_at` → thu hồi cả phiên. Job dọn dòng hết hạn > 7 ngày.
+`id`, `tenant_id`, `session_id` (FK → `user_sessions` ON DELETE CASCADE), `token_hash bytea UNIQUE`, `issued_at`, `expires_at`, `used_at`. Dùng lại token có `used_at` → thu hồi cả phiên. Job dọn dòng hết hạn > 7 ngày. S1-06a (migration 0017): FK `(tenant_id, session_id)` → `user_sessions` `ON DELETE CASCADE`; `token_hash` là SHA-256 (CHECK 32 byte), unique **theo tenant** `UNIQUE (tenant_id, token_hash)` (tra cứu luôn trong `withTenant`, tenant lấy từ Host); CHECK `expires_at > issued_at`; index `(tenant_id, session_id)`, `(tenant_id, expires_at)`; `used_at` đặt rồi không xóa/đổi được (trigger `keep_once_set`, 42501), để lần dùng lại luôn bị phát hiện.
 
 ### `otp_challenges`
 
