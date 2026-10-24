@@ -48,11 +48,19 @@
 // CIDR range. Then X-Forwarded-Proto from such an address gives req.protocol (Caddy terminating TLS:
 // the same-origin check compares the browser's https Origin with it). `true`, hop counts and /0
 // ranges are refused: they would trust a client's own X-Forwarded-* header.
+// PLATFORM_HOST (Super Admin surface, S1-03; dev/test default admin.spa.localhost) and
+// TENANT_ROOT_DOMAIN (parent of the tenants' <slug> subdomains; dev/test default spa.localhost):
+// required in production, where the owner chose admin.spa-co.shop and spa-co.shop (Q-03), never
+// hardcoded. Each must already be a canonical hostname (schema.isCanonicalHostname, the form
+// normalizeHost gives a Host header and tenant_domains stores): lower-case, no scheme, port, path or
+// trailing dot, no IP literal. They must differ. Custom tenant domains (tenant_domains) need not lie
+// under TENANT_ROOT_DOMAIN.
 import { X509Certificate } from 'node:crypto';
 import { isIP } from 'node:net';
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
 import { LOG_LEVELS, type LogConfigReason, type LogLevel } from '@spamkt/logger';
 import { tenantIdSchema } from '@spamkt/shared';
+import { isCanonicalHostname } from '../../db/schema/index.js';
 import { type ApiCryptoConfig, parseCryptoConfig, readBoundedFile } from './crypto.js';
 import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
 import { z } from 'zod';
@@ -132,6 +140,10 @@ export interface ApiConfig {
   readonly push?: ApiPushConfig;
   /** Addresses of trusted reverse proxies (Express 'trust proxy'); absent: none is trusted. */
   readonly trustProxy?: readonly string[];
+  /** Canonical hostname of the Super Admin surface (PLATFORM_HOST): no tenant lives there. */
+  readonly platformHost: string;
+  /** Canonical parent domain of the tenants' subdomains (TENANT_ROOT_DOMAIN). */
+  readonly tenantRootDomain: string;
 }
 
 /** Express' named ranges ('trust proxy' accepts them by name). */
@@ -171,7 +183,15 @@ const DEFAULTS: Env = {
   REDIS_TLS: 'false',
 };
 /** Where the dependencies live in the dev stack: only for an explicit NODE_ENV=development or test. */
-const DEV_DEFAULTS: Env = { DB_HOST: 'postgres', DB_NAME: 'spamkt', REDIS_HOST: 'redis' };
+const DEV_DEFAULTS: Env = {
+  DB_HOST: 'postgres',
+  DB_NAME: 'spamkt',
+  REDIS_HOST: 'redis',
+  PLATFORM_HOST: 'admin.spa.localhost',
+  TENANT_ROOT_DOMAIN: 'spa.localhost',
+};
+/** A hostname setting: already canonical once trimmed (no normalization hides a typo). */
+export const hostnameSchema = z.string().trim().refine(isCanonicalHostname);
 // Field rules only: the cross-field rules are checked by hand in parseApiConfig, because zod skips
 // object refinements once a field has failed (one error must still list every bad variable).
 const redisSchema = z.object({
@@ -337,6 +357,7 @@ function parseApiConfig(env: Env): ApiConfig {
   const tenancy = parseTenancy(effective, missing, invalid);
   const trustProxy = trustProxySchema.optional().safeParse(effective.TRUST_PROXY);
   if (!trustProxy.success) invalid.push('TRUST_PROXY');
+  const hosts = parseHosts(effective, missing, invalid);
   if (
     knownNodeEnv === undefined ||
     database === undefined ||
@@ -347,7 +368,8 @@ function parseApiConfig(env: Env): ApiConfig {
     !relayValid ||
     redis.value === undefined ||
     tenancy === undefined ||
-    !trustProxy.success
+    !trustProxy.success ||
+    hosts === undefined
   ) {
     throw new ConfigError(missing, invalid, {
       ...(keyConfig.ok ? {} : keyConfig.reasons),
@@ -364,6 +386,7 @@ function parseApiConfig(env: Env): ApiConfig {
     crypto: keyConfig.value,
     redis: redis.value,
     tenancy,
+    ...hosts,
     ...(push === undefined ? {} : { push }),
     ...(trustProxy.data === undefined ? {} : { trustProxy: Object.freeze(trustProxy.data) }),
   });
@@ -389,6 +412,29 @@ export function withPlatformDatabase(config: ApiConfig, env: Env = processEnv())
       error.variables.filter((name) => !unset(name)),
     );
   }
+}
+
+/** PLATFORM_HOST and TENANT_ROOT_DOMAIN; undefined after recording the bad names. Equal values
+ * are refused (PLATFORM_HOST named): the platform surface must never be the tenants' root. */
+function parseHosts(
+  env: Env,
+  missing: string[],
+  invalid: string[],
+): { platformHost: string; tenantRootDomain: string } | undefined {
+  const platform = hostnameSchema.safeParse(env.PLATFORM_HOST);
+  const root = hostnameSchema.safeParse(env.TENANT_ROOT_DOMAIN);
+  for (const [name, parsed] of [
+    ['PLATFORM_HOST', platform],
+    ['TENANT_ROOT_DOMAIN', root],
+  ] as const) {
+    if (!parsed.success) (env[name] === undefined ? missing : invalid).push(name);
+  }
+  if (!platform.success || !root.success) return undefined;
+  if (platform.data === root.data) {
+    invalid.push('PLATFORM_HOST');
+    return undefined;
+  }
+  return { platformHost: platform.data, tenantRootDomain: root.data };
 }
 
 /** DEPLOYMENT_MODE and SINGLE_TENANT_ID (lower-cased); undefined after recording the bad names.

@@ -52,6 +52,8 @@ const production: Env = {
   CRYPTO_MASTER_KEY_FILE: file('production-key', `${KEY}\n`),
   CRYPTO_MASTER_KEY_VERSION: '1',
   REDIS_HOST: 'redis.internal',
+  PLATFORM_HOST: 'admin.spa-co.shop',
+  TENANT_ROOT_DOMAIN: 'spa-co.shop',
 };
 /** Development with an inline key, which only development/test accept. */
 const development: Env = {
@@ -96,6 +98,8 @@ describe('loadApiConfig', () => {
       'CRYPTO_MASTER_KEY_VERSION',
       'CRYPTO_MASTER_KEY_FILE',
       'REDIS_HOST',
+      'PLATFORM_HOST',
+      'TENANT_ROOT_DOMAIN',
     ]);
     expect(loadApiConfig({ ...production, ...env }).nodeEnv).toBe('production');
   });
@@ -122,7 +126,7 @@ describe('loadApiConfig', () => {
     });
   });
 
-  it('starts in production with only the DB location and password, key and Redis host', () => {
+  it('starts in production with only the DB location and password, key, Redis host and hosts', () => {
     const env = {
       NODE_ENV: 'production',
       DB_HOST: 'db',
@@ -131,6 +135,8 @@ describe('loadApiConfig', () => {
       CRYPTO_MASTER_KEY_FILE: production.CRYPTO_MASTER_KEY_FILE,
       CRYPTO_MASTER_KEY_VERSION: '1',
       REDIS_HOST: 'cache',
+      PLATFORM_HOST: 'admin.spa-co.shop',
+      TENANT_ROOT_DOMAIN: 'spa-co.shop',
     };
     expect(shape(loadApiConfig(env)).database).toEqual({
       host: 'db',
@@ -150,6 +156,8 @@ describe('loadApiConfig', () => {
       'CRYPTO_MASTER_KEY_VERSION',
       'CRYPTO_MASTER_KEY_FILE',
       'REDIS_HOST',
+      'PLATFORM_HOST',
+      'TENANT_ROOT_DOMAIN',
     ]);
     expect(error.message).toMatch(/missing .*DB_PASSWORD/);
   });
@@ -172,6 +180,8 @@ describe('loadApiConfig', () => {
         'CRYPTO_MASTER_KEY_VERSION',
         'CRYPTO_MASTER_KEY_FILE',
         'REDIS_HOST',
+        'PLATFORM_HOST',
+        'TENANT_ROOT_DOMAIN',
       ],
       invalid: ['NODE_ENV', 'DB_PORT', 'LOG_LEVEL'],
     });
@@ -900,5 +910,94 @@ describe('TRUST_PROXY', () => {
     const error = configError({ ...dev, TRUST_PROXY: value });
     expect(error.invalid).toEqual(['TRUST_PROXY']);
     expect(error.message).not.toContain(value);
+  });
+});
+
+describe('PLATFORM_HOST and TENANT_ROOT_DOMAIN (S1-03h)', () => {
+  const dev = { NODE_ENV: 'development', DB_PASSWORD: SECRET };
+  const hosts = ({ platformHost, tenantRootDomain }: ApiConfig) => ({
+    platformHost,
+    tenantRootDomain,
+  });
+
+  it.each(['development', 'test'])('defaults to the dev hosts for NODE_ENV=%s', (nodeEnv) => {
+    expect(hosts(loadApiConfig({ ...dev, NODE_ENV: nodeEnv, PLATFORM_HOST: '' }))).toEqual({
+      platformHost: 'admin.spa.localhost',
+      tenantRootDomain: 'spa.localhost',
+    });
+  });
+
+  it('accepts the owner-selected production domains, explicitly set', () => {
+    expect(hosts(loadApiConfig(production))).toEqual({
+      platformHost: 'admin.spa-co.shop',
+      tenantRootDomain: 'spa-co.shop',
+    });
+    expect(hosts(loadApiConfig({ ...production, PLATFORM_HOST: ' ops.example.vn ' }))).toEqual({
+      platformHost: 'ops.example.vn',
+      tenantRootDomain: 'spa-co.shop',
+    });
+  });
+
+  it('requires both in production, with no default', () => {
+    const error = configError({ ...production, PLATFORM_HOST: undefined, TENANT_ROOT_DOMAIN: '' });
+    expect({ missing: error.missing, invalid: error.invalid }).toEqual({
+      missing: ['PLATFORM_HOST', 'TENANT_ROOT_DOMAIN'],
+      invalid: [],
+    });
+  });
+
+  it.each([
+    'https://admin.spa-co.shop',
+    'admin.spa-co.shop:443',
+    'admin.spa-co.shop/platform',
+    'Admin.Spa-Co.Shop',
+    'admin.spa-co.shop.',
+    'admin..spa-co.shop',
+    '-admin.spa-co.shop',
+    'admin_spa.shop',
+    'user@admin.spa-co.shop',
+    'localhost',
+    '127.0.0.1',
+    '[::1]',
+    '*.spa-co.shop',
+    'quản-trị.spa-co.shop',
+    `${'a'.repeat(64)}.spa-co.shop`,
+  ])('refuses %s for either variable, naming the variable only', (value) => {
+    for (const name of ['PLATFORM_HOST', 'TENANT_ROOT_DOMAIN']) {
+      const error = configError({ ...production, [name]: value });
+      expect({ missing: error.missing, invalid: error.invalid }).toEqual({
+        missing: [],
+        invalid: [name],
+      });
+      expect(error.message).not.toContain(value);
+    }
+  });
+
+  it('refuses the platform host as the tenants root domain', () => {
+    const same = { ...production, PLATFORM_HOST: 'spa-co.shop' };
+    expect(configError(same).invalid).toEqual(['PLATFORM_HOST']);
+    expect(configError({ ...dev, TENANT_ROOT_DOMAIN: 'admin.spa.localhost' }).invalid).toEqual([
+      'PLATFORM_HOST',
+    ]);
+  });
+
+  it('lists bad hosts together with the other bad variables', () => {
+    const error = configError({ ...production, DB_PORT: 'x', PLATFORM_HOST: 'a b' });
+    expect({ missing: error.missing, invalid: error.invalid }).toEqual({
+      missing: [],
+      invalid: ['DB_PORT', 'PLATFORM_HOST'],
+    });
+  });
+
+  it('keeps both in the frozen module value', async () => {
+    const app = await NestFactory.createApplicationContext(
+      ApiConfigModule.forRoot(loadApiConfig(production)),
+      { logger: false },
+    );
+    try {
+      expect(hosts(app.get<ApiConfig>(API_CONFIG))).toEqual(hosts(loadApiConfig(production)));
+    } finally {
+      await app.close();
+    }
   });
 });
