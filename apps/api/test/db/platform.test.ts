@@ -1,6 +1,7 @@
 // withPlatform / withPlatformTenant (S1-03c, CLAUDE.md invariant 1 exception 3) against the Compose
 // Postgres as spa_platform, whose grants are migration 0008's: INSERT on tenants (under the ordinary
-// tenant policy), SELECT/INSERT/DELETE on tenant_domains, nothing else. spa_platform cannot DELETE
+// tenant policy), SELECT/INSERT/DELETE on tenant_domains; plus UPDATE (name, status, updated_at) on
+// tenants since 0011 (S1-04b). Nothing else. spa_platform cannot DELETE
 // tenants, so the tenants created here stay behind: fresh UUID v7 ids that RLS hides from every
 // other tenant. Reads of tenants as spa_platform are refused by the ACL (no SELECT grant), so what
 // was written is checked through withTenant (spa_app).
@@ -29,13 +30,14 @@ import {
   type Tx,
 } from '../../src/platform/db/index.js';
 import { sqlState } from '../support/db.js';
+import { freshSlug } from '../support/tenant-fixture.js';
 
 const SECRET = 'platform-test-secret';
 const ENV = { DB_PLATFORM_USER: 'spa_platform', DB_PLATFORM_PASSWORD: SECRET };
 const AT = { host: 'postgres', port: 5432, database: 'spamkt' };
 
 const insertTenant = (tx: Tx, id: string, tenantId = id) =>
-  tx.insert(tenants).values({ id, tenantId, name: 'Spa platform' });
+  tx.insert(tenants).values({ id, tenantId, name: 'Spa platform', slug: freshSlug() });
 const tenantSetting = async (tx: Tx) =>
   ((await tx.execute(sql`SELECT current_setting('app.tenant_id', true) AS t`)).rows[0]?.t ??
     null) as string | null;
@@ -211,12 +213,13 @@ describe('withPlatformTenant', () => {
     const b = uuidv7();
     expect(await sqlState(withPlatformTenant(a, (tx) => insertTenant(tx, b)))).toBe('42501');
     expect(await sqlState(withPlatformTenant(a, (tx) => insertTenant(tx, a, b)))).toBe('42501');
-    // No SELECT or UPDATE grant: B cannot be read or changed (the ACL, not RLS, refuses).
+    // No SELECT grant: nothing can be read (the ACL, not RLS, refuses). UPDATE (name, status,
+    // updated_at, S1-04b) reaches tenant A's rows only: test/isolation/tenant-metadata.test.ts.
     expect(
       await sqlState(withPlatformTenant(a, (tx) => tx.execute(sql`SELECT 1 FROM tenants`))),
     ).toBe('42501');
     expect(
-      await sqlState(withPlatformTenant(a, (tx) => tx.execute(sql`UPDATE tenants SET name = 'x'`))),
+      await sqlState(withPlatformTenant(a, (tx) => tx.execute(sql`UPDATE tenants SET slug = 'x'`))),
     ).toBe('42501');
     await withPlatformTenant(a, (tx) => insertTenant(tx, a));
     expect(await seenBy(a)).toEqual([{ id: a }]);

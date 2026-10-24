@@ -58,7 +58,7 @@ BEGIN
 
 	-- 2. Append-only for the owner.
 	PERFORM set_config('app.tenant_id', tenant::text, true);
-	INSERT INTO tenants (id, tenant_id, name) VALUES (tenant, tenant, 'Owner suite');
+	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (tenant, tenant, 'Owner suite', 's-' || replace(tenant::text, '-', ''));
 	INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
 		VALUES (event, tenant, 'role.updated', 1, '{}');
 	INSERT INTO audit_logs (id, tenant_id, outbox_event_id, actor_kind, action, object_type)

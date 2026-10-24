@@ -56,9 +56,9 @@ BEGIN
 	END LOOP;
 
 	PERFORM set_config('app.tenant_id', tenant_a::text, true);
-	INSERT INTO tenants (id, tenant_id, name) VALUES (tenant_a, tenant_a, 'S104a A');
+	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (tenant_a, tenant_a, 'S104a A', 's-' || replace(tenant_a::text, '-', ''));
 	PERFORM set_config('app.tenant_id', tenant_b::text, true);
-	INSERT INTO tenants (id, tenant_id, name) VALUES (tenant_b, tenant_b, 'S104a B');
+	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (tenant_b, tenant_b, 'S104a B', 's-' || replace(tenant_b::text, '-', ''));
 
 	-- 2. branches.
 	PERFORM set_config('app.tenant_id', tenant_a::text, true);

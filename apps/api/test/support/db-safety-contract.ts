@@ -61,7 +61,12 @@ const rewrap = (wrapped: string) => ['master_key_kcv', 'master_key_version', 'up
 export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   [APP_ROLE]: {
     // No INSERT or DELETE (S1-03g, migration 0009): tenants are created as spa_platform only.
-    'public.tenants': { table: ['SELECT', 'UPDATE'] },
+    // UPDATE of the profile/configuration columns only (S1-04b, migration 0011): never slug,
+    // status, id, tenant_id or created_at.
+    'public.tenants': {
+      table: ['SELECT'],
+      columns: { UPDATE: ['name', 'settings', 'updated_at'] },
+    },
     'public.branches': { table: CRUD },
     'public.tenant_encryption_keys': {
       table: ['SELECT', 'INSERT'],
@@ -103,9 +108,10 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   },
   // Tenant bootstrap only (S1-03b, migration 0008): INSERT under the ordinary tenant policy (no
   // SELECT, so no RETURNING), and the routing directory. Temporary INSERT until provision_tenant
-  // (S1-16). Nothing on branches, keys, audit or outbox.
+  // (S1-16). UPDATE of name, status (suspension) and updated_at, still under the tenant policy
+  // (S1-04b, migration 0011). Nothing on branches, keys, audit or outbox.
   [PLATFORM_ROLE]: {
-    'public.tenants': { table: ['INSERT'] },
+    'public.tenants': { table: ['INSERT'], columns: { UPDATE: ['name', 'status', 'updated_at'] } },
     'public.tenant_domains': { table: ['SELECT', 'INSERT', 'DELETE'] },
   },
 };

@@ -98,7 +98,7 @@ BEGIN
 		RAISE EXCEPTION 'audit-partitions suite must run as spa_migrator, not %', current_user;
 	END IF;
 	PERFORM set_config('app.tenant_id', tenant::text, true);
-	INSERT INTO tenants (id, tenant_id, name) VALUES (tenant, tenant, 'Partition suite');
+	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (tenant, tenant, 'Partition suite', 's-' || replace(tenant::text, '-', ''));
 
 	-- 1. Rollover from a simulated "now" in November 2099, with a caller lock_timeout of 11s.
 	PERFORM set_config('lock_timeout', '11s', true);

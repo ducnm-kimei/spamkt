@@ -78,6 +78,13 @@
       "when": 1792807804983,
       "tag": "0010_branch_domain_metadata",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1792809959735,
+      "tag": "0011_tenant_metadata",
+      "breakpoints": true
     }
   ]
 }

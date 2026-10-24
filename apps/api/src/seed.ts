@@ -30,6 +30,8 @@ export const DEV_DATABASE_ENVIRONMENT = 'development';
 export interface SeedFixture {
   readonly tenantId: string;
   readonly name: string;
+  /** The tenant's slug (globally unique, tenants_slug_format), set when the row is created. */
+  readonly slug: string;
   readonly branches: readonly { readonly id: string; readonly name: string }[];
 }
 
@@ -41,6 +43,7 @@ export interface SeedFixture {
 export const DEMO_FIXTURE: SeedFixture = Object.freeze({
   tenantId: '0199f000-0000-7000-8000-00000000d001',
   name: 'Spa Demo',
+  slug: 'demo',
   branches: Object.freeze([
     Object.freeze({ id: '0199f000-0000-7000-8000-00000000d101', name: 'Spa Demo - Cơ sở 1' }),
     Object.freeze({ id: '0199f000-0000-7000-8000-00000000d102', name: 'Spa Demo - Cơ sở 2' }),
