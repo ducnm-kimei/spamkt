@@ -10,7 +10,7 @@ import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7, version as uuidVersion } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
-import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
 import {
   loadAppDatabaseConfig,
   type RelayDatabaseConfig,
@@ -141,7 +141,8 @@ describe('migrations 0000-0003: tenant tables', () => {
   // outbox_events and audit_logs: SELECT, plus INSERT per column (below; append-only audit, S0-07a).
   const CRUD = { SELECT: true, INSERT: true, UPDATE: true, DELETE: true };
   const EXPECTED_PRIVILEGES: Record<(typeof TABLES)[number], Record<string, boolean>> = {
-    tenants: CRUD,
+    // No INSERT or DELETE since 0009 (S1-03g): spa_platform creates tenants, nobody deletes them.
+    tenants: { SELECT: true, INSERT: false, UPDATE: true, DELETE: false },
     branches: CRUD,
     tenant_encryption_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
     tenant_index_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
@@ -149,7 +150,7 @@ describe('migrations 0000-0003: tenant tables', () => {
     audit_logs: { SELECT: true, INSERT: false, UPDATE: false, DELETE: false },
   };
   const EXPECTED_ACL: Record<(typeof TABLES)[number], string> = {
-    tenants: 'DELETE,INSERT,SELECT,UPDATE',
+    tenants: 'SELECT,UPDATE',
     branches: 'DELETE,INSERT,SELECT,UPDATE',
     tenant_encryption_keys: 'INSERT,SELECT',
     tenant_index_keys: 'INSERT,SELECT',
@@ -518,12 +519,18 @@ describe('migrations 0000-0003: tenant tables', () => {
     );
   });
 
-  it('rejects a tenant whose tenant_id differs from its id (CHECK)', async () => {
+  it('rejects a tenant whose tenant_id differs from its id (CHECK), as the role that inserts', async () => {
+    // spa_app holds no INSERT on tenants (0009), so the CHECK is reached as spa_platform, the only
+    // role that creates tenants; spa_app is refused by the ACL first, even in a valid context.
     const other = uuidv7();
-    const insert = withTenant(tenantId, (tx) =>
+    const insert = withPlatformTenant(tenantId, (tx) =>
       tx.insert(schema.tenants).values({ id: other, tenantId, name: 'x' }),
     );
     expect(await sqlState(insert)).toBe('23514');
+    const asApp = withTenant(other, (tx) =>
+      tx.insert(schema.tenants).values({ id: other, tenantId: other, name: 'x' }),
+    );
+    expect(await sqlState(asApp)).toBe('42501');
   });
 
   it('rejects a branch of a tenant that does not exist (composite FK)', async () => {

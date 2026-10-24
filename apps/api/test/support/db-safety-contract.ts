@@ -60,7 +60,8 @@ const rewrap = (wrapped: string) => ['master_key_kcv', 'master_key_version', 'up
  */
 export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   [APP_ROLE]: {
-    'public.tenants': { table: CRUD },
+    // No INSERT or DELETE (S1-03g, migration 0009): tenants are created as spa_platform only.
+    'public.tenants': { table: ['SELECT', 'UPDATE'] },
     'public.branches': { table: CRUD },
     'public.tenant_encryption_keys': {
       table: ['SELECT', 'INSERT'],

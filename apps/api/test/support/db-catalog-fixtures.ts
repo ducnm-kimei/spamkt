@@ -246,6 +246,14 @@ export const FIXTURES: readonly Fixture[] = [
     expected: viaPublic,
   }),
   owner({
+    name: 'spa_app regaining tenant creation and deletion (revoked by 0009)',
+    sql: 'GRANT INSERT, DELETE ON public.tenants TO spa_app;',
+    expected: [
+      'privilege-spa_app-DELETE: public.tenants',
+      'privilege-spa_app-INSERT: public.tenants',
+    ],
+  }),
+  owner({
     name: 'grant option',
     sql: 'GRANT SELECT ON public.tenants TO spa_app WITH GRANT OPTION;',
     expected: ['grant-option-spa_app-SELECT: public.tenants'],
