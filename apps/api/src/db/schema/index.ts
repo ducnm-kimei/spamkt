@@ -602,3 +602,104 @@ export const auditLogs = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// System role keys (S1-05b, erd.md §4, permissions.md §2): the five template roles seeded per
+// tenant. A custom role has no key. P-01 (a): system roles are read-only in the API (clone to
+// customize, S1-14); the database additionally protects the owner role (migration 0015).
+export const SYSTEM_ROLE_KEYS = ['owner', 'manager', 'doctor', 'sale', 'technician'] as const;
+export const OWNER_ROLE_KEY = 'owner';
+/** The one permission no role but owner may hold (CLAUDE.md invariant 3). */
+export const OWNER_ONLY_PERMISSION = 'channel.connect';
+// Same values and order as PERMISSION_SCOPES in @spamkt/shared (a test checks it); kept here so
+// drizzle-kit loads the schema without the workspace package.
+export const ROLE_PERMISSION_SCOPES = ['own', 'assigned', 'branch', 'all'] as const;
+
+// A role of one tenant (S1-05b, erd.md §4; CLAUDE.md invariants 1-3). Names are unique per tenant
+// case-insensitively. A system role carries its system_key (unique per tenant) and has no creator
+// or clone source; a custom role has neither key nor is_system. version is the optimistic lock of
+// S1-14. based_on_role_id names the role it was cloned from, display only: deleting that role sets
+// it to NULL (the FK action lists the column, so tenant_id stays; hand-written in 0015).
+// Owner protection (migration 0015, a second layer after the service): the owner role cannot be
+// updated or deleted, and no role's system_key / is_system can change, so a custom role cannot be
+// promoted into owner. Inserting the owner role (tenant seed) stays possible, once per tenant.
+// Writes by column (migration 0015): spa_app SELECTs, INSERTs and DELETEs, UPDATEs name, version
+// and updated_at only.
+export const roles = pgTable(
+  'roles',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    name: text('name').notNull(),
+    systemKey: text('system_key', { enum: SYSTEM_ROLE_KEYS }),
+    isSystem: boolean('is_system').notNull().default(false),
+    basedOnRoleId: uuid('based_on_role_id'),
+    version: integer('version').notNull().default(1),
+    createdBy: uuid('created_by'),
+    ...timestamps(),
+  },
+  (t) => [
+    check('roles_name_not_blank', sql`btrim(${t.name}) <> ''`),
+    check('roles_system_key', sql`${t.systemKey} IN (${inList(SYSTEM_ROLE_KEYS)})`),
+    check('roles_is_system_matches_key', sql`${t.isSystem} = (${t.systemKey} IS NOT NULL)`),
+    check(
+      'roles_system_has_no_origin',
+      sql`NOT ${t.isSystem} OR (${t.createdBy} IS NULL AND ${t.basedOnRoleId} IS NULL)`,
+    ),
+    check('roles_version_positive', sql`${t.version} >= 1`),
+    unique('roles_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('roles_tenant_id_system_key_key').on(t.tenantId, t.systemKey),
+    uniqueIndex('roles_tenant_id_name_key').on(t.tenantId, sql`lower(${t.name})`),
+    foreignKey({
+      name: 'roles_tenant_fk',
+      columns: [t.tenantId, t.tenantId],
+      foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
+    }),
+    foreignKey({
+      name: 'roles_based_on_role_fk',
+      columns: [t.tenantId, t.basedOnRoleId],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete('set null'),
+    foreignKey({
+      name: 'roles_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// The grants of a role (S1-05b, erd.md §4 and §7 decision 3): one scope per permission key. Keys
+// come from the catalogue in @spamkt/shared, validated by zod on write (no permissions table); the
+// CHECK bounds the shape only. Owned by the role: deleting a role deletes its grants (CASCADE).
+// Owner protection (migration 0015): grants of the owner role cannot be updated or deleted, no row
+// can be moved into or out of it, and channel.connect exists on the owner role only (INSERT and
+// UPDATE). Inserting owner grants (tenant seed) stays possible.
+// Writes by column (migration 0015): spa_app SELECTs, INSERTs and DELETEs, UPDATEs scope and
+// updated_at only.
+export const rolePermissions = pgTable(
+  'role_permissions',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    roleId: uuid('role_id').notNull(),
+    permissionKey: text('permission_key').notNull(),
+    scope: text('scope', { enum: ROLE_PERMISSION_SCOPES }).notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'role_permissions_pkey',
+      columns: [t.tenantId, t.roleId, t.permissionKey],
+    }),
+    check(
+      'role_permissions_permission_key_format',
+      sql`${t.permissionKey} ~ ${sql.raw(`'${DOTTED_NAME}'`)}`,
+    ),
+    check('role_permissions_scope', sql`${t.scope} IN (${inList(ROLE_PERMISSION_SCOPES)})`),
+    foreignKey({
+      name: 'role_permissions_role_fk',
+      columns: [t.tenantId, t.roleId],
+      foreignColumns: [roles.tenantId, roles.id],
+    }).onDelete('cascade'),
+    tenantIsolation(),
+  ],
+).enableRLS();
