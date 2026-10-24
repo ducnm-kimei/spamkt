@@ -1,5 +1,5 @@
 {
-  "id": "ab89fcf7-d85b-4ffc-919b-f83f72215035",
+  "id": "0a707dec-3f1e-4f12-a0c7-ba75a314949f",
   "prevId": "cb004416-880f-4283-92f2-ab550ef6fe06",
   "version": "7",
   "dialect": "postgresql",
@@ -533,6 +533,10 @@
         "otp_challenges_expires_after_create": {
           "name": "otp_challenges_expires_after_create",
           "value": "\"otp_challenges\".\"expires_at\" > \"otp_challenges\".\"created_at\""
+        },
+        "otp_challenges_lifetime": {
+          "name": "otp_challenges_lifetime",
+          "value": "\"otp_challenges\".\"expires_at\" <= \"otp_challenges\".\"created_at\" + interval '15 minutes'"
         }
       },
       "isRLSEnabled": true
@@ -2169,6 +2173,10 @@
         "user_credential_tokens_expires_after_create": {
           "name": "user_credential_tokens_expires_after_create",
           "value": "\"user_credential_tokens\".\"expires_at\" > \"user_credential_tokens\".\"created_at\""
+        },
+        "user_credential_tokens_lifetime": {
+          "name": "user_credential_tokens_lifetime",
+          "value": "(\"purpose\" = 'activation' AND \"expires_at\" <= \"created_at\" + interval '72 hours') OR (\"purpose\" = 'password_reset' AND \"expires_at\" <= \"created_at\" + interval '1 hours')"
         }
       },
       "isRLSEnabled": true

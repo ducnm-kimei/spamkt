@@ -886,18 +886,24 @@ export const refreshTokens = pgTable(
   ],
 ).enableRLS();
 
-// What a one-time credential link is for (US-TEN-05, Q-15 (a)): activation 72 h, reset 1 h.
+// What a one-time credential link is for (US-TEN-05, Q-15 (a)), and its longest lifetime.
 export const CREDENTIAL_TOKEN_PURPOSES = ['activation', 'password_reset'] as const;
+export const CREDENTIAL_TOKEN_MAX_HOURS = { activation: 72, password_reset: 1 } as const;
 
 // A one-time activation or password-reset link (S1-06b, erd.md §4; US-TEN-05; CLAUDE.md invariants
 // 1 and 7). Only the SHA-256 digest of the random token is stored (32 bytes), unique per tenant
 // (the link's Host gives the tenant). consumed_at marks the link used OR superseded: at most one
 // unconsumed link per user and purpose (partial unique index), so issuing a new one must first set
 // consumed_at on the previous one in the same transaction, and an old link can never come back. Once
-// set, consumed_at keeps its first value (keep_once_set, 0017). Only an expired or consumed row can be
-// deleted (trigger, 42501). created_by is null when Super Admin issued it (provisioning, S1-16).
-// Writes by column (migration 0018): spa_app SELECTs, INSERTs and DELETEs, UPDATEs consumed_at and
-// updated_at only. Never log token_hash.
+// set, consumed_at keeps its first value (keep_once_set, 0017), but a second write still matches
+// the row: consume with `... WHERE token_hash = $1 AND consumed_at IS NULL AND expires_at > now()
+// RETURNING`, never by hash alone. expires_at is at most 72 h (activation) / 1 h (reset) after
+// created_at (CHECK; spa_app cannot set created_at). Only an expired or consumed row can be deleted
+// (trigger, 42501); TRUNCATE is refused. created_by is null when Super Admin issued it (S1-16).
+// Writes by column (migration 0018): spa_app SELECTs and DELETEs, INSERTs every column but
+// consumed_at, created_at and updated_at, UPDATEs consumed_at and updated_at only. Drizzle's insert
+// names every column (DEFAULT included), so INSERT with an explicit column list (raw SQL, as for
+// outbox_events; this also applies to otp_challenges). Never log token_hash.
 export const userCredentialTokens = pgTable(
   'user_credential_tokens',
   {
@@ -923,6 +929,17 @@ export const userCredentialTokens = pgTable(
       sql`octet_length(${t.tokenHash}) = ${sql.raw(String(TOKEN_HASH_BYTES))}`,
     ),
     check('user_credential_tokens_expires_after_create', sql`${t.expiresAt} > ${t.createdAt}`),
+    check(
+      'user_credential_tokens_lifetime',
+      sql.raw(
+        Object.entries(CREDENTIAL_TOKEN_MAX_HOURS)
+          .map(
+            ([purpose, hours]) =>
+              `("purpose" = '${purpose}' AND "expires_at" <= "created_at" + interval '${hours} hours')`,
+          )
+          .join(' OR '),
+      ),
+    ),
     // A newer link of the same purpose supersedes the older one: one live link per user and purpose.
     uniqueIndex('user_credential_tokens_live_key')
       .on(t.tenantId, t.userId, t.purpose)
@@ -945,20 +962,25 @@ export const userCredentialTokens = pgTable(
   ],
 ).enableRLS();
 
-// OTP challenge limits (US-TEN-04): 5 wrong codes cancel the challenge, at most 3 resends.
+// OTP challenge limits (US-TEN-04): 5 wrong codes cancel the challenge, at most 3 resends, and a
+// challenge (resends included) lives at most 15 minutes from its creation.
 export const OTP_MAX_ATTEMPTS = 5;
 export const OTP_MAX_RESENDS = 3;
+export const OTP_MAX_LIFETIME_MINUTES = 15;
 
 // A login OTP challenge (S1-06b, erd.md §4; US-TEN-04). DORMANT: Q-05 (d), S1 has no OTP channel,
 // nothing writes this table yet. session_draft_id binds the challenge to the passed password step
 // (no FK: the session is issued only after the code is verified); one challenge per draft. A resend
 // replaces code_hash and expires_at in place. code_hash is a keyed digest (HMAC-SHA-256, 32 bytes)
 // of the code, never the code: a bare SHA-256 of 6 digits is trivially reversible. channel names the
-// future OtpChannel (lower-case key). attempts and resend_count are capped (CHECK) and never go
-// down (trigger, 42501), so a challenge cannot be reset into more guesses. consumed_at keeps its
-// first value (keep_once_set); only an expired or consumed row can be deleted (trigger, 42501).
-// Writes by column (migration 0018): spa_app SELECTs, INSERTs and DELETEs, UPDATEs code_hash,
-// expires_at, attempts, resend_count, consumed_at and updated_at only. Never log code_hash.
+// future OtpChannel (lower-case key). attempts and resend_count are capped (CHECK); they and
+// expires_at never go down (trigger, 42501), and expires_at is at most 15 minutes after created_at
+// (CHECK), so a challenge can be neither reset into more guesses nor expired early to be deleted
+// and re-created. consumed_at keeps its first value (keep_once_set); only an expired or consumed
+// row can be deleted (trigger, 42501); TRUNCATE is refused.
+// Writes by column (migration 0018): spa_app SELECTs and DELETEs, INSERTs every column but
+// consumed_at, created_at and updated_at, UPDATEs code_hash, expires_at, attempts, resend_count,
+// consumed_at and updated_at only. Never log code_hash.
 export const otpChallenges = pgTable(
   'otp_challenges',
   {
@@ -991,6 +1013,10 @@ export const otpChallenges = pgTable(
       sql`${t.resendCount} BETWEEN 0 AND ${sql.raw(String(OTP_MAX_RESENDS))}`,
     ),
     check('otp_challenges_expires_after_create', sql`${t.expiresAt} > ${t.createdAt}`),
+    check(
+      'otp_challenges_lifetime',
+      sql`${t.expiresAt} <= ${t.createdAt} + ${sql.raw(`interval '${OTP_MAX_LIFETIME_MINUTES} minutes'`)}`,
+    ),
     index('otp_challenges_user_idx').on(t.tenantId, t.userId),
     index('otp_challenges_expires_idx').on(t.tenantId, t.expiresAt),
     foreignKey({

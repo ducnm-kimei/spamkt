@@ -17,6 +17,36 @@ const DENIED = '42501';
 const HOUR = 3_600_000;
 const digest = (value: string) => createHash('sha256').update(value).digest();
 const inHours = (hours: number) => new Date(Date.now() + hours * HOUR);
+type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
+// spa_app INSERTs these tables by column (migration 0018: never consumed_at, created_at or
+// updated_at), and Drizzle's insert names every column (DEFAULT for the omitted ones), so writes
+// go through explicit column lists, as for outbox_events.
+interface Link {
+  tenantId: string;
+  userId: string;
+  purpose: 'activation' | 'password_reset';
+  tokenHash: Buffer;
+  expiresAt: Date;
+  createdBy?: string | null;
+}
+const insertLink = (tx: Tx, l: Link) =>
+  tx.execute(sql`INSERT INTO user_credential_tokens
+      (id, tenant_id, user_id, purpose, token_hash, expires_at, created_by)
+    VALUES (${uuidv7()}, ${l.tenantId}, ${l.userId}, ${l.purpose}, ${l.tokenHash},
+      ${l.expiresAt.toISOString()}, ${l.createdBy ?? null})`);
+interface Otp {
+  tenantId: string;
+  userId: string;
+  sessionDraftId: string;
+  codeHash: Buffer;
+  channel: string;
+  expiresAt: Date;
+}
+const insertOtp = (tx: Tx, o: Otp) =>
+  tx.execute(sql`INSERT INTO otp_challenges
+      (id, tenant_id, user_id, session_draft_id, code_hash, channel, expires_at)
+    VALUES (${uuidv7()}, ${o.tenantId}, ${o.userId}, ${o.sessionDraftId}, ${o.codeHash},
+      ${o.channel}, ${o.expiresAt.toISOString()})`);
 
 /** A tenant with an owner, a staff member holding a live activation link, and one OTP challenge. */
 async function linkedTenant(name = 'Spa links') {
@@ -27,15 +57,15 @@ async function linkedTenant(name = 'Spa links') {
       { id: ownerId, tenantId, fullName: 'Chủ', email: 'owner@spa.vn', status: 'active' },
       { id: userId, tenantId, fullName: 'Sale', phoneE164: '+84901234567' },
     ]);
-    await tx.insert(userCredentialTokens).values({
+    await insertLink(tx, {
       tenantId,
       userId,
       purpose: 'activation',
       tokenHash: digest('link'),
-      expiresAt: inHours(72),
+      expiresAt: inHours(71),
       createdBy: ownerId,
     });
-    await tx.insert(otpChallenges).values({
+    await insertOtp(tx, {
       tenantId,
       userId: ownerId,
       sessionDraftId: uuidv7(),
@@ -55,12 +85,12 @@ const asApp = (id: string, statement: SQL) => withTenant(id, (tx) => tx.execute(
 /** Issues an activation link for (tenantId, userId) inside tenant `context` (default: tenantId). */
 const issue = (tenantId: string, userId: string, token: string, context = tenantId) =>
   withTenant(context, (tx) =>
-    tx.insert(userCredentialTokens).values({
+    insertLink(tx, {
       tenantId,
       userId,
       purpose: 'activation',
       tokenHash: digest(token),
-      expiresAt: inHours(72),
+      expiresAt: inHours(71),
     }),
   );
 
@@ -92,19 +122,19 @@ describe('user_credential_tokens / otp_challenges: tenant isolation', () => {
     expect(await sqlState(issue(b.tenantId, b.ownerId, 'x', a.tenantId))).toBe(DENIED);
     expect(await sqlState(issue(a.tenantId, b.ownerId, 'x'))).toBe('23503');
     const creator = withTenant(a.tenantId, (tx) =>
-      tx.insert(userCredentialTokens).values({
+      insertLink(tx, {
         tenantId: a.tenantId,
         userId: a.ownerId,
         purpose: 'password_reset',
         tokenHash: digest('y'),
-        expiresAt: inHours(1),
+        expiresAt: inHours(0.5),
         createdBy: b.ownerId,
       }),
     );
     expect(await sqlState(creator)).toBe('23503');
     const otp = (tenantId: string, userId: string) =>
       withTenant(a.tenantId, (tx) =>
-        tx.insert(otpChallenges).values({
+        insertOtp(tx, {
           tenantId,
           userId,
           sessionDraftId: uuidv7(),
@@ -178,7 +208,36 @@ describe('user_credential_tokens / otp_challenges as spa_app: exact privileges',
     expect(await snapshot(a.tenantId)).toEqual({ links: [], otps: [] });
   });
 
-  it('OTP: counts and resends up to the caps; counters never go down (42501)', async () => {
+  it('INSERT cannot name consumed_at, created_at or updated_at (42501); lifetimes are capped', async () => {
+    const a = await linkedTenant();
+    const before = await snapshot(a.tenantId);
+    for (const statement of [
+      sql`INSERT INTO user_credential_tokens (id, tenant_id, user_id, purpose, token_hash, expires_at, created_at)
+            VALUES (gen_random_uuid(), current_setting('app.tenant_id')::uuid, ${a.ownerId}, 'password_reset',
+                    sha256('backdated'), now() - interval '30 minutes', now() - interval '1 hour')`,
+      sql`INSERT INTO user_credential_tokens (id, tenant_id, user_id, purpose, token_hash, expires_at, consumed_at)
+            VALUES (gen_random_uuid(), current_setting('app.tenant_id')::uuid, ${a.ownerId}, 'password_reset',
+                    sha256('consumed'), now() + interval '30 minutes', now())`,
+      sql`INSERT INTO otp_challenges (id, tenant_id, user_id, session_draft_id, code_hash, channel, expires_at, created_at)
+            VALUES (gen_random_uuid(), current_setting('app.tenant_id')::uuid, ${a.ownerId}, gen_random_uuid(),
+                    sha256('otp'), 'fake', now() + interval '5 minutes', now() - interval '1 hour')`,
+    ]) {
+      expect(await sqlState(asApp(a.tenantId, statement))).toBe(DENIED);
+    }
+    const tooLong = withTenant(a.tenantId, (tx) =>
+      insertLink(tx, {
+        tenantId: a.tenantId,
+        userId: a.ownerId,
+        purpose: 'password_reset',
+        tokenHash: digest('long'),
+        expiresAt: inHours(2),
+      }),
+    );
+    expect(await sqlState(tooLong)).toBe('23514');
+    expect(await snapshot(a.tenantId)).toEqual(before);
+  });
+
+  it('OTP: counts and resends up to the caps; counters and expiry never go down (42501)', async () => {
     const a = await linkedTenant();
     await withTenant(a.tenantId, (tx) =>
       tx.update(otpChallenges).set({
@@ -191,6 +250,7 @@ describe('user_credential_tokens / otp_challenges as spa_app: exact privileges',
     for (const statement of [
       sql`UPDATE otp_challenges SET attempts = 0`,
       sql`UPDATE otp_challenges SET resend_count = 0`,
+      sql`UPDATE otp_challenges SET expires_at = now()`,
     ]) {
       expect(await sqlState(asApp(a.tenantId, statement))).toBe(DENIED);
     }

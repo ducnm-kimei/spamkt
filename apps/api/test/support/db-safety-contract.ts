@@ -137,17 +137,33 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT', 'DELETE'],
       columns: { UPDATE: ['updated_at', 'used_at'] },
     },
-    // One-time credential links (S1-06b, migration 0018): consume only (kept once, trigger);
-    // DELETE of expired or consumed rows only (trigger).
+    // One-time credential links (S1-06b, migration 0018): INSERT without consumed_at, created_at
+    // or updated_at (born live, lifetime CHECK from the real creation time); consume only (kept
+    // once, trigger); DELETE of expired or consumed rows only (trigger).
     'public.user_credential_tokens': {
-      table: ['SELECT', 'INSERT', 'DELETE'],
-      columns: { UPDATE: ['consumed_at', 'updated_at'] },
-    },
-    // Dormant OTP challenges (S1-06b, migration 0018, Q-05 (d)): resend, count, consume; never the
-    // user, the draft binding or the channel. Counters never go down (trigger).
-    'public.otp_challenges': {
-      table: ['SELECT', 'INSERT', 'DELETE'],
+      table: ['SELECT', 'DELETE'],
       columns: {
+        INSERT: ['created_by', 'expires_at', 'id', 'purpose', 'tenant_id', 'token_hash', 'user_id'],
+        UPDATE: ['consumed_at', 'updated_at'],
+      },
+    },
+    // Dormant OTP challenges (S1-06b, migration 0018, Q-05 (d)): INSERT without consumed_at,
+    // created_at or updated_at; resend, count, consume; never the user, the draft binding or the
+    // channel. Counters and expiry never go down (trigger).
+    'public.otp_challenges': {
+      table: ['SELECT', 'DELETE'],
+      columns: {
+        INSERT: [
+          'attempts',
+          'channel',
+          'code_hash',
+          'expires_at',
+          'id',
+          'resend_count',
+          'session_draft_id',
+          'tenant_id',
+          'user_id',
+        ],
         UPDATE: [
           'attempts',
           'code_hash',
