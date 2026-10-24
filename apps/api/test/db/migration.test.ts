@@ -16,7 +16,7 @@ import {
   type RelayDatabaseConfig,
 } from '../../src/platform/config/database.js';
 import { onFreshConnection, onRelayConnection, sqlState, type Query } from '../support/db.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createTestTenant, freshSlug } from '../support/tenant-fixture.js';
 
 // audit_logs is the partitioned parent; its partitions are covered by test/db/audit-storage.test.ts.
 const TABLES = [
@@ -206,14 +206,24 @@ describe('migrations 0000-0003: tenant tables', () => {
         { grantee: 'spa_app', privileges: EXPECTED_ACL[table] },
         ...(table === 'tenants' ? [{ grantee: 'spa_platform', privileges: 'INSERT' }] : []),
       ]);
-      expect(
-        await acl(
-          'pg_class c JOIN pg_attribute t ON t.attrelid = c.oid, aclexplode(t.attacl) a',
-          `AND a.grantee <> 'spa_app'::regrole`,
-        ),
-      ).toEqual(
+      // Column grants of anyone but spa_app (the next test) and spa_relay (outbox-relay.test.ts),
+      // one row per column.
+      const columnGrants = await query(
+        `SELECT pg_get_userbyid(a.grantee) AS grantee, t.attname AS col,
+                string_agg(a.privilege_type, ',' ORDER BY a.privilege_type) AS privileges
+           FROM pg_class c JOIN pg_attribute t ON t.attrelid = c.oid, aclexplode(t.attacl) a
+          WHERE c.oid = to_regclass('public.' || $1) AND a.grantee <> c.relowner
+            AND a.grantee NOT IN ('spa_app'::regrole, 'spa_relay'::regrole)
+          GROUP BY 1, 2 ORDER BY 1, 2`,
+        [table],
+      );
+      expect(columnGrants).toEqual(
         table === 'tenants'
-          ? [{ grantee: 'spa_platform', privileges: 'UPDATE,UPDATE,UPDATE' }]
+          ? ['name', 'status', 'updated_at'].map((col) => ({
+              grantee: 'spa_platform',
+              col,
+              privileges: 'UPDATE',
+            }))
           : [],
       );
     },
@@ -534,11 +544,13 @@ describe('migrations 0000-0003: tenant tables', () => {
     // role that creates tenants; spa_app is refused by the ACL first, even in a valid context.
     const other = uuidv7();
     const insert = withPlatformTenant(tenantId, (tx) =>
-      tx.insert(schema.tenants).values({ id: other, tenantId, name: 'x' }),
+      tx.insert(schema.tenants).values({ id: other, tenantId, name: 'x', slug: freshSlug() }),
     );
     expect(await sqlState(insert)).toBe('23514');
     const asApp = withTenant(other, (tx) =>
-      tx.insert(schema.tenants).values({ id: other, tenantId: other, name: 'x' }),
+      tx
+        .insert(schema.tenants)
+        .values({ id: other, tenantId: other, name: 'x', slug: freshSlug() }),
     );
     expect(await sqlState(asApp)).toBe('42501');
   });
@@ -612,7 +624,11 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
       return result;
     });
   const insertTenant = (q: Query, id: string, tenantId = id) =>
-    q(`INSERT INTO tenants (id, tenant_id, name) VALUES ($1, $2, 'Spa platform')`, [id, tenantId]);
+    q(`INSERT INTO tenants (id, tenant_id, name, slug) VALUES ($1, $2, 'Spa platform', $3)`, [
+      id,
+      tenantId,
+      freshSlug(),
+    ]);
 
   it('connects as spa_platform: no elevated attribute, membership or owned object', async () => {
     const [row] = await platform((q) =>

@@ -90,9 +90,9 @@ BEGIN
 
 	-- Fixtures: tenants is FORCE RLS, so each is written in its own tenant context.
 	PERFORM set_config('app.tenant_id', tenant_a::text, true);
-	INSERT INTO tenants (id, tenant_id, name) VALUES (tenant_a, tenant_a, 'Spa A');
+	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (tenant_a, tenant_a, 'Spa A', 's-' || replace(tenant_a::text, '-', ''));
 	PERFORM set_config('app.tenant_id', tenant_b::text, true);
-	INSERT INTO tenants (id, tenant_id, name) VALUES (tenant_b, tenant_b, 'Spa B');
+	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (tenant_b, tenant_b, 'Spa B', 's-' || replace(tenant_b::text, '-', ''));
 	-- tenant_domains has no RLS: no context needed. The tenant FK check bypasses tenants' RLS.
 	PERFORM set_config('app.tenant_id', '', true);
 	INSERT INTO tenant_domains (id, tenant_id, hostname) VALUES

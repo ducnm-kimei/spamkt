@@ -1,5 +1,5 @@
 {
-  "id": "266fadd2-c361-4ff3-9055-2c7f02cc2d75",
+  "id": "f4000fd4-c552-42cd-8931-05c91fc3deb1",
   "prevId": "a3565eaf-1d51-416a-8562-685ca6edf7fa",
   "version": "7",
   "dialect": "postgresql",
@@ -867,8 +867,7 @@
           "name": "slug",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "('t-' || replace(gen_random_uuid()::text, '-', ''))"
+          "notNull": true
         },
         "status": {
           "name": "status",
@@ -931,7 +930,7 @@
         },
         "tenants_slug_format": {
           "name": "tenants_slug_format",
-          "value": "\"tenants\".\"slug\" ~ '^[a-z0-9](-?[a-z0-9]){2,39}$'"
+          "value": "char_length(\"tenants\".\"slug\") BETWEEN 3 AND 40 AND \"tenants\".\"slug\" ~ '^[a-z0-9](-?[a-z0-9]){2,39}$'"
         },
         "tenants_status": {
           "name": "tenants_status",

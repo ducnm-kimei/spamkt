@@ -2,11 +2,12 @@
 -- spa_migrator in the Compose migrate service, in one transaction that is always rolled back
 -- (ROLLBACK at the end, or psql stopping on the first failure). Tenant rows are touched only under
 -- their own app.tenant_id (FORCE RLS applies to the owner too).
---   1. Catalog: slug / status / settings columns and defaults, the CHECKs, UNIQUE (slug), and the
+--   1. Catalog: slug (no default) / status / settings columns and defaults, the CHECKs, UNIQUE (slug), and the
 --      tenants ACL: spa_app SELECT + UPDATE (name, settings, updated_at), spa_platform INSERT +
 --      UPDATE (name, status, updated_at), nothing table-wide beyond that, nothing for spa_relay.
---   2. Constraints: slug format (23514), global uniqueness across tenants (23505), placeholder
---      default valid and distinct, status and settings CHECKs.
+--   2. Constraints: a slug is required (23502); slug format and 3-40 length (23514, including a
+--      79-character hyphenated slug); global uniqueness across tenants (23505); status and
+--      settings CHECKs.
 --   3. The migration's backfill block, EXECUTEd from the file's own text on fixture tenants: demo
 --      gets 'demo', a tenant of the routing directory 't-' + its hyphen-free id, any other tenant
 --      keeps its slug; a rerun is a no-op; a tenant already holding 'demo' makes it fail (23505).
@@ -36,15 +37,15 @@ BEGIN
 	-- 1. Catalog.
 	SELECT count(*) INTO n FROM information_schema.columns
 	 WHERE table_schema = 'public' AND table_name = 'tenants' AND is_nullable = 'NO'
-	   AND (column_name, data_type, column_default) IN (
-		('slug', 'text', '(''t-''::text || replace((gen_random_uuid())::text, ''-''::text, ''''::text))'),
+	   AND (column_name, data_type, coalesce(column_default, '')) IN (
+		('slug', 'text', ''),
 		('status', 'text', '''active''::text'),
 		('settings', 'jsonb', '''{}''::jsonb'));
 	IF n <> 3 THEN RAISE EXCEPTION 'tenants: % of 3 new columns as expected', n; END IF;
 	SELECT count(*) INTO n FROM pg_constraint
 	 WHERE conrelid = 'public.tenants'::regclass AND (conname, pg_get_constraintdef(oid)) IN (
 		('tenants_slug_key', 'UNIQUE (slug)'),
-		('tenants_slug_format', 'CHECK ((slug ~ ''^[a-z0-9](-?[a-z0-9]){2,39}$''::text))'),
+		('tenants_slug_format', 'CHECK ((((char_length(slug) >= 3) AND (char_length(slug) <= 40)) AND (slug ~ ''^[a-z0-9](-?[a-z0-9]){2,39}$''::text)))'),
 		('tenants_status', 'CHECK ((status = ANY (ARRAY[''active''::text, ''suspended''::text])))'),
 		('tenants_settings_object', 'CHECK ((jsonb_typeof(settings) = ''object''::text))'));
 	IF n <> 4 THEN RAISE EXCEPTION 'tenants: % of 4 new constraints as expected', n; END IF;
@@ -70,14 +71,24 @@ BEGIN
 
 	-- 2. Constraints (each tenant under its own context).
 	PERFORM set_config('app.tenant_id', other::text, true);
-	INSERT INTO tenants (id, tenant_id, name) VALUES (other, other, 'S104b other');
+	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (other, other, 'S104b other', 's-' || replace(other::text, '-', ''));
 	SELECT t.slug INTO slug_of_other FROM tenants AS t WHERE t.id = other;
-	IF slug_of_other !~ '^t-[0-9a-f]{32}$' OR (SELECT status FROM tenants WHERE id = other) <> 'active'
+	IF slug_of_other IS DISTINCT FROM 's-' || replace(other::text, '-', '') OR (SELECT status FROM tenants WHERE id = other) <> 'active'
 		OR (SELECT settings FROM tenants WHERE id = other) <> '{}'::jsonb THEN
 		RAISE EXCEPTION 'tenants: defaults are %', slug_of_other;
 	END IF;
+	-- No slug default (dropped after the backfill): an INSERT without one fails.
+	state := NULL;
+	BEGIN
+		INSERT INTO tenants (id, tenant_id, name) VALUES (other, other, 'S104b no slug');
+	EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+	END;
+	IF state IS DISTINCT FROM '23502' THEN
+		RAISE EXCEPTION 'tenants: INSERT without slug expected 23502, got %', coalesce(state, 'success');
+	END IF;
+	-- repeat('a-', 39) || 'a': 79 characters the pattern alone accepts; the length bound refuses.
 	FOREACH bad IN ARRAY ARRAY['ab', 'Demo', '-abc', 'abc-', 'a--b', 'ab_c', 'ab c', 'spa.demo', 'đẹp',
-	                            repeat('a', 41), ''] LOOP
+	                            repeat('a', 41), repeat('a-', 20) || 'a', repeat('a-', 39) || 'a', ''] LOOP
 		state := NULL;
 		BEGIN
 			UPDATE tenants SET slug = bad WHERE id = other;
@@ -111,7 +122,7 @@ BEGIN
 	IF state IS DISTINCT FROM '23505' THEN
 		RAISE EXCEPTION 'tenants: duplicate slug across tenants expected 23505, got %', coalesce(state, 'success');
 	END IF;
-	INSERT INTO tenants (id, tenant_id, name) VALUES (routed, routed, 'S104b routed');
+	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (routed, routed, 'S104b routed', 's-' || replace(routed::text, '-', ''));
 	PERFORM set_config('app.tenant_id', '', true);
 	INSERT INTO tenant_domains (id, tenant_id, hostname) VALUES (gen_random_uuid(), routed, 's104b-routed.spa.localhost');
 
@@ -121,7 +132,7 @@ BEGIN
 	END IF;
 	-- The demo tenant, unless an earlier Vitest run committed it here; give it a placeholder slug.
 	PERFORM set_config('app.tenant_id', demo::text, true);
-	INSERT INTO tenants (id, tenant_id, name) VALUES (demo, demo, 'Spa Demo') ON CONFLICT DO NOTHING;
+	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (demo, demo, 'Spa Demo', 'demo') ON CONFLICT DO NOTHING;
 	UPDATE tenants SET slug = 't-' || replace(gen_random_uuid()::text, '-', '');
 	PERFORM set_config('app.tenant_id', other::text, true);
 	UPDATE tenants SET slug = 'other-kept';

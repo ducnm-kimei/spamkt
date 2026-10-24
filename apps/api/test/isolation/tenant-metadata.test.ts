@@ -1,7 +1,7 @@
 // Tenant metadata writes by the runtime roles (S1-04b, migration 0011; CLAUDE.md invariants 1-3):
 // spa_app UPDATEs only name, settings and updated_at of its own tenant; spa_platform INSERTs and
 // UPDATEs only name, status and updated_at, under the ordinary tenant policy (the tenant of
-// withPlatformTenant), with no SELECT. The owner-side catalog and backfill checks are
+// withPlatformTenant), with no SELECT. Every INSERT names the slug (no default). The owner-side catalog and backfill checks are
 // test/db/tenant-metadata.test.sql. Tenants are never deleted: fresh UUID v7 tenants per test.
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -9,10 +9,9 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { tenants, TENANT_SLUG } from '../../src/db/schema/index.js';
 import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
 import { sqlState } from '../support/db.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createTestTenant, freshSlug } from '../support/tenant-fixture.js';
 
 const DENIED = '42501';
-const freshSlug = () => `m-${uuidv7().replaceAll('-', '').slice(-20)}`;
 /** Tenant `id` as it sees itself (spa_app). */
 const row = async (id: string) =>
   (await withTenant(id, (tx) => tx.select().from(tenants).where(eq(tenants.id, id))))[0]!;
@@ -22,15 +21,15 @@ afterAll(async () => {
 });
 
 describe('tenant slug bootstrap', () => {
-  it('an omitted slug gets a valid, distinct placeholder; status active, settings {}', async () => {
-    const [a, b] = [await createTestTenant(), await createTestTenant()];
-    const [ra, rb] = [await row(a), await row(b)];
-    for (const r of [ra, rb]) {
-      expect(r.slug).toMatch(/^t-[0-9a-f]{32}$/);
-      expect(r.slug).toMatch(new RegExp(TENANT_SLUG));
-      expect(r).toMatchObject({ status: 'active', settings: {} });
-    }
-    expect(ra.slug).not.toBe(rb.slug);
+  it('a slug is required (no default, 23502); status active and settings {} by default', async () => {
+    const a = uuidv7();
+    const omitted = withPlatformTenant(a, (tx) =>
+      tx.execute(sql`INSERT INTO tenants (id, tenant_id, name) VALUES (${a}, ${a}, 'Spa no slug')`),
+    );
+    expect(await sqlState(omitted)).toBe('23502');
+    const b = await createTestTenant();
+    expect(await row(b)).toMatchObject({ status: 'active', settings: {} });
+    expect((await row(b)).slug).toMatch(new RegExp(TENANT_SLUG));
   });
 
   it('spa_platform sets an explicit slug; another tenant cannot reuse it (23505)', async () => {
@@ -45,10 +44,13 @@ describe('tenant slug bootstrap', () => {
       tx.insert(tenants).values({ id: b, tenantId: b, name: 'Spa dup', slug }),
     );
     expect(await sqlState(dup)).toBe('23505');
-    const invalid = withPlatformTenant(b, (tx) =>
-      tx.insert(tenants).values({ id: b, tenantId: b, name: 'Spa bad', slug: 'Bad_Slug' }),
-    );
-    expect(await sqlState(invalid)).toBe('23514');
+    // Bad characters, and a 79-character slug the pattern alone would allow (length bound).
+    for (const bad of ['Bad_Slug', Array.from({ length: 40 }, () => 'a').join('-')]) {
+      const invalid = withPlatformTenant(b, (tx) =>
+        tx.insert(tenants).values({ id: b, tenantId: b, name: 'Spa bad', slug: bad }),
+      );
+      expect(await sqlState(invalid), bad).toBe('23514');
+    }
   });
 });
 

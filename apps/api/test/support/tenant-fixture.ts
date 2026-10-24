@@ -10,8 +10,19 @@ import { v7 as uuidv7 } from 'uuid';
 import { tenants } from '../../src/db/schema/index.js';
 import { withPlatformTenant } from '../../src/platform/db/index.js';
 
+/**
+ * A fresh, valid slug (tenants_slug_format, S1-04b): 's-' + the last 20 hex digits of a UUID v7
+ * (its random part), so it never collides in practice. Tenants have no slug default: every
+ * fixture names one.
+ */
+export const freshSlug = () => `s-${uuidv7().replaceAll('-', '').slice(-20)}`;
+
 /** Inserts tenant `id` (a fresh UUID v7 unless given) as spa_platform and returns its id. */
-export async function createTestTenant(name = 'Spa test', id: string = uuidv7()): Promise<string> {
-  await withPlatformTenant(id, (tx) => tx.insert(tenants).values({ id, tenantId: id, name }));
+export async function createTestTenant(
+  name = 'Spa test',
+  id: string = uuidv7(),
+  slug: string = freshSlug(),
+): Promise<string> {
+  await withPlatformTenant(id, (tx) => tx.insert(tenants).values({ id, tenantId: id, name, slug }));
   return id;
 }

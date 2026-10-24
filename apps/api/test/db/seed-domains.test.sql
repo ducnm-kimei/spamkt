@@ -96,9 +96,9 @@ BEGIN
 	END IF;
 	-- The demo tenant, unless an earlier Vitest run committed it here.
 	PERFORM set_config('app.tenant_id', demo::text, true);
-	INSERT INTO tenants (id, tenant_id, name) VALUES (demo, demo, 'Spa Demo') ON CONFLICT DO NOTHING;
+	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (demo, demo, 'Spa Demo', 'demo') ON CONFLICT DO NOTHING;
 	PERFORM set_config('app.tenant_id', other::text, true);
-	INSERT INTO tenants (id, tenant_id, name) VALUES (other, other, 'Spa Other');
+	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (other, other, 'Spa Other', 's-' || replace(other::text, '-', ''));
 	PERFORM set_config('app.tenant_id', '', true);
 
 	-- Mapped, resolvable, rerun-safe.

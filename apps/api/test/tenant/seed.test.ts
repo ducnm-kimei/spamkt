@@ -38,6 +38,7 @@ import { databaseRefusal, DEMO_FIXTURE, type SeedFixture, seedRefusal } from '..
 import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { ConfiguredTenantResolver } from '../../src/platform/tenant/tenant.js';
 import { failureOf, onFreshConnection, sqlState } from '../support/db.js';
+import { freshSlug } from '../support/tenant-fixture.js';
 
 /** The platform stage, real unless a test makes it skip the insert (a silently skipped insert). */
 const bootstrap = vi.hoisted(() => ({ skip: false }));
@@ -163,8 +164,6 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
   const crypto = new CryptoService(new ConfigKeyProvider(config), new TenantKeyRepository());
   const initialize = (tx: Parameters<CryptoService['initialize']>[0], id: string) =>
     crypto.initialize(tx, id);
-  /** A valid, unused slug (tenants_slug_format). */
-  const freshSlug = () => `s-${uuidv7().replaceAll('-', '').slice(-20)}`;
   const fresh = (): SeedFixture => ({
     tenantId: uuidv7(),
     name: `Spa ${uuidv7().slice(-12)}`,
@@ -256,14 +255,34 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     await insertTenantIfAbsent(id, 'Spa B', freshSlug());
     expect((await snapshot(id)).tenants.map((t) => [t.name, t.slug])).toEqual([['Spa A', slug]]);
     // Why the helper names no conflict target: inferring one needs SELECT on its columns, which
-    // the current grants (0008) do not give spa_platform. A later SELECT grant (Q-14 (a)) makes
-    // this succeed: then the helper may name its target (revisit tenant-bootstrap.ts).
+    // spa_platform still does not hold (0008 gives INSERT, 0011 column UPDATEs only). A later
+    // SELECT grant (Q-14 (a)) makes this succeed: then the helper may name its target (revisit
+    // tenant-bootstrap.ts).
     const targeted = withPlatformTenant(id, (tx) =>
-      tx.insert(tenants).values({ id, tenantId: id, name: 'Spa B' }).onConflictDoNothing({
+      tx.insert(tenants).values({ id, tenantId: id, name: 'Spa B', slug }).onConflictDoNothing({
         target: tenants.id,
       }),
     );
     expect(await sqlState(targeted)).toBe('42501');
+  });
+
+  it('a fixture slug held by another tenant is SEED_TENANT_MISSING; the holder is untouched', async () => {
+    const holder = fresh();
+    await insertTenantIfAbsent(holder.tenantId, holder.name, holder.slug);
+    const before = await snapshot(holder.tenantId);
+    const fixture = { ...fresh(), slug: holder.slug };
+    // The targetless ON CONFLICT skips the insert on tenants_slug_key; the read-back (RLS: its own
+    // tenant only) finds no row.
+    expect(await failureOf(() => createSeedTenant(fixture, initialize))).toMatchObject({
+      code: 'SEED_TENANT_MISSING',
+    });
+    expect(await snapshot(fixture.tenantId)).toEqual({
+      tenants: [],
+      branches: [],
+      keys: [],
+      indexKeys: [],
+    });
+    expect(await snapshot(holder.tenantId)).toEqual(before);
   });
 
   it('a failure in the tenant stage rolls back branches and keys; a rerun completes the tenant', async () => {

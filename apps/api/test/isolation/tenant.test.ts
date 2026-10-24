@@ -27,7 +27,7 @@ import {
   onFreshConnection,
   sqlState,
 } from '../support/db.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createTestTenant, freshSlug } from '../support/tenant-fixture.js';
 
 interface Fixture {
   id: string;
@@ -201,7 +201,9 @@ describe('withTenant: tenant A cannot touch tenant B', () => {
     const [a, b] = await twoTenants();
     const other = uuidv7();
     const insert = (context: string, id: string) =>
-      withTenant(context, (tx) => tx.insert(tenants).values({ id, tenantId: id, name: 'giả mạo' }));
+      withTenant(context, (tx) =>
+        tx.insert(tenants).values({ id, tenantId: id, name: 'giả mạo', slug: freshSlug() }),
+      );
     // No INSERT grant (S1-03g): tenants are created as spa_platform only. Another tenant's id
     // from A, B's existing id from A, and a new id under its own context (which the policy's
     // WITH CHECK would accept) are all refused by the ACL.
@@ -215,14 +217,29 @@ describe('withTenant: tenant A cannot touch tenant B', () => {
     const [a, b] = await twoTenants();
     const beforeA = await snapshot(a.id);
     const beforeB = await snapshot(b.id);
+    // branches keeps spa_app's table-wide UPDATE, so here the policy's WITH CHECK refuses.
     const moveBranch = withTenant(a.id, (tx) =>
       tx.update(branches).set({ tenantId: b.id }).where(eq(branches.id, a.branchId)),
     );
-    expect(await sqlState(moveBranch)).toBe(RLS_VIOLATION);
-    const moveTenant = withTenant(a.id, (tx) =>
-      tx.update(tenants).set({ tenantId: b.id }).where(eq(tenants.id, a.id)),
+    const branchError = await failureOf(() => moveBranch);
+    expect(errorSqlState(branchError)).toBe(RLS_VIOLATION);
+    const branchMessages: string[] = [];
+    for (
+      let e = branchError as { message?: string; cause?: unknown } | undefined;
+      e;
+      e = e.cause as never
+    )
+      branchMessages.push(String(e.message));
+    expect(branchMessages).toContain(
+      'new row violates row-level security policy for table "branches"',
     );
-    expect(await sqlState(moveTenant)).toBe(RLS_VIOLATION);
+    // tenants: spa_app may UPDATE name, settings, updated_at only (S1-04b, 0011), so the column
+    // ACL refuses tenant_id before the policy is reached.
+    await expectNoTenantGrant(
+      withTenant(a.id, (tx) =>
+        tx.update(tenants).set({ tenantId: b.id }).where(eq(tenants.id, a.id)),
+      ),
+    );
     expect(await snapshot(a.id)).toEqual(beforeA);
     expect(await snapshot(b.id)).toEqual(beforeB);
   });

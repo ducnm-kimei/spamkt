@@ -30,13 +30,14 @@ import {
   type Tx,
 } from '../../src/platform/db/index.js';
 import { sqlState } from '../support/db.js';
+import { freshSlug } from '../support/tenant-fixture.js';
 
 const SECRET = 'platform-test-secret';
 const ENV = { DB_PLATFORM_USER: 'spa_platform', DB_PLATFORM_PASSWORD: SECRET };
 const AT = { host: 'postgres', port: 5432, database: 'spamkt' };
 
 const insertTenant = (tx: Tx, id: string, tenantId = id) =>
-  tx.insert(tenants).values({ id, tenantId, name: 'Spa platform' });
+  tx.insert(tenants).values({ id, tenantId, name: 'Spa platform', slug: freshSlug() });
 const tenantSetting = async (tx: Tx) =>
   ((await tx.execute(sql`SELECT current_setting('app.tenant_id', true) AS t`)).rows[0]?.t ??
     null) as string | null;
