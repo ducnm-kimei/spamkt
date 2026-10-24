@@ -113,6 +113,13 @@
       "when": 1792814985262,
       "tag": "0015_roles_permissions",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1792816887961,
+      "tag": "0016_user_branch_roles",
+      "breakpoints": true
     }
   ]
 }
