@@ -2,12 +2,15 @@
 -- Maps demo.spa.localhost to the demo tenant that step 1 (apps/api/src/seed.ts, as spa_app) created.
 -- Run by psql -v ON_ERROR_STOP=1 as spa_migrator (owner of tenant_domains) in the Compose `migrate`
 -- service, the only container holding that password; no application code connects as spa_migrator.
--- Fixed SQL, no variables. Rerun-safe: an existing identical mapping is a no-op.
+-- Fixed SQL, no variables. Rerun-safe: an existing identical mapping is a no-op. The hostname is the
+-- demo tenant's default domain (is_default, S1-04a); a mapping from before S1-04a is marked default
+-- on rerun.
 -- Refuses (RAISE 42501, nothing written) on any database other than the dev one `spamkt`, and on any
 -- database without the dev-only marker app.environment = 'development' (set only by the dev compose's
 -- postgres command; the test database has 'test', production none). Refuses when the hostname
 -- belongs to another tenant (SEED_DOMAIN_CONFLICT, no takeover) or has no row because the fixed id is
--- another row's (SEED_DOMAIN_ID_TAKEN). The tenant must exist (FK, 23503): step 1 runs first.
+-- another row's (SEED_DOMAIN_ID_TAKEN), and when the demo tenant already has another default domain
+-- (SEED_DOMAIN_DEFAULT_TAKEN, kept). The tenant must exist (FK, 23503): step 1 runs first.
 -- Ids: DEMO_FIXTURE in apps/api/src/seed.ts (a test checks the literal); README "Dữ liệu demo".
 -- One DO statement, so apps/api/test/db/seed-domains.test.sql can EXECUTE this file's text.
 DO $seed$
@@ -24,9 +27,10 @@ BEGIN
 		RAISE EXCEPTION 'seed-domains: DEV ONLY, refused: the database lacks app.environment = development'
 			USING ERRCODE = 'insufficient_privilege';
 	END IF;
-	-- No conflict target: an existing hostname or id is left alone, then checked below.
-	INSERT INTO public.tenant_domains (id, tenant_id, hostname)
-		VALUES ('0199f000-0000-7000-8000-00000000d201', demo_tenant, demo_host)
+	-- No conflict target: an existing hostname or id is left alone, then checked below. Inserted
+	-- non-default, so the default-domain index cannot swallow the row; marked default below.
+	INSERT INTO public.tenant_domains (id, tenant_id, hostname, is_default)
+		VALUES ('0199f000-0000-7000-8000-00000000d201', demo_tenant, demo_host, false)
 		ON CONFLICT DO NOTHING;
 	-- A new statement, so a new READ COMMITTED snapshot: it sees a concurrent run's committed row.
 	SELECT d.tenant_id INTO owner_id FROM public.tenant_domains AS d WHERE d.hostname = demo_host;
@@ -38,6 +42,13 @@ BEGIN
 		RAISE EXCEPTION 'seed-domains: SEED_DOMAIN_CONFLICT, the hostname belongs to another tenant'
 			USING ERRCODE = 'unique_violation';
 	END IF;
-	RAISE NOTICE 'seed-domains: demo.spa.localhost -> %', demo_tenant;
+	IF EXISTS (SELECT 1 FROM public.tenant_domains AS d
+	            WHERE d.tenant_id = demo_tenant AND d.is_default AND d.hostname <> demo_host) THEN
+		RAISE EXCEPTION 'seed-domains: SEED_DOMAIN_DEFAULT_TAKEN, the demo tenant has another default domain'
+			USING ERRCODE = 'unique_violation';
+	END IF;
+	UPDATE public.tenant_domains AS d SET is_default = true, updated_at = now()
+	 WHERE d.hostname = demo_host AND NOT d.is_default;
+	RAISE NOTICE 'seed-domains: demo.spa.localhost -> % (default)', demo_tenant;
 END
 $seed$;

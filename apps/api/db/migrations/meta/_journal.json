@@ -71,6 +71,13 @@
       "when": 1792805907000,
       "tag": "0009_restrict_tenant_creation",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1792807804983,
+      "tag": "0010_branch_domain_metadata",
+      "breakpoints": true
     }
   ]
 }

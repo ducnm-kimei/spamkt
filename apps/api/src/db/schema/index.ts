@@ -16,6 +16,7 @@
 // Drizzle. Raw SQL updates must set it themselves; there is no trigger.
 import { sql } from 'drizzle-orm';
 import {
+  boolean,
   check,
   customType,
   foreignKey,
@@ -29,6 +30,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
@@ -106,17 +108,38 @@ export const tenants = pgTable(
   ],
 ).enableRLS();
 
+// Lifecycle of a branch (S1-04a, erd.md §3): never hard-deleted (later business data references it),
+// only archived; archived_at is set exactly when archived.
+export const BRANCH_STATUSES = ['active', 'archived'] as const;
+// phone_e164: the branch's own contact number (not customer data), E.164 (+, 7-15 digits).
+export const E164_PHONE = String.raw`^\+[1-9][0-9]{6,14}$`;
+
 // A branch (spa location) belongs to exactly one tenant, through the tenant-leading composite key.
+// Names are unique per tenant case-insensitively among active branches only: an archived branch
+// frees its name, and reactivating it into a taken name fails (23505).
 export const branches = pgTable(
   'branches',
   {
     id: id(),
     tenantId: uuid('tenant_id').notNull(),
     name: text('name').notNull(),
+    address: text('address'),
+    phoneE164: text('phone_e164'),
+    status: text('status', { enum: BRANCH_STATUSES }).notNull().default('active'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
     ...timestamps(),
   },
   (t) => [
+    check('branches_status', sql`${t.status} IN ('active', 'archived')`),
+    check(
+      'branches_archived_at_matches_status',
+      sql`(${t.status} = 'archived') = (${t.archivedAt} IS NOT NULL)`,
+    ),
+    check('branches_phone_e164_format', sql`${t.phoneE164} ~ ${sql.raw(`'${E164_PHONE}'`)}`),
     unique('branches_tenant_id_id_key').on(t.tenantId, t.id),
+    uniqueIndex('branches_tenant_id_active_name_key')
+      .on(t.tenantId, sql`lower(${t.name})`)
+      .where(sql`${t.status} = 'active'`),
     foreignKey({
       name: 'branches_tenant_fk',
       columns: [t.tenantId, t.tenantId],
@@ -158,9 +181,15 @@ export const tenantDomains = pgTable(
     id: id(),
     tenantId: uuid('tenant_id').notNull(),
     hostname: text('hostname').notNull(),
+    // The tenant's SaaS subdomain <slug>.<TENANT_ROOT_DOMAIN> (S1-04a): at most one per tenant.
+    // Metadata only: lookup_tenant() and the routing privileges ignore it.
+    isDefault: boolean('is_default').notNull().default(false),
     ...timestamps(),
   },
   (t) => [
+    uniqueIndex('tenant_domains_tenant_id_default_key')
+      .on(t.tenantId)
+      .where(sql`${t.isDefault}`),
     check(
       'tenant_domains_hostname_canonical',
       sql`char_length(${t.hostname}) <= ${sql.raw(String(HOSTNAME_MAX_LENGTH))} AND ${t.hostname} ~ ${sql.raw(`'${CANONICAL_HOSTNAME}'`)} AND ${t.hostname} !~ ${sql.raw(`'${NUMERIC_LAST_LABEL}'`)}`,
