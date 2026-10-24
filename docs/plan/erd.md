@@ -69,11 +69,11 @@ Lưới an toàn (S0-03, mở rộng ở S1-01/S1-03): mọi bảng có `tenant_
 
 ### `branches` (S0, S1 bổ sung)
 
-`address text`, `phone_e164 text` (SĐT cơ sở, không phải dữ liệu khách), `status text not null default 'active'` (`active` \| `archived`), `archived_at timestamptz`. Unique `(tenant_id, lower(name)) WHERE status = 'active'`. Không xóa cứng (dữ liệu nghiệp vụ sau này tham chiếu cơ sở). Giờ mở cửa, số giường: S4/S5.
+Đã có trong code (S1-04a, migration 0010): `address text`, `phone_e164 text` (SĐT cơ sở, không phải dữ liệu khách; `CHECK phone_e164 ~ '^\+[1-9][0-9]{6,14}$'`), `status text not null default 'active'` (`CHECK status IN ('active', 'archived')`), `archived_at timestamptz` (`CHECK (status = 'archived') = (archived_at IS NOT NULL)`). Unique index `branches_tenant_id_active_name_key` trên `(tenant_id, lower(name)) WHERE status = 'active'`: tên trùng không phân biệt hoa thường chỉ bị chặn giữa các cơ sở đang hoạt động của cùng tenant; tenant khác và cơ sở đã ngừng dùng lại tên được; mở lại cơ sở vào tên đang dùng → 23505. Quyền giữ nguyên (`spa_app` CRUD cấp bảng). Không xóa cứng (dữ liệu nghiệp vụ sau này tham chiếu cơ sở). Giờ mở cửa, số giường: S4/S5.
 
 ### `tenant_domains` (S0-09)
 
-Giữ nguyên; S1 thêm `is_default boolean not null default false` (subdomain `<slug>.<TENANT_ROOT_DOMAIN>`, không gỡ được), unique `(tenant_id) WHERE is_default`. Ghi bằng `spa_platform`; sau khi ghi, phát `tenant_domains.changed` (Redis pub/sub) để các instance xóa cache phân giải.
+Giữ nguyên; S1-04a (migration 0010) thêm `is_default boolean not null default false` (subdomain `<slug>.<TENANT_ROOT_DOMAIN>`, không gỡ được — chặn gỡ ở S1-16), unique index `tenant_domains_tenant_id_default_key` trên `(tenant_id) WHERE is_default`. Chỉ là metadata: `lookup_tenant(host)` và quyền định tuyến không đổi. Seed dev đánh dấu `demo.spa.localhost` là tên miền mặc định của tenant demo. Ghi bằng `spa_platform`; sau khi ghi, phát `tenant_domains.changed` (Redis pub/sub) để các instance xóa cache phân giải.
 
 ### `plans` (S1, toàn hệ thống)
 

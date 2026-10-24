@@ -80,10 +80,13 @@ async function dump(tenantId: string): Promise<string> {
   });
 }
 
+// A distinct name per call: active branch names are unique per tenant (S1-04a), and the tests
+// share one tenant.
+let branchSeq = 0;
 const addBranch = (tx: Tx, tenantId: string) =>
   tx
     .insert(schema.branches)
-    .values({ tenantId, name: 'CS audit' })
+    .values({ tenantId, name: `CS audit ${++branchSeq}` })
     .returning({ id: schema.branches.id });
 
 describe('AuditWriter.record (S0-07b)', () => {
