@@ -54,6 +54,11 @@ const production: Env = {
   REDIS_HOST: 'redis.internal',
   PLATFORM_HOST: 'admin.spa-co.shop',
   TENANT_ROOT_DOMAIN: 'spa-co.shop',
+  // Test-only signing secret (S1-07): 48 distinct bytes, never a real one.
+  AUTH_JWT_SECRET_FILE: file(
+    'jwt-secret',
+    Buffer.from(Array.from({ length: 48 }, (_, i) => i)).toString('base64'),
+  ),
 };
 /** Development with an inline key, which only development/test accept. */
 const development: Env = {
@@ -100,6 +105,7 @@ describe('loadApiConfig', () => {
       'REDIS_HOST',
       'PLATFORM_HOST',
       'TENANT_ROOT_DOMAIN',
+      'AUTH_JWT_SECRET_FILE',
     ]);
     expect(loadApiConfig({ ...production, ...env }).nodeEnv).toBe('production');
   });
@@ -126,7 +132,7 @@ describe('loadApiConfig', () => {
     });
   });
 
-  it('starts in production with only the DB location and password, key, Redis host and hosts', () => {
+  it('starts in production with only the DB location and password, keys, Redis host and hosts', () => {
     const env = {
       NODE_ENV: 'production',
       DB_HOST: 'db',
@@ -137,6 +143,7 @@ describe('loadApiConfig', () => {
       REDIS_HOST: 'cache',
       PLATFORM_HOST: 'admin.spa-co.shop',
       TENANT_ROOT_DOMAIN: 'spa-co.shop',
+      AUTH_JWT_SECRET_FILE: production.AUTH_JWT_SECRET_FILE,
     };
     expect(shape(loadApiConfig(env)).database).toEqual({
       host: 'db',
@@ -158,6 +165,7 @@ describe('loadApiConfig', () => {
       'REDIS_HOST',
       'PLATFORM_HOST',
       'TENANT_ROOT_DOMAIN',
+      'AUTH_JWT_SECRET_FILE',
     ]);
     expect(error.message).toMatch(/missing .*DB_PASSWORD/);
   });
@@ -182,6 +190,7 @@ describe('loadApiConfig', () => {
         'REDIS_HOST',
         'PLATFORM_HOST',
         'TENANT_ROOT_DOMAIN',
+        'AUTH_JWT_SECRET_FILE',
       ],
       invalid: ['NODE_ENV', 'DB_PORT', 'LOG_LEVEL'],
     });

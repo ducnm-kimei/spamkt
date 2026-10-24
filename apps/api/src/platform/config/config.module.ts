@@ -56,12 +56,16 @@
 // normalizeHost gives a Host header and tenant_domains stores): lower-case, no scheme, port, path or
 // trailing dot, no IP literal. They must differ. Custom tenant domains (tenant_domains) need not lie
 // under TENANT_ROOT_DOMAIN.
+// AUTH_* (S1-07): parsed by auth.ts for APP_ROLE=api only (absent from the worker's config, never
+// required there); AUTH_JWT_SECRET_FILE is required in production, AUTH_JWT_SECRET (inline) refused
+// everywhere and scrubbed like CRYPTO_MASTER_KEY.
 import { X509Certificate } from 'node:crypto';
 import { isIP } from 'node:net';
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
 import { LOG_LEVELS, type LogConfigReason, type LogLevel } from '@spamkt/logger';
 import { tenantIdSchema } from '@spamkt/shared';
 import { isCanonicalHostname } from '../../db/schema/index.js';
+import { type ApiAuthConfig, AUTH_JWT_SECRET_INLINE, parseAuthConfig } from './auth.js';
 import { type ApiCryptoConfig, parseCryptoConfig, readBoundedFile } from './crypto.js';
 import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
 import { z } from 'zod';
@@ -76,6 +80,7 @@ import {
   required,
 } from './database.js';
 
+export type { ApiAuthConfig } from './auth.js';
 export type { ApiCryptoConfig } from './crypto.js';
 export type { ApiPushConfig } from './push.js';
 
@@ -146,6 +151,8 @@ export interface ApiConfig {
   readonly platformHost?: string;
   /** Canonical parent domain of the tenants' subdomains (TENANT_ROOT_DOMAIN); api only. */
   readonly tenantRootDomain?: string;
+  /** Tenant authentication settings (AUTH_*, auth.ts); set for APP_ROLE=api only. */
+  readonly auth?: ApiAuthConfig;
 }
 
 /** Express' named ranges ('trust proxy' accepts them by name). */
@@ -269,11 +276,15 @@ export class ConfigError extends Error {
 }
 
 /** Variables removed from the environment by every load when scrubbing (see the header). */
-const SCRUBBED_VARIABLES = ['CRYPTO_MASTER_KEY', PUSH_PRIVATE_KEY_INLINE] as const;
+const SCRUBBED_VARIABLES = [
+  'CRYPTO_MASTER_KEY',
+  PUSH_PRIVATE_KEY_INLINE,
+  AUTH_JWT_SECRET_INLINE,
+] as const;
 
 export interface LoadApiConfigOptions {
   /**
-   * Delete CRYPTO_MASTER_KEY and PUSH_VAPID_PRIVATE_KEY from `env` on every path, including failures (see the header for what
+   * Delete CRYPTO_MASTER_KEY, PUSH_VAPID_PRIVATE_KEY and AUTH_JWT_SECRET from `env` on every path, including failures (see the header for what
    * this does and does not protect). Defaults to true exactly when `env` is the real process.env.
    */
   readonly scrubSecrets?: boolean;
@@ -361,11 +372,27 @@ function parseApiConfig(env: Env): ApiConfig {
   if (!trustProxy.success) invalid.push('TRUST_PROXY');
   // An invalid APP_ROLE is judged as the api (strictest: the hosts are checked too).
   const hosts = role === 'worker' ? {} : parseHosts(effective, missing, invalid);
+  // The signing secret must differ from every valid master key, current and retained (copied only
+  // when a secret file is compared). An invalid APP_ROLE is judged as the api.
+  const keys = keyConfig.ok ? keyConfig.value : undefined;
+  const masterKeys = () =>
+    keys === undefined
+      ? []
+      : [
+          keys.masterKey(),
+          ...keys.historicalMasterKeyVersions.flatMap((v) => keys.historicalMasterKey(v) ?? []),
+        ];
+  const authConfig = parseAuthConfig(effective, nodeEnv, role !== 'worker', masterKeys);
+  if (!authConfig.ok) {
+    missing.push(...authConfig.missing);
+    invalid.push(...authConfig.invalid);
+  }
   if (
     knownNodeEnv === undefined ||
     database === undefined ||
     !keyConfig.ok ||
     !pushConfig.ok ||
+    !authConfig.ok ||
     logLevel === undefined ||
     role === undefined ||
     !relayValid ||
@@ -377,10 +404,12 @@ function parseApiConfig(env: Env): ApiConfig {
     throw new ConfigError(missing, invalid, {
       ...(keyConfig.ok ? {} : keyConfig.reasons),
       ...(pushConfig.ok ? {} : pushConfig.reasons),
+      ...(authConfig.ok ? {} : authConfig.reasons),
       ...redis.reasons,
     });
   }
   const push = pushConfig.value;
+  const auth = authConfig.value;
   return Object.freeze({
     nodeEnv,
     role,
@@ -391,6 +420,7 @@ function parseApiConfig(env: Env): ApiConfig {
     tenancy,
     ...hosts,
     ...(push === undefined ? {} : { push }),
+    ...(auth === undefined ? {} : { auth }),
     ...(trustProxy.data === undefined ? {} : { trustProxy: Object.freeze(trustProxy.data) }),
   });
 }
@@ -568,6 +598,7 @@ export class ApiConfigModule {
       redis: Object.freeze({ ...config.redis }),
       tenancy: Object.freeze({ ...config.tenancy }),
       ...(config.push === undefined ? {} : { push: Object.freeze({ ...config.push }) }),
+      ...(config.auth === undefined ? {} : { auth: Object.freeze({ ...config.auth }) }),
       ...(config.trustProxy === undefined
         ? {}
         : { trustProxy: Object.freeze([...config.trustProxy]) }),
