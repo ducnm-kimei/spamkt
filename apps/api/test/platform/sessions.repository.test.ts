@@ -10,7 +10,6 @@ import {
   platformRefreshTokens,
   platformSessions,
 } from '../../src/db/schema/index.js';
-import { lockAdminByEmail } from '../../src/modules/platform/auth/admins.repository.js';
 import {
   createPlatformSession,
   isPlatformSessionActive,
@@ -43,7 +42,7 @@ const login = async (adminId: string, lifetimes = LIFETIMES) => {
   const times = await withPlatform((tx) =>
     createPlatformSession(tx, { adminId, refreshTokenDigest: token, ip: '192.0.2.9' }, lifetimes),
   );
-  return { token, ...times };
+  return { token, ...times! };
 };
 const rotate = (presented: Buffer, next = digest()) =>
   withPlatform((tx) =>
@@ -102,6 +101,46 @@ describe('createPlatformSession / isPlatformSessionActive', () => {
       tx.update(platformAdmins).set({ status: 'disabled' }).where(eq(platformAdmins.id, id)),
     );
     expect(await active(id, c.sessionId)).toBe(false);
+    // A disabled admin gets no new session and no rotation (no token issued).
+    const refused = await withPlatform((tx) =>
+      createPlatformSession(tx, { adminId: id, refreshTokenDigest: digest() }, LIFETIMES),
+    );
+    expect(refused).toBeUndefined();
+    expect(await rotate(c.token)).toEqual({
+      kind: 'admin_inactive',
+      sessionId: c.sessionId,
+      adminId: id,
+    });
+    const issued = await withPlatform((tx) =>
+      tx
+        .select({ id: platformRefreshTokens.id })
+        .from(platformRefreshTokens)
+        .where(eq(platformRefreshTokens.sessionId, c.sessionId)),
+    );
+    expect(issued).toHaveLength(1);
+  });
+
+  it('waits for a concurrent disable on the admin row lock, then refuses the session', async () => {
+    const { id } = await newAdmin();
+    let release!: () => void;
+    let disabled!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const updated = new Promise<void>((resolve) => (disabled = resolve));
+    const disabling = withPlatform(async (tx) => {
+      await tx.update(platformAdmins).set({ status: 'disabled' }).where(eq(platformAdmins.id, id));
+      disabled();
+      await gate;
+    });
+    await updated;
+    let settled = false;
+    const creating = withPlatform((tx) =>
+      createPlatformSession(tx, { adminId: id, refreshTokenDigest: digest() }, LIFETIMES),
+    ).finally(() => (settled = true));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(settled).toBe(false); // blocked on the admin row lock
+    release();
+    await disabling;
+    expect(await creating).toBeUndefined();
   });
 });
 
@@ -142,19 +181,24 @@ describe('rotatePlatformRefreshToken', () => {
 });
 
 describe('revokeAdminSessions', () => {
-  it('revokes every live session of the locked admin once, and no one else’s', async () => {
-    const { id, email } = await newAdmin();
+  it('revokes every live session of the admin once (taking its lock), no expired or other one', async () => {
+    const { id } = await newAdmin();
     const other = await newAdmin();
     const sessions = [await login(id), await login(id)];
     const revokedBefore = await login(id);
     await withPlatform((tx) => revokePlatformSession(tx, revokedBefore.sessionId, 'self'));
+    const expired = await login(id);
+    await withPlatform((tx) =>
+      tx
+        .update(platformSessions)
+        .set({ idleExpiresAt: sql`now() - interval '1 second'` })
+        .where(eq(platformSessions.id, expired.sessionId)),
+    );
     const theirs = await login(other.id);
-    const revoked = await withPlatform(async (tx) => {
-      await lockAdminByEmail(tx, email);
-      return revokeAdminSessions(tx, id, 'password_changed');
-    });
+    const revoked = await withPlatform((tx) => revokeAdminSessions(tx, id, 'password_changed'));
     expect(revoked).toEqual(sessions.map((s) => s.sessionId).sort());
     expect(await reasonOf(revokedBefore.sessionId)).toBe('self');
+    expect(await reasonOf(expired.sessionId)).toBeNull();
     expect(await active(other.id, theirs.sessionId)).toBe(true);
     expect(await withPlatform((tx) => revokeAdminSessions(tx, id, 'totp_reset'))).toEqual([]);
   });

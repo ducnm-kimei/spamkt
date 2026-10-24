@@ -3,7 +3,7 @@
 // consumption (also concurrent), lockout writes on the database clock, enrolment and CLI resets.
 // spa_platform cannot delete admins: those written here stay behind with fresh emails.
 import { normalizeEmail } from '@spamkt/shared';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -110,11 +110,26 @@ describe('consumeTotpStep', () => {
       tx.update(platformAdmins).set({ status: 'disabled' }).where(eq(platformAdmins.id, id)),
     );
     expect(await withPlatform((tx) => consumeTotpStep(tx, id, STEP + 5))).toBe(false);
-    for (const step of [-1, 1.5, Number.NaN, 2 ** 53]) {
-      const error = await failureOf(() => withPlatform((tx) => consumeTotpStep(tx, id, step)));
-      expect(error).toBeInstanceOf(RangeError);
+    // The DB bound (0 <= step < 2^40) is checked before anything is sent, on every write path.
+    const secret = randomBytes(52);
+    const newAdmin = (confirmedStep: number) => ({
+      email: `bound-${uuidv7()}@example.vn`,
+      fullName: 'X',
+      passwordHash: HASH,
+      totpSecretEnc: secret,
+      confirmedStep,
+    });
+    for (const step of [-1, 1.5, Number.NaN, 2 ** 40, 2 ** 53]) {
+      for (const write of [
+        () => withPlatform((tx) => consumeTotpStep(tx, id, step)),
+        () => withPlatform((tx) => insertAdmin(tx, newAdmin(step))),
+        () => withPlatform((tx) => replaceAdminTotp(tx, id, secret, step)),
+      ]) {
+        expect(await failureOf(write)).toBeInstanceOf(RangeError);
+      }
     }
     expect((await read(id)).lastTotpStep).toBe(STEP);
+    expect(await withPlatform((tx) => insertAdmin(tx, newAdmin(2 ** 40 - 1)))).toBeDefined();
   });
 });
 
@@ -144,10 +159,19 @@ describe('lockout state', () => {
         lockoutLevel: 3,
       }),
     );
-    expect(await withPlatform((tx) => markAdminLoggedIn(tx, id))).toBe(true);
+    // updated_at and last_login_at come from the database clock: the transaction's now().
+    const [stamps] = await withPlatform(async (tx) => {
+      expect(await markAdminLoggedIn(tx, id)).toBe(true);
+      return tx
+        .select({
+          sameClock: sql<boolean>`${platformAdmins.updatedAt} = now() AND ${platformAdmins.lastLoginAt} = now()`,
+        })
+        .from(platformAdmins)
+        .where(eq(platformAdmins.id, id));
+    });
+    expect(stamps).toEqual({ sameClock: true });
     const row = await read(id);
     expect(row).toMatchObject({ failedCount: 0, lockedUntil: null, lockoutLevel: 0 });
-    expect(row.lastLoginAt).toBeInstanceOf(Date);
     expect(await withPlatform((tx) => markAdminLoggedIn(tx, uuidv7()))).toBe(false);
   });
 });
@@ -170,14 +194,26 @@ describe('CLI resets', () => {
     });
   });
 
-  it('replaces the TOTP secret and restarts the step in one UPDATE; the old step is gone', async () => {
+  it('replaces the TOTP secret, restarts the step in one UPDATE and clears the lockout', async () => {
     const { id } = await enroll();
     await withPlatform((tx) => consumeTotpStep(tx, id, STEP + 10));
+    await withPlatform((tx) =>
+      saveAdminLockoutState(tx, id, {
+        failedCount: 2,
+        lockedUntil: new Date(Date.now() + 60_000),
+        lockoutLevel: 4,
+      }),
+    );
     const secret = randomBytes(52);
     expect(await withPlatform((tx) => replaceAdminTotp(tx, id, secret, STEP + 3))).toBe(true);
     const row = await read(id);
     expect(row.totpSecretEnc.equals(secret)).toBe(true);
-    expect(row.lastTotpStep).toBe(STEP + 3);
+    expect(row).toMatchObject({
+      lastTotpStep: STEP + 3,
+      failedCount: 0,
+      lockedUntil: null,
+      lockoutLevel: 0,
+    });
     expect(await withPlatform((tx) => consumeTotpStep(tx, id, STEP + 3))).toBe(false);
     expect(await withPlatform((tx) => consumeTotpStep(tx, id, STEP + 4))).toBe(true);
   });

@@ -13,6 +13,7 @@
 // clearExpiredLock, isLocked) fed the DATABASE clock (`now`). Lock order, shared by every writer:
 // platform_admins -> platform_sessions -> platform_refresh_tokens. Only `active` admins log in.
 import { and, eq, sql } from 'drizzle-orm';
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import { v7 as uuidv7 } from 'uuid';
 import { platformAdmins } from '../../../db/schema/index.js';
 import type { Tx } from '../../../platform/db/index.js';
@@ -62,14 +63,21 @@ export async function lockLoginAdmin(tx: Tx, adminId: string): Promise<LoginAdmi
   return row;
 }
 
+/** 0 <= step < 2^40 (the CHECK of 0020); anything else: RangeError, nothing sent. */
+const MAX_TOTP_STEP = 2 ** 40;
+function checkStep(step: number): void {
+  if (!Number.isSafeInteger(step) || step < 0 || step >= MAX_TOTP_STEP) {
+    throw new RangeError('invalid TOTP step');
+  }
+}
+
 /**
  * Consumes RFC 6238 time step `step` for the admin, atomically: true only for the one call that
  * moved last_totp_step forward to it. A replayed or older step, also from a concurrent login, is
- * false. Only an active admin's step is consumed. A step that is not a non-negative safe integer
- * is a caller bug: RangeError, nothing sent.
+ * false. Only an active admin's step is consumed.
  */
 export async function consumeTotpStep(tx: Tx, adminId: string, step: number): Promise<boolean> {
-  if (!Number.isSafeInteger(step) || step < 0) throw new RangeError('invalid TOTP step');
+  checkStep(step);
   const { rowCount } = await tx.execute(sql`
     UPDATE platform_admins SET last_totp_step = ${step}, updated_at = now()
      WHERE id = ${adminId}::uuid AND status = 'active'
@@ -78,33 +86,31 @@ export async function consumeTotpStep(tx: Tx, adminId: string, step: number): Pr
   return rowCount === 1;
 }
 
-/** Writes the lockout columns of an admin locked by lockLoginAdmin; false if no row. */
-export async function saveAdminLockoutState(
+/** One admin row updated, updated_at from the database clock; false if no row. */
+async function updateAdmin(
   tx: Tx,
   adminId: string,
-  state: LockoutState,
+  values: PgUpdateSetSource<typeof platformAdmins>,
 ): Promise<boolean> {
   const updated = await tx
     .update(platformAdmins)
-    .set({
-      failedCount: state.failedCount,
-      lockedUntil: state.lockedUntil,
-      lockoutLevel: state.lockoutLevel,
-    })
+    .set({ ...values, updatedAt: sql`now()` })
     .where(eq(platformAdmins.id, adminId))
     .returning({ id: platformAdmins.id });
   return updated.length === 1;
 }
 
+/** Writes the lockout columns of an admin locked by lockLoginAdmin; false if no row. */
+export const saveAdminLockoutState = (tx: Tx, adminId: string, state: LockoutState) =>
+  updateAdmin(tx, adminId, {
+    failedCount: state.failedCount,
+    lockedUntil: state.lockedUntil,
+    lockoutLevel: state.lockoutLevel,
+  });
+
 /** After a successful login: counters and lock cleared, last_login_at = the database clock. */
-export async function markAdminLoggedIn(tx: Tx, adminId: string): Promise<boolean> {
-  const updated = await tx
-    .update(platformAdmins)
-    .set({ ...RESET_LOCKOUT_STATE, lastLoginAt: sql`now()` })
-    .where(eq(platformAdmins.id, adminId))
-    .returning({ id: platformAdmins.id });
-  return updated.length === 1;
-}
+export const markAdminLoggedIn = (tx: Tx, adminId: string) =>
+  updateAdmin(tx, adminId, { ...RESET_LOCKOUT_STATE, lastLoginAt: sql`now()` });
 
 export interface NewAdmin {
   /** Normalised (normalizeEmail). */
@@ -120,6 +126,7 @@ export interface NewAdmin {
 /** Enrolment (container CLI, S1-15h): creates an active admin with its confirmed TOTP; undefined
  * when the email is taken (nothing written). */
 export async function insertAdmin(tx: Tx, admin: NewAdmin): Promise<string | undefined> {
+  checkStep(admin.confirmedStep);
   const [row] = await tx
     .insert(platformAdmins)
     .values({
@@ -147,31 +154,22 @@ export async function lockAdminByEmail(tx: Tx, email: string): Promise<string | 
 }
 
 /** CLI password reset: new hash, lockout cleared. The caller revokes the sessions and audits. */
-export async function replaceAdminPassword(
-  tx: Tx,
-  adminId: string,
-  passwordHash: string,
-): Promise<boolean> {
-  const updated = await tx
-    .update(platformAdmins)
-    .set({ passwordHash, ...RESET_LOCKOUT_STATE })
-    .where(eq(platformAdmins.id, adminId))
-    .returning({ id: platformAdmins.id });
-  return updated.length === 1;
-}
+export const replaceAdminPassword = (tx: Tx, adminId: string, passwordHash: string) =>
+  updateAdmin(tx, adminId, { passwordHash, ...RESET_LOCKOUT_STATE });
 
 /** CLI TOTP reset: the new confirmed secret and its consumed step in ONE UPDATE (the only write
- * the forward-only trigger lets restart the step). The caller revokes the sessions and audits. */
-export async function replaceAdminTotp(
+ * the forward-only trigger lets restart the step), lockout cleared. The caller revokes the
+ * sessions and audits. */
+export function replaceAdminTotp(
   tx: Tx,
   adminId: string,
   totpSecretEnc: Buffer,
   confirmedStep: number,
 ): Promise<boolean> {
-  const updated = await tx
-    .update(platformAdmins)
-    .set({ totpSecretEnc, lastTotpStep: confirmedStep })
-    .where(eq(platformAdmins.id, adminId))
-    .returning({ id: platformAdmins.id });
-  return updated.length === 1;
+  checkStep(confirmedStep);
+  return updateAdmin(tx, adminId, {
+    totpSecretEnc,
+    lastTotpStep: confirmedStep,
+    ...RESET_LOCKOUT_STATE,
+  });
 }

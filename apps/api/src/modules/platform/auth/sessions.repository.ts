@@ -1,23 +1,15 @@
 // Super Admin sessions and refresh-token rotation (S1-15e; US-ADM-01; erd.md §5; CLAUDE.md
-// invariants 1 (exception 3) and 7). platform_sessions / platform_refresh_tokens (migration 0020),
-// with the rules of the tenant modules/auth/sessions.repository.ts minus the tenant: every function
-// runs inside the caller's withPlatform transaction and never opens one; the caller writes the
-// platform audit (platform.auth.*) in that same transaction. Times come from the database clock
-// (now()); the idle expiry slides but never past the absolute one, LEAST(now() + idle, expires_at);
-// a refresh token expires with the idle expiry it was issued under.
-//
-// Lock order, shared by every writer: platform_admins (admins.repository.ts) -> platform_sessions
-// -> platform_refresh_tokens. Rotation and revocation lock the session row first (FOR NO KEY
-// UPDATE). revokeAdminSessions (CLI resets, disabling) expects the admin row lock to be held
-// already, so no login adds a session meanwhile.
-//
-// Reuse detection is strict, with no grace window: two refreshes with one token serialise on the
-// session row; the first rotates (`UPDATE ... WHERE used_at IS NULL RETURNING`), the second finds
-// the token used and revokes the session (refresh_reuse), which the caller audits and COMMITS
-// before answering with an error. Used tokens are kept, so replay stays detectable. Revocation is
-// final (keep_once_set): revoke functions report what THIS call revoked, for exactly one audit.
-// Only SHA-256 digests reach these functions, never a raw token.
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+// invariants 1 (exception 3) and 7): the rules of the tenant modules/auth/sessions.repository.ts
+// minus the tenant, in the caller's withPlatform transaction (the caller audits in it). Database
+// clock; the idle expiry slides, clamped to the absolute one; a token expires with the idle expiry
+// it was issued under. Lock order: platform_admins -> platform_sessions -> platform_refresh_tokens;
+// creation and revokeAdminSessions take the admin row lock, so no session is added to an admin
+// being disabled or reset. Reuse detection is strict (no grace window): concurrent refreshes with
+// one token serialise on the session row; the first rotates (`UPDATE ... WHERE used_at IS NULL
+// RETURNING`), the second revokes the session (refresh_reuse), which the caller audits and COMMITS
+// before answering. Used tokens are kept; revocation is final; revoke functions report what THIS
+// call revoked. Only SHA-256 digests reach these functions, never a raw token.
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import {
   platformAdmins,
@@ -50,12 +42,26 @@ export interface PlatformSessionTimes {
   readonly expiresAt: Date;
 }
 
-/** Creates a session and its first refresh token (both or neither: the caller's transaction). */
+/** Locks the admin row (first in the lock order; cheap when already held) and returns its status,
+ * or undefined when there is no such admin. */
+async function lockAdmin(tx: Tx, adminId: string): Promise<string | undefined> {
+  const [row] = await tx
+    .select({ status: platformAdmins.status })
+    .from(platformAdmins)
+    .where(eq(platformAdmins.id, adminId))
+    .for('no key update');
+  return row?.status;
+}
+
+/** Creates a session and its first refresh token (both or neither: the caller's transaction),
+ * under the admin row lock; undefined (nothing written) unless the admin is active, so a
+ * concurrent disable either sees this session or this call sees the disable. */
 export async function createPlatformSession(
   tx: Tx,
   session: NewPlatformSession,
   lifetimes: SessionLifetimes,
-): Promise<PlatformSessionTimes> {
+): Promise<PlatformSessionTimes | undefined> {
+  if ((await lockAdmin(tx, session.adminId)) !== 'active') return undefined;
   const sessionId = uuidv7();
   const [created] = await tx
     .insert(sessions)
@@ -113,7 +119,12 @@ export async function isPlatformSessionActive(
 
 export type PlatformRotationOutcome =
   | { readonly kind: 'unknown' }
-  | { readonly kind: 'revoked' | 'expired'; readonly sessionId: string; readonly adminId: string }
+  /** `admin_inactive`: the admin is disabled; nothing rotated or issued (as isPlatformSessionActive). */
+  | {
+      readonly kind: 'revoked' | 'expired' | 'admin_inactive';
+      readonly sessionId: string;
+      readonly adminId: string;
+    }
   /** THIS call revoked the session (refresh_reuse): audit and commit before answering. */
   | { readonly kind: 'reused'; readonly sessionId: string; readonly adminId: string }
   | ({ readonly kind: 'rotated' } & PlatformSessionTimes);
@@ -134,14 +145,21 @@ export async function rotatePlatformRefreshToken(
     .where(eq(tokens.tokenHash, presented));
   if (token === undefined) return { kind: 'unknown' };
   const [session] = await tx
-    .select({ adminId: sessions.adminId, revokedAt: sessions.revokedAt, live: SESSION_LIVE })
+    .select({
+      adminId: sessions.adminId,
+      revokedAt: sessions.revokedAt,
+      live: SESSION_LIVE,
+      adminStatus: platformAdmins.status,
+    })
     .from(sessions)
+    .innerJoin(platformAdmins, eq(platformAdmins.id, sessions.adminId))
     .where(eq(sessions.id, token.sessionId))
-    .for('no key update');
+    .for('no key update', { of: sessions });
   if (session === undefined) return { kind: 'unknown' }; // deleted meanwhile (cascade)
   const ids = { sessionId: token.sessionId, adminId: session.adminId };
   if (session.revokedAt !== null) return { kind: 'revoked', ...ids };
   if (!session.live) return { kind: 'expired', ...ids };
+  if (session.adminStatus !== 'active') return { kind: 'admin_inactive', ...ids };
   const marked = await tx
     .update(tokens)
     .set({ usedAt: NOW, updatedAt: NOW })
@@ -185,34 +203,23 @@ export async function revokePlatformSession(
   return revoked.length === 1;
 }
 
-/** Revokes every unrevoked session of an admin (CLI password / TOTP reset, disabling); returns the
- * ids THIS call revoked. Precondition: the caller holds the admin row lock (lockAdminByEmail or
- * lockLoginAdmin), so no login adds a session meanwhile. */
+/** Revokes every live session of an admin (CLI password / TOTP reset, disabling) under the admin
+ * row lock, taken here (cheap when the caller already holds it), so no login adds a session
+ * meanwhile; returns the ids THIS call revoked, sorted. Sessions are locked in id order, so two
+ * bulk revocations cannot deadlock; already expired ones are left as they are. */
 export async function revokeAdminSessions(
   tx: Tx,
   adminId: string,
   reason: PlatformSessionRevokeReason,
 ): Promise<string[]> {
-  // Lock in id order first, so two bulk revocations cannot deadlock.
-  const locked = await tx
-    .select({ id: sessions.id })
-    .from(sessions)
-    .where(and(eq(sessions.adminId, adminId), isNull(sessions.revokedAt)))
-    .orderBy(sessions.id)
-    .for('no key update');
-  if (locked.length === 0) return [];
-  const revoked = await tx
-    .update(sessions)
-    .set({ revokedAt: NOW, revokeReason: reason, updatedAt: NOW })
-    .where(
-      and(
-        inArray(
-          sessions.id,
-          locked.map((row) => row.id),
-        ),
-        isNull(sessions.revokedAt),
-      ),
-    )
-    .returning({ id: sessions.id });
-  return revoked.map((row) => row.id).sort();
+  await lockAdmin(tx, adminId);
+  const { rows } = await tx.execute<{ id: string }>(sql`
+    UPDATE platform_sessions SET revoked_at = now(), revoke_reason = ${reason}, updated_at = now()
+     WHERE revoked_at IS NULL AND id IN (
+             SELECT id FROM platform_sessions
+              WHERE admin_id = ${adminId}::uuid AND revoked_at IS NULL
+                AND idle_expires_at > now() AND expires_at > now()
+              ORDER BY id FOR NO KEY UPDATE)
+    RETURNING id`);
+  return rows.map((row) => row.id).sort();
 }
