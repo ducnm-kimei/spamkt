@@ -372,10 +372,17 @@ function parseApiConfig(env: Env): ApiConfig {
   if (!trustProxy.success) invalid.push('TRUST_PROXY');
   // An invalid APP_ROLE is judged as the api (strictest: the hosts are checked too).
   const hosts = role === 'worker' ? {} : parseHosts(effective, missing, invalid);
-  // The signing secret must differ from a valid master key; an invalid APP_ROLE is judged as the api.
-  const masterKey = keyConfig.ok ? keyConfig.value.masterKey() : undefined;
-  const authConfig = parseAuthConfig(effective, nodeEnv, role !== 'worker', masterKey);
-  masterKey?.fill(0);
+  // The signing secret must differ from every valid master key, current and retained (copied only
+  // when a secret file is compared). An invalid APP_ROLE is judged as the api.
+  const keys = keyConfig.ok ? keyConfig.value : undefined;
+  const masterKeys = () =>
+    keys === undefined
+      ? []
+      : [
+          keys.masterKey(),
+          ...keys.historicalMasterKeyVersions.flatMap((v) => keys.historicalMasterKey(v) ?? []),
+        ];
+  const authConfig = parseAuthConfig(effective, nodeEnv, role !== 'worker', masterKeys);
   if (!authConfig.ok) {
     missing.push(...authConfig.missing);
     invalid.push(...authConfig.invalid);

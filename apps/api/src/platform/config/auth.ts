@@ -4,8 +4,12 @@
 //
 // Variables (empty = unset; values trimmed):
 //   AUTH_JWT_SECRET_FILE         path of a file holding the HS256 signing secret: canonical base64 or
-//                                base64url of at least 32 random bytes (`openssl rand -base64 48`),
-//                                never the encryption master key. The ONLY source of the secret;
+//                                base64url of at least 32 random bytes; generate it with
+//                                `openssl rand -base64 48` (line-wrapped output is fine: whitespace is
+//                                ignored). Refused: fewer than 32 bytes or 16 distinct byte values,
+//                                bytes that are all printable ASCII (a passphrase or a committed dev
+//                                value such as DEV_MASTER_KEY, never random), and any master key of
+//                                CRYPTO_MASTER_KEY* (current or retained). The ONLY source of the secret;
 //                                required in production. Development/test without it: a random
 //                                secret generated per process (never committed; a restart only
 //                                invalidates 15-minute access tokens, refresh tokens live in the DB).
@@ -20,10 +24,10 @@
 //   AUTH_LOCKOUT_MAX_SECONDS     cap of a lock (default 86400 = 24 hours), not below the base
 // Fixed by the stories, not configurable: access token 15 minutes; refresh token 30 days sliding,
 // 90 days absolute; cookie HttpOnly, SameSite=Strict, Path=/api/auth.
-// Errors name variables and a fixed reason only, never values, file contents or fs errors; the secret
-// is a function returning a fresh copy, so copies, JSON and logs never contain it. It is not wiped
-// from memory (as in crypto.ts).
-import { randomFillSync } from 'node:crypto';
+// Errors name variables and a fixed reason only, never values, file contents or fs errors. The secret
+// is a KeyObject built once (the decoded bytes are then zeroed): JSON, util.inspect and logs show
+// only its type and size, and only an explicit export() reveals it.
+import { createSecretKey, type KeyObject, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { LogConfigReason } from '@spamkt/logger';
 import { LOCKOUT_LEVEL_MAX } from '../../db/schema/index.js';
@@ -46,8 +50,8 @@ export const REFRESH_COOKIE_NAME = 'spa_refresh';
 export const REFRESH_COOKIE_PATH = '/api/auth';
 
 export interface ApiAuthConfig {
-  /** HS256 key of tenant access tokens, a fresh copy on every call (never logged or serialised). */
-  readonly jwtSecret: () => Buffer;
+  /** HS256 key of tenant access tokens (never export() it outside signing/verification). */
+  readonly jwtSecret: KeyObject;
   readonly accessTokenTtlSeconds: number;
   readonly refreshIdleTtlSeconds: number;
   readonly refreshAbsoluteTtlSeconds: number;
@@ -95,41 +99,60 @@ const thresholdsSchema = z.object({
   AUTH_LOCKOUT_MAX_SECONDS: count(604_800).default(86400),
 });
 
-/** A copy in its own allocation (Buffer.alloc never uses Node's shared pool), as crypto.ts does. */
-function unpooled(source: Uint8Array): Buffer {
-  const copy = Buffer.alloc(source.length);
-  copy.set(source);
-  return copy;
-}
+const NOT_RANDOM =
+  'not base64 of at least 32 random bytes: generate it with openssl rand -base64 48';
+/** Printable ASCII: 32 random bytes all in this range happen with probability (95/256)^32 < 1e-13. */
+const isPrintableAscii = (bytes: Uint8Array) => bytes.every((b) => b >= 0x20 && b <= 0x7e);
 
-/** Canonical base64 or base64url of at least MIN_JWT_SECRET_BYTES non-trivial bytes; else undefined. */
+/**
+ * The secret's bytes when `text`, all whitespace removed (wrapped `openssl` output), is canonical
+ * base64 or base64url of at least MIN_JWT_SECRET_BYTES random-looking bytes; else undefined. The
+ * caller zeroes the result once it has built the key.
+ */
 export function decodeJwtSecret(text: string): Buffer | undefined {
-  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(text)) return undefined;
-  const bytes = Buffer.from(text, 'base64');
-  const canonical = bytes.toString('base64') === text || bytes.toString('base64url') === text;
-  const valid =
-    canonical && bytes.length >= MIN_JWT_SECRET_BYTES && new Set(bytes).size >= MIN_DISTINCT_BYTES;
-  const secret = valid ? unpooled(bytes) : undefined;
+  const compact = text.replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(compact)) return undefined;
+  const bytes = Buffer.from(compact, 'base64');
+  const canonical = bytes.toString('base64') === compact || bytes.toString('base64url') === compact;
+  if (
+    canonical &&
+    bytes.length >= MIN_JWT_SECRET_BYTES &&
+    new Set(bytes).size >= MIN_DISTINCT_BYTES &&
+    !isPrintableAscii(bytes)
+  ) {
+    return bytes;
+  }
   bytes.fill(0);
-  return secret;
+  return undefined;
 }
 
-/** Duration of a lock at `level` (0 = first lock): base * 2^level, at most maxSeconds. */
+/** A lockout level that is not a non-negative integer: a caller bug, never clamped silently. */
+export class LockoutLevelError extends RangeError {
+  override readonly name = 'LockoutLevelError';
+  constructor() {
+    super('lockout level must be a non-negative integer');
+  }
+}
+
+/** Duration of a lock at `level` (0 = first lock): base * 2^level, at most maxSeconds; levels past
+ * maxLevel count as maxLevel. Throws LockoutLevelError for a negative, fractional or non-finite level. */
 export function lockoutSeconds(lockout: ApiAuthConfig['lockout'], level: number): number {
-  const capped = Math.min(Math.max(0, Math.trunc(level)), lockout.maxLevel);
-  return Math.min(lockout.baseSeconds * 2 ** capped, lockout.maxSeconds);
+  if (!Number.isSafeInteger(level) || level < 0) throw new LockoutLevelError();
+  return Math.min(lockout.baseSeconds * 2 ** Math.min(level, lockout.maxLevel), lockout.maxSeconds);
 }
 
 /**
- * Parses the auth variables of an already normalised environment (empty values removed). `masterKey`
- * is the encryption master key when known, which the signing secret must differ from. Outside the
+ * Parses the auth variables of an already normalised environment (empty values removed).
+ * `masterKeys` gives copies of the encryption master keys (current and retained) when known, which
+ * the signing secret must differ from; called only once a secret file decoded, and the copies are
+ * zeroed after the comparison. Outside the
  * api (`api` false: the worker) only the inline secret is refused; nothing is read or required.
  */
 export function parseAuthConfig(
   env: Env,
   nodeEnv: 'development' | 'test' | 'production',
   api: boolean,
-  masterKey?: Buffer,
+  masterKeys: () => readonly Buffer[] = () => [],
   readFile: (path: string) => string | undefined = readSecretFile,
 ): AuthConfigResult {
   const missing: string[] = [];
@@ -148,36 +171,43 @@ export function parseAuthConfig(
   let secret: Buffer | undefined;
   const file = env[AUTH_JWT_SECRET_FILE]?.trim() || undefined;
   if (file !== undefined) {
-    const text = readFile(file)?.trim();
-    secret = text === undefined ? undefined : decodeJwtSecret(text);
-    if (secret !== undefined && masterKey !== undefined && secret.equals(masterKey)) {
-      secret.fill(0);
-      secret = undefined;
-      reasons[AUTH_JWT_SECRET_FILE] = 'must differ from the encryption master key';
-    } else if (secret === undefined) {
+    const text = readFile(file);
+    const decoded = text === undefined ? undefined : decodeJwtSecret(text);
+    if (decoded !== undefined) {
+      const keys = masterKeys();
+      const reused = keys.some((key) => key.equals(decoded));
+      for (const key of keys) key.fill(0);
+      if (reused) {
+        decoded.fill(0);
+        reasons[AUTH_JWT_SECRET_FILE] = 'must differ from the encryption master keys';
+      } else secret = decoded;
+    } else {
       reasons[AUTH_JWT_SECRET_FILE] =
-        text === undefined
-          ? 'unreadable: missing, not a regular file or too large'
-          : 'not base64 of at least 32 random bytes';
+        text === undefined ? 'unreadable: missing, not a regular file or too large' : NOT_RANDOM;
     }
     if (secret === undefined) invalid.push(AUTH_JWT_SECRET_FILE);
   } else if (nodeEnv === 'production') {
     missing.push(AUTH_JWT_SECRET_FILE);
   } else {
-    secret = randomFillSync(Buffer.alloc(MIN_JWT_SECRET_BYTES));
+    secret = randomBytes(MIN_JWT_SECRET_BYTES);
   }
 
   const secureText = env.AUTH_COOKIE_SECURE?.trim() || 'true';
   const secure = secureText === 'true';
-  if (secureText !== 'true' && secureText !== 'false') invalid.push('AUTH_COOKIE_SECURE');
-  else if (!secure && nodeEnv !== 'development') {
+  if (secureText !== 'true' && secureText !== 'false') {
+    invalid.push('AUTH_COOKIE_SECURE');
+    reasons.AUTH_COOKIE_SECURE = 'must be true or false';
+  } else if (!secure && nodeEnv !== 'development') {
     invalid.push('AUTH_COOKIE_SECURE');
     reasons.AUTH_COOKIE_SECURE = 'false is allowed only with NODE_ENV=development';
   }
 
   const parsed = thresholdsSchema.safeParse(env);
   if (!parsed.success) {
-    invalid.push(...new Set(parsed.error.issues.map((issue) => String(issue.path[0]))));
+    for (const name of new Set(parsed.error.issues.map((issue) => String(issue.path[0])))) {
+      invalid.push(name);
+      reasons[name] = 'must be a whole number from 1 to its documented maximum';
+    }
   } else if (parsed.data.AUTH_LOCKOUT_MAX_SECONDS < parsed.data.AUTH_LOCKOUT_BASE_SECONDS) {
     invalid.push('AUTH_LOCKOUT_MAX_SECONDS');
     reasons.AUTH_LOCKOUT_MAX_SECONDS = 'must not be lower than AUTH_LOCKOUT_BASE_SECONDS';
@@ -187,12 +217,13 @@ export function parseAuthConfig(
     secret?.fill(0);
     return { ok: false, missing, invalid, reasons };
   }
-  const material = secret;
+  const jwtSecret = createSecretKey(secret); // copies the bytes
+  secret.fill(0);
   const t = parsed.data;
   return {
     ok: true,
     value: Object.freeze({
-      jwtSecret: () => unpooled(material),
+      jwtSecret,
       accessTokenTtlSeconds: ACCESS_TOKEN_TTL_SECONDS,
       refreshIdleTtlSeconds: REFRESH_IDLE_TTL_SECONDS,
       refreshAbsoluteTtlSeconds: REFRESH_ABSOLUTE_TTL_SECONDS,

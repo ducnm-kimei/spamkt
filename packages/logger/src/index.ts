@@ -54,8 +54,10 @@ export const LOG_CONFIG_REASONS = [
   'not a P-256 private key',
   'does not match PUSH_VAPID_PUBLIC_KEY',
   'only AUTH_JWT_SECRET_FILE is accepted',
-  'not base64 of at least 32 random bytes',
-  'must differ from the encryption master key',
+  'not base64 of at least 32 random bytes: generate it with openssl rand -base64 48',
+  'must differ from the encryption master keys',
+  'must be true or false',
+  'must be a whole number from 1 to its documented maximum',
   'false is allowed only with NODE_ENV=development',
   'must not be lower than AUTH_LOCKOUT_BASE_SECONDS',
 ] as const;
