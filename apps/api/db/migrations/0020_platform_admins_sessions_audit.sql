@@ -10,8 +10,9 @@
 --   "platform_audit_logs", "platform_admins";
 --   DROP FUNCTION "public"."platform_admins_totp_step_forward"();
 --   DROP FUNCTION "public"."platform_audit_logs_append_only"();
+--   DROP FUNCTION "public"."platform_sessions_delete_guard"();
 --   DROP FUNCTION "public"."platform_refresh_tokens_delete_guard"();
---   (keep_once_set, user_sessions_delete_guard and refuse_truncate belong to 0016/0017.)
+--   (keep_once_set and refuse_truncate belong to 0017 / 0016.)
 CREATE TABLE "platform_admins" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"email" text NOT NULL,
@@ -31,7 +32,7 @@ CREATE TABLE "platform_admins" (
 	CONSTRAINT "platform_admins_full_name_not_blank" CHECK (btrim("platform_admins"."full_name") <> ''),
 	CONSTRAINT "platform_admins_password_hash_argon2id" CHECK ("platform_admins"."password_hash" LIKE '$argon2id$%'),
 	CONSTRAINT "platform_admins_totp_secret_envelope" CHECK (octet_length("platform_admins"."totp_secret_enc") > 32),
-	CONSTRAINT "platform_admins_last_totp_step_nonnegative" CHECK ("platform_admins"."last_totp_step" >= 0),
+	CONSTRAINT "platform_admins_last_totp_step_range" CHECK ("platform_admins"."last_totp_step" >= 0 AND "platform_admins"."last_totp_step" < 1099511627776),
 	CONSTRAINT "platform_admins_status" CHECK ("platform_admins"."status" IN ('active', 'disabled')),
 	CONSTRAINT "platform_admins_failed_count_nonnegative" CHECK ("platform_admins"."failed_count" >= 0),
 	CONSTRAINT "platform_admins_lockout_level_range" CHECK ("platform_admins"."lockout_level" BETWEEN 0 AND 20)
@@ -93,7 +94,6 @@ CREATE INDEX "platform_audit_logs_tenant_idx" ON "platform_audit_logs" USING btr
 CREATE INDEX "platform_refresh_tokens_session_idx" ON "platform_refresh_tokens" USING btree ("session_id");--> statement-breakpoint
 CREATE INDEX "platform_refresh_tokens_expires_idx" ON "platform_refresh_tokens" USING btree ("expires_at");--> statement-breakpoint
 CREATE INDEX "platform_sessions_active_idx" ON "platform_sessions" USING btree ("admin_id") WHERE "platform_sessions"."revoked_at" IS NULL;--> statement-breakpoint
-CREATE INDEX "platform_sessions_admin_idx" ON "platform_sessions" USING btree ("admin_id");--> statement-breakpoint
 CREATE INDEX "platform_sessions_expires_idx" ON "platform_sessions" USING btree ("expires_at");--> statement-breakpoint
 -- ===== Hand-written below.
 REVOKE ALL ON TABLE "platform_admins", "platform_audit_logs", "platform_sessions",
@@ -123,19 +123,24 @@ GRANT UPDATE ("last_seen_at", "idle_expires_at", "last_ip", "revoked_at", "revok
 GRANT UPDATE ("used_at", "updated_at") ON TABLE "platform_refresh_tokens" TO spa_platform;
 --> statement-breakpoint
 -- TOTP replay prevention (S1-15j), for every role: once set, last_totp_step only moves forward
--- (equal is a no-op), never back or to NULL (23514), so an accepted code can never be re-armed,
--- not even by a TOTP reset (time steps keep growing across secrets). Plain SECURITY INVOKER.
+-- (equal is a no-op), never back or to NULL (23514), so an accepted code cannot be re-armed. The one
+-- exception is an UPDATE that also replaces totp_secret_enc (re-enrolment or CLI reset, S1-15h):
+-- the old secret's codes are useless then, and the new secret may start from NULL or the step its
+-- confirmation consumed. Fires on either column, so a step lowered while "changing" the secret to
+-- the same bytes is still refused. Plain SECURITY INVOKER.
 CREATE FUNCTION "public"."platform_admins_totp_step_forward"() RETURNS trigger
 	LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
 	IF OLD.last_totp_step IS NOT NULL
-	   AND (NEW.last_totp_step IS NULL OR NEW.last_totp_step < OLD.last_totp_step) THEN
+	   AND (NEW.last_totp_step IS NULL OR NEW.last_totp_step < OLD.last_totp_step)
+	   AND NEW.totp_secret_enc = OLD.totp_secret_enc THEN
 		RAISE EXCEPTION 'platform_admins.last_totp_step cannot go back' USING ERRCODE = '23514';
 	END IF;
 	RETURN NEW;
 END $$;
 --> statement-breakpoint
-CREATE TRIGGER "totp_step_forward" BEFORE UPDATE OF "last_totp_step" ON "public"."platform_admins"
+CREATE TRIGGER "totp_step_forward" BEFORE UPDATE OF "last_totp_step", "totp_secret_enc"
+	ON "public"."platform_admins"
 	FOR EACH ROW EXECUTE FUNCTION "public"."platform_admins_totp_step_forward"();
 --> statement-breakpoint
 -- Append-only guard for every role, the owner included (defense in depth over the grants, as
@@ -161,12 +166,22 @@ CREATE TRIGGER "revocation_final" BEFORE UPDATE OF "revoked_at", "revoke_reason"
 CREATE TRIGGER "used_final" BEFORE UPDATE OF "used_at" ON "public"."platform_refresh_tokens"
 	FOR EACH ROW EXECUTE FUNCTION "public"."keep_once_set"('used_at');
 --> statement-breakpoint
--- Delete guards, for every role (42501). Sessions: user_sessions_delete_guard (0017) reads only
--- OLD.revoked_at and OLD.expires_at, so it applies as is: a live session must be revoked first.
--- Refresh tokens: an unexpired token of a live session stays (rotation evidence); the cascade of
--- an allowed session delete passes (the session is revoked, expired or already gone).
+-- Delete guards, for every role (42501), as 0017 for the tenant tables: a live session must be
+-- revoked first; an unexpired token of a live session stays (rotation evidence), while the cascade
+-- of an allowed session delete passes (the session is revoked, expired or already gone). Row
+-- triggers do not fire on TRUNCATE: refuse_truncate (0016) on both. Plain SECURITY INVOKER.
+CREATE FUNCTION "public"."platform_sessions_delete_guard"() RETURNS trigger
+	LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+	IF OLD.revoked_at IS NULL AND OLD.expires_at >= now() THEN
+		RAISE EXCEPTION 'a live platform session cannot be deleted: revoke it first'
+			USING ERRCODE = '42501';
+	END IF;
+	RETURN OLD;
+END $$;
+--> statement-breakpoint
 CREATE TRIGGER "delete_guard" BEFORE DELETE ON "public"."platform_sessions"
-	FOR EACH ROW EXECUTE FUNCTION "public"."user_sessions_delete_guard"();
+	FOR EACH ROW EXECUTE FUNCTION "public"."platform_sessions_delete_guard"();
 --> statement-breakpoint
 CREATE FUNCTION "public"."platform_refresh_tokens_delete_guard"() RETURNS trigger
 	LANGUAGE plpgsql SET search_path = pg_catalog AS $$
@@ -182,3 +197,9 @@ END $$;
 --> statement-breakpoint
 CREATE TRIGGER "delete_guard" BEFORE DELETE ON "public"."platform_refresh_tokens"
 	FOR EACH ROW EXECUTE FUNCTION "public"."platform_refresh_tokens_delete_guard"();
+--> statement-breakpoint
+CREATE TRIGGER "no_truncate" BEFORE TRUNCATE ON "public"."platform_sessions"
+	FOR EACH STATEMENT EXECUTE FUNCTION "public"."refuse_truncate"();
+--> statement-breakpoint
+CREATE TRIGGER "no_truncate" BEFORE TRUNCATE ON "public"."platform_refresh_tokens"
+	FOR EACH STATEMENT EXECUTE FUNCTION "public"."refuse_truncate"();

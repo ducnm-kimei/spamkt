@@ -5,12 +5,13 @@
 --      table and column grants (no grant option); nothing for spa_app, spa_relay or PUBLIC, also
 --      effectively (has_table_privilege / has_any_column_privilege); the expected triggers.
 --   2. platform_admins: lower-case unique email, argon2id hash, TOTP envelope length, status,
---      lockout range; last_totp_step only moves forward (23514 back or to NULL).
+--      lockout range; last_totp_step below 2^40 and only moves forward (23514 back or to NULL),
+--      unless the same UPDATE replaces totp_secret_enc with other bytes (re-enrolment / reset).
 --   3. platform_audit_logs: nullable actor, action format, object before/after, admin FK; UPDATE,
 --      DELETE and TRUNCATE fail for the owner too (42501); an audited admin cannot be deleted.
 --   4. Sessions and refresh tokens: revoke reasons, revocation with a reason, idle within absolute,
 --      revocation and used_at final; 32-byte digest unique across the table, expiry after issue;
---      delete guards (42501) and the cascade from an allowed session delete.
+--      delete guards and TRUNCATE (42501, owner too), the cascade from an allowed session delete.
 -- The runtime roles' side (spa_app denied everything, spa_platform's rights) is
 -- test/db/platform-storage.test.ts.
 \set ON_ERROR_STOP 1
@@ -44,10 +45,10 @@ DECLARE
 			'append_only,no_truncate'),
 		'platform_sessions', jsonb_build_array('spa_platform:DELETE,spa_platform:INSERT,spa_platform:SELECT',
 			'idle_expires_at,last_ip,last_seen_at,revoke_reason,revoked_at,updated_at:UPDATE',
-			'delete_guard,revocation_final'),
+			'delete_guard,no_truncate,revocation_final'),
 		'platform_refresh_tokens', jsonb_build_array('spa_platform:DELETE,spa_platform:INSERT,spa_platform:SELECT',
 			'updated_at,used_at:UPDATE',
-			'delete_guard,used_final'));
+			'delete_guard,no_truncate,used_final'));
 	t text;
 BEGIN
 	IF current_user <> 'spa_migrator' THEN
@@ -96,10 +97,10 @@ BEGIN
 	END LOOP;
 	SELECT count(*) INTO n FROM pg_proc
 	 WHERE proname IN ('platform_admins_totp_step_forward', 'platform_audit_logs_append_only',
-	                   'platform_refresh_tokens_delete_guard')
+	                   'platform_sessions_delete_guard', 'platform_refresh_tokens_delete_guard')
 	   AND pronamespace = 'public'::regnamespace AND NOT prosecdef
 	   AND proconfig = ARRAY['search_path=pg_catalog'];
-	IF n <> 3 THEN RAISE EXCEPTION 'platform trigger functions: expected 3 invoker, fixed search_path'; END IF;
+	IF n <> 4 THEN RAISE EXCEPTION 'platform trigger functions: expected 4 invoker, fixed search_path'; END IF;
 
 	-- 2. platform_admins.
 	INSERT INTO platform_admins (id, email, full_name, password_hash, totp_secret_enc)
@@ -127,7 +128,9 @@ BEGIN
 		format('UPDATE platform_admins SET status = %L WHERE id = %L', 'invited', adm),
 		format('UPDATE platform_admins SET failed_count = -1 WHERE id = %L', adm),
 		format('UPDATE platform_admins SET lockout_level = 21 WHERE id = %L', adm),
-		format('UPDATE platform_admins SET last_totp_step = -1 WHERE id = %L', adm)
+		format('UPDATE platform_admins SET last_totp_step = -1 WHERE id = %L', adm),
+		format('UPDATE platform_admins SET last_totp_step = %s WHERE id = %L', 1::bigint << 40, adm),
+		format('UPDATE platform_admins SET last_totp_step = %s WHERE id = %L', 9223372036854775807, adm)
 	] LOOP
 		state := NULL;
 		BEGIN EXECUTE stmt; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE; END;
@@ -161,6 +164,21 @@ BEGIN
 	END LOOP;
 	SELECT last_totp_step INTO n FROM platform_admins WHERE id = adm;
 	IF n <> 1001 THEN RAISE EXCEPTION 'totp step: expected 1001, got %', n; END IF;
+	-- Re-enrolment / reset: a new secret in the same UPDATE may restart the step (NULL or lower);
+	-- afterwards the forward-only rule holds again for the new secret.
+	UPDATE platform_admins SET totp_secret_enc = enc || '\x01'::bytea, last_totp_step = NULL WHERE id = adm;
+	UPDATE platform_admins SET last_totp_step = 500 WHERE id = adm;
+	UPDATE platform_admins SET totp_secret_enc = enc, last_totp_step = 20 WHERE id = adm;
+	FOREACH stmt IN ARRAY ARRAY[
+		format('UPDATE platform_admins SET last_totp_step = 19 WHERE id = %L', adm),
+		format('UPDATE platform_admins SET last_totp_step = NULL, failed_count = 0 WHERE id = %L', adm)
+	] LOOP
+		state := NULL;
+		BEGIN EXECUTE stmt; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE; END;
+		IF state IS DISTINCT FROM '23514' THEN RAISE EXCEPTION '[%] expected 23514, got %', stmt, coalesce(state, 'success'); END IF;
+	END LOOP;
+	SELECT last_totp_step INTO n FROM platform_admins WHERE id = adm;
+	IF n <> 20 THEN RAISE EXCEPTION 'totp step after reset: expected 20, got %', n; END IF;
 
 	-- 3. platform_audit_logs.
 	INSERT INTO platform_audit_logs (id, action) VALUES (gen_random_uuid(), 'platform.auth.login_failed');
@@ -238,10 +256,13 @@ BEGIN
 		BEGIN EXECUTE stmt; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE; END;
 		IF state IS DISTINCT FROM '23503' THEN RAISE EXCEPTION '[%] expected 23503, got %', stmt, coalesce(state, 'success'); END IF;
 	END LOOP;
-	-- Delete guards: a live session and its unexpired token stay.
+	-- Delete guards: a live session and its unexpired token stay; TRUNCATE is refused, owner too.
 	FOREACH stmt IN ARRAY ARRAY[
 		format('DELETE FROM platform_sessions WHERE id = %L', s_live),
-		format('DELETE FROM platform_refresh_tokens WHERE token_hash = %L', h1)
+		format('DELETE FROM platform_refresh_tokens WHERE token_hash = %L', h1),
+		'TRUNCATE platform_refresh_tokens',
+		'TRUNCATE platform_sessions CASCADE',
+		'TRUNCATE platform_sessions, platform_refresh_tokens'
 	] LOOP
 		state := NULL;
 		BEGIN EXECUTE stmt; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE; END;

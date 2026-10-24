@@ -1,5 +1,5 @@
 {
-  "id": "26909bf8-f994-4a5b-9b96-c33890b450a9",
+  "id": "c3f9658d-6aba-4612-ad4b-bd7aa9d9b6ca",
   "prevId": "a028573f-bda9-404b-8544-517bfc6f2a4c",
   "version": "7",
   "dialect": "postgresql",
@@ -920,9 +920,9 @@
           "name": "platform_admins_totp_secret_envelope",
           "value": "octet_length(\"platform_admins\".\"totp_secret_enc\") > 32"
         },
-        "platform_admins_last_totp_step_nonnegative": {
-          "name": "platform_admins_last_totp_step_nonnegative",
-          "value": "\"platform_admins\".\"last_totp_step\" >= 0"
+        "platform_admins_last_totp_step_range": {
+          "name": "platform_admins_last_totp_step_range",
+          "value": "\"platform_admins\".\"last_totp_step\" >= 0 AND \"platform_admins\".\"last_totp_step\" < 1099511627776"
         },
         "platform_admins_status": {
           "name": "platform_admins_status",
@@ -1296,21 +1296,6 @@
           ],
           "isUnique": false,
           "where": "\"platform_sessions\".\"revoked_at\" IS NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "platform_sessions_admin_idx": {
-          "name": "platform_sessions_admin_idx",
-          "columns": [
-            {
-              "expression": "admin_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}

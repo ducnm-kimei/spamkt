@@ -756,8 +756,7 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
                                    ORDER BY c.relname, t.attname)
                    FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid, aclexplode(t.attacl) a
                   WHERE a.grantee = 'spa_platform'::regrole
-                    AND c.relname NOT IN ('platform_admins', 'platform_audit_logs',
-                                          'platform_sessions', 'platform_refresh_tokens')) AS column_grants
+                    AND c.relname NOT LIKE 'platform\\_%') AS column_grants
            FROM unnest($1::text[]) AS t`,
         [tables],
       ),

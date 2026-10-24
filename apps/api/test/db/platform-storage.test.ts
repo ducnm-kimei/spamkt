@@ -142,6 +142,14 @@ describe('platform_admins as spa_platform', () => {
         ),
       ),
     ).toBe('23514');
+    // A TOTP reset replaces the secret and restarts the step in the same UPDATE.
+    await withPlatform((tx) =>
+      tx
+        .update(platformAdmins)
+        .set({ totpSecretEnc: randomBytes(52), lastTotpStep: null })
+        .where(eq(platformAdmins.id, id)),
+    );
+    expect(await withPlatform((tx) => consumeStep(tx, id, step))).toBe(true);
   });
 });
 

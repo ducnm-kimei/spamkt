@@ -1073,12 +1073,15 @@ export const PLATFORM_ADMIN_STATUSES = ['active', 'disabled'] as const;
 
 // A Super Admin account. Created only by the container CLI (no registration API), and only with a
 // confirmed TOTP secret (Q-16 (a): TOTP mandatory), so totp_secret_enc is NOT NULL: an envelope
-// (platform/crypto/envelope.ts: key version, nonce, ciphertext, tag; longer than its 32-byte
-// overhead) sealed with the platform key through a KeyProvider, never a tenant DEK. last_totp_step
-// is the last accepted RFC 6238 time step: a login consumes a step atomically with `UPDATE ... SET
-// last_totp_step = $step WHERE id = $id AND (last_totp_step IS NULL OR last_totp_step < $step)
-// RETURNING`, so one code is accepted once; once set it never goes back or to NULL (trigger, every
-// role). Lockout state as user_credentials (S1-07): failed_count, locked_until, lockout_level
+// sealed with the platform key through a KeyProvider, never a tenant DEK. Only its length is
+// checked here (more than the 32-byte key-version + nonce + tag overhead of platform/crypto's
+// envelope): that codec binds a tenant id in its AAD, so S1-15g defines the platform envelope (a
+// platform purpose) and may tighten this CHECK. last_totp_step is the last accepted RFC 6238 time
+// step (below 2^40, CHECK): a login consumes a step atomically with `UPDATE ... SET last_totp_step =
+// $step WHERE id = $id AND (last_totp_step IS NULL OR last_totp_step < $step) RETURNING`, so one
+// code is accepted once. It never goes back or to NULL (trigger, every role), except in the same
+// UPDATE that replaces totp_secret_enc (TOTP re-enrolment / CLI reset: the new secret's steps
+// start over). Lockout state as user_credentials (S1-07): failed_count, locked_until, lockout_level
 // (0..LOCKOUT_LEVEL_MAX). No DELETE: an admin is disabled, its audit rows and sessions stay.
 // Writes by column (migration 0020): spa_platform SELECTs and INSERTs, UPDATEs everything but id,
 // email and created_at.
@@ -1107,7 +1110,11 @@ export const platformAdmins = pgTable(
     check('platform_admins_full_name_not_blank', sql`btrim(${t.fullName}) <> ''`),
     check('platform_admins_password_hash_argon2id', sql`${t.passwordHash} LIKE '$argon2id$%'`),
     check('platform_admins_totp_secret_envelope', sql`octet_length(${t.totpSecretEnc}) > 32`),
-    check('platform_admins_last_totp_step_nonnegative', sql`${t.lastTotpStep} >= 0`),
+    // 2^40 thirty-second steps is about 10^6 years: any larger value is a garbage write.
+    check(
+      'platform_admins_last_totp_step_range',
+      sql`${t.lastTotpStep} >= 0 AND ${t.lastTotpStep} < ${sql.raw(String(2 ** 40))}`,
+    ),
     check('platform_admins_status', sql`${t.status} IN (${inList(PLATFORM_ADMIN_STATUSES)})`),
     check('platform_admins_failed_count_nonnegative', sql`${t.failedCount} >= 0`),
     check(
@@ -1164,8 +1171,8 @@ export const PLATFORM_SESSION_REVOKE_REASONS = [
 // A Super Admin login session: user_sessions without tenant_id (erd.md §5), and without
 // otp_verified_at (every platform session passed TOTP). Same rules: idle expiry within the
 // absolute one (CHECK), revocation final (keep_once_set), only a revoked or absolutely expired
-// session can be deleted (trigger, 42501), its refresh tokens follow (cascade). last_ip and
-// device_label are personal data: never log them.
+// session can be deleted (own trigger, 42501), its refresh tokens follow (cascade); TRUNCATE is
+// refused. last_ip and device_label are personal data: never log them.
 // Writes by column (migration 0020): spa_platform SELECTs, INSERTs and DELETEs, UPDATEs activity,
 // idle expiry and revocation only.
 export const platformSessions = pgTable(
@@ -1198,10 +1205,11 @@ export const platformSessions = pgTable(
       'platform_sessions_device_label_length',
       sql`char_length(${t.deviceLabel}) BETWEEN 1 AND ${sql.raw(String(SESSION_DEVICE_LABEL_MAX))}`,
     ),
+    // "Active sessions of an admin" (revoke all on disable / reset). No full admin_id index: admins
+    // are never deleted (no DELETE grant), so the foreign key has no referencing-side lookup.
     index('platform_sessions_active_idx')
       .on(t.adminId)
       .where(sql`${t.revokedAt} IS NULL`),
-    index('platform_sessions_admin_idx').on(t.adminId),
     index('platform_sessions_expires_idx').on(t.expiresAt),
   ],
 );
@@ -1209,7 +1217,7 @@ export const platformSessions = pgTable(
 // A refresh token of a platform session: refresh_tokens without tenant_id (erd.md §5). SHA-256
 // digest only, globally unique; used_at final (keep_once_set), so a rotated token stays
 // replay-detectable; only an expired token, or one whose session is revoked, absolutely expired or
-// gone, can be deleted (trigger, 42501). Never log token_hash.
+// gone, can be deleted (trigger, 42501); TRUNCATE is refused. Never log token_hash.
 // Writes by column (migration 0020): spa_platform SELECTs, INSERTs and DELETEs, UPDATEs used_at
 // and updated_at only.
 export const platformRefreshTokens = pgTable(
