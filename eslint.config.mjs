@@ -96,6 +96,28 @@ const CONSOLE_IMPORT = [
 const restricted = builtinRules.get('no-restricted-syntax');
 const output = { rules: { 'no-process-write': restricted, 'no-console-module': restricted } };
 
+// Issue #194 (CLAUDE.md invariant 7): user_credentials (the password hash) is read and written only
+// by apps/api/src/modules/auth/credentials.repository.ts; the schema declares it. No other app or
+// package source file may import the Drizzle table, reach it as a member (`schema.x`, `tx.query.x`)
+// or name the table in SQL text. Tests keep their access (isolation suites).
+const CREDENTIALS_MESSAGE =
+  'user_credentials is accessed only in apps/api/src/modules/auth/credentials.repository.ts (issue #194).';
+const CREDENTIALS_TABLE = '/userCredentials|user_credentials/';
+const CREDENTIAL_ACCESS = [
+  `ImportSpecifier[imported.name=${CREDENTIALS_TABLE}]`,
+  `ExportSpecifier[local.name=${CREDENTIALS_TABLE}]`,
+  `MemberExpression[property.name=${CREDENTIALS_TABLE}]`,
+  `MemberExpression[property.value=${CREDENTIALS_TABLE}]`,
+  `Property[key.name=${CREDENTIALS_TABLE}]`,
+  `Literal[value=${CREDENTIALS_TABLE}]`,
+  `TemplateElement[value.raw=${CREDENTIALS_TABLE}]`,
+].map((selector) => ({ selector, message: CREDENTIALS_MESSAGE }));
+const CREDENTIALS_OWNERS = [
+  'apps/api/src/db/schema/index.ts',
+  'apps/api/src/modules/auth/credentials.repository.ts',
+];
+const credentials = { rules: { 'no-credential-access': restricted } };
+
 const REPO = path.dirname(fileURLToPath(import.meta.url));
 const PLATFORM_DB = 'apps/api/src/platform/db';
 const TEST_SUPPORT = 'apps/api/test/support';
@@ -364,5 +386,11 @@ export default defineConfig(
         },
       ],
     },
+  },
+  {
+    files: ['apps/**', 'packages/**'],
+    ignores: [...TEST_FILES, ...CREDENTIALS_OWNERS],
+    plugins: { credentials },
+    rules: { 'credentials/no-credential-access': ['error', ...CREDENTIAL_ACCESS] },
   },
 );

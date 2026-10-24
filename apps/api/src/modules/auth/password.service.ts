@@ -13,6 +13,7 @@
 // parameters at startup. Passwords are never trimmed or normalised: the exact bytes are hashed.
 import { randomBytes } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { isAcceptablePassword, PASSWORD_MAX_BYTES } from '@spamkt/shared';
 import * as argon2 from 'argon2';
 
 /** argon2id work parameters of every new hash and of the dummy hash. Raise only with a benchmark. */
@@ -23,9 +24,9 @@ export const ARGON2_PARAMS = Object.freeze({
   parallelism: 1,
   hashLength: 32,
 });
-/** Longest password accepted, in UTF-8 bytes: longer input is refused (hash) or fails (verify)
- * after the same dummy work, never hashed. Generous for passphrases; bounds the request work. */
-export const MAX_PASSWORD_BYTES = 1024;
+/** Longest password accepted, in UTF-8 bytes (@spamkt/shared, the login schema's limit too): longer
+ * input is refused (hash) or fails (verify) after the same dummy work, never hashed. */
+export const MAX_PASSWORD_BYTES = PASSWORD_MAX_BYTES;
 /** Prefix of every hash this service writes (and of the column's CHECK). */
 export const PASSWORD_HASH_PREFIX = '$argon2id$';
 
@@ -38,13 +39,9 @@ export class PasswordInputError extends TypeError {
   }
 }
 
-/** A lone UTF-16 surrogate would become U+FFFD in UTF-8, so two different passwords would hash
- * alike: such a string is refused, never hashed or verified. */
-const acceptable = (password: unknown): password is string =>
-  typeof password === 'string' &&
-  password.length > 0 &&
-  password.isWellFormed() &&
-  Buffer.byteLength(password, 'utf8') <= MAX_PASSWORD_BYTES;
+/** The login schema's predicate (@spamkt/shared): a lone UTF-16 surrogate would become U+FFFD in
+ * UTF-8, so two different passwords would hash alike; such a string is never hashed or verified. */
+const acceptable = isAcceptablePassword;
 
 @Injectable()
 export class PasswordService implements OnModuleInit {
