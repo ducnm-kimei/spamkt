@@ -52,8 +52,8 @@ import {
 import { type ApiConfig, routesByHost } from '../../platform/config/config.module.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { ApiProblemResponse, RETRY_AFTER_HEADER } from '../../platform/openapi/dto.js';
+import { Public } from '../../platform/security/route-access.js';
 import { tenantIdOf } from '../../platform/tenant/tenant.js';
-import { Public } from '../auth/auth.decorators.js';
 import { DevPushService } from './dev-push.service.js';
 
 const HANDLE_PATTERN = '^[A-Za-z0-9_-]{43}$';

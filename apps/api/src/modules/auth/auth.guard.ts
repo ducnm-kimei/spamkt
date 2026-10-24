@@ -1,30 +1,40 @@
 // Tenant authentication of every route (S1-07h; US-TEN-01..03, issue #194, CLAUDE.md invariants 1,
-// 2, 7). Default deny: unless the route is @Public() (auth.decorators.ts) a request needs
-//   1. a tenant TenantMiddleware resolved from the Host (tenantIdOf): none means the platform host
-//      (/platform/*, S1-03i) or no tenant at all, and a tenant token is never accepted there; S1-15
-//      gives the platform API its own guard and metadata;
-//   2. exactly one `Authorization: Bearer <access token>` header (never a cookie, a query parameter
-//      or a body field);
-//   3. a valid access token (verifyAccessToken: HS256, aud = tenant, closed claims, 15 minutes);
-//   4. its `tid` equal to the Host's tenant (a token of tenant A on host B is refused);
-//   5. its session live for its user, the user and the tenant active, read from the database on
-//      every request through withTenant (isSessionActive, owner decision on #214): a revoked session
-//      is refused at once on every instance, whatever Redis holds.
-// Refusals are one 401 problem (AUTH_UNAUTHENTICATED, or AUTH_TOKEN_EXPIRED so the client refreshes)
-// with `WWW-Authenticate: Bearer`; which check failed is never said. A database failure in step 5 is
-// a 503 SERVICE_UNAVAILABLE and never authenticates (fail closed). Success binds the verified
-// principal to the request server side (principalOf), for handlers and S1-08's permission guard;
-// ids never come from the request otherwise. Order (createApp): TenantMiddleware, then the global
-// SameOriginGuard (a cross-origin unsafe request is its 403 before any token check), then this
-// guard, then controller guards. Nothing here logs or echoes the token.
+// 2, 7). Default deny, by the route's access mode (platform/security/route-access.ts):
+//   public         served, no check;
+//   platform       the Super Admin API: never authenticated by a tenant token; left to the platform
+//                  guard (S1-15). TenantMiddleware serves /platform/* on PLATFORM_HOST only, so such
+//                  a route never has a tenant; if it had one it is refused;
+//   authenticated  (the default) needs
+//     1. a tenant TenantMiddleware resolved from the Host (tenantIdOf): none means the platform host,
+//        where a tenant token is never accepted;
+//     2. exactly one `Authorization: Bearer <access token>` header (never a cookie, a query
+//        parameter or a body field);
+//     3. a valid access token (verifyAccessToken: HS256, aud = tenant, closed claims, 15 minutes);
+//     4. its `tid` equal to the Host's tenant (a token of tenant A on host B is refused);
+//     5. its session live for its user, the user and the tenant active, read from the database on
+//        every request through withTenant (isSessionActive, owner decision on #214): a revoked
+//        session is refused at once on every instance, whatever Redis holds.
+// Refusals are one 401 problem (AUTH_UNAUTHENTICATED, or AUTH_TOKEN_EXPIRED so the client
+// refreshes); which check failed is never said. WWW-Authenticate is `Bearer`, or `Bearer
+// error="invalid_token"` once a token was presented (RFC 6750 §3.1). In step 5 an unreachable
+// database (connection refused/reset/timeout, pool closed or exhausted, server shutting down) is a
+// quiet 503 SERVICE_UNAVAILABLE with Retry-After, warned at most once a minute with a count, like
+// the tenant directory; any other error is rethrown (a logged 500: a bug, not an outage). Neither
+// ever authenticates. Success binds the verified principal to the request server side
+// (principalOf), for handlers and S1-08's permission guard. Order (createApp): TenantMiddleware,
+// the global SameOriginGuard (a cross-origin unsafe request is its 403 before any token check),
+// this guard, then controller guards. Nothing here logs or echoes the token.
 import type { CanActivate, ExecutionContext } from '@nestjs/common';
+import type { Reflector } from '@nestjs/core';
+import { type AppLogger, LOG } from '@spamkt/logger';
 import { API_ERROR_CODES, AUTH_ERROR_CODES } from '@spamkt/shared';
 import type { Request, Response } from 'express';
 import type { ApiAuthConfig } from '../../platform/config/auth.js';
-import { withTenant } from '../../platform/db/index.js';
+import { DbAccessError, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
+import { routeAccessOfContext } from '../../platform/security/route-access.js';
+import { WARN_INTERVAL_MS } from '../../platform/tenant/host.js';
 import { tenantIdOf } from '../../platform/tenant/tenant.js';
-import { routeAccessOf } from './auth.decorators.js';
 import { isSessionActive } from './sessions.repository.js';
 import { type AccessTokenClaims, AccessTokenError, verifyAccessToken } from './token.service.js';
 
@@ -40,8 +50,34 @@ const principals = new WeakMap<object, TenantPrincipal>();
 /** The principal AuthGuard verified for `req`; undefined on a public route or before the guard. */
 export const principalOf = (req: object): TenantPrincipal | undefined => principals.get(req);
 
+/** Retry-After (s) of the session check's 503. */
+export const SESSION_CHECK_RETRY_AFTER_S = 5;
+/** The `code` of the rate-limited warn while the session check cannot reach the database. */
+export const SESSION_CHECK_UNAVAILABLE = 'SESSION_CHECK_UNAVAILABLE';
+
 /** `Bearer <token>` (scheme case-insensitive, RFC 7235); the token is checked by verification. */
 const BEARER = /^Bearer +(\S+)$/i;
+
+/** Node socket errors, Postgres connection exceptions (class 08), shutdown / cannot-connect-now
+ * (57P01-57P03), statement timeout (57014) and too many connections (53300). */
+const UNAVAILABLE_CODES =
+  /^(E(CONNREFUSED|CONNRESET|TIMEDOUT|HOSTUNREACH|NETUNREACH|PIPE|AI_AGAIN)|08...|57P0[123]|57014|53300)$/;
+/** pg / pg-pool errors without a code: connect timeout, lost connection, query_timeout. */
+const UNAVAILABLE_MESSAGES =
+  /^(timeout exceeded when trying to connect|Connection terminated|Query read timeout)/;
+
+/** True when `error` (or one of its first causes) says the database cannot be reached now. */
+export function isDatabaseUnavailable(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; depth < 4 && current instanceof Error; depth++) {
+    if (current instanceof DbAccessError) return current.code === 'DB_CLOSED';
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string' && UNAVAILABLE_CODES.test(code)) return true;
+    if (code === undefined && UNAVAILABLE_MESSAGES.test(current.message)) return true;
+    current = current.cause;
+  }
+  return false;
+}
 
 /** The bearer token of the one Authorization header; undefined when absent, repeated or another
  * scheme (headersDistinct: Node would join repeated values). */
@@ -53,28 +89,33 @@ function bearerToken(req: Pick<Request, 'headersDistinct'>): string | undefined 
 
 /** Built by createApp from the validated auth settings (APP_ROLE=api). */
 export class AuthGuard implements CanActivate {
+  /** 503s answered since the last (rate-limited) warn. */
+  private unavailable = { at: -Infinity, count: 0 };
+
   constructor(
+    private readonly reflector: Reflector,
     private readonly auth: Pick<ApiAuthConfig, 'jwtSecret' | 'accessTokenTtlSeconds'>,
-    /** The session check; tests inject a failing one. */
-    private readonly sessionActive: (
-      tenantId: string,
-      principal: { readonly sub: string; readonly sid: string },
-    ) => Promise<boolean> = (tenantId, principal) =>
-      withTenant(tenantId, (tx) => isSessionActive(tx, principal)),
+    private readonly logger?: AppLogger,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    if (routeAccessOf(context.getHandler(), context.getClass()) === 'public') return true;
+    const mode = routeAccessOfContext(this.reflector, context);
+    if (mode === 'public') return true;
     // No other transport is served yet: anything but HTTP is refused until it has its own check.
     if (context.getType() !== 'http') return false;
     const http = context.switchToHttp();
     const req = http.getRequest<Request>();
-    const refuse = (code: string = AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED) => {
-      http.getResponse<Response>().setHeader('WWW-Authenticate', 'Bearer');
-      return new AppException(401, code);
-    };
     const tenantId = tenantIdOf(req);
     const token = bearerToken(req);
+    const refuse = (code: string = AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED) => {
+      const challenge = token === undefined ? 'Bearer' : 'Bearer error="invalid_token"';
+      http.getResponse<Response>().setHeader('WWW-Authenticate', challenge);
+      return new AppException(401, code);
+    };
+    if (mode === 'platform') {
+      if (tenantId !== undefined) throw refuse();
+      return true; // the platform guard's (S1-15)
+    }
     if (tenantId === undefined || token === undefined) throw refuse();
     let claims: AccessTokenClaims;
     try {
@@ -86,14 +127,28 @@ export class AuthGuard implements CanActivate {
     if (claims.tid !== tenantId) throw refuse();
     let active: boolean;
     try {
-      active = await this.sessionActive(tenantId, claims);
+      active = await withTenant(tenantId, (tx) => isSessionActive(tx, claims));
     } catch (error) {
-      // The cause (type and code only) reaches the 5xx log line; the client sees a bare 503.
-      const unavailable = new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE);
-      throw Object.assign(unavailable, { cause: error });
+      if (!isDatabaseUnavailable(error)) throw error;
+      throw this.unavailableError();
     }
     if (!active) throw refuse();
     principals.set(req, { tenantId, userId: claims.sub, sessionId: claims.sid });
     return true;
+  }
+
+  /** Quiet 503 + Retry-After; a warn with the count at most once a minute. */
+  private unavailableError(): AppException {
+    this.unavailable.count++;
+    const now = performance.now();
+    if (now - this.unavailable.at >= WARN_INTERVAL_MS) {
+      const { count } = this.unavailable;
+      this.logger?.warn(LOG.authSessionCheckDegraded, { code: SESSION_CHECK_UNAVAILABLE, count });
+      this.unavailable = { at: now, count: 0 };
+    }
+    return new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE, undefined, {
+      retryAfter: SESSION_CHECK_RETRY_AFTER_S,
+      quiet: true,
+    });
   }
 }

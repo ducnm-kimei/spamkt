@@ -42,10 +42,10 @@ import { PROBLEM_CONTENT_TYPE, type Problem } from '@spamkt/shared';
 import type { Request, Response } from 'express';
 import { Redis } from 'ioredis';
 import { type ApiConfig, InjectApiConfig, redisOptions } from '../config/config.module.js';
-import { Public } from '../../modules/auth/auth.decorators.js';
 import { ping } from '../db/index.js';
 import { AppException, toProblem } from '../errors/problem.filter.js';
 import { ApiProblemResponse, ProbeStatusDto } from '../openapi/dto.js';
+import { Public } from '../security/route-access.js';
 import { DEBUG_TENANT_HEADER, TENANT_RESOLVER, type TenantResolver } from '../tenant/tenant.js';
 
 /** Deadline of each probe (they run in parallel): below the 3 s timeout of the Compose/Caddy probes. */
