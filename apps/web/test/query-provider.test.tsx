@@ -46,7 +46,10 @@ describe('retry policy', () => {
   });
 
   it.each<[string, unknown]>([
-    ...[400, 401, 403, 404, 409, 422].map((status): [string, unknown] => [`API ${status}`, apiError(status)]),
+    ...[400, 401, 403, 404, 409, 422].map((status): [string, unknown] => [
+      `API ${status}`,
+      apiError(status),
+    ]),
     ['2xx without JSON (INVALID_RESPONSE)', new ApiError(200, null, 'req-1', INVALID_RESPONSE)],
     ['ZodError from a drifted schema', zodError()],
     ['SyntaxError', new SyntaxError('Unexpected token < in JSON')],
