@@ -24,12 +24,13 @@ x-crypto-env: &crypto-env
   CRYPTO_MASTER_KEY_VERSION: ${CRYPTO_MASTER_KEY_VERSION:-1}
   CRYPTO_MASTER_KEYRING_FILE: ${CRYPTO_MASTER_KEYRING_FILE:-}
 
-# spa_app connection fields: the ONLY database credentials api receives. Superuser and spa_migrator
+# spa_app connection fields; api also receives spa_platform's (below), no other database
+# credentials. Superuser and spa_migrator
 # passwords go to the postgres service; spa_migrator's also to the `migrate` service (make migrate)
 # and nowhere else. spa_relay's (outbox relay, S0-08) go to the postgres service, the worker and
 # tools (the relay privilege tests), never to api or web. spa_platform's (Super Admin, S1-03) go to
-# the postgres service and tools (the platform privilege tests) only, for now: api and seed get them
-# with the code that uses them (S1-03c/f, together with the lint fence on platform helpers).
+# the postgres service, api (withPlatform / withPlatformTenant, lint-fenced to modules/platform) and
+# tools (tests); seed gets them with its bootstrap (S1-03f); never the worker or web.
 x-db-location: &db-location
   DB_HOST: postgres
   DB_PORT: '5432'
@@ -117,7 +118,7 @@ services:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
     environment:
-      <<: [*db-app-env, *redis-env, *crypto-env]
+      <<: [*db-app-env, *db-platform-env, *redis-env, *crypto-env]
       # Dev defaults and dev-only behaviour; unset means production rules (the runtime image).
       NODE_ENV: development
       LOG_LEVEL: ${LOG_LEVEL:-info}

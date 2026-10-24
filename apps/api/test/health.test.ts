@@ -82,7 +82,13 @@ import {
 
 // Explicit configuration: tests never depend on the ambient DB_* of the container.
 const SECRET = 'sentinel-Secret-9f3b';
-const testEnv: Env = { NODE_ENV: 'test', DB_PASSWORD: SECRET };
+// The api also validates spa_platform's settings at startup (S1-03c).
+const testEnv: Env = {
+  NODE_ENV: 'test',
+  DB_PASSWORD: SECRET,
+  DB_PLATFORM_USER: 'spa_platform',
+  DB_PLATFORM_PASSWORD: SECRET,
+};
 const PROBE_TENANT = randomUUID();
 /** A ReadinessService outside Nest: with the configured tenant resolver, or `resolver`. */
 const readinessOf = (

@@ -214,6 +214,91 @@ describe('platform/db private modules and test support', () => {
   });
 });
 
+// S1-03c, CLAUDE.md invariant 1 exception 3: withPlatform / withPlatformTenant (spa_platform) only in
+// apps/api/src/modules/platform, the dev seed entry and tests; never re-exported.
+const platformUses: Record<string, (db: string) => string> = {
+  'named import': (db) =>
+    `import { withPlatform } from '${db}';\nexport const w = () => withPlatform(async () => 1);\n`,
+  'aliased import': (db) =>
+    `import { withPlatformTenant as t } from '${db}';\nexport const w = (id: string) => t(id, async () => 1);\n`,
+  'mixed with withTenant': (db) =>
+    `import { withTenant, withPlatform } from '${db}';\nexport const w = [withTenant, withPlatform];\n`,
+  'namespace import': (db) =>
+    `import * as db from '${db}';\nexport const w = () => db.withPlatform(async () => 1);\n`,
+  'dynamic import': (db) => `export const load = () => import('${db}');\n`,
+  require: (db) => `export const m = require('${db}');\n`,
+  'import type expression': (db) => `export type W = import('${db}').withPlatform;\n`,
+};
+const platformReexports: Record<string, (db: string) => string> = {
+  'named re-export': (db) => `export { withPlatform } from '${db}';\n`,
+  'aliased re-export': (db) => `export { withPlatformTenant as p } from '${db}';\n`,
+  'export all': (db) => `export * from '${db}';\n`,
+};
+
+describe('platform helpers fence', () => {
+  const outside: [string, string][] = [
+    ['apps/api/src/modules/chat/chat.service.ts', '../../platform/db/index.js'],
+    ['apps/api/src/platform/queue/worker.ts', '../db'],
+    ['apps/api/src/dev-seed.ts', './platform/db/index.js'],
+    ['apps/zalo-gateway/src/main.ts', '@spamkt/api/src/platform/db/index.js'],
+  ];
+  const inside: [string, string][] = [
+    ['apps/api/src/modules/platform/tenant-bootstrap.ts', '../../platform/db/index.js'],
+    ['apps/api/src/seed.ts', './platform/db/index.js'],
+    ['apps/api/test/db/platform.test.ts', '../../src/platform/db/index.js'],
+  ];
+  const all = { ...platformUses, ...platformReexports };
+
+  for (const [filePath, db] of outside) {
+    it.each(Object.entries(all))(`rejects %s in ${filePath}`, async (_kind, code) => {
+      const errors = await boundaryErrors(code(db), filePath);
+      expect(errors).toEqual([expect.stringContaining('withPlatform / withPlatformTenant')]);
+    });
+  }
+
+  for (const [filePath, db] of inside) {
+    it.each(Object.entries(platformUses))(`allows %s in ${filePath}`, async (_kind, code) => {
+      expect(await boundaryErrors(code(db), filePath)).toEqual([]);
+    });
+    it.each(Object.entries(platformReexports))(`rejects %s in ${filePath}`, async (_kind, code) => {
+      expect(await boundaryErrors(code(db), filePath)).toHaveLength(1);
+    });
+  }
+
+  // Local re-exports from an allowed file: every form that hands the helper itself on.
+  const db = '../../platform/db/index.js';
+  it.each([
+    ['export { helper }', `import { withPlatform } from '${db}';\nexport { withPlatform };\n`],
+    ['aliased', `import { withPlatform as wp } from '${db}';\nexport { wp as run };\n`],
+    [
+      'export const',
+      `import { withPlatformTenant } from '${db}';\nexport const run = withPlatformTenant;\n`,
+    ],
+    ['namespace binding', `import * as d from '${db}';\nexport { d };\n`],
+    ['namespace member', `import * as d from '${db}';\nexport const run = d.withPlatform;\n`],
+    ['export default', `import { withPlatform } from '${db}';\nexport default withPlatform;\n`],
+  ])('rejects a local re-export (%s) even in modules/platform', async (_kind, code) => {
+    const errors = await boundaryErrors(code, 'apps/api/src/modules/platform/tenant-bootstrap.ts');
+    expect(errors).toEqual([expect.stringContaining('withPlatform / withPlatformTenant')]);
+  });
+
+  it('allows wrapping a helper in a named service function in modules/platform', async () => {
+    const code = `import { withPlatform } from '${db}';\nexport const count = () => withPlatform(async () => 1);\nexport async function other() {\n  return withPlatform(async () => 2);\n}\n`;
+    const file = 'apps/api/src/modules/platform/tenant-bootstrap.ts';
+    expect(await boundaryErrors(code, file)).toEqual([]);
+  });
+
+  it.each([
+    [
+      'withTenant',
+      "import { withTenant, type Tx } from '../../platform/db/index.js';\nexport type T = Tx;\nexport const w = withTenant;\n",
+    ],
+    ['a type from the index', "export type T = import('../../platform/db/index.js').Tx;\n"],
+  ])('still allows %s in ordinary production code', async (_kind, code) => {
+    expect(await boundaryErrors(code, 'apps/api/src/modules/chat/chat.service.ts')).toEqual([]);
+  });
+});
+
 describe('zca-js ban is preserved next to the database boundary', () => {
   const zca = "import { Zalo } from 'zca-js';\nexport const z = Zalo;\n";
 
