@@ -4,35 +4,58 @@
 import { QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError } from '../lib/api/client';
+import { problemSchema } from '@spamkt/shared';
+import manifest from '../package.json';
+import { ApiError, INVALID_RESPONSE } from '../lib/api/client';
 import { identityQueryKey, scopedQueryKey, type QueryScope } from '../lib/query-keys';
 import {
   createQueryClient,
+  isTransientError,
   MAX_QUERY_RETRIES,
   QueryProvider,
+  resetQueryCache,
   shouldRetryQuery,
 } from '../lib/query-provider';
 
-afterEach(() => {
-  cleanup();
-  localStorage.clear();
-  sessionStorage.clear();
-});
+afterEach(cleanup);
 
 const apiError = (status: number) => new ApiError(status, null, 'req-1');
+const zodError = () => {
+  const parsed = problemSchema.safeParse({});
+  if (parsed.success) throw new Error('unreachable');
+  return parsed.error;
+};
 
-describe('shouldRetryQuery', () => {
-  it.each([400, 401, 403, 404, 409, 422, 429])('never retries an API %i', (status) => {
-    expect(shouldRetryQuery(0, apiError(status))).toBe(false);
+describe('retry policy', () => {
+  it.each([
+    ['network failure (Chromium)', new TypeError('Failed to fetch')],
+    ['network failure (Firefox)', new TypeError('NetworkError when attempting to fetch resource.')],
+    ['network failure (Safari)', new TypeError('Load failed')],
+    ['network failure (undici)', new TypeError('fetch failed')],
+    ['explicit NetworkError', Object.assign(new Error('offline'), { name: 'NetworkError' })],
+    ['API 408', apiError(408)],
+    ['API 429', apiError(429)],
+    ['API 500', apiError(500)],
+    ['API 503', apiError(503)],
+  ])('retries a transient %s a bounded number of times', (_, error) => {
+    expect(isTransientError(error)).toBe(true);
+    for (let count = 0; count < MAX_QUERY_RETRIES; count++) {
+      expect(shouldRetryQuery(count, error)).toBe(true);
+    }
+    expect(shouldRetryQuery(MAX_QUERY_RETRIES, error)).toBe(false);
   });
 
-  it('retries network failures and 5xx a bounded number of times', () => {
-    for (const error of [new TypeError('Failed to fetch'), apiError(500), apiError(503)]) {
-      for (let count = 0; count < MAX_QUERY_RETRIES; count++) {
-        expect(shouldRetryQuery(count, error)).toBe(true);
-      }
-      expect(shouldRetryQuery(MAX_QUERY_RETRIES, error)).toBe(false);
-    }
+  it.each<[string, unknown]>([
+    ...[400, 401, 403, 404, 409, 422].map((status): [string, unknown] => [`API ${status}`, apiError(status)]),
+    ['2xx without JSON (INVALID_RESPONSE)', new ApiError(200, null, 'req-1', INVALID_RESPONSE)],
+    ['ZodError from a drifted schema', zodError()],
+    ['SyntaxError', new SyntaxError('Unexpected token < in JSON')],
+    ['TypeError from a bug', new TypeError("Cannot read properties of undefined (reading 'id')")],
+    ['plain Error', new Error('boom')],
+    ['non-error value', 'boom'],
+  ])('never retries a %s', (_, error) => {
+    expect(isTransientError(error)).toBe(false);
+    expect(shouldRetryQuery(0, error)).toBe(false);
   });
 });
 
@@ -43,6 +66,36 @@ describe('createQueryClient', () => {
     const defaults = a.getDefaultOptions();
     expect(defaults.mutations?.retry).toBe(false);
     expect(defaults.queries?.retry).toBe(shouldRetryQuery);
+  });
+
+  it('has no persistence: the web app depends on no TanStack persister', () => {
+    const deps = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies });
+    expect(deps.filter((name) => /persist/i.test(name))).toEqual([]);
+  });
+});
+
+describe('resetQueryCache', () => {
+  it('drops every cached entry and cancels queries in flight', async () => {
+    const client = createQueryClient();
+    const scope: QueryScope = { tenantId: 't1', userId: 'u1', branchId: null };
+    client.setQueryData(scopedQueryKey(scope, 'customers'), ['A']);
+    client.setQueryData(scopedQueryKey({ ...scope, userId: 'u2' }, 'customers'), ['B']);
+    let signal: AbortSignal | undefined;
+    const pending = client
+      .fetchQuery({
+        queryKey: scopedQueryKey(scope, 'slow'),
+        queryFn: (context) => {
+          signal = context.signal;
+          return new Promise<string[]>(() => undefined);
+        },
+      })
+      .catch((error: unknown) => error);
+    await waitFor(() => expect(signal).toBeDefined());
+    resetQueryCache(client);
+    expect(signal?.aborted).toBe(true);
+    await pending;
+    expect(client.getQueryCache().getAll()).toEqual([]);
+    expect(client.getMutationCache().getAll()).toEqual([]);
   });
 });
 
@@ -75,7 +128,7 @@ describe('QueryProvider', () => {
     expect(seen[2]).not.toBe(seen[0]);
   });
 
-  it('does not retry a 403 and persists nothing to browser storage', async () => {
+  it('does not retry a 403, and a remounted provider (a reload) starts empty', async () => {
     const forbidden = vi.fn(() => Promise.reject(apiError(403)));
     const ok = vi.fn(() => Promise.resolve({ name: 'Spa A' }));
     function Queries() {
@@ -87,15 +140,21 @@ describe('QueryProvider', () => {
         </p>
       );
     }
-    render(
+    const first = render(
       <QueryProvider>
         <Queries />
       </QueryProvider>,
     );
     await waitFor(() => expect(screen.getByText('error Spa A')).toBeTruthy());
     expect(forbidden).toHaveBeenCalledTimes(1);
-    expect(localStorage).toHaveLength(0);
-    expect(sessionStorage).toHaveLength(0);
+    first.unmount();
+    seen = [];
+    render(
+      <QueryProvider>
+        <Capture />
+      </QueryProvider>,
+    );
+    expect(seen[0]?.getQueryCache().getAll()).toEqual([]);
   });
 });
 

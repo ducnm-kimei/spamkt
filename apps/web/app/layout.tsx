@@ -2,7 +2,8 @@ import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import './globals.css';
 import { brandColors } from '../lib/generated/brand-colors';
-import { DEFAULT_LOCALE, translator as t } from '../lib/i18n';
+import { DEFAULT_LOCALE } from '../lib/i18n';
+import { translator as t } from '../lib/i18n.server';
 import { I18nProvider } from '../lib/i18n-provider';
 import { PwaRegistration } from '../lib/pwa-registration';
 import { QueryProvider } from '../lib/query-provider';
@@ -38,8 +39,9 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
   return (
     <html lang={DEFAULT_LOCALE}>
       <body className="min-h-dvh bg-surface font-sans text-ink antialiased">
-        {/* Client providers around the page only; the service worker registration needs neither. */}
-        <I18nProvider>
+        {/* Client providers around the page only; the service worker registration needs neither.
+            `now`: the render time, shared with hydration (lib/i18n-provider.tsx). */}
+        <I18nProvider now={new Date()}>
           <QueryProvider>{children}</QueryProvider>
         </I18nProvider>
         <PwaRegistration />
