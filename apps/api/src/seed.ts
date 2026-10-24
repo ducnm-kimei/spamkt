@@ -2,7 +2,8 @@
 // (S0-09c). Runs in the Compose `seed` service (tools image, from source) with spa_app's and
 // spa_platform's credentials: the tenant row, when absent, as spa_platform (S1-03f,
 // modules/platform/tenant-bootstrap.ts), then branches and keys through withTenant as spa_app
-// (src/dev-seed.ts); both after the two guards below. Step 2, the demo.spa.localhost row in
+// (src/dev-seed.ts), then the trial plan and the tenant's subscription as spa_platform and its
+// branch counter as spa_app (S1-04d); all after the two guards below. Step 2, the demo.spa.localhost row in
 // tenant_domains, is apps/api/db/dev/seed-domains.sql in the `migrate` service (Makefile). Never in the runtime image: tsconfig.build.json excludes this file and dev-seed.
 //
 // Two guards, both required:
@@ -26,6 +27,29 @@ const SEED_DB_HOST = 'postgres';
 /** The marker the dev compose sets on its Postgres server (current_setting('app.environment')). */
 export const DEV_DATABASE_ENVIRONMENT = 'development';
 
+/** A catalog plan the seed ensures (created when its code is absent, never changed otherwise). */
+export interface SeedPlan {
+  readonly id: string;
+  readonly code: string;
+  readonly name: string;
+  readonly maxBranches: number;
+  readonly maxUsers: number;
+}
+
+/**
+ * The bootstrap trial plan (S1-04d; Q-18: real plans and prices at go-live). Migration 0013
+ * creates the same row (apps/api/test/tenant/seed.test.ts checks the literals); the values are
+ * only the defaults of a fresh installation: an existing 'trial' row edited by an operator is kept,
+ * and new subscriptions copy the row's current quotas.
+ */
+export const TRIAL_PLAN: SeedPlan = Object.freeze({
+  id: '0199f000-0000-7000-8000-00000000a001',
+  code: 'trial',
+  name: 'Dùng thử',
+  maxBranches: 2,
+  maxUsers: 10,
+});
+
 /** A seed fixture: fixed ids, so every run targets the same rows. */
 export interface SeedFixture {
   readonly tenantId: string;
@@ -33,6 +57,8 @@ export interface SeedFixture {
   /** The tenant's slug (globally unique, tenants_slug_format), set when the row is created. */
   readonly slug: string;
   readonly branches: readonly { readonly id: string; readonly name: string }[];
+  /** The plan of the tenant's subscription, ensured in the catalog first. */
+  readonly plan: SeedPlan;
 }
 
 /**
@@ -44,6 +70,7 @@ export const DEMO_FIXTURE: SeedFixture = Object.freeze({
   tenantId: '0199f000-0000-7000-8000-00000000d001',
   name: 'Spa Demo',
   slug: 'demo',
+  plan: TRIAL_PLAN,
   branches: Object.freeze([
     Object.freeze({ id: '0199f000-0000-7000-8000-00000000d101', name: 'Spa Demo - Cơ sở 1' }),
     Object.freeze({ id: '0199f000-0000-7000-8000-00000000d102', name: 'Spa Demo - Cơ sở 2' }),

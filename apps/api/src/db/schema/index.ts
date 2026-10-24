@@ -258,6 +258,55 @@ export const plans = pgTable(
   ],
 );
 
+// A tenant's current plan and usage (S1-04d, erd.md §3; CLAUDE.md invariants 1-3): one row per
+// tenant (UNIQUE (tenant_id); plan history lives in the audit log). Tenant data under RLS like every
+// business table. branch_quota / user_quota are copied from the plan at creation and may be
+// overridden by the Super Admin, also below current use (US-ADM-05: used_* above a quota is
+// representable; creation is blocked in the service, S1-12). used_branches / used_users are
+// counters maintained by the services in the same transaction as the change (S1-12, S1-13), so a
+// quota check can lock this row (SELECT ... FOR UPDATE) and the Super Admin sees usage without
+// reading branches or users across tenants.
+// Writes by column (migration 0013): spa_app SELECTs and UPDATEs used_branches and used_users only,
+// NOT updated_at: a Drizzle update() always sets updated_at ($onUpdate) and is refused (42501), so
+// counter updates are explicit SQL. spa_platform INSERTs and UPDATEs plan_id, the quotas, starts_at,
+// ends_at and updated_at under the tenant policy (withPlatformTenant), without SELECT; no DELETE.
+export const subscriptions = pgTable(
+  'subscriptions',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    planId: uuid('plan_id').notNull(),
+    branchQuota: integer('branch_quota').notNull(),
+    userQuota: integer('user_quota').notNull(),
+    usedBranches: integer('used_branches').notNull().default(0),
+    usedUsers: integer('used_users').notNull().default(0),
+    startsAt: timestamp('starts_at', { withTimezone: true }).notNull().defaultNow(),
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    check('subscriptions_branch_quota_positive', sql`${t.branchQuota} > 0`),
+    check('subscriptions_user_quota_positive', sql`${t.userQuota} > 0`),
+    check('subscriptions_used_branches_nonnegative', sql`${t.usedBranches} >= 0`),
+    check('subscriptions_used_users_nonnegative', sql`${t.usedUsers} >= 0`),
+    check('subscriptions_ends_after_start', sql`${t.endsAt} > ${t.startsAt}`),
+    unique('subscriptions_tenant_id_key').on(t.tenantId),
+    unique('subscriptions_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'subscriptions_tenant_fk',
+      columns: [t.tenantId, t.tenantId],
+      foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
+    }),
+    // A plan in use cannot be deleted: retire it with active = false.
+    foreignKey({
+      name: 'subscriptions_plan_fk',
+      columns: [t.planId],
+      foreignColumns: [plans.id],
+    }).onDelete('restrict'),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 // PostgreSQL bytea as a Node Buffer (pg returns bytea columns as Buffer).
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 

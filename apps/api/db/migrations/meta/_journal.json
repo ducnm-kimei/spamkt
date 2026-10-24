@@ -92,6 +92,13 @@
       "when": 1792811152449,
       "tag": "0012_plans",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1792812164068,
+      "tag": "0013_subscriptions",
+      "breakpoints": true
     }
   ]
 }
