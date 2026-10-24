@@ -1,7 +1,8 @@
 // The worker role (APP_ROLE=worker, S0-08c): a Nest application context, no HTTP port. It runs the
 // outbox relay loop (spa_relay pool, platform/outbox/relay.ts) and one BullMQ Worker per explicit
-// registration, whose jobs run in withTenant as spa_app (jobProcessor). Production registers no
-// processor yet: a business module adds its own here when it ships (S1+); tests pass their own.
+// registration, whose jobs run in withTenant as spa_app (jobProcessor). Production registers the
+// maintenance queue (auth.token_cleanup, S1-06e); a business module adds its own here when it ships;
+// tests pass their own.
 // createWorker builds the context; Nest initializes it at creation (DatabaseLifecycle opens the
 // spa_app pool) and nothing else runs yet. main() then installs the shutdown hooks and calls
 // startWorker(): open the relay, connect Redis, cap every send queue at one active job across all
@@ -30,6 +31,7 @@ import {
   InjectApiConfig,
   redisOptions,
 } from '../config/config.module.js';
+import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { closeOutboxRelay, DatabaseLifecycle, openOutboxRelay } from '../db/index.js';
 import { LOGGER, loggerModule, NestLogger } from '../logger/http-logging.js';
 import {
@@ -56,8 +58,11 @@ export interface WorkerRegistration {
   readonly concurrency?: number;
 }
 
-/** The processors of the production worker: none until a business module ships one. */
-export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [];
+/** The processors of the production worker. maintenance: expired session / token cleanup per
+ * tenant (S1-06e), one job at a time per process (light, bounded deletes). */
+export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
+  { queue: 'maintenance', handlers: TOKEN_CLEANUP_HANDLERS, concurrency: 1 },
+];
 
 export interface WorkerOptions {
   readonly registrations: readonly WorkerRegistration[];

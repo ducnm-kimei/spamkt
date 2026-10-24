@@ -44,6 +44,7 @@ export const MAX_JOB_PAYLOAD_BYTES = 16_384;
 const MESSAGES = {
   JOB_INVALID: 'the job request is invalid',
   JOB_DB_FAILED: 'the job could not be written to the outbox',
+  JOB_ID_CONFLICT: 'the fixed job id belongs to another job',
   JOB_ACCOUNT_FOREIGN: 'the Zalo account is not an account of the job tenant',
   JOB_ENVELOPE_INVALID: 'the job payload is not a valid job envelope',
   JOB_QUEUE_MISMATCH: 'the job does not belong to this queue',
@@ -91,10 +92,31 @@ export async function verifyAccount(tx: Tx, accountId: string, owns: AccountOwne
 }
 
 export type EnqueueRequest = Omit<JobRequest, 'channelAccountId'>;
-/** Writes the job as an outbox event in the caller's transaction; returns its stable jobId. A send
- * job's account comes only from `account` (verifyAccount in this tx). */
-export async function enqueue(tx: Tx, request: EnqueueRequest, account?: AccountRef) {
-  const jobId = uuidv7();
+export interface EnqueueOptions {
+  /** A caller-chosen job id (a UUID): enqueueing the same job (tenant, type, version, data) again,
+   * while its outbox row exists, adds nothing (ON CONFLICT (id) DO NOTHING) and returns
+   * enqueued: false; the relay's BullMQ jobId derives from it, so a redelivered copy is dropped
+   * there too. An existing row of that id that is NOT the same job (another tenant's, invisible
+   * under RLS, or another type or data) is JOB_ID_CONFLICT, never a silent drop. The conflict
+   * check takes the row's speculative-insert lock until commit: call it in a short transaction of
+   * its own, not inside a busy one. For deduplicated jobs only. */
+  readonly jobId?: string;
+}
+/** Writes the job as an outbox event in the caller's transaction; returns its stable jobId, and
+ * whether this call wrote it (false only for a repeated options.jobId). A send job's account comes
+ * only from `account` (verifyAccount in this tx). */
+export async function enqueue(
+  tx: Tx,
+  request: EnqueueRequest,
+  account?: AccountRef,
+  options: EnqueueOptions = {},
+) {
+  const fixed = options.jobId === undefined ? undefined : z.uuid().safeParse(options.jobId);
+  if (fixed && !fixed.success) {
+    await abortTransaction(tx);
+    throw new JobError('JOB_INVALID');
+  }
+  const jobId = fixed?.data?.toLowerCase() ?? uuidv7();
   let tenantId: string;
   let payload: string;
   try {
@@ -108,17 +130,28 @@ export async function enqueue(tx: Tx, request: EnqueueRequest, account?: Account
     throw new JobError('JOB_INVALID');
   }
   try {
-    await tx.execute(sql`
+    // A random v7 id never conflicts; a caller-chosen one is skipped when present (spa_app holds
+    // SELECT on outbox_events, which a conflict target needs), then checked to be this very job.
+    const skip = fixed ? sql`ON CONFLICT (id) DO NOTHING` : sql``;
+    const written = await tx.execute(sql`
       INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
       VALUES (${jobId}::uuid, ${tenantId}::uuid, ${JOB_EVENT_TYPE}, ${JOB_ENVELOPE_VERSION},
-              ${payload}::jsonb)`);
+              ${payload}::jsonb) ${skip}`);
+    if (written.rowCount === 1) return { jobId, enqueued: true };
+    const same = await tx.execute(sql`
+      SELECT 1 FROM outbox_events
+       WHERE id = ${jobId}::uuid AND tenant_id = ${tenantId}::uuid
+         AND event_type = ${JOB_EVENT_TYPE} AND payload_version = ${JOB_ENVELOPE_VERSION}
+         AND payload - 'jobId' = ${payload}::jsonb - 'jobId'`);
+    if (same.rowCount === 1) return { jobId, enqueued: false };
   } catch (error) {
     if (error instanceof DbAccessError) throw error;
     const cause = (error as { cause?: unknown } | undefined)?.cause;
     if (cause instanceof DbAccessError) throw cause;
     throw new JobError('JOB_DB_FAILED', sqlStateOf(error)); // the driver error (SQL, params) is dropped
   }
-  return { jobId };
+  await abortTransaction(tx);
+  throw new JobError('JOB_ID_CONFLICT');
 }
 
 export interface JobContext {
@@ -168,7 +201,11 @@ export const createJobLogger = (level: LogLevel, destination?: DestinationStream
 /** SQLSTATEs that fail the same way on every attempt (invalid data, check/not-null violations).
  * Class 42 is not here: a missing table, column or grant can be a deploy ordering, so it retries. */
 const DATA_SQLSTATES = new Set('22P02 22023 22001 22003 22007 22008 22012 23502 23514'.split(' '));
-const PERMANENT_JOB_CODES = new Set<JobErrorCode>(['JOB_INVALID', 'JOB_ACCOUNT_FOREIGN']);
+const PERMANENT_JOB_CODES = new Set<JobErrorCode>([
+  'JOB_INVALID',
+  'JOB_ACCOUNT_FOREIGN',
+  'JOB_ID_CONFLICT',
+]);
 const PERMANENT_DB_CODES = new Set(['TENANT_ID_INVALID', 'TX_NESTED', 'TX_ABORTED', 'TX_TAMPERED']);
 
 /** A handler failure as `duplicate` (23505), or the fixed error BullMQ gets. */

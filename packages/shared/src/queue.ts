@@ -1,6 +1,7 @@
 // Background job contracts (CLAUDE.md invariants 1, 4, 6 and 7, S0-08; owner decision 1(a), 21/10).
 // A job is born as an outbox event (`queue.job`) written in the business transaction, then relayed
-// to BullMQ (S0-08c). Queues are shared by job kind (`media`, `push`, `campaign`, `reminder`), plus
+// to BullMQ (S0-08c). Queues are shared by job kind (`media`, `push`, `campaign`, `reminder`,
+// `maintenance`), plus
 // one send queue per Zalo account (architecture §4 `send:<channel_account_id>`; BullMQ forbids ':'
 // in a queue name, so it is `send-<channel_account_id>`), all under one Redis prefix. The closed
 // catalogue fixes each type's queue kind and, per version, its data: a strict object of ids and
@@ -15,7 +16,7 @@ export const JOB_ENVELOPE_VERSION = 1;
 export const QUEUE_PREFIX = 'spamkt';
 
 /** Queues shared by every tenant, one per kind of work (a slow kind does not hold up another). */
-export const SHARED_QUEUES = ['media', 'push', 'campaign', 'reminder'] as const;
+export const SHARED_QUEUES = ['media', 'push', 'campaign', 'reminder', 'maintenance'] as const;
 export type SharedQueueName = (typeof SHARED_QUEUES)[number];
 export type SendQueueName = `send-${string}`;
 export type QueueName = SharedQueueName | SendQueueName;
@@ -37,6 +38,8 @@ export const JOB_CATALOGUE = {
   'push.deliver': { queue: 'push', data: { 1: jobData({ messageId: uuid }) } },
   'campaign.dispatch': { queue: 'campaign', data: { 1: jobData({ campaignId: uuid }) } },
   'reminder.appointment': { queue: 'reminder', data: { 1: jobData({ appointmentId: uuid }) } },
+  // Expired session / token cleanup of the envelope's tenant (S1-06): no data, the tenant is all.
+  'auth.token_cleanup': { queue: 'maintenance', data: { 1: jobData({}) } },
   'message.send': {
     queue: 'send',
     data: { 1: jobData({ messageId: uuid, priority: z.enum(['manual', 'reminder', 'campaign']) }) },
