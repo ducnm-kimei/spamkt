@@ -23,6 +23,7 @@ export function isLocale(value: unknown): value is Locale {
 export * from './messaging.ts';
 export * from './errors.ts';
 export * from './api-contracts.ts';
+export * from './auth.ts';
 export * from './permissions.ts';
 export * from './system-role-templates.ts';
 export * from './queue.ts';
