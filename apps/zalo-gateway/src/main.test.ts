@@ -310,7 +310,7 @@ describe('gateway entry (main.ts)', () => {
   });
 
   /** A gateway process compiling its sources with SWC on start: seconds under load. The child is
-   * killed past ENTRY_MS; the test is bounded just above it, not by Vitest's 5 s default. */
+   * killed past ENTRY_MS; the test is bounded just above it, not by the project default (30 s). */
   const ENTRY_MS = 60_000;
   const ENTRY_TEST_MS = ENTRY_MS + 5_000;
   /** Runs `path` with the dev loader; SIGTERM once it logs `gateway.started` (if `stop`). */
@@ -321,7 +321,11 @@ describe('gateway entry (main.ts)', () => {
         env: { PATH: process.env.PATH, ...env },
         stdio: ['ignore', 'pipe', 'inherit'],
       });
-      const timer = setTimeout(() => child.kill('SIGKILL'), ENTRY_MS);
+      let killed = false;
+      const timer = setTimeout(() => {
+        killed = true;
+        child.kill('SIGKILL');
+      }, ENTRY_MS);
       let out = '';
       let signalled = !stop;
       child.stdout.on('data', (chunk: Buffer) => {
@@ -331,13 +335,21 @@ describe('gateway entry (main.ts)', () => {
         child.kill('SIGTERM');
       });
       child.on('error', reject);
-      child.on('exit', (code) => {
+      // 'close', not 'exit': stdout is fully read by then, so a line is never cut by the race.
+      child.on('close', (code) => {
         clearTimeout(timer);
-        const msgs = out
-          .trim()
-          .split('\n')
-          .map((l) => (JSON.parse(l) as { msg: unknown }).msg);
-        resolve({ code, msgs });
+        if (killed) {
+          reject(new Error(`the gateway was killed after ${ENTRY_MS} ms; its output: ${out}`));
+          return;
+        }
+        try {
+          const lines = out.trim().split('\n');
+          resolve({ code, msgs: lines.map((l) => (JSON.parse(l) as { msg: unknown }).msg) });
+        } catch {
+          reject(
+            new Error(`the gateway (exit code ${code}) printed a line that is not JSON: ${out}`),
+          );
+        }
       });
     });
 

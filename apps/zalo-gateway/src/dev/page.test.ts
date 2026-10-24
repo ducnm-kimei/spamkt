@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import type { SendCommand, SendResult } from '@spamkt/shared';
+import { eventually } from '@spamkt/shared/testing/eventually';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEV_HTTP, DEV_HTTP_ORIGINS } from '../config.js';
 import { createGatewayLogger } from '../logger.js';
@@ -23,14 +24,6 @@ const HOST = '127.0.0.1:58080';
 const ORIGIN = `http://${HOST}`;
 const PNG = 'iVBORw0KGgoAAAANSUhEUgQRPNG==';
 const T0 = Date.parse('2026-10-23T03:00:00.000Z');
-
-/** Every page action is a real HTTP round trip to the dev server, often several (a send, then the
- * status poll it triggers): well under a second idle, seconds under machine load. vi.waitFor's 1 s
- * default raced that; this bound is generous yet stays inside the test timeout (PAGE_TEST_MS), so a
- * real failure still reports its own assertion. */
-const WAIT_MS = 10_000;
-const PAGE_TEST_MS = 30_000;
-const eventually = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: WAIT_MS });
 
 let server: Awaited<ReturnType<typeof startDevServer>> | null = null;
 const dirs: string[] = [];
@@ -112,6 +105,7 @@ async function setup(view: Partial<AccountView> = {}) {
   const gate = { qr: null as Promise<void> | null, accounts: null as Promise<void> | null };
   const lose = { send: false };
   const bodies: unknown[] = []; // the /send request bodies
+  const inflight = { n: 0 }; // requests of every tab not answered yet (held ones included)
 
   /** Loads the page's script in a new tab (same cookies and localStorage). */
   const open = (o: { host?: string } = {}) => {
@@ -126,6 +120,17 @@ async function setup(view: Partial<AccountView> = {}) {
       init: { method: string; headers: Record<string, string>; body?: string },
     ) => {
       paths.push(path);
+      inflight.n += 1;
+      try {
+        return await send(path, init);
+      } finally {
+        inflight.n -= 1;
+      }
+    };
+    const send = async (
+      path: string,
+      init: { method: string; headers: Record<string, string>; body?: string },
+    ) => {
       if (path.endsWith('/qr')) await gate.qr;
       if (path === '/api/accounts') await gate.accounts;
       if (path.endsWith('/send')) bodies.push(JSON.parse(init.body!));
@@ -187,7 +192,15 @@ async function setup(view: Partial<AccountView> = {}) {
     };
   };
   const called = (n: number) => eventually(() => expect(supervisor.send).toHaveBeenCalledTimes(n));
-  const settle = () => new Promise((r) => setTimeout(r, 50));
+  /** A barrier before a "nothing changed" check: every request made so far (by any tab) has been
+   * answered and the page has handled the reply. The page awaits only fetch (its timers are fake),
+   * so once none is in flight, one macrotask turn (setImmediate) runs every continuation of it; a
+   * request started meanwhile (a poll the reply set off) is waited for too. */
+  const settle = () =>
+    eventually(async () => {
+      await new Promise((r) => setImmediate(r));
+      expect(inflight.n).toBe(0);
+    });
   return {
     ...{ open, supervisor, results, views, clock, storage, accessToken, called, paths, gate },
     ...{ lose, bodies },
@@ -207,7 +220,7 @@ const failed = (c: SendCommand, error: 'unknown' | 'not_connected', retryable: b
   reply(c, { status: 'failed', error, retryable });
 const qrFor = (ms: number) => ({ image: PNG, expiresAt: new Date(T0 + ms).toISOString() });
 
-describe('dev page', { timeout: PAGE_TEST_MS }, () => {
+describe('dev page', () => {
   it('has no HTML injection sink, inline script/style/handler or external origin', () => {
     const all = Object.values(PAGES)
       .map((p) => p.body)

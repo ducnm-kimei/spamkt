@@ -9,6 +9,7 @@ import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { QUEUE_PREFIX, sendQueueName } from '@spamkt/shared';
+import { eventually } from '@spamkt/shared/testing/eventually';
 import { Queue, Worker } from 'bullmq';
 import { eq, sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
@@ -52,15 +53,6 @@ import {
   jobProcessor,
 } from '../../src/platform/queue/index.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
-
-// Every test is a chain of real Postgres and Valkey round trips (claims, BullMQ adds, commits):
-// well under a second idle, seconds under machine load. vi.waitFor's 1 s default and Vitest's 5 s
-// test default both raced that; these bounds are generous, and a wait stays inside its test's
-// timeout so a real failure still reports its own assertion.
-const WAIT_MS = 10_000;
-const TEST_MS = 30_000;
-const eventually = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: WAIT_MS });
-vi.setConfig({ testTimeout: TEST_MS }); // this file only; explicit per-test bounds still win
 
 const SECRET = 'PAYLOAD-SENTINEL-0912345678';
 const config: ApiConfig = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
@@ -204,9 +196,7 @@ describe('relay: committed jobs reach BullMQ', () => {
     try {
       const jobId = await enqueueMedia(tenantId);
       expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 1, published: 1 });
-      await vi.waitFor(async () => expect(await jobState(tenantId, jobId)).toBe('completed'), {
-        timeout: 10_000,
-      });
+      await eventually(async () => expect(await jobState(tenantId, jobId)).toBe('completed'));
       expect(relayJobId({ tenantId, id: jobId })).toBe(`${tenantId}_${jobId}`);
       expect(seen).toEqual([{ tenant: tenantId, user: 'spa_app', job: expect.anything() }]);
       expect(seen[0]?.job).toMatchObject({ tenantId, jobId });
@@ -238,7 +228,7 @@ describe('relay: committed jobs reach BullMQ', () => {
       await worker.close();
       await publisher.close();
     }
-  }, 20_000);
+  });
 
   it('enqueues the parsed envelope: ids written in upper case reach BullMQ and the handler lowercased', async () => {
     const tenantId = await createTestTenant();
@@ -266,7 +256,7 @@ describe('relay: committed jobs reach BullMQ', () => {
     const publisher = new OutboxPublisher(connect, createRelayLogger('silent'));
     try {
       expect(await relayBatch(100, publisher.publish)).toEqual({ claimed: 1, published: 1 });
-      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 10_000 });
+      await eventually(() => expect(seen).toHaveLength(1));
       expect(seen).toEqual([{ messageId }]);
       expect((await media.getJob(relayJobId({ tenantId, id })))?.data).toEqual({
         tenantId,
@@ -279,7 +269,7 @@ describe('relay: committed jobs reach BullMQ', () => {
       await worker.close();
       await publisher.close();
     }
-  }, 20_000);
+  });
 
   it('never relays a job whose transaction rolled back', async () => {
     const tenantId = await createTestTenant();
@@ -597,7 +587,7 @@ describe('make outbox-replay (the script)', () => {
       ['relay.replay_skipped', 'REPLAY_NOT_DEAD'],
       ['relay.replay_done', 'REPLAY_INCOMPLETE'],
     ]);
-  }, 30_000);
+  });
 
   it('reports a Redis failure per id without error text, and bad configuration or usage as code 2', async () => {
     const id = uuidv7();
@@ -678,7 +668,7 @@ describe('relay: send jobs (invariant 6)', () => {
       },
     );
     try {
-      await vi.waitFor(() => expect(order).toHaveLength(4), { timeout: 10_000 });
+      await eventually(() => expect(order).toHaveLength(4));
       expect(order).toEqual(['manual', 'reminder', 'campaign', 'campaign']);
       for (const id of ids) {
         const job = await queue.getJob(relayJobId({ tenantId, id }));
@@ -697,7 +687,7 @@ describe('relay: send jobs (invariant 6)', () => {
       await Promise.allSettled(ids.map((id) => queue.remove(relayJobId({ tenantId, id }))));
       await queue.close();
     }
-  }, 20_000);
+  }, 60_000); // 5 waits of EVENTUALLY_MS (one, then one per job)
 });
 
 describe('relay: send account ownership (#102)', () => {
@@ -893,18 +883,31 @@ describe('relay: send account ownership (#102)', () => {
     const chat = await insertEvent(tenantId, 'chat.message_received', {});
     let active = 0;
     let most = 0;
-    const slow: RelayAccountOwnership = async () => {
+    const check = async () => {
       most = Math.max(most, (active += 1));
       await new Promise((resolve) => setTimeout(resolve, 1_200));
       active -= 1;
       return true;
     };
+    let asked: number | undefined; // the first check starts: the ownership phase begins
+    const slow: RelayAccountOwnership = async () => {
+      asked ??= Date.now();
+      return check();
+    };
     const publisher = new OutboxPublisher(connect, createRelayLogger('silent'), slow);
-    const started = Date.now();
+    // The phase ends when the first answered send is delivered (its queue is opened, private), so
+    // the DB claim before and the BullMQ adds after, slow under load, are not timed with it.
+    const internals = publisher as unknown as { queue: (...args: unknown[]) => unknown };
+    const queue = internals.queue.bind(publisher);
+    let delivering: number | undefined;
+    vi.spyOn(internals, 'queue').mockImplementation((...args) => {
+      delivering ??= Date.now();
+      return queue(...args);
+    });
     try {
       // 4 lanes of 1.2 s checks: two rounds (8 pairs) fit in the 3 s budget, the third does not.
       const result = await relayBatch(100, publisher.publish);
-      expect(Date.now() - started).toBeLessThan(RELAY_OWNERSHIP_BUDGET_MS + 1_500);
+      expect(delivering! - asked!).toBeLessThan(RELAY_OWNERSHIP_BUDGET_MS + 1_500);
       expect(result).toEqual({ claimed: 13, published: 9 });
       expect(most).toBe(RELAY_OWNERSHIP_CONCURRENCY);
       expect((await outboxRow(tenantId, chat))?.publishedAt).not.toBeNull();
@@ -921,7 +924,7 @@ describe('relay: send account ownership (#102)', () => {
         await q.close();
       }
     }
-  }, 20_000);
+  });
 
   it('a check with no answer within the budget, or before an abort, defers and backs off', async () => {
     const tenantId = await createTestTenant();
@@ -959,7 +962,7 @@ describe('relay: send account ownership (#102)', () => {
     );
     expect((await outboxRow(tenantId, id))?.publishedAt).toBeNull();
     expect(await deadLetters([id])).toEqual([]);
-  }, 20_000);
+  });
 
   it("make outbox-replay rechecks ownership: refused again until the account is the tenant's", async () => {
     const tenantId = await createTestTenant();
@@ -1146,7 +1149,7 @@ describe('relay: the loop', () => {
       for (const socket of sockets) socket.destroy();
       silent.close();
     }
-  }, 60_000); // 3 waits of WAIT_MS and the bounded stop (RELAY_PUBLISH_TIMEOUT_MS + 3 s)
+  }, 60_000); // 3 waits of EVENTUALLY_MS and the bounded stop (RELAY_PUBLISH_TIMEOUT_MS + 3 s)
 
   it('publishes nothing once aborted or closed, and opens no queue after close()', async () => {
     const tenantId = await createTestTenant();

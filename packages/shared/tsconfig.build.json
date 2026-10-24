@@ -6,7 +6,8 @@
     "declaration": true,
     "sourceMap": true
   },
-  // fake-channel.ts is the FakeChannel test double: never compiled into dist/, so no runtime image
-  // carries it. "./testing" is exported only under the "@spamkt/source" condition (tests, dev).
-  "exclude": ["src/**/*.test.*", "src/**/*.spec.*", "src/fake-channel.ts"]
+  // fake-channel.ts (the FakeChannel test double) and eventually.ts (a vi.waitFor helper) are
+  // test-only: never compiled into dist/, so no runtime image carries them. "./testing" and
+  // "./testing/eventually" are exported only under the "@spamkt/source" condition (tests, dev).
+  "exclude": ["src/**/*.test.*", "src/**/*.spec.*", "src/fake-channel.ts", "src/eventually.ts"]
 }
