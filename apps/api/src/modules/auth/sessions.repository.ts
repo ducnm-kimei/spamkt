@@ -29,7 +29,13 @@
 // Only digests (SHA-256, token.service.ts) reach these functions: never a raw token.
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { refreshTokens, SESSION_REVOKE_REASONS, userSessions } from '../../db/schema/index.js';
+import {
+  refreshTokens,
+  SESSION_REVOKE_REASONS,
+  tenants,
+  users,
+  userSessions,
+} from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 
 export type SessionRevokeReason = (typeof SESSION_REVOKE_REASONS)[number];
@@ -98,16 +104,19 @@ async function insertRefreshToken(tx: Tx, sessionId: string, digest: Buffer): Pr
   if (rowCount !== 1) throw new Error('refresh token not issued: session missing');
 }
 
-/** The session row under lock (session-first order), with the database clock; undefined if none. */
+/** THE liveness rule of a session, judged by the database clock: not revoked, neither its idle
+ * nor its absolute expiry passed. Used by rotation (lockSession) and by isSessionActive. */
+const SESSION_LIVE = sql<boolean>`(${userSessions.revokedAt} IS NULL
+  AND ${userSessions.idleExpiresAt} > now() AND ${userSessions.expiresAt} > now())`;
+
+/** The session row under lock (session-first order), with SESSION_LIVE; undefined if none. */
 export async function lockSession(tx: Tx, sessionId: string) {
   const [row] = await tx
     .select({
       sessionId: userSessions.id,
       userId: userSessions.userId,
       revokedAt: userSessions.revokedAt,
-      idleExpiresAt: userSessions.idleExpiresAt,
-      expiresAt: userSessions.expiresAt,
-      now: sql<Date>`now()`.mapWith(userSessions.expiresAt),
+      live: SESSION_LIVE,
     })
     .from(userSessions)
     .where(eq(userSessions.id, sessionId))
@@ -115,9 +124,37 @@ export async function lockSession(tx: Tx, sessionId: string) {
   return row;
 }
 
-/** Whether a locked session can still be used at the database time it was read. */
-export const isSessionLive = (s: NonNullable<Awaited<ReturnType<typeof lockSession>>>) =>
-  s.revokedAt === null && s.idleExpiresAt > s.now && s.expiresAt > s.now;
+/**
+ * Whether the session behind a verified access token may serve this request (AuthGuard, S1-07h,
+ * every authenticated request): the session exists for this user and is live (SESSION_LIVE), the
+ * user is `active` and the tenant `active`. The database is the only source (owner decision on
+ * #214: no Redis revocation marker, it would add a round trip and decide nothing). Errors
+ * propagate: the guard answers 503 and never authenticates (fail closed). A short Redis positive
+ * cache may come later, only if measurements need it.
+ */
+export async function isSessionActive(
+  tx: Tx,
+  principal: { readonly sub: string; readonly sid: string },
+): Promise<boolean> {
+  const rows = await tx
+    .select({ id: userSessions.id })
+    .from(userSessions)
+    .innerJoin(
+      users,
+      and(eq(users.tenantId, userSessions.tenantId), eq(users.id, userSessions.userId)),
+    )
+    .innerJoin(tenants, eq(tenants.id, userSessions.tenantId))
+    .where(
+      and(
+        eq(userSessions.id, principal.sid),
+        eq(userSessions.userId, principal.sub),
+        SESSION_LIVE,
+        eq(users.status, 'active'),
+        eq(tenants.status, 'active'),
+      ),
+    );
+  return rows.length === 1;
+}
 
 export type RotationOutcome =
   /** No token with this digest in the tenant (never issued, cleaned up, or another tenant's). */
@@ -159,7 +196,7 @@ export async function rotateRefreshToken(
   if (session === undefined) return { kind: 'unknown' }; // deleted meanwhile (cascade)
   const ids = { sessionId: session.sessionId, userId: session.userId };
   if (session.revokedAt !== null) return { kind: 'revoked', ...ids };
-  if (!isSessionLive(session)) return { kind: 'expired', ...ids };
+  if (!session.live) return { kind: 'expired', ...ids };
   // Under the session lock: only an unused, unexpired token is marked.
   const marked = await tx
     .update(refreshTokens)

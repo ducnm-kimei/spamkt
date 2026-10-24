@@ -4,15 +4,16 @@
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
-import { refreshTokens, users, userSessions } from '../../src/db/schema/index.js';
+import { refreshTokens, tenants, users, userSessions } from '../../src/db/schema/index.js';
 import {
   createSession,
+  isSessionActive,
   revokeSession,
   revokeUserSessions,
   rotateRefreshToken,
 } from '../../src/modules/auth/sessions.repository.js';
 import { generateRefreshToken } from '../../src/modules/auth/token.service.js';
-import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 const DAY = 86_400;
@@ -275,5 +276,52 @@ describe('revocation', () => {
       await withTenant(a.tenantId, (tx) => revokeSession(tx, other.sessionId, 'manager')),
     ).toBe(false);
     expect((await sessionRow(b.tenantId, other.sessionId)).session.revokedAt).toBeNull();
+  });
+});
+
+describe('isSessionActive (S1-07e: the per-request check, database only)', () => {
+  const principalOf = async () => {
+    const { tenantId, userId } = await tenantWithUser('Spa status');
+    const { sessionId } = await open(tenantId, userId);
+    return { tid: tenantId, sub: userId, sid: sessionId };
+  };
+  const active = (p: { tid: string; sub: string; sid: string }) =>
+    withTenant(p.tid, (tx) => isSessionActive(tx, p));
+
+  it('is true only for a live session of this user, an active user and an active tenant', async () => {
+    const live = await principalOf();
+    expect(await active(live)).toBe(true);
+
+    const revoked = await principalOf();
+    await withTenant(revoked.tid, (tx) => revokeSession(tx, revoked.sid, 'self'));
+    const idle = await principalOf();
+    await withTenant(idle.tid, (tx) =>
+      tx
+        .update(userSessions)
+        .set({ idleExpiresAt: sql`now() - interval '1 second'` })
+        .where(eq(userSessions.id, idle.sid)),
+    );
+    const disabled = await principalOf();
+    await withTenant(disabled.tid, (tx) =>
+      tx
+        .update(users)
+        .set({ status: 'disabled', disabledAt: new Date() })
+        .where(eq(users.id, disabled.sub)),
+    );
+    const suspended = await principalOf();
+    await withPlatformTenant(suspended.tid, (tx) =>
+      tx.update(tenants).set({ status: 'suspended' }).where(eq(tenants.id, suspended.tid)),
+    );
+    for (const p of [
+      revoked,
+      idle,
+      disabled,
+      suspended,
+      { ...live, sub: uuidv7() }, // another user's token for this session
+      { ...live, sid: uuidv7() },
+      { ...live, tid: idle.tid }, // another tenant: RLS hides the session
+    ])
+      expect(await active(p)).toBe(false);
+    expect(await active(live)).toBe(true);
   });
 });

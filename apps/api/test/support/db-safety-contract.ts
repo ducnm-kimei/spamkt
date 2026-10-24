@@ -235,6 +235,59 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         UPDATE: ['branch_quota', 'ends_at', 'plan_id', 'starts_at', 'updated_at', 'user_quota'],
       },
     },
+    // Super Admin accounts (S1-15a, migration 0020): no DELETE (disabled, not removed), never id,
+    // email or created_at.
+    'public.platform_admins': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'failed_count',
+          'full_name',
+          'last_login_at',
+          'last_totp_step',
+          'locked_until',
+          'lockout_level',
+          'password_hash',
+          'status',
+          'totp_secret_enc',
+          'updated_at',
+        ],
+      },
+    },
+    // Append-only and server-stamped (S1-15a, migration 0020; trigger for every role).
+    'public.platform_audit_logs': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'action',
+          'admin_id',
+          'after',
+          'before',
+          'id',
+          'ip',
+          'request_id',
+          'target_tenant_id',
+        ],
+      },
+    },
+    // As spa_app on user_sessions / refresh_tokens (S1-15a, migration 0020).
+    'public.platform_sessions': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: {
+        UPDATE: [
+          'idle_expires_at',
+          'last_ip',
+          'last_seen_at',
+          'revoke_reason',
+          'revoked_at',
+          'updated_at',
+        ],
+      },
+    },
+    'public.platform_refresh_tokens': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['updated_at', 'used_at'] },
+    },
   },
 };
 
@@ -268,6 +321,15 @@ export const GLOBAL_TABLES: Names = {
   // S1-04c, migration 0012, erd.md §2-§3. spa_app SELECT, spa_platform CRUD.
   'public.plans':
     'System-wide plan catalog (code, name, quotas, features, price note): no tenant or personal data; every tenant may read every plan',
+  // S1-15a, migration 0020, erd.md §5 (CLAUDE.md invariant 1 exception 3). spa_platform only; no
+  // tenant data: they belong to the operator, not to a tenant.
+  'public.platform_admins':
+    'Super Admin accounts (operator staff, not tenant users): credentials and lockout state, spa_platform only',
+  'public.platform_audit_logs':
+    'Append-only audit of Super Admin actions without a tenant context (login, logout, resets), spa_platform only',
+  'public.platform_sessions': 'Super Admin login sessions, spa_platform only',
+  'public.platform_refresh_tokens':
+    'Super Admin refresh-token digests (rotation and reuse detection), spa_platform only',
 };
 
 /**
