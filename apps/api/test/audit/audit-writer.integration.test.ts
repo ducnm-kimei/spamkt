@@ -415,7 +415,8 @@ describe('AuditWriter.record (S0-07b)', () => {
         const out: { action: string; id: string }[] = [];
         for (const action of AUDIT_ACTION_NAMES) {
           if (action === 'auth.login_failed') continue; // standalone only
-          const entry = { action, actor, objectId: realV7() } as Parameters<
+          const after = action === 'auth.session_revoked' ? { reason: 'self' } : undefined;
+          const entry = { action, actor, objectId: realV7(), after } as Parameters<
             typeof writer.record
           >[1];
           out.push({ action, id: (await writer.record(tx, entry)).id });
