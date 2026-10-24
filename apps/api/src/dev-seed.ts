@@ -7,7 +7,8 @@
 //   1. createSeedTenant (here), in two recoverable stages (S1-03f):
 //      a. the tenant row, only when absent, as spa_platform (insertTenantIfAbsent,
 //         modules/platform/tenant-bootstrap.ts): spa_app may not create tenants (S1-03g);
-//      b. as spa_app in ONE withTenant transaction: the tenant row is validated, then branches +
+//      b. as spa_app in ONE withTenant transaction: the tenant row is validated, then the five
+//         system roles (seedSystemRoles, S1-05e: inserted once, verified on reruns), branches +
 //         CryptoService.initialize (owner decision 5a on #43) commit or roll back together.
 //      Not atomic across the two pools: a failure after (a) leaves a bare tenant row, and a rerun
 //      completes it (full atomic provisioning is S1-16). Existing fixture rows are validated,
@@ -18,7 +19,7 @@
 //      holder of spa_migrator's password): the demo hostname row in tenant_domains. No application
 //      code connects as spa_migrator, and spa_app keeps no privilege on that table.
 // No audit event: fixtures are not a tenant-settings change by a user, and the AuditWriter catalog
-// is closed. Owner users and roles come with their schema in S1.
+// is closed. The fixture has no users yet (staff API, S1-13), so no role is assigned.
 import { eq, sql } from 'drizzle-orm';
 import { branches, subscriptions, tenants } from './db/schema/index.js';
 import {
@@ -26,6 +27,7 @@ import {
   insertSubscriptionIfAbsent,
   insertTenantIfAbsent,
 } from './modules/platform/tenant-bootstrap.js';
+import { seedSystemRoles } from './modules/rbac/seed-system-roles.js';
 import { type Tx, withTenant } from './platform/db/index.js';
 import type { SeedFixture } from './seed.js';
 
@@ -72,7 +74,8 @@ export type InitializeKeys = (tx: Tx, tenantId: string) => Promise<number>;
  * Creates (or validates) the fixture tenant and branches, initializes its keys, then ensures its
  * plan and subscription (S1-04d). Stages, each its own transaction:
  *   1. the tenant row when absent, as spa_platform;
- *   2. as spa_app (withTenant): the tenant validated, branches + keys (commit or roll back together);
+ *   2. as spa_app (withTenant): the tenant validated, system roles, branches + keys (commit or
+ *      roll back together);
  *   3. the plan when its code is absent (withPlatform), then the subscription when the tenant has
  *      none (withPlatformTenant), quotas copied from the plan's current row;
  *   4. as spa_app: the subscription read back and used_branches set to the active branch count.
@@ -91,6 +94,8 @@ export async function createSeedTenant(fixture: SeedFixture, initializeKeys: Ini
       .where(eq(tenants.id, tenantId));
     if (tenant.length === 0) throw new SeedError('SEED_TENANT_MISSING');
     if (tenant[0]!.name !== fixture.name || tenant[0]!.slug !== fixture.slug) throw new SeedError();
+    // First, so its tenants row lock serializes concurrent runs before any other write.
+    await seedSystemRoles(tx, tenantId);
     await tx
       .insert(branches)
       .values(fixture.branches.map((b) => ({ id: b.id, tenantId, name: b.name })))

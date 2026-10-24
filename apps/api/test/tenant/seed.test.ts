@@ -24,6 +24,8 @@ import { createLogger } from '@spamkt/logger';
 import {
   branches,
   plans,
+  rolePermissions,
+  roles,
   subscriptions,
   tenantEncryptionKeys,
   tenantIndexKeys,
@@ -194,6 +196,12 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
       branches: await tx.select().from(branches).orderBy(branches.id),
       keys: await tx.select().from(tenantEncryptionKeys),
       indexKeys: await tx.select().from(tenantIndexKeys),
+      // System roles (S1-05e): key/id pairs and the grant count; exact contents are checked in
+      // test/rbac/seed-system-roles.integration.test.ts.
+      roles: (await tx.select().from(roles).orderBy(roles.systemKey)).map(
+        (r) => `${r.systemKey}:${r.id}`,
+      ),
+      grants: (await tx.select().from(rolePermissions)).length,
     }));
 
   /** The tenant's subscription rows (spa_app, RLS), with the plan code. */
@@ -265,7 +273,7 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     expect(await subscriptionOf(fixture.tenantId)).toEqual([]);
   });
 
-  it('seeds the demo fixture; a rerun changes nothing (tenant, branches, keys)', async () => {
+  it('seeds the demo fixture; a rerun changes nothing (tenant, branches, keys, roles)', async () => {
     // The test database persists across runs: the demo key version is whatever it already is.
     const version = await createSeedTenant(DEMO_FIXTURE, initialize);
     expect(version).toBeGreaterThanOrEqual(1);
@@ -276,6 +284,13 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     expect(first.branches.map((b) => b.id)).toEqual(DEMO_FIXTURE.branches.map((b) => b.id));
     expect(first.keys.length).toBeGreaterThanOrEqual(1);
     expect(first.indexKeys.length).toBeGreaterThanOrEqual(1);
+    expect(first.roles.map((r) => r.split(':')[0]).sort()).toEqual([
+      'doctor',
+      'manager',
+      'owner',
+      'sale',
+      'technician',
+    ]);
   });
 
   it('concurrent runs converge on one tenant and two branches', async () => {
@@ -289,6 +304,7 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     expect(state.tenants.map((t) => t.name)).toEqual([fixture.name]);
     expect(state.branches.map((b) => b.name)).toEqual(fixture.branches.map((b) => b.name));
     expect(state).toMatchObject({ keys: [], indexKeys: [] });
+    expect(state.roles).toHaveLength(5);
     expect(await subscriptionOf(fixture.tenantId)).toHaveLength(1);
   });
 
@@ -325,6 +341,8 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
       branches: [],
       keys: [],
       indexKeys: [],
+      roles: [],
+      grants: 0,
     });
   });
 
@@ -365,11 +383,13 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
       branches: [],
       keys: [],
       indexKeys: [],
+      roles: [],
+      grants: 0,
     });
     expect(await snapshot(holder.tenantId)).toEqual(before);
   });
 
-  it('a failure in the tenant stage rolls back branches and keys; a rerun completes the tenant', async () => {
+  it('a failure in the tenant stage rolls back roles, branches and keys; a rerun completes it', async () => {
     const fixture = fresh();
     const failing = async (tx: Parameters<typeof initialize>[0], id: string) => {
       await initialize(tx, id);
@@ -381,13 +401,14 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     // The platform stage committed on its own pool (staged, not atomic: S1-16).
     const partial = await snapshot(fixture.tenantId);
     expect(partial.tenants.map((t) => t.name)).toEqual([fixture.name]);
-    expect(partial).toMatchObject({ branches: [], keys: [], indexKeys: [] });
+    expect(partial).toMatchObject({ branches: [], keys: [], indexKeys: [], roles: [], grants: 0 });
     expect(await createSeedTenant(fixture, initialize)).toBe(1);
     const done = await snapshot(fixture.tenantId);
     expect(done.tenants).toEqual(partial.tenants);
     expect(done.branches.map((b) => b.id)).toEqual(fixture.branches.map((b) => b.id).sort());
     expect(done.keys).toHaveLength(1);
     expect(done.indexKeys).toHaveLength(1);
+    expect(done.roles).toHaveLength(5);
   });
 
   it('completes a run that stopped after the platform stage (bare tenant row)', async () => {
@@ -424,6 +445,8 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
       branches: [],
       keys: [],
       indexKeys: [],
+      roles: [],
+      grants: 0,
     });
     // Another tenant whose branch id is the demo's: its tenant stage rolls back (its bare tenant
     // row from the platform stage stays, as after any partial run), the demo is untouched.
