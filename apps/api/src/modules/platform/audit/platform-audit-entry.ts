@@ -1,23 +1,27 @@
 // Platform audit event contract (S1-15c; US-AUD-03, Q-17 (a); CLAUDE.md invariants 7 and 8). The
 // platform_audit_logs twin of modules/audit/audit-entry.ts: a CLOSED catalogue, per action whether
-// an admin id is required or optional and the only `after` fields, each a bounded id,
-// count or closed code. Never stored: the submitted email or any identifier, a password or its
-// hash, a TOTP code, secret or enrolment URI, a token or digest, a name. Anything outside the
-// contract fails closed (AUDIT_ENTRY_INVALID, no input kept). Request context (IP, request id) is
-// metadata: a malformed value is dropped, never fatal.
+// an admin id is required or optional and its `after` fields, ALL required, each a bounded id,
+// count or closed code (an action without fields takes no `after`; stored NULL). Never stored: the
+// submitted email or any identifier, a password or its hash, a TOTP code, secret or enrolment URI,
+// a token or digest, a name. Anything outside the contract fails closed (AUDIT_ENTRY_INVALID, no
+// input kept). Request context (IP, request id) is metadata, parsed by the tenant audit's
+// contextOf: a malformed value is dropped, never fatal; the platform audit stores no device.
 //
 // admin_id is the Super Admin the event is about: the actor for what an admin does, the account
-// concerned for what the system or the container CLI does (refresh reuse, account creation and
-// resets: the CLI has no logged-in admin), null when none is known (a failed login with an unknown
-// or malformed email). Every action below is tenant-free (target_tenant_id NULL); tenant-targeted
-// platform actions, written to both audits, come with S1-16.
-import { isValidRequestId } from '@spamkt/logger';
+// concerned for what the system or the container CLI does (`by` says which: refresh reuse, account
+// creation and resets; the CLI has no logged-in admin), null when none is known (a failed login
+// with an unknown or malformed email). Every action below is tenant-free (target_tenant_id NULL);
+// tenant-targeted platform actions, written to both audits, come with S1-16.
 import { z } from 'zod';
 import { LOCKOUT_LEVEL_MAX, PLATFORM_SESSION_REVOKE_REASONS } from '../../../db/schema/index.js';
-import { AuditError, ipOf } from '../../audit/audit-entry.js';
+import { AuditError, contextOf } from '../../audit/audit-entry.js';
 
 const uuid = z.uuid();
 const count = z.number().int().min(0).max(2_147_483_647);
+/** Who did it: the admin itself, the system (refresh reuse) or the container CLI (S1-15h). */
+const PLATFORM_ACTORS = ['admin', 'system', 'cli'] as const;
+type PlatformActor = (typeof PLATFORM_ACTORS)[number];
+const by = z.enum(PLATFORM_ACTORS);
 
 type AdminRule = 'required' | 'optional';
 const define = <R extends AdminRule, F extends Record<string, z.ZodType>>(admin: R, fields: F) =>
@@ -51,24 +55,47 @@ export const PLATFORM_AUDIT_ACTIONS = Object.freeze({
     ]),
   }),
   'platform.auth.logout': define('required', { sessionId: uuid }),
+  // `by` is fixed by the reason (SESSION_REVOKER below).
   'platform.auth.session_revoked': define('required', {
     sessionId: uuid,
     reason: z.enum(PLATFORM_SESSION_REVOKE_REASONS),
+    by,
   }),
+  // The system clears an expired lock at the next attempt.
   'platform.auth.lockout_cleared': define('required', {
     lockoutLevel: z.number().int().min(0).max(LOCKOUT_LEVEL_MAX),
   }),
-  // Container CLI (S1-15h): the account concerned; resets report how many sessions they revoked.
+  // Account management by the container CLI (S1-15h) or another admin (S1-16): the account
+  // concerned; resets and disabling report how many sessions they revoked.
   'platform.admin.created': define('required', {}),
   'platform.admin.password_reset': define('required', { revokedSessions: count }),
   'platform.admin.totp_reset': define('required', { revokedSessions: count }),
+  'platform.admin.disabled': define('required', {
+    by: z.enum(['cli', 'admin']),
+    revokedSessions: count,
+  }),
+  'platform.admin.enabled': define('required', { by: z.enum(['cli', 'admin']) }),
 });
+
+/** Who revokes a platform session for each reason (platform.auth.session_revoked). */
+const SESSION_REVOKER: Readonly<
+  Record<(typeof PLATFORM_SESSION_REVOKE_REASONS)[number], readonly PlatformActor[]>
+> = {
+  self: ['admin'],
+  refresh_reuse: ['system'],
+  password_changed: ['cli'],
+  totp_reset: ['cli'],
+  admin_disabled: ['cli', 'admin'],
+};
 
 export type PlatformAuditAction = keyof typeof PLATFORM_AUDIT_ACTIONS;
 type Def<N extends PlatformAuditAction> = (typeof PLATFORM_AUDIT_ACTIONS)[N];
 type AdminField<R extends AdminRule> = R extends 'required'
   ? { adminId: string }
   : { adminId?: string };
+type AfterField<F extends Record<string, z.ZodType>> = keyof F extends never
+  ? { after?: never }
+  : { after: z.input<z.ZodObject<F>> };
 
 /** Request context: an IP and an X-Request-Id, as the API accepts them. */
 export interface PlatformAuditContext {
@@ -79,9 +106,9 @@ export interface PlatformAuditContext {
 /** One entry per action: action, admin rule and `after` fields checked at compile time. */
 export type PlatformAuditEntryOf<N extends PlatformAuditAction> = {
   action: N;
-  after?: Partial<z.input<z.ZodObject<Def<N>['fields']>>>;
   context?: PlatformAuditContext;
-} & AdminField<Def<N>['admin']>;
+} & AdminField<Def<N>['admin']> &
+  AfterField<Def<N>['fields']>;
 export type PlatformAuditEntry = {
   [N in PlatformAuditAction]: PlatformAuditEntryOf<N>;
 }[PlatformAuditAction];
@@ -103,12 +130,25 @@ const entrySchemas = new Map<string, z.ZodType>(
     z.strictObject({
       action: z.literal(action),
       adminId: adminSchema[d.admin],
-      after: z.strictObject(d.fields).partial().optional(),
+      after:
+        Object.keys(d.fields).length === 0 ? z.undefined().optional() : z.strictObject(d.fields),
       context: z.custom<PlatformAuditContext>(() => true).optional(), // parsed leniently below
     }),
   ]),
 );
 const ANONYMOUS = new Set<unknown>(ANONYMOUS_PLATFORM_LOGIN_FAILURES);
+
+/** Cross-field rules a per-field schema cannot state. */
+function contradicts(d: { action: string; adminId?: string; after?: Record<string, unknown> }) {
+  if (d.action === 'platform.auth.login_failed') {
+    return ANONYMOUS.has(d.after?.reason) !== (d.adminId === undefined);
+  }
+  if (d.action === 'platform.auth.session_revoked') {
+    const allowed = SESSION_REVOKER[d.after?.reason as keyof typeof SESSION_REVOKER];
+    return !allowed?.includes(d.after?.by as PlatformActor);
+  }
+  return false;
+}
 
 /** Validates an entry against its action's contract; throws AuditError AUDIT_ENTRY_INVALID. */
 export function sanitizePlatformAuditEntry(entry: unknown): SanitizedPlatformAuditEntry {
@@ -125,22 +165,13 @@ export function sanitizePlatformAuditEntry(entry: unknown): SanitizedPlatformAud
     after?: Record<string, unknown>;
     context?: unknown;
   };
-  if (data.action === 'platform.auth.login_failed') {
-    // Required: a failure without a reason says nothing. The admin id goes with known accounts only.
-    const reason = data.after?.reason;
-    if (reason === undefined || ANONYMOUS.has(reason) !== (data.adminId === undefined)) {
-      throw new AuditError('AUDIT_ENTRY_INVALID');
-    }
-  }
-  const c = (typeof data.context === 'object' && data.context !== null ? data.context : {}) as {
-    ip?: unknown;
-    requestId?: unknown;
-  };
+  if (contradicts(data)) throw new AuditError('AUDIT_ENTRY_INVALID');
+  const { ip, requestId } = contextOf(data.context);
   return {
     action: data.action,
     adminId: data.adminId ?? null,
     after: data.after ?? null,
-    ip: ipOf(c.ip),
-    requestId: isValidRequestId(c.requestId) ? c.requestId : null,
+    ip,
+    requestId,
   };
 }

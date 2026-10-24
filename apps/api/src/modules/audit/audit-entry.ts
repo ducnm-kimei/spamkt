@@ -209,6 +209,8 @@ export interface SanitizedAuditEntry {
 const MESSAGES = {
   AUDIT_ENTRY_INVALID: 'the audit entry does not match the audit event contract',
   AUDIT_DB_FAILED: 'writing the audit event failed',
+  PLATFORM_AUDIT_CONTEXT:
+    'the platform audit must be written in a tenant-free platform transaction',
 } as const;
 
 /**
@@ -226,9 +228,8 @@ export class AuditError extends Error {
 }
 
 const ip = z.union([z.ipv4(), z.ipv6()]);
-/** A valid IP, else null. IPv4-mapped IPv6 (dual-stack) becomes IPv4; an IPv6 zone is stripped.
- * Also the platform audit's (modules/platform/audit). */
-export function ipOf(value: unknown): string | null {
+/** A valid IP, else null. IPv4-mapped IPv6 (dual-stack) becomes IPv4; an IPv6 zone is stripped. */
+function ipOf(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const zoned = /^([0-9a-f:.]+)%[\w.-]{1,64}$/i.exec(value)?.[1];
   const bare = zoned ?? value;
@@ -238,7 +239,8 @@ export function ipOf(value: unknown): string | null {
 }
 
 /** Keeps each well-formed context field and drops the rest: metadata never fails an audit. */
-function contextOf(raw: unknown): SanitizedAuditEntry['context'] {
+// Also the platform audit's (modules/platform/audit), which stores no device.
+export function contextOf(raw: unknown): SanitizedAuditEntry['context'] {
   const c = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
   const { device, requestId } = c;
   return {

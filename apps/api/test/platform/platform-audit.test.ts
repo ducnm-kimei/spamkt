@@ -12,7 +12,13 @@ import {
   sanitizePlatformAuditEntry,
 } from '../../src/modules/platform/audit/platform-audit-entry.js';
 import { PlatformAuditWriter } from '../../src/modules/platform/audit/platform-audit-writer.js';
-import { closeDatabase, type Tx, withPlatform, withTenant } from '../../src/platform/db/index.js';
+import {
+  closeDatabase,
+  type Tx,
+  withPlatform,
+  withPlatformTenant,
+  withTenant,
+} from '../../src/platform/db/index.js';
 import { errorSqlState, failureOf } from '../support/db.js';
 
 const writer = new PlatformAuditWriter();
@@ -78,6 +84,32 @@ describe('sanitizePlatformAuditEntry', () => {
   });
 
   it.each([
+    ['self', 'admin'],
+    ['refresh_reuse', 'system'],
+    ['password_changed', 'cli'],
+    ['totp_reset', 'cli'],
+    ['admin_disabled', 'cli'],
+    ['admin_disabled', 'admin'],
+  ] as const)('accepts a %s revocation by %s', (reason, actor) => {
+    const after = { sessionId: adminId, reason, by: actor };
+    expect(
+      sanitizePlatformAuditEntry({ action: 'platform.auth.session_revoked', adminId, after }).after,
+    ).toEqual(after);
+  });
+
+  it('stores no after for a field-less action, and accepts disable / enable', () => {
+    expect(sanitizePlatformAuditEntry({ action: 'platform.admin.created', adminId }).after).toBe(
+      null,
+    );
+    for (const entry of [
+      { action: 'platform.admin.disabled', adminId, after: { by: 'cli', revokedSessions: 2 } },
+      { action: 'platform.admin.enabled', adminId, after: { by: 'admin' } },
+    ] as const) {
+      expect(sanitizePlatformAuditEntry(entry).after).toEqual(entry.after);
+    }
+  });
+
+  it.each<[string, unknown]>([
     ['an unknown action', { action: 'platform.auth.impersonated', adminId }],
     ['a tenant action', { action: 'auth.login_succeeded', adminId }],
     ['no admin where required', { action: 'platform.auth.logout', after: { sessionId: adminId } }],
@@ -120,6 +152,43 @@ describe('sanitizePlatformAuditEntry', () => {
       'a negative count',
       { action: 'platform.admin.totp_reset', adminId, after: { revokedSessions: -1 } },
     ],
+    // Every field of an action is required.
+    [
+      'a success without its session',
+      { action: 'platform.auth.login_succeeded', adminId, after: { method: 'password_totp' } },
+    ],
+    ['a logout without after', { action: 'platform.auth.logout', adminId }],
+    ['a reset without its count', { action: 'platform.admin.password_reset', adminId, after: {} }],
+    [
+      'a disable without its actor',
+      { action: 'platform.admin.disabled', adminId, after: { revokedSessions: 1 } },
+    ],
+    ['an after on a field-less action', { action: 'platform.admin.created', adminId, after: {} }],
+    // The actor of a revocation is fixed by its reason.
+    [
+      'a revocation without its actor',
+      {
+        action: 'platform.auth.session_revoked',
+        adminId,
+        after: { sessionId: adminId, reason: 'self' },
+      },
+    ],
+    ...(
+      [
+        ['self', 'system'],
+        ['refresh_reuse', 'admin'],
+        ['password_changed', 'admin'],
+        ['totp_reset', 'system'],
+        ['admin_disabled', 'system'],
+      ] as const
+    ).map(([reason, actor]): [string, unknown] => [
+      `a ${reason} revocation by ${actor}`,
+      {
+        action: 'platform.auth.session_revoked',
+        adminId,
+        after: { sessionId: adminId, reason, by: actor },
+      },
+    ]),
     ['an extra top-level field', { action: 'platform.admin.created', adminId, before: {} }],
     ['a target tenant', { action: 'platform.admin.created', adminId, targetTenantId: adminId }],
     ['not an object', 'platform.admin.created'],
@@ -179,6 +248,33 @@ describe('PlatformAuditWriter.record', () => {
       }),
     );
     expect(errorSqlState(error)).toBe('TX_ABORTED');
+    const [admin] = await withPlatform((tx) =>
+      tx
+        .select({ failedCount: platformAdmins.failedCount })
+        .from(platformAdmins)
+        .where(eq(platformAdmins.id, adminId)),
+    );
+    expect(admin).toEqual({ failedCount: 0 });
+  });
+
+  it('refuses a tenant context (withPlatformTenant): PLATFORM_AUDIT_CONTEXT, nothing commits', async () => {
+    const adminId = await newAdmin();
+    let caught: unknown;
+    const error = await failureOf(() =>
+      withPlatformTenant(uuidv7(), async (tx) => {
+        await tx
+          .update(platformAdmins)
+          .set({ failedCount: 4 })
+          .where(eq(platformAdmins.id, adminId));
+        await writer
+          .record(tx, { action: 'platform.admin.created', adminId })
+          .catch((e: unknown) => (caught = e));
+      }),
+    );
+    expect(caught).toBeInstanceOf(AuditError);
+    expect((caught as AuditError).code).toBe('PLATFORM_AUDIT_CONTEXT');
+    expect(errorSqlState(error)).toBe('TX_ABORTED');
+    expect(await rowsOf(adminId)).toEqual([]);
     const [admin] = await withPlatform((tx) =>
       tx
         .select({ failedCount: platformAdmins.failedCount })
