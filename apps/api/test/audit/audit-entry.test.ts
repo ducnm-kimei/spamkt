@@ -276,10 +276,13 @@ describe('sanitizeAuditEntry', () => {
   it('requires the object id of every action that targets an object', () => {
     const optional = ['auth.login_failed'];
     for (const action of AUDIT_ACTION_NAMES.filter((a) => !optional.includes(a))) {
-      const systemOnly = ['campaign.stopped', 'auth.lockout_cleared'].includes(action);
-      const actor = systemOnly ? { kind: 'system' } : user();
-      rejection({ action, actor });
-      expect(sanitizeAuditEntry({ action, actor, objectId: uuidv7() }).action).toBe(action);
+      const actor = action === 'campaign.stopped' ? { kind: 'system' } : user();
+      // A revocation always names its reason (which fixes the actor kind).
+      const extra = action === 'auth.session_revoked' ? { after: { reason: 'self' } } : {};
+      rejection({ action, actor, ...extra });
+      expect(sanitizeAuditEntry({ action, actor, objectId: uuidv7(), ...extra }).action).toBe(
+        action,
+      );
     }
     const failed = { action: 'auth.login_failed', actor: { kind: 'anonymous' } };
     expect(sanitizeAuditEntry(failed).objectId).toBeNull();
@@ -416,6 +419,48 @@ describe('session and lockout events (S1-07d)', () => {
       objectId: owner,
       after: { lockoutLevel: 21 },
     });
+    rejection({ action: 'auth.lockout_cleared', actor: { kind: 'anonymous' }, objectId: owner });
+  });
+
+  it('a manager unlock is a user-made lockout_cleared, an expired lock a system-made one', () => {
+    for (const actor of [{ kind: 'system' }, { kind: 'user', id: uuidv7() }])
+      expect(
+        sanitizeAuditEntry({ action: 'auth.lockout_cleared', actor, objectId: owner }).actor.kind,
+      ).toBe(actor.kind);
+  });
+
+  it('ties every revoke reason to its actor kind and requires a reason', () => {
+    const revoked = (actor: unknown, reason?: string) => ({
+      action: 'auth.session_revoked',
+      actor,
+      objectId: session,
+      after: reason === undefined ? { userId: owner } : { userId: owner, reason },
+    });
+    const byUser = { kind: 'user', id: owner };
+    const bySystem = { kind: 'system' };
+    for (const reason of ['self', 'manager', 'user_disabled']) {
+      expect(sanitizeAuditEntry(revoked(byUser, reason)).actor.kind).toBe('user');
+      rejection(revoked(bySystem, reason));
+    }
+    for (const reason of ['refresh_reuse', 'password_changed', 'tenant_suspended']) {
+      expect(sanitizeAuditEntry(revoked(bySystem, reason)).actor.kind).toBe('system');
+      rejection(revoked(byUser, reason));
+    }
+    rejection(revoked(byUser));
+    rejection(revoked(bySystem));
+    rejection({ action: 'auth.session_revoked', actor: byUser, objectId: session });
+  });
+
+  it('a malformed identifier names neither a user nor an identifier kind', () => {
+    const failed = (extra: object) => ({
+      action: 'auth.login_failed',
+      actor: { kind: 'anonymous' },
+      ...extra,
+    });
+    const after = { method: 'password', reason: 'malformed_identifier' };
+    expect(sanitizeAuditEntry(failed({ after })).after).toEqual(after);
+    rejection(failed({ after: { ...after, identifierKind: 'phone' } }));
+    rejection(failed({ after, objectId: owner }));
   });
 });
 

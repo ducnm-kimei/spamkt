@@ -10,14 +10,22 @@
 // never past its absolute expiry (CHECK idle_expires_at <= expires_at): LEAST(now() + idle,
 // expires_at). A refresh token expires with the idle expiry it was issued under.
 //
-// Lock order, shared by rotation, logout and every revocation: the user_sessions row first (FOR NO
-// KEY UPDATE), then its refresh_tokens rows. Two refreshes with one token therefore serialise on
-// the session row: the first rotates, the second finds the token used (reuse) and revokes the
-// session, deliberately (no grace period). Rotation marks the old token used and never deletes it
-// (`UPDATE ... SET used_at = now() WHERE used_at IS NULL RETURNING`: no row = reuse), so replay
-// stays detectable until the cleanup job (S1-06) removes expired rows. Revocation is final (trigger
-// keep_once_set keeps the first revoked_at / reason): a revoke function reports whether THIS call
-// revoked the session, so exactly one state-transition audit is written.
+// Lock order, shared by every writer of these rows: users (credentials.repository.ts) ->
+// user_credentials -> user_sessions -> refresh_tokens. Rotation and logout lock the user_sessions
+// row first (FOR NO KEY UPDATE), then touch its refresh_tokens rows. revokeUserSessions (disable,
+// password change) expects its caller to hold the users row lock already (lockLoginCredential or
+// the S1-09 disable path): then no login can add a session to that user between the lock and the
+// commit, and the order above holds.
+//
+// Reuse detection is strict, server-side, with no grace window: two refreshes with one token
+// serialise on the session row; the first rotates, the second finds the token used and revokes the
+// session (refresh_reuse). A used token is reuse whatever its own expiry, as long as the session is
+// live; only an UNUSED expired token is merely `expired`. Rotation marks the old token used and
+// never deletes it, so replay stays detectable until the cleanup job (S1-06) removes expired rows.
+// The web client (S1-17) must therefore serialise refresh across tabs and the service worker (Web
+// Locks API, one lock name per tenant), or a legitimate concurrent refresh logs the user out.
+// Revocation is final (trigger keep_once_set keeps the first revoked_at / reason): revoke functions
+// report what THIS call revoked, so exactly one state-transition audit is written.
 // Only digests (SHA-256, token.service.ts) reach these functions: never a raw token.
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -75,19 +83,19 @@ export async function createSession(
       lastIp: session.ip ?? null,
     })
     .returning({ idleExpiresAt: userSessions.idleExpiresAt, expiresAt: userSessions.expiresAt });
-  await insertRefreshToken(tx, sessionId, session.refreshTokenDigest, created!.idleExpiresAt);
+  await insertRefreshToken(tx, sessionId, session.refreshTokenDigest);
   return { sessionId, userId: session.userId, ...created! };
 }
 
-async function insertRefreshToken(tx: Tx, sessionId: string, digest: Buffer, expiresAt: Date) {
-  await tx.insert(refreshTokens).values({
-    id: uuidv7(),
-    tenantId: TENANT,
-    sessionId,
-    tokenHash: digest,
-    issuedAt: NOW,
-    expiresAt,
-  });
+/** Issues a token expiring exactly (to the microsecond) with the session's current idle expiry,
+ * copied in SQL: no round trip through a millisecond JS Date. */
+async function insertRefreshToken(tx: Tx, sessionId: string, digest: Buffer): Promise<void> {
+  const { rowCount } = await tx.execute(sql`
+    INSERT INTO refresh_tokens (id, tenant_id, session_id, token_hash, issued_at, expires_at)
+    SELECT ${uuidv7()}::uuid, s.tenant_id, s.id, ${digest}::bytea, now(), s.idle_expires_at
+      FROM user_sessions s
+     WHERE s.id = ${sessionId}::uuid`);
+  if (rowCount !== 1) throw new Error('refresh token not issued: session missing');
 }
 
 /** The session row under lock (session-first order), with the database clock; undefined if none. */
@@ -114,17 +122,21 @@ export const isSessionLive = (s: NonNullable<Awaited<ReturnType<typeof lockSessi
 export type RotationOutcome =
   /** No token with this digest in the tenant (never issued, cleaned up, or another tenant's). */
   | { readonly kind: 'unknown' }
-  /** The session was already revoked, or the session or token has expired: log in again. */
+  /** `revoked`: the session was already revoked. `expired`: the session, or the unused token, has
+   * expired. Either way: log in again; nothing changed. */
   | { readonly kind: 'revoked' | 'expired'; readonly sessionId: string; readonly userId: string }
-  /** The token had already been used: THIS call revoked the session (reason refresh_reuse);
-   * `revoked` false if a concurrent call did it first (then write no second audit). */
-  | {
-      readonly kind: 'reused';
-      readonly sessionId: string;
-      readonly userId: string;
-      readonly revoked: boolean;
-    }
+  /** The token had already been used and the session was live: THIS call revoked the session
+   * (refresh_reuse; under the session lock nobody else can have), so the caller writes one
+   * auth.session_revoked and commits before answering. */
+  | { readonly kind: 'reused'; readonly sessionId: string; readonly userId: string }
   | ({ readonly kind: 'rotated' } & SessionTimes);
+
+export interface RotationOptions {
+  /** Sliding idle lifetime (ApiAuthConfig.refreshIdleTtlSeconds). */
+  readonly idleSeconds: number;
+  /** Trusted client IP of this refresh (S1-02): stored as the session's last_ip. */
+  readonly ip?: string;
+}
 
 /**
  * Rotates the refresh token with digest `presented` into `next`: marks it used, slides the idle
@@ -136,14 +148,10 @@ export async function rotateRefreshToken(
   tx: Tx,
   presented: Buffer,
   next: Buffer,
-  idleSeconds: number,
+  options: RotationOptions,
 ): Promise<RotationOutcome> {
   const [token] = await tx
-    .select({
-      id: refreshTokens.id,
-      sessionId: refreshTokens.sessionId,
-      expiresAt: refreshTokens.expiresAt,
-    })
+    .select({ id: refreshTokens.id, sessionId: refreshTokens.sessionId })
     .from(refreshTokens)
     .where(eq(refreshTokens.tokenHash, presented));
   if (token === undefined) return { kind: 'unknown' };
@@ -151,23 +159,40 @@ export async function rotateRefreshToken(
   if (session === undefined) return { kind: 'unknown' }; // deleted meanwhile (cascade)
   const ids = { sessionId: session.sessionId, userId: session.userId };
   if (session.revokedAt !== null) return { kind: 'revoked', ...ids };
-  if (!isSessionLive(session) || token.expiresAt <= session.now) return { kind: 'expired', ...ids };
-  // The authoritative reuse check, under the session lock: only an unused token is marked.
+  if (!isSessionLive(session)) return { kind: 'expired', ...ids };
+  // Under the session lock: only an unused, unexpired token is marked.
   const marked = await tx
     .update(refreshTokens)
     .set({ usedAt: NOW, updatedAt: NOW })
-    .where(and(eq(refreshTokens.id, token.id), isNull(refreshTokens.usedAt)))
+    .where(
+      and(
+        eq(refreshTokens.id, token.id),
+        isNull(refreshTokens.usedAt),
+        sql`${refreshTokens.expiresAt} > now()`,
+      ),
+    )
     .returning({ id: refreshTokens.id });
   if (marked.length === 0) {
-    const revoked = await revokeSession(tx, session.sessionId, 'refresh_reuse');
-    return { kind: 'reused', ...ids, revoked };
+    // Read after the lock: a used token is reuse even if it has expired since.
+    const [state] = await tx
+      .select({ usedAt: refreshTokens.usedAt })
+      .from(refreshTokens)
+      .where(eq(refreshTokens.id, token.id));
+    if (state === undefined || state.usedAt === null) return { kind: 'expired', ...ids };
+    await revokeSession(tx, session.sessionId, 'refresh_reuse');
+    return { kind: 'reused', ...ids };
   }
   const [slidTimes] = await tx
     .update(userSessions)
-    .set({ idleExpiresAt: slid(idleSeconds), lastSeenAt: NOW, updatedAt: NOW })
+    .set({
+      idleExpiresAt: slid(options.idleSeconds),
+      lastSeenAt: NOW,
+      ...(options.ip === undefined ? {} : { lastIp: options.ip }),
+      updatedAt: NOW,
+    })
     .where(eq(userSessions.id, session.sessionId))
     .returning({ idleExpiresAt: userSessions.idleExpiresAt, expiresAt: userSessions.expiresAt });
-  await insertRefreshToken(tx, session.sessionId, next, slidTimes!.idleExpiresAt);
+  await insertRefreshToken(tx, session.sessionId, next);
   return { kind: 'rotated', ...ids, ...slidTimes! };
 }
 
@@ -187,7 +212,8 @@ export async function revokeSession(
 }
 
 /** Revokes every unrevoked session of a user (disable, password change: S1-09, S1-10); returns
- * the ids THIS call revoked, for one audit each. */
+ * the ids THIS call revoked, for one audit each. Precondition: the caller already holds the users
+ * row lock (lock order in the header), so no login adds a session meanwhile. */
 export async function revokeUserSessions(
   tx: Tx,
   userId: string,

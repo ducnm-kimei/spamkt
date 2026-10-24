@@ -99,14 +99,16 @@ export const AUDIT_ACTIONS = Object.freeze({
   }),
   // objectId: the session the user closed (its auth.session_revoked, reason self, goes with it).
   'auth.logout': define('session', BY_USER, REQUIRED, { userId: uuid }),
-  // objectId: the revoked session. The user revokes their own (self) or a manager another's; the
-  // system revokes on refresh-token reuse, disable, password change or tenant suspension.
+  // objectId: the revoked session. `reason` is required and fixes the actor (SESSION_REVOKER):
+  // a user revokes for self, manager and user_disabled; the system for refresh_reuse,
+  // password_changed and tenant_suspended.
   'auth.session_revoked': define('session', [userActor, systemActor], REQUIRED, {
     userId: uuid,
     reason: z.enum(SESSION_REVOKE_REASONS),
   }),
-  // objectId: the user whose expired account lock was cleared (once, at the next attempt).
-  'auth.lockout_cleared': define('user', [systemActor], REQUIRED, {
+  // objectId: the user whose account lock was cleared: by the system once an expired lock is met
+  // at the next attempt, or by a manager unlocking the account (S1-09).
+  'auth.lockout_cleared': define('user', [systemActor, userActor], REQUIRED, {
     lockoutLevel: z.number().int().min(0).max(LOCKOUT_LEVEL_MAX),
   }),
   'role.created': define('role', BY_USER, REQUIRED, roleFields),
@@ -249,13 +251,41 @@ const mask = (values: Record<string, unknown> | undefined) =>
         Object.entries(values).map(([k, v]) => [k, Sensitive.is(v) ? AUDIT_CHANGED : v]),
       );
 
-/** An unknown user has no id: a failed login with reason unknown_user or malformed_identifier
- * cannot name one. */
+/** Who may revoke a session for each reason (auth.session_revoked). */
+const SESSION_REVOKER: Readonly<
+  Record<(typeof SESSION_REVOKE_REASONS)[number], 'user' | 'system'>
+> = {
+  self: 'user',
+  manager: 'user',
+  user_disabled: 'user',
+  password_changed: 'system',
+  refresh_reuse: 'system',
+  tenant_suspended: 'system',
+};
+/** No user is known for these failed logins: no user id (and no identifier kind for a malformed
+ * one, which is neither a phone nor an email). */
 const ANONYMOUS_REASONS = new Set<unknown>(['unknown_user', 'malformed_identifier']);
-const contradicts = (d: { action: string; objectId?: string; after?: { reason?: unknown } }) =>
-  d.action === 'auth.login_failed' &&
-  d.objectId !== undefined &&
-  ANONYMOUS_REASONS.has(d.after?.reason);
+
+/** Cross-field rules a per-field schema cannot state. */
+function contradicts(d: {
+  action: string;
+  actor: { kind: string };
+  objectId?: string;
+  after?: { reason?: unknown; identifierKind?: unknown };
+}): boolean {
+  const reason = d.after?.reason;
+  if (d.action === 'auth.login_failed') {
+    if (ANONYMOUS_REASONS.has(reason) && d.objectId !== undefined) return true;
+    return reason === 'malformed_identifier' && d.after?.identifierKind !== undefined;
+  }
+  if (d.action === 'auth.session_revoked') {
+    const revoker = Object.hasOwn(SESSION_REVOKER, reason as string)
+      ? SESSION_REVOKER[reason as keyof typeof SESSION_REVOKER]
+      : undefined;
+    return revoker === undefined || revoker !== d.actor.kind;
+  }
+  return false;
+}
 
 /** Validates an entry against its action's contract; throws AUDIT_ENTRY_INVALID otherwise. */
 export function sanitizeAuditEntry(entry: unknown): SanitizedAuditEntry {

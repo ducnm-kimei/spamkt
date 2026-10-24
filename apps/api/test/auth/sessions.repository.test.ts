@@ -37,8 +37,10 @@ const open = (tenantId: string, userId: string, first = digest(), lifetimes = LI
       lifetimes,
     ),
   );
-const rotate = (tenantId: string, presented: Buffer, next = digest()) =>
-  withTenant(tenantId, (tx) => rotateRefreshToken(tx, presented, next, LIFETIMES.idleSeconds));
+const rotate = (tenantId: string, presented: Buffer, next = digest(), ip?: string) =>
+  withTenant(tenantId, (tx) =>
+    rotateRefreshToken(tx, presented, next, { idleSeconds: LIFETIMES.idleSeconds, ip }),
+  );
 const sessionRow = (tenantId: string, sessionId: string) =>
   withTenant(tenantId, async (tx) => {
     const [row] = await tx.select().from(userSessions).where(eq(userSessions.id, sessionId));
@@ -142,7 +144,6 @@ describe('rotateRefreshToken', () => {
       kind: 'reused',
       sessionId: created.sessionId,
       userId,
-      revoked: true,
     });
     const { session, tokens } = await sessionRow(tenantId, created.sessionId);
     expect(session.revokeReason).toBe('refresh_reuse');
@@ -158,7 +159,6 @@ describe('rotateRefreshToken', () => {
     const created = await open(tenantId, userId, first);
     const outcomes = await Promise.all([rotate(tenantId, first), rotate(tenantId, first)]);
     expect(outcomes.map((o) => o.kind).sort()).toEqual(['reused', 'rotated']);
-    expect(outcomes.find((o) => o.kind === 'reused')).toMatchObject({ revoked: true });
     expect((await sessionRow(tenantId, created.sessionId)).session.revokeReason).toBe(
       'refresh_reuse',
     );
@@ -184,6 +184,58 @@ describe('rotateRefreshToken', () => {
     await open(b.tenantId, b.userId, inB);
     expect(await rotate(a.tenantId, inB)).toEqual({ kind: 'unknown' }); // RLS: B's token is invisible
     expect((await rotate(b.tenantId, inB)).kind).toBe('rotated');
+  });
+});
+
+describe('rotation details (review round 1)', () => {
+  it('a used token is reuse even after its own expiry; an unused expired one only expires', async () => {
+    // Database time only: tokens issued with a 1-second idle lifetime expire 1 s later, while the
+    // sessions are kept (or made) live.
+    const { tenantId, userId } = await tenantWithUser();
+    const short = { idleSeconds: 1, absoluteSeconds: 90 * DAY };
+    const [used, unused] = [digest(), digest()];
+    const a = await open(tenantId, userId, used, short);
+    expect((await rotate(tenantId, used)).kind).toBe('rotated'); // session A slid to 30 days
+    const b = await open(tenantId, userId, unused, short);
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    await withTenant(tenantId, (tx) =>
+      tx
+        .update(userSessions)
+        .set({ idleExpiresAt: sql`now() + interval '1 hour'` })
+        .where(eq(userSessions.id, b.sessionId)),
+    );
+    expect(await rotate(tenantId, used)).toEqual({
+      kind: 'reused',
+      sessionId: a.sessionId,
+      userId,
+    });
+    expect((await sessionRow(tenantId, a.sessionId)).session.revokeReason).toBe('refresh_reuse');
+    expect(await rotate(tenantId, unused)).toMatchObject({
+      kind: 'expired',
+      sessionId: b.sessionId,
+    });
+    const { session, tokens } = await sessionRow(tenantId, b.sessionId);
+    expect(session.revokedAt).toBeNull();
+    expect(tokens.map((t) => t.usedAt)).toEqual([null]);
+  });
+
+  it('records the refresh IP and copies the idle expiry to the token to the microsecond', async () => {
+    const { tenantId, userId } = await tenantWithUser();
+    const first = digest();
+    const created = await open(tenantId, userId, first);
+    const next = digest();
+    await rotate(tenantId, first, next, '203.0.113.7');
+    const exact = await withTenant(tenantId, async (tx) => {
+      const { rows } = await tx.execute<{ ip: string; same: boolean; issued: number }>(sql`
+        SELECT host(s.last_ip) AS ip,
+               bool_and(t.expires_at = s.idle_expires_at) FILTER (WHERE t.used_at IS NULL) AS same,
+               count(*)::int AS issued
+          FROM user_sessions s JOIN refresh_tokens t ON t.session_id = s.id
+         WHERE s.id = ${created.sessionId}::uuid
+         GROUP BY s.last_ip`);
+      return rows[0];
+    });
+    expect(exact).toEqual({ ip: '203.0.113.7', same: true, issued: 2 });
   });
 });
 
