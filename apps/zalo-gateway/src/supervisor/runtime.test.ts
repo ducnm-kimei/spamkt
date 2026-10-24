@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { eventually } from '@spamkt/shared/testing/eventually';
 import { afterAll, describe, expect, it } from 'vitest';
 import { GatewayConfigError } from '../config.js';
 import { createGatewayLogger } from '../logger.js';
@@ -50,10 +51,10 @@ class FakeChild extends EventEmitter implements SessionChild {
   }
 }
 
-const until = async (check: () => boolean) => {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 5));
-  expect(check()).toBe(true);
-};
+// Waits for a condition the supervisor reaches through real file IO (the first quota reservation
+// creates quota/ and fsyncs the file and its directories): idle it takes milliseconds, under IO load
+// seconds. The shared EVENTUALLY_MS bound (10 s), not a fixed ~1 s polling budget (#211).
+const until = (check: () => boolean) => eventually(() => expect(check()).toBe(true));
 
 function boot() {
   const children: FakeChild[] = [];
