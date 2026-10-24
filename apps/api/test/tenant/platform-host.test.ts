@@ -17,7 +17,7 @@ import type { Request } from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type Reply, send as sendRaw } from '../support/http.js';
 import { controllerRoutes } from '../support/routes.js';
-import { Platform, Public } from '../../src/platform/security/route-access.js';
+import { Public } from '../../src/platform/security/route-access.js';
 import { createLogger } from '@spamkt/logger';
 import { problemSchema } from '@spamkt/shared';
 import { createApp } from '../../src/app.module.js';
@@ -46,8 +46,9 @@ const handled = (route: string, req: Request) => {
   return { ok: true };
 };
 
+// Test-only: @Public() (a @Platform() route is refused until S1-15 registers its guard).
 @Controller('platform')
-@Platform()
+@Public()
 class PlatformProbeController {
   @Get('probe')
   get(@Req() req: Request) {

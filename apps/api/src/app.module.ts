@@ -10,6 +10,7 @@ import { NestFactory, Reflector } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthGuard } from './modules/auth/auth.guard.js';
+import { AUTH_JWT_SECRET_FILE } from './platform/config/auth.js';
 import { DevPushModule } from './modules/push/dev-push.module.js';
 import {
   type ApiConfig,
@@ -65,7 +66,7 @@ export async function createApp(
 ): Promise<NestExpressApplication> {
   // Fail closed: an api without its auth settings would have no way to check a token.
   const { auth } = config;
-  if (auth === undefined) throw new Error('auth settings are required (APP_ROLE=api)');
+  if (auth === undefined) throw new ConfigError([AUTH_JWT_SECRET_FILE], []);
   const imports = [
     ApiConfigModule.forRoot(config),
     loggerModule(logger),

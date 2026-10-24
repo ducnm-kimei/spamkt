@@ -8,7 +8,16 @@ import { createSecretKey, randomBytes } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import 'reflect-metadata';
-import { Controller, Get, HttpCode, Module, Post, Req, SetMetadata } from '@nestjs/common';
+import {
+  Controller,
+  type ExecutionContext,
+  Get,
+  HttpCode,
+  Module,
+  Post,
+  Req,
+  SetMetadata,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { eq } from 'drizzle-orm';
@@ -20,6 +29,7 @@ import { problemSchema } from '@spamkt/shared';
 import { createApp } from '../../src/app.module.js';
 import { tenants, users } from '../../src/db/schema/index.js';
 import {
+  AuthGuard,
   isDatabaseUnavailable,
   principalOf,
   SESSION_CHECK_RETRY_AFTER_S,
@@ -30,7 +40,11 @@ import {
   type SessionTimes,
 } from '../../src/modules/auth/sessions.repository.js';
 import { generateRefreshToken, signAccessToken } from '../../src/modules/auth/token.service.js';
-import { type ApiConfig, loadApiConfig } from '../../src/platform/config/config.module.js';
+import {
+  type ApiConfig,
+  ConfigError,
+  loadApiConfig,
+} from '../../src/platform/config/config.module.js';
 import {
   closeDatabase,
   DbAccessError,
@@ -105,7 +119,7 @@ class PlatformDefaultController {
   }
 }
 
-/** A @Platform() route: never a tenant principal, left to the platform guard (S1-15). */
+/** A @Platform() route: refused until a platform guard is registered (S1-15). */
 @Controller('platform/ag-admin')
 @Platform()
 class PlatformAdminController {
@@ -362,13 +376,35 @@ describe('AuthGuard: default deny', () => {
     expect(isDatabaseUnavailable(error)).toBe(expected);
   });
 
-  it('the platform host: default routes refuse a tenant token, @Platform() routes are left alone', async () => {
+  it('the platform host: default routes refuse a tenant token; @Platform() routes fail closed', async () => {
     await start();
     const user = await signedIn(A);
     expectRefused(await send(PLATFORM, '/platform/ag', { lines: bearer(user.token) }));
     expectRefused(await send(PLATFORM, '/platform/ag'), { presented: false });
-    const admin = await send(PLATFORM, '/platform/ag-admin', { lines: bearer(user.token) });
-    expect([admin.status, bodyOf(admin).principal]).toEqual([200, null]); // no tenant principal
+    // No platform guard registered yet (S1-15): a @Platform() route is refused, token or not.
+    expectRefused(await send(PLATFORM, '/platform/ag-admin'), { presented: false });
+    expectRefused(await send(PLATFORM, '/platform/ag-admin', { lines: bearer(user.token) }));
+  });
+
+  it('leaves @Platform() routes to a registered platform guard, never as a tenant principal', async () => {
+    // createApp registers none yet (S1-07h2); the guard S1-15 builds with platformGuard: true.
+    const req = { headersDistinct: {} };
+    const res = { setHeader: vi.fn() };
+    const context = {
+      getType: () => 'http',
+      getHandler: () => PlatformAdminController.prototype.get,
+      getClass: () => PlatformAdminController,
+      switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+    } as unknown as ExecutionContext;
+    const reflector = new Reflector();
+    await expect(
+      new AuthGuard(reflector, auth, undefined, { platformGuard: true }).canActivate(context),
+    ).resolves.toBe(true);
+    expect(principalOf(req)).toBeUndefined();
+    const refused = await new AuthGuard(reflector, auth)
+      .canActivate(context)
+      .catch((error: { getStatus(): number }) => error.getStatus());
+    expect(refused).toBe(401);
   });
 
   it('serves @Public() routes anonymously, inherited too; a route-level @Authenticated() overrides', async () => {
@@ -408,10 +444,12 @@ describe('AuthGuard: default deny', () => {
 });
 
 describe('createApp', () => {
-  it('refuses to build an api without auth settings (fail closed)', async () => {
-    await expect(createApp({ ...config, auth: undefined }, createLogger('silent'))).rejects.toThrow(
-      'auth settings are required',
+  it('refuses to build an api without auth settings: a ConfigError naming AUTH_* (fail closed)', async () => {
+    const error = await createApp({ ...config, auth: undefined }, createLogger('silent')).catch(
+      (e: unknown) => e,
     );
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as ConfigError).missing).toEqual(['AUTH_JWT_SECRET_FILE']);
   });
 });
 

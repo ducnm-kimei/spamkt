@@ -182,7 +182,7 @@ const send = (
   path: string,
   body: string | null = '{"name":"x"}',
   headers: Record<string, string | undefined> = {},
-): Promise<Reply> => sendRaw(port, method, host, path, { body, headers });
+): Promise<Reply> => sendRaw(port, method, host, path, { body, headers, sameOrigin: true });
 
 /** The problem code of `reply`, checked against the shared contract. */
 function codeOf(reply: Reply, status: number): string {
@@ -387,12 +387,18 @@ describe('requests without a body', () => {
       const reply = await send(method, host, ITEMS, null, { 'content-type': type });
       expect(reply.status).toBe(200);
     }
+    // Raw header lines too (support/http.ts declares Content-Length: 0 in both modes).
+    const raw = await sendRaw(port, method, host, ITEMS, {
+      body: null,
+      lines: [['x-probe', '1']],
+    });
+    expect(raw.status).toBe(200);
     const cross = await send(method, host, ITEMS, null, {
       origin: 'http://evil.example',
       'content-type': undefined,
     });
     expect(codeOf(cross, 403)).toBe('FORBIDDEN');
-    expect(calls.map((c) => c.method)).toEqual([method, method]);
+    expect(calls.map((c) => c.method)).toEqual([method, method, method]);
   });
 
   it('a chunked body (Transfer-Encoding, no Content-Length) still needs JSON', async () => {
