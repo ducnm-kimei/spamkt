@@ -60,6 +60,18 @@ describe('LoginLimiter', () => {
     expect(await redis.zcard(limiter.keyOf(tenant, IP))).toBe(20);
   });
 
+  it('flags only the first refusal of a window (the one to audit)', async () => {
+    const limiter = limiterOf(2, 2);
+    const tenant = uuidv7();
+    await fail(limiter, tenant, 2);
+    const refusals = await Promise.all(Array.from({ length: 20 }, () => limiter.admit(tenant, IP)));
+    expect(refusals.filter((r) => !r.allowed && r.firstRefusal)).toHaveLength(1);
+    expect(refusals.every((r) => !r.allowed)).toBe(true);
+    await sleep(2_100); // a new window: a new first refusal once it fills again
+    await fail(limiter, tenant, 2);
+    expect(await limiter.admit(tenant, IP)).toMatchObject({ allowed: false, firstRefusal: true });
+  });
+
   it('a successful login is forgiven: its reservation stops counting', async () => {
     const limiter = limiterOf(3, 600);
     const tenant = uuidv7();
@@ -77,7 +89,11 @@ describe('LoginLimiter', () => {
     await fail(limiter, tenant, 1);
     await sleep(1_100);
     await fail(limiter, tenant, 2);
-    expect(await limiter.admit(tenant, IP)).toEqual({ allowed: false, retryAfterSeconds: 2 });
+    expect(await limiter.admit(tenant, IP)).toEqual({
+      allowed: false,
+      retryAfterSeconds: 2,
+      firstRefusal: true,
+    });
     await sleep(2_000); // the first failure left the window: 2 of 3 remain
     expect((await limiter.admit(tenant, IP)).allowed).toBe(true);
   });

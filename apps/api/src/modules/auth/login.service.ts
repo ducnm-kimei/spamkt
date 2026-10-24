@@ -2,31 +2,32 @@
 // No route here (S1-07i): login() takes the host's tenant and the trusted client IP, and returns a
 // closed outcome the controller maps to 200 / 401 AUTH_INVALID_CREDENTIALS / 429 + Retry-After.
 //
-// Order (issue #194):
-// 1. IP limit FIRST (LoginLimiter.admit reserves the attempt), before any lookup or argon2 work.
-// 2. A short read: is the tenant active, whose credential (active users only) is this identifier.
-// 3. Exactly ONE argon2 verification, outside any transaction and lock, bounded by a semaphore
-//    (ARGON2_CONCURRENCY): against the stored hash, or the dummy for an unknown, invited, disabled
-//    or locked account, a suspended tenant or a malformed identifier. Every refusal is the same
-//    `invalid` outcome after the same work: the account lock is judged AFTER verification.
-// 4. One transaction: lock users, then user_credentials (lockLoginCredential), re-check the user is
-//    active and the hash unchanged, apply the lockout transition. A success also checks the tenant
-//    again, creates the session and its first refresh token, stamps last_login_at and writes
-//    auth.login_succeeded: all or nothing; tokens leave only after the commit. A failure commits its
-//    counters (and auth.lockout_cleared when an expired lock was cleared), then auth.login_failed is
-//    written standalone (AuditWriter.recordStandalone), and only then is `invalid` returned.
-// 5. After commit, best effort: forgive the IP reservation (success only) and enqueue the tenant's
-//    token cleanup (enqueueTokenCleanup, its own short transaction); failures are reported to
-//    `onBestEffortFailure` (a code, never data) and ignored.
-// Audit never holds the identifier: only its kind (phone/email), the user id when one matched, and
-// a closed reason.
+// Order (issue #194): (1) the IP limit FIRST (LoginLimiter.admit reserves the attempt; only a
+// window's first refusal is audited, as rate_limited); (2) an argon2 slot (ARGON2_CONCURRENCY
+// running, ARGON2_QUEUE_MAX waiting: a full queue or an aborted request ends at once, no DB work);
+// (3) a read of always the same three statements (tenant status, the active user's credential, the
+// identifier's holder for the audit reason; a malformed identifier reads a sentinel); (4) exactly
+// ONE argon2 verification outside any transaction, the dummy for an unknown, invited, disabled or
+// locked account, a suspended tenant or a malformed identifier; (5) one write transaction of the
+// SAME shape on every failure path (tenant status, lock users then user_credentials, one lockout
+// UPDATE, aimed at a sentinel id when there is no credential), re-checking user, hash and tenant.
+// Only a wrong password on an account unlocked at the read, in an active tenant, is counted. A
+// success creates the session with its first refresh token, stamps last_login_at and writes
+// auth.login_succeeded, all or nothing; a failure commits, then auth.login_failed is written
+// standalone, then `invalid` is returned. (6) After a success commits: sign the access token, then
+// concurrently, best effort, forgive the IP reservation and request the token cleanup.
+// Audit never holds the identifier: its kind (phone/email), the user id when one matched, a reason.
 import { parseLoginIdentifier } from '@spamkt/shared';
 import { eq, sql } from 'drizzle-orm';
-import { tenants, users } from '../../db/schema/index.js';
+import { SESSION_DEVICE_LABEL_MAX, tenants, users } from '../../db/schema/index.js';
 import type { ApiAuthConfig } from '../../platform/config/auth.js';
 import { type Tx, withTenant } from '../../platform/db/index.js';
+import {
+  ANONYMOUS_LOGIN_FAILURES,
+  type AuditContext,
+  type AuditEntryOf,
+} from '../audit/audit-entry.js';
 import type { AuditWriter } from '../audit/audit-writer.js';
-import type { AuditContext } from '../audit/audit-entry.js';
 import {
   clearExpiredLock,
   findLoginCredential,
@@ -42,24 +43,60 @@ import { createSession, type SessionTimes } from './sessions.repository.js';
 import { enqueueTokenCleanup } from './token-cleanup.job.js';
 import { generateRefreshToken, signAccessToken } from './token.service.js';
 
-/** argon2 calls running at once (libuv's default thread pool is 4); the rest wait their turn. */
+/** argon2 calls running at once; the image sets UV_THREADPOOL_SIZE above it (api.Dockerfile). */
 export const ARGON2_CONCURRENCY = 4;
+/** Logins waiting for an argon2 slot; beyond it a login is refused at once (LoginBusyError). */
+export const ARGON2_QUEUE_MAX = 64;
+const SENTINEL_ID = '00000000-0000-0000-0000-000000000000';
+// Never a stored email (users_email_format forbids whitespace): matches no row.
+const SENTINEL_IDENTIFIER = { kind: 'email', email: 'no such user' } as const;
 
-/** A FIFO semaphore: at most `limit` tasks run at once. */
+/** Too many logins wait for argon2: refuse at once (503), no hashing, no database work. */
+export class LoginBusyError extends Error {
+  override readonly name = 'LoginBusyError';
+  override readonly message = 'too many logins are in progress';
+}
+/** The request was aborted (client gone) while it waited for an argon2 slot. */
+export class LoginAbortedError extends Error {
+  override readonly name = 'LoginAbortedError';
+  override readonly message = 'the login was aborted';
+}
+
+/** A FIFO semaphore: at most `limit` holders, at most `maxWaiting` waiters. */
 export class Semaphore {
   #running = 0;
   readonly #waiting: (() => void)[] = [];
-  constructor(private readonly limit: number) {}
-  async run<T>(task: () => Promise<T>): Promise<T> {
-    if (this.#running >= this.limit) await new Promise<void>((go) => this.#waiting.push(go));
-    else this.#running++;
-    try {
-      return await task();
-    } finally {
-      const next = this.#waiting.shift();
-      if (next) next();
-      else this.#running--;
+  constructor(
+    private readonly limit: number,
+    private readonly maxWaiting = Infinity,
+  ) {}
+
+  /** A slot (call the returned release once); LoginBusyError / LoginAbortedError otherwise. */
+  async acquire(signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) throw new LoginAbortedError();
+    if (this.#running < this.limit) this.#running++;
+    else if (this.#waiting.length >= this.maxWaiting) throw new LoginBusyError();
+    else {
+      await new Promise<void>((resolve, reject) => {
+        const go = () => {
+          signal?.removeEventListener('abort', abort);
+          resolve();
+        };
+        const abort = () => {
+          this.#waiting.splice(this.#waiting.indexOf(go), 1);
+          reject(new LoginAbortedError());
+        };
+        this.#waiting.push(go);
+        signal?.addEventListener('abort', abort, { once: true });
+      });
     }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = this.#waiting.shift(); // the slot passes on, or frees
+      return next ? next() : void this.#running--;
+    };
   }
 }
 
@@ -68,17 +105,18 @@ export interface LoginContext extends AuditContext {
   readonly tenantId: string;
   /** Trusted client IP (S1-02). */
   readonly ip: string;
-  /** From the User-Agent ("iPhone · Safari"), 1..80 characters. */
+  /** From the User-Agent ("iPhone · Safari"); trimmed and cut to 80 characters, empty is none. */
   readonly deviceLabel?: string;
+  /** The request's abort signal: a login still waiting for argon2 is dropped when it fires. */
+  readonly signal?: AbortSignal;
 }
 
+/** expiresIn: access-token seconds; refreshToken: for the cookie only (never logged, stored or
+ * audited); refreshExpiresAt: the cookie's expiry, the session's idle expiry. */
 export interface IssuedTokens {
   readonly accessToken: string;
-  /** Seconds the access token lives. */
   readonly expiresIn: number;
-  /** For the refresh cookie only: never logged, stored or audited. */
   readonly refreshToken: string;
-  /** Cookie expiry: the session's idle expiry. */
   readonly refreshExpiresAt: Date;
   readonly sessionId: string;
   readonly userId: string;
@@ -88,14 +126,11 @@ export type LoginOutcome =
   | ({ readonly kind: 'success' } & IssuedTokens)
   /** 401 AUTH_INVALID_CREDENTIALS, whatever the reason. */
   | { readonly kind: 'invalid' }
-  /** 429 AUTH_TOO_MANY_ATTEMPTS with Retry-After. A LoginLimiterError (Redis down) is a 503. */
+  /** 429 AUTH_TOO_MANY_ATTEMPTS with Retry-After. LoginLimiterError and LoginBusyError are 503. */
   | { readonly kind: 'rate_limited'; readonly retryAfterSeconds: number };
 
-type FailReason = 'invalid_credentials' | 'locked' | 'disabled' | 'invited' | 'unknown_user';
-type Failure = {
-  reason: FailReason | 'malformed_identifier' | 'tenant_suspended';
-  userId?: string;
-};
+type Reason = NonNullable<NonNullable<AuditEntryOf<'auth.login_failed'>['after']>['reason']>;
+type Failure = { readonly reason: Reason; readonly userId?: string };
 
 export type BestEffortFailure = 'AUTH_FORGIVE_FAILED' | 'AUTH_CLEANUP_ENQUEUE_FAILED';
 
@@ -107,36 +142,34 @@ export interface LoginDeps {
   readonly onBestEffortFailure?: (code: BestEffortFailure) => void;
 }
 
-const report = (to: LoginDeps['onBestEffortFailure'], code: BestEffortFailure) => {
-  try {
-    to?.(code);
-  } catch {
-    // reporting must not fail the request
-  }
-};
-
-/** Best-effort token cleanup request after a committed login or refresh: never throws. */
+/** Best-effort token cleanup request after a committed login or refresh: never throws (nor may
+ * `onFailure`, which gets a code only). */
 export async function requestTokenCleanup(
   tenantId: string,
   onFailure?: LoginDeps['onBestEffortFailure'],
 ): Promise<void> {
-  try {
-    await enqueueTokenCleanup(tenantId);
-  } catch {
-    report(onFailure, 'AUTH_CLEANUP_ENQUEUE_FAILED');
-  }
+  await enqueueTokenCleanup(tenantId).then(
+    () => undefined,
+    () => onFailure?.('AUTH_CLEANUP_ENQUEUE_FAILED'),
+  );
 }
 
-/** Status of the tenant of the transaction; an absent tenant reads as suspended. */
-const tenantActive = async (tx: Tx, tenantId: string) => {
+/** The stored form of a device label, or undefined (session.device_label is 1..80 characters). */
+export function deviceLabelOf(label: string | undefined): string | undefined {
+  const cut = [...(label ?? '').trim()].slice(0, SESSION_DEVICE_LABEL_MAX).join('').trim();
+  return cut === '' ? undefined : cut;
+}
+
+/** Whether the tenant of the transaction is active (an absent tenant is not). */
+async function tenantActive(tx: Tx, tenantId: string): Promise<boolean> {
   const [row] = await tx
-    .select({ status: tenants.status })
+    .select({ s: tenants.status })
     .from(tenants)
     .where(eq(tenants.id, tenantId));
-  return row?.status === 'active';
-};
+  return row?.s === 'active';
+}
 
-/** Who holds an identifier that has no usable credential: for the audit reason only. */
+/** Who holds an identifier, any status (for the audit reason only; never user_credentials). */
 async function holderOf(tx: Tx, identifier: NonNullable<ReturnType<typeof parseLoginIdentifier>>) {
   const match =
     identifier.kind === 'phone'
@@ -152,7 +185,7 @@ async function holderOf(tx: Tx, identifier: NonNullable<ReturnType<typeof parseL
 }
 
 export class LoginService {
-  readonly #slots = new Semaphore(ARGON2_CONCURRENCY);
+  readonly #slots = new Semaphore(ARGON2_CONCURRENCY, ARGON2_QUEUE_MAX);
   constructor(private readonly deps: LoginDeps) {}
 
   /** One password login attempt on the host's tenant (see the header for the order). */
@@ -160,55 +193,69 @@ export class LoginService {
     ctx: LoginContext,
     body: { readonly identifier: string; readonly password: string },
   ): Promise<LoginOutcome> {
-    const admission = await this.deps.limiter.admit(ctx.tenantId, ctx.ip);
+    const { limiter, passwords, auth, audit } = this.deps;
+    const admission = await limiter.admit(ctx.tenantId, ctx.ip);
     if (!admission.allowed) {
+      if (admission.firstRefusal) await this.#audit(ctx, undefined, { reason: 'rate_limited' });
       return { kind: 'rate_limited', retryAfterSeconds: admission.retryAfterSeconds };
     }
-    const identifier = parseLoginIdentifier(body.identifier);
-    const found = await withTenant(ctx.tenantId, async (tx) => {
-      if (!(await tenantActive(tx, ctx.tenantId)))
-        return { failure: { reason: 'tenant_suspended' } };
-      if (identifier === undefined) return { failure: { reason: 'malformed_identifier' } };
-      const credential = await findLoginCredential(tx, identifier);
-      if (credential !== undefined) return { credential };
-      const holder = await holderOf(tx, identifier);
-      // An active user without a credential row has no password to match: a plain failure.
-      const reason =
-        holder === undefined
-          ? 'unknown_user'
-          : holder.status === 'active'
-            ? 'invalid_credentials'
-            : holder.status;
-      return { failure: { reason, ...(holder ? { userId: holder.id } : {}) } as Failure };
-    });
-    const credential = 'credential' in found ? found.credential : undefined;
-    const usable = credential !== undefined && !isLocked(credential, credential.now);
-    const verified = await this.#slots.run(() =>
-      this.deps.passwords.verify(usable ? credential.passwordHash : undefined, body.password),
-    );
-    if (credential === undefined) {
-      return this.#fail(ctx, identifier?.kind, (found as { failure: Failure }).failure);
+    let release: () => void;
+    try {
+      release = await this.#slots.acquire(ctx.signal);
+    } catch (error) {
+      await limiter.forgive(admission.ticket); // not an attempt: nothing was checked
+      throw error;
     }
+    const identifier = parseLoginIdentifier(body.identifier);
+    let read;
+    let verified: boolean;
+    try {
+      read = await withTenant(ctx.tenantId, async (tx) => ({
+        active: await tenantActive(tx, ctx.tenantId),
+        credential: await findLoginCredential(tx, identifier ?? SENTINEL_IDENTIFIER),
+        holder: await holderOf(tx, identifier ?? SENTINEL_IDENTIFIER),
+      }));
+      const { credential } = read;
+      const lockedAtRead = credential !== undefined && isLocked(credential, credential.now);
+      const target = read.active && !lockedAtRead ? credential?.passwordHash : undefined;
+      verified = await passwords.verify(target, body.password);
+    } finally {
+      release();
+    }
+    const credential = read.active && identifier ? read.credential : undefined;
+    const lockedAtRead = credential !== undefined && isLocked(credential, credential.now);
     const refresh = generateRefreshToken();
+    const deviceLabel = deviceLabelOf(ctx.deviceLabel);
     type Committed = { failure: Failure } | { session: SessionTimes };
     const result = await withTenant(ctx.tenantId, async (tx): Promise<Committed> => {
-      const locked = await lockLoginCredential(tx, credential.userId);
-      if (locked === undefined) return { failure: { reason: 'disabled' as const } };
+      const tenantNow = await tenantActive(tx, ctx.tenantId);
+      const locked = await lockLoginCredential(tx, credential?.userId ?? SENTINEL_ID);
+      if (credential === undefined || locked === undefined) {
+        await saveLockoutState(tx, SENTINEL_ID, RESET_LOCKOUT_STATE); // same shape, changes nothing
+        return { failure: this.#withoutCredential(read, identifier, credential?.userId) };
+      }
       const { state, cleared } = clearExpiredLock(locked, locked.now);
-      if (cleared) await this.#lockoutCleared(tx, ctx, locked.userId, state.lockoutLevel);
-      const ok =
-        verified &&
-        locked.passwordHash === credential.passwordHash &&
-        !isLocked(state, locked.now) &&
-        (await tenantActive(tx, ctx.tenantId));
-      if (!ok) {
-        if (isLocked(state, locked.now)) return { failure: { reason: 'locked' as const } };
+      if (cleared) {
+        const after = { lockoutLevel: state.lockoutLevel };
+        const entry = {
+          actor: { kind: 'system' as const },
+          objectId: locked.userId,
+          after,
+          context: ctx,
+        };
+        await audit.record(tx, { action: 'auth.lockout_cleared', ...entry } as const);
+      }
+      const ok = verified && tenantNow && locked.passwordHash === credential.passwordHash;
+      if (!ok || lockedAtRead || isLocked(state, locked.now)) {
+        const counts = !ok && tenantNow && !lockedAtRead && !isLocked(state, locked.now);
         await saveLockoutState(
           tx,
           locked.userId,
-          nextFailureState(state, locked.now, this.deps.auth.lockout).state,
+          counts ? nextFailureState(state, locked.now, auth.lockout).state : state,
         );
-        return { failure: { reason: 'invalid_credentials' as const } };
+        if (!tenantNow) return { failure: { reason: 'tenant_suspended' } };
+        const reason = counts ? 'invalid_credentials' : 'locked';
+        return { failure: { reason, userId: locked.userId } };
       }
       await saveLockoutState(tx, locked.userId, RESET_LOCKOUT_STATE);
       const session = await createSession(
@@ -216,19 +263,19 @@ export class LoginService {
         {
           userId: locked.userId,
           refreshTokenDigest: refresh.digest,
-          ...(ctx.deviceLabel ? { deviceLabel: ctx.deviceLabel } : {}),
+          ...(deviceLabel ? { deviceLabel } : {}),
           ip: ctx.ip,
         },
         {
-          idleSeconds: this.deps.auth.refreshIdleTtlSeconds,
-          absoluteSeconds: this.deps.auth.refreshAbsoluteTtlSeconds,
+          idleSeconds: auth.refreshIdleTtlSeconds,
+          absoluteSeconds: auth.refreshAbsoluteTtlSeconds,
         },
       );
       await tx
         .update(users)
         .set({ lastLoginAt: sql`now()` })
         .where(eq(users.id, locked.userId));
-      await this.deps.audit.record(tx, {
+      await audit.record(tx, {
         action: 'auth.login_succeeded',
         actor: { kind: 'user', id: locked.userId },
         objectId: locked.userId,
@@ -242,20 +289,25 @@ export class LoginService {
       return { session };
     });
     if ('failure' in result) {
-      return this.#fail(ctx, identifier?.kind, { ...result.failure, userId: credential.userId });
+      await this.#audit(ctx, identifier?.kind, result.failure);
+      return { kind: 'invalid' };
     }
     const { session } = result;
-    const accessToken = await signAccessToken(this.deps.auth, {
+    const accessToken = await signAccessToken(auth, {
       tid: ctx.tenantId,
       sub: session.userId,
       sid: session.sessionId,
     });
-    if (!(await this.deps.limiter.forgive(admission.ticket))) this.#report('AUTH_FORGIVE_FAILED');
-    await requestTokenCleanup(ctx.tenantId, this.deps.onBestEffortFailure);
+    await Promise.allSettled([
+      limiter.forgive(admission.ticket).then((ok) => {
+        if (!ok) this.deps.onBestEffortFailure?.('AUTH_FORGIVE_FAILED');
+      }),
+      requestTokenCleanup(ctx.tenantId, this.deps.onBestEffortFailure),
+    ]);
     return {
       kind: 'success',
       accessToken,
-      expiresIn: this.deps.auth.accessTokenTtlSeconds,
+      expiresIn: auth.accessTokenTtlSeconds,
       refreshToken: refresh.token,
       refreshExpiresAt: session.idleExpiresAt,
       sessionId: session.sessionId,
@@ -263,23 +315,26 @@ export class LoginService {
     };
   }
 
-  async #lockoutCleared(tx: Tx, ctx: AuditContext, userId: string, lockoutLevel: number) {
-    await this.deps.audit.record(tx, {
-      action: 'auth.lockout_cleared',
-      actor: { kind: 'system' },
-      objectId: userId,
-      after: { lockoutLevel },
-      context: ctx,
-    });
+  /** The reason of a failure without a usable credential (the user may have changed meanwhile). */
+  #withoutCredential(
+    read: { active: boolean; holder?: { id: string; status: string } },
+    identifier: unknown,
+    lostUserId: string | undefined,
+  ): Failure {
+    if (!read.active) return { reason: 'tenant_suspended' };
+    if (identifier === undefined) return { reason: 'malformed_identifier' };
+    if (lostUserId) return { reason: 'disabled', userId: lostUserId }; // disabled meanwhile
+    const holder = read.holder;
+    if (holder === undefined) return { reason: 'unknown_user' };
+    // An active user without a credential row has no password to match: a plain failure.
+    const reason = holder.status === 'active' ? 'invalid_credentials' : (holder.status as Reason);
+    return { reason, userId: holder.id };
   }
 
-  /** The standalone failure audit (after the failed transaction settled), then `invalid`. */
-  async #fail(
-    ctx: LoginContext,
-    kind: 'phone' | 'email' | undefined,
-    f: Failure,
-  ): Promise<LoginOutcome> {
-    const anonymous = f.reason === 'unknown_user' || f.reason === 'malformed_identifier';
+  /** The standalone failure audit, after any failed transaction has settled. */
+  async #audit(ctx: LoginContext, kind: 'phone' | 'email' | undefined, f: Failure) {
+    const anonymous = ANONYMOUS_LOGIN_FAILURES.includes(f.reason);
+    const named = f.reason !== 'malformed_identifier' && f.reason !== 'rate_limited';
     await this.deps.audit.recordStandalone(ctx.tenantId, {
       action: 'auth.login_failed',
       actor: { kind: 'anonymous' },
@@ -287,14 +342,9 @@ export class LoginService {
       after: {
         method: 'password',
         reason: f.reason,
-        ...(kind && f.reason !== 'malformed_identifier' ? { identifierKind: kind } : {}),
+        ...(kind && named ? { identifierKind: kind } : {}),
       },
       context: ctx,
     });
-    return { kind: 'invalid' };
-  }
-
-  #report(code: BestEffortFailure): void {
-    report(this.deps.onBestEffortFailure, code);
   }
 }
