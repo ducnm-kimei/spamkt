@@ -209,6 +209,8 @@ export interface SanitizedAuditEntry {
 const MESSAGES = {
   AUDIT_ENTRY_INVALID: 'the audit entry does not match the audit event contract',
   AUDIT_DB_FAILED: 'writing the audit event failed',
+  PLATFORM_AUDIT_CONTEXT:
+    'the platform audit must be written in a tenant-free platform transaction',
 } as const;
 
 /**
@@ -237,7 +239,8 @@ function ipOf(value: unknown): string | null {
 }
 
 /** Keeps each well-formed context field and drops the rest: metadata never fails an audit. */
-function contextOf(raw: unknown): SanitizedAuditEntry['context'] {
+// Also the platform audit's (modules/platform/audit), which stores no device.
+export function contextOf(raw: unknown): SanitizedAuditEntry['context'] {
   const c = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
   const { device, requestId } = c;
   return {
