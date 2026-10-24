@@ -8,6 +8,13 @@
 // stores the tenant id server-side (tenantIdOf) and binds it to the request's logger; an unknown or
 // malformed Host is one 404 TENANT_NOT_FOUND. The id grants no permission and opens no transaction:
 // data access still goes through withTenant (RLS).
+// Host isolation (S1-03i), first, in both deployment modes: the platform routes (/platform and
+// /platform/*, any case: Caddy strips /api, so /api/platform/* arrives as /platform/*) are served on
+// PLATFORM_HOST only, with no tenant lookup; every other route there is refused. Either mismatch,
+// and a path that is not origin-form (absolute-form, `*`), is one 404 NOT_FOUND before any lookup
+// and before SameOriginGuard (guards run after middleware). The platform host is recognized from the
+// raw Host only (normalizeHost: never X-Forwarded-Host, so TRUST_PROXY cannot select it); probes
+// stay exempt on every host.
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   type DynamicModule,
@@ -61,6 +68,17 @@ export class TenantConfigError extends Error {
 export const TENANT_UNAVAILABLE = 'TENANT_UNAVAILABLE';
 const notFound = () => new AppException(404, API_ERROR_CODES.TENANT_NOT_FOUND);
 const PROBE_PATHS = new Set<string>(PROBE_ROUTES);
+/** Internal path prefix of the Super Admin API (public /api/platform, Caddy strips /api). */
+export const PLATFORM_ROUTE_PREFIX = '/platform';
+
+/** The API surface a request path belongs to as Express routes it (fragment and query dropped,
+ * case-insensitive, /platformish is not /platform); undefined unless the path is origin-form. */
+export function surfaceOf(url: string): 'platform' | 'tenant' | undefined {
+  const path = url.split(/[?#]/, 1)[0]!.toLowerCase();
+  if (!path.startsWith('/')) return undefined;
+  const platform = path === PLATFORM_ROUTE_PREFIX || path.startsWith(`${PLATFORM_ROUTE_PREFIX}/`);
+  return platform ? 'platform' : 'tenant';
+}
 
 /** GET/HEAD of a probe in any spelling Express routes there (any case, one trailing slash). */
 function isProbe(req: IncomingMessage & { originalUrl?: string }): boolean {
@@ -186,11 +204,25 @@ export const tenantIdOf = (req: object): string | undefined => resolved.get(req)
 
 @Injectable()
 export class TenantMiddleware implements NestMiddleware {
-  constructor(@Inject(TENANT_RESOLVER) private readonly resolver: TenantResolver) {}
+  constructor(
+    @Inject(TENANT_RESOLVER) private readonly resolver: TenantResolver,
+    @InjectApiConfig() private readonly config: ApiConfig,
+  ) {}
 
-  use(req: IncomingMessage, _res: ServerResponse, next: (error?: unknown) => void): void {
-    if (isProbe(req)) next();
-    else void this.handle(req, next);
+  use(
+    req: IncomingMessage & { originalUrl?: string },
+    _res: ServerResponse,
+    next: (error?: unknown) => void,
+  ): void {
+    if (isProbe(req)) return next();
+    const surface = surfaceOf(req.originalUrl ?? req.url ?? '');
+    const host = normalizeHost(req.headers.host, req.headersDistinct.host ?? []);
+    const onPlatformHost = host !== undefined && host === this.config.platformHost;
+    if (surface === undefined || (surface === 'platform') !== onPlatformHost) {
+      return next(new AppException(404, API_ERROR_CODES.NOT_FOUND));
+    }
+    if (surface === 'platform') return next(); // tenant-free: no lookup, no tenantIdOf
+    void this.handle(req, next);
   }
 
   /** Any throw (synchronous or not) before next() goes to next(error); next() runs exactly once,
