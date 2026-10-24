@@ -89,6 +89,15 @@ describe('RLS safety net: live catalog', () => {
         .map((p) => p.name)
         .sort(),
     ).toEqual(['platform_directory', 'platform_insert', 'platform_update']);
+    // The reviewed exception stays exactly what was reviewed: SELECT only, spa_platform only.
+    expect(tenants?.policies.find((p) => p.name === 'platform_directory')).toEqual({
+      name: 'platform_directory',
+      cmd: 'r',
+      permissive: true,
+      appliesTo: [PLATFORM_ROLE],
+      using: 'true',
+      check: null,
+    });
     // Relay privileges are read for spa_relay explicitly, not for the connected role.
     expect(byId.get('public.outbox_events')?.grants).toContainEqual({
       role: RELAY_ROLE,

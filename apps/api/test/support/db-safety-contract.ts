@@ -220,7 +220,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // only through provision_tenant, S1-16), nor on user_sessions, refresh_tokens (S1-06a), user_credential_tokens or otp_challenges (S1-06b).
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019): SELECT of the id column only, every
-    // tenant (platform_directory, POLICY_EXCEPTIONS), for maintenance scheduling.
+    // tenant (platform_directory, POLICY_EXCEPTIONS), for the Super Admin tenant list.
     'public.tenants': {
       table: ['INSERT'],
       columns: { SELECT: ['id'], UPDATE: ['name', 'status', 'updated_at'] },
@@ -298,8 +298,8 @@ export const POLICY_EXCEPTIONS: Names = {
   'public.outbox_events.relay_mark_published':
     'Outbox relay: sets published_at once, bounded by created_at and now()',
   // S1-06c (migration 0019, CLAUDE.md invariant 1 exception 3, Q-14 (a)): spa_platform lists tenant
-  // ids for the maintenance scheduler; its column grant is SELECT (id) only, so no other column of
-  // any tenant is readable; asserted in test/platform/maintenance-tenant.integration.test.ts.
+  // ids for the Super Admin tenant list (S1-16); its column grant is SELECT (id) only, so no other
+  // column of any tenant is readable; asserted in test/db/platform.test.ts.
   'public.tenants.platform_directory':
     'Tenant directory: spa_platform reads the id of every tenant (column grant id only)',
 };

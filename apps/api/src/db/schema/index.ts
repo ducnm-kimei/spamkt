@@ -45,17 +45,17 @@ const id = () =>
 // Rows of the tenant set by withTenant (set_config('app.tenant_id', <id>, true)). No missing_ok and
 // no NULL fallback: a query without tenant context fails instead of returning nothing. Applies to
 // every role (PUBLIC) by default; with FORCE in the migration, to the owner spa_migrator too.
-// outbox_events narrows it to spa_app and spa_migrator (migration 0006): see relayPolicies.
-const tenantIsolation = (to: 'public' | ('spa_app' | 'spa_migrator')[] = 'public') => {
-  const ownTenant = sql`tenant_id = current_setting('app.tenant_id')::uuid`;
-  return pgPolicy('tenant_isolation', {
+// outbox_events narrows it to spa_app and spa_migrator (migration 0006): see relayPolicies; tenants
+// too (migration 0019): see platformTenantPolicies, which reuse the same predicate.
+const OWN_TENANT = sql`tenant_id = current_setting('app.tenant_id')::uuid`;
+const tenantIsolation = (to: 'public' | ('spa_app' | 'spa_migrator')[] = 'public') =>
+  pgPolicy('tenant_isolation', {
     as: 'permissive',
     for: 'all',
     to,
-    using: ownTenant,
-    withCheck: ownTenant,
+    using: OWN_TENANT,
+    withCheck: OWN_TENANT,
   });
-};
 
 // The one documented exception to withTenant (CLAUDE.md invariant 1, tenant-data skill,
 // architecture §4): spa_relay reads pending outbox events of every tenant and marks them published,
@@ -111,13 +111,17 @@ export const TENANT_STATUSES = ['active', 'suspended'] as const;
 // INSERTs and UPDATEs name, status, updated_at only. Nobody at runtime changes id, tenant_id, slug
 // or created_at. settings is a JSON object, validated by zod at the API boundary (S1-12).
 // Tenant directory (S1-06c, migration 0019; CLAUDE.md invariant 1 exception 3, Q-14 (a)):
-// spa_platform also SELECTs the id column of every tenant (platform_directory, USING true), so the
-// maintenance scheduler can enumerate tenants without a tenant context; no other column. The tenant
+// spa_platform also SELECTs the id column of every tenant (platform_directory, USING true), for the
+// Super Admin tenant list (S1-16, api only); no other column. USING true holds inside
+// withPlatformTenant(A) too: there it still reads every tenant id (ids only, the exception's
+// "cross-tenant SELECT on tenants only"), while its writes reach tenant A only. Restricting the
+// directory to the tenant-free case would also hide tenant A from A's own UPDATE ... WHERE (an
+// UPDATE that reads a column needs a passing SELECT policy), silently matching nothing. The tenant
 // policy applies to spa_app and spa_migrator only (a PUBLIC tenant expression would fail without
 // app.tenant_id even when OR-ed with the directory policy, see relayPolicies); spa_platform's
-// INSERT and UPDATE keep the same tenant predicate through their own policies.
+// INSERT and UPDATE keep the same tenant predicate (OWN_TENANT) through their own policies.
 const platformTenantPolicies = () => {
-  const ownTenant = sql`tenant_id = current_setting('app.tenant_id')::uuid`;
+  const ownTenant = OWN_TENANT;
   return [
     pgPolicy('platform_directory', {
       as: 'permissive',
