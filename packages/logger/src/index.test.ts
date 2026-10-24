@@ -439,6 +439,26 @@ describe('@spamkt/logger', () => {
     }
   });
 
+  it('drops credential and identifier keys and refuses them as spec fields (#194)', () => {
+    const secrets = {
+      ...{
+        password: SECRET,
+        password_hash: '$argon2id$v=19$x',
+        passwordHash: SECRET,
+        token: SECRET,
+      },
+      ...{ accessToken: SECRET, refreshToken: SECRET, phone_e164: '+84901234567', email: 'a@b.vn' },
+    };
+    expect(buildFields(secrets)).toEqual({ droppedFields: 8 });
+    const own = capture();
+    createLogger('info', own).info(LOG.requestCompleted, secrets as LogFields);
+    expect(own.lines.join('')).not.toMatch(/sentinel|argon2|\+84|a@b/);
+    for (const name of [...Object.keys(secrets), 'Password', 'refresh-token', 'PHONE_E164']) {
+      const spec = { service: 'svc', messages: ['m'], fields: { [name]: 'code' } } as const;
+      expect(() => createLogger('info', capture(), spec)).toThrow('invalid field name');
+    }
+  });
+
   it('a service spec cannot name a field after an Object.prototype member', () => {
     const names = ['toString', 'constructor', 'hasOwnProperty', 'valueOf', 'isPrototypeOf'];
     for (const name of names) {
