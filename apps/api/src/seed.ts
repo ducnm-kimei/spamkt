@@ -1,6 +1,8 @@
 // `SEED_ALLOW=dev make seed`, step 1 of 2: DEVELOPMENT ONLY demo tenant "Spa Demo" with two branches
-// (S0-09c). Runs in the Compose `seed` service (tools image, from source) with spa_app's credentials
-// only: tenant, branches and keys go through withTenant (src/dev-seed.ts). Step 2, the
+// (S0-09c). Runs in the Compose `seed` service (tools image, from source) with spa_app's and
+// spa_platform's credentials: the tenant row, when absent, as spa_platform (S1-03f,
+// modules/platform/tenant-bootstrap.ts), then branches and keys through withTenant as spa_app
+// (src/dev-seed.ts); both after the two guards below. Step 2, the
 // demo.spa.localhost row in tenant_domains, is apps/api/db/dev/seed-domains.sql in the `migrate`
 // service (Makefile). Never in the runtime image: tsconfig.build.json excludes this file and dev-seed.
 //
@@ -8,7 +10,7 @@
 //   1. seedRefusal(env), before importing anything that connects or builds key material: NODE_ENV
 //      must be development, SEED_ALLOW=dev (passed by the Makefile from the invocation, never a
 //      default), and the target the dev database `spamkt` on the Compose `postgres` host.
-//   2. On the spa_app connection, before any write: the database must carry the dev-only marker
+//   2. On the spa_app connection, before any write (spa_platform's included): the database must carry the dev-only marker
 //      app.environment = 'development' (DEV_DATABASE_ENVIRONMENT), which only the dev compose sets
 //      (compose.yaml `postgres` command). Test (`spamkt_test`, app.environment = 'test') and any
 //      production database never carry it.

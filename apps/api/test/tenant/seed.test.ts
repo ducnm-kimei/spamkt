@@ -1,5 +1,5 @@
-// S0-09c: step 1 of the development seed (src/seed.ts, src/dev-seed.ts), as spa_app on the
-// test database, once per `make test` (the normal Vitest run; no container here has the migrator
+// S0-09c: step 1 of the development seed (src/seed.ts, src/dev-seed.ts), as spa_platform (the
+// tenant row, S1-03f) and spa_app (the rest) on the test database, once per `make test` (the normal Vitest run; no container here has the migrator
 // password). Step 2 (apps/api/db/dev/seed-domains.sql: the tenant_domains row, then lookup_tenant
 // resolving it) is covered as spa_migrator by apps/api/test/db/seed-domains.test.sql, rolled back.
 //   - Guard 1: seedRefusal(env) refuses every disallowed NODE_ENV / SEED_ALLOW / DB_NAME / DB_HOST
@@ -8,9 +8,10 @@
 //     databaseRefusal(databaseEnvironment()) refuses it; the pure table covers the other values.
 //   - DEMO_FIXTURE (src/seed.ts) is the one source of the demo ids: the mock below uses it and the
 //     literal in seed-domains.sql must equal it.
-//   - Database: idempotent reruns, concurrency, rollback and conflicts. No unbounded growth: the demo
-//     fixture has fixed ids; other fixtures roll back, or are deleted (no key rows, which spa_app
-//     cannot delete) after the test.
+//   - Database: idempotent reruns, concurrency, rollback, recovery of a run stopped between the
+//     platform and the tenant stage, and conflicts. Tenants are never deleted (no runtime role may,
+//     after S1-03g): the demo fixture has fixed ids, other fixtures fresh UUID v7 tenants that stay
+//     behind, hidden by RLS (test/support/tenant-fixture.ts).
 //   - Host resolution of demo.spa.localhost through the real ConfiguredTenantResolver over a stub
 //     directory answering what lookup_tenant answers once step 2 ran (proven in the SQL suite).
 import { execFile } from 'node:child_process';
@@ -30,8 +31,9 @@ import { loadApiConfig } from '../../src/platform/config/config.module.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { ConfigKeyProvider } from '../../src/platform/crypto/key-provider.js';
 import { TenantKeyRepository } from '../../src/platform/crypto/tenant-key.repository.js';
-import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
 import { createSeedTenant, databaseEnvironment } from '../../src/dev-seed.js';
+import { insertTenantIfAbsent } from '../../src/modules/platform/tenant-bootstrap.js';
 import { databaseRefusal, DEMO_FIXTURE, type SeedFixture, seedRefusal } from '../../src/seed.js';
 import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { ConfiguredTenantResolver } from '../../src/platform/tenant/tenant.js';
@@ -139,7 +141,7 @@ describe('seed guard 2: the database marker', () => {
   });
 });
 
-describe('seed step 1 on the database (spa_app)', () => {
+describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
   const config = loadApiConfig({
     NODE_ENV: 'test',
     DB_HOST: process.env.DB_HOST,
@@ -179,26 +181,34 @@ describe('seed step 1 on the database (spa_app)', () => {
     expect(first.indexKeys.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('concurrent runs converge on one tenant and two branches (then deleted)', async () => {
+  it('concurrent runs converge on one tenant, two branches and one key version', async () => {
     const fixture = fresh();
-    // No key rows (spa_app cannot delete them), so the fixture can be removed afterwards.
-    const noKeys = async () => 1;
-    try {
-      const runs = [1, 2, 3].map(() => createSeedTenant(fixture, noKeys));
-      expect(await Promise.all(runs)).toEqual([1, 1, 1]);
-      const state = await snapshot(fixture.tenantId);
-      expect(state.tenants).toHaveLength(1);
-      expect(state.branches.map((b) => b.name)).toEqual(fixture.branches.map((b) => b.name));
-    } finally {
-      await withTenant(fixture.tenantId, async (tx) => {
-        await tx.delete(branches);
-        await tx.delete(tenants);
-      });
-    }
-    expect((await snapshot(fixture.tenantId)).tenants).toEqual([]);
+    const runs = [1, 2, 3].map(() => createSeedTenant(fixture, initialize));
+    expect(await Promise.all(runs)).toEqual([1, 1, 1]);
+    const state = await snapshot(fixture.tenantId);
+    expect(state.tenants.map((t) => t.name)).toEqual([fixture.name]);
+    expect(state.branches.map((b) => b.name)).toEqual(fixture.branches.map((b) => b.name));
+    expect(state.keys.map((k) => k.keyVersion)).toEqual([1]);
+    expect(state.indexKeys).toHaveLength(1);
   });
 
-  it('a failure in the creation transaction rolls back tenant, branches and keys together', async () => {
+  it('the platform stage inserts an absent tenant only, with INSERT alone (no SELECT/UPDATE)', async () => {
+    const id = uuidv7();
+    // Concurrent: the unique key makes the others wait, then do nothing (no error, no second row).
+    await Promise.all(['Spa A', 'Spa A', 'Spa A'].map((name) => insertTenantIfAbsent(id, name)));
+    // An existing row is left as it is: spa_platform cannot read, rename or overwrite it.
+    await insertTenantIfAbsent(id, 'Spa B');
+    expect((await snapshot(id)).tenants.map((t) => t.name)).toEqual(['Spa A']);
+    // Why the helper names no conflict target: inferring one needs SELECT on its columns.
+    const targeted = withPlatformTenant(id, (tx) =>
+      tx.insert(tenants).values({ id, tenantId: id, name: 'Spa B' }).onConflictDoNothing({
+        target: tenants.id,
+      }),
+    );
+    expect(await sqlState(targeted)).toBe('42501');
+  });
+
+  it('a failure in the tenant stage rolls back branches and keys; a rerun completes the tenant', async () => {
     const fixture = fresh();
     const failing = async (tx: Parameters<typeof initialize>[0], id: string) => {
       await initialize(tx, id);
@@ -207,12 +217,27 @@ describe('seed step 1 on the database (spa_app)', () => {
     expect(await failureOf(() => createSeedTenant(fixture, failing))).toMatchObject({
       message: 'injected',
     });
-    expect(await snapshot(fixture.tenantId)).toEqual({
-      tenants: [],
-      branches: [],
-      keys: [],
-      indexKeys: [],
-    });
+    // The platform stage committed on its own pool (staged, not atomic: S1-16).
+    const partial = await snapshot(fixture.tenantId);
+    expect(partial.tenants.map((t) => t.name)).toEqual([fixture.name]);
+    expect(partial).toMatchObject({ branches: [], keys: [], indexKeys: [] });
+    expect(await createSeedTenant(fixture, initialize)).toBe(1);
+    const done = await snapshot(fixture.tenantId);
+    expect(done.tenants).toEqual(partial.tenants);
+    expect(done.branches.map((b) => b.id)).toEqual(fixture.branches.map((b) => b.id).sort());
+    expect(done.keys).toHaveLength(1);
+    expect(done.indexKeys).toHaveLength(1);
+  });
+
+  it('completes a run that stopped after the platform stage (bare tenant row)', async () => {
+    const fixture = fresh();
+    await insertTenantIfAbsent(fixture.tenantId, fixture.name);
+    expect(await snapshot(fixture.tenantId)).toMatchObject({ branches: [], keys: [] });
+    expect(await createSeedTenant(fixture, initialize)).toBe(1);
+    const state = await snapshot(fixture.tenantId);
+    expect(state.tenants).toHaveLength(1);
+    expect(state.branches).toHaveLength(2);
+    expect(state.keys).toHaveLength(1);
   });
 
   it('keeps conflicting fixture rows (SEED_FIXTURE_CONFLICT, nothing renamed or added)', async () => {
@@ -222,12 +247,13 @@ describe('seed step 1 on the database (spa_app)', () => {
     expect(await failureOf(() => createSeedTenant(renamed, initialize))).toMatchObject({
       code: 'SEED_FIXTURE_CONFLICT',
     });
-    // Another tenant whose branch id is the demo's: rolled back, nothing of it remains.
+    // Another tenant whose branch id is the demo's: its tenant stage rolls back (its bare tenant
+    // row from the platform stage stays, as after any partial run), the demo is untouched.
     const thief = { ...fresh(), branches: [DEMO_FIXTURE.branches[0]!] };
     expect(await failureOf(() => createSeedTenant(thief, initialize))).toMatchObject({
       code: 'SEED_FIXTURE_CONFLICT',
     });
-    expect((await snapshot(thief.tenantId)).tenants).toEqual([]);
+    expect(await snapshot(thief.tenantId)).toMatchObject({ branches: [], keys: [], indexKeys: [] });
     expect(await snapshot(DEMO_FIXTURE.tenantId)).toEqual(before);
     const names = await withTenant(DEMO_FIXTURE.tenantId, (tx) =>
       tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, DEMO_FIXTURE.tenantId)),
