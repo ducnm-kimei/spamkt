@@ -8,9 +8,9 @@
 // Host the origin is compared with is a tenant's host, and every registration is bound to that
 // tenant (a handle from another tenant's host is the same 404 as an unknown one).
 //
-// No authentication (S0 has none): the routes take no recipient, tenant, URL or text, only a
-// browser subscription and the opaque handle it got back; the sender delivers one fixed synthetic
-// notification. Authenticated 403/scope tests start in S1 with real push (S3), which gets its own
+// No authentication: @Public() on purpose (S1-07h; development only, the dev page has no login):
+// the routes take no recipient, tenant, URL or text, only a browser subscription and the opaque
+// handle it got back; the sender delivers one fixed synthetic notification. Authenticated 403/scope tests start in S1 with real push (S3), which gets its own
 // permission-filtered contracts and never reuses these handles.
 // Requests must be same-origin and declare Content-Type application/json (the shared policy of
 // platform/security/same-origin.guard.ts, global since S1-02), then parse with the strict
@@ -53,6 +53,7 @@ import { type ApiConfig, routesByHost } from '../../platform/config/config.modul
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { ApiProblemResponse, RETRY_AFTER_HEADER } from '../../platform/openapi/dto.js';
 import { tenantIdOf } from '../../platform/tenant/tenant.js';
+import { Public } from '../auth/auth.decorators.js';
 import { DevPushService } from './dev-push.service.js';
 
 const HANDLE_PATTERN = '^[A-Za-z0-9_-]{43}$';
@@ -140,6 +141,7 @@ export class DevPushRequestGuard implements CanActivate {
 
 @ApiTags('dev-push')
 @Controller('dev/push')
+@Public()
 @UseGuards(DevPushRequestGuard)
 export class DevPushController {
   constructor(@Inject(DevPushService) private readonly push: DevPushService) {}

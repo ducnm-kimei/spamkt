@@ -6,7 +6,8 @@
 //                 READINESS_TIMEOUT_MS; otherwise a 503 problem (code NOT_READY) that names neither
 //                 the dependency nor its error.
 //
-// Neither probe needs a tenant (TenantMiddleware skips both). In NODE_ENV=development only, /readyz
+// Neither probe needs a tenant (TenantMiddleware skips both) nor a login: HealthController is
+// @Public() (AuthGuard, S1-07h), on every host. In NODE_ENV=development only, /readyz
 // also resolves its request's tenant, waiting no longer than the (possibly cached) check, failures
 // ignored, and returns it in X-Debug-Tenant-Id to check Host routing locally (S0-09).
 //
@@ -41,6 +42,7 @@ import { PROBLEM_CONTENT_TYPE, type Problem } from '@spamkt/shared';
 import type { Request, Response } from 'express';
 import { Redis } from 'ioredis';
 import { type ApiConfig, InjectApiConfig, redisOptions } from '../config/config.module.js';
+import { Public } from '../../modules/auth/auth.decorators.js';
 import { ping } from '../db/index.js';
 import { AppException, toProblem } from '../errors/problem.filter.js';
 import { ApiProblemResponse, ProbeStatusDto } from '../openapi/dto.js';
@@ -165,6 +167,7 @@ export class ReadinessService implements OnModuleDestroy {
 
 @ApiTags('health')
 @Controller()
+@Public()
 export class HealthController {
   constructor(
     private readonly readiness: ReadinessService,
