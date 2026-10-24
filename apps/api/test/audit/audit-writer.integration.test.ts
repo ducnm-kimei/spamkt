@@ -18,6 +18,7 @@ import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { Sensitive } from '../../src/platform/crypto/sensitive.js';
 import { closeDatabase, DbAccessError, type Tx, withTenant } from '../../src/platform/db/index.js';
 import { failureOf, spyClientQueries } from '../support/db.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 // record's id generator, so one test can force a duplicate id (a failure inside the statement).
 const ids = vi.hoisted(() => ({ next: undefined as string | undefined }));
@@ -42,14 +43,6 @@ const SENTINELS = [
   'CLINICAL-SENTINEL dị ứng hải sản',
   'MESSAGE-SENTINEL chị ơi lịch hẹn mai',
 ];
-
-async function newTenant(): Promise<string> {
-  const tenantId = realV7();
-  await withTenant(tenantId, async (tx) => {
-    await tx.insert(schema.tenants).values({ id: tenantId, tenantId, name: 'Spa audit writer' });
-  });
-  return tenantId;
-}
 
 const roleUpdated = (objectId = realV7()) => ({
   action: 'role.updated' as const,
@@ -98,8 +91,8 @@ describe('AuditWriter.record (S0-07b)', () => {
   let tenantB: string;
 
   beforeAll(async () => {
-    tenantA = await newTenant();
-    tenantB = await newTenant();
+    tenantA = await createTestTenant();
+    tenantB = await createTestTenant();
   });
 
   afterEach(() => {
@@ -216,7 +209,7 @@ describe('AuditWriter.record (S0-07b)', () => {
     });
 
     it('a failure before record leaves nothing', async () => {
-      const tenant = await newTenant();
+      const tenant = await createTestTenant();
       let branchId = '';
       await failureOf(() =>
         withTenant(tenant, async (tx) => {
@@ -293,7 +286,7 @@ describe('AuditWriter.record (S0-07b)', () => {
     });
 
     it('an invalid entry aborts the caller transaction: catching AuditError cannot commit the business change', async () => {
-      const tenant = await newTenant();
+      const tenant = await createTestTenant();
       const spy = spyClientQueries();
       let branchId = '';
       let caught: unknown;
@@ -343,7 +336,7 @@ describe('AuditWriter.record (S0-07b)', () => {
     });
 
     it('rejects an entry that names a tenant, writing nothing for either tenant', async () => {
-      const tenant = await newTenant();
+      const tenant = await createTestTenant();
       const error = await failureOf(() =>
         withTenant(tenant, (tx) =>
           writer.record(tx, { ...roleUpdated(), tenantId: tenantA } as never),
@@ -357,7 +350,7 @@ describe('AuditWriter.record (S0-07b)', () => {
   describe('sensitive values', () => {
     it('stores Sensitive changes only as the marker, in neither table, error nor process output', async () => {
       const userId = realV7();
-      const tenant = await newTenant();
+      const tenant = await createTestTenant();
       const written: string[] = [];
       for (const stream of [process.stdout, process.stderr]) {
         const original = stream.write.bind(stream);
@@ -413,7 +406,7 @@ describe('AuditWriter.record (S0-07b)', () => {
 
   describe('action catalogue', () => {
     it('stores every action with its own event type, action and object type', async () => {
-      const tenant = await newTenant();
+      const tenant = await createTestTenant();
       const actor = { kind: 'user' as const, id: realV7() };
       const recorded = await withTenant(tenant, async (tx) => {
         const out: { action: string; id: string }[] = [];
@@ -448,7 +441,7 @@ describe('AuditWriter.record (S0-07b)', () => {
 
   describe('recordStandalone (failure-path events)', () => {
     it('commits a failed login although the failed operation rolls back', async () => {
-      const tenant = await newTenant();
+      const tenant = await createTestTenant();
       let branchId = '';
       const failure = new Error('invalid credentials');
       let event: { id: string } | undefined;

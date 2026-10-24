@@ -16,7 +16,6 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { buildFields, createLogger, LOG } from '@spamkt/logger';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import * as schema from '../../src/db/schema/index.js';
 import {
   closeDatabase,
   closeOutboxRelay,
@@ -36,6 +35,7 @@ import {
   spyPoolErrorListener,
   sqlState,
 } from '../support/db.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 interface Fixture {
   tenantId: string;
@@ -45,8 +45,8 @@ interface Fixture {
 /** A fresh tenant with `count` pending events (one transaction, so id order is claim order). */
 async function tenantWithEvents(count: number, tenantId = uuidv7()): Promise<Fixture> {
   const events = Array.from({ length: count }, () => uuidv7());
+  await createTestTenant('Spa relay API', tenantId);
   await withTenant(tenantId, async (tx) => {
-    await tx.insert(schema.tenants).values({ id: tenantId, tenantId, name: 'Spa relay API' });
     for (const [n, id] of events.entries()) {
       await tx.execute(sql`INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
         VALUES (${id}, ${tenantId}, 'tenant.updated', 1, ${JSON.stringify({ n })}::jsonb)`);
