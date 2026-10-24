@@ -4,12 +4,14 @@
 #   /api, /api/*      -> api, with the /api prefix stripped (/api/healthz reaches the API as /healthz)
 #   else     -> web
 # reverse_proxy keeps the original Host header, so the API and web can resolve the tenant from
-# <tenant>.spa.localhost later.
+# <tenant>.spa.localhost later. admin.spa.localhost (PLATFORM_HOST's dev default, S1-03) is listed
+# explicitly although the wildcard matches it: the API serves /api/platform/* (internally
+# /platform/*) on that host only, and no tenant route there.
 {
 	auto_https off
 }
 
-http://spa.localhost, http://*.spa.localhost {
+http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost {
 	@probe path /healthz /readyz
 	handle @probe {
 		reverse_proxy api:3000

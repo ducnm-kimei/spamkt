@@ -259,6 +259,8 @@ describe('bootstrap: main()', () => {
         CRYPTO_MASTER_KEY: SECRET,
         CRYPTO_MASTER_KEY_VERSION: '1',
         REDIS_HOST: 'cache',
+        PLATFORM_HOST: 'admin.spa-co.shop',
+        TENANT_ROOT_DOMAIN: 'spa-co.shop',
       },
       port: 0,
       destination: out,
@@ -353,7 +355,7 @@ describe('entry: src/main.ts', () => {
     // Written synchronously, so the line survives the immediate process.exit(1).
     expect(JSON.parse(stdout)).toMatchObject({ level: 'fatal', msg: 'startup failed' });
     expect(stdout).toContain(
-      '"variables":["DB_HOST","DB_NAME","CRYPTO_MASTER_KEY_VERSION","CRYPTO_MASTER_KEY_FILE","REDIS_HOST"]',
+      '"variables":["DB_HOST","DB_NAME","CRYPTO_MASTER_KEY_VERSION","CRYPTO_MASTER_KEY_FILE","REDIS_HOST","PLATFORM_HOST","TENANT_ROOT_DOMAIN"]',
     );
     expect(stdout).not.toContain(SECRET);
   }, 30_000);
