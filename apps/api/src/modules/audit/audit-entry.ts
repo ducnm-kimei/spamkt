@@ -226,8 +226,9 @@ export class AuditError extends Error {
 }
 
 const ip = z.union([z.ipv4(), z.ipv6()]);
-/** A valid IP, else null. IPv4-mapped IPv6 (dual-stack) becomes IPv4; an IPv6 zone is stripped. */
-function ipOf(value: unknown): string | null {
+/** A valid IP, else null. IPv4-mapped IPv6 (dual-stack) becomes IPv4; an IPv6 zone is stripped.
+ * Also the platform audit's (modules/platform/audit). */
+export function ipOf(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const zoned = /^([0-9a-f:.]+)%[\w.-]{1,64}$/i.exec(value)?.[1];
   const bare = zoned ?? value;
