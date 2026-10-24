@@ -99,6 +99,13 @@
       "when": 1792812164068,
       "tag": "0013_subscriptions",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1792813457642,
+      "tag": "0014_users_credentials",
+      "breakpoints": true
     }
   ]
 }

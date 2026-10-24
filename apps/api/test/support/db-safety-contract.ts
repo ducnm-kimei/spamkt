@@ -75,6 +75,36 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT'],
       columns: { UPDATE: ['used_branches', 'used_users'] },
     },
+    // Staff profiles (S1-05a, migration 0014): profile, status and login metadata only; never id,
+    // tenant_id or created_at; no DELETE (disabled, not removed). No credential column here.
+    'public.users': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'disabled_at',
+          'email',
+          'full_name',
+          'last_login_at',
+          'phone_e164',
+          'status',
+          'updated_at',
+        ],
+      },
+    },
+    // Password hash and lockout state (S1-05a, migration 0014): no key change, no DELETE.
+    'public.user_credentials': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'failed_count',
+          'locked_until',
+          'lockout_level',
+          'password_changed_at',
+          'password_hash',
+          'updated_at',
+        ],
+      },
+    },
     'public.tenant_encryption_keys': {
       table: ['SELECT', 'INSERT'],
       columns: { UPDATE: rewrap('wrapped_dek_enc') },
@@ -116,7 +146,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // Tenant bootstrap only (S1-03b, migration 0008): INSERT under the ordinary tenant policy (no
   // SELECT, so no RETURNING), and the routing directory. Temporary INSERT until provision_tenant
   // (S1-16). UPDATE of name, status (suspension) and updated_at, still under the tenant policy
-  // (S1-04b, migration 0011). Nothing on branches, keys, audit or outbox.
+  // (S1-04b, migration 0011). Nothing on branches, keys, audit or outbox, nor on users or
+  // user_credentials (S1-05a, erd.md §2: tenant users only through provision_tenant, S1-16).
   [PLATFORM_ROLE]: {
     'public.tenants': { table: ['INSERT'], columns: { UPDATE: ['name', 'status', 'updated_at'] } },
     'public.tenant_domains': { table: ['SELECT', 'INSERT', 'DELETE'] },

@@ -27,6 +27,7 @@ import {
   pgPolicy,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
   unique,
@@ -303,6 +304,93 @@ export const subscriptions = pgTable(
       columns: [t.planId],
       foreignColumns: [plans.id],
     }).onDelete('restrict'),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// Staff account lifecycle (S1-05a, erd.md §4): invited (no password yet, activation link, Q-15),
+// active, disabled (locked out, kept for history; disabled_at is set exactly when disabled).
+export const USER_STATUSES = ['invited', 'active', 'disabled'] as const;
+
+// A staff member of one tenant (S1-05a, erd.md §4 and §7 decision 1; CLAUDE.md invariants 1, 7).
+// Users belong to a tenant: no global user, the same person in two brands has two accounts. At
+// least one login identifier (E.164 phone or lower-case email), each unique per tenant only. Staff
+// phone and email are stored in clear for login and display to user.manage holders; never logged.
+// No password column: the hash lives in user_credentials, so staff lists never touch it.
+// Writes by column (migration 0014): spa_app INSERTs, SELECTs and UPDATEs profile, status and login
+// metadata only, never id, tenant_id or created_at; no DELETE (a user is disabled, not removed).
+export const users = pgTable(
+  'users',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    fullName: text('full_name').notNull(),
+    phoneE164: text('phone_e164'),
+    email: text('email'),
+    status: text('status', { enum: USER_STATUSES }).notNull().default('invited'),
+    lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+    disabledAt: timestamp('disabled_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    check('users_full_name_not_blank', sql`btrim(${t.fullName}) <> ''`),
+    check('users_identifier_present', sql`${t.phoneE164} IS NOT NULL OR ${t.email} IS NOT NULL`),
+    check('users_phone_e164_format', sql`${t.phoneE164} ~ ${sql.raw(`'${E164_PHONE}'`)}`),
+    check(
+      'users_email_format',
+      sql`${t.email} = lower(${t.email}) AND char_length(${t.email}) <= 254 AND ${t.email} ~ '^[^@[:space:]]+@[^@[:space:]]+$'`,
+    ),
+    check(
+      'users_status',
+      sql`${t.status} IN (${sql.raw(USER_STATUSES.map((v) => `'${v}'`).join(', '))})`,
+    ),
+    check(
+      'users_disabled_at_matches_status',
+      sql`(${t.status} = 'disabled') = (${t.disabledAt} IS NOT NULL)`,
+    ),
+    unique('users_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('users_tenant_id_phone_e164_key').on(t.tenantId, t.phoneE164),
+    unique('users_tenant_id_email_key').on(t.tenantId, t.email),
+    foreignKey({
+      name: 'users_tenant_fk',
+      columns: [t.tenantId, t.tenantId],
+      foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// A user's password credential (S1-05a, erd.md §4; CLAUDE.md invariant 7): one row per user, kept
+// apart from users so that staff lists and profiles never select or join the hash. An invited user
+// has no row until activation (Q-15); a row always holds an argon2id PHC hash. Lockout state for
+// failed logins (S1-07): failed_count, locked_until, lockout_level (the lock doubles per level).
+// TOTP columns (Q-05) come later with the _enc suffix. Never log any column of this table.
+// Writes by column (migration 0014): spa_app INSERTs and SELECTs, UPDATEs the hash and the lockout
+// state only (never tenant_id, user_id or created_at); no DELETE.
+export const userCredentials = pgTable(
+  'user_credentials',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    passwordHash: text('password_hash').notNull(),
+    passwordChangedAt: timestamp('password_changed_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    failedCount: integer('failed_count').notNull().default(0),
+    lockedUntil: timestamp('locked_until', { withTimezone: true }),
+    lockoutLevel: smallint('lockout_level').notNull().default(0),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'user_credentials_pkey', columns: [t.tenantId, t.userId] }),
+    check('user_credentials_password_hash_argon2id', sql`${t.passwordHash} LIKE '$argon2id$%'`),
+    check('user_credentials_failed_count_nonnegative', sql`${t.failedCount} >= 0`),
+    check('user_credentials_lockout_level_nonnegative', sql`${t.lockoutLevel} >= 0`),
+    foreignKey({
+      name: 'user_credentials_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
     tenantIsolation(),
   ],
 ).enableRLS();
