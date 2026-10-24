@@ -40,17 +40,6 @@ export const API_ERROR_CODES = {
   /** Also the API shutting down (database pool closed). */
   SERVICE_UNAVAILABLE: 'SERVICE_UNAVAILABLE',
   GATEWAY_TIMEOUT: 'GATEWAY_TIMEOUT',
-  /** 401 login: wrong password, unknown identifier, other tenant, invited, disabled, locked or
-   * suspended, all alike (issue #194): never says which. */
-  AUTH_INVALID_CREDENTIALS: 'AUTH_INVALID_CREDENTIALS',
-  /** 429 login: too many failed attempts from this address; Retry-After gives the wait. */
-  AUTH_TOO_MANY_ATTEMPTS: 'AUTH_TOO_MANY_ATTEMPTS',
-  /** 401: no, invalid or revoked access token, or one of another tenant. */
-  AUTH_UNAUTHENTICATED: 'AUTH_UNAUTHENTICATED',
-  /** 401: the access token expired; the client refreshes and retries once. */
-  AUTH_TOKEN_EXPIRED: 'AUTH_TOKEN_EXPIRED',
-  /** 401 refresh: missing, unknown, expired, reused or revoked refresh token; log in again. */
-  AUTH_REFRESH_INVALID: 'AUTH_REFRESH_INVALID',
 } as const satisfies Record<string, ErrorCode>;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[keyof typeof API_ERROR_CODES];

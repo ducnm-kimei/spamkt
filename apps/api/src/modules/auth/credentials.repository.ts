@@ -15,8 +15,10 @@
 // returns undefined if the user is no longer active; the caller then compares the hash it verified
 // with the locked one (changed meanwhile: treat as a failure) and writes the counters with
 // saveLockoutState. Concurrent attempts on one account serialise on that lock: no lost increment.
-// Lockout arithmetic is pure (nextFailureState, clearExpiredLock), on the S1-07a settings.
-import { and, eq } from 'drizzle-orm';
+// Lockout arithmetic is pure (nextFailureState, clearExpiredLock), on the S1-07a settings, and is
+// fed the DATABASE clock: both reads return `now` (the transaction's now()), so every API instance
+// judges and sets locks on one clock, whatever its own skew.
+import { and, eq, sql } from 'drizzle-orm';
 import type { LoginIdentifier } from '@spamkt/shared';
 import { userCredentials, users } from '../../db/schema/index.js';
 import { type ApiAuthConfig, lockoutSeconds } from '../../platform/config/auth.js';
@@ -34,6 +36,8 @@ export interface LoginCredential extends LockoutState {
   readonly userId: string;
   /** argon2id PHC string: for PasswordService.verify only. */
   readonly passwordHash: string;
+  /** The database's now() for this transaction: the only clock for isLocked / nextFailureState. */
+  readonly now: Date;
 }
 
 const credentialColumns = {
@@ -42,6 +46,7 @@ const credentialColumns = {
   failedCount: userCredentials.failedCount,
   lockedUntil: userCredentials.lockedUntil,
   lockoutLevel: userCredentials.lockoutLevel,
+  now: sql<Date>`now()`.mapWith(userCredentials.lockedUntil),
 };
 
 const identifierMatch = (identifier: LoginIdentifier) =>

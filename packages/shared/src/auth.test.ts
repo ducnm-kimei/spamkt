@@ -2,8 +2,12 @@
 // the password-creation policy.
 import { describe, expect, it } from 'vitest';
 import {
-  API_ERROR_CODES,
+  AUTH_ERROR_CODES,
   accessTokenResponseSchema,
+  ERROR_CODE_PATTERN,
+  isAcceptablePassword,
+  isWellFormedText,
+  utf8ByteLength,
   E164_PHONE_PATTERN,
   loginRequestSchema,
   normalizeEmail,
@@ -54,6 +58,10 @@ describe('normalizePhone', () => {
 describe('normalizeEmail and parseLoginIdentifier', () => {
   it('trims and lower-cases emails, refusing malformed or over-long ones', () => {
     expect(normalizeEmail('  Owner@Spa.VN ')).toBe('owner@spa.vn');
+    expect(normalizeEmail('ｏｗｎｅｒ＠ｓｐａ．ｖｎ')).toBe('owner@spa.vn'); // full-width (NFKC)
+    // 254 code points is the limit (char_length), even when they take two UTF-16 units each.
+    expect(normalizeEmail(`${'😀'.repeat(247)}@spa.vn`)).toBe(`${'😀'.repeat(247)}@spa.vn`);
+    expect(normalizeEmail(`${'😀'.repeat(248)}@spa.vn`)).toBeUndefined();
     for (const bad of [
       'owner',
       'a@b@c',
@@ -67,6 +75,7 @@ describe('normalizeEmail and parseLoginIdentifier', () => {
 
   it('reads an @ as an email and anything else as a phone', () => {
     expect(parseLoginIdentifier('Owner@Spa.vn')).toEqual({ kind: 'email', email: 'owner@spa.vn' });
+    expect(parseLoginIdentifier('owner＠spa.vn')).toEqual({ kind: 'email', email: 'owner@spa.vn' });
     expect(parseLoginIdentifier('0912 345 678')).toEqual({
       kind: 'phone',
       phoneE164: '+84912345678',
@@ -132,13 +141,59 @@ describe('passwordPolicyIssues', () => {
 });
 
 describe('auth error codes', () => {
-  it('are stable, upper snake case catalogue entries', () => {
-    expect(API_ERROR_CODES).toMatchObject({
+  it('are stable, upper snake case codes', () => {
+    for (const code of Object.values(AUTH_ERROR_CODES)) expect(code).toMatch(ERROR_CODE_PATTERN);
+    expect(AUTH_ERROR_CODES).toEqual({
       AUTH_INVALID_CREDENTIALS: 'AUTH_INVALID_CREDENTIALS',
       AUTH_TOO_MANY_ATTEMPTS: 'AUTH_TOO_MANY_ATTEMPTS',
       AUTH_UNAUTHENTICATED: 'AUTH_UNAUTHENTICATED',
       AUTH_TOKEN_EXPIRED: 'AUTH_TOKEN_EXPIRED',
       AUTH_REFRESH_INVALID: 'AUTH_REFRESH_INVALID',
     });
+  });
+});
+
+describe('text helpers (no ES2024 String.prototype.isWellFormed)', () => {
+  it('detect lone surrogates the way isWellFormed does', () => {
+    const samples = [
+      '',
+      'abc',
+      'Mật khẩu',
+      '😀',
+      'a😀b',
+      '\uD83D',
+      '\uDE00',
+      'a\uD83Db',
+      '\uDE00\uD83D',
+      '😀\uD83D',
+    ];
+    for (const text of samples)
+      expect(isWellFormedText(text), JSON.stringify(text)).toBe(text.isWellFormed());
+  });
+
+  it('count UTF-8 bytes like an encoder', () => {
+    for (const text of ['', 'abc', 'đ', 'Mật khẩu', '😀', '€'.repeat(5)])
+      expect(utf8ByteLength(text)).toBe(new TextEncoder().encode(text).length);
+  });
+
+  it('isAcceptablePassword is the login schema and PasswordService limit', () => {
+    expect(isAcceptablePassword('x')).toBe(true);
+    expect(isAcceptablePassword('đ'.repeat(PASSWORD_MAX_BYTES / 2))).toBe(true);
+    for (const bad of ['', 'đ'.repeat(PASSWORD_MAX_BYTES / 2) + 'x', 'a\uD83D', 42, undefined])
+      expect(isAcceptablePassword(bad)).toBe(false);
+  });
+});
+
+describe('loginRequestSchema trimming', () => {
+  it('trims the identifier before bounding it, in code points', () => {
+    const email = `${'a'.repeat(247)}@spa.vn`; // 254
+    expect(loginRequestSchema.parse({ identifier: ` ${email} `, password: 'x' }).identifier).toBe(
+      email,
+    );
+    expect(
+      loginRequestSchema.safeParse({ identifier: `${'😀'.repeat(247)}@spa.vn`, password: 'x' })
+        .success,
+    ).toBe(true);
+    expect(loginRequestSchema.safeParse({ identifier: '   ', password: 'x' }).success).toBe(false);
   });
 });

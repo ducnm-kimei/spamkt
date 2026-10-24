@@ -1,11 +1,11 @@
 // Login credential access (S1-07c; issue #194): lookup by normalised identifier among ACTIVE users
 // of the transaction's tenant only, the users -> user_credentials lock order, lockout writes and
-// arithmetic, and the fence keeping every other source file away from user_credentials.
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+// arithmetic on the database clock, and the ESLint rule keeping every other source file away from
+// user_credentials.
 import { fileURLToPath } from 'node:url';
 import { E164_PHONE_PATTERN, type LoginIdentifier, parseLoginIdentifier } from '@spamkt/shared';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
+import { ESLint } from 'eslint';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
 import { E164_PHONE, userCredentials, users } from '../../src/db/schema/index.js';
@@ -78,8 +78,19 @@ describe('findLoginCredential', () => {
         failedCount: 0,
         lockedUntil: null,
         lockoutLevel: 0,
+        now: expect.any(Date) as Date,
       });
     }
+  });
+
+  it("reports the transaction's database clock as now", async () => {
+    const { tenantId } = await staffedTenant('Spa clock');
+    const [found, dbNow] = await withTenant(tenantId, async (tx) => {
+      const row = await findLoginCredential(tx, id('lan@spa.vn'));
+      const { rows } = await tx.execute<{ now: Date }>(sql`SELECT now() AS now`);
+      return [row, new Date(rows[0]!.now)] as const;
+    });
+    expect(found?.now).toEqual(dbNow);
   });
 
   it('finds nothing for unknown, invited, disabled, credential-less or other-tenant identifiers', async () => {
@@ -89,18 +100,34 @@ describe('findLoginCredential', () => {
         await withTenant(a.tenantId, (tx) => findLoginCredential(tx, id(text))),
         text,
       ).toBeUndefined();
-    // B's active user has the same phone: B's host finds B's row only, A's never sees it.
-    const inB = await withTenant(b.tenantId, (tx) => findLoginCredential(tx, id('0912345678')));
-    expect(inB?.userId).toBe(b.ids.active);
-    await withTenant(b.tenantId, (tx) =>
-      tx
-        .update(users)
-        .set({ status: 'disabled', disabledAt: new Date() })
-        .where(eq(users.id, b.ids.active)),
-    );
+    // An identifier that exists only in B: A neither finds nor locks it (RLS on both tables).
+    const onlyB = uuidv7();
+    await withTenant(b.tenantId, async (tx) => {
+      await tx.insert(users).values({
+        ...{ id: onlyB, tenantId: b.tenantId, fullName: 'Đào', status: 'active' },
+        ...{ phoneE164: '+84933333333', email: 'onlyb@spa.vn' },
+      });
+      await tx
+        .insert(userCredentials)
+        .values({ tenantId: b.tenantId, userId: onlyB, passwordHash: HASH });
+    });
+    for (const text of ['0933 333 333', 'onlyb@spa.vn']) {
+      expect(await withTenant(b.tenantId, (tx) => findLoginCredential(tx, id(text)))).toMatchObject(
+        { userId: onlyB },
+      );
+      expect(
+        await withTenant(a.tenantId, (tx) => findLoginCredential(tx, id(text))),
+      ).toBeUndefined();
+    }
+    expect(await withTenant(a.tenantId, (tx) => lockLoginCredential(tx, onlyB))).toBeUndefined();
     expect(
-      (await withTenant(a.tenantId, (tx) => findLoginCredential(tx, id('0912345678'))))?.userId,
-    ).toBe(a.ids.active);
+      await withTenant(a.tenantId, (tx) => lockLoginCredential(tx, b.ids.active)),
+    ).toBeUndefined();
+    // Both have the same phone: each tenant resolves it to its own user.
+    for (const t of [a, b])
+      expect(
+        (await withTenant(t.tenantId, (tx) => findLoginCredential(tx, id('0912345678'))))?.userId,
+      ).toBe(t.ids.active);
   });
 });
 
@@ -125,7 +152,7 @@ describe('lockLoginCredential and saveLockoutState', () => {
       withTenant(tenantId, async (tx) => {
         const row = await lockLoginCredential(tx, ids.active);
         await new Promise((resolve) => setTimeout(resolve, 20)); // hold the lock a little
-        const next = nextFailureState(row!, new Date(), { ...LOCKOUT, failureThreshold: 100 });
+        const next = nextFailureState(row!, row!.now, { ...LOCKOUT, failureThreshold: 100 });
         expect(await saveLockoutState(tx, ids.active, next.state)).toBe(true);
       });
     await Promise.all(Array.from({ length: 4 }, attempt));
@@ -204,31 +231,44 @@ describe('fences', () => {
     expect(E164_PHONE_PATTERN.source).toBe(E164_PHONE);
   });
 
-  it('only the credentials repository (and the schema) touch user_credentials in source code', () => {
-    const root = fileURLToPath(new URL('../../../../', import.meta.url));
-    const allowed = new Set([
-      'apps/api/src/db/schema/index.ts',
+  // The ESLint rule (eslint.config.mjs, credentials/no-credential-access) run by make lint.
+  const eslint = new ESLint({ cwd: fileURLToPath(new URL('../../../../', import.meta.url)) });
+  const violations = async (code: string, filePath: string) => {
+    const [result] = await eslint.lintText(code, { filePath });
+    expect(result!.messages.filter((m) => m.fatal)).toEqual([]);
+    return result!.messages.filter((m) => m.ruleId === 'credentials/no-credential-access').length;
+  };
+  const SCHEMA = "'../../db/schema/index.js'";
+  const accesses = {
+    import: `import { userCredentials } from ${SCHEMA};\nexport const t = userCredentials;\n`,
+    alias: `import { userCredentials as c } from ${SCHEMA};\nexport const t = c;\n`,
+    namespace: `import * as schema from ${SCHEMA};\nexport const t = schema.userCredentials;\n`,
+    computed: `import * as schema from ${SCHEMA};\nexport const t = schema['userCredentials'];\n`,
+    'relational query': 'export const q = (tx: any) => tx.query.userCredentials.findMany();\n',
+    'raw SQL': "export const q = 'SELECT password_hash FROM user_credentials';\n",
+    'sql template': 'export const q = (sql: any) => sql`SELECT * FROM user_credentials`;\n',
+    're-export': `export { userCredentials } from ${SCHEMA};\n`,
+  };
+
+  it('ESLint refuses every form of access to user_credentials outside its repository', async () => {
+    for (const file of [
+      'apps/api/src/modules/users/users.repository.ts',
+      'apps/api/src/modules/auth/login.service.ts',
+      'apps/web/lib/x.ts',
+      'packages/shared/src/x.ts',
+    ])
+      for (const [form, code] of Object.entries(accesses))
+        expect(await violations(code, file), `${form} in ${file}`).toBeGreaterThan(0);
+  });
+
+  it('ESLint allows the repository, the schema, tests and comments', async () => {
+    const allowed = [
       'apps/api/src/modules/auth/credentials.repository.ts',
-    ]);
-    const offenders: string[] = [];
-    const walk = (dir: string): void => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const path = join(dir, entry.name);
-        if (entry.isDirectory()) {
-          if (!['node_modules', 'dist', '.next', 'test'].includes(entry.name)) walk(path);
-        } else if (/\.(ts|tsx|mts|js|mjs)$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
-          const rel = relative(root, path);
-          // Comments may name the table; code may not (the Drizzle table or raw SQL).
-          const code = readFileSync(path, 'utf8')
-            .replace(/\/\*[\s\S]*?\*\//g, '')
-            .replace(/(^|[^:])\/\/.*$/gm, '$1');
-          if (/userCredentials|user_credentials/.test(code) && !allowed.has(rel))
-            offenders.push(rel);
-        }
-      }
-    };
-    for (const dir of ['apps/api/src', 'apps/web', 'apps/zalo-gateway/src', 'packages'])
-      walk(join(root, dir));
-    expect(offenders).toEqual([]);
+      'apps/api/test/isolation/users-credentials.test.ts',
+    ];
+    for (const file of allowed)
+      for (const code of Object.values(accesses)) expect(await violations(code, file)).toBe(0);
+    const comment = '// reads user_credentials? no: userCredentials stays in its repository\n';
+    expect(await violations(`${comment}export const x = 1;\n`, 'apps/api/src/main.ts')).toBe(0);
   });
 });
