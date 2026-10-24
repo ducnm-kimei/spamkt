@@ -87,7 +87,9 @@ describe('seedSystemRoles: first run', () => {
   it('two tenants each get their own five roles, invisible to each other', async () => {
     const [a, b] = [await createTestTenant('Spa A'), await createTestTenant('Spa B')];
     const [idsA, idsB] = [await seed(a), await seed(b)];
-    expect(Object.values(idsA)).not.toEqual(expect.arrayContaining(Object.values(idsB)));
+    // Disjoint id sets: no role of A is a role of B.
+    const shared = Object.values(idsA).filter((id) => Object.values(idsB).includes(id));
+    expect(shared).toEqual([]);
     for (const [tenantId, ids] of [
       [a, idsA],
       [b, idsB],
@@ -103,6 +105,31 @@ describe('seedSystemRoles: first run', () => {
     const error = await failureOf(() => seed(missing));
     expect(error).toBeInstanceOf(SeedSystemRolesError);
     expect(error).toMatchObject({ code: 'SYSTEM_ROLES_TENANT_MISSING' });
+  });
+
+  it('fails with SYSTEM_ROLES_CONTEXT_MISMATCH for another tenant or a non-UUID; nothing written', async () => {
+    const [a, b] = [await createTestTenant('Spa A'), await createTestTenant('Spa B')];
+    for (const other of [b, 'not-a-uuid']) {
+      const error = await failureOf(() => withTenant(a, (tx) => seedSystemRoles(tx, other)));
+      expect(error).toMatchObject({ code: 'SYSTEM_ROLES_CONTEXT_MISMATCH' });
+    }
+    expect(await stored(a)).toEqual({ roles: [], grants: [] });
+    expect(await stored(b)).toEqual({ roles: [], grants: [] });
+  });
+
+  it('a custom role holding a template name is SYSTEM_ROLES_CONFLICT; nothing inserted', async () => {
+    const tenantId = await createTestTenant();
+    await withTenant(tenantId, (tx) => tx.insert(roles).values({ tenantId, name: 'QUẢN LÝ' }));
+    const before = await stored(tenantId);
+    const error = await failureOf(() => seed(tenantId));
+    expect(error).toBeInstanceOf(SeedSystemRolesError);
+    expect(error).toMatchObject({ code: 'SYSTEM_ROLES_CONFLICT', sqlState: '23505' });
+    // Fixed message only: no SQL, parameters, names or driver error.
+    expect((error as Error).message).toBe(
+      'an existing role conflicts with a system role name; nothing inserted',
+    );
+    expect((error as Error).cause).toBeUndefined();
+    expect(await stored(tenantId)).toEqual(before);
   });
 });
 
@@ -144,6 +171,11 @@ describe('seedSystemRoles: reruns', () => {
     [
       'a missing system role',
       (ids: Record<string, string>) => sql`DELETE FROM roles WHERE id = ${ids.doctor}`,
+    ],
+    [
+      'a renamed system role',
+      (ids: Record<string, string>) =>
+        sql`UPDATE roles SET name = 'Trưởng ca' WHERE id = ${ids.manager}`,
     ],
   ])('refuses drift (%s) with SYSTEM_ROLES_DRIFT and changes nothing', async (_what, drift) => {
     const tenantId = await createTestTenant();
