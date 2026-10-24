@@ -305,6 +305,30 @@ describe('migrations 0000-0003: tenant tables', () => {
           col: `refresh_tokens.${c}`,
           privileges: 'UPDATE',
         })),
+        // Credential links and OTP challenges (S1-06b, 0018): INSERT without consumed_at,
+        // created_at, updated_at; UPDATE of the consumed marker (and OTP resend / count) only.
+        ...insert('user_credential_tokens', [
+          'created_by',
+          'expires_at',
+          'id',
+          'purpose',
+          'tenant_id',
+          'token_hash',
+          'user_id',
+        ]),
+        ...['consumed_at', 'updated_at'].map((c) => ({
+          col: `user_credential_tokens.${c}`,
+          privileges: 'UPDATE',
+        })),
+        ...insert('otp_challenges', ['channel', 'id', 'session_draft_id', 'tenant_id', 'user_id']),
+        ...['attempts', 'code_hash', 'expires_at', 'resend_count'].map((c) => ({
+          col: `otp_challenges.${c}`,
+          privileges: 'INSERT,UPDATE',
+        })),
+        ...['consumed_at', 'updated_at'].map((c) => ({
+          col: `otp_challenges.${c}`,
+          privileges: 'UPDATE',
+        })),
         // Role name / version and grant scope (S1-05b, 0015): never keys or provenance.
         ...['name', 'updated_at', 'version'].map((c) => ({
           col: `roles.${c}`,

@@ -137,6 +137,43 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT', 'DELETE'],
       columns: { UPDATE: ['updated_at', 'used_at'] },
     },
+    // One-time credential links (S1-06b, migration 0018): INSERT without consumed_at, created_at
+    // or updated_at (born live, lifetime CHECK from the real creation time); consume only (kept
+    // once, trigger); DELETE of expired or consumed rows only (trigger).
+    'public.user_credential_tokens': {
+      table: ['SELECT', 'DELETE'],
+      columns: {
+        INSERT: ['created_by', 'expires_at', 'id', 'purpose', 'tenant_id', 'token_hash', 'user_id'],
+        UPDATE: ['consumed_at', 'updated_at'],
+      },
+    },
+    // Dormant OTP challenges (S1-06b, migration 0018, Q-05 (d)): INSERT without consumed_at,
+    // created_at or updated_at; resend, count, consume; never the user, the draft binding or the
+    // channel. Counters and expiry never go down (trigger).
+    'public.otp_challenges': {
+      table: ['SELECT', 'DELETE'],
+      columns: {
+        INSERT: [
+          'attempts',
+          'channel',
+          'code_hash',
+          'expires_at',
+          'id',
+          'resend_count',
+          'session_draft_id',
+          'tenant_id',
+          'user_id',
+        ],
+        UPDATE: [
+          'attempts',
+          'code_hash',
+          'consumed_at',
+          'expires_at',
+          'resend_count',
+          'updated_at',
+        ],
+      },
+    },
     'public.tenant_encryption_keys': {
       table: ['SELECT', 'INSERT'],
       columns: { UPDATE: rewrap('wrapped_dek_enc') },
@@ -180,7 +217,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // (S1-16). UPDATE of name, status (suspension) and updated_at, still under the tenant policy
   // (S1-04b, migration 0011). Nothing on branches, keys, audit or outbox, nor on users,
   // user_credentials, roles, role_permissions or user_branch_roles (S1-05a-c, erd.md §2: written at tenant creation
-  // only through provision_tenant, S1-16), nor on user_sessions or refresh_tokens (S1-06a).
+  // only through provision_tenant, S1-16), nor on user_sessions, refresh_tokens (S1-06a), user_credential_tokens or otp_challenges (S1-06b).
   [PLATFORM_ROLE]: {
     'public.tenants': { table: ['INSERT'], columns: { UPDATE: ['name', 'status', 'updated_at'] } },
     'public.tenant_domains': { table: ['SELECT', 'INSERT', 'DELETE'] },
