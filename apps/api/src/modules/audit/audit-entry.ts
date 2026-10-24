@@ -83,7 +83,8 @@ export const AUDIT_ACTIONS = Object.freeze({
     sessionId: uuid,
   }),
   // Standalone only (AuditWriter.recordStandalone): objectId is the matched user's id, if any.
-  // `malformed_identifier`: neither a phone nor an email; `invited`: no password set yet.
+  // `malformed_identifier`: neither a phone nor an email; `invited`: no password set yet;
+  // `tenant_suspended`: the host's tenant is suspended (no user is looked up).
   'auth.login_failed': define('user', [anonymousActor], OPTIONAL, {
     method: z.enum(['password']),
     identifierKind: z.enum(['phone', 'email']),
@@ -95,6 +96,7 @@ export const AUDIT_ACTIONS = Object.freeze({
       'unknown_user',
       'malformed_identifier',
       'otp_failed',
+      'tenant_suspended',
     ]),
   }),
   // objectId: the session the user closed (its auth.session_revoked, reason self, goes with it).
@@ -264,7 +266,11 @@ const SESSION_REVOKER: Readonly<
 };
 /** No user is known for these failed logins: no user id (and no identifier kind for a malformed
  * one, which is neither a phone nor an email). */
-const ANONYMOUS_REASONS = new Set<unknown>(['unknown_user', 'malformed_identifier']);
+const ANONYMOUS_REASONS = new Set<unknown>([
+  'unknown_user',
+  'malformed_identifier',
+  'tenant_suspended',
+]);
 
 /** Cross-field rules a per-field schema cannot state. */
 function contradicts(d: {
