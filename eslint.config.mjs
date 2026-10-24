@@ -160,8 +160,8 @@ const noTestDoubles = {
 };
 
 // CLAUDE.md invariant 1 exception 3 (S1-03): withPlatform / withPlatformTenant (spa_platform) only in
-// apps/api/src/modules/platform, the dev seed entry and tests. Everywhere else a reference to the
-// public index that can reach them is refused: the names (aliases included), a namespace import,
+// apps/api/src/modules/platform (the dev seed goes through its tenant-bootstrap.ts) and tests.
+// Everywhere else a reference to the public index that can reach them is refused: the names (aliases included), a namespace import,
 // and forms that hand over the whole module (import(), require(), import x = require()). A
 // re-export of them (or `export *`) is refused everywhere, so no module can widen the fence.
 const PLATFORM_HELPERS = new Set(['withPlatform', 'withPlatformTenant']);
@@ -199,7 +199,7 @@ const dbPrivateModules = {
         'Import apps/api/src/platform/db only through its index.js (withTenant); its other modules are private.',
       testSupport: 'apps/api/test/support is for test files only.',
       platform:
-        'withPlatform / withPlatformTenant (spa_platform) are only for apps/api/src/modules/platform, the dev seed and tests, and are never re-exported.',
+        'withPlatform / withPlatformTenant (spa_platform) are only for apps/api/src/modules/platform and tests, and are never re-exported.',
     },
   },
   create(context) {
@@ -313,7 +313,7 @@ export default defineConfig(
     rules: { 'spamkt/db-private-modules': ['error', { allowTestSupport: false }] },
   },
   {
-    files: ['apps/api/src/modules/platform/**', 'apps/api/src/seed.ts'],
+    files: ['apps/api/src/modules/platform/**'],
     rules: { 'spamkt/db-private-modules': ['error', { allowPlatform: true }] },
   },
   {

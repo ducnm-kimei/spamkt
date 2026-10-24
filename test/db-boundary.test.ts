@@ -215,7 +215,8 @@ describe('platform/db private modules and test support', () => {
 });
 
 // S1-03c, CLAUDE.md invariant 1 exception 3: withPlatform / withPlatformTenant (spa_platform) only in
-// apps/api/src/modules/platform, the dev seed entry and tests; never re-exported.
+// apps/api/src/modules/platform and tests (the dev seed goes through modules/platform); never
+// re-exported.
 const platformUses: Record<string, (db: string) => string> = {
   'named import': (db) =>
     `import { withPlatform } from '${db}';\nexport const w = () => withPlatform(async () => 1);\n`,
@@ -240,11 +241,11 @@ describe('platform helpers fence', () => {
     ['apps/api/src/modules/chat/chat.service.ts', '../../platform/db/index.js'],
     ['apps/api/src/platform/queue/worker.ts', '../db'],
     ['apps/api/src/dev-seed.ts', './platform/db/index.js'],
+    ['apps/api/src/seed.ts', './platform/db/index.js'],
     ['apps/zalo-gateway/src/main.ts', '@spamkt/api/src/platform/db/index.js'],
   ];
   const inside: [string, string][] = [
     ['apps/api/src/modules/platform/tenant-bootstrap.ts', '../../platform/db/index.js'],
-    ['apps/api/src/seed.ts', './platform/db/index.js'],
     ['apps/api/test/db/platform.test.ts', '../../src/platform/db/index.js'],
   ];
   const all = { ...platformUses, ...platformReexports };

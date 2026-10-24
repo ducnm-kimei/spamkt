@@ -238,9 +238,9 @@ services:
   # DEV ONLY: `SEED_ALLOW=dev make seed` step 1 (S0-09c, apps/api/src/seed.ts): demo tenant, branches
   # and keys on the DEV database `spamkt` (its environment replaces tools', so never the test
   # database), with spa_app's and spa_platform's credentials (the tenant row, S1-03f) and the api's
-  # crypto settings only. Step 2 (tenant_domains)
-  # runs in `migrate`, still the only service with spa_migrator's password. SEED_ALLOW is deliberately
-  # not set here: the Makefile passes it from the invocation, so a bare `compose run seed` is refused.
+  # crypto settings only. Step 2 (tenant_domains) runs in `migrate`, still the only service with
+  # spa_migrator's password. SEED_ALLOW is deliberately not set here: the Makefile passes it from the
+  # invocation, so a bare `compose run seed` is refused.
   seed:
     <<: *tools
     depends_on:
