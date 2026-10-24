@@ -5,14 +5,17 @@
 -- so every protection is exercised here as spa_migrator; spa_app's view is in
 -- test/isolation/roles-permissions.test.ts.
 --   1. Catalog: ENABLE + FORCE RLS and exactly the tenant policy; keys and FK actions; exact table
---      and column ACL (spa_app only); the two triggers, plain SECURITY INVOKER with a fixed
---      search_path, owned by spa_migrator.
+--      and column ACL (spa_app only), roles_based_on_role_fk ON DELETE SET NULL (based_on_role_id);
+--      the four triggers (row protect_owner, statement no_truncate), plain SECURITY INVOKER with a
+--      fixed search_path, owned by spa_migrator.
 --   2. Constraints: names (blank, unique per tenant case-insensitively), system key values and
 --      uniqueness, is_system consistency, system roles without creator / clone source, version,
 --      scope and key format, tenant-leading FKs refusing another tenant's role / user.
 --   3. Owner protection: owner role UPDATE (also no-op) / DELETE refused; system_key promotion and
 --      demotion refused; owner grants UPDATE (also no-op) / DELETE refused, rows moved into or out
---      of owner refused; channel.connect only on owner (INSERT and UPDATE); owner grants insertable.
+--      of owner refused; channel.connect only on owner (INSERT and UPDATE); owner grants insertable
+--      only by the transaction that inserted the owner role (a subtransaction does not count; a later
+--      transaction is covered by test/isolation/roles-permissions.test.ts); TRUNCATE refused.
 --   4. Deleting a custom role cascades its grants and clears based_on_role_id of its clones.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
@@ -94,6 +97,12 @@ BEGIN
 		'roles roles_tenant_id_system_key_key UNIQUE (tenant_id, system_key)' THEN
 		RAISE EXCEPTION 'roles / role_permissions: keys are %', got;
 	END IF;
+	-- Hand-written in 0015: drizzle-kit emits plain SET NULL, which would also null tenant_id.
+	SELECT pg_get_constraintdef(oid) INTO got FROM pg_constraint
+	 WHERE conrelid = 'public.roles'::regclass AND conname = 'roles_based_on_role_fk';
+	IF got IS DISTINCT FROM 'FOREIGN KEY (tenant_id, based_on_role_id) REFERENCES roles(tenant_id, id) ON DELETE SET NULL (based_on_role_id)' THEN
+		RAISE EXCEPTION 'roles_based_on_role_fk lost its SET NULL column list: %', got;
+	END IF;
 	SELECT pg_get_indexdef('public.roles_tenant_id_name_key'::regclass) INTO got;
 	IF got IS DISTINCT FROM 'CREATE UNIQUE INDEX roles_tenant_id_name_key ON public.roles USING btree (tenant_id, lower(name))' THEN
 		RAISE EXCEPTION 'roles: name index is %', got;
@@ -101,12 +110,14 @@ BEGIN
 	SELECT string_agg(t.tgrelid::regclass::text || ':' || t.tgname || ':' || t.tgtype::text || ':' ||
 	                  t.tgenabled::text || ':' || p.oid::regprocedure::text || ':' || p.prosecdef::text || ':' ||
 	                  coalesce(array_to_string(p.proconfig, ','), '') || ':' || pg_get_userbyid(p.proowner), ';'
-	                  ORDER BY t.tgrelid::regclass::text)
+	                  ORDER BY t.tgrelid::regclass::text, t.tgname)
 	  INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
 	 WHERE t.tgrelid IN ('public.roles'::regclass, 'public.role_permissions'::regclass) AND NOT t.tgisinternal;
-	-- tgtype: ROW (1) | BEFORE (2) | INSERT (4) | DELETE (8) | UPDATE (16).
+	-- tgtype: ROW (1) | BEFORE (2) | INSERT (4) | DELETE (8) | UPDATE (16) | TRUNCATE (32).
 	IF got IS DISTINCT FROM
+		'role_permissions:no_truncate:34:O:role_tables_refuse_truncate():false:search_path=pg_catalog:spa_migrator;'
 		'role_permissions:protect_owner:31:O:role_permissions_protect_owner():false:search_path=pg_catalog:spa_migrator;'
+		'roles:no_truncate:34:O:role_tables_refuse_truncate():false:search_path=pg_catalog:spa_migrator;'
 		'roles:protect_owner:27:O:roles_protect_owner():false:search_path=pg_catalog:spa_migrator' THEN
 		RAISE EXCEPTION 'roles / role_permissions: triggers are %', got;
 	END IF;
@@ -170,7 +181,10 @@ BEGIN
 		'42501', format('INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope) VALUES (%L, %L, ''channel.connect'', ''all'')', a, manager_a),
 		'42501', format('INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope) VALUES (%L, %L, ''channel.connect'', ''own'')', a, custom_a),
 		'42501', format('INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope) VALUES (%L, gen_random_uuid(), ''channel.connect'', ''all'')', a),
-		'42501', format('UPDATE role_permissions SET permission_key = ''channel.connect'' WHERE role_id = %L', custom_a)];
+		'42501', format('UPDATE role_permissions SET permission_key = ''channel.connect'' WHERE role_id = %L', custom_a),
+		-- TRUNCATE skips row triggers: a statement trigger refuses it, for the owner too.
+		'42501', 'TRUNCATE roles CASCADE',
+		'42501', 'TRUNCATE role_permissions'];
 	FOR i IN 1 .. array_length(cases, 1) BY 2 LOOP
 		expected := cases[i];
 		stmt := cases[i + 1];
@@ -186,12 +200,26 @@ BEGIN
 	SELECT name || '/' || version INTO got FROM roles WHERE id = owner_a;
 	IF got IS DISTINCT FROM 'Chủ sở hữu/1' THEN RAISE EXCEPTION 'owner role changed: %', got; END IF;
 	-- Allowed: renaming / versioning a non-owner role, changing a non-owner grant's scope, more owner
-	-- grants; same names and system keys in tenant B.
+	-- grants in the transaction that created the owner role; same names and system keys in B.
 	UPDATE roles SET name = 'Quản lý cơ sở', version = version + 1 WHERE id = manager_a;
 	UPDATE role_permissions SET scope = 'branch' WHERE role_id = custom_a;
 	INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope) VALUES (a, owner_a, 'chat.send', 'all');
+	-- B's owner role is inserted inside a subtransaction (its own xid): grants added afterwards at
+	-- the top level are refused, as from a later transaction.
 	PERFORM set_config('app.tenant_id', b::text, true);
-	INSERT INTO roles (id, tenant_id, name, system_key, is_system) VALUES (gen_random_uuid(), b, 'Chủ sở hữu', 'owner', true);
+	BEGIN
+		INSERT INTO roles (id, tenant_id, name, system_key, is_system) VALUES (gen_random_uuid(), b, 'Chủ sở hữu', 'owner', true);
+	EXCEPTION WHEN OTHERS THEN RAISE;
+	END;
+	state := NULL;
+	BEGIN
+		INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+			SELECT b, id, 'chat.view', 'all' FROM roles WHERE system_key = 'owner';
+	EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+	END;
+	IF state IS DISTINCT FROM '42501' THEN
+		RAISE EXCEPTION 'owner grant outside the creating transaction expected 42501, got %', coalesce(state, 'success');
+	END IF;
 	PERFORM set_config('app.tenant_id', a::text, true);
 
 	-- 4. Deleting a custom role: its grants go (CASCADE), its clone stays with no source.
@@ -204,7 +232,7 @@ BEGIN
 	IF n <> 1 THEN RAISE EXCEPTION 'roles: the clone lost its grants'; END IF;
 	PERFORM set_config('app.tenant_id', '', true);
 
-	RAISE NOTICE 'roles-permissions: FORCE RLS + tenant policy, keys and FK actions, exact ACL, invoker triggers; constraints, tenant-leading FKs; owner role and grants immutable, no promotion, channel.connect owner-only, owner grants insertable; cascade and clone source cleared';
+	RAISE NOTICE 'roles-permissions: FORCE RLS + tenant policy, keys and FK actions, exact ACL, invoker triggers; constraints, tenant-leading FKs; owner role and grants immutable, no promotion, channel.connect owner-only, owner grants only with the owner role, TRUNCATE refused; cascade and clone source cleared';
 END
 $suite$;
 

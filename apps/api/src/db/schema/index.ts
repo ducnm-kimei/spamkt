@@ -608,7 +608,8 @@ export const auditLogs = pgTable(
 // customize, S1-14); the database additionally protects the owner role (migration 0015).
 export const SYSTEM_ROLE_KEYS = ['owner', 'manager', 'doctor', 'sale', 'technician'] as const;
 export const OWNER_ROLE_KEY = 'owner';
-/** The one permission no role but owner may hold (CLAUDE.md invariant 3). */
+/** The one permission no role but owner may hold (CLAUDE.md invariant 3): exactly the catalogue's
+ * ownerOnly set and the key the 0015 trigger protects (a test checks both). */
 export const OWNER_ONLY_PERMISSION = 'channel.connect';
 // Same values and order as PERMISSION_SCOPES in @spamkt/shared (a test checks it); kept here so
 // drizzle-kit loads the schema without the workspace package.
@@ -654,6 +655,10 @@ export const roles = pgTable(
       columns: [t.tenantId, t.tenantId],
       foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
     }),
+    // WARNING: the database has ON DELETE SET NULL ("based_on_role_id"), hand-written in 0015.
+    // drizzle-kit cannot express the column list and emits plain SET NULL, which would also null
+    // tenant_id (NOT NULL, 23502) on deleting a cloned role: if a generated migration ever touches
+    // this FK, restore the column list by hand. test/db/roles-permissions.test.sql checks it.
     foreignKey({
       name: 'roles_based_on_role_fk',
       columns: [t.tenantId, t.basedOnRoleId],
@@ -673,7 +678,8 @@ export const roles = pgTable(
 // CHECK bounds the shape only. Owned by the role: deleting a role deletes its grants (CASCADE).
 // Owner protection (migration 0015): grants of the owner role cannot be updated or deleted, no row
 // can be moved into or out of it, and channel.connect exists on the owner role only (INSERT and
-// UPDATE). Inserting owner grants (tenant seed) stays possible.
+// UPDATE). Owner grants can be inserted only in the transaction that created the owner role
+// (tenant seed / provisioning), and never removed; TRUNCATE is refused on both tables.
 // Writes by column (migration 0015): spa_app SELECTs, INSERTs and DELETEs, UPDATEs scope and
 // updated_at only.
 export const rolePermissions = pgTable(

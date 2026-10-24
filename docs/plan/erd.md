@@ -51,7 +51,7 @@ erDiagram
 | `user_credentials` | tenant (RLS, S1-05a, migration 0014) | SELECT, INSERT; UPDATE chỉ `password_hash`, `failed_count`, `locked_until`, `lockout_level`, `updated_at`; không DELETE | **không** | `password_changed_at` do trigger đặt |
 | `roles` | tenant (RLS, S1-05b, migration 0015) | SELECT, INSERT, DELETE; UPDATE chỉ `name`, `version`, `updated_at` | **không** | trigger bảo vệ role `owner` |
 | `role_permissions` | tenant (RLS, S1-05b, migration 0015) | SELECT, INSERT, DELETE; UPDATE chỉ `scope`, `updated_at` | **không** | trigger: grant của `owner` bất biến, `channel.connect` chỉ trên `owner` |
-| `user_credential_tokens`, `user_sessions`, `refresh_tokens`, `otp_challenges`, `roles`, `role_permissions`, `user_branch_roles` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
+| `user_credential_tokens`, `user_sessions`, `refresh_tokens`, `otp_challenges`, `user_branch_roles` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
 | `platform_admins`, `platform_sessions`, `platform_refresh_tokens` | toàn hệ thống | **không** | CRUD | không có `tenant_id` |
 | `platform_audit_logs` | toàn hệ thống, append-only | **không** | INSERT, SELECT | |
 | `audit_logs`, `outbox_events` | tenant (S0) | như S0 | không; bản ghi `platform` ghi qua `provision_tenant`/hàm tương tự hoặc set_config theo tenant đích (Q-14, Q-17) | thêm `actor_kind = 'platform'` |
@@ -159,7 +159,7 @@ CHECK thêm (S1-05a): `full_name` không rỗng, `phone_e164` đúng E.164, `ema
 | `version` | integer not null default 1 | khóa lạc quan; `CHECK (version >= 1)` |
 | `created_by` | uuid | null với role hệ thống; FK `(tenant_id, created_by)` → `users` |
 
-CHECK thêm (S1-05b): `name` không rỗng; role hệ thống không có `created_by`, `based_on_role_id`. Role hệ thống seed khi tạo tenant từ template trong `packages/shared`. Role `owner` bất biến: trigger từ chối UPDATE (kể cả không đổi gì) và DELETE trên `roles`/`role_permissions` của role `owner` (lớp hai, sau kiểm ở service); `system_key`/`is_system` của mọi role không đổi được (không nâng custom role thành `owner`); INSERT role `owner` và grant của nó vẫn được (seed). Hàm trigger thường (SECURITY INVOKER), `search_path` cố định, lỗi 42501.
+CHECK thêm (S1-05b): `name` không rỗng; role hệ thống không có `created_by`, `based_on_role_id`. Role hệ thống seed khi tạo tenant từ template trong `packages/shared`. Role `owner` bất biến: trigger từ chối UPDATE (kể cả không đổi gì) và DELETE trên `roles`/`role_permissions` của role `owner` (lớp hai, sau kiểm ở service); `system_key`/`is_system` của mọi role không đổi được (không nâng custom role thành `owner`); INSERT role `owner` vẫn được (seed); grant của `owner` chỉ INSERT được trong chính transaction đã tạo role `owner` (so `xmin`), sau đó cố định; TRUNCATE hai bảng bị chặn bằng trigger mức câu lệnh. Migration cần sửa dòng của `owner` tắt trigger tạm thời trong transaction của nó (ghi ở đầu migration 0015). Hàm trigger thường (SECURITY INVOKER), `search_path` cố định, lỗi 42501.
 
 ### `role_permissions`
 

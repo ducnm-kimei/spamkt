@@ -9,9 +9,16 @@
 -- PUBLIC get nothing on either table (erd.md §2: system roles are seeded through provision_tenant,
 -- S1-16, or the dev seed as spa_app).
 --
+-- Escape hatch for a later migration that must change owner rows (a renamed or removed catalogue
+-- key, a narrowed scope): the protection binds the table owner too, so such a migration runs, as
+-- spa_migrator and inside its own transaction, ALTER TABLE ... DISABLE TRIGGER protect_owner (and
+-- no_truncate if needed), makes the change, then ENABLE TRIGGER again before COMMIT. Runtime roles
+-- do not own the tables and cannot disable triggers.
+--
 -- Rollback (in one transaction): DROP TABLE "role_permissions"; DROP TABLE "roles";
 --   DROP FUNCTION "public"."roles_protect_owner"();
 --   DROP FUNCTION "public"."role_permissions_protect_owner"();
+--   DROP FUNCTION "public"."role_tables_refuse_truncate"();
 CREATE TABLE "roles" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"tenant_id" uuid NOT NULL,
@@ -102,15 +109,20 @@ CREATE TRIGGER "protect_owner" BEFORE UPDATE OR DELETE ON "public"."roles" FOR E
 	EXECUTE FUNCTION "public"."roles_protect_owner"();
 --> statement-breakpoint
 -- role_permissions: grants of the owner role cannot be updated or deleted, and no row is moved into
--- the owner role; both the OLD and the NEW parent are checked. channel.connect can be inserted or
--- updated onto the owner role only (an unknown role fails here too, before its FK). A cascade from
--- deleting a custom role finds no parent row any more and passes; deleting the owner role is
--- refused by roles_protect_owner before any cascade.
+-- the owner role; both the OLD and the NEW parent are checked. Owner grants are permanent, so they
+-- can be inserted only by the transaction that inserted the owner role itself (tenant seed or
+-- provisioning): the owner row's xmin must be the current top-level transaction id. Insert the
+-- owner role and its grants at the same level, not inside a savepoint (a subtransaction has its
+-- own xid). channel.connect (the catalogue's only ownerOnly permission; a test keeps the two in
+-- step) can be inserted or updated onto the owner role only (an unknown role fails here too,
+-- before its FK). A cascade from deleting a custom role finds no parent row any more and passes;
+-- deleting the owner role is refused by roles_protect_owner before any cascade.
 CREATE FUNCTION "public"."role_permissions_protect_owner"() RETURNS trigger
 	LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 DECLARE
 	old_key text;
 	new_key text;
+	new_xmin xid;
 BEGIN
 	IF TG_OP IN ('UPDATE', 'DELETE') THEN
 		SELECT r.system_key INTO old_key FROM public.roles AS r
@@ -122,10 +134,13 @@ BEGIN
 	IF TG_OP = 'DELETE' THEN
 		RETURN OLD;
 	END IF;
-	SELECT r.system_key INTO new_key FROM public.roles AS r
+	SELECT r.system_key, r.xmin INTO new_key, new_xmin FROM public.roles AS r
 	 WHERE r.tenant_id = NEW.tenant_id AND r.id = NEW.role_id;
 	IF TG_OP = 'UPDATE' AND new_key = 'owner' THEN
 		RAISE EXCEPTION 'grants cannot be moved into the owner role' USING ERRCODE = '42501';
+	END IF;
+	IF TG_OP = 'INSERT' AND new_key = 'owner' AND new_xmin <> pg_current_xact_id()::xid THEN
+		RAISE EXCEPTION 'grants of the owner role can only be added when it is created' USING ERRCODE = '42501';
 	END IF;
 	IF NEW.permission_key = 'channel.connect' AND new_key IS DISTINCT FROM 'owner' THEN
 		RAISE EXCEPTION 'channel.connect can be granted to the owner role only' USING ERRCODE = '42501';
@@ -135,3 +150,18 @@ END $$;
 --> statement-breakpoint
 CREATE TRIGGER "protect_owner" BEFORE INSERT OR UPDATE OR DELETE ON "public"."role_permissions"
 	FOR EACH ROW EXECUTE FUNCTION "public"."role_permissions_protect_owner"();
+
+--> statement-breakpoint
+-- Row triggers do not fire on TRUNCATE, which would remove every tenant's owner role: refuse it on
+-- both tables for every role (runtime roles hold no TRUNCATE anyway). See the escape hatch above.
+CREATE FUNCTION "public"."role_tables_refuse_truncate"() RETURNS trigger
+	LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+	RAISE EXCEPTION 'roles and role_permissions cannot be truncated' USING ERRCODE = '42501';
+END $$;
+--> statement-breakpoint
+CREATE TRIGGER "no_truncate" BEFORE TRUNCATE ON "public"."roles"
+	FOR EACH STATEMENT EXECUTE FUNCTION "public"."role_tables_refuse_truncate"();
+--> statement-breakpoint
+CREATE TRIGGER "no_truncate" BEFORE TRUNCATE ON "public"."role_permissions"
+	FOR EACH STATEMENT EXECUTE FUNCTION "public"."role_tables_refuse_truncate"();

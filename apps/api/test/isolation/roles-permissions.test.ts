@@ -4,12 +4,13 @@
 // changes grant scopes only; the owner triggers hold for it too (owner role and its grants
 // immutable, channel.connect owner-only). spa_platform has no privilege on either table. Owner-side
 // catalog, constraint and trigger matrix: test/db/roles-permissions.test.sql.
-import { PERMISSION_SCOPES, PERMISSIONS } from '@spamkt/shared';
+import { PERMISSION_CATALOGUE, PERMISSION_SCOPES } from '@spamkt/shared';
 import { asc, eq, sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   OWNER_ONLY_PERMISSION,
+  OWNER_ROLE_KEY,
   ROLE_PERMISSION_SCOPES,
   rolePermissions,
   roles,
@@ -26,7 +27,7 @@ async function tenantWithRoles(name = 'Spa roles') {
   const [ownerId, customId] = [uuidv7(), uuidv7()];
   await withTenant(tenantId, async (tx) => {
     await tx.insert(roles).values([
-      { id: ownerId, tenantId, name: 'Chủ sở hữu', systemKey: 'owner', isSystem: true },
+      { id: ownerId, tenantId, name: 'Chủ sở hữu', systemKey: OWNER_ROLE_KEY, isSystem: true },
       { id: customId, tenantId, name: 'Lễ tân' },
     ]);
     await tx.insert(rolePermissions).values([
@@ -53,9 +54,23 @@ afterAll(async () => {
 });
 
 describe('schema constants match @spamkt/shared', () => {
-  it('scopes and the owner-only permission come from the catalogue', () => {
+  it('scopes come from the catalogue', () => {
     expect(ROLE_PERMISSION_SCOPES).toEqual(PERMISSION_SCOPES);
-    expect(PERMISSIONS).toContain(OWNER_ONLY_PERMISSION);
+  });
+
+  it("the catalogue's ownerOnly set is exactly the key the 0015 trigger protects", async () => {
+    const ownerOnly = Object.entries(PERMISSION_CATALOGUE)
+      .filter(([, definition]) => definition.ownerOnly)
+      .map(([key]) => key);
+    expect(ownerOnly).toEqual([OWNER_ONLY_PERMISSION]);
+    // Every permission key the trigger names (quoted dotted literals in its body).
+    const [fn] = await onFreshConnection((q) =>
+      q(
+        `SELECT prosrc FROM pg_proc WHERE oid = 'public.role_permissions_protect_owner()'::regprocedure`,
+      ),
+    );
+    const named = [...String(fn!.prosrc).matchAll(/'([a-z_]+(?:\.[a-z_]+)+)'/g)].map((m) => m[1]);
+    expect([...new Set(named)]).toEqual(ownerOnly);
   });
 });
 
@@ -148,6 +163,21 @@ describe('roles / role_permissions as spa_app', () => {
     expect(seen.grants.map((g) => g.roleId)).toEqual([a.ownerId, a.ownerId]);
   });
 
+  it('adds owner grants only in the transaction that created the owner role', async () => {
+    // tenantWithRoles seeded the owner role and its two grants in one transaction (accepted).
+    const a = await tenantWithRoles();
+    const before = await snapshot(a.tenantId);
+    for (const permissionKey of ['chat.send', 'shift.register']) {
+      const later = withTenant(a.tenantId, (tx) =>
+        tx
+          .insert(rolePermissions)
+          .values({ tenantId: a.tenantId, roleId: a.ownerId, permissionKey, scope: 'all' }),
+      );
+      expect(await sqlState(later)).toBe(DENIED);
+    }
+    expect(await snapshot(a.tenantId)).toEqual(before);
+  });
+
   it.each([
     [
       'rename the owner role',
@@ -171,7 +201,7 @@ describe('roles / role_permissions as spa_app', () => {
     [
       'promote a custom role (system_key)',
       (a: Ids) =>
-        sql`UPDATE roles SET system_key = 'owner', is_system = true WHERE id = ${a.customId}`,
+        sql`UPDATE roles SET system_key = ${OWNER_ROLE_KEY}, is_system = true WHERE id = ${a.customId}`,
     ],
     [
       'set created_by',
