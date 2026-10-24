@@ -141,6 +141,13 @@
       "when": 1792830113023,
       "tag": "0019_maintenance_tenant_directory",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1792836041070,
+      "tag": "0020_platform_admins_sessions_audit",
+      "breakpoints": true
     }
   ]
 }
