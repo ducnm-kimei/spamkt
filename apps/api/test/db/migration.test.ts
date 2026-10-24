@@ -105,9 +105,11 @@ describe('migrations 0000-0003: tenant tables', () => {
   });
 
   // outbox_events: since 0006 its tenant policy applies to spa_app and spa_migrator only, and two
-  // spa_relay-only policies sit beside it (asserted in test/db/outbox-relay.test.ts).
+  // spa_relay-only policies sit beside it (asserted in test/db/outbox-relay.test.ts). tenants: the
+  // same since 0019 (S1-06c), with spa_platform's own policies (test/db/platform.test.ts).
   const TENANT_POLICY_ROLES: Partial<Record<(typeof TABLES)[number], string[]>> = {
     outbox_events: ['spa_app', 'spa_migrator'],
+    tenants: ['spa_app', 'spa_migrator'],
   };
 
   it.each(TABLES)('%s: owned by spa_migrator, ENABLE + FORCE RLS, tenant policy', async (table) => {
@@ -184,7 +186,8 @@ describe('migrations 0000-0003: tenant tables', () => {
 
   // Grants to spa_relay (outbox_events only, migration 0006) are asserted in outbox-relay.test.ts;
   // spa_app's column grants in the next test. spa_platform: INSERT on tenants (0008) and UPDATE of
-  // tenants.name, status, updated_at (0011, S1-04b); no other column grant.
+  // tenants.name, status, updated_at (0011, S1-04b), SELECT of tenants.id (0019, S1-06c); no other
+  // column grant.
   it.each(TABLES)(
     '%s: explicit grants only (owner, spa_app, spa_platform), no PUBLIC',
     async (table) => {
@@ -219,11 +222,15 @@ describe('migrations 0000-0003: tenant tables', () => {
       );
       expect(columnGrants).toEqual(
         table === 'tenants'
-          ? ['name', 'status', 'updated_at'].map((col) => ({
-              grantee: 'spa_platform',
-              col,
-              privileges: 'UPDATE',
-            }))
+          ? [
+              // The tenant directory (S1-06c, 0019): id only.
+              { grantee: 'spa_platform', col: 'id', privileges: 'SELECT' },
+              ...['name', 'status', 'updated_at'].map((col) => ({
+                grantee: 'spa_platform',
+                col,
+                privileges: 'UPDATE',
+              })),
+            ]
           : [],
       );
     },
@@ -721,7 +728,7 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     });
   });
 
-  it('holds exactly INSERT (+ column UPDATE) on tenants and SELECT, INSERT, DELETE on tenant_domains', async () => {
+  it('holds exactly INSERT (+ column UPDATE, SELECT of id) on tenants and SELECT, INSERT, DELETE on tenant_domains', async () => {
     const tables = [...TABLES, 'tenant_domains'];
     const rows = await platform((q) =>
       q(
@@ -739,8 +746,8 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     ]);
     // Every listed table exists (has_table_privilege(NULL, ...) would hide a missing one), and the
     // only column grants of spa_platform are UPDATE of tenants.name, status, updated_at (0011,
-    // S1-04b) and of the subscription plan, quotas, dates and updated_at (0013, S1-04d; the matrix
-    // sees table level only).
+    // S1-04b), of the subscription plan, quotas, dates and updated_at (0013, S1-04d), and SELECT of
+    // tenants.id, the maintenance directory (0019, S1-06c; the matrix sees table level only).
     const [check] = await platform((q) =>
       q(
         `SELECT bool_and(to_regclass('public.' || t) IS NOT NULL) AS all_exist,
@@ -758,6 +765,7 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
         ...['branch_quota', 'ends_at', 'plan_id', 'starts_at', 'updated_at', 'user_quota'].map(
           (c) => `subscriptions.${c}:UPDATE`,
         ),
+        'tenants.id:SELECT',
         ...['name', 'status', 'updated_at'].map((c) => `tenants.${c}:UPDATE`),
       ].join(','),
     });
@@ -769,16 +777,18 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
 
   it('is denied (ACL, 42501) any read or other write of tenant tables, even inside a tenant', async () => {
     const tenant = uuidv7();
+    // tenants: only its id column is readable (0019, S1-06c), so read any other column.
+    const read = (table: string) =>
+      table === 'tenants' ? 'SELECT name FROM tenants LIMIT 1' : `SELECT 1 FROM ${table} LIMIT 1`;
     for (const table of TABLES) {
       // Tenant-free (withPlatform) it fails too, but the planner may evaluate a PUBLIC tenant
       // policy's current_setting before the ACL check (42704, see 0006): either way, no rows.
-      expect(['42501', '42704']).toContain(
-        await sqlState(platform((q) => q(`SELECT 1 FROM ${table} LIMIT 1`))),
-      );
+      // tenants has no PUBLIC policy since 0019, so there it is the ACL alone.
+      const free = await sqlState(platform((q) => q(read(table))));
+      if (table === 'tenants') expect(free).toBe('42501');
+      else expect(['42501', '42704']).toContain(free);
       // With a tenant context the policy evaluates fine, so this is the ACL itself.
-      expect(await sqlState(asTenant(tenant, (q) => q(`SELECT 1 FROM ${table} LIMIT 1`)))).toBe(
-        '42501',
-      );
+      expect(await sqlState(asTenant(tenant, (q) => q(read(table))))).toBe('42501');
     }
     for (const statement of [
       // UPDATE of name / status / updated_at is granted (S1-04b, 0011); no other column.
@@ -786,8 +796,8 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
       `UPDATE tenants SET settings = '{}'`,
       `DELETE FROM tenants`,
       `INSERT INTO branches (id, tenant_id, name) VALUES ('${uuidv7()}', '${tenant}', 'x')`,
-      // No SELECT: RETURNING is denied too.
-      `INSERT INTO tenants (id, tenant_id, name) VALUES ('${tenant}', '${tenant}', 'x') RETURNING id`,
+      // No SELECT beyond id: RETURNING another column is denied too.
+      `INSERT INTO tenants (id, tenant_id, name) VALUES ('${tenant}', '${tenant}', 'x') RETURNING name`,
       `UPDATE tenant_domains SET hostname = 'x.example'`,
       `TRUNCATE tenant_domains`,
     ]) {
