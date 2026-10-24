@@ -885,3 +885,119 @@ export const refreshTokens = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// What a one-time credential link is for (US-TEN-05, Q-15 (a)): activation 72 h, reset 1 h.
+export const CREDENTIAL_TOKEN_PURPOSES = ['activation', 'password_reset'] as const;
+
+// A one-time activation or password-reset link (S1-06b, erd.md §4; US-TEN-05; CLAUDE.md invariants
+// 1 and 7). Only the SHA-256 digest of the random token is stored (32 bytes), unique per tenant
+// (the link's Host gives the tenant). consumed_at marks the link used OR superseded: at most one
+// unconsumed link per user and purpose (partial unique index), so issuing a new one must first set
+// consumed_at on the previous one in the same transaction, and an old link can never come back. Once
+// set, consumed_at keeps its first value (keep_once_set, 0017). Only an expired or consumed row can be
+// deleted (trigger, 42501). created_by is null when Super Admin issued it (provisioning, S1-16).
+// Writes by column (migration 0018): spa_app SELECTs, INSERTs and DELETEs, UPDATEs consumed_at and
+// updated_at only. Never log token_hash.
+export const userCredentialTokens = pgTable(
+  'user_credential_tokens',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    purpose: text('purpose', { enum: CREDENTIAL_TOKEN_PURPOSES }).notNull(),
+    tokenHash: bytea('token_hash').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdBy: uuid('created_by'),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('user_credential_tokens_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('user_credential_tokens_tenant_id_token_hash_key').on(t.tenantId, t.tokenHash),
+    check(
+      'user_credential_tokens_purpose',
+      sql`${t.purpose} IN (${inList(CREDENTIAL_TOKEN_PURPOSES)})`,
+    ),
+    check(
+      'user_credential_tokens_token_hash_sha256',
+      sql`octet_length(${t.tokenHash}) = ${sql.raw(String(TOKEN_HASH_BYTES))}`,
+    ),
+    check('user_credential_tokens_expires_after_create', sql`${t.expiresAt} > ${t.createdAt}`),
+    // A newer link of the same purpose supersedes the older one: one live link per user and purpose.
+    uniqueIndex('user_credential_tokens_live_key')
+      .on(t.tenantId, t.userId, t.purpose)
+      .where(sql`${t.consumedAt} IS NULL`),
+    // The two user foreign keys (a partial index cannot serve an RI check) and expiry for cleanup.
+    index('user_credential_tokens_user_idx').on(t.tenantId, t.userId),
+    index('user_credential_tokens_created_by_idx').on(t.tenantId, t.createdBy),
+    index('user_credential_tokens_expires_idx').on(t.tenantId, t.expiresAt),
+    foreignKey({
+      name: 'user_credential_tokens_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    foreignKey({
+      name: 'user_credential_tokens_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// OTP challenge limits (US-TEN-04): 5 wrong codes cancel the challenge, at most 3 resends.
+export const OTP_MAX_ATTEMPTS = 5;
+export const OTP_MAX_RESENDS = 3;
+
+// A login OTP challenge (S1-06b, erd.md §4; US-TEN-04). DORMANT: Q-05 (d), S1 has no OTP channel,
+// nothing writes this table yet. session_draft_id binds the challenge to the passed password step
+// (no FK: the session is issued only after the code is verified); one challenge per draft. A resend
+// replaces code_hash and expires_at in place. code_hash is a keyed digest (HMAC-SHA-256, 32 bytes)
+// of the code, never the code: a bare SHA-256 of 6 digits is trivially reversible. channel names the
+// future OtpChannel (lower-case key). attempts and resend_count are capped (CHECK) and never go
+// down (trigger, 42501), so a challenge cannot be reset into more guesses. consumed_at keeps its
+// first value (keep_once_set); only an expired or consumed row can be deleted (trigger, 42501).
+// Writes by column (migration 0018): spa_app SELECTs, INSERTs and DELETEs, UPDATEs code_hash,
+// expires_at, attempts, resend_count, consumed_at and updated_at only. Never log code_hash.
+export const otpChallenges = pgTable(
+  'otp_challenges',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    sessionDraftId: uuid('session_draft_id').notNull(),
+    codeHash: bytea('code_hash').notNull(),
+    channel: text('channel').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    attempts: smallint('attempts').notNull().default(0),
+    resendCount: smallint('resend_count').notNull().default(0),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('otp_challenges_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('otp_challenges_session_draft_key').on(t.tenantId, t.sessionDraftId),
+    check(
+      'otp_challenges_code_hash_sha256',
+      sql`octet_length(${t.codeHash}) = ${sql.raw(String(TOKEN_HASH_BYTES))}`,
+    ),
+    check('otp_challenges_channel_format', sql`${t.channel} ~ '^[a-z][a-z0-9_]{0,31}$'`),
+    check(
+      'otp_challenges_attempts_range',
+      sql`${t.attempts} BETWEEN 0 AND ${sql.raw(String(OTP_MAX_ATTEMPTS))}`,
+    ),
+    check(
+      'otp_challenges_resend_count_range',
+      sql`${t.resendCount} BETWEEN 0 AND ${sql.raw(String(OTP_MAX_RESENDS))}`,
+    ),
+    check('otp_challenges_expires_after_create', sql`${t.expiresAt} > ${t.createdAt}`),
+    index('otp_challenges_user_idx').on(t.tenantId, t.userId),
+    index('otp_challenges_expires_idx').on(t.tenantId, t.expiresAt),
+    foreignKey({
+      name: 'otp_challenges_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();

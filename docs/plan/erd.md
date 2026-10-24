@@ -54,7 +54,8 @@ erDiagram
 | `user_branch_roles` | tenant (RLS, S1-05c, migration 0016) | SELECT, INSERT, DELETE; UPDATE chỉ `role_id`, `updated_at` (chuyển cơ sở = xóa + thêm) | **không** | trigger: role `owner` chỉ gán toàn chuỗi |
 | `user_sessions` | tenant (RLS, S1-06a, migration 0017) | SELECT, INSERT, DELETE; UPDATE chỉ `last_seen_at`, `idle_expires_at`, `last_ip`, `revoked_at`, `revoke_reason`, `updated_at` | **không** | trigger: thu hồi là vĩnh viễn; chỉ xóa được phiên đã thu hồi hoặc quá hạn tuyệt đối |
 | `refresh_tokens` | tenant (RLS, S1-06a, migration 0017) | SELECT, INSERT, DELETE; UPDATE chỉ `used_at`, `updated_at` | **không** | trigger: `used_at` đặt rồi giữ nguyên; chỉ xóa được token hết hạn hoặc của phiên đã thu hồi/quá hạn |
-| `user_credential_tokens`, `otp_challenges` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
+| `user_credential_tokens` | tenant (RLS, S1-06b, migration 0018) | SELECT, INSERT, DELETE; UPDATE chỉ `consumed_at`, `updated_at` | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | trigger: `consumed_at` giữ giá trị đầu; chỉ xóa được dòng đã dùng hoặc hết hạn |
+| `otp_challenges` | tenant (RLS, S1-06b, migration 0018; chưa dùng, Q-05 (d)) | SELECT, INSERT, DELETE; UPDATE chỉ `code_hash`, `expires_at`, `attempts`, `resend_count`, `consumed_at`, `updated_at` | **không** | trigger: bộ đếm không giảm, `consumed_at` giữ giá trị đầu; chỉ xóa được dòng đã dùng hoặc hết hạn |
 | `platform_admins`, `platform_sessions`, `platform_refresh_tokens` | toàn hệ thống | **không** | CRUD | không có `tenant_id` |
 | `platform_audit_logs` | toàn hệ thống, append-only | **không** | INSERT, SELECT | |
 | `audit_logs`, `outbox_events` | tenant (S0) | như S0 | không; bản ghi `platform` ghi qua `provision_tenant`/hàm tương tự hoặc set_config theo tenant đích (Q-14, Q-17) | thêm `actor_kind = 'platform'` |
@@ -136,7 +137,7 @@ CHECK thêm (S1-05a): `full_name` không rỗng, `phone_e164` đúng E.164, `ema
 
 ### `user_credential_tokens`
 
-`id`, `tenant_id`, `user_id`, `purpose` (`activation` \| `password_reset`), `token_hash bytea not null` (`UNIQUE`, SHA-256 của token 32 byte ngẫu nhiên), `expires_at`, `used_at`, `created_by` (user hoặc null khi Super Admin tạo). Tạo token mới cùng mục đích thì token cũ bị đánh dấu dùng (`used_at`). Cách cấp chờ Q-15.
+`id`, `tenant_id`, `user_id`, `purpose` (`activation` \| `password_reset`), `token_hash bytea not null` (unique theo tenant `UNIQUE (tenant_id, token_hash)`, SHA-256 của token 32 byte ngẫu nhiên, CHECK 32 byte), `expires_at` (CHECK `> created_at`), `consumed_at` (đã dùng hoặc bị thay thế), `created_by` (user hoặc null khi Super Admin tạo), `created_at`, `updated_at`. Cách cấp: Q-15 (a). S1-06b (migration 0018): FK `(tenant_id, user_id)` và `(tenant_id, created_by)` → `users`; tối đa một link còn sống mỗi user + mục đích (`UNIQUE (tenant_id, user_id, purpose) WHERE consumed_at IS NULL`): tạo link mới thì trong cùng transaction đặt `consumed_at` cho link cũ trước rồi mới INSERT. `consumed_at` đặt rồi giữ giá trị đầu (trigger `keep_once_set`), nên link cũ không sống lại. Index `(tenant_id, user_id)`, `(tenant_id, created_by)`, `(tenant_id, expires_at)`. Chỉ xóa được dòng đã dùng hoặc hết hạn (trigger `refuse_live_delete`, 42501).
 
 ### `user_sessions`
 
@@ -148,7 +149,7 @@ CHECK thêm (S1-05a): `full_name` không rỗng, `phone_e164` đúng E.164, `ema
 
 ### `otp_challenges`
 
-`id`, `tenant_id`, `user_id`, `session_draft_id uuid` (ràng buộc với bước mật khẩu đã qua), `code_hash bytea`, `channel text`, `expires_at` (5 phút), `attempts`, `resend_count`, `consumed_at`. Chỉ dùng khi tenant bật OTP (mặc định tắt).
+`id`, `tenant_id`, `user_id`, `session_draft_id uuid` (ràng buộc với bước mật khẩu đã qua), `code_hash bytea`, `channel text`, `expires_at` (5 phút), `attempts`, `resend_count`, `consumed_at`. Chỉ dùng khi tenant bật OTP (mặc định tắt). S1-06b (migration 0018), **chưa dùng** (Q-05 (d), S1 không có kênh OTP): FK `(tenant_id, user_id)` → `users`; `session_draft_id` không FK (phiên chỉ cấp sau khi đúng mã), `UNIQUE (tenant_id, session_draft_id)` (gửi lại mã = cập nhật `code_hash`, `expires_at` tại chỗ); `code_hash` là HMAC-SHA-256 có khóa của mã (CHECK 32 byte; SHA-256 trơn của 6 chữ số dò ngược được); `channel` là khóa chữ thường (`^[a-z][a-z0-9_]{0,31}$`); `attempts` 0–5, `resend_count` 0–3 (CHECK), không giảm (trigger, 42501); `consumed_at` giữ giá trị đầu; index `(tenant_id, user_id)`, `(tenant_id, expires_at)`; chỉ xóa được dòng đã dùng hoặc hết hạn.
 
 ### `roles`
 

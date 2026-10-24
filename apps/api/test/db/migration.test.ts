@@ -305,6 +305,14 @@ describe('migrations 0000-0003: tenant tables', () => {
           col: `refresh_tokens.${c}`,
           privileges: 'UPDATE',
         })),
+        // Credential link consumed marker; OTP resend / count / consume (S1-06b, 0018).
+        ...['consumed_at', 'updated_at'].map((c) => ({
+          col: `user_credential_tokens.${c}`,
+          privileges: 'UPDATE',
+        })),
+        ...['attempts', 'code_hash', 'consumed_at', 'expires_at', 'resend_count', 'updated_at'].map(
+          (c) => ({ col: `otp_challenges.${c}`, privileges: 'UPDATE' }),
+        ),
         // Role name / version and grant scope (S1-05b, 0015): never keys or provenance.
         ...['name', 'updated_at', 'version'].map((c) => ({
           col: `roles.${c}`,
