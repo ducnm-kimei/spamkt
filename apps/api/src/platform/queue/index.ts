@@ -91,10 +91,27 @@ export async function verifyAccount(tx: Tx, accountId: string, owns: AccountOwne
 }
 
 export type EnqueueRequest = Omit<JobRequest, 'channelAccountId'>;
-/** Writes the job as an outbox event in the caller's transaction; returns its stable jobId. A send
- * job's account comes only from `account` (verifyAccount in this tx). */
-export async function enqueue(tx: Tx, request: EnqueueRequest, account?: AccountRef) {
-  const jobId = uuidv7();
+export interface EnqueueOptions {
+  /** A caller-chosen job id (a UUID): enqueueing the same id again, while its outbox row exists,
+   * adds nothing (ON CONFLICT DO NOTHING) and returns enqueued: false; the relay's BullMQ jobId
+   * derives from it, so a redelivered copy is dropped there too. For deduplicated jobs only. */
+  readonly jobId?: string;
+}
+/** Writes the job as an outbox event in the caller's transaction; returns its stable jobId, and
+ * whether this call wrote it (false only for a repeated options.jobId). A send job's account comes
+ * only from `account` (verifyAccount in this tx). */
+export async function enqueue(
+  tx: Tx,
+  request: EnqueueRequest,
+  account?: AccountRef,
+  options: EnqueueOptions = {},
+) {
+  const fixed = options.jobId === undefined ? undefined : z.uuid().safeParse(options.jobId);
+  if (fixed && !fixed.success) {
+    await abortTransaction(tx);
+    throw new JobError('JOB_INVALID');
+  }
+  const jobId = fixed?.data?.toLowerCase() ?? uuidv7();
   let tenantId: string;
   let payload: string;
   try {
@@ -108,17 +125,20 @@ export async function enqueue(tx: Tx, request: EnqueueRequest, account?: Account
     throw new JobError('JOB_INVALID');
   }
   try {
-    await tx.execute(sql`
+    // No conflict target: spa_app holds INSERT only (no SELECT on id is needed then). A random v7
+    // id never conflicts; a caller-chosen one is skipped when present.
+    const skip = fixed ? sql`ON CONFLICT DO NOTHING` : sql``;
+    const written = await tx.execute(sql`
       INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
       VALUES (${jobId}::uuid, ${tenantId}::uuid, ${JOB_EVENT_TYPE}, ${JOB_ENVELOPE_VERSION},
-              ${payload}::jsonb)`);
+              ${payload}::jsonb) ${skip}`);
+    return { jobId, enqueued: written.rowCount === 1 };
   } catch (error) {
     if (error instanceof DbAccessError) throw error;
     const cause = (error as { cause?: unknown } | undefined)?.cause;
     if (cause instanceof DbAccessError) throw cause;
     throw new JobError('JOB_DB_FAILED', sqlStateOf(error)); // the driver error (SQL, params) is dropped
   }
-  return { jobId };
 }
 
 export interface JobContext {
