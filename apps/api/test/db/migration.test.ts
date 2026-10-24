@@ -277,6 +277,21 @@ describe('migrations 0000-0003: tenant tables', () => {
           col: `subscriptions.${c}`,
           privileges: 'UPDATE',
         })),
+        // Profile, status and login metadata (S1-05a, 0014): never id, tenant_id, created_at.
+        ...[
+          'disabled_at',
+          'email',
+          'full_name',
+          'last_login_at',
+          'phone_e164',
+          'status',
+          'updated_at',
+        ].map((c) => ({ col: `users.${c}`, privileges: 'UPDATE' })),
+        // Hash and lockout state (S1-05a, 0014): never tenant_id, user_id, created_at, nor
+        // password_changed_at (set by a trigger).
+        ...['failed_count', 'locked_until', 'lockout_level', 'password_hash', 'updated_at'].map(
+          (c) => ({ col: `user_credentials.${c}`, privileges: 'UPDATE' }),
+        ),
       ].sort((x, y) => (x.col < y.col ? -1 : 1)),
     );
   });

@@ -47,7 +47,9 @@ erDiagram
 | `tenant_domains` | toàn hệ thống (định tuyến, S0-09) | chỉ `lookup_tenant(host)` | SELECT, INSERT, DELETE | |
 | `plans` | toàn hệ thống (S1-04c, migration 0012; trong `GLOBAL_TABLES`) | SELECT | CRUD (SELECT, INSERT, UPDATE, DELETE) | danh mục gói, không có `tenant_id`, không RLS; không chứa dữ liệu tenant hay cá nhân |
 | `subscriptions` | tenant (RLS, S1-04d, migration 0013) | SELECT; UPDATE chỉ `used_branches`, `used_users` (không `updated_at`) | INSERT; UPDATE `plan_id`, `branch_quota`, `user_quota`, `starts_at`, `ends_at`, `updated_at` dưới policy tenant; không SELECT, không DELETE — SELECT chéo tenant chờ Q-14 (S1-16) | không có policy đọc chéo tenant ở S1-04 |
-| `users`, `user_credentials`, `user_credential_tokens`, `user_sessions`, `refresh_tokens`, `otp_challenges`, `roles`, `role_permissions`, `user_branch_roles` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
+| `users` | tenant (RLS, S1-05a, migration 0014) | SELECT, INSERT; UPDATE chỉ `full_name`, `phone_e164`, `email`, `status`, `last_login_at`, `disabled_at`, `updated_at`; không DELETE (khóa bằng `disabled`) | **không** | không có cột mật khẩu |
+| `user_credentials` | tenant (RLS, S1-05a, migration 0014) | SELECT, INSERT; UPDATE chỉ `password_hash`, `failed_count`, `locked_until`, `lockout_level`, `updated_at`; không DELETE | **không** | `password_changed_at` do trigger đặt |
+| `user_credential_tokens`, `user_sessions`, `refresh_tokens`, `otp_challenges`, `roles`, `role_permissions`, `user_branch_roles` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
 | `platform_admins`, `platform_sessions`, `platform_refresh_tokens` | toàn hệ thống | **không** | CRUD | không có `tenant_id` |
 | `platform_audit_logs` | toàn hệ thống, append-only | **không** | INSERT, SELECT | |
 | `audit_logs`, `outbox_events` | tenant (S0) | như S0 | không; bản ghi `platform` ghi qua `provision_tenant`/hàm tương tự hoặc set_config theo tenant đích (Q-14, Q-17) | thêm `actor_kind = 'platform'` |
@@ -115,17 +117,17 @@ Khởi tạo: migration 0013 tạo gói `trial` (id cố định `0199f000-0000-
 | --- | --- | --- |
 | `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
 | `full_name` | text not null | |
-| `phone_e164` | text | chuẩn hóa E.164; `UNIQUE (tenant_id, phone_e164)` |
-| `email` | text | lưu chữ thường (`CHECK email = lower(email)`); `UNIQUE (tenant_id, email)` |
-| `status` | text not null | `invited` \| `active` \| `disabled`; `CHECK (phone_e164 IS NOT NULL OR email IS NOT NULL)` |
+| `phone_e164` | text | chuẩn hóa E.164; unique `(tenant_id, phone_e164)` với user chưa `disabled` (index một phần) |
+| `email` | text | lưu chữ thường (`CHECK email = lower(email)`); unique `(tenant_id, email)` với user chưa `disabled` (index một phần): user bị khóa nhả SĐT/email cho người mới; mở khóa lại vào SĐT/email đã có người dùng thì lỗi |
+| `status` | text not null | `invited` (mặc định) \| `active` \| `disabled`; `CHECK (phone_e164 IS NOT NULL OR email IS NOT NULL)` |
 | `last_login_at` | timestamptz | |
-| `disabled_at` | timestamptz | |
+| `disabled_at` | timestamptz | có giá trị đúng khi `status = 'disabled'` (CHECK) |
 
-SĐT/email nhân viên lưu rõ để đăng nhập và hiển thị cho người có `user.manage`; không log (logger redact). Không gộp user giữa tenant (quyết định 1).
+CHECK thêm (S1-05a): `full_name` không rỗng, `phone_e164` đúng E.164, `email` có `@` và tối đa 254 ký tự. FK `(tenant_id, tenant_id)` → `tenants`. SĐT/email nhân viên lưu rõ để đăng nhập và hiển thị cho người có `user.manage`; không log (logger redact). Không gộp user giữa tenant (quyết định 1).
 
 ### `user_credentials`
 
-`tenant_id`, `user_id` (PK `(tenant_id, user_id)`, FK → `users`), `password_hash text not null` (argon2id, chuỗi PHC), `password_changed_at`, `failed_count int not null default 0`, `locked_until timestamptz`, `lockout_level smallint` (thời gian khóa nhân đôi). Tách khỏi `users` để truy vấn danh sách nhân viên không bao giờ chạm hash. Cột TOTP (nếu Q-05 chọn TOTP) thêm sau với hậu tố `_enc`.
+`tenant_id`, `user_id` (PK `(tenant_id, user_id)`, FK → `users`), `password_hash text not null` (argon2id, chuỗi PHC; CHECK bắt đầu bằng `$argon2id$`), `password_changed_at timestamptz not null` (trigger đặt `now()` khi INSERT và mỗi khi `password_hash` đổi; ghi trực tiếp bị bỏ qua), `failed_count int not null default 0`, `locked_until timestamptz`, `lockout_level smallint not null default 0` (thời gian khóa nhân đôi; CHECK 0–20, S1-07 dừng tăng ở 20); `failed_count` không âm. User `invited` chưa có dòng cho tới khi kích hoạt (Q-15). Tách khỏi `users` để truy vấn danh sách nhân viên không bao giờ chạm hash. Cột TOTP (nếu Q-05 chọn TOTP) thêm sau với hậu tố `_enc`.
 
 ### `user_credential_tokens`
 
