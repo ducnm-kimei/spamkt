@@ -125,6 +125,16 @@ services:
       # Super Admin host and tenants' root domain (S1-03); production sets both explicitly.
       PLATFORM_HOST: ${PLATFORM_HOST:-admin.spa.localhost}
       TENANT_ROOT_DOMAIN: ${TENANT_ROOT_DOMAIN:-spa.localhost}
+      # Tenant auth (S1-07), api only. No secret file: a random signing secret per api process (dev
+      # and test only; production requires the file). The path must be visible inside the container.
+      # The dev Caddy serves plain HTTP, so the refresh cookie is not Secure here (development only).
+      AUTH_JWT_SECRET_FILE: ${AUTH_JWT_SECRET_FILE:-}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
+      AUTH_LOGIN_IP_MAX_FAILURES: ${AUTH_LOGIN_IP_MAX_FAILURES:-}
+      AUTH_LOGIN_IP_WINDOW_SECONDS: ${AUTH_LOGIN_IP_WINDOW_SECONDS:-}
+      AUTH_LOCKOUT_THRESHOLD: ${AUTH_LOCKOUT_THRESHOLD:-}
+      AUTH_LOCKOUT_BASE_SECONDS: ${AUTH_LOCKOUT_BASE_SECONDS:-}
+      AUTH_LOCKOUT_MAX_SECONDS: ${AUTH_LOCKOUT_MAX_SECONDS:-}
     volumes:
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages

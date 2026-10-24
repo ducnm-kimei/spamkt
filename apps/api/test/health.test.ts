@@ -274,7 +274,7 @@ describe('bootstrap: main()', () => {
       service: 'api',
       level: 'fatal',
       msg: 'startup failed',
-      variables: ['DB_NAME', 'DB_PORT', 'CRYPTO_MASTER_KEY'], // names only, no message/value
+      variables: ['DB_NAME', 'AUTH_JWT_SECRET_FILE', 'DB_PORT', 'CRYPTO_MASTER_KEY'], // names only
       // The ConfigError's fixed reasons (README promises a readable cause), never a value.
       reasons: { CRYPTO_MASTER_KEY: 'production accepts only CRYPTO_MASTER_KEY_FILE' },
       err: { errorType: 'ConfigError' },
@@ -355,7 +355,7 @@ describe('entry: src/main.ts', () => {
     // Written synchronously, so the line survives the immediate process.exit(1).
     expect(JSON.parse(stdout)).toMatchObject({ level: 'fatal', msg: 'startup failed' });
     expect(stdout).toContain(
-      '"variables":["DB_HOST","DB_NAME","CRYPTO_MASTER_KEY_VERSION","CRYPTO_MASTER_KEY_FILE","REDIS_HOST","PLATFORM_HOST","TENANT_ROOT_DOMAIN"]',
+      '"variables":["DB_HOST","DB_NAME","CRYPTO_MASTER_KEY_VERSION","CRYPTO_MASTER_KEY_FILE","REDIS_HOST","PLATFORM_HOST","TENANT_ROOT_DOMAIN","AUTH_JWT_SECRET_FILE"]',
     );
     expect(stdout).not.toContain(SECRET);
   }, 30_000);
