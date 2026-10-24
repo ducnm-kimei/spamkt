@@ -748,13 +748,15 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     // only column grants of spa_platform are UPDATE of tenants.name, status, updated_at (0011,
     // S1-04b), of the subscription plan, quotas, dates and updated_at (0013, S1-04d), and SELECT of
     // tenants.id, the maintenance directory (0019, S1-06c; the matrix sees table level only).
+    // Its own global platform_* tables (0020, S1-15a) are asserted in platform-storage.test.*.
     const [check] = await platform((q) =>
       q(
         `SELECT bool_and(to_regclass('public.' || t) IS NOT NULL) AS all_exist,
                 (SELECT string_agg(c.relname || '.' || t.attname || ':' || a.privilege_type, ','
                                    ORDER BY c.relname, t.attname)
                    FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid, aclexplode(t.attacl) a
-                  WHERE a.grantee = 'spa_platform'::regrole) AS column_grants
+                  WHERE a.grantee = 'spa_platform'::regrole
+                    AND c.relname NOT LIKE 'platform\\_%') AS column_grants
            FROM unnest($1::text[]) AS t`,
         [tables],
       ),

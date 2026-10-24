@@ -16,6 +16,7 @@
 // Drizzle. Raw SQL updates must set it themselves; there is no trigger.
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   check,
   customType,
@@ -1062,3 +1063,184 @@ export const otpChallenges = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// ===== Platform (Super Admin; S1-15, erd.md §2 and §5; CLAUDE.md invariant 1 exception 3, Q-16).
+// System-wide tables without tenant_id, so no RLS: GLOBAL_TABLES of db-safety-contract.ts with
+// their reasons. Only spa_platform has access (withPlatform, modules/platform only); spa_app,
+// spa_relay and PUBLIC hold nothing (migration 0020). Never log a credential, TOTP or token column.
+
+export const PLATFORM_ADMIN_STATUSES = ['active', 'disabled'] as const;
+
+// A Super Admin account. Created only by the container CLI (no registration API), and only with a
+// confirmed TOTP secret (Q-16 (a): TOTP mandatory), so totp_secret_enc is NOT NULL: an envelope
+// sealed with the platform key through a KeyProvider, never a tenant DEK. Only its length is
+// checked here (more than the 32-byte key-version + nonce + tag overhead of platform/crypto's
+// envelope): that codec binds a tenant id in its AAD, so S1-15g defines the platform envelope (a
+// platform purpose) and may tighten this CHECK. last_totp_step is the last accepted RFC 6238 time
+// step (below 2^40, CHECK): a login consumes a step atomically with `UPDATE ... SET last_totp_step =
+// $step WHERE id = $id AND (last_totp_step IS NULL OR last_totp_step < $step) RETURNING`, so one
+// code is accepted once. It never goes back or to NULL (trigger, every role), except in the same
+// UPDATE that replaces totp_secret_enc (TOTP re-enrolment / CLI reset: the new secret's steps
+// start over). Lockout state as user_credentials (S1-07): failed_count, locked_until, lockout_level
+// (0..LOCKOUT_LEVEL_MAX). No DELETE: an admin is disabled, its audit rows and sessions stay.
+// Writes by column (migration 0020): spa_platform SELECTs and INSERTs, UPDATEs everything but id,
+// email and created_at.
+export const platformAdmins = pgTable(
+  'platform_admins',
+  {
+    id: id(),
+    email: text('email').notNull(),
+    fullName: text('full_name').notNull(),
+    passwordHash: text('password_hash').notNull(),
+    totpSecretEnc: bytea('totp_secret_enc').notNull(),
+    lastTotpStep: bigint('last_totp_step', { mode: 'number' }),
+    status: text('status', { enum: PLATFORM_ADMIN_STATUSES }).notNull().default('active'),
+    failedCount: integer('failed_count').notNull().default(0),
+    lockedUntil: timestamp('locked_until', { withTimezone: true }),
+    lockoutLevel: smallint('lockout_level').notNull().default(0),
+    lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('platform_admins_email_key').on(t.email),
+    check(
+      'platform_admins_email_format',
+      sql`${t.email} = lower(${t.email}) AND char_length(${t.email}) <= 254 AND ${t.email} ~ '^[^@[:space:]]+@[^@[:space:]]+$'`,
+    ),
+    check('platform_admins_full_name_not_blank', sql`btrim(${t.fullName}) <> ''`),
+    check('platform_admins_password_hash_argon2id', sql`${t.passwordHash} LIKE '$argon2id$%'`),
+    check('platform_admins_totp_secret_envelope', sql`octet_length(${t.totpSecretEnc}) > 32`),
+    // 2^40 thirty-second steps is about 10^6 years: any larger value is a garbage write.
+    check(
+      'platform_admins_last_totp_step_range',
+      sql`${t.lastTotpStep} >= 0 AND ${t.lastTotpStep} < ${sql.raw(String(2 ** 40))}`,
+    ),
+    check('platform_admins_status', sql`${t.status} IN (${inList(PLATFORM_ADMIN_STATUSES)})`),
+    check('platform_admins_failed_count_nonnegative', sql`${t.failedCount} >= 0`),
+    check(
+      'platform_admins_lockout_level_range',
+      sql`${t.lockoutLevel} BETWEEN 0 AND ${sql.raw(String(LOCKOUT_LEVEL_MAX))}`,
+    ),
+  ],
+);
+
+// Super Admin actions without a tenant (US-AUD-03: login, logout, password or TOTP reset; Q-17 (a):
+// tenant-targeted actions also land in that tenant's audit_logs, S1-16). Append-only for every
+// role, the owner included (trigger: UPDATE, DELETE and TRUNCATE fail, 42501); not partitioned
+// (small volume, erd.md §5). admin_id is null when no admin is known (a failed login with an
+// unknown email: the submitted identifier is never stored). action comes from a closed catalogue
+// in code (S1-15c); before / after hold sanitized objects only. target_tenant_id has no foreign
+// key: the evidence does not depend on tenant rows.
+// Writes by column (migration 0020): spa_platform SELECTs, and INSERTs every column but created_at
+// (server-stamped), so INSERT with an explicit column list (raw SQL, as for audit_logs).
+export const platformAuditLogs = pgTable(
+  'platform_audit_logs',
+  {
+    id: id(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    adminId: uuid('admin_id').references(() => platformAdmins.id),
+    action: text('action').notNull(),
+    targetTenantId: uuid('target_tenant_id'),
+    before: jsonb('before'),
+    after: jsonb('after'),
+    ip: inet('ip'),
+    requestId: uuid('request_id'),
+  },
+  (t) => [
+    check('platform_audit_logs_action_format', sql`${t.action} ~ ${sql.raw(`'${DOTTED_NAME}'`)}`),
+    check('platform_audit_logs_before_object', sql`jsonb_typeof(${t.before}) = 'object'`),
+    check('platform_audit_logs_after_object', sql`jsonb_typeof(${t.after}) = 'object'`),
+    index('platform_audit_logs_created_idx').on(t.createdAt),
+    index('platform_audit_logs_admin_idx').on(t.adminId, t.createdAt),
+    index('platform_audit_logs_tenant_idx')
+      .on(t.targetTenantId, t.createdAt)
+      .where(sql`${t.targetTenantId} IS NOT NULL`),
+  ],
+);
+
+// Why a platform session was revoked: logout, account disabled, a CLI credential reset, refresh
+// token reuse.
+export const PLATFORM_SESSION_REVOKE_REASONS = [
+  'self',
+  'admin_disabled',
+  'password_changed',
+  'totp_reset',
+  'refresh_reuse',
+] as const;
+
+// A Super Admin login session: user_sessions without tenant_id (erd.md §5), and without
+// otp_verified_at (every platform session passed TOTP). Same rules: idle expiry within the
+// absolute one (CHECK), revocation final (keep_once_set), only a revoked or absolutely expired
+// session can be deleted (own trigger, 42501), its refresh tokens follow (cascade); TRUNCATE is
+// refused. last_ip and device_label are personal data: never log them.
+// Writes by column (migration 0020): spa_platform SELECTs, INSERTs and DELETEs, UPDATEs activity,
+// idle expiry and revocation only.
+export const platformSessions = pgTable(
+  'platform_sessions',
+  {
+    id: id(),
+    adminId: uuid('admin_id')
+      .notNull()
+      .references(() => platformAdmins.id),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    idleExpiresAt: timestamp('idle_expires_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    revokeReason: text('revoke_reason', { enum: PLATFORM_SESSION_REVOKE_REASONS }),
+    deviceLabel: text('device_label'),
+    lastIp: inet('last_ip'),
+    ...timestamps(),
+  },
+  (t) => [
+    check(
+      'platform_sessions_revoke_reason',
+      sql`${t.revokeReason} IN (${inList(PLATFORM_SESSION_REVOKE_REASONS)})`,
+    ),
+    check(
+      'platform_sessions_revoked_with_reason',
+      sql`(${t.revokedAt} IS NULL) = (${t.revokeReason} IS NULL)`,
+    ),
+    check('platform_sessions_idle_within_absolute', sql`${t.idleExpiresAt} <= ${t.expiresAt}`),
+    check(
+      'platform_sessions_device_label_length',
+      sql`char_length(${t.deviceLabel}) BETWEEN 1 AND ${sql.raw(String(SESSION_DEVICE_LABEL_MAX))}`,
+    ),
+    // "Active sessions of an admin" (revoke all on disable / reset). No full admin_id index: admins
+    // are never deleted (no DELETE grant), so the foreign key has no referencing-side lookup.
+    index('platform_sessions_active_idx')
+      .on(t.adminId)
+      .where(sql`${t.revokedAt} IS NULL`),
+    index('platform_sessions_expires_idx').on(t.expiresAt),
+  ],
+);
+
+// A refresh token of a platform session: refresh_tokens without tenant_id (erd.md §5). SHA-256
+// digest only, globally unique; used_at final (keep_once_set), so a rotated token stays
+// replay-detectable; only an expired token, or one whose session is revoked, absolutely expired or
+// gone, can be deleted (trigger, 42501); TRUNCATE is refused. Never log token_hash.
+// Writes by column (migration 0020): spa_platform SELECTs, INSERTs and DELETEs, UPDATEs used_at
+// and updated_at only.
+export const platformRefreshTokens = pgTable(
+  'platform_refresh_tokens',
+  {
+    id: id(),
+    sessionId: uuid('session_id')
+      .notNull()
+      .references(() => platformSessions.id, { onDelete: 'cascade' }),
+    tokenHash: bytea('token_hash').notNull(),
+    issuedAt: timestamp('issued_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('platform_refresh_tokens_token_hash_key').on(t.tokenHash),
+    check(
+      'platform_refresh_tokens_token_hash_sha256',
+      sql`octet_length(${t.tokenHash}) = ${sql.raw(String(TOKEN_HASH_BYTES))}`,
+    ),
+    check('platform_refresh_tokens_expires_after_issue', sql`${t.expiresAt} > ${t.issuedAt}`),
+    index('platform_refresh_tokens_session_idx').on(t.sessionId),
+    index('platform_refresh_tokens_expires_idx').on(t.expiresAt),
+  ],
+);
