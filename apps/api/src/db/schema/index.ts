@@ -228,6 +228,36 @@ export const tenantDomains = pgTable(
   ],
 );
 
+// Plan catalog (S1-04c, erd.md §3; CLAUDE.md invariant 1): system-wide, NO tenant_id and no RLS,
+// listed in GLOBAL_TABLES of test/support/db-safety-contract.ts. It holds only commercial plan
+// definitions (code, name, quotas, features, a display-only price note): never tenant, customer or
+// personal data. spa_app may only SELECT (quota checks, showing the current plan); spa_platform
+// (Super Admin) manages it with SELECT, INSERT, UPDATE, DELETE (migration 0012). A plan referenced by
+// a subscription (S1-04d) cannot be deleted; a plan no longer sold is set active = false instead.
+export const plans = pgTable(
+  'plans',
+  {
+    id: id(),
+    code: text('code').notNull(),
+    name: text('name').notNull(),
+    maxBranches: integer('max_branches').notNull(),
+    maxUsers: integer('max_users').notNull(),
+    features: text('features')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    priceNote: text('price_note'),
+    active: boolean('active').notNull().default(true),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('plans_code_key').on(t.code),
+    check('plans_code_format', sql`${t.code} ~ '^[a-z][a-z0-9_]{1,39}$'`),
+    check('plans_max_branches_positive', sql`${t.maxBranches} > 0`),
+    check('plans_max_users_positive', sql`${t.maxUsers} > 0`),
+  ],
+);
+
 // PostgreSQL bytea as a Node Buffer (pg returns bytea columns as Buffer).
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 

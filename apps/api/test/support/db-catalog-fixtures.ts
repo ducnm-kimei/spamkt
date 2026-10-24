@@ -280,13 +280,13 @@ export const FIXTURES: readonly Fixture[] = [
   owner({
     name: 'global table no runtime role can access',
     sql: 'CREATE TABLE public.s1fx_g (id int);',
-    lists: { globals: { 'public.s1fx_g': 'fixture' } },
+    lists: { globals: { ...SHIPPED.globals, 'public.s1fx_g': 'fixture' } },
     expected: ['unused-global-table: public.s1fx_g'],
   }),
   owner({
     name: 'listed global table spa_app reads (control)',
     sql: 'CREATE TABLE public.s1fx_g (id int); GRANT SELECT ON public.s1fx_g TO spa_app;',
-    lists: { globals: { 'public.s1fx_g': 'fixture' } },
+    lists: { globals: { ...SHIPPED.globals, 'public.s1fx_g': 'fixture' } },
     allow: { spa_app: { 'public.s1fx_g': { table: ['SELECT'] } } },
     expected: [],
   }),
