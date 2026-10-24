@@ -5,7 +5,8 @@
 // KeyObject). Header {alg: HS256, typ: JWT}; claims exactly aud = "tenant", tid (tenant), sub
 // (user), sid (session), iat, exp = iat + 15 minutes. Verification is closed: only HS256 (never
 // `none` or an asymmetric alg), aud exactly "tenant", every claim present and of its shape, no other
-// claim, exp - iat = 15 minutes, iat not in the future, exp not passed. The caller (AuthGuard,
+// claim, exp - iat = 15 minutes, iat not in the future, exp not passed (both within
+// CLOCK_TOLERANCE_SECONDS, for clock skew between API instances). The caller (AuthGuard,
 // S1-07h) still compares tid with the tenant of the Host and checks the session state.
 // Library: `jose` (MIT, no dependencies, pinned exactly): maintained JOSE implementation on
 // node:crypto, constant-time HMAC check, rejects `crit`/`b64` misuse.
@@ -15,6 +16,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { errors, jwtVerify, SignJWT } from 'jose';
+import { z } from 'zod';
 import type { ApiAuthConfig } from '../../platform/config/auth.js';
 import { type ApiConfig, InjectApiConfig } from '../../platform/config/config.module.js';
 
@@ -23,7 +25,10 @@ export const ACCESS_TOKEN_AUDIENCE = 'tenant';
 export const REFRESH_TOKEN_BYTES = 32;
 /** base64url of REFRESH_TOKEN_BYTES, unpadded: the only accepted refresh-token form. */
 const REFRESH_TOKEN_TEXT = /^[A-Za-z0-9_-]{43}$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Skew accepted on iat (future) and exp (past) between the instances' clocks. */
+export const CLOCK_TOLERANCE_SECONDS = 5;
+/** The id rule used everywhere (z.uuid()), lower-case only: the form the server issues. */
+const uuid = z.uuid().refine((v) => v === v.toLowerCase());
 const CLAIMS = new Set(['aud', 'tid', 'sub', 'sid', 'iat', 'exp']);
 /** A compact JWS is far shorter; longer input is refused before any parsing. */
 const MAX_TOKEN_LENGTH = 1024;
@@ -51,7 +56,7 @@ export class AccessTokenError extends Error {
 
 const seconds = (ms: number) => Math.floor(ms / 1000);
 const isSubject = (s: AccessTokenSubject) =>
-  UUID.test(s.tid) && UUID.test(s.sub) && UUID.test(s.sid);
+  [s.tid, s.sub, s.sid].every((id) => uuid.safeParse(id).success);
 
 /** Signs an access token for `subject`, issued at `nowMs` (default now). */
 export async function signAccessToken(
@@ -87,6 +92,7 @@ export async function verifyAccessToken(
       audience: ACCESS_TOKEN_AUDIENCE,
       requiredClaims: ['tid', 'sub', 'sid', 'iat', 'exp'],
       maxTokenAge: auth.accessTokenTtlSeconds, // also refuses an iat in the future
+      clockTolerance: CLOCK_TOLERANCE_SECONDS,
       currentDate: new Date(nowMs),
     }));
   } catch (error) {

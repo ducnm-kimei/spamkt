@@ -1,5 +1,6 @@
 // Password and token primitives (S1-07b): argon2id parameters and dummy verification, strict HS256
-// access tokens, refresh-token entropy and digests. Timing evidence: password-timing.serial.test.ts.
+// access tokens, refresh-token entropy and digests. Equal work per attempt is checked here by
+// counting argon2 calls; wall-clock timing is the opt-in benchmark password-timing.serial.test.ts.
 import { createHash, createSecretKey, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
 import { SignJWT, type JWTPayload } from 'jose';
@@ -7,12 +8,23 @@ import { v4 as uuidv4, v7 as uuidv7 } from 'uuid';
 import { describe, expect, it, vi } from 'vitest';
 import * as argon2 from 'argon2';
 
-// Counts argon2 verifications (the real function runs): one per credential attempt.
-const verifyCalls = vi.hoisted(() => [] as string[]);
+// Counts argon2 verifications (the real function runs): one per credential attempt. `failHashes`
+// makes the next N argon2.hash calls reject (an injected failure of the dummy hash).
+const { verifyCalls, failures } = vi.hoisted(() => ({
+  verifyCalls: [] as string[],
+  failures: { hashes: 0 },
+}));
 vi.mock('argon2', async (importOriginal) => {
   const real = await importOriginal<typeof import('argon2')>();
   return {
     ...real,
+    hash: (password: string, options: Parameters<typeof real.hash>[1]) => {
+      if (failures.hashes > 0) {
+        failures.hashes--;
+        return Promise.reject(new Error('injected argon2 failure'));
+      }
+      return real.hash(password, options);
+    },
     verify: (digest: string, password: string | Buffer) => {
       verifyCalls.push(digest);
       return real.verify(digest, password);
@@ -132,8 +144,37 @@ describe('PasswordService', () => {
   });
 
   it('a malformed argon2id hash is a false after the dummy work, never a throw', async () => {
+    verifyCalls.length = 0;
     expect(await passwords.verify('$argon2id$v=19$garbage', 'pw')).toBe(false);
+    // The malformed hash fails parsing (no work), then the dummy is verified.
+    expect(verifyCalls.slice(1)).toEqual([expect.stringMatching(/^\$argon2id\$v=19\$m=19456/)]);
     expect(await passwords.verify(undefined, 42 as unknown as string)).toBe(false);
+  });
+
+  it('a failed dummy hash is not cached: verify returns false, the next call rebuilds it', async () => {
+    const service = new PasswordService();
+    failures.hashes = 1;
+    await expect(service.onModuleInit()).rejects.toThrow('injected'); // startup fails loudly
+    failures.hashes = 2; // also fails the dummy of the next two attempts
+    await expect(service.verify(undefined, 'pw')).resolves.toBe(false);
+    await expect(service.verify('$argon2id$v=19$garbage', 'pw')).resolves.toBe(false);
+    expect(failures.hashes).toBe(0);
+    verifyCalls.length = 0;
+    await expect(service.verify(undefined, 'pw')).resolves.toBe(false);
+    expect(verifyCalls).toHaveLength(1); // a fresh dummy hash, verified once
+    await expect(service.onModuleInit()).resolves.toBeUndefined();
+  });
+
+  it('refuses lone UTF-16 surrogates: never hashed, never verified against the real hash', async () => {
+    const real = await passwords.hash('pass\u{1F600}word');
+    for (const broken of ['pass\uD83Dword', 'pass\uDE00word', '\uD83D']) {
+      await expect(passwords.hash(broken)).rejects.toThrow(PasswordInputError);
+      verifyCalls.length = 0;
+      expect(await passwords.verify(real, broken)).toBe(false);
+      expect(verifyCalls).toHaveLength(1);
+      expect(verifyCalls[0]).not.toBe(real); // the dummy, not the stored hash
+    }
+    expect(await passwords.verify(real, 'pass\u{1F600}word')).toBe(true);
   });
 });
 
@@ -146,9 +187,21 @@ describe('access tokens', () => {
     expect(header).toEqual({ alg: 'HS256', typ: 'JWT' });
     expect(payload).toEqual(valid);
     expect(await verifyAccessToken(auth, token, NOW)).toEqual({ ...subject, iat, exp: valid.exp });
-    // Still valid one second before expiry, expired at it.
-    await expect(verifyAccessToken(auth, token, NOW + 899_000)).resolves.toBeDefined();
-    expect((await rejection(token, NOW + 900_000)).reason).toBe('expired');
+    // 5 s clock tolerance: still valid one second before exp + 5 s, expired at it.
+    await expect(verifyAccessToken(auth, token, NOW + 904_000)).resolves.toBeDefined();
+    expect((await rejection(token, NOW + 905_000)).reason).toBe('expired');
+  });
+
+  it('tolerates 5 s of clock skew on iat, not more', async () => {
+    const ahead = (s: number) => ({
+      ...valid,
+      iat: iat + s,
+      exp: iat + s + ACCESS_TOKEN_TTL_SECONDS,
+    });
+    await expect(verifyAccessToken(auth, await forge(ahead(5)), NOW)).resolves.toMatchObject(
+      subject,
+    );
+    expect((await rejection(await forge(ahead(6)))).reason).toBe('invalid');
   });
 
   it('refuses to sign a subject that is not lower-case UUIDs', async () => {

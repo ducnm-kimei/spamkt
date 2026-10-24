@@ -1,6 +1,11 @@
 // Container benchmark of the argon2id parameters (S1-07b; task S1-07: hashing within 300 ms in the
-// dev container). Serial project: alone, after every other suite, so other workers do not skew it.
-// Warm-up first, then sequential samples; reports min/median/p95/max of each path.
+// dev container). OPT-IN: wall-clock numbers depend on host load, so `make test` (the merge gate)
+// skips it; equal work per attempt is gated deterministically in cryptography.test.ts. Run it on a
+// quiet host, and again before changing ARGON2_PARAMS:
+//   docker compose run --rm --no-deps -e AUTH_BENCH=1 tools npx vitest run --config vitest.config.ts \
+//     --project @spamkt/api:serial apps/api/test/auth/password-timing.serial.test.ts
+// Serial project: alone, after every other suite. Warm-up first, then sequential samples; reports
+// min/median/p95/max of each path.
 import { describe, expect, it } from 'vitest';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 
@@ -26,7 +31,7 @@ const stats = (sorted: number[]) => ({
   max: Math.round(sorted.at(-1)!),
 });
 
-describe('argon2id timing in the container', () => {
+describe.skipIf(process.env.AUTH_BENCH !== '1')('argon2id timing in the container', () => {
   it(`hash and verify p95 stay within ${BUDGET_MS} ms; failure paths take the same time`, async () => {
     const passwords = new PasswordService();
     await passwords.onModuleInit();

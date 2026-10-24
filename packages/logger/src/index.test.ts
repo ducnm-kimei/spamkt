@@ -422,7 +422,7 @@ describe('@spamkt/logger', () => {
 
   it('a service spec accepts only own rule names and well-formed shapes', () => {
     const spec = (field: unknown) =>
-      ({ service: 'svc', messages: [], fields: { cookie: field as FieldSpec } }) as const;
+      ({ service: 'svc', messages: [], fields: { state: field as FieldSpec } }) as const;
     // Inherited Object.prototype members are not rules: Object(raw) would log the raw value.
     for (const bad of ['constructor', 'toString', 'hasOwnProperty', '__proto__', 'phone'])
       expect(() => createLogger('info', capture(), spec(bad))).toThrow('invalid field spec');
@@ -453,9 +453,15 @@ describe('@spamkt/logger', () => {
     const own = capture();
     createLogger('info', own).info(LOG.requestCompleted, secrets as LogFields);
     expect(own.lines.join('')).not.toMatch(/sentinel|argon2|\+84|a@b/);
-    for (const name of [...Object.keys(secrets), 'Password', 'refresh-token', 'PHONE_E164']) {
+    const prefixed = ['customerPhone', 'zaloCookie', 'zalo_cookie', 'tokenHash', 'clientSecret'];
+    const others = ['Password', 'refresh-token', 'PHONE_E164', 'passwd', 'otpCode', 'jwtId'];
+    for (const name of [...Object.keys(secrets), ...prefixed, ...others, 'Authorization']) {
       const spec = { service: 'svc', messages: ['m'], fields: { [name]: 'code' } } as const;
       expect(() => createLogger('info', capture(), spec)).toThrow('invalid field name');
+    }
+    for (const name of ['channelAccountId', 'closeCode', 'attempt', 'state']) {
+      const spec = { service: 'svc', messages: ['m'], fields: { [name]: 'code' } } as const;
+      expect(() => createLogger('info', capture(), spec)).not.toThrow();
     }
   });
 
