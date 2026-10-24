@@ -1,14 +1,13 @@
 // Tenant isolation through withTenant (CLAUDE.md invariant 1, S0-02, issue #24), against the Compose
 // Postgres as spa_app only: no superuser or migrator credentials, RLS never disabled.
-// Each test creates its own two tenants (UUID v7) through withTenant and removes them the same way,
-// so tests are independent of order. Every expected SQL error runs in its own withTenant call (its
-// own transaction), never after an aborted statement.
-//
-// Interim (owner decision on #23): spa_app may still INSERT/DELETE tenants, so fixtures create
-// tenants as spa_app inside withTenant(newId). S0-09 moves tenant creation to the platform role.
+// Each test creates its own fresh tenants (UUID v7): the tenant row as spa_platform
+// (test/support/tenant-fixture.ts, S1-03d), its branch through withTenant. Tenants are retained, never
+// deleted (RLS hides them from every other tenant), so tests are independent of order and no
+// assertion assumes an empty table. Every expected SQL error runs in its own withTenant call (its own
+// transaction), never after an aborted statement.
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { branches, tenants } from '../../src/db/schema/index.js';
 import { createLogger, type DestinationStream, LOG } from '@spamkt/logger';
 import { loadAppDatabaseConfig } from '../../src/platform/config/database.js';
@@ -28,19 +27,16 @@ import {
   onFreshConnection,
   sqlState,
 } from '../support/db.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 interface Fixture {
   id: string;
   branchId: string;
 }
 
-const created: string[] = [];
-
 async function createTenant(name: string): Promise<Fixture> {
-  const id = uuidv7();
-  created.push(id);
+  const id = await createTestTenant(name);
   const branchId = await withTenant(id, async (tx) => {
-    await tx.insert(tenants).values({ id, tenantId: id, name });
     const [branch] = await tx
       .insert(branches)
       .values({ tenantId: id, name: `${name} - CS1` })
@@ -81,24 +77,6 @@ const backendAlive = (pid: number) =>
   onFreshConnection(
     async (q) => (await q('SELECT 1 FROM pg_stat_activity WHERE pid = $1', [pid])).length > 0,
   );
-
-// Attempt every deletion; ids stay listed until their deletion succeeded; report all failures.
-afterEach(async () => {
-  const ids = [...created];
-  const results = await Promise.allSettled(
-    ids.map((id) =>
-      withTenant(id, async (tx) => {
-        await tx.delete(branches).where(eq(branches.tenantId, id));
-        await tx.delete(tenants).where(eq(tenants.id, id));
-      }),
-    ),
-  );
-  ids.forEach((id, i) => {
-    if (results[i]!.status === 'fulfilled') created.splice(created.indexOf(id), 1);
-  });
-  const errors = results.flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
-  if (errors.length > 0) throw new AggregateError(errors, 'tenant fixture cleanup failed');
-});
 
 afterAll(closeDatabase);
 
@@ -200,7 +178,6 @@ describe('withTenant: tenant A cannot touch tenant B', () => {
   it('cannot insert a tenant row for another tenant id', async () => {
     const [a, b] = await twoTenants();
     const other = uuidv7();
-    created.push(other); // cleaned up if the insert were ever to succeed
     const insertNew = withTenant(a.id, (tx) =>
       tx.insert(tenants).values({ id: other, tenantId: other, name: 'giả mạo' }),
     );
@@ -285,8 +262,8 @@ describe('withTenant: guards', () => {
       await tx.insert(branches).values({ tenantId: a.id, name: 'không được lưu' });
       // Duplicate primary key, caught and ignored: Postgres has aborted the transaction.
       await tx
-        .insert(tenants)
-        .values({ id: a.id, tenantId: a.id, name: 'trùng' })
+        .insert(branches)
+        .values({ id: a.branchId, tenantId: a.id, name: 'trùng' })
         .catch(() => null);
       return 'ok';
     });

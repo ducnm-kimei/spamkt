@@ -5,8 +5,9 @@
 // read-only lookups; sanitized unwrap failures; wiping of every temporary key; initialize never
 // appending a DEK once one exists, whatever the master-key order of a concurrent writer.
 //
-// Leftover rows: spa_app has no DELETE on the key tables, so tenants that got keys stay in the test
-// database (random UUID v7 tenants hidden by RLS); no assertion reads another tenant's rows.
+// Leftover rows: spa_app has no DELETE on the key tables and tenants are created as spa_platform
+// and retained (test/support/tenant-fixture.ts, S1-03d), so they stay in the test database (random
+// UUID v7 tenants hidden by RLS); no assertion reads another tenant's rows.
 import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +16,6 @@ import { inspect } from 'node:util';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { tenants } from '../../src/db/schema/index.js';
 import { loadApiConfig } from '../../src/platform/config/config.module.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { CryptoError, open, seal } from '../../src/platform/crypto/envelope.js';
@@ -33,6 +33,7 @@ import {
   withTenant,
 } from '../../src/platform/db/index.js';
 import { failureOf, onFreshConnection } from '../support/db.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 /** Every 32-byte buffer from randomBytes, every open() result and HKDF output (wipe checks). */
 const secrets = vi.hoisted(() => ({ list: [] as Uint8Array[] }));
@@ -102,13 +103,7 @@ const serviceWith = (master: string, version = 1, keyring?: string, keys = repo)
   new CryptoService(providerWith(master, version, keyring), keys);
 const v1 = serviceWith(MASTER_1);
 
-async function createTenant(): Promise<string> {
-  const id = uuidv7();
-  await withTenant(id, async (tx) => {
-    await tx.insert(tenants).values({ id, tenantId: id, name: `index ${id}` });
-  });
-  return id;
-}
+const createTenant = () => createTestTenant('index');
 const encrypt = (svc: CryptoService, id: string, text = 'secret') =>
   withTenant(id, (tx) => svc.encrypt(tx, id, ROW, new Sensitive(Buffer.from(text))));
 const index = (svc: CryptoService, id: string, value = PHONE) =>

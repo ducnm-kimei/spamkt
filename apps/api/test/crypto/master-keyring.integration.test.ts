@@ -5,7 +5,8 @@
 // material under version 1 it is CRYPTO_MASTER_KEY_MISMATCH. No rewrap, no extra grant: reading old
 // data works in a READ ONLY transaction.
 //
-// Leftover rows: as in crypto.integration.test.ts (spa_app cannot delete tenant keys).
+// Leftover rows: as in crypto.integration.test.ts (spa_app cannot delete tenant keys; tenants are
+// created as spa_platform through test/support/tenant-fixture.ts and retained).
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +14,6 @@ import { inspect } from 'node:util';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
-import { tenants } from '../../src/db/schema/index.js';
 import { loadApiConfig } from '../../src/platform/config/config.module.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { CryptoError } from '../../src/platform/crypto/envelope.js';
@@ -22,6 +22,7 @@ import { Sensitive } from '../../src/platform/crypto/sensitive.js';
 import { TenantKeyRepository } from '../../src/platform/crypto/tenant-key.repository.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { failureOf } from '../support/db.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 // Fake 32-byte master keys (test only).
 const MASTER_1 = 'test-only-master-key-s0-06e2-v01';
@@ -59,13 +60,7 @@ function serviceWith(master: string, version: number, keyring?: string): CryptoS
   return new CryptoService(new ConfigKeyProvider(config), repo);
 }
 
-async function createTenant(): Promise<string> {
-  const id = uuidv7();
-  await withTenant(id, async (tx) => {
-    await tx.insert(tenants).values({ id, tenantId: id, name: `keyring ${id}` });
-  });
-  return id;
-}
+const createTenant = () => createTestTenant('keyring');
 const encrypt = (svc: CryptoService, id: string, text: string) =>
   withTenant(id, (tx) => svc.encrypt(tx, id, ROW, new Sensitive(Buffer.from(text))));
 const decryptIn = (svc: CryptoService, id: string, envelope: Buffer, readOnly = false) =>
