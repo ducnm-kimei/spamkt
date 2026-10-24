@@ -6,10 +6,13 @@
 // `INSERT ... ON CONFLICT DO NOTHING` without a conflict target needs INSERT alone (no SELECT, no
 // RETURNING, no UPDATE). A target (`ON CONFLICT (id)`) would need SELECT on its columns, which
 // spa_platform does not have under the current grants of 0008 (42501, test/tenant/seed.test.ts).
-// Without a target every unique violation is skipped, but tenants' only unique keys are (id) and
-// (tenant_id, id), and id = tenant_id, so any conflict is a row with this id. That set is pinned by
-// test/tenant/seed.test.ts: a new unique key (e.g. UNIQUE (slug)) fails it, so this helper is
-// revisited then. The caller's read-back tells a skipped insert (row absent) from an existing row.
+// Without a target every unique violation is skipped. tenants' unique keys are (id), (tenant_id, id)
+// and (slug) (S1-04b), and id = tenant_id, so a skipped insert is either a row with this id or
+// another tenant holding this slug. Both look alike here; the caller's read-back, under RLS (its
+// own tenant only), tells them apart: no row means the insert was skipped for another tenant's
+// row (SEED_TENANT_MISSING in dev-seed.ts), a row whose name or slug differs is a conflict. The set
+// of unique keys is pinned by test/tenant/seed.test.ts: a new one fails it, so this helper is
+// revisited then.
 // The unique key serializes concurrent callers: a second insert of the same id waits for the first
 // transaction, then does nothing.
 //
@@ -20,9 +23,16 @@
 import { tenants } from '../../db/schema/index.js';
 import { withPlatformTenant } from '../../platform/db/index.js';
 
-/** Inserts tenant `tenantId` named `name` unless a row with that id exists (left unchanged). */
-export async function insertTenantIfAbsent(tenantId: string, name: string): Promise<void> {
+/**
+ * Inserts tenant `tenantId` named `name` with slug `slug` unless a row with that id or that slug
+ * exists (left unchanged). The caller must read the row back and compare both values.
+ */
+export async function insertTenantIfAbsent(
+  tenantId: string,
+  name: string,
+  slug: string,
+): Promise<void> {
   await withPlatformTenant(tenantId, (tx) =>
-    tx.insert(tenants).values({ id: tenantId, tenantId, name }).onConflictDoNothing(),
+    tx.insert(tenants).values({ id: tenantId, tenantId, name, slug }).onConflictDoNothing(),
   );
 }

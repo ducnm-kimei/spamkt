@@ -46,8 +46,8 @@ vi.mock('../../src/modules/platform/tenant-bootstrap.js', async (importOriginal)
     await importOriginal<typeof import('../../src/modules/platform/tenant-bootstrap.js')>();
   return {
     ...real,
-    insertTenantIfAbsent: (id: string, name: string) =>
-      bootstrap.skip ? Promise.resolve() : real.insertTenantIfAbsent(id, name),
+    insertTenantIfAbsent: (id: string, name: string, slug: string) =>
+      bootstrap.skip ? Promise.resolve() : real.insertTenantIfAbsent(id, name, slug),
   };
 });
 
@@ -163,9 +163,12 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
   const crypto = new CryptoService(new ConfigKeyProvider(config), new TenantKeyRepository());
   const initialize = (tx: Parameters<CryptoService['initialize']>[0], id: string) =>
     crypto.initialize(tx, id);
+  /** A valid, unused slug (tenants_slug_format). */
+  const freshSlug = () => `s-${uuidv7().replaceAll('-', '').slice(-20)}`;
   const fresh = (): SeedFixture => ({
     tenantId: uuidv7(),
     name: `Spa ${uuidv7().slice(-12)}`,
+    slug: freshSlug(),
     branches: [
       { id: uuidv7(), name: 'Cơ sở 1' },
       { id: uuidv7(), name: 'Cơ sở 2' },
@@ -187,7 +190,7 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     const first = await snapshot(DEMO_FIXTURE.tenantId);
     expect(await createSeedTenant(DEMO_FIXTURE, initialize)).toBe(version);
     expect(await snapshot(DEMO_FIXTURE.tenantId)).toEqual(first);
-    expect(first.tenants.map((t) => t.name)).toEqual(['Spa Demo']);
+    expect(first.tenants.map((t) => [t.name, t.slug])).toEqual([['Spa Demo', 'demo']]);
     expect(first.branches.map((b) => b.id)).toEqual(DEMO_FIXTURE.branches.map((b) => b.id));
     expect(first.keys.length).toBeGreaterThanOrEqual(1);
     expect(first.indexKeys.length).toBeGreaterThanOrEqual(1);
@@ -208,8 +211,9 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
 
   it("pins tenants' unique keys: the platform stage's targetless ON CONFLICT relies on them", async () => {
     // ON CONFLICT DO NOTHING without a target skips every unique (or exclusion) violation; with
-    // only (id) and (tenant_id, id), and id = tenant_id, a skip means "a row with this id exists".
-    // A new key (S1-04's UNIQUE (slug)) fails this test: revisit tenant-bootstrap.ts then.
+    // (id), (tenant_id, id) and (slug), and id = tenant_id, a skip means "a row with this id
+    // exists" or "another tenant holds this slug": the read-back tells them apart (tests below).
+    // Any other new key fails this test: revisit tenant-bootstrap.ts then.
     const rows = await onFreshConnection((q) =>
       q(`SELECT pg_get_indexdef(indexrelid) AS def FROM pg_index
           WHERE indrelid = 'public.tenants'::regclass AND (indisunique OR indisexclusion)
@@ -217,6 +221,7 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     );
     expect(rows.map((r) => r.def)).toEqual([
       'CREATE UNIQUE INDEX tenants_pkey ON public.tenants USING btree (id)',
+      'CREATE UNIQUE INDEX tenants_slug_key ON public.tenants USING btree (slug)',
       'CREATE UNIQUE INDEX tenants_tenant_id_id_key ON public.tenants USING btree (tenant_id, id)',
     ]);
   });
@@ -243,10 +248,13 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
   it('the platform stage inserts an absent tenant only, with the INSERT grant of 0008 alone', async () => {
     const id = uuidv7();
     // Concurrent: the unique key makes the others wait, then do nothing (no error, no second row).
-    await Promise.all(['Spa A', 'Spa A', 'Spa A'].map((name) => insertTenantIfAbsent(id, name)));
+    const slug = freshSlug();
+    await Promise.all(
+      ['Spa A', 'Spa A', 'Spa A'].map((name) => insertTenantIfAbsent(id, name, slug)),
+    );
     // An existing row is left as it is: spa_platform cannot read, rename or overwrite it.
-    await insertTenantIfAbsent(id, 'Spa B');
-    expect((await snapshot(id)).tenants.map((t) => t.name)).toEqual(['Spa A']);
+    await insertTenantIfAbsent(id, 'Spa B', freshSlug());
+    expect((await snapshot(id)).tenants.map((t) => [t.name, t.slug])).toEqual([['Spa A', slug]]);
     // Why the helper names no conflict target: inferring one needs SELECT on its columns, which
     // the current grants (0008) do not give spa_platform. A later SELECT grant (Q-14 (a)) makes
     // this succeed: then the helper may name its target (revisit tenant-bootstrap.ts).
@@ -281,7 +289,7 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
 
   it('completes a run that stopped after the platform stage (bare tenant row)', async () => {
     const fixture = fresh();
-    await insertTenantIfAbsent(fixture.tenantId, fixture.name);
+    await insertTenantIfAbsent(fixture.tenantId, fixture.name, fixture.slug);
     expect(await snapshot(fixture.tenantId)).toMatchObject({ branches: [], keys: [] });
     expect(await createSeedTenant(fixture, initialize)).toBe(1);
     const state = await snapshot(fixture.tenantId);
@@ -296,6 +304,23 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     const renamed = { ...DEMO_FIXTURE, name: 'Renamed' };
     expect(await failureOf(() => createSeedTenant(renamed, initialize))).toMatchObject({
       code: 'SEED_FIXTURE_CONFLICT',
+    });
+    // The demo row exists with another slug than the fixture's: kept, a conflict.
+    const reslugged = { ...DEMO_FIXTURE, slug: freshSlug() };
+    expect(await failureOf(() => createSeedTenant(reslugged, initialize))).toMatchObject({
+      code: 'SEED_FIXTURE_CONFLICT',
+    });
+    // Another tenant asking for the demo's slug: the platform insert is skipped (UNIQUE (slug),
+    // targetless ON CONFLICT), so no row of its own is read back: SEED_TENANT_MISSING.
+    const squatter = { ...fresh(), slug: DEMO_FIXTURE.slug };
+    expect(await failureOf(() => createSeedTenant(squatter, initialize))).toMatchObject({
+      code: 'SEED_TENANT_MISSING',
+    });
+    expect(await snapshot(squatter.tenantId)).toEqual({
+      tenants: [],
+      branches: [],
+      keys: [],
+      indexKeys: [],
     });
     // Another tenant whose branch id is the demo's: its tenant stage rolls back (its bare tenant
     // row from the platform stage stays, as after any partial run), the demo is untouched.

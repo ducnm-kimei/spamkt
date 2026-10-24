@@ -29,7 +29,8 @@ export { closeDatabase } from './platform/db/index.js';
 const SEED_ERRORS = {
   SEED_FIXTURE_CONFLICT: 'the fixture tenant or branches exist with other values; left unchanged',
   // The platform stage committed nothing visible: its targetless ON CONFLICT skipped the insert
-  // for another unique key, or the row is not this tenant's (tenant-bootstrap.ts).
+  // for another unique key (e.g. another tenant holds the slug), or the row is not this tenant's
+  // (tenant-bootstrap.ts).
   SEED_TENANT_MISSING: 'the fixture tenant row is absent after the platform stage',
 } as const;
 
@@ -66,14 +67,14 @@ export type InitializeKeys = (tx: Tx, tenantId: string) => Promise<number>;
  */
 export async function createSeedTenant(fixture: SeedFixture, initializeKeys: InitializeKeys) {
   const { tenantId } = fixture;
-  await insertTenantIfAbsent(tenantId, fixture.name);
+  await insertTenantIfAbsent(tenantId, fixture.name, fixture.slug);
   return withTenant(tenantId, async (tx) => {
     const tenant = await tx
-      .select({ name: tenants.name })
+      .select({ name: tenants.name, slug: tenants.slug })
       .from(tenants)
       .where(eq(tenants.id, tenantId));
     if (tenant.length === 0) throw new SeedError('SEED_TENANT_MISSING');
-    if (tenant[0]!.name !== fixture.name) throw new SeedError();
+    if (tenant[0]!.name !== fixture.name || tenant[0]!.slug !== fixture.slug) throw new SeedError();
     await tx
       .insert(branches)
       .values(fixture.branches.map((b) => ({ id: b.id, tenantId, name: b.name })))

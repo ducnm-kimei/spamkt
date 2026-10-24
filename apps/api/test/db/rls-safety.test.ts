@@ -70,11 +70,13 @@ describe('RLS safety net: live catalog', () => {
         ?.grants.map((g) => `${g.role}-${g.privilege}-${g.column ?? '*'}-${g.grantable}`)
         .sort(),
     ).toEqual(['DELETE', 'INSERT', 'SELECT'].map((p) => `${PLATFORM_ROLE}-${p}-*-false`));
-    // spa_platform on tenants: INSERT only, under the ordinary tenant policy (TO public).
+    // spa_platform on tenants: INSERT, and UPDATE of name, status, updated_at (S1-04b, 0011),
+    // under the ordinary tenant policy (TO public).
     const tenants = byId.get('public.tenants');
-    expect(tenants?.grants.filter((g) => g.role === PLATFORM_ROLE)).toEqual(
-      grants(PLATFORM_ROLE, ['INSERT']),
-    );
+    expect(tenants?.grants.filter((g) => g.role === PLATFORM_ROLE)).toEqual([
+      ...grants(PLATFORM_ROLE, ['INSERT']),
+      ...['name', 'status', 'updated_at'].flatMap((c) => grants(PLATFORM_ROLE, ['UPDATE'], c)),
+    ]);
     expect(tenants?.policies.find((p) => p.name === 'tenant_isolation')?.appliesTo).toContain(
       PLATFORM_ROLE,
     );

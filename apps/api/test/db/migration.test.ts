@@ -142,7 +142,8 @@ describe('migrations 0000-0003: tenant tables', () => {
   const CRUD = { SELECT: true, INSERT: true, UPDATE: true, DELETE: true };
   const EXPECTED_PRIVILEGES: Record<(typeof TABLES)[number], Record<string, boolean>> = {
     // No INSERT or DELETE since 0009 (S1-03g): spa_platform creates tenants, nobody deletes them.
-    tenants: { SELECT: true, INSERT: false, UPDATE: true, DELETE: false },
+    // UPDATE per column since 0011 (S1-04b, below).
+    tenants: { SELECT: true, INSERT: false, UPDATE: false, DELETE: false },
     branches: CRUD,
     tenant_encryption_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
     tenant_index_keys: { SELECT: true, INSERT: true, UPDATE: false, DELETE: false },
@@ -150,7 +151,7 @@ describe('migrations 0000-0003: tenant tables', () => {
     audit_logs: { SELECT: true, INSERT: false, UPDATE: false, DELETE: false },
   };
   const EXPECTED_ACL: Record<(typeof TABLES)[number], string> = {
-    tenants: 'SELECT,UPDATE',
+    tenants: 'SELECT',
     branches: 'DELETE,INSERT,SELECT,UPDATE',
     tenant_encryption_keys: 'INSERT,SELECT',
     tenant_index_keys: 'INSERT,SELECT',
@@ -182,8 +183,8 @@ describe('migrations 0000-0003: tenant tables', () => {
   });
 
   // Grants to spa_relay (outbox_events only, migration 0006) are asserted in outbox-relay.test.ts;
-  // spa_app's column grants in the next test. spa_platform (migration 0008): INSERT on tenants only,
-  // no column grant anywhere.
+  // spa_app's column grants in the next test. spa_platform: INSERT on tenants (0008) and UPDATE of
+  // tenants.name, status, updated_at (0011, S1-04b); no other column grant.
   it.each(TABLES)(
     '%s: explicit grants only (owner, spa_app, spa_platform), no PUBLIC',
     async (table) => {
@@ -210,7 +211,11 @@ describe('migrations 0000-0003: tenant tables', () => {
           'pg_class c JOIN pg_attribute t ON t.attrelid = c.oid, aclexplode(t.attacl) a',
           `AND a.grantee <> 'spa_app'::regrole`,
         ),
-      ).toEqual([]);
+      ).toEqual(
+        table === 'tenants'
+          ? [{ grantee: 'spa_platform', privileges: 'UPDATE,UPDATE,UPDATE' }]
+          : [],
+      );
     },
   );
 
@@ -252,6 +257,11 @@ describe('migrations 0000-0003: tenant tables', () => {
         ...insert('outbox_events', ['event_type', 'id', 'payload', 'payload_version', 'tenant_id']),
         ...rewrap('tenant_encryption_keys', 'wrapped_dek_enc'),
         ...rewrap('tenant_index_keys', 'wrapped_index_key_enc'),
+        // Profile/configuration only (S1-04b, 0011): never slug, status, id, tenant_id, created_at.
+        ...['name', 'settings', 'updated_at'].map((c) => ({
+          col: `tenants.${c}`,
+          privileges: 'UPDATE',
+        })),
       ].sort((x, y) => (x.col < y.col ? -1 : 1)),
     );
   });
@@ -624,7 +634,7 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     });
   });
 
-  it('holds exactly INSERT on tenants and SELECT, INSERT, DELETE on tenant_domains', async () => {
+  it('holds exactly INSERT (+ column UPDATE) on tenants and SELECT, INSERT, DELETE on tenant_domains', async () => {
     const tables = [...TABLES, 'tenant_domains'];
     const rows = await platform((q) =>
       q(
@@ -640,18 +650,24 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
       { table: 'tenant_domains', held: 'DELETE,INSERT,SELECT' },
       { table: 'tenants', held: 'INSERT' },
     ]);
-    // Every listed table exists (has_table_privilege(NULL, ...) would hide a missing one), and no
-    // column of any relation grants spa_platform anything (the matrix sees table level only).
+    // Every listed table exists (has_table_privilege(NULL, ...) would hide a missing one), and the
+    // only column grants of spa_platform are UPDATE of tenants.name, status, updated_at (0011,
+    // S1-04b; the matrix sees table level only).
     const [check] = await platform((q) =>
       q(
         `SELECT bool_and(to_regclass('public.' || t) IS NOT NULL) AS all_exist,
-                (SELECT count(*)::int FROM pg_attribute t, aclexplode(t.attacl) a
+                (SELECT string_agg(c.relname || '.' || t.attname || ':' || a.privilege_type, ','
+                                   ORDER BY c.relname, t.attname)
+                   FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid, aclexplode(t.attacl) a
                   WHERE a.grantee = 'spa_platform'::regrole) AS column_grants
            FROM unnest($1::text[]) AS t`,
         [tables],
       ),
     );
-    expect(check).toEqual({ all_exist: true, column_grants: 0 });
+    expect(check).toEqual({
+      all_exist: true,
+      column_grants: 'tenants.name:UPDATE,tenants.status:UPDATE,tenants.updated_at:UPDATE',
+    });
     const [fn] = await platform((q) =>
       q(`SELECT has_function_privilege('public.lookup_tenant(text)', 'EXECUTE') AS lookup`),
     );
@@ -672,7 +688,9 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
       );
     }
     for (const statement of [
-      `UPDATE tenants SET name = 'x'`,
+      // UPDATE of name / status / updated_at is granted (S1-04b, 0011); no other column.
+      `UPDATE tenants SET slug = 'xyz'`,
+      `UPDATE tenants SET settings = '{}'`,
       `DELETE FROM tenants`,
       `INSERT INTO branches (id, tenant_id, name) VALUES ('${uuidv7()}', '${tenant}', 'x')`,
       // No SELECT: RETURNING is denied too.

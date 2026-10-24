@@ -1,0 +1,132 @@
+// Tenant metadata writes by the runtime roles (S1-04b, migration 0011; CLAUDE.md invariants 1-3):
+// spa_app UPDATEs only name, settings and updated_at of its own tenant; spa_platform INSERTs and
+// UPDATEs only name, status and updated_at, under the ordinary tenant policy (the tenant of
+// withPlatformTenant), with no SELECT. The owner-side catalog and backfill checks are
+// test/db/tenant-metadata.test.sql. Tenants are never deleted: fresh UUID v7 tenants per test.
+import { eq, sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, describe, expect, it } from 'vitest';
+import { tenants, TENANT_SLUG } from '../../src/db/schema/index.js';
+import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
+import { sqlState } from '../support/db.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
+
+const DENIED = '42501';
+const freshSlug = () => `m-${uuidv7().replaceAll('-', '').slice(-20)}`;
+/** Tenant `id` as it sees itself (spa_app). */
+const row = async (id: string) =>
+  (await withTenant(id, (tx) => tx.select().from(tenants).where(eq(tenants.id, id))))[0]!;
+
+afterAll(async () => {
+  await closeDatabase();
+});
+
+describe('tenant slug bootstrap', () => {
+  it('an omitted slug gets a valid, distinct placeholder; status active, settings {}', async () => {
+    const [a, b] = [await createTestTenant(), await createTestTenant()];
+    const [ra, rb] = [await row(a), await row(b)];
+    for (const r of [ra, rb]) {
+      expect(r.slug).toMatch(/^t-[0-9a-f]{32}$/);
+      expect(r.slug).toMatch(new RegExp(TENANT_SLUG));
+      expect(r).toMatchObject({ status: 'active', settings: {} });
+    }
+    expect(ra.slug).not.toBe(rb.slug);
+  });
+
+  it('spa_platform sets an explicit slug; another tenant cannot reuse it (23505)', async () => {
+    const slug = freshSlug();
+    const a = uuidv7();
+    await withPlatformTenant(a, (tx) =>
+      tx.insert(tenants).values({ id: a, tenantId: a, name: 'Spa slug', slug }),
+    );
+    expect((await row(a)).slug).toBe(slug);
+    const b = uuidv7();
+    const dup = withPlatformTenant(b, (tx) =>
+      tx.insert(tenants).values({ id: b, tenantId: b, name: 'Spa dup', slug }),
+    );
+    expect(await sqlState(dup)).toBe('23505');
+    const invalid = withPlatformTenant(b, (tx) =>
+      tx.insert(tenants).values({ id: b, tenantId: b, name: 'Spa bad', slug: 'Bad_Slug' }),
+    );
+    expect(await sqlState(invalid)).toBe('23514');
+  });
+});
+
+describe('spa_app: profile columns only', () => {
+  it('updates name and settings of its own tenant (Drizzle sets updated_at)', async () => {
+    const a = await createTestTenant('Spa A');
+    const before = await row(a);
+    await withTenant(a, (tx) =>
+      tx
+        .update(tenants)
+        .set({ name: 'Spa A2', settings: { brandColor: '#aa3366' } })
+        .where(eq(tenants.id, a)),
+    );
+    const after = await row(a);
+    expect(after).toMatchObject({
+      name: 'Spa A2',
+      settings: { brandColor: '#aa3366' },
+      slug: before.slug,
+      status: 'active',
+    });
+    expect(after.updatedAt.getTime()).toBeGreaterThanOrEqual(before.updatedAt.getTime());
+  });
+
+  it.each([
+    ['slug', sql`UPDATE tenants SET slug = 'spa-renamed'`],
+    ['status', sql`UPDATE tenants SET status = 'suspended'`],
+    ['id', sql`UPDATE tenants SET id = id`],
+    ['tenant_id', sql`UPDATE tenants SET tenant_id = tenant_id`],
+    ['created_at', sql`UPDATE tenants SET created_at = now()`],
+  ])('cannot UPDATE %s (42501)', async (_column, statement) => {
+    const a = await createTestTenant();
+    const before = await row(a);
+    expect(await sqlState(withTenant(a, (tx) => tx.execute(statement)))).toBe(DENIED);
+    expect(await row(a)).toEqual(before);
+  });
+
+  it("cannot touch another tenant's row", async () => {
+    const [a, b] = [await createTestTenant('Spa A'), await createTestTenant('Spa B')];
+    const updated = await withTenant(a, (tx) =>
+      tx.update(tenants).set({ name: 'hacked' }).where(eq(tenants.id, b)).returning(),
+    );
+    expect(updated).toEqual([]);
+    expect((await row(b)).name).toBe('Spa B');
+  });
+});
+
+describe('spa_platform: name and status, tenant-scoped', () => {
+  it("suspends and renames the selected tenant only; another tenant's row is untouched", async () => {
+    const [a, b] = [await createTestTenant('Spa A'), await createTestTenant('Spa B')];
+    const beforeB = await row(b);
+    await withPlatformTenant(a, (tx) =>
+      tx.execute(sql`UPDATE tenants SET status = 'suspended', name = 'Spa A*', updated_at = now()`),
+    );
+    expect(await row(a)).toMatchObject({ status: 'suspended', name: 'Spa A*' });
+    expect(await row(b)).toEqual(beforeB);
+    // Reactivation is the same grant.
+    await withPlatformTenant(a, (tx) => tx.execute(sql`UPDATE tenants SET status = 'active'`));
+    expect((await row(a)).status).toBe('active');
+  });
+
+  it.each([
+    ['slug', sql`UPDATE tenants SET slug = 'spa-renamed'`],
+    ['settings', sql`UPDATE tenants SET settings = '{}'`],
+    ['tenant_id', sql`UPDATE tenants SET tenant_id = tenant_id`],
+    // No SELECT grant: a WHERE or RETURNING on tenant columns is refused too.
+    ['a WHERE on id', sql`UPDATE tenants SET status = 'suspended' WHERE id IS NOT NULL`],
+    ['RETURNING', sql`UPDATE tenants SET status = 'suspended' RETURNING status`],
+    ['DELETE', sql`DELETE FROM tenants`],
+  ])('is denied %s (42501)', async (_what, statement) => {
+    const a = await createTestTenant();
+    const before = await row(a);
+    expect(await sqlState(withPlatformTenant(a, (tx) => tx.execute(statement)))).toBe(DENIED);
+    expect(await row(a)).toEqual(before);
+  });
+
+  it('rejects an invalid status (23514)', async () => {
+    const a = await createTestTenant();
+    const bad = withPlatformTenant(a, (tx) => tx.execute(sql`UPDATE tenants SET status = 'gone'`));
+    expect(await sqlState(bad)).toBe('23514');
+  });
+});

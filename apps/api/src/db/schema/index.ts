@@ -90,20 +90,40 @@ const timestamps = () => ({
     .$onUpdate(() => new Date()),
 });
 
+// Tenant slug (S1-04b, erd.md §3): 3-40 lower-case ASCII letters and digits, single inner hyphens.
+// Globally unique; it names the default subdomain <slug>.<TENANT_ROOT_DOMAIN>. Reserved names
+// (admin, ...) are refused by provisioning (S1-16), not by this CHECK.
+export const TENANT_SLUG = String.raw`^[a-z0-9](-?[a-z0-9]){2,39}$`;
+// Bootstrap placeholder when a tenant is inserted without a slug (test fixtures, the platform stage
+// before S1-16): 't-' + a random UUID without hyphens (34 characters, matches TENANT_SLUG). Not an
+// identifier anyone relies on and not an authorization mechanism; provisioning sets a real slug.
+const SLUG_PLACEHOLDER = sql`('t-' || replace(gen_random_uuid()::text, '-', ''))`;
+export const TENANT_STATUSES = ['active', 'suspended'] as const;
+
 // A tenant (spa brand) is its own tenant-scoped root: tenant_id always equals id, so the same RLS
 // policy as every other table applies. Insert with the same value in both, e.g.
 // `const id = uuidv7(); insert(tenants).values({ id, tenantId: id, name })`.
+// Writes by column (migration 0011): spa_app UPDATEs name, settings, updated_at only; spa_platform
+// INSERTs and UPDATEs name, status, updated_at only. Nobody at runtime changes id, tenant_id, slug
+// or created_at. settings is a JSON object, validated by zod at the API boundary (S1-12).
 export const tenants = pgTable(
   'tenants',
   {
     id: id(),
     tenantId: uuid('tenant_id').notNull(),
     name: text('name').notNull(),
+    slug: text('slug').notNull().default(SLUG_PLACEHOLDER),
+    status: text('status', { enum: TENANT_STATUSES }).notNull().default('active'),
+    settings: jsonb('settings').notNull().default({}),
     ...timestamps(),
   },
   (t) => [
     check('tenants_tenant_id_is_id', sql`${t.tenantId} = ${t.id}`),
+    check('tenants_slug_format', sql`${t.slug} ~ ${sql.raw(`'${TENANT_SLUG}'`)}`),
+    check('tenants_status', sql`${t.status} IN ('active', 'suspended')`),
+    check('tenants_settings_object', sql`jsonb_typeof(${t.settings}) = 'object'`),
     unique('tenants_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('tenants_slug_key').on(t.slug),
     tenantIsolation(),
   ],
 ).enableRLS();

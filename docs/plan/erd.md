@@ -42,7 +42,7 @@ erDiagram
 
 | Bảng | Loại | `spa_app` | `spa_platform` | Ghi chú |
 | --- | --- | --- | --- | --- |
-| `tenants` | tenant (RLS) | SELECT, UPDATE (cột hồ sơ/cấu hình) — **thu INSERT, DELETE** (#24 b) | SELECT chéo tenant (Q-14), UPDATE `status`, `name` | |
+| `tenants` | tenant (RLS) | SELECT; UPDATE chỉ cột `name`, `settings`, `updated_at` (S1-04b, migration 0011) — **thu INSERT, DELETE** (#24 b, 0009) | INSERT (0008); UPDATE chỉ cột `name`, `status`, `updated_at` dưới policy tenant (S1-04b); chưa có SELECT — đọc chéo tenant chờ Q-14 | `updated_at` có trong quyền vì `$onUpdate` của Drizzle luôn ghi cột này |
 | `branches` | tenant | CRUD (không DELETE: chỉ `archived`) | — (tạo qua `provision_tenant`, Q-14) | |
 | `tenant_domains` | toàn hệ thống (định tuyến, S0-09) | chỉ `lookup_tenant(host)` | SELECT, INSERT, DELETE | |
 | `plans` | toàn hệ thống | SELECT | CRUD | danh mục gói |
@@ -62,9 +62,9 @@ Lưới an toàn (S0-03, mở rộng ở S1-01/S1-03): mọi bảng có `tenant_
 | --- | --- | --- |
 | `id`, `tenant_id` | uuid | S0: `CHECK tenant_id = id` |
 | `name` | text not null | tên hiển thị |
-| `slug` | text not null | S1. `UNIQUE (slug)` toàn cục, `CHECK slug ~ '^[a-z0-9](-?[a-z0-9]){2,39}$'`; chỉ `spa_platform` đặt |
-| `status` | text not null default `active` | S1. `active` \| `suspended` |
-| `settings` | jsonb not null default `{}` | S1. `brandColor`, `logoKey` (S3 `tenants/<id>/branding/…`), `loginOtp` (`off` mặc định, Q-05); cấu hình sau này (riêng tư màn hình khóa — S3) thêm khóa mới, kiểm bằng zod |
+| `slug` | text not null | S1-04b. `UNIQUE (slug)` toàn cục (`tenants_slug_key`), `CHECK slug ~ '^[a-z0-9](-?[a-z0-9]){2,39}$'` (`tenants_slug_format`); chỉ `spa_platform` đặt (khi INSERT; không ai UPDATE được). Default tạm khi bỏ trống: `'t-' \|\| replace(gen_random_uuid()::text, '-', '')` (fixture test, bước platform trước S1-16) — chỉ là giá trị giữ chỗ hợp lệ, không dùng để phân quyền. Backfill 0011: tenant demo → `demo`, tenant có trong `tenant_domains` → `t-` + id bỏ gạch, tenant khác giữ giá trị tạm. Tên dành riêng (`admin`, …) kiểm ở `provision_tenant` (S1-16) |
+| `status` | text not null default `active` | S1-04b. `CHECK status IN ('active', 'suspended')`; chỉ `spa_platform` đổi |
+| `settings` | jsonb not null default `{}` | S1-04b. `CHECK jsonb_typeof(settings) = 'object'`. `brandColor`, `logoKey` (S3 `tenants/<id>/branding/…`), `loginOtp` (`off` mặc định, Q-05); cấu hình sau này (riêng tư màn hình khóa — S3) thêm khóa mới, kiểm bằng zod |
 | `created_at`, `updated_at` | timestamptz | |
 
 ### `branches` (S0, S1 bổ sung)
