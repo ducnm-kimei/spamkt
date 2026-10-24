@@ -27,7 +27,9 @@ x-crypto-env: &crypto-env
 # spa_app connection fields: the ONLY database credentials api receives. Superuser and spa_migrator
 # passwords go to the postgres service; spa_migrator's also to the `migrate` service (make migrate)
 # and nowhere else. spa_relay's (outbox relay, S0-08) go to the postgres service, the worker and
-# tools (the relay privilege tests), never to api or web.
+# tools (the relay privilege tests), never to api or web. spa_platform's (Super Admin, S1-03) go to
+# the postgres service and tools (the platform privilege tests) only, for now: api and seed get them
+# with the code that uses them (S1-03c/f, together with the lint fence on platform helpers).
 x-db-location: &db-location
   DB_HOST: postgres
   DB_PORT: '5432'
@@ -39,6 +41,9 @@ x-db-app-env: &db-app-env
 x-db-relay-env: &db-relay-env
   DB_RELAY_USER: spa_relay
   DB_RELAY_PASSWORD: ${SPA_RELAY_PASSWORD:-spa-relay-dev-only}
+x-db-platform-env: &db-platform-env
+  DB_PLATFORM_USER: spa_platform
+  DB_PLATFORM_PASSWORD: ${SPA_PLATFORM_PASSWORD:-spa-platform-dev-only}
 # Redis (Valkey) as api, worker and tools reach it: GET /readyz pings it, BullMQ and the outbox relay
 # (S0-08) use it. The dev Valkey has no password; set REDIS_PASSWORD only together with a requirepass
 # on the redis service. The dev services use logical database 0; tools override it with 1 so test
@@ -64,6 +69,7 @@ services:
       SPA_APP_PASSWORD: ${SPA_APP_PASSWORD:-spa-app-dev-only}
       SPA_MIGRATOR_PASSWORD: ${SPA_MIGRATOR_PASSWORD:-spa-migrator-dev-only}
       SPA_RELAY_PASSWORD: ${SPA_RELAY_PASSWORD:-spa-relay-dev-only}
+      SPA_PLATFORM_PASSWORD: ${SPA_PLATFORM_PASSWORD:-spa-platform-dev-only}
     # DEV ONLY marker app.environment = 'development' (server-wide, from this command line): the dev
     # seed (apps/api/src/seed.ts, apps/api/db/dev/seed-domains.sql) refuses any database without it.
     # The test database overrides it with 'test' (make test-db); a production deploy never sets it.
@@ -202,7 +208,7 @@ services:
     depends_on:
       redis: { condition: service_healthy }
     environment:
-      <<: [*db-app-env, *db-relay-env, *redis-env]
+      <<: [*db-app-env, *db-relay-env, *db-platform-env, *redis-env]
       # Tests (make test, make shell) use their own database on the same server, created and
       # migrated by `make test-db`, never the dev stack's (#96: the relay tests drain every pending
       # event, and the dev worker relays the dev database).

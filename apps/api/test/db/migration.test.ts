@@ -10,7 +10,11 @@ import { v7 as uuidv7, version as uuidVersion } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { onFreshConnection, sqlState } from '../support/db.js';
+import {
+  loadAppDatabaseConfig,
+  type RelayDatabaseConfig,
+} from '../../src/platform/config/database.js';
+import { onFreshConnection, onRelayConnection, sqlState, type Query } from '../support/db.js';
 
 // audit_logs is the partitioned parent; its partitions are covered by test/db/audit-storage.test.ts.
 const TABLES = [
@@ -173,19 +177,38 @@ describe('migrations 0000-0003: tenant tables', () => {
     });
   });
 
-  // Grants to spa_relay (outbox_events only, migration 0006) are asserted in outbox-relay.test.ts.
-  it.each(TABLES)('%s: explicit grants only (owner and spa_app), no PUBLIC', async (table) => {
-    const rows = await query(
-      `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee,
-              string_agg(a.privilege_type, ',' ORDER BY a.privilege_type) AS privileges
-         FROM pg_class c, aclexplode(c.relacl) a
-        WHERE c.oid = to_regclass('public.' || $1) AND a.grantee <> c.relowner
-          AND a.grantee <> 'spa_relay'::regrole
-        GROUP BY 1`,
-      [table],
-    );
-    expect(rows).toEqual([{ grantee: 'spa_app', privileges: EXPECTED_ACL[table] }]);
-  });
+  // Grants to spa_relay (outbox_events only, migration 0006) are asserted in outbox-relay.test.ts;
+  // spa_app's column grants in the next test. spa_platform (migration 0008): INSERT on tenants only,
+  // no column grant anywhere.
+  it.each(TABLES)(
+    '%s: explicit grants only (owner, spa_app, spa_platform), no PUBLIC',
+    async (table) => {
+      const [found] = await query(`SELECT to_regclass('public.' || $1) IS NOT NULL AS found`, [
+        table,
+      ]);
+      expect(found, `public.${table} exists`).toEqual({ found: true });
+      const acl = (from: string, extra = '') =>
+        query(
+          `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee,
+                string_agg(a.privilege_type, ',' ORDER BY a.privilege_type) AS privileges
+           FROM ${from}
+          WHERE c.oid = to_regclass('public.' || $1) AND a.grantee <> c.relowner
+            AND a.grantee <> 'spa_relay'::regrole ${extra}
+          GROUP BY 1 ORDER BY 1`,
+          [table],
+        );
+      expect(await acl('pg_class c, aclexplode(c.relacl) a')).toEqual([
+        { grantee: 'spa_app', privileges: EXPECTED_ACL[table] },
+        ...(table === 'tenants' ? [{ grantee: 'spa_platform', privileges: 'INSERT' }] : []),
+      ]);
+      expect(
+        await acl(
+          'pg_class c JOIN pg_attribute t ON t.attrelid = c.oid, aclexplode(t.attacl) a',
+          `AND a.grantee <> 'spa_app'::regrole`,
+        ),
+      ).toEqual([]);
+    },
+  );
 
   it('column grants: rewrap UPDATE of the key tables; audit/outbox INSERT without server-set columns', async () => {
     const rows = await query(
@@ -532,6 +555,156 @@ describe('migrations 0000-0003: tenant tables', () => {
       tx.insert(schema.branches).values({ tenantId, name: 'x' }),
     );
     expect(await sqlState(insert)).toBe('42501');
+  });
+});
+
+// Migration 0008 (S1-03b, CLAUDE.md invariant 1 exception 3) and 010-roles.sh, as seen by spa_platform
+// itself. The connection is a short-lived test probe on the tools service's DB_PLATFORM_* (the
+// validated parser and withPlatform / withPlatformTenant arrive in S1-03c); "withPlatformTenant(A)"
+// is emulated as a transaction-local app.tenant_id. Every write is rolled back: spa_platform has no
+// DELETE on tenants, so nothing it creates here may persist.
+describe('migration 0008: spa_platform bootstrap grants', () => {
+  /** Read when a probe connects (never at collection); fails by variable name, never value. */
+  const platformConfig = (): RelayDatabaseConfig => {
+    const { DB_PLATFORM_USER: user, DB_PLATFORM_PASSWORD: secret } = process.env;
+    if (user !== 'spa_platform' || !secret) {
+      throw new Error('DB_PLATFORM_USER=spa_platform and DB_PLATFORM_PASSWORD must be set (tools)');
+    }
+    const { host, port, database } = loadAppDatabaseConfig();
+    return Object.freeze({ host, port, database, user, password: () => secret });
+  };
+  const platform = <T>(steps: (q: Query) => Promise<T>) =>
+    onRelayConnection(steps, platformConfig());
+  /** Runs `steps` in a transaction scoped to `tenant` (set_config local), then rolls back. A failed
+   * ROLLBACK never replaces the error of `steps`, the SQLSTATE under test. */
+  const asTenant = (tenant: string, steps: (q: Query) => Promise<unknown>) =>
+    platform(async (q) => {
+      await q('BEGIN');
+      let result: unknown;
+      try {
+        await q(`SELECT set_config('app.tenant_id', $1, true)`, [tenant]);
+        result = await steps(q);
+      } catch (error) {
+        await q('ROLLBACK').catch(() => undefined);
+        throw error;
+      }
+      await q('ROLLBACK');
+      return result;
+    });
+  const insertTenant = (q: Query, id: string, tenantId = id) =>
+    q(`INSERT INTO tenants (id, tenant_id, name) VALUES ($1, $2, 'Spa platform')`, [id, tenantId]);
+
+  it('connects as spa_platform: no elevated attribute, membership or owned object', async () => {
+    const [row] = await platform((q) =>
+      q(`SELECT current_user AS who, r.rolsuper, r.rolbypassrls, r.rolcreatedb, r.rolcreaterole,
+                r.rolreplication,
+                (SELECT count(*)::int FROM pg_auth_members m WHERE m.member = r.oid) AS memberships,
+                (SELECT count(*)::int FROM pg_class c WHERE c.relowner = r.oid) AS owned
+           FROM pg_roles r WHERE r.rolname = current_user`),
+    );
+    expect(row).toEqual({
+      who: 'spa_platform',
+      rolsuper: false,
+      rolbypassrls: false,
+      rolcreatedb: false,
+      rolcreaterole: false,
+      rolreplication: false,
+      memberships: 0,
+      owned: 0,
+    });
+  });
+
+  it('holds exactly INSERT on tenants and SELECT, INSERT, DELETE on tenant_domains', async () => {
+    const tables = [...TABLES, 'tenant_domains'];
+    const rows = await platform((q) =>
+      q(
+        `SELECT t AS "table", string_agg(p, ',' ORDER BY p) AS held
+           FROM unnest($1::text[]) AS t,
+                unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS p
+          WHERE has_table_privilege(to_regclass('public.' || t), p)
+          GROUP BY t ORDER BY t`,
+        [tables],
+      ),
+    );
+    expect(rows).toEqual([
+      { table: 'tenant_domains', held: 'DELETE,INSERT,SELECT' },
+      { table: 'tenants', held: 'INSERT' },
+    ]);
+    // Every listed table exists (has_table_privilege(NULL, ...) would hide a missing one), and no
+    // column of any relation grants spa_platform anything (the matrix sees table level only).
+    const [check] = await platform((q) =>
+      q(
+        `SELECT bool_and(to_regclass('public.' || t) IS NOT NULL) AS all_exist,
+                (SELECT count(*)::int FROM pg_attribute t, aclexplode(t.attacl) a
+                  WHERE a.grantee = 'spa_platform'::regrole) AS column_grants
+           FROM unnest($1::text[]) AS t`,
+        [tables],
+      ),
+    );
+    expect(check).toEqual({ all_exist: true, column_grants: 0 });
+    const [fn] = await platform((q) =>
+      q(`SELECT has_function_privilege('public.lookup_tenant(text)', 'EXECUTE') AS lookup`),
+    );
+    expect(fn).toEqual({ lookup: false });
+  });
+
+  it('is denied (ACL, 42501) any read or other write of tenant tables, even inside a tenant', async () => {
+    const tenant = uuidv7();
+    for (const table of TABLES) {
+      // Tenant-free (withPlatform) it fails too, but the planner may evaluate a PUBLIC tenant
+      // policy's current_setting before the ACL check (42704, see 0006): either way, no rows.
+      expect(['42501', '42704']).toContain(
+        await sqlState(platform((q) => q(`SELECT 1 FROM ${table} LIMIT 1`))),
+      );
+      // With a tenant context the policy evaluates fine, so this is the ACL itself.
+      expect(await sqlState(asTenant(tenant, (q) => q(`SELECT 1 FROM ${table} LIMIT 1`)))).toBe(
+        '42501',
+      );
+    }
+    for (const statement of [
+      `UPDATE tenants SET name = 'x'`,
+      `DELETE FROM tenants`,
+      `INSERT INTO branches (id, tenant_id, name) VALUES ('${uuidv7()}', '${tenant}', 'x')`,
+      // No SELECT: RETURNING is denied too.
+      `INSERT INTO tenants (id, tenant_id, name) VALUES ('${tenant}', '${tenant}', 'x') RETURNING id`,
+      `UPDATE tenant_domains SET hostname = 'x.example'`,
+      `TRUNCATE tenant_domains`,
+    ]) {
+      expect(await sqlState(asTenant(tenant, (q) => q(statement))), statement).toBe('42501');
+    }
+  });
+
+  it('INSERT on tenants stays under the tenant policy: context required, WITH CHECK enforced', async () => {
+    const a = uuidv7();
+    const b = uuidv7();
+    // The grant exists, so these failures are RLS, not the ACL: without app.tenant_id the policy
+    // errors (fail closed); with row_security off the query is refused (no BYPASSRLS).
+    expect(await sqlState(platform((q) => insertTenant(q, a)))).toBe('42704');
+    expect(
+      await sqlState(
+        asTenant(a, async (q) => {
+          await q('SET LOCAL row_security = off');
+          await insertTenant(q, a);
+        }),
+      ),
+    ).toBe('42501');
+    // Tenant B's row (or a row whose tenant_id is B) under withPlatformTenant(A): WITH CHECK.
+    expect(await sqlState(asTenant(a, (q) => insertTenant(q, b)))).toBe('42501');
+    expect(await sqlState(asTenant(a, (q) => insertTenant(q, a, b)))).toBe('42501');
+    // Tenant A itself, then its routing row: read back, deleted (all rolled back).
+    const rows = await asTenant(a, async (q) => {
+      await insertTenant(q, a);
+      const host = `s1-03b-${a}.spa.localhost`;
+      await q(`INSERT INTO tenant_domains (id, tenant_id, hostname) VALUES ($1, $2, $3)`, [
+        uuidv7(),
+        a,
+        host,
+      ]);
+      const found = await q(`SELECT tenant_id FROM tenant_domains WHERE hostname = $1`, [host]);
+      const removed = await q(`DELETE FROM tenant_domains WHERE hostname = $1`, [host]);
+      return [found, removed];
+    });
+    expect(rows).toEqual([[{ tenant_id: a }], []]);
   });
 });
 

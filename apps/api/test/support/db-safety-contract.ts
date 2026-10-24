@@ -8,14 +8,14 @@ export type Names = Readonly<Record<string, string>>;
 
 export const APP_ROLE = 'spa_app';
 export const RELAY_ROLE = 'spa_relay';
-/** S1-03 provisions it; until then it may be absent, and once present it holds nothing unlisted. */
+/** Super Admin (S1-03, CLAUDE.md invariant 1 exception 3): provisioned by 010-roles.sh. */
 export const PLATFORM_ROLE = 'spa_platform';
 
 /** Login roles the application runs as: every check applies to each one present. */
 export const RUNTIME_ROLES: readonly { name: string; required: boolean }[] = [
   { name: APP_ROLE, required: true },
   { name: RELAY_ROLE, required: true },
-  { name: PLATFORM_ROLE, required: false },
+  { name: PLATFORM_ROLE, required: true },
 ];
 
 export const ALL_PRIVILEGES = [
@@ -100,8 +100,13 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   [RELAY_ROLE]: {
     'public.outbox_events': { table: ['SELECT'], columns: { UPDATE: ['published_at'] } },
   },
-  // Empty until S1-03 lists what tenant creation needs.
-  [PLATFORM_ROLE]: {},
+  // Tenant bootstrap only (S1-03b, migration 0008): INSERT under the ordinary tenant policy (no
+  // SELECT, so no RETURNING), and the routing directory. Temporary INSERT until provision_tenant
+  // (S1-16). Nothing on branches, keys, audit or outbox.
+  [PLATFORM_ROLE]: {
+    'public.tenants': { table: ['INSERT'] },
+    'public.tenant_domains': { table: ['SELECT', 'INSERT', 'DELETE'] },
+  },
 };
 
 /** Sequences a runtime role or PUBLIC may use: `schema.sequence` -> `role-PRIVILEGE` list. */
@@ -111,12 +116,15 @@ export const SEQUENCE_CONTRACT: Readonly<Record<string, readonly string[]>> = {}
  * Tables WITH a tenant_id column that are exempt from the tenant RLS rules (ENABLE, FORCE, policy):
  * exact `schema.table` → reason. Never exempts ownership, privilege, role or view rules, nor the
  * tenant_id type rules. An exempt table must grant NOTHING to any role but its owner (spa_app,
- * spa_relay, PUBLIC or any other grantee, table or column level; #104): access is through a
+ * spa_relay, PUBLIC or any other grantee, table or column level; #104), except the table-level
+ * privileges PRIVILEGE_CONTRACT lists for spa_platform on it (tenant_domains, S1-03; a contract
+ * entry for any other role on an exempt table is itself an error). spa_app's access is through a
  * reviewed DEFINER_FUNCTIONS entry only. An entry whose table has ENABLE + FORCE RLS is unneeded.
  */
 export const RLS_EXEMPT: Names = {
   // S0-09a, owner decision 22/10 (option a), CLAUDE.md invariant 1. spa_app holds no privilege on
   // it (so it is not in GLOBAL_TABLES either): its only access is public.lookup_tenant(text).
+  // spa_platform manages it directly (SELECT, INSERT, DELETE: PRIVILEGE_CONTRACT, migration 0008).
   'public.tenant_domains':
     'Global Host → tenant routing (hostname → tenant_id only), read before any tenant context exists',
 };

@@ -12,6 +12,10 @@
 #   spa_relay     LOGIN, the outbox relay (S0-08): same attributes and CONNECT + USAGE as spa_app;
 #                 migration 0006 grants it SELECT + UPDATE(published_at) on outbox_events, nothing
 #                 else. The one documented cross-tenant exception (tenant-data skill), never BYPASSRLS.
+#   spa_platform  LOGIN, the Super Admin role (CLAUDE.md invariant 1 exception 3): same attributes,
+#                 CONNECT + USAGE and checks as spa_app; migration 0008 grants it INSERT on tenants
+#                 and SELECT, INSERT, DELETE on tenant_domains, nothing else. Never BYPASSRLS: its
+#                 tenant writes stay under the ordinary tenant policy.
 #
 # Drift policy: role attributes and privileges on what this script manages (the database, schema
 # public, the EXECUTE default for spa_migrator's functions) are re-applied every run, so drift there
@@ -27,6 +31,7 @@ set -eu
 : "${SPA_APP_PASSWORD:?SPA_APP_PASSWORD is not set}"
 : "${SPA_MIGRATOR_PASSWORD:?SPA_MIGRATOR_PASSWORD is not set}"
 : "${SPA_RELAY_PASSWORD:?SPA_RELAY_PASSWORD is not set}"
+: "${SPA_PLATFORM_PASSWORD:?SPA_PLATFORM_PASSWORD is not set}"
 
 psql --no-psqlrc --quiet --set ON_ERROR_STOP=1 \
   --username "${POSTGRES_USER:-postgres}" --dbname "${POSTGRES_DB:-spamkt}" <<'SQL'
@@ -35,6 +40,7 @@ psql --no-psqlrc --quiet --set ON_ERROR_STOP=1 \
 \getenv app_password SPA_APP_PASSWORD
 \getenv migrator_password SPA_MIGRATOR_PASSWORD
 \getenv relay_password SPA_RELAY_PASSWORD
+\getenv platform_password SPA_PLATFORM_PASSWORD
 
 BEGIN;
 SET LOCAL log_statement = 'none';
@@ -42,7 +48,8 @@ SET LOCAL log_min_error_statement = 'panic';
 SET LOCAL log_min_duration_statement = -1;
 SET LOCAL log_transaction_sample_rate = 0;
 
-SELECT format('CREATE ROLE %I', r) FROM unnest(ARRAY['spa_migrator', 'spa_app', 'spa_relay']) AS r
+SELECT format('CREATE ROLE %I', r)
+FROM unnest(ARRAY['spa_migrator', 'spa_app', 'spa_relay', 'spa_platform']) AS r
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) \gexec
 
 ALTER ROLE spa_migrator WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
@@ -51,16 +58,18 @@ ALTER ROLE spa_app WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NO
   INHERIT PASSWORD :'app_password';
 ALTER ROLE spa_relay WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
   INHERIT PASSWORD :'relay_password';
+ALTER ROLE spa_platform WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
+  INHERIT PASSWORD :'platform_password';
 
 -- Nothing reaches the database or schema through PUBLIC; each role gets exactly what it needs.
 REVOKE ALL ON DATABASE :"DBNAME" FROM PUBLIC;
-REVOKE CREATE, TEMPORARY ON DATABASE :"DBNAME" FROM spa_app, spa_relay;
-GRANT CONNECT ON DATABASE :"DBNAME" TO spa_app, spa_relay;
+REVOKE CREATE, TEMPORARY ON DATABASE :"DBNAME" FROM spa_app, spa_relay, spa_platform;
+GRANT CONNECT ON DATABASE :"DBNAME" TO spa_app, spa_relay, spa_platform;
 -- CREATE on the database lets migration tooling create its own bookkeeping schema.
 GRANT CONNECT, CREATE ON DATABASE :"DBNAME" TO spa_migrator;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-REVOKE CREATE ON SCHEMA public FROM spa_app, spa_relay;
-GRANT USAGE ON SCHEMA public TO spa_app, spa_relay;
+REVOKE CREATE ON SCHEMA public FROM spa_app, spa_relay, spa_platform;
+GRANT USAGE ON SCHEMA public TO spa_app, spa_relay, spa_platform;
 GRANT USAGE, CREATE ON SCHEMA public TO spa_migrator;
 -- Functions created by migrations are not callable by spa_app without an explicit GRANT.
 ALTER DEFAULT PRIVILEGES FOR ROLE spa_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
@@ -69,8 +78,10 @@ ALTER DEFAULT PRIVILEGES FOR ROLE spa_migrator REVOKE EXECUTE ON FUNCTIONS FROM 
 DO $check$
 DECLARE
   migrator oid := (SELECT oid FROM pg_roles WHERE rolname = 'spa_migrator');
-  -- spa_app and spa_relay get the same checks: neither may own, create or inherit anything.
-  low oid[] := ARRAY(SELECT oid FROM pg_roles WHERE rolname IN ('spa_app', 'spa_relay'));
+  -- The runtime roles (spa_app, spa_relay, spa_platform) get the same checks: none may own,
+  -- create or inherit anything.
+  low oid[] := ARRAY(SELECT oid FROM pg_roles
+                     WHERE rolname IN ('spa_app', 'spa_relay', 'spa_platform'));
   bad text;
 BEGIN
   SELECT string_agg(rolname, ', ') INTO bad FROM pg_roles WHERE oid = ANY (low)
@@ -102,12 +113,12 @@ BEGIN
   IF bad IS NOT NULL THEN
     RAISE EXCEPTION 'application roles can still create objects (%); revoke by hand', bad;
   END IF;
-  -- Default privileges must never hand anything to spa_app or spa_relay, nor tables/sequences/
+  -- Default privileges must never hand anything to a runtime role, nor tables/sequences/
   -- functions that spa_migrator creates to PUBLIC: every grant is explicit, per object, in a migration.
   IF EXISTS (SELECT 1 FROM pg_default_acl a, aclexplode(a.defaclacl) e
              WHERE e.grantee = ANY (low)
                 OR (a.defaclrole = migrator AND e.grantee = 0 AND a.defaclobjtype IN ('r', 'S', 'f'))) THEN
-    RAISE EXCEPTION 'default privileges grant to spa_app, spa_relay or PUBLIC; remove them by hand';
+    RAISE EXCEPTION 'default privileges grant to a runtime role or PUBLIC; remove them by hand';
   END IF;
 END
 $check$;
@@ -115,4 +126,4 @@ $check$;
 COMMIT;
 SQL
 
-echo "010-roles: spa_migrator, spa_app and spa_relay provisioned"
+echo "010-roles: spa_migrator, spa_app, spa_relay and spa_platform provisioned"

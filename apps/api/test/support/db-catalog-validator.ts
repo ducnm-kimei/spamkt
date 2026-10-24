@@ -6,10 +6,18 @@
 // tenant predicate (TENANT_SHAPE), an ALL or UPDATE policy must state both USING and WITH CHECK
 // (no reliance on PostgreSQL's fallback), and every command spa_app holds a privilege for must be
 // covered. Per-table behaviour (rows of tenant B invisible from tenant A) is test/isolation's job.
-import type { CatalogSnapshot, PolicyRow, RelationRow, RoleFlags, RoleRow } from './db-catalog.ts';
+import type {
+  CatalogSnapshot,
+  GrantRow,
+  PolicyRow,
+  RelationRow,
+  RoleFlags,
+  RoleRow,
+} from './db-catalog.ts';
 import {
   APP_ROLE,
   COMMANDS,
+  PLATFORM_ROLE,
   FORBIDDEN_PRIVILEGES,
   RUNTIME_ROLES,
   TENANT_SHAPE,
@@ -66,6 +74,11 @@ export function listProblems(lists: Lists, contract: PrivilegeContract = {}): st
       ...(known.has(role) ? [] : [`bad-contract-role: ${role}`]),
       ...Object.entries(tables).flatMap(([id, c]) => [
         ...(RELATION_KEY.test(id) ? [] : [`bad-contract-relation: ${role} ${id}`]),
+        // An RLS-exempt table may list privileges for spa_platform only (S1-03); spa_app and
+        // spa_relay reach it through a reviewed definer function, never a grant.
+        ...(Object.hasOwn(lists.exempt, id) && role !== PLATFORM_ROLE
+          ? [`bad-contract-exempt-${role}: ${id}`]
+          : []),
         ...[...(c.table ?? []), ...Object.keys(c.columns ?? {})]
           .filter((p) => FORBIDDEN_PRIVILEGES.has(p))
           .map((p) => `bad-contract-${role}-${p}: ${id}`),
@@ -278,7 +291,15 @@ export function validateCatalog(
       out.push(`view-not-security-invoker: ${id}`);
     if (access && r.kind === 'm' && r.hasTenantId) out.push(`matview-with-tenant-data: ${id}`);
     if (r.hasTenantId && Object.hasOwn(exempt, id)) {
-      for (const g of r.grants) out.push(`exempt-table-privilege-${g.role}-${g.privilege}: ${id}`);
+      // Only a table-level privilege the contract lists for spa_platform on this table (S1-03);
+      // never spa_app, spa_relay, PUBLIC, another grantee or a column grant.
+      const listed = (g: GrantRow) =>
+        g.role === PLATFORM_ROLE &&
+        g.column === null &&
+        options.contract?.[g.role]?.[id]?.table?.includes(g.privilege as never);
+      for (const g of r.grants.filter((g) => !listed(g))) {
+        out.push(`exempt-table-privilege-${g.role}-${g.privilege}: ${id}`);
+      }
       for (const p of r.publicPrivileges) out.push(`exempt-table-privilege-PUBLIC-${p}: ${id}`);
       for (const grant of r.otherGrants) out.push(`exempt-table-privilege-${grant}: ${id}`);
     }
