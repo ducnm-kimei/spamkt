@@ -784,9 +784,13 @@ export const TOKEN_HASH_BYTES = 32;
 // and 7). Sliding idle expiry (idle_expires_at, 30 days) within an absolute one (expires_at, 90
 // days). A session is effective only while revoked_at IS NULL and both expiries lie in the future;
 // now() cannot appear in an index predicate, so the partial index covers the unrevoked part and
-// the caller adds `idle_expires_at > now() AND expires_at > now()`. A revocation is final: a
-// trigger (migration 0017) refuses clearing or changing revoked_at / revoke_reason once set, for
-// every role. last_ip and device_label are personal data: never log them.
+// the caller adds `idle_expires_at > now() AND expires_at > now()`. idle_expires_at never exceeds
+// expires_at (CHECK): a sliding refresh must clamp, `LEAST(now() + idle, expires_at)` (S1-07). A
+// revocation is final: once revoked_at is set, a write to revoked_at / revoke_reason keeps the
+// first values (trigger keep_once_set, migration 0017, every role), so a bulk revoke over a mix of
+// active and revoked sessions succeeds and keeps each first reason. Only a revoked or absolutely
+// expired session can be deleted (trigger, 42501). last_ip and device_label are personal data:
+// never log them.
 // Writes by column (migration 0017): spa_app SELECTs, INSERTs and DELETEs (its refresh tokens
 // follow by cascade), UPDATEs activity (last_seen_at, last_ip), idle expiry and revocation only;
 // never id, tenant_id, user_id, expires_at, device_label, otp_verified_at (set at issue) or
@@ -822,11 +826,13 @@ export const userSessions = pgTable(
       'user_sessions_device_label_length',
       sql`char_length(${t.deviceLabel}) BETWEEN 1 AND ${sql.raw(String(SESSION_DEVICE_LABEL_MAX))}`,
     ),
-    // "Active sessions of a user" (US-TEN-06/07, revoke all on disable or password change); it also
-    // serves the user foreign key for unrevoked rows (users are never deleted: no DELETE grant).
+    // "Active sessions of a user" (US-TEN-06/07, revoke all on disable or password change).
     index('user_sessions_active_idx')
       .on(t.tenantId, t.userId)
       .where(sql`${t.revokedAt} IS NULL`),
+    // The user foreign key (a partial index cannot serve its RI check) and expiry for cleanup.
+    index('user_sessions_user_idx').on(t.tenantId, t.userId),
+    index('user_sessions_expires_idx').on(t.tenantId, t.expiresAt),
     foreignKey({
       name: 'user_sessions_user_fk',
       columns: [t.tenantId, t.userId],
@@ -839,10 +845,13 @@ export const userSessions = pgTable(
 // One refresh token of a session (S1-06a, erd.md §4; US-TEN-03; CLAUDE.md invariant 7). Only its
 // SHA-256 digest is stored (32 bytes), unique per tenant (tenant-leading, resolving the ERD's
 // shorthand UNIQUE): the refresh endpoint knows the tenant from the Host before the lookup. used_at
-// marks a rotated token; presenting it again revokes the whole session (S1-07), so once set it
-// cannot be cleared or changed (trigger, migration 0017). Deleted with its own session (ON DELETE
-// CASCADE on the tenant-leading key); the cleanup job (S1-06d) deletes rows expired more than seven
-// days ago. Never log token_hash.
+// marks a rotated token; presenting it again revokes the whole session (S1-07 detects reuse with
+// `UPDATE ... SET used_at = now() WHERE used_at IS NULL RETURNING`), so once set a write to it keeps
+// the first value (trigger keep_once_set, migration 0017). Deleted with its own session (ON DELETE
+// CASCADE on the tenant-leading key); otherwise only an expired token, or one whose session is
+// revoked or absolutely expired, can be deleted (trigger, 42501), so evidence of a live session's
+// rotation stays. The cleanup job (S1-06d) deletes rows expired more than seven days ago. Never log
+// token_hash.
 // Writes by column (migration 0017): spa_app SELECTs, INSERTs and DELETEs, UPDATEs used_at and
 // updated_at only.
 export const refreshTokens = pgTable(

@@ -7,13 +7,18 @@
 --      spa_app SELECT, INSERT, DELETE and the exact column UPDATE grants; nothing for spa_platform,
 --      spa_relay or PUBLIC. Keys (tenant-scoped digest uniqueness), tenant-leading FKs (cascade
 --      from the session only), the partial active-session index, the expiry and cascade indexes,
---      the two keep_once_set triggers (plain SECURITY INVOKER, fixed search_path).
+--      the FK and expiry indexes, the keep_once_set and delete_guard triggers (plain SECURITY
+--      INVOKER, fixed search_path).
 --   2. user_sessions constraints: revoke reasons, revoked_at exactly with a reason, idle expiry
---      within the absolute one, device_label 1..80 characters; a revocation is final.
+--      within the absolute one, device_label 1..80 characters; a revocation is final (later writes
+--      keep the first values).
 --   3. refresh_tokens constraints: 32-byte digest, expiry after issue, digest unique per tenant
---      (the same digest is fine in another tenant); used_at is final.
---   4. FKs refuse another tenant's user and session; deleting a session cascades to its tokens
---      only; a user with sessions cannot be deleted.
+--      (the same digest is fine in another tenant); used_at keeps its first value. keep_once_set
+--      fails closed on a missing argument (22023) or an unknown column (42703).
+--   4. FKs refuse another tenant's user and session; a user with sessions cannot be deleted.
+--      Delete guards (42501): a live session and an unexpired token of a live session stay; an
+--      expired token, a token of a revoked session, an expired session go. A bulk revoke over a
+--      mix keeps the first reason; deleting a revoked session cascades to its tokens only.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
@@ -104,15 +109,19 @@ BEGIN
 	IF got IS DISTINCT FROM
 		'CREATE INDEX refresh_tokens_expires_idx ON public.refresh_tokens USING btree (tenant_id, expires_at);'
 		'CREATE INDEX refresh_tokens_session_idx ON public.refresh_tokens USING btree (tenant_id, session_id);'
-		'CREATE INDEX user_sessions_active_idx ON public.user_sessions USING btree (tenant_id, user_id) WHERE (revoked_at IS NULL)' THEN
+		'CREATE INDEX user_sessions_active_idx ON public.user_sessions USING btree (tenant_id, user_id) WHERE (revoked_at IS NULL);'
+		'CREATE INDEX user_sessions_expires_idx ON public.user_sessions USING btree (tenant_id, expires_at);'
+		'CREATE INDEX user_sessions_user_idx ON public.user_sessions USING btree (tenant_id, user_id)' THEN
 		RAISE EXCEPTION 'user_sessions / refresh_tokens: indexes are %', got;
 	END IF;
 	SELECT string_agg(t.tgrelid::regclass::text || '.' || t.tgname || ':' || p.oid::regprocedure::text || ':' ||
 	                  p.prosecdef::text || ':' || coalesce(array_to_string(p.proconfig, ','), '') || ':' ||
-	                  pg_get_userbyid(p.proowner), ';' ORDER BY t.tgname COLLATE "C")
+	                  pg_get_userbyid(p.proowner), ';' ORDER BY t.tgname COLLATE "C", t.tgrelid::regclass::text COLLATE "C")
 	  INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
 	 WHERE t.tgrelid IN ('public.user_sessions'::regclass, 'public.refresh_tokens'::regclass) AND NOT t.tgisinternal;
 	IF got IS DISTINCT FROM
+		'refresh_tokens.delete_guard:refresh_tokens_delete_guard():false:search_path=pg_catalog:spa_migrator;'
+		'user_sessions.delete_guard:user_sessions_delete_guard():false:search_path=pg_catalog:spa_migrator;'
 		'user_sessions.revocation_final:keep_once_set():false:search_path=pg_catalog:spa_migrator;'
 		'refresh_tokens.used_final:keep_once_set():false:search_path=pg_catalog:spa_migrator' THEN
 		RAISE EXCEPTION 'user_sessions / refresh_tokens: triggers are %', got;
@@ -155,19 +164,14 @@ BEGIN
 			RAISE EXCEPTION 'user_sessions: [%] expected %, got %', cases[i], expected[i], coalesce(state, 'success');
 		END IF;
 	END LOOP;
-	-- A revocation is final: activity may still be written, the revocation never undone or reworded.
+	-- A revocation is final: activity may still be written; undoing or rewording it is ignored.
 	UPDATE user_sessions SET revoked_at = now(), revoke_reason = 'self' WHERE id = sa2;
-	UPDATE user_sessions SET last_seen_at = now(), revoked_at = revoked_at, revoke_reason = 'self' WHERE id = sa2;
-	FOREACH stmt IN ARRAY ARRAY[
-		format('UPDATE user_sessions SET revoked_at = NULL, revoke_reason = NULL WHERE id = %L', sa2),
-		format('UPDATE user_sessions SET revoke_reason = ''manager'' WHERE id = %L', sa2),
-		format('UPDATE user_sessions SET revoked_at = now() - interval ''1 day'' WHERE id = %L', sa2)] LOOP
-		state := NULL;
-		BEGIN EXECUTE stmt; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE; END;
-		IF state IS DISTINCT FROM '42501' THEN
-			RAISE EXCEPTION 'user_sessions: [%] expected 42501, got %', stmt, coalesce(state, 'success');
-		END IF;
-	END LOOP;
+	UPDATE user_sessions SET last_seen_at = now() - interval '1 hour', revoked_at = NULL, revoke_reason = NULL WHERE id = sa2;
+	UPDATE user_sessions SET revoke_reason = 'manager' WHERE id = sa2;
+	UPDATE user_sessions SET revoked_at = now() - interval '1 day', revoke_reason = 'manager' WHERE id = sa2;
+	SELECT count(*) INTO n FROM user_sessions
+	 WHERE id = sa2 AND revoked_at = now() AND revoke_reason = 'self' AND last_seen_at = now() - interval '1 hour';
+	IF n <> 1 THEN RAISE EXCEPTION 'user_sessions: a revocation was undone or reworded'; END IF;
 
 	-- 3. refresh_tokens constraints. A's first token reuses B's digest: unique per tenant only.
 	INSERT INTO refresh_tokens (tenant_id, id, session_id, token_hash, expires_at)
@@ -191,18 +195,27 @@ BEGIN
 			RAISE EXCEPTION 'refresh_tokens: [%] expected %, got %', cases[i], expected[i], coalesce(state, 'success');
 		END IF;
 	END LOOP;
-	-- used_at is final once set.
+	-- used_at keeps its first value; clearing or moving it is ignored.
 	UPDATE refresh_tokens SET used_at = now() WHERE token_hash = h2;
-	UPDATE refresh_tokens SET used_at = used_at WHERE token_hash = h2;
-	FOREACH stmt IN ARRAY ARRAY[
-		format('UPDATE refresh_tokens SET used_at = NULL WHERE token_hash = %L', h2),
-		format('UPDATE refresh_tokens SET used_at = now() - interval ''1 day'' WHERE token_hash = %L', h2)] LOOP
-		state := NULL;
-		BEGIN EXECUTE stmt; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE; END;
-		IF state IS DISTINCT FROM '42501' THEN
-			RAISE EXCEPTION 'refresh_tokens: [%] expected 42501, got %', stmt, coalesce(state, 'success');
-		END IF;
-	END LOOP;
+	UPDATE refresh_tokens SET used_at = NULL WHERE token_hash = h2;
+	UPDATE refresh_tokens SET used_at = now() - interval '1 day' WHERE token_hash = h2;
+	SELECT count(*) INTO n FROM refresh_tokens WHERE token_hash = h2 AND used_at = now();
+	IF n <> 1 THEN RAISE EXCEPTION 'refresh_tokens: used_at was cleared or moved'; END IF;
+	-- keep_once_set fails closed on a misconfigured trigger (dropped again; all rolled back).
+	CREATE TRIGGER "bad_column" BEFORE UPDATE ON refresh_tokens FOR EACH ROW EXECUTE FUNCTION keep_once_set('usedat');
+	state := NULL;
+	BEGIN UPDATE refresh_tokens SET used_at = used_at; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE; END;
+	IF state IS DISTINCT FROM '42703' THEN
+		RAISE EXCEPTION 'keep_once_set: unknown column expected 42703, got %', coalesce(state, 'success');
+	END IF;
+	DROP TRIGGER "bad_column" ON refresh_tokens;
+	CREATE TRIGGER "no_argument" BEFORE UPDATE ON refresh_tokens FOR EACH ROW EXECUTE FUNCTION keep_once_set();
+	state := NULL;
+	BEGIN UPDATE refresh_tokens SET used_at = used_at; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE; END;
+	IF state IS DISTINCT FROM '22023' THEN
+		RAISE EXCEPTION 'keep_once_set: no argument expected 22023, got %', coalesce(state, 'success');
+	END IF;
+	DROP TRIGGER "no_argument" ON refresh_tokens;
 
 	-- 4. Cross-tenant user (23503), user with sessions not deletable (23503), cascade by session.
 	FOREACH stmt IN ARRAY ARRAY[
@@ -214,17 +227,39 @@ BEGIN
 			RAISE EXCEPTION 'user_sessions: [%] expected 23503, got %', stmt, coalesce(state, 'success');
 		END IF;
 	END LOOP;
+	-- Delete guards: sa is live (h1, h2 unexpired), sa2 is revoked (h3).
+	FOREACH stmt IN ARRAY ARRAY[
+		format('DELETE FROM user_sessions WHERE id = %L', sa),
+		format('DELETE FROM refresh_tokens WHERE token_hash = %L', h1)] LOOP
+		state := NULL;
+		BEGIN EXECUTE stmt; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE; END;
+		IF state IS DISTINCT FROM '42501' THEN
+			RAISE EXCEPTION 'delete guard: [%] expected 42501, got %', stmt, coalesce(state, 'success');
+		END IF;
+	END LOOP;
+	INSERT INTO refresh_tokens (tenant_id, id, session_id, token_hash, issued_at, expires_at)
+		VALUES (a, gen_random_uuid(), sa, sha256('expired'::bytea), now() - interval '2 days', now() - interval '1 day');
+	DELETE FROM refresh_tokens WHERE token_hash IN (sha256('expired'::bytea), h3);
+	GET DIAGNOSTICS n = ROW_COUNT;
+	IF n <> 2 THEN RAISE EXCEPTION 'delete guard: expired / revoked-session tokens deleted %', n; END IF;
+	INSERT INTO user_sessions (id, tenant_id, user_id, idle_expires_at, expires_at, created_at)
+		VALUES (gen_random_uuid(), a, ua, now() - interval '1 day', now() - interval '1 day', now() - interval '91 days');
+	DELETE FROM user_sessions WHERE expires_at < now();
+	GET DIAGNOSTICS n = ROW_COUNT;
+	IF n <> 1 THEN RAISE EXCEPTION 'delete guard: expired session deleted %', n; END IF;
+	-- A bulk revoke over a revoked (sa2) and a live (sa) session succeeds and keeps sa2's reason.
+	UPDATE user_sessions SET revoked_at = now() - interval '1 minute', revoke_reason = 'user_disabled' WHERE user_id = ua;
+	SELECT string_agg(revoke_reason, ',' ORDER BY (id = sa)) INTO got FROM user_sessions;
+	IF got IS DISTINCT FROM 'self,user_disabled' THEN RAISE EXCEPTION 'bulk revoke: reasons are %', got; END IF;
 	DELETE FROM user_sessions WHERE id = sa;
-	SELECT string_agg(encode(token_hash, 'hex'), ',') INTO got FROM refresh_tokens;
-	IF got IS DISTINCT FROM encode(h3, 'hex') THEN
-		RAISE EXCEPTION 'refresh_tokens: after deleting a session, A keeps %', got;
-	END IF;
+	SELECT count(*) INTO n FROM refresh_tokens;
+	IF n <> 0 THEN RAISE EXCEPTION 'refresh_tokens: deleting a revoked session kept % tokens', n; END IF;
 	PERFORM set_config('app.tenant_id', b::text, true);
 	SELECT count(*) INTO n FROM refresh_tokens WHERE session_id = sb AND token_hash = h1;
 	IF n <> 1 THEN RAISE EXCEPTION 'refresh_tokens: deleting an A session touched B'; END IF;
 	PERFORM set_config('app.tenant_id', '', true);
 
-	RAISE NOTICE 'session-storage: FORCE RLS + tenant policy, exact ACL, keys, indexes, triggers; revoke reasons, expiry order, device label, final revocation; 32-byte digest unique per tenant, final used_at; cross-tenant FKs, cascade by session only';
+	RAISE NOTICE 'session-storage: FORCE RLS + tenant policy, exact ACL, keys, indexes, triggers; revoke reasons, expiry order, device label, final revocation; 32-byte digest unique per tenant, final used_at, fail-closed arguments; delete guards, bulk revoke; cross-tenant FKs, cascade by session only';
 END
 $suite$;
 

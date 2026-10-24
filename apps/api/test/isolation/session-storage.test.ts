@@ -144,16 +144,59 @@ describe('user_sessions / refresh_tokens as spa_app: exact privileges', () => {
       revokeReason: 'refresh_reuse',
     });
     expect(after.tokens.filter((t) => t.usedAt !== null)).toHaveLength(1);
-    const undo = withTenant(a.tenantId, (tx) =>
-      tx.update(userSessions).set({ revokedAt: null, revokeReason: null }),
-    );
-    expect(await sqlState(undo)).toBe(DENIED);
-    const unuse = withTenant(a.tenantId, (tx) => tx.update(refreshTokens).set({ usedAt: null }));
-    expect(await sqlState(unuse)).toBe(DENIED);
-    expect(await snapshot(a.tenantId)).toEqual(after);
+    // Undoing, rewording or re-marking is accepted and ignored: the first values stay.
+    await withTenant(a.tenantId, async (tx) => {
+      await tx.update(userSessions).set({ revokedAt: null, revokeReason: null });
+      await tx.update(userSessions).set({ revokedAt: new Date(), revokeReason: 'manager' });
+      await tx.update(refreshTokens).set({ usedAt: null });
+    });
+    const final = (await snapshot(a.tenantId)).sessions[0];
+    expect(final?.revokedAt).toEqual(after.sessions[0]?.revokedAt);
+    expect(final?.revokeReason).toBe('refresh_reuse');
+    const used = (await snapshot(a.tenantId)).tokens.map((t) => t.usedAt);
+    expect(used).toEqual(after.tokens.map((t) => t.usedAt));
   });
 
-  it('deleting a session removes its own tokens only; B is untouched', async () => {
+  it('reuse detection: marking used WHERE used_at IS NULL returns the row once', async () => {
+    const a = await sessionTenant();
+    const mark = () =>
+      withTenant(a.tenantId, (tx) =>
+        tx
+          .update(refreshTokens)
+          .set({ usedAt: new Date() })
+          .where(and(eq(refreshTokens.tokenHash, digest('first')), isNull(refreshTokens.usedAt)))
+          .returning({ id: refreshTokens.id }),
+      );
+    expect(await mark()).toHaveLength(1);
+    expect(await mark()).toEqual([]);
+  });
+
+  it('a bulk revoke over revoked and live sessions succeeds and keeps the first reason', async () => {
+    const a = await sessionTenant();
+    const other = uuidv7();
+    await withTenant(a.tenantId, async (tx) => {
+      await tx.insert(userSessions).values({
+        id: other,
+        tenantId: a.tenantId,
+        userId: a.userId,
+        idleExpiresAt: inDays(1),
+        expiresAt: inDays(1),
+        revokedAt: new Date(),
+        revokeReason: 'self',
+      });
+      await tx
+        .update(userSessions)
+        .set({ revokedAt: new Date(), revokeReason: 'user_disabled' })
+        .where(eq(userSessions.userId, a.userId));
+    });
+    const reasons = (await snapshot(a.tenantId)).sessions.map((s) => [s.id, s.revokeReason]);
+    expect(Object.fromEntries(reasons)).toEqual({
+      [a.sessionId]: 'user_disabled',
+      [other]: 'self',
+    });
+  });
+
+  it('deleting a revoked session removes its own tokens only; B is untouched', async () => {
     const [a, b] = [await sessionTenant('Spa A'), await sessionTenant('Spa B')];
     const other = uuidv7();
     await withTenant(a.tenantId, async (tx) => {
@@ -172,9 +215,23 @@ describe('user_sessions / refresh_tokens as spa_app: exact privileges', () => {
       });
     });
     const beforeB = await snapshot(b.tenantId);
-    await withTenant(a.tenantId, (tx) =>
-      tx.delete(userSessions).where(eq(userSessions.id, a.sessionId)),
+    const remove = () =>
+      withTenant(a.tenantId, (tx) =>
+        tx.delete(userSessions).where(eq(userSessions.id, a.sessionId)),
+      );
+    // Delete guards: a live session, and an unexpired token of a live session, stay (42501).
+    expect(await sqlState(remove())).toBe(DENIED);
+    const dropToken = withTenant(a.tenantId, (tx) =>
+      tx.delete(refreshTokens).where(eq(refreshTokens.sessionId, a.sessionId)),
     );
+    expect(await sqlState(dropToken)).toBe(DENIED);
+    await withTenant(a.tenantId, (tx) =>
+      tx
+        .update(userSessions)
+        .set({ revokedAt: new Date(), revokeReason: 'self' })
+        .where(eq(userSessions.id, a.sessionId)),
+    );
+    await remove();
     const after = await snapshot(a.tenantId);
     expect(after.sessions.map((s) => s.id)).toEqual([other]);
     expect(after.tokens.map((t) => t.sessionId)).toEqual([other]);
