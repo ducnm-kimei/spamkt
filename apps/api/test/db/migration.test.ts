@@ -783,7 +783,10 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     for (const table of TABLES) {
       // Tenant-free (withPlatform) it fails too, but the planner may evaluate a PUBLIC tenant
       // policy's current_setting before the ACL check (42704, see 0006): either way, no rows.
-      expect(['42501', '42704']).toContain(await sqlState(platform((q) => q(read(table)))));
+      // tenants has no PUBLIC policy since 0019, so there it is the ACL alone.
+      const free = await sqlState(platform((q) => q(read(table))));
+      if (table === 'tenants') expect(free).toBe('42501');
+      else expect(['42501', '42704']).toContain(free);
       // With a tenant context the policy evaluates fine, so this is the ACL itself.
       expect(await sqlState(asTenant(tenant, (q) => q(read(table))))).toBe('42501');
     }

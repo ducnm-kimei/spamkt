@@ -1,10 +1,11 @@
 // withPlatform / withPlatformTenant (S1-03c, CLAUDE.md invariant 1 exception 3) against the Compose
 // Postgres as spa_platform, whose grants are migration 0008's: INSERT on tenants (under the ordinary
 // tenant policy), SELECT/INSERT/DELETE on tenant_domains; plus UPDATE (name, status, updated_at) on
-// tenants since 0011 (S1-04b). Nothing else. spa_platform cannot DELETE
-// tenants, so the tenants created here stay behind: fresh UUID v7 ids that RLS hides from every
-// other tenant. Reads of tenants as spa_platform are refused by the ACL (no SELECT grant), so what
-// was written is checked through withTenant (spa_app).
+// tenants since 0011 (S1-04b), under its own tenant-predicate policies since 0019; and SELECT of
+// tenants.id for every tenant, the tenant directory (S1-06c, 0019, platform_directory). Nothing
+// else. spa_platform cannot DELETE tenants, so the tenants created here stay behind: fresh UUID v7
+// ids that RLS hides from every other tenant. Every other tenants column is refused to spa_platform
+// by the ACL, so what was written is checked through withTenant (spa_app).
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';

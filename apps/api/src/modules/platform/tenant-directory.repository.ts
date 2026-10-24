@@ -1,9 +1,10 @@
-// Tenant directory for maintenance (S1-06c; CLAUDE.md invariant 1 exception 3, Q-14 (a)): the ids
-// of every tenant, active or suspended, with or without a domain, read as spa_platform without a
-// tenant context (withPlatform). spa_platform's only access to tenants for this is SELECT (id) under
-// the platform_directory policy (migration 0019), so this module cannot read any other column of a
-// tenant, nor any tenant business table. Callers (the cleanup scheduler, S1-06e) close this
-// transaction before doing per-tenant work through withTenant as spa_app.
+// Tenant directory (S1-06c; CLAUDE.md invariant 1 exception 3, Q-14 (a)): the ids of every tenant,
+// active or suspended, with or without a domain, read as spa_platform without a tenant context
+// (withPlatform), for the Super Admin tenant list (S1-16, api only: workers hold no spa_platform
+// credentials). spa_platform's only read access to tenants is SELECT (id) under the
+// platform_directory policy (migration 0019), so this module cannot read any other column of a
+// tenant, nor any tenant business table. Anything per tenant runs afterwards, in its own
+// transaction (withPlatformTenant or withTenant), never inside this one.
 import { asc, gt } from 'drizzle-orm';
 import { z } from 'zod';
 import { tenants } from '../../db/schema/index.js';

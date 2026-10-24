@@ -1,7 +1,7 @@
-// The tenant directory for maintenance (S1-06c, migration 0019; CLAUDE.md invariant 1 exception 3,
-// Q-14 (a)). spa_platform reads the id of every tenant without a tenant context, and nothing else:
-// no other tenants column, no tenant business table; its INSERT / UPDATE on tenants keep the tenant
-// predicate; spa_app still sees its own tenant only. listTenantIdsPage walks every tenant (active
+// The tenant directory (S1-06c, migration 0019; CLAUDE.md invariant 1 exception 3, Q-14 (a)) for the
+// Super Admin tenant list. spa_platform reads the id of every tenant without a tenant context, and
+// nothing else: no other tenants column, no tenant business table (its tenant-scoped writes:
+// test/isolation/tenant-metadata.test.ts); spa_app still sees its own tenant only. listTenantIdsPage walks every tenant (active
 // and suspended, with or without a domain) in disjoint keyset pages. Tenants are never deleted and
 // other test files add tenants concurrently, so assertions look for the fixture tenants only.
 import { sql, type SQL } from 'drizzle-orm';
@@ -12,7 +12,7 @@ import { tenants } from '../../src/db/schema/index.js';
 import {
   listTenantIdsPage,
   TENANT_PAGE_MAX,
-} from '../../src/modules/platform/maintenance-tenant.repository.js';
+} from '../../src/modules/platform/tenant-directory.repository.js';
 import {
   closeDatabase,
   withPlatform,
@@ -26,7 +26,7 @@ import {
   spyClientQueries,
   sqlState,
 } from '../support/db.js';
-import { createTestTenant, freshSlug } from '../support/tenant-fixture.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 const DENIED = '42501';
 const asPlatform = (statement: SQL) => withPlatform((tx) => tx.execute(statement));
@@ -132,29 +132,6 @@ describe('spa_platform: tenant ids only', () => {
     expect(['42501', '42704']).toContain(
       await sqlState(asPlatform(sql.raw(`SELECT 1 FROM ${table}`))),
     );
-  });
-
-  it('writes to tenants still need the tenant context and reach that tenant only', async () => {
-    const [a, b] = [await createTestTenant('Spa A'), await createTestTenant('Spa B')];
-    const outside = asPlatform(sql`UPDATE tenants SET name = 'X' WHERE id = ${a}`);
-    expect(await sqlState(outside)).toBe('42704');
-    const crossed = await withPlatformTenant(a, (tx) =>
-      tx.execute(sql`UPDATE tenants SET name = 'X' WHERE id = ${b}`),
-    );
-    expect(crossed.rowCount).toBe(0);
-    const own = await withPlatformTenant(a, (tx) =>
-      tx.execute(sql`UPDATE tenants SET name = 'Spa A2' WHERE id = ${a}`),
-    );
-    expect(own.rowCount).toBe(1);
-    const other = uuidv7();
-    const foreign = withPlatformTenant(a, (tx) =>
-      tx.insert(tenants).values({ id: other, tenantId: other, name: 'X', slug: freshSlug() }),
-    );
-    expect(await sqlState(foreign)).toBe(DENIED);
-    const names = async (id: string) =>
-      withTenant(id, (tx) => tx.select({ name: tenants.name }).from(tenants));
-    expect(await names(a)).toEqual([{ name: 'Spa A2' }]);
-    expect(await names(b)).toEqual([{ name: 'Spa B' }]);
   });
 });
 
