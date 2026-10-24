@@ -266,10 +266,23 @@ export interface LogSpec<M extends string, F extends object, C = F> {
 
 /** Keys the logger writes itself (pino's base, level, time, msg; droppedFields): never a field. */
 const RESERVED = new Set(['service', 'level', 'time', 'msg', 'droppedFields', 'pid', 'hostname']);
-/** A spec field name: not reserved and not an Object.prototype member ('toString', '__proto__'),
- * which would always look present or set the prototype of a line. */
+/** Parts of names of credentials and personal identifiers (issue #194): a field whose name contains
+ * one, compared without case, `_` or `-` (`customerPhone`, `zalo_cookie`, `tokenHash`), is never a
+ * field, whatever its rule. The allowlist already drops them from every line; this keeps a service
+ * spec from declaring one (`password: 'code'`, `email: { oneOf: [...] }`). */
+const SECRET_NAME_PARTS = [
+  ...['password', 'passwd', 'secret', 'token', 'cookie', 'phone', 'email', 'otp', 'jwt'],
+  'authorization',
+];
+const isSecretName = (name: string) => {
+  const folded = name.replace(/[_-]/g, '').toLowerCase();
+  return SECRET_NAME_PARTS.some((part) => folded.includes(part));
+};
+/** A spec field name: not reserved, not a SECRET_NAME_PARTS one and not an Object.prototype member
+ * ('toString', '__proto__'), which would always look present or set the prototype of a line. */
 function checkFieldName(name: string): void {
-  if (RESERVED.has(name) || name in Object.prototype) throw new Error('invalid field name');
+  if (RESERVED.has(name) || isSecretName(name) || name in Object.prototype)
+    throw new Error('invalid field name');
 }
 
 /** An Error (or anything with a string stack) passed where fields are expected. */
