@@ -1,18 +1,28 @@
 // Password login orchestration (S1-07f) on the Compose Postgres and Redis: IP limit first, one
 // argon2 verification for every attempt, the same `invalid` for every refusal, lockout after
 // verification, counters committed before the failure audit, success atomic with its audit.
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { eq, sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { tenants, userCredentials, users } from '../../src/db/schema/index.js';
+import { tenants, userCredentials, users, userSessions } from '../../src/db/schema/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { AUTH_REDIS_OPTIONS, LoginLimiter } from '../../src/modules/auth/login-limiter.js';
-import { LoginService, Semaphore } from '../../src/modules/auth/login.service.js';
+import {
+  ARGON2_CONCURRENCY,
+  ARGON2_QUEUE_MAX,
+  LoginAbortedError,
+  LoginBusyError,
+  LoginService,
+  Semaphore,
+} from '../../src/modules/auth/login.service.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { verifyAccessToken } from '../../src/modules/auth/token.service.js';
 import { loadApiConfig, redisOptions } from '../../src/platform/config/config.module.js';
 import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
+import { spyClientQueries } from '../support/db.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
@@ -210,10 +220,11 @@ describe('LoginService.login', () => {
     let peak = 0;
     await Promise.all(
       Array.from({ length: 8 }, () =>
-        slots.run(async () => {
+        slots.acquire().then(async (release) => {
           peak = Math.max(peak, ++running);
           await new Promise((r) => setTimeout(r, 10));
           running--;
+          release();
         }),
       ),
     );
@@ -230,6 +241,145 @@ describe('LoginService.login', () => {
     expect(out).toMatchObject({ kind: 'rate_limited' });
     expect(out.kind === 'rate_limited' && out.retryAfterSeconds).toBeGreaterThan(0);
     expect(verifySpy).not.toHaveBeenCalled();
-    expect(await audits(tenantId)).toHaveLength(3); // no audit, no database work for the refusal
+    // Only the window's FIRST refusal is audited (anonymous, no identifier kind).
+    expect(await svc.login(ctx, { identifier: 'lan@spa.vn', password: PASSWORD })).toMatchObject({
+      kind: 'rate_limited',
+    });
+    const rows = await audits(tenantId);
+    expect(rows.map((r) => r.after.reason)).toEqual([
+      ...Array<string>(3).fill('unknown_user'),
+      'rate_limited',
+    ]);
+    expect(rows.at(-1)).toMatchObject({ object_id: null, after: { method: 'password' } });
+    expect(rows.at(-1)!.after).not.toHaveProperty('identifierKind');
+  });
+});
+
+describe('LoginService: equal work and bounded resources (review round 1)', () => {
+  it('runs the same number of database statements on every failure path', async () => {
+    const { tenantId, ids, ctx } = await spa();
+    await withTenant(tenantId, (tx) =>
+      tx
+        .update(userCredentials)
+        .set({ lockedUntil: sql`now() + interval '1 hour'`, lockoutLevel: 1 })
+        .where(eq(userCredentials.userId, ids.cuc)),
+    );
+    const suspended = await spa();
+    await withPlatformTenant(suspended.tenantId, (tx) =>
+      tx.update(tenants).set({ status: 'suspended' }).where(eq(tenants.id, suspended.tenantId)),
+    );
+    const svc = service({ maxFailures: 1_000, windowSeconds: 600 });
+    await svc.login(ctx, { identifier: 'lan@spa.vn', password: 'warm-up' }); // pool warm
+    const paths: [typeof ctx, string, string][] = [
+      [ctx, 'lan@spa.vn', 'wrong'],
+      [ctx, '0987 654 321', PASSWORD],
+      [ctx, 'mai@spa.vn', PASSWORD],
+      [ctx, 'cuc@spa.vn', PASSWORD],
+      [ctx, 'hoa@spa.vn', PASSWORD],
+      [ctx, 'nguyenvana', PASSWORD],
+      [suspended.ctx, 'lan@spa.vn', PASSWORD],
+    ];
+    // Lock lan for the 'locked' path once its wrong-password count is measured.
+    const counts: number[] = [];
+    for (const [c, identifier, password] of paths) {
+      const spy = spyClientQueries();
+      try {
+        expect(await svc.login(c, { identifier, password })).toEqual({ kind: 'invalid' });
+      } finally {
+        spy.restore();
+      }
+      counts.push(spy.calls.length);
+    }
+    await withTenant(tenantId, (tx) =>
+      tx
+        .update(userCredentials)
+        .set({ lockedUntil: sql`now() + interval '1 hour'` })
+        .where(eq(userCredentials.userId, ids.lan)),
+    );
+    const spy = spyClientQueries();
+    try {
+      expect(await svc.login(ctx, { identifier: 'lan@spa.vn', password: PASSWORD })).toEqual({
+        kind: 'invalid',
+      });
+    } finally {
+      spy.restore();
+    }
+    counts.push(spy.calls.length);
+    expect(new Set(counts).size, JSON.stringify(counts)).toBe(1);
+    // Two wrong passwords counted (warm-up, then the measured one); the locked attempt was not.
+    expect((await credentialOf(tenantId, ids.lan)).failedCount).toBe(2);
+  });
+
+  it('a tenant suspended during verification refuses without counting a failure', async () => {
+    const { tenantId, ids, ctx } = await spa();
+    verifySpy.mockImplementationOnce(async (hash, password) => {
+      await withPlatformTenant(tenantId, (tx) =>
+        tx.update(tenants).set({ status: 'suspended' }).where(eq(tenants.id, tenantId)),
+      );
+      return PasswordService.prototype.verify.call(passwords, hash, password);
+    });
+    expect(await service().login(ctx, { identifier: 'lan@spa.vn', password: PASSWORD })).toEqual({
+      kind: 'invalid',
+    });
+    expect((await credentialOf(tenantId, ids.lan)).failedCount).toBe(0);
+    expect((await audits(tenantId)).map((r) => [r.after.reason, r.object_id])).toEqual([
+      ['tenant_suspended', null],
+    ]);
+  });
+
+  it('stores the device label trimmed and cut to 80 characters, or none', async () => {
+    const { tenantId, ctx } = await spa();
+    const labels: [string, string | null][] = [
+      [`  ${'đ'.repeat(200)}  `, 'đ'.repeat(80)],
+      ['   ', null],
+      [' iPhone · Safari ', 'iPhone · Safari'],
+    ];
+    for (const [deviceLabel, stored] of labels) {
+      const out = await service().login(
+        { ...ctx, deviceLabel },
+        { identifier: 'lan@spa.vn', password: PASSWORD },
+      );
+      if (out.kind !== 'success') throw new Error('login failed');
+      const [row] = await withTenant(tenantId, (tx) =>
+        tx.select().from(userSessions).where(eq(userSessions.id, out.sessionId)),
+      );
+      expect(row!.deviceLabel).toBe(stored);
+    }
+  });
+
+  it('bounds the argon2 queue and drops a waiter whose request was aborted', async () => {
+    const slots = new Semaphore(1, 1);
+    const first = await slots.acquire();
+    const controller = new AbortController();
+    const waiting = slots.acquire(controller.signal);
+    await expect(slots.acquire()).rejects.toThrow(LoginBusyError); // queue full
+    controller.abort();
+    await expect(waiting).rejects.toThrow(LoginAbortedError);
+    const next = slots.acquire(); // the aborted waiter left the queue: this one is next
+    first();
+    (await next)();
+    await expect(slots.acquire(AbortSignal.abort())).rejects.toThrow(LoginAbortedError);
+
+    const { tenantId, ctx } = await spa();
+    verifySpy.mockClear();
+    const aborted = service().login(
+      { ...ctx, signal: AbortSignal.abort() },
+      { identifier: 'lan@spa.vn', password: PASSWORD },
+    );
+    await expect(aborted).rejects.toThrow(LoginAbortedError);
+    expect(verifySpy).not.toHaveBeenCalled();
+    expect(await audits(tenantId)).toEqual([]);
+    const key = new LoginLimiter(redis, auth).keyOf(tenantId, ctx.ip);
+    expect(await redis.zcard(key)).toBe(0); // the reservation was forgiven
+  });
+
+  it('the image gives libuv more threads than argon2 may hold', () => {
+    const dockerfile = readFileSync(
+      fileURLToPath(new URL('../../../../deploy/docker/api.Dockerfile', import.meta.url)),
+      'utf8',
+    );
+    const size = Number(/^ENV UV_THREADPOOL_SIZE=(\d+)$/m.exec(dockerfile)?.[1]);
+    expect(size).toBeGreaterThan(ARGON2_CONCURRENCY);
+    expect(ARGON2_QUEUE_MAX).toBe(64);
   });
 });

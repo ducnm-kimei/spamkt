@@ -16,6 +16,12 @@ ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
     NPM_CONFIG_FUND=false \
     NPM_CONFIG_AUDIT=false \
     SCARF_ANALYTICS=false
+# libuv's thread pool (fs, dns.lookup, crypto, argon2) has 4 threads by default; login may hold
+# ARGON2_CONCURRENCY (4, modules/auth/login.service.ts) of them for tens of ms each, which would
+# starve file and DNS work. libuv reads this once, when the pool first starts: an ENV of the image
+# (dev, worker and runtime stages alike) is set before any JavaScript runs. Keep it above
+# ARGON2_CONCURRENCY (a test checks).
+ENV UV_THREADPOOL_SIZE=8
 WORKDIR /app
 
 # Manifests only, so the npm ci layers are reused until a manifest or the lockfile changes.

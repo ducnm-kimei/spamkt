@@ -13,7 +13,8 @@
 // by Redis server time (TIME, microseconds: one clock for every API instance), members are unique,
 // a key holds at most maxFailures events and expires one window after its last event, so memory is
 // bounded. Retry-After is the time until the oldest event that keeps the window full leaves it
-// (at least 1 s). Scripts are registered once per client (defineCommand: EVALSHA).
+// (at least 1 s). A refusal also says if it is the window's first (`auth:login_refused:...` SET NX
+// for one window): only that one is audited, so refused floods never flood the audit log. Scripts are registered once per client (defineCommand: EVALSHA).
 //
 // Address buckets: an IPv4 address as itself (IPv4-mapped IPv6 included), an IPv6 address by its
 // /64 (any client controls at least one /64), after canonical expansion so every spelling of one
@@ -46,7 +47,8 @@ const TIME = `local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000000 + tonumber(t[2])
 local window = tonumber(ARGV[2]) * 1000000`;
 
-/** Reserve: 0 = admitted (pending member ARGV[3] added), else the seconds to wait. */
+/** Reserve: {0, 0} = admitted (pending member ARGV[3] added), else {seconds to wait, 1 if this is
+ * the first refusal of the window (KEYS[2] SET NX for one window), else 0}. */
 const RESERVE = `${TIME}
 local max = tonumber(ARGV[1])
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
@@ -55,20 +57,29 @@ if n >= max then
   local oldest = redis.call('ZRANGE', KEYS[1], n - max, n - max, 'WITHSCORES')
   local wait = math.ceil((tonumber(oldest[2]) + window - now) / 1000000)
   if wait < 1 then wait = 1 end
-  return wait
+  local first = redis.call('SET', KEYS[2], '1', 'NX', 'PX', tonumber(ARGV[2]) * 1000)
+  if first then return {wait, 1} end
+  return {wait, 0}
 end
 redis.call('ZADD', KEYS[1], now, ARGV[3])
 redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]) * 1000)
-return 0`;
+return {0, 0}`;
 
 type LimiterCommands = {
-  authLoginReserve(key: string, max: number, window: number, member: string): Promise<unknown>;
+  authLoginReserve(
+    ...args: [key: string, refused: string, max: number, window: number, member: string]
+  ): Promise<unknown>;
 };
 type LimiterRedis = Pick<Redis, 'defineCommand' | 'zrem'> & Partial<LimiterCommands>;
 
 export type Admission =
   | { readonly allowed: true; readonly ticket: LoginTicket }
-  | { readonly allowed: false; readonly retryAfterSeconds: number };
+  | {
+      readonly allowed: false;
+      readonly retryAfterSeconds: number;
+      /** The first refusal of (tenant, address) in this window: the only one to audit. */
+      readonly firstRefusal: boolean;
+    };
 
 /** One admitted attempt: hand it back to forgive() if the login succeeds. */
 export interface LoginTicket {
@@ -140,7 +151,7 @@ export class LoginLimiter {
     private readonly auth: Pick<ApiAuthConfig, 'ipLimit' | 'jwtSecret'>,
   ) {
     this.#key = limiterKey(auth.jwtSecret);
-    redis.defineCommand('authLoginReserve', { numberOfKeys: 1, lua: RESERVE });
+    redis.defineCommand('authLoginReserve', { numberOfKeys: 2, lua: RESERVE });
   }
 
   /** The Redis key of (tenant, ip); throws LoginLimiterInputError for anything else. */
@@ -157,14 +168,18 @@ export class LoginLimiter {
     const { maxFailures, windowSeconds } = this.auth.ipLimit;
     let reply: unknown;
     try {
-      reply = await this.redis.authLoginReserve!(key, maxFailures, windowSeconds, member);
+      const refused = key.replace('auth:login_fail:', 'auth:login_refused:');
+      reply = await this.redis.authLoginReserve!(key, refused, maxFailures, windowSeconds, member);
     } catch {
       throw new LoginLimiterError(); // the driver error is dropped: it may quote the key
     }
-    if (!Number.isSafeInteger(reply) || (reply as number) < 0) throw new LoginLimiterError();
-    return reply === 0
+    const [wait, first] = Array.isArray(reply) ? (reply as unknown[]) : [];
+    if (!Number.isSafeInteger(wait) || (wait as number) < 0 || (first !== 0 && first !== 1)) {
+      throw new LoginLimiterError();
+    }
+    return wait === 0
       ? { allowed: true, ticket: { key, member } }
-      : { allowed: false, retryAfterSeconds: reply as number };
+      : { allowed: false, retryAfterSeconds: wait as number, firstRefusal: first === 1 };
   }
 
   /** After a SUCCESSFUL login: the reserved attempt does not count as a failure. Best effort

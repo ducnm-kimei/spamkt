@@ -75,7 +75,8 @@ export async function findLoginCredential(
 /**
  * Locks the user row, then its credential row (FOR NO KEY UPDATE: foreign keys to users, such as a
  * new session, are not blocked), until the transaction ends, and returns the credential as locked;
- * undefined when the user is no longer active (nothing locked) or has no credential.
+ * undefined when the user is not active or has no credential. Always the same two statements, for
+ * any id (even one that matches nothing), so every login failure costs the same database work.
  */
 export async function lockLoginCredential(
   tx: Tx,
@@ -86,13 +87,12 @@ export async function lockLoginCredential(
     .from(users)
     .where(and(eq(users.id, userId), eq(users.status, 'active')))
     .for('no key update');
-  if (user === undefined) return undefined;
   const [row] = await tx
     .select(credentialColumns)
     .from(userCredentials)
     .where(eq(userCredentials.userId, userId))
     .for('no key update');
-  return row;
+  return user === undefined ? undefined : row;
 }
 
 /** Writes the lockout columns of a credential locked by lockLoginCredential; false if no row. */
