@@ -1,5 +1,5 @@
 {
-  "id": "0c5a781d-df48-43fc-9019-d579c5b711dd",
+  "id": "a6ed83c4-5775-4bed-bd3a-d9c30bbadef9",
   "prevId": "3078f55d-2628-4f0d-a476-143614f99089",
   "version": "7",
   "dialect": "postgresql",
@@ -1285,9 +1285,9 @@
           "name": "user_credentials_failed_count_nonnegative",
           "value": "\"user_credentials\".\"failed_count\" >= 0"
         },
-        "user_credentials_lockout_level_nonnegative": {
-          "name": "user_credentials_lockout_level_nonnegative",
-          "value": "\"user_credentials\".\"lockout_level\" >= 0"
+        "user_credentials_lockout_level_range": {
+          "name": "user_credentials_lockout_level_range",
+          "value": "\"user_credentials\".\"lockout_level\" BETWEEN 0 AND 20"
         }
       },
       "isRLSEnabled": true
@@ -1360,7 +1360,52 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "users_tenant_id_phone_e164_key": {
+          "name": "users_tenant_id_phone_e164_key",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "phone_e164",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"users\".\"status\" <> 'disabled'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "users_tenant_id_email_key": {
+          "name": "users_tenant_id_email_key",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "email",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"users\".\"status\" <> 'disabled'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "users_tenant_fk": {
           "name": "users_tenant_fk",
@@ -1378,16 +1423,6 @@
           "name": "users_tenant_id_id_key",
           "nullsNotDistinct": false,
           "columns": ["tenant_id", "id"]
-        },
-        "users_tenant_id_phone_e164_key": {
-          "name": "users_tenant_id_phone_e164_key",
-          "nullsNotDistinct": false,
-          "columns": ["tenant_id", "phone_e164"]
-        },
-        "users_tenant_id_email_key": {
-          "name": "users_tenant_id_email_key",
-          "nullsNotDistinct": false,
-          "columns": ["tenant_id", "email"]
         }
       },
       "policies": {

@@ -7,9 +7,11 @@
 --      spa_app SELECT, INSERT and the exact column UPDATE grants; nothing for spa_platform,
 --      spa_relay or PUBLIC. users has no password_hash column.
 --   2. users constraints: an identifier is required, email lower-case, E.164 phone, valid status,
---      disabled_at exactly when disabled, email / phone unique per tenant only.
---   3. user_credentials constraints: argon2id hash required, non-negative counters, one row per
---      user, the composite FK rejects another tenant's user; an invited user may have no row.
+--      disabled_at exactly when disabled, email / phone unique per tenant among non-disabled users
+--      only (a disabled user's identifiers can be reused; re-enabling it then fails, 23505).
+--   3. user_credentials constraints: argon2id hash required, failed_count >= 0, lockout_level
+--      0..20, one row per user, the composite FK rejects another tenant's user; an invited user
+--      may have no row. password_changed_at follows the hash (trigger), whoever writes it.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
@@ -69,7 +71,7 @@ BEGIN
 	         WHERE c.oid IN ('public.users'::regclass, 'public.user_credentials'::regclass)) AS acl;
 	IF got IS DISTINCT FROM
 		'user_credentials.failed_count:spa_app:UPDATE,user_credentials.locked_until:spa_app:UPDATE,'
-		'user_credentials.lockout_level:spa_app:UPDATE,user_credentials.password_changed_at:spa_app:UPDATE,'
+		'user_credentials.lockout_level:spa_app:UPDATE,'
 		'user_credentials.password_hash:spa_app:UPDATE,user_credentials.updated_at:spa_app:UPDATE,'
 		'users.disabled_at:spa_app:UPDATE,users.email:spa_app:UPDATE,users.full_name:spa_app:UPDATE,'
 		'users.last_login_at:spa_app:UPDATE,users.phone_e164:spa_app:UPDATE,users.status:spa_app:UPDATE,'
@@ -83,10 +85,24 @@ BEGIN
 		'user_credentials user_credentials_user_fk FOREIGN KEY (tenant_id, user_id) REFERENCES users(tenant_id, id);'
 		'users users_pkey PRIMARY KEY (id);'
 		'users users_tenant_fk FOREIGN KEY (tenant_id, tenant_id) REFERENCES tenants(tenant_id, id);'
-		'users users_tenant_id_email_key UNIQUE (tenant_id, email);'
-		'users users_tenant_id_id_key UNIQUE (tenant_id, id);'
-		'users users_tenant_id_phone_e164_key UNIQUE (tenant_id, phone_e164)' THEN
+		'users users_tenant_id_id_key UNIQUE (tenant_id, id)' THEN
 		RAISE EXCEPTION 'users / user_credentials: keys are %', got;
+	END IF;
+	SELECT string_agg(pg_get_indexdef(indexrelid), ';' ORDER BY indexrelid::regclass::text) INTO got
+	  FROM pg_index WHERE indrelid = 'public.users'::regclass AND indisunique AND NOT indisprimary
+	   AND indexrelid::regclass::text <> 'users_tenant_id_id_key';
+	IF got IS DISTINCT FROM
+		'CREATE UNIQUE INDEX users_tenant_id_email_key ON public.users USING btree (tenant_id, email) WHERE (status <> ''disabled''::text);'
+		'CREATE UNIQUE INDEX users_tenant_id_phone_e164_key ON public.users USING btree (tenant_id, phone_e164) WHERE (status <> ''disabled''::text)' THEN
+		RAISE EXCEPTION 'users: identifier indexes are %', got;
+	END IF;
+	-- The password_changed_at trigger: plain SECURITY INVOKER, fixed search_path, owned by spa_migrator.
+	SELECT string_agg(t.tgname || ':' || p.oid::regprocedure::text || ':' || p.prosecdef::text || ':' ||
+	                  coalesce(array_to_string(p.proconfig, ','), '') || ':' || pg_get_userbyid(p.proowner), ';')
+	  INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+	 WHERE t.tgrelid = 'public.user_credentials'::regclass AND NOT t.tgisinternal;
+	IF got IS DISTINCT FROM 'password_changed_at:user_credentials_password_changed_at():false:search_path=pg_catalog:spa_migrator' THEN
+		RAISE EXCEPTION 'user_credentials: triggers are %', got;
 	END IF;
 	-- The hash is in user_credentials only: no credential-like column on users.
 	SELECT string_agg(attname, ',') INTO got FROM pg_attribute
@@ -120,8 +136,22 @@ BEGIN
 		END IF;
 	END LOOP;
 	FOREACH stmt IN ARRAY ARRAY[
-		format('INSERT INTO users (id, tenant_id, full_name, email) VALUES (gen_random_uuid(), %L, ''Dup'', ''owner@spa.vn'')', a),
 		format('INSERT INTO users (id, tenant_id, full_name, phone_e164) VALUES (gen_random_uuid(), %L, ''Dup'', ''+84901234567'')', a)] LOOP
+		state := NULL;
+		BEGIN EXECUTE stmt; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE; END;
+		IF state IS DISTINCT FROM '23505' THEN
+			RAISE EXCEPTION 'users: [%] expected 23505, got %', stmt, coalesce(state, 'success');
+		END IF;
+	END LOOP;
+	-- A disabled user frees its identifiers: a new invite reuses them; re-enabling the old one fails.
+	-- (ua is disabled above and holds owner@spa.vn; the active Sale holds +84901234567.)
+	INSERT INTO users (id, tenant_id, full_name, email) VALUES (gen_random_uuid(), a, 'Chủ mới', 'owner@spa.vn');
+	UPDATE users SET status = 'disabled', disabled_at = now() WHERE phone_e164 = '+84901234567';
+	INSERT INTO users (id, tenant_id, full_name, phone_e164) VALUES (gen_random_uuid(), a, 'Sale mới', '+84901234567');
+	FOREACH stmt IN ARRAY ARRAY[
+		format('UPDATE users SET status = ''active'', disabled_at = NULL WHERE id = %L', ua),
+		'UPDATE users SET status = ''invited'', disabled_at = NULL WHERE full_name = ''Sale A''',
+		format('INSERT INTO users (id, tenant_id, full_name, email) VALUES (gen_random_uuid(), %L, ''Dup'', ''owner@spa.vn'')', a)] LOOP
 		state := NULL;
 		BEGIN EXECUTE stmt; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE; END;
 		IF state IS DISTINCT FROM '23505' THEN
@@ -144,13 +174,34 @@ BEGIN
 		'UPDATE user_credentials SET password_hash = ''plaintext''',
 		'UPDATE user_credentials SET password_hash = ''$2b$12$bcrypt''',
 		'UPDATE user_credentials SET failed_count = -1',
-		'UPDATE user_credentials SET lockout_level = -1'] LOOP
+		'UPDATE user_credentials SET lockout_level = -1',
+		'UPDATE user_credentials SET lockout_level = 21'] LOOP
 		state := NULL;
 		BEGIN EXECUTE stmt; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE; END;
 		IF state IS DISTINCT FROM '23514' THEN
 			RAISE EXCEPTION 'user_credentials: [%] expected 23514, got %', stmt, coalesce(state, 'success');
 		END IF;
 	END LOOP;
+	UPDATE user_credentials SET lockout_level = 20;
+	-- password_changed_at: set on INSERT whatever is given, kept on other updates (also a direct
+	-- write), moved only by a hash change. Backdate it first (trigger disabled in this rolled-back
+	-- transaction only) so that a change is visible inside one transaction (now() is fixed).
+	ALTER TABLE user_credentials DISABLE TRIGGER password_changed_at;
+	UPDATE user_credentials SET password_changed_at = '2000-01-01Z';
+	ALTER TABLE user_credentials ENABLE TRIGGER password_changed_at;
+	UPDATE user_credentials SET failed_count = 1, password_changed_at = now();
+	SELECT count(*) INTO n FROM user_credentials WHERE password_changed_at = '2000-01-01Z';
+	IF n <> 1 THEN RAISE EXCEPTION 'user_credentials: password_changed_at moved without a hash change'; END IF;
+	UPDATE user_credentials SET password_hash = password_hash;
+	SELECT count(*) INTO n FROM user_credentials WHERE password_changed_at = '2000-01-01Z';
+	IF n <> 1 THEN RAISE EXCEPTION 'user_credentials: password_changed_at moved for the same hash'; END IF;
+	UPDATE user_credentials SET password_hash = password_hash || 'x';
+	SELECT count(*) INTO n FROM user_credentials WHERE password_changed_at = now();
+	IF n <> 1 THEN RAISE EXCEPTION 'user_credentials: password_changed_at did not follow a new hash'; END IF;
+	INSERT INTO user_credentials (tenant_id, user_id, password_hash, password_changed_at)
+		SELECT a, id, hash, '2000-01-01Z' FROM users WHERE full_name = 'Chủ mới';
+	SELECT count(*) INTO n FROM user_credentials WHERE password_changed_at = now();
+	IF n <> 2 THEN RAISE EXCEPTION 'user_credentials: INSERT kept a given password_changed_at'; END IF;
 	FOREACH stmt IN ARRAY ARRAY[
 		format('INSERT INTO user_credentials (tenant_id, user_id, password_hash) VALUES (%L, %L, NULL)', a, ua),
 		format('INSERT INTO user_credentials (tenant_id, user_id, password_hash, failed_count) VALUES (%L, %L, %L, NULL)', a, ua, hash)] LOOP
@@ -185,7 +236,7 @@ BEGIN
 	END IF;
 	PERFORM set_config('app.tenant_id', '', true);
 
-	RAISE NOTICE 'users-credentials: FORCE RLS + tenant policy, keys, exact ACL, no hash on users; identifier, email, phone, status, disabled_at, per-tenant uniqueness; argon2id hash, counters, one row per user, cross-tenant FK';
+	RAISE NOTICE 'users-credentials: FORCE RLS + tenant policy, keys, exact ACL, no hash on users; identifier, email, phone, status, disabled_at, per-tenant uniqueness; argon2id hash, counters, lockout cap, password_changed_at trigger, one row per user, cross-tenant FK; disabled identifiers reusable';
 END
 $suite$;
 

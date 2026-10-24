@@ -83,6 +83,10 @@ const relayPolicies = () => [
   }),
 ];
 
+// The SQL list `'a', 'b', ...` of fixed enum values, for status CHECKs (values are code constants,
+// never input).
+const inList = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(', '));
+
 const timestamps = () => ({
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true })
@@ -123,10 +127,7 @@ export const tenants = pgTable(
       'tenants_slug_format',
       sql`char_length(${t.slug}) BETWEEN 3 AND ${sql.raw(String(TENANT_SLUG_MAX_LENGTH))} AND ${t.slug} ~ ${sql.raw(`'${TENANT_SLUG}'`)}`,
     ),
-    check(
-      'tenants_status',
-      sql`${t.status} IN (${sql.raw(TENANT_STATUSES.map((v) => `'${v}'`).join(', '))})`,
-    ),
+    check('tenants_status', sql`${t.status} IN (${inList(TENANT_STATUSES)})`),
     check('tenants_settings_object', sql`jsonb_typeof(${t.settings}) = 'object'`),
     unique('tenants_tenant_id_id_key').on(t.tenantId, t.id),
     unique('tenants_slug_key').on(t.slug),
@@ -156,7 +157,7 @@ export const branches = pgTable(
     ...timestamps(),
   },
   (t) => [
-    check('branches_status', sql`${t.status} IN ('active', 'archived')`),
+    check('branches_status', sql`${t.status} IN (${inList(BRANCH_STATUSES)})`),
     check(
       'branches_archived_at_matches_status',
       sql`(${t.status} = 'archived') = (${t.archivedAt} IS NOT NULL)`,
@@ -340,17 +341,21 @@ export const users = pgTable(
       'users_email_format',
       sql`${t.email} = lower(${t.email}) AND char_length(${t.email}) <= 254 AND ${t.email} ~ '^[^@[:space:]]+@[^@[:space:]]+$'`,
     ),
-    check(
-      'users_status',
-      sql`${t.status} IN (${sql.raw(USER_STATUSES.map((v) => `'${v}'`).join(', '))})`,
-    ),
+    check('users_status', sql`${t.status} IN (${inList(USER_STATUSES)})`),
     check(
       'users_disabled_at_matches_status',
       sql`(${t.status} = 'disabled') = (${t.disabledAt} IS NOT NULL)`,
     ),
     unique('users_tenant_id_id_key').on(t.tenantId, t.id),
-    unique('users_tenant_id_phone_e164_key').on(t.tenantId, t.phoneE164),
-    unique('users_tenant_id_email_key').on(t.tenantId, t.email),
+    // Login identifiers are unique among non-disabled users only: a disabled account frees its
+    // phone (carriers recycle numbers) and email (shared mailboxes); re-enabling it into a taken
+    // identifier fails (23505).
+    uniqueIndex('users_tenant_id_phone_e164_key')
+      .on(t.tenantId, t.phoneE164)
+      .where(sql`${t.status} <> 'disabled'`),
+    uniqueIndex('users_tenant_id_email_key')
+      .on(t.tenantId, t.email)
+      .where(sql`${t.status} <> 'disabled'`),
     foreignKey({
       name: 'users_tenant_fk',
       columns: [t.tenantId, t.tenantId],
@@ -360,13 +365,19 @@ export const users = pgTable(
   ],
 ).enableRLS();
 
+// Cap of lockout_level (S1-07): the lock lasts base * 2^level, so level 20 is already about a
+// million times the base duration; S1-07 stops escalating at this value.
+export const LOCKOUT_LEVEL_MAX = 20;
+
 // A user's password credential (S1-05a, erd.md §4; CLAUDE.md invariant 7): one row per user, kept
 // apart from users so that staff lists and profiles never select or join the hash. An invited user
 // has no row until activation (Q-15); a row always holds an argon2id PHC hash. Lockout state for
-// failed logins (S1-07): failed_count, locked_until, lockout_level (the lock doubles per level).
-// TOTP columns (Q-05) come later with the _enc suffix. Never log any column of this table.
+// failed logins (S1-07): failed_count, locked_until, lockout_level (0..LOCKOUT_LEVEL_MAX).
+// password_changed_at is owned by the trigger user_credentials_password_changed_at (migration
+// 0014): now() on INSERT and whenever password_hash changes, otherwise kept; writes to it are
+// ignored. TOTP columns (Q-05) come later with the _enc suffix. Never log any column of this table.
 // Writes by column (migration 0014): spa_app INSERTs and SELECTs, UPDATEs the hash and the lockout
-// state only (never tenant_id, user_id or created_at); no DELETE.
+// state only (never tenant_id, user_id, password_changed_at or created_at); no DELETE.
 export const userCredentials = pgTable(
   'user_credentials',
   {
@@ -385,7 +396,10 @@ export const userCredentials = pgTable(
     primaryKey({ name: 'user_credentials_pkey', columns: [t.tenantId, t.userId] }),
     check('user_credentials_password_hash_argon2id', sql`${t.passwordHash} LIKE '$argon2id$%'`),
     check('user_credentials_failed_count_nonnegative', sql`${t.failedCount} >= 0`),
-    check('user_credentials_lockout_level_nonnegative', sql`${t.lockoutLevel} >= 0`),
+    check(
+      'user_credentials_lockout_level_range',
+      sql`${t.lockoutLevel} BETWEEN 0 AND ${sql.raw(String(LOCKOUT_LEVEL_MAX))}`,
+    ),
     foreignKey({
       name: 'user_credentials_user_fk',
       columns: [t.tenantId, t.userId],

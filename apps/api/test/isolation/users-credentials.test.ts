@@ -49,7 +49,7 @@ afterAll(async () => {
 });
 
 describe('users / user_credentials: tenant isolation', () => {
-  it("A sees only its own rows; updates and deletes aimed at B's rows reach nothing", async () => {
+  it("A sees only its own rows; updates aimed at B's rows reach nothing", async () => {
     const [a, b] = [await staffedTenant('Spa A'), await staffedTenant('Spa B')];
     const beforeB = await snapshot(b.tenantId);
     const seen = await snapshot(a.tenantId);
@@ -77,7 +77,8 @@ describe('users / user_credentials: tenant isolation', () => {
         .values({ tenantId: b.tenantId, userId: b.invitedId, passwordHash: HASH }),
     );
     expect(await sqlState(credential)).toBe(DENIED);
-    // Under A's tenant id, B's user does not exist for the composite FK (23503).
+    // The composite key: no users row has (tenant_id = A, id = B's user), so 23503. RLS plays no
+    // part here (FK checks bypass it); the FK alone keeps a credential inside its user's tenant.
     const crossed = withTenant(a.tenantId, (tx) =>
       tx
         .insert(userCredentials)
@@ -129,6 +130,11 @@ describe('users / user_credentials as spa_app: exact privileges', () => {
     ['user_credentials.user_id', sql`UPDATE user_credentials SET user_id = user_id`],
     ['user_credentials.tenant_id', sql`UPDATE user_credentials SET tenant_id = tenant_id`],
     ['user_credentials.created_at', sql`UPDATE user_credentials SET created_at = now()`],
+    // Owned by the trigger: it follows password_hash (test/db/users-credentials.test.sql).
+    [
+      'user_credentials.password_changed_at',
+      sql`UPDATE user_credentials SET password_changed_at = now()`,
+    ],
     ['user_credentials DELETE', sql`DELETE FROM user_credentials`],
     ['TRUNCATE', sql`TRUNCATE users, user_credentials`],
   ])('cannot change %s (42501); rows unchanged', async (_what, statement) => {

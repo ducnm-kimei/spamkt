@@ -91,18 +91,12 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
-    // Password hash and lockout state (S1-05a, migration 0014): no key change, no DELETE.
+    // Password hash and lockout state (S1-05a, migration 0014): no key change, no DELETE;
+    // password_changed_at is set by a trigger only.
     'public.user_credentials': {
       table: ['SELECT', 'INSERT'],
       columns: {
-        UPDATE: [
-          'failed_count',
-          'locked_until',
-          'lockout_level',
-          'password_changed_at',
-          'password_hash',
-          'updated_at',
-        ],
+        UPDATE: ['failed_count', 'locked_until', 'lockout_level', 'password_hash', 'updated_at'],
       },
     },
     'public.tenant_encryption_keys': {
