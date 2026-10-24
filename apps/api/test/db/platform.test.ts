@@ -1,10 +1,11 @@
 // withPlatform / withPlatformTenant (S1-03c, CLAUDE.md invariant 1 exception 3) against the Compose
 // Postgres as spa_platform, whose grants are migration 0008's: INSERT on tenants (under the ordinary
 // tenant policy), SELECT/INSERT/DELETE on tenant_domains; plus UPDATE (name, status, updated_at) on
-// tenants since 0011 (S1-04b). Nothing else. spa_platform cannot DELETE
-// tenants, so the tenants created here stay behind: fresh UUID v7 ids that RLS hides from every
-// other tenant. Reads of tenants as spa_platform are refused by the ACL (no SELECT grant), so what
-// was written is checked through withTenant (spa_app).
+// tenants since 0011 (S1-04b), under its own tenant-predicate policies since 0019; and SELECT of
+// tenants.id for every tenant, the tenant directory (S1-06c, 0019, platform_directory). Nothing
+// else. spa_platform cannot DELETE tenants, so the tenants created here stay behind: fresh UUID v7
+// ids that RLS hides from every other tenant. Every other tenants column is refused to spa_platform
+// by the ACL, so what was written is checked through withTenant (spa_app).
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -149,12 +150,37 @@ describe('withPlatform', () => {
     expect(['42704', '22P02']).toContain(
       await sqlState(withPlatform((tx) => insertTenant(tx, uuidv7()))),
     );
-    for (const table of ['tenants', 'branches', 'tenant_encryption_keys', 'audit_logs']) {
-      const state = await sqlState(
-        withPlatform((tx) => tx.execute(sql.raw(`SELECT 1 FROM ${table}`))),
-      );
-      expect(['42501', '42704'], table).toContain(state);
+    // tenants: only the id column is readable (the directory below), so read another column.
+    for (const statement of [
+      'SELECT name FROM tenants',
+      'SELECT 1 FROM branches',
+      'SELECT 1 FROM tenant_encryption_keys',
+      'SELECT 1 FROM audit_logs',
+    ]) {
+      const state = await sqlState(withPlatform((tx) => tx.execute(sql.raw(statement))));
+      expect(['42501', '42704'], statement).toContain(state);
     }
+  });
+
+  // The tenant directory (S1-06c, migration 0019; CLAUDE.md invariant 1 exception 3, Q-14 (a)):
+  // the id of every tenant, without a tenant context, under platform_directory (USING true) and
+  // the column grant SELECT (id); no other column (ACL, 42501, not the policy).
+  it('reads the id of every tenant, and no other tenants column', async () => {
+    const [a, b] = [uuidv7(), uuidv7()];
+    await withPlatformTenant(a, (tx) => insertTenant(tx, a));
+    await withPlatformTenant(b, (tx) => insertTenant(tx, b));
+    const ids = await withPlatform(
+      async (tx) =>
+        (await tx.execute(sql`SELECT id FROM tenants WHERE id IN (${a}, ${b}) ORDER BY id`)).rows,
+    );
+    expect(ids).toEqual([a, b].sort().map((id) => ({ id })));
+    for (const column of ['tenant_id', 'name', 'slug', 'status', 'settings', 'created_at']) {
+      const read = withPlatform((tx) => tx.execute(sql.raw(`SELECT ${column} FROM tenants`)));
+      expect(await sqlState(read), column).toBe('42501');
+    }
+    expect(await sqlState(withPlatform((tx) => tx.execute(sql`SELECT * FROM tenants`)))).toBe(
+      '42501',
+    );
   });
 
   it('reads tenant_domains (RLS-exempt, granted) without a tenant', async () => {
@@ -213,10 +239,11 @@ describe('withPlatformTenant', () => {
     const b = uuidv7();
     expect(await sqlState(withPlatformTenant(a, (tx) => insertTenant(tx, b)))).toBe('42501');
     expect(await sqlState(withPlatformTenant(a, (tx) => insertTenant(tx, a, b)))).toBe('42501');
-    // No SELECT grant: nothing can be read (the ACL, not RLS, refuses). UPDATE (name, status,
-    // updated_at, S1-04b) reaches tenant A's rows only: test/isolation/tenant-metadata.test.ts.
+    // No SELECT beyond id (the directory, S1-06c): no other column can be read (the ACL, not RLS,
+    // refuses). UPDATE (name, status, updated_at, S1-04b) reaches tenant A's rows only:
+    // test/isolation/tenant-metadata.test.ts.
     expect(
-      await sqlState(withPlatformTenant(a, (tx) => tx.execute(sql`SELECT 1 FROM tenants`))),
+      await sqlState(withPlatformTenant(a, (tx) => tx.execute(sql`SELECT name FROM tenants`))),
     ).toBe('42501');
     expect(
       await sqlState(withPlatformTenant(a, (tx) => tx.execute(sql`UPDATE tenants SET slug = 'x'`))),

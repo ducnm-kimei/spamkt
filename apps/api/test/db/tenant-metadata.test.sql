@@ -64,10 +64,15 @@ BEGIN
 	IF got IS DISTINCT FROM 'spa_app.name,spa_app.settings,spa_app.updated_at,spa_platform.name,spa_platform.status,spa_platform.updated_at' THEN
 		RAISE EXCEPTION 'tenants: column UPDATE grants are %', got;
 	END IF;
-	SELECT count(*) INTO n FROM pg_attribute col, aclexplode(col.attacl) a
+	-- Beyond UPDATE, only the maintenance directory: spa_platform SELECT (id) (S1-06c, 0019).
+	SELECT string_agg(r.rolname || '.' || col.attname || ':' || a.privilege_type
+	                  || CASE WHEN a.is_grantable THEN '+' ELSE '' END, ',') INTO got
+	  FROM pg_attribute col, aclexplode(col.attacl) a JOIN pg_roles r ON r.oid = a.grantee
 	 WHERE col.attrelid = 'public.tenants'::regclass AND col.attacl IS NOT NULL
 	   AND (a.privilege_type <> 'UPDATE' OR a.is_grantable);
-	IF n <> 0 THEN RAISE EXCEPTION 'tenants: % unexpected column ACL entries', n; END IF;
+	IF got IS DISTINCT FROM 'spa_platform.id:SELECT' THEN
+		RAISE EXCEPTION 'tenants: unexpected column ACL entries %', got;
+	END IF;
 
 	-- 2. Constraints (each tenant under its own context).
 	PERFORM set_config('app.tenant_id', other::text, true);
