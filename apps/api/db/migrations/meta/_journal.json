@@ -64,6 +64,13 @@
       "when": 1792781786409,
       "tag": "0008_platform_bootstrap_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1792805907000,
+      "tag": "0009_restrict_tenant_creation",
+      "breakpoints": true
     }
   ]
 }

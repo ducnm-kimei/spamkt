@@ -1,0 +1,12 @@
+-- Hand-written (S1-03g; CLAUDE.md invariant 1 exception 3, docs/plan/erd.md §2, tenant-data skill).
+-- No table changes, so there is no drizzle snapshot for this migration (as 0005 and 0008).
+--
+-- spa_app, the role the API, the worker and the jobs run as, may no longer create or delete
+-- tenants: a tenant row is created only as spa_platform (INSERT, migration 0008; provision_tenant
+-- in S1-16), and no runtime role deletes one. spa_app keeps SELECT and UPDATE on tenants (reading
+-- and renaming its own tenant, under the unchanged tenant_isolation policy and FORCE RLS), and all
+-- its grants on every other table. Every caller moved first: test fixtures (S1-03d, S1-03d2) and
+-- the dev seed (S1-03f) create tenants through withPlatformTenant.
+--
+-- Rollback (restores exactly the grants of 0000): GRANT INSERT, DELETE ON TABLE "tenants" TO spa_app;
+REVOKE INSERT, DELETE ON TABLE "tenants" FROM spa_app;

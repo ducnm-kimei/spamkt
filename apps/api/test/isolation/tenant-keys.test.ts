@@ -15,7 +15,7 @@ import { inspect } from 'node:util';
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
-import { branches, tenantEncryptionKeys, tenants } from '../../src/db/schema/index.js';
+import { branches, tenantEncryptionKeys } from '../../src/db/schema/index.js';
 import {
   TenantKeyError,
   TenantKeyRepository,
@@ -304,24 +304,25 @@ describe('TenantKeyRepository: concurrency', () => {
     }
   });
 
-  it('maps a tenant deleted while appendVersion waits for the lock to TENANT_KEY_TENANT_MISSING', async () => {
-    const a = await createTenant('Spa A'); // no keys and no branches, so it can be deleted
-    const holder = holdTenantLock(a, (tx) => repo.lockTenant(tx, a));
-    let second: Promise<unknown> | undefined;
-    try {
-      await holder.taken;
-      // Its lock statement (and existence check) started while the tenant still existed.
-      second = failureOf(() => withTenant(a, (tx) => repo.appendVersion(tx, a, material)));
-      await waitForUngrantedKeyLock();
-      await withTenant(a, (tx) => tx.delete(tenants).where(eq(tenants.id, a)));
-    } finally {
-      holder.release();
-      await holder.done;
+  // The race this guards (lockTenant's EXISTS saw the tenant, the row was deleted while the
+  // insert waited for the lock) needs a tenant DELETE, which no runtime role holds since S1-03g
+  // (migration 0009); only the schema owner could still cause it. So the race is not replayed: a
+  // repository whose lock step reports success for a tenant that does not exist (what the stale
+  // snapshot would report) sends the real insert into the real foreign key, and the 23503 maps.
+  it('maps the key insert hitting a missing tenant after the lock step to TENANT_KEY_TENANT_MISSING', async () => {
+    class StaleLockRepository extends TenantKeyRepository {
+      override async lockTenant(_tx: Tx, tenantId: string): Promise<string> {
+        return tenantId; // as if EXISTS had read a snapshot in which the tenant still existed
+      }
     }
-    const error = await second;
+    const gone = uuidv7(); // never created, as after the deletion
+    const error = await failureOf(() =>
+      withTenant(gone, (tx) => new StaleLockRepository().appendVersion(tx, gone, material)),
+    );
     expect(error).toBeInstanceOf(TenantKeyError);
-    expect(error).toMatchObject({ code: 'TENANT_KEY_TENANT_MISSING' });
-    expect((error as Error).message).not.toContain(a);
+    expect(error).toMatchObject({ code: 'TENANT_KEY_TENANT_MISSING', sqlState: '23503' });
+    expect((error as Error).message).not.toContain(gone);
+    expect(await keysOf(gone)).toEqual([]);
   });
 
   it('holds the tenant lock until the caller transaction ends', async () => {

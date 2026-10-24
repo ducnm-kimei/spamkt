@@ -63,6 +63,20 @@ const snapshot = (id: string) =>
 
 const RLS_VIOLATION = '42501'; // new row violates row-level security policy
 
+/**
+ * Asserts `run` is refused by the table ACL, not by a policy: the same SQLSTATE 42501, told apart by
+ * the server's message anywhere in the cause chain ("permission denied for table tenants").
+ * spa_app holds no INSERT or DELETE on tenants (S1-03g, migration 0009).
+ */
+async function expectNoTenantGrant(run: Promise<unknown>) {
+  const error = await failureOf(() => run);
+  expect(errorSqlState(error)).toBe('42501');
+  const messages: string[] = [];
+  for (let e = error as { message?: string; cause?: unknown } | undefined; e; e = e.cause as never)
+    messages.push(String(e.message));
+  expect(messages).toContain('permission denied for table tenants');
+}
+
 /** Log lines written to it, parsed. */
 function captureLog() {
   const lines: Record<string, unknown>[] = [];
@@ -153,15 +167,23 @@ describe('withTenant: tenant A cannot touch tenant B', () => {
     expect(await snapshot(b.id)).toEqual(before);
   });
 
-  it('deletes zero B rows; B data unchanged', async () => {
+  it('deletes zero B rows; B data unchanged; no tenant row is deletable at all', async () => {
     const [a, b] = await twoTenants();
     const before = await snapshot(b.id);
-    const deleted = await withTenant(a.id, async (tx) => [
-      ...(await tx.delete(branches).where(eq(branches.id, b.branchId)).returning()),
-      ...(await tx.delete(tenants).where(eq(tenants.id, b.id)).returning()),
-    ]);
+    const beforeA = await snapshot(a.id);
+    const deleted = await withTenant(a.id, (tx) =>
+      tx.delete(branches).where(eq(branches.id, b.branchId)).returning(),
+    );
     expect(deleted).toEqual([]);
+    // No DELETE grant (S1-03g): refused for B's row and for A's own row in A's own context.
+    await expectNoTenantGrant(
+      withTenant(a.id, (tx) => tx.delete(tenants).where(eq(tenants.id, b.id))),
+    );
+    await expectNoTenantGrant(
+      withTenant(a.id, (tx) => tx.delete(tenants).where(eq(tenants.id, a.id))),
+    );
     expect(await snapshot(b.id)).toEqual(before);
+    expect(await snapshot(a.id)).toEqual(beforeA);
     expect(before.branches).toHaveLength(1);
   });
 
@@ -175,17 +197,17 @@ describe('withTenant: tenant A cannot touch tenant B', () => {
     expect(await snapshot(b.id)).toEqual(before);
   });
 
-  it('cannot insert a tenant row for another tenant id', async () => {
+  it('cannot insert a tenant row at all, not even under its own valid context', async () => {
     const [a, b] = await twoTenants();
     const other = uuidv7();
-    const insertNew = withTenant(a.id, (tx) =>
-      tx.insert(tenants).values({ id: other, tenantId: other, name: 'giả mạo' }),
-    );
-    expect(await sqlState(insertNew)).toBe(RLS_VIOLATION);
-    const insertB = withTenant(a.id, (tx) =>
-      tx.insert(tenants).values({ id: b.id, tenantId: b.id, name: 'giả mạo' }),
-    );
-    expect(await sqlState(insertB)).toBe(RLS_VIOLATION);
+    const insert = (context: string, id: string) =>
+      withTenant(context, (tx) => tx.insert(tenants).values({ id, tenantId: id, name: 'giả mạo' }));
+    // No INSERT grant (S1-03g): tenants are created as spa_platform only. Another tenant's id
+    // from A, B's existing id from A, and a new id under its own context (which the policy's
+    // WITH CHECK would accept) are all refused by the ACL.
+    await expectNoTenantGrant(insert(a.id, other));
+    await expectNoTenantGrant(insert(a.id, b.id));
+    await expectNoTenantGrant(insert(other, other));
     expect((await snapshot(other)).tenants).toEqual([]);
   });
 
