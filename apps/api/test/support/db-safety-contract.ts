@@ -68,6 +68,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       columns: { UPDATE: ['name', 'settings', 'updated_at'] },
     },
     'public.branches': { table: CRUD },
+    // Global plan catalog (S1-04c, migration 0012): read only.
+    'public.plans': { table: ['SELECT'] },
     'public.tenant_encryption_keys': {
       table: ['SELECT', 'INSERT'],
       columns: { UPDATE: rewrap('wrapped_dek_enc') },
@@ -113,6 +115,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   [PLATFORM_ROLE]: {
     'public.tenants': { table: ['INSERT'], columns: { UPDATE: ['name', 'status', 'updated_at'] } },
     'public.tenant_domains': { table: ['SELECT', 'INSERT', 'DELETE'] },
+    // The global plan catalog (S1-04c, migration 0012): Super Admin manages it.
+    'public.plans': { table: CRUD },
   },
 };
 
@@ -139,10 +143,14 @@ export const RLS_EXEMPT: Names = {
 /**
  * Relations WITHOUT a tenant_id column that a runtime role may access at all: exact
  * `schema.table` → reason. A business table that forgot tenant_id is not listed here, so it fails;
- * an entry no runtime role can access is unused. Empty today. drizzle.__drizzle_migrations is
+ * an entry no runtime role can access is unused. drizzle.__drizzle_migrations is
  * migrator bookkeeping that no runtime role can access, so it needs no entry.
  */
-export const GLOBAL_TABLES: Names = {};
+export const GLOBAL_TABLES: Names = {
+  // S1-04c, migration 0012, erd.md §2-§3. spa_app SELECT, spa_platform CRUD.
+  'public.plans':
+    'System-wide plan catalog (code, name, quotas, features, price note): no tenant or personal data; every tenant may read every plan',
+};
 
 /**
  * SECURITY DEFINER functions in non-system schemas that a runtime role may EXECUTE, or that a

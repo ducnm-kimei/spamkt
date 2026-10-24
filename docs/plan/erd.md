@@ -45,7 +45,7 @@ erDiagram
 | `tenants` | tenant (RLS) | SELECT; UPDATE chỉ cột `name`, `settings`, `updated_at` (S1-04b, migration 0011) — **thu INSERT, DELETE** (#24 b, 0009) | INSERT (0008); UPDATE chỉ cột `name`, `status`, `updated_at` dưới policy tenant (S1-04b); chưa có SELECT — đọc chéo tenant chờ Q-14 | `updated_at` có trong quyền vì `$onUpdate` của Drizzle luôn ghi cột này |
 | `branches` | tenant | CRUD (không DELETE: chỉ `archived`) | — (tạo qua `provision_tenant`, Q-14) | |
 | `tenant_domains` | toàn hệ thống (định tuyến, S0-09) | chỉ `lookup_tenant(host)` | SELECT, INSERT, DELETE | |
-| `plans` | toàn hệ thống | SELECT | CRUD | danh mục gói |
+| `plans` | toàn hệ thống (S1-04c, migration 0012; trong `GLOBAL_TABLES`) | SELECT | CRUD (SELECT, INSERT, UPDATE, DELETE) | danh mục gói, không có `tenant_id`, không RLS; không chứa dữ liệu tenant hay cá nhân |
 | `subscriptions` | tenant | SELECT; UPDATE chỉ cột bộ đếm | SELECT chéo tenant (Q-14), INSERT/UPDATE | |
 | `users`, `user_credentials`, `user_credential_tokens`, `user_sessions`, `refresh_tokens`, `otp_challenges`, `roles`, `role_permissions`, `user_branch_roles` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
 | `platform_admins`, `platform_sessions`, `platform_refresh_tokens` | toàn hệ thống | **không** | CRUD | không có `tenant_id` |
@@ -75,17 +75,22 @@ Lưới an toàn (S0-03, mở rộng ở S1-01/S1-03): mọi bảng có `tenant_
 
 Giữ nguyên; S1-04a (migration 0010) thêm `is_default boolean not null default false` (subdomain `<slug>.<TENANT_ROOT_DOMAIN>`, không gỡ được — chặn gỡ ở S1-16), unique index `tenant_domains_tenant_id_default_key` trên `(tenant_id) WHERE is_default`. Chỉ là metadata: `lookup_tenant(host)` và quyền định tuyến không đổi. Seed dev đánh dấu `demo.spa.localhost` là tên miền mặc định của tenant demo. Ghi bằng `spa_platform`; sau khi ghi, phát `tenant_domains.changed` (Redis pub/sub) để các instance xóa cache phân giải.
 
-### `plans` (S1, toàn hệ thống)
+### `plans` (S1-04c, toàn hệ thống)
+
+Đã có trong code (migration 0012). Không `tenant_id`, không RLS, nằm trong `GLOBAL_TABLES` (`db-safety-contract.ts`) với lý do: chỉ chứa định nghĩa gói, mọi tenant đọc được mọi gói mà không lộ gì. `spa_app` chỉ SELECT (không tự nâng hạn mức qua danh mục); `spa_platform` SELECT/INSERT/UPDATE/DELETE; `spa_relay`, PUBLIC không có quyền.
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
-| `id` | uuid | |
-| `code` | text unique | `trial`, … (Q-18) |
-| `name` | text | |
+| `id` | uuid | UUID v7 sinh ở app |
+| `code` | text not null | `UNIQUE (code)` (`plans_code_key`), `CHECK code ~ '^[a-z][a-z0-9_]{1,39}$'`; `trial`, … (Q-18) |
+| `name` | text not null | |
 | `max_branches`, `max_users` | integer not null | `CHECK > 0` |
 | `features` | text[] not null default `{}` | tính năng theo gói, ví dụ `inventory` (Phase 2) |
 | `price_note` | text | chỉ hiển thị; không thanh toán ở Phase 1 |
-| `active` | boolean | gói ngừng bán vẫn giữ cho tenant cũ |
+| `active` | boolean not null default `true` | gói ngừng bán vẫn giữ cho tenant cũ (đặt `false` thay vì xóa) |
+| `created_at`, `updated_at` | timestamptz | |
+
+Dòng `trial` được tạo cùng `subscriptions` (S1-04d).
 
 ### `subscriptions` (S1, tenant)
 
