@@ -8,14 +8,16 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { type IncomingMessage, request as httpRequest } from 'node:http';
+import type { IncomingMessage } from 'node:http';
 import { type AddressInfo, connect } from 'node:net';
 import 'reflect-metadata';
-import { Controller, Get, HttpCode, Module, Post, Req } from '@nestjs/common';
-import { PATH_METADATA } from '@nestjs/common/constants';
+import { Controller, Get, HttpCode, Module, Post, Req, type Type } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { Request } from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
+import { type Reply, send as sendRaw } from '../support/http.js';
+import { controllerRoutes } from '../support/routes.js';
+import { Platform, Public } from '../../src/platform/security/route-access.js';
 import { createLogger } from '@spamkt/logger';
 import { problemSchema } from '@spamkt/shared';
 import { createApp } from '../../src/app.module.js';
@@ -45,6 +47,7 @@ const handled = (route: string, req: Request) => {
 };
 
 @Controller('platform')
+@Platform()
 class PlatformProbeController {
   @Get('probe')
   get(@Req() req: Request) {
@@ -59,6 +62,7 @@ class PlatformProbeController {
 }
 
 @Controller('things')
+@Public()
 class TenantProbeController {
   @Get()
   get(@Req() req: Request) {
@@ -74,6 +78,7 @@ class TenantProbeController {
 
 /** A tenant route whose path merely starts like the platform prefix. */
 @Controller('platformish')
+@Public()
 class LookalikeController {
   @Get()
   get(@Req() req: Request) {
@@ -120,42 +125,17 @@ async function start({ single = false, env = {} as Env } = {}) {
   port = (app.getHttpServer().address() as AddressInfo).port;
 }
 
-interface Reply {
-  status: number;
-  text: string;
-}
-
 /** A request with Host `host`; mutations are same-origin JSON unless `headers` override them. */
-function send(
+const send = (
   method: 'GET' | 'POST',
   host: string,
   path: string,
   headers: Record<string, string> = {},
-): Promise<Reply> {
-  const body = method === 'POST' ? '{}' : undefined;
-  const all: Record<string, string> = {
-    host: `${host}:${port}`,
-    ...(body === undefined
-      ? {}
-      : {
-          origin: `http://${host}:${port}`,
-          'sec-fetch-site': 'same-origin',
-          'content-type': 'application/json',
-          'content-length': String(body.length),
-        }),
-    ...headers,
-  };
-  return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: '127.0.0.1', port, path, method, headers: all }, (res) => {
-      let text = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk: string) => (text += chunk));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, text }));
-    });
-    req.on('error', reject);
-    req.end(body);
+): Promise<Reply> =>
+  sendRaw(port, method, `${host}:${port}`, path, {
+    body: method === 'POST' ? '{}' : undefined,
+    headers,
   });
-}
 
 /** A raw HTTP/1.1 request (repeated headers, absolute-form targets); the status line's code. */
 function raw(lines: string[]): Promise<number> {
@@ -222,25 +202,7 @@ describe('routedPath: the pathname Express routes on (parseurl)', () => {
 });
 
 describe('platform routes are declared in modules/platform only', () => {
-  type Callable = (...args: never[]) => unknown;
   const src = fileURLToPath(new URL('../../src/', import.meta.url));
-  const paths = (value: unknown): string[] =>
-    (Array.isArray(value) ? value : [value ?? '']).map(String);
-  /** Every route path (controller path joined with each handler path) of a controller class. */
-  const routes = (target: Callable): string[] => {
-    const handlers = Object.getOwnPropertyNames(target.prototype)
-      .map((name) => (target.prototype as Record<string, unknown>)[name])
-      .filter(
-        (h): h is Callable => typeof h === 'function' && Reflect.hasMetadata(PATH_METADATA, h),
-      );
-    return paths(Reflect.getMetadata(PATH_METADATA, target)).flatMap((base) =>
-      handlers.flatMap((h) =>
-        paths(Reflect.getMetadata(PATH_METADATA, h)).map((p) =>
-          `/${base}/${p}`.replace(/\/+/g, '/').toLowerCase(),
-        ),
-      ),
-    );
-  };
   const files = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
       e.isDirectory()
@@ -255,9 +217,9 @@ describe('platform routes are declared in modules/platform only', () => {
     for (const file of files(src).filter((f) => readFileSync(f, 'utf8').includes('@Controller('))) {
       const exports = (await import(pathToFileURL(file).href)) as Record<string, unknown>;
       for (const value of Object.values(exports)) {
-        if (typeof value !== 'function' || !Reflect.hasMetadata(PATH_METADATA, value)) continue;
-        for (const route of routes(value as Callable))
-          found.push({ file: relative(src, file), route });
+        if (typeof value !== 'function') continue;
+        for (const { path } of controllerRoutes(value as Type))
+          found.push({ file: relative(src, file), route: path.toLowerCase() });
       }
     }
     expect(found.length).toBeGreaterThan(0); // the scan sees controllers (the probes at least)

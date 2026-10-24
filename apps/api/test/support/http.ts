@@ -40,7 +40,9 @@ export function send(
   const payload = method === 'GET' || method === 'HEAD' || body == null ? undefined : body;
   // Node sends no length for a DELETE body by default: declare it.
   if (payload !== undefined) named['content-length'] = String(Buffer.byteLength(payload));
-  const all = [...Object.entries(named), ...lines].flat();
+  // Raw header lines only when asked: with an array Node cannot see that a body-less request has
+  // no body and sends Transfer-Encoding: chunked.
+  const all = lines.length === 0 ? named : [...Object.entries(named), ...lines].flat();
   return new Promise((resolve, reject) => {
     const req = httpRequest({ host: '127.0.0.1', port, path, method, headers: all }, (res) => {
       let text = '';

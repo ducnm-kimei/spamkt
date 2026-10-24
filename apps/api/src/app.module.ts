@@ -9,6 +9,7 @@ import {
 import { NestFactory, Reflector } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AuditModule } from './modules/audit/audit.module.js';
+import { AuthGuard } from './modules/auth/auth.guard.js';
 import { DevPushModule } from './modules/push/dev-push.module.js';
 import {
   type ApiConfig,
@@ -53,7 +54,8 @@ export const API_PORT = 3000;
  * Builds the HTTP application without listening, so main() and the tests share one setup. The
  * validated configuration is provided globally (API_CONFIG); tests pass an explicit one, a capture
  * logger and probe modules, and may replace the configured tenant resolver (`tenantResolver`). One
- * pino logger serves Nest, access lines and errors (problem+json). SameOriginGuard is global.
+ * pino logger serves Nest, access lines and errors (problem+json). SameOriginGuard, then AuthGuard,
+ * are global; without `config.auth` (never set for APP_ROLE=worker) the app is not built.
  */
 export async function createApp(
   config: ApiConfig,
@@ -61,6 +63,9 @@ export async function createApp(
   modules: readonly (Type | DynamicModule)[] = [],
   { tenantResolver }: { tenantResolver?: TenantResolver } = {},
 ): Promise<NestExpressApplication> {
+  // Fail closed: an api without its auth settings would have no way to check a token.
+  const { auth } = config;
+  if (auth === undefined) throw new Error('auth settings are required (APP_ROLE=api)');
   const imports = [
     ApiConfigModule.forRoot(config),
     loggerModule(logger),
@@ -79,9 +84,11 @@ export async function createApp(
   if (config.trustProxy !== undefined) app.set('trust proxy', [...config.trustProxy]);
   app.use(requestLogging(logger));
   app.useGlobalFilters(new ProblemFilter(logger));
-  // Same-origin + JSON on every unsafe method, any NODE_ENV or tenancy mode (S1-02): guards run
-  // after TenantMiddleware and the body parser, before any controller guard or handler.
-  app.useGlobalGuards(new SameOriginGuard(app.get(Reflector)));
+  // Same-origin + JSON on every unsafe method, any NODE_ENV or tenancy mode (S1-02), then tenant
+  // authentication of every route not @Public() (S1-07h): guards run in this order after
+  // TenantMiddleware and the body parser, before any controller guard or handler.
+  const reflector = app.get(Reflector);
+  app.useGlobalGuards(new SameOriginGuard(reflector), new AuthGuard(reflector, auth, logger));
   return app;
 }
 

@@ -1,7 +1,7 @@
-// AuthGuard (S1-07h) over HTTP on a real Nest server (createApp: TenantMiddleware, SameOriginGuard,
-// ProblemFilter; the guard after SameOriginGuard, as S1-07h2 registers it) bound to an ephemeral
-// loopback port, with sessions in the Compose Postgres. The tenant resolver is a stub mapping hosts
-// to real tenants. Test-only controllers: they read no tenant data and need no permission (S1-08),
+// AuthGuard (S1-07h) over HTTP on a real Nest server, exactly as createApp registers it (S1-07h2:
+// TenantMiddleware, SameOriginGuard, AuthGuard, ProblemFilter) bound to an ephemeral loopback
+// port, with sessions in the Compose Postgres. The tenant resolver is a stub mapping hosts to real
+// tenants. Test-only controllers: they read no tenant data and need no permission (S1-08),
 // so the definition-of-done §5 permission cases do not apply; tenant separation is the "token of A
 // on host B" case. Database outages are simulated on the pg client. No external service.
 import { createSecretKey, randomBytes } from 'node:crypto';
@@ -20,7 +20,6 @@ import { problemSchema } from '@spamkt/shared';
 import { createApp } from '../../src/app.module.js';
 import { tenants, users } from '../../src/db/schema/index.js';
 import {
-  AuthGuard,
   isDatabaseUnavailable,
   principalOf,
   SESSION_CHECK_RETRY_AFTER_S,
@@ -143,8 +142,6 @@ async function start() {
   logs = [];
   const logger = createLogger('info', { write: (line: string) => void logs.push(line) });
   app = await createApp(config, logger, [GuardProbeModule], { tenantResolver: resolver });
-  // Not yet registered by createApp (S1-07h2): added after SameOriginGuard, the order it will use.
-  app.useGlobalGuards(new AuthGuard(app.get(Reflector), auth, logger));
   await app.listen(0, '127.0.0.1');
   port = (app.getHttpServer().address() as AddressInfo).port;
 }
@@ -407,6 +404,14 @@ describe('AuthGuard: default deny', () => {
     const text = logs.join('\n');
     expect(text).not.toContain(user.token.split('.')[2]!);
     expect(text).not.toMatch(/bearer/i);
+  });
+});
+
+describe('createApp', () => {
+  it('refuses to build an api without auth settings (fail closed)', async () => {
+    await expect(createApp({ ...config, auth: undefined }, createLogger('silent'))).rejects.toThrow(
+      'auth settings are required',
+    );
   });
 });
 

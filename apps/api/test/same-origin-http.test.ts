@@ -27,6 +27,8 @@ import {
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { Request } from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
+import { type Reply, send as sendRaw } from './support/http.js';
+import { Public } from '../src/platform/security/route-access.js';
 import { createLogger } from '@spamkt/logger';
 import { PROBLEM_CONTENT_TYPE, problemSchema } from '@spamkt/shared';
 import { createApp } from '../src/app.module.js';
@@ -60,6 +62,7 @@ const record = (req: Request, body: unknown) => {
 };
 
 @Controller('sot/items')
+@Public()
 class ItemsController {
   @Get()
   list(@Req() req: Request) {
@@ -89,6 +92,7 @@ class ItemsController {
 }
 
 @Controller('sot/exempt')
+@Public()
 @SameOriginExempt()
 class ExemptController {
   @Post()
@@ -99,6 +103,7 @@ class ExemptController {
 }
 
 @Controller('sot/route-exempt')
+@Public()
 class RouteExemptController {
   @Post('open')
   @HttpCode(200)
@@ -169,47 +174,15 @@ async function start({ nodeEnv = 'test' as NodeEnv, single = false, env = {} as 
   return at('acme.spa.localhost');
 }
 
-interface Reply {
-  status: number;
-  headers: Record<string, string | string[] | undefined>;
-  text: string;
-}
-
-/** A raw request with Host `host`: same-origin JSON by default; `undefined` removes a header. */
-function send(
+/** A raw request with Host `host`: same-origin JSON by default; `undefined` removes a header;
+ * a null body sends none. */
+const send = (
   method: string,
   host: string,
   path: string,
   body: string | null = '{"name":"x"}',
   headers: Record<string, string | undefined> = {},
-): Promise<Reply> {
-  const all: Record<string, string> = {
-    host,
-    'content-type': 'application/json',
-    origin: `http://${host}`,
-    'sec-fetch-site': 'same-origin',
-  };
-  for (const [name, value] of Object.entries(headers)) {
-    if (value === undefined) delete all[name];
-    else all[name] = value;
-  }
-  // null: no body at all (no Content-Length, no Transfer-Encoding).
-  const payload = method === 'GET' || method === 'HEAD' || body === null ? undefined : body;
-  // Node sends no length for a DELETE body by default: declare it.
-  if (payload !== undefined) all['content-length'] = String(Buffer.byteLength(payload));
-  return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: '127.0.0.1', port, path, method, headers: all }, (res) => {
-      let data = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk: string) => (data += chunk));
-      res.on('end', () =>
-        resolve({ status: res.statusCode ?? 0, headers: res.headers, text: data }),
-      );
-    });
-    req.on('error', reject);
-    req.end(payload);
-  });
-}
+): Promise<Reply> => sendRaw(port, method, host, path, { body, headers });
 
 /** The problem code of `reply`, checked against the shared contract. */
 function codeOf(reply: Reply, status: number): string {
