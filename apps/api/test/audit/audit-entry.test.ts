@@ -249,6 +249,27 @@ describe('sanitizeAuditEntry', () => {
     expect(entry.after).toEqual({ permissions });
   });
 
+  it('records snapshots with a permission/scope pair the catalogue no longer accepts', () => {
+    // History must stay writable after a §3.7 change: only names and the four scopes are checked.
+    const before = { permissions: [{ permission: 'chat.view', scope: 'own' }] };
+    const after = { permissions: [{ permission: 'tenant.settings', scope: 'branch' }] };
+    const entry = sanitizeAuditEntry({
+      action: 'role.updated',
+      actor: user(),
+      objectId: uuidv7(),
+      before,
+      after,
+    });
+    expect(entry.before).toEqual(before);
+    expect(entry.after).toEqual(after);
+    rejection({
+      action: 'role.updated',
+      actor: user(),
+      objectId: uuidv7(),
+      before: { permissions: [{ permission: 'chat.view', scope: 'tenant' }] },
+    });
+  });
+
   it('requires the object id of every action that targets an object', () => {
     const optional = ['auth.login_failed'];
     for (const action of AUDIT_ACTION_NAMES.filter((a) => !optional.includes(a))) {

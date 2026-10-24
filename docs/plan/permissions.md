@@ -62,9 +62,11 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
    | `own`, `assigned`, `branch`, `all` | `appointment.view` |
    | `own` | `shift.register` |
 
-   `own` chỉ dùng khi bản ghi thuộc về chính user (lịch hẹn, ca làm, báo cáo của mình); `assigned` chỉ dùng khi bản ghi được chỉ định cho user (khách, hội thoại, lịch hẹn, buổi làm); thao tác quản lý dừng ở `branch`.
+   `own` chỉ dùng khi bản ghi thuộc về chính user (lịch hẹn, ca làm, báo cáo của mình); `assigned` chỉ dùng khi bản ghi được chỉ định cho user (khách, hội thoại, lịch hẹn, buổi làm); thao tác quản lý dừng ở `branch`. Các bộ phạm vi trong bảng trên do cook quyết theo ủy quyền của chủ dự án (24/10), chủ dự án có thể đổi.
 
-Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 21/10/2026 (#83, #87): KTV `customer.clinical.*` `assigned`; Bác sỹ `inventory.view`; phạm vi hợp lệ theo từng quyền; `channel.connect` là một quyền, audit ghi rõ kết nối/quét lại/gỡ; thêm `shift.view`. Ngày 24/10/2026 (S1-05d): thêm `audit.view` theo P-02 (a); tách `inventory.*` thành hai quyền có phạm vi rõ (Bác sỹ `inventory.view` `all`, KTV `inventory.consume` `assigned`); thêm bảng phạm vi hợp lệ.
+   **`audit.view` ở `branch`:** `audit_logs` chưa có `branch_id`. Cho tới khi S1-23 thêm gắn cơ sở cho bản ghi audit và bộ lọc theo cơ sở, API phải coi `audit.view` ở phạm vi `branch` là **không cấp được** (chỉ Chủ sở hữu `all` xem được).
+
+Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 21/10/2026 (#83, #87): KTV `customer.clinical.*` `assigned`; Bác sỹ `inventory.view`; phạm vi hợp lệ theo từng quyền; `channel.connect` là một quyền, audit ghi rõ kết nối/quét lại/gỡ; thêm `shift.view`. Ngày 24/10/2026 (S1-05d): thêm `audit.view` theo P-02 (a) (quyết định của chủ dự án). Các điểm sau do cook quyết theo ủy quyền của chủ dự án (24/10), chủ dự án có thể đổi: tách `inventory.*` thành hai quyền có phạm vi rõ (Chủ sở hữu/Quản lý cả hai quyền ở `all`/`branch`, Bác sỹ `inventory.view` `all`, KTV `inventory.consume` `assigned`); bảng phạm vi hợp lệ ở quy tắc 7.
 
 ## 4. Quyền hiệu lực (S1, `US-TEN-10`…`US-TEN-18`)
 

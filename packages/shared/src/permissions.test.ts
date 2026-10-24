@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as shared from './index.ts';
 import {
+  auditPermissionGrantSchema,
   PERMISSION_CATALOGUE,
   PERMISSION_SCOPES,
   PERMISSIONS,
@@ -179,6 +181,41 @@ describe('permission catalogue', () => {
     }
   });
 
+  it('match the permissions.md §3.7 table (doc drift fails)', () => {
+    const doc = readFileSync(new URL('../../../docs/plan/permissions.md', import.meta.url), 'utf8');
+    const section = doc.split(/^7\. Mỗi quyền/m)[1]?.split(/^## /m)[0] ?? '';
+    const parsed: Record<string, string[]> = {};
+    for (const row of section.split('\n').filter((line) => /^\s+\| `/.test(line))) {
+      const [scopes = '', names = ''] = row.split('|').slice(1, -1);
+      const ticked = (cell: string) => [...cell.matchAll(/`([a-z.]+)`/g)].map((m) => m[1] ?? '');
+      for (const name of ticked(names)) {
+        expect(parsed[name], `${name} listed twice`).toBeUndefined();
+        parsed[name] = ticked(scopes);
+      }
+    }
+    expect(Object.keys(parsed).sort()).toEqual([...PERMISSIONS].sort());
+    for (const [name, definition] of entries) expect(parsed[name], name).toEqual(definition.scopes);
+  });
+
+  it('keeps an audit snapshot grant lenient: known names and scopes, any pair', () => {
+    expect(auditPermissionGrantSchema.parse({ permission: 'chat.view', scope: 'own' })).toEqual({
+      permission: 'chat.view',
+      scope: 'own',
+    });
+    expect(permissionGrantSchema.safeParse({ permission: 'chat.view', scope: 'own' }).success).toBe(
+      false,
+    );
+    for (const grant of [
+      { permission: 'inventory.*', scope: 'all' },
+      { permission: 'chat.view', scope: 'tenant' },
+      { permission: 'chat.view', scope: 'all', extra: true },
+    ]) {
+      expect(auditPermissionGrantSchema.safeParse(grant).success, JSON.stringify(grant)).toBe(
+        false,
+      );
+    }
+  });
+
   // Every catalogue permission against all four scopes.
   it.each(PERMISSIONS.flatMap((p) => PERMISSION_SCOPES.map((s) => [p, s] as const)))(
     'grant %s at %s is valid only when §3.7 allows it',
@@ -234,6 +271,7 @@ describe('permission catalogue', () => {
         'RESERVED_PERMISSION_NAMESPACES',
         'SYSTEM_ROLE_KEYS',
         'SYSTEM_ROLE_TEMPLATES',
+        'auditPermissionGrantSchema',
         'customRoleGrantSchema',
         'isValidPermissionScope',
         'permissionGrantSchema',

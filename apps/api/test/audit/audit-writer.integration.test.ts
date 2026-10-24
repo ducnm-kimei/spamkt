@@ -48,7 +48,7 @@ const roleUpdated = (objectId = realV7()) => ({
   action: 'role.updated' as const,
   actor: { kind: 'user' as const, id: realV7() },
   objectId,
-  before: { permissions: [{ permission: 'chat.view' as const, scope: 'assigned' as const }] },
+  before: { permissions: [{ permission: 'chat.view' as const, scope: 'own' as const }] },
   after: {
     permissions: [{ permission: 'chat.view' as const, scope: 'branch' as const }],
     name: AUDIT_CHANGED as typeof AUDIT_CHANGED,

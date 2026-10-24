@@ -86,7 +86,11 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'inventory.consume': p('inventory', ASSIGNED, { phase: 2 }),
   'tenant.settings': p('tenant', ALL),
   'subscription.manage': p('subscription', ALL),
-  /** Read the tenant's audit log (owner decision P-02 (a), 24/10): Quản lý may get `branch`. */
+  /**
+   * Read the tenant's audit log (owner decision P-02 (a), 24/10): Quản lý may get `branch`. But
+   * audit_logs has no branch_id yet: until S1-23 adds branch attribution and the branch filter,
+   * the API must treat `audit.view` at `branch` as not grantable.
+   */
   'audit.view': p('audit', BRANCH),
 } as const satisfies Record<string, PermissionDefinition>);
 
@@ -112,15 +116,27 @@ export const isValidPermissionScope = (permission: Permission, scope: Permission
   (PERMISSION_CATALOGUE[permission].scopes as readonly PermissionScope[]).includes(scope);
 
 /**
- * One permission with its scope, as stored on a role. Rejects a scope the permission does not
- * accept (`tenant.settings` at `branch`, `shift.register` at `all`); it decides nothing else.
+ * A grant as recorded in an audit snapshot (`role.*` before/after): a known permission and one of
+ * the four scopes, WITHOUT the per-permission scope check, so history written before a §3.7 change
+ * (or the state being replaced) is still recordable. Never use it to validate a write.
  */
-export const permissionGrantSchema = z
-  .strictObject({ permission: permissionSchema, scope: permissionScopeSchema })
-  .refine((grant) => isValidPermissionScope(grant.permission, grant.scope), {
+export const auditPermissionGrantSchema = z.strictObject({
+  permission: permissionSchema,
+  scope: permissionScopeSchema,
+});
+
+/**
+ * One permission with its scope, as written on a role (create/edit). Rejects a scope the
+ * permission does not accept (`tenant.settings` at `branch`, `shift.register` at `all`); it
+ * decides nothing else.
+ */
+export const permissionGrantSchema = auditPermissionGrantSchema.refine(
+  (grant) => isValidPermissionScope(grant.permission, grant.scope),
+  {
     message: 'Scope is not valid for this permission',
     path: ['scope'],
-  });
+  },
+);
 export type PermissionGrant = z.infer<typeof permissionGrantSchema>;
 
 /**
