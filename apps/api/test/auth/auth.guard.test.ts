@@ -106,7 +106,7 @@ class PlatformDefaultController {
   }
 }
 
-/** A @Platform() route: never a tenant principal, left to the platform guard (S1-15). */
+/** A @Platform() route: refused until a platform guard is registered (S1-15). */
 @Controller('platform/ag-admin')
 @Platform()
 class PlatformAdminController {
@@ -139,12 +139,12 @@ let app: NestExpressApplication | undefined;
 let port = 0;
 let logs: string[] = [];
 
-async function start() {
+async function start(options: { platformGuard?: boolean } = {}) {
   logs = [];
   const logger = createLogger('info', { write: (line: string) => void logs.push(line) });
   app = await createApp(config, logger, [GuardProbeModule], { tenantResolver: resolver });
   // Not yet registered by createApp (S1-07h2): added after SameOriginGuard, the order it will use.
-  app.useGlobalGuards(new AuthGuard(app.get(Reflector), auth, logger));
+  app.useGlobalGuards(new AuthGuard(app.get(Reflector), auth, logger, options));
   await app.listen(0, '127.0.0.1');
   port = (app.getHttpServer().address() as AddressInfo).port;
 }
@@ -365,13 +365,23 @@ describe('AuthGuard: default deny', () => {
     expect(isDatabaseUnavailable(error)).toBe(expected);
   });
 
-  it('the platform host: default routes refuse a tenant token, @Platform() routes are left alone', async () => {
+  it('the platform host: default routes refuse a tenant token; @Platform() routes fail closed', async () => {
     await start();
     const user = await signedIn(A);
     expectRefused(await send(PLATFORM, '/platform/ag', { lines: bearer(user.token) }));
     expectRefused(await send(PLATFORM, '/platform/ag'), { presented: false });
+    // No platform guard registered yet (S1-15): a @Platform() route is refused, token or not.
+    expectRefused(await send(PLATFORM, '/platform/ag-admin'), { presented: false });
+    expectRefused(await send(PLATFORM, '/platform/ag-admin', { lines: bearer(user.token) }));
+  });
+
+  it('leaves @Platform() routes to a registered platform guard, never as a tenant principal', async () => {
+    await start({ platformGuard: true });
+    const user = await signedIn(A);
     const admin = await send(PLATFORM, '/platform/ag-admin', { lines: bearer(user.token) });
-    expect([admin.status, bodyOf(admin).principal]).toEqual([200, null]); // no tenant principal
+    expect([admin.status, bodyOf(admin).principal]).toEqual([200, null]);
+    handled.length = 0;
+    expectRefused(await send(PLATFORM, '/platform/ag', { lines: bearer(user.token) }));
   });
 
   it('serves @Public() routes anonymously, inherited too; a route-level @Authenticated() overrides', async () => {

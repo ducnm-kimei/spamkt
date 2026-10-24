@@ -1,9 +1,11 @@
 // Tenant authentication of every route (S1-07h; US-TEN-01..03, issue #194, CLAUDE.md invariants 1,
 // 2, 7). Default deny, by the route's access mode (platform/security/route-access.ts):
 //   public         served, no check;
-//   platform       the Super Admin API: never authenticated by a tenant token; left to the platform
-//                  guard (S1-15). TenantMiddleware serves /platform/* on PLATFORM_HOST only, so such
-//                  a route never has a tenant; if it had one it is refused;
+//   platform       the Super Admin API: never authenticated by a tenant token. Refused (401) unless
+//                  a platform guard is registered (`platformGuard: true`, set by S1-15 together
+//                  with that guard): fail closed until it exists. TenantMiddleware serves
+//                  /platform/* on PLATFORM_HOST only, so such a route never has a tenant; if it had
+//                  one it is refused too;
 //   authenticated  (the default) needs
 //     1. a tenant TenantMiddleware resolved from the Host (tenantIdOf): none means the platform host,
 //        where a tenant token is never accepted;
@@ -96,6 +98,8 @@ export class AuthGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly auth: Pick<ApiAuthConfig, 'jwtSecret' | 'accessTokenTtlSeconds'>,
     private readonly logger?: AppLogger,
+    /** True only once a platform guard authenticates @Platform() routes (S1-15). */
+    private readonly options: { readonly platformGuard?: boolean } = {},
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -113,7 +117,7 @@ export class AuthGuard implements CanActivate {
       return new AppException(401, code);
     };
     if (mode === 'platform') {
-      if (tenantId !== undefined) throw refuse();
+      if (tenantId !== undefined || this.options.platformGuard !== true) throw refuse();
       return true; // the platform guard's (S1-15)
     }
     if (tenantId === undefined || token === undefined) throw refuse();
