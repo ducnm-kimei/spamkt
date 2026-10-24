@@ -4,9 +4,14 @@
 // Not in the runtime image (tsconfig.build.json excludes it).
 //
 // `make seed` has two steps (owner decision 1(a) on #108):
-//   1. createSeedTenant (here, as spa_app): tenant + branches + CryptoService.initialize in ONE
-//      withTenant transaction (owner decision 5a on #43): all of it commits or rolls back together.
-//      Existing fixture rows are validated, never renamed or overwritten; keys are never rotated.
+//   1. createSeedTenant (here), in two recoverable stages (S1-03f):
+//      a. the tenant row, only when absent, as spa_platform (insertTenantIfAbsent,
+//         modules/platform/tenant-bootstrap.ts): spa_app may not create tenants (S1-03g);
+//      b. as spa_app in ONE withTenant transaction: the tenant row is validated, then branches +
+//         CryptoService.initialize (owner decision 5a on #43) commit or roll back together.
+//      Not atomic across the two pools: a failure after (a) leaves a bare tenant row, and a rerun
+//      completes it (full atomic provisioning is S1-16). Existing fixture rows are validated,
+//      never renamed or overwritten; keys are never rotated.
 //   2. apps/api/db/dev/seed-domains.sql, run by psql in the Compose `migrate` service (the only
 //      holder of spa_migrator's password): the demo hostname row in tenant_domains. No application
 //      code connects as spa_migrator, and spa_app keeps no privilege on that table.
@@ -14,15 +19,25 @@
 // is closed. Owner users and roles come with their schema in S1.
 import { eq, sql } from 'drizzle-orm';
 import { branches, tenants } from './db/schema/index.js';
+import { insertTenantIfAbsent } from './modules/platform/tenant-bootstrap.js';
 import { type Tx, withTenant } from './platform/db/index.js';
 import type { SeedFixture } from './seed.js';
+
+/** For src/seed.ts, which ends every pool (spa_app's and spa_platform's) after its run. */
+export { closeDatabase } from './platform/db/index.js';
+
+const SEED_ERRORS = {
+  SEED_FIXTURE_CONFLICT: 'the fixture tenant or branches exist with other values; left unchanged',
+  // The platform stage committed nothing visible: its targetless ON CONFLICT skipped the insert
+  // for another unique key, or the row is not this tenant's (tenant-bootstrap.ts).
+  SEED_TENANT_MISSING: 'the fixture tenant row is absent after the platform stage',
+} as const;
 
 /** Stable code, fixed message: no id, name, SQL or credential. */
 export class SeedError extends Error {
   override readonly name = 'SeedError';
-  readonly code = 'SEED_FIXTURE_CONFLICT';
-  constructor() {
-    super('the fixture tenant or branches exist with other values; left unchanged');
+  constructor(readonly code: keyof typeof SEED_ERRORS = 'SEED_FIXTURE_CONFLICT') {
+    super(SEED_ERRORS[code]);
   }
 }
 
@@ -44,22 +59,21 @@ export async function databaseEnvironment(tenantId: string) {
 export type InitializeKeys = (tx: Tx, tenantId: string) => Promise<number>;
 
 /**
- * Creates (or validates) the fixture tenant and branches and initializes its keys, in one
- * withTenant transaction as spa_app. Returns the newest DEK version. Concurrent runs converge:
- * ON CONFLICT DO NOTHING waits for the other run's commit, then the rows are read back and validated.
+ * Creates (or validates) the fixture tenant and branches and initializes its keys: the tenant row
+ * when absent as spa_platform, then one withTenant transaction as spa_app. Returns the newest DEK
+ * version. Concurrent runs converge: each ON CONFLICT DO NOTHING waits for the other run's commit,
+ * then the rows are read back and validated. A rerun completes a run that stopped between stages.
  */
-export function createSeedTenant(fixture: SeedFixture, initializeKeys: InitializeKeys) {
+export async function createSeedTenant(fixture: SeedFixture, initializeKeys: InitializeKeys) {
   const { tenantId } = fixture;
+  await insertTenantIfAbsent(tenantId, fixture.name);
   return withTenant(tenantId, async (tx) => {
-    await tx
-      .insert(tenants)
-      .values({ id: tenantId, tenantId, name: fixture.name })
-      .onConflictDoNothing({ target: tenants.id }); // any other unique violation surfaces
     const tenant = await tx
       .select({ name: tenants.name })
       .from(tenants)
       .where(eq(tenants.id, tenantId));
-    if (tenant.length !== 1 || tenant[0]!.name !== fixture.name) throw new SeedError();
+    if (tenant.length === 0) throw new SeedError('SEED_TENANT_MISSING');
+    if (tenant[0]!.name !== fixture.name) throw new SeedError();
     await tx
       .insert(branches)
       .values(fixture.branches.map((b) => ({ id: b.id, tenantId, name: b.name })))

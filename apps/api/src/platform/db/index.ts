@@ -16,7 +16,7 @@
 // It returns a tenant UUID or null, reads no tenant business table and runs on its own tiny pool.
 // The Super Admin helpers withPlatform / withPlatformTenant (S1-03, CLAUDE.md invariant 1
 // exception 3) run the same transaction as spa_platform on a private lazy pool; ESLint lets only
-// apps/api/src/modules/platform, the dev seed entry and tests import them, and nothing re-export them.
+// apps/api/src/modules/platform (the dev seed through it) and tests import them; nothing re-exports them.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { Socket } from 'node:net';
@@ -379,7 +379,7 @@ function getPlatformPool(kind: 'free' | 'tenant'): pg.Pool {
  * Super Admin access without a tenant (CLAUDE.md invariant 1 exception 3), as spa_platform: a
  * transaction with NO app.tenant_id, so every tenant table's policy fails closed; only what
  * spa_platform is granted without RLS (tenant_domains) works. Lint restricts the import to
- * apps/api/src/modules/platform, the dev seed entry and tests. Same guarantees and DbAccessError
+ * apps/api/src/modules/platform and tests. Same guarantees and DbAccessError
  * codes as withTenant (nesting, swallowed errors, tampering, leaked contexts, settled tx).
  */
 export async function withPlatform<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {

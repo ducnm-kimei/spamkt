@@ -1,16 +1,17 @@
 // `SEED_ALLOW=dev make seed`, step 1 of 2: DEVELOPMENT ONLY demo tenant "Spa Demo" with two branches
-// (S0-09c). Runs in the Compose `seed` service (tools image, from source) with spa_app's credentials
-// only: tenant, branches and keys go through withTenant (src/dev-seed.ts). Step 2, the
-// demo.spa.localhost row in tenant_domains, is apps/api/db/dev/seed-domains.sql in the `migrate`
-// service (Makefile). Never in the runtime image: tsconfig.build.json excludes this file and dev-seed.
+// (S0-09c). Runs in the Compose `seed` service (tools image, from source) with spa_app's and
+// spa_platform's credentials: the tenant row, when absent, as spa_platform (S1-03f,
+// modules/platform/tenant-bootstrap.ts), then branches and keys through withTenant as spa_app
+// (src/dev-seed.ts); both after the two guards below. Step 2, the demo.spa.localhost row in
+// tenant_domains, is apps/api/db/dev/seed-domains.sql in the `migrate` service (Makefile). Never in the runtime image: tsconfig.build.json excludes this file and dev-seed.
 //
 // Two guards, both required:
 //   1. seedRefusal(env), before importing anything that connects or builds key material: NODE_ENV
 //      must be development, SEED_ALLOW=dev (passed by the Makefile from the invocation, never a
 //      default), and the target the dev database `spamkt` on the Compose `postgres` host.
-//   2. On the spa_app connection, before any write: the database must carry the dev-only marker
-//      app.environment = 'development' (DEV_DATABASE_ENVIRONMENT), which only the dev compose sets
-//      (compose.yaml `postgres` command). Test (`spamkt_test`, app.environment = 'test') and any
+//   2. On the spa_app connection, before any write (spa_platform's included): the database must
+//      carry the dev-only marker app.environment = 'development' (DEV_DATABASE_ENVIRONMENT), which
+//      only the dev compose sets (compose.yaml `postgres` command). Test (`spamkt_test`, app.environment = 'test') and any
 //      production database never carry it.
 // Logs codes only (no names, hostnames, SQL or secrets). Exit: 0 seeded (or already complete),
 // 1 failed (a rerun completes a partial seed), 2 refused.
@@ -79,16 +80,15 @@ async function main() {
     process.exitCode = 2;
     return;
   }
-  // Loaded only after guard 1 passed. dev-seed is not part of platform/db.
-  const [{ NestFactory }, config, { CryptoModule }, { CryptoService }, db, seed] =
-    await Promise.all([
-      import('@nestjs/core'),
-      import('./platform/config/config.module.js'),
-      import('./platform/crypto/crypto.module.js'),
-      import('./platform/crypto/crypto.service.js'),
-      import('./platform/db/index.js'),
-      import('./dev-seed.js'),
-    ]);
+  // Loaded only after guard 1 passed. dev-seed is not part of platform/db; it also hands over
+  // closeDatabase, so this entry never loads the database index (and its platform helpers) itself.
+  const [{ NestFactory }, config, { CryptoModule }, { CryptoService }, seed] = await Promise.all([
+    import('@nestjs/core'),
+    import('./platform/config/config.module.js'),
+    import('./platform/crypto/crypto.module.js'),
+    import('./platform/crypto/crypto.service.js'),
+    import('./dev-seed.js'),
+  ]);
   try {
     const dbRefusal = databaseRefusal(await seed.databaseEnvironment(DEMO_FIXTURE.tenantId));
     if (dbRefusal !== undefined) {
@@ -115,7 +115,7 @@ async function main() {
     logger.error('seed.failed', { code, err: error });
     process.exitCode = 1;
   } finally {
-    await db.closeDatabase();
+    await seed.closeDatabase();
   }
 }
 
