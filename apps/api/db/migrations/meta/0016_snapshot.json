@@ -1,5 +1,5 @@
 {
-  "id": "0548f91a-5658-4806-ab64-48d45144f6bb",
+  "id": "da3bcca0-4894-4362-bf0f-f2ba12034453",
   "prevId": "a86f5675-f4b8-472c-9b60-9a98d3fcf2f7",
   "version": "7",
   "dialect": "postgresql",
@@ -1502,6 +1502,48 @@
             },
             {
               "expression": "role_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "user_branch_roles_branch_idx": {
+          "name": "user_branch_roles_branch_idx",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "branch_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "user_branch_roles_created_by_idx": {
+          "name": "user_branch_roles_created_by_idx",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_by",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

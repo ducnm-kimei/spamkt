@@ -1,10 +1,11 @@
 // user_branch_roles as the runtime roles see it (S1-05c, migration 0016; CLAUDE.md invariants 1-3).
 // Tenant-isolated under FORCE RLS: tenant A never reads, changes or deletes tenant B's assignments,
 // and cannot write rows for B or name B's user, branch or role. spa_app assigns, removes and
-// re-roles assignments only; the owner role is chain-wide only, for spa_app too. spa_platform has
-// no privilege on the table. Owner-side catalog, key and trigger matrix:
+// re-roles assignments only; the owner role is chain-wide only, and the last chain-wide owner
+// assignment stays (LAST_OWNER, deferred to COMMIT), for spa_app too. spa_platform has no
+// privilege on the table. Owner-side catalog, key and trigger matrix:
 // test/db/user-branch-roles.test.sql.
-import { asc, eq, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
@@ -31,6 +32,7 @@ async function assignedTenant(name = 'Spa assign') {
     otherBranchId: uuidv7(),
     ownerRole: uuidv7(),
     saleRole: uuidv7(),
+    techRole: uuidv7(),
     saleAssignment: uuidv7(),
   };
   await withTenant(tenantId, async (tx) => {
@@ -51,6 +53,7 @@ async function assignedTenant(name = 'Spa assign') {
         isSystem: true,
       },
       { id: ids.saleRole, tenantId, name: 'Sale', systemKey: 'sale', isSystem: true },
+      { id: ids.techRole, tenantId, name: 'KTV', systemKey: 'technician', isSystem: true },
     ]);
     await tx.insert(userBranchRoles).values([
       { tenantId, userId: ids.ownerUser, branchId: null, roleId: ids.ownerRole },
@@ -134,11 +137,24 @@ describe('user_branch_roles as spa_app', () => {
         { tenantId: a.tenantId, userId: a.saleUser, branchId: null, roleId: a.saleRole },
       ]);
       await tx.delete(userBranchRoles).where(eq(userBranchRoles.id, a.saleAssignment));
+      // Re-role the new branch assignment: sale -> technician (Drizzle update(), with updated_at).
+      await tx
+        .update(userBranchRoles)
+        .set({ roleId: a.techRole })
+        .where(
+          and(
+            eq(userBranchRoles.userId, a.saleUser),
+            eq(userBranchRoles.branchId, a.otherBranchId),
+          ),
+        );
     });
     const rows = await rowsOf(a.tenantId);
-    expect(rows.filter((r) => r.userId === a.saleUser).map((r) => r.branchId)).toEqual(
-      expect.arrayContaining([a.otherBranchId, null]),
-    );
+    expect(
+      rows
+        .filter((r) => r.userId === a.saleUser)
+        .map((r) => `${r.branchId ?? 'chain'}:${r.roleId}`)
+        .sort(),
+    ).toEqual([`${a.otherBranchId}:${a.techRole}`, `chain:${a.saleRole}`].sort());
     expect(rows).toHaveLength(3);
   });
 
@@ -190,6 +206,70 @@ describe('user_branch_roles as spa_app', () => {
     const before = await rowsOf(a.tenantId);
     expect(await sqlState(asApp(a.tenantId, statement(a)))).toBe(DENIED);
     expect(await rowsOf(a.tenantId)).toEqual(before);
+  });
+});
+
+describe('user_branch_roles: the last owner (LAST_OWNER)', () => {
+  const removeOwner = (a: Ids, userId: string) =>
+    asApp(
+      a.tenantId,
+      sql`DELETE FROM user_branch_roles WHERE user_id = ${userId} AND role_id = ${a.ownerRole}`,
+    );
+
+  it('refuses removing or re-roling the only owner assignment, at COMMIT (42501)', async () => {
+    const a = await assignedTenant();
+    const before = await rowsOf(a.tenantId);
+    expect(await sqlState(removeOwner(a, a.ownerUser))).toBe(DENIED);
+    const rerole = asApp(
+      a.tenantId,
+      sql`UPDATE user_branch_roles SET role_id = ${a.saleRole} WHERE role_id = ${a.ownerRole}`,
+    );
+    expect(await sqlState(rerole)).toBe(DENIED);
+    expect(await rowsOf(a.tenantId)).toEqual(before);
+  });
+
+  it('allows a hand-over in one transaction, in either order', async () => {
+    const a = await assignedTenant();
+    await withTenant(a.tenantId, async (tx) => {
+      await tx.delete(userBranchRoles).where(eq(userBranchRoles.roleId, a.ownerRole));
+      await tx.insert(userBranchRoles).values({
+        tenantId: a.tenantId,
+        userId: a.saleUser,
+        branchId: null,
+        roleId: a.ownerRole,
+      });
+    });
+    const owners = (await rowsOf(a.tenantId)).filter((r) => r.roleId === a.ownerRole);
+    expect(owners.map((r) => r.userId)).toEqual([a.saleUser]);
+  });
+
+  it('two concurrent removals of the last two owners: exactly one commits', async () => {
+    const a = await assignedTenant();
+    await withTenant(a.tenantId, (tx) =>
+      tx.insert(userBranchRoles).values({
+        tenantId: a.tenantId,
+        userId: a.saleUser,
+        branchId: null,
+        roleId: a.ownerRole,
+      }),
+    );
+    // Both transactions delete their row before either commits (deferred check at COMMIT).
+    let arrive!: () => void;
+    let arrived = 0;
+    const bothDeleted = new Promise<void>((resolve) => (arrive = resolve));
+    const remove = (userId: string) =>
+      withTenant(a.tenantId, async (tx) => {
+        await tx
+          .delete(userBranchRoles)
+          .where(and(eq(userBranchRoles.userId, userId), eq(userBranchRoles.roleId, a.ownerRole)));
+        if (++arrived === 2) arrive();
+        await bothDeleted;
+      });
+    const results = await Promise.allSettled([remove(a.ownerUser), remove(a.saleUser)]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(errorSqlState(rejected.reason)).toBe(DENIED);
+    expect((await rowsOf(a.tenantId)).filter((r) => r.roleId === a.ownerRole)).toHaveLength(1);
   });
 });
 

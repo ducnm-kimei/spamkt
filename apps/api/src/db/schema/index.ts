@@ -715,8 +715,10 @@ export const rolePermissions = pgTable(
 // role (UNIQUE NULLS NOT DISTINCT). Every reference is tenant-leading, so a user, role, branch or
 // creator of another tenant cannot be named (23503). A role in use cannot be deleted (no cascade).
 // The owner role is assigned chain-wide only: a trigger (migration 0016) refuses it with a branch
-// on INSERT and UPDATE. "At least one active owner" is a service rule under the tenants row lock
-// (S1-13), not a database one.
+// on INSERT and UPDATE. The last chain-wide owner assignment of a tenant cannot be deleted or
+// re-roled (deferred constraint trigger, LAST_OWNER, migration 0016); that the remaining owner
+// user is also active is the service rule of S1-09 / S1-13 under the tenants row lock. TRUNCATE is
+// refused.
 // Writes by column (migration 0016): spa_app SELECTs, INSERTs and DELETEs, UPDATEs role_id and
 // updated_at only (a move to another branch is a delete plus an insert).
 export const userBranchRoles = pgTable(
@@ -735,7 +737,11 @@ export const userBranchRoles = pgTable(
     unique('user_branch_roles_user_branch_key')
       .on(t.tenantId, t.userId, t.branchId)
       .nullsNotDistinct(),
+    // One index per tenant-leading FK, so a delete or key update of a role, branch or user does
+    // not scan the table for its references.
     index('user_branch_roles_role_idx').on(t.tenantId, t.roleId),
+    index('user_branch_roles_branch_idx').on(t.tenantId, t.branchId),
+    index('user_branch_roles_created_by_idx').on(t.tenantId, t.createdBy),
     foreignKey({
       name: 'user_branch_roles_user_fk',
       columns: [t.tenantId, t.userId],
