@@ -47,6 +47,7 @@ import {
   verifyAccount,
 } from '../../src/platform/queue/index.js';
 import { failureOf, onFreshConnection } from '../support/db.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 const connection = {
   host: process.env.REDIS_HOST ?? 'redis',
@@ -57,14 +58,6 @@ const connection = {
 const SECRET = 'PAYLOAD-SENTINEL-0912345678';
 
 afterAll(closeDatabase);
-
-async function newTenant(): Promise<string> {
-  const tenantId = uuidv7();
-  await withTenant(tenantId, async (tx) => {
-    await tx.insert(schema.tenants).values({ id: tenantId, tenantId, name: 'Spa queue' });
-  });
-  return tenantId;
-}
 
 const outboxRow = (tenantId: string, id: string) =>
   withTenant(tenantId, (tx) =>
@@ -262,7 +255,7 @@ describe('job catalogue and schemas (@spamkt/shared)', () => {
 
 describe('enqueue(tx, job)', () => {
   it('writes one pending queue.job outbox event in the caller transaction', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const job = request(tenantId);
     const { jobId } = await withTenant(tenantId, (tx) => enqueue(tx, job));
     const [row, ...rest] = await outboxRow(tenantId, jobId);
@@ -279,7 +272,7 @@ describe('enqueue(tx, job)', () => {
   });
 
   it('stores uppercase ids (tenant, account, data) lowercased in the column and the payload', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const account = accountOf(tenantId);
     const messageId = uuidv7();
     const { jobId } = await withTenant(tenantId, async (tx) => {
@@ -301,7 +294,7 @@ describe('enqueue(tx, job)', () => {
   });
 
   it('never touches Redis: the media queue stays empty', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     await withTenant(tenantId, (tx) => enqueue(tx, request(tenantId)));
     const queue = new Queue('media', { prefix: QUEUE_PREFIX, connection });
     try {
@@ -312,7 +305,7 @@ describe('enqueue(tx, job)', () => {
   });
 
   it('rolls back with the business transaction: neither the business row nor the event remains', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const branchId = uuidv7();
     let jobId = '';
     const boom = new Error('business failed');
@@ -330,7 +323,7 @@ describe('enqueue(tx, job)', () => {
   });
 
   it('is invisible to other connections until the transaction commits', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const seen = (id: string) =>
       onFreshConnection(async (query) => {
         await query('BEGIN');
@@ -351,7 +344,7 @@ describe('enqueue(tx, job)', () => {
 
   /** Asserts that `attempt` fails JOB_INVALID and that the caller's transaction cannot commit. */
   async function expectRejectedAndAborted(attempt: (tx: Tx, tenantId: string) => Promise<unknown>) {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const branchId = uuidv7();
     let caught: unknown;
     const error = await failureOf(() =>
@@ -387,7 +380,7 @@ describe('enqueue(tx, job)', () => {
 
   describe('send jobs need an AccountRef proven in this transaction', () => {
     it('enqueues a send job with a ref from verifyAccount; its account comes from the ref', async () => {
-      const tenantId = await newTenant();
+      const tenantId = await createTestTenant();
       const account = accountOf(tenantId);
       const { jobId } = await withTenant(tenantId, async (tx) => {
         const ref = await verifyAccount(tx, account, ownsAccount);
@@ -427,14 +420,14 @@ describe('enqueue(tx, job)', () => {
     );
 
     it('rejects a ref minted in an earlier transaction of the same tenant', async () => {
-      const tenantId = await newTenant();
+      const tenantId = await createTestTenant();
       const account = accountOf(tenantId);
       const ref = await withTenant(tenantId, (tx) => verifyAccount(tx, account, ownsAccount));
       await expectRejectedAndAborted((tx) => enqueue(tx, sendRequest(tenantId), ref));
     });
 
     it("refuses to mint a ref for another tenant's account or a malformed id", async () => {
-      const [tenantA, tenantB] = [await newTenant(), await newTenant()];
+      const [tenantA, tenantB] = [await createTestTenant(), await createTestTenant()];
       const foreign = accountOf(tenantB);
       for (const id of [foreign, randomUUID(), 'acc:1']) {
         const error = await failureOf(() =>
@@ -447,7 +440,7 @@ describe('enqueue(tx, job)', () => {
   });
 
   it("rejects another tenant's job in the statement itself (RLS WITH CHECK); swallowing cannot commit", async () => {
-    const [tenantA, tenantB] = [await newTenant(), await newTenant()];
+    const [tenantA, tenantB] = [await createTestTenant(), await createTestTenant()];
     const branchId = uuidv7();
     let caught: unknown;
     const error = await failureOf(() =>
@@ -632,7 +625,7 @@ describe('jobProcessor: validation and error classification (called directly)', 
   });
 
   it("fails a send job permanently when the account is not the job tenant's; the handler never runs", async () => {
-    const [tenantA, tenantB] = [await newTenant(), await newTenant()];
+    const [tenantA, tenantB] = [await createTestTenant(), await createTestTenant()];
     const account = accountOf(tenantB);
     const { logger, lines } = capturedLogger();
     const seen: string[] = [];
@@ -723,7 +716,7 @@ describe('jobProcessor: validation and error classification (called directly)', 
   it.each(handlerFailures)(
     'classifies a handler throwing %s and logs it without its text',
     async (_, fail, outcome, sqlState) => {
-      const tenant = await newTenant();
+      const tenant = await createTestTenant();
       const { logger, lines, raw } = capturedLogger();
       const run = jobProcessor('media', { 'media.download': { 1: failing(fail) } }, logger);
       const error = await failureOf(() => call(run, { ...request(tenant), jobId: uuidv7() }));
@@ -750,7 +743,7 @@ describe('jobProcessor: validation and error classification (called directly)', 
   );
 
   it('completes a job whose handler hits a unique violation (23505) as a logged duplicate', async () => {
-    const tenant = await newTenant();
+    const tenant = await createTestTenant();
     const existing = uuidv7();
     await withTenant(tenant, (tx) =>
       tx.insert(schema.branches).values({ id: existing, tenantId: tenant, name: 'done' }),
@@ -804,7 +797,7 @@ describe('jobProcessor with a real BullMQ queue (Valkey)', () => {
   }
 
   it('runs a valid job as spa_app inside withTenant(its tenant), unable to see tenant B', async () => {
-    const [tenantA, tenantB] = [await newTenant(), await newTenant()];
+    const [tenantA, tenantB] = [await createTestTenant(), await createTestTenant()];
     const foreign = uuidv7();
     await withTenant(tenantB, (tx) =>
       tx.insert(schema.branches).values({ id: foreign, tenantId: tenantB, name: 'B only' }),
@@ -822,7 +815,7 @@ describe('jobProcessor with a real BullMQ queue (Valkey)', () => {
   });
 
   it('runs a send job of the tenant’s account under the one prefix; fails a foreign account at once', async () => {
-    const [tenantA, tenantB] = [await newTenant(), await newTenant()];
+    const [tenantA, tenantB] = [await createTestTenant(), await createTestTenant()];
     const account = accountOf(tenantA);
     const name = sendQueueName(account);
     const { run, queue } = startQueue(
@@ -853,7 +846,7 @@ describe('jobProcessor with a real BullMQ queue (Valkey)', () => {
   });
 
   it('processing the same job twice commits one effect (idempotent on tenantId + jobId)', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const { run } = startQueue('media', { 'media.download': { 1: recordHandler(1) } });
     const envelope = { ...request(tenantId), jobId: uuidv7() };
     expect(await (await run(envelope)).getState()).toBe('completed');
@@ -864,7 +857,7 @@ describe('jobProcessor with a real BullMQ queue (Valkey)', () => {
 
   it('a newer worker still runs pending jobs of older versions', () =>
     withMediaV2(async () => {
-      const tenantId = await newTenant();
+      const tenantId = await createTestTenant();
       const { run } = startQueue('media', {
         'media.download': { 1: recordHandler(1), 2: recordHandler(2) },
       });
@@ -876,7 +869,7 @@ describe('jobProcessor with a real BullMQ queue (Valkey)', () => {
     }));
 
   it('delays an unknown version without spending attempts, then fails it after the age cap', async () => {
-    const tenantId = await newTenant();
+    const tenantId = await createTestTenant();
     const { run, lines } = startQueue(
       'media',
       { 'media.download': { 1: recordHandler(1) } },
@@ -915,7 +908,7 @@ describe('jobProcessor with a real BullMQ queue (Valkey)', () => {
       (a) => ({ ...request(a, { messageId: uuidv7(), x: SECRET }), jobId: uuidv7() }),
     ],
   ])('fails a job %s without retries and without running the handler', async (_, code, make) => {
-    const tenantA = await newTenant();
+    const tenantA = await createTestTenant();
     const { run } = startQueue('media', { 'media.download': { 1: recordHandler(1) } });
     const job = await run(make(tenantA));
     expect(await job.getState()).toBe('failed');
@@ -927,7 +920,7 @@ describe('jobProcessor with a real BullMQ queue (Valkey)', () => {
 
   it('fails a deterministic handler error at once, retries a transient one, completes a duplicate', () =>
     withMediaV2(async () => {
-      const tenantId = await newTenant();
+      const tenantId = await createTestTenant();
       const existing = uuidv7();
       await withTenant(tenantId, (tx) =>
         tx.insert(schema.branches).values({ id: existing, tenantId, name: 'done' }),

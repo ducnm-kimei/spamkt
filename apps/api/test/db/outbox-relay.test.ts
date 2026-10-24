@@ -5,20 +5,21 @@
 // attributes, memberships, ownership or default privileges. spa_app keeps its fail-closed tenant
 // policy and still cannot update published_at.
 //
-// Fixtures are written through withTenant as spa_app under fresh random UUID v7 tenants; every
+// Fixtures use fresh random UUID v7 tenants (created as spa_platform, test/support/tenant-fixture.ts)
+// and their events are written through withTenant as spa_app; every
 // relay statement is limited to those tenants, so rows of other suites are never claimed or marked.
 // Rows stay behind (neither role may DELETE them), hidden from other tenants by RLS.
 import { inspect } from 'node:util';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as schema from '../../src/db/schema/index.js';
 import {
   DatabaseConfigError,
   loadRelayDatabaseConfig,
 } from '../../src/platform/config/database.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { onFreshConnection, onRelayConnection, type Query, sqlState } from '../support/db.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
 
 const relay = (text: string, params?: unknown[]) => onRelayConnection((q) => q(text, params));
 const asApp = (text: string, params?: unknown[]) => onFreshConnection((q) => q(text, params));
@@ -27,8 +28,8 @@ const asApp = (text: string, params?: unknown[]) => onFreshConnection((q) => q(t
 async function tenantWithEvents(count: number): Promise<{ tenantId: string; events: string[] }> {
   const tenantId = uuidv7();
   const events = Array.from({ length: count }, () => uuidv7());
+  await createTestTenant('Spa relay', tenantId);
   await withTenant(tenantId, async (tx) => {
-    await tx.insert(schema.tenants).values({ id: tenantId, tenantId, name: 'Spa relay' });
     for (const id of events) {
       await tx.execute(sql`INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
         VALUES (${id}, ${tenantId}, 'tenant.updated', 1, '{"n": 1}')`);
