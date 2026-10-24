@@ -12,6 +12,7 @@
 import { isValidRequestId } from '@spamkt/logger';
 import { CHANNEL_KINDS, auditPermissionGrantSchema } from '@spamkt/shared';
 import { z } from 'zod';
+import { LOCKOUT_LEVEL_MAX, SESSION_REVOKE_REASONS } from '../../db/schema/index.js';
 import { Sensitive } from '../../platform/crypto/sensitive.js';
 
 /** The only value a CHANGED field is stored as: a language-neutral code the UI translates. */
@@ -73,12 +74,40 @@ const campaignFields = {
 
 /** Every auditable action. Names are dotted lowercase codes (audit_logs_action_format). */
 export const AUDIT_ACTIONS = Object.freeze({
-  // objectId: the user who logged in.
-  'auth.login_succeeded': define('user', BY_USER, REQUIRED, { method: z.enum(['password']) }),
+  // Tenant authentication (S1-07; US-TEN-01..03, US-AUD-01). Never the submitted identifier, a
+  // password, a token or a digest: only which KIND of identifier was typed, ids and closed codes.
+  // objectId: the user who logged in; sessionId the session it opened.
+  'auth.login_succeeded': define('user', BY_USER, REQUIRED, {
+    method: z.enum(['password']),
+    identifierKind: z.enum(['phone', 'email']),
+    sessionId: uuid,
+  }),
   // Standalone only (AuditWriter.recordStandalone): objectId is the matched user's id, if any.
+  // `malformed_identifier`: neither a phone nor an email; `invited`: no password set yet.
   'auth.login_failed': define('user', [anonymousActor], OPTIONAL, {
     method: z.enum(['password']),
-    reason: z.enum(['invalid_credentials', 'locked', 'disabled', 'unknown_user']),
+    identifierKind: z.enum(['phone', 'email']),
+    reason: z.enum([
+      'invalid_credentials',
+      'locked',
+      'disabled',
+      'invited',
+      'unknown_user',
+      'malformed_identifier',
+      'otp_failed',
+    ]),
+  }),
+  // objectId: the session the user closed (its auth.session_revoked, reason self, goes with it).
+  'auth.logout': define('session', BY_USER, REQUIRED, { userId: uuid }),
+  // objectId: the revoked session. The user revokes their own (self) or a manager another's; the
+  // system revokes on refresh-token reuse, disable, password change or tenant suspension.
+  'auth.session_revoked': define('session', [userActor, systemActor], REQUIRED, {
+    userId: uuid,
+    reason: z.enum(SESSION_REVOKE_REASONS),
+  }),
+  // objectId: the user whose expired account lock was cleared (once, at the next attempt).
+  'auth.lockout_cleared': define('user', [systemActor], REQUIRED, {
+    lockoutLevel: z.number().int().min(0).max(LOCKOUT_LEVEL_MAX),
   }),
   'role.created': define('role', BY_USER, REQUIRED, roleFields),
   'role.updated': define('role', BY_USER, REQUIRED, roleFields),
@@ -220,11 +249,13 @@ const mask = (values: Record<string, unknown> | undefined) =>
         Object.entries(values).map(([k, v]) => [k, Sensitive.is(v) ? AUDIT_CHANGED : v]),
       );
 
-/** An unknown user has no id: a failed login with reason unknown_user cannot name one. */
+/** An unknown user has no id: a failed login with reason unknown_user or malformed_identifier
+ * cannot name one. */
+const ANONYMOUS_REASONS = new Set<unknown>(['unknown_user', 'malformed_identifier']);
 const contradicts = (d: { action: string; objectId?: string; after?: { reason?: unknown } }) =>
   d.action === 'auth.login_failed' &&
   d.objectId !== undefined &&
-  d.after?.reason === 'unknown_user';
+  ANONYMOUS_REASONS.has(d.after?.reason);
 
 /** Validates an entry against its action's contract; throws AUDIT_ENTRY_INVALID otherwise. */
 export function sanitizeAuditEntry(entry: unknown): SanitizedAuditEntry {
