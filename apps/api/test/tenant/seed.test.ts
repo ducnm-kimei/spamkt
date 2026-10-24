@@ -17,12 +17,14 @@
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '@spamkt/logger';
 import {
   branches,
+  plans,
+  subscriptions,
   tenantEncryptionKeys,
   tenantIndexKeys,
   tenants,
@@ -31,10 +33,21 @@ import { loadApiConfig } from '../../src/platform/config/config.module.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { ConfigKeyProvider } from '../../src/platform/crypto/key-provider.js';
 import { TenantKeyRepository } from '../../src/platform/crypto/tenant-key.repository.js';
-import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
+import {
+  closeDatabase,
+  withPlatform,
+  withPlatformTenant,
+  withTenant,
+} from '../../src/platform/db/index.js';
 import { createSeedTenant, databaseEnvironment } from '../../src/dev-seed.js';
 import { insertTenantIfAbsent } from '../../src/modules/platform/tenant-bootstrap.js';
-import { databaseRefusal, DEMO_FIXTURE, type SeedFixture, seedRefusal } from '../../src/seed.js';
+import {
+  databaseRefusal,
+  DEMO_FIXTURE,
+  type SeedFixture,
+  seedRefusal,
+  TRIAL_PLAN,
+} from '../../src/seed.js';
 import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { ConfiguredTenantResolver } from '../../src/platform/tenant/tenant.js';
 import { failureOf, onFreshConnection, sqlState } from '../support/db.js';
@@ -168,6 +181,7 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     tenantId: uuidv7(),
     name: `Spa ${uuidv7().slice(-12)}`,
     slug: freshSlug(),
+    plan: TRIAL_PLAN,
     branches: [
       { id: uuidv7(), name: 'Cơ sở 1' },
       { id: uuidv7(), name: 'Cơ sở 2' },
@@ -181,6 +195,75 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
       keys: await tx.select().from(tenantEncryptionKeys),
       indexKeys: await tx.select().from(tenantIndexKeys),
     }));
+
+  /** The tenant's subscription rows (spa_app, RLS), with the plan code. */
+  const subscriptionOf = (tenantId: string) =>
+    withTenant(tenantId, (tx) =>
+      tx
+        .select({
+          code: plans.code,
+          branchQuota: subscriptions.branchQuota,
+          userQuota: subscriptions.userQuota,
+          usedBranches: subscriptions.usedBranches,
+          usedUsers: subscriptions.usedUsers,
+          updatedAt: subscriptions.updatedAt,
+        })
+        .from(subscriptions)
+        .innerJoin(plans, eq(plans.id, subscriptions.planId)),
+    );
+
+  it('migration 0013 creates the same trial plan as TRIAL_PLAN', async () => {
+    const text = await readFile(
+      new URL('../../db/migrations/0013_subscriptions.sql', import.meta.url),
+      'utf8',
+    );
+    const { id, code, name, maxBranches, maxUsers } = TRIAL_PLAN;
+    expect(text).toContain(`VALUES ('${id}', '${code}', '${name}', ${maxBranches}, ${maxUsers})`);
+  });
+
+  it('gives the demo a trial subscription counting its active branches; a rerun keeps it', async () => {
+    await createSeedTenant(DEMO_FIXTURE, initialize);
+    const first = await subscriptionOf(DEMO_FIXTURE.tenantId);
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ code: 'trial', usedBranches: 2, usedUsers: 0 });
+    await createSeedTenant(DEMO_FIXTURE, initialize);
+    expect(await subscriptionOf(DEMO_FIXTURE.tenantId)).toEqual(first);
+  });
+
+  it('keeps operator edits (plan and subscription quotas); usage above a quota is stored', async () => {
+    const plan = { ...TRIAL_PLAN, id: uuidv7(), code: `s104d_${uuidv7().slice(-12)}` };
+    const fixture = { ...fresh(), plan };
+    await createSeedTenant(fixture, async () => 1);
+    expect(await subscriptionOf(fixture.tenantId)).toMatchObject([
+      { code: plan.code, branchQuota: 2, userQuota: 10, usedBranches: 2, usedUsers: 0 },
+    ]);
+    // The Super Admin edits the plan and lowers the tenant's quota below its use (US-ADM-05).
+    await withPlatform((tx) =>
+      tx.update(plans).set({ maxBranches: 7, name: 'Edited' }).where(eq(plans.code, plan.code)),
+    );
+    await withPlatformTenant(fixture.tenantId, (tx) =>
+      tx.execute(sql`UPDATE subscriptions SET branch_quota = 1, updated_at = now()`),
+    );
+    await createSeedTenant(fixture, async () => 1);
+    expect(await subscriptionOf(fixture.tenantId)).toMatchObject([
+      { code: plan.code, branchQuota: 1, userQuota: 10, usedBranches: 2 },
+    ]);
+    const [stored] = await withPlatform((tx) =>
+      tx
+        .select({ name: plans.name, maxBranches: plans.maxBranches })
+        .from(plans)
+        .where(eq(plans.code, plan.code)),
+    );
+    expect(stored).toEqual({ name: 'Edited', maxBranches: 7 });
+  });
+
+  it('a plan whose fixed id belongs to another code is SEED_PLAN_MISSING, nothing subscribed', async () => {
+    const fixture = { ...fresh(), plan: { ...TRIAL_PLAN, code: `s104d_${uuidv7().slice(-12)}` } };
+    expect(await failureOf(() => createSeedTenant(fixture, async () => 1))).toMatchObject({
+      code: 'SEED_PLAN_MISSING',
+    });
+    expect(await subscriptionOf(fixture.tenantId)).toEqual([]);
+  });
 
   it('seeds the demo fixture; a rerun changes nothing (tenant, branches, keys)', async () => {
     // The test database persists across runs: the demo key version is whatever it already is.
@@ -206,6 +289,7 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     expect(state.tenants.map((t) => t.name)).toEqual([fixture.name]);
     expect(state.branches.map((b) => b.name)).toEqual(fixture.branches.map((b) => b.name));
     expect(state).toMatchObject({ keys: [], indexKeys: [] });
+    expect(await subscriptionOf(fixture.tenantId)).toHaveLength(1);
   });
 
   it("pins tenants' unique keys: the platform stage's targetless ON CONFLICT relies on them", async () => {

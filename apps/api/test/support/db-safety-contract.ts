@@ -70,6 +70,11 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     'public.branches': { table: CRUD },
     // Global plan catalog (S1-04c, migration 0012): read only.
     'public.plans': { table: ['SELECT'] },
+    // The usage counters only (S1-04d, migration 0013): no plan, quota, date or updated_at.
+    'public.subscriptions': {
+      table: ['SELECT'],
+      columns: { UPDATE: ['used_branches', 'used_users'] },
+    },
     'public.tenant_encryption_keys': {
       table: ['SELECT', 'INSERT'],
       columns: { UPDATE: rewrap('wrapped_dek_enc') },
@@ -117,6 +122,13 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     'public.tenant_domains': { table: ['SELECT', 'INSERT', 'DELETE'] },
     // The global plan catalog (S1-04c, migration 0012): Super Admin manages it.
     'public.plans': { table: CRUD },
+    // Under the tenant policy, no SELECT, no DELETE, no counters (S1-04d, migration 0013).
+    'public.subscriptions': {
+      table: ['INSERT'],
+      columns: {
+        UPDATE: ['branch_quota', 'ends_at', 'plan_id', 'starts_at', 'updated_at', 'user_quota'],
+      },
+    },
   },
 };
 

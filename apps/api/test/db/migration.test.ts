@@ -272,6 +272,11 @@ describe('migrations 0000-0003: tenant tables', () => {
           col: `tenants.${c}`,
           privileges: 'UPDATE',
         })),
+        // The usage counters only (S1-04d, 0013): no quota, plan, date or updated_at.
+        ...['used_branches', 'used_users'].map((c) => ({
+          col: `subscriptions.${c}`,
+          privileges: 'UPDATE',
+        })),
       ].sort((x, y) => (x.col < y.col ? -1 : 1)),
     );
   });
@@ -668,7 +673,8 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     ]);
     // Every listed table exists (has_table_privilege(NULL, ...) would hide a missing one), and the
     // only column grants of spa_platform are UPDATE of tenants.name, status, updated_at (0011,
-    // S1-04b; the matrix sees table level only).
+    // S1-04b) and of the subscription plan, quotas, dates and updated_at (0013, S1-04d; the matrix
+    // sees table level only).
     const [check] = await platform((q) =>
       q(
         `SELECT bool_and(to_regclass('public.' || t) IS NOT NULL) AS all_exist,
@@ -682,7 +688,12 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     );
     expect(check).toEqual({
       all_exist: true,
-      column_grants: 'tenants.name:UPDATE,tenants.status:UPDATE,tenants.updated_at:UPDATE',
+      column_grants: [
+        ...['branch_quota', 'ends_at', 'plan_id', 'starts_at', 'updated_at', 'user_quota'].map(
+          (c) => `subscriptions.${c}:UPDATE`,
+        ),
+        ...['name', 'status', 'updated_at'].map((c) => `tenants.${c}:UPDATE`),
+      ].join(','),
     });
     const [fn] = await platform((q) =>
       q(`SELECT has_function_privilege('public.lookup_tenant(text)', 'EXECUTE') AS lookup`),

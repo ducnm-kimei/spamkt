@@ -46,7 +46,7 @@ erDiagram
 | `branches` | tenant | CRUD (không DELETE: chỉ `archived`) | — (tạo qua `provision_tenant`, Q-14) | |
 | `tenant_domains` | toàn hệ thống (định tuyến, S0-09) | chỉ `lookup_tenant(host)` | SELECT, INSERT, DELETE | |
 | `plans` | toàn hệ thống (S1-04c, migration 0012; trong `GLOBAL_TABLES`) | SELECT | CRUD (SELECT, INSERT, UPDATE, DELETE) | danh mục gói, không có `tenant_id`, không RLS; không chứa dữ liệu tenant hay cá nhân |
-| `subscriptions` | tenant | SELECT; UPDATE chỉ cột bộ đếm | SELECT chéo tenant (Q-14), INSERT/UPDATE | |
+| `subscriptions` | tenant (RLS, S1-04d, migration 0013) | SELECT; UPDATE chỉ `used_branches`, `used_users` (không `updated_at`) | INSERT; UPDATE `plan_id`, `branch_quota`, `user_quota`, `starts_at`, `ends_at`, `updated_at` dưới policy tenant; không SELECT, không DELETE — SELECT chéo tenant chờ Q-14 (S1-16) | không có policy đọc chéo tenant ở S1-04 |
 | `users`, `user_credentials`, `user_credential_tokens`, `user_sessions`, `refresh_tokens`, `otp_challenges`, `roles`, `role_permissions`, `user_branch_roles` | tenant | CRUD theo bảng | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | |
 | `platform_admins`, `platform_sessions`, `platform_refresh_tokens` | toàn hệ thống | **không** | CRUD | không có `tenant_id` |
 | `platform_audit_logs` | toàn hệ thống, append-only | **không** | INSERT, SELECT | |
@@ -92,15 +92,20 @@ Giữ nguyên; S1-04a (migration 0010) thêm `is_default boolean not null defaul
 
 Dòng `trial` được tạo cùng `subscriptions` (S1-04d).
 
-### `subscriptions` (S1, tenant)
+### `subscriptions` (S1-04d, tenant)
+
+Đã có trong code (migration 0013): ENABLE + FORCE RLS + policy `tenant_isolation` cùng migration, FK khai báo trong `CREATE TABLE`. Không có policy đọc chéo tenant (Q-14, S1-16).
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
-| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id)`: một gói hiện tại mỗi tenant (lịch sử đổi gói nằm ở audit) |
-| `plan_id` | uuid → `plans` | FK tới bảng toàn hệ thống |
-| `branch_quota`, `user_quota` | integer not null | mặc định theo gói, Super Admin ghi đè được |
-| `used_branches`, `used_users` | integer not null | bộ đếm, cập nhật **cùng transaction** khi tạo/ngừng cơ sở, tạo/khóa user (trigger hoặc service; `spa_app` chỉ UPDATE hai cột này). Lý do: kiểm hạn mức cần khóa hàng (`SELECT … FOR UPDATE`), và Super Admin xem số dùng mà không đọc `users`/`branches` chéo tenant |
-| `starts_at`, `ends_at` | timestamptz | `ends_at` null = không hạn |
+| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id)`: một gói hiện tại mỗi tenant (lịch sử đổi gói nằm ở audit); `UNIQUE (tenant_id, id)`; FK `(tenant_id, tenant_id) → tenants (tenant_id, id)` |
+| `plan_id` | uuid not null → `plans` | FK tới bảng toàn hệ thống, `ON DELETE RESTRICT` (gói đang dùng không xóa được; ngừng bán bằng `active = false`) |
+| `branch_quota`, `user_quota` | integer not null | `CHECK > 0`; chép từ gói khi tạo, Super Admin ghi đè được (kể cả thấp hơn số đang dùng, US-ADM-05) |
+| `used_branches`, `used_users` | integer not null default 0 | `CHECK >= 0`; **không** ràng buộc `<= quota` (vượt hạn mức vẫn lưu được; chặn tạo mới ở service S1-12/S1-13). Bộ đếm, cập nhật **cùng transaction** khi tạo/ngừng cơ sở, tạo/khóa user bằng service (không trigger); `spa_app` chỉ UPDATE hai cột này, bằng SQL tường minh (Drizzle `update()` luôn ghi `updated_at` → 42501). Lý do: kiểm hạn mức cần khóa hàng (`SELECT … FOR UPDATE`), và Super Admin xem số dùng mà không đọc `users`/`branches` chéo tenant |
+| `starts_at`, `ends_at` | timestamptz | `starts_at` not null default `now()`; `ends_at` null = không hạn, `CHECK ends_at > starts_at` |
+| `created_at`, `updated_at` | timestamptz | |
+
+Khởi tạo: migration 0013 tạo gói `trial` (id cố định `0199f000-0000-7000-8000-00000000a001`, 2 cơ sở, 10 user — giá trị khởi đầu, Q-18; dòng đã có thì giữ nguyên) và backfill subscription `trial` cho các tenant lấy từ `tenant_domains` + id demo (đặt `app.tenant_id` từng tenant; `used_branches` = số cơ sở active, `used_users` = 0). Seed dev (`TRIAL_PLAN` trong `apps/api/src/seed.ts`) đảm bảo gói rồi subscription của tenant demo qua `spa_platform`, sau đó `spa_app` tính lại `used_branches`; chạy lại không đổi quota đã sửa.
 
 ## 4. Người dùng & quyền
 

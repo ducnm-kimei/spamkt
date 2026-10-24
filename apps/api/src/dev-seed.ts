@@ -12,14 +12,20 @@
 //      Not atomic across the two pools: a failure after (a) leaves a bare tenant row, and a rerun
 //      completes it (full atomic provisioning is S1-16). Existing fixture rows are validated,
 //      never renamed or overwritten; keys are never rotated.
+//      c. the plan (TRIAL_PLAN) when its code is absent, then the tenant's subscription when it has
+//         none, as spa_platform (S1-04d); then, as spa_app, used_branches = its active branches.
 //   2. apps/api/db/dev/seed-domains.sql, run by psql in the Compose `migrate` service (the only
 //      holder of spa_migrator's password): the demo hostname row in tenant_domains. No application
 //      code connects as spa_migrator, and spa_app keeps no privilege on that table.
 // No audit event: fixtures are not a tenant-settings change by a user, and the AuditWriter catalog
 // is closed. Owner users and roles come with their schema in S1.
 import { eq, sql } from 'drizzle-orm';
-import { branches, tenants } from './db/schema/index.js';
-import { insertTenantIfAbsent } from './modules/platform/tenant-bootstrap.js';
+import { branches, subscriptions, tenants } from './db/schema/index.js';
+import {
+  ensurePlan,
+  insertSubscriptionIfAbsent,
+  insertTenantIfAbsent,
+} from './modules/platform/tenant-bootstrap.js';
 import { type Tx, withTenant } from './platform/db/index.js';
 import type { SeedFixture } from './seed.js';
 
@@ -32,6 +38,9 @@ const SEED_ERRORS = {
   // for another unique key (e.g. another tenant holds the slug), or the row is not this tenant's
   // (tenant-bootstrap.ts).
   SEED_TENANT_MISSING: 'the fixture tenant row is absent after the platform stage',
+  // The plan code is absent after ensurePlan: the fixture plan's fixed id belongs to another code.
+  SEED_PLAN_MISSING: 'the fixture plan is absent from the catalog after the platform stage',
+  SEED_SUBSCRIPTION_MISSING: 'the fixture tenant has no subscription after the platform stage',
 } as const;
 
 /** Stable code, fixed message: no id, name, SQL or credential. */
@@ -60,15 +69,22 @@ export async function databaseEnvironment(tenantId: string) {
 export type InitializeKeys = (tx: Tx, tenantId: string) => Promise<number>;
 
 /**
- * Creates (or validates) the fixture tenant and branches and initializes its keys: the tenant row
- * when absent as spa_platform, then one withTenant transaction as spa_app. Returns the newest DEK
- * version. Concurrent runs converge: each ON CONFLICT DO NOTHING waits for the other run's commit,
- * then the rows are read back and validated. A rerun completes a run that stopped between stages.
+ * Creates (or validates) the fixture tenant and branches, initializes its keys, then ensures its
+ * plan and subscription (S1-04d). Stages, each its own transaction:
+ *   1. the tenant row when absent, as spa_platform;
+ *   2. as spa_app (withTenant): the tenant validated, branches + keys (commit or roll back together);
+ *   3. the plan when its code is absent (withPlatform), then the subscription when the tenant has
+ *      none (withPlatformTenant), quotas copied from the plan's current row;
+ *   4. as spa_app: the subscription read back and used_branches set to the active branch count.
+ * Returns the newest DEK version. Concurrent runs converge: each ON CONFLICT DO NOTHING waits for
+ * the other run's commit, then the rows are read back and validated. A rerun completes a run that
+ * stopped between stages and changes nothing after a complete one; an existing plan or
+ * subscription (operator-edited quotas included) is never changed, only the counter is recomputed.
  */
 export async function createSeedTenant(fixture: SeedFixture, initializeKeys: InitializeKeys) {
   const { tenantId } = fixture;
   await insertTenantIfAbsent(tenantId, fixture.name, fixture.slug);
-  return withTenant(tenantId, async (tx) => {
+  const keyVersion = await withTenant(tenantId, async (tx) => {
     const tenant = await tx
       .select({ name: tenants.name, slug: tenants.slug })
       .from(tenants)
@@ -89,4 +105,16 @@ export async function createSeedTenant(fixture: SeedFixture, initializeKeys: Ini
     if (fixture.branches.some((b) => found.get(b.id) !== b.name)) throw new SeedError();
     return initializeKeys(tx, tenantId);
   });
+  if ((await ensurePlan(fixture.plan)) === undefined) throw new SeedError('SEED_PLAN_MISSING');
+  await insertSubscriptionIfAbsent(tenantId, fixture.plan.code);
+  await withTenant(tenantId, async (tx) => {
+    const found = await tx.select({ id: subscriptions.id }).from(subscriptions);
+    if (found.length === 0) throw new SeedError('SEED_SUBSCRIPTION_MISSING');
+    // Explicit SQL: spa_app may UPDATE the counters only, not updated_at (Drizzle's $onUpdate).
+    await tx.execute(
+      sql`UPDATE subscriptions SET used_branches =
+            (SELECT count(*) FROM branches WHERE status = 'active')`,
+    );
+  });
+  return keyVersion;
 }

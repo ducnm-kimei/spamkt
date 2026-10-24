@@ -20,8 +20,9 @@
 // expected values) is the caller's next withTenant transaction.
 // The two stages are separate transactions on separate pools, so a crash in between leaves a bare
 // tenant row that a rerun completes; atomic provisioning (provision_tenant) is S1-16.
-import { tenants } from '../../db/schema/index.js';
-import { withPlatformTenant } from '../../platform/db/index.js';
+import { eq } from 'drizzle-orm';
+import { plans, subscriptions, tenants } from '../../db/schema/index.js';
+import { withPlatform, withPlatformTenant } from '../../platform/db/index.js';
 
 /**
  * Inserts tenant `tenantId` named `name` with slug `slug` unless a row with that id or that slug
@@ -35,4 +36,54 @@ export async function insertTenantIfAbsent(
   await withPlatformTenant(tenantId, (tx) =>
     tx.insert(tenants).values({ id: tenantId, tenantId, name, slug }).onConflictDoNothing(),
   );
+}
+
+/** A plan definition for ensurePlan (the columns a bootstrap plan sets). */
+export interface PlanDefinition {
+  readonly id: string;
+  readonly code: string;
+  readonly name: string;
+  readonly maxBranches: number;
+  readonly maxUsers: number;
+}
+
+/**
+ * Ensures catalog plan `plan.code` (S1-04d): inserted when absent, an existing row (an operator's
+ * edits included) left unchanged. plans is a global table without RLS: withPlatform, no tenant.
+ * Returns the stored row's id, or undefined when the code is absent after the insert (its fixed id
+ * belongs to another code).
+ */
+export async function ensurePlan(plan: PlanDefinition): Promise<string | undefined> {
+  return withPlatform(async (tx) => {
+    await tx.insert(plans).values(plan).onConflictDoNothing();
+    const [row] = await tx.select({ id: plans.id }).from(plans).where(eq(plans.code, plan.code));
+    return row?.id;
+  });
+}
+
+/**
+ * Inserts the subscription of tenant `tenantId` on plan `planCode` unless the tenant has one (left
+ * unchanged: another plan or quota set by the Super Admin is kept). Quotas are copied from the
+ * plan's current row; counters start at 0 and are the caller's (spa_app) to set. As spa_platform in
+ * withPlatformTenant: INSERT under the tenant policy, SELECT on plans only. Targetless ON CONFLICT
+ * (no SELECT on subscriptions): the only unique key a fresh id can hit is (tenant_id). The caller
+ * reads the row back (SEED_SUBSCRIPTION_MISSING when absent).
+ */
+export async function insertSubscriptionIfAbsent(tenantId: string, planCode: string) {
+  await withPlatformTenant(tenantId, async (tx) => {
+    const [plan] = await tx
+      .select({ id: plans.id, maxBranches: plans.maxBranches, maxUsers: plans.maxUsers })
+      .from(plans)
+      .where(eq(plans.code, planCode));
+    if (!plan) return;
+    await tx
+      .insert(subscriptions)
+      .values({
+        tenantId,
+        planId: plan.id,
+        branchQuota: plan.maxBranches,
+        userQuota: plan.maxUsers,
+      })
+      .onConflictDoNothing();
+  });
 }
