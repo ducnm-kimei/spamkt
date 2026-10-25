@@ -150,7 +150,7 @@ BEGIN
 
 	-- 4. Tenants are separate.
 	PERFORM set_config('app.tenant_id', b::text, true);
-	INSERT INTO branches (tenant_id, name) VALUES (b, 'B1');
+	INSERT INTO branches (id, tenant_id, name) VALUES (gen_random_uuid(), b, 'B1');
 	SELECT count(*) INTO n FROM rbac_revisions;
 	IF n <> 1 THEN RAISE EXCEPTION 'rbac_revisions: tenant B sees % rows', n; END IF;
 	SELECT revision INTO n FROM rbac_revisions WHERE tenant_id = b;
