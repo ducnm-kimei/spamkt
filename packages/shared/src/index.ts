@@ -24,6 +24,7 @@ export * from './messaging.ts';
 export * from './errors.ts';
 export * from './api-contracts.ts';
 export * from './auth.ts';
+export * from './platform-auth.ts';
 export * from './permissions.ts';
 export * from './system-role-templates.ts';
 export * from './rbac.ts';
