@@ -1,6 +1,7 @@
 import type { MetadataRoute } from 'next';
 import { brandColors } from '../lib/generated/brand-colors';
-import messages from '../messages/vi.json';
+import { DEFAULT_LOCALE } from '../lib/i18n';
+import { translator as t } from '../lib/i18n.server';
 
 // Web App Manifest, served at /manifest.webmanifest and linked by Next from every page. Installing
 // the PWA ("Thêm vào Màn hình chính") is what lets iOS 16.4+ receive Web Push at all
@@ -9,13 +10,13 @@ import messages from '../messages/vi.json';
 // Colours are the theme tokens as sRGB hex, generated with the icons (npm run gen:pwa -w apps/web).
 
 export default function manifest(): MetadataRoute.Manifest {
-  const t = messages.meta;
+  const title = t('meta.title');
   return {
     id: '/',
-    name: t.title,
-    short_name: t.title,
-    description: t.description,
-    lang: 'vi',
+    name: title,
+    short_name: title,
+    description: t('meta.description'),
+    lang: DEFAULT_LOCALE,
     dir: 'ltr',
     start_url: '/',
     scope: '/',
