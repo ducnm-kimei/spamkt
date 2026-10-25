@@ -5,8 +5,8 @@
 -- whole transaction and concurrent changes: test/db/migration.test.ts ("rbac_revisions").
 --   1. Catalog: ENABLE + FORCE RLS and exactly the tenant policy; keys, CHECK and the tenant FK;
 --      exact table and column ACL (spa_app only); revision_forward and no_truncate on the table;
---      the bump triggers on roles, role_permissions, user_branch_roles, users (status), branches
---      (rows, status); every function plain SECURITY INVOKER with a fixed search_path, owned by
+--      the deferred bump constraint triggers on roles, role_permissions, user_branch_roles, users
+--      (status), branches (rows, status); every function plain SECURITY INVOKER with a fixed search_path, owned by
 --      spa_migrator.
 --   2. No row before a tenant's first change (revision 0 for readers); then exactly one increment
 --      per changed row for every permission-affecting change, cascades included, and none for a
@@ -17,6 +17,9 @@
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
+-- The bump triggers are deferred (they run at COMMIT); this suite rolls back, so it runs them per
+-- statement. Deferral itself is asserted by the catalog check and by migration.test.ts.
+SET CONSTRAINTS rbac_revision, rbac_revision_status, rbac_revision_rows IMMEDIATE;
 
 DO $suite$
 DECLARE
@@ -85,14 +88,14 @@ BEGIN
 	  INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
 	 WHERE NOT t.tgisinternal AND (t.tgrelid = tbl OR p.proname = 'rbac_revision_bump');
 	IF got IS DISTINCT FROM
-		'CREATE TRIGGER rbac_revision_rows AFTER INSERT OR DELETE ON public.branches FOR EACH ROW EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_status AFTER UPDATE OF status ON public.branches FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE CONSTRAINT TRIGGER rbac_revision_rows AFTER INSERT OR DELETE ON public.branches DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE CONSTRAINT TRIGGER rbac_revision_status AFTER UPDATE OF status ON public.branches DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER no_truncate BEFORE TRUNCATE ON public.rbac_revisions FOR EACH STATEMENT EXECUTE FUNCTION refuse_truncate() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER revision_forward BEFORE UPDATE OF revision ON public.rbac_revisions FOR EACH ROW EXECUTE FUNCTION rbac_revisions_forward() | false:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision AFTER INSERT OR DELETE OR UPDATE ON public.role_permissions FOR EACH ROW EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision AFTER INSERT OR DELETE OR UPDATE ON public.roles FOR EACH ROW EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision AFTER INSERT OR DELETE OR UPDATE ON public.user_branch_roles FOR EACH ROW EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_status AFTER UPDATE OF status ON public.users FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O' THEN
+		'CREATE CONSTRAINT TRIGGER rbac_revision AFTER INSERT OR DELETE OR UPDATE ON public.role_permissions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE CONSTRAINT TRIGGER rbac_revision AFTER INSERT OR DELETE OR UPDATE ON public.roles DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE CONSTRAINT TRIGGER rbac_revision AFTER INSERT OR DELETE OR UPDATE ON public.user_branch_roles DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE CONSTRAINT TRIGGER rbac_revision_status AFTER UPDATE OF status ON public.users DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O' THEN
 		RAISE EXCEPTION 'rbac_revisions: triggers are %', got;
 	END IF;
 

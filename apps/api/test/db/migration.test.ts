@@ -42,18 +42,19 @@ describe('migration 0021: rbac_revisions as spa_app', () => {
   const addBranch = (tenantId: string, name: string) =>
     withTenant(tenantId, (tx) => tx.insert(schema.branches).values({ tenantId, name }));
 
-  it('starts at 0 (no row), then one increment per change, in the same transaction', async () => {
+  it('starts at 0 (no row), then one increment per change, committed with it', async () => {
     const tenantId = await createTestTenant('Spa revision');
     expect(await revisionOf(tenantId)).toBe(0);
     await addBranch(tenantId, 'A1');
     expect(await revisionOf(tenantId)).toBe(1);
-    // Visible inside the changing transaction already.
+    // Deferred to COMMIT: the changing transaction still sees the old revision, then it is 2.
     const inside = await withTenant(tenantId, async (tx) => {
       await tx.insert(schema.branches).values({ tenantId, name: 'A2' });
       const [row] = await tx.select().from(schema.rbacRevisions);
       return row?.revision;
     });
-    expect(inside).toBe(2);
+    expect(inside).toBe(1);
+    expect(await revisionOf(tenantId)).toBe(2);
   });
 
   it('a rolled-back transaction leaves the revision unchanged', async () => {

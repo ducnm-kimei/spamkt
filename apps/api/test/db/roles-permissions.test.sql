@@ -20,6 +20,8 @@
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
+-- The RBAC revision bump (0021) is deferred; immediate here so TRUNCATE finds no pending events.
+SET CONSTRAINTS rbac_revision IMMEDIATE;
 
 DO $suite$
 DECLARE

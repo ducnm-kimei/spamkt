@@ -61,43 +61,43 @@ CREATE TRIGGER "no_truncate" BEFORE TRUNCATE ON "public"."rbac_revisions"
 --> statement-breakpoint
 -- One increment of the changed row's tenant (OLD on DELETE). A plain SECURITY INVOKER function with
 -- a fixed search_path and schema-qualified names, under the caller's RLS (the row's own tenant is
--- the context's). It first locks the tenants row FOR NO KEY UPDATE, like the last-owner check
--- (0016) and the staff service (S1-13): every RBAC change of a tenant takes the tenants lock, then
--- the revision row, in that order, so the deferred last-owner check at COMMIT cannot deadlock with
--- a writer that locked the tenant first. Concurrent changes serialize on the row: no lost
--- increment. AFTER row trigger: a statement that fails or a transaction that rolls back takes the
--- increment with it; cascaded rows (ON DELETE SET NULL / CASCADE) fire it too.
+-- the context's). Fired by DEFERRABLE INITIALLY DEFERRED constraint triggers: the increments run at
+-- COMMIT, after the deferred last-owner check of 0016 (which locks the tenants row first), so the
+-- revision row is locked only while committing and always after the tenants row: no lock-order
+-- cycle with the staff service (S1-13, tenants FOR UPDATE first), and concurrent owner removals
+-- still reach the last-owner check as before. Concurrent changes serialize on the revision row: no
+-- lost increment. A failed statement, a rolled-back savepoint or transaction drops its queued
+-- increments; cascaded rows (ON DELETE CASCADE / SET NULL) queue theirs too. Inside the changing
+-- transaction the old revision is still visible (SET CONSTRAINTS ... IMMEDIATE moves it earlier).
 CREATE FUNCTION "public"."rbac_revision_bump"() RETURNS trigger
 	LANGUAGE plpgsql SET search_path = pg_catalog AS $$
-DECLARE
-	tid uuid := CASE WHEN TG_OP = 'DELETE' THEN OLD.tenant_id ELSE NEW.tenant_id END;
 BEGIN
-	PERFORM 1 FROM public.tenants AS t WHERE t.id = tid FOR NO KEY UPDATE;
-	INSERT INTO public.rbac_revisions AS r (tenant_id) VALUES (tid)
+	INSERT INTO public.rbac_revisions AS r (tenant_id)
+		VALUES (CASE WHEN TG_OP = 'DELETE' THEN OLD.tenant_id ELSE NEW.tenant_id END)
 		ON CONFLICT (tenant_id) DO UPDATE SET revision = r.revision + 1, updated_at = now();
 	RETURN NULL;
 END $$;
 --> statement-breakpoint
 -- Any row change of a role, a grant or an assignment can change someone's permissions.
-CREATE TRIGGER "rbac_revision" AFTER INSERT OR UPDATE OR DELETE ON "public"."roles"
-	FOR EACH ROW EXECUTE FUNCTION "public"."rbac_revision_bump"();
+CREATE CONSTRAINT TRIGGER "rbac_revision" AFTER INSERT OR UPDATE OR DELETE ON "public"."roles"
+	DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "public"."rbac_revision_bump"();
 --> statement-breakpoint
-CREATE TRIGGER "rbac_revision" AFTER INSERT OR UPDATE OR DELETE ON "public"."role_permissions"
-	FOR EACH ROW EXECUTE FUNCTION "public"."rbac_revision_bump"();
+CREATE CONSTRAINT TRIGGER "rbac_revision" AFTER INSERT OR UPDATE OR DELETE ON "public"."role_permissions"
+	DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "public"."rbac_revision_bump"();
 --> statement-breakpoint
-CREATE TRIGGER "rbac_revision" AFTER INSERT OR UPDATE OR DELETE ON "public"."user_branch_roles"
-	FOR EACH ROW EXECUTE FUNCTION "public"."rbac_revision_bump"();
+CREATE CONSTRAINT TRIGGER "rbac_revision" AFTER INSERT OR UPDATE OR DELETE ON "public"."user_branch_roles"
+	DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "public"."rbac_revision_bump"();
 --> statement-breakpoint
 -- Only an active user holds permissions (permissions.md §4.1): a status change, not a login stamp.
-CREATE TRIGGER "rbac_revision_status" AFTER UPDATE OF "status" ON "public"."users"
-	FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status)
+CREATE CONSTRAINT TRIGGER "rbac_revision_status" AFTER UPDATE OF "status" ON "public"."users"
+	DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status)
 	EXECUTE FUNCTION "public"."rbac_revision_bump"();
 --> statement-breakpoint
 -- A chain-wide `branch` grant covers the ACTIVE branches (rbac.ts): creating, deleting, archiving
 -- or un-archiving a branch changes it (owner decision on #232).
-CREATE TRIGGER "rbac_revision_rows" AFTER INSERT OR DELETE ON "public"."branches"
-	FOR EACH ROW EXECUTE FUNCTION "public"."rbac_revision_bump"();
+CREATE CONSTRAINT TRIGGER "rbac_revision_rows" AFTER INSERT OR DELETE ON "public"."branches"
+	DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "public"."rbac_revision_bump"();
 --> statement-breakpoint
-CREATE TRIGGER "rbac_revision_status" AFTER UPDATE OF "status" ON "public"."branches"
-	FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status)
+CREATE CONSTRAINT TRIGGER "rbac_revision_status" AFTER UPDATE OF "status" ON "public"."branches"
+	DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status)
 	EXECUTE FUNCTION "public"."rbac_revision_bump"();

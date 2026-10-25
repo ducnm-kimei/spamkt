@@ -807,8 +807,9 @@ export const userBranchRoles = pgTable(
 // 0021) advance it in the SAME transaction as every change that can alter anyone's permissions:
 // roles, role_permissions and user_branch_roles (any row change, cascades included), a user's
 // status, and a branch insert, delete or status change (a chain-wide `branch` grant is a snapshot
-// of the active branches). A rollback rolls the increment back. One row per tenant, created by the
-// first such change; no row reads as revision 0. Only ever goes up (trigger); never deleted.
+// of the active branches). Deferred constraint triggers run the increments at COMMIT, so a
+// rollback drops them. One row per tenant, created by the first such change; no row reads as
+// revision 0. Only ever goes up (trigger); never deleted.
 // Writes by column (migration 0021): spa_app SELECTs, INSERTs tenant_id, UPDATEs revision and
 // updated_at (the triggers' upsert runs as the caller: SECURITY INVOKER).
 export const rbacRevisions = pgTable(
