@@ -49,7 +49,9 @@ describe('migration 0021: rbac_revisions as spa_app', () => {
     expect(await revisionOf(tenantId)).toBe(1);
     // Immediate: the changing transaction sees its own increment; a 3-row statement counts once.
     const inside = await withTenant(tenantId, async (tx) => {
-      await tx.insert(schema.branches).values(['A2', 'A3', 'A4'].map((name) => ({ tenantId, name })));
+      await tx
+        .insert(schema.branches)
+        .values(['A2', 'A3', 'A4'].map((name) => ({ tenantId, name })));
       const [row] = await tx.select().from(schema.rbacRevisions);
       return row?.revision;
     });

@@ -263,7 +263,9 @@ describe('user_branch_roles: the last owner (LAST_OWNER)', () => {
         withTenant(a.tenantId, (tx) =>
           tx
             .delete(userBranchRoles)
-            .where(and(eq(userBranchRoles.userId, userId), eq(userBranchRoles.roleId, a.ownerRole))),
+            .where(
+              and(eq(userBranchRoles.userId, userId), eq(userBranchRoles.roleId, a.ownerRole)),
+            ),
         );
       const results = await Promise.allSettled([remove(a.ownerUser), remove(a.saleUser)]);
       expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
@@ -277,7 +279,6 @@ describe('user_branch_roles: the last owner (LAST_OWNER)', () => {
       expect((await rowsOf(a.tenantId)).filter((r) => r.roleId === a.ownerRole)).toHaveLength(1);
     },
   );
-
 });
 
 describe('user_branch_roles as spa_platform: no privilege, even inside a tenant', () => {
