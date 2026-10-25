@@ -27,20 +27,25 @@ import type { Request } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '@spamkt/logger';
 import {
+  accessTokenResponseSchema,
   devPushSubscribeRequestSchema,
   devPushSubscribeResponseSchema,
   devPushTestRequestSchema,
   devPushTestResponseSchema,
   errorCodeForStatus,
+  loginRequestSchema,
   PROBLEM_CONTENT_TYPE,
   problemSchema,
 } from '@spamkt/shared';
 import type { z } from 'zod';
 import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
+import { AUTH_MODELS } from '../src/modules/auth/auth.controller.js';
 import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
 import { DbAccessError } from '../src/platform/db/index.js';
 import { AppException, ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
 import {
+  AUTH_RESPONSES,
+  BEARER_SCHEME,
   createOpenApiDocument,
   OPENAPI_ENV,
   OPENAPI_INFO,
@@ -130,6 +135,9 @@ describe('OpenAPI generation', () => {
   it('builds the document without listening, initializing or touching DB, Redis or the network', async () => {
     const doc = await createOpenApiDocument([ShutdownProbeModule]);
     expect(Object.keys(doc.paths).sort()).toEqual([
+      '/auth/login',
+      '/auth/logout',
+      '/auth/refresh',
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
@@ -278,6 +286,9 @@ describe('development push check (S0-11c)', () => {
       ['DevPushSubscribeResponseDto', devPushSubscribeResponseSchema],
       ['DevPushTestRequestDto', devPushTestRequestSchema],
       ['DevPushTestResponseDto', devPushTestResponseSchema],
+      // S1-07i: the auth bodies follow the same rule.
+      ['LoginRequestDto', loginRequestSchema],
+      ['AccessTokenResponseDto', accessTokenResponseSchema],
     ];
     for (const [name, schema] of pairs) {
       const dto = schemaOf(doc, name);
@@ -404,12 +415,15 @@ describe('Problem: Swagger DTO, shared zod schema and toProblem agree', () => {
 describe('pagination schemas', () => {
   it('match the shared cursor contract, with no query DTO registered as a component', async () => {
     const doc = await createOpenApiDocument();
-    expect(Object.keys(doc.components?.schemas ?? {}).sort()).toEqual([
-      ...Object.keys(DEV_PUSH_MODELS).sort(),
-      'PageDto',
-      'ProbeStatusDto',
-      'ProblemDto',
-    ]);
+    expect(Object.keys(doc.components?.schemas ?? {}).sort()).toEqual(
+      [
+        ...Object.keys(AUTH_MODELS),
+        ...Object.keys(DEV_PUSH_MODELS),
+        'PageDto',
+        'ProbeStatusDto',
+        'ProblemDto',
+      ].sort(),
+    );
     const page = schemaOf(doc, 'PageDto');
     expect(page?.required).toEqual(['items', 'nextCursor']);
     expect(page?.properties?.nextCursor).toMatchObject({ type: 'string', nullable: true });
@@ -473,7 +487,7 @@ describe('pipeline responses, declared once (S1-02b)', () => {
   it('adds the tenant 404/503 (with Retry-After) to any tenant-bound operation automatically', async () => {
     const doc = await createOpenApiDocument([pipelineModule()]);
     const get = responses(doc, '/test-pipeline', 'get');
-    expect(Object.keys(get).sort()).toEqual(['200', '404', '503']);
+    expect(Object.keys(get).sort()).toEqual(['200', '401', '404', '503']); // 401: AuthGuard
     expect(get[404]).toEqual({ description: TENANT_RESPONSES[404]!.description, content: PROBLEM });
     expect(get[404]?.description).toContain('TENANT_NOT_FOUND');
     expect(get[503]?.headers?.['Retry-After']?.schema).toEqual({ type: 'integer', minimum: 1 });
@@ -501,7 +515,7 @@ describe('pipeline responses, declared once (S1-02b)', () => {
     }
     expect(responses(doc, '/test-pipeline', 'get')[403]).toBeUndefined();
     const exempt = responses(doc, '/test-pipeline/exempt', 'post');
-    expect(Object.keys(exempt).sort()).toEqual(['200', '404', '503']);
+    expect(Object.keys(exempt).sort()).toEqual(['200', '401', '404', '503']);
   });
 
   it("merges into an endpoint's own 404/503: its description first, its headers kept", async () => {
@@ -528,6 +542,38 @@ describe('pipeline responses, declared once (S1-02b)', () => {
     );
     expect(test[403]?.description).toBe(SAME_ORIGIN_RESPONSES[403]!.description);
     expect(test[415]?.description).toBe(SAME_ORIGIN_RESPONSES[415]!.description);
+  });
+
+  it('adds the bearer requirement and the 401 to authenticated operations only (S1-07i)', async () => {
+    const doc = await createOpenApiDocument([pipelineModule()]);
+    expect(doc.components?.securitySchemes?.[BEARER_SCHEME]).toEqual({
+      type: 'http',
+      scheme: 'bearer',
+      bearerFormat: 'JWT',
+    });
+    const op = (path: string, method: 'get' | 'post') => doc.paths[path]?.[method];
+    for (const [path, method] of [
+      ['/test-pipeline', 'get'],
+      ['/auth/logout', 'post'],
+    ] as const) {
+      expect(op(path, method)?.security).toEqual([{ [BEARER_SCHEME]: [] }]);
+      const unauthorized = responses(doc, path, method)[401];
+      expect(unauthorized?.description).toContain(AUTH_RESPONSES[401]!.description);
+      expect(unauthorized?.content).toEqual(PROBLEM);
+    }
+    for (const [path, method] of [
+      ['/healthz', 'get'],
+      ['/auth/login', 'post'],
+      ['/auth/refresh', 'post'],
+      ['/dev/push/test', 'post'],
+    ] as const) {
+      expect(op(path, method)?.security).toBeUndefined();
+      expect(op(path, method)).toHaveProperty(['x-route-access'], 'public');
+    }
+    // login's own 401 is the credentials one, not AuthGuard's.
+    expect(responses(doc, '/auth/login', 'post')[401]?.description).toMatch(
+      /^Wrong credentials, whatever the reason \(AUTH_INVALID_CREDENTIALS\)\.$/,
+    );
   });
 
   it("leaves the probes' contracts unchanged (no tenant or same-origin answers)", async () => {

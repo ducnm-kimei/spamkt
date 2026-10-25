@@ -14,9 +14,13 @@ import {
 import { loadApiConfig, redisOptions } from '../../src/platform/config/config.module.js';
 
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
+/** The production client options, but a test-only 10 s command bound: 500 concurrent scripts on a
+ * loaded machine may queue past the 250 ms production bound (a LoginLimiterError, not a race). The
+ * production options themselves are kept where they are the subject (connecting, unreachable). */
+const TEST_REDIS_OPTIONS = { ...AUTH_REDIS_OPTIONS, commandTimeout: 10_000 };
 const redis = new Redis({
   ...redisOptions(config.redis),
-  ...AUTH_REDIS_OPTIONS,
+  ...TEST_REDIS_OPTIONS,
   lazyConnect: true,
 });
 const IP = '203.0.113.9';
