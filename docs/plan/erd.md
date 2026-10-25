@@ -27,6 +27,7 @@ erDiagram
   users ||--o{ user_branch_roles : "được gán"
   roles ||--o{ user_branch_roles : "gán"
   branches |o--o{ user_branch_roles : "tại cơ sở (null = toàn chuỗi)"
+  tenants ||--o| rbac_revisions : "revision RBAC"
   %% Nền tảng (toàn hệ thống)
   platform_admins ||--o{ platform_sessions : "đăng nhập"
   platform_sessions ||--o{ platform_refresh_tokens : "xoay vòng"
@@ -52,6 +53,7 @@ erDiagram
 | `roles` | tenant (RLS, S1-05b, migration 0015) | SELECT, INSERT, DELETE; UPDATE chỉ `name`, `version`, `updated_at` | **không** | trigger bảo vệ role `owner` |
 | `role_permissions` | tenant (RLS, S1-05b, migration 0015) | SELECT, INSERT, DELETE; UPDATE chỉ `scope`, `updated_at` | **không** | trigger: grant của `owner` bất biến, `channel.connect` chỉ trên `owner` |
 | `user_branch_roles` | tenant (RLS, S1-05c, migration 0016) | SELECT, INSERT, DELETE; UPDATE chỉ `role_id`, `updated_at` (chuyển cơ sở = xóa + thêm) | **không** | trigger: role `owner` chỉ gán toàn chuỗi |
+| `rbac_revisions` | tenant (RLS, S1-08c, migration 0021) | SELECT; INSERT chỉ `tenant_id`; UPDATE chỉ `revision`, `updated_at` (cho upsert của trigger, chạy bằng quyền người gọi); không DELETE | **không** | trigger: `revision` chỉ tăng; chặn TRUNCATE |
 | `user_sessions` | tenant (RLS, S1-06a, migration 0017) | SELECT, INSERT, DELETE; UPDATE chỉ `last_seen_at`, `idle_expires_at`, `last_ip`, `revoked_at`, `revoke_reason`, `updated_at` | **không** | trigger: thu hồi là vĩnh viễn; chỉ xóa được phiên đã thu hồi hoặc quá hạn tuyệt đối |
 | `refresh_tokens` | tenant (RLS, S1-06a, migration 0017) | SELECT, INSERT, DELETE; UPDATE chỉ `used_at`, `updated_at` | **không** | trigger: `used_at` đặt rồi giữ nguyên; chỉ xóa được token hết hạn hoặc của phiên đã thu hồi/quá hạn |
 | `user_credential_tokens` | tenant (RLS, S1-06b, migration 0018) | SELECT, DELETE; INSERT mọi cột trừ `consumed_at`, `created_at`, `updated_at`; UPDATE chỉ `consumed_at`, `updated_at` | **không** (ghi khi tạo tenant chỉ qua `provision_tenant`) | trigger: `consumed_at` giữ giá trị đầu; chỉ xóa được dòng đã dùng hoặc hết hạn; chặn TRUNCATE |
@@ -182,6 +184,10 @@ CHECK thêm (S1-05b): `name` không rỗng; role hệ thống không có `create
 
 Có `created_at`, `updated_at`; index `(tenant_id, role_id)`, `(tenant_id, branch_id)`, `(tenant_id, created_by)` cho mỗi FK. Cơ sở đang được gán cũng không xóa được (FK không cascade). `UNIQUE NULLS NOT DISTINCT (tenant_id, user_id, branch_id)`: một role mỗi cơ sở, tối đa một role toàn chuỗi. Role `owner` chỉ gán với `branch_id IS NULL` (trigger INSERT/UPDATE OF `role_id`, `branch_id`, migration 0016, hàm SECURITY INVOKER, lỗi 42501; áp cả cho chủ bảng). Luôn còn ít nhất một gán `owner` toàn chuỗi: constraint trigger `last_owner` (DEFERRABLE INITIALLY DEFERRED, kiểm lúc COMMIT nên bàn giao trong một transaction theo thứ tự nào cũng được) khóa hàng `tenants` (`FOR NO KEY UPDATE`) rồi từ chối (42501, `LAST_OWNER`) khi xóa/đổi role gán owner cuối cùng; hai transaction đồng thời gỡ hai owner cuối thì chỉ một thành công. TRUNCATE bị chặn. "Chủ sở hữu còn lại phải `active`" (khóa user) vẫn là quy tắc service (S1-09/S1-13) sau khi khóa hàng `tenants` (`SELECT … FOR UPDATE`).
 
+
+### `rbac_revisions`
+
+`tenant_id` (PK; FK `(tenant_id, tenant_id)` → `tenants`), `revision bigint not null default 1 CHECK (revision > 0)`, `created_at`, `updated_at`. Một dòng mỗi tenant: nguồn chuẩn về độ mới của quyền hiệu lực đã cache (`perm:<tenant>:<user>`, S1-08f; `permissions.md` §4.4). Chưa có dòng = revision 0: không cần backfill tenant cũ, thay đổi đầu tiên tạo dòng với 1. Trigger `rbac_revision_bump()` (migration 0021, AFTER ROW, SECURITY INVOKER, `search_path` cố định) tăng revision **trong cùng transaction** với mọi thay đổi có thể đổi quyền của ai đó: mọi INSERT/UPDATE/DELETE trên `roles`, `role_permissions`, `user_branch_roles` (kể cả dòng bị cascade), đổi `users.status`, và INSERT/DELETE hoặc đổi `status` của `branches` (gán toàn chuỗi phạm vi `branch` là ảnh chụp các cơ sở active; quyết định trên #232). Rollback thì revision cũng lùi theo; đổi tên cơ sở hay ghi `last_login_at` không tăng. Trigger khóa hàng `tenants` (`FOR NO KEY UPDATE`) trước rồi mới upsert dòng revision, cùng thứ tự với `last_owner` và service S1-13 nên không deadlock; các thay đổi đồng thời của một tenant tuần tự hóa trên dòng này, không mất lượt tăng. `revision_forward`: chỉ tăng (23514), áp cả chủ bảng; TRUNCATE bị chặn.
 ## 5. Nền tảng (toàn hệ thống, không `tenant_id`, chỉ `spa_platform`)
 
 Đã có trong code (S1-15a, migration 0020). Bốn bảng nằm trong `GLOBAL_TABLES` (`db-safety-contract.ts`) có lý do; chỉ `spa_platform` có quyền (mục 2); `spa_app`, `spa_relay`, PUBLIC không có gì.
