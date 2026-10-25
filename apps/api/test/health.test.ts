@@ -209,10 +209,12 @@ const apiDir = fileURLToPath(new URL('..', import.meta.url));
 const ENTRY_FLAGS = ['--conditions=@spamkt/source', '--import', '@swc-node/register/esm-register'];
 // Deadline assertions under machine load (#211). This process runs the code under test, so when
 // the machine is loaded it gets less CPU and every timer fires late, the deadline timer of the code
-// under test included, by about the same amount. `timed` measures that lateness with a 10 ms probe
-// timer (monitorEventLoopDelay records each full interval; the lateness is what exceeds it) and an
-// upper bound allows it on top of its margin: a deadline that is ignored, or waited for where the
-// code must not wait, still fails, since the lag shifts both the expected and the wrong timing.
+// under test included. A timer is late by about the longest single stall of the event loop, so
+// `timed` reports `lag`: the largest overshoot one 10 ms probe tick saw (monitorEventLoopDelay
+// records each full interval; its max minus the resolution), and an upper bound adds at most ONE
+// such lag to its margin. It is not a sum of every tick's overshoot (which grows with the elapsed
+// time and would let a wrong implementation pass): a deadline that is ignored, or waited for where
+// the code must not wait, still misses by its whole margin.
 const LAG_PROBE_MS = 10;
 async function timed<T>(
   run: () => Promise<T>,
@@ -220,22 +222,24 @@ async function timed<T>(
   const histogram = monitorEventLoopDelay({ resolution: LAG_PROBE_MS });
   histogram.enable();
   const started = performance.now();
+  let value: T;
   try {
-    const value = await run();
-    const elapsed = performance.now() - started;
-    histogram.disable();
-    const late = histogram.count * (histogram.mean / 1e6 - LAG_PROBE_MS);
-    return { value, elapsed, lag: Number.isFinite(late) ? Math.max(0, late) : 0 };
+    value = await run();
   } finally {
     histogram.disable();
   }
+  const elapsed = performance.now() - started;
+  const stall = histogram.max / 1e6 - LAG_PROBE_MS;
+  return { value, elapsed, lag: Number.isFinite(stall) ? Math.max(0, stall) : 0 };
 }
 
 // src/main.ts children compile the app with SWC at startup: a second idle, tens of seconds under
 // machine load (#211). Their tests wait for the startup line or the child's exit (events, no fixed
 // wait), bounded by ENTRY_TEST_MS only; what they assert (prompt exit, flushed lines) is unchanged.
 const ENTRY_TEST_MS = 90_000;
-/** Resolves once the child's output contains `marker`; rejects (with the output) if it exits first. */
+/** Resolves once the child's output contains `marker`. Rejects if the child cannot start
+ * ('error') or ends first: on 'close', once its stdio is drained, so the error carries all of
+ * its output. */
 function untilOutput(
   child: ReturnType<typeof spawn>,
   output: () => string,
@@ -245,21 +249,28 @@ function untilOutput(
     const done = () => {
       child.stdout?.off('data', check);
       child.stderr?.off('data', check);
-      child.off('exit', exited);
+      child.off('close', closed);
+      child.off('error', failed);
     };
     function check() {
       if (!output().includes(marker)) return;
       done();
       resolve();
     }
-    function exited() {
+    function closed() {
+      check(); // the last chunks may hold the marker
       done();
       reject(new Error(`exited before ${marker}: ${output().slice(-2_000)}`));
+    }
+    function failed(error: Error) {
+      done();
+      reject(new Error(`could not start: ${error.message}`));
     }
     // Registered after the caller's own data listeners, so output() already has the chunk.
     child.stdout?.on('data', check);
     child.stderr?.on('data', check);
-    child.once('exit', exited);
+    child.once('close', closed);
+    child.once('error', failed);
     check();
   });
 }
@@ -1575,7 +1586,8 @@ describe('readiness', () => {
       await pool.release();
       await afterCache();
       expect((await get('/readyz')).status).toBe(200);
-    });
+      // Explicit: two deadline-long waits plus app start and pool turnover, generous under load.
+    }, 30_000);
 
     it('returns 503 when Redis is unreachable', async () => {
       const port = await closedPort();
@@ -1832,6 +1844,11 @@ describe('readiness', () => {
       // loaded machine reaches before pg_stat_activity answers (#211).
       const abort = new AbortController();
       const pending = ping(READINESS_TIMEOUT_MS * 10, abort.signal);
+      pending.catch(() => undefined); // its rejection is asserted below, or after a failed step
+      cleanups.push(async () => {
+        abort.abort(); // a failed assertion below must not leave it holding a connection
+        await pending.catch(() => undefined);
+      });
       await expect.poll(() => queries.calls.length, { timeout: 5_000 }).toBe(1);
       expect(pool.counts()).toEqual({ total: 0, idle: 0, waiting: 0 }); // the pool is untouched
       expect(await pingSessions()).toEqual([
@@ -1841,11 +1858,15 @@ describe('readiness', () => {
       await expect(pending).rejects.toThrow();
       await expect.poll(pingSessions, { timeout: 5_000 }).toEqual([]); // and its connection is gone
       // A query that never answers still ends at the deadline, and its connection with it.
+      // It sent its query (a second PING_SQL) and failed at the deadline, not earlier.
       const { elapsed, lag } = await timed(() => expect(ping(500)).rejects.toThrow());
+      expect(queries.calls.filter((c) => c.text === PING_SQL)).toHaveLength(2);
+      expect(elapsed).toBeGreaterThanOrEqual(500 - 20);
       expect(elapsed).toBeLessThan(500 + 200 + lag);
       await expect.poll(pingSessions, { timeout: 5_000 }).toEqual([]);
       expect(pool.counts()?.waiting).toBe(0);
-    });
+      // Explicit: above its four 5 s polls plus the 500 ms deadline.
+    }, 30_000);
 
     it('ends a connect to a silent server at the deadline and closes the socket', async () => {
       const silent = await tcpServer();
