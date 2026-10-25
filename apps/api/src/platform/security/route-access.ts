@@ -14,24 +14,30 @@
 // @RequirePermission (an authenticated route that also needs a permission). This metadata grants
 // nothing else: no same-origin exemption (@SameOriginExempt) and no tenant-free routing
 // (TenantMiddleware decides that from the path).
-import { type ExecutionContext, SetMetadata } from '@nestjs/common';
+import { applyDecorators, type ExecutionContext, SetMetadata } from '@nestjs/common';
 import type { Reflector } from '@nestjs/core';
+import { ApiExtension } from '@nestjs/swagger';
 
 export const ROUTE_ACCESS = 'spamkt:route-access';
 
 export const ROUTE_ACCESS_MODES = ['public', 'authenticated', 'platform'] as const;
 export type RouteAccess = (typeof ROUTE_ACCESS_MODES)[number];
 
+/** OpenAPI extension carrying the mode of an explicitly marked operation; absent = authenticated
+ * (document.ts then adds the bearer requirement and the 401). */
+export const ROUTE_ACCESS_EXTENSION = 'x-route-access';
+
+const mark = (mode: RouteAccess): MethodDecorator & ClassDecorator =>
+  applyDecorators(SetMetadata(ROUTE_ACCESS, mode), ApiExtension(ROUTE_ACCESS_EXTENSION, mode));
+
 /** No access token needed: the route serves anonymous callers (it must protect itself). */
-export const Public = (): MethodDecorator & ClassDecorator => SetMetadata(ROUTE_ACCESS, 'public');
+export const Public = (): MethodDecorator & ClassDecorator => mark('public');
 
 /** A valid tenant access token is needed and nothing more (the default, written for clarity). */
-export const Authenticated = (): MethodDecorator & ClassDecorator =>
-  SetMetadata(ROUTE_ACCESS, 'authenticated');
+export const Authenticated = (): MethodDecorator & ClassDecorator => mark('authenticated');
 
 /** A Super Admin route: authenticated by the platform guard (S1-15), never by a tenant token. */
-export const Platform = (): MethodDecorator & ClassDecorator =>
-  SetMetadata(ROUTE_ACCESS, 'platform');
+export const Platform = (): MethodDecorator & ClassDecorator => mark('platform');
 
 /** The effective mode of a route: its own metadata, else its controller's (inherited too), else
  * 'authenticated'. Throws TypeError on a value that is not a mode. */
