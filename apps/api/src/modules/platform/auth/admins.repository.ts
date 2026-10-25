@@ -113,6 +113,8 @@ export const markAdminLoggedIn = (tx: Tx, adminId: string) =>
   updateAdmin(tx, adminId, { ...RESET_LOCKOUT_STATE, lastLoginAt: sql`now()` });
 
 export interface NewAdmin {
+  /** Chosen before the insert (UUID v7): the TOTP envelope is bound to it (S1-15g). */
+  readonly id: string;
   /** Normalised (normalizeEmail). */
   readonly email: string;
   readonly fullName: string;
@@ -130,7 +132,7 @@ export async function insertAdmin(tx: Tx, admin: NewAdmin): Promise<string | und
   const [row] = await tx
     .insert(platformAdmins)
     .values({
-      id: uuidv7(),
+      id: admin.id,
       email: admin.email,
       fullName: admin.fullName,
       passwordHash: admin.passwordHash,
