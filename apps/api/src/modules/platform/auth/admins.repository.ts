@@ -14,7 +14,6 @@
 // platform_admins -> platform_sessions -> platform_refresh_tokens. Only `active` admins log in.
 import { and, eq, sql } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
-import { v7 as uuidv7 } from 'uuid';
 import { platformAdmins } from '../../../db/schema/index.js';
 import type { Tx } from '../../../platform/db/index.js';
 import { type LockoutState, RESET_LOCKOUT_STATE } from '../../auth/credentials.repository.js';

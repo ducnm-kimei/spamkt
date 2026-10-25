@@ -34,8 +34,10 @@ const STEP = 59_000_000;
 
 const enroll = async () => {
   const email = normalizeEmail(`  Admin-${uuidv7()}@Example.VN `)!;
+  const chosen = uuidv7(); // chosen before the insert: the TOTP envelope is bound to it
   const id = await withPlatform((tx) =>
     insertAdmin(tx, {
+      id: chosen,
       email,
       fullName: 'Quản trị nền tảng',
       passwordHash: HASH,
@@ -43,6 +45,7 @@ const enroll = async () => {
       confirmedStep: STEP,
     }),
   );
+  expect(id).toBe(chosen);
   return { id: id!, email };
 };
 const read = (id: string) =>
@@ -62,6 +65,7 @@ describe('enrolment and lookup', () => {
     expect(await read(id)).toMatchObject({ status: 'active', lastTotpStep: STEP, failedCount: 0 });
     const again = await withPlatform((tx) =>
       insertAdmin(tx, {
+        id: uuidv7(),
         email,
         fullName: 'Khác',
         passwordHash: OTHER_HASH,
@@ -113,6 +117,7 @@ describe('consumeTotpStep', () => {
     // The DB bound (0 <= step < 2^40) is checked before anything is sent, on every write path.
     const secret = randomBytes(52);
     const newAdmin = (confirmedStep: number) => ({
+      id: uuidv7(),
       email: `bound-${uuidv7()}@example.vn`,
       fullName: 'X',
       passwordHash: HASH,

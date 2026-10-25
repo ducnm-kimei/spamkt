@@ -104,7 +104,15 @@ describe('TotpService.verify', () => {
     }
     expect(service.verify(Buffer.alloc(20, 7), hotp(RFC_SECRET, step), now)).toBeUndefined();
     const code = hotp(RFC_SECRET, step);
-    for (const bad of ['', code.slice(1), `${code}0`, ` ${code}`, `${code}\n`, '12345a', '１２３４５６']) {
+    for (const bad of [
+      '',
+      code.slice(1),
+      `${code}0`,
+      ` ${code}`,
+      `${code}\n`,
+      '12345a',
+      '１２３４５６',
+    ]) {
       expect(service.verify(RFC_SECRET, bad, now)).toBeUndefined();
     }
     expect(service.verify(RFC_SECRET, Number(code) as unknown as string, now)).toBeUndefined();
@@ -142,7 +150,8 @@ describe('TotpService secret envelope', () => {
   it('refuses another admin, any changed byte and a changed version header', async () => {
     const service = new TotpService(providerOf(2, { 1: key(23) }));
     const envelope = await service.encryptSecret(admin, RFC_SECRET);
-    const code = async (run: () => Promise<unknown>) => ((await failureOf(run)) as { code?: string }).code;
+    const code = async (run: () => Promise<unknown>) =>
+      ((await failureOf(run)) as { code?: string }).code;
     expect(await code(() => service.decryptSecret(uuidv7(), envelope))).toBe('CRYPTO_AUTH_FAILED');
     for (const index of [4, 16, 20, envelope.length - 1]) {
       const tampered = Buffer.from(envelope);
@@ -154,11 +163,15 @@ describe('TotpService secret envelope', () => {
     expect(await code(() => service.decryptSecret(admin, relabelled))).toBe('CRYPTO_AUTH_FAILED');
     const unknown = Buffer.from(envelope);
     unknown.writeUInt32BE(9, 0);
-    expect(await code(() => service.decryptSecret(admin, unknown))).toBe('CRYPTO_MASTER_KEY_UNKNOWN');
+    expect(await code(() => service.decryptSecret(admin, unknown))).toBe(
+      'CRYPTO_MASTER_KEY_UNKNOWN',
+    );
     expect(await code(() => service.decryptSecret(admin, envelope.subarray(0, 32)))).toBe(
       'CRYPTO_ENVELOPE_MALFORMED',
     );
-    expect(await code(() => service.encryptSecret('root', RFC_SECRET))).toBe('CRYPTO_INPUT_INVALID');
+    expect(await code(() => service.encryptSecret('root', RFC_SECRET))).toBe(
+      'CRYPTO_INPUT_INVALID',
+    );
   });
 
   it('opens an envelope of a retained key after the key changed; seals with the new one', async () => {
@@ -194,7 +207,12 @@ describe('TotpService secret envelope', () => {
       return secret;
     });
     const now = Date.now();
-    const step = await service.verifyEncrypted(admin, envelope, hotp(RFC_SECRET, totpStep(now)), now);
+    const step = await service.verifyEncrypted(
+      admin,
+      envelope,
+      hotp(RFC_SECRET, totpStep(now)),
+      now,
+    );
     expect(step).toBe(totpStep(now));
     expect(handed).toHaveLength(2);
     for (const buffer of [...handed, ...decrypted]) expect(buffer.every((b) => b === 0)).toBe(true);

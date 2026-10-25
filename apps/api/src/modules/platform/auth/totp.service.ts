@@ -14,7 +14,14 @@
 // envelopes open with their retained key; new ones always use the current key.
 // Secrets, codes, keys and the enrolment URI are never logged; key and secret buffers are zeroed
 // after use, and comparisons run in constant time over every window step.
-import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHmac,
+  type DecipherGCM,
+  randomBytes,
+  timingSafeEqual,
+} from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { tenantIdSchema } from '@spamkt/shared';
 import {
@@ -147,7 +154,7 @@ export class TotpService {
     const key = await this.keys.key(keyVersion);
     const tagStart = envelope.length - TAG_BYTES;
     let secret: Buffer;
-    let decipher: ReturnType<typeof createDecipheriv>;
+    let decipher: DecipherGCM;
     try {
       decipher = createDecipheriv(
         'aes-256-gcm',
