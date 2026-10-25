@@ -59,6 +59,9 @@
 // AUTH_* (S1-07): parsed by auth.ts for APP_ROLE=api only (absent from the worker's config, never
 // required there); AUTH_JWT_SECRET_FILE is required in production, AUTH_JWT_SECRET (inline) refused
 // everywhere and scrubbed like CRYPTO_MASTER_KEY.
+// PLATFORM_JWT_SECRET_FILE, PLATFORM_TOTP_KEY_* (S1-15f, Super Admin): parsed by platform-auth.ts
+// for APP_ROLE=api only, each key distinct from every tenant key; the inline PLATFORM_JWT_SECRET and
+// PLATFORM_TOTP_KEY are refused everywhere and scrubbed like CRYPTO_MASTER_KEY.
 import { X509Certificate } from 'node:crypto';
 import { isIP } from 'node:net';
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
@@ -67,6 +70,11 @@ import { tenantIdSchema } from '@spamkt/shared';
 import { isCanonicalHostname } from '../../db/schema/index.js';
 import { type ApiAuthConfig, AUTH_JWT_SECRET_INLINE, parseAuthConfig } from './auth.js';
 import { type ApiCryptoConfig, parseCryptoConfig, readBoundedFile } from './crypto.js';
+import {
+  type ApiPlatformAuthConfig,
+  parsePlatformAuthConfig,
+  PLATFORM_INLINE_SECRETS,
+} from './platform-auth.js';
 import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
 import { z } from 'zod';
 import {
@@ -81,6 +89,7 @@ import {
 } from './database.js';
 
 export type { ApiAuthConfig } from './auth.js';
+export type { ApiPlatformAuthConfig } from './platform-auth.js';
 export type { ApiCryptoConfig } from './crypto.js';
 export type { ApiPushConfig } from './push.js';
 
@@ -153,6 +162,8 @@ export interface ApiConfig {
   readonly tenantRootDomain?: string;
   /** Tenant authentication settings (AUTH_*, auth.ts); set for APP_ROLE=api only. */
   readonly auth?: ApiAuthConfig;
+  /** Super Admin authentication settings (PLATFORM_*, platform-auth.ts); APP_ROLE=api only. */
+  readonly platformAuth?: ApiPlatformAuthConfig;
 }
 
 /** Express' named ranges ('trust proxy' accepts them by name). */
@@ -280,6 +291,7 @@ const SCRUBBED_VARIABLES = [
   'CRYPTO_MASTER_KEY',
   PUSH_PRIVATE_KEY_INLINE,
   AUTH_JWT_SECRET_INLINE,
+  ...PLATFORM_INLINE_SECRETS,
 ] as const;
 
 export interface LoadApiConfigOptions {
@@ -387,12 +399,23 @@ function parseApiConfig(env: Env): ApiConfig {
     missing.push(...authConfig.missing);
     invalid.push(...authConfig.invalid);
   }
+  const tenantAuth = authConfig.ok ? authConfig.value : undefined;
+  const platformAuthConfig = parsePlatformAuthConfig(effective, nodeEnv, role !== 'worker', {
+    masterKeys,
+    ...(tenantAuth === undefined ? {} : { jwtSecret: tenantAuth.jwtSecret }),
+    cookieSecure: tenantAuth?.refreshCookie.secure ?? true,
+  });
+  if (!platformAuthConfig.ok) {
+    missing.push(...platformAuthConfig.missing);
+    invalid.push(...platformAuthConfig.invalid);
+  }
   if (
     knownNodeEnv === undefined ||
     database === undefined ||
     !keyConfig.ok ||
     !pushConfig.ok ||
     !authConfig.ok ||
+    !platformAuthConfig.ok ||
     logLevel === undefined ||
     role === undefined ||
     !relayValid ||
@@ -405,11 +428,13 @@ function parseApiConfig(env: Env): ApiConfig {
       ...(keyConfig.ok ? {} : keyConfig.reasons),
       ...(pushConfig.ok ? {} : pushConfig.reasons),
       ...(authConfig.ok ? {} : authConfig.reasons),
+      ...(platformAuthConfig.ok ? {} : platformAuthConfig.reasons),
       ...redis.reasons,
     });
   }
   const push = pushConfig.value;
   const auth = authConfig.value;
+  const platformAuth = platformAuthConfig.value;
   return Object.freeze({
     nodeEnv,
     role,
@@ -421,6 +446,7 @@ function parseApiConfig(env: Env): ApiConfig {
     ...hosts,
     ...(push === undefined ? {} : { push }),
     ...(auth === undefined ? {} : { auth }),
+    ...(platformAuth === undefined ? {} : { platformAuth }),
     ...(trustProxy.data === undefined ? {} : { trustProxy: Object.freeze(trustProxy.data) }),
   });
 }
@@ -599,6 +625,9 @@ export class ApiConfigModule {
       tenancy: Object.freeze({ ...config.tenancy }),
       ...(config.push === undefined ? {} : { push: Object.freeze({ ...config.push }) }),
       ...(config.auth === undefined ? {} : { auth: Object.freeze({ ...config.auth }) }),
+      ...(config.platformAuth === undefined
+        ? {}
+        : { platformAuth: Object.freeze({ ...config.platformAuth }) }),
       ...(config.trustProxy === undefined
         ? {}
         : { trustProxy: Object.freeze([...config.trustProxy]) }),
