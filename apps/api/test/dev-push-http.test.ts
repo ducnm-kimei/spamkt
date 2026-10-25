@@ -7,11 +7,12 @@
 // tenant host, unknown/expired handles, and absence outside development and in single_tenant.
 import { createECDH, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { type IncomingMessage, request as httpRequest } from 'node:http';
+import type { IncomingMessage } from 'node:http';
 import { type AddressInfo, connect } from 'node:net';
 import 'reflect-metadata';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { type Reply, send as sendRaw } from './support/http.js';
 import webpush from 'web-push';
 import { createLogger } from '@spamkt/logger';
 import {
@@ -114,45 +115,18 @@ async function start(nodeEnv: NodeEnv = 'development', push: ApiPushConfig | nul
 }
 const healthz = () => fetch(`http://127.0.0.1:${port}/healthz`);
 
-interface Reply {
-  status: number;
-  headers: Record<string, string | string[] | undefined>;
-  text: string;
-}
-
-/** A raw POST to the loopback server with Host `host`: node:http lets the test choose Host,
- * Origin, Sec-Fetch-Site and Content-Type freely. */
-function post(
+/** A raw POST to the loopback server with Host `host` (support/http.ts: Host, Origin,
+ * Sec-Fetch-Site and Content-Type chosen freely). */
+const post = (
   host: string,
   path: string,
   body: unknown,
   headers: Record<string, string | undefined> = {},
-): Promise<Reply> {
-  const text = typeof body === 'string' ? body : JSON.stringify(body);
-  const all: Record<string, string> = {
-    host,
-    'content-type': 'application/json',
-    origin: `http://${host}`,
-    'sec-fetch-site': 'same-origin',
-  };
-  for (const [name, value] of Object.entries(headers)) {
-    if (value === undefined) delete all[name];
-    else all[name] = value;
-  }
-  return new Promise((resolve, reject) => {
-    const options = { host: '127.0.0.1', port, path, method: 'POST', headers: all };
-    const req = httpRequest(options, (res) => {
-      let data = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk: string) => (data += chunk));
-      res.on('end', () =>
-        resolve({ status: res.statusCode ?? 0, headers: res.headers, text: data }),
-      );
-    });
-    req.on('error', reject);
-    req.end(text);
+): Promise<Reply> =>
+  sendRaw(port, 'POST', host, path, {
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+    headers,
   });
-}
 
 const subscribe = (host: string, n: number) =>
   post(host, '/dev/push/subscribe', { subscription: sub(n) });

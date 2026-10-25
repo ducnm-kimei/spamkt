@@ -10,7 +10,8 @@
 // Answers of the request pipeline, not of a controller, are declared here once and merged into
 // every operation they apply to (withPipelineResponses): TenantMiddleware's 404/503 on every
 // operation but the probes' GET/HEAD (the routes it skips), SameOriginGuard's 403/415 on every
-// unsafe method not marked exempt. An operation's own answer with the same status keeps its
+// unsafe method not marked exempt, AuthGuard's 401 and the bearer requirement on every operation
+// not marked @Public() / @Platform() (S1-07i). An operation's own answer with the same status keeps its
 // description first and its headers win; the pipeline cause is appended to it.
 import type { DynamicModule, INestApplication, Type } from '@nestjs/common';
 import {
@@ -21,12 +22,13 @@ import {
   type ResponseObject,
   SwaggerModule,
 } from '@nestjs/swagger';
-import { API_ERROR_CODES } from '@spamkt/shared';
+import { API_ERROR_CODES, AUTH_ERROR_CODES } from '@spamkt/shared';
 import { createLogger } from '@spamkt/logger';
 import { createApp } from '../../app.module.js';
 import { DevPushModule } from '../../modules/push/dev-push.module.js';
 import { type Env, loadApiConfig } from '../config/config.module.js';
 import { PROBE_ROUTES } from '../logger/http-logging.js';
+import { ROUTE_ACCESS_EXTENSION } from '../security/route-access.js';
 import { SAFE_METHODS, SAME_ORIGIN_EXEMPT_EXTENSION } from '../security/same-origin.guard.js';
 import { TENANT_UNAVAILABLE } from '../tenant/tenant.js';
 import { problemResponse, RETRY_AFTER_HEADER, SHARED_MODELS } from './dto.js';
@@ -71,6 +73,26 @@ export const SAME_ORIGIN_RESPONSES: Readonly<Record<number, ResponseObject>> = {
   415: problemResponse(`Body not application/json (${API_ERROR_CODES.UNSUPPORTED_MEDIA_TYPE}).`),
 };
 
+/** Security scheme name of the tenant access token (Authorization: Bearer). */
+export const BEARER_SCHEME = 'bearer';
+
+/** AuthGuard's answer on an authenticated operation (the default access mode). */
+export const AUTH_RESPONSES: Readonly<Record<number, ResponseObject>> = {
+  401: problemResponse(
+    `Not authenticated: no, invalid or revoked access token, or one of another tenant ` +
+      `(${AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED}); expired (${AUTH_ERROR_CODES.AUTH_TOKEN_EXPIRED}: ` +
+      'refresh, then retry once).',
+    {
+      headers: {
+        'WWW-Authenticate': {
+          description: 'Bearer challenge (RFC 6750).',
+          schema: { type: 'string' },
+        },
+      },
+    },
+  ),
+};
+
 const PROBE_PATHS = new Set<string>(PROBE_ROUTES);
 const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'] as const;
 
@@ -103,6 +125,11 @@ export function withPipelineResponses(document: OpenAPIObject): OpenAPIObject {
       const exempt =
         (operation as unknown as Record<string, unknown>)[SAME_ORIGIN_EXEMPT_EXTENSION] === true;
       if (!safe && !exempt) addResponses(operation, SAME_ORIGIN_RESPONSES);
+      const access = (operation as unknown as Record<string, unknown>)[ROUTE_ACCESS_EXTENSION];
+      if (access === undefined || access === 'authenticated') {
+        operation.security = [{ [BEARER_SCHEME]: [] }];
+        addResponses(operation, AUTH_RESPONSES);
+      }
       if (!(PROBE_PATHS.has(path) && (method === 'get' || method === 'head'))) {
         addResponses(operation, TENANT_RESPONSES);
       }
@@ -117,6 +144,7 @@ export function documentOf(app: INestApplication): OpenAPIObject {
     .setTitle(OPENAPI_INFO.title)
     .setDescription(OPENAPI_INFO.description)
     .setVersion(OPENAPI_INFO.version)
+    .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }, BEARER_SCHEME)
     .build();
   return withPipelineResponses(
     SwaggerModule.createDocument(app, config, { extraModels: SHARED_MODELS }),

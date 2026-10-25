@@ -24,6 +24,9 @@ export const LOG = {
   /** Tenant resolution degraded (e.g. HOST_LOOKUP_BUSY, _STALE, _FAILED): rate-limited, with
    * `code` and `count` only. */
   tenantLookupDegraded: 'tenant lookup degraded',
+  /** AuthGuard could not reach the database for the session check (503s): rate-limited, with
+   * `code` and `count` only. */
+  authSessionCheckDegraded: 'session check degraded',
   nestLog: 'nest.log', // any other Nest/app Logger text: only its context is kept
   nestBootstrap: 'nest.bootstrap',
   nestStarted: 'nest.started',

@@ -12,6 +12,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { Request } from 'express';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Public } from '../../src/platform/security/route-access.js';
 import { createLogger, LOG } from '@spamkt/logger';
 import { createApp, main } from '../../src/app.module.js';
 import { type Env, loadApiConfig } from '../../src/platform/config/config.module.js';
@@ -76,6 +77,7 @@ const A = uuidv7();
 const B = uuidv7();
 
 @Controller('probe')
+@Public()
 class TenantProbeController {
   private readonly logger = new Logger('TenantProbeService');
 
