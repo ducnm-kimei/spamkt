@@ -294,6 +294,12 @@ describe('migrations 0000-0003: tenant tables', () => {
           'status',
           'updated_at',
         ].map((c) => ({ col: `users.${c}`, privileges: 'UPDATE' })),
+        // The bump triggers' upsert of the RBAC revision (S1-08c, 0021), run as the caller.
+        ...insert('rbac_revisions', ['tenant_id']),
+        ...['revision', 'updated_at'].map((c) => ({
+          col: `rbac_revisions.${c}`,
+          privileges: 'UPDATE',
+        })),
         // The role of an assignment (S1-05c, 0016): never the user, branch or creator.
         ...['role_id', 'updated_at'].map((c) => ({
           col: `user_branch_roles.${c}`,

@@ -114,11 +114,14 @@ BEGIN
 	  INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
 	 WHERE t.tgrelid IN ('public.roles'::regclass, 'public.role_permissions'::regclass) AND NOT t.tgisinternal;
 	-- tgtype: ROW (1) | BEFORE (2) | INSERT (4) | DELETE (8) | UPDATE (16) | TRUNCATE (32).
+	-- rbac_revision (0021, S1-08c): the RBAC revision bump, asserted in rbac-revision.test.sql.
 	IF got IS DISTINCT FROM
 		'role_permissions:no_truncate:34:O:role_tables_refuse_truncate():false:search_path=pg_catalog:spa_migrator;'
 		'role_permissions:protect_owner:31:O:role_permissions_protect_owner():false:search_path=pg_catalog:spa_migrator;'
+		'role_permissions:rbac_revision:29:O:rbac_revision_bump():false:search_path=pg_catalog:spa_migrator;'
 		'roles:no_truncate:34:O:role_tables_refuse_truncate():false:search_path=pg_catalog:spa_migrator;'
-		'roles:protect_owner:27:O:roles_protect_owner():false:search_path=pg_catalog:spa_migrator' THEN
+		'roles:protect_owner:27:O:roles_protect_owner():false:search_path=pg_catalog:spa_migrator;'
+		'roles:rbac_revision:29:O:rbac_revision_bump():false:search_path=pg_catalog:spa_migrator' THEN
 		RAISE EXCEPTION 'roles / role_permissions: triggers are %', got;
 	END IF;
 

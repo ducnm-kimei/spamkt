@@ -116,6 +116,13 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT', 'DELETE'],
       columns: { UPDATE: ['role_id', 'updated_at'] },
     },
+    // Durable RBAC revision (S1-08c, migration 0021): read it; the SECURITY INVOKER bump triggers
+    // upsert it as the caller (INSERT tenant_id, UPDATE revision and updated_at; forward only,
+    // trigger). No DELETE, no created_at.
+    'public.rbac_revisions': {
+      table: ['SELECT'],
+      columns: { INSERT: ['tenant_id'], UPDATE: ['revision', 'updated_at'] },
+    },
     // Login sessions (S1-06a, migration 0017): activity, idle expiry and revocation only (final
     // once set, trigger); never the user, the absolute expiry, the device label or the OTP marker.
     // DELETE takes the session's refresh tokens with it (cascade).
