@@ -190,6 +190,12 @@ audit-partitions-check: ## Alert check only on the running DB: exit 3 if fewer t
 outbox-replay: ## Re-dispatch dead-lettered outbox events as spa_relay (IDS="[--forget] <event uuid> ..."; rows of the last day)
 	$(COMPOSE) run --rm --build worker npm run -s outbox:replay -- $(IDS)
 
+# Super Admin accounts (S1-15h, US-ADM-01: no registration API): in the api container, with its own
+# settings (spa_platform, PLATFORM_* keys; never migrator credentials) and an interactive terminal
+# for the hidden password and the one-time TOTP enrolment.
+platform-admin: ## Create / reset a Super Admin (ARGS="create --email E --name 'N'" | "reset-password --email E" | "reset-totp --email E")
+	$(COMPOSE) run --rm $(TOOLS_BUILD) api npm run -s platform:admin -- $(ARGS)
+
 # DEV ONLY (S0-09c): Spa Demo + 2 branches + demo.spa.localhost on the dev database, rerun-safe.
 # Refused here unless SEED_ALLOW=dev is given on the invocation. Run make migrate first. Two steps:
 #   1. the `seed` service as spa_app (refuses unless NODE_ENV=development, DB_NAME=spamkt and the
