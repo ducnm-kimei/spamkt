@@ -99,8 +99,11 @@ const thresholdsSchema = z.object({
   AUTH_LOCKOUT_MAX_SECONDS: count(604_800).default(86400),
 });
 
-const NOT_RANDOM =
+/** Fixed reasons, shared with the platform settings (platform-auth.ts). */
+export const NOT_RANDOM: LogConfigReason =
   'not base64 of at least 32 random bytes: generate it with openssl rand -base64 48';
+export const UNREADABLE_FILE: LogConfigReason =
+  'unreadable: missing, not a regular file or too large';
 /** Printable ASCII: 32 random bytes all in this range happen with probability (95/256)^32 < 1e-13. */
 const isPrintableAscii = (bytes: Uint8Array) => bytes.every((b) => b >= 0x20 && b <= 0x7e);
 
@@ -182,8 +185,7 @@ export function parseAuthConfig(
         reasons[AUTH_JWT_SECRET_FILE] = 'must differ from the encryption master keys';
       } else secret = decoded;
     } else {
-      reasons[AUTH_JWT_SECRET_FILE] =
-        text === undefined ? 'unreadable: missing, not a regular file or too large' : NOT_RANDOM;
+      reasons[AUTH_JWT_SECRET_FILE] = text === undefined ? UNREADABLE_FILE : NOT_RANDOM;
     }
     if (secret === undefined) invalid.push(AUTH_JWT_SECRET_FILE);
   } else if (nodeEnv === 'production') {

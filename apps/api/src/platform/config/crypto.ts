@@ -85,6 +85,17 @@ const MAX_KEYRING_FILE_BYTES = 8192;
  */
 export const DEV_MASTER_KEY = 'REVWLU9OTFktc3BhbWt0LW1hc3Rlci1rZXktMDAwMDA=';
 
+/**
+ * DEV ONLY, publicly known: base64 of the ASCII text "DEV-ONLY-spamkt-platform-totp-00", the
+ * development fallback of the platform TOTP key (platform-auth.ts, S1-15f). Refused in production.
+ */
+export const DEV_PLATFORM_TOTP_KEY = 'REVWLU9OTFktc3BhbWt0LXBsYXRmb3JtLXRvdHAtMDA=';
+
+/** Every publicly known dev key: production refuses each one for every key setting and keyring. */
+const PUBLIC_DEV_KEYS: ReadonlySet<string> = new Set([DEV_MASTER_KEY, DEV_PLATFORM_TOTP_KEY]);
+/** Whether `text` (surrounding whitespace ignored) is one of the public dev keys. */
+export const isPublicDevKey = (text: string): boolean => PUBLIC_DEV_KEYS.has(text.trim());
+
 const KEY = 'CRYPTO_MASTER_KEY';
 const KEY_FILE = 'CRYPTO_MASTER_KEY_FILE';
 const VERSION = 'CRYPTO_MASTER_KEY_VERSION';
@@ -104,7 +115,8 @@ const keyringSchema = z
     return size >= 1 && size <= MAX_KEYRING_ENTRIES;
   });
 
-const versionSchema = z
+/** A key version as written by people (1..int4 max); also the platform TOTP key's (S1-15f). */
+export const versionSchema = z
   .string()
   .trim()
   .regex(VERSION_PATTERN)
@@ -112,7 +124,7 @@ const versionSchema = z
   .pipe(z.number().int().min(1).max(MAX_MASTER_KEY_VERSION));
 
 /** A copy in its own 32-byte allocation (Buffer.alloc never uses the shared pool). */
-function copyKey(source: Uint8Array): Buffer {
+export function copyKey(source: Uint8Array): Buffer {
   const copy = Buffer.alloc(MASTER_KEY_BYTES);
   copy.set(source);
   return copy;
@@ -155,11 +167,12 @@ export function readSecretFile(path: string, maxBytes = MAX_KEY_FILE_BYTES): str
   return read.ok ? read.text : undefined;
 }
 
-/** Decodes the canonical text (surrounding whitespace ignored) to the key, decoding only once. */
-function decodeKey(raw: string, production: boolean): Buffer | undefined {
+/** Decodes the canonical text (surrounding whitespace ignored) to the key, decoding only once.
+ * Production refuses every public dev key. Also the platform TOTP key's (S1-15f). */
+export function decodeKey(raw: string, production: boolean): Buffer | undefined {
   const text = raw.trim();
   if (!KEY_PATTERN.test(text)) return undefined;
-  if (production && text === DEV_MASTER_KEY) return undefined;
+  if (production && PUBLIC_DEV_KEYS.has(text)) return undefined;
   // Decoded straight into an unpooled 32-byte Buffer (Buffer.from(text, 'base64') would be pooled).
   const key = Buffer.alloc(MASTER_KEY_BYTES);
   const length = key.write(text, 'base64');
@@ -189,9 +202,10 @@ function hasDuplicateName(text: string): boolean {
 
 /**
  * Reads the keyring file: every entry must be an older version than `current` with a valid key.
- * Undefined on any failure, after zeroing the keys already decoded (all or nothing).
+ * Undefined on any failure, after zeroing the keys already decoded (all or nothing). Also the
+ * platform TOTP keyring's (S1-15f).
  */
-function readKeyring(
+export function readKeyring(
   path: string,
   current: number,
   production: boolean,

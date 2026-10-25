@@ -63,6 +63,11 @@ export const LOG_CONFIG_REASONS = [
   'must be a whole number from 1 to its documented maximum',
   'false is allowed only with NODE_ENV=development',
   'must not be lower than AUTH_LOCKOUT_BASE_SECONDS',
+  'only PLATFORM_JWT_SECRET_FILE is accepted',
+  'only PLATFORM_TOTP_KEY_FILE is accepted',
+  'must differ from every other authentication and encryption key',
+  'not canonical base64 of exactly 32 bytes: generate it with openssl rand -base64 32',
+  'a public development key is refused in production',
 ] as const;
 export type LogConfigReason = (typeof LOG_CONFIG_REASONS)[number];
 const CONFIG_REASONS = new Set<unknown>(LOG_CONFIG_REASONS);
