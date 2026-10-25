@@ -31,9 +31,9 @@ const user = (...assignments: [string | null, RoleGrants][]): EffectivePermissio
   effectivePermissionsOf({
     userStatus: 'active',
     activeBranchIds: [A, B, C],
-    assignments: assignments.map(([branch, role]) => ({
+    assignments: assignments.map(([branch, role], i) => ({
       branch: branch === null ? null : { id: branch, status: 'active' },
-      role,
+      role: { id: `role-${i}`, ...role },
     })),
   });
 
@@ -51,7 +51,9 @@ const localAll = user([
 ]);
 const sale = system('sale');
 const ok: EscalationVerdict = { ok: true };
-const refused = (reason: Extract<EscalationVerdict, { ok: false }>['reason']): EscalationVerdict => ({
+const refused = (
+  reason: Extract<EscalationVerdict, { ok: false }>['reason'],
+): EscalationVerdict => ({
   ok: false,
   reason,
 });
@@ -161,7 +163,10 @@ describe('canGrantRole: creating or changing a custom role', () => {
     locations: (string | null)[];
   };
   const create: Input = { current: null, locations: [] };
-  const change = (...locations: (string | null)[]): Input => ({ current: { systemKey: null }, locations });
+  const change = (...locations: (string | null)[]): Input => ({
+    current: { systemKey: null },
+    locations,
+  });
   it.each<[string, EffectivePermissions, Input, readonly Grant[], EscalationVerdict]>([
     ['owner creates any non-owner-only role', owner, create, [['customer.export', 'all']], ok],
     ['manager creates a branch role', managerA, create, [['chat.view', 'branch']], ok],
