@@ -21,6 +21,7 @@ import {
   PLATFORM_REFRESH_COOKIE_NAME,
   PLATFORM_REFRESH_COOKIE_PATH,
 } from '../../src/platform/config/platform-auth.js';
+import { DEV_MASTER_KEY } from '../../src/platform/config/crypto.js';
 import { keyCheckValue, KeyProvider } from '../../src/platform/crypto/key-provider.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'spamkt-platform-auth-'));
@@ -212,16 +213,55 @@ describe('platform auth settings', () => {
     }
   });
 
-  it('production refuses the public dev TOTP key, in the key file and in the keyring', () => {
-    expect(
-      configError({ ...platform, PLATFORM_TOTP_KEY_FILE: file(DEV_PLATFORM_TOTP_KEY) }).invalid,
-    ).toEqual(['PLATFORM_TOTP_KEY_FILE']);
-    expect(
-      configError({
-        ...platform,
-        PLATFORM_TOTP_KEYRING_FILE: file(JSON.stringify({ 1: DEV_PLATFORM_TOTP_KEY })),
-      }).invalid,
-    ).toEqual(['PLATFORM_TOTP_KEYRING_FILE']);
+  // Every public dev key is refused in production for every key setting, whichever it is for.
+  it.each([
+    ['the dev TOTP key', DEV_PLATFORM_TOTP_KEY],
+    ['the dev master key', DEV_MASTER_KEY],
+  ])('production refuses %s as the TOTP key and in the TOTP keyring', (_, devKey) => {
+    const keyError = configError({ ...platform, PLATFORM_TOTP_KEY_FILE: file(devKey) });
+    expect(keyError.invalid).toEqual(['PLATFORM_TOTP_KEY_FILE']);
+    expect(keyError.reasons).toMatchObject({
+      PLATFORM_TOTP_KEY_FILE: 'a public development key is refused in production',
+    });
+    const keyring = { PLATFORM_TOTP_KEYRING_FILE: file(JSON.stringify({ 1: devKey })) };
+    expect(configError({ ...platform, ...keyring }).invalid).toEqual([
+      'PLATFORM_TOTP_KEYRING_FILE',
+    ]);
+  });
+
+  it.each([
+    ['the dev TOTP key', DEV_PLATFORM_TOTP_KEY],
+    ['the dev master key', DEV_MASTER_KEY],
+  ])('production refuses %s as the master key and in the master keyring', (_, devKey) => {
+    expect(configError({ ...platform, CRYPTO_MASTER_KEY_FILE: file(devKey) }).invalid).toEqual([
+      'CRYPTO_MASTER_KEY_FILE',
+    ]);
+    const keyring = { CRYPTO_MASTER_KEYRING_FILE: file(JSON.stringify({ 1: devKey })) };
+    expect(configError({ ...platform, ...keyring }).invalid).toEqual([
+      'CRYPTO_MASTER_KEYRING_FILE',
+    ]);
+  });
+
+  it('reports only the missing version, not the keyring that depends on it', () => {
+    const error = configError({
+      ...platform,
+      PLATFORM_TOTP_KEY_VERSION: undefined,
+      PLATFORM_TOTP_KEYRING_FILE: file(JSON.stringify({ 1: OLD_TOTP })),
+    });
+    expect(error.missing).toEqual(['PLATFORM_TOTP_KEY_VERSION']);
+    expect(error.invalid).toEqual([]);
+  });
+
+  it('gives the TOTP key file a reason: unreadable or not a 32-byte key', () => {
+    const unreadable = configError({ ...platform, PLATFORM_TOTP_KEY_FILE: join(dir, 'absent') });
+    expect(unreadable.reasons).toMatchObject({
+      PLATFORM_TOTP_KEY_FILE: 'unreadable: missing, not a regular file or too large',
+    });
+    const malformed = configError({ ...platform, PLATFORM_TOTP_KEY_FILE: file(b64(31, 5)) });
+    expect(malformed.reasons).toMatchObject({
+      PLATFORM_TOTP_KEY_FILE:
+        'not canonical base64 of exactly 32 bytes: generate it with openssl rand -base64 32',
+    });
   });
 
   it.each([
@@ -275,7 +315,7 @@ describe('ConfigPlatformKeyProvider', () => {
     expect(fingerprint).toMatch(/^[0-9a-f]{16}$/);
     expect(fingerprint).not.toBe(keyCheckValue(bytes(32, 17)));
     expect(fingerprint).toBe(keyCheckValue(bytes(32, 17), 'spamkt-platform-totp-kcv'));
-    const shown = `${JSON.stringify(provider)} ${inspect(provider)}`;
+    const shown = `${JSON.stringify(provider)} ${inspect(provider, { showHidden: true })}`;
     expect(JSON.parse(JSON.stringify(provider))).toEqual({
       provider: 'platform-config',
       version: 3,
