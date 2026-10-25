@@ -13,6 +13,7 @@
 // clearExpiredLock, isLocked) fed the DATABASE clock (`now`). Lock order, shared by every writer:
 // platform_admins -> platform_sessions -> platform_refresh_tokens. Only `active` admins log in.
 import { and, eq, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import { platformAdmins } from '../../../db/schema/index.js';
 import type { Tx } from '../../../platform/db/index.js';
@@ -111,8 +112,12 @@ export const saveAdminLockoutState = (tx: Tx, adminId: string, state: LockoutSta
 export const markAdminLoggedIn = (tx: Tx, adminId: string) =>
   updateAdmin(tx, adminId, { ...RESET_LOCKOUT_STATE, lastLoginAt: sql`now()` });
 
+/** A Super Admin id: a UUID v7 (CLAUDE.md: v7 primary keys), canonical lower case. Not a tenant
+ * id: its own schema, shared with the TOTP envelope binding (totp.service.ts). */
+export const platformAdminIdSchema = z.uuid({ version: 'v7' }).transform((id) => id.toLowerCase());
+
 export interface NewAdmin {
-  /** Chosen before the insert (UUID v7): the TOTP envelope is bound to it (S1-15g). */
+  /** From TotpService.sealForNewAdmin, with totpSecretEnc: the envelope is bound to it (S1-15g). */
   readonly id: string;
   /** Normalised (normalizeEmail). */
   readonly email: string;
@@ -128,10 +133,12 @@ export interface NewAdmin {
  * when the email is taken (nothing written). */
 export async function insertAdmin(tx: Tx, admin: NewAdmin): Promise<string | undefined> {
   checkStep(admin.confirmedStep);
+  const id = platformAdminIdSchema.safeParse(admin.id);
+  if (!id.success) throw new RangeError('invalid admin id: a UUID v7 is required');
   const [row] = await tx
     .insert(platformAdmins)
     .values({
-      id: admin.id,
+      id: id.data,
       email: admin.email,
       fullName: admin.fullName,
       passwordHash: admin.passwordHash,

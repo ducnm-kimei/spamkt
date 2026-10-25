@@ -153,8 +153,25 @@ function assertKey(key: Uint8Array): void {
 export function seal(key: Uint8Array, ctx: SealContext, plaintext: Uint8Array): Buffer {
   assertKey(key);
   const context = parseContext(sealContextSchema, ctx);
-  const { keyVersion } = context;
-  if (!types.isUint8Array(plaintext) || plaintext.length > MAX_PLAINTEXT_BYTES) {
+  return sealWithAad(key, context.keyVersion, aad(context, context.keyVersion), plaintext);
+}
+
+/**
+ * The cipher core of seal(), for a caller-built AAD: also the platform TOTP codec's (S1-15g),
+ * whose AAD binds a Super Admin instead of a tenant. Same layout, checks and errors as seal().
+ */
+export function sealWithAad(
+  key: Uint8Array,
+  keyVersion: number,
+  additionalData: Buffer,
+  plaintext: Uint8Array,
+): Buffer {
+  assertKey(key);
+  if (
+    !version.safeParse(keyVersion).success ||
+    !types.isUint8Array(plaintext) ||
+    plaintext.length > MAX_PLAINTEXT_BYTES
+  ) {
     throw new CryptoError('CRYPTO_INPUT_INVALID');
   }
   try {
@@ -164,7 +181,7 @@ export function seal(key: Uint8Array, ctx: SealContext, plaintext: Uint8Array): 
     const cipher = createCipheriv('aes-256-gcm', key, header.subarray(VERSION_BYTES), {
       authTagLength: TAG_BYTES,
     });
-    cipher.setAAD(aad(context, keyVersion));
+    cipher.setAAD(additionalData);
     // One copy: GCM final() returns no bytes, but it must run before getAuthTag().
     const body = cipher.update(plaintext);
     const tail = cipher.final();
@@ -203,6 +220,19 @@ export function readKeyVersion(envelope: Buffer): number {
 export function open(key: Uint8Array, ctx: OpenContext, envelope: Buffer): Buffer {
   assertKey(key);
   const context = parseContext(openContextSchema, ctx);
+  return openWithAad(key, envelope, (keyVersion) => aad(context, keyVersion));
+}
+
+/**
+ * The cipher core of open(), for a caller-built AAD of the envelope's (header) key version: also
+ * the platform TOTP codec's (S1-15g). Same checks and errors as open().
+ */
+export function openWithAad(
+  key: Uint8Array,
+  envelope: Buffer,
+  additionalData: (keyVersion: number) => Buffer,
+): Buffer {
+  assertKey(key);
   const keyVersion = readKeyVersion(envelope);
   const tagStart = envelope.length - TAG_BYTES;
   let update: Buffer;
@@ -216,7 +246,7 @@ export function open(key: Uint8Array, ctx: OpenContext, envelope: Buffer): Buffe
         authTagLength: TAG_BYTES,
       },
     );
-    decipher.setAAD(aad(context, keyVersion));
+    decipher.setAAD(additionalData(keyVersion));
     decipher.setAuthTag(envelope.subarray(tagStart));
     update = decipher.update(envelope.subarray(HEADER_BYTES, tagStart));
   } catch {

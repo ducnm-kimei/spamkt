@@ -24,6 +24,7 @@ import {
   totpStep,
 } from '../../src/modules/platform/auth/totp.service.js';
 import { loadApiConfig } from '../../src/platform/config/config.module.js';
+import { sealWithAad } from '../../src/platform/crypto/envelope.js';
 import { closeDatabase, withPlatform } from '../../src/platform/db/index.js';
 import { failureOf } from '../support/db.js';
 
@@ -94,15 +95,19 @@ describe('TotpService.verify', () => {
 
   it('accepts the current step and one either side, returning the matched step', () => {
     for (const offset of [-1, 0, 1]) {
-      expect(service.verify(RFC_SECRET, hotp(RFC_SECRET, step + offset), now)).toBe(step + offset);
+      expect(service.verify(RFC_SECRET, hotp(RFC_SECRET, step + offset), null, now)).toBe(
+        step + offset,
+      );
     }
   });
 
   it('refuses codes two steps away, other secrets and malformed codes', () => {
     for (const offset of [-2, 2, 10]) {
-      expect(service.verify(RFC_SECRET, hotp(RFC_SECRET, step + offset), now)).toBeUndefined();
+      expect(
+        service.verify(RFC_SECRET, hotp(RFC_SECRET, step + offset), null, now),
+      ).toBeUndefined();
     }
-    expect(service.verify(Buffer.alloc(20, 7), hotp(RFC_SECRET, step), now)).toBeUndefined();
+    expect(service.verify(Buffer.alloc(20, 7), hotp(RFC_SECRET, step), null, now)).toBeUndefined();
     const code = hotp(RFC_SECRET, step);
     for (const bad of [
       '',
@@ -113,20 +118,24 @@ describe('TotpService.verify', () => {
       '12345a',
       '１２３４５６',
     ]) {
-      expect(service.verify(RFC_SECRET, bad, now)).toBeUndefined();
+      expect(service.verify(RFC_SECRET, bad, null, now)).toBeUndefined();
     }
-    expect(service.verify(RFC_SECRET, Number(code) as unknown as string, now)).toBeUndefined();
+    expect(
+      service.verify(RFC_SECRET, Number(code) as unknown as string, null, now),
+    ).toBeUndefined();
   });
 
-  it('compares every window step, whatever matches first', () => {
-    const hmacs = vi.spyOn(Buffer, 'from');
-    try {
-      service.verify(RFC_SECRET, hotp(RFC_SECRET, step - 1), now);
-      const codes = hmacs.mock.calls.filter(([v]) => typeof v === 'string' && /^\d{6}$/.test(v));
-      expect(codes).toHaveLength(4); // the given code and all three candidates
-    } finally {
-      hmacs.mockRestore();
-    }
+  it('never returns a step at or before the last consumed one', () => {
+    // RFC secret: steps 50424280 and 50424281 both give 070562 (found by search), so at step
+    // 50424281 that code matches two window steps.
+    const at2 = 50424281 * 30_000;
+    expect(hotp(RFC_SECRET, 50424280)).toBe('070562');
+    expect(hotp(RFC_SECRET, 50424281)).toBe('070562');
+    expect(service.verify(RFC_SECRET, '070562', null, at2)).toBe(50424280); // the lowest
+    expect(service.verify(RFC_SECRET, '070562', 50424280, at2)).toBe(50424281); // consumable
+    expect(service.verify(RFC_SECRET, '070562', 50424281, at2)).toBeUndefined();
+    expect(service.verify(RFC_SECRET, hotp(RFC_SECRET, step), step, now)).toBeUndefined();
+    expect(service.verify(RFC_SECRET, hotp(RFC_SECRET, step), step - 1, now)).toBe(step);
   });
 });
 
@@ -169,9 +178,30 @@ describe('TotpService secret envelope', () => {
     expect(await code(() => service.decryptSecret(admin, envelope.subarray(0, 32)))).toBe(
       'CRYPTO_ENVELOPE_MALFORMED',
     );
-    expect(await code(() => service.encryptSecret('root', RFC_SECRET))).toBe(
-      'CRYPTO_INPUT_INVALID',
-    );
+    // Only a canonical v7 admin id and a secret decryptSecret can open are sealed.
+    for (const [id, secret] of [
+      ['root', RFC_SECRET],
+      ['00000000-0000-4000-8000-000000000000', RFC_SECRET], // v4
+      [admin, RFC_SECRET.subarray(0, 19)],
+      [admin, Buffer.concat([RFC_SECRET, Buffer.alloc(1)])],
+      [admin, Buffer.alloc(0)],
+      [admin, '12345678901234567890' as unknown as Buffer],
+    ] as const) {
+      expect(await code(() => service.encryptSecret(id, secret))).toBe('CRYPTO_INPUT_INVALID');
+    }
+    // An envelope of an empty plaintext, sealed by the codec directly, is refused explicitly.
+    const empty = sealWithAad(Buffer.alloc(32, 1), 2, Buffer.alloc(0), Buffer.alloc(0));
+    expect(await code(() => service.decryptSecret(admin, empty))).toBe('CRYPTO_ENVELOPE_MALFORMED');
+  });
+
+  it('seals a new admin: a UUID v7 id and an envelope bound to it, from one call', async () => {
+    const service = new TotpService(providerOf(1));
+    const { id, totpSecretEnc } = await service.sealForNewAdmin(RFC_SECRET);
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect((await service.decryptSecret(id, totpSecretEnc)).equals(RFC_SECRET)).toBe(true);
+    expect(await failureOf(() => service.decryptSecret(uuidv7(), totpSecretEnc))).toMatchObject({
+      code: 'CRYPTO_AUTH_FAILED',
+    });
   });
 
   it('opens an envelope of a retained key after the key changed; seals with the new one', async () => {
@@ -211,6 +241,7 @@ describe('TotpService secret envelope', () => {
       admin,
       envelope,
       hotp(RFC_SECRET, totpStep(now)),
+      null,
       now,
     );
     expect(step).toBe(totpStep(now));
@@ -222,14 +253,13 @@ describe('TotpService secret envelope', () => {
 describe('one code, one login (with consumeTotpStep)', () => {
   it('accepts a code once, also when it is replayed concurrently', async () => {
     const service = new TotpService(providerOf(1));
-    const adminId = uuidv7();
-    const email = `totp-${adminId}@example.vn`;
     const now = Date.now();
     const secret = service.generateSecret();
     const code = hotp(secret, totpStep(now));
-    // Enrolment (S1-15h): the id is chosen first, the envelope is bound to it, an older step was
-    // consumed by the confirmation; the login code is the current one.
-    const totpSecretEnc = await service.encryptSecret(adminId, secret);
+    // Enrolment (S1-15h): id and envelope from one call, an older step consumed by the
+    // confirmation; the login code is the current one.
+    const { id: adminId, totpSecretEnc } = await service.sealForNewAdmin(secret);
+    const email = `totp-${adminId}@example.vn`;
     secret.fill(0);
     await withPlatform((tx) =>
       insertAdmin(tx, {
@@ -244,7 +274,8 @@ describe('one code, one login (with consumeTotpStep)', () => {
     const login = () =>
       withPlatform(async (tx) => {
         const stored = await findLoginAdmin(tx, email);
-        const step = await service.verifyEncrypted(adminId, stored!.totpSecretEnc, code, now);
+        const { totpSecretEnc: enc, lastTotpStep } = stored!;
+        const step = await service.verifyEncrypted(adminId, enc, code, lastTotpStep, now);
         return step !== undefined && (await consumeTotpStep(tx, adminId, step));
       });
     const results = await Promise.all(Array.from({ length: 6 }, login));

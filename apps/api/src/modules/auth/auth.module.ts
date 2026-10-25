@@ -1,0 +1,63 @@
+// Tenant auth wiring (S1-07i, APP_ROLE=api: createApp imports it; createApp registers AuthGuard).
+// The limiter's own ioredis client (AUTH_REDIS_OPTIONS, 250 ms per call) connects lazily, so
+// building the app opens nothing; its error events are dropped (a failed call is LoginLimiterError,
+// 503 fail closed; driver errors may quote hosts). Disconnected with the application.
+import { Inject, Module, type OnApplicationShutdown } from '@nestjs/common';
+import { Redis } from 'ioredis';
+import { API_CONFIG, type ApiConfig, redisOptions } from '../../platform/config/config.module.js';
+import { AuditModule } from '../audit/audit.module.js';
+import { AuditWriter } from '../audit/audit-writer.js';
+import { AuthController } from './auth.controller.js';
+import { AUTH_REDIS_OPTIONS, LoginLimiter } from './login-limiter.js';
+import { LoginService } from './login.service.js';
+import { PasswordService } from './password.service.js';
+import { SessionService } from './session.service.js';
+
+export const AUTH_REDIS = Symbol('AUTH_REDIS');
+
+@Module({
+  imports: [AuditModule],
+  controllers: [AuthController],
+  providers: [
+    PasswordService,
+    {
+      provide: AUTH_REDIS,
+      inject: [API_CONFIG],
+      useFactory: (config: ApiConfig) => {
+        const redis = new Redis({
+          ...redisOptions(config.redis),
+          ...AUTH_REDIS_OPTIONS,
+          lazyConnect: true,
+        });
+        redis.on('error', () => undefined);
+        return redis;
+      },
+    },
+    {
+      provide: LoginService,
+      inject: [PasswordService, AUTH_REDIS, AuditWriter, API_CONFIG],
+      useFactory: (
+        passwords: PasswordService,
+        redis: Redis,
+        audit: AuditWriter,
+        config: ApiConfig,
+      ) => {
+        const auth = config.auth!;
+        return new LoginService({ passwords, limiter: new LoginLimiter(redis, auth), audit, auth });
+      },
+    },
+    {
+      provide: SessionService,
+      inject: [AuditWriter, API_CONFIG],
+      useFactory: (audit: AuditWriter, config: ApiConfig) =>
+        new SessionService({ audit, auth: config.auth! }),
+    },
+  ],
+})
+export class AuthModule implements OnApplicationShutdown {
+  constructor(@Inject(AUTH_REDIS) private readonly redis: Redis) {}
+
+  onApplicationShutdown(): void {
+    this.redis.disconnect();
+  }
+}
