@@ -28,6 +28,78 @@ const TABLES = [
   'audit_logs',
 ] as const;
 
+// Migration 0021 (S1-08c): the durable RBAC revision as spa_app sees it. The owner-side catalog,
+// every trigger and the savepoint case are in test/db/rbac-revision.test.sql. Defined first: the
+// next describe closes the database pool when it ends.
+describe('migration 0021: rbac_revisions as spa_app', () => {
+  const revisionOf = (tenantId: string) =>
+    withTenant(tenantId, async (tx) => {
+      const [row] = await tx
+        .select({ revision: schema.rbacRevisions.revision })
+        .from(schema.rbacRevisions);
+      return row?.revision ?? 0;
+    });
+  const addBranch = (tenantId: string, name: string) =>
+    withTenant(tenantId, (tx) => tx.insert(schema.branches).values({ tenantId, name }));
+
+  it('starts at 0 (no row), then one increment per change, in the same transaction', async () => {
+    const tenantId = await createTestTenant('Spa revision');
+    expect(await revisionOf(tenantId)).toBe(0);
+    await addBranch(tenantId, 'A1');
+    expect(await revisionOf(tenantId)).toBe(1);
+    // Visible inside the changing transaction already.
+    const inside = await withTenant(tenantId, async (tx) => {
+      await tx.insert(schema.branches).values({ tenantId, name: 'A2' });
+      const [row] = await tx.select().from(schema.rbacRevisions);
+      return row?.revision;
+    });
+    expect(inside).toBe(2);
+  });
+
+  it('a rolled-back transaction leaves the revision unchanged', async () => {
+    const tenantId = await createTestTenant('Spa revision rollback');
+    await addBranch(tenantId, 'A1');
+    const failed = withTenant(tenantId, async (tx) => {
+      await tx.insert(schema.branches).values({ tenantId, name: 'A2' });
+      throw new Error('abort');
+    });
+    await expect(failed).rejects.toThrow('abort');
+    expect(await revisionOf(tenantId)).toBe(1);
+  });
+
+  it('concurrent changes lose no increment', async () => {
+    const tenantId = await createTestTenant('Spa revision concurrent');
+    await Promise.all(Array.from({ length: 8 }, (_, i) => addBranch(tenantId, `B${i}`)));
+    expect(await revisionOf(tenantId)).toBe(8);
+  });
+
+  it('spa_app cannot move it back, set it on insert, delete it or reach another tenant', async () => {
+    const a = await createTestTenant('Spa revision A');
+    const b = await createTestTenant('Spa revision B');
+    await addBranch(a, 'A1');
+    await addBranch(a, 'A2');
+    await addBranch(b, 'B1');
+    const back = withTenant(a, (tx) => tx.update(schema.rbacRevisions).set({ revision: 1 }));
+    expect(await sqlState(back)).toBe('23514');
+    const remove = withTenant(a, (tx) => tx.delete(schema.rbacRevisions));
+    expect(await sqlState(remove)).toBe('42501');
+    const forged = withTenant(b, (tx) =>
+      tx.execute(sql`INSERT INTO rbac_revisions (tenant_id, revision) VALUES (${b}, 99)`),
+    );
+    expect(await sqlState(forged)).toBe('42501');
+    // Another tenant's row: RLS hides it from reads, and writes cannot reach it.
+    const peek = await withTenant(a, (tx) =>
+      tx.select().from(schema.rbacRevisions).where(eq(schema.rbacRevisions.tenantId, b)),
+    );
+    expect(peek).toEqual([]);
+    const cross = withTenant(a, (tx) =>
+      tx.execute(sql`INSERT INTO rbac_revisions (tenant_id) VALUES (${b})`),
+    );
+    expect(await sqlState(cross)).toBe('42501');
+    expect([await revisionOf(a), await revisionOf(b)]).toEqual([2, 1]);
+  });
+});
+
 describe('migrations 0000-0003: tenant tables', () => {
   const tenantId = uuidv7();
   let branchId: string;
