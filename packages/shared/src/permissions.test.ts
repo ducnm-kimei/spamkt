@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as shared from './index.ts';
 import * as rbac from './rbac.ts';
+import * as escalation from './role-escalation.ts';
 import {
   auditPermissionGrantSchema,
   PERMISSION_CATALOGUE,
@@ -263,9 +264,10 @@ describe('permission catalogue', () => {
   });
 
   it('is data only: the catalogue, its scope check and the role templates, no checking logic', () => {
-    // Evaluation lives apart, in rbac.ts (S1-08): only the catalogue modules are data-only.
+    // Evaluation lives apart, in rbac.ts and role-escalation.ts (S1-08): only the catalogue
+    // modules are data-only.
     const permissionExports = Object.keys(shared).filter(
-      (name) => /permission|role/i.test(name) && !(name in rbac),
+      (name) => /permission|role/i.test(name) && !(name in rbac) && !(name in escalation),
     );
     expect(permissionExports.sort()).toEqual(
       [
