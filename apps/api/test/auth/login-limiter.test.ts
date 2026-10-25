@@ -16,7 +16,7 @@ import { loadApiConfig, redisOptions } from '../../src/platform/config/config.mo
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
 /** The production client options, but a test-only 10 s command bound: 500 concurrent scripts on a
  * loaded machine may queue past the 250 ms production bound (a LoginLimiterError, not a race). The
- * 250 ms bound itself is tested on an unreachable Redis below. */
+ * production options themselves are kept where they are the subject (connecting, unreachable). */
 const TEST_REDIS_OPTIONS = { ...AUTH_REDIS_OPTIONS, commandTimeout: 10_000 };
 const redis = new Redis({
   ...redisOptions(config.redis),
@@ -166,7 +166,7 @@ describe('address buckets and keys', () => {
 
 describe('Redis availability', () => {
   it('queues a call made before the client has connected (no reconnect-blip 503)', async () => {
-    const fresh = new Redis({ ...redisOptions(config.redis), ...TEST_REDIS_OPTIONS });
+    const fresh = new Redis({ ...redisOptions(config.redis), ...AUTH_REDIS_OPTIONS });
     fresh.on('error', () => undefined);
     const outcome = await limiterOf(5, 60, fresh).admit(uuidv7(), IP); // sent while connecting
     expect(outcome.allowed).toBe(true);
