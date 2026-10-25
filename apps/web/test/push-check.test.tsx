@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import messages from '../messages/vi.json';
 import PushCheckPage from '../app/push-check/page';
+import { I18nProvider } from '../lib/i18n-provider';
 import { PushCheckView, type PushCheckViewProps } from '../app/push-check/push-check-client';
 import type { Registration } from '../lib/use-dev-push';
 
@@ -25,14 +26,16 @@ afterEach(() => {
 
 const view = (props: Partial<PushCheckViewProps> = {}) =>
   renderToStaticMarkup(
-    <PushCheckView
-      state={{ support: { ok: true }, existing: false }}
-      configured
-      opened={false}
-      onRegister={() => undefined}
-      onTest={() => undefined}
-      {...props}
-    />,
+    <I18nProvider now={new Date()}>
+      <PushCheckView
+        state={{ support: { ok: true }, existing: false }}
+        configured
+        opened={false}
+        onRegister={() => undefined}
+        onTest={() => undefined}
+        {...props}
+      />
+    </I18nProvider>,
   );
 const escaped = (text: string) => renderToStaticMarkup(<>{text}</>);
 

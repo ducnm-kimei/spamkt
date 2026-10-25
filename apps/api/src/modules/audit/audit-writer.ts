@@ -109,7 +109,8 @@ async function insert(tx: Tx, e: SanitizedAuditEntry): Promise<RecordedAuditEven
  * Keeps withTenant's own errors, else a fixed AuditError with the SQLSTATE only: the driver error
  * (its message holds the SQL and parameters) is dropped, not even kept as `cause`.
  */
-function toAuditError(error: unknown): Error {
+// Also the platform audit writer's (modules/platform/audit).
+export function toAuditError(error: unknown): Error {
   if (error instanceof DbAccessError) return error;
   const cause = (error as { cause?: unknown } | undefined)?.cause;
   if (cause instanceof DbAccessError) return cause;

@@ -3,13 +3,13 @@
 // browser; the private key lives in the api container alone (compose.push.yaml).
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import messages from '../../messages/vi.json';
+import { translator as t } from '../../lib/i18n.server';
 import { vapidPublicKeyFrom } from '../../lib/push-support';
 import { UUID } from '../../lib/uuid'; // the service worker's own check of the same id
 import { PushCheckClient } from './push-check-client';
 
 export const metadata: Metadata = {
-  title: messages.pushCheck.title,
+  title: t('pushCheck.title'),
   robots: { index: false, follow: false },
 };
 
