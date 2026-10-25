@@ -195,7 +195,7 @@ describe('cleanupExpiredTokens', () => {
     expect(await holdings(b)).toEqual(beforeB);
   });
 
-  it('never scans a table; links and challenges go through their expiry index', async () => {
+  it('never scans a table; every pick is tenant-bounded, links and challenges have an expiry index', async () => {
     const tenantId = await agedTenant();
     const spy = spyClientQueries();
     try {
@@ -210,21 +210,40 @@ describe('cleanupExpiredTokens', () => {
       const out: string[] = [];
       for (const { text } of deletes) {
         const explained: SQL = sql.raw(`EXPLAIN ${text.replace(/\$\d+/g, '7')}`);
-        out.push(
-          (await tx.execute<{ 'QUERY PLAN': string }>(explained)).rows
-            .map((r) => r['QUERY PLAN'])
-            .join('\n'),
-        );
+        const { rows } = await tx.execute<{ 'QUERY PLAN': string }>(explained);
+        out.push(rows.map((r) => r['QUERY PLAN']).join('\n'));
       }
       return out;
     });
-    // No statement scans a whole table. The single-table picks use their expiry index; the session
-    // statements join on tenant-leading keys, and which index the planner picks there depends on
-    // the table statistics, so only the absence of a sequential scan is pinned for them.
-    for (const plan of plans) expect(plan).not.toMatch(/Seq Scan/);
-    const [, , links, challenges] = plans;
-    expect(links).toMatch(/user_credential_tokens_expires_idx/);
-    expect(challenges).toMatch(/otp_challenges_expires_idx/);
+    // Which tenant-leading index the planner picks depends on the table statistics, which the
+    // other suites and autovacuum change on a reused test database (#211): with a fresh tenant
+    // estimated at one row, (tenant_id, created_by) and (tenant_id, expires_at) cost the same.
+    // spa_app cannot ANALYZE to pin them. So the plan check pins what holds whatever the
+    // statistics: no sequential scan anywhere, and the pick of every table (alias x, or r for the
+    // refresh tokens) is an index scan whose index condition starts with the tenant. The catalog
+    // check below pins the expiry indexes the picks use at scale.
+    for (const plan of plans) {
+      expect(plan).not.toMatch(/Seq Scan/);
+      expect(plan).toMatch(
+        /Index (Only )?Scan (using|on) \w+ on \w+ (x|r)\b.*\n\s+(Index Cond|Recheck Cond): \(\(?tenant_id = /,
+      );
+    }
+    const indexes = await withTenant(tenantId, async (tx) => {
+      const { rows } = await tx.execute<{ name: string; columns: string }>(sql`
+        SELECT i.relname AS name,
+               string_agg(a.attname, ',' ORDER BY k.ord) AS columns
+          FROM pg_index x
+          JOIN pg_class i ON i.oid = x.indexrelid
+          CROSS JOIN LATERAL unnest(x.indkey) WITH ORDINALITY AS k(attnum, ord)
+          JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.attnum
+         WHERE i.relname IN ('user_credential_tokens_expires_idx', 'otp_challenges_expires_idx')
+         GROUP BY i.relname ORDER BY i.relname`);
+      return rows;
+    });
+    expect(indexes).toEqual([
+      { name: 'otp_challenges_expires_idx', columns: 'tenant_id,expires_at' },
+      { name: 'user_credential_tokens_expires_idx', columns: 'tenant_id,expires_at' },
+    ]);
   });
 
   it.each([0, TOKEN_CLEANUP_BATCH_MAX + 1, 1.5])(
