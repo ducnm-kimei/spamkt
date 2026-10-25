@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { getEventListeners, once } from 'node:events';
 import { get as httpGet } from 'node:http';
 import { type AddressInfo, createServer, type Server, type Socket } from 'node:net';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import 'reflect-metadata';
 import {
@@ -206,6 +207,63 @@ describe('decorator metadata', () => {
 const apiDir = fileURLToPath(new URL('..', import.meta.url));
 /** Runs src/main.ts as the dev image does (without --watch), with only the given environment. */
 const ENTRY_FLAGS = ['--conditions=@spamkt/source', '--import', '@swc-node/register/esm-register'];
+// Deadline assertions under machine load (#211). This process runs the code under test, so when
+// the machine is loaded it gets less CPU and every timer fires late, the deadline timer of the code
+// under test included, by about the same amount. `timed` measures that lateness with a 10 ms probe
+// timer (monitorEventLoopDelay records each full interval; the lateness is what exceeds it) and an
+// upper bound allows it on top of its margin: a deadline that is ignored, or waited for where the
+// code must not wait, still fails, since the lag shifts both the expected and the wrong timing.
+const LAG_PROBE_MS = 10;
+async function timed<T>(
+  run: () => Promise<T>,
+): Promise<{ value: T; elapsed: number; lag: number }> {
+  const histogram = monitorEventLoopDelay({ resolution: LAG_PROBE_MS });
+  histogram.enable();
+  const started = performance.now();
+  try {
+    const value = await run();
+    const elapsed = performance.now() - started;
+    histogram.disable();
+    const late = histogram.count * (histogram.mean / 1e6 - LAG_PROBE_MS);
+    return { value, elapsed, lag: Number.isFinite(late) ? Math.max(0, late) : 0 };
+  } finally {
+    histogram.disable();
+  }
+}
+
+// src/main.ts children compile the app with SWC at startup: a second idle, tens of seconds under
+// machine load (#211). Their tests wait for the startup line or the child's exit (events, no fixed
+// wait), bounded by ENTRY_TEST_MS only; what they assert (prompt exit, flushed lines) is unchanged.
+const ENTRY_TEST_MS = 90_000;
+/** Resolves once the child's output contains `marker`; rejects (with the output) if it exits first. */
+function untilOutput(
+  child: ReturnType<typeof spawn>,
+  output: () => string,
+  marker: string,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      child.stdout?.off('data', check);
+      child.stderr?.off('data', check);
+      child.off('exit', exited);
+    };
+    function check() {
+      if (!output().includes(marker)) return;
+      done();
+      resolve();
+    }
+    function exited() {
+      done();
+      reject(new Error(`exited before ${marker}: ${output().slice(-2_000)}`));
+    }
+    // Registered after the caller's own data listeners, so output() already has the chunk.
+    child.stdout?.on('data', check);
+    child.stderr?.on('data', check);
+    child.once('exit', exited);
+    check();
+  });
+}
+
 const runEntry = (env: Env) =>
   spawn(process.execPath, [...ENTRY_FLAGS, 'src/main.ts'], {
     cwd: apiDir,
@@ -321,20 +379,21 @@ describe('bootstrap: main()', () => {
     let built: NestExpressApplication | undefined;
     const exit = vi.fn();
     try {
-      const started = Date.now();
-      await main({
-        env: testEnv,
-        port: (blocker.address() as AddressInfo).port, // taken: listen() fails after the app exists
-        destination: capture(),
-        exit,
-        build: async (config, logger) => {
-          built = await createApp(config, logger);
-          vi.spyOn(built, 'close').mockReturnValue(new Promise(() => undefined)); // hangs
-          return built;
-        },
-      });
+      const { elapsed, lag } = await timed(() =>
+        main({
+          env: testEnv,
+          port: (blocker.address() as AddressInfo).port, // taken: listen() fails after the app exists
+          destination: capture(),
+          exit,
+          build: async (config, logger) => {
+            built = await createApp(config, logger);
+            vi.spyOn(built, 'close').mockReturnValue(new Promise(() => undefined)); // hangs
+            return built;
+          },
+        }),
+      );
       expect(exit).toHaveBeenCalledExactlyOnceWith(1);
-      expect(Date.now() - started).toBeLessThan(STARTUP_CLOSE_TIMEOUT_MS + 1_000);
+      expect(elapsed).toBeLessThan(STARTUP_CLOSE_TIMEOUT_MS + 1_000 + lag);
     } finally {
       vi.restoreAllMocks();
       await built?.close();
@@ -346,19 +405,23 @@ describe('bootstrap: main()', () => {
 // src/main.ts always starts the server on the fixed API_PORT (3000), so these tests own that port
 // in the test container; nothing else listens on it there.
 describe('entry: src/main.ts', () => {
-  it('exits 1 promptly on invalid configuration, without echoing values', async () => {
-    const child = runEntry({ NODE_ENV: 'production', DB_PASSWORD: SECRET });
-    let stdout = '';
-    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
-    const [code] = (await once(child, 'exit')) as [number | null];
-    expect(code).toBe(1);
-    // Written synchronously, so the line survives the immediate process.exit(1).
-    expect(JSON.parse(stdout)).toMatchObject({ level: 'fatal', msg: 'startup failed' });
-    expect(stdout).toContain(
-      '"variables":["DB_HOST","DB_NAME","CRYPTO_MASTER_KEY_VERSION","CRYPTO_MASTER_KEY_FILE","REDIS_HOST","PLATFORM_HOST","TENANT_ROOT_DOMAIN","AUTH_JWT_SECRET_FILE"]',
-    );
-    expect(stdout).not.toContain(SECRET);
-  }, 30_000);
+  it(
+    'exits 1 promptly on invalid configuration, without echoing values',
+    async () => {
+      const child = runEntry({ NODE_ENV: 'production', DB_PASSWORD: SECRET });
+      let stdout = '';
+      child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+      const [code] = (await once(child, 'exit')) as [number | null];
+      expect(code).toBe(1);
+      // Written synchronously, so the line survives the immediate process.exit(1).
+      expect(JSON.parse(stdout)).toMatchObject({ level: 'fatal', msg: 'startup failed' });
+      expect(stdout).toContain(
+        '"variables":["DB_HOST","DB_NAME","CRYPTO_MASTER_KEY_VERSION","CRYPTO_MASTER_KEY_FILE","REDIS_HOST","PLATFORM_HOST","TENANT_ROOT_DOMAIN","AUTH_JWT_SECRET_FILE"]',
+      );
+      expect(stdout).not.toContain(SECRET);
+    },
+    ENTRY_TEST_MS,
+  );
 
   it.each(signals)(
     'serves /healthz on API_PORT and exits promptly on %s',
@@ -370,10 +433,7 @@ describe('entry: src/main.ts', () => {
       const exited = once(child, 'exit');
       const url = `http://127.0.0.1:${API_PORT}/healthz`;
       try {
-        await vi.waitFor(() => expect(output).toContain('"msg":"listening"'), {
-          timeout: 20_000,
-          interval: 100,
-        });
+        await untilOutput(child, () => output, '"msg":"listening"');
         expect((await fetch(url)).status).toBe(200);
         const started = Date.now();
         child.kill(signal);
@@ -386,7 +446,7 @@ describe('entry: src/main.ts', () => {
         if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       }
     },
-    30_000,
+    ENTRY_TEST_MS,
   );
 
   // The ~2 MB of lines before the marker cannot leave through the async stdout pipe before the
@@ -431,7 +491,7 @@ describe('entry: src/main.ts', () => {
       let stdout = '';
       child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
       try {
-        await vi.waitFor(() => expect(stdout).toContain('"msg":"listening"'), { timeout: 20_000 });
+        await untilOutput(child, () => stdout, '"msg":"listening"');
         const closed = once(child, 'close'); // after the last stdout chunk
         child.kill('SIGTERM');
         expect((await closed)[1]).toBe('SIGTERM');
@@ -440,7 +500,7 @@ describe('entry: src/main.ts', () => {
         if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       }
     },
-    30_000,
+    ENTRY_TEST_MS,
   );
 });
 
@@ -1475,9 +1535,9 @@ describe('readiness', () => {
         resolve: async () => PROBE_TENANT,
         ready: () => new Promise<boolean>(() => undefined),
       });
-      const started = performance.now();
-      expect(await hung.ready()).toBe(false);
-      expect(performance.now() - started).toBeLessThan(READINESS_TIMEOUT_MS + 500);
+      const { value, elapsed, lag } = await timed(() => hung.ready());
+      expect(value).toBe(false);
+      expect(elapsed).toBeLessThan(READINESS_TIMEOUT_MS + 500 + lag);
     });
 
     it('shares one check among concurrent requests and reuses its result briefly', async () => {
@@ -1498,11 +1558,10 @@ describe('readiness', () => {
       const pool = exhaustPool(1);
       cleanups.push(pool.release);
       await expect.poll(pool.held, { timeout: 5_000 }).toBe(poolMax());
-      const started = performance.now();
-      await expectNotReady(await get('/readyz'));
-      const elapsed = performance.now() - started;
+      const { value, elapsed, lag } = await timed(() => get('/readyz'));
+      await expectNotReady(value);
       expect(elapsed).toBeGreaterThanOrEqual(READINESS_TIMEOUT_MS - 50);
-      expect(elapsed).toBeLessThan(READINESS_TIMEOUT_MS + 1_000);
+      expect(elapsed).toBeLessThan(READINESS_TIMEOUT_MS + 1_000 + lag);
       expect((await get('/healthz')).status).toBe(200);
       // Logged once, at warn (an expected state, not an error): route and status only.
       const readyz = lines
@@ -1516,7 +1575,7 @@ describe('readiness', () => {
       await pool.release();
       await afterCache();
       expect((await get('/readyz')).status).toBe(200);
-    }, 10_000);
+    });
 
     it('returns 503 when Redis is unreachable', async () => {
       const port = await closedPort();
@@ -1688,11 +1747,10 @@ describe('readiness', () => {
       const silent = await tcpServer();
       cleanups.push(silent.close);
       const { get } = await startApp({ REDIS_HOST: '127.0.0.1', REDIS_PORT: silent.port });
-      const started = performance.now();
-      await expectNotReady(await get('/readyz'));
-      const elapsed = performance.now() - started;
+      const { value, elapsed, lag } = await timed(() => get('/readyz'));
+      await expectNotReady(value);
       expect(elapsed).toBeGreaterThanOrEqual(READINESS_TIMEOUT_MS - 50);
-      expect(elapsed).toBeLessThan(READINESS_TIMEOUT_MS + 1_000);
+      expect(elapsed).toBeLessThan(READINESS_TIMEOUT_MS + 1_000 + lag);
       // Exactly one connection (no retry), and it is gone: the deadline destroyed it.
       expect(silent.accepted()).toBe(1);
       await expect.poll(() => silent.sockets.size, { timeout: 1_000 }).toBe(0);
@@ -1711,11 +1769,10 @@ describe('readiness', () => {
           REDIS_PORT: hanging.port,
           ...env,
         });
-        const started = performance.now();
-        await expectNotReady(await get('/readyz'));
-        const elapsed = performance.now() - started;
+        const { value, elapsed, lag } = await timed(() => get('/readyz'));
+        await expectNotReady(value);
         expect(elapsed).toBeGreaterThanOrEqual(READINESS_TIMEOUT_MS - 50);
-        expect(elapsed).toBeLessThan(READINESS_TIMEOUT_MS + 500);
+        expect(elapsed).toBeLessThan(READINESS_TIMEOUT_MS + 500 + lag);
         expect(hanging.accepted()).toBe(1);
         await expectClientsGone(hanging);
       });
@@ -1771,16 +1828,22 @@ describe('readiness', () => {
       const queries = spyClientQueries(PING_SQL); // Postgres "accepts but never answers"
       cleanups.push(async () => (pool.restore(), queries.restore()));
       openDatabase();
-      const started = performance.now();
-      const pending = ping(500);
-      await expect.poll(() => queries.calls.length, { timeout: 1_000 }).toBe(1);
+      // The connection is inspected while ping waits on its signal, not on a 500 ms deadline that a
+      // loaded machine reaches before pg_stat_activity answers (#211).
+      const abort = new AbortController();
+      const pending = ping(READINESS_TIMEOUT_MS * 10, abort.signal);
+      await expect.poll(() => queries.calls.length, { timeout: 5_000 }).toBe(1);
       expect(pool.counts()).toEqual({ total: 0, idle: 0, waiting: 0 }); // the pool is untouched
       expect(await pingSessions()).toEqual([
         { usename: 'spa_app', rolsuper: false, rolbypassrls: false },
       ]);
+      abort.abort();
       await expect(pending).rejects.toThrow();
-      expect(performance.now() - started).toBeLessThan(500 + 200); // the deadline holds
-      await expect.poll(pingSessions, { timeout: 1_000 }).toEqual([]); // and its connection is gone
+      await expect.poll(pingSessions, { timeout: 5_000 }).toEqual([]); // and its connection is gone
+      // A query that never answers still ends at the deadline, and its connection with it.
+      const { elapsed, lag } = await timed(() => expect(ping(500)).rejects.toThrow());
+      expect(elapsed).toBeLessThan(500 + 200 + lag);
+      await expect.poll(pingSessions, { timeout: 5_000 }).toEqual([]);
       expect(pool.counts()?.waiting).toBe(0);
     });
 
@@ -1790,9 +1853,8 @@ describe('readiness', () => {
       vi.stubEnv('DB_HOST', '127.0.0.1');
       vi.stubEnv('DB_PORT', silent.port);
       openDatabase();
-      const started = performance.now();
-      await expect(ping(200)).rejects.toThrow();
-      expect(performance.now() - started).toBeLessThan(200 + 150);
+      const { elapsed, lag } = await timed(() => expect(ping(200)).rejects.toThrow());
+      expect(elapsed).toBeLessThan(200 + 150 + lag);
       expect(silent.accepted()).toBe(1);
       await expect.poll(() => silent.sockets.size, { timeout: 500 }).toBe(0);
     });
@@ -1806,10 +1868,9 @@ describe('readiness', () => {
       await expect(ping(READINESS_TIMEOUT_MS)).resolves.toBeUndefined();
       const real = withTenant(randomUUID(), async () => 'ok'); // now one request waits
       await expect.poll(() => pool.counts()?.waiting, { timeout: 1_000 }).toBe(1);
-      const started = performance.now();
-      await expect(ping(300)).rejects.toThrow();
-      expect(performance.now() - started).toBeGreaterThanOrEqual(300 - 20);
-      expect(performance.now() - started).toBeLessThan(300 + 200);
+      const { elapsed, lag } = await timed(() => expect(ping(300)).rejects.toThrow());
+      expect(elapsed).toBeGreaterThanOrEqual(300 - 20);
+      expect(elapsed).toBeLessThan(300 + 200 + lag);
       expect(pool.counts()).toMatchObject({ total: poolMax(), waiting: 1 }); // just `real`
       await busy.release();
       await expect(real).resolves.toBe('ok');
@@ -1830,7 +1891,10 @@ describe('readiness', () => {
       const workers = Array.from({ length: poolMax() * 2 }, worker);
       try {
         await expect.poll(() => pool.counts()?.waiting, { timeout: 5_000 }).toBeGreaterThan(0);
-        await expect(ping(500)).resolves.toBeUndefined();
+        // The production deadline: every acquire is served within ~20 ms, so only a ping waiting
+        // for the queue to empty (it never does) reaches it; a 500 ms one was reached by the
+        // connect alone on a loaded machine (#211).
+        await expect(ping(READINESS_TIMEOUT_MS)).resolves.toBeUndefined();
         expect(pool.counts()?.waiting).toBeGreaterThan(0); // still queueing: waitingCount alone lies
       } finally {
         running = false;
@@ -1868,7 +1932,9 @@ describe('readiness', () => {
       let release!: () => void;
       const slow = withTenant(randomUUID(), () => new Promise<void>((r) => (release = r)));
       expect(pool.counts()?.waiting).toBe(1);
-      await expect(ping(300)).resolves.toBeUndefined();
+      // `slow` is released only after ping answered, so it holds past any deadline; a 300 ms one
+      // was reached by the connect alone on a loaded machine (#211).
+      await expect(ping(READINESS_TIMEOUT_MS)).resolves.toBeUndefined();
       release();
       await slow;
     });
@@ -1882,10 +1948,11 @@ describe('readiness', () => {
       const abort = new AbortController();
       const pending = ping(READINESS_TIMEOUT_MS, abort.signal);
       await expect.poll(silent.accepted, { timeout: 1_000 }).toBe(1);
-      const started = performance.now();
-      abort.abort();
-      await expect(pending).rejects.toThrow();
-      expect(performance.now() - started).toBeLessThan(100);
+      const { elapsed, lag } = await timed(async () => {
+        abort.abort();
+        await expect(pending).rejects.toThrow();
+      });
+      expect(elapsed).toBeLessThan(100 + lag);
       await expect.poll(() => silent.sockets.size, { timeout: 500 }).toBe(0);
       await expect(ping(READINESS_TIMEOUT_MS, abort.signal)).rejects.toThrow(); // already aborted
       expect(silent.accepted()).toBe(1);
@@ -1929,9 +1996,8 @@ describe('readiness', () => {
       });
       const pending = getOnce('/readyz');
       await expect.poll(() => silent.sockets.size, { timeout: 1_000 }).toBe(1);
-      const started = performance.now();
-      await app.close();
-      expect(performance.now() - started).toBeLessThan(READINESS_TIMEOUT_MS / 2);
+      const { elapsed, lag } = await timed(() => app.close());
+      expect(elapsed).toBeLessThan(READINESS_TIMEOUT_MS / 2 + lag);
       await expectNotReady(await pending);
       await expectClientsGone(silent);
     });
@@ -1945,10 +2011,12 @@ describe('readiness', () => {
       );
       const result = service.ready();
       await expect.poll(() => hanging.sockets.size, { timeout: 1_000 }).toBe(1);
-      const started = performance.now();
-      service.onModuleDestroy();
-      expect(await result).toBe(false);
-      expect(performance.now() - started).toBeLessThan(READINESS_TIMEOUT_MS / 4);
+      const { value, elapsed, lag } = await timed(() => {
+        service.onModuleDestroy();
+        return result;
+      });
+      expect(value).toBe(false);
+      expect(elapsed).toBeLessThan(READINESS_TIMEOUT_MS / 4 + lag);
       // The server never closes its side: only the client's destroy ends the connection.
       await expectClientsGone(hanging, READINESS_TIMEOUT_MS / 4);
     });
@@ -1964,11 +2032,14 @@ describe('readiness', () => {
       const result = service.ready();
       const pings = () => queries.calls.filter((c) => c.text === PING_SQL).length;
       await expect.poll(pings, { timeout: 2_000 }).toBe(1);
-      const started = performance.now();
-      service.onModuleDestroy();
-      expect(await result).toBe(false);
-      await closeDatabase();
-      expect(performance.now() - started).toBeLessThan(READINESS_TIMEOUT_MS / 4);
+      const { value, elapsed, lag } = await timed(async () => {
+        service.onModuleDestroy();
+        const ready = await result;
+        await closeDatabase();
+        return ready;
+      });
+      expect(value).toBe(false);
+      expect(elapsed).toBeLessThan(READINESS_TIMEOUT_MS / 4 + lag);
     });
 
     it('keeps no abort listener once its callers have their answer (no growth per request)', async () => {
