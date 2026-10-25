@@ -50,6 +50,15 @@ const localAll = user([
   ]),
 ]);
 const sale = system('sale');
+const saleGrants = sale.grants.map((g) => [g.permission, g.scope] as const);
+/** role.manage at A, no user.manage: may edit roles used at A. */
+const roleManagerA = user([
+  A,
+  custom([
+    ['role.manage', 'branch'],
+    ['chat.view', 'branch'],
+  ]),
+]);
 const ok: EscalationVerdict = { ok: true };
 const refused = (
   reason: Extract<EscalationVerdict, { ok: false }>['reason'],
@@ -67,7 +76,13 @@ describe('coversAt: the documented hierarchy with explicit branch coverage', () 
     ...parts,
   });
   it.each<
-    [string, Scope | undefined, 'own' | 'assigned' | 'branch' | 'all', string | null, boolean]
+    [
+      string,
+      Scope | undefined,
+      'own' | 'assigned' | 'branch' | 'all',
+      string | null | undefined,
+      boolean,
+    ]
   >([
     ['nothing covers nothing', undefined, 'own', A, false],
     ['all covers all anywhere', s({ all: true }), 'all', null, true],
@@ -80,6 +95,13 @@ describe('coversAt: the documented hierarchy with explicit branch coverage', () 
     ['assigned not by own', s({ own: true }), 'assigned', A, false],
     ['own by assigned', s({ assigned: true }), 'own', null, true],
     ['own by own', s({ own: true }), 'own', C, true],
+    // assigned/own are relative to the user (§4.2): where they are granted does not matter.
+    ['assigned by a branch elsewhere', s({ branchIds: [B] }), 'assigned', C, true],
+    ['assigned chain-wide by a branch', s({ branchIds: [B] }), 'assigned', null, true],
+    ['own chain-wide by a branch', s({ branchIds: [A] }), 'own', null, true],
+    ['assigned for a new role by a branch', s({ branchIds: [A] }), 'assigned', undefined, true],
+    ['branch for a new role by any branch', s({ branchIds: [C] }), 'branch', undefined, true],
+    ['branch for a new role not by assigned', s({ assigned: true }), 'branch', undefined, false],
   ])('%s', (_, actor, scope, location, expected) => {
     expect(coversAt(actor, scope, location)).toBe(expected);
   });
@@ -135,9 +157,33 @@ describe('canAssign: giving a role to a staff member at a location', () => {
       'only an owner hands out the owner role',
       managerA,
       system('owner'),
-      null,
+      A,
       false,
       refused('OWNER_TARGET'),
+    ],
+    [
+      'an out-of-scope owner target is just out of scope (never reveals the owner)',
+      managerA,
+      sale,
+      B,
+      true,
+      refused('OUTSIDE_SCOPE'),
+    ],
+    [
+      'owner-only grants in a custom role are refused',
+      owner,
+      custom([['channel.connect', 'all']]),
+      A,
+      false,
+      refused('OWNER_ONLY'),
+    ],
+    [
+      'audit.view at branch is not grantable yet',
+      owner,
+      custom([['audit.view', 'branch']]),
+      A,
+      false,
+      refused('INVALID_GRANT'),
     ],
     ['an owner hands out the owner role', owner, system('owner'), null, false, ok],
     ['only an owner acts on an owner', managerA, sale, A, true, refused('OWNER_TARGET')],
@@ -181,7 +227,49 @@ describe('canGrantRole: creating or changing a custom role', () => {
       'manager cannot grant what they lack',
       managerA,
       create,
+      [['customer.export', 'branch']],
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'a branch manager creates a Sale-style role (assigned/own grants)',
+      managerA,
+      create,
+      saleGrants,
+      ok,
+    ],
+    [
+      'audit.view at branch is not grantable yet, even by the owner',
+      owner,
+      create,
       [['audit.view', 'branch']],
+      refused('INVALID_GRANT'),
+    ],
+    [
+      'editing a role in use needs role.manage there, not user.manage',
+      roleManagerA,
+      change(A),
+      [['chat.view', 'branch']],
+      ok,
+    ],
+    [
+      'role.manage must cover every location of the role',
+      roleManagerA,
+      change(A, B),
+      [['chat.view', 'branch']],
+      refused('OUTSIDE_SCOPE'),
+    ],
+    [
+      'repeated locations are checked once',
+      managerA,
+      change(A, A, A),
+      [['chat.view', 'assigned']],
+      ok,
+    ],
+    [
+      'an in-use change above the actor at one location',
+      managerAB,
+      change(A, B),
+      [['customer.export', 'branch']],
       refused('ROLE_ESCALATION'),
     ],
     [
@@ -252,23 +340,17 @@ describe('canGrantRole: creating or changing a custom role', () => {
 });
 
 describe('isNotWeakerThan', () => {
-  it.each<[string, EffectivePermissions, EffectivePermissions, (string | null)[], boolean]>([
-    ['owner vs manager', owner, managerA, [A], true],
-    ['manager vs owner', managerAB, owner, [null], false],
-    ['owner vs owner', owner, owner, [null], true],
-    ['manager vs sale at the same branch', managerA, user([A, sale]), [A], true],
-    [
-      'manager at A vs sale at B (branch-scoped shift.view at B)',
-      managerA,
-      user([B, sale]),
-      [B],
-      false,
-    ],
-    ['manager vs doctor (customer.view all)', managerA, user([A, system('doctor')]), [A], false],
-    ['manager at A+B vs manager at A', managerAB, managerA, [A], true],
-    ['manager at A vs manager at A+B', managerA, managerAB, [A, B], false],
-    ['anyone vs a user with nothing', user([A, system('sale')]), user(), [], true],
-  ])('%s', (_, actor, target, locations, expected) => {
-    expect(isNotWeakerThan(actor, target, locations)).toBe(expected);
+  it.each<[string, EffectivePermissions, EffectivePermissions, boolean]>([
+    ['owner vs manager', owner, managerA, true],
+    ['manager vs owner', managerAB, owner, false],
+    ['owner vs owner', owner, owner, true],
+    ['manager vs sale at the same branch', managerA, user([A, sale]), true],
+    ['manager at A vs sale at B (shift.view at B)', managerA, user([B, sale]), false],
+    ['manager vs doctor (customer.view all)', managerA, user([A, system('doctor')]), false],
+    ['manager at A+B vs manager at A', managerAB, managerA, true],
+    ['manager at A vs manager at A+B', managerA, managerAB, false],
+    ['anyone vs a user with nothing', user([A, system('sale')]), user(), true],
+  ])('%s', (_, actor, target, expected) => {
+    expect(isNotWeakerThan(actor, target)).toBe(expected);
   });
 });
