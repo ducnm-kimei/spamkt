@@ -116,13 +116,9 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT', 'DELETE'],
       columns: { UPDATE: ['role_id', 'updated_at'] },
     },
-    // Durable RBAC revision (S1-08c, migration 0021): read it; the SECURITY INVOKER bump triggers
-    // upsert it as the caller (INSERT tenant_id, UPDATE revision and updated_at; forward only,
-    // trigger). No DELETE, no created_at.
-    'public.rbac_revisions': {
-      table: ['SELECT'],
-      columns: { INSERT: ['tenant_id'], UPDATE: ['revision', 'updated_at'] },
-    },
+    // Durable RBAC revision (S1-08c, migration 0021): read only; written by the SECURITY DEFINER
+    // bump (DEFINER_FUNCTIONS) only.
+    'public.rbac_revisions': { table: ['SELECT'] },
     // Login sessions (S1-06a, migration 0017): activity, idle expiry and revocation only (final
     // once set, trigger); never the user, the absolute expiry, the device label or the OTP marker.
     // DELETE takes the session's refresh tokens with it (cascade).
@@ -352,6 +348,13 @@ export const DEFINER_FUNCTIONS: Names = {
   // test/db/tenant-domains.test.sql and test/db/tenant-resolution.test.ts.
   'public.lookup_tenant(text)':
     'Host → tenant UUID routing over tenant_domains only; reads no tenant business table',
+  // S1-08c (migration 0021): owner spa_migrator, search_path pg_catalog, fired by statement
+  // triggers on role_permissions, user_branch_roles, users and branches; reads only the
+  // statement's transition tables and upserts rbac_revisions (+1, forward only) of the tenants of
+  // the rows the caller itself changed, through owner-only policies; asserted in
+  // test/db/rbac-revision.test.sql. EXECUTE revoked from PUBLIC (a trigger function anyway).
+  'public.rbac_revision_bump()':
+    'RBAC revision bump: +1 on rbac_revisions for the tenants of rows the caller just changed',
 };
 
 /**

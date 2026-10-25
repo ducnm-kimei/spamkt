@@ -243,34 +243,41 @@ describe('user_branch_roles: the last owner (LAST_OWNER)', () => {
     expect(owners.map((r) => r.userId)).toEqual([a.saleUser]);
   });
 
-  it('two concurrent removals of the last two owners: exactly one commits', async () => {
-    const a = await assignedTenant();
-    await withTenant(a.tenantId, (tx) =>
-      tx.insert(userBranchRoles).values({
-        tenantId: a.tenantId,
-        userId: a.saleUser,
-        branchId: null,
-        roleId: a.ownerRole,
-      }),
-    );
-    // Both transactions delete their row before either commits (deferred check at COMMIT).
-    let arrive!: () => void;
-    let arrived = 0;
-    const bothDeleted = new Promise<void>((resolve) => (arrive = resolve));
-    const remove = (userId: string) =>
-      withTenant(a.tenantId, async (tx) => {
-        await tx
-          .delete(userBranchRoles)
-          .where(and(eq(userBranchRoles.userId, userId), eq(userBranchRoles.roleId, a.ownerRole)));
-        if (++arrived === 2) arrive();
-        await bothDeleted;
-      });
-    const results = await Promise.allSettled([remove(a.ownerUser), remove(a.saleUser)]);
-    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-    const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
-    expect(errorSqlState(rejected.reason)).toBe(DENIED);
-    expect((await rowsOf(a.tenantId)).filter((r) => r.roleId === a.ownerRole)).toHaveLength(1);
-  });
+  // Since 0021 (S1-08c) the second removal waits at its statement, on the tenant's RBAC revision
+  // row the first removal's bump holds until COMMIT (lock order in 0021's header); the deferred
+  // last-owner check then fails it at its own COMMIT. Both run at once; a hang fails the timeout.
+  it(
+    'two concurrent removals of the last two owners: exactly one commits, the other LAST_OWNER',
+    { timeout: 15_000 },
+    async () => {
+      const a = await assignedTenant();
+      await withTenant(a.tenantId, (tx) =>
+        tx.insert(userBranchRoles).values({
+          tenantId: a.tenantId,
+          userId: a.saleUser,
+          branchId: null,
+          roleId: a.ownerRole,
+        }),
+      );
+      const remove = (userId: string) =>
+        withTenant(a.tenantId, (tx) =>
+          tx
+            .delete(userBranchRoles)
+            .where(and(eq(userBranchRoles.userId, userId), eq(userBranchRoles.roleId, a.ownerRole))),
+        );
+      const results = await Promise.allSettled([remove(a.ownerUser), remove(a.saleUser)]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      expect(errorSqlState(rejected.reason)).toBe(DENIED);
+      const messages: string[] = [];
+      for (let e = rejected.reason as unknown; e instanceof Error; e = e.cause) {
+        messages.push(e.message);
+      }
+      expect(messages.join(' | ')).toMatch(/LAST_OWNER/);
+      expect((await rowsOf(a.tenantId)).filter((r) => r.roleId === a.ownerRole)).toHaveLength(1);
+    },
+  );
+
 });
 
 describe('user_branch_roles as spa_platform: no privilege, even inside a tenant', () => {

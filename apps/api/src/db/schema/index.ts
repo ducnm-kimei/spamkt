@@ -803,15 +803,14 @@ export const userBranchRoles = pgTable(
 ).enableRLS();
 
 // The tenant's durable RBAC revision (S1-08c, erd.md §4; CLAUDE.md invariants 1-2): the freshness
-// authority of cached effective permissions (perm:<tenant>:<user>, S1-08f). Triggers (migration
-// 0021) advance it in the SAME transaction as every change that can alter anyone's permissions:
-// roles, role_permissions and user_branch_roles (any row change, cascades included), a user's
-// status, and a branch insert, delete or status change (a chain-wide `branch` grant is a snapshot
-// of the active branches). Deferred constraint triggers run the increments at COMMIT, so a
-// rollback drops them. One row per tenant, created by the first such change; no row reads as
-// revision 0. Only ever goes up (trigger); never deleted.
-// Writes by column (migration 0021): spa_app SELECTs, INSERTs tenant_id, UPDATEs revision and
-// updated_at (the triggers' upsert runs as the caller: SECURITY INVOKER).
+// authority of cached effective permissions (perm:<tenant>:<user>, S1-08f). Statement-level
+// triggers (migration 0021) advance it immediately, in the same transaction, once per tenant per
+// statement, for every change that can alter anyone's permissions: grants, assignments, a user's
+// status, a branch insert, delete or status change. A rollback undoes it. One row per tenant,
+// created by the first such change; no row reads as revision 0. Only goes up; never deleted.
+// spa_app only SELECTs it; the bump is a SECURITY DEFINER function owned by spa_migrator, which
+// writes any tenant's row through the owner-only policies below (no runtime role is covered).
+const OWNER_ONLY = 'spa_migrator' as const;
 export const rbacRevisions = pgTable(
   'rbac_revisions',
   {
@@ -827,6 +826,14 @@ export const rbacRevisions = pgTable(
       foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
     }),
     tenantIsolation(),
+    pgPolicy('rbac_bump_select', { for: 'select', to: OWNER_ONLY, using: sql`true` }),
+    pgPolicy('rbac_bump_insert', { for: 'insert', to: OWNER_ONLY, withCheck: sql`true` }),
+    pgPolicy('rbac_bump_update', {
+      for: 'update',
+      to: OWNER_ONLY,
+      using: sql`true`,
+      withCheck: sql`true`,
+    }),
   ],
 ).enableRLS();
 

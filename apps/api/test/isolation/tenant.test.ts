@@ -8,7 +8,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { branches, tenants, users } from '../../src/db/schema/index.js';
+import { branches, tenants } from '../../src/db/schema/index.js';
 import { createLogger, type DestinationStream, LOG } from '@spamkt/logger';
 import { loadAppDatabaseConfig } from '../../src/platform/config/database.js';
 import {
@@ -381,22 +381,19 @@ describe('withTenant: guards', () => {
     openDatabase(log.logger);
     try {
       let pidA = 0;
-      const email = `leak-${uuidv7()}@spa.vn`;
       const run = withTenant(a.id, async (tx) => {
         pidA = await pidOf(tx);
         // Away to B at session level, a write, then back to A locally: the pre-COMMIT check sees A.
-        // users has no RBAC-revision trigger on INSERT (a branch write is refused, next test).
         await tx.execute(sql`SELECT set_config('app.tenant_id', ${b.id}, false)`);
-        await tx.insert(users).values({ tenantId: b.id, fullName: 'cài cắm', email });
+        await tx.insert(branches).values({ tenantId: b.id, name: 'cài cắm' });
         await tx.execute(sql`SELECT set_config('app.tenant_id', ${a.id}, true)`);
         return 'saved';
       });
       expect(await sqlState(run)).toBe('TENANT_CONTEXT_LEAKED'); // never reported as a success
       // Undetectable before COMMIT (#26 lint follow-up): the write is committed, hence the error.
-      const leaked = await withTenant(b.id, (tx) =>
-        tx.select({ id: users.id }).from(users).where(eq(users.email, email)),
+      expect((await snapshot(b.id)).branches).toEqual(
+        expect.arrayContaining([expect.stringMatching(/:cài cắm$/)]),
       );
-      expect(leaked).toHaveLength(1);
       expect(log.lines).toEqual([
         expect.objectContaining({ msg: LOG.dbTenantContextLeaked, code: 'TENANT_CONTEXT_LEAKED' }),
       ]);
@@ -405,22 +402,6 @@ describe('withTenant: guards', () => {
     } finally {
       openDatabase();
     }
-  });
-
-  it('refuses at COMMIT a leaked write that changes RBAC data of another tenant (42501)', async () => {
-    // Safety net of migration 0021 (S1-08c): the deferred RBAC-revision bump runs at COMMIT under
-    // the context then in force (A), so B's revision row fails RLS and the whole write is undone.
-    const [a, b] = await twoTenants();
-    const run = withTenant(a.id, async (tx) => {
-      await tx.execute(sql`SELECT set_config('app.tenant_id', ${b.id}, false)`);
-      await tx.insert(branches).values({ tenantId: b.id, name: 'cài cắm' });
-      await tx.execute(sql`SELECT set_config('app.tenant_id', ${a.id}, true)`);
-      return 'saved';
-    });
-    expect(await sqlState(run)).toBe(RLS_VIOLATION);
-    expect((await snapshot(b.id)).branches).not.toEqual(
-      expect.arrayContaining([expect.stringMatching(/:cài cắm$/)]),
-    );
   });
 
   it('destroys the connection when fn commits, sets a session-level tenant and then throws', async () => {

@@ -1,5 +1,5 @@
 {
-  "id": "447dbfa9-16d6-4936-bda8-2cba9266ae01",
+  "id": "606ab1c7-fe1f-4e07-8cf7-c525b9bd1206",
   "prevId": "c3f9658d-6aba-4612-ad4b-bd7aa9d9b6ca",
   "version": "7",
   "dialect": "postgresql",
@@ -1404,6 +1404,28 @@
           "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
+        },
+        "rbac_bump_select": {
+          "name": "rbac_bump_select",
+          "as": "PERMISSIVE",
+          "for": "SELECT",
+          "to": ["spa_migrator"],
+          "using": "true"
+        },
+        "rbac_bump_insert": {
+          "name": "rbac_bump_insert",
+          "as": "PERMISSIVE",
+          "for": "INSERT",
+          "to": ["spa_migrator"],
+          "withCheck": "true"
+        },
+        "rbac_bump_update": {
+          "name": "rbac_bump_update",
+          "as": "PERMISSIVE",
+          "for": "UPDATE",
+          "to": ["spa_migrator"],
+          "using": "true",
+          "withCheck": "true"
         }
       },
       "checkConstraints": {

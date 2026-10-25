@@ -42,18 +42,18 @@ describe('migration 0021: rbac_revisions as spa_app', () => {
   const addBranch = (tenantId: string, name: string) =>
     withTenant(tenantId, (tx) => tx.insert(schema.branches).values({ tenantId, name }));
 
-  it('starts at 0 (no row), then one increment per change, committed with it', async () => {
+  it('starts at 0 (no row), then one increment per changing statement, at once', async () => {
     const tenantId = await createTestTenant('Spa revision');
     expect(await revisionOf(tenantId)).toBe(0);
     await addBranch(tenantId, 'A1');
     expect(await revisionOf(tenantId)).toBe(1);
-    // Deferred to COMMIT: the changing transaction still sees the old revision, then it is 2.
+    // Immediate: the changing transaction sees its own increment; a 3-row statement counts once.
     const inside = await withTenant(tenantId, async (tx) => {
-      await tx.insert(schema.branches).values({ tenantId, name: 'A2' });
+      await tx.insert(schema.branches).values(['A2', 'A3', 'A4'].map((name) => ({ tenantId, name })));
       const [row] = await tx.select().from(schema.rbacRevisions);
       return row?.revision;
     });
-    expect(inside).toBe(1);
+    expect(inside).toBe(2);
     expect(await revisionOf(tenantId)).toBe(2);
   });
 
@@ -74,20 +74,22 @@ describe('migration 0021: rbac_revisions as spa_app', () => {
     expect(await revisionOf(tenantId)).toBe(8);
   });
 
-  it('spa_app cannot move it back, set it on insert, delete it or reach another tenant', async () => {
+  it('spa_app reads only: no INSERT, UPDATE, DELETE, direct bump, nor another tenant', async () => {
     const a = await createTestTenant('Spa revision A');
     const b = await createTestTenant('Spa revision B');
     await addBranch(a, 'A1');
     await addBranch(a, 'A2');
     await addBranch(b, 'B1');
-    const back = withTenant(a, (tx) => tx.update(schema.rbacRevisions).set({ revision: 1 }));
-    expect(await sqlState(back)).toBe('23514');
-    const remove = withTenant(a, (tx) => tx.delete(schema.rbacRevisions));
-    expect(await sqlState(remove)).toBe('42501');
-    const forged = withTenant(b, (tx) =>
-      tx.execute(sql`INSERT INTO rbac_revisions (tenant_id, revision) VALUES (${b}, 99)`),
-    );
-    expect(await sqlState(forged)).toBe('42501');
+    for (const statement of [
+      sql`UPDATE rbac_revisions SET revision = 9223372036854775807`,
+      sql`UPDATE rbac_revisions SET updated_at = now()`,
+      sql`DELETE FROM rbac_revisions`,
+      sql`INSERT INTO rbac_revisions (tenant_id) VALUES (${a})`,
+      sql`INSERT INTO rbac_revisions (tenant_id, revision) VALUES (${a}, 99)`,
+      sql`SELECT public.rbac_revision_bump()`,
+    ]) {
+      expect(await sqlState(withTenant(a, (tx) => tx.execute(statement)))).toBe('42501');
+    }
     // Another tenant's row: RLS hides it from reads, and writes cannot reach it.
     const peek = await withTenant(a, (tx) =>
       tx.select().from(schema.rbacRevisions).where(eq(schema.rbacRevisions.tenantId, b)),
@@ -367,12 +369,6 @@ describe('migrations 0000-0003: tenant tables', () => {
           'status',
           'updated_at',
         ].map((c) => ({ col: `users.${c}`, privileges: 'UPDATE' })),
-        // The bump triggers' upsert of the RBAC revision (S1-08c, 0021), run as the caller.
-        ...insert('rbac_revisions', ['tenant_id']),
-        ...['revision', 'updated_at'].map((c) => ({
-          col: `rbac_revisions.${c}`,
-          privileges: 'UPDATE',
-        })),
         // The role of an assignment (S1-05c, 0016): never the user, branch or creator.
         ...['role_id', 'updated_at'].map((c) => ({
           col: `user_branch_roles.${c}`,
