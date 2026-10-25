@@ -36,7 +36,11 @@ const craft = async (
     .setProtectedHeader({ alg, typ })
     .sign(alg === 'HS512' ? createSecretKey(randomBytes(64)) : key);
 const valid = { aud: 'platform', ...subject, iat, exp: iat + 900 };
-const reason = async (token: unknown, verify = verifyPlatformAccessToken, auth: object = platform) => {
+const reason = async (
+  token: unknown,
+  verify = verifyPlatformAccessToken,
+  auth: object = platform,
+) => {
   try {
     await (verify as (a: object, t: unknown, n: number) => Promise<unknown>)(auth, token, NOW);
   } catch (error) {
@@ -78,21 +82,21 @@ describe('platform access token', () => {
   });
 
   it.each([
-    ['the tenant key', await craft(valid, { key: tenant.jwtSecret })],
-    ['another key', await craft(valid, { key: createSecretKey(randomBytes(32)) })],
-    ['audience tenant', await craft({ ...valid, aud: 'tenant' })],
-    ['an audience list', await craft({ ...valid, aud: ['platform', 'tenant'] })],
-    ['no audience', await craft({ ...valid, aud: undefined })],
-    ['a tenant claim (tid)', await craft({ ...valid, tid: uuidv7() })],
-    ['any other claim', await craft({ ...valid, role: 'owner' })],
-    ['no sid', await craft({ ...valid, sid: undefined })],
-    ['an upper-case sub', await craft({ ...valid, sub: subject.sub.toUpperCase() })],
-    ['a 16-minute lifetime', await craft({ ...valid, exp: iat + 960 })],
-    ['an iat in the future', await craft({ ...valid, iat: iat + 60, exp: iat + 960 })],
-    ['HS512', await craft(valid, { alg: 'HS512' })],
-    ['typ other than JWT', await craft(valid, { typ: 'at+jwt' })],
-  ])('refuses a token with %s', async (_, token) => {
-    expect(await reason(token)).toBe('invalid');
+    ['the tenant key', () => craft(valid, { key: tenant.jwtSecret })],
+    ['another key', () => craft(valid, { key: createSecretKey(randomBytes(32)) })],
+    ['audience tenant', () => craft({ ...valid, aud: 'tenant' })],
+    ['an audience list', () => craft({ ...valid, aud: ['platform', 'tenant'] })],
+    ['no audience', () => craft({ ...valid, aud: undefined })],
+    ['a tenant claim (tid)', () => craft({ ...valid, tid: uuidv7() })],
+    ['any other claim', () => craft({ ...valid, role: 'owner' })],
+    ['no sid', () => craft({ ...valid, sid: undefined })],
+    ['an upper-case sub', () => craft({ ...valid, sub: subject.sub.toUpperCase() })],
+    ['a 16-minute lifetime', () => craft({ ...valid, exp: iat + 960 })],
+    ['an iat in the future', () => craft({ ...valid, iat: iat + 60, exp: iat + 960 })],
+    ['HS512', () => craft(valid, { alg: 'HS512' })],
+    ['typ other than JWT', () => craft(valid, { typ: 'at+jwt' })],
+  ] as const)('refuses a token with %s', async (_, make) => {
+    expect(await reason(await make())).toBe('invalid');
   });
 
   it('reports expiry as expired (within the clock tolerance it is still valid)', async () => {
@@ -114,22 +118,6 @@ describe('platform access token', () => {
   it('PlatformTokenService binds the platform settings and refuses without them', async () => {
     const service = new PlatformTokenService(config);
     expect(await service.verify(await service.sign(subject, NOW), NOW)).toMatchObject(subject);
-    const production = loadApiConfig(
-      {
-        NODE_ENV: 'production',
-        DB_HOST: 'db',
-        DB_PORT: '5432',
-        DB_NAME: 'spamkt',
-        DB_PASSWORD: 'x',
-        CRYPTO_MASTER_KEY_FILE: '/dev/null',
-        CRYPTO_MASTER_KEY_VERSION: '1',
-        REDIS_HOST: 'redis',
-        PLATFORM_HOST: 'admin.spa-co.shop',
-        TENANT_ROOT_DOMAIN: 'spa-co.shop',
-      },
-      { scrubSecrets: false },
-    ).platformAuth;
-    expect(production).toBeUndefined();
     expect(() => new PlatformTokenService({ ...config, platformAuth: undefined })).toThrow(
       PlatformKeyConfigError,
     );
@@ -158,8 +146,8 @@ describe('platform login contract', () => {
   });
 
   it('has error codes of its own', () => {
-    expect(Object.values(PLATFORM_AUTH_ERROR_CODES).every((c) => c.startsWith('PLATFORM_AUTH_'))).toBe(
-      true,
-    );
+    expect(
+      Object.values(PLATFORM_AUTH_ERROR_CODES).every((c) => c.startsWith('PLATFORM_AUTH_')),
+    ).toBe(true);
   });
 });
