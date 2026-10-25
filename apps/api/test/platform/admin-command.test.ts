@@ -63,6 +63,8 @@ const typing = (wrong = 0) => {
   });
   return { confirm, shown };
 };
+/** An operator typing `password` when asked. */
+const answer = (password: string) => vi.fn(async () => password);
 const adminByEmail = (email: string) => withPlatform((tx) => findLoginAdmin(tx, email));
 const auditOf = (adminId: string) =>
   withPlatform((tx) =>
@@ -92,8 +94,8 @@ const created = async () => {
   const email = freshEmail();
   const operator = typing();
   const id = await service.create(
-    { email, fullName: 'Quản trị', password: PASSWORD },
-    operator.confirm,
+    { email, fullName: 'Quản trị' },
+    { password: answer(PASSWORD), confirm: operator.confirm },
   );
   return { id, email, secret: secretOf(operator.shown[0]!) };
 };
@@ -103,8 +105,8 @@ describe('create', () => {
     const email = freshEmail();
     const operator = typing(1); // one wrong code first
     const id = await service.create(
-      { email: ` ${email.toUpperCase()} `, fullName: '  Quản trị  ', password: PASSWORD },
-      operator.confirm,
+      { email: ` ${email.toUpperCase()} `, fullName: '  Quản trị  ' },
+      { password: answer(PASSWORD), confirm: operator.confirm },
     );
     expect(operator.confirm).toHaveBeenCalledTimes(2);
     expect(new Set(operator.shown).size).toBe(1); // one enrolment, one URI
@@ -117,36 +119,48 @@ describe('create', () => {
     expect(
       (await totp.decryptSecret(id, admin.totpSecretEnc)).equals(secretOf(operator.shown[0]!)),
     ).toBe(true);
-    expect(await auditOf(id)).toEqual([{ action: 'platform.admin.created', after: null }]);
+    expect(await auditOf(id)).toEqual([{ action: 'platform.admin.created', after: { by: 'cli' } }]);
   });
 
   it('commits nothing without a valid code, and refuses before enrolment what cannot succeed', async () => {
     const email = freshEmail();
     const operator = typing(ENROLMENT_ATTEMPTS);
     const error = await failureOf(() =>
-      service.create({ email, fullName: 'X', password: PASSWORD }, operator.confirm),
+      service.create(
+        { email, fullName: 'X' },
+        { password: answer(PASSWORD), confirm: operator.confirm },
+      ),
     );
     expect(error).toMatchObject({ code: 'ADMIN_TOTP_NOT_CONFIRMED' });
     expect(operator.confirm).toHaveBeenCalledTimes(ENROLMENT_ATTEMPTS);
     expect(await adminByEmail(email)).toBeUndefined();
 
     const { email: taken } = await created();
-    for (const [input, code] of [
-      [{ email: taken, fullName: 'X', password: PASSWORD }, 'ADMIN_EXISTS'],
-      [{ email: 'not-an-email', fullName: 'X', password: PASSWORD }, 'ADMIN_EMAIL_INVALID'],
-      [{ email: freshEmail(), fullName: '   ', password: PASSWORD }, 'ADMIN_NAME_INVALID'],
-      [{ email: freshEmail(), fullName: 'X', password: 'short' }, 'ADMIN_PASSWORD_REJECTED'],
+    // Email, name and existence are checked before the password is asked; the password before
+    // the enrolment.
+    for (const [input, password, code, asked] of [
+      [{ email: taken, fullName: 'X' }, PASSWORD, 'ADMIN_EXISTS', false],
+      [{ email: 'not-an-email', fullName: 'X' }, PASSWORD, 'ADMIN_EMAIL_INVALID', false],
+      [{ email: freshEmail(), fullName: '   ' }, PASSWORD, 'ADMIN_NAME_INVALID', false],
+      [{ email: freshEmail(), fullName: 'X' }, 'short', 'ADMIN_PASSWORD_REJECTED', true],
     ] as const) {
       const never = typing();
-      const refused = await failureOf(() => service.create(input, never.confirm));
+      const ask = answer(password);
+      const refused = await failureOf(() =>
+        service.create(input, { password: ask, confirm: never.confirm }),
+      );
       expect(refused).toBeInstanceOf(AdminCommandError);
       expect(refused).toMatchObject({ code });
       expect((refused as Error).message).not.toContain(PASSWORD);
+      expect(ask).toHaveBeenCalledTimes(asked ? 1 : 0);
       expect(never.confirm).not.toHaveBeenCalled();
     }
     const same = freshEmail();
     const matching = await failureOf(() =>
-      service.create({ email: same, fullName: 'X', password: same }, typing().confirm),
+      service.create(
+        { email: same, fullName: 'X' },
+        { password: answer(same), confirm: typing().confirm },
+      ),
     );
     expect(matching).toMatchObject({
       code: 'ADMIN_PASSWORD_REJECTED',
@@ -165,7 +179,7 @@ describe('resets', () => {
         .set({ failedCount: 3, lockoutLevel: 2, lockedUntil: sql`now() + interval '1 hour'` })
         .where(eq(platformAdmins.id, id)),
     );
-    expect(await service.resetPassword({ email, password: NEW_PASSWORD })).toEqual({
+    expect(await service.resetPassword({ email }, answer(NEW_PASSWORD))).toEqual({
       adminId: id,
       revokedSessions: 2,
     });
@@ -177,16 +191,18 @@ describe('resets', () => {
       'password_changed',
     ]);
     expect(await auditOf(id)).toEqual([
-      { action: 'platform.admin.created', after: null },
+      { action: 'platform.admin.created', after: { by: 'cli' } },
       ...sessions.sort().map((sessionId) => ({
         action: 'platform.auth.session_revoked',
         after: { sessionId, reason: 'password_changed', by: 'cli' },
       })),
-      { action: 'platform.admin.password_reset', after: { revokedSessions: 2 } },
+      { action: 'platform.admin.password_reset', after: { by: 'cli', revokedSessions: 2 } },
     ]);
+    const unasked = answer(NEW_PASSWORD);
     expect(
-      await failureOf(() => service.resetPassword({ email: freshEmail(), password: NEW_PASSWORD })),
+      await failureOf(() => service.resetPassword({ email: freshEmail() }, unasked)),
     ).toMatchObject({ code: 'ADMIN_NOT_FOUND' });
+    expect(unasked).not.toHaveBeenCalled(); // checked before the password is asked
   });
 
   it('reset-totp: replaced only after a code of the new secret; old codes stop working', async () => {
@@ -220,7 +236,7 @@ describe('resets', () => {
     const before = (await adminByEmail(email))!.passwordHash;
     const record = vi.spyOn(audit, 'record').mockRejectedValueOnce(new Error('audit down'));
     try {
-      await expect(service.resetPassword({ email, password: NEW_PASSWORD })).rejects.toThrow();
+      await expect(service.resetPassword({ email }, answer(NEW_PASSWORD))).rejects.toThrow();
     } finally {
       record.mockRestore();
     }
@@ -287,5 +303,9 @@ describe('admin.cli.ts', () => {
     const unknown = await cli(['reset-password', '--email', freshEmail()], `${NEW_PASSWORD}\n`);
     expect(unknown).toMatchObject({ code: 1 });
     expect(unknown.output).toContain('ADMIN_NOT_FOUND');
+    // A pipe that ends without a line: refused with fixed text, nothing changed.
+    const closed = await cli(['reset-password', '--email', email], '');
+    expect(closed).toMatchObject({ code: 1 });
+    expect(closed.output).toContain('đầu vào đã đóng');
   }, 60_000);
 });

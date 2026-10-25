@@ -1,18 +1,21 @@
 // Super Admin account administration for the container CLI (S1-15h; US-ADM-01: "the first Super
 // Admin is created by a CLI command in the container, there is no registration API"; Q-16 (a);
 // CLAUDE.md invariants 7 and 8). Three operations, each committing in one withPlatform
-// transaction with its platform audit:
+// transaction with its platform audit (`by: 'cli'`):
 //   create          a new active admin, only once a code of its freshly generated TOTP secret is
 //                   confirmed (TOTP is mandatory: no account without it);
 //   reset-password  a new password; every live session is revoked;
 //   reset-totp      a new confirmed TOTP secret; every live session is revoked.
-// Enrolment material (the otpauth URI) exists only inside create / reset-totp and is handed to the
-// operator's `confirm` callback once; nothing here logs, stores or returns it, the password or a
-// code. No session or token is ever issued here. A new admin's UUID v7 id and its secret's
-// envelope bound to it come from one call (TotpService.sealForNewAdmin, S1-15g), then the row is
-// inserted. Hashing and the operator's
-// confirmation happen outside any transaction; the TOTP secret buffer is zeroed after use.
+// Inputs are checked before the operator is asked anything: email, name, and whether the account
+// exists (a plain read), then the password, then the enrolment. Enrolment material (the otpauth
+// URI) exists only inside create / reset-totp and is handed to the operator's `confirm` callback
+// once; nothing here logs, stores or returns it, the password or a code. No session or token is
+// ever issued here. A new admin's UUID v7 id and its secret's envelope bound to it come from one
+// call (TotpService.sealForNewAdmin, S1-15g). Hashing and the operator's answers happen outside
+// any transaction; the TOTP secret buffer is zeroed after use.
 import { normalizeEmail, passwordPolicyIssues, type PasswordPolicyIssue } from '@spamkt/shared';
+import { eq } from 'drizzle-orm';
+import { platformAdmins } from '../../../db/schema/index.js';
 import { type Tx, withPlatform } from '../../../platform/db/index.js';
 import type { PasswordService } from '../../auth/password.service.js';
 import type { PlatformAuditWriter } from '../audit/platform-audit-writer.js';
@@ -55,6 +58,8 @@ export type ConfirmEnrolment = (enrolment: {
   readonly uri: string;
   readonly attempt: number;
 }) => Promise<string>;
+/** Asks the operator for the new password (hidden input or protected stdin). */
+export type AskPassword = () => Promise<string>;
 
 export class AdminCommandService {
   constructor(
@@ -66,23 +71,21 @@ export class AdminCommandService {
 
   /** Creates an active admin once its TOTP is confirmed; returns its id. */
   async create(
-    input: { readonly email: string; readonly fullName: string; readonly password: string },
-    confirm: ConfirmEnrolment,
+    input: { readonly email: string; readonly fullName: string },
+    ask: { readonly password: AskPassword; readonly confirm: ConfirmEnrolment },
   ): Promise<string> {
     const email = emailOf(input.email);
     const fullName = input.fullName.trim();
     if (fullName === '' || [...fullName].length > ADMIN_NAME_MAX) {
       throw new AdminCommandError('ADMIN_NAME_INVALID');
     }
-    const passwordHash = await this.hash(input.password, email);
-    // Fail before the operator sets up an authenticator for an account that cannot be created.
-    if ((await withPlatform((tx) => lockAdminByEmail(tx, email))) !== undefined) {
-      throw new AdminCommandError('ADMIN_EXISTS');
-    }
+    if ((await this.idOf(email)) !== undefined) throw new AdminCommandError('ADMIN_EXISTS');
+    const passwordHash = await this.hash(await ask.password(), email);
     // The id comes with its envelope (sealForNewAdmin): the only way an admin id is chosen.
-    const { id, totpSecretEnc, step } = await this.enrol(email, confirm, (secret) =>
+    const { sealed, step } = await this.enrol(email, ask.confirm, (secret) =>
       this.totp.sealForNewAdmin(secret),
     );
+    const { id, totpSecretEnc } = sealed;
     await withPlatform(async (tx) => {
       const inserted = await insertAdmin(tx, {
         id,
@@ -93,15 +96,20 @@ export class AdminCommandService {
         confirmedStep: step,
       });
       if (inserted === undefined) throw new AdminCommandError('ADMIN_EXISTS'); // created meanwhile
-      await this.audit.record(tx, { action: 'platform.admin.created', adminId: id });
+      await this.audit.record(tx, {
+        action: 'platform.admin.created',
+        adminId: id,
+        after: { by: 'cli' },
+      });
     });
     return id;
   }
 
   /** Replaces the password (lockout cleared) and revokes every live session. */
-  async resetPassword(input: { readonly email: string; readonly password: string }) {
+  async resetPassword(input: { readonly email: string }, password: AskPassword) {
     const email = emailOf(input.email);
-    const passwordHash = await this.hash(input.password, email);
+    if ((await this.idOf(email)) === undefined) throw new AdminCommandError('ADMIN_NOT_FOUND');
+    const passwordHash = await this.hash(await password(), email);
     return withPlatform(async (tx) => {
       const id = await this.locked(tx, email);
       await replaceAdminPassword(tx, id, passwordHash);
@@ -109,7 +117,7 @@ export class AdminCommandService {
       await this.audit.record(tx, {
         action: 'platform.admin.password_reset',
         adminId: id,
-        after: { revokedSessions: revoked },
+        after: { by: 'cli', revokedSessions: revoked },
       });
       return { adminId: id, revokedSessions: revoked };
     });
@@ -118,11 +126,11 @@ export class AdminCommandService {
   /** Replaces the TOTP secret once a code of the new one is confirmed; revokes every session. */
   async resetTotp(input: { readonly email: string }, confirm: ConfirmEnrolment) {
     const email = emailOf(input.email);
-    const id = await withPlatform((tx) => this.locked(tx, email));
-    const { totpSecretEnc, step } = await this.enrol(email, confirm, async (secret) => ({
-      id,
-      totpSecretEnc: await this.totp.encryptSecret(id, secret),
-    }));
+    const id = await this.idOf(email);
+    if (id === undefined) throw new AdminCommandError('ADMIN_NOT_FOUND');
+    const { sealed: totpSecretEnc, step } = await this.enrol(email, confirm, (secret) =>
+      this.totp.encryptSecret(id, secret),
+    );
     return withPlatform(async (tx) => {
       if ((await this.locked(tx, email)) !== id) throw new AdminCommandError('ADMIN_NOT_FOUND');
       await replaceAdminTotp(tx, id, totpSecretEnc, step);
@@ -130,10 +138,21 @@ export class AdminCommandService {
       await this.audit.record(tx, {
         action: 'platform.admin.totp_reset',
         adminId: id,
-        after: { revokedSessions: revoked },
+        after: { by: 'cli', revokedSessions: revoked },
       });
       return { adminId: id, revokedSessions: revoked };
     });
+  }
+
+  /** The id of the admin with this email, any status, or undefined: a plain read, no lock. */
+  private async idOf(email: string): Promise<string | undefined> {
+    const [row] = await withPlatform((tx) =>
+      tx
+        .select({ id: platformAdmins.id })
+        .from(platformAdmins)
+        .where(eq(platformAdmins.email, email)),
+    );
+    return row?.id;
   }
 
   private async hash(password: string, email: string): Promise<string> {
@@ -142,19 +161,19 @@ export class AdminCommandService {
     return this.passwords.hash(password);
   }
 
-  /** A new secret, confirmed by the operator, sealed by `seal`; the step its code used (a new
-   * secret: no step consumed yet). */
-  private async enrol(
+  /** A new secret, confirmed by the operator, then sealed by `seal`; the step its code used (a
+   * new secret: no step consumed yet). */
+  private async enrol<T>(
     email: string,
     confirm: ConfirmEnrolment,
-    seal: (secret: Buffer) => Promise<{ id: string; totpSecretEnc: Buffer }>,
-  ) {
+    seal: (secret: Buffer) => Promise<T>,
+  ): Promise<{ sealed: T; step: number }> {
     const secret = this.totp.generateSecret();
     try {
       const uri = this.totp.enrollmentUri(secret, email);
       for (let attempt = 1; attempt <= ENROLMENT_ATTEMPTS; attempt++) {
         const step = this.totp.verify(secret, await confirm({ uri, attempt }), null, this.now());
-        if (step !== undefined) return { ...(await seal(secret)), step };
+        if (step !== undefined) return { sealed: await seal(secret), step };
       }
       throw new AdminCommandError('ADMIN_TOTP_NOT_CONFIRMED');
     } finally {

@@ -98,9 +98,13 @@ describe('sanitizePlatformAuditEntry', () => {
   });
 
   it('stores no after for a field-less action, and accepts disable / enable', () => {
-    expect(sanitizePlatformAuditEntry({ action: 'platform.admin.created', adminId }).after).toBe(
-      null,
-    );
+    expect(
+      sanitizePlatformAuditEntry({
+        action: 'platform.admin.created',
+        adminId,
+        after: { by: 'cli' },
+      }).after,
+    ).toEqual({ by: 'cli' });
     for (const entry of [
       { action: 'platform.admin.disabled', adminId, after: { by: 'cli', revokedSessions: 2 } },
       { action: 'platform.admin.enabled', adminId, after: { by: 'admin' } },
@@ -150,7 +154,7 @@ describe('sanitizePlatformAuditEntry', () => {
     ],
     [
       'a negative count',
-      { action: 'platform.admin.totp_reset', adminId, after: { revokedSessions: -1 } },
+      { action: 'platform.admin.totp_reset', adminId, after: { by: 'cli', revokedSessions: -1 } },
     ],
     // Every field of an action is required.
     [
@@ -163,7 +167,15 @@ describe('sanitizePlatformAuditEntry', () => {
       'a disable without its actor',
       { action: 'platform.admin.disabled', adminId, after: { revokedSessions: 1 } },
     ],
-    ['an after on a field-less action', { action: 'platform.admin.created', adminId, after: {} }],
+    ['a creation without its actor', { action: 'platform.admin.created', adminId, after: {} }],
+    [
+      'a reset without its actor',
+      {
+        action: 'platform.admin.password_reset',
+        adminId,
+        after: { revokedSessions: 1 },
+      },
+    ],
     // The actor of a revocation is fixed by its reason.
     [
       'a revocation without its actor',
@@ -205,7 +217,7 @@ describe('PlatformAuditWriter.record', () => {
       writer.record(tx, {
         action: 'platform.admin.password_reset',
         adminId,
-        after: { revokedSessions: 2 },
+        after: { by: 'cli', revokedSessions: 2 },
         context: { ip: '192.0.2.1', requestId },
       }),
     );
@@ -215,7 +227,7 @@ describe('PlatformAuditWriter.record', () => {
         action: 'platform.admin.password_reset',
         targetTenantId: null,
         before: null,
-        after: { revokedSessions: 2 },
+        after: { by: 'cli', revokedSessions: 2 },
         ip: '192.0.2.1',
         requestId,
       },
@@ -226,7 +238,11 @@ describe('PlatformAuditWriter.record', () => {
     const adminId = await newAdmin();
     const error = await failureOf(() =>
       withPlatform(async (tx) => {
-        await writer.record(tx, { action: 'platform.admin.created', adminId });
+        await writer.record(tx, {
+          action: 'platform.admin.created',
+          adminId,
+          after: { by: 'cli' },
+        });
         throw new Error('later step failed');
       }),
     );
@@ -267,7 +283,7 @@ describe('PlatformAuditWriter.record', () => {
           .set({ failedCount: 4 })
           .where(eq(platformAdmins.id, adminId));
         await writer
-          .record(tx, { action: 'platform.admin.created', adminId })
+          .record(tx, { action: 'platform.admin.created', adminId, after: { by: 'cli' } })
           .catch((e: unknown) => (caught = e));
       }),
     );
@@ -298,7 +314,11 @@ describe('PlatformAuditWriter.record', () => {
   it('maps a database failure to AUDIT_DB_FAILED with the SQLSTATE only', async () => {
     const error = await failureOf(() =>
       withPlatform((tx) =>
-        writer.record(tx, { action: 'platform.admin.created', adminId: uuidv7() }),
+        writer.record(tx, {
+          action: 'platform.admin.created',
+          adminId: uuidv7(),
+          after: { by: 'cli' },
+        }),
       ),
     );
     expect(error).toBeInstanceOf(AuditError);

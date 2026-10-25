@@ -22,6 +22,8 @@ const count = z.number().int().min(0).max(2_147_483_647);
 const PLATFORM_ACTORS = ['admin', 'system', 'cli'] as const;
 type PlatformActor = (typeof PLATFORM_ACTORS)[number];
 const by = z.enum(PLATFORM_ACTORS);
+/** Who managed an account (platform.admin.*): the container CLI or another admin. */
+const managedBy = z.enum(['cli', 'admin']);
 
 type AdminRule = 'required' | 'optional';
 const define = <R extends AdminRule, F extends Record<string, z.ZodType>>(admin: R, fields: F) =>
@@ -67,14 +69,12 @@ export const PLATFORM_AUDIT_ACTIONS = Object.freeze({
   }),
   // Account management by the container CLI (S1-15h) or another admin (S1-16): the account
   // concerned; resets and disabling report how many sessions they revoked.
-  'platform.admin.created': define('required', {}),
-  'platform.admin.password_reset': define('required', { revokedSessions: count }),
-  'platform.admin.totp_reset': define('required', { revokedSessions: count }),
-  'platform.admin.disabled': define('required', {
-    by: z.enum(['cli', 'admin']),
-    revokedSessions: count,
-  }),
-  'platform.admin.enabled': define('required', { by: z.enum(['cli', 'admin']) }),
+  // `by`: the container CLI (S1-15h) or another admin (S1-16).
+  'platform.admin.created': define('required', { by: managedBy }),
+  'platform.admin.password_reset': define('required', { by: managedBy, revokedSessions: count }),
+  'platform.admin.totp_reset': define('required', { by: managedBy, revokedSessions: count }),
+  'platform.admin.disabled': define('required', { by: managedBy, revokedSessions: count }),
+  'platform.admin.enabled': define('required', { by: managedBy }),
 });
 
 /** Who revokes a platform session for each reason (platform.auth.session_revoked). */
