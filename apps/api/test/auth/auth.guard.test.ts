@@ -1,14 +1,23 @@
-// AuthGuard (S1-07h) over HTTP on a real Nest server (createApp: TenantMiddleware, SameOriginGuard,
-// ProblemFilter; the guard after SameOriginGuard, as S1-07h2 registers it) bound to an ephemeral
-// loopback port, with sessions in the Compose Postgres. The tenant resolver is a stub mapping hosts
-// to real tenants. Test-only controllers: they read no tenant data and need no permission (S1-08),
+// AuthGuard (S1-07h) over HTTP on a real Nest server, exactly as createApp registers it (S1-07h2:
+// TenantMiddleware, SameOriginGuard, AuthGuard, ProblemFilter) bound to an ephemeral loopback
+// port, with sessions in the Compose Postgres. The tenant resolver is a stub mapping hosts to real
+// tenants. Test-only controllers: they read no tenant data and need no permission (S1-08),
 // so the definition-of-done §5 permission cases do not apply; tenant separation is the "token of A
 // on host B" case. Database outages are simulated on the pg client. No external service.
 import { createSecretKey, randomBytes } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import 'reflect-metadata';
-import { Controller, Get, HttpCode, Module, Post, Req, SetMetadata } from '@nestjs/common';
+import {
+  Controller,
+  type ExecutionContext,
+  Get,
+  HttpCode,
+  Module,
+  Post,
+  Req,
+  SetMetadata,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { eq } from 'drizzle-orm';
@@ -31,7 +40,11 @@ import {
   type SessionTimes,
 } from '../../src/modules/auth/sessions.repository.js';
 import { generateRefreshToken, signAccessToken } from '../../src/modules/auth/token.service.js';
-import { type ApiConfig, loadApiConfig } from '../../src/platform/config/config.module.js';
+import {
+  type ApiConfig,
+  ConfigError,
+  loadApiConfig,
+} from '../../src/platform/config/config.module.js';
 import {
   closeDatabase,
   DbAccessError,
@@ -139,12 +152,10 @@ let app: NestExpressApplication | undefined;
 let port = 0;
 let logs: string[] = [];
 
-async function start(options: { platformGuard?: boolean } = {}) {
+async function start() {
   logs = [];
   const logger = createLogger('info', { write: (line: string) => void logs.push(line) });
   app = await createApp(config, logger, [GuardProbeModule], { tenantResolver: resolver });
-  // Not yet registered by createApp (S1-07h2): added after SameOriginGuard, the order it will use.
-  app.useGlobalGuards(new AuthGuard(app.get(Reflector), auth, logger, options));
   await app.listen(0, '127.0.0.1');
   port = (app.getHttpServer().address() as AddressInfo).port;
 }
@@ -376,12 +387,24 @@ describe('AuthGuard: default deny', () => {
   });
 
   it('leaves @Platform() routes to a registered platform guard, never as a tenant principal', async () => {
-    await start({ platformGuard: true });
-    const user = await signedIn(A);
-    const admin = await send(PLATFORM, '/platform/ag-admin', { lines: bearer(user.token) });
-    expect([admin.status, bodyOf(admin).principal]).toEqual([200, null]);
-    handled.length = 0;
-    expectRefused(await send(PLATFORM, '/platform/ag', { lines: bearer(user.token) }));
+    // createApp registers none yet (S1-07h2); the guard S1-15 builds with platformGuard: true.
+    const req = { headersDistinct: {} };
+    const res = { setHeader: vi.fn() };
+    const context = {
+      getType: () => 'http',
+      getHandler: () => PlatformAdminController.prototype.get,
+      getClass: () => PlatformAdminController,
+      switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+    } as unknown as ExecutionContext;
+    const reflector = new Reflector();
+    await expect(
+      new AuthGuard(reflector, auth, undefined, { platformGuard: true }).canActivate(context),
+    ).resolves.toBe(true);
+    expect(principalOf(req)).toBeUndefined();
+    const refused = await new AuthGuard(reflector, auth)
+      .canActivate(context)
+      .catch((error: { getStatus(): number }) => error.getStatus());
+    expect(refused).toBe(401);
   });
 
   it('serves @Public() routes anonymously, inherited too; a route-level @Authenticated() overrides', async () => {
@@ -417,6 +440,16 @@ describe('AuthGuard: default deny', () => {
     const text = logs.join('\n');
     expect(text).not.toContain(user.token.split('.')[2]!);
     expect(text).not.toMatch(/bearer/i);
+  });
+});
+
+describe('createApp', () => {
+  it('refuses to build an api without auth settings: a ConfigError naming AUTH_* (fail closed)', async () => {
+    const error = await createApp({ ...config, auth: undefined }, createLogger('silent')).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as ConfigError).missing).toEqual(['AUTH_JWT_SECRET_FILE']);
   });
 });
 
