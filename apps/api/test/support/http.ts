@@ -1,0 +1,54 @@
+// Raw HTTP client of the API suites that run a real server on a loopback port: node:http (fetch
+// forbids setting Host, and joins repeated headers), so a test chooses Host, Origin, Sec-Fetch-Site,
+// Content-Type and repeated header lines freely. Never leaves 127.0.0.1.
+import { type IncomingHttpHeaders, request as httpRequest } from 'node:http';
+
+export interface Reply {
+  status: number;
+  headers: IncomingHttpHeaders;
+  text: string;
+}
+
+export interface SendOptions {
+  /** The body; GET/HEAD and null send none (no Content-Length, no Transfer-Encoding). */
+  readonly body?: string | null;
+  /** Override the same-origin JSON defaults; `undefined` removes one. */
+  readonly headers?: Readonly<Record<string, string | undefined>>;
+  /** Extra header lines sent as given after the others (a repeated name stays repeated). */
+  readonly lines?: readonly (readonly [string, string])[];
+}
+
+/** One request to 127.0.0.1:`port` with Host `host` (a name, or name:port); by default a
+ * same-origin JSON request of that origin (Origin http://<host>, Sec-Fetch-Site same-origin). */
+export function send(
+  port: number,
+  method: string,
+  host: string,
+  path: string,
+  { body, headers = {}, lines = [] }: SendOptions = {},
+): Promise<Reply> {
+  const named: Record<string, string> = {
+    host,
+    'content-type': 'application/json',
+    origin: `http://${host}`,
+    'sec-fetch-site': 'same-origin',
+  };
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined) delete named[name];
+    else named[name] = value;
+  }
+  const payload = method === 'GET' || method === 'HEAD' || body == null ? undefined : body;
+  // Node sends no length for a DELETE body by default: declare it.
+  if (payload !== undefined) named['content-length'] = String(Buffer.byteLength(payload));
+  const all = [...Object.entries(named), ...lines].flat();
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path, method, headers: all }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => (text += chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, text }));
+    });
+    req.on('error', reject);
+    req.end(payload);
+  });
+}

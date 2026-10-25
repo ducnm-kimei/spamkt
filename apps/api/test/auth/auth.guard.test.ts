@@ -1,0 +1,464 @@
+// AuthGuard (S1-07h) over HTTP on a real Nest server (createApp: TenantMiddleware, SameOriginGuard,
+// ProblemFilter; the guard after SameOriginGuard, as S1-07h2 registers it) bound to an ephemeral
+// loopback port, with sessions in the Compose Postgres. The tenant resolver is a stub mapping hosts
+// to real tenants. Test-only controllers: they read no tenant data and need no permission (S1-08),
+// so the definition-of-done §5 permission cases do not apply; tenant separation is the "token of A
+// on host B" case. Database outages are simulated on the pg client. No external service.
+import { createSecretKey, randomBytes } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import 'reflect-metadata';
+import { Controller, Get, HttpCode, Module, Post, Req, SetMetadata } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { eq } from 'drizzle-orm';
+import type { Request } from 'express';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createLogger, LOG } from '@spamkt/logger';
+import { problemSchema } from '@spamkt/shared';
+import { createApp } from '../../src/app.module.js';
+import { tenants, users } from '../../src/db/schema/index.js';
+import {
+  AuthGuard,
+  isDatabaseUnavailable,
+  principalOf,
+  SESSION_CHECK_RETRY_AFTER_S,
+} from '../../src/modules/auth/auth.guard.js';
+import {
+  createSession,
+  revokeSession,
+  type SessionTimes,
+} from '../../src/modules/auth/sessions.repository.js';
+import { generateRefreshToken, signAccessToken } from '../../src/modules/auth/token.service.js';
+import { type ApiConfig, loadApiConfig } from '../../src/platform/config/config.module.js';
+import {
+  closeDatabase,
+  DbAccessError,
+  withPlatformTenant,
+  withTenant,
+} from '../../src/platform/db/index.js';
+import {
+  Authenticated,
+  Platform,
+  Public,
+  ROUTE_ACCESS,
+  routeAccessOf,
+} from '../../src/platform/security/route-access.js';
+import { answerClientQuery, spyClientQueries } from '../support/db.js';
+import { type Reply, send as sendRaw } from '../support/http.js';
+import { mountedRoutes } from '../support/routes.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
+
+const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
+const auth = config.auth!;
+const PLATFORM = config.platformHost!;
+const HOST_A = 'acme.spa.localhost';
+const HOST_B = 'bravo.spa.localhost';
+const HOST_C = 'charlie.spa.localhost';
+const hosts = new Map<string, string>();
+
+const handled: string[] = [];
+const echo = (route: string, req: Request) => {
+  handled.push(route);
+  return { principal: principalOf(req) ?? null };
+};
+
+@Controller('ag/items')
+class ItemsController {
+  @Get()
+  list(@Req() req: Request) {
+    return echo('list', req);
+  }
+
+  @Post()
+  @HttpCode(200)
+  create(@Req() req: Request) {
+    return echo('create', req);
+  }
+}
+
+@Controller('ag/open')
+@Public()
+class OpenController {
+  @Get()
+  open(@Req() req: Request) {
+    return echo('open', req);
+  }
+
+  @Get('closed')
+  @Authenticated()
+  closed(@Req() req: Request) {
+    return echo('closed', req);
+  }
+}
+
+/** Inherits @Public() from its parent controller, as the guard reads it (getClass()). */
+@Controller('ag/open-child')
+class OpenChildController extends OpenController {}
+
+/** A platform route without @Platform(): the authenticated default, refused on the platform host. */
+@Controller('platform/ag')
+class PlatformDefaultController {
+  @Get()
+  get(@Req() req: Request) {
+    return echo('platform-default', req);
+  }
+}
+
+/** A @Platform() route: refused until a platform guard is registered (S1-15). */
+@Controller('platform/ag-admin')
+@Platform()
+class PlatformAdminController {
+  @Get()
+  get(@Req() req: Request) {
+    return echo('platform-admin', req);
+  }
+}
+
+@Module({
+  controllers: [
+    ItemsController,
+    OpenController,
+    OpenChildController,
+    PlatformDefaultController,
+    PlatformAdminController,
+  ],
+})
+class GuardProbeModule {}
+
+const resolver = {
+  resolve: async (req: IncomingMessage) => {
+    const tenantId = hosts.get((req.headers.host ?? '').split(':', 1)[0]!);
+    if (tenantId === undefined) throw new Error('unknown host in test');
+    return tenantId;
+  },
+};
+
+let app: NestExpressApplication | undefined;
+let port = 0;
+let logs: string[] = [];
+
+async function start(options: { platformGuard?: boolean } = {}) {
+  logs = [];
+  const logger = createLogger('info', { write: (line: string) => void logs.push(line) });
+  app = await createApp(config, logger, [GuardProbeModule], { tenantResolver: resolver });
+  // Not yet registered by createApp (S1-07h2): added after SameOriginGuard, the order it will use.
+  app.useGlobalGuards(new AuthGuard(app.get(Reflector), auth, logger, options));
+  await app.listen(0, '127.0.0.1');
+  port = (app.getHttpServer().address() as AddressInfo).port;
+}
+
+const bearer = (token: string): [string, string][] => [['authorization', `Bearer ${token}`]];
+
+/** GET (or a same-origin JSON POST) on `host` with extra header lines. */
+const send = (
+  host: string,
+  path: string,
+  { method = 'GET', lines = [] as [string, string][] } = {},
+) => sendRaw(port, method, `${host}:${port}`, path, { body: '{}', lines });
+const bodyOf = (reply: Reply) => JSON.parse(reply.text) as Record<string, unknown>;
+
+/** An active user of `tenantId` with one live session. */
+async function signedIn(tenantId: string) {
+  const userId = uuidv7();
+  const session: SessionTimes = await withTenant(tenantId, async (tx) => {
+    await tx.insert(users).values({
+      id: userId,
+      tenantId,
+      fullName: 'Lan',
+      email: `${userId}@spa.vn`,
+      status: 'active',
+    });
+    return createSession(
+      tx,
+      { userId, refreshTokenDigest: generateRefreshToken().digest },
+      { idleSeconds: auth.refreshIdleTtlSeconds, absoluteSeconds: auth.refreshAbsoluteTtlSeconds },
+    );
+  });
+  const subject = { tid: tenantId, sub: userId, sid: session.sessionId };
+  return { ...subject, token: await signAccessToken(auth, subject) };
+}
+
+/** From now on the session check's query (captured from one served request) fails with `error`. */
+async function failSessionQueries(token: string, error: Error) {
+  const spy = spyClientQueries();
+  expect((await send(HOST_A, '/ag/items', { lines: bearer(token) })).status).toBe(200);
+  spy.restore();
+  handled.length = 0;
+  const text = spy.calls.map((c) => c.text).find((t) => t.includes('"user_sessions"'));
+  answerClientQuery(text!, error);
+}
+const refused = () => Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+
+/** The single 401 every refusal is, and nothing handled. `presented`: a token was sent. */
+function expectRefused(reply: Reply, { code = 'AUTH_UNAUTHENTICATED', presented = true } = {}) {
+  expect(reply.status).toBe(401);
+  expect(reply.headers['www-authenticate']).toBe(
+    presented ? 'Bearer error="invalid_token"' : 'Bearer',
+  );
+  expect(problemSchema.parse(bodyOf(reply))).toMatchObject({ status: 401, code });
+  expect(handled).toEqual([]);
+}
+
+let A = '';
+let B = '';
+beforeAll(async () => {
+  A = await createTestTenant('Spa guard A');
+  B = await createTestTenant('Spa guard B');
+  hosts.set(HOST_A, A).set(HOST_B, B);
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await app?.close();
+  app = undefined;
+  handled.length = 0;
+});
+afterAll(() => closeDatabase());
+
+describe('AuthGuard: default deny', () => {
+  it('serves a live session and binds its principal server side', async () => {
+    await start();
+    const user = await signedIn(A);
+    const reply = await send(HOST_A, '/ag/items', { lines: bearer(user.token) });
+    expect(reply.status).toBe(200);
+    expect(bodyOf(reply).principal).toEqual({
+      tenantId: A,
+      userId: user.sub,
+      sessionId: user.sid,
+    });
+    const post = await send(HOST_A, '/ag/items', { method: 'POST', lines: bearer(user.token) });
+    expect(post.status).toBe(200);
+    expect(handled).toEqual(['list', 'create']);
+  });
+
+  it('refuses a route without any access metadata when no token is sent', async () => {
+    await start();
+    expectRefused(await send(HOST_A, '/ag/items'), { presented: false });
+    expectRefused(await send(HOST_A, '/ag/items', { method: 'POST' }), { presented: false });
+  });
+
+  it.each([
+    ['another scheme', (t: string) => [['authorization', `Basic ${t}`]], true],
+    ['no token', () => [['authorization', 'Bearer ']], false],
+    ['two headers', (t: string) => [...bearer(t), ...bearer(t)], false],
+    ['a cookie', (t: string) => [['cookie', `access_token=${t}`]], false],
+    ['trailing text', (t: string) => [['authorization', `Bearer ${t} x`]], false],
+  ] as [string, (t: string) => [string, string][], boolean][])(
+    'refuses a token presented as %s',
+    async (_, lines) => {
+      await start();
+      const user = await signedIn(A);
+      // None of these is a bearer token the guard reads: the bare challenge.
+      expectRefused(await send(HOST_A, '/ag/items', { lines: lines(user.token) }), {
+        presented: false,
+      });
+    },
+  );
+
+  it('refuses forged, expired and garbage tokens; expiry has its own code', async () => {
+    await start();
+    const user = await signedIn(A);
+    const forged = await signAccessToken(
+      { ...auth, jwtSecret: createSecretKey(randomBytes(32)) },
+      user,
+    );
+    const [header, payload] = user.token.split('.');
+    const unsigned = `${Buffer.from('{"alg":"none","typ":"JWT"}').toString('base64url')}.${payload}.`;
+    for (const token of [forged, unsigned, `${header}.${payload}.x`, 'garbage']) {
+      expectRefused(await send(HOST_A, '/ag/items', { lines: bearer(token) }));
+    }
+    const old = await signAccessToken(
+      auth,
+      user,
+      Date.now() - (auth.accessTokenTtlSeconds + 60) * 1000,
+    );
+    expectRefused(await send(HOST_A, '/ag/items', { lines: bearer(old) }), {
+      code: 'AUTH_TOKEN_EXPIRED',
+    });
+  });
+
+  it("refuses tenant A's token on tenant B's host", async () => {
+    await start();
+    const user = await signedIn(A);
+    expectRefused(await send(HOST_B, '/ag/items', { lines: bearer(user.token) }));
+  });
+
+  it('refuses a revoked session, a disabled user, a suspended tenant and a foreign session id', async () => {
+    await start();
+    const revoked = await signedIn(A);
+    await withTenant(A, (tx) => revokeSession(tx, revoked.sid, 'self'));
+    const disabled = await signedIn(A);
+    await withTenant(A, (tx) =>
+      tx
+        .update(users)
+        .set({ status: 'disabled', disabledAt: new Date() })
+        .where(eq(users.id, disabled.sub)),
+    );
+    const other = await signedIn(A);
+    const mixed = await signAccessToken(auth, { tid: A, sub: other.sub, sid: revoked.sid });
+    const unknown = await signAccessToken(auth, { tid: A, sub: other.sub, sid: uuidv7() });
+    for (const token of [revoked.token, disabled.token, mixed, unknown]) {
+      expectRefused(await send(HOST_A, '/ag/items', { lines: bearer(token) }));
+    }
+    const C = await createTestTenant('Spa guard C');
+    hosts.set(HOST_C, C);
+    const suspended = await signedIn(C);
+    expect((await send(HOST_C, '/ag/items', { lines: bearer(suspended.token) })).status).toBe(200);
+    handled.length = 0;
+    await withPlatformTenant(C, (tx) =>
+      tx.update(tenants).set({ status: 'suspended' }).where(eq(tenants.id, C)),
+    );
+    expectRefused(await send(HOST_C, '/ag/items', { lines: bearer(suspended.token) }));
+  });
+
+  it('an unreachable database is a quiet 503 with Retry-After, warned once a minute', async () => {
+    await start();
+    const user = await signedIn(A);
+    await failSessionQueries(user.token, refused());
+    for (let i = 0; i < 3; i++) {
+      const reply = await send(HOST_A, '/ag/items', { lines: bearer(user.token) });
+      expect(reply.status).toBe(503);
+      expect(reply.headers['retry-after']).toBe(String(SESSION_CHECK_RETRY_AFTER_S));
+      expect(problemSchema.parse(bodyOf(reply))).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    }
+    expect(handled).toEqual([]);
+    const lines = logs.map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.filter((l) => l.msg === LOG.requestFailed)).toEqual([]); // quiet: no error lines
+    expect(lines.filter((l) => l.msg === LOG.authSessionCheckDegraded)).toEqual([
+      expect.objectContaining({ level: 'warn', code: 'SESSION_CHECK_UNAVAILABLE', count: 1 }),
+    ]);
+  });
+
+  it('any other session-check failure is a logged 500, never 503 and never authenticated', async () => {
+    await start();
+    const user = await signedIn(A);
+    await failSessionQueries(
+      user.token,
+      Object.assign(new Error('relation missing'), { code: '42P01' }),
+    );
+    const reply = await send(HOST_A, '/ag/items', { lines: bearer(user.token) });
+    expect(reply.status).toBe(500);
+    expect(problemSchema.parse(bodyOf(reply))).toMatchObject({ code: 'INTERNAL_ERROR' });
+    expect(handled).toEqual([]);
+    expect(logs.some((l) => (JSON.parse(l) as { msg: string }).msg === LOG.requestFailed)).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    [refused(), true],
+    [Object.assign(new Error('x'), { code: '08006' }), true],
+    [Object.assign(new Error('x'), { code: '57P01' }), true],
+    [Object.assign(new Error('x'), { code: '57014' }), true],
+    [new Error('timeout exceeded when trying to connect'), true],
+    [new Error('Connection terminated unexpectedly'), true],
+    [new Error('wrapped', { cause: refused() }), true],
+    [new DbAccessError('DB_CLOSED'), true],
+    [new DbAccessError('TX_ABORTED'), false],
+    [new DbAccessError('TENANT_ID_INVALID'), false],
+    [Object.assign(new Error('x'), { code: '42P01' }), false],
+    [Object.assign(new Error('Connection terminated'), { code: '23505' }), false],
+    [new TypeError('bug'), false],
+    ['ECONNREFUSED', false],
+  ])('isDatabaseUnavailable(%s) is %s', (error, expected) => {
+    expect(isDatabaseUnavailable(error)).toBe(expected);
+  });
+
+  it('the platform host: default routes refuse a tenant token; @Platform() routes fail closed', async () => {
+    await start();
+    const user = await signedIn(A);
+    expectRefused(await send(PLATFORM, '/platform/ag', { lines: bearer(user.token) }));
+    expectRefused(await send(PLATFORM, '/platform/ag'), { presented: false });
+    // No platform guard registered yet (S1-15): a @Platform() route is refused, token or not.
+    expectRefused(await send(PLATFORM, '/platform/ag-admin'), { presented: false });
+    expectRefused(await send(PLATFORM, '/platform/ag-admin', { lines: bearer(user.token) }));
+  });
+
+  it('leaves @Platform() routes to a registered platform guard, never as a tenant principal', async () => {
+    await start({ platformGuard: true });
+    const user = await signedIn(A);
+    const admin = await send(PLATFORM, '/platform/ag-admin', { lines: bearer(user.token) });
+    expect([admin.status, bodyOf(admin).principal]).toEqual([200, null]);
+    handled.length = 0;
+    expectRefused(await send(PLATFORM, '/platform/ag', { lines: bearer(user.token) }));
+  });
+
+  it('serves @Public() routes anonymously, inherited too; a route-level @Authenticated() overrides', async () => {
+    await start();
+    for (const path of ['/ag/open', '/ag/open-child']) {
+      const open = await send(HOST_A, path);
+      expect([open.status, bodyOf(open).principal]).toEqual([200, null]);
+    }
+    handled.length = 0;
+    expectRefused(await send(HOST_A, '/ag/open/closed'), { presented: false });
+    expectRefused(await send(HOST_A, '/ag/open-child/closed'), { presented: false });
+    const user = await signedIn(A);
+    expect((await send(HOST_A, '/ag/open/closed', { lines: bearer(user.token) })).status).toBe(200);
+  });
+
+  it('runs after SameOriginGuard: a cross-origin mutation is its 403, not a 401', async () => {
+    await start();
+    const reply = await sendRaw(port, 'POST', `${HOST_A}:${port}`, '/ag/items', {
+      body: '{}',
+      headers: { origin: 'https://evil.example' },
+    });
+    expect([reply.status, bodyOf(reply).code]).toEqual([403, 'FORBIDDEN']);
+  });
+
+  it('logs no token or authorization header, refused or served', async () => {
+    await start();
+    const user = await signedIn(A);
+    expect((await send(HOST_A, '/ag/items', { lines: bearer(user.token) })).status).toBe(200);
+    await send(HOST_A, '/ag/items', { lines: bearer(`${user.token}x`) });
+    await app!.close();
+    app = undefined;
+    expect(logs.length).toBeGreaterThan(0);
+    const text = logs.join('\n');
+    expect(text).not.toContain(user.token.split('.')[2]!);
+    expect(text).not.toMatch(/bearer/i);
+  });
+});
+
+describe('route access metadata', () => {
+  const reflector = new Reflector();
+
+  it('reads the route, else the controller (inherited), else the authenticated default; refuses junk', () => {
+    const of = (h: object, c: object) => routeAccessOf(reflector, [h, c]);
+    expect(of(ItemsController.prototype.list, ItemsController)).toBe('authenticated');
+    expect(of(OpenController.prototype.open, OpenController)).toBe('public');
+    expect(of(OpenController.prototype.open, OpenChildController)).toBe('public');
+    expect(of(OpenController.prototype.closed, OpenController)).toBe('authenticated');
+    expect(of(PlatformAdminController.prototype.get, PlatformAdminController)).toBe('platform');
+    class Junk {
+      @SetMetadata(ROUTE_ACCESS, 'anyone')
+      route() {}
+    }
+    expect(() => of(Junk.prototype.route, Junk)).toThrow(TypeError);
+  });
+
+  it.each(['development', 'test', 'production'] as const)(
+    'every route createApp mounts (%s) is authenticated unless on the public allowlist',
+    async (nodeEnv: ApiConfig['nodeEnv']) => {
+      const built = await createApp({ ...config, nodeEnv }, createLogger('silent'), [], {
+        tenantResolver: resolver,
+      });
+      try {
+        await built.init();
+        const { routes, express } = mountedRoutes(built);
+        expect(routes.map((r) => r.route).sort()).toEqual(express);
+        const access = Object.fromEntries(
+          routes.map((r) => [r.route, routeAccessOf(reflector, [r.handler, r.controller])]),
+        );
+        // DevPushController is mounted in development only; no @Platform() route until S1-15.
+        const devPush =
+          nodeEnv === 'development'
+            ? { 'POST /dev/push/subscribe': 'public', 'POST /dev/push/test': 'public' }
+            : {};
+        expect(access).toEqual({ 'GET /healthz': 'public', 'GET /readyz': 'public', ...devPush });
+      } finally {
+        await built.close();
+      }
+    },
+  );
+});
