@@ -802,6 +802,33 @@ export const userBranchRoles = pgTable(
   ],
 ).enableRLS();
 
+// The tenant's durable RBAC revision (S1-08c, erd.md §4; CLAUDE.md invariants 1-2): the freshness
+// authority of cached effective permissions (perm:<tenant>:<user>, S1-08f). Triggers (migration
+// 0021) advance it in the SAME transaction as every change that can alter anyone's permissions:
+// roles, role_permissions and user_branch_roles (any row change, cascades included), a user's
+// status, and a branch insert, delete or status change (a chain-wide `branch` grant is a snapshot
+// of the active branches). A rollback rolls the increment back. One row per tenant, created by the
+// first such change; no row reads as revision 0. Only ever goes up (trigger); never deleted.
+// Writes by column (migration 0021): spa_app SELECTs, INSERTs tenant_id, UPDATEs revision and
+// updated_at (the triggers' upsert runs as the caller: SECURITY INVOKER).
+export const rbacRevisions = pgTable(
+  'rbac_revisions',
+  {
+    tenantId: uuid('tenant_id').primaryKey(),
+    revision: bigint('revision', { mode: 'number' }).notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    check('rbac_revisions_revision_positive', sql`${t.revision} > 0`),
+    foreignKey({
+      name: 'rbac_revisions_tenant_fk',
+      columns: [t.tenantId, t.tenantId],
+      foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 // Why a session was revoked (erd.md §4; US-TEN-03, 05-07; tenant suspension, S1-16).
 export const SESSION_REVOKE_REASONS = [
   'self',
