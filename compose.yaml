@@ -258,10 +258,7 @@ services:
   # and keys on the DEV database `spamkt` (its environment replaces tools', so never the test
   # database), with spa_app's and spa_platform's credentials (the tenant row, S1-03f) and the api's
   # crypto settings only. Step 2 (tenant_domains) runs in `migrate`, still the only service with
-  # `make platform-admin` (S1-15h): the Super Admin CLI in the api's image with the api's own
-  # settings (spa_platform, PLATFORM_* keys; no migrator credentials). What it prints includes the
-  # one-time TOTP enrolment URI, so dockerd keeps none of it: logging driver `none` (the attached
-  # terminal still shows it; `docker logs` and log shipping get nothing). Only `run`, never `up`.
+  # `make platform-admin` (S1-15h): it prints the TOTP enrolment URI, so logging driver `none`.
   platform-admin:
     build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
     profiles: [cli]
@@ -271,7 +268,6 @@ services:
     volumes: *api-volumes
     logging: { driver: none }
     entrypoint: [npm, run, -s, 'platform:admin', --]
-    command: []
 
   # spa_migrator's password. SEED_ALLOW is deliberately not set here: the Makefile passes it from the
   # invocation, so a bare `compose run seed` is refused.

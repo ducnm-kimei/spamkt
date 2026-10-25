@@ -190,11 +190,8 @@ audit-partitions-check: ## Alert check only on the running DB: exit 3 if fewer t
 outbox-replay: ## Re-dispatch dead-lettered outbox events as spa_relay (IDS="[--forget] <event uuid> ..."; rows of the last day)
 	$(COMPOSE) run --rm --build worker npm run -s outbox:replay -- $(IDS)
 
-# Super Admin accounts (S1-15h, US-ADM-01: no registration API): the `platform-admin` compose
-# service, the api's image and settings (spa_platform, PLATFORM_* keys; never migrator credentials),
-# removed after the run (--rm) and with logging driver `none`, so the one-time TOTP enrolment URI it
-# prints never reaches dockerd's logs. A terminal gives hidden input and the enrolment; a piped stdin
-# (reset-password only) runs without a TTY (-T), e.g. `printf '%s\n' "$$PW" | make platform-admin ...`.
+# Super Admin accounts (S1-15h): the `platform-admin` service (logging driver `none`: the enrolment
+# URI never reaches dockerd's logs), removed after the run; -T when stdin is piped (reset-password).
 platform-admin: ## Create / reset a Super Admin (ARGS="create --email E --name 'N'" | "reset-password --email E" | "reset-totp --email E")
 	$(COMPOSE) --profile cli run --rm $(TOOLS_BUILD) $(if $(shell [ -t 0 ] && echo tty),,-T) platform-admin $(ARGS)
 

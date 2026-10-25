@@ -1,20 +1,11 @@
-// `make platform-admin ARGS="<command> --email <email> [--name <full name>]"` (S1-15h): the only
-// way to create a Super Admin (no registration API) or reset one. Runs in the `platform-admin`
-// compose service: the api's image and settings (spa_platform, PLATFORM_* keys; never migrator
-// credentials) and logging driver `none`, so dockerd keeps none of what it prints (the one-time
-// enrolment URI holds the TOTP secret) while the operator's terminal still shows it.
-//   create --email E --name N   checks the email, name and that no such admin exists, prompts for
-//                               the password twice, shows the enrolment URI once, asks for a code
-//                               of it, then creates the admin;
-//   reset-password --email E    checks the admin exists, prompts for the new password twice (or
-//                               reads one line from a piped stdin), revokes every session;
-//   reset-totp --email E        shows a new enrolment URI once, asks for a code, revokes every
-//                               session.
-// Passwords never come from arguments or the environment: hidden terminal input (control and
-// escape sequences dropped, backspace edits, end of input refuses), or protected stdin (a pipe)
-// for reset-password only. Enrolment needs a terminal. Output is fixed text and codes (a
-// configuration error names variables only), never a password, code or secret.
-// Exit codes: 0 done, 1 refused or failed, 2 usage or configuration.
+// `make platform-admin ARGS="create --email E --name N" | "reset-password --email E" |
+// "reset-totp --email E"` (S1-15h): the only way to create or reset a Super Admin, in the
+// `platform-admin` compose service (api image and settings, no migrator credentials, logging driver
+// `none`: the one-time enrolment URI holds the TOTP secret and must never reach dockerd's logs).
+// Passwords never come from arguments or the environment: hidden terminal input (controls and
+// escape sequences dropped, end of input refuses) or, for reset-password only, one line of piped
+// stdin. Enrolment needs a terminal. Output is fixed text and codes (a configuration error names
+// variables only). Exit codes: 0 done, 1 refused or failed, 2 usage or configuration.
 import { parseArgs } from 'node:util';
 import { PasswordService } from '../../auth/password.service.js';
 import {
@@ -31,7 +22,6 @@ import { TotpService } from './totp.service.js';
 const USAGE =
   'usage: platform-admin create --email E --name N | reset-password --email E | reset-totp --email E';
 
-/** Why the operator's input ended without an answer; each maps to fixed output. */
 class InputError extends Error {
   override readonly name = 'InputError';
   constructor(readonly code: 'ABORTED' | 'MISMATCH' | 'INPUT_CLOSED') {
@@ -44,20 +34,18 @@ const INPUT_MESSAGES: Record<InputError['code'], string> = {
   INPUT_CLOSED: 'Từ chối: đầu vào đã đóng trước khi nhập xong',
 };
 
-/** The one writer of operator text: the terminal (not a log), fixed messages and the URI only. */
+/** The one writer of operator text (the terminal, not a log). */
 function say(text: string): void {
   // eslint-disable-next-line output/no-process-write -- interactive operator CLI, not a log line
   process.stdout.write(`${text}\n`);
 }
 
-/** C0 controls, DEL and C1 controls: never part of a password or a code. */
 // eslint-disable-next-line no-control-regex -- matching control characters is the point
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
 /** An escape sequence (arrow keys, paste brackets, ...): CSI ... final byte, or ESC + one char. */
 // eslint-disable-next-line no-control-regex -- matching terminal escape sequences is the point
 const ESCAPE = /\u001b(\[[0-?]*[ -/]*[@-~]|[@-Z\\-_]|.)?/gu;
 
-/** One line of hidden terminal input (no echo). Ctrl-C aborts; end of input refuses. */
 function hidden(prompt: string): Promise<string> {
   const stdin = process.stdin;
   say(prompt);
@@ -90,7 +78,6 @@ function hidden(prompt: string): Promise<string> {
   });
 }
 
-/** The first line of a piped stdin (protected input for automation); none: refused. */
 async function pipedLine(): Promise<string> {
   let text = '';
   for await (const chunk of process.stdin) text += String(chunk);
@@ -106,7 +93,6 @@ async function newPassword(): Promise<string> {
   return first;
 }
 
-/** Shows the enrolment URI once, then asks for a code of it. */
 const confirm = async ({ uri, attempt }: { uri: string; attempt: number }) => {
   if (attempt === 1) {
     say('Quét URI này bằng ứng dụng xác thực (chỉ hiện một lần, không lưu):');
@@ -122,7 +108,6 @@ type Command =
       email: string;
     };
 
-/** The command, or undefined for bad usage (a password option is unknown, hence refused). */
 function commandOf(): Command | undefined {
   try {
     const { positionals, values } = parseArgs({
@@ -137,7 +122,7 @@ function commandOf(): Command | undefined {
       return { name, email };
     }
   } catch {
-    // unknown option or a missing value: bad usage
+    return undefined; // an unknown option (--password too) or a missing value
   }
   return undefined;
 }
@@ -163,7 +148,6 @@ async function run(): Promise<number> {
     openDatabase(undefined, config.database, config.platformDatabase);
     service = new AdminCommandService(new PasswordService(), totp, new PlatformAuditWriter());
   } catch (error) {
-    // A ConfigError names variables only, never a value; anything else gets fixed text.
     say(`Cấu hình không hợp lệ${error instanceof ConfigError ? `: ${error.message}` : '.'}`);
     return 2;
   }
@@ -180,7 +164,6 @@ async function run(): Promise<number> {
     }
     return 0;
   } catch (error) {
-    // Fixed codes only: a driver or crypto error text could carry input.
     if (error instanceof AdminCommandError)
       say(`Từ chối: ${[error.code, ...error.issues].join(' ')}`);
     else if (error instanceof InputError) say(INPUT_MESSAGES[error.code]);
