@@ -488,7 +488,14 @@ describe('route access metadata', () => {
           nodeEnv === 'development'
             ? { 'POST /dev/push/subscribe': 'public', 'POST /dev/push/test': 'public' }
             : {};
-        expect(access).toEqual({ 'GET /healthz': 'public', 'GET /readyz': 'public', ...devPush });
+        expect(access).toEqual({
+          'GET /healthz': 'public',
+          'GET /readyz': 'public',
+          'POST /auth/login': 'public',
+          'POST /auth/refresh': 'public',
+          'POST /auth/logout': 'authenticated',
+          ...devPush,
+        });
       } finally {
         await built.close();
       }
