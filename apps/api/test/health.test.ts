@@ -36,6 +36,7 @@ import { NestFactory } from '@nestjs/core';
 import { sql } from 'drizzle-orm';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Public } from '../src/platform/security/route-access.js';
 import { API_PORT, createApp, main, STARTUP_CLOSE_TIMEOUT_MS } from '../src/app.module.js';
 import type { Request, Response } from 'express';
 import { Redis } from 'ioredis';
@@ -166,6 +167,7 @@ describe('decorator metadata', () => {
   }
 
   @Controller('probe')
+  @Public()
   class ProbeController {
     constructor(private readonly greeter: Greeter) {}
 
@@ -548,6 +550,7 @@ const checked = (lines: string[]) =>
   });
 
 @Controller('probe')
+@Public()
 class ProbeController {
   private readonly log = new Logger('ProbeController');
 
