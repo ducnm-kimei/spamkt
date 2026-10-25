@@ -26,5 +26,6 @@ export * from './api-contracts.ts';
 export * from './auth.ts';
 export * from './permissions.ts';
 export * from './system-role-templates.ts';
+export * from './rbac.ts';
 export * from './queue.ts';
 export * from './dev-push.ts';
