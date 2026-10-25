@@ -23,6 +23,9 @@
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
+-- 0016's deferred last-owner check (not 0021) would leave pending events before the escape hatch
+-- of section 5; the hatch migrations run it IMMEDIATE (or disable it) the same way.
+SET CONSTRAINTS last_owner IMMEDIATE;
 
 DO $suite$
 DECLARE
