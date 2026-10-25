@@ -135,6 +135,12 @@ services:
       AUTH_LOCKOUT_THRESHOLD: ${AUTH_LOCKOUT_THRESHOLD:-}
       AUTH_LOCKOUT_BASE_SECONDS: ${AUTH_LOCKOUT_BASE_SECONDS:-}
       AUTH_LOCKOUT_MAX_SECONDS: ${AUTH_LOCKOUT_MAX_SECONDS:-}
+      # Super Admin auth (S1-15f), api only, keys of their own. Unset in dev: a random signing
+      # secret per process and the public dev TOTP key (production: platform-auth.ts).
+      PLATFORM_JWT_SECRET_FILE: ${PLATFORM_JWT_SECRET_FILE:-}
+      PLATFORM_TOTP_KEY_FILE: ${PLATFORM_TOTP_KEY_FILE:-}
+      PLATFORM_TOTP_KEY_VERSION: ${PLATFORM_TOTP_KEY_VERSION:-}
+      PLATFORM_TOTP_KEYRING_FILE: ${PLATFORM_TOTP_KEYRING_FILE:-}
     volumes:
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages

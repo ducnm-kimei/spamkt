@@ -112,7 +112,7 @@ const versionSchema = z
   .pipe(z.number().int().min(1).max(MAX_MASTER_KEY_VERSION));
 
 /** A copy in its own 32-byte allocation (Buffer.alloc never uses the shared pool). */
-function copyKey(source: Uint8Array): Buffer {
+export function copyKey(source: Uint8Array): Buffer {
   const copy = Buffer.alloc(MASTER_KEY_BYTES);
   copy.set(source);
   return copy;
@@ -155,11 +155,16 @@ export function readSecretFile(path: string, maxBytes = MAX_KEY_FILE_BYTES): str
   return read.ok ? read.text : undefined;
 }
 
-/** Decodes the canonical text (surrounding whitespace ignored) to the key, decoding only once. */
-function decodeKey(raw: string, production: boolean): Buffer | undefined {
+/** Decodes the canonical text (surrounding whitespace ignored) to the key, decoding only once.
+ * Production refuses `devKey`, the publicly known dev value. Also the platform TOTP key's (S1-15f). */
+export function decodeKey(
+  raw: string,
+  production: boolean,
+  devKey = DEV_MASTER_KEY,
+): Buffer | undefined {
   const text = raw.trim();
   if (!KEY_PATTERN.test(text)) return undefined;
-  if (production && text === DEV_MASTER_KEY) return undefined;
+  if (production && text === devKey) return undefined;
   // Decoded straight into an unpooled 32-byte Buffer (Buffer.from(text, 'base64') would be pooled).
   const key = Buffer.alloc(MASTER_KEY_BYTES);
   const length = key.write(text, 'base64');
@@ -189,12 +194,14 @@ function hasDuplicateName(text: string): boolean {
 
 /**
  * Reads the keyring file: every entry must be an older version than `current` with a valid key.
- * Undefined on any failure, after zeroing the keys already decoded (all or nothing).
+ * Undefined on any failure, after zeroing the keys already decoded (all or nothing). Also the
+ * platform TOTP keyring's (S1-15f), with its own `devKey`.
  */
-function readKeyring(
+export function readKeyring(
   path: string,
   current: number,
   production: boolean,
+  devKey = DEV_MASTER_KEY,
 ): Map<number, Buffer> | undefined {
   const text = readSecretFile(path, MAX_KEYRING_FILE_BYTES);
   if (text === undefined) return undefined;
@@ -212,7 +219,7 @@ function readKeyring(
   for (const [name, value] of entries) {
     const version = Number(name);
     // Only older versions: the current one has its own source, a newer one is not deployed yet.
-    const key = version < current ? decodeKey(value, production) : undefined;
+    const key = version < current ? decodeKey(value, production, devKey) : undefined;
     if (key === undefined) {
       for (const decoded of keyring.values()) decoded.fill(0);
       return undefined;
