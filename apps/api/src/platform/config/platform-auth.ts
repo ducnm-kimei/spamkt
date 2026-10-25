@@ -1,48 +1,46 @@
-// Super Admin authentication settings (S1-15f; US-ADM-01, Q-16 (a); CLAUDE.md invariants 1
-// (exception 3) and 7). Read for APP_ROLE=api only. Platform keys are provisioned independently of
-// the tenant ones: their own access-token signing secret (aud = platform, S1-15i) and their own
-// versioned key encrypting platform_admins.totp_secret_enc (S1-15g), never a tenant DEK, the tenant
-// master keys or the tenant signing secret. Every key must differ from every other one, so a
-// mix-up in provisioning fails at startup instead of letting one key open the other surface.
-//
+// Super Admin authentication settings (S1-15f; US-ADM-01, Q-16 (a); CLAUDE.md invariant 7), read
+// for APP_ROLE=api only. Platform keys are provisioned apart from the tenant ones: a signing
+// secret for platform access tokens (S1-15i) and a versioned key encrypting
+// platform_admins.totp_secret_enc (S1-15g). Every key must differ from every other one (tenant
+// signing secret, master keys current and retained), so a provisioning mix-up fails at startup.
 // Variables (empty = unset; values trimmed):
-//   PLATFORM_JWT_SECRET_FILE     file holding base64 of at least 32 random bytes (as
-//                                AUTH_JWT_SECRET_FILE, decodeJwtSecret). Required in production
-//                                (see below); development/test without it: a random secret per
-//                                process.
-//   PLATFORM_TOTP_KEY_FILE       file holding canonical base64 of exactly 32 random bytes
-//                                (`openssl rand -base64 32`), as CRYPTO_MASTER_KEY_FILE. Required in
-//                                production; development/test without it: DEV_PLATFORM_TOTP_KEY,
-//                                publicly known, which production refuses even from a file.
-//   PLATFORM_TOTP_KEY_VERSION    1..2147483647, the version of that key (stored in each envelope
-//                                header). Required in production; development/test default 1.
-//   PLATFORM_TOTP_KEYRING_FILE   optional retained older TOTP keys, same JSON format and rules as
-//                                CRYPTO_MASTER_KEYRING_FILE: they only decrypt, new secrets use
-//                                the current key.
-//   PLATFORM_JWT_SECRET, PLATFORM_TOTP_KEY (inline) are refused everywhere and scrubbed from
-//   process.env (config.module.ts): they would show in `docker inspect`.
-// Production: until S1-15m exposes the platform routes, an api with none of the four settings has
-// no platform settings at all (fail closed: nothing can sign, encrypt or verify for the platform);
-// any one of them makes the file, the version and every rule above required. S1-15m makes them
-// required unconditionally.
-// The refresh cookie's Secure flag follows AUTH_COOKIE_SECURE; the login IP limit and account
-// lockout reuse the AUTH_* thresholds (separate limiter namespace, S1-15j). Fixed: access token
-// 15 minutes (US-ADM-01); refresh 12 hours idle, 7 days absolute (shorter than a tenant session:
-// a Super Admin session reaches every tenant's directory); cookie host-only, HttpOnly,
-// SameSite=Strict, Path=/api/platform/auth, a name of its own.
-// Errors name variables and a fixed reason only, never values, file contents or fs errors. The
-// signing secret is a KeyObject; the TOTP keys are served as fresh copies (functions, like the
-// master key), so JSON, util.inspect and logs never show them.
+//   PLATFORM_JWT_SECRET_FILE    base64 of at least 32 random bytes (decodeJwtSecret, as
+//                               AUTH_JWT_SECRET_FILE); dev/test without it: random per process.
+//   PLATFORM_TOTP_KEY_FILE      canonical base64 of exactly 32 bytes (`openssl rand -base64 32`);
+//                               dev/test without it: DEV_PLATFORM_TOTP_KEY (public, refused in
+//                               production like every public dev key).
+//   PLATFORM_TOTP_KEY_VERSION   1..int4 max, stored in each envelope header; dev/test default 1.
+//   PLATFORM_TOTP_KEYRING_FILE  retained older TOTP keys (decrypt only), the format and rules of
+//                               CRYPTO_MASTER_KEYRING_FILE.
+//   PLATFORM_JWT_SECRET, PLATFORM_TOTP_KEY (inline): refused everywhere, scrubbed from process.env.
+// Production: until S1-15m exposes the routes, none of the four settings means no platform settings
+// (fail closed: nothing signs, encrypts or verifies for the platform); any one makes the file, the
+// version and every rule required. S1-15m requires them unconditionally.
+// Reused: AUTH_COOKIE_SECURE (Secure flag) and the AUTH_* login thresholds (S1-15j). Fixed: access
+// token 15 minutes; refresh 12 h idle, 7 days absolute (owner-accepted 25/10); cookie host-only,
+// HttpOnly, SameSite=Strict, Path=/api/platform/auth, a name of its own. Errors name variables
+// and fixed reasons only. The signing secret is a KeyObject, the TOTP keys fresh copies from
+// functions: JSON, util.inspect and logs never show them.
 import { createSecretKey, type KeyObject, randomBytes } from 'node:crypto';
 import type { LogConfigReason } from '@spamkt/logger';
-import { ACCESS_TOKEN_TTL_SECONDS, decodeJwtSecret, MIN_JWT_SECRET_BYTES } from './auth.js';
+import {
+  ACCESS_TOKEN_TTL_SECONDS,
+  decodeJwtSecret,
+  MIN_JWT_SECRET_BYTES,
+  NOT_RANDOM,
+  UNREADABLE_FILE,
+} from './auth.js';
 import {
   copyKey,
   decodeKey,
-  MAX_MASTER_KEY_VERSION,
+  DEV_PLATFORM_TOTP_KEY,
+  isPublicDevKey,
   readKeyring,
   readSecretFile,
+  versionSchema,
 } from './crypto.js';
+
+export { DEV_PLATFORM_TOTP_KEY } from './crypto.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -50,20 +48,15 @@ export const PLATFORM_JWT_SECRET_FILE = 'PLATFORM_JWT_SECRET_FILE';
 export const PLATFORM_TOTP_KEY_FILE = 'PLATFORM_TOTP_KEY_FILE';
 export const PLATFORM_TOTP_KEY_VERSION = 'PLATFORM_TOTP_KEY_VERSION';
 export const PLATFORM_TOTP_KEYRING_FILE = 'PLATFORM_TOTP_KEYRING_FILE';
-const PLATFORM_SETTINGS = [
-  PLATFORM_JWT_SECRET_FILE,
-  PLATFORM_TOTP_KEY_FILE,
-  PLATFORM_TOTP_KEY_VERSION,
-  PLATFORM_TOTP_KEYRING_FILE,
-];
-/** Refused everywhere and scrubbed from process.env. */
-export const PLATFORM_INLINE_SECRETS = ['PLATFORM_JWT_SECRET', 'PLATFORM_TOTP_KEY'] as const;
-
-/**
- * DEV ONLY, publicly known (it is in this repository): base64 of the ASCII text
- * "DEV-ONLY-spamkt-platform-totp-00". Never protects real data; refused in production.
- */
-export const DEV_PLATFORM_TOTP_KEY = 'REVWLU9OTFktc3BhbWt0LXBsYXRmb3JtLXRvdHAtMDA=';
+const PLATFORM_SETTINGS = [PLATFORM_JWT_SECRET_FILE, PLATFORM_TOTP_KEY_FILE];
+/** Refused everywhere and scrubbed from process.env, each with its fixed reason. */
+const INLINE_REASONS = {
+  PLATFORM_JWT_SECRET: 'only PLATFORM_JWT_SECRET_FILE is accepted',
+  PLATFORM_TOTP_KEY: 'only PLATFORM_TOTP_KEY_FILE is accepted',
+} as const satisfies Record<string, LogConfigReason>;
+export const PLATFORM_INLINE_SECRETS = Object.keys(
+  INLINE_REASONS,
+) as (keyof typeof INLINE_REASONS)[];
 
 export const PLATFORM_REFRESH_IDLE_TTL_SECONDS = 12 * 60 * 60;
 export const PLATFORM_REFRESH_ABSOLUTE_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -112,11 +105,7 @@ export interface TenantKeys {
   readonly cookieSecure: boolean;
 }
 
-const VERSION = /^[1-9]\d{0,9}$/;
 const DIFFERENT: LogConfigReason = 'must differ from every other authentication and encryption key';
-const UNREADABLE: LogConfigReason = 'unreadable: missing, not a regular file or too large';
-const NOT_RANDOM: LogConfigReason =
-  'not base64 of at least 32 random bytes: generate it with openssl rand -base64 48';
 const same = (key: Buffer, list: readonly Buffer[]) => list.some((other) => other.equals(key));
 
 /**
@@ -139,13 +128,14 @@ export function parsePlatformAuthConfig(
     if (reason !== undefined) reasons[name] = reason;
   };
   for (const name of PLATFORM_INLINE_SECRETS) {
-    if (env[name]?.trim()) refuse(name, `only ${name}_FILE is accepted` as LogConfigReason);
+    if (env[name]?.trim()) refuse(name, INLINE_REASONS[name]);
   }
-  // Production without any PLATFORM_* setting: the platform surface stays off (no value, and the
-  // platform key provider refuses to start) until S1-15m wires the routes and makes the settings
-  // required for the api. Any one setting makes all of them required, so a partial provisioning
-  // fails here instead of falling back.
-  const configured = PLATFORM_SETTINGS.some((name) => env[name]?.trim());
+  // Production without any setting: no platform settings (see the header).
+  const configured = [
+    ...PLATFORM_SETTINGS,
+    PLATFORM_TOTP_KEY_VERSION,
+    PLATFORM_TOTP_KEYRING_FILE,
+  ].some((name) => env[name]?.trim());
   if (!api || (production && !configured)) {
     return invalid.length === 0
       ? { ok: true, value: undefined }
@@ -158,8 +148,9 @@ export function parsePlatformAuthConfig(
   if (secretFile !== undefined) {
     const text = readFile(secretFile);
     secret = text === undefined ? undefined : decodeJwtSecret(text);
-    if (secret === undefined)
-      refuse(PLATFORM_JWT_SECRET_FILE, text === undefined ? UNREADABLE : NOT_RANDOM);
+    if (secret === undefined) {
+      refuse(PLATFORM_JWT_SECRET_FILE, text === undefined ? UNREADABLE_FILE : NOT_RANDOM);
+    }
   } else if (production) missing.push(PLATFORM_JWT_SECRET_FILE);
   else secret = randomBytes(MIN_JWT_SECRET_BYTES);
 
@@ -167,22 +158,33 @@ export function parsePlatformAuthConfig(
   let version = 1;
   const versionText = env[PLATFORM_TOTP_KEY_VERSION]?.trim();
   if (versionText !== undefined) {
-    const parsed = Number(versionText);
-    if (VERSION.test(versionText) && parsed <= MAX_MASTER_KEY_VERSION) version = parsed;
+    const parsed = versionSchema.safeParse(versionText);
+    if (parsed.success) version = parsed.data;
     else refuse(PLATFORM_TOTP_KEY_VERSION);
   } else if (production) missing.push(PLATFORM_TOTP_KEY_VERSION);
+  const versionKnown = ![...missing, ...invalid].includes(PLATFORM_TOTP_KEY_VERSION);
   let totpKey: Buffer | undefined;
   const keyFile = env[PLATFORM_TOTP_KEY_FILE]?.trim() || undefined;
   if (keyFile !== undefined) {
     const text = readFile(keyFile);
-    totpKey = text === undefined ? undefined : decodeKey(text, production, DEV_PLATFORM_TOTP_KEY);
-    if (totpKey === undefined) refuse(PLATFORM_TOTP_KEY_FILE);
+    totpKey = text === undefined ? undefined : decodeKey(text, production);
+    if (totpKey === undefined) {
+      refuse(
+        PLATFORM_TOTP_KEY_FILE,
+        text === undefined
+          ? UNREADABLE_FILE
+          : production && isPublicDevKey(text)
+            ? 'a public development key is refused in production'
+            : 'not canonical base64 of exactly 32 bytes: generate it with openssl rand -base64 32',
+      );
+    }
   } else if (production) missing.push(PLATFORM_TOTP_KEY_FILE);
   else totpKey = decodeKey(DEV_PLATFORM_TOTP_KEY, false);
   let keyring: Map<number, Buffer> | undefined = new Map();
   const keyringFile = env[PLATFORM_TOTP_KEYRING_FILE]?.trim() || undefined;
-  if (keyringFile !== undefined && !invalid.includes(PLATFORM_TOTP_KEY_VERSION)) {
-    keyring = readKeyring(keyringFile, version, production, DEV_PLATFORM_TOTP_KEY);
+  // Checked against the current version only when that version is itself known (as crypto.ts).
+  if (keyringFile !== undefined && versionKnown) {
+    keyring = readKeyring(keyringFile, version, production);
     if (keyring === undefined) refuse(PLATFORM_TOTP_KEYRING_FILE);
   }
 

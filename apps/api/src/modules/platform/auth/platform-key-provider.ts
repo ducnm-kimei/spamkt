@@ -39,14 +39,13 @@ export class ConfigPlatformKeyProvider extends PlatformKeyProvider {
 
   constructor(@InjectApiConfig() config: ApiConfig) {
     super();
-    const settings = config.platformAuth;
-    if (settings === undefined) throw new PlatformKeyConfigError();
-    this.#version = settings.totpKeyVersion;
-    this.#copy = (version) =>
-      version === settings.totpKeyVersion
-        ? settings.totpKey()
-        : settings.historicalTotpKey(version);
-    for (const version of [...settings.historicalTotpKeyVersions, this.#version]) {
+    if (config.platformAuth === undefined) throw new PlatformKeyConfigError();
+    // Only the TOTP key sources: the provider never holds the signing secret.
+    const { totpKeyVersion, totpKey, historicalTotpKey, historicalTotpKeyVersions } =
+      config.platformAuth;
+    this.#version = totpKeyVersion;
+    this.#copy = (version) => (version === totpKeyVersion ? totpKey() : historicalTotpKey(version));
+    for (const version of [...historicalTotpKeyVersions, totpKeyVersion]) {
       const key = this.#copy(version);
       if (key === undefined) throw new KeyProviderError('CRYPTO_MASTER_KEY_UNKNOWN');
       try {
