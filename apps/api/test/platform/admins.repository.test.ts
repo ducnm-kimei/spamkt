@@ -77,6 +77,24 @@ describe('enrolment and lookup', () => {
     expect((await read(id)).passwordHash).toBe(HASH);
   });
 
+  it('inserts only a UUID v7 id (v4 or malformed: RangeError, nothing sent)', async () => {
+    for (const id of ['00000000-0000-4000-8000-000000000000', 'root', '']) {
+      const error = await failureOf(() =>
+        withPlatform((tx) =>
+          insertAdmin(tx, {
+            id,
+            email: `v7-${uuidv7()}@example.vn`,
+            fullName: 'X',
+            passwordHash: HASH,
+            totpSecretEnc: randomBytes(52),
+            confirmedStep: STEP,
+          }),
+        ),
+      );
+      expect(error).toBeInstanceOf(RangeError);
+    }
+  });
+
   it('finds and locks active admins only, with the database clock', async () => {
     const { id, email } = await enroll();
     const found = await withPlatform((tx) => findLoginAdmin(tx, email));
