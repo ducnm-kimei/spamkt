@@ -1,13 +1,10 @@
-// Tenant auth endpoints (S1-07i; US-TEN-01..03, US-AUD-01, #194; invariants 1, 2, 7): POST
-// /auth/login, /auth/refresh (@Public), /auth/logout (@Authenticated), all behind SameOriginGuard.
-// Tenant from the Host, IP from req.ip (TRUST_PROXY), logout's ids from AuthGuard: never a body.
-//   login    strict body (else 400); 200 = access token in JSON + refresh cookie; 401
-//            AUTH_INVALID_CREDENTIALS for every refusal; 429 + Retry-After; argon2 queue full or
-//            client gone: quiet 503 + Retry-After; limiter Redis down: logged 503 (fail closed).
-//   refresh  cookie only; any refusal is 401 AUTH_REFRESH_INVALID and clears the cookie.
-//   logout   revokes the own session, clears the cookie, 204; AuthGuard's 401 clears it too.
-// Cookie: host-only, HttpOnly, SameSite=Strict, Path=/api/auth, Secure (but development HTTP),
-// expiring with the session's idle expiry. Answers are no-store; nothing here logs a body.
+// Tenant auth endpoints (S1-07i; US-TEN-01..03, US-AUD-01, #194; invariants 1, 2, 7), all behind
+// SameOriginGuard; tenant from the Host, IP from req.ip (TRUST_PROXY), ids never from a body.
+//   login (@Public)   strict body; 401 AUTH_INVALID_CREDENTIALS for every refusal; 429/503 with
+//                     Retry-After (503: argon2 queue full, client gone, Redis or database down).
+//   refresh (@Public) cookie only; any refusal is 401 AUTH_REFRESH_INVALID and clears the cookie.
+//   logout            own session; clears the cookie, also on AuthGuard's 401 (not when expired).
+// Cookie: host-only, HttpOnly, SameSite=Strict, Path=/api/auth, Secure (but development HTTP).
 import {
   Body,
   Catch,
@@ -45,7 +42,7 @@ import { ApiProblemResponse, RETRY_AFTER_HEADER } from '../../platform/openapi/d
 import { Authenticated, Public } from '../../platform/security/route-access.js';
 import { tenantIdOf } from '../../platform/tenant/tenant.js';
 import type { AuditContext } from '../audit/audit-entry.js';
-import { principalOf } from './auth.guard.js';
+import { isDatabaseUnavailable, principalOf, SESSION_CHECK_RETRY_AFTER_S } from './auth.guard.js';
 import { LoginLimiterError } from './login-limiter.js';
 import {
   type IssuedTokens,
@@ -60,6 +57,11 @@ export const LOGIN_BUSY_RETRY_AFTER_S = 1;
 export const LOGIN_LIMITER_RETRY_AFTER_S = 5;
 const unavailable = (retryAfter: number, quiet: boolean) =>
   new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE, undefined, { retryAfter, quiet });
+/** An unreachable database is a quiet 503 + Retry-After, as in AuthGuard; other errors pass. */
+const guarded = <T>(work: Promise<T>): Promise<T> =>
+  work.catch((error: unknown) => {
+    throw isDatabaseUnavailable(error) ? unavailable(SESSION_CHECK_RETRY_AFTER_S, true) : error;
+  });
 
 class LoginRequestDto {
   @ApiProperty({ description: 'Phone number (VN by default) or email.', minLength: 1 })
@@ -100,19 +102,12 @@ function refreshCookieOf(req: Request, name: string): string | undefined {
   return values.length === 1 ? values[0] : undefined;
 }
 
-const PLATFORMS: [string, RegExp][] = [
-  ['iPhone', /iPhone/],
-  ['iPad', /iPad/],
-  ['Android', /Android/],
-  ['Windows', /Windows/],
-  ['macOS', /Macintosh/],
-  ['Linux', /Linux/],
-];
+const PLATFORM = /iPhone|iPad|Android|Windows|Macintosh|Linux/;
 
 /** Coarse device (audit context) and platform label (session) from the User-Agent, never the raw
  * header. */
 export function deviceOf(ua = ''): { device: NonNullable<AuditContext['device']>; label?: string } {
-  const label = PLATFORMS.find(([, rx]) => rx.test(ua))?.[0];
+  const label = PLATFORM.exec(ua)?.[0].replace('Macintosh', 'macOS');
   const mobile = label === 'iPhone' || (label === 'Android' && /Mobile/.test(ua));
   const tablet = label === 'iPad' || label === 'Android';
   const device = mobile ? 'mobile' : tablet ? 'tablet' : label ? 'desktop' : 'other';
@@ -130,11 +125,13 @@ export class LogoutProblemFilter extends ProblemFilter {
   }
 
   override catch(exception: unknown, host: ArgumentsHost): void {
-    // Only AuthGuard's 401: a cross-site request (SameOriginGuard's 403) must not clear it.
+    // AuthGuard's 401 only, not an expired token (the client refreshes, then retries) nor a
+    // cross-site request (SameOriginGuard's 403).
     if (
       host.getType() === 'http' &&
       exception instanceof AppException &&
-      exception.getStatus() === 401
+      exception.getStatus() === 401 &&
+      exception.code !== AUTH_ERROR_CODES.AUTH_TOKEN_EXPIRED
     ) {
       const { name } = this.config.auth!.refreshCookie;
       host.switchToHttp().getResponse<Response>().clearCookie(name, cookieOf(this.config.auth!));
@@ -194,11 +191,10 @@ export class AuthController {
       if (!res.writableEnded) aborted.abort();
     };
     res.once('close', onClose);
-    const { label } = deviceOf(req.headers['user-agent']);
-    const ctx = { ...this.#context(req), deviceLabel: label, signal: aborted.signal };
+    const ctx = { ...this.#context(req), signal: aborted.signal };
     let outcome;
     try {
-      outcome = await this.logins.login(ctx, parsed.data);
+      outcome = await guarded(this.logins.login(ctx, parsed.data));
     } catch (error) {
       if (error instanceof LoginBusyError || error instanceof LoginAbortedError) {
         throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, true);
@@ -237,7 +233,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<AccessTokenResponse> {
     const presented = refreshCookieOf(req, this.#auth.refreshCookie.name);
-    const outcome = await this.sessions.refresh(this.#context(req), presented);
+    const outcome = await guarded(this.sessions.refresh(this.#context(req), presented));
     if (outcome.kind !== 'success') {
       res.clearCookie(this.#auth.refreshCookie.name, cookieOf(this.#auth));
       throw new AppException(401, AUTH_ERROR_CODES.AUTH_REFRESH_INVALID);
@@ -254,12 +250,12 @@ export class AuthController {
     operationId: 'authLogout',
     summary: 'Log out: revoke the current session and clear the refresh cookie.',
   })
-  @ApiNoContentResponse({ description: 'Logged out (also when the session was already revoked).' })
+  @ApiNoContentResponse({ description: 'Logged out: session revoked, cookie cleared.' })
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<void> {
     const principal = principalOf(req);
     if (principal === undefined) throw new AppException(401, AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
     const subject = { sub: principal.userId, sid: principal.sessionId };
-    await this.sessions.logout(this.#context(req), subject);
+    await guarded(this.sessions.logout(this.#context(req), subject));
     res.clearCookie(this.#auth.refreshCookie.name, cookieOf(this.#auth));
   }
 
@@ -267,8 +263,11 @@ export class AuthController {
   #context(req: Request) {
     const tenantId = tenantIdOf(req);
     if (tenantId === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
-    const { device } = deviceOf(req.headers['user-agent']);
-    return { tenantId, ip: req.ip ?? '', device, requestId: requestIdOf(req) || undefined };
+    // No address: the socket is already gone, like a client that aborted.
+    if (req.ip === undefined) throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, true);
+    const { device, label } = deviceOf(req.headers['user-agent']);
+    const requestId = requestIdOf(req) || undefined;
+    return { tenantId, ip: req.ip, device, deviceLabel: label, requestId };
   }
 
   /** Sets the refresh cookie and returns the access token body. */

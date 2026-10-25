@@ -313,7 +313,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Logged out (also when the session was already revoked). */
+      /** @description Logged out: session revoked, cookie cleared. */
       204: {
         headers: {
           [name: string]: unknown;

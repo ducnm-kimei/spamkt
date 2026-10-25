@@ -8,14 +8,17 @@ import type { AddressInfo } from 'node:net';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { eq } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '@spamkt/logger';
 import { accessTokenResponseSchema, problemSchema } from '@spamkt/shared';
 import { createApp } from '../../src/app.module.js';
 import { userCredentials, users, userSessions } from '../../src/db/schema/index.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
+import { SESSION_CHECK_RETRY_AFTER_S } from '../../src/modules/auth/auth.guard.js';
+import { signAccessToken } from '../../src/modules/auth/token.service.js';
 import { type ApiConfig, loadApiConfig } from '../../src/platform/config/config.module.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { answerClientQuery, spyClientQueries } from '../support/db.js';
 import { type Reply, send as sendRaw } from '../support/http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
@@ -183,10 +186,11 @@ describe('POST /auth/login', () => {
     expect(reply.headers['set-cookie']).toBeUndefined();
   });
 
-  it('keeps unknown-user and wrong-password answers close in time (smoke)', async () => {
+  it('does the same argon2 work for an unknown user as for a wrong password (timing smoke)', async () => {
     await start({ ...base, auth: { ...auth, ipLimit: { maxFailures: 1000, windowSeconds: 600 } } });
     const { host, email } = await spa();
     await login(host, email, 'warm up');
+    const verify = vi.spyOn(PasswordService.prototype, 'verify');
     const times: Record<string, number[]> = { unknown: [], wrong: [] };
     for (let i = 0; i < 6; i++) {
       for (const [kind, identifier] of [
@@ -198,10 +202,13 @@ describe('POST /auth/login', () => {
         times[kind]!.push(performance.now() - started);
       }
     }
+    // Exactly one verification per attempt, real or dummy (deterministic, whatever the load).
+    expect(verify).toHaveBeenCalledTimes(12);
+    verify.mockRestore();
     const median = (v: number[]) => [...v].sort((x, y) => x - y)[Math.floor(v.length / 2)]!;
-    // The 50 ms bound is the serial suite's (password-timing); this smoke under parallel load only
-    // catches a missing dummy hash (an unknown user then answers ~argon2 time faster).
-    expect(Math.abs(median(times.unknown!) - median(times.wrong!))).toBeLessThan(150);
+    // The 50 ms parity bound is the serial suite's (password-timing). Under parallel load only a
+    // missing dummy hash is caught here: an unknown user would then answer in a fraction of the time.
+    expect(median(times.unknown!)).toBeGreaterThan(median(times.wrong!) / 2);
   });
 });
 
@@ -276,6 +283,64 @@ describe('POST /auth/logout', () => {
       withCookie(refreshCookie(first).value),
     );
     expectProblem(refresh, 401, 'AUTH_REFRESH_INVALID');
+  });
+});
+
+describe('logout with an expired access token, and database outages', () => {
+  it('an expired token keeps the cookie: the client refreshes, then the logout revokes', async () => {
+    await start();
+    const { host, email, tenantId, userId } = await spa();
+    const first = await login(host, email);
+    const { accessToken } = accessTokenResponseSchema.parse(json(first));
+    const claims = JSON.parse(Buffer.from(accessToken.split('.')[1]!, 'base64url').toString()) as {
+      sid: string;
+    };
+    const subject = { tid: tenantId, sub: userId, sid: claims.sid };
+    const expired = await signAccessToken(auth, subject, Date.now() - 20 * 60 * 1000);
+    const refused = await post(host, '/auth/logout', undefined, bearer(expired));
+    expectProblem(refused, 401, 'AUTH_TOKEN_EXPIRED');
+    expect(refused.headers['set-cookie']).toBeUndefined();
+    const refreshed = await post(
+      host,
+      '/auth/refresh',
+      undefined,
+      withCookie(refreshCookie(first).value),
+    );
+    expect(refreshed.status).toBe(200);
+    const fresh = accessTokenResponseSchema.parse(json(refreshed)).accessToken;
+    expect((await post(host, '/auth/logout', undefined, bearer(fresh))).status).toBe(204);
+    const sessions = await withTenant(tenantId, (tx) =>
+      tx.select({ reason: userSessions.revokeReason }).from(userSessions),
+    );
+    expect(sessions).toEqual([{ reason: 'self' }]);
+  });
+
+  it('an unreachable database during refresh is a quiet 503 with Retry-After, not a 500', async () => {
+    await start();
+    const { host, email } = await spa();
+    const first = await login(host, email);
+    const cookie = withCookie(refreshCookie(first).value);
+    // Capture the rotation statement from one refresh, then make it fail like a lost database.
+    const spy = spyClientQueries();
+    const ok = await post(host, '/auth/refresh', undefined, cookie);
+    spy.restore();
+    expect(ok.status).toBe(200);
+    const text = spy.calls.map((c) => c.text).find((t) => t.includes('refresh_tokens'));
+    const lost = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    const answer = answerClientQuery(text!, lost);
+    try {
+      const reply = await post(
+        host,
+        '/auth/refresh',
+        undefined,
+        withCookie(refreshCookie(ok).value),
+      );
+      expectProblem(reply, 503, 'SERVICE_UNAVAILABLE');
+      expect(reply.headers['retry-after']).toBe(String(SESSION_CHECK_RETRY_AFTER_S));
+    } finally {
+      answer.restore();
+    }
+    expect(logs.some((l) => l.includes('"msg":"request failed"'))).toBe(false); // quiet
   });
 });
 

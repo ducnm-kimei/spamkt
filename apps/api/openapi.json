@@ -337,7 +337,7 @@
         "parameters": [],
         "responses": {
           "204": {
-            "description": "Logged out (also when the session was already revoked)."
+            "description": "Logged out: session revoked, cookie cleared."
           },
           "401": {
             "content": {
