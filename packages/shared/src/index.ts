@@ -27,5 +27,6 @@ export * from './auth.ts';
 export * from './permissions.ts';
 export * from './system-role-templates.ts';
 export * from './rbac.ts';
+export * from './role-escalation.ts';
 export * from './queue.ts';
 export * from './dev-push.ts';
