@@ -1,10 +1,14 @@
-import { describe, expect, it } from 'vitest';
-import { type Permission, PERMISSIONS } from './permissions.ts';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  customRoleGrantSchema,
+  type Permission,
+  permissionGrantSchema,
+  PERMISSIONS,
+} from './permissions.ts';
 import {
   effectivePermissionsOf,
   effectivePermissionsSchema,
   type EffectivePermissionsInput,
-  narrowScope,
   type RoleAssignment,
   type Scope,
   scopeOf,
@@ -20,18 +24,18 @@ const X = '01900000-0000-7000-8000-0000000000ff';
 const ACTIVE = [A, B, C];
 
 type Grant = readonly [string, string];
+let roleSeq = 0;
 const role = (grants: readonly Grant[], systemKey: SystemRoleKey | null = null) => ({
+  id: `role-${++roleSeq}`,
   systemKey,
   grants: grants.map(([permission, scope]) => ({ permission, scope })),
 });
-const system = (key: SystemRoleKey) =>
-  role(Object.entries(SYSTEM_ROLE_TEMPLATES[key].grants) as Grant[], key);
-const at = (
-  branch: string | null,
-  r: RoleAssignment['role'],
-  status = 'active',
-): RoleAssignment => ({
-  branch: branch === null ? null : { id: branch, status: branch === X ? 'archived' : status },
+const system = (key: SystemRoleKey) => ({
+  ...role(Object.entries(SYSTEM_ROLE_TEMPLATES[key].grants) as Grant[], key),
+  id: `system-${key}`,
+});
+const at = (branch: string | null, r: RoleAssignment['role']): RoleAssignment => ({
+  branch: branch === null ? null : { id: branch, status: branch === X ? 'archived' : 'active' },
   role: r,
 });
 const of = (assignments: RoleAssignment[], over: Partial<EffectivePermissionsInput> = {}) =>
@@ -47,34 +51,47 @@ const scope = (parts: Partial<Scope>): Scope => ({
 });
 
 describe('effectivePermissionsOf: OR-unions of eligible assignments', () => {
-  it.each<[string, RoleAssignment[], Permission, Scope | undefined]>([
+  // [case, assignments, active branch ids, permission, expected scope]
+  it.each<[string, RoleAssignment[], string[], Permission, Scope | undefined]>([
     [
       'branch grants at two branches unite',
       [at(B, role([['chat.view', 'branch']])), at(A, role([['chat.view', 'branch']]))],
+      ACTIVE,
       'chat.view',
       scope({ branchIds: [A, B] }),
     ],
     [
       'a chain-wide branch grant covers every active branch',
       [at(null, role([['shift.manage', 'branch']]))],
+      ACTIVE,
       'shift.manage',
       scope({ branchIds: ACTIVE }),
     ],
     [
+      'a chain-wide branch grant with no active branch is no grant',
+      [at(null, role([['shift.manage', 'branch']]))],
+      [],
+      'shift.manage',
+      undefined,
+    ],
+    [
       'all absorbs branch grants',
       [at(A, role([['customer.view', 'branch']])), at(null, role([['customer.view', 'all']]))],
+      ACTIVE,
       'customer.view',
       ALL,
     ],
     [
       'a branch-local all is still the whole tenant',
       [at(A, role([['customer.view', 'all']]))],
+      ACTIVE,
       'customer.view',
       ALL,
     ],
     [
       'branch plus assigned stays a union, not the larger rank',
       [at(A, role([['customer.view', 'branch']])), at(null, role([['customer.view', 'assigned']]))],
+      ACTIVE,
       'customer.view',
       scope({ branchIds: [A], assigned: true }),
     ],
@@ -85,41 +102,53 @@ describe('effectivePermissionsOf: OR-unions of eligible assignments', () => {
         at(B, role([['appointment.view', 'assigned']])),
         at(C, role([['appointment.view', 'branch']])),
       ],
+      ACTIVE,
       'appointment.view',
       scope({ branchIds: [C], assigned: true, own: true }),
     ],
     [
       'assigned is not limited to the assignment branch',
       [at(B, role([['chat.send', 'assigned']]))],
+      ACTIVE,
       'chat.send',
       scope({ assigned: true }),
     ],
     [
       'an archived branch assignment grants nothing',
       [at(X, role([['chat.view', 'all']]))],
+      ACTIVE,
       'chat.view',
       undefined,
     ],
     [
       'an archived branch assignment adds nothing to a live one',
       [at(X, role([['chat.view', 'branch']])), at(A, role([['chat.view', 'branch']]))],
+      ACTIVE,
       'chat.view',
       scope({ branchIds: [A] }),
     ],
     [
-      'a chain-wide branch grant with no active branch is no grant',
-      [at(null, role([['shift.manage', 'branch']]))],
-      'shift.manage',
+      'audit.view at branch grants nothing until S1-23',
+      [at(A, role([['audit.view', 'branch']])), at(null, role([['audit.view', 'branch']]))],
+      ACTIVE,
+      'audit.view',
       undefined,
+    ],
+    [
+      'audit.view at all still grants',
+      [at(null, role([['audit.view', 'all']]))],
+      ACTIVE,
+      'audit.view',
+      ALL,
     ],
     [
       'a role without that permission grants nothing',
       [at(A, role([['chat.view', 'branch']]))],
+      ACTIVE,
       'chat.send',
       undefined,
     ],
-  ])('%s', (_, assignments, permission, expected) => {
-    const activeBranchIds = _.includes('no active branch') ? [] : ACTIVE;
+  ])('%s', (_, assignments, activeBranchIds, permission, expected) => {
     const effective = of(assignments, { activeBranchIds });
     expect(scopeOf(effective, permission)).toEqual(expected);
     expect(effectivePermissionsSchema.parse(effective)).toEqual(effective);
@@ -135,9 +164,12 @@ describe('effectivePermissionsOf: OR-unions of eligible assignments', () => {
     },
   );
 
-  it('empty or missing grants give nothing', () => {
+  it('empty or missing grants give nothing, never a shared object', () => {
     expect(of([])).toEqual({ isOwner: false, permissions: {} });
     expect(of([at(A, role([]))])).toEqual({ isOwner: false, permissions: {} });
+    const first = of([], { userStatus: 'disabled' });
+    (first.permissions as Record<string, Scope>)['chat.view'] = ALL; // a careless caller
+    expect(of([], { userStatus: 'disabled' })).toEqual({ isOwner: false, permissions: {} });
   });
 
   it('ignores malformed security data instead of granting it', () => {
@@ -158,16 +190,32 @@ describe('effectivePermissionsOf: OR-unions of eligible assignments', () => {
         ]),
       ), // invalid pairs
       at(null, role([['channel.connect', 'all']])), // owner-only on a custom role
-      { branch: { id: 'not-a-uuid', status: 'active' }, role: role([['chat.send', 'branch']]) },
+      {
+        branch: { id: 'not-a-uuid', status: 'active' },
+        role: role([['chat.send', 'branch']]),
+      },
     ]);
     expect(effective).toEqual({ isOwner: false, permissions: {} });
+  });
+
+  it("validates a role's grants once, however many branches it is assigned at", () => {
+    const custom = vi.spyOn(customRoleGrantSchema, 'safeParse');
+    const manager = system('manager');
+    of([at(A, manager), at(B, manager), at(C, manager)]);
+    expect(custom).toHaveBeenCalledTimes(manager.grants.length);
+    custom.mockRestore();
+    // The owner role is checked with the plain grant schema (it may hold owner-only grants).
+    const plain = vi.spyOn(permissionGrantSchema, 'safeParse');
+    of([at(null, system('owner'))]);
+    expect(plain).toHaveBeenCalledTimes(system('owner').grants.length);
+    plain.mockRestore();
   });
 
   it('keeps ownership a separate fact from the permissions held', () => {
     const owner = of([at(null, system('owner'))]);
     expect(owner.isOwner).toBe(true);
     expect(scopeOf(owner, 'channel.connect')).toEqual(ALL);
-    // A custom role with every grantable permission at all is still not the owner.
+    // A custom role with every permission at all is still not the owner.
     const grants = PERMISSIONS.map((p) => [p, 'all'] as const);
     const lookalike = of([at(null, role(grants))]);
     expect(lookalike.isOwner).toBe(false);
@@ -181,40 +229,11 @@ describe('effectivePermissionsOf: OR-unions of eligible assignments', () => {
     const manager = of([at(B, system('manager'))]);
     expect(scopeOf(manager, 'customer.view')).toEqual(scope({ branchIds: [B] }));
     expect(scopeOf(manager, 'customer.export')).toBeUndefined(); // off by default
-    const sale = of([at(A, system('sale')), at(C, system('technician'))]);
-    expect(scopeOf(sale, 'customer.view')).toEqual(scope({ assigned: true }));
-    expect(scopeOf(sale, 'shift.view')).toEqual(scope({ branchIds: [A, C] }));
-    expect(scopeOf(sale, 'shift.register')).toEqual(scope({ own: true }));
-    expect(scopeOf(sale, 'customer.clinical.view')).toEqual(scope({ assigned: true }));
-  });
-});
-
-describe('narrowScope: the branch selector only narrows', () => {
-  it.each<[string, Scope, string, Scope | undefined]>([
-    ['all to the selected branch', ALL, B, scope({ branchIds: [B] })],
-    [
-      'a branch list to the selected one',
-      scope({ branchIds: [A, B] }),
-      B,
-      scope({ branchIds: [B] }),
-    ],
-    ['a branch outside the list is dropped', scope({ branchIds: [A] }), B, undefined],
-    [
-      'assigned and own stay',
-      scope({ branchIds: [A], assigned: true, own: true }),
-      B,
-      scope({ assigned: true, own: true }),
-    ],
-  ])('%s', (_, input, branch, expected) => {
-    const narrowed = narrowScope(input, branch);
-    expect(narrowed).toEqual(expected);
-    if (narrowed === undefined) return;
-    // Never wider: every part of the result is in the input.
-    expect(narrowed.all).toBe(false);
-    for (const id of narrowed.branchIds)
-      expect(input.all || input.branchIds.includes(id)).toBe(true);
-    expect(!narrowed.assigned || input.assigned).toBe(true);
-    expect(!narrowed.own || input.own).toBe(true);
+    const staff = of([at(A, system('sale')), at(C, system('technician'))]);
+    expect(scopeOf(staff, 'customer.view')).toEqual(scope({ assigned: true }));
+    expect(scopeOf(staff, 'shift.view')).toEqual(scope({ branchIds: [A, C] }));
+    expect(scopeOf(staff, 'shift.register')).toEqual(scope({ own: true }));
+    expect(scopeOf(staff, 'customer.clinical.view')).toEqual(scope({ assigned: true }));
   });
 });
 

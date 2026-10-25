@@ -13,18 +13,22 @@
 //   branch    the assignment's branch, or every ACTIVE branch for a chain-wide assignment
 //             (branch_id NULL);
 //   assigned  records assigned to the user, own  records of the user: at any branch (§4.2).
-// Grants that are not in the catalogue, have a scope the permission does not accept, or are
-// owner-only on a role other than the owner's are ignored: malformed security data never grants.
-// Ownership is a separate fact (`isOwner`: an eligible owner-role assignment), never inferred from
-// holding permissions. The UI branch selector only narrows (narrowScope), it never widens.
+// Grants are checked with the catalogue's own schemas (permissionGrantSchema, customRoleGrantSchema
+// for every role but the owner's), once per distinct role: one that fails is ignored, malformed
+// security data never grants. `audit.view` at `branch` grants nothing until S1-23 attributes audit
+// rows to branches (catalogue note). Ownership is a separate fact (`isOwner`: an eligible
+// owner-role assignment), never inferred from holding permissions. A chain-wide `branch` grant is a
+// snapshot of today's active branches: the durable RBAC revision (S1-08c) advances on every branch
+// insert or status change, so a cached result never outlives one. The UI branch selector is not
+// applied here: it is an extra AND filter on branch_id over every scope part (S1-08e).
 import { z } from 'zod';
 import {
-  isValidPermissionScope,
+  customRoleGrantSchema,
   type Permission,
-  PERMISSION_CATALOGUE,
+  type PermissionGrant,
+  permissionGrantSchema,
   type PermissionScope,
   permissionSchema,
-  permissionScopeSchema,
 } from './permissions.ts';
 import type { SystemRoleKey } from './system-role-templates.ts';
 
@@ -64,6 +68,8 @@ export interface RoleAssignment {
   /** null: chain-wide (branch_id NULL). */
   readonly branch: { readonly id: string; readonly status: string } | null;
   readonly role: {
+    /** roles.id: a role assigned at several branches is validated once. */
+    readonly id: string;
     /** roles.system_key; null for a custom role. */
     readonly systemKey: SystemRoleKey | null;
     /** role_permissions rows, as stored (validated here). */
@@ -79,7 +85,21 @@ export interface EffectivePermissionsInput {
   readonly activeBranchIds: readonly string[];
 }
 
-const NOTHING: EffectivePermissions = Object.freeze({ isOwner: false, permissions: {} });
+/** A fresh empty result (never shared: callers may own what they get). */
+const nothing = (): EffectivePermissions => ({ isOwner: false, permissions: {} });
+
+/** Grants kept back until their data model exists (catalogue note on `audit.view`). */
+const withheld = (grant: PermissionGrant) =>
+  grant.permission === 'audit.view' && grant.scope === 'branch';
+
+/** The valid grants of a role (see the header); invalid ones are dropped. */
+function validGrants(role: RoleAssignment['role']): PermissionGrant[] {
+  const schema = role.systemKey === 'owner' ? permissionGrantSchema : customRoleGrantSchema;
+  return role.grants.flatMap((grant) => {
+    const parsed = schema.safeParse(grant);
+    return parsed.success && !withheld(parsed.data) ? [parsed.data] : [];
+  });
+}
 
 type Union = { all: boolean; branchIds: Set<string>; assigned: boolean; own: boolean };
 
@@ -93,9 +113,10 @@ function canonical(union: Union): Scope | undefined {
 
 /** Computes a user's effective permissions from their assignments (see the header). */
 export function effectivePermissionsOf(input: EffectivePermissionsInput): EffectivePermissions {
-  if (input.userStatus !== 'active') return NOTHING;
+  if (input.userStatus !== 'active') return nothing();
   const active = input.activeBranchIds.filter((id) => branchIdSchema.safeParse(id).success);
   const unions = new Map<Permission, Union>();
+  const grantsOf = new Map<string, PermissionGrant[]>();
   let isOwner = false;
   for (const { branch, role } of input.assignments) {
     if (
@@ -104,20 +125,16 @@ export function effectivePermissionsOf(input: EffectivePermissionsInput): Effect
     ) {
       continue;
     }
-    const owner = role.systemKey === 'owner';
-    isOwner ||= owner;
-    for (const grant of role.grants) {
-      const permission = permissionSchema.safeParse(grant.permission);
-      const scope = permissionScopeSchema.safeParse(grant.scope);
-      if (!permission.success || !scope.success) continue;
-      if (!isValidPermissionScope(permission.data, scope.data)) continue;
-      if (PERMISSION_CATALOGUE[permission.data].ownerOnly && !owner) continue;
-      let union = unions.get(permission.data);
+    isOwner ||= role.systemKey === 'owner';
+    let grants = grantsOf.get(role.id);
+    if (grants === undefined) grantsOf.set(role.id, (grants = validGrants(role)));
+    for (const { permission, scope } of grants) {
+      let union = unions.get(permission);
       if (union === undefined) {
         union = { all: false, branchIds: new Set(), assigned: false, own: false };
-        unions.set(permission.data, union);
+        unions.set(permission, union);
       }
-      add(union, scope.data, branch === null ? active : [branch.id]);
+      add(union, scope, branch === null ? active : [branch.id]);
     }
   }
   const permissions: Partial<Record<Permission, Scope>> = {};
@@ -138,17 +155,3 @@ function add(union: Union, scope: PermissionScope, branches: readonly string[]):
 /** The Scope of `permission`, or undefined when the user lacks it (403 PERMISSION_DENIED). */
 export const scopeOf = (effective: EffectivePermissions, permission: Permission) =>
   effective.permissions[permission];
-
-/**
- * `scope` narrowed by the UI branch selector to `branchId`: `all` and the branch list keep only
- * that branch; `assigned` / `own` stay as they are (the caller also filters records by branch).
- * Never wider than `scope`; undefined when nothing is left.
- */
-export function narrowScope(scope: Scope, branchId: string): Scope | undefined {
-  return canonical({
-    all: false,
-    branchIds: new Set(scope.all || scope.branchIds.includes(branchId) ? [branchId] : []),
-    assigned: scope.assigned,
-    own: scope.own,
-  });
-}
