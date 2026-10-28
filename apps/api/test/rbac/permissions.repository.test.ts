@@ -79,6 +79,12 @@ function addUser(tx: Tx, tenantId: string, id: string, status: 'active' | 'invit
   });
 }
 
+/** A uuid Postgres accepts that z.uuid() (RFC 9562) refuses: version nibble 0. */
+const nonRfc = () => {
+  const id = uuidv7();
+  return `${id.slice(0, 14)}0${id.slice(15)}`;
+};
+
 const storedRevision = (tenantId: string) =>
   withTenant(tenantId, async (tx) => (await tx.select().from(rbacRevisions))[0]?.revision ?? 0);
 
@@ -256,37 +262,97 @@ describe('loadPermissionInputs', () => {
     expect(result).toEqual([undefined, undefined]);
   });
 
-  it('malformed rows fail closed with a stable code, never a partial result', async () => {
-    const good = {
-      revision: '7',
-      user_status: 'active',
-      assignments: [],
-      active_branch_ids: [],
-    };
-    const bad = [
-      { ...good, revision: 'x' },
-      { ...good, revision: '-1' },
-      { ...good, active_branch_ids: ['b1'] },
-      {
-        ...good,
-        assignments: [{ branch: null, role: { id: uuidv7(), systemKey: 'boss', grants: [] } }],
-      },
-      {
-        ...good,
-        assignments: [
-          {
-            branch: { id: 'x', status: 'active' },
-            role: { id: uuidv7(), systemKey: null, grants: [] },
-          },
-        ],
-      },
-      undefined,
-    ];
+  it('one malformed stored branch id is ignored alone; everything else is still computed', async () => {
+    // A uuid Postgres accepts but z.uuid() (RFC 9562) refuses: version nibble 0.
+    const t = await rbacTenant('Spa bad branch', [
+      ['chat.view', 'branch'],
+      ['customer.view', 'assigned'],
+    ]);
+    const bad = nonRfc();
+    const chain = uuidv7();
+    await withTenant(t.tenantId, async (tx) => {
+      await tx.insert(branches).values({ id: bad, tenantId: t.tenantId, name: 'CS lỗi' });
+      await addUser(tx, t.tenantId, chain, 'active');
+      await tx.insert(userBranchRoles).values([
+        { tenantId: t.tenantId, userId: t.lan, branchId: bad, roleId: t.role },
+        { tenantId: t.tenantId, userId: chain, branchId: null, roleId: t.role },
+      ]);
+    });
+    const [lan, wide, unknown] = await withTenant(t.tenantId, async (tx) => [
+      await loadEffectivePermissions(tx, t.lan),
+      await loadEffectivePermissions(tx, chain),
+      await loadEffectivePermissions(tx, uuidv7()),
+    ]);
+    expect(lan!.effective.permissions).toEqual({
+      'chat.view': { all: false, branchIds: [t.b1], assigned: false, own: false },
+      'customer.view': { all: false, branchIds: [], assigned: true, own: false },
+    });
+    expect(scopeOf(wide!.effective, 'chat.view')?.branchIds).toEqual([t.b1, t.b2]);
+    expect(unknown).toBeUndefined();
+  });
+
+  it('a user whose id is a Postgres uuid but not RFC 9562 still gets their permissions', async () => {
+    const t = await rbacTenant('Spa odd user id', [['chat.view', 'all']]);
+    const odd = nonRfc();
+    await withTenant(t.tenantId, async (tx) => {
+      await addUser(tx, t.tenantId, odd, 'active');
+      await tx
+        .insert(userBranchRoles)
+        .values({ tenantId: t.tenantId, userId: odd, branchId: t.b1, roleId: t.role });
+    });
+    const r = await withTenant(t.tenantId, (tx) => loadEffectivePermissions(tx, odd));
+    expect(scopeOf(r!.effective, 'chat.view')?.all).toBe(true);
+  });
+
+  it('malformed items are dropped one by one; only a malformed row throws', async () => {
+    const good = { revision: '7', userStatus: 'active', assignments: [], activeBranchIds: [] };
+    const role = { id: uuidv7(), systemKey: null, grants: [] };
     const fakeTx = (row: unknown) =>
       ({
         execute: () => Promise.resolve({ rows: row === undefined ? [] : [row] }),
       }) as unknown as Tx;
-    expect((await loadPermissionInputs(fakeTx(good), uuidv7()))?.revision).toBe(7);
+    const branchId = uuidv7();
+    const items = await loadPermissionInputs(
+      fakeTx({
+        ...good,
+        assignments: [
+          { branch: null, role: { ...role, systemKey: 'boss' } }, // unknown system role
+          { branch: { id: 7, status: 'active' }, role }, // branch id not a string
+          { branch: null, role: { ...role, id: null } }, // role id missing
+          'junk',
+          {
+            branch: { id: branchId, status: 'active' },
+            role: { ...role, grants: [{ permission: 'chat.view', scope: 'all' }, { scope: 1 }, 2] },
+          },
+        ],
+        activeBranchIds: [branchId, 3, null],
+      }),
+      uuidv7(),
+    );
+    expect(items).toEqual({
+      revision: 7,
+      userStatus: 'active',
+      assignments: [
+        {
+          branch: { id: branchId, status: 'active' },
+          role: { ...role, grants: [{ permission: 'chat.view', scope: 'all' }] },
+        },
+      ],
+      activeBranchIds: [branchId],
+    });
+    // An unknown user is undefined before anything else is parsed.
+    expect(
+      await loadPermissionInputs(fakeTx({ ...good, userStatus: null, revision: 'x' }), uuidv7()),
+    ).toBeUndefined();
+    const bad = [
+      { ...good, revision: 'x' },
+      { ...good, revision: '-1' },
+      { ...good, userStatus: 1 },
+      { ...good, assignments: {} },
+      { ...good, activeBranchIds: null },
+      { ...good, extra: true },
+      undefined,
+    ];
     for (const row of bad) {
       const error = await loadPermissionInputs(fakeTx(row), uuidv7()).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(PermissionInputsError);
@@ -305,5 +371,17 @@ describe('loadPermissionInputs', () => {
     }).catch((e: unknown) => e);
     expect(errorSqlState(inner)).toBe('22P02');
     expect(outer).toBeInstanceOf(Error);
+  });
+
+  it('without app.tenant_id a malformed or unknown id fails too, never reads as no user', async () => {
+    const t = await rbacTenant('Spa no context id', []);
+    for (const id of ['not-a-uuid', uuidv7()]) {
+      let inner: unknown;
+      await withTenant(t.tenantId, async (tx) => {
+        await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
+        inner = await loadPermissionInputs(tx, id).catch((e: unknown) => e);
+      }).catch(() => undefined);
+      expect(errorSqlState(inner)).toBe('22P02');
+    }
   });
 });

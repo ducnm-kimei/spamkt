@@ -20,9 +20,11 @@
 //
 // Eligibility is NOT decided here: assignments at archived branches, inactive users and invalid
 // grants are returned as stored and effectivePermissionsOf drops them (one rule, S1-08a). Grants
-// stay raw strings for the shared catalogue schemas to check. Anything structurally unexpected
-// (non-uuid ids, an unknown system role key, a non-numeric revision) fails closed: the whole read
-// throws PermissionInputsError and no permission is computed from it.
+// stay raw strings for the shared catalogue schemas to check, and branch ids for its uuid check.
+// Fail closed PER ITEM: a malformed stored assignment, grant or branch id (a role id that is not a
+// string, an unknown system role key) is dropped alone and grants nothing, so one bad row never
+// locks the whole tenant out. Only a row of the wrong shape (no revision, a non-numeric revision)
+// throws PermissionInputsError, and then no permission is computed at all.
 import {
   type EffectivePermissions,
   type EffectivePermissionsInput,
@@ -32,6 +34,7 @@ import {
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Tx } from '../../platform/db/index.js';
+import { CURRENT_TENANT } from './revision-lock.js';
 
 /** Stable code, fixed message: never the user id, a grant or the driver's text. */
 export class PermissionInputsError extends Error {
@@ -48,46 +51,62 @@ export interface PermissionInputs extends EffectivePermissionsInput {
   readonly revision: number;
 }
 
-const uuid = z.uuid();
+/** What Postgres accepts as a uuid literal in canonical form (any version / variant nibble). */
+const PG_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const snapshotSchema = z.strictObject({
+/** The row itself: its shape is fixed by the statement, so a mismatch is corruption (throws). */
+const rowSchema = z.strictObject({
   // bigint arrives as a string; no row = 0. Safe integers only (compared for equality).
   revision: z
     .string()
     .regex(/^(0|[1-9][0-9]{0,15})$/)
     .transform(Number)
     .pipe(z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)),
-  user_status: z.string().nullable(),
-  assignments: z.array(
-    z.strictObject({
-      branch: z.strictObject({ id: uuid, status: z.string() }).nullable(),
-      role: z.strictObject({
-        id: uuid,
-        systemKey: z.enum(SYSTEM_ROLE_KEYS).nullable(),
-        grants: z.array(z.strictObject({ permission: z.string(), scope: z.string() })),
-      }),
-    }),
-  ),
-  active_branch_ids: z.array(uuid),
+  userStatus: z.string(),
+  assignments: z.array(z.unknown()),
+  activeBranchIds: z.array(z.unknown()),
 });
+
+/** One stored item: a malformed one is dropped alone (fail closed per item, as in S1-08a). */
+const grantSchema = z.strictObject({ permission: z.string(), scope: z.string() });
+const assignmentSchema = z.strictObject({
+  branch: z.strictObject({ id: z.string(), status: z.string() }).nullable(),
+  role: z.strictObject({
+    id: z.string(),
+    systemKey: z.enum(SYSTEM_ROLE_KEYS).nullable(),
+    grants: z.array(z.unknown()),
+  }),
+});
+
+/** The items of `list` that `schema` accepts; the others are dropped. */
+const kept = <T>(list: readonly unknown[], schema: z.ZodType<T>): T[] =>
+  list.flatMap((item) => {
+    const parsed = schema.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  });
 
 /**
  * Reads user `userId`'s permission inputs and the tenant's RBAC revision in one statement of the
- * caller's withTenant transaction `tx`. Returns undefined when the user does not exist in the
- * transaction's tenant (including a malformed id or another tenant's user). Throws
- * PermissionInputsError when the stored data is malformed.
+ * caller's withTenant transaction `tx`; the statement always runs, so a transaction without a
+ * tenant context fails whatever the id. Returns undefined when the user does not exist in the
+ * transaction's tenant (another tenant's user, an id that is no uuid). Malformed stored items
+ * (branch ids, roles, grants) are dropped one by one and grant nothing; only a row of the wrong
+ * shape throws PermissionInputsError.
  */
 export async function loadPermissionInputs(
   tx: Tx,
   userId: string,
 ): Promise<PermissionInputs | undefined> {
-  if (!uuid.safeParse(userId).success) return undefined;
+  // Not a uuid: NULL matches no user, but the statement (and its tenant check) still runs.
+  const id = PG_UUID.test(userId) ? userId : null;
   const { rows } = await tx.execute(sql`
-    WITH a AS (
+    WITH u AS (
+      SELECT tenant_id, id, status FROM users WHERE id = ${id}::uuid
+    ), a AS (
       SELECT ubr.tenant_id, ubr.role_id, ubr.branch_id, b.status AS branch_status
-        FROM user_branch_roles ubr
+        FROM u
+        JOIN user_branch_roles ubr ON ubr.tenant_id = u.tenant_id AND ubr.user_id = u.id
         LEFT JOIN branches b ON b.tenant_id = ubr.tenant_id AND b.id = ubr.branch_id
-       WHERE ubr.user_id = ${userId}::uuid
     ), r AS (
       SELECT ro.tenant_id, ro.id, ro.system_key,
              coalesce(json_agg(json_build_object('permission', rp.permission_key, 'scope', rp.scope)
@@ -99,27 +118,29 @@ export async function loadPermissionInputs(
        GROUP BY ro.tenant_id, ro.id, ro.system_key
     )
     SELECT
-      coalesce((SELECT revision FROM rbac_revisions
-                 WHERE tenant_id = current_setting('app.tenant_id')::uuid), 0)::text AS revision,
-      (SELECT status FROM users WHERE id = ${userId}::uuid) AS user_status,
+      coalesce((SELECT revision FROM rbac_revisions WHERE tenant_id = ${CURRENT_TENANT}), 0)::text
+        AS "revision",
+      (SELECT status FROM u) AS "userStatus",
       (SELECT coalesce(json_agg(json_build_object(
                 'branch', CASE WHEN a.branch_id IS NULL THEN NULL
                                ELSE json_build_object('id', a.branch_id, 'status', a.branch_status) END,
                 'role', json_build_object('id', r.id, 'systemKey', r.system_key, 'grants', r.grants))
               ORDER BY a.branch_id NULLS FIRST), '[]'::json)
-         FROM a JOIN r ON r.tenant_id = a.tenant_id AND r.id = a.role_id) AS assignments,
+         FROM a JOIN r ON r.tenant_id = a.tenant_id AND r.id = a.role_id) AS "assignments",
       (SELECT coalesce(json_agg(id ORDER BY id), '[]'::json)
-         FROM branches WHERE status = 'active') AS active_branch_ids
+         FROM branches WHERE status = 'active' AND EXISTS (SELECT 1 FROM u)) AS "activeBranchIds"
   `);
-  const parsed = snapshotSchema.safeParse(rows[0]);
+  const row = rows[0] as { userStatus?: unknown } | undefined;
+  if (row !== undefined && row.userStatus === null) return undefined; // unknown before any parse
+  const parsed = rowSchema.safeParse(row);
   if (!parsed.success) throw new PermissionInputsError();
-  const { revision, user_status, assignments, active_branch_ids } = parsed.data;
-  if (user_status === null) return undefined;
   return {
-    revision,
-    userStatus: user_status,
-    assignments,
-    activeBranchIds: active_branch_ids,
+    ...parsed.data,
+    assignments: kept(parsed.data.assignments, assignmentSchema).map(({ branch, role }) => ({
+      branch,
+      role: { ...role, grants: kept(role.grants, grantSchema) },
+    })),
+    activeBranchIds: kept(parsed.data.activeBranchIds, z.string()),
   };
 }
 
