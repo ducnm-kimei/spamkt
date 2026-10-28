@@ -60,6 +60,8 @@ describe('audit action catalogue', () => {
       'auth.login_succeeded',
       'auth.logout',
       'auth.session_revoked',
+      'branch.archived',
+      'branch.created',
       'campaign.approved',
       'campaign.config_changed',
       'campaign.created',
@@ -75,6 +77,8 @@ describe('audit action catalogue', () => {
       'role.deleted',
       'role.updated',
       'tenant.settings_changed',
+      'user.disabled',
+      'user.enabled',
       'user_role.assigned',
       'user_role.revoked',
     ]);

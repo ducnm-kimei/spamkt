@@ -121,6 +121,12 @@ export const AUDIT_ACTIONS = Object.freeze({
   // objectId: the user whose role changed.
   'user_role.assigned': define('user', BY_USER, REQUIRED, assignmentFields),
   'user_role.revoked': define('user', BY_USER, REQUIRED, assignmentFields),
+  // Account status (S1-09; US-TEN-06). objectId: the user disabled or enabled again.
+  'user.disabled': define('user', BY_USER, REQUIRED),
+  'user.enabled': define('user', BY_USER, REQUIRED),
+  // Branch lifecycle (S1-12; US-TEN-09). objectId: the branch. branch.updated comes with S1-12.
+  'branch.created': define('branch', BY_USER, REQUIRED),
+  'branch.archived': define('branch', BY_USER, REQUIRED),
   'channel.connected': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.rescanned': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.removed': define('channel_account', BY_USER, REQUIRED, channelFields),
