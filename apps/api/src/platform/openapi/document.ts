@@ -13,8 +13,10 @@
 // unsafe method not marked exempt, AuthGuard's 401 and the bearer requirement on every operation
 // not marked @Public() / @PlatformAuthEntry() (S1-07i): the tenant bearer by default, the platform
 // bearer (a Super Admin token of its own) on @Platform() ones (S1-15m); @RequirePermission() ones
-// (S1-08h) get the tenant bearer, the 401 and PermissionGuard's 403 naming their permission
-// (x-permission). An operation's own answer
+// (S1-08h) get the tenant bearer, the 401 and PermissionGuard's 403 naming their permission and
+// 503
+// (x-permission, dropped from operations whose own mode overrides a class-level one). An
+// operation's own answer
 // with the same status keeps its description first and its headers win; the pipeline cause is
 // appended to it.
 import type { DynamicModule, INestApplication, Type } from '@nestjs/common';
@@ -30,6 +32,7 @@ import { API_ERROR_CODES, AUTH_ERROR_CODES } from '@spamkt/shared';
 import { createLogger } from '@spamkt/logger';
 import { createApp } from '../../app.module.js';
 import { DevPushModule } from '../../modules/push/dev-push.module.js';
+import { PERMISSION_DENIED } from '../../modules/rbac/permission.guard.js';
 import { type Env, loadApiConfig } from '../config/config.module.js';
 import { PROBE_ROUTES } from '../logger/http-logging.js';
 import { ROUTE_ACCESS_EXTENSION, ROUTE_PERMISSION_EXTENSION } from '../security/route-access.js';
@@ -101,7 +104,14 @@ export const AUTH_RESPONSES: Readonly<Record<number, ResponseObject>> = {
 export const permissionResponses = (permission: string): Record<number, ResponseObject> => ({
   403: problemResponse(
     `The user lacks the functional permission ${permission} at every scope ` +
-      '(PERMISSION_DENIED). A record outside their scope or tenant is 404 NOT_FOUND instead.',
+      `(${PERMISSION_DENIED}). A record outside their scope or tenant is ` +
+      `${API_ERROR_CODES.NOT_FOUND} instead.`,
+  ),
+  503: problemResponse(
+    `Permission check unavailable: ${API_ERROR_CODES.SERVICE_UNAVAILABLE} (the database could ` +
+      'not be reached to load the permissions; never answered from a cache); retry after ' +
+      'Retry-After.',
+    { headers: RETRY_AFTER_HEADER('Seconds to wait before retrying the permission check.') },
   ),
 });
 
@@ -152,14 +162,19 @@ export function withPipelineResponses(document: OpenAPIObject): OpenAPIObject {
       if (!safe && !exempt) addResponses(operation, SAME_ORIGIN_RESPONSES);
       const extensions = operation as unknown as Record<string, unknown>;
       const access = extensions[ROUTE_ACCESS_EXTENSION];
+      const permission = extensions[ROUTE_PERMISSION_EXTENSION];
+      // A class-level @RequirePermission() tags every method; an overriding mode drops it.
+      if (access !== 'permission') delete extensions[ROUTE_PERMISSION_EXTENSION];
+      else if (typeof permission !== 'string') {
+        throw new TypeError(
+          `${method.toUpperCase()} ${path}: permission mode without x-permission`,
+        );
+      }
       if (access === undefined || access === 'authenticated' || access === 'permission') {
         operation.security = [{ [BEARER_SCHEME]: [] }];
         addResponses(operation, AUTH_RESPONSES);
-        if (access === 'permission') {
-          addResponses(
-            operation,
-            permissionResponses(String(extensions[ROUTE_PERMISSION_EXTENSION])),
-          );
+        if (typeof permission === 'string' && access === 'permission') {
+          addResponses(operation, permissionResponses(permission));
         }
       } else if (access === 'platform') {
         operation.security = [{ [PLATFORM_BEARER_SCHEME]: [] }];

@@ -634,6 +634,16 @@ describe('pipeline responses, declared once (S1-02b)', () => {
     // Overrides keep their own semantics: no PermissionGuard 403.
     expect(op('/test-perm/mine', 'get')?.security).toEqual([{ [BEARER_SCHEME]: [] }]);
     expect(responses(doc, '/test-perm/mine', 'get')[403]).toBeUndefined();
+    // x-permission only where the operation's own mode is `permission` (no class-level leak).
+    expect(op('/test-perm/mine', 'get')).not.toHaveProperty('x-permission');
+    expect(op('/test-perm/open', 'get')).not.toHaveProperty('x-permission');
+    expect(op('/test-perm/export', 'post')).toHaveProperty('x-permission', 'customer.export');
+    // PermissionGuard's 503 joins the tenant one, with Retry-After.
+    const unavailable = responses(doc, '/test-perm', 'get')[503];
+    expect(unavailable?.description).toContain(
+      permissionResponses('customer.view')[503]!.description,
+    );
+    expect(unavailable?.headers?.['Retry-After']).toBeDefined();
     expect(op('/test-perm/open', 'get')?.security).toBeUndefined();
     expect(responses(doc, '/test-perm/open', 'get')[401]).toBeUndefined();
     expect(responses(doc, '/test-perm/open', 'get')[403]).toBeUndefined();

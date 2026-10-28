@@ -356,26 +356,33 @@ describe('scope checked once, branch filter checked at the boundary (S1-08h)', (
 
   it('parseBranchFilter: absent or `all` is no filter; ids are checked, deduplicated, bounded', () => {
     const [b1, b2] = [uuidv7(), uuidv7()].sort() as [string, string];
-    expect(parseBranchFilter(undefined)).toBeUndefined();
-    expect(parseBranchFilter('all')).toBeUndefined();
-    expect(parseBranchFilter(b1)).toEqual([b1]);
-    expect(parseBranchFilter(`${b2}, ${b1.toUpperCase()},${b2}`)).toEqual([b1, b2]);
-    expect(parseBranchFilter([b2, b1])).toEqual([b1, b2]);
+    const of = (value: unknown) => parseBranchFilter({ branchIds: value, page: '2' });
+    expect(parseBranchFilter({})).toBeUndefined();
+    expect(of(undefined)).toBeUndefined();
+    expect(of('all')).toBeUndefined();
+    expect(of(b1)).toEqual([b1]);
+    expect(of(`${b2}, ${b1.toUpperCase()},${b2}`)).toEqual([b1, b2]);
+    expect(of([b2, b1])).toEqual([b1, b2]);
+    expect(parseBranchFilter({ branch: b1 }, 'branch')).toEqual([b1]);
     const many = Array.from({ length: BRANCH_FILTER_MAX_IDS }, () => uuidv7());
-    expect(parseBranchFilter(many.join(','))).toHaveLength(BRANCH_FILTER_MAX_IDS);
+    expect(of(many.join(','))).toHaveLength(BRANCH_FILTER_MAX_IDS);
+    // The cap counts distinct ids: repeats of one id are fine.
+    expect(of(Array.from({ length: BRANCH_FILTER_MAX_IDS + 5 }, () => b1))).toEqual([b1]);
     for (const bad of [
-      '',
-      ' ',
-      `${b1},`,
-      'not-a-uuid',
-      `all,${b1}`,
-      ['all'],
-      [],
-      [b1, 7],
-      { id: b1 },
-      7,
-      [...many, uuidv7()].join(','),
-      Array.from({ length: BRANCH_FILTER_MAX_IDS + 1 }, () => b1),
+      { branchIds: '' },
+      { branchIds: ' ' },
+      { branchIds: `${b1},` },
+      { branchIds: 'not-a-uuid' },
+      { branchIds: `all,${b1}` },
+      { branchIds: ['all'] },
+      { branchIds: [] },
+      { branchIds: [b1, 7] },
+      { branchIds: { id: b1 } },
+      { branchIds: 7 },
+      { branchIds: [...many, uuidv7()].join(',') },
+      { 'branchIds[]': b1 },
+      { 'branchIds[0]': b1 },
+      { branchIds: b1, 'branchIds[]': b2 },
     ]) {
       let error: unknown;
       try {

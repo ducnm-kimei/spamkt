@@ -17,11 +17,14 @@
 // One metadata key holds one value per target, so a route has exactly one mode; a route's own
 // decorator overrides its controller's (Reflector.getAllAndOverride), and a subclass inherits its
 // parent controller's. Two declarations on the SAME target (method or class) throw when the class
-// is defined. Any other value throws when read: it is never treated as public. The route coverage
+// is defined, and so does a class-level declaration on a controller that inherits routes (Swagger
+// would not document them with it; declare it on the parent or override them). Any other value
+// throws when read: it is never treated as public. The route coverage
 // test (test/auth/auth.guard.test.ts) requires an explicit declaration on every mounted route.
 // This metadata grants nothing else: no same-origin exemption (@SameOriginExempt) and no
 // tenant-free routing (TenantMiddleware decides that from the path).
-import { type ExecutionContext, SetMetadata } from '@nestjs/common';
+import { applyDecorators, type ExecutionContext, SetMetadata } from '@nestjs/common';
+import { PATH_METADATA } from '@nestjs/common/constants';
 import type { Reflector } from '@nestjs/core';
 import { ApiExtension } from '@nestjs/swagger';
 import { type Permission, permissionSchema } from '@spamkt/shared';
@@ -46,31 +49,50 @@ export type RouteAccessDeclaration =
  * (document.ts then adds the bearer requirement and the 401). */
 export const ROUTE_ACCESS_EXTENSION = 'x-route-access';
 
-/** OpenAPI extension carrying the permission of a @RequirePermission() operation. */
+/** OpenAPI extension carrying the permission of a @RequirePermission() operation (document.ts
+ * drops it from operations whose own mode overrides a class-level @RequirePermission()). */
 export const ROUTE_PERMISSION_EXTENSION = 'x-permission';
 
-/** Sets the one access declaration of a route or controller (and its OpenAPI extensions); a
- * second declaration on the same target throws (TypeError) instead of silently replacing it. */
-function declare(value: RouteAccessDeclaration): MethodDecorator & ClassDecorator {
-  const mode = typeof value === 'string' ? value : value.mode;
-  const decorators = [SetMetadata(ROUTE_ACCESS, value), ApiExtension(ROUTE_ACCESS_EXTENSION, mode)];
-  if (typeof value !== 'string') {
-    decorators.push(ApiExtension(ROUTE_PERMISSION_EXTENSION, value.permission));
+/** True when `controller` inherits a route handler it does not override. */
+function inheritsRoutes(controller: { prototype: object }): boolean {
+  const seen = new Set(Object.getOwnPropertyNames(controller.prototype));
+  let proto: object | null = Object.getPrototypeOf(controller.prototype) as object | null;
+  for (; proto !== null && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+    for (const name of Object.getOwnPropertyNames(proto)) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const value: unknown = Object.getOwnPropertyDescriptor(proto, name)?.value;
+      if (typeof value === 'function' && Reflect.hasMetadata(PATH_METADATA, value)) return true;
+    }
   }
-  return (target: object, key?: string | symbol, descriptor?: PropertyDescriptor) => {
-    const holder: unknown = descriptor === undefined ? target : descriptor.value;
-    if (Reflect.hasOwnMetadata(ROUTE_ACCESS, holder as object)) {
-      throw new TypeError('a route or controller has exactly one access declaration');
-    }
-    for (const decorate of decorators) {
-      (decorate as (t: object, k?: string | symbol, d?: PropertyDescriptor) => void)(
-        target,
-        key,
-        descriptor,
-      );
-    }
-  };
+  return false;
 }
+
+/** Refuses a second declaration on the same target and a class-level one over inherited routes. */
+const assertSingleDeclaration = ((
+  target: object,
+  _key?: unknown,
+  descriptor?: PropertyDescriptor,
+) => {
+  const holder = (descriptor === undefined ? target : descriptor.value) as object;
+  if (Reflect.hasOwnMetadata(ROUTE_ACCESS, holder)) {
+    throw new TypeError('a route or controller has exactly one access declaration');
+  }
+  if (descriptor === undefined && inheritsRoutes(target as { prototype: object })) {
+    throw new TypeError('a class-level access declaration cannot cover inherited routes');
+  }
+}) as MethodDecorator & ClassDecorator;
+
+/** Sets the one access declaration of a route or controller (and its OpenAPI extensions). */
+const declare = (value: RouteAccessDeclaration): MethodDecorator & ClassDecorator =>
+  applyDecorators(
+    assertSingleDeclaration,
+    SetMetadata(ROUTE_ACCESS, value),
+    ApiExtension(ROUTE_ACCESS_EXTENSION, typeof value === 'string' ? value : value.mode),
+    ...(typeof value === 'string'
+      ? []
+      : [ApiExtension(ROUTE_PERMISSION_EXTENSION, value.permission)]),
+  );
 
 /** Sets the one access mode of a route or controller (and its OpenAPI extension). */
 export const markRouteAccess = (
@@ -84,9 +106,11 @@ export const Public = (): MethodDecorator & ClassDecorator => markRouteAccess('p
 export const Authenticated = (): MethodDecorator & ClassDecorator =>
   markRouteAccess('authenticated');
 
-/** An authenticated route that also needs `permission` (a catalogue name, checked here). */
+/** An authenticated route that also needs `permission` (a catalogue name: TypeError otherwise). */
 export function RequirePermission(permission: Permission): MethodDecorator & ClassDecorator {
-  return declare({ mode: 'permission', permission: permissionSchema.parse(permission) });
+  const parsed = permissionSchema.safeParse(permission);
+  if (!parsed.success) throw new TypeError('unknown permission');
+  return declare({ mode: 'permission', permission: parsed.data });
 }
 
 type Targets = readonly [handler: object, controller: object];
