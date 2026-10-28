@@ -27,7 +27,7 @@ const name = z.string().min(1);
 export const meBranchSchema = z.strictObject({ id: z.uuid(), name });
 export type MeBranch = z.infer<typeof meBranchSchema>;
 
-export const meRoleSchema = z.strictObject({
+const meRoleSchema = z.strictObject({
   id: z.uuid(),
   name,
   /** null for a custom role. */
