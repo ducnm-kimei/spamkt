@@ -52,16 +52,14 @@ async function rbacTenant(name: string, grants: readonly Grant[]) {
         );
     }
     await addUser(tx, tenantId, ids.lan, 'active');
-    await tx
-      .insert(userBranchRoles)
-      .values(
-        [ids.b1, ids.b3].map((branchId) => ({
-          tenantId,
-          userId: ids.lan,
-          branchId,
-          roleId: ids.role,
-        })),
-      );
+    await tx.insert(userBranchRoles).values(
+      [ids.b1, ids.b3].map((branchId) => ({
+        tenantId,
+        userId: ids.lan,
+        branchId,
+        roleId: ids.role,
+      })),
+    );
     await tx
       .update(branches)
       .set({ status: 'archived', archivedAt: new Date() })
