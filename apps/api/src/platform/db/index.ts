@@ -92,8 +92,6 @@ export { sqlStateOf, tenantIdSchema } from './internal.js';
 export const ADVISORY_LOCK_NAMESPACE = {
   /** Serializes DEK version appends of one tenant (platform/crypto/tenant-key.repository.ts). */
   TENANT_KEY_VERSION: 0x54_4b_56_31, // 'TKV1'
-  /** Serializes system-role seeding of one tenant (modules/rbac/seed-system-roles.ts). */
-  SYSTEM_ROLES: 0x53_52_4c_31, // 'SRL1'
 } as const;
 
 type Helper = 'withTenant' | 'withPlatform' | 'withPlatformTenant';

@@ -814,7 +814,11 @@ export const userBranchRoles = pgTable(
 // there: strictly increasing, never reused, even after a rollback (which undoes the row change,
 // not the draw), never chosen by a writer. One row per tenant, created by the first such change;
 // no row reads as revision 0. Never deleted. spa_app: SELECT, INSERT (tenant_id), UPDATE
-// (updated_at), USAGE on the sequence. lockRbacRevision(tx) takes the row first (lock order).
+// (updated_at), USAGE on the sequence. The tenant's RBAC mutex (lock order, migrations 0021 /
+// 0022): statement triggers lock it before any RBAC statement; lockRbacRevision(tx) takes it first
+// for read-then-write logic. Never insert or update it through Drizzle: an insert lists every
+// column (revision, created_at, ...) and fails 42501 under spa_app's column privileges; writes are
+// the triggers' and lockRbacRevision's raw SQL (INSERT (tenant_id) only).
 export const rbacRevisions = pgTable(
   'rbac_revisions',
   {
