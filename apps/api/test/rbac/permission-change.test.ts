@@ -2,10 +2,11 @@
 // the Compose Postgres (spa_app, RLS) and Redis: the optional quota lock, then the RBAC revision,
 // are locked before the mutation; affected users are read before removals (role holders at any
 // branch or chain-wide, a branch's users plus every chain-wide user, a user target itself) and
-// again with the targets the mutation created; the mutation and its mandatory audit entries (of
-// the change's kind, about its targets) commit or roll back together; cache entries are deleted
-// only after COMMIT, in chunks; a rollback deletes nothing; a failed deletion is logged (code and
-// count only) and never serves stale grants (revision-checked reads).
+// again with the targets the mutation created (merged lists still capped); the mutation and its
+// mandatory audit entries (of the change's kind, every target audited) commit or roll back
+// together; cache entries are deleted only after COMMIT, in concurrent chunks; a rollback deletes
+// nothing; a failed deletion is logged (code and count only) and never serves stale grants
+// (revision-checked reads); a quota-taking mutate needs lockQuota: true at compile time.
 // Every test makes its own tenant and users (fresh UUID v7): no row or key of an earlier run matters.
 import { and, eq, sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
@@ -52,7 +53,9 @@ import { createTestTenant } from '../support/tenant-fixture.js';
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
 const redis: Redis = createPermissionCacheRedis(config.redis);
 const writer = new AuditWriter();
-const changesWith = (cache = new PermissionCache(redis)) => new PermissionChanges(cache, writer);
+const quiet = { warn: () => undefined };
+const changesWith = (cache = new PermissionCache(redis)) =>
+  new PermissionChanges(cache, writer, quiet);
 
 beforeAll(async () => {
   await redis.connect();
@@ -406,9 +409,10 @@ describe('PermissionChanges.apply', () => {
         return { result: undefined, audit: [roleAudit(t)] };
       },
     });
-    expect(seen).toEqual([
-      { committed: true, size: INVALIDATE_CHUNK },
+    // Two chunks, sent concurrently (order of arrival not fixed).
+    expect(seen.sort((a, b) => a.size - b.size)).toEqual([
       { committed: true, size: 2 },
+      { committed: true, size: INVALIDATE_CHUNK },
     ]);
     expect(await invalidated(t)).toEqual([t.lan, t.mai].sort());
   });
@@ -502,7 +506,7 @@ describe('PermissionChanges.apply', () => {
     const cache = new PermissionCache(redis);
     const invalidate = vi.spyOn(cache, 'invalidate');
     const db = vi.fn();
-    const noDb = new PermissionChanges(cache, writer, { db: db as never });
+    const noDb = new PermissionChanges(cache, writer, quiet, db as never);
     const mutate = vi.fn();
     await expect(
       noDb.apply(t.tenantId, { kind: 'role', targets: { roleIds: ['not-a-uuid'] }, mutate }),
@@ -537,7 +541,7 @@ describe('PermissionChanges.apply', () => {
       del: () => Promise.reject(new Error('redis down')),
     } as unknown as PermissionCacheRedis;
     const logger = { warn: vi.fn() };
-    const changes = new PermissionChanges(new PermissionCache(failingDel), writer, { logger });
+    const changes = new PermissionChanges(new PermissionCache(failingDel), writer, logger);
     const result = await changes.apply(t.tenantId, {
       kind: 'role',
       targets: { roleIds: [t.r] },
@@ -570,7 +574,7 @@ describe('PermissionChanges.apply', () => {
       targets: { roleIds: [t.r] },
       lockQuota: true,
       mutate: async (tx, locked) => {
-        quota = locked.quota;
+        quota = locked;
         await inMutate.wait();
         await grantCustomerView(tx, t);
         return { result: undefined, audit: [roleAudit(t)] };
@@ -594,8 +598,8 @@ describe('PermissionChanges.apply', () => {
     const running = changesWith().apply(t.tenantId, {
       kind: 'role',
       targets: { roleIds: [t.r] },
-      mutate: async (tx, locked) => {
-        seen.push(locked.quota);
+      mutate: async (tx, ...rest: unknown[]) => {
+        seen.push(rest.length); // called with the transaction only
         await inMutate.wait();
         await grantCustomerView(tx, t);
         return { result: undefined, audit: [roleAudit(t)] };
@@ -613,10 +617,75 @@ describe('PermissionChanges.apply', () => {
       targets: { roleIds: [bare.r] },
       lockQuota: true,
       mutate: async (_tx, locked) => {
-        seen.push(locked.quota);
+        seen.push(locked);
         return { result: undefined, audit: [roleAudit(bare)] };
       },
     });
-    expect(seen).toEqual([undefined, null]);
+    expect(seen).toEqual([0, null]);
+  });
+
+  it('a mutate that expects a quota does not compile without lockQuota: true', () => {
+    const t = { tenantId: uuidv7(), r: uuidv7() };
+    const mutate = async (_tx: Tx, quota: { branchQuota: number } | null) => ({
+      result: quota,
+      audit: [] as PermissionChangeAudit<'role'>[],
+    });
+    const change = { kind: 'role' as const, targets: { roleIds: [t.r] }, mutate };
+    // @ts-expect-error: a mutate taking a quota needs lockQuota: true
+    const call = () => changesWith().apply(t.tenantId, change);
+    // The same change with the flag compiles: the error above is the missing flag alone.
+    const flagged = () => changesWith().apply(t.tenantId, { ...change, lockQuota: true });
+    expect([call, flagged]).toHaveLength(2); // type checks only: never run
+  });
+
+  it('refuses a partially audited change: every target of the kind needs an entry', async () => {
+    const t = await rbacTenant();
+    await prime(t);
+    const assigned = (userId: string) => ({
+      action: 'user_role.assigned' as const,
+      actor: actor(t),
+      objectId: userId,
+      after: { roleId: t.r, branchId: t.b2 },
+    });
+    const assignBoth = (audit: PermissionChangeAudit<'assignment'>[]) =>
+      changesWith().apply(t.tenantId, {
+        kind: 'assignment',
+        targets: { userIds: [t.vy, t.hoa] },
+        mutate: async (tx) => {
+          await tx.insert(userBranchRoles).values([
+            { tenantId: t.tenantId, userId: t.vy, branchId: t.b1, roleId: t.r },
+            { tenantId: t.tenantId, userId: t.hoa, branchId: t.b1, roleId: t.r },
+          ]);
+          return { result: undefined, audit };
+        },
+      });
+    await expect(assignBoth([assigned(t.vy)])).rejects.toMatchObject({
+      code: 'PERMISSION_CHANGE_UNAUDITED',
+    });
+    expect(await auditActions(t, t.vy)).toEqual([]);
+    expect(await invalidated(t)).toEqual([]);
+    await assignBoth([assigned(t.vy), assigned(t.hoa)]);
+    expect(await invalidated(t)).toEqual([t.hoa, t.vy].sort());
+  });
+
+  it('holds the merged targets to the cap (rolled back before the after-read)', async () => {
+    const t = await rbacTenant();
+    const many = Array.from({ length: PERMISSION_CHANGE_MAX_TARGETS }, () => uuidv7());
+    await expect(
+      changesWith().apply(t.tenantId, {
+        kind: 'role',
+        targets: { roleIds: [t.r], userIds: many },
+        mutate: async (tx) => {
+          await grantCustomerView(tx, t);
+          // Within the cap alone; one id over it once merged (a repeated id is not counted twice).
+          return {
+            result: undefined,
+            audit: [roleAudit(t)],
+            targets: { userIds: [many[0]!, uuidv7()] },
+          };
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'PERMISSION_CHANGE_TOO_MANY_TARGETS' });
+    expect(await hasCustomerView(t)).toBe(false);
   });
 });

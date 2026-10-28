@@ -4,21 +4,24 @@
 // PermissionChanges.apply(tenantId, change), which owns the tenant transaction so that it knows
 // when COMMIT happened:
 //
-//   1. with `lockQuota`, the tenant's subscriptions row FOR UPDATE (the quota lock), handed to
-//      mutate; nothing else runs before step 2 (lock order of migrations 0021/0022, erd.md §4:
-//      quota lock, then the RBAC revision, then RBAC rows);
+//   1. with `lockQuota: true`, the tenant's subscriptions row FOR UPDATE (the quota lock), handed
+//      to mutate (only such a change's mutate takes a quota: a missing flag does not compile);
+//      nothing else runs before step 2 (lock order of migrations 0021/0022, erd.md §4: quota
+//      lock, then the RBAC revision, then RBAC rows);
 //   2. lockRbacRevision(tx), before any RBAC read or write: concurrent RBAC writers of the tenant
 //      queue here, so the affected users read next cannot change until COMMIT;
 //   3. the affected users of change.targets, read BEFORE the mutation (removals are gone after);
-//   4. change.mutate(tx, { quota }), which returns its result, its audit entries and the targets it
-//      created or resolved itself (a new branch or role id);
+//   4. change.mutate(tx[, quota]), which returns its result, its audit entries and the targets it
+//      created or resolved itself (a new branch or role id); the union stays within the cap;
 //   5. the audit entries, checked against the change kind (KIND_RULES: allowed actions, object id
-//      among the targets) and recorded through AuditWriter.record(tx, ...) in the same transaction;
-//      none, or an unrelated one, is PERMISSION_CHANGE_UNAUDITED and the whole change rolls back
+//      among the kind's target list, EVERY id of that list audited at least once) and recorded
+//      through AuditWriter.record(tx, ...) in the same transaction; none, a partial or an
+//      unrelated one is PERMISSION_CHANGE_UNAUDITED and the whole change rolls back
 //      (role/permission changes are mandatory audit events). Other events of the operation (e.g.
 //      auth.session_revoked when disabling a user) are recorded by mutate itself;
 //   6. the affected users of change.targets plus mutate's targets, read again (additions);
-//   7. COMMIT (withTenant), and only then the deletion of every affected user's cache entry.
+//   7. COMMIT (withTenant), and only then the deletion of every affected user's cache entry
+//      (DEL chunks sent concurrently).
 //
 // A rollback (any throw: mutation, audit, SQL) never reaches step 7, so nothing is deleted for a
 // change that did not happen. The deletion is best effort and logged (fixed code, a count) when it
@@ -78,17 +81,30 @@ export interface PermissionChangeOutcome<K extends PermissionChangeKind, T> {
   readonly targets?: PermissionChangeTargets;
 }
 
-export interface PermissionChange<K extends PermissionChangeKind, T> {
+interface PermissionChangeBase<K extends PermissionChangeKind> {
   readonly kind: K;
   readonly targets: PermissionChangeTargets;
-  /** Lock the subscriptions row first (quota checks of S1-12/S1-13) and pass it to mutate. */
-  readonly lockQuota?: boolean;
-  /** The RBAC mutation, after the revision lock. */
-  readonly mutate: (
-    tx: Tx,
-    locked: { readonly quota: LockedQuota | null | undefined },
-  ) => Promise<PermissionChangeOutcome<K, T>>;
 }
+
+/**
+ * A change and its mutation (run after the revision lock). With `lockQuota: true` the tenant's
+ * subscriptions row is locked first and mutate receives it (null: the tenant has no row); without
+ * it mutate takes no quota, so a mutate written for a quota but missing the flag does not compile.
+ */
+export type PermissionChange<K extends PermissionChangeKind, T> = PermissionChangeBase<K> &
+  (
+    | {
+        readonly lockQuota?: false;
+        readonly mutate: (tx: Tx) => Promise<PermissionChangeOutcome<K, T>>;
+      }
+    | {
+        readonly lockQuota: true;
+        readonly mutate: (
+          tx: Tx,
+          quota: LockedQuota | null,
+        ) => Promise<PermissionChangeOutcome<K, T>>;
+      }
+  );
 
 export type PermissionChangeErrorCode =
   | 'PERMISSION_CHANGE_TARGET_INVALID'
@@ -135,11 +151,19 @@ function requireTarget(t: Targets): Targets {
   return t;
 }
 
-const merge = (a: Targets, b: Targets): Targets => ({
-  roleIds: [...a.roleIds, ...b.roleIds],
-  userIds: [...a.userIds, ...b.userIds],
-  branchIds: [...a.branchIds, ...b.branchIds],
-});
+/** The distinct union of a and b, held to the same cap per list. */
+function merge(a: Targets, b: Targets): Targets {
+  const union = (x: string[], y: string[]) => [...new Set([...x, ...y])];
+  const t = {
+    roleIds: union(a.roleIds, b.roleIds),
+    userIds: union(a.userIds, b.userIds),
+    branchIds: union(a.branchIds, b.branchIds),
+  };
+  if (lists(t).some((list) => list.length > PERMISSION_CHANGE_MAX_TARGETS)) {
+    throw new PermissionChangeError('PERMISSION_CHANGE_TOO_MANY_TARGETS');
+  }
+  return t;
+}
 
 /** A Postgres uuid[] literal of validated, lowercased, distinct ids (bound as one parameter). */
 const uuidArray = (ids: readonly string[]) => sql`${`{${[...new Set(ids)].join(',')}}`}::uuid[]`;
@@ -166,7 +190,8 @@ export async function affectedUsers(tx: Tx, targets: PermissionChangeTargets): P
   return queryAffected(tx, requireTarget(parseTargets(targets)));
 }
 
-/** Every entry is an action of `kind` about one of its targets, and there is at least one. */
+/** Every entry is an action of `kind` about one of its targets (the kind's list), and every target
+ * of that list has at least one entry: a partially audited change is refused. */
 function checkAudit(
   kind: PermissionChangeKind,
   audit: readonly { action: string; objectId?: unknown }[],
@@ -179,29 +204,21 @@ function checkAudit(
     allowed.has(entry.action) &&
     typeof entry.objectId === 'string' &&
     ids.has(entry.objectId.toLowerCase());
-  if (audit.length === 0 || !audit.every(matches)) {
+  const audited = new Set(audit.map((entry) => String(entry.objectId).toLowerCase()));
+  const covered = [...ids].every((id) => audited.has(id));
+  if (audit.length === 0 || !audit.every(matches) || !covered) {
     throw new PermissionChangeError('PERMISSION_CHANGE_UNAUDITED');
   }
 }
 
-export interface PermissionChangesOptions {
-  readonly db?: TenantTransaction;
-  /** Where a failed post-commit deletion is reported (fixed code and a count only). */
-  readonly logger?: Pick<AppLogger, 'warn'>;
-}
-
 export class PermissionChanges {
-  private readonly db: TenantTransaction;
-  private readonly logger: Pick<AppLogger, 'warn'> | undefined;
-
+  /** `logger` receives every failed post-commit deletion (fixed code and a count only). */
   constructor(
     private readonly cache: PermissionCache,
     private readonly audit: Pick<AuditWriter, 'record'>,
-    options: PermissionChangesOptions = {},
-  ) {
-    this.db = options.db ?? withTenant;
-    this.logger = options.logger;
-  }
+    private readonly logger: Pick<AppLogger, 'warn'>,
+    private readonly db: TenantTransaction = withTenant,
+  ) {}
 
   /**
    * Runs `change` in one transaction of `tenantId` (steps 1-6 of the header), commits, then deletes
@@ -217,10 +234,10 @@ export class PermissionChanges {
     // here only because mutate may create the target (a new branch); checked after it.
     const targets = parseTargets(change.targets);
     const { result, affected } = await this.db(tenantId, async (tx) => {
-      const quota = change.lockQuota ? await lockQuota(tx) : undefined;
+      const quota = change.lockQuota ? await lockQuota(tx) : null;
       await lockRbacRevision(tx);
       const before = await queryAffected(tx, targets);
-      const outcome = await change.mutate(tx, { quota });
+      const outcome = change.lockQuota ? await change.mutate(tx, quota) : await change.mutate(tx);
       const all = requireTarget(merge(targets, parseTargets(outcome.targets)));
       checkAudit(change.kind, outcome.audit, all);
       for (const entry of outcome.audit as readonly PermissionChangeAudit[]) {
@@ -233,15 +250,16 @@ export class PermissionChanges {
     return result;
   }
 
-  /** Deletes in chunks; never throws. Logs once per change when any chunk failed. */
+  /** Deletes in concurrent chunks; never throws. Logs once per change when any chunk failed. */
   private async invalidate(tenantId: string, userIds: readonly string[]): Promise<void> {
-    let failed = 0;
+    const chunks: string[][] = [];
     for (let i = 0; i < userIds.length; i += INVALIDATE_CHUNK) {
-      const chunk = userIds.slice(i, i + INVALIDATE_CHUNK);
-      if (!(await this.cache.invalidate(tenantId, chunk))) failed += chunk.length;
+      chunks.push(userIds.slice(i, i + INVALIDATE_CHUNK));
     }
+    const done = await Promise.all(chunks.map((chunk) => this.cache.invalidate(tenantId, chunk)));
+    const failed = chunks.reduce((sum, chunk, i) => sum + (done[i] ? 0 : chunk.length), 0);
     if (failed > 0) {
-      this.logger?.warn(LOG.permissionCacheDegraded, {
+      this.logger.warn(LOG.permissionCacheDegraded, {
         code: 'PERMISSION_CACHE_INVALIDATION_FAILED',
         count: failed,
       });
