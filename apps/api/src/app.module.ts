@@ -13,6 +13,9 @@ import { AuthGuard } from './modules/auth/auth.guard.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { PlatformAuthModule } from './modules/platform/auth/platform-auth.module.js';
 import { createPlatformGuard } from './modules/platform/auth/platform.guard.js';
+import { PermissionGuard } from './modules/rbac/permission.guard.js';
+import { PermissionsService } from './modules/rbac/permissions.service.js';
+import { RbacModule } from './modules/rbac/rbac.module.js';
 import { AUTH_JWT_SECRET_FILE } from './platform/config/auth.js';
 import { DevPushModule } from './modules/push/dev-push.module.js';
 import {
@@ -45,7 +48,8 @@ import {
 // AuditModule provides AuditWriter (S0-07) to feature modules. createApp adds TenantModule (S0-09):
 // every route except the probes resolves its tenant from Host or SINGLE_TENANT_ID. AuthModule
 // (S1-07i): login, refresh, logout. PlatformAuthModule (S1-15m): the Super Admin login, refresh
-// and logout, mounted with the platform guard only (same condition). DevPushModule
+// and logout, mounted with the platform guard only (same condition). RbacModule (S1-08h): the
+// effective permissions behind PermissionGuard and the audited permission changes. DevPushModule
 // (S0-11c): the push check routes and sender in development only, an empty module otherwise.
 @Module({
   imports: [HealthModule, CryptoModule, AuditModule],
@@ -60,8 +64,8 @@ export const API_PORT = 3000;
  * Builds the HTTP application without listening, so main() and the tests share one setup. The
  * validated configuration is provided globally (API_CONFIG); tests pass an explicit one, a capture
  * logger and probe modules, and may replace the configured tenant resolver (`tenantResolver`). One
- * pino logger serves Nest, access lines and errors (problem+json). SameOriginGuard, then AuthGuard,
- * are global; without `config.auth` (never set for APP_ROLE=worker) the app is not built. AuthGuard
+ * pino logger serves Nest, access lines and errors (problem+json). SameOriginGuard, AuthGuard, then
+ * PermissionGuard, are global; without `config.auth` (never set for APP_ROLE=worker) the app is not built. AuthGuard
  * hands @Platform() routes to the platform guard, built only with the platform auth settings:
  * without them the app still starts, without PlatformAuthModule, and refuses every platform route
  * (S1-15l, S1-15m).
@@ -81,6 +85,7 @@ export async function createApp(
     loggerModule(logger),
     TenantModule.forRoot(tenantResolver),
     AuthModule,
+    RbacModule,
     // Without the platform settings neither the guard nor these routes exist: 404 (fail closed).
     ...(platform === undefined ? [] : [PlatformAuthModule]),
     DevPushModule.register(config),
@@ -98,12 +103,14 @@ export async function createApp(
   app.use(requestLogging(logger));
   app.useGlobalFilters(new ProblemFilter(logger));
   // Same-origin + JSON on every unsafe method, any NODE_ENV or tenancy mode (S1-02), then tenant
-  // authentication of every route not @Public() (S1-07h): guards run in this order after
-  // TenantMiddleware and the body parser, before any controller guard or handler.
+  // authentication of every route not @Public() (S1-07h), then the functional permission of every
+  // @RequirePermission() route, from AuthGuard's verified principal only (S1-08h): guards run in
+  // this order after TenantMiddleware and the body parser, before any controller guard or handler.
   const reflector = app.get(Reflector);
   app.useGlobalGuards(
     new SameOriginGuard(reflector),
     new AuthGuard(reflector, auth, logger, platform),
+    new PermissionGuard(reflector, app.get(PermissionsService)),
   );
   return app;
 }

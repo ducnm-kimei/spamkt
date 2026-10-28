@@ -55,12 +55,15 @@ import { Platform } from '../../src/modules/platform/auth/platform.decorator.js'
 import {
   Authenticated,
   Public,
+  RequirePermission,
   ROUTE_ACCESS,
   routeAccessOf,
+  routeDeclarationOf,
+  routePermissionOf,
 } from '../../src/platform/security/route-access.js';
 import { answerClientQuery, spyClientQueries } from '../support/db.js';
 import { type Reply, send as sendRaw } from '../support/http.js';
-import { mountedRoutes } from '../support/routes.js';
+import { type ControllerRoute, controllerRoutes, mountedRoutes } from '../support/routes.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
@@ -452,6 +455,94 @@ describe('createApp', () => {
 describe('route access metadata', () => {
   const reflector = new Reflector();
 
+  /** `VERB /path` → its explicit declaration (`permission:<name>` for @RequirePermission()); throws
+   * listing every mounted route without one (the default deny still applies, but undeclared routes
+   * fail coverage: S1-08 requires exactly one written declaration per route). */
+  function coverage(routes: readonly ControllerRoute[]): Record<string, string> {
+    const undeclared: string[] = [];
+    const access: Record<string, string> = {};
+    for (const r of routes) {
+      const declared = routeDeclarationOf(reflector, [r.handler, r.controller]);
+      if (declared === undefined) undeclared.push(r.route);
+      else
+        access[r.route] =
+          typeof declared === 'string' ? declared : `permission:${declared.permission}`;
+    }
+    if (undeclared.length > 0) throw new Error(`routes without access declaration: ${undeclared}`);
+    return access;
+  }
+
+  it('fails coverage for an undeclared route, accepts inherited declarations and overrides', () => {
+    @Controller('cov/plain')
+    class Plain {
+      @Get()
+      get() {}
+    }
+    expect(() => coverage(controllerRoutes(Plain))).toThrow(/GET \/cov\/plain/);
+    expect(coverage(controllerRoutes(OpenChildController))).toEqual({
+      'GET /ag/open-child': 'public',
+      'GET /ag/open-child/closed': 'authenticated',
+    });
+    @Controller('cov/perm')
+    @RequirePermission('customer.view')
+    class Perm {
+      @Get()
+      list() {}
+
+      @Get('export')
+      @RequirePermission('customer.export')
+      export() {}
+
+      @Get('mine')
+      @Authenticated()
+      mine() {}
+    }
+    class PermChild extends Perm {}
+    expect(coverage(controllerRoutes(PermChild))).toEqual({
+      'GET /cov/perm': 'permission:customer.view',
+      'GET /cov/perm/export': 'permission:customer.export',
+      'GET /cov/perm/mine': 'authenticated',
+    });
+  });
+
+  it('refuses two declarations on the same target and a permission outside the catalogue', () => {
+    expect(() => {
+      class Twice {
+        @Public()
+        @RequirePermission('customer.view')
+        route() {}
+      }
+      return Twice;
+    }).toThrow(TypeError);
+    expect(() => {
+      @Authenticated()
+      @Public()
+      class TwiceClass {}
+      return TwiceClass;
+    }).toThrow(TypeError);
+    expect(() => RequirePermission('customer.fly' as never)).toThrow();
+    for (const junk of [
+      'permission',
+      { mode: 'permission' },
+      { mode: 'permission', permission: 'x.y' },
+    ]) {
+      class Junk {
+        @SetMetadata(ROUTE_ACCESS, junk)
+        route() {}
+      }
+      expect(() => routeAccessOf(reflector, [Junk.prototype.route, Junk])).toThrow(TypeError);
+    }
+    class Valid {
+      @RequirePermission('chat.send')
+      route() {}
+    }
+    expect(routeAccessOf(reflector, [Valid.prototype.route, Valid])).toBe('permission');
+    expect(routePermissionOf(reflector, [Valid.prototype.route, Valid])).toBe('chat.send');
+    expect(routePermissionOf(reflector, [OpenController.prototype.open, OpenController])).toBe(
+      undefined,
+    );
+  });
+
   it('reads the route, else the controller (inherited), else the authenticated default; refuses junk', () => {
     const of = (h: object, c: object) => routeAccessOf(reflector, [h, c]);
     expect(of(ItemsController.prototype.list, ItemsController)).toBe('authenticated');
@@ -467,7 +558,7 @@ describe('route access metadata', () => {
   });
 
   it.each(['development', 'test', 'production'] as const)(
-    'every route createApp mounts (%s) is authenticated unless on the public allowlist',
+    'every route createApp mounts (%s) has one explicit declaration; public only on the allowlist',
     async (nodeEnv: ApiConfig['nodeEnv']) => {
       const built = await createApp({ ...config, nodeEnv }, createLogger('silent'), [], {
         tenantResolver: resolver,
@@ -476,9 +567,7 @@ describe('route access metadata', () => {
         await built.init();
         const { routes, express } = mountedRoutes(built);
         expect(routes.map((r) => r.route).sort()).toEqual(express);
-        const access = Object.fromEntries(
-          routes.map((r) => [r.route, routeAccessOf(reflector, [r.handler, r.controller])]),
-        );
+        const access = coverage(routes);
         // DevPushController is mounted in development only; the Super Admin auth routes (S1-15m)
         // whenever the platform settings exist (createPlatformGuard), in their explicit modes.
         const devPush =
