@@ -32,6 +32,14 @@ import {
 } from './permissions.ts';
 import type { SystemRoleKey } from './system-role-templates.ts';
 
+/**
+ * Version of the evaluation RULES below (eligibility, grant validation, withheld grants, scope
+ * union). BUMP IT with any change to effectivePermissionsOf, validGrants, `withheld` or the grant
+ * schemas they use: the API's permission cache (S1-08f) binds every entry to it and to the
+ * catalogue, so a deploy that changes either never serves results computed by the old code.
+ */
+export const EFFECTIVE_PERMISSIONS_RULES_VERSION = 1;
+
 const branchIdSchema = z.uuid();
 
 /**

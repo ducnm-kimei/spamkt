@@ -19,6 +19,7 @@ import {
   loadEffectivePermissions,
   loadPermissionInputs,
   PermissionInputsError,
+  UNCHANGED,
 } from '../../src/modules/rbac/permissions.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
@@ -97,6 +98,7 @@ describe('loadPermissionInputs', () => {
     const inputs = await withTenant(t.tenantId, (tx) => loadPermissionInputs(tx, t.lan));
     expect(inputs).toEqual({
       revision: await storedRevision(t.tenantId),
+      epoch: expect.stringMatching(/^[0-9]+:[0-9]+$/),
       userStatus: 'active',
       assignments: [t.b1, t.b3].map((id) => ({
         branch: { id, status: id === t.b3 ? 'archived' : 'active' },
@@ -205,6 +207,7 @@ describe('loadPermissionInputs', () => {
     expect(empty.foreignUser).toBeUndefined();
     expect(empty.own).toEqual({
       revision: 0,
+      epoch: fromB.own!.epoch, // one database, one epoch
       userStatus: 'active',
       assignments: [],
       activeBranchIds: [],
@@ -234,6 +237,36 @@ describe('loadPermissionInputs', () => {
       }
     });
     expect(count).toBe(1);
+  });
+
+  it('with `unless`, an unchanged version reads no user rows, a changed one reads all', async () => {
+    const t = await rbacTenant('Spa unless', [['chat.view', 'branch']]);
+    const current = await withTenant(t.tenantId, (tx) => loadEffectivePermissions(tx, t.lan));
+    const version = { revision: current!.revision, epoch: current!.epoch };
+    const [same, count] = await withTenant(t.tenantId, async (tx) => {
+      const spy = spyClientQueries();
+      try {
+        return [await loadEffectivePermissions(tx, t.lan, version), spy.calls.length] as const;
+      } finally {
+        spy.restore();
+      }
+    });
+    expect(same).toBe(UNCHANGED);
+    expect(count).toBe(1);
+    for (const other of [
+      { ...version, revision: version.revision + 1 },
+      { ...version, epoch: `${version.epoch}1` },
+    ]) {
+      const again = await withTenant(t.tenantId, (tx) =>
+        loadEffectivePermissions(tx, t.lan, other),
+      );
+      expect(again).toEqual(current);
+    }
+    // An unknown user is still unknown when the version differs, and never UNCHANGED otherwise.
+    const nobody = await withTenant(t.tenantId, (tx) =>
+      loadEffectivePermissions(tx, uuidv7(), { ...version, revision: 0 }),
+    );
+    expect(nobody).toBeUndefined();
   });
 
   it('a committed grant change is read together with its new revision', async () => {
@@ -305,7 +338,14 @@ describe('loadPermissionInputs', () => {
   });
 
   it('malformed items are dropped one by one; only a malformed row throws', async () => {
-    const good = { revision: '7', userStatus: 'active', assignments: [], activeBranchIds: [] };
+    const good = {
+      revision: '7',
+      epoch: '16384:1730000000000000',
+      fresh: false,
+      userStatus: 'active',
+      assignments: [],
+      activeBranchIds: [],
+    };
     const role = { id: uuidv7(), systemKey: null, grants: [] };
     const fakeTx = (row: unknown) =>
       ({
@@ -331,6 +371,7 @@ describe('loadPermissionInputs', () => {
     );
     expect(items).toEqual({
       revision: 7,
+      epoch: '16384:1730000000000000',
       userStatus: 'active',
       assignments: [
         {
@@ -347,6 +388,8 @@ describe('loadPermissionInputs', () => {
     const bad = [
       { ...good, revision: 'x' },
       { ...good, revision: '-1' },
+      { ...good, epoch: 'x' },
+      { ...good, fresh: 'no' },
       { ...good, userStatus: 1 },
       { ...good, assignments: {} },
       { ...good, activeBranchIds: null },
