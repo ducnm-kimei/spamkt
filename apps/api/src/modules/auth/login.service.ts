@@ -100,6 +100,10 @@ export class Semaphore {
   }
 }
 
+/** The process-wide argon2 slots: the tenant LoginService and the Super Admin login
+ * (PlatformLoginService, S1-15m) share them, so the process never admits more argon2 work. */
+export const ARGON2_SLOTS = new Semaphore(ARGON2_CONCURRENCY, ARGON2_QUEUE_MAX);
+
 export interface LoginContext extends AuditContext {
   /** The tenant of the request host (never from the body). */
   readonly tenantId: string;
@@ -185,7 +189,7 @@ async function holderOf(tx: Tx, identifier: NonNullable<ReturnType<typeof parseL
 }
 
 export class LoginService {
-  readonly #slots = new Semaphore(ARGON2_CONCURRENCY, ARGON2_QUEUE_MAX);
+  readonly #slots = ARGON2_SLOTS;
   constructor(private readonly deps: LoginDeps) {}
 
   /** One password login attempt on the host's tenant (see the header for the order). */
