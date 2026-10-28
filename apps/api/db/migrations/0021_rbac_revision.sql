@@ -29,16 +29,21 @@
 -- RLS. The revision only goes up (23514) and is never deleted or truncated (42501), the owner
 -- included: a counter that went back would make stale cache entries look fresh again.
 --
--- LOCK ORDER (no deadlock): the tenant's rbac_revisions row is the per-tenant RBAC mutex. The
--- first permission-affecting statement of a transaction locks it (the upsert) until COMMIT; a
--- statement touching several tenants locks them in tenant_id order. RBAC paths take no other lock
--- on tenants than the foreign keys' FOR KEY SHARE: user_branch_roles_last_owner (0016) is replaced
--- below without its tenants FOR NO KEY UPDATE, because the owner-removing statement already holds
--- the revision row, which serializes concurrent last-owner removals. RULE for every later writer
--- (S1-09, S1-13, S1-16 and others): inside an RBAC transaction never take FOR UPDATE or FOR SHARE
--- on tenants (FOR NO KEY UPDATE, as an UPDATE of tenants takes, is compatible with KEY SHARE);
--- when a transaction needs a mutex, its first RBAC write takes the revision row. Then contention
--- is plain blocking on that row, never a lock-order cycle.
+-- LOCK ORDER: the tenant's rbac_revisions row is the per-tenant RBAC mutex. A permission-affecting
+-- statement first locks the rows it changes, then (its AFTER STATEMENT bump) the revision row,
+-- held until COMMIT; a statement touching several tenants locks their revision rows in tenant_id
+-- order. RBAC paths take no lock on tenants beyond the foreign keys' FOR KEY SHARE:
+-- user_branch_roles_last_owner (0016) is replaced below without its tenants FOR NO KEY UPDATE,
+-- because the owner-removing statement already holds the revision row, which serializes
+-- concurrent last-owner removals. That removes the tenants <-> revision-row cycles (deferred
+-- trigger order, the FK KEY SHARE of a tenant's first insert). It does not make RBAC writes
+-- deadlock-free in general: two transactions changing the same RBAC rows in opposite orders (one
+-- holds the revision row from an earlier statement, then touches a row the other already changed)
+-- can still end in 40P01, as with any rows: an abort, never a hang; callers retry. RULE for every
+-- later writer (S1-09, S1-13, S1-16 and others): inside an RBAC transaction never take FOR UPDATE
+-- or FOR SHARE on tenants (FOR NO KEY UPDATE, as an UPDATE of tenants takes, is compatible with
+-- KEY SHARE); serialize on the revision row instead, with the contended rows changed by the
+-- transaction's first RBAC statement, and keep these transactions short.
 --
 -- Escape hatch of 0015 / 0016 (DISABLE TRIGGER, DML, ENABLE TRIGGER in one transaction) is
 -- unaffected: these triggers are immediate, so nothing is pending at ENABLE or TRUNCATE.
