@@ -1,17 +1,11 @@
 // Super Admin auth endpoints (S1-15m; US-ADM-01, Q-16 (a); CLAUDE.md invariants 1 (exception 3), 7,
-// 8): the tenant AuthController (modules/auth/auth.controller.ts, S1-07i) on the platform surface.
-// Served only on the raw PLATFORM_HOST under /platform/* (AuthGuard + PlatformGuard: 404 anywhere
-// else, whatever X-Forwarded-Host says), behind the global SameOriginGuard; IP from req.ip
-// (TRUST_PROXY), ids never from a body.
-//   login   (@PlatformAuthEntry) strict body: email, password AND TOTP code; 401
-//           PLATFORM_AUTH_INVALID_CREDENTIALS for every refusal; 429 PLATFORM_AUTH_TOO_MANY_ATTEMPTS
-//           and 503 with Retry-After (argon2 queue full, client gone, Redis or database down).
-//   refresh (@PlatformAuthEntry) cookie only; any refusal is 401 PLATFORM_AUTH_REFRESH_INVALID and
-//           clears the cookie.
-//   logout  (@Platform) own session; clears the cookie, also on AuthGuard's 401 (not when expired).
-// Cookie spa_platform_refresh: host-only (no Domain), HttpOnly, SameSite=Strict,
-// Path=/api/platform/auth, Secure (AUTH_COOKIE_SECURE); cleared with the same attributes. It never
-// meets the tenant cookie (another name and path, and the platform host serves no tenant).
+// 8): the tenant AuthController (S1-07i) on the platform surface, served only on the raw
+// PLATFORM_HOST under /platform/* (AuthGuard + PlatformGuard: 404 elsewhere, whatever
+// X-Forwarded-Host says), behind SameOriginGuard; IP from req.ip (TRUST_PROXY), ids never from a body.
+// login and refresh (@PlatformAuthEntry) protect themselves; logout is @Platform(). One 401 code per
+// route whatever failed; 429/503 with Retry-After as the tenant login. Cookie spa_platform_refresh:
+// host-only (no Domain), HttpOnly, SameSite=Strict, Path=/api/platform/auth, Secure
+// (AUTH_COOKIE_SECURE), cleared with the same attributes (also on AuthGuard's 401 at logout).
 import {
   type ArgumentsHost,
   Body,
@@ -56,11 +50,17 @@ import {
 import { isDatabaseUnavailable, SESSION_CHECK_RETRY_AFTER_S } from '../../auth/auth.guard.js';
 import { LoginLimiterError } from '../../auth/login-limiter.js';
 import { LoginAbortedError, LoginBusyError } from '../../auth/login.service.js';
-import { PlatformLoginService } from './login.service.js';
+import { type PlatformLoginOutcome, PlatformLoginService } from './login.service.js';
 import { Platform, PlatformAuthEntry } from './platform.decorator.js';
 import { platformPrincipalOf } from './platform.guard.js';
-import { PlatformSessionService } from './session.service.js';
+import { type PlatformRefreshOutcome, PlatformSessionService } from './session.service.js';
 
+const CODES = {
+  INVALID: PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_INVALID_CREDENTIALS,
+  LIMITED: PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_TOO_MANY_ATTEMPTS,
+  REFRESH: PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_REFRESH_INVALID,
+} as const;
+type Issued = Extract<PlatformLoginOutcome | PlatformRefreshOutcome, { kind: 'success' }>;
 const unavailable = (retryAfter: number, quiet: boolean) =>
   new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE, undefined, { retryAfter, quiet });
 /** An unreachable database is a quiet 503 + Retry-After, as in AuthGuard; other errors pass. */
@@ -72,10 +72,8 @@ const guarded = <T>(work: Promise<T>): Promise<T> =>
 class PlatformLoginRequestDto {
   @ApiProperty({ description: 'Super Admin email (normalised by the API).', minLength: 1 })
   email!: string;
-
   @ApiProperty({ description: 'Never trimmed or normalised.', minLength: 1, format: 'password' })
   password!: string;
-
   @ApiProperty({
     description: 'Current code of the authenticator app (TOTP, mandatory).',
     pattern: `^[0-9]{${PLATFORM_TOTP_DIGITS}}$`,
@@ -86,15 +84,13 @@ class PlatformLoginRequestDto {
 class PlatformAccessTokenResponseDto implements PlatformAccessTokenResponse {
   @ApiProperty({ description: 'Platform access token (JWT): send as Authorization: Bearer.' })
   accessToken!: string;
-
   @ApiProperty({ enum: ['Bearer'] })
   tokenType!: 'Bearer';
-
   @ApiProperty({ type: 'integer', minimum: 1, description: 'Seconds until the token expires.' })
   expiresIn!: number;
 }
 
-/** Swagger classes of this controller, checked against the zod contracts by the tests. */
+/** Swagger classes of this controller (component names checked by the OpenAPI tests). */
 export const PLATFORM_AUTH_MODELS = { PlatformLoginRequestDto, PlatformAccessTokenResponseDto };
 
 const cookieOf = ({ refreshCookie: c }: ApiPlatformAuthConfig): CookieOptions => ({
@@ -106,12 +102,9 @@ const cookieOf = ({ refreshCookie: c }: ApiPlatformAuthConfig): CookieOptions =>
 
 /** The one platform refresh cookie's value; undefined when absent or sent more than once. */
 function refreshCookieOf(req: Request, name: string): string | undefined {
-  const values = (req.headers.cookie ?? '')
-    .split(';')
-    .map((part) => part.trim())
-    .filter((part) => part.startsWith(`${name}=`))
-    .map((part) => part.slice(name.length + 1));
-  return values.length === 1 ? values[0] : undefined;
+  const parts = (req.headers.cookie ?? '').split(';').map((part) => part.trim());
+  const values = parts.filter((part) => part.startsWith(`${name}=`));
+  return values.length === 1 ? values[0]!.slice(name.length + 1) : undefined;
 }
 
 /** Answers like ProblemFilter, after clearing the platform cookie on a 401 (refused logouts). */
@@ -168,17 +161,10 @@ export class PlatformAuthController {
     description: 'Logged in; the refresh token is set in the HttpOnly spa_platform_refresh cookie.',
   })
   @ApiProblemResponse(400, 'Not a platform login body (BAD_REQUEST).')
-  @ApiProblemResponse(
-    401,
-    'Wrong email, password or TOTP code, whatever the reason ' +
-      `(${PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_INVALID_CREDENTIALS}).`,
-  )
-  @ApiProblemResponse(
-    429,
-    'Too many failed logins from this address ' +
-      `(${PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_TOO_MANY_ATTEMPTS}).`,
-    { headers: RETRY_AFTER_HEADER('Seconds until a login is admitted again.') },
-  )
+  @ApiProblemResponse(401, `Wrong email, password or TOTP code (${CODES.INVALID}).`)
+  @ApiProblemResponse(429, `Too many failed logins from this address (${CODES.LIMITED}).`, {
+    headers: RETRY_AFTER_HEADER('Seconds until a login is admitted again.'),
+  })
   @ApiProblemResponse(503, `Login unavailable (${API_ERROR_CODES.SERVICE_UNAVAILABLE}).`, {
     headers: RETRY_AFTER_HEADER('Seconds to wait before retrying the login.'),
   })
@@ -210,10 +196,10 @@ export class PlatformAuthController {
     }
     if (outcome.kind === 'rate_limited') {
       res.setHeader('Retry-After', String(outcome.retryAfterSeconds));
-      throw new AppException(429, PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_TOO_MANY_ATTEMPTS);
+      throw new AppException(429, CODES.LIMITED);
     }
     if (outcome.kind === 'invalid') {
-      throw new AppException(401, PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_INVALID_CREDENTIALS);
+      throw new AppException(401, CODES.INVALID);
     }
     return this.#issue(res, outcome);
   }
@@ -232,8 +218,7 @@ export class PlatformAuthController {
   })
   @ApiProblemResponse(
     401,
-    'Missing, unknown, expired, revoked or reused refresh token: log in again ' +
-      `(${PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_REFRESH_INVALID}); the cookie is cleared.`,
+    `Invalid refresh token: log in again (${CODES.REFRESH}); cookie cleared.`,
   )
   async refresh(
     @Req() req: Request,
@@ -244,7 +229,7 @@ export class PlatformAuthController {
     const outcome = await guarded(this.sessions.refresh(audit, presented));
     if (outcome.kind !== 'success') {
       res.clearCookie(this.#auth.refreshCookie.name, cookieOf(this.#auth));
-      throw new AppException(401, PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_REFRESH_INVALID);
+      throw new AppException(401, CODES.REFRESH);
     }
     return this.#issue(res, outcome);
   }
@@ -278,15 +263,7 @@ export class PlatformAuthController {
   }
 
   /** Sets the platform refresh cookie and returns the access token body. */
-  #issue(
-    res: Response,
-    tokens: {
-      accessToken: string;
-      expiresIn: number;
-      refreshToken: string;
-      refreshExpiresAt: Date;
-    },
-  ): PlatformAccessTokenResponse {
+  #issue(res: Response, tokens: Issued): PlatformAccessTokenResponse {
     res.cookie(this.#auth.refreshCookie.name, tokens.refreshToken, {
       ...cookieOf(this.#auth),
       expires: tokens.refreshExpiresAt,

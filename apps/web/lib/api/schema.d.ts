@@ -730,7 +730,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Wrong email, password or TOTP code, whatever the reason (PLATFORM_AUTH_INVALID_CREDENTIALS). */
+      /** @description Wrong email, password or TOTP code (PLATFORM_AUTH_INVALID_CREDENTIALS). */
       401: {
         headers: {
           [name: string]: unknown;
@@ -875,7 +875,7 @@ export interface operations {
           'application/json': components['schemas']['PlatformAccessTokenResponseDto'];
         };
       };
-      /** @description Missing, unknown, expired, revoked or reused refresh token: log in again (PLATFORM_AUTH_REFRESH_INVALID); the cookie is cleared. */
+      /** @description Invalid refresh token: log in again (PLATFORM_AUTH_REFRESH_INVALID); cookie cleared. */
       401: {
         headers: {
           [name: string]: unknown;

@@ -40,6 +40,7 @@ import {
 import type { z } from 'zod';
 import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
 import { AUTH_MODELS } from '../src/modules/auth/auth.controller.js';
+import { PLATFORM_AUTH_MODELS } from '../src/modules/platform/auth/platform-auth.controller.js';
 import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
 import { DbAccessError } from '../src/platform/db/index.js';
 import { AppException, ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
@@ -141,6 +142,9 @@ describe('OpenAPI generation', () => {
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
+      '/platform/auth/login',
+      '/platform/auth/logout',
+      '/platform/auth/refresh',
       '/readyz',
     ]);
     expect(calls()).toBe(0);
@@ -418,6 +422,7 @@ describe('pagination schemas', () => {
     expect(Object.keys(doc.components?.schemas ?? {}).sort()).toEqual(
       [
         ...Object.keys(AUTH_MODELS),
+        ...Object.keys(PLATFORM_AUTH_MODELS),
         ...Object.keys(DEV_PUSH_MODELS),
         'PageDto',
         'ProbeStatusDto',

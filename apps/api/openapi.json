@@ -826,7 +826,7 @@
                 }
               }
             },
-            "description": "Wrong email, password or TOTP code, whatever the reason (PLATFORM_AUTH_INVALID_CREDENTIALS)."
+            "description": "Wrong email, password or TOTP code (PLATFORM_AUTH_INVALID_CREDENTIALS)."
           },
           "403": {
             "content": {
@@ -1011,7 +1011,7 @@
                 }
               }
             },
-            "description": "Missing, unknown, expired, revoked or reused refresh token: log in again (PLATFORM_AUTH_REFRESH_INVALID); the cookie is cleared."
+            "description": "Invalid refresh token: log in again (PLATFORM_AUTH_REFRESH_INVALID); cookie cleared."
           },
           "403": {
             "content": {
