@@ -2,7 +2,12 @@
 // key and audience, and that tenant and platform tokens never verify as each other, testing wrong
 // key, audience, claims, expiry and algorithm independently. No database.
 import { createSecretKey, randomBytes } from 'node:crypto';
-import { platformLoginRequestSchema, PLATFORM_AUTH_ERROR_CODES } from '@spamkt/shared';
+import {
+  PLATFORM_AUTH_ERROR_CODES,
+  PLATFORM_TOTP_DIGITS,
+  platformAccessTokenResponseSchema,
+  platformLoginRequestSchema,
+} from '@spamkt/shared';
 import { decodeJwt, decodeProtectedHeader, SignJWT } from 'jose';
 import { v7 as uuidv7 } from 'uuid';
 import { describe, expect, it } from 'vitest';
@@ -13,6 +18,7 @@ import {
   verifyPlatformAccessToken,
 } from '../../src/modules/platform/auth/platform-token.service.js';
 import { PlatformKeyConfigError } from '../../src/modules/platform/auth/platform-key-provider.js';
+import { TOTP_DIGITS } from '../../src/modules/platform/auth/totp.service.js';
 import {
   AccessTokenError,
   signAccessToken,
@@ -143,6 +149,22 @@ describe('platform login contract', () => {
       expect(platformLoginRequestSchema.safeParse(bad).success).toBe(false);
     }
     expect(platformLoginRequestSchema.parse({ ...body, password: ' a b ' }).password).toBe(' a b ');
+  });
+
+  it('asks for as many digits as the API verifies', () => {
+    expect(PLATFORM_TOTP_DIGITS).toBe(TOTP_DIGITS);
+  });
+
+  it('answers with a bearer access token only', () => {
+    const ok = { accessToken: 'a.b.c', tokenType: 'Bearer', expiresIn: 900 };
+    expect(platformAccessTokenResponseSchema.parse(ok)).toEqual(ok);
+    for (const bad of [
+      { ...ok, refreshToken: 'x' },
+      { ...ok, tokenType: 'bearer' },
+      { ...ok, expiresIn: 0 },
+    ]) {
+      expect(platformAccessTokenResponseSchema.safeParse(bad).success).toBe(false);
+    }
   });
 
   it('has error codes of its own', () => {
