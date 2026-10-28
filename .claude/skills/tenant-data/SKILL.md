@@ -24,7 +24,7 @@ Test bắt buộc cho repository/endpoint mới: dữ liệu tenant A không đ�
 - Repository nhận `Scope` và tự thêm điều kiện (`branch_id = ANY(...)`, người phụ trách, `created_by`). Không lọc phạm vi ở frontend.
 - Thiếu quyền chức năng → 403; ngoài phạm vi / tenant khác → 404 (không tiết lộ bản ghi tồn tại).
 - Realtime (Socket.IO room) và Web Push: tính danh sách người nhận bằng cùng hàm kiểm quyền với API, không broadcast theo tenant.
-- **Custom role:** từ chối khi role mới có quyền hoặc phạm vi lớn hơn của người tạo; role "Chủ sở hữu" bất biến; tenant luôn còn ≥ 1 chủ sở hữu (kiểm trong transaction, khóa hàng); `channel.connect` không gán được cho role khác.
+- **Custom role:** từ chối khi role mới có quyền hoặc phạm vi lớn hơn của người tạo; role "Chủ sở hữu" bất biến; tenant luôn còn ≥ 1 chủ sở hữu (kiểm trong transaction, sau câu lệnh RBAC đầu tiên: nó giữ dòng `rbac_revisions` của tenant tới COMMIT; theo quy tắc thứ tự khóa của migration 0021 / `erd.md` §4: khóa `subscriptions … FOR UPDATE` trước nếu cần, không `FOR UPDATE`/`FOR SHARE` trên `tenants` trong transaction RBAC); `channel.connect` không gán được cho role khác.
 
 ## Dữ liệu nhạy cảm
 

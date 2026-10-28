@@ -808,9 +808,9 @@ export const userBranchRoles = pgTable(
 // statement, for every change that can alter anyone's permissions: grants, assignments, a user's
 // status, a branch insert, delete or status change. A rollback undoes it. One row per tenant,
 // created by the first such change; no row reads as revision 0. Only goes up; never deleted.
-// spa_app only SELECTs it; the bump is a SECURITY DEFINER function owned by spa_migrator, which
-// writes any tenant's row through the owner-only policies below (no runtime role is covered).
-const OWNER_ONLY = 'spa_migrator' as const;
+// spa_app only SELECTs it; the bump is a SECURITY DEFINER function owned by spa_migrator that
+// writes each changed tenant's row under the normal tenant policy (app.tenant_id set to that tenant
+// transaction-locally, then the caller's value restored): no cross-tenant policy.
 export const rbacRevisions = pgTable(
   'rbac_revisions',
   {
@@ -826,14 +826,6 @@ export const rbacRevisions = pgTable(
       foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
     }),
     tenantIsolation(),
-    pgPolicy('rbac_bump_select', { for: 'select', to: OWNER_ONLY, using: sql`true` }),
-    pgPolicy('rbac_bump_insert', { for: 'insert', to: OWNER_ONLY, withCheck: sql`true` }),
-    pgPolicy('rbac_bump_update', {
-      for: 'update',
-      to: OWNER_ONLY,
-      using: sql`true`,
-      withCheck: sql`true`,
-    }),
   ],
 ).enableRLS();
 

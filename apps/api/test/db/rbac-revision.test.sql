@@ -1,11 +1,11 @@
 -- S1-08c owner-side suite (migration 0021; docs/plan/erd.md §4, permissions.md §4.4; CLAUDE.md
 -- invariants 1-3), run as spa_migrator in the Compose migrate service, in one transaction that is
 -- always rolled back (ROLLBACK at the end, or psql stopping on the first failure). Source rows
--- only under their own app.tenant_id (FORCE RLS applies to the owner too); rbac_revisions itself is
--- readable by the owner through its rbac_bump_* policies. spa_app's view, a whole-transaction
+-- only under their own app.tenant_id (FORCE RLS applies to the owner too); rbac_revisions likewise
+-- (only the tenant policy, no cross-tenant read even for the owner). spa_app's view, a whole-transaction
 -- rollback and concurrency: test/db/migration.test.ts; concurrent last-owner removals:
 -- test/isolation/user-branch-roles.test.ts.
---   1. Catalog: ENABLE + FORCE RLS; exactly the tenant policy plus the three owner-only policies;
+--   1. Catalog: ENABLE + FORCE RLS; exactly the tenant policy (no cross-tenant policy);
 --      keys, CHECK, tenant FK; table ACL spa_app SELECT only, no column grant; the guards
 --      (keep_rows, no_truncate, revision_forward); the ten statement-level bump triggers with
 --      transition tables, none on roles; the bump SECURITY DEFINER owned by spa_migrator with a
@@ -16,10 +16,14 @@
 --      updated_at-only update. A role delete cascading to its grants counts once.
 --   3. A failed statement (savepoint) takes its increment with it.
 --   4. One transaction touching two tenants (per-tenant set_config, as a data migration does)
---      bumps each exactly once and commits.
+--      bumps each exactly once and leaves the caller's app.tenant_id as it was; one statement
+--      over two tenants (only a role bypassing RLS on the source table can issue it: here the
+--      owner with FORCE lifted on branches inside this rolled-back transaction) bumps each tenant
+--      once, under the tenant policy, and restores the caller's value: a tenant, or '' when the
+--      caller had none.
 --   5. The escape hatch of 0015 / 0016 (DISABLE TRIGGER, DML, ENABLE TRIGGER) still works.
---   6. Forward only (23514); DELETE and TRUNCATE refused for the owner (42501); spa_app context
---      sees only its tenant.
+--   6. Forward only (23514); DELETE and TRUNCATE refused for the owner (42501); without a tenant
+--      context the owner's read and write of rbac_revisions fail (22P02), never return rows.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
@@ -61,9 +65,6 @@ BEGIN
 	                  coalesce(pg_get_expr(polwithcheck, polrelid), '-'), ';' ORDER BY polname)
 	  INTO got FROM pg_policy WHERE polrelid = tbl;
 	IF got IS DISTINCT FROM
-		'rbac_bump_insert:a:true:{spa_migrator}:-:true;'
-		'rbac_bump_select:r:true:{spa_migrator}:true:-;'
-		'rbac_bump_update:w:true:{spa_migrator}:true:true;'
 		'tenant_isolation:*:true:{-}:(tenant_id = (current_setting(''app.tenant_id''::text))::uuid):(tenant_id = (current_setting(''app.tenant_id''::text))::uuid)' THEN
 		RAISE EXCEPTION 'rbac_revisions: policies are %', got;
 	END IF;
@@ -180,16 +181,47 @@ BEGIN
 	-- 4. One transaction, two tenants (per-tenant context, as a data migration): once each.
 	PERFORM set_config('app.tenant_id', b::text, true);
 	INSERT INTO branches (id, tenant_id, name) VALUES (br_b, b, 'B1');
+	IF current_setting('app.tenant_id') IS DISTINCT FROM b::text THEN
+		RAISE EXCEPTION 'bump changed the caller''s app.tenant_id to %', current_setting('app.tenant_id');
+	END IF;
 	UPDATE users SET status = 'active' WHERE id = ub;
+	SELECT revision INTO n FROM rbac_revisions; -- tenant B's row only (tenant policy)
+	IF n IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'two tenants in one transaction: B at %, expected 2', n; END IF;
 	PERFORM set_config('app.tenant_id', a::text, true);
 	UPDATE branches SET status = 'archived', archived_at = now() WHERE id = br1;
-	PERFORM set_config('app.tenant_id', '', true);
 	expected := expected + 1;
-	SELECT string_agg(r.tenant_id::text || '=' || r.revision, ',' ORDER BY r.tenant_id = a) INTO got
-	  FROM rbac_revisions AS r WHERE r.tenant_id IN (a, b); -- the owner reads without a context
-	IF got IS DISTINCT FROM b::text || '=2,' || a::text || '=' || expected THEN
-		RAISE EXCEPTION 'two tenants in one transaction: %', got;
+	SELECT string_agg(r.tenant_id::text || '=' || r.revision, ',') INTO got FROM rbac_revisions AS r;
+	IF got IS DISTINCT FROM a::text || '=' || expected THEN
+		RAISE EXCEPTION 'two tenants in one transaction: tenant A context sees %', got;
 	END IF;
+
+	-- One statement over both tenants: un-archive br1 (A), archive br_b (B). Only a role that
+	-- bypasses RLS on branches can issue it; the owner does once FORCE is lifted (rolled back).
+	-- First with no caller context (restored as ''), then with tenant A's (restored as A).
+	ALTER TABLE branches NO FORCE ROW LEVEL SECURITY;
+	PERFORM set_config('app.tenant_id', '', true);
+	UPDATE branches
+	   SET status = CASE WHEN id = br1 THEN 'active' ELSE 'archived' END,
+	       archived_at = CASE WHEN id = br1 THEN NULL ELSE now() END
+	 WHERE id IN (br1, br_b);
+	IF current_setting('app.tenant_id') IS DISTINCT FROM '' THEN
+		RAISE EXCEPTION 'multi-tenant bump: caller without context got %', current_setting('app.tenant_id');
+	END IF;
+	PERFORM set_config('app.tenant_id', a::text, true);
+	UPDATE branches
+	   SET status = CASE WHEN id = br1 THEN 'archived' ELSE 'active' END,
+	       archived_at = CASE WHEN id = br1 THEN now() ELSE NULL END
+	 WHERE id IN (br1, br_b);
+	IF current_setting('app.tenant_id') IS DISTINCT FROM a::text THEN
+		RAISE EXCEPTION 'multi-tenant bump: caller A got %', current_setting('app.tenant_id');
+	END IF;
+	ALTER TABLE branches FORCE ROW LEVEL SECURITY;
+	expected := expected + 2;
+	SELECT revision INTO n FROM rbac_revisions;
+	IF n IS DISTINCT FROM expected THEN RAISE EXCEPTION 'multi-tenant statement: A at %, expected %', n, expected; END IF;
+	PERFORM set_config('app.tenant_id', b::text, true);
+	SELECT revision INTO n FROM rbac_revisions;
+	IF n IS DISTINCT FROM 4 THEN RAISE EXCEPTION 'multi-tenant statement: B at %, expected 4', n; END IF;
 	PERFORM set_config('app.tenant_id', a::text, true);
 
 	-- 5. Escape hatch: DISABLE TRIGGER, DML, ENABLE TRIGGER (no pending event, no 55006).
@@ -224,9 +256,24 @@ BEGIN
 			RAISE EXCEPTION 'rbac_revisions: % expected 42501, got %', got, coalesce(state, 'success');
 		END IF;
 	END LOOP;
+	-- No tenant context: the owner's read and write fail (no cross-tenant policy), never empty.
 	PERFORM set_config('app.tenant_id', '', true);
+	FOREACH got IN ARRAY ARRAY[
+		'SELECT count(*) FROM rbac_revisions',
+		'SELECT count(*) FROM rbac_revisions WHERE tenant_id = $1',
+		'UPDATE rbac_revisions SET revision = revision + 1 WHERE tenant_id = $1',
+		'INSERT INTO rbac_revisions (tenant_id) VALUES (gen_random_uuid())'] LOOP
+		state := NULL;
+		BEGIN
+			EXECUTE got USING a;
+		EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+		END;
+		IF state IS DISTINCT FROM '22P02' THEN
+			RAISE EXCEPTION 'rbac_revisions without context: % expected 22P02, got %', got, coalesce(state, 'success');
+		END IF;
+	END LOOP;
 
-	RAISE NOTICE 'rbac-revision: FORCE RLS + tenant policy + owner-only bump policies, tenant FK, spa_app SELECT only, definer statement-level bump on grants / assignments / user status / branches (none on roles), tenant_id order; no row before the first change; one increment per changing statement, none for renames, version bumps, login stamps or updated_at; cascade once; savepoint rollback; two tenants in one transaction; escape hatch; forward only; DELETE and TRUNCATE refused';
+	RAISE NOTICE 'rbac-revision: FORCE RLS + tenant policy only, tenant FK, spa_app SELECT only, definer statement-level bump on grants / assignments / user status / branches (none on roles), tenant_id order; no row before the first change; one increment per changing statement, none for renames, version bumps, login stamps or updated_at; cascade once; savepoint rollback; two tenants in one transaction and in one statement, caller context restored; escape hatch; forward only; DELETE and TRUNCATE refused; no context fails';
 END
 $suite$;
 

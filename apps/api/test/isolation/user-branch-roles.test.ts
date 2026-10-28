@@ -15,7 +15,12 @@ import {
   userBranchRoles,
   users,
 } from '../../src/db/schema/index.js';
-import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
+import {
+  closeDatabase,
+  type Tx,
+  withPlatformTenant,
+  withTenant,
+} from '../../src/platform/db/index.js';
 import { errorSqlState, failureOf, onFreshConnection, sqlState } from '../support/db.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
@@ -245,10 +250,15 @@ describe('user_branch_roles: the last owner (LAST_OWNER)', () => {
 
   // Since 0021 (S1-08c) the second removal waits at its statement, on the tenant's RBAC revision
   // row the first removal's bump holds until COMMIT (lock order in 0021's header); the deferred
-  // last-owner check then fails it at its own COMMIT. Both run at once; a hang fails the timeout.
+  // last-owner check then fails it at its own COMMIT. A barrier forces the overlap: T1 deletes,
+  // T2 then deletes, and T1 commits only once T2 is seen inside its bump's upsert (RowExclusiveLock
+  // on rbac_revisions granted) waiting on T1's transaction id (T1 among pg_blocking_pids): the
+  // ON CONFLICT check waits on the revision row's in-progress version. T2's own DELETE touches
+  // another row and nothing else of T1's, so that wait is the revision row. If that serialization
+  // broke, T2 would not block, T1 would time out and roll back, and the test fails.
   it(
     'two concurrent removals of the last two owners: exactly one commits, the other LAST_OWNER',
-    { timeout: 15_000 },
+    { timeout: 20_000 },
     async () => {
       const a = await assignedTenant();
       await withTenant(a.tenantId, (tx) =>
@@ -259,17 +269,49 @@ describe('user_branch_roles: the last owner (LAST_OWNER)', () => {
           roleId: a.ownerRole,
         }),
       );
-      const remove = (userId: string) =>
-        withTenant(a.tenantId, (tx) =>
-          tx
-            .delete(userBranchRoles)
-            .where(
-              and(eq(userBranchRoles.userId, userId), eq(userBranchRoles.roleId, a.ownerRole)),
-            ),
-        );
-      const results = await Promise.allSettled([remove(a.ownerUser), remove(a.saleUser)]);
-      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-      const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      const pidOf = async (tx: Tx) =>
+        (await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid;
+      const removeOwner = (tx: Tx, userId: string) =>
+        tx
+          .delete(userBranchRoles)
+          .where(and(eq(userBranchRoles.userId, userId), eq(userBranchRoles.roleId, a.ownerRole)));
+      const blockedOnRevisionRow = (waiter: number, holder: number) =>
+        onFreshConnection(async (q) => {
+          const [row] = await q(
+            `SELECT EXISTS (SELECT 1 FROM pg_locks AS l
+                             WHERE l.pid = $1 AND l.granted AND l.locktype = 'relation'
+                               AND l.relation = 'public.rbac_revisions'::regclass
+                               AND l.mode = 'RowExclusiveLock')
+                    AND EXISTS (SELECT 1 FROM pg_locks AS w
+                                 WHERE w.pid = $1 AND NOT w.granted AND w.locktype = 'transactionid')
+                    AND $2::int = ANY (pg_blocking_pids($1)) AS blocked`,
+            [waiter, holder],
+          );
+          return row?.blocked === true;
+        });
+      let firstDeleted!: () => void;
+      const deleted = new Promise<void>((resolve) => (firstDeleted = resolve));
+      let secondPid!: (pid: number) => void;
+      const second = new Promise<number>((resolve) => (secondPid = resolve));
+      const t1 = withTenant(a.tenantId, async (tx) => {
+        const own = await pidOf(tx);
+        await removeOwner(tx, a.ownerUser);
+        firstDeleted();
+        const other = await second;
+        for (const deadline = Date.now() + 10_000; !(await blockedOnRevisionRow(other, own));) {
+          if (Date.now() > deadline) throw new Error('T2 never waited on the revision row');
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      });
+      const t2 = withTenant(a.tenantId, async (tx) => {
+        secondPid(await pidOf(tx));
+        await deleted;
+        await removeOwner(tx, a.saleUser);
+      });
+      const [first, last] = await Promise.allSettled([t1, t2]);
+      expect(first.status).toBe('fulfilled');
+      expect(last.status).toBe('rejected');
+      const rejected = last as PromiseRejectedResult;
       expect(errorSqlState(rejected.reason)).toBe(DENIED);
       const messages: string[] = [];
       for (let e = rejected.reason as unknown; e instanceof Error; e = e.cause) {

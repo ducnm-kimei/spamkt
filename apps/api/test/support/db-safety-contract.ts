@@ -351,7 +351,8 @@ export const DEFINER_FUNCTIONS: Names = {
   // S1-08c (migration 0021): owner spa_migrator, search_path pg_catalog, fired by statement
   // triggers on role_permissions, user_branch_roles, users and branches; reads only the
   // statement's transition tables and upserts rbac_revisions (+1, forward only) of the tenants of
-  // the rows the caller itself changed, through owner-only policies; asserted in
+  // the rows the caller itself changed, each under the normal tenant policy (app.tenant_id set to
+  // that tenant transaction-locally, the caller's value restored); asserted in
   // test/db/rbac-revision.test.sql. EXECUTE revoked from PUBLIC (a trigger function anyway).
   'public.rbac_revision_bump()':
     'RBAC revision bump: +1 on rbac_revisions for the tenants of rows the caller just changed',

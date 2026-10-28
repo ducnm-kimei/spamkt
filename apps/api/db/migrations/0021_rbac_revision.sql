@@ -23,11 +23,17 @@
 --
 -- The bump is SECURITY DEFINER, owned by spa_migrator, search_path pg_catalog, so it works for
 -- any writer (spa_app, a definer such as provision_tenant run by spa_platform, S1-16, or the
--- migrator in a per-tenant loop) and spa_app needs no write privilege on the table. Under FORCE
--- RLS it writes through three policies TO spa_migrator only (rbac_bump_*), which no runtime role
--- is covered by; the tenants it bumps come from rows the caller itself just changed under its own
--- RLS. The revision only goes up (23514) and is never deleted or truncated (42501), the owner
--- included: a counter that went back would make stale cache entries look fresh again.
+-- migrator in a per-tenant loop) and spa_app needs no write privilege on the table. It adds no
+-- cross-tenant path (CLAUDE.md invariant 1 keeps its three exceptions): FORCE RLS binds the owner
+-- too and the table has only the tenant_isolation policy, so for each tenant of the changed rows
+-- the bump sets app.tenant_id to that tenant transaction-locally, upserts its row under the normal
+-- policy, and restores the caller's value before returning. Those tenants come from rows the
+-- caller itself just changed under its own RLS. A caller without app.tenant_id can only be a role
+-- that bypasses RLS on the source tables (superuser); PostgreSQL cannot undefine a placeholder, so
+-- it gets '' back, which still fails closed (''::uuid raises 22P02). Without a tenant context
+-- spa_migrator reads and writes no rbac_revisions row (error, never empty). The revision only goes
+-- up (23514) and is never deleted or truncated (42501), the owner included: a counter that went
+-- back would make stale cache entries look fresh again.
 --
 -- LOCK ORDER: the tenant's rbac_revisions row is the per-tenant RBAC mutex. A permission-affecting
 -- statement first locks the rows it changes, then (its AFTER STATEMENT bump) the revision row,
@@ -40,10 +46,17 @@
 -- deadlock-free in general: two transactions changing the same RBAC rows in opposite orders (one
 -- holds the revision row from an earlier statement, then touches a row the other already changed)
 -- can still end in 40P01, as with any rows: an abort, never a hang; callers retry. RULE for every
--- later writer (S1-09, S1-13, S1-16 and others): inside an RBAC transaction never take FOR UPDATE
--- or FOR SHARE on tenants (FOR NO KEY UPDATE, as an UPDATE of tenants takes, is compatible with
--- KEY SHARE); serialize on the revision row instead, with the contended rows changed by the
--- transaction's first RBAC statement, and keep these transactions short.
+-- later writer (S1-09, S1-12, S1-13, S1-16 and others):
+--   1. Inside an RBAC transaction never take FOR UPDATE or FOR SHARE on tenants (FOR NO KEY
+--      UPDATE, as an UPDATE of tenants takes, is compatible with KEY SHARE).
+--   2. Fixed order when a quota is involved: the subscriptions row (SELECT ... FOR UPDATE, the
+--      used_branches / used_users quota lock of S1-12 and S1-13) FIRST, then the RBAC statements
+--      (which take the revision row), never the other way round. Otherwise a branch create (quota
+--      lock, then the bump waits on the revision row) and a branch archive (revision row, then the
+--      counter update waits on the quota lock) deadlock.
+--   3. Serialize on the revision row, with the contended rows changed by the transaction's first
+--      RBAC statement; check LAST_OWNER / "an active owner remains" after that statement; keep
+--      these transactions short.
 --
 -- Escape hatch of 0015 / 0016 (DISABLE TRIGGER, DML, ENABLE TRIGGER in one transaction) is
 -- unaffected: these triggers are immediate, so nothing is pending at ENABLE or TRUNCATE.
@@ -64,10 +77,7 @@ CREATE TABLE "rbac_revisions" (
 );
 --> statement-breakpoint
 ALTER TABLE "rbac_revisions" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
-CREATE POLICY "tenant_isolation" ON "rbac_revisions" AS PERMISSIVE FOR ALL TO public USING (tenant_id = current_setting('app.tenant_id')::uuid) WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid);--> statement-breakpoint
-CREATE POLICY "rbac_bump_select" ON "rbac_revisions" AS PERMISSIVE FOR SELECT TO "spa_migrator" USING (true);--> statement-breakpoint
-CREATE POLICY "rbac_bump_insert" ON "rbac_revisions" AS PERMISSIVE FOR INSERT TO "spa_migrator" WITH CHECK (true);--> statement-breakpoint
-CREATE POLICY "rbac_bump_update" ON "rbac_revisions" AS PERMISSIVE FOR UPDATE TO "spa_migrator" USING (true) WITH CHECK (true);
+CREATE POLICY "tenant_isolation" ON "rbac_revisions" AS PERMISSIVE FOR ALL TO public USING (tenant_id = current_setting('app.tenant_id')::uuid) WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid);
 --> statement-breakpoint
 -- ===== Hand-written below.
 ALTER TABLE "rbac_revisions" FORCE ROW LEVEL SECURITY;
@@ -111,6 +121,7 @@ CREATE FUNCTION "public"."rbac_revision_bump"() RETURNS trigger
 DECLARE
 	tid uuid;
 	tids uuid[];
+	caller text;
 BEGIN
 	IF TG_OP = 'INSERT' THEN
 		SELECT array_agg(DISTINCT n.tenant_id) INTO tids FROM new_rows AS n;
@@ -140,11 +151,20 @@ BEGIN
 	ELSE
 		RAISE EXCEPTION 'rbac_revision_bump: unexpected table %', TG_TABLE_NAME USING ERRCODE = '55000';
 	END IF;
-	-- Fixed order: a statement touching several tenants locks their rows in tenant_id order.
+	IF tids IS NULL THEN
+		RETURN NULL;
+	END IF;
+	-- Under the normal tenant_isolation policy only: each tenant's row with app.tenant_id set to
+	-- that tenant (transaction-local), then the caller's value back. Fixed order: a statement
+	-- touching several tenants locks their rows in tenant_id order. An error aborts the statement,
+	-- and its (sub)transaction rollback restores the setting as well.
+	caller := pg_catalog.current_setting('app.tenant_id', true);
 	FOR tid IN SELECT t FROM pg_catalog.unnest(tids) AS t ORDER BY t LOOP
+		PERFORM pg_catalog.set_config('app.tenant_id', tid::text, true);
 		INSERT INTO public.rbac_revisions AS r (tenant_id) VALUES (tid)
 			ON CONFLICT (tenant_id) DO UPDATE SET revision = r.revision + 1, updated_at = pg_catalog.now();
 	END LOOP;
+	PERFORM pg_catalog.set_config('app.tenant_id', coalesce(caller, ''), true);
 	RETURN NULL;
 END $$;
 --> statement-breakpoint
