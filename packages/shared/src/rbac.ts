@@ -32,6 +32,16 @@ import {
 } from './permissions.ts';
 import type { SystemRoleKey } from './system-role-templates.ts';
 
+/**
+ * Version of the evaluation RULES below (eligibility, grant validation, withheld grants, scope
+ * union). BUMP IT with any change to effectivePermissionsOf, validGrants, `withheld` or the grant
+ * schemas they use. The API's permission cache (S1-08f) keys every entry by this version, the
+ * catalogue and the API's loader version (PERMISSION_LOADER_VERSION in
+ * apps/api/src/modules/rbac/permissions.repository.ts: bump THAT one for loader SQL or parsing
+ * changes), so a deploy that changes any of them never serves results computed by the old code.
+ */
+export const EFFECTIVE_PERMISSIONS_RULES_VERSION = 1;
+
 const branchIdSchema = z.uuid();
 
 /**

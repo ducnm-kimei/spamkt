@@ -6,7 +6,10 @@
 // has none yet), held until COMMIT, so concurrent RBAC transactions of one tenant queue there
 // before either has locked a grant, assignment, user or branch row: no lock-order cycle (40P01).
 // The statement triggers of 0021 still advance the revision when rows change; this helper only
-// locks (an existing revision is left as is) and returns the revision it holds.
+// locks (an existing revision is left as is) and returns the revision it holds: the value BEFORE
+// this transaction's own RBAC statements (each of them draws a new one). Never tag a cached
+// permission entry with it (#244): the cache is filled only by PermissionsService (S1-08f), from
+// committed state read in a transaction of its own.
 //
 // Runs INSIDE the caller's withTenant transaction (spa_app, RLS on): the row is the transaction's
 // app.tenant_id tenant's; without a tenant context the statement fails (never another tenant).
@@ -16,7 +19,8 @@ import type { Tx } from '../../platform/db/index.js';
 /** The transaction's tenant, strictly: no missing_ok, so without a tenant context it fails. */
 export const CURRENT_TENANT = sql`current_setting('app.tenant_id')::uuid`;
 
-/** Locks the tenant's RBAC revision row until COMMIT and returns its revision. */
+/** Locks the tenant's RBAC revision row until COMMIT and returns its revision as it was before
+ * this transaction's changes: not a cache tag (see the header). */
 export async function lockRbacRevision(tx: Tx): Promise<number> {
   const lock = () =>
     tx.execute<{ revision: string }>(
