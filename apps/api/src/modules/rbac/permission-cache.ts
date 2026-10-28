@@ -1,30 +1,16 @@
-// Redis cache of effective permissions (S1-08f; permissions.md §4.4, erd.md §4 rbac_revisions,
-// migration 0021; CLAUDE.md invariants 1-3). One entry per (tenant, user, code version) at
-// `perm:<tenant uuid>:<user uuid>:<code version>`: tenants never share a key, two builds of a
-// rolling deploy never overwrite each other's entries, and the value holds only the entry
-// layout version, the code version that computed it, the RBAC version it was computed at (the
-// tenant's durable revision and the database epoch) and the validated EffectivePermissions
-// (permission keys and scopes with branch ids): no profile, customer data, credential or token.
+// Redis cache of effective permissions (S1-08f; permissions.md §4.4, migration 0021; CLAUDE.md
+// invariants 1-3). One entry per tenant, user and code version at `perm:<tenant>:<user>:<code>`
+// (tenants never share a key; two builds of a rolling deploy never touch each other's entries).
+// The value holds only the layout and code versions, the RBAC version (tenant revision + database
+// epoch) and the validated EffectivePermissions: no profile, customer data, credential or token.
 //
-// THE CACHE IS NEVER AN AUTHORITY. An entry is only a candidate: PermissionsService serves it only
-// after reading the tenant's current revision and database epoch from PostgreSQL and finding both
-// EQUAL to the entry's (revisions are drawn from a sequence and never reused within one epoch,
-// 0021; the epoch covers restores: DB_EPOCH in permissions.repository.ts). So a stale entry (an
-// old loader's late write, a failed post-commit deletion, entries surviving a Redis outage or a DB
-// restore) is never served, and correctness never depends on a deletion reaching Redis. Entries
-// computed by other code (another catalogue, EFFECTIVE_PERMISSIONS_RULES_VERSION or
-// PERMISSION_LOADER_VERSION: a deploy, or the other side of a rolling deploy) live under another
-// key (PERMISSION_CODE_VERSION) and are never read by this build.
-//
-// FAIL SAFE: every Redis failure (down, timed out, AUTH refused), and every value that is not a
-// well-formed entry (corrupt, another schema version, oversized, unknown permission, non-canonical
-// scope), reads as a MISS: the caller computes from the DB. Writes and deletions are best effort
-// and report false instead of throwing. Errors are dropped without their text (the driver may quote
-// keys or hosts); the only log is a rate-limited fixed code when an entry is too large to cache
-// (PERMISSION_CACHE_ENTRY_TOO_LARGE, with a count: no id, no permission). The client fails fast: no offline queue, so while
-// Redis is down or reconnecting a command fails at once, and a connected Redis that stops answering
-// costs at most commandTimeout. Entries expire after PERMISSION_CACHE_TTL_SECONDS whatever
-// happens, so memory stays bounded.
+// NEVER AN AUTHORITY: PermissionsService serves an entry only when its RBAC version EQUALS the one
+// read from PostgreSQL in the same call, so stale entries (late writes, failed deletions, Redis
+// outages, DB restores: DB_EPOCH) are never served and correctness never needs a deletion.
+// FAIL SAFE: Redis failures and malformed values are misses; writes and deletions are best effort
+// (false, never a throw); driver errors are dropped unread. The only log is a rate-limited fixed
+// code with a count when an entry is too large. The client fails fast (no offline queue; at most
+// commandTimeout when Redis stops answering) and every entry expires after the TTL.
 import { createHash } from 'node:crypto';
 import {
   EFFECTIVE_PERMISSIONS_RULES_VERSION,
@@ -39,9 +25,8 @@ import { type ApiRedisConfig, redisOptions } from '../../platform/config/config.
 import { tenantIdSchema } from '../../platform/db/index.js';
 import { PERMISSION_LOADER_VERSION } from './permissions.repository.js';
 
-/** Options of the permission cache's own client (merged over redisOptions(config.redis)): a down
- * or reconnecting Redis fails each command at once (no offline queue; the first command of the
- * lazy client starts the connection and is itself a miss), a silent one after commandTimeout. */
+/** The cache client's options (over redisOptions): no offline queue, so a down or reconnecting
+ * Redis fails each command at once (the lazy client's first command connects and is a miss). */
 export const PERMISSION_CACHE_REDIS_OPTIONS = {
   commandTimeout: 150,
   connectTimeout: 1_000,
@@ -53,9 +38,8 @@ export const PERMISSION_CACHE_REDIS_OPTIONS = {
 /** Upper bound of an entry's life: a forgotten entry is gone after this, valid or not. */
 export const PERMISSION_CACHE_TTL_SECONDS = 600;
 
-/** Values longer than this are never written and read as a miss. A chain-wide `branch` grant lists
- * every active branch id (~39 bytes each) per permission: a chain-wide manager holding all 27
- * permissions at `branch` in a tenant of 500 branches needs about 0.53 MB, so 1 MiB leaves room. */
+/** Larger values are never written and read as a miss. A chain-wide manager with all 27
+ * permissions at `branch` in a 500-branch tenant (~39 bytes per id) needs about 0.53 MB. */
 export const PERMISSION_CACHE_MAX_BYTES = 1_048_576;
 
 /** At most one oversize log line per this interval per cache (with the count since the last). */
@@ -111,11 +95,7 @@ export type PermissionCacheRedis = Pick<Redis, 'get' | 'set' | 'del'>;
 
 const ids = z.tuple([tenantIdSchema, z.uuid()]);
 
-/**
- * The cache key of (tenant, user) for a code version (this build's by default), lowercased, or
- * undefined when either id is not a UUID: such a pair is never cached (the DB answers it, and an
- * invalid tenant fails there).
- */
+/** The key of (tenant, user, code version), lowercased; undefined (never cached) for non-UUIDs. */
 export function permissionCacheKey(
   tenantId: string,
   userId: string,
@@ -187,13 +167,8 @@ export class PermissionCache {
     const key = permissionCacheKey(tenantId, userId, this.code);
     if (key === undefined) return false;
     const { revision, epoch, effective } = entry;
-    const parsed = entrySchema.safeParse({
-      v: ENTRY_VERSION,
-      code: this.code,
-      revision,
-      epoch,
-      effective,
-    });
+    const fields = { v: ENTRY_VERSION, code: this.code, revision, epoch, effective };
+    const parsed = entrySchema.safeParse(fields);
     if (!parsed.success) return false;
     const value = JSON.stringify(parsed.data);
     if (Buffer.byteLength(value) > PERMISSION_CACHE_MAX_BYTES) {
@@ -207,11 +182,8 @@ export class PermissionCache {
     }
   }
 
-  /** Deletes this build's entries of `userIds` in the tenant (after a committed RBAC change,
-   * S1-08g). Ids that are not UUIDs are skipped (never cached); the others are deleted. Entries of
-   * other builds (a rolling deploy) are not deleted: they are never read by this build, the other
-   * build rejects them by the version check, and they expire within the TTL. Best effort: false if
-   * Redis failed; readers stay correct through the version check. */
+  /** Deletes this build's entries of `userIds` (S1-08g), skipping non-UUIDs; other builds' entries
+   * expire within the TTL. Best effort: false if Redis failed (readers still check versions). */
   async invalidate(tenantId: string, userIds: readonly string[]): Promise<boolean> {
     const keys = new Set<string>();
     for (const id of userIds) {
@@ -229,14 +201,12 @@ export class PermissionCache {
 
   /** Counts an entry too large to cache; logs the count at most once per interval. */
   private reportOversize(): void {
-    this.oversized.count += 1;
     const now = Date.now();
-    if (this.logger === undefined || now - this.oversized.loggedAt < OVERSIZE_LOG_INTERVAL_MS) {
-      return;
-    }
+    const count = ++this.oversized.count;
+    if (!this.logger || now - this.oversized.loggedAt < OVERSIZE_LOG_INTERVAL_MS) return;
     this.logger.warn(LOG.permissionCacheDegraded, {
       code: 'PERMISSION_CACHE_ENTRY_TOO_LARGE',
-      count: this.oversized.count,
+      count,
     });
     this.oversized = { count: 0, loggedAt: now };
   }

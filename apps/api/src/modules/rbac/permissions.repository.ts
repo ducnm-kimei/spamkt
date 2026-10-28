@@ -59,23 +59,14 @@ export interface PermissionInputs extends EffectivePermissionsInput, RbacVersion
 /** loadEffectivePermissions with `unless`: the tenant is still at exactly that version. */
 export const UNCHANGED: unique symbol = Symbol('rbac.unchanged');
 
-/**
- * Version of this loader (the statement of readInputs and how its row is parsed into inputs).
- * BUMP IT with any change that can alter what a user's permissions compute to (which rows are
- * read, joins, filters, item validation): the permission cache keys its entries by it
- * (PERMISSION_CODE_VERSION), so a deploy never serves results of the old loader.
- */
+/** Version of this loader (readInputs' statement and parsing). BUMP IT with any change that can
+ * alter computed permissions: the permission cache keys entries by it (PERMISSION_CODE_VERSION). */
 export const PERMISSION_LOADER_VERSION = 1;
 
-// The database incarnation (S1-08f, #248). Revisions never repeat within one timeline of one
-// database, but a restore (PITR, a base backup, a failover that loses commits, a dump into a new
-// database) rewinds rbac_revision_seq, and new revisions could then equal those of cache entries
-// computed before the restore. Each of those changes this value: the database oid changes when the
-// database is recreated, and the postmaster start time changes on every server start, which every
-// physical restore, PITR and failover involves. So does a plain restart (all entries are then
-// recomputed once). The one case it misses, a data-only restore into the running database
-// (pg_restore --data-only resetting the sequence), requires flushing the perm:* keys in Redis
-// before the API serves again (or keeping the API stopped longer than the cache TTL).
+// The database incarnation (S1-08f): a restore rewinds rbac_revision_seq, so revisions could repeat.
+// The oid changes when the database is recreated, the postmaster start time on every server start
+// (physical restore, PITR, failover, plain restart). NOT covered: a data-only restore into the
+// running database: flush perm:* in Redis (or keep the API down past the TTL) before serving.
 const DB_EPOCH = sql`(SELECT oid FROM pg_database WHERE datname = current_database())::text
   || ':' || floor(extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint::text`;
 
