@@ -1,10 +1,12 @@
-// lockRbacRevision (S1-08c; migration 0021 "LOCK ORDER", owner decision 2a on #236). Two
-// multi-statement RBAC transactions of one tenant: T1 changes a grant, then removes assignment Y;
-// T2 removes the same assignment Y. Without the helper the statement bump takes the revision row
-// only after each statement locked its own rows, so T1 (holds the revision row, wants Y) and T2
-// (holds Y, wants the revision row) deadlock: one aborts with 40P01. With lockRbacRevision first,
-// T2 waits at the revision row before it locks Y, and both commit. Barriers make the overlap
-// deterministic: T1 runs its second statement only once T2 is seen waiting on T1.
+// RBAC lock order (S1-08c; migrations 0021 "LOCK ORDER" and 0022, owner decision 2a on #236,
+// #244). Two multi-statement RBAC transactions of one tenant: T1 changes a grant, then removes
+// assignment Y; T2 removes the same assignment Y. Under 0021 alone the statement bump took the
+// revision row only after each statement locked its own rows, so without lockRbacRevision T1
+// (holds the revision row, wants Y) and T2 (holds Y, wants the revision row) deadlocked (40P01).
+// Since 0022 the BEFORE ... FOR EACH STATEMENT trigger rbac_revision_lock takes the revision row
+// before the statement locks Y, so T2 waits there and both commit, with or without the helper.
+// Barriers make the overlap deterministic: T1 runs its second statement only once T2 is seen
+// waiting on T1.
 import { and, eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -18,7 +20,7 @@ import {
 } from '../../src/db/schema/index.js';
 import { lockRbacRevision } from '../../src/modules/rbac/revision-lock.js';
 import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
-import { errorSqlState, onFreshConnection, sqlState } from '../support/db.js';
+import { onFreshConnection, sqlState } from '../support/db.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 afterAll(closeDatabase);
@@ -100,11 +102,13 @@ async function race(withLock: boolean) {
 }
 
 describe('lockRbacRevision', () => {
-  it('control: without it, two multi-statement RBAC transactions deadlock (40P01)', async () => {
-    const { results } = await race(false);
-    const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
-    expect(failed).toHaveLength(1);
-    expect(errorSqlState(failed[0]!.reason)).toBe('40P01');
+  it('without lockRbacRevision, the statement triggers order the locks: both commit', async () => {
+    const { t, results } = await race(false);
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
+    const left = await withTenant(t.tenantId, (tx) =>
+      tx.select().from(userBranchRoles).where(eq(userBranchRoles.id, t.assignment)),
+    );
+    expect(left).toEqual([]);
   }, 20_000);
 
   it('taken first by both, the same transactions serialize and both commit', async () => {
@@ -129,11 +133,21 @@ describe('lockRbacRevision', () => {
   });
 
   it('needs a tenant transaction: without app.tenant_id it fails, never locks another tenant', async () => {
-    const run = onFreshConnection((q) =>
-      q(
-        `SELECT revision FROM rbac_revisions WHERE tenant_id = current_setting('app.tenant_id')::uuid FOR UPDATE`,
-      ),
-    );
-    expect(['42704', '22P02']).toContain(await sqlState(run));
+    const tenantId = await createTestTenant('Spa lock no context');
+    const run = withTenant(tenantId, async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
+      return lockRbacRevision(tx);
+    });
+    expect(await sqlState(run)).toBe('22P02');
+    expect(await withTenant(tenantId, (tx) => tx.select().from(rbacRevisions))).toEqual([]);
+  });
+
+  it('a statement trigger without app.tenant_id fails closed (42501)', async () => {
+    const tenantId = await createTestTenant('Spa trigger no context');
+    const run = withTenant(tenantId, async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
+      await tx.execute(sql`UPDATE user_branch_roles SET role_id = role_id WHERE false`);
+    });
+    expect(await sqlState(run)).toBe('42501');
   });
 });

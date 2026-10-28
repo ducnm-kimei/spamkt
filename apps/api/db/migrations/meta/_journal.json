@@ -155,6 +155,13 @@
       "when": 1792946378167,
       "tag": "0021_rbac_revision",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1793194392563,
+      "tag": "0022_rbac_lock_order",
+      "breakpoints": true
     }
   ]
 }

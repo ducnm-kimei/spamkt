@@ -11,9 +11,10 @@
 // 0015, xmin check), so the owner role and its grants are written here at the top level of the
 // caller's transaction (no savepoint), and a rerun never tries to add an owner grant. A tenant with
 // drifted, partial or renamed system roles fails with a stable code and is left unchanged (no
-// repair here). Same-tenant calls are serialized by a transaction-scoped advisory lock
-// (ADVISORY_LOCK_NAMESPACE.SYSTEM_ROLES), so concurrent first runs cannot both insert: the second
-// waits, then verifies. Errors carry a fixed message and at most the SQLSTATE: never SQL, ids,
+// repair here). Same-tenant calls are serialized by the tenant's RBAC revision row
+// (lockRbacRevision, taken first per the lock order of migrations 0021 / 0022) and then a
+// transaction-scoped advisory lock (ADVISORY_LOCK_NAMESPACE.SYSTEM_ROLES), so concurrent first runs
+// cannot both insert: the second waits, then verifies. Errors carry a fixed message and at most the SQLSTATE: never SQL, ids,
 // names or the driver error.
 //
 // TODO(S1-16, #197): provision_tenant (SQL, SECURITY DEFINER) must take its grants from these same
@@ -29,6 +30,7 @@ import {
   tenantIdSchema,
   type Tx,
 } from '../../platform/db/index.js';
+import { lockRbacRevision } from './revision-lock.js';
 
 const SEED_ROLES_ERRORS = {
   SYSTEM_ROLES_CONTEXT_MISMATCH: 'the tenant id does not match the tenant of the transaction',
@@ -89,13 +91,19 @@ export async function seedSystemRoles(tx: Tx, tenantId: string): Promise<SystemR
     ),
   );
   if (context[0]?.same !== true) throw new SeedSystemRolesError('SYSTEM_ROLES_CONTEXT_MISMATCH');
-  const { rows: locked } = await query(() =>
+  const { rows: found } = await query(() =>
     tx.execute<{ found: boolean }>(
-      sql`SELECT EXISTS (SELECT 1 FROM ${tenants} WHERE ${tenants.id} = ${id}::uuid) AS found
-            FROM pg_advisory_xact_lock(${ADVISORY_LOCK_NAMESPACE.SYSTEM_ROLES}::int4, hashtext(${id}))`,
+      sql`SELECT EXISTS (SELECT 1 FROM ${tenants} WHERE ${tenants.id} = ${id}::uuid) AS found`,
     ),
   );
-  if (locked[0]?.found !== true) throw new SeedSystemRolesError('SYSTEM_ROLES_TENANT_MISSING');
+  if (found[0]?.found !== true) throw new SeedSystemRolesError('SYSTEM_ROLES_TENANT_MISSING');
+  // Lock order (migrations 0021 / 0022, #244): the tenant's RBAC revision row before any other lock.
+  await query(() => lockRbacRevision(tx));
+  await query(() =>
+    tx.execute(
+      sql`SELECT pg_advisory_xact_lock(${ADVISORY_LOCK_NAMESPACE.SYSTEM_ROLES}::int4, hashtext(${id}))`,
+    ),
+  );
 
   const existing = await query(() =>
     tx

@@ -8,8 +8,9 @@
 --   1. Catalog: ENABLE + FORCE RLS; exactly the tenant policy (no cross-tenant policy);
 --      keys, CHECK, tenant FK; table ACL spa_app SELECT plus exactly INSERT (tenant_id) and
 --      UPDATE (updated_at); the guards (keep_rows, no_truncate, revision_forward assigning
---      nextval on INSERT and UPDATE); the ten statement-level bump triggers with transition
---      tables, none on roles; the bump SECURITY INVOKER (not a definer) with a fixed search_path,
+--      nextval on INSERT and UPDATE); the nine statement-level bump triggers with transition
+--      tables and the users row bump (0022), none on roles; the BEFORE statement lock triggers and
+--      the TRUNCATE refusals of 0022 (#244); the bump SECURITY INVOKER (not a definer) with a fixed search_path,
 --      EXECUTE for no runtime role, never changing app.tenant_id; the sequence owned by
 --      spa_migrator, CACHE 1, spa_app USAGE only.
 --   2. A change with no tenant context (a role bypassing RLS: the owner with FORCE lifted) is
@@ -26,7 +27,8 @@
 --      tenants (only a role bypassing RLS on the source table can issue it: here the owner with
 --      FORCE lifted on branches inside this rolled-back transaction) is refused 42501, with or
 --      without a context, and bumps nothing.
---   5. The escape hatch of 0015 / 0016 (DISABLE TRIGGER, DML, ENABLE TRIGGER) still works.
+--   5. The escape hatch of 0015 / 0016 (DISABLE TRIGGER, DML, ENABLE TRIGGER) still works; with
+--      no_truncate disabled, TRUNCATE is still refused (rbac_revision_truncate, 0022).
 --   6. Any write to a revision gets a fresh nextval, whatever value the writer set (lower, equal,
 --      1, max bigint): never chosen; DELETE and TRUNCATE refused for the owner (42501); without a tenant
 --      context the owner's read and write of rbac_revisions fail closed (42704 or 22P02,
@@ -115,21 +117,29 @@ BEGIN
 	                  coalesce(array_to_string(p.proconfig, ','), '') || ':' || pg_get_userbyid(p.proowner)
 	                  || ':' || t.tgenabled::text, ';' ORDER BY t.tgrelid::regclass::text, t.tgname)
 	  INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
-	 WHERE NOT t.tgisinternal AND (t.tgrelid = tbl OR p.proname = 'rbac_revision_bump');
+	 WHERE NOT t.tgisinternal AND (t.tgrelid = tbl OR p.proname IN ('rbac_revision_bump', 'rbac_revision_bump_row',
+	       'rbac_revision_lock') OR t.tgname = 'rbac_revision_truncate');
 	IF got IS DISTINCT FROM
 		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.branches REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.branches REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_lock BEFORE INSERT OR DELETE OR UPDATE ON public.branches FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.branches REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER keep_rows BEFORE DELETE ON public.rbac_revisions FOR EACH ROW EXECUTE FUNCTION rbac_revisions_keep() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER no_truncate BEFORE TRUNCATE ON public.rbac_revisions FOR EACH STATEMENT EXECUTE FUNCTION refuse_truncate() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER revision_forward BEFORE INSERT OR UPDATE ON public.rbac_revisions FOR EACH ROW EXECUTE FUNCTION rbac_revisions_forward() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.role_permissions REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.role_permissions REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_lock BEFORE INSERT OR DELETE OR UPDATE ON public.role_permissions FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_truncate BEFORE TRUNCATE ON public.role_permissions FOR EACH STATEMENT EXECUTE FUNCTION refuse_truncate() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.role_permissions REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_lock BEFORE DELETE OR UPDATE ON public.roles FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.user_branch_roles REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.user_branch_roles REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_lock BEFORE INSERT OR DELETE OR UPDATE ON public.user_branch_roles FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_truncate BEFORE TRUNCATE ON public.user_branch_roles FOR EACH STATEMENT EXECUTE FUNCTION refuse_truncate() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.user_branch_roles REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.users REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O' THEN
+		'CREATE TRIGGER rbac_revision_lock BEFORE UPDATE OF status ON public.users FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_update AFTER UPDATE OF tenant_id, id, status ON public.users FOR EACH ROW WHEN ((((old.tenant_id IS DISTINCT FROM new.tenant_id) OR (old.id IS DISTINCT FROM new.id)) OR (old.status IS DISTINCT FROM new.status))) EXECUTE FUNCTION rbac_revision_bump_row() | false:search_path=pg_catalog:spa_migrator:O' THEN
 		RAISE EXCEPTION 'rbac_revisions: triggers are %', got;
 	END IF;
 	IF has_function_privilege('spa_app', 'public.rbac_revision_bump()', 'EXECUTE')
@@ -140,6 +150,14 @@ BEGIN
 	IF pg_get_functiondef('public.rbac_revision_bump()'::regprocedure) ~ 'set_config' THEN
 		RAISE EXCEPTION 'rbac_revision_bump: must never change app.tenant_id';
 	END IF;
+	-- 0022 (#244): the lock and the users row bump, likewise invoker, no runtime EXECUTE, no set_config.
+	FOR got IN SELECT unnest(ARRAY['public.rbac_revision_lock()', 'public.rbac_revision_bump_row()']) LOOP
+		IF has_function_privilege('spa_app', got, 'EXECUTE') OR has_function_privilege('spa_platform', got, 'EXECUTE')
+				OR has_function_privilege('spa_relay', got, 'EXECUTE')
+				OR pg_get_functiondef(got::regprocedure) ~ 'set_config' THEN
+			RAISE EXCEPTION '%: EXECUTE granted to a runtime role, or changes app.tenant_id', got;
+		END IF;
+	END LOOP;
 	IF pg_get_functiondef('public.rbac_revisions_forward()'::regprocedure) !~ 'NEW\.revision := pg_catalog\.nextval\(''public\.rbac_revision_seq''' THEN
 		RAISE EXCEPTION 'rbac_revisions_forward: the revision is not assigned from rbac_revision_seq';
 	END IF;
@@ -307,6 +325,19 @@ BEGIN
 	ALTER TABLE user_branch_roles ENABLE TRIGGER last_owner;
 	SELECT revision INTO n FROM rbac_revisions;
 	IF n <= last THEN RAISE EXCEPTION 'escape hatch: % after %', n, last; END IF;
+	-- 0022 (#244): the hatch never makes TRUNCATE possible: with no_truncate disabled,
+	-- rbac_revision_truncate still refuses it (42501) on both tables.
+	FOREACH got IN ARRAY ARRAY['role_permissions', 'user_branch_roles'] LOOP
+		state := NULL;
+		BEGIN
+			EXECUTE format('ALTER TABLE %I DISABLE TRIGGER no_truncate', got);
+			EXECUTE format('TRUNCATE %I CASCADE', got);
+		EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+		END;
+		IF state IS DISTINCT FROM '42501' THEN
+			RAISE EXCEPTION '%: TRUNCATE with no_truncate disabled expected 42501, got %', got, coalesce(state, 'success');
+		END IF;
+	END LOOP;
 
 	-- 6. A writer never chooses the value: whatever it sets (lower, equal, 1, max bigint), the
 	-- revision_forward trigger assigns a fresh nextval, larger than before. The owner included.
