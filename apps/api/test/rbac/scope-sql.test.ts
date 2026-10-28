@@ -65,7 +65,9 @@ beforeAll(async () => {
     ]);
     await tx
       .insert(branches)
-      .values((['b1', 'b2', 'b3'] as const).map((b) => ({ id: ids[b], tenantId, name: `CS ${b}` })));
+      .values(
+        (['b1', 'b2', 'b3'] as const).map((b) => ({ id: ids[b], tenantId, name: `CS ${b}` })),
+      );
     await tx.insert(roles).values({ id: ids.role, tenantId, name: 'Lễ tân' });
     const row = (id: string, userId: string, branchId: string | null, createdBy?: string) => ({
       id,
@@ -202,7 +204,11 @@ describe('scope predicates: detail, list, count and update agree (spa_app, RLS o
       () => access(scope({ own: true }), undefined, ids.other),
       ['r1', 'r2', 'r4', 'r5'],
     ],
-    ['assigned is user-relative', () => access(scope({ assigned: true }), undefined, ids.other), []],
+    [
+      'assigned is user-relative',
+      () => access(scope({ assigned: true }), undefined, ids.other),
+      [],
+    ],
     // UI branch selector: an AND over every part, never an expansion.
     ['all + filter {B1}: no chain-wide row', () => access(scope({ all: true }), [ids.b1]), ['r1']],
     [
@@ -266,7 +272,10 @@ describe('scope predicates: resources and composition', () => {
   it('the OR-union never escapes the resource filters', async () => {
     const mixed = access(scope({ branches: [ids.b1], own: true }));
     const rows = await withTenant(ids.a, (tx) =>
-      tx.select({ id: ubr.id }).from(ubr).where(scopedWhere(RESOURCE, mixed, eq(ubr.id, ids.r1))),
+      tx
+        .select({ id: ubr.id })
+        .from(ubr)
+        .where(scopedWhere(RESOURCE, mixed, eq(ubr.id, ids.r1))),
     );
     expect(rows.map((row) => row.id)).toEqual([ids.r1]);
     // A raw OR filter cannot absorb the predicate: r4 (chain-wide) and r5 (B3) are outside {B1}.
