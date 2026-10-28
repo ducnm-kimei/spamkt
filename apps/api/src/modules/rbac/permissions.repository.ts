@@ -45,11 +45,30 @@ export class PermissionInputsError extends Error {
   }
 }
 
-/** A user's permission inputs and the revision they were read at (same snapshot). */
-export interface PermissionInputs extends EffectivePermissionsInput {
+/** The RBAC state a computation belongs to: equal versions mean equal permission inputs. */
+export interface RbacVersion {
   /** rbac_revisions.revision of the tenant; 0 when the tenant has no row yet (erd.md §4). */
   readonly revision: number;
+  /** The database incarnation (DB_EPOCH): revisions are only comparable within one epoch. */
+  readonly epoch: string;
 }
+
+/** A user's permission inputs and the version they were read at (same snapshot). */
+export interface PermissionInputs extends EffectivePermissionsInput, RbacVersion {}
+
+/** loadEffectivePermissions with `unless`: the tenant is still at exactly that version. */
+export const UNCHANGED: unique symbol = Symbol('rbac.unchanged');
+
+/** Version of this loader (readInputs' statement and parsing). BUMP IT with any change that can
+ * alter computed permissions: the permission cache keys entries by it (PERMISSION_CODE_VERSION). */
+export const PERMISSION_LOADER_VERSION = 1;
+
+// The database incarnation (S1-08f): a restore rewinds rbac_revision_seq, so revisions could repeat.
+// The oid changes when the database is recreated, the postmaster start time on every server start
+// (physical restore, PITR, failover, plain restart). NOT covered: a data-only restore into the
+// running database: flush perm:* in Redis (or keep the API down past the TTL) before serving.
+const DB_EPOCH = sql`(SELECT oid FROM pg_database WHERE datname = current_database())::text
+  || ':' || floor(extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint::text`;
 
 /** What Postgres accepts as a uuid literal in canonical form (any version / variant nibble). */
 const PG_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -62,6 +81,8 @@ const rowSchema = z.strictObject({
     .regex(/^(0|[1-9][0-9]{0,15})$/)
     .transform(Number)
     .pipe(z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)),
+  epoch: z.string().regex(/^[0-9]{1,10}:[0-9]{1,20}$/),
+  fresh: z.boolean(),
   userStatus: z.string(),
   assignments: z.array(z.unknown()),
   activeBranchIds: z.array(z.unknown()),
@@ -86,7 +107,7 @@ const kept = <T>(list: readonly unknown[], schema: z.ZodType<T>): T[] =>
   });
 
 /**
- * Reads user `userId`'s permission inputs and the tenant's RBAC revision in one statement of the
+ * Reads user `userId`'s permission inputs and the tenant's RBAC version in one statement of the
  * caller's withTenant transaction `tx`; the statement always runs, so a transaction without a
  * tenant context fails whatever the id. Returns undefined when the user does not exist in the
  * transaction's tenant (another tenant's user, an id that is no uuid). Malformed stored items
@@ -97,11 +118,29 @@ export async function loadPermissionInputs(
   tx: Tx,
   userId: string,
 ): Promise<PermissionInputs | undefined> {
+  return (await readInputs(tx, userId)) as PermissionInputs | undefined;
+}
+
+/** With `unless`, the same statement compares the version first and, when it is still exactly
+ * `unless`, reads no user, assignment or grant and yields UNCHANGED. */
+async function readInputs(
+  tx: Tx,
+  userId: string,
+  unless?: RbacVersion,
+): Promise<PermissionInputs | typeof UNCHANGED | undefined> {
   // Not a uuid: NULL matches no user, but the statement (and its tenant check) still runs.
   const id = PG_UUID.test(userId) ? userId : null;
   const { rows } = await tx.execute(sql`
-    WITH u AS (
-      SELECT tenant_id, id, status FROM users WHERE id = ${id}::uuid
+    WITH v AS (
+      SELECT coalesce((SELECT revision FROM rbac_revisions WHERE tenant_id = ${CURRENT_TENANT}), 0)::text
+               AS revision,
+             ${DB_EPOCH} AS epoch
+    ), f AS (
+      SELECT coalesce(v.revision = ${unless === undefined ? null : String(unless.revision)}::text
+                      AND v.epoch = ${unless?.epoch ?? null}::text, false) AS fresh
+        FROM v
+    ), u AS (
+      SELECT tenant_id, id, status FROM users WHERE id = ${id}::uuid AND NOT (SELECT fresh FROM f)
     ), a AS (
       SELECT ubr.tenant_id, ubr.role_id, ubr.branch_id, b.status AS branch_status
         FROM u
@@ -118,8 +157,9 @@ export async function loadPermissionInputs(
        GROUP BY ro.tenant_id, ro.id, ro.system_key
     )
     SELECT
-      coalesce((SELECT revision FROM rbac_revisions WHERE tenant_id = ${CURRENT_TENANT}), 0)::text
-        AS "revision",
+      (SELECT revision FROM v) AS "revision",
+      (SELECT epoch FROM v) AS "epoch",
+      (SELECT fresh FROM f) AS "fresh",
       (SELECT status FROM u) AS "userStatus",
       (SELECT coalesce(json_agg(json_build_object(
                 'branch', CASE WHEN a.branch_id IS NULL THEN NULL
@@ -130,26 +170,50 @@ export async function loadPermissionInputs(
       (SELECT coalesce(json_agg(id ORDER BY id), '[]'::json)
          FROM branches WHERE status = 'active' AND EXISTS (SELECT 1 FROM u)) AS "activeBranchIds"
   `);
-  const row = rows[0] as { userStatus?: unknown } | undefined;
+  const row = rows[0] as { userStatus?: unknown; fresh?: unknown } | undefined;
+  if (unless !== undefined && row?.fresh === true) return UNCHANGED; // only on an exact match
   if (row !== undefined && row.userStatus === null) return undefined; // unknown before any parse
   const parsed = rowSchema.safeParse(row);
   if (!parsed.success) throw new PermissionInputsError();
+  const { revision, epoch, userStatus, assignments, activeBranchIds } = parsed.data;
   return {
-    ...parsed.data,
-    assignments: kept(parsed.data.assignments, assignmentSchema).map(({ branch, role }) => ({
+    revision,
+    epoch,
+    userStatus,
+    assignments: kept(assignments, assignmentSchema).map(({ branch, role }) => ({
       branch,
       role: { ...role, grants: kept(role.grants, grantSchema) },
     })),
-    activeBranchIds: kept(parsed.data.activeBranchIds, z.string()),
+    activeBranchIds: kept(activeBranchIds, z.string()),
   };
 }
 
-/** The user's effective permissions computed by the shared evaluator, with the revision read. */
+/** Effective permissions computed by the shared evaluator, with the version they were read at. */
+export interface LoadedPermissions extends RbacVersion {
+  readonly effective: EffectivePermissions;
+}
+
+/**
+ * The user's effective permissions and the RBAC version read with them (one statement). With
+ * `unless` (a cached entry's version), yields UNCHANGED instead when the tenant is still at exactly
+ * that version, without reading the user's rows.
+ */
 export async function loadEffectivePermissions(
   tx: Tx,
   userId: string,
-): Promise<{ revision: number; effective: EffectivePermissions } | undefined> {
-  const inputs = await loadPermissionInputs(tx, userId);
-  if (inputs === undefined) return undefined;
-  return { revision: inputs.revision, effective: effectivePermissionsOf(inputs) };
+): Promise<LoadedPermissions | undefined>;
+export async function loadEffectivePermissions(
+  tx: Tx,
+  userId: string,
+  unless: RbacVersion | undefined,
+): Promise<LoadedPermissions | typeof UNCHANGED | undefined>;
+export async function loadEffectivePermissions(
+  tx: Tx,
+  userId: string,
+  unless?: RbacVersion,
+): Promise<LoadedPermissions | typeof UNCHANGED | undefined> {
+  const inputs = await readInputs(tx, userId, unless);
+  if (inputs === undefined || inputs === UNCHANGED) return inputs;
+  const { revision, epoch } = inputs;
+  return { revision, epoch, effective: effectivePermissionsOf(inputs) };
 }

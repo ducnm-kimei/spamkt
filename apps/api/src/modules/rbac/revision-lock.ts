@@ -4,7 +4,7 @@
 //
 // Since 0022 the database enforces the order itself: a BEFORE ... FOR EACH STATEMENT trigger on
 // role_permissions, user_branch_roles, roles (INSERT/UPDATE/DELETE), branches (INSERT/DELETE,
-// UPDATE OF tenant_id, id, status) and users (INSERT, UPDATE of any column but last_login_at and
+// UPDATE OF tenant_id, id, status, name) and users (INSERT, UPDATE of any column but last_login_at and
 // updated_at) takes this row before the statement locks any row of its own, so two RBAC
 // transactions can no longer deadlock (40P01) on it even when this helper is forgotten. The
 // trigger, this helper and provision_tenant share one function, rbac_revision_lock_current().
@@ -18,6 +18,8 @@
 // does not see what it waited for); this helper is its own statement, so everything after it sees
 // a fresh snapshot, and SELECT ... FOR UPDATE on RBAC rows happen after the tenant lock.
 // It only locks (creating the row if the tenant has none; an existing revision is left as is).
+// Never tag a cached permission entry with its return value: the cache is filled only by
+// PermissionsService (S1-08f), from committed state read in a transaction of its own.
 //
 // Runs INSIDE the caller's withTenant transaction (spa_app, RLS on): the row is the transaction's
 // app.tenant_id tenant's. Fails closed, never another tenant: app.tenant_id never defined 42704,
