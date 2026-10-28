@@ -13,20 +13,21 @@
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 
-const TENANT = sql`current_setting('app.tenant_id')::uuid`;
+/** The transaction's tenant, strictly: no missing_ok, so without a tenant context it fails. */
+export const CURRENT_TENANT = sql`current_setting('app.tenant_id')::uuid`;
 
 /** Locks the tenant's RBAC revision row until COMMIT and returns its revision. */
 export async function lockRbacRevision(tx: Tx): Promise<number> {
   const lock = () =>
     tx.execute<{ revision: string }>(
-      sql`SELECT revision FROM rbac_revisions WHERE tenant_id = ${TENANT} FOR UPDATE`,
+      sql`SELECT revision FROM rbac_revisions WHERE tenant_id = ${CURRENT_TENANT} FOR UPDATE`,
     );
   let { rows } = await lock();
   if (rows.length === 0) {
     // First RBAC write of this tenant: create the row (its trigger draws the value). A concurrent
     // creator makes this wait for it, then do nothing; the second lock then waits on its row.
     await tx.execute(
-      sql`INSERT INTO rbac_revisions (tenant_id) VALUES (${TENANT}) ON CONFLICT (tenant_id) DO NOTHING`,
+      sql`INSERT INTO rbac_revisions (tenant_id) VALUES (${CURRENT_TENANT}) ON CONFLICT (tenant_id) DO NOTHING`,
     );
     ({ rows } = await lock());
   }
