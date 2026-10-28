@@ -13,7 +13,7 @@
 //
 // Refresh token: 32 bytes from the CSPRNG as base64url (43 characters), sent only in the cookie;
 // the database keeps only its SHA-256 digest (refresh_tokens.token_hash bytea), looked up by digest.
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, type KeyObject, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { errors, jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
@@ -29,7 +29,7 @@ const REFRESH_TOKEN_TEXT = /^[A-Za-z0-9_-]{43}$/;
 export const CLOCK_TOLERANCE_SECONDS = 5;
 /** The id rule used everywhere (z.uuid()), lower-case only: the form the server issues. */
 const uuid = z.uuid().refine((v) => v === v.toLowerCase());
-const CLAIMS = new Set(['aud', 'tid', 'sub', 'sid', 'iat', 'exp']);
+const TENANT_CLAIMS = ['tid', 'sid'] as const;
 /** A compact JWS is far shorter; longer input is refused before any parsing. */
 const MAX_TOKEN_LENGTH = 1024;
 
@@ -55,64 +55,104 @@ export class AccessTokenError extends Error {
 }
 
 const seconds = (ms: number) => Math.floor(ms / 1000);
-const isSubject = (s: AccessTokenSubject) =>
-  [s.tid, s.sub, s.sid].every((id) => uuid.safeParse(id).success);
+const isId = (id: unknown): id is string => uuid.safeParse(id).success;
 
-/** Signs an access token for `subject`, issued at `nowMs` (default now). */
-export async function signAccessToken(
-  auth: Pick<ApiAuthConfig, 'jwtSecret' | 'accessTokenTtlSeconds'>,
-  subject: AccessTokenSubject,
-  nowMs: number = Date.now(),
-): Promise<string> {
-  if (!isSubject(subject)) throw new TypeError('access token subject must be lower-case UUIDs');
-  const iat = seconds(nowMs);
-  return new SignJWT({ tid: subject.tid, sid: subject.sid })
-    .setProtectedHeader({ alg: ACCESS_TOKEN_ALG, typ: 'JWT' })
-    .setSubject(subject.sub)
-    .setAudience(ACCESS_TOKEN_AUDIENCE)
-    .setIssuedAt(iat)
-    .setExpirationTime(iat + auth.accessTokenTtlSeconds)
-    .sign(auth.jwtSecret);
+/** A closed token type: its audience, its id claims besides `sub`, its key and lifetime. Tenant
+ * access tokens (below) and platform access tokens (modules/platform, S1-15i) are two of them, with
+ * different audiences, claim sets and keys, so neither verifies as the other. */
+export interface ClosedTokenType<C extends string> {
+  readonly audience: string;
+  readonly claims: readonly C[];
+  readonly secret: KeyObject;
+  readonly ttlSeconds: number;
 }
 
-/** The claims of a valid access token at `nowMs`; throws AccessTokenError otherwise. */
-export async function verifyAccessToken(
-  auth: Pick<ApiAuthConfig, 'jwtSecret' | 'accessTokenTtlSeconds'>,
+/** Signs a token of `type`: header {HS256, JWT}; exactly aud, sub, the type's id claims, iat and
+ * exp = iat + ttl. Every id must be a lower-case UUID (TypeError otherwise). */
+export async function signClosedToken<C extends string>(
+  type: ClosedTokenType<C>,
+  ids: Readonly<Record<C | 'sub', string>>,
+  nowMs: number = Date.now(),
+): Promise<string> {
+  if (![...type.claims, 'sub' as const].every((name) => isId(ids[name]))) {
+    throw new TypeError('access token subject must be lower-case UUIDs');
+  }
+  const iat = seconds(nowMs);
+  const claims = Object.fromEntries(type.claims.map((name) => [name, ids[name]]));
+  return new SignJWT(claims)
+    .setProtectedHeader({ alg: ACCESS_TOKEN_ALG, typ: 'JWT' })
+    .setSubject(ids.sub)
+    .setAudience(type.audience)
+    .setIssuedAt(iat)
+    .setExpirationTime(iat + type.ttlSeconds)
+    .sign(type.secret);
+}
+
+/** The ids and times of a valid token of `type` at `nowMs`; throws AccessTokenError otherwise. */
+export async function verifyClosedToken<C extends string>(
+  type: ClosedTokenType<C>,
   token: unknown,
   nowMs: number = Date.now(),
-): Promise<AccessTokenClaims> {
+): Promise<Record<C | 'sub', string> & { readonly iat: number; readonly exp: number }> {
   if (typeof token !== 'string' || token.length > MAX_TOKEN_LENGTH) {
     throw new AccessTokenError('invalid');
   }
+  const ids: string[] = [...type.claims, 'sub'];
   let payload: Record<string, unknown>;
   try {
-    ({ payload } = await jwtVerify(token, auth.jwtSecret, {
+    ({ payload } = await jwtVerify(token, type.secret, {
       algorithms: [ACCESS_TOKEN_ALG],
       typ: 'JWT',
-      audience: ACCESS_TOKEN_AUDIENCE,
-      requiredClaims: ['tid', 'sub', 'sid', 'iat', 'exp'],
-      maxTokenAge: auth.accessTokenTtlSeconds, // also refuses an iat in the future
+      audience: type.audience,
+      requiredClaims: [...ids, 'iat', 'exp'],
+      maxTokenAge: type.ttlSeconds, // also refuses an iat in the future
       clockTolerance: CLOCK_TOLERANCE_SECONDS,
       currentDate: new Date(nowMs),
     }));
   } catch (error) {
     throw new AccessTokenError(error instanceof errors.JWTExpired ? 'expired' : 'invalid');
   }
-  const { aud, tid, sub, sid, iat, exp } = payload;
+  const { aud, iat, exp } = payload;
+  const allowed = new Set([...ids, 'aud', 'iat', 'exp']);
   if (
-    aud !== ACCESS_TOKEN_AUDIENCE ||
-    Object.keys(payload).some((claim) => !CLAIMS.has(claim)) ||
-    typeof tid !== 'string' ||
-    typeof sub !== 'string' ||
-    typeof sid !== 'string' ||
-    !isSubject({ tid, sub, sid }) ||
+    aud !== type.audience ||
+    Object.keys(payload).some((claim) => !allowed.has(claim)) ||
+    !ids.every((name) => isId(payload[name])) ||
     !Number.isSafeInteger(iat) ||
     !Number.isSafeInteger(exp) ||
-    (exp as number) - (iat as number) !== auth.accessTokenTtlSeconds
+    (exp as number) - (iat as number) !== type.ttlSeconds
   ) {
     throw new AccessTokenError('invalid');
   }
-  return { tid, sub, sid, iat: iat as number, exp: exp as number };
+  const values = Object.fromEntries(ids.map((name) => [name, payload[name] as string]));
+  return { ...(values as Record<C | 'sub', string>), iat: iat as number, exp: exp as number };
+}
+
+type TenantAuth = Pick<ApiAuthConfig, 'jwtSecret' | 'accessTokenTtlSeconds'>;
+const tenantType = (auth: TenantAuth): ClosedTokenType<(typeof TENANT_CLAIMS)[number]> => ({
+  audience: ACCESS_TOKEN_AUDIENCE,
+  claims: TENANT_CLAIMS,
+  secret: auth.jwtSecret,
+  ttlSeconds: auth.accessTokenTtlSeconds,
+});
+
+/** Signs an access token for `subject`, issued at `nowMs` (default now). */
+export function signAccessToken(
+  auth: TenantAuth,
+  subject: AccessTokenSubject,
+  nowMs: number = Date.now(),
+): Promise<string> {
+  return signClosedToken(tenantType(auth), subject, nowMs);
+}
+
+/** The claims of a valid access token at `nowMs`; throws AccessTokenError otherwise. */
+export async function verifyAccessToken(
+  auth: TenantAuth,
+  token: unknown,
+  nowMs: number = Date.now(),
+): Promise<AccessTokenClaims> {
+  const { tid, sub, sid, iat, exp } = await verifyClosedToken(tenantType(auth), token, nowMs);
+  return { tid, sub, sid, iat, exp };
 }
 
 /** A new refresh token: the cookie value and the digest to store (never the token itself). */
