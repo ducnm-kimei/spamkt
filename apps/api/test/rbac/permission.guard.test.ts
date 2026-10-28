@@ -12,12 +12,17 @@ import { Controller, type ExecutionContext, Get, Module, Param, Req } from '@nes
 import { Reflector } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { problemSchema } from '@spamkt/shared';
-import { createLogger } from '@spamkt/logger';
+import { createLogger, LOG } from '@spamkt/logger';
 import { and, eq } from 'drizzle-orm';
 import type { Request } from 'express';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
+import {
+  createOpenApiDocument,
+  permissionResponses,
+  withPipelineResponses,
+} from '../../src/platform/openapi/document.js';
 import {
   branches,
   rolePermissions,
@@ -58,7 +63,7 @@ class ScopedBranchesController {
   @Get()
   async list(@Req() req: Request) {
     handled.push('list');
-    const access = scopeAccessOf(req);
+    const access = scopeAccessOf(req, 'shift.manage');
     const rows = await withTenant(principalOf(req)!.tenantId, (tx) =>
       tx.select({ id: branches.id }).from(branches).where(scopedWhere(BRANCHES, access)),
     );
@@ -68,7 +73,7 @@ class ScopedBranchesController {
   @Get(':id')
   async detail(@Req() req: Request, @Param('id') id: string) {
     handled.push('detail');
-    const access = scopeAccessOf(req);
+    const access = scopeAccessOf(req, 'shift.manage');
     const rows = await withTenant(principalOf(req)!.tenantId, (tx) =>
       tx
         .select({ id: branches.id })
@@ -76,6 +81,13 @@ class ScopedBranchesController {
         .where(scopedWhere(BRANCHES, access, eq(branches.id, id))),
     );
     return foundInScope(rows);
+  }
+
+  /** Checked shift.manage (class level) but asks for another permission's scope: a 500. */
+  @Get('me/mismatch')
+  mismatch(@Req() req: Request) {
+    handled.push('mismatch');
+    return scopeAccessOf(req, 'customer.export');
   }
 
   /** An override: authenticated only, so no scope is bound (scopeAccessOf refuses). */
@@ -100,6 +112,7 @@ const resolver = {
 
 let app: NestExpressApplication;
 let port = 0;
+const logs: string[] = [];
 const send = (host: string, path: string, token?: string) =>
   sendRaw(port, 'GET', `${host}:${port}`, path, {
     lines: token === undefined ? [] : [['authorization', `Bearer ${token}`]],
@@ -156,7 +169,8 @@ beforeAll(async () => {
   A = await rbacTenant('Spa perm A');
   B = await rbacTenant('Spa perm B');
   hosts.set(HOST_A, A.tenantId).set(HOST_B, B.tenantId);
-  app = await createApp(config, createLogger('silent'), [PermissionProbeModule], {
+  const logger = createLogger('info', { write: (line: string) => void logs.push(line) });
+  app = await createApp(config, logger, [PermissionProbeModule], {
     tenantResolver: resolver,
   });
   await app.listen(0, '127.0.0.1');
@@ -266,7 +280,13 @@ describe('PermissionGuard over HTTP', () => {
     const reply = await send(HOST_A, '/pg/branches/me/plain', A.mai.token);
     expect(reply.status).toBe(200);
     expect(json(reply.text)).toEqual({ grant: null });
-    expect(() => scopeAccessOf({})).toThrow(TypeError);
+    expect(() => scopeAccessOf({}, 'shift.manage')).toThrow(TypeError);
+  });
+
+  it('a repository asking for another permission than the route checked is a 500', async () => {
+    const reply = await send(HOST_A, '/pg/branches/me/mismatch', A.lan.token);
+    expect(reply.status).toBe(500);
+    expect(handled).toEqual(['mismatch']);
   });
 });
 
@@ -281,12 +301,12 @@ describe('PermissionGuard (unit)', () => {
       switchToHttp: () => ({ getRequest: () => req }),
     }) as unknown as ExecutionContext;
 
-  it('without a bound principal it denies and never loads permissions', async () => {
+  it('without a bound principal it fails loudly (a 500, not a 403) and never loads permissions', async () => {
     const effectivePermissions = vi.fn();
     const guard = new PermissionGuard(reflector, { effectivePermissions });
-    await expect(guard.canActivate(contextOf({}))).rejects.toMatchObject({
-      code: PERMISSION_DENIED,
-    });
+    const error = await guard.canActivate(contextOf({})).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toHaveProperty('code');
     expect(await guard.canActivate(contextOf({}, route, 'rpc'))).toBe(false);
     expect(await guard.canActivate(contextOf({}, ScopedBranchesController.prototype.plain))).toBe(
       true,
@@ -296,19 +316,58 @@ describe('PermissionGuard (unit)', () => {
 });
 
 describe('PermissionGuard: database failures never grant', () => {
-  it('an unreachable database is a quiet 503 with Retry-After; any other error a 500', async () => {
+  it('an unreachable database is a quiet 503 with Retry-After, warned once a minute; any other error a 500', async () => {
+    logs.length = 0;
     const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    const timeout = Object.assign(new Error('canceling statement'), { code: '57014' });
     const spy = vi
       .spyOn(PermissionsService.prototype, 'effectivePermissions')
       .mockRejectedValueOnce(refused)
+      .mockRejectedValueOnce(timeout)
       .mockRejectedValueOnce(new Error('bug'));
     const down = await send(HOST_A, '/pg/branches', A.lan.token);
     expect(down.status).toBe(503);
     expect(down.headers['retry-after']).toBe('5');
     expect(json(down.text)).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect((await send(HOST_A, '/pg/branches', A.lan.token)).status).toBe(503);
     const bug = await send(HOST_A, '/pg/branches', A.lan.token);
     expect(bug.status).toBe(500);
-    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy).toHaveBeenCalledTimes(3);
     expect(handled).toEqual([]);
+    const warns = logs
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((line) => line.msg === LOG.permissionCheckDegraded);
+    expect(warns).toEqual([
+      expect.objectContaining({ code: 'PERMISSION_CHECK_UNAVAILABLE', count: 1 }),
+    ]);
+    const text = logs.join('\n');
+    expect(text).not.toContain(A.lan.userId);
+    expect(text).not.toContain(A.lan.token.split('.')[2]!);
+  });
+});
+
+describe('OpenAPI of permission routes', () => {
+  it('bearer, 401 and a 403 naming the permission; overrides keep their own mode only', async () => {
+    const doc = await createOpenApiDocument([PermissionProbeModule]);
+    const list = doc.paths['/pg/branches']!.get!;
+    expect(list.security).toEqual([{ bearer: [] }]);
+    expect(list).toMatchObject({ 'x-route-access': 'permission', 'x-permission': 'shift.manage' });
+    expect(list.responses['401']).toBeDefined();
+    expect(list.responses['403']).toMatchObject({
+      description: permissionResponses('shift.manage')[403]!.description,
+    });
+    const plain = doc.paths['/pg/branches/me/plain']!.get!;
+    expect(plain).toHaveProperty('x-route-access', 'authenticated');
+    expect(plain).not.toHaveProperty('x-permission');
+    expect(plain.responses['403']).toBeUndefined();
+  });
+
+  it('a permission operation without x-permission fails the build', () => {
+    const doc = {
+      openapi: '3.0.0',
+      info: { title: 't', version: '0' },
+      paths: { '/x': { get: { responses: {}, 'x-route-access': 'permission' } } },
+    };
+    expect(() => withPipelineResponses(doc as never)).toThrow(TypeError);
   });
 });

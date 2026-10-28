@@ -520,7 +520,24 @@ describe('route access metadata', () => {
       class TwiceClass {}
       return TwiceClass;
     }).toThrow(TypeError);
-    expect(() => RequirePermission('customer.fly' as never)).toThrow();
+    expect(() => RequirePermission('customer.fly' as never)).toThrow(TypeError);
+    // A class-level declaration would not reach inherited routes (nor their OpenAPI): refused.
+    class Base {
+      @Get()
+      get() {}
+    }
+    Controller('cov/base')(Base);
+    expect(() => {
+      @Controller('cov/child')
+      @RequirePermission('customer.view')
+      class Child extends Base {}
+      return Child;
+    }).toThrow(TypeError);
+    class Overriding extends Base {
+      @Get()
+      override get() {}
+    }
+    expect(() => RequirePermission('customer.view')(Overriding)).not.toThrow();
     for (const junk of [
       'permission',
       { mode: 'permission' },

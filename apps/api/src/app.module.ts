@@ -110,7 +110,7 @@ export async function createApp(
   app.useGlobalGuards(
     new SameOriginGuard(reflector),
     new AuthGuard(reflector, auth, logger, platform),
-    new PermissionGuard(reflector, app.get(PermissionsService)),
+    new PermissionGuard(reflector, app.get(PermissionsService), logger),
   );
   return app;
 }

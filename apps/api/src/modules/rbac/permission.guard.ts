@@ -8,16 +8,21 @@
 //     PostgreSQL is the authority, Redis only a validated cache): a permission absent from them, at
 //     every scope, is 403 PERMISSION_DENIED, and the handler (and so any repository) never runs;
 //   - the database unreachable is a quiet 503 with Retry-After (never a grant: nothing is served
-//     from Redis alone; the outage is reported by AuthGuard's rate-limited warn, whose session check
-//     reads the same database just before); any other failure propagates (a logged 500).
+//     from Redis alone), warned at most once a minute with a count (PERMISSION_CHECK_UNAVAILABLE);
+//     any other failure propagates (a logged 500), and so does a missing principal (a wiring bug:
+//     this guard ran without AuthGuard before it), never a user-facing 403.
 // On success the Scope of that permission is bound to the request server side: the handler builds
-// its repository access with scopeAccessOf(req), so lists, counts and details use the scope this
-// guard checked (S1-08e: out of scope or another tenant = the same 404, never 403).
+// its repository access with scopeAccessOf(req, permission), naming the permission its repository
+// needs, which must be the one checked (a 500 otherwise: a class-level grant never stands in for a
+// stricter one such as customer.export), so lists, counts and details use the scope this guard
+// checked (S1-08e: out of scope or another tenant = the same 404, never 403).
 import type { CanActivate, ExecutionContext } from '@nestjs/common';
 import type { Reflector } from '@nestjs/core';
+import { type AppLogger, LOG } from '@spamkt/logger';
 import { API_ERROR_CODES, type Permission, type Scope, scopeOf } from '@spamkt/shared';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { routePermissionOfContext } from '../../platform/security/route-access.js';
+import { WARN_INTERVAL_MS } from '../../platform/tenant/host.js';
 import { isDatabaseUnavailable, principalOf } from '../auth/auth.guard.js';
 import type { PermissionsService } from './permissions.service.js';
 import type { ScopeAccess } from './scope-sql.js';
@@ -27,6 +32,8 @@ export const PERMISSION_DENIED = 'PERMISSION_DENIED';
 
 /** Retry-After (s) of the permission check's 503. */
 export const PERMISSION_CHECK_RETRY_AFTER_S = 5;
+/** The `code` of the rate-limited warn while permissions cannot be loaded from the database. */
+export const PERMISSION_CHECK_UNAVAILABLE = 'PERMISSION_CHECK_UNAVAILABLE';
 
 /** What the guard granted a request: the route's permission, for the verified user, at a scope. */
 export interface PermissionGrant {
@@ -41,22 +48,33 @@ const grants = new WeakMap<object, PermissionGrant>();
 export const permissionGrantOf = (req: object): PermissionGrant | undefined => grants.get(req);
 
 /**
- * The repository access (scopedWhere) of the permission the guard checked for `req`, narrowed by
- * the UI branch filter (undefined: all branches). Throws on a request no PermissionGuard granted:
- * a handler of another mode has no scope to use (a 500, never an unscoped query).
+ * The repository access (scopedWhere) of `permission`, the one the caller's repository needs,
+ * narrowed by the UI branch filter (undefined: all branches). Throws (a 500, never an unscoped or
+ * wrongly scoped query) when PermissionGuard checked no permission for `req` or another one.
  */
-export function scopeAccessOf(req: object, branchFilter?: readonly string[]): ScopeAccess {
+export function scopeAccessOf(
+  req: object,
+  permission: Permission,
+  branchFilter?: readonly string[],
+): ScopeAccess {
   const grant = grants.get(req);
   if (grant === undefined) throw new TypeError('no permission was checked for this request');
+  if (grant.permission !== permission) {
+    throw new TypeError('the route checked another permission than the repository needs');
+  }
   return { userId: grant.userId, scope: grant.scope, branchFilter };
 }
 
 const denied = () => new AppException(403, PERMISSION_DENIED);
 
 export class PermissionGuard implements CanActivate {
+  /** 503s answered since the last (rate-limited) warn. */
+  private unavailable = { at: -Infinity, count: 0 };
+
   constructor(
     private readonly reflector: Reflector,
     private readonly permissions: Pick<PermissionsService, 'effectivePermissions'>,
+    private readonly logger?: Pick<AppLogger, 'warn'>,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -65,22 +83,34 @@ export class PermissionGuard implements CanActivate {
     // AuthGuard refuses every non-HTTP permission route; never reached otherwise.
     if (context.getType() !== 'http') return false;
     const req = context.switchToHttp().getRequest<object>();
-    // AuthGuard binds a principal before any permission route runs: none is a wiring bug.
+    // AuthGuard binds a principal before any permission route runs: none is a wiring bug (500).
     const principal = principalOf(req);
-    if (principal === undefined) throw denied();
+    if (principal === undefined) throw new Error('PermissionGuard ran without a principal');
     let effective;
     try {
       effective = await this.permissions.effectivePermissions(principal.tenantId, principal.userId);
     } catch (error) {
       if (!isDatabaseUnavailable(error)) throw error;
-      throw new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE, undefined, {
-        retryAfter: PERMISSION_CHECK_RETRY_AFTER_S,
-        quiet: true,
-      });
+      throw this.unavailableError();
     }
     const scope = effective === undefined ? undefined : scopeOf(effective, permission);
     if (scope === undefined) throw denied();
     grants.set(req, { permission, userId: principal.userId, scope });
     return true;
+  }
+
+  /** Quiet 503 + Retry-After; a warn with the count at most once a minute. */
+  private unavailableError(): AppException {
+    this.unavailable.count++;
+    const now = performance.now();
+    if (now - this.unavailable.at >= WARN_INTERVAL_MS) {
+      const { count } = this.unavailable;
+      this.logger?.warn(LOG.permissionCheckDegraded, { code: PERMISSION_CHECK_UNAVAILABLE, count });
+      this.unavailable = { at: now, count: 0 };
+    }
+    return new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE, undefined, {
+      retryAfter: PERMISSION_CHECK_RETRY_AFTER_S,
+      quiet: true,
+    });
   }
 }
