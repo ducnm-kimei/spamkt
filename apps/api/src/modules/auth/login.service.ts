@@ -100,9 +100,20 @@ export class Semaphore {
   }
 }
 
-/** The process-wide argon2 slots: the tenant LoginService and the Super Admin login
- * (PlatformLoginService, S1-15m) share them, so the process never admits more argon2 work. */
-export const ARGON2_SLOTS = new Semaphore(ARGON2_CONCURRENCY, ARGON2_QUEUE_MAX);
+/** Of the process-wide ARGON2_CONCURRENCY / ARGON2_QUEUE_MAX, reserved for the Super Admin login
+ * (PlatformLoginService, S1-15m): a flood of tenant logins never locks it out. */
+export const PLATFORM_ARGON2_CONCURRENCY = 1;
+export const PLATFORM_ARGON2_QUEUE_MAX = 4;
+/** The tenant LoginService's argon2 slots: the rest of the process-wide bound. */
+export const ARGON2_SLOTS = new Semaphore(
+  ARGON2_CONCURRENCY - PLATFORM_ARGON2_CONCURRENCY,
+  ARGON2_QUEUE_MAX - PLATFORM_ARGON2_QUEUE_MAX,
+);
+/** The Super Admin login's own slots; together with ARGON2_SLOTS never above the process bound. */
+export const PLATFORM_ARGON2_SLOTS = new Semaphore(
+  PLATFORM_ARGON2_CONCURRENCY,
+  PLATFORM_ARGON2_QUEUE_MAX,
+);
 
 export interface LoginContext extends AuditContext {
   /** The tenant of the request host (never from the body). */

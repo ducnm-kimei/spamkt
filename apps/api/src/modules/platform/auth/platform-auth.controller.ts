@@ -31,6 +31,8 @@ import type { AppLogger } from '@spamkt/logger';
 import {
   API_ERROR_CODES,
   AUTH_ERROR_CODES,
+  EMAIL_MAX_LENGTH,
+  PASSWORD_MAX_BYTES,
   PLATFORM_AUTH_ERROR_CODES,
   PLATFORM_TOTP_DIGITS,
   type PlatformAccessTokenResponse,
@@ -60,6 +62,10 @@ const CODES = {
   LIMITED: PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_TOO_MANY_ATTEMPTS,
   REFRESH: PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_REFRESH_INVALID,
 } as const;
+const EXPIRED = new Set<string>([
+  AUTH_ERROR_CODES.AUTH_TOKEN_EXPIRED,
+  PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_TOKEN_EXPIRED,
+]);
 type Issued = Extract<PlatformLoginOutcome | PlatformRefreshOutcome, { kind: 'success' }>;
 const unavailable = (retryAfter: number, quiet: boolean) =>
   new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE, undefined, { retryAfter, quiet });
@@ -70,9 +76,18 @@ const guarded = <T>(work: Promise<T>): Promise<T> =>
   });
 
 class PlatformLoginRequestDto {
-  @ApiProperty({ description: 'Super Admin email (normalised by the API).', minLength: 1 })
+  @ApiProperty({
+    description: 'Super Admin email (normalised by the API).',
+    minLength: 1,
+    maxLength: EMAIL_MAX_LENGTH,
+  })
   email!: string;
-  @ApiProperty({ description: 'Never trimmed or normalised.', minLength: 1, format: 'password' })
+  @ApiProperty({
+    description: `Never trimmed or normalised; at most ${PASSWORD_MAX_BYTES} UTF-8 bytes.`,
+    minLength: 1,
+    maxLength: PASSWORD_MAX_BYTES,
+    format: 'password',
+  })
   password!: string;
   @ApiProperty({
     description: 'Current code of the authenticator app (TOTP, mandatory).',
@@ -118,13 +133,13 @@ export class PlatformLogoutProblemFilter extends ProblemFilter {
   }
 
   override catch(exception: unknown, host: ArgumentsHost): void {
-    // AuthGuard's 401 only: not an expired token (the client refreshes, then retries), not a
-    // cross-site request (403) nor a request off the platform surface (404).
+    // AuthGuard's 401 only: not an expired token, tenant or platform code (the client refreshes,
+    // then retries), not a cross-site request (403) nor a request off the platform surface (404).
     if (
       host.getType() === 'http' &&
       exception instanceof AppException &&
       exception.getStatus() === 401 &&
-      exception.code !== AUTH_ERROR_CODES.AUTH_TOKEN_EXPIRED
+      !EXPIRED.has(exception.code)
     ) {
       const platformAuth = this.config.platformAuth!;
       const res = host.switchToHttp().getResponse<Response>();

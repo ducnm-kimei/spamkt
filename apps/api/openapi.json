@@ -168,12 +168,14 @@
         "properties": {
           "email": {
             "description": "Super Admin email (normalised by the API).",
+            "maxLength": 254,
             "minLength": 1,
             "type": "string"
           },
           "password": {
-            "description": "Never trimmed or normalised.",
+            "description": "Never trimmed or normalised; at most 1024 UTF-8 bytes.",
             "format": "password",
+            "maxLength": 1024,
             "minLength": 1,
             "type": "string"
           },

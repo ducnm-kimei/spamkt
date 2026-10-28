@@ -34,6 +34,8 @@ import {
   devPushTestResponseSchema,
   errorCodeForStatus,
   loginRequestSchema,
+  platformAccessTokenResponseSchema,
+  platformLoginRequestSchema,
   PROBLEM_CONTENT_TYPE,
   problemSchema,
 } from '@spamkt/shared';
@@ -293,6 +295,9 @@ describe('development push check (S0-11c)', () => {
       // S1-07i: the auth bodies follow the same rule.
       ['LoginRequestDto', loginRequestSchema],
       ['AccessTokenResponseDto', accessTokenResponseSchema],
+      // S1-15m: the Super Admin auth bodies too.
+      ['PlatformLoginRequestDto', platformLoginRequestSchema],
+      ['PlatformAccessTokenResponseDto', platformAccessTokenResponseSchema],
     ];
     for (const [name, schema] of pairs) {
       const dto = schemaOf(doc, name);

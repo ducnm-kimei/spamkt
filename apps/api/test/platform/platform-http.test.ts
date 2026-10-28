@@ -16,7 +16,15 @@ import { platformAccessTokenResponseSchema, problemSchema } from '@spamkt/shared
 import { createApp } from '../../src/app.module.js';
 import { platformAdmins, platformAuditLogs } from '../../src/db/schema/index.js';
 import { LoginLimiter, LoginLimiterError } from '../../src/modules/auth/login-limiter.js';
-import { ARGON2_SLOTS, LoginBusyError } from '../../src/modules/auth/login.service.js';
+import {
+  ARGON2_CONCURRENCY,
+  ARGON2_QUEUE_MAX,
+  ARGON2_SLOTS,
+  LoginBusyError,
+  PLATFORM_ARGON2_CONCURRENCY,
+  PLATFORM_ARGON2_QUEUE_MAX,
+  PLATFORM_ARGON2_SLOTS,
+} from '../../src/modules/auth/login.service.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { signAccessToken, verifyAccessToken } from '../../src/modules/auth/token.service.js';
 import { insertAdmin } from '../../src/modules/platform/auth/admins.repository.js';
@@ -272,12 +280,14 @@ describe('POST /platform/auth/login', () => {
     expect((await login(a)).status).toBe(200);
   });
 
-  it('shares the process-wide argon2 slots; a full queue or a Redis outage is a 503', async () => {
+  it('has its own reserved argon2 slots; a full queue or a Redis outage is a 503', async () => {
     await start();
     const service = app!.get(PlatformLoginService) as unknown as { deps: { slots: unknown } };
-    expect(service.deps.slots).toBe(ARGON2_SLOTS);
+    expect(service.deps.slots).toBe(PLATFORM_ARGON2_SLOTS);
+    // Reserved out of the process-wide bound, never added to it.
+    expect([PLATFORM_ARGON2_CONCURRENCY, PLATFORM_ARGON2_QUEUE_MAX]).toEqual([1, 4]);
     const a = await admin();
-    vi.spyOn(ARGON2_SLOTS, 'acquire').mockRejectedValueOnce(new LoginBusyError());
+    vi.spyOn(PLATFORM_ARGON2_SLOTS, 'acquire').mockRejectedValueOnce(new LoginBusyError());
     const busy = await login(a);
     expectProblem(busy, 503, 'SERVICE_UNAVAILABLE');
     expect(busy.headers['retry-after']).toBe('1');
@@ -285,6 +295,27 @@ describe('POST /platform/auth/login', () => {
     const down = await login(a);
     expectProblem(down, 503, 'SERVICE_UNAVAILABLE');
     expect(down.headers['retry-after']).toBe('5');
+  });
+
+  it('a flood of tenant logins never starves the Super Admin login', async () => {
+    await start();
+    const a = await admin();
+    // Saturate the tenant pool: every running slot held and its queue full.
+    const held = await Promise.all(
+      Array.from({ length: ARGON2_CONCURRENCY - PLATFORM_ARGON2_CONCURRENCY }, () =>
+        ARGON2_SLOTS.acquire(),
+      ),
+    );
+    const queued = Array.from({ length: ARGON2_QUEUE_MAX - PLATFORM_ARGON2_QUEUE_MAX }, () =>
+      ARGON2_SLOTS.acquire(),
+    );
+    try {
+      await expect(ARGON2_SLOTS.acquire()).rejects.toThrow(LoginBusyError);
+      expect((await login(a)).status).toBe(200);
+    } finally {
+      for (const release of held) release();
+      for (const waiting of queued) (await waiting)();
+    }
   });
 
   it('logs no password, TOTP code, email or token', async () => {

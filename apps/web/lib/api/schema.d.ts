@@ -246,7 +246,7 @@ export interface components {
       email: string;
       /**
        * Format: password
-       * @description Never trimmed or normalised.
+       * @description Never trimmed or normalised; at most 1024 UTF-8 bytes.
        */
       password: string;
       /** @description Current code of the authenticator app (TOTP, mandatory). */

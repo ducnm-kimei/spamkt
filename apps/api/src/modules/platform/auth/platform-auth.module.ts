@@ -1,6 +1,7 @@
 // Super Admin auth wiring (S1-15m; US-ADM-01, Q-16 (a); CLAUDE.md invariants 1 (exception 3), 7, 8),
 // imported by createApp only with the platform guard (same settings). Shared with the tenant login:
-// the process-wide argon2 slots (ARGON2_SLOTS) and the AUTH_* lockout and IP-limit thresholds. Own:
+// the process-wide argon2 bound (its own reserved PLATFORM_ARGON2_SLOTS: tenant floods never
+// starve it) and the AUTH_* lockout and IP-limit thresholds. Own:
 // the limiter (namespace `platform`, HMAC key from the platform signing secret, its own lazy Redis
 // client whose errors are dropped as AuthModule's: LoginLimiterError, 503), the token service and
 // the TOTP keys. An unusable TOTP key or a failed best-effort step is logged as a fixed code only.
@@ -14,7 +15,7 @@ import {
 } from '../../../platform/config/config.module.js';
 import { LOGGER } from '../../../platform/logger/http-logging.js';
 import { AUTH_REDIS_OPTIONS, LoginLimiter } from '../../auth/login-limiter.js';
-import { ARGON2_SLOTS } from '../../auth/login.service.js';
+import { PLATFORM_ARGON2_SLOTS } from '../../auth/login.service.js';
 import { PasswordService } from '../../auth/password.service.js';
 import { PlatformAuditWriter } from '../audit/platform-audit-writer.js';
 import { PlatformAuthController } from './platform-auth.controller.js';
@@ -64,9 +65,9 @@ export const PLATFORM_AUTH_REDIS = Symbol('PLATFORM_AUTH_REDIS');
           tokens: new PlatformTokenService(config),
           sessions: platformAuth!,
           lockout: auth!.lockout,
-          slots: ARGON2_SLOTS,
-          onBestEffortFailure: (code) => logger.warn(LOG.requestFailed, { code }),
-          onConfigError: (code) => logger.error(LOG.requestFailed, { code }),
+          slots: PLATFORM_ARGON2_SLOTS,
+          onBestEffortFailure: (code) => logger.warn(LOG.platformAuthDegraded, { code }),
+          onConfigError: (code) => logger.error(LOG.platformAuthDegraded, { code }),
         });
       },
     },
