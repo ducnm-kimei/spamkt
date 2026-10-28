@@ -11,6 +11,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthGuard } from './modules/auth/auth.guard.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { PlatformAuthModule } from './modules/platform/auth/platform-auth.module.js';
 import { createPlatformGuard } from './modules/platform/auth/platform.guard.js';
 import { AUTH_JWT_SECRET_FILE } from './platform/config/auth.js';
 import { DevPushModule } from './modules/push/dev-push.module.js';
@@ -43,7 +44,8 @@ import {
 // shutdown signals, after HealthModule has refused new readiness checks (onModuleDestroy).
 // AuditModule provides AuditWriter (S0-07) to feature modules. createApp adds TenantModule (S0-09):
 // every route except the probes resolves its tenant from Host or SINGLE_TENANT_ID. AuthModule
-// (S1-07i): login, refresh, logout. DevPushModule
+// (S1-07i): login, refresh, logout. PlatformAuthModule (S1-15m): the Super Admin login, refresh
+// and logout, mounted with the platform guard only (same condition). DevPushModule
 // (S0-11c): the push check routes and sender in development only, an empty module otherwise.
 @Module({
   imports: [HealthModule, CryptoModule, AuditModule],
@@ -61,7 +63,8 @@ export const API_PORT = 3000;
  * pino logger serves Nest, access lines and errors (problem+json). SameOriginGuard, then AuthGuard,
  * are global; without `config.auth` (never set for APP_ROLE=worker) the app is not built. AuthGuard
  * hands @Platform() routes to the platform guard, built only with the platform auth settings:
- * without them the app still starts and refuses every platform route (S1-15l).
+ * without them the app still starts, without PlatformAuthModule, and refuses every platform route
+ * (S1-15l, S1-15m).
  */
 export async function createApp(
   config: ApiConfig,
@@ -72,11 +75,14 @@ export async function createApp(
   // Fail closed: an api without its auth settings would have no way to check a token.
   const { auth } = config;
   if (auth === undefined) throw new ConfigError([AUTH_JWT_SECRET_FILE], []);
+  const platform = createPlatformGuard(config);
   const imports = [
     ApiConfigModule.forRoot(config),
     loggerModule(logger),
     TenantModule.forRoot(tenantResolver),
     AuthModule,
+    // Without the platform settings neither the guard nor these routes exist: 404 (fail closed).
+    ...(platform === undefined ? [] : [PlatformAuthModule]),
     DevPushModule.register(config),
     ...modules,
   ];
@@ -95,7 +101,6 @@ export async function createApp(
   // authentication of every route not @Public() (S1-07h): guards run in this order after
   // TenantMiddleware and the body parser, before any controller guard or handler.
   const reflector = app.get(Reflector);
-  const platform = createPlatformGuard(config);
   app.useGlobalGuards(
     new SameOriginGuard(reflector),
     new AuthGuard(reflector, auth, logger, platform),

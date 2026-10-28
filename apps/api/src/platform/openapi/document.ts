@@ -11,8 +11,10 @@
 // every operation they apply to (withPipelineResponses): TenantMiddleware's 404/503 on every
 // operation but the probes' GET/HEAD (the routes it skips), SameOriginGuard's 403/415 on every
 // unsafe method not marked exempt, AuthGuard's 401 and the bearer requirement on every operation
-// not marked @Public() / @Platform() (S1-07i). An operation's own answer with the same status keeps its
-// description first and its headers win; the pipeline cause is appended to it.
+// not marked @Public() / @PlatformAuthEntry() (S1-07i): the tenant bearer by default, the platform
+// bearer (a Super Admin token of its own) on @Platform() ones (S1-15m). An operation's own answer
+// with the same status keeps its description first and its headers win; the pipeline cause is
+// appended to it.
 import type { DynamicModule, INestApplication, Type } from '@nestjs/common';
 import {
   DocumentBuilder,
@@ -93,6 +95,19 @@ export const AUTH_RESPONSES: Readonly<Record<number, ResponseObject>> = {
   ),
 };
 
+/** Security scheme name of the Super Admin access token (@Platform() operations, S1-15m). */
+export const PLATFORM_BEARER_SCHEME = 'platformBearer';
+
+/** AuthGuard's answer on a @Platform() operation (the platform guard decides, S1-15l). */
+export const PLATFORM_AUTH_RESPONSES: Readonly<Record<number, ResponseObject>> = {
+  401: problemResponse(
+    `Not authenticated: no, invalid or revoked platform access token, or a tenant one ` +
+      `(${AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED}); expired ` +
+      `(${AUTH_ERROR_CODES.AUTH_TOKEN_EXPIRED}: refresh, then retry once).`,
+    { headers: AUTH_RESPONSES[401]!.headers! },
+  ),
+};
+
 const PROBE_PATHS = new Set<string>(PROBE_ROUTES);
 const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'] as const;
 
@@ -129,6 +144,9 @@ export function withPipelineResponses(document: OpenAPIObject): OpenAPIObject {
       if (access === undefined || access === 'authenticated') {
         operation.security = [{ [BEARER_SCHEME]: [] }];
         addResponses(operation, AUTH_RESPONSES);
+      } else if (access === 'platform') {
+        operation.security = [{ [PLATFORM_BEARER_SCHEME]: [] }];
+        addResponses(operation, PLATFORM_AUTH_RESPONSES);
       }
       if (!(PROBE_PATHS.has(path) && (method === 'get' || method === 'head'))) {
         addResponses(operation, TENANT_RESPONSES);
@@ -145,6 +163,7 @@ export function documentOf(app: INestApplication): OpenAPIObject {
     .setDescription(OPENAPI_INFO.description)
     .setVersion(OPENAPI_INFO.version)
     .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }, BEARER_SCHEME)
+    .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }, PLATFORM_BEARER_SCHEME)
     .build();
   return withPipelineResponses(
     SwaggerModule.createDocument(app, config, { extraModels: SHARED_MODELS }),

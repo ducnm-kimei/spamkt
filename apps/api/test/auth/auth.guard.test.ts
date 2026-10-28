@@ -479,7 +479,8 @@ describe('route access metadata', () => {
         const access = Object.fromEntries(
           routes.map((r) => [r.route, routeAccessOf(reflector, [r.handler, r.controller])]),
         );
-        // DevPushController is mounted in development only; no platform route until S1-15m.
+        // DevPushController is mounted in development only; the Super Admin auth routes (S1-15m)
+        // whenever the platform settings exist (createPlatformGuard), in their explicit modes.
         const devPush =
           nodeEnv === 'development'
             ? { 'POST /dev/push/subscribe': 'public', 'POST /dev/push/test': 'public' }
@@ -490,6 +491,9 @@ describe('route access metadata', () => {
           'POST /auth/login': 'public',
           'POST /auth/refresh': 'public',
           'POST /auth/logout': 'authenticated',
+          'POST /platform/auth/login': 'platform-entry',
+          'POST /platform/auth/refresh': 'platform-entry',
+          'POST /platform/auth/logout': 'platform',
           ...devPush,
         });
       } finally {
