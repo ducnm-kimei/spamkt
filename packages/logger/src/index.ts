@@ -34,6 +34,9 @@ export const LOG = {
    * (S1-08g): fixed `code` and `count` only (PERMISSION_CACHE_ENTRY_TOO_LARGE, rate-limited;
    * PERMISSION_CACHE_INVALIDATION_FAILED, one per change); never a tenant, user or permission. */
   permissionCacheDegraded: 'permission cache degraded',
+  /** PermissionGuard could not reach the database to load permissions (503s, S1-08h):
+   * rate-limited, with `code` and `count` only. */
+  permissionCheckDegraded: 'permission check degraded',
   nestLog: 'nest.log', // any other Nest/app Logger text: only its context is kept
   nestBootstrap: 'nest.bootstrap',
   nestStarted: 'nest.started',
