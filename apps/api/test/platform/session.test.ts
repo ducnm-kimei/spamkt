@@ -42,7 +42,7 @@ const failing = new PlatformSessionService({ audit: new FailingAuditWriter(), au
 const randomIp = () => `198.51.100.${1 + (randomBytes(1)[0]! % 250)}`;
 
 /** A fresh active admin with one platform session; returns the raw first refresh token. */
-async function loggedIn() {
+async function loggedIn(absoluteSeconds = auth.refreshAbsoluteTtlSeconds) {
   const adminId = uuidv7();
   const first = generateRefreshToken();
   const ctx = { ip: randomIp(), requestId: uuidv7() };
@@ -59,12 +59,18 @@ async function loggedIn() {
       { adminId, refreshTokenDigest: first.digest, ip: ctx.ip },
       {
         idleSeconds: auth.refreshIdleTtlSeconds,
-        absoluteSeconds: auth.refreshAbsoluteTtlSeconds,
+        absoluteSeconds,
       },
     );
   });
   const sessionId = times!.sessionId;
-  return { adminId, sessionId, refreshToken: first.token, ctx, principal: { sub: adminId, sid: sessionId } };
+  return {
+    adminId,
+    sessionId,
+    refreshToken: first.token,
+    ctx,
+    principal: { sub: adminId, sid: sessionId },
+  };
 }
 
 const auditOf = (adminId: string) =>
@@ -166,17 +172,22 @@ describe('PlatformSessionService.refresh', () => {
   });
 
   it('refuses an idle-expired or absolutely expired session without revoking it', async () => {
-    for (const column of ['idle_expires_at', 'expires_at']) {
-      const s = await loggedIn();
-      await withPlatform((tx) =>
-        tx.execute(
-          sql`UPDATE platform_sessions SET ${sql.raw(column)} = now() - interval '1 second'
-               WHERE id = ${s.sessionId}::uuid`,
-        ),
-      );
+    // Idle: spa_platform may move idle_expires_at (rotation slides it).
+    const idle = await loggedIn();
+    await withPlatform((tx) =>
+      tx
+        .update(platformSessions)
+        .set({ idleExpiresAt: sql`now() - interval '1 second'` })
+        .where(eq(platformSessions.id, idle.sessionId)),
+    );
+    // Absolute: expires_at is not writable by spa_platform, so a one-second session runs out.
+    const absolute = await loggedIn(1);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    for (const s of [idle, absolute]) {
       expect(await service.refresh(s.ctx, s.refreshToken)).toEqual({ kind: 'invalid' });
       expect((await sessionOf(s.sessionId)).revokedAt).toBeNull();
       expect(await usedOf(s.sessionId)).toEqual([false]);
+      expect(await auditOf(s.adminId)).toEqual([]);
     }
   });
 
