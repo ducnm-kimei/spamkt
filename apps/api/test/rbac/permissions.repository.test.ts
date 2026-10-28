@@ -218,7 +218,7 @@ describe('loadPermissionInputs', () => {
     });
   });
 
-  it('a tenant without an rbac_revisions row reads revision 0, never another tenant\'s', async () => {
+  it("a tenant without an rbac_revisions row reads revision 0, never another tenant's", async () => {
     // Since 0022 any RBAC statement (a users INSERT included) creates the row, so a tenant with no
     // RBAC rows at all is the one left without it (tenants from before 0022 without a change). The
     // revision is observable without a user: `unless` at exactly that version yields UNCHANGED.

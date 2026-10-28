@@ -757,7 +757,8 @@ describe('migrations 0000-0003: tenant tables', () => {
       tx.insert(schema.branches).values({ tenantId: missing, name: 'x' }),
     );
     // rbac_revision_lock_current fails closed on a tenant it cannot see (42501) before the
-    // composite FK (23503) is reached.
+    // composite FK is reached; branches_tenant_fk itself (23503) is asserted in
+    // test/db/rbac-revision.test.sql (owner, RLS lifted, an existing tenant's context).
     expect(await sqlState(insert)).toBe('42501');
   });
 

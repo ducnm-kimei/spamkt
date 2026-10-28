@@ -94,7 +94,8 @@ export async function createSeedTenant(fixture: SeedFixture, initializeKeys: Ini
       .where(eq(tenants.id, tenantId));
     if (tenant.length === 0) throw new SeedError('SEED_TENANT_MISSING');
     if (tenant[0]!.name !== fixture.name || tenant[0]!.slug !== fixture.slug) throw new SeedError();
-    // First, so its advisory lock serializes concurrent runs before any other write.
+    // First, so its RBAC revision row lock (rbac_revision_lock_current, migration 0022) serializes
+    // concurrent runs before any other write.
     await seedSystemRoles(tx, tenantId);
     await tx
       .insert(branches)

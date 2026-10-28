@@ -7,8 +7,8 @@
 -- lock-or-create path: the statement triggers below, lockRbacRevision(tx) (revision-lock.ts, which
 -- only SELECTs it) and provision_tenant (S1-16) all call it. SECURITY INVOKER, search_path pinned,
 -- the caller's app.tenant_id only (never set_config). Fails closed: app.tenant_id never defined
--- 42704, empty 42501, not a uuid 22P02, the tenant row not visible to the caller 42501 (never
--- "lock nothing"). spa_app gets EXECUTE (it already holds what the body needs: SELECT, INSERT
+-- 42704, empty 42501, not a uuid 22P02, the tenant row not visible to the caller or no row locked
+-- 42501 (never "lock nothing"). spa_app gets EXECUTE (it already holds what the body needs: SELECT, INSERT
 -- (tenant_id), UPDATE (updated_at) on rbac_revisions, sequence USAGE, SELECT on tenants).
 --
 -- LOCK ORDER, ENFORCED: 0021 asked every RBAC-changing transaction to call lockRbacRevision(tx)
@@ -17,13 +17,14 @@
 -- locks any row of its own (including unique-index waits on another transaction's new row):
 --   role_permissions, user_branch_roles  INSERT, UPDATE, DELETE (cascades included);
 --   roles                                INSERT, UPDATE, DELETE (unique (tenant_id, lower(name)));
---   branches                             INSERT, DELETE, UPDATE OF tenant_id, id, status
---                                        (renames and settings edits stay off the RBAC mutex);
+--   branches                             INSERT, DELETE, UPDATE OF tenant_id, id, status, name
+--                                        (name: unique (tenant_id, lower(name)) of active
+--                                        branches; other settings edits stay off the RBAC mutex);
 --   users                                INSERT (unique email / phone), UPDATE OF every column
 --                                        except last_login_at and updated_at: the login stamp
 --                                        (SET last_login_at, updated_at) never takes the lock;
 --                                        a test pins this list against the table's columns.
--- An update listing none of those columns (branches: rename; users: login stamp) is not ordered
+-- An update listing none of those columns (branches: settings; users: login stamp) is not ordered
 -- and must not run inside an RBAC transaction before its first RBAC statement. The lock fires even
 -- for a statement that changes no row. The bump triggers of 0021 still advance the revision.
 --
@@ -81,6 +82,10 @@ BEGIN
 		-- creator makes this wait for it, then do nothing; the lock then waits on its row.
 		INSERT INTO public.rbac_revisions (tenant_id) VALUES (ctx::uuid) ON CONFLICT (tenant_id) DO NOTHING;
 		SELECT r.revision INTO rev FROM public.rbac_revisions AS r WHERE r.tenant_id = ctx::uuid FOR UPDATE;
+		IF rev IS NULL THEN
+			-- Never "locked nothing" (e.g. ON CONFLICT met a row this snapshot cannot see).
+			RAISE EXCEPTION 'rbac_revision_lock_current: revision row not locked' USING ERRCODE = '42501';
+		END IF;
 	END IF;
 	RETURN rev;
 END $$;
@@ -112,7 +117,7 @@ CREATE TRIGGER "rbac_revision_lock" BEFORE INSERT OR UPDATE OR DELETE ON "public
 	FOR EACH STATEMENT EXECUTE FUNCTION "public"."rbac_revision_lock"();
 --> statement-breakpoint
 CREATE TRIGGER "rbac_revision_lock"
-	BEFORE INSERT OR DELETE OR UPDATE OF "tenant_id", "id", "status" ON "public"."branches"
+	BEFORE INSERT OR DELETE OR UPDATE OF "tenant_id", "id", "status", "name" ON "public"."branches"
 	FOR EACH STATEMENT EXECUTE FUNCTION "public"."rbac_revision_lock"();
 --> statement-breakpoint
 CREATE TRIGGER "rbac_revision_lock"

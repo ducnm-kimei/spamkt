@@ -161,33 +161,70 @@ describe('lockRbacRevision', () => {
     expect(await sqlState(never)).toBe('42704');
   });
 
-  it('a role insert takes the revision row first: no deadlock with a role rename (23505, not 40P01)', async () => {
-    const t = await rbacTenant('Spa role insert');
-    const newRole = uuidv7();
-    let inserted!: (pid: number) => void;
-    const first = new Promise<number>((resolve) => (inserted = resolve));
-    let secondStarted!: (pid: number) => void;
-    const second = new Promise<number>((resolve) => (secondStarted = resolve));
-    const t1 = withTenant(t.tenantId, async (tx) => {
+  /**
+   * Unique-index hazard (0022 locks roles INSERT/UPDATE and branches UPDATE OF name): `holder`
+   * takes the revision row first (a grant change), then `racer` runs `racerSteps` (a unique key
+   * write, then an RBAC statement). Once racer is seen waiting on holder, holder writes the same
+   * key. With the lock triggers racer waits before its key write, holder commits and racer fails
+   * 23505; without them racer holds the key while waiting on the revision row and holder waits on
+   * the key: 40P01.
+   */
+  async function uniqueKeyRace(
+    name: string,
+    holderKeyWrite: (tx: Tx, t: Awaited<ReturnType<typeof rbacTenant>>) => Promise<unknown>,
+    racerSteps: (tx: Tx, t: Awaited<ReturnType<typeof rbacTenant>>) => Promise<unknown>,
+  ) {
+    const t = await rbacTenant(name);
+    let holding!: (pid: number) => void;
+    const first = new Promise<number>((resolve) => (holding = resolve));
+    let racerStarted!: (pid: number) => void;
+    const racer = new Promise<number>((resolve) => (racerStarted = resolve));
+    const holder = withTenant(t.tenantId, async (tx) => {
       const own = await pidOf(tx);
-      await tx.insert(roles).values({ id: newRole, tenantId: t.tenantId, name: 'A' });
-      inserted(own);
-      await untilBlocked(await second, own);
-      await tx.insert(rolePermissions).values({
-        tenantId: t.tenantId,
-        roleId: newRole,
-        permissionKey: 'chat.view',
-        scope: 'own',
-      });
+      await tx
+        .update(rolePermissions)
+        .set({ scope: 'all' })
+        .where(eq(rolePermissions.roleId, t.role)); // takes the revision row
+      holding(own);
+      await untilBlocked(await racer, own);
+      await holderKeyWrite(tx, t);
     });
-    const t2 = withTenant(t.tenantId, async (tx) => {
+    const other = withTenant(t.tenantId, async (tx) => {
       await first;
-      secondStarted(await pidOf(tx));
-      await tx.update(roles).set({ name: 'A' }).where(eq(roles.id, t.role));
+      racerStarted(await pidOf(tx));
+      await racerSteps(tx, t);
     });
-    const [r1, r2] = await Promise.allSettled([t1, t2]);
-    expect(r1.status).toBe('fulfilled');
-    expect(r2.status).toBe('rejected');
-    expect(errorSqlState((r2 as PromiseRejectedResult).reason)).toBe('23505');
+    const [h, r] = await Promise.allSettled([holder, other]);
+    expect(h.status).toBe('fulfilled');
+    expect(r.status).toBe('rejected');
+    expect(errorSqlState((r as PromiseRejectedResult).reason)).toBe('23505');
+  }
+
+  it('a role insert takes the revision row first: no deadlock with a role rename (23505, not 40P01)', async () => {
+    const newRole = uuidv7();
+    await uniqueKeyRace(
+      'Spa role insert',
+      (tx, t) => tx.update(roles).set({ name: 'A' }).where(eq(roles.id, t.role)),
+      async (tx, t) => {
+        await tx.insert(roles).values({ id: newRole, tenantId: t.tenantId, name: 'A' });
+        await tx.insert(rolePermissions).values({
+          tenantId: t.tenantId,
+          roleId: newRole,
+          permissionKey: 'chat.view',
+          scope: 'own',
+        });
+      },
+    );
+  }, 20_000);
+
+  it('a branch rename takes the revision row first: no deadlock with a branch insert (23505, not 40P01)', async () => {
+    await uniqueKeyRace(
+      'Spa branch rename',
+      (tx, t) => tx.insert(branches).values({ tenantId: t.tenantId, name: 'X' }),
+      async (tx, t) => {
+        await tx.update(branches).set({ name: 'X' }).where(eq(branches.id, t.branch));
+        await tx.delete(userBranchRoles).where(eq(userBranchRoles.id, t.assignment));
+      },
+    );
   }, 20_000);
 });

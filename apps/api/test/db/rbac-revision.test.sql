@@ -122,7 +122,7 @@ BEGIN
 	IF got IS DISTINCT FROM
 		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.branches REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.branches REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_lock BEFORE INSERT OR DELETE OR UPDATE OF tenant_id, id, status ON public.branches FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_lock BEFORE INSERT OR DELETE OR UPDATE OF tenant_id, id, status, name ON public.branches FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.branches REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER keep_rows BEFORE DELETE ON public.rbac_revisions FOR EACH ROW EXECUTE FUNCTION rbac_revisions_keep() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER no_truncate BEFORE TRUNCATE ON public.rbac_revisions FOR EACH STATEMENT EXECUTE FUNCTION refuse_truncate() | false:search_path=pg_catalog:spa_migrator:O;'
@@ -211,6 +211,18 @@ BEGIN
 	IF current_setting('app.tenant_id', true) IS NOT NULL THEN
 		RAISE EXCEPTION 'no-context RBAC change: app.tenant_id became %', current_setting('app.tenant_id', true);
 	END IF;
+	-- branches_tenant_fk stays reachable (spa_app hits the lock's 42501 first, migration.test.ts):
+	-- under an existing tenant's context, RLS lifted, a branch of a missing tenant fails 23503.
+	PERFORM set_config('app.tenant_id', tc::text, true);
+	state := NULL;
+	BEGIN
+		INSERT INTO branches (id, tenant_id, name) VALUES (gen_random_uuid(), gen_random_uuid(), 'FK');
+	EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+	END;
+	IF state IS DISTINCT FROM '23503' THEN
+		RAISE EXCEPTION 'branches_tenant_fk: expected 23503, got %', coalesce(state, 'success');
+	END IF;
+	PERFORM set_config('app.tenant_id', '', true);
 	ALTER TABLE tenants FORCE ROW LEVEL SECURITY;
 	ALTER TABLE branches FORCE ROW LEVEL SECURITY;
 
