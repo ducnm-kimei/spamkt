@@ -27,6 +27,9 @@ export const LOG = {
   /** AuthGuard could not reach the database for the session check (503s): rate-limited, with
    * `code` and `count` only. */
   authSessionCheckDegraded: 'session check degraded',
+  /** The Super Admin login hit a configuration or best-effort failure (S1-15m): fixed `code` only
+   * (PLATFORM_TOTP_KEY_UNAVAILABLE, AUTH_FORGIVE_FAILED); never a secret or an identifier. */
+  platformAuthDegraded: 'platform auth degraded',
   nestLog: 'nest.log', // any other Nest/app Logger text: only its context is kept
   nestBootstrap: 'nest.bootstrap',
   nestStarted: 'nest.started',
