@@ -42,7 +42,8 @@ export const markRouteAccess = (mode: RouteAccess): MethodDecorator & ClassDecor
 export const Public = (): MethodDecorator & ClassDecorator => markRouteAccess('public');
 
 /** A valid tenant access token is needed and nothing more (the default, written for clarity). */
-export const Authenticated = (): MethodDecorator & ClassDecorator => markRouteAccess('authenticated');
+export const Authenticated = (): MethodDecorator & ClassDecorator =>
+  markRouteAccess('authenticated');
 
 /** The effective mode of a route: its own metadata, else its controller's (inherited too), else
  * 'authenticated'. Throws TypeError on a value that is not a mode. */

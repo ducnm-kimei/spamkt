@@ -17,6 +17,7 @@ import type { Request } from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type Reply, send as sendRaw } from '../support/http.js';
 import { controllerRoutes } from '../support/routes.js';
+import { PlatformAuthEntry } from '../../src/modules/platform/auth/platform.decorator.js';
 import { Public } from '../../src/platform/security/route-access.js';
 import { createLogger } from '@spamkt/logger';
 import { problemSchema } from '@spamkt/shared';
@@ -46,9 +47,9 @@ const handled = (route: string, req: Request) => {
   return { ok: true };
 };
 
-// Test-only: @Public() (a @Platform() route is refused until S1-15 registers its guard).
+// Test-only: an explicit platform entry (no token; @Public() is never served on /platform/*).
 @Controller('platform')
-@Public()
+@PlatformAuthEntry()
 class PlatformProbeController {
   @Get('probe')
   get(@Req() req: Request) {

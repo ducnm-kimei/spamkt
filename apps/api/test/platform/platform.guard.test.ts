@@ -21,10 +21,7 @@ import { createApp } from '../../src/app.module.js';
 import { platformAdmins } from '../../src/db/schema/index.js';
 import { principalOf } from '../../src/modules/auth/auth.guard.js';
 import { signAccessToken } from '../../src/modules/auth/token.service.js';
-import {
-  Platform,
-  PlatformAuthEntry,
-} from '../../src/modules/platform/auth/platform.decorator.js';
+import { Platform, PlatformAuthEntry } from '../../src/modules/platform/auth/platform.decorator.js';
 import {
   createPlatformGuard,
   PlatformGuard,
@@ -132,11 +129,7 @@ const bearer = (token: string): [string, string][] => [['authorization', `Bearer
 const send = (
   host: string,
   path: string,
-  {
-    method = 'GET',
-    lines = [] as [string, string][],
-    headers = {} as Record<string, string>,
-  } = {},
+  { method = 'GET', lines = [] as [string, string][], headers = {} as Record<string, string> } = {},
 ) => sendRaw(port, method, `${host}:${port}`, path, { body: '{}', lines, headers });
 const bodyOf = (reply: Reply) => JSON.parse(reply.text) as Record<string, unknown>;
 
@@ -200,7 +193,10 @@ describe('@Platform(): the protected default', () => {
       platform: { adminId: admin.sub, sessionId: admin.sid },
       tenant: null,
     });
-    const post = await send(PLATFORM, '/platform/pg', { method: 'POST', lines: bearer(admin.token) });
+    const post = await send(PLATFORM, '/platform/pg', {
+      method: 'POST',
+      lines: bearer(admin.token),
+    });
     expect(post.status).toBe(200);
     expect(handled).toEqual(['platform', 'platform-post']);
   });
@@ -215,10 +211,9 @@ describe('@Platform(): the protected default', () => {
       [...bearer(admin.token), ...bearer(admin.token)],
       [['cookie', `access_token=${admin.token}`]],
     ] as [string, string][][];
+    // None of these is a bearer token: the challenge carries no error.
     for (const lines of presented) {
-      expectRefused(await send(PLATFORM, '/platform/pg', { lines }), {
-        presented: lines[0]![0] === 'authorization' && lines.length === 1,
-      });
+      expectRefused(await send(PLATFORM, '/platform/pg', { lines }), { presented: false });
     }
   });
 
@@ -231,7 +226,10 @@ describe('@Platform(): the protected default', () => {
       admin,
     );
     // The tenant key with the platform audience and claims: the keys are separate.
-    const tenantKey = await signPlatformAccessToken({ ...platformAuth, jwtSecret: auth.jwtSecret }, admin);
+    const tenantKey = await signPlatformAccessToken(
+      { ...platformAuth, jwtSecret: auth.jwtSecret },
+      admin,
+    );
     for (const token of [tenant, otherKey, tenantKey, `${admin.token}x`]) {
       expectRefused(await send(PLATFORM, '/platform/pg', { lines: bearer(token) }));
     }
@@ -251,13 +249,18 @@ describe('@Platform(): the protected default', () => {
   it('refuses an unexpired token at once when its session is revoked or its admin disabled', async () => {
     await start();
     const revoked = await signedIn();
-    expect((await send(PLATFORM, '/platform/pg', { lines: bearer(revoked.token) })).status).toBe(200);
+    expect((await send(PLATFORM, '/platform/pg', { lines: bearer(revoked.token) })).status).toBe(
+      200,
+    );
     await withPlatform((tx) => revokePlatformSession(tx, revoked.sid, 'self'));
     handled.length = 0;
     expectRefused(await send(PLATFORM, '/platform/pg', { lines: bearer(revoked.token) }));
     const disabled = await signedIn();
     await withPlatform((tx) =>
-      tx.update(platformAdmins).set({ status: 'disabled' }).where(eq(platformAdmins.id, disabled.sub)),
+      tx
+        .update(platformAdmins)
+        .set({ status: 'disabled' })
+        .where(eq(platformAdmins.id, disabled.sub)),
     );
     expectRefused(await send(PLATFORM, '/platform/pg', { lines: bearer(disabled.token) }));
   });
