@@ -1,11 +1,14 @@
 // Tenant authentication of every route (S1-07h; US-TEN-01..03, issue #194, CLAUDE.md invariants 1,
-// 2, 7). Default deny, by the route's access mode (platform/security/route-access.ts):
-//   public         served, no check;
-//   platform       the Super Admin API: never authenticated by a tenant token. Refused (401) unless
-//                  a platform guard is registered (`platformGuard: true`, set by S1-15 together
-//                  with that guard): fail closed until it exists. TenantMiddleware serves
-//                  /platform/* on PLATFORM_HOST only, so such a route never has a tenant; if it had
-//                  one it is refused too;
+// 2, 7). Default deny, by the route's one access mode (platform/security/route-access.ts):
+//   public         served, no check; never on the platform surface (a /platform/* path): 404;
+//   platform, platform-entry
+//                  the Super Admin API (@Platform(), @PlatformAuthEntry(), S1-15l): never
+//                  authenticated by a tenant token. Served only when a platform guard is registered
+//                  (createPlatformGuard: none without the platform auth settings) and the request
+//                  is on the platform surface (raw Host = PLATFORM_HOST, /platform/* path) with no
+//                  tenant: otherwise 404, as TenantMiddleware answers a host mismatch. Then the
+//                  platform guard decides (modules/platform/auth/platform.guard.ts) with the same
+//                  401s and 503 as below;
 //   authenticated  (the default) needs
 //     1. a tenant TenantMiddleware resolved from the Host (tenantIdOf): none means the platform host,
 //        where a tenant token is never accepted;
@@ -36,7 +39,9 @@ import { DbAccessError, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { routeAccessOfContext } from '../../platform/security/route-access.js';
 import { WARN_INTERVAL_MS } from '../../platform/tenant/host.js';
-import { tenantIdOf } from '../../platform/tenant/tenant.js';
+import { surfaceOf, tenantIdOf } from '../../platform/tenant/tenant.js';
+import { isPlatformAccess } from '../platform/auth/platform.decorator.js';
+import type { PlatformAuthentication, PlatformGuard } from '../platform/auth/platform.guard.js';
 import { isSessionActive } from './sessions.repository.js';
 import { type AccessTokenClaims, AccessTokenError, verifyAccessToken } from './token.service.js';
 
@@ -98,17 +103,21 @@ export class AuthGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly auth: Pick<ApiAuthConfig, 'jwtSecret' | 'accessTokenTtlSeconds'>,
     private readonly logger?: AppLogger,
-    /** True only once a platform guard authenticates @Platform() routes (S1-15). */
-    private readonly options: { readonly platformGuard?: boolean } = {},
+    /** Authenticates the platform modes; none (no platform auth settings): they are refused. */
+    private readonly platform?: PlatformGuard,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const mode = routeAccessOfContext(this.reflector, context);
-    if (mode === 'public') return true;
+    const http = context.getType() === 'http' ? context.switchToHttp() : undefined;
+    const req = http?.getRequest<Request>();
+    const platformPath = req !== undefined && surfaceOf(req.originalUrl ?? req.url) === 'platform';
+    if (mode === 'public') {
+      if (platformPath) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
+      return true;
+    }
     // No other transport is served yet: anything but HTTP is refused until it has its own check.
-    if (context.getType() !== 'http') return false;
-    const http = context.switchToHttp();
-    const req = http.getRequest<Request>();
+    if (http === undefined || req === undefined) return false;
     const tenantId = tenantIdOf(req);
     const token = bearerToken(req);
     const refuse = (code: string = AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED) => {
@@ -116,9 +125,20 @@ export class AuthGuard implements CanActivate {
       http.getResponse<Response>().setHeader('WWW-Authenticate', challenge);
       return new AppException(401, code);
     };
-    if (mode === 'platform') {
-      if (tenantId !== undefined || this.options.platformGuard !== true) throw refuse();
-      return true; // the platform guard's (S1-15)
+    if (isPlatformAccess(mode)) {
+      const { platform } = this;
+      if (platform === undefined || tenantId !== undefined || !platform.serves(req)) {
+        throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
+      }
+      let outcome: PlatformAuthentication;
+      try {
+        outcome = await platform.authenticate(req, mode, token);
+      } catch (error) {
+        if (!isDatabaseUnavailable(error)) throw error;
+        throw this.unavailableError();
+      }
+      if (outcome === 'served') return true;
+      throw refuse(outcome === 'expired' ? AUTH_ERROR_CODES.AUTH_TOKEN_EXPIRED : undefined);
     }
     if (tenantId === undefined || token === undefined) throw refuse();
     let claims: AccessTokenClaims;

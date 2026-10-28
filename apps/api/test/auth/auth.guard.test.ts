@@ -51,9 +51,9 @@ import {
   withPlatformTenant,
   withTenant,
 } from '../../src/platform/db/index.js';
+import { Platform } from '../../src/modules/platform/auth/platform.decorator.js';
 import {
   Authenticated,
-  Platform,
   Public,
   ROUTE_ACCESS,
   routeAccessOf,
@@ -119,7 +119,7 @@ class PlatformDefaultController {
   }
 }
 
-/** A @Platform() route: refused until a platform guard is registered (S1-15). */
+/** A @Platform() route: never served to a tenant token (platform.guard.test.ts serves it). */
 @Controller('platform/ag-admin')
 @Platform()
 class PlatformAdminController {
@@ -376,19 +376,19 @@ describe('AuthGuard: default deny', () => {
     expect(isDatabaseUnavailable(error)).toBe(expected);
   });
 
-  it('the platform host: default routes refuse a tenant token; @Platform() routes fail closed', async () => {
+  it('the platform host: default routes and @Platform() routes refuse a tenant token', async () => {
     await start();
     const user = await signedIn(A);
     expectRefused(await send(PLATFORM, '/platform/ag', { lines: bearer(user.token) }));
     expectRefused(await send(PLATFORM, '/platform/ag'), { presented: false });
-    // No platform guard registered yet (S1-15): a @Platform() route is refused, token or not.
+    // The platform guard (S1-15l) refuses a tenant token like no token: wrong audience and key.
     expectRefused(await send(PLATFORM, '/platform/ag-admin'), { presented: false });
     expectRefused(await send(PLATFORM, '/platform/ag-admin', { lines: bearer(user.token) }));
   });
 
-  it('leaves @Platform() routes to a registered platform guard, never as a tenant principal', async () => {
-    // createApp registers none yet (S1-07h2); the guard S1-15 builds with platformGuard: true.
-    const req = { headersDistinct: {} };
+  it('refuses @Platform() routes with 404 when no platform guard is registered', async () => {
+    // createPlatformGuard builds none without the platform auth settings (production before S1-15m).
+    const req = { headersDistinct: {}, headers: {}, url: '/platform/ag-admin' };
     const res = { setHeader: vi.fn() };
     const context = {
       getType: () => 'http',
@@ -396,15 +396,11 @@ describe('AuthGuard: default deny', () => {
       getClass: () => PlatformAdminController,
       switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
     } as unknown as ExecutionContext;
-    const reflector = new Reflector();
-    await expect(
-      new AuthGuard(reflector, auth, undefined, { platformGuard: true }).canActivate(context),
-    ).resolves.toBe(true);
-    expect(principalOf(req)).toBeUndefined();
-    const refused = await new AuthGuard(reflector, auth)
+    const refused = await new AuthGuard(new Reflector(), auth)
       .canActivate(context)
       .catch((error: { getStatus(): number }) => error.getStatus());
-    expect(refused).toBe(401);
+    expect(refused).toBe(404);
+    expect(principalOf(req)).toBeUndefined();
   });
 
   it('serves @Public() routes anonymously, inherited too; a route-level @Authenticated() overrides', async () => {
@@ -483,7 +479,7 @@ describe('route access metadata', () => {
         const access = Object.fromEntries(
           routes.map((r) => [r.route, routeAccessOf(reflector, [r.handler, r.controller])]),
         );
-        // DevPushController is mounted in development only; no @Platform() route until S1-15.
+        // DevPushController is mounted in development only; no platform route until S1-15m.
         const devPush =
           nodeEnv === 'development'
             ? { 'POST /dev/push/subscribe': 'public', 'POST /dev/push/test': 'public' }

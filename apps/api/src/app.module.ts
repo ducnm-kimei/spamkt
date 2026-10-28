@@ -11,6 +11,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthGuard } from './modules/auth/auth.guard.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { createPlatformGuard } from './modules/platform/auth/platform.guard.js';
 import { AUTH_JWT_SECRET_FILE } from './platform/config/auth.js';
 import { DevPushModule } from './modules/push/dev-push.module.js';
 import {
@@ -58,7 +59,9 @@ export const API_PORT = 3000;
  * validated configuration is provided globally (API_CONFIG); tests pass an explicit one, a capture
  * logger and probe modules, and may replace the configured tenant resolver (`tenantResolver`). One
  * pino logger serves Nest, access lines and errors (problem+json). SameOriginGuard, then AuthGuard,
- * are global; without `config.auth` (never set for APP_ROLE=worker) the app is not built.
+ * are global; without `config.auth` (never set for APP_ROLE=worker) the app is not built. AuthGuard
+ * hands @Platform() routes to the platform guard, built only with the platform auth settings:
+ * without them the app still starts and refuses every platform route (S1-15l).
  */
 export async function createApp(
   config: ApiConfig,
@@ -92,7 +95,11 @@ export async function createApp(
   // authentication of every route not @Public() (S1-07h): guards run in this order after
   // TenantMiddleware and the body parser, before any controller guard or handler.
   const reflector = app.get(Reflector);
-  app.useGlobalGuards(new SameOriginGuard(reflector), new AuthGuard(reflector, auth, logger));
+  const platform = createPlatformGuard(config);
+  app.useGlobalGuards(
+    new SameOriginGuard(reflector),
+    new AuthGuard(reflector, auth, logger, platform),
+  );
   return app;
 }
 
