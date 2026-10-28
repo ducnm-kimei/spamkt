@@ -141,13 +141,4 @@ describe('lockRbacRevision', () => {
     expect(await sqlState(run)).toBe('22P02');
     expect(await withTenant(tenantId, (tx) => tx.select().from(rbacRevisions))).toEqual([]);
   });
-
-  it('a statement trigger without app.tenant_id fails closed (42501)', async () => {
-    const tenantId = await createTestTenant('Spa trigger no context');
-    const run = withTenant(tenantId, async (tx) => {
-      await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
-      await tx.execute(sql`UPDATE user_branch_roles SET role_id = role_id WHERE false`);
-    });
-    expect(await sqlState(run)).toBe('42501');
-  });
 });

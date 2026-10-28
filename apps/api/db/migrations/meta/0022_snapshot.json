@@ -154,30 +154,18 @@
         "audit_logs_tenant_fk": {
           "name": "audit_logs_tenant_fk",
           "tableFrom": "audit_logs",
-          "columnsFrom": [
-            "tenant_id",
-            "tenant_id"
-          ],
+          "columnsFrom": ["tenant_id", "tenant_id"],
           "tableTo": "tenants",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "audit_logs_outbox_event_fk": {
           "name": "audit_logs_outbox_event_fk",
           "tableFrom": "audit_logs",
-          "columnsFrom": [
-            "tenant_id",
-            "outbox_event_id"
-          ],
+          "columnsFrom": ["tenant_id", "outbox_event_id"],
           "tableTo": "outbox_events",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -185,11 +173,7 @@
       "compositePrimaryKeys": {
         "audit_logs_pkey": {
           "name": "audit_logs_pkey",
-          "columns": [
-            "tenant_id",
-            "created_at",
-            "id"
-          ]
+          "columns": ["tenant_id", "created_at", "id"]
         }
       },
       "uniqueConstraints": {},
@@ -198,9 +182,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -331,15 +313,9 @@
         "branches_tenant_fk": {
           "name": "branches_tenant_fk",
           "tableFrom": "branches",
-          "columnsFrom": [
-            "tenant_id",
-            "tenant_id"
-          ],
+          "columnsFrom": ["tenant_id", "tenant_id"],
           "tableTo": "tenants",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -348,10 +324,7 @@
       "uniqueConstraints": {
         "branches_tenant_id_id_key": {
           "name": "branches_tenant_id_id_key",
-          "columns": [
-            "tenant_id",
-            "id"
-          ],
+          "columns": ["tenant_id", "id"],
           "nullsNotDistinct": false
         }
       },
@@ -360,9 +333,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -512,15 +483,9 @@
         "otp_challenges_user_fk": {
           "name": "otp_challenges_user_fk",
           "tableFrom": "otp_challenges",
-          "columnsFrom": [
-            "tenant_id",
-            "user_id"
-          ],
+          "columnsFrom": ["tenant_id", "user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -529,18 +494,12 @@
       "uniqueConstraints": {
         "otp_challenges_tenant_id_id_key": {
           "name": "otp_challenges_tenant_id_id_key",
-          "columns": [
-            "tenant_id",
-            "id"
-          ],
+          "columns": ["tenant_id", "id"],
           "nullsNotDistinct": false
         },
         "otp_challenges_session_draft_key": {
           "name": "otp_challenges_session_draft_key",
-          "columns": [
-            "tenant_id",
-            "session_draft_id"
-          ],
+          "columns": ["tenant_id", "session_draft_id"],
           "nullsNotDistinct": false
         }
       },
@@ -549,9 +508,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -695,15 +652,9 @@
         "outbox_events_tenant_fk": {
           "name": "outbox_events_tenant_fk",
           "tableFrom": "outbox_events",
-          "columnsFrom": [
-            "tenant_id",
-            "tenant_id"
-          ],
+          "columnsFrom": ["tenant_id", "tenant_id"],
           "tableTo": "tenants",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -712,10 +663,7 @@
       "uniqueConstraints": {
         "outbox_events_tenant_id_id_key": {
           "name": "outbox_events_tenant_id_id_key",
-          "columns": [
-            "tenant_id",
-            "id"
-          ],
+          "columns": ["tenant_id", "id"],
           "nullsNotDistinct": false
         }
       },
@@ -724,10 +672,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "spa_app",
-            "spa_migrator"
-          ],
+          "to": ["spa_app", "spa_migrator"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         },
@@ -735,18 +680,14 @@
           "name": "relay_read",
           "as": "PERMISSIVE",
           "for": "SELECT",
-          "to": [
-            "spa_relay"
-          ],
+          "to": ["spa_relay"],
           "using": "published_at IS NULL OR published_at > now() - interval '1 day'"
         },
         "relay_mark_published": {
           "name": "relay_mark_published",
           "as": "PERMISSIVE",
           "for": "UPDATE",
-          "to": [
-            "spa_relay"
-          ],
+          "to": ["spa_relay"],
           "using": "published_at IS NULL",
           "withCheck": "published_at IS NOT NULL AND published_at >= created_at AND published_at <= now() + interval '1 minute'"
         }
@@ -842,9 +783,7 @@
       "uniqueConstraints": {
         "plans_code_key": {
           "name": "plans_code_key",
-          "columns": [
-            "code"
-          ],
+          "columns": ["code"],
           "nullsNotDistinct": false
         }
       },
@@ -959,9 +898,7 @@
       "uniqueConstraints": {
         "platform_admins_email_key": {
           "name": "platform_admins_email_key",
-          "columns": [
-            "email"
-          ],
+          "columns": ["email"],
           "nullsNotDistinct": false
         }
       },
@@ -1126,13 +1063,9 @@
         "platform_audit_logs_admin_id_platform_admins_id_fk": {
           "name": "platform_audit_logs_admin_id_platform_admins_id_fk",
           "tableFrom": "platform_audit_logs",
-          "columnsFrom": [
-            "admin_id"
-          ],
+          "columnsFrom": ["admin_id"],
           "tableTo": "platform_admins",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -1248,13 +1181,9 @@
         "platform_refresh_tokens_session_id_platform_sessions_id_fk": {
           "name": "platform_refresh_tokens_session_id_platform_sessions_id_fk",
           "tableFrom": "platform_refresh_tokens",
-          "columnsFrom": [
-            "session_id"
-          ],
+          "columnsFrom": ["session_id"],
           "tableTo": "platform_sessions",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -1263,9 +1192,7 @@
       "uniqueConstraints": {
         "platform_refresh_tokens_token_hash_key": {
           "name": "platform_refresh_tokens_token_hash_key",
-          "columns": [
-            "token_hash"
-          ],
+          "columns": ["token_hash"],
           "nullsNotDistinct": false
         }
       },
@@ -1393,13 +1320,9 @@
         "platform_sessions_admin_id_platform_admins_id_fk": {
           "name": "platform_sessions_admin_id_platform_admins_id_fk",
           "tableFrom": "platform_sessions",
-          "columnsFrom": [
-            "admin_id"
-          ],
+          "columnsFrom": ["admin_id"],
           "tableTo": "platform_admins",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -1464,15 +1387,9 @@
         "rbac_revisions_tenant_fk": {
           "name": "rbac_revisions_tenant_fk",
           "tableFrom": "rbac_revisions",
-          "columnsFrom": [
-            "tenant_id",
-            "tenant_id"
-          ],
+          "columnsFrom": ["tenant_id", "tenant_id"],
           "tableTo": "tenants",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -1484,9 +1401,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -1609,15 +1524,9 @@
         "refresh_tokens_session_fk": {
           "name": "refresh_tokens_session_fk",
           "tableFrom": "refresh_tokens",
-          "columnsFrom": [
-            "tenant_id",
-            "session_id"
-          ],
+          "columnsFrom": ["tenant_id", "session_id"],
           "tableTo": "user_sessions",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -1626,18 +1535,12 @@
       "uniqueConstraints": {
         "refresh_tokens_tenant_id_id_key": {
           "name": "refresh_tokens_tenant_id_id_key",
-          "columns": [
-            "tenant_id",
-            "id"
-          ],
+          "columns": ["tenant_id", "id"],
           "nullsNotDistinct": false
         },
         "refresh_tokens_tenant_id_token_hash_key": {
           "name": "refresh_tokens_tenant_id_token_hash_key",
-          "columns": [
-            "tenant_id",
-            "token_hash"
-          ],
+          "columns": ["tenant_id", "token_hash"],
           "nullsNotDistinct": false
         }
       },
@@ -1646,9 +1549,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -1713,15 +1614,9 @@
         "role_permissions_role_fk": {
           "name": "role_permissions_role_fk",
           "tableFrom": "role_permissions",
-          "columnsFrom": [
-            "tenant_id",
-            "role_id"
-          ],
+          "columnsFrom": ["tenant_id", "role_id"],
           "tableTo": "roles",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -1729,11 +1624,7 @@
       "compositePrimaryKeys": {
         "role_permissions_pkey": {
           "name": "role_permissions_pkey",
-          "columns": [
-            "tenant_id",
-            "role_id",
-            "permission_key"
-          ]
+          "columns": ["tenant_id", "role_id", "permission_key"]
         }
       },
       "uniqueConstraints": {},
@@ -1742,9 +1633,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -1857,45 +1746,27 @@
         "roles_tenant_fk": {
           "name": "roles_tenant_fk",
           "tableFrom": "roles",
-          "columnsFrom": [
-            "tenant_id",
-            "tenant_id"
-          ],
+          "columnsFrom": ["tenant_id", "tenant_id"],
           "tableTo": "tenants",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "roles_based_on_role_fk": {
           "name": "roles_based_on_role_fk",
           "tableFrom": "roles",
-          "columnsFrom": [
-            "tenant_id",
-            "based_on_role_id"
-          ],
+          "columnsFrom": ["tenant_id", "based_on_role_id"],
           "tableTo": "roles",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "set null"
         },
         "roles_created_by_fk": {
           "name": "roles_created_by_fk",
           "tableFrom": "roles",
-          "columnsFrom": [
-            "tenant_id",
-            "created_by"
-          ],
+          "columnsFrom": ["tenant_id", "created_by"],
           "tableTo": "users",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -1904,18 +1775,12 @@
       "uniqueConstraints": {
         "roles_tenant_id_id_key": {
           "name": "roles_tenant_id_id_key",
-          "columns": [
-            "tenant_id",
-            "id"
-          ],
+          "columns": ["tenant_id", "id"],
           "nullsNotDistinct": false
         },
         "roles_tenant_id_system_key_key": {
           "name": "roles_tenant_id_system_key_key",
-          "columns": [
-            "tenant_id",
-            "system_key"
-          ],
+          "columns": ["tenant_id", "system_key"],
           "nullsNotDistinct": false
         }
       },
@@ -1924,9 +1789,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -2036,28 +1899,18 @@
         "subscriptions_tenant_fk": {
           "name": "subscriptions_tenant_fk",
           "tableFrom": "subscriptions",
-          "columnsFrom": [
-            "tenant_id",
-            "tenant_id"
-          ],
+          "columnsFrom": ["tenant_id", "tenant_id"],
           "tableTo": "tenants",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "subscriptions_plan_fk": {
           "name": "subscriptions_plan_fk",
           "tableFrom": "subscriptions",
-          "columnsFrom": [
-            "plan_id"
-          ],
+          "columnsFrom": ["plan_id"],
           "tableTo": "plans",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "restrict"
         }
@@ -2066,17 +1919,12 @@
       "uniqueConstraints": {
         "subscriptions_tenant_id_key": {
           "name": "subscriptions_tenant_id_key",
-          "columns": [
-            "tenant_id"
-          ],
+          "columns": ["tenant_id"],
           "nullsNotDistinct": false
         },
         "subscriptions_tenant_id_id_key": {
           "name": "subscriptions_tenant_id_id_key",
-          "columns": [
-            "tenant_id",
-            "id"
-          ],
+          "columns": ["tenant_id", "id"],
           "nullsNotDistinct": false
         }
       },
@@ -2085,9 +1933,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -2182,15 +2028,9 @@
         "tenant_domains_tenant_fk": {
           "name": "tenant_domains_tenant_fk",
           "tableFrom": "tenant_domains",
-          "columnsFrom": [
-            "tenant_id",
-            "tenant_id"
-          ],
+          "columnsFrom": ["tenant_id", "tenant_id"],
           "tableTo": "tenants",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -2199,9 +2039,7 @@
       "uniqueConstraints": {
         "tenant_domains_hostname_key": {
           "name": "tenant_domains_hostname_key",
-          "columns": [
-            "hostname"
-          ],
+          "columns": ["hostname"],
           "nullsNotDistinct": false
         }
       },
@@ -2280,15 +2118,9 @@
         "tenant_encryption_keys_tenant_fk": {
           "name": "tenant_encryption_keys_tenant_fk",
           "tableFrom": "tenant_encryption_keys",
-          "columnsFrom": [
-            "tenant_id",
-            "tenant_id"
-          ],
+          "columnsFrom": ["tenant_id", "tenant_id"],
           "tableTo": "tenants",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -2297,18 +2129,12 @@
       "uniqueConstraints": {
         "tenant_encryption_keys_tenant_id_id_key": {
           "name": "tenant_encryption_keys_tenant_id_id_key",
-          "columns": [
-            "tenant_id",
-            "id"
-          ],
+          "columns": ["tenant_id", "id"],
           "nullsNotDistinct": false
         },
         "tenant_encryption_keys_tenant_id_key_version_key": {
           "name": "tenant_encryption_keys_tenant_id_key_version_key",
-          "columns": [
-            "tenant_id",
-            "key_version"
-          ],
+          "columns": ["tenant_id", "key_version"],
           "nullsNotDistinct": false
         }
       },
@@ -2317,9 +2143,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -2408,15 +2232,9 @@
         "tenant_index_keys_tenant_fk": {
           "name": "tenant_index_keys_tenant_fk",
           "tableFrom": "tenant_index_keys",
-          "columnsFrom": [
-            "tenant_id",
-            "tenant_id"
-          ],
+          "columnsFrom": ["tenant_id", "tenant_id"],
           "tableTo": "tenants",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -2425,17 +2243,12 @@
       "uniqueConstraints": {
         "tenant_index_keys_tenant_id_key": {
           "name": "tenant_index_keys_tenant_id_key",
-          "columns": [
-            "tenant_id"
-          ],
+          "columns": ["tenant_id"],
           "nullsNotDistinct": false
         },
         "tenant_index_keys_tenant_id_id_key": {
           "name": "tenant_index_keys_tenant_id_id_key",
-          "columns": [
-            "tenant_id",
-            "id"
-          ],
+          "columns": ["tenant_id", "id"],
           "nullsNotDistinct": false
         }
       },
@@ -2444,9 +2257,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -2534,17 +2345,12 @@
       "uniqueConstraints": {
         "tenants_tenant_id_id_key": {
           "name": "tenants_tenant_id_id_key",
-          "columns": [
-            "tenant_id",
-            "id"
-          ],
+          "columns": ["tenant_id", "id"],
           "nullsNotDistinct": false
         },
         "tenants_slug_key": {
           "name": "tenants_slug_key",
-          "columns": [
-            "slug"
-          ],
+          "columns": ["slug"],
           "nullsNotDistinct": false
         }
       },
@@ -2553,10 +2359,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "spa_app",
-            "spa_migrator"
-          ],
+          "to": ["spa_app", "spa_migrator"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         },
@@ -2564,27 +2367,21 @@
           "name": "platform_directory",
           "as": "PERMISSIVE",
           "for": "SELECT",
-          "to": [
-            "spa_platform"
-          ],
+          "to": ["spa_platform"],
           "using": "true"
         },
         "platform_insert": {
           "name": "platform_insert",
           "as": "PERMISSIVE",
           "for": "INSERT",
-          "to": [
-            "spa_platform"
-          ],
+          "to": ["spa_platform"],
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         },
         "platform_update": {
           "name": "platform_update",
           "as": "PERMISSIVE",
           "for": "UPDATE",
-          "to": [
-            "spa_platform"
-          ],
+          "to": ["spa_platform"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -2733,60 +2530,36 @@
         "user_branch_roles_user_fk": {
           "name": "user_branch_roles_user_fk",
           "tableFrom": "user_branch_roles",
-          "columnsFrom": [
-            "tenant_id",
-            "user_id"
-          ],
+          "columnsFrom": ["tenant_id", "user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "user_branch_roles_branch_fk": {
           "name": "user_branch_roles_branch_fk",
           "tableFrom": "user_branch_roles",
-          "columnsFrom": [
-            "tenant_id",
-            "branch_id"
-          ],
+          "columnsFrom": ["tenant_id", "branch_id"],
           "tableTo": "branches",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "user_branch_roles_role_fk": {
           "name": "user_branch_roles_role_fk",
           "tableFrom": "user_branch_roles",
-          "columnsFrom": [
-            "tenant_id",
-            "role_id"
-          ],
+          "columnsFrom": ["tenant_id", "role_id"],
           "tableTo": "roles",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "user_branch_roles_created_by_fk": {
           "name": "user_branch_roles_created_by_fk",
           "tableFrom": "user_branch_roles",
-          "columnsFrom": [
-            "tenant_id",
-            "created_by"
-          ],
+          "columnsFrom": ["tenant_id", "created_by"],
           "tableTo": "users",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -2795,19 +2568,12 @@
       "uniqueConstraints": {
         "user_branch_roles_tenant_id_id_key": {
           "name": "user_branch_roles_tenant_id_id_key",
-          "columns": [
-            "tenant_id",
-            "id"
-          ],
+          "columns": ["tenant_id", "id"],
           "nullsNotDistinct": false
         },
         "user_branch_roles_user_branch_key": {
           "name": "user_branch_roles_user_branch_key",
-          "columns": [
-            "tenant_id",
-            "user_id",
-            "branch_id"
-          ],
+          "columns": ["tenant_id", "user_id", "branch_id"],
           "nullsNotDistinct": true
         }
       },
@@ -2816,9 +2582,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -2990,30 +2754,18 @@
         "user_credential_tokens_user_fk": {
           "name": "user_credential_tokens_user_fk",
           "tableFrom": "user_credential_tokens",
-          "columnsFrom": [
-            "tenant_id",
-            "user_id"
-          ],
+          "columnsFrom": ["tenant_id", "user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "user_credential_tokens_created_by_fk": {
           "name": "user_credential_tokens_created_by_fk",
           "tableFrom": "user_credential_tokens",
-          "columnsFrom": [
-            "tenant_id",
-            "created_by"
-          ],
+          "columnsFrom": ["tenant_id", "created_by"],
           "tableTo": "users",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -3022,18 +2774,12 @@
       "uniqueConstraints": {
         "user_credential_tokens_tenant_id_id_key": {
           "name": "user_credential_tokens_tenant_id_id_key",
-          "columns": [
-            "tenant_id",
-            "id"
-          ],
+          "columns": ["tenant_id", "id"],
           "nullsNotDistinct": false
         },
         "user_credential_tokens_tenant_id_token_hash_key": {
           "name": "user_credential_tokens_tenant_id_token_hash_key",
-          "columns": [
-            "tenant_id",
-            "token_hash"
-          ],
+          "columns": ["tenant_id", "token_hash"],
           "nullsNotDistinct": false
         }
       },
@@ -3042,9 +2788,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -3138,15 +2882,9 @@
         "user_credentials_user_fk": {
           "name": "user_credentials_user_fk",
           "tableFrom": "user_credentials",
-          "columnsFrom": [
-            "tenant_id",
-            "user_id"
-          ],
+          "columnsFrom": ["tenant_id", "user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -3154,10 +2892,7 @@
       "compositePrimaryKeys": {
         "user_credentials_pkey": {
           "name": "user_credentials_pkey",
-          "columns": [
-            "tenant_id",
-            "user_id"
-          ]
+          "columns": ["tenant_id", "user_id"]
         }
       },
       "uniqueConstraints": {},
@@ -3166,9 +2901,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -3345,15 +3078,9 @@
         "user_sessions_user_fk": {
           "name": "user_sessions_user_fk",
           "tableFrom": "user_sessions",
-          "columnsFrom": [
-            "tenant_id",
-            "user_id"
-          ],
+          "columnsFrom": ["tenant_id", "user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -3362,10 +3089,7 @@
       "uniqueConstraints": {
         "user_sessions_tenant_id_id_key": {
           "name": "user_sessions_tenant_id_id_key",
-          "columns": [
-            "tenant_id",
-            "id"
-          ],
+          "columns": ["tenant_id", "id"],
           "nullsNotDistinct": false
         }
       },
@@ -3374,9 +3098,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
@@ -3519,15 +3241,9 @@
         "users_tenant_fk": {
           "name": "users_tenant_fk",
           "tableFrom": "users",
-          "columnsFrom": [
-            "tenant_id",
-            "tenant_id"
-          ],
+          "columnsFrom": ["tenant_id", "tenant_id"],
           "tableTo": "tenants",
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
+          "columnsTo": ["tenant_id", "id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -3536,10 +3252,7 @@
       "uniqueConstraints": {
         "users_tenant_id_id_key": {
           "name": "users_tenant_id_id_key",
-          "columns": [
-            "tenant_id",
-            "id"
-          ],
+          "columns": ["tenant_id", "id"],
           "nullsNotDistinct": false
         }
       },
@@ -3548,9 +3261,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "tenant_id = current_setting('app.tenant_id')::uuid",
           "withCheck": "tenant_id = current_setting('app.tenant_id')::uuid"
         }
