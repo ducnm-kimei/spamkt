@@ -28,6 +28,120 @@ const TABLES = [
   'audit_logs',
 ] as const;
 
+// Migration 0021 (S1-08c): the durable RBAC revision as spa_app sees it. The owner-side catalog,
+// every trigger and the savepoint case are in test/db/rbac-revision.test.sql. Defined first: the
+// next describe closes the database pool when it ends.
+describe('migration 0021: rbac_revisions as spa_app', () => {
+  const revisionOf = (tenantId: string) =>
+    withTenant(tenantId, async (tx) => {
+      const [row] = await tx
+        .select({ revision: schema.rbacRevisions.revision })
+        .from(schema.rbacRevisions);
+      return row?.revision ?? 0;
+    });
+  const addBranch = (tenantId: string, name: string) =>
+    withTenant(tenantId, (tx) => tx.insert(schema.branches).values({ tenantId, name }));
+
+  it('starts at 0 (no row), then advances at once on each changing statement', async () => {
+    const tenantId = await createTestTenant('Spa revision');
+    expect(await revisionOf(tenantId)).toBe(0);
+    await addBranch(tenantId, 'A1');
+    const first = await revisionOf(tenantId);
+    expect(first).toBeGreaterThan(0);
+    // Immediate: the changing transaction sees its own advance (a 3-row statement included).
+    const inside = await withTenant(tenantId, async (tx) => {
+      await tx
+        .insert(schema.branches)
+        .values(['A2', 'A3', 'A4'].map((name) => ({ tenantId, name })));
+      const [row] = await tx.select().from(schema.rbacRevisions);
+      return row?.revision;
+    });
+    expect(inside).toBeGreaterThan(first);
+    expect(await revisionOf(tenantId)).toBe(inside);
+  });
+
+  // The value a rolled-back transaction saw (and might have tagged a cache entry with) is never
+  // committed later: values come from a sequence, which a rollback does not rewind (no ABA).
+  it('a rolled-back transaction leaves the revision unchanged, and its value is never reused', async () => {
+    const tenantId = await createTestTenant('Spa revision rollback');
+    await addBranch(tenantId, 'A1');
+    const before = await revisionOf(tenantId);
+    let discarded = 0;
+    const failed = withTenant(tenantId, async (tx) => {
+      await tx.insert(schema.branches).values({ tenantId, name: 'A2' });
+      const [row] = await tx.select().from(schema.rbacRevisions);
+      discarded = row!.revision;
+      throw new Error('abort');
+    });
+    await expect(failed).rejects.toThrow('abort');
+    expect(discarded).toBeGreaterThan(before);
+    expect(await revisionOf(tenantId)).toBe(before);
+    await addBranch(tenantId, 'A3');
+    expect(await revisionOf(tenantId)).toBeGreaterThan(discarded);
+  });
+
+  it('concurrent changes: each commits its own new value, the last one is the largest', async () => {
+    const tenantId = await createTestTenant('Spa revision concurrent');
+    const seen = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        withTenant(tenantId, async (tx) => {
+          await tx.insert(schema.branches).values({ tenantId, name: `B${i}` });
+          const [row] = await tx.select().from(schema.rbacRevisions);
+          return row!.revision;
+        }),
+      ),
+    );
+    expect(new Set(seen).size).toBe(8);
+    expect(await revisionOf(tenantId)).toBe(Math.max(...seen));
+  });
+
+  it('spa_app cannot choose, lower or delete a revision, set the sequence, nor reach another tenant', async () => {
+    const a = await createTestTenant('Spa revision A');
+    const b = await createTestTenant('Spa revision B');
+    await addBranch(a, 'A1');
+    await addBranch(a, 'A2');
+    await addBranch(b, 'B1');
+    const aRevision = await revisionOf(a);
+    // The revision column is never writable, rows never deletable, the sequence never settable.
+    for (const statement of [
+      sql`UPDATE rbac_revisions SET revision = 9223372036854775807`,
+      sql`UPDATE rbac_revisions SET revision = 1`,
+      sql`DELETE FROM rbac_revisions`,
+      sql`INSERT INTO rbac_revisions (tenant_id, revision) VALUES (${a}, 99)`,
+      sql`SELECT public.rbac_revision_bump()`,
+      sql`SELECT setval('public.rbac_revision_seq', 1)`,
+    ]) {
+      expect(await sqlState(withTenant(a, (tx) => tx.execute(statement)))).toBe('42501');
+    }
+    // Another tenant's row: RLS hides it from reads, and writes cannot reach it.
+    const peek = await withTenant(a, (tx) =>
+      tx.select().from(schema.rbacRevisions).where(eq(schema.rbacRevisions.tenantId, b)),
+    );
+    expect(peek).toEqual([]);
+    const cross = withTenant(a, (tx) =>
+      tx.execute(sql`INSERT INTO rbac_revisions (tenant_id) VALUES (${b})`),
+    );
+    expect(await sqlState(cross)).toBe('42501');
+    // Unchanged by every refused statement: A's value is the one its last branch commit left.
+    expect(await revisionOf(a)).toBe(aRevision);
+    expect(await revisionOf(b)).toBeGreaterThan(0);
+  });
+
+  // What the invoker bump and lockRbacRevision need (INSERT tenant_id, UPDATE updated_at) cannot
+  // pick a value either: the revision_forward trigger assigns a fresh nextval on every write.
+  it('the writes spa_app may do only ever advance its own tenant to a fresh value', async () => {
+    const a = await createTestTenant('Spa revision touch');
+    await addBranch(a, 'A1');
+    const before = await revisionOf(a);
+    await withTenant(a, (tx) => tx.execute(sql`UPDATE rbac_revisions SET updated_at = now()`));
+    expect(await revisionOf(a)).toBeGreaterThan(before);
+    const duplicate = withTenant(a, (tx) =>
+      tx.execute(sql`INSERT INTO rbac_revisions (tenant_id) VALUES (${a})`),
+    );
+    expect(await sqlState(duplicate)).toBe('23505');
+  });
+});
+
 describe('migrations 0000-0003: tenant tables', () => {
   const tenantId = uuidv7();
   let branchId: string;
@@ -350,6 +464,10 @@ describe('migrations 0000-0003: tenant tables', () => {
         ...['failed_count', 'locked_until', 'lockout_level', 'password_hash', 'updated_at'].map(
           (c) => ({ col: `user_credentials.${c}`, privileges: 'UPDATE' }),
         ),
+        // RBAC revision (S1-08c, 0021): the invoker bump and lockRbacRevision insert the tenant's
+        // row and touch updated_at; never the revision (a trigger assigns nextval).
+        ...insert('rbac_revisions', ['tenant_id']),
+        { col: 'rbac_revisions.updated_at', privileges: 'UPDATE' },
       ].sort((x, y) => (x.col < y.col ? -1 : 1)),
     );
   });

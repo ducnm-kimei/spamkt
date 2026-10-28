@@ -753,8 +753,10 @@ export const rolePermissions = pgTable(
 // The owner role is assigned chain-wide only: a trigger (migration 0016) refuses it with a branch
 // on INSERT and UPDATE. The last chain-wide owner assignment of a tenant cannot be deleted or
 // re-roled (deferred constraint trigger, LAST_OWNER, migration 0016); that the remaining owner
-// user is also active is the service rule of S1-09 / S1-13 under the tenants row lock. TRUNCATE is
-// refused.
+// user is also active is the service rule of S1-09 / S1-13, checked after lockRbacRevision(tx),
+// which holds the tenant's rbac_revisions row until COMMIT (lock-order rule of migration 0021:
+// subscriptions quota lock first, then lockRbacRevision before any RBAC statement, never
+// FOR UPDATE / FOR SHARE on tenants in an RBAC transaction). TRUNCATE is refused.
 // Writes by column (migration 0016): spa_app SELECTs, INSERTs and DELETEs, UPDATEs role_id and
 // updated_at only (a move to another branch is a delete plus an insert).
 export const userBranchRoles = pgTable(
@@ -797,6 +799,35 @@ export const userBranchRoles = pgTable(
       name: 'user_branch_roles_created_by_fk',
       columns: [t.tenantId, t.createdBy],
       foreignColumns: [users.tenantId, users.id],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// The tenant's durable RBAC revision (S1-08c, erd.md §4; CLAUDE.md invariants 1-2): the freshness
+// authority of cached effective permissions (perm:<tenant>:<user>, S1-08f). Statement-level
+// triggers (migration 0021) advance it immediately, in the same transaction, at least once per
+// changing statement, for every change that can alter anyone's permissions: grants, assignments,
+// a user's status, a branch insert, delete or status change. The bump is SECURITY INVOKER and
+// advances only the caller's app.tenant_id tenant (another tenant's row or no context: 42501).
+// Every write gets revision := nextval(rbac_revision_seq) from a trigger, whatever the writer put
+// there: strictly increasing, never reused, even after a rollback (which undoes the row change,
+// not the draw), never chosen by a writer. One row per tenant, created by the first such change;
+// no row reads as revision 0. Never deleted. spa_app: SELECT, INSERT (tenant_id), UPDATE
+// (updated_at), USAGE on the sequence. lockRbacRevision(tx) takes the row first (lock order).
+export const rbacRevisions = pgTable(
+  'rbac_revisions',
+  {
+    tenantId: uuid('tenant_id').primaryKey(),
+    revision: bigint('revision', { mode: 'number' }).notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    check('rbac_revisions_revision_positive', sql`${t.revision} > 0`),
+    foreignKey({
+      name: 'rbac_revisions_tenant_fk',
+      columns: [t.tenantId, t.tenantId],
+      foreignColumns: [tenants.tenantId, tenants.id] as [AnyPgColumn, AnyPgColumn],
     }),
     tenantIsolation(),
   ],

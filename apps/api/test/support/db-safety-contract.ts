@@ -116,6 +116,13 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT', 'DELETE'],
       columns: { UPDATE: ['role_id', 'updated_at'] },
     },
+    // Durable RBAC revision (S1-08c, migration 0021): what the SECURITY INVOKER bump and
+    // lockRbacRevision need: insert the tenant's row, touch updated_at. The revision column is
+    // never writable (a trigger assigns nextval on every write); no DELETE (trigger refuses it).
+    'public.rbac_revisions': {
+      table: ['SELECT'],
+      columns: { INSERT: ['tenant_id'], UPDATE: ['updated_at'] },
+    },
     // Login sessions (S1-06a, migration 0017): activity, idle expiry and revocation only (final
     // once set, trigger); never the user, the absolute expiry, the device label or the OTP marker.
     // DELETE takes the session's refresh tokens with it (cascade).
@@ -292,7 +299,11 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
 };
 
 /** Sequences a runtime role or PUBLIC may use: `schema.sequence` -> `role-PRIVILEGE` list. */
-export const SEQUENCE_CONTRACT: Readonly<Record<string, readonly string[]>> = {};
+export const SEQUENCE_CONTRACT: Readonly<Record<string, readonly string[]>> = {
+  // S1-08c (migration 0021): the RBAC revision source. nextval from the invoker revision trigger;
+  // USAGE allows nextval / currval, never setval.
+  'public.rbac_revision_seq': ['spa_app-USAGE'],
+};
 
 /**
  * Tables WITH a tenant_id column that are exempt from the tenant RLS rules (ENABLE, FORCE, policy):
