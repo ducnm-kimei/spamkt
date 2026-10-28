@@ -10,11 +10,11 @@
 // verification, the dummy hash for an unknown, disabled or locked admin or a malformed email; then,
 // only after a right password, the TOTP code against the decrypted secret: the lowest matching step
 // after the last consumed one, or a replay when only consumed steps match; (5) one committing
-// withPlatform transaction: lock the admin row, re-check the hash and envelope verified, clear an
-// expired lock (audited), refuse a locked admin without counting, count a wrong password, a wrong
-// or replayed code (invalid TOTP attempts lock the account too), then consume the step atomically
-// (consumeTotpStep: of concurrent logins with one code, exactly one wins, the others count as
-// replays). A success resets the counters, stamps last_login_at, creates the session with its first
+// withPlatform transaction: lock the admin row, clear an expired lock (audited), refuse without
+// counting a locked admin or an attempt overtaken by a CLI reset (hash or envelope changed), count
+// a wrong password or a wrong code (invalid TOTP attempts lock the account too), then consume the
+// step atomically (consumeTotpStep: of concurrent logins with one code exactly one wins; replays,
+// such as the losers of a double submit, are refused and audited but never counted). A success resets the counters, stamps last_login_at, creates the session with its first
 // refresh token and audits platform.auth.login_succeeded, all or nothing. A failure COMMITS its
 // counters first, then platform.auth.login_failed is written standalone, then `invalid` returns.
 // (6) After a success commits: sign the access token, forgive the IP reservation (best effort).
@@ -33,13 +33,7 @@ import {
   RESET_LOCKOUT_STATE,
 } from '../../auth/credentials.repository.js';
 import type { LoginLimiter } from '../../auth/login-limiter.js';
-import {
-  ARGON2_CONCURRENCY,
-  ARGON2_QUEUE_MAX,
-  type BestEffortFailure,
-  deviceLabelOf,
-  Semaphore,
-} from '../../auth/login.service.js';
+import { type BestEffortFailure, deviceLabelOf, type Semaphore } from '../../auth/login.service.js';
 import type { PasswordService } from '../../auth/password.service.js';
 import { generateRefreshToken } from '../../auth/token.service.js';
 import type { PlatformAuditContext, PlatformAuditEntryOf } from '../audit/platform-audit-entry.js';
@@ -106,10 +100,14 @@ export interface PlatformLoginDeps {
   >;
   /** The AUTH_LOCKOUT_* thresholds of the tenant login. */
   readonly lockout: ApiAuthConfig['lockout'];
-  /** argon2 slots; share the tenant login's to bound the process (default: a new semaphore). */
-  readonly slots?: Semaphore;
+  /** The process-wide argon2 slots, the SAME semaphore as the tenant LoginService's (required:
+   * a second one would double the argon2 work the process admits). */
+  readonly slots: Semaphore;
   readonly now?: () => number;
   readonly onBestEffortFailure?: (code: BestEffortFailure) => void;
+  /** The TOTP envelope could not be opened for a reason other than tampering (an unknown key
+   * version: configuration). Gets a fixed code only; the login fails like a wrong code. */
+  readonly onConfigError: (code: 'PLATFORM_TOTP_KEY_UNAVAILABLE') => void;
 }
 
 /** Only the audit metadata of the request (never the device label or the signal). */
@@ -128,10 +126,8 @@ async function holderOf(tx: Tx, email: string) {
 }
 
 export class PlatformLoginService {
-  readonly #slots: Semaphore;
   readonly #now: () => number;
   constructor(private readonly deps: PlatformLoginDeps) {
-    this.#slots = deps.slots ?? new Semaphore(ARGON2_CONCURRENCY, ARGON2_QUEUE_MAX);
     this.#now = deps.now ?? Date.now;
   }
 
@@ -148,7 +144,7 @@ export class PlatformLoginService {
     }
     let release: () => void;
     try {
-      release = await this.#slots.acquire(ctx.signal);
+      release = await this.deps.slots.acquire(ctx.signal);
     } catch (error) {
       await limiter.forgive(admission.ticket); // not an attempt: nothing was checked
       throw error;
@@ -161,13 +157,12 @@ export class PlatformLoginService {
         admin: await findLoginAdmin(tx, email ?? SENTINEL_EMAIL),
         holder: await holderOf(tx, email ?? SENTINEL_EMAIL),
       }));
-      const { admin } = read;
-      const usable = admin !== undefined && !isLocked(admin, admin.now) ? admin : undefined;
+      const usable = read.admin && !isLocked(read.admin, read.admin.now) ? read.admin : undefined;
       passwordOk = await passwords.verify(usable?.passwordHash, body.password);
     } finally {
       release();
     }
-    const admin = email === undefined ? undefined : read.admin;
+    const { admin } = read; // a malformed email read the sentinel: no admin
     const lockedAtRead = admin !== undefined && isLocked(admin, admin.now);
     // Only a right password reaches the TOTP check: the code is judged for nothing else.
     const totp = passwordOk && admin ? await this.#checkTotp(admin, body.totpCode) : undefined;
@@ -195,20 +190,25 @@ export class PlatformLoginService {
         await saveAdminLockoutState(tx, adminId, state);
         return { failure: { reason: 'locked', adminId } };
       }
-      // The hash and envelope verified are still the stored ones (no CLI reset meanwhile).
-      const same =
-        locked.passwordHash === admin.passwordHash &&
-        locked.totpSecretEnc.equals(admin.totpSecretEnc);
+      // A CLI reset overtook this attempt (the hash or envelope verified is no longer stored):
+      // refused without counting against the account just reset.
+      if (
+        locked.passwordHash !== admin.passwordHash ||
+        !locked.totpSecretEnc.equals(admin.totpSecretEnc)
+      ) {
+        await saveAdminLockoutState(tx, adminId, state);
+        return { failure: { reason: 'invalid_credentials', adminId } };
+      }
       let reason: Reason | undefined;
-      if (!passwordOk || !same || totp === undefined) reason = 'invalid_credentials';
+      if (!passwordOk || totp === undefined) reason = 'invalid_credentials';
       else if ('reason' in totp) reason = totp.reason;
       else if (!(await consumeTotpStep(tx, adminId, totp.step))) reason = 'totp_replayed';
       if (reason !== undefined) {
-        await saveAdminLockoutState(
-          tx,
-          adminId,
-          nextFailureState(state, locked.now, lockout).state,
-        );
+        // A replay needs the right password and a code already used (a double submit, the loser
+        // of a concurrent race): refused and audited, never counted toward the lock.
+        const counts = reason !== 'totp_replayed';
+        const next = counts ? nextFailureState(state, locked.now, lockout).state : state;
+        await saveAdminLockoutState(tx, adminId, next);
         return { failure: { reason, adminId } };
       }
       await markAdminLoggedIn(tx, adminId);
@@ -255,15 +255,17 @@ export class PlatformLoginService {
     };
   }
 
-  /** The step to consume, or why there is none. A tampered or misbound envelope fails the code;
-   * an unknown key version (configuration) propagates. The secret is zeroed after use. */
+  /** The step to consume, or why there is none. An envelope that cannot be opened fails the code
+   * (never an error: that would tell a right password apart); one failing for another reason than
+   * tampering (an unknown key version) is also reported through onConfigError. The secret is
+   * zeroed after use. */
   async #checkTotp(admin: LoginAdmin, code: string): Promise<TotpCheck> {
     let secret: Buffer;
     try {
       secret = await this.deps.totp.decryptSecret(admin.adminId, admin.totpSecretEnc);
     } catch (error) {
-      if (error instanceof CryptoError) return { reason: 'totp_failed' };
-      throw error;
+      if (!(error instanceof CryptoError)) this.deps.onConfigError('PLATFORM_TOTP_KEY_UNAVAILABLE');
+      return { reason: 'totp_failed' };
     }
     try {
       const now = this.#now();

@@ -16,6 +16,11 @@ import {
   platformSessions,
 } from '../../src/db/schema/index.js';
 import { AUTH_REDIS_OPTIONS, LoginLimiter } from '../../src/modules/auth/login-limiter.js';
+import {
+  ARGON2_CONCURRENCY,
+  ARGON2_QUEUE_MAX,
+  Semaphore,
+} from '../../src/modules/auth/login.service.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { refreshTokenDigest } from '../../src/modules/auth/token.service.js';
 import { PlatformAuditWriter } from '../../src/modules/platform/audit/platform-audit-writer.js';
@@ -33,6 +38,7 @@ import { ConfigPlatformKeyProvider } from '../../src/modules/platform/auth/platf
 import { PlatformTokenService } from '../../src/modules/platform/auth/platform-token.service.js';
 import { hotp, TotpService, totpStep } from '../../src/modules/platform/auth/totp.service.js';
 import { loadApiConfig, redisOptions } from '../../src/platform/config/config.module.js';
+import { KeyProviderError } from '../../src/platform/crypto/key-provider.js';
 import { closeDatabase, withPlatform } from '../../src/platform/db/index.js';
 
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
@@ -53,6 +59,8 @@ const NOW = Date.UTC(2026, 9, 28, 3, 0, 15);
 const STEP = totpStep(NOW);
 let HASH = '';
 const verifySpy = vi.spyOn(passwords, 'verify');
+const slots = new Semaphore(ARGON2_CONCURRENCY, ARGON2_QUEUE_MAX);
+const onConfigError = vi.fn();
 const decryptSpy = vi.spyOn(totp, 'decryptSecret');
 
 const limiterOf = (ipLimit = auth.ipLimit) =>
@@ -67,6 +75,8 @@ const service = (ipLimit = auth.ipLimit) =>
     sessions: platformAuth,
     lockout: LOCKOUT,
     now: () => NOW,
+    slots,
+    onConfigError,
   });
 let ipSeq = 1;
 const ctx = () => ({
@@ -207,6 +217,7 @@ describe('PlatformLoginService.login', () => {
     expect((await login(a.code(STEP))).kind).toBe('success');
     expect(await login(a.code(STEP))).toEqual({ kind: 'invalid' });
     expect(await login(a.code(STEP - 1))).toEqual({ kind: 'invalid' });
+    expect(await row(a.id)).toMatchObject({ failedCount: 0, lockedUntil: null }); // never counted
     expect((await login(a.code(STEP + 1))).kind).toBe('success'); // a later step is fresh
     expect(await sessionsOf(a.id)).toHaveLength(2);
     expect((await row(a.id)).lastTotpStep).toBe(STEP + 1);
@@ -218,20 +229,22 @@ describe('PlatformLoginService.login', () => {
     ]);
   });
 
-  it('lets exactly one of concurrent logins with one code open a session', async () => {
+  it('lets exactly one of concurrent logins with one code open a session, without locking', async () => {
     const a = await admin();
     const outs = await Promise.all(
-      Array.from({ length: 6 }, () =>
+      Array.from({ length: 8 }, () =>
         service().login(ctx(), { email: a.email, password: PASSWORD, totpCode: a.code() }),
       ),
     );
     expect(outs.filter((o) => o.kind === 'success')).toHaveLength(1);
-    expect(outs.filter((o) => o.kind === 'invalid')).toHaveLength(5);
+    expect(outs.filter((o) => o.kind === 'invalid')).toHaveLength(7);
     expect(await sessionsOf(a.id)).toHaveLength(1);
-    const rs = (await reasons(a.id)).map((r) => r[1]).sort();
-    // The losers are replays, counted: after 3 the account locks, then refusals are `locked`.
+    const rs = (await reasons(a.id)).map((r) => r[1]);
+    // The losers of a double submit are refused and audited as replays, never counted (threshold
+    // 3 < 7): the admin who just logged in is not locked out.
     expect(rs.filter((r) => r === undefined)).toHaveLength(1);
-    expect(rs.filter((r) => r === 'totp_replayed' || r === 'locked')).toHaveLength(5);
+    expect(rs.filter((r) => r === 'totp_replayed')).toHaveLength(7);
+    expect(await row(a.id)).toMatchObject({ failedCount: 0, lockedUntil: null, lockoutLevel: 0 });
   });
 
   it('refuses every other case alike, with exactly one argon2 verification and no TOTP oracle', async () => {
@@ -364,7 +377,25 @@ describe('PlatformLoginService.login', () => {
     expect(out).toEqual({ kind: 'invalid' });
     expect([...(await sessionsOf(a.id)), ...(await sessionsOf(c.id))]).toEqual([]);
     expect((await reasons(a.id)).map((r) => r[1])).toEqual(['totp_failed', 'totp_failed']);
-    expect((await row(c.id)).lastTotpStep).toBe(STEP - 5); // the step was not consumed
+    // The step was not consumed, and the account just reset gained no failure.
+    expect(await row(c.id)).toMatchObject({ lastTotpStep: STEP - 5, failedCount: 0 });
+    expect((await reasons(c.id)).map((r) => r[1])).toEqual(['invalid_credentials']);
+  });
+
+  it('fails a right password with an unopenable TOTP key like a wrong code, reporting the configuration', async () => {
+    const a = await admin();
+    decryptSpy.mockRejectedValueOnce(new KeyProviderError('CRYPTO_MASTER_KEY_UNKNOWN'));
+    onConfigError.mockClear();
+    const out = await service().login(ctx(), {
+      email: a.email,
+      password: PASSWORD,
+      totpCode: a.code(),
+    });
+    expect(out).toEqual({ kind: 'invalid' }); // never an error that tells the password was right
+    expect(onConfigError.mock.calls).toEqual([['PLATFORM_TOTP_KEY_UNAVAILABLE']]);
+    expect(await row(a.id)).toMatchObject({ failedCount: 1, lastTotpStep: STEP - 5 });
+    expect((await reasons(a.id)).map((r) => r[1])).toEqual(['totp_failed']);
+    expect(await sessionsOf(a.id)).toEqual([]);
   });
 
   it('rolls the session, step and counters back with a failing success audit', async () => {
