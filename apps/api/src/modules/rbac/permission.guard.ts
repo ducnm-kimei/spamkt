@@ -20,7 +20,7 @@ import { AppException } from '../../platform/errors/problem.filter.js';
 import { routePermissionOfContext } from '../../platform/security/route-access.js';
 import { isDatabaseUnavailable, principalOf } from '../auth/auth.guard.js';
 import type { PermissionsService } from './permissions.service.js';
-import type { ScopeAccess } from './scope-sql.js';
+import { type ScopeAccess, verifiedScope } from './scope-sql.js';
 
 /** The `code` of a missing functional permission (permissions.md §5). */
 export const PERMISSION_DENIED = 'PERMISSION_DENIED';
@@ -42,7 +42,8 @@ export const permissionGrantOf = (req: object): PermissionGrant | undefined => g
 
 /**
  * The repository access (scopedWhere) of the permission the guard checked for `req`, narrowed by
- * the UI branch filter (undefined: all branches). Throws on a request no PermissionGuard granted:
+ * the UI branch filter: parseBranchFilter(query value) at the request boundary (undefined: all
+ * branches; never pass an empty list for "all"). Throws on a request no PermissionGuard granted:
  * a handler of another mode has no scope to use (a 500, never an unscoped query).
  */
 export function scopeAccessOf(req: object, branchFilter?: readonly string[]): ScopeAccess {
@@ -80,7 +81,8 @@ export class PermissionGuard implements CanActivate {
     }
     const scope = effective === undefined ? undefined : scopeOf(effective, permission);
     if (scope === undefined) throw denied();
-    grants.set(req, { permission, userId: principal.userId, scope });
+    // Checked once here; scopedWhere uses it without parsing it again (frozen: cannot change).
+    grants.set(req, { permission, userId: principal.userId, scope: verifiedScope(scope) });
     return true;
   }
 }

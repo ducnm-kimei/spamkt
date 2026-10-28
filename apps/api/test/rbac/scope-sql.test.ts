@@ -7,15 +7,18 @@ import { type Scope } from '@spamkt/shared';
 import { count, eq, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { branches, roles, userBranchRoles as ubr, users } from '../../src/db/schema/index.js';
 import {
+  BRANCH_FILTER_MAX_IDS,
   foundInScope,
+  parseBranchFilter,
   type ScopeAccess,
   type ScopedResource,
   scopedNotFound,
   scopedWhere,
   scopePredicate,
+  verifiedScope,
 } from '../../src/modules/rbac/scope-sql.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { AppException } from '../../src/platform/errors/problem.filter.js';
@@ -322,5 +325,67 @@ describe('scope predicates: resources and composition', () => {
     expect(miss).toBeInstanceOf(AppException);
     expect((miss as AppException).getStatus()).toBe(404);
     expect((miss as AppException).code).toBe('NOT_FOUND');
+  });
+});
+
+describe('scope checked once, branch filter checked at the boundary (S1-08h)', () => {
+  const user = uuidv7();
+  const dialect = new PgDialect();
+  const text = (access: ScopeAccess) => dialect.sqlToQuery(scopePredicate(RESOURCE, access)).sql;
+
+  it('verifiedScope parses once and freezes; a verified scope is not parsed again', async () => {
+    const b = uuidv7();
+    const scope = verifiedScope({ all: false, branchIds: [b], assigned: false, own: true });
+    expect(Object.isFrozen(scope)).toBe(true);
+    expect(Object.isFrozen(scope.branchIds)).toBe(true);
+    expect(() => (scope.branchIds as string[]).push(uuidv7())).toThrow(TypeError);
+    const { scopeSchema } = await import('@spamkt/shared');
+    const spy = vi.spyOn(scopeSchema, 'safeParse');
+    expect(text({ userId: user, scope })).toBe(text({ userId: user, scope: { ...scope } }));
+    expect(spy).toHaveBeenCalledTimes(1); // the unverified copy only
+    spy.mockRestore();
+    expect(() =>
+      verifiedScope({ all: true, branchIds: [b], assigned: false, own: false } as Scope),
+    ).toThrow();
+  });
+
+  it('a malformed unverified scope still matches nothing', () => {
+    const malformed = { all: false, branchIds: [], assigned: false, own: false } as Scope;
+    expect(text({ userId: user, scope: malformed })).toBe('(false)');
+  });
+
+  it('parseBranchFilter: absent or `all` is no filter; ids are checked, deduplicated, bounded', () => {
+    const [b1, b2] = [uuidv7(), uuidv7()].sort() as [string, string];
+    expect(parseBranchFilter(undefined)).toBeUndefined();
+    expect(parseBranchFilter('all')).toBeUndefined();
+    expect(parseBranchFilter(b1)).toEqual([b1]);
+    expect(parseBranchFilter(`${b2}, ${b1.toUpperCase()},${b2}`)).toEqual([b1, b2]);
+    expect(parseBranchFilter([b2, b1])).toEqual([b1, b2]);
+    const many = Array.from({ length: BRANCH_FILTER_MAX_IDS }, () => uuidv7());
+    expect(parseBranchFilter(many.join(','))).toHaveLength(BRANCH_FILTER_MAX_IDS);
+    for (const bad of [
+      '',
+      ' ',
+      `${b1},`,
+      'not-a-uuid',
+      `all,${b1}`,
+      ['all'],
+      [],
+      [b1, 7],
+      { id: b1 },
+      7,
+      [...many, uuidv7()].join(','),
+      Array.from({ length: BRANCH_FILTER_MAX_IDS + 1 }, () => b1),
+    ]) {
+      let error: unknown;
+      try {
+        parseBranchFilter(bad);
+      } catch (e) {
+        error = e;
+      }
+      expect(error, JSON.stringify(bad)).toBeInstanceOf(AppException);
+      expect(error).toMatchObject({ code: 'INVALID_BRANCH_FILTER' });
+      expect((error as AppException).getStatus()).toBe(400);
+    }
   });
 });

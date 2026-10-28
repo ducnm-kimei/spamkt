@@ -52,11 +52,13 @@ import {
   createOpenApiDocument,
   OPENAPI_ENV,
   OPENAPI_INFO,
+  permissionResponses,
   SAME_ORIGIN_RESPONSES,
   serializeOpenApi,
   TENANT_RESPONSES,
 } from '../src/platform/openapi/document.js';
 import { ApiProblemResponse, RETRY_AFTER_HEADER } from '../src/platform/openapi/dto.js';
+import { Authenticated, Public, RequirePermission } from '../src/platform/security/route-access.js';
 import { SameOriginExempt } from '../src/platform/security/same-origin.guard.js';
 import { spyPoolErrorListener } from './support/db.js';
 
@@ -584,6 +586,57 @@ describe('pipeline responses, declared once (S1-02b)', () => {
     expect(responses(doc, '/auth/login', 'post')[401]?.description).toMatch(
       /^Wrong credentials, whatever the reason \(AUTH_INVALID_CREDENTIALS\)\.$/,
     );
+  });
+
+  it('documents @RequirePermission() operations: tenant bearer, 401 and a 403 naming the permission (S1-08h)', async () => {
+    @Controller('test-perm')
+    @RequirePermission('customer.view')
+    class TestPermissionController {
+      @Get()
+      @ApiOkResponse({ description: 'Ok.' })
+      list(): void {}
+
+      @Post('export')
+      @RequirePermission('customer.export')
+      @ApiOkResponse({ description: 'Ok.' })
+      exportAll(): void {}
+
+      @Get('mine')
+      @Authenticated()
+      @ApiOkResponse({ description: 'Ok.' })
+      mine(): void {}
+
+      @Get('open')
+      @Public()
+      @ApiOkResponse({ description: 'Ok.' })
+      open(): void {}
+    }
+    @Module({ controllers: [TestPermissionController] })
+    class TestPermissionModule {}
+    const doc = await createOpenApiDocument([TestPermissionModule]);
+    const op = (path: string, method: 'get' | 'post') => doc.paths[path]?.[method];
+    expect(op('/test-perm', 'get')?.security).toEqual([{ [BEARER_SCHEME]: [] }]);
+    expect(op('/test-perm', 'get')).toMatchObject({
+      'x-route-access': 'permission',
+      'x-permission': 'customer.view',
+    });
+    expect(responses(doc, '/test-perm', 'get')[401]?.description).toBe(
+      AUTH_RESPONSES[401]!.description,
+    );
+    const denied = responses(doc, '/test-perm', 'get')[403];
+    expect(denied?.description).toBe(permissionResponses('customer.view')[403]!.description);
+    expect(denied?.content).toEqual(PROBLEM);
+    // The method's own declaration wins; an unsafe method also carries the same-origin 403.
+    const onExport = responses(doc, '/test-perm/export', 'post')[403]?.description;
+    expect(onExport).toContain('customer.export at every scope (PERMISSION_DENIED)');
+    expect(onExport).toContain(SAME_ORIGIN_RESPONSES[403]!.description);
+    expect(onExport).not.toContain('customer.view');
+    // Overrides keep their own semantics: no PermissionGuard 403.
+    expect(op('/test-perm/mine', 'get')?.security).toEqual([{ [BEARER_SCHEME]: [] }]);
+    expect(responses(doc, '/test-perm/mine', 'get')[403]).toBeUndefined();
+    expect(op('/test-perm/open', 'get')?.security).toBeUndefined();
+    expect(responses(doc, '/test-perm/open', 'get')[401]).toBeUndefined();
+    expect(responses(doc, '/test-perm/open', 'get')[403]).toBeUndefined();
   });
 
   it("leaves the probes' contracts unchanged (no tenant or same-origin answers)", async () => {

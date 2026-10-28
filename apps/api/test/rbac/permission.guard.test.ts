@@ -35,7 +35,7 @@ import {
   scopeAccessOf,
 } from '../../src/modules/rbac/permission.guard.js';
 import { PermissionsService } from '../../src/modules/rbac/permissions.service.js';
-import { foundInScope, scopedWhere } from '../../src/modules/rbac/scope-sql.js';
+import { foundInScope, parseBranchFilter, scopedWhere } from '../../src/modules/rbac/scope-sql.js';
 import { loadApiConfig } from '../../src/platform/config/config.module.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { Authenticated, RequirePermission } from '../../src/platform/security/route-access.js';
@@ -58,11 +58,12 @@ class ScopedBranchesController {
   @Get()
   async list(@Req() req: Request) {
     handled.push('list');
-    const access = scopeAccessOf(req);
+    const access = scopeAccessOf(req, parseBranchFilter(req.query.branchIds));
     const rows = await withTenant(principalOf(req)!.tenantId, (tx) =>
       tx.select({ id: branches.id }).from(branches).where(scopedWhere(BRANCHES, access)),
     );
-    return { ids: rows.map((r) => r.id).sort(), grant: permissionGrantOf(req) };
+    const grant = permissionGrantOf(req);
+    return { ids: rows.map((r) => r.id).sort(), grant, frozen: Object.isFrozen(grant?.scope) };
   }
 
   @Get(':id')
@@ -193,6 +194,7 @@ describe('PermissionGuard over HTTP', () => {
         userId: A.lan.userId,
         scope: { all: false, branchIds: [A.b1], assigned: false, own: false },
       },
+      frozen: true,
     });
   });
 
@@ -260,6 +262,19 @@ describe('PermissionGuard over HTTP', () => {
     );
     handled.length = 0;
     expectDenied(await send(host, '/pg/branches', tenant.lan.token));
+  });
+
+  it('binds a frozen scope; the UI branch filter only narrows and is checked at the boundary', async () => {
+    const all = await send(HOST_A, '/pg/branches?branchIds=all', A.lan.token);
+    expect(json(all.text).ids).toEqual([A.b1]);
+    const both = await send(HOST_A, `/pg/branches?branchIds=${A.b1},${A.b2}`, A.lan.token);
+    expect(json(both.text).ids).toEqual([A.b1]);
+    const outside = await send(HOST_A, `/pg/branches?branchIds=${A.b2}`, A.lan.token);
+    expect(json(outside.text).ids).toEqual([]);
+    const bad = await send(HOST_A, '/pg/branches?branchIds=not-a-uuid', A.lan.token);
+    expect(bad.status).toBe(400);
+    expect(json(bad.text)).toMatchObject({ code: 'INVALID_BRANCH_FILTER' });
+    expect(json(all.text).frozen).toBe(true);
   });
 
   it('routes of other modes pass untouched and bind no scope', async () => {
