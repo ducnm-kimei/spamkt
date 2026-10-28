@@ -22,7 +22,9 @@
 // TRUST_PROXY), never a forwarded header read here. Keys
 // `auth:login_fail:<tenant uuid>:<HMAC-SHA-256(bucket), base64url>`, the HMAC key derived (HKDF,
 // info "login-limiter") from the AUTH_JWT_SECRET: tenants never share a counter, and Redis holds no
-// address nor anything a dictionary over the IPv4 space could reverse.
+// address nor anything a dictionary over the IPv4 space could reverse. The Super Admin login
+// (S1-15j) uses its own limiter: namespace `platform` (keys `platform:login_fail:...`), its HMAC
+// key derived from the platform signing secret, one fixed scope instead of a tenant.
 //
 // A Redis failure is a LoginLimiterError (fixed message, no cause): the caller refuses the login
 // (503), it never skips the limit (owner decision: fail closed). Each call is bounded by
@@ -149,6 +151,7 @@ export class LoginLimiter {
   constructor(
     private readonly redis: LimiterRedis,
     private readonly auth: Pick<ApiAuthConfig, 'ipLimit' | 'jwtSecret'>,
+    private readonly namespace: 'auth' | 'platform' = 'auth',
   ) {
     this.#key = limiterKey(auth.jwtSecret);
     redis.defineCommand('authLoginReserve', { numberOfKeys: 2, lua: RESERVE });
@@ -158,7 +161,7 @@ export class LoginLimiter {
   keyOf(tenant: string, ip: string): string {
     if (!tenantId.safeParse(tenant).success) throw new LoginLimiterInputError();
     const mac = createHmac('sha256', this.#key).update(addressBucket(ip)).digest('base64url');
-    return `auth:login_fail:${tenant.toLowerCase()}:${mac}`;
+    return `${this.namespace}:login_fail:${tenant.toLowerCase()}:${mac}`;
   }
 
   /** Reserves this attempt in the window of (tenant, ip), or refuses it with Retry-After. */
@@ -168,7 +171,7 @@ export class LoginLimiter {
     const { maxFailures, windowSeconds } = this.auth.ipLimit;
     let reply: unknown;
     try {
-      const refused = key.replace('auth:login_fail:', 'auth:login_refused:');
+      const refused = key.replace(':login_fail:', ':login_refused:');
       reply = await this.redis.authLoginReserve!(key, refused, maxFailures, windowSeconds, member);
     } catch {
       throw new LoginLimiterError(); // the driver error is dropped: it may quote the key
