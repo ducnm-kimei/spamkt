@@ -40,7 +40,7 @@ import {
   scopeAccessOf,
 } from '../../src/modules/rbac/permission.guard.js';
 import { PermissionsService } from '../../src/modules/rbac/permissions.service.js';
-import { foundInScope, scopedWhere } from '../../src/modules/rbac/scope-sql.js';
+import { foundInScope, parseBranchFilter, scopedWhere } from '../../src/modules/rbac/scope-sql.js';
 import { loadApiConfig } from '../../src/platform/config/config.module.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { Authenticated, RequirePermission } from '../../src/platform/security/route-access.js';
@@ -63,11 +63,12 @@ class ScopedBranchesController {
   @Get()
   async list(@Req() req: Request) {
     handled.push('list');
-    const access = scopeAccessOf(req, 'shift.manage');
+    const access = scopeAccessOf(req, 'shift.manage', parseBranchFilter(req.query));
     const rows = await withTenant(principalOf(req)!.tenantId, (tx) =>
       tx.select({ id: branches.id }).from(branches).where(scopedWhere(BRANCHES, access)),
     );
-    return { ids: rows.map((r) => r.id).sort(), grant: permissionGrantOf(req) };
+    const grant = permissionGrantOf(req);
+    return { ids: rows.map((r) => r.id).sort(), grant, frozen: Object.isFrozen(grant?.scope) };
   }
 
   @Get(':id')
@@ -81,6 +82,27 @@ class ScopedBranchesController {
         .where(scopedWhere(BRANCHES, access, eq(branches.id, id))),
     );
     return foundInScope(rows);
+  }
+
+  /** Tries to replace the checked scope by a wider one: every object is frozen. */
+  @Get('me/tamper')
+  tamper(@Req() req: Request) {
+    const all = { all: true, branchIds: [], assigned: false, own: false };
+    const blocked = (change: () => void) => {
+      try {
+        change();
+        return false;
+      } catch (error) {
+        return error instanceof TypeError;
+      }
+    };
+    const grant = permissionGrantOf(req)!;
+    const access = scopeAccessOf(req, 'shift.manage');
+    return {
+      grant: blocked(() => Object.assign(grant, { scope: all })),
+      access: blocked(() => Object.assign(access, { scope: all })),
+      scope: blocked(() => (grant.scope.branchIds as string[]).push(uuidv7())),
+    };
   }
 
   /** Checked shift.manage (class level) but asks for another permission's scope: a 500. */
@@ -207,6 +229,7 @@ describe('PermissionGuard over HTTP', () => {
         userId: A.lan.userId,
         scope: { all: false, branchIds: [A.b1], assigned: false, own: false },
       },
+      frozen: true,
     });
   });
 
@@ -276,11 +299,31 @@ describe('PermissionGuard over HTTP', () => {
     expectDenied(await send(host, '/pg/branches', tenant.lan.token));
   });
 
+  it('binds a frozen scope; the UI branch filter only narrows and is checked at the boundary', async () => {
+    const all = await send(HOST_A, '/pg/branches?branchIds=all', A.lan.token);
+    expect(json(all.text).ids).toEqual([A.b1]);
+    const both = await send(HOST_A, `/pg/branches?branchIds=${A.b1},${A.b2}`, A.lan.token);
+    expect(json(both.text).ids).toEqual([A.b1]);
+    const outside = await send(HOST_A, `/pg/branches?branchIds=${A.b2}`, A.lan.token);
+    expect(json(outside.text).ids).toEqual([]);
+    for (const query of ['branchIds=not-a-uuid', `branchIds[]=${A.b1}`, `branchIds[0]=${A.b1}`]) {
+      const bad = await send(HOST_A, `/pg/branches?${query}`, A.lan.token);
+      expect(bad.status, query).toBe(400);
+      expect(json(bad.text)).toMatchObject({ code: 'INVALID_BRANCH_FILTER' });
+    }
+    expect(json(all.text).frozen).toBe(true);
+  });
+
   it('routes of other modes pass untouched and bind no scope', async () => {
     const reply = await send(HOST_A, '/pg/branches/me/plain', A.mai.token);
     expect(reply.status).toBe(200);
     expect(json(reply.text)).toEqual({ grant: null });
     expect(() => scopeAccessOf({}, 'shift.manage')).toThrow(TypeError);
+  });
+
+  it('the bound grant and the access handed out are frozen: a handler cannot widen its scope', async () => {
+    const reply = await send(HOST_A, '/pg/branches/me/tamper', A.lan.token);
+    expect(json(reply.text)).toEqual({ grant: true, access: true, scope: true });
   });
 
   it('a repository asking for another permission than the route checked is a 500', async () => {

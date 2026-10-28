@@ -25,7 +25,7 @@ import { routePermissionOfContext } from '../../platform/security/route-access.j
 import { WARN_INTERVAL_MS } from '../../platform/tenant/host.js';
 import { isDatabaseUnavailable, principalOf } from '../auth/auth.guard.js';
 import type { PermissionsService } from './permissions.service.js';
-import type { ScopeAccess } from './scope-sql.js';
+import { type ScopeAccess, verifiedScope } from './scope-sql.js';
 
 /** The `code` of a missing functional permission (permissions.md §5). */
 export const PERMISSION_DENIED = 'PERMISSION_DENIED';
@@ -49,7 +49,8 @@ export const permissionGrantOf = (req: object): PermissionGrant | undefined => g
 
 /**
  * The repository access (scopedWhere) of `permission`, the one the caller's repository needs,
- * narrowed by the UI branch filter (undefined: all branches). Throws (a 500, never an unscoped or
+ * narrowed by the UI branch filter (parseBranchFilter(req.query) at the request boundary;
+ * undefined: all branches, never an empty list). Throws (a 500, never an unscoped or
  * wrongly scoped query) when PermissionGuard checked no permission for `req` or another one.
  */
 export function scopeAccessOf(
@@ -62,7 +63,12 @@ export function scopeAccessOf(
   if (grant.permission !== permission) {
     throw new TypeError('the route checked another permission than the repository needs');
   }
-  return { userId: grant.userId, scope: grant.scope, branchFilter };
+  // Frozen like the grant: a handler cannot swap in another (unverified) scope.
+  return Object.freeze({
+    userId: grant.userId,
+    scope: grant.scope,
+    branchFilter: branchFilter === undefined ? undefined : Object.freeze([...branchFilter]),
+  });
 }
 
 const denied = () => new AppException(403, PERMISSION_DENIED);
@@ -95,7 +101,10 @@ export class PermissionGuard implements CanActivate {
     }
     const scope = effective === undefined ? undefined : scopeOf(effective, permission);
     if (scope === undefined) throw denied();
-    grants.set(req, { permission, userId: principal.userId, scope });
+    // Checked once here; scopedWhere uses it without parsing it again. The grant and its scope are
+    // frozen, so neither the handler nor permissionGrantOf's callers can replace or widen them.
+    const grant = { permission, userId: principal.userId, scope: verifiedScope(scope) };
+    grants.set(req, Object.freeze(grant));
     return true;
   }
 

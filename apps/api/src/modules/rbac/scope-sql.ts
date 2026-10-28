@@ -15,6 +15,11 @@
 // - The UI branch selector (owner decision on #232) is NOT a scope part: it is a separate AND on
 //   the resource's branch column over the whole union (all, branch set, assigned, own), so it can
 //   only narrow. Records without a branch (branch column NULL) never match a branch filter.
+// - A Scope is validated ONCE where permissions load: PermissionGuard hands a verifiedScope()
+//   (parsed, deeply frozen, remembered); any other Scope is parsed again here (fail closed).
+// - The UI branch filter is checked at the request boundary (parseBranchFilter(req.query): 400,
+//   at most BRANCH_FILTER_MAX_IDS distinct ids, any other form of the key such as `branchIds[]`
+//   refused); "all branches" is undefined there, never an empty list.
 // - Values are bound as parameters only (drizzle placeholders), never spliced into SQL text.
 // - Detail, list, count and update use the same predicate; a record outside the scope, missing or
 //   of another tenant (RLS) is the same 404 NOT_FOUND (foundInScope / scopedNotFound).
@@ -67,6 +72,55 @@ function unionOf(resource: ScopedResource, scope: Scope, userId: string): SQL {
   return terms.length === 0 ? FALSE : sql`(${sql.join(terms, sql` OR `)})`;
 }
 
+const verified = new WeakSet<object>();
+
+/** `scope` checked once (scopeSchema.parse: throws when malformed) and deeply frozen, so it cannot
+ * change after the check; scopePredicate then uses it without parsing it again. */
+export function verifiedScope(scope: Scope): Scope {
+  const parsed = scopeSchema.parse(scope);
+  const frozen = Object.freeze({ ...parsed, branchIds: Object.freeze([...parsed.branchIds]) });
+  verified.add(frozen);
+  return frozen as Scope;
+}
+
+/** At most this many distinct branch ids in one UI branch filter. */
+export const BRANCH_FILTER_MAX_IDS = 50;
+/** The `code` of a malformed UI branch filter (400). */
+export const INVALID_BRANCH_FILTER = 'INVALID_BRANCH_FILTER';
+
+/**
+ * The UI branch filter of a request, checked at the boundary from the parsed query (`key`: one id,
+ * comma-separated ids, or repeated values). Absent or exactly `all`: undefined (no filter, all
+ * branches in scope). Otherwise sorted, distinct, lowercase UUIDs. 400 INVALID_BRANCH_FILTER for
+ * an empty item, a non-UUID, `all` mixed with ids, a non-string, more than BRANCH_FILTER_MAX_IDS
+ * distinct ids (counted before an id is validated), or the key in any other form (`branchIds[]`,
+ * `branchIds[0]`: never silently ignored as "all branches").
+ */
+export function parseBranchFilter(
+  query: Readonly<Record<string, unknown>>,
+  key = 'branchIds',
+): readonly string[] | undefined {
+  const invalid = () => new AppException(400, INVALID_BRANCH_FILTER);
+  if (Object.keys(query).some((name) => name !== key && name.startsWith(`${key}[`))) {
+    throw invalid();
+  }
+  const raw = query[key];
+  if (raw === undefined || raw === 'all') return undefined;
+  const values: unknown[] = Array.isArray(raw) ? raw : [raw];
+  if (values.length === 0) throw invalid();
+  const ids = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== 'string') throw invalid();
+    for (const item of value.split(',')) {
+      const id = item.trim().toLowerCase();
+      if (ids.has(id)) continue;
+      if (ids.size === BRANCH_FILTER_MAX_IDS || !uuid.safeParse(id).success) throw invalid();
+      ids.add(id);
+    }
+  }
+  return [...ids].sort();
+}
+
 /** The UI branch filter as an AND term (TRUE when absent, FALSE when unusable). */
 function branchFilterOf(resource: ScopedResource, filter: readonly string[] | undefined): SQL {
   if (filter === undefined) return TRUE;
@@ -77,9 +131,10 @@ function branchFilterOf(resource: ScopedResource, filter: readonly string[] | un
 
 /** The scope predicate of `access` on `resource` (see the header), always parenthesized. */
 export function scopePredicate(resource: ScopedResource, access: ScopeAccess): SQL {
-  const scope = scopeSchema.safeParse(access.scope);
-  if (!scope.success || !uuid.safeParse(access.userId).success) return sql`(${FALSE})`;
-  const union = unionOf(resource, scope.data, access.userId);
+  const { scope: given } = access;
+  const scope = verified.has(given as object) ? given : scopeSchema.safeParse(given).data;
+  if (scope === undefined || !uuid.safeParse(access.userId).success) return sql`(${FALSE})`;
+  const union = unionOf(resource, scope, access.userId);
   return sql`(${union} AND ${branchFilterOf(resource, access.branchFilter)})`;
 }
 
@@ -93,8 +148,10 @@ export function scopedWhere(
   access: ScopeAccess,
   ...filters: (SQL | undefined)[]
 ): SQL {
-  const own = filters.flatMap((filter) => (filter === undefined ? [] : [sql`(${filter})`]));
-  return and(...own, scopePredicate(resource, access))!;
+  const resourceFilters = filters.flatMap((filter) =>
+    filter === undefined ? [] : [sql`(${filter})`],
+  );
+  return and(...resourceFilters, scopePredicate(resource, access))!;
 }
 
 /** The single 404 for "missing", "outside the scope" and "another tenant's" (permissions.md §5). */

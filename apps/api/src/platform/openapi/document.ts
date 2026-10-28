@@ -13,7 +13,8 @@
 // unsafe method not marked exempt, AuthGuard's 401 and the bearer requirement on every operation
 // not marked @Public() / @PlatformAuthEntry() (S1-07i): the tenant bearer by default, the platform
 // bearer (a Super Admin token of its own) on @Platform() ones (S1-15m); @RequirePermission() ones
-// (S1-08h) get the tenant bearer, the 401 and PermissionGuard's 403 naming their permission
+// (S1-08h) get the tenant bearer, the 401 and PermissionGuard's 403 naming their permission and
+// 503
 // (x-permission, dropped from operations whose own mode overrides a class-level one). An
 // operation's own answer
 // with the same status keeps its description first and its headers win; the pipeline cause is
@@ -105,6 +106,12 @@ export const permissionResponses = (permission: string): Record<number, Response
     `The user lacks the functional permission ${permission} at every scope ` +
       `(${PERMISSION_DENIED}). A record outside their scope or tenant is ` +
       `${API_ERROR_CODES.NOT_FOUND} instead.`,
+  ),
+  503: problemResponse(
+    `Permission check unavailable: ${API_ERROR_CODES.SERVICE_UNAVAILABLE} (the database could ` +
+      'not be reached to load the permissions; never answered from a cache); retry after ' +
+      'Retry-After.',
+    { headers: RETRY_AFTER_HEADER('Seconds to wait before retrying the permission check.') },
   ),
 });
 
