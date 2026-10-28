@@ -751,12 +751,14 @@ describe('migrations 0000-0003: tenant tables', () => {
     expect(await sqlState(asApp)).toBe('42501');
   });
 
-  it('rejects a branch of a tenant that does not exist (composite FK)', async () => {
+  it('rejects a branch of a tenant that does not exist (lock trigger first, 0022)', async () => {
     const missing = uuidv7();
     const insert = withTenant(missing, (tx) =>
       tx.insert(schema.branches).values({ tenantId: missing, name: 'x' }),
     );
-    expect(await sqlState(insert)).toBe('23503');
+    // rbac_revision_lock_current fails closed on a tenant it cannot see (42501) before the
+    // composite FK (23503) is reached.
+    expect(await sqlState(insert)).toBe('42501');
   });
 
   it('tenant_encryption_keys: tenant-leading unique keys and composite FK to tenants', async () => {

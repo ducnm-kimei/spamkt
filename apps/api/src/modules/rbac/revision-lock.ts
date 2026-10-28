@@ -3,9 +3,11 @@
 // UPDATE until COMMIT, serializes the tenant's RBAC transactions.
 //
 // Since 0022 the database enforces the order itself: a BEFORE ... FOR EACH STATEMENT trigger on
-// role_permissions, user_branch_roles, branches (INSERT/UPDATE/DELETE), roles (UPDATE/DELETE) and
-// users (UPDATE OF status) takes this row before the statement locks any row of its own, so two
-// RBAC transactions can no longer deadlock (40P01) on it even when this helper is forgotten.
+// role_permissions, user_branch_roles, roles (INSERT/UPDATE/DELETE), branches (INSERT/DELETE,
+// UPDATE OF tenant_id, id, status) and users (INSERT, UPDATE of any column but last_login_at and
+// updated_at) takes this row before the statement locks any row of its own, so two RBAC
+// transactions can no longer deadlock (40P01) on it even when this helper is forgotten. The
+// trigger, this helper and provision_tenant share one function, rbac_revision_lock_current().
 //
 // lockRbacRevision(tx) is still REQUIRED, right after any subscriptions quota lock and before the
 // first read or write that the transaction's logic depends on, wherever a transaction reads RBAC
@@ -18,7 +20,8 @@
 // It only locks (creating the row if the tenant has none; an existing revision is left as is).
 //
 // Runs INSIDE the caller's withTenant transaction (spa_app, RLS on): the row is the transaction's
-// app.tenant_id tenant's; without a tenant context the statement fails (never another tenant).
+// app.tenant_id tenant's. Fails closed, never another tenant: app.tenant_id never defined 42704,
+// empty 42501, the tenant row not visible 42501.
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 
@@ -32,18 +35,8 @@ export const CURRENT_TENANT = sql`current_setting('app.tenant_id')::uuid`;
  * revision read in a transaction that changes nothing (S1-08f).
  */
 export async function lockRbacRevision(tx: Tx): Promise<number> {
-  const lock = () =>
-    tx.execute<{ revision: string }>(
-      sql`SELECT revision FROM rbac_revisions WHERE tenant_id = ${CURRENT_TENANT} FOR UPDATE`,
-    );
-  let { rows } = await lock();
-  if (rows.length === 0) {
-    // First RBAC write of this tenant: create the row (its trigger draws the value). A concurrent
-    // creator makes this wait for it, then do nothing; the second lock then waits on its row.
-    await tx.execute(
-      sql`INSERT INTO rbac_revisions (tenant_id) VALUES (${CURRENT_TENANT}) ON CONFLICT (tenant_id) DO NOTHING`,
-    );
-    ({ rows } = await lock());
-  }
+  const { rows } = await tx.execute<{ revision: string }>(
+    sql`SELECT public.rbac_revision_lock_current()::text AS revision`,
+  );
   return Number(rows[0]!.revision);
 }

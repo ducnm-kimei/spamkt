@@ -15,7 +15,7 @@
 --      spa_migrator, CACHE 1, spa_app USAGE only.
 --   2. A change with no tenant context (a role bypassing RLS: the owner with FORCE lifted) is
 --      refused 42501; the bump refuses a table outside public (55000);
---      no row before a tenant's first change; then each grant, assignment, user status and branch
+--      no row before a tenant's first RBAC statement (a users INSERT locks and so creates it, 0022); then each grant, assignment, user status and branch
 --      insert / status / delete statement advances the revision to a value never seen before
 --      (at least once per statement: values are drawn from a sequence, so not consecutive); a role
 --      insert, rename or version bump, a branch rename, a login stamp, an updated_at-only update
@@ -122,7 +122,7 @@ BEGIN
 	IF got IS DISTINCT FROM
 		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.branches REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.branches REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_lock BEFORE INSERT OR DELETE OR UPDATE ON public.branches FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_lock BEFORE INSERT OR DELETE OR UPDATE OF tenant_id, id, status ON public.branches FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.branches REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER keep_rows BEFORE DELETE ON public.rbac_revisions FOR EACH ROW EXECUTE FUNCTION rbac_revisions_keep() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER no_truncate BEFORE TRUNCATE ON public.rbac_revisions FOR EACH STATEMENT EXECUTE FUNCTION refuse_truncate() | false:search_path=pg_catalog:spa_migrator:O;'
@@ -132,13 +132,13 @@ BEGIN
 		'CREATE TRIGGER rbac_revision_lock BEFORE INSERT OR DELETE OR UPDATE ON public.role_permissions FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_truncate BEFORE TRUNCATE ON public.role_permissions FOR EACH STATEMENT EXECUTE FUNCTION refuse_truncate() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.role_permissions REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_lock BEFORE DELETE OR UPDATE ON public.roles FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_lock BEFORE INSERT OR DELETE OR UPDATE ON public.roles FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.user_branch_roles REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.user_branch_roles REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_lock BEFORE INSERT OR DELETE OR UPDATE ON public.user_branch_roles FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_truncate BEFORE TRUNCATE ON public.user_branch_roles FOR EACH STATEMENT EXECUTE FUNCTION refuse_truncate() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.user_branch_roles REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_lock BEFORE UPDATE OF status ON public.users FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_lock BEFORE INSERT OR UPDATE OF id, tenant_id, full_name, phone_e164, email, status, disabled_at, created_at ON public.users FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_lock() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER rbac_revision_update AFTER UPDATE OF tenant_id, id, status ON public.users FOR EACH ROW WHEN ((((old.tenant_id IS DISTINCT FROM new.tenant_id) OR (old.id IS DISTINCT FROM new.id)) OR (old.status IS DISTINCT FROM new.status))) EXECUTE FUNCTION rbac_revision_bump_row() | false:search_path=pg_catalog:spa_migrator:O' THEN
 		RAISE EXCEPTION 'rbac_revisions: triggers are %', got;
 	END IF;
@@ -149,6 +149,25 @@ BEGIN
 	END IF;
 	IF pg_get_functiondef('public.rbac_revision_bump()'::regprocedure) ~ 'set_config' THEN
 		RAISE EXCEPTION 'rbac_revision_bump: must never change app.tenant_id';
+	END IF;
+	-- 0022 (#244): the users lock covers every users column but the login stamp (last_login_at,
+	-- updated_at), so a new column is ordered unless this list is changed on purpose.
+	SELECT string_agg(a.attname, ',' ORDER BY a.attname) INTO got
+	  FROM pg_trigger t JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = ANY (t.tgattr)
+	 WHERE t.tgrelid = 'public.users'::regclass AND t.tgname = 'rbac_revision_lock';
+	IF got IS DISTINCT FROM (SELECT string_agg(attname, ',' ORDER BY attname) FROM pg_attribute
+	                          WHERE attrelid = 'public.users'::regclass AND attnum > 0 AND NOT attisdropped
+	                            AND attname NOT IN ('last_login_at', 'updated_at')) THEN
+		RAISE EXCEPTION 'users: rbac_revision_lock columns are %', got;
+	END IF;
+	-- rbac_revision_lock_current: invoker, pinned search_path, EXECUTE for spa_app only.
+	IF (SELECT p.prosecdef OR p.proconfig IS DISTINCT FROM '{search_path=pg_catalog}'
+	      FROM pg_proc p WHERE p.oid = 'public.rbac_revision_lock_current()'::regprocedure)
+			OR NOT has_function_privilege('spa_app', 'public.rbac_revision_lock_current()', 'EXECUTE')
+			OR has_function_privilege('spa_platform', 'public.rbac_revision_lock_current()', 'EXECUTE')
+			OR has_function_privilege('spa_relay', 'public.rbac_revision_lock_current()', 'EXECUTE')
+			OR pg_get_functiondef('public.rbac_revision_lock_current()'::regprocedure) ~ 'set_config' THEN
+		RAISE EXCEPTION 'rbac_revision_lock_current: not an invoker with a pinned search_path for spa_app only';
 	END IF;
 	-- 0022 (#244): the lock and the users row bump, likewise invoker, no runtime EXECUTE, no set_config.
 	FOR got IN SELECT unnest(ARRAY['public.rbac_revision_lock()', 'public.rbac_revision_bump_row()']) LOOP
@@ -172,8 +191,9 @@ BEGIN
 
 	-- 2a. A change without app.tenant_id (fresh session: never set). Only a role bypassing RLS on
 	-- the source table can make one: the owner with FORCE lifted on tenants and branches inside
-	-- this rolled-back transaction. The invoker bump refuses it (42501, fail closed): it never
-	-- picks a tenant by itself and never touches app.tenant_id.
+	-- this rolled-back transaction. Since 0022 the statement's lock trigger refuses it first
+	-- (rbac_revision_lock_current: app.tenant_id never defined, 42704; the bump's 42501 is behind
+	-- it): fail closed, it never picks a tenant by itself and never touches app.tenant_id.
 	IF current_setting('app.tenant_id', true) IS NOT NULL THEN
 		RAISE EXCEPTION 'suite needs a fresh session, app.tenant_id is %', current_setting('app.tenant_id', true);
 	END IF;
@@ -185,8 +205,8 @@ BEGIN
 		INSERT INTO branches (id, tenant_id, name) VALUES (gen_random_uuid(), tc, 'C1');
 	EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
 	END;
-	IF state IS DISTINCT FROM '42501' THEN
-		RAISE EXCEPTION 'no-context RBAC change: expected 42501, got %', coalesce(state, 'success');
+	IF state IS DISTINCT FROM '42704' THEN
+		RAISE EXCEPTION 'no-context RBAC change: expected 42704, got %', coalesce(state, 'success');
 	END IF;
 	IF current_setting('app.tenant_id', true) IS NOT NULL THEN
 		RAISE EXCEPTION 'no-context RBAC change: app.tenant_id became %', current_setting('app.tenant_id', true);
@@ -215,9 +235,14 @@ BEGIN
 	INSERT INTO users (id, tenant_id, full_name, email) VALUES (ub, b, 'B', 'b@spa.vn');
 	PERFORM set_config('app.tenant_id', a::text, true);
 	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (a, a, 'S108c A', 's-' || replace(a::text, '-', ''));
-	INSERT INTO users (id, tenant_id, full_name, email) VALUES (ua, a, 'Lan', 'lan@spa.vn');
 	SELECT count(*) INTO n FROM rbac_revisions WHERE tenant_id IN (a, b);
 	IF n <> 0 THEN RAISE EXCEPTION 'rbac_revisions: new tenants have % rows, expected none', n; END IF;
+	INSERT INTO users (id, tenant_id, full_name, email) VALUES (ua, a, 'Lan', 'lan@spa.vn');
+	-- Since 0022 a users INSERT takes the lock (rbac_revision_lock_current), which creates the
+	-- tenant's row (only A's is visible under A's context; B's comes from B's user insert).
+	SELECT count(*) INTO n FROM rbac_revisions WHERE tenant_id IN (a, b);
+	IF n <> 1 THEN RAISE EXCEPTION 'rbac_revisions: % rows after the first users insert, expected 1', n; END IF;
+	SELECT revision INTO last FROM rbac_revisions WHERE tenant_id = a;
 
 	-- 2d. Statement by statement under tenant A: each permission-relevant statement advances the
 	-- revision (strictly, to a value never seen before), every other one leaves it unchanged.

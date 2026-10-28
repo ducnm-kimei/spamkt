@@ -20,7 +20,7 @@ import {
 } from '../../src/db/schema/index.js';
 import { lockRbacRevision } from '../../src/modules/rbac/revision-lock.js';
 import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
-import { onFreshConnection, sqlState } from '../support/db.js';
+import { errorSqlState, onFreshConnection, sqlState } from '../support/db.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 afterAll(closeDatabase);
@@ -132,13 +132,62 @@ describe('lockRbacRevision', () => {
     expect(row?.revision).toBe(created);
   });
 
-  it('needs a tenant transaction: without app.tenant_id it fails, never locks another tenant', async () => {
+  it('needs a tenant transaction: fails closed and never locks another tenant', async () => {
+    const other = await createTestTenant('Spa lock other');
+    const before = await withTenant(other, (tx) => lockRbacRevision(tx)); // B has a row
     const tenantId = await createTestTenant('Spa lock no context');
+    let otherLockable: unknown;
     const run = withTenant(tenantId, async (tx) => {
       await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
-      return lockRbacRevision(tx);
+      try {
+        return await lockRbacRevision(tx);
+      } catch (error) {
+        // Still inside the failed transaction (locks held until ROLLBACK): B's row is free.
+        otherLockable = await onFreshConnection(async (q) => {
+          await q('BEGIN');
+          await q(`SELECT set_config('app.tenant_id', $1, true)`, [other]);
+          const [row] = await q('SELECT revision::text FROM rbac_revisions FOR UPDATE NOWAIT');
+          await q('ROLLBACK');
+          return Number(row?.revision);
+        });
+        throw error;
+      }
     });
-    expect(await sqlState(run)).toBe('22P02');
+    expect(await sqlState(run)).toBe('42501');
+    expect(otherLockable).toBe(before);
     expect(await withTenant(tenantId, (tx) => tx.select().from(rbacRevisions))).toEqual([]);
+    // app.tenant_id never defined on the session: the same function lockRbacRevision runs, 42704.
+    const never = onFreshConnection((q) => q('SELECT public.rbac_revision_lock_current()'));
+    expect(await sqlState(never)).toBe('42704');
   });
+
+  it('a role insert takes the revision row first: no deadlock with a role rename (23505, not 40P01)', async () => {
+    const t = await rbacTenant('Spa role insert');
+    const newRole = uuidv7();
+    let inserted!: (pid: number) => void;
+    const first = new Promise<number>((resolve) => (inserted = resolve));
+    let secondStarted!: (pid: number) => void;
+    const second = new Promise<number>((resolve) => (secondStarted = resolve));
+    const t1 = withTenant(t.tenantId, async (tx) => {
+      const own = await pidOf(tx);
+      await tx.insert(roles).values({ id: newRole, tenantId: t.tenantId, name: 'A' });
+      inserted(own);
+      await untilBlocked(await second, own);
+      await tx.insert(rolePermissions).values({
+        tenantId: t.tenantId,
+        roleId: newRole,
+        permissionKey: 'chat.view',
+        scope: 'own',
+      });
+    });
+    const t2 = withTenant(t.tenantId, async (tx) => {
+      await first;
+      secondStarted(await pidOf(tx));
+      await tx.update(roles).set({ name: 'A' }).where(eq(roles.id, t.role));
+    });
+    const [r1, r2] = await Promise.allSettled([t1, t2]);
+    expect(r1.status).toBe('fulfilled');
+    expect(r2.status).toBe('rejected');
+    expect(errorSqlState((r2 as PromiseRejectedResult).reason)).toBe('23505');
+  }, 20_000);
 });
