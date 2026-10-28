@@ -189,6 +189,20 @@ export async function rotatePlatformRefreshToken(
   return { kind: 'rotated', ...ids, ...times! };
 }
 
+/** Locks one session row (logout, S1-15k) and returns its admin, or undefined when there is none.
+ * Takes no admin lock: holding only this row cannot invert the lock order. */
+export async function lockPlatformSession(
+  tx: Tx,
+  sessionId: string,
+): Promise<{ readonly adminId: string } | undefined> {
+  const [row] = await tx
+    .select({ adminId: sessions.adminId })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .for('no key update');
+  return row;
+}
+
 /** Revokes one session; true only if THIS call revoked it (one platform.auth.session_revoked). */
 export async function revokePlatformSession(
   tx: Tx,
