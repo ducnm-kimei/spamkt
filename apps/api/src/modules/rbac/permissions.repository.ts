@@ -153,3 +153,18 @@ export async function loadEffectivePermissions(
   if (inputs === undefined) return undefined;
   return { revision: inputs.revision, effective: effectivePermissionsOf(inputs) };
 }
+
+/**
+ * The tenant's current durable RBAC revision (0 before its first RBAC write) in the caller's
+ * withTenant transaction: one primary-key read, what a cached entry is validated against (S1-08f).
+ * Fails without a tenant context; a malformed value throws PermissionInputsError.
+ */
+export async function readRbacRevision(tx: Tx): Promise<number> {
+  const { rows } = await tx.execute(sql`
+    SELECT coalesce((SELECT revision FROM rbac_revisions WHERE tenant_id = ${CURRENT_TENANT}), 0)::text
+      AS "revision"
+  `);
+  const parsed = rowSchema.shape.revision.safeParse((rows[0] as { revision?: unknown })?.revision);
+  if (!parsed.success) throw new PermissionInputsError();
+  return parsed.data;
+}
