@@ -81,14 +81,12 @@ const revisionOf = (tenantId: string) => withTenant(tenantId, readRbacRevision);
 const rawEntry = (t: Fixture) => redis.get(permissionCacheKey(t.tenantId, t.lan)!);
 const grantCustomerView = (t: Fixture) =>
   withTenant(t.tenantId, (tx) =>
-    tx
-      .insert(rolePermissions)
-      .values({
-        tenantId: t.tenantId,
-        roleId: t.role,
-        permissionKey: 'customer.view',
-        scope: 'assigned',
-      }),
+    tx.insert(rolePermissions).values({
+      tenantId: t.tenantId,
+      roleId: t.role,
+      permissionKey: 'customer.view',
+      scope: 'assigned',
+    }),
   );
 
 /** A client to a port nothing listens on: every command fails. */
