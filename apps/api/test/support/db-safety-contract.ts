@@ -116,9 +116,13 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT', 'DELETE'],
       columns: { UPDATE: ['role_id', 'updated_at'] },
     },
-    // Durable RBAC revision (S1-08c, migration 0021): read only; written by the SECURITY DEFINER
-    // bump (DEFINER_FUNCTIONS) only.
-    'public.rbac_revisions': { table: ['SELECT'] },
+    // Durable RBAC revision (S1-08c, migration 0021): what the SECURITY INVOKER bump and
+    // lockRbacRevision need: insert the tenant's row, touch updated_at. The revision column is
+    // never writable (a trigger assigns nextval on every write); no DELETE (trigger refuses it).
+    'public.rbac_revisions': {
+      table: ['SELECT'],
+      columns: { INSERT: ['tenant_id'], UPDATE: ['updated_at'] },
+    },
     // Login sessions (S1-06a, migration 0017): activity, idle expiry and revocation only (final
     // once set, trigger); never the user, the absolute expiry, the device label or the OTP marker.
     // DELETE takes the session's refresh tokens with it (cascade).
@@ -295,7 +299,11 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
 };
 
 /** Sequences a runtime role or PUBLIC may use: `schema.sequence` -> `role-PRIVILEGE` list. */
-export const SEQUENCE_CONTRACT: Readonly<Record<string, readonly string[]>> = {};
+export const SEQUENCE_CONTRACT: Readonly<Record<string, readonly string[]>> = {
+  // S1-08c (migration 0021): the RBAC revision source. nextval from the invoker revision trigger;
+  // USAGE allows nextval / currval, never setval.
+  'public.rbac_revision_seq': ['spa_app-USAGE'],
+};
 
 /**
  * Tables WITH a tenant_id column that are exempt from the tenant RLS rules (ENABLE, FORCE, policy):
@@ -348,14 +356,6 @@ export const DEFINER_FUNCTIONS: Names = {
   // test/db/tenant-domains.test.sql and test/db/tenant-resolution.test.ts.
   'public.lookup_tenant(text)':
     'Host → tenant UUID routing over tenant_domains only; reads no tenant business table',
-  // S1-08c (migration 0021): owner spa_migrator, search_path pg_catalog, fired by statement
-  // triggers on role_permissions, user_branch_roles, users and branches; reads only the
-  // statement's transition tables and upserts rbac_revisions (+1, forward only) of the tenants of
-  // the rows the caller itself changed, each under the normal tenant policy (app.tenant_id set to
-  // that tenant transaction-locally, the caller's value restored); asserted in
-  // test/db/rbac-revision.test.sql. EXECUTE revoked from PUBLIC (a trigger function anyway).
-  'public.rbac_revision_bump()':
-    'RBAC revision bump: +1 on rbac_revisions for the tenants of rows the caller just changed',
 };
 
 /**

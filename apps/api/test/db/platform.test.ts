@@ -219,33 +219,6 @@ describe('withPlatform', () => {
     expect(await withPlatform(tenantSetting)).toBeNull();
   });
 
-  // Migration 0021: a definer changing RBAC rows from withPlatform (provision_tenant, S1-16) fires
-  // the revision bump, which restores a never-set app.tenant_id as '' (PostgreSQL cannot undefine
-  // a placeholder) and marks it with app.rbac_bump_restored; the bump's own footprint is asserted
-  // in test/db/rbac-revision.test.sql. That footprint commits; the connection is not reused.
-  it("commits the RBAC revision bump's '' placeholder, then never reuses that connection", async () => {
-    const x = uuidv7();
-    const result = await withPlatform(async (tx) => {
-      await tx.execute(
-        sql`SELECT set_config('app.tenant_id', '', true), set_config('app.rbac_bump_restored', 'true', true)`,
-      );
-      return 'committed';
-    });
-    expect(result).toBe('committed');
-    for (let i = 0; i < PLATFORM_POOL_SETTINGS.max + 1; i++) {
-      expect(await withPlatform(tenantSetting)).toBeNull();
-    }
-    // The marker excuses only '': a tenant left set is still TX_TAMPERED (a set-then-reset without
-    // the marker: the test above).
-    const leftSet = withPlatform((tx) =>
-      tx.execute(
-        sql`SELECT set_config('app.rbac_bump_restored', 'true', true), set_config('app.tenant_id', ${x}, true)`,
-      ),
-    );
-    expect(await sqlState(leftSet)).toBe('TX_TAMPERED');
-    expect(await withPlatform(tenantSetting)).toBeNull();
-  });
-
   it('rejects with TX_ABORTED when the callback swallows a SQL error', async () => {
     const run = withPlatform(async (tx) => {
       await tx.execute(sql`SELECT 1/0`).catch(() => undefined);

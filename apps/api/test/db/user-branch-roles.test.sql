@@ -108,7 +108,7 @@ BEGIN
 		'CREATE INDEX user_branch_roles_role_idx ON public.user_branch_roles USING btree (tenant_id, role_id)' THEN
 		RAISE EXCEPTION 'user_branch_roles: indexes are %', got;
 	END IF;
-	-- rbac_revision_* (0021, S1-08c): the statement-level RBAC revision bump (SECURITY DEFINER),
+	-- rbac_revision_* (0021, S1-08c): the statement-level RBAC revision bump (SECURITY INVOKER),
 	-- asserted in rbac-revision.test.sql.
 	SELECT string_agg(pg_get_triggerdef(t.oid) || ' | ' || p.prosecdef::text || ':' ||
 	                  coalesce(array_to_string(p.proconfig, ','), '') || ':' || pg_get_userbyid(p.proowner)
@@ -119,9 +119,9 @@ BEGIN
 		'CREATE CONSTRAINT TRIGGER last_owner AFTER DELETE OR UPDATE OF role_id, branch_id ON public.user_branch_roles DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION user_branch_roles_last_owner() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER no_truncate BEFORE TRUNCATE ON public.user_branch_roles FOR EACH STATEMENT EXECUTE FUNCTION refuse_truncate() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER owner_chain_wide BEFORE INSERT OR UPDATE OF role_id, branch_id ON public.user_branch_roles FOR EACH ROW EXECUTE FUNCTION user_branch_roles_owner_chain_wide() | false:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.user_branch_roles REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | true:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.user_branch_roles REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | true:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.user_branch_roles REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | true:search_path=pg_catalog:spa_migrator:O' THEN
+		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.user_branch_roles REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.user_branch_roles REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.user_branch_roles REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O' THEN
 		RAISE EXCEPTION 'user_branch_roles: triggers are %', got;
 	END IF;
 

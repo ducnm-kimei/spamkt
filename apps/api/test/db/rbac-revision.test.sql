@@ -6,13 +6,14 @@
 -- rollback and concurrency: test/db/migration.test.ts; concurrent last-owner removals:
 -- test/isolation/user-branch-roles.test.ts.
 --   1. Catalog: ENABLE + FORCE RLS; exactly the tenant policy (no cross-tenant policy);
---      keys, CHECK, tenant FK; table ACL spa_app SELECT only, no column grant; the guards
---      (keep_rows, no_truncate, revision_forward); the ten statement-level bump triggers with
---      transition tables, none on roles; the bump SECURITY DEFINER owned by spa_migrator with a
---      fixed search_path, EXECUTE for nobody else, locking tenants in tenant_id order (ORDER BY),
---      values from nextval; the sequence owned by spa_migrator, granted to nobody.
---   2. A caller that never set app.tenant_id gets '' back plus the app.rbac_bump_restored marker
---      (withPlatform's tamper check relies on it); the bump refuses a table outside public (55000);
+--      keys, CHECK, tenant FK; table ACL spa_app SELECT plus exactly INSERT (tenant_id) and
+--      UPDATE (updated_at); the guards (keep_rows, no_truncate, revision_forward assigning
+--      nextval on INSERT and UPDATE); the ten statement-level bump triggers with transition
+--      tables, none on roles; the bump SECURITY INVOKER (not a definer) with a fixed search_path,
+--      EXECUTE for no runtime role, never changing app.tenant_id; the sequence owned by
+--      spa_migrator, CACHE 1, spa_app USAGE only.
+--   2. A change with no tenant context (a role bypassing RLS: the owner with FORCE lifted) is
+--      refused 42501; the bump refuses a table outside public (55000);
 --      no row before a tenant's first change; then each grant, assignment, user status and branch
 --      insert / status / delete statement advances the revision to a value never seen before
 --      (at least once per statement: values are drawn from a sequence, so not consecutive); a role
@@ -23,10 +24,11 @@
 --   4. One transaction touching two tenants (per-tenant set_config, as a data migration does)
 --      advances each and leaves the caller's app.tenant_id as it was; one statement over two
 --      tenants (only a role bypassing RLS on the source table can issue it: here the owner with
---      FORCE lifted on branches inside this rolled-back transaction) advances each tenant under
---      the tenant policy and restores the caller's value: a tenant, or ''.
+--      FORCE lifted on branches inside this rolled-back transaction) is refused 42501, with or
+--      without a context, and bumps nothing.
 --   5. The escape hatch of 0015 / 0016 (DISABLE TRIGGER, DML, ENABLE TRIGGER) still works.
---   6. Forward only (23514); DELETE and TRUNCATE refused for the owner (42501); without a tenant
+--   6. Any write to a revision gets a fresh nextval, whatever value the writer set (lower, equal,
+--      1, max bigint): never chosen; DELETE and TRUNCATE refused for the owner (42501); without a tenant
 --      context the owner's read and write of rbac_revisions fail closed (42704 or 22P02,
 --      depending on whether the session ever defined app.tenant_id), never return rows.
 \set ON_ERROR_STOP 1
@@ -86,8 +88,13 @@ BEGIN
 	          FROM pg_class c, aclexplode(c.relacl) a
 	         WHERE c.oid = tbl AND a.grantee <> c.relowner) AS acl;
 	IF got IS DISTINCT FROM 'spa_app:SELECT' THEN RAISE EXCEPTION 'rbac_revisions: table ACL is %', got; END IF;
-	SELECT count(*) INTO n FROM pg_attribute WHERE attrelid = tbl AND attacl IS NOT NULL;
-	IF n <> 0 THEN RAISE EXCEPTION 'rbac_revisions: % column grants', n; END IF;
+	SELECT string_agg(pg_get_userbyid(x.grantee) || ':' || x.privilege_type || '(' || a.attname || ')', ','
+	                  ORDER BY a.attname, x.privilege_type) INTO got
+	  FROM pg_attribute a, aclexplode(a.attacl) x
+	 WHERE a.attrelid = tbl AND x.grantee <> (SELECT relowner FROM pg_class WHERE oid = tbl);
+	IF got IS DISTINCT FROM 'spa_app:INSERT(tenant_id),spa_app:UPDATE(updated_at)' THEN
+		RAISE EXCEPTION 'rbac_revisions: column grants are %', got;
+	END IF;
 	FOREACH role IN ARRAY ARRAY['spa_platform', 'spa_relay'] LOOP
 		FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] LOOP
 			IF has_table_privilege(role, tbl, priv) OR (priv IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
@@ -110,19 +117,19 @@ BEGIN
 	  INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
 	 WHERE NOT t.tgisinternal AND (t.tgrelid = tbl OR p.proname = 'rbac_revision_bump');
 	IF got IS DISTINCT FROM
-		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.branches REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | true:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.branches REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | true:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.branches REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | true:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.branches REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.branches REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.branches REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER keep_rows BEFORE DELETE ON public.rbac_revisions FOR EACH ROW EXECUTE FUNCTION rbac_revisions_keep() | false:search_path=pg_catalog:spa_migrator:O;'
 		'CREATE TRIGGER no_truncate BEFORE TRUNCATE ON public.rbac_revisions FOR EACH STATEMENT EXECUTE FUNCTION refuse_truncate() | false:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER revision_forward BEFORE UPDATE OF revision ON public.rbac_revisions FOR EACH ROW EXECUTE FUNCTION rbac_revisions_forward() | false:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.role_permissions REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | true:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.role_permissions REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | true:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.role_permissions REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | true:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.user_branch_roles REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | true:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.user_branch_roles REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | true:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.user_branch_roles REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | true:search_path=pg_catalog:spa_migrator:O;'
-		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.users REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | true:search_path=pg_catalog:spa_migrator:O' THEN
+		'CREATE TRIGGER revision_forward BEFORE INSERT OR UPDATE ON public.rbac_revisions FOR EACH ROW EXECUTE FUNCTION rbac_revisions_forward() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.role_permissions REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.role_permissions REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.role_permissions REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_delete AFTER DELETE ON public.user_branch_roles REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_insert AFTER INSERT ON public.user_branch_roles REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.user_branch_roles REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O;'
+		'CREATE TRIGGER rbac_revision_update AFTER UPDATE ON public.users REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION rbac_revision_bump() | false:search_path=pg_catalog:spa_migrator:O' THEN
 		RAISE EXCEPTION 'rbac_revisions: triggers are %', got;
 	END IF;
 	IF has_function_privilege('spa_app', 'public.rbac_revision_bump()', 'EXECUTE')
@@ -130,41 +137,44 @@ BEGIN
 			OR has_function_privilege('spa_relay', 'public.rbac_revision_bump()', 'EXECUTE') THEN
 		RAISE EXCEPTION 'rbac_revision_bump: EXECUTE granted to a runtime role';
 	END IF;
-	IF pg_get_functiondef('public.rbac_revision_bump()'::regprocedure) !~ 'unnest\(tids\) AS t ORDER BY t LOOP' THEN
-		RAISE EXCEPTION 'rbac_revision_bump: tenants are not bumped in tenant_id order';
+	IF pg_get_functiondef('public.rbac_revision_bump()'::regprocedure) ~ 'set_config' THEN
+		RAISE EXCEPTION 'rbac_revision_bump: must never change app.tenant_id';
 	END IF;
-	IF pg_get_functiondef('public.rbac_revision_bump()'::regprocedure) !~ 'SET revision = pg_catalog\.nextval\(''public\.rbac_revision_seq''' THEN
-		RAISE EXCEPTION 'rbac_revision_bump: the value of an existing row is not drawn from rbac_revision_seq';
+	IF pg_get_functiondef('public.rbac_revisions_forward()'::regprocedure) !~ 'NEW\.revision := pg_catalog\.nextval\(''public\.rbac_revision_seq''' THEN
+		RAISE EXCEPTION 'rbac_revisions_forward: the revision is not assigned from rbac_revision_seq';
 	END IF;
-	SELECT count(*) INTO n FROM pg_class c
+	SELECT string_agg(CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END
+	                  || ':' || a.privilege_type, ',' ORDER BY a.privilege_type) INTO got
+	  FROM pg_class c, aclexplode(c.relacl) a
 	 WHERE c.oid = 'public.rbac_revision_seq'::regclass AND c.relkind = 'S'
-	   AND pg_get_userbyid(c.relowner) = 'spa_migrator'
-	   AND NOT EXISTS (SELECT 1 FROM aclexplode(c.relacl) a WHERE a.grantee <> c.relowner);
-	IF n <> 1 THEN RAISE EXCEPTION 'rbac_revision_seq: not owned by spa_migrator alone'; END IF;
+	   AND pg_get_userbyid(c.relowner) = 'spa_migrator' AND a.grantee <> c.relowner;
+	IF got IS DISTINCT FROM 'spa_app:USAGE' THEN RAISE EXCEPTION 'rbac_revision_seq: ACL is %', got; END IF;
 	SELECT count(*) INTO n FROM pg_sequence WHERE seqrelid = 'public.rbac_revision_seq'::regclass AND seqcache = 1;
 	IF n <> 1 THEN RAISE EXCEPTION 'rbac_revision_seq: cache must be 1 (draws ordered across sessions)'; END IF;
 
-	-- 2a. A caller without app.tenant_id (fresh session: never set). Only a role bypassing RLS on
-	-- the source table can change rows then: the owner with FORCE lifted on tenants and branches
-	-- inside this rolled-back transaction (as a definer like provision_tenant from withPlatform).
-	-- The bump restores '' (no way back to "never set") and marks it app.rbac_bump_restored.
+	-- 2a. A change without app.tenant_id (fresh session: never set). Only a role bypassing RLS on
+	-- the source table can make one: the owner with FORCE lifted on tenants and branches inside
+	-- this rolled-back transaction. The invoker bump refuses it (42501, fail closed): it never
+	-- picks a tenant by itself and never touches app.tenant_id.
 	IF current_setting('app.tenant_id', true) IS NOT NULL THEN
 		RAISE EXCEPTION 'suite needs a fresh session, app.tenant_id is %', current_setting('app.tenant_id', true);
 	END IF;
 	ALTER TABLE tenants NO FORCE ROW LEVEL SECURITY;
 	ALTER TABLE branches NO FORCE ROW LEVEL SECURITY;
 	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (tc, tc, 'S108c C', 's-' || replace(tc::text, '-', ''));
-	INSERT INTO branches (id, tenant_id, name) VALUES (gen_random_uuid(), tc, 'C1');
-	IF current_setting('app.tenant_id', true) IS DISTINCT FROM ''
-			OR current_setting('app.rbac_bump_restored', true) IS DISTINCT FROM 'true' THEN
-		RAISE EXCEPTION 'no-context caller: app.tenant_id %, marker %', quote_nullable(current_setting('app.tenant_id', true)),
-			quote_nullable(current_setting('app.rbac_bump_restored', true));
+	state := NULL;
+	BEGIN
+		INSERT INTO branches (id, tenant_id, name) VALUES (gen_random_uuid(), tc, 'C1');
+	EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+	END;
+	IF state IS DISTINCT FROM '42501' THEN
+		RAISE EXCEPTION 'no-context RBAC change: expected 42501, got %', coalesce(state, 'success');
+	END IF;
+	IF current_setting('app.tenant_id', true) IS NOT NULL THEN
+		RAISE EXCEPTION 'no-context RBAC change: app.tenant_id became %', current_setting('app.tenant_id', true);
 	END IF;
 	ALTER TABLE tenants FORCE ROW LEVEL SECURITY;
 	ALTER TABLE branches FORCE ROW LEVEL SECURITY;
-	PERFORM set_config('app.tenant_id', tc::text, true);
-	SELECT revision INTO n FROM rbac_revisions;
-	IF n IS NULL OR n <= 0 THEN RAISE EXCEPTION 'no-context caller: tenant C revision %', n; END IF;
 
 	-- 2b. A table outside public with the bump attached is refused (55000), never read as public's.
 	CREATE SCHEMA s108c_probe;
@@ -263,27 +273,29 @@ BEGIN
 	IF n <= last THEN RAISE EXCEPTION 'tenant A: % after %', n, last; END IF;
 	last := n;
 
-	-- One statement over both tenants: archive br1 (A), archive br_b (B), then both back. Only a
-	-- role that bypasses RLS on branches can issue it; the owner does once FORCE is lifted (rolled
-	-- back). First with an empty caller context (restored as ''), then with tenant A's (restored).
+	-- One statement over both tenants (archive br1 of A and br_b of B). Only a role that bypasses
+	-- RLS on branches can issue it; the owner does once FORCE is lifted (rolled back). Refused
+	-- 42501 with an empty context and with tenant A's: the bump never advances another tenant.
 	ALTER TABLE branches NO FORCE ROW LEVEL SECURITY;
-	PERFORM set_config('app.tenant_id', '', true);
-	UPDATE branches SET status = 'archived', archived_at = now() WHERE id IN (br1, br_b);
-	IF current_setting('app.tenant_id') IS DISTINCT FROM '' THEN
-		RAISE EXCEPTION 'multi-tenant bump: caller without context got %', current_setting('app.tenant_id');
-	END IF;
-	PERFORM set_config('app.tenant_id', a::text, true);
-	UPDATE branches SET status = 'active', archived_at = NULL WHERE id IN (br1, br_b);
-	IF current_setting('app.tenant_id') IS DISTINCT FROM a::text THEN
-		RAISE EXCEPTION 'multi-tenant bump: caller A got %', current_setting('app.tenant_id');
-	END IF;
+	FOREACH got IN ARRAY ARRAY['', a::text] LOOP
+		PERFORM set_config('app.tenant_id', got, true);
+		state := NULL;
+		BEGIN
+			UPDATE branches SET status = 'archived', archived_at = now() WHERE id IN (br1, br_b);
+		EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+		END;
+		IF state IS DISTINCT FROM '42501' THEN
+			RAISE EXCEPTION 'multi-tenant statement under context %: expected 42501, got %', quote_literal(got),
+				coalesce(state, 'success');
+		END IF;
+	END LOOP;
 	ALTER TABLE branches FORCE ROW LEVEL SECURITY;
+	PERFORM set_config('app.tenant_id', a::text, true);
 	SELECT revision INTO n FROM rbac_revisions;
-	IF n <= last THEN RAISE EXCEPTION 'multi-tenant statement: A % after %', n, last; END IF;
-	last := n;
+	IF n <> last THEN RAISE EXCEPTION 'refused multi-tenant statement moved A: % after %', n, last; END IF;
 	PERFORM set_config('app.tenant_id', b::text, true);
 	SELECT revision INTO n FROM rbac_revisions;
-	IF n <= last_b THEN RAISE EXCEPTION 'multi-tenant statement: B % after %', n, last_b; END IF;
+	IF n <> last_b THEN RAISE EXCEPTION 'refused multi-tenant statement moved B: % after %', n, last_b; END IF;
 	PERFORM set_config('app.tenant_id', a::text, true);
 
 	-- 5. Escape hatch: DISABLE TRIGGER, DML, ENABLE TRIGGER (no pending event, no 55006).
@@ -296,17 +308,18 @@ BEGIN
 	SELECT revision INTO n FROM rbac_revisions;
 	IF n <= last THEN RAISE EXCEPTION 'escape hatch: % after %', n, last; END IF;
 
-	-- 6. Forward only; DELETE and TRUNCATE refused for the owner too.
-	FOREACH got IN ARRAY ARRAY['revision - 1', 'revision'] LOOP
-		state := NULL;
-		BEGIN
-			EXECUTE format('UPDATE rbac_revisions SET revision = %s WHERE tenant_id = $1', got) USING a;
-		EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
-		END;
-		IF state IS DISTINCT FROM '23514' THEN
-			RAISE EXCEPTION 'rbac_revisions: SET revision = % expected 23514, got %', got, coalesce(state, 'success');
+	-- 6. A writer never chooses the value: whatever it sets (lower, equal, 1, max bigint), the
+	-- revision_forward trigger assigns a fresh nextval, larger than before. The owner included.
+	SELECT revision INTO last FROM rbac_revisions;
+	FOREACH got IN ARRAY ARRAY['revision - 1', 'revision', '1', '9223372036854775807'] LOOP
+		EXECUTE format('UPDATE rbac_revisions SET revision = %s WHERE tenant_id = $1', got) USING a;
+		SELECT revision INTO n FROM rbac_revisions;
+		IF n <= last OR n = 9223372036854775807 OR n = 1 THEN
+			RAISE EXCEPTION 'rbac_revisions: SET revision = % left %, after %', got, n, last;
 		END IF;
+		last := n;
 	END LOOP;
+	-- DELETE and TRUNCATE refused for the owner too.
 	FOREACH got IN ARRAY ARRAY['DELETE FROM rbac_revisions WHERE tenant_id = $1', 'TRUNCATE rbac_revisions'] LOOP
 		state := NULL;
 		BEGIN
@@ -336,7 +349,7 @@ BEGIN
 		END IF;
 	END LOOP;
 
-	RAISE NOTICE 'rbac-revision: FORCE RLS + tenant policy only, tenant FK, spa_app SELECT only, owner-only sequence, definer statement-level bump on grants / assignments / user status / branches (none on roles), public only, tenant_id order; no-context caller restored as '''' with its marker; no row before the first change; each changing statement advances to a new value, renames, version bumps, login stamps and updated_at do not; savepoint rollback, value never reused; two tenants in one transaction and in one statement, caller context restored; escape hatch; forward only; DELETE and TRUNCATE refused; no context fails closed';
+	RAISE NOTICE 'rbac-revision: FORCE RLS + tenant policy only, tenant FK, spa_app SELECT + INSERT(tenant_id) + UPDATE(updated_at) + sequence USAGE, invoker statement-level bump on grants / assignments / user status / branches (none on roles), caller tenant only, public only; no-context and multi-tenant changes refused; no row before the first change; each changing statement advances to a new value, renames, version bumps, login stamps and updated_at do not; savepoint rollback, value never reused; per-tenant loop; escape hatch; value assigned by trigger, never chosen; DELETE and TRUNCATE refused; no context fails closed';
 END
 $suite$;
 
