@@ -4,10 +4,12 @@
 // The modes form a closed union:
 //   public         @Public(): no token; written on purpose (probes, login, refresh, dev push check)
 //   authenticated  @Authenticated() or nothing: a tenant access token for the Host's tenant
-//   platform       @Platform(): the Super Admin API (/platform/*, PLATFORM_HOST only). The tenant
-//                  guard never authenticates it and leaves it to the platform guard of S1-15;
-//                  until that exists no production route may carry it (the route-coverage test's
-//                  allowlist has none).
+//   platform       @Platform() (modules/platform/auth/platform.decorator.ts): the Super Admin
+//                  API (/platform/*, PLATFORM_HOST only), authenticated by a platform access token
+//                  through the platform guard (S1-15l), never by a tenant token.
+//   platform-entry @PlatformAuthEntry(): a Super Admin authentication entry (login, refresh) on
+//                  the platform surface: no access token, the handler protects itself. @Public()
+//                  is never served on the platform surface.
 // One metadata key holds one value per target, so a route has exactly one mode; a route's own
 // decorator overrides its controller's (Reflector.getAllAndOverride), and a subclass inherits its
 // parent controller's. Any other value throws: it is never treated as public. S1-08 adds
@@ -20,24 +22,28 @@ import { ApiExtension } from '@nestjs/swagger';
 
 export const ROUTE_ACCESS = 'spamkt:route-access';
 
-export const ROUTE_ACCESS_MODES = ['public', 'authenticated', 'platform'] as const;
+export const ROUTE_ACCESS_MODES = [
+  'public',
+  'authenticated',
+  'platform',
+  'platform-entry',
+] as const;
 export type RouteAccess = (typeof ROUTE_ACCESS_MODES)[number];
 
 /** OpenAPI extension carrying the mode of an explicitly marked operation; absent = authenticated
  * (document.ts then adds the bearer requirement and the 401). */
 export const ROUTE_ACCESS_EXTENSION = 'x-route-access';
 
-const mark = (mode: RouteAccess): MethodDecorator & ClassDecorator =>
+/** Sets the one access mode of a route or controller (and its OpenAPI extension). */
+export const markRouteAccess = (mode: RouteAccess): MethodDecorator & ClassDecorator =>
   applyDecorators(SetMetadata(ROUTE_ACCESS, mode), ApiExtension(ROUTE_ACCESS_EXTENSION, mode));
 
 /** No access token needed: the route serves anonymous callers (it must protect itself). */
-export const Public = (): MethodDecorator & ClassDecorator => mark('public');
+export const Public = (): MethodDecorator & ClassDecorator => markRouteAccess('public');
 
 /** A valid tenant access token is needed and nothing more (the default, written for clarity). */
-export const Authenticated = (): MethodDecorator & ClassDecorator => mark('authenticated');
-
-/** A Super Admin route: authenticated by the platform guard (S1-15), never by a tenant token. */
-export const Platform = (): MethodDecorator & ClassDecorator => mark('platform');
+export const Authenticated = (): MethodDecorator & ClassDecorator =>
+  markRouteAccess('authenticated');
 
 /** The effective mode of a route: its own metadata, else its controller's (inherited too), else
  * 'authenticated'. Throws TypeError on a value that is not a mode. */
