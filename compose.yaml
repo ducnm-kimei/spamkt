@@ -117,7 +117,7 @@ services:
   api:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
-    environment:
+    environment: &api-env
       <<: [*db-app-env, *db-platform-env, *redis-env, *crypto-env]
       # Dev defaults and dev-only behaviour; unset means production rules (the runtime image).
       NODE_ENV: development
@@ -135,7 +135,13 @@ services:
       AUTH_LOCKOUT_THRESHOLD: ${AUTH_LOCKOUT_THRESHOLD:-}
       AUTH_LOCKOUT_BASE_SECONDS: ${AUTH_LOCKOUT_BASE_SECONDS:-}
       AUTH_LOCKOUT_MAX_SECONDS: ${AUTH_LOCKOUT_MAX_SECONDS:-}
-    volumes:
+      # Super Admin auth (S1-15f), api and `make platform-admin` (S1-15h). Unset in dev: a random
+      # signing secret per process and the public dev TOTP key (production: platform-auth.ts).
+      PLATFORM_JWT_SECRET_FILE: ${PLATFORM_JWT_SECRET_FILE:-}
+      PLATFORM_TOTP_KEY_FILE: ${PLATFORM_TOTP_KEY_FILE:-}
+      PLATFORM_TOTP_KEY_VERSION: ${PLATFORM_TOTP_KEY_VERSION:-}
+      PLATFORM_TOTP_KEYRING_FILE: ${PLATFORM_TOTP_KEYRING_FILE:-}
+    volumes: &api-volumes
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages
       - ./tsconfig.base.json:/app/tsconfig.base.json:ro
@@ -252,6 +258,17 @@ services:
   # and keys on the DEV database `spamkt` (its environment replaces tools', so never the test
   # database), with spa_app's and spa_platform's credentials (the tenant row, S1-03f) and the api's
   # crypto settings only. Step 2 (tenant_domains) runs in `migrate`, still the only service with
+  # `make platform-admin` (S1-15h): it prints the TOTP enrolment URI, so logging driver `none`.
+  platform-admin:
+    build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
+    profiles: [cli]
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment: *api-env
+    volumes: *api-volumes
+    logging: { driver: none }
+    entrypoint: [npm, run, -s, 'platform:admin', --]
+
   # spa_migrator's password. SEED_ALLOW is deliberately not set here: the Makefile passes it from the
   # invocation, so a bare `compose run seed` is refused.
   seed:
