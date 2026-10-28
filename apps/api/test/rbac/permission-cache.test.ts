@@ -32,6 +32,7 @@ import {
 } from '../../src/modules/rbac/permission-cache.js';
 import {
   loadEffectivePermissions,
+  PERMISSION_LOADER_VERSION,
   type RbacVersion,
 } from '../../src/modules/rbac/permissions.repository.js';
 import { PermissionsService } from '../../src/modules/rbac/permissions.service.js';
@@ -110,16 +111,24 @@ const grantCustomerView = (t: Fixture) =>
     }),
   );
 
-/** A client to a port nothing listens on: every command fails. */
-async function deadRedis(): Promise<Redis> {
-  const server = createServer();
+/** A Redis that is down: a server we keep listening (no other process can take its port) that
+ * drops every connection at once, so the client never becomes ready. close() stops both. */
+async function deadRedis(): Promise<{ client: Redis; close: () => Promise<void> }> {
+  const server = createServer((socket) => socket.destroy());
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as { port: number };
-  await new Promise<void>((resolve) => server.close(() => resolve()));
   const client = new Redis({ host: '127.0.0.1', port, ...PERMISSION_CACHE_REDIS_OPTIONS });
   client.on('error', () => undefined);
-  return client;
+  const close = async () => {
+    client.disconnect();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  };
+  return { client, close };
 }
+
+/** The error ioredis raises for a command it refuses at once (not connected, no offline queue);
+ * a command that waited would fail with "Command timed out" instead. */
+const NOT_QUEUED = /enableOfflineQueue options is false/;
 
 /** A server that answers +OK to every command (the client's connection handshake) until muted,
  * then never answers again: a connected Redis that stops responding. */
@@ -144,7 +153,9 @@ describe('PermissionCache', () => {
     const tenant = uuidv7();
     const user = uuidv7();
     const entry = { revision: 1, epoch: EPOCH, effective: PLANTED };
-    expect(permissionCacheKey(tenant.toUpperCase(), user)).toBe(`perm:${tenant}:${user}`);
+    expect(permissionCacheKey(tenant.toUpperCase(), user)).toBe(
+      `perm:${tenant}:${user}:${PERMISSION_CODE_VERSION}`,
+    );
     expect(permissionCacheKey('demo', user)).toBeUndefined();
     expect(permissionCacheKey(tenant, `${user}*`)).toBeUndefined();
     expect(await cache.write(tenant, 'x', entry)).toBe(false);
@@ -156,12 +167,13 @@ describe('PermissionCache', () => {
     const [tenant, user] = [uuidv7(), uuidv7()];
     const entry = { revision: 7, epoch: EPOCH, effective: PLANTED };
     expect(await cache.write(tenant, user, entry)).toBe(true);
-    expect(JSON.parse((await redis.get(`perm:${tenant}:${user}`))!)).toEqual({
+    const key = permissionCacheKey(tenant, user)!;
+    expect(JSON.parse((await redis.get(key))!)).toEqual({
       v: 2,
       code: PERMISSION_CODE_VERSION,
       ...entry,
     });
-    const ttl = await redis.ttl(`perm:${tenant}:${user}`);
+    const ttl = await redis.ttl(key);
     expect(ttl).toBeGreaterThan(0);
     expect(ttl).toBeLessThanOrEqual(PERMISSION_CACHE_TTL_SECONDS);
     expect(await cache.read(tenant, user)).toEqual(entry);
@@ -177,18 +189,63 @@ describe('PermissionCache', () => {
     expect(await cache.write(tenant, user, { ...entry, epoch: '' })).toBe(false);
   });
 
-  it('binds entries to the code that computed them (catalogue and rules version)', async () => {
-    expect(PERMISSION_CODE_VERSION).toBe(permissionCodeVersion(1, PERMISSION_CATALOGUE));
-    expect(permissionCodeVersion(2, PERMISSION_CATALOGUE)).not.toBe(PERMISSION_CODE_VERSION);
+  it('keys entries by the code that computed them (catalogue, rules and loader)', async () => {
+    expect(PERMISSION_LOADER_VERSION).toBe(1);
+    expect(PERMISSION_CODE_VERSION).toBe(permissionCodeVersion(1, 1, PERMISSION_CATALOGUE));
+    expect(permissionCodeVersion(2, 1, PERMISSION_CATALOGUE)).not.toBe(PERMISSION_CODE_VERSION);
+    expect(permissionCodeVersion(1, 2, PERMISSION_CATALOGUE)).not.toBe(PERMISSION_CODE_VERSION);
     const changed = { ...PERMISSION_CATALOGUE, 'chat.view': { module: 'chat', scopes: ['all'] } };
-    expect(permissionCodeVersion(1, changed)).not.toBe(PERMISSION_CODE_VERSION);
-    // An entry written by another build (old or new side of a rolling deploy) is a miss.
+    expect(permissionCodeVersion(1, 1, changed)).not.toBe(PERMISSION_CODE_VERSION);
+    // Two builds of a rolling deploy keep separate entries: neither reads nor overwrites the other.
     const [tenant, user] = [uuidv7(), uuidv7()];
     const otherBuild = new PermissionCache(redis, { codeVersion: 'previous-build' });
-    const entry = { revision: 3, epoch: EPOCH, effective: PLANTED };
-    expect(await otherBuild.write(tenant, user, entry)).toBe(true);
-    expect(await otherBuild.read(tenant, user)).toEqual(entry);
+    const theirs = { revision: 3, epoch: EPOCH, effective: PLANTED };
+    const ours = { revision: 3, epoch: EPOCH, effective: { isOwner: false, permissions: {} } };
+    expect(await otherBuild.write(tenant, user, theirs)).toBe(true);
     expect(await cache.read(tenant, user)).toBeUndefined();
+    expect(await cache.write(tenant, user, ours)).toBe(true);
+    expect(await otherBuild.read(tenant, user)).toEqual(theirs);
+    expect(await cache.read(tenant, user)).toEqual(ours);
+    // invalidate() deletes this build's entry; the other build's one expires within its TTL.
+    expect(await cache.invalidate(tenant, [user])).toBe(true);
+    expect(await cache.read(tenant, user)).toBeUndefined();
+    expect(await otherBuild.read(tenant, user)).toEqual(theirs);
+    expect(
+      await redis.ttl(permissionCacheKey(tenant, user, 'previous-build')!),
+    ).toBeLessThanOrEqual(PERMISSION_CACHE_TTL_SECONDS);
+  });
+
+  it('fits a chain-wide manager of a 500-branch tenant; logs oversize skips, rate-limited', async () => {
+    const branches500 = Array.from({ length: 500 }, () => uuidv7()).sort();
+    const wide = { all: false, branchIds: branches500, assigned: true, own: false };
+    const big = {
+      isOwner: false,
+      permissions: Object.fromEntries(Object.keys(PERMISSION_CATALOGUE).map((p) => [p, wide])),
+    } as EffectivePermissions;
+    const warn = vi.fn();
+    const logged = new PermissionCache(redis, { logger: { warn } });
+    const [tenant, user] = [uuidv7(), uuidv7()];
+    expect(await logged.write(tenant, user, { revision: 1, epoch: EPOCH, effective: big })).toBe(
+      true,
+    );
+    expect(await logged.read(tenant, user)).toEqual({ revision: 1, epoch: EPOCH, effective: big });
+    expect(warn).not.toHaveBeenCalled();
+    const branches2000 = Array.from({ length: 2_000 }, () => uuidv7()).sort();
+    const huge = {
+      isOwner: false,
+      permissions: Object.fromEntries(
+        Object.keys(PERMISSION_CATALOGUE).map((p) => [p, { ...wide, branchIds: branches2000 }]),
+      ),
+    } as EffectivePermissions;
+    const tooBig = { revision: 2, epoch: EPOCH, effective: huge };
+    expect(await logged.write(tenant, user, tooBig)).toBe(false);
+    expect(await logged.write(tenant, user, tooBig)).toBe(false);
+    expect(warn).toHaveBeenCalledOnce(); // the second skip waits for the next interval
+    expect(warn).toHaveBeenCalledWith('permission cache degraded', {
+      code: 'PERMISSION_CACHE_ENTRY_TOO_LARGE',
+      count: 1,
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(tenant);
   });
 
   const entry = (fields: Record<string, unknown>) =>
@@ -219,13 +276,13 @@ describe('PermissionCache', () => {
     ['an oversized value', 'x'.repeat(PERMISSION_CACHE_MAX_BYTES + 1)],
   ])('reads %s as a miss', async (_, value) => {
     const [tenant, user] = [uuidv7(), uuidv7()];
-    await redis.set(`perm:${tenant}:${user}`, value, 'EX', 60);
+    await redis.set(permissionCacheKey(tenant, user)!, value, 'EX', 60);
     expect(await cache.read(tenant, user)).toBeUndefined();
   });
 
   it('accepts the control entry of the miss table', async () => {
     const [tenant, user] = [uuidv7(), uuidv7()];
-    await redis.set(`perm:${tenant}:${user}`, entry({ effective: PLANTED }), 'EX', 60);
+    await redis.set(permissionCacheKey(tenant, user)!, entry({ effective: PLANTED }), 'EX', 60);
     expect(await cache.read(tenant, user)).toEqual({
       revision: 1,
       epoch: EPOCH,
@@ -256,20 +313,19 @@ describe('PermissionCache', () => {
   it('turns an unreachable Redis into immediate misses and false, never an exception', async () => {
     const dead = await deadRedis();
     try {
-      const down = new PermissionCache(dead);
+      const down = new PermissionCache(dead.client);
       const [tenant, user] = [uuidv7(), uuidv7()];
-      await down.read(tenant, user); // the lazy client's first command starts the connection
-      const started = Date.now();
       for (let i = 0; i < 5; i++) {
         expect(await down.read(tenant, user)).toBeUndefined();
         const entry = { revision: 1, epoch: EPOCH, effective: PLANTED };
         expect(await down.write(tenant, user, entry)).toBe(false);
         expect(await down.invalidate(tenant, [user])).toBe(false);
       }
-      // No offline queue: 15 commands fail at once, not after a timeout each.
-      expect(Date.now() - started).toBeLessThan(PERMISSION_CACHE_REDIS_OPTIONS.commandTimeout);
+      // Each command is refused at once (no offline queue), never left to time out.
+      await expect(dead.client.get('perm:probe')).rejects.toThrow(NOT_QUEUED);
+      await expect(dead.client.set('perm:probe', '1')).rejects.toThrow(NOT_QUEUED);
     } finally {
-      dead.disconnect();
+      await dead.close();
     }
   });
 
@@ -389,14 +445,15 @@ describe('PermissionsService', () => {
     // With the real fail-fast client to a dead port the call costs no command timeout either.
     const dead = await deadRedis();
     try {
-      const outage = new PermissionsService(new PermissionCache(dead));
-      await outage.effectivePermissions(t.tenantId, t.lan); // starts the lazy connection
-      const started = Date.now();
-      const fromDb = await outage.effectivePermissions(t.tenantId, t.lan);
-      expect(scopeOf(fromDb!, 'chat.view')).toBeDefined();
-      expect(Date.now() - started).toBeLessThan(1_000);
+      const outage = new PermissionsService(new PermissionCache(dead.client));
+      for (let i = 0; i < 3; i++) {
+        const fromDb = await outage.effectivePermissions(t.tenantId, t.lan);
+        expect(scopeOf(fromDb!, 'chat.view')).toBeDefined();
+      }
+      // The cache's commands are refused at once, so no call waited on a command timeout.
+      await expect(dead.client.get('perm:probe')).rejects.toThrow(NOT_QUEUED);
     } finally {
-      dead.disconnect();
+      await dead.close();
     }
   });
 
@@ -507,13 +564,13 @@ describe('PermissionsService', () => {
     await entryAt(t, oldVersion); // entry at the old revision
     const dead = await deadRedis();
     try {
-      const duringOutage = new PermissionsService(new PermissionCache(dead));
+      const duringOutage = new PermissionsService(new PermissionCache(dead.client));
       await grantCustomerView(t);
-      expect(await new PermissionCache(dead).invalidate(t.tenantId, [t.lan])).toBe(false);
+      expect(await new PermissionCache(dead.client).invalidate(t.tenantId, [t.lan])).toBe(false);
       const fromDb = await duringOutage.effectivePermissions(t.tenantId, t.lan);
       expect(scopeOf(fromDb!, 'customer.view')?.assigned).toBe(true);
     } finally {
-      dead.disconnect();
+      await dead.close();
     }
     // Redis is back with the stale entry still in it.
     expect(await parsedEntry(t)).toMatchObject(oldVersion);

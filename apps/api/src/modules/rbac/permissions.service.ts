@@ -31,7 +31,11 @@
 import type { EffectivePermissions } from '@spamkt/shared';
 import { assertOutsideTx, type Tx, withTenant } from '../../platform/db/index.js';
 import type { PermissionCache } from './permission-cache.js';
-import { loadEffectivePermissions, UNCHANGED } from './permissions.repository.js';
+import {
+  type LoadedPermissions,
+  loadEffectivePermissions,
+  UNCHANGED,
+} from './permissions.repository.js';
 
 /** withTenant, or a stand-in with the same contract (tests). */
 export type TenantTransaction = <T>(tenantId: string, fn: (tx: Tx) => Promise<T>) => Promise<T>;
@@ -52,15 +56,32 @@ export class PermissionsService {
   ): Promise<EffectivePermissions | undefined> {
     assertOutsideTx();
     const reading = this.cache.read(tenantId, userId); // overlaps acquire + BEGIN; never rejects
-    const result = await this.db(tenantId, async (tx) => {
+    const result = await this.db(tenantId, async (tx): Promise<Outcome> => {
       const cached = await reading;
+      if (cached === undefined) {
+        const loaded = await loadEffectivePermissions(tx, userId);
+        return loaded === undefined ? { kind: 'unknown' } : { kind: 'loaded', loaded };
+      }
       const loaded = await loadEffectivePermissions(tx, userId, cached);
-      return loaded === UNCHANGED ? cached!.effective : loaded && { loaded };
+      if (loaded === UNCHANGED) return { kind: 'cached', effective: cached.effective };
+      return loaded === undefined ? { kind: 'unknown' } : { kind: 'loaded', loaded };
     });
-    if (result === undefined || !('loaded' in result)) return result;
-    // After COMMIT of the read-only transaction; not awaited: a failed write only costs the next
-    // call a load, and write() reports failures instead of throwing.
-    void this.cache.write(tenantId, userId, result.loaded);
-    return result.loaded.effective;
+    switch (result.kind) {
+      case 'unknown':
+        return undefined;
+      case 'cached':
+        return result.effective;
+      case 'loaded':
+        // After COMMIT of the read-only transaction; not awaited: a failed write only costs the
+        // next call a load, and write() reports failures instead of throwing.
+        void this.cache.write(tenantId, userId, result.loaded);
+        return result.loaded.effective;
+    }
   }
 }
+
+/** What one call's transaction found. */
+type Outcome =
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'cached'; readonly effective: EffectivePermissions }
+  | { readonly kind: 'loaded'; readonly loaded: LoadedPermissions };

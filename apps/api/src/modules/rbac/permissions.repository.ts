@@ -59,6 +59,14 @@ export interface PermissionInputs extends EffectivePermissionsInput, RbacVersion
 /** loadEffectivePermissions with `unless`: the tenant is still at exactly that version. */
 export const UNCHANGED: unique symbol = Symbol('rbac.unchanged');
 
+/**
+ * Version of this loader (the statement of readInputs and how its row is parsed into inputs).
+ * BUMP IT with any change that can alter what a user's permissions compute to (which rows are
+ * read, joins, filters, item validation): the permission cache keys its entries by it
+ * (PERMISSION_CODE_VERSION), so a deploy never serves results of the old loader.
+ */
+export const PERMISSION_LOADER_VERSION = 1;
+
 // The database incarnation (S1-08f, #248). Revisions never repeat within one timeline of one
 // database, but a restore (PITR, a base backup, a failover that loses commits, a dump into a new
 // database) rewinds rbac_revision_seq, and new revisions could then equal those of cache entries
