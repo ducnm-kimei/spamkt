@@ -14,6 +14,7 @@
     "start": "node dist/main.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
+    "platform:admin": "node --conditions=@spamkt/source --import @swc-node/register/esm-register src/modules/platform/auth/admin.cli.ts",
     "outbox:replay": "node --conditions=@spamkt/source --import @swc-node/register/esm-register src/platform/outbox/replay.ts"
   },
   "dependencies": {
