@@ -72,6 +72,11 @@ export class PlatformTokenService {
     this.#auth = { jwtSecret, accessTokenTtlSeconds };
   }
 
+  /** The lifetime sign() gives every token: the only source of a response's expiresIn. */
+  get accessTokenTtlSeconds(): number {
+    return this.#auth.accessTokenTtlSeconds;
+  }
+
   sign(subject: PlatformAccessTokenSubject, nowMs?: number): Promise<string> {
     return signPlatformAccessToken(this.#auth, subject, nowMs);
   }

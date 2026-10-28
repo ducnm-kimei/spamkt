@@ -4,6 +4,7 @@
 // refusal; counters committed before the standalone failure audit; replays refused, also
 // concurrently; the platform IP limit in its own namespace. Admins written here stay behind
 // (spa_platform cannot delete them) with fresh emails; audits are found by admin or request id.
+import { randomInt } from 'node:crypto';
 import { normalizeEmail } from '@spamkt/shared';
 import { eq, inArray } from 'drizzle-orm';
 import { Redis } from 'ioredis';
@@ -78,9 +79,12 @@ const service = (ipLimit = auth.ipLimit) =>
     slots,
     onConfigError,
   });
-let ipSeq = 1;
+// A fresh random IPv6 /64 per attempt context: limiter windows left in Redis by earlier runs (or
+// other files) never meet this run's attempts.
+const hextet = () => randomInt(1, 0x10000).toString(16); // canonical, as Postgres prints inet
+const freshIp = () => `2001:db8:${hextet()}:${hextet()}::1`;
 const ctx = () => ({
-  ip: `203.0.113.${ipSeq++ % 250}`,
+  ip: freshIp(),
   requestId: uuidv7(),
   deviceLabel: 'Mac · Firefox',
 });
@@ -160,6 +164,8 @@ describe('PlatformLoginService.login', () => {
     expect(verifySpy).toHaveBeenCalledTimes(1);
     expect(await tokens.verify(out.accessToken)).toMatchObject({ sub: a.id, sid: out.sessionId });
     expect(out.expiresIn).toBe(900);
+    const claims = await tokens.verify(out.accessToken);
+    expect(claims.exp - claims.iat).toBe(out.expiresIn); // one source: the signer's lifetime
     expect(out.refreshToken).toMatch(/^[\w-]{43}$/);
     const [session] = await sessionsOf(a.id);
     expect(session).toMatchObject({

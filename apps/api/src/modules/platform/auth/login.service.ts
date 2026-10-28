@@ -94,9 +94,10 @@ export interface PlatformLoginDeps {
   readonly limiter: LoginLimiter;
   readonly audit: PlatformAuditWriter;
   readonly tokens: PlatformTokenService;
+  /** Refresh lifetimes; the access-token lifetime is the signer's (tokens.accessTokenTtlSeconds). */
   readonly sessions: Pick<
     ApiPlatformAuthConfig,
-    'accessTokenTtlSeconds' | 'refreshIdleTtlSeconds' | 'refreshAbsoluteTtlSeconds'
+    'refreshIdleTtlSeconds' | 'refreshAbsoluteTtlSeconds'
   >;
   /** The AUTH_LOCKOUT_* thresholds of the tenant login. */
   readonly lockout: ApiAuthConfig['lockout'];
@@ -247,7 +248,7 @@ export class PlatformLoginService {
     return {
       kind: 'success',
       accessToken,
-      expiresIn: sessions.accessTokenTtlSeconds,
+      expiresIn: tokens.accessTokenTtlSeconds,
       refreshToken: refresh.token,
       refreshExpiresAt: session.idleExpiresAt,
       sessionId: session.sessionId,
