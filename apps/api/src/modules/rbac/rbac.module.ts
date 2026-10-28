@@ -3,6 +3,7 @@
 // client (createPermissionCacheRedis: fail fast, no offline queue, errors dropped), so building the
 // app opens nothing; it is disconnected with the application. The cache warns through the API
 // logger (oversize entries); PermissionChanges logs failed post-commit deletions the same way.
+// MeController (S1-08i): GET /api/me.
 import { Inject, Module, type OnApplicationShutdown } from '@nestjs/common';
 import type { AppLogger } from '@spamkt/logger';
 import type { Redis } from 'ioredis';
@@ -10,6 +11,7 @@ import { API_CONFIG, type ApiConfig } from '../../platform/config/config.module.
 import { LOGGER } from '../../platform/logger/http-logging.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { AuditWriter } from '../audit/audit-writer.js';
+import { MeController } from './me.controller.js';
 import { createPermissionCacheRedis, PermissionCache } from './permission-cache.js';
 import { PermissionChanges } from './permission-change.js';
 import { PermissionsService } from './permissions.service.js';
@@ -18,6 +20,7 @@ export const PERMISSION_CACHE_REDIS = Symbol('PERMISSION_CACHE_REDIS');
 
 @Module({
   imports: [AuditModule],
+  controllers: [MeController],
   providers: [
     {
       provide: PERMISSION_CACHE_REDIS,

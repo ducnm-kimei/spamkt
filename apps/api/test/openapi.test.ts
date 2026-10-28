@@ -34,14 +34,17 @@ import {
   devPushTestResponseSchema,
   errorCodeForStatus,
   loginRequestSchema,
+  meResponseSchema,
   platformAccessTokenResponseSchema,
   platformLoginRequestSchema,
   PROBLEM_CONTENT_TYPE,
   problemSchema,
+  scopeSchema,
 } from '@spamkt/shared';
 import type { z } from 'zod';
 import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
 import { AUTH_MODELS } from '../src/modules/auth/auth.controller.js';
+import { ME_MODELS } from '../src/modules/rbac/me.controller.js';
 import { PLATFORM_AUTH_MODELS } from '../src/modules/platform/auth/platform-auth.controller.js';
 import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
 import { DbAccessError } from '../src/platform/db/index.js';
@@ -146,6 +149,7 @@ describe('OpenAPI generation', () => {
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
+      '/me', // S1-08i
       '/platform/auth/login',
       '/platform/auth/logout',
       '/platform/auth/refresh',
@@ -300,6 +304,13 @@ describe('development push check (S0-11c)', () => {
       // S1-15m: the Super Admin auth bodies too.
       ['PlatformLoginRequestDto', platformLoginRequestSchema],
       ['PlatformAccessTokenResponseDto', platformAccessTokenResponseSchema],
+      // S1-08i: GET /api/me and its nested parts.
+      ['MeResponseDto', meResponseSchema],
+      ['MeUserDto', meResponseSchema.shape.user],
+      ['MeMembershipDto', meResponseSchema.shape.memberships.element],
+      ['MeRoleDto', meResponseSchema.shape.memberships.element.shape.role],
+      ['MeBranchDto', meResponseSchema.shape.branches.element],
+      ['ScopeDto', scopeSchema],
     ];
     for (const [name, schema] of pairs) {
       const dto = schemaOf(doc, name);
@@ -430,6 +441,7 @@ describe('pagination schemas', () => {
       [
         ...Object.keys(AUTH_MODELS),
         ...Object.keys(PLATFORM_AUTH_MODELS),
+        ...Object.keys(ME_MODELS),
         ...Object.keys(DEV_PUSH_MODELS),
         'PageDto',
         'ProbeStatusDto',
@@ -567,6 +579,7 @@ describe('pipeline responses, declared once (S1-02b)', () => {
     for (const [path, method] of [
       ['/test-pipeline', 'get'],
       ['/auth/logout', 'post'],
+      ['/me', 'get'],
     ] as const) {
       expect(op(path, method)?.security).toEqual([{ [BEARER_SCHEME]: [] }]);
       const unauthorized = responses(doc, path, method)[401];
@@ -653,5 +666,27 @@ describe('pipeline responses, declared once (S1-02b)', () => {
     const doc = await createOpenApiDocument();
     expect(Object.keys(responses(doc, '/healthz', 'get'))).toEqual(['200']);
     expect(Object.keys(responses(doc, '/readyz', 'get')).sort()).toEqual(['200', '503']);
+  });
+});
+
+describe('GET /api/me (S1-08i)', () => {
+  it('is an authenticated operation answering the shared MeResponse contract', async () => {
+    const doc = await createOpenApiDocument();
+    const operation = doc.paths['/me']?.get;
+    expect(Object.keys(doc.paths['/me'] ?? {})).toEqual(['get']);
+    expect(operation?.operationId).toBe('getMe');
+    expect(operation?.security).toEqual([{ [BEARER_SCHEME]: [] }]);
+    expect(operation).toHaveProperty(['x-route-access'], 'authenticated');
+    expect(operation).not.toHaveProperty('x-permission');
+    expect(operation?.parameters ?? []).toEqual([]);
+    const answers = operation?.responses ?? {};
+    expect(answers[200]).toMatchObject({
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/MeResponseDto' } } },
+    });
+    expect(Object.keys(answers).sort()).toEqual(['200', '401', '404', '503']);
+    expect(schemaOf(doc, 'MeResponseDto')?.properties?.permissions).toMatchObject({
+      type: 'object',
+      additionalProperties: { $ref: '#/components/schemas/ScopeDto' },
+    });
   });
 });

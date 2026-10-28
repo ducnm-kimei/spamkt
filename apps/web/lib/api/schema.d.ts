@@ -102,6 +102,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/me': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The signed-in user: safe profile, eligible memberships and effective permissions. */
+    get: operations['getMe'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/platform/auth/login': {
     parameters: {
       query?: never;
@@ -228,6 +245,50 @@ export interface components {
        */
       password: string;
     };
+    MeBranchDto: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
+    MeMembershipDto: {
+      /** @description null: chain-wide. */
+      branch: components['schemas']['MeBranchDto'] | null;
+      role: components['schemas']['MeRoleDto'];
+    };
+    MeResponseDto: {
+      /** @description Active branches the memberships cover. */
+      branches: components['schemas']['MeBranchDto'][];
+      /** @description Holds an eligible owner-role assignment. */
+      isOwner: boolean;
+      /** @description Eligible role assignments. */
+      memberships: components['schemas']['MeMembershipDto'][];
+      /** @description Effective scope per granted permission (module.action); absent = not granted. */
+      permissions: {
+        [key: string]: components['schemas']['ScopeDto'];
+      };
+      user: components['schemas']['MeUserDto'];
+    };
+    MeRoleDto: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /**
+       * @description null: a custom role.
+       * @enum {string|null}
+       */
+      systemKey: 'owner' | 'manager' | 'doctor' | 'sale' | 'technician' | null;
+    };
+    MeUserDto: {
+      email: string | null;
+      fullName: string;
+      /** Format: uuid */
+      id: string;
+      /**
+       * @description The own phone number, masked; never the full number.
+       * @example 09xx xxx 123
+       */
+      phoneMasked: string | null;
+    };
     PageDto: {
       items: unknown[];
       /** @description Cursor of the next page; null on the last page. */
@@ -273,6 +334,16 @@ export interface components {
        * @enum {string}
        */
       type: 'about:blank';
+    };
+    ScopeDto: {
+      /** @description The whole tenant; absorbs every other part. */
+      all: boolean;
+      /** @description Records assigned to the user, at any branch. */
+      assigned: boolean;
+      /** @description Branches covered (sorted). */
+      branchIds: string[];
+      /** @description Records of the user, at any branch. */
+      own: boolean;
     };
   };
   responses: never;
@@ -695,6 +766,57 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['ProbeStatusDto'];
+        };
+      };
+    };
+  };
+  getMe: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The token owner, never another user. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MeResponseDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Database unreachable (SERVICE_UNAVAILABLE). Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
     };
