@@ -199,19 +199,38 @@ describe('loadPermissionInputs', () => {
     expect(fromB.own!.activeBranchIds).toEqual([b.b1, b.b2]);
     expect(fromB.own!.assignments.map((x) => x.role.id)).toEqual([b.role, b.role]);
     expect(fromB.own!.revision).toBe(await storedRevision(b.tenantId));
-    // A tenant without an rbac_revisions row reads revision 0, never another tenant's.
+    // A tenant with only a user (since 0022 its INSERT took the lock, creating the tenant's row)
+    // reads its own revision, never another tenant's.
+    const freshRevision = await storedRevision(fresh);
+    expect(freshRevision).toBeGreaterThan(0);
+    expect(freshRevision).not.toBe(await storedRevision(b.tenantId));
     const empty = await withTenant(fresh, async (tx) => ({
       foreignUser: await loadPermissionInputs(tx, a.lan),
       own: await loadPermissionInputs(tx, newcomer),
     }));
     expect(empty.foreignUser).toBeUndefined();
     expect(empty.own).toEqual({
-      revision: 0,
+      revision: freshRevision,
       epoch: fromB.own!.epoch, // one database, one epoch
       userStatus: 'active',
       assignments: [],
       activeBranchIds: [],
     });
+  });
+
+  it("a tenant without an rbac_revisions row reads revision 0, never another tenant's", async () => {
+    // Since 0022 any RBAC statement (a users INSERT included) creates the row, so a tenant with no
+    // RBAC rows at all is the one left without it (tenants from before 0022 without a change). The
+    // revision is observable without a user: `unless` at exactly that version yields UNCHANGED.
+    const b = await rbacTenant('Spa B rev', [['chat.view', 'all']]);
+    const fromB = await withTenant(b.tenantId, (tx) => loadPermissionInputs(tx, b.lan));
+    const bare = await createTestTenant('Spa no revision');
+    const epoch = fromB!.epoch;
+    const probe = (revision: number) =>
+      withTenant(bare, (tx) => loadEffectivePermissions(tx, uuidv7(), { revision, epoch }));
+    expect(await withTenant(bare, (tx) => tx.select().from(rbacRevisions))).toEqual([]);
+    expect(await probe(0)).toBe(UNCHANGED);
+    expect(await probe(fromB!.revision)).toBeUndefined(); // not B's revision: no user, undefined
   });
 
   it('stored grants the catalogue refuses grant nothing (fail closed per grant)', async () => {

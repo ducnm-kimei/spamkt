@@ -114,16 +114,20 @@ BEGIN
 	  INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
 	 WHERE t.tgrelid IN ('public.roles'::regclass, 'public.role_permissions'::regclass) AND NOT t.tgisinternal;
 	-- tgtype: ROW (1) | BEFORE (2) | INSERT (4) | DELETE (8) | UPDATE (16) | TRUNCATE (32).
-	-- rbac_revision_* (0021, S1-08c): the statement-level RBAC revision bump (SECURITY INVOKER),
-	-- asserted in rbac-revision.test.sql; roles has none.
+	-- rbac_revision_* (0021, S1-08c): the statement-level RBAC revision bump (SECURITY INVOKER);
+	-- rbac_revision_lock / rbac_revision_truncate (0022, #244): the lock order and the TRUNCATE
+	-- refusal; all asserted in rbac-revision.test.sql. roles has the lock (INSERT too), no bump.
 	IF got IS DISTINCT FROM
 		'role_permissions:no_truncate:34:O:role_tables_refuse_truncate():false:search_path=pg_catalog:spa_migrator;'
 		'role_permissions:protect_owner:31:O:role_permissions_protect_owner():false:search_path=pg_catalog:spa_migrator;'
 		'role_permissions:rbac_revision_delete:8:O:rbac_revision_bump():false:search_path=pg_catalog:spa_migrator;'
 		'role_permissions:rbac_revision_insert:4:O:rbac_revision_bump():false:search_path=pg_catalog:spa_migrator;'
+		'role_permissions:rbac_revision_lock:30:O:rbac_revision_lock():false:search_path=pg_catalog:spa_migrator;'
+		'role_permissions:rbac_revision_truncate:34:O:refuse_truncate():false:search_path=pg_catalog:spa_migrator;'
 		'role_permissions:rbac_revision_update:16:O:rbac_revision_bump():false:search_path=pg_catalog:spa_migrator;'
 		'roles:no_truncate:34:O:role_tables_refuse_truncate():false:search_path=pg_catalog:spa_migrator;'
-		'roles:protect_owner:27:O:roles_protect_owner():false:search_path=pg_catalog:spa_migrator' THEN
+		'roles:protect_owner:27:O:roles_protect_owner():false:search_path=pg_catalog:spa_migrator;'
+		'roles:rbac_revision_lock:30:O:rbac_revision_lock():false:search_path=pg_catalog:spa_migrator' THEN
 		RAISE EXCEPTION 'roles / role_permissions: triggers are %', got;
 	END IF;
 

@@ -1,10 +1,12 @@
-// lockRbacRevision (S1-08c; migration 0021 "LOCK ORDER", owner decision 2a on #236). Two
-// multi-statement RBAC transactions of one tenant: T1 changes a grant, then removes assignment Y;
-// T2 removes the same assignment Y. Without the helper the statement bump takes the revision row
-// only after each statement locked its own rows, so T1 (holds the revision row, wants Y) and T2
-// (holds Y, wants the revision row) deadlock: one aborts with 40P01. With lockRbacRevision first,
-// T2 waits at the revision row before it locks Y, and both commit. Barriers make the overlap
-// deterministic: T1 runs its second statement only once T2 is seen waiting on T1.
+// RBAC lock order (S1-08c; migrations 0021 "LOCK ORDER" and 0022, owner decision 2a on #236,
+// #244). Two multi-statement RBAC transactions of one tenant: T1 changes a grant, then removes
+// assignment Y; T2 removes the same assignment Y. Under 0021 alone the statement bump took the
+// revision row only after each statement locked its own rows, so without lockRbacRevision T1
+// (holds the revision row, wants Y) and T2 (holds Y, wants the revision row) deadlocked (40P01).
+// Since 0022 the BEFORE ... FOR EACH STATEMENT trigger rbac_revision_lock takes the revision row
+// before the statement locks Y, so T2 waits there and both commit, with or without the helper.
+// Barriers make the overlap deterministic: T1 runs its second statement only once T2 is seen
+// waiting on T1.
 import { and, eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -100,11 +102,13 @@ async function race(withLock: boolean) {
 }
 
 describe('lockRbacRevision', () => {
-  it('control: without it, two multi-statement RBAC transactions deadlock (40P01)', async () => {
-    const { results } = await race(false);
-    const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
-    expect(failed).toHaveLength(1);
-    expect(errorSqlState(failed[0]!.reason)).toBe('40P01');
+  it('without lockRbacRevision, the statement triggers order the locks: both commit', async () => {
+    const { t, results } = await race(false);
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
+    const left = await withTenant(t.tenantId, (tx) =>
+      tx.select().from(userBranchRoles).where(eq(userBranchRoles.id, t.assignment)),
+    );
+    expect(left).toEqual([]);
   }, 20_000);
 
   it('taken first by both, the same transactions serialize and both commit', async () => {
@@ -128,12 +132,99 @@ describe('lockRbacRevision', () => {
     expect(row?.revision).toBe(created);
   });
 
-  it('needs a tenant transaction: without app.tenant_id it fails, never locks another tenant', async () => {
-    const run = onFreshConnection((q) =>
-      q(
-        `SELECT revision FROM rbac_revisions WHERE tenant_id = current_setting('app.tenant_id')::uuid FOR UPDATE`,
-      ),
-    );
-    expect(['42704', '22P02']).toContain(await sqlState(run));
+  it('needs a tenant transaction: fails closed and never locks another tenant', async () => {
+    const other = await createTestTenant('Spa lock other');
+    const before = await withTenant(other, (tx) => lockRbacRevision(tx)); // B has a row
+    const tenantId = await createTestTenant('Spa lock no context');
+    let otherLockable: unknown;
+    const run = withTenant(tenantId, async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
+      try {
+        return await lockRbacRevision(tx);
+      } catch (error) {
+        // Still inside the failed transaction (locks held until ROLLBACK): B's row is free.
+        otherLockable = await onFreshConnection(async (q) => {
+          await q('BEGIN');
+          await q(`SELECT set_config('app.tenant_id', $1, true)`, [other]);
+          const [row] = await q('SELECT revision::text FROM rbac_revisions FOR UPDATE NOWAIT');
+          await q('ROLLBACK');
+          return Number(row?.revision);
+        });
+        throw error;
+      }
+    });
+    expect(await sqlState(run)).toBe('42501');
+    expect(otherLockable).toBe(before);
+    expect(await withTenant(tenantId, (tx) => tx.select().from(rbacRevisions))).toEqual([]);
+    // app.tenant_id never defined on the session: the same function lockRbacRevision runs, 42704.
+    const never = onFreshConnection((q) => q('SELECT public.rbac_revision_lock_current()'));
+    expect(await sqlState(never)).toBe('42704');
   });
+
+  /**
+   * Unique-index hazard (0022 locks roles INSERT/UPDATE and branches UPDATE OF name): `holder`
+   * takes the revision row first (a grant change), then `racer` runs `racerSteps` (a unique key
+   * write, then an RBAC statement). Once racer is seen waiting on holder, holder writes the same
+   * key. With the lock triggers racer waits before its key write, holder commits and racer fails
+   * 23505; without them racer holds the key while waiting on the revision row and holder waits on
+   * the key: 40P01.
+   */
+  async function uniqueKeyRace(
+    name: string,
+    holderKeyWrite: (tx: Tx, t: Awaited<ReturnType<typeof rbacTenant>>) => Promise<unknown>,
+    racerSteps: (tx: Tx, t: Awaited<ReturnType<typeof rbacTenant>>) => Promise<unknown>,
+  ) {
+    const t = await rbacTenant(name);
+    let holding!: (pid: number) => void;
+    const first = new Promise<number>((resolve) => (holding = resolve));
+    let racerStarted!: (pid: number) => void;
+    const racer = new Promise<number>((resolve) => (racerStarted = resolve));
+    const holder = withTenant(t.tenantId, async (tx) => {
+      const own = await pidOf(tx);
+      await tx
+        .update(rolePermissions)
+        .set({ scope: 'all' })
+        .where(eq(rolePermissions.roleId, t.role)); // takes the revision row
+      holding(own);
+      await untilBlocked(await racer, own);
+      await holderKeyWrite(tx, t);
+    });
+    const other = withTenant(t.tenantId, async (tx) => {
+      await first;
+      racerStarted(await pidOf(tx));
+      await racerSteps(tx, t);
+    });
+    const [h, r] = await Promise.allSettled([holder, other]);
+    expect(h.status).toBe('fulfilled');
+    expect(r.status).toBe('rejected');
+    expect(errorSqlState((r as PromiseRejectedResult).reason)).toBe('23505');
+  }
+
+  it('a role insert takes the revision row first: no deadlock with a role rename (23505, not 40P01)', async () => {
+    const newRole = uuidv7();
+    await uniqueKeyRace(
+      'Spa role insert',
+      (tx, t) => tx.update(roles).set({ name: 'A' }).where(eq(roles.id, t.role)),
+      async (tx, t) => {
+        await tx.insert(roles).values({ id: newRole, tenantId: t.tenantId, name: 'A' });
+        await tx.insert(rolePermissions).values({
+          tenantId: t.tenantId,
+          roleId: newRole,
+          permissionKey: 'chat.view',
+          scope: 'own',
+        });
+      },
+    );
+  }, 20_000);
+
+  it('a branch rename takes the revision row first: no deadlock with a branch insert (23505, not 40P01)', async () => {
+    await uniqueKeyRace(
+      'Spa branch rename',
+      (tx, t) => tx.insert(branches).values({ tenantId: t.tenantId, name: 'X' }),
+      async (tx, t) => {
+        await tx.update(branches).set({ name: 'X' }).where(eq(branches.id, t.branch));
+        await tx.delete(userBranchRoles).where(eq(userBranchRoles.id, t.assignment));
+      },
+    );
+  }, 20_000);
 });

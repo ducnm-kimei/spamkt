@@ -11,9 +11,9 @@
 // 0015, xmin check), so the owner role and its grants are written here at the top level of the
 // caller's transaction (no savepoint), and a rerun never tries to add an owner grant. A tenant with
 // drifted, partial or renamed system roles fails with a stable code and is left unchanged (no
-// repair here). Same-tenant calls are serialized by a transaction-scoped advisory lock
-// (ADVISORY_LOCK_NAMESPACE.SYSTEM_ROLES), so concurrent first runs cannot both insert: the second
-// waits, then verifies. Errors carry a fixed message and at most the SQLSTATE: never SQL, ids,
+// repair here). Same-tenant calls are serialized by the tenant's RBAC revision row
+// (rbac_revision_lock_current(), taken first per the lock order of migrations 0021 / 0022, held
+// until COMMIT), so concurrent first runs cannot both insert: the second waits, then verifies. Errors carry a fixed message and at most the SQLSTATE: never SQL, ids,
 // names or the driver error.
 //
 // TODO(S1-16, #197): provision_tenant (SQL, SECURITY DEFINER) must take its grants from these same
@@ -22,13 +22,7 @@ import { SYSTEM_ROLE_KEYS, SYSTEM_ROLE_TEMPLATES, type SystemRoleKey } from '@sp
 import { eq, isNotNull, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { rolePermissions, roles, tenants } from '../../db/schema/index.js';
-import {
-  ADVISORY_LOCK_NAMESPACE,
-  DbAccessError,
-  sqlStateOf,
-  tenantIdSchema,
-  type Tx,
-} from '../../platform/db/index.js';
+import { DbAccessError, sqlStateOf, tenantIdSchema, type Tx } from '../../platform/db/index.js';
 
 const SEED_ROLES_ERRORS = {
   SYSTEM_ROLES_CONTEXT_MISMATCH: 'the tenant id does not match the tenant of the transaction',
@@ -89,13 +83,15 @@ export async function seedSystemRoles(tx: Tx, tenantId: string): Promise<SystemR
     ),
   );
   if (context[0]?.same !== true) throw new SeedSystemRolesError('SYSTEM_ROLES_CONTEXT_MISMATCH');
+  // Lock order (migrations 0021 / 0022, #244): the tenant's RBAC revision row first, in the same
+  // round trip as the existence check; it also serializes concurrent seeds of the tenant.
   const { rows: locked } = await query(() =>
-    tx.execute<{ found: boolean }>(
-      sql`SELECT EXISTS (SELECT 1 FROM ${tenants} WHERE ${tenants.id} = ${id}::uuid) AS found
-            FROM pg_advisory_xact_lock(${ADVISORY_LOCK_NAMESPACE.SYSTEM_ROLES}::int4, hashtext(${id}))`,
+    tx.execute<{ revision: string | null }>(
+      sql`SELECT CASE WHEN EXISTS (SELECT 1 FROM ${tenants} WHERE ${tenants.id} = ${id}::uuid)
+                      THEN public.rbac_revision_lock_current() END AS revision`,
     ),
   );
-  if (locked[0]?.found !== true) throw new SeedSystemRolesError('SYSTEM_ROLES_TENANT_MISSING');
+  if (locked[0]?.revision == null) throw new SeedSystemRolesError('SYSTEM_ROLES_TENANT_MISSING');
 
   const existing = await query(() =>
     tx

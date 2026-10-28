@@ -251,9 +251,9 @@ describe('user_branch_roles: the last owner (LAST_OWNER)', () => {
   // Since 0021 (S1-08c) the second removal waits at its statement, on the tenant's RBAC revision
   // row the first removal's bump holds until COMMIT (lock order in 0021's header); the deferred
   // last-owner check then fails it at its own COMMIT. A barrier forces the overlap: T1 deletes,
-  // T2 then deletes, and T1 commits only once T2 is seen inside its bump's upsert (RowExclusiveLock
-  // on rbac_revisions granted) waiting on T1's transaction id (T1 among pg_blocking_pids): the
-  // ON CONFLICT check waits on the revision row's in-progress version. T2's own DELETE touches
+  // T2 then deletes, and T1 commits only once T2 is seen waiting on the revision row (since 0022
+  // in its statement's rbac_revision_lock trigger, RowShareLock on rbac_revisions granted, before
+  // its DELETE locks any row) on T1's transaction id (T1 among pg_blocking_pids). T2's own DELETE touches
   // another row and nothing else of T1's, so that wait is the revision row. If that serialization
   // broke, T2 would not block, T1 would time out and roll back, and the test fails.
   it(
@@ -281,7 +281,7 @@ describe('user_branch_roles: the last owner (LAST_OWNER)', () => {
             `SELECT EXISTS (SELECT 1 FROM pg_locks AS l
                              WHERE l.pid = $1 AND l.granted AND l.locktype = 'relation'
                                AND l.relation = 'public.rbac_revisions'::regclass
-                               AND l.mode = 'RowExclusiveLock')
+                               AND l.mode IN ('RowShareLock', 'RowExclusiveLock'))
                     AND EXISTS (SELECT 1 FROM pg_locks AS w
                                  WHERE w.pid = $1 AND NOT w.granted AND w.locktype = 'transactionid')
                     AND $2::int = ANY (pg_blocking_pids($1)) AS blocked`,
