@@ -30,8 +30,9 @@ export const LOG = {
   /** The Super Admin login hit a configuration or best-effort failure (S1-15m): fixed `code` only
    * (PLATFORM_TOTP_KEY_UNAVAILABLE, AUTH_FORGIVE_FAILED); never a secret or an identifier. */
   platformAuthDegraded: 'platform auth degraded',
-  /** The permission cache skipped entries (S1-08f): rate-limited, fixed `code` and `count` only
-   * (PERMISSION_CACHE_ENTRY_TOO_LARGE); never a tenant, user or permission. */
+  /** The permission cache skipped entries (S1-08f) or failed to delete them after an RBAC change
+   * (S1-08g): fixed `code` and `count` only (PERMISSION_CACHE_ENTRY_TOO_LARGE, rate-limited;
+   * PERMISSION_CACHE_INVALIDATION_FAILED, one per change); never a tenant, user or permission. */
   permissionCacheDegraded: 'permission cache degraded',
   nestLog: 'nest.log', // any other Nest/app Logger text: only its context is kept
   nestBootstrap: 'nest.bootstrap',

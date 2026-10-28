@@ -1,9 +1,11 @@
 // PermissionChanges (S1-08g; permissions.md §4.4, US-TEN-17; CLAUDE.md invariants 2, 3 and 8) on
-// the Compose Postgres (spa_app, RLS) and Redis: the RBAC revision is locked before the mutation,
-// affected users are read before removals (role holders at any branch or chain-wide, a branch's
-// users plus every chain-wide user, a user target itself), the mutation and its mandatory audit
-// entries commit or roll back together, cache entries are deleted only after COMMIT, a rollback
-// deletes nothing, and a failed deletion never serves stale grants (revision-checked reads).
+// the Compose Postgres (spa_app, RLS) and Redis: the optional quota lock, then the RBAC revision,
+// are locked before the mutation; affected users are read before removals (role holders at any
+// branch or chain-wide, a branch's users plus every chain-wide user, a user target itself) and
+// again with the targets the mutation created; the mutation and its mandatory audit entries (of
+// the change's kind, about its targets) commit or roll back together; cache entries are deleted
+// only after COMMIT, in chunks; a rollback deletes nothing; a failed deletion is logged (code and
+// count only) and never serves stale grants (revision-checked reads).
 // Every test makes its own tenant and users (fresh UUID v7): no row or key of an earlier run matters.
 import { and, eq, sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
@@ -12,8 +14,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   auditLogs,
   branches,
+  plans,
   rolePermissions,
   roles,
+  subscriptions,
   userBranchRoles,
   users,
 } from '../../src/db/schema/index.js';
@@ -26,6 +30,8 @@ import {
 } from '../../src/modules/rbac/permission-cache.js';
 import {
   affectedUsers,
+  INVALIDATE_CHUNK,
+  PERMISSION_CHANGE_MAX_TARGETS,
   type PermissionChangeAudit,
   PermissionChangeError,
   PermissionChanges,
@@ -33,12 +39,20 @@ import {
 import { loadEffectivePermissions } from '../../src/modules/rbac/permissions.repository.js';
 import { PermissionsService } from '../../src/modules/rbac/permissions.service.js';
 import { loadApiConfig } from '../../src/platform/config/config.module.js';
-import { closeDatabase, sqlStateOf, type Tx, withTenant } from '../../src/platform/db/index.js';
+import {
+  closeDatabase,
+  sqlStateOf,
+  type Tx,
+  withPlatform,
+  withPlatformTenant,
+  withTenant,
+} from '../../src/platform/db/index.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
 const redis: Redis = createPermissionCacheRedis(config.redis);
 const writer = new AuditWriter();
+const changesWith = (cache = new PermissionCache(redis)) => new PermissionChanges(cache, writer);
 
 beforeAll(async () => {
   await redis.connect();
@@ -118,9 +132,10 @@ async function invalidated(t: Fixture): Promise<string[]> {
   return gone.sort();
 }
 
-const audit = (t: Fixture, objectId = t.r): PermissionChangeAudit => ({
+const actor = (t: Fixture) => ({ kind: 'user' as const, id: t.lan });
+const roleAudit = (t: Fixture, objectId = t.r): PermissionChangeAudit<'role'> => ({
   action: 'role.updated',
-  actor: { kind: 'user', id: t.lan },
+  actor: actor(t),
   objectId,
   after: { permissions: [{ permission: 'customer.view', scope: 'assigned' }] },
 });
@@ -133,12 +148,14 @@ const grantCustomerView = (tx: Tx, t: Fixture) =>
     scope: 'assigned',
   });
 
-const auditRows = (t: Fixture, objectId: string) =>
-  withTenant(t.tenantId, (tx) =>
-    tx
-      .select({ action: auditLogs.action })
-      .from(auditLogs)
-      .where(and(eq(auditLogs.objectId, objectId), eq(auditLogs.objectType, 'role'))),
+const auditActions = (t: Fixture, objectId: string) =>
+  withTenant(t.tenantId, async (tx) =>
+    (
+      await tx
+        .select({ action: auditLogs.action })
+        .from(auditLogs)
+        .where(eq(auditLogs.objectId, objectId))
+    ).map((row) => row.action),
   );
 const hasCustomerView = (t: Fixture) =>
   withTenant(t.tenantId, async (tx) => {
@@ -160,10 +177,10 @@ function gate() {
   return { open, arrived, wait: () => (reached(), opened) };
 }
 
-/** From a transaction of its own: can the tenant's RBAC revision row be locked right now? */
-const revisionLockFree = (t: Fixture) =>
+/** From a transaction of its own: can the tenant's row of `table` be locked right now? */
+const lockFree = (t: Fixture, table: 'rbac_revisions' | 'subscriptions') =>
   withTenant(t.tenantId, (tx) =>
-    tx.execute(sql`SELECT 1 FROM rbac_revisions
+    tx.execute(sql`SELECT 1 FROM ${sql.identifier(table)}
                     WHERE tenant_id = current_setting('app.tenant_id')::uuid FOR UPDATE NOWAIT`),
   ).then(
     () => true,
@@ -172,6 +189,21 @@ const revisionLockFree = (t: Fixture) =>
       throw error;
     },
   );
+
+/** Gives the fixture's tenant a trial subscription (quotas 3 / 20), as spa_platform does. */
+async function subscribe(t: Fixture) {
+  const [trial] = await withPlatform((tx) =>
+    tx.select({ id: plans.id }).from(plans).where(eq(plans.code, 'trial')),
+  );
+  await withPlatformTenant(t.tenantId, (tx) =>
+    tx.insert(subscriptions).values({
+      tenantId: t.tenantId,
+      planId: trial!.id,
+      branchQuota: 3,
+      userQuota: 20,
+    }),
+  );
+}
 
 describe('affectedUsers', () => {
   it('derives role holders, branch users plus chain-wide users, and user targets', async () => {
@@ -192,7 +224,7 @@ describe('affectedUsers', () => {
     expect(await read({ roleIds: [other.r], userIds: [other.vy] })).toEqual([]);
   });
 
-  it('rejects malformed and empty targets', async () => {
+  it('rejects malformed, oversized and empty targets', async () => {
     const t = await rbacTenant();
     const read = (targets: object) =>
       withTenant(t.tenantId, (tx) => affectedUsers(tx, targets as never));
@@ -203,6 +235,10 @@ describe('affectedUsers', () => {
     await expect(read({ roleIds: [t.r], tenantIds: [t.tenantId] })).rejects.toBeInstanceOf(
       PermissionChangeError,
     );
+    const many = Array.from({ length: PERMISSION_CHANGE_MAX_TARGETS + 1 }, () => uuidv7());
+    await expect(read({ userIds: many })).rejects.toMatchObject({
+      code: 'PERMISSION_CHANGE_TOO_MANY_TARGETS',
+    });
   });
 });
 
@@ -210,17 +246,17 @@ describe('PermissionChanges.apply', () => {
   it('commits a role change with its audit entry, then invalidates every holder', async () => {
     const t = await rbacTenant();
     await prime(t);
-    const changes = new PermissionChanges(new PermissionCache(redis), writer);
-    const result = await changes.apply(t.tenantId, {
+    const result = await changesWith().apply(t.tenantId, {
+      kind: 'role',
       targets: { roleIds: [t.r] },
       mutate: async (tx) => {
         await grantCustomerView(tx, t);
-        return { result: 'done', audit: [audit(t)] };
+        return { result: 'done', audit: [roleAudit(t)] };
       },
     });
     expect(result).toBe('done');
     expect(await invalidated(t)).toEqual([t.lan, t.mai].sort()); // chain-wide holder included
-    expect(await auditRows(t, t.r)).toEqual([{ action: 'role.updated' }]);
+    expect(await auditActions(t, t.r)).toEqual(['role.updated']);
     const service = new PermissionsService(new PermissionCache(redis));
     const lan = await service.effectivePermissions(t.tenantId, t.lan);
     expect(lan?.permissions['customer.view']).toBeDefined();
@@ -229,12 +265,12 @@ describe('PermissionChanges.apply', () => {
   it('collects holders before the mutation removes their assignments', async () => {
     const t = await rbacTenant();
     await prime(t);
-    const changes = new PermissionChanges(new PermissionCache(redis), writer);
-    await changes.apply(t.tenantId, {
+    await changesWith().apply(t.tenantId, {
+      kind: 'role',
       targets: { roleIds: [t.r] },
       mutate: async (tx) => {
         await tx.delete(userBranchRoles).where(eq(userBranchRoles.roleId, t.r));
-        return { result: undefined, audit: [audit(t)] };
+        return { result: undefined, audit: [roleAudit(t)] };
       },
     });
     // After COMMIT the role has no holder left: only the earlier read could name lan and mai.
@@ -242,74 +278,139 @@ describe('PermissionChanges.apply', () => {
     expect(await invalidated(t)).toEqual([t.lan, t.mai].sort());
   });
 
-  it('also invalidates users the mutation newly assigns to a targeted role', async () => {
+  it('assignment changes: invalidates the assigned user, audited as user_role.*', async () => {
     const t = await rbacTenant();
     await prime(t);
-    await new PermissionChanges(new PermissionCache(redis), writer).apply(t.tenantId, {
-      targets: { roleIds: [t.r] },
+    await changesWith().apply(t.tenantId, {
+      kind: 'assignment',
+      targets: { userIds: [t.vy] },
       mutate: async (tx) => {
         await tx
           .insert(userBranchRoles)
           .values({ tenantId: t.tenantId, userId: t.vy, branchId: t.b2, roleId: t.r });
-        return { result: undefined, audit: [audit(t)] };
+        return {
+          result: undefined,
+          audit: [
+            {
+              action: 'user_role.assigned',
+              actor: actor(t),
+              objectId: t.vy,
+              after: { roleId: t.r, branchId: t.b2 },
+            },
+          ],
+        };
       },
     });
-    expect(await invalidated(t)).toEqual([t.lan, t.mai, t.vy].sort());
+    expect(await invalidated(t)).toEqual([t.vy]);
+    expect(await auditActions(t, t.vy)).toEqual(['user_role.assigned']);
   });
 
   it('archiving a branch invalidates its users and every chain-wide user', async () => {
     const t = await rbacTenant();
     await prime(t);
-    await new PermissionChanges(new PermissionCache(redis), writer).apply(t.tenantId, {
+    await changesWith().apply(t.tenantId, {
+      kind: 'branch_status',
       targets: { branchIds: [t.b1] },
       mutate: async (tx) => {
         await tx
           .update(branches)
           .set({ status: 'archived', archivedAt: new Date() })
           .where(eq(branches.id, t.b1));
-        return { result: undefined, audit: [audit(t)] };
+        return {
+          result: undefined,
+          audit: [{ action: 'branch.archived', actor: actor(t), objectId: t.b1 }],
+        };
       },
     });
     expect(await invalidated(t)).toEqual([t.lan, t.mai, t.an].sort()); // hoa (b2 only) kept
+    expect(await auditActions(t, t.b1)).toEqual(['branch.archived']);
+  });
+
+  it('a branch created inside mutate, named by its returned targets, invalidates chain-wide users', async () => {
+    const t = await rbacTenant();
+    await prime(t);
+    const created = await changesWith().apply(t.tenantId, {
+      kind: 'branch_status',
+      targets: {}, // the caller has no id yet: the mutation creates it
+      mutate: async (tx) => {
+        const [row] = await tx
+          .insert(branches)
+          .values({ tenantId: t.tenantId, name: 'CS3' })
+          .returning({ id: branches.id });
+        const id = row!.id;
+        return {
+          result: id,
+          audit: [{ action: 'branch.created', actor: actor(t), objectId: id }],
+          targets: { branchIds: [id] },
+        };
+      },
+    });
+    expect(await invalidated(t)).toEqual([t.mai, t.an].sort());
+    expect(await auditActions(t, created)).toEqual(['branch.created']);
   });
 
   it('disabling a user invalidates that user only and the next read sees no grant', async () => {
     const t = await rbacTenant();
     await prime(t);
-    await new PermissionChanges(new PermissionCache(redis), writer).apply(t.tenantId, {
+    await changesWith().apply(t.tenantId, {
+      kind: 'user_status',
       targets: { userIds: [t.hoa] },
       mutate: async (tx) => {
         await tx
           .update(users)
           .set({ status: 'disabled', disabledAt: new Date() })
           .where(eq(users.id, t.hoa));
-        return { result: undefined, audit: [audit(t)] };
+        return {
+          result: undefined,
+          audit: [{ action: 'user.disabled', actor: actor(t), objectId: t.hoa }],
+        };
       },
     });
     expect(await invalidated(t)).toEqual([t.hoa]);
+    expect(await auditActions(t, t.hoa)).toEqual(['user.disabled']);
     const service = new PermissionsService(new PermissionCache(redis));
     const hoa = await service.effectivePermissions(t.tenantId, t.hoa);
     expect(hoa?.permissions['report.view']).toBeUndefined();
   });
 
-  it('deletes cache entries only after COMMIT', async () => {
+  it('deletes cache entries only after COMMIT, in chunks', async () => {
     const t = await rbacTenant();
     await prime(t);
+    // INVALIDATE_CHUNK more holders of R at b2: R has CHUNK + 2 holders, so two DEL commands.
+    const extra = Array.from({ length: INVALIDATE_CHUNK }, () => uuidv7());
+    await withTenant(t.tenantId, async (tx) => {
+      await tx
+        .insert(users)
+        .values(
+          extra.map((id) => ({ id, tenantId: t.tenantId, fullName: 'NV', email: `${id}@spa.vn` })),
+        );
+      await tx
+        .insert(userBranchRoles)
+        .values(
+          extra.map((userId) => ({ tenantId: t.tenantId, userId, branchId: t.b2, roleId: t.r })),
+        );
+    });
     const cache = new PermissionCache(redis);
-    const seen: boolean[] = [];
+    const seen: { committed: boolean; size: number }[] = [];
     const real = cache.invalidate.bind(cache);
     vi.spyOn(cache, 'invalidate').mockImplementation(async (tenantId, ids) => {
-      seen.push(await hasCustomerView(t)); // a separate transaction: committed state only
+      // A separate transaction: sees committed state only.
+      seen.push({ committed: await hasCustomerView(t), size: ids.length });
       return real(tenantId, ids);
     });
-    await new PermissionChanges(cache, writer).apply(t.tenantId, {
+    await changesWith(cache).apply(t.tenantId, {
+      kind: 'role',
       targets: { roleIds: [t.r] },
       mutate: async (tx) => {
         await grantCustomerView(tx, t);
-        return { result: undefined, audit: [audit(t)] };
+        return { result: undefined, audit: [roleAudit(t)] };
       },
     });
-    expect(seen).toEqual([true]);
+    expect(seen).toEqual([
+      { committed: true, size: INVALIDATE_CHUNK },
+      { committed: true, size: 2 },
+    ]);
+    expect(await invalidated(t)).toEqual([t.lan, t.mai].sort());
   });
 
   it('a throwing mutation rolls back and invalidates nothing', async () => {
@@ -319,7 +420,8 @@ describe('PermissionChanges.apply', () => {
     const invalidate = vi.spyOn(cache, 'invalidate');
     const failure = new Error('business rule');
     await expect(
-      new PermissionChanges(cache, writer).apply(t.tenantId, {
+      changesWith(cache).apply(t.tenantId, {
+        kind: 'role',
         targets: { roleIds: [t.r] },
         mutate: async (tx) => {
           await grantCustomerView(tx, t);
@@ -337,52 +439,96 @@ describe('PermissionChanges.apply', () => {
     await prime(t);
     const cache = new PermissionCache(redis);
     const invalidate = vi.spyOn(cache, 'invalidate');
-    const bad = { ...audit(t), actor: { kind: 'anonymous' } } as unknown as PermissionChangeAudit;
+    // Valid for the kind (role.updated about R) but refused by the audit contract (actor).
+    const bad = {
+      ...roleAudit(t),
+      actor: { kind: 'system' },
+    } as unknown as PermissionChangeAudit<'role'>;
     await expect(
-      new PermissionChanges(cache, writer).apply(t.tenantId, {
+      changesWith(cache).apply(t.tenantId, {
+        kind: 'role',
         targets: { roleIds: [t.r] },
         mutate: async (tx) => {
           await grantCustomerView(tx, t);
-          return { result: undefined, audit: [audit(t), bad] };
+          return { result: undefined, audit: [roleAudit(t), bad] };
         },
       }),
     ).rejects.toMatchObject({ code: 'AUDIT_ENTRY_INVALID' });
     expect(invalidate).not.toHaveBeenCalled();
     expect(await hasCustomerView(t)).toBe(false);
-    expect(await auditRows(t, t.r)).toEqual([]);
+    expect(await auditActions(t, t.r)).toEqual([]);
   });
 
-  it('refuses an unaudited change (rolled back) and bad targets before any database access', async () => {
+  it.each([
+    ['no entry', () => []],
+    [
+      'an action of another kind',
+      (t: Fixture) => [{ action: 'user.disabled', actor: actor(t), objectId: t.lan }],
+    ],
+    [
+      'an unrelated action',
+      (t: Fixture) => [{ action: 'customer.phone_viewed', actor: actor(t), objectId: t.r }],
+    ],
+    ['a role outside the targets', (t: Fixture) => [roleAudit(t, t.s)]],
+    [
+      'one matching entry next to an unrelated one',
+      (t: Fixture) => [
+        roleAudit(t),
+        { action: 'branch.archived', actor: actor(t), objectId: t.b1 },
+      ],
+    ],
+  ])('refuses a role change audited with %s (rolled back)', async (_name, entries) => {
     const t = await rbacTenant();
     await prime(t);
     const cache = new PermissionCache(redis);
     const invalidate = vi.spyOn(cache, 'invalidate');
     await expect(
-      new PermissionChanges(cache, writer).apply(t.tenantId, {
+      changesWith(cache).apply(t.tenantId, {
+        kind: 'role',
         targets: { roleIds: [t.r] },
         mutate: async (tx) => {
           await grantCustomerView(tx, t);
-          return { result: undefined, audit: [] };
+          return { result: undefined, audit: entries(t) as PermissionChangeAudit<'role'>[] };
         },
       }),
     ).rejects.toMatchObject({ code: 'PERMISSION_CHANGE_UNAUDITED' });
     expect(await hasCustomerView(t)).toBe(false);
+    expect(await auditActions(t, t.r)).toEqual([]);
+    expect(invalidate).not.toHaveBeenCalled();
+  });
 
+  it('refuses bad targets before any database access, and a change that names none', async () => {
+    const t = await rbacTenant();
+    const cache = new PermissionCache(redis);
+    const invalidate = vi.spyOn(cache, 'invalidate');
     const db = vi.fn();
-    const noDb = new PermissionChanges(cache, writer, db as never);
+    const noDb = new PermissionChanges(cache, writer, { db: db as never });
     const mutate = vi.fn();
-    await expect(noDb.apply(t.tenantId, { targets: {}, mutate })).rejects.toMatchObject({
-      code: 'PERMISSION_CHANGE_NO_TARGET',
-    });
     await expect(
-      noDb.apply(t.tenantId, { targets: { roleIds: ['not-a-uuid'] }, mutate }),
+      noDb.apply(t.tenantId, { kind: 'role', targets: { roleIds: ['not-a-uuid'] }, mutate }),
     ).rejects.toMatchObject({ code: 'PERMISSION_CHANGE_TARGET_INVALID' });
+    const many = Array.from({ length: PERMISSION_CHANGE_MAX_TARGETS + 1 }, () => uuidv7());
+    await expect(
+      noDb.apply(t.tenantId, { kind: 'user_status', targets: { userIds: many }, mutate }),
+    ).rejects.toMatchObject({ code: 'PERMISSION_CHANGE_TOO_MANY_TARGETS' });
     expect(db).not.toHaveBeenCalled();
+    // No target before or after the mutation: refused, rolled back.
+    await expect(
+      changesWith(cache).apply(t.tenantId, {
+        kind: 'role',
+        targets: {},
+        mutate: async (tx) => {
+          await grantCustomerView(tx, t);
+          return { result: undefined, audit: [roleAudit(t)] };
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'PERMISSION_CHANGE_NO_TARGET' });
+    expect(await hasCustomerView(t)).toBe(false);
     expect(mutate).not.toHaveBeenCalled();
     expect(invalidate).not.toHaveBeenCalled();
   });
 
-  it('a failed deletion still returns, and the stale entry is never served', async () => {
+  it('a failed deletion still returns, is logged without ids, and stale entries are never served', async () => {
     const t = await rbacTenant();
     await prime(t);
     const failingDel = {
@@ -390,17 +536,22 @@ describe('PermissionChanges.apply', () => {
       set: (...args: unknown[]) => (redis.set as (...a: unknown[]) => unknown)(...args),
       del: () => Promise.reject(new Error('redis down')),
     } as unknown as PermissionCacheRedis;
-    const result = await new PermissionChanges(new PermissionCache(failingDel), writer).apply(
-      t.tenantId,
-      {
-        targets: { roleIds: [t.r] },
-        mutate: async (tx) => {
-          await grantCustomerView(tx, t);
-          return { result: 'committed', audit: [audit(t)] };
-        },
+    const logger = { warn: vi.fn() };
+    const changes = new PermissionChanges(new PermissionCache(failingDel), writer, { logger });
+    const result = await changes.apply(t.tenantId, {
+      kind: 'role',
+      targets: { roleIds: [t.r] },
+      mutate: async (tx) => {
+        await grantCustomerView(tx, t);
+        return { result: 'committed', audit: [roleAudit(t)] };
       },
-    );
+    });
     expect(result).toBe('committed');
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith('permission cache degraded', {
+      code: 'PERMISSION_CACHE_INVALIDATION_FAILED',
+      count: 2,
+    });
     expect(await invalidated(t)).toEqual([]); // the old entries are still in Redis
     const service = new PermissionsService(new PermissionCache(redis));
     for (const user of [t.lan, t.mai]) {
@@ -409,32 +560,63 @@ describe('PermissionChanges.apply', () => {
     }
   });
 
-  it('holds the RBAC revision lock from before the mutation until COMMIT, after beforeLock', async () => {
+  it('locks the quota row, then the RBAC revision, before the mutation and until COMMIT', async () => {
     const t = await rbacTenant();
-    const inBeforeLock = gate();
+    await subscribe(t);
     const inMutate = gate();
-    const order: string[] = [];
-    const running = new PermissionChanges(new PermissionCache(redis), writer).apply(t.tenantId, {
+    let quota: unknown;
+    const running = changesWith().apply(t.tenantId, {
+      kind: 'role',
       targets: { roleIds: [t.r] },
-      beforeLock: async () => {
-        order.push('beforeLock');
-        await inBeforeLock.wait();
-      },
-      mutate: async (tx) => {
-        order.push('mutate');
+      lockQuota: true,
+      mutate: async (tx, locked) => {
+        quota = locked.quota;
         await inMutate.wait();
         await grantCustomerView(tx, t);
-        return { result: undefined, audit: [audit(t)] };
+        return { result: undefined, audit: [roleAudit(t)] };
       },
     });
-    await inBeforeLock.arrived;
-    expect(await revisionLockFree(t)).toBe(true); // the quota-lock step runs before the RBAC lock
-    inBeforeLock.open();
     await inMutate.arrived;
-    expect(await revisionLockFree(t)).toBe(false); // locked before the mutation's first statement
+    expect(await lockFree(t, 'subscriptions')).toBe(false);
+    expect(await lockFree(t, 'rbac_revisions')).toBe(false);
     inMutate.open();
     await running;
-    expect(order).toEqual(['beforeLock', 'mutate']);
-    expect(await revisionLockFree(t)).toBe(true); // released at COMMIT
+    expect(quota).toEqual({ branchQuota: 3, userQuota: 20, usedBranches: 0, usedUsers: 0 });
+    expect(await lockFree(t, 'subscriptions')).toBe(true); // released at COMMIT
+    expect(await lockFree(t, 'rbac_revisions')).toBe(true);
+  });
+
+  it('without lockQuota leaves the quota row alone; with it and no subscription, quota is null', async () => {
+    const t = await rbacTenant();
+    await subscribe(t);
+    const inMutate = gate();
+    const seen: unknown[] = [];
+    const running = changesWith().apply(t.tenantId, {
+      kind: 'role',
+      targets: { roleIds: [t.r] },
+      mutate: async (tx, locked) => {
+        seen.push(locked.quota);
+        await inMutate.wait();
+        await grantCustomerView(tx, t);
+        return { result: undefined, audit: [roleAudit(t)] };
+      },
+    });
+    await inMutate.arrived;
+    expect(await lockFree(t, 'subscriptions')).toBe(true);
+    expect(await lockFree(t, 'rbac_revisions')).toBe(false);
+    inMutate.open();
+    await running;
+
+    const bare = await rbacTenant();
+    await changesWith().apply(bare.tenantId, {
+      kind: 'role',
+      targets: { roleIds: [bare.r] },
+      lockQuota: true,
+      mutate: async (_tx, locked) => {
+        seen.push(locked.quota);
+        return { result: undefined, audit: [roleAudit(bare)] };
+      },
+    });
+    expect(seen).toEqual([undefined, null]);
   });
 });
