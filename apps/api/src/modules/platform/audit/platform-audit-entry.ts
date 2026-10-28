@@ -45,7 +45,8 @@ export const PLATFORM_AUDIT_ACTIONS = Object.freeze({
   }),
   // Standalone only (PlatformAuditWriter.recordStandalone). The admin id is recorded exactly when
   // the reason is not in ANONYMOUS_PLATFORM_LOGIN_FAILURES. `totp_replayed`: a valid code whose
-  // time step was already consumed. `disabled`: a disabled account's credentials were right.
+  // time step was already consumed. `disabled`: the account is disabled (S1-15j: no password
+  // is checked against it, as the tenant login).
   'platform.auth.login_failed': define('optional', {
     reason: z.enum([
       'invalid_credentials',
