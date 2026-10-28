@@ -8,8 +8,10 @@
 --
 -- rbac_revisions holds one durable revision per tenant: the freshness authority of the cached
 -- effective permissions (perm:<tenant>:<user>, S1-08f). Statement-level AFTER triggers advance it
--- IMMEDIATELY, in the changing transaction, once per tenant per statement, keyed by the changed
--- rows' tenant_id (never by app.tenant_id), for every change that can alter anyone's permissions:
+-- IMMEDIATELY, in the changing transaction, at least once per tenant per changing statement (once
+-- per fired trigger: an INSERT ... ON CONFLICT DO UPDATE that both inserts and updates fires the
+-- INSERT and the UPDATE trigger, so two advances), keyed by the changed rows' tenant_id (never by
+-- app.tenant_id), for every change that can alter anyone's permissions:
 --   role_permissions  INSERT, DELETE (cascades from a role delete too), UPDATE of the grant;
 --   user_branch_roles INSERT, DELETE, UPDATE of user / branch / role;
 --   users             UPDATE of status (permissions.md §4.1: only `active` users hold any);
@@ -18,8 +20,15 @@
 -- roles has none: a new role has no grants or assignments, only an unassigned role can be deleted
 -- (its grants cascade through role_permissions), and name / version / updated_at change nothing
 -- (system_key is immutable, 0015). Updates of other columns (renames, login stamps, updated_at)
--- do not advance it. A rollback (statement, savepoint or transaction) undoes the increment. No row
--- is revision 0: existing tenants need no backfill, the first change creates the row at 1.
+-- do not advance it. No row is revision 0: existing tenants need no backfill, the first change
+-- creates the row.
+--
+-- NEVER REUSED: each advance sets revision = nextval(rbac_revision_seq), drawn after the row is
+-- locked, so values are strictly increasing per tenant (and globally unique), not consecutive. A
+-- rollback (statement, savepoint or transaction) undoes the row change but not the draw: a value
+-- the rolled-back transaction saw (and might have tagged a cache entry with) is never committed
+-- later, so a cache entry built from discarded grants can never match the durable revision.
+-- Readers compare for equality only. The sequence belongs to spa_migrator; no role is granted it.
 --
 -- The bump is SECURITY DEFINER, owned by spa_migrator, search_path pg_catalog, so it works for
 -- any writer (spa_app, a definer such as provision_tenant run by spa_platform, S1-16, or the
@@ -28,12 +37,16 @@
 -- too and the table has only the tenant_isolation policy, so for each tenant of the changed rows
 -- the bump sets app.tenant_id to that tenant transaction-locally, upserts its row under the normal
 -- policy, and restores the caller's value before returning. Those tenants come from rows the
--- caller itself just changed under its own RLS. A caller without app.tenant_id can only be a role
--- that bypasses RLS on the source tables (superuser); PostgreSQL cannot undefine a placeholder, so
--- it gets '' back, which still fails closed (''::uuid raises 22P02). Without a tenant context
--- spa_migrator reads and writes no rbac_revisions row (error, never empty). The revision only goes
--- up (23514) and is never deleted or truncated (42501), the owner included: a counter that went
--- back would make stale cache entries look fresh again.
+-- caller itself just changed under its own RLS. A caller without app.tenant_id (a role bypassing
+-- RLS on the source tables, or a definer such as provision_tenant run from withPlatform) gets ''
+-- back, since PostgreSQL cannot undefine a placeholder; '' still fails closed. The bump then also
+-- sets app.rbac_bump_restored = 'true' (transaction-local), which withPlatform's tamper check
+-- accepts as the only legitimate source of that ''. Without a tenant context spa_migrator reads and
+-- writes no rbac_revisions row (error, never empty). It refuses tables outside public. The
+-- revision only goes up (23514) and is never deleted or truncated (42501), the owner included: a
+-- counter that went back would make stale cache entries look fresh again. Deleting a tenant (purge,
+-- dev cleanup) therefore needs, as spa_migrator in one transaction: ALTER TABLE rbac_revisions
+-- DISABLE TRIGGER keep_rows, the DELETEs, ENABLE TRIGGER keep_rows (a cleaner path: follow-up #240).
 --
 -- LOCK ORDER: the tenant's rbac_revisions row is the per-tenant RBAC mutex. A permission-affecting
 -- statement first locks the rows it changes, then (its AFTER STATEMENT bump) the revision row,
@@ -64,6 +77,7 @@
 -- Rollback (in one transaction): DROP TRIGGER "rbac_revision_insert", "rbac_revision_update" and
 --   "rbac_revision_delete" ON "role_permissions", "user_branch_roles", "branches";
 --   DROP TRIGGER "rbac_revision_update" ON "users"; DROP TABLE "rbac_revisions";
+--   DROP SEQUENCE "public"."rbac_revision_seq";
 --   DROP FUNCTION "public"."rbac_revision_bump"(); DROP FUNCTION "public"."rbac_revisions_forward"();
 --   DROP FUNCTION "public"."rbac_revisions_keep"(); and recreate user_branch_roles_last_owner()
 --   from 0016 (with its tenants lock).
@@ -85,6 +99,12 @@ ALTER TABLE "rbac_revisions" FORCE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE "rbac_revisions" FROM PUBLIC;
 --> statement-breakpoint
 GRANT SELECT ON TABLE "rbac_revisions" TO spa_app;
+--> statement-breakpoint
+-- The revision source (header, NEVER REUSED): nextval is not rolled back. CACHE 1 (default) so
+-- draws are ordered across sessions. Owner spa_migrator (the bump's definer); nobody else.
+CREATE SEQUENCE "public"."rbac_revision_seq" AS bigint;
+--> statement-breakpoint
+REVOKE ALL ON SEQUENCE "public"."rbac_revision_seq" FROM PUBLIC;
 --> statement-breakpoint
 -- Forward only, for every role, the owner included (23514).
 CREATE FUNCTION "public"."rbac_revisions_forward"() RETURNS trigger
@@ -123,6 +143,10 @@ DECLARE
 	tids uuid[];
 	caller text;
 BEGIN
+	IF TG_TABLE_SCHEMA <> 'public' THEN
+		RAISE EXCEPTION 'rbac_revision_bump: unexpected table %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+			USING ERRCODE = '55000';
+	END IF;
 	IF TG_OP = 'INSERT' THEN
 		SELECT array_agg(DISTINCT n.tenant_id) INTO tids FROM new_rows AS n;
 	ELSIF TG_OP = 'DELETE' THEN
@@ -158,13 +182,22 @@ BEGIN
 	-- that tenant (transaction-local), then the caller's value back. Fixed order: a statement
 	-- touching several tenants locks their rows in tenant_id order. An error aborts the statement,
 	-- and its (sub)transaction rollback restores the setting as well.
+	-- The value of an existing row is drawn in DO UPDATE, i.e. after the row is locked: larger than
+	-- any value committed before (forward trigger stays as the guard); never reused (header).
 	caller := pg_catalog.current_setting('app.tenant_id', true);
 	FOR tid IN SELECT t FROM pg_catalog.unnest(tids) AS t ORDER BY t LOOP
 		PERFORM pg_catalog.set_config('app.tenant_id', tid::text, true);
-		INSERT INTO public.rbac_revisions AS r (tenant_id) VALUES (tid)
-			ON CONFLICT (tenant_id) DO UPDATE SET revision = r.revision + 1, updated_at = pg_catalog.now();
+		INSERT INTO public.rbac_revisions AS r (tenant_id, revision)
+			VALUES (tid, pg_catalog.nextval('public.rbac_revision_seq'::pg_catalog.regclass))
+			ON CONFLICT (tenant_id) DO UPDATE
+			SET revision = pg_catalog.nextval('public.rbac_revision_seq'::pg_catalog.regclass),
+			    updated_at = pg_catalog.now();
 	END LOOP;
 	PERFORM pg_catalog.set_config('app.tenant_id', coalesce(caller, ''), true);
+	IF caller IS NULL THEN
+		-- No way back to "never set": tell withPlatform's tamper check this '' is the bump's.
+		PERFORM pg_catalog.set_config('app.rbac_bump_restored', 'true', true);
+	END IF;
 	RETURN NULL;
 END $$;
 --> statement-breakpoint

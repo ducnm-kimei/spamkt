@@ -42,12 +42,13 @@ describe('migration 0021: rbac_revisions as spa_app', () => {
   const addBranch = (tenantId: string, name: string) =>
     withTenant(tenantId, (tx) => tx.insert(schema.branches).values({ tenantId, name }));
 
-  it('starts at 0 (no row), then one increment per changing statement, at once', async () => {
+  it('starts at 0 (no row), then advances at once on each changing statement', async () => {
     const tenantId = await createTestTenant('Spa revision');
     expect(await revisionOf(tenantId)).toBe(0);
     await addBranch(tenantId, 'A1');
-    expect(await revisionOf(tenantId)).toBe(1);
-    // Immediate: the changing transaction sees its own increment; a 3-row statement counts once.
+    const first = await revisionOf(tenantId);
+    expect(first).toBeGreaterThan(0);
+    // Immediate: the changing transaction sees its own advance (a 3-row statement included).
     const inside = await withTenant(tenantId, async (tx) => {
       await tx
         .insert(schema.branches)
@@ -55,33 +56,52 @@ describe('migration 0021: rbac_revisions as spa_app', () => {
       const [row] = await tx.select().from(schema.rbacRevisions);
       return row?.revision;
     });
-    expect(inside).toBe(2);
-    expect(await revisionOf(tenantId)).toBe(2);
+    expect(inside).toBeGreaterThan(first);
+    expect(await revisionOf(tenantId)).toBe(inside);
   });
 
-  it('a rolled-back transaction leaves the revision unchanged', async () => {
+  // The value a rolled-back transaction saw (and might have tagged a cache entry with) is never
+  // committed later: values come from a sequence, which a rollback does not rewind (no ABA).
+  it('a rolled-back transaction leaves the revision unchanged, and its value is never reused', async () => {
     const tenantId = await createTestTenant('Spa revision rollback');
     await addBranch(tenantId, 'A1');
+    const before = await revisionOf(tenantId);
+    let discarded = 0;
     const failed = withTenant(tenantId, async (tx) => {
       await tx.insert(schema.branches).values({ tenantId, name: 'A2' });
+      const [row] = await tx.select().from(schema.rbacRevisions);
+      discarded = row!.revision;
       throw new Error('abort');
     });
     await expect(failed).rejects.toThrow('abort');
-    expect(await revisionOf(tenantId)).toBe(1);
+    expect(discarded).toBeGreaterThan(before);
+    expect(await revisionOf(tenantId)).toBe(before);
+    await addBranch(tenantId, 'A3');
+    expect(await revisionOf(tenantId)).toBeGreaterThan(discarded);
   });
 
-  it('concurrent changes lose no increment', async () => {
+  it('concurrent changes: each commits its own new value, the last one is the largest', async () => {
     const tenantId = await createTestTenant('Spa revision concurrent');
-    await Promise.all(Array.from({ length: 8 }, (_, i) => addBranch(tenantId, `B${i}`)));
-    expect(await revisionOf(tenantId)).toBe(8);
+    const seen = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        withTenant(tenantId, async (tx) => {
+          await tx.insert(schema.branches).values({ tenantId, name: `B${i}` });
+          const [row] = await tx.select().from(schema.rbacRevisions);
+          return row!.revision;
+        }),
+      ),
+    );
+    expect(new Set(seen).size).toBe(8);
+    expect(await revisionOf(tenantId)).toBe(Math.max(...seen));
   });
 
-  it('spa_app reads only: no INSERT, UPDATE, DELETE, direct bump, nor another tenant', async () => {
+  it('spa_app reads only: no INSERT, UPDATE, DELETE, direct bump, sequence, nor another tenant', async () => {
     const a = await createTestTenant('Spa revision A');
     const b = await createTestTenant('Spa revision B');
     await addBranch(a, 'A1');
     await addBranch(a, 'A2');
     await addBranch(b, 'B1');
+    const aRevision = await revisionOf(a);
     for (const statement of [
       sql`UPDATE rbac_revisions SET revision = 9223372036854775807`,
       sql`UPDATE rbac_revisions SET updated_at = now()`,
@@ -89,6 +109,7 @@ describe('migration 0021: rbac_revisions as spa_app', () => {
       sql`INSERT INTO rbac_revisions (tenant_id) VALUES (${a})`,
       sql`INSERT INTO rbac_revisions (tenant_id, revision) VALUES (${a}, 99)`,
       sql`SELECT public.rbac_revision_bump()`,
+      sql`SELECT nextval('public.rbac_revision_seq')`,
     ]) {
       expect(await sqlState(withTenant(a, (tx) => tx.execute(statement)))).toBe('42501');
     }
@@ -101,7 +122,9 @@ describe('migration 0021: rbac_revisions as spa_app', () => {
       tx.execute(sql`INSERT INTO rbac_revisions (tenant_id) VALUES (${b})`),
     );
     expect(await sqlState(cross)).toBe('42501');
-    expect([await revisionOf(a), await revisionOf(b)]).toEqual([2, 1]);
+    // Unchanged by every refused statement: A's value is the one its last branch commit left.
+    expect(await revisionOf(a)).toBe(aRevision);
+    expect(await revisionOf(b)).toBeGreaterThan(0);
   });
 });
 

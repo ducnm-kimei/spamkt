@@ -9,21 +9,26 @@
 --      keys, CHECK, tenant FK; table ACL spa_app SELECT only, no column grant; the guards
 --      (keep_rows, no_truncate, revision_forward); the ten statement-level bump triggers with
 --      transition tables, none on roles; the bump SECURITY DEFINER owned by spa_migrator with a
---      fixed search_path, EXECUTE for nobody else, locking tenants in tenant_id order (ORDER BY).
---   2. No row before a tenant's first change; then exactly one increment per changing statement
---      (however many rows) for grants, assignments, user status and branch insert / status /
---      delete; none for a role insert, rename or version bump, a branch rename, a login stamp, an
---      updated_at-only update. A role delete cascading to its grants counts once.
---   3. A failed statement (savepoint) takes its increment with it.
+--      fixed search_path, EXECUTE for nobody else, locking tenants in tenant_id order (ORDER BY),
+--      values from nextval; the sequence owned by spa_migrator, granted to nobody.
+--   2. A caller that never set app.tenant_id gets '' back plus the app.rbac_bump_restored marker
+--      (withPlatform's tamper check relies on it); the bump refuses a table outside public (55000);
+--      no row before a tenant's first change; then each grant, assignment, user status and branch
+--      insert / status / delete statement advances the revision to a value never seen before
+--      (at least once per statement: values are drawn from a sequence, so not consecutive); a role
+--      insert, rename or version bump, a branch rename, a login stamp, an updated_at-only update
+--      leave it unchanged. A role delete cascading to its grants advances it.
+--   3. A failed statement (savepoint) takes its row change with it, not its value: the next
+--      advance is larger than the value seen inside the rolled-back part (never reused).
 --   4. One transaction touching two tenants (per-tenant set_config, as a data migration does)
---      bumps each exactly once and leaves the caller's app.tenant_id as it was; one statement
---      over two tenants (only a role bypassing RLS on the source table can issue it: here the
---      owner with FORCE lifted on branches inside this rolled-back transaction) bumps each tenant
---      once, under the tenant policy, and restores the caller's value: a tenant, or '' when the
---      caller had none.
+--      advances each and leaves the caller's app.tenant_id as it was; one statement over two
+--      tenants (only a role bypassing RLS on the source table can issue it: here the owner with
+--      FORCE lifted on branches inside this rolled-back transaction) advances each tenant under
+--      the tenant policy and restores the caller's value: a tenant, or ''.
 --   5. The escape hatch of 0015 / 0016 (DISABLE TRIGGER, DML, ENABLE TRIGGER) still works.
 --   6. Forward only (23514); DELETE and TRUNCATE refused for the owner (42501); without a tenant
---      context the owner's read and write of rbac_revisions fail (22P02), never return rows.
+--      context the owner's read and write of rbac_revisions fail closed (42704 or 22P02,
+--      depending on whether the session ever defined app.tenant_id), never return rows.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
@@ -44,9 +49,16 @@ DECLARE
 	role_a uuid := gen_random_uuid();
 	owner_a uuid := gen_random_uuid();
 	asg uuid := gen_random_uuid();
+	tc uuid := gen_random_uuid();
 	got text;
 	n bigint;
-	expected bigint := 0;
+	last bigint := 0;
+	last_b bigint;
+	inside bigint;
+	seen bigint[] := '{}';
+	steps text[];
+	advances boolean[];
+	i int;
 	state text;
 	role text;
 	priv text;
@@ -121,107 +133,157 @@ BEGIN
 	IF pg_get_functiondef('public.rbac_revision_bump()'::regprocedure) !~ 'unnest\(tids\) AS t ORDER BY t LOOP' THEN
 		RAISE EXCEPTION 'rbac_revision_bump: tenants are not bumped in tenant_id order';
 	END IF;
+	IF pg_get_functiondef('public.rbac_revision_bump()'::regprocedure) !~ 'SET revision = pg_catalog\.nextval\(''public\.rbac_revision_seq''' THEN
+		RAISE EXCEPTION 'rbac_revision_bump: the value of an existing row is not drawn from rbac_revision_seq';
+	END IF;
+	SELECT count(*) INTO n FROM pg_class c
+	 WHERE c.oid = 'public.rbac_revision_seq'::regclass AND c.relkind = 'S'
+	   AND pg_get_userbyid(c.relowner) = 'spa_migrator'
+	   AND NOT EXISTS (SELECT 1 FROM aclexplode(c.relacl) a WHERE a.grantee <> c.relowner);
+	IF n <> 1 THEN RAISE EXCEPTION 'rbac_revision_seq: not owned by spa_migrator alone'; END IF;
+	SELECT count(*) INTO n FROM pg_sequence WHERE seqrelid = 'public.rbac_revision_seq'::regclass AND seqcache = 1;
+	IF n <> 1 THEN RAISE EXCEPTION 'rbac_revision_seq: cache must be 1 (draws ordered across sessions)'; END IF;
 
-	-- 2. Fixtures: tenants A and B; no revision row before a change.
+	-- 2a. A caller without app.tenant_id (fresh session: never set). Only a role bypassing RLS on
+	-- the source table can change rows then: the owner with FORCE lifted on tenants and branches
+	-- inside this rolled-back transaction (as a definer like provision_tenant from withPlatform).
+	-- The bump restores '' (no way back to "never set") and marks it app.rbac_bump_restored.
+	IF current_setting('app.tenant_id', true) IS NOT NULL THEN
+		RAISE EXCEPTION 'suite needs a fresh session, app.tenant_id is %', current_setting('app.tenant_id', true);
+	END IF;
+	ALTER TABLE tenants NO FORCE ROW LEVEL SECURITY;
+	ALTER TABLE branches NO FORCE ROW LEVEL SECURITY;
+	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (tc, tc, 'S108c C', 's-' || replace(tc::text, '-', ''));
+	INSERT INTO branches (id, tenant_id, name) VALUES (gen_random_uuid(), tc, 'C1');
+	IF current_setting('app.tenant_id', true) IS DISTINCT FROM ''
+			OR current_setting('app.rbac_bump_restored', true) IS DISTINCT FROM 'true' THEN
+		RAISE EXCEPTION 'no-context caller: app.tenant_id %, marker %', quote_nullable(current_setting('app.tenant_id', true)),
+			quote_nullable(current_setting('app.rbac_bump_restored', true));
+	END IF;
+	ALTER TABLE tenants FORCE ROW LEVEL SECURITY;
+	ALTER TABLE branches FORCE ROW LEVEL SECURITY;
+	PERFORM set_config('app.tenant_id', tc::text, true);
+	SELECT revision INTO n FROM rbac_revisions;
+	IF n IS NULL OR n <= 0 THEN RAISE EXCEPTION 'no-context caller: tenant C revision %', n; END IF;
+
+	-- 2b. A table outside public with the bump attached is refused (55000), never read as public's.
+	CREATE SCHEMA s108c_probe;
+	CREATE TABLE s108c_probe.users (tenant_id uuid, id uuid, status text);
+	CREATE TRIGGER rbac_revision_insert AFTER INSERT ON s108c_probe.users
+		REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION public.rbac_revision_bump();
+	state := NULL;
+	BEGIN
+		INSERT INTO s108c_probe.users VALUES (tc, gen_random_uuid(), 'active');
+	EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+	END;
+	IF state IS DISTINCT FROM '55000' THEN
+		RAISE EXCEPTION 'bump on s108c_probe.users: expected 55000, got %', coalesce(state, 'success');
+	END IF;
+	DROP SCHEMA s108c_probe CASCADE;
+
+	-- 2c. Fixtures: tenants A and B; no revision row before a change.
 	PERFORM set_config('app.tenant_id', b::text, true);
 	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (b, b, 'S108c B', 's-' || replace(b::text, '-', ''));
 	INSERT INTO users (id, tenant_id, full_name, email) VALUES (ub, b, 'B', 'b@spa.vn');
 	PERFORM set_config('app.tenant_id', a::text, true);
 	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (a, a, 'S108c A', 's-' || replace(a::text, '-', ''));
+	INSERT INTO users (id, tenant_id, full_name, email) VALUES (ua, a, 'Lan', 'lan@spa.vn');
 	SELECT count(*) INTO n FROM rbac_revisions WHERE tenant_id IN (a, b);
 	IF n <> 0 THEN RAISE EXCEPTION 'rbac_revisions: new tenants have % rows, expected none', n; END IF;
 
-	-- Branches: a 2-row insert counts once; rename / same status nothing; archive, un-archive.
-	INSERT INTO branches (id, tenant_id, name) VALUES (br1, a, 'A1'), (br2, a, 'A2');
-	UPDATE branches SET name = name || ' mới' WHERE tenant_id = a;
-	UPDATE branches SET status = 'active' WHERE id = br1;
-	UPDATE branches SET status = 'archived', archived_at = now() WHERE id = br1;
-	UPDATE branches SET status = 'active', archived_at = NULL WHERE id = br1;
-	expected := expected + 3;
-	SELECT revision INTO n FROM rbac_revisions WHERE tenant_id = a;
-	IF n IS DISTINCT FROM expected THEN RAISE EXCEPTION 'branches: revision %, expected %', n, expected; END IF;
-	-- Users: insert and login stamp nothing; status change once.
-	INSERT INTO users (id, tenant_id, full_name, email) VALUES (ua, a, 'Lan', 'lan@spa.vn');
-	UPDATE users SET last_login_at = now() WHERE id = ua;
-	UPDATE users SET status = 'active' WHERE id = ua;
-	expected := expected + 1;
-	-- Roles: insert, rename, version bump nothing; grants: 2-row insert once, scope change once,
-	-- updated_at-only nothing.
-	INSERT INTO roles (id, tenant_id, name) VALUES (role_a, a, 'Lễ tân');
-	UPDATE roles SET name = 'Lễ tân 2', version = version + 1 WHERE id = role_a;
-	INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope) VALUES
-		(a, role_a, 'chat.view', 'branch'), (a, role_a, 'chat.send', 'assigned');
-	UPDATE role_permissions SET scope = 'all' WHERE role_id = role_a AND permission_key = 'chat.view';
-	UPDATE role_permissions SET updated_at = now() WHERE role_id = role_a;
-	expected := expected + 2;
-	-- Assignments: insert once, updated_at-only nothing, role change once, delete once.
-	INSERT INTO roles (id, tenant_id, name, system_key, is_system) VALUES (owner_a, a, 'Chủ sở hữu', 'owner', true);
-	INSERT INTO user_branch_roles (id, tenant_id, user_id, branch_id, role_id) VALUES (asg, a, ua, br1, role_a);
-	UPDATE user_branch_roles SET updated_at = now() WHERE id = asg;
-	expected := expected + 1;
-	SELECT revision INTO n FROM rbac_revisions WHERE tenant_id = a;
-	IF n IS DISTINCT FROM expected THEN RAISE EXCEPTION 'users / roles / grants / assignments: revision %, expected %', n, expected; END IF;
-	DELETE FROM user_branch_roles WHERE id = asg;
-	-- A role delete cascades to both grants: one cascaded statement, one increment.
-	DELETE FROM roles WHERE id = role_a;
-	DELETE FROM branches WHERE id = br2;
-	expected := expected + 3;
-	SELECT revision INTO n FROM rbac_revisions WHERE tenant_id = a;
-	IF n IS DISTINCT FROM expected THEN RAISE EXCEPTION 'deletes: revision %, expected %', n, expected; END IF;
+	-- 2d. Statement by statement under tenant A: each permission-relevant statement advances the
+	-- revision (strictly, to a value never seen before), every other one leaves it unchanged.
+	steps := ARRAY[
+		format('INSERT INTO branches (id, tenant_id, name) VALUES (%L, %L, ''A1''), (%L, %L, ''A2'')', br1, a, br2, a),
+		format('UPDATE branches SET name = name || '' mới'' WHERE tenant_id = %L', a),
+		format('UPDATE branches SET status = ''active'' WHERE id = %L', br1),
+		format('UPDATE branches SET status = ''archived'', archived_at = now() WHERE id = %L', br1),
+		format('UPDATE branches SET status = ''active'', archived_at = NULL WHERE id = %L', br1),
+		format('UPDATE users SET last_login_at = now() WHERE id = %L', ua),
+		format('UPDATE users SET status = ''active'' WHERE id = %L', ua),
+		format('INSERT INTO roles (id, tenant_id, name) VALUES (%L, %L, ''Lễ tân'')', role_a, a),
+		format('UPDATE roles SET name = ''Lễ tân 2'', version = version + 1 WHERE id = %L', role_a),
+		format('INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope) VALUES (%L, %L, ''chat.view'', ''branch''), (%L, %L, ''chat.send'', ''assigned'')', a, role_a, a, role_a),
+		format('UPDATE role_permissions SET scope = ''all'' WHERE role_id = %L AND permission_key = ''chat.view''', role_a),
+		format('UPDATE role_permissions SET updated_at = now() WHERE role_id = %L', role_a),
+		format('INSERT INTO roles (id, tenant_id, name, system_key, is_system) VALUES (%L, %L, ''Chủ sở hữu'', ''owner'', true)', owner_a, a),
+		format('INSERT INTO user_branch_roles (id, tenant_id, user_id, branch_id, role_id) VALUES (%L, %L, %L, %L, %L)', asg, a, ua, br1, role_a),
+		format('UPDATE user_branch_roles SET updated_at = now() WHERE id = %L', asg),
+		format('DELETE FROM user_branch_roles WHERE id = %L', asg),
+		format('DELETE FROM roles WHERE id = %L', role_a), -- cascades to both grants
+		format('DELETE FROM branches WHERE id = %L', br2)];
+	advances := ARRAY[true, false, false, true, true, false, true, false, false, true, true, false,
+		false, true, false, true, true, true];
+	FOR i IN 1 .. array_length(steps, 1) LOOP
+		EXECUTE steps[i];
+		SELECT coalesce(max(r.revision), 0) INTO n FROM rbac_revisions AS r WHERE r.tenant_id = a;
+		IF advances[i] AND (n <= last OR n = ANY (seen)) THEN
+			RAISE EXCEPTION 'step % did not advance to a new value (% after %): %', i, n, last, steps[i];
+		ELSIF NOT advances[i] AND n <> last THEN
+			RAISE EXCEPTION 'step % advanced (% after %): %', i, n, last, steps[i];
+		END IF;
+		IF advances[i] THEN seen := seen || n; END IF;
+		last := n;
+	END LOOP;
 
-	-- 3. A failed statement takes its increment with it.
+	-- 3. A failed statement (savepoint) takes its row change with it, but not its value: the next
+	-- advance is larger than the value seen inside the rolled-back part (never reused).
 	BEGIN
 		INSERT INTO branches (id, tenant_id, name) VALUES (gen_random_uuid(), a, 'Tạm');
+		SELECT revision INTO inside FROM rbac_revisions;
 		RAISE EXCEPTION 'rolled back' USING ERRCODE = 'P0001';
 	EXCEPTION WHEN raise_exception THEN NULL;
 	END;
-	SELECT revision INTO n FROM rbac_revisions WHERE tenant_id = a;
-	IF n IS DISTINCT FROM expected THEN RAISE EXCEPTION 'savepoint rollback: revision %, expected %', n, expected; END IF;
+	SELECT revision INTO n FROM rbac_revisions;
+	IF inside IS NULL OR inside <= last OR n <> last THEN
+		RAISE EXCEPTION 'savepoint rollback: inside %, after %, before %', inside, n, last;
+	END IF;
+	UPDATE branches SET status = 'archived', archived_at = now() WHERE id = br1;
+	SELECT revision INTO n FROM rbac_revisions;
+	IF n <= inside THEN RAISE EXCEPTION 'revision % reused after rollback (rolled back: %)', n, inside; END IF;
+	last := n;
 
-	-- 4. One transaction, two tenants (per-tenant context, as a data migration): once each.
+	-- 4. One transaction, two tenants (per-tenant context, as a data migration): each advances,
+	-- the caller's app.tenant_id is unchanged.
 	PERFORM set_config('app.tenant_id', b::text, true);
 	INSERT INTO branches (id, tenant_id, name) VALUES (br_b, b, 'B1');
 	IF current_setting('app.tenant_id') IS DISTINCT FROM b::text THEN
 		RAISE EXCEPTION 'bump changed the caller''s app.tenant_id to %', current_setting('app.tenant_id');
 	END IF;
+	SELECT revision INTO last_b FROM rbac_revisions; -- tenant B's row only (tenant policy)
 	UPDATE users SET status = 'active' WHERE id = ub;
-	SELECT revision INTO n FROM rbac_revisions; -- tenant B's row only (tenant policy)
-	IF n IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'two tenants in one transaction: B at %, expected 2', n; END IF;
+	SELECT revision INTO n FROM rbac_revisions;
+	IF last_b IS NULL OR n <= last_b THEN RAISE EXCEPTION 'tenant B: % after %', n, last_b; END IF;
+	last_b := n;
 	PERFORM set_config('app.tenant_id', a::text, true);
-	UPDATE branches SET status = 'archived', archived_at = now() WHERE id = br1;
-	expected := expected + 1;
-	SELECT string_agg(r.tenant_id::text || '=' || r.revision, ',') INTO got FROM rbac_revisions AS r;
-	IF got IS DISTINCT FROM a::text || '=' || expected THEN
-		RAISE EXCEPTION 'two tenants in one transaction: tenant A context sees %', got;
-	END IF;
+	UPDATE branches SET status = 'active', archived_at = NULL WHERE id = br1;
+	SELECT string_agg(r.tenant_id::text, ',') INTO got FROM rbac_revisions AS r;
+	IF got IS DISTINCT FROM a::text THEN RAISE EXCEPTION 'tenant A context sees rows of %', got; END IF;
+	SELECT revision INTO n FROM rbac_revisions;
+	IF n <= last THEN RAISE EXCEPTION 'tenant A: % after %', n, last; END IF;
+	last := n;
 
-	-- One statement over both tenants: un-archive br1 (A), archive br_b (B). Only a role that
-	-- bypasses RLS on branches can issue it; the owner does once FORCE is lifted (rolled back).
-	-- First with no caller context (restored as ''), then with tenant A's (restored as A).
+	-- One statement over both tenants: archive br1 (A), archive br_b (B), then both back. Only a
+	-- role that bypasses RLS on branches can issue it; the owner does once FORCE is lifted (rolled
+	-- back). First with an empty caller context (restored as ''), then with tenant A's (restored).
 	ALTER TABLE branches NO FORCE ROW LEVEL SECURITY;
 	PERFORM set_config('app.tenant_id', '', true);
-	UPDATE branches
-	   SET status = CASE WHEN id = br1 THEN 'active' ELSE 'archived' END,
-	       archived_at = CASE WHEN id = br1 THEN NULL ELSE now() END
-	 WHERE id IN (br1, br_b);
+	UPDATE branches SET status = 'archived', archived_at = now() WHERE id IN (br1, br_b);
 	IF current_setting('app.tenant_id') IS DISTINCT FROM '' THEN
 		RAISE EXCEPTION 'multi-tenant bump: caller without context got %', current_setting('app.tenant_id');
 	END IF;
 	PERFORM set_config('app.tenant_id', a::text, true);
-	UPDATE branches
-	   SET status = CASE WHEN id = br1 THEN 'archived' ELSE 'active' END,
-	       archived_at = CASE WHEN id = br1 THEN now() ELSE NULL END
-	 WHERE id IN (br1, br_b);
+	UPDATE branches SET status = 'active', archived_at = NULL WHERE id IN (br1, br_b);
 	IF current_setting('app.tenant_id') IS DISTINCT FROM a::text THEN
 		RAISE EXCEPTION 'multi-tenant bump: caller A got %', current_setting('app.tenant_id');
 	END IF;
 	ALTER TABLE branches FORCE ROW LEVEL SECURITY;
-	expected := expected + 2;
 	SELECT revision INTO n FROM rbac_revisions;
-	IF n IS DISTINCT FROM expected THEN RAISE EXCEPTION 'multi-tenant statement: A at %, expected %', n, expected; END IF;
+	IF n <= last THEN RAISE EXCEPTION 'multi-tenant statement: A % after %', n, last; END IF;
+	last := n;
 	PERFORM set_config('app.tenant_id', b::text, true);
 	SELECT revision INTO n FROM rbac_revisions;
-	IF n IS DISTINCT FROM 4 THEN RAISE EXCEPTION 'multi-tenant statement: B at %, expected 4', n; END IF;
+	IF n <= last_b THEN RAISE EXCEPTION 'multi-tenant statement: B % after %', n, last_b; END IF;
 	PERFORM set_config('app.tenant_id', a::text, true);
 
 	-- 5. Escape hatch: DISABLE TRIGGER, DML, ENABLE TRIGGER (no pending event, no 55006).
@@ -231,9 +293,8 @@ BEGIN
 	DELETE FROM user_branch_roles WHERE id = asg;
 	ALTER TABLE user_branch_roles ENABLE TRIGGER owner_chain_wide;
 	ALTER TABLE user_branch_roles ENABLE TRIGGER last_owner;
-	expected := expected + 2;
-	SELECT revision INTO n FROM rbac_revisions WHERE tenant_id = a;
-	IF n IS DISTINCT FROM expected THEN RAISE EXCEPTION 'escape hatch: revision %, expected %', n, expected; END IF;
+	SELECT revision INTO n FROM rbac_revisions;
+	IF n <= last THEN RAISE EXCEPTION 'escape hatch: % after %', n, last; END IF;
 
 	-- 6. Forward only; DELETE and TRUNCATE refused for the owner too.
 	FOREACH got IN ARRAY ARRAY['revision - 1', 'revision'] LOOP
@@ -256,7 +317,9 @@ BEGIN
 			RAISE EXCEPTION 'rbac_revisions: % expected 42501, got %', got, coalesce(state, 'success');
 		END IF;
 	END LOOP;
-	-- No tenant context: the owner's read and write fail (no cross-tenant policy), never empty.
+	-- No tenant context: the owner's read and write fail closed (no cross-tenant policy), never
+	-- return rows. The code depends on the session's history: 42704 if app.tenant_id was never set,
+	-- 22P02 once a placeholder exists (''); either is a refusal.
 	PERFORM set_config('app.tenant_id', '', true);
 	FOREACH got IN ARRAY ARRAY[
 		'SELECT count(*) FROM rbac_revisions',
@@ -268,12 +331,12 @@ BEGIN
 			EXECUTE got USING a;
 		EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
 		END;
-		IF state IS DISTINCT FROM '22P02' THEN
-			RAISE EXCEPTION 'rbac_revisions without context: % expected 22P02, got %', got, coalesce(state, 'success');
+		IF state IS NULL OR state NOT IN ('42704', '22P02') THEN
+			RAISE EXCEPTION 'rbac_revisions without context: % expected 42704 or 22P02, got %', got, coalesce(state, 'success');
 		END IF;
 	END LOOP;
 
-	RAISE NOTICE 'rbac-revision: FORCE RLS + tenant policy only, tenant FK, spa_app SELECT only, definer statement-level bump on grants / assignments / user status / branches (none on roles), tenant_id order; no row before the first change; one increment per changing statement, none for renames, version bumps, login stamps or updated_at; cascade once; savepoint rollback; two tenants in one transaction and in one statement, caller context restored; escape hatch; forward only; DELETE and TRUNCATE refused; no context fails';
+	RAISE NOTICE 'rbac-revision: FORCE RLS + tenant policy only, tenant FK, spa_app SELECT only, owner-only sequence, definer statement-level bump on grants / assignments / user status / branches (none on roles), public only, tenant_id order; no-context caller restored as '''' with its marker; no row before the first change; each changing statement advances to a new value, renames, version bumps, login stamps and updated_at do not; savepoint rollback, value never reused; two tenants in one transaction and in one statement, caller context restored; escape hatch; forward only; DELETE and TRUNCATE refused; no context fails closed';
 END
 $suite$;
 

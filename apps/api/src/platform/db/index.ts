@@ -240,7 +240,9 @@ export async function withTenant<T>(tenantId: string, fn: (tx: Tx) => Promise<T>
  * destroyed) here: every guarantee documented on withTenant. `tenant` is set transaction-locally.
  * null (withPlatform) sets none and is stricter: its own pool's sessions never held a tenant, so
  * app.tenant_id must read NULL at BEGIN, before COMMIT and after the transaction. A set-then-reset
- * ('' at the end) is TX_TAMPERED, and any other value destroys the connection.
+ * ('' at the end) is TX_TAMPERED, and any other value destroys the connection. Only exception: the
+ * '' the RBAC revision bump (migration 0021) leaves with its app.rbac_bump_restored marker commits,
+ * and that connection is then destroyed instead of being reused.
  */
 async function runTransaction<T>(
   client: pg.PoolClient,
@@ -295,15 +297,21 @@ async function runTransaction<T>(
     const check = await client
       .query(
         `SELECT current_setting('app.tenant_id', true) AS tenant,
-                current_setting('app.tx_marker', true) AS marker`,
+                current_setting('app.tx_marker', true) AS marker,
+                current_setting('app.rbac_bump_restored', true) AS restored`,
       )
       .catch((error: { code?: string }) => {
         throw error.code === '25P02' ? new DbAccessError('TX_ABORTED') : error;
       });
-    const now = check.rows[0] as { tenant?: string | null; marker?: string } | undefined;
+    const now = check.rows[0] as
+      { tenant?: string | null; marker?: string; restored?: string | null } | undefined;
     // Exactly the value set at BEGIN: the tenant, or for withPlatform NULL (never set; '' means it
-    // was set and reset inside fn, possibly after writing that tenant's rows).
-    if ((now?.tenant ?? null) !== tenant || now?.marker !== marker) {
+    // was set and reset inside fn, possibly after writing that tenant's rows). One exception for
+    // withPlatform: the RBAC revision bump (migration 0021, a definer such as provision_tenant
+    // changing RBAC rows) sets the tenant and restores it, and PostgreSQL cannot undefine a
+    // placeholder, so it leaves '' plus its transaction-local app.rbac_bump_restored marker.
+    const bumpRestored = tenant === null && now?.tenant === '' && now.restored === 'true';
+    if (((now?.tenant ?? null) !== tenant && !bumpRestored) || now?.marker !== marker) {
       throw new DbAccessError('TX_TAMPERED');
     }
     // One round trip: COMMIT, then the session's own tenant, checked whatever COMMIT did.
@@ -311,7 +319,13 @@ async function runTransaction<T>(
       `COMMIT; ${SESSION_TENANT_SQL}`,
     )) as unknown as Rows;
     const leaked = after.rows[0]?.tenant;
-    if (dirty(leaked)) {
+    if (bumpRestored && leaked === '') {
+      // The bump's '' placeholder outlives the transaction (it grants nothing), but withPlatform's
+      // sessions must read NULL at BEGIN: committed, and this connection is not reused.
+      broken ??= new Error(
+        'withPlatform: app.tenant_id placeholder left by the RBAC revision bump',
+      );
+    } else if (dirty(leaked)) {
       broken = reportLeak();
       // Another tenant (or any, for withPlatform): fn switched away and back, so its committed
       // work may include that tenant's rows. Never reported as a success.
