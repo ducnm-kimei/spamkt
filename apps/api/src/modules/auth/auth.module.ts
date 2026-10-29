@@ -20,6 +20,7 @@ import { SessionManagementService } from './session-management.service.js';
 import { SessionService } from './session.service.js';
 import { UserSecurityController } from './user-security.controller.js';
 import { UserSessionsController } from './user-sessions.controller.js';
+import { CredentialLinkService } from './credential-link.service.js';
 import { UserStatusService } from './user-status.service.js';
 
 export const AUTH_REDIS = Symbol('AUTH_REDIS');
@@ -57,6 +58,11 @@ export const AUTH_REDIS = Symbol('AUTH_REDIS');
       inject: [PermissionChanges, AuditWriter],
       useFactory: (changes: PermissionChanges, audit: AuditWriter) =>
         new UserStatusService(changes, audit),
+    },
+    {
+      provide: CredentialLinkService,
+      inject: [AuditWriter],
+      useFactory: (audit: AuditWriter) => new CredentialLinkService(audit),
     },
     {
       provide: AUTH_REDIS,
