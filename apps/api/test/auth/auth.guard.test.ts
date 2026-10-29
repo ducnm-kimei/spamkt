@@ -594,6 +594,7 @@ describe('route access metadata', () => {
         expect(access).toEqual({
           'GET /healthz': 'public',
           'GET /readyz': 'public',
+          'GET /me': 'authenticated', // S1-08i
           'POST /auth/login': 'public',
           'POST /auth/refresh': 'public',
           'POST /auth/logout': 'authenticated',

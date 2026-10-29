@@ -128,6 +128,117 @@
         "required": ["identifier", "password"],
         "type": "object"
       },
+      "MeBranchDto": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": ["id", "name"],
+        "type": "object"
+      },
+      "MeMembershipDto": {
+        "properties": {
+          "branch": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MeBranchDto"
+              }
+            ],
+            "description": "null: chain-wide.",
+            "nullable": true,
+            "type": "object"
+          },
+          "role": {
+            "$ref": "#/components/schemas/MeRoleDto"
+          }
+        },
+        "required": ["branch", "role"],
+        "type": "object"
+      },
+      "MeResponseDto": {
+        "properties": {
+          "branches": {
+            "description": "Active branches the memberships cover.",
+            "items": {
+              "$ref": "#/components/schemas/MeBranchDto"
+            },
+            "type": "array"
+          },
+          "isOwner": {
+            "description": "Holds an eligible owner-role assignment.",
+            "type": "boolean"
+          },
+          "memberships": {
+            "description": "Eligible role assignments.",
+            "items": {
+              "$ref": "#/components/schemas/MeMembershipDto"
+            },
+            "type": "array"
+          },
+          "permissions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ScopeDto"
+            },
+            "description": "Effective scope per granted permission (module.action); absent = not granted.",
+            "type": "object"
+          },
+          "user": {
+            "$ref": "#/components/schemas/MeUserDto"
+          }
+        },
+        "required": ["user", "isOwner", "memberships", "branches", "permissions"],
+        "type": "object"
+      },
+      "MeRoleDto": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "systemKey": {
+            "description": "null: a custom role.",
+            "enum": ["owner", "manager", "doctor", "sale", "technician"],
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": ["id", "name", "systemKey"],
+        "type": "object"
+      },
+      "MeUserDto": {
+        "properties": {
+          "email": {
+            "nullable": true,
+            "type": "string"
+          },
+          "fullName": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "phoneMasked": {
+            "description": "The own phone number, masked; never the full number.",
+            "example": "09xx xxx 123",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": ["id", "fullName", "email", "phoneMasked"],
+        "type": "object"
+      },
       "PageDto": {
         "properties": {
           "items": {
@@ -236,6 +347,32 @@
           }
         },
         "required": ["type", "title", "status", "code", "instance", "requestId"],
+        "type": "object"
+      },
+      "ScopeDto": {
+        "properties": {
+          "all": {
+            "description": "The whole tenant; absorbs every other part.",
+            "type": "boolean"
+          },
+          "assigned": {
+            "description": "Records assigned to the user, at any branch.",
+            "type": "boolean"
+          },
+          "branchIds": {
+            "description": "Branches covered (sorted).",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "own": {
+            "description": "Records of the user, at any branch.",
+            "type": "boolean"
+          }
+        },
+        "required": ["all", "branchIds", "assigned", "own"],
         "type": "object"
       }
     },
@@ -783,6 +920,79 @@
         "summary": "Liveness: the process serves HTTP.",
         "tags": ["health"],
         "x-route-access": "public"
+      }
+    },
+    "/me": {
+      "get": {
+        "operationId": "getMe",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponseDto"
+                }
+              }
+            },
+            "description": "The token owner, never another user."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Database unreachable (SERVICE_UNAVAILABLE). Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The signed-in user: safe profile, eligible memberships and effective permissions.",
+        "tags": ["me"],
+        "x-route-access": "authenticated"
       }
     },
     "/platform/auth/login": {
