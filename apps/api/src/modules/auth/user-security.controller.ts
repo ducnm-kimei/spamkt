@@ -7,6 +7,7 @@ import { Controller, Header, HttpCode, Inject, Param, Post, Req } from '@nestjs/
 import { ApiNoContentResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { API_ERROR_CODES } from '@spamkt/shared';
 import type { Request } from 'express';
+import { AppException } from '../../platform/errors/problem.filter.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { RequirePermission } from '../../platform/security/route-access.js';
 import { ROLE_ESCALATION } from './account-access.repository.js';
@@ -17,7 +18,13 @@ const BAD = `Malformed id (${API_ERROR_CODES.BAD_REQUEST}).`;
 const DENIED = `Missing user.manage (PERMISSION_DENIED) or a stronger target (${ROLE_ESCALATION}).`;
 const MISSING = `Target outside the complete scope, or of another tenant (${API_ERROR_CODES.NOT_FOUND}).`;
 const NOT_ACTIVATED = 'USER_NOT_ACTIVATED (invited: activation is a separate flow)';
+const SELF = 'SELF_TARGET (disabling or unlocking your own account is refused for everyone)';
 const UNCHANGED = 'STATUS_UNCHANGED (already in that status)';
+
+// Owner decision: nobody (owners included) disables or unlocks themselves; refused before any DB work.
+function refuseSelf(actorId: string, targetId: string): void {
+  if (actorId === targetId) throw new AppException(409, 'SELF_TARGET');
+}
 
 @ApiTags('users')
 @Controller('users/:id')
@@ -38,10 +45,12 @@ export class UserSecurityController {
   @ApiProblemResponse(404, MISSING)
   @ApiProblemResponse(
     409,
-    `${UNCHANGED}, ${NOT_ACTIVATED}, or LAST_OWNER (it would leave no other active owner).`,
+    `${SELF}, ${UNCHANGED}, ${NOT_ACTIVATED}, or LAST_OWNER (it would leave no other active owner).`,
   )
   async disable(@Req() req: Request, @Param('id') id: string): Promise<void> {
-    await guarded(this.status.disable(actorOf(req), uuidParam(id), auditContextOf(req)));
+    const actor = actorOf(req);
+    refuseSelf(actor.userId, uuidParam(id));
+    await guarded(this.status.disable(actor, uuidParam(id), auditContextOf(req)));
   }
 
   @Post('enable')
@@ -75,7 +84,10 @@ export class UserSecurityController {
   @ApiProblemResponse(400, BAD)
   @ApiProblemResponse(403, DENIED)
   @ApiProblemResponse(404, MISSING)
+  @ApiProblemResponse(409, SELF)
   async unlock(@Req() req: Request, @Param('id') id: string): Promise<void> {
-    await guarded(this.status.unlock(actorOf(req), uuidParam(id), auditContextOf(req)));
+    const actor = actorOf(req);
+    refuseSelf(actor.userId, uuidParam(id));
+    await guarded(this.status.unlock(actor, uuidParam(id), auditContextOf(req)));
   }
 }

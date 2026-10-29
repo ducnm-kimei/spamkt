@@ -1529,7 +1529,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description STATUS_UNCHANGED (already in that status), USER_NOT_ACTIVATED (invited: activation is a separate flow), or LAST_OWNER (it would leave no other active owner). */
+      /** @description SELF_TARGET (disabling or unlocking your own account is refused for everyone), STATUS_UNCHANGED (already in that status), USER_NOT_ACTIVATED (invited: activation is a separate flow), or LAST_OWNER (it would leave no other active owner). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -1970,6 +1970,15 @@ export interface operations {
       };
       /** @description Target outside the complete scope, or of another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description SELF_TARGET (disabling or unlocking your own account is refused for everyone) */
+      409: {
         headers: {
           [name: string]: unknown;
         };

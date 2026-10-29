@@ -1,6 +1,6 @@
 // POST /api/users/:id/{disable,enable,unlock} (S1-09g) over HTTP: user.manage, complete-account
 // scope, authority, instant token death, final-owner races. Real server, Compose Postgres/Redis.
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -315,16 +315,17 @@ describe('final owner over HTTP', () => {
     expect(await owners()).toBe(1);
   });
 
-  it('two owners each disabling themselves: one 204, the loser 409 LAST_OWNER', async () => {
-    const { host, a, b, owners } = await twoOwners('Spa final owner self');
-    const codes = (
-      await Promise.all([
-        post(host, a.userId, 'disable', a.token),
-        post(host, b.userId, 'disable', b.token),
-      ])
-    ).map(codeOf);
-    expect(codes.filter((c) => c === '204')).toHaveLength(1);
-    expect(codes.filter((c) => c === '409 LAST_OWNER')).toHaveLength(1);
-    expect(await owners()).toBe(1);
+  it('self disable / unlock is 409 SELF_TARGET for an owner, with no audit row and no change', async () => {
+    const { host, tid, a, owners } = await twoOwners('Spa final owner self');
+    const audits = () =>
+      withTenant(tid, async (tx) => {
+        const r = await tx.execute(sql`SELECT count(*)::int AS n FROM audit_logs`);
+        return (r.rows[0] as { n: number }).n;
+      });
+    const before = await audits();
+    for (const action of ['disable', 'unlock'])
+      expect(codeOf(await post(host, a.userId, action, a.token))).toBe('409 SELF_TARGET');
+    expect(await audits()).toBe(before);
+    expect(await owners()).toBe(2);
   });
 });
