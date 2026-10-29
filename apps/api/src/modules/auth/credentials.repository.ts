@@ -95,6 +95,28 @@ export async function lockLoginCredential(
   return user === undefined ? undefined : row;
 }
 
+/**
+ * Administrative unlock (S1-09c): locks the user row (any status), then its credential row, in the
+ * same order as login, and returns the stored lockout state; undefined when the user has no
+ * credential (invited) or does not exist. Never changes the user's status.
+ */
+export async function lockCredentialForUnlock(
+  tx: Tx,
+  userId: string,
+): Promise<LockoutState | undefined> {
+  await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update');
+  const [row] = await tx
+    .select({
+      failedCount: userCredentials.failedCount,
+      lockedUntil: userCredentials.lockedUntil,
+      lockoutLevel: userCredentials.lockoutLevel,
+    })
+    .from(userCredentials)
+    .where(eq(userCredentials.userId, userId))
+    .for('no key update');
+  return row;
+}
+
 /** Writes the lockout columns of a credential locked by lockLoginCredential; false if no row. */
 export async function saveLockoutState(
   tx: Tx,
