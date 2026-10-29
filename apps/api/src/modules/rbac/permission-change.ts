@@ -56,6 +56,9 @@ const KIND_RULES = {
   role: { actions: ['role.created', 'role.updated', 'role.deleted'], target: 'roleIds' },
   assignment: { actions: ['user_role.assigned', 'user_role.revoked'], target: 'userIds' },
   user_status: { actions: ['user.disabled', 'user.enabled'], target: 'userIds' },
+  // Consuming an activation link (S1-10): the invited user becomes active by SETTING a password, so
+  // the only entry is user.password_set (not user.enabled) and every target must have one.
+  user_activation: { actions: ['user.password_set'], target: 'userIds' },
   branch_status: { actions: ['branch.created', 'branch.archived'], target: 'branchIds' },
 } as const satisfies Record<
   string,

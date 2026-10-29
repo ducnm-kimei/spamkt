@@ -77,9 +77,12 @@ describe('audit action catalogue', () => {
       'role.deleted',
       'role.updated',
       'tenant.settings_changed',
+      'user.activation_link_created',
       'user.disabled',
       'user.enabled',
       'user.password_changed',
+      'user.password_reset_link_created',
+      'user.password_set',
       'user_role.assigned',
       'user_role.revoked',
     ]);
@@ -281,7 +284,12 @@ describe('sanitizeAuditEntry', () => {
   it('requires the object id of every action that targets an object', () => {
     const optional = ['auth.login_failed'];
     for (const action of AUDIT_ACTION_NAMES.filter((a) => !optional.includes(a))) {
-      const actor = action === 'campaign.stopped' ? { kind: 'system' } : user();
+      const actor =
+        action === 'campaign.stopped'
+          ? { kind: 'system' }
+          : action === 'user.password_set'
+            ? { kind: 'anonymous' }
+            : user();
       // A revocation always names its reason (which fixes the actor kind).
       const extra = action === 'auth.session_revoked' ? { after: { reason: 'self' } } : {};
       rejection({ action, actor, ...extra });
@@ -562,4 +570,54 @@ describe('AuditEntry type (derived from the per-action schemas)', () => {
       rejection(entry);
     },
   );
+});
+
+describe('credential link audit actions (S1-10a)', () => {
+  const id = uuidv7();
+  const leaks = { token: 'x', link: 'https://a/#x', digest: 'x', expiresAt: 'x', purpose: 'x' };
+
+  it.each(['user.activation_link_created', 'user.password_reset_link_created'] as const)(
+    '%s: a manager actor and the target user only, no secret field',
+    (action) => {
+      const ok = sanitizeAuditEntry({ action, actor: user(), objectId: id });
+      expect(ok).toMatchObject({ objectType: 'user', objectId: id, before: null, after: null });
+      for (const [key, value] of Object.entries(leaks)) {
+        expect(() =>
+          sanitizeAuditEntry({ action, actor: user(), objectId: id, after: { [key]: value } }),
+        ).toThrow(AuditError);
+      }
+      expect(() => sanitizeAuditEntry({ action, actor: user() })).toThrow(AuditError);
+      expect(() =>
+        sanitizeAuditEntry({ action, actor: { kind: 'anonymous' }, objectId: id }),
+      ).toThrow(AuditError);
+    },
+  );
+
+  it('user.password_set: anonymous actor, resolved user id, only the changed marker', () => {
+    const entry = {
+      action: 'user.password_set',
+      actor: { kind: 'anonymous' },
+      objectId: id,
+      after: { password: AUDIT_CHANGED },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({
+      actor: { kind: 'anonymous', id: null },
+      objectId: id,
+      after: { password: AUDIT_CHANGED },
+    });
+    expect(
+      sanitizeAuditEntry({ ...entry, after: { password: new Sensitive('Secret-123!') } }),
+    ).toMatchObject({
+      after: { password: AUDIT_CHANGED },
+    });
+    for (const bad of [
+      { ...entry, after: { password: 'Secret-123!' } },
+      { ...entry, after: { password: AUDIT_CHANGED, ...leaks } },
+      { ...entry, objectId: undefined },
+      { ...entry, actor: user() },
+      { ...entry, actor: { kind: 'anonymous', id } },
+    ]) {
+      expect(() => sanitizeAuditEntry(bad)).toThrow(AuditError);
+    }
+  });
 });

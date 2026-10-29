@@ -126,6 +126,13 @@ export const AUDIT_ACTIONS = Object.freeze({
   'user.enabled': define('user', BY_USER, REQUIRED),
   // Self-service password change (S1-09d). objectId: the user. Only the marker, never a hash.
   'user.password_changed': define('user', BY_USER, REQUIRED, { password: changed }),
+  // Credential links (S1-10; US-TEN-01, US-TEN-06). objectId: the user the link is for. No field:
+  // never the token, the link, its digest or its expiry; a new link replaces the earlier one.
+  'user.activation_link_created': define('user', BY_USER, REQUIRED),
+  'user.password_reset_link_created': define('user', BY_USER, REQUIRED),
+  // A link consumed: the password was set (activation or reset). The caller is anonymous (the token
+  // is the proof); objectId comes from the stored token, never from the request.
+  'user.password_set': define('user', [anonymousActor], REQUIRED, { password: changed }),
   // Branch lifecycle (S1-12; US-TEN-09). objectId: the branch. branch.updated comes with S1-12.
   'branch.created': define('branch', BY_USER, REQUIRED),
   'branch.archived': define('branch', BY_USER, REQUIRED),
