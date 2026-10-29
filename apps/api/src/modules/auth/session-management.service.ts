@@ -7,9 +7,15 @@
 //     PERMISSION_DENIED lacking user.manage, 404 for a target outside the scope or of another
 //     tenant, 403 ROLE_ESCALATION for a stronger target.
 // Specific-id operations bind the target user id and the session id; a miss is 404 NOT_FOUND.
-// Revoking again is idempotent: success, nothing newly revoked, no second audit or event.
+// A selected session that is not live (expired, already revoked) is 404 like GET: no audit or event.
+// Bulk revocation with nothing left to revoke succeeds silently.
 import { Injectable } from '@nestjs/common';
-import { scopeOf } from '@spamkt/shared';
+import {
+  type SessionList,
+  type SessionListQuery,
+  type SessionSummary,
+  scopeOf,
+} from '@spamkt/shared';
 import { type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
@@ -18,6 +24,7 @@ import { loadEffectivePermissions } from '../rbac/permissions.repository.js';
 import { lockRbacRevision } from '../rbac/revision-lock.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import { authorizeAccountAccess } from './account-access.repository.js';
+import { getLiveSession, listLiveSessions } from './session-management.repository.js';
 import {
   type RevocationRequest,
   type RevocationResult,
@@ -30,6 +37,10 @@ export interface SessionActor {
   readonly sessionId: string;
 }
 export type SessionOpContext = AuditContext;
+
+/** isCurrent is only meaningful when an administrator looks at their own account. */
+const currentOf = (actor: SessionActor, targetUserId: string) =>
+  targetUserId === actor.userId ? actor.sessionId : undefined;
 
 @Injectable()
 export class SessionManagementService {
@@ -55,6 +66,37 @@ export class SessionManagementService {
       'self',
       context,
     );
+  }
+
+  /** Administrative read: the live sessions of `targetUserId` (S1-09f); same authorization, no lock. */
+  listUserSessions(
+    actor: SessionActor,
+    targetUserId: string,
+    query: SessionListQuery,
+  ): Promise<SessionList> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const target = await this.authorize(tx, actor.userId, targetUserId);
+      return listLiveSessions(tx, target.userId, query, currentOf(actor, target.userId));
+    });
+  }
+
+  /** Administrative read: one live session of `targetUserId`, bound to that user (else 404). */
+  getUserSession(
+    actor: SessionActor,
+    targetUserId: string,
+    sessionId: string,
+  ): Promise<SessionSummary> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const target = await this.authorize(tx, actor.userId, targetUserId);
+      const found = await getLiveSession(
+        tx,
+        target.userId,
+        sessionId,
+        currentOf(actor, target.userId),
+      );
+      if (found === undefined) throw scopedNotFound();
+      return found;
+    });
   }
 
   /** Administrative: one session of `targetUserId`. */

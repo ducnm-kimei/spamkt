@@ -85,7 +85,7 @@ class AccessTokenResponseDto implements AccessTokenResponse {
 /** Swagger classes of this controller, checked against the zod contracts by the tests. */
 export const AUTH_MODELS = { LoginRequestDto, AccessTokenResponseDto };
 
-const cookieOf = ({ refreshCookie: c }: ApiAuthConfig): CookieOptions => ({
+export const cookieOf = ({ refreshCookie: c }: ApiAuthConfig): CookieOptions => ({
   path: c.path,
   httpOnly: c.httpOnly,
   sameSite: c.sameSite,

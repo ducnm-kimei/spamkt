@@ -10,16 +10,24 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { AuthController } from './auth.controller.js';
 import { AUTH_REDIS_OPTIONS, LoginLimiter } from './login-limiter.js';
 import { LoginService } from './login.service.js';
+import { MeSessionsController } from './me-sessions.controller.js';
 import { PasswordService } from './password.service.js';
+import { SessionManagementService } from './session-management.service.js';
 import { SessionService } from './session.service.js';
+import { UserSessionsController } from './user-sessions.controller.js';
 
 export const AUTH_REDIS = Symbol('AUTH_REDIS');
 
 @Module({
   imports: [AuditModule],
-  controllers: [AuthController],
+  controllers: [AuthController, MeSessionsController, UserSessionsController],
   providers: [
     PasswordService,
+    {
+      provide: SessionManagementService,
+      inject: [AuditWriter],
+      useFactory: (audit: AuditWriter) => new SessionManagementService(audit),
+    },
     {
       provide: AUTH_REDIS,
       inject: [API_CONFIG],

@@ -595,6 +595,14 @@ describe('route access metadata', () => {
           'GET /healthz': 'public',
           'GET /readyz': 'public',
           'GET /me': 'authenticated', // S1-08i
+          'GET /me/sessions': 'authenticated', // S1-09e
+          'GET /me/sessions/:id': 'authenticated',
+          'DELETE /me/sessions': 'authenticated',
+          'DELETE /me/sessions/:id': 'authenticated',
+          'GET /users/:id/sessions': 'permission:user.manage', // S1-09f
+          'GET /users/:id/sessions/:sessionId': 'permission:user.manage',
+          'DELETE /users/:id/sessions': 'permission:user.manage',
+          'DELETE /users/:id/sessions/:sessionId': 'permission:user.manage',
           'POST /auth/login': 'public',
           'POST /auth/refresh': 'public',
           'POST /auth/logout': 'authenticated',
