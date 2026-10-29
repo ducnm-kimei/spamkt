@@ -11,6 +11,7 @@ import {
   CredentialTokenRateLimitedError,
 } from '../../src/modules/auth/credential-token-consume.service.js';
 import { issueCredentialLink } from '../../src/modules/auth/credential-link.service.js';
+import { credentialTokenDigest } from '../../src/modules/auth/credential-token.repository.js';
 import { LoginLimiterError } from '../../src/modules/auth/login-limiter.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { createSession } from '../../src/modules/auth/sessions.repository.js';
@@ -52,7 +53,6 @@ async function fixture() {
   invalidate.mockClear();
   const tenantId = await createTestTenant('Spa consume');
   const ids = { invited: uuidv7(), active: uuidv7(), disabled: uuidv7(), mgr: uuidv7() };
-  const sessions: string[] = [];
   await withTenant(tenantId, async (tx) => {
     await tx.insert(users).values([
       { id: ids.invited, tenantId, fullName: 'Mới', email: 'moi@spa.vn', status: 'invited' },
@@ -69,12 +69,11 @@ async function fixture() {
       { tenantId, userId: ids.disabled, passwordHash: OLD_HASH },
     ]);
     for (const uid of [ids.active, ids.active, ids.disabled]) {
-      const s = await createSession(
+      await createSession(
         tx,
         { userId: uid, refreshTokenDigest: generateRefreshToken().digest },
         { idleSeconds: 3600, absoluteSeconds: 86_400 },
       );
-      sessions.push(s.sessionId);
     }
   });
   const issue = (userId: string, purpose: 'activation' | 'password_reset') =>
@@ -83,7 +82,7 @@ async function fixture() {
     ).then((r) => r.token);
   const consume = (token: string, over: Record<string, unknown> = {}, tenant = tenantId) =>
     service.consume({ tenantId: tenant, ip: '203.0.113.7', token, newPassword: NEW, ...over });
-  return { tenantId, ids, sessions, issue, consume };
+  return { tenantId, ids, issue, consume };
 }
 const q = <T extends Record<string, unknown>>(tenantId: string, query: ReturnType<typeof sql>) =>
   withTenant(tenantId, async (tx) => (await tx.execute<T>(query)).rows);
@@ -169,7 +168,73 @@ describe('password reset', () => {
 });
 
 describe('invalid links', () => {
-  it('unknown, malformed, superseded, expired and cross-tenant all read alike', async () => {
+  it('an expired link reads like any other invalid one', async () => {
+    const f = await fixture();
+    const token = `${'B'.repeat(42)}Q`;
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO user_credential_tokens
+        (id, tenant_id, user_id, purpose, token_hash, expires_at)
+        VALUES (${uuidv7()}, ${f.tenantId}, ${f.ids.active}, 'password_reset',
+          ${credentialTokenDigest(token)}, now() + interval '1 millisecond')`),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await outcome(f.consume(token))).toBe(BAD);
+  });
+
+  it('activating a disabled user is invalid and writes nothing', async () => {
+    const f = await fixture();
+    const token = await f.issue(f.ids.invited, 'activation');
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(
+        sql`UPDATE users SET status = 'disabled', disabled_at = now() WHERE id = ${f.ids.invited}`,
+      ),
+    );
+    expect(await outcome(f.consume(token))).toBe(BAD);
+    const [u] = await q<{ status: string; n: number }>(
+      f.tenantId,
+      sql`SELECT u.status, (SELECT count(*)::int FROM user_credentials c WHERE c.user_id = u.id) AS n FROM users u WHERE u.id = ${f.ids.invited}`,
+    );
+    expect(u).toMatchObject({ status: 'disabled', n: 0 });
+    expect(forgive).not.toHaveBeenCalled();
+  });
+
+  it('activating an invited user who already has a credential is invalid, link unconsumed', async () => {
+    const f = await fixture();
+    const token = await f.issue(f.ids.invited, 'activation');
+    await withTenant(f.tenantId, (tx) =>
+      tx.insert(userCredentials).values({
+        tenantId: f.tenantId,
+        userId: f.ids.invited,
+        passwordHash: OLD_HASH,
+      }),
+    );
+    expect(await outcome(f.consume(token))).toBe(BAD);
+    const [row] = await q<{ live: boolean }>(
+      f.tenantId,
+      sql`SELECT consumed_at IS NULL AS live FROM user_credential_tokens WHERE user_id = ${f.ids.invited}`,
+    );
+    expect(row!.live).toBe(true);
+    const [u] = await q<{ status: string }>(
+      f.tenantId,
+      sql`SELECT status FROM users WHERE id = ${f.ids.invited}`,
+    );
+    expect(u!.status).toBe('invited');
+  });
+
+  it('a weak password is 400 for any token, costs no lookup and is not counted', async () => {
+    const f = await fixture();
+    const token = await f.issue(f.ids.active, 'password_reset');
+    for (const t of [token, 'A'.repeat(43), 'not-a-token']) {
+      forgive.mockClear();
+      expect(await outcome(f.consume(t, { newPassword: 'ngắn' }))).toBe('400 PASSWORD_POLICY');
+      expect(forgive).toHaveBeenCalledTimes(1);
+    }
+    forgive.mockClear();
+    expect(await outcome(f.consume('A'.repeat(43)))).toBe(BAD);
+    expect(forgive).not.toHaveBeenCalled(); // failed-link attempts stay counted
+  });
+
+  it('unknown, malformed, superseded and cross-tenant all read alike', async () => {
     const f = await fixture();
     const other = await fixture();
     const first = await f.issue(f.ids.active, 'password_reset');

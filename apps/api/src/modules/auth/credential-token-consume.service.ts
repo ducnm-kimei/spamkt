@@ -3,19 +3,23 @@
 // purpose from the stored token, never from the request. Flow, as login / password change:
 //  (1) admit through the limiter (tenant + trusted IP) BEFORE any lookup or argon2; a refusal or a
 //      Redis failure is final (fail closed); a failure keeps its reservation, success forgives it;
-//  (2) lock-free pre-read of the live token -> user + purpose; the new password is checked against
-//      the policy and hashed OUTSIDE any transaction under the shared ARGON2_SLOTS;
+//  (2) the GENERIC password policy (length, well-formedness: independent of any user) runs first,
+//      for every token live or not: a weak password is 400 PASSWORD_POLICY with no argon2 and no
+//      token lookup, and gives back its reservation (pure validation, not a guess). Then a
+//      lock-free pre-read of the live token -> user + purpose, and the password is hashed OUTSIDE
+//      any transaction under the shared ARGON2_SLOTS;
 //  (3) ONE transaction, lock order lockRbacRevision -> users -> token row -> user_credentials ->
 //      sessions -> refresh tokens (issuance locks the revision first, so no deadlock): the token is
 //      consumed by a guarded UPDATE, status is judged again under the lock (activation: invited,
-//      reset: active, disabled never), the policy again against the locked identifiers, then the
+//      reset: active, disabled never), only the identifier-dependent policy (password equals the user's email/phone) against the locked
+//      identifiers (a rejection rolls the consume back and keeps its reservation), then the
 //      credential is written, lockout cleared, user.password_set audited (anonymous actor, object =
 //      the token's user) and every session and refresh token revoked with its event. Activation
 //      runs through PermissionChanges (kind user_password_set: cache invalidated after COMMIT);
 //      invited -> active leaves used_users unchanged (invited users already count, #260).
 // Unknown, consumed, expired, superseded, cross-tenant and wrong-state links are all one
 // CREDENTIAL_TOKEN_INVALID after the same argon2 work. Nothing secret is logged or audited.
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
   AUTH_ERROR_CODES,
@@ -85,14 +89,20 @@ const unavailable = (retryAfter: number) =>
 @Injectable()
 export class CredentialTokenConsumeService {
   constructor(
+    @Inject(CREDENTIAL_TOKEN_LIMITER)
     private readonly limiter: Pick<LoginLimiter, 'admit' | 'forgive'>,
-    private readonly passwords: PasswordService,
-    private readonly audit: AuditWriter,
-    private readonly changes: PermissionChanges,
+    @Inject(PasswordService) private readonly passwords: PasswordService,
+    @Inject(AuditWriter) private readonly audit: AuditWriter,
+    @Inject(PermissionChanges) private readonly changes: PermissionChanges,
   ) {}
 
   async consume(req: CredentialTokenConsumeRequest): Promise<void> {
     const ticket = await this.admit(req);
+    const generic = passwordPolicyIssues(req.newPassword);
+    if (generic.length > 0) {
+      await this.limiter.forgive(ticket); // validation only, nothing guessed
+      throw new AppException(400, AUTH_ERROR_CODES.PASSWORD_POLICY, generic.join(','));
+    }
     const digest = credentialTokenSchema.safeParse(req.token).success
       ? credentialTokenDigest(req.token)
       : undefined;
@@ -102,13 +112,8 @@ export class CredentialTokenConsumeService {
     const user = found
       ? await withTenant(req.tenantId, (tx) => readTokenUser(tx, req.tenantId, found.userId, false))
       : undefined;
-    const policy = user ?? {};
-    const issues = passwordPolicyIssues(req.newPassword, policy);
-    if (user && issues.length > 0) {
-      throw new AppException(400, AUTH_ERROR_CODES.PASSWORD_POLICY, issues.join(','));
-    }
-    // Same argon2 work for every outcome (an unusable link hashes too, when the password is hashable).
-    const hash = issues.length === 0 ? await this.hashBounded(req.newPassword, req.signal) : '';
+    // Same argon2 work for every outcome (an unusable link hashes too).
+    const hash = await this.hashBounded(req.newPassword, req.signal);
     if (!digest || !found || !user) throw invalid();
 
     const entry = (
