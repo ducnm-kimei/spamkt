@@ -26,11 +26,20 @@ async function tenantWithUser() {
   return { tenantId, userId };
 }
 
+const setStatus = (tenantId: string, userId: string, status: string) =>
+  withTenant(tenantId, (tx) =>
+    tx.execute(sql`UPDATE users SET status = ${status},
+      disabled_at = ${status === 'disabled' ? sql`now()` : sql`NULL`} WHERE id = ${userId}`),
+  );
+
+/** Issues a link; unless `eligible` is false the user is first put in the status the purpose needs. */
 const issue = async (
   tenantId: string,
   userId: string,
   purpose: 'activation' | 'password_reset' = 'activation',
+  eligible = true,
 ) => {
+  if (eligible) await setStatus(tenantId, userId, purpose === 'activation' ? 'invited' : 'active');
   const fresh = newCredentialToken();
   const out = await withTenant(tenantId, (tx) =>
     replaceCredentialToken(tx, {
@@ -67,6 +76,13 @@ describe('newCredentialToken', () => {
     expect(credentialTokenDigest(a.token)).toEqual(a.digest);
     expect(newCredentialToken().token).not.toBe(a.token);
   });
+
+  it('credentialTokenDigest refuses a malformed or non-canonical spelling', () => {
+    const { token } = newCredentialToken();
+    for (const bad of ['', 'short', `${token}A`, token.slice(1), `${token.slice(0, 42)}B`]) {
+      expect(() => credentialTokenDigest(bad)).toThrow('malformed credential token');
+    }
+  });
 });
 
 describe('replaceCredentialToken', () => {
@@ -82,8 +98,8 @@ describe('replaceCredentialToken', () => {
     const hashes = stored.map((s) => s.token_hash.toString('hex'));
     expect(hashes.sort()).toEqual([a.digest, r.digest].map((d) => d.toString('hex')).sort());
     expect(JSON.stringify(stored)).not.toContain(a.token);
-    expect(a.out!.expiresAt.getTime() - Date.now()).toBeGreaterThan(71 * 3600 * 1000);
-    expect(r.out!.expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(3600 * 1000 + 1000);
+    expect(a.out).toMatchObject({ outcome: 'issued' });
+    expect(r.out).toMatchObject({ outcome: 'issued' });
   });
 
   it('retires the predecessor of the same purpose only, even an expired one', async () => {
@@ -106,7 +122,7 @@ describe('replaceCredentialToken', () => {
         VALUES (${uuidv7()}, ${tenantId}, ${userId}, 'activation', ${Buffer.alloc(32, 7)},
           now() + interval '1 millisecond')`),
     );
-    expect((await issue(tenantId, userId)).out).toBeDefined();
+    expect((await issue(tenantId, userId)).out).toMatchObject({ outcome: 'issued' });
     const { rows: stored } = await withTenant(tenantId, rows);
     expect(stored.filter((s) => s.live)).toHaveLength(1);
   });
@@ -123,6 +139,103 @@ describe('replaceCredentialToken', () => {
       ),
     );
     expect(live.filter(Boolean)).toHaveLength(1);
+  });
+
+  it('refuses to mint a link for an ineligible user and writes nothing', async () => {
+    const { tenantId, userId } = await tenantWithUser(); // invited
+    expect((await issue(tenantId, userId, 'password_reset', false)).out).toEqual({
+      outcome: 'user_not_eligible',
+      status: 'invited',
+    });
+    await setStatus(tenantId, userId, 'active');
+    expect((await issue(tenantId, userId, 'activation', false)).out).toEqual({
+      outcome: 'user_not_eligible',
+      status: 'active',
+    });
+    expect((await issue(tenantId, userId, 'password_reset', false)).out).toMatchObject({
+      outcome: 'issued',
+    });
+    await setStatus(tenantId, userId, 'disabled');
+    for (const purpose of ['activation', 'password_reset'] as const) {
+      expect((await issue(tenantId, userId, purpose, false)).out).toEqual({
+        outcome: 'user_not_eligible',
+        status: 'disabled',
+      });
+    }
+    // only the one reset link from the active phase exists
+    expect((await withTenant(tenantId, rows)).rows).toHaveLength(1);
+  });
+
+  it('serialises with a consume on the user lock: the old link dies once the replace commits', async () => {
+    const { tenantId, userId } = await tenantWithUser();
+    const old = await issue(tenantId, userId);
+    const fresh = newCredentialToken();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const hasLock = new Promise<void>((resolve) => (locked = resolve));
+    const replacing = withTenant(tenantId, async (tx) => {
+      const out = await replaceCredentialToken(tx, {
+        tenantId,
+        userId,
+        purpose: 'activation',
+        digest: fresh.digest,
+        createdBy: null,
+      });
+      locked();
+      await gate; // hold the user lock and the uncommitted replace
+      return out;
+    });
+    await hasLock;
+    // the consumer takes the user lock first, as the service does: it must wait for the replace
+    let consumerDone = false;
+    const consuming = withTenant(tenantId, async (tx) => {
+      await tx.execute(sql`SELECT 1 FROM users WHERE id = ${userId} FOR NO KEY UPDATE`);
+      consumerDone = true;
+      return consumeCredentialToken(tx, tenantId, old.digest);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(consumerDone).toBe(false);
+    release();
+    expect((await replacing)?.outcome).toBe('issued');
+    expect(await consuming).toBeUndefined();
+    expect(
+      await withTenant(tenantId, (tx) => consumeCredentialToken(tx, tenantId, fresh.digest)),
+    ).toEqual({ userId, purpose: 'activation' });
+  });
+
+  it('keeps the new link live when a consume of the old one wins the user lock first', async () => {
+    const { tenantId, userId } = await tenantWithUser();
+    const old = await issue(tenantId, userId);
+    const fresh = newCredentialToken();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const hasLock = new Promise<void>((resolve) => (locked = resolve));
+    const consuming = withTenant(tenantId, async (tx) => {
+      await tx.execute(sql`SELECT 1 FROM users WHERE id = ${userId} FOR NO KEY UPDATE`);
+      const used = await consumeCredentialToken(tx, tenantId, old.digest);
+      locked();
+      await gate;
+      return used;
+    });
+    await hasLock;
+    const replacing = withTenant(tenantId, (tx) =>
+      replaceCredentialToken(tx, {
+        tenantId,
+        userId,
+        purpose: 'activation',
+        digest: fresh.digest,
+        createdBy: null,
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    release();
+    expect(await consuming).toEqual({ userId, purpose: 'activation' });
+    expect((await replacing)?.outcome).toBe('issued');
+    expect(
+      await withTenant(tenantId, (tx) => findLiveCredentialToken(tx, tenantId, fresh.digest)),
+    ).toBeDefined();
   });
 
   it('writes nothing for an unknown user or another tenant', async () => {

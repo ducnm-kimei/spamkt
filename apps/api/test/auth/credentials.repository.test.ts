@@ -236,11 +236,29 @@ describe('insertCredential and reset', () => {
     await withTenant(tenantId, (tx) =>
       tx.insert(users).values({ id: fresh, tenantId, fullName: 'Nga', email: 'nga@spa.vn' }),
     );
-    await withTenant(tenantId, (tx) => insertCredential(tx, tenantId, fresh, HASH));
-    const duplicate = withTenant(tenantId, (tx) =>
-      insertCredential(tx, tenantId, fresh, OTHER_HASH),
+    expect(await withTenant(tenantId, (tx) => insertCredential(tx, tenantId, fresh, HASH))).toBe(
+      true,
     );
-    await expect(duplicate).rejects.toThrow();
+    const { rows: first } = await withTenant(tenantId, (tx) =>
+      tx.execute<{ stamped: boolean }>(
+        sql`SELECT password_changed_at IS NOT NULL AS stamped FROM user_credentials
+            WHERE user_id = ${fresh}`,
+      ),
+    );
+    expect(first[0]!.stamped).toBe(true);
+    // invited users cannot log in: read the lockout state through the unlock lock
+    expect(await withTenant(tenantId, (tx) => lockCredentialForUnlock(tx, fresh))).toEqual(
+      RESET_LOCKOUT_STATE,
+    );
+    expect(
+      await withTenant(tenantId, (tx) => insertCredential(tx, tenantId, fresh, OTHER_HASH)),
+    ).toBe(false);
+    const { rows: kept } = await withTenant(tenantId, (tx) =>
+      tx.execute<{ password_hash: string }>(
+        sql`SELECT password_hash FROM user_credentials WHERE user_id = ${fresh}`,
+      ),
+    );
+    expect(kept[0]!.password_hash).toBe(HASH);
     const locked = new Date(Date.now() + 3_600_000);
     await withTenant(tenantId, async (tx) => {
       await saveLockoutState(tx, ids.active, {

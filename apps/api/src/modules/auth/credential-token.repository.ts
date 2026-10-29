@@ -10,12 +10,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
   CREDENTIAL_TOKEN_BYTES,
+  CREDENTIAL_TOKEN_PATTERN,
   CREDENTIAL_TOKEN_TTL_SECONDS,
   type CredentialTokenPurpose,
 } from '@spamkt/shared';
 import { and, eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { userCredentialTokens, users } from '../../db/schema/index.js';
+import { userCredentialTokens, users, type USER_STATUSES } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 
 /** A fresh token: the canonical base64url spelling (for the link) and its digest (for storage). */
@@ -27,9 +28,18 @@ export function newCredentialToken(): { readonly token: string; readonly digest:
   };
 }
 
-/** Digest of a token already validated against CREDENTIAL_TOKEN_PATTERN (canonical, 43 chars). */
-export const credentialTokenDigest = (token: string): Buffer =>
-  createHash('sha256').update(Buffer.from(token, 'base64url')).digest();
+/** Digest of a token already validated against CREDENTIAL_TOKEN_PATTERN (canonical, 43 chars).
+ * Callers pre-validate; the re-check here is a guard so a lax spelling never aliases a digest. */
+export function credentialTokenDigest(token: string): Buffer {
+  if (!CREDENTIAL_TOKEN_PATTERN.test(token)) throw new Error('malformed credential token');
+  return createHash('sha256').update(Buffer.from(token, 'base64url')).digest();
+}
+
+// One predicate for "this link is live" and one SET for "use it", shared by find and consume. Expiry
+// is judged at clock_timestamp() (the instant of the statement), not now() (the transaction's
+// start): a consume that waited for the user lock must not accept a link that expired meanwhile.
+const LIVE_LINK = sql`${userCredentialTokens.consumedAt} IS NULL AND ${userCredentialTokens.expiresAt} > clock_timestamp()`;
+const CONSUME_SET = { consumedAt: sql`now()`, updatedAt: sql`now()` };
 
 /** What a successful consumption proves; the caller acts on the stored user and purpose only. */
 export interface ConsumedCredentialToken {
@@ -42,6 +52,8 @@ export interface ConsumedCredentialToken {
  * link of this user and purpose (expired ones too: they still occupy the partial unique index),
  * then inserts the new one, expiring at the database clock plus the purpose's lifetime. Returns
  * the new expiry, or undefined when the user does not exist in the tenant (nothing is written).
+ * Never mints a link for an ineligible user (nothing is written): activation needs an `invited`
+ * user, a password reset an `active` one; the result then carries the user's status.
  */
 export async function replaceCredentialToken(
   tx: Tx,
@@ -52,16 +64,22 @@ export async function replaceCredentialToken(
     readonly digest: Buffer;
     readonly createdBy: string | null;
   },
-): Promise<{ readonly expiresAt: Date } | undefined> {
+): Promise<
+  | { readonly outcome: 'issued'; readonly expiresAt: Date }
+  | { readonly outcome: 'user_not_eligible'; readonly status: (typeof USER_STATUSES)[number] }
+  | undefined
+> {
   const [user] = await tx
-    .select({ id: users.id })
+    .select({ id: users.id, status: users.status })
     .from(users)
     .where(and(eq(users.tenantId, input.tenantId), eq(users.id, input.userId)))
     .for('no key update');
   if (user === undefined) return undefined;
+  const eligible = input.purpose === 'activation' ? 'invited' : 'active';
+  if (user.status !== eligible) return { outcome: 'user_not_eligible', status: user.status };
   await tx
     .update(userCredentialTokens)
-    .set({ consumedAt: sql`now()`, updatedAt: sql`now()` })
+    .set(CONSUME_SET)
     .where(
       and(
         eq(userCredentialTokens.tenantId, input.tenantId),
@@ -78,7 +96,7 @@ export async function replaceCredentialToken(
       now() + make_interval(secs => ${CREDENTIAL_TOKEN_TTL_SECONDS[input.purpose]}),
       ${input.createdBy})
     RETURNING expires_at`);
-  return { expiresAt: new Date(result.rows[0]!.expires_at) };
+  return { outcome: 'issued', expiresAt: new Date(result.rows[0]!.expires_at) };
 }
 
 /** The user and purpose a live link stands for, without consuming it or taking a lock (the
@@ -96,7 +114,7 @@ export async function findLiveCredentialToken(
       and(
         eq(userCredentialTokens.tenantId, tenantId),
         eq(userCredentialTokens.tokenHash, digest),
-        sql`${userCredentialTokens.consumedAt} IS NULL AND ${userCredentialTokens.expiresAt} > now()`,
+        LIVE_LINK,
       ),
     );
   return row;
@@ -104,8 +122,8 @@ export async function findLiveCredentialToken(
 
 /**
  * The guarded consumption: marks the link used only if it is this tenant's, unconsumed and
- * unexpired at the database clock (now() is the transaction's start, so a call that waited for a
- * lock is judged at its own start, as migration 0018 documents). Zero rows (unknown, consumed,
+ * unexpired at the database clock's current instant (clock_timestamp(), so a call that waited for
+ * a lock is judged when it runs, not when its transaction began). Zero rows (unknown, consumed,
  * superseded, expired, cross-tenant) is undefined: the caller treats all alike as invalid.
  */
 export async function consumeCredentialToken(
@@ -115,12 +133,12 @@ export async function consumeCredentialToken(
 ): Promise<ConsumedCredentialToken | undefined> {
   const [row] = await tx
     .update(userCredentialTokens)
-    .set({ consumedAt: sql`now()`, updatedAt: sql`now()` })
+    .set(CONSUME_SET)
     .where(
       and(
         eq(userCredentialTokens.tenantId, tenantId),
         eq(userCredentialTokens.tokenHash, digest),
-        sql`${userCredentialTokens.consumedAt} IS NULL AND ${userCredentialTokens.expiresAt} > now()`,
+        LIVE_LINK,
       ),
     )
     .returning({ userId: userCredentialTokens.userId, purpose: userCredentialTokens.purpose });
