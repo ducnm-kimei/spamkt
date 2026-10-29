@@ -1,4 +1,4 @@
-# Quy trình tự động: Claude điều phối, Codex lập kế hoạch, thực thi theo tầng
+# Quy trình tự động: Claude điều phối, Codex lập kế hoạch, agent Claude thực thi
 
 Trạng thái: đã duyệt · Cập nhật: 2026-10-29 · Gọi bằng skill `cook` (ví dụ `/cook S0` hoặc `/cook S0-03`)
 
@@ -9,8 +9,8 @@ Trạng thái: đã duyệt · Cập nhật: 2026-10-29 · Gọi bằng skill `c
 | Vai trò | Ai | Được làm | Không được làm |
 | --- | --- | --- | --- |
 | **Điều phối** | Phiên Claude Code chính (Sonnet) | Chọn task, gọi Codex, duyệt prompt, phân tầng và giao người thực thi, review theo tầng, merge PR không nhạy cảm, cập nhật trạng thái, gửi thông báo | Tự viết code tính năng (giao cho agent); merge PR `needs-owner` (trừ khi chủ dự án ra lệnh `merge #<số đó>` trong phiên, §8b); push thẳng vào `dev` hoặc `main` |
-| **Lập kế hoạch** | Codex CLI, chế độ chỉ đọc | Nhận yêu cầu từ Claude, đọc repo, phân tích, trả prompt thực thi theo `codex-plan.schema.json` | Sửa file, chạy lệnh ghi (sandbox `read-only`); **review PR**; thực thi chỉ trong lượt riêng theo mục 5a |
-| **Thực thi** | Codex T0–T2 hoặc agent Claude Sonnet T3, trong worktree riêng (mục 5a) | Code, test, commit, push nhánh task, mở PR vào `dev` | Merge; sửa ngoài phạm vi task; đổi tài liệu quy trình này |
+| **Lập kế hoạch** | Codex CLI, chế độ chỉ đọc | Nhận yêu cầu từ Claude, đọc repo, phân tích, trả prompt thực thi theo `codex-plan.schema.json` | Sửa file, chạy lệnh ghi (sandbox `read-only`); **review PR**; **thực thi code** (Codex chỉ phân tích) |
+| **Thực thi** | Agent Claude (model do điều phối viên chọn theo tầng, mục 5a), trong worktree riêng | Code, test, commit, push nhánh task, mở PR vào `dev` | Merge; sửa ngoài phạm vi task; đổi tài liệu quy trình này |
 | **Chủ dự án** | Bạn | Duyệt PR `needs-owner`, trả lời câu hỏi, merge `dev` → `main` | — |
 
 Nếu Codex không dùng được (hết lượt gói Free, lỗi đăng nhập, quá thời gian), điều phối viên **tự lập kế hoạch** bằng cùng khuôn JSON, ghi `planner: claude-fallback` trong PR.
@@ -97,9 +97,9 @@ perl -e 'alarm 900; exec @ARGV' \
 
 ## 5. Giao người thực thi
 
-Phân tầng từng PR con theo mục 5a. T0–T2 dùng thẻ task và script Codex; T3 dùng Agent tool như dưới đây.
+Phân tầng từng PR con theo mục 5a để chọn model, rồi giao cho agent Claude như dưới đây.
 
-Với T3, gọi Agent tool với `isolation: "worktree"`. Prompt cho agent gồm:
+Gọi Agent tool với `model` theo tầng (mục 5a) và `isolation: "worktree"` (hoặc worktree sẵn có kèm `.env` riêng). Prompt cho agent gồm:
 1. Tiêu đề: `Task <ID>: <tên>`, nhánh `<sprint>/<id>-<slug>` tạo từ `origin/dev`.
 2. Bắt buộc đọc trước: `CLAUDE.md`, `docs/plan/workflow/definition-of-done.md`, và các skill dự án mà kế hoạch nêu.
 3. Nguyên văn `execution_prompt` đã duyệt + `acceptance_checks`.
@@ -109,39 +109,24 @@ Với T3, gọi Agent tool với `isolation: "worktree"`. Prompt cho agent gồm
 
 Mỗi lần chỉ chạy **một** agent thực thi ở S0 (các task phụ thuộc nhau). Song song chỉ xét từ S1 với task độc lập.
 
-## 5a. Phân tầng và chọn người thực thi
+## 5a. Phân tầng và chọn model
 
-Chủ dự án chốt 29/10/2026: Claude và Codex làm việc với nhau để tối ưu context và chi phí.
+Chủ dự án chốt 29/10/2026: **Codex chỉ phân tích và lập kế hoạch (chỉ đọc); mọi code do agent Claude viết.** Điều phối viên Claude (phiên cook chạy Sonnet) nhận trách nhiệm đánh giá độ phức tạp của từng PR con, từ đó chọn model cho agent thực thi và mức review.
 
-Điều phối viên Claude (phiên cook chạy **Sonnet**) phân tầng từng PR con trước khi giao:
+| Tầng | Dấu hiệu | Model agent thực thi | Review |
+| --- | --- | --- | --- |
+| **T0 vặt** | docs, bảng trạng thái, đổi tên, dọn code, sửa test hay hỏng | `haiku` | không |
+| **T1 đơn giản** | làm theo mẫu có sẵn, không chạm vùng nhạy cảm (UI, component, CRUD không RLS/quyền mới) | `sonnet` | không; merge khi test trên máy xanh, đủ điều kiện mục 6 |
+| **T2 trung bình** | chạm vùng nhạy cảm (RLS, quyền, xác thực, migration, audit, dữ liệu nhạy cảm) nhưng dùng cơ chế đã có | `sonnet` | một lần `code-review high` |
+| **T3 phức tạp** | cơ chế mới (hàm SECURITY DEFINER, ngoại lệ RLS, thứ tự khóa, giao thức xác thực, zca-js/hàng đợi gửi) | `sonnet`; `opus` chỉ khi chủ dự án đồng ý trước | `code-review high` |
 
-- **T0 vặt**: docs, bảng trạng thái, đổi tên, dọn code, sửa test hay hỏng. Thực thi: Codex, `model_reasoning_effort=low`. Review: không.
-- **T1 đơn giản**: làm theo mẫu có sẵn, không chạm vùng nhạy cảm (UI, component, CRUD không RLS/quyền mới). Thực thi: Codex `medium`. Review: không; merge khi test trên máy xanh, đủ điều kiện mục 6.
-- **T2 trung bình**: chạm vùng nhạy cảm (RLS, quyền, xác thực, migration, audit, dữ liệu nhạy cảm) nhưng dùng cơ chế đã có. Thực thi: Codex `high`. Review: một lần `code-review high` bằng Claude.
-- **T3 phức tạp**: cơ chế mới (hàm SECURITY DEFINER, ngoại lệ RLS, thứ tự khóa, giao thức xác thực, zca-js/hàng đợi gửi). Thực thi: agent Claude Sonnet; dùng Opus phải hỏi chủ dự án trước. Review: `code-review high`.
+Cách đánh giá: đọc `pull_requests` và `sensitive_areas` trong kế hoạch của Codex, đối chiếu dấu hiệu ở bảng. Phân vân giữa hai tầng thì chọn tầng cao hơn. Ghi tầng và model đã chọn vào mô tả PR.
 
-Phân vân giữa hai tầng thì chọn tầng cao hơn. Lập kế hoạch vẫn do Codex (mục 3).
+**Prompt giao agent**: điều phối viên viết từ `execution_prompt` + phần của PR con trong kế hoạch (mục 5), không dán nội dung file; thêm quy tắc Docker (`COMPOSE_PROJECT_NAME=spa-<task>` + cổng riêng, kiểm `docker compose config` trước `make`, không đụng project `spamkt`, Docker không trả lời 30 s thì dừng), `make test`/`make lint`/`make gen` đầy đủ một lần ở cuối, báo cáo cuối ≤ 25 dòng.
 
-**Thẻ task cho Codex**: điều phối viên viết, ≤ 60 dòng, không dán nội dung file. Gồm:
+**Vòng sửa**: lỗi test trên máy hoặc phát hiện nghiêm trọng của review → giao lại agent đang thực thi (SendMessage) kèm danh sách lỗi đã lọc + đuôi log ≤ 40 dòng. Tối đa 1 vòng sửa (2 nếu là lỗi bảo mật); sau vòng sửa điều phối viên tự đọc diff vòng sửa, không review lại cả PR.
 
-- Mã task + tầng; nhánh và base; file cần đọc (đường dẫn).
-- Việc phải làm và tiêu chí nghiệm thu (lấy từ kế hoạch); bất biến liên quan.
-- Quy tắc Docker: `COMPOSE_PROJECT_NAME=spa-<task>` + cổng riêng; kiểm `docker compose config` trước `make`; không đụng project `spamkt`; Docker không trả lời 30 s thì dừng.
-- Test file liên quan khi sửa; `make test`/`make lint`/`make gen` đầy đủ một lần ở cuối.
-- Cấm merge, force push, sửa tài liệu quy trình, gọi dịch vụ thật.
-- Mở PR theo mẫu, nhãn `sprint:<S>`; báo cáo cuối ≤ 25 dòng.
-
-**Cách chạy Codex thực thi**:
-
-```bash
-scripts/cook-codex-exec.sh <worktree> <thẻ-task.md> .cook/<task>/<pr>/ <low|medium|high>
-```
-
-Codex chạy `--dangerously-bypass-approvals-and-sandbox` nhưng chỉ trong worktree riêng tạo bằng `git worktree add` + Compose project riêng (chủ dự án duyệt 29/10). Điều phối viên chỉ đọc `result.md`, không đọc `codex.log` trừ khi lỗi.
-
-**Vòng sửa**: lỗi test trên máy hoặc phát hiện nghiêm trọng của review → thẻ sửa mới cho Codex (danh sách lỗi đã lọc + đuôi log ≤ 40 dòng), chạy lại script trên cùng worktree. Tối đa 1 vòng sửa (2 nếu là lỗi bảo mật); sau vòng sửa điều phối viên tự đọc diff vòng sửa, không review lại cả PR. Codex thất bại 2 lần ở cùng PR → chuyển sang agent Claude Sonnet. Với T3, giao vòng sửa cho agent Claude Sonnet đang thực thi.
-
-**Giới hạn tải**: tối đa 2 bộ test chạy song song trên máy (Codex, agent, `cook-local-ci.sh` cộng lại). Không chạy tải dd/fsync.
+**Giới hạn tải**: tối đa 2 bộ test chạy song song trên máy (agent và `cook-local-ci.sh` cộng lại). Không chạy tải dd/fsync.
 
 **Kích thước PR**: giữ ≤ 8 file / ≤ 400 dòng theo mục 2a, nhưng không tách thêm khi chưa chạm giới hạn; gộp phần nhỏ liền nhau.
 
@@ -177,7 +162,7 @@ R2 chỉ tự merge khi `scripts/cook-merge-check.sh <PR> --auto R2` in `OK` (te
 
 Mỗi luồng nhận xét phải được **trả lời và resolve** trước khi báo chủ dự án: nhóm 1 → `Fixed in <sha>`; nhóm 2 → `Chờ chủ dự án quyết (xem mô tả PR)`; nhóm 3 → `Deferred → #<issue>`. Không để luồng mở.
 
-Hết số vòng sửa theo mục 5a mà vẫn còn phát hiện nghiêm trọng → `blocked`, gửi thông báo; Codex thất bại 2 lần thì chuyển sang agent Claude Sonnet trước.
+Hết số vòng sửa theo mục 5a mà vẫn còn phát hiện nghiêm trọng → `blocked`, gửi thông báo; agent thất bại 2 lần ở cùng PR thì nâng tầng (và hỏi chủ dự án nếu cần Opus).
 
 ## 7. Điều kiện dừng
 
