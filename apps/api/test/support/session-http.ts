@@ -46,7 +46,7 @@ export const bindHost = (host: string, tenantId: string) => hosts.set(host, tena
 
 export const call = (
   server: Server,
-  method: 'GET' | 'DELETE',
+  method: 'GET' | 'POST' | 'DELETE',
   host: string,
   path: string,
   token?: string,
