@@ -55,7 +55,7 @@ import { SessionService } from './session.service.js';
 /** Retry-After (s): logins queued for argon2 / client gone, and the limiter's Redis down. */
 export const LOGIN_BUSY_RETRY_AFTER_S = 1;
 export const LOGIN_LIMITER_RETRY_AFTER_S = 5;
-const unavailable = (retryAfter: number, quiet: boolean) =>
+export const unavailable = (retryAfter: number, quiet: boolean) =>
   new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE, undefined, { retryAfter, quiet });
 /** An unreachable database is a quiet 503 + Retry-After, as in AuthGuard; other errors pass. */
 const guarded = <T>(work: Promise<T>): Promise<T> =>

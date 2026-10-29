@@ -44,6 +44,9 @@ export const AUTH_REDIS_OPTIONS = {
   enableOfflineQueue: true,
 } as const satisfies RedisOptions;
 
+/** DI token of the limiter of POST /me/password (namespace `password`). */
+export const PASSWORD_CHANGE_LIMITER = Symbol('PASSWORD_CHANGE_LIMITER');
+
 const tenantId = z.uuid();
 const TIME = `local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000000 + tonumber(t[2])
@@ -151,7 +154,7 @@ export class LoginLimiter {
   constructor(
     private readonly redis: LimiterRedis,
     private readonly auth: Pick<ApiAuthConfig, 'ipLimit' | 'jwtSecret'>,
-    private readonly namespace: 'auth' | 'platform' = 'auth',
+    private readonly namespace: 'auth' | 'platform' | 'password' = 'auth',
   ) {
     this.#key = limiterKey(auth.jwtSecret);
     redis.defineCommand('authLoginReserve', { numberOfKeys: 2, lua: RESERVE });
@@ -166,7 +169,21 @@ export class LoginLimiter {
 
   /** Reserves this attempt in the window of (tenant, ip), or refuses it with Retry-After. */
   async admit(tenant: string, ip: string): Promise<Admission> {
-    const key = this.keyOf(tenant, ip);
+    return this.#reserve(this.keyOf(tenant, ip));
+  }
+
+  /** Same window per (tenant, user id): the password-change route (S1-09h) limits per account. */
+  async admitUser(tenant: string, userId: string): Promise<Admission> {
+    if (!tenantId.safeParse(tenant).success || !tenantId.safeParse(userId).success) {
+      throw new LoginLimiterInputError();
+    }
+    const mac = createHmac('sha256', this.#key)
+      .update(`user:${userId.toLowerCase()}`)
+      .digest('base64url');
+    return this.#reserve(`${this.namespace}:login_fail:${tenant.toLowerCase()}:${mac}`);
+  }
+
+  async #reserve(key: string): Promise<Admission> {
     const member = randomUUID();
     const { maxFailures, windowSeconds } = this.auth.ipLimit;
     let reply: unknown;

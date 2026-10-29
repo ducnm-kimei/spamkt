@@ -34,6 +34,7 @@ import {
   devPushTestResponseSchema,
   errorCodeForStatus,
   loginRequestSchema,
+  passwordChangeRequestSchema,
   meResponseSchema,
   platformAccessTokenResponseSchema,
   platformLoginRequestSchema,
@@ -43,6 +44,7 @@ import {
 } from '@spamkt/shared';
 import type { z } from 'zod';
 import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
+import { PASSWORD_CHANGE_MODELS } from '../src/modules/auth/password-change.controller.js';
 import { AUTH_MODELS } from '../src/modules/auth/auth.controller.js';
 import { ME_MODELS } from '../src/modules/rbac/me.controller.js';
 import { SESSION_MODELS } from '../src/modules/auth/me-sessions.controller.js';
@@ -151,6 +153,7 @@ describe('OpenAPI generation', () => {
       '/dev/push/test',
       '/healthz',
       '/me', // S1-08i
+      '/me/password', // S1-09h
       '/me/sessions', // S1-09e
       '/me/sessions/{id}',
       '/platform/auth/login',
@@ -308,6 +311,7 @@ describe('development push check (S0-11c)', () => {
       ['DevPushTestResponseDto', devPushTestResponseSchema],
       // S1-07i: the auth bodies follow the same rule.
       ['LoginRequestDto', loginRequestSchema],
+      ['PasswordChangeRequestDto', passwordChangeRequestSchema],
       ['AccessTokenResponseDto', accessTokenResponseSchema],
       // S1-15m: the Super Admin auth bodies too.
       ['PlatformLoginRequestDto', platformLoginRequestSchema],
@@ -451,6 +455,7 @@ describe('pagination schemas', () => {
         ...Object.keys(PLATFORM_AUTH_MODELS),
         ...Object.keys(ME_MODELS),
         ...Object.keys(SESSION_MODELS),
+        ...Object.keys(PASSWORD_CHANGE_MODELS),
         ...Object.keys(DEV_PUSH_MODELS),
         'PageDto',
         'ProbeStatusDto',
