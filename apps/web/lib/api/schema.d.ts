@@ -119,6 +119,42 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/me/sessions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** My live sessions, newest first. */
+    get: operations['listMySessions'];
+    put?: never;
+    post?: never;
+    /** Revoke every session of mine except the current one. */
+    delete: operations['revokeMyOtherSessions'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/me/sessions/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** One of my live sessions. */
+    get: operations['getMySession'];
+    put?: never;
+    post?: never;
+    /** Revoke one session of mine, the current one included. */
+    delete: operations['revokeMySession'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/platform/auth/login': {
     parameters: {
       query?: never;
@@ -182,6 +218,42 @@ export interface paths {
     put?: never;
     post?: never;
     delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/users/{id}/sessions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Live sessions of a staff member. */
+    get: operations['listUserSessions'];
+    put?: never;
+    post?: never;
+    /** Revoke every session of a staff member. */
+    delete: operations['revokeAllUserSessions'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/users/{id}/sessions/{sessionId}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** One live session of a staff member. */
+    get: operations['getUserSession'];
+    put?: never;
+    post?: never;
+    /** Revoke one session of a staff member. */
+    delete: operations['revokeUserSession'];
     options?: never;
     head?: never;
     patch?: never;
@@ -344,6 +416,29 @@ export interface components {
       branchIds: string[];
       /** @description Records of the user, at any branch. */
       own: boolean;
+    };
+    SessionListDto: {
+      items: components['schemas']['SessionSummaryDto'][];
+      /**
+       * Format: uuid
+       * @description Next `cursor`.
+       */
+      nextCursor: string | null;
+    };
+    SessionSummaryDto: {
+      /** Format: date-time */
+      createdAt: string;
+      deviceLabel: string | null;
+      /** Format: date-time */
+      expiresAt: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: date-time */
+      idleExpiresAt: string;
+      /** @description The session of the access token that made this request. */
+      isCurrent: boolean;
+      /** Format: date-time */
+      lastSeenAt: string;
     };
   };
   responses: never;
@@ -821,6 +916,256 @@ export interface operations {
       };
     };
   };
+  listMySessions: {
+    parameters: {
+      query?: {
+        cursor?: string;
+        limit?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SessionListDto'];
+        };
+      };
+      /** @description Malformed cursor or limit (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  revokeMyOtherSessions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Done (also when there was nothing to revoke). */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getMySession: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SessionSummaryDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a live session of mine (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  revokeMySession: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Revoked (a repeat is also 204). */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a same-origin request (FORBIDDEN). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not a session of mine (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   platformAuthLogin: {
     parameters: {
       query?: never;
@@ -1069,6 +1414,280 @@ export interface operations {
       /** @description Not ready (code NOT_READY); names no dependency. */
       503: {
         headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listUserSessions: {
+    parameters: {
+      query?: {
+        cursor?: string;
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SessionListDto'];
+        };
+      };
+      /** @description Malformed id, cursor or limit (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing user.manage (PERMISSION_DENIED) or a stronger target (ROLE_ESCALATION). The user lacks the functional permission user.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Target outside the complete scope, or of another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  revokeAllUserSessions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Done (also when there was nothing to revoke). */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing user.manage (PERMISSION_DENIED) or a stronger target (ROLE_ESCALATION). Not a same-origin request (FORBIDDEN). The user lacks the functional permission user.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Target outside the complete scope, or of another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getUserSession: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        sessionId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SessionSummaryDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing user.manage (PERMISSION_DENIED) or a stronger target (ROLE_ESCALATION). The user lacks the functional permission user.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Target outside the complete scope, or of another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  revokeUserSession: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        sessionId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Revoked (a repeat is also 204). */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing user.manage (PERMISSION_DENIED) or a stronger target (ROLE_ESCALATION). Not a same-origin request (FORBIDDEN). The user lacks the functional permission user.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Target outside the complete scope, or of another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
           [name: string]: unknown;
         };
         content: {
