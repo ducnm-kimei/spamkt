@@ -8,16 +8,33 @@ import { ApiBody, ApiNoContentResponse, ApiOperation, ApiProperty, ApiTags } fro
 import { API_ERROR_CODES, AUTH_ERROR_CODES, passwordChangeRequestSchema } from '@spamkt/shared';
 import type { Request, Response } from 'express';
 import { AppException } from '../../platform/errors/problem.filter.js';
-import { ApiProblemResponse } from '../../platform/openapi/dto.js';
+import { ApiProblemResponse, RETRY_AFTER_HEADER } from '../../platform/openapi/dto.js';
 import { Authenticated } from '../../platform/security/route-access.js';
+import { LOGIN_LIMITER_RETRY_AFTER_S, unavailable } from './auth.controller.js';
+import {
+  type Admission,
+  LoginLimiter,
+  LoginLimiterError,
+  PASSWORD_CHANGE_LIMITER,
+} from './login-limiter.js';
 import { PasswordChangeService } from './password-change.service.js';
 import { actorOf, auditContextOf, guarded } from './me-sessions.controller.js';
 
 class PasswordChangeRequestDto {
-  @ApiProperty({ minLength: 1, format: 'password', description: 'Never trimmed or normalised.' })
+  @ApiProperty({
+    minLength: 1,
+    maxLength: 1024,
+    format: 'password',
+    description: 'Never trimmed or normalised; at most 1024 UTF-8 bytes.',
+  })
   currentPassword!: string;
 
-  @ApiProperty({ minLength: 1, format: 'password', description: 'Subject to the creation policy.' })
+  @ApiProperty({
+    minLength: 1,
+    maxLength: 1024,
+    format: 'password',
+    description: 'Subject to the creation policy; at most 1024 UTF-8 bytes.',
+  })
   newPassword!: string;
 }
 
@@ -28,7 +45,10 @@ export const PASSWORD_CHANGE_MODELS = { PasswordChangeRequestDto };
 @Controller('me/password')
 @Authenticated()
 export class PasswordChangeController {
-  constructor(@Inject(PasswordChangeService) private readonly changes: PasswordChangeService) {}
+  constructor(
+    @Inject(PasswordChangeService) private readonly changes: PasswordChangeService,
+    @Inject(PASSWORD_CHANGE_LIMITER) private readonly limiter: LoginLimiter,
+  ) {}
 
   @Post()
   @HttpCode(204)
@@ -45,6 +65,12 @@ export class PasswordChangeController {
       `(${AUTH_ERROR_CODES.CURRENT_PASSWORD_INVALID}), new password against the policy ` +
       `(${AUTH_ERROR_CODES.PASSWORD_POLICY}) or equal to the current one (${AUTH_ERROR_CODES.PASSWORD_UNCHANGED}).`,
   )
+  @ApiProblemResponse(401, `Not signed in (${AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED}).`)
+  @ApiProblemResponse(
+    429,
+    `Too many password-change attempts for this account or address (${AUTH_ERROR_CODES.AUTH_TOO_MANY_ATTEMPTS}).`,
+    { headers: RETRY_AFTER_HEADER('Seconds until an attempt is admitted again.') },
+  )
   @ApiProblemResponse(
     409,
     `Changed meanwhile, retry (${AUTH_ERROR_CODES.PASSWORD_CHANGED_CONCURRENTLY}).`,
@@ -57,12 +83,13 @@ export class PasswordChangeController {
   ): Promise<void> {
     const parsed = passwordChangeRequestSchema.safeParse(body);
     if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    const actor = actorOf(req);
+    const tickets = await this.#admit(req, res, actor);
     const aborted = new AbortController();
     const onClose = () => {
       if (!res.writableEnded) aborted.abort();
     };
     res.once('close', onClose);
-    const actor = actorOf(req);
     try {
       await guarded(
         this.changes.change({
@@ -72,8 +99,30 @@ export class PasswordChangeController {
           signal: aborted.signal,
         }),
       );
+      await Promise.all(tickets.map((t) => this.limiter.forgive(t)));
     } finally {
       res.off('close', onClose);
     }
+  }
+
+  /** Reserves one attempt per account and per address BEFORE any argon2 work (fail closed). */
+  async #admit(req: Request, res: Response, actor: ReturnType<typeof actorOf>) {
+    const admitted: Extract<Admission, { allowed: true }>['ticket'][] = [];
+    try {
+      const checks = [this.limiter.admitUser(actor.tenantId, actor.userId)];
+      if (req.ip !== undefined) checks.push(this.limiter.admit(actor.tenantId, req.ip));
+      const outcomes = await Promise.all(checks);
+      for (const o of outcomes) if (o.allowed) admitted.push(o.ticket);
+      const refused = outcomes.find((o) => !o.allowed);
+      if (refused !== undefined && !refused.allowed) {
+        await Promise.all(admitted.map((t) => this.limiter.forgive(t)));
+        res.setHeader('Retry-After', String(refused.retryAfterSeconds));
+        throw new AppException(429, AUTH_ERROR_CODES.AUTH_TOO_MANY_ATTEMPTS);
+      }
+    } catch (error) {
+      if (error instanceof LoginLimiterError) throw unavailable(LOGIN_LIMITER_RETRY_AFTER_S, false);
+      throw error;
+    }
+    return admitted;
   }
 }

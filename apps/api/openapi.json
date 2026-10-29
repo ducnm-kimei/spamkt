@@ -259,14 +259,16 @@
       "PasswordChangeRequestDto": {
         "properties": {
           "currentPassword": {
-            "description": "Never trimmed or normalised.",
+            "description": "Never trimmed or normalised; at most 1024 UTF-8 bytes.",
             "format": "password",
+            "maxLength": 1024,
             "minLength": 1,
             "type": "string"
           },
           "newPassword": {
-            "description": "Subject to the creation policy.",
+            "description": "Subject to the creation policy; at most 1024 UTF-8 bytes.",
             "format": "password",
+            "maxLength": 1024,
             "minLength": 1,
             "type": "string"
           }
@@ -1112,7 +1114,7 @@
                 }
               }
             },
-            "description": "Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "description": "Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (RFC 6750).",
@@ -1161,6 +1163,25 @@
               }
             },
             "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Too many password-change attempts for this account or address (AUTH_TOO_MANY_ATTEMPTS).",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until an attempt is admitted again.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "content": {

@@ -437,12 +437,12 @@ export interface components {
     PasswordChangeRequestDto: {
       /**
        * Format: password
-       * @description Never trimmed or normalised.
+       * @description Never trimmed or normalised; at most 1024 UTF-8 bytes.
        */
       currentPassword: string;
       /**
        * Format: password
-       * @description Subject to the creation policy.
+       * @description Subject to the creation policy; at most 1024 UTF-8 bytes.
        */
       newPassword: string;
     };
@@ -1025,7 +1025,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
       401: {
         headers: {
           /** @description Bearer challenge (RFC 6750). */
@@ -1066,6 +1066,17 @@ export interface operations {
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
         headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Too many password-change attempts for this account or address (AUTH_TOO_MANY_ATTEMPTS). */
+      429: {
+        headers: {
+          /** @description Seconds until an attempt is admitted again. */
+          'Retry-After'?: number;
           [name: string]: unknown;
         };
         content: {

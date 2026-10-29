@@ -65,7 +65,58 @@ afterAll(async () => {
   await closeDatabase();
 });
 
+/** A real login: its access token and spa_refresh cookie value. */
+async function loginSession(email: string, password: string) {
+  const reply = await login(email, password);
+  expect(reply.status).toBe(200);
+  const line = (reply.headers['set-cookie'] ?? []).find((l) => l.startsWith('spa_refresh='))!;
+  const cookie = decodeURIComponent(line.split(';')[0]!.slice('spa_refresh='.length));
+  const accessToken = (JSON.parse(reply.text) as { accessToken: string }).accessToken;
+  return { accessToken, cookie };
+}
+const refresh = (cookie: string) =>
+  send(server.port, 'POST', `${HOST}:${server.port}`, '/auth/refresh', {
+    lines: [['cookie', `spa_refresh=${cookie}`]],
+  });
+
 describe('POST /api/me/password', () => {
+  it("kills the other session's refresh token and keeps the current one's", async () => {
+    const a = await account(tenantId, 'lan-refresh@spa.vn');
+    const cur = await loginSession(a.email, OLD);
+    const other = await loginSession(a.email, OLD);
+    const done = await change(cur.accessToken, { currentPassword: OLD, newPassword: NEW });
+    expect(codeOf(done)).toBe('204');
+    expect((await refresh(other.cookie)).status).toBe(401);
+    expect((await refresh(cur.cookie)).status).toBe(200);
+  });
+
+  it('limits repeated wrong current passwords: 429 + Retry-After, even for the right password', async () => {
+    const tid = await createTestTenant('Spa password http limit');
+    bindHost('pwd-limit.spa.localhost', tid);
+    const a = await account(tid, 'lan-limit@spa.vn');
+    let last = await change(
+      a.cur.token,
+      { currentPassword: 'sai mật khẩu 1', newPassword: NEW },
+      'pwd-limit.spa.localhost',
+    );
+    for (let i = 0; i < 40 && last.status !== 429; i++) {
+      expect(last.status).toBe(400);
+      last = await change(
+        a.cur.token,
+        { currentPassword: 'sai mật khẩu 1', newPassword: NEW },
+        'pwd-limit.spa.localhost',
+      );
+    }
+    expect(codeOf(last)).toBe('429 AUTH_TOO_MANY_ATTEMPTS');
+    expect(Number(last.headers['retry-after'])).toBeGreaterThan(0);
+    const right = await change(
+      a.cur.token,
+      { currentPassword: OLD, newPassword: NEW },
+      'pwd-limit.spa.localhost',
+    );
+    expect(right.status).toBe(429);
+  });
+
   it('changes the password: 204 no-store, other session dead at once, current usable, only the new one logs in', async () => {
     const a = await account(tenantId, 'lan-ok@spa.vn');
     const done = await change(a.cur.token, { currentPassword: OLD, newPassword: NEW });
