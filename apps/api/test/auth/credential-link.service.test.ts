@@ -37,7 +37,18 @@ const STATUS: Record<string, 'invited' | 'active' | 'disabled'> = {
   invited: 'invited',
   disabled: 'disabled',
 };
-const KEYS = ['mgr', 'sale', 'plain', 'far', 'strong', 'invited', 'disabled'];
+const KEYS = [
+  'mgr',
+  'sale',
+  'plain',
+  'far',
+  'strong',
+  'invited',
+  'disabled',
+  'owner',
+  'offDuty',
+  'chain',
+];
 async function fixture() {
   const tenantId = await createTestTenant('Spa credential link');
   const [b1, b2] = [uuidv7(), uuidv7()];
@@ -50,6 +61,11 @@ async function fixture() {
     ]);
     const strongRole = uuidv7();
     await tx.insert(roles).values({ id: strongRole, tenantId, name: 'Mạnh' });
+    const wideRole = uuidv7();
+    await tx.insert(roles).values({ id: wideRole, tenantId, name: 'Rộng' });
+    await tx
+      .insert(rolePermissions)
+      .values({ tenantId, roleId: wideRole, permissionKey: 'user.manage', scope: 'all' });
     await tx
       .insert(rolePermissions)
       .values({ tenantId, roleId: strongRole, permissionKey: 'chat.view', scope: 'all' });
@@ -60,8 +76,8 @@ async function fixture() {
         tenantId,
         fullName: k,
         email: `${id}@spa.vn`,
-        status: st,
-        ...(st === 'disabled' ? { disabledAt: new Date() } : {}),
+        status: k === 'offDuty' ? 'disabled' : st,
+        ...(st === 'disabled' || k === 'offDuty' ? { disabledAt: new Date() } : {}),
       });
     }
     await tx.insert(userBranchRoles).values([
@@ -71,6 +87,9 @@ async function fixture() {
       { tenantId, userId: ids.invited!, branchId: b1, roleId: sys.sale },
       { tenantId, userId: ids.disabled!, branchId: b1, roleId: sys.sale },
       { tenantId, userId: ids.far!, branchId: b2, roleId: sys.sale },
+      { tenantId, userId: ids.owner!, branchId: null, roleId: sys.owner },
+      { tenantId, userId: ids.chain!, branchId: null, roleId: wideRole },
+      { tenantId, userId: ids.offDuty!, branchId: b1, roleId: sys.manager },
       { tenantId, userId: ids.strong!, branchId: b1, roleId: strongRole },
     ]);
   });
@@ -158,15 +177,52 @@ describe('issuance', () => {
     );
   });
 
-  it('concurrent issuances serialize: exactly one live token remains', async () => {
+  it('a second issuance blocks on the held first transaction, then replaces its link', async () => {
     const f = await fixture();
-    const outs = await Promise.all(
-      Array.from({ length: 4 }, () => service.activation(f.actor('mgr'), f.ids.invited!)),
-    );
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let held!: () => void;
+    const holding = new Promise<void>((r) => (held = r));
+    let firstToken = '';
+    const first = withTenant(f.tenantId, async (tx) => {
+      const out = await issueCredentialLink(tx, writer, {
+        tenantId: f.tenantId,
+        actorUserId: f.ids.mgr!,
+        userId: f.ids.invited!,
+        purpose: 'activation',
+      });
+      firstToken = out.token;
+      held();
+      await gate; // transaction stays open, holding the user row lock
+    });
+    await holding;
+    let secondDone = false;
+    const second = service.activation(f.actor('mgr'), f.ids.invited!).then((o) => {
+      secondDone = true;
+      return o;
+    });
+    // The second transaction is observably waiting on a lock, not merely slow.
+    let waiting = 0;
+    for (let i = 0; i < 100 && waiting === 0; i++) {
+      waiting = await withTenant(f.tenantId, async (tx) => {
+        const { rows } = await tx.execute<{ n: number }>(
+          sql`SELECT count(*)::int AS n FROM pg_stat_activity
+               WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        );
+        return rows[0]!.n;
+      });
+      if (waiting === 0) await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(waiting).toBeGreaterThan(0);
+    expect(secondDone).toBe(false);
+    release();
+    await first;
+    const out = await second;
+    expect(out.token).not.toBe(firstToken);
     const live = (await tokenRows(f.tenantId)).filter((r) => r.live);
     expect(live).toHaveLength(1);
-    expect(outs.some((o) => live[0]!.token_hash.equals(credentialTokenDigest(o.token)))).toBe(true);
-    expect(await auditCount(f.tenantId, 'user.activation_link_created')).toBe(4);
+    expect(live[0]!.token_hash.equals(credentialTokenDigest(out.token))).toBe(true);
+    expect(await auditCount(f.tenantId, 'user.activation_link_created')).toBe(2);
   });
 });
 
@@ -206,6 +262,30 @@ describe.each([
     const f = await fixture();
     expect(await status(call(f, 'mgr', f.ids.strong!))).toBe('403 ROLE_ESCALATION');
     expect(await tokenRows(f.tenantId)).toHaveLength(0);
+  });
+  it('an owner target is 403 ROLE_ESCALATION for a chain-wide non-owner manager', async () => {
+    const f = await fixture();
+    expect(await status(call(f, 'chain', f.ids.owner!))).toBe('403 ROLE_ESCALATION');
+    expect(await tokenRows(f.tenantId)).toHaveLength(0);
+  });
+  it('a disabled actor is 403 PERMISSION_DENIED', async () => {
+    const f = await fixture();
+    expect(await status(call(f, 'offDuty', f.ids[key]!))).toBe('403 PERMISSION_DENIED');
+    expect(await tokenRows(f.tenantId)).toHaveLength(0);
+  });
+  it('an unknown actor id is 403 PERMISSION_DENIED', async () => {
+    const f = await fixture();
+    const ghost = { tenantId: f.tenantId, userId: uuidv7() };
+    expect(await status(run(service, ghost, f.ids[key]!))).toBe('403 PERMISSION_DENIED');
+    expect(await tokenRows(f.tenantId)).toHaveLength(0);
+  });
+  it('self-targeting is 409 SELF_TARGET with nothing written, even for the owner', async () => {
+    const f = await fixture();
+    expect(await status(call(f, 'mgr', f.ids.mgr!))).toBe('409 SELF_TARGET');
+    expect(await status(call(f, 'owner', f.ids.owner!))).toBe('409 SELF_TARGET');
+    expect(await tokenRows(f.tenantId)).toHaveLength(0);
+    expect(await auditCount(f.tenantId, 'user.activation_link_created')).toBe(0);
+    expect(await auditCount(f.tenantId, 'user.password_reset_link_created')).toBe(0);
   });
 });
 

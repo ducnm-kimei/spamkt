@@ -153,7 +153,11 @@ export class UserStatusService {
 }
 
 /** Actor eligibility, permissions and complete-account authorization, read after the revision lock. */
-async function authorize(tx: Tx, actorId: string, targetUserId: string): Promise<AccountTarget> {
+export async function authorize(
+  tx: Tx,
+  actorId: string,
+  targetUserId: string,
+): Promise<AccountTarget> {
   const loaded = await loadEffectivePermissions(tx, actorId);
   if (loaded === undefined) throw new AppException(403, 'PERMISSION_DENIED');
   const { effective } = loaded;

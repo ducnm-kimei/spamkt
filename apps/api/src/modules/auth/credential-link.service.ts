@@ -11,17 +11,16 @@
 // issueCredentialLink(tx, ...) is the transaction-level helper for a caller that already holds the
 // tenant transaction and has authorized the actor itself (staff creation, S1-13).
 import { Injectable } from '@nestjs/common';
-import { CREDENTIAL_TOKEN_ERROR_CODES, type CredentialTokenPurpose, scopeOf } from '@spamkt/shared';
+import { CREDENTIAL_TOKEN_ERROR_CODES, type CredentialTokenPurpose } from '@spamkt/shared';
 import { z } from 'zod';
 import { type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
-import { loadEffectivePermissions } from '../rbac/permissions.repository.js';
 import { lockRbacRevision } from '../rbac/revision-lock.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
-import { authorizeAccountAccess } from './account-access.repository.js';
 import { newCredentialToken, replaceCredentialToken } from './credential-token.repository.js';
+import { authorize } from './user-status.service.js';
 
 export interface IssuedCredentialLink {
   /** The raw bearer token: shown once to the manager, never stored or logged. */
@@ -39,6 +38,8 @@ const AUDIT_ACTION = {
 } as const satisfies Record<CredentialTokenPurpose, string>;
 
 /**
+ * Does NOT authorize: callers must already have checked the actor's permission, scope and the
+ * self-target rule (CredentialLinkService.issue does; S1-13 must do the equivalent).
  * Issues the link inside the caller's tenant transaction (the caller commits, then hands the token
  * out; a rollback discards both the link and its audit entry). Locks the target user, so concurrent
  * issuances and a concurrent consumption serialize. 404 when the user is not in the tenant, 409
@@ -102,19 +103,13 @@ export class CredentialLinkService {
     purpose: CredentialTokenPurpose,
     context?: AuditContext,
   ): Promise<IssuedCredentialLink> {
+    // Same owner decision as disable/unlock: nobody issues a link for their own account.
+    if (actor.userId === targetUserId) throw new AppException(409, 'SELF_TARGET');
     if (!z.uuid().safeParse(targetUserId).success) throw scopedNotFound();
     // withTenant resolves after COMMIT: the token is handed out only once the link is durable.
     return withTenant(actor.tenantId, async (tx) => {
       await lockRbacRevision(tx);
-      const loaded = await loadEffectivePermissions(tx, actor.userId);
-      if (loaded === undefined) throw new AppException(403, 'PERMISSION_DENIED');
-      const { effective } = loaded;
-      const target = await authorizeAccountAccess(
-        tx,
-        { userId: actor.userId, scope: scopeOf(effective, 'user.manage') },
-        effective,
-        targetUserId,
-      );
+      const target = await authorize(tx, actor.userId, targetUserId);
       return issueCredentialLink(tx, this.audit, {
         tenantId: actor.tenantId,
         actorUserId: actor.userId,
