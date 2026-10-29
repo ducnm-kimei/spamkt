@@ -33,7 +33,12 @@ export type CredentialTokenErrorCode =
 
 /** Canonical base64url of exactly 32 bytes: 43 characters whose last one carries only zero bits,
  * so one byte string has one spelling (the digest is taken over the decoded bytes). */
-export const CREDENTIAL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+// 32 bytes = 256 bits = 42 full sextets + 4 bits: the last character's low 2 bits must be zero
+// (the last-character set below is for that remainder; the test ties both to the byte count).
+const TOKEN_CHARS = Math.ceil((CREDENTIAL_TOKEN_BYTES * 8) / 6);
+export const CREDENTIAL_TOKEN_PATTERN = new RegExp(
+  `^[A-Za-z0-9_-]{${TOKEN_CHARS - 1}}[AEIMQUYcgkosw048]$`,
+);
 export const credentialTokenSchema = z.string().regex(CREDENTIAL_TOKEN_PATTERN);
 
 /** POST /api/auth/credential-token/consume body (public). The new password's creation policy is
@@ -48,16 +53,24 @@ export type CredentialTokenConsumeRequest = z.infer<typeof credentialTokenConsum
  * route, the user the path, the tenant the caller's session; nothing else may be sent. */
 export const credentialLinkRequestSchema = z.strictObject({});
 
+const isLocalHost = (host: string) => host === 'localhost' || host.endsWith('.localhost');
+const isCredentialLink = (link: string) => {
+  const hash = link.indexOf('#');
+  if (hash < 0 || !CREDENTIAL_TOKEN_PATTERN.test(link.slice(hash + 1))) return false;
+  let url: URL;
+  try {
+    url = new URL(link);
+  } catch {
+    return false;
+  }
+  if (url.username !== '' || url.password !== '') return false;
+  return url.protocol === 'https:' || (url.protocol === 'http:' && isLocalHost(url.hostname));
+};
+
 /** What an issuing call returns, once, with Cache-Control: no-store; no endpoint retrieves it
  * again. The link is built from the tenant's own origin and ends in `#<token>`. */
 export const credentialLinkResponseSchema = z.strictObject({
-  link: z
-    .url()
-    .max(2048)
-    .refine(
-      (link) =>
-        CREDENTIAL_TOKEN_PATTERN.test(link.slice(link.lastIndexOf('#') + 1)) && link.includes('#'),
-    ),
+  link: z.string().max(2048).refine(isCredentialLink),
   expiresAt: z.iso.datetime(),
 });
 export type CredentialLinkResponse = z.infer<typeof credentialLinkResponseSchema>;

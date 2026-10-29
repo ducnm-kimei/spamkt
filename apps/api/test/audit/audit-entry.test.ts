@@ -598,21 +598,25 @@ describe('credential link audit actions (S1-10a)', () => {
       action: 'user.password_set',
       actor: { kind: 'anonymous' },
       objectId: id,
-      after: { password: AUDIT_CHANGED },
+      after: { password: AUDIT_CHANGED, purpose: 'activation' },
     };
     expect(sanitizeAuditEntry(entry)).toMatchObject({
       actor: { kind: 'anonymous', id: null },
       objectId: id,
-      after: { password: AUDIT_CHANGED },
+      after: { password: AUDIT_CHANGED, purpose: 'activation' },
     });
     expect(
-      sanitizeAuditEntry({ ...entry, after: { password: new Sensitive('Secret-123!') } }),
+      sanitizeAuditEntry({
+        ...entry,
+        after: { password: new Sensitive('Secret-123!'), purpose: 'password_reset' },
+      }),
     ).toMatchObject({
-      after: { password: AUDIT_CHANGED },
+      after: { password: AUDIT_CHANGED, purpose: 'password_reset' },
     });
     for (const bad of [
-      { ...entry, after: { password: 'Secret-123!' } },
-      { ...entry, after: { password: AUDIT_CHANGED, ...leaks } },
+      { ...entry, after: { password: 'Secret-123!', purpose: 'activation' } },
+      { ...entry, after: { password: AUDIT_CHANGED, purpose: 'other' } },
+      { ...entry, after: { ...leaks, password: AUDIT_CHANGED, purpose: 'activation' } },
       { ...entry, objectId: undefined },
       { ...entry, actor: user() },
       { ...entry, actor: { kind: 'anonymous', id } },

@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   CREDENTIAL_TOKEN_BYTES,
+  CREDENTIAL_TOKEN_PATTERN,
   CREDENTIAL_TOKEN_ERROR_CODES,
   CREDENTIAL_TOKEN_TTL_SECONDS,
   credentialLinkRequestSchema,
@@ -78,6 +79,30 @@ describe('issuance', () => {
     expect(
       credentialLinkResponseSchema.safeParse({ ...ok, link: `https://spa.vn/x?t=${token()}` })
         .success,
+    ).toBe(false);
+  });
+
+  it('accepts only https links (http for localhost), without credentials, one fragment', () => {
+    const t = token();
+    const parse = (link: string) =>
+      credentialLinkResponseSchema.safeParse({ link, expiresAt: new Date().toISOString() }).success;
+    expect(parse(`http://spa-a.spa.localhost/kich-hoat#${t}`)).toBe(true);
+    expect(parse(`http://localhost:3000/kich-hoat#${t}`)).toBe(true);
+    expect(parse(`http://spa.vn/kich-hoat#${t}`)).toBe(false);
+    expect(parse(`javascript:alert(1)//#${t}`)).toBe(false);
+    expect(parse(`ftp://spa.vn/x#${t}`)).toBe(false);
+    expect(parse(`https://user:pass@spa.vn/x#${t}`)).toBe(false);
+    expect(parse(`https://user@spa.vn/x#${t}`)).toBe(false);
+    expect(parse(`https://spa.vn/x#a#${t}`)).toBe(false);
+    expect(parse(`https://spa.vn/x#${t}#`)).toBe(false);
+    expect(parse(`https://spa.vn/x#${t}`)).toBe(true);
+  });
+
+  it('ties the token pattern to CREDENTIAL_TOKEN_BYTES', () => {
+    for (let i = 0; i < 200; i++) expect(CREDENTIAL_TOKEN_PATTERN.test(token())).toBe(true);
+    expect(CREDENTIAL_TOKEN_PATTERN.test(token().slice(1))).toBe(false);
+    expect(
+      CREDENTIAL_TOKEN_PATTERN.test(randomBytes(CREDENTIAL_TOKEN_BYTES + 1).toString('base64url')),
     ).toBe(false);
   });
 

@@ -376,12 +376,12 @@ describe('PermissionChanges.apply', () => {
     expect(hoa?.permissions['report.view']).toBeUndefined();
   });
 
-  it('user_activation: invalidates the user and accepts user.password_set only (S1-10a)', async () => {
+  it('user_password_set: invalidates the user and accepts user.password_set only (S1-10a)', async () => {
     const t = await rbacTenant();
     await prime(t);
-    const activate = (audit: PermissionChangeAudit<'user_activation'>[]) =>
+    const activate = (audit: PermissionChangeAudit<'user_password_set'>[]) =>
       changesWith().apply(t.tenantId, {
-        kind: 'user_activation',
+        kind: 'user_password_set',
         targets: { userIds: [t.hoa] },
         mutate: async () => ({ result: undefined, audit }),
       });
@@ -389,7 +389,7 @@ describe('PermissionChanges.apply', () => {
       action: 'user.password_set' as const,
       actor: { kind: 'anonymous' as const },
       objectId: t.hoa,
-      after: { password: 'changed' as const },
+      after: { password: 'changed' as const, purpose: 'activation' as const },
     };
     // Activation is not "enabled", and a status change is not a password being set.
     await expect(
