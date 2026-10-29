@@ -25,7 +25,6 @@ import {
   type EffectivePermissions,
   effectivePermissionsOf,
   isNotWeakerThan,
-  type Permission,
   SYSTEM_ROLE_KEYS,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
@@ -39,6 +38,7 @@ export const ROLE_ESCALATION = 'ROLE_ESCALATION';
 const ASSIGNMENT = { branchId: userBranchRoles.branchId };
 
 const rowSchema = z.strictObject({
+  id: z.string().nullable(),
   status: z.string().nullable(),
   assignments: z.array(
     z.strictObject({
@@ -95,6 +95,7 @@ export async function authorizeAccountAccess(
        GROUP BY ro.tenant_id, ro.id, ro.system_key
     )
     SELECT
+      (SELECT id::text FROM u) AS "id",
       (SELECT status FROM u) AS "status",
       (SELECT coalesce(json_agg(json_build_object(
                 'covered', a.covered,
@@ -107,7 +108,7 @@ export async function authorizeAccountAccess(
          FROM branches WHERE status = 'active' AND EXISTS (SELECT 1 FROM u)) AS "activeBranchIds"
   `);
   const parsed = rowSchema.parse(rows[0]);
-  if (parsed.status === null) throw scopedNotFound();
+  if (parsed.id === null || parsed.status === null) throw scopedNotFound();
   const { all } = access.scope;
   const covered =
     parsed.assignments.length === 0
@@ -126,12 +127,6 @@ export async function authorizeAccountAccess(
   if (!isNotWeakerThan(actor, { ...target, isOwner })) {
     throw new AppException(403, ROLE_ESCALATION);
   }
-  return { userId: targetUserId, status: parsed.status, isOwner };
+  // The id the database stored (canonical lowercase), never the caller's spelling.
+  return { userId: parsed.id, status: parsed.status, isOwner };
 }
-
-/** The actor's Scope access for `permission` (user.manage for account operations). */
-export const accessOf = (
-  userId: string,
-  actor: EffectivePermissions,
-  permission: Permission,
-): ScopeAccess => ({ userId, scope: actor.permissions[permission] });

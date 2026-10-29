@@ -96,7 +96,7 @@ Quy ước chung cho mọi story dưới đây: đăng nhập và mọi API củ
 
 **Tiêu chí nghiệm thu**
 - [ ] Given Quản lý cơ sở A, nhân viên X chỉ có role ở A When bấm "Khóa tài khoản" Then X `disabled`, mọi phiên của X bị thu hồi, cache quyền của X bị xóa; X nhận 401 ở lần gọi kế tiếp.
-- [ ] Given X có role ở cả A và B (Quản lý chỉ quản A) Then Quản lý chỉ gỡ được role ở A; nút "Khóa tài khoản" không có (API trả 403 `USER_OUTSIDE_SCOPE` cho thao tác khóa); Chủ sở hữu khóa được.
+- [ ] Given X có role ở cả A và B (Quản lý chỉ quản A) Then Quản lý chỉ gỡ được role ở A; nút "Khóa tài khoản" không có (đối tượng không nằm trọn trong phạm vi nên API trả 404 `NOT_FOUND` cho thao tác khóa, theo `permissions.md` §4.3, §5); Chủ sở hữu khóa được.
 - [ ] Given X là chủ sở hữu cuối cùng Then không khóa được (`LAST_OWNER`).
 - [ ] Quản lý xem và thu hồi từng phiên của nhân viên trong phạm vi.
 - [ ] Mở khóa: tài khoản về `active` nhưng không khôi phục phiên cũ.

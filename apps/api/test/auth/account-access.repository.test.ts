@@ -120,6 +120,12 @@ describe('authorizeAccountAccess', () => {
     });
   });
 
+  it('returns the stored, canonical user id whatever the caller spelling', async () => {
+    const f = await fixture();
+    const target = await check(f.tenantId, f.ids.mgr!, f.ids.sale!.toUpperCase());
+    expect(target.userId).toBe(f.ids.sale);
+  });
+
   it('case 2: lacking the functional permission is 403 PERMISSION_DENIED', async () => {
     const f = await fixture();
     expect(await status(check(f.tenantId, f.ids.noPerm!, f.ids.sale!))).toBe(

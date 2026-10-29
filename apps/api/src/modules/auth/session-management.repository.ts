@@ -5,23 +5,20 @@
 //
 // A session is listed or shown only if it is LIVE (SESSION_LIVE, the one liveness rule, database
 // clock) and belongs to `userId` in this tenant: detail binds user id AND session id, so a session
-// of another user or tenant reads as missing. Lists are keyset-paged by id (UUID v7: creation
-// order), cursor = last id of the previous page, default 30, at most 100 per page.
+// of another user or tenant reads as missing. Lists are keyset-paged by id DESC (UUID v7: newest first), cursor = last id of the previous page, default 30, at most 100 per page.
 import {
-  SESSION_DEVICE_LABEL_MAX,
+  API_ERROR_CODES,
   type SessionList,
   type SessionListQuery,
   type SessionSummary,
   sessionListQuerySchema,
 } from '@spamkt/shared';
-import { and, asc, eq, gt, sql } from 'drizzle-orm';
+import { and, desc, eq, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { userSessions } from '../../db/schema/index.js';
+import { SESSION_DEVICE_LABEL_MAX, userSessions } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { SESSION_LIVE } from './sessions.repository.js';
-
-export const INVALID_SESSION_CURSOR = 'INVALID_SESSION_CURSOR';
 
 const TENANT = sql`current_setting('app.tenant_id')::uuid`;
 
@@ -38,7 +35,9 @@ const PROJECTION = {
 function safeLabel(label: string | null): string | null {
   // eslint-disable-next-line no-control-regex
   const clean = (label ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
-  return clean === '' ? null : clean.slice(0, SESSION_DEVICE_LABEL_MAX);
+  // Cut by code points like login.service deviceLabelOf, trimmed again after the cut.
+  const cut = [...clean].slice(0, SESSION_DEVICE_LABEL_MAX).join('').trim();
+  return cut === '' ? null : cut;
 }
 
 type SessionRow = {
@@ -76,14 +75,14 @@ export async function listLiveSessions(
   currentSessionId?: string,
 ): Promise<SessionList> {
   const parsed = sessionListQuerySchema.safeParse(query);
-  if (!parsed.success) throw new AppException(400, INVALID_SESSION_CURSOR);
+  if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
   const { cursor, limit } = parsed.data;
   if (!z.uuid().safeParse(userId).success) return { items: [], nextCursor: null };
   const rows = await tx
     .select(PROJECTION)
     .from(userSessions)
-    .where(and(ownedBy(userId), cursor === undefined ? undefined : gt(userSessions.id, cursor)))
-    .orderBy(asc(userSessions.id))
+    .where(and(ownedBy(userId), cursor === undefined ? undefined : lt(userSessions.id, cursor)))
+    .orderBy(desc(userSessions.id))
     .limit(limit + 1);
   const page = rows.slice(0, limit);
   return {

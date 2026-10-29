@@ -6,7 +6,7 @@ import { z } from 'zod';
 
 export const SESSION_LIST_DEFAULT_LIMIT = 30;
 export const SESSION_LIST_MAX_LIMIT = 100;
-/** Longest device label returned (the stored label is already derived, 1..80 characters). */
+/** Longest device label, in code points; equals the database constant (a test checks it). */
 export const SESSION_DEVICE_LABEL_MAX = 80;
 
 const timestamp = z.iso.datetime();
@@ -22,14 +22,15 @@ export const sessionSummarySchema = z.strictObject({
 });
 export type SessionSummary = z.infer<typeof sessionSummarySchema>;
 
-/** Query of a session list: an opaque cursor (the last session id of the previous page). */
+/** Query of a session list, newest first: an opaque cursor (the last session id of the previous page). */
 export const sessionListQuerySchema = z.strictObject({
   cursor: z.uuid().optional(),
-  limit: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .max(SESSION_LIST_MAX_LIMIT)
+  // A query string value: digits only (no '', '0x10', '1e1', arrays), then converted and bounded.
+  limit: z
+    .string()
+    .regex(/^[1-9][0-9]{0,8}$/)
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(SESSION_LIST_MAX_LIMIT))
     .default(SESSION_LIST_DEFAULT_LIMIT),
 });
 export type SessionListQuery = z.input<typeof sessionListQuerySchema>;
