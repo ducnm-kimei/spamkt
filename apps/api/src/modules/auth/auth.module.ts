@@ -13,6 +13,8 @@ import { AuthController } from './auth.controller.js';
 import { AUTH_REDIS_OPTIONS, LoginLimiter } from './login-limiter.js';
 import { LoginService } from './login.service.js';
 import { MeSessionsController } from './me-sessions.controller.js';
+import { PasswordChangeController } from './password-change.controller.js';
+import { PasswordChangeService } from './password-change.service.js';
 import { PasswordService } from './password.service.js';
 import { SessionManagementService } from './session-management.service.js';
 import { SessionService } from './session.service.js';
@@ -29,6 +31,7 @@ export const AUTH_REDIS = Symbol('AUTH_REDIS');
     MeSessionsController,
     UserSessionsController,
     UserSecurityController,
+    PasswordChangeController,
   ],
   providers: [
     PasswordService,
@@ -36,6 +39,12 @@ export const AUTH_REDIS = Symbol('AUTH_REDIS');
       provide: SessionManagementService,
       inject: [AuditWriter],
       useFactory: (audit: AuditWriter) => new SessionManagementService(audit),
+    },
+    {
+      provide: PasswordChangeService,
+      inject: [PasswordService, AuditWriter, API_CONFIG],
+      useFactory: (passwords: PasswordService, audit: AuditWriter, config: ApiConfig) =>
+        new PasswordChangeService({ passwords, audit, lockout: config.auth!.lockout }),
     },
     {
       provide: UserStatusService,

@@ -145,6 +145,13 @@ export const loginRequestSchema = z.strictObject({
 });
 export type LoginRequest = z.infer<typeof loginRequestSchema>;
 
+/** POST /api/me/password body. The new password's creation policy is checked by the service. */
+export const passwordChangeRequestSchema = z.strictObject({
+  currentPassword: passwordSchema,
+  newPassword: passwordSchema,
+});
+export type PasswordChangeRequestBody = z.infer<typeof passwordChangeRequestSchema>;
+
 /** Successful login or refresh: the access token (the refresh token travels only in its cookie). */
 export const accessTokenResponseSchema = z.strictObject({
   accessToken: z.string().min(1),
