@@ -41,3 +41,30 @@ export const sessionListSchema = z.strictObject({
   nextCursor: z.uuid().nullable(),
 });
 export type SessionList = z.infer<typeof sessionListSchema>;
+
+/** Outbox event type and payload version of a bulk or selected session revocation (S1-09b). */
+export const SESSIONS_REVOKED_EVENT = 'user.sessions_revoked';
+export const SESSIONS_REVOKED_VERSION = 1;
+/** At most this many session ids travel in the event; `sessionCount` always holds the true number. */
+export const SESSIONS_REVOKED_MAX_IDS = 100;
+export const SESSION_REVOKE_MODES = ['all', 'selected', 'all-except-current'] as const;
+export type SessionRevokeMode = (typeof SESSION_REVOKE_MODES)[number];
+
+/** Payload of user.sessions_revoked: ids and codes only, never a token, IP or credential. */
+export const sessionsRevokedEventSchema = z.strictObject({
+  userId: z.uuid(),
+  reason: z.enum([
+    'self',
+    'manager',
+    'user_disabled',
+    'password_changed',
+    'refresh_reuse',
+    'tenant_suspended',
+  ]),
+  mode: z.enum(SESSION_REVOKE_MODES),
+  /** The session kept by all-except-current. */
+  keptSessionId: z.uuid().nullable(),
+  sessionIds: z.array(z.uuid()).max(SESSIONS_REVOKED_MAX_IDS),
+  sessionCount: z.number().int().min(1),
+});
+export type SessionsRevokedEvent = z.infer<typeof sessionsRevokedEventSchema>;
