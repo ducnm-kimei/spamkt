@@ -8,8 +8,8 @@
 // (reason password_changed: per-session audit + one user.sessions_revoked event, all atomic). The
 // current session stays valid. A wrong current password counts as a failed login attempt (same
 // lockout arithmetic; a locked account is refused without counting). Reusing the current password
-// is refused (400 PASSWORD_UNCHANGED). No password, hash or token reaches an error, log or audit.
-import { passwordPolicyIssues } from '@spamkt/shared';
+// is refused (400 PASSWORD_UNCHANGED); a wrong current password is 400 CURRENT_PASSWORD_INVALID. No password, hash or token reaches an error, log or audit.
+import { API_ERROR_CODES, AUTH_ERROR_CODES, passwordPolicyIssues } from '@spamkt/shared';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { ApiAuthConfig } from '../../platform/config/auth.js';
 import { withTenant } from '../../platform/db/index.js';
@@ -24,7 +24,7 @@ import {
   saveLockoutState,
   savePasswordHash,
 } from './credentials.repository.js';
-import { ARGON2_SLOTS } from './login.service.js';
+import { ARGON2_SLOTS, LoginAbortedError, LoginBusyError } from './login.service.js';
 import type { PasswordService } from './password.service.js';
 import { revokeSessionsWithEffects } from './session-revocation.js';
 import { lockUserSession } from './sessions.repository.js';
@@ -37,7 +37,12 @@ export interface PasswordChangeRequest {
   readonly currentPassword: string;
   readonly newPassword: string;
   readonly context?: AuditContext;
+  /** Aborts the wait for an argon2 slot (client gone). */
+  readonly signal?: AbortSignal;
 }
+
+/** Retry-After (s) when the argon2 queue is full or the client left: as the login's. */
+const BUSY_RETRY_AFTER_S = 1;
 
 export interface PasswordChangeResult {
   /** Sessions revoked by this change (the current one is never among them), sorted. */
@@ -50,8 +55,9 @@ export interface PasswordChangeDeps {
   readonly lockout: ApiAuthConfig['lockout'];
 }
 
-const unauthenticated = () => new AppException(401, 'AUTH_UNAUTHENTICATED');
-const wrongPassword = () => new AppException(403, 'AUTH_INVALID_CREDENTIALS');
+const unauthenticated = () => new AppException(401, AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
+const wrongPassword = () => new AppException(400, AUTH_ERROR_CODES.CURRENT_PASSWORD_INVALID);
+const concurrent = () => new AppException(409, AUTH_ERROR_CODES.PASSWORD_CHANGED_CONCURRENTLY);
 
 export class PasswordChangeService {
   constructor(private readonly deps: PasswordChangeDeps) {}
@@ -61,10 +67,19 @@ export class PasswordChangeService {
     const read = await withTenant(req.tenantId, (tx) => findPasswordCredential(tx, req.userId));
     if (read === undefined) throw unauthenticated(); // not active / no credential
     const issues = passwordPolicyIssues(req.newPassword, read);
-    if (issues.length > 0) throw new AppException(400, 'PASSWORD_POLICY', issues.join(','));
+    if (issues.length > 0)
+      throw new AppException(400, AUTH_ERROR_CODES.PASSWORD_POLICY, issues.join(','));
 
     const lockedAtRead = isLocked(read, read.now);
-    const release = await ARGON2_SLOTS.acquire();
+    const release = await ARGON2_SLOTS.acquire(req.signal).catch((error: unknown) => {
+      if (error instanceof LoginBusyError || error instanceof LoginAbortedError) {
+        throw new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE, undefined, {
+          retryAfter: BUSY_RETRY_AFTER_S,
+          quiet: true,
+        });
+      }
+      throw error;
+    });
     let verified: boolean;
     let newHash: string | undefined;
     try {
@@ -78,7 +93,8 @@ export class PasswordChangeService {
     } finally {
       release();
     }
-    if (verified && newHash === undefined) throw new AppException(400, 'PASSWORD_UNCHANGED');
+    if (verified && newHash === undefined)
+      throw new AppException(400, AUTH_ERROR_CODES.PASSWORD_UNCHANGED);
 
     const outcome = await withTenant(req.tenantId, async (tx) => {
       const locked = await lockLoginCredential(tx, req.userId);
@@ -96,7 +112,8 @@ export class PasswordChangeService {
         );
         return 'wrong' as const;
       }
-      await savePasswordHash(tx, req.userId, newHash);
+      // No row updated (cannot happen under the lock): abort, so nothing below commits.
+      if (!(await savePasswordHash(tx, req.userId, newHash))) throw concurrent();
       const actor = { kind: 'user', id: req.userId } as const;
       const context = req.context === undefined ? {} : { context: req.context };
       await audit.record(tx, {
@@ -117,7 +134,7 @@ export class PasswordChangeService {
       return revokedIds;
     });
     if (outcome === 'unauthenticated') throw unauthenticated();
-    if (outcome === 'changed') throw new AppException(409, 'PASSWORD_CHANGED_CONCURRENTLY');
+    if (outcome === 'changed') throw concurrent();
     if (outcome === 'wrong') throw wrongPassword();
     return { revokedSessionIds: outcome };
   }

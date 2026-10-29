@@ -33,6 +33,14 @@ export const AUTH_ERROR_CODES = {
   AUTH_TOKEN_EXPIRED: 'AUTH_TOKEN_EXPIRED',
   /** 401 refresh: missing, unknown, expired, reused or revoked refresh token; log in again. */
   AUTH_REFRESH_INVALID: 'AUTH_REFRESH_INVALID',
+  /** 400 password change: the current password is wrong (not a session problem: stays 400). */
+  CURRENT_PASSWORD_INVALID: 'CURRENT_PASSWORD_INVALID',
+  /** 400 password change: the new password breaks the creation policy; detail lists the issues. */
+  PASSWORD_POLICY: 'PASSWORD_POLICY',
+  /** 400 password change: the new password equals the current one. */
+  PASSWORD_UNCHANGED: 'PASSWORD_UNCHANGED',
+  /** 409 password change: the password changed between the check and the commit; retry. */
+  PASSWORD_CHANGED_CONCURRENTLY: 'PASSWORD_CHANGED_CONCURRENTLY',
 } as const satisfies Record<string, ErrorCode>;
 export type AuthErrorCode = (typeof AUTH_ERROR_CODES)[keyof typeof AUTH_ERROR_CODES];
 

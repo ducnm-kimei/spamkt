@@ -4,7 +4,18 @@
 // isolation.
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+const noRow = vi.hoisted(() => ({ on: false }));
+vi.mock('../../src/modules/auth/credentials.repository.js', async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import('../../src/modules/auth/credentials.repository.js')>();
+  return {
+    ...real,
+    savePasswordHash: (...a: Parameters<typeof real.savePasswordHash>) =>
+      noRow.on ? Promise.resolve(false) : real.savePasswordHash(...a),
+  };
+});
 import { userCredentials, users, userSessions } from '../../src/db/schema/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { PasswordChangeService } from '../../src/modules/auth/password-change.service.js';
@@ -108,6 +119,19 @@ const dump = (tenantId: string) =>
     return { audits: a.rows, events: o.rows };
   });
 
+/** Waits until a backend of this database is blocked on a lock (the change behind the disable). */
+async function blockedOnLock(tenantId: string) {
+  for (let i = 0; i < 200; i++) {
+    const { rows } = await withTenant(tenantId, (tx) =>
+      tx.execute(sql`SELECT 1 FROM pg_stat_activity
+                      WHERE datname = current_database() AND wait_event_type = 'Lock'`),
+    );
+    if (rows.length > 0) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error('no backend blocked on a lock');
+}
+
 describe('password change', () => {
   it('changes the password, keeps the current session, revokes the others, no secrets stored', async () => {
     const f = await fixture();
@@ -136,7 +160,7 @@ describe('password change', () => {
   it('refuses a wrong current password, counts the failure and writes nothing else', async () => {
     const f = await fixture();
     expect(await outcome(service.change(f.req({ currentPassword: 'sai mật khẩu 1' })))).toBe(
-      '403 AUTH_INVALID_CREDENTIALS',
+      '400 CURRENT_PASSWORD_INVALID',
     );
     const stored = await storedHash(f.tenantId, f.userId);
     expect(stored.h).toBe(HASH);
@@ -172,16 +196,24 @@ describe('password change', () => {
 
   it('fails when the account is disabled concurrently', async () => {
     const f = await fixture();
+    let entered!: () => void;
+    let release!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    const open = new Promise<void>((r) => (release = r));
     const gate = withTenant(f.tenantId, async (tx) => {
       await tx
         .update(users)
         .set({ status: 'disabled', disabledAt: new Date() })
         .where(eq(users.id, f.userId));
-      await new Promise((r) => setTimeout(r, 1500));
+      entered();
+      await open;
     });
-    await new Promise((r) => setTimeout(r, 100));
-    const result = await outcome(service.change(f.req()));
+    await inside;
+    const pending = outcome(service.change(f.req()));
+    await blockedOnLock(f.tenantId);
+    release();
     await gate;
+    const result = await pending;
     expect(result).toBe('401 AUTH_UNAUTHENTICATED');
     expect((await storedHash(f.tenantId, f.userId)).h).toBe(HASH);
   });
@@ -212,5 +244,27 @@ describe('password change', () => {
     );
     expect((await storedHash(f.tenantId, f.userId)).h).toBe(HASH);
     expect([...(await live(f.tenantId)).values()].every((r) => r.at === null)).toBe(true);
+  });
+
+  it('rolls everything back when the hash update touches no row', async () => {
+    const f = await fixture();
+    noRow.on = true;
+    try {
+      expect(await outcome(service.change(f.req()))).toBe('409 PASSWORD_CHANGED_CONCURRENTLY');
+    } finally {
+      noRow.on = false;
+    }
+    expect((await storedHash(f.tenantId, f.userId)).h).toBe(HASH);
+    expect([...(await live(f.tenantId)).values()].every((r) => r.at === null)).toBe(true);
+    const { audits, events } = await dump(f.tenantId);
+    expect(audits).toHaveLength(0);
+    expect(events).toHaveLength(0);
+  });
+
+  it('answers 503 when the argon2 wait is aborted, without touching anything', async () => {
+    const f = await fixture();
+    const abort = AbortSignal.abort();
+    expect(await outcome(service.change(f.req({ signal: abort })))).toBe('503 SERVICE_UNAVAILABLE');
+    expect((await storedHash(f.tenantId, f.userId)).h).toBe(HASH);
   });
 });
