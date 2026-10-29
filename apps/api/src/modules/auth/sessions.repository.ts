@@ -13,9 +13,9 @@
 // Lock order, shared by every writer of these rows: users (credentials.repository.ts) ->
 // user_credentials -> user_sessions -> refresh_tokens. Rotation and logout lock the user_sessions
 // row first (FOR NO KEY UPDATE), then touch its refresh_tokens rows. revokeUserSessions (disable,
-// password change) expects its caller to hold the users row lock already (lockLoginCredential or
-// the S1-09 disable path): then no login can add a session to that user between the lock and the
-// commit, and the order above holds.
+// password change, sign out the others) takes the users row lock itself (a no-op when the caller
+// holds it already via lockLoginCredential or the S1-09 disable path): then no login can add a
+// session to that user between the sweep and the commit, and the order above holds.
 //
 // Reuse detection is strict, server-side, with no grace window: two refreshes with one token
 // serialise on the session row; the first rotates, the second finds the token used and revokes the
@@ -27,7 +27,7 @@
 // Revocation is final (trigger keep_once_set keeps the first revoked_at / reason): revoke functions
 // report what THIS call revoked, so exactly one state-transition audit is written.
 // Only digests (SHA-256, token.service.ts) reach these functions: never a raw token.
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import {
   refreshTokens,
@@ -108,6 +108,17 @@ async function insertRefreshToken(tx: Tx, sessionId: string, digest: Buffer): Pr
  * nor its absolute expiry passed. Used by rotation (lockSession) and by isSessionActive. */
 export const SESSION_LIVE = sql<boolean>`(${userSessions.revokedAt} IS NULL
   AND ${userSessions.idleExpiresAt} > now() AND ${userSessions.expiresAt} > now())`;
+
+/** Like lockSession, but the row is locked ONLY if it belongs to `userId` (tenant by RLS): a
+ * session of another user is neither locked nor revealed. */
+export async function lockUserSession(tx: Tx, userId: string, sessionId: string) {
+  const [row] = await tx
+    .select({ sessionId: userSessions.id, live: SESSION_LIVE })
+    .from(userSessions)
+    .where(and(eq(userSessions.id, sessionId), eq(userSessions.userId, userId)))
+    .for('no key update');
+  return row;
+}
 
 /** The session row under lock (session-first order), with SESSION_LIVE; undefined if none. */
 export async function lockSession(tx: Tx, sessionId: string) {
@@ -248,19 +259,29 @@ export async function revokeSession(
   return revoked.length === 1;
 }
 
-/** Revokes every unrevoked session of a user (disable, password change: S1-09, S1-10); returns
- * the ids THIS call revoked, for one audit each. Precondition: the caller already holds the users
- * row lock (lock order in the header), so no login adds a session meanwhile. */
+/** Revokes every unrevoked session of a user, except `exceptSessionId` when given (disable,
+ * password change, "sign out the others": S1-09); returns the ids THIS call revoked (only those,
+ * sorted), for one audit each. It takes the users row lock itself (a no-op when the caller holds it
+ * already: lock order in the header), so no login adds a surviving session between the sweep and
+ * the commit. A caller that also needs the RBAC revision or the credential takes them BEFORE. */
 export async function revokeUserSessions(
   tx: Tx,
   userId: string,
   reason: SessionRevokeReason,
+  exceptSessionId?: string,
 ): Promise<string[]> {
+  await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update');
   // Lock in id order first, so two bulk revocations of one user cannot deadlock.
   const locked = await tx
     .select({ id: userSessions.id })
     .from(userSessions)
-    .where(and(eq(userSessions.userId, userId), isNull(userSessions.revokedAt)))
+    .where(
+      and(
+        eq(userSessions.userId, userId),
+        SESSION_LIVE, // an expired session is not "newly revoked": no audit, no event
+        exceptSessionId === undefined ? undefined : ne(userSessions.id, exceptSessionId),
+      ),
+    )
     .orderBy(userSessions.id)
     .for('no key update');
   if (locked.length === 0) return [];
