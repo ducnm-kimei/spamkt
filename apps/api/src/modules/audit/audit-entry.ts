@@ -126,10 +126,7 @@ export const AUDIT_ACTIONS = Object.freeze({
   'user.disabled': define('user', BY_USER, REQUIRED),
   'user.enabled': define('user', BY_USER, REQUIRED),
   // Self-service password change (S1-09d). objectId: the user. Only the marker, never a hash.
-  'user.password_changed': define('user', BY_USER, REQUIRED, {
-    password: changed,
-    purpose: z.enum(['activation', 'password_reset']),
-  }),
+  'user.password_changed': define('user', BY_USER, REQUIRED, { password: changed }),
   // Credential links (S1-10; US-TEN-01, US-TEN-06). objectId: the user the link is for. No field:
   // never the token, the link, its digest or its expiry; a new link replaces the earlier one.
   'user.activation_link_created': define('user', BY_USER, REQUIRED),
