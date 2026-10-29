@@ -23,7 +23,7 @@ import type { Tx } from '../../platform/db/index.js';
 
 const LIVE = sql`${otpChallenges.consumedAt} IS NULL AND ${otpChallenges.expiresAt} > clock_timestamp()
   AND ${otpChallenges.attempts} < ${OTP_MAX_ATTEMPTS}`;
-const TOUCH = sql`now()`;
+const TOUCH = sql`clock_timestamp()`;
 
 export interface OtpChallengeRow {
   readonly id: string;
@@ -43,9 +43,14 @@ export interface OtpChallengeRow {
  * Inserts a challenge after the password step. The caller picked `id` and `sessionDraftId` (the
  * digest binds both) and computed `digest` for resendCount 0. Locks the user first (undefined when
  * it does not exist in the tenant, nothing written), retires every live challenge of this user
- * (consumed_at = now(): a new password step supersedes the old one) and deletes this user's dead
- * ones (consumed or expired; the delete guard allows exactly those). Expiry is the database clock
- * plus the code lifetime. Returns the new expiry.
+ * (consumed_at = clock_timestamp(): a new password step supersedes the old one) and deletes this
+ * user's consumed ones (the preceding UPDATE consumed every live row, so that is all of them; the
+ * delete guard allows exactly those). Expiry is the database clock plus the code lifetime. Returns
+ * the new expiry.
+ *
+ * Superseding deletes the earlier challenges together with their attempt history, so this
+ * repository cannot throttle a user across challenges: per-user rate limiting of password steps
+ * and wrong codes must be enforced by the limiter above it (S1-11d/e).
  */
 export async function createOtpChallenge(
   tx: Tx,
@@ -72,14 +77,7 @@ export async function createOtpChallenge(
     .update(otpChallenges)
     .set({ consumedAt: TOUCH, updatedAt: TOUCH })
     .where(and(mine, sql`${otpChallenges.consumedAt} IS NULL`));
-  await tx
-    .delete(otpChallenges)
-    .where(
-      and(
-        mine,
-        sql`(${otpChallenges.consumedAt} IS NOT NULL OR ${otpChallenges.expiresAt} < now())`,
-      ),
-    );
+  await tx.delete(otpChallenges).where(and(mine, sql`${otpChallenges.consumedAt} IS NOT NULL`));
   // Explicit column list: INSERT never names consumed_at, created_at or updated_at (grant of 0018).
   const result = await tx.execute<{ expires_at: Date }>(sql`
     INSERT INTO otp_challenges
@@ -132,7 +130,7 @@ export async function recordWrongOtp(
     .update(otpChallenges)
     .set({
       attempts: sql`${otpChallenges.attempts} + 1`,
-      consumedAt: sql`CASE WHEN ${otpChallenges.attempts} + 1 >= ${OTP_MAX_ATTEMPTS} THEN now() END`,
+      consumedAt: sql`CASE WHEN ${otpChallenges.attempts} + 1 >= ${OTP_MAX_ATTEMPTS} THEN clock_timestamp() END`,
       updatedAt: TOUCH,
     })
     .where(and(eq(otpChallenges.tenantId, tenantId), eq(otpChallenges.id, challengeId), LIVE))

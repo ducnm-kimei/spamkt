@@ -76,6 +76,14 @@ async function insertRaw(t: { tenantId: string; userId: string }, offset: string
   return id;
 }
 
+/** A challenge that is certainly expired: born one millisecond ahead (the CHECKs forbid a past
+ * expiry), then the database itself sleeps ten times that, so no wall-clock race with the test. */
+async function insertExpired(t: { tenantId: string; userId: string }) {
+  const id = await insertRaw(t, '1 millisecond');
+  await exec(t.tenantId, sql`SELECT pg_sleep(0.01)`);
+  return id;
+}
+
 afterAll(async () => {
   await closeDatabase();
 });
@@ -184,8 +192,7 @@ describe('recordWrongOtp', () => {
 
   it('does not touch an expired challenge', async () => {
     const t = await tenantWithUser();
-    const id = await insertRaw(t, '5 milliseconds');
-    await new Promise((r) => setTimeout(r, 50));
+    const id = await insertExpired(t);
     expect(
       await withTenant(t.tenantId, (tx) => recordWrongOtp(tx, t.tenantId, id)),
     ).toBeUndefined();
@@ -259,8 +266,7 @@ describe('rotateOtpChallenge', () => {
 
   it('refuses an expired challenge', async () => {
     const t = await tenantWithUser();
-    const id = await insertRaw(t, '5 milliseconds');
-    await new Promise((r) => setTimeout(r, 50));
+    const id = await insertExpired(t);
     expect(await rotate(t, id, 0, Buffer.alloc(32, 6))).toBeUndefined();
   });
 });
@@ -284,9 +290,8 @@ describe('consumeOtpChallenge', () => {
   it("refuses an expired challenge and another tenant's id", async () => {
     const t = await tenantWithUser();
     const other = await tenantWithUser();
-    const expired = await insertRaw(t, '5 milliseconds');
+    const expired = await insertExpired(t);
     const { id } = await open(other);
-    await new Promise((r) => setTimeout(r, 50));
     expect(await withTenant(t.tenantId, (tx) => consumeOtpChallenge(tx, t.tenantId, expired))).toBe(
       false,
     );
@@ -313,6 +318,31 @@ describe('consumeOtpChallenge', () => {
   });
 });
 
+describe('monotonic counters', () => {
+  it('refuses lowering attempts or resend_count once they have been raised', async () => {
+    const t = await tenantWithUser();
+    const { id, draft } = await open(t);
+    await withTenant(t.tenantId, (tx) => recordWrongOtp(tx, t.tenantId, id));
+    await withTenant(t.tenantId, (tx) =>
+      rotateOtpChallenge(tx, {
+        tenantId: t.tenantId,
+        challengeId: id,
+        expectedResendCount: 0,
+        digest: digestFor(t, id, draft, 1),
+      }),
+    );
+    expect(await read(t.tenantId, id)).toMatchObject({ attempts: 1, resendCount: 1 });
+    for (const set of [sql`attempts = 0`, sql`resend_count = 0`]) {
+      expect(
+        await exec(t.tenantId, sql`UPDATE otp_challenges SET ${set} WHERE id = ${id}`).catch(
+          sqlState,
+        ),
+      ).toBe('42501');
+    }
+    expect(await read(t.tenantId, id)).toMatchObject({ attempts: 1, resendCount: 1 });
+  });
+});
+
 describe('isolation and grants', () => {
   it('reads nothing across tenants', async () => {
     const t = await tenantWithUser();
@@ -329,9 +359,6 @@ describe('isolation and grants', () => {
     expect(
       await attempt(sql`UPDATE otp_challenges SET session_draft_id = ${uuidv7()} WHERE id = ${id}`),
     ).toBe('42501');
-    expect(
-      await attempt(sql`UPDATE otp_challenges SET attempts = 0, resend_count = 0 WHERE id = ${id}`),
-    ).toBeDefined();
     expect(await attempt(sql`DELETE FROM otp_challenges WHERE id = ${id}`)).toBe('42501');
   });
 });
