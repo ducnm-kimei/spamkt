@@ -155,6 +155,18 @@ export async function savePasswordHash(
   return updated.length === 1;
 }
 
+/** Inserts the first credential of an invited user (activation, S1-10) with clean lockout state
+ * and lets the database stamp password_changed_at; the row must not exist (23505 otherwise). The
+ * caller holds the user lock. A reset of an existing one is lockCredentialForUnlock + savePasswordHash. */
+export async function insertCredential(
+  tx: Tx,
+  tenantId: string,
+  userId: string,
+  passwordHash: string,
+): Promise<void> {
+  await tx.insert(userCredentials).values({ tenantId, userId, passwordHash });
+}
+
 /** Writes the lockout columns of a credential locked by lockLoginCredential; false if no row. */
 export async function saveLockoutState(
   tx: Tx,
