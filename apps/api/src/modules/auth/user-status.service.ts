@@ -79,25 +79,27 @@ export class UserStatusService {
     return this.changes.apply(actor.tenantId, {
       kind: 'user_status',
       targets: { userIds },
-      mutate: async (tx) => {
+      lockQuota: true,
+      mutate: async (tx, quota) => {
         const target = await authorize(tx, actor.userId, targetUserId);
-        await tx
-          .select({ id: users.id })
-          .from(users)
-          .where(eq(users.id, target.userId))
-          .for('no key update');
         // The row as locked: authorizeAccountAccess read it before the lock.
         const [row] = await tx
           .select({ status: users.status })
           .from(users)
-          .where(eq(users.id, target.userId));
-        const from = row?.status;
+          .where(eq(users.id, target.userId))
+          .for('no key update');
+        if (row === undefined) throw scopedNotFound();
+        const from = row.status;
+        if (from === 'invited') throw new AppException(409, 'USER_NOT_ACTIVATED');
         if (from !== (to === 'disabled' ? 'active' : 'disabled')) {
-          throw new AppException(
-            409,
-            from === 'invited' ? 'USER_NOT_ACTIVATED' : 'STATUS_UNCHANGED',
-          );
+          throw new AppException(409, 'STATUS_UNCHANGED');
         }
+        // used_users counts non-disabled users (invited included, from creation): quota is held
+        // FOR UPDATE since PermissionChanges' first step, so concurrent enables cannot overshoot.
+        if (to === 'active' && quota !== null && quota.usedUsers >= quota.userQuota) {
+          throw new AppException(409, 'USER_QUOTA_EXCEEDED');
+        }
+        if (quota !== null) await bumpUsedUsers(tx, to === 'active' ? 1 : -1);
         await writeStatus(tx, target.userId, to);
         if (to === 'disabled' && target.isOwner && (await activeOwners(tx)) === 0) {
           throw new AppException(409, 'LAST_OWNER');
@@ -188,4 +190,11 @@ async function activeOwners(tx: Tx): Promise<number> {
       JOIN users u ON u.tenant_id = ubr.tenant_id AND u.id = ubr.user_id
      WHERE r.system_key = 'owner' AND ubr.branch_id IS NULL AND u.status = 'active'`);
   return Number(rows[0]?.n ?? 0);
+}
+
+/** Explicit SQL: spa_app may UPDATE used_users but not updated_at (Drizzle would write it). */
+async function bumpUsedUsers(tx: Tx, delta: 1 | -1): Promise<void> {
+  await tx.execute(sql`
+    UPDATE subscriptions SET used_users = GREATEST(used_users + ${delta}, 0)
+     WHERE tenant_id = current_setting('app.tenant_id')::uuid`);
 }

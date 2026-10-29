@@ -7,8 +7,10 @@ import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   branches,
+  plans,
   rolePermissions,
   roles,
+  subscriptions,
   userBranchRoles,
   userCredentials,
   users,
@@ -21,7 +23,12 @@ import { type StatusActor, UserStatusService } from '../../src/modules/auth/user
 import type { PermissionCache } from '../../src/modules/rbac/permission-cache.js';
 import { PermissionChanges } from '../../src/modules/rbac/permission-change.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
-import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import {
+  closeDatabase,
+  withPlatform,
+  withPlatformTenant,
+  withTenant,
+} from '../../src/platform/db/index.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 afterAll(closeDatabase);
@@ -41,7 +48,20 @@ const status = (p: Promise<unknown>) =>
     (e: { getStatus?: () => number; code?: string }) => `${e.getStatus?.()} ${e.code}`,
   );
 
-const KEYS = ['ownerA', 'ownerB', 'mgr', 'sale', 'plain', 'far', 'strong', 'invited', 'dup'];
+const KEYS = [
+  'invOwner',
+  'disOwner',
+  'branchOwner',
+  'ownerA',
+  'ownerB',
+  'mgr',
+  'sale',
+  'plain',
+  'far',
+  'strong',
+  'invited',
+  'dup',
+];
 async function fixture() {
   const tenantId = await createTestTenant('Spa user status');
   const [b1, b2] = [uuidv7(), uuidv7()];
@@ -65,13 +85,20 @@ async function fixture() {
         fullName: k,
         // `dup` (disabled) shares sale's email: enabling it must conflict.
         email: k === 'dup' ? `${ids.sale}@spa.vn` : `${id}@spa.vn`,
-        status: k === 'invited' ? 'invited' : k === 'dup' ? 'disabled' : 'active',
-        ...(k === 'dup' ? { disabledAt: new Date() } : {}),
+        status:
+          k === 'invited' || k === 'invOwner'
+            ? 'invited'
+            : k === 'dup' || k === 'disOwner'
+              ? 'disabled'
+              : 'active',
+        ...(k === 'dup' || k === 'disOwner' ? { disabledAt: new Date() } : {}),
       });
     }
     await tx.insert(userBranchRoles).values([
       { tenantId, userId: ids.ownerA!, branchId: null, roleId: sys.owner },
       { tenantId, userId: ids.ownerB!, branchId: null, roleId: sys.owner },
+      { tenantId, userId: ids.invOwner!, branchId: null, roleId: sys.owner },
+      { tenantId, userId: ids.disOwner!, branchId: null, roleId: sys.owner },
       { tenantId, userId: ids.mgr!, branchId: b1, roleId: sys.manager },
       { tenantId, userId: ids.sale!, branchId: b1, roleId: sys.sale },
       { tenantId, userId: ids.dup!, branchId: b1, roleId: sys.sale },
@@ -102,6 +129,18 @@ async function fixture() {
       })),
     );
   });
+  const [trial] = await withPlatform((tx) =>
+    tx.select({ id: plans.id }).from(plans).where(eq(plans.code, 'trial')),
+  );
+  await withPlatformTenant(tenantId, (tx) =>
+    tx.insert(subscriptions).values({
+      tenantId,
+      planId: trial!.id,
+      branchQuota: 3,
+      userQuota: 20,
+      usedUsers: 10,
+    }),
+  );
   const actor = (k: string): StatusActor => ({ tenantId, userId: ids[k]! });
   return { tenantId, ids, sessions, actor };
 }
@@ -126,6 +165,19 @@ const auditCount = (tenantId: string, action: string) =>
     );
     return rows[0]!.n;
   });
+const usage = (tenantId: string) =>
+  withTenant(tenantId, async (tx) => {
+    const [r] = await tx.select({ used: subscriptions.usedUsers }).from(subscriptions);
+    return r?.used;
+  });
+const setQuota = (tenantId: string, userQuota: number, usedUsers: number) =>
+  withPlatformTenant(tenantId, (tx) =>
+    tx.update(subscriptions).set({ userQuota, updatedAt: new Date() }),
+  ).then(() =>
+    withTenant(tenantId, (tx) =>
+      tx.execute(sql`UPDATE subscriptions SET used_users = ${usedUsers}`),
+    ),
+  );
 const lockout = (tenantId: string, id: string) =>
   withTenant(tenantId, async (tx) => {
     const [r] = await tx
@@ -188,7 +240,50 @@ describe('disable / enable', () => {
   });
 });
 
+describe('quota', () => {
+  it('disable decrements used_users, enable increments it', async () => {
+    const f = await fixture();
+    await service.disable(f.actor('mgr'), f.ids.sale!);
+    expect(await usage(f.tenantId)).toBe(9);
+    await service.enable(f.actor('mgr'), f.ids.sale!);
+    expect(await usage(f.tenantId)).toBe(10);
+  });
+
+  it('enable with no room is 409 USER_QUOTA_EXCEEDED and changes nothing', async () => {
+    const f = await fixture();
+    await service.disable(f.actor('mgr'), f.ids.sale!);
+    await setQuota(f.tenantId, 9, 9);
+    expect(await status(service.enable(f.actor('mgr'), f.ids.sale!))).toBe(
+      '409 USER_QUOTA_EXCEEDED',
+    );
+    expect(await userStatus(f.tenantId, f.ids.sale!)).toBe('disabled');
+    expect(await usage(f.tenantId)).toBe(9);
+    expect(await auditCount(f.tenantId, 'user.enabled')).toBe(0);
+  });
+
+  it('concurrent enables never exceed the quota', async () => {
+    const f = await fixture();
+    await service.disable(f.actor('mgr'), f.ids.sale!);
+    await service.disable(f.actor('mgr'), f.ids.plain!);
+    await setQuota(f.tenantId, 9, 8); // room for exactly one
+    const results = await Promise.all([
+      status(service.enable(f.actor('mgr'), f.ids.sale!)),
+      status(service.enable(f.actor('mgr'), f.ids.plain!)),
+    ]);
+    expect(results.filter((r) => r === 200)).toHaveLength(1);
+    expect(results.filter((r) => r === '409 USER_QUOTA_EXCEEDED')).toHaveLength(1);
+    expect(await usage(f.tenantId)).toBe(9);
+  });
+});
+
 describe('final owner', () => {
+  it('invited and disabled owners are not active owners (a branch-level owner is impossible: trigger)', async () => {
+    const f = await fixture(); // fixture already holds both next to ownerA and ownerB
+    await service.disable(f.actor('ownerA'), f.ids.ownerB!);
+    expect(await status(service.disable(f.actor('ownerA'), f.ids.ownerA!))).toBe('409 LAST_OWNER');
+    expect(await userStatus(f.tenantId, f.ids.ownerA!)).toBe('active');
+  });
+
   it('counts distinct ACTIVE owners: the last one cannot be disabled, rollback keeps everything', async () => {
     const f = await fixture();
     invalidate.mockClear();
