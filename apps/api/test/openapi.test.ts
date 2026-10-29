@@ -33,6 +33,8 @@ import {
   devPushTestRequestSchema,
   devPushTestResponseSchema,
   errorCodeForStatus,
+  credentialLinkResponseSchema,
+  credentialTokenConsumeRequestSchema,
   loginRequestSchema,
   passwordChangeRequestSchema,
   meResponseSchema,
@@ -44,6 +46,7 @@ import {
 } from '@spamkt/shared';
 import type { z } from 'zod';
 import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
+import { CREDENTIAL_TOKEN_MODELS } from '../src/modules/auth/credential-token.controller.js';
 import { PASSWORD_CHANGE_MODELS } from '../src/modules/auth/password-change.controller.js';
 import { AUTH_MODELS } from '../src/modules/auth/auth.controller.js';
 import { ME_MODELS } from '../src/modules/rbac/me.controller.js';
@@ -146,6 +149,7 @@ describe('OpenAPI generation', () => {
   it('builds the document without listening, initializing or touching DB, Redis or the network', async () => {
     const doc = await createOpenApiDocument([ShutdownProbeModule]);
     expect(Object.keys(doc.paths).sort()).toEqual([
+      '/auth/credential-token/consume', // S1-10e
       '/auth/login',
       '/auth/logout',
       '/auth/refresh',
@@ -160,8 +164,10 @@ describe('OpenAPI generation', () => {
       '/platform/auth/logout',
       '/platform/auth/refresh',
       '/readyz',
+      '/users/{id}/activation-link', // S1-10e
       '/users/{id}/disable', // S1-09g
       '/users/{id}/enable',
+      '/users/{id}/password-reset-link',
       '/users/{id}/sessions', // S1-09f
       '/users/{id}/sessions/{sessionId}',
       '/users/{id}/unlock',
@@ -312,6 +318,8 @@ describe('development push check (S0-11c)', () => {
       // S1-07i: the auth bodies follow the same rule.
       ['LoginRequestDto', loginRequestSchema],
       ['PasswordChangeRequestDto', passwordChangeRequestSchema],
+      ['CredentialConsumeRequestDto', credentialTokenConsumeRequestSchema], // S1-10e
+      ['CredentialLinkResponseDto', credentialLinkResponseSchema],
       ['AccessTokenResponseDto', accessTokenResponseSchema],
       // S1-15m: the Super Admin auth bodies too.
       ['PlatformLoginRequestDto', platformLoginRequestSchema],
@@ -456,6 +464,7 @@ describe('pagination schemas', () => {
         ...Object.keys(ME_MODELS),
         ...Object.keys(SESSION_MODELS),
         ...Object.keys(PASSWORD_CHANGE_MODELS),
+        ...Object.keys(CREDENTIAL_TOKEN_MODELS),
         ...Object.keys(DEV_PUSH_MODELS),
         'PageDto',
         'ProbeStatusDto',
@@ -604,6 +613,7 @@ describe('pipeline responses, declared once (S1-02b)', () => {
       ['/healthz', 'get'],
       ['/auth/login', 'post'],
       ['/auth/refresh', 'post'],
+      ['/auth/credential-token/consume', 'post'],
       ['/dev/push/test', 'post'],
     ] as const) {
       expect(op(path, method)?.security).toBeUndefined();
