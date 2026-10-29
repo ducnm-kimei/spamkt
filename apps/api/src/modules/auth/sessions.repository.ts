@@ -106,7 +106,7 @@ async function insertRefreshToken(tx: Tx, sessionId: string, digest: Buffer): Pr
 
 /** THE liveness rule of a session, judged by the database clock: not revoked, neither its idle
  * nor its absolute expiry passed. Used by rotation (lockSession) and by isSessionActive. */
-const SESSION_LIVE = sql<boolean>`(${userSessions.revokedAt} IS NULL
+export const SESSION_LIVE = sql<boolean>`(${userSessions.revokedAt} IS NULL
   AND ${userSessions.idleExpiresAt} > now() AND ${userSessions.expiresAt} > now())`;
 
 /** The session row under lock (session-first order), with SESSION_LIVE; undefined if none. */
