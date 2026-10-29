@@ -10,6 +10,7 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { PermissionChanges } from '../rbac/permission-change.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { AuthController } from './auth.controller.js';
+import { CredentialLinkService } from './credential-link.service.js';
 import { AUTH_REDIS_OPTIONS, LoginLimiter, PASSWORD_CHANGE_LIMITER } from './login-limiter.js';
 import { LoginService } from './login.service.js';
 import { MeSessionsController } from './me-sessions.controller.js';
@@ -59,6 +60,11 @@ export const AUTH_REDIS = Symbol('AUTH_REDIS');
         new UserStatusService(changes, audit),
     },
     {
+      provide: CredentialLinkService,
+      inject: [AuditWriter],
+      useFactory: (audit: AuditWriter) => new CredentialLinkService(audit),
+    },
+    {
       provide: AUTH_REDIS,
       inject: [API_CONFIG],
       useFactory: (config: ApiConfig) => {
@@ -91,6 +97,7 @@ export const AUTH_REDIS = Symbol('AUTH_REDIS');
         new SessionService({ audit, auth: config.auth! }),
     },
   ],
+  exports: [CredentialLinkService],
 })
 export class AuthModule implements OnApplicationShutdown {
   constructor(@Inject(AUTH_REDIS) private readonly redis: Redis) {}
