@@ -44,6 +44,10 @@ export const AUTH_REDIS_OPTIONS = {
   enableOfflineQueue: true,
 } as const satisfies RedisOptions;
 
+/** Namespaces of the login OTP step (S1-11): `otp` limits verify attempts per IP and per user
+ * (ipLimit window); `otp_resend` limits resends per user, built with an ipLimit of
+ * OTP_MAX_RESENDS per OTP_RESEND_WINDOW_SECONDS and used through admitUser. */
+
 /** DI token of the limiter of POST /me/password (namespace `password`). */
 export const PASSWORD_CHANGE_LIMITER = Symbol('PASSWORD_CHANGE_LIMITER');
 
@@ -154,7 +158,8 @@ export class LoginLimiter {
   constructor(
     private readonly redis: LimiterRedis,
     private readonly auth: Pick<ApiAuthConfig, 'ipLimit' | 'jwtSecret'>,
-    private readonly namespace: 'auth' | 'platform' | 'password' | 'credential' = 'auth',
+    private readonly namespace:
+      'auth' | 'platform' | 'password' | 'credential' | 'otp' | 'otp_resend' = 'auth',
   ) {
     this.#key = limiterKey(auth.jwtSecret);
     redis.defineCommand('authLoginReserve', { numberOfKeys: 2, lua: RESERVE });
