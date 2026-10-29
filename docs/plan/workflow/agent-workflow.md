@@ -1,6 +1,6 @@
-# Quy trình tự động: Claude điều phối, Codex lập kế hoạch, agent Claude thực thi
+# Quy trình tự động: Claude điều phối, Codex lập kế hoạch, thực thi theo tầng
 
-Trạng thái: đã duyệt · Cập nhật: 2026-10-19 · Gọi bằng skill `cook` (ví dụ `/cook S0` hoặc `/cook S0-03`)
+Trạng thái: đã duyệt · Cập nhật: 2026-10-29 · Gọi bằng skill `cook` (ví dụ `/cook S0` hoặc `/cook S0-03`)
 
 > Quy trình chép từ dự án workshopman-crm (đã chạy hết S0 ở đó) và chỉnh cho stack TypeScript của spamkt. Ý tưởng cải tiến ghi vào issue nhãn `process`.
 
@@ -8,10 +8,9 @@ Trạng thái: đã duyệt · Cập nhật: 2026-10-19 · Gọi bằng skill `c
 
 | Vai trò | Ai | Được làm | Không được làm |
 | --- | --- | --- | --- |
-| **Điều phối** | Phiên Claude Code chính | Chọn task, gọi Codex, duyệt prompt, giao agent, review PR, merge PR không nhạy cảm, cập nhật trạng thái, gửi thông báo | Tự viết code tính năng (giao cho agent); merge PR `needs-owner` (trừ khi chủ dự án ra lệnh `merge #<số đó>` trong phiên, §8b); push thẳng vào `dev` hoặc `main` |
-| **Lập kế hoạch** | Codex CLI, chế độ chỉ đọc | Nhận yêu cầu từ Claude, đọc repo, phân tích, trả prompt thực thi theo `codex-plan.schema.json` | Sửa file, chạy lệnh ghi (sandbox `read-only`); **review PR** (để tiết kiệm token Codex, chỉ dùng Codex cho lập kế hoạch) |
-| **Đánh giá rủi ro** | Agent Claude mới, không có ngữ cảnh của agent thực thi | Đọc diff PR + `CLAUDE.md` + `definition-of-done.md` + `permissions.md`, trả JSON theo `risk-assessment.schema.json` | Sửa code, xem kế hoạch hay hội thoại của agent thực thi |
-| **Thực thi** | Agent Claude (Agent tool, `isolation: worktree`) | Code, test, commit, push nhánh task, mở PR vào `dev` | Merge; sửa ngoài phạm vi task; đổi tài liệu quy trình này |
+| **Điều phối** | Phiên Claude Code chính (Sonnet) | Chọn task, gọi Codex, duyệt prompt, phân tầng và giao người thực thi, review theo tầng, merge PR không nhạy cảm, cập nhật trạng thái, gửi thông báo | Tự viết code tính năng (giao cho agent); merge PR `needs-owner` (trừ khi chủ dự án ra lệnh `merge #<số đó>` trong phiên, §8b); push thẳng vào `dev` hoặc `main` |
+| **Lập kế hoạch** | Codex CLI, chế độ chỉ đọc | Nhận yêu cầu từ Claude, đọc repo, phân tích, trả prompt thực thi theo `codex-plan.schema.json` | Sửa file, chạy lệnh ghi (sandbox `read-only`); **review PR**; thực thi chỉ trong lượt riêng theo mục 5a |
+| **Thực thi** | Codex T0–T2 hoặc agent Claude Sonnet T3, trong worktree riêng (mục 5a) | Code, test, commit, push nhánh task, mở PR vào `dev` | Merge; sửa ngoài phạm vi task; đổi tài liệu quy trình này |
 | **Chủ dự án** | Bạn | Duyệt PR `needs-owner`, trả lời câu hỏi, merge `dev` → `main` | — |
 
 Nếu Codex không dùng được (hết lượt gói Free, lỗi đăng nhập, quá thời gian), điều phối viên **tự lập kế hoạch** bằng cùng khuôn JSON, ghi `planner: claude-fallback` trong PR.
@@ -19,7 +18,7 @@ Nếu Codex không dùng được (hết lượt gói Free, lỗi đăng nhập,
 ## 2. Vòng lặp cho một task
 
 ```
-chọn task ─► Codex lập kế hoạch ─► duyệt kế hoạch ─► agent thực thi ─► CI ─► review ─► sửa (≤ 2 vòng) ─► merge / chờ chủ dự án
+chọn task ─► Codex lập kế hoạch ─► duyệt kế hoạch ─► thực thi theo tầng ─► CI ─► review theo tầng ─► sửa (§5a) ─► merge / chờ chủ dự án
    │              │ lỗi                │ không đạt          │ thất bại 2 lần              │ còn lỗi nghiêm trọng
    └──────────────┴────────────────────┴────────────────────┴──────────► dừng task, đánh dấu blocked, gửi thông báo
 ```
@@ -27,12 +26,12 @@ chọn task ─► Codex lập kế hoạch ─► duyệt kế hoạch ─► a
 1. **Chọn task.** Task đầu tiên có trạng thái `todo` trong `docs/plan/tasks/<sprint>.md` mà mọi phụ thuộc đã `done`, **hoặc** đang `needs-owner` và còn chỗ trong chồng PR (§2b). Đổi sang `planning`. Kiểm tra `git fetch` và `dev` xanh CI.
 2. **Codex lập kế hoạch** (mục 3). Kết quả lưu tại `.cook/<task-id>/plan.json` (thư mục không commit).
 3. **Duyệt kế hoạch** theo checklist mục 4. Không đạt thì gửi lại Codex **một lần** kèm lý do; vẫn không đạt thì tự sửa kế hoạch và ghi lại điểm đã sửa.
-4. **Agent thực thi** (mục 5). Đổi trạng thái sang `in_progress`.
-5. **CI trên máy**: GitHub Actions đã tắt (chủ dự án 23/10/2026). Điều phối viên chạy `scripts/cook-local-ci.sh <số PR>` trên head hiện tại (các bước của `ci.yml` cũ: `gen-check`, `lint`, `migrate`, `test`, `web-check`, `web-build`; worktree và Compose project riêng; kết quả ở `.cook/local-ci/<sha>.json`). Đỏ thì giao lại cho agent kèm log lỗi.
-6. **Review** bằng skill `code-review` mức `high`, đăng nhận xét lên PR (mục 6).
-7. **Sửa**: chỉ mở vòng sửa khi có phát hiện **nghiêm trọng** (§6); agent sửa rồi review lại. Tối đa **2 vòng** sửa (CI + review gộp chung). Phát hiện không nghiêm trọng không mở vòng sửa.
+4. **Phân tầng và giao người thực thi** (mục 5, 5a). Đổi trạng thái sang `in_progress`.
+5. **CI trên máy**: GitHub Actions đã tắt (chủ dự án 23/10/2026). Điều phối viên chạy `scripts/cook-local-ci.sh <số PR>` trên head hiện tại (các bước của `ci.yml` cũ: `gen-check`, `lint`, `migrate`, `test`, `web-check`, `web-build`; worktree và Compose project riêng; kết quả ở `.cook/local-ci/<sha>.json`). Đỏ thì mở vòng sửa theo mục 5a.
+6. **Review theo tầng**: T0/T1 không review; T2/T3 một lần `code-review high` bằng Claude (mục 5a, 6).
+7. **Sửa**: lỗi test trên máy hoặc phát hiện nghiêm trọng mở vòng sửa theo mục 5a. Điều phối viên đọc diff vòng sửa, không review lại cả PR.
 8. **Kết thúc**:
-   - không thuộc vùng nhạy cảm, test trên máy xanh, review sạch → **squash merge** vào `dev`, xóa nhánh, trạng thái `done`;
+   - không thuộc vùng nhạy cảm, test trên máy xanh, kiểm tra theo tầng đạt → **squash merge** vào `dev`, xóa nhánh, trạng thái `done`;
    - thuộc vùng nhạy cảm (`definition-of-done.md` §6) → gắn nhãn `needs-owner`, trạng thái `needs-owner`, **gửi thông báo**, rồi làm tiếp PR con hoặc task kế tiếp **xếp chồng** lên PR này (§2b). Chồng đã đầy thì chuyển sang task không phụ thuộc (nếu có), nếu không thì dừng.
 9. Cập nhật bảng trạng thái trong `tasks/<sprint>.md` (commit qua PR của chính task, hoặc PR tài liệu riêng gom cuối ngày).
 
@@ -96,9 +95,11 @@ perl -e 'alarm 900; exec @ARGV' \
 - [ ] Có lệnh kiểm chứng cụ thể (`make test`, `make lint`, `make gen`…).
 - [ ] `open_questions` không chứa câu hỏi **chặn**. Có câu hỏi chặn → task `blocked`, gửi thông báo, không giao agent.
 
-## 5. Giao agent thực thi
+## 5. Giao người thực thi
 
-Gọi Agent tool với `isolation: "worktree"`. Prompt cho agent gồm:
+Phân tầng từng PR con theo mục 5a. T0–T2 dùng thẻ task và script Codex; T3 dùng Agent tool như dưới đây.
+
+Với T3, gọi Agent tool với `isolation: "worktree"`. Prompt cho agent gồm:
 1. Tiêu đề: `Task <ID>: <tên>`, nhánh `<sprint>/<id>-<slug>` tạo từ `origin/dev`.
 2. Bắt buộc đọc trước: `CLAUDE.md`, `docs/plan/workflow/definition-of-done.md`, và các skill dự án mà kế hoạch nêu.
 3. Nguyên văn `execution_prompt` đã duyệt + `acceptance_checks`.
@@ -108,30 +109,64 @@ Gọi Agent tool với `isolation: "worktree"`. Prompt cho agent gồm:
 
 Mỗi lần chỉ chạy **một** agent thực thi ở S0 (các task phụ thuộc nhau). Song song chỉ xét từ S1 với task độc lập.
 
+## 5a. Phân tầng và chọn người thực thi
+
+Chủ dự án chốt 29/10/2026: Claude và Codex làm việc với nhau để tối ưu context và chi phí.
+
+Điều phối viên Claude (phiên cook chạy **Sonnet**) phân tầng từng PR con trước khi giao:
+
+- **T0 vặt**: docs, bảng trạng thái, đổi tên, dọn code, sửa test hay hỏng. Thực thi: Codex, `model_reasoning_effort=low`. Review: không.
+- **T1 đơn giản**: làm theo mẫu có sẵn, không chạm vùng nhạy cảm (UI, component, CRUD không RLS/quyền mới). Thực thi: Codex `medium`. Review: không; merge khi test trên máy xanh, đủ điều kiện mục 6.
+- **T2 trung bình**: chạm vùng nhạy cảm (RLS, quyền, xác thực, migration, audit, dữ liệu nhạy cảm) nhưng dùng cơ chế đã có. Thực thi: Codex `high`. Review: một lần `code-review high` bằng Claude.
+- **T3 phức tạp**: cơ chế mới (hàm SECURITY DEFINER, ngoại lệ RLS, thứ tự khóa, giao thức xác thực, zca-js/hàng đợi gửi). Thực thi: agent Claude Sonnet; dùng Opus phải hỏi chủ dự án trước. Review: `code-review high`.
+
+Phân vân giữa hai tầng thì chọn tầng cao hơn. Lập kế hoạch vẫn do Codex (mục 3).
+
+**Thẻ task cho Codex**: điều phối viên viết, ≤ 60 dòng, không dán nội dung file. Gồm:
+
+- Mã task + tầng; nhánh và base; file cần đọc (đường dẫn).
+- Việc phải làm và tiêu chí nghiệm thu (lấy từ kế hoạch); bất biến liên quan.
+- Quy tắc Docker: `COMPOSE_PROJECT_NAME=spa-<task>` + cổng riêng; kiểm `docker compose config` trước `make`; không đụng project `spamkt`; Docker không trả lời 30 s thì dừng.
+- Test file liên quan khi sửa; `make test`/`make lint`/`make gen` đầy đủ một lần ở cuối.
+- Cấm merge, force push, sửa tài liệu quy trình, gọi dịch vụ thật.
+- Mở PR theo mẫu, nhãn `sprint:<S>`; báo cáo cuối ≤ 25 dòng.
+
+**Cách chạy Codex thực thi**:
+
+```bash
+scripts/cook-codex-exec.sh <worktree> <thẻ-task.md> .cook/<task>/<pr>/ <low|medium|high>
+```
+
+Codex chạy `--dangerously-bypass-approvals-and-sandbox` nhưng chỉ trong worktree riêng tạo bằng `git worktree add` + Compose project riêng (chủ dự án duyệt 29/10). Điều phối viên chỉ đọc `result.md`, không đọc `codex.log` trừ khi lỗi.
+
+**Vòng sửa**: lỗi test trên máy hoặc phát hiện nghiêm trọng của review → thẻ sửa mới cho Codex (danh sách lỗi đã lọc + đuôi log ≤ 40 dòng), chạy lại script trên cùng worktree. Tối đa 1 vòng sửa (2 nếu là lỗi bảo mật); sau vòng sửa điều phối viên tự đọc diff vòng sửa, không review lại cả PR. Codex thất bại 2 lần ở cùng PR → chuyển sang agent Claude Sonnet. Với T3, giao vòng sửa cho agent Claude Sonnet đang thực thi.
+
+**Giới hạn tải**: tối đa 2 bộ test chạy song song trên máy (Codex, agent, `cook-local-ci.sh` cộng lại). Không chạy tải dd/fsync.
+
+**Kích thước PR**: giữ ≤ 8 file / ≤ 400 dòng theo mục 2a, nhưng không tách thêm khi chưa chạm giới hạn; gộp phần nhỏ liền nhau.
+
 ## 6. Phân loại rủi ro và review
 
-Mục tiêu: chỉ PR thật sự rủi ro mới cần chủ dự án; còn lại tự merge khi hai đánh giá độc lập cùng đồng ý và lưới test xanh. Codex **không** tham gia bước này.
+Mục tiêu: chỉ PR thật sự rủi ro mới cần chủ dự án; còn lại tự merge khi đủ kiểm tra theo tầng (mục 5a) và lưới test xanh. Tầng T chọn người thực thi và review; mức R giữ điều kiện duyệt và merge. Codex **không** tham gia bước này.
 
 **Lớp 1: luật cố định (không AI).** `.github/scripts/pr_risk.py` **lấy từ `origin/dev`** chạy trên head PR; `scripts/cook-merge-check.sh` phân loại lại ngay trước khi merge. (Từ 23/10/2026 GitHub Actions tắt, job `risk` và nhãn `risk:` trên GitHub không còn chạy; phần còn lại của đoạn này nói về thời có CI.) Giới hạn còn lại: job chạy file workflow của chính PR, nên PR sửa `ci.yml` có thể làm **nhãn** trên GitHub sai. Vì vậy mức rủi ro có thẩm quyền là mức trong báo cáo/thông báo của cook (phân loại lại từ `dev`), không phải nhãn; mọi PR chạm `.github/` luôn là R3 theo bản phân loại của base. Chuyển job sang `pull_request_target` để xử lý gốc: ghi vào issue `process`, sau S0, gắn nhãn `risk:R0…R3` (và `too-large`) kèm bình luận lý do. Agent không hạ được mức này.
 
 | Mức | Khi nào | Merge |
 | --- | --- | --- |
 | **R3** | Đổi policy RLS, `GRANT/REVOKE`, role DB, `SECURITY DEFINER`; sửa `apps/api/src/platform/db`, `apps/api/src/platform/crypto`, `apps/api/src/modules/auth`, `apps/api/src/modules/rbac` (phạm vi, chống leo thang quyền), `apps/zalo-gateway/src/session` (lưu cookie Zalo); trigger append-only; `deploy/`, `.github/`, `scripts/`, `compose.yaml`, `Makefile`, `.env*`; quy tắc agent (`CLAUDE.md`, `AGENTS.md`, `docs/plan/workflow/`, `.claude/skills/`); xóa test, `.skip`/`.only` | **Chủ dự án duyệt**, có thông báo |
-| **R2** | Migration, schema/truy vấn, module nhạy cảm (`audit`, `customer`, `chat`, `channel`, `campaign`, `tenant`, `booking`, `inventory`, hàng đợi/outbox), `apps/zalo-gateway`, dữ liệu nhạy cảm (`_enc`, cookie, da/sức khỏe, SĐT đầy đủ, consent), điều kiện `tenant_id` | Tự merge khi **cả hai** đánh giá ở lớp 2 đồng ý; không thì chờ chủ dự án |
-| **R1** | Code thường | Tự merge sau `code-review` sạch |
+| **R2** | Migration, schema/truy vấn, module nhạy cảm (`audit`, `customer`, `chat`, `channel`, `campaign`, `tenant`, `booking`, `inventory`, hàng đợi/outbox), `apps/zalo-gateway`, dữ liệu nhạy cảm (`_enc`, cookie, da/sức khỏe, SĐT đầy đủ, consent), điều kiện `tenant_id` | Tự merge khi kiểm tra ở lớp 2 đạt; không thì chờ chủ dự án |
+| **R1** | Code thường | Tự merge sau kiểm tra theo tầng và test trên máy xanh |
 | **R0** | Chỉ tài liệu | Tự merge sau CI |
 
-**Lớp 2: hai đánh giá Claude độc lập** (cho R1, R2):
-1. Skill `code-review` với `high <số PR> --comment` (đăng nhận xét lên PR).
-2. Một **agent Claude mới** làm người đánh giá rủi ro: chỉ được đưa số PR, `gh pr diff`, `CLAUDE.md`, `definition-of-done.md`, `permissions.md`; không được xem kế hoạch hay kết quả của agent thực thi. Trả JSON theo `risk-assessment.schema.json`.
+**Lớp 2: review theo tầng T (mục 5a).** T0/T1 không review. T2/T3 chạy một lần skill `code-review` với `high <số PR> --comment` bằng Claude. Không gọi thêm agent đánh giá rủi ro độc lập. Sau vòng sửa, điều phối viên đọc diff vòng sửa, không review lại cả PR.
 
-R2 chỉ tự merge khi `scripts/cook-merge-check.sh <PR> --auto R2` in `OK` (test trên máy xanh trên head hiện tại, phân loại lại bằng bản của `dev` vẫn ≤ R2, không có nhãn `needs-owner`, 0 luồng mở) **và** `code-review` không có phát hiện nghiêm trọng hay nhóm 2 "cần chủ dự án quyết", **và** người đánh giá trả `risk` `low`/`medium`, `owner_review_recommended: false`. Vì agent thực thi gắn `needs-owner` cho PR chạm vùng của DoD §6, trên thực tế R2 chỉ tự merge với PR ngoài các vùng đó (ví dụ migration/truy vấn của module thường). Bất đồng giữa hai đánh giá → chờ chủ dự án.
+R2 chỉ tự merge khi `scripts/cook-merge-check.sh <PR> --auto R2` in `OK` (test trên máy xanh trên head hiện tại, phân loại lại bằng bản của `dev` vẫn ≤ R2, không có nhãn `needs-owner`, 0 luồng mở), kiểm tra theo tầng đạt và không còn phát hiện nghiêm trọng hay nhóm 2 "cần chủ dự án quyết". Vùng nhạy cảm của DoD §6 vẫn gắn `needs-owner`. T0/T1 không miễn điều kiện duyệt R3 hoặc chế độ merge `owner`.
 
 **Lớp 3: lưới test (CI).** Test quét RLS mọi bảng có `tenant_id` (S0-03), test cách ly hai tenant, lint chặn import `zca-js` ngoài `apps/zalo-gateway`, lint mã màu thô. Đỏ thì không merge, bất kể mức nào.
 
 **Kiểm tra ngẫu nhiên:** cứ **1/5** PR R2 tự merge thì gắn nhãn `owner-spot-check` sau khi merge và đưa vào bản tóm tắt cuối phiên `/cook`. Chủ dự án đọc lại khi rảnh; không chặn tiến độ.
 
-**PR quy trình cũng phải review.** PR chạm `scripts/`, `.github/`, `Makefile`, `compose.yaml`, `deploy/`, `.env*`, `CLAUDE.md`, `AGENTS.md`, `docs/plan/workflow/`, `.claude/skills/` (luôn R3), **kể cả do điều phối viên tự viết**, vẫn phải qua đủ lớp 2: `code-review` mức `high` và một agent đánh giá rủi ro độc lập. Kết quả ghi trong mô tả PR trước khi báo chủ dự án. Không có ngoại lệ "sửa nhỏ" hay "chủ dự án đang chờ".
+**PR quy trình** vẫn là R3 và chờ chủ dự án duyệt. Review theo tầng T ở mục 5a, kể cả do điều phối viên tự viết; T0/T1 không review, T2/T3 một lần `code-review high`.
 
 **Xử lý phát hiện:**
 Điều phối viên phân loại từng phát hiện vào **một** trong ba nhóm; chỉ nhóm 1 mở vòng sửa.
@@ -142,7 +177,7 @@ R2 chỉ tự merge khi `scripts/cook-merge-check.sh <PR> --auto R2` in `OK` (te
 
 Mỗi luồng nhận xét phải được **trả lời và resolve** trước khi báo chủ dự án: nhóm 1 → `Fixed in <sha>`; nhóm 2 → `Chờ chủ dự án quyết (xem mô tả PR)`; nhóm 3 → `Deferred → #<issue>`. Không để luồng mở.
 
-Sau 2 vòng mà vẫn còn phát hiện nghiêm trọng → `blocked`, gửi thông báo.
+Hết số vòng sửa theo mục 5a mà vẫn còn phát hiện nghiêm trọng → `blocked`, gửi thông báo; Codex thất bại 2 lần thì chuyển sang agent Claude Sonnet trước.
 
 ## 7. Điều kiện dừng
 
