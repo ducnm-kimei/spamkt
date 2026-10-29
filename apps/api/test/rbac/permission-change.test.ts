@@ -376,6 +376,41 @@ describe('PermissionChanges.apply', () => {
     expect(hoa?.permissions['report.view']).toBeUndefined();
   });
 
+  it('user_password_set: invalidates the user and accepts user.password_set only (S1-10a)', async () => {
+    const t = await rbacTenant();
+    await prime(t);
+    const activate = (audit: PermissionChangeAudit<'user_password_set'>[]) =>
+      changesWith().apply(t.tenantId, {
+        kind: 'user_password_set',
+        targets: { userIds: [t.hoa] },
+        mutate: async () => ({ result: undefined, audit }),
+      });
+    const set = {
+      action: 'user.password_set' as const,
+      actor: { kind: 'anonymous' as const },
+      objectId: t.hoa,
+      after: { password: 'changed' as const, purpose: 'activation' as const },
+    };
+    // Activation is not "enabled", and a status change is not a password being set.
+    await expect(
+      activate([{ action: 'user.enabled', actor: actor(t), objectId: t.hoa } as never]),
+    ).rejects.toMatchObject({ code: 'PERMISSION_CHANGE_UNAUDITED' });
+    await expect(
+      changesWith().apply(t.tenantId, {
+        kind: 'user_status',
+        targets: { userIds: [t.hoa] },
+        mutate: async () => ({ result: undefined, audit: [set as never] }),
+      }),
+    ).rejects.toMatchObject({ code: 'PERMISSION_CHANGE_UNAUDITED' });
+    await expect(activate([set, { ...set, objectId: t.vy }])).rejects.toMatchObject({
+      code: 'PERMISSION_CHANGE_UNAUDITED',
+    });
+    expect(await invalidated(t)).toEqual([]);
+    await activate([set]);
+    expect(await invalidated(t)).toEqual([t.hoa]);
+    expect(await auditActions(t, t.hoa)).toEqual(['user.password_set']);
+  });
+
   it('deletes cache entries only after COMMIT, in chunks', async () => {
     const t = await rbacTenant();
     await prime(t);
