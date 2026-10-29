@@ -18,7 +18,6 @@ import { ApiNoContentResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nes
 import {
   API_ERROR_CODES,
   type SessionList,
-  type SessionListQuery,
   type SessionSummary,
   sessionListSchema,
   sessionSummarySchema,
@@ -31,6 +30,7 @@ import {
   actorOf,
   auditContextOf,
   guarded,
+  listQueryOf,
   SessionListDto,
   SessionListQueryDocs,
   SessionSummaryDto,
@@ -62,9 +62,8 @@ export class UserSessionsController {
     @Param('id') id: string,
     @Query() query: unknown,
   ): Promise<SessionList> {
-    const page = await guarded(
-      this.sessions.listUserSessions(actorOf(req), uuidParam(id), query as SessionListQuery),
-    );
+    const parsed = listQueryOf(query);
+    const page = await guarded(this.sessions.listUserSessions(actorOf(req), uuidParam(id), parsed));
     return sessionListSchema.parse(page);
   }
 
@@ -108,7 +107,7 @@ export class UserSessionsController {
     operationId: 'revokeUserSession',
     summary: 'Revoke one session of a staff member.',
   })
-  @ApiNoContentResponse({ description: 'Revoked (a repeat is also 204).' })
+  @ApiNoContentResponse({ description: 'Revoked.' })
   @ApiProblemResponse(403, DENIED)
   @ApiProblemResponse(404, MISSING)
   async revoke(

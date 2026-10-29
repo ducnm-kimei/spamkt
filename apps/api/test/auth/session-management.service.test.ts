@@ -158,7 +158,7 @@ describe('self operations', () => {
     expect(events[0]!.payload_version).toBe(1);
   });
 
-  it('may revoke the current session; repeating creates no second audit or event', async () => {
+  it('may revoke the current session; repeating is 404 and creates no second audit or event', async () => {
     const f = await fixture();
     const current = f.sessions.sale![0]!;
     const actor = f.actor('sale', current);
@@ -166,7 +166,7 @@ describe('self operations', () => {
       revokedIds: [current],
       wasCurrent: true,
     });
-    expect(await service.revokeOwnSession(actor, current)).toMatchObject({ revokedIds: [] });
+    await expect(service.revokeOwnSession(actor, current)).rejects.toMatchObject({ status: 404 });
     const { audits, events } = await trail(f.tenantId);
     expect(audits).toHaveLength(1);
     expect(events).toHaveLength(1);
@@ -379,7 +379,9 @@ describe('review round 1', () => {
     const rest = (await live(f.tenantId, f.ids.sale!)).filter((id) => id !== expired);
     const out = await service.revokeAllUserSessions(mgr, f.ids.sale!);
     expect(out.revokedIds).toEqual(rest);
-    expect((await service.revokeUserSession(mgr, f.ids.sale!, expired)).revokedIds).toEqual([]);
+    await expect(service.revokeUserSession(mgr, f.ids.sale!, expired)).rejects.toMatchObject({
+      status: 404,
+    });
     expect((await trail(f.tenantId)).audits).toHaveLength(rest.length);
   });
 

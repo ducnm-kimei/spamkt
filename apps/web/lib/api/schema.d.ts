@@ -1108,7 +1108,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Revoked (a repeat is also 204). */
+      /** @description Revoked. */
       204: {
         headers: {
           [name: string]: unknown;
@@ -1135,7 +1135,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Not a session of mine (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      /** @description Not a live session of mine (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
         headers: {
           [name: string]: unknown;
@@ -1638,7 +1638,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Revoked (a repeat is also 204). */
+      /** @description Revoked. */
       204: {
         headers: {
           [name: string]: unknown;

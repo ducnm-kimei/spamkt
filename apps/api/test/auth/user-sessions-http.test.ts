@@ -177,6 +177,19 @@ describe('/api/users/:id/sessions', () => {
     },
   );
 
+  it('marks the own current session when an administrator lists their own account', async () => {
+    const a = people.owner;
+    const list = sessionListSchema.parse(
+      json((await get(`/users/${a.userId}/sessions`, a.token)).text),
+    );
+    expect(list.items.map((s) => [s.id, s.isCurrent])).toEqual([[a.sid, true]]);
+    const one = await get(`/users/${a.userId}/sessions/${a.sid}`, a.token);
+    expect(sessionSummarySchema.parse(json(one.text)).isCurrent).toBe(true);
+    expect(codeOf(await get(`/users/${a.userId}/sessions?limit=0`, a.token))).toBe(
+      '400 BAD_REQUEST',
+    );
+  });
+
   it('refuses stronger targets with 403 ROLE_ESCALATION (owner, disabled owner, extra permission)', async () => {
     for (const [actor, target] of [
       [people.mgr, people.strong],
@@ -198,8 +211,9 @@ describe('/api/users/:id/sessions', () => {
     expect(reply.status).toBe(204);
     expect(codeOf(await get('/me/sessions', second.token))).toBe('401 AUTH_UNAUTHENTICATED');
     expect((await get('/me/sessions', t.token)).status).toBe(200);
-    expect((await del(`/users/${t.userId}/sessions/${second.sid}`, people.mgr.token)).status).toBe(
-      204,
+    // No longer live: 404 like GET.
+    expect(codeOf(await del(`/users/${t.userId}/sessions/${second.sid}`, people.mgr.token))).toBe(
+      '404 NOT_FOUND',
     );
   });
 

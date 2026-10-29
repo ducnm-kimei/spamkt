@@ -17,6 +17,7 @@ import {
   Param,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import {
   ApiNoContentResponse,
@@ -35,10 +36,11 @@ import {
   type SessionList,
   type SessionListQuery,
   type SessionSummary,
+  sessionListQuerySchema,
   sessionListSchema,
   sessionSummarySchema,
 } from '@spamkt/shared';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
@@ -47,7 +49,8 @@ import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { Authenticated } from '../../platform/security/route-access.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
-import { deviceOf } from './auth.controller.js';
+import { type ApiConfig, InjectApiConfig } from '../../platform/config/config.module.js';
+import { cookieOf, deviceOf } from './auth.controller.js';
 import { isDatabaseUnavailable, principalOf, SESSION_CHECK_RETRY_AFTER_S } from './auth.guard.js';
 import { getLiveSession, listLiveSessions } from './session-management.repository.js';
 import { type SessionActor, SessionManagementService } from './session-management.service.js';
@@ -102,6 +105,16 @@ export const SessionListQueryDocs = () =>
     }),
   );
 
+/** Validates the list query before any transaction (400); the repository takes the string form. */
+export function listQueryOf(query: unknown): SessionListQuery {
+  const parsed = sessionListQuerySchema.safeParse(query);
+  if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+  return {
+    ...(parsed.data.cursor === undefined ? {} : { cursor: parsed.data.cursor }),
+    limit: String(parsed.data.limit),
+  };
+}
+
 const uuid = z.uuid();
 /** A path id that is not a UUID is a malformed request (400), not a lookup. */
 export function uuidParam(value: string): string {
@@ -149,6 +162,7 @@ const readTx = <T>(actor: SessionActor, work: (tx: Tx) => Promise<T>) =>
 export class MeSessionsController {
   constructor(
     @Inject(SessionManagementService) private readonly sessions: SessionManagementService,
+    @InjectApiConfig() private readonly config: ApiConfig,
   ) {}
 
   @Get()
@@ -159,8 +173,9 @@ export class MeSessionsController {
   @ApiProblemResponse(400, `Malformed cursor or limit (${API_ERROR_CODES.BAD_REQUEST}).`)
   async list(@Req() req: Request, @Query() query: unknown): Promise<SessionList> {
     const actor = actorOf(req);
+    const parsed = listQueryOf(query);
     const page = await readTx(actor, (tx) =>
-      listLiveSessions(tx, actor.userId, query as SessionListQuery, actor.sessionId),
+      listLiveSessions(tx, actor.userId, parsed, actor.sessionId),
     );
     return sessionListSchema.parse(page);
   }
@@ -199,9 +214,20 @@ export class MeSessionsController {
     operationId: 'revokeMySession',
     summary: 'Revoke one session of mine, the current one included.',
   })
-  @ApiNoContentResponse({ description: 'Revoked (a repeat is also 204).' })
-  @ApiProblemResponse(404, `Not a session of mine (${API_ERROR_CODES.NOT_FOUND}).`)
-  async revoke(@Req() req: Request, @Param('id') id: string): Promise<void> {
-    await guarded(this.sessions.revokeOwnSession(actorOf(req), uuidParam(id), auditContextOf(req)));
+  @ApiNoContentResponse({ description: 'Revoked.' })
+  @ApiProblemResponse(404, `Not a live session of mine (${API_ERROR_CODES.NOT_FOUND}).`)
+  async revoke(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Param('id') id: string,
+  ): Promise<void> {
+    const out = await guarded(
+      this.sessions.revokeOwnSession(actorOf(req), uuidParam(id), auditContextOf(req)),
+    );
+    // Like /auth/logout: the current session is gone, so is its refresh cookie.
+    if (out.wasCurrent) {
+      const auth = this.config.auth!;
+      res.clearCookie(auth.refreshCookie.name, cookieOf(auth));
+    }
   }
 }

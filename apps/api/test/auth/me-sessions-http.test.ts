@@ -119,6 +119,14 @@ describe('/api/me/sessions', () => {
     expect((await del(`/me/sessions/${second.sid}`, me.token)).status).toBe(204);
     expect(codeOf(await get('/me/sessions', second.token))).toBe('401 AUTH_UNAUTHENTICATED');
     expect((await get('/me/sessions', me.token)).status).toBe(200);
+    // Already revoked: 404 like GET, no second audit.
+    expect(codeOf(await del(`/me/sessions/${second.sid}`, me.token))).toBe('404 NOT_FOUND');
+    const third = await openSession(tenantA, me.userId);
+    expect(codeOf(await del(`/me/sessions/${second.sid}`, third.token))).toBe('404 NOT_FOUND');
+    const cleared = await del(`/me/sessions/${third.sid}`, third.token);
+    expect(cleared.status).toBe(204);
+    expect(String(cleared.headers['set-cookie'])).toMatch(/spa_refresh=;/);
+    expect(codeOf(await get('/me/sessions', third.token))).toBe('401 AUTH_UNAUTHENTICATED');
     expect((await del(`/me/sessions/${me.sid}`, me.token)).status).toBe(204);
     expect(codeOf(await get('/me/sessions', me.token))).toBe('401 AUTH_UNAUTHENTICATED');
     expect(await liveIds(tenantA, me.userId)).toEqual([]);

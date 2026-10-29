@@ -59,7 +59,8 @@ export async function revokeSessionsWithEffects(
     const session = valid
       ? await lockUserSession(tx, request.userId, request.sessionId)
       : undefined;
-    found = session !== undefined;
+    // A session that is gone, expired or already revoked reads as missing, like GET (404).
+    found = session?.live === true;
     // An expired session is left alone: it is not "newly revoked" (no audit, no event).
     revokedIds =
       session?.live && (await revokeSession(tx, session.sessionId, request.reason))

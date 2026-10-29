@@ -1261,7 +1261,7 @@
         ],
         "responses": {
           "204": {
-            "description": "Revoked (a repeat is also 204)."
+            "description": "Revoked."
           },
           "401": {
             "content": {
@@ -1299,7 +1299,7 @@
                 }
               }
             },
-            "description": "Not a session of mine (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+            "description": "Not a live session of mine (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
           },
           "415": {
             "content": {
@@ -1986,7 +1986,7 @@
         ],
         "responses": {
           "204": {
-            "description": "Revoked (a repeat is also 204)."
+            "description": "Revoked."
           },
           "401": {
             "content": {
