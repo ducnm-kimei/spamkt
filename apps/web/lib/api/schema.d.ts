@@ -445,6 +445,7 @@ export interface components {
        */
       status: 'accepted';
     };
+    EmptyBodyDto: Record<string, never>;
     LoginRequestDto: {
       /** @description Phone number (VN by default) or email. */
       identifier: string;
@@ -1760,7 +1761,11 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody?: never;
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['EmptyBodyDto'];
+      };
+    };
     responses: {
       /** @description Shown once. */
       200: {
@@ -2023,7 +2028,11 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody?: never;
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['EmptyBodyDto'];
+      };
+    };
     responses: {
       /** @description Shown once. */
       200: {

@@ -10,8 +10,8 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { PermissionChanges } from '../rbac/permission-change.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { AuthController } from './auth.controller.js';
-import { CredentialTokenController } from './credential-token.controller.js';
 import { CredentialLinkService } from './credential-link.service.js';
+import { CredentialTokenController } from './credential-token.controller.js';
 import {
   CREDENTIAL_TOKEN_LIMITER,
   CredentialTokenConsumeService,

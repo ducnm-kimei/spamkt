@@ -5,8 +5,8 @@
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { credentialTokenDigest } from '../../src/modules/auth/credential-token.repository.js';
 import { rolePermissions, roles, userBranchRoles, users } from '../../src/db/schema/index.js';
+import { credentialTokenDigest } from '../../src/modules/auth/credential-token.repository.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
@@ -69,6 +69,9 @@ beforeAll(async () => {
   const tenantB = await createTestTenant('Spa credential http B');
   bindHost(HOST, tenantId);
   bindHost('ctok-b.spa.localhost', tenantB);
+  bindHost('CTOK-A.spa.localhost', tenantId);
+  bindHost('ctok-a.spa.localhost.', tenantId);
+  bindHost('ctok-plain.example.test', tenantId);
   foreign = await signedIn(tenantB, 'Hoa');
   for (const k of ['mgr', 'sale', 'owner', 'strong'] as const)
     people[k] = await signedIn(tenantId, k);
@@ -137,6 +140,60 @@ describe.each(KINDS)('POST /api/users/:id/%s-link', (kind) => {
     }
   });
 
+  it('ignores X-Forwarded-Host / X-Forwarded-Proto without TRUST_PROXY', async () => {
+    const t = await ready();
+    const reply = await send(
+      server.port,
+      'POST',
+      `${HOST}:${server.port}`,
+      `/users/${t.userId}/${kind}-link`,
+      {
+        body: '{}',
+        headers: { 'x-forwarded-host': 'evil.example', 'x-forwarded-proto': 'https' },
+        lines: [['authorization', `Bearer ${people.mgr.token}`]],
+      },
+    );
+    expect(reply.status).toBe(200);
+    expect(reply.text).not.toContain('evil.example');
+    expect(new URL(json(reply.text).link!.toString()).origin).toBe(`http://${HOST}:${server.port}`);
+  });
+
+  it('503 for a non-localhost http origin, before anything is retired or audited', async () => {
+    const t = await ready();
+    if (kind === 'password-reset') {
+      const hash = await new PasswordService().hash('Mật khẩu cũ 12345');
+      await withTenant(tenantId, (tx) =>
+        tx.execute(sql`INSERT INTO user_credentials (tenant_id, user_id, password_hash)
+          VALUES (${tenantId}, ${t.userId}, ${hash})`),
+      );
+    }
+    const live = tokenOf(await issue(kind, t.userId, people.mgr.token));
+    const count = () =>
+      withTenant(tenantId, async (tx) => {
+        const r = await tx.execute(
+          sql`SELECT count(*)::int AS n FROM audit_logs WHERE object_id = ${t.userId}`,
+        );
+        return (r.rows[0] as { n: number }).n;
+      });
+    const before = await count();
+    expect(codeOf(await issue(kind, t.userId, people.mgr.token, 'ctok-plain.example.test'))).toBe(
+      '503 SERVICE_UNAVAILABLE',
+    );
+    expect(await count()).toBe(before);
+    expect((await consume(live)).status).toBe(204);
+  });
+
+  it('builds the link from the canonical host (upper-case, trailing dot)', async () => {
+    for (const host of ['CTOK-A.spa.localhost', 'ctok-a.spa.localhost.']) {
+      const t = await ready();
+      const reply = await issue(kind, t.userId, people.mgr.token, host);
+      expect(reply.status).toBe(200);
+      expect(new URL(json(reply.text).link!.toString()).origin).toBe(
+        `http://${HOST}:${server.port}`,
+      );
+    }
+  });
+
   it('409 when the status does not fit the purpose', async () => {
     const wrong = await target(kind === 'activation' ? 'active' : 'invited');
     expect(codeOf(await issue(kind, wrong.userId, people.mgr.token))).toBe(
@@ -150,7 +207,9 @@ describe('credential-token/consume', () => {
     const t = await target('invited');
     const first = tokenOf(await issue('activation', t.userId, people.mgr.token));
     const second = tokenOf(await issue('activation', t.userId, people.mgr.token));
-    expect(codeOf(await consume(first))).toBe('400 CREDENTIAL_TOKEN_INVALID');
+    const dead = await consume(first);
+    expect(codeOf(dead)).toBe('400 CREDENTIAL_TOKEN_INVALID');
+    expect(dead.headers['cache-control']).toBe('no-store');
     expect((await login(t.email, PASSWORD)).status).toBe(401);
     const done = await consume(second);
     expect(done.status).toBe(204);
@@ -235,6 +294,7 @@ describe('credential-token/consume', () => {
       last = await consume(bad, PASSWORD, 'ctok-limit.spa.localhost');
     }
     expect(codeOf(last)).toBe('429 AUTH_TOO_MANY_ATTEMPTS');
+    expect(last.headers['cache-control']).toBe('no-store');
     expect(Number(last.headers['retry-after'])).toBeGreaterThan(0);
   });
 });

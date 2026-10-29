@@ -57,6 +57,9 @@ class CredentialLinkResponseDto implements CredentialLinkResponse {
   expiresAt!: string;
 }
 
+/** The issue routes take no field: an absent body or `{}`. */
+class EmptyBodyDto {}
+
 class CredentialConsumeRequestDto {
   @ApiProperty({ minLength: 43, maxLength: 43, description: 'Canonical base64url, 32 bytes.' })
   token!: string;
@@ -71,22 +74,29 @@ class CredentialConsumeRequestDto {
 }
 
 /** Swagger classes of this controller, checked against the zod contracts by the tests. */
-export const CREDENTIAL_TOKEN_MODELS = { CredentialLinkResponseDto, CredentialConsumeRequestDto };
+export const CREDENTIAL_TOKEN_MODELS = {
+  CredentialLinkResponseDto,
+  CredentialConsumeRequestDto,
+  EmptyBodyDto,
+};
 
+const DUMMY_TOKEN = 'A'.repeat(43);
+const DUMMY_AT = '2000-01-01T00:00:00.000Z';
 const BAD = `Malformed id or a non-empty body (${API_ERROR_CODES.BAD_REQUEST}).`;
 const DENIED = `Missing user.manage (PERMISSION_DENIED) or a stronger target (${ROLE_ESCALATION}).`;
 const MISSING = `Target outside the complete scope, or of another tenant (${API_ERROR_CODES.NOT_FOUND}).`;
 const UNAVAILABLE = `Unavailable (${API_ERROR_CODES.SERVICE_UNAVAILABLE}).`;
 
-/** `<scheme>://<Host>` of this very request: Host through the tenant boundary's normalizer (single
- * valid Host), scheme req.protocol (TRUST_PROXY decides X-Forwarded-Proto; X-Forwarded-Host is
- * never read). The response contract then refuses non-https outside localhost. */
-function linkOf(req: Request, purpose: keyof typeof CREDENTIAL_LINK_PATHS, token: string) {
-  const raw = req.headersDistinct.host?.[0];
-  if (normalizeHost(raw, req.headersDistinct.host ?? []) === undefined) {
-    throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
-  }
-  return `${req.protocol}://${raw}${CREDENTIAL_LINK_PATHS[purpose]}#${token}`;
+/** `<scheme>://<canonical host>[:port]<fixed path>#` of this very request: the hostname from the
+ * tenant boundary's normalizer (lower-case, no trailing dot, single valid Host) plus the port of
+ * that same Host, scheme req.protocol (TRUST_PROXY decides X-Forwarded-Proto; X-Forwarded-Host is
+ * never read). The raw Host header is never copied. */
+function linkPrefixOf(req: Request, purpose: keyof typeof CREDENTIAL_LINK_PATHS): string {
+  const values = req.headersDistinct.host ?? [];
+  const host = normalizeHost(values[0], values);
+  if (host === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
+  const port = /:([0-9]+)$/.exec(values[0]!)?.[1];
+  return `${req.protocol}://${host}${port === undefined ? '' : `:${port}`}${CREDENTIAL_LINK_PATHS[purpose]}#`;
 }
 
 @ApiTags('users')
@@ -105,6 +115,7 @@ export class CredentialTokenController {
     operationId: 'issueActivationLink',
     summary: 'Issue the one-time activation link of an invited account (replaces the earlier one).',
   })
+  @ApiBody({ type: EmptyBodyDto, required: false })
   @ApiOkResponse({ type: CredentialLinkResponseDto, description: 'Shown once.' })
   @ApiProblemResponse(400, BAD)
   @ApiProblemResponse(401, `Not signed in (${AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED}).`)
@@ -128,6 +139,7 @@ export class CredentialTokenController {
     summary:
       'Issue the one-time password-reset link of an active account (replaces the earlier one).',
   })
+  @ApiBody({ type: EmptyBodyDto, required: false })
   @ApiOkResponse({ type: CredentialLinkResponseDto, description: 'Shown once.' })
   @ApiProblemResponse(400, BAD)
   @ApiProblemResponse(401, `Not signed in (${AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED}).`)
@@ -215,6 +227,15 @@ export class CredentialTokenController {
     if (!credentialLinkRequestSchema.safeParse(body ?? {}).success) {
       throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     }
+    // The origin is checked BEFORE the service retires the earlier link and audits: not https
+    // outside localhost (a proxy without TRUST_PROXY) is a deployment fault, not a link.
+    const prefix = linkPrefixOf(req, purpose);
+    if (
+      !credentialLinkResponseSchema.safeParse({ link: prefix + DUMMY_TOKEN, expiresAt: DUMMY_AT })
+        .success
+    ) {
+      throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, false);
+    }
     const target = uuidParam(id);
     const actor = actorOf(req);
     const context = auditContextOf(req);
@@ -224,10 +245,9 @@ export class CredentialTokenController {
         : this.links.passwordReset(actor, target, context),
     );
     const reply = credentialLinkResponseSchema.safeParse({
-      link: linkOf(req, purpose, issued.token),
+      link: prefix + issued.token,
       expiresAt: issued.expiresAt.toISOString(),
     });
-    // Not https outside localhost (a proxy without TRUST_PROXY): a deployment fault, not a link.
     if (!reply.success) throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, false);
     return reply.data;
   }

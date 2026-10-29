@@ -146,6 +146,10 @@
         "required": ["status"],
         "type": "object"
       },
+      "EmptyBodyDto": {
+        "properties": {},
+        "type": "object"
+      },
       "LoginRequestDto": {
         "properties": {
           "identifier": {
@@ -2051,6 +2055,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyBodyDto"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {
@@ -2406,6 +2420,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyBodyDto"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {
