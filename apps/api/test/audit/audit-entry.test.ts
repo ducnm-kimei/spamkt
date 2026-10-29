@@ -79,6 +79,7 @@ describe('audit action catalogue', () => {
       'tenant.settings_changed',
       'user.disabled',
       'user.enabled',
+      'user.password_changed',
       'user_role.assigned',
       'user_role.revoked',
     ]);

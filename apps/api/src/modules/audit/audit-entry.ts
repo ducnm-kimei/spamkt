@@ -124,6 +124,8 @@ export const AUDIT_ACTIONS = Object.freeze({
   // Account status (S1-09; US-TEN-06). objectId: the user disabled or enabled again.
   'user.disabled': define('user', BY_USER, REQUIRED),
   'user.enabled': define('user', BY_USER, REQUIRED),
+  // Self-service password change (S1-09d). objectId: the user. Only the marker, never a hash.
+  'user.password_changed': define('user', BY_USER, REQUIRED, { password: changed }),
   // Branch lifecycle (S1-12; US-TEN-09). objectId: the branch. branch.updated comes with S1-12.
   'branch.created': define('branch', BY_USER, REQUIRED),
   'branch.archived': define('branch', BY_USER, REQUIRED),

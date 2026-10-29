@@ -117,6 +117,44 @@ export async function lockCredentialForUnlock(
   return row;
 }
 
+/** A credential plus the identifiers the password policy compares against. */
+export interface PasswordChangeCredential extends LoginCredential {
+  readonly phoneE164: string | null;
+  readonly email: string | null;
+}
+
+/** The credential of an ACTIVE user by id (S1-09d password change), without a lock; undefined when
+ * the user is not active or has no credential. */
+export async function findPasswordCredential(
+  tx: Tx,
+  userId: string,
+): Promise<PasswordChangeCredential | undefined> {
+  const [row] = await tx
+    .select({ ...credentialColumns, phoneE164: users.phoneE164, email: users.email })
+    .from(users)
+    .innerJoin(
+      userCredentials,
+      and(eq(userCredentials.tenantId, users.tenantId), eq(userCredentials.userId, users.id)),
+    )
+    .where(and(eq(users.id, userId), eq(users.status, 'active')));
+  return row;
+}
+
+/** Replaces the hash of a credential locked by lockLoginCredential and clears the failed-login
+ * state (the database trigger stamps password_changed_at); false if no row. */
+export async function savePasswordHash(
+  tx: Tx,
+  userId: string,
+  passwordHash: string,
+): Promise<boolean> {
+  const updated = await tx
+    .update(userCredentials)
+    .set({ passwordHash, ...RESET_LOCKOUT_STATE })
+    .where(eq(userCredentials.userId, userId))
+    .returning({ userId: userCredentials.userId });
+  return updated.length === 1;
+}
+
 /** Writes the lockout columns of a credential locked by lockLoginCredential; false if no row. */
 export async function saveLockoutState(
   tx: Tx,
