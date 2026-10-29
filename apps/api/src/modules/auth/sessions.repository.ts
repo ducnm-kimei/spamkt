@@ -13,9 +13,9 @@
 // Lock order, shared by every writer of these rows: users (credentials.repository.ts) ->
 // user_credentials -> user_sessions -> refresh_tokens. Rotation and logout lock the user_sessions
 // row first (FOR NO KEY UPDATE), then touch its refresh_tokens rows. revokeUserSessions (disable,
-// password change) expects its caller to hold the users row lock already (lockLoginCredential or
-// the S1-09 disable path): then no login can add a session to that user between the lock and the
-// commit, and the order above holds.
+// password change, sign out the others) takes the users row lock itself (a no-op when the caller
+// holds it already via lockLoginCredential or the S1-09 disable path): then no login can add a
+// session to that user between the sweep and the commit, and the order above holds.
 //
 // Reuse detection is strict, server-side, with no grace window: two refreshes with one token
 // serialise on the session row; the first rotates, the second finds the token used and revokes the
@@ -108,6 +108,17 @@ async function insertRefreshToken(tx: Tx, sessionId: string, digest: Buffer): Pr
  * nor its absolute expiry passed. Used by rotation (lockSession) and by isSessionActive. */
 export const SESSION_LIVE = sql<boolean>`(${userSessions.revokedAt} IS NULL
   AND ${userSessions.idleExpiresAt} > now() AND ${userSessions.expiresAt} > now())`;
+
+/** Like lockSession, but the row is locked ONLY if it belongs to `userId` (tenant by RLS): a
+ * session of another user is neither locked nor revealed. */
+export async function lockUserSession(tx: Tx, userId: string, sessionId: string) {
+  const [row] = await tx
+    .select({ sessionId: userSessions.id, live: SESSION_LIVE })
+    .from(userSessions)
+    .where(and(eq(userSessions.id, sessionId), eq(userSessions.userId, userId)))
+    .for('no key update');
+  return row;
+}
 
 /** The session row under lock (session-first order), with SESSION_LIVE; undefined if none. */
 export async function lockSession(tx: Tx, sessionId: string) {
@@ -267,7 +278,7 @@ export async function revokeUserSessions(
     .where(
       and(
         eq(userSessions.userId, userId),
-        isNull(userSessions.revokedAt),
+        SESSION_LIVE, // an expired session is not "newly revoked": no audit, no event
         exceptSessionId === undefined ? undefined : ne(userSessions.id, exceptSessionId),
       ),
     )

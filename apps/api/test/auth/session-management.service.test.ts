@@ -5,14 +5,26 @@ import { sessionsRevokedEventSchema } from '@spamkt/shared';
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
-import { branches, userBranchRoles, users, userSessions } from '../../src/db/schema/index.js';
+import {
+  branches,
+  rolePermissions,
+  roles,
+  SESSION_REVOKE_REASONS,
+  userBranchRoles,
+  users,
+  userSessions,
+} from '../../src/db/schema/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import {
   type SessionActor,
   SessionManagementService,
 } from '../../src/modules/auth/session-management.service.js';
 import { revokeSessionsWithEffects } from '../../src/modules/auth/session-revocation.js';
-import { createSession, rotateRefreshToken } from '../../src/modules/auth/sessions.repository.js';
+import {
+  createSession,
+  lockUserSession,
+  rotateRefreshToken,
+} from '../../src/modules/auth/sessions.repository.js';
 import { generateRefreshToken } from '../../src/modules/auth/token.service.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
@@ -31,7 +43,7 @@ async function fixture() {
   const tenantId = await createTestTenant('Spa session revocation');
   const [b1, b2] = [uuidv7(), uuidv7()];
   const ids = Object.fromEntries(
-    ['mgr', 'sale', 'sale2', 'far', 'plain'].map((k) => [k, uuidv7()]),
+    ['mgr', 'sale', 'sale2', 'far', 'plain', 'strong'].map((k) => [k, uuidv7()]),
   ) as Record<string, string>;
   const sessions: Record<string, string[]> = {};
   await withTenant(tenantId, async (tx) => {
@@ -40,6 +52,11 @@ async function fixture() {
       { id: b1, tenantId, name: 'CS1' },
       { id: b2, tenantId, name: 'CS2' },
     ]);
+    const strongRole = uuidv7();
+    await tx.insert(roles).values({ id: strongRole, tenantId, name: 'Mạnh' });
+    await tx
+      .insert(rolePermissions)
+      .values({ tenantId, roleId: strongRole, permissionKey: 'chat.view', scope: 'all' });
     for (const [k, id] of Object.entries(ids)) {
       await tx
         .insert(users)
@@ -51,8 +68,9 @@ async function fixture() {
       { tenantId, userId: ids.sale2!, branchId: b1, roleId: sys.sale },
       { tenantId, userId: ids.plain!, branchId: b1, roleId: sys.sale },
       { tenantId, userId: ids.far!, branchId: b2, roleId: sys.sale },
+      { tenantId, userId: ids.strong!, branchId: b1, roleId: strongRole },
     ]);
-    for (const k of ['mgr', 'sale', 'sale2', 'far', 'plain']) {
+    for (const k of ['mgr', 'sale', 'sale2', 'far', 'plain', 'strong']) {
       sessions[k] = [
         (await open(tx, ids[k]!)).sessionId,
         (await open(tx, ids[k]!)).sessionId,
@@ -97,6 +115,18 @@ const trail = (tenantId: string) =>
     );
     return { audits: a.rows, events: e.rows };
   });
+/** Waits until some backend of this database is blocked on a lock (the sweep behind the login). */
+async function blockedOnLock(tenantId: string) {
+  for (let i = 0; i < 200; i++) {
+    const { rows } = await withTenant(tenantId, (tx) =>
+      tx.execute(sql`SELECT 1 FROM pg_stat_activity
+                      WHERE datname = current_database() AND wait_event_type = 'Lock'`),
+    );
+    if (rows.length > 0) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error('no backend blocked on a lock');
+}
 const status = (p: Promise<unknown>) =>
   p.then(
     () => 200,
@@ -210,6 +240,14 @@ describe('administrative operations', () => {
     expect(await live(f.tenantId, f.ids.far!)).toEqual(f.sessions.far);
   });
 
+  it('a covered but stronger target is 403 ROLE_ESCALATION', async () => {
+    const f = await fixture();
+    expect(await status(service.revokeAllUserSessions(f.actor('mgr'), f.ids.strong!))).toBe(
+      '403 ROLE_ESCALATION',
+    );
+    expect(await live(f.tenantId, f.ids.strong!)).toEqual(f.sessions.strong);
+  });
+
   it('case 4: a user of another tenant is 404', async () => {
     const [a, b] = [await fixture(), await fixture()];
     expect(await status(service.revokeAllUserSessions(a.actor('mgr'), b.ids.sale!))).toBe(
@@ -276,7 +314,7 @@ describe('atomicity and races', () => {
     });
     await inside;
     const sweep = service.revokeAllUserSessions(f.actor('mgr'), f.ids.sale!);
-    await new Promise((r) => setTimeout(r, 300));
+    await blockedOnLock(f.tenantId);
     release();
     const [created, out] = await Promise.all([login, sweep]);
     expect(out.revokedIds).toContain(created);
@@ -294,5 +332,60 @@ describe('atomicity and races', () => {
       rotateRefreshToken(tx, digest, generateRefreshToken().digest, { idleSeconds: 3600 }),
     );
     expect(out).toMatchObject({ kind: 'revoked', sessionId: made.sessionId });
+  });
+});
+
+describe('review round 1', () => {
+  it("does not lock another user's session: the owner's refresh is not blocked", async () => {
+    const f = await fixture();
+    const digest = generateRefreshToken().digest;
+    const victim = await withTenant(f.tenantId, (tx) =>
+      createSession(tx, { userId: f.ids.sale2!, refreshTokenDigest: digest }, LIFETIMES),
+    );
+    let locked!: () => void;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (locked = r));
+    const gate = new Promise<void>((r) => (release = r));
+    const holder = withTenant(f.tenantId, async (tx) => {
+      expect(await lockUserSession(tx, f.ids.sale!, victim.sessionId)).toBeUndefined();
+      locked();
+      await gate;
+    });
+    await held;
+    const rotated = await Promise.race([
+      withTenant(f.tenantId, (tx) =>
+        rotateRefreshToken(tx, digest, generateRefreshToken().digest, { idleSeconds: 3600 }),
+      ),
+      new Promise((r) => setTimeout(() => r('blocked'), 3000)),
+    ]);
+    release();
+    await holder;
+    expect(rotated).toMatchObject({ kind: 'rotated' });
+  });
+
+  it('an expired session is neither revoked nor audited, in bulk or selected', async () => {
+    const f = await fixture();
+    const expired = (
+      await withTenant(f.tenantId, (tx) =>
+        createSession(
+          tx,
+          { userId: f.ids.sale!, refreshTokenDigest: generateRefreshToken().digest },
+          { idleSeconds: 1, absoluteSeconds: 1 },
+        ),
+      )
+    ).sessionId;
+    await new Promise((r) => setTimeout(r, 1200)); // the database clock passes the expiry
+    const mgr = f.actor('mgr');
+    const rest = (await live(f.tenantId, f.ids.sale!)).filter((id) => id !== expired);
+    const out = await service.revokeAllUserSessions(mgr, f.ids.sale!);
+    expect(out.revokedIds).toEqual(rest);
+    expect((await service.revokeUserSession(mgr, f.ids.sale!, expired)).revokedIds).toEqual([]);
+    expect((await trail(f.tenantId)).audits).toHaveLength(rest.length);
+  });
+
+  it('the event reason enum equals the database revoke reasons', () => {
+    expect([...sessionsRevokedEventSchema.shape.reason.options].sort()).toEqual(
+      [...SESSION_REVOKE_REASONS].sort(),
+    );
   });
 });

@@ -11,6 +11,7 @@ import {
   SESSIONS_REVOKED_EVENT,
   SESSIONS_REVOKED_MAX_IDS,
   SESSIONS_REVOKED_VERSION,
+  sessionsRevokedEventSchema,
   type SessionsRevokedEvent,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
@@ -18,9 +19,9 @@ import { v7 as uuidv7 } from 'uuid';
 import { z } from 'zod';
 import type { Tx } from '../../platform/db/index.js';
 import type { AuditActor, AuditContext } from '../audit/audit-entry.js';
-import type { AuditWriter } from '../audit/audit-writer.js';
+import { type AuditWriter, toAuditError } from '../audit/audit-writer.js';
 import {
-  lockSession,
+  lockUserSession,
   revokeSession,
   revokeUserSessions,
   type SessionRevokeReason,
@@ -55,15 +56,15 @@ export async function revokeSessionsWithEffects(
   if (request.mode === 'selected') {
     // Binds user id AND session id: another user's or tenant's session reads as missing.
     const valid = z.uuid().safeParse(request.sessionId).success;
-    const session = valid ? await lockSession(tx, request.sessionId) : undefined;
-    if (session === undefined || session.userId !== request.userId) {
-      found = false;
-      revokedIds = [];
-    } else {
-      revokedIds = (await revokeSession(tx, session.sessionId, request.reason))
+    const session = valid
+      ? await lockUserSession(tx, request.userId, request.sessionId)
+      : undefined;
+    found = session !== undefined;
+    // An expired session is left alone: it is not "newly revoked" (no audit, no event).
+    revokedIds =
+      session?.live && (await revokeSession(tx, session.sessionId, request.reason))
         ? [session.sessionId]
         : [];
-    }
   } else {
     revokedIds = await revokeUserSessions(
       tx,
@@ -98,8 +99,13 @@ async function insertEvent(
     sessionIds: revokedIds.slice(0, SESSIONS_REVOKED_MAX_IDS),
     sessionCount: revokedIds.length,
   };
-  await tx.execute(sql`
-    INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
-    VALUES (${uuidv7()}::uuid, current_setting('app.tenant_id')::uuid, ${SESSIONS_REVOKED_EVENT},
-            ${SESSIONS_REVOKED_VERSION}, ${JSON.stringify(payload)}::jsonb)`);
+  const checked = sessionsRevokedEventSchema.parse(payload);
+  try {
+    await tx.execute(sql`
+      INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
+      VALUES (${uuidv7()}::uuid, current_setting('app.tenant_id')::uuid, ${SESSIONS_REVOKED_EVENT},
+              ${SESSIONS_REVOKED_VERSION}, ${JSON.stringify(checked)}::jsonb)`);
+  } catch (error) {
+    throw toAuditError(error); // fixed message + SQLSTATE: the driver error (SQL, params) is dropped
+  }
 }
