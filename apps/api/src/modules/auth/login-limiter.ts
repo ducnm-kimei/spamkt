@@ -154,7 +154,7 @@ export class LoginLimiter {
   constructor(
     private readonly redis: LimiterRedis,
     private readonly auth: Pick<ApiAuthConfig, 'ipLimit' | 'jwtSecret'>,
-    private readonly namespace: 'auth' | 'platform' | 'password' = 'auth',
+    private readonly namespace: 'auth' | 'platform' | 'password' | 'credential' = 'auth',
   ) {
     this.#key = limiterKey(auth.jwtSecret);
     redis.defineCommand('authLoginReserve', { numberOfKeys: 2, lua: RESERVE });

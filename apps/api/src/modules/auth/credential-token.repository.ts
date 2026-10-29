@@ -144,3 +144,37 @@ export async function consumeCredentialToken(
     .returning({ userId: userCredentialTokens.userId, purpose: userCredentialTokens.purpose });
   return row;
 }
+
+/** The token's user as the consume flow needs it: status and the identifiers the password policy
+ * compares against. With `lock` the row is taken FOR NO KEY UPDATE (the first lock of the consume,
+ * after the RBAC revision); without it the read is lock-free (the pre-read before hashing). */
+export async function readTokenUser(
+  tx: Tx,
+  tenantId: string,
+  userId: string,
+  lock: boolean,
+): Promise<
+  | {
+      readonly status: (typeof USER_STATUSES)[number];
+      readonly email: string | null;
+      readonly phoneE164: string | null;
+    }
+  | undefined
+> {
+  const query = tx
+    .select({ status: users.status, email: users.email, phoneE164: users.phoneE164 })
+    .from(users)
+    .where(and(eq(users.tenantId, tenantId), eq(users.id, userId)));
+  const [row] = await (lock ? query.for('no key update') : query);
+  return row;
+}
+
+/** invited -> active for a user the caller holds locked and has just seen invited. */
+export async function markUserActivated(tx: Tx, userId: string): Promise<boolean> {
+  const rows = await tx
+    .update(users)
+    .set({ status: 'active', updatedAt: sql`now()` })
+    .where(and(eq(users.id, userId), eq(users.status, 'invited')))
+    .returning({ id: users.id });
+  return rows.length === 1;
+}

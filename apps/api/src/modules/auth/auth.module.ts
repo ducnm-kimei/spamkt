@@ -11,6 +11,10 @@ import { PermissionChanges } from '../rbac/permission-change.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { AuthController } from './auth.controller.js';
 import { CredentialLinkService } from './credential-link.service.js';
+import {
+  CREDENTIAL_TOKEN_LIMITER,
+  CredentialTokenConsumeService,
+} from './credential-token-consume.service.js';
 import { AUTH_REDIS_OPTIONS, LoginLimiter, PASSWORD_CHANGE_LIMITER } from './login-limiter.js';
 import { LoginService } from './login.service.js';
 import { MeSessionsController } from './me-sessions.controller.js';
@@ -47,6 +51,13 @@ export const AUTH_REDIS = Symbol('AUTH_REDIS');
       useFactory: (redis: Redis, config: ApiConfig) =>
         new LoginLimiter(redis, config.auth!, 'password'),
     },
+    {
+      provide: CREDENTIAL_TOKEN_LIMITER,
+      inject: [AUTH_REDIS, API_CONFIG],
+      useFactory: (redis: Redis, config: ApiConfig) =>
+        new LoginLimiter(redis, config.auth!, 'credential'),
+    },
+    CredentialTokenConsumeService,
     {
       provide: PasswordChangeService,
       inject: [PasswordService, AuditWriter, API_CONFIG],
