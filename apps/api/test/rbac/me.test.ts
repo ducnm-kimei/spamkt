@@ -6,7 +6,7 @@ import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import 'reflect-metadata';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { createLogger } from '@spamkt/logger';
+import { createLogger, LOG } from '@spamkt/logger';
 import { maskPhone, type MeResponse, meResponseSchema, problemSchema } from '@spamkt/shared';
 import { and, eq } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -27,6 +27,23 @@ import { closeDatabase, DbAccessError, withTenant } from '../../src/platform/db/
 import { send as sendRaw } from '../support/http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
+// withTenant passes through, except right after dbFault.failNext is set: the next call rejects with
+// a DB-unavailable error (the test mocks the permission read, so that call is the profile read).
+const dbFault = vi.hoisted(() => ({ failNext: false }));
+vi.mock('../../src/platform/db/index.js', async (importActual) => {
+  const actual = await importActual<typeof import('../../src/platform/db/index.js')>();
+  return {
+    ...actual,
+    withTenant: ((...args: Parameters<typeof actual.withTenant>) => {
+      if (dbFault.failNext) {
+        dbFault.failNext = false;
+        return Promise.reject(new actual.DbAccessError('DB_CLOSED'));
+      }
+      return actual.withTenant(...args);
+    }) as typeof actual.withTenant,
+  };
+});
+
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
 const auth = config.auth!;
 const hosts = new Map<string, string>();
@@ -38,6 +55,7 @@ const resolver = {
   },
 };
 
+const logs: string[] = [];
 let app: NestExpressApplication;
 let port = 0;
 const get = (host: string, path: string, token?: string, lines: [string, string][] = []) =>
@@ -123,11 +141,16 @@ let B: Awaited<ReturnType<typeof meTenant>>;
 beforeAll(async () => {
   A = await meTenant('Spa me A', 'me-a.spa.localhost');
   B = await meTenant('Spa me B', 'me-b.spa.localhost');
-  app = await createApp(config, createLogger('error'), [], { tenantResolver: resolver });
+  app = await createApp(config, createLogger('warn', { write: (line) => logs.push(line) }), [], {
+    tenantResolver: resolver,
+  });
   await app.listen(0, '127.0.0.1');
   port = (app.getHttpServer().address() as AddressInfo).port;
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  dbFault.failNext = false;
+  vi.restoreAllMocks();
+});
 afterAll(async () => {
   await app?.close();
   await closeDatabase();
@@ -271,6 +294,34 @@ describe('GET /api/me', () => {
     expect((await me(t.host, t.lan.token)).branches.map((b) => b.id)).toEqual([t.b1]);
   });
 
+  it('answers the same quiet 503 when only the profile read loses the database', async () => {
+    const effective = await me(A.host, A.lan.token);
+    logs.length = 0;
+    const spy = vi
+      .spyOn(PermissionsService.prototype, 'effectivePermissions')
+      .mockImplementation(async () => {
+        // AuthGuard has already completed its real session read when this runs.
+        dbFault.failNext = true;
+        return { isOwner: effective.isOwner, permissions: effective.permissions };
+      });
+    const reply = await get(A.host, '/me', A.lan.token);
+    expect(reply.status).toBe(503);
+    expect(reply.headers['retry-after']).toBe('5');
+    expect(json(reply.text)).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(spy).toHaveBeenCalledOnce();
+    expect(dbFault.failNext).toBe(false); // the profile read consumed the fault
+    expect((await get(A.host, '/me', A.lan.token)).status).toBe(503);
+    const warns = logs
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((line) => line.msg === LOG.permissionCheckDegraded);
+    expect(warns).toEqual([
+      expect.objectContaining({ code: 'PERMISSION_CHECK_UNAVAILABLE', count: 1 }),
+    ]);
+    const text = logs.join('\n');
+    expect(text).not.toContain(PHONE);
+    expect(text).not.toContain(A.lan.token);
+  });
+
   it('answers a quiet 503 with Retry-After when the database is unreachable, never a cached grant', async () => {
     await me(A.host, A.lan.token); // cached
     vi.spyOn(PermissionsService.prototype, 'effectivePermissions').mockRejectedValue(
@@ -280,6 +331,75 @@ describe('GET /api/me', () => {
     expect(reply.status).toBe(503);
     expect(reply.headers['retry-after']).toBe('5');
     expect(json(reply.text)).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('drops a malformed branch (blank name) instead of failing /me for everyone', async () => {
+    const t = await meTenant('Spa me C', 'me-c.spa.localhost');
+    const blank = uuidv7();
+    await withTenant(t.tenantId, async (tx) => {
+      await tx.insert(branches).values({ id: blank, tenantId: t.tenantId, name: '' });
+      await tx.insert(userBranchRoles).values({
+        tenantId: t.tenantId,
+        userId: t.mai.userId,
+        branchId: blank,
+        roleId: t.shift,
+      });
+    });
+    const mai = await me(t.host, t.mai.token); // b2 and the blank branch
+    expect(mai.memberships.map((m) => m.branch?.id)).toEqual([t.b2]);
+    expect(mai.branches.map((b) => b.id)).toEqual([t.b2]);
+    const lan = await me(t.host, t.lan.token); // chain-wide: every active branch but the blank one
+    expect(lan.branches.map((b) => b.id)).toEqual([t.b1, t.b2].sort());
+    expect(lan.memberships.every((m) => m.branch === null || m.branch.name !== '')).toBe(true);
+  });
+
+  it('returns a valid masked profile for DB-valid short and unusual phone numbers', async () => {
+    const t = await meTenant('Spa me phones', 'me-phones.spa.localhost');
+    for (const [phone, masked] of [
+      ['+8412345', 'xxxx xxx xxx'],
+      ['+840912345678', 'xxxx xxx 678'],
+      ['+14155550123', 'xxxx xxx 123'],
+    ]) {
+      await withTenant(t.tenantId, (tx) =>
+        tx.update(users).set({ phoneE164: phone }).where(eq(users.id, t.hoa.userId)),
+      );
+      expect((await me(t.host, t.hoa.token)).user.phoneMasked).toBe(masked);
+    }
+  });
+
+  it('drops non-RFC branch and role ids independently and keeps valid memberships', async () => {
+    const t = await meTenant('Spa me invalid ids', 'me-invalid.spa.localhost');
+    const invalidId = () => {
+      const id = uuidv7();
+      // PostgreSQL accepts every variant nibble; z.uuid() rejects variant 0.
+      return `${id.slice(0, 19)}0${id.slice(20)}`;
+    };
+    const invalidBranch = invalidId();
+    const invalidRole = invalidId();
+    const uncoveredBranch = uuidv7();
+    await withTenant(t.tenantId, async (tx) => {
+      await tx.insert(branches).values({ id: invalidBranch, tenantId: t.tenantId, name: 'Bad id' });
+      await tx.insert(branches).values({ id: uncoveredBranch, tenantId: t.tenantId, name: 'CS Z' });
+      await tx.insert(roles).values({ id: invalidRole, tenantId: t.tenantId, name: 'Bad id' });
+      await tx.insert(userBranchRoles).values([
+        { tenantId: t.tenantId, userId: t.mai.userId, branchId: invalidBranch, roleId: t.shift },
+        {
+          tenantId: t.tenantId,
+          userId: t.mai.userId,
+          branchId: uncoveredBranch,
+          roleId: invalidRole,
+        },
+      ]);
+    });
+    const mai = await me(t.host, t.mai.token);
+    expect(mai.memberships).toHaveLength(1);
+    expect(mai.memberships[0]?.role.id).toBe(t.shift);
+    expect(mai.branches.map((b) => b.id)).toEqual([t.b2]);
+    expect((await me(t.host, t.lan.token)).branches.map((b) => b.id)).toEqual([
+      t.b1,
+      t.b2,
+      uncoveredBranch,
+    ]);
   });
 });
 
@@ -306,10 +426,31 @@ describe('shared contract: maskPhone', () => {
   it.each([
     ['+84912345678', '09xx xxx 678'],
     ['+84281234567', '02xx xxx 567'],
-    ['+14155550123', '+1xx xxx 123'],
-  ])('%s -> %s, never the middle digits', (e164, masked) => {
+    ['+14155550123', 'xxxx xxx 123'],
+    ['+840912345678', 'xxxx xxx 678'], // '+840...': not a valid VN national number
+    ['+8412345', 'xxxx xxx xxx'], // too short to show any digit
+    ['+12345678', 'xxxx xxx xxx'],
+    ['+123456789012345', 'xxxx xxx 345'],
+    ['0912345678', 'xxxx xxx xxx'], // not E.164
+    ['', 'xxxx xxx xxx'],
+  ])('%s -> %s', (e164, masked) => {
     expect(maskPhone(e164)).toBe(masked);
-    expect(maskPhone(e164)).not.toContain(e164.slice(4, -3));
+  });
+
+  it('shows at most 5 digits and always satisfies the response schema', () => {
+    for (const e164 of [
+      '+84912345678',
+      '+840912345678',
+      '+8412345',
+      '+14155550123',
+      '+1234567',
+      'x',
+    ]) {
+      const masked = maskPhone(e164);
+      expect(masked.replace(/\D/g, '').length).toBeLessThanOrEqual(5);
+      const user = { ...valid.user, phoneMasked: masked };
+      expect(meResponseSchema.safeParse({ ...valid, user }).success).toBe(true);
+    }
   });
 });
 

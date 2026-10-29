@@ -73,15 +73,41 @@ export function scopeAccessOf(
 
 const denied = () => new AppException(403, PERMISSION_DENIED);
 
-export class PermissionGuard implements CanActivate {
+/**
+ * The quiet 503 + Retry-After of a permission read that needs an unreachable database, with a warn
+ * (fixed code, count, no PII) at most once a minute. Shared by PermissionGuard and GET /me.
+ */
+export class PermissionUnavailable {
   /** 503s answered since the last (rate-limited) warn. */
   private unavailable = { at: -Infinity, count: 0 };
+
+  constructor(private readonly logger?: Pick<AppLogger, 'warn'>) {}
+
+  error(): AppException {
+    this.unavailable.count++;
+    const now = performance.now();
+    if (now - this.unavailable.at >= WARN_INTERVAL_MS) {
+      const { count } = this.unavailable;
+      this.logger?.warn(LOG.permissionCheckDegraded, { code: PERMISSION_CHECK_UNAVAILABLE, count });
+      this.unavailable = { at: now, count: 0 };
+    }
+    return new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE, undefined, {
+      retryAfter: PERMISSION_CHECK_RETRY_AFTER_S,
+      quiet: true,
+    });
+  }
+}
+
+export class PermissionGuard implements CanActivate {
+  private readonly unavailable: PermissionUnavailable;
 
   constructor(
     private readonly reflector: Reflector,
     private readonly permissions: Pick<PermissionsService, 'effectivePermissions'>,
-    private readonly logger?: Pick<AppLogger, 'warn'>,
-  ) {}
+    logger?: Pick<AppLogger, 'warn'>,
+  ) {
+    this.unavailable = new PermissionUnavailable(logger);
+  }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const permission = routePermissionOfContext(this.reflector, context);
@@ -97,7 +123,7 @@ export class PermissionGuard implements CanActivate {
       effective = await this.permissions.effectivePermissions(principal.tenantId, principal.userId);
     } catch (error) {
       if (!isDatabaseUnavailable(error)) throw error;
-      throw this.unavailableError();
+      throw this.unavailable.error();
     }
     const scope = effective === undefined ? undefined : scopeOf(effective, permission);
     if (scope === undefined) throw denied();
@@ -106,20 +132,5 @@ export class PermissionGuard implements CanActivate {
     const grant = { permission, userId: principal.userId, scope: verifiedScope(scope) };
     grants.set(req, Object.freeze(grant));
     return true;
-  }
-
-  /** Quiet 503 + Retry-After; a warn with the count at most once a minute. */
-  private unavailableError(): AppException {
-    this.unavailable.count++;
-    const now = performance.now();
-    if (now - this.unavailable.at >= WARN_INTERVAL_MS) {
-      const { count } = this.unavailable;
-      this.logger?.warn(LOG.permissionCheckDegraded, { code: PERMISSION_CHECK_UNAVAILABLE, count });
-      this.unavailable = { at: now, count: 0 };
-    }
-    return new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE, undefined, {
-      retryAfter: PERMISSION_CHECK_RETRY_AFTER_S,
-      quiet: true,
-    });
   }
 }

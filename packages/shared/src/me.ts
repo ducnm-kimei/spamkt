@@ -13,14 +13,24 @@ import { z } from 'zod';
 import { effectivePermissionsSchema } from './rbac.ts';
 import { SYSTEM_ROLE_KEYS } from './system-role-templates.ts';
 
-/** A phone number shown without its middle digits: `09xx xxx 123` (VN numbers in national form). */
+/** Shown when a number cannot be masked safely (malformed or too short): no digit at all. */
+const FULLY_MASKED = 'xxxx xxx xxx';
+
+/**
+ * A phone number shown without its middle digits, whatever E.164 string comes in. A VN-shaped
+ * number (+84 and 9 digits, the first not 0) keeps the documented national form `09xx xxx 123`;
+ * any other number of at least 9 digits shows only its last 3 (`xxxx xxx 123`); anything else
+ * (malformed, short) is fully masked. Never throws and never shows more than the form allows.
+ */
 export function maskPhone(e164: string): string {
-  const national = e164.startsWith('+84') ? `0${e164.slice(3)}` : e164;
-  return `${national.slice(0, 2)}xx xxx ${national.slice(-3)}`;
+  const vn = /^\+84([1-9][0-9]{8})$/.exec(e164);
+  if (vn !== null) return `0${vn[1]![0]}xx xxx ${e164.slice(-3)}`;
+  if (!/^\+[1-9][0-9]{8,14}$/.test(e164)) return FULLY_MASKED;
+  return `xxxx xxx ${e164.slice(-3)}`;
 }
 
-/** What maskPhone produces: two leading characters and the last three digits, nothing else. */
-const MASKED_PHONE = /^(0[1-9]|\+[1-9])xx xxx [0-9]{3}$/;
+/** What maskPhone produces, and nothing else. */
+const MASKED_PHONE = /^(0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$/;
 
 const name = z.string().min(1);
 
