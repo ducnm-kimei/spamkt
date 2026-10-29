@@ -32,3 +32,4 @@ export * from './role-escalation.ts';
 export * from './me.ts';
 export * from './queue.ts';
 export * from './dev-push.ts';
+export * from './session-management.ts';
