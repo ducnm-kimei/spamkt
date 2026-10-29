@@ -607,6 +607,9 @@ describe('route access metadata', () => {
           'POST /users/:id/enable': 'permission:user.manage',
           'POST /users/:id/unlock': 'permission:user.manage',
           'POST /me/password': 'authenticated', // S1-09h
+          'POST /users/:id/activation-link': 'permission:user.manage', // S1-10e
+          'POST /users/:id/password-reset-link': 'permission:user.manage',
+          'POST /auth/credential-token/consume': 'public',
           'POST /auth/login': 'public',
           'POST /auth/refresh': 'public',
           'POST /auth/logout': 'authenticated',
