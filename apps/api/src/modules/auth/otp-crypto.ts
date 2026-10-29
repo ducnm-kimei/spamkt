@@ -3,7 +3,7 @@
 // (otp_challenges.code_hash, 32 bytes): a bare hash of six digits is trivially reversible. The key
 // derives from the tenant authentication secret under its own HKDF context, and the HMAC input is
 // domain-separated and length-prefixed, binding tenant, user, challenge, password-step draft and
-// the credential hash, so a digest cannot be replayed on another challenge, and a password reset
+// the credential hash and the resend counter, so a digest cannot be replayed on another challenge, and a password reset
 // or change (new credential hash) invalidates an outstanding code. Never log a code or a digest.
 import {
   createHmac,
@@ -26,6 +26,9 @@ export interface OtpBinding {
   readonly sessionDraftId: string;
   /** The user's current password hash (`credentials`), as stored. */
   readonly credentialHash: string;
+  /** Resends so far (0 for the first delivery): every delivery is its own HMAC domain, so an
+   * older code never verifies after a resend. */
+  readonly resendCount: number;
 }
 
 /** The HMAC key of code digests, derived from the access-token secret (never stored). */
@@ -47,14 +50,18 @@ export function generateOtpCode(): string {
 /** HMAC-SHA-256 over length-prefixed fields: no field boundary can be shifted. */
 export function digestOtpCode(key: KeyObject, binding: OtpBinding, code: string): Buffer {
   if (!OTP_CODE_PATTERN.test(code)) throw new TypeError('OTP code must be six digits');
+  if (!Number.isInteger(binding.resendCount) || binding.resendCount < 0)
+    throw new TypeError('resendCount must be a non-negative integer');
   const mac = createHmac('sha256', key);
+  // UUIDs are lower-cased so casing can never matter; the credential hash is taken as stored.
   const fields = [
     DOMAIN,
-    binding.tenantId,
-    binding.userId,
-    binding.challengeId,
-    binding.sessionDraftId,
+    binding.tenantId.toLowerCase(),
+    binding.userId.toLowerCase(),
+    binding.challengeId.toLowerCase(),
+    binding.sessionDraftId.toLowerCase(),
     binding.credentialHash,
+    String(binding.resendCount),
     code,
   ];
   for (const field of fields) {

@@ -15,6 +15,12 @@ export const otpCodeSchema = z.string().regex(OTP_CODE_PATTERN);
 /** Seconds a code is valid from creation or from a resend; the whole challenge ends at 15 minutes. */
 export const OTP_CODE_TTL_SECONDS = 5 * 60;
 export const OTP_CHALLENGE_MAX_LIFETIME_SECONDS = 15 * 60;
+/** Single source of the challenge limits; the DB CHECKs (otp_challenges) use the same values. */
+export const OTP_CHALLENGE_MAX_LIFETIME_MINUTES = OTP_CHALLENGE_MAX_LIFETIME_SECONDS / 60;
+/** Wrong codes before the challenge is cancelled. */
+export const OTP_MAX_ATTEMPTS = 5;
+/** Resends per challenge. */
+export const OTP_MAX_RESENDS = 3;
 /** Resends per user in a rolling window, on top of the per-challenge cap (anti password-restart). */
 export const OTP_RESEND_WINDOW_SECONDS = 15 * 60;
 

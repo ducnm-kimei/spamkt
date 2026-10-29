@@ -18,13 +18,26 @@ export interface OtpDelivery {
 export interface OtpChannel {
   /** Lower-case key stored in `otp_challenges.channel` (`^[a-z][a-z0-9_]{0,31}$`). */
   readonly key: string;
-  /** False: OTP cannot be enabled and a login that requires it fails closed. */
+  /** Advisory only (cheap pre-check, e.g. refusing to enable OTP): delivery may still fail.
+   * False: OTP cannot be enabled and a login that requires it fails closed. */
   readonly available: boolean;
-  /** Delivers the code or rejects; a rejection means nothing was accepted. */
+  /** Delivers the code or rejects; a rejection means nothing was accepted. Contract: when this
+   * rejects, the caller rolls back the challenge row (no challenge without a delivered code) and
+   * maps the failure to OTP_CHANNEL_UNAVAILABLE (503). Real adapters throw `OtpChannelError` (or a
+   * subclass); any other rejection is treated the same. */
   deliver(delivery: OtpDelivery, signal?: AbortSignal): Promise<void>;
 }
 
-export class OtpChannelUnavailableError extends Error {
+/** Delivery failure raised by channel adapters. Its message must never contain the code or the
+ * destination. */
+export class OtpChannelError extends Error {
+  constructor(message = 'OTP delivery failed') {
+    super(message);
+    this.name = 'OtpChannelError';
+  }
+}
+
+export class OtpChannelUnavailableError extends OtpChannelError {
   constructor() {
     super('No OTP channel is available');
     this.name = 'OtpChannelUnavailableError';

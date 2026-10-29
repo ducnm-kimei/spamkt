@@ -2,7 +2,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   LOGIN_OTP_MODES,
+  OTP_CHALLENGE_MAX_LIFETIME_MINUTES,
   OTP_ERROR_CODES,
+  OTP_MAX_ATTEMPTS,
+  OTP_MAX_RESENDS,
   errorCodeSchema,
   loginOtpModeSchema,
   loginOtpRequiredResponseSchema,
@@ -15,6 +18,12 @@ import {
 const challengeId = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
 
 describe('login OTP contracts', () => {
+  it('keeps the limits the DB CHECKs use (0018 migration: 5, 3, 15 minutes)', () => {
+    expect([OTP_MAX_ATTEMPTS, OTP_MAX_RESENDS, OTP_CHALLENGE_MAX_LIFETIME_MINUTES]).toEqual([
+      5, 3, 15,
+    ]);
+  });
+
   it('accepts only six decimal digits, leading zeroes kept', () => {
     for (const ok of ['000000', '012345', '999999'])
       expect(otpCodeSchema.safeParse(ok).success).toBe(true);

@@ -16,6 +16,11 @@
 // Drizzle. Raw SQL updates must set it themselves; there is no trigger.
 import { sql } from 'drizzle-orm';
 import {
+  OTP_CHALLENGE_MAX_LIFETIME_MINUTES,
+  OTP_MAX_ATTEMPTS,
+  OTP_MAX_RESENDS,
+} from '@spamkt/shared';
+import {
   bigint,
   boolean,
   check,
@@ -1033,11 +1038,8 @@ export const userCredentialTokens = pgTable(
   ],
 ).enableRLS();
 
-// OTP challenge limits (US-TEN-04): 5 wrong codes cancel the challenge, at most 3 resends, and a
+// OTP challenge limits (US-TEN-04; values live in @spamkt/shared otp.ts): 5 wrong codes cancel the challenge, at most 3 resends, and a
 // challenge (resends included) lives at most 15 minutes from its creation.
-export const OTP_MAX_ATTEMPTS = 5;
-export const OTP_MAX_RESENDS = 3;
-export const OTP_MAX_LIFETIME_MINUTES = 15;
 
 // A login OTP challenge (S1-06b, erd.md §4; US-TEN-04). DORMANT: Q-05 (d), S1 has no OTP channel,
 // nothing writes this table yet. session_draft_id binds the challenge to the passed password step
@@ -1086,7 +1088,7 @@ export const otpChallenges = pgTable(
     check('otp_challenges_expires_after_create', sql`${t.expiresAt} > ${t.createdAt}`),
     check(
       'otp_challenges_lifetime',
-      sql`${t.expiresAt} <= ${t.createdAt} + ${sql.raw(`interval '${OTP_MAX_LIFETIME_MINUTES} minutes'`)}`,
+      sql`${t.expiresAt} <= ${t.createdAt} + ${sql.raw(`interval '${OTP_CHALLENGE_MAX_LIFETIME_MINUTES} minutes'`)}`,
     ),
     index('otp_challenges_user_idx').on(t.tenantId, t.userId),
     index('otp_challenges_expires_idx').on(t.tenantId, t.expiresAt),
