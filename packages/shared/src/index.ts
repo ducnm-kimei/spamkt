@@ -34,3 +34,4 @@ export * from './queue.ts';
 export * from './dev-push.ts';
 export * from './session-management.ts';
 export * from './credential-token.ts';
+export * from './otp.ts';
