@@ -12,11 +12,14 @@ import { E164_PHONE, userCredentials, users } from '../../src/db/schema/index.js
 import {
   clearExpiredLock,
   findLoginCredential,
+  insertCredential,
   isLocked,
+  lockCredentialForUnlock,
   lockLoginCredential,
   nextFailureState,
   RESET_LOCKOUT_STATE,
   saveLockoutState,
+  savePasswordHash,
 } from '../../src/modules/auth/credentials.repository.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
@@ -223,6 +226,51 @@ describe('lockout arithmetic', () => {
     // The next lock escalates from the kept level: 900 * 2^2 = 1 hour.
     const relock = nextFailureState({ ...cleared.state, failedCount: 4 }, at(901), LOCKOUT);
     expect(relock.state.lockedUntil).toEqual(at(901 + 3600));
+  });
+});
+
+describe('insertCredential and reset', () => {
+  it('inserts the first credential once; a reset replaces the hash and clears the lockout', async () => {
+    const { tenantId, ids } = await staffedTenant('Spa activation');
+    const fresh = uuidv7();
+    await withTenant(tenantId, (tx) =>
+      tx.insert(users).values({ id: fresh, tenantId, fullName: 'Nga', email: 'nga@spa.vn' }),
+    );
+    expect(await withTenant(tenantId, (tx) => insertCredential(tx, tenantId, fresh, HASH))).toBe(
+      true,
+    );
+    const { rows: first } = await withTenant(tenantId, (tx) =>
+      tx.execute<{ stamped: boolean }>(
+        sql`SELECT password_changed_at IS NOT NULL AS stamped FROM user_credentials
+            WHERE user_id = ${fresh}`,
+      ),
+    );
+    expect(first[0]!.stamped).toBe(true);
+    // invited users cannot log in: read the lockout state through the unlock lock
+    expect(await withTenant(tenantId, (tx) => lockCredentialForUnlock(tx, fresh))).toEqual(
+      RESET_LOCKOUT_STATE,
+    );
+    expect(
+      await withTenant(tenantId, (tx) => insertCredential(tx, tenantId, fresh, OTHER_HASH)),
+    ).toBe(false);
+    const { rows: kept } = await withTenant(tenantId, (tx) =>
+      tx.execute<{ password_hash: string }>(
+        sql`SELECT password_hash FROM user_credentials WHERE user_id = ${fresh}`,
+      ),
+    );
+    expect(kept[0]!.password_hash).toBe(HASH);
+    const locked = new Date(Date.now() + 3_600_000);
+    await withTenant(tenantId, async (tx) => {
+      await saveLockoutState(tx, ids.active, {
+        failedCount: 3,
+        lockedUntil: locked,
+        lockoutLevel: 2,
+      });
+      expect(await lockCredentialForUnlock(tx, ids.active)).toMatchObject({ lockoutLevel: 2 });
+      expect(await savePasswordHash(tx, ids.active, OTHER_HASH)).toBe(true);
+    });
+    const after = await withTenant(tenantId, (tx) => lockLoginCredential(tx, ids.active));
+    expect(after).toMatchObject({ passwordHash: OTHER_HASH, ...RESET_LOCKOUT_STATE });
   });
 });
 
