@@ -603,6 +603,9 @@ describe('route access metadata', () => {
           'GET /users/:id/sessions/:sessionId': 'permission:user.manage',
           'DELETE /users/:id/sessions': 'permission:user.manage',
           'DELETE /users/:id/sessions/:sessionId': 'permission:user.manage',
+          'POST /users/:id/disable': 'permission:user.manage', // S1-09g
+          'POST /users/:id/enable': 'permission:user.manage',
+          'POST /users/:id/unlock': 'permission:user.manage',
           'POST /auth/login': 'public',
           'POST /auth/refresh': 'public',
           'POST /auth/logout': 'authenticated',

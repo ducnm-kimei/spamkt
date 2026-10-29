@@ -7,6 +7,8 @@ import { Redis } from 'ioredis';
 import { API_CONFIG, type ApiConfig, redisOptions } from '../../platform/config/config.module.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { AuditWriter } from '../audit/audit-writer.js';
+import { PermissionChanges } from '../rbac/permission-change.js';
+import { RbacModule } from '../rbac/rbac.module.js';
 import { AuthController } from './auth.controller.js';
 import { AUTH_REDIS_OPTIONS, LoginLimiter } from './login-limiter.js';
 import { LoginService } from './login.service.js';
@@ -14,19 +16,32 @@ import { MeSessionsController } from './me-sessions.controller.js';
 import { PasswordService } from './password.service.js';
 import { SessionManagementService } from './session-management.service.js';
 import { SessionService } from './session.service.js';
+import { UserSecurityController } from './user-security.controller.js';
 import { UserSessionsController } from './user-sessions.controller.js';
+import { UserStatusService } from './user-status.service.js';
 
 export const AUTH_REDIS = Symbol('AUTH_REDIS');
 
 @Module({
-  imports: [AuditModule],
-  controllers: [AuthController, MeSessionsController, UserSessionsController],
+  imports: [AuditModule, RbacModule],
+  controllers: [
+    AuthController,
+    MeSessionsController,
+    UserSessionsController,
+    UserSecurityController,
+  ],
   providers: [
     PasswordService,
     {
       provide: SessionManagementService,
       inject: [AuditWriter],
       useFactory: (audit: AuditWriter) => new SessionManagementService(audit),
+    },
+    {
+      provide: UserStatusService,
+      inject: [PermissionChanges, AuditWriter],
+      useFactory: (changes: PermissionChanges, audit: AuditWriter) =>
+        new UserStatusService(changes, audit),
     },
     {
       provide: AUTH_REDIS,

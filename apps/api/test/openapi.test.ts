@@ -157,8 +157,11 @@ describe('OpenAPI generation', () => {
       '/platform/auth/logout',
       '/platform/auth/refresh',
       '/readyz',
+      '/users/{id}/disable', // S1-09g
+      '/users/{id}/enable',
       '/users/{id}/sessions', // S1-09f
       '/users/{id}/sessions/{sessionId}',
+      '/users/{id}/unlock',
     ]);
     expect(calls()).toBe(0);
     // The database pool attaches its 'error' listener when created: none was created.
