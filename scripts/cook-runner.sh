@@ -8,6 +8,7 @@
 # Runs on macOS and Linux. On a Linux server start it inside tmux/screen (or nohup) so it
 # survives the SSH session. Optional env:
 #   COOK_NTFY_URL  e.g. https://ntfy.sh/<secret-topic>: every notice is also POSTed there (phone push)
+#   COOK_MODEL     Claude model for launch and resume (default: sonnet)
 #   COOK_TZ        IANA zone Claude prints reset times in, when it prints none (default: system zone)
 #
 # How it works: starts /cook as a Claude Code background session, polls it, and
@@ -31,6 +32,7 @@ if [ "$TARGET" = "--check" ]; then
   [ "$ok" = 1 ] || { echo "cook-runner: fix the items above first"; exit 1; }
   exit 0
 fi
+COOK_MODEL=${COOK_MODEL:-sonnet}
 MODE=${COOK_PERMISSION_MODE:-bypassPermissions}
 MAX_HOURS=${COOK_MAX_HOURS:-48}       # give up after this long in total
 MAX_FAILS=${COOK_MAX_FAILS:-3}        # consecutive stops that are neither done, a limit, nor a network error
@@ -125,17 +127,17 @@ start_session() { # $1 = session uuid to resume, or empty for a fresh run
   local prompt out
   if [ -z "$1" ]; then
     prompt="/cook $TARGET"
-    out=$(claude --bg --remote-control "cook-$TARGET" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
+    out=$(claude --bg --model "$COOK_MODEL" --remote-control "cook-$TARGET" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
   else
     prompt="/cook $TARGET tiếp tục: khôi phục trạng thái từ .cook/state.json, docs/plan/tasks và các PR đang mở; không làm lại bước đã xong."
     # Keep the owner's phone channel (Remote Control) on resumed sessions; fall back if the CLI rejects the combo.
-    out=$(claude --bg --resume "$1" --remote-control "cook-$TARGET" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
+    out=$(claude --bg --model "$COOK_MODEL" --resume "$1" --remote-control "cook-$TARGET" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
     # Fall back only when the CLI rejected the flags (never when a session may already have started).
     if ! printf '%s' "$out" | strip_ansi | grep -qE 'claude stop [a-z0-9]+' \
        && printf '%s' "$out" | strip_ansi | grep -qiE 'unknown|unrecognized|invalid|not (allowed|supported)|cannot be used'; then
       log "resume kèm --remote-control không được ($(printf '%s' "$out" | strip_ansi | tail -1)); thử lại không có Remote Control"
       notify "Cảnh báo: phiên tiếp tục không có Remote Control, lệnh chat từ điện thoại sẽ không tới; dùng ntfy/GitHub"
-      out=$(claude --bg --resume "$1" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
+      out=$(claude --bg --model "$COOK_MODEL" --resume "$1" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
     fi
   fi
   SHORT=$(printf '%s' "$out" | strip_ansi | grep -oE 'claude stop [a-z0-9]+' | awk '{print $3}' | head -1)
