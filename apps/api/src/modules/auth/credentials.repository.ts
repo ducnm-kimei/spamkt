@@ -237,3 +237,17 @@ export function nextFailureState(
     locked: true,
   };
 }
+
+/** True when the password changed after the OTP challenge was created (the password step it
+ * proves is stale), or when either row is missing. Call under the user/credential locks. */
+export async function passwordChangedSinceChallenge(
+  tx: Tx,
+  userId: string,
+  challengeId: string,
+): Promise<boolean> {
+  const { rows } = await tx.execute<{ stale: boolean }>(sql`
+    SELECT c.created_at < k.password_changed_at AS stale
+    FROM otp_challenges c, user_credentials k
+    WHERE c.id = ${challengeId} AND k.user_id = ${userId}`);
+  return rows[0]?.stale !== false;
+}
