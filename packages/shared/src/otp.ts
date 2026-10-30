@@ -29,6 +29,19 @@ export const LOGIN_OTP_MODES = ['off', 'on'] as const;
 export const loginOtpModeSchema = z.enum(LOGIN_OTP_MODES);
 export type LoginOtpMode = (typeof LOGIN_OTP_MODES)[number];
 
+/**
+ * The effective login OTP mode of a stored `tenants.settings` value. Fails closed: only an absent
+ * settings/loginOtp (or null) or a valid 'off' is 'off'; a non-object settings or an invalid value is 'on'.
+ */
+export function effectiveLoginOtpMode(settings: unknown): LoginOtpMode {
+  if (settings === undefined || settings === null) return 'off';
+  if (typeof settings !== 'object' || Array.isArray(settings)) return 'on';
+  const mode = (settings as Record<string, unknown>).loginOtp;
+  if (mode === undefined || mode === null) return 'off';
+  const parsed = loginOtpModeSchema.safeParse(mode);
+  return parsed.success && parsed.data === 'off' ? 'off' : 'on';
+}
+
 /** PATCH /api/tenant/login-otp body. */
 export const loginOtpSettingsRequestSchema = z.strictObject({ loginOtp: loginOtpModeSchema });
 export type LoginOtpSettingsRequest = z.infer<typeof loginOtpSettingsRequestSchema>;

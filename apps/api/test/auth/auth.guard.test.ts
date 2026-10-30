@@ -595,6 +595,8 @@ describe('route access metadata', () => {
           'GET /healthz': 'public',
           'GET /readyz': 'public',
           'PATCH /tenant/login-otp': 'permission:tenant.settings',
+          'GET /tenant': 'authenticated', // S1-12a
+          'GET /tenant/subscription': 'permission:subscription.manage',
           'GET /me': 'authenticated', // S1-08i
           'GET /me/sessions': 'authenticated', // S1-09e
           'GET /me/sessions/:id': 'authenticated',

@@ -27,7 +27,7 @@
 // OtpChannelUnavailableError (503 OTP_CHANNEL_UNAVAILABLE), transaction rolled back, the IP slot
 // NOT forgiven (a correct guess costs what a wrong one does: no oracle), never password-only. 'off' never touches the channel.
 // Audit never holds the identifier: its kind (phone/email), the user id when one matched, a reason.
-import { LOGIN_OTP_MODES, loginOtpModeSchema, parseLoginIdentifier } from '@spamkt/shared';
+import { effectiveLoginOtpMode, parseLoginIdentifier } from '@spamkt/shared';
 import { eq, sql } from 'drizzle-orm';
 import { SESSION_DEVICE_LABEL_MAX, tenants, users } from '../../db/schema/index.js';
 import type { ApiAuthConfig } from '../../platform/config/auth.js';
@@ -207,12 +207,7 @@ async function tenantGate(tx: Tx, tenantId: string) {
 
 /** The OTP decision of a tenants.settings value (exported for tests). */
 export function otpRequiredBy(settings: unknown): boolean {
-  if (settings === undefined || settings === null) return false;
-  if (typeof settings !== 'object' || Array.isArray(settings)) return true;
-  const mode = (settings as Record<string, unknown>).loginOtp;
-  if (mode === undefined || mode === null) return false;
-  const parsed = loginOtpModeSchema.safeParse(mode);
-  return !parsed.success || parsed.data !== LOGIN_OTP_MODES[0]; // 'off' is the first mode
+  return effectiveLoginOtpMode(settings) === 'on';
 }
 
 /** Who holds an identifier, any status (for the audit reason only; never user_credentials). */

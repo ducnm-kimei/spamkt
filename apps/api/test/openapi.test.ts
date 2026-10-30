@@ -45,6 +45,8 @@ import {
   PROBLEM_CONTENT_TYPE,
   problemSchema,
   scopeSchema,
+  tenantProfileResponseSchema,
+  tenantSubscriptionResponseSchema,
 } from '@spamkt/shared';
 import type { z } from 'zod';
 import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
@@ -53,6 +55,7 @@ import { PASSWORD_CHANGE_MODELS } from '../src/modules/auth/password-change.cont
 import { AUTH_MODELS } from '../src/modules/auth/auth.controller.js';
 import { OTP_MODELS } from '../src/modules/auth/otp.controller.js';
 import { ME_MODELS } from '../src/modules/rbac/me.controller.js';
+import { TENANT_MODELS } from '../src/modules/tenant/tenant.controller.js';
 import { SESSION_MODELS } from '../src/modules/auth/me-sessions.controller.js';
 import { PLATFORM_AUTH_MODELS } from '../src/modules/platform/auth/platform-auth.controller.js';
 import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
@@ -169,7 +172,9 @@ describe('OpenAPI generation', () => {
       '/platform/auth/logout',
       '/platform/auth/refresh',
       '/readyz',
+      '/tenant', // S1-12a
       '/tenant/login-otp', // S1-11f
+      '/tenant/subscription',
       '/users/{id}/activation-link', // S1-10e
       '/users/{id}/disable', // S1-09g
       '/users/{id}/enable',
@@ -339,6 +344,11 @@ describe('development push check (S0-11c)', () => {
       ['MeRoleDto', meResponseSchema.shape.memberships.element.shape.role],
       ['MeBranchDto', meResponseSchema.shape.branches.element],
       ['ScopeDto', scopeSchema],
+      // S1-12a: tenant profile and subscription.
+      ['TenantProfileDto', tenantProfileResponseSchema],
+      ['TenantSettingsDto', tenantProfileResponseSchema.shape.settings],
+      ['TenantSubscriptionDto', tenantSubscriptionResponseSchema],
+      ['SubscriptionPlanDto', tenantSubscriptionResponseSchema.shape.plan],
     ];
     for (const [name, schema] of pairs) {
       const dto = schemaOf(doc, name);
@@ -471,6 +481,7 @@ describe('pagination schemas', () => {
         ...Object.keys(OTP_MODELS),
         ...Object.keys(PLATFORM_AUTH_MODELS),
         ...Object.keys(ME_MODELS),
+        ...Object.keys(TENANT_MODELS),
         ...Object.keys(SESSION_MODELS),
         ...Object.keys(PASSWORD_CHANGE_MODELS),
         ...Object.keys(CREDENTIAL_TOKEN_MODELS),
