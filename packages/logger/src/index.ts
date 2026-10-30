@@ -37,6 +37,9 @@ export const LOG = {
   /** PermissionGuard could not reach the database to load permissions (503s, S1-08h):
    * rate-limited, with `code` and `count` only. */
   permissionCheckDegraded: 'permission check degraded',
+  /** Object storage failed (S1-12e, 503 STORAGE_UNAVAILABLE): error type and HTTP `statusCode`
+   * only; never a message, URL, key or bucket. */
+  storageDegraded: 'storage degraded',
   nestLog: 'nest.log', // any other Nest/app Logger text: only its context is kept
   nestBootstrap: 'nest.bootstrap',
   nestStarted: 'nest.started',

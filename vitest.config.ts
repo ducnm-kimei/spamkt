@@ -12,6 +12,12 @@ const SOURCE_CONDITION = '@spamkt/source';
 // Vite replaces, not extends, its default conditions; these mirror Vite's defaults.
 const clientConditions = [SOURCE_CONDITION, 'module', 'browser', 'development|production'];
 const serverConditions = [SOURCE_CONDITION, 'module', 'node', 'development|production'];
+// apps/api only (S1-12e): Vitest also passes the server conditions to Node as --conditions for
+// externalized packages, and `module` makes Node pick the AWS SDK's extensionless ESM build
+// (dist-es), which it cannot load. Without `module`, `node` selects its CommonJS build. Inlining
+// @aws-sdk/* and @smithy/* (server.deps.inline, ssr.noExternal) did not change the failure.
+const serverConditionsNoModule = serverConditions.filter((c) => c !== 'module');
+const NO_MODULE_WORKSPACES = new Set(['apps/api']);
 
 const OWN_CONFIGS = ['vitest.config.ts', 'vitest.config.mts', 'vitest.config.mjs'];
 
@@ -64,7 +70,11 @@ function workspaceProject(dir: string, serialGroup?: number): TestProjectInlineC
     // Merge with the workspace's own config, never with this root config.
     extends: ownConfig ?? false,
     resolve: { conditions: clientConditions },
-    ssr: { resolve: { conditions: serverConditions } },
+    ssr: {
+      resolve: {
+        conditions: NO_MODULE_WORKSPACES.has(dir) ? serverConditionsNoModule : serverConditions,
+      },
+    },
     test: {
       name: `${manifest.name ?? dir}${serial ? ':serial' : ''}`,
       root: join(root, dir),

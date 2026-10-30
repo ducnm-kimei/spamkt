@@ -31,6 +31,14 @@ x-crypto-env: &crypto-env
 # tools (the relay privilege tests), never to api or web. spa_platform's (Super Admin, S1-03) go to
 # the postgres service, api (withPlatform / withPlatformTenant, lint-fenced to modules/platform) and
 # tools (tests) and seed (the demo tenant row, S1-03f); never the worker or web.
+# Branding object storage (S1-12e), DEV ONLY values (the MinIO root account below). api talks to the
+# store at STORAGE_ENDPOINT (inside the network); browsers use STORAGE_PUBLIC_ENDPOINT (host port).
+x-storage-env: &storage-env
+  STORAGE_ENDPOINT: http://minio:9000
+  STORAGE_PUBLIC_ENDPOINT: http://127.0.0.1:${S3_HOST_PORT:-58343}
+  STORAGE_BUCKET: ${STORAGE_BUCKET:-spamkt-dev}
+  STORAGE_ACCESS_KEY_ID: spamkt-dev
+  STORAGE_SECRET_ACCESS_KEY: minio-dev-only
 x-db-location: &db-location
   DB_HOST: postgres
   DB_PORT: '5432'
@@ -55,6 +63,31 @@ x-redis-env: &redis-env
   REDIS_DB: '0'
   REDIS_PASSWORD: ${REDIS_PASSWORD:-}
 
+# Environment shared by api and `make platform-admin` (no storage credentials).
+x-api-env: &api-env
+  <<: [*db-app-env, *db-platform-env, *redis-env, *crypto-env]
+  # Dev defaults and dev-only behaviour; unset means production rules (the runtime image).
+  NODE_ENV: development
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  # Super Admin host and tenants' root domain (S1-03); production sets both explicitly.
+  PLATFORM_HOST: ${PLATFORM_HOST:-admin.spa.localhost}
+  TENANT_ROOT_DOMAIN: ${TENANT_ROOT_DOMAIN:-spa.localhost}
+  # Tenant auth (S1-07), api only. No secret file: a random signing secret per api process (dev
+  # and test only; production requires the file). The path must be visible inside the container.
+  # The dev Caddy serves plain HTTP, so the refresh cookie is not Secure here (development only).
+  AUTH_JWT_SECRET_FILE: ${AUTH_JWT_SECRET_FILE:-}
+  AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
+  AUTH_LOGIN_IP_MAX_FAILURES: ${AUTH_LOGIN_IP_MAX_FAILURES:-}
+  AUTH_LOGIN_IP_WINDOW_SECONDS: ${AUTH_LOGIN_IP_WINDOW_SECONDS:-}
+  AUTH_LOCKOUT_THRESHOLD: ${AUTH_LOCKOUT_THRESHOLD:-}
+  AUTH_LOCKOUT_BASE_SECONDS: ${AUTH_LOCKOUT_BASE_SECONDS:-}
+  AUTH_LOCKOUT_MAX_SECONDS: ${AUTH_LOCKOUT_MAX_SECONDS:-}
+  # Super Admin auth (S1-15f), api and `make platform-admin` (S1-15h). Unset in dev: a random
+  # signing secret per process and the public dev TOTP key (production: platform-auth.ts).
+  PLATFORM_JWT_SECRET_FILE: ${PLATFORM_JWT_SECRET_FILE:-}
+  PLATFORM_TOTP_KEY_FILE: ${PLATFORM_TOTP_KEY_FILE:-}
+  PLATFORM_TOTP_KEY_VERSION: ${PLATFORM_TOTP_KEY_VERSION:-}
+  PLATFORM_TOTP_KEYRING_FILE: ${PLATFORM_TOTP_KEYRING_FILE:-}
 services:
   postgres:
     image: postgres:16
@@ -106,6 +139,8 @@ services:
     environment:
       MINIO_ROOT_USER: spamkt-dev
       MINIO_ROOT_PASSWORD: minio-dev-only
+      # Browser uploads (presigned POST from the tenant web origin). Buckets are private by default.
+      MINIO_API_CORS_ALLOW_ORIGIN: ${STORAGE_CORS_ORIGINS:-http://*.spa.localhost}
     ports: ['127.0.0.1:${S3_HOST_PORT:-58343}:9000']
     volumes: [miniodata:/data]
     healthcheck:
@@ -117,30 +152,9 @@ services:
   api:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
-    environment: &api-env
-      <<: [*db-app-env, *db-platform-env, *redis-env, *crypto-env]
-      # Dev defaults and dev-only behaviour; unset means production rules (the runtime image).
-      NODE_ENV: development
-      LOG_LEVEL: ${LOG_LEVEL:-info}
-      # Super Admin host and tenants' root domain (S1-03); production sets both explicitly.
-      PLATFORM_HOST: ${PLATFORM_HOST:-admin.spa.localhost}
-      TENANT_ROOT_DOMAIN: ${TENANT_ROOT_DOMAIN:-spa.localhost}
-      # Tenant auth (S1-07), api only. No secret file: a random signing secret per api process (dev
-      # and test only; production requires the file). The path must be visible inside the container.
-      # The dev Caddy serves plain HTTP, so the refresh cookie is not Secure here (development only).
-      AUTH_JWT_SECRET_FILE: ${AUTH_JWT_SECRET_FILE:-}
-      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
-      AUTH_LOGIN_IP_MAX_FAILURES: ${AUTH_LOGIN_IP_MAX_FAILURES:-}
-      AUTH_LOGIN_IP_WINDOW_SECONDS: ${AUTH_LOGIN_IP_WINDOW_SECONDS:-}
-      AUTH_LOCKOUT_THRESHOLD: ${AUTH_LOCKOUT_THRESHOLD:-}
-      AUTH_LOCKOUT_BASE_SECONDS: ${AUTH_LOCKOUT_BASE_SECONDS:-}
-      AUTH_LOCKOUT_MAX_SECONDS: ${AUTH_LOCKOUT_MAX_SECONDS:-}
-      # Super Admin auth (S1-15f), api and `make platform-admin` (S1-15h). Unset in dev: a random
-      # signing secret per process and the public dev TOTP key (production: platform-auth.ts).
-      PLATFORM_JWT_SECRET_FILE: ${PLATFORM_JWT_SECRET_FILE:-}
-      PLATFORM_TOTP_KEY_FILE: ${PLATFORM_TOTP_KEY_FILE:-}
-      PLATFORM_TOTP_KEY_VERSION: ${PLATFORM_TOTP_KEY_VERSION:-}
-      PLATFORM_TOTP_KEYRING_FILE: ${PLATFORM_TOTP_KEYRING_FILE:-}
+    # storage-env only here and in tools: platform-admin (same anchor otherwise) and seed never get it.
+    environment:
+      <<: [*api-env, *storage-env]
     volumes: &api-volumes
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages
@@ -227,8 +241,11 @@ services:
     # Integration tests (GET /readyz) need Redis; `make test` starts Postgres through `make migrate`.
     depends_on:
       redis: { condition: service_healthy }
+      minio: { condition: service_healthy }
     environment:
-      <<: [*db-app-env, *db-relay-env, *db-platform-env, *redis-env]
+      <<: [*db-app-env, *db-relay-env, *db-platform-env, *redis-env, *storage-env]
+      # Storage integration tests (S1-12e) use their own bucket, never the dev stack's.
+      STORAGE_BUCKET: spamkt-test
       # Tests (make test, make shell) use their own database on the same server, created and
       # migrated by `make test-db`, never the dev stack's (#96: the relay tests drain every pending
       # event, and the dev worker relays the dev database).
