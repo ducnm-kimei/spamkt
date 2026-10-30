@@ -228,7 +228,10 @@ export class AuthController {
       }
       if (error instanceof LoginLimiterError) throw unavailable(LOGIN_LIMITER_RETRY_AFTER_S, false);
       if (error instanceof OtpChannelUnavailableError) {
-        throw new AppException(503, OTP_ERROR_CODES.OTP_CHANNEL_UNAVAILABLE);
+        throw new AppException(503, OTP_ERROR_CODES.OTP_CHANNEL_UNAVAILABLE, undefined, {
+          retryAfter: LOGIN_LIMITER_RETRY_AFTER_S,
+          quiet: true,
+        });
       }
       throw error;
     } finally {

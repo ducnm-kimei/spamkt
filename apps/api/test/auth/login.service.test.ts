@@ -16,6 +16,7 @@ import {
   LoginAbortedError,
   LoginBusyError,
   LoginService,
+  otpRequiredBy,
   Semaphore,
 } from '../../src/modules/auth/login.service.js';
 import { OtpChannelUnavailableError } from '../../src/modules/auth/otp-channel.js';
@@ -388,6 +389,7 @@ describe('LoginService: equal work and bounded resources (review round 1)', () =
 });
 
 describe('LoginService.login with the tenant login OTP (S1-11d)', () => {
+  const resendLimit = { maxFailures: 3, windowSeconds: 900 };
   const withOtp = (channel: FakeOtpChannel, ipLimit = auth.ipLimit) => {
     const otp = new OtpService({
       limiter: new LoginLimiter(redis, { ...auth, ipLimit }, 'otp'),
@@ -406,8 +408,13 @@ describe('LoginService.login with the tenant login OTP (S1-11d)', () => {
       audit: new AuditWriter(),
       auth,
       otp,
+      otpUserLimiter: new LoginLimiter(redis, { ...auth, ipLimit: resendLimit }, 'otp_resend'),
     });
   };
+  const setSettings = (tenantId: string, settings: unknown) =>
+    withTenant(tenantId, (tx) =>
+      tx.execute(sql`UPDATE tenants SET settings = ${JSON.stringify(settings)}::jsonb`),
+    );
   const setMode = (tenantId: string, mode: unknown) =>
     withTenant(tenantId, (tx) =>
       tx
@@ -487,6 +494,73 @@ describe('LoginService.login with the tenant login OTP (S1-11d)', () => {
     await expect(build().login(ctx, lanLogin)).rejects.toBeInstanceOf(OtpChannelUnavailableError);
     expect(await counts(tenantId)).toEqual({ s: 0, r: 0, c: 0 });
     expect(await audits(tenantId)).toEqual([]);
+  });
+
+  it('the IP reservation is forgiven after a delivered code, kept when the channel is down', async () => {
+    const { tenantId, ctx } = await spa();
+    await setMode(tenantId, 'on');
+    const key = new LoginLimiter(redis, auth).keyOf(tenantId, ctx.ip);
+    expect((await withOtp(new FakeOtpChannel()).login(ctx, lanLogin)).kind).toBe('otp_required');
+    expect(await redis.zcard(key)).toBe(0);
+    const down = Object.assign(new FakeOtpChannel(), { failWith: new Error('down') });
+    await expect(withOtp(down).login(ctx, lanLogin)).rejects.toBeInstanceOf(
+      OtpChannelUnavailableError,
+    );
+    expect(await redis.zcard(key)).toBe(1);
+  });
+
+  it('the per-user send limiter answers rate_limited once exhausted; a failed send refunds it', async () => {
+    const { tenantId, ctx } = await spa();
+    await setMode(tenantId, 'on');
+    const channel = new FakeOtpChannel();
+    const login = withOtp(channel);
+    for (let i = 0; i < resendLimit.maxFailures; i++) {
+      expect((await login.login(ctx, lanLogin)).kind).toBe('otp_required');
+    }
+    const limited = await login.login(ctx, lanLogin);
+    expect(limited.kind).toBe('rate_limited');
+    expect(channel.deliveries).toHaveLength(resendLimit.maxFailures);
+    const other = await spa();
+    await setMode(other.tenantId, 'on');
+    const down = Object.assign(new FakeOtpChannel(), { failWith: new Error('down') });
+    // Refunded each time: never rate_limited, always the channel error.
+    for (let i = 0; i < resendLimit.maxFailures + 1; i++) {
+      await expect(withOtp(down).login(other.ctx, lanLogin)).rejects.toBeInstanceOf(
+        OtpChannelUnavailableError,
+      );
+    }
+  });
+
+  it.each([
+    ['empty object', {}, false],
+    ['loginOtp null', { loginOtp: null }, false],
+    ['loginOtp off', { loginOtp: 'off' }, false],
+    ['loginOtp on', { loginOtp: 'on' }, true],
+    ['loginOtp invalid string', { loginOtp: 'maybe' }, true],
+    ['loginOtp number', { loginOtp: 0 }, true],
+    ['loginOtp false', { loginOtp: false }, true],
+  ])('tenant settings %s: OTP required is %s', async (_name, settings, required) => {
+    const { tenantId, ctx } = await spa();
+    await setSettings(tenantId, settings);
+    const channel = new FakeOtpChannel();
+    const out = await withOtp(channel).login(ctx, lanLogin);
+    expect(out.kind).toBe(required ? 'otp_required' : 'success');
+    expect(channel.deliveries).toHaveLength(required ? 1 : 0);
+  });
+
+  // The column's check forces an object, so the other shapes are only reachable here.
+  it.each([
+    [undefined, false],
+    [null, false],
+    ['off', true],
+    ['', true],
+    [[], true],
+    [['off'], true],
+    [0, true],
+    [{ loginOtp: 'off', x: 1 }, false],
+    [{ loginOtp: 'on' }, true],
+  ])('otpRequiredBy(%j) is %s', (settings, required) => {
+    expect(otpRequiredBy(settings)).toBe(required);
   });
 
   it('an invalid explicit setting is treated as on (never a bypass)', async () => {

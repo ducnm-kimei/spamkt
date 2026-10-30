@@ -6,10 +6,9 @@
 import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { sql } from 'drizzle-orm';
 import { createLogger } from '@spamkt/logger';
 import { accessTokenResponseSchema, problemSchema } from '@spamkt/shared';
 import { createApp } from '../../src/app.module.js';
@@ -318,6 +317,7 @@ describe('POST /auth/login with the tenant login OTP (S1-11d)', () => {
     const reply = await login(host, email);
     expect(reply.status).toBe(503);
     expect(json(reply).code).toBe('OTP_CHANNEL_UNAVAILABLE');
+    expect(reply.headers['retry-after']).toBeDefined();
     expect(JSON.stringify(reply.headers)).not.toMatch(/set-cookie/i);
     const n = await withTenant(tenantId, async (tx) => {
       const { rows } = await tx.execute<{ n: number }>(

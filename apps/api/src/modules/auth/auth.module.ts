@@ -19,9 +19,9 @@ import {
 } from './credential-token-consume.service.js';
 import { AUTH_REDIS_OPTIONS, LoginLimiter, PASSWORD_CHANGE_LIMITER } from './login-limiter.js';
 import { LoginService } from './login.service.js';
+import { MeSessionsController } from './me-sessions.controller.js';
 import { type OtpChannel, unavailableOtpChannel } from './otp-channel.js';
 import { OtpService } from './otp.service.js';
-import { MeSessionsController } from './me-sessions.controller.js';
 import { PasswordChangeController } from './password-change.controller.js';
 import { PasswordChangeService } from './password-change.service.js';
 import { PasswordService } from './password.service.js';
@@ -30,6 +30,18 @@ import { SessionService } from './session.service.js';
 import { UserSecurityController } from './user-security.controller.js';
 import { UserSessionsController } from './user-sessions.controller.js';
 import { UserStatusService } from './user-status.service.js';
+
+/** The per-user `otp_resend` limiter (OTP_MAX_RESENDS per window), shared in shape by OtpService
+ * and LoginService: both draw on the same Redis keys, so a user's sends are bounded together. */
+const otpResendLimiter = (redis: Redis, auth: NonNullable<ApiConfig['auth']>) =>
+  new LoginLimiter(
+    redis,
+    {
+      ...auth,
+      ipLimit: { maxFailures: OTP_MAX_RESENDS, windowSeconds: OTP_RESEND_WINDOW_SECONDS },
+    },
+    'otp_resend',
+  );
 
 export const AUTH_REDIS = Symbol('AUTH_REDIS');
 /** The runtime OtpChannel: unavailable until a real one is approved (Q-05); tests build their own. */
@@ -101,10 +113,9 @@ export const OTP_CHANNEL = Symbol('OTP_CHANNEL');
       inject: [AUTH_REDIS, AuditWriter, API_CONFIG, OTP_CHANNEL],
       useFactory: (redis: Redis, audit: AuditWriter, config: ApiConfig, channel: OtpChannel) => {
         const auth = config.auth!;
-        const resend = { maxFailures: OTP_MAX_RESENDS, windowSeconds: OTP_RESEND_WINDOW_SECONDS };
         return new OtpService({
           limiter: new LoginLimiter(redis, auth, 'otp'),
-          resendLimiter: new LoginLimiter(redis, { ...auth, ipLimit: resend }, 'otp_resend'),
+          resendLimiter: otpResendLimiter(redis, auth),
           channel,
           audit,
           auth,
@@ -128,6 +139,7 @@ export const OTP_CHANNEL = Symbol('OTP_CHANNEL');
           audit,
           auth,
           otp,
+          otpUserLimiter: otpResendLimiter(redis, auth),
         });
       },
     },
