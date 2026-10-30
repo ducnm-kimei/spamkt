@@ -169,6 +169,7 @@ describe('OpenAPI generation', () => {
       '/platform/auth/logout',
       '/platform/auth/refresh',
       '/readyz',
+      '/tenant/login-otp', // S1-11f
       '/users/{id}/activation-link', // S1-10e
       '/users/{id}/disable', // S1-09g
       '/users/{id}/enable',
@@ -474,6 +475,7 @@ describe('pagination schemas', () => {
         ...Object.keys(PASSWORD_CHANGE_MODELS),
         ...Object.keys(CREDENTIAL_TOKEN_MODELS),
         ...Object.keys(DEV_PUSH_MODELS),
+        'LoginOtpSettingsRequestDto',
         'PageDto',
         'ProbeStatusDto',
         'ProblemDto',

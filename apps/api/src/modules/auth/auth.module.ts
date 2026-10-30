@@ -21,6 +21,8 @@ import { AUTH_REDIS_OPTIONS, LoginLimiter, PASSWORD_CHANGE_LIMITER } from './log
 import { LoginService } from './login.service.js';
 import { MeSessionsController } from './me-sessions.controller.js';
 import { type OtpChannel, unavailableOtpChannel } from './otp-channel.js';
+import { LoginOtpSettingsController } from './login-otp-settings.controller.js';
+import { LOGIN_OTP_CHANNEL, LoginOtpSettingsService } from './login-otp-settings.service.js';
 import { OtpController } from './otp.controller.js';
 import { OtpService } from './otp.service.js';
 import { PasswordChangeController } from './password-change.controller.js';
@@ -53,6 +55,7 @@ export const OTP_CHANNEL = Symbol('OTP_CHANNEL');
   controllers: [
     AuthController,
     OtpController,
+    LoginOtpSettingsController,
     MeSessionsController,
     UserSessionsController,
     UserSecurityController,
@@ -110,6 +113,8 @@ export const OTP_CHANNEL = Symbol('OTP_CHANNEL');
       },
     },
     { provide: OTP_CHANNEL, useValue: unavailableOtpChannel satisfies OtpChannel },
+    { provide: LOGIN_OTP_CHANNEL, useExisting: OTP_CHANNEL },
+    LoginOtpSettingsService,
     {
       provide: OtpService,
       inject: [AUTH_REDIS, AuditWriter, API_CONFIG, OTP_CHANNEL],

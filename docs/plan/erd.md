@@ -75,7 +75,7 @@ Lưới an toàn (S0-03, mở rộng ở S1-01/S1-03): mọi bảng có `tenant_
 | `name` | text not null | tên hiển thị |
 | `slug` | text not null, **không default** | S1-04b. `UNIQUE (slug)` toàn cục (`tenants_slug_key`), `CHECK char_length(slug) BETWEEN 3 AND 40 AND slug ~ '^[a-z0-9](-?[a-z0-9]){2,39}$'` (`tenants_slug_format`; riêng pattern cho phép tới 79 ký tự khi có gạch nối, nên có thêm giới hạn độ dài, vẫn ≤ 63 của một nhãn DNS); chỉ `spa_platform` đặt (khi INSERT; không ai UPDATE được). Mọi INSERT phải ghi slug (thiếu → 23502); fixture test dùng `freshSlug()`. Backfill 0011 (default tạm `'t-' + uuid ngẫu nhiên bỏ gạch` chỉ trong migration, `DROP DEFAULT` ngay sau): tenant demo → `demo`, tenant có trong `tenant_domains` → `t-` + id bỏ gạch, tenant khác giữ giá trị tạm. Tên dành riêng (`admin`, …) kiểm ở `provision_tenant` (S1-16) |
 | `status` | text not null default `active` | S1-04b. `CHECK status IN ('active', 'suspended')`; chỉ `spa_platform` đổi |
-| `settings` | jsonb not null default `{}` | S1-04b. `CHECK jsonb_typeof(settings) = 'object'`. `brandColor`, `logoKey` (S3 `tenants/<id>/branding/…`), `loginOtp` (`off` mặc định, Q-05); cấu hình sau này (riêng tư màn hình khóa — S3) thêm khóa mới, kiểm bằng zod |
+| `settings` | jsonb not null default `{}` | S1-04b. `CHECK jsonb_typeof(settings) = 'object'`. `brandColor`, `logoKey` (S3 `tenants/<id>/branding/…`), `loginOtp` (`off` mặc định, Q-05; chỉ `LoginOtpSettingsService` ghi khóa này, `PATCH /api/tenant/login-otp`; bật bị từ chối 409 `OTP_CHANNEL_UNAVAILABLE` khi runtime chưa có kênh, S1-11f); cấu hình sau này (riêng tư màn hình khóa — S3) thêm khóa mới, kiểm bằng zod |
 | `created_at`, `updated_at` | timestamptz | |
 
 ### `branches` (S0, S1 bổ sung)
