@@ -137,8 +137,9 @@ export const AUDIT_ACTIONS = Object.freeze({
     password: changed,
     purpose: z.enum(['activation', 'password_reset']),
   }),
-  // Branch lifecycle (S1-12; US-TEN-09). objectId: the branch. branch.updated comes with S1-12.
+  // Branch lifecycle (S1-12; US-TEN-09). objectId: the branch. branch.updated: `fields` names the profile fields changed, never their values.
   'branch.created': define('branch', BY_USER, REQUIRED),
+  'branch.updated': define('branch', BY_USER, REQUIRED, { fields: z.array(code).max(MAX_LIST) }),
   'branch.archived': define('branch', BY_USER, REQUIRED),
   'channel.connected': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.rescanned': define('channel_account', BY_USER, REQUIRED, channelFields),
