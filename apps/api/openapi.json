@@ -297,6 +297,32 @@
         "required": ["id", "fullName", "email", "phoneMasked"],
         "type": "object"
       },
+      "OtpResendRequestDto": {
+        "properties": {
+          "challengeId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["challengeId"],
+        "type": "object"
+      },
+      "OtpVerifyRequestDto": {
+        "properties": {
+          "challengeId": {
+            "description": "From the otp_required login answer.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "code": {
+            "description": "The six-digit code, leading zeroes kept.",
+            "pattern": "^[0-9]{6}$",
+            "type": "string"
+          }
+        },
+        "required": ["challengeId", "code"],
+        "type": "object"
+      },
       "PageDto": {
         "properties": {
           "items": {
@@ -850,6 +876,237 @@
         "summary": "Log out: revoke the current session and clear the refresh cookie.",
         "tags": ["auth"],
         "x-route-access": "authenticated"
+      }
+    },
+    "/auth/otp/resend": {
+      "post": {
+        "operationId": "authOtpResend",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OtpResendRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "A new code was sent; the previous one is void."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not a resend body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, foreign, expired, used or exhausted challenge, or a wrong code, all alike (OTP_INVALID)."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not a same-origin request (FORBIDDEN)."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "OTP_RESEND_LIMIT (this challenge's resends are spent), or Too many attempts (AUTH_TOO_MANY_ATTEMPTS, Retry-After).",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until a resend is admitted again (not for the cap).",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unavailable (SERVICE_UNAVAILABLE), or no channel can deliver the code (OTP_CHANNEL_UNAVAILABLE). Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Send a fresh code for a pending login (3 per challenge and per user per 15 minutes).",
+        "tags": ["auth"],
+        "x-route-access": "public"
+      }
+    },
+    "/auth/otp/verify": {
+      "post": {
+        "operationId": "authOtpVerify",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OtpVerifyRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessTokenResponseDto"
+                }
+              }
+            },
+            "description": "Logged in: the same answer and refresh cookie as a password login."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not a verify body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, foreign, expired, used or exhausted challenge, or a wrong code, all alike (OTP_INVALID)."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not a same-origin request (FORBIDDEN)."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Too many attempts (AUTH_TOO_MANY_ATTEMPTS, Retry-After).",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until an attempt is admitted again.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unavailable (SERVICE_UNAVAILABLE). Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Complete a login with the code sent after the password step.",
+        "tags": ["auth"],
+        "x-route-access": "public"
       }
     },
     "/auth/refresh": {

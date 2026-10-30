@@ -21,6 +21,7 @@ import { AUTH_REDIS_OPTIONS, LoginLimiter, PASSWORD_CHANGE_LIMITER } from './log
 import { LoginService } from './login.service.js';
 import { MeSessionsController } from './me-sessions.controller.js';
 import { type OtpChannel, unavailableOtpChannel } from './otp-channel.js';
+import { OtpController } from './otp.controller.js';
 import { OtpService } from './otp.service.js';
 import { PasswordChangeController } from './password-change.controller.js';
 import { PasswordChangeService } from './password-change.service.js';
@@ -51,6 +52,7 @@ export const OTP_CHANNEL = Symbol('OTP_CHANNEL');
   imports: [AuditModule, RbacModule],
   controllers: [
     AuthController,
+    OtpController,
     MeSessionsController,
     UserSessionsController,
     UserSecurityController,

@@ -611,6 +611,8 @@ describe('route access metadata', () => {
           'POST /users/:id/password-reset-link': 'permission:user.manage',
           'POST /auth/credential-token/consume': 'public',
           'POST /auth/login': 'public',
+          'POST /auth/otp/resend': 'public', // S1-11e
+          'POST /auth/otp/verify': 'public',
           'POST /auth/refresh': 'public',
           'POST /auth/logout': 'authenticated',
           'POST /platform/auth/login': 'platform-entry',
