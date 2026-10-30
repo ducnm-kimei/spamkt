@@ -173,6 +173,9 @@ export const AUDIT_ACTIONS = Object.freeze({
     autoApproveBookings: flag,
     displayName: changed,
     settingKeys: z.array(code).max(MAX_LIST),
+    // Closed enums so a disabled login second factor can be reconstructed (invariant 8).
+    login_otp_from: z.enum(['off', 'on']),
+    login_otp_to: z.enum(['off', 'on']),
   }),
 });
 

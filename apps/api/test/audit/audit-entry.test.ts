@@ -131,6 +131,23 @@ describe('sanitizeAuditEntry', () => {
     });
   });
 
+  it('keeps the login OTP from/to as closed enums and rejects anything else', () => {
+    const actor = user();
+    const after = { settingKeys: ['login_otp'], login_otp_from: 'on', login_otp_to: 'off' };
+    expect(
+      sanitizeAuditEntry({ action: 'tenant.settings_changed', actor, objectId: actor.id, after })
+        .after,
+    ).toEqual(after);
+    expect(() =>
+      sanitizeAuditEntry({
+        action: 'tenant.settings_changed',
+        actor,
+        objectId: actor.id,
+        after: { login_otp_to: 'totp' },
+      }),
+    ).toThrow();
+  });
+
   it('uses a language-neutral code as the CHANGED marker (the UI translates it)', () => {
     expect(AUDIT_CHANGED).toBe('changed');
   });
@@ -182,6 +199,10 @@ describe('sanitizeAuditEntry', () => {
     [
       'free text in a code list',
       { action: 'customer.clinical_viewed', after: { sections: [SENTINELS.clinical] } },
+    ],
+    [
+      'open value in the login OTP field',
+      { action: 'tenant.settings_changed', after: { login_otp_to: SENTINELS.token } },
     ],
     ['phone in a code list', { action: 'customer.exported', after: { fields: [SENTINELS.phone] } }],
     [
