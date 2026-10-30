@@ -202,4 +202,34 @@ describe('LoginOtpSettingsService', () => {
     expect(j).toContain('"login_otp_from": "on"');
     expect(j).toContain('"login_otp_to": "off"');
   });
+
+  it('fail-closed: stored garbage is effectively on; off is a real change, on is a silent repair', async () => {
+    const garbage = () =>
+      withTenant(tenantA, (tx) =>
+        tx.execute(sql`UPDATE tenants SET settings = settings || '{"loginOtp":"garbage"}'`),
+      );
+    const lastAudit = () =>
+      withTenant(tenantA, async (tx) => {
+        const r = await tx.execute(
+          sql`SELECT row_to_json(a)::text AS j FROM audit_logs a WHERE action = 'tenant.settings_changed' ORDER BY created_at DESC LIMIT 1`,
+        );
+        return (r.rows[0] as { j: string }).j;
+      });
+    // garbage + on, channel unavailable: no 409, no audit, value normalised to 'on'.
+    await garbage();
+    const before = await auditCount(tenantA);
+    const down = new LoginOtpSettingsService(unavailableOtpChannel, new AuditWriter());
+    expect(await down.set(actor(), 'on')).toBe(false);
+    expect(await auditCount(tenantA)).toBe(before);
+    expect((await settingsOf(tenantA))?.loginOtp).toBe('on');
+    // garbage + off: a real on -> off change, audited from 'on', stored 'off'.
+    await garbage();
+    const svc = new LoginOtpSettingsService(new FakeOtpChannel(), new AuditWriter());
+    expect(await svc.set(actor(), 'off')).toBe(true);
+    expect((await settingsOf(tenantA))?.loginOtp).toBe('off');
+    expect(await auditCount(tenantA)).toBe(before + 1);
+    const j = await lastAudit();
+    expect(j).toContain('"login_otp_from": "on"');
+    expect(j).toContain('"login_otp_to": "off"');
+  });
 });

@@ -3,24 +3,95 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
+  brandColorSchema,
   effectiveLoginOtpMode,
   type TenantProfileResponse,
   tenantProfileResponseSchema,
+  type TenantSettingsUpdateRequest,
   type TenantSubscriptionResponse,
   tenantSubscriptionResponseSchema,
 } from '@spamkt/shared';
+import { AUDIT_CHANGED, type AuditContext } from '../audit/audit-entry.js';
+import { AuditWriter } from '../audit/audit-writer.js';
+import { LoginOtpSettingsService } from '../auth/login-otp-settings.service.js';
 import { API_CONFIG, type ApiConfig } from '../../platform/config/config.module.js';
 import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
-import { findTenantProfile, findTenantSubscription } from './tenant.repository.js';
+import {
+  findTenantProfile,
+  findTenantSubscription,
+  lockTenantProfile,
+  updateTenantProfile,
+} from './tenant.repository.js';
 
 @Injectable()
 export class TenantService {
-  constructor(@Inject(API_CONFIG) private readonly config: ApiConfig) {}
+  constructor(
+    @Inject(API_CONFIG) private readonly config: ApiConfig,
+    @Inject(LoginOtpSettingsService) private readonly otp: LoginOtpSettingsService,
+    @Inject(AuditWriter) private readonly audit: AuditWriter,
+  ) {}
 
   async profile(tenantId: string): Promise<TenantProfileResponse> {
     const row = await withTenant(tenantId, (tx) => findTenantProfile(tx, tenantId));
     if (row === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
+    return this.project(row);
+  }
+
+  /**
+   * One transaction: lock the tenant row, apply loginOtp through its service (a refusal throws and
+   * rolls everything back), write the changed profile fields, and audit the changed keys only. A
+   * request that changes nothing writes and audits nothing.
+   */
+  async update(
+    actor: { tenantId: string; userId: string },
+    input: TenantSettingsUpdateRequest,
+    context?: AuditContext,
+  ): Promise<TenantProfileResponse> {
+    const row = await withTenant(actor.tenantId, async (tx) => {
+      const current = await lockTenantProfile(tx, actor.tenantId);
+      if (current === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
+      const stored = brandColorSchema.safeParse(
+        (current.settings as Record<string, unknown> | null)?.brandColor,
+      );
+      const nameChanged = input.name !== undefined && input.name !== current.name;
+      const colorChanged =
+        input.brandColor !== undefined && (!stored.success || stored.data !== input.brandColor);
+      const otp =
+        input.loginOtp === undefined
+          ? undefined
+          : await this.otp.applyIn(tx, actor.tenantId, input.loginOtp, current);
+      if (nameChanged || colorChanged) {
+        await updateTenantProfile(tx, actor.tenantId, {
+          ...(nameChanged ? { name: input.name } : {}),
+          ...(colorChanged ? { brandColor: input.brandColor } : {}),
+        });
+      }
+      const keys = [
+        ...(colorChanged ? ['brand_color'] : []),
+        ...(otp?.changed ? ['login_otp'] : []),
+      ];
+      if (nameChanged || keys.length > 0) {
+        await this.audit.record(tx, {
+          action: 'tenant.settings_changed',
+          actor: { kind: 'user', id: actor.userId },
+          objectId: actor.tenantId,
+          after: {
+            ...(nameChanged ? { displayName: AUDIT_CHANGED } : {}),
+            settingKeys: keys,
+            ...(otp?.changed ? { login_otp_from: otp.from, login_otp_to: input.loginOtp } : {}),
+          },
+          ...(context === undefined ? {} : { context }),
+        });
+      }
+      // Re-read inside the same transaction (the row is locked): the response is what was committed.
+      return findTenantProfile(tx, actor.tenantId);
+    });
+    if (row === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
+    return this.project(row);
+  }
+
+  private project(row: { id: string; name: string; slug: string; settings: unknown }) {
     const root = this.config.tenantRootDomain;
     return tenantProfileResponseSchema.parse({
       id: row.id,
@@ -28,7 +99,12 @@ export class TenantService {
       slug: row.slug,
       defaultHostname: root === undefined ? null : `${row.slug}.${root}`,
       // The effective mode, as login enforces it (fail closed); a bad stored value never causes a 500.
-      settings: { loginOtp: effectiveLoginOtpMode(row.settings) },
+      settings: {
+        loginOtp: effectiveLoginOtpMode(row.settings),
+        brandColor:
+          brandColorSchema.safeParse((row.settings as Record<string, unknown> | null)?.brandColor)
+            .data ?? null,
+      },
     });
   }
 

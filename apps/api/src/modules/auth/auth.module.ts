@@ -154,7 +154,7 @@ export const AUTH_REDIS = Symbol('AUTH_REDIS');
         new SessionService({ audit, auth: config.auth! }),
     },
   ],
-  exports: [CredentialLinkService],
+  exports: [CredentialLinkService, LoginOtpSettingsService],
 })
 export class AuthModule implements OnApplicationShutdown {
   constructor(@Inject(AUTH_REDIS) private readonly redis: Redis) {}

@@ -12,6 +12,7 @@ import {
   errorCodeSchema,
   pageLimitSchema,
   pageSchema,
+  tenantSettingsUpdateRequestSchema,
   problemSchema,
   type Page,
 } from './index.ts';
@@ -199,5 +200,24 @@ describe('barrel', () => {
     expect(shared).toHaveProperty('channelKindSchema');
     expect(shared).toHaveProperty('toUtcInstant');
     expect(shared).not.toHaveProperty('FakeChannel');
+  });
+});
+
+describe('tenant name (PATCH /api/tenant)', () => {
+  const parse = (name: unknown) => tenantSettingsUpdateRequestSchema.safeParse({ name }).success;
+  it('accepts a printable name and trims it', () => {
+    expect(parse('  Spa Hoa Sen ')).toBe(true);
+    expect(tenantSettingsUpdateRequestSchema.parse({ name: ' Làm đẹp ' }).name).toBe('Làm đẹp');
+  });
+  it.each([
+    ['empty', ''],
+    ['blank', '   '],
+    ['newline inside', 'Spa\nHoa'],
+    ['tab inside', 'Spa\tHoa'],
+    ['zero-width space inside', 'Spa\u200BHoa'],
+    ['all invisible', '\u200B\u200D\u2060\uFEFF'],
+    ['too long', 'a'.repeat(121)],
+  ])('rejects %s', (_label, name) => {
+    expect(parse(name)).toBe(false);
   });
 });
