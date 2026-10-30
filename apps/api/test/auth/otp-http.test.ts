@@ -8,9 +8,16 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { createLogger } from '@spamkt/logger';
-import { accessTokenResponseSchema, OTP_MAX_ATTEMPTS, problemSchema } from '@spamkt/shared';
+import {
+  accessTokenResponseSchema,
+  OTP_MAX_ATTEMPTS,
+  OTP_MAX_RESENDS,
+  problemSchema,
+} from '@spamkt/shared';
 import { createApp } from '../../src/app.module.js';
 import { userCredentials, users } from '../../src/db/schema/index.js';
+import { AUTH_REDIS } from '../../src/modules/auth/auth.module.js';
+import { LoginLimiter } from '../../src/modules/auth/login-limiter.js';
 import { OtpService } from '../../src/modules/auth/otp.service.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { loadApiConfig } from '../../src/platform/config/config.module.js';
@@ -165,27 +172,67 @@ describe('POST /auth/otp/verify and /auth/otp/resend', () => {
     expect(reply.status).toBe(403);
   });
 
-  it('resend rotates the code (the old one dies) and is capped with 429', async () => {
+  it('resend rotates the code: the old one dies, the new one works', async () => {
     await start();
     const s = await spa();
     const id = await pending(s);
-    const first = channel.last!.code;
     const r = await resend(s.host, id);
     expect(r.status).toBe(204);
     expect(r.headers['cache-control']).toBe('no-store');
     const second = channel.last!.code;
-    if (second !== first) expectProblem(await verify(s.host, id, first), 401, 'OTP_INVALID');
-    let limited: Reply | undefined;
-    for (let i = 0; i < 3 && limited === undefined; i++) {
-      const next = await resend(s.host, id);
-      if (next.status !== 204) limited = next;
+    // Two deliveries (login, resend). That the old code dies is asserted at service level, where
+    // a rotation can be checked without depending on two random codes differing.
+    expect(channel.deliveries).toHaveLength(2);
+    expectProblem(await verify(s.host, id, wrong(second)), 401, 'OTP_INVALID');
+    expect((await verify(s.host, id, second)).status).toBe(200);
+  });
+
+  it('the per-user resend window (shared with the login send) fires before the challenge cap', async () => {
+    await start();
+    const s = await spa();
+    const id = await pending(s); // charges 1 of OTP_MAX_RESENDS (3) in the per-user window
+    expect((await resend(s.host, id)).status).toBe(204);
+    expect((await resend(s.host, id)).status).toBe(204);
+    const limited = await resend(s.host, id); // 4th code for this user in the window
+    expectProblem(limited, 429, 'AUTH_TOO_MANY_ATTEMPTS');
+    expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+    expect(channel.deliveries).toHaveLength(3); // login + 2 resends; nothing sent for the 429
+  });
+
+  it('with a wider user window the challenge cap answers 429 OTP_RESEND_LIMIT on the 4th resend', async () => {
+    await start();
+    // Test seam (as the channel): OTP_RESEND_LIMIT can never fire with the runtime window, which
+    // equals the cap and already holds the login's own send.
+    const svc = app!.get(OtpService) as unknown as { deps: { resendLimiter: unknown } };
+    svc.deps.resendLimiter = new LoginLimiter(
+      app!.get(AUTH_REDIS),
+      { ...config.auth!, ipLimit: { maxFailures: 50, windowSeconds: 900 } },
+      'otp_resend',
+    );
+    const s = await spa();
+    const id = await pending(s);
+    for (let i = 0; i < OTP_MAX_RESENDS; i++) {
+      expect((await resend(s.host, id)).status).toBe(204);
     }
-    expect(limited?.status).toBe(429);
-    expect(['OTP_RESEND_LIMIT', 'AUTH_TOO_MANY_ATTEMPTS']).toContain(json(limited!).code);
-    if (json(limited!).code === 'AUTH_TOO_MANY_ATTEMPTS') {
-      expect(Number(limited!.headers['retry-after'])).toBeGreaterThan(0);
+    const before = channel.deliveries.length;
+    const capped = await resend(s.host, id);
+    expectProblem(capped, 429, 'OTP_RESEND_LIMIT');
+    expect(capped.headers['retry-after']).toBeUndefined();
+    expect(channel.deliveries).toHaveLength(before);
+  });
+
+  it('an unavailable channel on resend is 503 every time and never spends the IP window', async () => {
+    await start();
+    const s = await spa();
+    const id = await pending(s);
+    (app!.get(OtpService) as unknown as { deps: { channel: unknown } }).deps.channel = {
+      key: 'off',
+      available: false,
+      deliver: () => Promise.reject(new Error('unused')),
+    };
+    for (let i = 0; i < config.auth!.ipLimit.maxFailures + 2; i++) {
+      expectProblem(await resend(s.host, id), 503, 'OTP_CHANNEL_UNAVAILABLE');
     }
-    expect(limited!.headers['cache-control']).toBe('no-store');
   });
 
   it('maps a channel failure on resend to 503 OTP_CHANNEL_UNAVAILABLE with Retry-After', async () => {
@@ -212,6 +259,10 @@ describe('POST /auth/otp/verify and /auth/otp/resend', () => {
       return JSON.stringify(rows);
     });
     const dump = `${rows}\n${logs.join('\n')}`;
-    for (const secret of [code, id, token, PASSWORD]) expect(dump).not.toContain(secret);
+    for (const secret of [id, token, PASSWORD]) expect(dump).not.toContain(secret);
+    // A random six-digit code can appear inside other digits (ids, timestamps) by chance, so the
+    // bare digits are not searched: a leak is a quoted code value or a code-keyed JSON field.
+    expect(dump).not.toContain(`"${code}"`);
+    expect(dump).not.toMatch(/"(code|otp|digest|codeHash|code_hash)"\s*:/i);
   });
 });

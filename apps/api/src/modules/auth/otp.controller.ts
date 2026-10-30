@@ -30,12 +30,14 @@ import { Public } from '../../platform/security/route-access.js';
 import {
   AUTH_MODELS,
   issueRefreshCookie,
+  LOGIN_BUSY_RETRY_AFTER_S,
   LOGIN_LIMITER_RETRY_AFTER_S,
   loginContextOf,
   unavailable,
 } from './auth.controller.js';
 import { guarded } from './me-sessions.controller.js';
 import { LoginLimiterError } from './login-limiter.js';
+import { LoginAbortedError } from './login.service.js';
 import { OtpChannelUnavailableError } from './otp-channel.js';
 import { OtpService } from './otp.service.js';
 
@@ -98,7 +100,19 @@ export class OtpController {
   ): Promise<AccessTokenResponse> {
     const parsed = otpVerifyRequestSchema.safeParse(body);
     if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
-    const outcome = await this.#run(() => this.otp.verify(loginContextOf(req), parsed.data));
+    // As login: a client that disconnects before the commit leaves no consumed challenge/session.
+    const aborted = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) aborted.abort();
+    };
+    res.once('close', onClose);
+    const ctx = { ...loginContextOf(req), signal: aborted.signal };
+    let outcome;
+    try {
+      outcome = await this.#run(() => this.otp.verify(ctx, parsed.data));
+    } finally {
+      res.off('close', onClose);
+    }
     if (outcome.kind === 'rate_limited') this.#tooMany(res, outcome.retryAfterSeconds);
     if (outcome.kind !== 'success') throw new AppException(401, OTP_ERROR_CODES.OTP_INVALID);
     return issueRefreshCookie(res, this.#auth, outcome);
@@ -151,6 +165,7 @@ export class OtpController {
       return await guarded(work());
     } catch (error) {
       if (error instanceof LoginLimiterError) throw unavailable(LOGIN_LIMITER_RETRY_AFTER_S, false);
+      if (error instanceof LoginAbortedError) throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, true);
       if (error instanceof OtpChannelUnavailableError) {
         throw new AppException(503, OTP_ERROR_CODES.OTP_CHANNEL_UNAVAILABLE, undefined, {
           retryAfter: LOGIN_LIMITER_RETRY_AFTER_S,
