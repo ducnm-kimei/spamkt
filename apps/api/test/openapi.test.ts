@@ -164,6 +164,7 @@ describe('OpenAPI generation', () => {
       '/auth/refresh',
       '/branches', // S1-12c
       '/branches/{id}', // S1-12c
+      '/branches/{id}/archive', // S1-12d
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',

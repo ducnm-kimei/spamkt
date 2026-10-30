@@ -1,9 +1,22 @@
 // /api/branches (S1-12c; US-TEN-09). Reads are @Authenticated with membership coverage (the
 // catalogue has no branch.view); PATCH needs tenant.settings (scope all). Out-of-scope, missing and
 // foreign-tenant branches are one 404.
-import { Body, Controller, Get, Header, Inject, Param, Patch, Query, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+} from '@nestjs/common';
 import {
   ApiBody,
+  ApiCreatedResponse,
   ApiOkResponse,
   ApiOperation,
   ApiProperty,
@@ -20,6 +33,7 @@ import {
   type Branch,
   type BranchList,
   branchListSchema,
+  branchCreateRequestSchema,
   branchSchema,
   branchUpdateRequestSchema,
 } from '@spamkt/shared';
@@ -80,8 +94,25 @@ class BranchUpdateDto {
   phone?: string | null;
 }
 
+class BranchCreateDto {
+  @ApiProperty({ minLength: 1, maxLength: 120, description: 'Unique among active branches.' })
+  name!: string;
+
+  @ApiProperty({ required: false, type: String, nullable: true, minLength: 1, maxLength: 300 })
+  address?: string | null;
+
+  @ApiProperty({
+    required: false,
+    type: String,
+    nullable: true,
+    pattern: '^\\+[1-9][0-9]{6,14}$',
+    description: 'E.164.',
+  })
+  phone?: string | null;
+}
+
 /** Swagger classes of this controller, checked against the zod contracts by the tests. */
-export const BRANCH_MODELS = { BranchDto, BranchListDto, BranchUpdateDto };
+export const BRANCH_MODELS = { BranchDto, BranchListDto, BranchUpdateDto, BranchCreateDto };
 
 function actorOf(req: Request) {
   const principal = principalOf(req);
@@ -181,6 +212,55 @@ export class BranchController {
       await guarded(
         this.branches.update(actorOf(req), access, branchId, parsed.data, auditContextOf(req)),
       ),
+    );
+  }
+
+  @Post()
+  @RequirePermission('tenant.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'createBranch',
+    summary: 'Create an active branch within the plan quota.',
+  })
+  @ApiBody({ type: BranchCreateDto })
+  @ApiCreatedResponse({ type: BranchDto })
+  @ApiProblemResponse(400, `Unknown or invalid body (${API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(403, 'Missing tenant.settings (PERMISSION_DENIED).')
+  @ApiProblemResponse(
+    409,
+    `Name taken (${BRANCH_ERROR_CODES.BRANCH_NAME_TAKEN}), quota used up (${BRANCH_ERROR_CODES.BRANCH_QUOTA_EXCEEDED}) or no subscription (${BRANCH_ERROR_CODES.BRANCH_SUBSCRIPTION_MISSING}).`,
+  )
+  async create(@Req() req: Request, @Body() body: unknown): Promise<Branch> {
+    const parsed = branchCreateRequestSchema.safeParse(body);
+    if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    return branchSchema.parse(
+      await guarded(this.branches.create(actorOf(req), parsed.data, auditContextOf(req))),
+    );
+  }
+
+  @Post(':id/archive')
+  @HttpCode(200)
+  @RequirePermission('tenant.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'archiveBranch',
+    summary: 'Archive an active branch (idempotent; assignments and history are kept).',
+  })
+  @ApiOkResponse({ type: BranchDto })
+  @ApiProblemResponse(403, 'Missing tenant.settings (PERMISSION_DENIED).')
+  @ApiProblemResponse(
+    404,
+    `Outside the scope, missing or of another tenant (${API_ERROR_CODES.NOT_FOUND}).`,
+  )
+  @ApiProblemResponse(
+    409,
+    `The last active branch cannot be archived (${BRANCH_ERROR_CODES.BRANCH_LAST_ACTIVE}).`,
+  )
+  async archive(@Req() req: Request, @Param('id') id: string): Promise<Branch> {
+    const branchId = uuidParam(id);
+    const access = scopeAccessOf(req, 'tenant.settings');
+    return branchSchema.parse(
+      await guarded(this.branches.archive(actorOf(req), access, branchId, auditContextOf(req))),
     );
   }
 }
