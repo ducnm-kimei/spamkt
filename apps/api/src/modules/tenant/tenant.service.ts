@@ -1,6 +1,7 @@
 // Tenant profile and subscription reads (S1-12a; US-TEN-08, US-ADM-05). The tenant is the caller's
 // own (from the verified principal), never an input.
 import { Inject, Injectable } from '@nestjs/common';
+import { z } from 'zod';
 import {
   API_ERROR_CODES,
   brandColorSchema,
@@ -100,13 +101,14 @@ export class TenantService {
     const type = LOGO_CONTENT_TYPES.find((t) => t === s.logoContentType);
     if (typeof s.logoKey !== 'string' || type === undefined || !this.storage.available) return null;
     try {
-      return await this.storage.createReadUrl(tenantId, s.logoKey, type);
+      const url = await this.storage.createReadUrl(tenantId, s.logoKey, type);
+      return z.url().safeParse(url).success ? url : null;
     } catch {
       return null;
     }
   }
 
-  async project(row: { id: string; name: string; slug: string; settings: unknown }) {
+  private async project(row: { id: string; name: string; slug: string; settings: unknown }) {
     const root = this.config.tenantRootDomain;
     return tenantProfileResponseSchema.parse({
       id: row.id,

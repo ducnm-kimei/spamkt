@@ -10,6 +10,7 @@
 // signed URLs are never logged here and errors carry fixed text only. A failure mapped to 503
 // STORAGE_UNAVAILABLE logs (LOG.storageDegraded, redacted) the error type and HTTP status only.
 import {
+  CopyObjectCommand,
   CreateBucketCommand,
   DeleteObjectCommand,
   HeadBucketCommand,
@@ -21,12 +22,12 @@ import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { type AppLogger, LOG } from '@spamkt/logger';
+import { LOGO_CONTENT_TYPES } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
 import { API_CONFIG, type ApiConfig, type ApiStorageConfig } from '../config/config.module.js';
 import { AppException } from '../errors/problem.filter.js';
 import { LOGGER } from '../logger/http-logging.js';
 
-export const LOGO_CONTENT_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 export type LogoContentType = (typeof LOGO_CONTENT_TYPES)[number];
 export const LOGO_MAX_BYTES = 1024 * 1024;
 export const UPLOAD_EXPIRY_SECONDS = 300;
@@ -102,16 +103,68 @@ export class BrandingStorage {
     return this.config !== undefined;
   }
 
-  /** A fresh server-chosen key for the tenant's logo. */
+  /** A fresh server-chosen key for a verified logo (never client-writable). */
   newLogoKey(tenantId: string): string {
     return `${brandingPrefix(tenantId)}${uuidv7()}`;
   }
 
-  /** Throws BrandingKeyError unless `key` is exactly tenants/<tenantId>/branding/<uuid>. */
+  /** A fresh server-chosen key for an upload slot (client-writable until the form expires). */
+  newUploadKey(tenantId: string): string {
+    return `${brandingPrefix(tenantId)}uploads/${uuidv7()}`;
+  }
+
+  /** Throws BrandingKeyError unless `key` is exactly tenants/<tenantId>/branding/<uuid> (a logo key). */
   assertLogoKey(tenantId: string, key: string): void {
     const prefix = brandingPrefix(tenantId);
     if (!key.startsWith(prefix) || !UUID.test(key.slice(prefix.length)))
       throw new BrandingKeyError();
+  }
+
+  /** Throws BrandingKeyError unless `key` is exactly tenants/<tenantId>/branding/uploads/<uuid>. */
+  assertUploadKey(tenantId: string, key: string): void {
+    const prefix = `${brandingPrefix(tenantId)}uploads/`;
+    if (!key.startsWith(prefix) || !UUID.test(key.slice(prefix.length)))
+      throw new BrandingKeyError();
+  }
+
+  /** Either shape (object operations that serve both upload slots and logos). */
+  private assertObjectKey(tenantId: string, key: string): void {
+    try {
+      this.assertLogoKey(tenantId, key);
+    } catch {
+      this.assertUploadKey(tenantId, key);
+    }
+  }
+
+  /**
+   * Server-side copy of an upload object to a fresh logo key with the content type forced. The caller
+   * must verify the COPY's bytes; the upload key stays client-writable until its form expires.
+   * Returns undefined when the upload is absent.
+   */
+  async copyUploadToLogo(
+    tenantId: string,
+    uploadKey: string,
+    contentType: LogoContentType,
+  ): Promise<string | undefined> {
+    const config = this.require();
+    this.assertUploadKey(tenantId, uploadKey);
+    await this.ensureDevBucket();
+    const key = this.newLogoKey(tenantId);
+    try {
+      await this.internalClient(config).send(
+        new CopyObjectCommand({
+          Bucket: config.bucket,
+          Key: key,
+          CopySource: `${config.bucket}/${uploadKey.split('/').map(encodeURIComponent).join('/')}`,
+          MetadataDirective: 'REPLACE',
+          ContentType: contentType,
+        }),
+      );
+      return key;
+    } catch (error) {
+      if (statusOf(error) === 404 || nameOf(error) === 'NoSuchKey') return undefined;
+      throw this.fail(error);
+    }
   }
 
   /**
@@ -123,7 +176,7 @@ export class BrandingStorage {
   async createLogoUpload(tenantId: string, contentType: LogoContentType): Promise<LogoUpload> {
     const config = this.require();
     if (!LOGO_CONTENT_TYPES.includes(contentType)) throw new BrandingContentTypeError();
-    const key = this.newLogoKey(tenantId);
+    const key = this.newUploadKey(tenantId);
     const now = new Date();
     await this.ensureDevBucket();
     try {
@@ -180,7 +233,7 @@ export class BrandingStorage {
     key: string,
   ): Promise<{ size: number; contentType: string | undefined } | undefined> {
     const config = this.require();
-    this.assertLogoKey(tenantId, key);
+    this.assertObjectKey(tenantId, key);
     await this.ensureDevBucket();
     try {
       const head = await this.internalClient(config).send(
@@ -196,7 +249,7 @@ export class BrandingStorage {
   /** The first `bytes` (default 16) of the stored object by range GET, undefined when absent. */
   async readLogoPrefix(tenantId: string, key: string, bytes = 16): Promise<Uint8Array | undefined> {
     const config = this.require();
-    this.assertLogoKey(tenantId, key);
+    this.assertObjectKey(tenantId, key);
     await this.ensureDevBucket();
     try {
       const got = await this.internalClient(config).send(
@@ -213,7 +266,7 @@ export class BrandingStorage {
   async deleteLogo(tenantId: string, key: string): Promise<void> {
     try {
       const config = this.require();
-      this.assertLogoKey(tenantId, key);
+      this.assertObjectKey(tenantId, key);
       await this.internalClient(config).send(
         new DeleteObjectCommand({ Bucket: config.bucket, Key: key }),
       );

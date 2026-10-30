@@ -127,7 +127,7 @@ afterAll(async () => {
 
 live('authorization', () => {
   it('401 anonymous, 403 without tenant.settings, for all three routes; nothing is written', async () => {
-    const key = `tenants/${tenantA}/branding/0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d`;
+    const key = `tenants/${tenantA}/branding/uploads/0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d`;
     for (const token of [undefined, sale.token]) {
       const expected = token === undefined ? '401 AUTH_UNAUTHENTICATED' : '403 PERMISSION_DENIED';
       expect(
@@ -193,7 +193,7 @@ live('logo lifecycle', () => {
       forcePathStyle: true,
       credentials: { accessKeyId: s.accessKeyId, secretAccessKey: s.secretAccessKey() },
     });
-    const key = storage.newLogoKey(tenantA);
+    const key = storage.newUploadKey(tenantA);
     await storage.ensureBucket();
     await client.send(
       new PutObjectCommand({
@@ -215,11 +215,11 @@ live('logo lifecycle', () => {
     expect(JSON.stringify(Object.keys(json(reply.text)))).not.toMatch(/key/i); // only the signed URL
     const body = tenantProfileResponseSchema.parse(json(reply.text));
     expect(body.logoUrl).toContain('X-Amz-Signature=');
-    expect(await settings(tenantA)).toMatchObject({
-      logoKey: key,
-      logoContentType: 'image/png',
-      future: 'x',
-    });
+    const stored = await settings(tenantA);
+    expect(stored).toMatchObject({ logoContentType: 'image/png', future: 'x' });
+    expect(stored.logoKey).not.toBe(key); // the verified COPY, never the client-writable upload key
+    expect(String(stored.logoKey)).not.toContain('/uploads/');
+    expect(await storage.headLogo(tenantA, key)).toBeUndefined(); // upload slot consumed
 
     const read = await fetch(body.logoUrl!);
     expect(read.status).toBe(200);
@@ -239,20 +239,34 @@ live('logo lifecycle', () => {
     expect(rows.join()).not.toContain(key);
   });
 
-  it('confirming the same key again is a no-op; replacing the logo removes the old object after commit', async () => {
+  it('confirming a consumed upload is 409; replacing the logo removes the old object after commit', async () => {
     const current = (await settings(tenantA)).logoKey as string;
     const before = (await audits(tenantA)).length;
-    expect((await confirm(current, owner.token)).status).toBe(200);
-    expect(await audits(tenantA)).toHaveLength(before);
-
-    const next = await uploaded(JPEG);
-    expect((await confirm(next, owner.token)).status).toBe(200);
-    expect(await settings(tenantA)).toMatchObject({ logoKey: next, logoContentType: 'image/jpeg' });
+    const consumed = await uploaded(PNG);
+    expect((await confirm(consumed, owner.token)).status).toBe(200);
+    expect(codeOf(await confirm(consumed, owner.token))).toBe('409 LOGO_NOT_UPLOADED');
+    const next = (await settings(tenantA)).logoKey as string;
+    expect(next).not.toBe(current);
     expect(await storage.headLogo(tenantA, current)).toBeUndefined();
     expect(await audits(tenantA)).toHaveLength(before + 1);
-    // A bad confirm of the key in use never deletes it.
-    expect((await confirm(next, owner.token)).status).toBe(200);
     expect(await storage.headLogo(tenantA, next)).toBeDefined();
+  });
+
+  it('re-POSTing the signed form after confirm cannot change the associated logo', async () => {
+    const s = await slot();
+    expect(await put(s, JPEG)).toBe(204);
+    expect((await confirm(s.key, owner.token)).status).toBe(200);
+    const logoKey = (await settings(tenantA)).logoKey as string;
+    expect(await put(s, '<html><script>alert(1)</script></html>')).toBe(204); // form still valid
+    expect(codeOf(await confirm(s.key, owner.token))).toMatch(/^(400|409) LOGO_/);
+    const read = await storage.readLogoPrefix(tenantA, logoKey);
+    expect(
+      Buffer.from(read ?? [])
+        .subarray(0, 3)
+        .equals(JPEG.subarray(0, 3)),
+    ).toBe(true);
+    expect((await settings(tenantA)).logoKey).toBe(logoKey);
+    await storage.deleteLogo(tenantA, s.key);
   });
 
   it('a profile edit keeps the logo; remove clears it, deletes the object and is idempotent', async () => {
@@ -288,6 +302,6 @@ live('audit atomicity', () => {
       failing.associate({ tenantId: tenantA, userId: owner.userId }, key),
     ).rejects.toThrow('audit down');
     expect((await settings(tenantA)).logoKey).toBeUndefined();
-    expect(await storage.headLogo(tenantA, key)).toBeDefined();
+    expect(await storage.headLogo(tenantA, key)).toBeDefined(); // upload kept for a retry
   });
 });
