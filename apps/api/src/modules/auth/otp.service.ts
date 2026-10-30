@@ -1,4 +1,5 @@
-// Login OTP issuance, resend and verification (S1-11c, S1-11c2; US-TEN-04; CLAUDE.md invariants 1, 7, 8). No route yet (S1-11e).
+// Login OTP issuance, resend and verification (S1-11c, S1-11c2; US-TEN-04; CLAUDE.md invariants 1, 7, 8).
+// Served by OtpController (POST /auth/otp/verify, /auth/otp/resend; S1-11e).
 // verify() completes a login whose password step already issued a challenge: only a correct code
 // creates the session, so no session, token or success audit exists before it.
 //
@@ -44,6 +45,7 @@ import {
   type BestEffortFailure,
   deviceLabelOf,
   type IssuedTokens,
+  LoginAbortedError,
   type LoginContext,
   requestTokenCleanup,
 } from './login.service.js';
@@ -147,13 +149,28 @@ export class OtpService {
       if (ip.firstRefusal) await this.#failed(ctx, undefined, 'rate_limited');
       return { kind: 'rate_limited', retryAfterSeconds: ip.retryAfterSeconds };
     }
-    const known = await withTenant(ctx.tenantId, (tx) =>
-      readOtpChallenge(tx, ctx.tenantId, body.challengeId, false),
-    );
-    if (known === undefined || !known.live) return { kind: 'invalid' };
-    // No channel: refuse before spending the user's resend budget.
-    if (!channel.available) throw new OtpChannelUnavailableError();
-    const user = await resendLimiter.admitUser(ctx.tenantId, known.userId);
+    // Past the IP reservation, an error (not a refusal) gives it back; refusals stay counted.
+    const forgiveIp = () =>
+      limiter
+        .forgive(ip.ticket)
+        .then((ok) => {
+          if (!ok) this.deps.onBestEffortFailure?.('AUTH_FORGIVE_FAILED');
+        })
+        .catch(() => this.deps.onBestEffortFailure?.('AUTH_FORGIVE_FAILED'));
+    let known;
+    let user;
+    try {
+      known = await withTenant(ctx.tenantId, (tx) =>
+        readOtpChallenge(tx, ctx.tenantId, body.challengeId, false),
+      );
+      if (known === undefined || !known.live) return { kind: 'invalid' };
+      // No channel: refuse before spending the user's resend budget.
+      if (!channel.available) throw new OtpChannelUnavailableError();
+      user = await resendLimiter.admitUser(ctx.tenantId, known.userId);
+    } catch (error) {
+      await forgiveIp();
+      throw error;
+    }
     if (!user.allowed) {
       if (user.firstRefusal) await this.#failed(ctx, known.userId, 'rate_limited');
       return { kind: 'rate_limited', retryAfterSeconds: user.retryAfterSeconds };
@@ -316,6 +333,8 @@ export class OtpService {
         return failed;
       }
       if (!(await consumeOtpChallenge(tx, ctx.tenantId, row.id))) return { kind: 'failed' };
+      // A client that left before the commit gets nothing: the throw rolls the consumption back.
+      if (ctx.signal?.aborted) throw new LoginAbortedError();
       await saveLockoutState(tx, row.userId, RESET_LOCKOUT_STATE); // as LoginService on success
       const session = await createSession(
         tx,
@@ -342,6 +361,7 @@ export class OtpService {
         after: { method: 'password_otp', sessionId: session.sessionId },
         context: ctx,
       });
+      if (ctx.signal?.aborted) throw new LoginAbortedError();
       return { kind: 'session', session };
     });
     if (result.kind === 'failed') {

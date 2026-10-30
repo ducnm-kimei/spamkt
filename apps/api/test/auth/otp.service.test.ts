@@ -13,6 +13,7 @@ import {
   LoginLimiter,
   LoginLimiterError,
 } from '../../src/modules/auth/login-limiter.js';
+import { LoginAbortedError } from '../../src/modules/auth/login.service.js';
 import { OtpChannelError, OtpChannelUnavailableError } from '../../src/modules/auth/otp-channel.js';
 import { digestOtpCode, otpDigestKey } from '../../src/modules/auth/otp-crypto.js';
 import {
@@ -141,6 +142,24 @@ describe('OtpService.verify', () => {
       kind: 'invalid',
     });
     expect(await sessions(t.tenantId)).toHaveLength(1);
+  });
+
+  it('an abort before the commit rolls the consumption and session back', async () => {
+    const t = await setup();
+    const gone = new AbortController();
+    gone.abort();
+    await expect(
+      service().verify(
+        { ...t.ctx, signal: gone.signal },
+        { challengeId: t.challengeId, code: CODE },
+      ),
+    ).rejects.toBeInstanceOf(LoginAbortedError);
+    expect((await state(t.tenantId, t.challengeId))?.consumedAt).toBeNull();
+    expect(await sessions(t.tenantId)).toHaveLength(0);
+    expect(await audits(t.tenantId)).toHaveLength(0);
+    // the same code still works for a client that stays
+    const out = await service().verify(t.ctx, { challengeId: t.challengeId, code: CODE });
+    expect(out.kind).toBe('success');
   });
 
   it('concurrent verification of one challenge issues exactly one session', async () => {
@@ -603,9 +622,11 @@ describe('OtpService.resend', () => {
     const t = await open();
     const off = new FakeOtpChannel();
     Object.defineProperty(off, 'available', { value: false });
-    await expect(
-      service(auth.ipLimit, new AuditWriter(), off).resend(t.ctx, t),
-    ).rejects.toBeInstanceOf(OtpChannelError);
+    // One-slot IP window: the refusal must give the IP reservation back, or the retry is a 429.
+    const svc = service({ maxFailures: 1, windowSeconds: 900 }, new AuditWriter(), off);
+    for (let i = 0; i < 3; i++) {
+      await expect(svc.resend(t.ctx, t)).rejects.toBeInstanceOf(OtpChannelUnavailableError);
+    }
     expect((await state(t.tenantId, t.challengeId))?.resendCount).toBe(0);
   });
   it('a hung channel is cut at the timeout: typed error, rollback, locks released', async () => {

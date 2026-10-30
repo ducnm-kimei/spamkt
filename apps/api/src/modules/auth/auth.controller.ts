@@ -130,6 +130,31 @@ export function deviceOf(ua = ''): { device: NonNullable<AuditContext['device']>
   return { device, ...(label === undefined ? {} : { label }) };
 }
 
+/** Tenant (Host; never missing past TenantMiddleware), trusted IP, device, request id. */
+export function loginContextOf(req: Request) {
+  const tenantId = tenantIdOf(req);
+  if (tenantId === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
+  // No address: the socket is already gone, like a client that aborted.
+  if (req.ip === undefined) throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, true);
+  const { device, label } = deviceOf(req.headers['user-agent']);
+  const requestId = requestIdOf(req) || undefined;
+  return { tenantId, ip: req.ip, device, deviceLabel: label, requestId };
+}
+
+/** Sets the refresh cookie (the one place its attributes are applied) and returns the access
+ * token body: shared by login, refresh and OTP verification. */
+export function issueRefreshCookie(
+  res: Response,
+  auth: ApiAuthConfig,
+  tokens: IssuedTokens,
+): AccessTokenResponse {
+  res.cookie(auth.refreshCookie.name, tokens.refreshToken, {
+    ...cookieOf(auth),
+    expires: tokens.refreshExpiresAt,
+  });
+  return { accessToken: tokens.accessToken, tokenType: 'Bearer', expiresIn: tokens.expiresIn };
+}
+
 /** Answers like ProblemFilter, after clearing the refresh cookie on a 401 (refused logouts). */
 @Catch()
 export class LogoutProblemFilter extends ProblemFilter {
@@ -218,7 +243,7 @@ export class AuthController {
       if (!res.writableEnded) aborted.abort();
     };
     res.once('close', onClose);
-    const ctx = { ...this.#context(req), signal: aborted.signal };
+    const ctx = { ...loginContextOf(req), signal: aborted.signal };
     let outcome;
     try {
       outcome = await guarded(this.logins.login(ctx, parsed.data));
@@ -273,7 +298,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<AccessTokenResponse> {
     const presented = refreshCookieOf(req, this.#auth.refreshCookie.name);
-    const outcome = await guarded(this.sessions.refresh(this.#context(req), presented));
+    const outcome = await guarded(this.sessions.refresh(loginContextOf(req), presented));
     if (outcome.kind !== 'success') {
       res.clearCookie(this.#auth.refreshCookie.name, cookieOf(this.#auth));
       throw new AppException(401, AUTH_ERROR_CODES.AUTH_REFRESH_INVALID);
@@ -295,27 +320,11 @@ export class AuthController {
     const principal = principalOf(req);
     if (principal === undefined) throw new AppException(401, AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
     const subject = { sub: principal.userId, sid: principal.sessionId };
-    await guarded(this.sessions.logout(this.#context(req), subject));
+    await guarded(this.sessions.logout(loginContextOf(req), subject));
     res.clearCookie(this.#auth.refreshCookie.name, cookieOf(this.#auth));
   }
 
-  /** Tenant (Host; never missing past TenantMiddleware), trusted IP, device, request id. */
-  #context(req: Request) {
-    const tenantId = tenantIdOf(req);
-    if (tenantId === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
-    // No address: the socket is already gone, like a client that aborted.
-    if (req.ip === undefined) throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, true);
-    const { device, label } = deviceOf(req.headers['user-agent']);
-    const requestId = requestIdOf(req) || undefined;
-    return { tenantId, ip: req.ip, device, deviceLabel: label, requestId };
-  }
-
-  /** Sets the refresh cookie and returns the access token body. */
   #issue(res: Response, tokens: IssuedTokens): AccessTokenResponse {
-    res.cookie(this.#auth.refreshCookie.name, tokens.refreshToken, {
-      ...cookieOf(this.#auth),
-      expires: tokens.refreshExpiresAt,
-    });
-    return { accessToken: tokens.accessToken, tokenType: 'Bearer', expiresIn: tokens.expiresIn };
+    return issueRefreshCookie(res, this.#auth, tokens);
   }
 }

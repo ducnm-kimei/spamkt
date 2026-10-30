@@ -35,6 +35,8 @@ import {
   errorCodeForStatus,
   credentialLinkResponseSchema,
   credentialTokenConsumeRequestSchema,
+  otpResendRequestSchema,
+  otpVerifyRequestSchema,
   loginRequestSchema,
   passwordChangeRequestSchema,
   meResponseSchema,
@@ -49,6 +51,7 @@ import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
 import { CREDENTIAL_TOKEN_MODELS } from '../src/modules/auth/credential-token.controller.js';
 import { PASSWORD_CHANGE_MODELS } from '../src/modules/auth/password-change.controller.js';
 import { AUTH_MODELS } from '../src/modules/auth/auth.controller.js';
+import { OTP_MODELS } from '../src/modules/auth/otp.controller.js';
 import { ME_MODELS } from '../src/modules/rbac/me.controller.js';
 import { SESSION_MODELS } from '../src/modules/auth/me-sessions.controller.js';
 import { PLATFORM_AUTH_MODELS } from '../src/modules/platform/auth/platform-auth.controller.js';
@@ -152,6 +155,8 @@ describe('OpenAPI generation', () => {
       '/auth/credential-token/consume', // S1-10e
       '/auth/login',
       '/auth/logout',
+      '/auth/otp/resend', // S1-11e
+      '/auth/otp/verify',
       '/auth/refresh',
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
@@ -321,6 +326,8 @@ describe('development push check (S0-11c)', () => {
       ['CredentialConsumeRequestDto', credentialTokenConsumeRequestSchema], // S1-10e
       ['CredentialLinkResponseDto', credentialLinkResponseSchema],
       ['AccessTokenResponseDto', accessTokenResponseSchema],
+      ['OtpVerifyRequestDto', otpVerifyRequestSchema], // S1-11e
+      ['OtpResendRequestDto', otpResendRequestSchema],
       // S1-15m: the Super Admin auth bodies too.
       ['PlatformLoginRequestDto', platformLoginRequestSchema],
       ['PlatformAccessTokenResponseDto', platformAccessTokenResponseSchema],
@@ -460,6 +467,7 @@ describe('pagination schemas', () => {
     expect(Object.keys(doc.components?.schemas ?? {}).sort()).toEqual(
       [
         ...Object.keys(AUTH_MODELS),
+        ...Object.keys(OTP_MODELS),
         ...Object.keys(PLATFORM_AUTH_MODELS),
         ...Object.keys(ME_MODELS),
         ...Object.keys(SESSION_MODELS),
@@ -613,6 +621,8 @@ describe('pipeline responses, declared once (S1-02b)', () => {
       ['/healthz', 'get'],
       ['/auth/login', 'post'],
       ['/auth/refresh', 'post'],
+      ['/auth/otp/verify', 'post'],
+      ['/auth/otp/resend', 'post'],
       ['/auth/credential-token/consume', 'post'],
       ['/dev/push/test', 'post'],
     ] as const) {
