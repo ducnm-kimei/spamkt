@@ -10,7 +10,9 @@ import type { ApiConfig, Env } from '../../src/platform/config/config.module.js'
 import { loadApiConfig, ConfigError } from '../../src/platform/config/config.module.js';
 import { parseStorageConfig } from '../../src/platform/config/storage.js';
 import {
+  BrandingContentTypeError,
   BrandingKeyError,
+  detectLogoContentType,
   BrandingStorage,
   LOGO_MAX_BYTES,
   READ_EXPIRY_SECONDS,
@@ -130,6 +132,8 @@ describe('branding keys', () => {
       `tenants/${A}/branding/%2e%2e`,
       `tenants/${A}/branding/${OBJECT}\n`,
       `tenants/${A}/branding/`,
+      `tenants/${A}/branding/${OBJECT.toUpperCase()}`,
+      `tenants/${A}/branding/..`,
       '',
     ];
     for (const key of bad) {
@@ -137,6 +141,113 @@ describe('branding keys', () => {
       await expect(storage.createReadUrl(A, key)).rejects.toBeInstanceOf(BrandingKeyError);
       await expect(storage.headLogo(A, key)).rejects.toBeInstanceOf(BrandingKeyError);
     }
+  });
+});
+
+describe('tenant id validation', () => {
+  const storage = storageFor(dev);
+  it('rejects a tenant id that is not a UUID before building any prefix', async () => {
+    for (const id of ['', 'x', '../a', `${A}/..`, `${A}\n`, 'a'.repeat(36)]) {
+      expect(() => storage.newLogoKey(id), id).toThrow(BrandingKeyError);
+      await expect(storage.createLogoUpload(id, 'image/png')).rejects.toBeInstanceOf(
+        BrandingKeyError,
+      );
+    }
+  });
+});
+
+describe('logo type detection', () => {
+  const head = (...bytes: number[]) => Uint8Array.from([...bytes, ...Array(16).fill(0)]);
+  it('recognises png, jpeg and webp and nothing else', () => {
+    expect(detectLogoContentType(head(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a))).toBe(
+      'image/png',
+    );
+    expect(detectLogoContentType(head(0xff, 0xd8, 0xff, 0xe0))).toBe('image/jpeg');
+    const webp = Buffer.from('RIFF\0\0\0\0WEBPVP8 ');
+    expect(detectLogoContentType(webp)).toBe('image/webp');
+    expect(detectLogoContentType(Buffer.from('<html><script>'))).toBeUndefined();
+    expect(detectLogoContentType(new Uint8Array())).toBeUndefined();
+  });
+});
+
+describe('storage failures', () => {
+  const failing = (status: number | undefined, name = 'Boom') =>
+    Object.assign(new Error('secret-host http://x/?X-Amz-Signature=abc'), {
+      name,
+      $metadata: { httpStatusCode: status },
+    });
+  const build = (send: (command: unknown) => Promise<unknown>, nodeEnv = 'development') => {
+    const lines: [unknown, unknown][] = [];
+    const parsed = parseStorageConfig(dev, 'development', true);
+    if (!parsed.ok) throw new Error('bad test config');
+    const storage = new BrandingStorage(
+      { storage: parsed.value, nodeEnv } as ApiConfig,
+      {
+        warn: (...a: [unknown, unknown]) => lines.push(a),
+      } as never,
+    );
+    (storage as unknown as { internal: unknown }).internal = { send };
+    return { storage, lines };
+  };
+
+  it('creates the bucket only on 404 and logs nothing but type and status otherwise', async () => {
+    const sent: string[] = [];
+    const a = build((c) => {
+      const n = (c as object).constructor.name;
+      sent.push(n);
+      return n === 'HeadBucketCommand' ? Promise.reject(failing(404)) : Promise.resolve({});
+    });
+    await a.storage.ensureBucket();
+    expect(sent).toEqual(['HeadBucketCommand', 'CreateBucketCommand']);
+
+    const sent2: string[] = [];
+    const b = build((c) => {
+      sent2.push((c as object).constructor.name);
+      return Promise.reject(failing(403));
+    });
+    await expect(b.storage.ensureBucket()).rejects.toMatchObject({
+      code: 'STORAGE_UNAVAILABLE',
+      status: 503,
+    });
+    expect(sent2).toEqual(['HeadBucketCommand']);
+    const logged = JSON.stringify(b.lines);
+    expect(logged).toContain('403');
+    expect(logged).not.toContain('secret-host');
+    expect(logged).not.toContain('X-Amz');
+
+    const owned = build((c) =>
+      (c as object).constructor.name === 'HeadBucketCommand'
+        ? Promise.reject(failing(404))
+        : Promise.reject(failing(409, 'BucketAlreadyOwnedByYou')),
+    );
+    await expect(owned.storage.ensureBucket()).resolves.toBeUndefined();
+  });
+
+  it('ensures the dev bucket once per process, never in production', async () => {
+    let heads = 0;
+    const send = (c: unknown) => {
+      if ((c as object).constructor.name === 'HeadBucketCommand') heads += 1;
+      return Promise.resolve({});
+    };
+    const dev1 = build(send);
+    await dev1.storage.createLogoUpload(A, 'image/png');
+    await dev1.storage.createLogoUpload(A, 'image/png');
+    expect(heads).toBe(1);
+    heads = 0;
+    const prod1 = build(send, 'production');
+    await prod1.storage.createLogoUpload(A, 'image/png');
+    expect(heads).toBe(0);
+  });
+
+  it('maps object failures to the fixed 503 without leaking the SDK message', async () => {
+    const { storage, lines } = build(() => Promise.reject(failing(500)), 'production');
+    const key = `tenants/${A}/branding/${OBJECT}`;
+    for (const call of [() => storage.headLogo(A, key), () => storage.readLogoPrefix(A, key)]) {
+      const error = await call().catch((e: unknown) => e);
+      expect(error).toMatchObject({ code: 'STORAGE_UNAVAILABLE', status: 503 });
+      expect(String((error as Error).message)).not.toContain('secret-host');
+    }
+    expect(JSON.stringify(lines)).not.toContain('secret-host');
   });
 });
 
@@ -170,7 +281,7 @@ describe('presigned upload and read URLs', () => {
   it('refuses unsupported content types', async () => {
     await expect(
       storage.createLogoUpload(A, 'image/svg+xml' as 'image/png'),
-    ).rejects.toBeInstanceOf(BrandingKeyError);
+    ).rejects.toBeInstanceOf(BrandingContentTypeError);
   });
 
   it('signs short-lived read URLs against the public endpoint', async () => {
@@ -227,6 +338,19 @@ live('MinIO round trip (Compose)', () => {
     expect(read.status).toBe(200);
     expect((await read.arrayBuffer()).byteLength).toBe(2048);
     expect((await fetch(readUrl.split('?')[0] ?? '')).status).toBe(403); // private: unsigned denied
+
+    // A text/html payload uploaded under image/png is accepted by the store but is not an image.
+    const html = await storage.createLogoUpload(A, 'image/png');
+    const body = new FormData();
+    for (const [n, v] of Object.entries(html.fields)) body.append(n, v);
+    body.append('file', new Blob(['<html><script>alert(1)</script></html>']), 'logo.png');
+    expect((await fetch(html.url, { method: 'POST', body })).status).toBe(204);
+    const prefix = await storage.readLogoPrefix(A, html.key);
+    expect(prefix?.byteLength).toBe(16);
+    expect(detectLogoContentType(prefix ?? new Uint8Array())).toBeUndefined();
+    expect(
+      detectLogoContentType((await storage.readLogoPrefix(A, upload.key)) ?? new Uint8Array()),
+    ).toBeUndefined(); // zero bytes, also not an image
 
     const second = await storage.createLogoUpload(A, 'image/png');
     const big = await fetch(second.url, {

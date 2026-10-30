@@ -303,7 +303,7 @@ const SCRUBBED_VARIABLES = [
 
 export interface LoadApiConfigOptions {
   /**
-   * Delete CRYPTO_MASTER_KEY, PUSH_VAPID_PRIVATE_KEY and AUTH_JWT_SECRET from `env` on every path, including failures (see the header for what
+   * Delete CRYPTO_MASTER_KEY, PUSH_VAPID_PRIVATE_KEY, AUTH_JWT_SECRET and STORAGE_SECRET_ACCESS_KEY from `env` on every path, including failures (see the header for what
    * this does and does not protect). Defaults to true exactly when `env` is the real process.env.
    */
   readonly scrubSecrets?: boolean;

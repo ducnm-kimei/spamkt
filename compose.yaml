@@ -63,6 +63,31 @@ x-redis-env: &redis-env
   REDIS_DB: '0'
   REDIS_PASSWORD: ${REDIS_PASSWORD:-}
 
+# Environment shared by api and `make platform-admin` (no storage credentials).
+x-api-env: &api-env
+  <<: [*db-app-env, *db-platform-env, *redis-env, *crypto-env]
+  # Dev defaults and dev-only behaviour; unset means production rules (the runtime image).
+  NODE_ENV: development
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  # Super Admin host and tenants' root domain (S1-03); production sets both explicitly.
+  PLATFORM_HOST: ${PLATFORM_HOST:-admin.spa.localhost}
+  TENANT_ROOT_DOMAIN: ${TENANT_ROOT_DOMAIN:-spa.localhost}
+  # Tenant auth (S1-07), api only. No secret file: a random signing secret per api process (dev
+  # and test only; production requires the file). The path must be visible inside the container.
+  # The dev Caddy serves plain HTTP, so the refresh cookie is not Secure here (development only).
+  AUTH_JWT_SECRET_FILE: ${AUTH_JWT_SECRET_FILE:-}
+  AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
+  AUTH_LOGIN_IP_MAX_FAILURES: ${AUTH_LOGIN_IP_MAX_FAILURES:-}
+  AUTH_LOGIN_IP_WINDOW_SECONDS: ${AUTH_LOGIN_IP_WINDOW_SECONDS:-}
+  AUTH_LOCKOUT_THRESHOLD: ${AUTH_LOCKOUT_THRESHOLD:-}
+  AUTH_LOCKOUT_BASE_SECONDS: ${AUTH_LOCKOUT_BASE_SECONDS:-}
+  AUTH_LOCKOUT_MAX_SECONDS: ${AUTH_LOCKOUT_MAX_SECONDS:-}
+  # Super Admin auth (S1-15f), api and `make platform-admin` (S1-15h). Unset in dev: a random
+  # signing secret per process and the public dev TOTP key (production: platform-auth.ts).
+  PLATFORM_JWT_SECRET_FILE: ${PLATFORM_JWT_SECRET_FILE:-}
+  PLATFORM_TOTP_KEY_FILE: ${PLATFORM_TOTP_KEY_FILE:-}
+  PLATFORM_TOTP_KEY_VERSION: ${PLATFORM_TOTP_KEY_VERSION:-}
+  PLATFORM_TOTP_KEYRING_FILE: ${PLATFORM_TOTP_KEYRING_FILE:-}
 services:
   postgres:
     image: postgres:16
@@ -127,30 +152,9 @@ services:
   api:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
-    environment: &api-env
-      <<: [*db-app-env, *db-platform-env, *redis-env, *crypto-env, *storage-env]
-      # Dev defaults and dev-only behaviour; unset means production rules (the runtime image).
-      NODE_ENV: development
-      LOG_LEVEL: ${LOG_LEVEL:-info}
-      # Super Admin host and tenants' root domain (S1-03); production sets both explicitly.
-      PLATFORM_HOST: ${PLATFORM_HOST:-admin.spa.localhost}
-      TENANT_ROOT_DOMAIN: ${TENANT_ROOT_DOMAIN:-spa.localhost}
-      # Tenant auth (S1-07), api only. No secret file: a random signing secret per api process (dev
-      # and test only; production requires the file). The path must be visible inside the container.
-      # The dev Caddy serves plain HTTP, so the refresh cookie is not Secure here (development only).
-      AUTH_JWT_SECRET_FILE: ${AUTH_JWT_SECRET_FILE:-}
-      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
-      AUTH_LOGIN_IP_MAX_FAILURES: ${AUTH_LOGIN_IP_MAX_FAILURES:-}
-      AUTH_LOGIN_IP_WINDOW_SECONDS: ${AUTH_LOGIN_IP_WINDOW_SECONDS:-}
-      AUTH_LOCKOUT_THRESHOLD: ${AUTH_LOCKOUT_THRESHOLD:-}
-      AUTH_LOCKOUT_BASE_SECONDS: ${AUTH_LOCKOUT_BASE_SECONDS:-}
-      AUTH_LOCKOUT_MAX_SECONDS: ${AUTH_LOCKOUT_MAX_SECONDS:-}
-      # Super Admin auth (S1-15f), api and `make platform-admin` (S1-15h). Unset in dev: a random
-      # signing secret per process and the public dev TOTP key (production: platform-auth.ts).
-      PLATFORM_JWT_SECRET_FILE: ${PLATFORM_JWT_SECRET_FILE:-}
-      PLATFORM_TOTP_KEY_FILE: ${PLATFORM_TOTP_KEY_FILE:-}
-      PLATFORM_TOTP_KEY_VERSION: ${PLATFORM_TOTP_KEY_VERSION:-}
-      PLATFORM_TOTP_KEYRING_FILE: ${PLATFORM_TOTP_KEYRING_FILE:-}
+    # storage-env only here and in tools: platform-admin (same anchor otherwise) and seed never get it.
+    environment:
+      <<: [*api-env, *storage-env]
     volumes: &api-volumes
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages
