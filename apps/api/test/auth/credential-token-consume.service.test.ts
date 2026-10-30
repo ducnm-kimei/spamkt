@@ -13,6 +13,7 @@ import {
 import { issueCredentialLink } from '../../src/modules/auth/credential-link.service.js';
 import { credentialTokenDigest } from '../../src/modules/auth/credential-token.repository.js';
 import { LoginLimiterError } from '../../src/modules/auth/login-limiter.js';
+import { createOtpChallenge, readOtpChallenge } from '../../src/modules/auth/otp.repository.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { createSession } from '../../src/modules/auth/sessions.repository.js';
 import { generateRefreshToken } from '../../src/modules/auth/token.service.js';
@@ -117,6 +118,24 @@ describe('activation', () => {
 });
 
 describe('password reset', () => {
+  it('retires an outstanding OTP challenge of the user', async () => {
+    const f = await fixture();
+    const id = uuidv7();
+    await withTenant(f.tenantId, (tx) =>
+      createOtpChallenge(tx, {
+        tenantId: f.tenantId,
+        userId: f.ids.active,
+        id,
+        sessionDraftId: uuidv7(),
+        digest: Buffer.alloc(32, 1),
+        channel: 'fake',
+      }),
+    );
+    expect(await outcome(f.consume(await f.issue(f.ids.active, 'password_reset')))).toBe('ok');
+    const row = await withTenant(f.tenantId, (tx) => readOtpChallenge(tx, f.tenantId, id, false));
+    expect(row?.live).toBe(false);
+  });
+
   it('replaces the hash, clears lockout, revokes all sessions and refresh tokens atomically', async () => {
     const f = await fixture();
     const token = await f.issue(f.ids.active, 'password_reset');

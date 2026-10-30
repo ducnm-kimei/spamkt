@@ -18,6 +18,7 @@ vi.mock('../../src/modules/auth/credentials.repository.js', async (importOrigina
 });
 import { userCredentials, users, userSessions } from '../../src/db/schema/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { createOtpChallenge, readOtpChallenge } from '../../src/modules/auth/otp.repository.js';
 import { PasswordChangeService } from '../../src/modules/auth/password-change.service.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { createSession } from '../../src/modules/auth/sessions.repository.js';
@@ -133,6 +134,24 @@ async function blockedOnLock(tenantId: string) {
 }
 
 describe('password change', () => {
+  it('retires an outstanding OTP challenge in the same transaction', async () => {
+    const f = await fixture();
+    const id = uuidv7();
+    await withTenant(f.tenantId, (tx) =>
+      createOtpChallenge(tx, {
+        tenantId: f.tenantId,
+        userId: f.userId,
+        id,
+        sessionDraftId: uuidv7(),
+        digest: Buffer.alloc(32, 1),
+        channel: 'fake',
+      }),
+    );
+    await service.change(f.req());
+    const row = await withTenant(f.tenantId, (tx) => readOtpChallenge(tx, f.tenantId, id, false));
+    expect(row?.live).toBe(false);
+  });
+
   it('changes the password, keeps the current session, revokes the others, no secrets stored', async () => {
     const f = await fixture();
     const out = await service.change(f.req());

@@ -36,7 +36,6 @@ import type { AuditWriter } from '../audit/audit-writer.js';
 import {
   isLocked,
   lockLoginCredential,
-  passwordChangedSinceChallenge,
   RESET_LOCKOUT_STATE,
   saveLockoutState,
 } from './credentials.repository.js';
@@ -83,11 +82,13 @@ export interface OtpDeps {
   /** Admits per IP and per user (namespace `otp`); both reservations are forgiven on success. */
   readonly limiter: Pick<LoginLimiter, 'admit' | 'admitUser' | 'forgive'>;
   /** Namespace `otp_resend` (OTP_MAX_RESENDS per window), used through admitUser only. */
-  readonly resendLimiter: Pick<LoginLimiter, 'admitUser'>;
+  readonly resendLimiter: Pick<LoginLimiter, 'admitUser' | 'forgive'>;
   /** Runtime: unavailableOtpChannel; only tests inject a working one. */
   readonly channel: OtpChannel;
   readonly audit: AuditWriter;
   readonly auth: ApiAuthConfig;
+  /** Test seam: shortens OTP_DELIVERY_TIMEOUT_MS. */
+  readonly deliveryTimeoutMs?: number;
   readonly onBestEffortFailure?: (code: BestEffortFailure) => void;
 }
 
@@ -103,17 +104,20 @@ export class OtpService {
   }
 
   /** Creates the challenge for a user whose password was just verified and delivers the code.
-   * Runs in the caller's tenant transaction (users -> credentials locks held by the caller, who
-   * passes the locked `credentialHash`). Throws OtpChannelUnavailableError when the channel is
+   * Runs in the caller's tenant transaction; the credential hash bound into the digest is read
+   * here from the locked credential row (lockLoginCredential), never taken from the caller. Throws OtpChannelUnavailableError when the channel is
    * unavailable or rejects: the caller's transaction must roll back (the throw does that). */
   async issue(
     tx: Tx,
-    input: { readonly tenantId: string; readonly userId: string; readonly credentialHash: string },
+    input: { readonly tenantId: string; readonly userId: string },
   ): Promise<{ readonly challengeId: string; readonly expiresAt: Date }> {
     const { channel } = this.deps;
     if (!channel.available) throw new OtpChannelUnavailableError();
+    const locked = await lockLoginCredential(tx, input.userId);
+    if (locked === undefined) throw new Error('OTP user has no active credential');
     const binding = {
       ...input,
+      credentialHash: locked.passwordHash,
       challengeId: uuidv7(),
       sessionDraftId: uuidv7(),
       resendCount: 0,
@@ -155,62 +159,77 @@ export class OtpService {
       return { kind: 'rate_limited', retryAfterSeconds: user.retryAfterSeconds };
     }
     const uid = known.userId;
+    // Only a code actually sent keeps the per-user reservation; every other exit gives both back.
+    const refund = () =>
+      Promise.allSettled([resendLimiter.forgive(user.ticket), limiter.forgive(ip.ticket)]).then(
+        (rs) => {
+          if (rs.some((r) => r.status === 'rejected' || !r.value))
+            this.deps.onBestEffortFailure?.('AUTH_FORGIVE_FAILED');
+        },
+      );
     // A returned failure COMMITS (nothing was written); a delivery error throws and rolls back.
-    const result = await withTenant(
-      ctx.tenantId,
-      async (
-        tx,
-      ): Promise<
-        | { readonly kind: 'failed'; readonly userId?: string; readonly reason?: FailReason }
-        | { readonly kind: 'capped' }
-        | { readonly kind: 'sent'; readonly expiresAt: Date; readonly resendCount: number }
-      > => {
-        const [tenant] = await tx
-          .select({ s: tenants.status })
-          .from(tenants)
-          .where(eq(tenants.id, ctx.tenantId));
-        const locked = await lockLoginCredential(tx, uid);
-        const row = await readOtpChallenge(tx, ctx.tenantId, body.challengeId, true);
-        if (row === undefined || row.userId !== uid || !row.live) return { kind: 'failed' };
-        if (tenant?.s !== 'active')
-          return { kind: 'failed', userId: uid, reason: 'tenant_suspended' };
-        if (locked === undefined) return { kind: 'failed', userId: uid, reason: 'disabled' };
-        if (isLocked(locked, locked.now)) return { kind: 'failed', userId: uid, reason: 'locked' };
-        // A password change after the password step kills the challenge (the credential hash is
-        // part of the digest, but a resend would re-bind to the new one).
-        if (await passwordChangedSinceChallenge(tx, uid, row.id))
-          return { kind: 'failed', userId: uid, reason: 'otp_failed' };
-        if (row.resendCount >= OTP_MAX_RESENDS) return { kind: 'capped' };
-        const code = generateOtpCode();
-        const next = row.resendCount + 1;
-        const binding = {
-          tenantId: ctx.tenantId,
-          userId: uid,
-          challengeId: row.id,
-          sessionDraftId: row.sessionDraftId,
-          credentialHash: locked.passwordHash,
-          resendCount: next,
-        };
-        const rotated = await rotateOtpChallenge(tx, {
-          tenantId: ctx.tenantId,
-          challengeId: row.id,
-          expectedResendCount: row.resendCount,
-          digest: digestOtpCode(this.#key, binding, code),
-        });
-        if (rotated === undefined) return { kind: 'failed' };
-        await this.#deliver(binding, row.id, code, rotated.expiresAt);
-        return { kind: 'sent', ...rotated };
-      },
-    );
-    if (result.kind === 'capped') return { kind: 'resend_limit' };
+    let result;
+    try {
+      result = await withTenant(
+        ctx.tenantId,
+        async (
+          tx,
+        ): Promise<
+          | { readonly kind: 'failed'; readonly userId?: string; readonly reason?: FailReason }
+          | { readonly kind: 'capped' }
+          | { readonly kind: 'sent'; readonly expiresAt: Date; readonly resendCount: number }
+        > => {
+          const [tenant] = await tx
+            .select({ s: tenants.status })
+            .from(tenants)
+            .where(eq(tenants.id, ctx.tenantId));
+          const locked = await lockLoginCredential(tx, uid);
+          const row = await readOtpChallenge(tx, ctx.tenantId, body.challengeId, true);
+          if (row === undefined || row.userId !== uid || !row.live) return { kind: 'failed' };
+          if (tenant?.s !== 'active')
+            return { kind: 'failed', userId: uid, reason: 'tenant_suspended' };
+          if (locked === undefined) return { kind: 'failed', userId: uid, reason: 'disabled' };
+          if (isLocked(locked, locked.now))
+            return { kind: 'failed', userId: uid, reason: 'locked' };
+          if (row.resendCount >= OTP_MAX_RESENDS) return { kind: 'capped' };
+          const code = generateOtpCode();
+          const next = row.resendCount + 1;
+          const binding = {
+            tenantId: ctx.tenantId,
+            userId: uid,
+            challengeId: row.id,
+            sessionDraftId: row.sessionDraftId,
+            credentialHash: locked.passwordHash,
+            resendCount: next,
+          };
+          const rotated = await rotateOtpChallenge(tx, {
+            tenantId: ctx.tenantId,
+            challengeId: row.id,
+            expectedResendCount: row.resendCount,
+            digest: digestOtpCode(this.#key, binding, code),
+          });
+          if (rotated === undefined) return { kind: 'failed' };
+          await this.#deliver(binding, row.id, code, rotated.expiresAt);
+          return { kind: 'sent', ...rotated };
+        },
+      );
+    } catch (error) {
+      await refund();
+      throw error;
+    }
+    if (result.kind === 'capped') {
+      await refund();
+      return { kind: 'resend_limit' };
+    }
     if (result.kind === 'failed') {
+      await refund();
       if (result.userId) await this.#failed(ctx, result.userId, result.reason ?? 'otp_failed');
       return { kind: 'invalid' };
     }
     await limiter
       .forgive(ip.ticket)
       .catch(() => this.deps.onBestEffortFailure?.('AUTH_FORGIVE_FAILED'));
-    return result;
+    return result; // the per-user reservation stays: one code was sent
   }
 
   async #deliver(
@@ -219,14 +238,27 @@ export class OtpService {
     code: string,
     expiresAt: Date,
   ): Promise<void> {
+    const abort = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
     try {
-      await this.deps.channel.deliver(
-        { tenantId: who.tenantId, userId: who.userId, challengeId, code, expiresAt },
-        AbortSignal.timeout(OTP_DELIVERY_TIMEOUT_MS),
-      );
+      // The race bounds the locks even when the channel ignores the abort signal.
+      await Promise.race([
+        this.deps.channel.deliver(
+          { tenantId: who.tenantId, userId: who.userId, challengeId, code, expiresAt },
+          abort.signal,
+        ),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            abort.abort();
+            reject(new Error('delivery timeout'));
+          }, this.deps.deliveryTimeoutMs ?? OTP_DELIVERY_TIMEOUT_MS);
+        }),
+      ]);
     } catch {
       // The cause may carry channel details: dropped; the caller's transaction rolls back.
       throw new OtpChannelUnavailableError();
+    } finally {
+      clearTimeout(timer);
     }
   }
 

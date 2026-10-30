@@ -25,6 +25,7 @@ import {
   savePasswordHash,
 } from './credentials.repository.js';
 import { ARGON2_SLOTS, LoginAbortedError, LoginBusyError } from './login.service.js';
+import { retireUserOtpChallenges } from './otp.repository.js';
 import type { PasswordService } from './password.service.js';
 import { revokeSessionsWithEffects } from './session-revocation.js';
 import { lockUserSession } from './sessions.repository.js';
@@ -114,6 +115,7 @@ export class PasswordChangeService {
       }
       // No row updated (cannot happen under the lock): abort, so nothing below commits.
       if (!(await savePasswordHash(tx, req.userId, newHash))) throw concurrent();
+      await retireUserOtpChallenges(tx, req.tenantId, req.userId); // stale password step dies
       const actor = { kind: 'user', id: req.userId } as const;
       const context = req.context === undefined ? {} : { context: req.context };
       await audit.record(tx, {

@@ -13,9 +13,17 @@ import {
   LoginLimiter,
   LoginLimiterError,
 } from '../../src/modules/auth/login-limiter.js';
-import { OtpChannelError } from '../../src/modules/auth/otp-channel.js';
+import { OtpChannelError, OtpChannelUnavailableError } from '../../src/modules/auth/otp-channel.js';
 import { digestOtpCode, otpDigestKey } from '../../src/modules/auth/otp-crypto.js';
-import { createOtpChallenge, readOtpChallenge } from '../../src/modules/auth/otp.repository.js';
+import {
+  lockLoginCredential,
+  savePasswordHash,
+} from '../../src/modules/auth/credentials.repository.js';
+import {
+  createOtpChallenge,
+  readOtpChallenge,
+  retireUserOtpChallenges,
+} from '../../src/modules/auth/otp.repository.js';
 import { OtpService } from '../../src/modules/auth/otp.service.js';
 import { verifyAccessToken } from '../../src/modules/auth/token.service.js';
 import { loadApiConfig, redisOptions } from '../../src/platform/config/config.module.js';
@@ -369,14 +377,10 @@ describe('OtpService.verify', () => {
 
 /** Code the fake delivered last, plus the service that delivered it. */
 const issued = async (t: Awaited<ReturnType<typeof setup>>, channel: FakeOtpChannel) => {
-  const [cred] = await withTenant(t.tenantId, (tx) =>
-    tx.select().from(userCredentials).where(eq(userCredentials.userId, t.userId)),
-  );
   return withTenant(t.tenantId, (tx) =>
     service(auth.ipLimit, new AuditWriter(), channel).issue(tx, {
       tenantId: t.tenantId,
       userId: t.userId,
-      credentialHash: cred!.passwordHash,
     }),
   );
 };
@@ -398,6 +402,32 @@ describe('OtpService.issue', () => {
     const ok = await service().verify(t.ctx, { challengeId: out.challengeId, code: ch.last!.code });
     expect(ok.kind).toBe('success');
     expect(JSON.stringify(await audits(t.tenantId))).not.toContain(ch.last!.code);
+  });
+
+  it('issue() binds the hash of the locked credential row, whatever the caller thinks', async () => {
+    const t = await setup();
+    const ch = new FakeOtpChannel();
+    await withTenant(t.tenantId, (tx) =>
+      tx
+        .update(userCredentials)
+        .set({ passwordHash: `${HASH}z` })
+        .where(eq(userCredentials.userId, t.userId)),
+    );
+    const out = await issued(t, ch);
+    const row = await state(t.tenantId, out.challengeId);
+    const expected = digestOtpCode(
+      key,
+      {
+        tenantId: t.tenantId,
+        userId: t.userId,
+        challengeId: out.challengeId,
+        sessionDraftId: row!.sessionDraftId,
+        credentialHash: `${HASH}z`,
+        resendCount: 0,
+      },
+      ch.last!.code,
+    );
+    expect(row!.codeHash.equals(expected)).toBe(true);
   });
 
   it('a channel failure rolls the whole transaction back and surfaces the typed error', async () => {
@@ -494,7 +524,10 @@ describe('OtpService.resend', () => {
     expect((await state(t.tenantId, fresh.challengeId))?.resendCount).toBe(0);
     const down = new OtpService({
       limiter: new LoginLimiter(redis, auth, 'otp'),
-      resendLimiter: { admitUser: () => Promise.reject(new LoginLimiterError()) },
+      resendLimiter: {
+        admitUser: () => Promise.reject(new LoginLimiterError()),
+        forgive: () => Promise.resolve(true),
+      },
       channel: t.ch,
       audit: new AuditWriter(),
       auth,
@@ -520,12 +553,11 @@ describe('OtpService.resend', () => {
     expect(await a.svc.resend(b.ctx, a)).toEqual({ kind: 'invalid' }); // a's id on b's host
     expect(await a.svc.resend(a.ctx, { challengeId: uuidv7() })).toEqual({ kind: 'invalid' });
     expect((await state(a.tenantId, a.challengeId))?.resendCount).toBe(0);
-    await withTenant(a.tenantId, (tx) =>
-      tx
-        .update(userCredentials)
-        .set({ passwordHash: `${HASH}x` })
-        .where(eq(userCredentials.userId, a.userId)),
-    );
+    await withTenant(a.tenantId, async (tx) => {
+      await lockLoginCredential(tx, a.userId);
+      await savePasswordHash(tx, a.userId, `${HASH}x`);
+      await retireUserOtpChallenges(tx, a.tenantId, a.userId);
+    });
     expect(await a.svc.resend(a.ctx, a)).toEqual({ kind: 'invalid' });
     expect((await state(a.tenantId, a.challengeId))?.resendCount).toBe(0);
     for (let i = 0; i < OTP_MAX_ATTEMPTS; i++) {
@@ -575,5 +607,93 @@ describe('OtpService.resend', () => {
       service(auth.ipLimit, new AuditWriter(), off).resend(t.ctx, t),
     ).rejects.toBeInstanceOf(OtpChannelError);
     expect((await state(t.tenantId, t.challengeId))?.resendCount).toBe(0);
+  });
+  it('a hung channel is cut at the timeout: typed error, rollback, locks released', async () => {
+    const t = await open();
+    const hung = new FakeOtpChannel();
+    hung.deliver = () => new Promise<void>(() => {});
+    const svc = new OtpService({
+      limiter: new LoginLimiter(redis, auth, 'otp'),
+      resendLimiter: resendLimiter({ maxFailures: 100, windowSeconds: 900 }),
+      channel: hung,
+      audit: new AuditWriter(),
+      auth,
+      deliveryTimeoutMs: 50,
+    });
+    await expect(svc.resend(t.ctx, t)).rejects.toBeInstanceOf(OtpChannelUnavailableError);
+    expect((await state(t.tenantId, t.challengeId))?.resendCount).toBe(0);
+    // the locks are free again
+    expect((await t.svc.resend({ ...t.ctx, ip: freshIp() }, t)).kind).toBe('sent');
+  });
+
+  it('refunds both reservations unless a code was sent', async () => {
+    const t = await open();
+    const user = new LoginLimiter(redis, { ...auth, ipLimit: resendLimit }, 'otp_resend');
+    const ipLim = new LoginLimiter(
+      redis,
+      { ...auth, ipLimit: { maxFailures: 1, windowSeconds: 900 } },
+      'otp',
+    );
+    const mk = (ch = t.ch) =>
+      new OtpService({
+        limiter: ipLim,
+        resendLimiter: user,
+        channel: ch,
+        audit: new AuditWriter(),
+        auth,
+      });
+    const svc = mk();
+    // failure: nothing consumed, so the single-slot IP window admits the same address again
+    t.ch.failWith = new OtpChannelError('down');
+    const ctx = { ...t.ctx, ip: freshIp() };
+    await expect(svc.resend(ctx, t)).rejects.toBeInstanceOf(OtpChannelUnavailableError);
+    t.ch.failWith = undefined;
+    expect((await svc.resend(ctx, t)).kind).toBe('sent'); // IP + user budget were refunded
+    // the success keeps the user slot (OTP_MAX_RESENDS - 1 left after the failed one was refunded)
+    for (let i = 1; i < OTP_MAX_RESENDS; i++) {
+      expect((await svc.resend({ ...t.ctx, ip: freshIp() }, t)).kind).toBe('sent');
+    }
+    // capped challenge: refused, and both tickets are given back (the user window is full of sent ones)
+    const before = t.ch.deliveries.length;
+    expect((await svc.resend({ ...t.ctx, ip: freshIp() }, t)).kind).toBe('rate_limited');
+    expect(t.ch.deliveries).toHaveLength(before);
+  });
+
+  it('a password change retires the challenge: resend and verify both answer invalid', async () => {
+    const t = await open();
+    const code = t.ch.last!.code;
+    // a writer whose transaction started BEFORE the challenge existed and commits after it
+    let started!: () => void;
+    let proceed!: () => void;
+    const hasStarted = new Promise<void>((r) => (started = r));
+    const mayProceed = new Promise<void>((r) => (proceed = r));
+    const writer = withTenant(t.tenantId, async (tx) => {
+      await tx.execute(sql`SELECT now()`); // transaction clock fixed here
+      started();
+      await mayProceed;
+      await lockLoginCredential(tx, t.userId);
+      await savePasswordHash(tx, t.userId, `${HASH}y`);
+      await retireUserOtpChallenges(tx, t.tenantId, t.userId);
+    });
+    await hasStarted;
+    const fresh = await issued(t, t.ch); // committed after the writer's start
+    proceed();
+    await writer;
+    expect((await state(t.tenantId, fresh.challengeId))?.live).toBe(false);
+    const fcode = t.ch.last!.code;
+    expect(await t.svc.resend({ ...t.ctx, ip: freshIp() }, fresh)).toEqual({ kind: 'invalid' });
+    expect(
+      await t.svc.verify(
+        { ...t.ctx, ip: freshIp() },
+        { challengeId: fresh.challengeId, code: fcode },
+      ),
+    ).toEqual({ kind: 'invalid' });
+    expect(await t.svc.resend({ ...t.ctx, ip: freshIp() }, t)).toEqual({ kind: 'invalid' });
+    expect(
+      await t.svc.verify({ ...t.ctx, ip: freshIp() }, { challengeId: t.challengeId, code }),
+    ).toEqual({
+      kind: 'invalid',
+    });
+    expect(await sessions(t.tenantId)).toHaveLength(0);
   });
 });
