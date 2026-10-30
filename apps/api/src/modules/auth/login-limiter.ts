@@ -148,13 +148,19 @@ export function limiterKey(jwtSecret: KeyObject): KeyObject {
   return key;
 }
 
+/** Namespaces of the login OTP step (S1-11): `otp` limits verify attempts per IP and per user
+ * (ipLimit window); `otp_resend` limits resends per user, built with an ipLimit of
+ * OTP_MAX_RESENDS per OTP_RESEND_WINDOW_SECONDS and used through admitUser ONLY. */
+const USER_ONLY_NAMESPACES: readonly string[] = ['otp_resend'];
+
 export class LoginLimiter {
   readonly #key: KeyObject;
 
   constructor(
     private readonly redis: LimiterRedis,
     private readonly auth: Pick<ApiAuthConfig, 'ipLimit' | 'jwtSecret'>,
-    private readonly namespace: 'auth' | 'platform' | 'password' | 'credential' = 'auth',
+    private readonly namespace:
+      'auth' | 'platform' | 'password' | 'credential' | 'otp' | 'otp_resend' = 'auth',
   ) {
     this.#key = limiterKey(auth.jwtSecret);
     redis.defineCommand('authLoginReserve', { numberOfKeys: 2, lua: RESERVE });
@@ -169,6 +175,9 @@ export class LoginLimiter {
 
   /** Reserves this attempt in the window of (tenant, ip), or refuses it with Retry-After. */
   async admit(tenant: string, ip: string): Promise<Admission> {
+    if (USER_ONLY_NAMESPACES.includes(this.namespace)) {
+      throw new LoginLimiterInputError(); // misuse: this namespace has no per-IP window
+    }
     return this.#reserve(this.keyOf(tenant, ip));
   }
 

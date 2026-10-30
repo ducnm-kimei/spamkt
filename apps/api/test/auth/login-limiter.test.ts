@@ -114,6 +114,26 @@ describe('LoginLimiter', () => {
   });
 });
 
+describe('OTP namespaces', () => {
+  it('limits resends per tenant and user in their own rolling window', async () => {
+    const resend = new LoginLimiter(
+      redis,
+      { ipLimit: { maxFailures: 3, windowSeconds: 900 }, jwtSecret: secret },
+      'otp_resend',
+    );
+    const tenant = uuidv7();
+    const user = uuidv7();
+    for (let i = 0; i < 3; i++) expect((await resend.admitUser(tenant, user)).allowed).toBe(true);
+    expect((await resend.admitUser(tenant, user)).allowed).toBe(false);
+    expect((await resend.admitUser(tenant, uuidv7())).allowed).toBe(true); // another user
+    expect((await resend.admitUser(uuidv7(), user)).allowed).toBe(true); // another tenant
+    const otp = new LoginLimiter(redis, config.auth!, 'otp');
+    expect((await otp.admitUser(tenant, user)).allowed).toBe(true); // own namespace
+    expect(resend.keyOf(tenant, IP).startsWith(`otp_resend:login_fail:${tenant}:`)).toBe(true);
+    await expect(resend.admit(tenant, IP)).rejects.toThrow(); // user-only namespace
+  });
+});
+
 describe('address buckets and keys', () => {
   it('puts every spelling of an address, and a whole IPv6 /64, in one bucket', () => {
     const v6 = [

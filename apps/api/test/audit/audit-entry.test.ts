@@ -340,6 +340,14 @@ describe('sanitizeAuditEntry', () => {
       ...(objectId ? { objectId } : {}),
       after: { method: 'password', reason },
     });
+    expect(
+      sanitizeAuditEntry({
+        action: 'auth.login_failed',
+        actor: { kind: 'anonymous' },
+        objectId: uuidv7(),
+        after: { method: 'password_otp', reason: 'otp_failed' },
+      }).objectId,
+    ).not.toBeNull();
     rejection(failed('unknown_user', uuidv7()));
     rejection(failed('malformed_identifier', uuidv7()));
     expect(sanitizeAuditEntry(failed('unknown_user')).objectId).toBeNull();

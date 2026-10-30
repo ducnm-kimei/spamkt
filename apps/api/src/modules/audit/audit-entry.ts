@@ -79,7 +79,7 @@ export const AUDIT_ACTIONS = Object.freeze({
   // password, a token or a digest: only which KIND of identifier was typed, ids and closed codes.
   // objectId: the user who logged in; sessionId the session it opened.
   'auth.login_succeeded': define('user', BY_USER, REQUIRED, {
-    method: z.enum(['password']),
+    method: z.enum(['password', 'password_otp']),
     identifierKind: z.enum(['phone', 'email']),
     sessionId: uuid,
   }),
@@ -88,7 +88,7 @@ export const AUDIT_ACTIONS = Object.freeze({
   // `tenant_suspended`: the host's tenant is suspended (no user is looked up); `rate_limited`: the
   // first IP-limit refusal of a window (later ones in that window are not audited).
   'auth.login_failed': define('user', [anonymousActor], OPTIONAL, {
-    method: z.enum(['password']),
+    method: z.enum(['password', 'password_otp']),
     identifierKind: z.enum(['phone', 'email']),
     reason: z.enum([
       'invalid_credentials',
