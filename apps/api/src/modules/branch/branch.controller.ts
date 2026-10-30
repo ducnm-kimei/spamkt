@@ -247,6 +247,7 @@ export class BranchController {
     summary: 'Archive an active branch (idempotent; assignments and history are kept).',
   })
   @ApiOkResponse({ type: BranchDto })
+  @ApiProblemResponse(400, `Malformed branch id (${API_ERROR_CODES.BAD_REQUEST}).`)
   @ApiProblemResponse(403, 'Missing tenant.settings (PERMISSION_DENIED).')
   @ApiProblemResponse(
     404,

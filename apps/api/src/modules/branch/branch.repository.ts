@@ -78,6 +78,12 @@ export async function findBranch(tx: Tx, access: ScopeAccess, id: string, forUpd
   return row;
 }
 
+/** Tenant-wide read by id (RLS only): for the response of a mutation the request itself made. */
+export async function findBranchById(tx: Tx, id: string) {
+  const [row] = await tx.select(PROJECTION).from(branches).where(eq(branches.id, id)).limit(1);
+  return row;
+}
+
 export async function updateBranch(
   tx: Tx,
   id: string,

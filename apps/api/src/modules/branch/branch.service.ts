@@ -1,7 +1,8 @@
-// Branch list, detail and profile edit (S1-12c). Reads: any signed-in staff, membership coverage.
-// Edit: tenant.settings (scope all). One transaction: RBAC revision lock FIRST when the name may
-// change (migration 0022 trigger covers branches.name), then the scoped row lock, the update and
-// the audit. Nothing here touches subscriptions, so lock order rule 1 is not involved.
+// Branch list, detail, create, archive and profile edit (S1-12c/d). Reads: any signed-in staff,
+// membership coverage. Writes: tenant.settings. create/archive take the subscription row lock FIRST,
+// then the RBAC revision lock (PermissionChanges, lock order rule 1); their response is read back by
+// id inside that transaction, not through the caller's membership coverage. update() takes only the
+// revision lock (when the name may change, migration 0022) and must never read subscriptions.
 import { Inject, Injectable } from '@nestjs/common';
 import { v7 as uuidv7 } from 'uuid';
 import {
@@ -26,6 +27,7 @@ import {
   archiveBranchRow,
   countActiveBranches,
   findBranch,
+  findBranchById,
   insertBranch,
   listBranches,
   membershipScope,
@@ -54,8 +56,8 @@ export class BranchService {
   /**
    * Creates an active branch. Lock order (erd.md): PermissionChanges takes the subscription row
    * FOR UPDATE, then lockRbacRevision, before this mutation reads or writes anything. The quota is
-   * checked against max(maintained counter, live active count), so a counter left at 0 by
-   * provisioning cannot admit an extra branch.
+   * checked against the LIVE active count (under that lock), never the stored counter; the counter
+   * is then synced to the live count. The result is read back by id in the same transaction.
    */
   async create(
     actor: { tenantId: string; userId: string },
@@ -64,7 +66,7 @@ export class BranchService {
   ): Promise<Branch> {
     const id = uuidv7();
     try {
-      await this.changes.apply(actor.tenantId, {
+      return await this.changes.apply(actor.tenantId, {
         kind: 'branch_status',
         targets: {},
         lockQuota: true,
@@ -73,7 +75,7 @@ export class BranchService {
             throw new AppException(409, BRANCH_ERROR_CODES.BRANCH_SUBSCRIPTION_MISSING);
           }
           const live = await countActiveBranches(tx);
-          if (Math.max(quota.usedBranches, live) >= quota.branchQuota) {
+          if (live >= quota.branchQuota) {
             throw new AppException(
               409,
               BRANCH_ERROR_CODES.BRANCH_QUOTA_EXCEEDED,
@@ -89,7 +91,7 @@ export class BranchService {
           });
           await syncUsedBranches(tx);
           return {
-            result: undefined,
+            result: branchSchema.parse(await findBranchById(tx, id)),
             targets: { branchIds: [id] },
             audit: [
               {
@@ -106,7 +108,6 @@ export class BranchService {
       if (isNameTaken(error)) throw new AppException(409, BRANCH_ERROR_CODES.BRANCH_NAME_TAKEN);
       throw error;
     }
-    return this.get(actor, id);
   }
 
   /**
@@ -120,7 +121,7 @@ export class BranchService {
     context?: AuditContext,
   ): Promise<Branch> {
     try {
-      await this.changes.apply(actor.tenantId, {
+      return await this.changes.apply(actor.tenantId, {
         kind: 'branch_status',
         targets: { branchIds: [id] },
         lockQuota: true,
@@ -134,7 +135,7 @@ export class BranchService {
           await archiveBranchRow(tx, id);
           await syncUsedBranches(tx);
           return {
-            result: undefined,
+            result: branchSchema.parse(await findBranchById(tx, id)),
             audit: [
               {
                 action: 'branch.archived',
@@ -149,8 +150,9 @@ export class BranchService {
     } catch (error) {
       if (!(error instanceof AlreadyArchived)) throw error;
     }
+    // Repeat: the branch was found in the caller's write scope above, so read it back tenant-wide.
     return withTenant(actor.tenantId, async (tx) => {
-      const row = await findBranch(tx, access, id);
+      const row = await findBranchById(tx, id);
       if (row === undefined) throw scopedNotFound();
       return branchSchema.parse(row);
     });

@@ -1907,6 +1907,16 @@
             },
             "description": ""
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Malformed branch id (BAD_REQUEST)."
+          },
           "401": {
             "content": {
               "application/problem+json": {

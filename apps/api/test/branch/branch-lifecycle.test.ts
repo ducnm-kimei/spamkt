@@ -197,6 +197,27 @@ describe('create', () => {
     expect((await audits(fx.tid, 'branch.created')).length).toBe(0);
   });
 
+  it('a stale-high counter does not block creation: live count is the authority and the counter heals', async () => {
+    const fx = await tenantWith(1, 3);
+    await withTenant(fx.tid, (tx) => tx.execute(sql`UPDATE subscriptions SET used_branches = 5`));
+    expect((await create(fx, 'Extra')).status).toBe(201);
+    expect(await counts(fx.tid)).toEqual({ used: 2, live: 2 });
+  });
+
+  it('create and repeated archive by tenant.settings@all with membership on one other branch: 201/200, never 404', async () => {
+    const fx = await tenantWith(2, 5);
+    const svc = new BranchService(new AuditWriter(), changesWith(new AuditWriter()));
+    const actor = { tenantId: fx.tid, userId: fx.manager.userId }; // assigned to ids[0] only
+    const access = {
+      userId: fx.manager.userId,
+      scope: verifiedScope({ all: true, branchIds: [], assigned: false, own: false }),
+    };
+    const made = await svc.create(actor, { name: 'Moi' });
+    expect(made).toMatchObject({ name: 'Moi', status: 'active' });
+    expect((await svc.archive(actor, access, made.id)).status).toBe('archived');
+    expect((await svc.archive(actor, access, made.id)).status).toBe('archived'); // idempotent
+  });
+
   it('fails closed without a subscription', async () => {
     const fx = await tenantWith(1, null);
     expect(codeOf(await create(fx, 'Extra'))).toBe('409 BRANCH_SUBSCRIPTION_MISSING');
