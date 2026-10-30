@@ -446,6 +446,17 @@ export interface components {
       status: 'accepted';
     };
     EmptyBodyDto: Record<string, never>;
+    LoginOtpRequiredResponseDto: {
+      /**
+       * Format: uuid
+       * @description Short-lived bearer capability; never log it.
+       */
+      challengeId: string;
+      /** Format: date-time */
+      expiresAt: string;
+      /** @enum {string} */
+      status: 'otp_required';
+    };
     LoginRequestDto: {
       /** @description Phone number (VN by default) or email. */
       identifier: string;
@@ -692,13 +703,15 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Logged in; the refresh token is set in the HttpOnly spa_refresh cookie. */
+      /** @description Logged in (the refresh token is set in the HttpOnly spa_refresh cookie), or, only when the tenant requires a login code, status otp_required with no session or cookie. */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json': components['schemas']['AccessTokenResponseDto'];
+          'application/json':
+            | components['schemas']['AccessTokenResponseDto']
+            | components['schemas']['LoginOtpRequiredResponseDto'];
         };
       };
       /** @description Not a login body (BAD_REQUEST). */
@@ -757,7 +770,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Login unavailable (SERVICE_UNAVAILABLE). Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      /** @description Login unavailable (SERVICE_UNAVAILABLE), or the tenant requires a login code and no channel can deliver it (OTP_CHANNEL_UNAVAILABLE). Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
       503: {
         headers: {
           /** @description Seconds to wait before retrying the login. */

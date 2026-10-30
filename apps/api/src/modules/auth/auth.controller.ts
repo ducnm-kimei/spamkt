@@ -20,18 +20,22 @@ import {
 } from '@nestjs/common';
 import {
   ApiBody,
+  ApiExtraModels,
   ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
   ApiProperty,
   ApiTags,
+  getSchemaPath,
 } from '@nestjs/swagger';
 import type { AppLogger } from '@spamkt/logger';
 import {
   type AccessTokenResponse,
   API_ERROR_CODES,
   AUTH_ERROR_CODES,
+  type LoginOtpRequiredResponse,
   loginRequestSchema,
+  OTP_ERROR_CODES,
 } from '@spamkt/shared';
 import type { CookieOptions, Request, Response } from 'express';
 import type { ApiAuthConfig } from '../../platform/config/auth.js';
@@ -50,6 +54,7 @@ import {
   LoginBusyError,
   LoginService,
 } from './login.service.js';
+import { OtpChannelUnavailableError } from './otp-channel.js';
 import { SessionService } from './session.service.js';
 
 /** Retry-After (s): logins queued for argon2 / client gone, and the limiter's Redis down. */
@@ -82,8 +87,19 @@ class AccessTokenResponseDto implements AccessTokenResponse {
   expiresIn!: number;
 }
 
+class LoginOtpRequiredResponseDto implements LoginOtpRequiredResponse {
+  @ApiProperty({ enum: ['otp_required'] })
+  status!: 'otp_required';
+
+  @ApiProperty({ format: 'uuid', description: 'Short-lived bearer capability; never log it.' })
+  challengeId!: string;
+
+  @ApiProperty({ format: 'date-time' })
+  expiresAt!: string;
+}
+
 /** Swagger classes of this controller, checked against the zod contracts by the tests. */
-export const AUTH_MODELS = { LoginRequestDto, AccessTokenResponseDto };
+export const AUTH_MODELS = { LoginRequestDto, AccessTokenResponseDto, LoginOtpRequiredResponseDto };
 
 export const cookieOf = ({ refreshCookie: c }: ApiAuthConfig): CookieOptions => ({
   path: c.path,
@@ -140,6 +156,7 @@ export class LogoutProblemFilter extends ProblemFilter {
   }
 }
 
+@ApiExtraModels(LoginOtpRequiredResponseDto)
 @ApiTags('auth')
 @Controller('auth')
 export class AuthController {
@@ -163,8 +180,15 @@ export class AuthController {
   })
   @ApiBody({ type: LoginRequestDto })
   @ApiOkResponse({
-    type: AccessTokenResponseDto,
-    description: 'Logged in; the refresh token is set in the HttpOnly spa_refresh cookie.',
+    description:
+      'Logged in (the refresh token is set in the HttpOnly spa_refresh cookie), or, only when ' +
+      'the tenant requires a login code, status otp_required with no session or cookie.',
+    schema: {
+      oneOf: [
+        { $ref: getSchemaPath(AccessTokenResponseDto) },
+        { $ref: getSchemaPath(LoginOtpRequiredResponseDto) },
+      ],
+    },
   })
   @ApiProblemResponse(400, 'Not a login body (BAD_REQUEST).')
   @ApiProblemResponse(
@@ -176,14 +200,17 @@ export class AuthController {
     `Too many failed logins from this address (${AUTH_ERROR_CODES.AUTH_TOO_MANY_ATTEMPTS}).`,
     { headers: RETRY_AFTER_HEADER('Seconds until a login is admitted again.') },
   )
-  @ApiProblemResponse(503, `Login unavailable (${API_ERROR_CODES.SERVICE_UNAVAILABLE}).`, {
-    headers: RETRY_AFTER_HEADER('Seconds to wait before retrying the login.'),
-  })
+  @ApiProblemResponse(
+    503,
+    `Login unavailable (${API_ERROR_CODES.SERVICE_UNAVAILABLE}), or the tenant requires a login ` +
+      `code and no channel can deliver it (${OTP_ERROR_CODES.OTP_CHANNEL_UNAVAILABLE}).`,
+    { headers: RETRY_AFTER_HEADER('Seconds to wait before retrying the login.') },
+  )
   async login(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
     @Body() body: unknown,
-  ): Promise<AccessTokenResponse> {
+  ): Promise<AccessTokenResponse | LoginOtpRequiredResponse> {
     const parsed = loginRequestSchema.safeParse(body);
     if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     const aborted = new AbortController();
@@ -200,6 +227,12 @@ export class AuthController {
         throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, true);
       }
       if (error instanceof LoginLimiterError) throw unavailable(LOGIN_LIMITER_RETRY_AFTER_S, false);
+      if (error instanceof OtpChannelUnavailableError) {
+        throw new AppException(503, OTP_ERROR_CODES.OTP_CHANNEL_UNAVAILABLE, undefined, {
+          retryAfter: LOGIN_LIMITER_RETRY_AFTER_S,
+          quiet: true,
+        });
+      }
       throw error;
     } finally {
       res.off('close', onClose);
@@ -210,6 +243,13 @@ export class AuthController {
     }
     if (outcome.kind === 'invalid') {
       throw new AppException(401, AUTH_ERROR_CODES.AUTH_INVALID_CREDENTIALS);
+    }
+    if (outcome.kind === 'otp_required') {
+      return {
+        status: 'otp_required',
+        challengeId: outcome.challengeId,
+        expiresAt: outcome.expiresAt.toISOString(),
+      };
     }
     return this.#issue(res, outcome);
   }

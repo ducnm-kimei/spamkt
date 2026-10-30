@@ -16,12 +16,16 @@ import {
   LoginAbortedError,
   LoginBusyError,
   LoginService,
+  otpRequiredBy,
   Semaphore,
 } from '../../src/modules/auth/login.service.js';
+import { OtpChannelUnavailableError } from '../../src/modules/auth/otp-channel.js';
+import { OtpService } from '../../src/modules/auth/otp.service.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { verifyAccessToken } from '../../src/modules/auth/token.service.js';
 import { loadApiConfig, redisOptions } from '../../src/platform/config/config.module.js';
 import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
+import { FakeOtpChannel } from '../support/fake-otp-channel.js';
 import { spyClientQueries } from '../support/db.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
@@ -381,5 +385,214 @@ describe('LoginService: equal work and bounded resources (review round 1)', () =
     const size = Number(/^ENV UV_THREADPOOL_SIZE=(\d+)$/m.exec(dockerfile)?.[1]);
     expect(size).toBeGreaterThan(ARGON2_CONCURRENCY);
     expect(ARGON2_QUEUE_MAX).toBe(64);
+  });
+});
+
+describe('LoginService.login with the tenant login OTP (S1-11d)', () => {
+  const resendLimit = { maxFailures: 3, windowSeconds: 900 };
+  const withOtp = (channel: FakeOtpChannel, ipLimit = auth.ipLimit) => {
+    const otp = new OtpService({
+      limiter: new LoginLimiter(redis, { ...auth, ipLimit }, 'otp'),
+      resendLimiter: new LoginLimiter(
+        redis,
+        { ...auth, ipLimit: { maxFailures: 3, windowSeconds: 900 } },
+        'otp_resend',
+      ),
+      channel,
+      audit: new AuditWriter(),
+      auth,
+    });
+    return new LoginService({
+      passwords,
+      limiter: new LoginLimiter(redis, { ...auth, ipLimit }),
+      audit: new AuditWriter(),
+      auth,
+      otp,
+      otpUserLimiter: new LoginLimiter(redis, { ...auth, ipLimit: resendLimit }, 'otp_resend'),
+    });
+  };
+  const setSettings = (tenantId: string, settings: unknown) =>
+    withTenant(tenantId, (tx) =>
+      tx.execute(sql`UPDATE tenants SET settings = ${JSON.stringify(settings)}::jsonb`),
+    );
+  const setMode = (tenantId: string, mode: unknown) =>
+    withTenant(tenantId, (tx) =>
+      tx
+        .update(tenants)
+        .set({
+          settings: sql`jsonb_build_object('keep', 1, 'loginOtp', ${JSON.stringify(mode)}::jsonb)`,
+        })
+        .where(eq(tenants.id, tenantId)),
+    );
+  const counts = (tenantId: string) =>
+    withTenant(tenantId, async (tx) => {
+      const { rows } = await tx.execute<{ s: number; r: number; c: number }>(sql`SELECT
+        (SELECT count(*) FROM user_sessions)::int AS s,
+        (SELECT count(*) FROM refresh_tokens)::int AS r,
+        (SELECT count(*) FROM otp_challenges)::int AS c`);
+      return rows[0]!;
+    });
+  const lanLogin = { identifier: 'lan@spa.vn', password: PASSWORD };
+
+  it.each([undefined, 'off'])(
+    'behaves as before when loginOtp is %s: no channel call',
+    async (mode) => {
+      const { tenantId, ctx } = await spa();
+      if (mode) await setMode(tenantId, mode);
+      const channel = new FakeOtpChannel();
+      const out = await withOtp(channel).login(ctx, lanLogin);
+      expect(out.kind).toBe('success');
+      expect(channel.deliveries).toHaveLength(0);
+      expect(await counts(tenantId)).toMatchObject({ s: 1, c: 0 });
+    },
+  );
+
+  it('on: right password gives otp_required, no session, audit or lockout reset; code only in the fake', async () => {
+    const { tenantId, ids, ctx } = await spa();
+    await setMode(tenantId, 'on');
+    await withTenant(tenantId, (tx) =>
+      tx.update(userCredentials).set({ failedCount: 2 }).where(eq(userCredentials.userId, ids.lan)),
+    );
+    const channel = new FakeOtpChannel();
+    const out = await withOtp(channel).login(ctx, lanLogin);
+    expect(out.kind).toBe('otp_required');
+    if (out.kind !== 'otp_required') return;
+    expect(await counts(tenantId)).toEqual({ s: 0, r: 0, c: 1 });
+    expect(channel.deliveries).toHaveLength(1);
+    expect(channel.last).toMatchObject({ challengeId: out.challengeId, userId: ids.lan });
+    expect(await audits(tenantId)).toEqual([]);
+    expect((await credentialOf(tenantId, ids.lan)).failedCount).toBe(2);
+    expect(JSON.stringify(out)).not.toContain(channel.last!.code);
+    expect(
+      JSON.stringify(
+        await withTenant(tenantId, (tx) => tx.execute(sql`SELECT * FROM otp_challenges`)),
+      ),
+    ).not.toContain(channel.last!.code);
+  });
+
+  it('on: wrong password keeps the lockout and limiter behaviour and sends nothing', async () => {
+    const { tenantId, ids, ctx } = await spa();
+    await setMode(tenantId, 'on');
+    const channel = new FakeOtpChannel();
+    const out = await withOtp(channel).login(ctx, { identifier: 'lan@spa.vn', password: 'wrong' });
+    expect(out).toEqual({ kind: 'invalid' });
+    expect((await credentialOf(tenantId, ids.lan)).failedCount).toBe(1);
+    expect(channel.deliveries).toHaveLength(0);
+    expect(await counts(tenantId)).toEqual({ s: 0, r: 0, c: 0 });
+    expect((await audits(tenantId)).map((r) => r.action)).toEqual(['auth.login_failed']);
+  });
+
+  it.each([
+    [
+      'channel failure',
+      () => withOtp(Object.assign(new FakeOtpChannel(), { failWith: new Error('down') })),
+    ],
+    ['no OTP service', () => service()],
+  ])('on, %s: OtpChannelUnavailableError, no rows, no fallback', async (_name, build) => {
+    const { tenantId, ctx } = await spa();
+    await setMode(tenantId, 'on');
+    await expect(build().login(ctx, lanLogin)).rejects.toBeInstanceOf(OtpChannelUnavailableError);
+    expect(await counts(tenantId)).toEqual({ s: 0, r: 0, c: 0 });
+    expect(await audits(tenantId)).toEqual([]);
+  });
+
+  it('the IP reservation is forgiven after a delivered code, kept when the channel is down', async () => {
+    const { tenantId, ctx } = await spa();
+    await setMode(tenantId, 'on');
+    const key = new LoginLimiter(redis, auth).keyOf(tenantId, ctx.ip);
+    expect((await withOtp(new FakeOtpChannel()).login(ctx, lanLogin)).kind).toBe('otp_required');
+    expect(await redis.zcard(key)).toBe(0);
+    const down = Object.assign(new FakeOtpChannel(), { failWith: new Error('down') });
+    await expect(withOtp(down).login(ctx, lanLogin)).rejects.toBeInstanceOf(
+      OtpChannelUnavailableError,
+    );
+    expect(await redis.zcard(key)).toBe(1);
+  });
+
+  it('the per-user send limiter answers rate_limited once exhausted; a failed send refunds it', async () => {
+    const { tenantId, ctx } = await spa();
+    await setMode(tenantId, 'on');
+    const channel = new FakeOtpChannel();
+    const login = withOtp(channel);
+    for (let i = 0; i < resendLimit.maxFailures; i++) {
+      expect((await login.login(ctx, lanLogin)).kind).toBe('otp_required');
+    }
+    const limited = await login.login(ctx, lanLogin);
+    expect(limited.kind).toBe('rate_limited');
+    expect(channel.deliveries).toHaveLength(resendLimit.maxFailures);
+    const other = await spa();
+    await setMode(other.tenantId, 'on');
+    const down = Object.assign(new FakeOtpChannel(), { failWith: new Error('down') });
+    // Refunded each time: never rate_limited, always the channel error.
+    for (let i = 0; i < resendLimit.maxFailures + 1; i++) {
+      await expect(withOtp(down).login(other.ctx, lanLogin)).rejects.toBeInstanceOf(
+        OtpChannelUnavailableError,
+      );
+    }
+  });
+
+  it.each([
+    ['empty object', {}, false],
+    ['loginOtp null', { loginOtp: null }, false],
+    ['loginOtp off', { loginOtp: 'off' }, false],
+    ['loginOtp on', { loginOtp: 'on' }, true],
+    ['loginOtp invalid string', { loginOtp: 'maybe' }, true],
+    ['loginOtp number', { loginOtp: 0 }, true],
+    ['loginOtp false', { loginOtp: false }, true],
+  ])('tenant settings %s: OTP required is %s', async (_name, settings, required) => {
+    const { tenantId, ctx } = await spa();
+    await setSettings(tenantId, settings);
+    const channel = new FakeOtpChannel();
+    const out = await withOtp(channel).login(ctx, lanLogin);
+    expect(out.kind).toBe(required ? 'otp_required' : 'success');
+    expect(channel.deliveries).toHaveLength(required ? 1 : 0);
+  });
+
+  // The column's check forces an object, so the other shapes are only reachable here.
+  it.each([
+    [undefined, false],
+    [null, false],
+    ['off', true],
+    ['', true],
+    [[], true],
+    [['off'], true],
+    [0, true],
+    [{ loginOtp: 'off', x: 1 }, false],
+    [{ loginOtp: 'on' }, true],
+  ])('otpRequiredBy(%j) is %s', (settings, required) => {
+    expect(otpRequiredBy(settings)).toBe(required);
+  });
+
+  it('an invalid explicit setting is treated as on (never a bypass)', async () => {
+    const { tenantId, ctx } = await spa();
+    await setMode(tenantId, 'maybe');
+    const channel = new FakeOtpChannel();
+    expect((await withOtp(channel).login(ctx, lanLogin)).kind).toBe('otp_required');
+  });
+
+  it('verify completes the login; the setting is per tenant (A on, B off)', async () => {
+    const a = await spa();
+    const b = await spa();
+    await setMode(a.tenantId, 'on');
+    const channel = new FakeOtpChannel();
+    const login = withOtp(channel);
+    const outA = await login.login(a.ctx, lanLogin);
+    expect(outA.kind).toBe('otp_required');
+    expect((await login.login(b.ctx, lanLogin)).kind).toBe('success');
+    expect(channel.deliveries).toHaveLength(1);
+    expect(await counts(b.tenantId)).toEqual({ s: 1, r: 1, c: 0 });
+    if (outA.kind !== 'otp_required') return;
+    const verified = await new OtpService({
+      limiter: new LoginLimiter(redis, auth, 'otp'),
+      resendLimiter: new LoginLimiter(redis, auth, 'otp_resend'),
+      channel,
+      audit: new AuditWriter(),
+      auth,
+    }).verify(a.ctx, { challengeId: outA.challengeId, code: channel.last!.code });
+    expect(verified.kind).toBe('success');
+    expect(await counts(a.tenantId)).toMatchObject({ s: 1, r: 1 });
+    expect((await audits(a.tenantId)).map((r) => [r.action, r.after.method])).toEqual([
+      ['auth.login_succeeded', 'password_otp'],
+    ]);
   });
 });

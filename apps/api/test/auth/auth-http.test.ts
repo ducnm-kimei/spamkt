@@ -6,13 +6,14 @@
 import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '@spamkt/logger';
 import { accessTokenResponseSchema, problemSchema } from '@spamkt/shared';
 import { createApp } from '../../src/app.module.js';
 import { userCredentials, users, userSessions } from '../../src/db/schema/index.js';
+import { LoginService } from '../../src/modules/auth/login.service.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { SESSION_CHECK_RETRY_AFTER_S } from '../../src/modules/auth/auth.guard.js';
 import { signAccessToken } from '../../src/modules/auth/token.service.js';
@@ -283,6 +284,48 @@ describe('POST /auth/logout', () => {
       withCookie(refreshCookie(first).value),
     );
     expectProblem(refresh, 401, 'AUTH_REFRESH_INVALID');
+  });
+});
+
+describe('POST /auth/login with the tenant login OTP (S1-11d)', () => {
+  it('maps otp_required to 200 with no cookie or token', async () => {
+    await start();
+    const { host } = await spa();
+    const expiresAt = new Date('2030-01-01T00:00:00Z');
+    const challengeId = uuidv7();
+    vi.spyOn(LoginService.prototype, 'login').mockResolvedValueOnce({
+      kind: 'otp_required',
+      challengeId,
+      expiresAt,
+    });
+    const reply = await login(host, 'lan@spa.vn');
+    expect(reply.status).toBe(200);
+    expect(json(reply)).toEqual({
+      status: 'otp_required',
+      challengeId,
+      expiresAt: expiresAt.toISOString(),
+    });
+    expect(JSON.stringify(reply.headers)).not.toMatch(/set-cookie/i);
+  });
+
+  it('runtime default (no channel): 503 OTP_CHANNEL_UNAVAILABLE, no session, never password-only', async () => {
+    await start();
+    const { host, tenantId, email } = await spa();
+    await withTenant(tenantId, (tx) =>
+      tx.execute(sql`UPDATE tenants SET settings = '{"loginOtp":"on"}'`),
+    );
+    const reply = await login(host, email);
+    expect(reply.status).toBe(503);
+    expect(json(reply).code).toBe('OTP_CHANNEL_UNAVAILABLE');
+    expect(reply.headers['retry-after']).toBeDefined();
+    expect(JSON.stringify(reply.headers)).not.toMatch(/set-cookie/i);
+    const n = await withTenant(tenantId, async (tx) => {
+      const { rows } = await tx.execute<{ n: number }>(
+        sql`SELECT count(*)::int AS n FROM user_sessions`,
+      );
+      return rows[0]!.n;
+    });
+    expect(n).toBe(0);
   });
 });
 

@@ -150,6 +150,25 @@
         "properties": {},
         "type": "object"
       },
+      "LoginOtpRequiredResponseDto": {
+        "properties": {
+          "challengeId": {
+            "description": "Short-lived bearer capability; never log it.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "enum": ["otp_required"],
+            "type": "string"
+          }
+        },
+        "required": ["status", "challengeId", "expiresAt"],
+        "type": "object"
+      },
       "LoginRequestDto": {
         "properties": {
           "identifier": {
@@ -640,11 +659,18 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccessTokenResponseDto"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AccessTokenResponseDto"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LoginOtpRequiredResponseDto"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Logged in; the refresh token is set in the HttpOnly spa_refresh cookie."
+            "description": "Logged in (the refresh token is set in the HttpOnly spa_refresh cookie), or, only when the tenant requires a login code, status otp_required with no session or cookie."
           },
           "400": {
             "content": {
@@ -723,7 +749,7 @@
                 }
               }
             },
-            "description": "Login unavailable (SERVICE_UNAVAILABLE). Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "description": "Login unavailable (SERVICE_UNAVAILABLE), or the tenant requires a login code and no channel can deliver it (OTP_CHANNEL_UNAVAILABLE). Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before retrying the login.",
