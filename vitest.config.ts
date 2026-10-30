@@ -11,7 +11,10 @@ import { configDefaults, defineConfig, type TestProjectInlineConfiguration } fro
 const SOURCE_CONDITION = '@spamkt/source';
 // Vite replaces, not extends, its default conditions; these mirror Vite's defaults.
 const clientConditions = [SOURCE_CONDITION, 'module', 'browser', 'development|production'];
-const serverConditions = [SOURCE_CONDITION, 'module', 'node', 'development|production'];
+// No `module` here (unlike Vite's default): Vitest also passes these to Node as --conditions for
+// externalized packages, and `module` makes Node pick extensionless ESM builds (dist-es of the AWS
+// SDK, S1-12e) it cannot load; `node` gives their CommonJS build, `import` the proper ESM one.
+const serverConditions = [SOURCE_CONDITION, 'node', 'development|production'];
 
 const OWN_CONFIGS = ['vitest.config.ts', 'vitest.config.mts', 'vitest.config.mjs'];
 

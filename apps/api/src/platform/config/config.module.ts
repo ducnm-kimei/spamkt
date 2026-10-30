@@ -59,6 +59,8 @@
 // AUTH_* (S1-07): parsed by auth.ts for APP_ROLE=api only (absent from the worker's config, never
 // required there); AUTH_JWT_SECRET_FILE is required in production, AUTH_JWT_SECRET (inline) refused
 // everywhere and scrubbed like CRYPTO_MASTER_KEY.
+// STORAGE_* (S1-12e): optional S3-compatible store for branding, parsed by storage.ts for APP_ROLE=api
+// only; all required once any is set; STORAGE_SECRET_ACCESS_KEY (inline) is dev/test only, scrubbed.
 // PLATFORM_JWT_SECRET_FILE, PLATFORM_TOTP_KEY_* (S1-15f, Super Admin): parsed by platform-auth.ts
 // for APP_ROLE=api only, each key distinct from every tenant key; the inline PLATFORM_JWT_SECRET and
 // PLATFORM_TOTP_KEY are refused everywhere and scrubbed like CRYPTO_MASTER_KEY.
@@ -76,6 +78,7 @@ import {
   PLATFORM_INLINE_SECRETS,
 } from './platform-auth.js';
 import { type ApiPushConfig, parsePushConfig, PUSH_PRIVATE_KEY_INLINE } from './push.js';
+import { type ApiStorageConfig, parseStorageConfig, STORAGE_SECRET_INLINE } from './storage.js';
 import { z } from 'zod';
 import {
   APP_DATABASE_DEFAULTS,
@@ -92,6 +95,7 @@ export type { ApiAuthConfig } from './auth.js';
 export type { ApiPlatformAuthConfig } from './platform-auth.js';
 export type { ApiCryptoConfig } from './crypto.js';
 export type { ApiPushConfig } from './push.js';
+export type { ApiStorageConfig } from './storage.js';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 export const NODE_ENVS = ['development', 'test', 'production'] as const;
@@ -164,6 +168,8 @@ export interface ApiConfig {
   readonly auth?: ApiAuthConfig;
   /** Super Admin authentication settings (PLATFORM_*, platform-auth.ts); APP_ROLE=api only. */
   readonly platformAuth?: ApiPlatformAuthConfig;
+  /** Branding object storage (STORAGE_*, storage.ts); optional, api only; absent = branding off. */
+  readonly storage?: ApiStorageConfig;
 }
 
 /** Express' named ranges ('trust proxy' accepts them by name). */
@@ -290,6 +296,7 @@ export class ConfigError extends Error {
 const SCRUBBED_VARIABLES = [
   'CRYPTO_MASTER_KEY',
   PUSH_PRIVATE_KEY_INLINE,
+  STORAGE_SECRET_INLINE,
   AUTH_JWT_SECRET_INLINE,
   ...PLATFORM_INLINE_SECRETS,
 ] as const;
@@ -409,9 +416,15 @@ function parseApiConfig(env: Env): ApiConfig {
     missing.push(...platformAuthConfig.missing);
     invalid.push(...platformAuthConfig.invalid);
   }
+  const storageConfig = parseStorageConfig(effective, nodeEnv, role !== 'worker');
+  if (!storageConfig.ok) {
+    missing.push(...storageConfig.missing);
+    invalid.push(...storageConfig.invalid);
+  }
   if (
     knownNodeEnv === undefined ||
     database === undefined ||
+    !storageConfig.ok ||
     !keyConfig.ok ||
     !pushConfig.ok ||
     !authConfig.ok ||
@@ -429,12 +442,14 @@ function parseApiConfig(env: Env): ApiConfig {
       ...(pushConfig.ok ? {} : pushConfig.reasons),
       ...(authConfig.ok ? {} : authConfig.reasons),
       ...(platformAuthConfig.ok ? {} : platformAuthConfig.reasons),
+      ...(storageConfig.ok ? {} : storageConfig.reasons),
       ...redis.reasons,
     });
   }
   const push = pushConfig.value;
   const auth = authConfig.value;
   const platformAuth = platformAuthConfig.value;
+  const storage = storageConfig.value;
   return Object.freeze({
     nodeEnv,
     role,
@@ -447,6 +462,7 @@ function parseApiConfig(env: Env): ApiConfig {
     ...(push === undefined ? {} : { push }),
     ...(auth === undefined ? {} : { auth }),
     ...(platformAuth === undefined ? {} : { platformAuth }),
+    ...(storage === undefined ? {} : { storage }),
     ...(trustProxy.data === undefined ? {} : { trustProxy: Object.freeze(trustProxy.data) }),
   });
 }
