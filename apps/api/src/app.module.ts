@@ -13,6 +13,7 @@ import { AuthGuard } from './modules/auth/auth.guard.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { TenantProfileModule } from './modules/tenant/tenant.module.js';
 import { BranchModule } from './modules/branch/branch.module.js';
+import { UserModule } from './modules/user/user.module.js';
 import { PlatformAuthModule } from './modules/platform/auth/platform-auth.module.js';
 import { createPlatformGuard } from './modules/platform/auth/platform.guard.js';
 import { PermissionGuard } from './modules/rbac/permission.guard.js';
@@ -90,6 +91,7 @@ export async function createApp(
     RbacModule,
     TenantProfileModule,
     BranchModule,
+    UserModule,
     // Without the platform settings neither the guard nor these routes exist: 404 (fail closed).
     ...(platform === undefined ? [] : [PlatformAuthModule]),
     DevPushModule.register(config),
