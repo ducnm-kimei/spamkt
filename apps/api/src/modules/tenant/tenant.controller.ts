@@ -1,10 +1,26 @@
 // GET /api/tenant (any signed-in staff member) and GET /api/tenant/subscription (subscription.manage,
 // owner-only by default; US-ADM-05). Read-only, no-store; the tenant is the principal's own.
-import { Body, Controller, Get, Header, Inject, Patch, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Header,
+  HttpCode,
+  Inject,
+  Patch,
+  Post,
+  Req,
+} from '@nestjs/common';
 import { ApiBody, ApiOkResponse, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
 import {
   API_ERROR_CODES,
   AUTH_ERROR_CODES,
+  BRANDING_ERROR_CODES,
+  logoAssociateRequestSchema,
+  LOGO_CONTENT_TYPES,
+  type LogoUploadResponse,
+  logoUploadRequestSchema,
   BRAND_COLORS,
   LOGIN_OTP_MODES,
   OTP_ERROR_CODES,
@@ -18,6 +34,7 @@ import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { Authenticated, RequirePermission } from '../../platform/security/route-access.js';
 import { principalOf } from '../auth/auth.guard.js';
 import { auditContextOf, guarded } from '../auth/me-sessions.controller.js';
+import { BrandingService } from './branding.service.js';
 import { TenantService } from './tenant.service.js';
 
 class TenantSettingsDto {
@@ -26,6 +43,37 @@ class TenantSettingsDto {
 
   @ApiProperty({ enum: BRAND_COLORS, nullable: true })
   brandColor!: (typeof BRAND_COLORS)[number] | null;
+}
+
+class LogoUploadRequestDto {
+  @ApiProperty({ enum: LOGO_CONTENT_TYPES })
+  contentType!: (typeof LOGO_CONTENT_TYPES)[number];
+}
+
+class LogoUploadDto implements LogoUploadResponse {
+  @ApiProperty({ description: 'POST target (browser-reachable).' })
+  url!: string;
+
+  @ApiProperty({
+    type: 'object',
+    additionalProperties: { type: 'string' },
+    description: 'Form fields to send unchanged, before the `file` field (which comes last).',
+  })
+  fields!: Record<string, string>;
+
+  @ApiProperty({ description: 'Server-chosen key; send it to POST /api/tenant/logo afterwards.' })
+  key!: string;
+
+  @ApiProperty({
+    format: 'date-time',
+    description: 'The slot expires after 5 minutes; 1 byte to 1 MiB.',
+  })
+  expiresAt!: string;
+}
+
+class LogoAssociateDto {
+  @ApiProperty({ minLength: 1, maxLength: 200 })
+  key!: string;
 }
 
 class TenantSettingsUpdateDto {
@@ -63,6 +111,14 @@ class TenantProfileDto implements TenantProfileResponse {
 
   @ApiProperty({ type: TenantSettingsDto, description: 'Known settings only.' })
   settings!: TenantSettingsDto;
+
+  @ApiProperty({
+    type: String,
+    format: 'uri',
+    nullable: true,
+    description: 'Signed private URL of the logo, valid for 5 minutes; null when none.',
+  })
+  logoUrl!: string | null;
 }
 
 class SubscriptionPlanDto {
@@ -110,6 +166,9 @@ export const TENANT_MODELS = {
   TenantProfileDto,
   TenantSettingsDto,
   TenantSettingsUpdateDto,
+  LogoUploadRequestDto,
+  LogoUploadDto,
+  LogoAssociateDto,
   TenantSubscriptionDto,
   SubscriptionPlanDto,
 };
@@ -123,7 +182,10 @@ function tenantOf(req: Request): string {
 @ApiTags('tenant')
 @Controller('tenant')
 export class TenantController {
-  constructor(@Inject(TenantService) private readonly tenant: TenantService) {}
+  constructor(
+    @Inject(TenantService) private readonly tenant: TenantService,
+    @Inject(BrandingService) private readonly branding: BrandingService,
+  ) {}
 
   @Get()
   @Authenticated()
@@ -158,6 +220,65 @@ export class TenantController {
       throw new AppException(401, AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
     }
     return guarded(this.tenant.update(principal, parsed.data, auditContextOf(req)));
+  }
+
+  @Post('logo-upload')
+  @HttpCode(200)
+  @RequirePermission('tenant.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'createTenantLogoUpload',
+    summary: 'A 5-minute presigned POST (png/jpeg/webp, up to 1 MiB) for one new logo key.',
+  })
+  @ApiBody({ type: LogoUploadRequestDto })
+  @ApiOkResponse({ type: LogoUploadDto })
+  @ApiProblemResponse(400, 'Invalid body (BAD_REQUEST).')
+  @ApiProblemResponse(403, 'Missing tenant.settings (PERMISSION_DENIED).')
+  @ApiProblemResponse(503, 'Object storage not configured or unreachable (STORAGE_UNAVAILABLE).')
+  logoUpload(@Req() req: Request, @Body() body: unknown): Promise<LogoUploadResponse> {
+    const parsed = logoUploadRequestSchema.safeParse(body);
+    if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    return this.branding.createUpload(tenantOf(req), parsed.data);
+  }
+
+  @Post('logo')
+  @HttpCode(200)
+  @RequirePermission('tenant.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'setTenantLogo',
+    summary: 'Verify an uploaded object (size, image bytes) and make it the tenant logo.',
+  })
+  @ApiBody({ type: LogoAssociateDto })
+  @ApiOkResponse({ type: TenantProfileDto })
+  @ApiProblemResponse(
+    400,
+    `Invalid body, foreign key, not a png/jpeg/webp image or over 1 MiB (${BRANDING_ERROR_CODES.LOGO_INVALID}); the object is removed.`,
+  )
+  @ApiProblemResponse(403, 'Missing tenant.settings (PERMISSION_DENIED).')
+  @ApiProblemResponse(409, `No such upload (${BRANDING_ERROR_CODES.LOGO_NOT_UPLOADED}).`)
+  @ApiProblemResponse(503, 'Object storage not configured or unreachable (STORAGE_UNAVAILABLE).')
+  setLogo(@Req() req: Request, @Body() body: unknown): Promise<TenantProfileResponse> {
+    const parsed = logoAssociateRequestSchema.safeParse(body);
+    if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    const principal = principalOf(req);
+    if (principal === undefined) throw new AppException(401, AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
+    return guarded(this.branding.associate(principal, parsed.data.key, auditContextOf(req)));
+  }
+
+  @Delete('logo')
+  @RequirePermission('tenant.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'removeTenantLogo',
+    summary: 'Remove the logo (no-op without one).',
+  })
+  @ApiOkResponse({ type: TenantProfileDto })
+  @ApiProblemResponse(403, 'Missing tenant.settings (PERMISSION_DENIED).')
+  removeLogo(@Req() req: Request): Promise<TenantProfileResponse> {
+    const principal = principalOf(req);
+    if (principal === undefined) throw new AppException(401, AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
+    return guarded(this.branding.remove(principal, auditContextOf(req)));
   }
 
   @Get('subscription')

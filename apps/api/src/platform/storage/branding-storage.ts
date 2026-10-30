@@ -11,6 +11,7 @@
 // STORAGE_UNAVAILABLE logs (LOG.storageDegraded, redacted) the error type and HTTP status only.
 import {
   CreateBucketCommand,
+  DeleteObjectCommand,
   HeadBucketCommand,
   HeadObjectCommand,
   GetObjectCommand,
@@ -144,14 +145,27 @@ export class BrandingStorage {
     }
   }
 
-  /** A short-lived GET URL for the tenant's own logo object. */
-  async createReadUrl(tenantId: string, key: string): Promise<string> {
+  /**
+   * A short-lived GET URL for the tenant's own logo object. The response is forced to the verified
+   * image type (when given) and `Content-Disposition: attachment`, so even bytes swapped after
+   * verification can never be rendered as HTML.
+   */
+  async createReadUrl(
+    tenantId: string,
+    key: string,
+    contentType?: LogoContentType,
+  ): Promise<string> {
     const config = this.require();
     this.assertLogoKey(tenantId, key);
     try {
       return await getSignedUrl(
         this.signingClient(config),
-        new GetObjectCommand({ Bucket: config.bucket, Key: key }),
+        new GetObjectCommand({
+          Bucket: config.bucket,
+          Key: key,
+          ResponseContentDisposition: 'attachment; filename="logo"',
+          ...(contentType === undefined ? {} : { ResponseContentType: contentType }),
+        }),
         { expiresIn: READ_EXPIRY_SECONDS },
       );
     } catch (error) {
@@ -192,6 +206,19 @@ export class BrandingStorage {
     } catch (error) {
       if (statusOf(error) === 404) return undefined;
       throw this.fail(error);
+    }
+  }
+
+  /** Best effort: removes a logo object; any failure (store down, absent) is swallowed. */
+  async deleteLogo(tenantId: string, key: string): Promise<void> {
+    try {
+      const config = this.require();
+      this.assertLogoKey(tenantId, key);
+      await this.internalClient(config).send(
+        new DeleteObjectCommand({ Bucket: config.bucket, Key: key }),
+      );
+    } catch (error) {
+      if (!(error instanceof BrandingKeyError)) this.fail(error);
     }
   }
 

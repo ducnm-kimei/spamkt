@@ -178,6 +178,8 @@ describe('OpenAPI generation', () => {
       '/readyz',
       '/tenant', // S1-12a
       '/tenant/login-otp', // S1-11f
+      '/tenant/logo', // S1-12f
+      '/tenant/logo-upload', // S1-12f
       '/tenant/subscription',
       '/users/{id}/activation-link', // S1-10e
       '/users/{id}/disable', // S1-09g

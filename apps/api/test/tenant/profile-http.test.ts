@@ -160,7 +160,7 @@ describe('GET /api/tenant', () => {
   it('documents the same fields in Swagger as the zod contract', () => {
     const doc = (c: new () => object) =>
       Object.keys(Reflect.getMetadata('swagger/apiModelPropertiesArray', c.prototype) ?? {});
-    expect(Object.values(TENANT_MODELS)).toHaveLength(5);
+    expect(Object.values(TENANT_MODELS)).toHaveLength(8);
     expect(doc(TENANT_MODELS.TenantProfileDto).length).toBe(
       Object.keys(tenantProfileResponseSchema.shape).length,
     );

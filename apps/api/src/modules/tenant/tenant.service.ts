@@ -5,6 +5,7 @@ import {
   API_ERROR_CODES,
   brandColorSchema,
   effectiveLoginOtpMode,
+  LOGO_CONTENT_TYPES,
   type TenantProfileResponse,
   tenantProfileResponseSchema,
   type TenantSettingsUpdateRequest,
@@ -16,6 +17,7 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { LoginOtpSettingsService } from '../auth/login-otp-settings.service.js';
 import { API_CONFIG, type ApiConfig } from '../../platform/config/config.module.js';
 import { withTenant } from '../../platform/db/index.js';
+import { BrandingStorage } from '../../platform/storage/branding-storage.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import {
   findTenantProfile,
@@ -30,6 +32,7 @@ export class TenantService {
     @Inject(API_CONFIG) private readonly config: ApiConfig,
     @Inject(LoginOtpSettingsService) private readonly otp: LoginOtpSettingsService,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
+    @Inject(BrandingStorage) private readonly storage: BrandingStorage,
   ) {}
 
   async profile(tenantId: string): Promise<TenantProfileResponse> {
@@ -91,13 +94,26 @@ export class TenantService {
     return this.project(row);
   }
 
-  private project(row: { id: string; name: string; slug: string; settings: unknown }) {
+  /** Signed URL of the stored logo; any storage trouble means no logo, never a failed profile. */
+  private async logoUrl(tenantId: string, settings: unknown): Promise<string | null> {
+    const s = (settings ?? {}) as { logoKey?: unknown; logoContentType?: unknown };
+    const type = LOGO_CONTENT_TYPES.find((t) => t === s.logoContentType);
+    if (typeof s.logoKey !== 'string' || type === undefined || !this.storage.available) return null;
+    try {
+      return await this.storage.createReadUrl(tenantId, s.logoKey, type);
+    } catch {
+      return null;
+    }
+  }
+
+  async project(row: { id: string; name: string; slug: string; settings: unknown }) {
     const root = this.config.tenantRootDomain;
     return tenantProfileResponseSchema.parse({
       id: row.id,
       name: row.name,
       slug: row.slug,
       defaultHostname: root === undefined ? null : `${row.slug}.${root}`,
+      logoUrl: await this.logoUrl(row.id, row.settings),
       // The effective mode, as login enforces it (fail closed); a bad stored value never causes a 500.
       settings: {
         loginOtp: effectiveLoginOtpMode(row.settings),
