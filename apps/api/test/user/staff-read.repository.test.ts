@@ -140,6 +140,89 @@ describe('listStaff / findStaff', () => {
     expect(JSON.stringify(await get(f.ids.a!))).not.toMatch(/password|token|session/i);
   });
 
+  it('branchFilter only narrows list rows; detail and memberships follow the scope alone', async () => {
+    const f = await fixture();
+    const withFilter = (actor: string, filter: string[]) =>
+      read(f.tenantId, actor, async (tx, a) => ({
+        list: await listStaff(tx, { ...a, branchFilter: filter }, query()),
+        get: Object.fromEntries(
+          await Promise.all(
+            Object.values(f.ids).map(
+              async (id) => [id, await findStaff(tx, { ...a, branchFilter: filter }, id)] as const,
+            ),
+          ),
+        ),
+      }));
+    const r = await withFilter(f.ids.owner!, [f.b1]);
+    expect(r.list.total).toBe(r.list.items.length);
+    expect(idsOf(r.list)).toEqual(
+      [f.ids.mgr, f.ids.a, f.ids.both, f.ids.arch, f.ids.noPerm].sort(),
+    );
+    const bOnly = r.get[f.ids.bOnly!];
+    expect(bOnly!.memberships).toHaveLength(1);
+    expect(bOnly!.hasHiddenMemberships).toBe(false);
+    const chain = r.get[f.ids.chain!];
+    expect(chain!.memberships).toEqual([
+      { branch: null, role: expect.objectContaining({ systemKey: 'sale' }) },
+    ]);
+    const both = r.get[f.ids.both!];
+    expect(both!.memberships).toHaveLength(2);
+    expect(both!.hasHiddenMemberships).toBe(false);
+    expect((await list(f, f.ids.owner!)).total).toBe(9);
+    // A branch-scope reader still cannot see out-of-scope memberships, selector or not.
+    const m = await withFilter(f.ids.mgr!, [f.b1]);
+    expect(m.list.total).toBe(m.list.items.length);
+    expect(m.get[f.ids.both!]!.hasHiddenMemberships).toBe(true);
+    expect(m.get[f.ids.both!]!.memberships).toHaveLength(1);
+    expect(m.get[f.ids.bOnly!]).toBeUndefined();
+    const wide = await withFilter(f.ids.mgr!, [f.b1, f.b2]);
+    expect(wide.get[f.ids.bOnly!]).toBeUndefined();
+    expect(wide.list.total).toBe(5);
+  });
+
+  it('an unknown system_key maps to null instead of failing the page', async () => {
+    const id = uuidv7();
+    const answers = [
+      [{ n: 1 }],
+      [
+        {
+          id,
+          fullName: 'X',
+          phone: null,
+          email: null,
+          status: 'active',
+          lastLoginAt: null,
+          createdAt: new Date(),
+        },
+      ],
+      [
+        {
+          userId: id,
+          visible: true,
+          branchId: null,
+          branchName: null,
+          roleId: uuidv7(),
+          roleName: 'R',
+          systemKey: 'future_key',
+        },
+      ],
+    ];
+    const tx = { execute: async () => ({ rows: answers.shift() }) } as never;
+    const page = await listStaff(
+      tx,
+      { userId: uuidv7(), scope: { all: true, branchIds: [], assigned: false, own: false } },
+      query(),
+    );
+    expect(page.items[0]!.memberships[0]!.role.systemKey).toBeNull();
+  });
+
+  it('q finds a user by phone in any typed form', async () => {
+    const f = await fixture();
+    for (const q of ['0900000001', '090 000 0001', '+84900000001']) {
+      expect(idsOf(await list(f, f.ids.owner!, { q }))).toEqual([f.ids.a]);
+    }
+  });
+
   it('isolates tenants: the same reader id elsewhere lists only its own tenant', async () => {
     const f = await fixture();
     const g = await fixture();

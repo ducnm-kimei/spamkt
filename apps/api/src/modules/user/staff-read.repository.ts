@@ -17,6 +17,7 @@ import {
   type Staff,
   type StaffListQuery,
   type StaffMembership,
+  normalizePhone,
   SYSTEM_ROLE_KEYS,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
@@ -35,10 +36,12 @@ export interface StaffReadFilter {
   roleId?: string | undefined;
 }
 
-/** The assignment (user_branch_roles ubr, LEFT JOIN branches b) is inside the reader's scope. */
-function visibleAssignment(access: ScopeAccess): SQL {
+/** The assignment (user_branch_roles, LEFT JOIN branches b) is inside the reader's SCOPE. The UI
+ * branch selector (branchFilter) is not part of the scope: it never changes what is visible. */
+function scopeVisible(access: ScopeAccess): SQL {
   const all = access.scope?.all === true ? sql`true` : sql`false`;
-  return sql`(coalesce(${scopePredicate(ASSIGNMENT, access)}, false)
+  const scoped: ScopeAccess = { userId: access.userId, scope: access.scope };
+  return sql`(coalesce(${scopePredicate(ASSIGNMENT, scoped)}, false)
     AND (${all} OR user_branch_roles.branch_id IS NULL OR b.status = 'active'))`;
 }
 
@@ -48,20 +51,34 @@ const assignmentsOf = () => sql`
                         AND b.id = user_branch_roles.branch_id
    WHERE user_branch_roles.tenant_id = users.tenant_id AND user_branch_roles.user_id = users.id`;
 
-/** The one predicate of rows, total and detail (without cursor). */
-function userWhere(access: ScopeAccess, f: StaffReadFilter): SQL {
+/** The selector as an extra AND on the assignment (list rows only). */
+function listNarrowing(access: ScopeAccess): SQL | undefined {
+  const filter = access.branchFilter;
+  if (filter === undefined) return undefined;
+  if (filter.length === 0 || !filter.every((id) => uuid.safeParse(id).success)) return sql`false`;
+  const ids = sql.join(
+    filter.map((id) => sql`${id}::uuid`),
+    sql`, `,
+  );
+  return sql`user_branch_roles.branch_id IN (${ids})`;
+}
+
+/** The one predicate of list rows and total (without cursor); `narrow` false = scope only (detail). */
+function userWhere(access: ScopeAccess, f: StaffReadFilter, narrow = true): SQL {
   const scope: Scope | undefined = access.scope;
   if (scope === undefined || !uuid.safeParse(access.userId).success) return sql`false`;
   const terms: SQL[] = [];
   const onAssignment: SQL[] = [];
+  const narrowing = narrow ? listNarrowing(access) : undefined;
+  if (narrowing !== undefined) onAssignment.push(narrowing);
   if (f.branchId !== undefined) {
     onAssignment.push(sql`user_branch_roles.branch_id = ${f.branchId}::uuid`);
   }
   if (f.roleId !== undefined) onAssignment.push(sql`user_branch_roles.role_id = ${f.roleId}::uuid`);
   // `all` without an assignment filter sees every user, even one without assignments.
-  if (!(scope.all && access.branchFilter === undefined && onAssignment.length === 0)) {
+  if (!(scope.all && onAssignment.length === 0)) {
     terms.push(
-      sql`EXISTS (${assignmentsOf()} AND ${visibleAssignment(access)}${
+      sql`EXISTS (${assignmentsOf()} AND ${scopeVisible(access)}${
         onAssignment.length > 0 ? sql` AND ${sql.join(onAssignment, sql` AND `)}` : sql``
       })`,
     );
@@ -69,8 +86,10 @@ function userWhere(access: ScopeAccess, f: StaffReadFilter): SQL {
   if (f.status !== undefined) terms.push(sql`users.status = ${f.status}`);
   if (f.q !== undefined && f.q !== '') {
     const like = `%${f.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const e164 = normalizePhone(f.q);
+    const byPhone = e164 === undefined ? sql`` : sql` OR users.phone_e164 = ${e164}`;
     terms.push(
-      sql`(users.full_name ILIKE ${like} OR users.phone_e164 ILIKE ${like} OR users.email ILIKE ${like})`,
+      sql`(users.full_name ILIKE ${like} OR users.phone_e164 ILIKE ${like} OR users.email ILIKE ${like}${byPhone})`,
     );
   }
   return terms.length === 0 ? sql`true` : sql`(${sql.join(terms, sql` AND `)})`;
@@ -92,8 +111,11 @@ const membershipRow = z.object({
   branchName: z.string().nullable(),
   roleId: z.string(),
   roleName: z.string(),
-  systemKey: z.enum(SYSTEM_ROLE_KEYS).nullable(),
+  systemKey: z.string().nullable(), // unknown keys must not fail the page
 });
+
+const knownKey = (key: string | null): StaffMembership['role']['systemKey'] =>
+  SYSTEM_ROLE_KEYS.find((k) => k === key) ?? null;
 
 async function projectRows(
   tx: Tx,
@@ -107,7 +129,7 @@ async function projectRows(
   );
   const { rows: raw } = await tx.execute(sql`
     SELECT user_branch_roles.user_id::text AS "userId",
-           ${visibleAssignment(access)} AS "visible",
+           ${scopeVisible(access)} AS "visible",
            user_branch_roles.branch_id::text AS "branchId", b.name AS "branchName",
            r.id::text AS "roleId", r.name AS "roleName", r.system_key AS "systemKey"
       FROM user_branch_roles
@@ -123,7 +145,7 @@ async function projectRows(
       .filter((m) => m.visible)
       .map((m) => ({
         branch: m.branchId === null ? null : { id: m.branchId, name: m.branchName ?? '' },
-        role: { id: m.roleId, name: m.roleName, systemKey: m.systemKey },
+        role: { id: m.roleId, name: m.roleName, systemKey: knownKey(m.systemKey) },
       }));
     return {
       id: u.id,
@@ -176,6 +198,6 @@ export async function findStaff(
 ): Promise<Staff | undefined> {
   if (!uuid.safeParse(id).success) return undefined;
   const { rows } = await tx.execute(sql`
-    SELECT ${USER_COLUMNS} FROM users WHERE users.id = ${id}::uuid AND ${userWhere(access, {})}`);
+    SELECT ${USER_COLUMNS} FROM users WHERE users.id = ${id}::uuid AND ${userWhere(access, {}, false)}`);
   return (await projectRows(tx, access, z.array(userRow).parse(rows)))[0];
 }
