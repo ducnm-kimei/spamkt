@@ -57,8 +57,11 @@ const define = <const A extends Actors, O extends IdSchema, F extends Fields>(
   fields = {} as F,
 ) => Object.freeze({ objectType, actors, objectId, fields: Object.freeze(fields) });
 
+const identifierField = z.enum(['phone', 'email']);
+const profileField = z.enum(['full_name', 'phone', 'email']);
 const roleFields = { name: changed, permissions: grants };
-const assignmentFields = { roleId: uuid, branchId: uuid };
+// branchId null: the chain-wide location (every branch).
+const assignmentFields = { roleId: uuid, branchId: uuid.nullable() };
 const channelFields = { branchId: uuid, channelType: z.enum(CHANNEL_KINDS) };
 const campaignFields = {
   name: changed,
@@ -122,6 +125,19 @@ export const AUDIT_ACTIONS = Object.freeze({
   // objectId: the user whose role changed.
   'user_role.assigned': define('user', BY_USER, REQUIRED, assignmentFields),
   'user_role.revoked': define('user', BY_USER, REQUIRED, assignmentFields),
+  // Staff accounts (S1-13; US-TEN-01). objectId: the user. Ids, counts and field names only: never
+  // a name, phone, email, activation link, token or digest. user.created: the account starts
+  // invited with `assignmentCount` assignments (each also recorded as user_role.assigned).
+  'user.created': define('user', BY_USER, REQUIRED, {
+    status: z.literal('invited'),
+    assignmentCount: count,
+  }),
+  // Any profile edit, name-only included: `fields` names what changed, never the values.
+  'user.updated': define('user', BY_USER, REQUIRED, { fields: z.array(profileField).max(3) }),
+  // A login identifier (phone and/or email) changed; `fields` says which, never the values.
+  'user.identifier_changed': define('user', BY_USER, REQUIRED, {
+    fields: z.array(identifierField).min(1).max(2),
+  }),
   // Account status (S1-09; US-TEN-06). objectId: the user disabled or enabled again.
   'user.disabled': define('user', BY_USER, REQUIRED),
   'user.enabled': define('user', BY_USER, REQUIRED),
