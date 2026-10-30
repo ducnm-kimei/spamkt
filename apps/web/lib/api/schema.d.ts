@@ -734,7 +734,7 @@ export interface components {
       brandColor?: 'teal' | 'emerald' | 'blue' | 'violet' | 'pink' | 'red' | 'amber' | 'slate';
       /** @enum {string} */
       loginOtp?: 'off' | 'on';
-      /** @description Trimmed. */
+      /** @description Trimmed; no control or invisible characters; at least one visible character. */
       name?: string;
     };
     TenantSubscriptionDto: {

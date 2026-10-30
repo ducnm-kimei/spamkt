@@ -48,7 +48,7 @@ export class TenantService {
     input: TenantSettingsUpdateRequest,
     context?: AuditContext,
   ): Promise<TenantProfileResponse> {
-    await withTenant(actor.tenantId, async (tx) => {
+    const row = await withTenant(actor.tenantId, async (tx) => {
       const current = await lockTenantProfile(tx, actor.tenantId);
       if (current === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
       const stored = brandColorSchema.safeParse(
@@ -60,7 +60,7 @@ export class TenantService {
       const otp =
         input.loginOtp === undefined
           ? undefined
-          : await this.otp.applyIn(tx, actor.tenantId, input.loginOtp);
+          : await this.otp.applyIn(tx, actor.tenantId, input.loginOtp, current);
       if (nameChanged || colorChanged) {
         await updateTenantProfile(tx, actor.tenantId, {
           ...(nameChanged ? { name: input.name } : {}),
@@ -71,20 +71,24 @@ export class TenantService {
         ...(colorChanged ? ['brand_color'] : []),
         ...(otp?.changed ? ['login_otp'] : []),
       ];
-      if (!nameChanged && keys.length === 0) return;
-      await this.audit.record(tx, {
-        action: 'tenant.settings_changed',
-        actor: { kind: 'user', id: actor.userId },
-        objectId: actor.tenantId,
-        after: {
-          ...(nameChanged ? { displayName: AUDIT_CHANGED } : {}),
-          settingKeys: keys,
-          ...(otp?.changed ? { login_otp_from: otp.from, login_otp_to: input.loginOtp } : {}),
-        },
-        ...(context === undefined ? {} : { context }),
-      });
+      if (nameChanged || keys.length > 0) {
+        await this.audit.record(tx, {
+          action: 'tenant.settings_changed',
+          actor: { kind: 'user', id: actor.userId },
+          objectId: actor.tenantId,
+          after: {
+            ...(nameChanged ? { displayName: AUDIT_CHANGED } : {}),
+            settingKeys: keys,
+            ...(otp?.changed ? { login_otp_from: otp.from, login_otp_to: input.loginOtp } : {}),
+          },
+          ...(context === undefined ? {} : { context }),
+        });
+      }
+      // Re-read inside the same transaction (the row is locked): the response is what was committed.
+      return findTenantProfile(tx, actor.tenantId);
     });
-    return this.profile(actor.tenantId);
+    if (row === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
+    return this.project(row);
   }
 
   private project(row: { id: string; name: string; slug: string; settings: unknown }) {

@@ -91,13 +91,24 @@ export const tenantProfileResponseSchema = z.strictObject({
 export type TenantProfileResponse = z.infer<typeof tenantProfileResponseSchema>;
 
 /**
+ * Printable display name: trimmed, 1..120, no control characters (newline, tab) or invisible format
+ * characters (zero-width U+200B-U+200F, U+2060, U+FEFF, ...), and at least one visible character.
+ */
+const tenantNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .refine((v) => !/[\p{Cc}\p{Cf}]/u.test(v) && /[^\p{White_Space}]/u.test(v));
+
+/**
  * PATCH /api/tenant (S1-12b): only the keys present change. Strict: slug, domains, status, quotas,
  * tenant id and arbitrary settings are rejected, and so is an empty body. `loginOtp` is applied
  * through the login-OTP service (channel check); one refused field refuses the whole request.
  */
 export const tenantSettingsUpdateRequestSchema = z
   .strictObject({
-    name: z.string().trim().min(1).max(120).optional(),
+    name: tenantNameSchema.optional(),
     brandColor: brandColorSchema.optional(),
     loginOtp: loginOtpModeSchema.optional(),
   })

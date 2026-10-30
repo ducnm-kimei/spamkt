@@ -632,7 +632,7 @@
             "type": "string"
           },
           "name": {
-            "description": "Trimmed.",
+            "description": "Trimmed; no control or invisible characters; at least one visible character.",
             "maxLength": 120,
             "minLength": 1,
             "type": "string"

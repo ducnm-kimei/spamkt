@@ -29,7 +29,12 @@ class TenantSettingsDto {
 }
 
 class TenantSettingsUpdateDto {
-  @ApiProperty({ required: false, minLength: 1, maxLength: 120, description: 'Trimmed.' })
+  @ApiProperty({
+    required: false,
+    minLength: 1,
+    maxLength: 120,
+    description: 'Trimmed; no control or invisible characters; at least one visible character.',
+  })
   name?: string;
 
   @ApiProperty({ required: false, enum: BRAND_COLORS })

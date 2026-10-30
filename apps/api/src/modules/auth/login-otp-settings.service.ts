@@ -7,7 +7,7 @@
 // (sessions and outstanding challenges stay as they are). The tenant is the actor's own, never an
 // input; the caller's tenant.settings permission is checked by the route (PermissionGuard).
 import { Inject, Injectable } from '@nestjs/common';
-import { type LoginOtpMode, OTP_ERROR_CODES } from '@spamkt/shared';
+import { effectiveLoginOtpMode, type LoginOtpMode, OTP_ERROR_CODES } from '@spamkt/shared';
 import { eq, sql } from 'drizzle-orm';
 import { tenants } from '../../db/schema/index.js';
 import { type Tx, withTenant } from '../../platform/db/index.js';
@@ -54,24 +54,42 @@ export class LoginOtpSettingsService {
     tx: Tx,
     tenantId: string,
     mode: LoginOtpMode,
+    locked?: { settings: unknown },
   ): Promise<{ changed: boolean; from: LoginOtpMode }> {
-    const [row] = await tx
-      .select({ current: sql<string>`coalesce(${tenants.settings}->>'loginOtp', 'off')` })
-      .from(tenants)
-      .where(eq(tenants.id, tenantId))
-      .for('no key update');
-    const from: LoginOtpMode = row?.current === 'on' ? 'on' : 'off';
-    if (row === undefined || row.current === mode) return { changed: false, from };
+    let settings: unknown;
+    if (locked !== undefined) settings = locked.settings;
+    else {
+      const [row] = await tx
+        .select({ settings: tenants.settings })
+        .from(tenants)
+        .where(eq(tenants.id, tenantId))
+        .for('no key update');
+      if (row === undefined) return { changed: false, from: 'off' };
+      settings = row.settings;
+    }
+    // Fail closed: an invalid stored value is effectively 'on', so the decision uses that, not the raw string.
+    const from = effectiveLoginOtpMode(settings);
+    const raw = (settings as Record<string, unknown> | null | undefined)?.loginOtp;
+    if (from === mode) {
+      // Repair silently (no audit row: the effective mode did not change) when the stored value is
+      // garbage that merely behaves as 'on'. An absent key already means 'off'.
+      if (mode === 'on' && raw !== 'on') await this.write(tx, tenantId, mode);
+      return { changed: false, from };
+    }
     // Only a real off -> on transition needs a channel that can deliver.
     if (mode === 'on' && !this.channel.available) {
       throw new AppException(409, OTP_ERROR_CODES.OTP_CHANNEL_UNAVAILABLE);
     }
+    await this.write(tx, tenantId, mode);
+    return { changed: true, from };
+  }
+
+  private async write(tx: Tx, tenantId: string, mode: LoginOtpMode): Promise<void> {
     await tx
       .update(tenants)
       .set({
-        settings: sql`jsonb_set(${tenants.settings}, '{loginOtp}', to_jsonb(${mode}::text))`,
+        settings: sql`jsonb_set(coalesce(${tenants.settings}, '{}'::jsonb), '{loginOtp}', to_jsonb(${mode}::text))`,
       })
       .where(eq(tenants.id, tenantId));
-    return { changed: true, from };
   }
 }
