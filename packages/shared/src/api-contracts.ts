@@ -87,6 +87,8 @@ export const tenantProfileResponseSchema = z.strictObject({
     loginOtp: loginOtpModeSchema,
     brandColor: brandColorSchema.nullable(),
   }),
+  /** Short-lived signed URL of the private logo (5 minutes), null when none; never the object key. */
+  logoUrl: z.url().nullable(),
 });
 export type TenantProfileResponse = z.infer<typeof tenantProfileResponseSchema>;
 
@@ -114,6 +116,28 @@ export const tenantSettingsUpdateRequestSchema = z
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined));
 export type TenantSettingsUpdateRequest = z.infer<typeof tenantSettingsUpdateRequestSchema>;
+
+// Tenant logo (S1-12f). Upload slot -> browser POSTs the file to `url` with `fields` first and `file`
+// last -> confirm with the returned `key`: the server checks the stored bytes (png/jpeg/webp magic
+// bytes, <= 1 MiB) before the key is associated; the declared Content-Type is never trusted.
+export const LOGO_CONTENT_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export const logoUploadRequestSchema = z.strictObject({ contentType: z.enum(LOGO_CONTENT_TYPES) });
+export type LogoUploadRequest = z.infer<typeof logoUploadRequestSchema>;
+export const logoUploadResponseSchema = z.strictObject({
+  url: z.url(),
+  fields: z.record(z.string(), z.string()),
+  key: z.string().min(1),
+  expiresAt: z.iso.datetime(),
+});
+export type LogoUploadResponse = z.infer<typeof logoUploadResponseSchema>;
+export const logoAssociateRequestSchema = z.strictObject({ key: z.string().min(1).max(200) });
+export type LogoAssociateRequest = z.infer<typeof logoAssociateRequestSchema>;
+export const BRANDING_ERROR_CODES = {
+  /** 400: not a key of this tenant, not a png/jpeg/webp image, or larger than 1 MiB (object removed). */
+  LOGO_INVALID: 'LOGO_INVALID',
+  /** 409: no object under that key (upload missing or expired). */
+  LOGO_NOT_UPLOADED: 'LOGO_NOT_UPLOADED',
+} as const;
 
 /** Current plan and effective quotas of the tenant; usage may exceed a quota, an inactive plan stays. */
 export const tenantSubscriptionResponseSchema = z.strictObject({

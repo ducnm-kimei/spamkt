@@ -599,6 +599,9 @@ describe('route access metadata', () => {
           'PATCH /branches/:id': 'permission:tenant.settings',
           'PATCH /tenant': 'permission:tenant.settings',
           'PATCH /tenant/login-otp': 'permission:tenant.settings',
+          'POST /tenant/logo': 'permission:tenant.settings',
+          'POST /tenant/logo-upload': 'permission:tenant.settings',
+          'DELETE /tenant/logo': 'permission:tenant.settings',
           'GET /tenant': 'authenticated', // S1-12a
           'GET /tenant/subscription': 'permission:subscription.manage',
           'GET /me': 'authenticated', // S1-08i

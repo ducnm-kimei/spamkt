@@ -258,7 +258,9 @@ describe('presigned upload and read URLs', () => {
     const before = Date.now();
     const upload = await storage.createLogoUpload(A, 'image/png');
     expect(upload.url).toBe('http://127.0.0.1:58343/spamkt-dev');
-    expect(upload.key).toMatch(new RegExp(`^tenants/${A}/branding/`));
+    expect(upload.key).toMatch(new RegExp(`^tenants/${A}/branding/uploads/[0-9a-f-]{36}$`));
+    expect(() => storage.assertUploadKey(A, upload.key)).not.toThrow();
+    expect(() => storage.assertLogoKey(A, upload.key)).toThrow(BrandingKeyError);
     expect(upload.fields.key).toBe(upload.key);
     expect(upload.fields['Content-Type']).toBe('image/png');
     expect(upload.expiresAt.getTime() - before).toBeGreaterThanOrEqual(
@@ -333,7 +335,10 @@ live('MinIO round trip (Compose)', () => {
     expect(ok.status).toBe(204);
     expect(await storage.headLogo(A, upload.key)).toEqual({ size: 2048, contentType: 'image/png' });
 
-    const readUrl = await storage.createReadUrl(A, upload.key);
+    await expect(storage.createReadUrl(A, upload.key)).rejects.toBeInstanceOf(BrandingKeyError);
+    const logoKey = await storage.copyUploadToLogo(A, upload.key, 'image/png');
+    expect(logoKey).toBeDefined();
+    const readUrl = await storage.createReadUrl(A, logoKey ?? '');
     const read = await fetch(readUrl);
     expect(read.status).toBe(200);
     expect((await read.arrayBuffer()).byteLength).toBe(2048);

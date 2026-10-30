@@ -76,3 +76,21 @@ export async function updateTenantProfile(
     })
     .where(eq(tenants.id, tenantId));
 }
+
+/** Sets (key + verified type) or clears the logo; the other settings keys are untouched. */
+export async function setTenantLogo(
+  tx: Tx,
+  tenantId: string,
+  logo: { key: string; contentType: string } | null,
+): Promise<void> {
+  const base = sql`coalesce(${tenants.settings}, '{}'::jsonb)`;
+  await tx
+    .update(tenants)
+    .set({
+      settings:
+        logo === null
+          ? sql`${base} - 'logoKey' - 'logoContentType'`
+          : sql`jsonb_set(jsonb_set(${base}, '{logoKey}', to_jsonb(${logo.key}::text)), '{logoContentType}', to_jsonb(${logo.contentType}::text))`,
+    })
+    .where(eq(tenants.id, tenantId));
+}

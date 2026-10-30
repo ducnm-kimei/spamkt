@@ -10,6 +10,7 @@ import { unavailableOtpChannel } from '../../src/modules/auth/otp-channel.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { TenantService } from '../../src/modules/tenant/tenant.service.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { BrandingStorage } from '../../src/platform/storage/branding-storage.js';
 import { FakeOtpChannel } from '../support/fake-otp-channel.js';
 import { send } from '../support/http.js';
 import {
@@ -172,6 +173,7 @@ describe('TenantService with an available OTP channel', () => {
       config,
       new LoginOtpSettingsService(channel, new AuditWriter()),
       new AuditWriter(),
+      new BrandingStorage(config),
     );
   const actor = () => ({ tenantId: tenantA, userId: owner.userId });
 
@@ -195,6 +197,7 @@ describe('TenantService with an available OTP channel', () => {
       config,
       new LoginOtpSettingsService(unavailableOtpChannel, new AuditWriter()),
       new AuditWriter(),
+      new BrandingStorage(config),
     );
     await down.update(actor(), { loginOtp: 'on' }); // already on: no-op, no 409
     const failing = {
@@ -204,6 +207,7 @@ describe('TenantService with an available OTP channel', () => {
       config,
       new LoginOtpSettingsService(new FakeOtpChannel(), failing),
       failing,
+      new BrandingStorage(config),
     );
     const before = await stored(tenantA);
     await expect(broken.update(actor(), { name: 'Roll back', loginOtp: 'off' })).rejects.toThrow(
