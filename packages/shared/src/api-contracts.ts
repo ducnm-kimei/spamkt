@@ -139,7 +139,19 @@ export const BRANCH_LIST_MAX_LIMIT = 100;
 export const BRANCH_LIST_DEFAULT_LIMIT = 30;
 export const BRANCH_STATUS_FILTERS = ['active', 'archived', 'all'] as const;
 /** The only unique violation of branch edits: an active branch already has this name (409). */
-export const BRANCH_ERROR_CODES = { BRANCH_NAME_TAKEN: 'BRANCH_NAME_TAKEN' } as const;
+export const BRANCH_ERROR_CODES = {
+  BRANCH_NAME_TAKEN: 'BRANCH_NAME_TAKEN',
+  /** Edits of an archived branch are refused (409); unarchive first (S1-12d). */
+  BRANCH_ARCHIVED: 'BRANCH_ARCHIVED',
+} as const;
+
+/** Branch display name: same printable rules as the tenant name today, its own constant. */
+const branchNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .refine((v) => !/[\p{Cc}\p{Cf}]/u.test(v) && /[^\p{White_Space}]/u.test(v));
 
 const branchAddressSchema = z
   .string()
@@ -181,7 +193,7 @@ export type BranchList = z.infer<typeof branchListSchema>;
 /** PATCH /api/branches/:id: profile fields only (null clears address/phone); status is S1-12d. */
 export const branchUpdateRequestSchema = z
   .strictObject({
-    name: tenantNameSchema.optional(),
+    name: branchNameSchema.optional(),
     address: branchAddressSchema.nullable().optional(),
     phone: branchPhoneSchema.nullable().optional(),
   })

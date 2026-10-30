@@ -68,6 +68,9 @@ export class BranchService {
         if (input.name !== undefined) await lockRbacRevision(tx);
         const current = await findBranch(tx, access, id, true);
         if (current === undefined) throw scopedNotFound();
+        if (current.status === 'archived') {
+          throw new AppException(409, BRANCH_ERROR_CODES.BRANCH_ARCHIVED);
+        }
         const changed = {
           ...(input.name !== undefined && input.name !== current.name ? { name: input.name } : {}),
           ...(input.address !== undefined && input.address !== current.address

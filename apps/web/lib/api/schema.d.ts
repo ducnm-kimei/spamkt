@@ -1332,7 +1332,7 @@ export interface operations {
           'application/json': components['schemas']['BranchListDto'];
         };
       };
-      /** @description Malformed cursor, limit, status or branch filter (BAD_REQUEST). */
+      /** @description Malformed cursor, limit or status (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
       400: {
         headers: {
           [name: string]: unknown;
@@ -1487,7 +1487,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description An active branch already has this name (BRANCH_NAME_TAKEN). */
+      /** @description An active branch already has this name (BRANCH_NAME_TAKEN), or the branch is archived (BRANCH_ARCHIVED). */
       409: {
         headers: {
           [name: string]: unknown;

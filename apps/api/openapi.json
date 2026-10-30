@@ -71,6 +71,7 @@
         "properties": {
           "address": {
             "maxLength": 300,
+            "minLength": 1,
             "nullable": true,
             "type": "string"
           },
@@ -83,6 +84,7 @@
           "phone": {
             "description": "E.164, null clears.",
             "nullable": true,
+            "pattern": "^\\+[1-9][0-9]{6,14}$",
             "type": "string"
           }
         },
@@ -1462,7 +1464,7 @@
                 }
               }
             },
-            "description": "Malformed cursor, limit, status or branch filter (BAD_REQUEST)."
+            "description": "Malformed cursor, limit or status (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER)."
           },
           "401": {
             "content": {
@@ -1692,7 +1694,7 @@
                 }
               }
             },
-            "description": "An active branch already has this name (BRANCH_NAME_TAKEN)."
+            "description": "An active branch already has this name (BRANCH_NAME_TAKEN), or the branch is archived (BRANCH_ARCHIVED)."
           },
           "415": {
             "content": {

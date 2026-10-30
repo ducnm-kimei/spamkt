@@ -4,7 +4,7 @@
 // verified Scope and goes through scopedWhere with branches.id as the branch column, so list, detail
 // and update share one predicate; a branch outside it, missing or of another tenant is the same 404.
 import type { BranchList, BranchListQuery, Scope } from '@spamkt/shared';
-import { asc, eq, gt, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import { branches, userBranchRoles } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { type ScopeAccess, scopedWhere, verifiedScope } from '../rbac/scope-sql.js';
@@ -20,10 +20,23 @@ const PROJECTION = {
 
 /** The caller's membership coverage as a Scope (chain-wide: all; else the assigned branches; none: undefined). */
 export async function membershipScope(tx: Tx, userId: string): Promise<Scope | undefined> {
+  // Same eligibility as /api/me readProfile: chain-wide, or the assigned branch is active.
   const rows = await tx
     .select({ branchId: userBranchRoles.branchId })
     .from(userBranchRoles)
-    .where(eq(userBranchRoles.userId, userId));
+    .leftJoin(
+      branches,
+      and(
+        eq(branches.tenantId, userBranchRoles.tenantId),
+        eq(branches.id, userBranchRoles.branchId),
+      ),
+    )
+    .where(
+      and(
+        eq(userBranchRoles.userId, userId),
+        or(isNull(userBranchRoles.branchId), eq(branches.status, 'active')),
+      ),
+    );
   if (rows.length === 0) return undefined; // no membership: covers nothing (fail closed)
   const all = rows.some((r) => r.branchId === null);
   const ids = [...new Set(rows.flatMap((r) => (r.branchId === null ? [] : [r.branchId])))].sort();

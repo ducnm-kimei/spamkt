@@ -30,7 +30,7 @@ import { Authenticated, RequirePermission } from '../../platform/security/route-
 import { principalOf } from '../auth/auth.guard.js';
 import { auditContextOf, guarded, uuidParam } from '../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../rbac/permission.guard.js';
-import { parseBranchFilter } from '../rbac/scope-sql.js';
+import { INVALID_BRANCH_FILTER, parseBranchFilter } from '../rbac/scope-sql.js';
 import { BranchService } from './branch.service.js';
 
 class BranchDto implements Branch {
@@ -67,13 +67,14 @@ class BranchUpdateDto {
   })
   name?: string;
 
-  @ApiProperty({ required: false, type: String, nullable: true, maxLength: 300 })
+  @ApiProperty({ required: false, type: String, nullable: true, minLength: 1, maxLength: 300 })
   address?: string | null;
 
   @ApiProperty({
     required: false,
     type: String,
     nullable: true,
+    pattern: '^\\+[1-9][0-9]{6,14}$',
     description: 'E.164, null clears.',
   })
   phone?: string | null;
@@ -125,7 +126,7 @@ export class BranchController {
   @ApiOkResponse({ type: BranchListDto })
   @ApiProblemResponse(
     400,
-    `Malformed cursor, limit, status or branch filter (${API_ERROR_CODES.BAD_REQUEST}).`,
+    `Malformed cursor, limit or status (${API_ERROR_CODES.BAD_REQUEST}), or malformed branchIds (${INVALID_BRANCH_FILTER}).`,
   )
   @ApiProblemResponse(401, 'Not signed in (AUTH_UNAUTHENTICATED).')
   async list(@Req() req: Request, @Query() query: unknown): Promise<BranchList> {
@@ -165,7 +166,7 @@ export class BranchController {
   )
   @ApiProblemResponse(
     409,
-    `An active branch already has this name (${BRANCH_ERROR_CODES.BRANCH_NAME_TAKEN}).`,
+    `An active branch already has this name (${BRANCH_ERROR_CODES.BRANCH_NAME_TAKEN}), or the branch is archived (${BRANCH_ERROR_CODES.BRANCH_ARCHIVED}).`,
   )
   async update(
     @Req() req: Request,

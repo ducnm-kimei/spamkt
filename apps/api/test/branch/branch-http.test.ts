@@ -31,6 +31,7 @@ let tenantA = '';
 let tenantB = '';
 let owner: Awaited<ReturnType<typeof signedIn>>;
 let manager: Awaited<ReturnType<typeof signedIn>>;
+let archivedOnly: Awaited<ReturnType<typeof signedIn>>;
 let ownerB: Awaited<ReturnType<typeof signedIn>>;
 const A1 = uuidv7();
 const A2 = uuidv7();
@@ -71,12 +72,14 @@ beforeAll(async () => {
   owner = await signedIn(tenantA, 'Chu');
   manager = await signedIn(tenantA, 'Quan ly');
   ownerB = await signedIn(tenantB, 'Chu B');
+  archivedOnly = await signedIn(tenantA, 'Chi co co so cu');
   for (const [tid, rows] of [
     [
       tenantA,
       [
         [owner, 'owner', null],
         [manager, 'manager', A1],
+        [archivedOnly, 'manager', A3],
       ],
     ],
     [tenantB, [[ownerB, 'owner', null]]],
@@ -170,7 +173,31 @@ describe('GET /api/branches/:id', () => {
   });
 });
 
+describe('archived-only assignment', () => {
+  it('sees no branches (even status=all), 404 on detail, and /api/me agrees', async () => {
+    for (const q of ['', '?status=all', '?status=archived']) {
+      const list = await call('GET', `/branches${q}`, archivedOnly.token);
+      expect(branchListSchema.parse(json(list.text)).items).toEqual([]);
+    }
+    expect(codeOf(await call('GET', `/branches/${A3}`, archivedOnly.token))).toBe('404 NOT_FOUND');
+    const me = await call('GET', '/me', archivedOnly.token);
+    if (me.status === 200) {
+      const body = json(me.text) as { memberships: unknown[]; branches: unknown[] };
+      expect([body.memberships, body.branches]).toEqual([[], []]);
+    } else expect(me.status).toBe(401);
+  });
+});
+
 describe('PATCH /api/branches/:id', () => {
+  it('409 BRANCH_ARCHIVED on an archived branch: nothing written, nothing audited', async () => {
+    const before = (await audits(tenantA)).length;
+    expect(codeOf(await call('PATCH', `/branches/${A3}`, owner.token, { address: 'Q7' }))).toBe(
+      '409 BRANCH_ARCHIVED',
+    );
+    expect((await rowOf(tenantA, A3)).address).toBeNull();
+    expect(await audits(tenantA)).toHaveLength(before);
+  });
+
   it('401 anonymous, 403 without tenant.settings (manager), 400 invalid, 404 foreign tenant', async () => {
     expect(codeOf(await call('PATCH', `/branches/${A1}`, undefined, { name: 'x' }))).toBe(
       '401 AUTH_UNAUTHENTICATED',
