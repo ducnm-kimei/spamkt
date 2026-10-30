@@ -78,6 +78,12 @@ export async function findBranch(tx: Tx, access: ScopeAccess, id: string, forUpd
   return row;
 }
 
+/** Tenant-wide read by id (RLS only): for the response of a mutation the request itself made. */
+export async function findBranchById(tx: Tx, id: string) {
+  const [row] = await tx.select(PROJECTION).from(branches).where(eq(branches.id, id)).limit(1);
+  return row;
+}
+
 export async function updateBranch(
   tx: Tx,
   id: string,
@@ -87,4 +93,38 @@ export async function updateBranch(
     .update(branches)
     .set({ ...set, updatedAt: sql`now()` })
     .where(eq(branches.id, id));
+}
+
+/** Inserts an active branch; the unique active-name index is the caller's 409. */
+export async function insertBranch(
+  tx: Tx,
+  row: { id: string; tenantId: string; name: string; address?: string; phoneE164?: string },
+) {
+  await tx.insert(branches).values(row);
+}
+
+export async function archiveBranchRow(tx: Tx, id: string) {
+  await tx
+    .update(branches)
+    .set({ status: 'archived', archivedAt: sql`now()`, updatedAt: sql`now()` })
+    .where(eq(branches.id, id));
+}
+
+/** Active branches of the tenant (RLS), counted live; call after the RBAC revision lock. */
+export async function countActiveBranches(tx: Tx): Promise<number> {
+  const r = await tx.execute<{ n: number }>(
+    sql`SELECT count(*)::int AS n FROM branches WHERE status = 'active'`,
+  );
+  return r.rows[0]!.n;
+}
+
+/**
+ * Sets subscriptions.used_branches to the live active count: +1 on create, -1 on archive when the
+ * counter was exact, and self-healing where provisioning left it at 0. Only that column (the grant
+ * allows nothing else); the subscription row is already locked by the quota lock.
+ */
+export async function syncUsedBranches(tx: Tx): Promise<void> {
+  await tx.execute(
+    sql`UPDATE subscriptions SET used_branches = (SELECT count(*)::int FROM branches WHERE status = 'active')`,
+  );
 }

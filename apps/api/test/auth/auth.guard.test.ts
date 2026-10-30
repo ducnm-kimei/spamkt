@@ -621,6 +621,8 @@ describe('route access metadata', () => {
           'POST /auth/otp/resend': 'public', // S1-11e
           'POST /auth/otp/verify': 'public',
           'POST /auth/refresh': 'public',
+          'POST /branches': 'permission:tenant.settings',
+          'POST /branches/:id/archive': 'permission:tenant.settings',
           'POST /auth/logout': 'authenticated',
           'POST /platform/auth/login': 'platform-entry',
           'POST /platform/auth/refresh': 'platform-entry',

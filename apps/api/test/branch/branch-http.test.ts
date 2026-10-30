@@ -9,6 +9,7 @@ import { branches, userBranchRoles } from '../../src/db/schema/index.js';
 import { BRANCH_MODELS } from '../../src/modules/branch/branch.controller.js';
 import { BranchService } from '../../src/modules/branch/branch.service.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import type { PermissionChanges } from '../../src/modules/rbac/permission-change.js';
 import { lockRbacRevision } from '../../src/modules/rbac/revision-lock.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { verifiedScope } from '../../src/modules/rbac/scope-sql.js';
@@ -259,7 +260,7 @@ describe('PATCH /api/branches/:id', () => {
 });
 
 describe('BranchService', () => {
-  const svc = (audit = new AuditWriter()) => new BranchService(audit);
+  const svc = (audit = new AuditWriter()) => new BranchService(audit, {} as PermissionChanges);
   const actor = () => ({ tenantId: tenantA, userId: owner.userId });
   const access = (scope: Scope) => ({ userId: owner.userId, scope: verifiedScope(scope) });
 

@@ -125,7 +125,7 @@ export const tenantSubscriptionResponseSchema = z.strictObject({
   }),
   branchQuota: z.int().positive(),
   userQuota: z.int().positive(),
-  // Counted live (non-archived branches, non-disabled users) until S1-12d/S1-13 maintain the counters.
+  // Counted live (non-archived branches, non-disabled users); the maintained used_branches counter (S1-12d) is checked against it by tests.
   usedBranches: z.int().nonnegative(),
   usedUsers: z.int().nonnegative(),
   startsAt: z.iso.datetime(),
@@ -141,8 +141,14 @@ export const BRANCH_STATUS_FILTERS = ['active', 'archived', 'all'] as const;
 /** The only unique violation of branch edits: an active branch already has this name (409). */
 export const BRANCH_ERROR_CODES = {
   BRANCH_NAME_TAKEN: 'BRANCH_NAME_TAKEN',
-  /** Edits of an archived branch are refused (409); unarchive first (S1-12d). */
+  /** Edits of an archived branch are refused (409); there is no restore route (S1-12d). */
   BRANCH_ARCHIVED: 'BRANCH_ARCHIVED',
+  /** The plan's branch quota is used up (409); the detail tells to contact the provider. */
+  BRANCH_QUOTA_EXCEEDED: 'BRANCH_QUOTA_EXCEEDED',
+  /** The tenant has no subscription row: creation fails closed (409, configuration error). */
+  BRANCH_SUBSCRIPTION_MISSING: 'BRANCH_SUBSCRIPTION_MISSING',
+  /** The last active branch cannot be archived (409). */
+  BRANCH_LAST_ACTIVE: 'BRANCH_LAST_ACTIVE',
 } as const;
 
 /** Branch display name: same printable rules as the tenant name today, its own constant. */
@@ -199,3 +205,11 @@ export const branchUpdateRequestSchema = z
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined));
 export type BranchUpdateRequest = z.infer<typeof branchUpdateRequestSchema>;
+
+/** POST /api/branches (S1-12d): the profile fields; status, counters and ids are server-owned. */
+export const branchCreateRequestSchema = z.strictObject({
+  name: branchNameSchema,
+  address: branchAddressSchema.nullable().optional(),
+  phone: branchPhoneSchema.nullable().optional(),
+});
+export type BranchCreateRequest = z.infer<typeof branchCreateRequestSchema>;
