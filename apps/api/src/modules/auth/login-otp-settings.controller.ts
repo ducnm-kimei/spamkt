@@ -40,7 +40,7 @@ export class LoginOtpSettingsController {
   @ApiProblemResponse(403, 'Missing tenant.settings (PERMISSION_DENIED).')
   @ApiProblemResponse(
     409,
-    `Turning it on while no OTP channel can deliver (${OTP_ERROR_CODES.OTP_CHANNEL_UNAVAILABLE}); nothing changes.`,
+    `Turning it on (off to on) while no OTP channel can deliver (${OTP_ERROR_CODES.OTP_CHANNEL_UNAVAILABLE}); nothing changes. Already on is a 204 no-op.`,
   )
   async set(@Req() req: Request, @Body() body: unknown): Promise<void> {
     const parsed = loginOtpSettingsRequestSchema.safeParse(body);

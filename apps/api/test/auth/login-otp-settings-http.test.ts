@@ -87,6 +87,21 @@ describe('PATCH /api/tenant/login-otp', () => {
     expect(await auditCount(tenantA)).toBe(0);
   });
 
+  it('off on a tenant that never stored the key is a no-op: no write, no audit, no updated_at bump', async () => {
+    const stamp = () =>
+      withTenant(tenantA, async (tx) => {
+        const r = await tx.execute(
+          sql`SELECT updated_at::text AS u FROM tenants WHERE id = ${tenantA}`,
+        );
+        return (r.rows[0] as { u: string }).u;
+      });
+    const before = await stamp();
+    expect((await patch({ loginOtp: 'off' }, owner.token)).status).toBe(204);
+    expect((await settingsOf(tenantA))?.loginOtp).toBeUndefined();
+    expect(await stamp()).toBe(before);
+    expect(await auditCount(tenantA)).toBe(0);
+  });
+
   it('turning on is refused while the runtime channel is unavailable: nothing written', async () => {
     const reply = await patch({ loginOtp: 'on' }, owner.token);
     expect(codeOf(reply)).toBe('409 OTP_CHANNEL_UNAVAILABLE');
@@ -94,7 +109,10 @@ describe('PATCH /api/tenant/login-otp', () => {
     expect(await auditCount(tenantA)).toBe(0);
   });
 
-  it('off is allowed (204 no-store), audited once, and a repeat writes nothing', async () => {
+  it('off after an explicit on is allowed (204 no-store), audited once, and a repeat writes nothing', async () => {
+    await withTenant(tenantA, (tx) =>
+      tx.execute(sql`UPDATE tenants SET settings = settings || '{"loginOtp":"on"}'`),
+    );
     const reply = await patch({ loginOtp: 'off' }, owner.token);
     expect([reply.status, reply.headers['cache-control'], reply.text]).toEqual([
       204,
@@ -107,12 +125,16 @@ describe('PATCH /api/tenant/login-otp', () => {
   });
 
   it('acts on the caller tenant only; a foreign token on this host is refused', async () => {
+    await withTenant(tenantB, (tx) =>
+      tx.execute(sql`UPDATE tenants SET settings = settings || '{"loginOtp":"on"}'`),
+    );
     const before = await settingsOf(tenantB);
     expect((await patch({ loginOtp: 'off' }, foreignOwner.token)).status).toBe(401);
     expect(
       (await patch({ loginOtp: 'off' }, foreignOwner.token, 'lotp-b.spa.localhost')).status,
     ).toBe(204);
-    expect(await settingsOf(tenantB)).not.toEqual(before);
+    expect(before?.loginOtp).toBe('on');
+    expect((await settingsOf(tenantB))?.loginOtp).toBe('off');
     expect((await settingsOf(tenantA))?.loginOtp).toBe('off');
   });
 });
@@ -122,6 +144,19 @@ describe('LoginOtpSettingsService', () => {
   it('refuses on with the runtime channel; no audit', async () => {
     const svc = new LoginOtpSettingsService(unavailableOtpChannel, new AuditWriter());
     await expect(svc.set(actor(), 'on')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('already-on is a 204-style no-op even when the channel is unavailable (no 409, no audit)', async () => {
+    await withTenant(tenantA, (tx) =>
+      tx.execute(sql`UPDATE tenants SET settings = settings || '{"loginOtp":"on"}'`),
+    );
+    const before = await auditCount(tenantA);
+    const svc = new LoginOtpSettingsService(unavailableOtpChannel, new AuditWriter());
+    expect(await svc.set(actor(), 'on')).toBe(false);
+    expect(await auditCount(tenantA)).toBe(before);
+    await withTenant(tenantA, (tx) =>
+      tx.execute(sql`UPDATE tenants SET settings = settings - 'loginOtp'`),
+    );
   });
 
   it('with an available channel: on keeps other settings, audits atomically, no secret in the row', async () => {
@@ -140,7 +175,10 @@ describe('LoginOtpSettingsService', () => {
       ),
     );
     expect((row.rows[0] as { j: string }).j).toContain('login_otp');
-    expect((row.rows[0] as { j: string }).j).toContain('"after":{"settingKeys": ["login_otp"]}');
+    const j = (row.rows[0] as { j: string }).j;
+    expect(j).toContain('"settingKeys": ["login_otp"]');
+    expect(j).toContain('"login_otp_from": "off"');
+    expect(j).toContain('"login_otp_to": "on"');
   });
 
   it('rolls back the setting when the audit fails', async () => {
@@ -150,5 +188,18 @@ describe('LoginOtpSettingsService', () => {
     const svc = new LoginOtpSettingsService(new FakeOtpChannel(), failing);
     await expect(svc.set(actor(), 'off')).rejects.toThrow('audit down');
     expect((await settingsOf(tenantA))?.loginOtp).toBe('on');
+  });
+
+  it('audits off with from=on, to=off', async () => {
+    const svc = new LoginOtpSettingsService(new FakeOtpChannel(), new AuditWriter());
+    expect(await svc.set(actor(), 'off')).toBe(true);
+    const row = await withTenant(tenantA, async (tx) =>
+      tx.execute(
+        sql`SELECT row_to_json(a)::text AS j FROM audit_logs a WHERE action = 'tenant.settings_changed' ORDER BY created_at DESC LIMIT 1`,
+      ),
+    );
+    const j = (row.rows[0] as { j: string }).j;
+    expect(j).toContain('"login_otp_from": "on"');
+    expect(j).toContain('"login_otp_to": "off"');
   });
 });

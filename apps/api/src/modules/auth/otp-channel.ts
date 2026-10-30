@@ -50,3 +50,5 @@ export const unavailableOtpChannel: OtpChannel = Object.freeze({
   available: false,
   deliver: () => Promise.reject(new OtpChannelUnavailableError()),
 });
+/** DI token of the runtime OtpChannel: unavailable until a real one is approved (Q-05). */
+export const OTP_CHANNEL = Symbol('OTP_CHANNEL');

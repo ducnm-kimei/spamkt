@@ -20,9 +20,9 @@ import {
 import { AUTH_REDIS_OPTIONS, LoginLimiter, PASSWORD_CHANGE_LIMITER } from './login-limiter.js';
 import { LoginService } from './login.service.js';
 import { MeSessionsController } from './me-sessions.controller.js';
-import { type OtpChannel, unavailableOtpChannel } from './otp-channel.js';
+import { OTP_CHANNEL, type OtpChannel, unavailableOtpChannel } from './otp-channel.js';
 import { LoginOtpSettingsController } from './login-otp-settings.controller.js';
-import { LOGIN_OTP_CHANNEL, LoginOtpSettingsService } from './login-otp-settings.service.js';
+import { LoginOtpSettingsService } from './login-otp-settings.service.js';
 import { OtpController } from './otp.controller.js';
 import { OtpService } from './otp.service.js';
 import { PasswordChangeController } from './password-change.controller.js';
@@ -47,8 +47,6 @@ const otpResendLimiter = (redis: Redis, auth: NonNullable<ApiConfig['auth']>) =>
   );
 
 export const AUTH_REDIS = Symbol('AUTH_REDIS');
-/** The runtime OtpChannel: unavailable until a real one is approved (Q-05); tests build their own. */
-export const OTP_CHANNEL = Symbol('OTP_CHANNEL');
 
 @Module({
   imports: [AuditModule, RbacModule],
@@ -113,7 +111,6 @@ export const OTP_CHANNEL = Symbol('OTP_CHANNEL');
       },
     },
     { provide: OTP_CHANNEL, useValue: unavailableOtpChannel satisfies OtpChannel },
-    { provide: LOGIN_OTP_CHANNEL, useExisting: OTP_CHANNEL },
     LoginOtpSettingsService,
     {
       provide: OtpService,

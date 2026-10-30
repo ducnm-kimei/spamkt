@@ -2071,7 +2071,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Turning it on while no OTP channel can deliver (OTP_CHANNEL_UNAVAILABLE); nothing changes. */
+      /** @description Turning it on (off to on) while no OTP channel can deliver (OTP_CHANNEL_UNAVAILABLE); nothing changes. Already on is a 204 no-op. */
       409: {
         headers: {
           [name: string]: unknown;

@@ -14,9 +14,7 @@ import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
-import type { OtpChannel } from './otp-channel.js';
-
-export const LOGIN_OTP_CHANNEL = Symbol('LOGIN_OTP_CHANNEL');
+import { OTP_CHANNEL, type OtpChannel } from './otp-channel.js';
 
 export interface LoginOtpActor {
   readonly tenantId: string;
@@ -26,31 +24,38 @@ export interface LoginOtpActor {
 @Injectable()
 export class LoginOtpSettingsService {
   constructor(
-    @Inject(LOGIN_OTP_CHANNEL) private readonly channel: OtpChannel,
+    @Inject(OTP_CHANNEL) private readonly channel: OtpChannel,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
   ) {}
 
-  /** Returns whether the stored value changed. */
+  /** Returns whether the stored value changed. An absent key counts as 'off'. */
   async set(actor: LoginOtpActor, mode: LoginOtpMode, context?: AuditContext): Promise<boolean> {
-    if (mode === 'on' && !this.channel.available) {
-      throw new AppException(409, OTP_ERROR_CODES.OTP_CHANNEL_UNAVAILABLE);
-    }
     return withTenant(actor.tenantId, async (tx) => {
-      const rows = await tx
+      const [row] = await tx
+        .select({ current: sql<string>`coalesce(${tenants.settings}->>'loginOtp', 'off')` })
+        .from(tenants)
+        .where(eq(tenants.id, actor.tenantId))
+        .for('update');
+      if (row === undefined || row.current === mode) return false;
+      // Only a real off -> on transition needs a channel that can deliver.
+      if (mode === 'on' && !this.channel.available) {
+        throw new AppException(409, OTP_ERROR_CODES.OTP_CHANNEL_UNAVAILABLE);
+      }
+      await tx
         .update(tenants)
         .set({
           settings: sql`jsonb_set(${tenants.settings}, '{loginOtp}', to_jsonb(${mode}::text))`,
         })
-        .where(
-          sql`${eq(tenants.id, actor.tenantId)} and ${tenants.settings}->>'loginOtp' is distinct from ${mode}`,
-        )
-        .returning({ id: tenants.id });
-      if (rows.length === 0) return false;
+        .where(eq(tenants.id, actor.tenantId));
       await this.audit.record(tx, {
         action: 'tenant.settings_changed',
         actor: { kind: 'user', id: actor.userId },
         objectId: actor.tenantId,
-        after: { settingKeys: ['login_otp'] },
+        after: {
+          settingKeys: ['login_otp'],
+          login_otp_from: row.current === 'on' ? 'on' : 'off',
+          login_otp_to: mode,
+        },
         ...(context === undefined ? {} : { context }),
       });
       return true;
