@@ -1,6 +1,7 @@
 // HTTP contracts shared by apps/api (response shape, later Swagger DTOs) and apps/web (parsing).
 import { z } from 'zod';
 import { errorCodeSchema } from './errors.ts';
+import { loginOtpModeSchema } from './otp.ts';
 
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
 
@@ -57,3 +58,32 @@ export function pageSchema<Item extends z.ZodType>(item: Item) {
 }
 /** A page of `Item` (the item schema's output type), as `pageSchema` parses it. */
 export type Page<Item> = z.infer<ReturnType<typeof pageSchema<z.ZodType<Item>>>>;
+
+// GET /api/tenant and GET /api/tenant/subscription (S1-12a). Strict: nothing else leaves the server.
+// `settings` lists the known keys only (unknown or future keys are never echoed); an invalid stored
+// loginOtp is an error, never silently 'off'. `defaultHostname` is derived (slug + root domain).
+export const tenantProfileResponseSchema = z.strictObject({
+  id: z.uuid(),
+  name: z.string().min(1),
+  slug: z.string().min(3),
+  defaultHostname: z.string().min(1),
+  settings: z.strictObject({ loginOtp: loginOtpModeSchema }),
+});
+export type TenantProfileResponse = z.infer<typeof tenantProfileResponseSchema>;
+
+/** Current plan and effective quotas of the tenant; usage may exceed a quota, an inactive plan stays. */
+export const tenantSubscriptionResponseSchema = z.strictObject({
+  plan: z.strictObject({
+    code: z.string().min(1),
+    name: z.string().min(1),
+    active: z.boolean(),
+    features: z.array(z.string()),
+  }),
+  branchQuota: z.int().positive(),
+  userQuota: z.int().positive(),
+  usedBranches: z.int().nonnegative(),
+  usedUsers: z.int().nonnegative(),
+  startsAt: z.iso.datetime(),
+  endsAt: z.iso.datetime().nullable(),
+});
+export type TenantSubscriptionResponse = z.infer<typeof tenantSubscriptionResponseSchema>;

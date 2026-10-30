@@ -11,6 +11,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthGuard } from './modules/auth/auth.guard.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { TenantProfileModule } from './modules/tenant/tenant.module.js';
 import { PlatformAuthModule } from './modules/platform/auth/platform-auth.module.js';
 import { createPlatformGuard } from './modules/platform/auth/platform.guard.js';
 import { PermissionGuard } from './modules/rbac/permission.guard.js';
@@ -86,6 +87,7 @@ export async function createApp(
     TenantModule.forRoot(tenantResolver),
     AuthModule,
     RbacModule,
+    TenantProfileModule,
     // Without the platform settings neither the guard nor these routes exist: 404 (fail closed).
     ...(platform === undefined ? [] : [PlatformAuthModule]),
     DevPushModule.register(config),
