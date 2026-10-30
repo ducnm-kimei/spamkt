@@ -129,7 +129,7 @@ describe('GET /api/tenant', () => {
       expect(body).toMatchObject({
         id: tenantA,
         name: 'Spa profile A',
-        settings: { loginOtp: 'off' },
+        settings: { loginOtp: 'off', brandColor: null },
       });
       expect(body.defaultHostname).toBe(`${body.slug}.spa.localhost`);
       expect(reply.text).not.toContain('future');
@@ -149,15 +149,18 @@ describe('GET /api/tenant', () => {
     );
     const reply = await get('/tenant', owner.token);
     expect(reply.status).toBe(200);
-    expect(json(reply.text).settings).toEqual({ loginOtp: 'on' });
+    expect(json(reply.text).settings).toEqual({ loginOtp: 'on', brandColor: null });
     await withTenant(tenantA, (tx) => tx.execute(sql`UPDATE tenants SET settings = '{}'`));
-    expect(json((await get('/tenant', owner.token)).text).settings).toEqual({ loginOtp: 'off' });
+    expect(json((await get('/tenant', owner.token)).text).settings).toEqual({
+      loginOtp: 'off',
+      brandColor: null,
+    });
   });
 
   it('documents the same fields in Swagger as the zod contract', () => {
     const doc = (c: new () => object) =>
       Object.keys(Reflect.getMetadata('swagger/apiModelPropertiesArray', c.prototype) ?? {});
-    expect(Object.values(TENANT_MODELS)).toHaveLength(4);
+    expect(Object.values(TENANT_MODELS)).toHaveLength(5);
     expect(doc(TENANT_MODELS.TenantProfileDto).length).toBe(
       Object.keys(tenantProfileResponseSchema.shape).length,
     );

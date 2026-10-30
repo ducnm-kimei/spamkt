@@ -1,10 +1,14 @@
 // GET /api/tenant (any signed-in staff member) and GET /api/tenant/subscription (subscription.manage,
 // owner-only by default; US-ADM-05). Read-only, no-store; the tenant is the principal's own.
-import { Controller, Get, Header, Inject, Req } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
+import { Body, Controller, Get, Header, Inject, Patch, Req } from '@nestjs/common';
+import { ApiBody, ApiOkResponse, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
 import {
+  API_ERROR_CODES,
   AUTH_ERROR_CODES,
+  BRAND_COLORS,
   LOGIN_OTP_MODES,
+  OTP_ERROR_CODES,
+  tenantSettingsUpdateRequestSchema,
   type TenantProfileResponse,
   type TenantSubscriptionResponse,
 } from '@spamkt/shared';
@@ -13,11 +17,26 @@ import { AppException } from '../../platform/errors/problem.filter.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { Authenticated, RequirePermission } from '../../platform/security/route-access.js';
 import { principalOf } from '../auth/auth.guard.js';
+import { auditContextOf, guarded } from '../auth/me-sessions.controller.js';
 import { TenantService } from './tenant.service.js';
 
 class TenantSettingsDto {
   @ApiProperty({ enum: LOGIN_OTP_MODES })
   loginOtp!: 'off' | 'on';
+
+  @ApiProperty({ enum: BRAND_COLORS, nullable: true })
+  brandColor!: (typeof BRAND_COLORS)[number] | null;
+}
+
+class TenantSettingsUpdateDto {
+  @ApiProperty({ required: false, minLength: 1, maxLength: 120, description: 'Trimmed.' })
+  name?: string;
+
+  @ApiProperty({ required: false, enum: BRAND_COLORS })
+  brandColor?: (typeof BRAND_COLORS)[number];
+
+  @ApiProperty({ required: false, enum: LOGIN_OTP_MODES })
+  loginOtp?: 'off' | 'on';
 }
 
 class TenantProfileDto implements TenantProfileResponse {
@@ -85,6 +104,7 @@ class TenantSubscriptionDto implements TenantSubscriptionResponse {
 export const TENANT_MODELS = {
   TenantProfileDto,
   TenantSettingsDto,
+  TenantSettingsUpdateDto,
   TenantSubscriptionDto,
   SubscriptionPlanDto,
 };
@@ -108,6 +128,31 @@ export class TenantController {
   @ApiProblemResponse(401, 'Not signed in (AUTH_UNAUTHENTICATED).')
   profile(@Req() req: Request): Promise<TenantProfileResponse> {
     return this.tenant.profile(tenantOf(req));
+  }
+
+  @Patch()
+  @RequirePermission('tenant.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'updateTenant',
+    summary: 'Change the display name, brand color and/or login OTP (only the keys sent).',
+  })
+  @ApiBody({ type: TenantSettingsUpdateDto })
+  @ApiOkResponse({ type: TenantProfileDto })
+  @ApiProblemResponse(400, 'Unknown, invalid or empty body (BAD_REQUEST).')
+  @ApiProblemResponse(403, 'Missing tenant.settings (PERMISSION_DENIED).')
+  @ApiProblemResponse(
+    409,
+    `Turning login OTP on while no channel can deliver (${OTP_ERROR_CODES.OTP_CHANNEL_UNAVAILABLE}); nothing in the request is applied.`,
+  )
+  update(@Req() req: Request, @Body() body: unknown): Promise<TenantProfileResponse> {
+    const parsed = tenantSettingsUpdateRequestSchema.safeParse(body);
+    if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    const principal = principalOf(req);
+    if (principal === undefined) {
+      throw new AppException(401, AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
+    }
+    return guarded(this.tenant.update(principal, parsed.data, auditContextOf(req)));
   }
 
   @Get('subscription')

@@ -63,14 +63,46 @@ export type Page<Item> = z.infer<ReturnType<typeof pageSchema<z.ZodType<Item>>>>
 // `settings` lists the known keys only (unknown or future keys are never echoed); an invalid stored
 // loginOtp is the effective mode (fail closed). `defaultHostname` is derived (slug + root domain), null
 // when no root domain is configured.
+// Brand colors: a finite palette of theme token names (the web maps each to a shade that is >= 4.5:1
+// against white text, WCAG AA), so any choice stays legible. Free-form colors are not accepted.
+export const BRAND_COLORS = [
+  'teal',
+  'emerald',
+  'blue',
+  'violet',
+  'pink',
+  'red',
+  'amber',
+  'slate',
+] as const;
+export const brandColorSchema = z.enum(BRAND_COLORS);
+export type BrandColor = z.infer<typeof brandColorSchema>;
+
 export const tenantProfileResponseSchema = z.strictObject({
   id: z.uuid(),
   name: z.string().min(1),
   slug: z.string().min(3),
   defaultHostname: z.string().min(1).nullable(),
-  settings: z.strictObject({ loginOtp: loginOtpModeSchema }),
+  settings: z.strictObject({
+    loginOtp: loginOtpModeSchema,
+    brandColor: brandColorSchema.nullable(),
+  }),
 });
 export type TenantProfileResponse = z.infer<typeof tenantProfileResponseSchema>;
+
+/**
+ * PATCH /api/tenant (S1-12b): only the keys present change. Strict: slug, domains, status, quotas,
+ * tenant id and arbitrary settings are rejected, and so is an empty body. `loginOtp` is applied
+ * through the login-OTP service (channel check); one refused field refuses the whole request.
+ */
+export const tenantSettingsUpdateRequestSchema = z
+  .strictObject({
+    name: z.string().trim().min(1).max(120).optional(),
+    brandColor: brandColorSchema.optional(),
+    loginOtp: loginOtpModeSchema.optional(),
+  })
+  .refine((v) => Object.values(v).some((x) => x !== undefined));
+export type TenantSettingsUpdateRequest = z.infer<typeof tenantSettingsUpdateRequestSchema>;
 
 /** Current plan and effective quotas of the tenant; usage may exceed a quota, an inactive plan stays. */
 export const tenantSubscriptionResponseSchema = z.strictObject({
