@@ -195,3 +195,28 @@ export async function consumeOtpChallenge(
     .returning({ id: otpChallenges.id });
   return rows.length === 1;
 }
+
+/**
+ * Retires every live challenge of a user (consumed_at = clock_timestamp()): called by every
+ * password writer in the SAME transaction as the write, under the user -> credentials locks, so a
+ * password step proved with the old password can neither be resent nor verified afterwards.
+ * Returns how many were retired. Consumed rows are left to the next createOtpChallenge.
+ */
+export async function retireUserOtpChallenges(
+  tx: Tx,
+  tenantId: string,
+  userId: string,
+): Promise<number> {
+  const rows = await tx
+    .update(otpChallenges)
+    .set({ consumedAt: TOUCH, updatedAt: TOUCH })
+    .where(
+      and(
+        eq(otpChallenges.tenantId, tenantId),
+        eq(otpChallenges.userId, userId),
+        sql`${otpChallenges.consumedAt} IS NULL`,
+      ),
+    )
+    .returning({ id: otpChallenges.id });
+  return rows.length;
+}

@@ -49,6 +49,7 @@ import {
 import type { LoginLimiter, LoginTicket } from './login-limiter.js';
 import { LoginLimiterError } from './login-limiter.js';
 import { ARGON2_SLOTS, LoginAbortedError, LoginBusyError } from './login.service.js';
+import { retireUserOtpChallenges } from './otp.repository.js';
 import { PasswordService } from './password.service.js';
 import { revokeSessionsWithEffects } from './session-revocation.js';
 
@@ -173,6 +174,7 @@ export class CredentialTokenConsumeService {
       if (locked === undefined || !(await savePasswordHash(tx, found.userId, hash)))
         throw invalid();
     }
+    await retireUserOtpChallenges(tx, req.tenantId, found.userId); // stale password step dies
     await revokeSessionsWithEffects(tx, this.audit, {
       mode: 'all',
       userId: found.userId,
