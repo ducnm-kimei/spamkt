@@ -16,6 +16,14 @@
 // auth.login_succeeded, all or nothing; a failure commits, then auth.login_failed is written
 // standalone, then `invalid` is returned. (6) After a success commits: sign the access token, then
 // concurrently, best effort, forgive the IP reservation and request the token cleanup.
+// OTP (S1-11d): when the tenant's settings.loginOtp is not 'off' (absent = off; an invalid explicit
+// value counts as on: never a bypass) a correct password is only the first step. Inside the same
+// write transaction OtpService.issue creates the challenge and delivers the code; NO session,
+// token, lockout reset, last_login or auth.login_succeeded exists until OtpService.verify (method
+// password_otp). The password step writes no audit (it is neither a login nor a failure) and does
+// not forgive the IP reservation, so password-correct logins stay bounded per IP (no OTP flooding).
+// No usable channel: OtpChannelUnavailableError (503 OTP_CHANNEL_UNAVAILABLE), transaction rolled
+// back, never a password-only fallback. 'off' never touches the channel.
 // Audit never holds the identifier: its kind (phone/email), the user id when one matched, a reason.
 import { parseLoginIdentifier } from '@spamkt/shared';
 import { eq, sql } from 'drizzle-orm';
@@ -40,6 +48,8 @@ import {
 import type { LoginLimiter } from './login-limiter.js';
 import type { PasswordService } from './password.service.js';
 import { createSession, type SessionTimes } from './sessions.repository.js';
+import { OtpChannelUnavailableError } from './otp-channel.js';
+import type { OtpService } from './otp.service.js';
 import { enqueueTokenCleanup } from './token-cleanup.job.js';
 import { generateRefreshToken, signAccessToken } from './token.service.js';
 
@@ -141,6 +151,8 @@ export type LoginOutcome =
   | ({ readonly kind: 'success' } & IssuedTokens)
   /** 401 AUTH_INVALID_CREDENTIALS, whatever the reason. */
   | { readonly kind: 'invalid' }
+  /** Password right, tenant OTP on: no session yet; the code went to the channel (S1-11d). */
+  | { readonly kind: 'otp_required'; readonly challengeId: string; readonly expiresAt: Date }
   /** 429 AUTH_TOO_MANY_ATTEMPTS with Retry-After. LoginLimiterError and LoginBusyError are 503. */
   | { readonly kind: 'rate_limited'; readonly retryAfterSeconds: number };
 
@@ -154,6 +166,8 @@ export interface LoginDeps {
   readonly limiter: LoginLimiter;
   readonly audit: AuditWriter;
   readonly auth: ApiAuthConfig;
+  /** Absent: a tenant with OTP on fails closed (OtpChannelUnavailableError). */
+  readonly otp?: Pick<OtpService, 'issue'>;
   readonly onBestEffortFailure?: (code: BestEffortFailure) => void;
 }
 
@@ -175,13 +189,15 @@ export function deviceLabelOf(label: string | undefined): string | undefined {
   return cut === '' ? undefined : cut;
 }
 
-/** Whether the tenant of the transaction is active (an absent tenant is not). */
-async function tenantActive(tx: Tx, tenantId: string): Promise<boolean> {
+/** Whether the tenant of the transaction is active (an absent tenant is not) and whether it
+ * requires the login OTP: anything but an absent or explicit 'off' (fail closed). One statement. */
+async function tenantGate(tx: Tx, tenantId: string) {
   const [row] = await tx
-    .select({ s: tenants.status })
+    .select({ s: tenants.status, settings: tenants.settings })
     .from(tenants)
     .where(eq(tenants.id, tenantId));
-  return row?.s === 'active';
+  const mode = (row?.settings as Record<string, unknown> | undefined)?.loginOtp;
+  return { active: row?.s === 'active', otpRequired: mode !== undefined && mode !== 'off' };
 }
 
 /** Who holds an identifier, any status (for the audit reason only; never user_credentials). */
@@ -208,7 +224,7 @@ export class LoginService {
     ctx: LoginContext,
     body: { readonly identifier: string; readonly password: string },
   ): Promise<LoginOutcome> {
-    const { limiter, passwords, auth, audit } = this.deps;
+    const { limiter, passwords, auth, audit, otp } = this.deps;
     const admission = await limiter.admit(ctx.tenantId, ctx.ip);
     if (!admission.allowed) {
       if (admission.firstRefusal) await this.#audit(ctx, undefined, { reason: 'rate_limited' });
@@ -226,7 +242,7 @@ export class LoginService {
     let verified: boolean;
     try {
       read = await withTenant(ctx.tenantId, async (tx) => ({
-        active: await tenantActive(tx, ctx.tenantId),
+        active: (await tenantGate(tx, ctx.tenantId)).active,
         credential: await findLoginCredential(tx, identifier ?? SENTINEL_IDENTIFIER),
         holder: await holderOf(tx, identifier ?? SENTINEL_IDENTIFIER),
       }));
@@ -241,9 +257,12 @@ export class LoginService {
     const lockedAtRead = credential !== undefined && isLocked(credential, credential.now);
     const refresh = generateRefreshToken();
     const deviceLabel = deviceLabelOf(ctx.deviceLabel);
-    type Committed = { failure: Failure } | { session: SessionTimes };
+    type Committed =
+      | { failure: Failure }
+      | { session: SessionTimes }
+      | { otp: { challengeId: string; expiresAt: Date } };
     const result = await withTenant(ctx.tenantId, async (tx): Promise<Committed> => {
-      const tenantNow = await tenantActive(tx, ctx.tenantId);
+      const { active: tenantNow, otpRequired } = await tenantGate(tx, ctx.tenantId);
       const locked = await lockLoginCredential(tx, credential?.userId ?? SENTINEL_ID);
       if (credential === undefined || locked === undefined) {
         await saveLockoutState(tx, SENTINEL_ID, RESET_LOCKOUT_STATE); // same shape, changes nothing
@@ -271,6 +290,11 @@ export class LoginService {
         if (!tenantNow) return { failure: { reason: 'tenant_suspended' } };
         const reason = counts ? 'invalid_credentials' : 'locked';
         return { failure: { reason, userId: locked.userId } };
+      }
+      if (otpRequired) {
+        if (!otp) throw new OtpChannelUnavailableError();
+        await saveLockoutState(tx, locked.userId, state); // reset only after the OTP succeeds
+        return { otp: await otp.issue(tx, { tenantId: ctx.tenantId, userId: locked.userId }) };
       }
       await saveLockoutState(tx, locked.userId, RESET_LOCKOUT_STATE);
       const session = await createSession(
@@ -302,7 +326,14 @@ export class LoginService {
         context: ctx,
       });
       return { session };
+    }).catch(async (error: unknown) => {
+      // Right password, no channel: not a failed attempt (the 503 is ours); give the slot back.
+      if (error instanceof OtpChannelUnavailableError) {
+        await limiter.forgive(admission.ticket).catch(() => undefined);
+      }
+      throw error;
     });
+    if ('otp' in result) return { kind: 'otp_required', ...result.otp };
     if ('failure' in result) {
       await this.#audit(ctx, identifier?.kind, result.failure);
       return { kind: 'invalid' };
