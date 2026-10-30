@@ -79,11 +79,14 @@ describe('audit action catalogue', () => {
       'role.updated',
       'tenant.settings_changed',
       'user.activation_link_created',
+      'user.created',
       'user.disabled',
       'user.enabled',
+      'user.identifier_changed',
       'user.password_changed',
       'user.password_reset_link_created',
       'user.password_set',
+      'user.updated',
       'user_role.assigned',
       'user_role.revoked',
     ]);
@@ -313,7 +316,12 @@ describe('sanitizeAuditEntry', () => {
             ? { kind: 'anonymous' }
             : user();
       // A revocation always names its reason (which fixes the actor kind).
-      const extra = action === 'auth.session_revoked' ? { after: { reason: 'self' } } : {};
+      const extra =
+        action === 'auth.session_revoked'
+          ? { after: { reason: 'self' } }
+          : action.startsWith('user_role.')
+            ? { after: { branchId: null } } // the location key is required
+            : {};
       rejection({ action, actor, ...extra });
       expect(sanitizeAuditEntry({ action, actor, objectId: uuidv7(), ...extra }).action).toBe(
         action,

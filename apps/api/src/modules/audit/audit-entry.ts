@@ -57,8 +57,13 @@ const define = <const A extends Actors, O extends IdSchema, F extends Fields>(
   fields = {} as F,
 ) => Object.freeze({ objectType, actors, objectId, fields: Object.freeze(fields) });
 
+const identifierField = z.enum(['phone', 'email']);
+// Non-identifier profile fields only: phone and email edits are audited by user.identifier_changed.
+const profileField = z.enum(['full_name']);
+const distinct = (list: readonly unknown[]) => new Set(list).size === list.length;
 const roleFields = { name: changed, permissions: grants };
-const assignmentFields = { roleId: uuid, branchId: uuid };
+// branchId null: the chain-wide location (every branch).
+const assignmentFields = { roleId: uuid, branchId: uuid.nullable() };
 const channelFields = { branchId: uuid, channelType: z.enum(CHANNEL_KINDS) };
 const campaignFields = {
   name: changed,
@@ -122,6 +127,21 @@ export const AUDIT_ACTIONS = Object.freeze({
   // objectId: the user whose role changed.
   'user_role.assigned': define('user', BY_USER, REQUIRED, assignmentFields),
   'user_role.revoked': define('user', BY_USER, REQUIRED, assignmentFields),
+  // Staff accounts (S1-13; US-TEN-01). objectId: the user. Ids, counts and field names only: never
+  // a name, phone, email, activation link, token or digest. user.created: the account starts
+  // invited with `assignmentCount` assignments (each also recorded as user_role.assigned).
+  'user.created': define('user', BY_USER, REQUIRED, {
+    status: z.literal('invited'),
+    assignmentCount: count.min(1),
+  }),
+  // A non-identifier profile edit (the name): `fields` names what changed, never the values.
+  'user.updated': define('user', BY_USER, REQUIRED, {
+    fields: z.array(profileField).min(1).max(1).refine(distinct),
+  }),
+  // A login identifier (phone and/or email) changed; `fields` says which, never the values.
+  'user.identifier_changed': define('user', BY_USER, REQUIRED, {
+    fields: z.array(identifierField).min(1).max(2).refine(distinct),
+  }),
   // Account status (S1-09; US-TEN-06). objectId: the user disabled or enabled again.
   'user.disabled': define('user', BY_USER, REQUIRED),
   'user.enabled': define('user', BY_USER, REQUIRED),
@@ -309,6 +329,9 @@ function contradicts(d: {
   objectId?: string;
   after?: { reason?: unknown; identifierKind?: unknown };
 }): boolean {
+  // A revoke without its location (null = chain-wide) could not be told apart from another one.
+  if (d.action === 'user_role.assigned' || d.action === 'user_role.revoked')
+    return d.after === undefined || !Object.hasOwn(d.after, 'branchId');
   const reason = d.after?.reason;
   if (d.action === 'auth.login_failed') {
     if (ANONYMOUS_REASONS.has(reason) && d.objectId !== undefined) return true;
