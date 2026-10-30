@@ -130,6 +130,7 @@ describe('OTP namespaces', () => {
     const otp = new LoginLimiter(redis, config.auth!, 'otp');
     expect((await otp.admitUser(tenant, user)).allowed).toBe(true); // own namespace
     expect(resend.keyOf(tenant, IP).startsWith(`otp_resend:login_fail:${tenant}:`)).toBe(true);
+    await expect(resend.admit(tenant, IP)).rejects.toThrow(); // user-only namespace
   });
 });
 

@@ -44,10 +44,6 @@ export const AUTH_REDIS_OPTIONS = {
   enableOfflineQueue: true,
 } as const satisfies RedisOptions;
 
-/** Namespaces of the login OTP step (S1-11): `otp` limits verify attempts per IP and per user
- * (ipLimit window); `otp_resend` limits resends per user, built with an ipLimit of
- * OTP_MAX_RESENDS per OTP_RESEND_WINDOW_SECONDS and used through admitUser. */
-
 /** DI token of the limiter of POST /me/password (namespace `password`). */
 export const PASSWORD_CHANGE_LIMITER = Symbol('PASSWORD_CHANGE_LIMITER');
 
@@ -152,6 +148,11 @@ export function limiterKey(jwtSecret: KeyObject): KeyObject {
   return key;
 }
 
+/** Namespaces of the login OTP step (S1-11): `otp` limits verify attempts per IP and per user
+ * (ipLimit window); `otp_resend` limits resends per user, built with an ipLimit of
+ * OTP_MAX_RESENDS per OTP_RESEND_WINDOW_SECONDS and used through admitUser ONLY. */
+const USER_ONLY_NAMESPACES: readonly string[] = ['otp_resend'];
+
 export class LoginLimiter {
   readonly #key: KeyObject;
 
@@ -174,6 +175,9 @@ export class LoginLimiter {
 
   /** Reserves this attempt in the window of (tenant, ip), or refuses it with Retry-After. */
   async admit(tenant: string, ip: string): Promise<Admission> {
+    if (USER_ONLY_NAMESPACES.includes(this.namespace)) {
+      throw new LoginLimiterInputError(); // misuse: this namespace has no per-IP window
+    }
     return this.#reserve(this.keyOf(tenant, ip));
   }
 

@@ -10,17 +10,25 @@
 // keyed digest (bound to challenge, draft, current credential hash and resend count, so a changed
 // password kills an outstanding code) in constant time. A wrong code is counted by
 // recordWrongOtp and the transaction COMMITS (the failure is a returned value, never a throw),
-// then auth.login_failed (reason otp_failed, no code) is written standalone. A right code is
+// then auth.login_failed (method password_otp, reason otp_failed; tenant_suspended, disabled or
+// locked when the account cannot log in, as LoginService; no code) is written standalone. A right code is
 // consumed with the guarded UPDATE, then session, last_login_at and auth.login_succeeded follow in
 // the same transaction, all or nothing. (5) After COMMIT: sign the access token, forgive the
 // reservations, request the token cleanup (best effort).
 import type { KeyObject } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { tenants, users } from '../../db/schema/index.js';
 import type { ApiAuthConfig } from '../../platform/config/auth.js';
 import { withTenant } from '../../platform/db/index.js';
+import { ANONYMOUS_LOGIN_FAILURES } from '../audit/audit-entry.js';
 import type { AuditWriter } from '../audit/audit-writer.js';
-import { isLocked, lockLoginCredential } from './credentials.repository.js';
+import {
+  isLocked,
+  lockLoginCredential,
+  RESET_LOCKOUT_STATE,
+  saveLockoutState,
+} from './credentials.repository.js';
 import type { LoginLimiter, LoginTicket } from './login-limiter.js';
 import {
   type BestEffortFailure,
@@ -49,8 +57,9 @@ export interface OtpDeps {
   readonly onBestEffortFailure?: (code: BestEffortFailure) => void;
 }
 
+type FailReason = 'otp_failed' | 'tenant_suspended' | 'disabled' | 'locked';
 type Committed =
-  | { readonly kind: 'failed'; readonly userId?: string }
+  | { readonly kind: 'failed'; readonly userId?: string; readonly reason?: FailReason }
   | { readonly kind: 'session'; readonly session: SessionTimes };
 
 export class OtpService {
@@ -66,6 +75,8 @@ export class OtpService {
     const { limiter, audit, auth } = this.deps;
     const refused = (a: { retryAfterSeconds: number }) =>
       ({ kind: 'rate_limited', retryAfterSeconds: a.retryAfterSeconds }) as const;
+    // A malformed id is refused before the limiter spends anything.
+    if (!z.uuid().safeParse(body.challengeId).success) return { kind: 'invalid' };
     const ip = await limiter.admit(ctx.tenantId, ctx.ip);
     if (!ip.allowed) {
       if (ip.firstRefusal) await this.#failed(ctx, undefined, 'rate_limited');
@@ -74,7 +85,8 @@ export class OtpService {
     const known = await withTenant(ctx.tenantId, (tx) =>
       readOtpChallenge(tx, ctx.tenantId, body.challengeId, false),
     );
-    if (known === undefined) return { kind: 'invalid' };
+    // Dead, expired or consumed: replays must not spend the real user's per-user capacity.
+    if (known === undefined || !known.live) return { kind: 'invalid' };
     const user = await limiter.admitUser(ctx.tenantId, known.userId);
     if (!user.allowed) {
       if (user.firstRefusal) await this.#failed(ctx, known.userId, 'rate_limited');
@@ -83,7 +95,6 @@ export class OtpService {
     const refresh = generateRefreshToken();
     const deviceLabel = deviceLabelOf(ctx.deviceLabel);
     const result = await withTenant(ctx.tenantId, async (tx): Promise<Committed> => {
-      const failed = { kind: 'failed', userId: known.userId } as const;
       const [tenant] = await tx
         .select({ s: tenants.status })
         .from(tenants)
@@ -91,9 +102,13 @@ export class OtpService {
       const locked = await lockLoginCredential(tx, known.userId);
       const row = await readOtpChallenge(tx, ctx.tenantId, body.challengeId, true);
       if (row === undefined || row.userId !== known.userId || !row.live) return { kind: 'failed' };
-      if (tenant?.s !== 'active' || locked === undefined || isLocked(locked, locked.now)) {
-        return failed; // account no longer able to log in: uncounted, nothing issued
-      }
+      // Account no longer able to log in: uncounted, nothing issued; same reasons as LoginService.
+      const uid = known.userId;
+      if (tenant?.s !== 'active')
+        return { kind: 'failed', userId: uid, reason: 'tenant_suspended' };
+      if (locked === undefined) return { kind: 'failed', userId: uid, reason: 'disabled' };
+      if (isLocked(locked, locked.now)) return { kind: 'failed', userId: uid, reason: 'locked' };
+      const failed = { kind: 'failed', userId: uid, reason: 'otp_failed' } as const;
       const binding = {
         tenantId: ctx.tenantId,
         userId: row.userId,
@@ -106,7 +121,8 @@ export class OtpService {
         await recordWrongOtp(tx, ctx.tenantId, row.id); // committed with the transaction
         return failed;
       }
-      if (!(await consumeOtpChallenge(tx, ctx.tenantId, row.id))) return failed;
+      if (!(await consumeOtpChallenge(tx, ctx.tenantId, row.id))) return { kind: 'failed' };
+      await saveLockoutState(tx, row.userId, RESET_LOCKOUT_STATE); // as LoginService on success
       const session = await createSession(
         tx,
         {
@@ -129,14 +145,14 @@ export class OtpService {
         actor: { kind: 'user', id: row.userId },
         objectId: row.userId,
         // identifierKind is not known at this step (the password step typed it): omitted.
-        after: { method: 'password', sessionId: session.sessionId },
+        after: { method: 'password_otp', sessionId: session.sessionId },
         context: ctx,
       });
       return { kind: 'session', session };
     });
     if (result.kind === 'failed') {
       // A dead or foreign challenge (no user) is not audited: a replay flood stays out of the log.
-      if (result.userId) await this.#failed(ctx, result.userId, 'otp_failed');
+      if (result.userId) await this.#failed(ctx, result.userId, result.reason ?? 'otp_failed');
       return { kind: 'invalid' };
     }
     const { session } = result;
@@ -170,13 +186,13 @@ export class OtpService {
   async #failed(
     ctx: LoginContext,
     userId: string | undefined,
-    reason: 'otp_failed' | 'rate_limited',
+    reason: FailReason | 'rate_limited',
   ) {
     await this.deps.audit.recordStandalone(ctx.tenantId, {
       action: 'auth.login_failed',
       actor: { kind: 'anonymous' },
-      ...(userId && reason === 'otp_failed' ? { objectId: userId } : {}),
-      after: { method: 'password', reason },
+      ...(userId && !ANONYMOUS_LOGIN_FAILURES.includes(reason) ? { objectId: userId } : {}),
+      after: { method: 'password_otp', reason },
       context: ctx,
     });
   }

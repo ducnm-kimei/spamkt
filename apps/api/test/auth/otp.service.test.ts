@@ -107,6 +107,7 @@ describe('OtpService.verify', () => {
     expect((await state(t.tenantId, t.challengeId))?.consumedAt).not.toBeNull();
     const log = await audits(t.tenantId);
     expect(log.map((r) => r.action)).toEqual(['auth.login_succeeded']);
+    expect(log[0]!.after).toMatchObject({ method: 'password_otp' });
     const [user] = await withTenant(t.tenantId, (tx) =>
       tx.select().from(users).where(eq(users.id, t.userId)),
     );
@@ -149,7 +150,7 @@ describe('OtpService.verify', () => {
     expect(log[0]).toMatchObject({
       action: 'auth.login_failed',
       object_id: t.userId,
-      after: { method: 'password', reason: 'otp_failed' },
+      after: { method: 'password_otp', reason: 'otp_failed' },
     });
     const text = JSON.stringify(log);
     for (const secret of ['999999', CODE, t.challengeId]) expect(text).not.toContain(secret);
@@ -198,11 +199,114 @@ describe('OtpService.verify', () => {
         .set({ lockedUntil: sql`now() + interval '1 hour'`, lockoutLevel: 1 })
         .where(eq(userCredentials.userId, locked.userId)),
     );
-    for (const t of [suspended, disabled, locked]) {
-      expect(await service().verify(t.ctx, { challengeId: t.challengeId, code: CODE })).toEqual({
-        kind: 'invalid',
-      });
+    const cases = [
+      [suspended, 'tenant_suspended', undefined],
+      [disabled, 'disabled', disabled.userId],
+      [locked, 'locked', locked.userId],
+    ] as const;
+    for (const [t, reason, objectId] of cases) {
+      // a wrong code too: the account state decides the audited reason, nothing is counted
+      for (const code of [CODE, '999999']) {
+        expect(await service().verify(t.ctx, { challengeId: t.challengeId, code })).toEqual({
+          kind: 'invalid',
+        });
+      }
       expect(await sessions(t.tenantId)).toHaveLength(0);
+      expect((await state(t.tenantId, t.challengeId))?.attempts).toBe(0);
+      const log = await audits(t.tenantId);
+      expect(log.length).toBeGreaterThan(0);
+      for (const row of log) {
+        expect(row).toMatchObject({
+          action: 'auth.login_failed',
+          object_id: objectId ?? null,
+          after: { method: 'password_otp', reason },
+        });
+      }
+    }
+  });
+
+  it('a right code resets the credential lockout state', async () => {
+    const t = await setup();
+    await withTenant(t.tenantId, (tx) =>
+      tx
+        .update(userCredentials)
+        .set({ failedCount: 3, lockoutLevel: 1 })
+        .where(eq(userCredentials.userId, t.userId)),
+    );
+    expect((await service().verify(t.ctx, { challengeId: t.challengeId, code: CODE })).kind).toBe(
+      'success',
+    );
+    const [cred] = await withTenant(t.tenantId, (tx) =>
+      tx.select().from(userCredentials).where(eq(userCredentials.userId, t.userId)),
+    );
+    expect(cred).toMatchObject({ failedCount: 0, lockoutLevel: 0, lockedUntil: null });
+  });
+
+  it('a malformed or dead challenge id spends no limiter capacity', async () => {
+    const t = await setup();
+    const spent: string[] = [];
+    const spy = new OtpService({
+      limiter: {
+        admit: () => (spent.push('ip'), Promise.reject(new Error('spent'))),
+        admitUser: () => (spent.push('user'), Promise.reject(new Error('spent'))),
+        forgive: () => Promise.resolve(true),
+      },
+      audit: new AuditWriter(),
+      auth,
+    });
+    expect(await spy.verify(t.ctx, { challengeId: 'not-a-uuid', code: CODE })).toEqual({
+      kind: 'invalid',
+    });
+    expect(spent).toEqual([]);
+    // consumed challenge: the IP window is read, the per-user window is not
+    await service().verify(t.ctx, { challengeId: t.challengeId, code: CODE });
+    await expect(spy.verify(t.ctx, { challengeId: t.challengeId, code: CODE })).rejects.toThrow(
+      'spent',
+    );
+    expect(spent).toEqual(['ip']);
+  });
+
+  it('refuses at the per-user limit (429 type) and forgives both tickets on success', async () => {
+    const t = await setup();
+    const svc = service({ maxFailures: 2, windowSeconds: 600 });
+    const wrong = { challengeId: t.challengeId, code: '999999' };
+    // distinct IPs: only the user window can refuse
+    expect((await svc.verify({ ...t.ctx, ip: freshIp() }, wrong)).kind).toBe('invalid');
+    expect((await svc.verify({ ...t.ctx, ip: freshIp() }, wrong)).kind).toBe('invalid');
+    const refused = await svc.verify({ ...t.ctx, ip: freshIp() }, wrong);
+    expect(refused.kind).toBe('rate_limited');
+    // forgiveness: with a fresh user, three successful cycles from one IP (limit 2) never block,
+    // so both the IP and the user ticket were forgiven each time
+    const u = await setup();
+    for (let i = 0; i < 3; i++) {
+      const id = i === 0 ? u.challengeId : uuidv7();
+      if (i > 0) {
+        const draft = uuidv7();
+        const digest = digestOtpCode(
+          key,
+          {
+            tenantId: u.tenantId,
+            userId: u.userId,
+            challengeId: id,
+            sessionDraftId: draft,
+            credentialHash: HASH,
+            resendCount: 0,
+          },
+          CODE,
+        );
+        await withTenant(u.tenantId, (tx) =>
+          createOtpChallenge(tx, {
+            tenantId: u.tenantId,
+            userId: u.userId,
+            id,
+            sessionDraftId: draft,
+            digest,
+            channel: 'fake',
+          }),
+        );
+      }
+      const out = await svc.verify(u.ctx, { challengeId: id, code: CODE });
+      expect(out.kind).toBe('success');
     }
   });
 
