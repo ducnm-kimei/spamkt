@@ -48,10 +48,8 @@ import {
   staffListResponseSchema,
   staffMembershipSchema,
   staffSchema,
-  STAFF_ASSIGNMENTS_MAX,
   STAFF_PAGE_LIMIT_MAX,
   STAFF_STATUSES,
-  E164_PHONE_PATTERN,
   tenantProfileResponseSchema,
   tenantSubscriptionResponseSchema,
 } from '@spamkt/shared';
@@ -387,8 +385,9 @@ describe('Staff DTOs carry the constraints of the shared contract (S1-13c)', () 
     const doc = await createOpenApiDocument();
     const staff = schemaOf(doc, 'StaffDto')?.properties ?? {};
     expect(staff.status).toMatchObject({ enum: [...STAFF_STATUSES] });
-    expect(staff.phone).toMatchObject({ nullable: true, pattern: E164_PHONE_PATTERN.source });
-    expect(staff.memberships).toMatchObject({ maxItems: STAFF_ASSIGNMENTS_MAX });
+    expect(staff.phone).toMatchObject({ nullable: true });
+    expect(staff.phone).not.toHaveProperty('pattern');
+    expect(staff.memberships).not.toHaveProperty('maxItems');
     const list = schemaOf(doc, 'StaffListDto')?.properties ?? {};
     expect(list.items).toMatchObject({ maxItems: STAFF_PAGE_LIMIT_MAX });
     expect(list.total).toMatchObject({ type: 'integer', minimum: 0 });

@@ -159,7 +159,13 @@ describe('responses', () => {
 
   it('accepts full E.164 phones and a hidden-membership flag only', () => {
     expect(staffSchema.safeParse(staff).success).toBe(true);
-    expect(staffSchema.safeParse({ ...staff, phone: '09xx xxx 678' }).success).toBe(false);
+    // Response side is never stricter than the DB: odd stored values must not fail a page.
+    expect(staffSchema.safeParse({ ...staff, phone: '09xx xxx 678' }).success).toBe(true);
+    expect(staffSchema.safeParse({ ...staff, email: 'x'.repeat(300) }).success).toBe(true);
+    expect(
+      staffSchema.safeParse({ ...staff, memberships: Array(51).fill(staff.memberships[0]) })
+        .success,
+    ).toBe(true);
     expect(staffSchema.safeParse({ ...staff, passwordHash: 'x' }).success).toBe(false);
     expect(staffSchema.safeParse({ ...staff, memberships: [{ kind: 'hidden' }] }).success).toBe(
       false,

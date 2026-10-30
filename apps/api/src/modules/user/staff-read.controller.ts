@@ -8,7 +8,6 @@ import { ApiOkResponse, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger'
 import {
   API_ERROR_CODES,
   AUTH_ERROR_CODES,
-  CURSOR_MAX_LENGTH,
   STAFF_PAGE_LIMIT_DEFAULT,
   STAFF_PAGE_LIMIT_MAX,
   STAFF_SEARCH_MAX_LENGTH,
@@ -33,10 +32,10 @@ import { findStaff, listStaff } from './staff-read.repository.js';
 
 const DENIED = 'Missing user.manage (PERMISSION_DENIED).';
 
-function tenantOf(req: Request): string {
+function actorOf(req: Request) {
   const principal = principalOf(req);
   if (principal === undefined) throw new AppException(401, AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
-  return principal.tenantId;
+  return { tenantId: principal.tenantId };
 }
 
 @ApiTags('users')
@@ -61,7 +60,7 @@ export class StaffReadController {
   @ApiQuery({
     name: 'cursor',
     required: false,
-    schema: { type: 'string', minLength: 1, maxLength: CURSOR_MAX_LENGTH },
+    schema: { type: 'string', format: 'uuid' },
   })
   @ApiQuery({
     name: 'limit',
@@ -99,7 +98,7 @@ export class StaffReadController {
     if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     const access = scopeAccessOf(req, 'user.manage', filter);
     const page = await guarded(
-      withTenant(tenantOf(req), (tx) => listStaff(tx, access, parsed.data)),
+      withTenant(actorOf(req).tenantId, (tx) => listStaff(tx, access, parsed.data)),
     );
     return staffListResponseSchema.parse(page);
   }
@@ -118,7 +117,9 @@ export class StaffReadController {
   async get(@Req() req: Request, @Param('id') id: string): Promise<Staff> {
     const userId = uuidParam(id);
     const access = scopeAccessOf(req, 'user.manage');
-    const found = await guarded(withTenant(tenantOf(req), (tx) => findStaff(tx, access, userId)));
+    const found = await guarded(
+      withTenant(actorOf(req).tenantId, (tx) => findStaff(tx, access, userId)),
+    );
     if (found === undefined) throw scopedNotFound();
     return staffSchema.parse(found);
   }

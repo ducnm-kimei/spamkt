@@ -18,6 +18,7 @@ import {
 } from '../support/session-http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
+const TOKEN = `zq${uuidv7().slice(-12)}`;
 const HOST_A = 'su-a.spa.localhost';
 const HOST_B = 'su-b.spa.localhost';
 type Who = Awaited<ReturnType<typeof signedIn>>;
@@ -45,7 +46,7 @@ beforeAll(async () => {
     signedIn(tenantA, 'Chu'),
     signedIn(tenantA, 'Quan ly'),
     signedIn(tenantA, 'Le tan'),
-    signedIn(tenantA, 'Hai co so'),
+    signedIn(tenantA, `Hai ${TOKEN}`),
     signedIn(tenantA, 'Chi B'),
     signedIn(tenantB, 'Chu B'),
   ]);
@@ -102,9 +103,9 @@ describe('GET /api/users', () => {
     expect(row.memberships.map((m) => m.branch?.id)).toEqual([b1]);
     expect(row.hasHiddenMemberships).toBe(true);
     expect(row.phone).toMatch(/^\+849\d{8}$/);
-    const text = JSON.stringify(list);
-    expect(text).not.toContain(b2);
-    expect(text).not.toMatch(/password|token|session|digest/i);
+    expect(JSON.stringify(list)).not.toContain(b2);
+    // Exactly the projected keys: no credential, session or token field exists.
+    expect(Object.keys(row).sort()).toEqual(Object.keys(staffSchema.shape).sort());
   });
 
   it('filters and cursor pages agree with the total; the selector only narrows', async () => {
@@ -117,7 +118,9 @@ describe('GET /api/users', () => {
       [both, bOnly].map((u) => u.userId).sort(),
     );
     expect((await page('/users?status=disabled', owner)).total).toBe(0);
-    expect((await page('/users?q=Hai', owner)).total).toBe(1);
+    const hit = await page(`/users?q=${TOKEN}`, owner);
+    expect(ids(hit)).toEqual([both.userId]);
+    expect((await page(`/users?q=${uuidv7()}`, owner)).total).toBe(0);
     // A branch manager asking for B (or B+A) gets nothing from B.
     expect((await page(`/users?branchId=${b2}`, manager)).total).toBe(0);
     expect(ids(await page(`/users?branchIds=${b1},${b2}`, manager))).toEqual(
@@ -138,7 +141,28 @@ describe('GET /api/users', () => {
     ]) {
       expect((await get(`/users?${q}`, owner.token)).status, q).toBe(400);
     }
-    expect((await get('/users?cursor=zzz', owner.token)).status).toBe(200);
+    expect(codeOf(await get('/users?cursor=zzz', owner.token))).toBe('400 BAD_REQUEST');
+  });
+
+  it('lists a user with more than 50 memberships instead of failing the page (response is not stricter than the DB)', async () => {
+    const many = await signedIn(tenantA, 'Nhieu co so');
+    const extra = Array.from({ length: 51 }, () => uuidv7());
+    await withTenant(tenantA, async (tx) => {
+      const s = await seedSystemRoles(tx, tenantA);
+      await tx.insert(branches).values(extra.map((id) => ({ id, tenantId: tenantA, name: id })));
+      await tx.insert(userBranchRoles).values(
+        extra.map((branchId) => ({
+          tenantId: tenantA,
+          userId: many.userId,
+          branchId,
+          roleId: s.sale,
+        })),
+      );
+    });
+    const reply = await get(`/users/${many.userId}`, owner.token);
+    expect(reply.status).toBe(200);
+    expect(staffSchema.parse(json(reply.text)).memberships).toHaveLength(51);
+    expect((await get('/users', owner.token)).status).toBe(200);
   });
 
   it('never lists another tenant', async () => {

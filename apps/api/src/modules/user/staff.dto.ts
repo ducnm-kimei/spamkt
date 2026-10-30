@@ -3,9 +3,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import {
   CURSOR_MAX_LENGTH,
-  EMAIL_MAX_LENGTH,
-  E164_PHONE_PATTERN,
-  STAFF_ASSIGNMENTS_MAX,
   STAFF_PAGE_LIMIT_MAX,
   STAFF_STATUSES,
   SYSTEM_ROLE_KEYS,
@@ -51,12 +48,11 @@ export class StaffDto {
   @ApiProperty({
     type: String,
     nullable: true,
-    pattern: E164_PHONE_PATTERN.source,
     description: 'The full E.164 number, shown to every user.manage reader; null when none.',
   })
   phone!: string | null;
 
-  @ApiProperty({ type: String, nullable: true, minLength: 1, maxLength: EMAIL_MAX_LENGTH })
+  @ApiProperty({ type: String, nullable: true })
   email!: string | null;
 
   @ApiProperty({ enum: STAFF_STATUSES })
@@ -70,7 +66,6 @@ export class StaffDto {
 
   @ApiProperty({
     type: [StaffMembershipDto],
-    maxItems: STAFF_ASSIGNMENTS_MAX,
     description: 'Memberships inside the reader scope only.',
   })
   memberships!: StaffMembershipDto[];
