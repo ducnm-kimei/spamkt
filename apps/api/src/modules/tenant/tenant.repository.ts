@@ -1,8 +1,8 @@
 // Reads of the caller's own tenant (S1-12a), always inside withTenant (RLS): the profile row and its
 // one subscription with the plan it points to. No tenant_domains access (spa_app has none): the
 // default hostname is derived by the service. Rows are returned raw; the service projects them.
-import { eq } from 'drizzle-orm';
-import { plans, subscriptions, tenants } from '../../db/schema/index.js';
+import { and, count, eq, ne } from 'drizzle-orm';
+import { branches, plans, subscriptions, tenants, users } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 
 export async function findTenantProfile(tx: Tx, tenantId: string) {
@@ -28,13 +28,22 @@ export async function findTenantSubscription(tx: Tx, tenantId: string) {
       features: plans.features,
       branchQuota: subscriptions.branchQuota,
       userQuota: subscriptions.userQuota,
-      usedBranches: subscriptions.usedBranches,
-      usedUsers: subscriptions.usedUsers,
       startsAt: subscriptions.startsAt,
       endsAt: subscriptions.endsAt,
     })
     .from(subscriptions)
     .innerJoin(plans, eq(plans.id, subscriptions.planId))
     .where(eq(subscriptions.tenantId, tenantId));
-  return row;
+  if (row === undefined) return undefined;
+  // The maintained counters are not guaranteed yet (provision_tenant leaves used_branches at 0), so
+  // count live in the same transaction; S1-12d/S1-13 switch to the maintained counters.
+  const [b] = await tx
+    .select({ n: count() })
+    .from(branches)
+    .where(and(eq(branches.tenantId, tenantId), ne(branches.status, 'archived')));
+  const [u] = await tx
+    .select({ n: count() })
+    .from(users)
+    .where(and(eq(users.tenantId, tenantId), ne(users.status, 'disabled')));
+  return { ...row, usedBranches: b?.n ?? 0, usedUsers: u?.n ?? 0 };
 }

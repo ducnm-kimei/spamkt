@@ -61,12 +61,13 @@ export type Page<Item> = z.infer<ReturnType<typeof pageSchema<z.ZodType<Item>>>>
 
 // GET /api/tenant and GET /api/tenant/subscription (S1-12a). Strict: nothing else leaves the server.
 // `settings` lists the known keys only (unknown or future keys are never echoed); an invalid stored
-// loginOtp is an error, never silently 'off'. `defaultHostname` is derived (slug + root domain).
+// loginOtp is the effective mode (fail closed). `defaultHostname` is derived (slug + root domain), null
+// when no root domain is configured.
 export const tenantProfileResponseSchema = z.strictObject({
   id: z.uuid(),
   name: z.string().min(1),
   slug: z.string().min(3),
-  defaultHostname: z.string().min(1),
+  defaultHostname: z.string().min(1).nullable(),
   settings: z.strictObject({ loginOtp: loginOtpModeSchema }),
 });
 export type TenantProfileResponse = z.infer<typeof tenantProfileResponseSchema>;
@@ -81,6 +82,7 @@ export const tenantSubscriptionResponseSchema = z.strictObject({
   }),
   branchQuota: z.int().positive(),
   userQuota: z.int().positive(),
+  // Counted live (non-archived branches, non-disabled users) until S1-12d/S1-13 maintain the counters.
   usedBranches: z.int().nonnegative(),
   usedUsers: z.int().nonnegative(),
   startsAt: z.iso.datetime(),

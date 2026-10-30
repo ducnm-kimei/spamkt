@@ -711,8 +711,8 @@ export interface components {
       name: string;
     };
     TenantProfileDto: {
-      /** @description Slug plus the configured tenant root domain. */
-      defaultHostname: string;
+      /** @description Slug plus the configured tenant root domain; null when none is configured. */
+      defaultHostname: string | null;
       /** Format: uuid */
       id: string;
       name: string;
@@ -732,8 +732,9 @@ export interface components {
       plan: components['schemas']['SubscriptionPlanDto'];
       /** Format: date-time */
       startsAt: string;
-      /** @description May exceed the quota (quota lowered later). */
+      /** @description Non-archived branches, counted live; may exceed the quota (quota lowered later). */
       usedBranches: number;
+      /** @description Non-disabled users (invited included), counted live. */
       usedUsers: number;
       userQuota: number;
     };
@@ -2098,7 +2099,7 @@ export interface operations {
           'application/json': components['schemas']['TenantProfileDto'];
         };
       };
-      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
       401: {
         headers: {
           /** @description Bearer challenge (RFC 6750). */
@@ -2237,7 +2238,7 @@ export interface operations {
           'application/json': components['schemas']['TenantSubscriptionDto'];
         };
       };
-      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
       401: {
         headers: {
           /** @description Bearer challenge (RFC 6750). */

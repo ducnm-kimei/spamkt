@@ -30,8 +30,12 @@ class TenantProfileDto implements TenantProfileResponse {
   @ApiProperty({ minLength: 3, description: 'Immutable.' })
   slug!: string;
 
-  @ApiProperty({ description: 'Slug plus the configured tenant root domain.' })
-  defaultHostname!: string;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Slug plus the configured tenant root domain; null when none is configured.',
+  })
+  defaultHostname!: string | null;
 
   @ApiProperty({ type: TenantSettingsDto, description: 'Known settings only.' })
   settings!: TenantSettingsDto;
@@ -61,10 +65,13 @@ class TenantSubscriptionDto implements TenantSubscriptionResponse {
   @ApiProperty({ minimum: 1 })
   userQuota!: number;
 
-  @ApiProperty({ minimum: 0, description: 'May exceed the quota (quota lowered later).' })
+  @ApiProperty({
+    minimum: 0,
+    description: 'Non-archived branches, counted live; may exceed the quota (quota lowered later).',
+  })
   usedBranches!: number;
 
-  @ApiProperty({ minimum: 0 })
+  @ApiProperty({ minimum: 0, description: 'Non-disabled users (invited included), counted live.' })
   usedUsers!: number;
 
   @ApiProperty({ format: 'date-time' })
@@ -98,6 +105,7 @@ export class TenantController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ operationId: 'getTenant', summary: "The caller's own tenant profile." })
   @ApiOkResponse({ type: TenantProfileDto })
+  @ApiProblemResponse(401, 'Not signed in (AUTH_UNAUTHENTICATED).')
   profile(@Req() req: Request): Promise<TenantProfileResponse> {
     return this.tenant.profile(tenantOf(req));
   }
@@ -110,6 +118,7 @@ export class TenantController {
     summary: "The tenant's current plan, quotas and usage (read only).",
   })
   @ApiOkResponse({ type: TenantSubscriptionDto })
+  @ApiProblemResponse(401, 'Not signed in (AUTH_UNAUTHENTICATED).')
   @ApiProblemResponse(403, 'Missing subscription.manage (PERMISSION_DENIED).')
   @ApiProblemResponse(404, 'The tenant has no subscription (NOT_FOUND).')
   subscription(@Req() req: Request): Promise<TenantSubscriptionResponse> {

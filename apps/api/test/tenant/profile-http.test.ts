@@ -4,7 +4,7 @@
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { plans, subscriptions, userBranchRoles } from '../../src/db/schema/index.js';
+import { branches, plans, subscriptions, userBranchRoles } from '../../src/db/schema/index.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { TENANT_MODELS } from '../../src/modules/tenant/tenant.controller.js';
 import {
@@ -94,7 +94,21 @@ beforeAll(async () => {
   }
   const code = uuidv7().replaceAll('-', '').slice(-12);
   // Retired plan and use above the quota: both stay visible.
-  await subscribe(tenantA, `old_${code}`, false, [2, 7], 5);
+  await subscribe(tenantA, `old_${code}`, false, [2, 7], 99);
+  // Live counts: 3 branches (1 archived) -> 2, and the 2 signed-in users (+ owner of B is elsewhere).
+  await withTenant(tenantA, (tx) =>
+    tx.insert(branches).values([
+      { id: uuidv7(), tenantId: tenantA, name: 'CS 1' },
+      { id: uuidv7(), tenantId: tenantA, name: 'CS 2' },
+      {
+        id: uuidv7(),
+        tenantId: tenantA,
+        name: 'CS cũ',
+        status: 'archived',
+        archivedAt: new Date(),
+      },
+    ]),
+  );
   await withTenant(tenantA, (tx) =>
     tx.execute(sql`UPDATE tenants SET settings = settings || '{"future":"x"}'`),
   );
@@ -129,6 +143,17 @@ describe('GET /api/tenant', () => {
     expect(own.id).toBe(tenantB);
   });
 
+  it('never 500s on a bad stored loginOtp: reports the effective mode (fail closed)', async () => {
+    await withTenant(tenantA, (tx) =>
+      tx.execute(sql`UPDATE tenants SET settings = '{"loginOtp":"totp"}'`),
+    );
+    const reply = await get('/tenant', owner.token);
+    expect(reply.status).toBe(200);
+    expect(json(reply.text).settings).toEqual({ loginOtp: 'on' });
+    await withTenant(tenantA, (tx) => tx.execute(sql`UPDATE tenants SET settings = '{}'`));
+    expect(json((await get('/tenant', owner.token)).text).settings).toEqual({ loginOtp: 'off' });
+  });
+
   it('documents the same fields in Swagger as the zod contract', () => {
     const doc = (c: new () => object) =>
       Object.keys(Reflect.getMetadata('swagger/apiModelPropertiesArray', c.prototype) ?? {});
@@ -152,8 +177,8 @@ describe('GET /api/tenant/subscription', () => {
     expect(body).toMatchObject({
       branchQuota: 2,
       userQuota: 7,
-      usedBranches: 5,
-      usedUsers: 0,
+      usedBranches: 2, // counted, not the stale column (99)
+      usedUsers: 2,
       endsAt: null,
     });
     expect(body.plan.active).toBe(false);

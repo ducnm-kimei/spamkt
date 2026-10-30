@@ -577,7 +577,8 @@
       "TenantProfileDto": {
         "properties": {
           "defaultHostname": {
-            "description": "Slug plus the configured tenant root domain.",
+            "description": "Slug plus the configured tenant root domain; null when none is configured.",
+            "nullable": true,
             "type": "string"
           },
           "id": {
@@ -634,11 +635,12 @@
             "type": "string"
           },
           "usedBranches": {
-            "description": "May exceed the quota (quota lowered later).",
+            "description": "Non-archived branches, counted live; may exceed the quota (quota lowered later).",
             "minimum": 0,
             "type": "number"
           },
           "usedUsers": {
+            "description": "Non-disabled users (invited included), counted live.",
             "minimum": 0,
             "type": "number"
           },
@@ -2464,7 +2466,7 @@
                 }
               }
             },
-            "description": "Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "description": "Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (RFC 6750).",
@@ -2654,7 +2656,7 @@
                 }
               }
             },
-            "description": "Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "description": "Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (RFC 6750).",

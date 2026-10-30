@@ -1,6 +1,7 @@
 // Login OTP contracts (S1-11a): strict shapes, six-digit codes, stable error codes.
 import { describe, expect, it } from 'vitest';
 import {
+  effectiveLoginOtpMode,
   LOGIN_OTP_MODES,
   OTP_CHALLENGE_MAX_LIFETIME_MINUTES,
   OTP_ERROR_CODES,
@@ -45,6 +46,17 @@ describe('login OTP contracts', () => {
       false,
     );
     expect(otpResendRequestSchema.safeParse({}).success).toBe(false);
+  });
+
+  it('effectiveLoginOtpMode fails closed', () => {
+    expect(
+      [undefined, null, {}, { loginOtp: null }, { loginOtp: 'off' }, { loginOtp: 'on' }].map(
+        effectiveLoginOtpMode,
+      ),
+    ).toEqual(['off', 'off', 'off', 'off', 'off', 'on']);
+    for (const bad of ['off', [], 0, { loginOtp: 'totp' }, { loginOtp: 1 }]) {
+      expect(effectiveLoginOtpMode(bad)).toBe('on');
+    }
   });
 
   it('knows only the off and on modes', () => {

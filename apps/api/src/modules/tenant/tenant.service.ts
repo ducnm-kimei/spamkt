@@ -3,7 +3,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
-  loginOtpModeSchema,
+  effectiveLoginOtpMode,
   type TenantProfileResponse,
   tenantProfileResponseSchema,
   type TenantSubscriptionResponse,
@@ -21,15 +21,14 @@ export class TenantService {
   async profile(tenantId: string): Promise<TenantProfileResponse> {
     const row = await withTenant(tenantId, (tx) => findTenantProfile(tx, tenantId));
     if (row === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
-    const stored = (row.settings as Record<string, unknown>).loginOtp;
     const root = this.config.tenantRootDomain;
     return tenantProfileResponseSchema.parse({
       id: row.id,
       name: row.name,
       slug: row.slug,
-      defaultHostname: root === undefined ? row.slug : `${row.slug}.${root}`,
-      // An absent key is 'off'; an invalid explicit value fails the parse (500), never a bypass.
-      settings: { loginOtp: stored === undefined ? 'off' : loginOtpModeSchema.parse(stored) },
+      defaultHostname: root === undefined ? null : `${row.slug}.${root}`,
+      // The effective mode, as login enforces it (fail closed); a bad stored value never causes a 500.
+      settings: { loginOtp: effectiveLoginOtpMode(row.settings) },
     });
   }
 
