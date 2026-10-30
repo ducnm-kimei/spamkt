@@ -56,6 +56,7 @@ import { AUTH_MODELS } from '../src/modules/auth/auth.controller.js';
 import { OTP_MODELS } from '../src/modules/auth/otp.controller.js';
 import { ME_MODELS } from '../src/modules/rbac/me.controller.js';
 import { TENANT_MODELS } from '../src/modules/tenant/tenant.controller.js';
+import { BRANCH_MODELS } from '../src/modules/branch/branch.controller.js';
 import { SESSION_MODELS } from '../src/modules/auth/me-sessions.controller.js';
 import { PLATFORM_AUTH_MODELS } from '../src/modules/platform/auth/platform-auth.controller.js';
 import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
@@ -161,6 +162,8 @@ describe('OpenAPI generation', () => {
       '/auth/otp/resend', // S1-11e
       '/auth/otp/verify',
       '/auth/refresh',
+      '/branches', // S1-12c
+      '/branches/{id}', // S1-12c
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
@@ -482,6 +485,7 @@ describe('pagination schemas', () => {
         ...Object.keys(PLATFORM_AUTH_MODELS),
         ...Object.keys(ME_MODELS),
         ...Object.keys(TENANT_MODELS),
+        ...Object.keys(BRANCH_MODELS),
         ...Object.keys(SESSION_MODELS),
         ...Object.keys(PASSWORD_CHANGE_MODELS),
         ...Object.keys(CREDENTIAL_TOKEN_MODELS),

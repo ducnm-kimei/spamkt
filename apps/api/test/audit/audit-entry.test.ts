@@ -62,6 +62,7 @@ describe('audit action catalogue', () => {
       'auth.session_revoked',
       'branch.archived',
       'branch.created',
+      'branch.updated',
       'campaign.approved',
       'campaign.config_changed',
       'campaign.created',

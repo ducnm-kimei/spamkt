@@ -132,3 +132,70 @@ export const tenantSubscriptionResponseSchema = z.strictObject({
   endsAt: z.iso.datetime().nullable(),
 });
 export type TenantSubscriptionResponse = z.infer<typeof tenantSubscriptionResponseSchema>;
+
+// ---- Branches (S1-12c; US-TEN-09) ----
+
+export const BRANCH_LIST_MAX_LIMIT = 100;
+export const BRANCH_LIST_DEFAULT_LIMIT = 30;
+export const BRANCH_STATUS_FILTERS = ['active', 'archived', 'all'] as const;
+/** The only unique violation of branch edits: an active branch already has this name (409). */
+export const BRANCH_ERROR_CODES = {
+  BRANCH_NAME_TAKEN: 'BRANCH_NAME_TAKEN',
+  /** Edits of an archived branch are refused (409); unarchive first (S1-12d). */
+  BRANCH_ARCHIVED: 'BRANCH_ARCHIVED',
+} as const;
+
+/** Branch display name: same printable rules as the tenant name today, its own constant. */
+const branchNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .refine((v) => !/[\p{Cc}\p{Cf}]/u.test(v) && /[^\p{White_Space}]/u.test(v));
+
+const branchAddressSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(300)
+  .refine((v) => !/[\p{Cc}\p{Cf}]/u.test(v));
+/** Same rule as the branches.phone_e164 CHECK (+, then 7-15 digits not starting with 0). */
+const branchPhoneSchema = z.string().regex(/^\+[1-9][0-9]{6,14}$/);
+
+export const branchSchema = z.strictObject({
+  id: z.uuid(),
+  name: z.string().min(1),
+  address: z.string().nullable(),
+  phone: z.string().nullable(),
+  status: z.enum(['active', 'archived']),
+});
+export type Branch = z.infer<typeof branchSchema>;
+
+/** Query of the branch list: opaque cursor (last id), bounded limit, status (default active). `branchIds` is parsed apart (parseBranchFilter). */
+export const branchListQuerySchema = z.strictObject({
+  cursor: z.uuid().optional(),
+  limit: z
+    .string()
+    .regex(/^[1-9][0-9]{0,8}$/)
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(BRANCH_LIST_MAX_LIMIT))
+    .default(BRANCH_LIST_DEFAULT_LIMIT),
+  status: z.enum(BRANCH_STATUS_FILTERS).default('active'),
+});
+export type BranchListQuery = z.input<typeof branchListQuerySchema>;
+
+export const branchListSchema = z.strictObject({
+  items: z.array(branchSchema).max(BRANCH_LIST_MAX_LIMIT),
+  nextCursor: z.uuid().nullable(),
+});
+export type BranchList = z.infer<typeof branchListSchema>;
+
+/** PATCH /api/branches/:id: profile fields only (null clears address/phone); status is S1-12d. */
+export const branchUpdateRequestSchema = z
+  .strictObject({
+    name: branchNameSchema.optional(),
+    address: branchAddressSchema.nullable().optional(),
+    phone: branchPhoneSchema.nullable().optional(),
+  })
+  .refine((v) => Object.values(v).some((x) => x !== undefined));
+export type BranchUpdateRequest = z.infer<typeof branchUpdateRequestSchema>;
