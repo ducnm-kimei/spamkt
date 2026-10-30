@@ -5,7 +5,7 @@
 // normalized exactly as login does (auth.ts), so a stored phone/email is always the one a login
 // lookup finds. A staff phone is shown in full to a `user.manage` reader (independently of
 // customer.phone.full): the response schema takes only an E.164 number. A membership outside the
-// reader's `user.manage` scope is an opaque placeholder: no branch or role id, name or grant.
+// reader's `user.manage` scope is not listed at all; only a boolean says some exist.
 import { z } from 'zod';
 import {
   EMAIL_MAX_LENGTH,
@@ -14,7 +14,7 @@ import {
   normalizeEmail,
   normalizePhone,
 } from './auth.ts';
-import { cursorSchema } from './api-contracts.ts';
+import { cursorSchema, pageLimitSchema } from './api-contracts.ts';
 import { credentialLinkResponseSchema } from './credential-token.ts';
 import type { ErrorCode } from './errors.ts';
 import { SYSTEM_ROLE_KEYS } from './system-role-templates.ts';
@@ -42,15 +42,25 @@ export const STAFF_ERROR_CODES = {
 } as const satisfies Record<string, ErrorCode>;
 export type StaffErrorCode = (typeof STAFF_ERROR_CODES)[keyof typeof STAFF_ERROR_CODES];
 
-const trimmed = (max: number) =>
+// NFKC rewrites compatibility forms (full-width letters, ligatures) to their plain equivalents.
+const normalized = (max: number) =>
   z
     .string()
     .max(max * 4) // bound the work before normalizing; code points are counted below
     .transform((v) => v.normalize('NFKC').trim())
-    .refine((v) => v.length > 0 && [...v].length <= max && isWellFormedText(v));
+    .refine((v) => [...v].length <= max && isWellFormedText(v));
 
-/** A nonblank display name (NFKC, trimmed, at most STAFF_NAME_MAX_LENGTH code points). */
-export const staffNameSchema = trimmed(STAFF_NAME_MAX_LENGTH);
+const trimmed = (max: number) => normalized(max).refine((v) => v.length > 0);
+
+/** Control (Cc) and invisible/format (Cf: bidi overrides, zero-width, BOM) characters. */
+const INVISIBLE = /[\p{Cc}\p{Cf}]/u;
+const VISIBLE = /[^\p{Z}\p{Cc}\p{Cf}]/u;
+
+/** A display name (NFKC, trimmed, at most STAFF_NAME_MAX_LENGTH code points): no control or
+ * invisible characters, and at least one visible one. */
+export const staffNameSchema = trimmed(STAFF_NAME_MAX_LENGTH).refine(
+  (v) => !INVISIBLE.test(v) && VISIBLE.test(v),
+);
 /** A phone as typed; the parsed value is its E.164 form (login's normalizePhone). */
 export const staffPhoneSchema = z
   .string()
@@ -65,9 +75,11 @@ export const staffEmailSchema = z
   .refine((v): v is string => v !== undefined);
 
 /** `branchId: null` is the chain-wide location (every branch). */
+const lowerUuid = z.uuid().transform((v) => v.toLowerCase());
+
 export const staffAssignmentSchema = z.strictObject({
-  branchId: z.uuid().nullable(),
-  roleId: z.uuid(),
+  branchId: lowerUuid.nullable(),
+  roleId: lowerUuid,
 });
 export type StaffAssignment = z.infer<typeof staffAssignmentSchema>;
 
@@ -110,16 +122,19 @@ export type StaffAssignmentsReplaceRequest = z.infer<typeof staffAssignmentsRepl
 /** GET /api/users query. `branchId` and `roleId` match visible assignments only. */
 export const staffListQuerySchema = z.strictObject({
   status: z.enum(STAFF_STATUSES).optional(),
-  branchId: z.uuid().optional(),
-  roleId: z.uuid().optional(),
-  q: trimmed(STAFF_SEARCH_MAX_LENGTH).optional(),
+  branchId: lowerUuid.optional(),
+  roleId: lowerUuid.optional(),
+  /** Blank means no filter. */
+  q: normalized(STAFF_SEARCH_MAX_LENGTH)
+    .transform((v) => (v === '' ? undefined : v))
+    .optional(),
   cursor: cursorSchema.optional(),
-  limit: z.coerce.number().int().min(1).max(STAFF_PAGE_LIMIT_MAX).default(STAFF_PAGE_LIMIT_DEFAULT),
+  limit: pageLimitSchema.default(STAFF_PAGE_LIMIT_DEFAULT),
 });
 export type StaffListQuery = z.infer<typeof staffListQuerySchema>;
 
-const visibleMembershipSchema = z.strictObject({
-  kind: z.literal('visible'),
+/** A membership inside the reader's scope. Out-of-scope ones are never listed. */
+export const staffMembershipSchema = z.strictObject({
   /** null: chain-wide. */
   branch: z.strictObject({ id: z.uuid(), name: z.string().min(1) }).nullable(),
   role: z.strictObject({
@@ -128,12 +143,6 @@ const visibleMembershipSchema = z.strictObject({
     systemKey: z.enum(SYSTEM_ROLE_KEYS).nullable(),
   }),
 });
-/** A membership outside the reader's scope: the UI shows "Other branch" and nothing more. */
-const hiddenMembershipSchema = z.strictObject({ kind: z.literal('hidden') });
-export const staffMembershipSchema = z.discriminatedUnion('kind', [
-  visibleMembershipSchema,
-  hiddenMembershipSchema,
-]);
 export type StaffMembership = z.infer<typeof staffMembershipSchema>;
 
 export const staffSchema = z.strictObject({
@@ -145,7 +154,10 @@ export const staffSchema = z.strictObject({
   status: z.enum(STAFF_STATUSES),
   lastLoginAt: z.iso.datetime().nullable(),
   createdAt: z.iso.datetime(),
+  /** Visible memberships only. */
   memberships: z.array(staffMembershipSchema).max(STAFF_ASSIGNMENTS_MAX),
+  /** Some memberships are outside the reader's scope; their number is not revealed. */
+  hasHiddenMemberships: z.boolean(),
 });
 export type Staff = z.infer<typeof staffSchema>;
 

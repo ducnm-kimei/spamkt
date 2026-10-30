@@ -1,5 +1,5 @@
 // Staff contracts (S1-13a): strict shapes, login-consistent identifiers, unique locations, bounded
-// paging and opaque hidden memberships.
+// paging and hidden-membership flag.
 import { describe, expect, it } from 'vitest';
 import {
   STAFF_ASSIGNMENTS_MAX,
@@ -11,7 +11,6 @@ import {
   staffCreateRequestSchema,
   staffCreateResponseSchema,
   staffListQuerySchema,
-  staffMembershipSchema,
   staffAssignmentsReplaceRequestSchema,
   staffSchema,
   staffUpdateRequestSchema,
@@ -43,6 +42,32 @@ describe('staffCreateRequestSchema', () => {
     expect(
       staffCreateRequestSchema.safeParse({ ...create, phone: undefined, email: 'a@b.vn' }).success,
     ).toBe(true);
+  });
+
+  it('rejects control, invisible and bidi characters in the name', () => {
+    for (const fullName of [
+      'A\nB',
+      'A\0B',
+      'A\u202EB',
+      'A\u2066B',
+      'A\u200BB',
+      'A\u2060B',
+      'A\uFEFFB',
+      '\u200B',
+    ])
+      expect(staffCreateRequestSchema.safeParse({ ...create, fullName }).success).toBe(false);
+  });
+
+  it('lower-cases ids so mixed-case duplicates are caught', () => {
+    const mixed = '00000000-0000-4000-8000-00000000ABCD';
+    const lower = mixed.toLowerCase();
+    const r = staffCreateRequestSchema.parse({ ...create, assignments: [a(mixed)] });
+    expect(r.assignments[0]?.branchId).toBe(lower);
+    expect(
+      staffCreateRequestSchema.safeParse({ ...create, assignments: [a(mixed), a(lower, 2)] })
+        .success,
+    ).toBe(false);
+    expect(staffListQuerySchema.parse({ branchId: mixed }).branchId).toBe(lower);
   });
 
   it('rejects overrides of tenant, creator, status, credentials, grants and counters', () => {
@@ -103,6 +128,10 @@ describe('staffListQuerySchema', () => {
     for (const q of [
       { limit: '101' },
       { limit: '0' },
+      { limit: '1e1' },
+      { limit: '0x10' },
+      { limit: '+5' },
+      { limit: ' 7 ' },
       { status: 'x' },
       { q: 'x'.repeat(101) },
       { tenantId: id(1) },
@@ -110,6 +139,8 @@ describe('staffListQuerySchema', () => {
     ])
       expect(staffListQuerySchema.safeParse(q).success).toBe(false);
     expect(staffListQuerySchema.parse({ status: 'invited', q: ' an ' }).q).toBe('an');
+    expect(staffListQuerySchema.parse({ q: '   ' }).q).toBeUndefined();
+    expect(staffListQuerySchema.parse({ q: '' }).q).toBeUndefined();
   });
 });
 
@@ -122,22 +153,18 @@ describe('responses', () => {
     status: 'invited',
     lastLoginAt: null,
     createdAt: '2026-10-31T00:00:00.000Z',
-    memberships: [
-      { kind: 'visible', branch: null, role: { id: id(2), name: 'Quản lý', systemKey: null } },
-      { kind: 'hidden' },
-    ],
+    memberships: [{ branch: null, role: { id: id(2), name: 'Quản lý', systemKey: null } }],
+    hasHiddenMemberships: true,
   };
 
-  it('accepts full E.164 phones and opaque hidden memberships only', () => {
+  it('accepts full E.164 phones and a hidden-membership flag only', () => {
     expect(staffSchema.safeParse(staff).success).toBe(true);
     expect(staffSchema.safeParse({ ...staff, phone: '09xx xxx 678' }).success).toBe(false);
     expect(staffSchema.safeParse({ ...staff, passwordHash: 'x' }).success).toBe(false);
-    expect(staffMembershipSchema.safeParse({ kind: 'hidden', branchId: id(3) }).success).toBe(
+    expect(staffSchema.safeParse({ ...staff, memberships: [{ kind: 'hidden' }] }).success).toBe(
       false,
     );
-    expect(staffMembershipSchema.safeParse({ kind: 'hidden', role: { id: id(3) } }).success).toBe(
-      false,
-    );
+    expect(staffSchema.safeParse({ ...staff, hasHiddenMemberships: 2 }).success).toBe(false);
   });
 
   it('create response carries a credential link and nothing else', () => {

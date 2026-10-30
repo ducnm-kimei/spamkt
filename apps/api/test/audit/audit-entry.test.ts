@@ -316,7 +316,12 @@ describe('sanitizeAuditEntry', () => {
             ? { kind: 'anonymous' }
             : user();
       // A revocation always names its reason (which fixes the actor kind).
-      const extra = action === 'auth.session_revoked' ? { after: { reason: 'self' } } : {};
+      const extra =
+        action === 'auth.session_revoked'
+          ? { after: { reason: 'self' } }
+          : action.startsWith('user_role.')
+            ? { after: { branchId: null } } // the location key is required
+            : {};
       rejection({ action, actor, ...extra });
       expect(sanitizeAuditEntry({ action, actor, objectId: uuidv7(), ...extra }).action).toBe(
         action,

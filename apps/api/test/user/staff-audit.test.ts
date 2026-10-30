@@ -39,6 +39,16 @@ describe('staff audit events', () => {
     rejects({ ...base, action: 'user.identifier_changed', after: { fields: ['full_name'] } });
     rejects({ ...base, action: 'user.identifier_changed', after: { fields: [] } });
     rejects({ ...base, action: 'user.updated', after: { fields: ['0912345678'] } });
+    rejects({ ...base, action: 'user.updated', after: { fields: ['phone'] } });
+    rejects({ ...base, action: 'user.updated', after: { fields: [] } });
+    rejects({ ...base, action: 'user.updated', after: { fields: ['full_name', 'full_name'] } });
+    rejects({ ...base, action: 'user.identifier_changed', after: { fields: ['phone', 'phone'] } });
+    rejects({
+      action: 'user.created',
+      actor: actor(),
+      objectId,
+      after: { status: 'invited', assignmentCount: 0 },
+    });
   });
 
   it('refuses personal values, links, tokens and a non-user actor', () => {
@@ -68,6 +78,10 @@ describe('staff audit events', () => {
           after: { roleId, branchId: null },
         }).after,
       ).toEqual({ roleId, branchId: null });
+    for (const action of ['user_role.assigned', 'user_role.revoked'] as const) {
+      rejects({ action, actor: actor(), objectId, after: { roleId } });
+      rejects({ action, actor: actor(), objectId });
+    }
     rejects({
       action: 'user_role.assigned',
       actor: actor(),

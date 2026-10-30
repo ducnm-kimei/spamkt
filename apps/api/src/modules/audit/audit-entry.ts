@@ -58,7 +58,9 @@ const define = <const A extends Actors, O extends IdSchema, F extends Fields>(
 ) => Object.freeze({ objectType, actors, objectId, fields: Object.freeze(fields) });
 
 const identifierField = z.enum(['phone', 'email']);
-const profileField = z.enum(['full_name', 'phone', 'email']);
+// Non-identifier profile fields only: phone and email edits are audited by user.identifier_changed.
+const profileField = z.enum(['full_name']);
+const distinct = (list: readonly unknown[]) => new Set(list).size === list.length;
 const roleFields = { name: changed, permissions: grants };
 // branchId null: the chain-wide location (every branch).
 const assignmentFields = { roleId: uuid, branchId: uuid.nullable() };
@@ -130,13 +132,15 @@ export const AUDIT_ACTIONS = Object.freeze({
   // invited with `assignmentCount` assignments (each also recorded as user_role.assigned).
   'user.created': define('user', BY_USER, REQUIRED, {
     status: z.literal('invited'),
-    assignmentCount: count,
+    assignmentCount: count.min(1),
   }),
-  // Any profile edit, name-only included: `fields` names what changed, never the values.
-  'user.updated': define('user', BY_USER, REQUIRED, { fields: z.array(profileField).max(3) }),
+  // A non-identifier profile edit (the name): `fields` names what changed, never the values.
+  'user.updated': define('user', BY_USER, REQUIRED, {
+    fields: z.array(profileField).min(1).max(1).refine(distinct),
+  }),
   // A login identifier (phone and/or email) changed; `fields` says which, never the values.
   'user.identifier_changed': define('user', BY_USER, REQUIRED, {
-    fields: z.array(identifierField).min(1).max(2),
+    fields: z.array(identifierField).min(1).max(2).refine(distinct),
   }),
   // Account status (S1-09; US-TEN-06). objectId: the user disabled or enabled again.
   'user.disabled': define('user', BY_USER, REQUIRED),
@@ -325,6 +329,9 @@ function contradicts(d: {
   objectId?: string;
   after?: { reason?: unknown; identifierKind?: unknown };
 }): boolean {
+  // A revoke without its location (null = chain-wide) could not be told apart from another one.
+  if (d.action === 'user_role.assigned' || d.action === 'user_role.revoked')
+    return d.after === undefined || !Object.hasOwn(d.after, 'branchId');
   const reason = d.after?.reason;
   if (d.action === 'auth.login_failed') {
     if (ANONYMOUS_REASONS.has(reason) && d.objectId !== undefined) return true;
