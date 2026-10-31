@@ -390,7 +390,8 @@ export interface paths {
     get: operations['getRole'];
     put?: never;
     post?: never;
-    delete?: never;
+    /** Delete an unused custom role (a second delete of the same id is a 404). */
+    delete: operations['deleteRole'];
     options?: never;
     head?: never;
     /** Rename a custom role and/or replace its grants (optimistic `version`). */
@@ -3242,6 +3243,93 @@ export interface operations {
       };
       /** @description Missing or of another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  deleteRole: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Deleted; no body. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Malformed role id (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing role.manage (PERMISSION_DENIED) or a system role (SYSTEM_ROLE_IMMUTABLE). Not a same-origin request (FORBIDDEN). The user lacks the functional permission role.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing, already deleted or of another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Some user still holds the role (ROLE_IN_USE). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
         headers: {
           [name: string]: unknown;
         };

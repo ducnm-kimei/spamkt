@@ -28,8 +28,11 @@ import { loadEffectivePermissions } from './permissions.repository.js';
 import { authorizeRoleChange, refuse } from './role-access.repository.js';
 import {
   bumpRole,
+  deleteCustomRole,
   findRole,
+  hasRoleHolder,
   insertCustomRole,
+  isRoleInUse,
   isRoleNameTaken,
   replaceGrants,
 } from './roles.repository.js';
@@ -268,6 +271,57 @@ export class RolesService {
     } catch (error) {
       if (error instanceof NoRoleChange) return error.role;
       if (isRoleNameTaken(error)) throw new AppException(409, ROLE_ERROR_CODES.ROLE_NAME_TAKEN);
+      throw error;
+    }
+  }
+
+  /**
+   * Deletes an unused custom role. Under the revision lock: actor reloaded (role.manage), role read
+   * (404), system role (403), then ANY assignment (every status and location, hidden ones too,
+   * whatever the actor can see) is 409 ROLE_IN_USE. Grants cascade; clones lose only their
+   * provenance pointer. The role.deleted audit (ids only, no name) commits with the delete.
+   */
+  async delete(
+    actor: { tenantId: string; userId: string },
+    roleId: string,
+    context?: AuditContext,
+  ): Promise<void> {
+    const ctx = context === undefined ? {} : { context };
+    try {
+      await this.changes.apply(actor.tenantId, {
+        kind: 'role',
+        targets: { roleIds: [roleId] },
+        mutate: async (tx) => {
+          const loaded = await loadEffectivePermissions(tx, actor.userId);
+          if (loaded === undefined || loaded.effective.permissions['role.manage'] === undefined) {
+            throw new AppException(403, 'PERMISSION_DENIED');
+          }
+          const current = await findRole(tx, roleId);
+          if (current === undefined) throw scopedNotFound();
+          if (current.systemKey !== null || current.isSystem) {
+            throw new AppException(403, ROLE_ERROR_CODES.SYSTEM_ROLE_IMMUTABLE);
+          }
+          if (await hasRoleHolder(tx, roleId)) {
+            throw new AppException(409, ROLE_ERROR_CODES.ROLE_IN_USE);
+          }
+          if (!(await deleteCustomRole(tx, roleId))) throw scopedNotFound();
+          return {
+            result: undefined,
+            audit: [
+              {
+                action: 'role.deleted' as const,
+                actor: { kind: 'user' as const, id: actor.userId },
+                objectId: roleId,
+                before: { permissions: current.grants },
+                after: {},
+                ...ctx,
+              },
+            ],
+          };
+        },
+      });
+    } catch (error) {
+      if (isRoleInUse(error)) throw new AppException(409, ROLE_ERROR_CODES.ROLE_IN_USE);
       throw error;
     }
   }
