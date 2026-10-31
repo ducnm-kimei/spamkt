@@ -656,6 +656,9 @@ export const OWNER_ONLY_PERMISSION = 'channel.connect';
 // drizzle-kit loads the schema without the workspace package.
 export const ROLE_PERMISSION_SCOPES = ['own', 'assigned', 'branch', 'all'] as const;
 
+/** The role name unique index (case-insensitive per tenant): the 409 ROLE_NAME_TAKEN source. */
+export const ROLE_NAME_INDEX = 'roles_tenant_id_name_key';
+
 // A role of one tenant (S1-05b, erd.md §4; CLAUDE.md invariants 1-3). Names are unique per tenant
 // case-insensitively. A system role carries its system_key (unique per tenant) and has no creator
 // or clone source; a custom role has neither key nor is_system. version is the optimistic lock of
@@ -690,7 +693,7 @@ export const roles = pgTable(
     check('roles_version_positive', sql`${t.version} >= 1`),
     unique('roles_tenant_id_id_key').on(t.tenantId, t.id),
     unique('roles_tenant_id_system_key_key').on(t.tenantId, t.systemKey),
-    uniqueIndex('roles_tenant_id_name_key').on(t.tenantId, sql`lower(${t.name})`),
+    uniqueIndex(ROLE_NAME_INDEX).on(t.tenantId, sql`lower(${t.name})`),
     foreignKey({
       name: 'roles_tenant_fk',
       columns: [t.tenantId, t.tenantId],

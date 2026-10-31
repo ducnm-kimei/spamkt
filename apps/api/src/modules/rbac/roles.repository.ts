@@ -14,7 +14,7 @@ import {
 } from '@spamkt/shared';
 import { alias } from 'drizzle-orm/pg-core';
 import { asc, eq, gt, sql } from 'drizzle-orm';
-import { rolePermissions, roles } from '../../db/schema/index.js';
+import { ROLE_NAME_INDEX, rolePermissions, roles } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 
 const SUMMARY = {
@@ -86,14 +86,11 @@ export async function findRole(tx: Tx, id: string): Promise<Role | undefined> {
   return row === undefined ? undefined : { ...summaryOf(row), grants: knownGrants(row.grants) };
 }
 
-/** The role name unique index (case-insensitive per tenant): the one 409 ROLE_NAME_TAKEN source. */
-const NAME_INDEX = 'roles_tenant_id_name_key';
-
 /** True when `error` (or its driver cause) is the unique violation of the role name index. */
 export function isRoleNameTaken(error: unknown): boolean {
   const e = error as { code?: string; constraint?: string; cause?: unknown } | null | undefined;
   if (e === undefined || e === null) return false;
-  if (e.code === '23505' && e.constraint === NAME_INDEX) return true;
+  if (e.code === '23505' && e.constraint === ROLE_NAME_INDEX) return true;
   return e.cause !== undefined && e.cause !== error && isRoleNameTaken(e.cause);
 }
 

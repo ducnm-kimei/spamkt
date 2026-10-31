@@ -121,7 +121,11 @@ export const AUDIT_ACTIONS = Object.freeze({
   'auth.lockout_cleared': define('user', [systemActor, userActor], REQUIRED, {
     lockoutLevel: z.number().int().min(0).max(LOCKOUT_LEVEL_MAX),
   }),
-  'role.created': define('role', BY_USER, REQUIRED, roleFields),
+  // basedOnRoleId: the cloned source (provenance), absent for a role made from scratch.
+  'role.created': define('role', BY_USER, REQUIRED, {
+    ...roleFields,
+    basedOnRoleId: uuid.optional(),
+  }),
   'role.updated': define('role', BY_USER, REQUIRED, roleFields),
   'role.deleted': define('role', BY_USER, REQUIRED, roleFields),
   // objectId: the user whose role changed.

@@ -4,7 +4,8 @@
 // sensitive-data-free audit entry.
 import { and, eq } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, describe, expect, it } from 'vitest';
+import { roleCreateRequestSchema } from '@spamkt/shared';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   auditLogs,
   branches,
@@ -131,6 +132,58 @@ describe('RolesService.create', () => {
     expect(after).toHaveLength(2);
   });
 
+  it('clones every non-owner system role as the owner; stale or non-custom source grants are dropped', async () => {
+    const f = await fixture();
+    const actor = { tenantId: f.tenantId, userId: f.ids.owner };
+    for (const [key, id] of Object.entries(f.sys).filter(([k]) => k !== 'owner')) {
+      const copy = await service().create(actor, { name: `Copy ${key}`, basedOnRoleId: id });
+      expect(copy.basedOnRoleId).toBe(id);
+    }
+    // A retired key and audit.view at branch sit on a custom source.
+    const stale = uuidv7();
+    await withTenant(f.tenantId, async (tx) => {
+      await tx.insert(roles).values({ id: stale, tenantId: f.tenantId, name: 'Stale' });
+      await tx.insert(rolePermissions).values([
+        { tenantId: f.tenantId, roleId: stale, permissionKey: 'chat.view', scope: 'branch' },
+        { tenantId: f.tenantId, roleId: stale, permissionKey: 'retired.thing', scope: 'all' },
+        { tenantId: f.tenantId, roleId: stale, permissionKey: 'audit.view', scope: 'branch' },
+      ]);
+    });
+    const copy = await service().create(actor, { name: 'Stale 2', basedOnRoleId: stale });
+    expect(copy.grants).toEqual([{ permission: 'chat.view', scope: 'branch' }]);
+    const [entry] = await withTenant(f.tenantId, (tx) =>
+      tx
+        .select()
+        .from(auditLogs)
+        .where(and(eq(auditLogs.action, 'role.created'), eq(auditLogs.objectId, copy.id))),
+    );
+    expect(entry?.after).toMatchObject({ basedOnRoleId: stale });
+  });
+
+  it('the service itself refuses owner-only and invalid explicit grants with 422 INVALID_GRANT', async () => {
+    const f = await fixture();
+    const actor = { tenantId: f.tenantId, userId: f.ids.owner };
+    // Bypass the request schema so the service's own canGrantRole check is what answers.
+    const spy = vi
+      .spyOn(roleCreateRequestSchema, 'safeParse')
+      .mockImplementation(((v: unknown) => ({ success: true, data: v })) as never);
+    try {
+      for (const g of [
+        grant('channel.connect', 'all'), // owner-only
+        grant('audit.view', 'branch'), // not grantable
+        grant('tenant.settings', 'branch'), // scope invalid for the permission
+        grant('no.such.permission', 'all'), // unknown key
+      ]) {
+        await expect(
+          code(service().create(actor, { name: 'X', grants: [g] } as never)),
+        ).resolves.toBe('422 INVALID_GRANT');
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await count(f.tenantId, 'X')).toMatchObject({ roles: 0 });
+  });
+
   it('refuses cloning the owner role, even by the owner', async () => {
     const f = await fixture();
     await expect(
@@ -147,7 +200,7 @@ describe('RolesService.create', () => {
     expect(await count(f.tenantId, 'Owner 2')).toMatchObject({ roles: 0 });
   });
 
-  it('authorization: no role.manage 403, branch manager within own scope ok, escalation 403, owner-only 422', async () => {
+  it('authorization: no role.manage 403, branch manager within own scope ok, escalation 403, owner-only rejected by the request schema (400)', async () => {
     const f = await fixture();
     const body = (name: string, grants: Grants) => ({ name, grants }) as never;
     const mk = (userId: string, name: string, grants: Grants) =>

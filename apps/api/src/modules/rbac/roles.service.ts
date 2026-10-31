@@ -11,6 +11,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
   canGrantRole,
+  customRoleGrantSchema,
   type Role,
   ROLE_ERROR_CODES,
   type RoleCreateRequest,
@@ -19,12 +20,15 @@ import {
 import { v7 as uuidv7 } from 'uuid';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { AUDIT_CHANGED, type AuditContext } from '../audit/audit-entry.js';
-import { loadRoles } from '../user/staff-assignment.repository.js';
 import { PermissionChanges } from './permission-change.js';
 import { loadEffectivePermissions } from './permissions.repository.js';
 import { refuse } from './role-access.repository.js';
 import { findRole, insertCustomRole, isRoleNameTaken } from './roles.repository.js';
 import { scopedNotFound } from './scope-sql.js';
+
+const isCopyable = (g: Role['grants'][number]) =>
+  customRoleGrantSchema.safeParse(g).success &&
+  !(g.permission === 'audit.view' && g.scope === 'branch');
 
 @Injectable()
 export class RolesService {
@@ -53,12 +57,15 @@ export class RolesService {
           }
           let grants = input.grants;
           if (input.basedOnRoleId !== undefined) {
-            const source = (await loadRoles(tx, [input.basedOnRoleId])).get(input.basedOnRoleId);
+            // findRole is tolerant: grants the catalogue no longer knows are already dropped.
+            const source = await findRole(tx, input.basedOnRoleId);
             if (source === undefined) throw scopedNotFound(); // missing or another tenant
             if (source.systemKey === 'owner') {
               throw new AppException(403, ROLE_ERROR_CODES.SYSTEM_ROLE_IMMUTABLE);
             }
-            grants ??= source.grants.map((g) => ({ ...g })) as Role['grants'];
+            // Omitted grants copy only what a custom role may hold (no owner-only, no retired
+            // scope); explicit grants stay strictly validated by canGrantRole (422).
+            grants ??= source.grants.filter(isCopyable).map((g) => ({ ...g }));
           }
           const final = grants ?? [];
           refuse(canGrantRole(loaded.effective, { current: null, next: final, locations: [] }));
@@ -80,7 +87,13 @@ export class RolesService {
                 action: 'role.created' as const,
                 actor: { kind: 'user' as const, id: actor.userId },
                 objectId: roleId,
-                after: { name: AUDIT_CHANGED as 'changed', permissions: created.grants },
+                after: {
+                  name: AUDIT_CHANGED as 'changed',
+                  permissions: created.grants,
+                  ...(input.basedOnRoleId === undefined
+                    ? {}
+                    : { basedOnRoleId: input.basedOnRoleId }),
+                },
                 ...ctx,
               },
             ],
