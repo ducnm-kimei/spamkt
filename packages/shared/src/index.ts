@@ -37,3 +37,5 @@ export * from './credential-token.ts';
 export * from './otp.ts';
 export * from './staff.ts';
 export * from './roles.ts';
+export * from './platform-tenants.ts';
+export * from './platform-tenant-events.ts';
