@@ -52,9 +52,9 @@ const VISIBLE = /[^\p{Z}\p{Cc}\p{Cf}]/u;
 
 /** A display name (NFKC, trimmed, at most STAFF_NAME_MAX_LENGTH code points): no control or
  * invisible characters, and at least one visible one. */
-export const staffNameSchema = trimmed(STAFF_NAME_MAX_LENGTH).refine(
-  (v) => !INVISIBLE.test(v) && VISIBLE.test(v),
-);
+export const displayNameSchema = (max: number) =>
+  trimmed(max).refine((v) => !INVISIBLE.test(v) && VISIBLE.test(v));
+export const staffNameSchema = displayNameSchema(STAFF_NAME_MAX_LENGTH);
 /** A phone as typed; the parsed value is its E.164 form (login's normalizePhone). */
 export const staffPhoneSchema = z
   .string()
@@ -69,7 +69,8 @@ export const staffEmailSchema = z
   .refine((v): v is string => v !== undefined);
 
 /** `branchId: null` is the chain-wide location (every branch). */
-const lowerUuid = z.uuid().transform((v) => v.toLowerCase());
+/** A UUID in any letter case, parsed to lower case (so a cursor or id round-trips unchanged). */
+export const lowerUuid = z.uuid().transform((v) => v.toLowerCase());
 
 export const staffAssignmentSchema = z.strictObject({
   branchId: lowerUuid.nullable(),
