@@ -47,6 +47,7 @@ import {
   scopeSchema,
   STAFF_NAME_MAX_LENGTH,
   staffAssignmentSchema,
+  staffAssignmentsReplaceRequestSchema,
   staffCreateRequestSchema,
   staffCreateResponseSchema,
   staffUpdateRequestSchema,
@@ -195,6 +196,7 @@ describe('OpenAPI generation', () => {
       '/users', // S1-13c
       '/users/{id}', // S1-13c
       '/users/{id}/activation-link', // S1-10e
+      '/users/{id}/branch-roles', // S1-13h
       '/users/{id}/disable', // S1-09g
       '/users/{id}/enable',
       '/users/{id}/password-reset-link',
@@ -380,6 +382,8 @@ describe('development push check (S0-11c)', () => {
       ['StaffCreateResponseDto', staffCreateResponseSchema],
       // S1-13g: profile update.
       ['StaffUpdateRequestDto', staffUpdateRequestSchema],
+      // S1-13h: role replacement.
+      ['StaffAssignmentsReplaceRequestDto', staffAssignmentsReplaceRequestSchema],
     ];
     for (const [name, schema] of pairs) {
       const dto = schemaOf(doc, name);
