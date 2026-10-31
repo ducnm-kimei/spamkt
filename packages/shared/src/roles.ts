@@ -5,7 +5,7 @@
 // definitions (no branch); system roles are read-only. Response schemas are never stricter than
 // the DB. Authorization, escalation and assignee checks live in the API, not here.
 import { z } from 'zod';
-import { cursorSchema, pageLimitSchema } from './api-contracts.ts';
+import { PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX, pageLimitSchema } from './api-contracts.ts';
 import type { ErrorCode } from './errors.ts';
 import {
   PERMISSIONS,
@@ -16,11 +16,10 @@ import {
   permissionScopeSchema,
 } from './permissions.ts';
 import type { Permission } from './permissions.ts';
+import { displayNameSchema, lowerUuid } from './staff.ts';
 import { SYSTEM_ROLE_KEYS } from './system-role-templates.ts';
 
 export const ROLE_NAME_MAX_LENGTH = 120;
-export const ROLE_PAGE_LIMIT_DEFAULT = 50;
-export const ROLE_PAGE_LIMIT_MAX = 100;
 
 /** Business error codes of role management (errors.ts: modules own their codes). */
 export const ROLE_ERROR_CODES = {
@@ -37,20 +36,8 @@ export const ROLE_ERROR_CODES = {
 } as const satisfies Record<string, ErrorCode>;
 export type RoleErrorCode = (typeof ROLE_ERROR_CODES)[keyof typeof ROLE_ERROR_CODES];
 
-const lowerUuid = z.uuid().transform((v) => v.toLowerCase());
-
-/** Same printable rules as tenant/branch names: NFKC, trimmed, no control or invisible character. */
-export const roleNameSchema = z
-  .string()
-  .max(ROLE_NAME_MAX_LENGTH * 4) // bound the work before normalizing
-  .transform((v) => v.normalize('NFKC').trim())
-  .refine(
-    (v) =>
-      [...v].length >= 1 &&
-      [...v].length <= ROLE_NAME_MAX_LENGTH &&
-      !/[\p{Cc}\p{Cf}]/u.test(v) &&
-      /[^\p{White_Space}]/u.test(v),
-  );
+/** Same printable rules as staff names (NFKC, trimmed, well-formed, no control/invisible char). */
+export const roleNameSchema = displayNameSchema(ROLE_NAME_MAX_LENGTH);
 
 /** Each permission at most once (the DB keys grants by role + permission); bounded by the catalogue. */
 const uniqueGrants = <T extends { permission: Permission }>(grant: z.ZodType<T>) =>
@@ -73,7 +60,10 @@ export const roleCreateRequestSchema = z
     basedOnRoleId: lowerUuid.optional(),
     grants: roleGrantsInputSchema.optional(),
   })
-  .refine((v) => v.basedOnRoleId !== undefined || v.grants !== undefined);
+  .refine((v) => v.basedOnRoleId !== undefined || v.grants !== undefined, {
+    message: 'grants are required without basedOnRoleId',
+    path: ['grants'],
+  });
 export type RoleCreateRequest = z.infer<typeof roleCreateRequestSchema>;
 
 /** The role's version as stored (positive 32-bit integer, starts at 1). */
@@ -86,18 +76,21 @@ export const roleUpdateRequestSchema = z
     name: roleNameSchema.optional(),
     grants: roleGrantsInputSchema.optional(),
   })
-  .refine((v) => v.name !== undefined || v.grants !== undefined);
+  .refine((v) => v.name !== undefined || v.grants !== undefined, {
+    message: 'name or grants is required',
+    path: ['name'],
+  });
 export type RoleUpdateRequest = z.infer<typeof roleUpdateRequestSchema>;
 
 /** GET /api/roles query. The cursor is the last role id of the previous page. */
 export const roleListQuerySchema = z.strictObject({
   cursor: lowerUuid.optional(),
-  limit: pageLimitSchema.default(ROLE_PAGE_LIMIT_DEFAULT),
+  limit: pageLimitSchema.default(PAGE_LIMIT_DEFAULT),
 });
 export type RoleListQuery = z.infer<typeof roleListQuerySchema>;
 
 /** A role definition without grants (list item). Assignees are never part of it. */
-export const roleSummarySchema = z.strictObject({
+const roleSummaryShape = z.strictObject({
   id: z.uuid(),
   name: z.string().min(1),
   /** Set for the five system roles only (read-only). */
@@ -109,17 +102,26 @@ export const roleSummarySchema = z.strictObject({
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
 });
+/** isSystem is derived data: it must agree with systemKey (the DB check roles_is_system_matches_key). */
+const systemMatchesKey = (v: { isSystem: boolean; systemKey: string | null }) =>
+  v.isSystem === (v.systemKey !== null);
+const systemMatchesKeyIssue = {
+  message: 'isSystem must equal (systemKey !== null)',
+  path: ['isSystem'],
+};
+
+export const roleSummarySchema = roleSummaryShape.refine(systemMatchesKey, systemMatchesKeyIssue);
 export type RoleSummary = z.infer<typeof roleSummarySchema>;
 
 /** Detail: grants as stored (any catalogue permission and scope, never stricter than the DB). */
-export const roleSchema = roleSummarySchema.extend({
-  grants: z.array(auditPermissionGrantSchema).max(PERMISSIONS.length),
-});
+export const roleSchema = roleSummaryShape
+  .extend({ grants: z.array(auditPermissionGrantSchema).max(PERMISSIONS.length) })
+  .refine(systemMatchesKey, systemMatchesKeyIssue);
 export type Role = z.infer<typeof roleSchema>;
 
 export const roleListResponseSchema = z.strictObject({
-  items: z.array(roleSummarySchema).max(ROLE_PAGE_LIMIT_MAX),
-  nextCursor: cursorSchema.nullable(),
+  items: z.array(roleSummarySchema).max(PAGE_LIMIT_MAX),
+  nextCursor: lowerUuid.nullable(),
 });
 export type RoleListResponse = z.infer<typeof roleListResponseSchema>;
 

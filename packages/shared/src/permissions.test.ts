@@ -84,6 +84,25 @@ const entries = Object.entries(PERMISSION_CATALOGUE);
 const named = (flag: 'ownerOnly' | 'sensitive') =>
   entries.filter(([, definition]) => definition[flag]).map(([name]) => name);
 
+// The contract exports of roles.ts (S1-14a), listed explicitly so a new permission/role export
+// elsewhere cannot hide behind the roles module.
+const ROLES_CONTRACT_EXPORTS: ReadonlySet<string> = new Set([
+  'ROLE_ERROR_CODES',
+  'ROLE_NAME_MAX_LENGTH',
+  'permissionCatalogueEntrySchema',
+  'permissionCatalogueResponse',
+  'permissionCatalogueResponseSchema',
+  'roleCreateRequestSchema',
+  'roleGrantsInputSchema',
+  'roleListQuerySchema',
+  'roleListResponseSchema',
+  'roleNameSchema',
+  'roleSchema',
+  'roleSummarySchema',
+  'roleUpdateRequestSchema',
+  'roleVersionSchema',
+]);
+
 describe('permission catalogue', () => {
   it('contains exactly the documented permissions, each once', () => {
     expect([...PERMISSIONS].sort()).toEqual([...DOCUMENTED].sort());
@@ -264,6 +283,10 @@ describe('permission catalogue', () => {
     }
   });
 
+  it('lists every export of roles.ts in the contract whitelist', () => {
+    expect(Object.keys(roles).sort()).toEqual([...ROLES_CONTRACT_EXPORTS].sort());
+  });
+
   it('is data only: the catalogue, its scope check and the role templates, no checking logic', () => {
     // Evaluation lives apart, in rbac.ts, role-escalation.ts (S1-08) and the API contracts of roles.ts (S1-14a): only the catalogue
     // modules are data-only.
@@ -272,7 +295,7 @@ describe('permission catalogue', () => {
         /permission|role/i.test(name) &&
         !(name in rbac) &&
         !(name in escalation) &&
-        !(name in roles),
+        !ROLES_CONTRACT_EXPORTS.has(name),
     );
     expect(permissionExports.sort()).toEqual(
       [

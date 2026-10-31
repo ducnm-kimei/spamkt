@@ -6,7 +6,8 @@ import {
   PERMISSION_CATALOGUE,
   ROLE_ERROR_CODES,
   ROLE_NAME_MAX_LENGTH,
-  ROLE_PAGE_LIMIT_DEFAULT,
+  PAGE_LIMIT_DEFAULT,
+  PAGE_LIMIT_MAX,
   errorCodeSchema,
   permissionCatalogueResponse,
   permissionCatalogueResponseSchema,
@@ -111,10 +112,48 @@ describe('roleUpdateRequestSchema', () => {
 
 describe('list query and responses', () => {
   it('bounds the page and lower-cases the cursor', () => {
-    expect(roleListQuerySchema.parse({}).limit).toBe(ROLE_PAGE_LIMIT_DEFAULT);
-    expect(ok(roleListQuerySchema, { limit: '101' })).toBe(false);
+    expect(roleListQuerySchema.parse({}).limit).toBe(PAGE_LIMIT_DEFAULT);
+    expect(roleListQuerySchema.parse({ limit: '25' }).limit).toBe(25);
+    expect(ok(roleListQuerySchema, { limit: String(PAGE_LIMIT_MAX + 1) })).toBe(false);
+    expect(ok(roleListQuerySchema, { limit: '2.5e1' })).toBe(false);
+    expect(roleListQuerySchema.parse({ cursor: id(7).toUpperCase() }).cursor).toBe(id(7));
+    expect(roleListQuerySchema.parse({ cursor: id(7) }).cursor).toBe(id(7));
     expect(ok(roleListQuerySchema, { cursor: 'x' })).toBe(false);
     expect(ok(roleListQuerySchema, { q: 'x' })).toBe(false);
+  });
+
+  it('caps the response at the query cap and returns a UUID cursor', () => {
+    const base = {
+      id: id(1),
+      name: 'A',
+      systemKey: null,
+      isSystem: false,
+      basedOnRoleId: null,
+      version: 1,
+      createdAt: '2026-10-31T00:00:00.000Z',
+      updatedAt: '2026-10-31T00:00:00.000Z',
+    };
+    const page = (n: number, nextCursor: string | null) => ({
+      items: Array.from({ length: n }, () => base),
+      nextCursor,
+    });
+    expect(ok(roleListResponseSchema, page(PAGE_LIMIT_MAX, id(2)))).toBe(true);
+    expect(ok(roleListResponseSchema, page(PAGE_LIMIT_MAX + 1, null))).toBe(false);
+    expect(ok(roleListResponseSchema, page(1, 'not-a-uuid'))).toBe(false);
+    expect(roleListResponseSchema.parse(page(1, id(2).toUpperCase())).nextCursor).toBe(id(2));
+    expect(ok(roleSchema, { ...base, grants: [], isSystem: true })).toBe(false);
+    expect(ok(roleSchema, { ...base, grants: [], systemKey: 'owner' })).toBe(false);
+  });
+
+  it('names the field of a failed refinement and rejects ill-formed names', () => {
+    const paths = (
+      schema: { safeParse: (v: unknown) => { error?: { issues: { path: PropertyKey[] }[] } } },
+      v: unknown,
+    ) => schema.safeParse(v).error?.issues.map((i) => i.path.join('.'));
+    expect(paths(roleCreateRequestSchema, { name: 'A' })).toEqual(['grants']);
+    expect(paths(roleUpdateRequestSchema, { version: 1 })).toEqual(['name']);
+    expect(ok(roleCreateRequestSchema, { name: 'a\ud800b', grants: [] })).toBe(false);
+    expect(ok(roleCreateRequestSchema, { name: '\u2003\u00a0', grants: [] })).toBe(false);
   });
 
   it('accepts a stored role, even with a scope the catalogue no longer allows', () => {
