@@ -1,10 +1,12 @@
 // S1-16f: ProvisionTenantService against the real database (spa_platform then spa_app).
 import { createHash } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
+import { DbAccessError } from '../../src/platform/db/index.js';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   branches,
+  plans,
   platformAuditLogs,
   roles,
   subscriptions,
@@ -17,6 +19,7 @@ import {
 import {
   ProvisionError,
   type ProvisionInput,
+  toProvisionError,
 } from '../../src/modules/platform/tenants/provision-tenant.service.js';
 import { ConfigKeyProvider } from '../../src/platform/crypto/key-provider.js';
 import { openIndexKey } from '../../src/platform/crypto/index-key.js';
@@ -134,6 +137,36 @@ describe('ProvisionTenantService', () => {
       return JSON.stringify(r.rows);
     });
     expect(dump).not.toContain(result.activation.token);
+    // Neither the token nor its digest (hex or base64url) appears in any text of the tenant rows.
+    const raw = Buffer.from(result.activation.token, 'base64url');
+    const digest = createHash('sha256').update(raw).digest();
+    const everything = await withTenant(result.tenantId, async (tx) => {
+      const r = await tx.execute(sql`SELECT string_agg(t::text, ' ') AS a FROM (
+        SELECT t::text FROM user_credential_tokens t UNION ALL SELECT t::text FROM tenant_encryption_keys t
+        UNION ALL SELECT t::text FROM tenant_index_keys t UNION ALL SELECT t::text FROM users t
+        UNION ALL SELECT t::text FROM tenants t) x(t)`);
+      return JSON.stringify(r.rows);
+    });
+    // (The stored token hash is the digest by design; the raw token must be absent in any form.)
+    for (const form of [raw.toString('hex'), raw.toString('base64'), result.activation.token])
+      expect(everything).not.toContain(form);
+    expect(everything).toContain(digest.toString('hex'));
+    // The stored DEK and index key are wrapped: the plain keys (opened with the master key) are
+    // not stored in the clear anywhere in the key rows.
+    await withTenant(result.tenantId, async (tx) => {
+      const [idx] = await tx.select().from(tenantIndexKeys);
+      const master = await keys.masterKey(idx!.masterKeyVersion);
+      const plainIndex = openIndexKey(master, result.tenantId, {
+        ...idx!,
+        wrappedIndexKey: idx!.wrappedIndexKeyEnc,
+      } as never);
+      const stored = Buffer.from(idx!.wrappedIndexKeyEnc);
+      expect(stored.equals(Buffer.from(plainIndex))).toBe(false);
+      expect(stored.includes(Buffer.from(plainIndex))).toBe(false);
+      const plainHex = Buffer.from(plainIndex).toString('hex');
+      expect(everything).not.toContain(plainHex);
+      expect(everything).not.toContain(Buffer.from(plainIndex).toString('base64url'));
+    });
   });
 
   it('maps a duplicate slug and writes nothing', async () => {
@@ -148,7 +181,7 @@ describe('ProvisionTenantService', () => {
   it('maps an unknown platform admin and leaves nothing behind', async () => {
     const i = await input({}, uuidv7());
     const error = await codeOf(() => service.provision(i));
-    expect(error.code).toBe('PROVISION_CONTEXT_MISMATCH');
+    expect(error.code).toBe('PROVISION_ADMIN_UNKNOWN');
     expect(error.sqlState).toBe('P0002');
     expect(await bySlug(i.request.slug)).toHaveLength(0);
   });
@@ -159,6 +192,54 @@ describe('ProvisionTenantService', () => {
     const bad = await codeOf(async () => service.provision(await input({ slug: 'Bad Slug!' })));
     expect(bad.code).toBe('PROVISION_ARGUMENT_INVALID');
     expect(JSON.stringify(bad)).not.toContain('Bad Slug');
+  });
+
+  it('maps a retired plan to PROVISION_PLAN_UNKNOWN', async () => {
+    const planId = await createTestPlan();
+    await withPlatform((tx) => tx.update(plans).set({ active: false }).where(eq(plans.id, planId)));
+    const error = await codeOf(async () => service.provision(await input({ planId })));
+    expect(error.code).toBe('PROVISION_PLAN_UNKNOWN');
+  });
+
+  it('maps SQL-side refusals that validation would normally stop', async () => {
+    const i = await input();
+    const reserved = await codeOf(() =>
+      service.provisionValidated({ ...i.request, slug: 'admin' }, `admin.${TEST_ROOT_DOMAIN}`, i),
+    );
+    expect(reserved.code).toBe('PROVISION_SLUG_RESERVED');
+    const first = await createProvisionedTenant();
+    // The hostname of the new tenant is already registered to another tenant.
+    const held = `${i.request.slug}.${TEST_ROOT_DOMAIN}`;
+    await withPlatform((tx) =>
+      tx.execute(sql`INSERT INTO tenant_domains (id, tenant_id, hostname, is_default)
+        VALUES (${uuidv7()}::uuid, ${first.tenantId}::uuid, ${held}, false)`),
+    );
+    const taken = await codeOf(() => service.provisionValidated(i.request, held, i));
+    expect(taken.code).toBe('PROVISION_DOMAIN_TAKEN');
+    expect(taken.message).not.toContain(held);
+    expect(await bySlug(i.request.slug)).toHaveLength(0);
+  });
+
+  it('maps fabricated errors whatever their wrapping, and never echoes them', () => {
+    const pg = (message: string, code: string) => Object.assign(new Error(message), { code });
+    const wrap = (cause: unknown) => new Error('Failed query: secret-sql', { cause });
+    const cases: [unknown, string][] = [
+      [pg('PROVISION_SLUG_RESERVED', '22023'), 'PROVISION_SLUG_RESERVED'],
+      [wrap(pg('PROVISION_DOMAIN_TAKEN', '23505')), 'PROVISION_DOMAIN_TAKEN'],
+      [wrap(wrap(pg('PROVISION_PLAN_UNKNOWN', 'P0002'))), 'PROVISION_PLAN_UNKNOWN'],
+      [wrap(pg('x', 'P0002')), 'PROVISION_ADMIN_UNKNOWN'],
+      [pg('x', '23505'), 'PROVISION_TENANT_EXISTS'],
+      [pg('x', '22023'), 'PROVISION_ARGUMENT_INVALID'],
+      [new Error('boom'), 'PROVISION_FAILED'],
+      ['text', 'PROVISION_FAILED'],
+      [new DbAccessError('TX_ABORTED'), 'PROVISION_FAILED'],
+    ];
+    for (const [error, code] of cases) {
+      const mapped = toProvisionError(error);
+      expect(mapped.code).toBe(code);
+      expect(mapped.message).toBe(code);
+      expect(mapped.cause).toBeUndefined();
+    }
   });
 
   it('derives the default domain from the configured root, not from input', async () => {
