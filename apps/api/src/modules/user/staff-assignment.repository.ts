@@ -7,12 +7,18 @@
 //   (an active branch it covers; chain-wide only for `all`) or the call is 404, whatever the roles;
 //   only then canAssign (grants, owner role) and the current authority are judged (403).
 // - Replacement is SCOPED (§4.3): only assignments in the actor's writable scope are replaced;
-//   every other stored assignment (other branches, chain-wide, archived) is kept untouched. A target
-//   with nothing writable is invisible: 404.
+//   every other stored assignment (other branches, chain-wide unless the actor has `all`, and
+//   ARCHIVED-branch ones whatever the actor's scope, `all` included) is kept untouched: an archived
+//   assignment cannot be resubmitted (proposing an archived branch is 404), so a replacement never
+//   removes it. A target with nothing writable is invisible: 404.
 // - Removing or changing a current assignment needs the same right as granting it (canAssign on the
 //   stored role at its location) and an actor not weaker than the removed authority, computed AS IF
 //   ACTIVE so an invited/disabled target keeps its stored strength. Owner status comes from ALL
-//   stored assignments, so a hidden owner assignment cannot be bypassed.
+//   stored assignments, so a hidden owner assignment cannot be bypassed. A stored role with an
+//   invalid grant (INVALID_GRANT, which the resolver already drops) is not an escalation verdict:
+//   its removal is judged by scope, owner rules and the aggregate authority only.
+// - applyAssignmentDiff returns what was applied; the CALLER emits the user_role.* audit entries
+//   and the permission-cache invalidation (PermissionChanges) in the same transaction.
 // - The owner role exists only chain-wide (the database trigger also refuses it); a role id that is
 //   missing or belongs to another tenant (RLS) is a 404, like a branch.
 import {
@@ -116,7 +122,11 @@ export async function loadTargetAssignments(
     tx,
     stored.map((a) => a.roleId),
   );
-  const assignments = stored.map((a) => ({ ...a, role: roles.get(a.roleId)! }));
+  const assignments = stored.map((a) => {
+    const role = roles.get(a.roleId);
+    if (role === undefined) throw new AppException(500, 'ASSIGNMENT_ROLE_MISSING');
+    return { ...a, role };
+  });
   return {
     userId: user.id,
     status: user.status,
@@ -179,17 +189,29 @@ export interface AssignmentChange {
 export async function authorizeAssignments(
   tx: Tx,
   actor: EffectivePermissions,
-  targetUserId: string | undefined,
-  proposed: readonly Assignment[],
+  rawTargetUserId: string | undefined,
+  rawProposed: readonly Assignment[],
 ): Promise<AssignmentChange> {
   const manage = actor.permissions['user.manage'];
   if (manage === undefined) throw new AppException(403, 'PERMISSION_DENIED');
+  // Ids compare as lower-case uuids; anything else cannot exist in this tenant: 404.
+  const normalize = (id: string) => {
+    if (!z.uuid().safeParse(id).success) throw scopedNotFound();
+    return id.toLowerCase();
+  };
+  const targetUserId = rawTargetUserId === undefined ? undefined : normalize(rawTargetUserId);
+  const proposed = rawProposed.map((a) => ({
+    branchId: a.branchId === null ? null : normalize(a.branchId),
+    roleId: normalize(a.roleId),
+  }));
   const target =
     targetUserId === undefined ? undefined : await loadTargetAssignments(tx, targetUserId);
   if (targetUserId !== undefined && target === undefined) throw scopedNotFound();
+  // Archived-branch assignments are never writable (not even for `all`): they are preserved.
   const isWritable = (a: StoredAssignment) =>
-    manage.all ||
-    (a.branchId !== null && a.branchStatus === 'active' && coversAt(manage, 'branch', a.branchId));
+    a.branchId === null
+      ? manage.all
+      : a.branchStatus === 'active' && (manage.all || coversAt(manage, 'branch', a.branchId));
   const stored = target?.assignments ?? [];
   if (target !== undefined && !manage.all && !stored.some(isWritable)) throw scopedNotFound();
   // Scope first: proposed branches must exist (this tenant), be active and be covered.
@@ -216,9 +238,14 @@ export async function authorizeAssignments(
   }
   // What the actor takes away it must have been able to give, and not be weaker than it.
   for (const removed of diff.remove) {
-    refuse(
-      canAssign(actor, { role: removed.role, location: removed.branchId, target: { isOwner } }),
-    );
+    const verdict = canAssign(actor, {
+      role: removed.role,
+      location: removed.branchId,
+      target: { isOwner },
+    });
+    // An invalid stored grant is no escalation (the resolver drops it); the aggregate check below
+    // still judges the authority it really carries.
+    if (!verdict.ok && verdict.reason !== 'INVALID_GRANT') refuse(verdict);
   }
   if (diff.remove.length > 0 && target !== undefined) {
     const affected = effectivePermissionsOf({
@@ -236,30 +263,58 @@ export async function authorizeAssignments(
   return { target, diff };
 }
 
-/** Applies a diff: removals first (one role per location), then additions. */
+export interface AppliedAssignments {
+  readonly added: readonly Assignment[];
+  readonly removed: readonly Assignment[];
+  readonly deletedCount: number;
+  readonly insertedCount: number;
+}
+
+/**
+ * Applies a diff: removals first (one role per location), then additions. Returns the applied
+ * diff and the counts of rows really deleted / inserted; throws 409 when they differ from the
+ * expected ones (a concurrent change), which rolls the caller's transaction back.
+ */
 export async function applyAssignmentDiff(
   tx: Tx,
   tenantId: string,
   userId: string,
   diff: AssignmentDiff,
   createdBy: string,
-): Promise<void> {
+): Promise<AppliedAssignments> {
+  let deletedCount = 0;
+  let insertedCount = 0;
   if (diff.remove.length > 0) {
-    await tx.delete(userBranchRoles).where(
-      and(
-        eq(userBranchRoles.userId, userId),
-        inArray(
-          userBranchRoles.id,
-          diff.remove.map((a) => a.id),
+    const deleted = await tx
+      .delete(userBranchRoles)
+      .where(
+        and(
+          eq(userBranchRoles.userId, userId),
+          inArray(
+            userBranchRoles.id,
+            diff.remove.map((a) => a.id),
+          ),
         ),
-      ),
-    );
+      )
+      .returning({ id: userBranchRoles.id });
+    deletedCount = deleted.length;
   }
   if (diff.add.length > 0) {
-    await tx
+    const inserted = await tx
       .insert(userBranchRoles)
       .values(
         diff.add.map(({ branchId, roleId }) => ({ tenantId, userId, branchId, roleId, createdBy })),
-      );
+      )
+      .returning({ id: userBranchRoles.id });
+    insertedCount = inserted.length;
   }
+  if (deletedCount !== diff.remove.length || insertedCount !== diff.add.length) {
+    throw new AppException(409, 'ASSIGNMENTS_CHANGED');
+  }
+  return {
+    added: diff.add.map(({ branchId, roleId }) => ({ branchId, roleId })),
+    removed: diff.remove.map(({ branchId, roleId }) => ({ branchId, roleId })),
+    deletedCount,
+    insertedCount,
+  };
 }

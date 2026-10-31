@@ -39,15 +39,20 @@ async function fixture() {
     'chain',
     'archived',
     'none',
+    'invalidGrant',
+    'disMixed',
   ];
   const ids = Object.fromEntries(keys.map((k) => [k, uuidv7()])) as Record<string, string>;
   const exportRole = uuidv7();
   const light = uuidv7();
+  const invalidRole = uuidv7();
+  const mixedRole = uuidv7();
   const status = {
     invOwner: 'invited',
     invStrong: 'invited',
     disOwner: 'disabled',
     disStrong: 'disabled',
+    disMixed: 'disabled',
   } as Record<string, 'invited' | 'disabled'>;
   const sys = await withTenant(tenantId, async (tx) => {
     const s = await seedSystemRoles(tx, tenantId);
@@ -57,6 +62,15 @@ async function fixture() {
     await tx.insert(roles).values([
       { id: exportRole, tenantId, name: 'Xuat' },
       { id: light, tenantId, name: 'Nhe' },
+      { id: invalidRole, tenantId, name: 'Loi' },
+      { id: mixedRole, tenantId, name: 'Hon hop' },
+    ]);
+    // Invalid stored grant (audit.view is not grantable at branch); the mixed role adds a real
+    // grant the branch manager lacks.
+    await tx.insert(rolePermissions).values([
+      { tenantId, roleId: invalidRole, permissionKey: 'audit.view', scope: 'branch' },
+      { tenantId, roleId: mixedRole, permissionKey: 'audit.view', scope: 'branch' },
+      { tenantId, roleId: mixedRole, permissionKey: 'customer.export', scope: 'branch' },
     ]);
     await tx
       .insert(rolePermissions)
@@ -88,6 +102,8 @@ async function fixture() {
       ['chain', null, s.sale],
       ['archived', b1, s.sale],
       ['archived', b3, s.sale],
+      ['invalidGrant', b1, invalidRole],
+      ['disMixed', b1, mixedRole],
     ] as const;
     await tx
       .insert(userBranchRoles)
@@ -100,7 +116,7 @@ async function fixture() {
       .where(eq(branches.id, b3));
     return s;
   });
-  return { tenantId, b1, b2, b3, ids, sys, exportRole, light };
+  return { tenantId, b1, b2, b3, ids, sys, exportRole, light, invalidRole, mixedRole };
 }
 
 const run = (
@@ -251,6 +267,23 @@ describe('authorizeAssignments', () => {
     }
   });
 
+  it('removing a role with an invalid stored grant is not an escalation', async () => {
+    const f = await fixture();
+    // Authorized actor removes it; the aggregate (its resolved authority is empty) lets a manager.
+    await run(f.tenantId, f.ids.mgr!, f.ids.invalidGrant!, [], true);
+    expect(await stored(f.tenantId, f.ids.invalidGrant!)).toEqual([]);
+    // A weaker actor (no user.manage here) is still refused; an out-of-scope one gets 404.
+    const g = await fixture();
+    await expect(code(run(g.tenantId, g.ids.sale!, g.ids.invalidGrant!, []))).resolves.toBe(
+      '403 PERMISSION_DENIED',
+    );
+    // Invalid grant plus a real one the actor lacks: the aggregate refuses, even as disabled.
+    await expect(code(run(g.tenantId, g.ids.mgr!, g.ids.disMixed!, []))).resolves.toBe(
+      '403 ROLE_ESCALATION',
+    );
+    await expect(code(run(g.tenantId, g.ids.owner!, g.ids.disMixed!, []))).resolves.toBe(200);
+  });
+
   it('scoped replacement keeps every assignment outside the writable scope', async () => {
     const f = await fixture();
     // `both` has sale at b1 (writable) and b2 (not): replace b1 with technician, submit nothing for b2.
@@ -273,6 +306,10 @@ describe('authorizeAssignments', () => {
       true,
     );
     expect(await stored(f.tenantId, f.ids.chain!)).toEqual([`${f.b2}:${f.sys.sale}`]);
+    // ... but never an archived-branch assignment, even for `all`.
+    const applied = await run(f.tenantId, f.ids.owner!, f.ids.archived!, [], true);
+    expect(await stored(f.tenantId, f.ids.archived!)).toEqual([`${f.b3}:${f.sys.sale}`]);
+    expect(applied.diff.remove).toEqual([]);
   });
 
   it('creation: no target, adds only, same escalation rules, duplicate locations refused', async () => {
