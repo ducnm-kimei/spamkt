@@ -693,6 +693,22 @@
         ],
         "type": "object"
       },
+      "StaffAssignmentDto": {
+        "properties": {
+          "branchId": {
+            "description": "null: chain-wide.",
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "roleId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["branchId", "roleId"],
+        "type": "object"
+      },
       "StaffBranchDto": {
         "properties": {
           "id": {
@@ -705,6 +721,51 @@
           }
         },
         "required": ["id", "name"],
+        "type": "object"
+      },
+      "StaffCreateRequestDto": {
+        "properties": {
+          "assignments": {
+            "description": "One role per location (at most one chain-wide, branchId null).",
+            "items": {
+              "$ref": "#/components/schemas/StaffAssignmentDto"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "type": "array"
+          },
+          "email": {
+            "description": "Normalized; phone or email is required.",
+            "type": "string"
+          },
+          "fullName": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "phone": {
+            "description": "Normalized to E.164; phone or email is required.",
+            "type": "string"
+          }
+        },
+        "required": ["fullName", "assignments"],
+        "type": "object"
+      },
+      "StaffCreateResponseDto": {
+        "properties": {
+          "activation": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CredentialLinkResponseDto"
+              }
+            ],
+            "description": "The one-time activation link: shown once, never retrievable again."
+          },
+          "user": {
+            "$ref": "#/components/schemas/StaffDto"
+          }
+        },
+        "required": ["user", "activation"],
         "type": "object"
       },
       "StaffDto": {
@@ -4212,6 +4273,128 @@
           }
         ],
         "summary": "Staff visible through a covered active-branch assignment, newest id first.",
+        "tags": ["users"],
+        "x-permission": "user.manage",
+        "x-route-access": "permission"
+      },
+      "post": {
+        "operationId": "createUser",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffCreateRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffCreateResponseDto"
+                }
+              }
+            },
+            "description": "The link is shown once."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not a creation body (BAD_REQUEST), a repeated location or a malformed set (INVALID_ASSIGNMENTS), or the owner role on a branch (OWNER_ROLE_CHAIN_WIDE_ONLY)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing user.manage (PERMISSION_DENIED), or a role/location beyond the creator (ROLE_ESCALATION). Not a same-origin request (FORBIDDEN). The user lacks the functional permission user.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "A branch or role outside the scope, or of another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "USER_IDENTIFIER_TAKEN, USER_QUOTA_EXCEEDED or SUBSCRIPTION_MISSING."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unavailable (SERVICE_UNAVAILABLE). Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Invite a staff member (invited, no password) and issue the one-time activation link.",
         "tags": ["users"],
         "x-permission": "user.manage",
         "x-route-access": "permission"

@@ -45,6 +45,9 @@ import {
   PROBLEM_CONTENT_TYPE,
   problemSchema,
   scopeSchema,
+  staffAssignmentSchema,
+  staffCreateRequestSchema,
+  staffCreateResponseSchema,
   staffListResponseSchema,
   staffMembershipSchema,
   staffSchema,
@@ -369,6 +372,10 @@ describe('development push check (S0-11c)', () => {
       ['StaffRoleDto', staffMembershipSchema.shape.role],
       ['StaffBranchDto', staffMembershipSchema.shape.branch.unwrap()],
       ['StaffListDto', staffListResponseSchema],
+      // S1-13f: staff creation.
+      ['StaffCreateRequestDto', staffCreateRequestSchema],
+      ['StaffAssignmentDto', staffAssignmentSchema],
+      ['StaffCreateResponseDto', staffCreateResponseSchema],
     ];
     for (const [name, schema] of pairs) {
       const dto = schemaOf(doc, name);
