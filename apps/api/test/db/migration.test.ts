@@ -1068,6 +1068,8 @@ describe('migration journal', () => {
 const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   '0000_tenants_branches.sql': ['branches_tenant_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
+  // 0024 re-creates the same reviewed function (adds only the platform-actor trigger check).
+  '0024_platform_tenant_audit.sql': ['attach partition public.audit_logs'],
 };
 
 /**
@@ -1738,7 +1740,7 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     expect(fkValidationsTo(sql, catalog)).toEqual(found);
   });
 
-  it('apps/api/db/migrations: no FK validated against a FORCE RLS table (except 0000, 0005)', async () => {
+  it('apps/api/db/migrations: no FK validated against a FORCE RLS table (except 0000, 0005, 0024)', async () => {
     const rows = (await onFreshConnection((q) =>
       q(`SELECT n.nspname AS schema, c.relname AS table, c.relforcerowsecurity AS force,
                 k.conname, rn.nspname AS ref_schema, r.relname AS ref_table,

@@ -11,7 +11,9 @@
 // concerned for what the system or the container CLI does (`by` says which: refresh reuse, account
 // creation and resets; the CLI has no logged-in admin), null when none is known (a failed login
 // with an unknown or malformed email). Every action below is tenant-free (target_tenant_id NULL);
-// tenant-targeted platform actions, written to both audits, come with S1-16.
+// the 7 tenant-targeted platform actions (written to both audits) are defined in SQL, in
+// platform_record_tenant_audit (migration 0024); a typed TS wrapper mirroring them comes in a later
+// PR. PLATFORM_TENANT_AUDIT_ACTIONS below lists them so a test can pin the TS and SQL sets together.
 import { z } from 'zod';
 import { LOCKOUT_LEVEL_MAX, PLATFORM_SESSION_REVOKE_REASONS } from '../../../db/schema/index.js';
 import { AuditError, contextOf } from '../../audit/audit-entry.js';
@@ -34,6 +36,21 @@ export const ANONYMOUS_PLATFORM_LOGIN_FAILURES = Object.freeze([
   'unknown_admin',
   'malformed_email',
   'rate_limited',
+] as const);
+
+/**
+ * The tenant-targeted platform actions accepted by the SQL function platform_record_tenant_audit
+ * (migration 0024, closed catalogue). Not in PLATFORM_AUDIT_ACTIONS: those are tenant-free.
+ * platform-tenant-audit.test.ts checks that this list equals the set the function accepts.
+ */
+export const PLATFORM_TENANT_AUDIT_ACTIONS = Object.freeze([
+  'platform.tenant.created',
+  'platform.tenant.suspended',
+  'platform.tenant.reactivated',
+  'platform.tenant.domain_added',
+  'platform.tenant.domain_removed',
+  'platform.tenant.subscription_changed',
+  'platform.tenant.owner_link_issued',
 ] as const);
 
 /** Every auditable platform action. Dotted lowercase codes (platform_audit_logs_action_format). */

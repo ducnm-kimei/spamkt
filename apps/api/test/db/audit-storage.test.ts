@@ -213,6 +213,15 @@ describe('audit storage (S0-07a)', () => {
             fn: 'audit_logs_append_only',
             definer: false,
           },
+          {
+            // S1-16c (migration 0024): only the owner role may write actor_kind 'platform'.
+            rel,
+            name: 'audit_logs_platform_actor',
+            def: `CREATE TRIGGER audit_logs_platform_actor BEFORE INSERT ON public.${rel} FOR EACH ROW EXECUTE FUNCTION audit_logs_platform_actor()`,
+            enabled: 'O',
+            fn: 'audit_logs_platform_actor',
+            definer: false,
+          },
         ]);
       }
     });
