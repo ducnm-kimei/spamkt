@@ -12,10 +12,15 @@ import {
   userBranchRoles,
   users,
 } from '../../src/db/schema/index.js';
+import {
+  newCredentialToken,
+  replaceCredentialToken,
+} from '../../src/modules/auth/credential-token.repository.js';
 import { StaffProfileService } from '../../src/modules/user/staff-profile.service.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { send } from '../support/http.js';
+import { openSession } from '../support/session-http.js';
 import {
   bindHost,
   codeOf,
@@ -249,5 +254,83 @@ describe('PATCH /api/users/:id', () => {
       spy.mockRestore();
     }
     expect((await row(t)).full_name).toBe('Degraded');
+  });
+
+  describe('identifier change revokes credentials (S1-13g)', () => {
+    const me = (token: string) =>
+      send(server.port, 'GET', `${HOST}:${server.port}`, '/me/sessions', {
+        lines: [['authorization', `Bearer ${token}`]],
+      });
+    async function seeded() {
+      const t = await staff('active', [{ branchId: b1, roleId: sys.sale }]);
+      const s1 = await openSession(tid, t);
+      await withTenant(tid, async (tx) => {
+        await replaceCredentialToken(tx, {
+          tenantId: tid,
+          userId: t,
+          purpose: 'password_reset',
+          digest: newCredentialToken().digest,
+          createdBy: null,
+        });
+        await tx.execute(
+          sql`INSERT INTO otp_challenges (id, tenant_id, user_id, session_draft_id, code_hash, channel, expires_at)
+            VALUES (${uuidv7()}, ${tid}, ${t}, ${uuidv7()}, ${Buffer.alloc(32, 1)}, 'fake', now() + interval '5 minutes')`,
+        );
+      });
+      return { t, s1 };
+    }
+    const live = (t: string) =>
+      withTenant(tid, async (tx) => {
+        const r = await tx.execute(sql`SELECT
+          (SELECT count(*) FROM user_credential_tokens WHERE user_id = ${t} AND consumed_at IS NULL)::int AS links,
+          (SELECT count(*) FROM otp_challenges WHERE user_id = ${t} AND consumed_at IS NULL)::int AS otps,
+          (SELECT count(*) FROM user_sessions WHERE user_id = ${t} AND revoked_at IS NULL)::int AS sessions`);
+        return r.rows[0];
+      });
+
+    it('a changed phone or email revokes links, OTP and sessions of the target', async () => {
+      const { t, s1 } = await seeded();
+      expect((await me(s1.token)).status).toBe(200);
+      expect(await live(t)).toEqual({ links: 1, otps: 1, sessions: 1 });
+      expect((await patch(t, { phone: '0933 555 666' }, mgr.token)).status).toBe(200);
+      expect(await live(t)).toEqual({ links: 0, otps: 0, sessions: 0 });
+      expect((await me(s1.token)).status).toBe(401);
+      const events = await withTenant(tid, async (tx) =>
+        (await tx.execute(sql`SELECT event_type, payload FROM outbox_events`)).rows.filter(
+          (e) => (e.payload as { userId?: string }).userId === t,
+        ),
+      );
+      expect(events.map((e) => e.event_type)).toContain('user.sessions_revoked');
+      expect(JSON.stringify(events)).not.toContain('555');
+      expect(JSON.stringify(await audits(t))).not.toContain('555');
+    });
+
+    it('a name change or an unchanged identifier revokes nothing', async () => {
+      const { t, s1 } = await seeded();
+      const before = await row(t);
+      expect((await patch(t, { fullName: 'Chi doi ten' }, mgr.token)).status).toBe(200);
+      expect(
+        (
+          await patch(
+            t,
+            { phone: before.phone_e164 as string, email: before.email as string },
+            mgr.token,
+          )
+        ).status,
+      ).toBe(200);
+      expect(await live(t)).toEqual({ links: 1, otps: 1, sessions: 1 });
+      expect((await me(s1.token)).status).toBe(200);
+    });
+
+    it('editing your own identifier keeps the current session and revokes the others', async () => {
+      const who = await staff('active', [{ branchId: null, roleId: sys.owner }]);
+      const cur = await openSession(tid, who);
+      const other = await openSession(tid, who);
+      const own = (await patch(who, { phone: '0933 777 888' }, cur.token)).status;
+      expect(own).toBe(200);
+      expect((await me(cur.token)).status).toBe(200);
+      expect((await me(other.token)).status).toBe(401);
+      expect((await live(who))?.sessions).toBe(1);
+    });
   });
 });

@@ -99,6 +99,28 @@ export async function replaceCredentialToken(
   return { outcome: 'issued', expiresAt: new Date(result.rows[0]!.expires_at) };
 }
 
+/** Retires every unconsumed link (any purpose) of a user, in the caller's transaction, under the
+ * users lock: the user's login identifier changed, so links minted for the old one must die.
+ * Returns how many were retired. */
+export async function retireUserCredentialTokens(
+  tx: Tx,
+  tenantId: string,
+  userId: string,
+): Promise<number> {
+  const rows = await tx
+    .update(userCredentialTokens)
+    .set(CONSUME_SET)
+    .where(
+      and(
+        eq(userCredentialTokens.tenantId, tenantId),
+        eq(userCredentialTokens.userId, userId),
+        sql`${userCredentialTokens.consumedAt} IS NULL`,
+      ),
+    )
+    .returning({ id: userCredentialTokens.id });
+  return rows.length;
+}
+
 /** The user and purpose a live link stands for, without consuming it or taking a lock (the
  * pre-read before password hashing); undefined when unknown, consumed, expired or another
  * tenant's. */

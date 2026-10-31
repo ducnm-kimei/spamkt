@@ -21,6 +21,9 @@ import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { lockRbacRevision } from '../rbac/revision-lock.js';
+import { retireUserCredentialTokens } from '../auth/credential-token.repository.js';
+import { retireUserOtpChallenges } from '../auth/otp.repository.js';
+import { revokeSessionsWithEffects } from '../auth/session-revocation.js';
 import { authorize } from '../auth/user-status.service.js';
 import { isIdentifierTaken } from './staff-create.repository.js';
 import { findStaff } from './staff-read.repository.js';
@@ -53,7 +56,7 @@ export class StaffProfileService {
   }
 
   async update(
-    actor: { tenantId: string; userId: string },
+    actor: { tenantId: string; userId: string; sessionId: string },
     targetUserId: string,
     input: StaffUpdateRequest, // already validated (and normalized) by the controller
     context?: AuditContext,
@@ -119,6 +122,24 @@ export class StaffProfileService {
             action: 'user.identifier_changed',
             objectId: target.userId,
             after: { fields: identifiers },
+          });
+        }
+        if (identifiers.length > 0) {
+          // The login identifier changed (only when a value really changed): links and OTP steps
+          // minted for the old one die, and the target's sessions are revoked, all in this
+          // transaction (lock order: users -> credentials -> sessions -> refresh tokens). Editing
+          // yourself keeps the current session; your other sessions are revoked.
+          await retireUserCredentialTokens(tx, actor.tenantId, target.userId);
+          await retireUserOtpChallenges(tx, actor.tenantId, target.userId);
+          const self = target.userId === actor.userId;
+          await revokeSessionsWithEffects(tx, this.audit, {
+            ...(self
+              ? { mode: 'all-except-current' as const, currentSessionId: actor.sessionId }
+              : { mode: 'all' as const }),
+            userId: target.userId,
+            reason: self ? 'self' : 'manager',
+            actor: base.actor,
+            ...ctx,
           });
         }
         return result(true);
