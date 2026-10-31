@@ -21,41 +21,26 @@ import {
   CREDENTIAL_TOKEN_ERROR_CODES,
   type CredentialLinkResponse,
   credentialLinkRequestSchema,
-  credentialLinkResponseSchema,
   credentialTokenConsumeRequestSchema,
 } from '@spamkt/shared';
 import type { Request, Response } from 'express';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { ApiProblemResponse, RETRY_AFTER_HEADER } from '../../platform/openapi/dto.js';
 import { Public, RequirePermission } from '../../platform/security/route-access.js';
-import { normalizeHost } from '../../platform/tenant/host.js';
 import { tenantIdOf } from '../../platform/tenant/tenant.js';
 import { ROLE_ESCALATION } from './account-access.repository.js';
 import { LOGIN_BUSY_RETRY_AFTER_S, unavailable } from './auth.controller.js';
+import {
+  CREDENTIAL_LINK_PATHS,
+  CredentialLinkResponseDto,
+  credentialLinkBuilder,
+} from './credential-link.http.js';
 import { CredentialLinkService, type IssuedCredentialLink } from './credential-link.service.js';
 import {
   CredentialTokenConsumeService,
   CredentialTokenRateLimitedError,
 } from './credential-token-consume.service.js';
 import { actorOf, auditContextOf, guarded, uuidParam } from './me-sessions.controller.js';
-
-/** Fixed frontend pages (S1-18) the links point at; nothing from a request reaches them. */
-export const CREDENTIAL_LINK_PATHS = {
-  activation: '/kich-hoat',
-  password_reset: '/dat-lai-mat-khau',
-} as const;
-
-export class CredentialLinkResponseDto implements CredentialLinkResponse {
-  @ApiProperty({
-    maxLength: 2048,
-    description:
-      '<tenant origin><fixed page>#<token>: shown once, never retrievable again. The token is in the fragment, so no server or log sees it in a URL.',
-  })
-  link!: string;
-
-  @ApiProperty({ format: 'date-time', description: '72 h (activation) or 1 h (reset) from issue.' })
-  expiresAt!: string;
-}
 
 /** The issue routes take no field: an absent body or `{}`. */
 class EmptyBodyDto {}
@@ -80,48 +65,10 @@ export const CREDENTIAL_TOKEN_MODELS = {
   EmptyBodyDto,
 };
 
-const DUMMY_TOKEN = 'A'.repeat(43);
-const DUMMY_AT = '2000-01-01T00:00:00.000Z';
 const BAD = `Malformed id or a non-empty body (${API_ERROR_CODES.BAD_REQUEST}).`;
 const DENIED = `Missing user.manage (PERMISSION_DENIED) or a stronger target (${ROLE_ESCALATION}).`;
 const MISSING = `Target outside the complete scope, or of another tenant (${API_ERROR_CODES.NOT_FOUND}).`;
 const UNAVAILABLE = `Unavailable (${API_ERROR_CODES.SERVICE_UNAVAILABLE}).`;
-
-/** `<scheme>://<canonical host>[:port]<fixed path>#` of this very request: the hostname from the
- * tenant boundary's normalizer (lower-case, no trailing dot, single valid Host) plus the port of
- * that same Host, scheme req.protocol (TRUST_PROXY decides X-Forwarded-Proto; X-Forwarded-Host is
- * never read). The raw Host header is never copied. */
-function linkPrefixOf(req: Request, purpose: keyof typeof CREDENTIAL_LINK_PATHS): string {
-  const values = req.headersDistinct.host ?? [];
-  const host = normalizeHost(values[0], values);
-  if (host === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
-  const port = /:([0-9]+)$/.exec(values[0]!)?.[1];
-  return `${req.protocol}://${host}${port === undefined ? '' : `:${port}`}${CREDENTIAL_LINK_PATHS[purpose]}#`;
-}
-
-/** Validates the origin of THIS request for the purpose (503 if it is a deployment fault, e.g. a
- * proxy without TRUST_PROXY) and returns the response builder. Call it BEFORE writing anything, so
- * a bad origin never leaves a retired link or a created user behind. */
-export function credentialLinkBuilder(
-  req: Request,
-  purpose: keyof typeof CREDENTIAL_LINK_PATHS,
-): (issued: IssuedCredentialLink) => CredentialLinkResponse {
-  const prefix = linkPrefixOf(req, purpose);
-  if (
-    !credentialLinkResponseSchema.safeParse({ link: prefix + DUMMY_TOKEN, expiresAt: DUMMY_AT })
-      .success
-  ) {
-    throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, false);
-  }
-  return (issued) => {
-    const reply = credentialLinkResponseSchema.safeParse({
-      link: prefix + issued.token,
-      expiresAt: issued.expiresAt.toISOString(),
-    });
-    if (!reply.success) throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, false);
-    return reply.data;
-  };
-}
 
 @ApiTags('users')
 @Controller()

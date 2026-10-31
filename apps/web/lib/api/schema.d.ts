@@ -3361,7 +3361,7 @@ export interface operations {
           'application/json': components['schemas']['StaffCreateResponseDto'];
         };
       };
-      /** @description Not a creation body (BAD_REQUEST). */
+      /** @description Not a creation body (BAD_REQUEST), a repeated location or a malformed set (INVALID_ASSIGNMENTS), or the owner role on a branch (OWNER_ROLE_CHAIN_WIDE_ONLY). */
       400: {
         headers: {
           [name: string]: unknown;

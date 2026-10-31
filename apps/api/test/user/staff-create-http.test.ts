@@ -4,7 +4,7 @@
 import { sql } from 'drizzle-orm';
 import { staffCreateResponseSchema, staffSchema } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   branches,
   plans,
@@ -13,6 +13,7 @@ import {
   subscriptions,
   userBranchRoles,
 } from '../../src/db/schema/index.js';
+import { StaffCreateService } from '../../src/modules/user/staff-create.service.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import {
   closeDatabase,
@@ -123,6 +124,24 @@ const count = (t: Tenant) =>
     return (r.rows[0] as { n: number }).n;
   });
 
+/** Every row a creation may leave behind, plus the quota counter and the live count. */
+const footprint = (t: Tenant) =>
+  withTenant(t.id, async (tx) => {
+    const r = await tx.execute(sql`SELECT
+      (SELECT count(*)::int FROM users) AS users,
+      (SELECT count(*)::int FROM user_branch_roles) AS assignments,
+      (SELECT count(*)::int FROM user_credential_tokens) AS tokens,
+      (SELECT used_users FROM subscriptions) AS used,
+      (SELECT count(*)::int FROM users WHERE status <> 'disabled') AS live`);
+    return r.rows[0] as {
+      users: number;
+      assignments: number;
+      tokens: number;
+      used: number;
+      live: number;
+    };
+  });
+
 beforeAll(async () => {
   a = await tenant('Spa staff create http A', HOST, 50);
   bindHost(PLAIN, a.id);
@@ -179,7 +198,11 @@ describe('POST /api/users', () => {
   it('409 USER_IDENTIFIER_TAKEN for a duplicate, allowed in another tenant', async () => {
     const email = `dup-${uuidv7().slice(-8)}@spa.vn`;
     expect((await post(body(a, { email }), a.owner.token)).status).toBe(201);
+    const before = await footprint(a);
     expect(codeOf(await post(body(a, { email }), a.owner.token))).toBe('409 USER_IDENTIFIER_TAKEN');
+    const after = await footprint(a);
+    expect(after).toEqual({ ...before, used: after.live });
+    expect(after.used).toBe(before.live);
     const other = await send(server.port, 'POST', `${HOST_Q}:${server.port}`, '/users', {
       body: JSON.stringify(body(q, { email })),
       lines: [['authorization', `Bearer ${q.owner.token}`]],
@@ -194,9 +217,54 @@ describe('POST /api/users', () => {
         body: JSON.stringify(body(r)),
         lines: [['authorization', `Bearer ${t.token}`]],
       });
+    const before = await footprint(r);
     const codes = (await Promise.all([go(r.owner), go(r.mgr)])).map((x) => x.status).sort();
     expect(codes).toEqual([201, 409]);
+    // Exactly one winner's rows; the loser left no user, assignment or token.
+    const won = await footprint(r);
+    expect(won).toEqual({
+      users: before.users + 1,
+      assignments: before.assignments + 1,
+      tokens: before.tokens + 1,
+      used: 4,
+      live: 4,
+    });
     expect(codeOf(await go(r.owner))).toBe('409 USER_QUOTA_EXCEEDED');
+    expect(await footprint(r)).toEqual(won);
+  });
+
+  it('a failing read-back still answers 201 with the link and a minimal projection; the user exists', async () => {
+    const service = server.app.get(StaffCreateService);
+    const spy = vi.spyOn(service, 'readCreated').mockRejectedValue(new Error('read failed'));
+    try {
+      const payload = body(a, { email: undefined, phone: '0912 000 111' });
+      const reply = await post(payload, a.mgr.token);
+      expect(reply.status).toBe(201);
+      const out = staffCreateResponseSchema.parse(json(reply.text));
+      expect(out.user).toMatchObject({
+        status: 'invited',
+        phone: '+84912000111',
+        email: null,
+        fullName: payload.fullName,
+      });
+      expect(new URL(out.activation.link).hash.length).toBe(44);
+      spy.mockRestore();
+      expect(staffSchema.parse(json((await getUser(out.user.id, a.mgr.token)).text)).id).toBe(
+        out.user.id,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('the read-back is tenant-wide: a stale narrower scope cannot turn the answer into a 500', async () => {
+    // The manager sees branch 1 only; the request-time scope is never used for the read-back.
+    const out = staffCreateResponseSchema.parse(json((await post(body(a), a.mgr.token)).text));
+    expect(out.user.memberships).toHaveLength(1);
+    expect(out.user.hasHiddenMemberships).toBe(false);
+    const service = server.app.get(StaffCreateService);
+    const row = await service.readCreated(a.id, out.user.id);
+    expect(row?.id).toBe(out.user.id);
   });
 
   it('503 and NO user when the link origin is not allowed (http outside localhost)', async () => {

@@ -12,7 +12,7 @@ import {
   type StaffStatus,
   type SystemRoleKey,
 } from '@spamkt/shared';
-import { CredentialLinkResponseDto } from '../auth/credential-token.controller.js';
+import { CredentialLinkResponseDto } from '../auth/credential-link.http.js';
 
 class StaffBranchDto {
   @ApiProperty({ format: 'uuid' })

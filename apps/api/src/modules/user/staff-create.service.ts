@@ -19,15 +19,18 @@ import {
   API_ERROR_CODES,
   STAFF_ERROR_CODES,
   staffCreateRequestSchema,
+  type Staff,
   type StaffCreateRequest,
 } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
+import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { issueCredentialLink, type IssuedCredentialLink } from '../auth/credential-link.service.js';
 import { PermissionChanges } from '../rbac/permission-change.js';
 import { loadEffectivePermissions } from '../rbac/permissions.repository.js';
+import { findStaff } from './staff-read.repository.js';
 import { applyAssignmentDiff, authorizeAssignments } from './staff-assignment.repository.js';
 import {
   countQuotaUsers,
@@ -38,6 +41,7 @@ import {
 
 export interface StaffCreated {
   readonly userId: string;
+  readonly createdAt: Date;
   /** Raw token: show once, never store or log. Valid only because the transaction committed. */
   readonly activation: IssuedCredentialLink;
 }
@@ -48,6 +52,18 @@ export class StaffCreateService {
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(PermissionChanges) private readonly changes: PermissionChanges,
   ) {}
+
+  /** The just-created user, tenant-wide: creation was authorized, so the request-time (possibly
+   * stale) scope is not consulted. Callers must tolerate a failure (the link is already out). */
+  async readCreated(tenantId: string, userId: string): Promise<Staff | undefined> {
+    return withTenant(tenantId, (tx) =>
+      findStaff(
+        tx,
+        { userId, scope: { all: true, branchIds: [], assigned: false, own: false } },
+        userId,
+      ),
+    );
+  }
 
   async create(
     actor: { tenantId: string; userId: string },
@@ -106,7 +122,7 @@ export class StaffCreateService {
             ...ctx,
           });
           return {
-            result: { userId, activation },
+            result: { userId, createdAt: new Date(), activation },
             targets: { userIds: [userId] },
             audit: applied.added.map((a) => ({
               action: 'user_role.assigned' as const,
