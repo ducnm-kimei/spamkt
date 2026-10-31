@@ -1,0 +1,104 @@
+// Swagger classes of the role reads (S1-14b), checked against the shared zod contracts by the tests.
+import { ApiProperty } from '@nestjs/swagger';
+import {
+  PAGE_LIMIT_MAX,
+  PERMISSION_SCOPES,
+  PERMISSIONS,
+  type Permission,
+  type PermissionCatalogueEntry,
+  type PermissionCatalogueResponse,
+  type PermissionScope,
+  type Role,
+  type RoleListResponse,
+  type RoleSummary,
+  SYSTEM_ROLE_KEYS,
+  type SystemRoleKey,
+} from '@spamkt/shared';
+
+class PermissionCatalogueEntryDto implements PermissionCatalogueEntry {
+  @ApiProperty({ enum: [...PERMISSIONS] })
+  permission!: Permission;
+
+  @ApiProperty({ minLength: 1 })
+  module!: string;
+
+  @ApiProperty({ enum: [...PERMISSION_SCOPES], isArray: true, minItems: 1 })
+  scopes!: PermissionScope[];
+
+  @ApiProperty()
+  sensitive!: boolean;
+
+  @ApiProperty({ description: 'Only the owner role holds it; custom roles cannot grant it.' })
+  ownerOnly!: boolean;
+
+  @ApiProperty({ enum: [1, 2] })
+  phase!: 1 | 2;
+
+  @ApiProperty({ minLength: 1, description: 'i18n message key of the permission.' })
+  labelKey!: string;
+
+  @ApiProperty({ minLength: 1, description: 'i18n message key of its module.' })
+  moduleLabelKey!: string;
+}
+
+class PermissionCatalogueDto implements PermissionCatalogueResponse {
+  @ApiProperty({ type: [PermissionCatalogueEntryDto], maxItems: PERMISSIONS.length })
+  items!: PermissionCatalogueEntryDto[];
+}
+
+class RoleGrantDto {
+  @ApiProperty({ enum: [...PERMISSIONS] })
+  permission!: Permission;
+
+  @ApiProperty({ enum: [...PERMISSION_SCOPES] })
+  scope!: PermissionScope;
+}
+
+class RoleSummaryDto implements RoleSummary {
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty({ minLength: 1 })
+  name!: string;
+
+  @ApiProperty({ enum: [...SYSTEM_ROLE_KEYS], nullable: true, description: 'System roles only.' })
+  systemKey!: SystemRoleKey | null;
+
+  @ApiProperty({ description: 'System roles are read-only.' })
+  isSystem!: boolean;
+
+  @ApiProperty({ type: String, format: 'uuid', nullable: true })
+  basedOnRoleId!: string | null;
+
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: 2147483647 })
+  version!: number;
+
+  @ApiProperty({ format: 'date-time' })
+  createdAt!: string;
+
+  @ApiProperty({ format: 'date-time' })
+  updatedAt!: string;
+}
+
+class RoleDto extends RoleSummaryDto implements Role {
+  @ApiProperty({ type: [RoleGrantDto], maxItems: PERMISSIONS.length })
+  grants!: RoleGrantDto[];
+}
+
+class RoleListDto implements RoleListResponse {
+  @ApiProperty({ type: [RoleSummaryDto], maxItems: PAGE_LIMIT_MAX })
+  items!: RoleSummaryDto[];
+
+  @ApiProperty({ type: String, format: 'uuid', nullable: true, description: 'Next `cursor`.' })
+  nextCursor!: string | null;
+}
+
+export const ROLE_MODELS = {
+  PermissionCatalogueEntryDto,
+  PermissionCatalogueDto,
+  RoleGrantDto,
+  RoleSummaryDto,
+  RoleDto,
+  RoleListDto,
+};
+export { PermissionCatalogueDto, RoleDto, RoleListDto };
