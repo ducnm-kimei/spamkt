@@ -255,6 +255,28 @@ describe('authorization', () => {
 });
 
 describe('quota and identifiers', () => {
+  it('re-validates the input itself: 400 for an invalid email / non-E.164 phone, nothing written; normalizes the rest', async () => {
+    const fx = await fixture();
+    const base = { fullName: 'X', assignments: [{ branchId: fx.b1, roleId: fx.sys.sale }] };
+    for (const bad of [{ email: 'not-an-email' }, { phone: '12345' }]) {
+      expect(await status(service.create(fx.actor('owner'), { ...base, ...bad } as never))).toBe(
+        '400 BAD_REQUEST',
+      );
+    }
+    const n = await withTenant(fx.tenantId, (tx) =>
+      tx.execute(sql`SELECT count(*)::int AS n FROM users`),
+    );
+    expect((n.rows[0] as { n: number }).n).toBe(4);
+    const ok = await service.create(fx.actor('owner'), {
+      ...base,
+      email: ` Mixed${seq}@Spa.VN `,
+    } as never);
+    const row = await withTenant(fx.tenantId, (tx) =>
+      tx.execute(sql`SELECT email FROM users WHERE id = ${ok.userId}`),
+    );
+    expect((row.rows[0] as { email: string }).email).toBe(`mixed${seq}@spa.vn`);
+  });
+
   it('409 SUBSCRIPTION_MISSING without a subscription row', async () => {
     const fx = await fixture(null);
     expect(await status(create(fx, 'owner'))).toBe('409 SUBSCRIPTION_MISSING');

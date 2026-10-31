@@ -15,7 +15,12 @@
 // Any failure (audit, token, quota, identifier) rolls every effect back. The raw token is part of
 // the return value, so it exists outside the transaction only after COMMIT; it is never audited.
 import { Injectable } from '@nestjs/common';
-import { STAFF_ERROR_CODES, type StaffCreateRequest } from '@spamkt/shared';
+import {
+  API_ERROR_CODES,
+  STAFF_ERROR_CODES,
+  staffCreateRequestSchema,
+  type StaffCreateRequest,
+} from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
@@ -46,9 +51,13 @@ export class StaffCreateService {
 
   async create(
     actor: { tenantId: string; userId: string },
-    input: StaffCreateRequest,
+    rawInput: StaffCreateRequest,
     context?: AuditContext,
   ): Promise<StaffCreated> {
+    // Never trust the caller's normalization: re-validate (and re-normalize) before any lock/DB work.
+    const parsed = staffCreateRequestSchema.safeParse(rawInput);
+    if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    const input = parsed.data;
     const userId = uuidv7();
     const ctx = context === undefined ? {} : { context };
     try {
@@ -111,6 +120,9 @@ export class StaffCreateService {
       });
     } catch (error) {
       if (isIdentifierTaken(error)) {
+        // Accepted tradeoff: a creator with user.manage in scope learns that this phone/email is
+        // already used by some non-disabled account of the tenant. Unavoidable for a unique
+        // identifier, and not a scope leak of profile data (nothing about the owner is revealed).
         throw new AppException(409, STAFF_ERROR_CODES.USER_IDENTIFIER_TAKEN);
       }
       throw error;

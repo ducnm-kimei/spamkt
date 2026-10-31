@@ -2,6 +2,7 @@
 // and RBAC revision locks (erd.md "Thứ tự khóa"). Nothing here opens a transaction or locks.
 import { sql } from 'drizzle-orm';
 import { users } from '../../db/schema/index.js';
+import { CURRENT_TENANT } from '../rbac/revision-lock.js';
 import type { Tx } from '../../platform/db/index.js';
 
 const IDENTIFIER_INDEXES = new Set(['users_tenant_id_phone_e164_key', 'users_tenant_id_email_key']);
@@ -41,5 +42,5 @@ export async function syncUsedUsers(tx: Tx): Promise<void> {
   await tx.execute(sql`
     UPDATE subscriptions
        SET used_users = (SELECT count(*)::int FROM users WHERE status <> 'disabled')
-     WHERE tenant_id = current_setting('app.tenant_id')::uuid`);
+     WHERE tenant_id = ${CURRENT_TENANT}`);
 }
