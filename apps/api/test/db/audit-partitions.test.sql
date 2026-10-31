@@ -236,7 +236,11 @@ BEGIN
 	PERFORM audit_logs_ensure_partitions('2098-09-01');
 	GRANT SELECT (action) ON public.audit_logs_y2098m09 TO spa_app;
 	GRANT SELECT (action) ON public.audit_logs_y2098m10 TO PUBLIC;
+	-- S1-16c: a partition whose audit_logs_platform_actor trigger is disabled (not 'O') fails the gate.
+	PERFORM audit_logs_ensure_partitions('2098-12-01');
+	ALTER TABLE public.audit_logs_y2099m01 DISABLE TRIGGER audit_logs_platform_actor;
 	FOREACH attempt IN ARRAY ARRAY[
+		'SELECT audit_logs_ensure_partitions(''2098-12-01'')', -- platform-actor trigger disabled on 2099-01: 55000
 		'SELECT audit_logs_ensure_partitions(''2098-01-01'')', -- unattached table under the name: 55000
 		'SELECT audit_logs_ensure_partitions(''2098-06-01'')', -- attached, but an extra local CHECK: 55000
 		'SELECT audit_logs_ensure_partitions(''2098-09-01'')', -- column grant to spa_app: 55000

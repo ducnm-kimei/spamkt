@@ -2,8 +2,8 @@
 // platform_audit_logs (append-only, migration 0020). record(tx, entry) runs inside the caller's
 // TENANT-FREE withPlatform transaction, after the state change it audits, and never opens one or
 // keeps the Tx: the change and its audit row commit or roll back together. An invalid entry, or a
-// transaction with a tenant context (withPlatformTenant: tenant-targeted actions go through S1-16's
-// path, not here), first aborts the caller's transaction (P0001), then throws, so a caller
+// transaction with a tenant context (withPlatformTenant: tenant-targeted actions are written by the SQL function
+// platform_record_tenant_audit, migration 0024, and mirrored by a typed wrapper in a later PR, not here), first aborts the caller's transaction (P0001), then throws, so a caller
 // swallowing the AuditError cannot commit. recordStandalone(entry), failure-path events only
 // (platform.auth.login_failed), commits in its own withPlatform after the failed operation has
 // settled (inside one: TX_NESTED), so the audit of a refused login survives the refusal.

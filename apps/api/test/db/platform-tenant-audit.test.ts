@@ -1,6 +1,8 @@
 // platform_record_tenant_audit (S1-16c, migration 0024; CLAUDE.md invariants 1 (exception 3) and 8,
 // Q-17 (a)) as the runtime roles see it. Owner-side catalog, closed-catalogue and abuse checks:
-// platform-tenant-audit.test.sql. spa_platform is the only role that may call the function; it
+// platform-tenant-audit.test.sql. The function checks SHAPE and closed values, not that the
+// described change happened. Here: spa_app and spa_relay cannot write the platform actor to
+// audit_logs or outbox_events (triggers), and the TS action list equals the SQL set. spa_platform is the only role that may call the function; it
 // cannot read or write audit_logs / outbox_events itself, so results are read back as the tenant
 // (spa_app, withTenant) and from platform_audit_logs (spa_platform). spa_platform cannot delete
 // tenants or audit rows: fixtures stay behind under fresh UUID v7 ids.
@@ -9,6 +11,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
 import { platformAdmins } from '../../src/db/schema/index.js';
+import { PLATFORM_TENANT_AUDIT_ACTIONS } from '../../src/modules/platform/audit/platform-audit-entry.js';
 import {
   closeDatabase,
   type Tx,
@@ -195,20 +198,96 @@ describe('platform_record_tenant_audit and the platform actor as other roles', (
     expect((await tenantRows(tenant)).audit).toEqual([]);
   });
 
-  it('cannot be forged by tenant code: spa_app cannot insert a platform actor (42501)', async () => {
+  it('cannot be forged by tenant code: spa_app cannot insert a platform actor into audit_logs or outbox_events (42501)', async () => {
     const [tenant, admin] = [await createTestTenant(), await newAdmin()];
-    const id = uuidv7();
+    const insertOutbox = (tx: Tx, id: string, type: string, payload: object) =>
+      tx.execute(sql`INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
+        VALUES (${id}, ${tenant}, ${type}, 1, ${JSON.stringify(payload)}::jsonb)`);
+    const insertAudit = (tx: Tx, id: string, kind: string) =>
+      tx.execute(sql`INSERT INTO audit_logs (id, tenant_id, outbox_event_id, actor_kind, actor_id,
+        action, object_type) VALUES (${id}, ${tenant}, ${id}, ${kind}, ${admin},
+        'role.updated', 'role')`);
+    // Outbox: the event type, or a payload actor of kind platform, either one is refused.
+    for (const [type, payload] of [
+      ['audit.platform.tenant.created', {}],
+      ['audit.platform.tenant.suspended', { actor: { kind: 'user' } }],
+      ['role.updated', { actor: { kind: 'platform', id: admin } }],
+    ] as const) {
+      expect(
+        await sqlState(withTenant(tenant, (tx) => insertOutbox(tx, uuidv7(), type, payload))),
+      ).toBe(DENIED);
+    }
+    // audit_logs trigger path: with a legitimate outbox event the platform actor is still refused,
+    // while the same insert with a tenant actor succeeds (so it is the trigger, not a privilege).
+    const ok = uuidv7();
+    await withTenant(tenant, async (tx) => {
+      await insertOutbox(tx, ok, 'role.updated', { actor: { kind: 'user' } });
+      await insertAudit(tx, ok, 'system');
+    });
+    const forged = uuidv7();
     expect(
       await sqlState(
         withTenant(tenant, async (tx) => {
-          await tx.execute(sql`INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
-            VALUES (${id}, ${tenant}, 'audit.platform.tenant.created', 1, '{}')`);
-          await tx.execute(sql`INSERT INTO audit_logs (id, tenant_id, outbox_event_id, actor_kind, actor_id,
-            action, object_type) VALUES (${id}, ${tenant}, ${id}, 'platform', ${admin},
-            'platform.tenant.created', 'tenant')`);
+          await insertOutbox(tx, forged, 'role.updated', { actor: { kind: 'user' } });
+          await insertAudit(tx, forged, 'platform');
         }),
       ),
     ).toBe(DENIED);
+    // spa_relay holds no INSERT on either table; nothing platform-like exists afterwards.
+    expect(
+      await sqlState(
+        onRelayConnection((query) =>
+          query(
+            `INSERT INTO audit_logs (id, tenant_id, outbox_event_id, actor_kind, actor_id, action, object_type)
+             VALUES ($1, $2, $1, 'platform', $3, 'role.updated', 'role')`,
+            [uuidv7(), tenant, admin],
+          ),
+        ),
+      ),
+    ).toBe(DENIED);
+    const rows = await tenantRows(tenant);
+    expect(rows.audit).toHaveLength(1);
+    expect(rows.outbox).toHaveLength(1);
+  });
+
+  it('accepts exactly the TS list of tenant-targeted actions (consistency with the SQL set)', async () => {
+    const [tenant, admin] = [await createTestTenant(), await newAdmin()];
+    const status = { status: 'active' };
+    const shapes: Record<
+      (typeof PLATFORM_TENANT_AUDIT_ACTIONS)[number],
+      { object?: string; before?: unknown; after?: unknown }
+    > = {
+      'platform.tenant.created': { after: CREATED },
+      'platform.tenant.suspended': { before: status, after: { status: 'suspended' } },
+      'platform.tenant.reactivated': { before: { status: 'suspended' }, after: status },
+      'platform.tenant.domain_added': { object: uuidv7() },
+      'platform.tenant.domain_removed': { object: uuidv7() },
+      'platform.tenant.subscription_changed': {
+        object: uuidv7(),
+        before: CREATED,
+        after: { ...CREATED, branchQuota: 4 },
+      },
+      'platform.tenant.owner_link_issued': { object: uuidv7() },
+    };
+    for (const action of PLATFORM_TENANT_AUDIT_ACTIONS) {
+      const result = await withPlatformTenant(tenant, (tx) =>
+        record(tx, tenant, admin, action, shapes[action]),
+      );
+      expect(result.rows).toHaveLength(1);
+    }
+    expect(PLATFORM_TENANT_AUDIT_ACTIONS).toHaveLength(7);
+    // An action outside the list is refused, including a near miss of a listed one.
+    for (const action of [
+      'platform.tenant.deleted',
+      'platform.tenant.created ',
+      'tenant.created',
+    ]) {
+      expect(
+        await sqlState(
+          withPlatformTenant(tenant, (tx) => record(tx, tenant, admin, action, { after: CREATED })),
+        ),
+      ).toBe('22023');
+    }
   });
 
   it('keeps the rows append-only for spa_app (42501) and in their month partition', async () => {

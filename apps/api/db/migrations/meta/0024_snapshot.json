@@ -194,11 +194,15 @@
         },
         "audit_logs_actor_kind": {
           "name": "audit_logs_actor_kind",
-          "value": "\"audit_logs\".\"actor_kind\" IN ('user', 'system', 'gateway', 'anonymous')"
+          "value": "\"audit_logs\".\"actor_kind\" IN ('user', 'system', 'gateway', 'anonymous', 'platform')"
         },
         "audit_logs_user_has_actor_id": {
           "name": "audit_logs_user_has_actor_id",
           "value": "\"audit_logs\".\"actor_kind\" <> 'user' OR \"audit_logs\".\"actor_id\" IS NOT NULL"
+        },
+        "audit_logs_platform_has_actor_id": {
+          "name": "audit_logs_platform_has_actor_id",
+          "value": "\"audit_logs\".\"actor_kind\" <> 'platform' OR \"audit_logs\".\"actor_id\" IS NOT NULL"
         },
         "audit_logs_action_format": {
           "name": "audit_logs_action_format",

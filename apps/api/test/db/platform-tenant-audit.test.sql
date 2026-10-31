@@ -9,10 +9,16 @@
 --   3. Closed catalogue: unknown action, extra/missing/mistyped/oversize/text/JSON-null fields,
 --      wrong object id rules, NULLs, unknown tenant, unknown or disabled admin all fail with a fixed
 --      message and write nothing.
---   4. Abuse: a shadow table and an always-true operator in the caller's search_path change nothing;
---      a forged tenant context cannot redirect the rows; the platform actor cannot be inserted
---      directly by a non-owner role (trigger) and requires an actor id (CHECK).
--- The runtime roles' side (spa_app, spa_platform, atomic rollback) is platform-tenant-audit.test.ts.
+--   4. Abuse: a shadow table, shadow always-true operators and a shadow function in the caller's
+--      search_path change neither the definer nor the shape helper; a forged tenant context cannot
+--      redirect the rows; the platform actor requires an actor id (CHECK).
+--   5. Guards: both triggers exist (audit_logs one cloned to the partitions), take the allowed
+--      identity from the owner of audit_logs (no role name hard-coded), and the owner itself passes.
+-- The function checks SHAPE and closed values, not that the described change happened (the platform
+-- role is a trusted caller of its own actions). The runtime roles' side (spa_app and spa_relay cannot
+-- write the platform actor to audit_logs or outbox_events, spa_platform, atomic rollback) and the
+-- action list consistency with the TS constant are platform-tenant-audit.test.ts; a partition lacking
+-- the audit_logs_platform_actor trigger failing the gate is audit-partitions.test.sql.
 -- One transaction, always rolled back (ROLLBACK, or psql stopping on the first failed assertion).
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
@@ -177,6 +183,50 @@ BEGIN
 	PERFORM set_config('search_path', 'public, pg_catalog', true);
 	DROP SCHEMA shadow CASCADE;
 
+	-- Always-true operators (text, uuid, jsonb equality and a regex match) and a lying jsonb_typeof in
+	-- a schema FIRST in the caller's search_path: the definer and the helper resolve everything in
+	-- pg_catalog, so unknown actions, unknown admins and malformed shapes are still refused.
+	CREATE SCHEMA shadow;
+	CREATE FUNCTION shadow.yes(a anyelement, b anyelement) RETURNS boolean LANGUAGE sql AS 'SELECT true';
+	CREATE FUNCTION shadow.yes_tt(a text, b text) RETURNS boolean LANGUAGE sql AS 'SELECT true';
+	CREATE FUNCTION shadow.yes_uu(a uuid, b uuid) RETURNS boolean LANGUAGE sql AS 'SELECT true';
+	CREATE FUNCTION shadow.yes_jj(a jsonb, b jsonb) RETURNS boolean LANGUAGE sql AS 'SELECT true';
+	CREATE OPERATOR shadow.= (LEFTARG = text, RIGHTARG = text, FUNCTION = shadow.yes_tt);
+	CREATE OPERATOR shadow.<> (LEFTARG = text, RIGHTARG = text, FUNCTION = shadow.yes_tt);
+	CREATE OPERATOR shadow.= (LEFTARG = uuid, RIGHTARG = uuid, FUNCTION = shadow.yes_uu);
+	CREATE OPERATOR shadow.= (LEFTARG = jsonb, RIGHTARG = jsonb, FUNCTION = shadow.yes_jj);
+	CREATE OPERATOR shadow.~ (LEFTARG = text, RIGHTARG = text, FUNCTION = shadow.yes_tt);
+	CREATE FUNCTION shadow.jsonb_typeof(jsonb) RETURNS text LANGUAGE sql AS $f$ SELECT 'object' $f$;
+	CREATE FUNCTION shadow.coalesce_true(boolean, boolean) RETURNS boolean LANGUAGE sql AS 'SELECT true';
+	PERFORM set_config('search_path', 'shadow, public, pg_catalog', true);
+	FOR bad IN SELECT * FROM (VALUES
+		('shadow ops: unknown action', ta, adm, 'platform.tenant.deleted', NULL::uuid, NULL::jsonb, NULL::jsonb, '22023'),
+		('shadow ops: text instead of id', ta, adm, 'platform.tenant.created', NULL, NULL, '{"planId":"x","branchQuota":1,"userQuota":1}'::jsonb, '22023'),
+		('shadow ops: array as before', ta, adm, 'platform.tenant.suspended', NULL, '[]'::jsonb, '{"status":"suspended"}', '22023'),
+		('shadow ops: unknown admin', ta, gen_random_uuid(), 'platform.tenant.created', NULL, NULL, shape::jsonb, 'P0002'),
+		('shadow ops: disabled admin', ta, off, 'platform.tenant.created', NULL, NULL, shape::jsonb, 'P0002')
+	) AS v(label, t, a, act, o, b, af, code) LOOP
+		BEGIN
+			PERFORM public.platform_record_tenant_audit(bad.t, bad.a, bad.act, bad.o, bad.b, bad.af, NULL, NULL);
+			RAISE EXCEPTION 'shadow operators: "%" was accepted', bad.label;
+		EXCEPTION WHEN OTHERS THEN
+			IF SQLSTATE OPERATOR(pg_catalog.<>) bad.code THEN RAISE EXCEPTION 'shadow operators: "%" failed with % %', bad.label, SQLSTATE, SQLERRM; END IF;
+		END;
+	END LOOP;
+	IF public.platform_audit_shape_ok('{"status":"deleted"}', '{"status":"status"}') THEN
+		RAISE EXCEPTION 'shadow operators: the shape helper accepted a bad status';
+	END IF;
+	IF public.platform_audit_shape_ok('{"a":"1"}', '{"b":"count"}') THEN
+		RAISE EXCEPTION 'shadow operators: the shape helper accepted a wrong key';
+	END IF;
+	-- A valid call still works and writes the real values.
+	evt := public.platform_record_tenant_audit(ta, adm, 'platform.tenant.created', NULL, NULL, shape::jsonb, NULL, NULL);
+	PERFORM set_config('search_path', 'public, pg_catalog', true);
+	DROP SCHEMA shadow CASCADE;
+	IF NOT EXISTS (SELECT 1 FROM audit_logs WHERE id = evt AND actor_id = adm AND actor_kind = 'platform') THEN
+		RAISE EXCEPTION 'shadow operators: the valid call wrote a wrong row';
+	END IF;
+
 	-- The platform actor needs an actor id, and a non-owner role cannot insert it directly.
 	PERFORM set_config('app.tenant_id', ta::text, true);
 	evt := gen_random_uuid();
@@ -193,6 +243,30 @@ BEGIN
 	SELECT count(*) INTO n FROM pg_inherits i JOIN pg_trigger t ON t.tgrelid = i.inhrelid
 	   WHERE i.inhparent = 'public.audit_logs'::regclass AND t.tgname = 'audit_logs_platform_actor';
 	IF n < 4 THEN RAISE EXCEPTION 'trigger not cloned to the partitions (%)', n; END IF;
+
+	-- 5. Guards: no hard-coded role name (the allowed identity is the owner of audit_logs), the
+	-- outbox trigger exists, and the owner (this session) may write both.
+	SELECT count(*) INTO n FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+	   AND proname IN ('audit_logs_platform_actor', 'outbox_events_platform_actor')
+	   AND prosrc LIKE '%spa_migrator%';
+	IF n <> 0 THEN RAISE EXCEPTION 'a guard hard-codes the owner role name'; END IF;
+	SELECT count(*) INTO n FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+	   AND proname IN ('audit_logs_platform_actor', 'outbox_events_platform_actor')
+	   AND prosrc LIKE '%pg_get_userbyid%' AND prosrc LIKE '%public.audit_logs%';
+	IF n <> 2 THEN RAISE EXCEPTION 'both guards must derive the allowed role from the audit_logs owner'; END IF;
+	SELECT count(*) INTO n FROM pg_trigger t WHERE t.tgrelid = 'public.outbox_events'::regclass
+	   AND t.tgname = 'outbox_events_platform_actor' AND t.tgenabled = 'O' AND t.tgtype = 7
+	   AND t.tgfoid = 'public.outbox_events_platform_actor()'::regprocedure;
+	IF n <> 1 THEN RAISE EXCEPTION 'outbox_events_platform_actor trigger missing (BEFORE INSERT ROW)'; END IF;
+	IF has_function_privilege('spa_app', 'public.outbox_events_platform_actor()'::regprocedure, 'EXECUTE')
+	   OR has_function_privilege('spa_relay', 'public.outbox_events_platform_actor()'::regprocedure, 'EXECUTE') THEN
+		RAISE EXCEPTION 'outbox guard function executable by a runtime role';
+	END IF;
+	evt := gen_random_uuid();
+	INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
+		VALUES (evt, ta, 'audit.platform.tenant.created', 1, '{"actor":{"kind":"platform"}}');
+	INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
+		VALUES (gen_random_uuid(), ta, 'role.updated', 1, '{"actor":{"kind":"user"}}');
 END
 $suite$;
 
