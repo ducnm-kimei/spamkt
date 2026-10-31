@@ -45,9 +45,11 @@ import {
   PROBLEM_CONTENT_TYPE,
   problemSchema,
   scopeSchema,
+  STAFF_NAME_MAX_LENGTH,
   staffAssignmentSchema,
   staffCreateRequestSchema,
   staffCreateResponseSchema,
+  staffUpdateRequestSchema,
   staffListResponseSchema,
   staffMembershipSchema,
   staffSchema,
@@ -376,6 +378,8 @@ describe('development push check (S0-11c)', () => {
       ['StaffCreateRequestDto', staffCreateRequestSchema],
       ['StaffAssignmentDto', staffAssignmentSchema],
       ['StaffCreateResponseDto', staffCreateResponseSchema],
+      // S1-13g: profile update.
+      ['StaffUpdateRequestDto', staffUpdateRequestSchema],
     ];
     for (const [name, schema] of pairs) {
       const dto = schemaOf(doc, name);
@@ -388,6 +392,19 @@ describe('development push check (S0-11c)', () => {
 });
 
 describe('Staff DTOs carry the constraints of the shared contract (S1-13c)', () => {
+  it('documents the update body rules: at least one field, fullName not blank (S1-13g)', async () => {
+    const doc = await createOpenApiDocument();
+    const dto = schemaOf(doc, 'StaffUpdateRequestDto');
+    expect((dto as { description?: string } | undefined)?.description).toMatch(/at least one/i);
+    expect(dto?.required ?? []).toEqual([]);
+    expect(dto?.properties?.fullName).toMatchObject({
+      minLength: 1,
+      maxLength: STAFF_NAME_MAX_LENGTH,
+    });
+    expect(staffUpdateRequestSchema.safeParse({}).success).toBe(false);
+    expect(staffUpdateRequestSchema.safeParse({ fullName: '   ' }).success).toBe(false);
+  });
+
   it('agree on enums, bounds and nullability, and the zod schema accepts what the DTO describes', async () => {
     const doc = await createOpenApiDocument();
     const staff = schemaOf(doc, 'StaffDto')?.properties ?? {};

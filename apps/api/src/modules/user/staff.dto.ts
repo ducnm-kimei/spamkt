@@ -1,6 +1,6 @@
 // Swagger models of the staff read API (S1-13c). The zod schemas in @spamkt/shared are the source;
 // openapi.test.ts checks that each class here lists the same fields, required ones and constraints.
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiSchema } from '@nestjs/swagger';
 import {
   CURSOR_MAX_LENGTH,
   STAFF_ASSIGNMENTS_MAX,
@@ -127,6 +127,33 @@ export class StaffCreateRequestDto {
   assignments!: StaffAssignmentDto[];
 }
 
+@ApiSchema({ description: 'At least one of fullName, phone, email is required (otherwise 400).' })
+export class StaffUpdateRequestDto {
+  @ApiProperty({
+    required: false,
+    minLength: 1,
+    maxLength: STAFF_NAME_MAX_LENGTH,
+    description: 'Must not be blank after trimming.',
+  })
+  fullName?: string;
+
+  @ApiProperty({
+    type: String,
+    required: false,
+    nullable: true,
+    description: 'null clears; normalized to E.164.',
+  })
+  phone?: string | null;
+
+  @ApiProperty({
+    type: String,
+    required: false,
+    nullable: true,
+    description: 'null clears; normalized.',
+  })
+  email?: string | null;
+}
+
 export class StaffCreateResponseDto {
   @ApiProperty({ type: StaffDto })
   user!: StaffDto;
@@ -141,6 +168,7 @@ export class StaffCreateResponseDto {
 export const STAFF_MODELS = {
   StaffAssignmentDto,
   StaffCreateRequestDto,
+  StaffUpdateRequestDto,
   StaffCreateResponseDto,
   StaffBranchDto,
   StaffRoleDto,
