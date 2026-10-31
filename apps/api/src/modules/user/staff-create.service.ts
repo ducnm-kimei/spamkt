@@ -1,4 +1,4 @@
-// Staff creation (S1-13e; US-TEN-01; CLAUDE.md invariants 1-3, 7, 8). No HTTP route yet (S1-13f).
+// Staff creation (S1-13e; US-TEN-01; CLAUDE.md invariants 1-3, 7, 8). Exposed by POST /api/users (S1-13f).
 // ONE transaction through PermissionChanges (kind assignment, lockQuota): the subscription row
 // FOR UPDATE first, then the RBAC revision lock (erd.md "Thứ tự khóa"), and only then, in mutate:
 //   1. the actor's permissions are read AGAIN (fresh, after the locks) and every proposed
@@ -14,7 +14,7 @@
 //      permission cache entry.
 // Any failure (audit, token, quota, identifier) rolls every effect back. The raw token is part of
 // the return value, so it exists outside the transaction only after COMMIT; it is never audited.
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
   STAFF_ERROR_CODES,
@@ -45,8 +45,8 @@ export interface StaffCreated {
 @Injectable()
 export class StaffCreateService {
   constructor(
-    private readonly audit: AuditWriter,
-    private readonly changes: PermissionChanges,
+    @Inject(AuditWriter) private readonly audit: AuditWriter,
+    @Inject(PermissionChanges) private readonly changes: PermissionChanges,
   ) {}
 
   async create(

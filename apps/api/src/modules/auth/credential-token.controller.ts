@@ -45,7 +45,7 @@ export const CREDENTIAL_LINK_PATHS = {
   password_reset: '/dat-lai-mat-khau',
 } as const;
 
-class CredentialLinkResponseDto implements CredentialLinkResponse {
+export class CredentialLinkResponseDto implements CredentialLinkResponse {
   @ApiProperty({
     maxLength: 2048,
     description:
@@ -97,6 +97,30 @@ function linkPrefixOf(req: Request, purpose: keyof typeof CREDENTIAL_LINK_PATHS)
   if (host === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
   const port = /:([0-9]+)$/.exec(values[0]!)?.[1];
   return `${req.protocol}://${host}${port === undefined ? '' : `:${port}`}${CREDENTIAL_LINK_PATHS[purpose]}#`;
+}
+
+/** Validates the origin of THIS request for the purpose (503 if it is a deployment fault, e.g. a
+ * proxy without TRUST_PROXY) and returns the response builder. Call it BEFORE writing anything, so
+ * a bad origin never leaves a retired link or a created user behind. */
+export function credentialLinkBuilder(
+  req: Request,
+  purpose: keyof typeof CREDENTIAL_LINK_PATHS,
+): (issued: IssuedCredentialLink) => CredentialLinkResponse {
+  const prefix = linkPrefixOf(req, purpose);
+  if (
+    !credentialLinkResponseSchema.safeParse({ link: prefix + DUMMY_TOKEN, expiresAt: DUMMY_AT })
+      .success
+  ) {
+    throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, false);
+  }
+  return (issued) => {
+    const reply = credentialLinkResponseSchema.safeParse({
+      link: prefix + issued.token,
+      expiresAt: issued.expiresAt.toISOString(),
+    });
+    if (!reply.success) throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, false);
+    return reply.data;
+  };
 }
 
 @ApiTags('users')
@@ -227,15 +251,8 @@ export class CredentialTokenController {
     if (!credentialLinkRequestSchema.safeParse(body ?? {}).success) {
       throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     }
-    // The origin is checked BEFORE the service retires the earlier link and audits: not https
-    // outside localhost (a proxy without TRUST_PROXY) is a deployment fault, not a link.
-    const prefix = linkPrefixOf(req, purpose);
-    if (
-      !credentialLinkResponseSchema.safeParse({ link: prefix + DUMMY_TOKEN, expiresAt: DUMMY_AT })
-        .success
-    ) {
-      throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, false);
-    }
+    // The origin is checked BEFORE the service retires the earlier link and audits.
+    const build = credentialLinkBuilder(req, purpose);
     const target = uuidParam(id);
     const actor = actorOf(req);
     const context = auditContextOf(req);
@@ -244,11 +261,6 @@ export class CredentialTokenController {
         ? this.links.activation(actor, target, context)
         : this.links.passwordReset(actor, target, context),
     );
-    const reply = credentialLinkResponseSchema.safeParse({
-      link: prefix + issued.token,
-      expiresAt: issued.expiresAt.toISOString(),
-    });
-    if (!reply.success) throw unavailable(LOGIN_BUSY_RETRY_AFTER_S, false);
-    return reply.data;
+    return build(issued);
   }
 }

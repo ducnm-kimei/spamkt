@@ -3,6 +3,8 @@
 import { ApiProperty } from '@nestjs/swagger';
 import {
   CURSOR_MAX_LENGTH,
+  STAFF_ASSIGNMENTS_MAX,
+  STAFF_NAME_MAX_LENGTH,
   STAFF_PAGE_LIMIT_MAX,
   STAFF_STATUSES,
   SYSTEM_ROLE_KEYS,
@@ -10,6 +12,7 @@ import {
   type StaffStatus,
   type SystemRoleKey,
 } from '@spamkt/shared';
+import { CredentialLinkResponseDto } from '../auth/credential-token.controller.js';
 
 class StaffBranchDto {
   @ApiProperty({ format: 'uuid' })
@@ -97,7 +100,48 @@ export class StaffListDto implements StaffListResponse {
   total!: number;
 }
 
+class StaffAssignmentDto {
+  @ApiProperty({ type: String, format: 'uuid', nullable: true, description: 'null: chain-wide.' })
+  branchId!: string | null;
+
+  @ApiProperty({ format: 'uuid' })
+  roleId!: string;
+}
+
+export class StaffCreateRequestDto {
+  @ApiProperty({ minLength: 1, maxLength: STAFF_NAME_MAX_LENGTH })
+  fullName!: string;
+
+  @ApiProperty({ required: false, description: 'Normalized to E.164; phone or email is required.' })
+  phone?: string;
+
+  @ApiProperty({ required: false, description: 'Normalized; phone or email is required.' })
+  email?: string;
+
+  @ApiProperty({
+    type: [StaffAssignmentDto],
+    minItems: 1,
+    maxItems: STAFF_ASSIGNMENTS_MAX,
+    description: 'One role per location (at most one chain-wide, branchId null).',
+  })
+  assignments!: StaffAssignmentDto[];
+}
+
+export class StaffCreateResponseDto {
+  @ApiProperty({ type: StaffDto })
+  user!: StaffDto;
+
+  @ApiProperty({
+    type: CredentialLinkResponseDto,
+    description: 'The one-time activation link: shown once, never retrievable again.',
+  })
+  activation!: CredentialLinkResponseDto;
+}
+
 export const STAFF_MODELS = {
+  StaffAssignmentDto,
+  StaffCreateRequestDto,
+  StaffCreateResponseDto,
   StaffBranchDto,
   StaffRoleDto,
   StaffMembershipDto,

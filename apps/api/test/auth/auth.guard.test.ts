@@ -611,6 +611,7 @@ describe('route access metadata', () => {
           'DELETE /me/sessions/:id': 'authenticated',
           'GET /users': 'permission:user.manage', // S1-13c
           'GET /users/:id': 'permission:user.manage',
+          'POST /users': 'permission:user.manage', // S1-13f
           'GET /users/:id/sessions': 'permission:user.manage', // S1-09f
           'GET /users/:id/sessions/:sessionId': 'permission:user.manage',
           'DELETE /users/:id/sessions': 'permission:user.manage',
