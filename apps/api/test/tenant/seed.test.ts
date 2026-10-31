@@ -353,7 +353,7 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     await Promise.all(
       ['Spa A', 'Spa A', 'Spa A'].map((name) => insertTenantIfAbsent(id, name, slug)),
     );
-    // An existing row is left as it is: spa_platform cannot read, rename or overwrite it.
+    // An existing row is left as it is: spa_platform cannot rename or overwrite it (it may read the directory columns only).
     await insertTenantIfAbsent(id, 'Spa B', freshSlug());
     expect((await snapshot(id)).tenants.map((t) => [t.name, t.slug])).toEqual([['Spa A', slug]]);
     // A conflict target needs SELECT on its columns: since the tenant directory (S1-06c, 0019;

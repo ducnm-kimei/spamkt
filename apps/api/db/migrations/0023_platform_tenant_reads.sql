@@ -16,10 +16,19 @@
 --     tenant_id, not settings); subscriptions every column (ids, plan, quotas, counters, dates).
 --     tenant_domains is unchanged. Nothing is granted on any other tenant table.
 --
--- Rollback (in one transaction): REVOKE SELECT ON TABLE "tenants", "subscriptions" FROM spa_platform;
+-- Rollback to the 0022 catalog (run as the table owner, spa_migrator, in one transaction; the
+-- grants below are exactly the 0013/0019 ones, spa_platform had no SELECT on subscriptions):
+--   REVOKE SELECT ON TABLE "tenants" FROM spa_platform;
+--   REVOKE SELECT ON TABLE "subscriptions" FROM spa_platform;
 --   GRANT SELECT ("id") ON TABLE "tenants" TO spa_platform;
---   DROP POLICY "platform_directory" ON "subscriptions"; DROP POLICY "platform_insert" ON "subscriptions";
---   DROP POLICY "platform_update" ON "subscriptions"; ALTER POLICY "tenant_isolation" ON "subscriptions" TO public;
+--   DROP POLICY "platform_directory" ON "subscriptions";
+--   DROP POLICY "platform_insert" ON "subscriptions";
+--   DROP POLICY "platform_update" ON "subscriptions";
+--   ALTER POLICY "tenant_isolation" ON "subscriptions" TO public
+--     USING (tenant_id = current_setting('app.tenant_id')::uuid)
+--     WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid);
+-- The INSERT and column UPDATE grants of spa_platform on subscriptions (0013) are untouched by
+-- 0023, so they need no restore. The tenants policy platform_directory (0019) stays as it is.
 CREATE POLICY "platform_directory" ON "subscriptions" AS PERMISSIVE FOR SELECT TO "spa_platform" USING (true);--> statement-breakpoint
 CREATE POLICY "platform_insert" ON "subscriptions" AS PERMISSIVE FOR INSERT TO "spa_platform" WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid);--> statement-breakpoint
 CREATE POLICY "platform_update" ON "subscriptions" AS PERMISSIVE FOR UPDATE TO "spa_platform" USING (tenant_id = current_setting('app.tenant_id')::uuid) WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid);--> statement-breakpoint

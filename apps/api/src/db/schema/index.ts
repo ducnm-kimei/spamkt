@@ -120,8 +120,8 @@ export const TENANT_STATUSES = ['active', 'suspended'] as const;
 // spa_platform also SELECTs id, slug, name, status, created_at and updated_at of every tenant
 // (platform_directory, USING true; S1-16b, migration 0023 widened the column grant from id only),
 // for the Super Admin tenant list (S1-16, api only); never settings or tenant_id. USING true holds inside
-// withPlatformTenant(A) too: there it still reads every tenant id (ids only, the exception's
-// "cross-tenant SELECT on tenants only"), while its writes reach tenant A only. Restricting the
+// withPlatformTenant(A) too: there it still reads the directory columns of every tenant (the
+// exception's "cross-tenant SELECT on tenants only"), while its writes reach tenant A only. Restricting the
 // directory to the tenant-free case would also hide tenant A from A's own UPDATE ... WHERE (an
 // UPDATE that reads a column needs a passing SELECT policy), silently matching nothing. The tenant
 // policy applies to spa_app and spa_migrator only (a PUBLIC tenant expression would fail without

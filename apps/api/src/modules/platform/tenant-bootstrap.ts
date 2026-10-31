@@ -4,8 +4,8 @@
 //
 // Creates the tenant row only when it is absent and never reads, renames or deletes one:
 // `INSERT ... ON CONFLICT DO NOTHING` without a conflict target needs INSERT alone (no SELECT, no
-// RETURNING, no UPDATE). A target needs SELECT on its columns: spa_platform reads only tenants.id
-// (the tenant directory, 0019), so `ON CONFLICT (id)` would work but not skip a slug held by
+// RETURNING, no UPDATE). A target needs SELECT on its columns: spa_platform reads only the directory
+// columns of tenants (id, slug, name, status, created_at, updated_at; 0019, widened by 0023), so `ON CONFLICT (id)` would work but not skip a slug held by
 // another tenant (test/tenant/seed.test.ts). Without a target every unique violation is skipped.
 // tenants' unique keys are (id), (tenant_id, id) and (slug) (S1-04b), and id = tenant_id, so a
 // skipped insert is either a row with this id or another tenant holding this slug. Both look alike
@@ -66,8 +66,8 @@ export async function ensurePlan(plan: PlanDefinition): Promise<string | undefin
  * Inserts the subscription of tenant `tenantId` on plan `planCode` unless the tenant has one (left
  * unchanged: another plan or quota set by the Super Admin is kept). Quotas are copied from the
  * plan's current row; counters start at 0 and are the caller's (spa_app) to set. As spa_platform in
- * withPlatformTenant: INSERT under the tenant policy, SELECT on plans only. Targetless ON CONFLICT
- * (no SELECT on subscriptions): the only unique key a fresh id can hit is (tenant_id). The caller
+ * withPlatformTenant: INSERT under the tenant policy, SELECT on plans, plus column SELECT on
+ * subscriptions since 0023 (unused here). Targetless ON CONFLICT (needs INSERT alone): the only unique key a fresh id can hit is (tenant_id). The caller
  * reads the row back (SEED_SUBSCRIPTION_MISSING when absent).
  */
 export async function insertSubscriptionIfAbsent(tenantId: string, planCode: string) {

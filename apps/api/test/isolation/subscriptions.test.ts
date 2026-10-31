@@ -1,9 +1,9 @@
 // subscriptions as the runtime roles see it (S1-04d, migration 0013; CLAUDE.md invariants 1-3).
-// Tenant-isolated under FORCE RLS: tenant A never reads or changes tenant B's row, through either
-// runtime role. spa_app reads its own row and updates used_branches / used_users only (explicit
+// Tenant-isolated under FORCE RLS: tenant A never reads or changes tenant B's row through spa_app, and
+// spa_platform only reads (never writes) across tenants. spa_app reads its own row and updates used_branches / used_users only (explicit
 // SQL: a Drizzle update() also sets updated_at, which is not granted); spa_platform inserts the
-// row and updates plan, quotas and dates in the tenant of withPlatformTenant, without SELECT or
-// DELETE. Owner-side catalog, constraint and backfill checks: test/db/subscriptions.test.sql.
+// row and updates plan, quotas and dates in the tenant of withPlatformTenant; since 0023 it also
+// SELECTs every subscription (platform_directory), never DELETE. Owner-side catalog, constraint and backfill checks: test/db/subscriptions.test.sql.
 // Tenants (and their subscriptions) are never deleted: fresh UUID v7 tenants per test.
 import { eq, sql, type SQL } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -186,7 +186,16 @@ describe('subscriptions as spa_platform: plan, quotas and dates, no DELETE', () 
     expect(
       await sqlState(asPlatform(a, sql`DELETE FROM subscriptions WHERE tenant_id = ${b}`)),
     ).toBe(DENIED);
-    // Counters stay spa_app's: no write to them and no INSERT for another tenant.
+    // No INSERT for another tenant (WITH CHECK), and counters stay spa_app's (no column grant).
+    const insertForB = asPlatform(
+      a,
+      sql`INSERT INTO subscriptions (id, tenant_id, plan_id, branch_quota, user_quota)
+           VALUES (gen_random_uuid(), ${b}, ${trialId}, 1, 1)`,
+    );
+    expect(await sqlState(insertForB)).toBe(DENIED);
+    expect(await sqlState(asPlatform(a, sql`UPDATE subscriptions SET used_users = 4`))).toBe(
+      DENIED,
+    );
     expect(await rowsOf(b)).toEqual(beforeB);
   });
 

@@ -111,8 +111,8 @@ describe('spa_platform: name and status, tenant-scoped', () => {
     expect((await row(a)).status).toBe('active');
   });
 
-  // Since the directory (S1-06c, 0019) spa_platform may filter on id: inside tenant A it reads every
-  // tenant id (ids only, CLAUDE.md invariant 1 exception 3), but its writes still reach A only.
+  // Since the directory (S1-06c, 0019) spa_platform may filter on id: inside tenant A it reads the
+  // directory columns of every tenant (CLAUDE.md invariant 1 exception 3), but its writes still reach A only.
   it('filters on id within its tenant only: B is never written, though every id is readable', async () => {
     const [a, b] = [await createTestTenant('Spa A'), await createTestTenant('Spa B')];
     const beforeB = await row(b);
