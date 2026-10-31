@@ -48,6 +48,7 @@ import {
   staffAssignmentSchema,
   staffCreateRequestSchema,
   staffCreateResponseSchema,
+  staffUpdateRequestSchema,
   staffListResponseSchema,
   staffMembershipSchema,
   staffSchema,
@@ -376,6 +377,8 @@ describe('development push check (S0-11c)', () => {
       ['StaffCreateRequestDto', staffCreateRequestSchema],
       ['StaffAssignmentDto', staffAssignmentSchema],
       ['StaffCreateResponseDto', staffCreateResponseSchema],
+      // S1-13g: profile update.
+      ['StaffUpdateRequestDto', staffUpdateRequestSchema],
     ];
     for (const [name, schema] of pairs) {
       const dto = schemaOf(doc, name);

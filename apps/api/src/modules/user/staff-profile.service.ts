@@ -1,0 +1,134 @@
+// Staff profile edit (S1-13g; US-TEN-01; CLAUDE.md invariants 2, 3, 7, 8). PATCH /api/users/:id.
+// ONE tenant transaction: lockRbacRevision first (erd.md lock order), then the actor's permissions
+// and the COMPLETE-account authorization are read again (partial coverage 404 before the stronger
+// target 403: authorizeAccountAccess), then the target row is locked and the MERGED identifiers
+// are validated (at least one must remain). No-op edits write nothing. Audit, same transaction:
+// user.updated {fields:['full_name']} for the name and user.identifier_changed {fields:[...]} for
+// phone/email, field names only, never values. A concurrent identical identifier is the partial
+// unique index's 409 USER_IDENTIFIER_TAKEN. Status, roles and sessions are other endpoints; no
+// blanket self-edit prohibition (anti-escalation applies as for any target).
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  API_ERROR_CODES,
+  STAFF_ERROR_CODES,
+  staffUpdateRequestSchema,
+  type Staff,
+  type StaffUpdateRequest,
+} from '@spamkt/shared';
+import { eq, sql } from 'drizzle-orm';
+import { users } from '../../db/schema/index.js';
+import { withTenant } from '../../platform/db/index.js';
+import { AppException } from '../../platform/errors/problem.filter.js';
+import type { AuditContext } from '../audit/audit-entry.js';
+import { AuditWriter } from '../audit/audit-writer.js';
+import { loadEffectivePermissions } from '../rbac/permissions.repository.js';
+import { lockRbacRevision } from '../rbac/revision-lock.js';
+import { authorize } from '../auth/user-status.service.js';
+import { isIdentifierTaken } from './staff-create.repository.js';
+import { findStaff } from './staff-read.repository.js';
+
+export interface StaffProfileResult {
+  readonly userId: string;
+  readonly changed: boolean;
+  /** The row as stored after the edit; enough for a degraded response if the read-back fails. */
+  readonly row: Pick<
+    Staff,
+    'fullName' | 'phone' | 'email' | 'status' | 'lastLoginAt' | 'createdAt'
+  >;
+}
+
+@Injectable()
+export class StaffProfileService {
+  constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
+
+  /** Tenant-wide read of the edited user: the edit was authorized (complete account). */
+  readUpdated(tenantId: string, userId: string): Promise<Staff | undefined> {
+    return withTenant(tenantId, (tx) =>
+      findStaff(
+        tx,
+        { userId, scope: { all: true, branchIds: [], assigned: false, own: false } },
+        userId,
+      ),
+    );
+  }
+
+  async update(
+    actor: { tenantId: string; userId: string },
+    targetUserId: string,
+    rawInput: StaffUpdateRequest,
+    context?: AuditContext,
+  ): Promise<StaffProfileResult> {
+    const parsed = staffUpdateRequestSchema.safeParse(rawInput);
+    if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    const input = parsed.data;
+    const ctx = context === undefined ? {} : { context };
+    try {
+      return await withTenant(actor.tenantId, async (tx) => {
+        await lockRbacRevision(tx);
+        if ((await loadEffectivePermissions(tx, actor.userId)) === undefined) {
+          throw new AppException(403, 'PERMISSION_DENIED');
+        }
+        const target = await authorize(tx, actor.userId, targetUserId);
+        const [row] = await tx
+          .select()
+          .from(users)
+          .where(eq(users.id, target.userId))
+          .for('no key update');
+        if (row === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
+        const next = {
+          fullName: input.fullName ?? row.fullName,
+          phoneE164: input.phone === undefined ? row.phoneE164 : input.phone,
+          email: input.email === undefined ? row.email : input.email,
+        };
+        if (next.phoneE164 === null && next.email === null) {
+          throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+        }
+        const nameChanged = next.fullName !== row.fullName;
+        const identifiers = [
+          ...(next.phoneE164 !== row.phoneE164 ? (['phone'] as const) : []),
+          ...(next.email !== row.email ? (['email'] as const) : []),
+        ];
+        const result = (changed: boolean): StaffProfileResult => ({
+          userId: target.userId,
+          changed,
+          row: {
+            fullName: next.fullName,
+            phone: next.phoneE164,
+            email: next.email,
+            status: row.status,
+            lastLoginAt: row.lastLoginAt?.toISOString() ?? null,
+            createdAt: row.createdAt.toISOString(),
+          },
+        });
+        if (!nameChanged && identifiers.length === 0) return result(false);
+        await tx
+          .update(users)
+          .set({ ...next, updatedAt: sql`now()` })
+          .where(eq(users.id, target.userId));
+        const base = { actor: { kind: 'user' as const, id: actor.userId }, ...ctx };
+        if (nameChanged) {
+          await this.audit.record(tx, {
+            ...base,
+            action: 'user.updated',
+            objectId: target.userId,
+            after: { fields: ['full_name'] },
+          });
+        }
+        if (identifiers.length > 0) {
+          await this.audit.record(tx, {
+            ...base,
+            action: 'user.identifier_changed',
+            objectId: target.userId,
+            after: { fields: identifiers },
+          });
+        }
+        return result(true);
+      });
+    } catch (error) {
+      if (isIdentifierTaken(error)) {
+        throw new AppException(409, STAFF_ERROR_CODES.USER_IDENTIFIER_TAKEN);
+      }
+      throw error;
+    }
+  }
+}
