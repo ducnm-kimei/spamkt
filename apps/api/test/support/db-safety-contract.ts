@@ -374,6 +374,13 @@ export const DEFINER_FUNCTIONS: Names = {
   // test/db/tenant-domains.test.sql and test/db/tenant-resolution.test.ts.
   'public.lookup_tenant(text)':
     'Host → tenant UUID routing over tenant_domains only; reads no tenant business table',
+  // S1-16c (migration 0024, CLAUDE.md invariant 1 exception 3, Q-17 (a)): EXECUTE for spa_platform
+  // only. Closed 7-action catalogue with exact bounded before/after shapes; inserts exactly one
+  // outbox_events, one audit_logs (actor 'platform') and one platform_audit_logs row for an
+  // EXISTING tenant, reads only tenants and platform_admins; asserted in
+  // test/db/platform-tenant-audit.test.sql and platform-tenant-audit.test.ts.
+  'public.platform_record_tenant_audit(uuid, uuid, text, uuid, jsonb, jsonb, inet, uuid)':
+    'Platform tenant audit: writes the audit_logs row, its outbox event and platform_audit_logs in the caller transaction for a closed action list',
 };
 
 /**
