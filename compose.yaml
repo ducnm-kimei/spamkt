@@ -296,6 +296,9 @@ services:
       <<: [*db-app-env, *db-platform-env, *crypto-env]
       NODE_ENV: development
       CI: ${CI:-}
+      # provision_tenant derives the demo hostname from the root domain (ApiConfig).
+      PLATFORM_HOST: ${PLATFORM_HOST:-admin.spa.localhost}
+      TENANT_ROOT_DOMAIN: ${TENANT_ROOT_DOMAIN:-spa.localhost}
     # The api's paths too (read-only), so CRYPTO_MASTER_KEY_FILE / CRYPTO_MASTER_KEYRING_FILE resolve
     # to the same file as in api: relative to apps/api (both run from there), or /app/apps/api/... and
     # /app/packages/... absolute.

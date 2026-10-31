@@ -59,6 +59,7 @@ make clean         # XÓA volume của project Compose hiện tại (kể cả D
 
 ```bash
 make migrate
+make platform-admin ARGS="create --email you@example.vn --name 'Dev'"   # một lần: seed cần Super Admin thật làm người thao tác audit
 SEED_ALLOW=dev make seed     # chạy lại bao nhiêu lần cũng được
 make up
 curl -i -H 'Host: demo.spa.localhost' http://127.0.0.1/readyz   # hoặc mở http://demo.spa.localhost/readyz
@@ -66,6 +67,7 @@ curl -i -H 'Host: demo.spa.localhost' http://127.0.0.1/readyz   # hoặc mở ht
 
 - Tạo tenant **Spa Demo** với 2 cơ sở và domain `demo.spa.localhost`, id cố định (`DEMO_FIXTURE` trong `apps/api/src/seed.ts`; test kiểm id trong `seed-domains.sql` khớp): tenant `0199f000-0000-7000-8000-00000000d001`, cơ sở `…d101`, `…d102`. Ở dev, `/readyz` của host đó trả header `X-Debug-Tenant-Id` bằng id tenant (lần gọi đầu tiên có thể chưa có, khi tra cứu chưa kịp xong). Host chưa đăng ký dưới `spa.localhost` → 404 `TENANT_NOT_FOUND` (trừ `/healthz`, `/readyz` luôn không cần tenant).
 - **Chỉ dev:** `make seed` không có `SEED_ALLOW=dev` thì dừng ngay; trong container script còn từ chối nếu `NODE_ENV` khác `development`, `DB_NAME` khác `spamkt` (không bao giờ chạy trên DB test `spamkt_test`) hoặc DB không phải service `postgres` của Compose (từ chối trước khi kết nối DB). Sau khi kết nối, trước mọi lệnh ghi, cả hai bước còn đòi **dấu dev** `app.environment = 'development'` trên DB: chỉ service `postgres` trong `compose.yaml` đặt (dòng `command`); DB test có `test` (`make test-db`), production không bao giờ đặt. Thiếu thì `SEED_NOT_DEV_DATABASE`. Từ chối thì thoát mã 2. `seed.ts`, `dev-seed.ts` không nằm trong `dist/` của image runtime (`tsconfig.build.json` loại ra); service `seed` chạy từ source.
+- Lần đầu (tenant demo chưa có), `make seed` dựng tenant bằng `provision_tenant` (nguyên tử: tenant, domain, gói, khóa, role, cơ sở đầu, chủ sở hữu được mời, audit với Super Admin thật). Chưa có Super Admin thì dừng với `SEED_ADMIN_MISSING` (chạy `make platform-admin` trước; seed không tự tạo). Link kích hoạt một lần của chủ demo (`/kich-hoat#…`) chỉ in ra console của bạn, không vào log. Chạy lại chỉ kiểm tra, không gọi lại `provision_tenant`.
 - `make seed` chạy hai bước:
   1. Service `seed` bằng `spa_app` (giống `api`, không có mật khẩu `spa_migrator`): tenant, cơ sở và khóa mã hóa (`CryptoService.initialize`) tạo trong **một** transaction `withTenant`; lỗi thì không còn gì. Chạy lại không đổi tên, không thêm cơ sở, không xoay khóa; bản ghi trùng id mà khác dữ liệu → `SEED_FIXTURE_CONFLICT`, giữ nguyên. Log in id tenant và version khóa (`keyVersion`).
   2. Service `migrate` (container duy nhất có mật khẩu `spa_migrator`) chạy file SQL cố định `apps/api/db/dev/seed-domains.sql`: ghi `demo.spa.localhost` → tenant demo vào `tenant_domains`. File tự từ chối nếu DB không phải `spamkt` hoặc thiếu dấu dev, nếu domain đã thuộc tenant khác (`SEED_DOMAIN_CONFLICT`) hoặc id cố định của dòng đã thuộc domain khác (`SEED_DOMAIN_ID_TAKEN`); cả hai giữ nguyên dữ liệu. `spa_app` vẫn không có quyền gì trên bảng này. Bước 2 lỗi thì chạy lại `make seed` là đủ.

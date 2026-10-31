@@ -112,12 +112,22 @@ async function main() {
   }
   // Loaded only after guard 1 passed. dev-seed is not part of platform/db; it also hands over
   // closeDatabase, so this entry never loads the database index (and its platform helpers) itself.
-  const [{ NestFactory }, config, { CryptoModule }, { CryptoService }, seed] = await Promise.all([
+  const [
+    { NestFactory },
+    config,
+    { CryptoModule },
+    { CryptoService },
+    seed,
+    provisioning,
+    { ConfigKeyProvider },
+  ] = await Promise.all([
     import('@nestjs/core'),
     import('./platform/config/config.module.js'),
     import('./platform/crypto/crypto.module.js'),
     import('./platform/crypto/crypto.service.js'),
     import('./dev-seed.js'),
+    import('./modules/platform/tenants/provision-tenant.service.js'),
+    import('./platform/crypto/key-provider.js'),
   ]);
   try {
     const dbRefusal = databaseRefusal(await seed.databaseEnvironment(DEMO_FIXTURE.tenantId));
@@ -133,9 +143,25 @@ async function main() {
     );
     try {
       const crypto = app.get(CryptoService);
-      const keyVersion = await seed.createSeedTenant(DEMO_FIXTURE, (tx, tenantId) =>
-        crypto.initialize(tx, tenantId),
+      const provisioner = new provisioning.ProvisionTenantService(
+        new ConfigKeyProvider(apiConfig),
+        apiConfig,
       );
+      let activation: { token: string; expiresAt: Date } | undefined;
+      const keyVersion = await seed.createSeedTenant(
+        DEMO_FIXTURE,
+        (tx, tenantId) => crypto.initialize(tx, tenantId),
+        provisioner,
+        (a) => (activation = a),
+      );
+      // The one-time owner link: this console only, never the logger (no token in any log).
+      if (activation !== undefined) {
+        const link = `http://${DEMO_FIXTURE.slug}.${apiConfig.tenantRootDomain}/kich-hoat#${activation.token}`;
+        // eslint-disable-next-line output/no-process-write -- operator console only, never a log
+        process.stdout.write(
+          `Demo owner activation link (one time, expires ${activation.expiresAt.toISOString()}; add :<HTTP_HOST_PORT> if not 80):\n${link}\n`,
+        );
+      }
       logger.info('seed.done', { tenantId: DEMO_FIXTURE.tenantId, keyVersion });
     } finally {
       await app.close();

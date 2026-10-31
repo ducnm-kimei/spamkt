@@ -46,6 +46,8 @@ export interface ProvisionInput {
   readonly adminId: string;
   readonly ip: string | null;
   readonly requestId: string;
+  /** DEV SEED ONLY (src/dev-seed.ts): fixed ids so the demo fixture keeps its documented ids. */
+  readonly fixedIds?: { readonly tenantId: string; readonly branchId: string };
 }
 
 export interface ProvisionedTenant {
@@ -86,7 +88,7 @@ export class ProvisionTenantService {
     const expiresAt = new Date(
       Date.now() + CREDENTIAL_TOKEN_TTL_SECONDS.activation * 1000 - ACTIVATION_SKEW_MARGIN_MS,
     );
-    const tenantId = uuidv7();
+    const tenantId = input.fixedIds?.tenantId ?? uuidv7();
     const material = await buildProvisionKeyMaterial(this.keys, tenantId).catch(() => {
       throw new ProvisionError('PROVISION_FAILED');
     });
@@ -105,7 +107,7 @@ export class ProvisionTenantService {
           ${material.masterKeyVersion}::integer, ${material.masterKeyKcv},
           ${material.wrappedDek}::bytea, ${material.dekKcv},
           ${material.wrappedIndexKey}::bytea, ${material.indexKeyKcv},
-          ${uuidv7()}::uuid, ${req.firstBranchName},
+          ${input.fixedIds?.branchId ?? uuidv7()}::uuid, ${req.firstBranchName},
           ${uuidv7()}::uuid, ${req.owner.fullName}, ${req.owner.email ?? null}, ${req.owner.phone ?? null},
           ${digest}::bytea, ${input.adminId}::uuid, ${input.ip}::inet, ${input.requestId}::uuid)`);
       });

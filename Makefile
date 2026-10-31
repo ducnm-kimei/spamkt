@@ -196,12 +196,14 @@ platform-admin: ## Create / reset a Super Admin (ARGS="create --email E --name '
 	$(COMPOSE) --profile cli run --rm $(TOOLS_BUILD) $(if $(shell [ -t 0 ] && echo tty),,-T) platform-admin $(ARGS)
 
 # DEV ONLY (S0-09c): Spa Demo + 2 branches + demo.spa.localhost on the dev database, rerun-safe.
-# Refused here unless SEED_ALLOW=dev is given on the invocation. Run make migrate first. Two steps:
+# Refused here unless SEED_ALLOW=dev is given on the invocation. Run make migrate first. A NEW demo
+# tenant is provisioned atomically (S1-16g) and needs a Super Admin: run `make platform-admin
+# ARGS="create --email E --name N"` once before (no admin => SEED_ADMIN_MISSING). Two steps:
 #   1. the `seed` service as spa_app (refuses unless NODE_ENV=development, DB_NAME=spamkt and the
 #      database carries the dev compose's app.environment = 'development'): tenant, branches, keys;
 #   2. the `migrate` service (the only holder of spa_migrator's password) runs the fixed
 #      apps/api/db/dev/seed-domains.sql (same database and marker checks): the tenant_domains row.
-seed: ## DEV ONLY: SEED_ALLOW=dev make seed -> demo tenant at http://demo.spa.localhost (S0-09)
+seed: ## DEV ONLY: SEED_ALLOW=dev make seed -> demo tenant at http://demo.spa.localhost (needs `make platform-admin` first)
 	@test "$(SEED_ALLOW)" = dev || { echo "make seed: DEV ONLY; run SEED_ALLOW=dev make seed" >&2; exit 2; }
 	$(COMPOSE) run --rm $(TOOLS_BUILD) -e SEED_ALLOW=dev seed
 	$(RUN_MIGRATOR) '$(MIGRATOR_PSQL) -f apps/api/db/dev/seed-domains.sql'

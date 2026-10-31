@@ -21,8 +21,8 @@
 // expected values) is the caller's next withTenant transaction.
 // The two stages are separate transactions on separate pools, so a crash in between leaves a bare
 // tenant row that a rerun completes; atomic provisioning (provision_tenant) is S1-16.
-import { eq } from 'drizzle-orm';
-import { plans, subscriptions, tenants } from '../../db/schema/index.js';
+import { asc, eq, or } from 'drizzle-orm';
+import { plans, platformAdmins, subscriptions, tenants } from '../../db/schema/index.js';
 import { withPlatform, withPlatformTenant } from '../../platform/db/index.js';
 
 /**
@@ -87,4 +87,28 @@ export async function insertSubscriptionIfAbsent(tenantId: string, planCode: str
       })
       .onConflictDoNothing();
   });
+}
+
+/** The oldest active platform admin (the audit actor of a seeded tenant), or undefined. */
+export async function findActivePlatformAdminId(): Promise<string | undefined> {
+  const [admin] = await withPlatform((tx) =>
+    tx
+      .select({ id: platformAdmins.id })
+      .from(platformAdmins)
+      .where(eq(platformAdmins.status, 'active'))
+      .orderBy(asc(platformAdmins.createdAt))
+      .limit(1),
+  );
+  return admin?.id;
+}
+
+/** Ids of the tenants holding this id or this slug (the directory columns spa_platform may read). */
+export async function tenantIdsByIdOrSlug(tenantId: string, slug: string): Promise<string[]> {
+  const rows = await withPlatform((tx) =>
+    tx
+      .select({ id: tenants.id })
+      .from(tenants)
+      .where(or(eq(tenants.id, tenantId), eq(tenants.slug, slug))),
+  );
+  return rows.map((r) => r.id);
 }

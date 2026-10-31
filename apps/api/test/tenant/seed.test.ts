@@ -19,7 +19,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '@spamkt/logger';
 import {
   branches,
@@ -41,7 +41,11 @@ import {
   withPlatformTenant,
   withTenant,
 } from '../../src/platform/db/index.js';
-import { createSeedTenant, databaseEnvironment } from '../../src/dev-seed.js';
+import {
+  createSeedTenant as seedTenant,
+  databaseEnvironment,
+  type SeedProvisioner,
+} from '../../src/dev-seed.js';
 import { insertTenantIfAbsent } from '../../src/modules/platform/tenant-bootstrap.js';
 import {
   databaseRefusal,
@@ -53,19 +57,11 @@ import {
 import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { ConfiguredTenantResolver } from '../../src/platform/tenant/tenant.js';
 import { failureOf, onFreshConnection, sqlState } from '../support/db.js';
+import {
+  createTestPlatformAdmin,
+  testProvisionService,
+} from '../support/provisioned-tenant-fixture.js';
 import { freshSlug } from '../support/tenant-fixture.js';
-
-/** The platform stage, real unless a test makes it skip the insert (a silently skipped insert). */
-const bootstrap = vi.hoisted(() => ({ skip: false }));
-vi.mock('../../src/modules/platform/tenant-bootstrap.js', async (importOriginal) => {
-  const real =
-    await importOriginal<typeof import('../../src/modules/platform/tenant-bootstrap.js')>();
-  return {
-    ...real,
-    insertTenantIfAbsent: (id: string, name: string, slug: string) =>
-      bootstrap.skip ? Promise.resolve() : real.insertTenantIfAbsent(id, name, slug),
-  };
-});
 
 /** The directory after seed-domains.sql: demo.spa.localhost only (see the SQL suite). */
 const directory = vi.hoisted(() => ({ calls: [] as string[] }));
@@ -179,6 +175,24 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
   const crypto = new CryptoService(new ConfigKeyProvider(config), new TenantKeyRepository());
   const initialize = (tx: Parameters<CryptoService['initialize']>[0], id: string) =>
     crypto.initialize(tx, id);
+  // The real provisioning service, counting calls; an admin exists for the whole suite.
+  const calls = { provision: 0 };
+  const service = testProvisionService().service;
+  const provisioner: SeedProvisioner = {
+    provision: (input) => {
+      calls.provision += 1;
+      return service.provision(input);
+    },
+  };
+  beforeAll(async () => {
+    await createTestPlatformAdmin();
+  });
+  const createSeedTenant = (
+    fixture: SeedFixture,
+    init: typeof initialize | (() => Promise<number>),
+    p: SeedProvisioner = provisioner,
+    onActivation?: Parameters<typeof seedTenant>[3],
+  ) => seedTenant(fixture, init, p, onActivation);
   const fresh = (): SeedFixture => ({
     tenantId: uuidv7(),
     name: `Spa ${uuidv7().slice(-12)}`,
@@ -233,7 +247,7 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     await createSeedTenant(DEMO_FIXTURE, initialize);
     const first = await subscriptionOf(DEMO_FIXTURE.tenantId);
     expect(first).toHaveLength(1);
-    expect(first[0]).toMatchObject({ code: 'trial', usedBranches: 2, usedUsers: 0 });
+    expect(first[0]).toMatchObject({ code: 'trial', usedBranches: 2, usedUsers: 1 });
     await createSeedTenant(DEMO_FIXTURE, initialize);
     expect(await subscriptionOf(DEMO_FIXTURE.tenantId)).toEqual(first);
   });
@@ -243,7 +257,7 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     const fixture = { ...fresh(), plan };
     await createSeedTenant(fixture, async () => 1);
     expect(await subscriptionOf(fixture.tenantId)).toMatchObject([
-      { code: plan.code, branchQuota: 2, userQuota: 10, usedBranches: 2, usedUsers: 0 },
+      { code: plan.code, branchQuota: 2, userQuota: 10, usedBranches: 2, usedUsers: 1 },
     ]);
     // The Super Admin edits the plan and lowers the tenant's quota below its use (US-ADM-05).
     await withPlatform((tx) =>
@@ -295,15 +309,14 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
 
   it('concurrent runs converge on one tenant and two branches', async () => {
     const fixture = fresh();
-    // No key rows: the tenant stays behind (never deleted), so its keys would pile up run after
-    // run; key convergence is the demo rerun's (above) and CryptoService's own suites.
+    // Racing runs: one provisions, the others converge on its rows (PROVISION_TENANT_EXISTS).
     const noKeys = async () => 1;
     const runs = [1, 2, 3].map(() => createSeedTenant(fixture, noKeys));
     expect(await Promise.all(runs)).toEqual([1, 1, 1]);
     const state = await snapshot(fixture.tenantId);
     expect(state.tenants.map((t) => t.name)).toEqual([fixture.name]);
     expect(state.branches.map((b) => b.name)).toEqual(fixture.branches.map((b) => b.name));
-    expect(state).toMatchObject({ keys: [], indexKeys: [] });
+    expect(state).toMatchObject({ keys: [expect.anything()], indexKeys: [expect.anything()] });
     expect(state.roles).toHaveLength(5);
     expect(await subscriptionOf(fixture.tenantId)).toHaveLength(1);
   });
@@ -325,17 +338,15 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     ]);
   });
 
-  it('a skipped platform insert is SEED_TENANT_MISSING, not a fixture conflict', async () => {
+  it('without a platform admin the seed fails clearly and creates nothing (no implicit admin)', async () => {
     const fixture = fresh();
-    bootstrap.skip = true;
-    try {
-      expect(await failureOf(() => createSeedTenant(fixture, initialize))).toMatchObject({
-        code: 'SEED_TENANT_MISSING',
-        message: 'the fixture tenant row is absent after the platform stage',
-      });
-    } finally {
-      bootstrap.skip = false;
-    }
+    const before = calls.provision;
+    const none: SeedProvisioner = { ...provisioner, findAdmin: async () => undefined };
+    expect(await failureOf(() => createSeedTenant(fixture, initialize, none))).toMatchObject({
+      code: 'SEED_ADMIN_MISSING',
+      message: expect.stringContaining('make platform-admin'),
+    });
+    expect(calls.provision).toBe(before);
     expect(await snapshot(fixture.tenantId)).toEqual({
       tenants: [],
       branches: [],
@@ -344,6 +355,29 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
       roles: [],
       grants: 0,
     });
+  });
+
+  it('provisions a fresh tenant atomically once (owner invited, audit by the admin) and a rerun only verifies', async () => {
+    const fixture = fresh();
+    const before = calls.provision;
+    const seen: { token: string }[] = [];
+    await createSeedTenant(fixture, initialize, provisioner, (a) => seen.push(a));
+    expect(calls.provision).toBe(before + 1);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.token).toMatch(/^[A-Za-z0-9_-]{20,}$/);
+    const state = await snapshot(fixture.tenantId);
+    expect(state.keys).toHaveLength(1);
+    expect(state.roles).toHaveLength(5);
+    const rows = await withTenant(fixture.tenantId, async (tx) => ({
+      users: (await tx.execute(sql`SELECT status FROM users`)).rows,
+      audit: (await tx.execute(sql`SELECT count(*)::int AS n FROM audit_logs`)).rows,
+    }));
+    expect(rows.users).toEqual([{ status: 'invited' }]);
+    expect(rows.audit[0]!.n).toBeGreaterThanOrEqual(1);
+    await createSeedTenant(fixture, initialize, provisioner, (a) => seen.push(a));
+    expect(calls.provision).toBe(before + 1);
+    expect(seen).toHaveLength(1);
+    expect(await snapshot(fixture.tenantId)).toEqual(state);
   });
 
   it('the platform stage inserts an absent tenant only, with the INSERT grant of 0008 alone', async () => {
@@ -398,7 +432,7 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     expect(await snapshot(holder.tenantId)).toEqual(before);
   });
 
-  it('a failure in the tenant stage rolls back roles, branches and keys; a rerun completes it', async () => {
+  it('a failure in the tenant stage keeps the provisioned tenant; a rerun completes it without provisioning again', async () => {
     const fixture = fresh();
     const failing = async (tx: Parameters<typeof initialize>[0], id: string) => {
       await initialize(tx, id);
@@ -407,11 +441,14 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     expect(await failureOf(() => createSeedTenant(fixture, failing))).toMatchObject({
       message: 'injected',
     });
-    // The platform stage committed on its own pool (staged, not atomic: S1-16).
+    // Provisioning committed atomically (first branch, keys, roles); the second branch rolled back.
     const partial = await snapshot(fixture.tenantId);
     expect(partial.tenants.map((t) => t.name)).toEqual([fixture.name]);
-    expect(partial).toMatchObject({ branches: [], keys: [], indexKeys: [], roles: [], grants: 0 });
+    expect(partial.branches.map((b) => b.id)).toEqual([fixture.branches[0]!.id]);
+    expect(partial.keys).toHaveLength(1);
+    const before = calls.provision;
     expect(await createSeedTenant(fixture, initialize)).toBe(1);
+    expect(calls.provision).toBe(before);
     const done = await snapshot(fixture.tenantId);
     expect(done.tenants).toEqual(partial.tenants);
     expect(done.branches.map((b) => b.id)).toEqual(fixture.branches.map((b) => b.id).sort());
@@ -457,13 +494,19 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
       roles: [],
       grants: 0,
     });
-    // Another tenant whose branch id is the demo's: its tenant stage rolls back (its bare tenant
-    // row from the platform stage stays, as after any partial run), the demo is untouched.
+    // Another tenant whose branch id is the demo's: provisioning is atomic, so nothing of it stays.
     const thief = { ...fresh(), branches: [DEMO_FIXTURE.branches[0]!] };
     expect(await failureOf(() => createSeedTenant(thief, initialize))).toMatchObject({
-      code: 'SEED_FIXTURE_CONFLICT',
+      code: 'SEED_PROVISION_FAILED',
     });
-    expect(await snapshot(thief.tenantId)).toMatchObject({ branches: [], keys: [], indexKeys: [] });
+    expect(await snapshot(thief.tenantId)).toEqual({
+      tenants: [],
+      branches: [],
+      keys: [],
+      indexKeys: [],
+      roles: [],
+      grants: 0,
+    });
     expect(await snapshot(DEMO_FIXTURE.tenantId)).toEqual(before);
     const names = await withTenant(DEMO_FIXTURE.tenantId, (tx) =>
       tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, DEMO_FIXTURE.tenantId)),
