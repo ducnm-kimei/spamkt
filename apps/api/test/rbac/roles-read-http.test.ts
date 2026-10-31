@@ -211,6 +211,39 @@ describe('GET /api/roles/:id', () => {
     expect(Object.keys(json(detail.text) as object)).not.toContain('members');
   });
 
+  it('omits grants whose key left the catalogue; the role stays openable', async () => {
+    await withTenant(tenantA, (tx) =>
+      tx.insert(rolePermissions).values({
+        tenantId: tenantA,
+        roleId: customId,
+        permissionKey: 'legacy.gone_feature',
+        scope: 'all',
+      }),
+    );
+    const reply = await get(`/roles/${customId}`, owner.token);
+    expect(reply.status).toBe(200);
+    expect(roleSchema.parse(json(reply.text)).grants).toEqual([
+      { permission: 'customer.view', scope: 'own' },
+    ]);
+  });
+
+  it('grants never leak between roles or tenants', async () => {
+    await withTenant(tenantB, (tx) =>
+      tx.insert(rolePermissions).values({
+        tenantId: tenantB,
+        roleId: foreignId,
+        permissionKey: 'customer.export',
+        scope: 'branch',
+      }),
+    );
+    const custom = roleSchema.parse(json((await get(`/roles/${customId}`, owner.token)).text));
+    expect(custom.grants).toEqual([{ permission: 'customer.view', scope: 'own' }]);
+    const foreign = roleSchema.parse(
+      json((await get(`/roles/${foreignId}`, ownerB.token, HOST_B)).text),
+    );
+    expect(foreign.grants).toEqual([{ permission: 'customer.export', scope: 'branch' }]);
+  });
+
   it('reads the grants and version of one snapshot', async () => {
     await withTenant(tenantA, (tx) =>
       tx.execute(sql`UPDATE roles SET version = 7 WHERE id = ${customId}::uuid`),

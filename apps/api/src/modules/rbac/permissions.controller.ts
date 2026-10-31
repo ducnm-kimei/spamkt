@@ -8,6 +8,11 @@ import { RequirePermission } from '../../platform/security/route-access.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { PermissionCatalogueDto } from './roles.dto.js';
 
+// Static, so validated once at module load.
+const CATALOGUE: PermissionCatalogueResponse = permissionCatalogueResponseSchema.parse(
+  permissionCatalogueResponse(),
+);
+
 @ApiTags('roles')
 @Controller('permissions')
 export class PermissionsController {
@@ -22,6 +27,6 @@ export class PermissionsController {
   @ApiOkResponse({ type: PermissionCatalogueDto })
   @ApiProblemResponse(403, 'Missing role.manage (PERMISSION_DENIED).')
   list(): PermissionCatalogueResponse {
-    return permissionCatalogueResponseSchema.parse(permissionCatalogueResponse());
+    return CATALOGUE;
   }
 }
