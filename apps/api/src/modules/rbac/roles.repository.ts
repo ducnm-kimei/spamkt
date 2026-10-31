@@ -13,7 +13,7 @@ import {
   type RoleSummary,
 } from '@spamkt/shared';
 import { alias } from 'drizzle-orm/pg-core';
-import { asc, eq, gt, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, notInArray, sql } from 'drizzle-orm';
 import { ROLE_NAME_INDEX, rolePermissions, roles } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 
@@ -121,4 +121,68 @@ export async function insertCustomRole(
       scope: g.scope,
     })),
   );
+}
+
+/**
+ * Renames and/or bumps the version of a CUSTOM role, only when `version` is still the one the
+ * caller read; false when nothing matched (stale version). The version moves on every real change.
+ */
+export async function bumpRole(
+  tx: Tx,
+  id: string,
+  version: number,
+  name: string | undefined,
+): Promise<boolean> {
+  const done = await tx
+    .update(roles)
+    .set({ ...(name === undefined ? {} : { name }), version: version + 1, updatedAt: new Date() })
+    .where(and(eq(roles.id, id), eq(roles.version, version), eq(roles.isSystem, false)))
+    .returning({ id: roles.id });
+  return done.length === 1;
+}
+
+/**
+ * Replaces the grants of `roleId` with `grants` by DIFF in the caller's transaction: rows not in
+ * the new set are deleted (stored keys the catalogue no longer knows included), changed scopes are
+ * updated, new keys inserted. Rows that stay are never deleted, so a concurrent reader never sees
+ * the role without grants (and the revision lock serializes writers anyway).
+ */
+export async function replaceGrants(
+  tx: Tx,
+  tenantId: string,
+  roleId: string,
+  grants: Role['grants'],
+): Promise<void> {
+  const keys = grants.map((g) => g.permission);
+  await tx
+    .delete(rolePermissions)
+    .where(
+      and(
+        eq(rolePermissions.roleId, roleId),
+        keys.length === 0 ? undefined : notInArray(rolePermissions.permissionKey, keys),
+      ),
+    );
+  if (keys.length === 0) return;
+  const stored = await tx
+    .select({ key: rolePermissions.permissionKey, scope: rolePermissions.scope })
+    .from(rolePermissions)
+    .where(and(eq(rolePermissions.roleId, roleId), inArray(rolePermissions.permissionKey, keys)));
+  const have = new Map(stored.map((g) => [g.key, g.scope]));
+  for (const g of grants) {
+    if (!have.has(g.permission)) {
+      await tx.insert(rolePermissions).values({
+        tenantId,
+        roleId,
+        permissionKey: g.permission,
+        scope: g.scope,
+      });
+    } else if (have.get(g.permission) !== g.scope) {
+      await tx
+        .update(rolePermissions)
+        .set({ scope: g.scope, updatedAt: new Date() })
+        .where(
+          and(eq(rolePermissions.roleId, roleId), eq(rolePermissions.permissionKey, g.permission)),
+        );
+    }
+  }
 }
