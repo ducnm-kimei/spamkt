@@ -1,10 +1,11 @@
 // `SEED_ALLOW=dev make seed`, step 1 of 2: DEVELOPMENT ONLY demo tenant "Spa Demo" with two branches
 // (S0-09c). Runs in the Compose `seed` service (tools image, from source) with spa_app's and
-// spa_platform's credentials: the tenant row, when absent, as spa_platform (S1-03f,
-// modules/platform/tenant-bootstrap.ts), then branches and keys through withTenant as spa_app
-// (src/dev-seed.ts), then the trial plan and the tenant's subscription as spa_platform and its
-// branch counter as spa_app (S1-04d); all after the two guards below. Step 2, the demo.spa.localhost row in
-// tenant_domains, is apps/api/db/dev/seed-domains.sql in the `migrate` service (Makefile). Never in the runtime image: tsconfig.build.json excludes this file and dev-seed.
+// spa_platform's credentials: the demo tenant, when absent, atomically through provision_tenant
+// (S1-16g, ProvisionTenantService.provisionForSeed: tenant, domain, subscription, keys, roles,
+// first branch, invited owner), then the remaining branches and the verification through withTenant
+// as spa_app (src/dev-seed.ts), then the plan/subscription checks and branch counter (S1-04d); all
+// after the two guards below. Step 2, the demo hostname row in
+// tenant_domains (skipped when provisioning already registered the default domain), is apps/api/db/dev/seed-domains.sql in the `migrate` service (Makefile). Never in the runtime image: tsconfig.build.json excludes this file and dev-seed.
 //
 // Two guards, both required:
 //   1. seedRefusal(env), before importing anything that connects or builds key material: NODE_ENV
@@ -93,9 +94,30 @@ export function databaseRefusal(databaseEnvironment: string | null) {
 const LOG_SPEC = {
   service: 'seed',
   messages: ['seed.refused', 'seed.done', 'seed.failed'] as const,
-  fields: { code: 'code', tenantId: 'tenantId', keyVersion: { int: [1, 1_000_000] }, err: 'err' },
+  fields: {
+    code: 'code',
+    provisionCode: 'code',
+    tenantId: 'tenantId',
+    keyVersion: { int: [1, 1_000_000] },
+    err: 'err',
+  },
 } as const;
 type SeedLogFields = { [K in keyof typeof LOG_SPEC.fields]?: unknown };
+
+/**
+ * The onActivation callback: the one-time owner link goes to this console only, never the logger
+ * (no token in any log). Called by createSeedTenant right after provisioning commits, so a later
+ * stage failure cannot lose the only copy.
+ */
+export function activationPrinter(slug: string, rootDomain: string | undefined) {
+  return (activation: { token: string; expiresAt: Date }) => {
+    const link = `http://${slug}.${rootDomain}/kich-hoat#${activation.token}`;
+    // eslint-disable-next-line output/no-process-write -- operator console only, never a log
+    process.stdout.write(
+      `Demo owner activation link (one time, expires ${activation.expiresAt.toISOString()}; add :<HTTP_HOST_PORT> if not 80):\n${link}\n`,
+    );
+  };
+}
 
 async function main() {
   const logger = createLogger<(typeof LOG_SPEC.messages)[number], SeedLogFields>(
@@ -147,28 +169,21 @@ async function main() {
         new ConfigKeyProvider(apiConfig),
         apiConfig,
       );
-      let activation: { token: string; expiresAt: Date } | undefined;
       const keyVersion = await seed.createSeedTenant(
         DEMO_FIXTURE,
         (tx, tenantId) => crypto.initialize(tx, tenantId),
         provisioner,
-        (a) => (activation = a),
+        // Printed the moment provisioning commits, before any later stage can fail.
+        activationPrinter(DEMO_FIXTURE.slug, apiConfig.tenantRootDomain),
       );
-      // The one-time owner link: this console only, never the logger (no token in any log).
-      if (activation !== undefined) {
-        const link = `http://${DEMO_FIXTURE.slug}.${apiConfig.tenantRootDomain}/kich-hoat#${activation.token}`;
-        // eslint-disable-next-line output/no-process-write -- operator console only, never a log
-        process.stdout.write(
-          `Demo owner activation link (one time, expires ${activation.expiresAt.toISOString()}; add :<HTTP_HOST_PORT> if not 80):\n${link}\n`,
-        );
-      }
       logger.info('seed.done', { tenantId: DEMO_FIXTURE.tenantId, keyVersion });
     } finally {
       await app.close();
     }
   } catch (error) {
     const code = error instanceof seed.SeedError ? error.code : 'SEED_FAILED';
-    logger.error('seed.failed', { code, err: error });
+    const provisionCode = error instanceof seed.SeedError ? error.provisionCode : undefined;
+    logger.error('seed.failed', { code, provisionCode, err: error });
     process.exitCode = 1;
   } finally {
     await seed.closeDatabase();

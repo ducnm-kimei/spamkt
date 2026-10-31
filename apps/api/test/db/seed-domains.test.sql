@@ -11,7 +11,8 @@
 --      hostname is kept and the run refused (23505, SEED_DOMAIN_CONFLICT); the fixed row id held by
 --      another hostname is kept and the run refused (23505, SEED_DOMAIN_ID_TAKEN). S1-04a: the mapping
 --      is the default domain, a rerun marks an older non-default mapping default, and another default
---      domain of the demo tenant is kept and the run refused (23505, SEED_DOMAIN_DEFAULT_TAKEN).
+--      domain of the demo tenant (provisioning under another TENANT_ROOT_DOMAIN) is adopted: the run
+--      succeeds and writes nothing.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 \set seed_sql `cat apps/api/db/dev/seed-domains.sql`
@@ -122,22 +123,16 @@ BEGIN
 	EXECUTE here_sql;
 	SELECT count(*) INTO n FROM tenant_domains WHERE id = row_id AND hostname = host AND is_default;
 	IF n <> 1 THEN RAISE EXCEPTION 'seed-domains: a rerun did not mark the existing mapping default'; END IF;
-	-- Another default domain of the demo tenant: kept, refused, the demo host left non-default.
+	-- Another default domain of the demo tenant (provisioning under another root domain): adopted,
+	-- the run succeeds and writes nothing; the demo host stays non-default and is not added.
 	UPDATE tenant_domains SET is_default = false WHERE id = row_id;
 	INSERT INTO tenant_domains (id, tenant_id, hostname, is_default)
 		VALUES (gen_random_uuid(), demo, 's104a-other-default.spa.localhost', true);
-	state := NULL;
-	BEGIN
-		EXECUTE here_sql;
-	EXCEPTION WHEN OTHERS THEN
-		GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE, msg = MESSAGE_TEXT;
-	END;
-	IF state IS DISTINCT FROM '23505' OR msg NOT LIKE '%SEED_DOMAIN_DEFAULT_TAKEN%' THEN
-		RAISE EXCEPTION 'seed-domains default taken: expected 23505 SEED_DOMAIN_DEFAULT_TAKEN, got % %', coalesce(state, 'success'), msg;
-	END IF;
+	EXECUTE here_sql;
 	IF (SELECT d.is_default FROM tenant_domains AS d WHERE d.id = row_id)
-		OR NOT (SELECT d.is_default FROM tenant_domains AS d WHERE d.hostname = 's104a-other-default.spa.localhost') THEN
-		RAISE EXCEPTION 'seed-domains: the other default domain was replaced';
+		OR NOT (SELECT d.is_default FROM tenant_domains AS d WHERE d.hostname = 's104a-other-default.spa.localhost')
+		OR (SELECT count(*) FROM tenant_domains WHERE tenant_id = demo) <> 2 THEN
+		RAISE EXCEPTION 'seed-domains: the adopted default domain was changed or the host was added';
 	END IF;
 	DELETE FROM tenant_domains WHERE hostname = 's104a-other-default.spa.localhost';
 
@@ -175,7 +170,7 @@ BEGIN
 		RAISE EXCEPTION 'seed-domains: the id holder was changed or the hostname mapped';
 	END IF;
 
-	RAISE NOTICE 'seed-domains: refused off dev and without marker; FK first; maps demo host (lookup_tenant, default); rerun no-op; default taken; no takeover; id taken';
+	RAISE NOTICE 'seed-domains: refused off dev and without marker; FK first; maps demo host (lookup_tenant, default); rerun no-op; default adopted; no takeover; id taken';
 END
 $suite$;
 

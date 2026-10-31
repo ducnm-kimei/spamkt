@@ -19,8 +19,9 @@
 //
 // Everything the tenant owns (branches, keys, and checking that an existing row carries the
 // expected values) is the caller's next withTenant transaction.
-// The two stages are separate transactions on separate pools, so a crash in between leaves a bare
-// tenant row that a rerun completes; atomic provisioning (provision_tenant) is S1-16.
+// Tenant creation itself is atomic provisioning now (provision_tenant, S1-16f/g: ProvisionTenantService).
+// insertTenantIfAbsent remains only for the bare-row test fixtures until S1-16h/i migrate them; the
+// dev seed no longer uses it. The rest of this module (plan, subscription, admin lookup) is still live.
 import { asc, eq, or } from 'drizzle-orm';
 import { plans, platformAdmins, subscriptions, tenants } from '../../db/schema/index.js';
 import { withPlatform, withPlatformTenant } from '../../platform/db/index.js';

@@ -9,11 +9,12 @@
 //         (provision_tenant: tenant, domain, subscription, keys, roles, first branch, invited
 //         owner, audit) with a real active platform admin as actor (`make platform-admin`; the
 //         seed creates none and fails with SEED_ADMIN_MISSING). The owner's one-time activation
-//         link goes to the operator's console only (seed.ts). An existing tenant is only verified;
+//         link goes to the operator's console only (seed.ts), printed as soon as provisioning commits. An existing tenant is only verified;
 //      b. as spa_app in ONE withTenant transaction: the tenant row is validated, then the five
 //         system roles (seedSystemRoles, S1-05e: inserted once, verified on reruns), branches +
 //         CryptoService.initialize (owner decision 5a on #43) commit or roll back together.
-//      A bare tenant row of an older seed is completed by a rerun. Existing fixture rows are validated,
+//      A bare tenant row of an older seed (no owner) is SEED_TENANT_INCOMPLETE: reset the dev DB.
+//      Existing fixture rows are validated,
 //      never renamed or overwritten; keys are never rotated.
 //      c. the plan (TRIAL_PLAN) when its code is absent, then the tenant's subscription when it has
 //         none, as spa_platform (S1-04d); then, as spa_app, used_branches = its active branches.
@@ -33,6 +34,8 @@ import {
   tenantIdsByIdOrSlug,
 } from './modules/platform/tenant-bootstrap.js';
 import {
+  DEV_SEED_PROVISION_TOKEN,
+  type DevSeedProvisioning,
   type ProvisionedTenant,
   ProvisionError,
   type ProvisionInput,
@@ -56,14 +59,23 @@ const SEED_ERRORS = {
   SEED_ADMIN_MISSING:
     'no active platform admin: run `make platform-admin ARGS="create --email E --name N"` first',
   SEED_PROVISION_FAILED: 'provisioning the fixture tenant failed; nothing was created',
+  // A tenant row of an older seed (no owner): never completed silently, the dev database is reset.
+  SEED_TENANT_INCOMPLETE:
+    'the demo tenant exists without an owner (older seed): reset the dev database (`make down` with volumes, then `make up`) and seed again',
   SEED_SUBSCRIPTION_MISSING: 'the fixture tenant has no subscription after the platform stage',
 } as const;
 
 /** Stable code, fixed message: no id, name, SQL or credential. */
 export class SeedError extends Error {
   override readonly name = 'SeedError';
-  constructor(readonly code: keyof typeof SEED_ERRORS = 'SEED_FIXTURE_CONFLICT') {
-    super(SEED_ERRORS[code]);
+  /** The underlying PROVISION_* code of SEED_PROVISION_FAILED (a fixed code, never a value). */
+  readonly provisionCode?: string;
+  constructor(
+    readonly code: keyof typeof SEED_ERRORS = 'SEED_FIXTURE_CONFLICT',
+    cause?: ProvisionError,
+  ) {
+    super(cause ? `${SEED_ERRORS[code]} [${cause.code}]` : SEED_ERRORS[code], cause && { cause });
+    this.provisionCode = cause?.code;
   }
 }
 
@@ -84,9 +96,9 @@ export async function databaseEnvironment(tenantId: string) {
 /** Initializes the tenant's keys inside the given transaction (CryptoService.initialize). */
 export type InitializeKeys = (tx: Tx, tenantId: string) => Promise<number>;
 
-/** The provisioning entry the seed needs (ProvisionTenantService.provision). */
+/** The provisioning entry the seed needs (ProvisionTenantService.provisionForSeed). */
 export interface SeedProvisioner {
-  provision(input: ProvisionInput): Promise<ProvisionedTenant>;
+  provisionForSeed(input: ProvisionInput, seed: DevSeedProvisioning): Promise<ProvisionedTenant>;
   /** The audit actor; default: the oldest active platform admin (tests inject none). */
   findAdmin?(): Promise<string | undefined>;
 }
@@ -95,43 +107,66 @@ export interface SeedProvisioner {
 const directoryRows = (fixture: SeedFixture) =>
   tenantIdsByIdOrSlug(fixture.tenantId, fixture.slug).then((ids) => ids.map((id) => ({ id })));
 
+/** Whether the tenant has an owner assignment (provision_tenant always makes one), as spa_app. */
+const hasOwner = (tenantId: string) =>
+  withTenant(tenantId, async (tx) => {
+    const { rows } = await tx.execute<{ n: number }>(
+      sql`SELECT count(*)::int AS n FROM user_branch_roles AS ubr
+           JOIN roles AS r ON r.id = ubr.role_id WHERE r.system_key = 'owner'`,
+    );
+    return (rows[0]?.n ?? 0) > 0;
+  });
+
 /**
  * Provisions the fixture tenant atomically (provision_tenant: tenant, domain, subscription, keys,
  * system roles, first branch, invited owner, audit) when neither its id nor its slug exists. An
- * existing tenant is never passed to the function. Returns the one-time activation, or undefined.
+ * existing tenant is never passed to the function; one with this id but no owner (a bare row of an
+ * older seed) is SEED_TENANT_INCOMPLETE. Returns the one-time activation, or undefined.
  */
 async function provisionIfAbsent(fixture: SeedFixture, provisioner: SeedProvisioner) {
   const { tenantId } = fixture;
-  const exists = (await directoryRows(fixture)).length > 0;
-  if (exists) return undefined;
+  const existing = await directoryRows(fixture);
+  if (existing.length > 0) {
+    // A slug held by another tenant falls through to SEED_TENANT_MISSING in the tenant stage.
+    if (existing.some((r) => r.id === tenantId) && !(await hasOwner(tenantId))) {
+      throw new SeedError('SEED_TENANT_INCOMPLETE');
+    }
+    return undefined;
+  }
   const adminId = await (provisioner.findAdmin ?? findActivePlatformAdminId)();
   if (adminId === undefined) throw new SeedError('SEED_ADMIN_MISSING');
   const planId = await ensurePlan(fixture.plan);
   if (planId === undefined) throw new SeedError('SEED_PLAN_MISSING');
   try {
-    return await provisioner.provision({
-      request: {
-        slug: fixture.slug,
-        name: fixture.name,
-        planId,
-        firstBranchName: fixture.branches[0]!.name,
-        owner: { fullName: 'Chủ spa demo', email: `owner@${fixture.slug}.example.vn` },
+    return await provisioner.provisionForSeed(
+      {
+        request: {
+          slug: fixture.slug,
+          name: fixture.name,
+          planId,
+          firstBranchName: fixture.branches[0]!.name,
+          owner: { fullName: 'Chủ spa demo', email: `owner@${fixture.slug}.example.vn` },
+        },
+        adminId,
+        ip: null,
+        requestId: uuidv7(),
       },
-      adminId,
-      ip: null,
-      requestId: uuidv7(),
-      fixedIds: { tenantId, branchId: fixture.branches[0]!.id },
-    });
+      { token: DEV_SEED_PROVISION_TOKEN, tenantId, branchId: fixture.branches[0]!.id },
+    );
   } catch (error) {
-    // A concurrent run provisioned it first: converge on its rows (and only then).
-    if (
-      error instanceof ProvisionError &&
-      error.code === 'PROVISION_TENANT_EXISTS' &&
-      (await directoryRows(fixture)).some((r) => r.id === tenantId)
-    ) {
-      return undefined;
+    const provisionError = error instanceof ProvisionError ? error : undefined;
+    // A concurrent run provisioned it first: converge on its rows (and only then). The lookup is
+    // guarded so a failing read never replaces the real error.
+    if (provisionError?.code === 'PROVISION_TENANT_EXISTS') {
+      const converged = await directoryRows(fixture)
+        .then((rows) => rows.some((r) => r.id === tenantId))
+        .catch(() => false);
+      if (converged) return undefined;
     }
-    throw new SeedError('SEED_PROVISION_FAILED');
+    throw new SeedError(
+      'SEED_PROVISION_FAILED',
+      provisionError ?? new ProvisionError('PROVISION_FAILED'),
+    );
   }
 }
 
@@ -159,6 +194,7 @@ export async function createSeedTenant(
 ) {
   const { tenantId } = fixture;
   const provisioned = await provisionIfAbsent(fixture, provisioner);
+  // Immediately: the link exists only in this return value, so hand it over before any later stage.
   if (provisioned) onActivation?.(provisioned.activation);
   const keyVersion = await withTenant(tenantId, async (tx) => {
     const tenant = await tx

@@ -53,7 +53,13 @@ import {
   type SeedFixture,
   seedRefusal,
   TRIAL_PLAN,
+  activationPrinter,
 } from '../../src/seed.js';
+import {
+  DEV_SEED_PROVISION_TOKEN,
+  ProvisionError,
+  ProvisionTenantService,
+} from '../../src/modules/platform/tenants/provision-tenant.service.js';
 import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { ConfiguredTenantResolver } from '../../src/platform/tenant/tenant.js';
 import { failureOf, onFreshConnection, sqlState } from '../support/db.js';
@@ -179,9 +185,9 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
   const calls = { provision: 0 };
   const service = testProvisionService().service;
   const provisioner: SeedProvisioner = {
-    provision: (input) => {
+    provisionForSeed: (input, seed) => {
       calls.provision += 1;
-      return service.provision(input);
+      return service.provisionForSeed(input, seed);
     },
   };
   beforeAll(async () => {
@@ -457,15 +463,109 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     expect(done.roles).toHaveLength(5);
   });
 
-  it('completes a run that stopped after the platform stage (bare tenant row)', async () => {
+  it('a bare tenant row of an older seed is SEED_TENANT_INCOMPLETE with a reset hint, never success', async () => {
     const fixture = fresh();
     await insertTenantIfAbsent(fixture.tenantId, fixture.name, fixture.slug);
+    const before = calls.provision;
+    expect(await failureOf(() => createSeedTenant(fixture, initialize))).toMatchObject({
+      code: 'SEED_TENANT_INCOMPLETE',
+      message: expect.stringContaining('make down'),
+    });
+    expect(calls.provision).toBe(before);
     expect(await snapshot(fixture.tenantId)).toMatchObject({ branches: [], keys: [] });
-    expect(await createSeedTenant(fixture, initialize)).toBe(1);
-    const state = await snapshot(fixture.tenantId);
-    expect(state.tenants).toHaveLength(1);
-    expect(state.branches).toHaveLength(2);
-    expect(state.keys).toHaveLength(1);
+  });
+
+  it('prints the owner link once through the callback even when a later stage fails, never via the logger', async () => {
+    const fixture = fresh();
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      const failing = async () => {
+        throw new Error('injected');
+      };
+      await failureOf(() =>
+        createSeedTenant(
+          fixture,
+          failing,
+          provisioner,
+          activationPrinter(fixture.slug, 'spa.test'),
+        ),
+      );
+      const out = write.mock.calls.map((c) => String(c[0]));
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatch(
+        new RegExp(`http://${fixture.slug}\\.spa\\.test/kich-hoat#[A-Za-z0-9_-]{20,}`),
+      );
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it('SEED_PROVISION_FAILED carries the PROVISION_* code (message, field, cause)', async () => {
+    const fixture = fresh();
+    for (const code of ['PROVISION_CONTEXT_MISMATCH', 'PROVISION_PLAN_UNKNOWN'] as const) {
+      const failing: SeedProvisioner = {
+        ...provisioner,
+        provisionForSeed: async () => {
+          throw new ProvisionError(code);
+        },
+      };
+      const error = await failureOf(() => createSeedTenant(fixture, initialize, failing));
+      expect(error).toMatchObject({ code: 'SEED_PROVISION_FAILED', provisionCode: code });
+      expect((error as Error).message).toContain(code);
+      expect((error as Error).cause).toBeInstanceOf(ProvisionError);
+    }
+  });
+
+  it('provisioning under another TENANT_ROOT_DOMAIN registers that domain (spa.test), and the seed accepts it', async () => {
+    const fixture = fresh();
+    const other = testProvisionService({ TENANT_ROOT_DOMAIN: 'spa.test' }).service;
+    const seen: string[] = [];
+    const p: SeedProvisioner = {
+      ...provisioner,
+      provisionForSeed: async (input, seed) => {
+        const r = await other.provisionForSeed(input, seed);
+        seen.push(r.domain);
+        return r;
+      },
+    };
+    await createSeedTenant(fixture, initialize, p);
+    expect(seen).toEqual([`${fixture.slug}.spa.test`]);
+  });
+
+  it('fixed ids are seed-only: refused in production, without the token, or when not UUIDs', async () => {
+    const fixture = fresh();
+    const input = {
+      request: {
+        slug: fixture.slug,
+        name: fixture.name,
+        planId: TRIAL_PLAN.id,
+        firstBranchName: 'Cơ sở 1',
+        owner: { fullName: 'Chủ', email: 'o@example.vn' },
+      },
+      adminId: uuidv7(),
+      ip: null,
+      requestId: uuidv7(),
+    };
+    const ok = { token: DEV_SEED_PROVISION_TOKEN, tenantId: fixture.tenantId, branchId: uuidv7() };
+    const { config: base } = testProvisionService();
+    const prod = new ProvisionTenantService(new ConfigKeyProvider(base), {
+      ...base,
+      nodeEnv: 'production',
+    });
+    expect(await failureOf(() => prod.provisionForSeed(input, ok))).toMatchObject({
+      code: 'PROVISION_CONTEXT_MISMATCH',
+    });
+    expect(
+      await failureOf(() =>
+        service.provisionForSeed(input, { ...ok, token: 'x' as typeof DEV_SEED_PROVISION_TOKEN }),
+      ),
+    ).toMatchObject({ code: 'PROVISION_CONTEXT_MISMATCH' });
+    expect(
+      await failureOf(() => service.provisionForSeed(input, { ...ok, tenantId: 'not-a-uuid' })),
+    ).toMatchObject({ code: 'PROVISION_ARGUMENT_INVALID' });
+    // The public provision() takes no ids at all: a stray fixedIds is ignored.
+    expect(service.provision.length).toBe(1);
+    expect((await snapshot(fixture.tenantId)).tenants).toEqual([]);
   });
 
   it('keeps conflicting fixture rows (SEED_FIXTURE_CONFLICT, nothing renamed or added)', async () => {
