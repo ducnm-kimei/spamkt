@@ -16,6 +16,7 @@ import {
   ROLE_ERROR_CODES,
   type RoleCreateRequest,
   roleCreateRequestSchema,
+  roleSchema,
 } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
 import { AppException } from '../../platform/errors/problem.filter.js';
@@ -77,8 +78,9 @@ export class RolesService {
             createdBy: actor.userId,
             grants: final,
           });
-          const created = await findRole(tx, roleId);
-          if (created === undefined) throw new Error('created role is not readable');
+          const read = await findRole(tx, roleId);
+          if (read === undefined) throw new Error('created role is not readable');
+          const created = roleSchema.parse(read); // inside the transaction: a failure rolls back
           return {
             result: created,
             targets: { roleIds: [roleId] },

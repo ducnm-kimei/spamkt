@@ -1,5 +1,5 @@
 // Swagger classes of the role reads (S1-14b), checked against the shared zod contracts by the tests.
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiSchema } from '@nestjs/swagger';
 import {
   PAGE_LIMIT_MAX,
   PERMISSION_SCOPES,
@@ -11,6 +11,7 @@ import {
   type Role,
   type RoleListResponse,
   type RoleSummary,
+  ROLE_NAME_MAX_LENGTH,
   SYSTEM_ROLE_KEYS,
   type SystemRoleKey,
 } from '@spamkt/shared';
@@ -93,6 +94,32 @@ class RoleListDto implements RoleListResponse {
   nextCursor!: string | null;
 }
 
+@ApiSchema({
+  description:
+    'Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. Owner-only permissions are refused (422).',
+})
+export class RoleCreateRequestDto {
+  @ApiProperty({
+    minLength: 1,
+    maxLength: ROLE_NAME_MAX_LENGTH,
+    description:
+      'Trimmed, printable text only (no control, zero-width or bidi characters), at most the max length; unique per tenant, case-insensitive.',
+  })
+  name!: string;
+
+  @ApiProperty({ required: false, format: 'uuid', description: 'Role to clone.' })
+  basedOnRoleId?: string;
+
+  @ApiProperty({
+    required: false,
+    type: [RoleGrantDto],
+    maxItems: PERMISSIONS.length,
+    description:
+      'At most one grant per permission (duplicates: 400); each scope must be one the permission supports (else 400).',
+  })
+  grants?: RoleGrantDto[];
+}
+
 export const ROLE_MODELS = {
   PermissionCatalogueEntryDto,
   PermissionCatalogueDto,
@@ -100,5 +127,6 @@ export const ROLE_MODELS = {
   RoleSummaryDto,
   RoleDto,
   RoleListDto,
+  RoleCreateRequestDto,
 };
 export { PermissionCatalogueDto, RoleDto, RoleListDto };

@@ -27,6 +27,8 @@ export const ROLE_ERROR_CODES = {
   SYSTEM_ROLE_IMMUTABLE: 'SYSTEM_ROLE_IMMUTABLE',
   /** 403: the change would give someone a role beyond what the caller holds (anti-escalation). */
   ROLE_ESCALATION: 'ROLE_ESCALATION',
+  /** 422: the body is valid but grants an owner-only permission (or a stored grant that no longer fits). */
+  INVALID_GRANT: 'INVALID_GRANT',
   /** 409 delete: the role is still assigned (any status, any location). */
   ROLE_IN_USE: 'ROLE_IN_USE',
   /** 409 create/rename: the tenant already has a role with this name (case-insensitive). */

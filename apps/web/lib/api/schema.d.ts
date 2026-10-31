@@ -371,7 +371,8 @@ export interface paths {
     /** The tenant's role definitions (system roles flagged), by id. */
     get: operations['listRoles'];
     put?: never;
-    post?: never;
+    /** Create a custom role from scratch or clone one (system roles stay read-only). */
+    post: operations['createRole'];
     delete?: never;
     options?: never;
     head?: never;
@@ -964,6 +965,18 @@ export interface components {
        * @enum {string}
        */
       type: 'about:blank';
+    };
+    /** @description Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. Owner-only permissions are refused (422). */
+    RoleCreateRequestDto: {
+      /**
+       * Format: uuid
+       * @description Role to clone.
+       */
+      basedOnRoleId?: string;
+      /** @description At most one grant per permission (duplicates: 400); each scope must be one the permission supports (else 400). */
+      grants?: components['schemas']['RoleGrantDto'][];
+      /** @description Trimmed, printable text only (no control, zero-width or bidi characters), at most the max length; unique per tenant, case-insensitive. */
+      name: string;
     };
     RoleDto: {
       /** Format: uuid */
@@ -3052,6 +3065,105 @@ export interface operations {
       };
       /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createRole: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RoleCreateRequestDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RoleDto'];
+        };
+      };
+      /** @description Not a role creation body: unknown permission, unsupported scope for a permission, duplicate permission, bad name (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing role.manage (PERMISSION_DENIED), grants beyond the caller (ROLE_ESCALATION), or cloning the owner role (SYSTEM_ROLE_IMMUTABLE). Not a same-origin request (FORBIDDEN). The user lacks the functional permission role.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Clone source missing or of another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description The name is taken (ROLE_NAME_TAKEN). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description The body is otherwise valid but grants an owner-only permission (INVALID_GRANT). */
+      422: {
         headers: {
           [name: string]: unknown;
         };

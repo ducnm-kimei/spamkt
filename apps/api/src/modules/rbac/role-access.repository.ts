@@ -21,6 +21,7 @@ import {
   canGrantRole,
   coversAt,
   type EffectivePermissions,
+  ROLE_ERROR_CODES,
   scopeOf,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
@@ -51,7 +52,7 @@ export function refuse(verdict: Verdict): void {
       throw new AppException(403, 'SYSTEM_ROLE_IMMUTABLE');
     case 'INVALID_GRANT':
     case 'OWNER_ONLY':
-      throw new AppException(422, 'INVALID_GRANT');
+      throw new AppException(422, ROLE_ERROR_CODES.INVALID_GRANT);
     default:
       throw new AppException(403, ROLE_ESCALATION);
   }

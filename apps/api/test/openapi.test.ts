@@ -63,6 +63,7 @@ import {
   roleSummarySchema,
   roleSchema,
   auditPermissionGrantSchema,
+  roleCreateRequestSchema,
   roleListResponseSchema,
 } from '@spamkt/shared';
 import type { z } from 'zod';
@@ -401,6 +402,8 @@ describe('development push check (S0-11c)', () => {
       ['RoleDto', roleSchema],
       ['RoleGrantDto', auditPermissionGrantSchema],
       ['RoleListDto', roleListResponseSchema],
+      // S1-14e: role creation.
+      ['RoleCreateRequestDto', roleCreateRequestSchema],
     ];
     for (const [name, schema] of pairs) {
       const dto = schemaOf(doc, name);

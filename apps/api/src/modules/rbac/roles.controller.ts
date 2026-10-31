@@ -1,14 +1,28 @@
-// GET /api/roles and GET /api/roles/:id (S1-14b; US-TEN-15). Role definitions are tenant-wide and
+// GET /api/roles, GET /api/roles/:id (S1-14b) and POST /api/roles (S1-14e; US-TEN-15). Role definitions are tenant-wide and
 // readable with role.manage; they never carry assignees or member counts. Another tenant's or an
-// unknown role is a 404 (RLS). Malformed cursor, limit, unknown query key or id: 400.
-import { Controller, Get, Header, Param, Query, Req } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+// unknown role is a 404 (RLS). POST creates or clones a custom role (strict body; 201 with the
+// detail read and validated in the creating transaction, so nothing fallible runs after the
+// commit). Malformed cursor, limit, unknown query key or id: 400.
+import { Body, Controller, Get, Header, Inject, Param, Post, Query, Req } from '@nestjs/common';
+import {
+  ApiBody,
+  ApiCreatedResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiQuery,
+  ApiTags,
+} from '@nestjs/swagger';
 import {
   API_ERROR_CODES,
+  AUTH_ERROR_CODES,
   PAGE_LIMIT_DEFAULT,
   PAGE_LIMIT_MAX,
+  PERMISSION_CATALOGUE,
+  type Permission,
   type Role,
   type RoleListResponse,
+  ROLE_ERROR_CODES,
+  roleCreateRequestSchema,
   roleListQuerySchema,
   roleListResponseSchema,
   roleSchema,
@@ -18,13 +32,68 @@ import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { RequirePermission } from '../../platform/security/route-access.js';
-import { actorOf, guarded, uuidParam } from '../auth/me-sessions.controller.js';
+import { actorOf, auditContextOf, guarded, uuidParam } from '../auth/me-sessions.controller.js';
 import { findRole, listRoles } from './roles.repository.js';
-import { RoleDto, RoleListDto } from './roles.dto.js';
+import { RoleCreateRequestDto, RoleDto, RoleListDto } from './roles.dto.js';
+import { RolesService } from './roles.service.js';
+
+/** True when the body is valid except for owner-only permissions in `grants`: a 422, not a 400. */
+function onlyOwnerOnlyGrants(body: unknown): boolean {
+  const grants = (body as { grants?: unknown } | null)?.grants;
+  if (typeof body !== 'object' || body === null || !Array.isArray(grants)) return false;
+  const isOwnerOnly = (g: unknown) => {
+    const key = (g as { permission?: unknown } | null)?.permission;
+    return typeof key === 'string' && PERMISSION_CATALOGUE[key as Permission]?.ownerOnly === true;
+  };
+  return (
+    grants.some(isOwnerOnly) &&
+    roleCreateRequestSchema.safeParse({ ...body, grants: grants.filter((g) => !isOwnerOnly(g)) })
+      .success
+  );
+}
 
 @ApiTags('roles')
 @Controller('roles')
 export class RolesController {
+  constructor(@Inject(RolesService) private readonly roles: RolesService) {}
+
+  @Post()
+  @RequirePermission('role.manage')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'createRole',
+    summary: 'Create a custom role from scratch or clone one (system roles stay read-only).',
+  })
+  @ApiBody({ type: RoleCreateRequestDto })
+  @ApiCreatedResponse({ type: RoleDto })
+  @ApiProblemResponse(
+    400,
+    `Not a role creation body: unknown permission, unsupported scope for a permission, duplicate permission, bad name (${API_ERROR_CODES.BAD_REQUEST}).`,
+  )
+  @ApiProblemResponse(401, `Not signed in (${AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED}).`)
+  @ApiProblemResponse(
+    403,
+    `Missing role.manage (PERMISSION_DENIED), grants beyond the caller (${ROLE_ERROR_CODES.ROLE_ESCALATION}), or cloning the owner role (${ROLE_ERROR_CODES.SYSTEM_ROLE_IMMUTABLE}).`,
+  )
+  @ApiProblemResponse(
+    404,
+    `Clone source missing or of another tenant (${API_ERROR_CODES.NOT_FOUND}).`,
+  )
+  @ApiProblemResponse(409, `The name is taken (${ROLE_ERROR_CODES.ROLE_NAME_TAKEN}).`)
+  @ApiProblemResponse(
+    422,
+    `The body is otherwise valid but grants an owner-only permission (${ROLE_ERROR_CODES.INVALID_GRANT}).`,
+  )
+  async create(@Req() req: Request, @Body() body: unknown): Promise<Role> {
+    const parsed = roleCreateRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      throw onlyOwnerOnlyGrants(body)
+        ? new AppException(422, ROLE_ERROR_CODES.INVALID_GRANT)
+        : new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    }
+    return guarded(this.roles.create(actorOf(req), parsed.data, auditContextOf(req)));
+  }
+
   @Get()
   @RequirePermission('role.manage')
   @Header('Cache-Control', 'no-store')
