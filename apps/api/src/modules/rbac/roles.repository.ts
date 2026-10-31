@@ -14,7 +14,7 @@ import {
 } from '@spamkt/shared';
 import { alias } from 'drizzle-orm/pg-core';
 import { asc, eq, gt, sql } from 'drizzle-orm';
-import { roles } from '../../db/schema/index.js';
+import { rolePermissions, roles } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 
 const SUMMARY = {
@@ -84,4 +84,44 @@ export async function findRole(tx: Tx, id: string): Promise<Role | undefined> {
     .where(eq(r.id, id))
     .limit(1);
   return row === undefined ? undefined : { ...summaryOf(row), grants: knownGrants(row.grants) };
+}
+
+/** The role name unique index (case-insensitive per tenant): the one 409 ROLE_NAME_TAKEN source. */
+const NAME_INDEX = 'roles_tenant_id_name_key';
+
+/** True when `error` (or its driver cause) is the unique violation of the role name index. */
+export function isRoleNameTaken(error: unknown): boolean {
+  const e = error as { code?: string; constraint?: string; cause?: unknown } | null | undefined;
+  if (e === undefined || e === null) return false;
+  if (e.code === '23505' && e.constraint === NAME_INDEX) return true;
+  return e.cause !== undefined && e.cause !== error && isRoleNameTaken(e.cause);
+}
+
+/**
+ * Inserts a CUSTOM role (is_system false, no system key, version 1 by the column defaults) and its
+ * grants in the caller's transaction. The caller authorized `grants`; identity is passed by the
+ * server, never by the client.
+ */
+export async function insertCustomRole(
+  tx: Tx,
+  row: {
+    id: string;
+    tenantId: string;
+    name: string;
+    basedOnRoleId: string | null;
+    createdBy: string;
+    grants: Role['grants'];
+  },
+): Promise<void> {
+  const { grants, ...role } = row;
+  await tx.insert(roles).values(role);
+  if (grants.length === 0) return;
+  await tx.insert(rolePermissions).values(
+    grants.map((g) => ({
+      tenantId: row.tenantId,
+      roleId: row.id,
+      permissionKey: g.permission,
+      scope: g.scope,
+    })),
+  );
 }
