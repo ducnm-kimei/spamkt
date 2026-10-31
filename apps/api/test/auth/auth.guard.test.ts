@@ -598,6 +598,7 @@ describe('route access metadata', () => {
           'GET /roles': 'permission:role.manage',
           'POST /roles': 'permission:role.manage',
           'GET /roles/:id': 'permission:role.manage',
+          'PATCH /roles/:id': 'permission:role.manage',
           'GET /branches': 'authenticated', // S1-12c
           'GET /branches/:id': 'authenticated',
           'PATCH /branches/:id': 'permission:tenant.settings',

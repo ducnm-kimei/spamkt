@@ -3,7 +3,18 @@
 // unknown role is a 404 (RLS). POST creates or clones a custom role (strict body; 201 with the
 // detail read and validated in the creating transaction, so nothing fallible runs after the
 // commit). Malformed cursor, limit, unknown query key or id: 400.
-import { Body, Controller, Get, Header, Inject, Param, Post, Query, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+} from '@nestjs/common';
 import {
   ApiBody,
   ApiCreatedResponse,
@@ -26,6 +37,7 @@ import {
   roleListQuerySchema,
   roleListResponseSchema,
   roleSchema,
+  roleUpdateRequestSchema,
 } from '@spamkt/shared';
 import type { Request } from 'express';
 import { withTenant } from '../../platform/db/index.js';
@@ -34,23 +46,29 @@ import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { RequirePermission } from '../../platform/security/route-access.js';
 import { actorOf, auditContextOf, guarded, uuidParam } from '../auth/me-sessions.controller.js';
 import { findRole, listRoles } from './roles.repository.js';
-import { RoleCreateRequestDto, RoleDto, RoleListDto } from './roles.dto.js';
+import { RoleCreateRequestDto, RoleDto, RoleListDto, RoleUpdateRequestDto } from './roles.dto.js';
 import { RolesService } from './roles.service.js';
 
-/** True when the body is valid except for owner-only permissions in `grants`: a 422, not a 400. */
-function onlyOwnerOnlyGrants(body: unknown): boolean {
+/**
+ * The body without its owner-only grants when that alone made it invalid, else undefined: a 422
+ * candidate (the service decides AFTER the 404 / system-role checks), not a 400.
+ */
+function withoutOwnerOnly<T>(
+  body: unknown,
+  schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
+): T | undefined {
   const grants = (body as { grants?: unknown } | null)?.grants;
-  if (typeof body !== 'object' || body === null || !Array.isArray(grants)) return false;
+  if (typeof body !== 'object' || body === null || !Array.isArray(grants)) return undefined;
   const isOwnerOnly = (g: unknown) => {
     const key = (g as { permission?: unknown } | null)?.permission;
     return typeof key === 'string' && PERMISSION_CATALOGUE[key as Permission]?.ownerOnly === true;
   };
-  return (
-    grants.some(isOwnerOnly) &&
-    roleCreateRequestSchema.safeParse({ ...body, grants: grants.filter((g) => !isOwnerOnly(g)) })
-      .success
-  );
+  if (!grants.some(isOwnerOnly)) return undefined;
+  const stripped = schema.safeParse({ ...body, grants: grants.filter((g) => !isOwnerOnly(g)) });
+  return stripped.success ? stripped.data : undefined;
 }
+const onlyOwnerOnlyGrants = (body: unknown, schema: typeof roleCreateRequestSchema) =>
+  withoutOwnerOnly(body, schema) !== undefined;
 
 @ApiTags('roles')
 @Controller('roles')
@@ -87,11 +105,54 @@ export class RolesController {
   async create(@Req() req: Request, @Body() body: unknown): Promise<Role> {
     const parsed = roleCreateRequestSchema.safeParse(body);
     if (!parsed.success) {
-      throw onlyOwnerOnlyGrants(body)
+      throw onlyOwnerOnlyGrants(body, roleCreateRequestSchema)
         ? new AppException(422, ROLE_ERROR_CODES.INVALID_GRANT)
         : new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     }
     return guarded(this.roles.create(actorOf(req), parsed.data, auditContextOf(req)));
+  }
+
+  @Patch(':id')
+  @RequirePermission('role.manage')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'updateRole',
+    summary: 'Rename a custom role and/or replace its grants (optimistic `version`).',
+  })
+  @ApiBody({ type: RoleUpdateRequestDto })
+  @ApiOkResponse({ type: RoleDto })
+  @ApiProblemResponse(
+    400,
+    `Malformed id or body, or no field to change (${API_ERROR_CODES.BAD_REQUEST}).`,
+  )
+  @ApiProblemResponse(401, `Not signed in (${AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED}).`)
+  @ApiProblemResponse(
+    403,
+    `Missing role.manage (PERMISSION_DENIED), a system role (${ROLE_ERROR_CODES.SYSTEM_ROLE_IMMUTABLE}), or a change beyond the caller for any holder (${ROLE_ERROR_CODES.ROLE_ESCALATION}).`,
+  )
+  @ApiProblemResponse(
+    404,
+    `Missing, another tenant's, or a holder out of scope (${API_ERROR_CODES.NOT_FOUND}).`,
+  )
+  @ApiProblemResponse(
+    409,
+    `Stale version (${ROLE_ERROR_CODES.VERSION_CONFLICT}) or name taken (${ROLE_ERROR_CODES.ROLE_NAME_TAKEN}).`,
+  )
+  @ApiProblemResponse(422, `Owner-only permission in grants (${ROLE_ERROR_CODES.INVALID_GRANT}).`)
+  async update(@Req() req: Request, @Param('id') id: string, @Body() body: unknown): Promise<Role> {
+    const roleId = uuidParam(id);
+    const parsed = roleUpdateRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      // Owner-only grants: the service answers 404 / 403 SYSTEM_ROLE_IMMUTABLE first, then 422.
+      const stripped = withoutOwnerOnly(body, roleUpdateRequestSchema);
+      if (stripped === undefined) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+      return guarded(
+        this.roles.update(actorOf(req), roleId, stripped, auditContextOf(req), {
+          ownerOnlyGrants: true,
+        }),
+      );
+    }
+    return guarded(this.roles.update(actorOf(req), roleId, parsed.data, auditContextOf(req)));
   }
 
   @Get()

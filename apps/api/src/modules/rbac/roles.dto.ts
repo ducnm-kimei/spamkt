@@ -120,7 +120,28 @@ export class RoleCreateRequestDto {
   grants?: RoleGrantDto[];
 }
 
+@ApiSchema({
+  description:
+    'At least one of name or grants. grants REPLACE the role grants for every holder. A stale version is 409 VERSION_CONFLICT; an identical edit changes nothing (200, same version).',
+})
+export class RoleUpdateRequestDto {
+  @ApiProperty({
+    type: 'integer',
+    minimum: 1,
+    maximum: 2147483647,
+    description: 'Version last read.',
+  })
+  version!: number;
+
+  @ApiProperty({ required: false, minLength: 1, maxLength: ROLE_NAME_MAX_LENGTH })
+  name?: string;
+
+  @ApiProperty({ required: false, type: [RoleGrantDto], maxItems: PERMISSIONS.length })
+  grants?: RoleGrantDto[];
+}
+
 export const ROLE_MODELS = {
+  RoleUpdateRequestDto,
   PermissionCatalogueEntryDto,
   PermissionCatalogueDto,
   RoleGrantDto,

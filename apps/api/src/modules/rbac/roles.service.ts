@@ -16,6 +16,8 @@ import {
   ROLE_ERROR_CODES,
   type RoleCreateRequest,
   roleCreateRequestSchema,
+  type RoleUpdateRequest,
+  roleUpdateRequestSchema,
   roleSchema,
 } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
@@ -23,13 +25,57 @@ import { AppException } from '../../platform/errors/problem.filter.js';
 import { AUDIT_CHANGED, type AuditContext } from '../audit/audit-entry.js';
 import { PermissionChanges } from './permission-change.js';
 import { loadEffectivePermissions } from './permissions.repository.js';
-import { refuse } from './role-access.repository.js';
-import { findRole, insertCustomRole, isRoleNameTaken } from './roles.repository.js';
+import { authorizeRoleChange, refuse } from './role-access.repository.js';
+import {
+  bumpRole,
+  findRole,
+  insertCustomRole,
+  isRoleNameTaken,
+  replaceGrants,
+} from './roles.repository.js';
 import { scopedNotFound } from './scope-sql.js';
 
 const isCopyable = (g: Role['grants'][number]) =>
   customRoleGrantSchema.safeParse(g).success &&
   !(g.permission === 'audit.view' && g.scope === 'branch');
+
+/** Thrown inside mutate for an edit that changes nothing: rolls back (only locks were taken). */
+class NoRoleChange extends Error {
+  constructor(readonly role: Role) {
+    super('no role change');
+  }
+}
+
+const pairKey = (g: Role['grants'][number]) => `${g.permission}\u0000${g.scope}`;
+
+/** Set equality of {permission, scope} pairs, order-independent. */
+const sameGrants = (a: Role['grants'], b: Role['grants']) => {
+  const left = new Set(a.map(pairKey));
+  const right = new Set(b.map(pairKey));
+  return left.size === right.size && [...left].every((k) => right.has(k));
+};
+
+/** Grants added, removed and re-scoped (new scope in `scopeChanged`, old in `scopeBefore`). */
+function diffGrants(current: Role['grants'], next: Role['grants']) {
+  const before = new Map(current.map((g) => [g.permission, g]));
+  const after = new Map(next.map((g) => [g.permission, g]));
+  const added = next.filter((g) => !before.has(g.permission));
+  const removed = current.filter((g) => !after.has(g.permission));
+  const scopeChanged = next.filter((g) => {
+    const old = before.get(g.permission);
+    return old !== undefined && old.scope !== g.scope;
+  });
+  const scopeBefore = scopeChanged.map((g) => before.get(g.permission)!);
+  const pair = (g: Role['grants'][number]) => ({ permission: g.permission, scope: g.scope });
+  return {
+    added: added.map(pair),
+    removed: removed.map(pair),
+    scopeChanged: scopeChanged.map(pair),
+    scopeBefore: scopeBefore.map(pair),
+  };
+}
+
+const MAX_ROLE_VERSION = 2147483647;
 
 @Injectable()
 export class RolesService {
@@ -103,6 +149,124 @@ export class RolesService {
         },
       });
     } catch (error) {
+      if (isRoleNameTaken(error)) throw new AppException(409, ROLE_ERROR_CODES.ROLE_NAME_TAKEN);
+      throw error;
+    }
+  }
+
+  /**
+   * Edits a custom role (name and/or grants, replaced) at the `version` the caller read. Order
+   * under the revision lock: actor reloaded, role read (404), system role (403), authorization
+   * across EVERY holder for the old and new grants, then the version (409). An edit that changes
+   * nothing writes and audits nothing and keeps the version.
+   */
+  async update(
+    actor: { tenantId: string; userId: string },
+    roleId: string,
+    rawInput: RoleUpdateRequest,
+    context?: AuditContext,
+    options?: { ownerOnlyGrants?: boolean },
+  ): Promise<Role> {
+    const parsed = roleUpdateRequestSchema.safeParse(rawInput);
+    if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    const input = parsed.data;
+    const ctx = context === undefined ? {} : { context };
+    try {
+      return await this.changes.apply(actor.tenantId, {
+        kind: 'role',
+        targets: { roleIds: [roleId] },
+        mutate: async (tx) => {
+          const loaded = await loadEffectivePermissions(tx, actor.userId);
+          if (loaded === undefined || loaded.effective.permissions['role.manage'] === undefined) {
+            throw new AppException(403, 'PERMISSION_DENIED');
+          }
+          const current = await findRole(tx, roleId);
+          if (current === undefined) throw scopedNotFound();
+          if (current.systemKey !== null) {
+            throw new AppException(403, ROLE_ERROR_CODES.SYSTEM_ROLE_IMMUTABLE);
+          }
+          // Owner-only grants in the body: decided only after existence and the system-role check.
+          if (options?.ownerOnlyGrants === true) {
+            throw new AppException(422, ROLE_ERROR_CODES.INVALID_GRANT);
+          }
+          const name =
+            input.name !== undefined && input.name !== current.name ? input.name : undefined;
+          const grantsChanged =
+            input.grants !== undefined && !sameGrants(input.grants, current.grants);
+          const diff = grantsChanged ? diffGrants(current.grants, input.grants ?? []) : undefined;
+          // Only what is NEW or re-scoped must be grantable by the actor, only what is removed or
+          // re-scoped must have been; a rename (or unchanged grants) needs neither.
+          await authorizeRoleChange(
+            tx,
+            actor.userId,
+            loaded.effective,
+            roleId,
+            grantsChanged ? (input.grants ?? []) : [],
+            {
+              checked:
+                diff === undefined
+                  ? []
+                  : (input.grants ?? []).filter((g) =>
+                      [...diff.added, ...diff.scopeChanged].some(
+                        (d) => d.permission === g.permission,
+                      ),
+                    ),
+              old:
+                diff === undefined
+                  ? []
+                  : current.grants.filter((g) =>
+                      [...diff.removed, ...diff.scopeBefore].some(
+                        (d) => d.permission === g.permission,
+                      ),
+                    ),
+            },
+          );
+          if (current.version !== input.version) {
+            throw new AppException(409, ROLE_ERROR_CODES.VERSION_CONFLICT);
+          }
+          if (name === undefined && !grantsChanged) throw new NoRoleChange(current);
+          // The version column is a 32-bit integer: a role at the ceiling cannot be bumped.
+          if (current.version >= MAX_ROLE_VERSION) {
+            throw new AppException(409, ROLE_ERROR_CODES.VERSION_CONFLICT);
+          }
+          if (!(await bumpRole(tx, roleId, current.version, name))) {
+            throw new AppException(409, ROLE_ERROR_CODES.VERSION_CONFLICT);
+          }
+          if (grantsChanged) await replaceGrants(tx, actor.tenantId, roleId, input.grants ?? []);
+          const read = await findRole(tx, roleId);
+          if (read === undefined) throw new Error('updated role is not readable');
+          const updated = roleSchema.parse(read); // inside the transaction: a failure rolls back
+          return {
+            result: updated,
+            audit: [
+              {
+                action: 'role.updated' as const,
+                actor: { kind: 'user' as const, id: actor.userId },
+                objectId: roleId,
+                ...(diff === undefined || diff.scopeBefore.length === 0
+                  ? {}
+                  : { before: { grantsScopeChanged: diff.scopeBefore } }),
+                after: {
+                  nameChanged: name !== undefined,
+                  grantsChanged,
+                  ...(name === undefined ? {} : { name: AUDIT_CHANGED as 'changed' }),
+                  ...(diff === undefined
+                    ? {}
+                    : {
+                        permissions: updated.grants,
+                        grantsAdded: diff.added,
+                        grantsRemoved: diff.removed,
+                        grantsScopeChanged: diff.scopeChanged,
+                      }),
+                },
+                ...ctx,
+              },
+            ],
+          };
+        },
+      });
+    } catch (error) {
+      if (error instanceof NoRoleChange) return error.role;
       if (isRoleNameTaken(error)) throw new AppException(409, ROLE_ERROR_CODES.ROLE_NAME_TAKEN);
       throw error;
     }
