@@ -99,13 +99,24 @@ class RoleListDto implements RoleListResponse {
     'Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. Owner-only permissions are refused (422).',
 })
 export class RoleCreateRequestDto {
-  @ApiProperty({ minLength: 1, maxLength: ROLE_NAME_MAX_LENGTH })
+  @ApiProperty({
+    minLength: 1,
+    maxLength: ROLE_NAME_MAX_LENGTH,
+    description:
+      'Trimmed, printable text only (no control, zero-width or bidi characters), at most the max length; unique per tenant, case-insensitive.',
+  })
   name!: string;
 
   @ApiProperty({ required: false, format: 'uuid', description: 'Role to clone.' })
   basedOnRoleId?: string;
 
-  @ApiProperty({ required: false, type: [RoleGrantDto], maxItems: PERMISSIONS.length })
+  @ApiProperty({
+    required: false,
+    type: [RoleGrantDto],
+    maxItems: PERMISSIONS.length,
+    description:
+      'At most one grant per permission (duplicates: 400); each scope must be one the permission supports (else 400).',
+  })
   grants?: RoleGrantDto[];
 }
 

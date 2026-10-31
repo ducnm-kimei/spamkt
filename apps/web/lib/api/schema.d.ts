@@ -973,7 +973,9 @@ export interface components {
        * @description Role to clone.
        */
       basedOnRoleId?: string;
+      /** @description At most one grant per permission (duplicates: 400); each scope must be one the permission supports (else 400). */
       grants?: components['schemas']['RoleGrantDto'][];
+      /** @description Trimmed, printable text only (no control, zero-width or bidi characters), at most the max length; unique per tenant, case-insensitive. */
       name: string;
     };
     RoleDto: {
@@ -3104,7 +3106,7 @@ export interface operations {
           'application/json': components['schemas']['RoleDto'];
         };
       };
-      /** @description Not a role creation body (BAD_REQUEST). */
+      /** @description Not a role creation body: unknown permission, unsupported scope for a permission, duplicate permission, bad name (BAD_REQUEST). */
       400: {
         headers: {
           [name: string]: unknown;
@@ -3160,7 +3162,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid grants: owner-only permission or unsupported scope (INVALID_GRANT). */
+      /** @description The body is otherwise valid but grants an owner-only permission (INVALID_GRANT). */
       422: {
         headers: {
           [name: string]: unknown;

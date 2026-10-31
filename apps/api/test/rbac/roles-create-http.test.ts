@@ -255,6 +255,7 @@ describe('POST /api/roles', () => {
       { name: '   ', grants: g },
       { name: 'X', grants: [{ permission: 'nope.view', scope: 'all' }] },
       { name: 'X', grants: [{ permission: 'chat.view', scope: 'everything' }] },
+      { name: 'X', grants: [{ permission: 'chat.assign', scope: 'own' }] }, // scope the permission lacks
       { name: 'X', grants: [g[0], g[0]] },
       { name: 'X', basedOnRoleId: 'not-a-uuid' },
       'text',

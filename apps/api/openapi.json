@@ -706,6 +706,7 @@
             "type": "string"
           },
           "grants": {
+            "description": "At most one grant per permission (duplicates: 400); each scope must be one the permission supports (else 400).",
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
@@ -713,6 +714,7 @@
             "type": "array"
           },
           "name": {
+            "description": "Trimmed, printable text only (no control, zero-width or bidi characters), at most the max length; unique per tenant, case-insensitive.",
             "maxLength": 120,
             "minLength": 1,
             "type": "string"
@@ -3946,7 +3948,7 @@
                 }
               }
             },
-            "description": "Not a role creation body (BAD_REQUEST)."
+            "description": "Not a role creation body: unknown permission, unsupported scope for a permission, duplicate permission, bad name (BAD_REQUEST)."
           },
           "401": {
             "content": {
@@ -4014,7 +4016,7 @@
                 }
               }
             },
-            "description": "Invalid grants: owner-only permission or unsupported scope (INVALID_GRANT)."
+            "description": "The body is otherwise valid but grants an owner-only permission (INVALID_GRANT)."
           },
           "503": {
             "content": {

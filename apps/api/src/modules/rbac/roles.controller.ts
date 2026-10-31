@@ -1,19 +1,9 @@
 // GET /api/roles, GET /api/roles/:id (S1-14b) and POST /api/roles (S1-14e; US-TEN-15). Role definitions are tenant-wide and
 // readable with role.manage; they never carry assignees or member counts. Another tenant's or an
-// unknown role is a 404 (RLS). POST creates or clones a custom role (strict body, 201 with the
-// detail read in the creating transaction, so nothing fallible runs after the commit). Malformed cursor, limit, unknown query key or id: 400.
-import {
-  Body,
-  Controller,
-  Get,
-  Header,
-  HttpCode,
-  Inject,
-  Param,
-  Post,
-  Query,
-  Req,
-} from '@nestjs/common';
+// unknown role is a 404 (RLS). POST creates or clones a custom role (strict body; 201 with the
+// detail read and validated in the creating transaction, so nothing fallible runs after the
+// commit). Malformed cursor, limit, unknown query key or id: 400.
+import { Body, Controller, Get, Header, Inject, Param, Post, Query, Req } from '@nestjs/common';
 import {
   ApiBody,
   ApiCreatedResponse,
@@ -69,7 +59,6 @@ export class RolesController {
 
   @Post()
   @RequirePermission('role.manage')
-  @HttpCode(201)
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
     operationId: 'createRole',
@@ -77,7 +66,10 @@ export class RolesController {
   })
   @ApiBody({ type: RoleCreateRequestDto })
   @ApiCreatedResponse({ type: RoleDto })
-  @ApiProblemResponse(400, `Not a role creation body (${API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(
+    400,
+    `Not a role creation body: unknown permission, unsupported scope for a permission, duplicate permission, bad name (${API_ERROR_CODES.BAD_REQUEST}).`,
+  )
   @ApiProblemResponse(401, `Not signed in (${AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED}).`)
   @ApiProblemResponse(
     403,
@@ -90,17 +82,16 @@ export class RolesController {
   @ApiProblemResponse(409, `The name is taken (${ROLE_ERROR_CODES.ROLE_NAME_TAKEN}).`)
   @ApiProblemResponse(
     422,
-    'Invalid grants: owner-only permission or unsupported scope (INVALID_GRANT).',
+    `The body is otherwise valid but grants an owner-only permission (${ROLE_ERROR_CODES.INVALID_GRANT}).`,
   )
   async create(@Req() req: Request, @Body() body: unknown): Promise<Role> {
     const parsed = roleCreateRequestSchema.safeParse(body);
     if (!parsed.success) {
       throw onlyOwnerOnlyGrants(body)
-        ? new AppException(422, 'INVALID_GRANT')
+        ? new AppException(422, ROLE_ERROR_CODES.INVALID_GRANT)
         : new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     }
-    const role = await guarded(this.roles.create(actorOf(req), parsed.data, auditContextOf(req)));
-    return roleSchema.parse(role);
+    return guarded(this.roles.create(actorOf(req), parsed.data, auditContextOf(req)));
   }
 
   @Get()
