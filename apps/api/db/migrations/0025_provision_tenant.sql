@@ -30,6 +30,19 @@
 --   - the role table in `templates` below is a COPY of SYSTEM_ROLE_TEMPLATES (@spamkt/shared);
 --     test/db/platform-provisioning.test.ts fails when they drift. `reserved` is a copy of the list
 --     in the PR description (the shared package gets its own copy in S1-16e, with a parity test).
+--   - boundaries the database does NOT enforce:
+--     (a) p_domain only has to start with '<slug>.'; the host / root-domain policy (TENANT_ROOT_DOMAIN,
+--         the platform host) is enforced by the application adapter (S1-16f) and tested there;
+--     (b) the quotas may deliberately exceed the plan defaults (Super Admin override, S1-16n); they are
+--         only range-checked here;
+--     (c) used_branches / used_users start at 1 / 1: an invited owner counts as a used seat (owner
+--         decision #260) and the first branch exists;
+--     (d) the role templates in the body are a SNAPSHOT guarded by the parity test: changing a template
+--         needs a new migration that replaces this function.
+--   - the plan row is read FOR SHARE, so a concurrent retirement of the plan waits for this transaction.
+--   - reserved slugs: infrastructure-style names (admin, api, www, mail, m, mobile, beta, sandbox,
+--     autoconfig, autodiscover, ...). 'demo' stays allowed (dev seed slug). The shared package gets its
+--     own copy of the list plus a parity test in S1-16e.
 --   - does NOT check that the wrapped keys open under the master key (only the app holds it), nor
 --     that the quotas match the plan (the app copies them by default; a Super Admin may override).
 -- Rollback (as spa_migrator): DROP FUNCTION public.provision_tenant(uuid, text, text, text, uuid,
@@ -46,7 +59,7 @@ CREATE FUNCTION public.provision_tenant(
 	p_admin_id uuid, p_ip inet, p_request_id uuid
 ) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-	reserved constant text[] := ARRAY['admin', 'api', 'app', 'www', 'static', 'assets', 'cdn', 'mail', 'smtp', 'imap', 'pop', 'ftp', 'ns', 'ns1', 'ns2', 'status', 'support', 'help', 'docs', 'blog', 'dashboard', 'platform', 'superadmin', 'root', 'system', 'internal', 'auth', 'login', 'logout', 'signup', 'register', 'account', 'billing', 'public', 'private', 'test', 'staging', 'dev', 'localhost', 'webhook', 'webhooks', 'push', 'media', 'files', 'storage', 's3', 'minio', 'redis', 'postgres', 'grafana', 'metrics', 'health', 'healthz', 'spamkt', 'zalo', 'noreply', 'postmaster', 'abuse', 'security', 'webmaster', 'gateway', 'git', 'ssh', 'vpn', 'sso', 'oauth'];
+	reserved constant text[] := ARRAY['admin', 'api', 'app', 'www', 'static', 'assets', 'cdn', 'mail', 'smtp', 'imap', 'pop', 'ftp', 'ns', 'ns1', 'ns2', 'status', 'support', 'help', 'docs', 'blog', 'dashboard', 'platform', 'superadmin', 'root', 'system', 'internal', 'auth', 'login', 'logout', 'signup', 'register', 'account', 'billing', 'public', 'private', 'test', 'staging', 'dev', 'localhost', 'webhook', 'webhooks', 'push', 'media', 'files', 'storage', 's3', 'minio', 'redis', 'postgres', 'grafana', 'metrics', 'health', 'healthz', 'spamkt', 'zalo', 'noreply', 'postmaster', 'abuse', 'security', 'webmaster', 'gateway', 'git', 'ssh', 'vpn', 'sso', 'oauth', 'm', 'mobile', 'beta', 'sandbox', 'autoconfig', 'autodiscover'];
 	templates constant jsonb := '{
 		"owner": {"name":"Chủ sở hữu","grants":{"chat.view":"all","chat.send":"all","chat.assign":"all","user.manage":"all","role.manage":"all","channel.connect":"all","customer.view":"all","customer.edit":"all","customer.clinical.view":"all","customer.clinical.note":"all","customer.phone.full":"all","customer.export":"all","conversation.delete":"all","appointment.approve":"all","appointment.create":"all","appointment.view":"all","shift.manage":"all","shift.view":"all","campaign.create":"all","campaign.approve":"all","report.view":"all","inventory.view":"all","inventory.consume":"all","tenant.settings":"all","subscription.manage":"all","audit.view":"all"}},
 		"manager": {"name":"Quản lý","grants":{"chat.view":"branch","chat.send":"branch","chat.assign":"branch","user.manage":"branch","role.manage":"branch","customer.view":"branch","customer.edit":"branch","customer.clinical.view":"branch","customer.clinical.note":"branch","customer.phone.full":"branch","appointment.approve":"branch","appointment.create":"branch","appointment.view":"branch","shift.manage":"branch","shift.view":"branch","campaign.create":"branch","campaign.approve":"branch","report.view":"branch","inventory.view":"branch","inventory.consume":"branch"}},
@@ -93,7 +106,10 @@ BEGIN
 	IF p_slug = ANY (reserved) THEN
 		RAISE EXCEPTION 'PROVISION_SLUG_RESERVED' USING ERRCODE = '22023';
 	END IF;
-	IF NOT EXISTS (SELECT 1 FROM public.plans AS p WHERE p.id = p_plan_id AND p.active) THEN
+	-- FOR SHARE: a concurrent retirement of the plan (active -> false) waits for this transaction, so
+	-- a subscription never lands on a plan retired in between. plans is not an RBAC row (no lock-order rule).
+	PERFORM 1 FROM public.plans AS p WHERE p.id = p_plan_id AND p.active FOR SHARE;
+	IF NOT FOUND THEN
 		RAISE EXCEPTION 'PROVISION_PLAN_UNKNOWN' USING ERRCODE = 'P0002';
 	END IF;
 	ids := ARRAY(SELECT encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid())

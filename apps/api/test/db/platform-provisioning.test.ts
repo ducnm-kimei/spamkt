@@ -17,6 +17,10 @@ import {
   withPlatformTenant,
   withTenant,
 } from '../../src/platform/db/index.js';
+import {
+  loadAppDatabaseConfig,
+  loadPlatformDatabaseConfig,
+} from '../../src/platform/config/database.js';
 import { onFreshConnection, onRelayConnection, sqlState } from '../support/db.js';
 import { createTestTenant, freshSlug } from '../support/tenant-fixture.js';
 
@@ -604,7 +608,19 @@ describe('provision_tenant: never modifies an existing tenant', () => {
 });
 
 describe('provision_tenant: refuses bad arguments and writes nothing', () => {
-  const reserved = ['admin', 'api', 'www', 'platform', 'login', 'localhost'];
+  const reserved = [
+    'admin',
+    'api',
+    'www',
+    'platform',
+    'login',
+    'localhost',
+    'mobile',
+    'beta',
+    'sandbox',
+    'autoconfig',
+    'autodiscover',
+  ];
   it.each(reserved)('refuses the reserved slug %s (22023)', async (slug) => {
     const a = fresh({ slug });
     expect(await failure(provision(a))).toMatchObject({
@@ -687,6 +703,39 @@ describe('provision_tenant: refuses bad arguments and writes nothing', () => {
       });
       expect(await counts(a.tenant, a.domain)).toEqual(NOTHING);
     }
+  });
+});
+
+describe('provision_tenant: plan row lock', () => {
+  it('holds the plan FOR SHARE: a concurrent retirement waits for the provisioning transaction', async () => {
+    const lockedPlan = uuidv7();
+    await withPlatform((tx) =>
+      tx.insert(plans).values({
+        id: lockedPlan,
+        code: `lk_${lockedPlan.replace(/-/g, '').slice(-10)}`,
+        name: 'Khóa',
+        maxBranches: 3,
+        maxUsers: 10,
+      }),
+    );
+    const a = fresh({ plan: lockedPlan });
+    let retired = false;
+    let retirement: Promise<unknown> = Promise.resolve();
+    await withPlatformTenant(a.tenant, async (tx) => {
+      await call(tx, a);
+      // A separate spa_platform connection: withPlatform cannot nest inside this transaction.
+      retirement = onRelayConnection(async (q) => {
+        await q(`SET lock_timeout = '20s'`);
+        await q('UPDATE plans SET active = false WHERE id = $1', [lockedPlan]);
+        retired = true;
+      }, loadPlatformDatabaseConfig(loadAppDatabaseConfig()));
+      await new Promise((r) => setTimeout(r, 1000));
+      expect(retired).toBe(false);
+    });
+    await retirement;
+    expect(retired).toBe(true);
+    const f = fresh({ plan: lockedPlan });
+    expect(await failure(provision(f))).toMatchObject({ code: 'P0002' });
   });
 });
 
