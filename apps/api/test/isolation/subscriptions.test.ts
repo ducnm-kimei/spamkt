@@ -131,7 +131,7 @@ describe('subscriptions as spa_app: the usage counters only', () => {
   });
 });
 
-describe('subscriptions as spa_platform: plan, quotas and dates, no SELECT or DELETE', () => {
+describe('subscriptions as spa_platform: plan, quotas and dates, no DELETE', () => {
   it('changes plan quotas and dates of the selected tenant, also below current use', async () => {
     const a = await subscribedTenant();
     await asApp(a, sql`UPDATE subscriptions SET used_branches = 2`);
@@ -144,9 +144,6 @@ describe('subscriptions as spa_platform: plan, quotas and dates, no SELECT or DE
   });
 
   it.each([
-    ['SELECT', sql`SELECT 1 FROM subscriptions`],
-    ['a WHERE on a column', sql`UPDATE subscriptions SET branch_quota = 5 WHERE branch_quota > 0`],
-    ['RETURNING', sql`UPDATE subscriptions SET branch_quota = 5 RETURNING id`],
     ['used_branches', sql`UPDATE subscriptions SET used_branches = 0`],
     ['used_users', sql`UPDATE subscriptions SET used_users = 0`],
     ['DELETE', sql`DELETE FROM subscriptions`],
@@ -155,6 +152,42 @@ describe('subscriptions as spa_platform: plan, quotas and dates, no SELECT or DE
     const before = await rowsOf(a);
     expect(await sqlState(asPlatform(a, statement))).toBe(DENIED);
     expect(await rowsOf(a)).toEqual(before);
+  });
+
+  // Since S1-16b (migration 0023) spa_platform reads every column of every tenant's subscription
+  // (platform_directory); its writes still reach the selected tenant only (tenant predicate).
+  it('reads every tenant subscription without a tenant, and writes only the selected tenant', async () => {
+    const [a, b] = [await subscribedTenant('Spa A'), await subscribedTenant('Spa B')];
+    const seen = await withPlatform(
+      async (tx) =>
+        (
+          await tx.execute(
+            sql`SELECT tenant_id, used_users, branch_quota FROM subscriptions
+                 WHERE tenant_id IN (${a}, ${b}) ORDER BY tenant_id`,
+          )
+        ).rows,
+    );
+    expect(seen).toEqual(
+      [a, b].sort().map((tenant_id) => ({ tenant_id, used_users: 0, branch_quota: 2 })),
+    );
+    const beforeB = await rowsOf(b);
+    const written = await asPlatform(
+      a,
+      sql`UPDATE subscriptions SET branch_quota = 7, updated_at = now()
+           WHERE branch_quota > 0 RETURNING tenant_id`,
+    );
+    expect(written.rows).toEqual([{ tenant_id: a }]);
+    expect(await rowsOf(b)).toEqual(beforeB);
+    const crossed = await asPlatform(
+      a,
+      sql`UPDATE subscriptions SET branch_quota = 9 WHERE tenant_id = ${b} RETURNING id`,
+    );
+    expect(crossed.rows).toEqual([]);
+    expect(
+      await sqlState(asPlatform(a, sql`DELETE FROM subscriptions WHERE tenant_id = ${b}`)),
+    ).toBe(DENIED);
+    // Counters stay spa_app's: no write to them and no INSERT for another tenant.
+    expect(await rowsOf(b)).toEqual(beforeB);
   });
 
   it('rejects zero quotas and an end before the start (23514); a second row is a no-op conflict', async () => {

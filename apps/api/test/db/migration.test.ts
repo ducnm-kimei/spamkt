@@ -300,8 +300,8 @@ describe('migrations 0000-0003: tenant tables', () => {
 
   // Grants to spa_relay (outbox_events only, migration 0006) are asserted in outbox-relay.test.ts;
   // spa_app's column grants in the next test. spa_platform: INSERT on tenants (0008) and UPDATE of
-  // tenants.name, status, updated_at (0011, S1-04b), SELECT of tenants.id (0019, S1-06c); no other
-  // column grant.
+  // tenants.name, status, updated_at (0011, S1-04b), SELECT of tenants list columns (0019 id; 0023 slug, name, status, created_at, updated_at); no
+  // other column grant.
   it.each(TABLES)(
     '%s: explicit grants only (owner, spa_app, spa_platform), no PUBLIC',
     async (table) => {
@@ -337,12 +337,13 @@ describe('migrations 0000-0003: tenant tables', () => {
       expect(columnGrants).toEqual(
         table === 'tenants'
           ? [
-              // The tenant directory (S1-06c, 0019): id only.
-              { grantee: 'spa_platform', col: 'id', privileges: 'SELECT' },
-              ...['name', 'status', 'updated_at'].map((col) => ({
+              // The tenant directory (S1-06c, 0019; widened by S1-16b, 0023): list/detail columns.
+              ...['created_at', 'id', 'name', 'slug', 'status', 'updated_at'].map((col) => ({
                 grantee: 'spa_platform',
                 col,
-                privileges: 'UPDATE',
+                privileges: ['name', 'status', 'updated_at'].includes(col)
+                  ? 'SELECT,UPDATE'
+                  : 'SELECT',
               })),
             ]
           : [],
@@ -849,7 +850,7 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     });
   });
 
-  it('holds exactly INSERT (+ column UPDATE, SELECT of id) on tenants and SELECT, INSERT, DELETE on tenant_domains', async () => {
+  it('holds exactly INSERT (+ column UPDATE, directory SELECT) on tenants and SELECT, INSERT, DELETE on tenant_domains', async () => {
     const tables = [...TABLES, 'tenant_domains'];
     const rows = await platform((q) =>
       q(
@@ -874,7 +875,7 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
       q(
         `SELECT bool_and(to_regclass('public.' || t) IS NOT NULL) AS all_exist,
                 (SELECT string_agg(c.relname || '.' || t.attname || ':' || a.privilege_type, ','
-                                   ORDER BY c.relname, t.attname)
+                                   ORDER BY c.relname COLLATE "C", t.attname COLLATE "C", a.privilege_type)
                    FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid, aclexplode(t.attacl) a
                   WHERE a.grantee = 'spa_platform'::regrole
                     AND c.relname NOT LIKE 'platform\\_%') AS column_grants
@@ -885,11 +886,34 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     expect(check).toEqual({
       all_exist: true,
       column_grants: [
-        ...['branch_quota', 'ends_at', 'plan_id', 'starts_at', 'updated_at', 'user_quota'].map(
-          (c) => `subscriptions.${c}:UPDATE`,
-        ),
-        'tenants.id:SELECT',
-        ...['name', 'status', 'updated_at'].map((c) => `tenants.${c}:UPDATE`),
+        // subscriptions (0013 UPDATE; 0023 SELECT of every column) and tenants (0011 UPDATE;
+        // 0019/0023 SELECT of the directory columns), sorted as the query orders them.
+        ...[
+          ...[
+            'branch_quota',
+            'created_at',
+            'ends_at',
+            'id',
+            'plan_id',
+            'starts_at',
+            'tenant_id',
+            'updated_at',
+            'used_branches',
+            'used_users',
+            'user_quota',
+          ].map((c) => [c, 'SELECT']),
+          ...['branch_quota', 'ends_at', 'plan_id', 'starts_at', 'updated_at', 'user_quota'].map(
+            (c) => [c, 'UPDATE'],
+          ),
+        ]
+          .sort((x, y) => (x.join() < y.join() ? -1 : 1))
+          .map(([c, p]) => `subscriptions.${c}:${p}`),
+        ...[
+          ...['created_at', 'id', 'name', 'slug', 'status', 'updated_at'].map((c) => [c, 'SELECT']),
+          ...['name', 'status', 'updated_at'].map((c) => [c, 'UPDATE']),
+        ]
+          .sort((x, y) => (x.join() < y.join() ? -1 : 1))
+          .map(([c, p]) => `tenants.${c}:${p}`),
       ].join(','),
     });
     const [fn] = await platform((q) =>
@@ -900,9 +924,11 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
 
   it('is denied (ACL, 42501) any read or other write of tenant tables, even inside a tenant', async () => {
     const tenant = uuidv7();
-    // tenants: only its id column is readable (0019, S1-06c), so read any other column.
+    // tenants: only the directory columns are readable (0019, 0023), so read another column.
     const read = (table: string) =>
-      table === 'tenants' ? 'SELECT name FROM tenants LIMIT 1' : `SELECT 1 FROM ${table} LIMIT 1`;
+      table === 'tenants'
+        ? 'SELECT settings FROM tenants LIMIT 1'
+        : `SELECT 1 FROM ${table} LIMIT 1`;
     for (const table of TABLES) {
       // Tenant-free (withPlatform) it fails too, but the planner may evaluate a PUBLIC tenant
       // policy's current_setting before the ACL check (42704, see 0006): either way, no rows.
@@ -919,8 +945,8 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
       `UPDATE tenants SET settings = '{}'`,
       `DELETE FROM tenants`,
       `INSERT INTO branches (id, tenant_id, name) VALUES ('${uuidv7()}', '${tenant}', 'x')`,
-      // No SELECT beyond id: RETURNING another column is denied too.
-      `INSERT INTO tenants (id, tenant_id, name) VALUES ('${tenant}', '${tenant}', 'x') RETURNING name`,
+      // No SELECT beyond the directory columns: RETURNING another column is denied too.
+      `INSERT INTO tenants (id, tenant_id, name) VALUES ('${tenant}', '${tenant}', 'x') RETURNING settings`,
       `UPDATE tenant_domains SET hostname = 'x.example'`,
       `TRUNCATE tenant_domains`,
     ]) {

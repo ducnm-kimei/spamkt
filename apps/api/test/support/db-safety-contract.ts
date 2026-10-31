@@ -226,19 +226,37 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // user_credentials, roles, role_permissions or user_branch_roles (S1-05a-c, erd.md §2: written at tenant creation
   // only through provision_tenant, S1-16), nor on user_sessions, refresh_tokens (S1-06a), user_credential_tokens or otp_challenges (S1-06b).
   [PLATFORM_ROLE]: {
-    // Plus the tenant directory (S1-06c, migration 0019): SELECT of the id column only, every
-    // tenant (platform_directory, POLICY_EXCEPTIONS), for the Super Admin tenant list.
+    // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT
+    // of the list/detail columns only (never tenant_id or settings), every tenant
+    // (platform_directory, POLICY_EXCEPTIONS), for the Super Admin tenant list.
     'public.tenants': {
       table: ['INSERT'],
-      columns: { SELECT: ['id'], UPDATE: ['name', 'status', 'updated_at'] },
+      columns: {
+        SELECT: ['created_at', 'id', 'name', 'slug', 'status', 'updated_at'],
+        UPDATE: ['name', 'status', 'updated_at'],
+      },
     },
     'public.tenant_domains': { table: ['SELECT', 'INSERT', 'DELETE'] },
     // The global plan catalog (S1-04c, migration 0012): Super Admin manages it.
     'public.plans': { table: CRUD },
-    // Under the tenant policy, no SELECT, no DELETE, no counters (S1-04d, migration 0013).
+    // INSERT/UPDATE under the tenant policy, no DELETE, no counter writes (S1-04d, migration
+    // 0013). SELECT of every column across tenants (S1-16b, migration 0023, platform_directory).
     'public.subscriptions': {
       table: ['INSERT'],
       columns: {
+        SELECT: [
+          'branch_quota',
+          'created_at',
+          'ends_at',
+          'id',
+          'plan_id',
+          'starts_at',
+          'tenant_id',
+          'updated_at',
+          'used_branches',
+          'used_users',
+          'user_quota',
+        ],
         UPDATE: ['branch_quota', 'ends_at', 'plan_id', 'starts_at', 'updated_at', 'user_quota'],
       },
     },
@@ -370,11 +388,13 @@ export const POLICY_EXCEPTIONS: Names = {
   'public.outbox_events.relay_read': 'Outbox relay: reads recent or pending events of all tenants',
   'public.outbox_events.relay_mark_published':
     'Outbox relay: sets published_at once, bounded by created_at and now()',
-  // S1-06c (migration 0019, CLAUDE.md invariant 1 exception 3, Q-14 (a)): spa_platform lists tenant
-  // ids for the Super Admin tenant list (S1-16); its column grant is SELECT (id) only, so no other
-  // column of any tenant is readable; asserted in test/db/platform.test.ts.
+  // S1-06c (migration 0019, CLAUDE.md invariant 1 exception 3, Q-14 (a)): spa_platform lists tenants
+  // for the Super Admin tenant list (S1-16); its column grant limits what is readable (S1-16b,
+  // migration 0023); asserted in test/db/platform.test.ts.
   'public.tenants.platform_directory':
-    'Tenant directory: spa_platform reads the id of every tenant (column grant id only)',
+    'Tenant directory: spa_platform reads list/detail columns of every tenant (column grant, no settings)',
+  'public.subscriptions.platform_directory':
+    'Subscription directory: spa_platform reads every tenant subscription (plan, quotas, counters) for the Super Admin',
 };
 
 export interface Lists {

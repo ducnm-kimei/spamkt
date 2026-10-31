@@ -71,13 +71,16 @@ describe('RLS safety net: live catalog', () => {
         .sort(),
     ).toEqual(['DELETE', 'INSERT', 'SELECT'].map((p) => `${PLATFORM_ROLE}-${p}-*-false`));
     // spa_platform on tenants: INSERT, and UPDATE of name, status, updated_at (S1-04b, 0011),
-    // under its own tenant-predicate policies, plus SELECT of id for the maintenance directory
-    // (S1-06c, 0019, the reviewed platform_directory exception). The tenant policy itself applies
-    // to spa_app and spa_migrator only since 0019.
+    // under its own tenant-predicate policies, plus SELECT of the directory columns (S1-06c, 0019
+    // id; S1-16b, 0023 slug, name, status, created_at, updated_at; the reviewed platform_directory
+    // exception; never tenant_id or settings). The tenant policy itself applies to spa_app and
+    // spa_migrator only since 0019.
     const tenants = byId.get('public.tenants');
     expect(tenants?.grants.filter((g) => g.role === PLATFORM_ROLE)).toEqual([
       ...grants(PLATFORM_ROLE, ['INSERT']),
-      ...grants(PLATFORM_ROLE, ['SELECT'], 'id'),
+      ...['created_at', 'id', 'name', 'slug', 'status', 'updated_at'].flatMap((c) =>
+        grants(PLATFORM_ROLE, ['SELECT'], c),
+      ),
       ...['name', 'status', 'updated_at'].flatMap((c) => grants(PLATFORM_ROLE, ['UPDATE'], c)),
     ]);
     expect(tenants?.policies.find((p) => p.name === 'tenant_isolation')?.appliesTo).not.toContain(
@@ -98,6 +101,45 @@ describe('RLS safety net: live catalog', () => {
       using: 'true',
       check: null,
     });
+    // subscriptions (S1-16b, 0023): the same three policies for spa_platform, the tenant policy for
+    // spa_app and spa_migrator only; SELECT of every column, no DELETE, no policy for other commands.
+    const subscriptions = byId.get('public.subscriptions');
+    expect(subscriptions?.rls).toBe(true);
+    expect(
+      subscriptions?.policies.find((p) => p.name === 'tenant_isolation')?.appliesTo,
+    ).not.toContain(PLATFORM_ROLE);
+    expect(
+      subscriptions?.policies
+        .filter((p) => p.appliesTo.includes(PLATFORM_ROLE))
+        .map((p) => `${p.name}:${p.cmd}`)
+        .sort(),
+    ).toEqual(['platform_directory:r', 'platform_insert:a', 'platform_update:w']);
+    expect(subscriptions?.policies.find((p) => p.name === 'platform_directory')).toEqual({
+      name: 'platform_directory',
+      cmd: 'r',
+      permissive: true,
+      appliesTo: [PLATFORM_ROLE],
+      using: 'true',
+      check: null,
+    });
+    expect(
+      subscriptions?.grants.filter((g) => g.role === PLATFORM_ROLE && g.privilege !== 'UPDATE'),
+    ).toEqual([
+      ...grants(PLATFORM_ROLE, ['INSERT']),
+      ...[
+        'branch_quota',
+        'created_at',
+        'ends_at',
+        'id',
+        'plan_id',
+        'starts_at',
+        'tenant_id',
+        'updated_at',
+        'used_branches',
+        'used_users',
+        'user_quota',
+      ].flatMap((c) => grants(PLATFORM_ROLE, ['SELECT'], c)),
+    ]);
     // Relay privileges are read for spa_relay explicitly, not for the connected role.
     expect(byId.get('public.outbox_events')?.grants).toContainEqual({
       role: RELAY_ROLE,

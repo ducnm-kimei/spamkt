@@ -117,8 +117,9 @@ export const TENANT_STATUSES = ['active', 'suspended'] as const;
 // INSERTs and UPDATEs name, status, updated_at only. Nobody at runtime changes id, tenant_id, slug
 // or created_at. settings is a JSON object, validated by zod at the API boundary (S1-12).
 // Tenant directory (S1-06c, migration 0019; CLAUDE.md invariant 1 exception 3, Q-14 (a)):
-// spa_platform also SELECTs the id column of every tenant (platform_directory, USING true), for the
-// Super Admin tenant list (S1-16, api only); no other column. USING true holds inside
+// spa_platform also SELECTs id, slug, name, status, created_at and updated_at of every tenant
+// (platform_directory, USING true; S1-16b, migration 0023 widened the column grant from id only),
+// for the Super Admin tenant list (S1-16, api only); never settings or tenant_id. USING true holds inside
 // withPlatformTenant(A) too: there it still reads every tenant id (ids only, the exception's
 // "cross-tenant SELECT on tenants only"), while its writes reach tenant A only. Restricting the
 // directory to the tenant-free case would also hide tenant A from A's own UPDATE ... WHERE (an
@@ -312,7 +313,10 @@ export const plans = pgTable(
 // Writes by column (migration 0013): spa_app SELECTs and UPDATEs used_branches and used_users only,
 // NOT updated_at: a Drizzle update() always sets updated_at ($onUpdate) and is refused (42501), so
 // counter updates are explicit SQL. spa_platform INSERTs and UPDATEs plan_id, the quotas, starts_at,
-// ends_at and updated_at under the tenant policy (withPlatformTenant), without SELECT; no DELETE.
+// ends_at and updated_at under the tenant policy (withPlatformTenant); no DELETE. Cross-tenant read
+// (S1-16b, migration 0023, Q-14 (a)): spa_platform SELECTs every tenant's subscription (platform_directory,
+// USING true, same reasoning as tenants above; column grant, no secret) for the Super Admin tenant
+// list/detail. Its INSERT/UPDATE keep the tenant predicate through platform_insert/platform_update.
 export const subscriptions = pgTable(
   'subscriptions',
   {
@@ -346,7 +350,8 @@ export const subscriptions = pgTable(
       columns: [t.planId],
       foreignColumns: [plans.id],
     }).onDelete('restrict'),
-    tenantIsolation(),
+    tenantIsolation(['spa_app', 'spa_migrator']),
+    ...platformTenantPolicies(),
   ],
 ).enableRLS();
 
