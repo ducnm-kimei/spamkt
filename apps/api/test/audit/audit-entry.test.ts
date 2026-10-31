@@ -285,6 +285,36 @@ describe('sanitizeAuditEntry', () => {
     expect(entry.after).toEqual({ permissions });
   });
 
+  it('role.updated keeps closed change flags and grant lists, and rejects a name value', () => {
+    const grant = { permission: 'chat.view', scope: 'branch' } as const;
+    const entry = sanitizeAuditEntry({
+      action: 'role.updated',
+      actor: user(),
+      objectId: uuidv7(),
+      before: { grantsScopeChanged: [{ permission: 'chat.view', scope: 'all' }] },
+      after: {
+        nameChanged: false,
+        grantsChanged: true,
+        grantsAdded: [grant],
+        grantsRemoved: [],
+        grantsScopeChanged: [grant],
+      },
+    });
+    expect(entry.after).toEqual({
+      nameChanged: false,
+      grantsChanged: true,
+      grantsAdded: [grant],
+      grantsRemoved: [],
+      grantsScopeChanged: [grant],
+    });
+    for (const after of [
+      { nameChanged: 'Sale cấp 2' },
+      { grantsAdded: [{ permission: 'x.y', scope: 'all' }] },
+    ]) {
+      rejection({ action: 'role.updated', actor: user(), objectId: uuidv7(), after });
+    }
+  });
+
   it('role.created accepts basedOnRoleId (uuid only) and rejects other extra fields', () => {
     const base = { action: 'role.created', actor: user(), objectId: uuidv7() } as const;
     const basedOnRoleId = uuidv7();

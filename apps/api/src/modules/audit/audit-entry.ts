@@ -126,7 +126,18 @@ export const AUDIT_ACTIONS = Object.freeze({
     ...roleFields,
     basedOnRoleId: uuid.optional(),
   }),
-  'role.updated': define('role', BY_USER, REQUIRED, roleFields),
+  // name: CHANGED only when the name changed (the value is never stored); permissions: the full
+  // list after, only when the grants changed. nameChanged / grantsChanged say what the edit touched.
+  // grantsAdded / grantsRemoved: {permission, scope} pairs; grantsScopeChanged: the NEW scope in
+  // `after` and the OLD scope in `before`, so an auditor can rebuild the change.
+  'role.updated': define('role', BY_USER, REQUIRED, {
+    ...roleFields,
+    nameChanged: flag,
+    grantsChanged: flag,
+    grantsAdded: grants,
+    grantsRemoved: grants,
+    grantsScopeChanged: grants,
+  }),
   'role.deleted': define('role', BY_USER, REQUIRED, roleFields),
   // objectId: the user whose role changed.
   'user_role.assigned': define('user', BY_USER, REQUIRED, assignmentFields),

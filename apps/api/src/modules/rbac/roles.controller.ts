@@ -49,22 +49,26 @@ import { findRole, listRoles } from './roles.repository.js';
 import { RoleCreateRequestDto, RoleDto, RoleListDto, RoleUpdateRequestDto } from './roles.dto.js';
 import { RolesService } from './roles.service.js';
 
-/** True when the body is valid except for owner-only permissions in `grants`: a 422, not a 400. */
-function onlyOwnerOnlyGrants(
+/**
+ * The body without its owner-only grants when that alone made it invalid, else undefined: a 422
+ * candidate (the service decides AFTER the 404 / system-role checks), not a 400.
+ */
+function withoutOwnerOnly<T>(
   body: unknown,
-  schema: typeof roleCreateRequestSchema | typeof roleUpdateRequestSchema,
-): boolean {
+  schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
+): T | undefined {
   const grants = (body as { grants?: unknown } | null)?.grants;
-  if (typeof body !== 'object' || body === null || !Array.isArray(grants)) return false;
+  if (typeof body !== 'object' || body === null || !Array.isArray(grants)) return undefined;
   const isOwnerOnly = (g: unknown) => {
     const key = (g as { permission?: unknown } | null)?.permission;
     return typeof key === 'string' && PERMISSION_CATALOGUE[key as Permission]?.ownerOnly === true;
   };
-  return (
-    grants.some(isOwnerOnly) &&
-    schema.safeParse({ ...body, grants: grants.filter((g) => !isOwnerOnly(g)) }).success
-  );
+  if (!grants.some(isOwnerOnly)) return undefined;
+  const stripped = schema.safeParse({ ...body, grants: grants.filter((g) => !isOwnerOnly(g)) });
+  return stripped.success ? stripped.data : undefined;
 }
+const onlyOwnerOnlyGrants = (body: unknown, schema: typeof roleCreateRequestSchema) =>
+  withoutOwnerOnly(body, schema) !== undefined;
 
 @ApiTags('roles')
 @Controller('roles')
@@ -139,9 +143,14 @@ export class RolesController {
     const roleId = uuidParam(id);
     const parsed = roleUpdateRequestSchema.safeParse(body);
     if (!parsed.success) {
-      throw onlyOwnerOnlyGrants(body, roleUpdateRequestSchema)
-        ? new AppException(422, ROLE_ERROR_CODES.INVALID_GRANT)
-        : new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+      // Owner-only grants: the service answers 404 / 403 SYSTEM_ROLE_IMMUTABLE first, then 422.
+      const stripped = withoutOwnerOnly(body, roleUpdateRequestSchema);
+      if (stripped === undefined) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+      return guarded(
+        this.roles.update(actorOf(req), roleId, stripped, auditContextOf(req), {
+          ownerOnlyGrants: true,
+        }),
+      );
     }
     return guarded(this.roles.update(actorOf(req), roleId, parsed.data, auditContextOf(req)));
   }

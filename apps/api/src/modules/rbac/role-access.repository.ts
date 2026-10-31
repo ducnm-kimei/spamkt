@@ -40,6 +40,17 @@ export interface RoleChangeAuthorization {
 type NewGrants = Parameters<typeof canGrantRole>[1]['next'];
 type Verdict = ReturnType<typeof canGrantRole>;
 
+/**
+ * What an edit actually changes, when it is not a full replacement: `checked` are the grants that
+ * are NEW or whose scope changed (the actor must be able to grant them), `old` are the stored
+ * grants removed or replaced (the actor must be able to have granted them). Unchanged grants are
+ * not re-checked: a rename needs neither.
+ */
+export interface RoleGrantDelta {
+  readonly checked: NewGrants;
+  readonly old: NewGrants;
+}
+
 /** Throws the API error of a refusing canGrantRole / canAssign verdict (no-op when allowed). */
 export function refuse(verdict: Verdict): void {
   if (verdict.ok) return;
@@ -72,6 +83,7 @@ export async function authorizeRoleChange(
   actor: EffectivePermissions,
   roleId: string,
   next: NewGrants,
+  delta?: RoleGrantDelta,
 ): Promise<RoleChangeAuthorization> {
   const manage = actor.permissions['role.manage'];
   if (manage === undefined) throw new AppException(403, 'PERMISSION_DENIED');
@@ -93,7 +105,13 @@ export async function authorizeRoleChange(
   const locations = [...new Set(holders.map((h) => h.branchId))];
   // Unused: no holder to protect. Used: scope for every holder before any authority verdict.
   if (holders.length === 0) {
-    refuse(canGrantRole(actor, { current: { systemKey: null }, next, locations }));
+    refuse(
+      canGrantRole(actor, {
+        current: { systemKey: null },
+        next: delta?.checked ?? next,
+        locations,
+      }),
+    );
     return { affectedUserIds: [] };
   }
   const userManage = scopeOf(actor, 'user.manage');
@@ -118,14 +136,18 @@ export async function authorizeRoleChange(
     }
   }
   if (weaker !== undefined) throw weaker;
-  refuse(canGrantRole(actor, { current: { systemKey: null }, next, locations }));
+  const checked = delta?.checked ?? next;
+  refuse(canGrantRole(actor, { current: { systemKey: null }, next: checked, locations }));
   for (const { userId, branchId } of holders) {
     const target = { isOwner: owners.get(userId) === true };
-    const old = canAssign(actor, { role, location: branchId, target });
-    // A stored invalid or owner-only grant is dropped by the resolver: it must not block a repair.
-    if (!old.ok && old.reason !== 'INVALID_GRANT' && old.reason !== 'OWNER_ONLY') refuse(old);
+    const oldRole = delta === undefined ? role : { systemKey: null, grants: delta.old };
+    if (delta === undefined || delta.old.length > 0) {
+      const old = canAssign(actor, { role: oldRole, location: branchId, target });
+      // A stored invalid or owner-only grant is dropped by the resolver: it must not block a repair.
+      if (!old.ok && old.reason !== 'INVALID_GRANT' && old.reason !== 'OWNER_ONLY') refuse(old);
+    }
     refuse(
-      canAssign(actor, { role: { systemKey: null, grants: next }, location: branchId, target }),
+      canAssign(actor, { role: { systemKey: null, grants: checked }, location: branchId, target }),
     );
   }
   return { affectedUserIds: userIds };

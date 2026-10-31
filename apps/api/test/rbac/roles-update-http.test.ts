@@ -51,9 +51,14 @@ const getRole = async (id: string) =>
 const auditOf = (id: string) =>
   withTenant(tid, async (tx) => {
     const r = await tx.execute(
-      sql`SELECT action, actor_id AS "actorId", after FROM audit_logs WHERE object_id = ${id}`,
+      sql`SELECT action, actor_id AS "actorId", before, after FROM audit_logs WHERE object_id = ${id}`,
     );
-    return r.rows as { action: string; actorId: string; after: Record<string, unknown> }[];
+    return r.rows as {
+      action: string;
+      actorId: string;
+      before: unknown;
+      after: Record<string, unknown>;
+    }[];
   });
 
 /** A custom role with grants, optionally held by users at locations. */
@@ -311,11 +316,22 @@ describe('PATCH /api/roles/:id', () => {
     }
   });
 
-  it('audits role.updated with ids and the closed grant list, never the name', async () => {
-    const id = await makeRole('Audit me', view());
+  it('audits role.updated with what changed: closed flags, grant lists, never the name', async () => {
+    const two: Grant[] = [
+      { permission: 'customer.view', scope: 'branch' },
+      { permission: 'chat.view', scope: 'branch' },
+    ];
+    const id = await makeRole('Audit me', two);
     await patch(
       id,
-      { version: 1, name: 'Ten bi mat', grants: [{ permission: 'chat.view', scope: 'branch' }] },
+      {
+        version: 1,
+        name: 'Ten bi mat',
+        grants: [
+          { permission: 'customer.view', scope: 'assigned' },
+          { permission: 'customer.edit', scope: 'branch' },
+        ],
+      },
       manager.token,
     );
     const log = await auditOf(id);
@@ -323,9 +339,86 @@ describe('PATCH /api/roles/:id', () => {
     expect(log[0]).toMatchObject({ action: 'role.updated', actorId: manager.userId });
     expect(log[0]!.after).toEqual({
       name: 'changed',
-      permissions: [{ permission: 'chat.view', scope: 'branch' }],
+      nameChanged: true,
+      grantsChanged: true,
+      permissions: (await getRole(id)).grants,
+      grantsAdded: [{ permission: 'customer.edit', scope: 'branch' }],
+      grantsRemoved: [{ permission: 'chat.view', scope: 'branch' }],
+      grantsScopeChanged: [{ permission: 'customer.view', scope: 'assigned' }],
+    });
+    expect(log[0]!.before).toEqual({
+      grantsScopeChanged: [{ permission: 'customer.view', scope: 'branch' }],
     });
     expect(JSON.stringify(log)).not.toContain('Ten bi mat');
+    // Rename only: no grant lists; grants only: no name claim.
+    const rename = await makeRole('Audit rename', view());
+    await patch(rename, { version: 1, name: 'Audit rename 2' }, manager.token);
+    expect((await auditOf(rename))[0]!.after).toEqual({
+      nameChanged: true,
+      grantsChanged: false,
+      name: 'changed',
+    });
+    const grantsOnly = await makeRole('Audit grants', view());
+    await patch(grantsOnly, { version: 1, grants: [] }, manager.token);
+    const after = (await auditOf(grantsOnly))[0]!.after;
+    expect(after).toMatchObject({ nameChanged: false, grantsChanged: true });
+    expect(after).not.toHaveProperty('name');
+  });
+
+  it('a rename needs no right over the existing grants; adding or widening still does', async () => {
+    const strong = await makeRole('Above scope', [
+      { permission: 'customer.view', scope: 'all' },
+      { permission: 'customer.export', scope: 'all' },
+    ]);
+    expect((await patch(strong, { version: 1, name: 'Above scope 2' }, manager.token)).status).toBe(
+      200,
+    );
+    // Same grants (reordered) with a new name is still a rename.
+    expect(
+      (
+        await patch(
+          strong,
+          {
+            version: 2,
+            name: 'Above scope 3',
+            grants: [
+              { permission: 'customer.export', scope: 'all' },
+              { permission: 'customer.view', scope: 'all' },
+            ],
+          },
+          manager.token,
+        )
+      ).status,
+    ).toBe(200);
+    const small = await makeRole('Small', view());
+    for (const grants of [
+      [...view(), { permission: 'customer.export', scope: 'all' }],
+      view('all'),
+    ]) {
+      expect(codeOf(await patch(small, { version: 1, grants }, manager.token))).toBe(
+        '403 ROLE_ESCALATION',
+      );
+    }
+  });
+
+  it('a role at the version ceiling is 409, not 500, and keeps its state', async () => {
+    const id = await makeRole('Ceiling', view());
+    await withTenant(tid, (tx) =>
+      tx.execute(sql`UPDATE roles SET version = 2147483647 WHERE id = ${id}`),
+    );
+    expect(codeOf(await patch(id, { version: 2147483647, name: 'Ceiling 2' }, owner.token))).toBe(
+      '409 VERSION_CONFLICT',
+    );
+    expect(await getRole(id)).toMatchObject({ name: 'Ceiling', version: 2147483647 });
+  });
+
+  it('404 and system-role 403 win over 422 for owner-only grants', async () => {
+    const ownerOnly = { version: 1, grants: [{ permission: 'channel.connect', scope: 'all' }] };
+    expect(codeOf(await patch(sys.owner, ownerOnly, owner.token))).toBe(
+      '403 SYSTEM_ROLE_IMMUTABLE',
+    );
+    expect(codeOf(await patch(foreignRoleId, ownerOnly, owner.token))).toBe('404 NOT_FOUND');
+    expect(codeOf(await patch(uuidv7(), ownerOnly, owner.token))).toBe('404 NOT_FOUND');
   });
 
   it('an edit that changes nothing is 200, writes and audits nothing, keeps the version', async () => {
