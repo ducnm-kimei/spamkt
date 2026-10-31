@@ -89,7 +89,9 @@ describe('LAST_OWNER on role replacement', () => {
           .insert(userBranchRoles)
           .values({ tenantId: tid, userId: other, branchId: null, roleId: ownerRole });
       });
-      // The disabled/invited owner may be removed (an active one remains) ...
+      // Cleaning up the disabled/invited owner's assignment is allowed (an active owner remains,
+      // and the active count does not change). A tenant with NO active owner cannot be reached
+      // over HTTP: only an owner may remove an owner assignment, and the actor is then active.
       expect((await empty(other, o!.token)).status).toBe(200);
       // ... but the active owner cannot leave while no other active owner exists.
       expect(codeOf(await empty(o!.userId, o!.token))).toBe('409 LAST_OWNER');
@@ -115,21 +117,21 @@ describe('LAST_OWNER on role replacement', () => {
     }
   });
 
-  it('an owner removal racing the disable of the other owner keeps an active owner', async () => {
-    for (let round = 0; round < 3; round++) {
+  it('an owner removal racing the disable of the other owner never leaves zero active owners', async () => {
+    for (let round = 0; round < 4; round++) {
       await clearOwners();
       const [a, b] = (await owners()) as [Who, Who];
+      // a removes b's owner assignment while b disables a: both succeeding would leave nobody.
       const out = await Promise.all([
-        empty(a.userId, a.token), // a steps down
-        request('POST', `/users/${a.userId}/disable`, b.token), // b disables a
+        empty(b.userId, a.token),
+        request('POST', `/users/${a.userId}/disable`, b.token),
       ]);
-      for (const r of out) expect([200, 204, 403, 404, 409]).toContain(r.status);
-      expect(await activeOwners()).toBeGreaterThanOrEqual(1);
-      const out2 = await Promise.all([
-        empty(b.userId, b.token),
-        request('POST', `/users/${a.userId}/enable`, b.token),
-      ]);
-      for (const r of out2) expect(r.status).toBeLessThan(500);
+      const ok = out.filter((r) => r.status < 300);
+      expect(ok).toHaveLength(1);
+      const failed = out.find((r) => r.status >= 300)!;
+      // 409 LAST_OWNER, or the loser lost its permission/session to the winner (revoked: 401/403).
+      expect([401, 403, 409]).toContain(failed.status);
+      for (const r of out) expect(r.status).toBeLessThan(500);
       expect(await activeOwners()).toBeGreaterThanOrEqual(1);
     }
   });

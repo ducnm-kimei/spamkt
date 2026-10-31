@@ -62,6 +62,6 @@ export class StaffAssignmentController {
     const done = await guarded(
       this.roles.replace(actor, userId, parsed.data.assignments, auditContextOf(req)),
     );
-    return this.roles.respond(actor.tenantId, done);
+    return this.roles.respond(actor.tenantId, actor.userId, done);
   }
 }

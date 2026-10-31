@@ -184,9 +184,10 @@ describe('PUT /api/users/:id/branch-roles', () => {
     const cleared = await put(t, [], mgr.token);
     expect(cleared.status).toBe(200);
     expect(sortAt(await held(t))).toEqual(keep);
-    // The response is the authorized result read tenant-wide: all three kept assignments.
+    // The target is no longer visible to the manager: minimal body, nothing out of scope named.
     const r = staffSchema.parse(json(cleared.text));
-    expect(r.memberships).toHaveLength(keep.length); // tenant-wide read-back of the result
+    expect(r).toMatchObject({ id: t, memberships: [], hasHiddenMemberships: true, phone: null });
+    expect(r.email).toBeNull();
     // Submitting a location outside the writable set is refused, never silently dropped.
     for (const loc of [b2, null, archived, foreign.branch]) {
       expect(codeOf(await put(t, [{ branchId: loc, roleId: sys.sale }], mgr.token))).toBe(
@@ -202,6 +203,48 @@ describe('PUT /api/users/:id/branch-roles', () => {
         { branchId: b2, roleId: sys.manager },
       ]),
     );
+  });
+
+  it('the response lists only memberships in the caller scope, hidden ones as a boolean', async () => {
+    const t = await staff('active', [
+      { branchId: null, roleId: sys.sale },
+      { branchId: b1, roleId: sys.sale },
+      { branchId: b2, roleId: sys.sale },
+    ]);
+    const res = await put(t, [{ branchId: b1, roleId: sys.manager }], mgr.token);
+    expect(res.status).toBe(200);
+    const body = staffSchema.parse(json(res.text));
+    expect(body.memberships.map((m) => m.branch?.id ?? null)).toEqual([b1]);
+    expect(body.hasHiddenMemberships).toBe(true);
+    expect(res.text).not.toContain(b2);
+    // The owner (all scope) replaces everything writable and sees what is left, none hidden.
+    const all = staffSchema.parse(
+      json((await put(t, [{ branchId: b2, roleId: sys.manager }], owner.token)).text),
+    );
+    expect(all.memberships.map((m) => m.branch?.id)).toEqual([b2]);
+    expect(all.hasHiddenMemberships).toBe(false);
+  });
+
+  it('a target that becomes invisible gets a minimal body without names', async () => {
+    const t = await staff('active', [
+      { branchId: b1, roleId: sys.sale },
+      { branchId: b2, roleId: sys.manager },
+    ]);
+    const res = await put(t, [], mgr.token);
+    expect(res.status).toBe(200);
+    expect(staffSchema.parse(json(res.text))).toMatchObject({
+      id: t,
+      memberships: [],
+      hasHiddenMemberships: true,
+      phone: null,
+      email: null,
+      lastLoginAt: null,
+    });
+    expect(res.text).not.toContain(b2);
+    // Nothing is left at all: honest false.
+    const bare = await staff('active', [{ branchId: b1, roleId: sys.sale }]);
+    const none = staffSchema.parse(json((await put(bare, [], mgr.token)).text));
+    expect(none).toMatchObject({ memberships: [], hasHiddenMemberships: false });
   });
 
   it('escalation attempts are refused and change nothing', async () => {

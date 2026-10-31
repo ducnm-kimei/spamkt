@@ -4,16 +4,22 @@
 // the actor is read again, authorizeAssignments judges scope before authority and replaces ONLY the
 // actor's writable set (everything hidden, chain-wide-not-writable or archived is preserved), the
 // diff is applied and user_role.assigned / user_role.revoked are returned per applied change.
-// LAST_OWNER: after the diff, removing an owner assignment must leave an ACTIVE chain-wide owner
-// (409); the check runs under the revision lock, held to COMMIT, so two concurrent removals or a
-// removal racing a disable serialize. An identical replacement writes and audits nothing: mutate
+// LAST_OWNER (409): fails only when THIS change takes the active chain-wide owner count from above
+// zero to zero (a tenant already without an active owner may still clean up a disabled owner's
+// assignment); the check runs under the revision lock, held to COMMIT, so two concurrent removals
+// or a removal racing a disable serialize. An identical replacement writes and audits nothing: mutate
 // leaves through a private signal (the transaction rolls back an empty effect set) and the result
 // is returned as success.
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { STAFF_ERROR_CODES, type Staff, type StaffAssignment, staffSchema } from '@spamkt/shared';
-import { count, eq } from 'drizzle-orm';
-import { sql } from 'drizzle-orm';
-import { userBranchRoles, users } from '../../db/schema/index.js';
+import {
+  STAFF_ERROR_CODES,
+  type Staff,
+  type StaffAssignment,
+  scopeOf,
+  staffSchema,
+} from '@spamkt/shared';
+import { eq, sql } from 'drizzle-orm';
+import { users } from '../../db/schema/index.js';
 import { type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
@@ -25,12 +31,9 @@ import { findStaff } from './staff-read.repository.js';
 
 export interface StaffAssignmentsDone {
   readonly userId: string;
-  readonly changed: boolean;
   readonly hasAssignments: boolean;
-  readonly row: Pick<
-    Staff,
-    'fullName' | 'phone' | 'email' | 'status' | 'lastLoginAt' | 'createdAt'
-  >;
+  /** Only what the minimal (invisible target) body may show. */
+  readonly row: Pick<Staff, 'fullName' | 'status' | 'createdAt'>;
 }
 
 /** Leaves mutate without effects when the replacement changes nothing. */
@@ -81,28 +84,19 @@ export class StaffAssignmentService {
           if (target === undefined) throw scopedNotFound();
           const [row] = await tx.select().from(users).where(eq(users.id, target.userId));
           if (row === undefined) throw scopedNotFound();
-          const done = async (changed: boolean): Promise<StaffAssignmentsDone> => {
-            const [n] = await tx
-              .select({ n: count() })
-              .from(userBranchRoles)
-              .where(eq(userBranchRoles.userId, target.userId));
-            return {
-              userId: target.userId,
-              changed,
-              hasAssignments: (n?.n ?? 0) > 0,
-              row: {
-                fullName: row.fullName,
-                phone: row.phoneE164,
-                email: row.email,
-                status: row.status,
-                lastLoginAt: row.lastLoginAt?.toISOString() ?? null,
-                createdAt: row.createdAt.toISOString(),
-              },
-            };
-          };
-          if (diff.add.length === 0 && diff.remove.length === 0) {
-            throw new NoChange(await done(false));
-          }
+          const done = (): StaffAssignmentsDone => ({
+            userId: target.userId,
+            // Derived from the stored set and the diff: no extra COUNT.
+            hasAssignments: target.assignments.length - diff.remove.length + diff.add.length > 0,
+            row: {
+              fullName: row.fullName,
+              status: row.status,
+              createdAt: row.createdAt.toISOString(),
+            },
+          });
+          if (diff.add.length === 0 && diff.remove.length === 0) throw new NoChange(done());
+          const removesOwner = diff.remove.some((a) => a.role.systemKey === 'owner');
+          const ownersBefore = removesOwner ? await activeOwners(tx) : 0;
           const applied = await applyAssignmentDiff(
             tx,
             actor.tenantId,
@@ -110,10 +104,7 @@ export class StaffAssignmentService {
             diff,
             actor.userId,
           );
-          if (
-            diff.remove.some((a) => a.role.systemKey === 'owner') &&
-            (await activeOwners(tx)) === 0
-          ) {
+          if (ownersBefore > 0 && (await activeOwners(tx)) === 0) {
             throw new AppException(409, STAFF_ERROR_CODES.LAST_OWNER);
           }
           const entry =
@@ -126,7 +117,7 @@ export class StaffAssignmentService {
               ...ctx,
             });
           return {
-            result: await done(true),
+            result: done(),
             audit: [
               ...applied.removed.map(entry('user_role.revoked')),
               ...applied.added.map(entry('user_role.assigned')),
@@ -141,18 +132,17 @@ export class StaffAssignmentService {
   }
 
   /**
-   * The updated user as the response: a tenant-wide read (the replacement was authorized), and
-   * nothing fallible after the commit: a failed read degrades to the stored row with every
-   * membership reported as hidden.
+   * The updated user as the caller may see it: read back with the caller's CURRENT scope (as
+   * GET /api/users/:id; out-of-scope memberships are only hasHiddenMemberships). A target no longer
+   * visible, or a failed read, degrades to a minimal body with no membership names.
    */
-  async respond(tenantId: string, done: StaffAssignmentsDone): Promise<Staff> {
-    const user = await withTenant(tenantId, (tx) =>
-      findStaff(
-        tx,
-        { userId: done.userId, scope: { all: true, branchIds: [], assigned: false, own: false } },
-        done.userId,
-      ),
-    ).catch((error) => {
+  async respond(tenantId: string, actorUserId: string, done: StaffAssignmentsDone): Promise<Staff> {
+    const user = await withTenant(tenantId, async (tx) => {
+      const loaded = await loadEffectivePermissions(tx, actorUserId);
+      if (loaded === undefined) return undefined;
+      const scope = scopeOf(loaded.effective, 'user.manage');
+      return findStaff(tx, { userId: actorUserId, scope }, done.userId);
+    }).catch((error) => {
       this.log.warn(
         `updated user read-back failed (${error instanceof Error ? error.name : 'unknown'})`,
       );
@@ -163,6 +153,9 @@ export class StaffAssignmentService {
     return {
       id: done.userId,
       ...done.row,
+      phone: null,
+      email: null,
+      lastLoginAt: null,
       memberships: [],
       hasHiddenMemberships: done.hasAssignments,
     };
