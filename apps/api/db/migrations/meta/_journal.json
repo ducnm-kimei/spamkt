@@ -162,6 +162,13 @@
       "when": 1793194392563,
       "tag": "0022_rbac_lock_order",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1793438830111,
+      "tag": "0023_platform_tenant_reads",
+      "breakpoints": true
     }
   ]
 }

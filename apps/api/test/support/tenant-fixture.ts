@@ -1,6 +1,7 @@
 // TEST-ONLY tenant fixture (S1-03d, CLAUDE.md invariant 1 exception 3): a fresh tenant row created
 // the way the platform creates one, as spa_platform through withPlatformTenant(id), with the INSERT
-// grant of migration 0008 and nothing else: no RETURNING, no SELECT, no upsert. Everything the
+// grant of migration 0008 and nothing more: no RETURNING, no upsert (it now also has the directory
+// column SELECT, 0019/0023, which the fixture does not use). Everything the
 // tenant owns (branches, keys, audit, outbox) is still set up as spa_app inside withTenant.
 //
 // Tenants are never deleted: neither runtime role may DELETE tenants (spa_platform never could,

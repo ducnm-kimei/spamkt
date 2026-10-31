@@ -1,7 +1,7 @@
 // Tenant metadata writes by the runtime roles (S1-04b, migration 0011; CLAUDE.md invariants 1-3):
 // spa_app UPDATEs only name, settings and updated_at of its own tenant; spa_platform INSERTs and
 // UPDATEs only name, status and updated_at, under the tenant predicate (the tenant of
-// withPlatformTenant), reading only tenants.id (the directory, S1-06c, 0019). Every INSERT names the slug (no default). The owner-side catalog and backfill checks are
+// withPlatformTenant), reading only the directory columns (S1-06c, 0019; S1-16b, 0023). Every INSERT names the slug (no default). The owner-side catalog and backfill checks are
 // test/db/tenant-metadata.test.sql. Tenants are never deleted: fresh UUID v7 tenants per test.
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -111,8 +111,8 @@ describe('spa_platform: name and status, tenant-scoped', () => {
     expect((await row(a)).status).toBe('active');
   });
 
-  // Since the directory (S1-06c, 0019) spa_platform may filter on id: inside tenant A it reads every
-  // tenant id (ids only, CLAUDE.md invariant 1 exception 3), but its writes still reach A only.
+  // Since the directory (S1-06c, 0019) spa_platform may filter on id: inside tenant A it reads the
+  // directory columns of every tenant (CLAUDE.md invariant 1 exception 3), but its writes still reach A only.
   it('filters on id within its tenant only: B is never written, though every id is readable', async () => {
     const [a, b] = [await createTestTenant('Spa A'), await createTestTenant('Spa B')];
     const beforeB = await row(b);
@@ -142,10 +142,10 @@ describe('spa_platform: name and status, tenant-scoped', () => {
     ['slug', sql`UPDATE tenants SET slug = 'spa-renamed'`],
     ['settings', sql`UPDATE tenants SET settings = '{}'`],
     ['tenant_id', sql`UPDATE tenants SET tenant_id = tenant_id`],
-    // No SELECT grant beyond id (the directory, S1-06c): a WHERE or RETURNING on any other
-    // tenant column is refused too.
-    ['a WHERE on status', sql`UPDATE tenants SET status = 'suspended' WHERE status = 'active'`],
-    ['RETURNING', sql`UPDATE tenants SET status = 'suspended' RETURNING status`],
+    // SELECT is granted on the directory columns only (S1-06c, S1-16b 0023): a WHERE or RETURNING
+    // on settings or tenant_id is refused too.
+    ['a WHERE on settings', sql`UPDATE tenants SET status = 'suspended' WHERE settings = '{}'`],
+    ['RETURNING tenant_id', sql`UPDATE tenants SET status = 'suspended' RETURNING tenant_id`],
     ['DELETE', sql`DELETE FROM tenants`],
   ])('is denied %s (42501)', async (_what, statement) => {
     const a = await createTestTenant();

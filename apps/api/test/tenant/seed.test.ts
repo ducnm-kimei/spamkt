@@ -353,13 +353,13 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     await Promise.all(
       ['Spa A', 'Spa A', 'Spa A'].map((name) => insertTenantIfAbsent(id, name, slug)),
     );
-    // An existing row is left as it is: spa_platform cannot read, rename or overwrite it.
+    // An existing row is left as it is: spa_platform cannot rename or overwrite it (it may read the directory columns only).
     await insertTenantIfAbsent(id, 'Spa B', freshSlug());
     expect((await snapshot(id)).tenants.map((t) => [t.name, t.slug])).toEqual([['Spa A', slug]]);
-    // A conflict target needs SELECT on its columns: since the tenant directory (S1-06c, 0019,
-    // SELECT (id) for spa_platform) the id target is accepted and still changes nothing; the
-    // helper keeps no target so that a slug held by another tenant is skipped as well. A target
-    // on any other column is still refused (42501).
+    // A conflict target needs SELECT on its columns: since the tenant directory (S1-06c, 0019;
+    // S1-16b, 0023) the id and slug targets are accepted and still change nothing; the helper
+    // keeps no target so that a slug held by another tenant is skipped as well. A target on
+    // tenant_id (no SELECT) is still refused (42501).
     await withPlatformTenant(id, (tx) =>
       tx.insert(tenants).values({ id, tenantId: id, name: 'Spa B', slug }).onConflictDoNothing({
         target: tenants.id,
@@ -367,9 +367,12 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     );
     expect((await snapshot(id)).tenants.map((t) => [t.name, t.slug])).toEqual([['Spa A', slug]]);
     const targeted = withPlatformTenant(id, (tx) =>
-      tx.insert(tenants).values({ id, tenantId: id, name: 'Spa B', slug }).onConflictDoNothing({
-        target: tenants.slug,
-      }),
+      tx
+        .insert(tenants)
+        .values({ id, tenantId: id, name: 'Spa B', slug })
+        .onConflictDoNothing({
+          target: [tenants.tenantId, tenants.id],
+        }),
     );
     expect(await sqlState(targeted)).toBe('42501');
   });
