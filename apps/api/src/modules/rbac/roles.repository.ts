@@ -14,7 +14,7 @@ import {
 } from '@spamkt/shared';
 import { alias } from 'drizzle-orm/pg-core';
 import { and, asc, eq, gt, inArray, notInArray, sql } from 'drizzle-orm';
-import { ROLE_NAME_INDEX, rolePermissions, roles } from '../../db/schema/index.js';
+import { ROLE_NAME_INDEX, rolePermissions, roles, userBranchRoles } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 
 const SUMMARY = {
@@ -88,10 +88,22 @@ export async function findRole(tx: Tx, id: string): Promise<Role | undefined> {
 
 /** True when `error` (or its driver cause) is the unique violation of the role name index. */
 export function isRoleNameTaken(error: unknown): boolean {
-  const e = error as { code?: string; constraint?: string; cause?: unknown } | null | undefined;
-  if (e === undefined || e === null) return false;
-  if (e.code === '23505' && e.constraint === ROLE_NAME_INDEX) return true;
-  return e.cause !== undefined && e.cause !== error && isRoleNameTaken(e.cause);
+  return causeChainHas(error, '23505', ROLE_NAME_INDEX);
+}
+
+/** One predicate for "system role" in update and delete: either marker makes the role immutable. */
+export const isSystemRole = (r: { systemKey: string | null; isSystem: boolean }): boolean =>
+  r.systemKey !== null || r.isSystem;
+
+/** Walks `error` and its driver causes (at most 5 levels, cycle-safe) for a pg code + constraint. */
+function causeChainHas(error: unknown, code: string, constraint: string): boolean {
+  let e: unknown = error;
+  for (let depth = 0; depth < 5 && typeof e === 'object' && e !== null; depth += 1) {
+    const x = e as { code?: string; constraint?: string; cause?: unknown };
+    if (x.code === code && x.constraint === constraint) return true;
+    e = x.cause;
+  }
+  return false;
 }
 
 /**
@@ -185,4 +197,37 @@ export async function replaceGrants(
         );
     }
   }
+}
+
+/** True when `error` (or its driver cause) is the FK violation of an assignment of the role. */
+export function isRoleInUse(error: unknown): boolean {
+  return causeChainHas(error, '23503', 'user_branch_roles_role_fk');
+}
+
+/** True when ANY assignment names the role: any status, branch, chain-wide or archived location. */
+export async function hasRoleHolder(tx: Tx, roleId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: userBranchRoles.id })
+    .from(userBranchRoles)
+    .where(eq(userBranchRoles.roleId, roleId))
+    .limit(1);
+  return row !== undefined;
+}
+
+/**
+ * Deletes a CUSTOM role. Its grants go by the FK cascade, the clones' based_on_role_id becomes
+ * NULL (column-specific SET NULL, tenant_id untouched). False when no custom row matched.
+ */
+export async function deleteCustomRole(tx: Tx, id: string): Promise<boolean> {
+  // Clones about to lose their pointer change (version, updated_at) like any other edit; the
+  // SET NULL cascade itself would leave both untouched.
+  await tx
+    .update(roles)
+    .set({ version: sql`${roles.version} + 1`, updatedAt: new Date() })
+    .where(and(eq(roles.basedOnRoleId, id), eq(roles.isSystem, false)));
+  const done = await tx
+    .delete(roles)
+    .where(and(eq(roles.id, id), eq(roles.isSystem, false)))
+    .returning({ id: roles.id });
+  return done.length === 1;
 }

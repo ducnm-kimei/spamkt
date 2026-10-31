@@ -6,7 +6,9 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
   Header,
   Inject,
   Param,
@@ -19,6 +21,7 @@ import {
   ApiBody,
   ApiCreatedResponse,
   ApiOkResponse,
+  ApiNoContentResponse,
   ApiOperation,
   ApiQuery,
   ApiTags,
@@ -153,6 +156,30 @@ export class RolesController {
       );
     }
     return guarded(this.roles.update(actorOf(req), roleId, parsed.data, auditContextOf(req)));
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  @RequirePermission('role.manage')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'deleteRole',
+    summary: 'Delete an unused custom role (a second delete of the same id is a 404).',
+  })
+  @ApiNoContentResponse({ description: 'Deleted; no body.' })
+  @ApiProblemResponse(400, `Malformed role id (${API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, `Not signed in (${AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED}).`)
+  @ApiProblemResponse(
+    403,
+    `Missing role.manage (PERMISSION_DENIED) or a system role (${ROLE_ERROR_CODES.SYSTEM_ROLE_IMMUTABLE}).`,
+  )
+  @ApiProblemResponse(
+    404,
+    `Missing, already deleted or of another tenant (${API_ERROR_CODES.NOT_FOUND}).`,
+  )
+  @ApiProblemResponse(409, `Some user still holds the role (${ROLE_ERROR_CODES.ROLE_IN_USE}).`)
+  async remove(@Req() req: Request, @Param('id') id: string): Promise<void> {
+    await guarded(this.roles.delete(actorOf(req), uuidParam(id), auditContextOf(req)));
   }
 
   @Get()
