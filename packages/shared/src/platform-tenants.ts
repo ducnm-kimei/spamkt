@@ -46,15 +46,15 @@ export const PLATFORM_TENANT_ERROR_CODES = {
 export type PlatformTenantErrorCode =
   (typeof PLATFORM_TENANT_ERROR_CODES)[keyof typeof PLATFORM_TENANT_ERROR_CODES];
 
-const PROVISION_MESSAGES: Readonly<Record<string, PlatformTenantErrorCode>> = {
-  PROVISION_ARGUMENT_INVALID: 'PROVISION_ARGUMENT_INVALID',
-  PROVISION_SLUG_RESERVED: 'PROVISION_SLUG_RESERVED',
-  PROVISION_PLAN_UNKNOWN: 'PROVISION_PLAN_UNKNOWN',
-  PROVISION_TENANT_EXISTS: 'PROVISION_TENANT_EXISTS',
-  PROVISION_DOMAIN_TAKEN: 'PROVISION_DOMAIN_TAKEN',
-  PROVISION_CONTEXT_MISMATCH: 'PROVISION_CONTEXT_MISMATCH',
-};
-/** The code for the fixed message of a provision_tenant exception (0025); undefined otherwise. */
+/** Fixed messages of provision_tenant exceptions: the PROVISION_* codes, by their own text. */
+const PROVISION_MESSAGES: Readonly<Record<string, PlatformTenantErrorCode>> = Object.freeze(
+  Object.fromEntries(
+    Object.values(PLATFORM_TENANT_ERROR_CODES)
+      .filter((c) => c.startsWith('PROVISION_'))
+      .map((c) => [c, c]),
+  ),
+);
+/** The code for the fixed message of a provision_tenant exception (latest migration defining it); undefined otherwise. */
 export function provisionErrorCode(sqlMessage: string): PlatformTenantErrorCode | undefined {
   return Object.hasOwn(PROVISION_MESSAGES, sqlMessage) ? PROVISION_MESSAGES[sqlMessage] : undefined;
 }
@@ -150,16 +150,38 @@ export const HOSTNAME_PATTERN =
 /**
  * A hostname as typed by a Super Admin: ASCII only (an internationalized name is sent as
  * punycode, `xn--`), lower-cased, no trailing dot, no port, scheme or path, not an IP address.
+ * ASCII is checked on the trimmed input BEFORE lower-casing, so characters that fold into ASCII
+ * (Kelvin sign U+212A, dotted capital I) are rejected, not folded.
  */
 export const hostnameSchema = z
   .string()
   .max(253)
-  .transform((v) => v.trim().toLowerCase())
+  .transform((v) => v.trim())
+  .refine((v) => /^\p{ASCII}*$/u.test(v))
+  .transform((v) => v.toLowerCase())
   .refine((v) => HOSTNAME_PATTERN.test(v) && !/\.[0-9]+$/.test(v));
-/** A hostname that also refuses `protectedHosts` (the platform host, root domain, infrastructure
- * hosts: configuration the API knows, so the API builds this schema from its config). */
-export const protectedHostnameSchema = (protectedHosts: readonly string[]) =>
-  hostnameSchema.refine((v) => !protectedHosts.includes(v));
+
+function canonicalHost(v: string): string {
+  const r = hostnameSchema.safeParse(v);
+  if (!r.success) throw new Error('protectedHostnameSchema: configured host is not a hostname');
+  return r.data;
+}
+/**
+ * A hostname for custom-domain addition. Refuses (message DOMAIN_PROTECTED) the configured
+ * `protectedHosts` (platform host, infrastructure hosts), the tenant `rootDomain` itself and every
+ * name under it: those are platform-assigned defaults, created only by provision_tenant. The
+ * configuration is normalised like input (case, trailing dot); the API builds this from its config.
+ */
+export const protectedHostnameSchema = (protectedHosts: readonly string[], rootDomain: string) => {
+  const hosts = protectedHosts.map((h) => canonicalHost(h.replace(/\.$/, '')));
+  const root = canonicalHost(rootDomain.replace(/\.$/, ''));
+  return hostnameSchema.refine((v) => !hosts.includes(v) && v !== root && !v.endsWith(`.${root}`), {
+    message: PLATFORM_TENANT_ERROR_CODES.DOMAIN_PROTECTED,
+  });
+};
+
+/** ISO 8601 instant; a UTC offset (`+07:00`) is as valid as `Z`. */
+export const timestampSchema = z.iso.datetime({ offset: true });
 
 const quotaSchema = z.int().min(1).max(TENANT_QUOTA_MAX);
 const nameSchema = displayNameSchema(TENANT_NAME_MAX_LENGTH);
@@ -193,6 +215,7 @@ export const platformTenantListQuerySchema = z.strictObject({
     .max(TENANT_SEARCH_MAX_LENGTH * 4)
     .transform((v) => v.normalize('NFKC').trim())
     .refine((v) => [...v].length <= TENANT_SEARCH_MAX_LENGTH)
+    .transform((v) => (v === '' ? undefined : v))
     .optional(),
 });
 export type PlatformTenantListQuery = z.infer<typeof platformTenantListQuerySchema>;
@@ -227,7 +250,7 @@ export const platformTenantSummarySchema = z.strictObject({
   status: z.enum(TENANT_STATUSES),
   defaultHostname: z.string().max(253).nullable(),
   subscription: tenantSubscriptionSchema.nullable(),
-  createdAt: z.iso.datetime(),
+  createdAt: timestampSchema,
 });
 export type PlatformTenantSummary = z.infer<typeof platformTenantSummarySchema>;
 
@@ -241,7 +264,7 @@ export const tenantDomainSchema = z.strictObject({
   id: lowerUuid,
   hostname: z.string().max(253),
   isDefault: z.boolean(),
-  createdAt: z.iso.datetime(),
+  createdAt: timestampSchema,
 });
 export type TenantDomain = z.infer<typeof tenantDomainSchema>;
 
@@ -290,8 +313,10 @@ export const SUSPEND_REASONS = [
 /** POST .../suspend. A closed reason: no free text reaches logs or audit. */
 export const tenantSuspendRequestSchema = z.strictObject({ reason: z.enum(SUSPEND_REASONS) });
 export type TenantSuspendRequest = z.infer<typeof tenantSuspendRequestSchema>;
-/** POST .../reactivate and .../owner-activation-link: no body fields. */
-export const tenantReactivateRequestSchema = z.strictObject({});
-export const ownerActivationReissueRequestSchema = z.strictObject({});
+/** POST .../reactivate and .../owner-activation-link: no body fields. An absent body is `{}`. */
+export const emptyBodyRequestSchema = z.preprocess(
+  (v) => (v === undefined ? {} : v),
+  z.strictObject({}),
+);
 /** Owner link reissue response: the same link contract as S1-10 (fragment token, shown once). */
 export const ownerActivationReissueResponseSchema = credentialLinkResponseSchema;

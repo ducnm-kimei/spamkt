@@ -2,9 +2,8 @@
 // a canonical hostname, a status and timestamps; never a token, digest, key, contact or reason
 // text. Consumers refuse an unknown type or version (as the job catalogue does).
 import { z } from 'zod';
-import { hostnameSchema } from './platform-tenants.ts';
-
-const uuid = z.uuid().transform((v) => v.toLowerCase());
+import { hostnameSchema, timestampSchema } from './platform-tenants.ts';
+import { lowerUuid as uuid } from './staff.ts';
 
 export const TENANT_DOMAINS_CHANGED = 'tenant_domains.changed';
 export const TENANT_SUSPENDED = 'tenant.suspended';
@@ -16,7 +15,7 @@ const domainsChangedV1 = z.strictObject({
   domainId: uuid,
   hostname: hostnameSchema,
   change: z.enum(['added', 'removed']),
-  changedAt: z.iso.datetime(),
+  changedAt: timestampSchema,
 });
 /** Lifecycle change. `sessionCutoffAt`: sessions issued before it are void (set on suspension;
  * reactivation keeps it, so old sessions never revive). */
@@ -24,8 +23,8 @@ const lifecycleV1 = (status: 'suspended' | 'active') =>
   z.strictObject({
     tenantId: uuid,
     status: z.literal(status),
-    sessionCutoffAt: z.iso.datetime(),
-    changedAt: z.iso.datetime(),
+    sessionCutoffAt: timestampSchema,
+    changedAt: timestampSchema,
   });
 
 export const PLATFORM_TENANT_EVENTS = {

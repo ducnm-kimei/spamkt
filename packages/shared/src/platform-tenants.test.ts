@@ -1,6 +1,6 @@
 // Platform tenant contracts (S1-16e): reserved-slug parity with migration 0025, slug/hostname
 // rules, strict bodies, pagination bounds, warnings, error-code mapping, event catalogue.
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
@@ -11,6 +11,7 @@ import {
   TENANT_DOMAINS_CHANGED,
   errorCodeSchema,
   hostnameSchema,
+  emptyBodyRequestSchema,
   ownerActivationReissueResponseSchema,
   platformTenantCreateRequestSchema,
   platformTenantEventSchema,
@@ -27,12 +28,26 @@ import {
 const id = '0199f000-0000-7000-8000-00000000a001';
 const ok = (s: { safeParse: (v: unknown) => { success: boolean } }, v: unknown) =>
   s.safeParse(v).success;
-const migration = readFileSync(
-  fileURLToPath(
-    new URL('../../../apps/api/db/migrations/0025_provision_tenant.sql', import.meta.url),
-  ),
-  'utf8',
-);
+const migrationsDir = fileURLToPath(new URL('../../../apps/api/db/migrations/', import.meta.url));
+/** The last migration (in file order) that creates provision_tenant, so a later redefinition wins. */
+function latestProvisionMigration(): string {
+  let files: string[];
+  try {
+    files = readdirSync(migrationsDir)
+      .filter((f) => f.endsWith('.sql'))
+      .sort();
+  } catch (e) {
+    throw new Error(`cannot read migrations at ${migrationsDir}: ${String(e)}`, { cause: e });
+  }
+  let found = '';
+  for (const f of files) {
+    const text = readFileSync(migrationsDir + f, 'utf8');
+    if (/CREATE (OR REPLACE )?FUNCTION public\.provision_tenant\(/i.test(text)) found = text;
+  }
+  if (!found) throw new Error(`no migration in ${migrationsDir} defines public.provision_tenant`);
+  return found;
+}
+const migration = latestProvisionMigration();
 const base = {
   slug: 'lotus-spa',
   name: 'Lotus Spa',
@@ -78,10 +93,28 @@ describe('hostnames', () => {
     ])
       expect(ok(hostnameSchema, h)).toBe(false);
   });
-  it('refuses configured protected hosts', () => {
-    const s = protectedHostnameSchema(['admin.spa.localhost']);
-    expect(ok(s, 'ADMIN.spa.localhost')).toBe(false);
-    expect(ok(s, 'x.spa.localhost')).toBe(true);
+  it('rejects characters that fold into ASCII instead of folding them', () => {
+    for (const h of ['\u212Aa.vn', 'a.\u212A.vn', 'spa.\u0130.vn', 'ＡＢ.vn'])
+      expect(ok(hostnameSchema, h)).toBe(false);
+  });
+  it('refuses protected hosts and everything under the root domain', () => {
+    const s = protectedHostnameSchema(['Admin.Spa-Co.Shop.', 'infra.example.net'], 'SPA-CO.shop.');
+    for (const h of [
+      'admin.spa-co.shop',
+      'ADMIN.spa-co.shop',
+      'infra.example.net',
+      'spa-co.shop',
+      'mail.spa-co.shop',
+      'api.spa-co.shop',
+      'other-slug.spa-co.shop',
+      'a.b.spa-co.shop',
+    ]) {
+      const r = s.safeParse(h);
+      expect(r.success).toBe(false);
+      expect(r.error?.issues[0]?.message).toBe('DOMAIN_PROTECTED');
+    }
+    expect(s.parse('www.lotus.vn')).toBe('www.lotus.vn');
+    expect(s.parse('notspa-co.shop')).toBe('notspa-co.shop');
   });
   it('domain body is strict', () => {
     expect(ok(tenantDomainRequestSchema, { hostname: 'a.vn', tenantId: id })).toBe(false);
@@ -120,6 +153,10 @@ describe('create request', () => {
 });
 
 describe('list query', () => {
+  it('treats a blank q as no filter', () => {
+    expect(platformTenantListQuerySchema.parse({ q: '   ' }).q).toBeUndefined();
+    expect(platformTenantListQuerySchema.parse({ q: ' spa ' }).q).toBe('spa');
+  });
   it('bounds pagination and filters', () => {
     expect(ok(platformTenantListQuerySchema, { limit: String(PAGE_LIMIT_MAX) })).toBe(true);
     expect(ok(platformTenantListQuerySchema, { limit: String(PAGE_LIMIT_MAX + 1) })).toBe(false);
@@ -148,6 +185,12 @@ describe('subscription, suspend, owner link', () => {
   it('suspend takes a closed reason', () => {
     expect(ok(tenantSuspendRequestSchema, { reason: 'non_payment' })).toBe(true);
     expect(ok(tenantSuspendRequestSchema, { reason: 'because I said so' })).toBe(false);
+  });
+  it('empty-body requests accept an absent body and stay strict', () => {
+    expect(emptyBodyRequestSchema.parse(undefined)).toEqual({});
+    expect(emptyBodyRequestSchema.parse({})).toEqual({});
+    expect(ok(emptyBodyRequestSchema, { x: 1 })).toBe(false);
+    expect(ok(emptyBodyRequestSchema, null)).toBe(false);
   });
   it('owner link response keeps the fragment-token contract', () => {
     const token = 'A'.repeat(42) + 'A';
@@ -184,6 +227,17 @@ describe('events', () => {
     expect(s.parse(e)).toMatchObject({ hostname: 'a.vn' });
     expect(ok(s, { ...e, token: 'x' })).toBe(false);
     expect(ok(s, { ...e, change: 'renamed' })).toBe(false);
+  });
+  it('timestamps accept Z and UTC offsets, not local times', () => {
+    const s = platformTenantEventSchema(TENANT_DOMAINS_CHANGED, 1)!;
+    const e = { tenantId: id, domainId: id, hostname: 'a.vn', change: 'added' };
+    for (const t of [
+      '2026-10-31T00:00:00Z',
+      '2026-10-31T00:00:00+00:00',
+      '2026-10-31T07:00:00+07:00',
+    ])
+      expect(ok(s, { ...e, changedAt: t })).toBe(true);
+    expect(ok(s, { ...e, changedAt: '2026-10-31T00:00:00' })).toBe(false);
   });
   it('lifecycle events pin their status; unknown type/version are undefined', () => {
     const e = { tenantId: id, sessionCutoffAt: at, changedAt: at };
