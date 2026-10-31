@@ -194,6 +194,38 @@ describe('DELETE /api/roles/:id', () => {
     expect(JSON.stringify(audit)).not.toContain('Source');
   });
 
+  it('deleting bumps version and updated_at of the clones that lose their pointer', async () => {
+    const source = await makeRole('Source bump');
+    const clone = await makeRole('Clone bump', [], source);
+    const read = () =>
+      withTenant(tid, async (tx) => (await tx.select().from(roles).where(eq(roles.id, clone)))[0]);
+    const before = await read();
+    expect((await del(source, owner.token)).status).toBe(204);
+    const after = await read();
+    expect(after?.basedOnRoleId).toBeNull();
+    expect(after?.version).toBe((before?.version ?? 0) + 1);
+    expect(after!.updatedAt.getTime()).toBeGreaterThan(before!.updatedAt.getTime());
+  });
+
+  it('an unused role with all-scope grants gets the same verdict from PATCH removal and DELETE', async () => {
+    const mk = async () => {
+      const id = await makeRole(`Wide ${uuidv7()}`);
+      await withTenant(tid, (tx) =>
+        tx
+          .insert(rolePermissions)
+          .values({ tenantId: tid, roleId: id, permissionKey: 'customer.export', scope: 'all' }),
+      );
+      return id;
+    };
+    const [a, b] = [await mk(), await mk()];
+    const p = await send(server.port, 'PATCH', `${HOST}:${server.port}`, `/roles/${a}`, {
+      lines: auth(manager.token),
+      body: JSON.stringify({ version: 1, grants: [] }),
+    });
+    const d = await del(b, manager.token);
+    expect([p.status, d.status]).toEqual([200, 204]);
+  });
+
   it('delete racing a role replacement that adds the role: exactly one wins, no dangling holder', async () => {
     for (let i = 0; i < 4; i += 1) {
       const id = await makeRole(`Race ${i}`);

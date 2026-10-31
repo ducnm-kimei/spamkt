@@ -34,6 +34,7 @@ import {
   insertCustomRole,
   isRoleInUse,
   isRoleNameTaken,
+  isSystemRole,
   replaceGrants,
 } from './roles.repository.js';
 import { scopedNotFound } from './scope-sql.js';
@@ -185,7 +186,7 @@ export class RolesService {
           }
           const current = await findRole(tx, roleId);
           if (current === undefined) throw scopedNotFound();
-          if (current.systemKey !== null) {
+          if (isSystemRole(current)) {
             throw new AppException(403, ROLE_ERROR_CODES.SYSTEM_ROLE_IMMUTABLE);
           }
           // Owner-only grants in the body: decided only after existence and the system-role check.
@@ -298,13 +299,25 @@ export class RolesService {
           }
           const current = await findRole(tx, roleId);
           if (current === undefined) throw scopedNotFound();
-          if (current.systemKey !== null || current.isSystem) {
+          if (isSystemRole(current)) {
             throw new AppException(403, ROLE_ERROR_CODES.SYSTEM_ROLE_IMMUTABLE);
           }
+          // Decision: ROLE_IN_USE (409) is returned even when the holders are outside the caller's
+          // scope. This discloses one bit (the role is held) and is accepted: it is needed for
+          // correctness, and the holders themselves are never named.
           if (await hasRoleHolder(tx, roleId)) {
             throw new AppException(409, ROLE_ERROR_CODES.ROLE_IN_USE);
           }
-          if (!(await deleteCustomRole(tx, roleId))) throw scopedNotFound();
+          // Same authority rule as a PATCH that removes every grant. With no holder (checked
+          // above) that is role.manage plus the grant shape, exactly what PATCH applies.
+          await authorizeRoleChange(tx, actor.userId, loaded.effective, roleId, [], {
+            checked: [],
+            old: current.grants,
+          });
+          if (!(await deleteCustomRole(tx, roleId))) {
+            // Unreachable after the checks above under the revision lock: not a 404.
+            throw new Error('custom role vanished or turned system during delete');
+          }
           return {
             result: undefined,
             audit: [
