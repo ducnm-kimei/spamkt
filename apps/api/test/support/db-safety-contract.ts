@@ -381,6 +381,13 @@ export const DEFINER_FUNCTIONS: Names = {
   // test/db/platform-tenant-audit.test.sql and platform-tenant-audit.test.ts.
   'public.platform_record_tenant_audit(uuid, uuid, text, uuid, jsonb, jsonb, inet, uuid)':
     'Platform tenant audit: writes the audit_logs row, its outbox event and platform_audit_logs in the caller transaction for a closed action list',
+  // S1-16d (migration 0025, CLAUDE.md invariant 1 exception 3, Q-14 (a), Q-17 (a)): EXECUTE for
+  // spa_platform only. Creates a NEW tenant atomically in the caller transaction (tenant, default
+  // domain, subscription, wrapped keys, the five system roles, first branch, invited owner,
+  // activation digest, creation audit) and refuses an existing id or slug; asserted in
+  // test/db/platform-provisioning.test.sql and platform-provisioning.test.ts.
+  'public.provision_tenant(uuid, text, text, text, uuid, integer, integer, integer, text, bytea, text, bytea, text, uuid, text, uuid, text, text, text, bytea, uuid, inet, uuid)':
+    'Atomic provisioning of a new tenant (tenant, domain, subscription, wrapped keys, system roles, first branch, invited owner, activation digest, creation audit); never touches an existing tenant',
 };
 
 /**

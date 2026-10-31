@@ -176,6 +176,13 @@
       "when": 1793442430111,
       "tag": "0024_platform_tenant_audit",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1793446030111,
+      "tag": "0025_provision_tenant",
+      "breakpoints": true
     }
   ]
 }
