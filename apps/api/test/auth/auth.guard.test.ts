@@ -594,6 +594,9 @@ describe('route access metadata', () => {
         expect(access).toEqual({
           'GET /healthz': 'public',
           'GET /readyz': 'public',
+          'GET /permissions': 'permission:role.manage', // S1-14b
+          'GET /roles': 'permission:role.manage',
+          'GET /roles/:id': 'permission:role.manage',
           'GET /branches': 'authenticated', // S1-12c
           'GET /branches/:id': 'authenticated',
           'PATCH /branches/:id': 'permission:tenant.settings',

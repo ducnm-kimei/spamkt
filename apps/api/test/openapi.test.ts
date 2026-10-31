@@ -58,6 +58,12 @@ import {
   STAFF_STATUSES,
   tenantProfileResponseSchema,
   tenantSubscriptionResponseSchema,
+  permissionCatalogueResponseSchema,
+  permissionCatalogueEntrySchema,
+  roleSummarySchema,
+  roleSchema,
+  auditPermissionGrantSchema,
+  roleListResponseSchema,
 } from '@spamkt/shared';
 import type { z } from 'zod';
 import { DEV_MASTER_KEY } from '../src/platform/config/crypto.js';
@@ -67,6 +73,7 @@ import { AUTH_MODELS } from '../src/modules/auth/auth.controller.js';
 import { OTP_MODELS } from '../src/modules/auth/otp.controller.js';
 import { ME_MODELS } from '../src/modules/rbac/me.controller.js';
 import { TENANT_MODELS } from '../src/modules/tenant/tenant.controller.js';
+import { ROLE_MODELS } from '../src/modules/rbac/roles.dto.js';
 import { BRANCH_MODELS } from '../src/modules/branch/branch.controller.js';
 import { STAFF_MODELS } from '../src/modules/user/staff.dto.js';
 import { SESSION_MODELS } from '../src/modules/auth/me-sessions.controller.js';
@@ -184,10 +191,13 @@ describe('OpenAPI generation', () => {
       '/me/password', // S1-09h
       '/me/sessions', // S1-09e
       '/me/sessions/{id}',
+      '/permissions', // S1-14b
       '/platform/auth/login',
       '/platform/auth/logout',
       '/platform/auth/refresh',
       '/readyz',
+      '/roles', // S1-14b
+      '/roles/{id}',
       '/tenant', // S1-12a
       '/tenant/login-otp', // S1-11f
       '/tenant/logo', // S1-12f
@@ -384,6 +394,13 @@ describe('development push check (S0-11c)', () => {
       ['StaffUpdateRequestDto', staffUpdateRequestSchema],
       // S1-13h: role replacement.
       ['StaffAssignmentsReplaceRequestDto', staffAssignmentsReplaceRequestSchema],
+      // S1-14b: role reads.
+      ['PermissionCatalogueDto', permissionCatalogueResponseSchema],
+      ['PermissionCatalogueEntryDto', permissionCatalogueEntrySchema],
+      ['RoleSummaryDto', roleSummarySchema],
+      ['RoleDto', roleSchema],
+      ['RoleGrantDto', auditPermissionGrantSchema],
+      ['RoleListDto', roleListResponseSchema],
     ];
     for (const [name, schema] of pairs) {
       const dto = schemaOf(doc, name);
@@ -561,6 +578,7 @@ describe('pagination schemas', () => {
         ...Object.keys(ME_MODELS),
         ...Object.keys(TENANT_MODELS),
         ...Object.keys(BRANCH_MODELS),
+        ...Object.keys(ROLE_MODELS),
         ...Object.keys(STAFF_MODELS),
         ...Object.keys(SESSION_MODELS),
         ...Object.keys(PASSWORD_CHANGE_MODELS),

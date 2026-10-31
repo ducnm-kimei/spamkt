@@ -276,6 +276,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/permissions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The permission catalogue: modules, scopes, sensitivity, owner-only, phase, i18n keys. */
+    get: operations['listPermissions'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/platform/auth/login': {
     parameters: {
       query?: never;
@@ -336,6 +353,40 @@ export interface paths {
     };
     /** Readiness (monitoring only): Postgres and Redis answer. */
     get: operations['getReadyz'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/roles': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The tenant's role definitions (system roles flagged), by id. */
+    get: operations['listRoles'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/roles/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** One role definition with its grants. */
+    get: operations['getRole'];
     put?: never;
     post?: never;
     delete?: never;
@@ -828,6 +879,51 @@ export interface components {
        */
       newPassword: string;
     };
+    PermissionCatalogueDto: {
+      items: components['schemas']['PermissionCatalogueEntryDto'][];
+    };
+    PermissionCatalogueEntryDto: {
+      /** @description i18n message key of the permission. */
+      labelKey: string;
+      module: string;
+      /** @description i18n message key of its module. */
+      moduleLabelKey: string;
+      /** @description Only the owner role holds it; custom roles cannot grant it. */
+      ownerOnly: boolean;
+      /** @enum {string} */
+      permission:
+        | 'chat.view'
+        | 'chat.send'
+        | 'chat.assign'
+        | 'user.manage'
+        | 'role.manage'
+        | 'channel.connect'
+        | 'customer.view'
+        | 'customer.edit'
+        | 'customer.clinical.view'
+        | 'customer.clinical.note'
+        | 'customer.phone.full'
+        | 'customer.export'
+        | 'conversation.delete'
+        | 'appointment.approve'
+        | 'appointment.create'
+        | 'appointment.view'
+        | 'shift.manage'
+        | 'shift.view'
+        | 'shift.register'
+        | 'campaign.create'
+        | 'campaign.approve'
+        | 'report.view'
+        | 'inventory.view'
+        | 'inventory.consume'
+        | 'tenant.settings'
+        | 'subscription.manage'
+        | 'audit.view';
+      /** @enum {number} */
+      phase: 1 | 2;
+      scopes: ('own' | 'assigned' | 'branch' | 'all')[];
+      sensitive: boolean;
+    };
     PlatformAccessTokenResponseDto: {
       /** @description Platform access token (JWT): send as Authorization: Bearer. */
       accessToken: string;
@@ -868,6 +964,86 @@ export interface components {
        * @enum {string}
        */
       type: 'about:blank';
+    };
+    RoleDto: {
+      /** Format: uuid */
+      basedOnRoleId: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      grants: components['schemas']['RoleGrantDto'][];
+      /** Format: uuid */
+      id: string;
+      /** @description System roles are read-only. */
+      isSystem: boolean;
+      name: string;
+      /**
+       * @description System roles only.
+       * @enum {string|null}
+       */
+      systemKey: 'owner' | 'manager' | 'doctor' | 'sale' | 'technician' | null;
+      /** Format: date-time */
+      updatedAt: string;
+      version: number;
+    };
+    RoleGrantDto: {
+      /** @enum {string} */
+      permission:
+        | 'chat.view'
+        | 'chat.send'
+        | 'chat.assign'
+        | 'user.manage'
+        | 'role.manage'
+        | 'channel.connect'
+        | 'customer.view'
+        | 'customer.edit'
+        | 'customer.clinical.view'
+        | 'customer.clinical.note'
+        | 'customer.phone.full'
+        | 'customer.export'
+        | 'conversation.delete'
+        | 'appointment.approve'
+        | 'appointment.create'
+        | 'appointment.view'
+        | 'shift.manage'
+        | 'shift.view'
+        | 'shift.register'
+        | 'campaign.create'
+        | 'campaign.approve'
+        | 'report.view'
+        | 'inventory.view'
+        | 'inventory.consume'
+        | 'tenant.settings'
+        | 'subscription.manage'
+        | 'audit.view';
+      /** @enum {string} */
+      scope: 'own' | 'assigned' | 'branch' | 'all';
+    };
+    RoleListDto: {
+      items: components['schemas']['RoleSummaryDto'][];
+      /**
+       * Format: uuid
+       * @description Next `cursor`.
+       */
+      nextCursor: string | null;
+    };
+    RoleSummaryDto: {
+      /** Format: uuid */
+      basedOnRoleId: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      id: string;
+      /** @description System roles are read-only. */
+      isSystem: boolean;
+      name: string;
+      /**
+       * @description System roles only.
+       * @enum {string|null}
+       */
+      systemKey: 'owner' | 'manager' | 'doctor' | 'sale' | 'technician' | null;
+      /** Format: date-time */
+      updatedAt: string;
+      version: number;
     };
     ScopeDto: {
       /** @description The whole tenant; absorbs every other part. */
@@ -2510,6 +2686,65 @@ export interface operations {
       };
     };
   };
+  listPermissions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PermissionCatalogueDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing role.manage (PERMISSION_DENIED). The user lacks the functional permission role.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   platformAuthLogin: {
     parameters: {
       query?: never;
@@ -2758,6 +2993,147 @@ export interface operations {
       /** @description Not ready (code NOT_READY); names no dependency. */
       503: {
         headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listRoles: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RoleListDto'];
+        };
+      };
+      /** @description Malformed cursor, limit or query (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing role.manage (PERMISSION_DENIED). The user lacks the functional permission role.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getRole: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RoleDto'];
+        };
+      };
+      /** @description Malformed role id (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing role.manage (PERMISSION_DENIED). The user lacks the functional permission role.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing or of another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
           [name: string]: unknown;
         };
         content: {
