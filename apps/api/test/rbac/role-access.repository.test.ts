@@ -35,13 +35,23 @@ async function fixture() {
     'u5',
     'invited',
     'disabled',
+    'u6',
+    'u7',
   ];
   const ids = Object.fromEntries(names.map((k) => [k, uuidv7()])) as Record<string, string>;
   const r = Object.fromEntries(
-    ['plain', 'other', 'strong', 'hidden', 'chain', 'archived', 'inactive', 'unused'].map((k) => [
-      k,
-      uuidv7(),
-    ]),
+    [
+      'plain',
+      'other',
+      'strong',
+      'hidden',
+      'chain',
+      'archived',
+      'inactive',
+      'unused',
+      'legacy',
+      'legacy2',
+    ].map((k) => [k, uuidv7()]),
   ) as Record<string, string>;
   const exportRole = uuidv7();
   const sys = await withTenant(tenantId, async (tx) => {
@@ -57,6 +67,12 @@ async function fixture() {
       })),
     );
     await tx.insert(rolePermissions).values([
+      ...['legacy', 'legacy2'].map((k) => ({
+        tenantId,
+        roleId: r[k]!,
+        permissionKey: 'audit.view',
+        scope: 'branch' as const, // stored invalid grant (dropped by the resolver)
+      })),
       ...Object.values(r).map((roleId) => ({
         tenantId,
         roleId,
@@ -96,6 +112,9 @@ async function fixture() {
       ['u5', b3, r.archived!],
       ['invited', b1, r.inactive!],
       ['disabled', b1, r.inactive!],
+      ['u7', b2, r.legacy!],
+      ['u6', b1, r.legacy2!],
+      ['u6', b2, exportRole], // stronger than a manager
     ];
     await tx
       .insert(userBranchRoles)
@@ -175,19 +194,53 @@ describe('authorizeRoleChange', () => {
     expect(inactive.affectedUserIds.toSorted()).toEqual([f.ids.invited, f.ids.disabled].sort());
   });
 
-  it('a disabled or invited stronger holder keeps its strength (as if active)', async () => {
-    const f = await fixture();
-    await withTenant(f.tenantId, async (tx) => {
-      await tx.insert(userBranchRoles).values({
-        tenantId: f.tenantId,
-        userId: f.ids.disabled!,
-        branchId: null,
-        roleId: f.sys.owner,
+  it('a disabled or invited holder stronger than the actor, at a covered branch, is 403 (as if active)', async () => {
+    for (const k of ['disabled', 'invited'] as const) {
+      const f = await fixture();
+      await withTenant(f.tenantId, async (tx) => {
+        const [x] = await tx.select().from(roles).where(eq(roles.name, 'Role export'));
+        await tx.insert(userBranchRoles).values({
+          tenantId: f.tenantId,
+          userId: f.ids[k]!,
+          branchId: f.b2,
+          roleId: x!.id,
+        });
       });
-    });
-    await expect(code(run(f.tenantId, f.ids.mgr!, f.r.inactive!, view('branch')))).resolves.toBe(
-      '404 NOT_FOUND', // chain-wide owner assignment is outside a branch manager's reach
+      // mgr12 covers b1 and b2, so scope passes; the holder holds customer.export, mgr12 does not.
+      await expect(
+        code(run(f.tenantId, f.ids.mgr12!, f.r.inactive!, view('branch'))),
+      ).resolves.toBe('403 ROLE_ESCALATION');
+      await expect(
+        code(run(f.tenantId, f.ids.owner!, f.r.inactive!, view('branch'))),
+      ).resolves.toBe(200);
+    }
+  });
+
+  it('a stored invalid grant never blocks a repair by an authorized actor', async () => {
+    const f = await fixture();
+    await expect(code(run(f.tenantId, f.ids.mgr12!, f.r.legacy!, view('branch')))).resolves.toBe(
+      200,
     );
+    await expect(code(run(f.tenantId, f.ids.mgr12!, f.r.legacy!, []))).resolves.toBe(200);
+    // A weaker actor still cannot: u6 holds customer.export elsewhere.
+    await expect(code(run(f.tenantId, f.ids.mgr12!, f.r.legacy2!, view('branch')))).resolves.toBe(
+      '403 ROLE_ESCALATION',
+    );
+  });
+
+  it('an invalid or owner-only NEW payload is 422 with or without holders', async () => {
+    const f = await fixture();
+    const bad: Grants[] = [
+      [{ permission: 'channel.connect', scope: 'all' }],
+      [{ permission: 'nope.nope', scope: 'all' }],
+    ];
+    for (const next of bad) {
+      for (const role of [f.r.strong!, f.r.unused!, f.r.other!]) {
+        await expect(code(run(f.tenantId, f.ids.mgr12!, role, next))).resolves.toBe(
+          '422 INVALID_GRANT',
+        );
+      }
+    }
   });
 
   it('owner and system roles are refused, even for the owner', async () => {

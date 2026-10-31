@@ -3,11 +3,14 @@
 // owns the transaction, has taken lockRbacRevision(tx) and loaded `actor` afterwards; nothing here
 // opens a transaction or locks. Roles are tenant-wide definitions, but editing one changes the
 // rights of everybody holding it, so the actor must be able to have granted AND to manage each
-// holder, whether the holder is invited, disabled, at an archived branch, chain-wide or out of the
-// actor's sight (evaluated AS IF ACTIVE).
+// holder, whether the holder is invited, disabled, chain-wide or out of the actor's sight
+// (evaluated AS IF ACTIVE). The strength comparison (authorizeAccountAccess) counts the holder's
+// assignments at ACTIVE branches only; assignments at archived branches are not part of it, but the
+// per-role canAssign check below still runs over every stored location, archived ones included.
 //
 // Order: role.manage present (403) -> role exists in the tenant (404) -> system role (403
-// SYSTEM_ROLE_IMMUTABLE, owner included) -> SCOPE for all holders (role.manage covers every
+// SYSTEM_ROLE_IMMUTABLE, owner included) -> the NEW grants are valid (422 INVALID_GRANT, whether or
+// not the role has holders; old stored grants never block a repair) -> SCOPE for all holders (role.manage covers every
 // location; user.manage covers every holder's whole account: 404, no hidden holder is disclosed)
 // -> AUTHORITY (403 ROLE_ESCALATION): the actor is not weaker than any holder, and canAssign
 // accepts the OLD and the NEW grants at every stored location (so a edit can neither raise nor
@@ -75,6 +78,11 @@ export async function authorizeRoleChange(
   );
   if (role === undefined) throw scopedNotFound();
   if (role.systemKey !== null) throw new AppException(403, 'SYSTEM_ROLE_IMMUTABLE');
+  // Plain validity of the new grants first (no holders, so no scope or authority verdict here).
+  const shape = canGrantRole(actor, { current: { systemKey: null }, next, locations: [] });
+  if (!shape.ok && (shape.reason === 'INVALID_GRANT' || shape.reason === 'OWNER_ONLY')) {
+    refuse(shape);
+  }
   const { rows } = await tx.execute(sql`
     SELECT user_id::text AS "userId", branch_id::text AS "branchId"
       FROM user_branch_roles WHERE role_id = ${role.id}::uuid
@@ -112,8 +120,8 @@ export async function authorizeRoleChange(
   for (const { userId, branchId } of holders) {
     const target = { isOwner: owners.get(userId) === true };
     const old = canAssign(actor, { role, location: branchId, target });
-    // A stored invalid grant is dropped by the resolver: not an escalation verdict.
-    if (!old.ok && old.reason !== 'INVALID_GRANT') refuse(old);
+    // A stored invalid or owner-only grant is dropped by the resolver: it must not block a repair.
+    if (!old.ok && old.reason !== 'INVALID_GRANT' && old.reason !== 'OWNER_ONLY') refuse(old);
     refuse(
       canAssign(actor, { role: { systemKey: null, grants: next }, location: branchId, target }),
     );
