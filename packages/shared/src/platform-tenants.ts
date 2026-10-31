@@ -30,6 +30,8 @@ export const PLATFORM_TENANT_ERROR_CODES = {
   PROVISION_TENANT_EXISTS: 'PROVISION_TENANT_EXISTS',
   /** 409: the default hostname is held by another tenant. */
   PROVISION_DOMAIN_TAKEN: 'PROVISION_DOMAIN_TAKEN',
+  /** 500, never shown: the platform admin is unknown or inactive (SQLSTATE P0002 without a message; no SQL message carries this code). */
+  PROVISION_ADMIN_UNKNOWN: 'PROVISION_ADMIN_UNKNOWN',
   /** 500, never shown: the database context was not the new tenant (a server bug). */
   PROVISION_CONTEXT_MISMATCH: 'PROVISION_CONTEXT_MISMATCH',
   /** 409 domain add: the hostname is registered to some tenant. */
