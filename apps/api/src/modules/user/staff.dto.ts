@@ -154,6 +154,16 @@ export class StaffUpdateRequestDto {
   email?: string | null;
 }
 
+@ApiSchema({ description: 'Replaces only the assignments the caller may manage; empty is valid.' })
+export class StaffAssignmentsReplaceRequestDto {
+  @ApiProperty({
+    type: [StaffAssignmentDto],
+    maxItems: STAFF_ASSIGNMENTS_MAX,
+    description: 'One role per location (at most one chain-wide, branchId null).',
+  })
+  assignments!: StaffAssignmentDto[];
+}
+
 export class StaffCreateResponseDto {
   @ApiProperty({ type: StaffDto })
   user!: StaffDto;
@@ -169,6 +179,7 @@ export const STAFF_MODELS = {
   StaffAssignmentDto,
   StaffCreateRequestDto,
   StaffUpdateRequestDto,
+  StaffAssignmentsReplaceRequestDto,
   StaffCreateResponseDto,
   StaffBranchDto,
   StaffRoleDto,

@@ -620,6 +620,7 @@ describe('route access metadata', () => {
           'POST /users/:id/disable': 'permission:user.manage', // S1-09g
           'POST /users/:id/enable': 'permission:user.manage',
           'POST /users/:id/unlock': 'permission:user.manage',
+          'PUT /users/:id/branch-roles': 'permission:user.manage',
           'POST /me/password': 'authenticated', // S1-09h
           'POST /users/:id/activation-link': 'permission:user.manage', // S1-10e
           'POST /users/:id/password-reset-link': 'permission:user.manage',
