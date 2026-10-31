@@ -16,6 +16,7 @@ import { PermissionsController } from './permissions.controller.js';
 import { RolesController } from './roles.controller.js';
 import { createPermissionCacheRedis, PermissionCache } from './permission-cache.js';
 import { PermissionChanges } from './permission-change.js';
+import { RolesService } from './roles.service.js';
 import { PermissionsService } from './permissions.service.js';
 
 export const PERMISSION_CACHE_REDIS = Symbol('PERMISSION_CACHE_REDIS');
@@ -39,6 +40,7 @@ export const PERMISSION_CACHE_REDIS = Symbol('PERMISSION_CACHE_REDIS');
       inject: [PermissionCache],
       useFactory: (cache: PermissionCache) => new PermissionsService(cache),
     },
+    RolesService,
     {
       provide: PermissionChanges,
       inject: [PermissionCache, AuditWriter, LOGGER],
@@ -46,7 +48,7 @@ export const PERMISSION_CACHE_REDIS = Symbol('PERMISSION_CACHE_REDIS');
         new PermissionChanges(cache, audit, logger),
     },
   ],
-  exports: [PermissionsService, PermissionChanges],
+  exports: [PermissionsService, PermissionChanges, RolesService],
 })
 export class RbacModule implements OnApplicationShutdown {
   constructor(@Inject(PERMISSION_CACHE_REDIS) private readonly redis: Redis) {}

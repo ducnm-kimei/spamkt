@@ -149,6 +149,10 @@ export function canGrantRole(
   if (input.current !== null && input.current.systemKey !== null) return no('SYSTEM_ROLE');
   const checked = checkGrants(input.next, false);
   if ('reason' in checked) return no(checked.reason);
+  // The owner holds the whole catalogue by definition (even a permission its template omits, such
+  // as shift.register): cloning any system role must stay possible. Owner-only grants were
+  // refused above.
+  if (actor.isOwner) return OK;
   const locations = [...new Set(input.locations)];
   if (locations.length === 0)
     return covered(actor, checked.grants, undefined) ? OK : no('ROLE_ESCALATION');

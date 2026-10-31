@@ -39,7 +39,8 @@ export interface RoleChangeAuthorization {
 type NewGrants = Parameters<typeof canGrantRole>[1]['next'];
 type Verdict = ReturnType<typeof canGrantRole>;
 
-function refuse(verdict: Verdict): void {
+/** Throws the API error of a refusing canGrantRole / canAssign verdict (no-op when allowed). */
+export function refuse(verdict: Verdict): void {
   if (verdict.ok) return;
   switch (verdict.reason) {
     case 'PERMISSION_DENIED':

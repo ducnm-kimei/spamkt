@@ -285,6 +285,20 @@ describe('sanitizeAuditEntry', () => {
     expect(entry.after).toEqual({ permissions });
   });
 
+  it('role.created accepts basedOnRoleId (uuid only) and rejects other extra fields', () => {
+    const base = { action: 'role.created', actor: user(), objectId: uuidv7() } as const;
+    const basedOnRoleId = uuidv7();
+    expect(
+      sanitizeAuditEntry({ ...base, after: { permissions: [], basedOnRoleId } }).after,
+    ).toEqual({
+      permissions: [],
+      basedOnRoleId,
+    });
+    expect(() =>
+      sanitizeAuditEntry({ ...base, after: { permissions: [], basedOnRoleId: 'Sale' } }),
+    ).toThrow();
+  });
+
   it('records snapshots with a permission/scope pair the catalogue no longer accepts', () => {
     // History must stay writable after a §3.7 change: only names and the four scopes are checked.
     const before = { permissions: [{ permission: 'chat.view', scope: 'own' }] };
