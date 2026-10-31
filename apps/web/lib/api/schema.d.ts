@@ -431,6 +431,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/users': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Staff visible through a covered active-branch assignment, newest id first. */
+    get: operations['listUsers'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/users/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** One staff member visible to the reader. */
+    get: operations['getUser'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/users/{id}/activation-link': {
     parameters: {
       query?: never;
@@ -848,6 +882,51 @@ export interface components {
       isCurrent: boolean;
       /** Format: date-time */
       lastSeenAt: string;
+    };
+    StaffBranchDto: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
+    StaffDto: {
+      /** Format: date-time */
+      createdAt: string;
+      email: string | null;
+      fullName: string;
+      /** @description Some memberships are outside the reader scope ("other branch"); not listed. */
+      hasHiddenMemberships: boolean;
+      /** Format: uuid */
+      id: string;
+      /** Format: date-time */
+      lastLoginAt: string | null;
+      /** @description Memberships inside the reader scope only. */
+      memberships: components['schemas']['StaffMembershipDto'][];
+      /** @description The full E.164 number, shown to every user.manage reader; null when none. */
+      phone: string | null;
+      /** @enum {string} */
+      status: 'invited' | 'active' | 'disabled';
+    };
+    StaffListDto: {
+      items: components['schemas']['StaffDto'][];
+      /** @description Next `cursor`. */
+      nextCursor: string | null;
+      /** @description Users matching the visibility and filters, ignoring the cursor. */
+      total: number;
+    };
+    StaffMembershipDto: {
+      /** @description null: chain-wide. */
+      branch: components['schemas']['StaffBranchDto'] | null;
+      role: components['schemas']['StaffRoleDto'];
+    };
+    StaffRoleDto: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /**
+       * @description null: a custom role.
+       * @enum {string|null}
+       */
+      systemKey: 'owner' | 'manager' | 'doctor' | 'sale' | 'technician' | null;
     };
     SubscriptionPlanDto: {
       /** @description false: retired for new subscriptions; this one stays valid. */
@@ -3137,6 +3216,154 @@ export interface operations {
         };
       };
       /** @description The tenant has no subscription (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listUsers: {
+    parameters: {
+      query?: {
+        /** @description UI branch selector: comma-separated ids (or repeated); only narrows, never widens. */
+        branchIds?: string;
+        limit?: number;
+        cursor?: string;
+        /** @description Name, email or phone; blank means no filter. */
+        q?: string;
+        roleId?: string;
+        branchId?: string;
+        status?: 'invited' | 'active' | 'disabled';
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['StaffListDto'];
+        };
+      };
+      /** @description Unknown or malformed query (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing user.manage (PERMISSION_DENIED). The user lacks the functional permission user.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getUser: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['StaffDto'];
+        };
+      };
+      /** @description Malformed user id (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing user.manage (PERMISSION_DENIED). The user lacks the functional permission user.manage at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Outside the scope, missing or of another tenant (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
         headers: {
           [name: string]: unknown;

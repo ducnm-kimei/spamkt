@@ -7,13 +7,7 @@
 // customer.phone.full): the response schema takes only an E.164 number. A membership outside the
 // reader's `user.manage` scope is not listed at all; only a boolean says some exist.
 import { z } from 'zod';
-import {
-  EMAIL_MAX_LENGTH,
-  E164_PHONE_PATTERN,
-  isWellFormedText,
-  normalizeEmail,
-  normalizePhone,
-} from './auth.ts';
+import { EMAIL_MAX_LENGTH, isWellFormedText, normalizeEmail, normalizePhone } from './auth.ts';
 import { cursorSchema, pageLimitSchema } from './api-contracts.ts';
 import { credentialLinkResponseSchema } from './credential-token.ts';
 import type { ErrorCode } from './errors.ts';
@@ -128,7 +122,8 @@ export const staffListQuerySchema = z.strictObject({
   q: normalized(STAFF_SEARCH_MAX_LENGTH)
     .transform((v) => (v === '' ? undefined : v))
     .optional(),
-  cursor: cursorSchema.optional(),
+  /** The last id of the previous page: a malformed one is a 400, not an empty page. */
+  cursor: lowerUuid.optional(),
   limit: pageLimitSchema.default(STAFF_PAGE_LIMIT_DEFAULT),
 });
 export type StaffListQuery = z.infer<typeof staffListQuerySchema>;
@@ -148,14 +143,14 @@ export type StaffMembership = z.infer<typeof staffMembershipSchema>;
 export const staffSchema = z.strictObject({
   id: z.uuid(),
   fullName: z.string().min(1),
-  /** Full E.164 for a `user.manage` reader; null when none. */
-  phone: z.string().regex(E164_PHONE_PATTERN).nullable(),
-  email: z.string().min(1).max(EMAIL_MAX_LENGTH).nullable(),
+  /** Full number for a `user.manage` reader; null when none. Response side: as stored, never stricter than the DB. */
+  phone: z.string().nullable(),
+  email: z.string().nullable(),
   status: z.enum(STAFF_STATUSES),
   lastLoginAt: z.iso.datetime().nullable(),
   createdAt: z.iso.datetime(),
   /** Visible memberships only. */
-  memberships: z.array(staffMembershipSchema).max(STAFF_ASSIGNMENTS_MAX),
+  memberships: z.array(staffMembershipSchema),
   /** Some memberships are outside the reader's scope; their number is not revealed. */
   hasHiddenMemberships: z.boolean(),
 });

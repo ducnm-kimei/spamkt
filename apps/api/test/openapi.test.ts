@@ -45,6 +45,11 @@ import {
   PROBLEM_CONTENT_TYPE,
   problemSchema,
   scopeSchema,
+  staffListResponseSchema,
+  staffMembershipSchema,
+  staffSchema,
+  STAFF_PAGE_LIMIT_MAX,
+  STAFF_STATUSES,
   tenantProfileResponseSchema,
   tenantSubscriptionResponseSchema,
 } from '@spamkt/shared';
@@ -57,6 +62,7 @@ import { OTP_MODELS } from '../src/modules/auth/otp.controller.js';
 import { ME_MODELS } from '../src/modules/rbac/me.controller.js';
 import { TENANT_MODELS } from '../src/modules/tenant/tenant.controller.js';
 import { BRANCH_MODELS } from '../src/modules/branch/branch.controller.js';
+import { STAFF_MODELS } from '../src/modules/user/staff.dto.js';
 import { SESSION_MODELS } from '../src/modules/auth/me-sessions.controller.js';
 import { PLATFORM_AUTH_MODELS } from '../src/modules/platform/auth/platform-auth.controller.js';
 import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
@@ -181,6 +187,8 @@ describe('OpenAPI generation', () => {
       '/tenant/logo', // S1-12f
       '/tenant/logo-upload', // S1-12f
       '/tenant/subscription',
+      '/users', // S1-13c
+      '/users/{id}', // S1-13c
       '/users/{id}/activation-link', // S1-10e
       '/users/{id}/disable', // S1-09g
       '/users/{id}/enable',
@@ -355,6 +363,12 @@ describe('development push check (S0-11c)', () => {
       ['TenantSettingsDto', tenantProfileResponseSchema.shape.settings],
       ['TenantSubscriptionDto', tenantSubscriptionResponseSchema],
       ['SubscriptionPlanDto', tenantSubscriptionResponseSchema.shape.plan],
+      // S1-13c: staff list and detail.
+      ['StaffDto', staffSchema],
+      ['StaffMembershipDto', staffMembershipSchema],
+      ['StaffRoleDto', staffMembershipSchema.shape.role],
+      ['StaffBranchDto', staffMembershipSchema.shape.branch.unwrap()],
+      ['StaffListDto', staffListResponseSchema],
     ];
     for (const [name, schema] of pairs) {
       const dto = schemaOf(doc, name);
@@ -363,6 +377,36 @@ describe('development push check (S0-11c)', () => {
       expect(Object.keys(dto?.properties ?? {}).sort(), name).toEqual([...keys].sort());
       expect([...(dto?.required ?? [])].sort(), name).toEqual([...required].sort());
     }
+  });
+});
+
+describe('Staff DTOs carry the constraints of the shared contract (S1-13c)', () => {
+  it('agree on enums, bounds and nullability, and the zod schema accepts what the DTO describes', async () => {
+    const doc = await createOpenApiDocument();
+    const staff = schemaOf(doc, 'StaffDto')?.properties ?? {};
+    expect(staff.status).toMatchObject({ enum: [...STAFF_STATUSES] });
+    expect(staff.phone).toMatchObject({ nullable: true });
+    expect(staff.phone).not.toHaveProperty('pattern');
+    expect(staff.memberships).not.toHaveProperty('maxItems');
+    const list = schemaOf(doc, 'StaffListDto')?.properties ?? {};
+    expect(list.items).toMatchObject({ maxItems: STAFF_PAGE_LIMIT_MAX });
+    expect(list.total).toMatchObject({ type: 'integer', minimum: 0 });
+    const sample = {
+      id: '0190a1b2-0000-7000-8000-000000000001',
+      fullName: 'A',
+      phone: '+84900000001',
+      email: null,
+      status: 'invited',
+      lastLoginAt: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      memberships: [],
+      hasHiddenMemberships: true,
+    };
+    expect(staffSchema.safeParse(sample).success).toBe(true);
+    expect(staffSchema.safeParse({ ...sample, passwordHash: 'x' }).success).toBe(false);
+    expect(
+      staffListResponseSchema.safeParse({ items: [sample], nextCursor: null, total: 1 }).success,
+    ).toBe(true);
   });
 });
 
@@ -489,6 +533,7 @@ describe('pagination schemas', () => {
         ...Object.keys(ME_MODELS),
         ...Object.keys(TENANT_MODELS),
         ...Object.keys(BRANCH_MODELS),
+        ...Object.keys(STAFF_MODELS),
         ...Object.keys(SESSION_MODELS),
         ...Object.keys(PASSWORD_CHANGE_MODELS),
         ...Object.keys(CREDENTIAL_TOKEN_MODELS),
