@@ -11,17 +11,15 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
   STAFF_ERROR_CODES,
-  staffUpdateRequestSchema,
   type Staff,
   type StaffUpdateRequest,
 } from '@spamkt/shared';
-import { eq, sql } from 'drizzle-orm';
-import { users } from '../../db/schema/index.js';
+import { count, eq, sql } from 'drizzle-orm';
+import { userBranchRoles, users } from '../../db/schema/index.js';
 import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
-import { loadEffectivePermissions } from '../rbac/permissions.repository.js';
 import { lockRbacRevision } from '../rbac/revision-lock.js';
 import { authorize } from '../auth/user-status.service.js';
 import { isIdentifierTaken } from './staff-create.repository.js';
@@ -30,6 +28,8 @@ import { findStaff } from './staff-read.repository.js';
 export interface StaffProfileResult {
   readonly userId: string;
   readonly changed: boolean;
+  /** The target has at least one assignment (all of them are hidden in a degraded response). */
+  readonly hasAssignments: boolean;
   /** The row as stored after the edit; enough for a degraded response if the read-back fails. */
   readonly row: Pick<
     Staff,
@@ -55,19 +55,13 @@ export class StaffProfileService {
   async update(
     actor: { tenantId: string; userId: string },
     targetUserId: string,
-    rawInput: StaffUpdateRequest,
+    input: StaffUpdateRequest, // already validated (and normalized) by the controller
     context?: AuditContext,
   ): Promise<StaffProfileResult> {
-    const parsed = staffUpdateRequestSchema.safeParse(rawInput);
-    if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
-    const input = parsed.data;
     const ctx = context === undefined ? {} : { context };
     try {
       return await withTenant(actor.tenantId, async (tx) => {
         await lockRbacRevision(tx);
-        if ((await loadEffectivePermissions(tx, actor.userId)) === undefined) {
-          throw new AppException(403, 'PERMISSION_DENIED');
-        }
         const target = await authorize(tx, actor.userId, targetUserId);
         const [row] = await tx
           .select()
@@ -88,9 +82,14 @@ export class StaffProfileService {
           ...(next.phoneE164 !== row.phoneE164 ? (['phone'] as const) : []),
           ...(next.email !== row.email ? (['email'] as const) : []),
         ];
+        const [assigned] = await tx
+          .select({ n: count() })
+          .from(userBranchRoles)
+          .where(eq(userBranchRoles.userId, target.userId));
         const result = (changed: boolean): StaffProfileResult => ({
           userId: target.userId,
           changed,
+          hasAssignments: (assigned?.n ?? 0) > 0,
           row: {
             fullName: next.fullName,
             phone: next.phoneE164,
@@ -126,6 +125,8 @@ export class StaffProfileService {
       });
     } catch (error) {
       if (isIdentifierTaken(error)) {
+        // Accepted tradeoff (same as create): an editor in scope can observe that an identifier
+        // exists; unavoidable for unique identifiers.
         throw new AppException(409, STAFF_ERROR_CODES.USER_IDENTIFIER_TAKEN);
       }
       throw error;

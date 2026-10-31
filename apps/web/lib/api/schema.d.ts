@@ -953,9 +953,11 @@ export interface components {
        */
       systemKey: 'owner' | 'manager' | 'doctor' | 'sale' | 'technician' | null;
     };
+    /** @description At least one of fullName, phone, email is required (otherwise 400). */
     StaffUpdateRequestDto: {
       /** @description null clears; normalized. */
       email?: string | null;
+      /** @description Must not be blank after trimming. */
       fullName?: string;
       /** @description null clears; normalized to E.164. */
       phone?: string | null;

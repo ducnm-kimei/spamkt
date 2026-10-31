@@ -70,11 +70,20 @@ export class StaffProfileController {
     });
     const full = staffSchema.safeParse(user);
     if (full.success) return full.data;
-    return staffSchema.parse({
+    // Degraded: the memberships are not listed, so they are all reported as hidden if any exist.
+    const degraded = staffSchema.safeParse({
       id: done.userId,
       ...done.row,
       memberships: [],
-      hasHiddenMemberships: true,
+      hasHiddenMemberships: done.hasAssignments,
     });
+    if (degraded.success) return degraded.data;
+    this.log.warn('degraded user projection failed validation; returning the stored row as is');
+    return {
+      id: done.userId,
+      ...done.row,
+      memberships: [],
+      hasHiddenMemberships: done.hasAssignments,
+    };
   }
 }

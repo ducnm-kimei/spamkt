@@ -890,6 +890,7 @@
         "type": "object"
       },
       "StaffUpdateRequestDto": {
+        "description": "At least one of fullName, phone, email is required (otherwise 400).",
         "properties": {
           "email": {
             "description": "null clears; normalized.",
@@ -897,6 +898,7 @@
             "type": "string"
           },
           "fullName": {
+            "description": "Must not be blank after trimming.",
             "maxLength": 120,
             "minLength": 1,
             "type": "string"
