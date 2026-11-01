@@ -97,7 +97,8 @@
     "nav": {
       "home": "Trang chủ",
       "account": "Tài khoản của tôi",
-      "staff": "Nhân viên"
+      "staff": "Nhân viên",
+      "settings": "Cài đặt"
     },
     "branch": {
       "label": "Cơ sở",
@@ -262,7 +263,9 @@
   "common": {
     "close": "Đóng",
     "dismiss": "Đóng thông báo",
-    "notifications": "Thông báo"
+    "notifications": "Thông báo",
+    "confirm": "Xác nhận",
+    "cancel": "Hủy"
   },
   "staff": {
     "title": "Nhân viên",
@@ -343,6 +346,75 @@
       "forbidden": "Bạn không có quyền thực hiện thao tác này.",
       "selfTarget": "Không thực hiện được trên chính tài khoản của bạn.",
       "invalid": "Thông tin chưa hợp lệ. Kiểm tra SĐT, email và các dòng cơ sở – role.",
+      "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+    }
+  },
+  "settings": {
+    "title": "Cài đặt",
+    "tenant": {
+      "title": "Thông tin spa",
+      "name": "Tên spa",
+      "color": "Màu thương hiệu",
+      "loginOtp": "Yêu cầu mã xác thực khi đăng nhập",
+      "loginOtpHint": "Khi bật, mọi nhân viên nhập thêm mã 6 số sau mật khẩu.",
+      "save": "Lưu",
+      "saving": "Đang lưu…",
+      "saved": "Đã lưu cài đặt.",
+      "loadError": "Không tải được cài đặt.",
+      "retry": "Thử lại",
+      "colors": {
+        "teal": "Xanh ngọc",
+        "emerald": "Xanh lục",
+        "blue": "Xanh dương",
+        "violet": "Tím",
+        "pink": "Hồng",
+        "red": "Đỏ",
+        "amber": "Hổ phách",
+        "slate": "Xám xanh"
+      },
+      "noColor": "Chưa chọn"
+    },
+    "branches": {
+      "title": "Cơ sở",
+      "usage": "Đang dùng {used}/{quota} cơ sở của gói",
+      "add": "Thêm cơ sở",
+      "edit": "Sửa",
+      "editLabel": "Sửa {name}",
+      "archive": "Ngừng hoạt động",
+      "archiveLabel": "Ngừng hoạt động {name}",
+      "archived": "Đã ngừng",
+      "showArchived": "Hiện cơ sở đã ngừng",
+      "empty": "Chưa có cơ sở nào.",
+      "loading": "Đang tải…",
+      "loadError": "Không tải được danh sách cơ sở.",
+      "retry": "Thử lại",
+      "loadMore": "Xem thêm",
+      "dialogCreate": "Thêm cơ sở",
+      "dialogEdit": "Sửa cơ sở",
+      "name": "Tên cơ sở",
+      "address": "Địa chỉ",
+      "phone": "SĐT cơ sở",
+      "phoneHint": "Dạng quốc tế, ví dụ +842838123456.",
+      "save": "Lưu",
+      "saving": "Đang lưu…",
+      "cancel": "Hủy",
+      "saved": "Đã lưu cơ sở.",
+      "nameRequired": "Nhập tên cơ sở.",
+      "archiveTitle": "Ngừng hoạt động cơ sở?",
+      "archiveBody": "{name} sẽ không còn trong danh sách chọn và không nhận lịch mới. Không hoàn tác được trên màn hình này.",
+      "archiveConfirm": "Ngừng hoạt động",
+      "archivedDone": "Đã ngừng hoạt động cơ sở."
+    },
+    "errors": {
+      "nameTaken": "Đã có cơ sở đang hoạt động trùng tên này.",
+      "quota": "Đã dùng hết số cơ sở của gói.",
+      "subscription": "Chưa có gói cước. Liên hệ nhà cung cấp.",
+      "lastActive": "Không thể ngừng cơ sở hoạt động cuối cùng.",
+      "archivedBranch": "Cơ sở này đã ngừng hoạt động nên không sửa được.",
+      "otpChannel": "Chưa có kênh gửi mã nên chưa thể bật xác thực khi đăng nhập.",
+      "forbidden": "Bạn không có quyền thực hiện thao tác này.",
+      "notFound": "Không tìm thấy cơ sở này.",
+      "invalid": "Thông tin chưa hợp lệ. Kiểm tra lại các trường.",
       "generic": "Chưa thực hiện được. Thử lại sau ít phút."
     }
   }
