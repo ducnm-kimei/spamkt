@@ -38,6 +38,8 @@ export const PLATFORM_TENANT_ERROR_CODES = {
   DOMAIN_TAKEN: 'DOMAIN_TAKEN',
   /** 422 domain add/remove: the platform host, the tenant root domain or an infrastructure host. */
   DOMAIN_PROTECTED: 'DOMAIN_PROTECTED',
+  /** 422 domain add: the tenant already holds the maximum number of hostnames (100). */
+  DOMAIN_LIMIT_REACHED: 'DOMAIN_LIMIT_REACHED',
   /** 409 domain remove: the default domain cannot be removed. */
   DOMAIN_IS_DEFAULT: 'DOMAIN_IS_DEFAULT',
   /** 409 suspend/reactivate: the tenant is already in the requested state. */
