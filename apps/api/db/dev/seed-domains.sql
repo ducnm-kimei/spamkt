@@ -9,8 +9,10 @@
 -- database without the dev-only marker app.environment = 'development' (set only by the dev compose's
 -- postgres command; the test database has 'test', production none). Refuses when the hostname
 -- belongs to another tenant (SEED_DOMAIN_CONFLICT, no takeover) or has no row because the fixed id is
--- another row's (SEED_DOMAIN_ID_TAKEN), and when the demo tenant already has another default domain
--- (SEED_DOMAIN_DEFAULT_TAKEN, kept). The tenant must exist (FK, 23503): step 1 runs first.
+-- another row's (SEED_DOMAIN_ID_TAKEN).
+-- The tenant must exist (FK, 23503): step 1 runs first. A tenant that already has another default
+-- domain (provisioning registers demo.${TENANT_ROOT_DOMAIN}, which differs from demo.spa.localhost
+-- when TENANT_ROOT_DOMAIN is not the default) is ADOPTED: this step skips with a NOTICE, writes nothing.
 -- Ids: DEMO_FIXTURE in apps/api/src/seed.ts (a test checks the literal); README "Dữ liệu demo".
 -- One DO statement, so apps/api/test/db/seed-domains.test.sql can EXECUTE this file's text.
 DO $seed$
@@ -27,6 +29,12 @@ BEGIN
 		RAISE EXCEPTION 'seed-domains: DEV ONLY, refused: the database lacks app.environment = development'
 			USING ERRCODE = 'insufficient_privilege';
 	END IF;
+	-- Adopt the default domain registered by provisioning (or an operator): nothing to add.
+	IF EXISTS (SELECT 1 FROM public.tenant_domains AS d
+	            WHERE d.tenant_id = demo_tenant AND d.is_default AND d.hostname <> demo_host) THEN
+		RAISE NOTICE 'seed-domains: demo tenant already has another default domain, skipped';
+		RETURN;
+	END IF;
 	-- No conflict target: an existing hostname or id is left alone, then checked below. Inserted
 	-- non-default, so the default-domain index cannot swallow the row; marked default below.
 	INSERT INTO public.tenant_domains (id, tenant_id, hostname, is_default)
@@ -40,11 +48,6 @@ BEGIN
 	END IF;
 	IF owner_id IS DISTINCT FROM demo_tenant THEN
 		RAISE EXCEPTION 'seed-domains: SEED_DOMAIN_CONFLICT, the hostname belongs to another tenant'
-			USING ERRCODE = 'unique_violation';
-	END IF;
-	IF EXISTS (SELECT 1 FROM public.tenant_domains AS d
-	            WHERE d.tenant_id = demo_tenant AND d.is_default AND d.hostname <> demo_host) THEN
-		RAISE EXCEPTION 'seed-domains: SEED_DOMAIN_DEFAULT_TAKEN, the demo tenant has another default domain'
 			USING ERRCODE = 'unique_violation';
 	END IF;
 	UPDATE public.tenant_domains AS d SET is_default = true, updated_at = now()

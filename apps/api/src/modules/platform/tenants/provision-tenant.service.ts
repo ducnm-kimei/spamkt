@@ -48,6 +48,21 @@ export interface ProvisionInput {
   readonly requestId: string;
 }
 
+/**
+ * The token only src/dev-seed.ts passes to provisionForSeed (with fixed ids for the demo fixture).
+ * Not a secret: an explicit "I am the dev seed" flag so no other caller picks ids by accident; the
+ * service also refuses it in production.
+ */
+export const DEV_SEED_PROVISION_TOKEN = 'dev-seed-fixed-ids' as const;
+
+export interface DevSeedProvisioning {
+  readonly token: typeof DEV_SEED_PROVISION_TOKEN;
+  readonly tenantId: string;
+  readonly branchId: string;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export interface ProvisionedTenant {
   readonly tenantId: string;
   readonly slug: string;
@@ -74,11 +89,37 @@ export class ProvisionTenantService {
     return this.provisionValidated(parsed.data, `${parsed.data.slug}.${root}`, input);
   }
 
+  /**
+   * DEV SEED ONLY (src/dev-seed.ts): like provision() but with caller-chosen tenant and first
+   * branch ids, so the demo fixture keeps its documented ids. Refused in production, without the
+   * seed token, or with ids that are not UUIDs. provision() accepts no ids.
+   */
+  async provisionForSeed(
+    input: ProvisionInput,
+    seed: DevSeedProvisioning,
+  ): Promise<ProvisionedTenant> {
+    if (this.config.nodeEnv === 'production' || seed.token !== DEV_SEED_PROVISION_TOKEN) {
+      throw new ProvisionError('PROVISION_CONTEXT_MISMATCH');
+    }
+    if (!UUID_RE.test(seed.tenantId) || !UUID_RE.test(seed.branchId)) {
+      throw new ProvisionError('PROVISION_ARGUMENT_INVALID');
+    }
+    const parsed = platformTenantCreateRequestSchema.safeParse(input.request);
+    const root = this.config.tenantRootDomain;
+    if (!parsed.success || root === undefined) {
+      throw new ProvisionError(
+        parsed.success ? 'PROVISION_CONTEXT_MISMATCH' : 'PROVISION_ARGUMENT_INVALID',
+      );
+    }
+    return this.provisionValidated(parsed.data, `${parsed.data.slug}.${root}`, input, seed);
+  }
+
   /** The database step for an already validated request. Internal: tests reach SQL-side refusals with it. */
   async provisionValidated(
     req: PlatformTenantCreateRequest,
     domain: string,
     input: ProvisionInput,
+    fixed?: DevSeedProvisioning,
   ): Promise<ProvisionedTenant> {
     // Conservative: the owner link must never outlive the reported time. The database stamps
     // now() + TTL a moment AFTER this instant, so start-of-call + TTL is already earlier than the
@@ -86,7 +127,7 @@ export class ProvisionTenantService {
     const expiresAt = new Date(
       Date.now() + CREDENTIAL_TOKEN_TTL_SECONDS.activation * 1000 - ACTIVATION_SKEW_MARGIN_MS,
     );
-    const tenantId = uuidv7();
+    const tenantId = fixed?.tenantId ?? uuidv7();
     const material = await buildProvisionKeyMaterial(this.keys, tenantId).catch(() => {
       throw new ProvisionError('PROVISION_FAILED');
     });
@@ -105,7 +146,7 @@ export class ProvisionTenantService {
           ${material.masterKeyVersion}::integer, ${material.masterKeyKcv},
           ${material.wrappedDek}::bytea, ${material.dekKcv},
           ${material.wrappedIndexKey}::bytea, ${material.indexKeyKcv},
-          ${uuidv7()}::uuid, ${req.firstBranchName},
+          ${fixed?.branchId ?? uuidv7()}::uuid, ${req.firstBranchName},
           ${uuidv7()}::uuid, ${req.owner.fullName}, ${req.owner.email ?? null}, ${req.owner.phone ?? null},
           ${digest}::bytea, ${input.adminId}::uuid, ${input.ip}::inet, ${input.requestId}::uuid)`);
       });
