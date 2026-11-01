@@ -23,9 +23,14 @@ export function safeNextPath(value: string | null | undefined): string {
     return HOME_PATH;
   }
   if (url.origin !== 'http://app.invalid') return HOME_PATH;
+  // Judge the NORMALISED result, the string that is actually navigated to: dot segments collapse
+  // ("/a/..//evil.example", "/.//evil.example" and "/%2e%2e//evil.example" all become
+  // "//evil.example", a protocol-relative URL).
   const path = url.pathname;
+  const result = `${path}${url.search}`;
+  if (!result.startsWith('/') || result.startsWith('//') || UNSAFE.test(result)) return HOME_PATH;
   if (AUTH_PATHS.some((auth) => path === auth || path.startsWith(`${auth}/`))) return HOME_PATH;
-  return `${path}${url.search}`;
+  return result;
 }
 
 /** The login page URL that returns to `path` afterwards (nothing to return to for the home page). */

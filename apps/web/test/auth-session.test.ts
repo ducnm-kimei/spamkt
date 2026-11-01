@@ -164,7 +164,7 @@ describe('AuthSession', () => {
     expect(session.getStatus()).toBe('anonymous');
   });
 
-  it('logout drops the session first and calls the server with the token', async () => {
+  it('logout calls the server with the token, then drops the session', async () => {
     const { session, calls, changes } = setup(() => new Response(null, { status: 204 }));
     session.establish('A1');
     await session.logout();
@@ -182,14 +182,135 @@ describe('AuthSession', () => {
     expect(session.getStatus()).toBe('anonymous');
   });
 
-  it('keeps the token out of storage', () => {
-    const store = new Map<string, string>();
-    const storage = { setItem: (k: string, v: string) => store.set(k, v) };
+  it('logout renews an expired access token so the server can revoke the refresh cookie', async () => {
+    const { session, calls } = setup((seen) => {
+      if (seen.path === '/auth/refresh') return token('A2');
+      return seen.auth === 'Bearer A1'
+        ? problem(401, 'AUTH_TOKEN_EXPIRED')
+        : new Response(null, { status: 204 });
+    });
+    session.establish('A1');
+    await session.logout();
+    expect(calls.map((c) => `${c.path} ${c.auth}`)).toEqual([
+      '/auth/logout Bearer A1',
+      '/auth/refresh null',
+      '/auth/logout Bearer A2',
+    ]);
+    expect(session.getStatus()).toBe('anonymous');
+  });
+
+  it('logout with no token in memory exchanges the cookie first, then revokes it', async () => {
+    const { session, calls } = setup((seen) =>
+      seen.path === '/auth/refresh' ? token('A2') : new Response(null, { status: 204 }),
+    );
+    await session.logout();
+    expect(calls.map((c) => `${c.path} ${c.auth}`)).toEqual([
+      '/auth/refresh null',
+      '/auth/logout Bearer A2',
+    ]);
+    expect(session.getStatus()).toBe('anonymous');
+  });
+
+  it('logout with a dead cookie and no token ends locally without calling logout', async () => {
+    const { session, calls } = setup(() => problem(401, 'AUTH_REFRESH_INVALID'));
+    await session.logout();
+    expect(calls.map((c) => c.path)).toEqual(['/auth/refresh']);
+    expect(session.getStatus()).toBe('anonymous');
+  });
+
+  it('never replays a 401 with the token of another identity', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { session, calls } = setup(async (seen) => {
+      if (seen.path === '/me') {
+        await gate;
+        return problem(401, 'AUTH_TOKEN_EXPIRED');
+      }
+      return token('A2');
+    });
+    session.establish('USER-A');
+    const pending = session.api().GET('/me');
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    session.end();
+    session.establish('USER-B');
+    release();
+    const { response } = await pending;
+    expect(response.status).toBe(401);
+    expect(calls.map((c) => c.path)).toEqual(['/me']);
+    expect(session.getStatus()).toBe('authenticated');
+  });
+
+  it('does not join a refresh that started for the previous identity', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { session, calls } = setup(async (_seen, n) => {
+      if (n === 1) await gate;
+      return token(n === 1 ? 'OLD' : 'NEW');
+    });
+    const first = session.refresh();
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    session.establish('USER-B');
+    const second = session.refresh();
+    await second;
+    expect(calls).toHaveLength(2);
+    release();
+    await first;
+    // Neither answer replaced the identity that logged in meanwhile.
+    expect(session.getStatus()).toBe('authenticated');
+  });
+
+  it('treats a 403 refresh (not same-origin, proxy) as transient: the session survives', async () => {
+    const { session, changes } = setup((seen) =>
+      seen.path === '/auth/refresh'
+        ? problem(403, 'FORBIDDEN')
+        : problem(401, 'AUTH_TOKEN_EXPIRED'),
+    );
+    session.establish('A1');
+    const { response } = await session.api().GET('/me');
+    expect(response.status).toBe(401);
+    expect(session.getStatus()).toBe('authenticated');
+    expect(changes).toEqual(['established']);
+  });
+
+  it('a 403 refresh on page load is "unavailable", not signed out', async () => {
+    const { session, changes } = setup(() => problem(403, 'FORBIDDEN'));
+    expect(await session.ensure()).toBe('unavailable');
+    expect(changes).toEqual([]);
+  });
+
+  it('end() is idempotent and clears the token before telling anyone', () => {
+    const { session, changes } = setup(() => token('A1'));
+    session.end();
+    session.end();
+    expect(changes).toEqual(['ended']);
+    const order: string[] = [];
+    const watcher = new AuthSession({
+      fetch: (async () => token('A1')) as unknown as typeof globalThis.fetch,
+      baseUrl: BASE,
+      onChange: () => order.push(`change:${watcher.getStatus()}`),
+    });
+    watcher.establish('A1');
+    watcher.end();
+    expect(order).toEqual(['change:unknown', 'change:authenticated']);
+  });
+
+  it('keeps the token out of every browser store', async () => {
+    const writes: string[] = [];
+    const storage = { setItem: (k: string) => writes.push(`storage:${k}`) };
     vi.stubGlobal('localStorage', storage);
     vi.stubGlobal('sessionStorage', storage);
-    const { session } = setup(() => token('A1'));
+    vi.stubGlobal('document', {
+      set cookie(value: string) {
+        writes.push(`cookie:${value}`);
+      },
+    });
+    const { session } = setup((seen) =>
+      seen.path === '/auth/refresh' ? token('SECRET-2') : new Response(null, { status: 204 }),
+    );
     session.establish('SECRET-TOKEN');
-    expect(store.size).toBe(0);
+    await session.refresh();
+    await session.logout();
+    expect(writes).toEqual([]);
     vi.unstubAllGlobals();
   });
 });
