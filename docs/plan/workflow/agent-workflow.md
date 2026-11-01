@@ -66,6 +66,7 @@ PR chờ chủ dự án (`needs-owner`) không chặn vòng lặp. PR kế tiế
 - **Độ sâu tối đa 3** PR chưa merge trong một chồng (gồm PR cha). Đủ 3 thì không xếp thêm; chuyển task không phụ thuộc hoặc dừng.
 - **Không bao giờ merge PR con trước PR cha.** PR con chỉ được merge khi base của nó đã là `dev`.
 - **PR cha merge xong** (squash): nếu nhánh cha bị xóa thì GitHub tự đổi base của PR con sang `dev`; nếu không (repo không bật tự xóa nhánh, hoặc chủ dự án merge trên app GitHub), điều phối viên **tự đổi**: `gh pr edit <con> --base dev`. Mỗi lần trước khi làm tiếp, điều phối viên kiểm mọi PR `stacked`: base trỏ vào nhánh của một PR đã `MERGED` thì đổi base và đồng bộ ngay. Agent hoặc điều phối viên `git merge origin/dev` vào nhánh con (**merge, không rebase, không force push**), push, chờ CI xanh, rồi xử lý PR con như PR thường (§6, §2 bước 8).
+- **Gộp chuỗi (cách mặc định để merge một chồng, chủ dự án chốt 02/11/2026):** thay vì merge từng PR rồi đồng bộ và chạy CI lại ở mỗi bước (mỗi lần merge squash làm PR con xung đột và đổi head), chạy CI **một lần ở đỉnh chuỗi** rồi `scripts/cook-stack-merge.sh (--owner | --auto Rn) -r <PR>=<sha đã review|none> … <PR cha> … <PR đỉnh>` (chạy thử khô trước, thêm `--yes` để thực hiện). Script kiểm từng PR (đã review, mức R, luồng nhận xét, nhãn), rồi từ đỉnh xuống gộp mỗi PR con **vào nhánh PR cha** bằng merge commit, và cuối cùng squash PR đáy vào `dev` **một lần**. Cây nội dung của đáy sau khi gộp bằng cây của đỉnh, nên `cook-merge-check.sh` chấp nhận lượt CI xanh của đỉnh cho cả chuỗi (cùng cây). Nếu muốn merge riêng từng PR (chủ dự án chỉ duyệt một phần chuỗi) thì làm theo các bước ở trên và chấp nhận đồng bộ + CI lại. Chủ dự án gõ **một lệnh** `merge #cha #con … #đỉnh`; điều phối viên gộp theo thứ tự, không cần lệnh riêng cho từng PR.
 - **PR cha phải sửa** (chủ dự án yêu cầu): sửa trên nhánh cha, rồi `git merge <nhánh cha>` vào từng nhánh con theo thứ tự, push, chờ CI. Xung đột không tự giải được → PR con `blocked`, gửi thông báo.
 - **PR cha bị đóng không merge:** đóng cả các PR con, task về `todo`, gửi thông báo.
 - Thông báo cho PR con nêu rõ `xếp chồng trên #<cha>`, để chủ dự án duyệt theo thứ tự cha → con.
@@ -126,7 +127,9 @@ Cách đánh giá: đọc `pull_requests` và `sensitive_areas` trong kế hoạ
 
 **Vòng sửa**: lỗi test trên máy hoặc phát hiện nghiêm trọng của review → giao lại agent đang thực thi (SendMessage) kèm danh sách lỗi đã lọc + đuôi log ≤ 40 dòng. Tối đa 1 vòng sửa (2 nếu là lỗi bảo mật); sau vòng sửa điều phối viên tự đọc diff vòng sửa, không review lại cả PR.
 
-**Giới hạn tải**: tối đa 2 bộ test chạy song song trên máy (agent và `cook-local-ci.sh` cộng lại). Không chạy tải dd/fsync.
+**Agent tự chạy CI (chủ dự án chốt 02/11/2026).** Agent thực thi chạy `scripts/cook-local-ci.sh <PR>` trên PR của mình (và sau mỗi lần đồng bộ `dev` hay sửa) cho tới khi xanh, rồi mới báo xong, kèm đường dẫn `.cook/local-ci/<sha>.json`. Điều phối viên không chạy lại; ở bước merge `cook-merge-check.sh` kiểm lại file kết quả cho **đúng head hiện tại** (hoặc một lượt xanh cùng cây nội dung). Kết quả không thay được review hay luật mức R. Agent không chạy `make test` đầy đủ ngoài script. Nếu CI đỏ vì nguyên nhân hạ tầng (hết bộ nhớ, mạng, Docker) thì báo, không đoán.
+
+**Giới hạn tải**: `cook-local-ci.sh` tự giữ khóa (`.cook/ci.lock.d`), nên **chỉ một lượt CI chạy tại một thời điểm** trên máy, dù do agent hay điều phối viên gọi; các lượt khác xếp hàng chờ (tối đa 2 giờ). Ngoài CI, agent chỉ chạy các file test của mình, một stack, và `down -v` ngay khi xong. Không chạy tải dd/fsync. Cùng nội dung (cây) đã xanh ở commit khác thì `cook-local-ci.sh` ghi nhận lại, không chạy lại (`COOK_CI_FORCE=1` để ép).
 
 **Kích thước PR**: giữ ≤ 15 file / ≤ 600 dòng theo mục 2a, nhưng không tách thêm khi chưa chạm giới hạn; gộp phần nhỏ liền nhau.
 
@@ -144,6 +147,12 @@ Mục tiêu: chỉ PR thật sự rủi ro mới cần chủ dự án; còn lạ
 | **R0** | Chỉ tài liệu | Tự merge sau CI |
 
 **Lớp 2: review theo tầng T (mục 5a).** T0/T1 không review. T2/T3 chạy một lần skill `code-review` với `high <số PR> --comment` bằng Claude. Không gọi thêm agent đánh giá rủi ro độc lập. Sau vòng sửa, điều phối viên đọc diff vòng sửa, không review lại cả PR.
+
+**Tiết kiệm review và token (chủ dự án chốt 02/11/2026).**
+- Review **mỗi PR đụng vùng nhạy cảm đúng một lần** (RLS, quyền, xác thực, migration, audit, SECURITY DEFINER). PR chỉ giao diện, PR đồng bộ `dev`, PR sửa test hay tài liệu thì không review, trừ khi mức R tính ra là R3 vì đổi file quy tắc.
+- Mức review `medium` cho PR T1/T2 giao diện hay dịch vụ dùng cơ chế sẵn có; `high` chỉ cho T3 và migration/định nghĩa quyền.
+- Vòng sửa **chỉ cho phát hiện nghiêm trọng đã xác nhận trong mã** (nhóm 1). Rủi ro giả định, đặt tên, hiệu năng test, trùng mã → nhóm 3, gom vào **một** issue follow-up cho cả chồng, không mở vòng sửa, để không làm đổi head và chạy CI lại.
+- Một vòng sửa gộp cho cả chồng (một tin nhắn cho agent, một lần đồng bộ), không từng PR.
 
 R2 chỉ tự merge khi `scripts/cook-merge-check.sh <PR> --auto R2` in `OK` (test trên máy xanh trên head hiện tại, phân loại lại bằng bản của `dev` vẫn ≤ R2, không có nhãn `needs-owner`, 0 luồng mở), kiểm tra theo tầng đạt và không còn phát hiện nghiêm trọng hay nhóm 2 "cần chủ dự án quyết". Vùng nhạy cảm của DoD §6 vẫn gắn `needs-owner`. T0/T1 không miễn điều kiện duyệt R3 hoặc chế độ merge `owner`.
 
@@ -187,6 +196,8 @@ Dùng công cụ thông báo của Claude Code (đẩy tới app Claude trên đ
 | Hết sprint | `S0 xong 10/10 task, 6 PR chờ bạn duyệt.` |
 
 Ngoài các sự kiện trên, chủ dự án nhận thông báo tiến độ theo §8a: mỗi PR mới mở và mỗi PR tự merge.
+
+**Báo theo mốc, không theo từng PR (chủ dự án chốt 02/11/2026).** Điều phối viên không trả lời chat cho từng thông báo của agent hay từng lượt CI. Chỉ nói với chủ dự án ở các mốc: (1) có lệnh `merge` cần gõ, **gom một tin duy nhất** theo chuỗi (`merge #cha #con … #đỉnh`), kèm câu hỏi còn mở nếu có; (2) có thay đổi cổng hay quy trình cần duyệt; (3) có việc bị chặn mà điều phối viên không tự gỡ được; (4) chủ dự án hỏi trạng thái. Các lượt chờ CI, đồng bộ `dev`, vòng sửa và merge tự động chỉ ghi vào `state.json` và `cook-progress.sh event`, không viết tóm tắt dài.
 
 Mỗi PR cần bạn báo **một lần** khi đã sẵn sàng (test trên máy xanh, review sạch), không báo trong lúc agent đang sửa; **và một lần nữa** khi nó chuyển từ "chờ PR cha" sang "merge được ngay" (sự kiện `mergeable`). Sau mỗi lệnh của bạn, mỗi lần merge và mỗi lần dừng, cook trả lời theo mẫu "Việc bạn cần làm tiếp" (PR chờ theo thứ tự, PR nào merge được ngay, câu hỏi còn mở, lệnh cần gõ). Issue tiến độ có phần "Việc bạn cần làm" ở đầu trang. Nội dung luôn có: số PR, mã task, vùng nhạy cảm, số file và số dòng, để bạn ước lượng thời gian review.
 
