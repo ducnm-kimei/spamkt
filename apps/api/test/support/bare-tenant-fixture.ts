@@ -2,7 +2,7 @@
 // keys, roles, branch or owner), for suites whose subject is an empty or custom-seeded tenant (own
 // subscription row, own roles, own tenant keys, seed-system-roles, own branch quota).
 //
-// It writes as spa_migrator, the schema owner, over its own short-lived connection with
+// It writes as spa_migrator, the schema owner, over a small shared pool with
 // app.tenant_id set (policy tenant_isolation applies to it), NOT as spa_platform: spa_platform's
 // temporary INSERT grant on tenants is revoked in S1-16i. The tools container receives the
 // migrator credentials for this alone (compose.yaml); nothing in src/ uses them.
@@ -20,6 +20,16 @@ import { loadMigratorDatabaseConfig } from '../../src/platform/config/database.j
  */
 export const freshSlug = () => `s-${uuidv7().replaceAll('-', '').slice(-20)}`;
 
+// One small spa_migrator pool per process, created on first use. Idle connections are dropped
+// after 1 s, so a test process never keeps it open (nothing has to close it).
+let pool: pg.Pool | undefined;
+const ownerPool = (): pg.Pool =>
+  (pool ??= new pg.Pool({
+    ...loadMigratorDatabaseConfig(),
+    max: 3,
+    idleTimeoutMillis: 1000,
+  }));
+
 /**
  * Runs `steps` as spa_migrator in one transaction with app.tenant_id = `id`; commits when it
  * resolves, rolls back when it throws (the error is rethrown). For tests that must write a tenant
@@ -27,21 +37,20 @@ export const freshSlug = () => `s-${uuidv7().replaceAll('-', '').slice(-20)}`;
  */
 export async function asOwnerTenant<T>(
   id: string,
-  steps: (client: pg.Client) => Promise<T>,
+  steps: (client: pg.PoolClient) => Promise<T>,
 ): Promise<T> {
-  const client = new pg.Client(loadMigratorDatabaseConfig());
-  await client.connect();
+  const client = await ownerPool().connect();
   try {
     await client.query('BEGIN');
     await client.query("SELECT set_config('app.tenant_id', $1, true)", [id]);
     const result = await steps(client);
     await client.query('COMMIT');
+    client.release();
     return result;
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
+    client.release();
     throw error;
-  } finally {
-    await client.end();
   }
 }
 

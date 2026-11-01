@@ -258,7 +258,7 @@ describe('migrations 0000-0003: tenant tables', () => {
   // outbox_events and audit_logs: SELECT, plus INSERT per column (below; append-only audit, S0-07a).
   const CRUD = { SELECT: true, INSERT: true, UPDATE: true, DELETE: true };
   const EXPECTED_PRIVILEGES: Record<(typeof TABLES)[number], Record<string, boolean>> = {
-    // No INSERT or DELETE since 0009 (S1-03g): spa_platform creates tenants, nobody deletes them.
+    // No INSERT or DELETE since 0009 (S1-03g): tenants are created only by provision_tenant (spa_platform INSERT revoked in 0027), nobody deletes them.
     // UPDATE per column since 0011 (S1-04b, below).
     tenants: { SELECT: true, INSERT: false, UPDATE: false, DELETE: false },
     branches: CRUD,

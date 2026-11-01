@@ -1,6 +1,5 @@
 -- Hand-written (S1-16i; CLAUDE.md invariant 1 exception 3, docs/plan/erd.md §2, tenant-data skill).
 -- No table changes, so there is no drizzle snapshot for this migration (as 0005, 0008, 0009).
--- Numbered 0027: 0026 is reserved by the open S1-14h PR (#313).
 --
 -- spa_platform loses the temporary INSERT on tenants that migration 0008 gave it. A tenant row is
 -- now created only by provision_tenant (SECURITY DEFINER, owned by spa_migrator, 0025), which runs

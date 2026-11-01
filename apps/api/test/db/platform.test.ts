@@ -42,9 +42,10 @@ const insertTenant = (tx: Tx, id: string, tenantId = id) =>
 const tenantSetting = async (tx: Tx) =>
   ((await tx.execute(sql`SELECT current_setting('app.tenant_id', true) AS t`)).rows[0]?.t ??
     null) as string | null;
-/** The tenant rows tenant `id` itself sees (spa_app, withTenant). */
+/** The name tenant `id` itself sees (spa_app, withTenant). */
 const nameOf = async (id: string) =>
   (await withTenant(id, (tx) => tx.select({ name: tenants.name }).from(tenants)))[0]?.name;
+/** The tenant rows tenant `id` itself sees (spa_app, withTenant). */
 const seenBy = (id: string) => withTenant(id, (tx) => tx.select({ id: tenants.id }).from(tenants));
 
 afterEach(() => {

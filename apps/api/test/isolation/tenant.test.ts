@@ -204,7 +204,7 @@ describe('withTenant: tenant A cannot touch tenant B', () => {
       withTenant(context, (tx) =>
         tx.insert(tenants).values({ id, tenantId: id, name: 'giả mạo', slug: freshSlug() }),
       );
-    // No INSERT grant (S1-03g): tenants are created as spa_platform only. Another tenant's id
+    // No INSERT grant (S1-03g): tenants are created only by provision_tenant (spa_platform INSERT revoked in 0027). Another tenant's id
     // from A, B's existing id from A, and a new id under its own context (which the policy's
     // WITH CHECK would accept) are all refused by the ACL.
     await expectNoTenantGrant(insert(a.id, other));

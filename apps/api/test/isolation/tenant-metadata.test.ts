@@ -137,6 +137,18 @@ describe('spa_platform: name and status, tenant-scoped', () => {
       tx.execute(sql`UPDATE tenants SET status = 'suspended' WHERE id = ${b} RETURNING id`),
     );
     expect(crossed.rows).toEqual([]);
+    // The granted column reaches no row of B either; columns outside the grant are refused by the ACL.
+    const renamed = await withPlatformTenant(a, (tx) =>
+      tx.execute(sql`UPDATE tenants SET name = 'X' WHERE id = ${b} RETURNING id`),
+    );
+    expect(renamed.rows).toEqual([]);
+    for (const set of [sql`slug = 'x-up'`, sql`tenant_id = ${a}`]) {
+      const outside = withPlatformTenant(a, (tx) =>
+        tx.execute(sql`UPDATE tenants SET ${set} WHERE id = ${b}`),
+      );
+      expect(await sqlState(outside)).toBe(DENIED);
+    }
+    // And no INSERT at all (revoked in 0027), upsert included.
     const upsert = withPlatformTenant(a, (tx) =>
       tx.execute(sql`INSERT INTO tenants (id, tenant_id, name, slug) VALUES (${b}, ${b}, 'X', 'x-up')
                      ON CONFLICT (id) DO UPDATE SET name = 'X'`),

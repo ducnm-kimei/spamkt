@@ -3,8 +3,8 @@
 -- (ROLLBACK at the end, or psql stopping on the first failure). Tenant rows are touched only under
 -- their own app.tenant_id (FORCE RLS applies to the owner too).
 --   1. Catalog: slug (no default) / status / settings columns and defaults, the CHECKs, UNIQUE (slug), and the
---      tenants ACL: spa_app SELECT + UPDATE (name, settings, updated_at), spa_platform (no INSERT since 0027)
---      UPDATE (name, status, updated_at), nothing table-wide beyond that, nothing for spa_relay.
+--      tenants ACL: spa_app SELECT + UPDATE (name, settings, updated_at), spa_platform UPDATE (name,
+--      status, updated_at) and no INSERT (revoked in 0027), nothing table-wide beyond that, nothing for spa_relay.
 --   2. Constraints: a slug is required (23502); slug format and 3-40 length (23514, including a
 --      79-character hyphenated slug); global uniqueness across tenants (23505); status and
 --      settings CHECKs.
