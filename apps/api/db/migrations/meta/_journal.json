@@ -183,6 +183,13 @@
       "when": 1793446030111,
       "tag": "0025_provision_tenant",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1793449630111,
+      "tag": "0026_manager_shift_register",
+      "breakpoints": true
     }
   ]
 }
