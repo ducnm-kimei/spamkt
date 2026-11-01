@@ -61,8 +61,9 @@ export class AuthSession {
   /** After a successful login or OTP: take the access token of the answer. */
   establish(accessToken: string): void {
     this.#generation++;
+    this.#refreshing = null; // a refresh of the previous identity must not be joined by the new one
+    this.#token = accessToken; // token first, then the cache is dropped, then listeners hear of it
     this.#options.onChange?.('established');
-    this.#token = accessToken;
     this.#setStatus('authenticated');
   }
 
@@ -74,31 +75,41 @@ export class AuthSession {
 
   /** Rotate the refresh cookie for a new access token; single-flight. */
   refresh(): Promise<RefreshOutcome> {
-    this.#refreshing ??= this.#doRefresh().finally(() => {
-      this.#refreshing = null;
+    if (this.#refreshing) return this.#refreshing;
+    const refreshing = this.#doRefresh();
+    this.#refreshing = refreshing;
+    void refreshing.finally(() => {
+      if (this.#refreshing === refreshing) this.#refreshing = null; // not a newer identity's
     });
-    return this.#refreshing;
+    return refreshing;
   }
 
-  /** Log out on the server (best effort) and drop the session here whatever the server says. */
+  /**
+   * Log out on the server, then drop the session here whatever the server says. The server must
+   * revoke the refresh cookie too, and /auth/logout needs a valid access token: so this goes through
+   * the refreshing client (an expired token is renewed and the call repeated), and with no token in
+   * memory (a reload before the first refresh) the cookie is exchanged for one first.
+   */
   async logout(): Promise<void> {
-    const token = this.#token;
-    this.end();
-    if (token === null) return;
     try {
-      await this.publicApi().POST('/auth/logout', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      if (this.#token === null && (await this.refresh()) !== 'ok') {
+        // 'invalid': the server already refused (and cleared) the cookie; 'error': offline.
+        return this.end();
+      }
+      await this.api().POST('/auth/logout');
     } catch {
       // Offline: the session is gone here; the server expires it on its own.
     }
+    this.end();
   }
 
-  /** Forget the session locally. */
+  /** Forget the session locally. Idempotent. */
   end(): void {
+    if (this.#status === 'anonymous' && this.#token === null) return;
     this.#generation++;
-    this.#options.onChange?.('ended');
+    this.#refreshing = null;
     this.#token = null;
+    this.#options.onChange?.('ended');
     this.#setStatus('anonymous');
   }
 
@@ -106,15 +117,19 @@ export class AuthSession {
     const request = new Request(input, init);
     const retry = request.clone(); // the first send consumes the body
     const sentWith = this.#token;
+    const generation = this.#generation;
     const first = await this.#baseFetch(this.#withToken(request, sentWith));
     if (first.status !== 401 || this.#status !== 'authenticated') return first;
+    // The identity changed while the request was out (logout, another login): this 401 belongs to
+    // the old one, and replaying with the new token would act as somebody else.
+    if (generation !== this.#generation) return first;
 
     // Another request may have refreshed already while this one was in flight.
     const outcome = this.#token !== null && this.#token !== sentWith ? 'ok' : await this.refresh();
-    if (outcome !== 'ok' || this.#token === null) return first;
+    if (outcome !== 'ok' || this.#token === null || generation !== this.#generation) return first;
 
     const second = await this.#baseFetch(this.#withToken(retry, this.#token));
-    if (second.status === 401) this.end();
+    if (second.status === 401 && generation === this.#generation) this.end();
     return second;
   };
 
@@ -140,7 +155,10 @@ export class AuthSession {
       const { data, response } = await this.publicApi().POST('/auth/refresh');
       accessToken = data?.accessToken;
       if (response.ok && accessToken) outcome = 'ok';
-      else outcome = response.status === 401 || response.status === 403 ? 'invalid' : 'error';
+      // Only 401 (AUTH_REFRESH_INVALID: missing, expired, revoked or reused cookie, and the tenant
+      // suspension cut-off, all alike) proves the cookie is dead. 403 (not same-origin: proxy or
+      // configuration), 404/415/503 and the rest are not about this user's session: transient.
+      else outcome = response.status === 401 ? 'invalid' : 'error';
     } catch {
       outcome = 'error';
     }
