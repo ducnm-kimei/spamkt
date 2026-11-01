@@ -97,7 +97,9 @@
     "nav": {
       "home": "Trang chủ",
       "settings": "Cài đặt",
-      "account": "Tài khoản của tôi"
+      "account": "Tài khoản của tôi",
+      "account": "Tài khoản của tôi",
+      "staff": "Nhân viên"
     },
     "branch": {
       "label": "Cơ sở",
@@ -332,6 +334,87 @@
       "forbidden": "Bạn không có quyền thực hiện thao tác này.",
       "notFound": "Không tìm thấy cơ sở này.",
       "invalid": "Thông tin chưa hợp lệ. Kiểm tra lại các trường.",
+    "notifications": "Thông báo"
+  },
+  "staff": {
+    "title": "Nhân viên",
+    "count": "{count} nhân viên",
+    "add": "Thêm nhân viên",
+    "usage": "Đang dùng {used}/{quota} tài khoản của gói",
+    "filters": {
+      "label": "Lọc nhân viên",
+      "search": "Tìm: tên, SĐT, email",
+      "branch": "Cơ sở",
+      "role": "Role",
+      "status": "Trạng thái",
+      "all": "Tất cả",
+      "statusAll": "Tất cả trạng thái"
+    },
+    "status": {
+      "invited": "Chờ kích hoạt",
+      "active": "Đang làm",
+      "disabled": "Đã khóa"
+    },
+    "columns": {
+      "name": "Họ tên",
+      "roles": "Cơ sở · Role",
+      "status": "Trạng thái",
+      "lastLogin": "Đăng nhập"
+    },
+    "list": {
+      "aria": "Danh sách nhân viên",
+      "empty": "Chưa có nhân viên nào. Thêm nhân viên đầu tiên.",
+      "noMatch": "Không có nhân viên khớp bộ lọc.",
+      "loading": "Đang tải…",
+      "loadError": "Không tải được danh sách nhân viên.",
+      "retry": "Thử lại",
+      "loadMore": "Tải thêm",
+      "never": "Chưa đăng nhập",
+      "noContact": "Chưa có SĐT hoặc email"
+    },
+    "membership": {
+      "chain": "Toàn chuỗi",
+      "hidden": "Cơ sở khác"
+    },
+    "create": {
+      "title": "Thêm nhân viên",
+      "name": "Họ tên",
+      "phone": "SĐT",
+      "email": "Email",
+      "contactHint": "Cần ít nhất SĐT hoặc email.",
+      "assignments": "Cơ sở – Role",
+      "branch": "Cơ sở",
+      "role": "Role",
+      "pickBranch": "Chọn cơ sở",
+      "pickRole": "Chọn role",
+      "addRow": "Thêm cơ sở",
+      "removeRow": "Bỏ dòng {n}",
+      "submit": "Tạo nhân viên",
+      "submitting": "Đang tạo…",
+      "cancel": "Hủy",
+      "done": "Xong",
+      "created": "Đã tạo {name}. Gửi link này để họ tự đặt mật khẩu (chỉ hiện một lần):",
+      "required": "Nhập họ tên, ít nhất SĐT hoặc email, và ít nhất một cơ sở kèm role."
+    },
+    "link": {
+      "label": "Link",
+      "copy": "Sao chép",
+      "copied": "Đã sao chép link.",
+      "copyFailed": "Không sao chép được. Chọn và sao chép thủ công.",
+      "expires": "Hết hạn lúc {time}. Đóng hộp này là mất link; phải tạo lại."
+    },
+    "errors": {
+      "identifierTaken": "SĐT hoặc email này đã được nhân viên khác dùng.",
+      "quota": "Đã dùng hết hạn mức tài khoản của gói.",
+      "subscription": "Chưa có gói cước. Liên hệ nhà cung cấp.",
+      "escalation": "Bạn không thể cấp role hoặc cơ sở lớn hơn quyền của chính mình.",
+      "ownerChainWide": "Role chủ sở hữu chỉ gán cho toàn chuỗi.",
+      "lastOwner": "Spa phải còn ít nhất một chủ sở hữu.",
+      "changed": "Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.",
+      "notFound": "Không tìm thấy nhân viên hoặc cơ sở này.",
+      "forbidden": "Bạn không có quyền thực hiện thao tác này.",
+      "selfTarget": "Không thực hiện được trên chính tài khoản của bạn.",
+      "invalid": "Thông tin chưa hợp lệ. Kiểm tra SĐT, email và các dòng cơ sở – role.",
       "generic": "Chưa thực hiện được. Thử lại sau ít phút."
     }
   }
