@@ -32,7 +32,7 @@ const me = (branches: { id: string; name: string }[]) => ({
   permissions: {},
 });
 
-function mockApi(options: { refresh: number; me?: unknown }) {
+function mockApi(options: { refresh: number; me?: unknown; meHandler?: () => Response }) {
   const calls: string[] = [];
   vi.stubGlobal(
     'fetch',
@@ -55,19 +55,17 @@ function mockApi(options: { refresh: number; me?: unknown }) {
               options.refresh,
             );
       }
-      if (path === '/api/me') return json(options.me);
+      if (path === '/api/me') return options.meHandler ? options.meHandler() : json(options.me);
       return new Response(null, { status: 204 });
     }),
   );
   return calls;
 }
 
-function renderShell() {
+function renderShell(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
-      <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-      >
+      <QueryClientProvider client={client}>
         <AuthProvider>
           <AppShell>
             <p>Nội dung trang</p>
@@ -151,5 +149,64 @@ describe('AppShell', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Đăng xuất' }));
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/dang-nhap'));
     expect(calls).toContain('POST /api/auth/logout');
+  });
+
+  it('keeps the frame when a background refetch of /me fails', async () => {
+    let fail = false;
+    mockApi({
+      refresh: 200,
+      meHandler: () =>
+        fail ? json({ status: 500 }, 500) : json(me([{ id: A, name: 'Cơ sở Q1' }])),
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderShell(client);
+    expect(await screen.findByText('Nội dung trang')).toBeTruthy();
+    fail = true;
+    await client.refetchQueries({ queryKey: ['me'] });
+    expect(screen.getByText('Nội dung trang')).toBeTruthy();
+    expect(screen.queryByText('Không tải được thông tin tài khoản')).toBeNull();
+  });
+
+  it('gives a way out when /me is refused for a reason that is not a dead session', async () => {
+    pathname = '/khach-hang';
+    search = 'trang=2';
+    mockApi({ refresh: 200, meHandler: () => json({ status: 403 }, 403) });
+    renderShell();
+    expect(await screen.findByText('Không tải được thông tin tài khoản')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Đăng xuất' }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/dang-nhap'));
+  });
+
+  it('a deliberate logout does not carry a next target; an ended session does', async () => {
+    pathname = '/khach-hang';
+    search = 'trang=2';
+    mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
+    renderShell();
+    await userEvent.click(await screen.findByRole('button', { name: 'Đăng xuất' }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/dang-nhap'));
+    expect(replace).not.toHaveBeenCalledWith(expect.stringContaining('next='));
+  });
+
+  it('falls back to a branch the user still has when the chosen one is removed', async () => {
+    const C = '0190b2c0-0000-7000-8000-00000000000c';
+    localStorage.setItem(`spamkt.branch.${USER}`, B);
+    let branches = [
+      { id: A, name: 'Cơ sở Q1' },
+      { id: B, name: 'Cơ sở Q7' },
+    ];
+    mockApi({ refresh: 200, meHandler: () => json(me(branches)) });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderShell(client);
+    const select = (await screen.findByRole('combobox', { name: 'Cơ sở' })) as HTMLSelectElement;
+    expect(select.value).toBe(B);
+    branches = [
+      { id: A, name: 'Cơ sở Q1' },
+      { id: C, name: 'Cơ sở Q9' },
+    ];
+    await client.refetchQueries({ queryKey: ['me'] });
+    await waitFor(() =>
+      expect((screen.getByRole('combobox', { name: 'Cơ sở' }) as HTMLSelectElement).value).toBe(A),
+    );
   });
 });

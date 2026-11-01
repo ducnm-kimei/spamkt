@@ -21,6 +21,11 @@ export function useMe() {
   });
 }
 
-/** Whether the user holds a permission in any scope (display only). */
-export const can = (me: Pick<Me, 'permissions'>, permission: Permission): boolean =>
-  me.permissions[permission] !== undefined;
+/** Whether the user holds a permission in some scope (display only): the scope must have a real
+ * part, an empty one grants nothing. */
+export const can = (me: Pick<Me, 'permissions'>, permission: Permission): boolean => {
+  const scope = me.permissions[permission];
+  return (
+    scope !== undefined && (scope.all || scope.assigned || scope.own || scope.branchIds.length > 0)
+  );
+};
