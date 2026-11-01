@@ -41,8 +41,8 @@ Mỗi PR chỉ giải quyết **một việc** và đủ nhỏ để chủ dự 
 
 | Giới hạn | Mức | Không tính |
 | --- | --- | --- |
-| Số file viết tay thay đổi | **≤ 8** | File sinh tự động (client OpenAPI sinh ra, `generated/`, snapshot `db/migrations/meta/` của drizzle-kit), `package-lock.json` |
-| Số dòng viết tay thay đổi (thêm + xóa) | **≤ 400** | Như trên, và **test** (`*.test.ts(x)`, `*.spec.ts`, `test/`, `__tests__/`, `testdata/`, như `TEST_FILE` trong `.github/scripts/pr_risk.py`): không bao giờ cắt hay nén test để vừa giới hạn |
+| Số file viết tay thay đổi | **≤ 15** | File sinh tự động (client OpenAPI sinh ra, `generated/`, snapshot `db/migrations/meta/` của drizzle-kit), `package-lock.json` |
+| Số dòng viết tay thay đổi (thêm + xóa) | **≤ 600** | Như trên, và **test** (`*.test.ts(x)`, `*.spec.ts`, `test/`, `__tests__/`, `testdata/`, như `TEST_FILE` trong `.github/scripts/pr_risk.py`): không bao giờ cắt hay nén test để vừa giới hạn |
 
 - Task vượt giới hạn thì **tách thành nhiều PR nối tiếp**, đặt mã `<task-id>a`, `<task-id>b`… (ví dụ `S0-02a: migration tenants/branches + RLS`, `S0-02b: WithTenant + test cách ly`). Mỗi PR tự đứng được: build, test, CI xanh, không để code dở dang.
 - Cách tách ưu tiên: migration/schema → lớp truy cập dữ liệu → service/API → frontend. Test đi **cùng PR** với code nó kiểm, không tách test ra PR riêng.
@@ -128,7 +128,7 @@ Cách đánh giá: đọc `pull_requests` và `sensitive_areas` trong kế hoạ
 
 **Giới hạn tải**: tối đa 2 bộ test chạy song song trên máy (agent và `cook-local-ci.sh` cộng lại). Không chạy tải dd/fsync.
 
-**Kích thước PR**: giữ ≤ 8 file / ≤ 400 dòng theo mục 2a, nhưng không tách thêm khi chưa chạm giới hạn; gộp phần nhỏ liền nhau.
+**Kích thước PR**: giữ ≤ 15 file / ≤ 600 dòng theo mục 2a, nhưng không tách thêm khi chưa chạm giới hạn; gộp phần nhỏ liền nhau.
 
 ## 6. Phân loại rủi ro và review
 
