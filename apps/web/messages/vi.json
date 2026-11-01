@@ -96,7 +96,8 @@
     "mainNav": "Menu chính",
     "nav": {
       "home": "Trang chủ",
-      "roles": "Role và quyền"
+      "roles": "Role và quyền",
+      "account": "Tài khoản của tôi"
     },
     "branch": {
       "label": "Cơ sở",
@@ -112,6 +113,61 @@
       "title": "Không tải được thông tin tài khoản",
       "body": "Đã có lỗi khi tải hồ sơ của bạn. Thử lại sau ít phút.",
       "retry": "Thử lại"
+    }
+  },
+  "account": {
+    "title": "Tài khoản của tôi",
+    "profile": {
+      "title": "Thông tin",
+      "name": "Họ tên",
+      "email": "Email",
+      "phone": "Số điện thoại",
+      "none": "Chưa có",
+      "roles": "Vai trò",
+      "allBranches": "Toàn chuỗi"
+    },
+    "password": {
+      "title": "Đổi mật khẩu",
+      "current": "Mật khẩu hiện tại",
+      "new": "Mật khẩu mới",
+      "confirm": "Nhập lại mật khẩu mới",
+      "submit": "Đổi mật khẩu",
+      "submitting": "Đang lưu…",
+      "done": "Đã đổi mật khẩu. Các thiết bị khác đã bị đăng xuất.",
+      "rule": "Ít nhất {count} ký tự, không trùng số điện thoại hoặc email của bạn.",
+      "show": "Hiện mật khẩu",
+      "hide": "Ẩn mật khẩu",
+      "errors": {
+        "mismatch": "Mật khẩu nhập lại không khớp.",
+        "policy": "Mật khẩu mới chưa đạt yêu cầu.",
+        "current": "Mật khẩu hiện tại không đúng.",
+        "unchanged": "Mật khẩu mới phải khác mật khẩu hiện tại.",
+        "concurrent": "Mật khẩu vừa thay đổi ở nơi khác. Thử lại.",
+        "tooMany": "Thử lại sau {minutes} phút.",
+        "tooManyUnknown": "Thử lại sau ít phút.",
+        "generic": "Chưa đổi được mật khẩu. Thử lại sau ít phút.",
+        "required": "Nhập mật khẩu hiện tại và mật khẩu mới."
+      }
+    },
+    "sessions": {
+      "title": "Thiết bị đăng nhập",
+      "unknownDevice": "Thiết bị không rõ",
+      "current": "Thiết bị này",
+      "lastSeen": "Hoạt động lần cuối {time}",
+      "signedIn": "Đăng nhập {time}",
+      "signOut": "Đăng xuất thiết bị",
+      "signOutLabel": "Đăng xuất thiết bị {device}",
+      "signOutOthers": "Đăng xuất các thiết bị khác",
+      "confirmOthers": "Xác nhận đăng xuất các thiết bị khác",
+      "cancel": "Hủy",
+      "loadMore": "Xem thêm",
+      "loading": "Đang tải…",
+      "empty": "Không có thiết bị nào.",
+      "revoked": "Đã đăng xuất thiết bị.",
+      "revokedOthers": "Đã đăng xuất các thiết bị khác.",
+      "loadError": "Không tải được danh sách thiết bị.",
+      "retry": "Thử lại",
+      "error": "Chưa thực hiện được. Thử lại sau ít phút."
     }
   },
   "status": {
@@ -165,6 +221,42 @@
         "invalid": "Mã không đúng hoặc đã hết hạn.",
         "resendLimit": "Đã hết lượt gửi lại mã."
       }
+    }
+  },
+  "credential": {
+    "activation": {
+      "title": "Kích hoạt tài khoản",
+      "lead": "Đặt mật khẩu để kích hoạt tài khoản của bạn.",
+      "submit": "Đặt mật khẩu",
+      "done": "Tài khoản đã được kích hoạt. Hãy đăng nhập bằng mật khẩu vừa đặt."
+    },
+    "reset": {
+      "title": "Đặt lại mật khẩu",
+      "lead": "Nhập mật khẩu mới cho tài khoản của bạn.",
+      "submit": "Đặt mật khẩu mới",
+      "done": "Đã đặt lại mật khẩu. Các thiết bị đang đăng nhập đã bị đăng xuất; hãy đăng nhập lại bằng mật khẩu mới."
+    },
+    "newPassword": "Mật khẩu mới",
+    "confirmPassword": "Nhập lại mật khẩu",
+    "showPassword": "Hiện mật khẩu",
+    "hidePassword": "Ẩn mật khẩu",
+    "submitting": "Đang lưu…",
+    "toLogin": "Đến trang đăng nhập",
+    "rules": {
+      "title": "Mật khẩu cần",
+      "length": "Ít nhất {count} ký tự",
+      "other": "Không trùng số điện thoại hoặc email của bạn (máy chủ kiểm tra khi lưu)"
+    },
+    "met": "đạt",
+    "notMet": "chưa đạt",
+    "errors": {
+      "mismatch": "Mật khẩu nhập lại không khớp.",
+      "policy": "Mật khẩu chưa đạt yêu cầu. Dùng ít nhất 10 ký tự và không trùng số điện thoại hoặc email.",
+      "invalidLink": "Link không còn hiệu lực. Nhờ quản lý tạo link mới.",
+      "unavailable": "Chưa lưu được mật khẩu. Thử lại sau ít phút.",
+      "offline": "Không có kết nối. Hãy kiểm tra mạng rồi thử lại.",
+      "rateLimited": "Thử lại sau {minutes} phút.",
+      "rateLimitedUnknown": "Thử lại sau ít phút."
     }
   },
   "common": {
