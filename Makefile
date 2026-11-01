@@ -23,7 +23,7 @@ export TEST_DB
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check outbox-replay seed web-check web-build build-images zalo-spike zalo-logs zalo-token zalo-reset clean
+.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check outbox-replay seed web-check web-test web-build build-images zalo-spike zalo-logs zalo-token zalo-reset clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -210,6 +210,8 @@ seed: ## DEV ONLY: SEED_ALLOW=dev make seed -> demo tenant at http://demo.spa.lo
 
 web-check: ## Web: no raw colours, tokens up to date
 	$(TOOLS) npm run check:tokens -w apps/web
+web-test: ## Web workspace tests only (Vitest project @spamkt/web), no database: used by local CI in web-only mode
+	$(TOOLS_NODEPS) npm test -w apps/web
 web-build: ## Web: production Next build in the tools container (same as CI)
 	$(COMPOSE) run --rm $(TOOLS_BUILD) -e NEXT_TELEMETRY_DISABLED=1 tools npm run build -w apps/web
 
