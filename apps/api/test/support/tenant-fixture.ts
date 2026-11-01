@@ -1,29 +1,14 @@
-// TEST-ONLY tenant fixture (S1-03d, CLAUDE.md invariant 1 exception 3): a fresh tenant row created
-// the way the platform creates one, as spa_platform through withPlatformTenant(id), with the INSERT
-// grant of migration 0008 and nothing more: no RETURNING, no upsert (it now also has the directory
-// column SELECT, 0019/0023, which the fixture does not use). Everything the
-// tenant owns (branches, keys, audit, outbox) is still set up as spa_app inside withTenant.
+// TEST-ONLY tenant fixture (S1-03d, rewritten in S1-16i): createTestTenant keeps its signature and
+// return value, but writes the bare tenants row as spa_migrator (createBareTenant), no longer as
+// spa_platform: spa_platform's INSERT on tenants is revoked (migration 0027), and tenants are created
+// in production only by provision_tenant. Suites that need a fully provisioned tenant (domain,
+// subscription, keys, roles, first branch, owner) use createProvisionedTenant instead.
 //
-// Tenants are never deleted: neither runtime role may DELETE tenants (spa_platform never could,
-// spa_app loses it in S1-03g). Each test takes fresh UUID v7 tenants instead, which RLS hides from
-// every other tenant, so no assertion may assume an empty table.
-import { v7 as uuidv7 } from 'uuid';
-import { tenants } from '../../src/db/schema/index.js';
-import { withPlatformTenant } from '../../src/platform/db/index.js';
+// Tenants are never deleted: no runtime role may DELETE tenants. Each test takes fresh UUID v7
+// tenants, which RLS hides from every other tenant, so no assertion may assume an empty table.
+import { createBareTenant, freshSlug } from './bare-tenant-fixture.js';
 
-/**
- * A fresh, valid slug (tenants_slug_format, S1-04b): 's-' + the last 20 hex digits of a UUID v7
- * (its random part), so it never collides in practice. Tenants have no slug default: every
- * fixture names one.
- */
-export const freshSlug = () => `s-${uuidv7().replaceAll('-', '').slice(-20)}`;
+export { freshSlug };
 
-/** Inserts tenant `id` (a fresh UUID v7 unless given) as spa_platform and returns its id. */
-export async function createTestTenant(
-  name = 'Spa test',
-  id: string = uuidv7(),
-  slug: string = freshSlug(),
-): Promise<string> {
-  await withPlatformTenant(id, (tx) => tx.insert(tenants).values({ id, tenantId: id, name, slug }));
-  return id;
-}
+/** Inserts the bare tenant `id` (a fresh UUID v7 unless given) and returns its id. */
+export const createTestTenant = createBareTenant;
