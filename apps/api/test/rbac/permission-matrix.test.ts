@@ -13,10 +13,8 @@ import { writeFileSync } from 'node:fs';
 import 'reflect-metadata';
 import { HTTP_CODE_METADATA } from '@nestjs/common/constants';
 import { Reflector } from '@nestjs/core';
-import { createLogger } from '@spamkt/logger';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createApp } from '../../src/app.module.js';
 import { routeDeclarationOf } from '../../src/platform/security/route-access.js';
 import { closeDatabase } from '../../src/platform/db/index.js';
 import {
@@ -42,7 +40,6 @@ import {
 import {
   bindHost,
   codeOf,
-  config,
   openSession,
   type Server,
   startServer,
@@ -64,29 +61,22 @@ interface Row {
   readonly r: ControllerRoute;
 }
 
-/** Every mounted route with its declared access, read from the metadata. */
-async function discover(): Promise<Row[]> {
-  const built = await createApp(config, createLogger('silent'), [], {
-    tenantResolver: { resolve: async () => uuidv7() },
+/** Every route the test's own server mounts, with its declared access read from the metadata. */
+function discover(app: Server['app']): Row[] {
+  return mountedRoutes(app).routes.map((r) => {
+    const d = routeDeclarationOf(reflector, [r.handler, r.controller]);
+    const access = d === undefined ? 'undeclared' : typeof d === 'string' ? d : d.mode;
+    const fallback = r.verb === 'POST' ? 201 : 200;
+    const code = Reflect.getMetadata(HTTP_CODE_METADATA, r.handler) as number | undefined;
+    return {
+      verb: r.verb,
+      route: r.route,
+      access,
+      permission: typeof d === 'object' ? d.permission : undefined,
+      httpCode: code ?? fallback,
+      r,
+    };
   });
-  // Not closed: closing a built app shuts the shared DB pool the suite still needs; it never listens.
-  await built.init();
-  {
-    return mountedRoutes(built).routes.map((r) => {
-      const d = routeDeclarationOf(reflector, [r.handler, r.controller]);
-      const access = d === undefined ? 'undeclared' : typeof d === 'string' ? d : d.mode;
-      const fallback = r.verb === 'POST' ? 201 : 200;
-      const code = Reflect.getMetadata(HTTP_CODE_METADATA, r.handler) as number | undefined;
-      return {
-        verb: r.verb,
-        route: r.route,
-        access,
-        permission: typeof d === 'object' ? d.permission : undefined,
-        httpCode: code ?? fallback,
-        r,
-      };
-    });
-  }
 }
 
 /** Route keys the tenant surface must cover: everything but the Super Admin surface. */
@@ -97,10 +87,14 @@ export function missingSpecs(rows: readonly Pick<Row, 'route' | 'access'>[]): st
     .map((r) => r.route);
 }
 
-const rows = await discover();
+// One server for discovery and for the requests; closed in afterAll (the shared pool with it).
+const server: Server = await startServer();
+const rows = discover(server.app);
 const tenantRows = rows.filter((r) => r.access !== 'platform' && r.access !== 'platform-entry');
+// Rows that have a spec; a row without one is reported by the coverage test, not thrown at collect.
+const publicRows = tenantRows.filter((r) => r.access === 'public' && r.route in PUBLIC_SPECS);
+const guardedRows = tenantRows.filter((r) => r.access !== 'public' && r.route in ROUTE_SPECS);
 
-let server: Server;
 let world: World;
 const ledger: Record<string, unknown>[] = [];
 
@@ -182,7 +176,9 @@ function expectation(row: Row, spec: RouteSpec, actor: Actor, loc: Loc, tenant: 
 
 const label = (o: Out) => `${o.status}${o.code === '' ? '' : ` ${o.code}`}`;
 
-async function check(
+/** Records one cell; a deviation is appended to `bad` (asserted once per `it`, all listed). */
+function check(
+  bad: string[],
   route: string,
   who: string,
   caseName: string,
@@ -190,20 +186,51 @@ async function check(
   actual: Out,
 ) {
   ledger.push({ route, who, case: caseName, expected: label(expected), actual: label(actual) });
-  expect(`${route} ${who} ${caseName}: ${label(actual)}`).toBe(
-    `${route} ${who} ${caseName}: ${label(expected)}`,
-  );
+  if (label(actual) !== label(expected))
+    bad.push(`${route} ${who} ${caseName}: expected ${label(expected)}, got ${label(actual)}`);
+}
+
+const locsOf = (spec: RouteSpec): readonly Loc[] =>
+  spec.kind === 'user' || spec.kind === 'userSession'
+    ? LOCS
+    : spec.kind === 'branch' && !spec.fresh
+      ? ['q1', 'q3']
+      : ['chain'];
+
+/** The 403 / 2xx / 404-scope cases of every actor of `w` on `row`; returns the deviations. */
+async function actorCases(row: Row, spec: RouteSpec, w: World): Promise<string[]> {
+  const bad: string[] = [];
+  for (const actor of w.actors) {
+    for (const loc of locsOf(spec)) {
+      const token = await actorToken(w.a, actor);
+      const want = expectation(row, spec, actor, loc, w.a);
+      // A user without the permission must be refused before any lookup: random id.
+      const target = want.status === 403 ? undefined : await makeTarget(spec, w.a, actor, loc);
+      const body = spec.body?.({ world: w, tenant: w.a, actor, target });
+      const out = await call(row, w.a, token, target, body);
+      if (out.status === (spec.ok ?? row.httpCode))
+        spec.settle?.({ world: w, tenant: w.a, actor, target }, body);
+      check(
+        bad,
+        row.route,
+        `${actor.key}@${loc}`,
+        want.status === 404 ? '404 scope' : String(want.status),
+        want,
+        out,
+      );
+    }
+  }
+  return bad;
 }
 
 beforeAll(async () => {
   world = await buildWorld(bindHost);
-  server = await startServer();
 }, 120_000);
 afterAll(async () => {
   if (process.env.PERMISSION_MATRIX_OUT) {
     writeFileSync(process.env.PERMISSION_MATRIX_OUT, JSON.stringify(ledger, null, 1));
   }
-  await server?.app.close();
+  await server.app.close();
   await closeDatabase();
 });
 
@@ -211,6 +238,13 @@ describe('route coverage of the matrix', () => {
   it('every tenant-surface route mounted by createApp has an entry (a new route turns this red)', () => {
     expect(tenantRows.length).toBeGreaterThan(40);
     expect(missingSpecs(tenantRows)).toEqual([]);
+  });
+
+  it('every permission a route requires is in the permissions.md table', () => {
+    const unknown = tenantRows
+      .filter((r) => r.permission !== undefined && !(r.permission in matrix))
+      .map((r) => `${r.route}: ${r.permission}`);
+    expect(unknown).toEqual([]);
   });
 
   it('no entry is stale: every entry names a mounted route, and every route is declared', () => {
@@ -228,7 +262,7 @@ describe('route coverage of the matrix', () => {
   });
 });
 
-describe.each(tenantRows.filter((r) => r.access === 'public'))('public $route', (row) => {
+describe.each(publicRows)('public $route', (row) => {
   it('serves the anonymous caller (never 401/403/404 from the gate)', async () => {
     const spec = PUBLIC_SPECS[row.route]!;
     const out = await call(
@@ -249,7 +283,7 @@ describe.each(tenantRows.filter((r) => r.access === 'public'))('public $route', 
   });
 });
 
-describe.each(tenantRows.filter((r) => r.access !== 'public'))('$access $route', (row) => {
+describe.each(guardedRows)('$access $route', (row) => {
   const spec = ROUTE_SPECS[row.route]!;
   const bodyOf = (actor: Actor, tenant: TenantWorld, target?: TargetRef) =>
     spec.body?.({ world, tenant, actor, target });
@@ -261,59 +295,33 @@ describe.each(tenantRows.filter((r) => r.access !== 'public'))('$access $route',
       ['revoked session', world.dead.revoked],
       ['disabled user', world.dead.disabled],
     ] as const;
+    const bad: string[] = [];
     for (const [name, token] of dead) {
       const out = await call(row, world.a, token, undefined, undefined);
-      await check(row.route, name, '401', { status: 401, code: 'AUTH_UNAUTHENTICATED' }, out);
+      check(bad, row.route, name, '401', { status: 401, code: 'AUTH_UNAUTHENTICATED' }, out);
     }
+    expect(bad).toEqual([]);
   });
 
   it('403 / 2xx / 404 for every fixture user (derived from permissions.md)', async () => {
-    for (const actor of world.actors) {
-      const locs: readonly Loc[] =
-        spec.kind === 'user' || spec.kind === 'userSession'
-          ? LOCS
-          : spec.kind === 'branch' && !spec.fresh
-            ? ['q1', 'q3']
-            : ['chain'];
-      for (const loc of locs) {
-        const token = await actorToken(world.a, actor);
-        const want = expectation(row, spec, actor, loc, world.a);
-        // A user without the permission must be refused before any lookup: random id.
-        const target =
-          want.status === 403 ? undefined : await makeTarget(spec, world.a, actor, loc);
-        const body = bodyOf(actor, world.a, target);
-        const out = await call(row, world.a, token, target, body);
-        if (out.status === (spec.ok ?? row.httpCode))
-          spec.settle?.({ world, tenant: world.a, actor, target }, body);
-        await check(
-          row.route,
-          `${actor.key}@${loc}`,
-          want.status === 404 ? '404 scope' : String(want.status),
-          want,
-          out,
-        );
-      }
-    }
+    expect(await actorCases(row, spec, world)).toEqual([]);
   });
 
   if (spec.kind === 'mySession') {
     it("404: another user's session of the same tenant", async () => {
+      const bad: string[] = [];
       for (const actor of world.actors) {
         const target = await makeTarget(spec, world.a, actor, 'chain', true);
         const out = await call(row, world.a, await actorToken(world.a, actor), target, undefined);
-        await check(
-          row.route,
-          actor.key,
-          '404 other user',
-          { status: 404, code: 'NOT_FOUND' },
-          out,
-        );
+        check(bad, row.route, actor.key, '404 other user', { status: 404, code: 'NOT_FOUND' }, out);
       }
+      expect(bad).toEqual([]);
     });
   }
 
   if (spec.kind !== 'none' || spec.foreignBody !== undefined) {
     it('404: a record of the other tenant, for every user who passes the permission gate', async () => {
+      const bad: string[] = [];
       for (const actor of world.actors) {
         const gate =
           row.access !== 'permission' || coverageOf(matrix, world.a, actor, row.permission!).holds;
@@ -324,7 +332,8 @@ describe.each(tenantRows.filter((r) => r.access !== 'public'))('$access $route',
             ? bodyOf(actor, world.b, target)
             : spec.foreignBody({ world, tenant: world.a, actor, target, foreign: world.b });
         const out = await call(row, world.a, await actorToken(world.a, actor), target, body);
-        await check(
+        check(
+          bad,
           row.route,
           actor.key,
           '404 other tenant',
@@ -332,28 +341,31 @@ describe.each(tenantRows.filter((r) => r.access !== 'public'))('$access $route',
           out,
         );
       }
+      expect(bad).toEqual([]);
     });
   }
 });
 
 describe('negative proof: widening a default role cell turns the matrix red', () => {
-  it('a Sale who gained tenant.settings (all) is answered 200 where the matrix says 403', async () => {
+  it('a Sale who gained tenant.settings (all) is reported by the same per-actor check', async () => {
     const scratch = await buildWorld(bindHost);
-    const sale = scratch.actors.find((a) => a.key === 'sale')!;
+    const ledgerMark = ledger.length;
     const route = tenantRows.find((r) => r.route === 'PATCH /tenant')!;
     const spec = ROUTE_SPECS[route.route]!;
-    const expected = expectation(route, spec, sale, 'chain', scratch.a);
-    expect(expected.status).toBe(403);
-    // The widening a careless migration or seed would make, written as the schema owner.
+    // The world as built conforms to the table...
+    expect(await actorCases(route, spec, scratch)).toEqual([]);
+    // ...until a careless migration or seed widens one cell, written as the schema owner.
     await asOwnerTenant(scratch.a.tenantId, (client) =>
       client.query(
         `INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope) VALUES ($1, $2, 'tenant.settings', 'all')`,
         [scratch.a.tenantId, scratch.a.roleIds.sale],
       ),
     );
-    const body = spec.body?.({ world: scratch, tenant: scratch.a, actor: sale });
-    const out = await call(route, scratch.a, await actorToken(scratch.a, sale), undefined, body);
-    expect(out.status).toBe(200);
-    expect(out.status).not.toBe(expected.status);
+    const bad = await actorCases(route, spec, scratch);
+    ledger.length = ledgerMark; // the deliberate deviation is not part of the gate ledger
+    expect(bad.length).toBeGreaterThan(0);
+    // Exactly the holders of the widened role: the Sale and the multi-branch user (Sale at Q.3).
+    expect(bad.map((l) => l.split(' ').slice(2, 3).join())).toEqual(['sale@chain', 'multi@chain']);
+    expect(bad.every((l) => l.includes('expected 403 PERMISSION_DENIED, got 200'))).toBe(true);
   });
 });

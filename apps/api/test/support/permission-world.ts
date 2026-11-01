@@ -3,6 +3,7 @@
 // user, plus factories for fresh targets (staff, branches, roles, sessions). The expected outcome
 // of a request is NOT written by hand: `coverageOf` derives it from docs/plan/permissions.md §2
 // (parsed here) and the user's assignments (§4). No external service.
+import { randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { v7 as uuidv7 } from 'uuid';
 import type { Permission, SystemRoleKey } from '@spamkt/shared';
@@ -27,22 +28,43 @@ export type Loc = 'q1' | 'q3' | 'chain';
 export type Scope = 'all' | 'branch' | 'assigned' | 'own';
 export type RoleRef = SystemRoleKey | 'custom';
 
-/** permissions.md §2 as `permission -> scope per system role` (undefined = not granted). */
+const HEADER_OF: Record<(typeof SYSTEM_COLUMNS)[number], string> = {
+  owner: 'Chủ sở hữu',
+  manager: 'Quản lý',
+  doctor: 'Bác sỹ',
+  sale: 'Sale',
+  technician: 'KTV',
+};
+
+/** permissions.md §2 as `permission -> scope per system role` (index = SYSTEM_COLUMNS; undefined =
+ * not granted). Role columns are found by name in the table header, not by position. */
 export function parsePermissionsDoc(): Record<string, (Scope | undefined)[]> {
   const doc = readFileSync(
     new URL('../../../../docs/plan/permissions.md', import.meta.url),
     'utf8',
   );
   const section = doc.split(/^## 2\. /m)[1]?.split(/^## 3\. /m)[0] ?? '';
+  const lines = section.split('\n');
+  const header = lines
+    .find((l) => l.startsWith('| Quyền'))
+    ?.split('|')
+    .slice(1, -1)
+    .map((c) => c.trim());
+  if (header === undefined) throw new Error('permissions.md §2: table header "| Quyền" not found');
+  const columns = SYSTEM_COLUMNS.map((key) => {
+    const at = header.indexOf(HEADER_OF[key]);
+    if (at < 1) throw new Error(`permissions.md §2: no column "${HEADER_OF[key]}" in the header`);
+    return at - 1;
+  });
   const matrix: Record<string, (Scope | undefined)[]> = {};
-  for (const row of section.split('\n').filter((l) => l.startsWith('| `'))) {
+  for (const row of lines.filter((l) => l.startsWith('| `'))) {
     const [first = '', ...cells] = row.split('|').slice(1, -1);
-    const scopes = cells.map((c) => {
-      const word = c.trim().split(/\s+/)[0];
-      return word === '—' ? undefined : (word as Scope);
+    const scopes = columns.map((at) => {
+      const word = cells[at]?.trim().split(/\s+/)[0];
+      return word === undefined || word === '—' ? undefined : (word as Scope);
     });
-    for (const [, name] of first.matchAll(/`([a-z.]+)`/g)) {
-      if (name && !name.endsWith('.')) matrix[name] = scopes;
+    for (const [, name] of first.matchAll(/`([a-z0-9_]+(?:\.[a-z0-9_]+)+)`/g)) {
+      if (name) matrix[name] = scopes;
     }
   }
   return matrix;
@@ -96,8 +118,11 @@ const ACTOR_PLAN: readonly (readonly [string, readonly Assignment[]])[] = [
 ];
 
 let seq = 0;
-const hosts: Map<string, string> = new Map();
-export const hostTenant = (host: string) => hosts.get(host);
+// Per-run random offset: phone numbers stay unique within a run (monotonic counter) and differ
+// between runs against a reused database.
+const phoneBase = randomInt(60_000_000);
+const nextPhone = () =>
+  `+849${String(40_000_000 + ((phoneBase + ++seq) % 60_000_000)).padStart(8, '0')}`;
 
 /** Branch id of a location, null for the chain-wide one. */
 export const branchOf = (t: TenantWorld, loc: Loc): string | null =>
@@ -109,7 +134,6 @@ async function tenantWorld(label: string, bindHost: (host: string, tenantId: str
   const tenantId = provisioned.tenantId;
   const host = `s122-${label}-${uuidv7().slice(-8)}.spa.localhost`;
   bindHost(host, tenantId);
-  hosts.set(host, tenantId);
   const customId = uuidv7();
   const customRoleName = `Tuy chinh ${label}`;
   const world = await withTenant(tenantId, async (tx) => {
@@ -149,7 +173,7 @@ export async function addStaff(
       id: userId,
       tenantId: t.tenantId,
       fullName: 'Nhan vien thu',
-      phoneE164: `+849${String(40000000 + ++seq + (Date.now() % 1000) * 1000).slice(-8)}`,
+      phoneE164: nextPhone(),
       email: `${userId}@spa.vn`,
       status,
       ...(status === 'disabled' ? { disabledAt: new Date() } : {}),

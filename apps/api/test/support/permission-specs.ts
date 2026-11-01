@@ -102,7 +102,7 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     body: ({ tenant }) => ({ key: `tenants/${tenant.tenantId}/branding/none.png` }),
     ok: 400,
     okCode: 'LOGO_INVALID',
-    note: 'Thành công đầy đủ cần đối tượng đã tải lên MinIO (kiểm ở test logo riêng); ở đây chứng minh qua cổng quyền.',
+    note: 'A full success needs an object already uploaded to MinIO (checked in the dedicated logo test); here the permission gate is proven.',
   },
   'DELETE /tenant/logo': { kind: 'none' },
   'GET /tenant/subscription': { kind: 'none' },
