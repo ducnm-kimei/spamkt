@@ -6,7 +6,13 @@
 import { randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { v7 as uuidv7 } from 'uuid';
-import type { Permission, SystemRoleKey } from '@spamkt/shared';
+import {
+  type EffectivePermissions,
+  effectivePermissionsOf,
+  type Permission,
+  type RoleGrants,
+  type SystemRoleKey,
+} from '@spamkt/shared';
 import {
   branches,
   rolePermissions,
@@ -121,7 +127,7 @@ let seq = 0;
 // Per-run random offset: phone numbers stay unique within a run (monotonic counter) and differ
 // between runs against a reused database.
 const phoneBase = randomInt(60_000_000);
-const nextPhone = () =>
+export const nextPhone = () =>
   `+849${String(40_000_000 + ((phoneBase + ++seq) % 60_000_000)).padStart(8, '0')}`;
 
 /** Branch id of a location, null for the chain-wide one. */
@@ -199,6 +205,28 @@ export async function addBranch(t: TenantWorld): Promise<string> {
   await withTenant(t.tenantId, (tx) =>
     tx.insert(branches).values({ id, tenantId: t.tenantId, name: `CS ${id.slice(-12)}` }),
   );
+  return id;
+}
+
+/** A fresh custom role with exactly `grants`, assigned to nobody. */
+export async function addRoleWithGrants(
+  t: TenantWorld,
+  grants: readonly { permission: Permission; scope: Scope }[],
+): Promise<string> {
+  const id = uuidv7();
+  await withTenant(t.tenantId, async (tx) => {
+    await tx.insert(roles).values({
+      id,
+      tenantId: t.tenantId,
+      name: `Vai ${id.slice(-12)}`,
+      basedOnRoleId: t.roleIds.sale,
+    });
+    for (const g of grants) {
+      await tx
+        .insert(rolePermissions)
+        .values({ tenantId: t.tenantId, roleId: id, permissionKey: g.permission, scope: g.scope });
+    }
+  });
   return id;
 }
 
@@ -283,3 +311,59 @@ export const staffInScope = (c: Coverage, t: TenantWorld, loc: Loc): boolean =>
 /** Whether a branch is covered by any membership of the actor (GET /branches/:id coverage). */
 export const branchCovered = (t: TenantWorld, actor: Actor, branchId: string): boolean =>
   actor.assignments.some((a) => a.loc === 'chain' || branchOf(t, a.loc) === branchId);
+
+/** The grants a role gives, from permissions.md §2 (system roles) or CUSTOM_GRANTS. */
+export function grantsOfRole(
+  matrix: Record<string, (Scope | undefined)[]>,
+  role: SystemRoleKey | 'custom',
+): RoleGrants {
+  if (role === 'custom') {
+    return {
+      systemKey: null,
+      grants: Object.entries(CUSTOM_GRANTS).map(([permission, scope]) => ({ permission, scope })),
+    };
+  }
+  const column = SYSTEM_COLUMNS.indexOf(role);
+  return {
+    systemKey: role,
+    grants: Object.entries(matrix).flatMap(([permission, scopes]) => {
+      const scope = scopes[column];
+      return scope === undefined ? [] : [{ permission, scope }];
+    }),
+  };
+}
+
+/** An actor's effective permissions computed from permissions.md and the fixture assignments (the
+ * shared pure resolver; never read back from the database under test). */
+export function effectiveOfActor(
+  matrix: Record<string, (Scope | undefined)[]>,
+  t: TenantWorld,
+  actor: Actor,
+): EffectivePermissions {
+  return effectivePermissionsOf({
+    userStatus: 'active',
+    activeBranchIds: [t.q1, t.q3],
+    assignments: actor.assignments.map((a) => {
+      const role = grantsOfRole(matrix, a.role as SystemRoleKey | 'custom');
+      const branch = branchOf(t, a.loc);
+      return {
+        branch: branch === null ? null : { id: branch, status: 'active' },
+        role: { id: t.roleIds[a.role], systemKey: role.systemKey, grants: role.grants },
+      };
+    }),
+  });
+}
+
+/** Gives an existing role to a fresh active staff member at `loc`. */
+export async function addRoleHolder(t: TenantWorld, roleId: string, loc: Loc): Promise<string> {
+  const userId = await addStaff(t, []);
+  await withTenant(t.tenantId, (tx) =>
+    tx.insert(userBranchRoles).values({
+      tenantId: t.tenantId,
+      userId,
+      branchId: branchOf(t, loc),
+      roleId,
+    }),
+  );
+  return userId;
+}
