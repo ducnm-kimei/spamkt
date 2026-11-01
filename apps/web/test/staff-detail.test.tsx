@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // S1-19b: staff detail for an owner and for a manager with fewer rights.
+import { QueryClient } from '@tanstack/react-query';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -274,5 +275,58 @@ describe('staff detail', () => {
     await waitFor(() =>
       expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ fullName: 'Lan Nguyễn' }),
     );
+  });
+
+  it('never sends an empty or half-filled set of roles', async () => {
+    const calls = setup(ownerMe);
+    renderScreen(<StaffDetail id={ID} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Gỡ Cơ sở Q1' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Chọn đủ cơ sở và role');
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+  });
+
+  it('keeps an unsaved role edit when the member is refetched', async () => {
+    setup(ownerMe);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderScreen(<StaffDetail id={ID} />, client);
+    await userEvent.selectOptions(
+      await screen.findByRole('combobox', { name: 'Role Cơ sở Q1' }),
+      uid(32),
+    );
+    await client.refetchQueries({ queryKey: ['staff', 'detail', ID] });
+    expect(
+      (screen.getByRole('combobox', { name: 'Role Cơ sở Q1' }) as HTMLSelectElement).value,
+    ).toBe(uid(32));
+  });
+
+  it('starts every edit-info dialog from the stored name and forgets a cancelled draft', async () => {
+    const calls = setup(ownerMe, (c) => (c.method === 'PATCH' ? json(member()) : undefined));
+    renderScreen(<StaffDetail id={ID} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Sửa' }));
+    let dialog = await screen.findByRole('dialog', { name: 'Sửa thông tin' });
+    await userEvent.clear(within(dialog).getByLabelText('Họ tên'));
+    await userEvent.type(within(dialog).getByLabelText('Họ tên'), 'Tên nháp');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Sửa' }));
+    dialog = await screen.findByRole('dialog', { name: 'Sửa thông tin' });
+    expect((within(dialog).getByLabelText('Họ tên') as HTMLInputElement).value).toBe(
+      'Nguyễn Thị Lan',
+    );
+    // Nothing changed: it closes without a request.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+  });
+
+  it('shows a load error with retry and logout, not "no permission", when /me fails', async () => {
+    mockApi((c) => (c.path === '/me' ? problem(500, 'INTERNAL_ERROR') : undefined));
+    renderScreen(<StaffDetail id={ID} />);
+    expect(
+      await screen.findByRole('heading', { name: 'Không tải được thông tin tài khoản' }),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Đăng xuất' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Bạn chưa có quyền truy cập' })).toBeNull();
   });
 });

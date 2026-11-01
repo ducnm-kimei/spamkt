@@ -58,7 +58,10 @@ export function StaffDetail({ id }: Readonly<{ id: string }>) {
     enabled: !!me.data && can(me.data, 'user.manage'),
   });
   if (me.isPending) return null;
-  if (!me.data || !can(me.data, 'user.manage')) return <ForbiddenPage />;
+  // Forbidden only when /me answered and the permission is missing; a failed /me is a load error
+  // with a way out, not "no permission".
+  if (!me.data) return <MeError onRetry={() => void me.refetch()} />;
+  if (!can(me.data, 'user.manage')) return <ForbiddenPage />;
   if (staff.error instanceof ApiError && staff.error.status === 404) return <NotFoundPage />;
   if (staff.isError) {
     return (
@@ -74,6 +77,23 @@ export function StaffDetail({ id }: Readonly<{ id: string }>) {
   }
   if (!staff.data) return null;
   return <Loaded staff={staff.data} meId={me.data.user.id} me={me.data} roles={roles} />;
+}
+
+function MeError({ onRetry }: Readonly<{ onRetry: () => void }>) {
+  const t = useTranslations('shell');
+  const session = useAuthSession();
+  return (
+    <main className="mx-auto flex max-w-md flex-col gap-4 px-4 py-12">
+      <h1 className="text-xl font-bold text-balance">{t('meError.title')}</h1>
+      <p className="text-ink-muted">{t('meError.body')}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={onRetry}>{t('meError.retry')}</Button>
+        <Button variant="outline" onClick={() => void session.logout()}>
+          {t('logout')}
+        </Button>
+      </div>
+    </main>
+  );
 }
 
 // Placeholder while /me loads: hooks must run unconditionally.
@@ -211,7 +231,7 @@ function Loaded({
       </Section>
 
       <Section title={d('roles.title')}>
-        <BranchRoles key={JSON.stringify(staff.memberships)} me={me} staff={staff} roles={roles} />
+        <BranchRoles me={me} staff={staff} roles={roles} />
       </Section>
 
       <Section title={d('sessions.title')}>
@@ -253,6 +273,26 @@ function EditInfo({
   onClose,
   onSaved,
 }: Readonly<{ staff: Staff; open: boolean; onClose: () => void; onSaved: () => void }>) {
+  const d = useTranslations('staff.detail.info');
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => !o && onClose()}
+      title={d('editTitle')}
+      dismissOnBackdrop={false}
+    >
+      {/* Mounted only while open: every opening starts from the current stored name, and a
+          cancelled draft is gone. */}
+      {open ? <EditForm staff={staff} onClose={onClose} onSaved={onSaved} /> : null}
+    </Dialog>
+  );
+}
+
+function EditForm({
+  staff,
+  onClose,
+  onSaved,
+}: Readonly<{ staff: Staff; onClose: () => void; onSaved: () => void }>) {
   const t = useTranslations('staff');
   const d = useTranslations('staff.detail.info');
   const session = useAuthSession();
@@ -268,7 +308,8 @@ function EditInfo({
       const { error, response } = await session.api().PATCH('/users/{id}', {
         params: { path: { id: staff.id } },
         body: {
-          fullName: name.trim(),
+          // Only what changed: a stale form never overwrites a newer name.
+          ...(name.trim() !== staff.fullName ? { fullName: name.trim() } : {}),
           ...(phone.trim() ? { phone: phone.trim() } : {}),
           ...(email.trim() ? { email: email.trim() } : {}),
         },
@@ -285,16 +326,13 @@ function EditInfo({
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!save.isPending && name.trim()) save.mutate();
+    if (save.isPending || !name.trim()) return;
+    if (name.trim() === staff.fullName && !phone.trim() && !email.trim()) return onClose();
+    save.mutate();
   };
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(o) => !o && (save.reset(), onClose())}
-      title={d('editTitle')}
-      dismissOnBackdrop={false}
-    >
+    <>
       <form onSubmit={submit} noValidate className="flex flex-col gap-3">
         <div className="flex flex-col gap-1">
           <label htmlFor={ids.name} className="text-sm font-medium">
@@ -331,7 +369,7 @@ function EditInfo({
           <FormError id="edit-error">{t(`errors.${staffErrorKey(save.error)}`)}</FormError>
         ) : null}
         <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={() => (save.reset(), onClose())}>
+          <Button variant="outline" onClick={onClose}>
             {t('create.cancel')}
           </Button>
           <Button type="submit" aria-disabled={save.isPending}>
@@ -339,6 +377,6 @@ function EditInfo({
           </Button>
         </div>
       </form>
-    </Dialog>
+    </>
   );
 }

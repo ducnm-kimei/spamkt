@@ -82,7 +82,8 @@ export function BranchRoles({
   const setRow = (i: number, patch: Partial<Row>) =>
     setRows((c) => c.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const submit = () => {
-    if (rows.some((r) => !r.branch || !r.role)) return setError('needOne');
+    // Never send an empty or half-filled set: PUT replaces everything (an owner would lose it all).
+    if (rows.length === 0 || rows.some((r) => !r.branch || !r.role)) return setError('needOne');
     setError(null);
     save.mutate();
   };
