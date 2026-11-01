@@ -61,6 +61,8 @@ import {
   staffCreateRequestSchema,
   staffCreateResponseSchema,
   staffUpdateRequestSchema,
+  auditLogEntrySchema,
+  auditLogListResponseSchema,
   staffListResponseSchema,
   staffMembershipSchema,
   staffSchema,
@@ -87,6 +89,7 @@ import { ME_MODELS } from '../src/modules/rbac/me.controller.js';
 import { TENANT_MODELS } from '../src/modules/tenant/tenant.controller.js';
 import { ROLE_MODELS } from '../src/modules/rbac/roles.dto.js';
 import { BRANCH_MODELS } from '../src/modules/branch/branch.controller.js';
+import { AUDIT_LOG_MODELS } from '../src/modules/audit/audit-log.dto.js';
 import { STAFF_MODELS } from '../src/modules/user/staff.dto.js';
 import { SESSION_MODELS } from '../src/modules/auth/me-sessions.controller.js';
 import { PLATFORM_AUTH_MODELS } from '../src/modules/platform/auth/platform-auth.controller.js';
@@ -188,6 +191,7 @@ describe('OpenAPI generation', () => {
   it('builds the document without listening, initializing or touching DB, Redis or the network', async () => {
     const doc = await createOpenApiDocument([ShutdownProbeModule]);
     expect(Object.keys(doc.paths).sort()).toEqual([
+      '/audit-logs', // S1-23a
       '/auth/credential-token/consume', // S1-10e
       '/auth/login',
       '/auth/logout',
@@ -437,6 +441,10 @@ describe('development push check (S0-11c)', () => {
       // S1-14e: role creation.
       ['RoleCreateRequestDto', roleCreateRequestSchema],
       ['RoleUpdateRequestDto', roleUpdateRequestSchema],
+      // S1-23a: audit trail read.
+      ['AuditLogListDto', auditLogListResponseSchema],
+      ['AuditLogEntryDto', auditLogEntrySchema],
+      ['AuditLogActorDto', auditLogEntrySchema.shape.actor],
     ];
     for (const [name, schema] of pairs) {
       const dto = schemaOf(doc, name);
@@ -617,6 +625,7 @@ describe('pagination schemas', () => {
         ...Object.keys(BRANCH_MODELS),
         ...Object.keys(ROLE_MODELS),
         ...Object.keys(STAFF_MODELS),
+        ...Object.keys(AUDIT_LOG_MODELS),
         ...Object.keys(SESSION_MODELS),
         ...Object.keys(PASSWORD_CHANGE_MODELS),
         ...Object.keys(CREDENTIAL_TOKEN_MODELS),

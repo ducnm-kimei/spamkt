@@ -121,6 +121,7 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
       pwOf.set(actor.userId, (body as { newPassword: string }).newPassword),
   },
   'POST /auth/logout': { kind: 'none' },
+  'GET /audit-logs': { kind: 'none' },
   'GET /users': { kind: 'none' },
   'GET /users/:id': { kind: 'user' },
   'POST /users': {
