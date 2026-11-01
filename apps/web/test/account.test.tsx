@@ -137,6 +137,32 @@ describe('password change', () => {
     expect(localStorage.length + sessionStorage.length).toBe(0);
   });
 
+  it('reloads the device list after a successful change and hides the next password again', async () => {
+    let loads = 0;
+    mockApi((c) => {
+      if (c.path === '/me/password') return new Response(null, { status: 204 });
+      if (c.path === '/me/sessions') {
+        loads += 1;
+        return json({
+          items: loads === 1 ? [sess(1, { isCurrent: true }), sess(2)] : [sess(1, { isCurrent: true })],
+          nextCursor: null,
+        });
+      }
+      return undefined;
+    });
+    renderPage();
+    expect(await screen.findByText('Máy 2')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Hiện mật khẩu' }));
+    expect(screen.getByLabelText('Mật khẩu mới').getAttribute('type')).toBe('text');
+    await submit();
+    expect(await screen.findByText(/Đã đổi mật khẩu/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText('Máy 2')).toBeNull());
+    expect(loads).toBe(2);
+    expect(screen.getByLabelText('Mật khẩu mới').getAttribute('type')).toBe('password');
+    await userEvent.type(screen.getByLabelText('Mật khẩu mới'), 'x');
+    expect(screen.queryByText(/Đã đổi mật khẩu/)).toBeNull();
+  });
+
   it.each([
     [400, 'CURRENT_PASSWORD_INVALID', 'Mật khẩu hiện tại không đúng.'],
     [400, 'PASSWORD_POLICY', 'chưa đạt yêu cầu'],
@@ -177,8 +203,8 @@ describe('devices', () => {
         : undefined,
     );
     renderPage();
-    const list = await screen.findByRole('list', {}, { timeout: 3000 }).catch(() => null);
-    expect(list).toBeTruthy();
+    expect(await screen.findByText('Máy 1')).toBeTruthy();
+    expect(screen.getByText('Máy 2')).toBeTruthy();
     expect(await screen.findByText('Thiết bị này')).toBeTruthy();
     expect(screen.getByText('Thiết bị không rõ')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /^Đăng xuất thiết bị / })).toHaveLength(2);

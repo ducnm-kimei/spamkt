@@ -2,6 +2,7 @@
 // Change my password (POST /me/password). The API revokes every other session and keeps this one.
 // Passwords live in state only and are emptied after every attempt that reached the server.
 import { AUTH_ERROR_CODES, passwordPolicyIssues, PASSWORD_MIN_LENGTH } from '@spamkt/shared';
+import { useQueryClient } from '@tanstack/react-query';
 import { useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
@@ -10,6 +11,7 @@ import { FormError } from '@/components/auth/auth-card';
 import { ApiError } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { Section } from './account-page';
+import { SESSIONS_KEY } from './sessions-panel';
 
 type Failure =
   | 'required'
@@ -47,6 +49,7 @@ function failureOf(error: unknown): Failure {
 export function PasswordForm() {
   const t = useTranslations('account.password');
   const session = useAuthSession();
+  const client = useQueryClient();
   const ids = { current: useId(), next: useId(), confirm: useId(), error: useId(), rule: useId() };
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -71,6 +74,9 @@ export function PasswordForm() {
         .POST('/me/password', { body: { currentPassword: current, newPassword: next } });
       if (!response.ok) throw ApiError.fromResponse(response, error);
       setDone(true);
+      setReveal(false); // the next password must not appear in clear text
+      // The API signed every other device out: reload the list instead of showing them.
+      void client.invalidateQueries({ queryKey: SESSIONS_KEY });
       setCurrent('');
       setNext('');
       setConfirm('');
@@ -108,7 +114,10 @@ export function PasswordForm() {
             id={ids.current}
             type={type}
             value={current}
-            onChange={(e) => setCurrent(e.target.value)}
+            onChange={(e) => {
+              setDone(false);
+              setCurrent(e.target.value);
+            }}
             autoComplete="current-password"
             aria-invalid={invalid('current', 'required')}
             aria-describedby={invalid('current', 'required') ? ids.error : undefined}
@@ -122,7 +131,10 @@ export function PasswordForm() {
             id={ids.next}
             type={type}
             value={next}
-            onChange={(e) => setNext(e.target.value)}
+            onChange={(e) => {
+              setDone(false);
+              setNext(e.target.value);
+            }}
             autoComplete="new-password"
             aria-invalid={invalid('policy', 'unchanged')}
             aria-describedby={`${ids.rule}${invalid('policy', 'unchanged') ? ` ${ids.error}` : ''}`}
@@ -139,7 +151,10 @@ export function PasswordForm() {
             id={ids.confirm}
             type={type}
             value={confirm}
-            onChange={(e) => setConfirm(e.target.value)}
+            onChange={(e) => {
+              setDone(false);
+              setConfirm(e.target.value);
+            }}
             autoComplete="new-password"
             aria-invalid={invalid('mismatch')}
             aria-describedby={invalid('mismatch') ? ids.error : undefined}

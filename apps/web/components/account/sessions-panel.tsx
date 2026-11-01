@@ -11,7 +11,8 @@ import type { components } from '@/lib/api/schema';
 import { Section } from './account-page';
 
 type SessionSummary = components['schemas']['SessionSummaryDto'];
-const KEY = ['me', 'sessions'] as const;
+export const SESSIONS_KEY = ['me', 'sessions'] as const;
+const KEY = SESSIONS_KEY;
 
 export function SessionsPanel() {
   const t = useTranslations('account.sessions');
