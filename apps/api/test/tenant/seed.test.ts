@@ -46,7 +46,7 @@ import {
   databaseEnvironment,
   type SeedProvisioner,
 } from '../../src/dev-seed.js';
-import { insertTenantIfAbsent } from '../../src/modules/platform/tenant-bootstrap.js';
+import { createBareTenant } from '../support/bare-tenant-fixture.js';
 import {
   databaseRefusal,
   DEMO_FIXTURE,
@@ -386,40 +386,18 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     expect(await snapshot(fixture.tenantId)).toEqual(state);
   });
 
-  it('the platform stage inserts an absent tenant only, with the INSERT grant of 0008 alone', async () => {
+  it('spa_platform can no longer insert a tenant row (INSERT revoked in 0027): 42501', async () => {
     const id = uuidv7();
-    // Concurrent: the unique key makes the others wait, then do nothing (no error, no second row).
-    const slug = freshSlug();
-    await Promise.all(
-      ['Spa A', 'Spa A', 'Spa A'].map((name) => insertTenantIfAbsent(id, name, slug)),
+    const insert = withPlatformTenant(id, (tx) =>
+      tx.insert(tenants).values({ id, tenantId: id, name: 'Spa A', slug: freshSlug() }),
     );
-    // An existing row is left as it is: spa_platform cannot rename or overwrite it (it may read the directory columns only).
-    await insertTenantIfAbsent(id, 'Spa B', freshSlug());
-    expect((await snapshot(id)).tenants.map((t) => [t.name, t.slug])).toEqual([['Spa A', slug]]);
-    // A conflict target needs SELECT on its columns: since the tenant directory (S1-06c, 0019;
-    // S1-16b, 0023) the id and slug targets are accepted and still change nothing; the helper
-    // keeps no target so that a slug held by another tenant is skipped as well. A target on
-    // tenant_id (no SELECT) is still refused (42501).
-    await withPlatformTenant(id, (tx) =>
-      tx.insert(tenants).values({ id, tenantId: id, name: 'Spa B', slug }).onConflictDoNothing({
-        target: tenants.id,
-      }),
-    );
-    expect((await snapshot(id)).tenants.map((t) => [t.name, t.slug])).toEqual([['Spa A', slug]]);
-    const targeted = withPlatformTenant(id, (tx) =>
-      tx
-        .insert(tenants)
-        .values({ id, tenantId: id, name: 'Spa B', slug })
-        .onConflictDoNothing({
-          target: [tenants.tenantId, tenants.id],
-        }),
-    );
-    expect(await sqlState(targeted)).toBe('42501');
+    expect(await sqlState(insert)).toBe('42501');
+    expect((await snapshot(id)).tenants).toEqual([]);
   });
 
   it('a fixture slug held by another tenant is SEED_TENANT_MISSING; the holder is untouched', async () => {
     const holder = fresh();
-    await insertTenantIfAbsent(holder.tenantId, holder.name, holder.slug);
+    await createBareTenant(holder.name, holder.tenantId, holder.slug);
     const before = await snapshot(holder.tenantId);
     const fixture = { ...fresh(), slug: holder.slug };
     // The targetless ON CONFLICT skips the insert on tenants_slug_key; the read-back (RLS: its own
@@ -465,7 +443,7 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
 
   it('a bare tenant row of an older seed is SEED_TENANT_INCOMPLETE with a reset hint, never success', async () => {
     const fixture = fresh();
-    await insertTenantIfAbsent(fixture.tenantId, fixture.name, fixture.slug);
+    await createBareTenant(fixture.name, fixture.tenantId, fixture.slug);
     const before = calls.provision;
     expect(await failureOf(() => createSeedTenant(fixture, initialize))).toMatchObject({
       code: 'SEED_TENANT_INCOMPLETE',

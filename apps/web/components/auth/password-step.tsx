@@ -1,11 +1,12 @@
 'use client';
-import { unwrap } from '@/lib/api/client';
+import { ApiError, INVALID_RESPONSE } from '@/lib/api/client';
 import { useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { describeAuthError, type AuthFailure } from '@/lib/auth/auth-errors';
+import { serverOffsetMs } from '@/lib/auth/server-clock';
 import { useOnline } from '@/lib/use-online';
 import { FormError } from './auth-card';
 import type { Challenge } from './otp-step';
@@ -31,27 +32,28 @@ export function PasswordStep({
   const [pending, setPending] = useState(false);
   const [showForgot, setShowForgot] = useState(false);
 
-  if (failure?.kind === 'unknownHost') {
-    return <FormError id={ids.error}>{t('errors.unknownHost')}</FormError>;
-  }
-
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (pending || !online) return;
+    if (pending) return;
     if (identifier.trim() === '') return setFieldError('identifier');
     if (password === '') return setFieldError('password');
     setFieldError(null);
     setFailure(null);
     setPending(true);
     try {
-      const answer = await unwrap(
-        session
-          .publicApi()
-          .POST('/auth/login', { body: { identifier: identifier.trim(), password } }),
-      );
+      const { data, error, response } = await session
+        .publicApi()
+        .POST('/auth/login', { body: { identifier: identifier.trim(), password } });
+      if (!response.ok) throw ApiError.fromResponse(response, error);
+      if (data === undefined) throw ApiError.fromResponse(response, null, INVALID_RESPONSE);
+      const answer = data;
       if ('status' in answer) {
         setPassword(''); // the password is not needed again: the code step starts from scratch
-        onOtpRequired({ id: answer.challengeId, expiresAt: Date.parse(answer.expiresAt) });
+        onOtpRequired({
+          id: answer.challengeId,
+          expiresAt: Date.parse(answer.expiresAt),
+          serverOffset: serverOffsetMs(response),
+        });
       } else {
         onLoggedIn(answer.accessToken);
       }
@@ -62,7 +64,7 @@ export function PasswordStep({
     }
   };
 
-  const message = failure && errorText(t, failure);
+  const message = failure && errorText(t, failure, online);
   const describedBy = (field: 'identifier' | 'password') =>
     fieldError === field || (failure && field === 'password') ? ids.error : undefined;
 
@@ -124,12 +126,7 @@ export function PasswordStep({
       ) : message ? (
         <FormError id={ids.error}>{message}</FormError>
       ) : null}
-      {!online ? (
-        <p role="status" className="text-sm font-medium">
-          {t('offline')}
-        </p>
-      ) : null}
-      <Button type="submit" aria-disabled={pending || !online} className="w-full">
+      <Button type="submit" aria-disabled={pending} className="w-full">
         {pending ? t('submitting') : t('submit')}
       </Button>
       <div>
@@ -156,7 +153,11 @@ export function PasswordStep({
 export function errorText(
   t: ReturnType<typeof useTranslations<'login'>>,
   failure: AuthFailure,
+  online = true,
 ): string {
+  // navigator.onLine can be wrong (VPN, captive portal), so it never blocks a call; it only picks the
+  // wording once a call has failed with no answer from the server.
+  if (failure.kind === 'unavailable' && !online) return t('offline');
   switch (failure.kind) {
     case 'invalid':
       return t('errors.invalid');

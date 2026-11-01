@@ -197,5 +197,10 @@
       "policy": "Mật khẩu chưa đạt yêu cầu. Dùng ít nhất 10 ký tự và không trùng số điện thoại hoặc email.",
       "invalidLink": "Link không còn hiệu lực. Nhờ quản lý tạo link mới."
     }
+  },
+  "common": {
+    "close": "Đóng",
+    "dismiss": "Đóng thông báo",
+    "notifications": "Thông báo"
   }
 }

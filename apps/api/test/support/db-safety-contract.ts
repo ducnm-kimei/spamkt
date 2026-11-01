@@ -60,7 +60,7 @@ const rewrap = (wrapped: string) => ['master_key_kcv', 'master_key_version', 'up
  */
 export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   [APP_ROLE]: {
-    // No INSERT or DELETE (S1-03g, migration 0009): tenants are created as spa_platform only.
+    // No INSERT or DELETE (S1-03g, migration 0009): tenants are created only by provision_tenant (spa_platform INSERT revoked in 0027).
     // UPDATE of the profile/configuration columns only (S1-04b, migration 0011): never slug,
     // status, id, tenant_id or created_at.
     'public.tenants': {
@@ -230,7 +230,6 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     // of the list/detail columns only (never tenant_id or settings), every tenant
     // (platform_directory, POLICY_EXCEPTIONS), for the Super Admin tenant list.
     'public.tenants': {
-      table: ['INSERT'],
       columns: {
         SELECT: ['created_at', 'id', 'name', 'slug', 'status', 'updated_at'],
         UPDATE: ['name', 'status', 'updated_at'],
