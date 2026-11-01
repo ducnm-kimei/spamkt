@@ -361,6 +361,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/platform/plans': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Active plans (code, name, default quotas), at most 100. */
+    get: operations['platformListPlans'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/platform/tenants': {
     parameters: {
       query?: never;
@@ -1146,6 +1163,23 @@ export interface components {
       password: string;
       /** @description Current code of the authenticator app (TOTP, mandatory). */
       totpCode: string;
+    };
+    PlatformPlanDto: {
+      /** @enum {boolean} */
+      active: true;
+      /** @description Default branch quota of a new subscription. */
+      branchQuota: number;
+      code: string;
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /** @description Display only, no billing. */
+      priceNote: string | null;
+      /** @description Default user quota of a new subscription. */
+      userQuota: number;
+    };
+    PlatformPlanListDto: {
+      items: components['schemas']['PlatformPlanDto'][];
     };
     PlatformSubscriptionChangeRequestDto: {
       branchQuota?: number;
@@ -3334,6 +3368,56 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  platformListPlans: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PlatformPlanListDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked platform access token, or a tenant one (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };
