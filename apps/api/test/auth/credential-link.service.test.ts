@@ -21,7 +21,7 @@ import {
 import { credentialTokenDigest } from '../../src/modules/auth/credential-token.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createProvisionedTenantId } from '../support/provisioned-tenant-fixture.js';
 
 afterAll(closeDatabase);
 
@@ -50,7 +50,7 @@ const KEYS = [
   'chain',
 ];
 async function fixture() {
-  const tenantId = await createTestTenant('Spa credential link');
+  const tenantId = await createProvisionedTenantId('Spa credential link');
   const [b1, b2] = [uuidv7(), uuidv7()];
   const ids = Object.fromEntries(KEYS.map((k) => [k, uuidv7()])) as Record<string, string>;
   await withTenant(tenantId, async (tx) => {
@@ -98,6 +98,8 @@ async function fixture() {
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
+// The provisioned tenant's own invited owner (and its activation token) are not the subject here.
+const PROVISIONED_OWNER_NAME = 'Chủ spa';
 const tokenRows = (tenantId: string) =>
   withTenant(tenantId, async (tx) => {
     const { rows } = await tx.execute<{
@@ -108,7 +110,9 @@ const tokenRows = (tenantId: string) =>
       token_hash: Buffer;
     }>(sql`SELECT purpose, consumed_at IS NULL AS live, created_by, token_hash,
         extract(epoch FROM expires_at - created_at)::int AS ttl
-        FROM user_credential_tokens ORDER BY created_at, id`);
+        FROM user_credential_tokens
+        WHERE user_id NOT IN (SELECT id FROM users WHERE full_name = ${PROVISIONED_OWNER_NAME})
+        ORDER BY created_at, id`);
     return rows;
   });
 const auditCount = (tenantId: string, action: string) =>

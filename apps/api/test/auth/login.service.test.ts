@@ -27,7 +27,7 @@ import { loadApiConfig, redisOptions } from '../../src/platform/config/config.mo
 import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
 import { FakeOtpChannel } from '../support/fake-otp-channel.js';
 import { spyClientQueries } from '../support/db.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createProvisionedTenantId } from '../support/provisioned-tenant-fixture.js';
 
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
 const auth = config.auth!;
@@ -61,7 +61,7 @@ afterAll(async () => {
 
 /** A tenant whose staff covers every state; `lan` (active) has the password. */
 async function spa() {
-  const tenantId = await createTestTenant('Spa login');
+  const tenantId = await createProvisionedTenantId('Spa login');
   const ids = { lan: uuidv7(), mai: uuidv7(), cuc: uuidv7(), hoa: uuidv7() };
   await withTenant(tenantId, async (tx) => {
     await tx.insert(users).values([
@@ -90,13 +90,15 @@ async function spa() {
   });
   return { tenantId, ids, ctx: { tenantId, ip: freshIp(), deviceLabel: 'iPhone · Safari' } };
 }
+// Without provision_tenant's own audit row (platform.tenant.created) of the provisioned tenant.
 const audits = (tenantId: string) =>
   withTenant(tenantId, async (tx) => {
     const { rows } = await tx.execute<{
       action: string;
       object_id: string | null;
       after: Record<string, unknown>;
-    }>(sql`SELECT action, object_id, after FROM audit_logs ORDER BY created_at, id`);
+    }>(sql`SELECT action, object_id, after FROM audit_logs
+         WHERE action <> 'platform.tenant.created' ORDER BY created_at, id`);
     return rows;
   });
 const credentialOf = (tenantId: string, userId: string) =>

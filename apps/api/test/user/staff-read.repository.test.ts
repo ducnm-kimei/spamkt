@@ -2,7 +2,7 @@
 // cases, partial visibility, hidden-membership boolean, filter/total consistency, cursor stability
 // and hidden role filters.
 import { scopeOf, type StaffListQuery } from '@spamkt/shared';
-import { eq } from 'drizzle-orm';
+import { eq, notInArray } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
 import { branches, userBranchRoles, users } from '../../src/db/schema/index.js';
@@ -10,12 +10,12 @@ import { loadEffectivePermissions } from '../../src/modules/rbac/permissions.rep
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { findStaff, listStaff } from '../../src/modules/user/staff-read.repository.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createProvisionedTenantId } from '../support/provisioned-tenant-fixture.js';
 
 afterAll(closeDatabase);
 
 async function fixture() {
-  const tenantId = await createTestTenant('Spa staff read');
+  const tenantId = await createProvisionedTenantId('Spa staff read');
   const [b1, b2, b3] = [uuidv7(), uuidv7(), uuidv7()].sort() as [string, string, string];
   const ids = Object.fromEntries(
     ['mgr', 'a', 'both', 'bOnly', 'chain', 'none', 'owner', 'arch', 'noPerm'].map((k) => [
@@ -24,7 +24,7 @@ async function fixture() {
     ]),
   ) as Record<string, string>;
   const sys = await withTenant(tenantId, async (tx) => {
-    const s = await seedSystemRoles(tx, tenantId);
+    const s = await seedSystemRoles(tx, tenantId); // idempotent: returns the provisioned system roles
     await tx
       .insert(branches)
       .values([b1, b2, b3].map((id, i) => ({ id, tenantId, name: `CS${i + 1}` })));
@@ -60,9 +60,14 @@ async function fixture() {
       .update(branches)
       .set({ status: 'archived', archivedAt: new Date() })
       .where(eq(branches.id, b3));
-    return s;
+    // The provisioned tenant already holds its invited owner (provision_tenant): not part of `ids`.
+    const [provisioned] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(notInArray(users.id, Object.values(ids)));
+    return { roles: s, provisionedOwnerId: provisioned!.id };
   });
-  return { tenantId, b1, b2, ids, sys };
+  return { tenantId, b1, b2, ids, sys: sys.roles, provisionedOwnerId: sys.provisionedOwnerId };
 }
 
 const query = (q: Partial<StaffListQuery> = {}): StaffListQuery => ({ limit: 50, ...q });
@@ -86,8 +91,8 @@ describe('listStaff / findStaff', () => {
   it('all scope sees everyone, including chain-wide and unassigned', async () => {
     const f = await fixture();
     const page = await list(f, f.ids.owner!);
-    expect(page.total).toBe(9);
-    expect(idsOf(page)).toEqual(Object.values(f.ids).sort());
+    expect(page.total).toBe(10); // the nine fixture users + the provisioned invited owner
+    expect(idsOf(page)).toEqual([...Object.values(f.ids), f.provisionedOwnerId].sort());
     expect(page.items.find((i) => i.id === f.ids.both)!.hasHiddenMemberships).toBe(false);
     expect(page.items.find((i) => i.id === f.ids.none)!.memberships).toEqual([]);
   });
@@ -168,7 +173,7 @@ describe('listStaff / findStaff', () => {
     const both = r.get[f.ids.both!];
     expect(both!.memberships).toHaveLength(2);
     expect(both!.hasHiddenMemberships).toBe(false);
-    expect((await list(f, f.ids.owner!)).total).toBe(9);
+    expect((await list(f, f.ids.owner!)).total).toBe(10);
     // A branch-scope reader still cannot see out-of-scope memberships, selector or not.
     const m = await withFilter(f.ids.mgr!, [f.b1]);
     expect(m.list.total).toBe(m.list.items.length);
@@ -233,7 +238,8 @@ describe('listStaff / findStaff', () => {
   it('filters and total agree with the rows', async () => {
     const f = await fixture();
     const byStatus = await list(f, f.ids.owner!, { status: 'invited' });
-    expect(byStatus.total).toBe(0);
+    expect(idsOf(byStatus)).toEqual([f.provisionedOwnerId]); // only the provisioned owner is invited
+    expect(byStatus.total).toBe(1);
     const q = await list(f, f.ids.owner!, { q: '100%_' });
     expect(idsOf(q)).toEqual([f.ids.a]);
     expect(q.total).toBe(1);
@@ -263,14 +269,14 @@ describe('listStaff / findStaff', () => {
     let cursor: string | undefined;
     for (let i = 0; i < 10; i++) {
       const page = await list(f, f.ids.owner!, { limit: 4, ...(cursor ? { cursor } : {}) });
-      expect(page.total).toBe(9);
+      expect(page.total).toBe(10);
       seen.push(...page.items.map((x) => x.id));
       if (page.nextCursor === null) break;
       cursor = page.nextCursor;
     }
-    expect(seen).toEqual([...Object.values(f.ids)].sort().reverse());
+    expect(seen).toEqual([...Object.values(f.ids), f.provisionedOwnerId].sort().reverse());
     const bad = await list(f, f.ids.owner!, { cursor: 'x'.repeat(10) });
     expect(bad.items).toEqual([]);
-    expect(bad.total).toBe(9);
+    expect(bad.total).toBe(10);
   });
 });
