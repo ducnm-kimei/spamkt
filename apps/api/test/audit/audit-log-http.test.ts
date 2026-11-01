@@ -230,6 +230,32 @@ describe('GET /api/audit-logs', () => {
     expect(row?.after).toEqual({ nested: { cookie: 'changed' }, count: 3, flag: true });
   });
 
+  it('pages by cursor alone across a sliding default window, and refuses a different window', async () => {
+    const first = await page('/audit-logs?limit=3');
+    expect(first.nextCursor).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 30)); // the default "now" moves on between requests
+    const second = await page(`/audit-logs?limit=100&cursor=${first.nextCursor}`);
+    const all = await page('/audit-logs?limit=100');
+    expect([...first.items, ...second.items].map((i) => i.id)).toEqual(all.items.map((i) => i.id));
+    const other = new Date(Date.now() - 86_400_000).toISOString();
+    expect(
+      codeOf(await get(`/audit-logs?cursor=${first.nextCursor}&from=${other}`, owner.token)),
+    ).toBe('400 BAD_REQUEST');
+  });
+
+  it('answers 400, not 500, for a cursor holding an impossible date', async () => {
+    const bad = (t: string) => Buffer.from(t).toString('base64url');
+    for (const c of [
+      `2026-02-31T10:00:00.000000Z|${uuidv7()}|1793500000000|1793586400000`,
+      `0000-01-01T00:00:00.000000Z|${uuidv7()}|1793500000000|1793586400000`,
+      `2026-11-01T24:00:00.000000Z|${uuidv7()}|1793500000000|1793586400000`,
+    ]) {
+      expect(codeOf(await get(`/audit-logs?cursor=${bad(c)}`, owner.token)), c).toBe(
+        '400 BAD_REQUEST',
+      );
+    }
+  });
+
   it('answers 200 for a request id that is not a standard UUID version', async () => {
     const odd = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
     await withTenant(tenantC, (tx) => seedRow(tx, tenantC, { requestId: odd }));
