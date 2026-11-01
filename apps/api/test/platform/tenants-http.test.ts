@@ -10,6 +10,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createLogger } from '@spamkt/logger';
 import {
   platformAccessTokenResponseSchema,
+  platformPlanListResponseSchema,
   platformTenantCreateResponseSchema,
   platformTenantDetailSchema,
   platformTenantListResponseSchema,
@@ -23,6 +24,7 @@ import {
   ProvisionError,
   ProvisionTenantService,
 } from '../../src/modules/platform/tenants/provision-tenant.service.js';
+import { signAccessToken } from '../../src/modules/auth/token.service.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { insertAdmin } from '../../src/modules/platform/auth/admins.repository.js';
 import { ConfigPlatformKeyProvider } from '../../src/modules/platform/auth/platform-key-provider.js';
@@ -154,6 +156,48 @@ describe('/platform/tenants access', () => {
       401,
       'AUTH_UNAUTHENTICATED',
     );
+  });
+});
+
+describe('GET /platform/plans', () => {
+  it('needs the platform host and a platform bearer; lists the active plans only', async () => {
+    problem(
+      await call('GET', '/platform/plans', undefined, { auth: null }),
+      401,
+      'AUTH_UNAUTHENTICATED',
+    );
+    problem(
+      await call('GET', '/platform/plans', undefined, { auth: `${token}x` }),
+      401,
+      'AUTH_UNAUTHENTICATED',
+    );
+    const tenantToken = await signAccessToken(config.auth!, {
+      tid: tenantId,
+      sub: adminId,
+      sid: adminId,
+    });
+    problem(
+      await call('GET', '/platform/plans', undefined, { auth: tenantToken }),
+      401,
+      'AUTH_UNAUTHENTICATED',
+    );
+    problem(
+      await call('GET', '/platform/plans', undefined, { host: TENANT_HOST }),
+      404,
+      'NOT_FOUND',
+    );
+    const active = await createTestPlan(4, 12);
+    const reply = await call('GET', '/platform/plans');
+    expect(reply.status).toBe(200);
+    expect(reply.headers['cache-control']).toBe('no-store');
+    const { items } = platformPlanListResponseSchema.parse(json(reply));
+    expect(items.length).toBeLessThanOrEqual(100);
+    expect(items.find((p) => p.id === active)).toMatchObject({
+      branchQuota: 4,
+      userQuota: 12,
+      active: true,
+    });
+    expect(items.map((p) => p.code)).toEqual([...items.map((p) => p.code)].sort());
   });
 });
 

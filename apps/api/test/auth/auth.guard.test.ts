@@ -637,6 +637,7 @@ describe('route access metadata', () => {
           'POST /platform/auth/refresh': 'platform-entry',
           'POST /platform/auth/logout': 'platform',
           'GET /platform/tenants': 'platform', // S1-16l
+          'GET /platform/plans': 'platform',
           'POST /platform/tenants': 'platform',
           'GET /platform/tenants/:id': 'platform',
           'POST /platform/tenants/:id/suspend': 'platform',
