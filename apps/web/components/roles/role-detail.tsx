@@ -9,14 +9,13 @@ import { Button } from '@/components/ui/button';
 import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, useMe } from '@/lib/auth/use-me';
-import type { AppMessages } from '@/lib/i18n';
-import { catalogueByModule } from '@/lib/roles/catalogue';
+import { GrantsView } from './grants-view';
+import { RoleEditor } from './role-editor';
 
 export const roleKey = (id: string) => ['roles', 'detail', id] as const;
 
 export function RoleDetail({ id }: Readonly<{ id: string }>) {
   const t = useTranslations('roles');
-  const root = useTranslations();
   const session = useAuthSession();
   const me = useMe();
   const allowed = !!me.data && can(me.data, 'role.manage');
@@ -42,46 +41,36 @@ export function RoleDetail({ id }: Readonly<{ id: string }>) {
   }
   if (!role.data) return null;
 
-  const granted = new Map(role.data.grants.map((g) => [g.permission, g.scope]));
+  const data = role.data;
   return (
-    <main className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-6">
+    <main className="mx-auto flex max-w-5xl flex-col gap-4 px-4 py-6">
       <Link href="/vai-tro" className="text-sm text-brand underline-offset-4 hover:underline">
         ← {t('detail.back')}
       </Link>
-      <h1 className="text-2xl font-bold text-balance">{role.data.name}</h1>
-      {role.data.isSystem ? <p className="text-sm text-ink-muted">{t('detail.system')}</p> : null}
-      <div className="flex flex-col gap-4">
-        {catalogueByModule().map(({ module, entries }) => (
-          <section
-            key={module}
-            aria-label={root(`permModule.${module as keyof AppMessages['permModule']}`)}
-            className="rounded-lg border border-line bg-surface-raised p-4"
-          >
-            <h2 className="mb-2 text-base font-semibold">
-              {root(`permModule.${module as keyof AppMessages['permModule']}`)}
-            </h2>
-            <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm">
-              {entries.map((entry) => (
-                <div key={entry.permission} className="contents">
-                  <dt>
-                    {root(`perm.${entry.permission}`)}{' '}
-                    <code className="text-xs text-ink-muted">{entry.permission}</code>
-                    {entry.sensitive ? (
-                      <span className="ml-1 text-xs text-ink-muted">· {t('detail.sensitive')}</span>
-                    ) : null}
-                    {entry.phase === 2 ? (
-                      <span className="ml-1 text-xs text-ink-muted">· {t('detail.phase2')}</span>
-                    ) : null}
-                  </dt>
-                  <dd className="font-medium">
-                    {root(`scope.${granted.get(entry.permission) ?? 'none'}`)}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </section>
-        ))}
-      </div>
+      {data.isSystem ? (
+        <>
+          <h1 className="text-2xl font-bold text-balance">{data.name}</h1>
+          <p className="text-sm text-ink-muted">{t('detail.system')}</p>
+          <GrantsView grants={data.grants} />
+        </>
+      ) : (
+        <>
+          {/* The matrix is wide: a phone gets the read-only list. */}
+          <div className="hidden md:block">
+            <RoleEditor
+              key={`${data.id}:${data.version}`}
+              role={data}
+              me={me.data!}
+              onReload={() => void role.refetch()}
+            />
+          </div>
+          <div className="flex flex-col gap-4 md:hidden">
+            <h1 className="text-2xl font-bold text-balance">{data.name}</h1>
+            <p className="text-sm text-ink-muted">{t('editor.mobileHint')}</p>
+            <GrantsView grants={data.grants} />
+          </div>
+        </>
+      )}
     </main>
   );
 }

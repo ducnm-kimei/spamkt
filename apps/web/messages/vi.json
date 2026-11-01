@@ -329,6 +329,28 @@
       "notFound": "Không tìm thấy role này.",
       "invalid": "Thông tin chưa hợp lệ.",
       "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+    },
+    "editor": {
+      "name": "Tên role",
+      "save": "Lưu",
+      "saving": "Đang lưu…",
+      "cancel": "Hủy",
+      "saved": "Đã lưu role.",
+      "reload": "Tải lại bản mới",
+      "matrix": "Ma trận quyền",
+      "permission": "Quyền",
+      "none": "Không",
+      "unsupported": "Quyền này không có phạm vi đó",
+      "blocked": "Bạn chỉ có quyền này ở phạm vi nhỏ hơn hoặc không có",
+      "ownerOnly": "Chỉ Chủ sở hữu — không cấp được cho role khác",
+      "phase2": "Phase 2 — chưa có trong gói",
+      "sensitiveTitle": "Nhóm nhạy cảm",
+      "sensitiveHint": "Mỗi lần dùng các quyền này đều được ghi nhật ký.",
+      "confirmTitle": "Cấp quyền nhạy cảm?",
+      "confirmBody": "Quyền “{permission}” ở phạm vi “{scope}” cho phép xem hoặc thao tác dữ liệu nhạy cảm. Mỗi lần dùng được ghi nhật ký. Chỉ cấp cho người cần.",
+      "confirmOk": "Cấp quyền",
+      "mobileHint": "Sửa role trên máy tính.",
+      "needName": "Nhập tên role."
     }
   }
 }
