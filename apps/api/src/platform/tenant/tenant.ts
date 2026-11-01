@@ -115,6 +115,9 @@ function isProbe(req: IncomingMessage & { originalUrl?: string }): boolean {
 }
 
 /** The resolver of the configured deployment mode. */
+/** Minimum pause before a failed domain-change subscription is tried again. */
+export const DOMAIN_LISTEN_RETRY_MS = 5_000;
+
 @Injectable()
 export class ConfiguredTenantResolver
   implements TenantResolver, OnApplicationBootstrap, OnApplicationShutdown
@@ -125,6 +128,9 @@ export class ConfiguredTenantResolver
   private verifying: Promise<boolean> | undefined;
   private retry: NodeJS.Timeout | undefined;
   private invalidation: EventSubscriber | undefined;
+  /** The subscription attempt in progress, and when a failed one may be tried again. */
+  private listening: Promise<boolean> | undefined;
+  private listenRetryAt = 0;
   /** TENANT_UNAVAILABLE answers since the last (rate-limited) warn. */
   private refused = { at: -Infinity, count: 0 };
 
@@ -185,13 +191,16 @@ export class ConfiguredTenantResolver
   /**
    * Every API instance drops its cached answer for a hostname the platform added or removed
    * (`tenant_domains.changed`, published by the outbox relay), so a removed hostname is a 404
-   * here too without waiting for the cache TTL (US-ADM-04). Best effort and never fatal: when
-   * Redis is down the TTL (CACHE_TTL_MS) still bounds the staleness, and ioredis re-subscribes
-   * when it comes back. Started by the first positive answer, not at boot: an instance that has
-   * resolved no tenant yet holds nothing a removed hostname could outlive (only a 30 s miss).
+   * here too without waiting for the cache TTL (US-ADM-04). Best effort and never fatal. Started by
+   * the first positive answer, not at boot: an instance that has resolved no tenant yet holds
+   * nothing a removed hostname could outlive (only a 30 s miss). If Redis is not ready when it
+   * starts, the attempt is dropped (connection closed) and retried by a later positive answer, at
+   * most every DOMAIN_LISTEN_RETRY_MS; once subscribed, ioredis re-subscribes by itself after a
+   * reconnect. Until then the cache TTL (CACHE_TTL_MS) bounds the staleness.
    */
   private listenForDomainChanges(): void {
-    if (this.invalidation !== undefined) return;
+    if (this.invalidation !== undefined || this.listening !== undefined) return;
+    if (performance.now() < this.listenRetryAt) return;
     const connection = new Redis({ ...redisOptions(this.config.redis), lazyConnect: true });
     connection.on('error', () => undefined);
     const subscription: EventSubscription = {
@@ -200,15 +209,32 @@ export class ConfiguredTenantResolver
       schema: PLATFORM_TENANT_EVENTS[TENANT_DOMAINS_CHANGED][1],
       handle: async ({ tenantId, data }) => {
         const { hostname, tenantId: named } = data as { hostname: string; tenantId: string };
-        if (named === tenantId) this.directory.forget(hostname);
+        if (named !== tenantId) return;
+        // The same spelling the request path caches under (lower case, no port, no final dot).
+        this.directory.forget(normalizeHost(hostname, [hostname]) ?? hostname.toLowerCase());
       },
     };
-    this.invalidation = new EventSubscriber(connection, [subscription], (code, err) =>
+    const subscriber = new EventSubscriber(connection, [subscription], (code, err) =>
       this.logger?.warn(LOG.tenantLookupDegraded, { code: `DOMAIN_EVENT_${code}`, err }),
     );
-    this.invalidation.start().catch((err: unknown) => {
-      this.logger?.warn(LOG.tenantLookupDegraded, { code: 'DOMAIN_EVENT_SUBSCRIBE_FAILED', err });
-    });
+    this.listening = subscriber.start().then(
+      () => {
+        this.invalidation = subscriber;
+        return true;
+      },
+      (err: unknown) => {
+        this.logger?.warn(LOG.tenantLookupDegraded, { code: 'DOMAIN_EVENT_SUBSCRIBE_FAILED', err });
+        subscriber.close().catch(() => undefined);
+        this.listenRetryAt = performance.now() + DOMAIN_LISTEN_RETRY_MS;
+        return false;
+      },
+    );
+    void this.listening.finally(() => (this.listening = undefined));
+  }
+
+  /** Whether the domain-change listener is subscribed (waits for a start in progress); for tests. */
+  async domainChangesReady(): Promise<boolean> {
+    return this.invalidation !== undefined || ((await this.listening) ?? false);
   }
 
   /** One check at a time; true once the configured tenant is found. Missing once the database

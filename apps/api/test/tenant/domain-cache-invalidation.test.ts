@@ -7,10 +7,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { TENANT_DOMAINS_CHANGED } from '@spamkt/shared';
 import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { loadApiConfig, redisOptions } from '../../src/platform/config/config.module.js';
 import { sql } from 'drizzle-orm';
 import { closeDatabase, withPlatformTenant } from '../../src/platform/db/index.js';
+import { EventSubscriber } from '../../src/platform/outbox/subscriber.js';
 import { eventChannel } from '../../src/platform/outbox/relay.js';
 import { ConfiguredTenantResolver } from '../../src/platform/tenant/tenant.js';
 import {
@@ -36,6 +37,8 @@ const removeDomain = (tenantId: string, adminId: string, host: string) =>
   );
 afterAll(closeDatabase);
 
+/** A spelling the event may carry: upper case (the contract lower-cases it). */
+const spelled = (host: string) => host.toUpperCase();
 const reqOf = (host: string) =>
   ({ headers: { host }, headersDistinct: { host: [host] } }) as unknown as IncomingMessage;
 const resolves = (r: ConfiguredTenantResolver, host: string) =>
@@ -51,9 +54,9 @@ describe('host cache invalidation on tenant_domains.changed', () => {
     const resolver = new ConfiguredTenantResolver(config);
     const pub = new Redis(redisOptions(config.redis));
     try {
-      // The first positive answer starts the listener; give its subscription time to establish.
+      // The first positive answer starts the listener; wait until it is really subscribed.
       expect(await resolves(resolver, t.domain)).toBe(t.tenantId);
-      await sleep(300);
+      expect(await resolver.domainChangesReady()).toBe(true);
       const host = `${freshSlug()}.example.vn`;
       expect(await resolves(resolver, host)).toBeNull(); // cached miss
       const added = await addDomain(t.tenantId, adminId, host);
@@ -69,7 +72,7 @@ describe('host cache invalidation on tenant_domains.changed', () => {
             data: {
               tenantId: t.tenantId,
               domainId: added.id,
-              hostname: host,
+              hostname: spelled(host),
               change,
               changedAt: new Date().toISOString(),
             },
@@ -90,6 +93,30 @@ describe('host cache invalidation on tenant_domains.changed', () => {
       expect(await until(null)).toBeNull();
     } finally {
       pub.disconnect();
+      resolver.onApplicationShutdown();
+    }
+  });
+
+  it('retries the subscription at a later positive answer when Redis was not ready at the first', async () => {
+    const adminId = await createTestPlatformAdmin();
+    const t = await createProvisionedTenant({ adminId });
+    const resolver = new ConfiguredTenantResolver(config);
+    const start = vi
+      .spyOn(EventSubscriber.prototype, 'start')
+      .mockRejectedValueOnce(new Error('redis not ready'));
+    try {
+      expect(await resolves(resolver, t.domain)).toBe(t.tenantId);
+      expect(await resolver.domainChangesReady()).toBe(false); // the first attempt failed
+      // Within the pause nothing is retried.
+      expect(await resolves(resolver, t.domain)).toBe(t.tenantId);
+      expect(start).toHaveBeenCalledTimes(1);
+      // After the pause the next positive answer tries again, and this time it subscribes.
+      (resolver as unknown as { listenRetryAt: number }).listenRetryAt = 0;
+      expect(await resolves(resolver, t.domain)).toBe(t.tenantId);
+      expect(await resolver.domainChangesReady()).toBe(true);
+      expect(start).toHaveBeenCalledTimes(2);
+    } finally {
+      start.mockRestore();
       resolver.onApplicationShutdown();
     }
   });
