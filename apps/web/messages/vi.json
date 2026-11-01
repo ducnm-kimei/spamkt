@@ -370,9 +370,88 @@
     "shell": {
       "loading": "Đang tải…",
       "logout": "Thoát",
-      "empty": "Danh sách và quản lý tenant sẽ có ở bản sau.",
       "unavailable": "Không kết nối được máy chủ.",
       "retry": "Thử lại"
+    },
+    "tenants": {
+      "title": "Tenant",
+      "count": "{count} tenant",
+      "create": "Tạo tenant",
+      "filters": {
+        "label": "Lọc tenant",
+        "search": "Tìm tên hoặc slug",
+        "status": "Trạng thái",
+        "all": "Tất cả trạng thái"
+      },
+      "status": {
+        "active": "Hoạt động",
+        "suspended": "Tạm ngưng"
+      },
+      "columns": {
+        "name": "Tên spa",
+        "domain": "Tên miền",
+        "plan": "Gói",
+        "branches": "Cơ sở",
+        "users": "User",
+        "status": "Trạng thái"
+      },
+      "list": {
+        "aria": "Danh sách tenant",
+        "loading": "Đang tải…",
+        "loadError": "Không tải được danh sách tenant.",
+        "retry": "Thử lại",
+        "loadMore": "Tải thêm",
+        "empty": "Chưa có tenant nào.",
+        "noMatch": "Không có tenant khớp bộ lọc.",
+        "noPlan": "Chưa có gói",
+        "overQuota": "Vượt hạn mức",
+        "noDomain": "Chưa có"
+      },
+      "new": {
+        "title": "Tạo tenant mới",
+        "back": "Tenant",
+        "spa": "Spa",
+        "name": "Tên spa",
+        "slug": "Slug",
+        "slugHint": "3–40 ký tự: chữ thường, số, dấu gạch ngang giữa.",
+        "slugBad": "Slug chưa đúng định dạng.",
+        "slugReserved": "Slug này thuộc danh sách tên dành riêng.",
+        "slugOk": "Định dạng hợp lệ (trùng tên do máy chủ kiểm khi tạo).",
+        "plan": "Gói",
+        "pickPlan": "Chọn gói",
+        "noPlans": "Chưa có gói nào để chọn: API chưa có danh sách gói, nên chỉ chọn được gói đang có ở tenant khác.",
+        "branchQuota": "Cơ sở tối đa",
+        "userQuota": "User tối đa",
+        "quotaHint": "Để trống = theo gói.",
+        "firstBranch": "Cơ sở đầu tiên",
+        "branchName": "Tên cơ sở",
+        "owner": "Chủ sở hữu",
+        "ownerName": "Họ tên",
+        "ownerPhone": "SĐT",
+        "ownerEmail": "Email",
+        "ownerHint": "Cần ít nhất SĐT hoặc email.",
+        "submit": "Tạo tenant",
+        "submitting": "Đang tạo…",
+        "cancel": "Hủy",
+        "required": "Nhập tên spa, slug, gói, tên cơ sở đầu tiên, họ tên chủ sở hữu và ít nhất SĐT hoặc email.",
+        "created": "Đã tạo {name}. Gửi link kích hoạt cho chủ sở hữu (chỉ hiện một lần):",
+        "open": "Mở tenant",
+        "createAnother": "Tạo tenant khác"
+      },
+      "errors": {
+        "slugTaken": "Slug này đã có tenant dùng.",
+        "slugReserved": "Slug này thuộc danh sách tên dành riêng.",
+        "planUnknown": "Gói không tồn tại hoặc đã ngừng bán.",
+        "domainTaken": "Tên miền mặc định đang thuộc tenant khác.",
+        "invalid": "Thông tin chưa hợp lệ. Kiểm tra lại các trường.",
+        "forbidden": "Không thực hiện được (yêu cầu không hợp lệ).",
+        "stateConflict": "Trạng thái tenant đã thay đổi. Tải lại.",
+        "domainProtected": "Tên miền này được dành riêng cho hệ thống.",
+        "domainLimit": "Tenant đã đủ số tên miền tối đa.",
+        "domainDefault": "Không gỡ được tên miền mặc định.",
+        "ownerNotInvited": "Chủ sở hữu đã kích hoạt, không cần link nữa.",
+        "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+      }
     }
   }
 }

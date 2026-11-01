@@ -4,14 +4,14 @@
 // way out. The tenant app's shell is not used here: nothing in this area calls a tenant endpoint
 // or shows tenant data.
 import { useRouter } from 'next/navigation';
-import { useEffect } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { useAuthSession, useAuthStatus } from '@/lib/auth/auth-provider';
 
 export const PLATFORM_LOGIN_PATH = '/quan-tri/dang-nhap';
 
-export function PlatformShell() {
+export function PlatformShell({ children }: Readonly<{ children?: ReactNode }>) {
   const t = useTranslations('platform');
   const session = useAuthSession();
   const status = useAuthStatus();
@@ -53,9 +53,7 @@ export function PlatformShell() {
           </Button>
         </div>
       </header>
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6">
-        <p className="text-ink-muted">{t('shell.empty')}</p>
-      </main>
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6">{children}</main>
     </div>
   );
 }
