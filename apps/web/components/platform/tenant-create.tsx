@@ -15,7 +15,7 @@ import { Input } from '@/components/ui/input';
 import { ApiError } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { platformErrorKey } from '@/lib/platform/errors';
-import { usePlanOptions } from '@/lib/platform/use-plans';
+import { planLabel, usePlanOptions } from '@/lib/platform/use-plans';
 
 const SELECT =
   'h-10 rounded-md border border-line bg-surface-raised px-2 text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand pointer-fine:text-sm';
@@ -75,6 +75,7 @@ export function TenantCreate() {
     onSuccess: () => void client.invalidateQueries({ queryKey: ['platform'] }),
   });
 
+  const chosen = plans.find((p) => p.id === f.planId);
   const slug = f.slug.trim();
   const slugIssue = slug === '' ? null : slugProblem(slug);
   const submit = (event: FormEvent) => {
@@ -173,7 +174,7 @@ export function TenantCreate() {
             <option value="">{n('pickPlan')}</option>
             {plans.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.code}
+                {planLabel(p)}
               </option>
             ))}
           </select>
@@ -182,8 +183,14 @@ export function TenantCreate() {
           ) : null}
         </label>
         <div className="grid grid-cols-2 gap-3">
-          {field(n('branchQuota'), 'branchQuota', { inputMode: 'numeric' })}
-          {field(n('userQuota'), 'userQuota', { inputMode: 'numeric' })}
+          {field(n('branchQuota'), 'branchQuota', {
+            inputMode: 'numeric',
+            placeholder: chosen ? String(chosen.branchQuota) : undefined,
+          })}
+          {field(n('userQuota'), 'userQuota', {
+            inputMode: 'numeric',
+            placeholder: chosen ? String(chosen.userQuota) : undefined,
+          })}
         </div>
         <p className="-mt-2 text-sm text-ink-muted">{n('quotaHint')}</p>
       </fieldset>
