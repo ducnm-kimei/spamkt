@@ -197,6 +197,27 @@ BEGIN
 	UPDATE tenants SET status = 'active' WHERE id = ta;
 	IF (SELECT session_cutoff_at FROM tenants WHERE id = ta) <> cut2 THEN RAISE EXCEPTION 'cutoff: reactivation changed it'; END IF;
 
+	-- A tenant suspended before the migration (no cutoff) gets one when it leaves 'suspended'; an INSERT
+	-- with status 'suspended' is cut at once.
+	PERFORM set_config('app.tenant_id', tb::text, true);
+	ALTER TABLE tenants DISABLE TRIGGER tenants_session_cutoff;
+	UPDATE tenants SET status = 'suspended', session_cutoff_at = NULL WHERE id = tb;
+	ALTER TABLE tenants ENABLE TRIGGER tenants_session_cutoff;
+	IF (SELECT session_cutoff_at FROM tenants WHERE id = tb) IS NOT NULL THEN RAISE EXCEPTION 'legacy: fixture should have no cutoff'; END IF;
+	evt := public.platform_reactivate_tenant(tb, adm, NULL, NULL);
+	SELECT * INTO got FROM tenants WHERE id = tb;
+	IF got.status <> 'active' OR got.session_cutoff_at IS NULL OR got.session_cutoff_at > clock_timestamp() THEN
+		RAISE EXCEPTION 'legacy: reactivating a cutoff-less suspended tenant must set a cutoff';
+	END IF;
+	SELECT count(*) INTO n FROM audit_logs WHERE id = evt AND before = '{"status":"suspended"}' AND after = '{"status":"active"}';
+	IF n <> 1 THEN RAISE EXCEPTION 'legacy: audit before/after wrong'; END IF;
+	ghost := gen_random_uuid();
+	PERFORM set_config('app.tenant_id', ghost::text, true);
+	INSERT INTO tenants (id, tenant_id, name, slug, status) VALUES (ghost, ghost, 'Đã ngưng', 'g-' || replace(ghost::text, '-', ''), 'suspended');
+	IF (SELECT session_cutoff_at FROM tenants WHERE id = ghost) IS NULL THEN RAISE EXCEPTION 'insert: a tenant created suspended has no cutoff'; END IF;
+	ghost := gen_random_uuid();
+	snap_b := lc.snap(tb);
+
 	-- 3. Context forgery and other tenants: every function, three bad contexts, nothing changes.
 	FOREACH who IN ARRAY ARRAY[tb::text, '', ghost::text] LOOP
 		PERFORM set_config('app.tenant_id', who, true);
