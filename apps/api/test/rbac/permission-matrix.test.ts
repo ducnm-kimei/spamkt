@@ -91,7 +91,8 @@ function expectation(row: Row, spec: RouteSpec, actor: Actor, loc: Loc, tenant: 
   return { status: ok, code: okCode };
 }
 
-const label = (o: Out) => `${o.status}${o.code === '' ? '' : ` ${o.code}`}`;
+const label = (o: Pick<Out, 'status' | 'code'>) =>
+  `${o.status}${o.code === '' ? '' : ` ${o.code}`}`;
 
 /** Records one cell; a deviation is appended to `bad` (asserted once per `it`, all listed). */
 function check(
