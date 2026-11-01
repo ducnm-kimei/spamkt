@@ -33,7 +33,7 @@ appointment.create      all branch -      assigned -
 appointment.view        all branch own    assigned own
 shift.manage            all branch -      -        -
 shift.view              all branch branch branch   branch
-shift.register          -   -      own    -        own
+shift.register          -   own    own    -        own
 campaign.create         all branch -      -        -
 campaign.approve        all branch -      -        -
 report.view             all branch own    own      own
