@@ -22,6 +22,22 @@ else
   SHA=$(git rev-parse --verify "$REF^{commit}") || exit 2
 fi
 SHORT=${SHA:0:7}
+# Web-only mode (owner decision 01/11/2026): when every file changed against dev lies under apps/web/,
+# docs/ or is a top-level *.md, the API, database and migration steps cannot be affected, so they are
+# skipped: gen-check (the committed OpenAPI client must still match), lint, the web workspace's own
+# tests (no database), web-check, web-build. A PR stacked on one that changes the API, or one that
+# touches anything else (lockfile, compose.yaml, packages/, scripts/, Makefile), runs the full list.
+# COOK_CI_FULL=1 forces the full list. Decided here, in the main checkout, where origin/dev is the
+# GitHub remote branch (inside the throwaway clone "origin" is this checkout).
+MODE=full
+if [ -z "${COOK_CI_FULL:-}" ]; then
+  MERGE_BASE=$(git merge-base origin/dev "$SHA" 2>/dev/null || true)
+  CHANGED=""
+  [ -n "$MERGE_BASE" ] && CHANGED=$(git diff --name-only "$MERGE_BASE" "$SHA")
+  if [ -n "$CHANGED" ] && ! printf '%s\n' "$CHANGED" | grep -qvE '^(apps/web/|docs/|[^/]+\.md$)'; then
+    MODE=web-only
+  fi
+fi
 OUT="$ROOT/.cook/local-ci"; mkdir -p "$OUT"
 LOG="$OUT/$SHA.log"
 WT="$ROOT/.claude/worktrees/local-ci-$SHORT"
@@ -47,25 +63,31 @@ export COMPOSE_PROJECT_NAME=$PROJECT
 
 # Same order as the old ci.yml: backend (gen-check, lint, migrate, test) then web (web-check, web-build).
 STEPS="gen-check lint migrate test web-check web-build"
+[ "$MODE" = web-only ] && STEPS="gen-check lint web-test web-check web-build"
+# make -f Makefile -f <extra>: the web-test rule is supplied from outside the clone, so a PR branch
+# that predates the Makefile target still runs it (the later rule wins; same recipe once merged).
+WEBTEST_MK="$OUT/web-test-$SHORT.mk"
+printf 'web-test:\n\t$(TOOLS_NODEPS) npm test -w apps/web\n' > "$WEBTEST_MK"
+run_make() { make -f Makefile -f "$WEBTEST_MK" "$1"; }
 NET_ERR='ECONNRESET|ETIMEDOUT|EIDLETIMEOUT|EAI_AGAIN|network aborted|TLS handshake timeout|i/o timeout|failed to do request|dependency install failed'
 steps_json=""
 ok=true
 : > "$LOG"
 for s in $STEPS; do
   echo "== make $s ($SHORT)" >> "$LOG"
-  make "$s" >> "$LOG" 2>&1; rc=$?
+  run_make "$s" >> "$LOG" 2>&1; rc=$?
   # A network blip while npm/docker downloads is not a code failure: retry that step (twice, after a pause).
   for wait in 30 120; do
     [ $rc -ne 0 ] && tail -60 "$LOG" | grep -qE "$NET_ERR" || break
     echo "== retry make $s in ${wait}s after network error" >> "$LOG"; sleep "$wait"
-    make "$s" >> "$LOG" 2>&1; rc=$?
+    run_make "$s" >> "$LOG" 2>&1; rc=$?
   done
   steps_json+="\"$s\":$rc,"
   echo "make $s: $rc"
   [ $rc -eq 0 ] || { ok=false; break; }
 done
 
-printf '{"sha":"%s","ok":%s,"steps":{%s},"at":"%s"}\n' "$SHA" "$ok" "${steps_json%,}" "$(date -u +%FT%TZ)" > "$OUT/$SHA.json"
+printf '{"sha":"%s","ok":%s,"mode":"%s","steps":{%s},"at":"%s"}\n' "$SHA" "$ok" "$MODE" "${steps_json%,}" "$(date -u +%FT%TZ)" > "$OUT/$SHA.json"
 grep -E "Test Files|Tests  " "$LOG" | tail -2
-if $ok; then echo "OK local CI $SHORT"; exit 0; fi
+if $ok; then echo "OK local CI $SHORT ($MODE)"; exit 0; fi
 echo "FAIL local CI $SHORT (log: $LOG)"; exit 1
