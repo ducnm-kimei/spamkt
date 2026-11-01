@@ -1,0 +1,261 @@
+// S1-22 permission matrix fixture: two fully provisioned tenants (real system roles from
+// provision_tenant) with one signed-in user per system role, a multi-branch user, a custom-role
+// user, plus factories for fresh targets (staff, branches, roles, sessions). The expected outcome
+// of a request is NOT written by hand: `coverageOf` derives it from docs/plan/permissions.md §2
+// (parsed here) and the user's assignments (§4). No external service.
+import { readFileSync } from 'node:fs';
+import { v7 as uuidv7 } from 'uuid';
+import type { Permission, SystemRoleKey } from '@spamkt/shared';
+import {
+  branches,
+  rolePermissions,
+  roles,
+  userBranchRoles,
+  userCredentials,
+  users,
+} from '../../src/db/schema/index.js';
+import { revokeUserSessions } from '../../src/modules/auth/sessions.repository.js';
+import { PasswordService } from '../../src/modules/auth/password.service.js';
+import { withTenant } from '../../src/platform/db/index.js';
+import { createProvisionedTenant, createTestPlan } from './provisioned-tenant-fixture.js';
+import { openSession } from './session-http.js';
+import { eq } from 'drizzle-orm';
+
+export const SYSTEM_COLUMNS = ['owner', 'manager', 'doctor', 'sale', 'technician'] as const;
+export const PASSWORD = 'Mat khau thu nghiem 123';
+export type Loc = 'q1' | 'q3' | 'chain';
+export type Scope = 'all' | 'branch' | 'assigned' | 'own';
+export type RoleRef = SystemRoleKey | 'custom';
+
+/** permissions.md §2 as `permission -> scope per system role` (undefined = not granted). */
+export function parsePermissionsDoc(): Record<string, (Scope | undefined)[]> {
+  const doc = readFileSync(
+    new URL('../../../../docs/plan/permissions.md', import.meta.url),
+    'utf8',
+  );
+  const section = doc.split(/^## 2\. /m)[1]?.split(/^## 3\. /m)[0] ?? '';
+  const matrix: Record<string, (Scope | undefined)[]> = {};
+  for (const row of section.split('\n').filter((l) => l.startsWith('| `'))) {
+    const [first = '', ...cells] = row.split('|').slice(1, -1);
+    const scopes = cells.map((c) => {
+      const word = c.trim().split(/\s+/)[0];
+      return word === '—' ? undefined : (word as Scope);
+    });
+    for (const [, name] of first.matchAll(/`([a-z.]+)`/g)) {
+      if (name && !name.endsWith('.')) matrix[name] = scopes;
+    }
+  }
+  return matrix;
+}
+
+/** What the custom role of the fixture grants (one harmless assigned-scope permission). */
+export const CUSTOM_GRANTS: Partial<Record<Permission, Scope>> = { 'customer.view': 'assigned' };
+
+export interface Assignment {
+  readonly loc: Loc;
+  readonly role: RoleRef;
+}
+
+export interface Actor {
+  readonly key: string;
+  readonly userId: string;
+  readonly assignments: readonly Assignment[];
+}
+
+export interface TenantWorld {
+  readonly tenantId: string;
+  readonly host: string;
+  readonly q1: string;
+  readonly q3: string;
+  readonly roleIds: Record<RoleRef, string>;
+  readonly customRoleName: string;
+}
+
+export interface World {
+  readonly a: TenantWorld;
+  readonly b: TenantWorld;
+  readonly actors: readonly Actor[];
+  /** Access tokens of a user of tenant A whose only session is revoked, and of a disabled user. */
+  readonly dead: { readonly revoked: string; readonly disabled: string };
+}
+
+const ACTOR_PLAN: readonly (readonly [string, readonly Assignment[]])[] = [
+  ['owner', [{ loc: 'chain', role: 'owner' }]],
+  ['manager', [{ loc: 'q1', role: 'manager' }]],
+  ['doctor', [{ loc: 'chain', role: 'doctor' }]],
+  ['sale', [{ loc: 'q3', role: 'sale' }]],
+  ['technician', [{ loc: 'q1', role: 'technician' }]],
+  [
+    'multi',
+    [
+      { loc: 'q1', role: 'manager' },
+      { loc: 'q3', role: 'sale' },
+    ],
+  ],
+  ['custom', [{ loc: 'chain', role: 'custom' }]],
+];
+
+let seq = 0;
+const hosts: Map<string, string> = new Map();
+export const hostTenant = (host: string) => hosts.get(host);
+
+/** Branch id of a location, null for the chain-wide one. */
+export const branchOf = (t: TenantWorld, loc: Loc): string | null =>
+  loc === 'chain' ? null : loc === 'q1' ? t.q1 : t.q3;
+
+async function tenantWorld(label: string, bindHost: (host: string, tenantId: string) => void) {
+  const planId = await createTestPlan(50, 500);
+  const provisioned = await createProvisionedTenant({ planId, name: `Spa ${label}` });
+  const tenantId = provisioned.tenantId;
+  const host = `s122-${label}-${uuidv7().slice(-8)}.spa.localhost`;
+  bindHost(host, tenantId);
+  hosts.set(host, tenantId);
+  const customId = uuidv7();
+  const customRoleName = `Tuy chinh ${label}`;
+  const world = await withTenant(tenantId, async (tx) => {
+    const rows = await tx.select().from(roles);
+    const ids = Object.fromEntries(
+      rows.filter((r) => r.systemKey !== null).map((r) => [r.systemKey, r.id]),
+    ) as Record<SystemRoleKey, string>;
+    const q1 = (await tx.select().from(branches))[0]!.id;
+    const q3 = uuidv7();
+    await tx.insert(branches).values({ id: q3, tenantId, name: `Co so 3 ${label}` });
+    await tx
+      .insert(roles)
+      .values({ id: customId, tenantId, name: customRoleName, basedOnRoleId: ids.sale });
+    for (const [permissionKey, scope] of Object.entries(CUSTOM_GRANTS)) {
+      await tx
+        .insert(rolePermissions)
+        .values({ tenantId, roleId: customId, permissionKey: permissionKey as Permission, scope });
+    }
+    return { q1, q3, roleIds: { ...ids, custom: customId } as Record<RoleRef, string> };
+  });
+  return { tenantId, host, customRoleName, ...world } satisfies TenantWorld;
+}
+
+const passwords = new PasswordService();
+let passwordHash: string | undefined;
+
+/** An active user with a password and the given assignments. */
+export async function addStaff(
+  t: TenantWorld,
+  assignments: readonly Assignment[],
+  status: 'active' | 'invited' | 'disabled' = 'active',
+): Promise<string> {
+  const userId = uuidv7();
+  passwordHash ??= await passwords.hash(PASSWORD);
+  await withTenant(t.tenantId, async (tx) => {
+    await tx.insert(users).values({
+      id: userId,
+      tenantId: t.tenantId,
+      fullName: 'Nhan vien thu',
+      phoneE164: `+849${String(40000000 + ++seq + (Date.now() % 1000) * 1000).slice(-8)}`,
+      email: `${userId}@spa.vn`,
+      status,
+      ...(status === 'disabled' ? { disabledAt: new Date() } : {}),
+    });
+    await tx
+      .insert(userCredentials)
+      .values({ tenantId: t.tenantId, userId, passwordHash: passwordHash! });
+    for (const a of assignments) {
+      await tx.insert(userBranchRoles).values({
+        tenantId: t.tenantId,
+        userId,
+        branchId: branchOf(t, a.loc),
+        roleId: t.roleIds[a.role],
+      });
+    }
+  });
+  return userId;
+}
+
+/** A fresh active branch (for routes that change or archive one). */
+export async function addBranch(t: TenantWorld): Promise<string> {
+  const id = uuidv7();
+  await withTenant(t.tenantId, (tx) =>
+    tx.insert(branches).values({ id, tenantId: t.tenantId, name: `CS ${id.slice(-12)}` }),
+  );
+  return id;
+}
+
+/** A fresh unassigned custom role. */
+export async function addRole(t: TenantWorld): Promise<string> {
+  const id = uuidv7();
+  await withTenant(t.tenantId, (tx) =>
+    tx.insert(roles).values({
+      id,
+      tenantId: t.tenantId,
+      name: `Vai ${id.slice(-12)}`,
+      basedOnRoleId: t.roleIds.sale,
+    }),
+  );
+  return id;
+}
+
+export async function revokeAllSessions(tenantId: string, userId: string) {
+  await withTenant(tenantId, (tx) => revokeUserSessions(tx, userId, 'manager'));
+}
+
+export async function buildWorld(
+  bindHost: (host: string, tenantId: string) => void,
+): Promise<World> {
+  const [a, b] = [await tenantWorld('a', bindHost), await tenantWorld('b', bindHost)];
+  const actors: Actor[] = [];
+  for (const [key, assignments] of ACTOR_PLAN) {
+    actors.push({ key, assignments, userId: await addStaff(a, assignments) });
+  }
+  const revoked = await addStaff(a, [{ loc: 'chain', role: 'sale' }]);
+  const disabled = await addStaff(a, [{ loc: 'chain', role: 'sale' }]);
+  const disabledToken = (await openSession(a.tenantId, disabled)).token;
+  await withTenant(a.tenantId, (tx) =>
+    tx
+      .update(users)
+      .set({ status: 'disabled', disabledAt: new Date() })
+      .where(eq(users.id, disabled)),
+  );
+  const revokedToken = (await openSession(a.tenantId, revoked)).token;
+  await revokeAllSessions(a.tenantId, revoked);
+  return { a, b, actors, dead: { revoked: revokedToken, disabled: disabledToken } };
+}
+
+/** The scope an actor's assignments give for `permission`, as permissions.md §4.2 unions it. */
+export interface Coverage {
+  readonly holds: boolean;
+  readonly all: boolean;
+  /** Branch ids reached by a `branch` grant (a chain-wide `branch` grant reaches every branch). */
+  readonly branches: ReadonlySet<string>;
+}
+
+export function coverageOf(
+  matrix: Record<string, (Scope | undefined)[]>,
+  t: TenantWorld,
+  actor: Actor,
+  permission: string,
+  custom: Partial<Record<string, Scope>> = CUSTOM_GRANTS,
+): Coverage {
+  let holds = false;
+  let all = false;
+  const reached = new Set<string>();
+  for (const a of actor.assignments) {
+    const scope =
+      a.role === 'custom'
+        ? custom[permission]
+        : matrix[permission]?.[SYSTEM_COLUMNS.indexOf(a.role)];
+    if (scope === undefined) continue;
+    holds = true;
+    if (scope === 'all') all = true;
+    if (scope === 'branch') {
+      for (const id of a.loc === 'chain' ? [t.q1, t.q3] : [branchOf(t, a.loc)!]) reached.add(id);
+    }
+  }
+  return { holds, all, branches: reached };
+}
+
+/** Whether a staff target with the single assignment `loc` is wholly inside `c` (permissions.md
+ * §4.3: a chain-wide or unassigned target needs scope `all`). */
+export const staffInScope = (c: Coverage, t: TenantWorld, loc: Loc): boolean =>
+  c.holds && (c.all || (loc !== 'chain' && c.branches.has(branchOf(t, loc)!)));
+
+/** Whether a branch is covered by any membership of the actor (GET /branches/:id coverage). */
+export const branchCovered = (t: TenantWorld, actor: Actor, branchId: string): boolean =>
+  actor.assignments.some((a) => a.loc === 'chain' || branchOf(t, a.loc) === branchId);

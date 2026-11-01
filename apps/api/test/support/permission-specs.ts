@@ -1,0 +1,153 @@
+// S1-22: how the matrix calls each tenant-surface route. ONE entry per `VERB /path` that the mounted
+// app serves in an access mode other than platform/platform-entry; the matrix test fails when a
+// mounted route has no entry (a new route must be given its four cases) or an entry has no route.
+// An entry only says how to build a request (target kind, body); the expected status is derived
+// from the route's own metadata (@RequirePermission / @Authenticated / @Public) and permissions.md.
+import { randomInt } from 'node:crypto';
+import type { Actor, Loc, TenantWorld, World } from './permission-world.js';
+import { branchOf, PASSWORD } from './permission-world.js';
+
+/** What `:id` of the route names. `none`: no id; `user`/`userSession`: a staff member (and one of
+ * their sessions); `branch`, `role`: those records; `mySession`: a session of the caller. */
+export type TargetKind = 'none' | 'user' | 'userSession' | 'branch' | 'role' | 'mySession';
+
+export interface TargetRef {
+  readonly id: string;
+  readonly sessionId?: string;
+  readonly loc?: Loc;
+}
+
+export interface BodyContext {
+  readonly world: World;
+  readonly tenant: TenantWorld;
+  readonly actor: Actor;
+  readonly target?: TargetRef;
+}
+
+export interface RouteSpec {
+  readonly kind: TargetKind;
+  /** Request body for the permitted call. */
+  readonly body?: (c: BodyContext) => unknown;
+  /** Body that points into the OTHER tenant (kind `none` routes taking ids in the body) -> 404. */
+  readonly foreignBody?: (c: BodyContext & { foreign: TenantWorld }) => unknown;
+  /** Status of the permitted call when it is not the handler's success status (an intentional
+   * exception, listed in the report with `note`). */
+  readonly ok?: number;
+  /** Problem code of that permitted-but-not-2xx call. */
+  readonly okCode?: string;
+  /** Called once a permitted call has gone through (state a later call depends on). */
+  readonly settle?: (c: BodyContext, body: unknown) => void;
+  readonly note?: string;
+  /** The target staff member must be in this status (default active). */
+  readonly targetStatus?: 'invited' | 'disabled';
+  /** A branch target that is created for the call (the action changes or archives it). */
+  readonly fresh?: boolean;
+}
+
+/** A public route: anonymous call and its status. */
+export interface PublicSpec {
+  readonly status: number;
+  readonly body?: unknown;
+}
+
+const phone = () => `+8490${randomInt(1_000_000, 9_999_999)}`;
+const saleAt = (t: TenantWorld, loc: Loc) => [
+  { branchId: branchOf(t, loc), roleId: t.roleIds.sale },
+];
+
+export const PUBLIC_SPECS: Record<string, PublicSpec> = {
+  'GET /healthz': { status: 200 },
+  'GET /readyz': { status: 200 },
+  'POST /auth/login': { status: 400, body: {} },
+  'POST /auth/refresh': { status: 401 },
+  'POST /auth/otp/verify': { status: 400, body: {} },
+  'POST /auth/otp/resend': { status: 400, body: {} },
+  'POST /auth/credential-token/consume': { status: 400, body: {} },
+};
+
+const pwOf = new Map<string, string>();
+
+export const ROUTE_SPECS: Record<string, RouteSpec> = {
+  'GET /permissions': { kind: 'none' },
+  'GET /roles': { kind: 'none' },
+  'POST /roles': {
+    kind: 'none',
+    body: () => ({
+      name: `Vai ${randomInt(1e9)}`,
+      grants: [{ permission: 'customer.view', scope: 'assigned' }],
+    }),
+    foreignBody: ({ foreign }) => ({ name: 'Nhan ban', basedOnRoleId: foreign.roleIds.sale }),
+  },
+  'GET /roles/:id': { kind: 'role' },
+  'PATCH /roles/:id': {
+    kind: 'role',
+    body: () => ({ version: 1, name: `Doi ten ${randomInt(1e9)}` }),
+  },
+  'DELETE /roles/:id': { kind: 'role' },
+  'GET /branches': { kind: 'none' },
+  'GET /branches/:id': { kind: 'branch' },
+  'PATCH /branches/:id': {
+    kind: 'branch',
+    fresh: true,
+    body: () => ({ name: `Doi ten ${randomInt(1e9)}` }),
+  },
+  'POST /branches': { kind: 'none', body: () => ({ name: `Moi ${randomInt(1e9)}` }) },
+  'POST /branches/:id/archive': { kind: 'branch', fresh: true },
+  'GET /tenant': { kind: 'none' },
+  'PATCH /tenant': { kind: 'none', body: () => ({ name: `Spa ${randomInt(1e9)}` }) },
+  'PATCH /tenant/login-otp': { kind: 'none', body: () => ({ loginOtp: 'off' }) },
+  'POST /tenant/logo-upload': { kind: 'none', body: () => ({ contentType: 'image/png' }) },
+  'POST /tenant/logo': {
+    kind: 'none',
+    body: ({ tenant }) => ({ key: `tenants/${tenant.tenantId}/branding/none.png` }),
+    ok: 400,
+    okCode: 'LOGO_INVALID',
+    note: 'Thành công đầy đủ cần đối tượng đã tải lên MinIO (kiểm ở test logo riêng); ở đây chứng minh qua cổng quyền.',
+  },
+  'DELETE /tenant/logo': { kind: 'none' },
+  'GET /tenant/subscription': { kind: 'none' },
+  'GET /me': { kind: 'none' },
+  'GET /me/sessions': { kind: 'none' },
+  'GET /me/sessions/:id': { kind: 'mySession' },
+  'DELETE /me/sessions': { kind: 'none' },
+  'DELETE /me/sessions/:id': { kind: 'mySession' },
+  'POST /me/password': {
+    kind: 'none',
+    body: ({ actor }) => ({
+      currentPassword: pwOf.get(actor.userId) ?? PASSWORD,
+      newPassword: `Mat khau moi ${randomInt(1e9)} xyz`,
+    }),
+    settle: ({ actor }, body) =>
+      pwOf.set(actor.userId, (body as { newPassword: string }).newPassword),
+  },
+  'POST /auth/logout': { kind: 'none' },
+  'GET /users': { kind: 'none' },
+  'GET /users/:id': { kind: 'user' },
+  'POST /users': {
+    kind: 'none',
+    body: ({ tenant }) => ({
+      fullName: 'Nhan vien moi',
+      phone: phone(),
+      assignments: saleAt(tenant, 'q1'),
+    }),
+    foreignBody: ({ foreign }) => ({
+      fullName: 'Nhan vien la',
+      phone: phone(),
+      assignments: saleAt(foreign, 'q1'),
+    }),
+  },
+  'PATCH /users/:id': { kind: 'user', body: () => ({ fullName: 'Ten moi' }) },
+  'PUT /users/:id/branch-roles': {
+    kind: 'user',
+    body: ({ tenant, target }) => ({ assignments: saleAt(tenant, target?.loc ?? 'q1') }),
+  },
+  'GET /users/:id/sessions': { kind: 'user' },
+  'GET /users/:id/sessions/:sessionId': { kind: 'userSession' },
+  'DELETE /users/:id/sessions': { kind: 'user' },
+  'DELETE /users/:id/sessions/:sessionId': { kind: 'userSession' },
+  'POST /users/:id/disable': { kind: 'user' },
+  'POST /users/:id/enable': { kind: 'user', targetStatus: 'disabled' },
+  'POST /users/:id/unlock': { kind: 'user' },
+  'POST /users/:id/activation-link': { kind: 'user', targetStatus: 'invited', body: () => ({}) },
+  'POST /users/:id/password-reset-link': { kind: 'user', body: () => ({}) },
+};
