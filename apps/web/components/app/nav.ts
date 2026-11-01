@@ -13,6 +13,7 @@ export interface NavItem {
 export const NAV_ITEMS: readonly NavItem[] = [
   { key: 'home', href: '/' },
   { key: 'settings', href: '/cai-dat', permission: 'tenant.settings' },
+  { key: 'account', href: '/tai-khoan' },
 ];
 
 export const visibleNavItems = (
