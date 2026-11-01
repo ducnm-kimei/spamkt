@@ -161,6 +161,10 @@ export const tenants = pgTable(
     slug: text('slug').notNull(),
     status: text('status', { enum: TENANT_STATUSES }).notNull().default('active'),
     settings: jsonb('settings').notNull().default({}),
+    // Tenant session cutoff (S1-16j, migration 0028; Q-19 (a)): set by the suspension (trigger
+    // tenants_session_cutoff), never lowered or cleared, kept on reactivation. A session or access
+    // token issued before it is void forever. spa_app reads it (auth); nobody writes it directly.
+    sessionCutoffAt: timestamp('session_cutoff_at', { withTimezone: true }),
     ...timestamps(),
   },
   (t) => [

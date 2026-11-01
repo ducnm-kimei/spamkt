@@ -12,6 +12,7 @@ export interface NavItem {
 
 export const NAV_ITEMS: readonly NavItem[] = [
   { key: 'home', href: '/' },
+  { key: 'staff', href: '/nhan-vien', permission: 'user.manage' },
   { key: 'account', href: '/tai-khoan' },
   // Display only: the API decides who may read the trail (audit.view at scope all, the owner).
   { key: 'auditLog', href: '/cai-dat/nhat-ky', permission: 'audit.view' },
