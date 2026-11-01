@@ -1,7 +1,7 @@
 // What an auth-call failure means for the screen. The screens never show the server's words: they
 // pick a message from the Vietnamese catalog by `kind`. Login is deliberately vague (US-TEN-01):
 // wrong password, unknown user, locked, disabled and suspended tenant all read "invalid".
-import { AUTH_ERROR_CODES, OTP_ERROR_CODES } from '@spamkt/shared';
+import { AUTH_ERROR_CODES, OTP_ERROR_CODES, PLATFORM_AUTH_ERROR_CODES } from '@spamkt/shared';
 import { ApiError } from '../api/client';
 
 export type AuthErrorKind =
@@ -21,9 +21,11 @@ export function describeAuthError(error: unknown): AuthFailure {
   if (!(error instanceof ApiError)) return { kind: 'unavailable', minutes: null };
   switch (error.code) {
     case AUTH_ERROR_CODES.AUTH_INVALID_CREDENTIALS:
+    case PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_INVALID_CREDENTIALS:
     case OTP_ERROR_CODES.OTP_INVALID:
       return { kind: 'invalid', minutes: null };
     case AUTH_ERROR_CODES.AUTH_TOO_MANY_ATTEMPTS:
+    case PLATFORM_AUTH_ERROR_CODES.PLATFORM_AUTH_TOO_MANY_ATTEMPTS:
       return {
         kind: 'tooMany',
         minutes:
