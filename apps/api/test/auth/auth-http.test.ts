@@ -193,7 +193,8 @@ describe('POST /auth/login', () => {
     await login(host, email, 'warm up');
     const verify = vi.spyOn(PasswordService.prototype, 'verify');
     const times: Record<string, number[]> = { unknown: [], wrong: [] };
-    for (let i = 0; i < 6; i++) {
+    // Interleaved samples: both paths see the same load at every step.
+    for (let i = 0; i < 8; i++) {
       for (const [kind, identifier] of [
         ['unknown', 'nobody@spa.vn'],
         ['wrong', email],
@@ -203,13 +204,14 @@ describe('POST /auth/login', () => {
         times[kind]!.push(performance.now() - started);
       }
     }
-    // Exactly one verification per attempt, real or dummy (deterministic, whatever the load).
-    expect(verify).toHaveBeenCalledTimes(12);
+    // The security property, deterministic whatever the load: exactly one verification per
+    // attempt, real or dummy (an unknown user must pay the same argon2 verification).
+    expect(verify).toHaveBeenCalledTimes(16);
     verify.mockRestore();
-    const median = (v: number[]) => [...v].sort((x, y) => x - y)[Math.floor(v.length / 2)]!;
-    // The 50 ms parity bound is the serial suite's (password-timing). Under parallel load only a
-    // missing dummy hash is caught here: an unknown user would then answer in a fraction of the time.
-    expect(median(times.unknown!)).toBeGreaterThan(median(times.wrong!) / 2);
+    // Wide smoke on top: the minimum is the least load-sensitive statistic (load only adds time).
+    // The 50 ms parity bound is the serial suite's (password-timing). A missing dummy hash would
+    // make the unknown path a small fraction of one argon2 run, far below a quarter of the wrong one.
+    expect(Math.min(...times.unknown!)).toBeGreaterThan(Math.min(...times.wrong!) / 4);
   });
 });
 
