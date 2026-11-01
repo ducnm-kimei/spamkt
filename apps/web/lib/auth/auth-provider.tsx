@@ -21,14 +21,17 @@ const AuthContext = createContext<AuthSession | null>(null);
 // The session starts 'unknown' and does not call the API by itself: the signed-in area (AppShell,
 // components/app/app-shell.tsx) calls session.ensure() on mount, public pages (login, activation)
 // never need a refresh.
-export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
+export function AuthProvider({
+  kind,
+  children,
+}: Readonly<{ kind?: 'tenant' | 'platform'; children: ReactNode }>) {
   const queryClient = useQueryClient();
   const clientRef = useRef(queryClient);
   useEffect(() => {
     clientRef.current = queryClient;
   }, [queryClient]);
   const [session] = useState(
-    () => new AuthSession({ onChange: () => resetQueryCache(clientRef.current) }),
+    () => new AuthSession({ kind, onChange: () => resetQueryCache(clientRef.current) }),
   );
   return <AuthContext.Provider value={session}>{children}</AuthContext.Provider>;
 }

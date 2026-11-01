@@ -1,0 +1,144 @@
+'use client';
+// Super Admin login: email, password and the TOTP code in ONE request (there is no password-only
+// step and no partial session; PLATFORM_AUTH_* codes, never mixed with a tenant's). Same rules as
+// the tenant login: the token goes into the in-memory session only, the password and code are not
+// kept after sending, nothing is logged, every failure reads alike. The way in is fixed to
+// /quan-tri (no `next`), so there is nothing to redirect elsewhere.
+import { PLATFORM_TOTP_DIGITS } from '@spamkt/shared';
+import { useRouter } from 'next/navigation';
+import { useId, useState, type FormEvent } from 'react';
+import { useTranslations } from 'use-intl';
+import { AuthCard, FormError } from '@/components/auth/auth-card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { unwrap } from '@/lib/api/client';
+import { describeAuthError, type AuthFailure } from '@/lib/auth/auth-errors';
+import { useAuthSession } from '@/lib/auth/auth-provider';
+import { useOnline } from '@/lib/use-online';
+
+export function PlatformLogin() {
+  const t = useTranslations('platform');
+  const session = useAuthSession();
+  const router = useRouter();
+  const online = useOnline();
+  const ids = { email: useId(), password: useId(), totp: useId(), error: useId(), hint: useId() };
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
+  const [reveal, setReveal] = useState(false);
+  const [missing, setMissing] = useState(false);
+  const [failure, setFailure] = useState<AuthFailure | null>(null);
+  const [pending, setPending] = useState(false);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (pending || !online) return;
+    if (!email.trim() || !password || code.length !== PLATFORM_TOTP_DIGITS) return setMissing(true);
+    setMissing(false);
+    setFailure(null);
+    setPending(true);
+    try {
+      const answer = await unwrap(
+        session.publicApi().POST('/platform/auth/login', {
+          body: { email: email.trim(), password, totpCode: code },
+        }),
+      );
+      session.establish(answer.accessToken);
+      router.replace('/quan-tri');
+    } catch (error) {
+      setFailure(describeAuthError(error));
+      setPassword('');
+      setCode('');
+      setPending(false);
+    }
+  };
+
+  const message = failure
+    ? failure.kind === 'invalid'
+      ? t('errors.invalid')
+      : failure.kind === 'tooMany'
+        ? failure.minutes === null
+          ? t('errors.tooManyUnknown')
+          : t('errors.tooMany', { minutes: failure.minutes })
+        : t('errors.unavailable')
+    : null;
+
+  return (
+    <AuthCard title={t('login.title')} brand={t('brand')}>
+      <form onSubmit={submit} noValidate className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1">
+          <label htmlFor={ids.email} className="text-sm font-medium">
+            {t('login.email')}
+          </label>
+          <Input
+            id={ids.email}
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
+          />
+        </div>
+        <div className="flex flex-col gap-1">
+          <label htmlFor={ids.password} className="text-sm font-medium">
+            {t('login.password')}
+          </label>
+          <div className="relative">
+            <Input
+              id={ids.password}
+              type={reveal ? 'text' : 'password'}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
+              className="pr-12"
+            />
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={reveal ? t('login.hidePassword') : t('login.showPassword')}
+              aria-pressed={reveal}
+              onClick={() => setReveal((r) => !r)}
+              className="absolute inset-y-0 right-0"
+            >
+              <span aria-hidden="true">{reveal ? '◉' : '○'}</span>
+            </Button>
+          </div>
+        </div>
+        <div className="flex flex-col gap-1">
+          <label htmlFor={ids.totp} className="text-sm font-medium">
+            {t('login.totp')}
+          </label>
+          <Input
+            id={ids.totp}
+            value={code}
+            onChange={(e) =>
+              setCode(e.target.value.replace(/\D/g, '').slice(0, PLATFORM_TOTP_DIGITS))
+            }
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            spellCheck={false}
+            aria-describedby={ids.hint}
+            className="text-center tracking-[0.5em]"
+          />
+          <p id={ids.hint} className="text-sm text-ink-muted">
+            {t('login.totpHint')}
+          </p>
+        </div>
+        {missing ? (
+          <FormError id={ids.error}>{t('login.required')}</FormError>
+        ) : message ? (
+          <FormError id={ids.error}>{message}</FormError>
+        ) : null}
+        {!online ? (
+          <p role="status" className="text-sm font-medium">
+            {t('login.offline')}
+          </p>
+        ) : null}
+        <Button type="submit" aria-disabled={pending || !online} className="w-full">
+          {pending ? t('login.submitting') : t('login.submit')}
+        </Button>
+      </form>
+    </AuthCard>
+  );
+}
