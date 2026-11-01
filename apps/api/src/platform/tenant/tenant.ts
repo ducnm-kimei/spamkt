@@ -33,9 +33,16 @@ import {
 } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { type AppLogger, LOG } from '@spamkt/logger';
-import { API_ERROR_CODES } from '@spamkt/shared';
+import { API_ERROR_CODES, PLATFORM_TENANT_EVENTS, TENANT_DOMAINS_CHANGED } from '@spamkt/shared';
+import { Redis } from 'ioredis';
 import { tenants } from '../../db/schema/index.js';
-import { type ApiConfig, InjectApiConfig, routesByHost } from '../config/config.module.js';
+import {
+  type ApiConfig,
+  InjectApiConfig,
+  redisOptions,
+  routesByHost,
+} from '../config/config.module.js';
+import { EventSubscriber, type EventSubscription } from '../outbox/subscriber.js';
 import { lookupTenantByHost, withTenant } from '../db/index.js';
 import { AppException } from '../errors/problem.filter.js';
 import { bindRequestLogger, LOGGER, PROBE_ROUTES } from '../logger/http-logging.js';
@@ -117,6 +124,7 @@ export class ConfiguredTenantResolver
   private verified = false;
   private verifying: Promise<boolean> | undefined;
   private retry: NodeJS.Timeout | undefined;
+  private invalidation: EventSubscriber | undefined;
   /** TENANT_UNAVAILABLE answers since the last (rate-limited) warn. */
   private refused = { at: -Infinity, count: 0 };
 
@@ -138,6 +146,8 @@ export class ConfiguredTenantResolver
     if (host === undefined) throw notFound();
     const tenantId = await this.directory.resolve(host);
     if (tenantId === null) throw notFound();
+    // Something is cached now that a domain change can make wrong: listen for those changes (once).
+    this.listenForDomainChanges();
     return tenantId;
   }
 
@@ -168,7 +178,37 @@ export class ConfiguredTenantResolver
 
   onApplicationShutdown(): void {
     clearInterval(this.retry);
+    this.invalidation?.close().catch(() => undefined);
     this.directory.clear();
+  }
+
+  /**
+   * Every API instance drops its cached answer for a hostname the platform added or removed
+   * (`tenant_domains.changed`, published by the outbox relay), so a removed hostname is a 404
+   * here too without waiting for the cache TTL (US-ADM-04). Best effort and never fatal: when
+   * Redis is down the TTL (CACHE_TTL_MS) still bounds the staleness, and ioredis re-subscribes
+   * when it comes back. Started by the first positive answer, not at boot: an instance that has
+   * resolved no tenant yet holds nothing a removed hostname could outlive (only a 30 s miss).
+   */
+  private listenForDomainChanges(): void {
+    if (this.invalidation !== undefined) return;
+    const connection = new Redis({ ...redisOptions(this.config.redis), lazyConnect: true });
+    connection.on('error', () => undefined);
+    const subscription: EventSubscription = {
+      type: TENANT_DOMAINS_CHANGED,
+      version: 1,
+      schema: PLATFORM_TENANT_EVENTS[TENANT_DOMAINS_CHANGED][1],
+      handle: async ({ tenantId, data }) => {
+        const { hostname, tenantId: named } = data as { hostname: string; tenantId: string };
+        if (named === tenantId) this.directory.forget(hostname);
+      },
+    };
+    this.invalidation = new EventSubscriber(connection, [subscription], (code, err) =>
+      this.logger?.warn(LOG.tenantLookupDegraded, { code: `DOMAIN_EVENT_${code}`, err }),
+    );
+    this.invalidation.start().catch((err: unknown) => {
+      this.logger?.warn(LOG.tenantLookupDegraded, { code: 'DOMAIN_EVENT_SUBSCRIBE_FAILED', err });
+    });
   }
 
   /** One check at a time; true once the configured tenant is found. Missing once the database
