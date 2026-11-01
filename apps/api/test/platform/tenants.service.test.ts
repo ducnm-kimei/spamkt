@@ -14,6 +14,7 @@ import {
   createTestPlatformAdmin,
   testProvisionService,
 } from '../support/provisioned-tenant-fixture.js';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { freshSlug } from '../support/tenant-fixture.js';
 
 const { config, service: provisioning } = testProvisionService();
@@ -213,5 +214,48 @@ describe('PlatformTenantsService', () => {
       '409 OWNER_NOT_INVITED',
     );
     expect(await refusal(() => service.reissueOwnerLink(uuidv7(), ctx()))).toBe('404 NOT_FOUND');
+  });
+
+  it('a failure after the definer ran rolls the new link back: the old link stays valid, no new audit', async () => {
+    const t = await createProvisionedTenant();
+    // No default domain: the answer could not carry a link.
+    await asOwnerTenant(t.tenantId, (c) =>
+      c.query('UPDATE tenant_domains SET is_default = false WHERE tenant_id = $1', [t.tenantId]),
+    );
+    const before = await withTenant(t.tenantId, async (tx) => ({
+      live: (
+        await tx.execute<{ id: string }>(
+          sql`SELECT id FROM user_credential_tokens WHERE consumed_at IS NULL`,
+        )
+      ).rows,
+      audits: (
+        await tx.execute<{ n: number }>(
+          sql`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'platform.tenant.owner_link_issued'`,
+        )
+      ).rows[0]!.n,
+    }));
+    expect(before.live).toHaveLength(1);
+    await expect(service.reissueOwnerLink(t.tenantId, ctx())).rejects.toThrow(
+      'PLATFORM_OWNER_LINK_INCOMPLETE',
+    );
+    const after = await withTenant(t.tenantId, async (tx) => ({
+      live: (
+        await tx.execute<{ id: string }>(
+          sql`SELECT id FROM user_credential_tokens WHERE consumed_at IS NULL`,
+        )
+      ).rows,
+      audits: (
+        await tx.execute<{ n: number }>(
+          sql`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'platform.tenant.owner_link_issued'`,
+        )
+      ).rows[0]!.n,
+    }));
+    expect(after).toEqual(before);
+  });
+
+  it('list() rejects a malformed cursor instead of throwing synchronously', async () => {
+    const pending = service.list({ cursor: 'nope' });
+    expect(pending).toBeInstanceOf(Promise);
+    await expect(pending).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 });
