@@ -25,7 +25,7 @@ import { createSession } from '../../src/modules/auth/sessions.repository.js';
 import { generateRefreshToken } from '../../src/modules/auth/token.service.js';
 import { loadApiConfig } from '../../src/platform/config/config.module.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createProvisionedTenantId } from '../support/provisioned-tenant-fixture.js';
 
 const auth = loadApiConfig({ ...process.env, NODE_ENV: 'test' }).auth!;
 const passwords = new PasswordService();
@@ -50,7 +50,7 @@ const outcome = (p: Promise<unknown>) =>
   );
 
 async function fixture() {
-  const tenantId = await createTestTenant('Spa password');
+  const tenantId = await createProvisionedTenantId('Spa password');
   const userId = uuidv7();
   const otherUser = uuidv7();
   const s = { cur: '', a: '', b: '', other: '' };
@@ -109,13 +109,16 @@ const storedHash = (tenantId: string, id: string) =>
       .where(eq(userCredentials.userId, id));
     return r!;
   });
+// Without provision_tenant's own audit row and outbox event (platform.tenant.created).
 const dump = (tenantId: string) =>
   withTenant(tenantId, async (tx) => {
     const a = await tx.execute<{ action: string; j: string }>(
-      sql`SELECT action, row_to_json(audit_logs)::text AS j FROM audit_logs ORDER BY action`,
+      sql`SELECT action, row_to_json(audit_logs)::text AS j FROM audit_logs
+           WHERE action <> 'platform.tenant.created' ORDER BY action`,
     );
     const o = await tx.execute<{ event_type: string; j: string }>(
-      sql`SELECT event_type, row_to_json(outbox_events)::text AS j FROM outbox_events`,
+      sql`SELECT event_type, row_to_json(outbox_events)::text AS j FROM outbox_events
+           WHERE event_type <> 'audit.platform.tenant.created'`,
     );
     return { audits: a.rows, events: o.rows };
   });

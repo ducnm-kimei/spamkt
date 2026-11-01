@@ -86,3 +86,8 @@ export async function createProvisionedTenant(
   });
   return { ...result, adminId, planId };
 }
+
+/** Same as createProvisionedTenant but returns only the tenant id (drop-in for createTestTenant). */
+export async function createProvisionedTenantId(name?: string): Promise<string> {
+  return (await createProvisionedTenant(name === undefined ? {} : { name })).tenantId;
+}

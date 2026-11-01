@@ -30,7 +30,7 @@ import { verifyAccessToken } from '../../src/modules/auth/token.service.js';
 import { loadApiConfig, redisOptions } from '../../src/platform/config/config.module.js';
 import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
 import { FakeOtpChannel } from '../support/fake-otp-channel.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createProvisionedTenantId } from '../support/provisioned-tenant-fixture.js';
 
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
 const auth = config.auth!;
@@ -69,7 +69,7 @@ afterAll(async () => {
 
 /** A tenant with an active user, a credential and an open challenge for CODE. */
 async function setup(opts: { ttl?: string } = {}) {
-  const tenantId = await createTestTenant('Spa otp service');
+  const tenantId = await createProvisionedTenantId('Spa otp service');
   const userId = uuidv7();
   await withTenant(tenantId, async (tx) => {
     await tx.insert(users).values({
@@ -112,10 +112,12 @@ async function setup(opts: { ttl?: string } = {}) {
 const state = (tenantId: string, challengeId: string) =>
   withTenant(tenantId, (tx) => readOtpChallenge(tx, tenantId, challengeId, false));
 const sessions = (tenantId: string) => withTenant(tenantId, (tx) => tx.select().from(userSessions));
+// Without provision_tenant's own audit row (platform.tenant.created) of the provisioned tenant.
 const audits = (tenantId: string) =>
   withTenant(tenantId, async (tx) => {
     const { rows } = await tx.execute<{ action: string; object_id: string | null; after: unknown }>(
-      sql`SELECT action, object_id, after FROM audit_logs ORDER BY created_at, id`,
+      sql`SELECT action, object_id, after FROM audit_logs
+         WHERE action <> 'platform.tenant.created' ORDER BY created_at, id`,
     );
     return rows;
   });

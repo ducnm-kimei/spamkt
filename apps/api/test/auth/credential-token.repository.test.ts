@@ -15,10 +15,10 @@ import {
   replaceCredentialToken,
 } from '../../src/modules/auth/credential-token.repository.js';
 import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createProvisionedTenantId } from '../support/provisioned-tenant-fixture.js';
 
 async function tenantWithUser() {
-  const tenantId = await createTestTenant('Spa link');
+  const tenantId = await createProvisionedTenantId('Spa link');
   const userId = uuidv7();
   await withTenant(tenantId, (tx) =>
     tx.insert(users).values({ id: userId, tenantId, fullName: 'Mai', email: 'mai@spa.vn' }),
@@ -53,10 +53,12 @@ const issue = async (
   return { ...fresh, out };
 };
 
+// Without the activation token of the provisioned tenant's own invited owner (provision_tenant).
 const rows = (tx: Tx) =>
   tx.execute<{ purpose: string; live: boolean; ttl: number; token_hash: Buffer }>(
     sql`SELECT purpose, consumed_at IS NULL AS live, token_hash,
-        extract(epoch FROM expires_at - created_at)::int AS ttl FROM user_credential_tokens`,
+        extract(epoch FROM expires_at - created_at)::int AS ttl FROM user_credential_tokens
+        WHERE user_id NOT IN (SELECT id FROM users WHERE full_name = 'Chủ spa')`,
   );
 
 const sqlState = (e: unknown) => (e as { cause?: { code?: string } }).cause?.code;

@@ -12,7 +12,7 @@ import { SessionService } from '../../src/modules/auth/session.service.js';
 import { verifyAccessToken } from '../../src/modules/auth/token.service.js';
 import { loadApiConfig, redisOptions } from '../../src/platform/config/config.module.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createProvisionedTenantId } from '../support/provisioned-tenant-fixture.js';
 
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
 const auth = config.auth!;
@@ -39,7 +39,7 @@ afterAll(async () => {
 
 /** A tenant with one active user, logged in once. */
 async function loggedIn() {
-  const tenantId = await createTestTenant('Spa refresh');
+  const tenantId = await createProvisionedTenantId('Spa refresh');
   const userId = uuidv7();
   await withTenant(tenantId, async (tx) => {
     await tx
@@ -67,7 +67,8 @@ const actions = (tenantId: string) =>
       reason: string | null;
     }>(
       sql`SELECT action, actor_kind, after ->> 'reason' AS reason FROM audit_logs
-           WHERE action <> 'auth.login_succeeded' ORDER BY created_at, id`,
+           WHERE action <> 'auth.login_succeeded'
+             AND action <> 'platform.tenant.created' ORDER BY created_at, id`,
     );
     return rows.map((r) => `${r.action}/${r.actor_kind}/${r.reason ?? ''}`);
   });
