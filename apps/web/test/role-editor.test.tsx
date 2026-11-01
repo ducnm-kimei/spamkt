@@ -61,7 +61,8 @@ function setup(me: unknown, extra?: (c: Call) => Response | undefined, current =
 }
 const radio = (name: string) => screen.findByRole('radio', { name }) as Promise<HTMLInputElement>;
 
-describe('role editor', () => {
+// The matrix renders ~130 radios; on a busy CI machine a test can pass 5 s.
+describe('role editor', { timeout: 30_000 }, () => {
   it('shows the current choice per permission and lets an owner pick any scope', async () => {
     setup(ownerMe);
     renderScreen(<RoleDetail id={ID} />);

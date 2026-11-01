@@ -13,7 +13,7 @@ import {
   type PermissionScope,
 } from '@spamkt/shared';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
 import { Button } from '@/components/ui/button';
@@ -60,9 +60,27 @@ export function RoleEditor({
   );
   const [problem, setProblem] = useState<ReturnType<typeof roleErrorKey> | 'needName' | null>(null);
 
-  const actor = me as unknown as EffectivePermissions;
+  // What the caller could grant depends only on /me: computed once per /me, not on every keystroke
+  // of the name field (the matrix has ~130 cells).
+  const grantableCells = useMemo(() => {
+    const actor = me as unknown as EffectivePermissions;
+    const cells = new Set<string>();
+    for (const { entries } of catalogueByModule()) {
+      for (const entry of entries) {
+        for (const scope of entry.scopes) {
+          const verdict = canGrantRole(actor, {
+            current: null,
+            next: [{ permission: entry.permission, scope }],
+            locations: [],
+          });
+          if (verdict.ok) cells.add(`${entry.permission}:${scope}`);
+        }
+      }
+    }
+    return cells;
+  }, [me]);
   const grantable = (permission: Permission, scope: PermissionScope) =>
-    canGrantRole(actor, { current: null, next: [{ permission, scope }], locations: [] }).ok;
+    grantableCells.has(`${permission}:${scope}`);
 
   const save = useMutation({
     mutationFn: async () => {
@@ -110,11 +128,15 @@ export function RoleEditor({
     save.mutate();
   };
 
-  const groups = catalogueByModule();
-  const plain = groups
-    .map((g) => ({ module: g.module, entries: g.entries.filter((x) => !x.sensitive) }))
-    .filter((g) => g.entries.length > 0);
-  const sensitive = groups.flatMap((g) => g.entries.filter((x) => x.sensitive));
+  const { plain, sensitive } = useMemo(() => {
+    const groups = catalogueByModule();
+    return {
+      plain: groups
+        .map((g) => ({ module: g.module, entries: g.entries.filter((x) => !x.sensitive) }))
+        .filter((g) => g.entries.length > 0),
+      sensitive: groups.flatMap((g) => g.entries.filter((x) => x.sensitive)),
+    };
+  }, []);
 
   const row = (entry: PermissionCatalogueEntry) => {
     const label = root(`perm.${entry.permission}`);

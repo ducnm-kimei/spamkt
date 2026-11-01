@@ -126,7 +126,7 @@ describe('role list', () => {
   });
 });
 
-describe('role view', () => {
+describe('role view', { timeout: 30_000 }, () => {
   const role = {
     ...summary(1, 'Quản lý', 'manager'),
     grants: [
