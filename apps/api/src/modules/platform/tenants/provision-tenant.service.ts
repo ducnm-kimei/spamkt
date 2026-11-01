@@ -160,7 +160,7 @@ export class ProvisionTenantService {
 const STATE_RE = /^(?=.*\d)[0-9A-Z]{5}$/;
 
 /** Walks the error and its causes (at most 5 levels): message text and SQLSTATE of each level. */
-function chainFacts(error: unknown): { messages: string[]; states: string[] } {
+export function chainFacts(error: unknown): { messages: string[]; states: string[] } {
   const messages: string[] = [];
   const states: string[] = [];
   let e: unknown = error;
