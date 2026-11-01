@@ -188,6 +188,13 @@
       "idx": 26,
       "version": "7",
       "when": 1793449630111,
+      "tag": "0026_manager_shift_register",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1793453230111,
       "tag": "0027_revoke_tenants_insert",
       "breakpoints": true
     }

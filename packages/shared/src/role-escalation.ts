@@ -125,6 +125,8 @@ export function canAssign(
   if ((input.target.isOwner || ownerRole) && !actor.isOwner) return no('OWNER_TARGET');
   const checked = checkGrants(input.role.grants, ownerRole);
   if ('reason' in checked) return no(checked.reason);
+  // The owner holds the whole catalogue by definition, shift.register included (as in canGrantRole).
+  if (actor.isOwner) return OK;
   return covered(actor, checked.grants, input.location) ? OK : no('ROLE_ESCALATION');
 }
 
@@ -173,6 +175,7 @@ export function isNotWeakerThan(
   target: EffectivePermissions,
 ): boolean {
   if (target.isOwner && !actor.isOwner) return false;
+  if (actor.isOwner) return true; // the whole catalogue by definition (shift.register is not in its template)
   for (const [permission, scope] of Object.entries(target.permissions) as [Permission, Scope][]) {
     const held = actor.permissions[permission];
     if (scope.all && !held?.all) return false;

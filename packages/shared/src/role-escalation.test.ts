@@ -111,6 +111,24 @@ describe('canAssign: giving a role to a staff member at a location', () => {
   const plain = { isOwner: false };
   it.each<[string, EffectivePermissions, RoleGrants, string | null, boolean, EscalationVerdict]>([
     ['manager assigns sale at own branch', managerA, sale, A, false, ok],
+    // S1-14h: the manager holds shift.register (own), so the technician role is no escalation.
+    [
+      'owner assigns technician chain-wide (shift.register is outside its template)',
+      owner,
+      system('technician'),
+      null,
+      false,
+      ok,
+    ],
+    ['manager assigns technician at own branch', managerA, system('technician'), A, false, ok],
+    [
+      'manager assigns doctor at own branch (customer.view all)',
+      managerA,
+      system('doctor'),
+      A,
+      false,
+      refused('ROLE_ESCALATION'),
+    ],
     ['manager at A cannot assign at B', managerA, sale, B, false, refused('OUTSIDE_SCOPE')],
     ['manager cannot assign chain-wide', managerAB, sale, null, false, refused('OUTSIDE_SCOPE')],
     [
