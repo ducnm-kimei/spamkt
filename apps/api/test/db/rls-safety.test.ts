@@ -70,14 +70,13 @@ describe('RLS safety net: live catalog', () => {
         ?.grants.map((g) => `${g.role}-${g.privilege}-${g.column ?? '*'}-${g.grantable}`)
         .sort(),
     ).toEqual(['DELETE', 'INSERT', 'SELECT'].map((p) => `${PLATFORM_ROLE}-${p}-*-false`));
-    // spa_platform on tenants: INSERT, and UPDATE of name, status, updated_at (S1-04b, 0011),
+    // spa_platform on tenants: no INSERT (revoked in 0027, S1-16i; provision_tenant creates tenants), and UPDATE of name, status, updated_at (S1-04b, 0011),
     // under its own tenant-predicate policies, plus SELECT of the directory columns (S1-06c, 0019
     // id; S1-16b, 0023 slug, name, status, created_at, updated_at; the reviewed platform_directory
     // exception; never tenant_id or settings). The tenant policy itself applies to spa_app and
     // spa_migrator only since 0019.
     const tenants = byId.get('public.tenants');
     expect(tenants?.grants.filter((g) => g.role === PLATFORM_ROLE)).toEqual([
-      ...grants(PLATFORM_ROLE, ['INSERT']),
       ...['created_at', 'id', 'name', 'slug', 'status', 'updated_at'].flatMap((c) =>
         grants(PLATFORM_ROLE, ['SELECT'], c),
       ),

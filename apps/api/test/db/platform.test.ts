@@ -1,6 +1,6 @@
 // withPlatform / withPlatformTenant (S1-03c, CLAUDE.md invariant 1 exception 3) against the Compose
-// Postgres as spa_platform, whose grants are migration 0008's: INSERT on tenants (under the ordinary
-// tenant policy), SELECT/INSERT/DELETE on tenant_domains; plus UPDATE (name, status, updated_at) on
+// Postgres as spa_platform, whose grants are migration 0008's: SELECT/INSERT/DELETE on tenant_domains (its INSERT on
+// tenants was revoked in 0027, S1-16i: tenants here are created by the owner-written fixture); plus UPDATE (name, status, updated_at) on
 // tenants since 0011 (S1-04b), under its own tenant-predicate policies since 0019; and SELECT of
 // the directory columns of every tenant (S1-06c, 0019 id; S1-16b, 0023 slug, name, status,
 // created_at, updated_at) and of every subscription (platform_directory). Nothing else. spa_platform cannot DELETE tenants, so the tenants created here stay behind: fresh UUID v7
@@ -31,7 +31,7 @@ import {
   type Tx,
 } from '../../src/platform/db/index.js';
 import { sqlState } from '../support/db.js';
-import { freshSlug } from '../support/tenant-fixture.js';
+import { createTestTenant, freshSlug } from '../support/tenant-fixture.js';
 
 const SECRET = 'platform-test-secret';
 const ENV = { DB_PLATFORM_USER: 'spa_platform', DB_PLATFORM_PASSWORD: SECRET };
@@ -42,6 +42,9 @@ const insertTenant = (tx: Tx, id: string, tenantId = id) =>
 const tenantSetting = async (tx: Tx) =>
   ((await tx.execute(sql`SELECT current_setting('app.tenant_id', true) AS t`)).rows[0]?.t ??
     null) as string | null;
+/** The name tenant `id` itself sees (spa_app, withTenant). */
+const nameOf = async (id: string) =>
+  (await withTenant(id, (tx) => tx.select({ name: tenants.name }).from(tenants)))[0]?.name;
 /** The tenant rows tenant `id` itself sees (spa_app, withTenant). */
 const seenBy = (id: string) => withTenant(id, (tx) => tx.select({ id: tenants.id }).from(tenants));
 
@@ -145,11 +148,8 @@ describe('withPlatform', () => {
   });
 
   it('fails closed on a tenant table: no context for the policy, no ACL for reads', async () => {
-    // INSERT on tenants is granted, so this failure is the policy's missing app.tenant_id: 42704,
-    // or 22P02 ('' is no uuid) on a session where the setting exists.
-    expect(['42704', '22P02']).toContain(
-      await sqlState(withPlatform((tx) => insertTenant(tx, uuidv7()))),
-    );
+    // INSERT on tenants is revoked (0027): the ACL refuses it before any policy is evaluated.
+    expect(await sqlState(withPlatform((tx) => insertTenant(tx, uuidv7())))).toBe('42501');
     // tenants: only the directory columns are readable (the directory below), so read another one.
     for (const statement of [
       'SELECT settings FROM tenants',
@@ -167,8 +167,8 @@ describe('withPlatform', () => {
   // (USING true) and the column grant; no other column (ACL, 42501, not the policy).
   it('reads the directory columns of every tenant, and no other tenants column', async () => {
     const [a, b] = [uuidv7(), uuidv7()];
-    await withPlatformTenant(a, (tx) => insertTenant(tx, a));
-    await withPlatformTenant(b, (tx) => insertTenant(tx, b));
+    await createTestTenant('Spa platform', a);
+    await createTestTenant('Spa platform', b);
     const ids = await withPlatform(
       async (tx) =>
         (await tx.execute(sql`SELECT id FROM tenants WHERE id IN (${a}, ${b}) ORDER BY id`)).rows,
@@ -234,8 +234,8 @@ describe('withPlatform', () => {
 
   it('cannot write tenants or subscriptions through the read policy (no DELETE; B untouched)', async () => {
     const [a, b] = [uuidv7(), uuidv7()];
-    await withPlatformTenant(a, (tx) => insertTenant(tx, a));
-    await withPlatformTenant(b, (tx) => insertTenant(tx, b));
+    await createTestTenant('Spa platform', a);
+    await createTestTenant('Spa platform', b);
     for (const statement of [
       sql`DELETE FROM tenants WHERE id = ${b}`,
       sql`DELETE FROM subscriptions WHERE tenant_id = ${b}`,
@@ -263,8 +263,8 @@ describe('withPlatform', () => {
 
   it('leaves spa_app on its own tenant: no other tenant or subscription is visible', async () => {
     const [a, b] = [uuidv7(), uuidv7()];
-    await withPlatformTenant(a, (tx) => insertTenant(tx, a));
-    await withPlatformTenant(b, (tx) => insertTenant(tx, b));
+    await createTestTenant('Spa platform', a);
+    await createTestTenant('Spa platform', b);
     expect(await seenBy(a)).toEqual([{ id: a }]);
     const subs = await withTenant(
       a,
@@ -298,14 +298,14 @@ describe('withPlatform', () => {
   });
 
   it('rejects a set-then-reset tenant (TX_TAMPERED) and rolls its writes back', async () => {
-    const x = uuidv7();
+    const x = await createTestTenant('Spa before');
     const run = withPlatform(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.tenant_id', ${x}, true)`);
-      await insertTenant(tx, x);
+      await tx.execute(sql`UPDATE tenants SET name = 'Spa tampered' WHERE id = ${x}`);
       await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
     });
     expect(await sqlState(run)).toBe('TX_TAMPERED');
-    expect(await seenBy(x)).toEqual([]);
+    expect(await nameOf(x)).toBe('Spa before');
     expect(await withPlatform(tenantSetting)).toBeNull();
   });
 
@@ -338,20 +338,20 @@ describe('withPlatformTenant', () => {
     expect(
       await sqlState(withPlatformTenant(a, (tx) => tx.execute(sql`UPDATE tenants SET slug = 'x'`))),
     ).toBe('42501');
-    await withPlatformTenant(a, (tx) => insertTenant(tx, a));
+    await createTestTenant('Spa platform', a);
     expect(await seenBy(a)).toEqual([{ id: a }]);
     expect(await seenBy(b)).toEqual([]);
   });
 
   it('rolls back when the callback throws', async () => {
-    const a = uuidv7();
+    const a = await createTestTenant('Spa before');
     const boom = new Error('boom');
     const run = withPlatformTenant(a, async (tx) => {
-      await insertTenant(tx, a);
+      await tx.execute(sql`UPDATE tenants SET name = 'Spa after' WHERE id = ${a}`);
       throw boom;
     });
     await expect(run).rejects.toBe(boom);
-    expect(await seenBy(a)).toEqual([]);
+    expect(await nameOf(a)).toBe('Spa before');
   });
 
   it('never carries a tenant into a later withPlatform on the same connections', async () => {

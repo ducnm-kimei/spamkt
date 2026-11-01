@@ -2,17 +2,57 @@
 // keys, roles, branch or owner), for suites whose subject is an empty or custom-seeded tenant (own
 // subscription row, own roles, own tenant keys, seed-system-roles, own branch quota).
 //
-// It writes as spa_migrator, the schema owner, over its own short-lived connection with
+// It writes as spa_migrator, the schema owner, over a small shared pool with
 // app.tenant_id set (policy tenant_isolation applies to it), NOT as spa_platform: spa_platform's
 // temporary INSERT grant on tenants is revoked in S1-16i. The tools container receives the
 // migrator credentials for this alone (compose.yaml); nothing in src/ uses them.
 //
-// Same signature and return value as createTestTenant. Tenants are never deleted; each test takes
+// createTestTenant (tenant-fixture.ts) is this function under its old name. Tenants are never deleted; each test takes
 // fresh UUID v7 tenants, which RLS hides from every other tenant.
 import pg from 'pg';
 import { v7 as uuidv7 } from 'uuid';
 import { loadMigratorDatabaseConfig } from '../../src/platform/config/database.js';
-import { freshSlug } from './tenant-fixture.js';
+
+/**
+ * A fresh, valid slug (tenants_slug_format, S1-04b): 's-' + the last 20 hex digits of a UUID v7
+ * (its random part), so it never collides in practice. Tenants have no slug default: every
+ * fixture names one.
+ */
+export const freshSlug = () => `s-${uuidv7().replaceAll('-', '').slice(-20)}`;
+
+// One small spa_migrator pool per process, created on first use. Idle connections are dropped
+// after 1 s, so a test process never keeps it open (nothing has to close it).
+let pool: pg.Pool | undefined;
+const ownerPool = (): pg.Pool =>
+  (pool ??= new pg.Pool({
+    ...loadMigratorDatabaseConfig(),
+    max: 3,
+    idleTimeoutMillis: 1000,
+  }));
+
+/**
+ * Runs `steps` as spa_migrator in one transaction with app.tenant_id = `id`; commits when it
+ * resolves, rolls back when it throws (the error is rethrown). For tests that must write a tenant
+ * row that is not valid (missing slug, bad slug, duplicate) and look at the database's refusal.
+ */
+export async function asOwnerTenant<T>(
+  id: string,
+  steps: (client: pg.PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await ownerPool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('app.tenant_id', $1, true)", [id]);
+    const result = await steps(client);
+    await client.query('COMMIT');
+    client.release();
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    client.release();
+    throw error;
+  }
+}
 
 /** Inserts tenant `id` (a fresh UUID v7 unless given) as spa_migrator and returns its id. */
 export async function createBareTenant(
@@ -20,22 +60,12 @@ export async function createBareTenant(
   id: string = uuidv7(),
   slug: string = freshSlug(),
 ): Promise<string> {
-  const client = new pg.Client(loadMigratorDatabaseConfig());
-  await client.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query("SELECT set_config('app.tenant_id', $1, true)", [id]);
-    await client.query('INSERT INTO tenants (id, tenant_id, name, slug) VALUES ($1, $1, $2, $3)', [
+  await asOwnerTenant(id, (client) =>
+    client.query('INSERT INTO tenants (id, tenant_id, name, slug) VALUES ($1, $1, $2, $3)', [
       id,
       name,
       slug,
-    ]);
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined);
-    throw error;
-  } finally {
-    await client.end();
-  }
+    ]),
+  );
   return id;
 }

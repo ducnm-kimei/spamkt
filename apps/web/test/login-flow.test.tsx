@@ -44,6 +44,22 @@ const otpRequired = () =>
     expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
   });
 
+// The API's clock runs `skewMs` ahead of the device's: its Date header and expiresAt are in its time.
+const otpRequiredSkewed = (skewMs: number) => {
+  const serverNow = Date.now() + skewMs;
+  return new Response(
+    JSON.stringify({
+      status: 'otp_required',
+      challengeId: CHALLENGE,
+      expiresAt: new Date(serverNow + 5 * 60_000).toISOString(),
+    }),
+    {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', Date: new Date(serverNow).toUTCString() },
+    },
+  );
+};
+
 type Handler = (path: string, body: Record<string, string>) => Response | Promise<Response>;
 function mockApi(handler: Handler) {
   const bodies: { path: string; body: Record<string, string> }[] = [];
@@ -149,12 +165,15 @@ describe('password step', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Chưa đăng nhập được');
   });
 
-  it('shows no form for a host the platform does not know', async () => {
+  it('shows the unknown-host error above a form that stays usable, keeping the identifier', async () => {
     mockApi(() => problem(404, 'TENANT_NOT_FOUND'));
     renderLogin();
     await fillAndSubmit();
     expect((await screen.findByRole('alert')).textContent).toContain('Địa chỉ này không tồn tại');
-    expect(screen.queryByLabelText('Mật khẩu')).toBeNull();
+    expect((screen.getByLabelText('Số điện thoại hoặc email') as HTMLInputElement).value).toBe(
+      '0912 345 678',
+    );
+    expect(screen.getByLabelText('Mật khẩu')).toBeTruthy();
   });
 
   it('asks for each missing field and sends nothing', async () => {
@@ -185,13 +204,27 @@ describe('password step', () => {
     expect(screen.getByText(/Nhờ quản lý/)).toBeTruthy();
   });
 
-  it('blocks submitting while offline', async () => {
+  it('still calls the API when the browser claims to be offline; a failed call then says so', async () => {
     const bodies = mockApi(() => token());
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
     renderLogin();
-    expect(screen.getByText(/Không có kết nối/)).toBeTruthy();
     await fillAndSubmit();
-    expect(bodies).toHaveLength(0);
+    expect(bodies).toHaveLength(1);
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/'));
+    vi.restoreAllMocks();
+  });
+
+  it('says there is no connection when the call fails and the browser is offline', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('network');
+      }),
+    );
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    renderLogin();
+    await fillAndSubmit();
+    expect((await screen.findByRole('alert')).textContent).toContain('Không có kết nối');
     vi.restoreAllMocks();
   });
 });
@@ -270,6 +303,75 @@ describe('one-time code step', () => {
     });
     expect(await screen.findByText('Mã đã hết hạn. Vui lòng đăng nhập lại.')).toBeTruthy();
     expect(screen.getByLabelText('Mật khẩu')).toBeTruthy();
+  });
+
+  it.each([10 * 60_000, -10 * 60_000])(
+    'measures the code lifetime on the server clock (device off by %i ms)',
+    async (skew) => {
+      mockApi((path) => (path === '/auth/login' ? otpRequiredSkewed(skew) : token()));
+      renderLogin();
+      await fillAndSubmit();
+      await screen.findByLabelText('Mã xác thực');
+      expect(screen.getByText(/Mã hết hạn sau 0[45]:/)).toBeTruthy();
+      expect(screen.queryByLabelText('Mật khẩu')).toBeNull();
+    },
+  );
+
+  it('keeps counting wrong codes across a resend, as the server does', async () => {
+    await toOtp((path) =>
+      path === '/auth/otp/resend' ? new Response(null, { status: 204 }) : problem(401, 'OTP_INVALID'),
+    );
+    const field = screen.getByLabelText('Mã xác thực');
+    const wrongCode = async () => {
+      await userEvent.type(field, '111111');
+      await userEvent.click(screen.getByRole('button', { name: 'Xác nhận' }));
+    };
+    for (let i = 0; i < 4; i += 1) {
+      await wrongCode();
+      await screen.findByText('Mã không đúng hoặc đã hết hạn.');
+    }
+    await userEvent.click(screen.getByRole('button', { name: /Gửi lại mã/ }));
+    await screen.findByText('Đã gửi mã mới.');
+    await wrongCode();
+    expect(await screen.findByText('Nhập sai quá nhiều lần. Vui lòng đăng nhập lại.')).toBeTruthy();
+  });
+
+  it('does not expire the step while a verify is in flight, and logs in on its answer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let release: (r: Response) => void = () => {};
+    await toOtp(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    );
+    await userEvent.type(screen.getByLabelText('Mã xác thực'), '481903');
+    await userEvent.click(screen.getByRole('button', { name: 'Xác nhận' }));
+    act(() => {
+      vi.advanceTimersByTime(5 * 60_000 + 2000);
+    });
+    expect(screen.queryByLabelText('Mật khẩu')).toBeNull();
+    release(token());
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/'));
+  });
+
+  it('ignores a verify answer that arrives after the user went back', async () => {
+    let release: (r: Response) => void = () => {};
+    await toOtp(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    );
+    await userEvent.type(screen.getByLabelText('Mã xác thực'), '481903');
+    await userEvent.click(screen.getByRole('button', { name: 'Xác nhận' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Quay lại' }));
+    expect(screen.getByLabelText('Mật khẩu')).toBeTruthy();
+    release(token());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it('goes back to the password step from "Quay lại"', async () => {

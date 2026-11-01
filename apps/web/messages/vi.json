@@ -221,5 +221,10 @@
         "resendLimit": "Đã hết lượt gửi lại mã."
       }
     }
+  },
+  "common": {
+    "close": "Đóng",
+    "dismiss": "Đóng thông báo",
+    "notifications": "Thông báo"
   }
 }

@@ -10,7 +10,7 @@ const subscribe = (notify: () => void) => {
   };
 };
 
-/** Whether the browser believes it is online (true on the server, so the first paint has no banner). */
+/** What the browser believes (true on the server). Never gate a call on it: it only picks a failure's wording. */
 export function useOnline(): boolean {
   return useSyncExternalStore(
     subscribe,
