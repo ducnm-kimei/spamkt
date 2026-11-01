@@ -70,8 +70,8 @@ describe('RLS safety net: live catalog', () => {
         ?.grants.map((g) => `${g.role}-${g.privilege}-${g.column ?? '*'}-${g.grantable}`)
         .sort(),
     ).toEqual(['DELETE', 'INSERT', 'SELECT'].map((p) => `${PLATFORM_ROLE}-${p}-*-false`));
-    // spa_platform on tenants: no INSERT (revoked in 0027, S1-16i; provision_tenant creates tenants), and UPDATE of name, status, updated_at (S1-04b, 0011),
-    // under its own tenant-predicate policies, plus SELECT of the directory columns (S1-06c, 0019
+    // spa_platform on tenants: no INSERT (revoked in 0027, S1-16i; provision_tenant creates tenants) and no UPDATE (revoked in
+    // 0029, S1-16n2; the lifecycle definers change status), only SELECT of the directory columns (S1-06c, 0019
     // id; S1-16b, 0023 slug, name, status, created_at, updated_at; the reviewed platform_directory
     // exception; never tenant_id or settings). The tenant policy itself applies to spa_app and
     // spa_migrator only since 0019.
@@ -80,7 +80,6 @@ describe('RLS safety net: live catalog', () => {
       ...['created_at', 'id', 'name', 'slug', 'status', 'updated_at'].flatMap((c) =>
         grants(PLATFORM_ROLE, ['SELECT'], c),
       ),
-      ...['name', 'status', 'updated_at'].flatMap((c) => grants(PLATFORM_ROLE, ['UPDATE'], c)),
     ]);
     expect(tenants?.policies.find((p) => p.name === 'tenant_isolation')?.appliesTo).not.toContain(
       PLATFORM_ROLE,
@@ -90,7 +89,7 @@ describe('RLS safety net: live catalog', () => {
         .filter((p) => p.appliesTo.includes(PLATFORM_ROLE))
         .map((p) => p.name)
         .sort(),
-    ).toEqual(['platform_directory', 'platform_insert', 'platform_update']);
+    ).toEqual(['platform_directory']);
     // The reviewed exception stays exactly what was reviewed: SELECT only, spa_platform only.
     expect(tenants?.policies.find((p) => p.name === 'platform_directory')).toEqual({
       name: 'platform_directory',
@@ -100,8 +99,9 @@ describe('RLS safety net: live catalog', () => {
       using: 'true',
       check: null,
     });
-    // subscriptions (S1-16b, 0023): the same three policies for spa_platform, the tenant policy for
-    // spa_app and spa_migrator only; SELECT of every column, no DELETE, no policy for other commands.
+    // subscriptions (S1-16b, 0023): platform_directory alone for spa_platform (its insert/update
+    // policies went in 0029), the tenant policy for spa_app and spa_migrator only; SELECT of every
+    // column, no write.
     const subscriptions = byId.get('public.subscriptions');
     expect(subscriptions?.rls).toBe(true);
     expect(
@@ -112,7 +112,7 @@ describe('RLS safety net: live catalog', () => {
         .filter((p) => p.appliesTo.includes(PLATFORM_ROLE))
         .map((p) => `${p.name}:${p.cmd}`)
         .sort(),
-    ).toEqual(['platform_directory:r', 'platform_insert:a', 'platform_update:w']);
+    ).toEqual(['platform_directory:r']);
     expect(subscriptions?.policies.find((p) => p.name === 'platform_directory')).toEqual({
       name: 'platform_directory',
       cmd: 'r',
@@ -121,10 +121,7 @@ describe('RLS safety net: live catalog', () => {
       using: 'true',
       check: null,
     });
-    expect(
-      subscriptions?.grants.filter((g) => g.role === PLATFORM_ROLE && g.privilege !== 'UPDATE'),
-    ).toEqual([
-      ...grants(PLATFORM_ROLE, ['INSERT']),
+    expect(subscriptions?.grants.filter((g) => g.role === PLATFORM_ROLE)).toEqual([
       ...[
         'branch_quota',
         'created_at',

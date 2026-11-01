@@ -42,9 +42,6 @@ const insertTenant = (tx: Tx, id: string, tenantId = id) =>
 const tenantSetting = async (tx: Tx) =>
   ((await tx.execute(sql`SELECT current_setting('app.tenant_id', true) AS t`)).rows[0]?.t ??
     null) as string | null;
-/** The name tenant `id` itself sees (spa_app, withTenant). */
-const nameOf = async (id: string) =>
-  (await withTenant(id, (tx) => tx.select({ name: tenants.name }).from(tenants)))[0]?.name;
 /** The tenant rows tenant `id` itself sees (spa_app, withTenant). */
 const seenBy = (id: string) => withTenant(id, (tx) => tx.select({ id: tenants.id }).from(tenants));
 
@@ -81,6 +78,16 @@ describe('loadPlatformDatabaseConfig', () => {
     expect(String((error as Error).message)).not.toContain(SECRET);
   });
 });
+
+const planCount = (code: string) =>
+  withPlatform(
+    async (tx) =>
+      (
+        await tx.execute<{ n: number }>(
+          sql`SELECT count(*)::int AS n FROM plans WHERE code = ${code}`,
+        )
+      ).rows[0]!.n,
+  );
 
 describe('withPlatformDatabase (api startup)', () => {
   const api = () => loadApiConfig({ NODE_ENV: 'test', DB_PASSWORD: 'x' }, { scrubSecrets: false });
@@ -243,21 +250,21 @@ describe('withPlatform', () => {
     ]) {
       expect(await sqlState(withPlatformTenant(a, (tx) => tx.execute(statement)))).toBe('42501');
     }
-    // Without a tenant context every write fails closed (no policy evaluates a missing setting
-    // as true): the INSERT policy, and UPDATE through the tenant predicate.
+    // spa_platform holds no INSERT or UPDATE on these tables since 0029 (S1-16n2): the privilege
+    // check answers before any policy, with or without a tenant context.
     const insert = withPlatform((tx) =>
       tx.execute(sql`INSERT INTO subscriptions (id, tenant_id, plan_id, branch_quota, user_quota)
                      VALUES (${uuidv7()}, ${b}, ${uuidv7()}, 1, 1)`),
     );
-    expect(['42704', '22P02']).toContain(await sqlState(insert));
+    expect(await sqlState(insert)).toBe('42501');
     const update = withPlatform((tx) =>
       tx.execute(sql`UPDATE tenants SET status = 'suspended' WHERE id = ${b}`),
     );
-    expect(['42704', '22P02']).toContain(await sqlState(update));
-    const crossed = await withPlatformTenant(a, (tx) =>
+    expect(await sqlState(update)).toBe('42501');
+    const crossed = withPlatformTenant(a, (tx) =>
       tx.execute(sql`UPDATE tenants SET name = 'X' WHERE id = ${b} RETURNING id`),
     );
-    expect(crossed.rows).toEqual([]);
+    expect(await sqlState(crossed)).toBe('42501');
     expect(await seenBy(b)).toEqual([{ id: b }]);
   });
 
@@ -299,13 +306,16 @@ describe('withPlatform', () => {
 
   it('rejects a set-then-reset tenant (TX_TAMPERED) and rolls its writes back', async () => {
     const x = await createTestTenant('Spa before');
+    const code = `tamper_${uuidv7().slice(-12)}`;
     const run = withPlatform(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.tenant_id', ${x}, true)`);
-      await tx.execute(sql`UPDATE tenants SET name = 'Spa tampered' WHERE id = ${x}`);
+      await tx.execute(
+        sql`INSERT INTO plans (id, code, name, max_branches, max_users) VALUES (${uuidv7()}, ${code}, 'T', 1, 1)`,
+      );
       await tx.execute(sql`SELECT set_config('app.tenant_id', '', true)`);
     });
     expect(await sqlState(run)).toBe('TX_TAMPERED');
-    expect(await nameOf(x)).toBe('Spa before');
+    expect(await planCount(code)).toBe(0);
     expect(await withPlatform(tenantSetting)).toBeNull();
   });
 
@@ -345,13 +355,16 @@ describe('withPlatformTenant', () => {
 
   it('rolls back when the callback throws', async () => {
     const a = await createTestTenant('Spa before');
+    const code = `boom_${uuidv7().slice(-12)}`;
     const boom = new Error('boom');
     const run = withPlatformTenant(a, async (tx) => {
-      await tx.execute(sql`UPDATE tenants SET name = 'Spa after' WHERE id = ${a}`);
+      await tx.execute(
+        sql`INSERT INTO plans (id, code, name, max_branches, max_users) VALUES (${uuidv7()}, ${code}, 'B', 1, 1)`,
+      );
       throw boom;
     });
     await expect(run).rejects.toBe(boom);
-    expect(await nameOf(a)).toBe('Spa before');
+    expect(await planCount(code)).toBe(0);
   });
 
   it('never carries a tenant into a later withPlatform on the same connections', async () => {

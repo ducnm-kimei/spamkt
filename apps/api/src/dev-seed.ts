@@ -30,7 +30,6 @@ import { branches, subscriptions, tenants } from './db/schema/index.js';
 import {
   ensurePlan,
   findActivePlatformAdminId,
-  insertSubscriptionIfAbsent,
   tenantIdsByIdOrSlug,
 } from './modules/platform/tenant-bootstrap.js';
 import {
@@ -221,7 +220,8 @@ export async function createSeedTenant(
     return initializeKeys(tx, tenantId);
   });
   if ((await ensurePlan(fixture.plan)) === undefined) throw new SeedError('SEED_PLAN_MISSING');
-  await insertSubscriptionIfAbsent(tenantId, fixture.plan.code);
+  // The subscription comes from provision_tenant; spa_platform cannot create one (0029): a legacy
+  // dev tenant without it ends in SEED_SUBSCRIPTION_MISSING below (rebuild the dev database).
   await withTenant(tenantId, async (tx) => {
     const found = await tx.select({ id: subscriptions.id }).from(subscriptions);
     if (found.length === 0) throw new SeedError('SEED_SUBSCRIPTION_MISSING');

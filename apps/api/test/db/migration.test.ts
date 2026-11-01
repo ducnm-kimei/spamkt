@@ -341,9 +341,7 @@ describe('migrations 0000-0003: tenant tables', () => {
               ...['created_at', 'id', 'name', 'slug', 'status', 'updated_at'].map((col) => ({
                 grantee: 'spa_platform',
                 col,
-                privileges: ['name', 'status', 'updated_at'].includes(col)
-                  ? 'SELECT,UPDATE'
-                  : 'SELECT',
+                privileges: 'SELECT', // its 0011 UPDATE of name, status, updated_at went in 0029
               })),
             ]
           : [],
@@ -895,8 +893,8 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     expect(check).toEqual({
       all_exist: true,
       column_grants: [
-        // subscriptions (0013 UPDATE; 0023 SELECT of every column) and tenants (0011 UPDATE;
-        // 0019/0023 SELECT of the directory columns), sorted as the query orders them.
+        // subscriptions (0023 SELECT of every column; its 0013 UPDATE was revoked in 0029) and tenants
+        // (0019/0023 SELECT of the directory columns; its 0011 UPDATE was revoked in 0029), sorted as the query orders them.
         ...[
           ...[
             'branch_quota',
@@ -911,15 +909,11 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
             'used_users',
             'user_quota',
           ].map((c) => [c, 'SELECT']),
-          ...['branch_quota', 'ends_at', 'plan_id', 'starts_at', 'updated_at', 'user_quota'].map(
-            (c) => [c, 'UPDATE'],
-          ),
         ]
           .sort((x, y) => (x.join() < y.join() ? -1 : 1))
           .map(([c, p]) => `subscriptions.${c}:${p}`),
         ...[
           ...['created_at', 'id', 'name', 'slug', 'status', 'updated_at'].map((c) => [c, 'SELECT']),
-          ...['name', 'status', 'updated_at'].map((c) => [c, 'UPDATE']),
         ]
           .sort((x, y) => (x.join() < y.join() ? -1 : 1))
           .map(([c, p]) => `tenants.${c}:${p}`),

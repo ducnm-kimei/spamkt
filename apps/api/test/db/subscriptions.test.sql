@@ -4,9 +4,9 @@
 -- app.tenant_id (FORCE RLS applies to the owner too).
 --   1. Catalog: ENABLE + FORCE RLS, exactly four policies: tenant_isolation (FOR ALL, spa_app and
 --      spa_migrator only) and, for spa_platform (0023), platform_directory (SELECT USING true) with
---      tenant-bound platform_insert / platform_update; no other policy; the two foreign keys (tenant, plan
---      ON DELETE RESTRICT); table ACL spa_app SELECT and spa_platform INSERT; column UPDATE
---      spa_app (used_branches, used_users) and spa_platform (plan_id, quotas, dates, updated_at) plus its SELECT of every column (0023);
+--      (platform_insert / platform_update dropped in 0029); no other policy; the two foreign keys (tenant, plan
+--      ON DELETE RESTRICT); table ACL spa_app SELECT and spa_platform nothing on the table (INSERT revoked in 0029); column UPDATE
+--      spa_app (used_branches, used_users) and, for spa_platform, SELECT of every column (0023) and no UPDATE (0029);
 --      nothing for spa_relay or PUBLIC. The trial plan row exists.
 --   2. Constraints: positive quotas, non-negative counters, usage above a quota allowed, ends_at
 --      after starts_at, one subscription per tenant, a plan in use cannot be deleted (23503, RESTRICT).
@@ -45,7 +45,7 @@ BEGIN
 	                  coalesce(pg_get_expr(polqual, polrelid), '') || ':' || coalesce(pg_get_expr(polwithcheck, polrelid), ''), ';' ORDER BY polname)
 	  INTO got FROM pg_policy WHERE polrelid = tbl;
 	-- tenant_isolation for spa_app + spa_migrator; spa_platform: read-all directory, tenant-bound writes (0023).
-	IF got IS DISTINCT FROM 'platform_directory:r:true:true:;platform_insert:a:true::(tenant_id = (current_setting(''app.tenant_id''::text))::uuid);platform_update:w:true:(tenant_id = (current_setting(''app.tenant_id''::text))::uuid):(tenant_id = (current_setting(''app.tenant_id''::text))::uuid);tenant_isolation:*:true:(tenant_id = (current_setting(''app.tenant_id''::text))::uuid):(tenant_id = (current_setting(''app.tenant_id''::text))::uuid)' THEN
+	IF got IS DISTINCT FROM 'platform_directory:r:true:true:;tenant_isolation:*:true:(tenant_id = (current_setting(''app.tenant_id''::text))::uuid):(tenant_id = (current_setting(''app.tenant_id''::text))::uuid)' THEN
 		RAISE EXCEPTION 'subscriptions: policies are %', got;
 	END IF;
 	SELECT string_agg(conname || ' ' || pg_get_constraintdef(oid), ';' ORDER BY conname) INTO got
@@ -58,7 +58,7 @@ BEGIN
 	               || ':' || a.privilege_type || CASE WHEN a.is_grantable THEN '+' ELSE '' END AS e
 	          FROM pg_class c, aclexplode(c.relacl) a
 	         WHERE c.oid = tbl AND a.grantee <> c.relowner) AS acl;
-	IF got IS DISTINCT FROM 'spa_app:SELECT,spa_platform:INSERT' THEN
+	IF got IS DISTINCT FROM 'spa_app:SELECT' THEN
 		RAISE EXCEPTION 'subscriptions: table ACL is %', got;
 	END IF;
 	SELECT string_agg(e, ',' ORDER BY e COLLATE "C") INTO got
@@ -67,12 +67,10 @@ BEGIN
 	          FROM pg_attribute col, aclexplode(col.attacl) a
 	         WHERE col.attrelid = tbl AND col.attacl IS NOT NULL) AS acl;
 	IF got IS DISTINCT FROM 'spa_app.used_branches:UPDATE,spa_app.used_users:UPDATE,spa_platform.branch_quota:SELECT,'
-	    'spa_platform.branch_quota:UPDATE,spa_platform.created_at:SELECT,spa_platform.ends_at:SELECT,'
-	    'spa_platform.ends_at:UPDATE,spa_platform.id:SELECT,spa_platform.plan_id:SELECT,'
-	    'spa_platform.plan_id:UPDATE,spa_platform.starts_at:SELECT,spa_platform.starts_at:UPDATE,'
-	    'spa_platform.tenant_id:SELECT,spa_platform.updated_at:SELECT,spa_platform.updated_at:UPDATE,'
-	    'spa_platform.used_branches:SELECT,spa_platform.used_users:SELECT,spa_platform.user_quota:SELECT,'
-	    'spa_platform.user_quota:UPDATE' THEN
+	    'spa_platform.created_at:SELECT,spa_platform.ends_at:SELECT,spa_platform.id:SELECT,'
+	    'spa_platform.plan_id:SELECT,spa_platform.starts_at:SELECT,spa_platform.tenant_id:SELECT,'
+	    'spa_platform.updated_at:SELECT,spa_platform.used_branches:SELECT,spa_platform.used_users:SELECT,'
+	    'spa_platform.user_quota:SELECT' THEN
 		RAISE EXCEPTION 'subscriptions: column ACL is %', got;
 	END IF;
 	FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] LOOP
