@@ -1,7 +1,8 @@
 // Platform-side bootstrap helpers (S1-03f; CLAUDE.md invariant 1 exception 3): plan and admin
-// lookup as spa_platform (the subscription is written by provision_tenant; its direct INSERT went in 0029). Tenant creation itself is atomic provisioning (provision_tenant,
-// S1-16f/g: ProvisionTenantService); spa_platform's INSERT on tenants was revoked in S1-16i
-// (migration 0027), so there is no tenant-row insert here any more.
+// lookup as spa_platform. The subscription is written by provision_tenant (its direct INSERT went
+// in migration 0029). Tenant creation itself is atomic provisioning (provision_tenant, S1-16f/g:
+// ProvisionTenantService); spa_platform's INSERT on tenants was revoked in S1-16i (migration
+// 0027), so there is no tenant-row insert here any more.
 import { asc, eq, or } from 'drizzle-orm';
 import { plans, platformAdmins, tenants } from '../../db/schema/index.js';
 import { withPlatform } from '../../platform/db/index.js';

@@ -13,7 +13,8 @@
 //      b. as spa_app in ONE withTenant transaction: the tenant row is validated, then the five
 //         system roles (seedSystemRoles, S1-05e: inserted once, verified on reruns), branches +
 //         CryptoService.initialize (owner decision 5a on #43) commit or roll back together.
-//      A bare tenant row of an older seed (no owner) is SEED_TENANT_INCOMPLETE: reset the dev DB.
+//      A bare tenant row of an older seed (no owner) is SEED_TENANT_INCOMPLETE, one without a
+//      subscription SEED_SUBSCRIPTION_MISSING (spa_platform cannot create it since 0029): reset the dev DB.
 //      Existing fixture rows are validated,
 //      never renamed or overwritten; keys are never rotated.
 //      c. the plan (TRIAL_PLAN) when its code is absent, then the tenant's subscription when it has
@@ -61,7 +62,8 @@ const SEED_ERRORS = {
   // A tenant row of an older seed (no owner): never completed silently, the dev database is reset.
   SEED_TENANT_INCOMPLETE:
     'the demo tenant exists without an owner (older seed): reset the dev database (`make down` with volumes, then `make up`) and seed again',
-  SEED_SUBSCRIPTION_MISSING: 'the fixture tenant has no subscription after the platform stage',
+  SEED_SUBSCRIPTION_MISSING:
+    'the fixture tenant has no subscription (an older dev seed made it; reset the dev database)',
 } as const;
 
 /** Stable code, fixed message: no id, name, SQL or credential. */
