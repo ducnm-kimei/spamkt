@@ -5,9 +5,10 @@
 -- assigning a technician failed with ROLE_ESCALATION (S1-13d). `own` is the minimum that avoids escalation.
 --   (a) backfill: shift.register/own for EVERY existing is_system manager role of every tenant
 --       (custom roles untouched; ON CONFLICT DO NOTHING, so a re-run changes nothing). spa_migrator is
---       subject to FORCE RLS and cannot list tenants, so FORCE is lifted on `tenants` for the directory
---       read only (same transaction, restored before the end; ACCESS EXCLUSIVE lock), then each tenant's
---       app.tenant_id is set (set_config(..., true)) before its INSERT, so the RBAC triggers (lock +
+--       subject to FORCE RLS and cannot list tenants, so tenant ids come from public.tenant_domains (no RLS;
+--       every provisioned tenant has a default domain). A tenant WITHOUT a tenant_domains row (a bare test
+--       tenant only) is NOT backfilled. Each tenant's app.tenant_id is set (set_config(..., true)) before its
+--       INSERT, so the RBAC triggers (lock +
 --       revision bump, 0021 / 0022) run for that tenant and its permission cache is invalidated.
 --   (b) provision_tenant is replaced (CREATE OR REPLACE: signature, owner, search_path and EXECUTE
 --       privileges are kept) with the manager template carrying the new grant. The copy of
@@ -17,12 +18,9 @@
 DO $$
 DECLARE
 	t uuid;
-	ids uuid[];
+	prev text := pg_catalog.current_setting('app.tenant_id', true);
 BEGIN
-	ALTER TABLE public.tenants NO FORCE ROW LEVEL SECURITY;
-	SELECT coalesce(array_agg(id ORDER BY id), ARRAY[]::uuid[]) INTO ids FROM public.tenants;
-	ALTER TABLE public.tenants FORCE ROW LEVEL SECURITY;
-	FOREACH t IN ARRAY ids LOOP
+	FOR t IN SELECT DISTINCT d.tenant_id FROM public.tenant_domains AS d ORDER BY 1 LOOP
 		PERFORM pg_catalog.set_config('app.tenant_id', t::text, true);
 		INSERT INTO public.role_permissions (tenant_id, role_id, permission_key, scope)
 			SELECT r.tenant_id, r.id, 'shift.register', 'own'
@@ -30,7 +28,9 @@ BEGIN
 			WHERE r.tenant_id = t AND r.is_system AND r.system_key = 'manager'
 			ON CONFLICT DO NOTHING;
 	END LOOP;
-	PERFORM pg_catalog.set_config('app.tenant_id', '', true);
+	-- Back to the state the migration started in (unset stays unset, as far as a transaction-local
+	-- setting can: NULL is stored as an empty string, which the fail-closed policies refuse as before).
+	PERFORM pg_catalog.set_config('app.tenant_id', prev, true);
 END $$;
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION public.provision_tenant(
