@@ -281,6 +281,20 @@ describe('/platform/tenants', () => {
 });
 
 describe('POST /platform/tenants: link origin and internal failures', () => {
+  it('an internal provisioning failure is a bare 500 that leaks nothing', async () => {
+    const spy = vi
+      .spyOn(ProvisionTenantService.prototype, 'provision')
+      .mockRejectedValueOnce(new ProvisionError('PROVISION_FAILED', '58000'));
+    try {
+      const { reply } = await create();
+      problem(reply, 500, 'INTERNAL_ERROR');
+      expect(reply.text).not.toMatch(/PROVISION|58000|postgres|sql/i);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  // Last: closing a second app closes the process-wide database pool.
   it('an origin that cannot yield a valid link is a 503 and creates NOTHING', async () => {
     // Root domain example.vn over plain http (no TRUST_PROXY X-Forwarded-Proto): not a valid link.
     const other = await createApp(
@@ -318,19 +332,6 @@ describe('POST /platform/tenants: link origin and internal failures', () => {
       expect(platformTenantListResponseSchema.parse(json(list)).items).toEqual([]);
     } finally {
       await other.close();
-    }
-  });
-
-  it('an internal provisioning failure is a bare 500 that leaks nothing', async () => {
-    const spy = vi
-      .spyOn(ProvisionTenantService.prototype, 'provision')
-      .mockRejectedValueOnce(new ProvisionError('PROVISION_FAILED', '58000'));
-    try {
-      const { reply } = await create();
-      problem(reply, 500, 'INTERNAL_ERROR');
-      expect(reply.text).not.toMatch(/PROVISION|58000|postgres|sql/i);
-    } finally {
-      spy.mockRestore();
     }
   });
 });
