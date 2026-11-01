@@ -41,7 +41,9 @@ function describe(error: unknown, online: boolean): Problem {
     if (error.status === 429)
       return {
         rateLimitedMinutes:
-          error.retryAfterSeconds === null ? null : Math.max(1, Math.ceil(error.retryAfterSeconds / 60)),
+          error.retryAfterSeconds === null
+            ? null
+            : Math.max(1, Math.ceil(error.retryAfterSeconds / 60)),
       };
     return 'unavailable';
   }

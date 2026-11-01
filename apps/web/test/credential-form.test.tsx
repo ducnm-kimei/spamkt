@@ -39,16 +39,18 @@ function mockApi(answer: () => Response) {
 }
 
 function renderForm(purpose: 'activation' | 'reset' = 'activation', strict = false) {
-  const Wrap = strict ? StrictMode : ({ children }: { children: React.ReactNode }) => <>{children}</>;
+  const Wrap = strict
+    ? StrictMode
+    : ({ children }: { children: React.ReactNode }) => <>{children}</>;
   return render(
     <Wrap>
-    <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
-      <QueryClientProvider client={new QueryClient()}>
-        <AuthProvider>
-          <CredentialForm purpose={purpose} />
-        </AuthProvider>
-      </QueryClientProvider>
-    </IntlProvider>
+      <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
+        <QueryClientProvider client={new QueryClient()}>
+          <AuthProvider>
+            <CredentialForm purpose={purpose} />
+          </AuthProvider>
+        </QueryClientProvider>
+      </IntlProvider>
     </Wrap>,
   );
 }
