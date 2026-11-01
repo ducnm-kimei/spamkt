@@ -3227,7 +3227,13 @@ export interface operations {
   };
   platformListTenants: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Name or slug contains this text (at most 100 characters). */
+        q?: string;
+        status?: 'active' | 'suspended';
+        limit?: number;
+        cursor?: string;
+      };
       header?: never;
       path?: never;
       cookie?: never;
@@ -3402,6 +3408,15 @@ export interface operations {
           'application/json': components['schemas']['PlatformTenantDetailDto'];
         };
       };
+      /** @description Malformed id or body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
       /** @description Not authenticated: no, invalid or revoked platform access token, or a tenant one (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
       401: {
         headers: {
@@ -3558,6 +3573,15 @@ export interface operations {
         };
         content?: never;
       };
+      /** @description Malformed id or body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
       /** @description Not authenticated: no, invalid or revoked platform access token, or a tenant one (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
       401: {
         headers: {
@@ -3637,6 +3661,15 @@ export interface operations {
           'application/json': components['schemas']['CredentialLinkResponseDto'];
         };
       };
+      /** @description Malformed id or body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
       /** @description Not authenticated: no, invalid or revoked platform access token, or a tenant one (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
       401: {
         headers: {
@@ -3714,6 +3747,15 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['PlatformTenantDetailDto'];
+        };
+      };
+      /** @description Malformed id or body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
       /** @description Not authenticated: no, invalid or revoked platform access token, or a tenant one (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
@@ -3889,6 +3931,15 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['PlatformTenantDetailDto'];
+        };
+      };
+      /** @description Malformed id or body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
       /** @description Not authenticated: no, invalid or revoked platform access token, or a tenant one (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */

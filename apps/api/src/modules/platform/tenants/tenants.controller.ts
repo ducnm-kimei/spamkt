@@ -27,6 +27,7 @@ import {
   ApiOperation,
   ApiProperty,
   ApiPropertyOptional,
+  ApiQuery,
   ApiTags,
 } from '@nestjs/swagger';
 import {
@@ -39,7 +40,9 @@ import {
   type PlatformTenantCreateResponse,
   platformTenantCreateRequestSchema,
   platformTenantListQuerySchema,
+  PAGE_LIMIT_DEFAULT,
   PAGE_LIMIT_MAX,
+  TENANT_SEARCH_MAX_LENGTH,
   QUOTA_WARNINGS,
   subscriptionChangeRequestSchema,
   SUSPEND_REASONS,
@@ -187,6 +190,23 @@ export class PlatformTenantsController {
 
   @Get()
   @Header('Cache-Control', 'no-store')
+  @ApiQuery({ name: 'cursor', required: false, schema: { type: 'string', format: 'uuid' } })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: PAGE_LIMIT_MAX, default: PAGE_LIMIT_DEFAULT },
+  })
+  @ApiQuery({
+    name: 'status',
+    required: false,
+    schema: { type: 'string', enum: [...TENANT_STATUSES] },
+  })
+  @ApiQuery({
+    name: 'q',
+    required: false,
+    description: `Name or slug contains this text (at most ${TENANT_SEARCH_MAX_LENGTH} characters).`,
+    schema: { type: 'string', maxLength: TENANT_SEARCH_MAX_LENGTH },
+  })
   @ApiOperation({
     operationId: 'platformListTenants',
     summary:
@@ -227,7 +247,11 @@ export class PlatformTenantsController {
     const parsed = platformTenantCreateRequestSchema.safeParse(body);
     if (!parsed.success) throw bad();
     const admin = this.#admin(req);
-    const link = this.#linkBuilder(req);
+    // The REAL host of the tenant about to exist, checked before anything is written: an unusable
+    // origin is a 503 and no tenant is created (its one-time link could never be shown).
+    const root = this.config.tenantRootDomain;
+    if (root === undefined) throw unavailable();
+    const link = this.#linkBuilder(req, `${parsed.data.slug}.${root}`);
     const created = await guarded(this.tenants.create(parsed.data, admin));
     return {
       tenant: created.tenant,
@@ -239,6 +263,7 @@ export class PlatformTenantsController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ operationId: 'platformGetTenant', summary: 'Directory detail of one tenant.' })
   @ApiOkResponse({ type: PlatformTenantDetailDto })
+  @ApiProblemResponse(400, `Malformed id or body (${API_ERROR_CODES.BAD_REQUEST}).`)
   @ApiProblemResponse(404, `Unknown tenant (${API_ERROR_CODES.NOT_FOUND}).`)
   get(@Param('id') id: string): Promise<PlatformTenantDetail> {
     return guarded(this.tenants.get(uuidParam(id)));
@@ -253,6 +278,7 @@ export class PlatformTenantsController {
   })
   @ApiBody({ type: PlatformTenantSuspendRequestDto })
   @ApiOkResponse({ type: PlatformTenantDetailDto })
+  @ApiProblemResponse(400, `Malformed id or body (${API_ERROR_CODES.BAD_REQUEST}).`)
   @ApiProblemResponse(404, `Unknown tenant (${API_ERROR_CODES.NOT_FOUND}).`)
   @ApiProblemResponse(409, `Already suspended (${P.TENANT_STATE_CONFLICT}).`)
   suspend(
@@ -272,6 +298,7 @@ export class PlatformTenantsController {
     summary: 'Reactivate a suspended tenant; sessions from before the suspension stay void.',
   })
   @ApiOkResponse({ type: PlatformTenantDetailDto })
+  @ApiProblemResponse(400, `Malformed id or body (${API_ERROR_CODES.BAD_REQUEST}).`)
   @ApiProblemResponse(404, `Unknown tenant (${API_ERROR_CODES.NOT_FOUND}).`)
   @ApiProblemResponse(409, `Not suspended (${P.TENANT_STATE_CONFLICT}).`)
   reactivate(
@@ -336,6 +363,7 @@ export class PlatformTenantsController {
   })
   @ApiBody({ type: PlatformDomainRequestDto })
   @ApiNoContentResponse({ description: 'Removed.' })
+  @ApiProblemResponse(400, `Malformed id or body (${API_ERROR_CODES.BAD_REQUEST}).`)
   @ApiProblemResponse(404, `Unknown tenant or hostname (${API_ERROR_CODES.NOT_FOUND}).`)
   @ApiProblemResponse(409, `The default hostname (${P.DOMAIN_IS_DEFAULT}).`)
   async removeDomain(
@@ -356,6 +384,7 @@ export class PlatformTenantsController {
     summary: 'Reissue the activation link of the original owner while still invited; shown once.',
   })
   @ApiOkResponse({ type: CredentialLinkResponseDto })
+  @ApiProblemResponse(400, `Malformed id or body (${API_ERROR_CODES.BAD_REQUEST}).`)
   @ApiProblemResponse(404, `Unknown tenant (${API_ERROR_CODES.NOT_FOUND}).`)
   @ApiProblemResponse(409, `The owner is no longer invited (${P.OWNER_NOT_INVITED}).`)
   @ApiProblemResponse(503, `Link origin unusable (${API_ERROR_CODES.SERVICE_UNAVAILABLE}).`)
@@ -365,8 +394,11 @@ export class PlatformTenantsController {
     @Body() body: unknown,
   ): Promise<CredentialLinkResponse> {
     if (!emptyBodyRequestSchema.safeParse(body).success) throw bad();
-    const link = this.#linkBuilder(req);
-    const issued = await guarded(this.tenants.reissueOwnerLink(uuidParam(id), this.#admin(req)));
+    const tenantId = uuidParam(id);
+    const known = await guarded(this.tenants.get(tenantId)); // 404 for an unknown tenant, nothing written
+    const root = this.config.tenantRootDomain;
+    const link = this.#linkBuilder(req, known.defaultHostname ?? `x.${root ?? 'invalid'}`);
+    const issued = await guarded(this.tenants.reissueOwnerLink(tenantId, this.#admin(req)));
     return link(issued.domain, issued.token, issued.expiresAt);
   }
 
@@ -380,11 +412,12 @@ export class PlatformTenantsController {
   /**
    * Builds `<scheme>://<tenant host>[:port]/kich-hoat#<token>` with the scheme of THIS request
    * (req.protocol: X-Forwarded-Proto only from a TRUST_PROXY peer) and the port of the Host it came
-   * on; the tenant host is the tenant's own default hostname. Validated with a dummy host BEFORE
-   * any write (503 when the deployment cannot produce a valid link), so no link is ever lost.
+   * on; the tenant host is the tenant's own default hostname. Validated with that real host and a
+   * dummy token BEFORE any write (503 when the deployment cannot produce a valid link), so no link is ever lost.
    */
   #linkBuilder(
     req: Request,
+    tenantHost: string,
   ): (host: string, token: string, expiresAt: Date) => CredentialLinkResponse {
     const values = req.headersDistinct.host ?? [];
     const platformHost = normalizeHost(values[0], values);
@@ -400,7 +433,7 @@ export class PlatformTenantsController {
       if (!reply.success) throw unavailable();
       return reply.data;
     };
-    build(`dummy.${root}`, 'A'.repeat(43), new Date(0));
+    build(tenantHost, 'A'.repeat(43), new Date(0)); // the real host, a dummy token
     return build;
   }
 }

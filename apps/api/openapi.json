@@ -4097,7 +4097,47 @@
     "/platform/tenants": {
       "get": {
         "operationId": "platformListTenants",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "Name or slug contains this text (at most 100 characters).",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": ["active", "suspended"],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -4332,6 +4372,16 @@
             },
             "description": ""
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Malformed id or body (BAD_REQUEST)."
+          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -4559,6 +4609,16 @@
           "204": {
             "description": "Removed."
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Malformed id or body (BAD_REQUEST)."
+          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -4671,6 +4731,16 @@
             },
             "description": ""
           },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Malformed id or body (BAD_REQUEST)."
+          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -4782,6 +4852,16 @@
               }
             },
             "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Malformed id or body (BAD_REQUEST)."
           },
           "401": {
             "content": {
@@ -5036,6 +5116,16 @@
               }
             },
             "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Malformed id or body (BAD_REQUEST)."
           },
           "401": {
             "content": {

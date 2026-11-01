@@ -16,9 +16,13 @@ import {
   problemSchema,
 } from '@spamkt/shared';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import { platformAuditLogs } from '../../src/db/schema/index.js';
+import {
+  ProvisionError,
+  ProvisionTenantService,
+} from '../../src/modules/platform/tenants/provision-tenant.service.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { insertAdmin } from '../../src/modules/platform/auth/admins.repository.js';
 import { ConfigPlatformKeyProvider } from '../../src/modules/platform/auth/platform-key-provider.js';
@@ -273,5 +277,60 @@ describe('/platform/tenants', () => {
         'platform.tenant.owner_link_issued',
       ]),
     );
+  });
+});
+
+describe('POST /platform/tenants: link origin and internal failures', () => {
+  it('an origin that cannot yield a valid link is a 503 and creates NOTHING', async () => {
+    // Root domain example.vn over plain http (no TRUST_PROXY X-Forwarded-Proto): not a valid link.
+    const other = await createApp(
+      { ...config, tenantRootDomain: 'example.vn' },
+      createLogger('silent'),
+      [],
+      { tenantResolver: { resolve: async () => tenantId } },
+    );
+    await other.listen(0, '127.0.0.1');
+    const otherPort = (other.getHttpServer().address() as AddressInfo).port;
+    try {
+      const slug = freshSlug();
+      const body = {
+        slug,
+        name: 'Spa origin',
+        planId: await createTestPlan(3, 10),
+        firstBranchName: 'CS',
+        owner: { fullName: 'Chủ', email: `o-${randomInt(1e9)}@example.vn` },
+      };
+      const reply = await sendRaw(
+        otherPort,
+        'POST',
+        `${PLATFORM}:${otherPort}`,
+        '/platform/tenants',
+        {
+          body: JSON.stringify(body),
+          lines: [
+            ['x-forwarded-for', ip()],
+            ['authorization', `Bearer ${token}`],
+          ],
+        },
+      );
+      problem(reply, 503, 'SERVICE_UNAVAILABLE');
+      const list = await call('GET', `/platform/tenants?q=${slug}`);
+      expect(platformTenantListResponseSchema.parse(json(list)).items).toEqual([]);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it('an internal provisioning failure is a bare 500 that leaks nothing', async () => {
+    const spy = vi
+      .spyOn(ProvisionTenantService.prototype, 'provision')
+      .mockRejectedValueOnce(new ProvisionError('PROVISION_FAILED', '58000'));
+    try {
+      const { reply } = await create();
+      problem(reply, 500, 'INTERNAL_ERROR');
+      expect(reply.text).not.toMatch(/PROVISION|58000|postgres|sql/i);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
