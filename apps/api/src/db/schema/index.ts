@@ -111,10 +111,11 @@ export const TENANT_SLUG_MAX_LENGTH = 40;
 export const TENANT_STATUSES = ['active', 'suspended'] as const;
 
 // A tenant (spa brand) is its own tenant-scoped root: tenant_id always equals id, so the same RLS
-// policy as every other table applies. Insert with the same value in both, e.g.
-// `const id = uuidv7(); insert(tenants).values({ id, tenantId: id, name, slug })`.
+// policy as every other table applies. Rows carry the same value in both. No
+// runtime role inserts tenants (spa_platform's INSERT was revoked in migration 0027, S1-16i): the
+// row is created by provision_tenant, or by spa_migrator in test fixtures (bare-tenant-fixture.ts).
 // Writes by column (migration 0011): spa_app UPDATEs name, settings, updated_at only; spa_platform
-// INSERTs and UPDATEs name, status, updated_at only. Nobody at runtime changes id, tenant_id, slug
+// UPDATEs name, status, updated_at only. Nobody at runtime changes id, tenant_id, slug
 // or created_at. settings is a JSON object, validated by zod at the API boundary (S1-12).
 // Tenant directory (S1-06c, migration 0019; CLAUDE.md invariant 1 exception 3, Q-14 (a)):
 // spa_platform also SELECTs id, slug, name, status, created_at and updated_at of every tenant

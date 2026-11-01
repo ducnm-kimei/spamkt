@@ -3,7 +3,7 @@
 -- (ROLLBACK at the end, or psql stopping on the first failure). Tenant rows are touched only under
 -- their own app.tenant_id (FORCE RLS applies to the owner too).
 --   1. Catalog: slug (no default) / status / settings columns and defaults, the CHECKs, UNIQUE (slug), and the
---      tenants ACL: spa_app SELECT + UPDATE (name, settings, updated_at), spa_platform INSERT +
+--      tenants ACL: spa_app SELECT + UPDATE (name, settings, updated_at), spa_platform (no INSERT since 0027)
 --      UPDATE (name, status, updated_at), nothing table-wide beyond that, nothing for spa_relay.
 --   2. Constraints: a slug is required (23502); slug format and 3-40 length (23514, including a
 --      79-character hyphenated slug); global uniqueness across tenants (23505); status and
@@ -49,11 +49,11 @@ BEGIN
 		('tenants_status', 'CHECK ((status = ANY (ARRAY[''active''::text, ''suspended''::text])))'),
 		('tenants_settings_object', 'CHECK ((jsonb_typeof(settings) = ''object''::text))'));
 	IF n <> 4 THEN RAISE EXCEPTION 'tenants: % of 4 new constraints as expected', n; END IF;
-	-- Table-level: spa_app SELECT only, spa_platform INSERT only, spa_relay nothing.
+	-- Table-level: spa_app SELECT only, spa_platform none (INSERT revoked in 0027), spa_relay nothing.
 	SELECT string_agg(a.privilege_type || ':' || r.rolname, ',' ORDER BY r.rolname, a.privilege_type) INTO got
 	  FROM pg_class c, aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
 	 WHERE c.oid = 'public.tenants'::regclass AND a.grantee <> c.relowner;
-	IF got IS DISTINCT FROM 'SELECT:spa_app,INSERT:spa_platform' THEN
+	IF got IS DISTINCT FROM 'SELECT:spa_app' THEN
 		RAISE EXCEPTION 'tenants: table ACL is %', got;
 	END IF;
 	-- Column-level UPDATE: exactly these columns.

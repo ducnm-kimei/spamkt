@@ -16,6 +16,7 @@ import {
   type RelayDatabaseConfig,
 } from '../../src/platform/config/database.js';
 import { onFreshConnection, onRelayConnection, sqlState, type Query } from '../support/db.js';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { createTestTenant, freshSlug } from '../support/tenant-fixture.js';
 
 // audit_logs is the partitioned parent; its partitions are covered by test/db/audit-storage.test.ts.
@@ -299,7 +300,7 @@ describe('migrations 0000-0003: tenant tables', () => {
   });
 
   // Grants to spa_relay (outbox_events only, migration 0006) are asserted in outbox-relay.test.ts;
-  // spa_app's column grants in the next test. spa_platform: INSERT on tenants (0008) and UPDATE of
+  // spa_app's column grants in the next test. spa_platform: no table-level grant on tenants (INSERT revoked in 0027, S1-16i) and UPDATE of
   // tenants.name, status, updated_at (0011, S1-04b), SELECT of tenants list columns (0019 id; 0023 slug, name, status, created_at, updated_at); no
   // other column grant.
   it.each(TABLES)(
@@ -321,7 +322,6 @@ describe('migrations 0000-0003: tenant tables', () => {
         );
       expect(await acl('pg_class c, aclexplode(c.relacl) a')).toEqual([
         { grantee: 'spa_app', privileges: EXPECTED_ACL[table] },
-        ...(table === 'tenants' ? [{ grantee: 'spa_platform', privileges: 'INSERT' }] : []),
       ]);
       // Column grants of anyone but spa_app (the next test) and spa_relay (outbox-relay.test.ts),
       // one row per column.
@@ -736,14 +736,26 @@ describe('migrations 0000-0003: tenant tables', () => {
     );
   });
 
-  it('rejects a tenant whose tenant_id differs from its id (CHECK), as the role that inserts', async () => {
-    // spa_app holds no INSERT on tenants (0009), so the CHECK is reached as spa_platform, the only
-    // role that creates tenants; spa_app is refused by the ACL first, even in a valid context.
+  it('rejects a tenant whose tenant_id differs from its id (CHECK) as the owner; spa_app and spa_platform hold no INSERT', async () => {
+    // spa_app (0009) and spa_platform (0027) hold no INSERT on tenants: both are refused by the ACL
+    // first. The CHECK is reached as the table owner, spa_migrator (what provision_tenant runs as).
     const other = uuidv7();
-    const insert = withPlatformTenant(tenantId, (tx) =>
-      tx.insert(schema.tenants).values({ id: other, tenantId, name: 'x', slug: freshSlug() }),
+    const asOwner = (id: string, rowTenantId: string) =>
+      asOwnerTenant(rowTenantId, (client) =>
+        client.query('INSERT INTO tenants (id, tenant_id, name, slug) VALUES ($1, $2, $3, $4)', [
+          id,
+          rowTenantId,
+          'x',
+          freshSlug(),
+        ]),
+      );
+    expect(await sqlState(asOwner(other, tenantId))).toBe('23514');
+    const asPlatform = withPlatformTenant(other, (tx) =>
+      tx
+        .insert(schema.tenants)
+        .values({ id: other, tenantId: other, name: 'x', slug: freshSlug() }),
     );
-    expect(await sqlState(insert)).toBe('23514');
+    expect(await sqlState(asPlatform)).toBe('42501');
     const asApp = withTenant(other, (tx) =>
       tx
         .insert(schema.tenants)
@@ -850,7 +862,7 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     });
   });
 
-  it('holds exactly INSERT (+ column UPDATE, directory SELECT) on tenants and SELECT, INSERT, DELETE on tenant_domains', async () => {
+  it('holds no table-level privilege on tenants (column UPDATE, directory SELECT only) and SELECT, INSERT, DELETE on tenant_domains', async () => {
     const tables = [...TABLES, 'tenant_domains'];
     const rows = await platform((q) =>
       q(
@@ -862,10 +874,7 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
         [tables],
       ),
     );
-    expect(rows).toEqual([
-      { table: 'tenant_domains', held: 'DELETE,INSERT,SELECT' },
-      { table: 'tenants', held: 'INSERT' },
-    ]);
+    expect(rows).toEqual([{ table: 'tenant_domains', held: 'DELETE,INSERT,SELECT' }]);
     // Every listed table exists (has_table_privilege(NULL, ...) would hide a missing one), and the
     // only column grants of spa_platform are UPDATE of tenants.name, status, updated_at (0011,
     // S1-04b), of the subscription plan, quotas, dates and updated_at (0013, S1-04d), and SELECT of
@@ -954,12 +963,14 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     }
   });
 
-  it('INSERT on tenants stays under the tenant policy: context required, WITH CHECK enforced', async () => {
+  it('INSERT on tenants is refused to spa_platform in every context (0027); tenant_domains stays under the tenant policy', async () => {
     const a = uuidv7();
     const b = uuidv7();
-    // The grant exists, so these failures are RLS, not the ACL: without app.tenant_id the policy
-    // errors (fail closed); with row_security off the query is refused (no BYPASSRLS).
-    expect(await sqlState(platform((q) => insertTenant(q, a)))).toBe('42704');
+    // The ACL answers before RLS: no context, own context, another tenant's id, row_security off.
+    expect(await sqlState(platform((q) => insertTenant(q, a)))).toBe('42501');
+    expect(await sqlState(asTenant(a, (q) => insertTenant(q, a)))).toBe('42501');
+    expect(await sqlState(asTenant(a, (q) => insertTenant(q, b)))).toBe('42501');
+    expect(await sqlState(asTenant(a, (q) => insertTenant(q, a, b)))).toBe('42501');
     expect(
       await sqlState(
         asTenant(a, async (q) => {
@@ -968,12 +979,10 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
         }),
       ),
     ).toBe('42501');
-    // Tenant B's row (or a row whose tenant_id is B) under withPlatformTenant(A): WITH CHECK.
-    expect(await sqlState(asTenant(a, (q) => insertTenant(q, b)))).toBe('42501');
-    expect(await sqlState(asTenant(a, (q) => insertTenant(q, a, b)))).toBe('42501');
+    // A tenant created the valid way (the fixture writes as the owner) is visible to its routing row.
+    await createTestTenant('Spa routed', a);
     // Tenant A itself, then its routing row: read back, deleted (all rolled back).
     const rows = await asTenant(a, async (q) => {
-      await insertTenant(q, a);
       const host = `s1-03b-${a}.spa.localhost`;
       await q(`INSERT INTO tenant_domains (id, tenant_id, hostname) VALUES ($1, $2, $3)`, [
         uuidv7(),

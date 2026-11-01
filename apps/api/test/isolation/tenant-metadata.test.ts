@@ -9,6 +9,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { tenants, TENANT_SLUG } from '../../src/db/schema/index.js';
 import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
 import { sqlState } from '../support/db.js';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { createTestTenant, freshSlug } from '../support/tenant-fixture.js';
 
 const DENIED = '42501';
@@ -21,36 +22,46 @@ afterAll(async () => {
 });
 
 describe('tenant slug bootstrap', () => {
+  // Rows are written as the table owner (spa_migrator, what provision_tenant runs as): spa_platform
+  // holds no INSERT on tenants since 0027 (S1-16i).
+  const insertAsOwner = (id: string, name: string, slug?: string) =>
+    asOwnerTenant(id, (client) =>
+      slug === undefined
+        ? client.query('INSERT INTO tenants (id, tenant_id, name) VALUES ($1, $1, $2)', [id, name])
+        : client.query('INSERT INTO tenants (id, tenant_id, name, slug) VALUES ($1, $1, $2, $3)', [
+            id,
+            name,
+            slug,
+          ]),
+    );
+
   it('a slug is required (no default, 23502); status active and settings {} by default', async () => {
     const a = uuidv7();
-    const omitted = withPlatformTenant(a, (tx) =>
-      tx.execute(sql`INSERT INTO tenants (id, tenant_id, name) VALUES (${a}, ${a}, 'Spa no slug')`),
-    );
-    expect(await sqlState(omitted)).toBe('23502');
+    expect(await sqlState(insertAsOwner(a, 'Spa no slug'))).toBe('23502');
     const b = await createTestTenant();
     expect(await row(b)).toMatchObject({ status: 'active', settings: {} });
     expect((await row(b)).slug).toMatch(new RegExp(TENANT_SLUG));
   });
 
-  it('spa_platform sets an explicit slug; another tenant cannot reuse it (23505)', async () => {
+  it('an explicit slug is kept; another tenant cannot reuse it (23505)', async () => {
     const slug = freshSlug();
     const a = uuidv7();
-    await withPlatformTenant(a, (tx) =>
-      tx.insert(tenants).values({ id: a, tenantId: a, name: 'Spa slug', slug }),
-    );
+    await insertAsOwner(a, 'Spa slug', slug);
     expect((await row(a)).slug).toBe(slug);
     const b = uuidv7();
-    const dup = withPlatformTenant(b, (tx) =>
-      tx.insert(tenants).values({ id: b, tenantId: b, name: 'Spa dup', slug }),
-    );
-    expect(await sqlState(dup)).toBe('23505');
+    expect(await sqlState(insertAsOwner(b, 'Spa dup', slug))).toBe('23505');
     // Bad characters, and a 79-character slug the pattern alone would allow (length bound).
     for (const bad of ['Bad_Slug', Array.from({ length: 40 }, () => 'a').join('-')]) {
-      const invalid = withPlatformTenant(b, (tx) =>
-        tx.insert(tenants).values({ id: b, tenantId: b, name: 'Spa bad', slug: bad }),
-      );
-      expect(await sqlState(invalid), bad).toBe('23514');
+      expect(await sqlState(insertAsOwner(b, 'Spa bad', bad)), bad).toBe('23514');
     }
+  });
+
+  it('spa_platform cannot insert a tenant row (42501, INSERT revoked in 0027)', async () => {
+    const a = uuidv7();
+    const insert = withPlatformTenant(a, (tx) =>
+      tx.insert(tenants).values({ id: a, tenantId: a, name: 'Spa platform', slug: freshSlug() }),
+    );
+    expect(await sqlState(insert)).toBe(DENIED);
   });
 });
 
