@@ -22,10 +22,13 @@ import { createTestTenant } from '../support/tenant-fixture.js';
 
 const HOST_A = 'al-a.spa.localhost';
 const HOST_B = 'al-b.spa.localhost';
+const HOST_C = 'al-c.spa.localhost';
 type Who = Awaited<ReturnType<typeof signedIn>>;
 let server: Server;
 let tenantA = '';
 let tenantB = '';
+let tenantC = '';
+let ownerC: Who;
 let owner: Who, manager: Who, viewer: Who, branchViewer: Who, ownerB: Who;
 const objectA = uuidv7();
 const PHONE = '+84901234567';
@@ -47,6 +50,7 @@ async function seedRow(
     objectId?: string;
     before?: unknown;
     after?: unknown;
+    requestId?: string;
   } = {},
 ) {
   const id = uuidv7();
@@ -57,12 +61,12 @@ async function seedRow(
   );
   await tx.execute(sql`
     INSERT INTO audit_logs (id, tenant_id, outbox_event_id, actor_kind, actor_id, action,
-                            object_type, object_id, before, after, ip, device)
+                            object_type, object_id, before, after, ip, device, request_id)
     VALUES (${id}::uuid, ${tenantId}::uuid, ${id}::uuid, 'user', ${v.actorId ?? uuidv7()}::uuid,
             ${action}, 'role', ${v.objectId ?? uuidv7()}::uuid,
             ${JSON.stringify(v.before ?? { name: 'changed' })}::jsonb,
             ${JSON.stringify(v.after ?? { nameChanged: true })}::jsonb,
-            '203.0.113.7', 'mobile')`);
+            '203.0.113.7', 'mobile', ${v.requestId ?? null}::uuid)`);
   return id;
 }
 
@@ -71,6 +75,15 @@ beforeAll(async () => {
   tenantB = await createTestTenant('Spa audit http B');
   bindHost(HOST_A, tenantA);
   bindHost(HOST_B, tenantB);
+  tenantC = await createTestTenant('Spa audit http C');
+  bindHost(HOST_C, tenantC);
+  ownerC = await signedIn(tenantC, 'Chu C');
+  await withTenant(tenantC, async (tx) => {
+    const s = await seedSystemRoles(tx, tenantC);
+    await tx
+      .insert(userBranchRoles)
+      .values({ tenantId: tenantC, userId: ownerC.userId, branchId: null, roleId: s.owner });
+  });
   [owner, manager, viewer, branchViewer, ownerB] = await Promise.all([
     signedIn(tenantA, 'Chu Audit'),
     signedIn(tenantA, 'Quan ly'),
@@ -215,6 +228,14 @@ describe('GET /api/audit-logs', () => {
     const [row] = auditLogListResponseSchema.parse(json(text)).items;
     expect(row?.before).toEqual({ phone: 'changed', token: 'changed', note: 'changed' });
     expect(row?.after).toEqual({ nested: { cookie: 'changed' }, count: 3, flag: true });
+  });
+
+  it('answers 200 for a request id that is not a standard UUID version', async () => {
+    const odd = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    await withTenant(tenantC, (tx) => seedRow(tx, tenantC, { requestId: odd }));
+    const reply = await get('/audit-logs', ownerC.token, HOST_C);
+    expect(reply.status).toBe(200);
+    expect(auditLogListResponseSchema.parse(json(reply.text)).items[0]?.requestId).toBe(odd);
   });
 
   it('scans only the partitions overlapping the window', async () => {

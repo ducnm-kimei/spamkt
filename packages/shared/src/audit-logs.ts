@@ -13,6 +13,9 @@ export const AUDIT_LOG_PAGE_LIMIT_MAX = 100;
 
 const DOTTED = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 const CODE = /^[a-z][a-z0-9_]{0,62}$/;
+/** Any 8-4-4-4-12 hex id: stored ids need not be RFC versions 1-8 (an older writer, a test value). */
+const LOOSE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const looseUuid = z.string().regex(LOOSE_UUID);
 const lower = z.uuid().transform((v) => v.toLowerCase());
 const instant = z.iso.datetime({ offset: true }).transform((v) => new Date(v));
 
@@ -52,22 +55,22 @@ const auditValue: z.ZodType<unknown> = z.lazy(() =>
 );
 
 export const auditLogEntrySchema = z.strictObject({
-  id: z.uuid(),
+  id: looseUuid,
   createdAt: z.iso.datetime(),
   actor: z.strictObject({
     kind: z.enum(['user', 'system', 'gateway', 'anonymous', 'platform']),
-    id: z.uuid().nullable(),
+    id: looseUuid.nullable(),
     /** Current display name of a staff actor; null for other kinds or a removed user. */
     name: z.string().nullable(),
   }),
   action: z.string(),
   objectType: z.string(),
-  objectId: z.uuid().nullable(),
+  objectId: looseUuid.nullable(),
   before: z.record(z.string(), auditValue).nullable(),
   after: z.record(z.string(), auditValue).nullable(),
   ip: z.string().nullable(),
   device: z.string().nullable(),
-  requestId: z.uuid().nullable(),
+  requestId: looseUuid.nullable(),
 });
 export type AuditLogEntry = z.infer<typeof auditLogEntrySchema>;
 
