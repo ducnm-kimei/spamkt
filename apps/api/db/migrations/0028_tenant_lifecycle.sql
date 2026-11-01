@@ -3,12 +3,15 @@
 -- snapshot 0028 carries it), then "Hand-written below" adds the tenant lifecycle definers.
 --
 -- tenants.session_cutoff_at (the "mốc cắt phiên" of invariant 1): set by the suspension, never
--- lowered or cleared (trigger tenants_session_cutoff, applies to every role including the owner),
--- kept on reactivation. A session or access token issued before it is void for good, even when the
+-- lowered or cleared (trigger tenants_session_cutoff, BEFORE INSERT OR UPDATE, applies to every role
+-- including the owner), kept on reactivation. A tenant suspended before this migration has a NULL
+-- cutoff (no backfill: under FORCE RLS the migration cannot enumerate other tenants' rows); the
+-- trigger gives it one at the moment it leaves 'suspended', so its old sessions never revive. A session or access token issued before it is void for good, even when the
 -- durable revocation of spa_app (a later PR) has not run yet. Nobody writes the column directly:
 -- spa_platform has UPDATE on name, status, updated_at only; spa_app on name, settings, updated_at.
 -- The trigger also fills it for ANY update that moves a tenant to 'suspended' (a direct UPDATE of
--- status by spa_platform included), so no path suspends a tenant without a cutoff.
+-- status by spa_platform included) and for an INSERT with status 'suspended'. A privileged session
+-- that disables the trigger (the table owner, a superuser) is outside this guarantee.
 --
 -- Six SECURITY DEFINER functions, the only approved writers of tenant lifecycle, plan, domain and
 -- owner-link state. Each: owner spa_migrator (not superuser, NOBYPASSRLS; FORCE RLS still applies),
@@ -77,6 +80,13 @@ ALTER TABLE "tenants" ADD COLUMN "session_cutoff_at" timestamp with time zone;--
 CREATE FUNCTION public.tenants_session_cutoff() RETURNS trigger
 	LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+	IF TG_OP = 'INSERT' THEN
+		-- A tenant created already suspended is cut at once.
+		IF NEW.status = 'suspended' THEN
+			NEW.session_cutoff_at := greatest(clock_timestamp(), coalesce(NEW.session_cutoff_at, '-infinity'::pg_catalog.timestamptz));
+		END IF;
+		RETURN NEW;
+	END IF;
 	-- Never lowered, never cleared: a reactivation or any later update keeps the first value.
 	IF OLD.session_cutoff_at IS NOT NULL THEN
 		IF NEW.session_cutoff_at IS NULL OR NEW.session_cutoff_at < OLD.session_cutoff_at THEN
@@ -85,15 +95,20 @@ BEGIN
 	END IF;
 	-- Moving to 'suspended' always cuts: the clock of the statement, and never earlier than before.
 	IF OLD.status IS DISTINCT FROM 'suspended' AND NEW.status = 'suspended' THEN
-		NEW.session_cutoff_at := greatest(pg_catalog.clock_timestamp(),
+		NEW.session_cutoff_at := greatest(clock_timestamp(),
 			coalesce(OLD.session_cutoff_at, '-infinity'::pg_catalog.timestamptz));
+	END IF;
+	-- A tenant suspended before this migration (spa_platform could UPDATE status since 0011) has no
+	-- cutoff: leaving 'suspended' without one cuts at that moment, so no earlier session revives.
+	IF OLD.status = 'suspended' AND NEW.status <> 'suspended' AND NEW.session_cutoff_at IS NULL THEN
+		NEW.session_cutoff_at := clock_timestamp();
 	END IF;
 	RETURN NEW;
 END $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION public.tenants_session_cutoff() FROM PUBLIC;
 --> statement-breakpoint
-CREATE TRIGGER "tenants_session_cutoff" BEFORE UPDATE ON "tenants"
+CREATE TRIGGER "tenants_session_cutoff" BEFORE INSERT OR UPDATE ON "tenants"
 	FOR EACH ROW EXECUTE FUNCTION public.tenants_session_cutoff();
 --> statement-breakpoint
 -- Private helpers (SECURITY INVOKER, no grant to anyone): only the definers below call them, as the owner.
@@ -137,7 +152,7 @@ BEGIN
 		'sessionCutoffAt', pg_catalog.to_char(cutoff AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
 		'changedAt', pg_catalog.to_char(pg_catalog.clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')));
 	audit_id := public.platform_record_tenant_audit(p_tenant_id, p_admin_id, 'platform.tenant.suspended', NULL,
-		jsonb_build_object('status', 'active'), jsonb_build_object('status', 'suspended'), p_ip, p_request_id);
+		jsonb_build_object('status', cur), jsonb_build_object('status', 'suspended'), p_ip, p_request_id);
 	RETURN audit_id;
 END $$;
 --> statement-breakpoint
@@ -161,7 +176,7 @@ BEGIN
 		'sessionCutoffAt', pg_catalog.to_char(cutoff AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
 		'changedAt', pg_catalog.to_char(pg_catalog.clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')));
 	audit_id := public.platform_record_tenant_audit(p_tenant_id, p_admin_id, 'platform.tenant.reactivated', NULL,
-		jsonb_build_object('status', 'suspended'), jsonb_build_object('status', 'active'), p_ip, p_request_id);
+		jsonb_build_object('status', cur), jsonb_build_object('status', 'active'), p_ip, p_request_id);
 	RETURN audit_id;
 END $$;
 --> statement-breakpoint

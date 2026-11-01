@@ -33,6 +33,12 @@ async function failure(promise: Promise<unknown>) {
   throw new Error('expected the call to fail');
 }
 
+/** A fixed SQL literal: a uuid string or the hex of a Buffer (never interpolated input). */
+const literal = (v: string | Buffer): string =>
+  Buffer.isBuffer(v)
+    ? `decode('${v.toString('hex')}', 'hex')`
+    : `'${v.replace(/[^0-9a-f-]/g, '')}'`;
+
 let A: Awaited<ReturnType<typeof createProvisionedTenant>>;
 let B: Awaited<ReturnType<typeof createProvisionedTenant>>;
 let plan2 = '';
@@ -96,14 +102,7 @@ describe('platform tenant lifecycle definers as the runtime roles', () => {
       expect(
         await sqlState(
           withTenant(A.tenantId, (tx) =>
-            tx.execute(
-              sql.raw(
-                text.replace(
-                  /\$(\d)/g,
-                  (_, i) => `'${String(params[Number(i) - 1]).replace(/'/g, '')}'`,
-                ),
-              ),
-            ),
+            tx.execute(sql.raw(text.replace(/\$(\d)/g, (_, i) => literal(params[Number(i) - 1]!)))),
           ),
         ),
       ).toBe(DENIED);
