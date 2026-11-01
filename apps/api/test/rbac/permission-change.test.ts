@@ -18,7 +18,6 @@ import {
   plans,
   rolePermissions,
   roles,
-  subscriptions,
   userBranchRoles,
   users,
 } from '../../src/db/schema/index.js';
@@ -45,10 +44,10 @@ import {
   sqlStateOf,
   type Tx,
   withPlatform,
-  withPlatformTenant,
   withTenant,
 } from '../../src/platform/db/index.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
+import { insertSubscription } from '../support/bare-tenant-fixture.js';
 
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
 const redis: Redis = createPermissionCacheRedis(config.redis);
@@ -198,14 +197,7 @@ async function subscribe(t: Fixture) {
   const [trial] = await withPlatform((tx) =>
     tx.select({ id: plans.id }).from(plans).where(eq(plans.code, 'trial')),
   );
-  await withPlatformTenant(t.tenantId, (tx) =>
-    tx.insert(subscriptions).values({
-      tenantId: t.tenantId,
-      planId: trial!.id,
-      branchQuota: 3,
-      userQuota: 20,
-    }),
-  );
+  await insertSubscription(t.tenantId, { planId: trial!.id, branchQuota: 3, userQuota: 20 });
 }
 
 describe('affectedUsers', () => {

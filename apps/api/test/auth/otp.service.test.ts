@@ -6,7 +6,7 @@ import { eq, sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { tenants, userCredentials, users, userSessions } from '../../src/db/schema/index.js';
+import { userCredentials, users, userSessions } from '../../src/db/schema/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import {
   AUTH_REDIS_OPTIONS,
@@ -28,9 +28,10 @@ import {
 import { OtpService } from '../../src/modules/auth/otp.service.js';
 import { verifyAccessToken } from '../../src/modules/auth/token.service.js';
 import { loadApiConfig, redisOptions } from '../../src/platform/config/config.module.js';
-import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { FakeOtpChannel } from '../support/fake-otp-channel.js';
 import { createProvisionedTenantId } from '../support/provisioned-tenant-fixture.js';
+import { setTenantStatus } from '../support/bare-tenant-fixture.js';
 
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
 const auth = config.auth!;
@@ -227,9 +228,7 @@ describe('OtpService.verify', () => {
 
   it('issues nothing for a suspended tenant, a disabled user or a locked account', async () => {
     const suspended = await setup();
-    await withPlatformTenant(suspended.tenantId, (tx) =>
-      tx.update(tenants).set({ status: 'suspended' }).where(eq(tenants.id, suspended.tenantId)),
-    );
+    await setTenantStatus(suspended.tenantId, 'suspended');
     const disabled = await setup();
     await withTenant(disabled.tenantId, (tx) =>
       tx
@@ -589,9 +588,7 @@ describe('OtpService.resend', () => {
 
   it('delivers nothing for a suspended tenant, a disabled user or a locked account', async () => {
     const s = await open();
-    await withPlatformTenant(s.tenantId, (tx) =>
-      tx.update(tenants).set({ status: 'suspended' }).where(eq(tenants.id, s.tenantId)),
-    );
+    await setTenantStatus(s.tenantId, 'suspended');
     const d = await open();
     await withTenant(d.tenantId, (tx) =>
       tx

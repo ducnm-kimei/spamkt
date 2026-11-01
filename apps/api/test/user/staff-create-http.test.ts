@@ -10,17 +10,11 @@ import {
   plans,
   rolePermissions,
   roles,
-  subscriptions,
   userBranchRoles,
 } from '../../src/db/schema/index.js';
 import { StaffCreateService } from '../../src/modules/user/staff-create.service.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
-import {
-  closeDatabase,
-  withPlatform,
-  withPlatformTenant,
-  withTenant,
-} from '../../src/platform/db/index.js';
+import { closeDatabase, withPlatform, withTenant } from '../../src/platform/db/index.js';
 import { send } from '../support/http.js';
 import {
   bindHost,
@@ -30,7 +24,7 @@ import {
   signedIn,
   startServer,
 } from '../support/session-http.js';
-import { createBareTenant } from '../support/bare-tenant-fixture.js';
+import { createBareTenant, insertSubscription } from '../support/bare-tenant-fixture.js';
 
 const HOST = 'sc-a.spa.localhost';
 const PLAIN = 'sc-plain.example.test';
@@ -68,9 +62,7 @@ async function tenant(name: string, host: string | undefined, quota: number): Pr
       maxUsers: 99,
     }),
   );
-  await withPlatformTenant(id, (tx) =>
-    tx.insert(subscriptions).values({ tenantId: id, planId, branchQuota: 9, userQuota: quota }),
-  );
+  await insertSubscription(id, { planId, branchQuota: 9, userQuota: quota });
   const sys = await withTenant(id, async (tx) => {
     const s = await seedSystemRoles(tx, id);
     await tx.insert(branches).values([

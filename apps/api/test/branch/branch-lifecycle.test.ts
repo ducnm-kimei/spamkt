@@ -5,19 +5,14 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { branchSchema } from '@spamkt/shared';
-import { branches, plans, subscriptions, userBranchRoles } from '../../src/db/schema/index.js';
+import { branches, plans, userBranchRoles } from '../../src/db/schema/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { BranchService } from '../../src/modules/branch/branch.service.js';
 import type { PermissionCache } from '../../src/modules/rbac/permission-cache.js';
 import { PermissionChanges } from '../../src/modules/rbac/permission-change.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { verifiedScope } from '../../src/modules/rbac/scope-sql.js';
-import {
-  closeDatabase,
-  withPlatform,
-  withPlatformTenant,
-  withTenant,
-} from '../../src/platform/db/index.js';
+import { closeDatabase, withPlatform, withTenant } from '../../src/platform/db/index.js';
 import { send } from '../support/http.js';
 import {
   bindHost,
@@ -27,7 +22,7 @@ import {
   signedIn,
   startServer,
 } from '../support/session-http.js';
-import { createBareTenant } from '../support/bare-tenant-fixture.js';
+import { createBareTenant, insertSubscription } from '../support/bare-tenant-fixture.js';
 
 let server: Server;
 type User = Awaited<ReturnType<typeof signedIn>>;
@@ -59,9 +54,7 @@ async function tenantWith(n: number, quota: number | null): Promise<Fx> {
         maxUsers: 9,
       }),
     );
-    await withPlatformTenant(tid, (tx) =>
-      tx.insert(subscriptions).values({ tenantId: tid, planId, branchQuota: quota, userQuota: 9 }),
-    );
+    await insertSubscription(tid, { planId, branchQuota: quota, userQuota: 9 });
   }
   await withTenant(tid, async (tx) => {
     const roles = await seedSystemRoles(tx, tid);

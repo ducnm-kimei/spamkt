@@ -24,10 +24,11 @@ import { OtpService } from '../../src/modules/auth/otp.service.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { verifyAccessToken } from '../../src/modules/auth/token.service.js';
 import { loadApiConfig, redisOptions } from '../../src/platform/config/config.module.js';
-import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { FakeOtpChannel } from '../support/fake-otp-channel.js';
 import { spyClientQueries } from '../support/db.js';
 import { createProvisionedTenantId } from '../support/provisioned-tenant-fixture.js';
+import { setTenantStatus } from '../support/bare-tenant-fixture.js';
 
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
 const auth = config.auth!;
@@ -162,9 +163,7 @@ describe('LoginService.login', () => {
 
   it('treats a suspended tenant as a failed login (same work, same answer)', async () => {
     const { tenantId, ctx } = await spa();
-    await withPlatformTenant(tenantId, (tx) =>
-      tx.update(tenants).set({ status: 'suspended' }).where(eq(tenants.id, tenantId)),
-    );
+    await setTenantStatus(tenantId, 'suspended');
     verifySpy.mockClear();
     expect(await service().login(ctx, { identifier: 'lan@spa.vn', password: PASSWORD })).toEqual({
       kind: 'invalid',
@@ -271,9 +270,7 @@ describe('LoginService: equal work and bounded resources (review round 1)', () =
         .where(eq(userCredentials.userId, ids.cuc)),
     );
     const suspended = await spa();
-    await withPlatformTenant(suspended.tenantId, (tx) =>
-      tx.update(tenants).set({ status: 'suspended' }).where(eq(tenants.id, suspended.tenantId)),
-    );
+    await setTenantStatus(suspended.tenantId, 'suspended');
     const svc = service({ maxFailures: 1_000, windowSeconds: 600 });
     await svc.login(ctx, { identifier: 'lan@spa.vn', password: 'warm-up' }); // pool warm
     const paths: [typeof ctx, string, string][] = [
@@ -319,9 +316,7 @@ describe('LoginService: equal work and bounded resources (review round 1)', () =
   it('a tenant suspended during verification refuses without counting a failure', async () => {
     const { tenantId, ids, ctx } = await spa();
     verifySpy.mockImplementationOnce(async (hash, password) => {
-      await withPlatformTenant(tenantId, (tx) =>
-        tx.update(tenants).set({ status: 'suspended' }).where(eq(tenants.id, tenantId)),
-      );
+      await setTenantStatus(tenantId, 'suspended');
       return PasswordService.prototype.verify.call(passwords, hash, password);
     });
     expect(await service().login(ctx, { identifier: 'lan@spa.vn', password: PASSWORD })).toEqual({
