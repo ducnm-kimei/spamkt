@@ -27,7 +27,7 @@ import {
   signedIn,
   startServer,
 } from '../support/session-http.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createBareTenant } from '../support/bare-tenant-fixture.js';
 
 let server: Server;
 type User = Awaited<ReturnType<typeof signedIn>>;
@@ -42,7 +42,7 @@ let seq = 0;
 
 /** A tenant with `n` active branches, quota `quota`, an owner (chain-wide) and a manager at branch 0. */
 async function tenantWith(n: number, quota: number | null): Promise<Fx> {
-  const tid = await createTestTenant(`Spa lifecycle ${++seq}`);
+  const tid = await createBareTenant(`Spa lifecycle ${++seq}`);
   const host = `lc-${seq}-${uuidv7().slice(-6)}.spa.localhost`;
   bindHost(host, tid);
   const owner = await signedIn(tid, 'Chu');

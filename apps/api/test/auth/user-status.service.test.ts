@@ -29,7 +29,7 @@ import {
   withPlatformTenant,
   withTenant,
 } from '../../src/platform/db/index.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createBareTenant } from '../support/bare-tenant-fixture.js';
 
 afterAll(closeDatabase);
 
@@ -63,7 +63,7 @@ const KEYS = [
   'dup',
 ];
 async function fixture() {
-  const tenantId = await createTestTenant('Spa user status');
+  const tenantId = await createBareTenant('Spa user status');
   const [b1, b2] = [uuidv7(), uuidv7()];
   const ids = Object.fromEntries(KEYS.map((k) => [k, uuidv7()])) as Record<string, string>;
   const sessions: Record<string, string[]> = {};

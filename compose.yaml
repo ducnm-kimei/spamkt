@@ -246,6 +246,11 @@ services:
       <<: [*db-app-env, *db-relay-env, *db-platform-env, *redis-env, *storage-env]
       # Storage integration tests (S1-12e) use their own bucket, never the dev stack's.
       STORAGE_BUCKET: spamkt-test
+      # TEST-ONLY (S1-16h1): the bare tenant fixture (apps/api/test/support/bare-tenant-fixture.ts)
+      # writes the tenants row as spa_migrator, because spa_platform loses INSERT in S1-16i. Used by
+      # no service code; `migrate` overrides this environment with its own.
+      DB_MIGRATOR_USER: spa_migrator
+      DB_MIGRATOR_PASSWORD: ${SPA_MIGRATOR_PASSWORD:-spa-migrator-dev-only}
       # Tests (make test, make shell) use their own database on the same server, created and
       # migrated by `make test-db`, never the dev stack's (#96: the relay tests drain every pending
       # event, and the dev worker relays the dev database).
