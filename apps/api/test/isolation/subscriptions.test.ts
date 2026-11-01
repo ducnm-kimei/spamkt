@@ -15,14 +15,14 @@ import {
   withTenant,
 } from '../../src/platform/db/index.js';
 import { errorSqlState, failureOf, onFreshConnection, sqlState } from '../support/db.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createBareTenant } from '../support/bare-tenant-fixture.js';
 
 const DENIED = '42501';
 let trialId: string;
 
 /** A tenant with a trial subscription (quotas 2 / 10), created as spa_platform. */
 async function subscribedTenant(name = 'Spa sub') {
-  const id = await createTestTenant(name);
+  const id = await createBareTenant(name);
   await withPlatformTenant(id, (tx) =>
     tx
       .insert(subscriptions)
@@ -59,7 +59,7 @@ describe('subscriptions: tenant isolation', () => {
   });
 
   it("spa_platform in A's context cannot create or change B's row (WITH CHECK, 42501)", async () => {
-    const [a, b] = [await subscribedTenant('Spa A'), await createTestTenant('Spa B')];
+    const [a, b] = [await subscribedTenant('Spa A'), await createBareTenant('Spa B')];
     const forB = withPlatformTenant(a, (tx) =>
       tx
         .insert(subscriptions)
@@ -76,7 +76,7 @@ describe('subscriptions: tenant isolation', () => {
   });
 
   it('cannot move a row to another tenant (tenant_id UPDATE refused by the ACL)', async () => {
-    const [a, b] = [await subscribedTenant('Spa A'), await createTestTenant('Spa B')];
+    const [a, b] = [await subscribedTenant('Spa A'), await createBareTenant('Spa B')];
     expect(await sqlState(asApp(a, sql`UPDATE subscriptions SET tenant_id = ${b}`))).toBe(DENIED);
     expect(await sqlState(asPlatform(a, sql`UPDATE subscriptions SET tenant_id = ${b}`))).toBe(
       DENIED,

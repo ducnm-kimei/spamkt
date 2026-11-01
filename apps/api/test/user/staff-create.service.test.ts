@@ -27,7 +27,7 @@ import {
   withPlatformTenant,
   withTenant,
 } from '../../src/platform/db/index.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createBareTenant } from '../support/bare-tenant-fixture.js';
 
 const tokenFault = vi.hoisted(() => ({ on: false }));
 vi.mock('../../src/modules/auth/credential-link.service.js', async (original) => {
@@ -74,7 +74,7 @@ const status = (p: Promise<unknown>) =>
 
 /** quota: users the plan allows; null: no subscription row. Existing non-disabled users: 3. */
 async function fixture(quota: number | null = 50) {
-  const tenantId = await createTestTenant('Spa staff create');
+  const tenantId = await createBareTenant('Spa staff create');
   const [b1, b2] = [uuidv7(), uuidv7()];
   const ids = Object.fromEntries(
     ['owner', 'mgr', 'sale', 'gone'].map((k) => [k, uuidv7()]),

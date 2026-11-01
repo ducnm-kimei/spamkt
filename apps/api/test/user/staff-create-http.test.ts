@@ -30,7 +30,7 @@ import {
   signedIn,
   startServer,
 } from '../support/session-http.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createBareTenant } from '../support/bare-tenant-fixture.js';
 
 const HOST = 'sc-a.spa.localhost';
 const PLAIN = 'sc-plain.example.test';
@@ -53,7 +53,7 @@ let q: Tenant;
 let foreign: Tenant;
 
 async function tenant(name: string, host: string | undefined, quota: number): Promise<Tenant> {
-  const id = await createTestTenant(name);
+  const id = await createBareTenant(name);
   if (host !== undefined) bindHost(host, id);
   const [owner, mgr, sale] = await Promise.all(
     ['Chu', 'Quan ly', 'Le tan'].map((n) => signedIn(id, n)),

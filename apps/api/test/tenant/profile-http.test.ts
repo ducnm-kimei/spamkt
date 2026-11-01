@@ -23,7 +23,7 @@ import {
   signedIn,
   startServer,
 } from '../support/session-http.js';
-import { createTestTenant } from '../support/tenant-fixture.js';
+import { createBareTenant } from '../support/bare-tenant-fixture.js';
 
 const HOST_A = 'prof-a.spa.localhost';
 const HOST_B = 'prof-b.spa.localhost';
@@ -66,8 +66,8 @@ async function subscribe(
 }
 
 beforeAll(async () => {
-  tenantA = await createTestTenant('Spa profile A');
-  tenantB = await createTestTenant('Spa profile B');
+  tenantA = await createBareTenant('Spa profile A');
+  tenantB = await createBareTenant('Spa profile B');
   bindHost(HOST_A, tenantA);
   bindHost(HOST_B, tenantB);
   owner = await signedIn(tenantA, 'Chu');
