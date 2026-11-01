@@ -278,7 +278,7 @@ describe('staff detail', () => {
   });
 
   it('never sends an empty or half-filled set of roles', async () => {
-    const calls = setup(ownerMe);
+    const calls = mockApi(routes(ownerMe, () => member()));
     renderScreen(<StaffDetail id={ID} />);
     await userEvent.click(await screen.findByRole('button', { name: 'Gỡ Cơ sở Q1' }));
     await userEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
@@ -287,7 +287,7 @@ describe('staff detail', () => {
   });
 
   it('keeps an unsaved role edit when the member is refetched', async () => {
-    setup(ownerMe);
+    mockApi(routes(ownerMe, () => member()));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderScreen(<StaffDetail id={ID} />, client);
     await userEvent.selectOptions(
@@ -301,7 +301,13 @@ describe('staff detail', () => {
   });
 
   it('starts every edit-info dialog from the stored name and forgets a cancelled draft', async () => {
-    const calls = setup(ownerMe, (c) => (c.method === 'PATCH' ? json(member()) : undefined));
+    const calls = mockApi(
+      routes(
+        ownerMe,
+        () => member(),
+        (c) => (c.method === 'PATCH' ? json(member()) : undefined),
+      ),
+    );
     renderScreen(<StaffDetail id={ID} />);
     await userEvent.click(await screen.findByRole('button', { name: 'Sửa' }));
     let dialog = await screen.findByRole('dialog', { name: 'Sửa thông tin' });
