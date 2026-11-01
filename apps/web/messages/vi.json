@@ -195,7 +195,11 @@
     "errors": {
       "mismatch": "Mật khẩu nhập lại không khớp.",
       "policy": "Mật khẩu chưa đạt yêu cầu. Dùng ít nhất 10 ký tự và không trùng số điện thoại hoặc email.",
-      "invalidLink": "Link không còn hiệu lực. Nhờ quản lý tạo link mới."
+      "invalidLink": "Link không còn hiệu lực. Nhờ quản lý tạo link mới.",
+      "unavailable": "Chưa lưu được mật khẩu. Thử lại sau ít phút.",
+      "offline": "Không có kết nối. Hãy kiểm tra mạng rồi thử lại.",
+      "rateLimited": "Thử lại sau {minutes} phút.",
+      "rateLimitedUnknown": "Thử lại sau ít phút."
     }
   },
   "common": {

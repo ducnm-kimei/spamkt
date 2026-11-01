@@ -13,20 +13,41 @@ import {
   passwordPolicyIssues,
 } from '@spamkt/shared';
 import Link from 'next/link';
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ApiError } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
-import { describeAuthError, type AuthFailure } from '@/lib/auth/auth-errors';
 import { readCredentialToken } from '@/lib/auth/credential-hash';
 import { useOnline } from '@/lib/use-online';
 import { AuthCard, FormError } from './auth-card';
-import { errorText } from './password-step';
 
 type Purpose = 'activation' | 'reset';
-type Problem = 'mismatch' | 'policy' | 'invalidLink' | AuthFailure;
+type Problem =
+  | 'mismatch'
+  | 'policy'
+  | 'invalidLink'
+  | 'unavailable'
+  | 'offline'
+  | { readonly rateLimitedMinutes: number | null };
+
+// Own mapping: this page sets a password, it does not log in, so the login wording does not fit.
+function describe(error: unknown, online: boolean): Problem {
+  if (error instanceof ApiError) {
+    if (error.code === CREDENTIAL_TOKEN_ERROR_CODES.CREDENTIAL_TOKEN_INVALID) return 'invalidLink';
+    // A 400 here is a password the policy or the body schema refuses (e.g. too long).
+    if (error.code === AUTH_ERROR_CODES.PASSWORD_POLICY || error.status === 400) return 'policy';
+    if (error.status === 429)
+      return {
+        rateLimitedMinutes:
+          error.retryAfterSeconds === null ? null : Math.max(1, Math.ceil(error.retryAfterSeconds / 60)),
+      };
+    return 'unavailable';
+  }
+  // No answer at all. navigator.onLine only picks the wording; it never blocks the call.
+  return online ? 'unavailable' : 'offline';
+}
 
 export function CredentialForm({ purpose }: Readonly<{ purpose: Purpose }>) {
   const t = useTranslations('credential');
@@ -43,10 +64,20 @@ export function CredentialForm({ purpose }: Readonly<{ purpose: Purpose }>) {
   const [pending, setPending] = useState(false);
   const [done, setDone] = useState(false);
 
+  // Read once: Strict Mode runs effects twice in development, and the second run would see the
+  // already-cleared hash and overwrite the token with null.
+  const read = useRef(false);
   useEffect(() => {
+    if (read.current) return;
+    read.current = true;
     setToken(readCredentialToken(window.location.hash));
-    // Keep the token out of history, bookmarks and the address bar once it is in memory.
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    // Keep the token out of history, bookmarks and the address bar once it is in memory. Pass the
+    // current state through so Next's router bookkeeping survives.
+    window.history.replaceState(
+      window.history.state,
+      '',
+      window.location.pathname + window.location.search,
+    );
   }, []);
 
   const strings = { title: t(`${purpose}.title`) };
@@ -57,14 +88,6 @@ export function CredentialForm({ purpose }: Readonly<{ purpose: Purpose }>) {
         {null}
       </AuthCard>
     );
-  if (token === null || problem === 'invalidLink') {
-    return (
-      <AuthCard title={strings.title} brand={brand}>
-        <FormError id={ids.error}>{t('errors.invalidLink')}</FormError>
-        <LoginLink label={t('toLogin')} />
-      </AuthCard>
-    );
-  }
   if (done) {
     return (
       <AuthCard title={strings.title} brand={brand}>
@@ -74,11 +97,19 @@ export function CredentialForm({ purpose }: Readonly<{ purpose: Purpose }>) {
     );
   }
 
+  if (token === null || problem === 'invalidLink') {
+    return (
+      <AuthCard title={strings.title} brand={brand}>
+        <FormError id={ids.error}>{t('errors.invalidLink')}</FormError>
+        <LoginLink label={t('toLogin')} />
+      </AuthCard>
+    );
+  }
   const lengthOk = passwordPolicyIssues(password).every((issue) => issue !== 'PASSWORD_TOO_SHORT');
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (pending || !online) return;
+    if (pending) return;
     if (passwordPolicyIssues(password).length > 0) return setProblem('policy');
     if (password !== confirm) return setProblem('mismatch');
     setProblem(null);
@@ -90,18 +121,10 @@ export function CredentialForm({ purpose }: Readonly<{ purpose: Purpose }>) {
       if (!response.ok) throw ApiError.fromResponse(response, error);
       setPassword('');
       setConfirm('');
+      setToken(null);
       setDone(true);
     } catch (caught) {
-      if (
-        caught instanceof ApiError &&
-        caught.code === CREDENTIAL_TOKEN_ERROR_CODES.CREDENTIAL_TOKEN_INVALID
-      ) {
-        setProblem('invalidLink');
-      } else if (caught instanceof ApiError && caught.code === AUTH_ERROR_CODES.PASSWORD_POLICY) {
-        setProblem('policy');
-      } else {
-        setProblem(describeAuthError(caught));
-      }
+      setProblem(describe(caught, online));
       setPending(false);
     }
   };
@@ -111,7 +134,9 @@ export function CredentialForm({ purpose }: Readonly<{ purpose: Purpose }>) {
       ? null
       : typeof problem === 'string'
         ? t(`errors.${problem}`)
-        : errorText(login, problem);
+        : problem.rateLimitedMinutes === null
+          ? t('errors.rateLimitedUnknown')
+          : t('errors.rateLimited', { minutes: problem.rateLimitedMinutes });
 
   return (
     <AuthCard title={strings.title} brand={brand}>
@@ -170,12 +195,7 @@ export function CredentialForm({ purpose }: Readonly<{ purpose: Purpose }>) {
           />
         </div>
         {message ? <FormError id={ids.error}>{message}</FormError> : null}
-        {!online ? (
-          <p role="status" className="text-sm font-medium">
-            {login('offline')}
-          </p>
-        ) : null}
-        <Button type="submit" aria-disabled={pending || !online} className="w-full">
+        <Button type="submit" aria-disabled={pending} className="w-full">
           {pending ? t('submitting') : t(`${purpose}.submit`)}
         </Button>
       </form>

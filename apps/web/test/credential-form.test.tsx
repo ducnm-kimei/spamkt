@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // S1-18b: activation and reset links. The token rides in the URL fragment and leaves it at once.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { StrictMode } from 'react';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { IntlProvider } from 'use-intl';
@@ -37,15 +38,18 @@ function mockApi(answer: () => Response) {
   return bodies;
 }
 
-function renderForm(purpose: 'activation' | 'reset' = 'activation') {
+function renderForm(purpose: 'activation' | 'reset' = 'activation', strict = false) {
+  const Wrap = strict ? StrictMode : ({ children }: { children: React.ReactNode }) => <>{children}</>;
   return render(
+    <Wrap>
     <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
       <QueryClientProvider client={new QueryClient()}>
         <AuthProvider>
           <CredentialForm purpose={purpose} />
         </AuthProvider>
       </QueryClientProvider>
-    </IntlProvider>,
+    </IntlProvider>
+    </Wrap>,
   );
 }
 
@@ -123,6 +127,43 @@ describe('CredentialForm', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Link không còn hiệu lực');
   });
 
+  it('still shows the form under StrictMode (effects run twice) and clears the hash', async () => {
+    renderForm('activation', true);
+    expect(await screen.findByLabelText('Mật khẩu mới')).toBeTruthy();
+    expect(window.location.hash).toBe('');
+  });
+
+  it('keeps the router history.state when it clears the hash', async () => {
+    window.history.replaceState({ __NA: true, tree: 'x' }, '', `/kich-hoat#${TOKEN}`);
+    renderForm();
+    await screen.findByLabelText('Mật khẩu mới');
+    expect(window.history.state).toEqual({ __NA: true, tree: 'x' });
+  });
+
+  it('does not block on navigator.onLine, and words a network failure as offline', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const fetchMock = vi.fn(async () => {
+      throw new TypeError('network');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderForm();
+    await fill('mat-khau-moi-123');
+    await userEvent.click(screen.getByRole('button', { name: 'Đặt mật khẩu' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Không có kết nối');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+  });
+
+  it('answers a 400 (e.g. password too long) with the policy, and never with login wording', async () => {
+    mockApi(() => problem(400, 'BAD_REQUEST'));
+    renderForm();
+    await fill('mat-khau-moi-123');
+    await userEvent.click(screen.getByRole('button', { name: 'Đặt mật khẩu' }));
+    const text = (await screen.findByRole('alert')).textContent;
+    expect(text).toContain('chưa đạt yêu cầu');
+    expect(text).not.toContain('đăng nhập');
+  });
+
   it('checks the length live and the match before sending', async () => {
     const bodies = mockApi(() => new Response(null, { status: 204 }));
     renderForm();
@@ -164,7 +205,7 @@ describe('CredentialForm', () => {
     mockApi(() => problem(503, 'SERVICE_UNAVAILABLE'));
     await userEvent.click(screen.getByRole('button', { name: 'Đặt mật khẩu' }));
     await waitFor(() =>
-      expect(screen.getByRole('alert').textContent).toContain('Chưa đăng nhập được'),
+      expect(screen.getByRole('alert').textContent).toContain('Chưa lưu được mật khẩu'),
     );
   });
 });
