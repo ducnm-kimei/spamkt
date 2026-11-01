@@ -10,17 +10,9 @@
 // A mounted route without an entry in support/permission-specs.ts turns the suite red. Real server,
 // Compose Postgres/Redis; no external service. PERMISSION_MATRIX_OUT=<file> writes the ledger.
 import { writeFileSync } from 'node:fs';
-import 'reflect-metadata';
-import { HTTP_CODE_METADATA } from '@nestjs/common/constants';
-import { Reflector } from '@nestjs/core';
-import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { routeDeclarationOf } from '../../src/platform/security/route-access.js';
 import { closeDatabase } from '../../src/platform/db/index.js';
 import {
-  addBranch,
-  addRole,
-  addStaff,
   type Actor,
   branchCovered,
   buildWorld,
@@ -37,47 +29,20 @@ import {
   type RouteSpec,
   type TargetRef,
 } from '../support/permission-specs.js';
-import {
-  bindHost,
-  codeOf,
-  openSession,
-  type Server,
-  startServer,
-} from '../support/session-http.js';
+import { bindHost, openSession, type Server, startServer } from '../support/session-http.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
-import { send } from '../support/http.js';
-import { type ControllerRoute, mountedRoutes } from '../support/routes.js';
+import {
+  actorToken,
+  callRoute,
+  discover,
+  isTenantRow,
+  makeTarget,
+  type Out,
+  type Row,
+} from '../support/permission-driver.js';
 
 const matrix = parsePermissionsDoc();
-const reflector = new Reflector();
 const LOCS: readonly Loc[] = ['q1', 'q3', 'chain'];
-
-interface Row {
-  readonly verb: string;
-  readonly route: string;
-  readonly access: string;
-  readonly permission?: string;
-  readonly httpCode: number;
-  readonly r: ControllerRoute;
-}
-
-/** Every route the test's own server mounts, with its declared access read from the metadata. */
-function discover(app: Server['app']): Row[] {
-  return mountedRoutes(app).routes.map((r) => {
-    const d = routeDeclarationOf(reflector, [r.handler, r.controller]);
-    const access = d === undefined ? 'undeclared' : typeof d === 'string' ? d : d.mode;
-    const fallback = r.verb === 'POST' ? 201 : 200;
-    const code = Reflect.getMetadata(HTTP_CODE_METADATA, r.handler) as number | undefined;
-    return {
-      verb: r.verb,
-      route: r.route,
-      access,
-      permission: typeof d === 'object' ? d.permission : undefined,
-      httpCode: code ?? fallback,
-      r,
-    };
-  });
-}
 
 /** Route keys the tenant surface must cover: everything but the Super Admin surface. */
 export function missingSpecs(rows: readonly Pick<Row, 'route' | 'access'>[]): string[] {
@@ -90,7 +55,7 @@ export function missingSpecs(rows: readonly Pick<Row, 'route' | 'access'>[]): st
 // One server for discovery and for the requests; closed in afterAll (the shared pool with it).
 const server: Server = await startServer();
 const rows = discover(server.app);
-const tenantRows = rows.filter((r) => r.access !== 'platform' && r.access !== 'platform-entry');
+const tenantRows = rows.filter(isTenantRow);
 // Rows that have a spec; a row without one is reported by the coverage test, not thrown at collect.
 const publicRows = tenantRows.filter((r) => r.access === 'public' && r.route in PUBLIC_SPECS);
 const guardedRows = tenantRows.filter((r) => r.access !== 'public' && r.route in ROUTE_SPECS);
@@ -98,61 +63,13 @@ const guardedRows = tenantRows.filter((r) => r.access !== 'public' && r.route in
 let world: World;
 const ledger: Record<string, unknown>[] = [];
 
-interface Out {
-  status: number;
-  code: string;
-}
-
-async function call(
+const call = (
   row: Row,
   tenant: TenantWorld,
   token: string | undefined,
   target: TargetRef | undefined,
   body: unknown,
-): Promise<Out> {
-  const path = row.r.path
-    .replace(':sessionId', target?.sessionId ?? uuidv7())
-    .replace(':id', target?.id ?? uuidv7());
-  const reply = await send(server.port, row.verb, `${tenant.host}:${server.port}`, path, {
-    body: body === undefined ? null : JSON.stringify(body),
-    lines: token === undefined ? [] : [['authorization', `Bearer ${token}`]],
-  });
-  return { status: reply.status, code: reply.status >= 400 ? codeOf(reply).slice(4) : '' };
-}
-
-const actorToken = async (tenant: TenantWorld, actor: Actor) =>
-  (await openSession(tenant.tenantId, actor.userId)).token;
-
-/** A fresh target of `kind` in `tenant` for `actor` at `loc`. */
-async function makeTarget(
-  spec: RouteSpec,
-  tenant: TenantWorld,
-  actor: Actor,
-  loc: Loc,
-  foreignSession = false,
-): Promise<TargetRef | undefined> {
-  switch (spec.kind) {
-    case 'none':
-      return undefined;
-    case 'user':
-      return { id: await addStaff(tenant, [{ loc, role: 'sale' }], spec.targetStatus), loc };
-    case 'userSession': {
-      const id = await addStaff(tenant, [{ loc, role: 'sale' }]);
-      return { id, sessionId: (await openSession(tenant.tenantId, id)).sid, loc };
-    }
-    case 'branch':
-      if (spec.fresh) return { id: await addBranch(tenant), loc: 'chain' };
-      return { id: loc === 'q3' ? tenant.q3 : tenant.q1, loc };
-    case 'role':
-      return { id: await addRole(tenant), loc: 'chain' };
-    case 'mySession': {
-      const owner = foreignSession
-        ? await addStaff(tenant, [{ loc: 'chain', role: 'sale' }])
-        : actor.userId;
-      return { id: (await openSession(tenant.tenantId, owner)).sid, loc: 'chain' };
-    }
-  }
-}
+) => callRoute(server, row, tenant.host, token, target, body);
 
 /** Expected result of `actor` on `row` against a target at `loc` (undefined target for `none`). */
 function expectation(row: Row, spec: RouteSpec, actor: Actor, loc: Loc, tenant: TenantWorld) {
