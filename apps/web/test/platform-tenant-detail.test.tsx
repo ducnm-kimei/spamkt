@@ -120,7 +120,9 @@ describe('tenant detail', () => {
     );
     open();
     await userEvent.click(await screen.findByRole('button', { name: 'Kích hoạt lại' }));
-    expect((await screen.findAllByText('Trạng thái tenant đã thay đổi. Tải lại.')).length).toBeGreaterThan(0);
+    expect(
+      (await screen.findAllByText('Trạng thái tenant đã thay đổi. Tải lại.')).length,
+    ).toBeGreaterThan(0);
     expect(calls.some((c) => c.path.endsWith('/reactivate'))).toBe(true);
   });
 

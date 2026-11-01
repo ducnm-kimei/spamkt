@@ -469,12 +469,10 @@ function DomainDialog({
 
   const add = useMutation({
     mutationFn: async () => {
-      const { error, response } = await session
-        .api()
-        .POST('/platform/tenants/{id}/domains', {
-          params: { path: { id: tenantId } },
-          body: { hostname: hostname.trim().toLowerCase() },
-        });
+      const { error, response } = await session.api().POST('/platform/tenants/{id}/domains', {
+        params: { path: { id: tenantId } },
+        body: { hostname: hostname.trim().toLowerCase() },
+      });
       if (!response.ok) throw ApiError.fromResponse(response, error);
     },
     onSuccess: () => {
