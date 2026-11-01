@@ -89,5 +89,10 @@
         ]
       }
     }
+  },
+  "common": {
+    "close": "Đóng",
+    "dismiss": "Đóng thông báo",
+    "notifications": "Thông báo"
   }
 }
