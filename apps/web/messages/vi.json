@@ -99,7 +99,8 @@
       "account": "Tài khoản của tôi",
       "staff": "Nhân viên",
       "settings": "Cài đặt",
-      "roles": "Role và quyền"
+      "roles": "Role và quyền",
+      "auditLog": "Nhật ký thao tác"
     },
     "branch": {
       "label": "Cơ sở",
@@ -595,6 +596,68 @@
       "notFound": "Không tìm thấy role này.",
       "invalid": "Thông tin chưa hợp lệ.",
       "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+    }
+  },
+  "audit": {
+    "title": "Nhật ký thao tác",
+    "intro": "Ai đã làm gì và lúc nào trong spa của bạn. Thông tin cá nhân không được lưu trong nhật ký; trường đã đổi chỉ hiện \"đã thay đổi\".",
+    "loading": "Đang tải…",
+    "loadError": "Không tải được nhật ký.",
+    "retry": "Thử lại",
+    "empty": "Không có thao tác nào trong khoảng thời gian này.",
+    "loadMore": "Tải thêm",
+    "filters": {
+      "label": "Bộ lọc nhật ký",
+      "range": "Khoảng thời gian",
+      "days": "{count} ngày gần nhất",
+      "action": "Hành động",
+      "actor": "Người thực hiện",
+      "any": "Tất cả",
+      "refresh": "Làm mới"
+    },
+    "columns": {
+      "time": "Thời gian",
+      "actor": "Người thực hiện",
+      "action": "Hành động",
+      "details": "Chi tiết",
+      "before": "Trước",
+      "after": "Sau"
+    },
+    "value": {
+      "changed": "đã thay đổi",
+      "none": "(trống)",
+      "yes": "Có",
+      "no": "Không"
+    },
+    "actorKinds": {
+      "user": "Nhân viên đã xóa",
+      "system": "Hệ thống",
+      "gateway": "Kênh Zalo",
+      "anonymous": "Chưa đăng nhập",
+      "platform": "Nhà cung cấp phần mềm"
+    },
+    "actions": {
+      "auth_login_succeeded": "Đăng nhập",
+      "auth_login_failed": "Đăng nhập thất bại",
+      "auth_logout": "Đăng xuất",
+      "auth_session_revoked": "Thu hồi phiên",
+      "role_created": "Tạo vai trò",
+      "role_updated": "Sửa vai trò",
+      "role_deleted": "Xóa vai trò",
+      "user_role_assigned": "Gán vai trò",
+      "user_role_revoked": "Gỡ vai trò",
+      "user_created": "Tạo nhân viên",
+      "user_updated": "Sửa hồ sơ nhân viên",
+      "user_disabled": "Khóa tài khoản",
+      "user_enabled": "Mở khóa tài khoản",
+      "user_identifier_changed": "Đổi số điện thoại / email đăng nhập",
+      "user_activation_link_created": "Tạo link kích hoạt",
+      "user_password_reset_link_created": "Tạo link đặt lại mật khẩu",
+      "user_password_changed": "Đổi mật khẩu",
+      "branch_created": "Tạo cơ sở",
+      "branch_updated": "Sửa cơ sở",
+      "branch_archived": "Ngừng cơ sở",
+      "tenant_settings_changed": "Đổi cấu hình spa"
     }
   }
 }
