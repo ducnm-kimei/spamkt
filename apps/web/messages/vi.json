@@ -90,6 +90,82 @@
       }
     }
   },
+  "shell": {
+    "skipToContent": "Bỏ qua tới nội dung chính",
+    "loading": "Đang tải…",
+    "mainNav": "Menu chính",
+    "nav": {
+      "home": "Trang chủ"
+    },
+    "branch": {
+      "label": "Cơ sở",
+      "all": "Tất cả cơ sở"
+    },
+    "logout": "Đăng xuất",
+    "unavailable": {
+      "title": "Không kết nối được máy chủ",
+      "body": "Kiểm tra mạng rồi thử lại. Phiên đăng nhập của bạn chưa bị mất.",
+      "retry": "Thử lại"
+    },
+    "meError": {
+      "title": "Không tải được thông tin tài khoản",
+      "body": "Đã có lỗi khi tải hồ sơ của bạn. Thử lại sau ít phút.",
+      "retry": "Thử lại"
+    }
+  },
+  "status": {
+    "home": "Về trang chủ",
+    "notFound": {
+      "title": "Không tìm thấy trang",
+      "body": "Trang này không tồn tại hoặc bạn không có quyền xem."
+    },
+    "forbidden": {
+      "title": "Bạn chưa có quyền truy cập",
+      "body": "Tài khoản của bạn chưa được cấp quyền cho chức năng này. Hãy liên hệ quản lý của spa."
+    }
+  },
+  "login": {
+    "brand": "Spa Marketing",
+    "title": "Đăng nhập",
+    "identifier": "Số điện thoại hoặc email",
+    "password": "Mật khẩu",
+    "showPassword": "Hiện mật khẩu",
+    "hidePassword": "Ẩn mật khẩu",
+    "submit": "Đăng nhập",
+    "submitting": "Đang đăng nhập…",
+    "forgot": "Quên mật khẩu?",
+    "forgotBody": "Nhờ quản lý của spa tạo link đặt lại mật khẩu cho bạn.",
+    "offline": "Không có kết nối. Hãy kiểm tra mạng rồi thử lại.",
+    "identifierRequired": "Nhập số điện thoại hoặc email.",
+    "passwordRequired": "Nhập mật khẩu.",
+    "sessionEnded": "Phiên đăng nhập đã kết thúc. Vui lòng đăng nhập lại.",
+    "errors": {
+      "invalid": "Sai thông tin đăng nhập.",
+      "tooMany": "Thử lại sau {minutes} phút.",
+      "tooManyUnknown": "Thử lại sau ít phút.",
+      "unknownHost": "Địa chỉ này không tồn tại. Kiểm tra lại đường dẫn của spa.",
+      "unavailable": "Chưa đăng nhập được. Thử lại sau ít phút."
+    },
+    "otp": {
+      "title": "Nhập mã xác thực",
+      "lead": "Nhập mã 6 số vừa được gửi cho bạn.",
+      "code": "Mã xác thực",
+      "expiresIn": "Mã hết hạn sau {time}",
+      "resend": "Gửi lại mã (còn {count} lần)",
+      "resendNone": "Đã hết lượt gửi lại mã",
+      "resent": "Đã gửi mã mới.",
+      "submit": "Xác nhận",
+      "submitting": "Đang xác nhận…",
+      "back": "Quay lại",
+      "codeRequired": "Nhập đủ 6 số.",
+      "expired": "Mã đã hết hạn. Vui lòng đăng nhập lại.",
+      "tooManyWrong": "Nhập sai quá nhiều lần. Vui lòng đăng nhập lại.",
+      "errors": {
+        "invalid": "Mã không đúng hoặc đã hết hạn.",
+        "resendLimit": "Đã hết lượt gửi lại mã."
+      }
+    }
+  },
   "common": {
     "close": "Đóng",
     "dismiss": "Đóng thông báo",

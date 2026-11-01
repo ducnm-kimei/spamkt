@@ -1,0 +1,212 @@
+// @vitest-environment jsdom
+// S1-17j: the signed-in frame. The API is a scripted fetch; nothing leaves the process.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { IntlProvider } from 'use-intl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppShell } from '../components/app/app-shell';
+import { AuthProvider } from '../lib/auth/auth-provider';
+import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
+
+const replace = vi.fn();
+let pathname = '/';
+let search = '';
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ replace }),
+  usePathname: () => pathname,
+  useSearchParams: () => new URLSearchParams(search),
+}));
+
+const A = '0190b2c0-0000-7000-8000-00000000000a';
+const B = '0190b2c0-0000-7000-8000-00000000000b';
+const USER = '0190b2c0-0000-7000-8000-0000000000aa';
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const me = (branches: { id: string; name: string }[]) => ({
+  user: { id: USER, fullName: 'Nguyễn Thị Lan', email: null, phoneMasked: null },
+  isOwner: false,
+  memberships: [],
+  branches,
+  permissions: {},
+});
+
+function mockApi(options: { refresh: number; me?: unknown; meHandler?: () => Response }) {
+  const calls: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      calls.push(`${request.method} ${path}`);
+      if (path === '/api/auth/refresh') {
+        return options.refresh === 200
+          ? json({ accessToken: 'T', tokenType: 'Bearer', expiresIn: 900 })
+          : json(
+              {
+                type: 'about:blank',
+                title: 'x',
+                status: options.refresh,
+                code: 'AUTH_REFRESH_INVALID',
+                instance: '/',
+                requestId: 'r',
+              },
+              options.refresh,
+            );
+      }
+      if (path === '/api/me') return options.meHandler ? options.meHandler() : json(options.me);
+      return new Response(null, { status: 204 });
+    }),
+  );
+  return calls;
+}
+
+function renderShell(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+  return render(
+    <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
+      <QueryClientProvider client={client}>
+        <AuthProvider>
+          <AppShell>
+            <p>Nội dung trang</p>
+          </AppShell>
+        </AuthProvider>
+      </QueryClientProvider>
+    </IntlProvider>,
+  );
+}
+
+beforeEach(() => {
+  replace.mockClear();
+  pathname = '/';
+  search = '';
+  localStorage.clear();
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('AppShell', () => {
+  it('sends an anonymous visitor to the login page, remembering where they were', async () => {
+    pathname = '/khach-hang';
+    search = 'trang=2';
+    mockApi({ refresh: 401 });
+    renderShell();
+    await waitFor(() =>
+      expect(replace).toHaveBeenCalledWith('/dang-nhap?next=%2Fkhach-hang%3Ftrang%3D2'),
+    );
+    expect(screen.queryByText('Nội dung trang')).toBeNull();
+  });
+
+  it('shows a retry, not the login page, when the server cannot be reached', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))),
+    );
+    renderShell();
+    expect(await screen.findByText('Không kết nối được máy chủ')).toBeTruthy();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('draws the frame for a signed-in user, with the menu and a skip link', async () => {
+    mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
+    renderShell();
+    expect(await screen.findByText('Nội dung trang')).toBeTruthy();
+    expect(screen.getByText('Nguyễn Thị Lan')).toBeTruthy();
+    expect(screen.getByRole('navigation', { name: 'Menu chính' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Trang chủ' }).getAttribute('aria-current')).toBe(
+      'page',
+    );
+    expect(screen.getByRole('link', { name: 'Bỏ qua tới nội dung chính' })).toBeTruthy();
+    // One branch: nothing to choose.
+    expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
+  it('offers the branches, remembers the choice on the device and restores it', async () => {
+    const branches = [
+      { id: A, name: 'Cơ sở Q1' },
+      { id: B, name: 'Cơ sở Q7' },
+    ];
+    mockApi({ refresh: 200, me: me(branches) });
+    const first = renderShell();
+    const select = await screen.findByRole('combobox', { name: 'Cơ sở' });
+    expect((select as HTMLSelectElement).value).toBe('');
+    await userEvent.selectOptions(select, B);
+    expect(localStorage.getItem(`spamkt.branch.${USER}`)).toBe(B);
+    first.unmount();
+
+    mockApi({ refresh: 200, me: me(branches) });
+    renderShell();
+    expect(
+      ((await screen.findByRole('combobox', { name: 'Cơ sở' })) as HTMLSelectElement).value,
+    ).toBe(B);
+  });
+
+  it('logs out through the API and leaves for the login page', async () => {
+    const calls = mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
+    renderShell();
+    await userEvent.click(await screen.findByRole('button', { name: 'Đăng xuất' }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/dang-nhap'));
+    expect(calls).toContain('POST /api/auth/logout');
+  });
+
+  it('keeps the frame when a background refetch of /me fails', async () => {
+    let fail = false;
+    mockApi({
+      refresh: 200,
+      meHandler: () =>
+        fail ? json({ status: 500 }, 500) : json(me([{ id: A, name: 'Cơ sở Q1' }])),
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderShell(client);
+    expect(await screen.findByText('Nội dung trang')).toBeTruthy();
+    fail = true;
+    await client.refetchQueries({ queryKey: ['me'] });
+    expect(screen.getByText('Nội dung trang')).toBeTruthy();
+    expect(screen.queryByText('Không tải được thông tin tài khoản')).toBeNull();
+  });
+
+  it('gives a way out when /me is refused for a reason that is not a dead session', async () => {
+    pathname = '/khach-hang';
+    search = 'trang=2';
+    mockApi({ refresh: 200, meHandler: () => json({ status: 403 }, 403) });
+    renderShell();
+    expect(await screen.findByText('Không tải được thông tin tài khoản')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Đăng xuất' }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/dang-nhap'));
+  });
+
+  it('a deliberate logout does not carry a next target; an ended session does', async () => {
+    pathname = '/khach-hang';
+    search = 'trang=2';
+    mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
+    renderShell();
+    await userEvent.click(await screen.findByRole('button', { name: 'Đăng xuất' }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/dang-nhap'));
+    expect(replace).not.toHaveBeenCalledWith(expect.stringContaining('next='));
+  });
+
+  it('falls back to a branch the user still has when the chosen one is removed', async () => {
+    const C = '0190b2c0-0000-7000-8000-00000000000c';
+    localStorage.setItem(`spamkt.branch.${USER}`, B);
+    let branches = [
+      { id: A, name: 'Cơ sở Q1' },
+      { id: B, name: 'Cơ sở Q7' },
+    ];
+    mockApi({ refresh: 200, meHandler: () => json(me(branches)) });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderShell(client);
+    const select = (await screen.findByRole('combobox', { name: 'Cơ sở' })) as HTMLSelectElement;
+    expect(select.value).toBe(B);
+    branches = [
+      { id: A, name: 'Cơ sở Q1' },
+      { id: C, name: 'Cơ sở Q9' },
+    ];
+    await client.refetchQueries({ queryKey: ['me'] });
+    await waitFor(() =>
+      expect((screen.getByRole('combobox', { name: 'Cơ sở' }) as HTMLSelectElement).value).toBe(A),
+    );
+  });
+});

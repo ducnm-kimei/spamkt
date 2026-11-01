@@ -85,18 +85,22 @@ export class ApiError extends Error {
   readonly code: ErrorCode;
   readonly requestId: string;
   readonly problem: Problem | null;
+  /** Seconds from a Retry-After header in whole seconds (429, 503), else null. */
+  readonly retryAfterSeconds: number | null;
 
   constructor(
     status: number,
     problem: Problem | null,
     requestId: string,
     code: ErrorCode = problem?.code ?? errorCodeForStatus(status),
+    retryAfterSeconds: number | null = null,
   ) {
     super(`API request failed: ${status} ${code}`);
     this.status = status;
     this.code = code;
     this.requestId = problem?.requestId || requestId;
     this.problem = problem;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 
   static fromResponse(response: Response, body: unknown, code?: ErrorCode): ApiError {
@@ -107,8 +111,15 @@ export class ApiError extends Error {
       problem,
       response.headers.get(REQUEST_ID_HEADER) ?? '',
       code,
+      parseRetryAfter(response.headers.get('Retry-After')),
     );
   }
+}
+
+/** Retry-After as whole seconds (the HTTP-date form is not used by apps/api), capped at a day. */
+function parseRetryAfter(value: string | null): number | null {
+  if (value === null || !/^\d{1,6}$/.test(value.trim())) return null;
+  return Math.min(Number(value), 86_400);
 }
 
 /** What every openapi-fetch call resolves to. */

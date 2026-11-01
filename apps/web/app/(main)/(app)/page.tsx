@@ -1,4 +1,4 @@
-import { translator as t } from '../lib/i18n.server';
+import { translator as t } from '../../../lib/i18n.server';
 
 // Server component: a static placeholder until the S0 login and chat screens land.
 export default function HomePage() {
