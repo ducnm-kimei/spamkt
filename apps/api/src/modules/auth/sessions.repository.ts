@@ -105,9 +105,14 @@ async function insertRefreshToken(tx: Tx, sessionId: string, digest: Buffer): Pr
 }
 
 /** THE liveness rule of a session, judged by the database clock: not revoked, neither its idle
- * nor its absolute expiry passed. Used by rotation (lockSession) and by isSessionActive. */
+ * nor its absolute expiry passed, and the tenant is active and has not cut it off (S1-16m, Q-19 (a):
+ * a session created at or before the tenant's session_cutoff_at is void forever, also after the
+ * tenant is reactivated and also before the durable revocation of the suspension event has run). Used by rotation (lockSession) and by isSessionActive. */
 export const SESSION_LIVE = sql<boolean>`(${userSessions.revokedAt} IS NULL
-  AND ${userSessions.idleExpiresAt} > now() AND ${userSessions.expiresAt} > now())`;
+  AND ${userSessions.idleExpiresAt} > now() AND ${userSessions.expiresAt} > now()
+  AND EXISTS (SELECT 1 FROM tenants AS st WHERE st.id = ${userSessions.tenantId}
+    AND st.status = 'active'
+    AND (st.session_cutoff_at IS NULL OR ${userSessions.createdAt} > st.session_cutoff_at)))`;
 
 /** Like lockSession, but the row is locked ONLY if it belongs to `userId` (tenant by RLS): a
  * session of another user is neither locked nor revealed. */
@@ -198,6 +203,8 @@ export async function rotateRefreshToken(
   next: Buffer,
   options: RotationOptions,
 ): Promise<RotationOutcome> {
+  // Shared lock of the tenant row (S1-16m): waits for a suspension in flight, as the login does.
+  await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, TENANT)).for('share');
   const [token] = await tx
     .select({ id: refreshTokens.id, sessionId: refreshTokens.sessionId })
     .from(refreshTokens)

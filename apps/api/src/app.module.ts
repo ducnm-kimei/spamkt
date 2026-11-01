@@ -36,7 +36,12 @@ import { ProblemFilter } from './platform/errors/problem.filter.js';
 import { HealthModule } from './platform/health/health.module.js';
 import { SameOriginGuard } from './platform/security/same-origin.guard.js';
 import { TenantModule, type TenantResolver } from './platform/tenant/tenant.js';
-import { createWorker, startWorker, WORKER_REGISTRATIONS } from './platform/queue/worker.module.js';
+import {
+  createWorker,
+  startWorker,
+  WORKER_REGISTRATIONS,
+  WORKER_SUBSCRIPTIONS,
+} from './platform/queue/worker.module.js';
 import { loggerModule, NestLogger, requestLogging } from './platform/logger/http-logging.js';
 import {
   type AppLogger,
@@ -151,7 +156,11 @@ export async function main({
   destination,
   build = createApp,
   buildWorker = (config, logger) =>
-    createWorker(config, logger, { registrations: WORKER_REGISTRATIONS, destination }),
+    createWorker(config, logger, {
+      registrations: WORKER_REGISTRATIONS,
+      subscriptions: WORKER_SUBSCRIPTIONS,
+      destination,
+    }),
   exit = (code) => process.exit(code),
 }: MainOptions = {}): Promise<NestExpressApplication | undefined> {
   let app: NestExpressApplication | undefined;
