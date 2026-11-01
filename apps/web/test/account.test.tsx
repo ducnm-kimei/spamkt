@@ -144,7 +144,8 @@ describe('password change', () => {
       if (c.path === '/me/sessions') {
         loads += 1;
         return json({
-          items: loads === 1 ? [sess(1, { isCurrent: true }), sess(2)] : [sess(1, { isCurrent: true })],
+          items:
+            loads === 1 ? [sess(1, { isCurrent: true }), sess(2)] : [sess(1, { isCurrent: true })],
           nextCursor: null,
         });
       }
