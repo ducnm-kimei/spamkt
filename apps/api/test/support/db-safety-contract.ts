@@ -387,6 +387,23 @@ export const DEFINER_FUNCTIONS: Names = {
   // test/db/platform-provisioning.test.sql and platform-provisioning.test.ts.
   'public.provision_tenant(uuid, text, text, text, uuid, integer, integer, integer, text, bytea, text, bytea, text, uuid, text, uuid, text, text, text, bytea, uuid, inet, uuid)':
     'Atomic provisioning of a new tenant (tenant, domain, subscription, wrapped keys, system roles, first branch, invited owner, activation digest, creation audit); never touches an existing tenant',
+  // S1-16j (migration 0028, CLAUDE.md invariant 1 exception 3, Q-14 (a), Q-17 (a), Q-19 (a)): EXECUTE
+  // for spa_platform only; each runs inside withPlatformTenant(<target>) (any other context fails
+  // 42501), changes exactly the state its name says for that one tenant and writes the audit in both
+  // places in the same transaction; asserted in test/db/platform-lifecycle.test.sql and
+  // platform-lifecycle.test.ts.
+  'public.platform_suspend_tenant(uuid, uuid, inet, uuid)':
+    'Suspends one tenant (status, session cutoff) with its audit and tenant.suspended outbox event',
+  'public.platform_reactivate_tenant(uuid, uuid, inet, uuid)':
+    'Reactivates one suspended tenant; the session cutoff is kept; audit and tenant.reactivated outbox event',
+  'public.platform_change_subscription(uuid, uuid, uuid, integer, integer, inet, uuid)':
+    'Changes the plan and quotas of one tenant subscription (below usage allowed, warned by the app) with its audit',
+  'public.platform_add_tenant_domain(uuid, uuid, text, inet, uuid)':
+    'Adds a custom hostname to one tenant (taken and root-domain names refused) with audit and tenant_domains.changed event',
+  'public.platform_remove_tenant_domain(uuid, uuid, text, inet, uuid)':
+    'Removes a non-default hostname the tenant holds, with audit and tenant_domains.changed event',
+  'public.platform_reissue_owner_activation(uuid, uuid, bytea, inet, uuid)':
+    'Reissues the activation link (digest only) of the original owner while still invited, with its audit',
 };
 
 /**
