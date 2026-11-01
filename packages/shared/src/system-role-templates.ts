@@ -68,6 +68,7 @@ export const SYSTEM_ROLE_TEMPLATES = Object.freeze({
     'appointment.view': 'branch',
     'shift.manage': 'branch',
     'shift.view': 'branch',
+    'shift.register': 'own',
     'campaign.create': 'branch',
     'campaign.approve': 'branch',
     'report.view': 'branch',

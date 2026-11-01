@@ -7,6 +7,7 @@ import { translator as t } from '../lib/i18n.server';
 import { I18nProvider } from '../lib/i18n-provider';
 import { PwaRegistration } from '../lib/pwa-registration';
 import { QueryProvider } from '../lib/query-provider';
+import { ToastProvider } from '../components/ui/toast';
 
 const title = t('meta.title');
 
@@ -42,7 +43,9 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
         {/* Client providers around the page only; the service worker registration needs neither.
             `now`: the render time, shared with hydration (lib/i18n-provider.tsx). */}
         <I18nProvider now={new Date()}>
-          <QueryProvider>{children}</QueryProvider>
+          <QueryProvider>
+            <ToastProvider>{children}</ToastProvider>
+          </QueryProvider>
         </I18nProvider>
         <PwaRegistration />
       </body>

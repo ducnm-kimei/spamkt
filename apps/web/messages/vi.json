@@ -123,5 +123,10 @@
       "title": "Bạn chưa có quyền truy cập",
       "body": "Tài khoản của bạn chưa được cấp quyền cho chức năng này. Hãy liên hệ quản lý của spa."
     }
+  },
+  "common": {
+    "close": "Đóng",
+    "dismiss": "Đóng thông báo",
+    "notifications": "Thông báo"
   }
 }

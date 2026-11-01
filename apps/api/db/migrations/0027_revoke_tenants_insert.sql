@@ -1,0 +1,12 @@
+-- Hand-written (S1-16i; CLAUDE.md invariant 1 exception 3, docs/plan/erd.md §2, tenant-data skill).
+-- No table changes, so there is no drizzle snapshot for this migration (as 0005, 0008, 0009).
+--
+-- spa_platform loses the temporary INSERT on tenants that migration 0008 gave it. A tenant row is
+-- now created only by provision_tenant (SECURITY DEFINER, owned by spa_migrator, 0025), which runs
+-- with its owner's rights, so the revoke does not affect it. Every caller moved first: the dev seed
+-- (S1-16g) provisions atomically, and the test fixtures write through spa_migrator (createBareTenant)
+-- or provision_tenant. spa_platform keeps SELECT of the directory columns and UPDATE of name,
+-- status, updated_at on tenants. The platform_insert policy stays: subscriptions shares it.
+--
+-- Rollback (restores the 0008 grant): GRANT INSERT ON TABLE "tenants" TO spa_platform;
+REVOKE INSERT ON TABLE "tenants" FROM spa_platform;
