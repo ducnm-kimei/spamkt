@@ -9,6 +9,7 @@ import { renderToString } from 'react-dom/server';
 import { useFormatter, useLocale, useTimeZone, useTranslations } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import RootLayout, { metadata } from '../app/layout';
+import { ToastProvider } from '../components/ui/toast';
 import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
 import { I18nProvider } from '../lib/i18n-provider';
 import { translator } from '../lib/i18n.server';
@@ -142,6 +143,8 @@ describe('root layout', () => {
     expect(i18n?.props.now).toEqual(RENDERED_AT);
     const query = i18n?.props.children as ReactElement<{ children: ReactNode }>;
     expect(query.type).toBe(QueryProvider);
-    expect(query.props.children).toBe('page');
+    const toasts = query.props.children as ReactElement<{ children: ReactNode }>;
+    expect(toasts.type).toBe(ToastProvider);
+    expect(toasts.props.children).toBe('page');
   });
 });
