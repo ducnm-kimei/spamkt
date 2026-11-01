@@ -62,7 +62,7 @@ export class PlatformTenantsService {
     @InjectApiConfig() private readonly config: ApiConfig,
   ) {}
 
-  list(query: PlatformTenantListQuery): Promise<PlatformTenantListResponse> {
+  async list(query: PlatformTenantListQuery): Promise<PlatformTenantListResponse> {
     if (query.cursor !== undefined && !isCursorId(query.cursor)) {
       throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     }
@@ -150,25 +150,26 @@ export class PlatformTenantsService {
     admin: AdminContext,
   ): Promise<{ readonly domain: string; readonly token: string; readonly expiresAt: Date }> {
     const { token, digest } = newCredentialToken();
-    let expiresAt: Date | undefined;
-    let domain: string | null = null;
     try {
-      await withPlatformTenant(tenantId, async (tx) => {
+      return await withPlatformTenant(tenantId, async (tx) => {
+        // The definer first (its own refusals: unknown tenant 404, owner no longer invited 409), then
+        // everything the answer needs is checked INSIDE the transaction: a failure rolls the new
+        // link back with it, so the old link stays valid and no audit is written for a link
+        // nobody could be given.
         const { rows } = await tx.execute<{ expires: Date | string }>(
           sql`SELECT public.platform_reissue_owner_activation(
             ${tenantId}::uuid, ${admin.adminId}::uuid, ${digest}::bytea, ${admin.ip}::inet,
             ${this.requestIdOf(admin)}::uuid) AS expires`,
         );
-        expiresAt = new Date(rows[0]!.expires);
-        domain = (await listDomains(tx, tenantId)).find((d) => d.isDefault)?.hostname ?? null;
+        const domain = (await listDomains(tx, tenantId)).find((d) => d.isDefault)?.hostname;
+        if (domain === undefined) throw new Error('PLATFORM_OWNER_LINK_INCOMPLETE');
+        const expiresAt = new Date(rows[0]?.expires ?? Number.NaN);
+        if (Number.isNaN(expiresAt.getTime())) throw new Error('PLATFORM_OWNER_LINK_INCOMPLETE');
+        return { domain, token, expiresAt };
       });
     } catch (error) {
       throw lifecycleException(error) ?? error;
     }
-    if (expiresAt === undefined || domain === null) {
-      throw new Error('PLATFORM_OWNER_LINK_INCOMPLETE');
-    }
-    return { domain, token, expiresAt };
   }
 
   /** Runs one definer in withPlatformTenant(target) and returns the new directory detail read in
