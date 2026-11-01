@@ -4,16 +4,31 @@
 // change of identity (login, logout, unrecoverable 401) and the query cache is dropped before the
 // next identity renders anything (lib/query-provider.tsx RULE).
 import { useQueryClient } from '@tanstack/react-query';
-import { createContext, useContext, useState, useSyncExternalStore, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { resetQueryCache } from '../query-provider';
 import { AuthSession, type AuthStatus } from './session';
 
 const AuthContext = createContext<AuthSession | null>(null);
 
+// The session starts 'unknown' and does not call the API by itself: the signed-in area (AppShell,
+// components/app/app-shell.tsx) calls session.ensure() on mount, public pages (login, activation)
+// never need a refresh.
 export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
   const queryClient = useQueryClient();
+  const clientRef = useRef(queryClient);
+  useEffect(() => {
+    clientRef.current = queryClient;
+  }, [queryClient]);
   const [session] = useState(
-    () => new AuthSession({ onChange: () => resetQueryCache(queryClient) }),
+    () => new AuthSession({ onChange: () => resetQueryCache(clientRef.current) }),
   );
   return <AuthContext.Provider value={session}>{children}</AuthContext.Provider>;
 }
