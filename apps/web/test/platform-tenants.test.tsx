@@ -31,6 +31,28 @@ const tenant = (n: number, over: Record<string, unknown> = {}) => ({
   createdAt: '2026-10-01T00:00:00.000Z',
   ...over,
 });
+const PLANS = {
+  items: [
+    {
+      id: PLAN.planId,
+      code: 'chuoi-5',
+      name: 'Chuỗi 5',
+      branchQuota: 5,
+      userQuota: 30,
+      priceNote: '2.000.000 đ/tháng',
+      active: true,
+    },
+    {
+      id: uid(91),
+      code: 'dung-thu',
+      name: 'Dùng thử',
+      branchQuota: 1,
+      userQuota: 5,
+      priceNote: null,
+      active: true,
+    },
+  ],
+};
 const page = (items: unknown[], nextCursor: string | null = null) => ({ items, nextCursor });
 
 describe('tenant list', () => {
@@ -110,6 +132,7 @@ describe('tenant creation', () => {
   const routes = (extra?: (c: Call) => Response | undefined) => (c: Call) => {
     const own = extra?.(c);
     if (own) return own;
+    if (c.path === '/platform/plans') return json(PLANS);
     if (c.path === '/platform/tenants' && c.method === 'GET') return json(page([tenant(1)]));
     return undefined;
   };
@@ -188,9 +211,29 @@ describe('tenant creation', () => {
     expect((screen.getByLabelText('Tên spa') as HTMLInputElement).value).toBe('Spa Hoa Mai');
   });
 
-  it('says so when there is no plan to choose', async () => {
-    mockApi((c) => (c.path === '/platform/tenants' ? json(page([])) : undefined));
+  it('lists the plans from /platform/plans even when there is no tenant yet, with their defaults', async () => {
+    const calls = mockApi((c) => {
+      if (c.path === '/platform/plans') return json(PLANS);
+      if (c.path === '/platform/tenants') return json(page([]));
+      return undefined;
+    });
     renderScreen(<TenantCreate />);
-    expect(await screen.findByText(/API chưa có danh sách gói/)).toBeTruthy();
+    const select = await screen.findByLabelText(/^Gói/);
+    expect(
+      within(select).getByRole('option', { name: 'Chuỗi 5 (chuoi-5) · 2.000.000 đ/tháng' }),
+    ).toBeTruthy();
+    expect(within(select).getByRole('option', { name: 'Dùng thử (dung-thu)' })).toBeTruthy();
+    expect(calls.some((c) => c.path === '/platform/tenants')).toBe(false);
+    await userEvent.selectOptions(select, uid(91));
+    expect((screen.getByLabelText('Cơ sở tối đa') as HTMLInputElement).placeholder).toBe('1');
+    expect((screen.getByLabelText('User tối đa') as HTMLInputElement).placeholder).toBe('5');
+    await userEvent.selectOptions(select, PLAN.planId);
+    expect((screen.getByLabelText('Cơ sở tối đa') as HTMLInputElement).placeholder).toBe('5');
+  });
+
+  it('says so when no plan is on sale', async () => {
+    mockApi((c) => (c.path === '/platform/plans' ? json({ items: [] }) : undefined));
+    renderScreen(<TenantCreate />);
+    expect(await screen.findByText('Chưa có gói nào đang bán để chọn.')).toBeTruthy();
   });
 });
