@@ -90,6 +90,40 @@
       }
     }
   },
+  "shell": {
+    "skipToContent": "Bỏ qua tới nội dung chính",
+    "loading": "Đang tải…",
+    "mainNav": "Menu chính",
+    "nav": {
+      "home": "Trang chủ"
+    },
+    "branch": {
+      "label": "Cơ sở",
+      "all": "Tất cả cơ sở"
+    },
+    "logout": "Đăng xuất",
+    "unavailable": {
+      "title": "Không kết nối được máy chủ",
+      "body": "Kiểm tra mạng rồi thử lại. Phiên đăng nhập của bạn chưa bị mất.",
+      "retry": "Thử lại"
+    },
+    "meError": {
+      "title": "Không tải được thông tin tài khoản",
+      "body": "Đã có lỗi khi tải hồ sơ của bạn. Thử lại sau ít phút.",
+      "retry": "Thử lại"
+    }
+  },
+  "status": {
+    "home": "Về trang chủ",
+    "notFound": {
+      "title": "Không tìm thấy trang",
+      "body": "Trang này không tồn tại hoặc bạn không có quyền xem."
+    },
+    "forbidden": {
+      "title": "Bạn chưa có quyền truy cập",
+      "body": "Tài khoản của bạn chưa được cấp quyền cho chức năng này. Hãy liên hệ quản lý của spa."
+    }
+  },
   "common": {
     "close": "Đóng",
     "dismiss": "Đóng thông báo",

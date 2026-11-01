@@ -1,0 +1,18 @@
+// Menu of the signed-in area. An item with `permission` shows only to users who hold it; items are
+// added here by the screens that exist (a link to a page that is not built would be a 404).
+import type { Permission } from '@spamkt/shared';
+import type { AppMessages } from '@/lib/i18n';
+import { can, type Me } from '@/lib/auth/use-me';
+
+export interface NavItem {
+  readonly key: keyof AppMessages['shell']['nav'];
+  readonly href: string;
+  readonly permission?: Permission;
+}
+
+export const NAV_ITEMS: readonly NavItem[] = [{ key: 'home', href: '/' }];
+
+export const visibleNavItems = (
+  me: Pick<Me, 'permissions'>,
+  items: readonly NavItem[] = NAV_ITEMS,
+) => items.filter((item) => item.permission === undefined || can(me, item.permission));
