@@ -56,6 +56,29 @@ function routes(current: () => unknown, extra?: (c: Call) => Response | undefine
     const own = extra?.(c);
     if (own) return own;
     if (c.path === `/platform/tenants/${ID}` && c.method === 'GET') return json(current());
+    if (c.path === '/platform/plans')
+      return json({
+        items: [
+          {
+            id: PLAN.planId,
+            code: 'chuoi-5',
+            name: 'Chuỗi 5',
+            branchQuota: 5,
+            userQuota: 30,
+            priceNote: null,
+            active: true,
+          },
+          {
+            id: uid(91),
+            code: 'dung-thu',
+            name: 'Dùng thử',
+            branchQuota: 1,
+            userQuota: 5,
+            priceNote: null,
+            active: true,
+          },
+        ],
+      });
     if (c.path === '/platform/tenants' && c.method === 'GET')
       return json({ items: [{ ...tenant(), subscription: sub() }], nextCursor: null });
     return undefined;
@@ -152,6 +175,29 @@ describe('tenant detail', () => {
     expect(
       (await screen.findByText(/Hạn mức cơ sở thấp hơn số cơ sở đang dùng/)).textContent,
     ).toContain('Đã lưu');
+  });
+
+  it('offers the plans of /platform/plans and sends a changed plan only', async () => {
+    const calls = mockApi(
+      routes(
+        () => tenant(),
+        (c) =>
+          c.method === 'PATCH'
+            ? json({ subscription: sub({ planId: uid(91), planCode: 'dung-thu' }), warnings: [] })
+            : undefined,
+      ),
+    );
+    open();
+    await userEvent.click(await screen.findByRole('button', { name: 'Sửa' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Sửa gói và hạn mức' });
+    await userEvent.selectOptions(
+      await within(dialog).findByRole('combobox', { name: 'Gói' }),
+      uid(91),
+    );
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ planId: uid(91) }),
+    );
   });
 
   it('refuses a non-numeric quota and an unchanged form before calling the API', async () => {

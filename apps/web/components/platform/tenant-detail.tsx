@@ -21,7 +21,7 @@ import { ApiError, unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { platformErrorKey } from '@/lib/platform/errors';
-import { usePlanOptions } from '@/lib/platform/use-plans';
+import { planLabel, usePlanOptions } from '@/lib/platform/use-plans';
 
 type Detail = components['schemas']['PlatformTenantDetailDto'];
 type Domain = components['schemas']['PlatformDomainDto'];
@@ -400,8 +400,8 @@ function PlanDialog({
   };
 
   // The current plan is always an option even when no other tenant lists it.
-  const options = new Map(plans.map((p) => [p.id, p.code]));
-  if (sub) options.set(sub.planId, sub.planCode);
+  const options = new Map(plans.map((p) => [p.id, planLabel(p)]));
+  if (sub && !options.has(sub.planId)) options.set(sub.planId, sub.planCode);
 
   return (
     <Dialog
