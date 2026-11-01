@@ -42,6 +42,8 @@ import {
   meResponseSchema,
   platformAccessTokenResponseSchema,
   platformLoginRequestSchema,
+  platformPlanListResponseSchema,
+  platformPlanSchema,
   platformTenantCreateRequestSchema,
   platformTenantCreateResponseSchema,
   platformTenantDetailSchema,
@@ -212,7 +214,8 @@ describe('OpenAPI generation', () => {
       '/platform/auth/login',
       '/platform/auth/logout',
       '/platform/auth/refresh',
-      '/platform/tenants', // S1-16l
+      '/platform/plans', // S1-16l
+      '/platform/tenants',
       '/platform/tenants/{id}',
       '/platform/tenants/{id}/domains',
       '/platform/tenants/{id}/domains/remove',
@@ -398,6 +401,8 @@ describe('development push check (S0-11c)', () => {
       ['PlatformTenantOwnerDto', platformTenantCreateRequestSchema.shape.owner],
       ['PlatformTenantCreateResponseDto', platformTenantCreateResponseSchema],
       ['PlatformTenantListDto', platformTenantListResponseSchema],
+      ['PlatformPlanDto', platformPlanSchema],
+      ['PlatformPlanListDto', platformPlanListResponseSchema],
       ['PlatformTenantSummaryDto', platformTenantSummarySchema],
       ['PlatformTenantDetailDto', platformTenantDetailSchema],
       ['PlatformSubscriptionDto', tenantSubscriptionSchema],

@@ -12,6 +12,7 @@ import {
   hostnameSchema,
   PLATFORM_TENANT_ERROR_CODES,
   type PlatformTenantCreateRequest,
+  type PlatformPlanListResponse,
   type PlatformTenantDetail,
   type PlatformTenantListQuery,
   type PlatformTenantListResponse,
@@ -29,7 +30,13 @@ import { type Tx, withPlatform, withPlatformTenant } from '../../../platform/db/
 import { newCredentialToken } from '../../auth/credential-token.repository.js';
 import { lifecycleException } from './lifecycle-errors.js';
 import { ProvisionError, ProvisionTenantService } from './provision-tenant.service.js';
-import { getTenantDetail, isCursorId, listDomains, listTenants } from './tenants.repository.js';
+import {
+  getTenantDetail,
+  isCursorId,
+  listActivePlans,
+  listDomains,
+  listTenants,
+} from './tenants.repository.js';
 
 /** Who acts: the authenticated Super Admin (from the platform session, never from a body). */
 export interface AdminContext {
@@ -67,6 +74,11 @@ export class PlatformTenantsService {
       throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     }
     return withPlatform((tx) => listTenants(tx, query));
+  }
+
+  /** The active plans, for the create-tenant form. */
+  async listPlans(): Promise<PlatformPlanListResponse> {
+    return { items: await withPlatform((tx) => listActivePlans(tx)) };
   }
 
   async get(tenantId: string): Promise<PlatformTenantDetail> {

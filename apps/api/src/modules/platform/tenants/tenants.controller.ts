@@ -49,6 +49,8 @@ import {
   tenantDomainRequestSchema,
   tenantSuspendRequestSchema,
   TENANT_STATUSES,
+  type PlatformPlanListResponse,
+  PLATFORM_PLAN_LIST_MAX,
   type PlatformTenantDetail,
   type PlatformTenantListResponse,
   type SubscriptionChangeResponse,
@@ -161,8 +163,36 @@ class PlatformDomainRequestDto {
   hostname!: string;
 }
 
+class PlatformPlanDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ maxLength: 40 }) code!: string;
+  @ApiProperty() name!: string;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 1,
+    description: 'Default branch quota of a new subscription.',
+  })
+  branchQuota!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 1,
+    description: 'Default user quota of a new subscription.',
+  })
+  userQuota!: number;
+  @ApiProperty({ type: String, nullable: true, description: 'Display only, no billing.' })
+  priceNote!: string | null;
+  @ApiProperty({ enum: [true] }) active!: true;
+}
+
+class PlatformPlanListDto implements PlatformPlanListResponse {
+  @ApiProperty({ type: [PlatformPlanDto], maxItems: PLATFORM_PLAN_LIST_MAX })
+  items!: PlatformPlanDto[];
+}
+
 /** Swagger classes of this controller (component names checked by the OpenAPI tests). */
 export const PLATFORM_TENANT_MODELS = {
+  PlatformPlanDto,
+  PlatformPlanListDto,
   PlatformSubscriptionDto,
   PlatformDomainDto,
   PlatformTenantSummaryDto,
@@ -439,3 +469,22 @@ export class PlatformTenantsController {
 }
 
 const unavailable = () => new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE);
+
+/** GET /api/platform/plans: the active plans for the create-tenant form (no tenant, no cursor). */
+@ApiTags('platform-tenants')
+@Controller('platform/plans')
+@Platform()
+export class PlatformPlansController {
+  constructor(@Inject(PlatformTenantsService) private readonly tenants: PlatformTenantsService) {}
+
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'platformListPlans',
+    summary: 'Active plans (code, name, default quotas), at most 100.',
+  })
+  @ApiOkResponse({ type: PlatformPlanListDto })
+  list(): Promise<PlatformPlanListResponse> {
+    return guarded(this.tenants.listPlans());
+  }
+}
