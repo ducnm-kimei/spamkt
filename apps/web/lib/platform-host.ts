@@ -30,3 +30,38 @@ export function decidePage(
   }
   return inPlatformArea ? 'not-found' : 'allow';
 }
+
+/**
+ * An absolute URL on the host the visitor used. `request.url` can carry the internal origin of the
+ * Node server behind the proxy (http://0.0.0.0:3000), so the public origin is rebuilt from the Host
+ * header and X-Forwarded-Proto (Caddy sets both); only http and https are accepted.
+ */
+export function publicUrl(
+  path: string,
+  hostHeader: string | null | undefined,
+  forwardedProto: string | null | undefined,
+  fallbackProto: string,
+): URL {
+  const proto = (forwardedProto ?? '').split(',')[0]!.trim().toLowerCase();
+  const scheme = proto === 'http' || proto === 'https' ? proto : fallbackProto.replace(/:$/, '');
+  const host = (hostHeader ?? '').trim();
+  // A Host header that is not a plain host[:port] would build a different origin: ignore it.
+  if (!/^[a-z0-9.-]+(:\d{1,5})?$/i.test(host)) return new URL(path, `${scheme}://invalid.invalid`);
+  return new URL(path, `${scheme}://${host}`);
+}
+
+let warned = false;
+/** Warn once when a production server has no PLATFORM_HOST: /quan-tri is then closed everywhere. */
+export function warnIfPlatformHostMissing(
+  env: { NODE_ENV?: string; PLATFORM_HOST?: string },
+  warn: (message: string) => void,
+): void {
+  if (warned || env.NODE_ENV !== 'production' || hostnameOf(env.PLATFORM_HOST) !== '') return;
+  warned = true;
+  warn('PLATFORM_HOST is not set: the Super Admin area (/quan-tri) is closed on every host.');
+}
+
+/** For tests. */
+export function resetPlatformHostWarning(): void {
+  warned = false;
+}

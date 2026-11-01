@@ -197,8 +197,7 @@
       "logout": "Thoát",
       "empty": "Danh sách và quản lý tenant sẽ có ở bản sau.",
       "unavailable": "Không kết nối được máy chủ.",
-      "retry": "Thử lại",
-      "skip": "Bỏ qua tới nội dung chính"
+      "retry": "Thử lại"
     }
   }
 }

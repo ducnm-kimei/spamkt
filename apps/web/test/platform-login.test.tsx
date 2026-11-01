@@ -68,6 +68,43 @@ describe('PlatformLogin', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('tries even when the browser says it is offline, and words the failure for it', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))),
+    );
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    wrap(<PlatformLogin />);
+    await fill();
+    expect((await screen.findByRole('alert')).textContent).toContain('Không có kết nối');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+  });
+
+  it('links the error to the fields and moves focus to the first one at fault', async () => {
+    mockApi(() => undefined);
+    wrap(<PlatformLogin />);
+    await userEvent.type(screen.getByLabelText('Email'), 'admin@spamkt.vn');
+    await userEvent.click(screen.getByRole('button', { name: 'Đăng nhập' }));
+    const alert = await screen.findByRole('alert');
+    const password = screen.getByLabelText('Mật khẩu');
+    expect(password.getAttribute('aria-invalid')).toBe('true');
+    expect(password.getAttribute('aria-describedby')).toBe(alert.id);
+    expect(document.activeElement).toBe(password);
+    expect(screen.getByLabelText('Email').getAttribute('aria-invalid')).toBeNull();
+  });
+
+  it('after a refused login, marks the fields and returns focus to the password', async () => {
+    mockApi(() => problem(401, 'PLATFORM_AUTH_INVALID_CREDENTIALS'));
+    wrap(<PlatformLogin />);
+    await fill();
+    const alert = await screen.findByRole('alert');
+    for (const label of ['Email', 'Mật khẩu', 'Mã xác thực (6 số)']) {
+      expect(screen.getByLabelText(label).getAttribute('aria-describedby')).toContain(alert.id);
+    }
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Mật khẩu')));
+  });
+
   it('reads every failure alike and empties the password and the code', async () => {
     mockApi(() => problem(401, 'PLATFORM_AUTH_INVALID_CREDENTIALS'));
     wrap(<PlatformLogin />);

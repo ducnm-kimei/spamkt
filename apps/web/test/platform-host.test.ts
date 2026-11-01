@@ -1,7 +1,13 @@
 import { NextRequest } from 'next/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { config, proxy } from '../proxy';
-import { decidePage, hostnameOf } from '../lib/platform-host';
+import {
+  decidePage,
+  hostnameOf,
+  publicUrl,
+  resetPlatformHostWarning,
+  warnIfPlatformHostMissing,
+} from '../lib/platform-host';
 
 const ADMIN = 'admin.spa.localhost';
 
@@ -76,5 +82,45 @@ describe('proxy', () => {
       expect(re.test(p), p).toBe(false);
     }
     for (const p of ['/quan-tri', '/dang-nhap', '/']) expect(re.test(p), p).toBe(true);
+  });
+});
+
+describe('public redirect origin', () => {
+  it('uses the visitor-facing host and scheme, not the internal origin behind the proxy', () => {
+    vi.stubEnv('PLATFORM_HOST', 'admin.spa-co.shop');
+    const request = new NextRequest('http://0.0.0.0:3000/', {
+      headers: { host: 'admin.spa-co.shop', 'x-forwarded-proto': 'https' },
+    });
+    const res = proxy(request);
+    expect(res.status).toBe(307);
+    expect(res.headers.get('location')).toBe('https://admin.spa-co.shop/quan-tri');
+    vi.unstubAllEnvs();
+  });
+
+  it('takes the first forwarded scheme, ignores junk, and rejects a malformed Host', () => {
+    expect(publicUrl('/quan-tri', 'a.test', 'https, http', 'http:').href).toBe(
+      'https://a.test/quan-tri',
+    );
+    expect(publicUrl('/quan-tri', 'a.test:8080', 'javascript', 'http:').href).toBe(
+      'http://a.test:8080/quan-tri',
+    );
+    expect(publicUrl('/quan-tri', 'evil.test/x@y', 'https', 'http:').hostname).toBe(
+      'invalid.invalid',
+    );
+  });
+});
+
+describe('missing PLATFORM_HOST in production', () => {
+  it('warns once, only in production', () => {
+    resetPlatformHostWarning();
+    const warn = vi.fn();
+    warnIfPlatformHostMissing({ NODE_ENV: 'development' }, warn);
+    warnIfPlatformHostMissing({ NODE_ENV: 'production', PLATFORM_HOST: 'admin.spa-co.shop' }, warn);
+    expect(warn).not.toHaveBeenCalled();
+    warnIfPlatformHostMissing({ NODE_ENV: 'production' }, warn);
+    warnIfPlatformHostMissing({ NODE_ENV: 'production', PLATFORM_HOST: ' ' }, warn);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0]).toContain('PLATFORM_HOST');
+    resetPlatformHostWarning();
   });
 });

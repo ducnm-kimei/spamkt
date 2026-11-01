@@ -6,7 +6,7 @@
 // /quan-tri (no `next`), so there is nothing to redirect elsewhere.
 import { PLATFORM_TOTP_DIGITS } from '@spamkt/shared';
 import { useRouter } from 'next/navigation';
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { AuthCard, FormError } from '@/components/auth/auth-card';
 import { Button } from '@/components/ui/button';
@@ -26,15 +26,34 @@ export function PlatformLogin() {
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [reveal, setReveal] = useState(false);
-  const [missing, setMissing] = useState(false);
+  const [missing, setMissing] = useState<'email' | 'password' | 'code' | null>(null);
   const [failure, setFailure] = useState<AuthFailure | null>(null);
   const [pending, setPending] = useState(false);
 
+  const refs = {
+    email: useRef<HTMLInputElement>(null),
+    password: useRef<HTMLInputElement>(null),
+    code: useRef<HTMLInputElement>(null),
+  };
+  const invalid = (field: 'email' | 'password' | 'code') => missing === field || failure !== null;
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (pending || !online) return;
-    if (!email.trim() || !password || code.length !== PLATFORM_TOTP_DIGITS) return setMissing(true);
-    setMissing(false);
+    if (pending) return;
+    // navigator.onLine is a hint, not proof: always try, and use it only to word the failure.
+    const empty = !email.trim()
+      ? 'email'
+      : !password
+        ? 'password'
+        : code.length !== PLATFORM_TOTP_DIGITS
+          ? 'code'
+          : null;
+    if (empty) {
+      setMissing(empty);
+      refs[empty].current?.focus();
+      return;
+    }
+    setMissing(null);
     setFailure(null);
     setPending(true);
     try {
@@ -49,6 +68,8 @@ export function PlatformLogin() {
       setFailure(describeAuthError(error));
       setPassword('');
       setCode('');
+      refs.password.current?.focus();
+    } finally {
       setPending(false);
     }
   };
@@ -60,7 +81,9 @@ export function PlatformLogin() {
         ? failure.minutes === null
           ? t('errors.tooManyUnknown')
           : t('errors.tooMany', { minutes: failure.minutes })
-        : t('errors.unavailable')
+        : online
+          ? t('errors.unavailable')
+          : t('login.offline')
     : null;
 
   return (
@@ -78,6 +101,9 @@ export function PlatformLogin() {
             autoComplete="username"
             autoCapitalize="none"
             spellCheck={false}
+            ref={refs.email}
+            aria-invalid={invalid('email') || undefined}
+            aria-describedby={invalid('email') ? ids.error : undefined}
           />
         </div>
         <div className="flex flex-col gap-1">
@@ -92,6 +118,9 @@ export function PlatformLogin() {
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
               className="pr-12"
+              ref={refs.password}
+              aria-invalid={invalid('password') || undefined}
+              aria-describedby={invalid('password') ? ids.error : undefined}
             />
             <Button
               variant="ghost"
@@ -118,24 +147,21 @@ export function PlatformLogin() {
             inputMode="numeric"
             autoComplete="one-time-code"
             spellCheck={false}
-            aria-describedby={ids.hint}
+            ref={refs.code}
+            aria-invalid={invalid('code') || undefined}
+            aria-describedby={invalid('code') ? `${ids.hint} ${ids.error}` : ids.hint}
             className="text-center tracking-[0.5em]"
           />
           <p id={ids.hint} className="text-sm text-ink-muted">
             {t('login.totpHint')}
           </p>
         </div>
-        {missing ? (
+        {missing !== null ? (
           <FormError id={ids.error}>{t('login.required')}</FormError>
         ) : message ? (
           <FormError id={ids.error}>{message}</FormError>
         ) : null}
-        {!online ? (
-          <p role="status" className="text-sm font-medium">
-            {t('login.offline')}
-          </p>
-        ) : null}
-        <Button type="submit" aria-disabled={pending || !online} className="w-full">
+        <Button type="submit" aria-disabled={pending} className="w-full">
           {pending ? t('login.submitting') : t('login.submit')}
         </Button>
       </form>
