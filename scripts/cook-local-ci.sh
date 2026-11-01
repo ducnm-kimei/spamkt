@@ -64,18 +64,23 @@ export COMPOSE_PROJECT_NAME=$PROJECT
 # Same order as the old ci.yml: backend (gen-check, lint, migrate, test) then web (web-check, web-build).
 STEPS="gen-check lint migrate test web-check web-build"
 [ "$MODE" = web-only ] && STEPS="gen-check lint web-test web-check web-build"
+# make -f Makefile -f <extra>: the web-test rule is supplied from outside the clone, so a PR branch
+# that predates the Makefile target still runs it (the later rule wins; same recipe once merged).
+WEBTEST_MK="$OUT/web-test-$SHORT.mk"
+printf 'web-test:\n\t$(TOOLS_NODEPS) npm test -w apps/web\n' > "$WEBTEST_MK"
+run_make() { make -f Makefile -f "$WEBTEST_MK" "$1"; }
 NET_ERR='ECONNRESET|ETIMEDOUT|EIDLETIMEOUT|EAI_AGAIN|network aborted|TLS handshake timeout|i/o timeout|failed to do request|dependency install failed'
 steps_json=""
 ok=true
 : > "$LOG"
 for s in $STEPS; do
   echo "== make $s ($SHORT)" >> "$LOG"
-  make "$s" >> "$LOG" 2>&1; rc=$?
+  run_make "$s" >> "$LOG" 2>&1; rc=$?
   # A network blip while npm/docker downloads is not a code failure: retry that step (twice, after a pause).
   for wait in 30 120; do
     [ $rc -ne 0 ] && tail -60 "$LOG" | grep -qE "$NET_ERR" || break
     echo "== retry make $s in ${wait}s after network error" >> "$LOG"; sleep "$wait"
-    make "$s" >> "$LOG" 2>&1; rc=$?
+    run_make "$s" >> "$LOG" 2>&1; rc=$?
   done
   steps_json+="\"$s\":$rc,"
   echo "make $s: $rc"
