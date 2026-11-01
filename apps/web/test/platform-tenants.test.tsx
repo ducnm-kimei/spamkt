@@ -218,10 +218,10 @@ describe('tenant creation', () => {
       return undefined;
     });
     renderScreen(<TenantCreate />);
-    const select = await screen.findByLabelText(/^Gói/);
     expect(
-      within(select).getByRole('option', { name: 'Chuỗi 5 (chuoi-5) · 2.000.000 đ/tháng' }),
+      await screen.findByRole('option', { name: 'Chuỗi 5 (chuoi-5) · 2.000.000 đ/tháng' }),
     ).toBeTruthy();
+    const select = screen.getByLabelText(/^Gói/);
     expect(within(select).getByRole('option', { name: 'Dùng thử (dung-thu)' })).toBeTruthy();
     expect(calls.some((c) => c.path === '/platform/tenants')).toBe(false);
     await userEvent.selectOptions(select, uid(91));
