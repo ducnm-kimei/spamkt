@@ -242,4 +242,24 @@ describe('unwrap', () => {
       unwrap(createApiClient({ baseUrl: 'http://api.test', fetch }).GET('/healthz')),
     ).rejects.toThrow('fetch failed');
   });
+
+  it('reads Retry-After in whole seconds and ignores anything else', async () => {
+    const answer = (retryAfter: string | null) => () =>
+      new Response(null, {
+        status: 429,
+        headers: retryAfter === null ? {} : { 'Retry-After': retryAfter },
+      });
+    const run = async (retryAfter: string | null) => {
+      const { fetch } = fakeFetch(answer(retryAfter));
+      const error = await unwrap(
+        createApiClient({ baseUrl: 'http://api.test', fetch }).GET('/healthz'),
+      ).catch((e: unknown) => e);
+      return (error as ApiError).retryAfterSeconds;
+    };
+    expect(await run('120')).toBe(120);
+    expect(await run('999999')).toBe(86_400);
+    expect(await run('Wed, 21 Oct 2026 07:28:00 GMT')).toBeNull();
+    expect(await run('-5')).toBeNull();
+    expect(await run(null)).toBeNull();
+  });
 });
