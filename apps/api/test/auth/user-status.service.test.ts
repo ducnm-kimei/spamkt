@@ -23,13 +23,8 @@ import { type StatusActor, UserStatusService } from '../../src/modules/auth/user
 import type { PermissionCache } from '../../src/modules/rbac/permission-cache.js';
 import { PermissionChanges } from '../../src/modules/rbac/permission-change.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
-import {
-  closeDatabase,
-  withPlatform,
-  withPlatformTenant,
-  withTenant,
-} from '../../src/platform/db/index.js';
-import { createBareTenant } from '../support/bare-tenant-fixture.js';
+import { closeDatabase, withPlatform, withTenant } from '../../src/platform/db/index.js';
+import { createBareTenant, insertSubscription, setQuotas } from '../support/bare-tenant-fixture.js';
 
 afterAll(closeDatabase);
 
@@ -132,15 +127,12 @@ async function fixture() {
   const [trial] = await withPlatform((tx) =>
     tx.select({ id: plans.id }).from(plans).where(eq(plans.code, 'trial')),
   );
-  await withPlatformTenant(tenantId, (tx) =>
-    tx.insert(subscriptions).values({
-      tenantId,
-      planId: trial!.id,
-      branchQuota: 3,
-      userQuota: 20,
-      usedUsers: 10,
-    }),
-  );
+  await insertSubscription(tenantId, {
+    planId: trial!.id,
+    branchQuota: 3,
+    userQuota: 20,
+    usedUsers: 10,
+  });
   const actor = (k: string): StatusActor => ({ tenantId, userId: ids[k]! });
   return { tenantId, ids, sessions, actor };
 }
@@ -171,9 +163,7 @@ const usage = (tenantId: string) =>
     return r?.used;
   });
 const setQuota = (tenantId: string, userQuota: number, usedUsers: number) =>
-  withPlatformTenant(tenantId, (tx) =>
-    tx.update(subscriptions).set({ userQuota, updatedAt: new Date() }),
-  ).then(() =>
+  setQuotas(tenantId, { userQuota }).then(() =>
     withTenant(tenantId, (tx) =>
       tx.execute(sql`UPDATE subscriptions SET used_users = ${usedUsers}`),
     ),

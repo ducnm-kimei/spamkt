@@ -11,7 +11,6 @@ import {
   plans,
   rolePermissions,
   roles,
-  subscriptions,
   userBranchRoles,
   users,
 } from '../../src/db/schema/index.js';
@@ -21,13 +20,8 @@ import type { PermissionCache } from '../../src/modules/rbac/permission-cache.js
 import { PermissionChanges } from '../../src/modules/rbac/permission-change.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { StaffCreateService } from '../../src/modules/user/staff-create.service.js';
-import {
-  closeDatabase,
-  withPlatform,
-  withPlatformTenant,
-  withTenant,
-} from '../../src/platform/db/index.js';
-import { createBareTenant } from '../support/bare-tenant-fixture.js';
+import { closeDatabase, withPlatform, withTenant } from '../../src/platform/db/index.js';
+import { createBareTenant, insertSubscription } from '../support/bare-tenant-fixture.js';
 
 const tokenFault = vi.hoisted(() => ({ on: false }));
 vi.mock('../../src/modules/auth/credential-link.service.js', async (original) => {
@@ -91,9 +85,7 @@ async function fixture(quota: number | null = 50) {
         maxUsers: 99,
       }),
     );
-    await withPlatformTenant(tenantId, (tx) =>
-      tx.insert(subscriptions).values({ tenantId, planId, branchQuota: 9, userQuota: quota }),
-    );
+    await insertSubscription(tenantId, { planId, branchQuota: 9, userQuota: quota });
   }
   const sys = await withTenant(tenantId, async (tx) => {
     const s = await seedSystemRoles(tx, tenantId);
