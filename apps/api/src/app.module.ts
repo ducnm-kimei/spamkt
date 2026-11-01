@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { NestFactory, Reflector } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { AuditLogModule } from './modules/audit/audit-log.module.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthGuard } from './modules/auth/auth.guard.js';
 import { AuthModule } from './modules/auth/auth.module.js';
@@ -97,6 +98,7 @@ export async function createApp(
     TenantProfileModule,
     BranchModule,
     UserModule,
+    AuditLogModule,
     // Without the platform settings neither the guard nor these routes exist: 404 (fail closed).
     ...(platform === undefined ? [] : [PlatformAuthModule]),
     DevPushModule.register(config),
