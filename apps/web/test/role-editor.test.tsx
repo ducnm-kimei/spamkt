@@ -1,0 +1,173 @@
+// @vitest-environment jsdom
+// S1-20b: the permission matrix of a custom role.
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { RoleDetail } from '../components/roles/role-detail';
+import {
+  json,
+  mockApi,
+  ownerMe,
+  polyfillDialog,
+  problem,
+  renderScreen,
+  uid,
+  type Call,
+} from './helpers/api-harness';
+
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+
+beforeAll(polyfillDialog);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const ID = uid(32);
+const role = (over: Record<string, unknown> = {}) => ({
+  id: ID,
+  name: 'Lễ tân',
+  systemKey: null,
+  isSystem: false,
+  basedOnRoleId: null,
+  version: 3,
+  createdAt: '2026-10-01T00:00:00.000Z',
+  updatedAt: '2026-10-01T00:00:00.000Z',
+  grants: [{ permission: 'chat.view', scope: 'assigned' }],
+  ...over,
+});
+// A manager of one branch: role.manage at branch scope, and chat.view / customer.view at branch.
+const branchScope = { all: false, branchIds: [uid(2)], assigned: false, own: false };
+const managerRoleMe = {
+  user: { id: uid(4), fullName: 'Quản Lý', email: null, phoneMasked: null },
+  isOwner: false,
+  memberships: [],
+  branches: [{ id: uid(2), name: 'Cơ sở Q1' }],
+  permissions: {
+    'role.manage': branchScope,
+    'chat.view': branchScope,
+    'customer.view': branchScope,
+  },
+};
+
+function setup(me: unknown, extra?: (c: Call) => Response | undefined, current = role()) {
+  return mockApi((c) => {
+    const own = extra?.(c);
+    if (own) return own;
+    if (c.path === '/me') return json(me);
+    if (c.path === `/roles/${ID}` && c.method === 'GET') return json(current);
+    return undefined;
+  });
+}
+const radio = (name: string) => screen.findByRole('radio', { name }) as Promise<HTMLInputElement>;
+
+// The matrix renders ~130 radios; on a busy CI machine a test can pass 5 s.
+describe('role editor', { timeout: 30_000 }, () => {
+  it('shows the current choice per permission and lets an owner pick any scope', async () => {
+    setup(ownerMe);
+    renderScreen(<RoleDetail id={ID} />);
+    expect((await radio('Xem hội thoại: Được chỉ định')).checked).toBe(true);
+    expect((await radio('Xem hội thoại: Toàn chuỗi')).disabled).toBe(false);
+    expect((await radio('Gửi tin: Không')).checked).toBe(true);
+  });
+
+  it('disables "Toàn chuỗi" and permissions the manager lacks, but keeps what they can grant', async () => {
+    setup(managerRoleMe);
+    renderScreen(<RoleDetail id={ID} />);
+    expect((await radio('Xem hội thoại: Toàn chuỗi')).disabled).toBe(true);
+    expect((await radio('Xem hội thoại: Cơ sở')).disabled).toBe(false);
+    expect((await radio('Xem khách: Toàn chuỗi')).disabled).toBe(true);
+    expect((await radio('Gửi tin: Cơ sở')).disabled).toBe(true);
+    // "Không" is always a choice.
+    expect((await radio('Gửi tin: Không')).disabled).toBe(false);
+  });
+
+  it('offers no choice for the owner-only channel permission and the Phase 2 inventory', async () => {
+    setup(ownerMe);
+    renderScreen(<RoleDetail id={ID} />);
+    await radio('Xem hội thoại: Không');
+    expect(screen.queryByRole('radio', { name: /Kết nối Zalo/ })).toBeNull();
+    expect(screen.queryByRole('radio', { name: /Xem kho/ })).toBeNull();
+    expect(screen.getByText('Chỉ Chủ sở hữu — không cấp được cho role khác')).toBeTruthy();
+  });
+
+  it('needs a second confirmation before a sensitive permission is granted', async () => {
+    const calls = setup(ownerMe, (c) =>
+      c.method === 'PATCH' ? json(role({ version: 4 })) : undefined,
+    );
+    renderScreen(<RoleDetail id={ID} />);
+    await userEvent.click(await radio('Xuất danh sách khách: Cơ sở'));
+    const dialog = await screen.findByRole('dialog', { name: 'Cấp quyền nhạy cảm?' });
+    expect((await radio('Xuất danh sách khách: Cơ sở')).checked).toBe(false);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+    expect((await radio('Xuất danh sách khách: Cơ sở')).checked).toBe(false);
+    await userEvent.click(await radio('Xuất danh sách khách: Cơ sở'));
+    await userEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cấp quyền' }),
+    );
+    expect((await radio('Xuất danh sách khách: Cơ sở')).checked).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({
+        version: 3,
+        name: 'Lễ tân',
+        grants: [
+          { permission: 'chat.view', scope: 'assigned' },
+          { permission: 'customer.export', scope: 'branch' },
+        ],
+      }),
+    );
+  });
+
+  it('turning a permission off needs no confirmation, and save is inert until something changes', async () => {
+    const calls = setup(ownerMe);
+    renderScreen(<RoleDetail id={ID} />);
+    const save = await screen.findByRole('button', { name: 'Lưu' });
+    await userEvent.click(save);
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+    await userEvent.click(await radio('Xem hội thoại: Không'));
+    expect((await radio('Xem hội thoại: Không')).checked).toBe(true);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([
+    [403, 'ROLE_ESCALATION', 'không thể cấp quyền hay phạm vi lớn hơn'],
+    [409, 'ROLE_NAME_TAKEN', 'trùng tên'],
+    [409, 'VERSION_CONFLICT', 'vừa được người khác sửa'],
+  ])('keeps the selection when the server answers %s %s', async (status, code, text) => {
+    setup(ownerMe, (c) => (c.method === 'PATCH' ? problem(status, code) : undefined));
+    renderScreen(<RoleDetail id={ID} />);
+    await userEvent.click(await radio('Xem hội thoại: Cơ sở'));
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    expect((await screen.findByText(new RegExp(text))).textContent).toContain('!');
+    expect((await radio('Xem hội thoại: Cơ sở')).checked).toBe(true);
+    if (code === 'VERSION_CONFLICT')
+      expect(screen.getByRole('button', { name: 'Tải lại bản mới' })).toBeTruthy();
+  });
+
+  it('asks for a name, and renames together with the grants', async () => {
+    const calls = setup(ownerMe, (c) =>
+      c.method === 'PATCH' ? json(role({ name: 'Lễ tân mới', version: 4 })) : undefined,
+    );
+    renderScreen(<RoleDetail id={ID} />);
+    const name = await screen.findByLabelText('Tên role');
+    await userEvent.clear(name);
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    expect((await screen.findByText(/Nhập tên role/)).textContent).toBeTruthy();
+    await userEvent.type(name, 'Lễ tân mới');
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'PATCH')?.body).toMatchObject({
+        name: 'Lễ tân mới',
+        version: 3,
+      }),
+    );
+  });
+
+  it('system roles have no editor', async () => {
+    setup(ownerMe, undefined, role({ isSystem: true, systemKey: 'sale', name: 'Sale' }));
+    renderScreen(<RoleDetail id={ID} />);
+    await screen.findByText(/Role hệ thống: chỉ xem/);
+    expect(screen.queryByRole('radio')).toBeNull();
+  });
+});
