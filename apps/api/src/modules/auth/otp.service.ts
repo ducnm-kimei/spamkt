@@ -309,7 +309,8 @@ export class OtpService {
       const [tenant] = await tx
         .select({ s: tenants.status })
         .from(tenants)
-        .where(eq(tenants.id, ctx.tenantId));
+        .where(eq(tenants.id, ctx.tenantId))
+        .for('share'); // S1-16m: waits for a suspension in flight (see LoginService.tenantGate)
       const locked = await lockLoginCredential(tx, known.userId);
       const row = await readOtpChallenge(tx, ctx.tenantId, body.challengeId, true);
       if (row === undefined || row.userId !== known.userId || !row.live) return { kind: 'failed' };

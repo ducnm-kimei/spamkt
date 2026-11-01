@@ -201,7 +201,10 @@ async function tenantGate(tx: Tx, tenantId: string) {
   const [row] = await tx
     .select({ s: tenants.status, settings: tenants.settings })
     .from(tenants)
-    .where(eq(tenants.id, tenantId));
+    .where(eq(tenants.id, tenantId))
+    // FOR SHARE (S1-16m): a suspension in flight holds the row, so this read waits for its commit and
+    // then sees 'suspended': no session is created between its cutoff and its commit.
+    .for('share');
   return { active: row?.s === 'active', otpRequired: otpRequiredBy(row?.settings) };
 }
 
