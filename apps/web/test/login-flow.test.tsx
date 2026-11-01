@@ -319,7 +319,9 @@ describe('one-time code step', () => {
 
   it('keeps counting wrong codes across a resend, as the server does', async () => {
     await toOtp((path) =>
-      path === '/auth/otp/resend' ? new Response(null, { status: 204 }) : problem(401, 'OTP_INVALID'),
+      path === '/auth/otp/resend'
+        ? new Response(null, { status: 204 })
+        : problem(401, 'OTP_INVALID'),
     );
     const field = screen.getByLabelText('Mã xác thực');
     const wrongCode = async () => {
