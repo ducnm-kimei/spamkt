@@ -54,3 +54,18 @@ export function rememberBranch(
     // The choice just is not remembered.
   }
 }
+
+/**
+ * The choice to show for the CURRENT list of branches: "all" stays all while there is something to
+ * choose from, a single branch is that branch, and a chosen branch the user no longer has (removed
+ * from their roles, archived) falls back to the first one they do have.
+ */
+export function reconcileBranch(
+  choice: BranchChoice,
+  branches: readonly BranchRef[],
+): BranchChoice {
+  if (branches.length === 0) return null;
+  if (branches.length === 1) return branches[0]!.id;
+  if (choice === null) return null;
+  return branches.some((b) => b.id === choice) ? choice : branches[0]!.id;
+}
