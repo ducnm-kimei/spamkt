@@ -417,6 +417,27 @@
       "notFound": "Không tìm thấy cơ sở này.",
       "invalid": "Thông tin chưa hợp lệ. Kiểm tra lại các trường.",
       "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+    },
+    "logo": {
+      "title": "Logo",
+      "alt": "Logo của spa",
+      "none": "Chưa có logo.",
+      "choose": "Chọn ảnh",
+      "replace": "Đổi logo",
+      "remove": "Gỡ logo",
+      "hint": "PNG, JPEG hoặc WebP, tối đa 1 MiB.",
+      "uploading": "Đang tải lên…",
+      "saved": "Đã cập nhật logo.",
+      "removed": "Đã gỡ logo.",
+      "removeTitle": "Gỡ logo?",
+      "removeBody": "Logo sẽ không còn hiện cho nhân viên.",
+      "errors": {
+        "type": "Chỉ nhận ảnh PNG, JPEG hoặc WebP.",
+        "size": "Ảnh lớn hơn 1 MiB.",
+        "invalid": "Ảnh không hợp lệ hoặc quá lớn.",
+        "upload": "Không tải ảnh lên được. Thử lại.",
+        "generic": "Chưa cập nhật được logo. Thử lại sau ít phút."
+      }
     }
   },
   "perm": {
