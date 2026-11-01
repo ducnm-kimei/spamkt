@@ -29,7 +29,7 @@ import {
   type RouteSpec,
   type TargetRef,
 } from '../support/permission-specs.js';
-import { bindHost, openSession, type Server, startServer } from '../support/session-http.js';
+import { bindHost, type Server, startServer } from '../support/session-http.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import {
   actorToken,
