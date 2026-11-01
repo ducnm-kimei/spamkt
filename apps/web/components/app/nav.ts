@@ -10,7 +10,10 @@ export interface NavItem {
   readonly permission?: Permission;
 }
 
-export const NAV_ITEMS: readonly NavItem[] = [{ key: 'home', href: '/' }];
+export const NAV_ITEMS: readonly NavItem[] = [
+  { key: 'home', href: '/' },
+  { key: 'settings', href: '/cai-dat', permission: 'tenant.settings' },
+];
 
 export const visibleNavItems = (
   me: Pick<Me, 'permissions'>,
