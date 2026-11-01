@@ -3,7 +3,7 @@
 // (SessionSummary) only: the projection selects no token hash, refresh token or IP. Callers
 // authorize first (PermissionGuard; account-access.repository.ts for another user's sessions).
 //
-// A session is listed or shown only if it is LIVE (SESSION_LIVE, the one liveness rule, database
+// A session is listed or shown only if it is LIVE (SESSION_USABLE, the one liveness rule, database
 // clock) and belongs to `userId` in this tenant: detail binds user id AND session id, so a session
 // of another user or tenant reads as missing. Lists are keyset-paged by id DESC (UUID v7: newest first), cursor = last id of the previous page, default 30, at most 100 per page.
 import {
@@ -18,7 +18,7 @@ import { z } from 'zod';
 import { SESSION_DEVICE_LABEL_MAX, userSessions } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
-import { SESSION_LIVE } from './sessions.repository.js';
+import { SESSION_USABLE } from './sessions.repository.js';
 
 const TENANT = sql`current_setting('app.tenant_id')::uuid`;
 
@@ -62,7 +62,7 @@ function toSummary(r: SessionRow, current?: string): SessionSummary {
 }
 
 const ownedBy = (userId: string) =>
-  and(eq(userSessions.tenantId, TENANT), eq(userSessions.userId, userId), SESSION_LIVE);
+  and(eq(userSessions.tenantId, TENANT), eq(userSessions.userId, userId), SESSION_USABLE);
 
 /**
  * The live sessions of `userId`, one page. `query` is checked here (cursor a UUID, limit 1..100,

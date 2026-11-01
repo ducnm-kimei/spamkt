@@ -10,10 +10,16 @@ import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { tenants, userSessions, users } from '../../src/db/schema/index.js';
+import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { revokeSessionsWithEffects } from '../../src/modules/auth/session-revocation.js';
 import {
-  revokeSuspendedTenantSessions,
+  sweepCutOffSessions,
   tenantSuspendedSubscription,
 } from '../../src/modules/auth/tenant-suspension.consumer.js';
+import {
+  TOKEN_CLEANUP_JOB,
+  tokenCleanupHandlers,
+} from '../../src/modules/auth/token-cleanup.job.js';
 import {
   createSession,
   isSessionActive,
@@ -83,6 +89,11 @@ describe('session cutoff', () => {
     expect(await active(old)).toBe(false); // the cutoff is kept: old sessions never revive
     const fresh = await newSession();
     expect(await active(fresh)).toBe(true);
+    // A session made AFTER the reactivation refreshes: only sessions at or before the cutoff are void.
+    const rotated = await withTenant(tenantId, (tx) =>
+      rotateRefreshToken(tx, fresh.refresh, digest(), { idleSeconds: 3600 }),
+    );
+    expect(rotated.kind).toBe('rotated');
     const cutoff = await withTenant(
       tenantId,
       async (tx) => (await tx.select({ c: tenants.sessionCutoffAt }).from(tenants))[0]!.c,
@@ -122,55 +133,90 @@ describe('session cutoff', () => {
   });
 });
 
+const sessionAudits = (sessionId: string) =>
+  withTenant(
+    tenantId,
+    async (tx) =>
+      (
+        await tx.execute<{ actor_kind: string; after: { reason: string } }>(
+          sql`SELECT actor_kind, after FROM audit_logs WHERE action = 'auth.session_revoked' AND object_id = ${sessionId}`,
+        )
+      ).rows,
+  );
+const revokedOf = (sessionId: string) =>
+  withTenant(
+    tenantId,
+    async (tx) =>
+      (
+        await tx
+          .select({ r: userSessions.revokeReason, at: userSessions.revokedAt })
+          .from(userSessions)
+          .where(eq(userSessions.id, sessionId))
+      )[0],
+  );
+
 describe('durable revocation', () => {
-  it('revokes the tenant sessions up to the cutoff with reason tenant_suspended, idempotently', async () => {
-    const s = await newSession();
-    const n = await revokeSuspendedTenantSessions(
-      tenantId,
-      new Date(Date.now() + 60_000).toISOString(),
-    );
-    expect(n).toBeGreaterThanOrEqual(1);
-    const row = await withTenant(
-      tenantId,
-      async (tx) =>
-        (
-          await tx
-            .select({ r: userSessions.revokeReason })
-            .from(userSessions)
-            .where(eq(userSessions.id, s.sessionId))
-        )[0],
-    );
-    expect(row?.r).toBe('tenant_suspended');
-    expect(
-      await revokeSuspendedTenantSessions(tenantId, new Date(Date.now() + 60_000).toISOString()),
-    ).toBe(0);
+  it('sweeps the sessions the cutoff voided: reason, one system audit each, idempotent', async () => {
+    const a = await newSession();
+    const b = await newSession();
+    await sleep(5);
+    await suspend();
+    expect(await sweepCutOffSessions(tenantId, 1)).toBeGreaterThanOrEqual(2); // batches of one
+    for (const s of [a, b]) {
+      expect((await revokedOf(s.sessionId))?.r).toBe('tenant_suspended');
+      const audits = await sessionAudits(s.sessionId);
+      expect(audits).toHaveLength(1);
+      expect(audits[0]).toMatchObject({
+        actor_kind: 'system',
+        after: { reason: 'tenant_suspended' },
+      });
+    }
+    expect(await sweepCutOffSessions(tenantId)).toBe(0);
+    expect(await sessionAudits(a.sessionId)).toHaveLength(1);
+    await reactivate();
   });
 
-  it('does not touch another tenant (RLS) and a session after the cutoff is left alone', async () => {
+  it('still revokes when the pub/sub message is lost: the token-cleanup job reconciles', async () => {
+    const lost = await newSession();
+    await sleep(5);
+    await suspend();
+    await reactivate();
+    expect((await revokedOf(lost.sessionId))?.at).toBeNull(); // nobody heard the event
+    const handler = tokenCleanupHandlers()[TOKEN_CLEANUP_JOB]![1]!;
+    await withTenant(tenantId, (tx) =>
+      handler.handle(tx, {}, { jobId: uuidv7(), tenantId } as never),
+    );
+    expect((await revokedOf(lost.sessionId))?.r).toBe('tenant_suspended');
+    expect(await sessionAudits(lost.sessionId)).toHaveLength(1);
+  });
+
+  it('does not touch another tenant (RLS), nor a session created after the cutoff', async () => {
     const other = await createProvisionedTenant();
-    const before = await withTenant(tenantId, (tx) =>
-      tx.select({ id: userSessions.id }).from(userSessions),
-    );
-    expect(before.length).toBeGreaterThan(0);
-    expect(
-      await revokeSuspendedTenantSessions(
-        other.tenantId,
-        new Date(Date.now() + 60_000).toISOString(),
-      ),
-    ).toBe(0);
+    expect(await sweepCutOffSessions(other.tenantId)).toBe(0);
+    const after = await newSession();
+    expect(await sweepCutOffSessions(tenantId)).toBe(0);
+    expect((await revokedOf(after.sessionId))?.at).toBeNull();
+    expect(await active(after)).toBe(true);
+  });
+
+  it("revoking a user's sessions still works while the tenant is suspended, with audit", async () => {
     const s = await newSession();
-    await revokeSuspendedTenantSessions(tenantId, new Date(Date.now() - 3600_000).toISOString());
-    const row = await withTenant(
-      tenantId,
-      async (tx) =>
-        (
-          await tx
-            .select({ r: userSessions.revokedAt })
-            .from(userSessions)
-            .where(eq(userSessions.id, s.sessionId))
-        )[0],
+    await sleep(5);
+    await suspend();
+    const result = await withTenant(tenantId, (tx) =>
+      revokeSessionsWithEffects(tx, new AuditWriter(), {
+        userId: ownerId,
+        reason: 'user_disabled',
+        actor: { kind: 'user', id: ownerId },
+        mode: 'all',
+      }),
     );
-    expect(row?.r).toBeNull();
+    expect(result.revokedIds).toContain(s.sessionId);
+    expect((await revokedOf(s.sessionId))?.r).toBe('user_disabled');
+    expect((await sessionAudits(s.sessionId))[0]).toMatchObject({
+      after: { reason: 'user_disabled' },
+    });
+    await reactivate();
   });
 });
 

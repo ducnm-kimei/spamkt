@@ -104,35 +104,43 @@ async function insertRefreshToken(tx: Tx, sessionId: string, digest: Buffer): Pr
   if (rowCount !== 1) throw new Error('refresh token not issued: session missing');
 }
 
-/** THE liveness rule of a session, judged by the database clock: not revoked, neither its idle
- * nor its absolute expiry passed, and the tenant is active and has not cut it off (S1-16m, Q-19 (a):
- * a session created at or before the tenant's session_cutoff_at is void forever, also after the
- * tenant is reactivated and also before the durable revocation of the suspension event has run). Used by rotation (lockSession) and by isSessionActive. */
+/** THE liveness rule of a session ROW, judged by the database clock: not revoked, neither its idle
+ * nor its absolute expiry passed. Pure on the session row (no tenant): bulk revocation (disable a
+ * user, password change) must also reach the sessions of a suspended tenant. */
 export const SESSION_LIVE = sql<boolean>`(${userSessions.revokedAt} IS NULL
-  AND ${userSessions.idleExpiresAt} > now() AND ${userSessions.expiresAt} > now()
-  AND EXISTS (SELECT 1 FROM tenants AS st WHERE st.id = ${userSessions.tenantId}
-    AND st.status = 'active'
-    AND (st.session_cutoff_at IS NULL OR ${userSessions.createdAt} > st.session_cutoff_at)))`;
+  AND ${userSessions.idleExpiresAt} > now() AND ${userSessions.expiresAt} > now())`;
+
+/** The tenant's side (S1-16m; Q-19 (a)): the tenant is `active` and has not cut the session off
+ * (created at or before tenants.session_cutoff_at: void forever, also after reactivation and also
+ * before any durable revocation ran). Plain text with explicit table names on purpose: a Drizzle
+ * column reference renders WITHOUT its table inside a single-table query, which inside this
+ * subquery would read tenants.created_at. Only for queries FROM user_sessions (unaliased). */
+export const SESSION_TENANT_OK = sql<boolean>`EXISTS (SELECT 1 FROM tenants AS st
+  WHERE st.id = user_sessions.tenant_id AND st.status = 'active'
+    AND (st.session_cutoff_at IS NULL OR user_sessions.created_at > st.session_cutoff_at))`;
+
+/** A session a request may use or refresh: live AND its tenant lets it (lockSession, listings). */
+export const SESSION_USABLE = sql<boolean>`(${SESSION_LIVE} AND ${SESSION_TENANT_OK})`;
 
 /** Like lockSession, but the row is locked ONLY if it belongs to `userId` (tenant by RLS): a
  * session of another user is neither locked nor revealed. */
 export async function lockUserSession(tx: Tx, userId: string, sessionId: string) {
   const [row] = await tx
-    .select({ sessionId: userSessions.id, live: SESSION_LIVE })
+    .select({ sessionId: userSessions.id, live: SESSION_USABLE })
     .from(userSessions)
     .where(and(eq(userSessions.id, sessionId), eq(userSessions.userId, userId)))
     .for('no key update');
   return row;
 }
 
-/** The session row under lock (session-first order), with SESSION_LIVE; undefined if none. */
+/** The session row under lock (session-first order), with SESSION_USABLE; undefined if none. */
 export async function lockSession(tx: Tx, sessionId: string) {
   const [row] = await tx
     .select({
       sessionId: userSessions.id,
       userId: userSessions.userId,
       revokedAt: userSessions.revokedAt,
-      live: SESSION_LIVE,
+      live: SESSION_USABLE,
     })
     .from(userSessions)
     .where(eq(userSessions.id, sessionId))
@@ -166,7 +174,9 @@ export async function isSessionActive(
         eq(userSessions.userId, principal.sub),
         SESSION_LIVE,
         eq(users.status, 'active'),
+        // The tenant side, on the join (explicit tables): active and not cut off (Q-19 (a)).
         eq(tenants.status, 'active'),
+        sql`(${tenants.sessionCutoffAt} IS NULL OR ${userSessions.createdAt} > ${tenants.sessionCutoffAt})`,
       ),
     );
   return rows.length === 1;
