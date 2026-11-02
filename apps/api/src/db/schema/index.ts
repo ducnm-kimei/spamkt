@@ -16,6 +16,8 @@
 // Drizzle. Raw SQL updates must set it themselves; there is no trigger.
 import { sql } from 'drizzle-orm';
 import {
+  MESSAGE_ORIGINS,
+  sendErrorCodeSchema,
   CHANNEL_KINDS,
   SESSION_STATES,
   threadTypeSchema,
@@ -1706,6 +1708,180 @@ export const channelEventsRaw = pgTable(
       t.channelAccountId,
       t.externalEventId,
     ),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S2-05b: PARTITION BY RANGE (sent_at) exists only in migration 0035.
+// messages_yYYYYmMM partitions come from tenant_partitions_ensure(); no DEFAULT.
+// Never regenerate with drizzle-kit. Decisions 8, 9, 17, 18: stable sent_at,
+// unpartitioned dedupe keys, immutable origin, set-once recalls and merges.
+// spa_app SELECT/INSERT; UPDATE only the migration's explicit columns; no DELETE.
+export const MESSAGE_CONTENT_KINDS = [
+  'text',
+  'sticker',
+  'photo',
+  'video',
+  'file',
+  'voice',
+  'unsupported',
+] as const;
+export const MESSAGE_SEND_STATUSES = ['queued', 'sent', 'failed', 'unknown'] as const;
+export const MESSAGE_SEND_ERRORS: readonly [string, ...string[]] = [
+  'channel_removed',
+  ...sendErrorCodeSchema.options,
+];
+export const MESSAGE_KEY_KINDS = ['zalo_msg_id', 'external_message_id', 'cli_msg_id'] as const;
+export const messages = pgTable(
+  'messages',
+  {
+    id: uuid('id').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    sentAt: timestamp('sent_at', { withTimezone: true }).notNull(),
+    conversationId: uuid('conversation_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    direction: text('direction', { enum: MESSAGE_DIRECTIONS }).notNull(),
+    origin: text('origin', { enum: MESSAGE_ORIGINS }).notNull(),
+    msgType: text('msg_type').notNull(),
+    contentKind: text('content_kind', { enum: MESSAGE_CONTENT_KINDS }).notNull(),
+    text: text('text'),
+    quoteMsgId: text('quote_msg_id'),
+    senderUid: text('sender_uid'),
+    senderName: text('sender_name'),
+    zaloMsgId: text('zalo_msg_id'),
+    cliMsgId: text('cli_msg_id'),
+    externalMessageId: uuid('external_message_id'),
+    sendStatus: text('send_status', { enum: MESSAGE_SEND_STATUSES }),
+    sendError: text('send_error', { enum: MESSAGE_SEND_ERRORS }),
+    sendAttempts: smallint('send_attempts').notNull().default(0),
+    sentByUserId: uuid('sent_by_user_id'),
+    providerTs: timestamp('provider_ts', { withTimezone: true }),
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull(),
+    recalledAt: timestamp('recalled_at', { withTimezone: true }),
+    mergedIntoId: uuid('merged_into_id'),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'messages_pkey', columns: [t.tenantId, t.id, t.sentAt] }),
+    check('messages_direction', sql`${t.direction} IN (${inList(MESSAGE_DIRECTIONS)})`),
+    check('messages_origin', sql`${t.origin} IN (${inList(MESSAGE_ORIGINS)})`),
+    check('messages_content_kind', sql`${t.contentKind} IN (${inList(MESSAGE_CONTENT_KINDS)})`),
+    check('messages_send_status', sql`${t.sendStatus} IN (${inList(MESSAGE_SEND_STATUSES)})`),
+    check('messages_send_error', sql`${t.sendError} IN (${inList(MESSAGE_SEND_ERRORS)})`),
+    check(
+      'messages_direction_matches_origin',
+      sql`(${t.direction} = 'inbound') = (${t.origin} = 'customer')`,
+    ),
+    check('messages_msg_type_length', sql`char_length(${t.msgType}) BETWEEN 1 AND 2000`),
+    check('messages_text_length', sql`char_length(${t.text}) <= 20000`),
+    check(
+      'messages_send_text_length',
+      sql`${t.origin} NOT IN ('staff', 'campaign') OR char_length(${t.text}) <= 4000`,
+    ),
+    check('messages_quote_msg_id_length', sql`char_length(${t.quoteMsgId}) BETWEEN 1 AND 128`),
+    check('messages_sender_uid_length', sql`char_length(${t.senderUid}) BETWEEN 1 AND 128`),
+    check('messages_zalo_msg_id_length', sql`char_length(${t.zaloMsgId}) BETWEEN 1 AND 128`),
+    check('messages_cli_msg_id_length', sql`char_length(${t.cliMsgId}) BETWEEN 1 AND 128`),
+    check('messages_sender_name_length', sql`char_length(${t.senderName}) BETWEEN 1 AND 2000`),
+    check(
+      'messages_provider_has_zalo_id',
+      sql`${t.origin} NOT IN ('customer', 'other_device') OR ${t.zaloMsgId} IS NOT NULL`,
+    ),
+    check(
+      'messages_external_id_matches_origin',
+      sql`(${t.origin} IN ('staff', 'campaign')) = (${t.externalMessageId} IS NOT NULL)`,
+    ),
+    check(
+      'messages_send_status_matches_external',
+      sql`(${t.externalMessageId} IS NULL) = (${t.sendStatus} IS NULL)`,
+    ),
+    check(
+      'messages_send_error_outbound',
+      sql`${t.sendError} IS NULL OR ${t.externalMessageId} IS NOT NULL`,
+    ),
+    check('messages_send_attempts', sql`${t.sendAttempts} >= 0`),
+    check(
+      'messages_staff_has_user',
+      sql`(${t.origin} = 'staff') = (${t.sentByUserId} IS NOT NULL)`,
+    ),
+    check(
+      'messages_merge_other_device',
+      sql`${t.mergedIntoId} IS NULL OR (${t.origin} = 'other_device' AND ${t.mergedIntoId} <> ${t.id})`,
+    ),
+    foreignKey({
+      name: 'messages_conversation_fk',
+      columns: [t.tenantId, t.conversationId],
+      foreignColumns: [conversations.tenantId, conversations.id],
+    }),
+    foreignKey({
+      name: 'messages_channel_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    foreignKey({
+      name: 'messages_sent_by_user_fk',
+      columns: [t.tenantId, t.sentByUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('messages_conversation_recent_idx')
+      .on(t.tenantId, t.conversationId, sql`${t.sentAt} DESC`, sql`${t.id} DESC`)
+      .where(sql`${t.mergedIntoId} IS NULL`),
+    index('messages_queued_idx')
+      .on(t.tenantId, t.conversationId, t.sentAt)
+      .where(sql`${t.sendStatus} = 'queued'`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const messageKeys = pgTable(
+  'message_keys',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    kind: text('kind', { enum: MESSAGE_KEY_KINDS }).notNull(),
+    conversationId: uuid('conversation_id'),
+    key: text('key').notNull(),
+    messageId: uuid('message_id'),
+    messageSentAt: timestamp('message_sent_at', { withTimezone: true }),
+    pendingRecallAt: timestamp('pending_recall_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('message_keys_key')
+      .on(t.tenantId, t.channelAccountId, t.kind, t.conversationId, t.key)
+      .nullsNotDistinct(),
+    check('message_keys_kind', sql`${t.kind} IN (${inList(MESSAGE_KEY_KINDS)})`),
+    check(
+      'message_keys_conversation_for_cli',
+      sql`(${t.kind} = 'cli_msg_id') = (${t.conversationId} IS NOT NULL)`,
+    ),
+    check('message_keys_key_length', sql`char_length(${t.key}) BETWEEN 1 AND 128`),
+    check(
+      'message_keys_external_id_uuid',
+      sql`${t.kind} <> 'external_message_id' OR ${t.key} ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`,
+    ),
+    check('message_keys_target_pair', sql`(${t.messageId} IS NULL) = (${t.messageSentAt} IS NULL)`),
+    check(
+      'message_keys_target_or_recall',
+      sql`${t.messageId} IS NOT NULL OR ${t.pendingRecallAt} IS NOT NULL`,
+    ),
+    foreignKey({
+      name: 'message_keys_channel_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    foreignKey({
+      name: 'message_keys_conversation_fk',
+      columns: [t.tenantId, t.conversationId],
+      foreignColumns: [conversations.tenantId, conversations.id],
+    }),
+    foreignKey({
+      name: 'message_keys_message_fk',
+      columns: [t.tenantId, t.messageId, t.messageSentAt],
+      foreignColumns: [messages.tenantId, messages.id, messages.sentAt],
+    }),
+    index('message_keys_message_idx').on(t.tenantId, t.messageId),
     tenantIsolation(),
   ],
 ).enableRLS();

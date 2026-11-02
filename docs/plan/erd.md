@@ -87,7 +87,7 @@ erDiagram
 
 Lưới an toàn (S0-03, mở rộng ở S1-01/S1-03): mọi bảng có `tenant_id` bật RLS + FORCE + policy; bảng toàn hệ thống nằm trong danh sách miễn có lý do; `spa_app` không có quyền trên bảng `platform_*`; `spa_platform` chỉ có quyền trên danh sách ở bảng trên (test âm cho mỗi bảng khác).
 
-### 2.1 Bảng S2: Kênh Zalo, Chat, Khách tối thiểu (S2-01; `channel_accounts` và `channel_account_status_events`: migration 0032, S2-03; `customers`, `customer_identities`, `customer_assignees`, `conversations`, `conversation_reads`: migration 0033, S2-04; `channel_events_raw`: migration 0034, S2-05a; `messages`, `message_keys`, `attachments` chưa có migration)
+### 2.1 Bảng S2: Kênh Zalo, Chat, Khách tối thiểu (S2-01; `channel_accounts` và `channel_account_status_events`: migration 0032, S2-03; `customers`, `customer_identities`, `customer_assignees`, `conversations`, `conversation_reads`: migration 0033, S2-04; `channel_events_raw`: migration 0034, S2-05a; `messages`, `message_keys`: migration 0035, S2-05b; `attachments` chưa có migration)
 
 Role mới **`spa_gateway`** (Q-21 (a), chốt 02/11): không superuser, không `BYPASSRLS`, không sở hữu bảng, chỉ dùng trong `apps/zalo-gateway`; mọi đọc/ghi dữ liệu tenant qua `withTenant` dưới policy `tenant_isolation` thường (policy của các bảng dưới đây và của `tenant_encryption_keys` áp `TO spa_app, spa_migrator, spa_gateway` khi có dòng `spa_gateway` trong bảng). Ngoại lệ duy nhất của nó với bất biến 1 là hàm liệt kê `gateway_list_channel_accounts()` (dòng cuối). `spa_relay` không có quyền trên bảng nào dưới đây. Cột "—" = không quyền nào (test catalog âm). Cập nhật `CLAUDE.md` bất biến 1 + skill `tenant-data` cho `spa_gateway` (Q-21) và `platform_channel_health` (Q-25) là PR R3 riêng (S2-07, S2-18).
 
@@ -399,11 +399,11 @@ Unique `(tenant_id, channel_account_id, thread_type, thread_id)`. Index: `conver
 
 Không trigger chỉ tiến: điều kiện nằm trong câu UPDATE (quyết định 17, 20) của S2-08/S2-13 cho `last_message_at`, `status_at`, `last_read_at`; các bảng migration 0033 chỉ có trigger `no_truncate` gọi `refuse_truncate()`.
 
-### `messages` (S2-05, phân vùng RANGE theo tháng của `sent_at`)
+### `messages` (S2-05b, migration 0035, phân vùng RANGE theo tháng của `sent_at`)
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
-| `id`, `tenant_id` | uuid | PK `(tenant_id, id, sent_at)` (khóa phân vùng phải có trong PK) |
+| `id`, `tenant_id` | uuid | PK `messages_pkey (tenant_id, id, sent_at)` (khóa phân vùng phải có trong PK) |
 | `sent_at` | timestamptz not null | khóa phân vùng, bất biến (quyết định 17) |
 | `conversation_id` | uuid not null | FK `(tenant_id, conversation_id)` → `conversations` |
 | `channel_account_id` | uuid not null | FK → `channel_accounts`; trùng với hội thoại (service ghi, test kiểm) |
@@ -419,16 +419,22 @@ Không trigger chỉ tiến: điều kiện nằm trong câu UPDATE (quyết đ�
 | `send_status` | text | `queued` \| `sent` \| `failed` \| `unknown`; `CHECK (external_message_id IS NULL) = (send_status IS NULL)` |
 | `send_error` | text | mã `SendErrorCode` hoặc `channel_removed` |
 | `send_attempts` | smallint not null default 0 | |
-| `sent_by_user_id` | uuid | FK `(tenant_id, sent_by_user_id)` → `users`; bắt buộc khi `origin = 'staff'` (CHECK) |
+| `sent_by_user_id` | uuid | FK `(tenant_id, sent_by_user_id)` → `users`; `CHECK (origin = 'staff') = (sent_by_user_id IS NOT NULL)` (hai chiều) |
 | `provider_ts` | timestamptz | `ts` của Zalo khi có |
 | `received_at` | timestamptz not null | lúc gateway nhận (tin vào) hoặc lúc API ghi (tin đi) |
 | `recalled_at` | timestamptz | đặt một lần (trigger `keep_once_set`); nội dung gốc giữ nhưng S2 không trả (Q-10) |
-| `merged_into_id` | uuid | dòng tạm `other_device` đã ghép vào dòng chuẩn (quyết định 9); đặt một lần; chỉ dòng `other_device` được đặt (trigger) |
+| `merged_into_id` | uuid | dòng tạm `other_device` đã ghép vào dòng chuẩn (quyết định 9); đặt một lần; chỉ dòng `other_device`, không tự trỏ (CHECK `messages_merge_other_device`); trigger `merged_final` gọi `keep_once_set` |
 | `created_at`, `updated_at` | timestamptz | |
 
-Index (trên bảng cha, tự áp mọi phân vùng): `(tenant_id, conversation_id, sent_at desc, id) WHERE merged_into_id IS NULL` (50 tin mới nhất, cursor; chưa đọc), `(tenant_id, conversation_id, sent_at) WHERE send_status = 'queued'` (tin chờ). Không phân vùng DEFAULT; bảo trì tạo trước tháng hiện tại + 3 theo mẫu `audit_logs_maintenance()`; trigger/policy phải có trên mọi phân vùng (hàm bảo trì kiểm như `audit_logs_ensure_partitions`). Outbox `message.received`, `message.status_changed`, `conversation.updated` cùng transaction.
+Index (trên bảng cha, tự áp mọi phân vùng): `(tenant_id, conversation_id, sent_at DESC, id DESC) WHERE merged_into_id IS NULL` (50 tin mới nhất, cursor; chưa đọc), `(tenant_id, conversation_id, sent_at) WHERE send_status = 'queued'` (tin chờ). Không phân vùng DEFAULT; bảo trì tạo trước tháng hiện tại + 3 theo mẫu `audit_logs_maintenance()`; trigger/policy phải có trên mọi phân vùng (hàm bảo trì kiểm như `audit_logs_ensure_partitions`). Outbox `message.received`, `message.status_changed`, `conversation.updated` cùng transaction.
 
-### `message_keys` (S2-05, không phân vùng)
+S2-13: trang đầu luôn chặn `sent_at <= conversations.last_message_at` để prune phân vùng tương lai; cursor `(sent_at, id)` giảm dần và luôn lọc `merged_into_id IS NULL`. Giới hạn theo `packages/shared/src/messaging.ts`: chữ vào ≤ 20000, chữ gửi `staff`/`campaign` ≤ 4000, `msg_type` và tên 1–2000, id nhà cung cấp 1–128 ký tự. `customer`/`other_device` luôn có `zalo_msg_id`. `sent_by_user_id` chỉ có và bắt buộc với `staff`. `send_error`: `not_connected`, `rate_limited`, `blocked`, `invalid_recipient`, `temporary`, `unknown`, `quote_unsupported`, `invalid_command`, `channel_removed`; chỉ tin có `external_message_id` được có lỗi. `send_attempts >= 0`.
+
+Trigger `recalled_final` và `merged_final` gọi `keep_once_set` (giữ giá trị đầu, clone xuống mọi phân vùng); `no_truncate` gọi `refuse_truncate`. Không DELETE; `origin`, `text`, `sent_at` không có quyền UPDATE của `spa_app`.
+
+Tên CHECK: `messages_direction`, `messages_origin`, `messages_content_kind`, `messages_send_status`, `messages_send_error`, `messages_direction_matches_origin`, `messages_msg_type_length`, `messages_text_length`, `messages_send_text_length`, `messages_quote_msg_id_length`, `messages_sender_uid_length`, `messages_zalo_msg_id_length`, `messages_cli_msg_id_length`, `messages_sender_name_length`, `messages_provider_has_zalo_id`, `messages_external_id_matches_origin`, `messages_send_status_matches_external`, `messages_send_error_outbound`, `messages_send_attempts`, `messages_staff_has_user`, `messages_merge_other_device`. FK: `messages_conversation_fk`, `messages_channel_account_fk`, `messages_sent_by_user_fk`. Index: `messages_conversation_recent_idx`, `messages_queued_idx`.
+
+### `message_keys` (S2-05b, migration 0035, không phân vùng)
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
@@ -443,6 +449,10 @@ Index (trên bảng cha, tự áp mọi phân vùng): `(tenant_id, conversation_
 
 `UNIQUE NULLS NOT DISTINCT (tenant_id, channel_account_id, kind, conversation_id, key)`; index `(tenant_id, message_id)`. Repoint khóa khi ghép (quyết định 9) là UPDATE `message_id`, `message_sent_at`. Không xóa (sống cùng `messages`).
 
+Tên constraint: `message_keys_pkey`, `message_keys_key`, `message_keys_kind`, `message_keys_conversation_for_cli`, `message_keys_key_length`, `message_keys_external_id_uuid`, `message_keys_target_pair`, `message_keys_target_or_recall`, `message_keys_channel_account_fk`, `message_keys_conversation_fk`, `message_keys_message_fk`. `message_keys_external_id_uuid` bắt UUID chữ thường theo mẫu `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`. Index `message_keys_message_idx`. Trigger `pending_recall_final` gọi `keep_once_set('pending_recall_at')`; `no_truncate` gọi `refuse_truncate()`.
+
+FK tham chiếu bảng phân vùng (`message_keys_message_fk` → `messages`) tạo thêm constraint con cho từng phân vùng trên **bảng tham chiếu** với tên tự sinh, `conparentid <> 0`. Test liệt kê constraint gốc phải lọc `conparentid = 0` (cả `attachments` ở PR sau).
+
 ### `attachments` (S2-05 schema, S2-09 ghi)
 
 `id`, `tenant_id`, `message_id` + `message_sent_at` (FK `(tenant_id, message_id, message_sent_at)` → `messages`), `position smallint not null default 0` (`UNIQUE (tenant_id, message_id, position)`; Zalo hiện một tệp mỗi tin), `kind` (`photo` \| `video` \| `file` \| `voice` \| `sticker`), `status` (`pending` \| `stored` \| `failed`, CHECK), `error_code` (`too_large`, `expired`, `host_refused`, `mime_mismatch`, …), `attempts smallint`, `source_url text` (link CDN Zalo để tải; **không bao giờ** vào DTO; xóa về null khi `stored`), `storage_key text` (`CHECK storage_key LIKE 'tenants/' || tenant_id || '/media/%'`), `thumbnail_key text` (cùng tiền tố), `mime_type` (theo byte đầu), `size_bytes bigint` (`CHECK size_bytes <= 52428800`), `file_name`, `width`, `height`, `duration_ms`, `stored_at`, `created_at`, `updated_at`. `CHECK (status = 'stored') = (storage_key IS NOT NULL)`. Index `(tenant_id, status, created_at) WHERE status = 'pending'` (đối soát job). Trình duyệt chỉ nhận URL ký sẵn ≤ 5 phút (US-INB-03).
@@ -451,7 +461,7 @@ Index (trên bảng cha, tự áp mọi phân vùng): `(tenant_id, conversation_
 
 `id`, `tenant_id`, `channel_account_id` (FK → `channel_accounts`), `stream_id text not null` (id entry Redis Stream), `stream_at timestamptz not null` (suy từ phần mili giây của `stream_id`; khóa phân vùng, quyết định 16), `event_type text` (`message`, `recall`, `status`, `reaction`, `seen`, … như entry; sự kiện phụ chỉ có ở đây, US-INB-03), `external_event_id text`, `payload jsonb not null` (thô, gồm nội dung tin và Zalo ID; không log), `created_at`. PK `(tenant_id, id, stream_at)`; `UNIQUE (tenant_id, channel_account_id, stream_id, stream_at)` (ghi raw idempotent khi chạy lại). Index `(tenant_id, channel_account_id, external_event_id)` (điều tra, chạy lại). Không `updated_at`; trigger `append_only` chặn UPDATE/DELETE kể cả chủ bảng, `no_truncate` gọi `refuse_truncate()` trên cha và mọi phân vùng. CHECK: `stream_id` khớp `^[0-9]{1,15}-[0-9]{1,20}$`; `extract(epoch FROM stream_at) * 1000` bằng phần mili giây của id (quyết định 16 được cưỡng chế ở DB); mã `event_type` khớp `^[a-z][a-z0-9_.]{0,63}$`; `external_event_id` nếu có dài 1–128 ký tự; `payload` là object, không giới hạn kích thước (bất biến 4). Giữ 30 ngày (Q-23 (a)): hàm bảo trì của `spa_migrator` (S2-10) gỡ phân vùng có cận trên < `now() - RAW_RETENTION` (cấu hình, mặc định 30 ngày); không đụng `messages`.
 
-**Bảo trì phân vùng (S2-05a, migration 0034).** `tenant_partitioned_tables()` trả danh sách đóng (hiện chỉ `channel_events_raw`, migration sau thêm `messages`; không gồm `audit_logs`). `tenant_partitions_ensure(parent, anchor)` kiểm người gọi là owner của bảng cha trước khóa/DDL, tạo tháng UTC hiện tại + 3 và thêm tháng trước cho raw để nhận Redis backlog; `tenant_partitions_runway(parent, at)` đếm tháng liên tục còn lại (-1 nếu thiếu tháng hiện tại); `tenant_partitions_maintenance(min_months, check_only)` tạo rồi kiểm runway cho từng bảng, cảnh báo khi timeout khóa, báo lỗi khi dưới ngưỡng. Cả bốn hàm dùng quyền người gọi, chỉ `spa_migrator` được chạy. Giống 0005: bảng rời được bảo vệ bằng ENABLE + FORCE RLS, policy tenant, không quyền ngoài chủ bảng, chặn TRUNCATE trước ATTACH; thu SELECT của chủ bảng trong ATTACH để kiểm FK trên bảng rỗng không cần tenant; advisory lock dưới 5 phút rồi khóa DDL tối đa 3 giây; từ chối phân vùng mặc định và kiểm hình dạng phân vùng cũ. Khác 0005: danh sách bảng đóng, tên `<table>_yYYYYmMM`, kiểm trigger clone qua `tgparentid`; dùng lại `audit_logs_month_bound`, không đổi các hàm audit.
+**Bảo trì phân vùng (S2-05a, migration 0034).** `tenant_partitioned_tables()` trả danh sách đóng (`channel_events_raw`, `messages` từ migration 0035; không gồm `audit_logs`). `tenant_partitions_ensure(parent, anchor)` kiểm người gọi là owner của bảng cha trước khóa/DDL, tạo tháng UTC hiện tại + 3 và thêm tháng trước cho raw để nhận Redis backlog; `tenant_partitions_runway(parent, at)` đếm tháng liên tục còn lại (-1 nếu thiếu tháng hiện tại); `tenant_partitions_maintenance(min_months, check_only)` tạo rồi kiểm runway cho từng bảng, cảnh báo khi timeout khóa, báo lỗi khi dưới ngưỡng. Cả bốn hàm dùng quyền người gọi, chỉ `spa_migrator` được chạy. Giống 0005: bảng rời được bảo vệ bằng ENABLE + FORCE RLS, policy tenant, không quyền ngoài chủ bảng, chặn TRUNCATE trước ATTACH; thu SELECT của chủ bảng trong ATTACH để kiểm FK trên bảng rỗng không cần tenant; advisory lock dưới 5 phút rồi khóa DDL tối đa 3 giây; từ chối phân vùng mặc định và kiểm hình dạng phân vùng cũ. Khác 0005: danh sách bảng đóng, tên `<table>_yYYYYmMM`, kiểm trigger clone qua `tgparentid`; dùng lại `audit_logs_month_bound`, không đổi các hàm audit.
 
 `make migrate`, `test-db`, `make audit-partitions(-check)` gọi cả hai nhóm qua macro chung `AUDIT_MAINTENANCE`; systemd dùng hai cặp service/timer độc lập (`spamkt-audit-partitions` và `spamkt-tenant-partitions`), mỗi unit failed là một cảnh báo riêng; audit lỗi không chặn tenant (xem `deploy/server/README.md`). Make kiểm/gọi audit trước khi kiểm hàm tenant, nên thiếu 0034 không chặn audit gia hạn. Mỗi hàm có sẵn vẫn chạy; mã tổng hợp lấy giá trị lớn nhất: 0 ổn, 2 mất kết nối, 3 runway dưới ngưỡng, 4 lỗi đăng nhập, 5 thiếu migration 0005/0034, 6 lỗi bảo trì khác. S2-10 sẽ gỡ phân vùng raw hết hạn trong cùng hàm bảo trì này; S2-05a chưa xóa phân vùng.
 

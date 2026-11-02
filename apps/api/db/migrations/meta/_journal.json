@@ -246,6 +246,13 @@
       "when": 1793790000000,
       "tag": "0034_s2_tenant_partitions_raw_events",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1793800000000,
+      "tag": "0035_s2_messages",
+      "breakpoints": true
     }
   ]
 }

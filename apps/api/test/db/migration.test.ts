@@ -421,6 +421,20 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'customers.display_name', privileges: 'UPDATE' },
         { col: 'customers.primary_branch_id', privileges: 'UPDATE' },
         { col: 'customers.updated_at', privileges: 'UPDATE' },
+        // S2-05b, migration 0035.
+        { col: 'message_keys.message_id', privileges: 'UPDATE' },
+        { col: 'message_keys.message_sent_at', privileges: 'UPDATE' },
+        { col: 'message_keys.pending_recall_at', privileges: 'UPDATE' },
+        { col: 'message_keys.updated_at', privileges: 'UPDATE' },
+        { col: 'messages.cli_msg_id', privileges: 'UPDATE' },
+        { col: 'messages.merged_into_id', privileges: 'UPDATE' },
+        { col: 'messages.provider_ts', privileges: 'UPDATE' },
+        { col: 'messages.recalled_at', privileges: 'UPDATE' },
+        { col: 'messages.send_attempts', privileges: 'UPDATE' },
+        { col: 'messages.send_error', privileges: 'UPDATE' },
+        { col: 'messages.send_status', privileges: 'UPDATE' },
+        { col: 'messages.updated_at', privileges: 'UPDATE' },
+        { col: 'messages.zalo_msg_id', privileges: 'UPDATE' },
         // No created_at (S0-07a review of #89): always the server's now(), no backdating.
         ...insert('audit_logs', [
           'action',
