@@ -349,6 +349,77 @@
       "selfTarget": "Không thực hiện được trên chính tài khoản của bạn.",
       "invalid": "Thông tin chưa hợp lệ. Kiểm tra SĐT, email và các dòng cơ sở – role.",
       "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+    },
+    "detail": {
+      "back": "Nhân viên",
+      "notFound": "Không tìm thấy nhân viên này.",
+      "loadError": "Không tải được thông tin nhân viên.",
+      "retry": "Thử lại",
+      "info": {
+        "title": "Thông tin",
+        "phone": "SĐT",
+        "email": "Email",
+        "created": "Tạo {time}",
+        "edit": "Sửa",
+        "none": "Chưa có",
+        "editTitle": "Sửa thông tin",
+        "keepHint": "Để trống SĐT hoặc email để giữ nguyên.",
+        "save": "Lưu",
+        "saving": "Đang lưu…",
+        "saved": "Đã lưu thông tin."
+      },
+      "actions": {
+        "resetLink": "Tạo link đặt lại mật khẩu",
+        "activationLink": "Tạo link kích hoạt",
+        "lock": "Khóa tài khoản",
+        "unlock": "Mở khóa tài khoản",
+        "linkTitle": "Link một lần",
+        "linkBody": "Gửi link này cho {name}. Link chỉ hiện một lần.",
+        "close": "Đóng",
+        "lockTitle": "Khóa tài khoản?",
+        "lockBody": "Khóa tài khoản của {name} và đăng xuất khỏi {count} thiết bị?",
+        "lockConfirm": "Khóa tài khoản",
+        "locked": "Đã khóa tài khoản.",
+        "unlockTitle": "Mở khóa tài khoản?",
+        "unlockBody": "{name} sẽ đăng nhập lại được.",
+        "unlockConfirm": "Mở khóa",
+        "unlocked": "Đã mở khóa tài khoản."
+      },
+      "roles": {
+        "title": "Role theo cơ sở",
+        "branch": "Cơ sở",
+        "role": "Role",
+        "remove": "Gỡ",
+        "removeLabel": "Gỡ {branch}",
+        "add": "Thêm cơ sở",
+        "pickBranch": "Chọn cơ sở",
+        "pickRole": "Chọn role",
+        "save": "Lưu thay đổi",
+        "saving": "Đang lưu…",
+        "reset": "Hủy",
+        "saved": "Đã lưu role.",
+        "hidden": "Có role ở cơ sở khác (không thuộc phạm vi của bạn).",
+        "needOne": "Chọn đủ cơ sở và role cho mọi dòng."
+      },
+      "sessions": {
+        "title": "Thiết bị đăng nhập",
+        "empty": "Không có thiết bị nào đang đăng nhập.",
+        "loading": "Đang tải…",
+        "loadError": "Không tải được danh sách thiết bị.",
+        "unknownDevice": "Thiết bị không rõ",
+        "current": "Thiết bị này",
+        "lastSeen": "Dùng cuối {time}",
+        "signedIn": "Đăng nhập {time}",
+        "signOut": "Đăng xuất",
+        "signOutLabel": "Đăng xuất thiết bị {device}",
+        "signOutAll": "Đăng xuất tất cả thiết bị",
+        "loadMore": "Xem thêm",
+        "confirmOneTitle": "Đăng xuất thiết bị?",
+        "confirmOneBody": "Thiết bị {device} sẽ phải đăng nhập lại.",
+        "confirmAllTitle": "Đăng xuất tất cả thiết bị?",
+        "confirmAllBody": "{name} sẽ bị đăng xuất khỏi mọi thiết bị.",
+        "done": "Đã đăng xuất."
+      }
     }
   },
   "settings": {
@@ -680,6 +751,35 @@
       "branch_updated": "Sửa cơ sở",
       "branch_archived": "Ngừng cơ sở",
       "tenant_settings_changed": "Đổi cấu hình spa"
+    }
+  },
+  "platform": {
+    "brand": "Quản trị nền tảng",
+    "login": {
+      "title": "Quản trị nền tảng",
+      "email": "Email",
+      "password": "Mật khẩu",
+      "totp": "Mã xác thực (6 số)",
+      "totpHint": "Mã trong ứng dụng xác thực của bạn.",
+      "submit": "Đăng nhập",
+      "submitting": "Đang đăng nhập…",
+      "required": "Nhập email, mật khẩu và mã 6 số.",
+      "offline": "Không có kết nối. Hãy kiểm tra mạng rồi thử lại.",
+      "showPassword": "Hiện mật khẩu",
+      "hidePassword": "Ẩn mật khẩu"
+    },
+    "errors": {
+      "invalid": "Sai thông tin đăng nhập.",
+      "tooMany": "Thử lại sau {minutes} phút.",
+      "tooManyUnknown": "Thử lại sau ít phút.",
+      "unavailable": "Chưa đăng nhập được. Thử lại sau ít phút."
+    },
+    "shell": {
+      "loading": "Đang tải…",
+      "logout": "Thoát",
+      "empty": "Danh sách và quản lý tenant sẽ có ở bản sau.",
+      "unavailable": "Không kết nối được máy chủ.",
+      "retry": "Thử lại"
     }
   }
 }

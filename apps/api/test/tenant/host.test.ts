@@ -240,6 +240,23 @@ describe('TenantDirectory', () => {
     expect([t.dir.size, t.dir.missSize]).toEqual([0, 1]);
   });
 
+  it('forget() drops one hostname at once (hit, miss and in-flight fill) and nothing else', async () => {
+    const t = directory();
+    t.answers.set('a.vn', A);
+    t.answers.set('b.vn', B);
+    await t.dir.resolve('a.vn');
+    await t.dir.resolve('b.vn');
+    await t.dir.resolve('gone.vn'); // cached miss
+    t.answers.delete('a.vn');
+    t.answers.set('gone.vn', B);
+    t.dir.forget('a.vn');
+    t.dir.forget('gone.vn');
+    expect(await t.dir.resolve('a.vn')).toBeNull(); // removed domain: 404 without waiting for the TTL
+    expect(await t.dir.resolve('gone.vn')).toBe(B); // added domain: no stale miss
+    t.answers.set('b.vn', A);
+    expect(await t.dir.resolve('b.vn')).toBe(B); // another hostname keeps its cache
+  });
+
   it('caches a miss for exactly MISS_TTL_MS, separately from tenants', async () => {
     const t = directory();
     expect(await t.dir.resolve('a.vn')).toBeNull();

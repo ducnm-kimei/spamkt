@@ -196,6 +196,9 @@ services:
   web:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/web.Dockerfile, target: dev }
+    environment:
+      # The Super Admin area (/quan-tri) is served on this host only (apps/web/proxy.ts).
+      PLATFORM_HOST: ${PLATFORM_HOST:-admin.spa.localhost}
     volumes:
       - ./apps/web:/app/apps/web
       - ./packages:/app/packages

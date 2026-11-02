@@ -59,7 +59,7 @@ export class AuditLogController {
   @ApiOkResponse({ type: AuditLogListDto })
   @ApiProblemResponse(
     400,
-    `Unknown or malformed query, a window longer than ${AUDIT_LOG_RANGE_MAX_DAYS} days, or a malformed cursor (${API_ERROR_CODES.BAD_REQUEST}).`,
+    `Unknown or malformed query, a window longer than ${AUDIT_LOG_RANGE_MAX_DAYS} days, a malformed cursor or one used with a different from/to than it was issued for (${API_ERROR_CODES.BAD_REQUEST}).`,
   )
   @ApiProblemResponse(401, 'Not signed in (AUTH_UNAUTHENTICATED).')
   @ApiProblemResponse(403, `Missing audit.view at scope all (${PERMISSION_DENIED}).`)
@@ -71,13 +71,23 @@ export class AuditLogController {
     const parsed = auditLogListQuerySchema.safeParse(query ?? {});
     if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     const q = parsed.data;
-    const to = q.to ?? new Date();
-    const from = q.from ?? new Date(to.getTime() - AUDIT_LOG_RANGE_DEFAULT_DAYS * DAY_MS);
-    if (from > to || to.getTime() - from.getTime() > AUDIT_LOG_RANGE_MAX_DAYS * DAY_MS) {
-      throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
-    }
     const after = q.cursor === undefined ? undefined : decodeCursor(q.cursor);
     if (q.cursor !== undefined && after === undefined) {
+      throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    }
+    // A cursor pages the window it was issued for; a different explicit window is refused.
+    if (
+      after !== undefined &&
+      ((q.from !== undefined && q.from.getTime() !== after.from) ||
+        (q.to !== undefined && q.to.getTime() !== after.to))
+    ) {
+      throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    }
+    const to = after ? new Date(after.to) : (q.to ?? new Date());
+    const from = after
+      ? new Date(after.from)
+      : (q.from ?? new Date(to.getTime() - AUDIT_LOG_RANGE_DEFAULT_DAYS * DAY_MS));
+    if (from > to || to.getTime() - from.getTime() > AUDIT_LOG_RANGE_MAX_DAYS * DAY_MS) {
       throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     }
     const page = await guarded(
