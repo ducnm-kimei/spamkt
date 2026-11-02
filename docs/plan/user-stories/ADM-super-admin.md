@@ -1,6 +1,6 @@
 # ADM — Super Admin (quản trị nền tảng)
 
-Brief: §4 (Quản trị nền tảng), §1 (thu phí theo số cơ sở) · Phase: 1 · Sprint: S1 (sức khỏe phiên Zalo: S2) · Trạng thái: chờ duyệt · Cập nhật: 2026-10-23
+Brief: §4 (Quản trị nền tảng), §1 (thu phí theo số cơ sở) · Phase: 1 · Sprint: S1 (sức khỏe phiên Zalo: S2) · Trạng thái: chờ duyệt (US-ADM-07 thêm 2026-11-02) · Cập nhật: 2026-11-02
 
 Super Admin là nhân sự của nhà cung cấp phần mềm, không thuộc tenant nào. Truy cập qua host riêng (`PLATFORM_HOST`, cấu hình; dev `admin.spa.localhost`), tài khoản ở bảng toàn hệ thống `platform_admins`, kết nối DB bằng role `spa_platform` (quyết định (b) của chủ dự án ở #24). **Super Admin không đọc dữ liệu khách, tin nhắn hay nhân viên của tenant, không đăng nhập thay user.** Cách đọc chéo tenant ở mức tối thiểu chờ Q-14.
 
@@ -78,12 +78,28 @@ Super Admin là nhân sự của nhà cung cấp phần mềm, không thuộc te
 
 **Ưu tiên:** Should · **Ước lượng:** S
 
+## US-ADM-07: Sức khỏe phiên Zalo toàn nền tảng (S2)
+
+**Là** Super Admin, **tôi muốn** xem trạng thái phiên của mọi tài khoản Zalo trên nền tảng, **để** phát hiện sớm sự cố của gateway hoặc thay đổi giao thức Zalo (brief §3, §4).
+
+**Tiêu chí nghiệm thu**
+- [ ] Tổng quan: số tài khoản theo từng trạng thái (`qr_required`, `connecting`, `connected`, `disconnected`, `taken_over`, `blocked`), số lần rớt trong 24 giờ toàn nền tảng, số tài khoản `connected` nhưng lần dò sống cuối quá 3 phút.
+- [ ] Danh sách theo tenant: tên + slug tenant, số tài khoản theo trạng thái, lần nhận sự kiện cuối gần nhất / xa nhất; lọc theo trạng thái; mở một tenant xem từng tài khoản kênh (mã tài khoản, trạng thái, lý do, lần nhận cuối, lần dò cuối, số lần rớt 24h).
+- [ ] Không hiện tên cơ sở, tên Zalo, Zalo ID, SĐT, phiên/cookie, nội dung hay số lượng tin nhắn, khách hàng; `spa_platform` không đọc được `session_enc` hay bảng tin nhắn/khách (test âm).
+- [ ] Cách `spa_platform` đọc chéo tenant phần dữ liệu này: **Q-25** (ngoại lệ mới của bất biến 1); đã chốt thì cập nhật `CLAUDE.md` và skill `tenant-data` (PR R3).
+- [ ] Super Admin **không** kết nối, quét QR lại hay gỡ tài khoản thay Chủ sở hữu (quyền `channel.connect` chỉ thuộc Chủ sở hữu, brief §4).
+- [ ] Chỉ phục vụ trên `PLATFORM_HOST`; xem trang không ghi audit (không chạm dữ liệu cá nhân), mọi thao tác ghi (nếu sau này có) ghi `platform_audit_logs`.
+
+**Ghi chú:** số liệu trễ tối đa vài giây so với bảng sức khỏe của tenant (US-CH-06). Cảnh báo chủ động (email/ntfy cho đội vận hành) ngoài phạm vi S2: giám sát Prometheus/Grafana ở `architecture.md` §5.
+**Ưu tiên:** Should · **Ước lượng:** M
+
 ## Ngoài phạm vi S1
 
-- Sức khỏe phiên Zalo toàn nền tảng (brief §4): cần `channel_accounts` (S2, module CH) → làm trong S2 với story `US-ADM-07`.
+- Sức khỏe phiên Zalo toàn nền tảng (brief §4): cần `channel_accounts` (S2, module CH) → làm trong S2 với story `US-ADM-07` (ở trên).
 - Xóa tenant và xóa dữ liệu theo yêu cầu (Luật BVDLCN): sau S1.
 - Super Admin quản lý Super Admin khác qua giao diện: S1 chỉ có CLI.
 
 ## Câu hỏi mở
 
 - Q-03, Q-14, Q-15, Q-16, Q-17, Q-18, Q-19 trong `open-questions.md`.
+- Q-25 (S2, US-ADM-07): cách Super Admin đọc sức khỏe phiên Zalo của mọi tenant.
