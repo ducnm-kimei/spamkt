@@ -11,6 +11,7 @@ coverage/
 *.tsbuildinfo
 next-env.d.ts
 .cook/
+.cook2/
 # make test-sql: the superuser catalog fixture script, removed after each run.
 .test-tmp/
 __pycache__/
