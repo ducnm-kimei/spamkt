@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { errorFields } from '@spamkt/logger';
-import type { AccountScope, InboundEvent } from '@spamkt/shared';
+import { zaloEventsStreamKey, type AccountScope, type InboundEvent } from '@spamkt/shared';
 import { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   connectRedis,
   DEAD_LETTER_STREAM,
-  EVENTS_STREAM,
   EventStreamWriter,
   redisStreamClient,
   StreamWriteError,
@@ -147,6 +146,26 @@ async function rejection(promise: Promise<unknown>): Promise<StreamWriteError> {
 }
 
 describe('EventStreamWriter records', () => {
+  it('uses lowercase per-account keys and keeps dead letters shared', async () => {
+    const fake = new FakeStream();
+    const a = new EventStreamWriter(fake, {
+      ...scope,
+      channelAccountId: scope.channelAccountId.toUpperCase(),
+    });
+    const otherId = randomUUID();
+    const b = new EventStreamWriter(fake, { ...scope, channelAccountId: otherId });
+    await a.appendRaw({});
+    await b.appendRaw({});
+    await a.appendRaw(undefined);
+    expect(fake.entries.map((e) => e.key)).toEqual([
+      zaloEventsStreamKey(scope.channelAccountId),
+      zaloEventsStreamKey(otherId),
+      DEAD_LETTER_STREAM,
+    ]);
+    await a.close();
+    await b.close();
+  });
+
   it('writes the raw payload with the trusted scope, ignoring any scope inside the payload', async () => {
     const { fake, writer } = setup({ newId: () => 'id-1' });
     const payload = { tenant_id: OTHER_TENANT, tenantId: OTHER_TENANT, data: { msgId: '7001' } };
@@ -154,7 +173,7 @@ describe('EventStreamWriter records', () => {
 
     expect(fake.entries).toHaveLength(1);
     expect(ref).toEqual({ id: fake.entries[0]!.id, appendId: 'id-1' });
-    expect(fake.entries[0]!.key).toBe(EVENTS_STREAM);
+    expect(fake.entries[0]!.key).toBe(zaloEventsStreamKey(scope.channelAccountId));
     expect(toMap(fake.entries[0]!.fields)).toEqual({
       v: '1',
       kind: 'raw',
@@ -323,7 +342,7 @@ describe('EventStreamWriter records', () => {
     const ref = await before;
     expect(ref.id).toBe(fake.entries[0]!.id);
     expect(fake.entries.map((e) => [e.key, toMap(e.fields).kind])).toEqual([
-      [EVENTS_STREAM, 'raw'],
+      [zaloEventsStreamKey(scope.channelAccountId), 'raw'],
     ]);
     await writer.close();
   });
@@ -497,7 +516,10 @@ describe('EventStreamWriter records', () => {
     expect(writer.accepting).toBe(true);
     const next = await writer.appendRaw({ n: 1 });
     expect(next.deadLetter).toBeUndefined();
-    expect(fake.entries.map((e) => e.key)).toEqual([DEAD_LETTER_STREAM, EVENTS_STREAM]);
+    expect(fake.entries.map((e) => e.key)).toEqual([
+      DEAD_LETTER_STREAM,
+      zaloEventsStreamKey(scope.channelAccountId),
+    ]);
   });
 
   it('omits undefined properties like JSON.stringify (nothing lost) and round-trips', async () => {
@@ -562,7 +584,10 @@ describe('EventStreamWriter records', () => {
     expect(raw.deadLetter).toBe('unserializable');
     const ev = await writer.appendEvent(event(), raw);
     expect(ev.deadLetter).toBeUndefined();
-    expect(fake.entries.map((e) => e.key)).toEqual([DEAD_LETTER_STREAM, EVENTS_STREAM]);
+    expect(fake.entries.map((e) => e.key)).toEqual([
+      DEAD_LETTER_STREAM,
+      zaloEventsStreamKey(scope.channelAccountId),
+    ]);
     expect(toMap(fake.entries[0]!.fields).append_id).toBe(raw.appendId);
     const fields = toMap(fake.entries[1]!.fields);
     expect(fields).toMatchObject({ raw_append_id: raw.appendId, raw_dead_id: raw.id });
@@ -700,7 +725,10 @@ describe('EventStreamWriter normalization rejections', () => {
       appendId: expect.stringMatching(UUID_V7) as string,
       kind: 'rejection',
     });
-    expect(fake.entries.map((e) => e.key)).toEqual([EVENTS_STREAM, DEAD_LETTER_STREAM]);
+    expect(fake.entries.map((e) => e.key)).toEqual([
+      zaloEventsStreamKey(scope.channelAccountId),
+      DEAD_LETTER_STREAM,
+    ]);
     const fields = toMap(fake.entries[1]!.fields);
     expect(fields).toEqual({
       v: '1',
@@ -805,7 +833,7 @@ describe('EventStreamWriter normalization rejections', () => {
     const err = await rejection(writer.appendRejection('missing_msg_id', raw));
     expect(err.code).toBe('unavailable');
     expect(err.message).not.toContain(SECRET);
-    expect(fake.entries.map((e) => e.key)).toEqual([EVENTS_STREAM]);
+    expect(fake.entries.map((e) => e.key)).toEqual([zaloEventsStreamKey(scope.channelAccountId)]);
     expect(writer.accepting).toBe(false);
   });
 
@@ -1514,9 +1542,9 @@ describe('EventStreamWriter admission', () => {
     });
     expect(rejFields).not.toHaveProperty('payload');
     expect(fake.entries.map((e) => e.key)).toEqual([
-      EVENTS_STREAM,
-      EVENTS_STREAM,
-      EVENTS_STREAM,
+      zaloEventsStreamKey(scope.channelAccountId),
+      zaloEventsStreamKey(scope.channelAccountId),
+      zaloEventsStreamKey(scope.channelAccountId),
       DEAD_LETTER_STREAM,
     ]);
   });

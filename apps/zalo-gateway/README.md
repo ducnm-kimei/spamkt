@@ -1,6 +1,6 @@
 # zalo-gateway
 
-Service riêng chạy zca-js (ADR 0001): supervisor fork một tiến trình con cho mỗi tài khoản Zalo, ghi sự kiện vào Redis Stream `zalo:events`. Ở S0 chỉ chạy trên máy dev, qua profile Compose `zalo`; `make up`, `make test` và CI không bao giờ khởi động nó. Kết quả PoC và các lỗi đã vá: [báo cáo spike](../../docs/research/zca-spike/REPORT.md).
+Service riêng chạy zca-js (ADR 0001): supervisor fork một tiến trình con cho mỗi tài khoản Zalo, ghi sự kiện vào Redis Stream của tài khoản `zalo:events:<channelAccountId>`. Ở S0 chỉ chạy trên máy dev, qua profile Compose `zalo`; `make up`, `make test` và CI không bao giờ khởi động nó. Kết quả PoC và các lỗi đã vá: [báo cáo spike](../../docs/research/zca-spike/REPORT.md).
 
 > **Chỉ dùng tài khoản Zalo thử nghiệm** (bất biến 10; `open-questions.md` Q-02). Không dùng tài khoản thật của spa, không nhắn khách thật.
 >
@@ -48,15 +48,16 @@ Mọi lệnh chạy ở thư mục gốc repo, trong Docker. `docker compose …
 
 - **Đóng bất thường, dò sống không phản hồi** (`1006`, 20 giây không có `old_messages`): con thoát, supervisor khởi động lại riêng tài khoản đó (10 giây, nhân đôi tới 5 phút) bằng phiên đã lưu rồi lấy bù tin. Quá 10 lần trong một giờ: tài khoản bị chặn (`RESTART_BUDGET_EXHAUSTED`), không tự chạy lại.
 - **Phiên bị chiếm** (`session.state` = `taken_over`, `closeCode` `3000`/`3003`): tài khoản dừng hẳn và dấu này được lưu, khởi động lại container cũng không tự đăng nhập. Gateway không tự giành lại; chủ dự án quyết định kết nối lại: đóng Zalo Web/PC, `make zalo-reset`, `make zalo-spike`, quét QR mới. Reset xóa cả bộ đếm hạn mức (xem cảnh báo trên).
-- **Gateway chết giữa chừng**: raw đã ghi bền trước khi xử lý. Mỗi tài khoản có consumer group `gateway:<channelAccountId>` trên `zalo:events`; khi khởi động, trước khi mở phiên Zalo, con xử lý lại entry đã đọc mà chưa xong rồi entry chưa ai đọc. Entry lỗi quá 5 lần bị "đỗ": rejection `replay_exhausted` ghi vào `zalo:events:dead`, raw vẫn còn trong `zalo:events` (chưa có công cụ chạy lại). Kiểm tra:
+- **Gateway chết giữa chừng**: raw đã ghi bền trước khi xử lý. Mỗi tài khoản có consumer group `gateway:<channelAccountId>` trên `zalo:events:<channelAccountId>` (tạo ở `0`); khi khởi động, trước khi mở phiên Zalo, con xử lý lại entry đã đọc mà chưa xong rồi entry chưa ai đọc. Entry lỗi quá 5 lần bị "đỗ": rejection `replay_exhausted` ghi vào `zalo:events:dead`, raw vẫn còn trong `zalo:events:<channelAccountId>` (chưa có công cụ chạy lại). Kiểm tra:
 
   ```bash
-  docker compose exec redis valkey-cli XINFO GROUPS zalo:events          # pending của gateway:<id>
+  docker compose exec redis valkey-cli XINFO GROUPS zalo:events:<channelAccountId> # pending của gateway:<id>
+  docker compose exec redis valkey-cli SMEMBERS zalo:events:streams       # chỉ mục tài khoản
   docker compose exec redis valkey-cli XLEN zalo:events:dead             # > 0: có entry bị đỗ/từ chối
-  docker compose exec redis valkey-cli XREVRANGE zalo:events + - COUNT 10   # sự kiện mới nhất
+  docker compose exec redis valkey-cli XREVRANGE zalo:events:<channelAccountId> + - COUNT 10   # sự kiện mới nhất
   ```
 
-  Entry `kind=event` có `event_type` (`message`, `recall`, `status`, …) và `payload` JSON (`origin`, `msgType`, `ts`, …). Stream chứa nội dung tin của tài khoản thử nghiệm: chỉ xem trên máy dev, không dán ra ngoài. Ở S0 chưa có gì đọc hay cắt `zalo:events` (#127).
+  Entry `kind=event` có `event_type` (`message`, `recall`, `status`, …) và `payload` JSON (`origin`, `msgType`, `ts`, …). Stream chứa nội dung tin của tài khoản thử nghiệm: chỉ xem trên máy dev, không dán ra ngoài. Chính sách cắt stream sẽ có ở S2-06b.
 - **Hoàn tác**: `docker compose --profile zalo stop zalo-gateway`, `make zalo-reset`, xóa `ZALO_ACCOUNTS` khỏi `.env`. Xóa luôn sự kiện trong Redis: `make clean` (xóa **mọi** volume, cả DB dev).
 
 ## Nghiệm thu của chủ dự án (tài khoản thử nghiệm)
@@ -97,10 +98,25 @@ Ghi kết quả (ngày, phiên bản `zca-js`, tài khoản thử nghiệm dạn
 
 **Độ trễ:** FIFO nghiêm ngặt: mỗi item tốn một vòng XADD raw nối tiếp, output đi song song trong cửa sổ. Một tin trực tiếp tốn 2 vòng Redis, cộng 2N vòng nếu đứng sau lô lấy bù N item (test đếm vòng). Đo một lần (Docker trên macOS, XADD giả 2 ms, tin trực tiếp mỗi 4 ms): p95 21–38 ms khi có echo đang giữ; p95 ≈ 620–635 ms sau lô 100 item. Khi Redis lỗi, chờ tới hạn của writer (`admissionTimeoutMs`, mặc định 52 s) rồi lỗi dính. Mục tiêu < 2 s p95 chỉ đúng khi lô lấy bù nhỏ và Redis khỏe; p95 thật đo ở dashboard khi có adapter + worker.
 
+## Stream theo tài khoản (S2-06)
+
+| Key | Nội dung |
+| --- | --- |
+| `zalo:events:<id>` | Raw + event + status của một tài khoản |
+| `zalo:events:dead` | Dead letter dùng chung, mỗi entry có header scope đáng tin |
+| `zalo:events:streams` | Set chỉ mục UUID tài khoản chữ thường, ghi trước entry đầu tiên |
+| `zalo:events:<id>:attempts:gateway:<id>` | Hash marker số lần thử khôi phục |
+
+Đã so sánh bốn phương án: A giữ stream chung khiến mỗi group gateway vẫn đọc O(số tài khoản × lưu lượng), một group chậm giữ dữ liệu mọi tài khoản; B tách raw theo tài khoản nhưng giữ event chung làm mất thứ tự raw → event trong một key, phải nối chéo stream, sự kiện phụ chỉ có raw vẫn cần đọc nhiều stream; C tách theo tenant vẫn lặp lưu lượng giữa các tài khoản cùng chuỗi. Chọn D, một stream mỗi tài khoản: group chỉ đọc lưu lượng của mình, giữ thứ tự raw → event, phục hồi và cắt độc lập theo đúng đơn vị tiến trình con. Đổi lại lõi phải khám phá nhiều stream qua một set chỉ mục.
+
+Hợp đồng cho lõi S2-08: đọc `zalo:events:streams`, bỏ thành viên không phải UUID; chỉ dựng key bằng `zaloEventsStreamKey` dùng chung sau khi kiểm UUID. Tạo group `core` ở `0` trên từng stream, rồi `XREADGROUP` qua các key tài khoản. Gateway đăng ký chỉ mục trước khi tạo group và trước entry đầu tiên của con. Group gateway bị mất được tạo lại ở `0`, đọc phần còn giữ; lõi khử trùng replay.
+
+Nâng cấp từ S0: dừng gateway êm trước khi chuyển phiên bản để con xả hết. Entry còn sót trong `zalo:events` cũ là dữ liệu thử nghiệm, không được chạy lại; không có công cụ di chuyển. Hiện chưa có gì cắt stream: S2-06b.
+
 ## Khôi phục raw: consumer group của gateway (`src/channel/raw-consumer.ts`, S0-10g7)
 
-- Mỗi tài khoản một group `gateway:<channelAccountId>` trên `zalo:events` (tạo ở `$`), consumer `gateway`. Gateway chỉ XACK group của mình, không bao giờ đụng group của lõi.
+- Mỗi tài khoản một group `gateway:<channelAccountId>` trên stream riêng `zalo:events:<channelAccountId>` (tạo ở `0`), consumer `gateway`. Gateway chỉ XACK group của mình, không bao giờ đụng group của lõi.
 - `recover()` chạy trước khi mở phiên Zalo: entry tiến trình trước đã đọc mà chưa xong (XPENDING + XCLAIM), rồi entry chưa ai đọc (`>`), từng lô `batch`. Raw của đúng tenant + tài khoản đi qua `Ingress.replay` (không ghi raw mới), rồi `drain`; entry của tài khoản khác hoặc không phải raw (event đã chuẩn hóa) chỉ XACK, không diễn giải. Lỗi bất ngờ ở tail (vd. writer từ chối ghi rejection) gọi `onFatal` một lần. Khôi phục không phụ thuộc lịch sử Zalo.
-- Mỗi lần khôi phục replay một entry tính một lần thử (marker bền, đếm ngay trước replay; lỗi xảy ra trước đó không tính). Quá `maxAttempts` (mặc định 5) thì entry bị đỗ, không mất: rejection `replay_exhausted` mang raw ref trong `zalo:events:dead`, XACK chỉ trong group gateway; raw vẫn nằm trong `zalo:events` để chạy lại (công cụ chạy lại: việc tiếp theo). Entry bị từ chối được XACK khi rejection đã ghi bền, nên khởi động lại không ghi rejection mới. Raw của tài khoản mình bị hỏng (thiếu `append_id`, sai `v` hoặc `channel_kind`) không bị XACK lặng lẽ: ghi rejection `schema_mismatch` (nối bằng `raw_id`), báo `onError`, rồi mới XACK.
+- Mỗi lần khôi phục replay một entry tính một lần thử (marker bền, đếm ngay trước replay; lỗi xảy ra trước đó không tính). Quá `maxAttempts` (mặc định 5) thì entry bị đỗ, không mất: rejection `replay_exhausted` mang raw ref trong `zalo:events:dead`, XACK chỉ trong group gateway; raw vẫn nằm trong `zalo:events:<channelAccountId>` để chạy lại (công cụ chạy lại: việc tiếp theo). Entry bị từ chối được XACK khi rejection đã ghi bền, nên khởi động lại không ghi rejection mới. Raw của tài khoản mình bị hỏng (thiếu `append_id`, sai `v` hoặc `channel_kind`) không bị XACK lặng lẽ: ghi rejection `schema_mismatch` (nối bằng `raw_id`), báo `onError`, rồi mới XACK.
 - Sau đó `start()` đọc đuôi group (thăm dò `pollMs`, không BLOCK trên kết nối của writer) để raw sống nằm trong PEL; `complete` (là `onComplete` của Ingress) XACK khi entry xong, kể cả khi completion tới trước lần đọc. Không bỏ entry chưa xong hay completion nào: đủ `maxTracked` entry chưa xong thì ngừng đọc, trừ khi completion chờ đọc cũng đầy. `stop()` chờ entry khôi phục đang chạy và tail, đọc tới cuối, chờ XACK; `recover()` bị stop thì reject `invalid_state`. Mất group (NOGROUP) thì tạo lại ngay trước entry chưa xong cũ nhất đã đọc (mốc ban đầu lấy từ last-delivered-id của group), entry đã xong bị đọc lại thì XACK; lỗi đọc kéo dài `readFailureMs` (60 s) thì `onFatal`.
-- Chi phí stream dùng chung (S0, ít tài khoản mỗi server): mỗi tiến trình con đọc và XACK mọi entry của mọi tài khoản (O(số tài khoản × lưu lượng)); tài khoản mới hoặc nghỉ lâu (group đã có) đọc hết phần stream còn giữ, từng lô 100, trước khi mở phiên. Tách stream theo tài khoản là việc tiếp theo.
+- Entry scope khác trong stream riêng được XACK nguyên trạng, không diễn giải, và báo `foreign_entry` một lần mỗi lô; entry không phải raw của chính tài khoản vẫn XACK lặng lẽ. Entry pending đã bị cắt được XACK và xóa marker lần thử khi khôi phục.

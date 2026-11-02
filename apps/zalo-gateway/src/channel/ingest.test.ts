@@ -1,11 +1,10 @@
 // Ingress regressions (S0-10g6c core, S0-10g6d notifications, stall guard, auxiliary events). One
 // test (or more) per finding class of the closed PR #119 (.cook/S0-10g6r/findings.md) and per
 // acceptance check of .cook/S0-10g6r/plan.json. Synthetic fixtures only; no Redis, no Zalo.
-import type { InboundMessage } from '@spamkt/shared';
+import { zaloEventsStreamKey, type InboundMessage } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEAD_LETTER_STREAM,
-  EVENTS_STREAM,
   EventStreamWriter,
   StreamWriteError,
   type StreamClient,
@@ -949,7 +948,9 @@ describe('options', () => {
 it('writes only to the two configured streams', async () => {
   const t = setup();
   await t.ingress.message(raw('7001'));
-  expect(new Set(t.redis.entries.map((e) => e.key))).toEqual(new Set([EVENTS_STREAM]));
+  expect(new Set(t.redis.entries.map((e) => e.key))).toEqual(
+    new Set([zaloEventsStreamKey(ACCOUNT)]),
+  );
 });
 
 // Latency, counted in Redis round trips (deterministic; a wall-clock measurement with a 2 ms XADD

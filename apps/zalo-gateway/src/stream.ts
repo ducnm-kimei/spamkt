@@ -1,5 +1,5 @@
-// Durable ingestion into the Redis Stream `zalo:events` (invariant 4, architecture.md §2.1). One
-// writer per Zalo account (child process); S0-10g wires it in, a later worker XREADGROUPs and XACKs.
+// Durable ingestion into each account's Redis Stream `zalo:events:<account>` (invariant 4,
+// architecture.md §2.1). One writer per child; a later worker XREADGROUPs and XACKs.
 //
 // Caller contract: 1. `await connectRedis(...)` before opening the Zalo session. 2. `appendRaw`
 // FIRST, before parsing, normalizing or holding an echo; await its ref. 3. Then `appendEvent(event,
@@ -22,7 +22,8 @@
 //    rawRef)`: a `kind: rejection` entry in `zalo:events:dead` under the writer's own scope, with
 //    `rejection_code` (NORMALIZE_REJECTIONS, or PARK_REJECTIONS from raw recovery) and the raw
 //    reference only; no `error_code`, no `payload` (the raw entry holds it and stays in
-//    `zalo:events`, so a parked entry can be re-driven). Never build an invalid event to reach item 5. A reason
+//    the account stream, so a parked entry can be re-driven). Never build an invalid event to
+//    reach item 5. A reason
 //    outside the list or a missing/malformed raw reference rejects `invalid_rejection` (a caller
 //    bug, not sticky; nothing written). It resolves only once XADD succeeded: on rejection
 //    (`unavailable` included) the caller must not acknowledge or discard the raw entry.
@@ -52,12 +53,15 @@
 // Records carry the writer's trusted scope, never one from the payload (invariant 1, Q-07), and an
 // `append_id` (UUID v7) reused by retries: a timed-out XADD may have been applied, so the worker
 // dedupes by `append_id` (first wins) and joins an event to its raw entry by `raw_append_id`
-// (`raw_id` is only a lookup hint into `zalo:events`; when the raw entry was dead-lettered the event
-// carries `raw_dead_id`, a hint into `zalo:events:dead`, instead). No MAXLEN/MINID: the worker trims after commit (see PR). Nothing
-// here logs; error messages are constants, the underlying error is the `cause` (errorFields).
+// (`raw_id` is only a lookup hint into the account stream; a dead-lettered raw instead gives
+// `raw_dead_id`, a hint into `zalo:events:dead`). Never MAXLEN here: phase S2-06b handles trimming
+// after every group has acked. Nothing here logs; error messages are constants, the underlying
+// error is the `cause` (errorFields).
 import { errorFields } from '@spamkt/logger';
 import {
   accountScopeSchema,
+  zaloEventsStreamKey,
+  ZALO_DEAD_LETTER_STREAM,
   inboundEventSchema,
   type AccountScope,
   type InboundEvent,
@@ -68,8 +72,7 @@ import { NORMALIZE_REJECTIONS, type NormalizeRejection } from './channel/normali
 import type { GatewayRedisConfig } from './config.js';
 import { MAX_TIMEOUT_MS, StallTimer } from './stall.js';
 
-export const EVENTS_STREAM = 'zalo:events';
-export const DEAD_LETTER_STREAM = 'zalo:events:dead';
+export const DEAD_LETTER_STREAM = ZALO_DEAD_LETTER_STREAM;
 /** Bumped when the record layout changes, so the worker can read old and new entries. */
 export const RECORD_VERSION = '1';
 
@@ -167,7 +170,7 @@ export class StreamWriteError extends Error {
 }
 
 export interface StreamWriterOptions {
-  key?: string; // stream keys; tests use their own
+  key?: string; // tests only; production always uses the account's key
   deadLetterKey?: string;
   maxPending?: number; // appends queued or in flight before `backpressure`
   maxAdmissionWaiters?: number; // `admit` calls waiting for a slot before `admission_overflow`
@@ -365,8 +368,8 @@ export class EventStreamWriter {
     const { tenantId: t, channelAccountId: c, kind: k } = parsed.data;
     // UUIDs compare case-insensitively: the config and the normalizer may differ in case.
     this.scope = { tenantId: t.toLowerCase(), channelAccountId: c.toLowerCase(), kind: k };
-    this.key = options.key ?? EVENTS_STREAM;
-    this.deadLetterKey = options.deadLetterKey ?? DEAD_LETTER_STREAM;
+    this.key = options.key ?? zaloEventsStreamKey(this.scope.channelAccountId);
+    this.deadLetterKey = options.deadLetterKey ?? ZALO_DEAD_LETTER_STREAM;
     type IntOption = keyof StreamWriterOptions &
       ('maxPending' | 'maxAdmissionWaiters' | `${string}Ms`);
     const int = (name: IntOption, fallback: number, max = MAX_TIMEOUT_MS) =>
