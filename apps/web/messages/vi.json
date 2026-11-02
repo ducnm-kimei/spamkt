@@ -752,5 +752,34 @@
       "branch_archived": "Ngừng cơ sở",
       "tenant_settings_changed": "Đổi cấu hình spa"
     }
+  },
+  "platform": {
+    "brand": "Quản trị nền tảng",
+    "login": {
+      "title": "Quản trị nền tảng",
+      "email": "Email",
+      "password": "Mật khẩu",
+      "totp": "Mã xác thực (6 số)",
+      "totpHint": "Mã trong ứng dụng xác thực của bạn.",
+      "submit": "Đăng nhập",
+      "submitting": "Đang đăng nhập…",
+      "required": "Nhập email, mật khẩu và mã 6 số.",
+      "offline": "Không có kết nối. Hãy kiểm tra mạng rồi thử lại.",
+      "showPassword": "Hiện mật khẩu",
+      "hidePassword": "Ẩn mật khẩu"
+    },
+    "errors": {
+      "invalid": "Sai thông tin đăng nhập.",
+      "tooMany": "Thử lại sau {minutes} phút.",
+      "tooManyUnknown": "Thử lại sau ít phút.",
+      "unavailable": "Chưa đăng nhập được. Thử lại sau ít phút."
+    },
+    "shell": {
+      "loading": "Đang tải…",
+      "logout": "Thoát",
+      "empty": "Danh sách và quản lý tenant sẽ có ở bản sau.",
+      "unavailable": "Không kết nối được máy chủ.",
+      "retry": "Thử lại"
+    }
   }
 }

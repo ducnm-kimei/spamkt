@@ -20,6 +20,11 @@ export type AuthChange = 'established' | 'ended';
 export interface AuthSessionOptions {
   fetch?: typeof globalThis.fetch;
   baseUrl?: string;
+  /**
+   * Which API surface the session belongs to: a tenant's staff (default) or the Super Admin
+   * (/platform/auth/*, its own cookie and token). Only the refresh and logout paths differ.
+   */
+  kind?: 'tenant' | 'platform';
   /** Called before listeners see the new status: drop the previous identity's cached data here. */
   onChange?: (change: AuthChange) => void;
 }
@@ -37,6 +42,10 @@ export class AuthSession {
 
   constructor(options: AuthSessionOptions = {}) {
     this.#options = options;
+  }
+
+  get #platform(): boolean {
+    return this.#options.kind === 'platform';
   }
 
   readonly getStatus = (): AuthStatus => this.#status;
@@ -96,7 +105,9 @@ export class AuthSession {
         // 'invalid': the server already refused (and cleared) the cookie; 'error': offline.
         return this.end();
       }
-      await this.api().POST('/auth/logout');
+      await (this.#platform
+        ? this.api().POST('/platform/auth/logout')
+        : this.api().POST('/auth/logout'));
     } catch {
       // Offline: the session is gone here; the server expires it on its own.
     }
@@ -152,7 +163,9 @@ export class AuthSession {
     let outcome: RefreshOutcome;
     let accessToken: string | undefined;
     try {
-      const { data, response } = await this.publicApi().POST('/auth/refresh');
+      const { data, response } = await (this.#platform
+        ? this.publicApi().POST('/platform/auth/refresh')
+        : this.publicApi().POST('/auth/refresh'));
       accessToken = data?.accessToken;
       if (response.ok && accessToken) outcome = 'ok';
       // Only 401 (AUTH_REFRESH_INVALID: missing, expired, revoked or reused cookie, and the tenant
