@@ -27,6 +27,7 @@ import type { Me } from '@/lib/auth/use-me';
 import type { AppMessages } from '@/lib/i18n';
 import { catalogueByModule } from '@/lib/roles/catalogue';
 import { roleErrorKey } from '@/lib/roles/errors';
+import { ROLES_KEY, roleKey } from '@/lib/roles/keys';
 
 type Role = components['schemas']['RoleDto'];
 type Choice = PermissionScope | 'none';
@@ -99,8 +100,8 @@ export function RoleEditor({
       return data;
     },
     onSuccess: (data) => {
-      client.setQueryData(['roles', 'detail', role.id], data);
-      void client.invalidateQueries({ queryKey: ['roles', 'all'] });
+      client.setQueryData(roleKey(role.id), data);
+      void client.invalidateQueries({ queryKey: ROLES_KEY });
       toast({ title: e('saved') });
     },
     onError: (error) => setProblem(roleErrorKey(error)),
@@ -121,7 +122,7 @@ export function RoleEditor({
     }
   };
 
-  const dirty = name !== role.name || !sameSelection(selection, initialSelection(role));
+  const dirty = name.trim() !== role.name || !sameSelection(selection, initialSelection(role));
   const submit = () => {
     if (!name.trim()) return setProblem('needName');
     setProblem(null);

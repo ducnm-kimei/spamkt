@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // S1-20b: the permission matrix of a custom role.
+import { QueryClient } from '@tanstack/react-query';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -169,5 +170,24 @@ describe('role editor', { timeout: 30_000 }, () => {
     renderScreen(<RoleDetail id={ID} />);
     await screen.findByText(/Role hệ thống: chỉ xem/);
     expect(screen.queryByRole('radio')).toBeNull();
+  });
+
+  it('refreshes every role query after a save (the staff role picker too) with the shared prefix', async () => {
+    setup(ownerMe, (c) => (c.method === 'PATCH' ? json(role({ version: 4 })) : undefined));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderScreen(<RoleDetail id={ID} />, client);
+    await userEvent.click(await radio('Xem hội thoại: Cơ sở'));
+    // After mount: signing in clears the cache, so a key seeded earlier would be gone.
+    client.setQueryData(['roles', 'list'], { items: [], nextCursor: null });
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    await waitFor(() => expect(client.getQueryState(['roles', 'list'])?.isInvalidated).toBe(true));
+  });
+
+  it('does not count surrounding spaces in the name as an edit (the name is sent trimmed)', async () => {
+    const calls = setup(ownerMe);
+    renderScreen(<RoleDetail id={ID} />);
+    await userEvent.type(await screen.findByLabelText('Tên role'), '  ');
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
   });
 });

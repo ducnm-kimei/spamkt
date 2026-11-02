@@ -335,4 +335,22 @@ describe('staff detail', () => {
     expect(screen.getByRole('button', { name: 'Đăng xuất' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Bạn chưa có quyền truy cập' })).toBeNull();
   });
+
+  it('toasts a failed unlock even when a refetch already changed the status meanwhile', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const base = routes(ownerMe, () => member({ status: 'disabled' }));
+    mockApi((c) =>
+      c.path.endsWith('/enable') ? gate.then(() => problem(409, 'STATUS_UNCHANGED')) : base(c),
+    );
+    renderScreen(<StaffDetail id={ID} />, client);
+    await userEvent.click(await screen.findByRole('button', { name: 'Mở khóa tài khoản' }));
+    // While the request is out, another tab unlocked the account: the screen now shows "active".
+    client.setQueryData(['staff', 'detail', ID], member({ status: 'active' }));
+    release();
+    expect(
+      (await screen.findAllByText('Chưa thực hiện được. Thử lại sau ít phút.')).length,
+    ).toBeGreaterThan(0);
+  });
 });

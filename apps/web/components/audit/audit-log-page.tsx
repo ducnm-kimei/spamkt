@@ -4,7 +4,7 @@
 // for display only. Cursor pages ("Tải thêm"); time window presets of 7, 30 or 90 days (the API's
 // maximum); filters by action and by staff member. Times are shown in Asia/Ho_Chi_Minh by the
 // IntlProvider. Only what the API returns is shown: no phone, token or health data exists in it.
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
@@ -61,7 +61,7 @@ export function AuditLogPage() {
   // The window end is fixed per filter choice, so "Tải thêm" pages one consistent window.
   const [anchor, setAnchor] = useState(() => Date.now());
   const refresh = () => setAnchor(Date.now());
-  const window = useMemo(
+  const timeWindow = useMemo(
     () => ({
       from: new Date(anchor - range * DAY_MS).toISOString(),
       to: new Date(anchor).toISOString(),
@@ -77,7 +77,9 @@ export function AuditLogPage() {
   });
 
   const list = useInfiniteQuery({
-    queryKey: ['audit-logs', window, action, actorId],
+    queryKey: ['audit-logs', timeWindow, action, actorId],
+    // A changed filter keeps the old table on screen until the new one arrives.
+    placeholderData: keepPreviousData,
     initialPageParam: undefined as string | undefined,
     retry: false,
     queryFn: ({ pageParam }) =>
@@ -85,7 +87,7 @@ export function AuditLogPage() {
         session.api().GET('/audit-logs', {
           params: {
             query: {
-              ...window,
+              ...timeWindow,
               ...(action ? { action } : {}),
               ...(actorId ? { actorId } : {}),
               limit: 50,
@@ -229,7 +231,9 @@ export function AuditLogPage() {
           variant="outline"
           size="sm"
           aria-disabled={list.isFetchingNextPage}
-          onClick={() => void list.fetchNextPage()}
+          onClick={() => {
+            if (!list.isFetchingNextPage) void list.fetchNextPage();
+          }}
           className="self-start"
         >
           {t('loadMore')}

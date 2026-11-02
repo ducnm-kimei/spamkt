@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LoginFlow } from '../components/auth/login-flow';
+import { json, problem } from './helpers/api-harness';
 import { AuthProvider } from '../lib/auth/auth-provider';
 import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
 
@@ -18,27 +19,11 @@ vi.mock('next/navigation', () => ({
 }));
 
 const CHALLENGE = '0190b2c0-0000-7000-8000-00000000c0de';
-const problem = (status: number, code: string, headers: Record<string, string> = {}) =>
-  new Response(
-    JSON.stringify({
-      type: 'about:blank',
-      title: 'x',
-      status,
-      code,
-      instance: '/',
-      requestId: 'r',
-    }),
-    { status, headers: { 'Content-Type': 'application/json', ...headers } },
-  );
-const ok = (body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { 'Content-Type': 'application/json' },
-  });
+
 // A Response body is read once: every call needs its own.
-const token = () => ok({ accessToken: 'TOKEN-1', tokenType: 'Bearer', expiresIn: 900 });
+const token = () => json({ accessToken: 'TOKEN-1', tokenType: 'Bearer', expiresIn: 900 });
 const otpRequired = () =>
-  ok({
+  json({
     status: 'otp_required',
     challengeId: CHALLENGE,
     expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),

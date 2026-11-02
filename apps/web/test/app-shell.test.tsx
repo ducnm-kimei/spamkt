@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppShell } from '../components/app/app-shell';
+import { json } from './helpers/api-harness';
 import { AuthProvider } from '../lib/auth/auth-provider';
 import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
 
@@ -22,8 +23,6 @@ const A = '0190b2c0-0000-7000-8000-00000000000a';
 const B = '0190b2c0-0000-7000-8000-00000000000b';
 const USER = '0190b2c0-0000-7000-8000-0000000000aa';
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const me = (branches: { id: string; name: string }[]) => ({
   user: { id: USER, fullName: 'Nguyễn Thị Lan', email: null, phoneMasked: null },
   isOwner: false,

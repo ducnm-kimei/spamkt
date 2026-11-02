@@ -5,16 +5,13 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { json, problem } from './helpers/api-harness';
 import { AuditLogPage } from '../components/audit/audit-log-page';
 import { visibleNavItems } from '../components/app/nav';
 import { AuthProvider, useAuthSession } from '../lib/auth/auth-provider';
 import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
 
 const ID = (n: number) => `0190b2c0-0000-7000-8000-0000000000${String(n).padStart(2, '0')}`;
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-const problem = (status: number, code: string) =>
-  json({ type: 'about:blank', title: 'x', status, code, instance: '/', requestId: 'r' }, status);
 
 const row = (n: number, over: Record<string, unknown> = {}) => ({
   id: ID(n),
@@ -120,6 +117,47 @@ describe('audit log page', () => {
       const p = urls.at(-1)!.searchParams;
       expect(Date.parse(p.get('to')!) - Date.parse(p.get('from')!)).toBe(90 * 86_400_000);
     });
+  });
+
+  it('keeps the old table while a changed filter loads, and pages once while a page is loading', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let releaseFilter!: () => void;
+    const filterGate = new Promise<void>((r) => (releaseFilter = r));
+    let pageCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(new Request(input, init).url);
+        if (url.pathname.endsWith('/users')) return json({ items: [], nextCursor: null, total: 0 });
+        if (url.searchParams.get('cursor')) {
+          pageCalls++;
+          await gate;
+          return json({ items: [row(3)], nextCursor: null });
+        }
+        if (url.searchParams.get('action') === 'role.deleted') {
+          await filterGate;
+          return json({ items: [row(4, { action: 'role.deleted' })], nextCursor: null });
+        }
+        return json({ items: [row(2)], nextCursor: 'abc' });
+      }),
+    );
+    renderPage();
+    const more = await screen.findByRole('button', { name: 'Tải thêm' });
+    await userEvent.click(more);
+    await userEvent.click(more);
+    await userEvent.click(more);
+    expect(pageCalls).toBe(1);
+    release();
+    await waitFor(() =>
+      expect(within(screen.getByRole('table')).getAllByText('Sửa vai trò')).toHaveLength(2),
+    );
+    // A new filter: the rows stay (placeholder data) rather than the table vanishing.
+    await userEvent.selectOptions(screen.getByLabelText('Hành động'), 'role.deleted');
+    expect(screen.getByRole('table')).toBeTruthy();
+    expect(within(screen.getByRole('table')).getAllByText('Sửa vai trò').length).toBeGreaterThan(0);
+    releaseFilter();
+    expect(await screen.findByText('Xóa vai trò')).toBeTruthy();
   });
 
   it('shows the 403 page when the API refuses', async () => {
