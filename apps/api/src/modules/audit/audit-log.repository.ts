@@ -50,12 +50,14 @@ export function publicValues(value: unknown, depth = 0, key?: string): unknown {
   // Array items inherit the key of the array (a list of grants has no key of its own).
   if (Array.isArray(value)) return value.slice(0, 200).map((v) => publicValues(v, depth + 1));
   if (typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [
-        FIELD.test(k) ? k : AUDIT_CHANGED,
-        publicValues(v, depth + 1, k),
-      ]),
-    );
+    // Several invalid names must not collapse into one `changed` key and lose values.
+    const out: Record<string, unknown> = {};
+    let masked = 0;
+    for (const [k, v] of Object.entries(value)) {
+      const name = FIELD.test(k) ? k : `${AUDIT_CHANGED}${masked++ === 0 ? '' : `_${masked}`}`;
+      out[name] = publicValues(v, depth + 1, k);
+    }
+    return out;
   }
   return AUDIT_CHANGED;
 }
@@ -80,7 +82,8 @@ export function toEntry(r: z.infer<typeof auditRow>): AuditLogEntry {
     createdAt: r.at,
     actor: {
       kind: known ? (r.actorKind as AuditLogEntry['actor']['kind']) : 'system',
-      id: id(r.actorId),
+      // A vendor or internal actor's id is not the tenant's to see (like its ip and device).
+      id: hidden ? null : id(r.actorId),
       name: r.actorName === null ? null : r.actorName.slice(0, 200),
     },
     action: DOTTED.test(r.action) && r.action.length <= 80 ? r.action : AUDIT_CHANGED,
@@ -110,13 +113,36 @@ export const auditRow = z.object({
   requestId: z.string().nullable(),
 });
 
-const CURSOR = /^([0-9T:.\-Z]{20,32})\|([0-9a-f-]{36})$/i;
-const encodeCursor = (at: string, id: string) => Buffer.from(`${at}|${id}`).toString('base64url');
-/** undefined: malformed (the caller answers 400). */
-export function decodeCursor(cursor: string): { at: string; id: string } | undefined {
+export interface AuditCursor {
+  at: string;
+  id: string;
+  from: number;
+  to: number;
+}
+const CURSOR =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{6})Z\|([0-9a-f-]{36})\|(\d{1,15})\|(\d{1,15})$/i;
+/** The cursor carries the window it pages, so a default window sliding by the clock cannot skip or
+ * repeat rows between two requests. */
+const encodeCursor = (at: string, id: string, w: AuditWindow) =>
+  Buffer.from(`${at}|${id}|${w.from.getTime()}|${w.to.getTime()}`).toString('base64url');
+/** undefined: malformed or not a real calendar instant (the caller answers 400). */
+export function decodeCursor(cursor: string): AuditCursor | undefined {
   const m = CURSOR.exec(Buffer.from(cursor, 'base64url').toString('utf8'));
-  if (m === null || Number.isNaN(Date.parse(m[1]!)) || !UUID.test(m[2]!)) return undefined;
-  return { at: m[1]!, id: m[2]!.toLowerCase() };
+  if (m === null || !UUID.test(m[8]!)) return undefined;
+  const at = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z`;
+  const ms = `${at.slice(0, 23)}Z`;
+  const parsed = new Date(ms);
+  // Round trip: 2026-02-31 or year 0000 would otherwise reach PostgreSQL as 22008 (a 500).
+  if (
+    Number.isNaN(parsed.getTime()) ||
+    parsed.toISOString() !== ms ||
+    parsed.getUTCFullYear() < 2000
+  ) {
+    return undefined;
+  }
+  const [from, to] = [Number(m[9]), Number(m[10])];
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from > to) return undefined;
+  return { at, id: m[8]!.toLowerCase(), from, to };
 }
 
 export interface AuditWindow {
@@ -128,7 +154,7 @@ export async function listAuditLogs(
   tx: Tx,
   window: AuditWindow,
   query: AuditLogListQuery,
-  after: { at: string; id: string } | undefined,
+  after: AuditCursor | undefined,
 ): Promise<{ items: AuditLogEntry[]; nextCursor: string | null }> {
   const terms = [
     sql`a.created_at >= ${window.from.toISOString()}::timestamptz`,
@@ -159,6 +185,6 @@ export async function listAuditLogs(
   const last = head[head.length - 1];
   return {
     items: head.map(toEntry),
-    nextCursor: page.length > query.limit && last ? encodeCursor(last.at, last.id) : null,
+    nextCursor: page.length > query.limit && last ? encodeCursor(last.at, last.id, window) : null,
   };
 }

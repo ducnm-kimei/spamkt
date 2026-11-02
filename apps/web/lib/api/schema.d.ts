@@ -1587,7 +1587,7 @@ export interface operations {
           'application/json': components['schemas']['AuditLogListDto'];
         };
       };
-      /** @description Unknown or malformed query, a window longer than 90 days, or a malformed cursor (BAD_REQUEST). */
+      /** @description Unknown or malformed query, a window longer than 90 days, a malformed cursor or one used with a different from/to than it was issued for (BAD_REQUEST). */
       400: {
         headers: {
           [name: string]: unknown;

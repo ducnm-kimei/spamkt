@@ -11,13 +11,15 @@
 // the next login of the hour retries. withTenant refuses to nest (TX_NESTED), which enforces it.
 //
 // Running it: the handler makes one bounded cleanupExpiredTokens pass in withTenant(envelope tenant)
-// as spa_app (jobProcessor). When a batch was full it enqueues a continuation in the same
+// as spa_app (jobProcessor), then one bounded sweep of the sessions a tenant suspension voided
+// (tenant-suspension.consumer.ts: the durable path behind the lossy pub/sub message). When a batch was full it enqueues a continuation in the same
 // transaction, whose id derives from its parent's job id: a redelivered parent finds its
 // continuation already written (enqueued: false), so a chain never forks. Deletes are idempotent.
 import { sql } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
 import { withTenant } from '../../platform/db/index.js';
 import { enqueue, type JobHandlers } from '../../platform/queue/index.js';
+import { revokeCutOffSessions, SESSION_SWEEP_BATCH } from './tenant-suspension.consumer.js';
 import { cleanupExpiredTokens } from './token-cleanup.repository.js';
 
 export const TOKEN_CLEANUP_JOB = 'auth.token_cleanup';
@@ -58,7 +60,9 @@ export function tokenCleanupHandlers(batch = TOKEN_CLEANUP_BATCH): JobHandlers {
       1: {
         async handle(tx, _data, job) {
           const result = await cleanupExpiredTokens(tx, { batch });
-          if (!result.more) return;
+          // Durable reconciliation of a suspension whose pub/sub message was lost (S1-16m).
+          const swept = await revokeCutOffSessions(tx, Math.min(batch, SESSION_SWEEP_BATCH));
+          if (!result.more && !swept.more) return;
           const jobId = tokenCleanupContinuationId(job.jobId);
           await enqueue(tx, request(job.tenantId), undefined, { jobId });
         },

@@ -97,7 +97,10 @@
     "nav": {
       "home": "Trang chủ",
       "account": "Tài khoản của tôi",
-      "staff": "Nhân viên"
+      "staff": "Nhân viên",
+      "settings": "Cài đặt",
+      "roles": "Role và quyền",
+      "auditLog": "Nhật ký thao tác"
     },
     "branch": {
       "label": "Cơ sở",
@@ -346,6 +349,437 @@
       "selfTarget": "Không thực hiện được trên chính tài khoản của bạn.",
       "invalid": "Thông tin chưa hợp lệ. Kiểm tra SĐT, email và các dòng cơ sở – role.",
       "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+    },
+    "detail": {
+      "back": "Nhân viên",
+      "notFound": "Không tìm thấy nhân viên này.",
+      "loadError": "Không tải được thông tin nhân viên.",
+      "retry": "Thử lại",
+      "info": {
+        "title": "Thông tin",
+        "phone": "SĐT",
+        "email": "Email",
+        "created": "Tạo {time}",
+        "edit": "Sửa",
+        "none": "Chưa có",
+        "editTitle": "Sửa thông tin",
+        "keepHint": "Để trống SĐT hoặc email để giữ nguyên.",
+        "save": "Lưu",
+        "saving": "Đang lưu…",
+        "saved": "Đã lưu thông tin."
+      },
+      "actions": {
+        "resetLink": "Tạo link đặt lại mật khẩu",
+        "activationLink": "Tạo link kích hoạt",
+        "lock": "Khóa tài khoản",
+        "unlock": "Mở khóa tài khoản",
+        "linkTitle": "Link một lần",
+        "linkBody": "Gửi link này cho {name}. Link chỉ hiện một lần.",
+        "close": "Đóng",
+        "lockTitle": "Khóa tài khoản?",
+        "lockBody": "Khóa tài khoản của {name} và đăng xuất khỏi {count} thiết bị?",
+        "lockConfirm": "Khóa tài khoản",
+        "locked": "Đã khóa tài khoản.",
+        "unlockTitle": "Mở khóa tài khoản?",
+        "unlockBody": "{name} sẽ đăng nhập lại được.",
+        "unlockConfirm": "Mở khóa",
+        "unlocked": "Đã mở khóa tài khoản."
+      },
+      "roles": {
+        "title": "Role theo cơ sở",
+        "branch": "Cơ sở",
+        "role": "Role",
+        "remove": "Gỡ",
+        "removeLabel": "Gỡ {branch}",
+        "add": "Thêm cơ sở",
+        "pickBranch": "Chọn cơ sở",
+        "pickRole": "Chọn role",
+        "save": "Lưu thay đổi",
+        "saving": "Đang lưu…",
+        "reset": "Hủy",
+        "saved": "Đã lưu role.",
+        "hidden": "Có role ở cơ sở khác (không thuộc phạm vi của bạn).",
+        "needOne": "Chọn đủ cơ sở và role cho mọi dòng."
+      },
+      "sessions": {
+        "title": "Thiết bị đăng nhập",
+        "empty": "Không có thiết bị nào đang đăng nhập.",
+        "loading": "Đang tải…",
+        "loadError": "Không tải được danh sách thiết bị.",
+        "unknownDevice": "Thiết bị không rõ",
+        "current": "Thiết bị này",
+        "lastSeen": "Dùng cuối {time}",
+        "signedIn": "Đăng nhập {time}",
+        "signOut": "Đăng xuất",
+        "signOutLabel": "Đăng xuất thiết bị {device}",
+        "signOutAll": "Đăng xuất tất cả thiết bị",
+        "loadMore": "Xem thêm",
+        "confirmOneTitle": "Đăng xuất thiết bị?",
+        "confirmOneBody": "Thiết bị {device} sẽ phải đăng nhập lại.",
+        "confirmAllTitle": "Đăng xuất tất cả thiết bị?",
+        "confirmAllBody": "{name} sẽ bị đăng xuất khỏi mọi thiết bị.",
+        "done": "Đã đăng xuất."
+      }
+    }
+  },
+  "settings": {
+    "title": "Cài đặt",
+    "tenant": {
+      "title": "Thông tin spa",
+      "name": "Tên spa",
+      "color": "Màu thương hiệu",
+      "loginOtp": "Yêu cầu mã xác thực khi đăng nhập",
+      "loginOtpHint": "Khi bật, mọi nhân viên nhập thêm mã 6 số sau mật khẩu.",
+      "save": "Lưu",
+      "saving": "Đang lưu…",
+      "saved": "Đã lưu cài đặt.",
+      "loadError": "Không tải được cài đặt.",
+      "retry": "Thử lại",
+      "colors": {
+        "teal": "Xanh ngọc",
+        "emerald": "Xanh lục",
+        "blue": "Xanh dương",
+        "violet": "Tím",
+        "pink": "Hồng",
+        "red": "Đỏ",
+        "amber": "Hổ phách",
+        "slate": "Xám xanh"
+      },
+      "noColor": "Chưa chọn"
+    },
+    "branches": {
+      "title": "Cơ sở",
+      "usage": "Đang dùng {used}/{quota} cơ sở của gói",
+      "add": "Thêm cơ sở",
+      "edit": "Sửa",
+      "editLabel": "Sửa {name}",
+      "archive": "Ngừng hoạt động",
+      "archiveLabel": "Ngừng hoạt động {name}",
+      "archived": "Đã ngừng",
+      "showArchived": "Hiện cơ sở đã ngừng",
+      "empty": "Chưa có cơ sở nào.",
+      "loading": "Đang tải…",
+      "loadError": "Không tải được danh sách cơ sở.",
+      "retry": "Thử lại",
+      "loadMore": "Xem thêm",
+      "dialogCreate": "Thêm cơ sở",
+      "dialogEdit": "Sửa cơ sở",
+      "name": "Tên cơ sở",
+      "address": "Địa chỉ",
+      "phone": "SĐT cơ sở",
+      "phoneHint": "Dạng quốc tế, ví dụ +842838123456.",
+      "save": "Lưu",
+      "saving": "Đang lưu…",
+      "cancel": "Hủy",
+      "saved": "Đã lưu cơ sở.",
+      "nameRequired": "Nhập tên cơ sở.",
+      "archiveTitle": "Ngừng hoạt động cơ sở?",
+      "archiveBody": "{name} sẽ không còn trong danh sách chọn và không nhận lịch mới. Không hoàn tác được trên màn hình này.",
+      "archiveConfirm": "Ngừng hoạt động",
+      "archivedDone": "Đã ngừng hoạt động cơ sở."
+    },
+    "errors": {
+      "nameTaken": "Đã có cơ sở đang hoạt động trùng tên này.",
+      "quota": "Đã dùng hết số cơ sở của gói.",
+      "subscription": "Chưa có gói cước. Liên hệ nhà cung cấp.",
+      "lastActive": "Không thể ngừng cơ sở hoạt động cuối cùng.",
+      "archivedBranch": "Cơ sở này đã ngừng hoạt động nên không sửa được.",
+      "otpChannel": "Chưa có kênh gửi mã nên chưa thể bật xác thực khi đăng nhập.",
+      "forbidden": "Bạn không có quyền thực hiện thao tác này.",
+      "notFound": "Không tìm thấy cơ sở này.",
+      "invalid": "Thông tin chưa hợp lệ. Kiểm tra lại các trường.",
+      "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+    },
+    "logo": {
+      "title": "Logo",
+      "alt": "Logo của spa",
+      "none": "Chưa có logo.",
+      "choose": "Chọn ảnh",
+      "replace": "Đổi logo",
+      "remove": "Gỡ logo",
+      "hint": "PNG, JPEG hoặc WebP, tối đa 1 MiB.",
+      "uploading": "Đang tải lên…",
+      "saved": "Đã cập nhật logo.",
+      "removed": "Đã gỡ logo.",
+      "removeTitle": "Gỡ logo?",
+      "removeBody": "Logo sẽ không còn hiện cho nhân viên.",
+      "errors": {
+        "type": "Chỉ nhận ảnh PNG, JPEG hoặc WebP.",
+        "size": "Ảnh lớn hơn 1 MiB.",
+        "invalid": "Ảnh không hợp lệ hoặc quá lớn.",
+        "upload": "Không tải ảnh lên được. Thử lại.",
+        "generic": "Chưa cập nhật được logo. Thử lại sau ít phút."
+      }
+    }
+  },
+  "perm": {
+    "chat": {
+      "view": "Xem hội thoại",
+      "send": "Gửi tin",
+      "assign": "Chỉ định hội thoại"
+    },
+    "user": {
+      "manage": "Quản lý nhân viên"
+    },
+    "role": {
+      "manage": "Quản lý role và quyền"
+    },
+    "channel": {
+      "connect": "Kết nối Zalo"
+    },
+    "customer": {
+      "view": "Xem khách",
+      "edit": "Sửa khách",
+      "clinical": {
+        "view": "Xem dữ liệu da và sức khỏe",
+        "note": "Ghi chú chuyên môn"
+      },
+      "phone": {
+        "full": "Xem SĐT đầy đủ"
+      },
+      "export": "Xuất danh sách khách"
+    },
+    "conversation": {
+      "delete": "Xóa hội thoại"
+    },
+    "appointment": {
+      "approve": "Duyệt lịch hẹn",
+      "create": "Tạo lịch hẹn",
+      "view": "Xem lịch hẹn"
+    },
+    "shift": {
+      "manage": "Quản lý ca làm",
+      "view": "Xem ca làm",
+      "register": "Đăng ký ca"
+    },
+    "campaign": {
+      "create": "Tạo campaign",
+      "approve": "Duyệt campaign"
+    },
+    "report": {
+      "view": "Xem báo cáo"
+    },
+    "inventory": {
+      "view": "Xem kho",
+      "consume": "Xuất kho"
+    },
+    "tenant": {
+      "settings": "Cài đặt spa"
+    },
+    "subscription": {
+      "manage": "Gói cước"
+    },
+    "audit": {
+      "view": "Xem nhật ký"
+    }
+  },
+  "permModule": {
+    "chat": "Hộp chat",
+    "user": "Nhân viên",
+    "role": "Role",
+    "channel": "Kênh Zalo",
+    "customer": "Khách hàng",
+    "conversation": "Hội thoại",
+    "appointment": "Lịch hẹn",
+    "shift": "Ca làm",
+    "campaign": "Campaign",
+    "report": "Báo cáo",
+    "inventory": "Kho",
+    "tenant": "Cài đặt spa",
+    "subscription": "Gói cước",
+    "audit": "Nhật ký"
+  },
+  "scope": {
+    "none": "Không",
+    "own": "Của mình",
+    "assigned": "Được chỉ định",
+    "branch": "Cơ sở",
+    "all": "Toàn chuỗi"
+  },
+  "roles": {
+    "title": "Role và quyền",
+    "create": "Tạo role",
+    "columns": {
+      "role": "Role",
+      "type": "Loại",
+      "actions": "Thao tác"
+    },
+    "type": {
+      "system": "Hệ thống",
+      "custom": "Tùy chỉnh"
+    },
+    "locked": "khóa",
+    "view": "Xem",
+    "viewLabel": "Xem {name}",
+    "edit": "Sửa",
+    "editLabel": "Sửa {name}",
+    "clone": "Nhân bản",
+    "cloneLabel": "Nhân bản {name}",
+    "delete": "Xóa",
+    "deleteLabel": "Xóa {name}",
+    "list": {
+      "aria": "Danh sách role",
+      "loading": "Đang tải…",
+      "loadError": "Không tải được danh sách role.",
+      "retry": "Thử lại",
+      "loadMore": "Xem thêm",
+      "empty": "Chưa có role nào."
+    },
+    "dialog": {
+      "createTitle": "Tạo role",
+      "cloneTitle": "Nhân bản {name}",
+      "name": "Tên role",
+      "base": "Bắt đầu từ",
+      "none": "Role trống (không quyền nào)",
+      "submit": "Tạo role",
+      "submitting": "Đang tạo…",
+      "cancel": "Hủy",
+      "required": "Nhập tên role."
+    },
+    "deleteDialog": {
+      "title": "Xóa role?",
+      "body": "Xóa role {name}. Không hoàn tác được.",
+      "confirm": "Xóa role",
+      "done": "Đã xóa role."
+    },
+    "detail": {
+      "back": "Role",
+      "basedOn": "Nhân bản từ {name}",
+      "system": "Role hệ thống: chỉ xem. Muốn khác, hãy nhân bản.",
+      "ownerOnly": "Chỉ Chủ sở hữu",
+      "sensitive": "Nhạy cảm",
+      "phase2": "Phase 2",
+      "permission": "Quyền",
+      "scope": "Phạm vi",
+      "notFound": "Không tìm thấy role này.",
+      "loadError": "Không tải được role.",
+      "retry": "Thử lại",
+      "version": "Phiên bản {version}"
+    },
+    "errors": {
+      "nameTaken": "Đã có role trùng tên này.",
+      "inUse": "Role đang được gán cho nhân viên nên không xóa được.",
+      "immutable": "Role hệ thống không sửa hoặc xóa được.",
+      "escalation": "Bạn không thể cấp quyền hay phạm vi lớn hơn quyền của chính mình.",
+      "conflict": "Role vừa được người khác sửa. Tải lại để xem bản mới.",
+      "invalidGrant": "Có quyền không hợp lệ trong role.",
+      "forbidden": "Bạn không có quyền thực hiện thao tác này.",
+      "notFound": "Không tìm thấy role này.",
+      "invalid": "Thông tin chưa hợp lệ.",
+      "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+    },
+    "editor": {
+      "name": "Tên role",
+      "save": "Lưu",
+      "saving": "Đang lưu…",
+      "cancel": "Hủy",
+      "saved": "Đã lưu role.",
+      "reload": "Tải lại bản mới",
+      "matrix": "Ma trận quyền",
+      "permission": "Quyền",
+      "none": "Không",
+      "unsupported": "Quyền này không có phạm vi đó",
+      "blocked": "Bạn chỉ có quyền này ở phạm vi nhỏ hơn hoặc không có",
+      "ownerOnly": "Chỉ Chủ sở hữu — không cấp được cho role khác",
+      "phase2": "Phase 2 — chưa có trong gói",
+      "sensitiveTitle": "Nhóm nhạy cảm",
+      "sensitiveHint": "Mỗi lần dùng các quyền này đều được ghi nhật ký.",
+      "confirmTitle": "Cấp quyền nhạy cảm?",
+      "confirmBody": "Quyền “{permission}” ở phạm vi “{scope}” cho phép xem hoặc thao tác dữ liệu nhạy cảm. Mỗi lần dùng được ghi nhật ký. Chỉ cấp cho người cần.",
+      "confirmOk": "Cấp quyền",
+      "mobileHint": "Sửa role trên máy tính.",
+      "needName": "Nhập tên role."
+    }
+  },
+  "audit": {
+    "title": "Nhật ký thao tác",
+    "intro": "Ai đã làm gì và lúc nào trong spa của bạn. Thông tin cá nhân không được lưu trong nhật ký; trường đã đổi chỉ hiện \"đã thay đổi\".",
+    "loading": "Đang tải…",
+    "loadError": "Không tải được nhật ký.",
+    "retry": "Thử lại",
+    "empty": "Không có thao tác nào trong khoảng thời gian này.",
+    "loadMore": "Tải thêm",
+    "filters": {
+      "label": "Bộ lọc nhật ký",
+      "range": "Khoảng thời gian",
+      "days": "{count} ngày gần nhất",
+      "action": "Hành động",
+      "actor": "Người thực hiện",
+      "any": "Tất cả",
+      "refresh": "Làm mới"
+    },
+    "columns": {
+      "time": "Thời gian",
+      "actor": "Người thực hiện",
+      "action": "Hành động",
+      "details": "Chi tiết",
+      "before": "Trước",
+      "after": "Sau"
+    },
+    "value": {
+      "changed": "đã thay đổi",
+      "none": "(trống)",
+      "yes": "Có",
+      "no": "Không"
+    },
+    "actorKinds": {
+      "user": "Nhân viên đã xóa",
+      "system": "Hệ thống",
+      "gateway": "Kênh Zalo",
+      "anonymous": "Chưa đăng nhập",
+      "platform": "Nhà cung cấp phần mềm"
+    },
+    "actions": {
+      "auth_login_succeeded": "Đăng nhập",
+      "auth_login_failed": "Đăng nhập thất bại",
+      "auth_logout": "Đăng xuất",
+      "auth_session_revoked": "Thu hồi phiên",
+      "role_created": "Tạo vai trò",
+      "role_updated": "Sửa vai trò",
+      "role_deleted": "Xóa vai trò",
+      "user_role_assigned": "Gán vai trò",
+      "user_role_revoked": "Gỡ vai trò",
+      "user_created": "Tạo nhân viên",
+      "user_updated": "Sửa hồ sơ nhân viên",
+      "user_disabled": "Khóa tài khoản",
+      "user_enabled": "Mở khóa tài khoản",
+      "user_identifier_changed": "Đổi số điện thoại / email đăng nhập",
+      "user_activation_link_created": "Tạo link kích hoạt",
+      "user_password_reset_link_created": "Tạo link đặt lại mật khẩu",
+      "user_password_changed": "Đổi mật khẩu",
+      "branch_created": "Tạo cơ sở",
+      "branch_updated": "Sửa cơ sở",
+      "branch_archived": "Ngừng cơ sở",
+      "tenant_settings_changed": "Đổi cấu hình spa"
+    }
+  },
+  "platform": {
+    "brand": "Quản trị nền tảng",
+    "login": {
+      "title": "Quản trị nền tảng",
+      "email": "Email",
+      "password": "Mật khẩu",
+      "totp": "Mã xác thực (6 số)",
+      "totpHint": "Mã trong ứng dụng xác thực của bạn.",
+      "submit": "Đăng nhập",
+      "submitting": "Đang đăng nhập…",
+      "required": "Nhập email, mật khẩu và mã 6 số.",
+      "offline": "Không có kết nối. Hãy kiểm tra mạng rồi thử lại.",
+      "showPassword": "Hiện mật khẩu",
+      "hidePassword": "Ẩn mật khẩu"
+    },
+    "errors": {
+      "invalid": "Sai thông tin đăng nhập.",
+      "tooMany": "Thử lại sau {minutes} phút.",
+      "tooManyUnknown": "Thử lại sau ít phút.",
+      "unavailable": "Chưa đăng nhập được. Thử lại sau ít phút."
+    },
+    "shell": {
+      "loading": "Đang tải…",
+      "logout": "Thoát",
+      "empty": "Danh sách và quản lý tenant sẽ có ở bản sau.",
+      "unavailable": "Không kết nối được máy chủ.",
+      "retry": "Thử lại"
     }
   },
   "platform": {

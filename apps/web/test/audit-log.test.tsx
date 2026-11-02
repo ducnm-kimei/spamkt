@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+// S1-23b: "Nhật ký thao tác". A scripted fetch plays the API.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { IntlProvider } from 'use-intl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuditLogPage } from '../components/audit/audit-log-page';
+import { visibleNavItems } from '../components/app/nav';
+import { AuthProvider, useAuthSession } from '../lib/auth/auth-provider';
+import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
+
+const ID = (n: number) => `0190b2c0-0000-7000-8000-0000000000${String(n).padStart(2, '0')}`;
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const problem = (status: number, code: string) =>
+  json({ type: 'about:blank', title: 'x', status, code, instance: '/', requestId: 'r' }, status);
+
+const row = (n: number, over: Record<string, unknown> = {}) => ({
+  id: ID(n),
+  createdAt: '2026-10-31T17:30:00.000000Z',
+  actor: { kind: 'user', id: ID(1), name: 'Chu Spa' },
+  action: 'role.updated',
+  objectType: 'role',
+  objectId: ID(50 + n),
+  before: null,
+  after: { nameChanged: true },
+  ip: null,
+  device: null,
+  requestId: null,
+  ...over,
+});
+
+let urls: URL[] = [];
+function mockApi(audit: (url: URL) => Response) {
+  urls = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(new Request(input, init).url);
+      const path = url.pathname.replace('/api', '');
+      if (path === '/users') {
+        return json({ items: [{ id: ID(1), fullName: 'Chu Spa' }], nextCursor: null, total: 1 });
+      }
+      urls.push(url);
+      return audit(url);
+    }),
+  );
+}
+function Boot({ children }: { children: React.ReactNode }) {
+  useAuthSession().establish('T');
+  return children;
+}
+function renderPage() {
+  return render(
+    <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
+      <QueryClientProvider client={new QueryClient()}>
+        <AuthProvider>
+          <Boot>
+            <AuditLogPage />
+          </Boot>
+        </AuthProvider>
+      </QueryClientProvider>
+    </IntlProvider>,
+  );
+}
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('audit log page', () => {
+  it('shows rows in Asia/Ho_Chi_Minh with readable values and "đã thay đổi" for the marker', async () => {
+    mockApi(() =>
+      json({
+        items: [
+          row(2, {
+            action: 'role.created',
+            after: {
+              name: 'changed',
+              permissions: [{ permission: 'customer.view', scope: 'branch' }],
+              nameChanged: false,
+            },
+          }),
+        ],
+        nextCursor: null,
+      }),
+    );
+    renderPage();
+    const table = await screen.findByRole('region', { name: 'Nhật ký thao tác' });
+    expect(within(table).getByText('Tạo vai trò')).toBeTruthy();
+    expect(screen.getByText('đã thay đổi')).toBeTruthy();
+    expect(screen.getByText('customer.view (branch)')).toBeTruthy();
+    expect(screen.getByText('Không')).toBeTruthy();
+    // 17:30 UTC on 31/10 is 00:30 on 1/11 in Vietnam.
+    expect(screen.getByText(/00:30:00/)).toBeTruthy();
+    const params = urls[0]!.searchParams;
+    const span = Date.parse(params.get('to')!) - Date.parse(params.get('from')!);
+    expect(span).toBe(7 * 86_400_000);
+  });
+
+  it('loads more with the cursor and sends the filters', async () => {
+    mockApi((url) =>
+      url.searchParams.get('cursor')
+        ? json({ items: [row(3)], nextCursor: null })
+        : json({ items: [row(2)], nextCursor: 'abc' }),
+    );
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Tải thêm' }));
+    await waitFor(() => expect(urls.at(-1)!.searchParams.get('cursor')).toBe('abc'));
+    await waitFor(() =>
+      expect(within(screen.getByRole('table')).getAllByText('Sửa vai trò')).toHaveLength(2),
+    );
+    await userEvent.selectOptions(screen.getByLabelText('Hành động'), 'role.deleted');
+    await waitFor(() => expect(urls.at(-1)!.searchParams.get('action')).toBe('role.deleted'));
+    await userEvent.selectOptions(screen.getByLabelText('Khoảng thời gian'), '90');
+    await waitFor(() => {
+      const p = urls.at(-1)!.searchParams;
+      expect(Date.parse(p.get('to')!) - Date.parse(p.get('from')!)).toBe(90 * 86_400_000);
+    });
+  });
+
+  it('shows the 403 page when the API refuses', async () => {
+    mockApi(() => problem(403, 'PERMISSION_DENIED'));
+    renderPage();
+    expect(await screen.findByText('Bạn chưa có quyền truy cập')).toBeTruthy();
+  });
+
+  it('shows an empty state and an error with retry', async () => {
+    mockApi(() => json({ items: [], nextCursor: null }));
+    renderPage();
+    expect(await screen.findByText(/Không có thao tác nào/)).toBeTruthy();
+    cleanup();
+    mockApi(() => problem(500, 'INTERNAL_ERROR'));
+    renderPage();
+    expect(await screen.findByText('Không tải được nhật ký.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+  });
+});
+
+describe('menu', () => {
+  it('lists the audit log only for a user holding audit.view (display only)', () => {
+    const none = { permissions: {} };
+    const owner = {
+      permissions: { 'audit.view': { all: true, assigned: false, own: false, branchIds: [] } },
+    };
+    expect(visibleNavItems(none).map((i) => i.key)).not.toContain('auditLog');
+    expect(visibleNavItems(owner).map((i) => i.key)).toContain('auditLog');
+  });
+});

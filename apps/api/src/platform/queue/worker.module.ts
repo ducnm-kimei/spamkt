@@ -31,9 +31,11 @@ import {
   InjectApiConfig,
   redisOptions,
 } from '../config/config.module.js';
+import { tenantSuspendedSubscription } from '../../modules/auth/tenant-suspension.consumer.js';
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { closeOutboxRelay, DatabaseLifecycle, openOutboxRelay } from '../db/index.js';
 import { LOGGER, loggerModule, NestLogger } from '../logger/http-logging.js';
+import { type EventSubscription, EventSubscriber } from '../outbox/subscriber.js';
 import {
   createRelayLogger,
   OutboxPublisher,
@@ -64,8 +66,15 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
   { queue: 'maintenance', handlers: TOKEN_CLEANUP_HANDLERS, concurrency: 1 },
 ];
 
+/** The pub/sub event subscriptions of the production worker (S1-16m). */
+export const WORKER_SUBSCRIPTIONS: readonly EventSubscription[] = [
+  tenantSuspendedSubscription as EventSubscription,
+];
+
 export interface WorkerOptions {
   readonly registrations: readonly WorkerRegistration[];
+  /** Pub/sub subscriptions (default none; production passes WORKER_SUBSCRIPTIONS). */
+  readonly subscriptions?: readonly EventSubscription[];
   readonly relay?: RelayLoopOptions;
   /** The relay's send ownership provider (relay.ts, #102). Production has none until
    * channel_accounts ships one: every send job is dead-lettered RELAY_ACCOUNT_UNVERIFIED. */
@@ -80,6 +89,7 @@ export class WorkerRuntime implements OnModuleDestroy {
   private redis: Redis | undefined;
   private publisher: OutboxPublisher | undefined;
   private loop: OutboxRelayLoop | undefined;
+  private subscriber: EventSubscriber | undefined;
   private workers: Worker[] = [];
   private readonly logger;
   private readonly jobLogger;
@@ -111,6 +121,16 @@ export class WorkerRuntime implements OnModuleDestroy {
       logger.warn('worker.ownership_missing', { code: 'RELAY_ACCOUNT_UNVERIFIED' });
     }
     this.loop.start();
+    const subscriptions = options.subscriptions ?? [];
+    if (subscriptions.length > 0) {
+      // A connection of its own (a subscribed connection cannot issue other commands).
+      const connection = connect();
+      connection.on('error', (error: unknown) => logger.warn('redis.error', { err: error }));
+      this.subscriber = new EventSubscriber(connection, subscriptions, (code, err) =>
+        logger.warn('relay.event_failed', { code: `SUBSCRIBER_${code}`, err }),
+      );
+      await this.subscriber.start();
+    }
     for (const registration of options.registrations) {
       const { queue, handlers, options: processorOptions, concurrency = 4 } = registration;
       const processor = jobProcessor(queue, handlers, this.jobLogger, processorOptions);
@@ -139,6 +159,8 @@ export class WorkerRuntime implements OnModuleDestroy {
 
   async onModuleDestroy(): Promise<void> {
     await this.loop?.stop();
+    await this.subscriber?.close();
+    this.subscriber = undefined;
     const workers = this.workers;
     this.workers = [];
     await Promise.allSettled(workers.map((worker) => worker.close()));
@@ -159,7 +181,10 @@ export class WorkerModule {}
 export function createWorker(
   config: ApiConfig,
   logger: AppLogger,
-  options: WorkerOptions = { registrations: WORKER_REGISTRATIONS },
+  options: WorkerOptions = {
+    registrations: WORKER_REGISTRATIONS,
+    subscriptions: WORKER_SUBSCRIPTIONS,
+  },
 ): Promise<INestApplicationContext> {
   const root: DynamicModule = {
     module: WorkerModule,
