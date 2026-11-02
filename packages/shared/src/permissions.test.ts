@@ -23,9 +23,11 @@ const DOCUMENTED = [
   'chat.view',
   'chat.send',
   'chat.assign',
+  'chat.queue',
   'user.manage',
   'role.manage',
   'channel.connect',
+  'channel.view',
   'customer.view',
   'customer.edit',
   'customer.clinical.view',
@@ -55,6 +57,8 @@ const VALID_SCOPES: Record<string, string[]> = {
   'tenant.settings': ['all'],
   'subscription.manage': ['all'],
   'chat.assign': ['branch', 'all'],
+  'chat.queue': ['branch', 'all'],
+  'channel.view': ['branch', 'all'],
   'user.manage': ['branch', 'all'],
   'role.manage': ['branch', 'all'],
   'customer.export': ['branch', 'all'],
@@ -121,6 +125,23 @@ describe('permission catalogue', () => {
 
   it('keeps channel.connect as the only owner-only permission', () => {
     expect(named('ownerOnly')).toEqual(['channel.connect']);
+  });
+
+  it('has chat.queue and channel.view as delegable, non-sensitive Phase 1 permissions at branch/all (P-03 (a), Q-24 (a))', () => {
+    for (const permission of ['chat.queue', 'channel.view'] as const) {
+      expect(PERMISSION_CATALOGUE[permission]).toMatchObject({
+        scopes: ['branch', 'all'],
+        ownerOnly: false,
+        sensitive: false,
+        phase: 1,
+      });
+      for (const scope of ['branch', 'all']) {
+        expect(customRoleGrantSchema.safeParse({ permission, scope }).success).toBe(true);
+      }
+      for (const scope of ['assigned', 'own']) {
+        expect(customRoleGrantSchema.safeParse({ permission, scope }).success).toBe(false);
+      }
+    }
   });
 
   it('flags the sensitive permissions of invariant 3 and skin/health data', () => {

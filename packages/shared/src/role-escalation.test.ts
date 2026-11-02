@@ -111,6 +111,37 @@ describe('canAssign: giving a role to a staff member at a location', () => {
   const plain = { isOwner: false };
   it.each<[string, EffectivePermissions, RoleGrants, string | null, boolean, EscalationVerdict]>([
     ['manager assigns sale at own branch', managerA, sale, A, false, ok],
+    [
+      'a manager without chat.queue cannot assign Sale (P-03 (a))',
+      user([
+        A,
+        custom(
+          Object.entries(SYSTEM_ROLE_TEMPLATES.manager.grants)
+            .filter(([permission]) => permission !== 'chat.queue')
+            .map(([permission, scope]) => [permission, scope as string] as const),
+        ),
+      ]),
+      sale,
+      A,
+      false,
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'manager assigns a custom role with channel.view branch at own branch',
+      managerA,
+      custom([['channel.view', 'branch']]),
+      A,
+      false,
+      ok,
+    ],
+    [
+      'manager cannot assign channel.view at all',
+      managerA,
+      custom([['channel.view', 'all']]),
+      A,
+      false,
+      refused('ROLE_ESCALATION'),
+    ],
     // S1-14h: the manager holds shift.register (own), so the technician role is no escalation.
     [
       'owner assigns technician chain-wide (shift.register is outside its template)',
@@ -234,6 +265,36 @@ describe('canGrantRole: creating or changing a custom role', () => {
   it.each<[string, EffectivePermissions, Input, readonly Grant[], EscalationVerdict]>([
     ['owner creates any non-owner-only role', owner, create, [['customer.export', 'all']], ok],
     ['manager creates a branch role', managerA, create, [['chat.view', 'branch']], ok],
+    ['manager creates chat.queue branch', managerA, create, [['chat.queue', 'branch']], ok],
+    [
+      'manager cannot create chat.queue all',
+      managerA,
+      create,
+      [['chat.queue', 'all']],
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'manager cannot create channel.view all',
+      managerA,
+      create,
+      [['channel.view', 'all']],
+      refused('ROLE_ESCALATION'),
+    ],
+    ['owner creates channel.view all', owner, create, [['channel.view', 'all']], ok],
+    [
+      'owner cannot create chat.queue assigned',
+      owner,
+      create,
+      [['chat.queue', 'assigned']],
+      refused('INVALID_GRANT'),
+    ],
+    [
+      'owner cannot create channel.view own',
+      owner,
+      create,
+      [['channel.view', 'own']],
+      refused('INVALID_GRANT'),
+    ],
     [
       'manager cannot create an all grant',
       managerA,

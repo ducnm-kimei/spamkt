@@ -218,6 +218,13 @@
       "when": 1793587946183,
       "tag": "0030_revoke_domain_direct_writes",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1793620000000,
+      "tag": "0031_s2_chat_queue_channel_view",
+      "breakpoints": true
     }
   ]
 }
