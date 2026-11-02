@@ -22,6 +22,22 @@ else
   SHA=$(git rev-parse --verify "$REF^{commit}") || exit 2
 fi
 SHORT=${SHA:0:7}
+# Reuse (owner decision 02/11/2026, process optimisation): the same CONTENT (identical tree) already passed
+# local CI under another commit (stack tip merged into its parent, a merge commit, a re-push): record the result
+# for this commit and stop, no second run. COOK_CI_FORCE=1 runs anyway.
+if [ -z "${COOK_CI_FORCE:-}" ]; then
+  TREE=$(git rev-parse --verify -q "$SHA^{tree}" 2>/dev/null || true)
+  if [ -n "$TREE" ]; then
+    for f in $(ls -t "$ROOT"/.cook/local-ci/*.json 2>/dev/null | head -300); do
+      S=$(basename "$f" .json)
+      [ "$S" != "$SHA" ] || continue
+      [ "$(git rev-parse --verify -q "$S^{tree}" 2>/dev/null)" = "$TREE" ] || continue
+      python3 -c 'import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get("ok") is True else 1)' "$f" || continue
+      printf '{"sha":"%s","ok":true,"mode":"reused","reused_from":"%s","at":"%s"}\n' "$SHA" "$S" "$(date -u +%FT%TZ)" > "$ROOT/.cook/local-ci/$SHA.json"
+      echo "OK local CI $SHORT (reused: same content passed at ${S:0:7})"; exit 0
+    done
+  fi
+fi
 # Web-only mode (owner decision 01/11/2026): when every file changed against dev lies under apps/web/,
 # docs/ or is a top-level *.md, the API, database and migration steps cannot be affected, so they are
 # skipped: gen-check (the committed OpenAPI client must still match), lint, the web workspace's own
@@ -45,9 +61,30 @@ PROJECT="spa-localci-$SHORT"
 # Ports derived from the SHA so two runs on different commits do not collide (range 20000-59999).
 BASE=$(( 2000 + 16#${SHA:0:4} % 3800 ))
 
+# One CI run at a time on the machine (agents and the coordinator alike): two stacks at once made the
+# timing-sensitive tests red for no reason (owner decision 02/11/2026). A directory is the lock (mkdir is
+# atomic); it holds the owner's PID, and a lock whose PID is gone is stale and taken over. A caller waits up
+# to 2 h. COOK_CI_NOLOCK=1 skips the lock.
+LOCKD="$ROOT/.cook/ci.lock.d"
+acquire_lock() {
+  [ -n "${COOK_CI_NOLOCK:-}" ] && return 0
+  local waited=0 holder
+  until mkdir "$LOCKD" 2>/dev/null; do
+    holder=$(cat "$LOCKD/pid" 2>/dev/null || true)
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then rm -rf "$LOCKD"; continue; fi
+    if [ "$waited" -ge 7200 ]; then echo "FAIL: another local CI run holds the lock (pid ${holder:-?}) for over 2 h"; exit 2; fi
+    [ "$waited" -ne 0 ] || echo "waiting for the CI lock held by pid ${holder:-?} ..."
+    sleep 10; waited=$((waited + 10))
+  done
+  echo $$ > "$LOCKD/pid"
+}
+release_lock() { [ -d "$LOCKD" ] && [ "$(cat "$LOCKD/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCKD"; return 0; }
+acquire_lock
+
 cleanup() {
   (cd "$WT" 2>/dev/null && COMPOSE_PROJECT_NAME=$PROJECT docker compose -p "$PROJECT" down -v --remove-orphans >/dev/null 2>&1)
   rm -rf "$WT"
+  release_lock
 }
 trap cleanup EXIT
 rm -rf "$WT"
