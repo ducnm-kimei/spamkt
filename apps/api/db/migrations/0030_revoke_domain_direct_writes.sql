@@ -1,0 +1,18 @@
+-- Hand-written (S1-16o; CLAUDE.md invariant 1 exceptions 2 and 3, docs/plan/erd.md §2, tenant-data
+-- skill; owner decision of 02/11 "thu luôn"). No table changes, so there is no drizzle snapshot for
+-- this migration (as 0025, 0027).
+--
+-- spa_platform loses the INSERT and DELETE on the routing table tenant_domains that migration 0008
+-- gave it. Hostnames are now added and removed only by platform_add_tenant_domain and
+-- platform_remove_tenant_domain (SECURITY DEFINER, owned by spa_migrator, 0028: they check the
+-- hostname, protect the root domain, cap the count, audit in both trails and emit
+-- tenant_domains.changed), and the default domain is created by provision_tenant (0025); all of
+-- them run with their owner's rights, so the revoke does not affect them. Every caller moved first:
+-- the dev seed registers its fixture domain as spa_migrator (seed-domains.sql) or through
+-- provision_tenant, and the tests write through spa_migrator (asOwnerTenant) or the definers.
+-- spa_platform keeps SELECT (directory detail lists a tenant's hostnames); there was never an
+-- UPDATE. spa_app has no privilege on the table and resolves hosts only through lookup_tenant(host)
+-- (SECURITY DEFINER, 0007), which is unchanged.
+--
+-- Rollback (restores the 0008 grant): GRANT INSERT, DELETE ON TABLE "tenant_domains" TO spa_platform;
+REVOKE INSERT, DELETE ON TABLE "tenant_domains" FROM spa_platform;

@@ -170,9 +170,9 @@ describe('spa_platform reaches no business data', () => {
   /** What the documented design grants (CLAUDE.md invariant 1, exception 3; erd.md §2). */
   const ALLOWED = {
     SELECT: ['subscriptions', 'tenant_domains', 'tenants'],
-    INSERT: ['tenant_domains'], // subscriptions and tenants: no direct write since 0027 / 0029
+    INSERT: [], // tenants, subscriptions, tenant_domains: no direct write since 0027 / 0029 / 0030
     UPDATE: [],
-    DELETE: ['tenant_domains'],
+    DELETE: [],
   };
 
   async function held(privilege: string): Promise<string[]> {

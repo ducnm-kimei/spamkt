@@ -69,7 +69,7 @@ describe('RLS safety net: live catalog', () => {
         .get('public.tenant_domains')
         ?.grants.map((g) => `${g.role}-${g.privilege}-${g.column ?? '*'}-${g.grantable}`)
         .sort(),
-    ).toEqual(['DELETE', 'INSERT', 'SELECT'].map((p) => `${PLATFORM_ROLE}-${p}-*-false`));
+    ).toEqual([`${PLATFORM_ROLE}-SELECT-*-false`]); // INSERT and DELETE revoked in 0030 (S1-16o)
     // spa_platform on tenants: no INSERT (revoked in 0027, S1-16i; provision_tenant creates tenants) and no UPDATE (revoked in
     // 0029, S1-16n2; the lifecycle definers change status), only SELECT of the directory columns (S1-06c, 0019
     // id; S1-16b, 0023 slug, name, status, created_at, updated_at; the reviewed platform_directory

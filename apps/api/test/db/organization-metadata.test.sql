@@ -3,7 +3,7 @@
 -- (ROLLBACK at the end, or psql stopping on the first failure). Tenant rows are written under their
 -- own app.tenant_id (FORCE RLS applies to the owner too).
 --   1. Catalog: the new branches / tenant_domains columns, defaults and partial unique indexes; the
---      routing privileges are unchanged (spa_app none, spa_platform SELECT, INSERT, DELETE).
+--      routing privileges are unchanged (spa_app none, spa_platform SELECT only since 0030).
 --   2. branches: status defaults to active; names collide case-insensitively only among the active
 --      branches of one tenant; another tenant and archived branches may reuse a name; reactivation
 --      into a collision fails (23505); status, archived_at and phone_e164 CHECKs (23514).
@@ -49,7 +49,7 @@ BEGIN
 			OR (priv <> 'DELETE' AND has_any_column_privilege('spa_app', 'public.tenant_domains', priv)) THEN
 			RAISE EXCEPTION 'tenant_domains: spa_app has %', priv;
 		END IF;
-		IF has_table_privilege('spa_platform', 'public.tenant_domains', priv) IS DISTINCT FROM (priv <> 'UPDATE')
+		IF has_table_privilege('spa_platform', 'public.tenant_domains', priv) IS DISTINCT FROM (priv = 'SELECT')
 			OR (priv = 'UPDATE' AND has_any_column_privilege('spa_platform', 'public.tenant_domains', 'UPDATE')) THEN
 			RAISE EXCEPTION 'tenant_domains: spa_platform % privilege changed', priv;
 		END IF;

@@ -313,4 +313,44 @@ describe('platform tenant lifecycle definers as the runtime roles', () => {
     );
     expect(await state(A.tenantId)).toBe('active');
   });
+
+  it('keeps the routing table read-only for spa_platform (0030); the domain definers and lookup_tenant still work', async () => {
+    const host = `direct-${uuidv7().slice(-12)}.example.vn`;
+    for (const statement of [
+      sql`INSERT INTO tenant_domains (id, tenant_id, hostname) VALUES (gen_random_uuid(), ${A.tenantId}, ${host})`,
+      sql`DELETE FROM tenant_domains WHERE tenant_id = ${A.tenantId}`,
+      sql`UPDATE tenant_domains SET hostname = 'x.example.vn' WHERE tenant_id = ${A.tenantId}`,
+    ]) {
+      expect(
+        (await failure(withPlatformTenant(A.tenantId, (tx) => tx.execute(statement)))).code,
+      ).toBe(DENIED);
+      expect((await failure(withPlatform((tx) => tx.execute(statement)))).code).toBe(DENIED);
+    }
+    // Reads stay (the directory detail lists the hostnames).
+    const seen = await withPlatform(
+      async (tx) =>
+        (
+          await tx.execute<{ n: number }>(
+            sql`SELECT count(*)::int AS n FROM tenant_domains WHERE tenant_id = ${A.tenantId}`,
+          )
+        ).rows[0]!.n,
+    );
+    expect(seen).toBeGreaterThanOrEqual(1);
+    // The approved path adds and removes it (owner rights), and the routing function sees both.
+    const lookup = (h: string) =>
+      onFreshConnection(async (q) => (await q('SELECT public.lookup_tenant($1) AS t', [h]))[0]!.t);
+    await withPlatformTenant(A.tenantId, (tx) =>
+      tx.execute(
+        sql`SELECT public.platform_add_tenant_domain(${A.tenantId}::uuid, ${A.adminId}::uuid, ${host}, NULL, NULL)`,
+      ),
+    );
+    expect(await lookup(host)).toBe(A.tenantId);
+    await withPlatformTenant(A.tenantId, (tx) =>
+      tx.execute(
+        sql`SELECT public.platform_remove_tenant_domain(${A.tenantId}::uuid, ${A.adminId}::uuid, ${host}, NULL, NULL)`,
+      ),
+    );
+    expect(await lookup(host)).toBeNull();
+    expect(await lookup(A.domain)).toBe(A.tenantId);
+  });
 });

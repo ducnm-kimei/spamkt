@@ -1,7 +1,7 @@
 -- S0-09a owner-side suite (CLAUDE.md invariant 1; owner decision 22/10, option a), run as
 -- spa_migrator, the owner of tenant_domains and public.lookup_tenant(text):
 --   1. Catalog: tenant_domains has no RLS and no privilege for anyone but its owner and spa_platform
---      (SELECT, INSERT, DELETE, table level, migration 0008, S1-03b); lookup_tenant is
+--      (SELECT only, table level; INSERT and DELETE of migration 0008 revoked in 0030, S1-16o); lookup_tenant is
 --      SECURITY DEFINER, owned by spa_migrator (not superuser, NOBYPASSRLS), search_path pinned to
 --      pg_catalog, STABLE STRICT SQL returning uuid, static exact-equality body on the qualified
 --      table, EXECUTE for spa_migrator (owner) and spa_app only: not PUBLIC, not spa_relay.
@@ -45,13 +45,13 @@ BEGIN
 	SELECT count(*) INTO n FROM pg_class c, aclexplode(c.relacl) a
 	 WHERE c.oid = tbl AND a.grantee <> c.relowner
 	   AND NOT (a.grantee = 'spa_platform'::regrole AND NOT a.is_grantable
-	            AND a.privilege_type IN ('SELECT', 'INSERT', 'DELETE'));
+	            AND a.privilege_type = 'SELECT');
 	IF n <> 0 THEN RAISE EXCEPTION 'tenant_domains: % ACL entries for non-owners', n; END IF;
-	-- And all three of spa_platform's are there (exactly SELECT, INSERT, DELETE, no grant option).
+	-- And spa_platform's SELECT is there (exactly SELECT, no grant option; INSERT, DELETE revoked in 0030).
 	SELECT count(DISTINCT a.privilege_type) INTO n FROM pg_class c, aclexplode(c.relacl) a
 	 WHERE c.oid = tbl AND a.grantee = 'spa_platform'::regrole AND NOT a.is_grantable
-	   AND a.privilege_type IN ('SELECT', 'INSERT', 'DELETE');
-	IF n <> 3 THEN RAISE EXCEPTION 'tenant_domains: spa_platform holds % of SELECT, INSERT, DELETE', n; END IF;
+	   AND a.privilege_type = 'SELECT';
+	IF n <> 1 THEN RAISE EXCEPTION 'tenant_domains: spa_platform holds % of SELECT', n; END IF;
 	FOREACH who IN ARRAY ARRAY['spa_app', 'spa_relay'] LOOP
 		FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] LOOP
 			IF has_table_privilege(who, tbl, priv) OR (priv IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
