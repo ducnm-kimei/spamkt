@@ -49,9 +49,11 @@ export const CONVERSATION_VIEW: ScopedResource = {
 // No assigned/own representation: these parts cannot grant queue access.
 const CONVERSATION_QUEUE: ScopedResource = { branchId: conversations.branchId };
 
+// Queue assignment means a Sale assignee; technician/doctor assignments do not remove a thread.
 export const unassignedUserThread: SQL = sql`(${conversations.threadType} = 'user'
   AND NOT EXISTS (SELECT 1 FROM customer_assignees a
-    WHERE a.tenant_id = ${conversations.tenantId} AND a.customer_id = ${conversations.customerId}))`;
+    WHERE a.tenant_id = ${conversations.tenantId} AND a.customer_id = ${conversations.customerId}
+      AND a.kind = ${'sale'}))`;
 
 export function conversationScopeWhere(access: ConversationAccess): SQL {
   const { userId, view, queue, branchFilter } = access;

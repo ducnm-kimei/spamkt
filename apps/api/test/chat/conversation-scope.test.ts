@@ -130,15 +130,18 @@ beforeAll(async () => {
     });
   }
   await asOwnerTenant(ids.a, async (client) => {
-    for (const [key, userId] of [
-      ['k1', ids.me],
-      ['k2', ids.other],
-      ['k5', ids.me],
-      ['k5', ids.other],
+    for (const [key, userId, kind] of [
+      ['k1', ids.me, 'sale'],
+      ['k2', ids.other, 'sale'],
+      // Non-Sale assignees still see their customer, but leave the Sale queue open.
+      ['k3', ids.other, 'technician'],
+      ['k4', ids.other, 'doctor'],
+      ['k5', ids.me, 'sale'],
+      ['k5', ids.other, 'technician'],
     ] as const) {
       await client.query(
-        "INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES ($1, $2, $3, 'sale')",
-        [ids.a, customerIds[key], userId],
+        'INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES ($1, $2, $3, $4)',
+        [ids.a, customerIds[key], userId, kind],
       );
     }
   });
@@ -202,9 +205,28 @@ describe('conversation scope visibility', () => {
     ],
     ['Sale', () => access(assigned, scope({ branches: [ids.b1] })), ['k1', 'k3', 'k5']],
     ['KTV', () => access(assigned), ['k1', 'k5']],
+    [
+      'technician/doctor assigned access includes customers without a Sale',
+      () => access(assigned, undefined, undefined, ids.other),
+      ['k2', 'k3', 'k4', 'k5'],
+    ],
+    [
+      'technician unassigned tab includes own customer without a Sale',
+      () => access(assigned, undefined, undefined, ids.other),
+      ['k2', 'k3', 'k4', 'k5'],
+      true,
+    ],
     ['Doctor', () => access(all), [...ROWS]],
-    ['queue branch only', () => access(undefined, scope({ branches: [ids.b1] })), ['k3']],
-    ['queue all only', () => access(undefined, all), ['k3', 'k4']],
+    [
+      'Sale queue includes technician-only k3, excludes Sale-assigned k1/k2/k5',
+      () => access(undefined, scope({ branches: [ids.b1] })),
+      ['k3'],
+    ],
+    [
+      'Sale queue includes technician-only k3 and doctor-only k4',
+      () => access(undefined, all),
+      ['k3', 'k4'],
+    ],
     ['Sale filter B2', () => access(assigned, scope({ branches: [ids.b1] }), [ids.b2]), ['k5']],
     [
       'Manager unassigned tab',
@@ -362,6 +384,9 @@ describe('conversation access and SQL shape (pure)', () => {
     const a = access(assigned, scope({ branches: [ids.b1] }), [ids.b2]);
     const predicate = conversationScopeWhere(a);
     const query = dialect.sqlToQuery(predicate);
+    const queueQuery = dialect.sqlToQuery(unassignedUserThread);
+    expect(queueQuery.sql).toMatch(/a\.kind = \$\d+/);
+    expect(queueQuery.params).toContain('sale');
     expect(query.sql.startsWith('(') && query.sql.endsWith(')')).toBe(true);
     expect(query.sql).toContain(' OR ');
     for (const id of [ids.me, ids.b1, ids.b2]) {
