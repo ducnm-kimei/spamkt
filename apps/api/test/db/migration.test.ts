@@ -397,6 +397,15 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'channel_accounts.status_reason', privileges: 'SELECT,UPDATE' },
         { col: 'channel_accounts.tenant_id', privileges: 'INSERT,SELECT' },
         { col: 'channel_accounts.updated_at', privileges: 'SELECT,UPDATE' },
+        // S2-05a, migration 0034
+        { col: 'channel_events_raw.channel_account_id', privileges: 'INSERT' },
+        { col: 'channel_events_raw.event_type', privileges: 'INSERT' },
+        { col: 'channel_events_raw.external_event_id', privileges: 'INSERT' },
+        { col: 'channel_events_raw.id', privileges: 'INSERT' },
+        { col: 'channel_events_raw.payload', privileges: 'INSERT' },
+        { col: 'channel_events_raw.stream_at', privileges: 'INSERT' },
+        { col: 'channel_events_raw.stream_id', privileges: 'INSERT' },
+        { col: 'channel_events_raw.tenant_id', privileges: 'INSERT' },
         // S2-04, migration 0033: every column UPDATE grant.
         { col: 'conversation_reads.last_read_at', privileges: 'UPDATE' },
         { col: 'conversation_reads.updated_at', privileges: 'UPDATE' },
@@ -1126,6 +1135,9 @@ describe('migration journal', () => {
 const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   '0000_tenants_branches.sql': ['branches_tenant_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
+  // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
+  // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.
+  '0034_s2_tenant_partitions_raw_events.sql': ['attach partition <unresolved>'],
   // 0024 re-creates the same reviewed function (adds only the platform-actor trigger check).
   '0024_platform_tenant_audit.sql': ['attach partition public.audit_logs'],
 };

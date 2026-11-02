@@ -1,0 +1,13 @@
+# Independent daily tenant chat maintenance; audit failures cannot stop this timer.
+# Enable together with spamkt-audit-partitions.timer; see ../README.md.
+[Unit]
+Description=Daily spamkt tenant chat partition maintenance
+
+[Timer]
+OnCalendar=*-*-* 00:15:00 UTC
+Persistent=true
+RandomizedDelaySec=10m
+Unit=spamkt-tenant-partitions.service
+
+[Install]
+WantedBy=timers.target

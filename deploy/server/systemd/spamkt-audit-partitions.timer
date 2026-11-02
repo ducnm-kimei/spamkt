@@ -1,5 +1,6 @@
-# Daily audit_logs partition maintenance (see spamkt-audit-partitions.service). Persistent=true runs a
-# missed day at boot; partitions exist three months ahead, so a few missed days are harmless.
+# Daily audit_logs partition maintenance (see spamkt-audit-partitions.service).
+# Independent tenant timer: spamkt-tenant-partitions.timer; enable and monitor both (../README.md).
+# A missed day runs at boot; partitions exist three months ahead, so a few missed days are harmless.
 [Unit]
 Description=Daily spamkt audit_logs partition maintenance
 

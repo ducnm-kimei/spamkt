@@ -14,7 +14,9 @@
 #   ExecStart psql 3, any other message     maintenance error (e.g. a malformed partition, 55000)
 # A lock timeout (55P03) while creating partitions is a WARNING in the journal and exits 0: nothing
 # changed and the next daily run retries; only a runway below 2 months fails the unit.
-# make audit-partitions(-check) runs the same call in dev and maps these cases to exit codes 2-6.
+# Tenant chat partitions use spamkt-tenant-partitions.service/.timer independently;
+# monitor both units for failed state and enable both timers (see ../README.md).
+# make audit-partitions(-check) runs both calls in dev and maps these cases to exit codes 2-6.
 [Unit]
 Description=spamkt audit_logs partition maintenance
 After=docker.service
