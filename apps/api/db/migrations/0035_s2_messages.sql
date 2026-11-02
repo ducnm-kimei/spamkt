@@ -47,7 +47,7 @@ CREATE TABLE "messages" (
  CONSTRAINT "messages_account_target_key" UNIQUE("tenant_id","id","sent_at","channel_account_id"),
  CONSTRAINT "messages_conversation_target_key" UNIQUE("tenant_id","id","sent_at","channel_account_id","conversation_id"),
  CONSTRAINT "messages_merge_target_pair" CHECK ((merged_into_id IS NULL) = (merged_into_sent_at IS NULL)),
- CONSTRAINT "messages_merged_into_fk" FOREIGN KEY ("tenant_id","merged_into_id","merged_into_sent_at") REFERENCES "public"."messages"("tenant_id","id","sent_at") DEFERRABLE INITIALLY DEFERRED,
+ CONSTRAINT "messages_merged_into_fk" FOREIGN KEY ("tenant_id","merged_into_id","merged_into_sent_at","channel_account_id","conversation_id") REFERENCES "public"."messages"("tenant_id","id","sent_at","channel_account_id","conversation_id") DEFERRABLE INITIALLY DEFERRED,
  CONSTRAINT "messages_direction" CHECK (direction IN ('inbound', 'outbound')),
  CONSTRAINT "messages_origin" CHECK (origin IN ('customer', 'other_device', 'staff', 'campaign')),
  CONSTRAINT "messages_content_kind" CHECK (content_kind IN ('text', 'sticker', 'photo', 'video', 'file', 'voice', 'unsupported')),
@@ -95,7 +95,7 @@ CREATE TABLE "message_keys" (
  CONSTRAINT "message_keys_target_pair" CHECK ((message_id IS NULL) = (message_sent_at IS NULL)),
  CONSTRAINT "message_keys_target_or_recall" CHECK (message_id IS NOT NULL OR pending_recall_at IS NOT NULL),
  CONSTRAINT "message_keys_channel_account_fk" FOREIGN KEY ("tenant_id","channel_account_id") REFERENCES "public"."channel_accounts"("tenant_id","id") ON DELETE no action ON UPDATE no action,
- CONSTRAINT "message_keys_conversation_fk" FOREIGN KEY ("tenant_id","conversation_id") REFERENCES "public"."conversations"("tenant_id","id") ON DELETE no action ON UPDATE no action,
+ CONSTRAINT "message_keys_conversation_fk" FOREIGN KEY ("tenant_id","conversation_id","channel_account_id") REFERENCES "public"."conversations"("tenant_id","id","channel_account_id") ON DELETE no action ON UPDATE no action,
  CONSTRAINT "message_keys_message_fk" FOREIGN KEY ("tenant_id","message_id","message_sent_at","channel_account_id") REFERENCES "public"."messages"("tenant_id","id","sent_at","channel_account_id") ON DELETE no action ON UPDATE no action DEFERRABLE INITIALLY DEFERRED,
  CONSTRAINT "message_keys_message_conversation_fk" FOREIGN KEY ("tenant_id","message_id","message_sent_at","channel_account_id","conversation_id") REFERENCES "public"."messages"("tenant_id","id","sent_at","channel_account_id","conversation_id") ON DELETE no action ON UPDATE no action DEFERRABLE INITIALLY DEFERRED
 );

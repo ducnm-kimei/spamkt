@@ -424,7 +424,7 @@ Không trigger chỉ tiến: điều kiện nằm trong câu UPDATE (quyết đ�
 | `received_at` | timestamptz not null | lúc gateway nhận (tin vào) hoặc lúc API ghi (tin đi) |
 | `recalled_at` | timestamptz | đặt một lần (trigger `keep_once_set`); nội dung gốc giữ nhưng S2 không trả (Q-10) |
 | `merged_into_id` | uuid | dòng tạm `other_device` đã ghép vào dòng chuẩn (quyết định 9); đặt một lần; chỉ dòng `other_device`, không tự trỏ (CHECK `messages_merge_other_device`); trigger `merged_final` gọi `keep_once_set('merged_into_id', 'merged_into_sent_at')` |
-| `merged_into_sent_at` | timestamptz | cùng null/cùng có với `merged_into_id` (`messages_merge_target_pair`); FK `messages_merged_into_fk (tenant_id, merged_into_id, merged_into_sent_at)` → `messages (tenant_id, id, sent_at)`, deferred tới COMMIT; đích phải tồn tại cùng tenant |
+| `merged_into_sent_at` | timestamptz | cùng null/cùng có với `merged_into_id` (`messages_merge_target_pair`); FK `messages_merged_into_fk (tenant_id, merged_into_id, merged_into_sent_at, channel_account_id, conversation_id)` → `messages (tenant_id, id, sent_at, channel_account_id, conversation_id)` qua `messages_conversation_target_key`, deferred tới COMMIT; đích phải tồn tại cùng tenant, tài khoản và hội thoại |
 | `created_at`, `updated_at` | timestamptz | |
 
 Index (trên bảng cha, tự áp mọi phân vùng): `(tenant_id, conversation_id, sent_at DESC, id DESC) WHERE merged_into_id IS NULL` (50 tin mới nhất, cursor; chưa đọc), `(tenant_id, conversation_id, sent_at) WHERE send_status = 'queued'` (tin chờ). Không phân vùng DEFAULT; bảo trì tạo tháng trước để lấy bù và tháng hiện tại + 3 theo mẫu `audit_logs_maintenance()`; trigger/policy phải có trên mọi phân vùng (hàm bảo trì kiểm như `audit_logs_ensure_partitions`). Outbox `message.received`, `message.status_changed`, `conversation.updated` cùng transaction.
@@ -442,7 +442,7 @@ Unique `messages_account_target_key (tenant_id, id, sent_at, channel_account_id)
 | `id`, `tenant_id` | uuid | |
 | `channel_account_id` | uuid not null | FK → `channel_accounts` |
 | `kind` | text not null | `zalo_msg_id` \| `external_message_id` \| `cli_msg_id` |
-| `conversation_id` | uuid | chỉ với `cli_msg_id` (= `(channel_account_id, thread, cliMsgId)` của S0-10g); `CHECK (kind = 'cli_msg_id') = (conversation_id IS NOT NULL)`; FK → `conversations` |
+| `conversation_id` | uuid | chỉ với `cli_msg_id` (= `(channel_account_id, thread, cliMsgId)` của S0-10g); `CHECK (kind = 'cli_msg_id') = (conversation_id IS NOT NULL)`; FK `message_keys_conversation_fk (tenant_id, conversation_id, channel_account_id)` → `conversations (tenant_id, id, channel_account_id)` qua `conversations_message_account_key`; kiểm cùng tài khoản cả khi giữ chỗ thu hồi (`message_id` null) |
 | `key` | text not null | 1–128 ký tự (uuid dạng chuỗi với `external_message_id`) |
 | `message_id`, `message_sent_at` | uuid, timestamptz | trỏ dòng tin (FK `message_keys_message_fk (tenant_id, message_id, message_sent_at, channel_account_id)` → `messages (tenant_id, id, sent_at, channel_account_id)`); cả hai null = dòng giữ chỗ thu hồi (quyết định 18), `CHECK (message_id IS NULL) = (message_sent_at IS NULL)`, `CHECK message_id IS NOT NULL OR pending_recall_at IS NOT NULL` |
 | `pending_recall_at` | timestamptz | lệnh thu hồi tới trước tin gốc |

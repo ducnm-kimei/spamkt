@@ -1781,8 +1781,14 @@ export const messages = pgTable(
     // DEFERRABLE INITIALLY DEFERRED is hand-written in 0035 (Drizzle cannot express it).
     foreignKey({
       name: 'messages_merged_into_fk',
-      columns: [t.tenantId, t.mergedIntoId, t.mergedIntoSentAt],
-      foreignColumns: [t.tenantId, t.id, t.sentAt],
+      columns: [
+        t.tenantId,
+        t.mergedIntoId,
+        t.mergedIntoSentAt,
+        t.channelAccountId,
+        t.conversationId,
+      ],
+      foreignColumns: [t.tenantId, t.id, t.sentAt, t.channelAccountId, t.conversationId],
     }),
     check('messages_direction', sql`${t.direction} IN (${inList(MESSAGE_DIRECTIONS)})`),
     check('messages_origin', sql`${t.origin} IN (${inList(MESSAGE_ORIGINS)})`),
@@ -1894,8 +1900,8 @@ export const messageKeys = pgTable(
     }),
     foreignKey({
       name: 'message_keys_conversation_fk',
-      columns: [t.tenantId, t.conversationId],
-      foreignColumns: [conversations.tenantId, conversations.id],
+      columns: [t.tenantId, t.conversationId, t.channelAccountId],
+      foreignColumns: [conversations.tenantId, conversations.id, conversations.channelAccountId],
     }),
     foreignKey({
       // DEFERRABLE INITIALLY DEFERRED in 0035: insert the key before its message.

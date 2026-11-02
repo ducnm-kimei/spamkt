@@ -11,6 +11,7 @@ DECLARE
  ua uuid := gen_random_uuid(); ub uuid := gen_random_uuid();
  ca uuid := gen_random_uuid(); ca2 uuid := gen_random_uuid(); cb uuid := gen_random_uuid();
  cu uuid := gen_random_uuid(); cub uuid := gen_random_uuid();
+ merge_target uuid := gen_random_uuid();
  cv3 uuid := gen_random_uuid(); account2_mid uuid := gen_random_uuid();
  cv uuid := gen_random_uuid(); cv2 uuid := gen_random_uuid(); cvb uuid := gen_random_uuid();
  mid uuid := gen_random_uuid(); other_id uuid := gen_random_uuid(); recall_id uuid := gen_random_uuid(); kid uuid; claimed uuid;
@@ -115,6 +116,20 @@ BEGIN
     (SELECT conkey::text FROM pg_constraint WHERE conrelid='message_keys'::regclass AND conname='message_keys_message_fk' AND conparentid=0) <> '{2,7,8,3}' OR
     (SELECT conkey::text FROM pg_constraint WHERE conrelid='message_keys'::regclass AND conname='message_keys_message_conversation_fk' AND conparentid=0) <> '{2,7,8,3,5}' THEN
   RAISE EXCEPTION 'composite FK columns differ';
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='message_keys'::regclass AND attname='channel_account_id' AND attnotnull) THEN
+  RAISE EXCEPTION 'message_keys channel account must remain NOT NULL';
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='message_keys'::regclass AND conparentid=0
+   AND conname='message_keys_conversation_fk' AND conkey::text='{2,5,3}' AND confkey::text='{2,1,3}'
+   AND confrelid='conversations'::regclass AND conindid='conversations_message_account_key'::regclass) THEN
+  RAISE EXCEPTION 'recall placeholder conversation/account FK differs';
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='messages'::regclass AND conparentid=0
+   AND conname='messages_merged_into_fk' AND conkey::text='{2,24,25,5,4}' AND confkey::text='{2,1,3,5,4}'
+   AND confrelid='messages'::regclass AND conindid='messages_conversation_target_key'::regclass
+   AND condeferrable AND condeferred) THEN
+  RAISE EXCEPTION 'merge target must share conversation and channel account';
  END IF;
  IF position('(tenant_id, id, channel_account_id)' IN pg_get_indexdef('conversations_message_account_key'::regclass))=0 THEN
   RAISE EXCEPTION 'conversation account unique index differs';
@@ -340,9 +355,11 @@ BEGIN
  UPDATE messages SET recalled_at=first_at WHERE id=mid;
  UPDATE messages SET recalled_at=ts WHERE id=mid;
  IF (SELECT recalled_at FROM messages WHERE id=mid)<>first_at THEN RAISE EXCEPTION 'recall changed'; END IF;
- UPDATE messages SET merged_into_id=mid,merged_into_sent_at=ts WHERE id=other_id;
+ INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,received_at,external_message_id,sent_by_user_id,send_status)
+ VALUES(merge_target,a,ts,cv,ca,'outbound','staff','webchat','text',ts,gen_random_uuid(),ua,'queued');
+ UPDATE messages SET merged_into_id=merge_target,merged_into_sent_at=ts WHERE id=other_id;
  UPDATE messages SET merged_into_id=gen_random_uuid(),merged_into_sent_at=ts+interval '1 second' WHERE id=other_id;
- IF (SELECT merged_into_id FROM messages WHERE id=other_id)<>mid OR (SELECT merged_into_sent_at FROM messages WHERE id=other_id)<>ts THEN RAISE EXCEPTION 'merge changed'; END IF;
+ IF (SELECT merged_into_id FROM messages WHERE id=other_id)<>merge_target OR (SELECT merged_into_sent_at FROM messages WHERE id=other_id)<>ts THEN RAISE EXCEPTION 'merge changed'; END IF;
  UPDATE message_keys SET pending_recall_at=ts WHERE id=kid;
  IF (SELECT pending_recall_at FROM message_keys WHERE id=kid)<>first_at THEN RAISE EXCEPTION 'pending recall changed'; END IF;
  -- 7. Previous, current and next month survive pruning; every leaf uses the inherited ordered index.
@@ -388,6 +405,25 @@ BEGIN
   RAISE EXCEPTION 'expected feature_not_supported';
  EXCEPTION WHEN feature_not_supported THEN NULL; END; -- merged_into self-FK references the partition: the FK preflight comes first
  -- Regression checks: account/conversation consistency, missing targets and final provider IDs.
+ BEGIN
+  INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,conversation_id,pending_recall_at)
+  VALUES(gen_random_uuid(),a,ca,'cli_msg_id','wrong-placeholder-account',cv3,first_at);
+  RAISE EXCEPTION 'expected foreign_key_violation';
+ EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ -- Each provisional row has a valid own conversation/account; only its merge target differs.
+ BEGIN
+  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at,merged_into_id,merged_into_sent_at)
+  VALUES(gen_random_uuid(),a,ts,cv,ca,'outbound','other_device','webchat','text','wrong-merge-conversation',ts,mid,ts);
+  SET CONSTRAINTS ALL IMMEDIATE;
+  RAISE EXCEPTION 'expected foreign_key_violation';
+ EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ BEGIN
+  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at,merged_into_id,merged_into_sent_at)
+  VALUES(gen_random_uuid(),a,ts,cv,ca,'outbound','other_device','webchat','text','wrong-merge-account',ts,account2_mid,ts);
+  SET CONSTRAINTS ALL IMMEDIATE;
+  RAISE EXCEPTION 'expected foreign_key_violation';
+ EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+
  BEGIN
   INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at)
   VALUES(gen_random_uuid(),a,ts,cv,ca2,'inbound','customer','webchat','text','wrong-account',ts);

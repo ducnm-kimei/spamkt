@@ -372,11 +372,14 @@ describe('messages and message_keys as spa_app', () => {
     expect(Date.parse(String(rows.rows[0]!.merged_into_sent_at))).toBe(f.sentAt.getTime());
   });
 
-  it('rejects keys targeting another account or conversation', async () => {
+  it('rejects keys, recall placeholders and merges outside their account or conversation', async () => {
     const f = await fixture();
     // Add a second account/conversation within this same fresh tenant, so RLS passes.
     const secondAccount = uuidv7();
     const secondConversation = uuidv7();
+    const otherAccountConversation = uuidv7();
+    const otherConversationMessage = uuidv7();
+    const otherAccountMessage = uuidv7();
     const original = await asApp(
       f.tenantId,
       sql`SELECT branch_id FROM conversations WHERE id=${f.conversationId}`,
@@ -398,9 +401,51 @@ describe('messages and message_keys as spa_app', () => {
       ).toEqual({ ok: true, id: secondAccount });
       await tx.execute(sql`
         INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,status_at,last_message_at)
-        VALUES(${secondConversation},${f.tenantId},${f.accountId},${branchId},'group','second',now(),now())
+        VALUES(${secondConversation},${f.tenantId},${f.accountId},${branchId},'group','second',now(),now()),
+          (${otherAccountConversation},${f.tenantId},${secondAccount},${branchId},'group','other-account',now(),now())
       `);
     });
+    await asApp(
+      f.tenantId,
+      sql`
+      INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,
+        direction,origin,msg_type,content_kind,zalo_msg_id,received_at)
+      VALUES(${otherConversationMessage},${f.tenantId},${f.sentAt},${secondConversation},${f.accountId},
+        'inbound','customer','webchat','text','other-conversation',${f.sentAt}),
+        (${otherAccountMessage},${f.tenantId},${f.sentAt},${otherAccountConversation},${secondAccount},
+        'inbound','customer','webchat','text','other-account',${f.sentAt})
+    `,
+    );
+    // No target pair: the direct conversation FK must still enforce the placeholder's account.
+    expect(
+      await sqlState(
+        asApp(
+          f.tenantId,
+          sql`
+        INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,conversation_id,pending_recall_at)
+        VALUES(${uuidv7()},${f.tenantId},${secondAccount},'cli_msg_id','pending-recall',${f.conversationId},now())
+      `,
+        ),
+      ),
+    ).toBe('23503');
+    // Each transaction reaches COMMIT with an existing target in the wrong scope.
+    for (const target of [otherConversationMessage, otherAccountMessage]) {
+      expect(
+        await sqlState(
+          asApp(
+            f.tenantId,
+            sql`
+          UPDATE messages SET merged_into_id=${target},merged_into_sent_at=${f.sentAt}
+          WHERE id=${f.otherId}
+        `,
+          ),
+        ),
+      ).toBe('23503');
+    }
+    expect(
+      (await asApp(f.tenantId, sql`SELECT merged_into_id FROM messages WHERE id=${f.otherId}`))
+        .rows[0]!.merged_into_id,
+    ).toBeNull();
     expect(
       await sqlState(
         asApp(
