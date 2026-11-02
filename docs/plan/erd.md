@@ -342,7 +342,7 @@ Brief §7; Q-07; `permissions.md` §7.1. Khách thuộc tenant; S2 tạo một k
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
 | `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
-| `display_name` | text | tên Zalo lúc tạo (CHECK 1–200 ký tự khi khác null, có thể là SĐT: DTO che khi thiếu `customer.phone.full`); null → giao diện hiện "Khách Zalo" |
+| `display_name` | text | tên Zalo lúc tạo (CHECK 1–2000 ký tự khi khác null, có thể là SĐT: DTO che khi thiếu `customer.phone.full`); null → giao diện hiện "Khách Zalo" |
 | `primary_branch_id` | uuid not null | FK `(tenant_id, primary_branch_id)` → `branches`; S2 = cơ sở của tài khoản nhận tin đầu tiên |
 | `source` | text not null | `zalo` \| `manual` \| `booking` (CHECK); S2 chỉ ghi `zalo`. Không có `import`: không nhập danh sách số lạ (bất biến 6) |
 | `created_at`, `updated_at` | timestamptz | |
@@ -359,7 +359,7 @@ Index `customers_primary_branch_idx (tenant_id, primary_branch_id)`. S3 thêm `c
 | `channel_account_id` | uuid | FK `(tenant_id, channel_account_id)` → `channel_accounts`; `CHECK (kind = 'zalo_uid') = (channel_account_id IS NOT NULL)` |
 | `value` | text not null | `zalo_uid`: uid dạng chuỗi (CHECK 1–128 ký tự); `phone`: E.164 (`CHECK value ~ '^\+[1-9][0-9]{6,14}$'` khi `kind = 'phone'`) |
 | `value_bidx` | bytea | `CHECK (kind = 'phone') = (value_bidx IS NOT NULL)`, CHECK `octet_length(value_bidx) = 32` |
-| `display_name` | text | tên Zalo theo tài khoản này (CHECK 1–200 ký tự khi khác null; khách đổi tên thì cập nhật ở S3) |
+| `display_name` | text | tên Zalo theo tài khoản này (CHECK 1–2000 ký tự khi khác null; khách đổi tên thì cập nhật ở S3) |
 | `created_at`, `updated_at` | timestamptz | |
 
 Unique index `customer_identities_zalo_uid_key (tenant_id, channel_account_id, value) WHERE kind = 'zalo_uid'` (Q-07: cùng uid ở hai tài khoản → hai khách); `customer_identities_phone_key (tenant_id, value_bidx) WHERE kind = 'phone'`; index `customer_identities_customer_idx (tenant_id, customer_id)`. S2 chỉ ghi `zalo_uid` (quyết định 12). Không log `value`.
@@ -381,7 +381,7 @@ Brief §6, §12, §13; US-INB-01…08; `architecture.md` §2.1, §2.2, §6.
 | `thread_type` | text not null | `user` \| `group` (CHECK, `threadTypeSchema`) |
 | `thread_id` | text not null | id thread của Zalo (uid khách hoặc id nhóm; CHECK 1–128 ký tự); chỉ có nghĩa kèm `channel_account_id` |
 | `customer_id` | uuid | FK `(tenant_id, customer_id)` → `customers`; `CHECK (thread_type = 'user') = (customer_id IS NOT NULL)` (nhóm không có khách, Q-22 (b)) |
-| `title` | text | tên nhóm; CHECK 1–200 ký tự khi khác null; CHECK `thread_type = 'group' OR title IS NULL` (1–1 lấy tên khách) |
+| `title` | text | tên nhóm; CHECK 1–2000 ký tự khi khác null; CHECK `thread_type = 'group' OR title IS NULL` (1–1 lấy tên khách) |
 | `status` | text not null default `new` | `new` \| `open` \| `waiting` \| `done` (US-INB-08) |
 | `status_at` | timestamptz not null | `sent_at` của tin đã đặt trạng thái hiện tại (hoặc lúc bấm "Xong"); trạng thái tự động chỉ đổi khi tin mới hơn mốc này |
 | `last_message_at` | timestamptz not null | `max(sent_at)` của tin hiển thị; chỉ tiến |
@@ -391,7 +391,7 @@ Brief §6, §12, §13; US-INB-01…08; `architecture.md` §2.1, §2.2, §6.
 | `last_inbound_at` | timestamptz | tin khách cuối (SLA ở S3, quy tắc 24h của campaign S6) |
 | `created_at`, `updated_at` | timestamptz | |
 
-Unique `(tenant_id, channel_account_id, thread_type, thread_id)`. Index: `conversations_branch_recent_idx (tenant_id, branch_id, last_message_at desc, id desc)` (danh sách theo cơ sở, cursor `(last_message_at, id)`), `conversations_recent_idx (tenant_id, last_message_at desc, id desc)` (phạm vi `all`), `conversations_customer_idx (tenant_id, customer_id)` (phạm vi `assigned`), `conversations_account_recent_idx (tenant_id, channel_account_id, last_message_at desc, id desc)` (lọc theo tài khoản). Tạo cùng tin đầu tiên của thread (worker S2-08b).
+Unique `(tenant_id, channel_account_id, thread_type, thread_id)`. Index: `conversations_branch_recent_idx (tenant_id, branch_id, last_message_at desc, id desc)` (danh sách theo cơ sở, cursor `(last_message_at, id)`), `conversations_recent_idx (tenant_id, last_message_at desc, id desc)` (phạm vi `all`), `conversations_customer_idx (tenant_id, customer_id)` (phạm vi `assigned`), `conversations_account_recent_idx (tenant_id, channel_account_id, last_message_at desc, id desc)` (lọc theo tài khoản). Các khóa thời gian/id dùng `DESC` thường (mặc định `NULLS FIRST`), khớp truy vấn `desc()`. Tạo cùng tin đầu tiên của thread (worker S2-08b).
 
 ### `conversation_reads` (S2-04)
 

@@ -1449,7 +1449,7 @@ export const customers = pgTable(
   (t) => [
     unique('customers_tenant_id_id_key').on(t.tenantId, t.id),
     check('customers_source', sql`${t.source} IN (${inList(CUSTOMER_SOURCES)})`),
-    check('customers_display_name_length', sql`char_length(${t.displayName}) BETWEEN 1 AND 200`),
+    check('customers_display_name_length', sql`char_length(${t.displayName}) BETWEEN 1 AND 2000`),
     foreignKey({
       name: 'customers_primary_branch_fk',
       columns: [t.tenantId, t.primaryBranchId],
@@ -1495,7 +1495,7 @@ export const customerIdentities = pgTable(
     ),
     check(
       'customer_identities_display_name_length',
-      sql`char_length(${t.displayName}) BETWEEN 1 AND 200`,
+      sql`char_length(${t.displayName}) BETWEEN 1 AND 2000`,
     ),
     foreignKey({
       name: 'customer_identities_customer_fk',
@@ -1590,7 +1590,7 @@ export const conversations = pgTable(
     ),
     check('conversations_title_group_only', sql`${t.threadType} = 'group' OR ${t.title} IS NULL`),
     check('conversations_thread_id_length', sql`char_length(${t.threadId}) BETWEEN 1 AND 128`),
-    check('conversations_title_length', sql`char_length(${t.title}) BETWEEN 1 AND 200`),
+    check('conversations_title_length', sql`char_length(${t.title}) BETWEEN 1 AND 2000`),
     check('conversations_preview_length', sql`char_length(${t.lastMessagePreview}) <= 100`),
     check(
       'conversations_last_direction',
@@ -1609,15 +1609,19 @@ export const conversations = pgTable(
     index('conversations_branch_recent_idx').on(
       t.tenantId,
       t.branchId,
-      t.lastMessageAt.desc(),
-      t.id.desc(),
+      sql`${t.lastMessageAt} DESC`,
+      sql`${t.id} DESC`,
     ),
-    index('conversations_recent_idx').on(t.tenantId, t.lastMessageAt.desc(), t.id.desc()),
+    index('conversations_recent_idx').on(
+      t.tenantId,
+      sql`${t.lastMessageAt} DESC`,
+      sql`${t.id} DESC`,
+    ),
     index('conversations_account_recent_idx').on(
       t.tenantId,
       t.channelAccountId,
-      t.lastMessageAt.desc(),
-      t.id.desc(),
+      sql`${t.lastMessageAt} DESC`,
+      sql`${t.id} DESC`,
     ),
     index('conversations_customer_idx').on(t.tenantId, t.customerId),
     tenantIsolation(),

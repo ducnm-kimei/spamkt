@@ -68,6 +68,19 @@ BEGIN
   END;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: constraints are %', tbl, got; END IF;
  END LOOP;
+ -- Provider names/titles use messaging.ts optionalTextSchema's 2000-code-point limit.
+ SELECT count(*) INTO n FROM pg_constraint
+  WHERE conrelid = ANY(tables)
+   AND conname IN ('customers_display_name_length', 'customer_identities_display_name_length', 'conversations_title_length')
+   AND position('2000' IN pg_get_expr(conbin, conrelid)) > 0;
+ IF n <> 3 THEN RAISE EXCEPTION 'provider text CHECK limits must all be 2000'; END IF;
+ -- DESC without a NULLS override means NULLS FIRST (indoption DESC | NULLS_FIRST = 3).
+ SELECT count(*) INTO n FROM pg_index
+  WHERE indexrelid IN ('public.conversations_branch_recent_idx'::regclass,
+   'public.conversations_recent_idx'::regclass, 'public.conversations_account_recent_idx'::regclass)
+   AND indoption::text = CASE WHEN indexrelid = 'public.conversations_recent_idx'::regclass
+    THEN '0 3 3' ELSE '0 0 3 3' END;
+ IF n <> 3 THEN RAISE EXCEPTION 'conversation cursor indexes must match default DESC null ordering'; END IF;
  SELECT string_agg(e, ',' ORDER BY e COLLATE "C") INTO got
   FROM (SELECT c.relname || '.' || col.attname || ':' || pg_get_userbyid(a.grantee) || ':' ||
    a.privilege_type || CASE WHEN a.is_grantable THEN '+' ELSE '' END AS e
@@ -106,6 +119,24 @@ BEGIN
  INSERT INTO channel_accounts (id,tenant_id,branch_id,kind)
   VALUES (ca1,a,ba,'zalo_personal'),(ca2,a,ba,'zalo_personal');
  INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (c1,a,ba,'zalo'),(c2,a,ba,'zalo');
+ -- Boundaries: names and group titles accepted at 2000, rejected at 2001.
+ UPDATE customers SET display_name = repeat('x',2000) WHERE id = c1;
+ INSERT INTO customer_identities (id,tenant_id,customer_id,kind,channel_account_id,value,display_name)
+  VALUES (gen_random_uuid(),a,c1,'zalo_uid',ca1,'long-name',repeat('x',2000));
+ INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,title,status_at,last_message_at)
+  VALUES (gen_random_uuid(),a,ca1,ba,'group','long-title',repeat('x',2000),now(),now());
+ BEGIN
+  UPDATE customers SET display_name = repeat('x',2001) WHERE id = c1;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE customer_identities SET display_name = repeat('x',2001) WHERE tenant_id = a AND value = 'long-name';
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE conversations SET title = repeat('x',2001) WHERE tenant_id = a AND thread_id = 'long-title';
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
  BEGIN
   INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (gen_random_uuid(),a,ba,'x');
   RAISE EXCEPTION 'expected check_violation';

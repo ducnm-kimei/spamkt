@@ -16,7 +16,7 @@ CREATE TABLE "customers" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "customers_tenant_id_id_key" UNIQUE("tenant_id","id"),
 	CONSTRAINT "customers_source" CHECK ("customers"."source" IN ('zalo', 'manual', 'booking')),
-	CONSTRAINT "customers_display_name_length" CHECK (char_length("customers"."display_name") BETWEEN 1 AND 200),
+	CONSTRAINT "customers_display_name_length" CHECK (char_length("customers"."display_name") BETWEEN 1 AND 2000),
 	CONSTRAINT "customers_primary_branch_fk" FOREIGN KEY ("tenant_id","primary_branch_id") REFERENCES "public"."branches"("tenant_id","id") ON DELETE no action ON UPDATE no action
 );
 --> statement-breakpoint
@@ -39,7 +39,7 @@ CREATE TABLE "customer_identities" (
 	CONSTRAINT "customer_identities_bidx_length" CHECK (octet_length("customer_identities"."value_bidx") = 32),
 	CONSTRAINT "customer_identities_zalo_uid_value" CHECK ("customer_identities"."kind" <> 'zalo_uid' OR char_length("customer_identities"."value") BETWEEN 1 AND 128),
 	CONSTRAINT "customer_identities_phone_value" CHECK ("customer_identities"."kind" <> 'phone' OR "customer_identities"."value" ~ '^\+[1-9][0-9]{6,14}$'),
-	CONSTRAINT "customer_identities_display_name_length" CHECK (char_length("customer_identities"."display_name") BETWEEN 1 AND 200),
+	CONSTRAINT "customer_identities_display_name_length" CHECK (char_length("customer_identities"."display_name") BETWEEN 1 AND 2000),
 	CONSTRAINT "customer_identities_customer_fk" FOREIGN KEY ("tenant_id","customer_id") REFERENCES "public"."customers"("tenant_id","id") ON DELETE no action ON UPDATE no action,
 	CONSTRAINT "customer_identities_channel_account_fk" FOREIGN KEY ("tenant_id","channel_account_id") REFERENCES "public"."channel_accounts"("tenant_id","id") ON DELETE no action ON UPDATE no action
 );
@@ -86,7 +86,7 @@ CREATE TABLE "conversations" (
 	CONSTRAINT "conversations_customer_matches_thread" CHECK (("conversations"."thread_type" = 'user') = ("conversations"."customer_id" IS NOT NULL)),
 	CONSTRAINT "conversations_title_group_only" CHECK ("conversations"."thread_type" = 'group' OR "conversations"."title" IS NULL),
 	CONSTRAINT "conversations_thread_id_length" CHECK (char_length("conversations"."thread_id") BETWEEN 1 AND 128),
-	CONSTRAINT "conversations_title_length" CHECK (char_length("conversations"."title") BETWEEN 1 AND 200),
+	CONSTRAINT "conversations_title_length" CHECK (char_length("conversations"."title") BETWEEN 1 AND 2000),
 	CONSTRAINT "conversations_preview_length" CHECK (char_length("conversations"."last_message_preview") <= 100),
 	CONSTRAINT "conversations_last_direction" CHECK ("conversations"."last_message_direction" IN ('inbound', 'outbound')),
 	CONSTRAINT "conversations_channel_account_fk" FOREIGN KEY ("tenant_id","channel_account_id","branch_id") REFERENCES "public"."channel_accounts"("tenant_id","id","branch_id") ON DELETE no action ON UPDATE no action,
@@ -112,9 +112,9 @@ CREATE UNIQUE INDEX "customer_identities_zalo_uid_key" ON "customer_identities" 
 CREATE UNIQUE INDEX "customer_identities_phone_key" ON "customer_identities" USING btree ("tenant_id","value_bidx") WHERE "customer_identities"."kind" = 'phone';--> statement-breakpoint
 CREATE INDEX "customer_identities_customer_idx" ON "customer_identities" USING btree ("tenant_id","customer_id");--> statement-breakpoint
 CREATE INDEX "customer_assignees_user_idx" ON "customer_assignees" USING btree ("tenant_id","user_id","customer_id");--> statement-breakpoint
-CREATE INDEX "conversations_branch_recent_idx" ON "conversations" USING btree ("tenant_id","branch_id","last_message_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
-CREATE INDEX "conversations_recent_idx" ON "conversations" USING btree ("tenant_id","last_message_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
-CREATE INDEX "conversations_account_recent_idx" ON "conversations" USING btree ("tenant_id","channel_account_id","last_message_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "conversations_branch_recent_idx" ON "conversations" USING btree ("tenant_id","branch_id","last_message_at" DESC,"id" DESC);--> statement-breakpoint
+CREATE INDEX "conversations_recent_idx" ON "conversations" USING btree ("tenant_id","last_message_at" DESC,"id" DESC);--> statement-breakpoint
+CREATE INDEX "conversations_account_recent_idx" ON "conversations" USING btree ("tenant_id","channel_account_id","last_message_at" DESC,"id" DESC);--> statement-breakpoint
 CREATE INDEX "conversations_customer_idx" ON "conversations" USING btree ("tenant_id","customer_id");--> statement-breakpoint
 CREATE INDEX "conversation_reads_user_idx" ON "conversation_reads" USING btree ("tenant_id","user_id");--> statement-breakpoint
 CREATE POLICY "tenant_isolation" ON "customers" AS PERMISSIVE FOR ALL TO public USING (tenant_id = current_setting('app.tenant_id')::uuid) WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid);--> statement-breakpoint
