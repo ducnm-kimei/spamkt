@@ -204,6 +204,13 @@
       "when": 1793536807263,
       "tag": "0028_tenant_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1793542360541,
+      "tag": "0029_revoke_platform_direct_writes",
+      "breakpoints": true
     }
   ]
 }

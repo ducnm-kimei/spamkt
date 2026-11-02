@@ -170,8 +170,8 @@ describe('spa_platform reaches no business data', () => {
   /** What the documented design grants (CLAUDE.md invariant 1, exception 3; erd.md §2). */
   const ALLOWED = {
     SELECT: ['subscriptions', 'tenant_domains', 'tenants'],
-    INSERT: ['subscriptions', 'tenant_domains'],
-    UPDATE: ['subscriptions', 'tenants'],
+    INSERT: ['tenant_domains'], // subscriptions and tenants: no direct write since 0027 / 0029
+    UPDATE: [],
     DELETE: ['tenant_domains'],
   };
 

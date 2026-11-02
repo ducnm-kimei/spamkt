@@ -46,7 +46,7 @@ import {
   databaseEnvironment,
   type SeedProvisioner,
 } from '../../src/dev-seed.js';
-import { createBareTenant } from '../support/bare-tenant-fixture.js';
+import { createBareTenant, setQuotas } from '../support/bare-tenant-fixture.js';
 import {
   databaseRefusal,
   DEMO_FIXTURE,
@@ -269,9 +269,7 @@ describe('seed step 1 on the database (spa_platform, then spa_app)', () => {
     await withPlatform((tx) =>
       tx.update(plans).set({ maxBranches: 7, name: 'Edited' }).where(eq(plans.code, plan.code)),
     );
-    await withPlatformTenant(fixture.tenantId, (tx) =>
-      tx.execute(sql`UPDATE subscriptions SET branch_quota = 1, updated_at = now()`),
-    );
+    await setQuotas(fixture.tenantId, { branchQuota: 1 });
     await createSeedTenant(fixture, async () => 1);
     expect(await subscriptionOf(fixture.tenantId)).toMatchObject([
       { code: plan.code, branchQuota: 1, userQuota: 10, usedBranches: 2 },

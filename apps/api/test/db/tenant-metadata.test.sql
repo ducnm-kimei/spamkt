@@ -3,7 +3,7 @@
 -- (ROLLBACK at the end, or psql stopping on the first failure). Tenant rows are touched only under
 -- their own app.tenant_id (FORCE RLS applies to the owner too).
 --   1. Catalog: slug (no default) / status / settings columns and defaults, the CHECKs, UNIQUE (slug), and the
---      tenants ACL: spa_app SELECT + UPDATE (name, settings, updated_at), spa_platform UPDATE (name,
+--      tenants ACL: spa_app SELECT + UPDATE (name, settings, updated_at), spa_platform no UPDATE since 0029 (was name,
 --      status, updated_at) and no INSERT (revoked in 0027), nothing table-wide beyond that, nothing for spa_relay.
 --   2. Constraints: a slug is required (23502); slug format and 3-40 length (23514, including a
 --      79-character hyphenated slug); global uniqueness across tenants (23505); status and
@@ -61,10 +61,10 @@ BEGIN
 	  FROM pg_attribute col, aclexplode(col.attacl) a JOIN pg_roles r ON r.oid = a.grantee
 	 WHERE col.attrelid = 'public.tenants'::regclass AND col.attacl IS NOT NULL
 	   AND a.privilege_type = 'UPDATE' AND NOT a.is_grantable;
-	IF got IS DISTINCT FROM 'spa_app.name,spa_app.settings,spa_app.updated_at,spa_platform.name,spa_platform.status,spa_platform.updated_at' THEN
+	IF got IS DISTINCT FROM 'spa_app.name,spa_app.settings,spa_app.updated_at' THEN
 		RAISE EXCEPTION 'tenants: column UPDATE grants are %', got;
 	END IF;
-	-- Beyond UPDATE, only the directory: spa_platform SELECT of id, slug, name, status, created_at and
+	-- spa_platform has no UPDATE (revoked in 0029); beyond spa_app's, only the directory: spa_platform SELECT of id, slug, name, status, created_at and
 	-- updated_at (S1-06c, 0019; widened by S1-16b, 0023): never tenant_id or settings.
 	SELECT string_agg(r.rolname || '.' || col.attname || ':' || a.privilege_type
 	                  || CASE WHEN a.is_grantable THEN '+' ELSE '' END, ',' ORDER BY col.attname) INTO got

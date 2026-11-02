@@ -126,29 +126,17 @@ export const TENANT_STATUSES = ['active', 'suspended'] as const;
 // directory to the tenant-free case would also hide tenant A from A's own UPDATE ... WHERE (an
 // UPDATE that reads a column needs a passing SELECT policy), silently matching nothing. The tenant
 // policy applies to spa_app and spa_migrator only (a PUBLIC tenant expression would fail without
-// app.tenant_id even when OR-ed with the directory policy, see relayPolicies); spa_platform's
-// INSERT and UPDATE keep the same tenant predicate (OWN_TENANT) through their own policies.
+// app.tenant_id even when OR-ed with the directory policy, see relayPolicies). spa_platform has no
+// INSERT or UPDATE on tenants or subscriptions since S1-16n2 (migration 0029): every write goes
+// through the approved SECURITY DEFINER functions (owner spa_migrator, tenant_isolation policy), so
+// the former platform_insert / platform_update policies are gone.
 const platformTenantPolicies = () => {
-  const ownTenant = OWN_TENANT;
   return [
     pgPolicy('platform_directory', {
       as: 'permissive',
       for: 'select',
       to: 'spa_platform',
       using: sql`true`,
-    }),
-    pgPolicy('platform_insert', {
-      as: 'permissive',
-      for: 'insert',
-      to: 'spa_platform',
-      withCheck: ownTenant,
-    }),
-    pgPolicy('platform_update', {
-      as: 'permissive',
-      for: 'update',
-      to: 'spa_platform',
-      using: ownTenant,
-      withCheck: ownTenant,
     }),
   ];
 };

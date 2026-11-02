@@ -219,12 +219,12 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   [RELAY_ROLE]: {
     'public.outbox_events': { table: ['SELECT'], columns: { UPDATE: ['published_at'] } },
   },
-  // Tenant bootstrap only (S1-03b, migration 0008): INSERT under the ordinary tenant policy (no
-  // SELECT, so no RETURNING), and the routing directory. Temporary INSERT until provision_tenant
-  // (S1-16). UPDATE of name, status (suspension) and updated_at, still under the tenant policy
-  // (S1-04b, migration 0011). Nothing on branches, keys, audit or outbox, nor on users,
-  // user_credentials, roles, role_permissions or user_branch_roles (S1-05a-c, erd.md §2: written at tenant creation
-  // only through provision_tenant, S1-16), nor on user_sessions, refresh_tokens (S1-06a), user_credential_tokens or otp_challenges (S1-06b).
+  // The Super Admin (CLAUDE.md invariant 1, exception 3). No write of its own on tenants or
+  // subscriptions since S1-16n2 (migration 0029; INSERT on tenants went in 0027): tenants and
+  // subscriptions change only through the approved SECURITY DEFINER functions (DEFINER_FUNCTIONS).
+  // Nothing on branches, keys, audit or outbox, nor on users, user_credentials, roles,
+  // role_permissions, user_branch_roles, user_sessions, refresh_tokens, user_credential_tokens or
+  // otp_challenges (erd.md §2).
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT
     // of the list/detail columns only (never tenant_id or settings), every tenant
@@ -232,16 +232,14 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     'public.tenants': {
       columns: {
         SELECT: ['created_at', 'id', 'name', 'slug', 'status', 'updated_at'],
-        UPDATE: ['name', 'status', 'updated_at'],
       },
     },
     'public.tenant_domains': { table: ['SELECT', 'INSERT', 'DELETE'] },
     // The global plan catalog (S1-04c, migration 0012): Super Admin manages it.
     'public.plans': { table: CRUD },
-    // INSERT/UPDATE under the tenant policy, no DELETE, no counter writes (S1-04d, migration
-    // 0013). SELECT of every column across tenants (S1-16b, migration 0023, platform_directory).
+    // SELECT of every column across tenants (S1-16b, migration 0023, platform_directory); no write
+    // (INSERT and UPDATE of 0013 revoked in 0029).
     'public.subscriptions': {
-      table: ['INSERT'],
       columns: {
         SELECT: [
           'branch_quota',
@@ -256,7 +254,6 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'used_users',
           'user_quota',
         ],
-        UPDATE: ['branch_quota', 'ends_at', 'plan_id', 'starts_at', 'updated_at', 'user_quota'],
       },
     },
     // Super Admin accounts (S1-15a, migration 0020): no DELETE (disabled, not removed), never id,

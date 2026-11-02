@@ -4,7 +4,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
-import { refreshTokens, tenants, users, userSessions } from '../../src/db/schema/index.js';
+import { refreshTokens, users, userSessions } from '../../src/db/schema/index.js';
 import {
   createSession,
   isSessionActive,
@@ -13,8 +13,9 @@ import {
   rotateRefreshToken,
 } from '../../src/modules/auth/sessions.repository.js';
 import { generateRefreshToken } from '../../src/modules/auth/token.service.js';
-import { closeDatabase, withPlatformTenant, withTenant } from '../../src/platform/db/index.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
+import { setTenantStatus } from '../support/bare-tenant-fixture.js';
 
 const DAY = 86_400;
 const LIFETIMES = { idleSeconds: 30 * DAY, absoluteSeconds: 90 * DAY };
@@ -309,9 +310,7 @@ describe('isSessionActive (S1-07e: the per-request check, database only)', () =>
         .where(eq(users.id, disabled.sub)),
     );
     const suspended = await principalOf();
-    await withPlatformTenant(suspended.tid, (tx) =>
-      tx.update(tenants).set({ status: 'suspended' }).where(eq(tenants.id, suspended.tid)),
-    );
+    await setTenantStatus(suspended.tid, 'suspended');
     for (const p of [
       revoked,
       idle,

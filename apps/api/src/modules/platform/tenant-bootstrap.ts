@@ -1,10 +1,11 @@
-// Platform-side bootstrap helpers (S1-03f; CLAUDE.md invariant 1 exception 3): plan, subscription
-// and admin lookup as spa_platform. Tenant creation itself is atomic provisioning (provision_tenant,
-// S1-16f/g: ProvisionTenantService); spa_platform's INSERT on tenants was revoked in S1-16i
-// (migration 0027), so there is no tenant-row insert here any more.
+// Platform-side bootstrap helpers (S1-03f; CLAUDE.md invariant 1 exception 3): plan and admin
+// lookup as spa_platform. The subscription is written by provision_tenant (its direct INSERT went
+// in migration 0029). Tenant creation itself is atomic provisioning (provision_tenant, S1-16f/g:
+// ProvisionTenantService); spa_platform's INSERT on tenants was revoked in S1-16i (migration
+// 0027), so there is no tenant-row insert here any more.
 import { asc, eq, or } from 'drizzle-orm';
-import { plans, platformAdmins, subscriptions, tenants } from '../../db/schema/index.js';
-import { withPlatform, withPlatformTenant } from '../../platform/db/index.js';
+import { plans, platformAdmins, tenants } from '../../db/schema/index.js';
+import { withPlatform } from '../../platform/db/index.js';
 
 /** A plan definition for ensurePlan (the columns a bootstrap plan sets). */
 export interface PlanDefinition {
@@ -26,33 +27,6 @@ export async function ensurePlan(plan: PlanDefinition): Promise<string | undefin
     await tx.insert(plans).values(plan).onConflictDoNothing();
     const [row] = await tx.select({ id: plans.id }).from(plans).where(eq(plans.code, plan.code));
     return row?.id;
-  });
-}
-
-/**
- * Inserts the subscription of tenant `tenantId` on plan `planCode` unless the tenant has one (left
- * unchanged: another plan or quota set by the Super Admin is kept). Quotas are copied from the
- * plan's current row; counters start at 0 and are the caller's (spa_app) to set. As spa_platform in
- * withPlatformTenant: INSERT under the tenant policy, SELECT on plans, plus column SELECT on
- * subscriptions since 0023 (unused here). Targetless ON CONFLICT (needs INSERT alone): the only unique key a fresh id can hit is (tenant_id). The caller
- * reads the row back (SEED_SUBSCRIPTION_MISSING when absent).
- */
-export async function insertSubscriptionIfAbsent(tenantId: string, planCode: string) {
-  await withPlatformTenant(tenantId, async (tx) => {
-    const [plan] = await tx
-      .select({ id: plans.id, maxBranches: plans.maxBranches, maxUsers: plans.maxUsers })
-      .from(plans)
-      .where(eq(plans.code, planCode));
-    if (!plan) return;
-    await tx
-      .insert(subscriptions)
-      .values({
-        tenantId,
-        planId: plan.id,
-        branchQuota: plan.maxBranches,
-        userQuota: plan.maxUsers,
-      })
-      .onConflictDoNothing();
   });
 }
 

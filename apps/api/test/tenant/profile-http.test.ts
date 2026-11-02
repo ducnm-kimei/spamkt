@@ -4,15 +4,10 @@
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { branches, plans, subscriptions, userBranchRoles } from '../../src/db/schema/index.js';
+import { branches, plans, userBranchRoles } from '../../src/db/schema/index.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { TENANT_MODELS } from '../../src/modules/tenant/tenant.controller.js';
-import {
-  closeDatabase,
-  withPlatform,
-  withPlatformTenant,
-  withTenant,
-} from '../../src/platform/db/index.js';
+import { closeDatabase, withPlatform, withTenant } from '../../src/platform/db/index.js';
 import { tenantProfileResponseSchema, tenantSubscriptionResponseSchema } from '@spamkt/shared';
 import { send } from '../support/http.js';
 import {
@@ -23,7 +18,7 @@ import {
   signedIn,
   startServer,
 } from '../support/session-http.js';
-import { createBareTenant } from '../support/bare-tenant-fixture.js';
+import { createBareTenant, insertSubscription } from '../support/bare-tenant-fixture.js';
 
 const HOST_A = 'prof-a.spa.localhost';
 const HOST_B = 'prof-b.spa.localhost';
@@ -57,11 +52,7 @@ async function subscribe(
       active,
     }),
   );
-  await withPlatformTenant(tid, (tx) =>
-    tx
-      .insert(subscriptions)
-      .values({ tenantId: tid, planId, branchQuota: quotas[0], userQuota: quotas[1] }),
-  );
+  await insertSubscription(tid, { planId, branchQuota: quotas[0], userQuota: quotas[1] });
   await withTenant(tid, (tx) => tx.execute(sql`UPDATE subscriptions SET used_branches = ${used}`));
 }
 

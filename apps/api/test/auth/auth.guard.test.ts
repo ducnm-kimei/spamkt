@@ -27,7 +27,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createLogger, LOG } from '@spamkt/logger';
 import { problemSchema } from '@spamkt/shared';
 import { createApp } from '../../src/app.module.js';
-import { tenants, users } from '../../src/db/schema/index.js';
+import { users } from '../../src/db/schema/index.js';
 import {
   AuthGuard,
   isDatabaseUnavailable,
@@ -45,12 +45,7 @@ import {
   ConfigError,
   loadApiConfig,
 } from '../../src/platform/config/config.module.js';
-import {
-  closeDatabase,
-  DbAccessError,
-  withPlatformTenant,
-  withTenant,
-} from '../../src/platform/db/index.js';
+import { closeDatabase, DbAccessError, withTenant } from '../../src/platform/db/index.js';
 import { Platform } from '../../src/modules/platform/auth/platform.decorator.js';
 import {
   Authenticated,
@@ -65,6 +60,7 @@ import { answerClientQuery, spyClientQueries } from '../support/db.js';
 import { type Reply, send as sendRaw } from '../support/http.js';
 import { type ControllerRoute, controllerRoutes, mountedRoutes } from '../support/routes.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
+import { setTenantStatus } from '../support/bare-tenant-fixture.js';
 
 const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
 const auth = config.auth!;
@@ -320,9 +316,7 @@ describe('AuthGuard: default deny', () => {
     const suspended = await signedIn(C);
     expect((await send(HOST_C, '/ag/items', { lines: bearer(suspended.token) })).status).toBe(200);
     handled.length = 0;
-    await withPlatformTenant(C, (tx) =>
-      tx.update(tenants).set({ status: 'suspended' }).where(eq(tenants.id, C)),
-    );
+    await setTenantStatus(C, 'suspended');
     expectRefused(await send(HOST_C, '/ag/items', { lines: bearer(suspended.token) }));
   });
 

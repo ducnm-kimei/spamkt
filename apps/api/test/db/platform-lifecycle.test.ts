@@ -276,16 +276,20 @@ describe('platform tenant lifecycle definers as the runtime roles', () => {
     );
   });
 
-  it('keeps the direct writes closed: nobody sets the cutoff, spa_platform cannot read it', async () => {
-    expect(
-      (
-        await failure(
-          withPlatformTenant(A.tenantId, (tx) =>
-            tx.execute(sql`UPDATE tenants SET session_cutoff_at = now() WHERE id = ${A.tenantId}`),
-          ),
-        )
-      ).code,
-    ).toBe(DENIED);
+  it('keeps the direct writes closed (0029): spa_platform cannot UPDATE status, name or any subscription column; the definers still run', async () => {
+    for (const statement of [
+      sql`UPDATE tenants SET status = 'suspended' WHERE id = ${A.tenantId}`,
+      sql`UPDATE tenants SET name = 'X' WHERE id = ${A.tenantId}`,
+      sql`UPDATE tenants SET session_cutoff_at = now() WHERE id = ${A.tenantId}`,
+      sql`UPDATE subscriptions SET branch_quota = 1`,
+      sql`UPDATE subscriptions SET plan_id = plan_id`,
+      sql`INSERT INTO subscriptions (id, tenant_id, plan_id, branch_quota, user_quota)
+           VALUES (gen_random_uuid(), ${A.tenantId}, ${plan2}, 1, 1)`,
+    ]) {
+      expect(
+        (await failure(withPlatformTenant(A.tenantId, (tx) => tx.execute(statement)))).code,
+      ).toBe(DENIED);
+    }
     expect(
       (
         await failure(
@@ -299,5 +303,14 @@ describe('platform tenant lifecycle definers as the runtime roles', () => {
       (await failure(withPlatform((tx) => tx.execute(sql`SELECT session_cutoff_at FROM tenants`))))
         .code,
     ).toBe(DENIED);
+    // The approved path works after all the refusals (it runs as the owner, not as spa_platform).
+    await suspend(A.tenantId);
+    expect(await state(A.tenantId)).toBe('suspended');
+    await withPlatformTenant(A.tenantId, (tx) =>
+      tx.execute(
+        sql`SELECT public.platform_reactivate_tenant(${A.tenantId}::uuid, ${A.adminId}::uuid, NULL, NULL)`,
+      ),
+    );
+    expect(await state(A.tenantId)).toBe('active');
   });
 });

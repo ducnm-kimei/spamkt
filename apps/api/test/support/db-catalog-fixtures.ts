@@ -256,7 +256,22 @@ export const FIXTURES: readonly Fixture[] = [
   owner({
     name: 'spa_platform regaining tenant creation (revoked by 0027)',
     sql: 'GRANT INSERT ON public.tenants TO spa_platform;',
-    expected: ['privilege-spa_platform-INSERT: public.tenants'],
+    // Beyond the privilege itself, 0029 dropped the INSERT policy for spa_platform, so the grant is
+    // also a write with no policy that covers it.
+    expected: [
+      'no-tenant-policy-spa_platform-INSERT: public.tenants',
+      'privilege-spa_platform-INSERT: public.tenants',
+    ],
+  }),
+  owner({
+    name: 'spa_platform regaining UPDATE of subscriptions and tenants status (revoked by 0029)',
+    sql: 'GRANT UPDATE (plan_id) ON public.subscriptions TO spa_platform; GRANT UPDATE (status) ON public.tenants TO spa_platform;',
+    expected: [
+      'column-privilege-spa_platform-UPDATE: public.subscriptions.plan_id',
+      'column-privilege-spa_platform-UPDATE: public.tenants.status',
+      'no-tenant-policy-spa_platform-UPDATE: public.subscriptions',
+      'no-tenant-policy-spa_platform-UPDATE: public.tenants',
+    ],
   }),
   owner({
     name: 'grant option',

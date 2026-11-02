@@ -69,3 +69,56 @@ export async function createBareTenant(
   );
   return id;
 }
+
+/**
+ * Sets tenant `id`'s status as spa_migrator (S1-16n1). spa_platform no longer writes tenants
+ * directly: production changes go through platform_suspend_tenant / platform_reactivate_tenant;
+ * a suite that only needs the state uses this (the cutoff trigger still applies).
+ */
+export async function setTenantStatus(id: string, status: 'active' | 'suspended'): Promise<void> {
+  await asOwnerTenant(id, (c) =>
+    c.query('UPDATE tenants SET status = $2 WHERE id = $1', [id, status]),
+  );
+}
+
+export interface SubscriptionFixture {
+  readonly planId: string;
+  readonly branchQuota: number;
+  readonly userQuota: number;
+  readonly usedBranches?: number;
+  readonly usedUsers?: number;
+}
+
+/** Inserts the tenant's subscription row as spa_migrator (production: provision_tenant). */
+export async function insertSubscription(tenantId: string, s: SubscriptionFixture): Promise<void> {
+  await asOwnerTenant(tenantId, (c) =>
+    c.query(
+      `INSERT INTO subscriptions (id, tenant_id, plan_id, branch_quota, user_quota, used_branches, used_users)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        uuidv7(),
+        tenantId,
+        s.planId,
+        s.branchQuota,
+        s.userQuota,
+        s.usedBranches ?? 0,
+        s.usedUsers ?? 0,
+      ],
+    ),
+  );
+}
+
+/** Sets the tenant's quotas as spa_migrator (production: platform_change_subscription). */
+export async function setQuotas(
+  tenantId: string,
+  q: { readonly branchQuota?: number; readonly userQuota?: number },
+): Promise<void> {
+  await asOwnerTenant(tenantId, (c) =>
+    c.query(
+      `UPDATE subscriptions SET branch_quota = coalesce($2, branch_quota),
+         user_quota = coalesce($3, user_quota), updated_at = now()
+       WHERE tenant_id = $1`,
+      [tenantId, q.branchQuota ?? null, q.userQuota ?? null],
+    ),
+  );
+}
