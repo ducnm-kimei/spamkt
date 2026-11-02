@@ -860,7 +860,7 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     });
   });
 
-  it('holds no table-level privilege on tenants (column UPDATE, directory SELECT only) and SELECT, INSERT, DELETE on tenant_domains', async () => {
+  it('holds no table-level privilege on tenants (column UPDATE, directory SELECT only) and SELECT only on tenant_domains (INSERT, DELETE revoked in 0030)', async () => {
     const tables = [...TABLES, 'tenant_domains'];
     const rows = await platform((q) =>
       q(
@@ -872,7 +872,7 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
         [tables],
       ),
     );
-    expect(rows).toEqual([{ table: 'tenant_domains', held: 'DELETE,INSERT,SELECT' }]);
+    expect(rows).toEqual([{ table: 'tenant_domains', held: 'SELECT' }]); // INSERT, DELETE: revoked in 0030
     // Every listed table exists (has_table_privilege(NULL, ...) would hide a missing one), and the
     // only column grants of spa_platform are UPDATE of tenants.name, status, updated_at (0011,
     // S1-04b), of the subscription plan, quotas, dates and updated_at (0013, S1-04d), and SELECT of
@@ -957,7 +957,7 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     }
   });
 
-  it('INSERT on tenants is refused to spa_platform in every context (0027); tenant_domains stays under the tenant policy', async () => {
+  it('INSERT on tenants (0027) and INSERT/DELETE on tenant_domains (0030) are refused to spa_platform in every context', async () => {
     const a = uuidv7();
     const b = uuidv7();
     // The ACL answers before RLS: no context, own context, another tenant's id, row_security off.
@@ -975,19 +975,20 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     ).toBe('42501');
     // A tenant created the valid way (the fixture writes as the owner) is visible to its routing row.
     await createTestTenant('Spa routed', a);
-    // Tenant A itself, then its routing row: read back, deleted (all rolled back).
-    const rows = await asTenant(a, async (q) => {
-      const host = `s1-03b-${a}.spa.localhost`;
-      await q(`INSERT INTO tenant_domains (id, tenant_id, hostname) VALUES ($1, $2, $3)`, [
-        uuidv7(),
-        a,
-        host,
-      ]);
-      const found = await q(`SELECT tenant_id FROM tenant_domains WHERE hostname = $1`, [host]);
-      const removed = await q(`DELETE FROM tenant_domains WHERE hostname = $1`, [host]);
-      return [found, removed];
-    });
-    expect(rows).toEqual([[{ tenant_id: a }], []]);
+    // The routing row cannot be written or deleted directly any more (0030): the privilege check
+    // answers first, with or without a tenant context. Reads stay (the directory detail).
+    const host = `s1-03b-${a}.spa.localhost`;
+    const insert = `INSERT INTO tenant_domains (id, tenant_id, hostname) VALUES ('${uuidv7()}', '${a}', '${host}')`;
+    expect(await sqlState(platform((q) => q(insert)))).toBe('42501');
+    expect(await sqlState(asTenant(a, (q) => q(insert)))).toBe('42501');
+    expect(
+      await sqlState(asTenant(a, (q) => q(`DELETE FROM tenant_domains WHERE tenant_id = '${a}'`))),
+    ).toBe('42501');
+    expect(
+      await asTenant(a, (q) =>
+        q(`SELECT tenant_id FROM tenant_domains WHERE hostname = '${host}'`),
+      ),
+    ).toEqual([]);
   });
 });
 

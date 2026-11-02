@@ -13,9 +13,10 @@
 #                 migration 0006 grants it SELECT + UPDATE(published_at) on outbox_events, nothing
 #                 else. The one documented cross-tenant exception (tenant-data skill), never BYPASSRLS.
 #   spa_platform  LOGIN, the Super Admin role (CLAUDE.md invariant 1 exception 3): same attributes,
-#                 CONNECT + USAGE and checks as spa_app; migration 0008 grants it INSERT on tenants
-#                 and SELECT, INSERT, DELETE on tenant_domains, nothing else. Never BYPASSRLS: its
-#                 tenant writes stay under the ordinary tenant policy.
+#                 CONNECT + USAGE and checks as spa_app; migration 0008 granted it INSERT on tenants
+#                 and SELECT, INSERT, DELETE on tenant_domains; today (0027, 0029, 0030) it keeps
+#                 SELECT of the directory columns and of tenant_domains, no direct write at all.
+#                 Never BYPASSRLS; tenant changes go through the approved SECURITY DEFINER functions.
 #
 # Drift policy: role attributes and privileges on what this script manages (the database, schema
 # public, the EXECUTE default for spa_migrator's functions) are re-applied every run, so drift there

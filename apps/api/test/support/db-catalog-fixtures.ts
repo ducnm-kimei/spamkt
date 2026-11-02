@@ -399,13 +399,23 @@ export const FIXTURES: readonly Fixture[] = [
   superuser({
     name: 'spa_platform re-granted exactly its contract (control)',
     sql: `REVOKE ALL ON public.tenant_domains FROM spa_platform;
-          GRANT SELECT, INSERT, DELETE ON public.tenant_domains TO spa_platform;`,
+          GRANT SELECT ON public.tenant_domains TO spa_platform;`,
     expected: [],
   }),
   superuser({
     name: 'spa_platform missing a contract privilege',
-    sql: 'REVOKE DELETE ON public.tenant_domains FROM spa_platform;',
-    expected: ['missing-privilege-spa_platform-DELETE: public.tenant_domains'],
+    sql: 'REVOKE SELECT ON public.tenant_domains FROM spa_platform;',
+    expected: ['missing-privilege-spa_platform-SELECT: public.tenant_domains'],
+  }),
+  superuser({
+    name: 'spa_platform regaining direct writes on the routing table (revoked by 0030)',
+    sql: 'GRANT INSERT, DELETE ON public.tenant_domains TO spa_platform;',
+    expected: [
+      'exempt-table-privilege-spa_platform-DELETE: public.tenant_domains',
+      'exempt-table-privilege-spa_platform-INSERT: public.tenant_domains',
+      'privilege-spa_platform-DELETE: public.tenant_domains',
+      'privilege-spa_platform-INSERT: public.tenant_domains',
+    ],
   }),
   superuser({
     name: 'spa_app listed in the contract and granted on the RLS-exempt tenant_domains',

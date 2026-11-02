@@ -22,6 +22,7 @@ import {
   loadPlatformDatabaseConfig,
 } from '../../src/platform/config/database.js';
 import { onFreshConnection, onRelayConnection, sqlState } from '../support/db.js';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { createTestTenant, freshSlug } from '../support/tenant-fixture.js';
 
 const DENIED = '42501';
@@ -560,10 +561,12 @@ describe('provision_tenant: never modifies an existing tenant', () => {
   it('refuses a hostname held by any tenant (23505) and rolls the new tenant back', async () => {
     const holder = await createTestTenant('Holder');
     const b = fresh();
-    await withPlatformTenant(holder, (tx) =>
-      tx.execute(
-        sql`INSERT INTO tenant_domains (id, tenant_id, hostname) VALUES (${uuidv7()}, ${holder}, ${b.domain})`,
-      ),
+    await asOwnerTenant(holder, (c) =>
+      c.query(`INSERT INTO tenant_domains (id, tenant_id, hostname) VALUES ($1, $2, $3)`, [
+        uuidv7(),
+        holder,
+        b.domain,
+      ]),
     );
     expect(await failure(provision(b))).toMatchObject({
       code: '23505',

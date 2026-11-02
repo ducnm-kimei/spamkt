@@ -35,6 +35,7 @@ import {
   TEST_ROOT_DOMAIN,
   testProvisionService,
 } from '../support/provisioned-tenant-fixture.js';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { freshSlug } from '../support/tenant-fixture.js';
 
 afterAll(closeDatabase);
@@ -210,9 +211,11 @@ describe('ProvisionTenantService', () => {
     const first = await createProvisionedTenant();
     // The hostname of the new tenant is already registered to another tenant.
     const held = `${i.request.slug}.${TEST_ROOT_DOMAIN}`;
-    await withPlatform((tx) =>
-      tx.execute(sql`INSERT INTO tenant_domains (id, tenant_id, hostname, is_default)
-        VALUES (${uuidv7()}::uuid, ${first.tenantId}::uuid, ${held}, false)`),
+    await asOwnerTenant(first.tenantId, (c) =>
+      c.query(
+        `INSERT INTO tenant_domains (id, tenant_id, hostname, is_default) VALUES ($1, $2, $3, false)`,
+        [uuidv7(), first.tenantId, held],
+      ),
     );
     const taken = await codeOf(() => service.provisionValidated(i.request, held, i));
     expect(taken.code).toBe('PROVISION_DOMAIN_TAKEN');

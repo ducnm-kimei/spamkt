@@ -234,7 +234,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         SELECT: ['created_at', 'id', 'name', 'slug', 'status', 'updated_at'],
       },
     },
-    'public.tenant_domains': { table: ['SELECT', 'INSERT', 'DELETE'] },
+    // The routing table (S0-09a): read-only since 0030; hostnames change through the definers.
+    'public.tenant_domains': { table: ['SELECT'] },
     // The global plan catalog (S1-04c, migration 0012): Super Admin manages it.
     'public.plans': { table: CRUD },
     // SELECT of every column across tenants (S1-16b, migration 0023, platform_directory); no write
@@ -331,7 +332,8 @@ export const SEQUENCE_CONTRACT: Readonly<Record<string, readonly string[]>> = {
 export const RLS_EXEMPT: Names = {
   // S0-09a, owner decision 22/10 (option a), CLAUDE.md invariant 1. spa_app holds no privilege on
   // it (so it is not in GLOBAL_TABLES either): its only access is public.lookup_tenant(text).
-  // spa_platform manages it directly (SELECT, INSERT, DELETE: PRIVILEGE_CONTRACT, migration 0008).
+  // spa_platform only SELECTs it (PRIVILEGE_CONTRACT; INSERT and DELETE of 0008 revoked in 0030):
+  // hostnames are written by the lifecycle definers and provision_tenant.
   'public.tenant_domains':
     'Global Host → tenant routing (hostname → tenant_id only), read before any tenant context exists',
 };
