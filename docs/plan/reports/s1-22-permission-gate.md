@@ -1,6 +1,6 @@
 # Báo cáo cổng §14: kiểm thử phân quyền S1 (S1-22)
 
-Trạng thái: **chờ chủ dự án xác nhận** (`sprint-plan.md`: "kiểm thử phân quyền đạt" = S1-22 xanh + chủ dự án xác nhận báo cáo này). Ngày lập: 01/11/2026. Mọi test chạy trong `make test` (Compose Postgres/Redis/MinIO), không gọi dịch vụ ngoài, không gọi Zalo.
+Trạng thái: **đã được chủ dự án xác nhận ngày 02/11/2026** (`sprint-plan.md`: "kiểm thử phân quyền đạt" = S1-22 xanh + chủ dự án xác nhận báo cáo này). Ngày lập: 01/11/2026. Mọi test chạy trong `make test` (Compose Postgres/Redis/MinIO), không gọi dịch vụ ngoài, không gọi Zalo.
 
 ## 1. Kết quả tóm tắt
 
@@ -71,4 +71,4 @@ Với mọi route và user của A (tenant B provision đầy đủ): danh sách
 
 ## 9. Xác nhận của chủ dự án
 
-- [ ] Chủ dự án đã đọc và xác nhận báo cáo; cổng "kiểm thử phân quyền đạt" (brief §14) của S1 đóng.
+- [x] Chủ dự án đã đọc và xác nhận báo cáo (02/11/2026, nhắn trong phiên cook S1: "xác nhận báo cáo cổng §14"); cổng "kiểm thử phân quyền đạt" (brief §14) của S1 đóng.
