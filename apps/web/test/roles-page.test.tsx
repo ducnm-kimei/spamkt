@@ -143,11 +143,15 @@ describe('role view', { timeout: 30_000 }, () => {
     expect(screen.getByText(/Role hệ thống: chỉ xem/)).toBeTruthy();
     const chat = screen.getByRole('region', { name: 'Hộp chat' });
     expect(within(chat).getByText('Xem hội thoại').nextElementSibling?.textContent).toBe('Cơ sở');
+    expect(
+      within(chat).getByText('Xem hàng chờ chưa phân công').nextElementSibling?.textContent,
+    ).toBe('Không');
     const customer = screen.getByRole('region', { name: 'Khách hàng' });
     expect(within(customer).getByText('Xem SĐT đầy đủ').textContent).toContain('Nhạy cảm');
-    expect(
-      within(screen.getByRole('region', { name: 'Kênh Zalo' })).getByText('Không'),
-    ).toBeTruthy();
+    const channel = screen.getByRole('region', { name: 'Kênh Zalo' });
+    for (const label of ['Kết nối Zalo', 'Xem sức khỏe kết nối Zalo']) {
+      expect(within(channel).getByText(label).nextElementSibling?.textContent).toBe('Không');
+    }
   });
 
   it('shows not-found and forbidden states', async () => {

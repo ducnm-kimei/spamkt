@@ -58,7 +58,10 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'chat.view': p('chat', ASSIGNED),
   'chat.send': p('chat', ASSIGNED),
   'chat.assign': p('chat', BRANCH),
-  /** See the branch's unassigned queue (customers with no assignee), P-03 (a); grants no assignment rights. */
+  /**
+   * View only the branch's unassigned queue (customers with no assignee), P-03 (a).
+   * Grants no assignment rights; automatic assignment when Sale first replies belongs to S3.
+   */
   'chat.queue': p('chat', BRANCH),
   'user.manage': p('user', BRANCH),
   'role.manage': p('role', BRANCH),
