@@ -516,7 +516,8 @@
     "chat": {
       "view": "Xem hội thoại",
       "send": "Gửi tin",
-      "assign": "Chỉ định hội thoại"
+      "assign": "Chỉ định hội thoại",
+      "queue": "Xem hàng chờ chưa phân công"
     },
     "user": {
       "manage": "Quản lý nhân viên"
@@ -525,7 +526,8 @@
       "manage": "Quản lý role và quyền"
     },
     "channel": {
-      "connect": "Kết nối Zalo"
+      "connect": "Kết nối Zalo",
+      "view": "Xem sức khỏe kết nối Zalo"
     },
     "customer": {
       "view": "Xem khách",

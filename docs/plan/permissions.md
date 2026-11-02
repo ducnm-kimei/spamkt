@@ -1,6 +1,6 @@
 # Ma trận phân quyền
 
-Brief: §5 · Trạng thái: nháp (§4–§6, §9 thêm cho S1, chờ duyệt) · Cập nhật: 2026-10-24
+Brief: §5 · Trạng thái: nháp (§4–§6, §9 thêm cho S1, chờ duyệt) · Cập nhật: 2026-11-02
 
 Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` trong `phạm vi`. Danh mục quyền do hệ thống định nghĩa (`packages/shared/src/permissions.ts`), tenant chỉ tích chọn và chọn phạm vi.
 
@@ -19,8 +19,10 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | --- | --- | --- | --- | --- | --- |
 | `chat.view`, `chat.send` | all | branch | all | assigned | assigned |
 | `chat.assign` | all | branch | — | — | — |
+| `chat.queue` (hàng chờ chưa phân công của cơ sở) | all | branch | — | branch | — |
 | `user.manage`, `role.manage` | all | branch (không vượt quyền mình) | — | — | — |
 | `channel.connect` (kết nối/QR/gỡ Zalo) | all (**không cấp được cho role khác**) | — | — | — | — |
+| `channel.view` (xem sức khỏe kết nối Zalo) | all | branch | — | — | — |
 | `customer.view` | all | branch | all | assigned | assigned |
 | `customer.edit` | all | branch | — | assigned | — |
 | `customer.clinical.view` (da/sức khỏe) | all | branch | all | — | assigned |
@@ -56,7 +58,7 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
    | Phạm vi hợp lệ | Quyền |
    | --- | --- |
    | `all` | `channel.connect`, `tenant.settings`, `subscription.manage` |
-   | `branch`, `all` | `chat.assign`, `user.manage`, `role.manage`, `customer.export`, `conversation.delete`, `appointment.approve`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `audit.view` |
+   | `branch`, `all` | `chat.assign`, `chat.queue`, `channel.view`, `user.manage`, `role.manage`, `customer.export`, `conversation.delete`, `appointment.approve`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `audit.view` |
    | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `appointment.create`, `inventory.consume` |
    | `own`, `branch`, `all` | `shift.view`, `report.view` |
    | `own`, `assigned`, `branch`, `all` | `appointment.view` |
@@ -66,7 +68,7 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
 
    **`audit.view` ở `branch`:** `audit_logs` chưa có `branch_id`. Cho tới khi S1-23 thêm gắn cơ sở cho bản ghi audit và bộ lọc theo cơ sở, API phải coi `audit.view` ở phạm vi `branch` là **không cấp được** (chỉ Chủ sở hữu `all` xem được).
 
-Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 21/10/2026 (#83, #87): KTV `customer.clinical.*` `assigned`; Bác sỹ `inventory.view`; phạm vi hợp lệ theo từng quyền; `channel.connect` là một quyền, audit ghi rõ kết nối/quét lại/gỡ; thêm `shift.view`. Ngày 1/11/2026 (S1-14h): Quản lý được cấp `shift.register` ở `own` (phương án (a) của chủ dự án); nếu không, Quản lý gán KTV bị 403 ROLE_ESCALATION vì không được cấp quyền mình không có, và `own` là mức tối thiểu không leo thang. Ngày 24/10/2026 (S1-05d): thêm `audit.view` theo P-02 (a) (quyết định của chủ dự án). Các điểm sau do cook quyết theo ủy quyền của chủ dự án (24/10), chủ dự án có thể đổi: tách `inventory.*` thành hai quyền có phạm vi rõ (Chủ sở hữu/Quản lý cả hai quyền ở `all`/`branch`, Bác sỹ `inventory.view` `all`, KTV `inventory.consume` `assigned`); bảng phạm vi hợp lệ ở quy tắc 7.
+Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 21/10/2026 (#83, #87): KTV `customer.clinical.*` `assigned`; Bác sỹ `inventory.view`; phạm vi hợp lệ theo từng quyền; `channel.connect` là một quyền, audit ghi rõ kết nối/quét lại/gỡ; thêm `shift.view`. Ngày 1/11/2026 (S1-14h): Quản lý được cấp `shift.register` ở `own` (phương án (a) của chủ dự án); nếu không, Quản lý gán KTV bị 403 ROLE_ESCALATION vì không được cấp quyền mình không có, và `own` là mức tối thiểu không leo thang. Ngày 24/10/2026 (S1-05d): thêm `audit.view` theo P-02 (a) (quyết định của chủ dự án). Các điểm sau do cook quyết theo ủy quyền của chủ dự án (24/10), chủ dự án có thể đổi: tách `inventory.*` thành hai quyền có phạm vi rõ (Chủ sở hữu/Quản lý cả hai quyền ở `all`/`branch`, Bác sỹ `inventory.view` `all`, KTV `inventory.consume` `assigned`); bảng phạm vi hợp lệ ở quy tắc 7. Ngày 02/11/2026 (S2-02): thêm `chat.queue` (P-03 (a)): Chủ sở hữu `all`, Quản lý `branch` (để gán được Sale, như `shift.register`), Sale `branch`, Bác sỹ/KTV tắt; thêm `channel.view` (Q-24 (a)): Chủ sở hữu `all`, Quản lý `branch`, role khác tắt, cấp được cho custom role (khác `channel.connect`). Tenant đã có nhận grant qua migration 0031.
 
 ## 4. Quyền hiệu lực (S1, `US-TEN-10`…`US-TEN-18`)
 
@@ -130,6 +132,6 @@ Thêm câu hỏi dạng `P-NN` khi phát sinh; cook không tự trả lời thay
 | --- | --- | --- | --- | --- | --- |
 | P-01 | Tenant có được **sửa** 4 role hệ thống Quản lý, Bác sỹ, Sale, KTV không (Chủ sở hữu chắc chắn không)? Brief §5 gọi là "template", tenant "nhân bản và chỉnh". | (a) chỉ đọc; muốn khác thì nhân bản thành custom role; (b) sửa được, có nút "khôi phục mặc định"; (c) sửa được chỉ phạm vi, không thêm/bớt quyền | (a): khớp chữ "template", nâng cấp template về sau không đụng chỉnh sửa của tenant, ma trận §2 luôn đúng với role hệ thống | S1-13 | Đã chốt (24/10): (a) |
 | P-02 | Ai được **xem nhật ký thao tác** (audit log) trong tenant? Brief chỉ nói "ghi", danh mục quyền chưa có quyền xem. | (a) thêm quyền `audit.view` (Chủ sở hữu `all`; Quản lý mặc định tắt, bật được với `branch`); (b) chỉ Chủ sở hữu, gắn vào `tenant.settings`, không thêm quyền; (c) chưa làm màn xem ở Phase 1 | (a): tách quyền rõ, đúng mô hình `module.action` | S1-21 | Đã chốt (24/10): (a) quyền `audit.view` |
-| P-03 | Sale (`chat.view` ở `assigned`) **không** thấy hội thoại chưa gán, nên không nhận được khách lạ (Q-20). Cách cho sale đang trực thấy **hàng chờ chung của cơ sở**, chỉ phần chưa có người phụ trách, mà không thấy khách đã gán người khác. | (a) thêm quyền riêng `chat.queue` (xem và nhận hàng chờ chưa phân công của cơ sở; phạm vi `branch`), bật mặc định cho Sale, tắt cho KTV; (b) nới `chat.view` của Sale lên `branch` (thấy mọi khách của cơ sở: lộ nhiều hơn cần thiết); (c) chỉ Quản lý thấy hàng chờ | (a): đúng nguyên tắc ít quyền nhất, không lộ khách đã gán | S2 (trước khi viết hộp chat) | Chốt kèm Q-20 (02/11): (a), cấp quyền vào danh mục khi làm S2; "đang trực" lấy từ ca làm/chấm công hiện có (`shift.*`), chi tiết ở S2 |
+| P-03 | Sale (`chat.view` ở `assigned`) **không** thấy hội thoại chưa gán, nên không nhận được khách lạ (Q-20). Cách cho sale đang trực thấy **hàng chờ chung của cơ sở**, chỉ phần chưa có người phụ trách, mà không thấy khách đã gán người khác. | (a) thêm quyền riêng `chat.queue` (xem và nhận hàng chờ chưa phân công của cơ sở; phạm vi `branch`), bật mặc định cho Sale, tắt cho KTV; (b) nới `chat.view` của Sale lên `branch` (thấy mọi khách của cơ sở: lộ nhiều hơn cần thiết); (c) chỉ Quản lý thấy hàng chờ | (a): đúng nguyên tắc ít quyền nhất, không lộ khách đã gán | S2 (trước khi viết hộp chat) | Chốt kèm Q-20 (02/11): (a), cấp quyền vào danh mục khi làm S2; "đang trực" lấy từ ca làm/chấm công hiện có (`shift.*`), chi tiết ở S2; vào danh mục ở S2-02 (migration 0031) |
 
-Câu hỏi phân quyền phát sinh khi lập kế hoạch S2 ghi ở `open-questions.md`: **Q-24** (ai xem bảng sức khỏe kết nối; đề xuất thêm `channel.view`), **Q-26** ("đang trực" trước khi có ca làm, cần trước S3). Quyền `chat.queue` (P-03 (a)) vào danh mục ở task S2-02.
+Câu hỏi phân quyền phát sinh khi lập kế hoạch S2 ghi ở `open-questions.md`: **Q-24** (ai xem bảng sức khỏe kết nối; đề xuất thêm `channel.view`), **Q-26** ("đang trực" trước khi có ca làm, cần trước S3). Quyền `chat.queue` (P-03 (a)) và `channel.view` (Q-24 (a)) đã vào danh mục ở S2-02.

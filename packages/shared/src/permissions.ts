@@ -53,15 +53,22 @@ const ASSIGNED = ['assigned', 'branch', 'all'] as const;
 const OWN_BRANCH = ['own', 'branch', 'all'] as const;
 const EVERY = PERMISSION_SCOPES;
 
-/** Every permission named in permissions.md §2 (`shift.view` from brief §5, `audit.view` P-02). */
+/** Every permission named in permissions.md §2 (`shift.view` from brief §5, `audit.view` P-02, P-03 (a), Q-24 (a)). */
 export const PERMISSION_CATALOGUE = Object.freeze({
   'chat.view': p('chat', ASSIGNED),
   'chat.send': p('chat', ASSIGNED),
   'chat.assign': p('chat', BRANCH),
+  /**
+   * View only the branch's unassigned queue (customers with no assignee), P-03 (a).
+   * Grants no assignment rights; automatic assignment when Sale first replies belongs to S3.
+   */
+  'chat.queue': p('chat', BRANCH),
   'user.manage': p('user', BRANCH),
   'role.manage': p('role', BRANCH),
   /** Connect, re-scan the QR code of, or remove a Zalo account. */
   'channel.connect': p('channel', ALL, { ownerOnly: true }),
+  /** See the Zalo connection health of a branch (status, last event, drops), Q-24 (a); never connect, rescan or remove (channel.connect). */
+  'channel.view': p('channel', BRANCH),
   'customer.view': p('customer', ASSIGNED),
   'customer.edit': p('customer', ASSIGNED),
   /** Skin/health data: each view is audit-logged and needs the customer's consent (invariant 7). */

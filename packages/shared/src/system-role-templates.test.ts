@@ -18,9 +18,11 @@ const EXPECTED = `
 chat.view               all branch all    assigned assigned
 chat.send               all branch all    assigned assigned
 chat.assign             all branch -      -        -
+chat.queue              all branch -      branch   -
 user.manage             all branch -      -        -
 role.manage             all branch -      -        -
 channel.connect         all -      -      -        -
+channel.view            all branch -      -        -
 customer.view           all branch all    assigned assigned
 customer.edit           all branch -      assigned -
 customer.clinical.view  all branch all    -        assigned
@@ -156,6 +158,16 @@ describe('system role templates', () => {
     expect(SYSTEM_ROLE_TEMPLATES.owner.grants['audit.view']).toBe('all');
     expect('audit.view' in SYSTEM_ROLE_TEMPLATES.manager.grants).toBe(false);
     expect(isValidPermissionScope('audit.view', 'branch')).toBe(true);
+  });
+
+  it('grants chat.queue to Sale at branch, never to Bác sỹ or KTV; channel.view to the owner and Quản lý only', () => {
+    const { owner, manager, sale, doctor, technician } = SYSTEM_ROLE_TEMPLATES;
+    expect(sale.grants['chat.queue']).toBe('branch');
+    for (const role of [doctor, technician]) expect(role.grants['chat.queue']).toBeUndefined();
+    expect(owner.grants['channel.view']).toBe('all');
+    expect(manager.grants['channel.view']).toBe('branch');
+    for (const role of [sale, doctor, technician])
+      expect(role.grants['channel.view']).toBeUndefined();
   });
 
   it('cannot be changed at runtime', () => {
