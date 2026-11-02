@@ -137,6 +137,29 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       },
     },
 
+    // S2-05b, migration 0035: no DELETE; origin/text/sent_at never updatable.
+    'public.messages': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'cli_msg_id',
+          'merged_into_id',
+          'merged_into_sent_at',
+          'provider_ts',
+          'recalled_at',
+          'send_attempts',
+          'send_error',
+          'send_status',
+          'updated_at',
+          'zalo_msg_id',
+        ],
+      },
+    },
+    'public.message_keys': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['message_id', 'message_sent_at', 'pending_recall_at', 'updated_at'] },
+    },
+
     // S2-04, migration 0033: tenant-scoped customer and conversation data.
     'public.customers': {
       table: ['SELECT', 'INSERT'],
@@ -330,7 +353,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // Nothing on branches, keys, audit or outbox, nor on users, user_credentials, roles,
   // role_permissions, user_branch_roles, user_sessions, refresh_tokens, user_credential_tokens or
   // otp_challenges, channel_accounts, channel_account_status_events, channel_events_raw, customers,
-  // customer_identities, customer_assignees, conversations or conversation_reads (erd.md §2).
+  // customer_identities, customer_assignees, conversations, conversation_reads, messages or
+  // message_keys (erd.md §2).
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT
     // of the list/detail columns only (never tenant_id or settings), every tenant

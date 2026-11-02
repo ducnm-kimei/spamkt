@@ -70,7 +70,7 @@ BEGIN
  IF got IS DISTINCT FROM 'append_only:channel_events_raw_append_only(),no_truncate:refuse_truncate()' THEN
   RAISE EXCEPTION 'parent triggers differ: %', got;
  END IF;
- IF tenant_partitioned_tables() IS DISTINCT FROM ARRAY[parent] THEN RAISE EXCEPTION 'closed list differs'; END IF;
+ IF tenant_partitioned_tables() IS DISTINCT FROM ARRAY[parent, 'public.messages'::regclass] THEN RAISE EXCEPTION 'closed list differs'; END IF;
  FOREACH fn IN ARRAY ARRAY['public.tenant_partitioned_tables()'::regprocedure,
   'public.tenant_partitions_ensure(regclass,date)'::regprocedure,
   'public.tenant_partitions_runway(regclass,timestamptz)'::regprocedure,

@@ -421,6 +421,21 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'customers.display_name', privileges: 'UPDATE' },
         { col: 'customers.primary_branch_id', privileges: 'UPDATE' },
         { col: 'customers.updated_at', privileges: 'UPDATE' },
+        // S2-05b, migration 0035.
+        { col: 'message_keys.message_id', privileges: 'UPDATE' },
+        { col: 'message_keys.message_sent_at', privileges: 'UPDATE' },
+        { col: 'message_keys.pending_recall_at', privileges: 'UPDATE' },
+        { col: 'message_keys.updated_at', privileges: 'UPDATE' },
+        { col: 'messages.cli_msg_id', privileges: 'UPDATE' },
+        { col: 'messages.merged_into_id', privileges: 'UPDATE' },
+        { col: 'messages.merged_into_sent_at', privileges: 'UPDATE' },
+        { col: 'messages.provider_ts', privileges: 'UPDATE' },
+        { col: 'messages.recalled_at', privileges: 'UPDATE' },
+        { col: 'messages.send_attempts', privileges: 'UPDATE' },
+        { col: 'messages.send_error', privileges: 'UPDATE' },
+        { col: 'messages.send_status', privileges: 'UPDATE' },
+        { col: 'messages.updated_at', privileges: 'UPDATE' },
+        { col: 'messages.zalo_msg_id', privileges: 'UPDATE' },
         // No created_at (S0-07a review of #89): always the server's now(), no backdating.
         ...insert('audit_logs', [
           'action',
@@ -1138,6 +1153,8 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.
   '0034_s2_tenant_partitions_raw_events.sql': ['attach partition <unresolved>'],
+  // 0035 re-creates the same reviewed tenant_partitions_ensure (adds the messages partitions).
+  '0035_s2_messages.sql': ['attach partition <unresolved>'],
   // 0024 re-creates the same reviewed function (adds only the platform-actor trigger check).
   '0024_platform_tenant_audit.sql': ['attach partition public.audit_logs'],
 };
