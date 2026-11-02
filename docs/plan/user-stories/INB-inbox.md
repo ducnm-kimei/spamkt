@@ -60,7 +60,7 @@ Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được 
 - [ ] Danh sách sắp theo tin cuối (mới nhất trên), phân trang cursor 30 dòng/lần; mỗi dòng: tên khách (tên Zalo), cơ sở, đoạn đầu tin cuối (cắt ≤ 100 ký tự), giờ, số tin chưa đọc **của tôi**, trạng thái hội thoại.
 - [ ] Phạm vi: `all` thấy mọi hội thoại; `branch` chỉ hội thoại của tài khoản Zalo thuộc cơ sở được gán; `assigned` chỉ hội thoại của khách mình phụ trách. Tổng số và bộ đếm chỉ tính bản ghi trong phạm vi (test 4 ca, `permissions.md` §8).
 - [ ] Lọc theo cơ sở, tài khoản Zalo, trạng thái (mới, đang xử lý, chờ khách, xong); bộ chọn cơ sở trên giao diện chỉ là bộ lọc, không đổi quyền.
-- [ ] Hội thoại của khách chưa có người phụ trách nằm ở tab "Chưa phân công" của cơ sở (Q-20, `permissions.md` §7.1 mục 2): người có `chat.queue` ở cơ sở đó thấy tab này **chỉ gồm** hội thoại chưa có người phụ trách; người có `chat.view` ở `branch`/`all` cũng thấy. Nút "Nhận" và gán là S3.
+- [ ] Hội thoại của khách chưa có người phụ trách nằm ở tab "Chưa phân công" của cơ sở (Q-20, `permissions.md` §7.1 mục 2): người có `chat.queue` ở cơ sở đó thấy tab này **chỉ gồm** hội thoại chưa có người phụ trách; người có `chat.view` ở `branch`/`all` cũng thấy. Tự gán khi sale trả lời đầu tiên và đổi người phụ trách là S3 (không có nút "Nhận").
 - [ ] Id hội thoại ngoài phạm vi hoặc của tenant khác → 404 với cùng thân lỗi.
 - [ ] API danh sách p95 < 300 ms với 10.000 hội thoại / 1 triệu tin dữ liệu thử (test `EXPLAIN` dùng index, không quét toàn bảng).
 - [ ] Tên khách là SĐT hoặc có SĐT: hiện dạng che `09xx xxx 123` khi thiếu `customer.phone.full`.
