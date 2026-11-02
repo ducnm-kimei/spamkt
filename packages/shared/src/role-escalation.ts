@@ -98,11 +98,30 @@ function checkGrants(
   return { grants: parsed };
 }
 
+/** Escalation-only, one-way implications of held permissions; never owner-only or sensitive.
+ * Queue visibility is already included in chat.view at branch/all (ERD decision 11).
+ * Keep the requested permission/scope/location intact; assigned/own cannot cover a branch.
+ */
+const IMPLIED_BY: Partial<Record<Permission, Permission>> = { 'chat.queue': 'chat.view' };
+
+function holdsAt(
+  actor: EffectivePermissions,
+  permission: Permission,
+  scope: PermissionScope,
+  location: RoleLocation | undefined,
+): boolean {
+  const implying = IMPLIED_BY[permission];
+  return (
+    coversAt(actor.permissions[permission], scope, location) ||
+    (implying !== undefined && coversAt(actor.permissions[implying], scope, location))
+  );
+}
+
 const covered = (
   actor: EffectivePermissions,
   grants: readonly PermissionGrant[],
   location: RoleLocation | undefined,
-) => grants.every((g) => coversAt(actor.permissions[g.permission], g.scope, location));
+) => grants.every((g) => holdsAt(actor, g.permission, g.scope, location));
 
 /**
  * May `actor` give `role` to a staff member at `location` (§6, second rule)? `user.manage`
@@ -177,11 +196,10 @@ export function isNotWeakerThan(
   if (target.isOwner && !actor.isOwner) return false;
   if (actor.isOwner) return true; // the whole catalogue by definition (shift.register is not in its template)
   for (const [permission, scope] of Object.entries(target.permissions) as [Permission, Scope][]) {
-    const held = actor.permissions[permission];
-    if (scope.all && !held?.all) return false;
-    if (scope.branchIds.some((b) => !coversAt(held, 'branch', b))) return false;
-    if (scope.assigned && !coversAt(held, 'assigned', undefined)) return false;
-    if (scope.own && !coversAt(held, 'own', undefined)) return false;
+    if (scope.all && !holdsAt(actor, permission, 'all', undefined)) return false;
+    if (scope.branchIds.some((b) => !holdsAt(actor, permission, 'branch', b))) return false;
+    if (scope.assigned && !holdsAt(actor, permission, 'assigned', undefined)) return false;
+    if (scope.own && !holdsAt(actor, permission, 'own', undefined)) return false;
   }
   return true;
 }

@@ -98,9 +98,13 @@ Thân lỗi 404 giống hệt nhau cho "không tồn tại", "ngoài phạm vi",
 - **"Không yếu hơn đối tượng":** người thao tác có mọi quyền của đối tượng với phạm vi ≥ (trên các cơ sở liên quan). Chỉ Chủ sở hữu thao tác được với Chủ sở hữu.
 - Hàm thuần, test dạng bảng (DoD §5); cùng một hàm dùng cho API, giao diện (ẩn ô không chọn được) và bộ test S1-20.
 
+Theo quyết định chủ dự án 02/11/2026 (S2-02b), khi chống leo thang, quyền đang có `chat.view` ở `branch`/`all` bao hàm `chat.queue` với phạm vi bằng hoặc hẹp hơn tại đúng cơ sở. Áp dụng cho tạo/sửa/gán role và kiểm tra “không yếu hơn”; chỉ mở rộng quyền đang có của người thao tác, không hạ quyền yêu cầu của đối tượng. Không áp dụng ngược, không dùng `assigned`/`own` để phủ hàng chờ cơ sở, không áp dụng cho quyền chỉ dành cho Chủ sở hữu hoặc quyền nhạy cảm.
+
 ## 7. (dành cho chi tiết theo module S2+)
 
 ### 7.1 Chia khách lạ và hàng chờ "chưa phân công" (chat, S2–S3; quyết định Q-20, 02/11/2026)
+
+Người có `chat.view` ở `branch`/`all` đã xem được hàng chờ trong phạm vi đó (ERD quyết định 11); vì vậy kiểm tra chống leo thang coi họ đã có `chat.queue` tương ứng (§6), kể cả custom role chưa được cấp riêng quyền này.
 
 Chủ dự án chốt **(b) kèm (c) làm nền**. Quy tắc áp khi Worker tìm hoặc tạo `customer` + `conversation` (brief §6 bước 4):
 

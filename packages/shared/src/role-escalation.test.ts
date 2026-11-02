@@ -39,6 +39,15 @@ const user = (...assignments: [string | null, RoleGrants][]): EffectivePermissio
 
 const owner = user([null, system('owner')]);
 const managerA = user([A, system('manager')]);
+/** A custom clone predating the system-role chat.queue backfill. */
+const managerWithoutQueue = user([
+  A,
+  custom(
+    Object.entries(SYSTEM_ROLE_TEMPLATES.manager.grants)
+      .filter(([permission]) => permission !== 'chat.queue')
+      .map(([permission, scope]) => [permission, scope as string] as const),
+  ),
+]);
 const managerAB = user([A, system('manager')], [B, system('manager')]);
 /** A branch-local `all`: user.manage at A only, customer.view at all (any branch row). */
 const localAll = user([
@@ -112,19 +121,12 @@ describe('canAssign: giving a role to a staff member at a location', () => {
   it.each<[string, EffectivePermissions, RoleGrants, string | null, boolean, EscalationVerdict]>([
     ['manager assigns sale at own branch', managerA, sale, A, false, ok],
     [
-      'a manager without chat.queue cannot assign Sale (P-03 (a))',
-      user([
-        A,
-        custom(
-          Object.entries(SYSTEM_ROLE_TEMPLATES.manager.grants)
-            .filter(([permission]) => permission !== 'chat.queue')
-            .map(([permission, scope]) => [permission, scope as string] as const),
-        ),
-      ]),
+      'a custom manager without chat.queue can assign Sale through chat.view',
+      managerWithoutQueue,
       sale,
       A,
       false,
-      refused('ROLE_ESCALATION'),
+      ok,
     ],
     [
       'manager assigns a custom role with channel.view branch at own branch',
@@ -431,5 +433,58 @@ describe('isNotWeakerThan', () => {
     ['anyone vs a user with nothing', user([A, system('sale')]), user(), true],
   ])('%s', (_, actor, target, expected) => {
     expect(isNotWeakerThan(actor, target)).toBe(expected);
+  });
+});
+
+describe('chat.queue is implied only by held chat.view with sufficient coverage', () => {
+  const actor = (view: string | null, queue = false): EffectivePermissions =>
+    user([
+      A,
+      custom([
+        ['user.manage', 'all'],
+        ['role.manage', 'all'],
+        ...(view === null ? [] : ([['chat.view', view]] as Grant[])),
+        ...(queue ? ([['chat.queue', 'branch']] as Grant[]) : []),
+      ]),
+    ]);
+  const queue = custom([['chat.queue', 'branch']]);
+  it.each<[string, EffectivePermissions, RoleGrants, string | null, boolean]>([
+    ['branch view covers queue at A', actor('branch'), queue, A, true],
+    ['branch view cannot cover queue at B', actor('branch'), queue, B, false],
+    ['branch view cannot cover chain-wide queue', actor('branch'), queue, null, false],
+    ['all view covers queue at B', actor('all'), queue, B, true],
+    ['all view covers all queue', actor('all'), custom([['chat.queue', 'all']]), A, true],
+    [
+      'branch view cannot cover all queue',
+      actor('branch'),
+      custom([['chat.queue', 'all']]),
+      A,
+      false,
+    ],
+    ['assigned view cannot cover queue', actor('assigned'), queue, A, false],
+    ['no view cannot cover queue', actor(null), queue, A, false],
+    ['queue does not imply view', actor(null, true), custom([['chat.view', 'branch']]), A, false],
+  ])('%s', (_, held, role, location, expected) => {
+    expect(canAssign(held, { role, location, target: { isOwner: false } })).toEqual(
+      expected ? ok : refused('ROLE_ESCALATION'),
+    );
+    expect(isNotWeakerThan(held, user([location, role]))).toBe(expected);
+  });
+
+  it.each<[string, EffectivePermissions, EscalationVerdict]>([
+    ['branch view creates queue role', actor('branch'), ok],
+    ['assigned view cannot create queue role', actor('assigned'), refused('ROLE_ESCALATION')],
+    ['no view cannot create queue role', actor(null), refused('ROLE_ESCALATION')],
+  ])('%s', (_, held, expected) => {
+    expect(canGrantRole(held, { current: null, next: queue.grants, locations: [] })).toEqual(
+      expected,
+    );
+  });
+
+  it.each<[string, EffectivePermissions, boolean]>([
+    ['custom manager can manage Sale at A', user([A, sale]), true],
+    ['custom manager cannot manage Sale at B', user([B, sale]), false],
+  ])('%s', (_, target, expected) => {
+    expect(isNotWeakerThan(managerWithoutQueue, target)).toBe(expected);
   });
 });
