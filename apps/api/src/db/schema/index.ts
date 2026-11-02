@@ -18,6 +18,7 @@ import { sql } from 'drizzle-orm';
 import {
   CHANNEL_KINDS,
   SESSION_STATES,
+  threadTypeSchema,
   OTP_CHALLENGE_MAX_LIFETIME_MINUTES,
   OTP_MAX_ATTEMPTS,
   OTP_MAX_RESENDS,
@@ -1418,6 +1419,240 @@ export const channelAccountStatusEvents = pgTable(
       columns: [t.tenantId, t.channelAccountId],
       foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
     }),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking'] as const;
+export const CUSTOMER_IDENTITY_KINDS = ['zalo_uid', 'phone'] as const;
+export const CUSTOMER_ASSIGNEE_KINDS = ['sale', 'technician', 'doctor'] as const;
+export const CONVERSATION_STATUSES = ['new', 'open', 'waiting', 'done'] as const;
+export const MESSAGE_DIRECTIONS = ['inbound', 'outbound'] as const;
+
+// S2-04; erd.md §9, §10, decisions 10–12, 20; Q-07; Q-22 (b).
+// spa_app: SELECT/INSERT customers, customer_identities, conversations, conversation_reads;
+// UPDATE customers (display_name, primary_branch_id, updated_at), conversations (last_inbound_at,
+// last_message_at, last_message_direction, last_message_id, last_message_preview, status,
+// status_at, title, updated_at), conversation_reads (last_read_at, updated_at). No DELETE.
+// S2 writes only `zalo_uid` identities (decision 12).
+// customer_assignees is read-only for spa_app until S3.
+export const customers = pgTable(
+  'customers',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    displayName: text('display_name'),
+    primaryBranchId: uuid('primary_branch_id').notNull(),
+    source: text('source', { enum: CUSTOMER_SOURCES }).notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customers_tenant_id_id_key').on(t.tenantId, t.id),
+    check('customers_source', sql`${t.source} IN (${inList(CUSTOMER_SOURCES)})`),
+    check('customers_display_name_length', sql`char_length(${t.displayName}) BETWEEN 1 AND 2000`),
+    foreignKey({
+      name: 'customers_primary_branch_fk',
+      columns: [t.tenantId, t.primaryBranchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }),
+    index('customers_primary_branch_idx').on(t.tenantId, t.primaryBranchId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const customerIdentities = pgTable(
+  'customer_identities',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    kind: text('kind', { enum: CUSTOMER_IDENTITY_KINDS }).notNull(),
+    channelAccountId: uuid('channel_account_id'),
+    value: text('value').notNull(),
+    valueBidx: bytea('value_bidx'),
+    displayName: text('display_name'),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_identities_tenant_id_id_key').on(t.tenantId, t.id),
+    check('customer_identities_kind', sql`${t.kind} IN (${inList(CUSTOMER_IDENTITY_KINDS)})`),
+    check(
+      'customer_identities_zalo_uid_has_account',
+      sql`(${t.kind} = 'zalo_uid') = (${t.channelAccountId} IS NOT NULL)`,
+    ),
+    check(
+      'customer_identities_phone_has_bidx',
+      sql`(${t.kind} = 'phone') = (${t.valueBidx} IS NOT NULL)`,
+    ),
+    check('customer_identities_bidx_length', sql`octet_length(${t.valueBidx}) = 32`),
+    check(
+      'customer_identities_zalo_uid_value',
+      sql`${t.kind} <> 'zalo_uid' OR char_length(${t.value}) BETWEEN 1 AND 128`,
+    ),
+    check(
+      'customer_identities_phone_value',
+      sql`${t.kind} <> 'phone' OR ${t.value} ~ '^\\+[1-9][0-9]{6,14}$'`,
+    ),
+    check(
+      'customer_identities_display_name_length',
+      sql`char_length(${t.displayName}) BETWEEN 1 AND 2000`,
+    ),
+    foreignKey({
+      name: 'customer_identities_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_identities_channel_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    uniqueIndex('customer_identities_zalo_uid_key')
+      .on(t.tenantId, t.channelAccountId, t.value)
+      .where(sql`${t.kind} = 'zalo_uid'`),
+    uniqueIndex('customer_identities_phone_key')
+      .on(t.tenantId, t.valueBidx)
+      .where(sql`${t.kind} = 'phone'`),
+    index('customer_identities_customer_idx').on(t.tenantId, t.customerId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const customerAssignees = pgTable(
+  'customer_assignees',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    kind: text('kind', { enum: CUSTOMER_ASSIGNEE_KINDS }).notNull(),
+    assignedBy: uuid('assigned_by'),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'customer_assignees_pkey',
+      columns: [t.tenantId, t.customerId, t.userId],
+    }),
+    check('customer_assignees_kind', sql`${t.kind} IN (${inList(CUSTOMER_ASSIGNEE_KINDS)})`),
+    foreignKey({
+      name: 'customer_assignees_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_assignees_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    foreignKey({
+      name: 'customer_assignees_assigned_by_fk',
+      columns: [t.tenantId, t.assignedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('customer_assignees_user_idx').on(t.tenantId, t.userId, t.customerId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const conversations = pgTable(
+  'conversations',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    threadType: text('thread_type', {
+      enum: [threadTypeSchema.enum.user, threadTypeSchema.enum.group] as const,
+    }).notNull(),
+    threadId: text('thread_id').notNull(),
+    customerId: uuid('customer_id'),
+    title: text('title'),
+    status: text('status', { enum: CONVERSATION_STATUSES }).notNull().default('new'),
+    statusAt: timestamp('status_at', { withTimezone: true }).notNull(),
+    lastMessageAt: timestamp('last_message_at', { withTimezone: true }).notNull(),
+    lastMessageId: uuid('last_message_id'),
+    lastMessagePreview: text('last_message_preview'),
+    lastMessageDirection: text('last_message_direction', { enum: MESSAGE_DIRECTIONS }),
+    lastInboundAt: timestamp('last_inbound_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('conversations_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('conversations_thread_key').on(t.tenantId, t.channelAccountId, t.threadType, t.threadId),
+    check(
+      'conversations_thread_type',
+      sql`${t.threadType} IN (${inList(threadTypeSchema.options)})`,
+    ),
+    check('conversations_status', sql`${t.status} IN (${inList(CONVERSATION_STATUSES)})`),
+    check(
+      'conversations_customer_matches_thread',
+      sql`(${t.threadType} = 'user') = (${t.customerId} IS NOT NULL)`,
+    ),
+    check('conversations_title_group_only', sql`${t.threadType} = 'group' OR ${t.title} IS NULL`),
+    check('conversations_thread_id_length', sql`char_length(${t.threadId}) BETWEEN 1 AND 128`),
+    check('conversations_title_length', sql`char_length(${t.title}) BETWEEN 1 AND 2000`),
+    check('conversations_preview_length', sql`char_length(${t.lastMessagePreview}) <= 100`),
+    check(
+      'conversations_last_direction',
+      sql`${t.lastMessageDirection} IN (${inList(MESSAGE_DIRECTIONS)})`,
+    ),
+    foreignKey({
+      name: 'conversations_channel_account_fk',
+      columns: [t.tenantId, t.channelAccountId, t.branchId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id, channelAccounts.branchId],
+    }),
+    foreignKey({
+      name: 'conversations_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    index('conversations_branch_recent_idx').on(
+      t.tenantId,
+      t.branchId,
+      sql`${t.lastMessageAt} DESC`,
+      sql`${t.id} DESC`,
+    ),
+    index('conversations_recent_idx').on(
+      t.tenantId,
+      sql`${t.lastMessageAt} DESC`,
+      sql`${t.id} DESC`,
+    ),
+    index('conversations_account_recent_idx').on(
+      t.tenantId,
+      t.channelAccountId,
+      sql`${t.lastMessageAt} DESC`,
+      sql`${t.id} DESC`,
+    ),
+    index('conversations_customer_idx').on(t.tenantId, t.customerId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const conversationReads = pgTable(
+  'conversation_reads',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    conversationId: uuid('conversation_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    lastReadAt: timestamp('last_read_at', { withTimezone: true }).notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'conversation_reads_pkey',
+      columns: [t.tenantId, t.conversationId, t.userId],
+    }),
+    foreignKey({
+      name: 'conversation_reads_conversation_fk',
+      columns: [t.tenantId, t.conversationId],
+      foreignColumns: [conversations.tenantId, conversations.id],
+    }),
+    foreignKey({
+      name: 'conversation_reads_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('conversation_reads_user_idx').on(t.tenantId, t.userId),
     tenantIsolation(),
   ],
 ).enableRLS();

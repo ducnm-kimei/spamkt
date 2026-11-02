@@ -397,6 +397,21 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'channel_accounts.status_reason', privileges: 'SELECT,UPDATE' },
         { col: 'channel_accounts.tenant_id', privileges: 'INSERT,SELECT' },
         { col: 'channel_accounts.updated_at', privileges: 'SELECT,UPDATE' },
+        // S2-04, migration 0033: every column UPDATE grant.
+        { col: 'conversation_reads.last_read_at', privileges: 'UPDATE' },
+        { col: 'conversation_reads.updated_at', privileges: 'UPDATE' },
+        { col: 'conversations.last_inbound_at', privileges: 'UPDATE' },
+        { col: 'conversations.last_message_at', privileges: 'UPDATE' },
+        { col: 'conversations.last_message_direction', privileges: 'UPDATE' },
+        { col: 'conversations.last_message_id', privileges: 'UPDATE' },
+        { col: 'conversations.last_message_preview', privileges: 'UPDATE' },
+        { col: 'conversations.status', privileges: 'UPDATE' },
+        { col: 'conversations.status_at', privileges: 'UPDATE' },
+        { col: 'conversations.title', privileges: 'UPDATE' },
+        { col: 'conversations.updated_at', privileges: 'UPDATE' },
+        { col: 'customers.display_name', privileges: 'UPDATE' },
+        { col: 'customers.primary_branch_id', privileges: 'UPDATE' },
+        { col: 'customers.updated_at', privileges: 'UPDATE' },
         // No created_at (S0-07a review of #89): always the server's now(), no backdating.
         ...insert('audit_logs', [
           'action',
