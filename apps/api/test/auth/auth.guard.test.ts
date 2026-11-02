@@ -642,6 +642,16 @@ describe('route access metadata', () => {
           'POST /platform/auth/login': 'platform-entry',
           'POST /platform/auth/refresh': 'platform-entry',
           'POST /platform/auth/logout': 'platform',
+          'GET /platform/tenants': 'platform', // S1-16l
+          'GET /platform/plans': 'platform',
+          'POST /platform/tenants': 'platform',
+          'GET /platform/tenants/:id': 'platform',
+          'POST /platform/tenants/:id/suspend': 'platform',
+          'POST /platform/tenants/:id/reactivate': 'platform',
+          'PATCH /platform/tenants/:id/subscription': 'platform',
+          'POST /platform/tenants/:id/domains': 'platform',
+          'POST /platform/tenants/:id/domains/remove': 'platform',
+          'POST /platform/tenants/:id/owner-activation-link': 'platform',
           ...devPush,
         });
       } finally {

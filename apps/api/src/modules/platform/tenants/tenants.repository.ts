@@ -4,6 +4,8 @@
 // No customer, message, staff or owner contact data is reachable by this role, so none appears.
 // Pages are newest first by id (UUID v7 = creation order); the cursor is the last id of the page.
 import {
+  type PlatformPlan,
+  PLATFORM_PLAN_LIST_MAX,
   type PlatformTenantDetail,
   type PlatformTenantListQuery,
   type PlatformTenantSummary,
@@ -134,4 +136,22 @@ export async function getTenantDetail(
     domains: await listDomains(tx, tenantId),
     warnings: summary.subscription === null ? [] : quotaWarnings(summary.subscription),
   };
+}
+
+/** The active plans by code (spa_platform holds SELECT on plans, erd.md §2); at most the hard cap. */
+export async function listActivePlans(tx: Tx): Promise<PlatformPlan[]> {
+  const rows = await tx
+    .select({
+      id: plans.id,
+      code: plans.code,
+      name: plans.name,
+      branchQuota: plans.maxBranches,
+      userQuota: plans.maxUsers,
+      priceNote: plans.priceNote,
+    })
+    .from(plans)
+    .where(eq(plans.active, true))
+    .orderBy(plans.code)
+    .limit(PLATFORM_PLAN_LIST_MAX);
+  return rows.map((r) => ({ ...r, active: true as const }));
 }

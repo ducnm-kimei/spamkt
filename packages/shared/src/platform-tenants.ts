@@ -324,3 +324,21 @@ export const emptyBodyRequestSchema = z.preprocess(
 );
 /** Owner link reissue response: the same link contract as S1-10 (fragment token, shown once). */
 export const ownerActivationReissueResponseSchema = credentialLinkResponseSchema;
+
+/** Hard cap of GET /api/platform/plans: the catalogue is small, so there is no cursor. */
+export const PLATFORM_PLAN_LIST_MAX = 100;
+/** A sellable plan, for the create-tenant form: the default quotas a new subscription takes. */
+export const platformPlanSchema = z.strictObject({
+  id: lowerUuid,
+  code: z.string().max(40),
+  name: z.string().max(200),
+  branchQuota: z.int().min(1),
+  userQuota: z.int().min(1),
+  priceNote: z.string().max(500).nullable(),
+  active: z.literal(true),
+});
+export type PlatformPlan = z.infer<typeof platformPlanSchema>;
+export const platformPlanListResponseSchema = z.strictObject({
+  items: z.array(platformPlanSchema).max(PLATFORM_PLAN_LIST_MAX),
+});
+export type PlatformPlanListResponse = z.infer<typeof platformPlanListResponseSchema>;
