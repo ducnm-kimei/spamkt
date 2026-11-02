@@ -367,6 +367,20 @@ describe('migrations 0000-0003: tenant tables', () => {
       columns.map((c) => ({ col: `${table}.${c}`, privileges: 'INSERT' }));
     expect(rows).toEqual(
       [
+        // S2-05c, migration 0036
+        { col: 'attachments.attempts', privileges: 'UPDATE' },
+        { col: 'attachments.duration_ms', privileges: 'UPDATE' },
+        { col: 'attachments.error_code', privileges: 'UPDATE' },
+        { col: 'attachments.height', privileges: 'UPDATE' },
+        { col: 'attachments.mime_type', privileges: 'UPDATE' },
+        { col: 'attachments.size_bytes', privileges: 'UPDATE' },
+        { col: 'attachments.source_url', privileges: 'UPDATE' },
+        { col: 'attachments.status', privileges: 'UPDATE' },
+        { col: 'attachments.storage_key', privileges: 'UPDATE' },
+        { col: 'attachments.stored_at', privileges: 'UPDATE' },
+        { col: 'attachments.thumbnail_key', privileges: 'UPDATE' },
+        { col: 'attachments.updated_at', privileges: 'UPDATE' },
+        { col: 'attachments.width', privileges: 'UPDATE' },
         // S2-03, migration 0032: projected account reads; server-stamped status events.
         { col: 'channel_account_status_events.at', privileges: 'INSERT' },
         { col: 'channel_account_status_events.channel_account_id', privileges: 'INSERT' },

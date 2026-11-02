@@ -392,7 +392,7 @@ BEGIN
   RAISE EXCEPTION 'expected feature_not_supported';
  EXCEPTION WHEN feature_not_supported THEN NULL; END;
  BEGIN
-  TRUNCATE messages, message_keys;
+  TRUNCATE messages, message_keys, attachments;
   RAISE EXCEPTION 'expected insufficient_privilege';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN

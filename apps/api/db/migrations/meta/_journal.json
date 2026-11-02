@@ -253,6 +253,13 @@
       "when": 1793800000000,
       "tag": "0035_s2_messages",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1793810000000,
+      "tag": "0036_s2_attachments",
+      "breakpoints": true
     }
   ]
 }
