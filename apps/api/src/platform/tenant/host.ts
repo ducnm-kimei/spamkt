@@ -180,6 +180,17 @@ export class TenantDirectory {
     this.pending.clear();
   }
 
+  /** Forgets one hostname everywhere (a domain was added or removed, S1-16m2): its answer, its
+   * miss, its priority mark and any lookup in flight (which never fills a cache after this). The
+   * next request asks the database. */
+  forget(host: string): void {
+    this.generation++;
+    this.entries.delete(host);
+    this.misses.delete(host);
+    this.recent.delete(host);
+    this.pending.delete(host);
+  }
+
   /** Cached tenants (tests and diagnostics; never the hostnames themselves). */
   get size(): number {
     return this.entries.size;

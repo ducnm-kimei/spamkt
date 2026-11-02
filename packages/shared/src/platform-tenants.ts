@@ -38,6 +38,8 @@ export const PLATFORM_TENANT_ERROR_CODES = {
   DOMAIN_TAKEN: 'DOMAIN_TAKEN',
   /** 422 domain add/remove: the platform host, the tenant root domain or an infrastructure host. */
   DOMAIN_PROTECTED: 'DOMAIN_PROTECTED',
+  /** 422 domain add: the tenant already holds the maximum number of hostnames (100). */
+  DOMAIN_LIMIT_REACHED: 'DOMAIN_LIMIT_REACHED',
   /** 409 domain remove: the default domain cannot be removed. */
   DOMAIN_IS_DEFAULT: 'DOMAIN_IS_DEFAULT',
   /** 409 suspend/reactivate: the tenant is already in the requested state. */
@@ -322,3 +324,21 @@ export const emptyBodyRequestSchema = z.preprocess(
 );
 /** Owner link reissue response: the same link contract as S1-10 (fragment token, shown once). */
 export const ownerActivationReissueResponseSchema = credentialLinkResponseSchema;
+
+/** Hard cap of GET /api/platform/plans: the catalogue is small, so there is no cursor. */
+export const PLATFORM_PLAN_LIST_MAX = 100;
+/** A sellable plan, for the create-tenant form: the default quotas a new subscription takes. */
+export const platformPlanSchema = z.strictObject({
+  id: lowerUuid,
+  code: z.string().max(40),
+  name: z.string().max(200),
+  branchQuota: z.int().min(1),
+  userQuota: z.int().min(1),
+  priceNote: z.string().max(500).nullable(),
+  active: z.literal(true),
+});
+export type PlatformPlan = z.infer<typeof platformPlanSchema>;
+export const platformPlanListResponseSchema = z.strictObject({
+  items: z.array(platformPlanSchema).max(PLATFORM_PLAN_LIST_MAX),
+});
+export type PlatformPlanListResponse = z.infer<typeof platformPlanListResponseSchema>;

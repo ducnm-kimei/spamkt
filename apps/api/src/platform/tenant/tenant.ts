@@ -33,9 +33,16 @@ import {
 } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { type AppLogger, LOG } from '@spamkt/logger';
-import { API_ERROR_CODES } from '@spamkt/shared';
+import { API_ERROR_CODES, PLATFORM_TENANT_EVENTS, TENANT_DOMAINS_CHANGED } from '@spamkt/shared';
+import { Redis } from 'ioredis';
 import { tenants } from '../../db/schema/index.js';
-import { type ApiConfig, InjectApiConfig, routesByHost } from '../config/config.module.js';
+import {
+  type ApiConfig,
+  InjectApiConfig,
+  redisOptions,
+  routesByHost,
+} from '../config/config.module.js';
+import { EventSubscriber, type EventSubscription } from '../outbox/subscriber.js';
 import { lookupTenantByHost, withTenant } from '../db/index.js';
 import { AppException } from '../errors/problem.filter.js';
 import { bindRequestLogger, LOGGER, PROBE_ROUTES } from '../logger/http-logging.js';
@@ -108,6 +115,9 @@ function isProbe(req: IncomingMessage & { originalUrl?: string }): boolean {
 }
 
 /** The resolver of the configured deployment mode. */
+/** Minimum pause before a failed domain-change subscription is tried again. */
+export const DOMAIN_LISTEN_RETRY_MS = 5_000;
+
 @Injectable()
 export class ConfiguredTenantResolver
   implements TenantResolver, OnApplicationBootstrap, OnApplicationShutdown
@@ -117,6 +127,10 @@ export class ConfiguredTenantResolver
   private verified = false;
   private verifying: Promise<boolean> | undefined;
   private retry: NodeJS.Timeout | undefined;
+  private invalidation: EventSubscriber | undefined;
+  /** The subscription attempt in progress, and when a failed one may be tried again. */
+  private listening: Promise<boolean> | undefined;
+  private listenRetryAt = 0;
   /** TENANT_UNAVAILABLE answers since the last (rate-limited) warn. */
   private refused = { at: -Infinity, count: 0 };
 
@@ -138,6 +152,8 @@ export class ConfiguredTenantResolver
     if (host === undefined) throw notFound();
     const tenantId = await this.directory.resolve(host);
     if (tenantId === null) throw notFound();
+    // Something is cached now that a domain change can make wrong: listen for those changes (once).
+    this.listenForDomainChanges();
     return tenantId;
   }
 
@@ -168,7 +184,57 @@ export class ConfiguredTenantResolver
 
   onApplicationShutdown(): void {
     clearInterval(this.retry);
+    this.invalidation?.close().catch(() => undefined);
     this.directory.clear();
+  }
+
+  /**
+   * Every API instance drops its cached answer for a hostname the platform added or removed
+   * (`tenant_domains.changed`, published by the outbox relay), so a removed hostname is a 404
+   * here too without waiting for the cache TTL (US-ADM-04). Best effort and never fatal. Started by
+   * the first positive answer, not at boot: an instance that has resolved no tenant yet holds
+   * nothing a removed hostname could outlive (only a 30 s miss). If Redis is not ready when it
+   * starts, the attempt is dropped (connection closed) and retried by a later positive answer, at
+   * most every DOMAIN_LISTEN_RETRY_MS; once subscribed, ioredis re-subscribes by itself after a
+   * reconnect. Until then the cache TTL (CACHE_TTL_MS) bounds the staleness.
+   */
+  private listenForDomainChanges(): void {
+    if (this.invalidation !== undefined || this.listening !== undefined) return;
+    if (performance.now() < this.listenRetryAt) return;
+    const connection = new Redis({ ...redisOptions(this.config.redis), lazyConnect: true });
+    connection.on('error', () => undefined);
+    const subscription: EventSubscription = {
+      type: TENANT_DOMAINS_CHANGED,
+      version: 1,
+      schema: PLATFORM_TENANT_EVENTS[TENANT_DOMAINS_CHANGED][1],
+      handle: async ({ tenantId, data }) => {
+        const { hostname, tenantId: named } = data as { hostname: string; tenantId: string };
+        if (named !== tenantId) return;
+        // The same spelling the request path caches under (lower case, no port, no final dot).
+        this.directory.forget(normalizeHost(hostname, [hostname]) ?? hostname.toLowerCase());
+      },
+    };
+    const subscriber = new EventSubscriber(connection, [subscription], (code, err) =>
+      this.logger?.warn(LOG.tenantLookupDegraded, { code: `DOMAIN_EVENT_${code}`, err }),
+    );
+    this.listening = subscriber.start().then(
+      () => {
+        this.invalidation = subscriber;
+        return true;
+      },
+      (err: unknown) => {
+        this.logger?.warn(LOG.tenantLookupDegraded, { code: 'DOMAIN_EVENT_SUBSCRIBE_FAILED', err });
+        subscriber.close().catch(() => undefined);
+        this.listenRetryAt = performance.now() + DOMAIN_LISTEN_RETRY_MS;
+        return false;
+      },
+    );
+    void this.listening.finally(() => (this.listening = undefined));
+  }
+
+  /** Whether the domain-change listener is subscribed (waits for a start in progress); for tests. */
+  async domainChangesReady(): Promise<boolean> {
+    return this.invalidation !== undefined || ((await this.listening) ?? false);
   }
 
   /** One check at a time; true once the configured tenant is found. Missing once the database

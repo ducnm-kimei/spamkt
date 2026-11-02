@@ -42,6 +42,18 @@ import {
   meResponseSchema,
   platformAccessTokenResponseSchema,
   platformLoginRequestSchema,
+  platformPlanListResponseSchema,
+  platformPlanSchema,
+  platformTenantCreateRequestSchema,
+  platformTenantCreateResponseSchema,
+  platformTenantDetailSchema,
+  platformTenantListResponseSchema,
+  platformTenantSummarySchema,
+  subscriptionChangeResponseSchema,
+  tenantDomainRequestSchema,
+  tenantDomainSchema,
+  tenantSubscriptionSchema,
+  tenantSuspendRequestSchema,
   PROBLEM_CONTENT_TYPE,
   problemSchema,
   scopeSchema,
@@ -51,6 +63,8 @@ import {
   staffCreateRequestSchema,
   staffCreateResponseSchema,
   staffUpdateRequestSchema,
+  auditLogEntrySchema,
+  auditLogListResponseSchema,
   staffListResponseSchema,
   staffMembershipSchema,
   staffSchema,
@@ -77,9 +91,11 @@ import { ME_MODELS } from '../src/modules/rbac/me.controller.js';
 import { TENANT_MODELS } from '../src/modules/tenant/tenant.controller.js';
 import { ROLE_MODELS } from '../src/modules/rbac/roles.dto.js';
 import { BRANCH_MODELS } from '../src/modules/branch/branch.controller.js';
+import { AUDIT_LOG_MODELS } from '../src/modules/audit/audit-log.dto.js';
 import { STAFF_MODELS } from '../src/modules/user/staff.dto.js';
 import { SESSION_MODELS } from '../src/modules/auth/me-sessions.controller.js';
 import { PLATFORM_AUTH_MODELS } from '../src/modules/platform/auth/platform-auth.controller.js';
+import { PLATFORM_TENANT_MODELS } from '../src/modules/platform/tenants/tenants.controller.js';
 import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
 import { DbAccessError } from '../src/platform/db/index.js';
 import { AppException, ProblemFilter, toProblem } from '../src/platform/errors/problem.filter.js';
@@ -177,6 +193,7 @@ describe('OpenAPI generation', () => {
   it('builds the document without listening, initializing or touching DB, Redis or the network', async () => {
     const doc = await createOpenApiDocument([ShutdownProbeModule]);
     expect(Object.keys(doc.paths).sort()).toEqual([
+      '/audit-logs', // S1-23a
       '/auth/credential-token/consume', // S1-10e
       '/auth/login',
       '/auth/logout',
@@ -197,6 +214,15 @@ describe('OpenAPI generation', () => {
       '/platform/auth/login',
       '/platform/auth/logout',
       '/platform/auth/refresh',
+      '/platform/plans', // S1-16l
+      '/platform/tenants',
+      '/platform/tenants/{id}',
+      '/platform/tenants/{id}/domains',
+      '/platform/tenants/{id}/domains/remove',
+      '/platform/tenants/{id}/owner-activation-link',
+      '/platform/tenants/{id}/reactivate',
+      '/platform/tenants/{id}/subscription',
+      '/platform/tenants/{id}/suspend',
       '/readyz',
       '/roles', // S1-14b
       '/roles/{id}',
@@ -370,6 +396,20 @@ describe('development push check (S0-11c)', () => {
       // S1-15m: the Super Admin auth bodies too.
       ['PlatformLoginRequestDto', platformLoginRequestSchema],
       ['PlatformAccessTokenResponseDto', platformAccessTokenResponseSchema],
+      // S1-16l: Super Admin tenant management.
+      ['PlatformTenantCreateRequestDto', platformTenantCreateRequestSchema],
+      ['PlatformTenantOwnerDto', platformTenantCreateRequestSchema.shape.owner],
+      ['PlatformTenantCreateResponseDto', platformTenantCreateResponseSchema],
+      ['PlatformTenantListDto', platformTenantListResponseSchema],
+      ['PlatformPlanDto', platformPlanSchema],
+      ['PlatformPlanListDto', platformPlanListResponseSchema],
+      ['PlatformTenantSummaryDto', platformTenantSummarySchema],
+      ['PlatformTenantDetailDto', platformTenantDetailSchema],
+      ['PlatformSubscriptionDto', tenantSubscriptionSchema],
+      ['PlatformDomainDto', tenantDomainSchema],
+      ['PlatformDomainRequestDto', tenantDomainRequestSchema],
+      ['PlatformTenantSuspendRequestDto', tenantSuspendRequestSchema],
+      ['PlatformSubscriptionChangeResponseDto', subscriptionChangeResponseSchema],
       // S1-08i: GET /api/me and its nested parts.
       ['MeResponseDto', meResponseSchema],
       ['MeUserDto', meResponseSchema.shape.user],
@@ -406,6 +446,10 @@ describe('development push check (S0-11c)', () => {
       // S1-14e: role creation.
       ['RoleCreateRequestDto', roleCreateRequestSchema],
       ['RoleUpdateRequestDto', roleUpdateRequestSchema],
+      // S1-23a: audit trail read.
+      ['AuditLogListDto', auditLogListResponseSchema],
+      ['AuditLogEntryDto', auditLogEntrySchema],
+      ['AuditLogActorDto', auditLogEntrySchema.shape.actor],
     ];
     for (const [name, schema] of pairs) {
       const dto = schemaOf(doc, name);
@@ -580,11 +624,13 @@ describe('pagination schemas', () => {
         ...Object.keys(AUTH_MODELS),
         ...Object.keys(OTP_MODELS),
         ...Object.keys(PLATFORM_AUTH_MODELS),
+        ...Object.keys(PLATFORM_TENANT_MODELS),
         ...Object.keys(ME_MODELS),
         ...Object.keys(TENANT_MODELS),
         ...Object.keys(BRANCH_MODELS),
         ...Object.keys(ROLE_MODELS),
         ...Object.keys(STAFF_MODELS),
+        ...Object.keys(AUDIT_LOG_MODELS),
         ...Object.keys(SESSION_MODELS),
         ...Object.keys(PASSWORD_CHANGE_MODELS),
         ...Object.keys(CREDENTIAL_TOKEN_MODELS),

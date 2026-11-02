@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { NestFactory, Reflector } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { AuditLogModule } from './modules/audit/audit-log.module.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthGuard } from './modules/auth/auth.guard.js';
 import { AuthModule } from './modules/auth/auth.module.js';
@@ -16,6 +17,7 @@ import { BranchModule } from './modules/branch/branch.module.js';
 import { UserModule } from './modules/user/user.module.js';
 import { PlatformAuthModule } from './modules/platform/auth/platform-auth.module.js';
 import { createPlatformGuard } from './modules/platform/auth/platform.guard.js';
+import { PlatformTenantsModule } from './modules/platform/tenants/tenants.module.js';
 import { PermissionGuard } from './modules/rbac/permission.guard.js';
 import { PermissionsService } from './modules/rbac/permissions.service.js';
 import { RbacModule } from './modules/rbac/rbac.module.js';
@@ -36,7 +38,12 @@ import { ProblemFilter } from './platform/errors/problem.filter.js';
 import { HealthModule } from './platform/health/health.module.js';
 import { SameOriginGuard } from './platform/security/same-origin.guard.js';
 import { TenantModule, type TenantResolver } from './platform/tenant/tenant.js';
-import { createWorker, startWorker, WORKER_REGISTRATIONS } from './platform/queue/worker.module.js';
+import {
+  createWorker,
+  startWorker,
+  WORKER_REGISTRATIONS,
+  WORKER_SUBSCRIPTIONS,
+} from './platform/queue/worker.module.js';
 import { loggerModule, NestLogger, requestLogging } from './platform/logger/http-logging.js';
 import {
   type AppLogger,
@@ -92,8 +99,9 @@ export async function createApp(
     TenantProfileModule,
     BranchModule,
     UserModule,
+    AuditLogModule,
     // Without the platform settings neither the guard nor these routes exist: 404 (fail closed).
-    ...(platform === undefined ? [] : [PlatformAuthModule]),
+    ...(platform === undefined ? [] : [PlatformAuthModule, PlatformTenantsModule]),
     DevPushModule.register(config),
     ...modules,
   ];
@@ -151,7 +159,11 @@ export async function main({
   destination,
   build = createApp,
   buildWorker = (config, logger) =>
-    createWorker(config, logger, { registrations: WORKER_REGISTRATIONS, destination }),
+    createWorker(config, logger, {
+      registrations: WORKER_REGISTRATIONS,
+      subscriptions: WORKER_SUBSCRIPTIONS,
+      destination,
+    }),
   exit = (code) => process.exit(code),
 }: MainOptions = {}): Promise<NestExpressApplication | undefined> {
   let app: NestExpressApplication | undefined;

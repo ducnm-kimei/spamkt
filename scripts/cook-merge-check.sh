@@ -5,8 +5,16 @@
 #   scripts/cook-merge-check.sh <PR> --auto R1|R2 [--reviewed <sha>]   # auto-merge by cook
 #   scripts/cook-merge-check.sh <PR> --owner      [--reviewed <sha>]   # owner said `merge #<PR>` in the session
 #
+# Stack collapse (agent-workflow.md §2b, used by scripts/cook-stack-merge.sh), three extra flags:
+#   --into-parent  the PR's base is the head branch of another open PR (merge child into parent, not into dev)
+#   --no-ci        skip the CI check (pre-flight of a chain member whose own content only the tip's CI covers)
+#   --collapsed    the head is a parent after its children were merged into it: its content is the union of
+#                  increments that cook-stack-merge.sh already verified one by one, so the reviewed-content
+#                  check is skipped (the tree-equal CI of the tip is still required)
+#
 # Checks: PR open with base dev; local CI (scripts/cook-local-ci.sh, replaces GitHub Actions since 23/10/2026)
-# passed on the CURRENT head SHA; no unresolved
+# passed on the CURRENT head SHA, or on any commit with the IDENTICAL tree (the tip of a stack whose children
+# were merged into the parent, a pure merge commit, a re-push of the same content); no unresolved
 # review threads; the PR is re-graded now with pr_risk.py taken from origin/dev (never the PR's copy or an
 # old label). --auto additionally requires level <= the given one and no needs-owner label. --reviewed: the
 # head's content must equal a clean merge of the reviewed SHA with the dev commit the branch last merged, so
@@ -14,12 +22,15 @@
 # (Owner answers to "Cần chủ dự án quyết" are checked by /cook from the owner's own messages, not here.)
 set -uo pipefail
 PR=${1:?usage: cook-merge-check.sh <PR> --auto R1|R2 | --owner [--reviewed <sha>]}; shift
-MODE="" ALLOW="" REVIEWED=""
+MODE="" ALLOW="" REVIEWED="" INTO_PARENT="" NO_CI="" COLLAPSED=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --auto) MODE=auto; ALLOW=${2:?}; shift 2 ;;
     --owner) MODE=owner; shift ;;
     --reviewed) REVIEWED=${2:?}; shift 2 ;;
+    --into-parent) INTO_PARENT=1; shift ;;
+    --no-ci) NO_CI=1; shift ;;
+    --collapsed) COLLAPSED=1; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
 done
@@ -30,15 +41,46 @@ fail=()
 info=$(gh pr view "$PR" --json state,baseRefName,headRefOid,labels 2>/dev/null) || { echo "FAIL: cannot read PR #$PR"; exit 1; }
 read -r state base head labels < <(printf '%s' "$info" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["state"],d["baseRefName"],d["headRefOid"],",".join(l["name"] for l in d["labels"]) or "-")')
 [ "$state" = "OPEN" ] || fail+=("PR không mở ($state)")
-[ "$base" = "dev" ] || fail+=("base là $base, chưa phải dev (merge PR cha trước, đồng bộ §2b)")
+if [ -n "$INTO_PARENT" ]; then
+  # The child goes into its parent's branch: the base must be the head branch of another open PR.
+  parent_pr=$(gh pr list --state open --head "$base" --json number --jq '.[0].number // empty' 2>/dev/null)
+  [ -n "$parent_pr" ] && [ "$base" != "dev" ] || fail+=("base $base không phải nhánh của PR cha đang mở (--into-parent)")
+else
+  [ "$base" = "dev" ] || fail+=("base là $base, chưa phải dev (merge PR cha trước, đồng bộ §2b)")
+fi
 
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 main=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}') # .cook lives in the main checkout
-lci="$main/.cook/local-ci/$head.json"
-if [ ! -f "$lci" ]; then
-  fail+=("chưa chạy test trên máy cho ${head:0:7}: scripts/cook-local-ci.sh $PR")
-elif ! python3 -c 'import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get("ok") is True else 1)' "$lci"; then
-  fail+=("test trên máy ${head:0:7} không xanh: $(cat "$lci")")
+ci_green() { # <sha>: a local CI result file for this exact commit with ok=true
+  local f="$main/.cook/local-ci/$1.json"
+  [ -f "$f" ] && python3 -c 'import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get("ok") is True else 1)' "$f"
+}
+git fetch -q origin dev "pull/$PR/head" 2>/dev/null || true # the head must be local to compare trees
+tree=$(git rev-parse --verify -q "$head^{tree}" 2>/dev/null || true)
+if [ -n "$NO_CI" ]; then
+  :
+elif ci_green "$head"; then
+  :
+else
+  # Same CONTENT already tested under another commit (stack tip, merge commit, re-push): still a green run.
+  covered=""
+  if [ -n "$tree" ]; then
+    for f in $(ls -t "$main"/.cook/local-ci/*.json 2>/dev/null | head -200); do
+      s=$(basename "$f" .json)
+      [ "$s" != "$head" ] || continue
+      [ "$(git rev-parse --verify -q "$s^{tree}" 2>/dev/null)" = "$tree" ] && ci_green "$s" && { covered=$s; break; }
+    done
+  fi
+  if [ -z "$covered" ]; then
+    lci="$main/.cook/local-ci/$head.json"
+    if [ ! -f "$lci" ]; then
+      fail+=("chưa chạy test trên máy cho ${head:0:7} (và không có lượt xanh nào cùng nội dung): scripts/cook-local-ci.sh $PR")
+    else
+      fail+=("test trên máy ${head:0:7} không xanh: $(cat "$lci")")
+    fi
+  else
+    echo "CI: nội dung ${head:0:7} đã được test xanh ở ${covered:0:7} (cùng cây)" >&2
+  fi
 fi
 
 owner=${repo%/*} name=${repo#*/}
@@ -60,8 +102,12 @@ if [ "$MODE" = auto ]; then
   case ",$labels," in *",needs-owner,"*) fail+=("có nhãn needs-owner: chỉ chủ dự án duyệt");; esac
 fi
 
-if [ -n "$REVIEWED" ] && [ "$REVIEWED" != "$head" ]; then
-  if ! git merge-base --is-ancestor "$REVIEWED" "$head" 2>/dev/null; then
+if [ -n "$COLLAPSED" ]; then
+  : # increments were verified one by one by cook-stack-merge.sh before the children were merged in
+elif [ -n "$REVIEWED" ] && [ "$REVIEWED" != "$head" ]; then
+  if [ -n "$tree" ] && [ "$(git rev-parse --verify -q "$REVIEWED^{tree}" 2>/dev/null)" = "$tree" ]; then
+    : # identical content to the reviewed commit
+  elif ! git merge-base --is-ancestor "$REVIEWED" "$head" 2>/dev/null; then
     fail+=("head không chứa commit đã review ${REVIEWED:0:7}")
   elif ! synced=$(git merge-base "$head" origin/dev 2>/dev/null) || ! expected=$(git merge-tree --write-tree "$REVIEWED" "$synced" 2>/dev/null); then
     fail+=("SHA đã review ${REVIEWED:0:7} không merge sạch với dev (cần review lại)")
