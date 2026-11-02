@@ -251,7 +251,8 @@ zalo-token: ## Print the dev page's access code (/data/dev-http-token of the run
 	  { echo "zalo-token: gateway not running or dev page off (make zalo-spike, ZALO_DEV_HTTP=true)" >&2; exit 1; }
 
 # Only this project's gateway state, the zalodata volume: sealed sessions, send quota, the dev page's
-# token and send keys. PostgreSQL, Redis (zalo:events) and every other volume are left alone.
+# token and send keys. PostgreSQL, Redis (per-account zalo:events:<id> streams) and every other
+# volume are left alone.
 zalo-reset: ## Stop the gateway and DELETE its saved Zalo sessions, quota and dev page state
 	$(NEED_PROJECT)
 	$(COMPOSE) --profile zalo rm -sf zalo-gateway

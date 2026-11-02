@@ -339,7 +339,7 @@ function coded(err: unknown, code: StreamErrorCode, message: string): StreamWrit
 
 /**
  * Appends one account's events, one XADD at a time in call order, so a raw entry is always written
- * (to `zalo:events`, or to `zalo:events:dead` when dead-lettered) before the normalized entry that
+ * (to the account stream, or to `zalo:events:dead` when dead-lettered) before the normalized entry that
  * references it. Join by `raw_append_id` across both streams; `raw_id`/`raw_dead_id` say which.
  */
 export class EventStreamWriter {

@@ -48,7 +48,7 @@ Mọi lệnh chạy ở thư mục gốc repo, trong Docker. `docker compose …
 
 - **Đóng bất thường, dò sống không phản hồi** (`1006`, 20 giây không có `old_messages`): con thoát, supervisor khởi động lại riêng tài khoản đó (10 giây, nhân đôi tới 5 phút) bằng phiên đã lưu rồi lấy bù tin. Quá 10 lần trong một giờ: tài khoản bị chặn (`RESTART_BUDGET_EXHAUSTED`), không tự chạy lại.
 - **Phiên bị chiếm** (`session.state` = `taken_over`, `closeCode` `3000`/`3003`): tài khoản dừng hẳn và dấu này được lưu, khởi động lại container cũng không tự đăng nhập. Gateway không tự giành lại; chủ dự án quyết định kết nối lại: đóng Zalo Web/PC, `make zalo-reset`, `make zalo-spike`, quét QR mới. Reset xóa cả bộ đếm hạn mức (xem cảnh báo trên).
-- **Gateway chết giữa chừng**: raw đã ghi bền trước khi xử lý. Mỗi tài khoản có consumer group `gateway:<channelAccountId>` trên `zalo:events:<channelAccountId>` (tạo ở `0`); khi khởi động, trước khi mở phiên Zalo, con xử lý lại entry đã đọc mà chưa xong rồi entry chưa ai đọc. Entry lỗi quá 5 lần bị "đỗ": rejection `replay_exhausted` ghi vào `zalo:events:dead`, raw vẫn còn trong `zalo:events:<channelAccountId>` (chưa có công cụ chạy lại). Kiểm tra:
+- **Gateway chết giữa chừng**: raw đã ghi bền trước khi xử lý. Mỗi tài khoản có consumer group `gateway:<channelAccountId>` trên `zalo:events:<channelAccountId>`; khi khởi động, trước khi mở phiên Zalo, con xử lý lại entry đã đọc mà chưa xong rồi entry chưa ai đọc. Nếu group không còn khi con khởi động, tạo lại ở `0`; NOGROUP trong lúc chạy dùng `readThrough` (hoặc mốc ngay trước entry chưa xong cũ nhất), không luôn quay về `0`. Entry lỗi quá 5 lần bị "đỗ": rejection `replay_exhausted` ghi vào `zalo:events:dead`, raw vẫn còn trong `zalo:events:<channelAccountId>` (chưa có công cụ chạy lại). Kiểm tra:
 
   ```bash
   docker compose exec redis valkey-cli XINFO GROUPS zalo:events:<channelAccountId> # pending của gateway:<id>
@@ -109,9 +109,11 @@ Ghi kết quả (ngày, phiên bản `zca-js`, tài khoản thử nghiệm dạn
 
 Đã so sánh bốn phương án: A giữ stream chung khiến mỗi group gateway vẫn đọc O(số tài khoản × lưu lượng), một group chậm giữ dữ liệu mọi tài khoản; B tách raw theo tài khoản nhưng giữ event chung làm mất thứ tự raw → event trong một key, phải nối chéo stream, sự kiện phụ chỉ có raw vẫn cần đọc nhiều stream; C tách theo tenant vẫn lặp lưu lượng giữa các tài khoản cùng chuỗi. Chọn D, một stream mỗi tài khoản: group chỉ đọc lưu lượng của mình, giữ thứ tự raw → event, phục hồi và cắt độc lập theo đúng đơn vị tiến trình con. Đổi lại lõi phải khám phá nhiều stream qua một set chỉ mục.
 
-Hợp đồng cho lõi S2-08: đọc `zalo:events:streams`, bỏ thành viên không phải UUID; chỉ dựng key bằng `zaloEventsStreamKey` dùng chung sau khi kiểm UUID. Tạo group `core` ở `0` trên từng stream, rồi `XREADGROUP` qua các key tài khoản. Gateway đăng ký chỉ mục trước khi tạo group và trước entry đầu tiên của con. Group gateway bị mất được tạo lại ở `0`, đọc phần còn giữ; lõi khử trùng replay.
+Hợp đồng cho lõi S2-08: đọc `zalo:events:streams`, bỏ thành viên không phải UUID; chỉ dựng key bằng `zaloEventsStreamKey` dùng chung sau khi kiểm UUID. Tạo group `core` ở `0` trên từng stream, rồi `XREADGROUP` qua các key tài khoản. Gateway đăng ký chỉ mục trước khi tạo group và trước entry đầu tiên của con. Group gateway bị mất trước lúc con khởi động được tạo lại ở `0`, đọc phần còn giữ; lõi khử trùng replay. NOGROUP trong lúc chạy tạo lại ở `readThrough`, hoặc lùi về ngay trước entry chưa hoàn tất cũ nhất nếu có.
 
-Nâng cấp từ S0: dừng gateway êm trước khi chuyển phiên bản để con xả hết. Entry còn sót trong `zalo:events` cũ là dữ liệu thử nghiệm, không được chạy lại; không có công cụ di chuyển. Hiện chưa có gì cắt stream: S2-06b.
+Nâng cấp từ S0 bắt buộc dừng gateway sạch trước khi chuyển phiên bản để con xả hết. Dữ liệu S0 chỉ dành cho dev/test; entry còn sót trong `zalo:events` cũ sẽ không được xử lý, theo chấp nhận của chủ dự án cho dữ liệu dev. Không có công cụ di chuyển. Khi raw consumer khởi động, kiểm `XLEN` key cũ: nếu còn entry, ghi warn một lần mỗi raw client với mã `LEGACY_STREAM_NOT_EMPTY` và số entry; key không tồn tại thì không warn. Không đọc nội dung hay xóa key cũ.
+
+Hiện chưa có gì cắt stream: S2-06b. Cho tới khi có cơ chế cắt S2-06b và group `core` S2-08, stream chỉ lớn lên. Mất group gateway khi con dừng sẽ phát lại toàn bộ lịch sử còn giữ khi khởi động, an toàn nhờ xử lý idempotent ở lõi; mất group trong lúc chạy dùng mốc tiến độ như trên.
 
 ## Khôi phục raw: consumer group của gateway (`src/channel/raw-consumer.ts`, S0-10g7)
 

@@ -3,6 +3,8 @@
 // and never build a key from unvalidated data. See apps/zalo-gateway/README.md.
 import { z } from 'zod';
 
+/** S0 dev/test data: inspected for a startup warning only, never consumed or modified. */
+export const ZALO_LEGACY_STREAM = 'zalo:events';
 export const ZALO_EVENTS_STREAM_PREFIX = 'zalo:events:';
 export const ZALO_DEAD_LETTER_STREAM = 'zalo:events:dead';
 /** Redis set of lowercase channel account ids. */

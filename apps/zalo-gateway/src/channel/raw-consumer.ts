@@ -4,10 +4,12 @@
 // are silently XACKed. `recover()` replays what a
 // dead child left one entry at a time after a durable attempt marker; beyond `maxAttempts`, or
 // malformed (other layout, no append id), it is parked (rejection with its raw ref, raw kept).
-// `start()` polls `>`; unfinished entries and completions are never dropped. Nothing logs.
+// `start()` polls `>`; unfinished entries and completions are never dropped. Startup checks only
+// the legacy stream length and warns once if nonempty; no payload is read or logged.
 import type { Redis } from 'ioredis';
 import {
   ZALO_GATEWAY_GROUP_PREFIX,
+  ZALO_LEGACY_STREAM,
   ZALO_STREAM_INDEX,
   zaloEventsStreamKey,
   zaloGatewayGroup,
@@ -19,6 +21,7 @@ import {
   type StreamEntryRef,
   type StreamScope,
 } from '../stream.js';
+import { createGatewayLogger, GATEWAY_LOG, type GatewayLogger } from '../logger.js';
 import type { Ingress } from './ingest.js';
 
 export const GROUP_PREFIX = ZALO_GATEWAY_GROUP_PREFIX;
@@ -326,9 +329,19 @@ function parseEntries(reply: unknown): RawStreamEntry[] {
 }
 
 // Over ioredis on the writer's connection (nothing blocks). XCLAIM leaves trimmed entries out.
-export function redisRawClient(redis: Redis): RawStreamClient {
+export function redisRawClient(
+  redis: Redis,
+  log: Pick<GatewayLogger, 'warn'> = createGatewayLogger('warn'),
+): RawStreamClient {
+  let legacyCheck: Promise<void> | undefined;
+  const checkLegacy = async () => {
+    // XLEN returns 0 for a missing key; never read payloads or alter S0 dev/test data.
+    const count = await redis.xlen(ZALO_LEGACY_STREAM);
+    if (count > 0) log.warn(GATEWAY_LOG.sessionError, { code: 'LEGACY_STREAM_NOT_EMPTY', count });
+  };
   return {
     async register(indexKey, channelAccountId) {
+      await (legacyCheck ??= checkLegacy());
       await redis.sadd(indexKey, channelAccountId);
     },
     async createGroup(key, group, from) {

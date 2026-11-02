@@ -5,7 +5,8 @@
 import { zaloEventsStreamKey } from '@spamkt/shared';
 import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createGatewayLogger } from '../logger.js';
 import {
   connectRedis,
   EventStreamWriter,
@@ -75,8 +76,8 @@ describe('RawConsumer against Redis', () => {
   const indexKey = `test:zalo:index:${randomUUID()}`;
   const keys: string[] = [indexKey];
   let scope: StreamScope;
-  let TENANT: string;
-  let ACCOUNT: string;
+  let tenantId: string;
+  let accountId: string;
   let other: StreamScope;
 
   beforeAll(async () => {
@@ -95,11 +96,11 @@ describe('RawConsumer against Redis', () => {
   });
 
   function streams() {
-    TENANT = randomUUID();
-    ACCOUNT = randomUUID();
-    scope = { tenantId: TENANT, channelAccountId: ACCOUNT, kind: 'zalo_personal' };
+    tenantId = randomUUID();
+    accountId = randomUUID();
+    scope = { tenantId, channelAccountId: accountId, kind: 'zalo_personal' };
     other = { ...scope, channelAccountId: randomUUID() };
-    const key = zaloEventsStreamKey(ACCOUNT);
+    const key = zaloEventsStreamKey(accountId);
     const dead = `${key}:dead`;
     keys.push(key, dead);
     return { key, dead };
@@ -121,7 +122,7 @@ describe('RawConsumer against Redis', () => {
     const ingress = new Ingress({
       writer,
       correlator: new EchoCorrelator<EntryContext>(),
-      scope: { tenantId: TENANT, channelAccountId: ACCOUNT, selfUid: SPA },
+      scope: { tenantId, channelAccountId: accountId, selfUid: SPA },
       onComplete: (raw) => consumer!.complete(raw),
       onFatal: (err) => void fatal.push(err),
       ...o.ingress,
@@ -167,10 +168,10 @@ describe('RawConsumer against Redis', () => {
     const before = new EventStreamWriter(redisStreamClient(redis), scope, { key: s.key });
     await before.appendRaw({ listener: 'message', payload: message('5001') });
     const a = child(s);
-    expect(a.consumer.group).toBe(`${GROUP_PREFIX}${ACCOUNT}`);
+    expect(a.consumer.group).toBe(`${GROUP_PREFIX}${accountId}`);
     await a.consumer.recover();
     expect(await fields(s.key)).toHaveLength(2); // retained raw replayed
-    expect(await redis.smembers(indexKey)).toContain(ACCOUNT);
+    expect(await redis.smembers(indexKey)).toContain(accountId);
     await expect(a.consumer.recover()).rejects.toBeInstanceOf(RawConsumerError);
     const b = child(s);
     await b.consumer.recover(); // BUSYGROUP is kept
@@ -183,7 +184,7 @@ describe('RawConsumer against Redis', () => {
     const a = child(s);
     await a.consumer.recover();
     a.consumer.start();
-    await a.ingress.sendStarted({ ...send, channelAccountId: ACCOUNT });
+    await a.ingress.sendStarted({ ...send, channelAccountId: accountId });
     void a.ingress.message(message('7001', true)).catch(() => undefined); // held: send in flight
     await until(async () => (await pendingCount(s.key, a.consumer.group)) === 1); // tail read it
     await a.consumer.stop(); // crash: never completed
@@ -218,8 +219,18 @@ describe('RawConsumer against Redis', () => {
     keys.push(foreignKey);
     const foreign = new EventStreamWriter(redisStreamClient(redis), other);
     await foreign.appendRaw({ listener: 'message', payload: message('8001') });
+    await redis.xgroup('CREATE', foreignKey, `${GROUP_PREFIX}${other.channelAccountId}`, '0');
+    const foreignGroupsBefore = await redis.xinfo('GROUPS', foreignKey);
     await a.ingress.message(message('8002')); // live, completed before any tail read
-    const header = ['kind', 'raw', 'tenant_id', TENANT, 'channel_account_id', ACCOUNT, 'append_id'];
+    const header = [
+      'kind',
+      'raw',
+      'tenant_id',
+      tenantId,
+      'channel_account_id',
+      accountId,
+      'append_id',
+    ];
     const envelope = JSON.stringify({ listener: 'message', payload: message('8003') });
     const v2 = await redis.xadd(
       s.key,
@@ -257,9 +268,7 @@ describe('RawConsumer against Redis', () => {
     ).toEqual(['8002', '8002']); // replayed once more (the core dedupes), never 8001 or 8003
     expect(all.filter((f) => f.channel_account_id === other.channelAccountId)).toHaveLength(0);
     expect(await fields(foreignKey)).toHaveLength(1);
-    await redis.xgroup('CREATE', foreignKey, `${GROUP_PREFIX}${other.channelAccountId}`, '0');
-    const foreignGroups = (await redis.xinfo('GROUPS', foreignKey)) as unknown[][];
-    expect(foreignGroups.map((g) => g[g.indexOf('name') + 1])).not.toContain(a.consumer.group);
+    expect(await redis.xinfo('GROUPS', foreignKey)).toEqual(foreignGroupsBefore);
     expect(await pendingCount(s.key, b.consumer.group)).toBe(0);
     expect(await pendingCount(s.key, 'core')).toBe(4); // untouched
     // Own raws of another layout: a rejection + onError, never interpreted nor silently acked.
@@ -357,7 +366,7 @@ describe('RawConsumer against Redis', () => {
     const a = child(s, { consumer: { maxAttempts: 2 } });
     await a.consumer.recover();
     a.consumer.start();
-    await a.ingress.sendStarted({ ...send, channelAccountId: ACCOUNT });
+    await a.ingress.sendStarted({ ...send, channelAccountId: accountId });
     void a.ingress.message(message('9101', true)).catch(() => undefined); // held, then crash
     await until(async () => (await pendingCount(s.key, a.consumer.group)) === 1);
     await a.consumer.stop();
@@ -467,12 +476,12 @@ describe('RawConsumer against Redis', () => {
     await a.ingress.message(message('6001')); // terminal before the tail ever ran (early)
     a.consumer.start();
     await a.ingress.message(message('6002'));
-    await a.ingress.sendStarted({ ...send, channelAccountId: ACCOUNT });
+    await a.ingress.sendStarted({ ...send, channelAccountId: accountId });
     const held = a.ingress.message(message('6003', true));
     await until(async () => (await pendingCount(s.key, a.consumer.group)) === 1);
     // the held self echo: not acked before it is emitted
     await a.ingress.sendCompleted(
-      { ...send, channelAccountId: ACCOUNT },
+      { ...send, channelAccountId: accountId },
       { externalEventId: '6003' },
     );
     await held;
@@ -509,7 +518,7 @@ describe('RawConsumer against Redis', () => {
     await a.ingress.message(message('6201'));
     await until(async () => (await pendingCount(s.key, a.consumer.group)) === 0);
     await redis.xgroup('DESTROY', s.key, a.consumer.group);
-    await a.ingress.sendStarted({ ...send, channelAccountId: ACCOUNT });
+    await a.ingress.sendStarted({ ...send, channelAccountId: accountId });
     void a.ingress.message(message('6202', true)).catch(() => undefined); // held
     await until(async () => (await pendingCount(s.key, a.consumer.group)) === 1); // recreated PEL
     expect(a.errors.length).toBeGreaterThan(0); // the NOGROUP read was reported
@@ -522,7 +531,7 @@ describe('RawConsumer against Redis', () => {
     const a = child(s);
     await a.consumer.recover();
     a.consumer.start();
-    await a.ingress.sendStarted({ ...send, channelAccountId: ACCOUNT });
+    await a.ingress.sendStarted({ ...send, channelAccountId: accountId });
     void a.ingress.message(message('6401', true)).catch(() => undefined); // Z: held, read
     await until(async () => (await pendingCount(s.key, a.consumer.group)) === 1);
     await a.ingress.message(message('6402')); // A: newer, finished and acked
@@ -547,11 +556,11 @@ describe('RawConsumer against Redis', () => {
   it('a NOGROUP before the first live read rebuilds at the group position, not the backlog', async () => {
     const s = streams();
     const writer = new EventStreamWriter(redisStreamClient(redis), scope, { key: s.key });
-    await redis.xgroup('CREATE', s.key, `${GROUP_PREFIX}${ACCOUNT}`, '$', 'MKSTREAM');
+    await redis.xgroup('CREATE', s.key, `${GROUP_PREFIX}${accountId}`, '$', 'MKSTREAM');
     for (const id of ['6501', '6502']) {
       await writer.appendRaw({ listener: 'message', payload: message(id) }); // finished backlog
     }
-    await redis.xgroup('SETID', s.key, `${GROUP_PREFIX}${ACCOUNT}`, '$'); // an earlier child read it
+    await redis.xgroup('SETID', s.key, `${GROUP_PREFIX}${accountId}`, '$'); // an earlier child read it
     const a = child(s);
     await a.consumer.recover(); // quiet start: nothing pending, nothing unread
     await redis.xgroup('DESTROY', s.key, a.consumer.group);
@@ -566,7 +575,16 @@ describe('RawConsumer against Redis', () => {
 
   it('parks an own raw entry without append_id (rejection + onError), never a silent XACK', async () => {
     const s = streams();
-    const header = ['v', '1', 'kind', 'raw', 'tenant_id', TENANT, 'channel_account_id', ACCOUNT];
+    const header = [
+      'v',
+      '1',
+      'kind',
+      'raw',
+      'tenant_id',
+      tenantId,
+      'channel_account_id',
+      accountId,
+    ];
     const corrupt = () =>
       redis.xadd(s.key, '*', ...header, 'channel_kind', 'zalo_personal', 'payload', '{}');
     const a = child(s);
@@ -891,5 +909,47 @@ describe('RawConsumer edge cases', () => {
     await t.consumer.complete({ id: '1-0', appendId: 'a-1-0' });
     await t.consumer.stop();
     expect(t.client.acked).toEqual(['5-0', '6-0', '1-0']);
+  });
+
+  // Real Redis adapter and allowlisted logger with metadata-only fakes; no service needed.
+  it.each([0, 3])('startup warns once only when legacy XLEN is nonzero (%i)', async (count) => {
+    const lines: string[] = [];
+    const log = createGatewayLogger('warn', { write: (line: string) => void lines.push(line) });
+    const xlen = vi.fn(async () => count); // Redis returns 0 when the key does not exist.
+    const sadd = vi.fn<(key: string, accountId: string) => Promise<number>>().mockResolvedValue(1);
+    // Only metadata and registration commands are exposed: payload reads/deletes would fail.
+    const redis = { xlen, sadd } as unknown as Redis;
+    const client = new FakeGroup();
+    client.register = redisRawClient(redis, log).register;
+    for (let i = 0; i < 2; i++) {
+      const t = setup({ client, indexKey: 'test:index' });
+      await t.consumer.recover();
+      await t.consumer.stop();
+    }
+    expect(xlen).toHaveBeenCalledTimes(1);
+    expect(xlen).toHaveBeenCalledWith('zalo:events');
+    expect(sadd.mock.calls).toEqual([
+      ['test:index', ACCOUNT],
+      ['test:index', ACCOUNT],
+    ]);
+    const records = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    if (count === 0) expect(records).toEqual([]);
+    else {
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        level: 'warn',
+        msg: 'session.error',
+        code: 'LEGACY_STREAM_NOT_EMPTY',
+        count,
+      });
+      expect(Object.keys(records[0]!).sort()).toEqual([
+        'code',
+        'count',
+        'level',
+        'msg',
+        'service',
+        'time',
+      ]);
+    }
   });
 });

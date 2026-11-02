@@ -944,8 +944,8 @@ describe('options', () => {
   });
 });
 
-// Keep the shared stream names referenced: entries land in exactly these two streams.
-it('writes only to the two configured streams', async () => {
+// A valid message writes raw and normalized entries to its own account stream.
+it('writes a valid message only to its account stream', async () => {
   const t = setup();
   await t.ingress.message(raw('7001'));
   expect(new Set(t.redis.entries.map((e) => e.key))).toEqual(
