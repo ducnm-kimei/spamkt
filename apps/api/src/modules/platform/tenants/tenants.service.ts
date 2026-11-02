@@ -9,7 +9,6 @@
 import { Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
-  hostnameSchema,
   PLATFORM_TENANT_ERROR_CODES,
   type PlatformTenantCreateRequest,
   type PlatformPlanListResponse,
@@ -32,7 +31,7 @@ import { lifecycleException } from './lifecycle-errors.js';
 import { ProvisionError, ProvisionTenantService } from './provision-tenant.service.js';
 import {
   getTenantDetail,
-  isCursorId,
+  isUuid,
   listActivePlans,
   listDomains,
   listTenants,
@@ -45,7 +44,6 @@ export interface AdminContext {
   readonly requestId: string;
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const P = PLATFORM_TENANT_ERROR_CODES;
 const PROVISION_STATUS: Readonly<Record<string, number>> = Object.freeze({
   [P.PROVISION_ARGUMENT_INVALID]: 400,
@@ -70,7 +68,7 @@ export class PlatformTenantsService {
   ) {}
 
   async list(query: PlatformTenantListQuery): Promise<PlatformTenantListResponse> {
-    if (query.cursor !== undefined && !isCursorId(query.cursor)) {
+    if (query.cursor !== undefined && !isUuid(query.cursor)) {
       throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     }
     return withPlatform((tx) => listTenants(tx, query));
@@ -148,11 +146,10 @@ export class PlatformTenantsService {
   }
 
   async removeDomain(tenantId: string, hostname: string, admin: AdminContext): Promise<void> {
-    const parsed = hostnameSchema.safeParse(hostname);
-    if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    // Already canonical: the route's strict body parsed it with hostnameSchema; the definer checks it again.
     await this.lifecycle(tenantId, (tx) =>
       tx.execute(sql`SELECT public.platform_remove_tenant_domain(
-        ${tenantId}::uuid, ${admin.adminId}::uuid, ${parsed.data}::text, ${admin.ip}::inet, ${this.requestIdOf(admin)}::uuid)`),
+        ${tenantId}::uuid, ${admin.adminId}::uuid, ${hostname}::text, ${admin.ip}::inet, ${this.requestIdOf(admin)}::uuid)`),
     );
   }
 
@@ -190,7 +187,7 @@ export class PlatformTenantsService {
     tenantId: string,
     run: (tx: Tx) => Promise<unknown>,
   ): Promise<PlatformTenantDetail> {
-    if (!UUID.test(tenantId)) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
+    if (!isUuid(tenantId)) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
     try {
       return await withPlatformTenant(tenantId, async (tx) => {
         await run(tx);
@@ -202,7 +199,7 @@ export class PlatformTenantsService {
   }
 
   private async readDetail(tenantId: string): Promise<PlatformTenantDetail | undefined> {
-    if (!UUID.test(tenantId)) return undefined;
+    if (!isUuid(tenantId)) return undefined;
     return withPlatform((tx) => getTenantDetail(tx, tenantId));
   }
 
@@ -211,21 +208,24 @@ export class PlatformTenantsService {
     return value;
   }
 
-  /** Canonical hostname that is neither the platform host nor the tenant root domain or under it. */
+  /** Canonical hostname that is neither the platform host nor the tenant root domain or under it;
+   * validated once: a malformed name is a 400, a protected one a 422 (DOMAIN_PROTECTED). */
   private protectedHostname(input: string): string {
     const { platformHost, tenantRootDomain } = this.config;
     if (platformHost === undefined || tenantRootDomain === undefined) {
       throw new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE);
     }
-    const base = hostnameSchema.safeParse(input);
-    if (!base.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     const parsed = protectedHostnameSchema([platformHost], tenantRootDomain).safeParse(input);
-    if (!parsed.success) throw new AppException(422, P.DOMAIN_PROTECTED);
-    return parsed.data;
+    if (parsed.success) return parsed.data;
+    const protectedName = parsed.error.issues.some((i) => i.message === P.DOMAIN_PROTECTED);
+    throw new AppException(
+      protectedName ? 422 : 400,
+      protectedName ? P.DOMAIN_PROTECTED : API_ERROR_CODES.BAD_REQUEST,
+    );
   }
 
   /** The audit request id must be a UUID (column type); anything else is recorded as absent. */
   private requestIdOf(admin: AdminContext): string | null {
-    return UUID.test(admin.requestId) ? admin.requestId : null;
+    return isUuid(admin.requestId) ? admin.requestId : null;
   }
 }

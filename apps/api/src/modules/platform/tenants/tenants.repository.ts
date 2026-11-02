@@ -19,7 +19,8 @@ import { plans, subscriptions, tenantDomains, tenants } from '../../../db/schema
 import type { Tx } from '../../../platform/db/index.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-export const isCursorId = (v: string): boolean => UUID.test(v);
+/** A lower- or upper-case UUID text (path ids and cursors of this module). */
+export const isUuid = (v: string): boolean => UUID.test(v);
 
 /** `%`, `_` and `\` of user text are literal in a LIKE pattern. */
 const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);

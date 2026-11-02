@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { NestFactory, Reflector } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import type { NextFunction, Request, Response } from 'express';
 import { AuditLogModule } from './modules/audit/audit-log.module.js';
 import { AuditModule } from './modules/audit/audit.module.js';
 import { AuthGuard } from './modules/auth/auth.guard.js';
@@ -37,7 +38,7 @@ import { DatabaseLifecycle } from './platform/db/index.js';
 import { ProblemFilter } from './platform/errors/problem.filter.js';
 import { HealthModule } from './platform/health/health.module.js';
 import { SameOriginGuard } from './platform/security/same-origin.guard.js';
-import { TenantModule, type TenantResolver } from './platform/tenant/tenant.js';
+import { surfaceOf, TenantModule, type TenantResolver } from './platform/tenant/tenant.js';
 import {
   createWorker,
   startWorker,
@@ -115,6 +116,13 @@ export async function createApp(
   // req.protocol from X-Forwarded-Proto only when the peer is a configured proxy (TRUST_PROXY).
   if (config.trustProxy !== undefined) app.set('trust proxy', [...config.trustProxy]);
   app.use(requestLogging(logger));
+  // Nothing under /platform/* is ever cached, errors included (S1-16p): set before any handler, so
+  // a problem response keeps it (the success routes also declare it, which changes nothing).
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (surfaceOf(req.originalUrl ?? req.url) === 'platform')
+      res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   app.useGlobalFilters(new ProblemFilter(logger));
   // Same-origin + JSON on every unsafe method, any NODE_ENV or tenancy mode (S1-02), then tenant
   // authentication of every route not @Public() (S1-07h), then the functional permission of every

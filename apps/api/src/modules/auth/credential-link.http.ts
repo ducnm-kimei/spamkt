@@ -36,22 +36,30 @@ const DUMMY_AT = '2000-01-01T00:00:00.000Z';
  * tenant boundary's normalizer (lower-case, no trailing dot, single valid Host) plus the port of
  * that same Host, scheme req.protocol (TRUST_PROXY decides X-Forwarded-Proto; X-Forwarded-Host is
  * never read). The raw Host header is never copied. */
-function linkPrefixOf(req: Request, purpose: keyof typeof CREDENTIAL_LINK_PATHS): string {
+function linkPrefixOf(
+  req: Request,
+  purpose: keyof typeof CREDENTIAL_LINK_PATHS,
+  tenantHost?: string,
+): string {
   const values = req.headersDistinct.host ?? [];
   const host = normalizeHost(values[0], values);
   if (host === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
   const port = /:([0-9]+)$/.exec(values[0]!)?.[1];
-  return `${req.protocol}://${host}${port === undefined ? '' : `:${port}`}${CREDENTIAL_LINK_PATHS[purpose]}#`;
+  // The Super Admin issues links on the PLATFORM host for a tenant that lives on its own host: the
+  // scheme and port are this request's, the host is the tenant's (canonical, from the directory).
+  return `${req.protocol}://${tenantHost ?? host}${port === undefined ? '' : `:${port}`}${CREDENTIAL_LINK_PATHS[purpose]}#`;
 }
 
 /** Validates the origin of THIS request for the purpose (503 if it is a deployment fault, e.g. a
  * proxy without TRUST_PROXY) and returns the response builder. Call it BEFORE writing anything, so
- * a bad origin never leaves a retired link or a created user behind. */
+ * a bad origin never leaves a retired link or a created user behind. `tenantHost`: the link points
+ * at that tenant host instead of this request's (Super Admin routes, S1-16l). */
 export function credentialLinkBuilder(
   req: Request,
   purpose: keyof typeof CREDENTIAL_LINK_PATHS,
+  tenantHost?: string,
 ): (issued: IssuedCredentialLink) => CredentialLinkResponse {
-  const prefix = linkPrefixOf(req, purpose);
+  const prefix = linkPrefixOf(req, purpose, tenantHost);
   if (
     !credentialLinkResponseSchema.safeParse({ link: prefix + DUMMY_TOKEN, expiresAt: DUMMY_AT })
       .success

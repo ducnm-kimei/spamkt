@@ -41,8 +41,8 @@ import {
   sessionSummarySchema,
 } from '@spamkt/shared';
 import type { Request, Response } from 'express';
-import { z } from 'zod';
 import { type Tx, withTenant } from '../../platform/db/index.js';
+import { guarded, uuidParam } from '../../platform/http/request.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { requestIdOf } from '../../platform/logger/http-logging.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
@@ -51,7 +51,7 @@ import type { AuditContext } from '../audit/audit-entry.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import { type ApiConfig, InjectApiConfig } from '../../platform/config/config.module.js';
 import { cookieOf, deviceOf } from './auth.controller.js';
-import { isDatabaseUnavailable, principalOf, SESSION_CHECK_RETRY_AFTER_S } from './auth.guard.js';
+import { principalOf } from './auth.guard.js';
 import { getLiveSession, listLiveSessions } from './session-management.repository.js';
 import { type SessionActor, SessionManagementService } from './session-management.service.js';
 
@@ -115,13 +115,6 @@ export function listQueryOf(query: unknown): SessionListQuery {
   };
 }
 
-const uuid = z.uuid();
-/** A path id that is not a UUID is a malformed request (400), not a lookup. */
-export function uuidParam(value: string): string {
-  if (!uuid.safeParse(value).success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
-  return value.toLowerCase();
-}
-
 /** The caller's verified identity (401 without). */
 export function actorOf(req: Request): SessionActor {
   const principal = principalOf(req);
@@ -142,16 +135,8 @@ export function auditContextOf(req: Request): AuditContext {
   };
 }
 
-/** An unreachable database is a quiet 503 + Retry-After, as in AuthGuard; other errors pass. */
-export const guarded = <T>(work: Promise<T>): Promise<T> =>
-  work.catch((error: unknown) => {
-    throw isDatabaseUnavailable(error)
-      ? new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE, undefined, {
-          retryAfter: SESSION_CHECK_RETRY_AFTER_S,
-          quiet: true,
-        })
-      : error;
-  });
+// Kept for the controllers that still import them from here (the helpers live in platform/http).
+export { guarded, uuidParam };
 
 const readTx = <T>(actor: SessionActor, work: (tx: Tx) => Promise<T>) =>
   guarded(withTenant(actor.tenantId, work));
