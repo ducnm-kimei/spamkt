@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Close one cook2 phase: post the review, file follow-ups, gate, merge (.claude/skills/cook2/SKILL.md §6.6).
+#
+#   COOK2_GATE="--auto R1" scripts/cook2-helpers/finish.sh <task> <code> <PR> "<review md>" ["<issue title>" "<issue body>"]
+#   COOK2_GATE=--owner     ...   # only right after the owner wrote `merge #<PR>` in the cook2 session
+#
+# COOK2_GATE is required (no default): it is passed to cook-merge-check.sh as is, so the caller states
+# why this merge is allowed. COOK2_NO_MERGE=1 runs steps 1–5 and stops before merging (needs-owner PRs).
+# Steps, each one must pass before the next:
+#   1. write <W>/review-<code>.md and post it as a PR comment
+#   2. with an issue title: open one `follow-up` issue (the "nhỏ, để sau" findings)
+#   3. web tests (vt.sh): refuse unless a "Test Files" line exists and neither files nor tests failed
+#      (a FILE can fail while the "Tests" line stays green)
+#   4. resolve.sh <PR>
+#   5. local CI on the PR head (cook-local-ci.sh, replaces GitHub Actions since 23/10/2026), then
+#      cook-merge-check.sh <PR> $COOK2_GATE --reviewed $COOK2_REVIEWED; anything but "OK #<PR> …" → refuse.
+#      COOK2_REVIEWED (required) is the head SHA the review ran on: after it, only syncing dev is allowed.
+#   6. gh pr merge --squash --delete-branch
+#   7. cook2-progress.sh pr … merged, one metrics.md line, git fetch, worktree back to origin/<base> (detached)
+set -uo pipefail
+# shellcheck source=common.sh
+. "$(dirname "$0")/common.sh"
+TASK=${1:?usage: finish.sh <task> <code> <PR> <review md> [issue title] [issue body]}
+CODE=${2:?} PR=${3:?} REVIEW=${4:?}
+ISSUE_TITLE=${5:-} ISSUE_BODY=${6:-}
+GATE=${COOK2_GATE:-}
+[ -n "$GATE" ] || cook2_die "COOK2_GATE required: \"--auto R1\", \"--auto R2\" or --owner"
+REVIEWED=${COOK2_REVIEWED:-}
+[[ "$REVIEWED" =~ ^[0-9a-f]{7,40}$ ]] || cook2_die "COOK2_REVIEWED required: the PR head SHA the review ran on"
+case "$GATE" in "--auto R0"|"--auto R1"|"--auto R2"|--owner) ;; *) cook2_die "bad COOK2_GATE '$GATE'" ;; esac
+W=$(cook2_dir "$TASK")
+mkdir -p "$W"
+gh pr view "$PR" --json labels --jq '.labels[].name' | grep -qx cook2-trial || cook2_die "PR #$PR has no cook2-trial label"
+
+# 1. review comment (idempotent: post once per content)
+printf '%s\n' "$REVIEW" > "$W/review-$CODE.md"
+sum=$(cksum < "$W/review-$CODE.md" | awk '{print $1}')
+if [ "$(cat "$W/review-$CODE.posted" 2>/dev/null)" != "$sum" ]; then
+  gh pr comment "$PR" --body-file "$W/review-$CODE.md" >/dev/null || cook2_die "could not post the review"
+  printf '%s\n' "$sum" > "$W/review-$CODE.posted"
+fi
+
+# 2. follow-up issue (once)
+if [ -n "$ISSUE_TITLE" ] && [ ! -f "$W/followup-$CODE.url" ]; then
+  url=$(gh issue create --title "$ISSUE_TITLE" --body "${ISSUE_BODY:-Từ review PR #$PR.}" --label follow-up) \
+    || cook2_die "could not open the follow-up issue"
+  printf '%s\n' "$url" > "$W/followup-$CODE.url"
+  echo "follow-up: $url"
+fi
+
+# 3. web tests
+summary=$("$COOK2_HELPERS/vt.sh" 60)
+vt_rc=$?
+printf '%s\n' "$summary" | grep -E 'Test Files|Tests ' | head -4
+printf '%s\n' "$summary" | grep -q 'Test Files' || cook2_die "web tests: no 'Test Files' line (did not run?), refusing to merge"
+if [ "$vt_rc" -ne 0 ] || printf '%s\n' "$summary" | grep -E 'Test Files|Tests ' | grep -qE '[0-9]+ failed' \
+  || printf '%s\n' "$summary" | grep -qE '^\s*FAIL\b'; then
+  cook2_die "web tests failed (file or test level), refusing to merge"
+fi
+
+# 4. review threads
+"$COOK2_HELPERS/resolve.sh" "$PR" || cook2_die "resolve failed"
+
+# 5. local CI + gate. Never chained with ';': each result is checked.
+head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || cook2_die "cannot read PR head"
+ci="$(git -C "$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')" rev-parse --show-toplevel)/.cook/local-ci/$head.json"
+if ! python3 -c 'import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get("ok") is True else 1)' "$ci" 2>/dev/null; then
+  echo "local CI on ${head:0:7} (can take ~15 min, not a hang)…"
+  scripts/cook-local-ci.sh "$PR" > "$W/local-ci-$CODE.log" 2>&1 || { tail -15 "$W/local-ci-$CODE.log"; cook2_die "local CI failed, refusing to merge"; }
+  tail -2 "$W/local-ci-$CODE.log"
+fi
+# shellcheck disable=SC2086  # GATE is "--auto R1" or "--owner": two words on purpose
+check=$(scripts/cook-merge-check.sh "$PR" $GATE --reviewed "$REVIEWED" 2>&1)
+check_rc=$?
+printf '%s\n' "$check" | tail -12
+if [ "$check_rc" -ne 0 ] || ! printf '%s\n' "$check" | grep -qE "^OK #$PR "; then
+  cook2_die "merge check did not print OK, refusing to merge"
+fi
+[ -n "${COOK2_NO_MERGE:-}" ] && { echo "COOK2_NO_MERGE: gate passed, not merging"; exit 0; }
+
+# 6. merge
+gh pr merge "$PR" --squash --delete-branch || cook2_die "gh pr merge failed"
+gh pr view "$PR" --json state,mergeCommit --jq '"PR #\(.number // "'"$PR"'") \(.state) \(.mergeCommit.oid[0:7])"'
+
+# 7. bookkeeping
+scripts/cook2-progress.sh pr "$COOK2_SPRINT" "$PR" merged
+cook2_metric "$TASK" "- $CODE PR #$PR merged $(date -Is) (gate: $GATE)"
+git fetch -q origin
+git switch -q --detach "origin/$COOK2_BASE" || echo "warning: could not switch back to origin/$COOK2_BASE"

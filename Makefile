@@ -23,10 +23,10 @@ export TEST_DB
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check outbox-replay seed web-check web-test web-build build-images zalo-spike zalo-logs zalo-token zalo-reset clean
+.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check outbox-replay seed web-check web-test web-build build-images zalo-spike zalo-logs zalo-token zalo-reset clean
 
 help: ## List available targets
-	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
 
 up: ## Start the dev stack and wait until healthy (http://spa.localhost)
 	$(COMPOSE) up -d --build --wait --renew-anon-volumes
@@ -256,6 +256,24 @@ cook-status: ## Where /cook is now: state, runner log, progress log, open PRs, p
 
 cook-check: ## Check the tools make cook needs (claude, codex, gh, docker, python3, curl)
 	@scripts/cook-runner.sh --check
+
+# cook2 (.claude/skills/cook2/SKILL.md): Claude plans and reviews, Codex writes code, in its own worktree
+# ../spamkt-cook2-<t> with its own Compose project. caffeinate -ims: the machine stays awake, the screen may sleep.
+COOK2_WT = $(abspath $(CURDIR)/../$(notdir $(CURDIR))-cook2-$(shell printf '%s' '$(T)' | tr '[:upper:]' '[:lower:]'))
+cook2: ## Run /cook2 in the background (T=S2 or T=S2-03, MERGE=owner to never auto-merge), Remote Control cook2-<T>
+	@test -n "$(T)" || (echo "usage: make cook2 T=S2 [MERGE=owner]" && exit 1)
+	@scripts/cook2-runner.sh --check
+	@if command -v caffeinate >/dev/null 2>&1; then exec caffeinate -ims scripts/cook2-runner.sh $(T) $(or $(MERGE),auto); \
+	elif command -v systemd-inhibit >/dev/null 2>&1 && systemd-inhibit --what=idle:sleep true 2>/dev/null; then \
+	  exec systemd-inhibit --what=idle:sleep --why="cook2 $(T)" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto); \
+	else exec scripts/cook2-runner.sh $(T) $(or $(MERGE),auto); fi
+
+cook2-status: ## Where /cook2 is now: state, last events, open cook2-trial PRs, runner log (T=S2)
+	@test -n "$(T)" || (echo "usage: make cook2-status T=S2" && exit 1)
+	@if [ -d "$(COOK2_WT)" ]; then cd "$(COOK2_WT)" && scripts/cook2-progress.sh status $(T); else echo "no cook2 worktree $(COOK2_WT)"; fi
+
+cook2-check: ## Check the tools make cook2 needs (claude, codex + login, gh, docker, python3 + tzdata, curl, perl)
+	@scripts/cook2-runner.sh --check
 
 clean: ## Stop and DELETE this Compose project's volumes (database included)
 	$(COMPOSE) --profile '*' down -v --remove-orphans

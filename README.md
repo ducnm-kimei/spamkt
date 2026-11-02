@@ -18,6 +18,19 @@ make cook-status      # xem đang làm gì
 
 Trên điện thoại: app Claude → mục Code → phiên **cook-S0** → nhắn `trạng thái`, `merge #12`, `sửa #12: …`, `dừng`, `tiếp tục`.
 
+### Cook2 (thử nghiệm, đo so sánh với cook)
+
+Luồng thứ hai: Claude brainstorm và lập kế hoạch (sonnet cho task dễ, opus cho task vừa và khó), **Codex viết code** từng phase, Claude kiểm chứng trong Docker, review độc lập bằng `code-review`, merge qua cổng `scripts/cook-merge-check.sh` (cùng test trên máy với cook), ghi số đo thời gian và token. Chạy trong worktree riêng `../spamkt-cook2-<sprint>` với stack Docker và cổng riêng, không đụng stack chính hay cook cũ. PR gắn nhãn `cook2-trial`. Quy trình: [`.claude/skills/cook2/SKILL.md`](.claude/skills/cook2/SKILL.md).
+
+```bash
+make cook2-check                 # kiểm tra claude, codex (đã đăng nhập), gh, docker, python3 + tzdata, curl, perl
+make cook2 T=S2                  # chạy sprint S2 ở phiên nền "cook2-S2", tự merge theo luật
+make cook2 T=S2-03 MERGE=owner   # chạy một task, không bao giờ tự merge
+make cook2-status T=S2           # trạng thái, 15 sự kiện gần nhất, PR đang mở, log runner
+```
+
+Chạy nền lâu: `nohup make cook2 T=S2 > /dev/null 2>&1 &`. Trên điện thoại: phiên **cook2-S2**, cùng các lệnh như cook. Dừng: nhắn `dừng`, hoặc `kill <pid runner>` (xem `make cook2-status`) rồi `claude stop <mã phiên>`. Mỗi sprint chỉ một runner; không chạy cook và cook2 cùng một sprint.
+
 ## Chạy môi trường dev
 
 Máy chỉ cần Docker (macOS dùng OrbStack) và `make`; không cài Node/Postgres trên máy. Clone xong chạy được ngay, không cần copy `.env` (mặc định nằm trong `compose.yaml`, giống `.env.example`).
