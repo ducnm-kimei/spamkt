@@ -463,13 +463,17 @@ Migration 0036 (S2-05c); S2-09 ghi sau khi tải ngay media, kiểm MIME bằng 
 CHECK (tiền tố tên `attachments_`):
 - `kind`: `photo|video|file|voice|sticker`; `status`: `pending|stored|failed`.
 - `position`: 0–99; `attempts`: 0–100; `error_code`: `^[a-z0-9_]{1,64}$`; `failed_has_error`: failed ⇒ error_code khác NULL.
-- `source_url`: https, dài 1–2000; `source_cleared`: stored ⇒ source_url NULL. **source_url không bao giờ vào DTO**.
+- `source_url`: `source_url ~* '^https://'` (không phân biệt hoa thường), dài 1–2000; `source_cleared`: stored ⇒ source_url NULL. **source_url không bao giờ vào DTO**.
 - `stored_has_key`, `stored_at`: stored ⇔ storage_key khác NULL ⇔ stored_at khác NULL.
 - `storage_key_prefix`, `thumbnail_key_prefix`: tiền tố `tenants/` || tenant_id::text || `/media/`, không có `..`, dài ≤ 1024; `thumbnail_needs_storage`: thumbnail chỉ có khi có storage_key.
 - `mime_type`: `^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$`.
 - `size`: 0–52428800 (= `DEFAULT_MEDIA_MAX_BYTES`, 50 MiB); `file_name_length`: 1–2000; `dimensions`: width và height ≥ 0; `duration`: duration_ms ≥ 0. Trường tùy chọn có thể NULL.
 
 Index `attachments_pending_idx (tenant_id, status, created_at) WHERE status = 'pending'`. ENABLE + FORCE RLS, policy `tenant_isolation`; trigger `no_truncate` → `refuse_truncate()`. spa_app SELECT, INSERT; UPDATE chỉ `attempts`, `duration_ms`, `error_code`, `height`, `mime_type`, `size_bytes`, `source_url`, `status`, `storage_key`, `stored_at`, `thumbnail_key`, `updated_at`, `width`; không DELETE. spa_platform, spa_relay, PUBLIC không có quyền.
+
+Trigger `media_final` BEFORE UPDATE gọi `attachments_final()` bằng quyền người gọi (SECURITY INVOKER), `search_path=pg_catalog`, không cấp EXECUTE cho PUBLIC. Khi OLD.status là `stored`, không được đổi `status`, `storage_key`, `stored_at` (kể cả xóa về NULL); ghi lại cùng giá trị vẫn được. `thumbnail_key` được đặt một lần từ NULL, sau đó không đổi/xóa. `failed → pending` chỉ được khi `attempts` tăng. Mọi vi phạm trả SQLSTATE 23514; không bỏ qua hoặc tự sửa giá trị.
+
+Ingest S2-09 phải đặt `source_url=NULL`, tạo dòng `failed` kèm `error_code` khi `href` không hợp lệ, để không rollback cả tin nhắn. CHECK chỉ kiểm tiền tố https và độ dài; bộ kiểm URL/host của S2-09 vẫn bắt buộc.
 
 ### `channel_events_raw` (S2-05, phân vùng RANGE theo tháng của `stream_at`, append-only)
 

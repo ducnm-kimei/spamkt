@@ -1928,6 +1928,9 @@ export const messageKeys = pgTable(
 ).enableRLS();
 
 // S2-05c, erd.md §10: S2-09 writes media metadata. source_url never enters a DTO.
+// Migration 0036's media_final trigger (not expressible in Drizzle) keeps stored status/key/time
+// final, freezes a non-null thumbnail, and requires attempts to increase for failed -> pending.
+// S2-09 must store invalid href as source_url NULL + failed/error_code, preserving the message.
 // spa_app SELECT/INSERT; UPDATE only the 13 processing columns in migration 0036; no DELETE.
 export const ATTACHMENT_KINDS = ['photo', 'video', 'file', 'voice', 'sticker'] as const;
 export const ATTACHMENT_STATUSES = ['pending', 'stored', 'failed'] as const;
@@ -1973,7 +1976,7 @@ export const attachments = pgTable(
     ),
     check(
       'attachments_source_url',
-      sql`char_length(${t.sourceUrl}) BETWEEN 1 AND 2000 AND ${t.sourceUrl} LIKE 'https://%'`,
+      sql`char_length(${t.sourceUrl}) BETWEEN 1 AND 2000 AND ${t.sourceUrl} ~* '^https://'`,
     ),
     check('attachments_source_cleared', sql`${t.status} <> 'stored' OR ${t.sourceUrl} IS NULL`),
     check(

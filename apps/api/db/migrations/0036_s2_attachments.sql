@@ -1,6 +1,8 @@
 -- S2-05c; erd.md §2.1, §10; US-INB-03; ADR 0001 media.
 -- CLAUDE.md invariants 1, 7; generated-format DDL, manually assembled without a snapshot.
--- Rollback: DROP TABLE attachments;
+-- Rollback: DROP TABLE attachments; DROP FUNCTION public.attachments_final();
+-- S2-09 ingest: invalid href must produce a failed row with error_code and source_url NULL,
+-- rather than rolling back the entire message. HTTPS scheme matching is case-insensitive.
 CREATE TABLE "attachments" (
  "id" uuid NOT NULL,
  "tenant_id" uuid NOT NULL,
@@ -32,7 +34,7 @@ CREATE TABLE "attachments" (
  CONSTRAINT "attachments_attempts" CHECK (attempts BETWEEN 0 AND 100),
  CONSTRAINT "attachments_error_code" CHECK (error_code ~ '^[a-z0-9_]{1,64}$'),
  CONSTRAINT "attachments_failed_has_error" CHECK (status <> 'failed' OR error_code IS NOT NULL),
- CONSTRAINT "attachments_source_url" CHECK (char_length(source_url) BETWEEN 1 AND 2000 AND source_url LIKE 'https://%'),
+ CONSTRAINT "attachments_source_url" CHECK (char_length(source_url) BETWEEN 1 AND 2000 AND source_url ~* '^https://'),
  CONSTRAINT "attachments_source_cleared" CHECK (status <> 'stored' OR source_url IS NULL),
  CONSTRAINT "attachments_stored_has_key" CHECK ((status = 'stored') = (storage_key IS NOT NULL)),
  CONSTRAINT "attachments_stored_at" CHECK ((status = 'stored') = (stored_at IS NOT NULL)),
@@ -63,3 +65,27 @@ GRANT UPDATE ("attempts", "duration_ms", "error_code", "height", "mime_type", "s
 --> statement-breakpoint
 CREATE TRIGGER "no_truncate" BEFORE TRUNCATE ON "public"."attachments"
  FOR EACH STATEMENT EXECUTE FUNCTION "public"."refuse_truncate"();
+--> statement-breakpoint
+-- Stored media is final; a thumbnail may be filled once, and retry must advance attempts.
+CREATE FUNCTION public.attachments_final() RETURNS trigger
+ LANGUAGE plpgsql SECURITY INVOKER SET search_path TO pg_catalog AS $$
+BEGIN
+ IF OLD.status = 'stored' AND
+   (NEW.status IS DISTINCT FROM OLD.status
+    OR NEW.storage_key IS DISTINCT FROM OLD.storage_key
+    OR NEW.stored_at IS DISTINCT FROM OLD.stored_at) THEN
+  RAISE EXCEPTION 'stored attachment is immutable' USING ERRCODE = '23514';
+ END IF;
+ IF OLD.thumbnail_key IS NOT NULL AND NEW.thumbnail_key IS DISTINCT FROM OLD.thumbnail_key THEN
+  RAISE EXCEPTION 'attachment thumbnail is immutable once set' USING ERRCODE = '23514';
+ END IF;
+ IF OLD.status = 'failed' AND NEW.status = 'pending' AND NEW.attempts <= OLD.attempts THEN
+  RAISE EXCEPTION 'attachment retry must advance attempts' USING ERRCODE = '23514';
+ END IF;
+ RETURN NEW;
+END $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION public.attachments_final() FROM PUBLIC;
+--> statement-breakpoint
+CREATE TRIGGER "media_final" BEFORE UPDATE ON "public"."attachments"
+ FOR EACH ROW EXECUTE FUNCTION public.attachments_final();

@@ -243,6 +243,153 @@ describe('attachments as spa_app', () => {
     ).toHaveLength(0);
   });
 
+  it.each(['storage_key', 'stored_at', 'pending', 'failed'] as const)(
+    'refuses changing stored media: %s',
+    async (change) => {
+      const f = await fixture();
+      const key = `tenants/${f.tenantId}/media/final`;
+      const instant = f.sentAt.toISOString();
+      await asApp(
+        f.tenantId,
+        sql`UPDATE attachments SET status='stored',storage_key=${key},stored_at=${instant}::timestamptz,source_url=NULL WHERE id=${f.attachmentId}`,
+      );
+      // Idempotent processing is allowed, without changing any final value.
+      await asApp(
+        f.tenantId,
+        sql`UPDATE attachments SET status=status,storage_key=storage_key,stored_at=stored_at WHERE id=${f.attachmentId}`,
+      );
+      const before = await asApp(
+        f.tenantId,
+        sql`SELECT * FROM attachments WHERE id=${f.attachmentId}`,
+      );
+      const changes: Record<typeof change, SQL> = {
+        storage_key: sql`storage_key=${key + '/replacement'}`,
+        stored_at: sql`stored_at=${new Date(f.sentAt.getTime() + 1000).toISOString()}::timestamptz`,
+        pending: sql`status='pending',storage_key=NULL,stored_at=NULL`,
+        failed: sql`status='failed',error_code='expired',storage_key=NULL,stored_at=NULL`,
+      };
+      expect(
+        await sqlState(
+          asApp(
+            f.tenantId,
+            sql`UPDATE attachments SET ${changes[change]} WHERE id=${f.attachmentId}`,
+          ),
+        ),
+      ).toBe('23514');
+      const after = await asApp(
+        f.tenantId,
+        sql`SELECT * FROM attachments WHERE id=${f.attachmentId}`,
+      );
+      expect(after.rows.map(rowInstants)).toEqual(before.rows.map(rowInstants));
+    },
+  );
+
+  it.each(['replace', 'clear'] as const)('refuses %s of a stored thumbnail', async (change) => {
+    const f = await fixture();
+    const key = `tenants/${f.tenantId}/media/final`;
+    const thumbnail = key + '/thumb';
+    await asApp(
+      f.tenantId,
+      sql`UPDATE attachments SET status='stored',storage_key=${key},stored_at=${f.sentAt.toISOString()}::timestamptz,source_url=NULL WHERE id=${f.attachmentId}`,
+    );
+    // The thumbnail may arrive later, but can only be set once.
+    await asApp(
+      f.tenantId,
+      sql`UPDATE attachments SET thumbnail_key=${thumbnail} WHERE id=${f.attachmentId}`,
+    );
+    await asApp(
+      f.tenantId,
+      sql`UPDATE attachments SET thumbnail_key=${thumbnail} WHERE id=${f.attachmentId}`,
+    );
+    expect(
+      await sqlState(
+        asApp(
+          f.tenantId,
+          sql`UPDATE attachments SET thumbnail_key=${change === 'clear' ? null : key + '/other-thumb'} WHERE id=${f.attachmentId}`,
+        ),
+      ),
+    ).toBe('23514');
+    const after = await asApp(
+      f.tenantId,
+      sql`SELECT thumbnail_key FROM attachments WHERE id=${f.attachmentId}`,
+    );
+    expect(after.rows).toEqual([{ thumbnail_key: thumbnail }]);
+  });
+
+  it.each([0, 1])('refuses failed retry without increasing attempts (%s)', async (attempts) => {
+    const f = await fixture();
+    await asApp(
+      f.tenantId,
+      sql`UPDATE attachments SET status='failed',error_code='expired',attempts=1 WHERE id=${f.attachmentId}`,
+    );
+    expect(
+      await sqlState(
+        asApp(
+          f.tenantId,
+          sql`UPDATE attachments SET status='pending',attempts=${attempts} WHERE id=${f.attachmentId}`,
+        ),
+      ),
+    ).toBe('23514');
+    const after = await asApp(
+      f.tenantId,
+      sql`SELECT status,attempts FROM attachments WHERE id=${f.attachmentId}`,
+    );
+    expect(after.rows).toEqual([{ status: 'failed', attempts: 1 }]);
+    await asApp(
+      f.tenantId,
+      sql`UPDATE attachments SET status='pending',attempts=2 WHERE id=${f.attachmentId}`,
+    );
+    const retried = await asApp(
+      f.tenantId,
+      sql`SELECT status,attempts FROM attachments WHERE id=${f.attachmentId}`,
+    );
+    expect(retried.rows).toEqual([{ status: 'pending', attempts: 2 }]);
+  });
+
+  it('accepts uppercase HTTPS and refuses HTTP', async () => {
+    const f = await fixture();
+    await asApp(
+      f.tenantId,
+      sql`UPDATE attachments SET source_url='HTTPS://cdn.example/media' WHERE id=${f.attachmentId}`,
+    );
+    expect(
+      await sqlState(
+        asApp(
+          f.tenantId,
+          sql`UPDATE attachments SET source_url='http://cdn.example/media' WHERE id=${f.attachmentId}`,
+        ),
+      ),
+    ).toBe('23514');
+  });
+
+  it('refuses INSERT with a tenant different from the current context', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    // All referenced fields belong to B, so WITH CHECK is the only failing condition.
+    expect(
+      await sqlState(
+        asApp(
+          a.tenantId,
+          sql`INSERT INTO attachments(id,tenant_id,message_id,message_sent_at,position,kind) VALUES(${uuidv7()},${b.tenantId},${b.inboundId},${b.sentAt.toISOString()}::timestamptz,1,'photo')`,
+        ),
+      ),
+    ).toBe('42501');
+  });
+
+  it('refuses A referencing a message from B', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    // A passes WITH CHECK; the tenant-leading message FK must refuse B's target.
+    expect(
+      await sqlState(
+        asApp(
+          a.tenantId,
+          sql`INSERT INTO attachments(id,tenant_id,message_id,message_sent_at,position,kind) VALUES(${uuidv7()},${a.tenantId},${b.inboundId},${b.sentAt.toISOString()}::timestamptz,1,'photo')`,
+        ),
+      ),
+    ).toBe('23503');
+  });
+
   it('refuses platform SELECT with valid tenant context', async () => {
     const f = await fixture();
     expect(

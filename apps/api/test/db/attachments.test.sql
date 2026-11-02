@@ -50,10 +50,17 @@ BEGIN
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '% constraints: %',tbl,got; END IF;
   SELECT string_agg(tgname || ':' || tgfoid::regprocedure::text,',' ORDER BY tgname COLLATE "C") INTO got
    FROM pg_trigger WHERE tgrelid=tbl AND tgconstraint=0;
-  expected := 'no_truncate:refuse_truncate()';
+  expected := 'media_final:attachments_final(),no_truncate:refuse_truncate()';
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '% triggers: %',tbl,got; END IF;
-  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=tbl AND tgconstraint=0 AND (tgenabled<>'O' OR tgtype<>34)) THEN RAISE EXCEPTION 'trigger shape differs'; END IF;
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=tbl AND tgconstraint=0 AND (tgenabled<>'O' OR tgtype<>CASE tgname WHEN 'media_final' THEN 19 ELSE 34 END)) THEN RAISE EXCEPTION 'trigger shape differs'; END IF;
  END LOOP;
+ IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid='public.attachments_final()'::regprocedure
+   AND NOT prosecdef AND proowner='spa_migrator'::regrole
+   AND proconfig=ARRAY['search_path=pg_catalog']) THEN RAISE EXCEPTION 'media_final function security differs'; END IF;
+ IF EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) ac
+   WHERE p.oid='public.attachments_final()'::regprocedure AND ac.grantee<>p.proowner) THEN
+  RAISE EXCEPTION 'media_final function ACL differs';
+ END IF;
  SELECT pg_get_indexdef('attachments_pending_idx'::regclass) INTO got;
  IF got IS DISTINCT FROM 'CREATE INDEX attachments_pending_idx ON public.attachments USING btree (tenant_id, status, created_at) WHERE (status = ''pending''::text)' THEN RAISE EXCEPTION 'pending index: %',got; END IF;
  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='attachments'::regclass AND conparentid=0
@@ -175,6 +182,64 @@ BEGIN
   RAISE EXCEPTION 'expected check_violation';
  EXCEPTION WHEN check_violation THEN NULL; END;
  INSERT INTO attachments(id,tenant_id,message_id,message_sent_at,position,kind,status,storage_key,stored_at,thumbnail_key) VALUES(gen_random_uuid(),a,mid,ts,33,'photo','stored','tenants/'||a::text||'/media/'||'x',ts,'tenants/'||a::text||'/media/'||repeat('x',1024-char_length('tenants/'||a::text||'/media/')));
+ -- Review regressions: case-insensitive scheme, WITH CHECK and tenant-leading FK.
+ INSERT INTO attachments(id,tenant_id,message_id,message_sent_at,position,kind,source_url)
+ VALUES(gen_random_uuid(),a,mid,ts,40,'photo','HTTPS://cdn.example/media');
+ BEGIN
+  INSERT INTO attachments(id,tenant_id,message_id,message_sent_at,position,kind) VALUES(gen_random_uuid(),b,midb,ts,40,'photo');
+  RAISE EXCEPTION 'expected insufficient_privilege';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN
+  INSERT INTO attachments(id,tenant_id,message_id,message_sent_at,position,kind) VALUES(gen_random_uuid(),a,midb,ts,41,'photo');
+  RAISE EXCEPTION 'expected foreign_key_violation';
+ EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ -- Stored media: each attempted mutation keeps every other CHECK valid.
+ UPDATE attachments SET storage_key=storage_key,stored_at=stored_at,status=status WHERE message_id=mid AND position=10;
+ UPDATE attachments SET thumbnail_key='tenants/'||a::text||'/media/thumb' WHERE message_id=mid AND position=10;
+ UPDATE attachments SET thumbnail_key=thumbnail_key WHERE message_id=mid AND position=10;
+ BEGIN
+  UPDATE attachments SET storage_key='tenants/'||a::text||'/media/replaced' WHERE message_id=mid AND position=10;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE attachments SET stored_at=ts+interval '1 second' WHERE message_id=mid AND position=10;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE attachments SET status='pending',storage_key=NULL,stored_at=NULL,thumbnail_key=NULL WHERE message_id=mid AND position=10;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE attachments SET status='failed',error_code='expired',storage_key=NULL,stored_at=NULL,thumbnail_key=NULL WHERE message_id=mid AND position=10;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE attachments SET thumbnail_key='tenants/'||a::text||'/media/replaced-thumb' WHERE message_id=mid AND position=10;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE attachments SET thumbnail_key=NULL WHERE message_id=mid AND position=10;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ INSERT INTO attachments(id,tenant_id,message_id,message_sent_at,position,kind,status,storage_key,stored_at) VALUES(gen_random_uuid(),a,mid,ts,42,'photo','stored','tenants/'||a::text||'/media/final',ts);
+ BEGIN
+  UPDATE attachments SET status='pending',storage_key=NULL,stored_at=NULL,error_code='expired' WHERE message_id=mid AND position=42;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE attachments SET status='failed',storage_key=NULL,stored_at=NULL,error_code='expired' WHERE message_id=mid AND position=42;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ INSERT INTO attachments(id,tenant_id,message_id,message_sent_at,position,kind,status,error_code,attempts) VALUES(gen_random_uuid(),a,mid,ts,43,'photo','failed','expired',1);
+ BEGIN
+  UPDATE attachments SET status='pending',attempts=0 WHERE message_id=mid AND position=43;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE attachments SET status='pending',attempts=1 WHERE message_id=mid AND position=43;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ UPDATE attachments SET status='pending',attempts=2 WHERE message_id=mid AND position=43;
  -- 4. FK preflight comes before the owner trigger.
  SET CONSTRAINTS ALL IMMEDIATE; -- pending deferred FK events would block TRUNCATE (55006)
  BEGIN

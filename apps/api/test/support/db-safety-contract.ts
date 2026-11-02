@@ -138,6 +138,9 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     },
 
     // S2-05c, migration 0036: processing updates only; no DELETE.
+    // Triggers (exact catalog asserted by attachments.test.sql): no_truncate:refuse_truncate(),
+    // media_final:attachments_final() (SECURITY INVOKER, search_path=pg_catalog; no exception).
+    // Stored status/key/time and a non-null thumbnail are final; retry advances attempts.
     'public.attachments': {
       table: ['SELECT', 'INSERT'],
       columns: {
