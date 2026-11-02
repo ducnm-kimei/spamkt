@@ -103,14 +103,14 @@ Thân lỗi 404 giống hệt nhau cho "không tồn tại", "ngoài phạm vi",
 Chủ dự án chốt **(b) kèm (c) làm nền**. Quy tắc áp khi Worker tìm hoặc tạo `customer` + `conversation` (brief §6 bước 4):
 
 1. **Khách đã có người phụ trách** (sale phụ trách và/hoặc KTV, bác sỹ quen): hội thoại thuộc họ ngay. Một khách có **nhiều người phụ trách** (khách A: Sale 1 + KTV 1; khách B: Sale 1 + KTV 2); cả hai người thấy và trả lời. Mỗi người chỉ thấy khách của mình (`assigned`).
-2. **Khách lạ** (chưa có hồ sơ hoặc chưa có người phụ trách): hội thoại vào **hàng chờ "chưa phân công" của cơ sở** có tài khoản Zalo nhận tin. Realtime và push gửi cho: Quản lý (`chat.assign` ở `branch`/`all`) và **các sale đang trực** (xem P-03). Ai bấm **"Nhận"** trước thì thành người phụ trách (thao tác nguyên tử ở server; người bấm sau nhận thông báo "đã có người nhận"). Người nhận không cần `chat.assign`.
+2. **Khách lạ** (chưa có hồ sơ hoặc chưa có người phụ trách): hội thoại vào **hàng chờ "chưa phân công" của cơ sở** có tài khoản Zalo nhận tin. Realtime và push gửi cho: Quản lý (`chat.assign` ở `branch`/`all`) và **các sale đang trực** (xem P-03). Sale nhắn trả lời đầu tiên thì thành người phụ trách (mục 2b; thao tác nguyên tử ở server). Không có nút "Nhận". Người được tự gán không cần `chat.assign`.
 2b. **Bổ sung của chủ dự án (02/11, sau Q-20):** mọi sale có `chat.queue` ở cơ sở đều thấy khách lạ và tin mới. **Sale nhắn trả lời đầu tiên được hệ thống tự gán làm người phụ trách** (gán có điều kiện ở server: chỉ một người thắng nếu hai người gửi cùng lúc; người sau vẫn gửi được nhưng không thành người phụ trách). Quản lý (`chat.assign`) đổi người phụ trách bất kỳ lúc nào. Việc tự gán và đổi người làm ở S3; S2 chỉ lưu dữ liệu và hiện hàng chờ.
 3. **Quá X phút chưa ai nhận** (X là ngưỡng SLA mặc định, Q-06): cảnh báo Quản lý cơ sở. Quản lý gán thủ công bất kỳ lúc nào (`chat.assign`).
-4. **KTV/bác sỹ** do sale hoặc Quản lý gán sau theo dịch vụ; không nằm trong luồng "Nhận" của khách lạ.
+4. **KTV/bác sỹ** do sale hoặc Quản lý gán sau theo dịch vụ; không nằm trong luồng tự gán của khách lạ.
 5. **Khách trả lời campaign** vào hộp chat của người phụ trách (brief §9); nếu chưa có thì áp mục 2.
 6. Mọi lần gán, nhận, chuyển ghi audit log (đã có trong danh mục).
 
-Chống leo thang giữ nguyên: "Nhận" chỉ gán cho **chính người bấm**; không gán thay người khác nếu thiếu `chat.assign`.
+Chống leo thang giữ nguyên: tự gán chỉ gán cho **chính người nhắn trả lời đầu tiên**; không gán thay người khác nếu thiếu `chat.assign`. **Không có nút "Nhận"** (chủ dự án bỏ 02/11); mục 2 ở trên chỉ còn là hàng chờ hiển thị, người gán là mục 2b.
 
 ## 8. Bốn ca test bắt buộc
 

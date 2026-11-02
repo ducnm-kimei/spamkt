@@ -65,7 +65,7 @@ Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được 
 - [ ] API danh sách p95 < 300 ms với 10.000 hội thoại / 1 triệu tin dữ liệu thử (test `EXPLAIN` dùng index, không quét toàn bảng).
 - [ ] Tên khách là SĐT hoặc có SĐT: hiện dạng che `09xx xxx 123` khi thiếu `customer.phone.full`.
 
-**Ghi chú:** quyền `chat.view` + `chat.queue` (thêm vào danh mục ở S2, P-03 (a)). Chỉ định/chuyển hội thoại, "Nhận", @mention, SLA: S3.
+**Ghi chú:** quyền `chat.view` + `chat.queue` (thêm vào danh mục ở S2, P-03 (a)). Chỉ định/chuyển hội thoại, tự gán khi sale trả lời đầu tiên (không có nút "Nhận"), @mention, SLA: S3.
 **Ưu tiên:** Must · **Ước lượng:** L
 
 ## US-INB-05: Xem hội thoại
@@ -125,7 +125,7 @@ Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được 
 
 ## Ngoài phạm vi S2 (story viết ở S3)
 
-- Chỉ định / chuyển hội thoại, "Nhận" khách trong hàng chờ (Q-20, `permissions.md` §7.1), báo sale "đang trực" (Q-26).
+- Chỉ định / chuyển hội thoại, tự gán khi sale trả lời đầu tiên (không có nút "Nhận") (Q-20, `permissions.md` §7.1), báo sale "đang trực" (Q-26).
 - Ghi chú nội bộ, @mention, quick reply có biến, SLA và báo cáo thời gian phản hồi.
 - Web Push theo quyền, gộp thông báo, chế độ riêng tư màn hình khóa (Q-13).
 - Hồ sơ khách đầy đủ, gộp trùng, timeline; xem nội dung gốc tin bị thu hồi (Q-10); xóa hội thoại (`conversation.delete`).
