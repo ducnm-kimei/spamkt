@@ -137,6 +137,31 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       },
     },
 
+    // S2-05c, migration 0036: processing updates only; no DELETE.
+    // Triggers (exact catalog asserted by attachments.test.sql): no_truncate:refuse_truncate(),
+    // media_final:attachments_final() (SECURITY INVOKER, search_path=pg_catalog; no exception).
+    // Stored status/key/time and a non-null thumbnail are final; retry advances attempts.
+    'public.attachments': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'attempts',
+          'duration_ms',
+          'error_code',
+          'height',
+          'mime_type',
+          'size_bytes',
+          'source_url',
+          'status',
+          'storage_key',
+          'stored_at',
+          'thumbnail_key',
+          'updated_at',
+          'width',
+        ],
+      },
+    },
+
     // S2-05b, migration 0035: no DELETE; origin/text/sent_at never updatable.
     'public.messages': {
       table: ['SELECT', 'INSERT'],
@@ -354,7 +379,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // role_permissions, user_branch_roles, user_sessions, refresh_tokens, user_credential_tokens or
   // otp_challenges, channel_accounts, channel_account_status_events, channel_events_raw, customers,
   // customer_identities, customer_assignees, conversations, conversation_reads, messages or
-  // message_keys (erd.md §2).
+  // message_keys, attachments (erd.md §2).
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT
     // of the list/detail columns only (never tenant_id or settings), every tenant

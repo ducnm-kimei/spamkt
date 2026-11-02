@@ -16,6 +16,7 @@
 // Drizzle. Raw SQL updates must set it themselves; there is no trigger.
 import { sql } from 'drizzle-orm';
 import {
+  DEFAULT_MEDIA_MAX_BYTES,
   MESSAGE_ORIGINS,
   sendErrorCodeSchema,
   CHANNEL_KINDS,
@@ -1922,6 +1923,93 @@ export const messageKeys = pgTable(
       ],
     }),
     index('message_keys_message_idx').on(t.tenantId, t.messageId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S2-05c, erd.md §10: S2-09 writes media metadata. source_url never enters a DTO.
+// Migration 0036's media_final trigger (not expressible in Drizzle) keeps stored status/key/time
+// final, freezes a non-null thumbnail, and requires attempts to increase for failed -> pending.
+// S2-09 must store invalid href as source_url NULL + failed/error_code, preserving the message.
+// spa_app SELECT/INSERT; UPDATE only the 13 processing columns in migration 0036; no DELETE.
+export const ATTACHMENT_KINDS = ['photo', 'video', 'file', 'voice', 'sticker'] as const;
+export const ATTACHMENT_STATUSES = ['pending', 'stored', 'failed'] as const;
+export const attachments = pgTable(
+  'attachments',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    messageId: uuid('message_id').notNull(),
+    messageSentAt: timestamp('message_sent_at', { withTimezone: true }).notNull(),
+    position: smallint('position').notNull().default(0),
+    kind: text('kind', { enum: ATTACHMENT_KINDS }).notNull(),
+    status: text('status', { enum: ATTACHMENT_STATUSES }).notNull().default('pending'),
+    errorCode: text('error_code'),
+    attempts: smallint('attempts').notNull().default(0),
+    sourceUrl: text('source_url'),
+    storageKey: text('storage_key'),
+    thumbnailKey: text('thumbnail_key'),
+    mimeType: text('mime_type'),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }),
+    fileName: text('file_name'),
+    width: integer('width'),
+    height: integer('height'),
+    durationMs: integer('duration_ms'),
+    storedAt: timestamp('stored_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('attachments_message_position_key').on(t.tenantId, t.messageId, t.position),
+    foreignKey({
+      name: 'attachments_message_fk',
+      columns: [t.tenantId, t.messageId, t.messageSentAt],
+      foreignColumns: [messages.tenantId, messages.id, messages.sentAt],
+    }),
+    check('attachments_kind', sql`${t.kind} IN (${inList(ATTACHMENT_KINDS)})`),
+    check('attachments_status', sql`${t.status} IN (${inList(ATTACHMENT_STATUSES)})`),
+    check('attachments_position', sql`${t.position} BETWEEN 0 AND 99`),
+    check('attachments_attempts', sql`${t.attempts} BETWEEN 0 AND 100`),
+    check('attachments_error_code', sql`${t.errorCode} ~ '^[a-z0-9_]{1,64}$'`),
+    check(
+      'attachments_failed_has_error',
+      sql`${t.status} <> 'failed' OR ${t.errorCode} IS NOT NULL`,
+    ),
+    check(
+      'attachments_source_url',
+      sql`char_length(${t.sourceUrl}) BETWEEN 1 AND 2000 AND ${t.sourceUrl} ~* '^https://'`,
+    ),
+    check('attachments_source_cleared', sql`${t.status} <> 'stored' OR ${t.sourceUrl} IS NULL`),
+    check(
+      'attachments_stored_has_key',
+      sql`(${t.status} = 'stored') = (${t.storageKey} IS NOT NULL)`,
+    ),
+    check('attachments_stored_at', sql`(${t.status} = 'stored') = (${t.storedAt} IS NOT NULL)`),
+    check(
+      'attachments_storage_key_prefix',
+      sql`${t.storageKey} LIKE 'tenants/' || ${t.tenantId}::text || '/media/%' AND char_length(${t.storageKey}) <= 1024 AND position('..' IN ${t.storageKey}) = 0`,
+    ),
+    check(
+      'attachments_thumbnail_key_prefix',
+      sql`${t.thumbnailKey} LIKE 'tenants/' || ${t.tenantId}::text || '/media/%' AND char_length(${t.thumbnailKey}) <= 1024 AND position('..' IN ${t.thumbnailKey}) = 0`,
+    ),
+    check(
+      'attachments_thumbnail_needs_storage',
+      sql`${t.thumbnailKey} IS NULL OR ${t.storageKey} IS NOT NULL`,
+    ),
+    check(
+      'attachments_mime_type',
+      sql`${t.mimeType} ~ '^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$'`,
+    ),
+    check(
+      'attachments_size',
+      sql`${t.sizeBytes} BETWEEN 0 AND ${sql.raw(String(DEFAULT_MEDIA_MAX_BYTES))}`,
+    ),
+    check('attachments_file_name_length', sql`char_length(${t.fileName}) BETWEEN 1 AND 2000`),
+    check('attachments_dimensions', sql`${t.width} >= 0 AND ${t.height} >= 0`),
+    check('attachments_duration', sql`${t.durationMs} >= 0`),
+    index('attachments_pending_idx')
+      .on(t.tenantId, t.status, t.createdAt)
+      .where(sql`${t.status} = 'pending'`),
     tenantIsolation(),
   ],
 ).enableRLS();

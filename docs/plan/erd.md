@@ -87,7 +87,7 @@ erDiagram
 
 Lưới an toàn (S0-03, mở rộng ở S1-01/S1-03): mọi bảng có `tenant_id` bật RLS + FORCE + policy; bảng toàn hệ thống nằm trong danh sách miễn có lý do; `spa_app` không có quyền trên bảng `platform_*`; `spa_platform` chỉ có quyền trên danh sách ở bảng trên (test âm cho mỗi bảng khác).
 
-### 2.1 Bảng S2: Kênh Zalo, Chat, Khách tối thiểu (S2-01; `channel_accounts` và `channel_account_status_events`: migration 0032, S2-03; `customers`, `customer_identities`, `customer_assignees`, `conversations`, `conversation_reads`: migration 0033, S2-04; `channel_events_raw`: migration 0034, S2-05a; `messages`, `message_keys`: migration 0035, S2-05b; `attachments` chưa có migration)
+### 2.1 Bảng S2: Kênh Zalo, Chat, Khách tối thiểu (S2-01; `channel_accounts` và `channel_account_status_events`: migration 0032, S2-03; `customers`, `customer_identities`, `customer_assignees`, `conversations`, `conversation_reads`: migration 0033, S2-04; `channel_events_raw`: migration 0034, S2-05a; `messages`, `message_keys`: migration 0035, S2-05b; `attachments`: migration 0036, S2-05c)
 
 Role mới **`spa_gateway`** (Q-21 (a), chốt 02/11): không superuser, không `BYPASSRLS`, không sở hữu bảng, chỉ dùng trong `apps/zalo-gateway`; mọi đọc/ghi dữ liệu tenant qua `withTenant` dưới policy `tenant_isolation` thường (policy của các bảng dưới đây và của `tenant_encryption_keys` áp `TO spa_app, spa_migrator, spa_gateway` khi có dòng `spa_gateway` trong bảng). Ngoại lệ duy nhất của nó với bất biến 1 là hàm liệt kê `gateway_list_channel_accounts()` (dòng cuối). `spa_relay` không có quyền trên bảng nào dưới đây. Cột "—" = không quyền nào (test catalog âm). Cập nhật `CLAUDE.md` bất biến 1 + skill `tenant-data` cho `spa_gateway` (Q-21) và `platform_channel_health` (Q-25) là PR R3 riêng (S2-07, S2-18).
 
@@ -452,11 +452,28 @@ Unique `messages_account_target_key (tenant_id, id, sent_at, channel_account_id)
 
 Tên constraint: `message_keys_pkey`, `message_keys_key`, `message_keys_kind`, `message_keys_conversation_for_cli`, `message_keys_key_length`, `message_keys_external_id_uuid`, `message_keys_target_pair`, `message_keys_target_or_recall`, `message_keys_channel_account_fk`, `message_keys_conversation_fk`, `message_keys_message_fk`, `message_keys_message_conversation_fk`. Hai FK đích `DEFERRABLE INITIALLY DEFERRED`: kiểm khi COMMIT, cho đặt khóa với đích dự kiến trước tin. FK thứ hai thêm `conversation_id` ở cả hai phía (MATCH SIMPLE: chỉ kiểm khi `cli_msg_id` có hội thoại), nên không thể trỏ khóa tới tin khác tài khoản/hội thoại. `message_keys_external_id_uuid` bắt UUID chữ thường theo mẫu `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`. Index `message_keys_message_idx`. Trigger `pending_recall_final` gọi `keep_once_set('pending_recall_at')`; `no_truncate` gọi `refuse_truncate()`.
 
-FK tham chiếu bảng phân vùng (`message_keys_message_fk` → `messages`) tạo thêm constraint con cho từng phân vùng trên **bảng tham chiếu** với tên tự sinh, `conparentid <> 0`. Test liệt kê constraint gốc phải lọc `conparentid = 0` (cả `attachments` ở PR sau).
+FK tham chiếu bảng phân vùng (`message_keys_message_fk` → `messages`) tạo thêm constraint con cho từng phân vùng trên **bảng tham chiếu** với tên tự sinh, `conparentid <> 0`. Test liệt kê constraint gốc phải lọc `conparentid = 0` (bao gồm `attachments`, migration 0036).
 
 ### `attachments` (S2-05 schema, S2-09 ghi)
 
-`id`, `tenant_id`, `message_id` + `message_sent_at` (FK `(tenant_id, message_id, message_sent_at)` → `messages`), `position smallint not null default 0` (`UNIQUE (tenant_id, message_id, position)`; Zalo hiện một tệp mỗi tin), `kind` (`photo` \| `video` \| `file` \| `voice` \| `sticker`), `status` (`pending` \| `stored` \| `failed`, CHECK), `error_code` (`too_large`, `expired`, `host_refused`, `mime_mismatch`, …), `attempts smallint`, `source_url text` (link CDN Zalo để tải; **không bao giờ** vào DTO; xóa về null khi `stored`), `storage_key text` (`CHECK storage_key LIKE 'tenants/' || tenant_id || '/media/%'`), `thumbnail_key text` (cùng tiền tố), `mime_type` (theo byte đầu), `size_bytes bigint` (`CHECK size_bytes <= 52428800`), `file_name`, `width`, `height`, `duration_ms`, `stored_at`, `created_at`, `updated_at`. `CHECK (status = 'stored') = (storage_key IS NOT NULL)`. Index `(tenant_id, status, created_at) WHERE status = 'pending'` (đối soát job). Trình duyệt chỉ nhận URL ký sẵn ≤ 5 phút (US-INB-03).
+Migration 0036 (S2-05c); S2-09 ghi sau khi tải ngay media, kiểm MIME bằng magic bytes, lưu khóa `tenants/<tenant_id>/media/<yyyy>/<mm>/<message_id>/…`. Không trả CDN cho trình duyệt; URL ký sẵn ≤ 5 phút.
+
+`id` UUID PK, `tenant_id`, `message_id`, `message_sent_at` NOT NULL; FK `attachments_message_fk (tenant_id, message_id, message_sent_at)` → `messages (tenant_id, id, sent_at)`. `attachments_message_position_key` UNIQUE `(tenant_id, message_id, position)`. `position` smallint mặc định 0; `attempts` smallint mặc định 0; `status` mặc định `pending`; `created_at`, `updated_at` timestamptz mặc định now(). Các trường media tùy chọn: `source_url`, `storage_key`, `thumbnail_key`, `mime_type`, `size_bytes bigint`, `file_name`, `width`, `height`, `duration_ms`, `stored_at`, `error_code`.
+
+CHECK (tiền tố tên `attachments_`):
+- `kind`: `photo|video|file|voice|sticker`; `status`: `pending|stored|failed`.
+- `position`: 0–99; `attempts`: 0–100; `error_code`: `^[a-z0-9_]{1,64}$`; `failed_has_error`: failed ⇒ error_code khác NULL.
+- `source_url`: `source_url ~* '^https://'` (không phân biệt hoa thường), dài 1–2000; `source_cleared`: stored ⇒ source_url NULL. **source_url không bao giờ vào DTO**.
+- `stored_has_key`, `stored_at`: stored ⇔ storage_key khác NULL ⇔ stored_at khác NULL.
+- `storage_key_prefix`, `thumbnail_key_prefix`: tiền tố `tenants/` || tenant_id::text || `/media/`, không có `..`, dài ≤ 1024; `thumbnail_needs_storage`: thumbnail chỉ có khi có storage_key.
+- `mime_type`: `^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$`.
+- `size`: 0–52428800 (= `DEFAULT_MEDIA_MAX_BYTES`, 50 MiB); `file_name_length`: 1–2000; `dimensions`: width và height ≥ 0; `duration`: duration_ms ≥ 0. Trường tùy chọn có thể NULL.
+
+Index `attachments_pending_idx (tenant_id, status, created_at) WHERE status = 'pending'`. ENABLE + FORCE RLS, policy `tenant_isolation`; trigger `no_truncate` → `refuse_truncate()`. spa_app SELECT, INSERT; UPDATE chỉ `attempts`, `duration_ms`, `error_code`, `height`, `mime_type`, `size_bytes`, `source_url`, `status`, `storage_key`, `stored_at`, `thumbnail_key`, `updated_at`, `width`; không DELETE. spa_platform, spa_relay, PUBLIC không có quyền.
+
+Trigger `media_final` BEFORE UPDATE gọi `attachments_final()` bằng quyền người gọi (SECURITY INVOKER), `search_path=pg_catalog`, không cấp EXECUTE cho PUBLIC. Khi OLD.status là `stored`, không được đổi `status`, `storage_key`, `stored_at` (kể cả xóa về NULL); ghi lại cùng giá trị vẫn được. `thumbnail_key` được đặt một lần từ NULL, sau đó không đổi/xóa. `failed → pending` chỉ được khi `attempts` tăng. Mọi vi phạm trả SQLSTATE 23514; không bỏ qua hoặc tự sửa giá trị.
+
+Ingest S2-09 phải đặt `source_url=NULL`, tạo dòng `failed` kèm `error_code` khi `href` không hợp lệ, để không rollback cả tin nhắn. CHECK chỉ kiểm tiền tố https và độ dài; bộ kiểm URL/host của S2-09 vẫn bắt buộc.
 
 ### `channel_events_raw` (S2-05, phân vùng RANGE theo tháng của `stream_at`, append-only)
 
