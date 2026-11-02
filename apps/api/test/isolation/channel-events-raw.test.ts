@@ -62,6 +62,21 @@ describe('channel_events_raw as spa_app', () => {
     expect(count.rows[0]?.n).toBe(1);
   });
 
+  it('accepts previous-month backlog with a 20-digit Redis sequence', async () => {
+    const a = await fixture();
+    const now = new Date(a.ms);
+    const ms = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1) - 1;
+    const raw = {
+      ...a,
+      ms,
+      streamId: `${ms}-18446744073709551615`,
+      streamAt: new Date(ms).toISOString(),
+    };
+    expect((await asApp(a.tenantId, insert(raw))).rows).toHaveLength(1);
+    expect(Date.parse(String((await read(a)).rows[0]?.stream_at))).toBe(ms);
+    expect((await asApp(a.tenantId, insert(raw))).rows).toHaveLength(0);
+  });
+
   it('refuses client-stamped created_at', async () => {
     const a = await fixture();
     expect(

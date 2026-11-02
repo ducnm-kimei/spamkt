@@ -13,7 +13,7 @@ DECLARE
 BEGIN
  IF current_user <> 'spa_migrator' THEN RAISE EXCEPTION 'suite must run as spa_migrator'; END IF;
  SELECT array_agg(p) INTO names FROM tenant_partitions_ensure('public.channel_events_raw', '2099-11-01') p;
- IF names IS DISTINCT FROM ARRAY['channel_events_raw_y2099m11','channel_events_raw_y2099m12','channel_events_raw_y2100m01','channel_events_raw_y2100m02'] THEN
+ IF names IS DISTINCT FROM ARRAY['channel_events_raw_y2099m10','channel_events_raw_y2099m11','channel_events_raw_y2099m12','channel_events_raw_y2100m01','channel_events_raw_y2100m02'] THEN
   RAISE EXCEPTION 'rollover names differ: %', names;
  END IF;
  IF current_setting('app.tenant_id', true) IS DISTINCT FROM before_tenant OR
@@ -108,7 +108,7 @@ BEGIN
  -- 2. Idempotency and canonical rollover bounds.
  SELECT count(*) INTO n FROM tenant_partitions_ensure(parent,'2099-11-01');
  IF n<>0 THEN RAISE EXCEPTION 'second ensure created partitions'; END IF;
- FOR i IN 0..3 LOOP
+ FOR i IN -1..3 LOOP
   month_start := ('2099-11-01'::date+make_interval(months=>i))::date;
   part := 'channel_events_raw_'||to_char(month_start,'"y"YYYY"m"MM');
   IF (SELECT pg_get_expr(relpartbound,oid) FROM pg_class WHERE oid=to_regclass('public.'||part)) IS DISTINCT FROM audit_logs_month_bound(month_start) THEN
@@ -126,7 +126,12 @@ BEGIN
  INSERT INTO branches(id,tenant_id,name) VALUES(ba,a,'Raw A');
  INSERT INTO users(id,tenant_id,full_name,email) VALUES(ua,a,'A','a@spa.vn');
  INSERT INTO channel_accounts(id,tenant_id,branch_id,kind,created_by) VALUES(ca,a,ba,'zalo_personal',ua),(ca2,a,ba,'zalo_personal',ua);
- -- 3. UTC routing under a non-UTC session.
+ -- 3. Backlogged raw from the previous month routes before checking December/January.
+ INSERT INTO channel_events_raw(id,tenant_id,channel_account_id,stream_id,stream_at,event_type,payload)
+ VALUES(gen_random_uuid(),a,ca,(extract(epoch FROM '2099-10-31T23:59:59.999Z'::timestamptz)*1000)::bigint::text||'-0',
+   '2099-10-31T23:59:59.999Z','message','{}') RETURNING tableoid::regclass::text INTO got;
+ IF got<>'channel_events_raw_y2099m10' THEN RAISE EXCEPTION 'backlog route: %', got; END IF;
+ -- UTC routing under a non-UTC session.
  PERFORM set_config('TimeZone','Asia/Ho_Chi_Minh',true);
  sid := (extract(epoch FROM at_time)*1000)::bigint::text||'-0';
  INSERT INTO channel_events_raw(id,tenant_id,channel_account_id,stream_id,stream_at,event_type,external_event_id,payload)
@@ -149,7 +154,16 @@ BEGIN
  INSERT INTO channel_events_raw(id,tenant_id,channel_account_id,stream_id,stream_at,event_type,payload)
  VALUES(gen_random_uuid(),a,ca2,sid,at_time,'message','{}');
  IF (SELECT count(*) FROM channel_events_raw WHERE stream_id=sid)<>2 THEN RAISE EXCEPTION 'account key not scoped'; END IF;
- -- 5. Core-derived CHECKs only; no payload size restriction.
+ -- 5. Redis sequence accepts the full 20-digit u64 maximum; 21 digits fail.
+ INSERT INTO channel_events_raw(id,tenant_id,channel_account_id,stream_id,stream_at,event_type,payload)
+ VALUES(gen_random_uuid(),a,ca,split_part(sid,'-',1)||'-18446744073709551615',at_time,'message','{}');
+ BEGIN
+  INSERT INTO channel_events_raw(id,tenant_id,channel_account_id,stream_id,stream_at,event_type,payload)
+  VALUES(gen_random_uuid(),a,ca,split_part(sid,'-',1)||'-'||repeat('1',21),at_time,'message','{}');
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL;
+ END;
+ -- Core-derived CHECKs only; no payload size restriction.
  BEGIN
   INSERT INTO channel_events_raw(id,tenant_id,channel_account_id,stream_id,stream_at,event_type,external_event_id,payload) VALUES(gen_random_uuid(),a,ca,'abc',at_time,'message',NULL,'{}');
   RAISE EXCEPTION 'expected check_violation';
@@ -282,7 +296,18 @@ BEGIN
  EXCEPTION WHEN invalid_parameter_value THEN NULL;
  END;
 
- -- 8. Runway and maintenance.
+ -- Non-owner guard executes before the closed-list check, locking or creating anything.
+ -- pg_class is owned by the bootstrap superuser, not spa_migrator; no role grants needed.
+ BEGIN
+  PERFORM tenant_partitions_ensure('pg_catalog.pg_class','2102-01-01');
+  RAISE EXCEPTION 'expected object_not_in_prerequisite_state';
+ EXCEPTION WHEN object_not_in_prerequisite_state THEN
+  IF position('caller must own parent' IN SQLERRM)=0 THEN RAISE EXCEPTION 'wrong owner failure: %',SQLERRM; END IF;
+ END;
+ IF to_regclass('public.pg_class_y2102m01') IS NOT NULL THEN RAISE EXCEPTION 'non-owner created a table'; END IF;
+ -- 8. Runway counts future coverage from the requested month, including a backlog month.
+ IF tenant_partitions_runway(parent,'2099-10-15')<>4 THEN RAISE EXCEPTION 'backlog runway differs'; END IF;
+ -- Runway and maintenance.
  IF tenant_partitions_runway(parent,'2099-11-15')<>3 OR tenant_partitions_runway(parent,'2098-01-15')<>-1 THEN
   RAISE EXCEPTION 'runway differs'; END IF;
  got := tenant_partitions_maintenance(2,false);

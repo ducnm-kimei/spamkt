@@ -1659,7 +1659,7 @@ export const conversationReads = pgTable(
 
 // S2-05a: PARTITION BY RANGE (stream_at) exists only in migration 0034.
 // channel_events_raw_yYYYYmMM partitions are created by tenant_partitions_ensure()
-// for the current UTC month + 3; no DEFAULT partition. drizzle-kit must never
+// for the previous UTC month, current month + 3; no DEFAULT partition. drizzle-kit must never
 // regenerate this table. Every unique constraint includes the partition key.
 // Decision 16: stream_at is derived from the Redis entry id, enforced by CHECK.
 // Q-23 (a): 30 days; S2-10 drops expired partitions. spa_app has SELECT and
@@ -1690,10 +1690,10 @@ export const channelEventsRaw = pgTable(
       columns: [t.tenantId, t.channelAccountId],
       foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
     }),
-    check('channel_events_raw_stream_id_format', sql`${t.streamId} ~ '^[0-9]{1,15}-[0-9]{1,19}$'`),
+    check('channel_events_raw_stream_id_format', sql`${t.streamId} ~ '^[0-9]{1,15}-[0-9]{1,20}$'`),
     check(
       'channel_events_raw_stream_at_matches_id',
-      sql`CASE WHEN ${t.streamId} ~ '^[0-9]{1,15}-[0-9]{1,19}$' THEN extract(epoch FROM ${t.streamAt}) * 1000 = split_part(${t.streamId}, '-', 1)::numeric ELSE false END`,
+      sql`CASE WHEN ${t.streamId} ~ '^[0-9]{1,15}-[0-9]{1,20}$' THEN extract(epoch FROM ${t.streamAt}) * 1000 = split_part(${t.streamId}, '-', 1)::numeric ELSE false END`,
     ),
     check('channel_events_raw_event_type_format', sql`${t.eventType} ~ '^[a-z][a-z0-9_.]{0,63}$'`),
     check(

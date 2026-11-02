@@ -6,6 +6,8 @@
 -- Like 0005: standalone empty table then ATTACH, advisory wait under 5min, DDL under 3s,
 -- protected before attachment, no tenant GUC touched, and inherited constraints verified.
 -- Unlike 0005: <table>_yYYYYmMM names and cloned row triggers verified through tgparentid.
+-- Only the parent owner may ensure partitions, checked before advisory locks or DDL.
+-- Raw events also cover anchor - 1 month for a Redis backlog crossing a month boundary.
 -- Reuses audit_logs_month_bound for canonical UTC bounds. No retention drops until S2-10.
 -- Postgres upgrade checklist: the ATTACH path relies on RI_Initial_Check skipping its join query
 -- when the user lacks SELECT on the referencing table (undocumented). Owner SELECT is revoked
@@ -30,8 +32,8 @@ CREATE TABLE "channel_events_raw" (
  "created_at" timestamp with time zone DEFAULT now() NOT NULL,
  CONSTRAINT "channel_events_raw_pkey" PRIMARY KEY("tenant_id","id","stream_at"),
  CONSTRAINT "channel_events_raw_stream_key" UNIQUE("tenant_id","channel_account_id","stream_id","stream_at"),
- CONSTRAINT "channel_events_raw_stream_id_format" CHECK (stream_id ~ '^[0-9]{1,15}-[0-9]{1,19}$'),
- CONSTRAINT "channel_events_raw_stream_at_matches_id" CHECK (CASE WHEN stream_id ~ '^[0-9]{1,15}-[0-9]{1,19}$' THEN extract(epoch FROM stream_at) * 1000 = split_part(stream_id, '-', 1)::numeric ELSE false END),
+ CONSTRAINT "channel_events_raw_stream_id_format" CHECK (stream_id ~ '^[0-9]{1,15}-[0-9]{1,20}$'),
+ CONSTRAINT "channel_events_raw_stream_at_matches_id" CHECK (CASE WHEN stream_id ~ '^[0-9]{1,15}-[0-9]{1,20}$' THEN extract(epoch FROM stream_at) * 1000 = split_part(stream_id, '-', 1)::numeric ELSE false END),
  CONSTRAINT "channel_events_raw_event_type_format" CHECK (event_type ~ '^[a-z][a-z0-9_.]{0,63}$'),
  CONSTRAINT "channel_events_raw_external_event_id_length" CHECK (char_length(external_event_id) BETWEEN 1 AND 128),
  CONSTRAINT "channel_events_raw_payload_object" CHECK (jsonb_typeof(payload) = 'object'),
@@ -88,9 +90,15 @@ DECLARE
 	part text;
 	bound text;
 	rel regclass;
+	first_month integer;
 BEGIN
 	IF anchor IS NULL OR anchor <> date_trunc('month', anchor)::date THEN
 		RAISE EXCEPTION 'tenant_partitions_ensure: anchor must be the first day of a month' USING ERRCODE = '22023';
+	END IF;
+	IF parent IS NOT NULL AND NOT EXISTS (
+		SELECT 1 FROM pg_class WHERE oid = parent AND relowner = current_user::regrole
+	) THEN
+		RAISE EXCEPTION 'tenant_partitions_ensure: caller must own parent %', parent USING ERRCODE = '55000';
 	END IF;
 	IF parent IS NULL OR NOT (parent = ANY(public.tenant_partitioned_tables())) THEN
 		RAISE EXCEPTION 'tenant_partitions_ensure: parent is not in the closed list' USING ERRCODE = '22023';
@@ -104,7 +112,8 @@ BEGIN
 	IF EXISTS (SELECT 1 FROM pg_partitioned_table WHERE partrelid = parent AND partdefid <> 0) THEN
 		RAISE EXCEPTION 'parent must not have a default partition' USING ERRCODE = '55000';
 	END IF;
-	FOR i IN 0..3 LOOP
+	first_month := CASE WHEN parent = 'public.channel_events_raw'::regclass THEN -1 ELSE 0 END;
+	FOR i IN first_month..3 LOOP
 		month_start := (anchor + make_interval(months => i))::date;
 		part := (SELECT relname FROM pg_class WHERE oid = parent) || '_' || to_char(month_start, '"y"YYYY"m"MM');
 		bound := public.audit_logs_month_bound(month_start);
