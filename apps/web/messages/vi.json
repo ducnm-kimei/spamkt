@@ -781,5 +781,180 @@
       "unavailable": "Không kết nối được máy chủ.",
       "retry": "Thử lại"
     }
+  },
+  "platform": {
+    "brand": "Quản trị nền tảng",
+    "login": {
+      "title": "Quản trị nền tảng",
+      "email": "Email",
+      "password": "Mật khẩu",
+      "totp": "Mã xác thực (6 số)",
+      "totpHint": "Mã trong ứng dụng xác thực của bạn.",
+      "submit": "Đăng nhập",
+      "submitting": "Đang đăng nhập…",
+      "required": "Nhập email, mật khẩu và mã 6 số.",
+      "offline": "Không có kết nối. Hãy kiểm tra mạng rồi thử lại.",
+      "showPassword": "Hiện mật khẩu",
+      "hidePassword": "Ẩn mật khẩu"
+    },
+    "errors": {
+      "invalid": "Sai thông tin đăng nhập.",
+      "tooMany": "Thử lại sau {minutes} phút.",
+      "tooManyUnknown": "Thử lại sau ít phút.",
+      "unavailable": "Chưa đăng nhập được. Thử lại sau ít phút."
+    },
+    "shell": {
+      "loading": "Đang tải…",
+      "logout": "Thoát",
+      "unavailable": "Không kết nối được máy chủ.",
+      "retry": "Thử lại"
+    },
+    "tenants": {
+      "title": "Tenant",
+      "count": "{count} tenant",
+      "create": "Tạo tenant",
+      "filters": {
+        "label": "Lọc tenant",
+        "search": "Tìm tên hoặc slug",
+        "status": "Trạng thái",
+        "all": "Tất cả trạng thái"
+      },
+      "status": {
+        "active": "Hoạt động",
+        "suspended": "Tạm ngưng"
+      },
+      "columns": {
+        "name": "Tên spa",
+        "domain": "Tên miền",
+        "plan": "Gói",
+        "branches": "Cơ sở",
+        "users": "User",
+        "status": "Trạng thái"
+      },
+      "list": {
+        "aria": "Danh sách tenant",
+        "loading": "Đang tải…",
+        "loadError": "Không tải được danh sách tenant.",
+        "retry": "Thử lại",
+        "loadMore": "Tải thêm",
+        "empty": "Chưa có tenant nào.",
+        "noMatch": "Không có tenant khớp bộ lọc.",
+        "noPlan": "Chưa có gói",
+        "overQuota": "Vượt hạn mức",
+        "noDomain": "Chưa có"
+      },
+      "new": {
+        "title": "Tạo tenant mới",
+        "back": "Tenant",
+        "spa": "Spa",
+        "name": "Tên spa",
+        "slug": "Slug",
+        "slugHint": "3–40 ký tự: chữ thường, số, dấu gạch ngang giữa.",
+        "slugBad": "Slug chưa đúng định dạng.",
+        "slugReserved": "Slug này thuộc danh sách tên dành riêng.",
+        "slugOk": "Định dạng hợp lệ (trùng tên do máy chủ kiểm khi tạo).",
+        "plan": "Gói",
+        "pickPlan": "Chọn gói",
+        "noPlans": "Chưa có gói nào đang bán để chọn.",
+        "branchQuota": "Cơ sở tối đa",
+        "userQuota": "User tối đa",
+        "quotaHint": "Để trống = theo gói (số mờ là mặc định của gói đã chọn).",
+        "firstBranch": "Cơ sở đầu tiên",
+        "branchName": "Tên cơ sở",
+        "owner": "Chủ sở hữu",
+        "ownerName": "Họ tên",
+        "ownerPhone": "SĐT",
+        "ownerEmail": "Email",
+        "ownerHint": "Cần ít nhất SĐT hoặc email.",
+        "submit": "Tạo tenant",
+        "submitting": "Đang tạo…",
+        "cancel": "Hủy",
+        "required": "Nhập tên spa, slug, gói, tên cơ sở đầu tiên, họ tên chủ sở hữu và ít nhất SĐT hoặc email.",
+        "created": "Đã tạo {name}. Gửi link kích hoạt cho chủ sở hữu (chỉ hiện một lần):",
+        "open": "Mở tenant",
+        "createAnother": "Tạo tenant khác"
+      },
+      "errors": {
+        "slugTaken": "Slug này đã có tenant dùng.",
+        "slugReserved": "Slug này thuộc danh sách tên dành riêng.",
+        "planUnknown": "Gói không tồn tại hoặc đã ngừng bán.",
+        "domainTaken": "Tên miền mặc định đang thuộc tenant khác.",
+        "invalid": "Thông tin chưa hợp lệ. Kiểm tra lại các trường.",
+        "forbidden": "Không thực hiện được (yêu cầu không hợp lệ).",
+        "stateConflict": "Trạng thái tenant đã thay đổi. Tải lại.",
+        "domainProtected": "Tên miền này được dành riêng cho hệ thống.",
+        "domainLimit": "Tenant đã đủ số tên miền tối đa.",
+        "domainDefault": "Không gỡ được tên miền mặc định.",
+        "ownerNotInvited": "Chủ sở hữu đã kích hoạt, không cần link nữa.",
+        "generic": "Chưa thực hiện được. Thử lại sau ít phút."
+      },
+      "detail": {
+        "back": "Tenant",
+        "loadError": "Không tải được tenant.",
+        "retry": "Thử lại",
+        "notFound": "Không tìm thấy tenant này.",
+        "suspend": "Tạm ngưng",
+        "reactivate": "Kích hoạt lại",
+        "suspendTitle": "Tạm ngưng tenant?",
+        "suspendBody": "Nhân viên của {name} sẽ không đăng nhập được và các phiên đang mở bị chặn. Tin khách gửi tới Zalo vẫn được nhận và lưu. Kích hoạt lại thì nhân viên đăng nhập lại từ đầu.",
+        "reason": "Lý do (chỉ để tham khảo)",
+        "suspendConfirm": "Tạm ngưng",
+        "suspended": "Đã tạm ngưng tenant.",
+        "reactivated": "Đã kích hoạt lại tenant.",
+        "reasons": {
+          "non_payment": "Chưa thanh toán",
+          "policy_violation": "Vi phạm chính sách",
+          "security": "Bảo mật",
+          "owner_request": "Chủ spa yêu cầu",
+          "other": "Lý do khác"
+        },
+        "plan": {
+          "title": "Gói và hạn mức",
+          "edit": "Sửa",
+          "summary": "{plan} · Cơ sở {branches}/{branchQuota} · User {users}/{userQuota}",
+          "none": "Chưa có gói",
+          "editTitle": "Sửa gói và hạn mức",
+          "planLabel": "Gói",
+          "branchQuota": "Cơ sở tối đa",
+          "userQuota": "User tối đa",
+          "save": "Lưu",
+          "saving": "Đang lưu…",
+          "cancel": "Hủy",
+          "saved": "Đã lưu gói và hạn mức.",
+          "nothing": "Chưa đổi gì.",
+          "invalidQuota": "Hạn mức là số nguyên từ 1.",
+          "warnBranches": "Hạn mức cơ sở thấp hơn số cơ sở đang dùng. Đã lưu; spa không tạo thêm cơ sở được cho tới khi dưới hạn mức.",
+          "warnUsers": "Hạn mức user thấp hơn số user đang dùng. Đã lưu; spa không thêm nhân viên được cho tới khi dưới hạn mức."
+        },
+        "domains": {
+          "title": "Tên miền",
+          "add": "Thêm tên miền",
+          "default": "Mặc định",
+          "remove": "Gỡ",
+          "removeLabel": "Gỡ {host}",
+          "hostname": "Tên miền",
+          "hostHint": "Ví dụ hoamai.vn (chữ thường, không có đường dẫn).",
+          "addTitle": "Thêm tên miền",
+          "addSubmit": "Thêm",
+          "adding": "Đang thêm…",
+          "cancel": "Hủy",
+          "added": "Đã thêm tên miền.",
+          "removed": "Đã gỡ tên miền.",
+          "removeTitle": "Gỡ tên miền?",
+          "removeBody": "{host} sẽ không còn mở được tenant này ngay lập tức.",
+          "removeConfirm": "Gỡ tên miền",
+          "tls": "TLS cấu hình ở bước triển khai riêng.",
+          "empty": "Chưa có tên miền."
+        },
+        "owner": {
+          "title": "Chủ sở hữu",
+          "reissue": "Cấp lại link kích hoạt",
+          "hint": "Chỉ dùng khi chủ sở hữu ban đầu chưa kích hoạt (mất link).",
+          "linkTitle": "Link kích hoạt chủ sở hữu",
+          "linkBody": "Gửi link này cho chủ sở hữu của {name}. Link chỉ hiện một lần.",
+          "close": "Đóng"
+        }
+      }
+    }
   }
 }
