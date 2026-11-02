@@ -64,6 +64,7 @@
 // PLATFORM_JWT_SECRET_FILE, PLATFORM_TOTP_KEY_* (S1-15f, Super Admin): parsed by platform-auth.ts
 // for APP_ROLE=api only, each key distinct from every tenant key; the inline PLATFORM_JWT_SECRET and
 // PLATFORM_TOTP_KEY are refused everywhere and scrubbed like CRYPTO_MASTER_KEY.
+import { loadChannelConfig, type ApiChannelConfig } from './channel.js';
 import { X509Certificate } from 'node:crypto';
 import { isIP } from 'node:net';
 import { type DynamicModule, Global, Inject, Module } from '@nestjs/common';
@@ -91,6 +92,7 @@ import {
   required,
 } from './database.js';
 
+export type { ApiChannelConfig } from './channel.js';
 export type { ApiAuthConfig } from './auth.js';
 export type { ApiPlatformAuthConfig } from './platform-auth.js';
 export type { ApiCryptoConfig } from './crypto.js';
@@ -143,6 +145,7 @@ export interface ApiRedisConfig {
 }
 
 export interface ApiConfig {
+  readonly channel: ApiChannelConfig;
   readonly nodeEnv: NodeEnv;
   readonly role: AppRole;
   /** Minimum level of the API logs. */
@@ -421,7 +424,17 @@ function parseApiConfig(env: Env): ApiConfig {
     missing.push(...storageConfig.missing);
     invalid.push(...storageConfig.invalid);
   }
+  let channel: ApiChannelConfig | undefined;
+  let channelError: ConfigError | undefined;
+  try {
+    channel = loadChannelConfig(env);
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    channelError = error;
+    invalid.push(...error.invalid);
+  }
   if (
+    channel === undefined ||
     knownNodeEnv === undefined ||
     database === undefined ||
     !storageConfig.ok ||
@@ -444,6 +457,7 @@ function parseApiConfig(env: Env): ApiConfig {
       ...(platformAuthConfig.ok ? {} : platformAuthConfig.reasons),
       ...(storageConfig.ok ? {} : storageConfig.reasons),
       ...redis.reasons,
+      ...channelError?.reasons,
     });
   }
   const push = pushConfig.value;
@@ -452,6 +466,7 @@ function parseApiConfig(env: Env): ApiConfig {
   const storage = storageConfig.value;
   return Object.freeze({
     nodeEnv,
+    channel,
     role,
     logLevel,
     database,
@@ -635,6 +650,7 @@ export class ApiConfigModule {
     // one already read. The password and master key stay functions in the copy.
     const value: ApiConfig = Object.freeze({
       ...config,
+      channel: Object.freeze({ ...config.channel }),
       database: Object.freeze({ ...config.database }),
       crypto: Object.freeze({ ...config.crypto }),
       redis: Object.freeze({ ...config.redis }),

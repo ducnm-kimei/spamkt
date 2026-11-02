@@ -1,0 +1,180 @@
+// S2-03b: spa_app repository integration, RLS ownership, column grants and branch-lock limits.
+// Fresh tenants isolate every test; no global catalogue writes or table-wide count assertions.
+import { and, eq, sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, describe, expect, it } from 'vitest';
+import { branches, channelAccounts, users } from '../../src/db/schema/index.js';
+import {
+  accountBelongsToTenant,
+  CHANNEL_ACCOUNT_COLUMNS,
+  createChannelAccount,
+} from '../../src/modules/channel/channel-account.repository.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { relayOwnership } from '../../src/platform/outbox/relay.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
+
+async function fixture() {
+  const tenantId = await createTestTenant('Channel repository');
+  const branchId = uuidv7();
+  const createdBy = uuidv7();
+  await withTenant(tenantId, async (tx) => {
+    await tx.insert(branches).values({ id: branchId, tenantId, name: 'Branch' });
+    await tx
+      .insert(users)
+      .values({ id: createdBy, tenantId, fullName: 'Owner', email: 'owner@spa.vn' });
+  });
+  return { tenantId, branchId, createdBy, kind: 'zalo_personal' as const };
+}
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+const create = (a: Fixture, limit = 1) =>
+  withTenant(a.tenantId, (tx) => createChannelAccount(tx, a, limit));
+const remove = (a: Fixture, id: string) =>
+  withTenant(a.tenantId, (tx) =>
+    tx.execute(sql`
+  UPDATE channel_accounts SET lifecycle = 'removed', desired_state = 'stopped', removed_at = now()
+  WHERE id = ${id}
+`),
+  );
+afterAll(closeDatabase);
+
+describe('accountBelongsToTenant', () => {
+  it('accepts only own active accounts, including through relayOwnership', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    const own = await create(a);
+    const foreign = await create(b);
+    if (!own.ok || !foreign.ok) throw new Error('fixture creation refused');
+    expect(await withTenant(a.tenantId, (tx) => accountBelongsToTenant(tx, own.id))).toBe(true);
+    expect(await withTenant(b.tenantId, (tx) => accountBelongsToTenant(tx, own.id))).toBe(false);
+    for (const id of [uuidv7(), 'not-a-uuid']) {
+      expect(await withTenant(a.tenantId, (tx) => accountBelongsToTenant(tx, id))).toBe(false);
+    }
+    const owns = relayOwnership(accountBelongsToTenant);
+    expect(await owns(a.tenantId, own.id)).toBe(true);
+    expect(await owns(a.tenantId, foreign.id)).toBe(false);
+    await remove(a, own.id);
+    expect(await withTenant(a.tenantId, (tx) => accountBelongsToTenant(tx, own.id))).toBe(false);
+  });
+  it('rejects malformed ids without querying', async () => {
+    const a = await fixture();
+    await withTenant(a.tenantId, async (tx) => {
+      // An accidental query after this statement would fail with division_by_zero's aborted tx.
+      await tx.execute(sql`SAVEPOINT malformed_id`);
+      await tx.execute(sql`SELECT 1/0`).catch(() => undefined);
+      expect(await accountBelongsToTenant(tx, 'not-a-uuid')).toBe(false);
+      await tx.execute(sql`ROLLBACK TO SAVEPOINT malformed_id`);
+    });
+  });
+});
+
+describe('createChannelAccount', () => {
+  it.each([1, 2])('enforces limit %i and releases capacity on removal', async (limit) => {
+    const a = await fixture();
+    const ids: string[] = [];
+    for (let i = 0; i < limit; i++) {
+      const result = await create(a, limit);
+      expect(result.ok).toBe(true);
+      if (result.ok) ids.push(result.id);
+    }
+    expect(await create(a, limit)).toEqual({ ok: false, code: 'CHANNEL_ACCOUNT_LIMIT' });
+    await remove(a, ids[0]!);
+    expect((await create(a, limit)).ok).toBe(true);
+  });
+  it('refuses an archived branch', async () => {
+    const a = await fixture();
+    await withTenant(a.tenantId, (tx) =>
+      tx
+        .update(branches)
+        .set({ status: 'archived', archivedAt: new Date() })
+        .where(eq(branches.id, a.branchId)),
+    );
+    expect(await create(a)).toEqual({ ok: false, code: 'BRANCH_ARCHIVED' });
+  });
+  it('hides foreign and missing branches', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    for (const branchId of [b.branchId, uuidv7()]) {
+      expect(await create({ ...a, branchId })).toEqual({ ok: false, code: 'BRANCH_NOT_FOUND' });
+    }
+  });
+  it.each([0, 1.5])('rejects invalid programming limit %s', async (limit) => {
+    const a = await fixture();
+    await expect(create(a, limit)).rejects.toThrow(RangeError);
+  });
+  it.each(['zalo_personal', 'zalo_oa'] as const)(
+    'inserts %s with defaults and a readable projection',
+    async (kind) => {
+      const a = await fixture();
+      const id = uuidv7();
+      expect(
+        await withTenant(a.tenantId, (tx) => createChannelAccount(tx, { ...a, kind, id }, 1)),
+      ).toEqual({ ok: true, id });
+      const rows = await withTenant(a.tenantId, (tx) =>
+        tx.select(CHANNEL_ACCOUNT_COLUMNS).from(channelAccounts).where(eq(channelAccounts.id, id)),
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        id,
+        kind,
+        lifecycle: 'active',
+        desiredState: 'running',
+        sessionState: 'qr_required',
+        createdBy: a.createdBy,
+      });
+    },
+  );
+  it('serialises simultaneous connects under the branch lock', async () => {
+    const a = await fixture();
+    let locked!: () => void;
+    const firstLocked = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    let requested!: () => void;
+    const secondRequested = new Promise<void>((resolve) => {
+      requested = resolve;
+    });
+    const results = await Promise.all([
+      withTenant(a.tenantId, async (tx) => {
+        const result = await createChannelAccount(tx, a, 1);
+        locked();
+        await secondRequested;
+        // Keep the lock while the second transaction issues its branch lock request.
+        await tx.execute(sql`SELECT pg_sleep(0.2)`);
+        return result;
+      }),
+      withTenant(a.tenantId, async (tx) => {
+        await firstLocked;
+        const result = createChannelAccount(tx, a, 1);
+        requested();
+        return result;
+      }),
+    ]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.filter((r) => !r.ok)).toEqual([{ ok: false, code: 'CHANNEL_ACCOUNT_LIMIT' }]);
+    const rows = await withTenant(a.tenantId, (tx) =>
+      tx
+        .select({ id: channelAccounts.id })
+        .from(channelAccounts)
+        .where(
+          and(eq(channelAccounts.branchId, a.branchId), eq(channelAccounts.lifecycle, 'active')),
+        ),
+    );
+    expect(rows).toHaveLength(1);
+  });
+  it('projects exactly the columns spa_app may SELECT', async () => {
+    const a = await fixture();
+    expect(Object.keys(CHANNEL_ACCOUNT_COLUMNS)).not.toContain('sessionEnc');
+    const grants = await withTenant(a.tenantId, (tx) =>
+      tx.execute<{ column_name: string }>(sql`
+      SELECT column_name FROM information_schema.column_privileges
+      WHERE table_schema = 'public' AND table_name = 'channel_accounts'
+        AND grantee = 'spa_app' AND privilege_type = 'SELECT'
+    `),
+    );
+    expect(
+      Object.values(CHANNEL_ACCOUNT_COLUMNS)
+        .map((column) => column.name)
+        .sort(),
+    ).toEqual(grants.rows.map((row) => row.column_name).sort());
+  });
+});
