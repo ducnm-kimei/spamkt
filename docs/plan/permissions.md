@@ -98,6 +98,19 @@ Thân lỗi 404 giống hệt nhau cho "không tồn tại", "ngoài phạm vi",
 
 ## 7. (dành cho chi tiết theo module S2+)
 
+### 7.1 Chia khách lạ và hàng chờ "chưa phân công" (chat, S2–S3; quyết định Q-20, 02/11/2026)
+
+Chủ dự án chốt **(b) kèm (c) làm nền**. Quy tắc áp khi Worker tìm hoặc tạo `customer` + `conversation` (brief §6 bước 4):
+
+1. **Khách đã có người phụ trách** (sale phụ trách và/hoặc KTV, bác sỹ quen): hội thoại thuộc họ ngay. Một khách có **nhiều người phụ trách** (khách A: Sale 1 + KTV 1; khách B: Sale 1 + KTV 2); cả hai người thấy và trả lời. Mỗi người chỉ thấy khách của mình (`assigned`).
+2. **Khách lạ** (chưa có hồ sơ hoặc chưa có người phụ trách): hội thoại vào **hàng chờ "chưa phân công" của cơ sở** có tài khoản Zalo nhận tin. Realtime và push gửi cho: Quản lý (`chat.assign` ở `branch`/`all`) và **các sale đang trực** (xem P-03). Ai bấm **"Nhận"** trước thì thành người phụ trách (thao tác nguyên tử ở server; người bấm sau nhận thông báo "đã có người nhận"). Người nhận không cần `chat.assign`.
+3. **Quá X phút chưa ai nhận** (X là ngưỡng SLA mặc định, Q-06): cảnh báo Quản lý cơ sở. Quản lý gán thủ công bất kỳ lúc nào (`chat.assign`).
+4. **KTV/bác sỹ** do sale hoặc Quản lý gán sau theo dịch vụ; không nằm trong luồng "Nhận" của khách lạ.
+5. **Khách trả lời campaign** vào hộp chat của người phụ trách (brief §9); nếu chưa có thì áp mục 2.
+6. Mọi lần gán, nhận, chuyển ghi audit log (đã có trong danh mục).
+
+Chống leo thang giữ nguyên: "Nhận" chỉ gán cho **chính người bấm**; không gán thay người khác nếu thiếu `chat.assign`.
+
 ## 8. Bốn ca test bắt buộc
 
 Mỗi repository/endpoint mới có test:
@@ -116,3 +129,4 @@ Thêm câu hỏi dạng `P-NN` khi phát sinh; cook không tự trả lời thay
 | --- | --- | --- | --- | --- | --- |
 | P-01 | Tenant có được **sửa** 4 role hệ thống Quản lý, Bác sỹ, Sale, KTV không (Chủ sở hữu chắc chắn không)? Brief §5 gọi là "template", tenant "nhân bản và chỉnh". | (a) chỉ đọc; muốn khác thì nhân bản thành custom role; (b) sửa được, có nút "khôi phục mặc định"; (c) sửa được chỉ phạm vi, không thêm/bớt quyền | (a): khớp chữ "template", nâng cấp template về sau không đụng chỉnh sửa của tenant, ma trận §2 luôn đúng với role hệ thống | S1-13 | Đã chốt (24/10): (a) |
 | P-02 | Ai được **xem nhật ký thao tác** (audit log) trong tenant? Brief chỉ nói "ghi", danh mục quyền chưa có quyền xem. | (a) thêm quyền `audit.view` (Chủ sở hữu `all`; Quản lý mặc định tắt, bật được với `branch`); (b) chỉ Chủ sở hữu, gắn vào `tenant.settings`, không thêm quyền; (c) chưa làm màn xem ở Phase 1 | (a): tách quyền rõ, đúng mô hình `module.action` | S1-21 | Đã chốt (24/10): (a) quyền `audit.view` |
+| P-03 | Sale (`chat.view` ở `assigned`) **không** thấy hội thoại chưa gán, nên không nhận được khách lạ (Q-20). Cách cho sale đang trực thấy **hàng chờ chung của cơ sở**, chỉ phần chưa có người phụ trách, mà không thấy khách đã gán người khác. | (a) thêm quyền riêng `chat.queue` (xem và nhận hàng chờ chưa phân công của cơ sở; phạm vi `branch`), bật mặc định cho Sale, tắt cho KTV; (b) nới `chat.view` của Sale lên `branch` (thấy mọi khách của cơ sở: lộ nhiều hơn cần thiết); (c) chỉ Quản lý thấy hàng chờ | (a): đúng nguyên tắc ít quyền nhất, không lộ khách đã gán | S2 (trước khi viết hộp chat) | Chốt kèm Q-20 (02/11): (a), cấp quyền vào danh mục khi làm S2; "đang trực" lấy từ ca làm/chấm công hiện có (`shift.*`), chi tiết ở S2 |
