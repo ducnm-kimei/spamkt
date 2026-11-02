@@ -1580,6 +1580,7 @@ export const conversations = pgTable(
   },
   (t) => [
     unique('conversations_tenant_id_id_key').on(t.tenantId, t.id),
+    uniqueIndex('conversations_message_account_key').on(t.tenantId, t.id, t.channelAccountId),
     unique('conversations_thread_key').on(t.tenantId, t.channelAccountId, t.threadType, t.threadId),
     check(
       'conversations_thread_type',
@@ -1713,7 +1714,8 @@ export const channelEventsRaw = pgTable(
 ).enableRLS();
 
 // S2-05b: PARTITION BY RANGE (sent_at) exists only in migration 0035.
-// messages_yYYYYmMM partitions come from tenant_partitions_ensure(); no DEFAULT.
+// messages_yYYYYmMM partitions cover previous UTC month through current + 3; no DEFAULT.
+// tenant_partitions_ensure() verifies cloned triggers and root constraints (including UNIQUE).
 // Never regenerate with drizzle-kit. Decisions 8, 9, 17, 18: stable sent_at,
 // unpartitioned dedupe keys, immutable origin, set-once recalls and merges.
 // spa_app SELECT/INSERT; UPDATE only the migration's explicit columns; no DELETE.
@@ -1759,10 +1761,29 @@ export const messages = pgTable(
     receivedAt: timestamp('received_at', { withTimezone: true }).notNull(),
     recalledAt: timestamp('recalled_at', { withTimezone: true }),
     mergedIntoId: uuid('merged_into_id'),
+    mergedIntoSentAt: timestamp('merged_into_sent_at', { withTimezone: true }),
     ...timestamps(),
   },
   (t) => [
     primaryKey({ name: 'messages_pkey', columns: [t.tenantId, t.id, t.sentAt] }),
+    unique('messages_account_target_key').on(t.tenantId, t.id, t.sentAt, t.channelAccountId),
+    unique('messages_conversation_target_key').on(
+      t.tenantId,
+      t.id,
+      t.sentAt,
+      t.channelAccountId,
+      t.conversationId,
+    ),
+    check(
+      'messages_merge_target_pair',
+      sql`(${t.mergedIntoId} IS NULL) = (${t.mergedIntoSentAt} IS NULL)`,
+    ),
+    // DEFERRABLE INITIALLY DEFERRED is hand-written in 0035 (Drizzle cannot express it).
+    foreignKey({
+      name: 'messages_merged_into_fk',
+      columns: [t.tenantId, t.mergedIntoId, t.mergedIntoSentAt],
+      foreignColumns: [t.tenantId, t.id, t.sentAt],
+    }),
     check('messages_direction', sql`${t.direction} IN (${inList(MESSAGE_DIRECTIONS)})`),
     check('messages_origin', sql`${t.origin} IN (${inList(MESSAGE_ORIGINS)})`),
     check('messages_content_kind', sql`${t.contentKind} IN (${inList(MESSAGE_CONTENT_KINDS)})`),
@@ -1810,8 +1831,8 @@ export const messages = pgTable(
     ),
     foreignKey({
       name: 'messages_conversation_fk',
-      columns: [t.tenantId, t.conversationId],
-      foreignColumns: [conversations.tenantId, conversations.id],
+      columns: [t.tenantId, t.conversationId, t.channelAccountId],
+      foreignColumns: [conversations.tenantId, conversations.id, conversations.channelAccountId],
     }),
     foreignKey({
       name: 'messages_channel_account_fk',
@@ -1877,9 +1898,22 @@ export const messageKeys = pgTable(
       foreignColumns: [conversations.tenantId, conversations.id],
     }),
     foreignKey({
+      // DEFERRABLE INITIALLY DEFERRED in 0035: insert the key before its message.
       name: 'message_keys_message_fk',
-      columns: [t.tenantId, t.messageId, t.messageSentAt],
-      foreignColumns: [messages.tenantId, messages.id, messages.sentAt],
+      columns: [t.tenantId, t.messageId, t.messageSentAt, t.channelAccountId],
+      foreignColumns: [messages.tenantId, messages.id, messages.sentAt, messages.channelAccountId],
+    }),
+    foreignKey({
+      // MATCH SIMPLE: conversation is present only for cli_msg_id. Also deferred in 0035.
+      name: 'message_keys_message_conversation_fk',
+      columns: [t.tenantId, t.messageId, t.messageSentAt, t.channelAccountId, t.conversationId],
+      foreignColumns: [
+        messages.tenantId,
+        messages.id,
+        messages.sentAt,
+        messages.channelAccountId,
+        messages.conversationId,
+      ],
     }),
     index('message_keys_message_idx').on(t.tenantId, t.messageId),
     tenantIsolation(),

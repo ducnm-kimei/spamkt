@@ -144,6 +144,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         UPDATE: [
           'cli_msg_id',
           'merged_into_id',
+          'merged_into_sent_at',
           'provider_ts',
           'recalled_at',
           'send_attempts',

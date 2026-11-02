@@ -13,6 +13,7 @@ const asApp = (tenantId: string, statement: SQL) =>
 const messageUpdates = [
   'cli_msg_id',
   'merged_into_id',
+  'merged_into_sent_at',
   'provider_ts',
   'recalled_at',
   'send_attempts',
@@ -97,6 +98,7 @@ async function fixture() {
   });
   return {
     tenantId,
+    userId,
     accountId,
     conversationId,
     inboundId,
@@ -116,6 +118,7 @@ describe('messages and message_keys as spa_app', () => {
     const values: Record<(typeof messageUpdates)[number], SQL> = {
       cli_msg_id: sql`'client'`,
       merged_into_id: sql`${f.staffId}::uuid`,
+      merged_into_sent_at: sql`${f.sentAt}::timestamptz`,
       provider_ts: sql`${instant}::timestamptz`,
       recalled_at: sql`${instant}::timestamptz`,
       send_attempts: sql`1`,
@@ -127,6 +130,7 @@ describe('messages and message_keys as spa_app', () => {
     const expected: Record<(typeof messageUpdates)[number], string | number> = {
       cli_msg_id: 'client',
       merged_into_id: f.staffId,
+      merged_into_sent_at: f.sentAt.toISOString(),
       provider_ts: instant,
       recalled_at: instant,
       send_attempts: 1,
@@ -135,17 +139,24 @@ describe('messages and message_keys as spa_app', () => {
       updated_at: instant,
       zalo_msg_id: 'provider',
     };
-    const id = column === 'merged_into_id' ? f.otherId : f.staffId;
+    const merging = column === 'merged_into_id' || column === 'merged_into_sent_at';
+    const id = merging ? f.otherId : f.staffId;
+    const companion =
+      column === 'merged_into_id'
+        ? sql`, merged_into_sent_at=${f.sentAt}::timestamptz`
+        : column === 'merged_into_sent_at'
+          ? sql`, merged_into_id=${f.staffId}::uuid`
+          : sql``;
     const result = await asApp(
       f.tenantId,
       sql`
-      UPDATE messages SET ${sql.identifier(column)}=${values[column]}
+      UPDATE messages SET ${sql.identifier(column)}=${values[column]}${companion}
       WHERE id=${id} RETURNING ${sql.identifier(column)} AS value
     `,
     );
     expect(result.rows).toHaveLength(1);
     const value = result.rows[0]!.value;
-    if (['provider_ts', 'recalled_at', 'updated_at'].includes(column)) {
+    if (['provider_ts', 'recalled_at', 'updated_at', 'merged_into_sent_at'].includes(column)) {
       expect(Date.parse(String(value))).toBe(Date.parse(String(expected[column])));
     } else {
       expect(value).toBe(expected[column]);
@@ -239,19 +250,190 @@ describe('messages and message_keys as spa_app', () => {
     },
   );
 
-  it('dedupes NULL conversation recall keys with ON CONFLICT RETURNING', async () => {
+  it('commits a key reserved before its message and suppresses duplicate messages', async () => {
     const f = await fixture();
     const claim = () =>
-      asApp(
-        f.tenantId,
-        sql`
-      INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,pending_recall_at)
-      VALUES(${uuidv7()},${f.tenantId},${f.accountId},'zalo_msg_id','replayed',now())
-      ON CONFLICT DO NOTHING RETURNING id
+      withTenant(f.tenantId, async (tx) => {
+        const messageId = uuidv7();
+        const key = await tx.execute(sql`
+        INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,message_id,message_sent_at)
+        VALUES(${uuidv7()},${f.tenantId},${f.accountId},'zalo_msg_id','replayed',${messageId},${f.sentAt})
+        ON CONFLICT DO NOTHING RETURNING id
+      `);
+        if (key.rows.length > 0) {
+          await tx.execute(sql`
+          INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,
+            direction,origin,msg_type,content_kind,zalo_msg_id,received_at)
+          VALUES(${messageId},${f.tenantId},${f.sentAt},${f.conversationId},${f.accountId},
+            'inbound','customer','webchat','text','replayed',${f.sentAt})
+        `);
+        }
+        return key.rows;
+      });
+    expect(await claim()).toHaveLength(1);
+    expect(await claim()).toHaveLength(0);
+    expect(
+      (await asApp(f.tenantId, sql`SELECT id FROM messages WHERE zalo_msg_id='replayed'`)).rows,
+    ).toHaveLength(1);
+  });
+
+  it('rejects a reserved target that is still missing at COMMIT', async () => {
+    const f = await fixture();
+    expect(
+      await sqlState(
+        asApp(
+          f.tenantId,
+          sql`
+      INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,message_id,message_sent_at)
+      VALUES(${uuidv7()},${f.tenantId},${f.accountId},'zalo_msg_id','dangling',${uuidv7()},${f.sentAt})
     `,
+        ),
+      ),
+    ).toBe('23503');
+    expect(
+      (await asApp(f.tenantId, sql`SELECT id FROM message_keys WHERE key='dangling'`)).rows,
+    ).toHaveLength(0);
+  });
+
+  it.each(['zalo_msg_id', 'cli_msg_id'] as const)(
+    'refuses changing or clearing a stored %s',
+    async (column) => {
+      const f = await fixture();
+      await asApp(
+        f.tenantId,
+        sql`UPDATE messages SET ${sql.identifier(column)}='first' WHERE id=${f.staffId}`,
       );
-    expect((await claim()).rows).toHaveLength(1);
-    expect((await claim()).rows).toHaveLength(0);
+      await asApp(
+        f.tenantId,
+        sql`UPDATE messages SET ${sql.identifier(column)}='first' WHERE id=${f.staffId}`,
+      );
+      for (const value of ['second', null]) {
+        expect(
+          await sqlState(
+            asApp(
+              f.tenantId,
+              sql`
+        UPDATE messages SET ${sql.identifier(column)}=${value} WHERE id=${f.staffId}
+      `,
+            ),
+          ),
+        ).toBe('23514');
+      }
+      expect(
+        (
+          await asApp(
+            f.tenantId,
+            sql`SELECT ${sql.identifier(column)} AS value FROM messages WHERE id=${f.staffId}`,
+          )
+        ).rows[0]!.value,
+      ).toBe('first');
+    },
+  );
+
+  it('requires a valid merge target pair and preserves the first merge', async () => {
+    const f = await fixture();
+    expect(
+      await sqlState(
+        asApp(
+          f.tenantId,
+          sql`
+      UPDATE messages SET merged_into_id=${f.staffId} WHERE id=${f.otherId}
+    `,
+        ),
+      ),
+    ).toBe('23514');
+    expect(
+      await sqlState(
+        asApp(
+          f.tenantId,
+          sql`
+      UPDATE messages SET merged_into_id=${uuidv7()},merged_into_sent_at=${f.sentAt} WHERE id=${f.otherId}
+    `,
+        ),
+      ),
+    ).toBe('23503');
+    await asApp(
+      f.tenantId,
+      sql`
+      UPDATE messages SET merged_into_id=${f.staffId},merged_into_sent_at=${f.sentAt} WHERE id=${f.otherId}
+    `,
+    );
+    await asApp(
+      f.tenantId,
+      sql`
+      UPDATE messages SET merged_into_id=${uuidv7()},merged_into_sent_at=now()+interval '1 day' WHERE id=${f.otherId}
+    `,
+    );
+    const rows = await asApp(
+      f.tenantId,
+      sql`SELECT merged_into_id,merged_into_sent_at FROM messages WHERE id=${f.otherId}`,
+    );
+    expect(rows.rows[0]!.merged_into_id).toBe(f.staffId);
+    expect(Date.parse(String(rows.rows[0]!.merged_into_sent_at))).toBe(f.sentAt.getTime());
+  });
+
+  it('rejects keys targeting another account or conversation', async () => {
+    const f = await fixture();
+    // Add a second account/conversation within this same fresh tenant, so RLS passes.
+    const secondAccount = uuidv7();
+    const secondConversation = uuidv7();
+    const original = await asApp(
+      f.tenantId,
+      sql`SELECT branch_id FROM conversations WHERE id=${f.conversationId}`,
+    );
+    const branchId = String(original.rows[0]!.branch_id);
+    await withTenant(f.tenantId, async (tx) => {
+      expect(
+        await createChannelAccount(
+          tx,
+          {
+            id: secondAccount,
+            tenantId: f.tenantId,
+            branchId,
+            kind: 'zalo_personal',
+            createdBy: f.userId,
+          },
+          2,
+        ),
+      ).toEqual({ ok: true, id: secondAccount });
+      await tx.execute(sql`
+        INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,status_at,last_message_at)
+        VALUES(${secondConversation},${f.tenantId},${f.accountId},${branchId},'group','second',now(),now())
+      `);
+    });
+    expect(
+      await sqlState(
+        asApp(
+          f.tenantId,
+          sql`
+      INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at)
+      VALUES(${uuidv7()},${f.tenantId},${f.sentAt},${f.conversationId},${secondAccount},'inbound','customer','webchat','text','mismatch',${f.sentAt})
+    `,
+        ),
+      ),
+    ).toBe('23503');
+    expect(
+      await sqlState(
+        asApp(
+          f.tenantId,
+          sql`
+      INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,message_id,message_sent_at)
+      VALUES(${uuidv7()},${f.tenantId},${secondAccount},'zalo_msg_id','mismatch',${f.inboundId},${f.sentAt})
+    `,
+        ),
+      ),
+    ).toBe('23503');
+    expect(
+      await sqlState(
+        asApp(
+          f.tenantId,
+          sql`
+      INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,conversation_id,message_id,message_sent_at)
+      VALUES(${uuidv7()},${f.tenantId},${f.accountId},'cli_msg_id','mismatch',${secondConversation},${f.inboundId},${f.sentAt})
+    `,
+        ),
+      ),
+    ).toBe('23503');
   });
 
   it('refuses direct partition SELECT', async () => {

@@ -11,6 +11,7 @@ DECLARE
  ua uuid := gen_random_uuid(); ub uuid := gen_random_uuid();
  ca uuid := gen_random_uuid(); ca2 uuid := gen_random_uuid(); cb uuid := gen_random_uuid();
  cu uuid := gen_random_uuid(); cub uuid := gen_random_uuid();
+ cv3 uuid := gen_random_uuid(); account2_mid uuid := gen_random_uuid();
  cv uuid := gen_random_uuid(); cv2 uuid := gen_random_uuid(); cvb uuid := gen_random_uuid();
  mid uuid := gen_random_uuid(); other_id uuid := gen_random_uuid(); recall_id uuid := gen_random_uuid(); kid uuid; claimed uuid;
  anchor timestamptz := date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
@@ -41,7 +42,7 @@ BEGIN
    CASE WHEN ac.is_grantable THEN '+' ELSE '' END,',' ORDER BY att.attname COLLATE "C") INTO got
    FROM pg_attribute att CROSS JOIN LATERAL aclexplode(att.attacl) ac
    WHERE att.attrelid=tbl AND ac.grantee <> 'spa_migrator'::regrole;
-  IF tbl='messages'::regclass THEN expected := 'cli_msg_id:spa_app:UPDATE,merged_into_id:spa_app:UPDATE,provider_ts:spa_app:UPDATE,recalled_at:spa_app:UPDATE,send_attempts:spa_app:UPDATE,send_error:spa_app:UPDATE,send_status:spa_app:UPDATE,updated_at:spa_app:UPDATE,zalo_msg_id:spa_app:UPDATE';
+  IF tbl='messages'::regclass THEN expected := 'cli_msg_id:spa_app:UPDATE,merged_into_id:spa_app:UPDATE,merged_into_sent_at:spa_app:UPDATE,provider_ts:spa_app:UPDATE,recalled_at:spa_app:UPDATE,send_attempts:spa_app:UPDATE,send_error:spa_app:UPDATE,send_status:spa_app:UPDATE,updated_at:spa_app:UPDATE,zalo_msg_id:spa_app:UPDATE';
   ELSIF tbl='message_keys'::regclass THEN expected := 'message_id:spa_app:UPDATE,message_sent_at:spa_app:UPDATE,pending_recall_at:spa_app:UPDATE,updated_at:spa_app:UPDATE';
   END IF;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '% column ACL: %',tbl,got; END IF;
@@ -53,24 +54,25 @@ BEGIN
   END LOOP;
   SELECT string_agg(attname,',' ORDER BY attnum) INTO got FROM pg_attribute
    WHERE attrelid=tbl AND attnum>0 AND NOT attisdropped;
-  IF tbl='messages'::regclass THEN expected := 'id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,text,quote_msg_id,sender_uid,sender_name,zalo_msg_id,cli_msg_id,external_message_id,send_status,send_error,send_attempts,sent_by_user_id,provider_ts,received_at,recalled_at,merged_into_id,created_at,updated_at';
+  IF tbl='messages'::regclass THEN expected := 'id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,text,quote_msg_id,sender_uid,sender_name,zalo_msg_id,cli_msg_id,external_message_id,send_status,send_error,send_attempts,sent_by_user_id,provider_ts,received_at,recalled_at,merged_into_id,merged_into_sent_at,created_at,updated_at';
   ELSIF tbl='message_keys'::regclass THEN expected := 'id,tenant_id,channel_account_id,kind,conversation_id,key,message_id,message_sent_at,pending_recall_at,created_at,updated_at';
   END IF;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '% columns: %',tbl,got; END IF;
   SELECT string_agg(conname,',' ORDER BY conname COLLATE "C") INTO got FROM pg_constraint WHERE conrelid=tbl AND conparentid=0;
-  IF tbl='messages'::regclass THEN expected := 'messages_channel_account_fk,messages_cli_msg_id_length,messages_content_kind,messages_conversation_fk,messages_direction,messages_direction_matches_origin,messages_external_id_matches_origin,messages_merge_other_device,messages_msg_type_length,messages_origin,messages_pkey,messages_provider_has_zalo_id,messages_quote_msg_id_length,messages_send_attempts,messages_send_error,messages_send_error_outbound,messages_send_status,messages_send_status_matches_external,messages_send_text_length,messages_sender_name_length,messages_sender_uid_length,messages_sent_by_user_fk,messages_staff_has_user,messages_text_length,messages_zalo_msg_id_length';
-  ELSIF tbl='message_keys'::regclass THEN expected := 'message_keys_channel_account_fk,message_keys_conversation_fk,message_keys_conversation_for_cli,message_keys_external_id_uuid,message_keys_key,message_keys_key_length,message_keys_kind,message_keys_message_fk,message_keys_pkey,message_keys_target_or_recall,message_keys_target_pair';
+  IF tbl='messages'::regclass THEN expected := 'messages_account_target_key,messages_channel_account_fk,messages_cli_msg_id_length,messages_content_kind,messages_conversation_fk,messages_conversation_target_key,messages_direction,messages_direction_matches_origin,messages_external_id_matches_origin,messages_merge_other_device,messages_merge_target_pair,messages_merged_into_fk,messages_msg_type_length,messages_origin,messages_pkey,messages_provider_has_zalo_id,messages_quote_msg_id_length,messages_send_attempts,messages_send_error,messages_send_error_outbound,messages_send_status,messages_send_status_matches_external,messages_send_text_length,messages_sender_name_length,messages_sender_uid_length,messages_sent_by_user_fk,messages_staff_has_user,messages_text_length,messages_zalo_msg_id_length';
+  ELSIF tbl='message_keys'::regclass THEN expected := 'message_keys_channel_account_fk,message_keys_conversation_fk,message_keys_conversation_for_cli,message_keys_external_id_uuid,message_keys_key,message_keys_key_length,message_keys_kind,message_keys_message_conversation_fk,message_keys_message_fk,message_keys_pkey,message_keys_target_or_recall,message_keys_target_pair';
   END IF;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '% constraints: %',tbl,got; END IF;
   SELECT string_agg(tgname || ':' || tgfoid::regprocedure::text,',' ORDER BY tgname COLLATE "C") INTO got
    FROM pg_trigger WHERE tgrelid=tbl AND tgconstraint=0;
   expected := CASE WHEN tbl='messages'::regclass
-   THEN 'merged_final:keep_once_set(),no_truncate:refuse_truncate(),recalled_final:keep_once_set()'
+   THEN 'merged_final:keep_once_set(),no_truncate:refuse_truncate(),provider_ids_final:messages_provider_ids_final(),recalled_final:keep_once_set()'
    ELSE 'no_truncate:refuse_truncate(),pending_recall_final:keep_once_set()' END;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '% triggers: %',tbl,got; END IF;
   IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=tbl AND tgconstraint=0 AND
    (tgenabled<>'O' OR (tgname='no_truncate' AND tgtype<>34) OR (tgname<>'no_truncate' AND
-    (tgtype<>19 OR encode(tgargs,'escape') <> CASE tgname WHEN 'merged_final' THEN 'merged_into_id\000'
+    (tgtype<>19 OR encode(tgargs,'escape') <> CASE tgname WHEN 'merged_final' THEN 'merged_into_id\000merged_into_sent_at\000'
+     WHEN 'provider_ids_final' THEN ''
      WHEN 'recalled_final' THEN 'recalled_at\000' ELSE 'pending_recall_at\000' END)))) THEN
    RAISE EXCEPTION '% trigger arguments/type differ',tbl;
   END IF;
@@ -104,10 +106,23 @@ BEGIN
  IF got IS NULL OR btrim(regexp_replace(got,'[^0-9]+',' ','g')) IS DISTINCT FROM btrim(regexp_replace('char_length(sender_name) BETWEEN 1 AND 2000','[^0-9]+',' ','g')) THEN RAISE EXCEPTION 'messages_sender_name_length bound differs: %',got; END IF;
  SELECT pg_get_expr(conbin,conrelid) INTO got FROM pg_constraint WHERE conrelid='message_keys'::regclass AND conname='message_keys_key_length';
  IF got IS NULL OR btrim(regexp_replace(got,'[^0-9]+',' ','g')) IS DISTINCT FROM btrim(regexp_replace('char_length(key) BETWEEN 1 AND 128','[^0-9]+',' ','g')) THEN RAISE EXCEPTION 'message_keys_key_length bound differs: %',got; END IF;
+ IF (SELECT count(*) FROM pg_constraint WHERE conparentid=0 AND condeferrable AND condeferred AND
+   ((conrelid='message_keys'::regclass AND conname IN ('message_keys_message_fk','message_keys_message_conversation_fk')) OR
+    (conrelid='messages'::regclass AND conname='messages_merged_into_fk'))) <> 3 THEN
+  RAISE EXCEPTION 'message target FKs must be initially deferred';
+ END IF;
+ IF (SELECT conkey::text FROM pg_constraint WHERE conrelid='messages'::regclass AND conname='messages_conversation_fk' AND conparentid=0) <> '{2,4,5}' OR
+    (SELECT conkey::text FROM pg_constraint WHERE conrelid='message_keys'::regclass AND conname='message_keys_message_fk' AND conparentid=0) <> '{2,7,8,3}' OR
+    (SELECT conkey::text FROM pg_constraint WHERE conrelid='message_keys'::regclass AND conname='message_keys_message_conversation_fk' AND conparentid=0) <> '{2,7,8,3,5}' THEN
+  RAISE EXCEPTION 'composite FK columns differ';
+ END IF;
+ IF position('(tenant_id, id, channel_account_id)' IN pg_get_indexdef('conversations_message_account_key'::regclass))=0 THEN
+  RAISE EXCEPTION 'conversation account unique index differs';
+ END IF;
  -- 2. Closed list and protected partitions; ensure verifies cloned row triggers.
  IF NOT ('messages'::regclass=ANY(tenant_partitioned_tables())) THEN RAISE EXCEPTION 'messages missing'; END IF;
  SELECT count(*) INTO n FROM pg_inherits WHERE inhparent='messages'::regclass;
- IF n<4 THEN RAISE EXCEPTION 'need current month + 3'; END IF;
+ IF n<5 THEN RAISE EXCEPTION 'need previous month through current + 3'; END IF;
  FOR part IN SELECT inhrelid FROM pg_inherits WHERE inhparent='messages'::regclass LOOP
   IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid=part AND relrowsecurity AND relforcerowsecurity
    AND relname ~ '^messages_y[0-9]{4}m[0-9]{2}$') OR
@@ -116,13 +131,15 @@ BEGIN
    EXISTS (SELECT 1 FROM pg_attribute att CROSS JOIN LATERAL aclexplode(att.attacl) ac
     WHERE att.attrelid=part AND ac.grantee<>'spa_migrator'::regrole) OR
    (SELECT count(*) FROM pg_trigger WHERE tgrelid=part AND tgconstraint=0 AND
-    ((tgname IN ('recalled_final','merged_final') AND tgparentid<>0) OR (tgname='no_truncate' AND tgtype=34)))<>3 THEN
+    ((tgname IN ('recalled_final','merged_final','provider_ids_final') AND tgparentid<>0) OR (tgname='no_truncate' AND tgtype=34)))<>4 THEN
    RAISE EXCEPTION 'partition % is unprotected',part;
   END IF;
  END LOOP;
  got := tenant_partitions_maintenance(2,false);
  got := tenant_partitions_maintenance(2,false);
  IF got LIKE '%created%' OR got NOT LIKE '%messages runway 3%' THEN RAISE EXCEPTION 'maintenance: %',got; END IF;
+ IF tenant_partitions_runway('messages'::regclass)<>3 THEN RAISE EXCEPTION 'forward runway changed'; END IF;
+ IF tenant_partitions_runway('messages'::regclass,anchor-interval '1 month')<>4 THEN RAISE EXCEPTION 'previous month runway absent'; END IF;
  -- Fixtures: unique names/emails per tenant, all writes scoped.
  PERFORM set_config('app.tenant_id',b::text,true);
  INSERT INTO tenants(id,tenant_id,name,slug) VALUES(b,b,'Messages B','s-'||replace(b::text,'-',''));
@@ -139,7 +156,7 @@ BEGIN
  INSERT INTO channel_accounts(id,tenant_id,branch_id,kind) VALUES(ca,a,ba,'zalo_personal'),(ca2,a,ba,'zalo_personal');
  INSERT INTO customers(id,tenant_id,primary_branch_id,source) VALUES(cu,a,ba,'zalo');
  INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
- VALUES(cv,a,ca,ba,'user','a',cu,ts,ts),(cv2,a,ca,ba,'user','a2',cu,ts,ts);
+ VALUES(cv,a,ca,ba,'user','a',cu,ts,ts),(cv2,a,ca,ba,'user','a2',cu,ts,ts),(cv3,a,ca2,ba,'user','account2',cu,ts,ts);
  -- 3. Each N is a real INSERT; each invalid case has its own exception block.
  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at,text) VALUES(gen_random_uuid(),a,ts,cv,ca,'inbound','customer','webchat','text','provider',ts,repeat('x',20000));
  BEGIN
@@ -239,6 +256,9 @@ BEGIN
  EXCEPTION WHEN foreign_key_violation THEN NULL; END;
  -- 4. UTC routing even when session TimeZone is local.
  PERFORM set_config('TimeZone','Asia/Ho_Chi_Minh',true);
+ INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at)
+ VALUES(gen_random_uuid(),a,anchor-interval '1 millisecond',cv,ca,'inbound','customer','webchat','text','catch-up',ts) RETURNING tableoid::regclass INTO part;
+ IF part::text <> 'messages_'||to_char((anchor AT TIME ZONE 'UTC')-interval '1 month','"y"YYYY"m"MM') THEN RAISE EXCEPTION 'catch-up routing differs'; END IF;
  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at) VALUES(gen_random_uuid(),a,anchor + interval '1 month' - interval '1 millisecond',cv,ca,'inbound','customer','webchat','text','provider',ts) RETURNING tableoid::regclass INTO part;
  IF part::text <> 'messages_'||to_char((anchor AT TIME ZONE 'UTC')+interval '0 months','"y"YYYY"m"MM') THEN RAISE EXCEPTION 'UTC routing: %',part; END IF;
  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at) VALUES(gen_random_uuid(),a,anchor + interval '1 month',cv,ca,'inbound','customer','webchat','text','provider',ts) RETURNING tableoid::regclass INTO part;
@@ -248,21 +268,36 @@ BEGIN
   RAISE EXCEPTION 'expected check_violation';
  EXCEPTION WHEN check_violation THEN NULL; END;
  PERFORM set_config('TimeZone','UTC',true);
- -- 5. Claim-first is valid for a recall placeholder. A normal empty reservation is
- -- rejected by target_or_recall below; S2-08 must resolve that writer-contract conflict.
- INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,pending_recall_at) VALUES(gen_random_uuid(),a,ca,'zalo_msg_id','dedupe',first_at) ON CONFLICT DO NOTHING RETURNING id INTO kid;
+ INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at) VALUES(other_id,a,ts,cv,ca,'outbound','other_device','webchat','text','provider',ts);
+ -- 5. Decision 8: reserve a complete target before the message; FK checks at commit.
+ INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,message_id,message_sent_at)
+ VALUES(gen_random_uuid(),a,ca,'zalo_msg_id','dedupe',mid,ts)
+ ON CONFLICT DO NOTHING RETURNING id INTO kid;
  GET DIAGNOSTICS n = ROW_COUNT;
  IF n<>1 THEN RAISE EXCEPTION 'first claim failed'; END IF;
- INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at) VALUES(mid,a,ts,cv2,ca,'inbound','customer','webchat','text','provider',ts);
- UPDATE message_keys SET message_id=mid,message_sent_at=ts WHERE id=kid;
- INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,pending_recall_at) VALUES(gen_random_uuid(),a,ca,'zalo_msg_id','dedupe',first_at) ON CONFLICT DO NOTHING RETURNING id INTO claimed;
+ INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at)
+ VALUES(mid,a,ts,cv2,ca,'inbound','customer','webchat','text','dedupe',ts);
+ SET CONSTRAINTS ALL IMMEDIATE;
+ SET CONSTRAINTS ALL DEFERRED;
+ INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,message_id,message_sent_at)
+ VALUES(gen_random_uuid(),a,ca,'zalo_msg_id','dedupe',gen_random_uuid(),ts)
+ ON CONFLICT DO NOTHING RETURNING id INTO claimed;
  GET DIAGNOSTICS n = ROW_COUNT;
- IF n<>0 THEN RAISE EXCEPTION 'duplicate claim returned a row'; END IF;
+ IF n<>0 THEN
+  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at)
+  VALUES(gen_random_uuid(),a,ts,cv2,ca,'inbound','customer','webchat','text','duplicate',ts);
+  RAISE EXCEPTION 'duplicate claim returned a row';
+ END IF;
  SELECT count(*) INTO n FROM messages WHERE conversation_id=cv2;
  IF n<>1 THEN RAISE EXCEPTION 'duplicate stored'; END IF;
- INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,pending_recall_at) VALUES(gen_random_uuid(),a,ca2,'zalo_msg_id','dedupe',first_at);
- INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,pending_recall_at,conversation_id) VALUES(gen_random_uuid(),a,ca,'cli_msg_id','same-cli',first_at,cv);
- INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,pending_recall_at,conversation_id) VALUES(gen_random_uuid(),a,ca,'cli_msg_id','same-cli',first_at,cv2);
+ IF (SELECT pending_recall_at FROM message_keys WHERE id=kid) IS NOT NULL THEN RAISE EXCEPTION 'normal reservation fakes a recall'; END IF;
+ INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,message_id,message_sent_at)
+ VALUES(gen_random_uuid(),a,ca2,'zalo_msg_id','dedupe',account2_mid,ts);
+ INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at)
+ VALUES(account2_mid,a,ts,cv3,ca2,'inbound','customer','webchat','text','dedupe',ts);
+ INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,message_id,message_sent_at,conversation_id)
+ VALUES(gen_random_uuid(),a,ca,'cli_msg_id','same-cli',other_id,ts,cv),
+       (gen_random_uuid(),a,ca,'cli_msg_id','same-cli',mid,ts,cv2);
  SELECT count(*) INTO n FROM message_keys WHERE kind='cli_msg_id' AND key='same-cli';
  IF n<>2 THEN RAISE EXCEPTION 'cli scope differs'; END IF;
  BEGIN
@@ -292,6 +327,7 @@ BEGIN
  INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,pending_recall_at) VALUES(gen_random_uuid(),a,ca,'zalo_msg_id',repeat('x',128),first_at);
  BEGIN
   INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,pending_recall_at,message_id,message_sent_at) VALUES(gen_random_uuid(),a,ca,'zalo_msg_id','wrong-target',first_at,mid,ts + interval '1 second');
+  SET CONSTRAINTS ALL IMMEDIATE;
   RAISE EXCEPTION 'expected foreign_key_violation';
  EXCEPTION WHEN foreign_key_violation THEN NULL; END;
  INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,pending_recall_at) VALUES(gen_random_uuid(),a,ca,'zalo_msg_id','recall-before-message',first_at) RETURNING id INTO kid;
@@ -304,13 +340,12 @@ BEGIN
  UPDATE messages SET recalled_at=first_at WHERE id=mid;
  UPDATE messages SET recalled_at=ts WHERE id=mid;
  IF (SELECT recalled_at FROM messages WHERE id=mid)<>first_at THEN RAISE EXCEPTION 'recall changed'; END IF;
- INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at) VALUES(other_id,a,ts,cv,ca,'outbound','other_device','webchat','text','provider',ts);
- UPDATE messages SET merged_into_id=mid WHERE id=other_id;
- UPDATE messages SET merged_into_id=gen_random_uuid() WHERE id=other_id;
- IF (SELECT merged_into_id FROM messages WHERE id=other_id)<>mid THEN RAISE EXCEPTION 'merge changed'; END IF;
+ UPDATE messages SET merged_into_id=mid,merged_into_sent_at=ts WHERE id=other_id;
+ UPDATE messages SET merged_into_id=gen_random_uuid(),merged_into_sent_at=ts+interval '1 second' WHERE id=other_id;
+ IF (SELECT merged_into_id FROM messages WHERE id=other_id)<>mid OR (SELECT merged_into_sent_at FROM messages WHERE id=other_id)<>ts THEN RAISE EXCEPTION 'merge changed'; END IF;
  UPDATE message_keys SET pending_recall_at=ts WHERE id=kid;
  IF (SELECT pending_recall_at FROM message_keys WHERE id=kid)<>first_at THEN RAISE EXCEPTION 'pending recall changed'; END IF;
- -- 7. Two months survive pruning; every leaf uses the inherited ordered index.
+ -- 7. Previous, current and next month survive pruning; every leaf uses the inherited ordered index.
  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at) VALUES(gen_random_uuid(),a,anchor + interval '0 months 14 days',cv,ca,'inbound','customer','webchat','text','provider',ts);
  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at) VALUES(gen_random_uuid(),a,anchor + interval '1 months 14 days',cv,ca,'inbound','customer','webchat','text','provider',ts);
  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at) VALUES(gen_random_uuid(),a,anchor + interval '2 months 14 days',cv,ca,'inbound','customer','webchat','text','provider',ts);
@@ -320,7 +355,8 @@ BEGIN
  EXECUTE format('EXPLAIN (FORMAT JSON) SELECT id, sent_at FROM messages WHERE tenant_id = %L AND conversation_id = %L AND merged_into_id IS NULL AND sent_at < %L ORDER BY sent_at DESC, id DESC LIMIT 50',a,cv,anchor+interval '1 month 19 days') INTO plan;
  SELECT array_agg(DISTINCT value #>> '{}' ORDER BY value #>> '{}') INTO names
   FROM jsonb_path_query(plan::jsonb,'strict $.** ? (exists (@."Relation Name"))."Relation Name"') AS paths(value);
- wanted := ARRAY['messages_'||to_char(anchor AT TIME ZONE 'UTC','"y"YYYY"m"MM'),
+ wanted := ARRAY['messages_'||to_char((anchor AT TIME ZONE 'UTC')-interval '1 month','"y"YYYY"m"MM'),
+  'messages_'||to_char(anchor AT TIME ZONE 'UTC','"y"YYYY"m"MM'),
   'messages_'||to_char((anchor AT TIME ZONE 'UTC')+interval '1 month','"y"YYYY"m"MM')];
  IF names IS DISTINCT FROM wanted THEN RAISE EXCEPTION 'pruned relations: %, expected %',names,wanted; END IF;
  n := 0;
@@ -331,6 +367,8 @@ BEGIN
  END LOOP;
  IF n=0 OR EXISTS (SELECT 1 FROM jsonb_path_query(plan::jsonb,'strict $.** ? (exists (@."Node Type"))."Node Type"') AS paths(value)
   WHERE value #>> '{}' IN ('Sort','Seq Scan')) THEN RAISE EXCEPTION 'unordered plan: %',plan; END IF;
+ SET CONSTRAINTS ALL IMMEDIATE;
+ SET CONSTRAINTS ALL DEFERRED;
  -- 8. FK preflight precedes the owner TRUNCATE trigger.
  BEGIN
   TRUNCATE messages;
@@ -347,8 +385,63 @@ BEGIN
  part := to_regclass('messages_'||to_char(anchor AT TIME ZONE 'UTC','"y"YYYY"m"MM'));
  BEGIN
   EXECUTE format('TRUNCATE %s, message_keys',part);
-  RAISE EXCEPTION 'expected insufficient_privilege';
- EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  RAISE EXCEPTION 'expected feature_not_supported';
+ EXCEPTION WHEN feature_not_supported THEN NULL; END; -- merged_into self-FK references the partition: the FK preflight comes first
+ -- Regression checks: account/conversation consistency, missing targets and final provider IDs.
+ BEGIN
+  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at)
+  VALUES(gen_random_uuid(),a,ts,cv,ca2,'inbound','customer','webchat','text','wrong-account',ts);
+  RAISE EXCEPTION 'expected foreign_key_violation';
+ EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ BEGIN
+  INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,message_id,message_sent_at)
+  VALUES(gen_random_uuid(),a,ca2,'zalo_msg_id','wrong-account',mid,ts);
+  SET CONSTRAINTS ALL IMMEDIATE;
+  RAISE EXCEPTION 'expected foreign_key_violation';
+ EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ BEGIN
+  INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,conversation_id,message_id,message_sent_at)
+  VALUES(gen_random_uuid(),a,ca,'cli_msg_id','wrong-conversation',cv,mid,ts);
+  SET CONSTRAINTS ALL IMMEDIATE;
+  RAISE EXCEPTION 'expected foreign_key_violation';
+ EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ BEGIN
+  INSERT INTO message_keys(id,tenant_id,channel_account_id,kind,key,message_id,message_sent_at)
+  VALUES(gen_random_uuid(),a,ca,'zalo_msg_id','dangling',gen_random_uuid(),ts);
+  SET CONSTRAINTS ALL IMMEDIATE;
+  RAISE EXCEPTION 'expected foreign_key_violation';
+ EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ BEGIN
+  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at,merged_into_id,merged_into_sent_at)
+  VALUES(gen_random_uuid(),a,ts,cv,ca,'outbound','other_device','webchat','text','dangling-merge',ts,gen_random_uuid(),ts);
+  SET CONSTRAINTS ALL IMMEDIATE;
+  RAISE EXCEPTION 'expected foreign_key_violation';
+ EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ BEGIN
+  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at,merged_into_sent_at)
+  VALUES(gen_random_uuid(),a,ts,cv,ca,'outbound','other_device','webchat','text','missing-merge-id',ts,ts);
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ UPDATE messages SET cli_msg_id='first-cli' WHERE id=mid;
+ UPDATE messages SET cli_msg_id='first-cli',zalo_msg_id='dedupe' WHERE id=mid;
+ BEGIN
+  UPDATE messages SET cli_msg_id='second-cli' WHERE id=mid;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE messages SET cli_msg_id=NULL WHERE id=mid;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE messages SET zalo_msg_id='second-zalo' WHERE id=mid;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE messages SET zalo_msg_id=NULL WHERE id=mid;
+  RAISE EXCEPTION 'expected check_violation';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ SET CONSTRAINTS ALL IMMEDIATE;
+ SET CONSTRAINTS ALL DEFERRED;
  -- 9. FORCE RLS applies to the owner through parent and direct partition reads.
  PERFORM set_config('app.tenant_id',b::text,true);
  IF EXISTS (SELECT 1 FROM messages WHERE tenant_id=a) OR EXISTS (SELECT 1 FROM message_keys WHERE tenant_id=a) THEN
