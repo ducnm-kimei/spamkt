@@ -1,8 +1,8 @@
 # ERD
 
-Brief: §4, §5, §12, §13 · Trạng thái: nháp (phần S0 đã có trong code; phần S1 chờ duyệt) · Cập nhật: 2026-10-23
+Brief: §4, §5, §6, §7, §12, §13 · Trạng thái: nháp (phần S0, S1 đã có trong code; phần S2 chờ duyệt) · Cập nhật: 2026-11-02
 
-File này viết dần theo sprint. Hiện có: **Hạ tầng** (S0, đã chạy), **Tổ chức**, **Người dùng & quyền**, **Nền tảng** (S1). Các nhóm Kênh Zalo, Chat, Khách hàng, Dịch vụ & lịch, Ca làm, Campaign, Thông báo, Kho (brief §12) viết khi lập kế hoạch S2–S8.
+File này viết dần theo sprint. Hiện có: **Hạ tầng** (S0, đã chạy), **Tổ chức**, **Người dùng & quyền**, **Nền tảng** (S1), **Kênh Zalo** (mục 8), **Khách hàng tối thiểu** (mục 9), **Chat** (mục 10) (S2-01, chưa có migration: S2-03…S2-05, S2-18). Để giữ số mục mà tài liệu khác đang dẫn (`erd.md` §2, §4, mục 7), nhóm S2 nằm sau mục 7. Các nhóm Khách hàng đầy đủ, Dịch vụ & lịch, Ca làm, Campaign, Thông báo, Kho (brief §12) viết khi lập kế hoạch S3–S8.
 
 Quy ước chung (skill `tenant-data`, `erd`): khóa chính `id uuid` (UUID v7, sinh ở app); bảng nghiệp vụ có `tenant_id uuid not null`, `created_at`, `updated_at timestamptz`; `ENABLE` + `FORCE ROW LEVEL SECURITY` + policy `tenant_isolation` (USING + WITH CHECK theo `current_setting('app.tenant_id')`) + `GRANT` tường minh trong cùng migration; unique và FK tổng hợp bắt đầu bằng `tenant_id`, bảng con tham chiếu `(tenant_id, id)` của bảng cha; không cấp `TRUNCATE`, `REFERENCES`, `TRIGGER`.
 
@@ -37,6 +37,26 @@ erDiagram
   tenants ||--|| tenant_index_keys : "khóa blind index"
   tenants ||--o{ outbox_events : "sự kiện"
   outbox_events ||--o| audit_logs : "ghi kèm"
+  %% Kênh Zalo (S2)
+  branches ||--o{ channel_accounts : "kết nối (cấu hình: 1 active)"
+  channel_accounts ||--o{ channel_account_status_events : "lịch sử trạng thái"
+  channel_accounts ||--o| platform_channel_health : "bản sao sức khỏe (toàn hệ thống)"
+  %% Khách hàng tối thiểu (S2)
+  branches ||--o{ customers : "cơ sở chính"
+  customers ||--o{ customer_identities : "Zalo ID / SĐT"
+  channel_accounts ||--o{ customer_identities : "Zalo ID theo tài khoản"
+  customers ||--o{ customer_assignees : "người phụ trách"
+  users ||--o{ customer_assignees : "phụ trách"
+  %% Chat (S2)
+  channel_accounts ||--o{ conversations : "thread"
+  customers |o--o{ conversations : "khách (null với nhóm)"
+  conversations ||--o{ conversation_reads : "đã đọc theo user"
+  users ||--o{ conversation_reads : "đọc"
+  conversations ||--o{ messages : "tin (phân vùng tháng)"
+  messages ||--o{ message_keys : "khóa chống trùng / ghép"
+  messages ||--o{ attachments : "media"
+  users |o--o{ messages : "gửi (staff)"
+  channel_accounts ||--o{ channel_events_raw : "sự kiện thô (phân vùng tháng, 30 ngày)"
 ```
 
 ## 2. Phạm vi bảng và role DB
@@ -66,6 +86,30 @@ erDiagram
 | Sáu hàm vòng đời tenant (S1-16j, migration 0028): `platform_suspend_tenant`, `platform_reactivate_tenant`, `platform_change_subscription`, `platform_add_tenant_domain`, `platform_remove_tenant_domain`, `platform_reissue_owner_activation` | `SECURITY DEFINER` (`search_path = pg_catalog, pg_temp`, chủ `spa_migrator`, không savepoint/EXCEPTION/set_config) | **không** (42501) | chỉ `EXECUTE`; phải gọi trong `withPlatformTenant(<tenant đích>)` (context khác/rỗng/thiếu: 42501 `PLATFORM_CONTEXT_MISMATCH`, hàm không tự đặt context; tenant không tồn tại: P0002 `TENANT_NOT_FOUND`; đối tượng của tenant khác luôn là "không thấy") | Mỗi hàm đổi đúng trạng thái theo tên và gọi `platform_record_tenant_audit` trong cùng hàm (tenant `audit_logs` actor `platform` + outbox `audit.*` + `platform_audit_logs`, Q-17 (a)); lỗi giữa chừng (kể cả admin lạ) hoàn tác cả hàm. **Tạm ngưng/kích hoạt lại**: khóa dòng tenant, `TENANT_STATE_CONFLICT` (55000) nếu đã ở trạng thái đó; tạm ngưng đặt `session_cutoff_at`, phát outbox `tenant.suspended`; kích hoạt lại giữ nguyên mốc, phát `tenant.reactivated`; không đụng phiên/nhân viên (`spa_app` xử lý sự kiện trong `withTenant`). **Đổi gói/hạn mức**: khóa dòng `subscriptions` trước (thứ tự khóa 0021/0022), gói mới `FOR SHARE` và phải `active` (`PROVISION_PLAN_UNKNOWN`); gói mới một mình lấy hạn mức của gói, hạn mức tường minh ghi đè; **hạ dưới mức đang dùng vẫn lưu** (US-ADM-05; app tính cảnh báo), cần ít nhất một đối số. **Tên miền**: tuần tự theo tenant; thêm từ chối tên đã có chủ (23505 `DOMAIN_TAKEN`), tên bằng hoặc nằm dưới miền gốc suy từ phần cha của các domain mặc định (22023 `DOMAIN_PROTECTED`; app thêm kiểm host nền tảng cấu hình), tenant đã đủ 100 domain (54000), hostname phải chuẩn hóa sẵn (22023); gỡ từ chối domain mặc định (55000 `DOMAIN_IS_DEFAULT`) và tên tenant không giữ (P0002 `DOMAIN_NOT_FOUND`); phát outbox `tenant_domains.changed`. **Link chủ sở hữu**: chủ ban đầu = user **sớm nhất** của tenant (user không bao giờ bị xóa), còn `invited` và giữ gán `owner` toàn chuỗi, nếu không 55000 `OWNER_NOT_INVITED`; thu hồi link kích hoạt đang sống, chèn link mới từ **digest** 32 byte (72 giờ, `created_by` NULL); trả hạn. Hai hàm phụ SECURITY INVOKER không ai có `EXECUTE` (`platform_assert_target_context`, `platform_new_uuid_v7`). Có trong `DEFINER_FUNCTIONS`; test `platform-lifecycle.test.sql` / `.test.ts` |
 
 Lưới an toàn (S0-03, mở rộng ở S1-01/S1-03): mọi bảng có `tenant_id` bật RLS + FORCE + policy; bảng toàn hệ thống nằm trong danh sách miễn có lý do; `spa_app` không có quyền trên bảng `platform_*`; `spa_platform` chỉ có quyền trên danh sách ở bảng trên (test âm cho mỗi bảng khác).
+
+### 2.1 Bảng S2: Kênh Zalo, Chat, Khách tối thiểu (S2-01, chưa có migration)
+
+Role mới **`spa_gateway`** (Q-21 (a), chốt 02/11): không superuser, không `BYPASSRLS`, không sở hữu bảng, chỉ dùng trong `apps/zalo-gateway`; mọi đọc/ghi dữ liệu tenant qua `withTenant` dưới policy `tenant_isolation` thường (policy của các bảng dưới đây và của `tenant_encryption_keys` áp `TO spa_app, spa_migrator, spa_gateway` khi có dòng `spa_gateway` trong bảng). Ngoại lệ duy nhất của nó với bất biến 1 là hàm liệt kê `gateway_list_channel_accounts()` (dòng cuối). `spa_relay` không có quyền trên bảng nào dưới đây. Cột "—" = không quyền nào (test catalog âm). Cập nhật `CLAUDE.md` bất biến 1 + skill `tenant-data` cho `spa_gateway` (Q-21) và `platform_channel_health` (Q-25) là PR R3 riêng (S2-07, S2-18).
+
+| Bảng / hàm | Loại | `spa_app` | `spa_gateway` | `spa_platform` | Ghi chú |
+| --- | --- | --- | --- | --- | --- |
+| `channel_accounts` | tenant (RLS) | SELECT mọi cột **trừ `session_enc`** (quyền cột; `SELECT *` → 42501); INSERT `id`, `tenant_id`, `branch_id`, `kind`, `created_by`; UPDATE chỉ `lifecycle`, `desired_state`, `removed_at`, `session_state`, `status_reason`, `close_code`, `status_changed_at`, `last_event_at`, `last_probe_at`, `last_connected_at`, `updated_at`; không DELETE | SELECT chỉ `id`, `tenant_id`, `kind`, `lifecycle`, `desired_state`, `self_uid`, `session_enc`, `session_key_version`; UPDATE chỉ `session_enc`, `session_key_version`, `self_uid`, `display_name`, `updated_at` | **không** (Q-25 (b): không policy chéo tenant nào trên bảng này) | Mỗi cột một bên ghi (quyết định 13). Trigger: `branch_id`, `kind` bất biến; `self_uid` đặt rồi chỉ đổi được về NULL khi gỡ; `removed` là trạng thái cuối |
+| `channel_account_status_events` | tenant, append-only | SELECT, INSERT; không UPDATE/DELETE | — | — | trigger `append_only` + `refuse_truncate()`; dọn > 90 ngày bằng `spa_migrator` (quyết định 19) |
+| `platform_channel_health` | toàn hệ thống (`GLOBAL_TABLES`) | — (chỉ `EXECUTE` hàm đồng bộ) | — | SELECT | Q-25 (b). Không chứa `branch_id`, tên Zalo, Zalo ID, phiên |
+| Hàm `channel_health_sync(channel_account_id)` | `SECURITY DEFINER` (chủ `spa_migrator`, `search_path = pg_catalog, pg_temp`) | chỉ `EXECUTE` | — | — | Chỉ nhận id; tự đọc dòng `channel_accounts` của tenant trong `app.tenant_id` (thiếu/rỗng → 42501, không thấy → P0002) rồi upsert/gỡ dòng toàn hệ thống; người gọi không truyền được giá trị trạng thái (quyết định 15) |
+| Hàm `gateway_list_channel_accounts()` | `SECURITY DEFINER` (chủ `spa_migrator`, `search_path` cố định) | — | chỉ `EXECUTE` | — | Q-21 (a). Trả **chỉ** `(tenant_id, channel_account_id, desired_state)` của mọi tài khoản `lifecycle = active` trên mọi tenant (kể cả tenant `suspended`, Q-19 (a)); không đọc, không trả cột nào khác (test so danh sách cột) |
+| `tenant_encryption_keys` (S0) | tenant | như S0 | SELECT dưới RLS (để mở DEK giải mã/mã hóa phiên); không INSERT/UPDATE (tenant thiếu DEK → lỗi, API tạo DEK khi provision) | như S1 | thêm `spa_gateway` vào policy `tenant_isolation` của bảng |
+| `customers` | tenant | SELECT, INSERT; UPDATE chỉ `display_name`, `primary_branch_id`, `updated_at`; không DELETE (S3 thêm gộp/xóa theo yêu cầu) | — | — | |
+| `customer_identities` | tenant | SELECT, INSERT; không UPDATE/DELETE ở S2 (S3 thêm cho gộp trùng) | — | — | |
+| `customer_assignees` | tenant | **chỉ SELECT** ở S2 (INSERT/DELETE cấp ở S3 cùng tự gán và đổi người phụ trách) | — | — | |
+| `conversations` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `status_at`, `last_message_at`, `last_message_id`, `last_message_preview`, `last_message_direction`, `last_inbound_at`, `title`, `updated_at`; không DELETE (`conversation.delete` là S3) | — | — | |
+| `conversation_reads` | tenant | SELECT, INSERT; UPDATE chỉ `last_read_at`, `updated_at`; không DELETE | — | — | |
+| `messages` (phân vùng tháng) | tenant | SELECT, INSERT; UPDATE chỉ `send_status`, `send_error`, `send_attempts`, `zalo_msg_id`, `cli_msg_id`, `provider_ts`, `recalled_at`, `merged_into_id`, `updated_at`; **không DELETE**, không UPDATE `text`, `origin`, `direction`, `sent_at` | — | — | policy + trigger trên bảng cha và mọi phân vùng; hàm bảo trì kiểm |
+| `message_keys` | tenant | SELECT, INSERT; UPDATE chỉ `message_id`, `message_sent_at`, `pending_recall_at`, `updated_at`; không DELETE | — | — | không phân vùng (quyết định 8) |
+| `attachments` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `error_code`, `attempts`, `storage_key`, `thumbnail_key`, `mime_type`, `size_bytes`, `width`, `height`, `duration_ms`, `source_url`, `stored_at`, `updated_at`; không DELETE | — | — | `source_url` (CDN Zalo) không bao giờ vào DTO |
+| `channel_events_raw` (phân vùng tháng) | tenant, append-only | SELECT, INSERT; không UPDATE/DELETE | — | — | xóa bằng gỡ phân vùng quá hạn (`spa_migrator`, S2-10, Q-23 (a)) |
+
+Test âm bắt buộc (S2-03, S2-05, S2-07, S2-18): `spa_app` `SELECT session_enc` → 42501; `spa_gateway` không đọc `messages`, `customers`, `conversations`, `channel_events_raw`, `audit_logs`, không ghi cột trạng thái; `spa_platform` không đọc `channel_accounts`, `messages`, `customers`, `conversations`, `channel_events_raw`; không ai ngoài `spa_platform` đọc `platform_channel_health`.
 
 ## 3. Tổ chức
 
@@ -201,10 +245,11 @@ Trigger mức câu lệnh (AFTER … FOR EACH STATEMENT, transition table, migra
 
 ## 5. Nền tảng (toàn hệ thống, không `tenant_id`, chỉ `spa_platform`)
 
-Đã có trong code (S1-15a, migration 0020). Bốn bảng nằm trong `GLOBAL_TABLES` (`db-safety-contract.ts`) có lý do; chỉ `spa_platform` có quyền (mục 2); `spa_app`, `spa_relay`, PUBLIC không có gì.
+Đã có trong code (S1-15a, migration 0020); `platform_channel_health` thêm ở S2-18. Bốn bảng S1 nằm trong `GLOBAL_TABLES` (`db-safety-contract.ts`) có lý do; chỉ `spa_platform` có quyền (mục 2); `spa_app`, `spa_relay`, PUBLIC không có gì.
 
 - `platform_admins`: `id`, `email` unique (chữ thường, ≤ 254 ký tự), `full_name`, `password_hash` (argon2id), `totp_secret_enc bytea not null` (Q-16 (a): TOTP bắt buộc, nên tài khoản chỉ được tạo khi đã xác nhận TOTP; envelope `platform/crypto` mã hóa bằng khóa nền tảng riêng lấy qua `KeyProvider`, không dùng DEK của tenant; CHECK dài hơn 32 byte phần đầu + tag; codec envelope hiện tại buộc AAD theo tenant nên S1-15g định nghĩa envelope nền tảng và có thể siết CHECK này), **`last_totp_step bigint`** (bổ sung so với bản nháp: bước thời gian RFC 6238 đã nhận gần nhất, CHECK 0 ≤ giá trị < 2^40; đăng nhập tiêu thụ bước bằng `UPDATE … WHERE last_totp_step IS NULL OR last_totp_step < $step RETURNING`, nên một mã chỉ dùng được một lần, kể cả khi gửi song song; trigger `totp_step_forward` chỉ cho tăng, không lùi, không về NULL, 23514, trừ khi cùng UPDATE thay `totp_secret_enc` bằng giá trị khác: đăng ký lại / CLI đặt lại TOTP), `status` (`active` \| `disabled`), `failed_count`, `locked_until`, **`lockout_level`** (bổ sung: 0..20 như `user_credentials`, để khóa tăng dần giống S1-07), `last_login_at`, timestamps. Không DELETE: dòng audit và phiên tham chiếu admin.
 - `platform_sessions`, `platform_refresh_tokens`: như `user_sessions` / `refresh_tokens`, bỏ `tenant_id`; phiên bỏ `otp_verified_at` (mọi phiên nền tảng đã qua TOTP). Lý do thu hồi: `self`, `admin_disabled`, `password_changed`, `totp_reset`, `refresh_reuse`. Digest refresh unique toàn bảng. Dùng lại `keep_once_set` (0017) và `refuse_truncate()` (0016, chặn TRUNCATE cả hai bảng); guard xóa riêng `platform_sessions_delete_guard`, `platform_refresh_tokens_delete_guard`. Không có index đầy đủ trên `admin_id` (admin không bao giờ bị xóa), chỉ index một phần cho phiên chưa thu hồi.
+- `platform_channel_health` (S2-18, Q-25 (b)): bản sao sức khỏe phiên của mọi tài khoản kênh cho Super Admin; mô tả ở mục 8.
 - `platform_audit_logs`: `id`, `created_at`, `admin_id` (FK `platform_admins`; null khi không biết admin, ví dụ đăng nhập sai email; không lưu định danh đã nhập), `action` (định dạng chấm), `target_tenant_id` (null nếu không gắn tenant; không FK, để bằng chứng không phụ thuộc dòng tenant), `before`, `after` (object JSON đã lọc), `ip`, `request_id`. Append-only (`REVOKE UPDATE, DELETE` + trigger `append_only`, `no_truncate` qua `refuse_truncate()`, áp cả owner), không phân vùng (lượng nhỏ). Danh mục hành động đóng như `audit-entry.ts` (S1-15c). Thao tác gắn tenant ghi thêm vào `audit_logs` của tenant qua hàm SECURITY DEFINER đã duyệt (Q-17 (a), S1-16).
 
 ## 6. Hạ tầng (S0, đã có trong code)
@@ -223,3 +268,206 @@ Trigger mức câu lệnh (AFTER … FOR EACH STATEMENT, transition table, migra
 5. **Super Admin tách hẳn khỏi tenant:** bảng, phiên, khóa ký JWT, host và role DB riêng. Mọi chỗ `spa_platform` chạm bảng có `tenant_id` là ngoại lệ của bất biến 1 → **Q-14**, đã chốt (a) ngày 24/10; ngoại lệ (3) của bất biến 1 trong `CLAUDE.md`, quyền theo bảng ở mục 2. Danh sách hàm `SECURITY DEFINER` của `spa_platform` (S1-16, chủ `spa_migrator`, `search_path` cố định, chỉ `EXECUTE`, test âm): `provision_tenant` (chỉ tenant mới), vòng đời tenant (tạm ngưng/kích hoạt lại), đổi gói/hạn mức, đổi tên miền, cấp lại link kích hoạt cho chủ sở hữu `invited` ban đầu, ghi audit/outbox actor `platform`. **Mốc cắt phiên tenant (khái niệm vĩnh viễn, Q-19 (a)):** tạm ngưng đặt mốc thời gian trên tenant; đăng nhập, refresh và access token phát hành trước mốc bị từ chối (401 chung) ngay cả khi worker thu hồi bền của `spa_app` chưa chạy, và không sống lại khi kích hoạt lại. Listener Zalo vẫn nhận tin khi tạm ngưng.
 6. **Bộ đếm sử dụng trong `subscriptions`** thay vì đếm `users`/`branches` chéo tenant.
 7. **Refresh token trong cookie `HttpOnly`, access token trong bộ nhớ app.** Cần guard same-origin/CSRF dùng chung (S1-02, #147) trước endpoint đổi trạng thái đầu tiên dùng cookie.
+
+Quyết định S2 (S2-01, 02/11/2026; cook quyết theo ủy quyền kỹ thuật trừ chỗ ghi câu hỏi của chủ dự án):
+
+8. **Chống trùng bằng bảng khóa không phân vùng `message_keys`.** `messages` phân vùng theo `sent_at` nên unique `(channel_account_id, zalo_msg_id)` trên bảng cha bắt buộc kèm `sent_at`, mà cùng một tin tới lại (lấy bù, chạy lại) có thể mang `ts` khác hoặc thiếu `ts` → chống trùng hỏng. Bảng khóa giữ unique thật `(tenant_id, channel_account_id, kind, conversation_id, key)` cho ba loại khóa (`zalo_msg_id`, `external_message_id`, `cli_msg_id`) và trỏ về `(message_id, message_sent_at)`. Ghi tin = `INSERT INTO message_keys … ON CONFLICT DO NOTHING RETURNING` rồi mới `INSERT messages` trong cùng transaction; 0 dòng = tin đã có. Đã loại: unique kèm `sent_at` (không chống trùng được), không phân vùng `messages` (trái brief §12), phân vùng hash theo tài khoản (không dọn/ghim theo thời gian được).
+9. **Ghép echo theo cả hai thứ tự, không bao giờ hạ `staff`/`campaign`** (S0-10g quyết định 1(a)). Dòng `queued` do API tạo (khóa `external_message_id`) là dòng chuẩn, vì giao diện đã hiện nó (optimistic UI). Kết quả `sent` tới trước: dòng chuẩn nhận `zalo_msg_id`/`cli_msg_id` và khóa tương ứng; echo tới sau trúng khóa → bỏ. Echo tới trước (không ghép được ở gateway): tạo dòng tạm `other_device` + khóa; khi `sent` tới, tìm dòng tạm theo khóa `zalo_msg_id` (= `externalEventId`) hoặc `cli_msg_id` (theo hội thoại), đặt `merged_into_id` của dòng tạm = dòng chuẩn và trỏ lại khóa về dòng chuẩn, cùng transaction. Cột `origin` **không có quyền UPDATE**, nên không đường nào hạ (hay nâng) nhãn; dòng đã ghép bị ẩn khỏi mọi truy vấn (index một phần `merged_into_id IS NULL`) và không tính vào trạng thái hội thoại. Cả hai id null: giữ hai dòng, đối chiếu khi lấy bù (thread + thời gian + chữ) bằng cùng thao tác ghép; không bao giờ gửi lại.
+10. **`conversations.branch_id` sao từ tài khoản kênh, ép bằng FK tổng hợp** `(tenant_id, channel_account_id, branch_id) → channel_accounts (tenant_id, id, branch_id)`; `channel_accounts.branch_id` bất biến (trigger). Lọc phạm vi `branch` không cần join tài khoản kênh; đổi cơ sở của một Zalo = gỡ rồi kết nối mới (hội thoại cũ ở lại cơ sở cũ).
+11. **Điều kiện SQL theo phạm vi cho hội thoại** (repository nhận `Scope`, S2-04/S2-13): `all` → chỉ RLS; `branch` → `c.branch_id = ANY(:branchIds)`; `assigned` → `c.customer_id IN (SELECT customer_id FROM customer_assignees WHERE tenant_id = :t AND user_id = :me)` (hội thoại nhóm có `customer_id` null nên không bao giờ thuộc `assigned`); `chat.queue` → `c.branch_id = ANY(:queueBranchIds) AND c.thread_type = 'user' AND NOT EXISTS (SELECT 1 FROM customer_assignees a WHERE a.tenant_id = c.tenant_id AND a.customer_id = c.customer_id)`. Hợp các điều kiện bằng `OR`. Tab "Chưa phân công" = nhánh queue (người có `chat.view` `branch`/`all` cũng thấy nhánh này với cơ sở của mình). Nhóm Zalo (Q-22 (b)) chỉ thấy qua `branch`/`all`, không vào hàng chờ (nhóm không có người phụ trách). Nếu `EXPLAIN` của nhánh queue chậm khi đa số khách đã có người phụ trách, S3 thêm cột đếm/cờ trên `customers` (thêm cột, không đổi khóa).
+12. **`customer_identities` tách theo loại.** `zalo_uid`: `channel_account_id` bắt buộc (CHECK), unique `(tenant_id, channel_account_id, value)`: cùng uid ở hai tài khoản là hai khách (Q-07, bất biến 5). `phone`: `channel_account_id` null, `value` = E.164, `value_bidx` = `blindIndex('customer_phone', E.164)` (S0-06e) và unique `(tenant_id, value_bidx)`; tra/gộp theo SĐT luôn qua `value_bidx` để S3 có thể chuyển `value` sang `value_enc` mà không đổi khóa. **S2 không ghi identity `phone`** (kể cả khi Zalo trả SĐT của bạn bè): ghi SĐT đụng unique theo tenant, tức là gộp khách xuyên cơ sở, việc của S3 (CUS) sau Q-07.
+13. **Một cột, một bên ghi trên `channel_accounts`.** API (`spa_app`): vòng đời và ý định (`lifecycle`, `desired_state`, `removed_at`). Worker lõi (`spa_app`, từ sự kiện `status` của stream): trạng thái phiên và mốc thời gian. Gateway (`spa_gateway`): `session_enc` + `session_key_version`, `self_uid`, `display_name` (biết khi đăng nhập). `self_uid` có trong sự kiện `status` nhưng worker **không** ghi cột này (S2-08c chỉ dùng để kiểm), nên kiểm `account_mismatch` khi quét lại (US-CH-04) chỉ có một nguồn. `spa_app` không có quyền nào trên `session_enc`, kể cả xóa: gỡ/quét lại do gateway xóa phiên sau lệnh từ outbox (S2-07).
+14. **`spa_gateway` + hàm liệt kê chỉ trả id** (Q-21 (a)): danh sách khởi động là `(tenant_id, channel_account_id, desired_state)`; mọi thứ khác đọc trong `withTenant` từng tài khoản. Tenant `suspended` vẫn được liệt kê (Q-19 (a)).
+15. **Sức khỏe cho Super Admin qua bảng toàn hệ thống riêng** (Q-25 (b)): `platform_channel_health` do hàm `channel_health_sync(id)` ghi, gọi bởi worker **trong cùng transaction** với lần ghi trạng thái/lịch sử (nên thực tế không trễ, không cần consumer riêng). Hàm chỉ nhận id và tự đọc dòng trong tenant hiện tại, nên `spa_app` không giả được giá trị hay ghi cho tenant khác. Cột `last_event_at` chỉ chép khi tiến ≥ 60 giây (tránh mỗi tin một lần ghi bảng toàn hệ thống). Bảng có cột `account_tenant_id` (không phải `tenant_id`) và nằm trong `GLOBAL_TABLES` có lý do, giống `platform_audit_logs.target_tenant_id`.
+16. **`channel_events_raw` phân vùng theo `stream_at`**, mốc suy từ phần mili giây của id entry Redis Stream: cùng một entry chạy lại luôn rơi vào cùng phân vùng nên unique `(tenant_id, channel_account_id, stream_id, stream_at)` chống trùng đúng. Giữ 30 ngày (Q-23 (a)) **theo phân vùng tháng**: gỡ phân vùng khi cận trên của nó cũ hơn 30 ngày, nên một dòng sống từ 30 tới khoảng 61 ngày (xem câu hỏi ở mục 10).
+17. **`sent_at` không bao giờ đổi.** Tin vào: `ts ?? received_at`. Tin đi: thời điểm API ghi `queued`; `ts` của Zalo khi có lưu ở `provider_ts`. Khóa phân vùng ổn định (không di chuyển dòng giữa phân vùng, khóa `message_keys` không lệch), cursor của client không nhảy. Trạng thái và tin cuối của hội thoại cập nhật có điều kiện theo mốc (`status_at`, `last_message_at` chỉ tiến), nên tin tới muộn do lấy bù không làm sai (S0-10g quyết định 3(a)).
+18. **Thu hồi tới trước tin gốc** giữ bằng dòng `message_keys` giữ chỗ (`message_id` null, `pending_recall_at` có giá trị); tin gốc tới sau lấy đúng dòng khóa đó (`UPDATE … WHERE message_id IS NULL RETURNING`) và được ghi với `recalled_at` luôn. Không thêm bảng riêng.
+19. **`channel_account_status_events` không phân vùng**, append-only: vài chục dòng mỗi tài khoản mỗi ngày (tối đa 10 lần khởi động lại/giờ rồi `blocked`); job bảo trì của `spa_migrator` xóa dòng > 90 ngày (bảng sức khỏe chỉ cần 24 giờ; 90 ngày cho điều tra).
+20. **Số chưa đọc tính lúc đọc, có trần.** `conversation_reads.last_read_at` (mốc `sent_at`, chỉ tiến) và đếm tin `inbound` mới hơn mốc qua index hội thoại, dừng ở 100 ("99+"). Không giữ bộ đếm theo user × hội thoại (ghi nhiều, dễ lệch). Nhóm tính như hội thoại thường.
+
+## 8. Kênh Zalo (S2-03, S2-07, S2-18)
+
+Brief §3, §4, §6; ADR 0001; US-CH-01…07, US-ADM-07. Mọi bảng tenant: ENABLE + FORCE RLS + policy `tenant_isolation` + GRANT cùng migration; `UNIQUE (tenant_id, id)`; FK tổng hợp. Quyền theo role ở mục 2.1.
+
+### `channel_accounts` (S2-03)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)`; `UNIQUE (tenant_id, id, branch_id)` (đích FK của `conversations`, quyết định 10) |
+| `branch_id` | uuid not null | FK `(tenant_id, branch_id)` → `branches`; bất biến (trigger) |
+| `kind` | text not null | `CHECK kind IN ('zalo_personal', 'zalo_oa')` (`CHANNEL_KINDS`); `zalo_oa` nhận ở schema, chưa có adapter; bất biến |
+| `lifecycle` | text not null default `active` | `active` \| `removed`; `removed` là cuối (trigger chặn quay lại); `CHECK (lifecycle = 'removed') = (removed_at IS NOT NULL)` |
+| `desired_state` | text not null default `running` | `running` \| `stopped`; `CHECK lifecycle = 'active' OR desired_state = 'stopped'` |
+| `session_state` | text not null default `qr_required` | 6 trạng thái ADR 0001 (`SESSION_STATES`), CHECK |
+| `status_reason` | text | mã máy `^[a-z0-9_]{1,64}$` (`listener_closed`, `probe_timeout`, `restart_budget_exhausted`, `account_mismatch`, `unknown`…); giao diện đổi sang nhãn |
+| `close_code` | integer | mã đóng WebSocket (1006, 3000, 3003) |
+| `status_changed_at` | timestamptz not null default `now()` | mốc `at` của sự kiện trạng thái; cập nhật chỉ khi mốc mới hơn (sự kiện cũ tới muộn không ghi đè) |
+| `last_event_at` | timestamptz | lần nhận sự kiện bất kỳ của tài khoản (theo `received_at`), chỉ tiến |
+| `last_probe_at` | timestamptz | lần dò sống có phản hồi gần nhất; `connected` + quá 3 phút → "Chưa xác nhận kết nối" (US-CH-06) |
+| `last_connected_at` | timestamptz | lần vào `connected` gần nhất |
+| `display_name` | text | tên Zalo của tài khoản spa (≤ 200 ký tự); gateway ghi |
+| `self_uid` | text | uid Zalo của tài khoản spa; gateway ghi ở lần đăng nhập đầu, sau đó chỉ đổi được về NULL (gỡ); quét lại bằng uid khác → `account_mismatch`, không ghi (US-CH-04). `UNIQUE (tenant_id, kind, self_uid) WHERE lifecycle = 'active'`: một Zalo không chạy ở hai cơ sở của cùng tenant. Không ép xuyên tenant (unique toàn cục làm lộ tồn tại qua 23505); hai phiên của cùng Zalo sẽ đá nhau và hiện `taken_over` |
+| `session_enc` | bytea | cookie + imei + user agent, envelope AES-256-GCM (`platform/crypto`, DEK của tenant, AAD gắn `tenant_id` + `id`); chỉ `spa_gateway` đọc/ghi; `CHECK (session_enc IS NULL) = (session_key_version IS NULL)`; `CHECK lifecycle = 'active' OR session_enc IS NULL` |
+| `session_key_version` | integer | phiên bản DEK đã dùng (`crypto-key-lifecycle.md`) |
+| `send_limits` | jsonb not null default `{}` | ghi đè hạn mức gửi theo tài khoản (`perHour`, `perDay`, `minGapMs`); `{}` = mặc định cấu hình (20/giờ, 150/ngày, ≥ 5 s, Q-01); `CHECK jsonb_typeof = 'object'`, kiểm khóa bằng zod; S2 không có API sửa |
+| `removed_at` | timestamptz | |
+| `created_by` | uuid | FK `(tenant_id, created_by)` → `users` (Chủ sở hữu kết nối) |
+| `created_at`, `updated_at` | timestamptz | |
+
+Index: `(tenant_id, branch_id) WHERE lifecycle = 'active'` (đếm giới hạn mỗi cơ sở: cấu hình `CHANNEL_ACCOUNTS_PER_BRANCH`, mặc định 1, kiểm ở service dưới khóa theo cơ sở, không cứng hóa trong schema), `(tenant_id, created_by)`. Không xóa dòng: gỡ = `removed` (hội thoại, tin cũ còn tham chiếu).
+
+### `channel_account_status_events` (S2-03, append-only)
+
+`id`, `tenant_id`, `channel_account_id` (FK `(tenant_id, channel_account_id)` → `channel_accounts`), `from_state` (null ở dòng đầu), `to_state` (CHECK 6 trạng thái), `reason`, `close_code`, `at timestamptz not null` (mốc của sự kiện), `created_at`. Không `updated_at`. Index `(tenant_id, channel_account_id, at desc)`. Chỉ ghi khi trạng thái **đổi** (worker so với dòng hiện tại trong cùng transaction, `FOR UPDATE` dòng tài khoản). "Số lần rớt 24h" (US-CH-06) = `count(*) WHERE from_state = 'connected' AND to_state <> 'connected' AND at > now() - interval '24 hours'`. Outbox `channel_account.status_changed` cùng transaction (US-CH-07).
+
+### `platform_channel_health` (S2-18, toàn hệ thống, Q-25 (b))
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `channel_account_id` | uuid PK | id tài khoản kênh; không FK (bảng toàn hệ thống không trỏ vào bảng RLS) |
+| `account_tenant_id` | uuid not null | tenant của tài khoản (join `tenants` qua quyền thư mục Q-14 (a) để hiện tên + slug); index |
+| `kind`, `session_state`, `status_reason` | text | như `channel_accounts` |
+| `status_changed_at`, `last_event_at`, `last_probe_at` | timestamptz | `last_event_at` chép khi tiến ≥ 60 giây |
+| `recent_drops` | timestamptz[] not null default `{}` | mốc các lần rời `connected` trong 24 giờ gần nhất (hàm cắt mốc cũ mỗi lần ghi; `CHECK cardinality(recent_drops) <= 512`); số lần rớt = số phần tử còn trong 24 giờ lúc đọc |
+| `synced_at` | timestamptz not null | |
+
+Không có `branch_id`, tên cơ sở, `display_name`, `self_uid`, phiên, số tin hay khách (US-ADM-07). Tài khoản `removed` → hàm xóa dòng. `spa_platform` chỉ SELECT; ghi chỉ qua `channel_health_sync` (mục 2.1, quyết định 15); trigger chặn TRUNCATE. Đối soát: S2-18 thêm lệnh bảo trì (`spa_migrator`, mỗi tenant trong `app.tenant_id` của nó) gọi lại hàm cho mọi tài khoản, để sửa lệch nếu có.
+
+## 9. Khách hàng tối thiểu (S2-04; S3 bổ sung cột/bảng, không đổi khóa)
+
+Brief §7; Q-07; `permissions.md` §7.1. Khách thuộc tenant; S2 tạo một khách cho mỗi Zalo ID mới **trong một tài khoản kênh**; không tạo khách cho thành viên nhóm (Q-22 (b)).
+
+### `customers`
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
+| `display_name` | text | tên Zalo lúc tạo (≤ 200 ký tự, có thể là SĐT: DTO che khi thiếu `customer.phone.full`); null → giao diện hiện "Khách Zalo" |
+| `primary_branch_id` | uuid not null | FK `(tenant_id, primary_branch_id)` → `branches`; S2 = cơ sở của tài khoản nhận tin đầu tiên |
+| `source` | text not null | `zalo` \| `manual` \| `booking` (CHECK); S2 chỉ ghi `zalo`. Không có `import`: không nhập danh sách số lạ (bất biến 6) |
+| `created_at`, `updated_at` | timestamptz | |
+
+Index `(tenant_id, primary_branch_id)`. S3 thêm `custom_fields jsonb`, gộp (`merged_into_id`), ngày sinh, ghi chú…; `consents`, `customer_clinical_profiles` là bảng riêng ở S3.
+
+### `customer_identities`
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | |
+| `customer_id` | uuid not null | FK `(tenant_id, customer_id)` → `customers`; index |
+| `kind` | text not null | `zalo_uid` \| `phone` (CHECK) |
+| `channel_account_id` | uuid | FK `(tenant_id, channel_account_id)` → `channel_accounts`; `CHECK (kind = 'zalo_uid') = (channel_account_id IS NOT NULL)` |
+| `value` | text not null | `zalo_uid`: uid dạng chuỗi (1–128 ký tự); `phone`: E.164 (`CHECK value ~ '^\+[1-9][0-9]{6,14}$'` khi `kind = 'phone'`) |
+| `value_bidx` | bytea | `CHECK (kind = 'phone') = (value_bidx IS NOT NULL)`, 32 byte |
+| `display_name` | text | tên Zalo theo tài khoản này (khách đổi tên thì cập nhật ở S3) |
+| `created_at`, `updated_at` | timestamptz | |
+
+Unique: `(tenant_id, channel_account_id, value) WHERE kind = 'zalo_uid'` (Q-07: cùng uid ở hai tài khoản → hai khách); `(tenant_id, value_bidx) WHERE kind = 'phone'`. S2 chỉ ghi `zalo_uid` (quyết định 12). Không log `value`.
+
+### `customer_assignees`
+
+`tenant_id`, `customer_id` (FK → `customers`), `user_id` (FK `(tenant_id, user_id)` → `users`), `kind` (`sale` \| `technician` \| `doctor`, CHECK), `assigned_by` (uuid null, FK → `users`; null = tự gán của hệ thống ở S3), `created_at`, `updated_at`. PK `(tenant_id, customer_id, user_id)`; index `(tenant_id, user_id, customer_id)` (phạm vi `assigned`: "khách của tôi"). Nhiều người phụ trách mỗi khách (`permissions.md` §7.1 mục 1). Phạm vi `assigned` = có dòng cho user; "chưa phân công" = khách không có dòng nào (quyết định 11). **S2 chỉ SELECT**; S3 cấp INSERT/DELETE cho tự gán khi sale nhắn trả lời đầu tiên (gán có điều kiện, chỉ một người thắng: khóa dòng `customers` rồi `INSERT … WHERE NOT EXISTS` người phụ trách `sale`) và cho Quản lý đổi người phụ trách (`chat.assign`), kèm audit. Không có nút "Nhận" (chủ dự án, 02/11).
+
+## 10. Chat (S2-04, S2-05, S2-09, S2-10)
+
+Brief §6, §12, §13; US-INB-01…08; `architecture.md` §2.1, §2.2, §6.
+
+### `conversations` (S2-04)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
+| `channel_account_id`, `branch_id` | uuid not null | FK `(tenant_id, channel_account_id, branch_id)` → `channel_accounts (tenant_id, id, branch_id)` (quyết định 10) |
+| `thread_type` | text not null | `user` \| `group` (CHECK, `threadTypeSchema`) |
+| `thread_id` | text not null | id thread của Zalo (uid khách hoặc id nhóm); chỉ có nghĩa kèm `channel_account_id` |
+| `customer_id` | uuid | FK `(tenant_id, customer_id)` → `customers`; `CHECK (thread_type = 'user') = (customer_id IS NOT NULL)` (nhóm không có khách, Q-22 (b)) |
+| `title` | text | tên nhóm (nhóm); null với 1–1 (giao diện lấy tên khách) |
+| `status` | text not null default `new` | `new` \| `open` \| `waiting` \| `done` (US-INB-08) |
+| `status_at` | timestamptz not null | `sent_at` của tin đã đặt trạng thái hiện tại (hoặc lúc bấm "Xong"); trạng thái tự động chỉ đổi khi tin mới hơn mốc này |
+| `last_message_at` | timestamptz not null | `max(sent_at)` của tin hiển thị; chỉ tiến |
+| `last_message_id` | uuid | không FK (bảng phân vùng; quyết định 8) |
+| `last_message_preview` | text | ≤ 100 ký tự; tin thu hồi → null (giao diện hiện "Tin đã thu hồi"); media → nhãn loại |
+| `last_message_direction` | text | `inbound` \| `outbound` |
+| `last_inbound_at` | timestamptz | tin khách cuối (SLA ở S3, quy tắc 24h của campaign S6) |
+| `created_at`, `updated_at` | timestamptz | |
+
+Unique `(tenant_id, channel_account_id, thread_type, thread_id)`. Index: `(tenant_id, branch_id, last_message_at desc, id)` (danh sách theo cơ sở, cursor `(last_message_at, id)`), `(tenant_id, last_message_at desc, id)` (phạm vi `all`), `(tenant_id, customer_id)` (phạm vi `assigned`), `(tenant_id, channel_account_id, last_message_at desc, id)` (lọc theo tài khoản). Tạo cùng tin đầu tiên của thread (worker S2-08b).
+
+### `conversation_reads` (S2-04)
+
+`tenant_id`, `conversation_id` (FK → `conversations`), `user_id` (FK → `users`), `last_read_at timestamptz not null` (mốc `sent_at` của tin cuối user đã thấy; upsert bằng `GREATEST`, không lùi), `created_at`, `updated_at`. PK `(tenant_id, conversation_id, user_id)`; index `(tenant_id, user_id)`. Chỉ user tự đánh dấu cho mình (`POST /api/conversations/:id/read`). Số chưa đọc: quyết định 20.
+
+### `messages` (S2-05, phân vùng RANGE theo tháng của `sent_at`)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | PK `(tenant_id, id, sent_at)` (khóa phân vùng phải có trong PK) |
+| `sent_at` | timestamptz not null | khóa phân vùng, bất biến (quyết định 17) |
+| `conversation_id` | uuid not null | FK `(tenant_id, conversation_id)` → `conversations` |
+| `channel_account_id` | uuid not null | FK → `channel_accounts`; trùng với hội thoại (service ghi, test kiểm) |
+| `direction` | text not null | `inbound` \| `outbound` |
+| `origin` | text not null | `customer` \| `other_device` \| `staff` \| `campaign` (`MESSAGE_ORIGINS`); `CHECK (direction = 'inbound') = (origin = 'customer')`; không ai UPDATE được (quyết định 9). `system` để dành, chưa dùng |
+| `msg_type` | text not null | `msgType` gốc (`webchat`, `chat.photo`, …, `unknown`) |
+| `content_kind` | text not null | chuẩn hóa: `text` \| `sticker` \| `photo` \| `video` \| `file` \| `voice` \| `unsupported` (US-INB-03) |
+| `text` | text | ≤ 20000 ký tự vào, ≤ 4000 ký tự gửi; nhóm cũng lưu đủ chữ (Q-22 (b)); không log |
+| `quote_msg_id` | text | `quoteMsgId` (id Zalo của tin được trích) |
+| `sender_uid`, `sender_name` | text | người gửi theo Zalo; bắt buộc với tin vào trong nhóm (thành viên nhóm không có hồ sơ khách) |
+| `zalo_msg_id`, `cli_msg_id` | text | bản sao để hiển thị/đối chiếu; chống trùng ở `message_keys`; tin `queued` chưa có |
+| `external_message_id` | uuid | tin đi từ lõi: idempotency do client sinh (US-INB-06); `CHECK origin IN ('staff', 'campaign') = (external_message_id IS NOT NULL)` |
+| `send_status` | text | `queued` \| `sent` \| `failed` \| `unknown`; `CHECK (external_message_id IS NULL) = (send_status IS NULL)` |
+| `send_error` | text | mã `SendErrorCode` hoặc `channel_removed` |
+| `send_attempts` | smallint not null default 0 | |
+| `sent_by_user_id` | uuid | FK `(tenant_id, sent_by_user_id)` → `users`; bắt buộc khi `origin = 'staff'` (CHECK) |
+| `provider_ts` | timestamptz | `ts` của Zalo khi có |
+| `received_at` | timestamptz not null | lúc gateway nhận (tin vào) hoặc lúc API ghi (tin đi) |
+| `recalled_at` | timestamptz | đặt một lần (trigger `keep_once_set`); nội dung gốc giữ nhưng S2 không trả (Q-10) |
+| `merged_into_id` | uuid | dòng tạm `other_device` đã ghép vào dòng chuẩn (quyết định 9); đặt một lần; chỉ dòng `other_device` được đặt (trigger) |
+| `created_at`, `updated_at` | timestamptz | |
+
+Index (trên bảng cha, tự áp mọi phân vùng): `(tenant_id, conversation_id, sent_at desc, id) WHERE merged_into_id IS NULL` (50 tin mới nhất, cursor; chưa đọc), `(tenant_id, conversation_id, sent_at) WHERE send_status = 'queued'` (tin chờ). Không phân vùng DEFAULT; bảo trì tạo trước tháng hiện tại + 3 theo mẫu `audit_logs_maintenance()`; trigger/policy phải có trên mọi phân vùng (hàm bảo trì kiểm như `audit_logs_ensure_partitions`). Outbox `message.received`, `message.status_changed`, `conversation.updated` cùng transaction.
+
+### `message_keys` (S2-05, không phân vùng)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid | |
+| `channel_account_id` | uuid not null | FK → `channel_accounts` |
+| `kind` | text not null | `zalo_msg_id` \| `external_message_id` \| `cli_msg_id` |
+| `conversation_id` | uuid | chỉ với `cli_msg_id` (= `(channel_account_id, thread, cliMsgId)` của S0-10g); `CHECK (kind = 'cli_msg_id') = (conversation_id IS NOT NULL)`; FK → `conversations` |
+| `key` | text not null | 1–128 ký tự (uuid dạng chuỗi với `external_message_id`) |
+| `message_id`, `message_sent_at` | uuid, timestamptz | trỏ dòng tin (FK `(tenant_id, message_id, message_sent_at)` → `messages`); cả hai null = dòng giữ chỗ thu hồi (quyết định 18), `CHECK (message_id IS NULL) = (message_sent_at IS NULL)`, `CHECK message_id IS NOT NULL OR pending_recall_at IS NOT NULL` |
+| `pending_recall_at` | timestamptz | lệnh thu hồi tới trước tin gốc |
+| `created_at`, `updated_at` | timestamptz | |
+
+`UNIQUE NULLS NOT DISTINCT (tenant_id, channel_account_id, kind, conversation_id, key)`; index `(tenant_id, message_id)`. Repoint khóa khi ghép (quyết định 9) là UPDATE `message_id`, `message_sent_at`. Không xóa (sống cùng `messages`).
+
+### `attachments` (S2-05 schema, S2-09 ghi)
+
+`id`, `tenant_id`, `message_id` + `message_sent_at` (FK `(tenant_id, message_id, message_sent_at)` → `messages`), `position smallint not null default 0` (`UNIQUE (tenant_id, message_id, position)`; Zalo hiện một tệp mỗi tin), `kind` (`photo` \| `video` \| `file` \| `voice` \| `sticker`), `status` (`pending` \| `stored` \| `failed`, CHECK), `error_code` (`too_large`, `expired`, `host_refused`, `mime_mismatch`, …), `attempts smallint`, `source_url text` (link CDN Zalo để tải; **không bao giờ** vào DTO; xóa về null khi `stored`), `storage_key text` (`CHECK storage_key LIKE 'tenants/' || tenant_id || '/media/%'`), `thumbnail_key text` (cùng tiền tố), `mime_type` (theo byte đầu), `size_bytes bigint` (`CHECK size_bytes <= 52428800`), `file_name`, `width`, `height`, `duration_ms`, `stored_at`, `created_at`, `updated_at`. `CHECK (status = 'stored') = (storage_key IS NOT NULL)`. Index `(tenant_id, status, created_at) WHERE status = 'pending'` (đối soát job). Trình duyệt chỉ nhận URL ký sẵn ≤ 5 phút (US-INB-03).
+
+### `channel_events_raw` (S2-05, phân vùng RANGE theo tháng của `stream_at`, append-only)
+
+`id`, `tenant_id`, `channel_account_id` (FK → `channel_accounts`), `stream_id text not null` (id entry Redis Stream), `stream_at timestamptz not null` (suy từ phần mili giây của `stream_id`; khóa phân vùng, quyết định 16), `event_type text` (`message`, `recall`, `status`, `reaction`, `seen`, … như entry; sự kiện phụ chỉ có ở đây, US-INB-03), `external_event_id text`, `payload jsonb not null` (thô, gồm nội dung tin và Zalo ID; không log), `created_at`. PK `(tenant_id, id, stream_at)`; `UNIQUE (tenant_id, channel_account_id, stream_id, stream_at)` (ghi raw idempotent khi chạy lại). Index `(tenant_id, channel_account_id, external_event_id)` (điều tra, chạy lại). Không `updated_at`; trigger `append_only`, `refuse_truncate()`. Giữ 30 ngày (Q-23 (a)): hàm bảo trì của `spa_migrator` (S2-10) gỡ phân vùng có cận trên < `now() - RAW_RETENTION` (cấu hình, mặc định 30 ngày); không đụng `messages`.
+
+**Cần chủ dự án xác nhận (không chặn S2-05):** gỡ theo phân vùng tháng nghĩa là một sự kiện thô sống **từ 30 tới khoảng 61 ngày**. Nếu "giữ 30 ngày" phải là trần cứng (Luật BVDLCN), S2-05 đổi `channel_events_raw` sang phân vùng theo ngày (cùng khóa, chỉ đổi hàm bảo trì).
+
+## 11. Truy vết story S2 → bảng / wireframe
+
+| Story | Bảng (mục) | Wireframe |
+| --- | --- | --- |
+| US-CH-01 kết nối QR | `channel_accounts` (8) | `channel-accounts.md` (kết nối, QR) |
+| US-CH-02 phiên mã hóa | `channel_accounts.session_enc`, `spa_gateway` (2.1, 8) | `channel-accounts.md` (chú thích 6) |
+| US-CH-03 tự phục hồi, lấy bù | `channel_accounts`, `channel_account_status_events` (8), `message_keys` (10) | `channel-accounts.md` (bảng sức khỏe) |
+| US-CH-04 quét QR lại | `channel_accounts.self_uid` (8) | `channel-accounts.md` (quét lại) |
+| US-CH-05 gỡ | `channel_accounts.lifecycle` (8) | `channel-accounts.md` (gỡ) |
+| US-CH-06 bảng sức khỏe | `channel_account_status_events` (8) | `channel-accounts.md` (bảng sức khỏe) |
+| US-CH-07 cảnh báo phiên rớt | outbox `channel_account.status_changed` (8) | `channel-accounts.md` (thanh cảnh báo), `inbox.md` (banner) |
+| US-INB-01 không mất tin | `channel_events_raw`, `message_keys`, `messages` (10) | — (luồng nền; `architecture.md` §2.1) |
+| US-INB-02 bù tin, thiết bị khác | `messages.origin`, `merged_into_id` (10) | `inbox.md` (nhãn "Gửi từ thiết bị khác") |
+| US-INB-03 loại tin, media, thu hồi | `messages.content_kind`, `attachments`, `message_keys.pending_recall_at` (10) | `inbox.md` (media, thu hồi, loại chưa hỗ trợ) |
+| US-INB-04 danh sách theo quyền | `conversations`, `customer_assignees` (9, 10), quyết định 11 | `inbox.md` (danh sách, tab) |
+| US-INB-05 xem hội thoại | `messages`, `conversation_reads` (10) | `inbox.md` (khung hội thoại, panel khách) |
+| US-INB-06 gửi tin | `messages.send_status`, `external_message_id` (10) | `inbox.md` (ô soạn, trạng thái gửi) |
+| US-INB-07 realtime | — (Socket.IO, outbox) | `inbox.md` (mất kết nối realtime) |
+| US-INB-08 trạng thái hội thoại | `conversations.status`, `status_at` (10) | `inbox.md` (bộ lọc, nút "Xong") |
+| US-ADM-07 sức khỏe toàn nền tảng | `platform_channel_health` (8) | `admin-channel-health.md` |
