@@ -1,29 +1,18 @@
 // @vitest-environment jsdom
 // S1-18c: "Tài khoản của tôi". A scripted fetch plays the API.
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountPage } from '../components/account/account-page';
-import { AuthProvider, useAuthSession } from '../lib/auth/auth-provider';
-import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
+import {
+  json,
+  mockApi as harnessMockApi,
+  problem,
+  renderScreen,
+  type Call,
+} from './helpers/api-harness';
 
 const ID = (n: number) => `0190b2c0-0000-7000-8000-0000000000${String(n).padStart(2, '0')}`;
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-const problem = (status: number, code: string, headers: Record<string, string> = {}) =>
-  new Response(
-    JSON.stringify({
-      type: 'about:blank',
-      title: 'x',
-      status,
-      code,
-      instance: '/',
-      requestId: 'r',
-    }),
-    { status, headers: { 'Content-Type': 'application/json', ...headers } },
-  );
 
 const meBody = {
   user: { id: ID(1), fullName: 'Nguyễn Thị Lan', email: 'lan@spa.vn', phoneMasked: '09xx xxx 678' },
@@ -48,53 +37,11 @@ const sess = (n: number, over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-interface Call {
-  method: string;
-  path: string;
-  search: string;
-  body: Record<string, string>;
-}
-function mockApi(routes: (call: Call) => Response | undefined) {
-  const calls: Call[] = [];
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = new Request(input, init);
-      const url = new URL(request.url);
-      const text = await request.text();
-      const call = {
-        method: request.method,
-        path: url.pathname.replace('/api', ''),
-        search: url.search,
-        body: text ? (JSON.parse(text) as Record<string, string>) : {},
-      };
-      calls.push(call);
-      if (call.path === '/me') return json(meBody);
-      return routes(call) ?? new Response(null, { status: 204 });
-    }),
-  );
-  return calls;
-}
+// /me is always the same user here; each test scripts the rest.
+const mockApi = (routes: (call: Call) => Response | undefined) =>
+  harnessMockApi((call) => (call.path === '/me' ? json(meBody) : routes(call)));
 
-function Boot({ children }: { children: React.ReactNode }) {
-  useAuthSession().establish('T');
-  return children;
-}
-function renderPage() {
-  return render(
-    <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
-      <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-      >
-        <AuthProvider>
-          <Boot>
-            <AccountPage />
-          </Boot>
-        </AuthProvider>
-      </QueryClientProvider>
-    </IntlProvider>,
-  );
-}
+const renderPage = () => renderScreen(<AccountPage />);
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {

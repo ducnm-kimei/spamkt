@@ -23,6 +23,7 @@ import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, useMe } from '@/lib/auth/use-me';
 import { roleErrorKey } from '@/lib/roles/errors';
+import { ROLES_KEY } from '@/lib/roles/keys';
 import { CreateRoleDialog } from './create-role-dialog';
 
 type Summary = components['schemas']['RoleSummaryDto'];
@@ -63,7 +64,7 @@ function RoleList() {
     onSuccess: () => {
       setDeleting(null);
       toast({ title: t('deleteDialog.done') });
-      void client.invalidateQueries({ queryKey: ['roles'] });
+      void client.invalidateQueries({ queryKey: ROLES_KEY });
     },
   });
 

@@ -9,10 +9,9 @@ import { Button } from '@/components/ui/button';
 import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, useMe } from '@/lib/auth/use-me';
+import { roleKey } from '@/lib/roles/keys';
 import { GrantsView } from './grants-view';
 import { RoleEditor } from './role-editor';
-
-export const roleKey = (id: string) => ['roles', 'detail', id] as const;
 
 export function RoleDetail({ id }: Readonly<{ id: string }>) {
   const t = useTranslations('roles');

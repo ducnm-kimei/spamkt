@@ -12,7 +12,7 @@ import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../../lib/i18n';
 export const uid = (n: number) => `0190b2c0-0000-7000-8000-0000000000${String(n).padStart(2, '0')}`;
 export const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-export const problem = (status: number, code: string) =>
+export const problem = (status: number, code: string, headers: Record<string, string> = {}) =>
   new Response(
     JSON.stringify({
       type: 'about:blank',
@@ -22,7 +22,7 @@ export const problem = (status: number, code: string) =>
       instance: '/',
       requestId: 'r',
     }),
-    { status, headers: { 'Content-Type': 'application/json' } },
+    { status, headers: { 'Content-Type': 'application/json', ...headers } },
   );
 
 export interface Call {

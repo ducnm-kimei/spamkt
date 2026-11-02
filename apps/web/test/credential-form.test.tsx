@@ -7,23 +7,12 @@ import userEvent from '@testing-library/user-event';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CredentialForm } from '../components/auth/credential-form';
+import { problem } from './helpers/api-harness';
 import { AuthProvider } from '../lib/auth/auth-provider';
 import { readCredentialToken } from '../lib/auth/credential-hash';
 import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
 
 const TOKEN = 'A'.repeat(42) + 'A';
-const problem = (status: number, code: string, headers: Record<string, string> = {}) =>
-  new Response(
-    JSON.stringify({
-      type: 'about:blank',
-      title: 'x',
-      status,
-      code,
-      instance: '/',
-      requestId: 'r',
-    }),
-    { status, headers: { 'Content-Type': 'application/json', ...headers } },
-  );
 
 function mockApi(answer: () => Response) {
   const bodies: Record<string, string>[] = [];

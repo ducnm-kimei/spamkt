@@ -59,8 +59,8 @@ Với mọi route và user của A (tenant B provision đầy đủ): danh sách
 ## 7. Ca bị bỏ qua hoặc nới, và lý do
 
 1. `POST /tenant/logo`: ca "được phép" trả `400 LOGO_INVALID` (qua cổng quyền) vì thành công đầy đủ cần đối tượng đã tải lên MinIO; kiểm riêng ở `tenant/branding-http.test.ts`. Việc làm ra 2xx thật trong ma trận ở issue #329 (`follow-up`).
-2. Route Super Admin thật mới chỉ có 3 route đăng nhập/refresh/đăng xuất; danh sách/chi tiết/tạo tenant của S1-16 chưa mount. Bộ sinh từ metadata sẽ phủ chúng ngay khi mount (route nền tảng không có spec thì phần cách ly host vẫn quét, riêng ca "bị từ chối" cần thêm vào danh sách bảo vệ tự động).
-3. Route `S1-23` (nhật ký thao tác, `audit.view`) chưa tồn tại; sẽ tự bị ma trận đòi spec khi thêm.
+2. Route Super Admin của danh sách, chi tiết, tạo tenant, tên miền, gói, tạm ngưng/kích hoạt lại và `GET /platform/plans` nay đã mount (#350) và được phủ bởi bộ test sinh từ metadata; cách ly host quét cả các route này.
+3. Route nhật ký thao tác (`GET /api/audit-logs`, `audit.view`, #339) nay đã mount và được ma trận phủ như mọi route tenant khác.
 4. Cách ly host được kiểm ở tầng ứng dụng (TenantMiddleware, AuthGuard); cấu hình Caddy/host thật ở production thuộc kiểm thử triển khai, ngoài S1-22.
 5. Chưa kiểm: phản hồi realtime/WebSocket và Web Push theo quyền (chưa có ở S1; thuộc S2 CH/INB).
 

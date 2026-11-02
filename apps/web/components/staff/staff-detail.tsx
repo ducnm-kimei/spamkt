@@ -164,9 +164,10 @@ function Loaded({
       toast({ title: action === 'disable' ? d('actions.locked') : d('actions.unlocked') });
       refresh();
     },
-    onError: (e) => {
-      if (staff.status === 'disabled')
-        toast({ title: t(`errors.${staffErrorKey(e)}`), kind: 'error' });
+    // Unlock has no dialog to show the error in, so it always toasts (even when a refetch already
+    // changed the status); a failed lock shows its error inside its confirmation dialog.
+    onError: (e, action) => {
+      if (action === 'enable') toast({ title: t(`errors.${staffErrorKey(e)}`), kind: 'error' });
     },
   });
 

@@ -14,6 +14,7 @@ import { ApiError } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { roleErrorKey } from '@/lib/roles/errors';
+import { ROLES_KEY } from '@/lib/roles/keys';
 
 type Summary = components['schemas']['RoleSummaryDto'];
 
@@ -48,7 +49,7 @@ export function CreateRoleDialog({
       return data;
     },
     onSuccess: (role) => {
-      void client.invalidateQueries({ queryKey: ['roles'] });
+      void client.invalidateQueries({ queryKey: ROLES_KEY });
       onClose();
       router.push(`/vai-tro/${role.id}`);
     },
