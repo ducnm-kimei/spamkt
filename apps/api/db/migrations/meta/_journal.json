@@ -225,6 +225,13 @@
       "when": 1793620000000,
       "tag": "0031_s2_chat_queue_channel_view",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1793700000000,
+      "tag": "0032_s2_channel_accounts",
+      "breakpoints": true
     }
   ]
 }

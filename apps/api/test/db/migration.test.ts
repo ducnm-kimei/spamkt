@@ -367,6 +367,36 @@ describe('migrations 0000-0003: tenant tables', () => {
       columns.map((c) => ({ col: `${table}.${c}`, privileges: 'INSERT' }));
     expect(rows).toEqual(
       [
+        // S2-03, migration 0032: projected account reads; server-stamped status events.
+        { col: 'channel_account_status_events.at', privileges: 'INSERT' },
+        { col: 'channel_account_status_events.channel_account_id', privileges: 'INSERT' },
+        { col: 'channel_account_status_events.close_code', privileges: 'INSERT' },
+        { col: 'channel_account_status_events.from_state', privileges: 'INSERT' },
+        { col: 'channel_account_status_events.id', privileges: 'INSERT' },
+        { col: 'channel_account_status_events.reason', privileges: 'INSERT' },
+        { col: 'channel_account_status_events.tenant_id', privileges: 'INSERT' },
+        { col: 'channel_account_status_events.to_state', privileges: 'INSERT' },
+        { col: 'channel_accounts.branch_id', privileges: 'INSERT,SELECT' },
+        { col: 'channel_accounts.close_code', privileges: 'SELECT,UPDATE' },
+        { col: 'channel_accounts.created_at', privileges: 'SELECT' },
+        { col: 'channel_accounts.created_by', privileges: 'INSERT,SELECT' },
+        { col: 'channel_accounts.desired_state', privileges: 'SELECT,UPDATE' },
+        { col: 'channel_accounts.display_name', privileges: 'SELECT' },
+        { col: 'channel_accounts.id', privileges: 'INSERT,SELECT' },
+        { col: 'channel_accounts.kind', privileges: 'INSERT,SELECT' },
+        { col: 'channel_accounts.last_connected_at', privileges: 'SELECT,UPDATE' },
+        { col: 'channel_accounts.last_event_at', privileges: 'SELECT,UPDATE' },
+        { col: 'channel_accounts.last_probe_at', privileges: 'SELECT,UPDATE' },
+        { col: 'channel_accounts.lifecycle', privileges: 'SELECT,UPDATE' },
+        { col: 'channel_accounts.removed_at', privileges: 'SELECT,UPDATE' },
+        { col: 'channel_accounts.self_uid', privileges: 'SELECT' },
+        { col: 'channel_accounts.send_limits', privileges: 'SELECT' },
+        { col: 'channel_accounts.session_key_version', privileges: 'SELECT' },
+        { col: 'channel_accounts.session_state', privileges: 'SELECT,UPDATE' },
+        { col: 'channel_accounts.status_changed_at', privileges: 'SELECT,UPDATE' },
+        { col: 'channel_accounts.status_reason', privileges: 'SELECT,UPDATE' },
+        { col: 'channel_accounts.tenant_id', privileges: 'INSERT,SELECT' },
+        { col: 'channel_accounts.updated_at', privileges: 'SELECT,UPDATE' },
         // No created_at (S0-07a review of #89): always the server's now(), no backdating.
         ...insert('audit_logs', [
           'action',

@@ -60,6 +60,65 @@ const rewrap = (wrapped: string) => ['master_key_kcv', 'master_key_version', 'up
  */
 export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   [APP_ROLE]: {
+    // S2-03, migration 0032: session_enc never for spa_app; spa_gateway in S2-07.
+    // Status events are server-stamped and append-only.
+    'public.channel_accounts': {
+      columns: {
+        SELECT: [
+          'branch_id',
+          'close_code',
+          'created_at',
+          'created_by',
+          'desired_state',
+          'display_name',
+          'id',
+          'kind',
+          'last_connected_at',
+          'last_event_at',
+          'last_probe_at',
+          'lifecycle',
+          'removed_at',
+          'self_uid',
+          'send_limits',
+          'session_key_version',
+          'session_state',
+          'status_changed_at',
+          'status_reason',
+          'tenant_id',
+          'updated_at',
+        ],
+        INSERT: ['branch_id', 'created_by', 'id', 'kind', 'tenant_id'],
+        UPDATE: [
+          'close_code',
+          'desired_state',
+          'last_connected_at',
+          'last_event_at',
+          'last_probe_at',
+          'lifecycle',
+          'removed_at',
+          'session_state',
+          'status_changed_at',
+          'status_reason',
+          'updated_at',
+        ],
+      },
+    },
+    'public.channel_account_status_events': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'at',
+          'channel_account_id',
+          'close_code',
+          'from_state',
+          'id',
+          'reason',
+          'tenant_id',
+          'to_state',
+        ],
+      },
+    },
+
     // No INSERT or DELETE (S1-03g, migration 0009): tenants are created only by provision_tenant (spa_platform INSERT revoked in 0027).
     // UPDATE of the profile/configuration columns only (S1-04b, migration 0011): never slug,
     // status, id, tenant_id or created_at.
@@ -224,7 +283,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // subscriptions change only through the approved SECURITY DEFINER functions (DEFINER_FUNCTIONS).
   // Nothing on branches, keys, audit or outbox, nor on users, user_credentials, roles,
   // role_permissions, user_branch_roles, user_sessions, refresh_tokens, user_credential_tokens or
-  // otp_challenges (erd.md §2).
+  // otp_challenges, channel_accounts or channel_account_status_events (erd.md §2).
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT
     // of the list/detail columns only (never tenant_id or settings), every tenant

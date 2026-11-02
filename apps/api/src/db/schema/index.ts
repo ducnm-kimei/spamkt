@@ -16,6 +16,8 @@
 // Drizzle. Raw SQL updates must set it themselves; there is no trigger.
 import { sql } from 'drizzle-orm';
 import {
+  CHANNEL_KINDS,
+  SESSION_STATES,
   OTP_CHALLENGE_MAX_LIFETIME_MINUTES,
   OTP_MAX_ATTEMPTS,
   OTP_MAX_RESENDS,
@@ -1287,3 +1289,135 @@ export const platformRefreshTokens = pgTable(
     index('platform_refresh_tokens_expires_idx').on(t.expiresAt),
   ],
 );
+
+export const CHANNEL_LIFECYCLES = ['active', 'removed'] as const;
+export const CHANNEL_DESIRED_STATES = ['running', 'stopped'] as const;
+
+// S2-03: column grants; session_enc is owner-only until S2-07 adds spa_gateway. Never log it or
+// return it from an API. As spa_app, never select() without a projection, use Drizzle insert(),
+// or empty .returning(): each touches session_enc and fails closed (42501).
+export const channelAccounts = pgTable(
+  'channel_accounts',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    kind: text('kind', { enum: CHANNEL_KINDS }).notNull(),
+    lifecycle: text('lifecycle', { enum: CHANNEL_LIFECYCLES }).notNull().default('active'),
+    desiredState: text('desired_state', { enum: CHANNEL_DESIRED_STATES })
+      .notNull()
+      .default('running'),
+    sessionState: text('session_state', { enum: SESSION_STATES }).notNull().default('qr_required'),
+    statusReason: text('status_reason'),
+    closeCode: integer('close_code'),
+    statusChangedAt: timestamp('status_changed_at', { withTimezone: true }).notNull().defaultNow(),
+    lastEventAt: timestamp('last_event_at', { withTimezone: true }),
+    lastProbeAt: timestamp('last_probe_at', { withTimezone: true }),
+    lastConnectedAt: timestamp('last_connected_at', { withTimezone: true }),
+    displayName: text('display_name'),
+    selfUid: text('self_uid'),
+    sessionEnc: bytea('session_enc'),
+    sessionKeyVersion: integer('session_key_version'),
+    sendLimits: jsonb('send_limits').notNull().default({}),
+    removedAt: timestamp('removed_at', { withTimezone: true }),
+    createdBy: uuid('created_by'),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('channel_accounts_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('channel_accounts_tenant_id_id_branch_id_key').on(t.tenantId, t.id, t.branchId),
+    check('channel_accounts_kind', sql`${t.kind} IN (${inList(CHANNEL_KINDS)})`),
+    check('channel_accounts_lifecycle', sql`${t.lifecycle} IN (${inList(CHANNEL_LIFECYCLES)})`),
+    check(
+      'channel_accounts_desired_state',
+      sql`${t.desiredState} IN (${inList(CHANNEL_DESIRED_STATES)})`,
+    ),
+    check('channel_accounts_session_state', sql`${t.sessionState} IN (${inList(SESSION_STATES)})`),
+    check(
+      'channel_accounts_removed_at_matches_lifecycle',
+      sql`(${t.lifecycle} = 'removed') = (${t.removedAt} IS NOT NULL)`,
+    ),
+    check(
+      'channel_accounts_removed_is_stopped',
+      sql`${t.lifecycle} = 'active' OR ${t.desiredState} = 'stopped'`,
+    ),
+    check(
+      'channel_accounts_session_with_version',
+      sql`(${t.sessionEnc} IS NULL) = (${t.sessionKeyVersion} IS NULL)`,
+    ),
+    check(
+      'channel_accounts_no_session_when_removed',
+      sql`${t.lifecycle} = 'active' OR ${t.sessionEnc} IS NULL`,
+    ),
+    check('channel_accounts_session_key_version_positive', sql`${t.sessionKeyVersion} >= 1`),
+    check('channel_accounts_status_reason_format', sql`${t.statusReason} ~ '^[a-z0-9_]{1,64}$'`),
+    check('channel_accounts_close_code_range', sql`${t.closeCode} BETWEEN 1000 AND 4999`),
+    check(
+      'channel_accounts_display_name_length',
+      sql`char_length(${t.displayName}) BETWEEN 1 AND 200`,
+    ),
+    check('channel_accounts_self_uid_length', sql`char_length(${t.selfUid}) BETWEEN 1 AND 64`),
+    check('channel_accounts_send_limits_object', sql`jsonb_typeof(${t.sendLimits}) = 'object'`),
+    index('channel_accounts_active_branch_idx')
+      .on(t.tenantId, t.branchId)
+      .where(sql`${t.lifecycle} = 'active'`),
+    index('channel_accounts_created_by_idx').on(t.tenantId, t.createdBy),
+    uniqueIndex('channel_accounts_active_self_uid_key')
+      .on(t.tenantId, t.kind, t.selfUid)
+      .where(sql`${t.lifecycle} = 'active' AND ${t.selfUid} IS NOT NULL`),
+    foreignKey({
+      name: 'channel_accounts_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }),
+    foreignKey({
+      name: 'channel_accounts_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// Append-only session-state history. created_at is server-stamped; no updated_at.
+export const channelAccountStatusEvents = pgTable(
+  'channel_account_status_events',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    fromState: text('from_state', { enum: SESSION_STATES }),
+    toState: text('to_state', { enum: SESSION_STATES }).notNull(),
+    reason: text('reason'),
+    closeCode: integer('close_code'),
+    at: timestamp('at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('channel_account_status_events_tenant_id_id_key').on(t.tenantId, t.id),
+    check(
+      'channel_account_status_events_from_state',
+      sql`${t.fromState} IS NULL OR ${t.fromState} IN (${inList(SESSION_STATES)})`,
+    ),
+    check(
+      'channel_account_status_events_to_state',
+      sql`${t.toState} IN (${inList(SESSION_STATES)})`,
+    ),
+    check('channel_account_status_events_reason_format', sql`${t.reason} ~ '^[a-z0-9_]{1,64}$'`),
+    check(
+      'channel_account_status_events_close_code_range',
+      sql`${t.closeCode} BETWEEN 1000 AND 4999`,
+    ),
+    index('channel_account_status_events_account_at_idx').on(
+      t.tenantId,
+      t.channelAccountId,
+      t.at.desc(),
+    ),
+    foreignKey({
+      name: 'channel_account_status_events_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    tenantIsolation(),
+  ],
+).enableRLS();
