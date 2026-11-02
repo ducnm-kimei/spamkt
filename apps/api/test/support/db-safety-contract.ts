@@ -119,6 +119,34 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       },
     },
 
+    // S2-04, migration 0033: tenant-scoped customer and conversation data.
+    'public.customers': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['display_name', 'primary_branch_id', 'updated_at'] },
+    },
+    'public.customer_identities': { table: ['SELECT', 'INSERT'] },
+    'public.customer_assignees': { table: ['SELECT'] },
+    'public.conversations': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'last_inbound_at',
+          'last_message_at',
+          'last_message_direction',
+          'last_message_id',
+          'last_message_preview',
+          'status',
+          'status_at',
+          'title',
+          'updated_at',
+        ],
+      },
+    },
+    'public.conversation_reads': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['last_read_at', 'updated_at'] },
+    },
+
     // No INSERT or DELETE (S1-03g, migration 0009): tenants are created only by provision_tenant (spa_platform INSERT revoked in 0027).
     // UPDATE of the profile/configuration columns only (S1-04b, migration 0011): never slug,
     // status, id, tenant_id or created_at.
@@ -283,7 +311,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // subscriptions change only through the approved SECURITY DEFINER functions (DEFINER_FUNCTIONS).
   // Nothing on branches, keys, audit or outbox, nor on users, user_credentials, roles,
   // role_permissions, user_branch_roles, user_sessions, refresh_tokens, user_credential_tokens or
-  // otp_challenges, channel_accounts or channel_account_status_events (erd.md §2).
+  // otp_challenges, channel_accounts, channel_account_status_events, customers, customer_identities,
+  // customer_assignees, conversations or conversation_reads (erd.md §2).
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT
     // of the list/detail columns only (never tenant_id or settings), every tenant

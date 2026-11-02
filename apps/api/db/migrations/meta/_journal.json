@@ -232,6 +232,13 @@
       "when": 1793700000000,
       "tag": "0032_s2_channel_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1793780000000,
+      "tag": "0033_s2_customers_conversations",
+      "breakpoints": true
     }
   ]
 }
