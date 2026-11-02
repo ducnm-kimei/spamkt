@@ -1656,3 +1656,56 @@ export const conversationReads = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S2-05a: PARTITION BY RANGE (stream_at) exists only in migration 0034.
+// channel_events_raw_yYYYYmMM partitions are created by tenant_partitions_ensure()
+// for the current UTC month + 3; no DEFAULT partition. drizzle-kit must never
+// regenerate this table. Every unique constraint includes the partition key.
+// Decision 16: stream_at is derived from the Redis entry id, enforced by CHECK.
+// Q-23 (a): 30 days; S2-10 drops expired partitions. spa_app has SELECT and
+// INSERT on the eight explicit columns only; created_at is server-stamped.
+export const channelEventsRaw = pgTable(
+  'channel_events_raw',
+  {
+    id: uuid('id').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    streamId: text('stream_id').notNull(),
+    streamAt: timestamp('stream_at', { withTimezone: true }).notNull(),
+    eventType: text('event_type').notNull(),
+    externalEventId: text('external_event_id'),
+    payload: jsonb('payload').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: 'channel_events_raw_pkey', columns: [t.tenantId, t.id, t.streamAt] }),
+    unique('channel_events_raw_stream_key').on(
+      t.tenantId,
+      t.channelAccountId,
+      t.streamId,
+      t.streamAt,
+    ),
+    foreignKey({
+      name: 'channel_events_raw_channel_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    check('channel_events_raw_stream_id_format', sql`${t.streamId} ~ '^[0-9]{1,15}-[0-9]{1,19}$'`),
+    check(
+      'channel_events_raw_stream_at_matches_id',
+      sql`CASE WHEN ${t.streamId} ~ '^[0-9]{1,15}-[0-9]{1,19}$' THEN extract(epoch FROM ${t.streamAt}) * 1000 = split_part(${t.streamId}, '-', 1)::numeric ELSE false END`,
+    ),
+    check('channel_events_raw_event_type_format', sql`${t.eventType} ~ '^[a-z][a-z0-9_.]{0,63}$'`),
+    check(
+      'channel_events_raw_external_event_id_length',
+      sql`char_length(${t.externalEventId}) BETWEEN 1 AND 128`,
+    ),
+    check('channel_events_raw_payload_object', sql`jsonb_typeof(${t.payload}) = 'object'`),
+    index('channel_events_raw_external_event_idx').on(
+      t.tenantId,
+      t.channelAccountId,
+      t.externalEventId,
+    ),
+    tenantIsolation(),
+  ],
+).enableRLS();

@@ -76,28 +76,36 @@ RUN_TEST_SQL = $(RUN_MIGRATOR_TEST) 'set -e; for f in apps/api/test/db/*.test.sq
 	  < $(SUPERUSER_FIXTURES_SQL) \
 	  | $(COMPOSE) run --rm --no-deps -T $(TOOLS_BUILD) tools \
 	    sh -c '$(CATALOG_FIXTURES) check superuser; s=$$?; rm -rf .test-tmp; exit $$s'
-# Audit partition maintenance: SELECT audit_logs_maintenance(min_months, check_only) (migration 0005)
-# as spa_migrator, the same call production's systemd unit makes (deploy/server/systemd/). $(1): check_only.
-# Exit codes: 0 ok (an ensure that hit lock_timeout is only a warning); 2 database unreachable; 3 runway
-# below AUDIT_MIN_MONTHS (0..3); 4 reachable but cannot log in as spa_migrator (auth or permission);
-# 5 schema not migrated (0005 missing: make migrate); 6 any other maintenance error (e.g. a malformed partition).
+# Audit partition maintenance (0005) and tenant chat partitions (0034):
+# audit_logs_maintenance + tenant_partitions_maintenance as spa_migrator; $(1): check_only.
+# Exit codes: 0 ok; 2 unreachable; 3 runway below AUDIT_MIN_MONTHS (0..3);
+# 4 login failure; 5 schema not migrated (0005 or 0034 missing); 6 other error.
+# Always run both maintenance calls; return the first failure in audit -> tenant order.
 AUDIT_MIN_MONTHS ?= 2
 AUDIT_MAINTENANCE = export PGHOST="$$DB_HOST" PGPORT="$$DB_PORT" PGUSER="$$DB_MIGRATOR_USER" PGDATABASE="$$DB_NAME" \
 	  PGPASSWORD="$$DB_MIGRATOR_PASSWORD"; a="audit-partitions: ALERT:"; \
 	pg_isready -q -t 10 || { echo "$$a database $$PGHOST:$$PGPORT is not reachable (not started here: make up)" >&2; exit 2; }; \
-	fn=$$(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT to_regprocedure('\''public.audit_logs_maintenance(integer,boolean)'\'') IS NOT NULL") \
-	  || { echo "$$a cannot log in to $$PGDATABASE as $$PGUSER (authentication or permission)" >&2; exit 4; }; \
-	[ "$$fn" = t ] || { echo "$$a schema not migrated: audit_logs_maintenance (0005) is missing; run make migrate" >&2; exit 5; }; \
-	out=$$(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT audit_logs_maintenance($(AUDIT_MIN_MONTHS), $(1))" 2>&1) && rc=0 || rc=$$?; \
-	[ $$rc -eq 0 ] && { echo "$$out"; exit 0; }; echo "$$out" >&2; \
-	case "$$out" in *"ALERT: audit_logs runway"*) exit 3;; esac; [ $$rc -eq 2 ] && exit 2; exit 6
+	for name in audit_logs_maintenance tenant_partitions_maintenance; do \
+	  case "$$name" in audit_logs_maintenance) migration=0005;; *) migration=0034;; esac; \
+	  fn=$$(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT to_regprocedure('\''public.$$name(integer,boolean)'\'') IS NOT NULL") \
+	    || { echo "$$a cannot log in to $$PGDATABASE as $$PGUSER (authentication or permission)" >&2; exit 4; }; \
+	  [ "$$fn" = t ] || { echo "$$a schema not migrated: $$name ($$migration) is missing; run make migrate" >&2; exit 5; }; \
+	done; first=0; \
+	for name in audit_logs_maintenance tenant_partitions_maintenance; do \
+	  out=$$(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT $$name($(AUDIT_MIN_MONTHS), $(1))" 2>&1) && rc=0 || rc=$$?; \
+	  if [ $$rc -eq 0 ]; then echo "$$out"; mapped=0; else \
+	    echo "$$out" >&2; mapped=6; \
+	    case "$$out" in *"ALERT: "*" runway "*) mapped=3;; *) [ $$rc -ne 2 ] || mapped=2;; esac; \
+	  fi; \
+	  if [ $$first -eq 0 ] && [ $$mapped -ne 0 ]; then first=$$mapped; fi; \
+	done; exit $$first
 
 # The catalog gate (S1-01c): the shared reader, validator and contracts of test/db/rls-safety.test.ts
 # against the database just migrated, as spa_migrator in the migrate service (runtime roles are
 # checked by name). Any violation, or a failed inspection, fails the recipe.
 CATALOG_GATE := node apps/api/test/support/db-catalog-check.ts
 CATALOG_GATE_STEPS = set -e; $(CATALOG_GATE) sql | $(MIGRATOR_PSQL) -At | $(CATALOG_GATE) check
-# make migrate: migrations, then audit partition maintenance (in a subshell: it always exits), then
+# make migrate: migrations, then audit and tenant chat partition maintenance (in a subshell: it always exits), then
 # the catalog gate on the same DB_NAME. Not test-db: a contract drift must not block make test or
 # make shell, and test/db/rls-safety.test.ts checks the test database anyway.
 MIGRATE_STEPS = set -e; npm run db:migrate -w @spamkt/api; ( $(call AUDIT_MAINTENANCE,false) ); \
@@ -165,8 +173,9 @@ gen-check: ## make gen, then fail on any changed committed file or new untracked
 # 2. Pending migrations (apps/api/db/migrations) are applied by drizzle-kit as spa_migrator, in the
 #    Compose `migrate` service: the only container that receives spa_migrator's password (from
 #    compose.yaml, never on this command line). Both steps are idempotent; either failing stops make.
-# 3. Then audit-partitions (same container): ensures the audit_logs partitions of the current UTC
-#    month + 3 and checks the runway, so every migrate also renews them.
+# 3. Then audit-partitions (shared macro): audit_logs_maintenance (0005) and
+#    tenant_partitions_maintenance (0034) ensure audit and tenant chat partitions for the current
+#    UTC month + 3 and check every runway, so every migrate renews them.
 # 4. Then the catalog gate (MIGRATE_STEPS): a database that breaks the RLS / privilege contracts
 #    fails make migrate, whichever migration or manual change caused it.
 migrate: ## Provision DB roles, apply pending migrations as spa_migrator, audit-partitions, then catalog-gate (idempotent)
@@ -179,10 +188,10 @@ catalog-gate: ## The catalog gate alone on the running dev DB (make migrate runs
 
 # The maintenance targets never start or recreate postgres (--no-deps, no `up`): they run against the
 # database that is already up and fail with exit 2 and an ALERT line when it is not reachable.
-audit-partitions: ## Ensure audit_logs partitions (current UTC month + 3) as spa_migrator on the running DB, then check the runway
+audit-partitions: ## Ensure audit and tenant chat partitions via tenant_partitions_maintenance (0034), current UTC month + 3 as spa_migrator on the running DB, then check the runway
 	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(call AUDIT_MAINTENANCE,false)'
 
-audit-partitions-check: ## Alert check only on the running DB: exit 3 if fewer than AUDIT_MIN_MONTHS (2) future months are partitioned, 2 if the DB is down
+audit-partitions-check: ## Check audit and tenant chat partitions via tenant_partitions_maintenance (0034) on the running DB: exit 3 if fewer than AUDIT_MIN_MONTHS (2) future months are partitioned, 2 if the DB is down
 	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(call AUDIT_MAINTENANCE,true)'
 
 # Dead-lettered outbox events (Redis Stream spamkt:outbox:dead; alert on XLEN > 0), after the fix.

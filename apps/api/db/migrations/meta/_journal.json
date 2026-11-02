@@ -239,6 +239,13 @@
       "when": 1793780000000,
       "tag": "0033_s2_customers_conversations",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1793790000000,
+      "tag": "0034_s2_tenant_partitions_raw_events",
+      "breakpoints": true
     }
   ]
 }

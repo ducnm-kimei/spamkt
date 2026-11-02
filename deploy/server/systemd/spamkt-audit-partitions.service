@@ -1,5 +1,5 @@
-# audit_logs partition maintenance (S0-07c, CLAUDE.md invariant 8; owner decision on PR #93: a daily
-# systemd timer, a failed unit is the alert; Prometheus/Grafana later). One SQL call as spa_migrator
+# audit_logs and tenant chat partition maintenance (S0-07c, CLAUDE.md invariant 8; owner decision on PR #93: a daily
+# systemd timer, a failed unit is the alert; Prometheus/Grafana later). Two SQL calls as spa_migrator
 # against the database that is already running, from the stock postgres image: no repo checkout, no
 # mounted file, only the credentials. It never starts, recreates or waits for postgres.
 # Install: copy both units to /etc/systemd/system/, create /etc/spamkt/audit-partitions.env (root, 0600:
@@ -10,13 +10,17 @@
 #   ExecStartPre pg_isready non-zero        database unreachable
 #   ExecStart psql 2                        reachable, cannot log in as spa_migrator (auth/permission)
 #   ExecStart psql 3 "ALERT: audit_logs runway ..."              runway below min_months (2)
+#   ExecStart psql 3 "partitions: ALERT: <table> runway ..."   tenant runway below min_months
 #   ExecStart psql 3 "function audit_logs_maintenance(...) does not exist"  schema not migrated (0005)
+#   ExecStart psql 3 "function tenant_partitions_maintenance(...) does not exist" schema not migrated (0034)
 #   ExecStart psql 3, any other message     maintenance error (e.g. a malformed partition, 55000)
 # A lock timeout (55P03) while creating partitions is a WARNING in the journal and exits 0: nothing
 # changed and the next daily run retries; only a runway below 2 months fails the unit.
-# make audit-partitions(-check) runs the same call in dev and maps these cases to exit codes 2-6.
+# A failing first ExecStart skips the second; the unit is failed = alert. Partitions exist
+# three months ahead, allowing the next daily run to retry.
+# make audit-partitions(-check) runs both calls in dev and maps these cases to exit codes 2-6.
 [Unit]
-Description=spamkt audit_logs partition maintenance
+Description=spamkt audit and tenant chat partition maintenance
 After=docker.service
 Requires=docker.service
 
@@ -24,3 +28,4 @@ Requires=docker.service
 Type=oneshot
 ExecStartPre=/usr/bin/docker run --rm --network <compose network> --env-file /etc/spamkt/audit-partitions.env postgres:16-alpine pg_isready -q -t 10
 ExecStart=/usr/bin/docker run --rm --network <compose network> --env-file /etc/spamkt/audit-partitions.env postgres:16-alpine psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT audit_logs_maintenance(2)"
+ExecStart=/usr/bin/docker run --rm --network <compose network> --env-file /etc/spamkt/audit-partitions.env postgres:16-alpine psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT tenant_partitions_maintenance(2)"

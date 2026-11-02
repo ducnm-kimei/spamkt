@@ -119,6 +119,24 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       },
     },
 
+    // S2-05a, migration 0034: append-only; created_at is server-stamped.
+    // Rows are removed only by dropping expired partitions in S2-10.
+    'public.channel_events_raw': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'channel_account_id',
+          'event_type',
+          'external_event_id',
+          'id',
+          'payload',
+          'stream_at',
+          'stream_id',
+          'tenant_id',
+        ],
+      },
+    },
+
     // S2-04, migration 0033: tenant-scoped customer and conversation data.
     'public.customers': {
       table: ['SELECT', 'INSERT'],
@@ -311,8 +329,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // subscriptions change only through the approved SECURITY DEFINER functions (DEFINER_FUNCTIONS).
   // Nothing on branches, keys, audit or outbox, nor on users, user_credentials, roles,
   // role_permissions, user_branch_roles, user_sessions, refresh_tokens, user_credential_tokens or
-  // otp_challenges, channel_accounts, channel_account_status_events, customers, customer_identities,
-  // customer_assignees, conversations or conversation_reads (erd.md §2).
+  // otp_challenges, channel_accounts, channel_account_status_events, channel_events_raw, customers,
+  // customer_identities, customer_assignees, conversations or conversation_reads (erd.md §2).
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT
     // of the list/detail columns only (never tenant_id or settings), every tenant
