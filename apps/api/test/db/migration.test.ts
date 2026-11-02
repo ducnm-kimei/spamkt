@@ -976,7 +976,7 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     // A tenant created the valid way (the fixture writes as the owner) is visible to its routing row.
     await createTestTenant('Spa routed', a);
     // The routing row cannot be written or deleted directly any more (0030): the privilege check
-    // answers first, with or without a tenant context. Reads stay (the directory detail).
+    // answers first, with or without a tenant context.
     const host = `s1-03b-${a}.spa.localhost`;
     const insert = `INSERT INTO tenant_domains (id, tenant_id, hostname) VALUES ('${uuidv7()}', '${a}', '${host}')`;
     expect(await sqlState(platform((q) => q(insert)))).toBe('42501');
@@ -984,11 +984,20 @@ describe('migration 0008: spa_platform bootstrap grants', () => {
     expect(
       await sqlState(asTenant(a, (q) => q(`DELETE FROM tenant_domains WHERE tenant_id = '${a}'`))),
     ).toBe('42501');
+    // Reads stay: a routing row that really exists (written by the owner, as the definers do) is
+    // visible to spa_platform, exactly one row.
+    const real = `s1-16p-${a}.spa.localhost`;
+    await asOwnerTenant(a, (c) =>
+      c.query(
+        `INSERT INTO tenant_domains (id, tenant_id, hostname, is_default) VALUES ($1, $2, $3, true)`,
+        [uuidv7(), a, real],
+      ),
+    );
     expect(
       await asTenant(a, (q) =>
-        q(`SELECT tenant_id FROM tenant_domains WHERE hostname = '${host}'`),
+        q(`SELECT tenant_id FROM tenant_domains WHERE hostname = '${real}'`),
       ),
-    ).toEqual([]);
+    ).toEqual([{ tenant_id: a }]);
   });
 });
 

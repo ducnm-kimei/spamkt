@@ -3,7 +3,7 @@
 // spa_platform's credentials: the demo tenant, when absent, atomically through provision_tenant
 // (S1-16g, ProvisionTenantService.provisionForSeed: tenant, domain, subscription, keys, roles,
 // first branch, invited owner), then the remaining branches and the verification through withTenant
-// as spa_app (src/dev-seed.ts), then the plan/subscription checks and branch counter (S1-04d); all
+// as spa_app (src/dev-seed.ts), then the plan check, the subscription check (made by provision_tenant) and the branch counter (S1-04d); all
 // after the two guards below. Step 2, the demo hostname row in
 // tenant_domains (skipped when provisioning already registered the default domain), is apps/api/db/dev/seed-domains.sql in the `migrate` service (Makefile). Never in the runtime image: tsconfig.build.json excludes this file and dev-seed.
 //

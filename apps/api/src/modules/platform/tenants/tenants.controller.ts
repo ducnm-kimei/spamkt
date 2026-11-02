@@ -34,7 +34,6 @@ import {
   API_ERROR_CODES,
   AUTH_ERROR_CODES,
   type CredentialLinkResponse,
-  credentialLinkResponseSchema,
   emptyBodyRequestSchema,
   PLATFORM_TENANT_ERROR_CODES,
   type PlatformTenantCreateResponse,
@@ -59,14 +58,13 @@ import {
 import type { Request } from 'express';
 import { type ApiConfig, InjectApiConfig } from '../../../platform/config/config.module.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
+import { guarded, uuidParam } from '../../../platform/http/request.js';
 import { requestIdOf } from '../../../platform/logger/http-logging.js';
 import { ApiProblemResponse } from '../../../platform/openapi/dto.js';
-import { normalizeHost } from '../../../platform/tenant/host.js';
 import {
   CredentialLinkResponseDto,
-  CREDENTIAL_LINK_PATHS,
+  credentialLinkBuilder,
 } from '../../auth/credential-link.http.js';
-import { guarded, uuidParam } from '../../auth/me-sessions.controller.js';
 import { Platform } from '../auth/platform.decorator.js';
 import { platformPrincipalOf } from '../auth/platform.guard.js';
 import { type AdminContext, PlatformTenantsService } from './tenants.service.js';
@@ -281,11 +279,11 @@ export class PlatformTenantsController {
     // origin is a 503 and no tenant is created (its one-time link could never be shown).
     const root = this.config.tenantRootDomain;
     if (root === undefined) throw unavailable();
-    const link = this.#linkBuilder(req, `${parsed.data.slug}.${root}`);
+    const link = credentialLinkBuilder(req, 'activation', `${parsed.data.slug}.${root}`);
     const created = await guarded(this.tenants.create(parsed.data, admin));
     return {
       tenant: created.tenant,
-      ownerActivation: link(created.domain, created.activation.token, created.activation.expiresAt),
+      ownerActivation: link(created.activation),
     };
   }
 
@@ -426,10 +424,10 @@ export class PlatformTenantsController {
     if (!emptyBodyRequestSchema.safeParse(body).success) throw bad();
     const tenantId = uuidParam(id);
     const known = await guarded(this.tenants.get(tenantId)); // 404 for an unknown tenant, nothing written
-    const root = this.config.tenantRootDomain;
-    const link = this.#linkBuilder(req, known.defaultHostname ?? `x.${root ?? 'invalid'}`);
+    if (known.defaultHostname === null) throw unavailable();
+    const link = credentialLinkBuilder(req, 'activation', known.defaultHostname);
     const issued = await guarded(this.tenants.reissueOwnerLink(tenantId, this.#admin(req)));
-    return link(issued.domain, issued.token, issued.expiresAt);
+    return link(issued);
   }
 
   /** The verified Super Admin and the trusted request facts; never taken from a body. */
@@ -437,34 +435,6 @@ export class PlatformTenantsController {
     const principal = platformPrincipalOf(req);
     if (principal === undefined) throw new AppException(401, AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
     return { adminId: principal.adminId, ip: req.ip ?? null, requestId: requestIdOf(req) };
-  }
-
-  /**
-   * Builds `<scheme>://<tenant host>[:port]/kich-hoat#<token>` with the scheme of THIS request
-   * (req.protocol: X-Forwarded-Proto only from a TRUST_PROXY peer) and the port of the Host it came
-   * on; the tenant host is the tenant's own default hostname. Validated with that real host and a
-   * dummy token BEFORE any write (503 when the deployment cannot produce a valid link), so no link is ever lost.
-   */
-  #linkBuilder(
-    req: Request,
-    tenantHost: string,
-  ): (host: string, token: string, expiresAt: Date) => CredentialLinkResponse {
-    const values = req.headersDistinct.host ?? [];
-    const platformHost = normalizeHost(values[0], values);
-    const root = this.config.tenantRootDomain;
-    if (platformHost === undefined || root === undefined) throw unavailable();
-    const port = /:([0-9]+)$/.exec(values[0]!)?.[1];
-    const build = (host: string, token: string, expiresAt: Date): CredentialLinkResponse => {
-      const link = `${req.protocol}://${host}${port === undefined ? '' : `:${port}`}${CREDENTIAL_LINK_PATHS.activation}#${token}`;
-      const reply = credentialLinkResponseSchema.safeParse({
-        link,
-        expiresAt: expiresAt.toISOString(),
-      });
-      if (!reply.success) throw unavailable();
-      return reply.data;
-    };
-    build(tenantHost, 'A'.repeat(43), new Date(0)); // the real host, a dummy token
-    return build;
   }
 }
 

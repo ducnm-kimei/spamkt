@@ -159,6 +159,21 @@ describe('/platform/tenants access', () => {
   });
 });
 
+describe('Cache-Control of /platform/*', () => {
+  it('is no-store on error responses too (401, 400, 404, 409)', async () => {
+    for (const reply of [
+      await call('GET', '/platform/tenants', undefined, { auth: null }),
+      await call('GET', '/platform/tenants?limit=0'),
+      await call('GET', '/platform/tenants/not-a-uuid'),
+      await call('GET', `/platform/tenants/${tenantId.replace(/.$/, '0')}`),
+      await call('GET', '/platform/tenants', undefined, { host: TENANT_HOST }),
+    ]) {
+      expect(reply.status).toBeGreaterThanOrEqual(400);
+      expect(reply.headers['cache-control']).toBe('no-store');
+    }
+  });
+});
+
 describe('GET /platform/plans', () => {
   it('needs the platform host and a platform bearer; lists the active plans only', async () => {
     problem(

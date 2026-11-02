@@ -319,6 +319,7 @@ describe('platform tenant lifecycle definers as the runtime roles', () => {
     for (const statement of [
       sql`INSERT INTO tenant_domains (id, tenant_id, hostname) VALUES (gen_random_uuid(), ${A.tenantId}, ${host})`,
       sql`DELETE FROM tenant_domains WHERE tenant_id = ${A.tenantId}`,
+      sql`TRUNCATE tenant_domains`,
       sql`UPDATE tenant_domains SET hostname = 'x.example.vn' WHERE tenant_id = ${A.tenantId}`,
     ]) {
       expect(
@@ -344,12 +345,16 @@ describe('platform tenant lifecycle definers as the runtime roles', () => {
         sql`SELECT public.platform_add_tenant_domain(${A.tenantId}::uuid, ${A.adminId}::uuid, ${host}, NULL, NULL)`,
       ),
     );
-    expect(await lookup(host)).toBe(A.tenantId);
-    await withPlatformTenant(A.tenantId, (tx) =>
-      tx.execute(
-        sql`SELECT public.platform_remove_tenant_domain(${A.tenantId}::uuid, ${A.adminId}::uuid, ${host}, NULL, NULL)`,
-      ),
-    );
+    try {
+      expect(await lookup(host)).toBe(A.tenantId);
+    } finally {
+      // Always remove it, so a failed assertion leaves no stray hostname behind.
+      await withPlatformTenant(A.tenantId, (tx) =>
+        tx.execute(
+          sql`SELECT public.platform_remove_tenant_domain(${A.tenantId}::uuid, ${A.adminId}::uuid, ${host}, NULL, NULL)`,
+        ),
+      );
+    }
     expect(await lookup(host)).toBeNull();
     expect(await lookup(A.domain)).toBe(A.tenantId);
   });

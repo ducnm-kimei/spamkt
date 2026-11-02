@@ -4,7 +4,7 @@
 // admin, which are server faults) stays unmapped and surfaces as a 500 with no detail.
 import { API_ERROR_CODES, PLATFORM_TENANT_ERROR_CODES } from '@spamkt/shared';
 import { AppException } from '../../../platform/errors/problem.filter.js';
-import { chainFacts } from './provision-tenant.service.js';
+import { chainFacts } from '../../../platform/errors/error-chain.js';
 
 const C = PLATFORM_TENANT_ERROR_CODES;
 const BY_MESSAGE: Readonly<Record<string, readonly [number, string]>> = Object.freeze({

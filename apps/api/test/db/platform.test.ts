@@ -1,7 +1,7 @@
 // withPlatform / withPlatformTenant (S1-03c, CLAUDE.md invariant 1 exception 3) against the Compose
-// Postgres as spa_platform, whose grants are migration 0008's: SELECT/INSERT/DELETE on tenant_domains (its INSERT on
-// tenants was revoked in 0027, S1-16i: tenants here are created by the owner-written fixture); plus UPDATE (name, status, updated_at) on
-// tenants since 0011 (S1-04b), under its own tenant-predicate policies since 0019; and SELECT of
+// Postgres as spa_platform, whose grants are SELECT only on tenant_domains (INSERT and DELETE of migration 0008 revoked in
+// 0030; INSERT on tenants revoked in 0027, UPDATE on tenants and subscriptions in 0029: tenants here
+// are created by the owner-written fixture); and SELECT of
 // the directory columns of every tenant (S1-06c, 0019 id; S1-16b, 0023 slug, name, status,
 // created_at, updated_at) and of every subscription (platform_directory). Nothing else. spa_platform cannot DELETE tenants, so the tenants created here stay behind: fresh UUID v7
 // ids that RLS hides from every other tenant. Every other tenants column is refused to spa_platform

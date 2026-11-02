@@ -49,6 +49,7 @@ import {
   platformTenantDetailSchema,
   platformTenantListResponseSchema,
   platformTenantSummarySchema,
+  subscriptionChangeRequestSchema,
   subscriptionChangeResponseSchema,
   tenantDomainRequestSchema,
   tenantDomainSchema,
@@ -409,6 +410,7 @@ describe('development push check (S0-11c)', () => {
       ['PlatformDomainDto', tenantDomainSchema],
       ['PlatformDomainRequestDto', tenantDomainRequestSchema],
       ['PlatformTenantSuspendRequestDto', tenantSuspendRequestSchema],
+      ['PlatformSubscriptionChangeRequestDto', subscriptionChangeRequestSchema],
       ['PlatformSubscriptionChangeResponseDto', subscriptionChangeResponseSchema],
       // S1-08i: GET /api/me and its nested parts.
       ['MeResponseDto', meResponseSchema],
