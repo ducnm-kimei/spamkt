@@ -16,8 +16,9 @@
 // • `sendText` returns the msgId (spike rule 3). zca-js 2.2.0 sets `clientId: Date.now()` inside
 //   sendMessage and neither takes nor returns it: `cliMsgId` is null, correlation uses msgId only.
 // • `fatal` (once): the child must exit (`consumer_failed`: onEvent threw or rejected, e.g.
-//   credentials not persisted; `listener_errors`). Errors carry stable codes only: no SDK text, QR
-//   image, cookie or payload in any error or event (invariant 7).
+//   credentials not persisted; `listener_errors`). `qr` carries the QR image and `credentials`
+//   the login info: secrets stay inside the process and pass only through validated IPC, never logged.
+//   Errors and every other event carry stable codes only (no SDK text or payload; invariant 7).
 import { LoginQRCallbackEventType, ThreadType, Zalo, type Credentials } from 'zca-js';
 import type { SendCommand } from '@spamkt/shared';
 import { AUXILIARY_EVENTS, type AuxiliaryEvent } from './ingest-types.js';

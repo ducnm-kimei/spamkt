@@ -27,6 +27,8 @@
 //    outside the list or a missing/malformed raw reference rejects `invalid_rejection` (a caller
 //    bug, not sticky; nothing written). It resolves only once XADD succeeded: on rejection
 //    (`unavailable` included) the caller must not acknowledge or discard the raw entry.
+//    References are format-checked, deliberately not writer-branded: replay references another writer's raw.
+//    Corrupt raws use appendMalformedRawRejection: schema_mismatch + validated raw_id, no raw_append_id.
 //    Readers of `zalo:events:dead` switch on `kind` first: `raw`/`event` entries follow item 5
 //    (`error_code` + `payload`), `rejection` entries carry `rejection_code` and no payload.
 // 8. Waiting instead of `backpressure`: `admit(() => writer.appendRaw(x))` (or appendEvent /
@@ -76,6 +78,8 @@ import { MAX_TIMEOUT_MS, StallTimer } from './stall.js';
 export const DEAD_LETTER_STREAM = ZALO_DEAD_LETTER_STREAM;
 /** Bumped when the record layout changes, so the worker can read old and new entries. */
 export const RECORD_VERSION = '1';
+export const STREAM_ID = /^\d{1,15}-\d{1,20}$/;
+export const APPEND_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export const DEFAULT_MAX_PENDING = 1000;
 export const DEFAULT_MAX_ADMISSION_WAITERS = 16;
@@ -320,7 +324,13 @@ function rawRef(raw: StreamEntryRef | null): string[] {
   if (raw === null) return [];
   try {
     const { id, appendId, deadLetter, kind } = raw;
-    if (typeof id === 'string' && typeof appendId === 'string' && kind === undefined) {
+    if (
+      kind === undefined &&
+      typeof appendId === 'string' &&
+      APPEND_ID.test(appendId) &&
+      typeof id === 'string' &&
+      STREAM_ID.test(id)
+    ) {
       return ['raw_append_id', appendId, deadLetter ? 'raw_dead_id' : 'raw_id', id];
     }
   } catch {
@@ -582,21 +592,38 @@ export class EventStreamWriter {
    * `raw_append_id` and `raw_id`/`raw_dead_id`, under the writer's own scope; no payload.
    */
   appendRejection(reason: RejectionCode, raw: StreamEntryRef): Promise<RejectionRef> {
-    return this.track(this.rejection(reason, raw));
+    return this.track(
+      this.rejection(reason, () => {
+        if (raw === null) throw new Error('missing raw reference');
+        return rawRef(raw);
+      }),
+    );
   }
 
-  private rejection(reason: RejectionCode, raw: StreamEntryRef): Promise<RejectionRef> {
+  /** Parks a corrupt raw with no usable append id; only its validated lookup id is retained. */
+  appendMalformedRawRejection(rawId: string): Promise<RejectionRef> {
+    return this.track(
+      this.rejection('schema_mismatch', () => {
+        if (typeof rawId !== 'string' || !STREAM_ID.test(rawId)) {
+          throw new Error('invalid raw id');
+        }
+        return ['raw_id', rawId];
+      }),
+    );
+  }
+
+  private rejection(reason: RejectionCode, readRef: () => string[]): Promise<RejectionRef> {
     const refused = this.refusal();
     if (refused) return Promise.reject(refused);
     let fields: string[];
     let appendId: string;
     try {
-      if (typeof reason !== 'string' || !REJECTION_CODES.has(reason) || raw === null) {
+      if (typeof reason !== 'string' || !REJECTION_CODES.has(reason)) {
         throw new StreamWriteError('invalid_rejection', 'invalid rejection');
       }
       let ref: string[];
       try {
-        ref = rawRef(raw);
+        ref = readRef();
       } catch {
         // a malformed reference: never a dead-letter of its own
         throw new StreamWriteError('invalid_rejection', 'invalid rejection');

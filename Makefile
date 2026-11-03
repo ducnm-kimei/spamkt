@@ -23,7 +23,7 @@ export TEST_DB
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check outbox-replay seed web-check web-test web-build build-images zalo-spike zalo-logs zalo-token zalo-reset clean
+.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check outbox-replay seed web-check web-test web-build build-images zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -257,6 +257,10 @@ zalo-reset: ## Stop the gateway and DELETE its saved Zalo sessions, quota and de
 	$(NEED_PROJECT)
 	$(COMPOSE) --profile zalo rm -sf zalo-gateway
 	docker volume rm -f $(PROJECT)_zalodata
+
+# Dev runs source; production: node dist/tools/replay-dead.js in the runtime image; gateway may keep running (atomic per entry).
+zalo-replay-dead: ## Re-drive one account's dead-lettered Zalo raw entries, idempotent (ARGS="--account <uuid> [--id <dead id>]... [--code <code>]... [--dry-run]"; TEST account only)
+	$(COMPOSE) --profile zalo run --rm --build zalo-gateway node --conditions=@spamkt/source --import @swc-node/register/esm-register src/tools/replay-dead.ts $(ARGS)
 
 cook: ## Run /cook in the background with Remote Control, auto-resume after Claude usage-limit resets (T=S0 or T=S0-03)
 	@test -n "$(T)" || (echo "usage: make cook T=S0" && exit 1)

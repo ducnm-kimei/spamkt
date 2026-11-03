@@ -159,7 +159,7 @@ function iso(value: unknown): string | undefined {
 }
 
 /** How a stored raw envelope is processed again; anything unexpected is `malformed`. */
-function replayMode(value: unknown): [RawEnvelope, Mode] {
+export function replayMode(value: unknown): [RawEnvelope, Mode] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return [{ listener: 'message', payload: value }, 'malformed'];
   }
