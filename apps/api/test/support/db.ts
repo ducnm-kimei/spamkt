@@ -8,6 +8,7 @@
 // DB_RELAY_* and DB_GATEWAY_* for these tests (compose.yaml).
 import pg from 'pg';
 import { vi } from 'vitest';
+import { z } from 'zod';
 import {
   loadAppDatabaseConfig,
   loadRelayDatabaseConfig,
@@ -33,9 +34,14 @@ export function onRelayConnection<T>(
 
 /** Runs `steps` on one fresh spa_gateway connection (no tenant context), then closes it. */
 export function onGatewayConnection<T>(steps: (query: Query) => Promise<T>): Promise<T> {
-  const user = process.env.DB_GATEWAY_USER;
-  const password = process.env.DB_GATEWAY_PASSWORD;
-  if (!user || !password) throw new Error('DB_GATEWAY_USER and DB_GATEWAY_PASSWORD are required');
+  const parsed = z
+    .object({
+      DB_GATEWAY_USER: z.literal('spa_gateway'),
+      DB_GATEWAY_PASSWORD: z.string().min(1),
+    })
+    .safeParse(process.env);
+  if (!parsed.success) throw new Error('DB_GATEWAY_USER and DB_GATEWAY_PASSWORD are invalid');
+  const { DB_GATEWAY_USER: user, DB_GATEWAY_PASSWORD: password } = parsed.data;
   const { host, port, database } = loadAppDatabaseConfig();
   return onConnection({ host, port, database, user, password }, steps);
 }

@@ -391,7 +391,9 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     'public.tenant_encryption_keys': {
       columns: {
         SELECT: [
+          'created_at',
           'dek_kcv',
+          'id',
           'key_version',
           'master_key_kcv',
           'master_key_version',
@@ -556,7 +558,8 @@ export const GLOBAL_TABLES: Names = {
  */
 export const DEFINER_FUNCTIONS: Names = {
   // S2-07a, migration 0037, Q-21 (a): EXECUTE for spa_gateway only. Loops over tenant_domains
-  // tenant ids under tenant_isolation, refuses an existing context, returns only tenant_id,
+  // tenant ids (provisioning guarantees a protected default domain) under tenant_isolation,
+  // refuses an existing context, returns only tenant_id,
   // channel_account_id and desired_state; asserted in test/db/gateway-role.test.sql and
   // test/isolation/gateway-role.test.ts.
   'public.gateway_list_channel_accounts()':

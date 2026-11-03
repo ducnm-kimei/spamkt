@@ -345,10 +345,12 @@ describe('migrations 0000-0003: tenant tables', () => {
               })),
             ]
           : table === 'tenant_encryption_keys'
-            ? // S2-07a, 0037; erd.md §2.1: only the six columns needed to open a tenant DEK
-              // and select its version under RLS. No table-wide SELECT or key writes.
+            ? // S2-07a, 0037; erd.md §2.1: only the eight TenantKeyRepository projection columns
+              // for versioned DEK reads under RLS. No table-wide SELECT or key writes.
               [
+                'created_at',
                 'dek_kcv',
+                'id',
                 'key_version',
                 'master_key_kcv',
                 'master_key_version',

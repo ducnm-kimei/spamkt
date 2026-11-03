@@ -465,6 +465,7 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () =>
 // replaced under an unchanged version is reported as a mismatch instead of a GCM failure.
 // dek_kcv (dekCheckValue of the plain DEK) is immutable (no UPDATE grant, trigger; owner 4b on #39).
 // Written only through platform/crypto/tenant-key.repository.ts, which serializes new versions.
+// S2-07a (0037): spa_gateway reads the repository's eight projected columns, never updated_at.
 export const tenantEncryptionKeys = pgTable(
   'tenant_encryption_keys',
   {
