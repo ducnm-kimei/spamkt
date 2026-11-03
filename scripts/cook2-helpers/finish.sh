@@ -20,6 +20,7 @@
 set -uo pipefail
 # shellcheck source=common.sh
 . "$(dirname "$0")/common.sh"
+cook2_mark_running
 TASK=${1:?usage: finish.sh <task> <code> <PR> <review md> [issue title] [issue body]}
 CODE=${2:?} PR=${3:?} REVIEW=${4:?}
 ISSUE_TITLE=${5:-} ISSUE_BODY=${6:-}
@@ -84,6 +85,6 @@ gh pr view "$PR" --json state,mergeCommit --jq '"PR #\(.number // "'"$PR"'") \(.
 
 # 7. bookkeeping
 scripts/cook2-progress.sh pr "$COOK2_SPRINT" "$PR" merged
-cook2_metric "$TASK" "- $CODE PR #$PR merged $(date -Is) (gate: $GATE)"
+cook2_metric "$TASK" "- $CODE PR #$PR merged $(cook2_now) (gate: $GATE)"
 git fetch -q origin
 git switch -q --detach "origin/$COOK2_BASE" || echo "warning: could not switch back to origin/$COOK2_BASE"

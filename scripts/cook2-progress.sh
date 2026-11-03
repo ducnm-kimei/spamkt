@@ -15,7 +15,11 @@ D=".cook2/$TARGET"
 mkdir -p "$D" 2>/dev/null || exit 0
 LOG="$D/progress.log"
 stamp() { date '+%Y-%m-%d %H:%M'; }
-notify() { COOK_NTFY_TITLE="cook2 $TARGET" scripts/cook-notify.sh "$1" >/dev/null 2>&1 || true; }
+notify() {
+  COOK_NTFY_TITLE="cook2 $TARGET" scripts/cook-notify.sh "$1" >/dev/null 2>&1 || true
+  command -v osascript >/dev/null 2>&1 && osascript -e "display notification \"${1//\"/\'}\" with title \"cook2 $TARGET\"" >/dev/null 2>&1
+  return 0
+}
 
 case "$cmd" in
   event)

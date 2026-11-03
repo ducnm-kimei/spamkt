@@ -12,6 +12,8 @@
 #   cook2_dir <task>   working directory of a task: .cook2/<target>/<task> in sprint mode, .cook2/<target>
 #                      when the target is the task itself
 #   cook2_die <msg>    print and exit 1
+#   cook2_now          UTC timestamp (date -Is does not exist on macOS)
+#   cook2_mark_running this script counts as work in progress for the runner until it exits
 # shellcheck shell=bash
 
 COOK2_HELPERS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -47,6 +49,14 @@ export COOK2_ROOT COOK2_HELPERS COOK2_SPRINT COOK2_BASE COMPOSE_PROJECT_NAME
 cook2_die() {
   echo "cook2: $*" >&2
   exit 1
+}
+
+cook2_now() { date -u +%FT%TZ; }
+
+cook2_mark_running() {
+  COOK2_RUNNING_FILE="$COOK2_ROOT/.cook2/$COOK2_SPRINT/running/$$"
+  mkdir -p "$(dirname "$COOK2_RUNNING_FILE")" && : > "$COOK2_RUNNING_FILE"
+  trap 'rm -f "$COOK2_RUNNING_FILE"' EXIT
 }
 
 cook2_dir() {
