@@ -8,6 +8,7 @@
 import type { SendCommand, SendResult, SessionStatus } from '@spamkt/shared';
 import { v5 as uuidv5 } from 'uuid';
 import { failed } from '../channel/send-queue.js';
+import type { ListedAccount } from '../db/gateway-db.js';
 import type { GatewayAccount } from '../config.js';
 import { GATEWAY_LOG, type GatewayLogger, type GatewayLogMessage } from '../logger.js';
 import { CredentialStoreError, type DevCredentialStore } from '../session/credentials.js';
@@ -51,7 +52,9 @@ export interface AccountView {
 export interface SupervisorDeps {
   accounts: readonly GatewayAccount[];
   fork: (account: GatewayAccount) => SessionChild;
-  credentials: Pick<DevCredentialStore, 'load' | 'save'>;
+  credentials: Pick<DevCredentialStore, 'load' | 'save'> & {
+    selfUid?: (scope: ipc.IpcScope) => string | null;
+  };
   quota: Pick<DevQuotaStore, 'load' | 'reserve' | 'markTerminal'>;
   log: GatewayLogger;
   scheduler?: Scheduler;
@@ -106,6 +109,7 @@ export class Supervisor {
   readonly #scheduler: Scheduler;
   readonly #now: () => number;
   readonly #wall: () => number;
+  #reconciling = Promise.resolve();
   #stopping: Promise<{ timedOut: boolean }> | null = null;
 
   constructor(deps: SupervisorDeps) {
@@ -113,12 +117,57 @@ export class Supervisor {
     this.#scheduler = deps.scheduler ?? systemScheduler;
     this.#now = deps.now ?? (() => performance.now());
     this.#wall = deps.wallNow ?? Date.now;
-    for (const account of deps.accounts) {
-      const scope = { tenantId: account.tenantId, channelAccountId: account.channelAccountId };
-      const pending = new ipc.PendingRequests(this.#now, this.#scheduler);
-      const slot = Object.assign(new Slot(account), { scope, pending, log: deps.log.child(scope) });
-      this.#slots.set(account.channelAccountId, slot);
-    }
+    for (const account of deps.accounts) this.#add(account);
+  }
+
+  #add(account: GatewayAccount): Slot {
+    const scope = { tenantId: account.tenantId, channelAccountId: account.channelAccountId };
+    const pending = new ipc.PendingRequests(this.#now, this.#scheduler);
+    const slot = Object.assign(new Slot(account), {
+      scope,
+      pending,
+      log: this.#d.log.child(scope),
+    });
+    this.#slots.set(account.channelAccountId, slot);
+    return slot;
+  }
+
+  /** Serialize changes, including child drain and queued writes, before reusing or deleting a slot. */
+  reconcile(listed: readonly ListedAccount[]): Promise<void> {
+    const work = async () => {
+      if (this.#stopping) return;
+      const ids = new Set(listed.map((a) => a.channelAccountId));
+      for (const slot of this.#slots.values()) {
+        if (!ids.has(slot.account.channelAccountId)) {
+          await this.#rest(slot);
+          if (this.#stopping) return;
+          this.#slots.delete(slot.account.channelAccountId);
+        }
+      }
+      for (const { tenantId, channelAccountId, desiredState } of listed) {
+        if (this.#stopping) return;
+        let slot = this.#slots.get(channelAccountId);
+        if (slot && slot.account.tenantId !== tenantId) {
+          this.#d.log.warn(GATEWAY_LOG.reconcile, { code: 'ACCOUNT_SCOPE_CONFLICT' });
+          continue;
+        }
+        slot ??= this.#add({ tenantId, channelAccountId, kind: 'zalo_personal' });
+        if (desiredState === 'stopped') await this.#rest(slot);
+        else if (slot.state === 'idle' || slot.state === 'stopped') await this.#launch(slot);
+      }
+    };
+    const next = this.#reconciling.then(work);
+    this.#reconciling = next.catch(() => undefined);
+    return next;
+  }
+
+  async #rest(slot: Slot): Promise<void> {
+    this.#scheduler.clearTimeout(slot.timer);
+    slot.timer = null;
+    if (slot.state !== 'terminal' && slot.state !== 'blocked' && !slot.run) slot.state = 'stopped';
+    await (slot.run ? this.#stopChild(slot, slot.run, 'stopped') : slot.launching);
+    await slot.writes;
+    slot.qr = null;
   }
 
   /** Launches the accounts never started; idempotent (a running, waiting or ended one is kept). */
@@ -240,7 +289,9 @@ export class Supervisor {
       return { kind: code === 'CREDENTIALS_IO' ? 'restart' : 'blocked', code } as const;
     });
     if (credentials && 'kind' in credentials) return credentials;
-    const { account, scope } = slot;
+    const { scope } = slot;
+    const selfUid = this.#d.credentials.selfUid?.(scope);
+    const account = selfUid ? { ...slot.account, selfUid } : slot.account;
     const raw = { type: 'start', ...scope, account, credentials, quota: quota.snapshot };
     return { start: ipc.parseSupervisorMessage(raw, scope) };
   }

@@ -23,6 +23,7 @@ export const GATEWAY_LOG = {
   sessionExit: 'session.exit', // the child's exit kind and code
   childExited: 'supervisor.child_exited',
   childRestartScheduled: 'supervisor.child_restart_scheduled',
+  reconcile: 'supervisor.reconcile',
   ipcRejected: 'ipc.rejected',
   devHttpStarted: 'dev_http.started', // the development QR/send server (dev/server.ts)
   devHttpRejected: 'dev_http.rejected', // a refused request: its stable code only

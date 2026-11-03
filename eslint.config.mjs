@@ -49,7 +49,11 @@ const DB_MESSAGE =
   'Database drivers and pools live only in apps/api/src/platform/db. Use withTenant from apps/api/src/platform/db/index.js.';
 const DB_DRIVER =
   '^(pg|pg-pool|pg-native|postgres|drizzle-orm/(node-postgres|postgres-js|pglite|pg-proxy|neon-http|neon-serverless|vercel-postgres|aws-data-api|bun-sql))(/|$)';
-const DB_DRIVER_DIRS = ['apps/api/src/platform/db/**', 'apps/api/test/support/**'];
+const DB_DRIVER_DIRS = [
+  'apps/api/src/platform/db/**',
+  'apps/api/test/support/**',
+  'apps/zalo-gateway/src/db/**', // S2-07c: the gateway's only DB module, role spa_gateway.
+];
 
 // Every import boundary of a file in one place: flat config replaces a rule's options per block.
 // The import rule covers import/export declarations, `import type` and `import x = require()`.
@@ -320,6 +324,11 @@ export default defineConfig(
   { files: [ALL_FILES], rules: importRules({}) },
   { files: DB_DRIVER_DIRS, rules: importRules({ db: false }) },
   { files: ['apps/zalo-gateway/**'], rules: importRules({ zca: false }) },
+  // The gateway block above replaces the earlier DB exemption; retain both allowances here.
+  {
+    files: ['apps/zalo-gateway/src/db/**', 'apps/zalo-gateway/src/session/db-credentials.test.ts'],
+    rules: importRules({ zca: false, db: false }),
+  },
   { files: ['packages/logger/**'], rules: importRules({ pino: false }) },
   // Registered for every file: the blocks below enable its rules on different file sets.
   {

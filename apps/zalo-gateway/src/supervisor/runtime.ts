@@ -7,10 +7,13 @@ import {
   type Env,
   type GatewayAccount,
   type GatewayConfig,
-  GatewayConfigError,
+  MAX_ACCOUNTS,
   loadGatewayConfig,
 } from '../config.js';
-import { createGatewayLogger } from '../logger.js';
+import { createGatewayDb, type GatewayDb } from '../db/gateway-db.js';
+import { DbCredentialStore } from '../session/db-credentials.js';
+import { systemScheduler } from '../session/lifecycle.js';
+import { GATEWAY_LOG, createGatewayLogger } from '../logger.js';
 import { fileKeyProvider } from '../session/credential-key.js';
 import { DevCredentialStore } from '../session/credentials.js';
 import { DevQuotaStore } from './quota-store.js';
@@ -20,7 +23,7 @@ export const CHILD_MODULE = fileURLToPath(
   new URL(`../session/child${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
 );
 
-/** What the child reads (config.ts): never the key file, the account list or other secrets. */
+/** Child allowlist unchanged: no DB_* or CRYPTO_* secrets ever reach a child. */
 const CHILD_ENV =
   'NODE_ENV LOG_LEVEL REDIS_HOST REDIS_PORT REDIS_DB REDIS_PASSWORD ZALO_STREAM_TRIM_AGE_HOURS ZALO_DEAD_PIN_MAX_HOURS'.split(
     ' ',
@@ -44,20 +47,70 @@ export function forkChild(env: Env): (account: GatewayAccount) => SessionChild {
 }
 
 /** `config`: already parsed from `env` (main.ts), else parsed here; `env` itself only for the child. */
+export const RECONCILE_MS = 60_000;
+
 export function createSupervisor(
   env: Env,
-  o: Partial<SupervisorDeps> = {},
+  o: Partial<SupervisorDeps> & { db?: GatewayDb } = {},
   config: GatewayConfig = loadGatewayConfig(env),
-): Supervisor {
+) {
   const dataDir = config.dataDir;
-  if (dataDir === null) throw new GatewayConfigError({ ZALO_DATA_DIR: 'development only' });
-  return new Supervisor({
+  const db = config.db ? (o.db ?? createGatewayDb(config.db)) : null;
+  const log = o.log ?? createGatewayLogger(config.logLevel);
+  const supervisor = new Supervisor({
     ...o, // each default below is built only when not overridden (no key file read then)
-    accounts: o.accounts ?? config.accounts,
+    accounts: db ? [] : (o.accounts ?? config.accounts),
     fork: o.fork ?? forkChild(env),
     credentials:
-      o.credentials ?? new DevCredentialStore(dataDir, fileKeyProvider(config.credentialsKeyFile)),
-    quota: o.quota ?? new DevQuotaStore(dataDir, resolveSendLimits()), // the children's limits
-    log: o.log ?? createGatewayLogger(config.logLevel),
+      o.credentials ??
+      (db
+        ? new DbCredentialStore(db, config.crypto!)
+        : new DevCredentialStore(dataDir!, fileKeyProvider(config.credentialsKeyFile))),
+    quota: o.quota ?? new DevQuotaStore(dataDir!, resolveSendLimits()), // the children's limits
+    log,
   });
+  if (!db) return supervisor;
+  const scheduler = o.scheduler ?? systemScheduler;
+  let timer: unknown = null,
+    started = false,
+    stopping = false;
+  let pending = Promise.resolve();
+  const reconcile = async () => {
+    try {
+      const accounts = await db.listAccounts();
+      if (stopping) return;
+      if (accounts.length > MAX_ACCOUNTS)
+        log.warn(GATEWAY_LOG.reconcile, { code: 'ACCOUNTS_OVER_CAPACITY', count: accounts.length });
+      await supervisor.reconcile(accounts.slice(0, MAX_ACCOUNTS));
+    } catch {
+      log.warn(GATEWAY_LOG.reconcile, { code: 'ACCOUNTS_LIST_FAILED' });
+    }
+  };
+  const poll = () => {
+    pending = reconcile().finally(() => {
+      if (!stopping) timer = scheduler.setTimeout(poll, RECONCILE_MS);
+    });
+  };
+  let stopped: ReturnType<Supervisor['stop']> | undefined;
+  return {
+    start() {
+      if (!started && !stopping) {
+        started = true;
+        poll();
+      }
+    },
+    stop() {
+      return (stopped ??= (async () => {
+        stopping = true;
+        scheduler.clearTimeout(timer);
+        const result = await supervisor.stop();
+        await pending;
+        await db.close();
+        return result;
+      })());
+    },
+    state: supervisor.state.bind(supervisor),
+    view: supervisor.view.bind(supervisor),
+    send: supervisor.send.bind(supervisor),
+  };
 }

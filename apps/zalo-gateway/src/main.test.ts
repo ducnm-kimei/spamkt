@@ -175,17 +175,38 @@ describe('gateway entry (main.ts)', () => {
     expect(h.proc.listenerCount('SIGTERM')).toBe(0);
   });
 
-  it('exits 78 in production: no account source before S2', async () => {
+  it('exits 78 in production without the database account source', async () => {
     const h = harness();
-    // The real composition (createSupervisor), which refuses to run without ZALO_DATA_DIR.
+    // The real composition requires the production database account source.
     const code = await h.run(
       { NODE_ENV: 'production', REDIS_HOST: 'redis' },
       { supervisor: undefined },
     );
     expect(code).toBe(EXIT.config);
     expect(h.lines.find((l) => l.msg === GATEWAY_LOG.configInvalid)?.variables).toEqual([
-      'ZALO_DATA_DIR',
+      'DB_GATEWAY_PASSWORD',
     ]);
+  });
+
+  it('starts valid production DB configuration with injected dependencies and stops cleanly', async () => {
+    const keyFile = join(scratch, 'production-master');
+    writeFileSync(keyFile, Buffer.alloc(32, 85).toString('base64'), { mode: 0o600 });
+    const h = harness();
+    const done = h.run({
+      NODE_ENV: 'production',
+      REDIS_HOST: 'redis',
+      DB_HOST: 'postgres',
+      DB_NAME: 'spamkt_test',
+      DB_GATEWAY_PASSWORD: 'secret',
+      CRYPTO_MASTER_KEY_FILE: keyFile,
+      CRYPTO_MASTER_KEY_VERSION: '1',
+      ZALO_DATA_DIR: '/quota',
+    });
+    await until(() => h.calls.includes('start'));
+    h.signal();
+    expect(await done).toBe(EXIT.ok);
+    expect(h.calls).toEqual(['start', 'stop']);
+    expect(h.devServer).not.toHaveBeenCalled();
   });
 
   it('exits 1 when the dev server cannot start, before any account starts', async () => {

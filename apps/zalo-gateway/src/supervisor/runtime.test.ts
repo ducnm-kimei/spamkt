@@ -1,19 +1,23 @@
 // The composed supervisor with the real development stores (a temp ZALO_DATA_DIR, a 0600 key file)
 // and a fake fork: credentials reach the child only in `start`, are saved sealed and come back after
 // a supervisor restart; quota is acknowledged once stored; a terminal account stays down.
+import * as childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eventually } from '@spamkt/shared/testing/eventually';
-import { afterAll, describe, expect, it } from 'vitest';
-import { GatewayConfigError, loadGatewayConfig } from '../config.js';
-import { createGatewayLogger } from '../logger.js';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { GatewayConfigError, loadGatewayConfig, MAX_ACCOUNTS } from '../config.js';
+import { createGatewayLogger, GATEWAY_LOG } from '../logger.js';
 import type { SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
-import { CHILD_MODULE, childEnv, createSupervisor } from './runtime.js';
+import { CHILD_MODULE, childEnv, createSupervisor, forkChild, RECONCILE_MS } from './runtime.js';
+import type { GatewayDb, ListedAccount } from '../db/gateway-db.js';
 import type { SessionChild } from './supervisor.js';
+
+vi.mock('node:child_process', () => ({ fork: vi.fn() }));
 
 const A = {
   tenantId: '0199d000-0000-7000-8000-000000000001',
@@ -88,6 +92,10 @@ describe('createSupervisor', () => {
       REDIS_PASSWORD: 'pw',
       ZALO_DEV_HTTP: 'true',
       DATABASE_URL: 'postgres://secret',
+      DB_PASSWORD: 'app-secret',
+      DB_GATEWAY_PASSWORD: 'gateway-secret',
+      CRYPTO_MASTER_KEY: 'master-secret',
+      CRYPTO_MASTER_KEY_FILE: '/master',
     };
     expect(childEnv(parent)).toEqual({
       NODE_ENV: 'test',
@@ -169,4 +177,134 @@ describe('createSupervisor', () => {
     await until(() => third.supervisor.state(A.channelAccountId) === 'terminal');
     expect(third.children).toEqual([]);
   });
+});
+
+describe('DB runtime reconciliation', () => {
+  const dbEnv = {
+    NODE_ENV: 'test',
+    DB_HOST: 'postgres',
+    DB_NAME: 'spamkt_test',
+    DB_GATEWAY_PASSWORD: 'secret',
+    ZALO_DATA_DIR: join(dir, 'db-quota'),
+  };
+  function setupDb() {
+    const children: FakeChild[] = [];
+    const lines: string[] = [];
+    const tasks = new Map<unknown, () => void>();
+    const scheduler = {
+      setTimeout: (fn: () => void, ms: number) => {
+        const handle = { ms };
+        tasks.set(handle, fn);
+        return handle;
+      },
+      clearTimeout: (handle: unknown) => {
+        tasks.delete(handle);
+      },
+    };
+    const listAccounts = vi
+      .fn<() => Promise<ListedAccount[]>>()
+      .mockResolvedValue([{ ...A, desiredState: 'running' }]);
+    const close = vi.fn(async () => undefined);
+    const db: GatewayDb = {
+      listAccounts,
+      close,
+      withTenant: async () => {
+        throw new Error('unused');
+      },
+    };
+    const sup = createSupervisor(dbEnv, {
+      db,
+      scheduler,
+      credentials: { load: async () => null, save: async () => undefined },
+      quota: {
+        load: async () => ({ ok: true, snapshot: null, terminal: null }),
+        reserve: async () => ({ outcome: 'recorded', overCeiling: false }),
+        markTerminal: async () => undefined,
+      },
+      log: createGatewayLogger('trace', { write: (line: string) => void lines.push(line) }),
+      fork: () => {
+        const child = new FakeChild();
+        children.push(child);
+        return child;
+      },
+    });
+    const tickReconcile = () => {
+      const entry = [...tasks].find(([handle]) => (handle as { ms: number }).ms === RECONCILE_MS);
+      expect(entry).toBeDefined();
+      tasks.delete(entry![0]);
+      entry![1]();
+    };
+    return { sup, db, listAccounts, close, children, tasks, lines, tickReconcile };
+  }
+  it('lists initially and every 60 s; listing failure preserves running children; stop cancels polling and closes DB', async () => {
+    const s = setupDb();
+    s.sup.start();
+    s.sup.start();
+    await until(() => s.children[0]?.sent[0]?.type === 'start');
+    expect(s.listAccounts).toHaveBeenCalledTimes(1);
+    s.listAccounts.mockRejectedValueOnce(new Error('driver text must not be logged'));
+    s.tickReconcile();
+    await until(() => s.lines.some((l) => l.includes('ACCOUNTS_LIST_FAILED')));
+    expect(s.children).toHaveLength(1);
+    expect(s.children[0]!.sent.some((m) => m.type === 'stop')).toBe(false);
+    expect(s.sup.state(A.channelAccountId)).toBe('running');
+    expect(s.lines.join('')).not.toContain('driver text');
+    const stop = s.sup.stop();
+    s.children[0]!.exit(CHILD_EXIT.stopped);
+    await stop;
+    expect(s.close).toHaveBeenCalledTimes(1);
+    expect([...s.tasks.keys()].some((h) => (h as { ms: number }).ms === RECONCILE_MS)).toBe(false);
+    s.sup.start();
+    expect(s.listAccounts).toHaveBeenCalledTimes(2);
+  });
+  it('reconciles only the first MAX_ACCOUNTS in listing order and logs count', async () => {
+    const s = setupDb();
+    const rows = Array.from({ length: MAX_ACCOUNTS + 1 }, (_, i) => ({
+      ...A,
+      channelAccountId: `0199d000-0000-7000-8000-${String(i).padStart(12, '0')}`,
+      desiredState: 'running' as const,
+    }));
+    s.listAccounts.mockResolvedValue(rows);
+    s.sup.start();
+    await until(() => s.children.length === MAX_ACCOUNTS);
+    expect(s.sup.state(rows[MAX_ACCOUNTS]!.channelAccountId)).toBeUndefined();
+    for (const row of rows.slice(0, MAX_ACCOUNTS))
+      expect(s.sup.state(row.channelAccountId)).toBe('running');
+    expect(s.lines.map((l) => JSON.parse(l))).toContainEqual(
+      expect.objectContaining({
+        msg: 'supervisor.reconcile',
+        code: 'ACCOUNTS_OVER_CAPACITY',
+        count: MAX_ACCOUNTS + 1,
+      }),
+    );
+    const stop = s.sup.stop();
+    for (const child of s.children) child.exit(CHILD_EXIT.stopped);
+    await stop;
+  });
+});
+
+it('forkChild argv contains exactly the two scope UUIDs', () => {
+  forkChild(env)({ ...A, kind: 'zalo_personal' });
+  expect(vi.mocked(childProcess.fork)).toHaveBeenLastCalledWith(
+    CHILD_MODULE,
+    [A.tenantId, A.channelAccountId],
+    { serialization: 'json', env: childEnv(env) },
+  );
+});
+
+it('allowlists reconciliation code/count and still drops unknown fields', () => {
+  const lines: string[] = [];
+  const log = createGatewayLogger('trace', { write: (line: string) => void lines.push(line) });
+  log.warn(GATEWAY_LOG.reconcile, {
+    code: 'ACCOUNTS_OVER_CAPACITY',
+    count: 51,
+    unknown: 'SECRET',
+  } as Record<string, unknown>);
+  expect(JSON.parse(lines[0]!)).toMatchObject({
+    msg: 'supervisor.reconcile',
+    code: 'ACCOUNTS_OVER_CAPACITY',
+    count: 51,
+    droppedFields: 1,
+  });
+  expect(lines.join('')).not.toContain('SECRET');
 });

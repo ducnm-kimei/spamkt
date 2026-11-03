@@ -997,3 +997,90 @@ describe('Supervisor view() and send()', () => {
     expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/);
   });
 });
+
+describe('account reconciliation', () => {
+  const running = { ...A, desiredState: 'running' as const };
+  it('adds, stops, resumes and removes accounts, serially and idempotently', async () => {
+    const s = setup({ accounts: [] });
+    await s.supervisor.reconcile([running]);
+    expect(s.forks).toEqual([A.channelAccountId]);
+    await s.supervisor.reconcile([running]);
+    expect(s.forks).toHaveLength(1);
+    const stopped = s.supervisor.reconcile([{ ...running, desiredState: 'stopped' }]);
+    const resumed = s.supervisor.reconcile([running]); // waits for the stop/drain
+    await flush();
+    expect(s.children[0]!.of('stop')).toHaveLength(1);
+    expect(s.forks).toHaveLength(1);
+    s.children[0]!.exit(CHILD_EXIT.stopped);
+    await stopped;
+    await resumed;
+    expect(s.supervisor.state(A.channelAccountId)).toBe('running');
+    expect(s.forks).toHaveLength(2);
+    const removed = s.supervisor.reconcile([]);
+    await flush();
+    expect(s.children[1]!.of('stop')).toHaveLength(1);
+    s.children[1]!.exit(CHILD_EXIT.stopped);
+    await removed;
+    expect(s.supervisor.state(A.channelAccountId)).toBeUndefined();
+    await s.supervisor.stop();
+    await s.supervisor.reconcile([running]);
+    expect(s.forks).toHaveLength(2);
+  });
+  it('rests in stopped until a later running listing', async () => {
+    const s = setup({ accounts: [] });
+    await s.supervisor.reconcile([{ ...running, desiredState: 'stopped' }]);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('stopped');
+    expect(s.forks).toEqual([]);
+    await s.supervisor.reconcile([running]);
+    const stopped = s.supervisor.reconcile([{ ...running, desiredState: 'stopped' }]);
+    await flush();
+    s.children[0]!.exit(CHILD_EXIT.stopped);
+    await stopped;
+    expect(s.supervisor.state(A.channelAccountId)).toBe('stopped');
+    await s.supervisor.stop();
+  });
+  it.each([CHILD_EXIT.blocked, CHILD_EXIT.terminal])(
+    'never relaunches a resting verdict %s',
+    async (code) => {
+      const s = setup({ accounts: [] });
+      await s.supervisor.reconcile([running]);
+      s.children[0]!.exit(code);
+      await flush();
+      expect(['blocked', 'terminal']).toContain(s.supervisor.state(A.channelAccountId));
+      await s.supervisor.reconcile([{ ...running, desiredState: 'stopped' }]);
+      await s.supervisor.reconcile([running]);
+      expect(s.forks).toHaveLength(1);
+      await s.supervisor.stop();
+    },
+  );
+  it('ignores a tenant conflict and logs a code without ids lists', async () => {
+    const s = setup({ accounts: [] });
+    await s.supervisor.reconcile([running]);
+    await s.supervisor.reconcile([
+      { ...running, tenantId: '0199c000-0000-7000-8000-000000000002', desiredState: 'stopped' },
+    ]);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('running');
+    expect(s.forks).toHaveLength(1);
+    expect(s.logs()).toContainEqual(
+      expect.objectContaining({ msg: 'supervisor.reconcile', code: 'ACCOUNT_SCOPE_CONFLICT' }),
+    );
+    const stopped = s.supervisor.stop();
+    s.children[0]!.exit(CHILD_EXIT.stopped);
+    await stopped;
+  });
+  it('does not fork after stop while a store read is pending', async () => {
+    const loading = Promise.withResolvers<null>();
+    const s = setup({
+      accounts: [],
+      credentials: { load: () => loading.promise, save: async () => undefined },
+    });
+    // Constructor/start launch is separate from the reconcile chain.
+    const added = s.supervisor.reconcile([running]);
+    await flush();
+    const stopping = s.supervisor.stop();
+    loading.resolve(null);
+    await added;
+    await stopping;
+    expect(s.forks).toEqual([]);
+  });
+});

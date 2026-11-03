@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { inspect } from 'node:util';
+import { afterAll, describe, expect, it } from 'vitest';
 import { GatewayConfigError, loadGatewayConfig, MAX_ACCOUNTS } from './config.js';
 
 const T = '0199f000-0000-7000-8000-000000000001';
@@ -6,7 +10,22 @@ const A = '0199f000-0000-7000-8000-0000000000a1';
 const B = '0199f000-0000-7000-8000-0000000000b2';
 const DEV = { NODE_ENV: 'development' };
 /** Production needs a Redis host; every production case below names one. */
-const R = { REDIS_HOST: 'redis.internal' };
+const scratch = mkdtempSync(join(tmpdir(), 'gateway-config-'));
+const master = Buffer.alloc(32, 93).toString('base64');
+const keyFile = join(scratch, 'master');
+writeFileSync(keyFile, master, { mode: 0o600 });
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+const DB = {
+  DB_HOST: 'postgres',
+  DB_NAME: 'spamkt_test',
+  DB_GATEWAY_PASSWORD: ' DB-PASSWORD-SENTINEL ',
+};
+const R = {
+  REDIS_HOST: 'redis.internal',
+  ...DB,
+  CRYPTO_MASTER_KEY_FILE: keyFile,
+  CRYPTO_MASTER_KEY_VERSION: '1',
+};
 const DEV_REDIS = { host: 'redis', port: 6379, db: 0, password: null };
 
 function configError(env: Record<string, string | undefined>): GatewayConfigError {
@@ -20,19 +39,23 @@ function configError(env: Record<string, string | undefined>): GatewayConfigErro
 }
 
 describe('loadGatewayConfig', () => {
-  it('defaults to production with no accounts, no session files and no dev HTTP', () => {
-    expect(loadGatewayConfig(R)).toEqual({
-      streamTrimAgeMs: 259_200_000,
-      deadPinMaxMs: 604_800_000,
+  it('defaults to production, requires DB accounts and keeps secrets out of serialization', () => {
+    const config = loadGatewayConfig(R);
+    expect(config).toMatchObject({
       nodeEnv: 'production',
-      logLevel: 'info',
       accounts: [],
-      dataDir: null,
+      dataDir: '/data',
       credentialsKeyFile: null,
-      redis: { ...DEV_REDIS, host: 'redis.internal' },
       devHttp: null,
     });
+    expect(config.db?.password()).toBe(DB.DB_GATEWAY_PASSWORD);
+    expect(config.crypto?.masterKey().toString('base64')).toBe(master);
+    for (const text of [JSON.stringify(config), inspect(config)]) {
+      expect(text).not.toContain(DB.DB_GATEWAY_PASSWORD);
+      expect(text).not.toContain(master);
+    }
     expect(loadGatewayConfig({ ...R, NODE_ENV: '' }).nodeEnv).toBe('production');
+    expect(configError({ REDIS_HOST: 'redis' }).reasons).toHaveProperty('DB_GATEWAY_PASSWORD');
   });
 
   it('trims NODE_ENV and, as the API, refuses a whitespace-only one instead of production', () => {
@@ -61,6 +84,8 @@ describe('loadGatewayConfig', () => {
     expect(config).toEqual({
       streamTrimAgeMs: 259_200_000,
       deadPinMaxMs: 604_800_000,
+      db: null,
+      crypto: null,
       nodeEnv: 'development',
       logLevel: 'debug',
       accounts: [
@@ -155,7 +180,7 @@ describe('loadGatewayConfig', () => {
     expect(err.code).toBe('CONFIG_INVALID');
   });
 
-  it('refuses development-only file storage and env accounts in production', () => {
+  it('refuses development-only credentials and env accounts in production', () => {
     const accounts = JSON.stringify([{ tenantId: T, channelAccountId: A }]);
     for (const NODE_ENV of [undefined, '', 'production']) {
       const err = configError({
@@ -168,7 +193,6 @@ describe('loadGatewayConfig', () => {
       });
       expect(Object.keys(err.reasons)).toEqual([
         'ZALO_ACCOUNTS',
-        'ZALO_DATA_DIR',
         'ZALO_CREDENTIALS_KEY_FILE',
         'ZALO_DEV_HTTP',
       ]);
@@ -177,7 +201,7 @@ describe('loadGatewayConfig', () => {
     const blanks = { ZALO_ACCOUNTS: '', ZALO_DATA_DIR: ' ', ZALO_COOKIE: '' };
     expect(loadGatewayConfig({ ...R, NODE_ENV: 'production', ...blanks })).toMatchObject({
       accounts: [],
-      dataDir: null,
+      dataDir: '/data',
     });
     expect(loadGatewayConfig({ ...DEV, ...blanks }).dataDir).toBe('/data');
   });
@@ -189,7 +213,7 @@ describe('loadGatewayConfig', () => {
       LOG_LEVEL: 'verbose-0901234567',
       ZALO_DATA_DIR: 'relative/0901234567',
     });
-    // An unknown NODE_ENV counts as production, which also refuses ZALO_DATA_DIR.
+    // An unknown NODE_ENV counts as production; the quota directory still requires an absolute path.
     expect(Object.keys(err.reasons)).toEqual(['NODE_ENV', 'LOG_LEVEL', 'ZALO_DATA_DIR']);
     expect(err.message).not.toContain('0901234567');
     expect(
@@ -254,7 +278,7 @@ describe('loadGatewayConfig', () => {
     expect(loadGatewayConfig({ ...DEV, REDIS_PASSWORD: '' }).redis.password).toBeNull();
     expect(loadGatewayConfig({ ...R, REDIS_TLS: 'false' }).redis.host).toBe('redis.internal');
     for (const NODE_ENV of [undefined, 'production']) {
-      expect(configError({ NODE_ENV, REDIS_HOST: ' ' }).reasons).toEqual({
+      expect(configError({ ...R, NODE_ENV, REDIS_HOST: ' ' }).reasons).toEqual({
         REDIS_HOST: 'required in production',
       });
     }
@@ -324,4 +348,44 @@ describe('dead pin max age', () => {
       );
     },
   );
+});
+
+describe('database account source', () => {
+  it('accepts DB mode in development and production, including the production quota directory', () => {
+    for (const env of [{ ...DEV, ...DB }, R]) {
+      const c = loadGatewayConfig({ ...env, ZALO_DATA_DIR: '/quota' });
+      expect(c.db).toMatchObject({
+        host: 'postgres',
+        port: 5432,
+        database: 'spamkt_test',
+        user: 'spa_gateway',
+        max: 4,
+      });
+      expect(c.db?.password()).toBe(DB.DB_GATEWAY_PASSWORD);
+      expect(Object.isFrozen(c.db)).toBe(true);
+      expect(Object.isFrozen(c.crypto)).toBe(true);
+      expect(c.dataDir).toBe('/quota');
+    }
+  });
+  it.each(['ZALO_ACCOUNTS', 'ZALO_CREDENTIALS_KEY_FILE'])('rejects DB with %s', (name) => {
+    const err = configError({ ...DEV, ...DB, [name]: name === 'ZALO_ACCOUNTS' ? '[]' : '/key' });
+    expect(err.reasons[name]).toBe('not with the database account source');
+  });
+  it('refuses an inline production master key without exposing secrets', () => {
+    const err = configError({ ...R, CRYPTO_MASTER_KEY: master });
+    expect(err.reasons).toHaveProperty('CRYPTO_MASTER_KEY');
+    expect(err.message).not.toContain(master);
+    expect(err.message).not.toContain(DB.DB_GATEWAY_PASSWORD);
+  });
+  it.each([
+    ['DB_PORT', '0'],
+    ['DB_PORT', '65536'],
+    ['DB_PORT', '5e3'],
+    ['DB_POOL_MAX', '0'],
+    ['DB_POOL_MAX', '21'],
+    ['DB_HOST', ''],
+    ['DB_NAME', ''],
+  ])('rejects invalid %s', (name, raw) => {
+    expect(configError({ ...DEV, ...DB, [name!]: raw }).reasons).toHaveProperty(name!);
+  });
 });
