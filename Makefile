@@ -287,6 +287,18 @@ cook2: ## Run /cook2 in the background (T=S2 or T=S2-03, MERGE=owner to never au
 	  exec systemd-inhibit --what=idle:sleep --why="cook2 $(T)" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto); \
 	else exec scripts/cook2-runner.sh $(T) $(or $(MERGE),auto); fi
 
+cook2-bg: ## make cook2 detached from this terminal or tool session, output in .cook2/make-cook2-<T>.out
+	@test -n "$(T)" || (echo "usage: make cook2-bg T=S2 [MERGE=owner]" && exit 1)
+	@scripts/cook2-runner.sh --check >/dev/null
+	@mkdir -p .cook2
+	@nohup perl -MPOSIX -e 'setsid; exec @ARGV' caffeinate -ims scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
+	@echo "cook2 $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
+
+cook2-stop: ## Stop the /cook2 runner of T: closes its session, leftover helpers and containers, stops its stack
+	@test -n "$(T)" || (echo "usage: make cook2-stop T=S2" && exit 1)
+	@pid=$$(cat "$(COOK2_WT)/.cook2/$(T)/runner/lock/pid" 2>/dev/null); \
+	if [ -n "$$pid" ] && kill -TERM "$$pid" 2>/dev/null; then echo "stopping cook2 runner $$pid"; else echo "no cook2 runner for $(T)"; fi
+
 cook2-status: ## Where /cook2 is now: state, last events, open cook2-trial PRs, runner log (T=S2)
 	@test -n "$(T)" || (echo "usage: make cook2-status T=S2" && exit 1)
 	@if [ -d "$(COOK2_WT)" ]; then cd "$(COOK2_WT)" && scripts/cook2-progress.sh status $(T); else echo "no cook2 worktree $(COOK2_WT)"; fi

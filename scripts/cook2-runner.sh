@@ -12,16 +12,19 @@
 # so the owner's stack and the old /cook are never touched. State: .cook2/<target>/ in that worktree.
 # One runner per target (lock .cook2/<target>/runner/lock). Run under nohup or tmux on a server.
 #
-# Env (defaults): COOK_PERMISSION_MODE (bypassPermissions), COOK_MAX_HOURS (48), COOK_MAX_FAILS (3),
+# Run it detached with make cook2-bg (survives the terminal that started it); stop with make cook2-stop.
+# Env (defaults): COOK_IDLE_RESTART_MIN (15), COOK_PERMISSION_MODE (bypassPermissions), COOK_MAX_HOURS (48), COOK_MAX_FAILS (3),
 #   COOK_MAX_NET_RETRIES (10), COOK_POLL_SECONDS (60), COOK_FALLBACK_WAIT (1800), COOK_RESET_BUFFER (120),
 #   COOK_PARK_HOURS (12), COOK_TZ (zone of printed reset times), COOK_NTFY_URL (phone push),
 #   COOK2_MODEL (orchestrator model, default sonnet; never above opus).
 #
-# How it works: starts /cook2 as a Claude Code background session with Remote Control cook2-<target>,
-# polls it, and when the session stops on a usage limit waits until the printed reset time, on a
-# network/API error backs off and waits for the network, then continues the SAME session. /cook2
-# checkpoints in .cook2/<target>/state.json, so a resumed run never redoes finished steps. The run ends
-# when /cook2 prints COOK_RESULT: done; on COOK_RESULT: stopped it parks and waits for the owner's chat.
+# How it works: starts /cook2 as a Claude Code background session with Remote Control cook2-<target> and
+# polls it. Sessions are short: when one ends its phase (helper handoff.sh), hits a usage limit, a
+# network/API error or stalls with nothing running, the runner closes it and starts a NEW session, which
+# recovers from .cook2/<target>/state.json without redoing finished steps. Every closed session gets a
+# line in .cook2/<target>/usage.md. The run ends when /cook2 prints COOK_RESULT: done; on COOK_RESULT:
+# stopped or a wait for the owner it parks: notifies, stops this project's containers, waits for chat.
+# On exit it closes the session, kills leftover helpers and one-off containers and stops the stack.
 set -uo pipefail
 
 TARGET=${1:?usage: scripts/cook2-runner.sh <sprint|task-id> [auto|owner] | --check}
@@ -176,23 +179,16 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
     | sed -nE 's/^[^[:alnum:]]*COOK_RESULT: (done|stopped)[`*_.[:space:]]*$/\1/p' | tail -1
 }
 
-start_session() { # $1 = session uuid to resume, or empty for a fresh run
+# Every session starts fresh: state lives in .cook2/<target>/state.json, so a new session costs about 35k
+# tokens of context, while continuing an old one re-reads everything it has accumulated on every turn.
+start_session() { # no args
   local prompt out
-  if [ -z "$1" ]; then
-    prompt="/cook2 $TARGET $MERGE_MODE"
-    out=$(claude --bg --model "$COOK_MODEL" --remote-control "cook2-$TARGET" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
-  else
+  if [ -f ".cook2/$TARGET/state.json" ]; then
     prompt="/cook2 $TARGET $MERGE_MODE tiếp tục: khôi phục trạng thái từ .cook2/$TARGET/state.json, docs/plan/tasks và các PR đang mở; không làm lại bước đã xong."
-    # Keep the owner's phone channel (Remote Control) on resumed sessions; fall back if the CLI rejects the combo.
-    out=$(claude --bg --model "$COOK_MODEL" --resume "$1" --remote-control "cook2-$TARGET" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
-    # Fall back only when the CLI rejected the flags (never when a session may already have started).
-    if ! printf '%s' "$out" | strip_ansi | grep -qE 'claude stop [a-z0-9]+' \
-       && printf '%s' "$out" | strip_ansi | grep -qiE 'unknown|unrecognized|invalid|not (allowed|supported)|cannot be used'; then
-      log "resume kèm --remote-control không được ($(printf '%s' "$out" | strip_ansi | tail -1)); thử lại không có Remote Control"
-      notify "Cảnh báo: phiên tiếp tục không có Remote Control, lệnh chat từ điện thoại sẽ không tới; dùng ntfy/GitHub"
-      out=$(claude --bg --model "$COOK_MODEL" --resume "$1" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
-    fi
+  else
+    prompt="/cook2 $TARGET $MERGE_MODE"
   fi
+  out=$(claude --bg --model "$COOK_MODEL" --remote-control "cook2-$TARGET" --permission-mode "$MODE" "$prompt" </dev/null 2>&1)
   SHORT=$(printf '%s' "$out" | strip_ansi | grep -oE 'claude stop [a-z0-9]+' | awk '{print $3}' | head -1)
   if [ -z "$SHORT" ]; then log "không khởi động được phiên: $(printf '%s' "$out" | strip_ansi | tail -3)"; return 1; fi
   SESSION=$(session_field "$SHORT" sessionId)
@@ -238,24 +234,140 @@ LOCK="$DIR/lock"
 if ! mkdir "$LOCK" 2>/dev/null; then
   other=$(cat "$LOCK/pid" 2>/dev/null); [ -z "$other" ] && { sleep 2; other=$(cat "$LOCK/pid" 2>/dev/null); }
   if [ -z "$other" ] || kill -0 "$other" 2>/dev/null; then
-    echo "cook2-runner $TARGET đang chạy (pid ${other:-?}). Dừng nó trước (kill <pid>, claude stop <phiên>); chắc chắn không còn runner thì: rm -rf $LOCK" >&2; exit 1
+    echo "cook2-runner $TARGET đang chạy (pid ${other:-?}). Dừng nó trước: make cook2-stop T=$TARGET; chắc chắn không còn runner thì: rm -rf $LOCK" >&2; exit 1
   fi
   rm -rf "$LOCK"; mkdir "$LOCK" || exit 1     # stale lock from a dead runner
 fi
 echo $$ > "$LOCK/pid.tmp" && mv "$LOCK/pid.tmp" "$LOCK/pid"
-trap 'wake_stop; rm -rf "$LOCK"' EXIT
 # A second runner for the same target outside this lock (another checkout, a stale copy): refuse.
 # Skips itself, its parent (caffeinate from make cook2) and its own subshells.
 other=$(ps -axo pid=,ppid=,command= | awk -v me=$$ -v pp=$PPID -v t="$TARGET" '
   $1 != me && $1 != pp && $2 != me && $0 !~ /awk/ && $0 ~ ("cook2-runner\\.sh " t "( |$)") && $0 !~ /caffeinate|systemd-inhibit/ {print $1}' | head -1)
-[ -z "$other" ] || { echo "cook2-runner: another runner for $TARGET is running (pid $other); stop it first" >&2; exit 1; }
+[ -z "$other" ] || { rm -rf "$LOCK"; echo "cook2-runner: another runner for $TARGET is running (pid $other); stop it first" >&2; exit 1; }
 # Hand the ntfy URL to the /cook2 session (it may not inherit this environment); see cook-notify.sh.
 mkdir -p .cook
 if [ -n "${COOK_NTFY_URL:-}" ]; then printf 'COOK_NTFY_URL=%s\n' "$COOK_NTFY_URL" > .cook/notify.env; else rm -f .cook/notify.env; fi
 
-PARK_HOURS=${COOK_PARK_HOURS:-12}     # after a stop, keep watching for owner replies this long, then exit 0
-SESSION="" SHORT="" STARTED=0 fails=0 net_fails=0 empty=0 parked="" parked_at=0 stale="" stale_polls=0
-start_session "" || exit 1
+PARK_HOURS=${COOK_PARK_HOURS:-12}        # parked this long with no chat: exit
+IDLE_MIN=${COOK_IDLE_RESTART_MIN:-15}    # idle this long with nothing running: restart fresh
+HANDOFF="$DIR/handoff"
+PROJDIR="$HOME/.claude/projects/$(pwd | sed 's#[^a-zA-Z0-9]#-#g')"
+RUNNING=".cook2/$TARGET/running"
+SESSION="" SHORT="" STARTED=0 fails=0 net_fails=0 empty=0 parked="" parked_at=0 handled="" hoff_wait=0 same_sig="" same_count=0
+
+state_field() { python3 - "$1" ".cook2/$TARGET/state.json" <<'PY' 2>/dev/null
+import json, sys
+try:
+    print(json.load(open(sys.argv[2])).get(sys.argv[1], ""))
+except Exception:
+    pass
+PY
+}
+
+# The last assistant message of the session, from its transcript; `claude logs` is terminal output whose
+# cursor moves eat spaces, and a remote-controlled session does not reach state "done" when its turn ends.
+dump_output() {
+  local f="$PROJDIR/$SESSION.jsonl"
+  if [ -n "$SESSION" ] && [ -f "$f" ]; then
+    python3 - "$f" <<'PY' 2>/dev/null
+import json, sys
+last = ""
+for line in open(sys.argv[1], errors="replace"):
+    try:
+        d = json.loads(line)
+    except Exception:
+        continue
+    if d.get("type") != "assistant":
+        continue
+    text = "".join(b.get("text", "") for b in (d.get("message") or {}).get("content") or [] if isinstance(b, dict) and b.get("type") == "text")
+    if text.strip():
+        last = text
+print(last)
+PY
+  else
+    claude logs "$SHORT" 2>/dev/null | strip_ansi
+  fi
+}
+
+helper_running() {
+  local p n found=1
+  for p in "$RUNNING"/*; do
+    [ -e "$p" ] || continue
+    n=$(basename "$p")
+    if kill -0 "$n" 2>/dev/null; then found=0; else rm -f "$p"; fi
+  done
+  return "$found"
+}
+recent_activity() { [ -n "$(find "$PROJDIR" -type f -path "*$SESSION*" -mmin "-$IDLE_MIN" 2>/dev/null | head -1)" ]; }
+
+kill_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done; kill -TERM "$1" 2>/dev/null; }
+# Whatever the finished session left behind: its helpers (with their children) and one-off containers.
+cleanup_leftovers() {
+  local p n
+  for p in "$RUNNING"/*; do
+    [ -e "$p" ] || continue
+    n=$(basename "$p"); kill -0 "$n" 2>/dev/null && kill_tree "$n"; rm -f "$p"
+  done
+  docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.oneoff=True" 2>/dev/null | xargs -r docker rm -f >/dev/null 2>&1
+}
+stack_stop() { docker compose stop >/dev/null 2>&1 || true; }
+record_usage() { [ -n "$SESSION" ] && python3 scripts/cook2-usage.py "$PROJDIR" "$SESSION" "$(state_field task)" "$(state_field phase)" "$1" >> ".cook2/$TARGET/usage.md" 2>/dev/null; }
+close_session() { # $1 why
+  [ -n "$SHORT" ] || return 0
+  record_usage "$1"
+  claude stop "$SHORT" >/dev/null 2>&1 || true
+}
+
+# Close the current session and start a new one from state.json.
+rotate() { # $1 why, $2 "keep" to leave helpers running (limit, network)
+  local sig
+  sig="$(state_field task)|$(state_field phase)|$(state_field step)"
+  if [ "$sig" = "$same_sig" ]; then same_count=$((same_count + 1)); else same_sig=$sig same_count=1; fi
+  close_session "$1"
+  [ "${2:-}" = keep ] || cleanup_leftovers
+  rm -f "$HANDOFF"; unpark; handled="" hoff_wait=0
+  if [ "$same_count" -gt 3 ]; then
+    SHORT="" SESSION=""
+    notify "cook2 $TARGET cần bạn: mở phiên mới $same_count lần mà vẫn ở $sig. Runner dừng, xem .cook2/$TARGET/runner/runner.log"; exit 1
+  fi
+  log "đổi phiên ($1): $sig"
+  start_session || { SHORT="" SESSION=""; notify "cook2 $TARGET cần bạn: không mở được phiên mới"; exit 1; }
+}
+
+# Safety net: the owner hears about every wait even if the session forgets its own notification.
+notify_owner() {
+  local step sig f="$DIR/last-owner-notify"
+  step=$(state_field step)
+  case "$step" in needs_owner|blocked) ;; *) return 0 ;; esac
+  sig="$(state_field phase)|$step|$(state_field pr)"
+  [ "$(cat "$f" 2>/dev/null)" = "$sig" ] && return 0
+  printf '%s' "$sig" > "$f"
+  notify "cook2 $TARGET cần bạn: $(state_field phase) $step, PR #$(state_field pr). Nhắn vào cook2-$TARGET"
+}
+
+on_exit() {
+  wake_stop
+  close_session "runner exit"
+  cleanup_leftovers
+  stack_stop
+  rm -rf "$LOCK"
+}
+trap on_exit EXIT
+trap 'exit 143' TERM INT
+
+# Single coordinator: close idle background sessions left in this checkout, refuse if one is still working.
+while read -r old st; do
+  [ -n "$old" ] || continue
+  [ "$st" = busy ] && { echo "cook2-runner: phiên $old đang chạy trong worktree này; claude stop $old rồi chạy lại" >&2; exit 1; }
+  claude stop "$old" >/dev/null 2>&1 && log "đóng phiên cũ $old"
+done < <(claude agents --json 2>/dev/null | python3 -c '
+import json, os, sys
+for s in json.load(sys.stdin):
+    if s.get("kind") == "background" and s.get("cwd") == os.getcwd() and s.get("id"):
+        print(s["id"], s.get("status") or "")')
+cleanup_leftovers
+rm -f "$HANDOFF"
+start_session || exit 1
 notify "Bắt đầu /cook2 $TARGET (phiên $SHORT)"
 
 while :; do
@@ -263,70 +375,66 @@ while :; do
   # Never time out the park under a session the owner is using.
   [ -n "$parked" ] && other_busy && parked_at=$(date +%s)
   if [ -n "$parked" ] && { [ "$(date +%s)" -ge "$DEADLINE" ] || [ $(( $(date +%s) - parked_at )) -ge $(( PARK_HOURS * 3600 )) ]; }; then
-    notify "/cook2 $TARGET không có chat sau ${PARK_HOURS} giờ; runner thoát. Chạy lại make cook2 T=$TARGET khi cần."; exit 0
+    notify "/cook2 $TARGET không có chat sau ${PARK_HOURS} giờ; runner thoát. Chạy lại make cook2-bg T=$TARGET khi cần."; exit 0
   fi
-  if [ "$(date +%s)" -ge "$DEADLINE" ]; then notify "Dừng: quá ${MAX_HOURS} giờ"; exit 1; fi
-  if [ -n "$parked" ]; then
-    # Parked: only the owner's chat moves us on. The session being stopped for idleness, vanishing
-    # from the list or appending a stop notice is not a reason to resume it.
-    if [ "$(session_field "$SHORT" status)" = "busy" ]; then
-      log "phiên $SHORT chạy lại sau khi dừng"; unpark; stale="" STARTED=$(date +%s); continue
-    fi
-    wake_start
-    out="$DIR/last-$SHORT.txt"
-    claude logs "$SHORT" 2>/dev/null | strip_ansi > "$out"
-    tail_sig=$(grep -v '^[[:space:]]*$' "$out" | tail -n 3 | cksum)
-    # A quick run between two polls: handle it only if it ended with a new COOK_RESULT.
-    if [ "$parked" = "$tail_sig" ] || [ -z "$(cook_result "$out")" ]; then continue; fi
-    unpark
+  if [ -z "$parked" ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then notify "Dừng: quá ${MAX_HOURS} giờ"; exit 1; fi
+
+  status=$(session_field "$SHORT" status); state=$(session_field "$SHORT" state)
+  # The session said its phase is over: new phase, new session.
+  if [ -f "$HANDOFF" ]; then
+    if [ "$status" = busy ] && [ "$hoff_wait" -lt 10 ]; then hoff_wait=$((hoff_wait + 1)); continue; fi
+    rotate "$(cat "$HANDOFF")"; continue
   fi
-  state=$(session_field "$SHORT" state)
-  if [ -z "$state" ]; then
-    # Unknown is not "stopped": a CLI/JSON hiccup must never trigger a resume while the session still runs.
+  notify_owner
+  if [ -z "$state$status" ]; then
+    # Unknown is not "stopped": a CLI/JSON hiccup must never trigger a restart while the session still runs.
     empty=$((empty + 1))
     [ "$empty" -eq 10 ] && notify "Không đọc được trạng thái phiên $SHORT 10 phút liền; kiểm tra: claude agents"
-    # Never resume blindly; after 30 polls give up cleanly (releases the lock and the wake-lock).
-    [ "$empty" -ge 30 ] && { notify "Mất dấu phiên $SHORT 30 phút; runner thoát, không tự tiếp tục. Kiểm tra: claude agents"; exit 1; }
+    [ "$empty" -ge 30 ] && { notify "Mất dấu phiên $SHORT 30 phút; runner thoát, không tự tiếp tục."; exit 1; }
     continue
   fi
   empty=0
-  # sessionId may have been unreadable right after start; without it a resume would start a NEW session.
   [ -z "$SESSION" ] && SESSION=$(session_field "$SHORT" sessionId)
-  if [ "$state" != "done" ]; then
-    stale=""
+  if [ "$status" = busy ]; then
+    if [ -n "$parked" ]; then log "phiên $SHORT chạy lại sau khi dừng"; unpark; STARTED=$(date +%s); fi
     # A long productive stretch resets the "consecutive" failure counters.
     [ $(( $(date +%s) - STARTED )) -gt 1800 ] && { fails=0; net_fails=0; }
     continue
   fi
 
   out="$DIR/last-$SHORT.txt"
-  claude logs "$SHORT" 2>/dev/null | strip_ansi > "$out"
+  dump_output > "$out"
   tail_sig=$(grep -v '^[[:space:]]*$' "$out" | tail -n 3 | cksum)
-  # Just resumed and the session has not produced anything new yet: do not re-handle the old output
-  # (give it up to 10 polls; after that the same output is treated as a real repeat, e.g. limit still active).
-  if [ -n "$stale" ] && [ "$stale" = "$tail_sig" ] && [ "$stale_polls" -lt 10 ]; then stale_polls=$((stale_polls + 1)); continue; fi
-  stale="" stale_polls=0
+  if [ -n "$parked" ]; then
+    wake_start
+    # A quick run between two polls: handle it only if it ended with a new message.
+    [ "$parked" = "$tail_sig" ] && continue
+    unpark
+  fi
 
   case "$(cook_result "$out")" in
     done)
-      notify "/cook2 $TARGET xong. Xem tóm tắt trong phiên $SHORT."; exit 0 ;;
+      notify "/cook2 $TARGET xong. Xem $DIR/runner.log"; exit 0 ;;
     stopped)
-      # Keep watching: the owner may answer from the phone (merge #N …) and the session restarts the loop.
       notify "/cook2 $TARGET dừng, cần bạn. Nhắn vào cook2-$TARGET; không phản hồi thì nhắn /cook2 $TARGET tiếp tục vào cook2-$TARGET-wake."
-      parked=$tail_sig parked_at=$(date +%s); wake_start; continue ;;
+      parked=$tail_sig parked_at=$(date +%s); stack_stop; wake_start; continue ;;
   esac
+
+  if grep -qE 'Login expired|Please run /login' "$out"; then
+    notify "cook2 $TARGET cần bạn: Claude hết đăng nhập, chạy /login rồi nhắn tiếp tục vào cook2-$TARGET"
+    parked=$tail_sig parked_at=$(date +%s); wake_start; continue
+  fi
 
   wait=$(limit_wait "$out")
   if [ -n "$wait" ]; then
     [ "$wait" -lt 0 ] && wait=$FALLBACK_WAIT
     resume_at=$(python3 -c 'import sys,datetime as d; print((d.datetime.now()+d.timedelta(seconds=int(sys.argv[1]))).strftime("%H:%M %d/%m"))' "$((wait + BUFFER))")
     notify "Hết limit Claude. Tự chạy lại lúc $resume_at"
+    close_session "limit"; SHORT="" SESSION=""
+    stack_stop
     sleep $((wait + BUFFER))
-    fails=0 net_fails=0 parked="" stale=$tail_sig stale_polls=0
-    [ -z "$SESSION" ] && SESSION=$(session_field "$SHORT" sessionId)
-    [ -z "$SESSION" ] && { notify "Không biết mã phiên $SHORT để tiếp tục; dừng để tránh mở phiên mới"; exit 1; }
-    start_session "$SESSION" || { notify "Không tiếp tục được phiên $SHORT"; exit 1; }
-    continue
+    fails=0 net_fails=0
+    rotate "hết limit" keep; continue
   fi
 
   if is_net_error "$out"; then
@@ -337,20 +445,26 @@ while :; do
     [ "$net_fails" -eq 1 ] && notify "Lỗi mạng/API, sẽ tự tiếp tục khi có mạng"
     sleep "$wait"
     wait_for_network || { notify "Dừng: quá ${MAX_HOURS} giờ khi chờ mạng"; exit 1; }
-    parked="" stale=$tail_sig stale_polls=0
-    [ -z "$SESSION" ] && SESSION=$(session_field "$SHORT" sessionId)
-    [ -z "$SESSION" ] && { notify "Không biết mã phiên $SHORT để tiếp tục; dừng để tránh mở phiên mới"; exit 1; }
-    start_session "$SESSION" || { notify "Không tiếp tục được phiên $SHORT"; exit 1; }
-    continue
+    rotate "lỗi mạng" keep; continue
   fi
 
-  fails=$((fails + 1))
-  if [ "$fails" -ge "$MAX_FAILS" ]; then notify "Dừng: phiên kết thúc bất thường $fails lần liên tiếp"; exit 1; fi
-  net_fails=0
-  log "phiên dừng không rõ lý do (lần $fails), tiếp tục sau 5 phút"
-  sleep 300
-  parked="" stale=$tail_sig stale_polls=0
-  [ -z "$SESSION" ] && SESSION=$(session_field "$SHORT" sessionId)
-  [ -z "$SESSION" ] && { notify "Không biết mã phiên $SHORT để tiếp tục; dừng để tránh mở phiên mới"; exit 1; }
-  start_session "$SESSION" || exit 1
+  case "$state" in
+    done|stopped|failed)
+      fails=$((fails + 1))
+      if [ "$fails" -ge "$MAX_FAILS" ]; then notify "cook2 $TARGET cần bạn: phiên kết thúc bất thường $fails lần liên tiếp"; exit 1; fi
+      log "phiên kết thúc không rõ lý do (lần $fails), mở phiên mới sau 5 phút"
+      sleep 300
+      rotate "phiên kết thúc bất thường"; continue ;;
+  esac
+
+  # Alive and idle with no marker. Waiting for the owner: park (stack off). Otherwise it may be stalled.
+  case "$(state_field step)" in
+    needs_owner|blocked)
+      parked=$tail_sig parked_at=$(date +%s); stack_stop; wake_start; continue ;;
+  esac
+  [ $(( $(date +%s) - STARTED )) -lt $(( IDLE_MIN * 60 )) ] && continue
+  helper_running && continue
+  recent_activity && continue
+  notify "cook2 $TARGET: phiên đứng yên ${IDLE_MIN} phút ở $(state_field phase) $(state_field step); tự mở phiên mới"
+  rotate "phiên đứng yên"
 done
