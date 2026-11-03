@@ -5,7 +5,7 @@
 //   admission granted, an append durable) for `stallTimeoutMs` while commands or outputs wait a
 //   sticky `ingest_stalled`; it exceeds the writer's own bound, so a writer fault is reported
 //   first. An `old_messages` batch is one
-//   command issuing items one by one, skipping history msgIds already durable and normalized.
+//   command issuing items one by one, skipping accepted ids and identical durable rejections.
 //   Inputs are copied (structuredClone) and stamped with their receive time on arrival (kept in
 //   the raw envelope as `receivedAt`, so a replay reuses it).
 // • Raw first: each item's raw append (`{ listener, payload }`, history adds `threadType`) is
@@ -29,11 +29,13 @@
 // • The first durable-write, admission, clock, correlator or overload error is sticky: `onFatal`
 //   once, at once; pending calls reject with it, no completion after it. Returned promises are
 //   observed (ignoring one never raises unhandledRejection). Nothing here logs.
+import { createHash } from 'node:crypto';
 import { sendCommandSchema, type InboundMessage } from '@spamkt/shared';
 import { z } from 'zod';
 import { StallTimer, type Timer } from '../stall.js';
 import {
   positiveInt,
+  toJson,
   type EventStreamWriter,
   type RejectionRef,
   type StreamEntryRef,
@@ -140,6 +142,17 @@ function messageKey(payload: unknown): string | undefined {
   return undefined;
 }
 
+/** Hash only the serialized payload, never receive time; unrepresentable inputs are not deduped. */
+function rejectedKey(payload: unknown): string | undefined {
+  const id = messageKey(payload);
+  if (id === undefined) return undefined;
+  try {
+    return id + ':' + createHash('sha256').update(toJson(payload)).digest('hex');
+  } catch {
+    return undefined;
+  }
+}
+
 function iso(value: unknown): string | undefined {
   const ms = typeof value === 'string' ? Date.parse(value) : Number.NaN;
   return !Number.isNaN(ms) && new Date(ms).toISOString() === value ? value : undefined;
@@ -175,7 +188,9 @@ function observed<T>(promise: Promise<T>): Promise<T> {
 
 export class Ingress {
   private readonly o: Required<IngressOptions>;
-  private readonly recent = new Map<string, true>();
+  private readonly recent = new Set<string>();
+  private readonly rejected = new Set<string>();
+  private readonly rejectionKeys = new Map<number, string>();
   private readonly queue: Command[] = [];
   private failure: { error: unknown } | null = null;
   private pumping = false;
@@ -269,7 +284,15 @@ export class Ingress {
       if (i >= items.length) return this.barrier(self);
       const payload: unknown = items[i++];
       const key = mode === 'message' ? messageKey(payload) : undefined;
-      if (key !== undefined && this.recent.has(key)) return false;
+      if (key !== undefined && this.recent.has(key)) {
+        this.remember(this.recent, key);
+        return false;
+      }
+      const rejected = mode === 'message' ? rejectedKey(payload) : undefined;
+      if (rejected !== undefined && this.rejected.has(rejected)) {
+        this.remember(this.rejected, rejected);
+        return false;
+      }
       await this.ingest({ listener: 'old_messages', threadType: type, payload, ...flag }, mode, at);
       return false;
     });
@@ -420,7 +443,11 @@ export class Ingress {
         : this.rejection(ctx, r);
     }
     const r = this.normalize(() => this.o.normalizeMessage(scope, envelope.payload, at));
-    if (!r.ok) return this.rejection(ctx, r);
+    if (!r.ok) {
+      const key = !stored ? rejectedKey(envelope.payload) : undefined;
+      if (key !== undefined) this.rejectionKeys.set(ctx.seq, key);
+      return this.rejection(ctx, r);
+    }
     await this.emit(this.o.correlator.accept(r.event, ctx));
     // Remember only normalized, accepted messages with durable new raws.
     // The first copy stays until every group acked it.
@@ -428,12 +455,15 @@ export class Ingress {
     if (mode === 'message' && !stored) {
       const key = messageKey(envelope.payload);
       if (key !== undefined) {
-        this.recent.delete(key);
-        this.recent.set(key, true);
-        if (this.recent.size > this.o.recentIds)
-          this.recent.delete(this.recent.keys().next().value!);
+        this.remember(this.recent, key);
       }
     }
+  }
+
+  private remember(set: Set<string>, key: string): void {
+    set.delete(key);
+    set.add(key);
+    if (set.size > this.o.recentIds) set.delete(set.values().next().value!);
   }
 
   /** A throwing normalizer rejects the raw entry, never skips it. */
@@ -517,6 +547,11 @@ export class Ingress {
 
   private finish(ctx: EntryContext, outcome: IngressOutcome): void {
     if (this.failure) return; // nothing is acknowledged after a failure
+    const key = this.rejectionKeys.get(ctx.seq);
+    this.rejectionKeys.delete(ctx.seq);
+    if (key !== undefined && (outcome === 'rejected' || outcome === 'dead_letter')) {
+      this.remember(this.rejected, key); // both raw and rejection are durable now
+    }
     this.call(() => this.o.onComplete(ctx.raw, outcome), true);
     this.waiters.get(ctx.seq)?.resolve();
     this.waiters.delete(ctx.seq);
@@ -551,6 +586,7 @@ export class Ingress {
     this.stall.stop();
     const pending = [...this.queue.splice(0), ...this.waiters.values(), ...this.barriers.splice(0)];
     this.waiters.clear();
+    this.rejectionKeys.clear();
     for (const w of pending) w.reject(error);
     this.wake?.();
     this.call(() => this.o.onFatal(error), true);

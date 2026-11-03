@@ -851,7 +851,7 @@ describe('durable recent history ids', () => {
     const normalize = vi.fn(normalizeMessage);
     normalize.mockImplementationOnce(() => ({ ok: false, reason: 'schema_mismatch' }));
     const t = setup({ ingress: { normalizeMessage: normalize } });
-    await t.ingress.message(raw('42'));
+    await t.ingress.message(raw('42', { text: 'malformed live variant' }));
     expect(t.redis.log).toContain('rejection:schema_mismatch');
     await t.ingress.history([raw('42')], 0);
     expect(t.redis.log).toEqual([
@@ -862,6 +862,69 @@ describe('durable recent history ids', () => {
     ]);
   });
 
+  it('skips an identical durable rejection but allows a corrected payload with the same msgId', async () => {
+    const normalize = vi.fn(normalizeMessage);
+    normalize.mockImplementation((scope, payload, at) => {
+      const data = (payload as RawZcaMessage).data;
+      return data.content === 'bad'
+        ? { ok: false, reason: 'schema_mismatch' }
+        : normalizeMessage(scope, payload, at);
+    });
+    const t = setup({ ingress: { normalizeMessage: normalize } });
+    const bad = raw('42', { text: 'bad' });
+    await t.ingress.history([bad], 0);
+    await t.ingress.history([bad], 0);
+    expect(t.redis.log).toEqual(['raw:old_messages', 'rejection:schema_mismatch']);
+    expect(normalize).toHaveBeenCalledOnce();
+    await t.ingress.history([raw('42')], 0);
+    expect(t.redis.log).toEqual([
+      'raw:old_messages',
+      'rejection:schema_mismatch',
+      'raw:old_messages',
+      'event:42',
+    ]);
+  });
+  it('bounds the rejected LRU and refreshes an identical rejection on a cache hit', async () => {
+    const t = setup({
+      ingress: {
+        recentIds: 2,
+        normalizeMessage: () => ({ ok: false, reason: 'schema_mismatch' }),
+      },
+    });
+    for (const id of ['1', '2', '1', '3', '1']) await t.ingress.history([raw(id)], 0);
+    expect(t.redis.entries).toHaveLength(6); // 1 refreshed, 2 evicted
+    await t.ingress.history([raw('2')], 0);
+    expect(t.redis.entries).toHaveLength(8);
+  });
+  it('does not cache a rejection until its dead letter is durable', async () => {
+    const t = setup({
+      ingress: { normalizeMessage: () => ({ ok: false, reason: 'schema_mismatch' }) },
+    });
+    t.redis.hold();
+    const batch = t.ingress.history([raw('42')], 0);
+    await settle();
+    t.redis.step(); // raw becomes durable, dead-letter write is still held
+    await settle();
+    const rejected = (t.ingress as unknown as { rejected: Set<string> }).rejected;
+    expect(rejected.size).toBe(0);
+    t.redis.open();
+    await batch;
+    expect(rejected.size).toBe(1);
+  });
+  it('does not cache a failed dead-letter append', async () => {
+    const t = setup({
+      ingress: { normalizeMessage: () => ({ ok: false, reason: 'schema_mismatch' }) },
+    });
+    t.redis.hold();
+    const batch = t.ingress.history([raw('42')], 0);
+    await settle();
+    t.redis.step();
+    await settle();
+    t.redis.failNext = 1;
+    t.redis.open();
+    await expect(batch).rejects.toThrow();
+    expect((t.ingress as unknown as { rejected: Set<string> }).rejected.size).toBe(0);
+  });
   it('an empty batch writes nothing and live messages suppress history copies', async () => {
     const t = setup();
     await t.ingress.history([], 0);
@@ -919,7 +982,7 @@ describe('durable recent history ids', () => {
     const t = setup();
     t.redis.failNext = 1;
     await expect(t.ingress.history([raw('1')], 0)).rejects.toThrow();
-    expect((t.ingress as unknown as { recent: Map<string, true> }).recent.has('1')).toBe(false);
+    expect((t.ingress as unknown as { recent: Set<string> }).recent.has('1')).toBe(false);
     const healthy = setup();
     await healthy.ingress.history([raw('1')], 0);
     expect(healthy.redis.entries).toHaveLength(2);

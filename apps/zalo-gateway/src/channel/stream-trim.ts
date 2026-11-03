@@ -2,7 +2,9 @@ import {
   zaloEventsStreamKey,
   zaloGatewayGroup,
   ZALO_CORE_GROUP,
-  ZALO_DEAD_LETTER_STREAM,
+  zaloPinnedKey,
+  parseZaloEventsStreamKey,
+  ZALO_CORE_BOOTSTRAP_CONSUMER,
 } from '@spamkt/shared';
 import type { Redis } from 'ioredis';
 import { systemScheduler, type Scheduler } from '../session/lifecycle.js';
@@ -12,11 +14,9 @@ import { positiveInt } from '../stream.js';
 export const TRIM_EVERY_MS = 60_000;
 /** Work caps per tick; approximate trimming may retain one partial Redis macro node. */
 export const TRIM_LIMIT = 1000;
-export const DEAD_REFERENCE_SCAN_LIMIT = 1000;
 
-// Protect pending/unread entries and raws referenced by dead letters. Unknown group progress
-// or an incomplete dead-letter scan disables trimming. Groups MUST be created at 0, never $:
-// Redis cannot distinguish all historical skips from completed reads after subsequent delivery.
+// Protect pending/unread entries and pinned dead-letter raws. Unknown group progress disables
+// trimming. Core must carry the registration marker proving the gateway created it at 0.
 // Keep last-delivered itself: conservative, no 64-bit seq increment.
 // Atomic inspection + trim prevents a group being recreated behind the bound between commands.
 export const TRIM_SCRIPT = `
@@ -37,11 +37,21 @@ for _, group in ipairs(groups) do
     if group[i] == 'consumers' then consumers = group[i + 1] end
   end
   names[name] = true
+  if name == '${ZALO_CORE_GROUP}' then
+    local proven = false
+    for _, consumer in ipairs(redis.call('XINFO', 'CONSUMERS', key, name)) do
+      for i = 1, #consumer, 2 do
+        if consumer[i] == 'name' and consumer[i + 1] == '${ZALO_CORE_BOOTSTRAP_CONSUMER}' then proven = true end
+      end
+    end
+    if not proven then bounds[#bounds + 1] = '0-0' end
+  end
   local pending = redis.call('XPENDING', key, name)
   bounds[#bounds + 1] = pending[1] > 0 and pending[2] or last
   if type(read) ~= 'number' or read < 0 or type(lag) ~= 'number' or lag < 0 or not consumers or consumers == 0 then
     bounds[#bounds + 1] = '0-0'
   elseif lag > 0 then
+    -- This extra guard never loosens the earlier pending/last-delivered bound.
     local unread = redis.call('XRANGE', key, '(' .. last, '+', 'COUNT', 1)
     if #unread > 0 then bounds[#bounds + 1] = unread[1][1] end
   end
@@ -63,21 +73,12 @@ for _, bound in ipairs(bounds) do
   if less(bound, minid) then minid = bound end
 end
 if minid == '0-0' then return {0, 'ok', minid} end
--- Shared dead letters are read in the SAME atomic operation, never modified here.
--- Fail closed if the bounded scan cannot account for every reference.
-if redis.call('XLEN', KEYS[2]) > ${DEAD_REFERENCE_SCAN_LIMIT} then return {0, 'ok', '0-0'} end
-local dead = redis.call('XRANGE', KEYS[2], '-', '+', 'COUNT', ${DEAD_REFERENCE_SCAN_LIMIT})
-local account = string.sub(key, 13)
-for _, entry in ipairs(dead) do
-  local owner, raw
-  local fields = entry[2]
-  for i = 1, #fields, 2 do
-    if fields[i] == 'channel_account_id' then owner = fields[i + 1] end
-    if fields[i] == 'raw_id' then raw = fields[i + 1] end
-  end
-  if owner == account and raw and string.match(raw, '^%d+%-%d+$') and less(raw, minid) then
-    minid = raw
-  end
+-- Millisecond scores avoid sequence precision/lexical ordering errors. Keep the entire ms
+-- containing the oldest pin, so even ids like ms-2 / ms-10 remain protected.
+local pin = redis.call('ZRANGE', KEYS[2], 0, 0, 'WITHSCORES')
+if #pin > 0 then
+  local bound = string.format('%.0f', tonumber(pin[2])) .. '-0'
+  if less(bound, minid) then minid = bound end
 end
 local n = redis.call('XTRIM', key, 'MINID', '~', minid, 'LIMIT', ${TRIM_LIMIT})
 return {n, 'ok', minid}
@@ -92,14 +93,16 @@ export interface TrimClient {
   trim(key: string, minAgeMs: number, groups: readonly string[]): Promise<TrimResult>;
 }
 
-export function redisTrimClient(redis: Redis, deadLetterKey = ZALO_DEAD_LETTER_STREAM): TrimClient {
+export function redisTrimClient(redis: Redis): TrimClient {
   return {
     async trim(key, minAgeMs, groups) {
+      const account = parseZaloEventsStreamKey(key);
+      if (!account) throw new TypeError('invalid account stream key');
       const r: unknown = await redis.eval(
         TRIM_SCRIPT,
         2,
         key,
-        deadLetterKey,
+        zaloPinnedKey(account),
         String(minAgeMs),
         ...groups,
       );
@@ -131,6 +134,13 @@ export function trimAccountStream(
   positiveInt('minAgeMs', minAgeMs);
   const key = zaloEventsStreamKey(channelAccountId);
   return client.trim(key, minAgeMs, [zaloGatewayGroup(channelAccountId), ZALO_CORE_GROUP]);
+}
+
+/** S2-06c: call only after every replay using this raw id has been made durable. */
+export function unpin(redis: Redis, channelAccountId: string, rawId: string): Promise<number> {
+  const key = zaloPinnedKey(channelAccountId);
+  if (!/^\d+-\d+$/.test(rawId)) throw new TypeError('invalid raw id');
+  return redis.zrem(key, rawId);
 }
 
 interface TrimmerOptions {

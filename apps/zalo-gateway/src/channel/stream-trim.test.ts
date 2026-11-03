@@ -1,12 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { zaloEventsStreamKey, zaloGatewayGroup } from '@spamkt/shared';
+import {
+  zaloEventsStreamKey,
+  zaloGatewayGroup,
+  zaloPinnedKey,
+  ZALO_CORE_GROUP,
+  ZALO_CORE_BOOTSTRAP_CONSUMER,
+} from '@spamkt/shared';
 import type { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { connectRedis } from '../stream.js';
+import { redisRawClient } from './raw-consumer.js';
+import { connectRedis, redisStreamClient, EventStreamWriter } from '../stream.js';
 import {
   redisTrimClient,
   TRIM_LIMIT,
-  DEAD_REFERENCE_SCAN_LIMIT,
+  unpin,
   StreamTrimmer,
   trimAccountStream,
   type TrimClient,
@@ -66,6 +73,63 @@ describe('stream trim in memory', () => {
     expect(trim).not.toHaveBeenCalled();
     await trimAccountStream({ trim }, id.toUpperCase(), 1);
     expect(trim).toHaveBeenCalledExactlyOnceWith(`zalo:events:${id}`, 1, [`gateway:${id}`, 'core']);
+  });
+  it('writes dead letters with their validated account pin in one command, leaving normal events unpinned', async () => {
+    const evalCommand = vi.fn(async () => '10-1');
+    const xadd = vi.fn(async () => '10-2');
+    const redis = { eval: evalCommand, xadd } as unknown as Redis;
+    const id = randomUUID();
+    const client = redisStreamClient(redis);
+    const fields = [
+      'channel_account_id',
+      id,
+      'raw_id',
+      '5-18446744073709551615',
+      'rejection_code',
+      'schema_mismatch',
+    ];
+    await client.xadd('test:dead', fields);
+    expect(evalCommand).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      2,
+      'test:dead',
+      zaloPinnedKey(id),
+      '5',
+      '5-18446744073709551615',
+      ...fields,
+    );
+    expect(xadd).not.toHaveBeenCalled();
+    await client.xadd(zaloEventsStreamKey(id), [
+      'kind',
+      'event',
+      'channel_account_id',
+      id,
+      'raw_id',
+      '5-2',
+    ]);
+    expect(xadd).toHaveBeenCalledOnce();
+    expect(evalCommand).toHaveBeenCalledOnce();
+    await expect(
+      client.xadd('test:dead', [
+        'channel_account_id',
+        'invalid',
+        'raw_id',
+        '5-2',
+        'rejection_code',
+        'schema_mismatch',
+      ]),
+    ).rejects.toThrow(TypeError);
+    expect(evalCommand).toHaveBeenCalledOnce();
+  });
+  it('validates unpin scope and raw id before calling Redis', async () => {
+    const zrem = vi.fn(async () => 1);
+    const redis = { zrem } as unknown as Redis;
+    expect(() => unpin(redis, 'dead', '1-0')).toThrow(TypeError);
+    expect(() => unpin(redis, randomUUID(), 'invalid')).toThrow(TypeError);
+    expect(zrem).not.toHaveBeenCalled();
+    const id = randomUUID();
+    await unpin(redis, id.toUpperCase(), '1-0');
+    expect(zrem).toHaveBeenCalledExactlyOnceWith(zaloPinnedKey(id), '1-0');
   });
   it('accepts a 720-hour age without applying the timer limit', async () => {
     const trim = vi.fn<TrimClient['trim']>(async () => ok);
@@ -163,13 +227,13 @@ describe('stream trim in memory', () => {
     [0, 'ok', 'bad'],
   ])('rejects malformed Redis replies without including them', async (...reply) => {
     const redis = { eval: vi.fn(async () => reply) } as unknown as Redis;
-    await expect(redisTrimClient(redis).trim('key', 1, [])).rejects.toThrow(
-      'unexpected trim reply',
-    );
+    await expect(
+      redisTrimClient(redis).trim(zaloEventsStreamKey(randomUUID()), 1, []),
+    ).rejects.toThrow('unexpected trim reply');
   });
   it.each([null, false, '123-18446744073709551615'])('parses a valid minId %s', async (minId) => {
     const redis = { eval: vi.fn(async () => [0, 'ok', minId]) } as unknown as Redis;
-    expect(await redisTrimClient(redis).trim('key', 1, [])).toEqual({
+    expect(await redisTrimClient(redis).trim(zaloEventsStreamKey(randomUUID()), 1, [])).toEqual({
       ...ok,
       minId: minId || null,
     });
@@ -179,7 +243,8 @@ describe('stream trim in memory', () => {
 describe('stream trim against Redis', () => {
   let redis: Redis;
   const deadKey = `test:zalo:dead:${randomUUID()}`;
-  const keys: string[] = [deadKey];
+  const indexKey = `test:zalo:trim:index:${randomUUID()}`;
+  const keys: string[] = [deadKey, indexKey];
   beforeAll(async () => {
     const {
       REDIS_HOST = 'redis',
@@ -200,13 +265,16 @@ describe('stream trim against Redis', () => {
   async function fixture(count = 5, age = 100_000, core = true, third = false) {
     const id = randomUUID();
     const key = zaloEventsStreamKey(id);
-    keys.push(key);
+    keys.push(key, zaloPinnedKey(id));
     const [sec, usec] = await redis.time();
     const ms = Number(sec) * 1000 + Math.floor(Number(usec) / 1000) - age;
     const ids = Array.from({ length: count }, (_, i) => `${ms}-${i + 1}`);
     for (const entry of ids) await redis.xadd(key, entry, 'value', entry);
     const groups = [zaloGatewayGroup(id), ...(core ? ['core'] : []), ...(third ? ['ad-hoc'] : [])];
-    for (const group of groups) await redis.xgroup('CREATE', key, group, '0', 'MKSTREAM');
+    if (core) await redisRawClient(redis).register(indexKey, id);
+    for (const group of groups.filter((name) => name !== ZALO_CORE_GROUP)) {
+      await redis.xgroup('CREATE', key, group, '0', 'MKSTREAM');
+    }
     const read = async (group: string, n = count) => {
       const result = (await redis.xreadgroup(
         'GROUP',
@@ -223,7 +291,7 @@ describe('stream trim against Redis', () => {
     const ack = async (group: string, entries: string[]) => {
       if (entries.length) await redis.xack(key, group, ...entries);
     };
-    const trim = () => trimAccountStream(redisTrimClient(redis, deadKey), id, 1000);
+    const trim = () => trimAccountStream(redisTrimClient(redis), id, 1000);
     return { id, key, ids, groups, read, ack, trim };
   }
   it('keeps core pending P and later entries, including claimable fields; second trim is empty', async () => {
@@ -267,9 +335,7 @@ describe('stream trim against Redis', () => {
   it('retains young entries even when all groups acked', async () => {
     const t = await fixture(5, 0);
     for (const g of t.groups) await t.ack(g, await t.read(g));
-    expect((await trimAccountStream(redisTrimClient(redis, deadKey), t.id, 60_000)).trimmed).toBe(
-      0,
-    );
+    expect((await trimAccountStream(redisTrimClient(redis), t.id, 60_000)).trimmed).toBe(0);
     expect(await redis.xlen(t.key)).toBe(5);
   });
   it('seeded read/ack walk always retains all pending and unread entries', async () => {
@@ -335,54 +401,111 @@ describe('stream trim against Redis', () => {
     expect((await t.trim()).trimmed).toBe(0);
     expect(await redis.xlen(t.key)).toBe(1000);
   });
-  it('pins acknowledged raw ids referenced by dead letters of this account', async () => {
+  it('atomically pins dead-letter raws, protects same-ms sequences, and unpins for later trimming', async () => {
     const t = await fixture(2000);
     for (const g of t.groups) await t.ack(g, await t.read(g));
-    // A foreign account reference must not hold this stream at its first id.
-    const foreign = await redis.xadd(
-      deadKey,
-      '*',
-      'channel_account_id',
-      randomUUID(),
-      'raw_id',
-      t.ids[0]!,
+    const writer = new EventStreamWriter(
+      redisStreamClient(redis),
+      {
+        tenantId: randomUUID(),
+        channelAccountId: t.id,
+        kind: 'zalo_personal',
+      },
+      { deadLetterKey: deadKey },
     );
-    const dead = await redis.xadd(
-      deadKey,
-      '*',
+    const raw = (i: number) => ({ id: t.ids[i]!, appendId: randomUUID() });
+    const first = await writer.appendRejection('replay_exhausted', raw(9)); // ms-10
+    await writer.appendRejection('schema_mismatch', raw(1)); // ms-2, lexical order differs
+    expect(await redis.zscore(zaloPinnedKey(t.id), t.ids[9]!)).toBe(t.ids[9]!.split('-')[0]);
+    expect((await t.trim()).trimmed).toBe(0); // pin conservatively retains the whole millisecond
+    expect(await redis.xrange(t.key, t.ids[1]!, t.ids[1]!)).toHaveLength(1);
+    await unpin(redis, t.id, t.ids[9]!);
+    expect((await t.trim()).trimmed).toBe(0); // ms-2 still pinned
+    expect(await unpin(redis, t.id, t.ids[1]!)).toBe(1);
+    expect((await t.trim()).trimmed).toBeGreaterThan(0);
+    expect(await redis.xrange(t.key, t.ids[9]!, t.ids[9]!)).toHaveLength(0);
+    expect(await redis.xrange(deadKey, first.id, first.id)).toHaveLength(1);
+    await writer.close();
+  });
+  it('pins an invalid normalized event referencing a durable account raw', async () => {
+    const t = await fixture();
+    const tenantId = randomUUID();
+    const writer = new EventStreamWriter(
+      redisStreamClient(redis),
+      {
+        tenantId,
+        channelAccountId: t.id,
+        kind: 'zalo_personal',
+      },
+      { deadLetterKey: deadKey },
+    );
+    const ref = await writer.appendEvent(
+      { tenantId, channelAccountId: t.id, type: 'invalid' } as never,
+      {
+        id: t.ids[0]!,
+        appendId: randomUUID(),
+      },
+    );
+    expect(ref.deadLetter).toBe('invalid_event');
+    expect(await redis.zscore(zaloPinnedKey(t.id), t.ids[0]!)).toBe(t.ids[0]!.split('-')[0]);
+    await writer.close();
+  });
+  it('does not append a dead letter when its atomic pin cannot be written', async () => {
+    const t = await fixture();
+    await redis.set(zaloPinnedKey(t.id), 'wrong-type');
+    const before = await redis.xlen(deadKey);
+    await expect(
+      redisStreamClient(redis).xadd(deadKey, [
+        'channel_account_id',
+        t.id,
+        'raw_id',
+        t.ids[0]!,
+        'rejection_code',
+        'replay_exhausted',
+      ]),
+    ).rejects.toThrow();
+    expect(await redis.xlen(deadKey)).toBe(before);
+  });
+  it('dead letters and pins for another account do not hold this stream', async () => {
+    const t = await fixture(2000);
+    const other = await fixture();
+    for (const g of t.groups) await t.ack(g, await t.read(g));
+    await redisStreamClient(redis).xadd(deadKey, [
       'channel_account_id',
-      t.id,
+      other.id,
       'raw_id',
-      t.ids[500]!,
+      other.ids[0]!,
       'rejection_code',
       'replay_exhausted',
-    );
-    try {
-      const result = await t.trim();
-      expect(result.minId).toBe(t.ids[500]);
-      expect(result.trimmed).toBeGreaterThan(0);
-      expect(await redis.xrange(t.key, t.ids[500]!, t.ids[500]!)).toEqual([
-        [t.ids[500], ['value', t.ids[500]]],
-      ]);
-      expect(await redis.xrange(deadKey, dead!, dead!)).toHaveLength(1);
-      expect(await redis.xrange(deadKey, foreign!, foreign!)).toHaveLength(1);
-    } finally {
-      // Only our private test dead-letter stream; never delete shared dead letters.
-      await redis.del(deadKey);
-    }
+    ]);
+    expect(await redis.zcard(zaloPinnedKey(other.id))).toBe(1);
+    expect((await t.trim()).trimmed).toBeGreaterThan(0);
   });
-  it('fails closed when the bounded dead-letter scan cannot cover all references', async () => {
+  it('a large shared dead-letter stream no longer disables trimming', async () => {
     const t = await fixture(2000);
     for (const g of t.groups) await t.ack(g, await t.read(g));
-    try {
-      for (let i = 0; i <= DEAD_REFERENCE_SCAN_LIMIT; i++) {
-        await redis.xadd(deadKey, '*', 'channel_account_id', t.id, 'raw_id', t.ids[0]!);
-      }
-      expect((await t.trim()).trimmed).toBe(0);
-      expect(await redis.xlen(t.key)).toBe(2000);
-    } finally {
-      await redis.del(deadKey);
-    }
+    const tx = redis.pipeline();
+    for (let i = 0; i < 3000; i++) tx.xadd(deadKey, '*', 'kind', 'raw', 'payload', '{}');
+    await tx.exec();
+    expect(await redis.xlen(deadKey)).toBeGreaterThan(1000);
+    expect((await t.trim()).trimmed).toBeGreaterThan(0);
+  });
+  it('will not certify an existing $ core even after it reads and acknowledges newer entries', async () => {
+    const t = await fixture(1000);
+    await redis.xgroup('DESTROY', t.key, ZALO_CORE_GROUP);
+    await redis.xgroup('CREATE', t.key, ZALO_CORE_GROUP, '$');
+    const added = `${t.ids[0]!.split('-')[0]}-1001`;
+    await redis.xadd(t.key, added, 'value', added);
+    await t.ack('core', await t.read('core'));
+    await t.ack(t.groups[0]!, await t.read(t.groups[0]!, 2000));
+    await redisRawClient(redis).register(indexKey, t.id); // BUSYGROUP: do not reset or bless it
+    const consumers = (await redis.xinfo('CONSUMERS', t.key, 'core')) as unknown[][];
+    expect(consumers.some((c) => c[c.indexOf('name') + 1] === ZALO_CORE_BOOTSTRAP_CONSUMER)).toBe(
+      false,
+    );
+    expect((await t.trim()).trimmed).toBe(0);
+    expect(await redis.xlen(t.key)).toBe(1001);
+    expect(await redis.xrange(t.key, t.ids[0]!, t.ids[0]!)).toHaveLength(1);
   });
   it('trims a large backlog incrementally within the per-tick work limit', async () => {
     const t = await fixture(4000);
@@ -406,7 +529,7 @@ describe('stream trim against Redis', () => {
     const id = randomUUID();
     const key = zaloEventsStreamKey(id);
     keys.push(key);
-    expect(await trimAccountStream(redisTrimClient(redis, deadKey), id, 1)).toEqual({
+    expect(await trimAccountStream(redisTrimClient(redis), id, 1)).toEqual({
       trimmed: 0,
       reason: 'no_stream',
       minId: null,

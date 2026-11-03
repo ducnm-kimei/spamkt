@@ -11,6 +11,8 @@ import {
   ZALO_GATEWAY_GROUP_PREFIX,
   ZALO_LEGACY_STREAM,
   ZALO_STREAM_INDEX,
+  ZALO_CORE_GROUP,
+  ZALO_CORE_BOOTSTRAP_CONSUMER,
   zaloEventsStreamKey,
   zaloGatewayGroup,
 } from '@spamkt/shared';
@@ -328,6 +330,18 @@ function parseEntries(reply: unknown): RawStreamEntry[] {
   return out;
 }
 
+// The consumer marker is created ONLY for a new group at 0, in the same atomic registration.
+// Existing core groups (including ones created at $) are never reset or certified retroactively.
+const REGISTER_SCRIPT = `
+local made = redis.pcall('XGROUP', 'CREATE', KEYS[1], ARGV[2], '0', 'MKSTREAM')
+if type(made) == 'table' and made.err then
+  if not string.find(made.err, 'BUSYGROUP', 1, true) then return redis.error_reply(made.err) end
+else
+  redis.call('XGROUP', 'CREATECONSUMER', KEYS[1], ARGV[2], ARGV[3])
+end
+return redis.call('SADD', KEYS[2], ARGV[1])
+`;
+
 // Over ioredis on the writer's connection (nothing blocks). XCLAIM leaves trimmed entries out.
 export function redisRawClient(
   redis: Redis,
@@ -342,7 +356,16 @@ export function redisRawClient(
   return {
     async register(indexKey, channelAccountId) {
       await (legacyCheck ??= checkLegacy());
-      await redis.sadd(indexKey, channelAccountId);
+      const key = zaloEventsStreamKey(channelAccountId);
+      await redis.eval(
+        REGISTER_SCRIPT,
+        2,
+        key,
+        indexKey,
+        channelAccountId.toLowerCase(),
+        ZALO_CORE_GROUP,
+        ZALO_CORE_BOOTSTRAP_CONSUMER,
+      );
     },
     async createGroup(key, group, from) {
       try {

@@ -2,7 +2,12 @@
 // poison parking and live acknowledgement. Real XREADGROUP/XCLAIM/XACK against the Compose Redis
 // (Valkey; `make test` starts it) with the real writer, Ingress and correlator; a few edge cases with
 // an in-memory client. Synthetic fixtures only; no Zalo.
-import { zaloEventsStreamKey } from '@spamkt/shared';
+import {
+  zaloEventsStreamKey,
+  zaloPinnedKey,
+  ZALO_CORE_GROUP,
+  ZALO_CORE_BOOTSTRAP_CONSUMER,
+} from '@spamkt/shared';
 import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -102,7 +107,7 @@ describe('RawConsumer against Redis', () => {
     other = { ...scope, channelAccountId: randomUUID() };
     const key = zaloEventsStreamKey(accountId);
     const dead = `${key}:dead`;
-    keys.push(key, dead);
+    keys.push(key, dead, zaloPinnedKey(accountId));
     return { key, dead };
   }
 
@@ -176,9 +181,28 @@ describe('RawConsumer against Redis', () => {
     const b = child(s);
     await b.consumer.recover(); // BUSYGROUP is kept
     const groups = (await redis.xinfo('GROUPS', s.key)) as unknown[][];
-    expect(groups).toHaveLength(1);
+    expect(groups).toHaveLength(2);
+    expect(groups.map((g) => g[g.indexOf('name') + 1]).sort()).toEqual(
+      ['core', a.consumer.group].sort(),
+    );
   });
 
+  it('registers core at zero before publishing the stream index, preserving existing groups', async () => {
+    const s = streams();
+    const client = redisRawClient(redis);
+    await client.register(indexKey, accountId);
+    const groups = (await redis.xinfo('GROUPS', s.key)) as unknown[][];
+    const core = groups.find((g) => g[g.indexOf('name') + 1] === ZALO_CORE_GROUP)!;
+    expect(core[core.indexOf('last-delivered-id') + 1]).toBe('0-0');
+    const consumers = (await redis.xinfo('CONSUMERS', s.key, ZALO_CORE_GROUP)) as unknown[][];
+    expect(consumers.some((c) => c[c.indexOf('name') + 1] === ZALO_CORE_BOOTSTRAP_CONSUMER)).toBe(
+      true,
+    );
+    expect(await redis.smembers(indexKey)).toContain(accountId);
+    const before = await redis.xinfo('GROUPS', s.key);
+    await client.register(indexKey, accountId);
+    expect(await redis.xinfo('GROUPS', s.key)).toEqual(before);
+  });
   it('replays a held self echo and an unread raw entry after a crash, without a new raw append', async () => {
     const s = streams();
     const a = child(s);
@@ -539,7 +563,8 @@ describe('RawConsumer against Redis', () => {
     await redis.xgroup('DESTROY', s.key, a.consumer.group);
     await until(async () => {
       const groups = (await redis.xinfo('GROUPS', s.key)) as unknown[];
-      return groups.length === 1 && (await pendingCount(s.key, a.consumer.group)) === 1;
+      // the gateway group is recreated; the core group (created at registration) is still there
+      return groups.length === 2 && (await pendingCount(s.key, a.consumer.group)) === 1;
     });
     await a.consumer.stop(); // crash with Z unfinished
     const [z] = (await redis.xpending(s.key, a.consumer.group, '-', '+', 10)) as [string][];
@@ -916,9 +941,9 @@ describe('RawConsumer edge cases', () => {
     const lines: string[] = [];
     const log = createGatewayLogger('warn', { write: (line: string) => void lines.push(line) });
     const xlen = vi.fn(async () => count); // Redis returns 0 when the key does not exist.
-    const sadd = vi.fn<(key: string, accountId: string) => Promise<number>>().mockResolvedValue(1);
+    const evaluate = vi.fn(async () => 1);
     // Only metadata and registration commands are exposed: payload reads/deletes would fail.
-    const redis = { xlen, sadd } as unknown as Redis;
+    const redis = { xlen, eval: evaluate } as unknown as Redis;
     const client = new FakeGroup();
     client.register = redisRawClient(redis, log).register;
     for (let i = 0; i < 2; i++) {
@@ -928,10 +953,19 @@ describe('RawConsumer edge cases', () => {
     }
     expect(xlen).toHaveBeenCalledTimes(1);
     expect(xlen).toHaveBeenCalledWith('zalo:events');
-    expect(sadd.mock.calls).toEqual([
-      ['test:index', ACCOUNT],
-      ['test:index', ACCOUNT],
-    ]);
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    for (const call of [1, 2]) {
+      expect(evaluate).toHaveBeenNthCalledWith(
+        call,
+        expect.any(String),
+        2,
+        zaloEventsStreamKey(ACCOUNT),
+        'test:index',
+        ACCOUNT,
+        ZALO_CORE_GROUP,
+        ZALO_CORE_BOOTSTRAP_CONSUMER,
+      );
+    }
     const records = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
     if (count === 0) expect(records).toEqual([]);
     else {

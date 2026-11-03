@@ -10,8 +10,10 @@ export const ZALO_DEAD_LETTER_STREAM = 'zalo:events:dead';
 /** Redis set of lowercase channel account ids. */
 export const ZALO_STREAM_INDEX = 'zalo:events:streams';
 export const ZALO_GATEWAY_GROUP_PREFIX = 'gateway:';
-/** Created by the core (S2-08) at 0. */
+/** Created by the gateway at 0; S2-08 reads this existing group. */
 export const ZALO_CORE_GROUP = 'core';
+/** Proof tied to the group lifetime: only registration of a new group at 0 creates it. */
+export const ZALO_CORE_BOOTSTRAP_CONSUMER = 'gateway:core-created-at-zero';
 
 const accountIdSchema = z.uuid();
 function accountId(value: string): string {
@@ -32,4 +34,9 @@ export function parseZaloEventsStreamKey(key: string): string | null {
 
 export function zaloGatewayGroup(channelAccountId: string): string {
   return ZALO_GATEWAY_GROUP_PREFIX + accountId(channelAccountId);
+}
+
+/** Sorted set of raw ids retained for dead-letter replay, scored by their millisecond part. */
+export function zaloPinnedKey(channelAccountId: string): string {
+  return 'zalo:events:pinned:' + accountId(channelAccountId);
 }
