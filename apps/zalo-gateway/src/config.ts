@@ -1,6 +1,6 @@
 // The only gateway environment boundary. DB_GATEWAY_PASSWORD selects database accounts and
 // tenant-DEK encrypted sessions; production requires it and file-based master keys. Dev accounts
-// and credential-key files are mutually exclusive with DB mode. ZALO_DATA_DIR holds quota only
+// select file mode outside production, even with Compose DB credentials. ZALO_DATA_DIR holds quota only
 // in DB mode. Redis and crypto secrets are functions: inspection/JSON never reveal their bytes.
 import { isAbsolute, normalize } from 'node:path';
 import { type LogLevel, LOG_LEVELS } from '@spamkt/logger';
@@ -104,16 +104,8 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     }
   }
 
-  // As the API: unset or empty = production; whitespace only is invalid, never production.
-  const rawEnv = env.NODE_ENV === '' ? undefined : env.NODE_ENV?.trim();
-  let nodeEnv: NodeEnv = 'production';
-  if (rawEnv === 'development' || rawEnv === 'test') nodeEnv = rawEnv;
-  else if (rawEnv !== undefined && rawEnv !== 'production') reasons.NODE_ENV = 'not an environment';
-
-  // Any case, as the API reads LOG_LEVEL.
-  const rawLevel = value(env.LOG_LEVEL)?.toLowerCase() ?? 'info';
-  const logLevel = LOG_LEVELS.find((level) => level === rawLevel) ?? 'info';
-  if (logLevel !== rawLevel) reasons.LOG_LEVEL = 'not a log level';
+  const runtime = readSessionConfig(env, reasons);
+  const { nodeEnv } = runtime;
 
   let accounts: GatewayAccount[] = [];
   const dataDir = normalize(value(env.ZALO_DATA_DIR) ?? '/data');
@@ -148,11 +140,8 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     if (http !== 'true' && http !== 'false') reasons.ZALO_DEV_HTTP = 'not true or false';
   }
 
-  const hours = intIn(value(env.ZALO_STREAM_TRIM_AGE_HOURS) ?? '72', 1, 720);
-  if (hours === undefined) reasons.ZALO_STREAM_TRIM_AGE_HOURS = 'not an hour count 1-720';
-  const pinHours = intIn(value(env.ZALO_DEAD_PIN_MAX_HOURS) ?? '168', 1, 2160);
-  if (pinHours === undefined) reasons.ZALO_DEAD_PIN_MAX_HOURS = 'not an hour count 1-2160';
-  const db = readDb(env, nodeEnv, reasons);
+  const fileMode = nodeEnv !== 'production' && value(env.ZALO_ACCOUNTS) !== undefined;
+  const db = fileMode ? null : readDb(env, nodeEnv, reasons);
   let crypto: CryptoConfig | null = null;
   if (db) {
     const parsed = parseCryptoConfig(env, nodeEnv === 'production');
@@ -164,20 +153,49 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
       if (value(env[name])) reasons[name] = 'not with the database account source';
     }
   }
-  const redis = readRedis(env, nodeEnv, reasons);
   if (Object.keys(reasons).length > 0) throw new GatewayConfigError(reasons);
   return Object.freeze({
-    nodeEnv,
-    logLevel,
     db,
     crypto,
     accounts: Object.freeze(accounts),
     dataDir,
     credentialsKeyFile,
+    ...runtime,
+    devHttp,
+  });
+}
+
+/** Child runtime only: no account directory, database or master-key configuration. */
+export function loadChildConfig(env: Env) {
+  const reasons: Record<string, string> = {};
+  const config = readSessionConfig(env, reasons);
+  if (Object.keys(reasons).length) throw new GatewayConfigError(reasons);
+  return config;
+}
+
+function readSessionConfig(env: Env, reasons: Record<string, string>) {
+  // As the API: unset or empty = production; whitespace only is invalid, never production.
+  const rawEnv = env.NODE_ENV === '' ? undefined : env.NODE_ENV?.trim();
+  let nodeEnv: NodeEnv = 'production';
+  if (rawEnv === 'development' || rawEnv === 'test') nodeEnv = rawEnv;
+  else if (rawEnv !== undefined && rawEnv !== 'production') reasons.NODE_ENV = 'not an environment';
+
+  // Any case, as the API reads LOG_LEVEL.
+  const rawLevel = value(env.LOG_LEVEL)?.toLowerCase() ?? 'info';
+  const logLevel = LOG_LEVELS.find((level) => level === rawLevel) ?? 'info';
+  if (logLevel !== rawLevel) reasons.LOG_LEVEL = 'not a log level';
+
+  const hours = intIn(value(env.ZALO_STREAM_TRIM_AGE_HOURS) ?? '72', 1, 720);
+  if (hours === undefined) reasons.ZALO_STREAM_TRIM_AGE_HOURS = 'not an hour count 1-720';
+  const pinHours = intIn(value(env.ZALO_DEAD_PIN_MAX_HOURS) ?? '168', 1, 2160);
+  if (pinHours === undefined) reasons.ZALO_DEAD_PIN_MAX_HOURS = 'not an hour count 1-2160';
+  const redis = readRedis(env, nodeEnv, reasons);
+  return Object.freeze({
+    nodeEnv,
+    logLevel,
     redis,
     streamTrimAgeMs: hours! * 3_600_000,
     deadPinMaxMs: pinHours! * 3_600_000,
-    devHttp,
   });
 }
 

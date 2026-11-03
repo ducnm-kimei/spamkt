@@ -367,9 +367,35 @@ describe('database account source', () => {
       expect(c.dataDir).toBe('/quota');
     }
   });
-  it.each(['ZALO_ACCOUNTS', 'ZALO_CREDENTIALS_KEY_FILE'])('rejects DB with %s', (name) => {
-    const err = configError({ ...DEV, ...DB, [name]: name === 'ZALO_ACCOUNTS' ? '[]' : '/key' });
-    expect(err.reasons[name]).toBe('not with the database account source');
+  it.each(['development', 'test'])(
+    'prefers explicit dev accounts over Compose DB credentials in %s',
+    (NODE_ENV) => {
+      const config = loadGatewayConfig({
+        ...DB,
+        NODE_ENV,
+        ZALO_ACCOUNTS: JSON.stringify([{ tenantId: T, channelAccountId: A }]),
+        ZALO_CREDENTIALS_KEY_FILE: '/dev-key',
+        DB_PORT: 'invalid',
+        CRYPTO_MASTER_KEY_FILE: '/missing-ignored',
+      });
+      expect(config.db).toBeNull();
+      expect(config.crypto).toBeNull();
+      expect(config.accounts).toEqual([
+        { tenantId: T, channelAccountId: A, kind: 'zalo_personal' },
+      ]);
+      expect(config.credentialsKeyFile).toBe('/dev-key');
+      expect(loadGatewayConfig({ ...DB, NODE_ENV, ZALO_ACCOUNTS: '[]' }).db).toBeNull();
+      expect(configError({ ...DB, NODE_ENV, ZALO_ACCOUNTS: 'malformed' }).reasons).toHaveProperty(
+        'ZALO_ACCOUNTS',
+      );
+    },
+  );
+  it('still refuses dev accounts in production and key files in DB mode', () => {
+    expect(configError({ ...R, ZALO_ACCOUNTS: '[]' }).reasons).toHaveProperty('ZALO_ACCOUNTS');
+    expect(
+      configError({ ...DEV, ...DB, ZALO_CREDENTIALS_KEY_FILE: '/key' }).reasons
+        .ZALO_CREDENTIALS_KEY_FILE,
+    ).toBe('not with the database account source');
   });
   it('refuses an inline production master key without exposing secrets', () => {
     const err = configError({ ...R, CRYPTO_MASTER_KEY: master });

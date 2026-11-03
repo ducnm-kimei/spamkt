@@ -1,7 +1,7 @@
 // Sessions use existing tenant DEKs only. No plaintext file or key cache; errors carry codes only.
 import * as crypto from '@spamkt/shared/crypto';
 import { scopeId } from '../config.js';
-import { type GatewayDb } from '../db/gateway-db.js';
+import { GatewayDbError, type GatewayDb } from '../db/gateway-db.js';
 import * as files from './credentials.js';
 import { credentialsSchema, type ZaloCredentials } from './credentials-schema.js';
 
@@ -74,7 +74,8 @@ export class DbCredentialStore implements Pick<files.DevCredentialStore, 'load' 
           dek = await crypto.openStoredDek(this.#source, s.tenantId, record);
           plain = crypto.open(dek, context(s), row.sessionEnc);
           return credentialsSchema.parse(JSON.parse(plain.toString('utf8')));
-        } catch {
+        } catch (error) {
+          if (error instanceof GatewayDbError) throw error;
           throw new files.CredentialStoreError('CREDENTIALS_DECRYPT_FAILED');
         } finally {
           dek?.fill(0);
@@ -82,7 +83,8 @@ export class DbCredentialStore implements Pick<files.DevCredentialStore, 'load' 
         }
       });
     } catch (error) {
-      if (error instanceof files.CredentialStoreError) throw error;
+      if (error instanceof files.CredentialStoreError || error instanceof GatewayDbError)
+        throw error;
       throw new files.CredentialStoreError('CREDENTIALS_IO');
     }
   }

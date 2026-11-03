@@ -8,7 +8,7 @@
 import type { SendCommand, SendResult, SessionStatus } from '@spamkt/shared';
 import { v5 as uuidv5 } from 'uuid';
 import { failed } from '../channel/send-queue.js';
-import type { ListedAccount } from '../db/gateway-db.js';
+import { GatewayDbError, type ListedAccount } from '../db/gateway-db.js';
 import type { GatewayAccount } from '../config.js';
 import { GATEWAY_LOG, type GatewayLogger, type GatewayLogMessage } from '../logger.js';
 import { CredentialStoreError, type DevCredentialStore } from '../session/credentials.js';
@@ -91,6 +91,7 @@ class Slot {
   timer: unknown = null; // the scheduled restart
   restarts: number[] = []; // monotonic times of crashes within the rolling hour (the budget)
   step = 0; // the backoff exponent, reset after a healthy run
+  draining = false; // prevents relaunch until the previous child and writes have settled
   writes = Promise.resolve(); // saves, reservations, marker writes, in order; never rejects
   wake: (() => void) | null = null; // ends a marker retry's wait (stop: one final attempt)
   session: AccountView['session'] = null;
@@ -136,38 +137,55 @@ export class Supervisor {
   reconcile(listed: readonly ListedAccount[]): Promise<void> {
     const work = async () => {
       if (this.#stopping) return;
-      const ids = new Set(listed.map((a) => a.channelAccountId));
-      for (const slot of this.#slots.values()) {
-        if (!ids.has(slot.account.channelAccountId)) {
-          await this.#rest(slot);
+      const desired = new Map(listed.map((account) => [account.channelAccountId, account]));
+      const ids = new Set([...this.#slots.keys(), ...desired.keys()]);
+      await Promise.all(
+        [...ids].map(async (id) => {
           if (this.#stopping) return;
-          this.#slots.delete(slot.account.channelAccountId);
-        }
-      }
-      for (const { tenantId, channelAccountId, desiredState } of listed) {
-        if (this.#stopping) return;
-        let slot = this.#slots.get(channelAccountId);
-        if (slot && slot.account.tenantId !== tenantId) {
-          this.#d.log.warn(GATEWAY_LOG.reconcile, { code: 'ACCOUNT_SCOPE_CONFLICT' });
-          continue;
-        }
-        slot ??= this.#add({ tenantId, channelAccountId, kind: 'zalo_personal' });
-        if (desiredState === 'stopped') await this.#rest(slot);
-        else if (slot.state === 'idle' || slot.state === 'stopped') await this.#launch(slot);
-      }
+          const account = desired.get(id);
+          let slot = this.#slots.get(id);
+          if (!account) {
+            if (slot && (await this.#rest(slot)) && !this.#stopping) this.#slots.delete(id);
+            return;
+          }
+          const { tenantId, channelAccountId, desiredState } = account;
+          if (slot && slot.account.tenantId !== tenantId) {
+            this.#d.log.warn(GATEWAY_LOG.reconcile, { code: 'ACCOUNT_SCOPE_CONFLICT' });
+            return;
+          }
+          slot ??= this.#add({ tenantId, channelAccountId, kind: 'zalo_personal' });
+          if (desiredState === 'stopped' || slot.draining) {
+            if (!(await this.#rest(slot))) return;
+          }
+          if (desiredState === 'running' && (slot.state === 'idle' || slot.state === 'stopped'))
+            await this.#launch(slot);
+        }),
+      );
     };
     const next = this.#reconciling.then(work);
     this.#reconciling = next.catch(() => undefined);
     return next;
   }
 
-  async #rest(slot: Slot): Promise<void> {
+  async #rest(slot: Slot): Promise<boolean> {
+    slot.draining = true;
+    slot.wake?.();
     this.#scheduler.clearTimeout(slot.timer);
     slot.timer = null;
     if (slot.state !== 'terminal' && slot.state !== 'blocked' && !slot.run) slot.state = 'stopped';
-    await (slot.run ? this.#stopChild(slot, slot.run, 'stopped') : slot.launching);
-    await slot.writes;
+    const gone = await this.#within(
+      Promise.resolve(slot.run ? this.#stopChild(slot, slot.run, 'stopped') : slot.launching),
+      STOP_KILL_MS + STOP_FLUSH_MS,
+    );
+    slot.wake?.();
+    const flushed = await this.#within(slot.writes, STOP_FLUSH_MS);
     slot.qr = null;
+    if (!gone || !flushed) {
+      slot.log.warn(GATEWAY_LOG.sessionError, { code: 'RECONCILE_DRAIN_TIMEOUT' });
+      return false; // retain the slot: never overlap its old child or queued writes with a new run
+    }
+    slot.draining = false;
+    return true;
   }
 
   /** Launches the accounts never started; idempotent (a running, waiting or ended one is kept). */
@@ -285,8 +303,14 @@ export class Supervisor {
     const marked = quota.terminal?.reason; // as stored: blocked stays blocked after a reboot
     if (marked) return { kind: marked === 'blocked' ? marked : 'terminal', code: 'MARKED' };
     const credentials = await this.#d.credentials.load(slot.account).catch((err: unknown) => {
-      const code = err instanceof CredentialStoreError ? err.code : 'CREDENTIALS_IO';
-      return { kind: code === 'CREDENTIALS_IO' ? 'restart' : 'blocked', code } as const;
+      const code =
+        err instanceof CredentialStoreError || err instanceof GatewayDbError
+          ? err.code
+          : 'CREDENTIALS_IO';
+      return {
+        kind: code === 'CREDENTIALS_IO' || code === 'DB_FAILED' ? 'restart' : 'blocked',
+        code,
+      } as const;
     });
     if (credentials && 'kind' in credentials) return credentials;
     const { scope } = slot;
@@ -464,7 +488,7 @@ export class Supervisor {
         return await this.#d.quota.markTerminal(slot.account, reason);
       } catch (err) {
         slot.log.error(GATEWAY_LOG.sessionError, { err }); // its type and code only
-        if (!isRetryable(err) || this.#stopping) return;
+        if (!isRetryable(err) || this.#stopping || slot.draining) return;
       }
       const { promise, resolve } = Promise.withResolvers<void>();
       const timer = this.#scheduler.setTimeout(() => resolve(), delay);

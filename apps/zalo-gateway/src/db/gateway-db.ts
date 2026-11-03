@@ -37,9 +37,19 @@ const readSessionSql = `SELECT session_enc AS "sessionEnc", session_key_version 
 const writeSessionSql = `UPDATE channel_accounts SET session_enc = $2, session_key_version = $3, updated_at = now() WHERE id = $1 AND lifecycle = 'active' AND ${tenantFilter}`;
 const dekSql = `SELECT ${dekColumns} FROM tenant_encryption_keys WHERE ${tenantFilter}`;
 
+// Bound pool acquisition and both client/server query waits; idle transactions cannot pin a client.
+export const DB_CONNECT_TIMEOUT_MS = 5_000;
+export const DB_STATEMENT_TIMEOUT_MS = 5_000;
+export const DB_QUERY_TIMEOUT_MS = 6_000;
+export const DB_IDLE_TRANSACTION_TIMEOUT_MS = 10_000;
+
 export function createGatewayDb(config: GatewayDbConfig, o: { application_name?: string } = {}) {
   const pool = new pg.Pool({
     ...config,
+    connectionTimeoutMillis: DB_CONNECT_TIMEOUT_MS,
+    query_timeout: DB_QUERY_TIMEOUT_MS,
+    statement_timeout: DB_STATEMENT_TIMEOUT_MS,
+    idle_in_transaction_session_timeout: DB_IDLE_TRANSACTION_TIMEOUT_MS,
     password: config.password,
     application_name: o.application_name ?? 'zalo-gateway',
   });
