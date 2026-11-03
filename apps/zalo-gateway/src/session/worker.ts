@@ -29,6 +29,7 @@ export type ExitKind = keyof typeof CHILD_EXIT;
 const SEVERITY: Record<ExitKind, number> = { stopped: 0, restart: 1, terminal: 2, blocked: 3 };
 export const QUOTA_TIMEOUT_MS = 10_000; // < sendTimeoutMs, whose own bound comes later
 export const SHUTDOWN_TIMEOUT_MS = 120_000; // > sendTimeoutMs + the writer's worst flush
+export const TRIM_WARNING_EVERY_MS = 3_600_000;
 export const EXIT_GRACE_MS = 1_000; // the final IPC posts' minimum time, past the deadline too
 
 export type WorkerStore = {
@@ -36,6 +37,7 @@ export type WorkerStore = {
   raw: RawStreamClient;
   trim: TrimClient;
   trimAgeMs: number;
+  deadPinMaxMs: number;
   close(): Promise<void>;
 };
 
@@ -70,7 +72,8 @@ export class SessionWorker {
   #ingress: Ingress | null = null;
   #consumer: RawConsumer | null = null;
   #trimmer: StreamTrimmer | null = null;
-  #missingTrimGroupReported = false;
+  #lastTrimWarning = -Infinity;
+  #blockedTrimCount = 0;
   #channel: QueuedChannel<never> | null = null;
   readonly #sends = new Map<string, { command: SendCommand; done: Promise<void> }>();
   readonly #begun = new Set<string>(); // externalMessageIds whose provider call may have started
@@ -148,12 +151,21 @@ export class SessionWorker {
         client: store.trim,
         channelAccountId: this.#d.scope.channelAccountId,
         minAgeMs: store.trimAgeMs,
+        deadPinMaxMs: store.deadPinMaxMs,
         scheduler: this.#scheduler,
         onError: (code) => this.#report(code),
         onTrimmed: (r) => {
-          if (r.trimmed > 0 || (r.reason === 'missing_group' && !this.#missingTrimGroupReported)) {
-            if (r.reason === 'missing_group') this.#missingTrimGroupReported = true;
-            return this.#d.onTrimmed?.(r.reason, r.trimmed);
+          if (r.trimmed > 0) return this.#d.onTrimmed?.('ok', r.trimmed);
+          const blocked = r.minId === '0-0' || !['ok', 'no_stream'].includes(r.reason);
+          if (blocked) {
+            this.#blockedTrimCount++;
+            const now = this.#time.now();
+            if (now - this.#lastTrimWarning >= TRIM_WARNING_EVERY_MS) {
+              this.#lastTrimWarning = now;
+              const count = this.#blockedTrimCount;
+              this.#blockedTrimCount = 0;
+              return this.#d.onTrimmed?.(r.reason === 'ok' ? 'zero_bound' : r.reason, count);
+            }
           }
           return undefined;
         },

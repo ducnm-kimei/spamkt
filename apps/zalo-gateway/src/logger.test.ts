@@ -51,12 +51,15 @@ describe('gateway logger', () => {
     const lines = logged((log) => {
       const child = log.child({ tenantId: T, channelAccountId: A });
       child.info(GATEWAY_LOG.streamTrim, { code: 'OK', count: 7 });
-      child.info(GATEWAY_LOG.streamTrim, { code: 'MISSING_GROUP', count: 0 });
+      child.warn(GATEWAY_LOG.streamTrim, { code: 'MISSING_GROUP', count: 1 });
+      child.warn(GATEWAY_LOG.streamTrim, { code: 'PINNED', count: 60 });
     });
     expect(lines.map((line) => [line.msg, line.code, line.count])).toEqual([
       ['stream.trim', 'OK', 7],
-      ['stream.trim', 'MISSING_GROUP', 0],
+      ['stream.trim', 'MISSING_GROUP', 1],
+      ['stream.trim', 'PINNED', 60],
     ]);
+    expect(lines.map((line) => line.level)).toEqual(['info', 'warn', 'warn']);
     for (const line of lines) {
       expect(line).toMatchObject({ tenantId: T, channelAccountId: A });
       expect(line).not.toHaveProperty('droppedFields');

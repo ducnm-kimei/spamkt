@@ -13,6 +13,7 @@ import { connectRedis, redisStreamClient, EventStreamWriter } from '../stream.js
 import {
   redisTrimClient,
   TRIM_LIMIT,
+  DEFAULT_DEAD_PIN_MAX_MS,
   unpin,
   StreamTrimmer,
   trimAccountStream,
@@ -72,7 +73,28 @@ describe('stream trim in memory', () => {
       expect(() => trimAccountStream({ trim }, id, age)).toThrow(RangeError);
     expect(trim).not.toHaveBeenCalled();
     await trimAccountStream({ trim }, id.toUpperCase(), 1);
-    expect(trim).toHaveBeenCalledExactlyOnceWith(`zalo:events:${id}`, 1, [`gateway:${id}`, 'core']);
+    expect(trim).toHaveBeenCalledExactlyOnceWith(
+      `zalo:events:${id}`,
+      1,
+      [`gateway:${id}`, 'core'],
+      DEFAULT_DEAD_PIN_MAX_MS,
+    );
+  });
+  it('validates pin max age before touching the client and accepts 2160 hours', async () => {
+    const trim = vi.fn<TrimClient['trim']>(async () => ok);
+    const id = randomUUID();
+    for (const max of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => trimAccountStream({ trim }, id, 1, max)).toThrow(RangeError);
+    }
+    expect(trim).not.toHaveBeenCalled();
+    const max = 2160 * 3_600_000;
+    await trimAccountStream({ trim }, id, 1, max);
+    expect(trim).toHaveBeenCalledWith(
+      zaloEventsStreamKey(id),
+      1,
+      [zaloGatewayGroup(id), 'core'],
+      max,
+    );
   });
   it('writes dead letters with their validated account pin in one command, leaving normal events unpinned', async () => {
     const evalCommand = vi.fn(async () => '10-1');
@@ -136,7 +158,12 @@ describe('stream trim in memory', () => {
     const id = randomUUID();
     const age = 720 * 3_600_000;
     await trimAccountStream({ trim }, id, age);
-    expect(trim).toHaveBeenCalledWith(zaloEventsStreamKey(id), age, [zaloGatewayGroup(id), 'core']);
+    expect(trim).toHaveBeenCalledWith(
+      zaloEventsStreamKey(id),
+      age,
+      [zaloGatewayGroup(id), 'core'],
+      DEFAULT_DEAD_PIN_MAX_MS,
+    );
     const scheduled: number[] = [];
     const fires: (() => void)[] = [];
     const trimmer = new StreamTrimmer({
@@ -398,7 +425,7 @@ describe('stream trim against Redis', () => {
     const t = await fixture(1000);
     for (const g of t.groups) await t.ack(g, await t.read(g));
     await redis.xgroup('SETID', t.key, 'core', t.ids[500]!);
-    expect((await t.trim()).trimmed).toBe(0);
+    expect(await t.trim()).toMatchObject({ trimmed: 0, reason: 'unknown_progress' });
     expect(await redis.xlen(t.key)).toBe(1000);
   });
   it('atomically pins dead-letter raws, protects same-ms sequences, and unpins for later trimming', async () => {
@@ -426,6 +453,57 @@ describe('stream trim against Redis', () => {
     expect(await redis.xrange(t.key, t.ids[9]!, t.ids[9]!)).toHaveLength(0);
     expect(await redis.xrange(deadKey, first.id, first.id)).toHaveLength(1);
     await writer.close();
+  });
+  it('keeps a recent pin but expires an old pin and resumes trimming', async () => {
+    const recent = await fixture(2000, DEFAULT_DEAD_PIN_MAX_MS - 60_000);
+    const expired = await fixture(2000, DEFAULT_DEAD_PIN_MAX_MS + 60_000);
+    for (const t of [recent, expired]) {
+      for (const g of t.groups) await t.ack(g, await t.read(g));
+      await redisStreamClient(redis).xadd(deadKey, [
+        'channel_account_id',
+        t.id,
+        'raw_id',
+        t.ids[0]!,
+        'rejection_code',
+        'replay_exhausted',
+      ]);
+    }
+    expect(await recent.trim()).toMatchObject({ trimmed: 0, reason: 'pinned' });
+    expect(await redis.zcard(zaloPinnedKey(recent.id))).toBe(1);
+    expect((await expired.trim()).trimmed).toBeGreaterThan(0);
+    expect(await redis.zcard(zaloPinnedKey(expired.id))).toBe(0);
+    expect(await redis.xrange(expired.key, expired.ids[0]!, expired.ids[0]!)).toHaveLength(0);
+    expect(await redis.xlen(deadKey)).toBeGreaterThanOrEqual(2); // expiration never removes dead letters
+  });
+  it('honors a 2160-hour pin max without applying the setTimeout limit', async () => {
+    const t = await fixture(2000, 200 * 3_600_000);
+    for (const g of t.groups) await t.ack(g, await t.read(g));
+    await redisStreamClient(redis).xadd(deadKey, [
+      'channel_account_id',
+      t.id,
+      'raw_id',
+      t.ids[0]!,
+      'rejection_code',
+      'replay_exhausted',
+    ]);
+    expect(
+      await trimAccountStream(redisTrimClient(redis), t.id, 1000, 2160 * 3_600_000),
+    ).toMatchObject({ trimmed: 0, reason: 'pinned' });
+    expect(await redis.zcard(zaloPinnedKey(t.id))).toBe(1);
+    expect((await t.trim()).trimmed).toBeGreaterThan(0); // default 168 hours now expires it
+    expect(await redis.zcard(zaloPinnedKey(t.id))).toBe(0);
+  });
+  it('re-registration restores a deleted core marker using its surviving witness', async () => {
+    const t = await fixture(2000);
+    for (const g of t.groups) await t.ack(g, await t.read(g));
+    await redis.xgroup('DELCONSUMER', t.key, 'core', ZALO_CORE_BOOTSTRAP_CONSUMER);
+    expect(await t.trim()).toMatchObject({ trimmed: 0, reason: 'uncertified_core' });
+    await redisRawClient(redis).register(indexKey, t.id);
+    const consumers = (await redis.xinfo('CONSUMERS', t.key, 'core')) as unknown[][];
+    expect(consumers.some((c) => c[c.indexOf('name') + 1] === ZALO_CORE_BOOTSTRAP_CONSUMER)).toBe(
+      true,
+    );
+    expect((await t.trim()).trimmed).toBeGreaterThan(0);
   });
   it('pins an invalid normalized event referencing a durable account raw', async () => {
     const t = await fixture();

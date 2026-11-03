@@ -12,21 +12,35 @@ import { MAX_TIMEOUT_MS } from '../stall.js';
 import { positiveInt } from '../stream.js';
 
 export const TRIM_EVERY_MS = 60_000;
+export const DEFAULT_DEAD_PIN_MAX_MS = 168 * 3_600_000;
+const TRIM_REASONS = [
+  'ok',
+  'no_stream',
+  'missing_group',
+  'zero_bound',
+  'pinned',
+  'uncertified_core',
+  'unknown_progress',
+] as const;
 /** Work caps per tick; approximate trimming may retain one partial Redis macro node. */
 export const TRIM_LIMIT = 1000;
 
-// Protect pending/unread entries and pinned dead-letter raws. Unknown group progress disables
+// Protect pending/unread entries and unexpired dead-letter pins. Unknown group progress disables
 // trimming. Core must carry the registration marker proving the gateway created it at 0.
 // Keep last-delivered itself: conservative, no 64-bit seq increment.
 // Atomic inspection + trim prevents a group being recreated behind the bound between commands.
 export const TRIM_SCRIPT = `
 local key = KEYS[1]
-if redis.call('EXISTS', key) == 0 then return {0, 'no_stream', false} end
 local time = redis.call('TIME')
 local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+-- Pin lifetime is measured from raw id milliseconds, not dead-letter creation/retry time.
+local pin_cutoff = now - tonumber(ARGV[2])
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', '(' .. string.format('%.0f', pin_cutoff))
+if redis.call('EXISTS', key) == 0 then return {0, 'no_stream', false} end
 local groups = redis.call('XINFO', 'GROUPS', key)
 local names = {}
 local bounds = {}
+local blocked = false
 for _, group in ipairs(groups) do
   local name, last, read, lag, consumers
   for i = 1, #group, 2 do
@@ -44,19 +58,19 @@ for _, group in ipairs(groups) do
         if consumer[i] == 'name' and consumer[i + 1] == '${ZALO_CORE_BOOTSTRAP_CONSUMER}' then proven = true end
       end
     end
-    if not proven then bounds[#bounds + 1] = '0-0' end
+    if not proven then
+      bounds[#bounds + 1] = '0-0'
+      blocked = 'uncertified_core'
+    end
   end
   local pending = redis.call('XPENDING', key, name)
   bounds[#bounds + 1] = pending[1] > 0 and pending[2] or last
   if type(read) ~= 'number' or read < 0 or type(lag) ~= 'number' or lag < 0 or not consumers or consumers == 0 then
     bounds[#bounds + 1] = '0-0'
-  elseif lag > 0 then
-    -- This extra guard never loosens the earlier pending/last-delivered bound.
-    local unread = redis.call('XRANGE', key, '(' .. last, '+', 'COUNT', 1)
-    if #unread > 0 then bounds[#bounds + 1] = unread[1][1] end
+    blocked = blocked or 'unknown_progress'
   end
 end
-for i = 2, #ARGV do
+for i = 3, #ARGV do
   if not names[ARGV[i]] then return {0, 'missing_group', false} end
 end
 local cutoff = now - tonumber(ARGV[1])
@@ -72,30 +86,40 @@ local minid = tostring(cutoff) .. '-0'
 for _, bound in ipairs(bounds) do
   if less(bound, minid) then minid = bound end
 end
-if minid == '0-0' then return {0, 'ok', minid} end
+if minid == '0-0' then return {0, blocked or 'zero_bound', minid} end
+local pinned = false
 -- Millisecond scores avoid sequence precision/lexical ordering errors. Keep the entire ms
 -- containing the oldest pin, so even ids like ms-2 / ms-10 remain protected.
 local pin = redis.call('ZRANGE', KEYS[2], 0, 0, 'WITHSCORES')
 if #pin > 0 then
   local bound = string.format('%.0f', tonumber(pin[2])) .. '-0'
-  if less(bound, minid) then minid = bound end
+  if not less(minid, bound) then
+    minid = bound
+    pinned = true
+  end
 end
 local n = redis.call('XTRIM', key, 'MINID', '~', minid, 'LIMIT', ${TRIM_LIMIT})
-return {n, 'ok', minid}
+return {n, n == 0 and pinned and 'pinned' or 'ok', minid}
 `;
 
 export interface TrimResult {
   trimmed: number;
-  reason: 'ok' | 'no_stream' | 'missing_group';
+  reason: (typeof TRIM_REASONS)[number];
   minId: string | null;
 }
 export interface TrimClient {
-  trim(key: string, minAgeMs: number, groups: readonly string[]): Promise<TrimResult>;
+  trim(
+    key: string,
+    minAgeMs: number,
+    groups: readonly string[],
+    deadPinMaxMs?: number,
+  ): Promise<TrimResult>;
 }
 
 export function redisTrimClient(redis: Redis): TrimClient {
   return {
-    async trim(key, minAgeMs, groups) {
+    async trim(key, minAgeMs, groups, deadPinMaxMs = DEFAULT_DEAD_PIN_MAX_MS) {
+      positiveInt('deadPinMaxMs', deadPinMaxMs);
       const account = parseZaloEventsStreamKey(key);
       if (!account) throw new TypeError('invalid account stream key');
       const r: unknown = await redis.eval(
@@ -104,6 +128,7 @@ export function redisTrimClient(redis: Redis): TrimClient {
         key,
         zaloPinnedKey(account),
         String(minAgeMs),
+        String(deadPinMaxMs),
         ...groups,
       );
       if (
@@ -112,7 +137,7 @@ export function redisTrimClient(redis: Redis): TrimClient {
         typeof r[0] !== 'number' ||
         !Number.isSafeInteger(r[0]) ||
         r[0] < 0 ||
-        !['ok', 'no_stream', 'missing_group'].includes(r[1] as string) ||
+        !TRIM_REASONS.includes(r[1] as TrimResult['reason']) ||
         !(r[2] === false || r[2] === null || (typeof r[2] === 'string' && /^\d+-\d+$/.test(r[2])))
       ) {
         throw new Error('unexpected trim reply');
@@ -130,10 +155,17 @@ export function trimAccountStream(
   client: TrimClient,
   channelAccountId: string,
   minAgeMs: number,
+  deadPinMaxMs = DEFAULT_DEAD_PIN_MAX_MS,
 ): Promise<TrimResult> {
   positiveInt('minAgeMs', minAgeMs);
+  positiveInt('deadPinMaxMs', deadPinMaxMs);
   const key = zaloEventsStreamKey(channelAccountId);
-  return client.trim(key, minAgeMs, [zaloGatewayGroup(channelAccountId), ZALO_CORE_GROUP]);
+  return client.trim(
+    key,
+    minAgeMs,
+    [zaloGatewayGroup(channelAccountId), ZALO_CORE_GROUP],
+    deadPinMaxMs,
+  );
 }
 
 /** S2-06c: call only after every replay using this raw id has been made durable. */
@@ -147,6 +179,7 @@ interface TrimmerOptions {
   client: TrimClient;
   channelAccountId: string;
   minAgeMs: number;
+  deadPinMaxMs?: number;
   everyMs?: number;
   scheduler?: Scheduler;
   onError?: (code: 'stream_trim_failed') => unknown;
@@ -163,6 +196,7 @@ export class StreamTrimmer {
 
   constructor(private readonly o: TrimmerOptions) {
     positiveInt('minAgeMs', o.minAgeMs);
+    positiveInt('deadPinMaxMs', o.deadPinMaxMs ?? DEFAULT_DEAD_PIN_MAX_MS);
     zaloEventsStreamKey(o.channelAccountId);
     this.everyMs = positiveInt('everyMs', o.everyMs ?? TRIM_EVERY_MS, MAX_TIMEOUT_MS);
     this.scheduler = o.scheduler ?? systemScheduler;
@@ -210,7 +244,12 @@ export class StreamTrimmer {
 
   private async run(): Promise<void> {
     try {
-      const r = await trimAccountStream(this.o.client, this.o.channelAccountId, this.o.minAgeMs);
+      const r = await trimAccountStream(
+        this.o.client,
+        this.o.channelAccountId,
+        this.o.minAgeMs,
+        this.o.deadPinMaxMs,
+      );
       this.notice(() => this.o.onTrimmed?.(r));
     } catch {
       this.notice(() => this.o.onError?.('stream_trim_failed'));

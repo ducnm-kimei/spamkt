@@ -42,6 +42,7 @@ export async function openStore(env: Env, log: GatewayLogger): Promise<WorkerSto
     raw: redisRawClient(redis, log),
     trim: redisTrimClient(redis),
     trimAgeMs: config.streamTrimAgeMs,
+    deadPinMaxMs: config.deadPinMaxMs,
     close: async () => void (await redis.quit().catch(() => redis.disconnect())),
   };
 }
@@ -69,8 +70,11 @@ export function runChild(
       proc.exit(code);
     },
     open: () => openStore(env, scoped),
-    onTrimmed: (reason, count) =>
-      scoped.info(GATEWAY_LOG.streamTrim, { code: reason.toUpperCase(), count }),
+    onTrimmed: (reason, count) => {
+      const fields = { code: reason.toUpperCase(), count };
+      if (reason === 'ok') scoped.info(GATEWAY_LOG.streamTrim, fields);
+      else scoped.warn(GATEWAY_LOG.streamTrim, fields);
+    },
     onError: (code) => scoped.warn(GATEWAY_LOG.sessionError, { code: code.toUpperCase() }),
     ...overrides,
   });

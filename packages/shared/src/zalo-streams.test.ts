@@ -10,7 +10,7 @@ const id = '0199a000-0000-7000-8000-0000000000a1';
 describe('Zalo stream contract', () => {
   it('normalizes account keys and gateway groups and round trips', () => {
     expect(zaloEventsStreamKey(id.toUpperCase())).toBe(`zalo:events:${id}`);
-    expect(zaloPinnedKey(id.toUpperCase())).toBe(`zalo:events:pinned:${id}`);
+    expect(zaloPinnedKey(id.toUpperCase())).toBe(`zalo:pinned:${id}`);
     expect(zaloGatewayGroup(id.toUpperCase())).toBe(`gateway:${id}`);
     expect(parseZaloEventsStreamKey(zaloEventsStreamKey(id))).toBe(id);
   });

@@ -22,7 +22,7 @@ export const CHILD_MODULE = fileURLToPath(
 
 /** What the child reads (config.ts): never the key file, the account list or other secrets. */
 const CHILD_ENV =
-  'NODE_ENV LOG_LEVEL REDIS_HOST REDIS_PORT REDIS_DB REDIS_PASSWORD ZALO_STREAM_TRIM_AGE_HOURS'.split(
+  'NODE_ENV LOG_LEVEL REDIS_HOST REDIS_PORT REDIS_DB REDIS_PASSWORD ZALO_STREAM_TRIM_AGE_HOURS ZALO_DEAD_PIN_MAX_HOURS'.split(
     ' ',
   );
 const REFUSED = ['REDIS_USERNAME', 'REDIS_TLS', 'REDIS_TLS_CA_FILE']; // the child refuses them too

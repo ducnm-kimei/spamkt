@@ -12,7 +12,7 @@ export const ZALO_STREAM_INDEX = 'zalo:events:streams';
 export const ZALO_GATEWAY_GROUP_PREFIX = 'gateway:';
 /** Created by the gateway at 0; S2-08 reads this existing group. */
 export const ZALO_CORE_GROUP = 'core';
-/** Proof tied to the group lifetime: only registration of a new group at 0 creates it. */
+/** Proof tied to the group lifetime; registration can repair the marker from a surviving witness. */
 export const ZALO_CORE_BOOTSTRAP_CONSUMER = 'gateway:core-created-at-zero';
 
 const accountIdSchema = z.uuid();
@@ -38,5 +38,5 @@ export function zaloGatewayGroup(channelAccountId: string): string {
 
 /** Sorted set of raw ids retained for dead-letter replay, scored by their millisecond part. */
 export function zaloPinnedKey(channelAccountId: string): string {
-  return 'zalo:events:pinned:' + accountId(channelAccountId);
+  return 'zalo:pinned:' + accountId(channelAccountId);
 }

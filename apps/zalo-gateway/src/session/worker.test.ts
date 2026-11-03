@@ -66,6 +66,7 @@ const until = async (cond: () => boolean) => {
 /** The account stream and gateway group in memory; `gate` holds XADDs back (Redis slow). */
 class FakeStore implements WorkerStore {
   readonly trimAgeMs = 259_200_000;
+  readonly deadPinMaxMs = 604_800_000;
   readonly trim = {
     trim: vi.fn<TrimClient['trim']>(async () => ({ trimmed: 0, reason: 'ok', minId: null })),
   };
@@ -712,7 +713,7 @@ describe('session worker end paths (review round 1)', () => {
 });
 
 describe('account stream trimmer', () => {
-  it('reports only the first missing group and positive trim counts', async () => {
+  it('reports a blocked warning immediately and positive trim counts', async () => {
     const store = new FakeStore();
     store.trim.trim
       .mockResolvedValueOnce({ trimmed: 0, reason: 'missing_group', minId: null })
@@ -727,13 +728,57 @@ describe('account stream trimmer', () => {
       await flush();
     }
     expect(t.trims).toEqual([
-      ['missing_group', 0],
+      ['missing_group', 1],
       ['ok', 7],
     ]);
     expect(t.exits).toEqual([]);
     await t.worker.stop();
   });
 
+  it.each(['zero_bound', 'pinned', 'uncertified_core', 'unknown_progress'] as const)(
+    'warns about %s at most once per hour and keeps the session running',
+    async (reason) => {
+      const store = new FakeStore();
+      store.trim.trim.mockResolvedValue({
+        trimmed: 0,
+        reason,
+        minId: reason === 'pinned' ? '1-0' : '0-0',
+      });
+      const t = setup({ store });
+      await t.connect();
+      const tick = async () => {
+        await t.advance(60_000);
+        t.listener.emit('old_messages', [], 0);
+        await flush();
+      };
+      await tick();
+      expect(t.trims).toEqual([[reason, 1]]);
+      for (let i = 0; i < 59; i++) await tick();
+      expect(t.trims).toEqual([[reason, 1]]);
+      await tick();
+      expect(t.trims).toEqual([
+        [reason, 1],
+        [reason, 60],
+      ]);
+      expect(t.exits).toEqual([]);
+      expect(store.trim.trim).toHaveBeenCalledWith(
+        zaloEventsStreamKey(ACCOUNT),
+        store.trimAgeMs,
+        [GROUP, 'core'],
+        store.deadPinMaxMs,
+      );
+      await t.worker.stop();
+    },
+  );
+  it('also warns for a legacy ok result with a zero boundary', async () => {
+    const store = new FakeStore();
+    store.trim.trim.mockResolvedValue({ trimmed: 0, reason: 'ok', minId: '0-0' });
+    const t = setup({ store });
+    await t.connect();
+    await t.advance(60_000);
+    expect(t.trims).toEqual([['zero_bound', 1]]);
+    await t.worker.stop();
+  });
   it('starts after recovery, reports failures without exiting, and stops at shutdown', async () => {
     const store = new FakeStore();
     let release!: () => void;

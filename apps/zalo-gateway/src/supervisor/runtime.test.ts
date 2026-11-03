@@ -97,9 +97,11 @@ describe('createSupervisor', () => {
   });
 
   it('passes the configured trim age to the child configuration', () => {
-    const parent = { ...env, ZALO_STREAM_TRIM_AGE_HOURS: '720' };
+    const parent = { ...env, ZALO_STREAM_TRIM_AGE_HOURS: '720', ZALO_DEAD_PIN_MAX_HOURS: '2160' };
     const child = childEnv(parent);
     expect(child.ZALO_STREAM_TRIM_AGE_HOURS).toBe('720');
+    expect(child.ZALO_DEAD_PIN_MAX_HOURS).toBe('2160');
+    expect(loadGatewayConfig(child).deadPinMaxMs).toBe(2160 * 3_600_000);
     expect(loadGatewayConfig(child).streamTrimAgeMs).toBe(720 * 3_600_000);
   });
 

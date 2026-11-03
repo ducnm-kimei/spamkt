@@ -4,7 +4,8 @@
 // ZALO_DEV_HTTP (true | false, default false; production accepts only false): the dev QR page is on
 // DEV_HTTP inside the container (Compose publishes it on 127.0.0.1 only); ZALO_DEV_HTTP_ORIGIN, dev
 // only: the origins it accepts (comma-separated, default DEV_HTTP_ORIGINS). Other ZALO_* variables
-// are rejected, except ZALO_STREAM_TRIM_AGE_HOURS (1–720, default 72; all environments).
+// are rejected, except ZALO_STREAM_TRIM_AGE_HOURS (1–720, default 72) and
+// ZALO_DEAD_PIN_MAX_HOURS (1–2160, default 168); both apply in all environments.
 // REDIS_HOST (dev/test default redis; required in production), REDIS_PORT (default 6379), REDIS_DB (0-15, default 0), REDIS_PASSWORD (optional, kept as a function) as the API reads
 // them; REDIS_USERNAME, REDIS_TLS=true and REDIS_TLS_CA_FILE are not supported yet and refused, never
 // ignored (a plaintext connection where TLS was asked). Errors name variables, never values.
@@ -39,6 +40,7 @@ export interface GatewayConfig {
   readonly credentialsKeyFile: string | null;
   readonly redis: GatewayRedisConfig;
   readonly streamTrimAgeMs: number;
+  readonly deadPinMaxMs: number;
   /** The development QR page's listener; null: off (always in production). */
   readonly devHttp: DevHttpConfig | null;
 }
@@ -62,7 +64,7 @@ const devOrigin = (o: string) =>
 const KEY_FILE = 'ZALO_CREDENTIALS_KEY_FILE';
 const ORIGINS = 'ZALO_DEV_HTTP_ORIGIN';
 const DEV_ONLY = new Set(['ZALO_ACCOUNTS', 'ZALO_DATA_DIR', KEY_FILE, 'ZALO_DEV_HTTP', ORIGINS]);
-const KNOWN = new Set([...DEV_ONLY, 'ZALO_STREAM_TRIM_AGE_HOURS']);
+const KNOWN = new Set([...DEV_ONLY, 'ZALO_STREAM_TRIM_AGE_HOURS', 'ZALO_DEAD_PIN_MAX_HOURS']);
 /** Digits only (no sign, exponent, hex or fraction), within [min, max]; else undefined. */
 const intIn = (v: string, min: number, max: number): number | undefined => {
   const n = /^\d{1,5}$/.test(v) ? Number(v) : NaN;
@@ -147,6 +149,8 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
 
   const hours = intIn(value(env.ZALO_STREAM_TRIM_AGE_HOURS) ?? '72', 1, 720);
   if (hours === undefined) reasons.ZALO_STREAM_TRIM_AGE_HOURS = 'not an hour count 1-720';
+  const pinHours = intIn(value(env.ZALO_DEAD_PIN_MAX_HOURS) ?? '168', 1, 2160);
+  if (pinHours === undefined) reasons.ZALO_DEAD_PIN_MAX_HOURS = 'not an hour count 1-2160';
   const redis = readRedis(env, nodeEnv, reasons);
   if (Object.keys(reasons).length > 0) throw new GatewayConfigError(reasons);
   return Object.freeze({
@@ -157,6 +161,7 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     credentialsKeyFile,
     redis,
     streamTrimAgeMs: hours! * 3_600_000,
+    deadPinMaxMs: pinHours! * 3_600_000,
     devHttp,
   });
 }

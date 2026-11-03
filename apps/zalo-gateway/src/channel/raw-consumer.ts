@@ -330,14 +330,27 @@ function parseEntries(reply: unknown): RawStreamEntry[] {
   return out;
 }
 
-// The consumer marker is created ONLY for a new group at 0, in the same atomic registration.
-// Existing core groups (including ones created at $) are never reset or certified retroactively.
+// Witnesses live in the group, so destroying/recreating core also destroys its certification.
+// Re-registration may restore one deleted marker from the surviving witness; an unknown existing
+// group (including one created at $) is never certified retroactively or reset.
 const REGISTER_SCRIPT = `
 local made = redis.pcall('XGROUP', 'CREATE', KEYS[1], ARGV[2], '0', 'MKSTREAM')
+local witness = ARGV[3] .. ':witness'
+local certified = true
 if type(made) == 'table' and made.err then
   if not string.find(made.err, 'BUSYGROUP', 1, true) then return redis.error_reply(made.err) end
-else
+  certified = false
+  for _, consumer in ipairs(redis.call('XINFO', 'CONSUMERS', KEYS[1], ARGV[2])) do
+    for i = 1, #consumer, 2 do
+      if consumer[i] == 'name' and (consumer[i + 1] == ARGV[3] or consumer[i + 1] == witness) then
+        certified = true
+      end
+    end
+  end
+end
+if certified then
   redis.call('XGROUP', 'CREATECONSUMER', KEYS[1], ARGV[2], ARGV[3])
+  redis.call('XGROUP', 'CREATECONSUMER', KEYS[1], ARGV[2], witness)
 end
 return redis.call('SADD', KEYS[2], ARGV[1])
 `;
