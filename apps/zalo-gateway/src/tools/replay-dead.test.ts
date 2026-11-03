@@ -8,6 +8,9 @@ import * as normalizers from '../channel/normalize.js';
 import type { RawStreamEntry } from '../channel/raw-consumer.js';
 import {
   formatResults,
+  MAX_SCAN,
+  parseReplayArgs,
+  replayExitCode,
   replayRawMarker,
   replayDeadLetters,
   redisDeadLetterClient,
@@ -37,13 +40,19 @@ class Fake implements DeadLetterClient {
   markers = new Map<string, string>();
   range = vi.fn(async (key: string, start: string, end: string, count: number) => {
     const rows = this.rows.get(key) ?? [];
-    const after = start.startsWith('(') ? rows.findIndex((e) => e.id === start.slice(1)) + 1 : 0;
+    const compare = (left: string, right: string) => {
+      const [lm = 0n, ls = 0n] = left.split('-').map(BigInt);
+      const [rm = 0n, rs = 0n] = right.split('-').map(BigInt);
+      return lm === rm ? (ls < rs ? -1 : ls > rs ? 1 : 0) : lm < rm ? -1 : 1;
+    };
     return rows
-      .slice(after)
       .filter(
-        (e) =>
-          (start === '-' || start.startsWith('(') || e.id === start) &&
-          (end === '+' || e.id === end),
+        (entry) =>
+          (start === '-' ||
+            (start.startsWith('(')
+              ? compare(entry.id, start.slice(1)) > 0
+              : compare(entry.id, start) >= 0)) &&
+          (end === '+' || compare(entry.id, end) <= 0),
       )
       .slice(0, count);
   });
@@ -415,6 +424,10 @@ describe('replayDeadLetters in memory', () => {
     { limit: 1001 },
     { codes: ['unknown'] },
     { ids: ['bad'] },
+    { after: 'bad' },
+    { after: '1-0', ids: ['2-0'] },
+    { selfUid: '' },
+    { selfUid: 'x'.repeat(129) },
     { ids: Array<string>(1001).fill('1-0') },
   ])('validates options before calls %j', async (patch) => {
     const f = fixture();
@@ -423,6 +436,104 @@ describe('replayDeadLetters in memory', () => {
     expect(f.client.marker).not.toHaveBeenCalled();
     expect(f.client.mark).not.toHaveBeenCalled();
     expect(f.client.appendOnce).not.toHaveBeenCalled();
+  });
+  it('advances past excluded outcomes without spending the processing limit', async () => {
+    const f = fixture();
+    const resolved = { ...f.dead, id: '1-0', fields: { ...f.dead.fields, raw_id: '90-0' } };
+    f.client.markers.set(
+      replayRawMarker(f.options.channelAccountId, '90-0', f.raw.fields.append_id),
+      '8000-0',
+    );
+    f.client.rows.set(f.options.deadLetterKey!, [
+      resolved,
+      { ...f.dead, id: '2-0', fields: { ...f.dead.fields, v: '2' } },
+      {
+        ...f.dead,
+        id: '3-0',
+        fields: { ...f.dead.fields, kind: 'raw', error_code: 'unserializable' },
+      },
+      f.dead,
+      { ...f.dead, id: '2001-0' },
+    ]);
+    const first = await replayDeadLetters(f.client, { ...f.options, limit: 1, dryRun: true });
+    expect(first.map((r) => r.outcome)).toEqual([
+      'already_replayed',
+      'invalid_entry',
+      'not_replayable',
+      'replayed',
+    ]);
+    expect(first.nextCursor).toBe(f.dead.id);
+    expect(JSON.parse(formatResults(first).at(-1)!)).toMatchObject({ nextCursor: f.dead.id });
+    const second = await replayDeadLetters(f.client, {
+      ...f.options,
+      after: first.nextCursor,
+      limit: 1,
+      dryRun: true,
+    });
+    expect(second.map((r) => r.deadId)).toEqual(['2001-0']);
+    expect(second.nextCursor).toBeUndefined();
+  });
+  it('bounds shared-stream scanning and resumes after the last entry actually scanned', async () => {
+    const f = fixture();
+    const foreign = Array.from({ length: MAX_SCAN }, (_, i) => ({
+      id: `${i + 1}-0`,
+      fields: { ...f.dead.fields, channel_account_id: randomUUID() },
+    }));
+    f.dead.id = `${MAX_SCAN + 1}-0`;
+    f.client.rows.set(f.options.deadLetterKey!, [...foreign, f.dead]);
+    const first = await replayDeadLetters(f.client, f.options);
+    expect(first).toHaveLength(0);
+    expect(first.nextCursor).toBe(`${MAX_SCAN}-0`);
+    expect(f.client.range).toHaveBeenCalledTimes(MAX_SCAN / 100 + 1);
+    const second = await replayDeadLetters(f.client, { ...f.options, after: first.nextCursor });
+    expect(second[0]?.outcome).toBe('replayed');
+    expect(second.nextCursor).toBeUndefined();
+  });
+  it.each(['absent', 'foreign', 'filtered'])(
+    'warns for explicit %s ids and returns CLI exit 3',
+    async (mode) => {
+      const f = fixture();
+      if (mode === 'foreign') f.dead.fields.channel_account_id = randomUUID();
+      const ids = [mode === 'absent' ? '9999-0' : f.dead.id];
+      const results = await replayDeadLetters(f.client, {
+        ...f.options,
+        ids,
+        ...(mode === 'filtered' ? { codes: ['missing_msg_id'] } : {}),
+      });
+      expect(results).toEqual([{ deadId: ids[0], outcome: 'skipped_unknown_id' }]);
+      expect(JSON.parse(formatResults(results)[0]!)).toMatchObject({
+        outcome: 'skipped_unknown_id',
+      });
+      expect(replayExitCode(results)).toBe(3);
+      expect(f.client.appendOnce).not.toHaveBeenCalled();
+    },
+  );
+  it('parses operator self uid and exclusive cursor; successful selections exit 0', async () => {
+    const f = fixture();
+    const payload = message() as Omit<ReturnType<typeof message>, 'isSelf'> & { isSelf?: boolean };
+    delete payload.isSelf;
+    f.raw.fields.payload = JSON.stringify({ listener: 'message', payload });
+    const options = parseReplayArgs([
+      '--account',
+      f.options.channelAccountId,
+      '--after',
+      '1999-99',
+      '--self-uid',
+      '2000000000000000002',
+      '--dry-run',
+    ]);
+    expect(options).toMatchObject({
+      after: '1999-99',
+      selfUid: '2000000000000000002',
+      dryRun: true,
+    });
+    const results = await replayDeadLetters(f.client, { ...f.options, ...options });
+    expect(results[0]?.outcome).toBe('replayed');
+    expect(replayExitCode(results)).toBe(0);
+    expect(() =>
+      parseReplayArgs(['--account', f.options.channelAccountId, '--self-uid', '']),
+    ).toThrow();
+    expect(() => parseReplayArgs(['--account', f.options.channelAccountId, '--after'])).toThrow();
   });
   it('formats only safe result fields and a summary', async () => {
     const f = fixture();
@@ -629,4 +740,49 @@ describe('replayDeadLetters against Redis', () => {
       expect(await redis.xlen(f.options.deadLetterKey)).toBe(before);
     },
   );
+  it('reaches three pending entries after 1500 already-replayed entries, with a resumable cursor', async () => {
+    const f = await setup();
+    const client = redisDeadLetterClient(redis);
+    await replayDeadLetters(client, f.options);
+    const existing = (
+      await redis.xrange(f.options.deadLetterKey, f.rejection.id, f.rejection.id)
+    )[0]![1];
+    const pipeline = redis.pipeline();
+    for (let i = 0; i < 1499; i++) pipeline.xadd(f.options.deadLetterKey, '*', ...existing);
+    const replies = await pipeline.exec();
+    expect(replies).toHaveLength(1499);
+    expect(replies?.every(([error]) => error === null)).toBe(true);
+    const writer = new EventStreamWriter(redisStreamClient(redis), f.scope, {
+      deadLetterKey: f.options.deadLetterKey,
+    });
+    const pending: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const payload = message();
+      payload.data.msgId = String(8000 + i);
+      const raw = await writer.appendRaw({ listener: 'message', payload });
+      pending.push((await writer.appendRejection('replay_exhausted', raw)).id);
+    }
+    await writer.close();
+    const first = await replayDeadLetters(client, { ...f.options, limit: 2 });
+    expect(first.filter((r) => r.outcome === 'already_replayed')).toHaveLength(1500);
+    expect(first.filter((r) => r.outcome === 'replayed').map((r) => r.deadId)).toEqual(
+      pending.slice(0, 2),
+    );
+    expect(first.nextCursor).toBe(pending[1]);
+    const second = await replayDeadLetters(client, {
+      ...f.options,
+      after: first.nextCursor,
+      limit: 2,
+    });
+    expect(second.map((r) => r.deadId)).toEqual([pending[2]]);
+    expect(second[0]?.outcome).toBe('replayed');
+    expect(second.nextCursor).toBeUndefined();
+    expect(
+      (await redis.xrange(f.key, '-', '+')).filter(
+        ([, fields]) => mapFields(fields).kind === 'event',
+      ),
+    ).toHaveLength(4);
+    expect(await redis.zcard(zaloPinnedKey(f.scope.channelAccountId))).toBe(0);
+    expect(await redis.xlen(f.options.deadLetterKey)).toBe(1503);
+  });
 });

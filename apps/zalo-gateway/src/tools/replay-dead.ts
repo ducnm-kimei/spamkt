@@ -121,16 +121,26 @@ export type ReplayOutcome =
   | 'raw_mismatch'
   | 'not_replayable'
   | 'invalid_entry'
-  | 'cannot_replay_missing_self';
+  | 'cannot_replay_missing_self'
+  | 'skipped_unknown_id';
 export interface ReplayResult {
   deadId: string;
   outcome: ReplayOutcome;
   code?: RejectionCode | DeadLetterCode;
   eventId?: string;
 }
+export type ReplayResults = ReplayResult[] & { nextCursor?: string };
+export const MAX_SCAN = 10_000;
+const PROCESSED = new Set<ReplayOutcome>([
+  'replayed',
+  'still_rejected',
+  'raw_only',
+  'cannot_replay_missing_self',
+]);
 export interface ReplayOptions {
   channelAccountId: string;
   ids?: string[];
+  after?: string;
   codes?: string[];
   limit?: number;
   dryRun?: boolean;
@@ -146,6 +156,13 @@ const validList = (value: unknown, test: (item: unknown) => boolean, max = 1000)
   value === undefined || (Array.isArray(value) && value.length <= max && value.every(test));
 function validate(options: ReplayOptions): string {
   const key = zaloEventsStreamKey(options.channelAccountId);
+  if (options.ids !== undefined && options.after !== undefined)
+    throw new TypeError('id selection cannot use a cursor');
+  if (
+    options.after !== undefined &&
+    (typeof options.after !== 'string' || !STREAM_ID.test(options.after))
+  )
+    throw new TypeError('invalid cursor');
   if (!accountScopeSchema.shape.selfUid.safeParse(options.selfUid).success)
     throw new TypeError('invalid self uid');
   if (options.sends !== undefined && (!Array.isArray(options.sends) || options.sends.length > 1000))
@@ -174,12 +191,12 @@ const exactIso = (value: string | undefined): string | undefined => {
 export async function replayDeadLetters(
   client: DeadLetterClient,
   options: ReplayOptions,
-): Promise<ReplayResult[]> {
+): Promise<ReplayResults> {
   const key = validate(options);
   const account = options.channelAccountId.toLowerCase();
   const dead = options.deadLetterKey ?? ZALO_DEAD_LETTER_STREAM;
   const markers = options.markerKey ?? REPLAY_MARKERS;
-  const results: ReplayResult[] = [];
+  const results: ReplayResults = [];
   async function replay(entry: RawStreamEntry): Promise<ReplayResult> {
     const f = entry.fields;
     const result = (outcome: ReplayOutcome, extra: Partial<ReplayResult> = {}): ReplayResult => ({
@@ -298,58 +315,96 @@ export async function replayDeadLetters(
     if (!options.dryRun && outcome.eventId) await client.unpin(account, rawId);
     return outcome;
   }
-  let start = '-';
-  let index = 0;
-  while (results.length < (options.limit ?? 100)) {
-    const id = options.ids?.[index++];
-    if (options.ids && id === undefined) break;
-    const entries = await client.range(dead, id ?? start, id ?? '+', id ? 1 : 100);
-    if (!entries.length && !options.ids) break;
-    for (const entry of entries) {
-      const f = entry.fields;
-      const codeMatches =
-        !options.codes ||
-        (f.kind === 'rejection' && options.codes.includes(f.rejection_code ?? ''));
-      if (f.channel_account_id !== account || !codeMatches) continue;
-      results.push(await replay(entry));
-      if (results.length >= (options.limit ?? 100)) break;
+  let last = options.after;
+  let processed = 0;
+  let scanned = 0;
+  const selected = (entry: RawStreamEntry) =>
+    entry.fields.channel_account_id === account &&
+    (!options.codes ||
+      (entry.fields.kind === 'rejection' &&
+        options.codes.includes(entry.fields.rejection_code ?? '')));
+  // Explicit selections are bounded to 1000 ids and all receive a result, including misses.
+  if (options.ids) {
+    for (const id of options.ids) {
+      const entry = (await client.range(dead, id, id, 1))[0];
+      results.push(
+        entry && selected(entry)
+          ? await replay(entry)
+          : { deadId: id, outcome: 'skipped_unknown_id' },
+      );
     }
-    if (!options.ids) start = `(${entries.at(-1)!.id}`;
+    return results;
+  }
+  while (processed < (options.limit ?? 100) && scanned < MAX_SCAN) {
+    const count = Math.min(100, MAX_SCAN - scanned);
+    const entries = await client.range(dead, last ? `(${last}` : '-', '+', count);
+    if (!entries.length) break;
+    for (const entry of entries) {
+      last = entry.id;
+      scanned++;
+      if (selected(entry)) {
+        const result = await replay(entry);
+        results.push(result);
+        if (PROCESSED.has(result.outcome)) processed++;
+      }
+      if (processed >= (options.limit ?? 100) || scanned >= MAX_SCAN) break;
+    }
+    if (entries.length < count && last === entries.at(-1)!.id) break;
+  }
+  // A single lookahead reports a continuation only when the dead stream has more entries.
+  if (
+    last &&
+    (processed >= (options.limit ?? 100) || scanned >= MAX_SCAN) &&
+    (await client.range(dead, `(${last}`, '+', 1)).length
+  ) {
+    Object.defineProperty(results, 'nextCursor', { value: last, enumerable: false });
   }
   return results;
 }
-export function formatResults(results: ReplayResult[]): string[] {
+export function formatResults(results: ReplayResults): string[] {
   const summary: Partial<Record<ReplayOutcome, number>> = {};
   for (const { outcome } of results) summary[outcome] = (summary[outcome] ?? 0) + 1;
   const lines = results.map(({ deadId, outcome, code, eventId }) =>
     JSON.stringify({ deadId, outcome, code, eventId }),
   );
-  return [...lines, JSON.stringify({ summary })];
+  return [
+    ...lines,
+    JSON.stringify({ summary, ...(results.nextCursor ? { nextCursor: results.nextCursor } : {}) }),
+  ];
 }
 const USAGE =
-  'Usage: replay-dead --account <uuid> [--id <dead id>]... [--code <code>]... [--limit <1-1000>] [--dry-run]';
-async function cli(): Promise<number> {
+  'Usage: replay-dead --account <uuid> [--id <dead id>]... [--code <code>]... [--limit <1-1000>] [--after <dead id>] [--self-uid <uid>] [--dry-run]';
+export function parseReplayArgs(args: readonly string[]): ReplayOptions {
   const options: ReplayOptions = { channelAccountId: '' };
-  try {
-    const args = process.argv.slice(2);
-    for (let i = 0; i < args.length; i++) {
-      const flag = args[i];
-      if (flag === '--dry-run') {
-        options.dryRun = true;
-        continue;
-      }
-      if (!['--account', '--id', '--code', '--limit'].includes(flag ?? '')) throw new TypeError();
-      const value = args[++i];
-      if (!value || value.startsWith('--')) throw new TypeError();
-      if (flag === '--account') options.channelAccountId = value;
-      if (flag === '--id') (options.ids ??= []).push(value);
-      if (flag === '--code') (options.codes ??= []).push(value);
-      if (flag === '--limit') {
-        if (!/^\d+$/.test(value)) throw new TypeError();
-        options.limit = Number(value);
-      }
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    if (flag === '--dry-run') {
+      options.dryRun = true;
+      continue;
     }
-    validate(options);
+    if (!['--account', '--id', '--code', '--limit', '--after', '--self-uid'].includes(flag ?? ''))
+      throw new TypeError();
+    const value = args[++i];
+    if (!value || value.startsWith('--')) throw new TypeError();
+    if (flag === '--account') options.channelAccountId = value;
+    if (flag === '--id') (options.ids ??= []).push(value);
+    if (flag === '--code') (options.codes ??= []).push(value);
+    if (flag === '--after') options.after = value;
+    if (flag === '--self-uid') options.selfUid = value;
+    if (flag === '--limit') {
+      if (!/^\d+$/.test(value)) throw new TypeError();
+      options.limit = Number(value);
+    }
+  }
+  validate(options);
+  return options;
+}
+export const replayExitCode = (results: ReplayResults): number =>
+  results.some((result) => result.outcome === 'skipped_unknown_id') ? 3 : 0;
+async function cli(): Promise<number> {
+  let options: ReplayOptions;
+  try {
+    options = parseReplayArgs(process.argv.slice(2));
   } catch {
     // eslint-disable-next-line output/no-process-write -- operator CLI usage only; fixed text, no supplied arguments
     process.stderr.write(`${USAGE}\n`);
@@ -365,15 +420,15 @@ async function cli(): Promise<number> {
     return 2;
   }
   try {
-    for (const line of formatResults(
-      await replayDeadLetters(redisDeadLetterClient(redis), options),
-    ))
-      // eslint-disable-next-line output/no-process-write -- operator CLI results only; formatResults emits ids, stable codes and counts
+    const results = await replayDeadLetters(redisDeadLetterClient(redis), options);
+    for (const line of formatResults(results)) {
+      // eslint-disable-next-line output/no-process-write -- operator CLI results only; ids, stable codes, counts and cursor
       process.stdout.write(`${line}\n`);
+    }
+    return replayExitCode(results);
   } finally {
     await redis.quit();
   }
-  return 0;
 }
 if (isDirectRun(process.argv[1], import.meta.url)) {
   void cli()
