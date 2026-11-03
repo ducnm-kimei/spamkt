@@ -6,8 +6,8 @@
 // (CRYPTO_MASTER_KEYRING_FILE, owner decisions 3 and 5(a) on #43: no KMS, no cache, master-key
 // changes by a separate deployment job; procedure in docs/plan/crypto-key-lifecycle.md).
 // The master key is never logged, serialized or kept by callers longer than one operation.
-import { createHmac } from 'node:crypto';
 import { Injectable, type Provider } from '@nestjs/common';
+import { keyCheckValue } from '@spamkt/shared/crypto';
 import { type ApiConfig, InjectApiConfig } from '../config/config.module.js';
 
 export class KeyProviderError extends Error {
@@ -23,25 +23,7 @@ export class KeyProviderError extends Error {
   }
 }
 
-/** Domain-separation label of the key check value; changing it invalidates every stored value. */
-const KCV_LABEL = 'spamkt-kcv';
-/** 8 bytes: enough to tell keys apart, far too little to help guess one. */
-const KCV_BYTES = 8;
-
-/**
- * Key check value: a non-secret fingerprint of a master key, HMAC-SHA256(key, "spamkt-kcv")
- * truncated to 8 bytes, as hex. Stored next to wrapped data keys (S0-06b), it turns a replaced key
- * under an unchanged version into CRYPTO_MASTER_KEY_MISMATCH instead of a GCM authentication error.
- */
-export function keyCheckValue(key: Buffer, label = KCV_LABEL): string {
-  return createHmac('sha256', key).update(label).digest().subarray(0, KCV_BYTES).toString('hex');
-}
-
-/** Check value of a plain DEK (own label): stored once in tenant_encryption_keys.dek_kcv, checked
- *  after every unwrap, so a rewrap that stored another DEK is detected. */
-export function dekCheckValue(dek: Buffer): string {
-  return keyCheckValue(dek, 'spamkt-dek-kcv');
-}
+export { keyCheckValue, dekCheckValue } from '@spamkt/shared/crypto';
 
 export abstract class KeyProvider {
   /** Version of the master key that wraps new data keys; stored next to each wrapped key. */

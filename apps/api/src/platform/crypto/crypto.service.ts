@@ -23,6 +23,7 @@
 import { randomBytes } from 'node:crypto';
 import { types } from 'node:util';
 import { Injectable } from '@nestjs/common';
+import { openStoredDek } from '@spamkt/shared/crypto';
 import { DbAccessError, type Tx } from '../db/index.js';
 import {
   bindingSchema,
@@ -334,7 +335,15 @@ export class CryptoService {
 
   /** The plain DEK of `record`; the caller zeroes it after use. */
   private unwrap(tenantId: string, record: TenantKeyRecord): Promise<Buffer> {
-    return this.withStoredMaster(record, (master) => unwrapWith(master, tenantId, record));
+    return openStoredDek(
+      {
+        currentVersion: () => this.keys.currentVersion(),
+        masterKey: (v) => fromProvider(() => this.keys.masterKey(v)),
+        fingerprint: (v) => fromProvider(() => this.keys.fingerprint(v)),
+      },
+      tenantId,
+      record,
+    );
   }
 
   /**
