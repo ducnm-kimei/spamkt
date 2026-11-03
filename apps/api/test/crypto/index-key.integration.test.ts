@@ -60,6 +60,26 @@ vi.mock('../../src/platform/crypto/envelope.js', async (importOriginal) => {
   };
   return { ...real, open };
 });
+vi.mock('@spamkt/shared/crypto', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@spamkt/shared/crypto')>();
+  const open: typeof real.open = (...args) => {
+    const out = real.open(...args);
+    secrets.list.push(out);
+    return out;
+  };
+  return { ...real, open };
+});
+// openStoredDek imports this leaf directly: replacing only the barrel export cannot intercept it.
+vi.mock('../../../../packages/shared/src/crypto/envelope.ts', async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import('../../../../packages/shared/src/crypto/envelope.ts')>();
+  const open: typeof real.open = (...args) => {
+    const out = real.open(...args);
+    secrets.list.push(out); // retain the actual buffer, so a missing caller wipe still fails
+    return out;
+  };
+  return { ...real, open };
+});
 
 // Fake 32-byte master keys (test only).
 const MASTER_1 = 'test-only-master-key-s0-06e3-v01';
@@ -539,6 +559,7 @@ describe('secret wiping', () => {
     });
     const svc = new CryptoService(provider, repo);
     await encrypt(svc, id);
+    await encrypt(svc, id); // steady state opens a stored DEK through shared openStoredDek
     expect(await index(svc, id)).toMatch(/^[0-9a-f]{64}$/);
     expect(masters.length).toBeGreaterThan(0);
     expect(secrets.list.length).toBeGreaterThan(2); // DEK, root, unwraps, HKDF output

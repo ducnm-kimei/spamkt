@@ -16,6 +16,11 @@
     },
     "./testing/eventually": {
       "@spamkt/source": "./src/eventually.ts"
+    },
+    "./crypto": {
+      "@spamkt/source": "./src/crypto/index.ts",
+      "types": "./dist/crypto/index.d.ts",
+      "default": "./dist/crypto/index.js"
     }
   },
   "files": [
