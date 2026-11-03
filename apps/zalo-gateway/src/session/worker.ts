@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { sessionStatusSchema, type SendCommand, type SendResult } from '@spamkt/shared';
 import { type EntryContext, Ingress } from '../channel/ingest.js';
 import { EchoCorrelator } from '../channel/origin.js';
+import { StreamTrimmer, type TrimClient, type TrimResult } from '../channel/stream-trim.js';
 import { RawConsumer, type RawStreamClient } from '../channel/raw-consumer.js';
 import { resolveSendLimits, systemClock, type QuotaSnapshot } from '../channel/send-limits.js';
 import type { SendLimits } from '../channel/send-limits.js';
@@ -28,15 +29,24 @@ export type ExitKind = keyof typeof CHILD_EXIT;
 const SEVERITY: Record<ExitKind, number> = { stopped: 0, restart: 1, terminal: 2, blocked: 3 };
 export const QUOTA_TIMEOUT_MS = 10_000; // < sendTimeoutMs, whose own bound comes later
 export const SHUTDOWN_TIMEOUT_MS = 120_000; // > sendTimeoutMs + the writer's worst flush
+export const TRIM_WARNING_EVERY_MS = 3_600_000;
 export const EXIT_GRACE_MS = 1_000; // the final IPC posts' minimum time, past the deadline too
 
-export type WorkerStore = { stream: StreamClient; raw: RawStreamClient; close(): Promise<void> };
+export type WorkerStore = {
+  stream: StreamClient;
+  raw: RawStreamClient;
+  trim: TrimClient;
+  trimAgeMs: number;
+  deadPinMaxMs: number;
+  close(): Promise<void>;
+};
 
 export interface WorkerDeps {
   scope: ipc.IpcScope; // trusted: from the supervisor's fork arguments (two UUIDs, no secret)
   post: (message: ipc.ChildMessage) => Promise<void>; // resolves once handed to the IPC channel
   exit: (code: number) => void;
   open: () => Promise<WorkerStore>; // reads the config: GatewayConfigError blocks
+  onTrimmed?: (reason: TrimResult['reason'], count: number) => unknown;
   onError?: (code: string) => void; // stable lower_snake codes only
   time?: SendQueueDeps;
   scheduler?: Scheduler;
@@ -61,6 +71,9 @@ export class SessionWorker {
   #writer: EventStreamWriter | null = null;
   #ingress: Ingress | null = null;
   #consumer: RawConsumer | null = null;
+  #trimmer: StreamTrimmer | null = null;
+  #lastTrimWarning = -Infinity;
+  #blockedTrimCount = 0;
   #channel: QueuedChannel<never> | null = null;
   readonly #sends = new Map<string, { command: SendCommand; done: Promise<void> }>();
   readonly #begun = new Set<string>(); // externalMessageIds whose provider call may have started
@@ -134,6 +147,30 @@ export class SessionWorker {
       await consumer.recover(); // what a dead child left, before any new input
       if (this.#down) return;
       consumer.start();
+      this.#trimmer = new StreamTrimmer({
+        client: store.trim,
+        channelAccountId: this.#d.scope.channelAccountId,
+        minAgeMs: store.trimAgeMs,
+        deadPinMaxMs: store.deadPinMaxMs,
+        scheduler: this.#scheduler,
+        onError: (code) => this.#report(code),
+        onTrimmed: (r) => {
+          if (r.trimmed > 0) return this.#d.onTrimmed?.('ok', r.trimmed);
+          const blocked = r.minId === '0-0' || !['ok', 'no_stream'].includes(r.reason);
+          if (blocked) {
+            this.#blockedTrimCount++;
+            const now = this.#time.now();
+            if (now - this.#lastTrimWarning >= TRIM_WARNING_EVERY_MS) {
+              this.#lastTrimWarning = now;
+              const count = this.#blockedTrimCount;
+              this.#blockedTrimCount = 0;
+              return this.#d.onTrimmed?.(r.reason === 'ok' ? 'zero_bound' : r.reason, count);
+            }
+          }
+          return undefined;
+        },
+      });
+      this.#trimmer.start();
       this.#channel = this.#createChannel(m, ingress, limits);
       await this.#channel.start(account);
       if (!this.#down) this.#phase = 'running';
@@ -241,6 +278,7 @@ export class SessionWorker {
       await step(() => this.#channel?.close(), 'close_failed'); // queued refused; drained
       await Promise.all([...this.#sends.values()].map((s) => s.done));
       await step(() => this.#ingress?.drain(), 'drain_failed'); // send notices, held echoes
+      await step(() => this.#trimmer?.stop(), 'trim_stop_failed');
       await step(() => this.#consumer?.stop(), 'raw_stop_failed'); // XACKs settled
       await step(() => this.#writer?.close(), 'writer_close_failed');
       await this.#store?.close();

@@ -54,13 +54,14 @@
 // `append_id` (UUID v7) reused by retries: a timed-out XADD may have been applied, so the worker
 // dedupes by `append_id` (first wins) and joins an event to its raw entry by `raw_append_id`
 // (`raw_id` is only a lookup hint into the account stream; a dead-lettered raw instead gives
-// `raw_dead_id`, a hint into `zalo:events:dead`). Never MAXLEN here: phase S2-06b handles trimming
+// `raw_dead_id`, a hint into `zalo:events:dead`). Only S2-06b handles trimming
 // after every group has acked. Nothing here logs; error messages are constants, the underlying
 // error is the `cause` (errorFields).
 import { errorFields } from '@spamkt/logger';
 import {
   accountScopeSchema,
   zaloEventsStreamKey,
+  zaloPinnedKey,
   ZALO_DEAD_LETTER_STREAM,
   inboundEventSchema,
   type AccountScope,
@@ -98,7 +99,7 @@ const streamScopeSchema = accountScopeSchema.pick(STREAM_SCOPE);
 /** Trusted account scope, from the supervisor's configuration (never from a payload). */
 export type StreamScope = Pick<AccountScope, 'tenantId' | 'channelAccountId' | 'kind'>;
 
-/** The single Redis command used: XADD with an auto id. Resolves with the entry id. */
+/** Appends with an auto id; dead-letter references are pinned atomically by the Redis client. */
 export interface StreamClient {
   xadd(key: string, fields: readonly string[]): Promise<string>;
   /** False while the connection cannot take commands (reconnecting, LOADING). */
@@ -252,7 +253,8 @@ function plain(value: unknown, seen: Set<object>): unknown {
   }
 }
 
-function toJson(value: unknown): string {
+/** The writer representation, also used to fingerprint rejected input without calling toJSON. */
+export function toJson(value: unknown): string {
   try {
     return JSON.stringify(plain(value, new Set()));
   } catch {
@@ -820,11 +822,43 @@ export async function connectRedis(
   }
 }
 
+// Pin before appending: a command error can leave an extra pin, never an unprotected dead letter.
+// A lost reply may duplicate the dead letter on retry; ZADD of the same raw id is idempotent.
+const PIN_DEAD_SCRIPT = `
+redis.call('ZADD', KEYS[2], ARGV[1], ARGV[2])
+return redis.call('XADD', KEYS[1], '*', unpack(ARGV, 3))
+`;
+
 export function redisStreamClient(redis: Redis): StreamClient {
   return {
     async xadd(key, fields) {
-      const id = await redis.xadd(key, '*', ...fields);
-      if (id === null) throw new Error('XADD returned no id');
+      const field = (name: string) => {
+        for (let i = 0; i + 1 < fields.length; i += 2) {
+          if (fields[i] === name) return fields[i + 1];
+        }
+        return undefined;
+      };
+      const raw = field('raw_id');
+      const account = field('channel_account_id');
+      const dead = field('rejection_code') !== undefined || field('error_code') !== undefined;
+      let id: unknown;
+      if (dead && raw !== undefined) {
+        const ms = /^\d+-\d+$/.test(raw) ? Number(raw.split('-')[0]) : NaN;
+        if (!account || !Number.isSafeInteger(ms) || ms < 0)
+          throw new Error('invalid pin reference');
+        id = await redis.eval(
+          PIN_DEAD_SCRIPT,
+          2,
+          key,
+          zaloPinnedKey(account),
+          String(ms),
+          raw,
+          ...fields,
+        );
+      } else {
+        id = await redis.xadd(key, '*', ...fields);
+      }
+      if (typeof id !== 'string') throw new Error('XADD returned no id');
       return id;
     },
     // Not `ready` while reconnecting or while the ready check waits out LOADING.

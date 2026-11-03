@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { errorFields } from '@spamkt/logger';
-import { zaloEventsStreamKey, type AccountScope, type InboundEvent } from '@spamkt/shared';
+import {
+  zaloPinnedKey,
+  zaloEventsStreamKey,
+  type AccountScope,
+  type InboundEvent,
+} from '@spamkt/shared';
 import { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -1747,7 +1752,9 @@ describe('EventStreamWriter against Redis', () => {
   it('stores a normalization rejection in the dead-letter stream joined to its raw entry', async () => {
     const k = key();
     const dead = key();
-    const writer = new EventStreamWriter(redisStreamClient(redis), scope, {
+    const isolated = { ...scope, tenantId: randomUUID(), channelAccountId: randomUUID() };
+    keys.push(zaloPinnedKey(isolated.channelAccountId));
+    const writer = new EventStreamWriter(redisStreamClient(redis), isolated, {
       key: k,
       deadLetterKey: dead,
     });

@@ -5,6 +5,7 @@ import { zaloEventsStreamKey, type SendCommand } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import type { RawStreamClient, RawStreamEntry } from '../channel/raw-consumer.js';
+import type { TrimClient, TrimResult } from '../channel/stream-trim.js';
 import { DEFAULT_SEND_LIMITS } from '../channel/send-limits.js';
 import { AccountScopeError } from '../channel/send-queue.js';
 import { QR_EVENT, type QrEvent, type ZcaApi, type ZcaClient } from '../channel/zca-port.js';
@@ -64,6 +65,11 @@ const until = async (cond: () => boolean) => {
 
 /** The account stream and gateway group in memory; `gate` holds XADDs back (Redis slow). */
 class FakeStore implements WorkerStore {
+  readonly trimAgeMs = 259_200_000;
+  readonly deadPinMaxMs = 604_800_000;
+  readonly trim = {
+    trim: vi.fn<TrimClient['trim']>(async () => ({ trimmed: 0, reason: 'ok', minId: null })),
+  };
   readonly entries: (RawStreamEntry & { key: string })[] = [];
   readonly pel = new Set<string>();
   readonly acked = new Set<string>();
@@ -190,6 +196,7 @@ function setup(o: Options = {}) {
   const posted: ChildMessage[] = [];
   const exits: number[] = [];
   const codes: string[] = [];
+  const trims: [TrimResult['reason'], number][] = [];
   const open = vi.fn(o.open ?? (async () => store));
   const sdk = vi.fn(() => client);
   const worker = new SessionWorker({
@@ -198,6 +205,7 @@ function setup(o: Options = {}) {
     exit: (code) => void exits.push(code),
     open,
     onError: (code) => void codes.push(code),
+    onTrimmed: (reason, count) => void trims.push([reason, count]),
     time: { ...time.deps, wall },
     scheduler: time.scheduler,
     sdk,
@@ -239,7 +247,21 @@ function setup(o: Options = {}) {
   const results = () => of('send_result').map((m) => [m.requestId, m.result]);
   const qrEvent = (type: QrEvent['type'], data: unknown = null) =>
     qr!({ type, data, actions: null });
-  const s = { ...time, io, store, listener, api, client, sdk, open, worker, posted, exits, codes };
+  const s = {
+    ...time,
+    io,
+    store,
+    listener,
+    api,
+    client,
+    sdk,
+    open,
+    worker,
+    posted,
+    exits,
+    codes,
+    trims,
+  };
   const all = { ...s, start, of, states, connect, send, ack, results, qrEvent };
   running.push(all);
   return all;
@@ -687,5 +709,102 @@ describe('session worker end paths (review round 1)', () => {
     expect(started.results()).toEqual([
       [REQ_1, expect.objectContaining({ error: 'unknown', retryable: false })],
     ]);
+  });
+});
+
+describe('account stream trimmer', () => {
+  it('reports a blocked warning immediately and positive trim counts', async () => {
+    const store = new FakeStore();
+    store.trim.trim
+      .mockResolvedValueOnce({ trimmed: 0, reason: 'missing_group', minId: null })
+      .mockResolvedValueOnce({ trimmed: 0, reason: 'missing_group', minId: null })
+      .mockResolvedValueOnce({ trimmed: 0, reason: 'ok', minId: '1-0' })
+      .mockResolvedValueOnce({ trimmed: 7, reason: 'ok', minId: '10-0' });
+    const t = setup({ store });
+    await t.connect();
+    for (let i = 0; i < 4; i++) {
+      await t.advance(60_000);
+      t.listener.emit('old_messages', [], 0);
+      await flush();
+    }
+    expect(t.trims).toEqual([
+      ['missing_group', 1],
+      ['ok', 7],
+    ]);
+    expect(t.exits).toEqual([]);
+    await t.worker.stop();
+  });
+
+  it.each(['zero_bound', 'pinned', 'uncertified_core', 'unknown_progress'] as const)(
+    'warns about %s at most once per hour and keeps the session running',
+    async (reason) => {
+      const store = new FakeStore();
+      store.trim.trim.mockResolvedValue({
+        trimmed: 0,
+        reason,
+        minId: reason === 'pinned' ? '1-0' : '0-0',
+      });
+      const t = setup({ store });
+      await t.connect();
+      const tick = async () => {
+        await t.advance(60_000);
+        t.listener.emit('old_messages', [], 0);
+        await flush();
+      };
+      await tick();
+      expect(t.trims).toEqual([[reason, 1]]);
+      for (let i = 0; i < 59; i++) await tick();
+      expect(t.trims).toEqual([[reason, 1]]);
+      await tick();
+      expect(t.trims).toEqual([
+        [reason, 1],
+        [reason, 60],
+      ]);
+      expect(t.exits).toEqual([]);
+      expect(store.trim.trim).toHaveBeenCalledWith(
+        zaloEventsStreamKey(ACCOUNT),
+        store.trimAgeMs,
+        [GROUP, 'core'],
+        store.deadPinMaxMs,
+      );
+      await t.worker.stop();
+    },
+  );
+  it('also warns for a legacy ok result with a zero boundary', async () => {
+    const store = new FakeStore();
+    store.trim.trim.mockResolvedValue({ trimmed: 0, reason: 'ok', minId: '0-0' });
+    const t = setup({ store });
+    await t.connect();
+    await t.advance(60_000);
+    expect(t.trims).toEqual([['zero_bound', 1]]);
+    await t.worker.stop();
+  });
+  it('starts after recovery, reports failures without exiting, and stops at shutdown', async () => {
+    const store = new FakeStore();
+    let release!: () => void;
+    const recovered = new Promise<void>((r) => {
+      release = r;
+    });
+    const create = store.raw.createGroup;
+    store.raw.createGroup = async (...args) => {
+      await recovered;
+      return create(...args);
+    };
+    store.trim.trim.mockRejectedValueOnce(new Error('redis down'));
+    const t = setup({ store });
+    t.start();
+    await t.advance(1_000);
+    expect(store.trim.trim).not.toHaveBeenCalled();
+    release();
+    await flush();
+    await t.advance(59_999);
+    expect(store.trim.trim).not.toHaveBeenCalled();
+    await t.advance(1);
+    expect(store.trim.trim).toHaveBeenCalledTimes(1);
+    expect(t.codes).toContain('stream_trim_failed');
+    expect(t.exits).toEqual([]);
+    await t.worker.stop();
+    await t.advance(120_000);
+    expect(store.trim.trim).toHaveBeenCalledTimes(1);
   });
 });

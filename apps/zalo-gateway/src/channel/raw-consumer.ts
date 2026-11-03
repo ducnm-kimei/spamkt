@@ -11,6 +11,8 @@ import {
   ZALO_GATEWAY_GROUP_PREFIX,
   ZALO_LEGACY_STREAM,
   ZALO_STREAM_INDEX,
+  ZALO_CORE_GROUP,
+  ZALO_CORE_BOOTSTRAP_CONSUMER,
   zaloEventsStreamKey,
   zaloGatewayGroup,
 } from '@spamkt/shared';
@@ -328,6 +330,31 @@ function parseEntries(reply: unknown): RawStreamEntry[] {
   return out;
 }
 
+// Witnesses live in the group, so destroying/recreating core also destroys its certification.
+// Re-registration may restore one deleted marker from the surviving witness; an unknown existing
+// group (including one created at $) is never certified retroactively or reset.
+const REGISTER_SCRIPT = `
+local made = redis.pcall('XGROUP', 'CREATE', KEYS[1], ARGV[2], '0', 'MKSTREAM')
+local witness = ARGV[3] .. ':witness'
+local certified = true
+if type(made) == 'table' and made.err then
+  if not string.find(made.err, 'BUSYGROUP', 1, true) then return redis.error_reply(made.err) end
+  certified = false
+  for _, consumer in ipairs(redis.call('XINFO', 'CONSUMERS', KEYS[1], ARGV[2])) do
+    for i = 1, #consumer, 2 do
+      if consumer[i] == 'name' and (consumer[i + 1] == ARGV[3] or consumer[i + 1] == witness) then
+        certified = true
+      end
+    end
+  end
+end
+if certified then
+  redis.call('XGROUP', 'CREATECONSUMER', KEYS[1], ARGV[2], ARGV[3])
+  redis.call('XGROUP', 'CREATECONSUMER', KEYS[1], ARGV[2], witness)
+end
+return redis.call('SADD', KEYS[2], ARGV[1])
+`;
+
 // Over ioredis on the writer's connection (nothing blocks). XCLAIM leaves trimmed entries out.
 export function redisRawClient(
   redis: Redis,
@@ -342,7 +369,16 @@ export function redisRawClient(
   return {
     async register(indexKey, channelAccountId) {
       await (legacyCheck ??= checkLegacy());
-      await redis.sadd(indexKey, channelAccountId);
+      const key = zaloEventsStreamKey(channelAccountId);
+      await redis.eval(
+        REGISTER_SCRIPT,
+        2,
+        key,
+        indexKey,
+        channelAccountId.toLowerCase(),
+        ZALO_CORE_GROUP,
+        ZALO_CORE_BOOTSTRAP_CONSUMER,
+      );
     },
     async createGroup(key, group, from) {
       try {

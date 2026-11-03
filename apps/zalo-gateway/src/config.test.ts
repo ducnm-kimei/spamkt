@@ -22,6 +22,8 @@ function configError(env: Record<string, string | undefined>): GatewayConfigErro
 describe('loadGatewayConfig', () => {
   it('defaults to production with no accounts, no session files and no dev HTTP', () => {
     expect(loadGatewayConfig(R)).toEqual({
+      streamTrimAgeMs: 259_200_000,
+      deadPinMaxMs: 604_800_000,
       nodeEnv: 'production',
       logLevel: 'info',
       accounts: [],
@@ -57,6 +59,8 @@ describe('loadGatewayConfig', () => {
     ]);
     const config = loadGatewayConfig({ ...DEV, ZALO_ACCOUNTS: accounts, LOG_LEVEL: 'debug' });
     expect(config).toEqual({
+      streamTrimAgeMs: 259_200_000,
+      deadPinMaxMs: 604_800_000,
       nodeEnv: 'development',
       logLevel: 'debug',
       accounts: [
@@ -271,4 +275,53 @@ describe('loadGatewayConfig', () => {
     expect(Object.keys(err.reasons)).toEqual([name]);
     expect(err.message).not.toContain(raw);
   });
+});
+
+describe('stream trim age', () => {
+  it.each([undefined, '', '   '])('defaults blank/unset %s to 72 hours', (v) => {
+    expect(loadGatewayConfig({ ...DEV, ZALO_STREAM_TRIM_AGE_HOURS: v }).streamTrimAgeMs).toBe(
+      259_200_000,
+    );
+  });
+  it.each(['1', '720'])('accepts %s in every environment', (v) => {
+    for (const env of [DEV, { ...R, NODE_ENV: 'production' }]) {
+      expect(loadGatewayConfig({ ...env, ZALO_STREAM_TRIM_AGE_HOURS: v }).streamTrimAgeMs).toBe(
+        Number(v) * 3_600_000,
+      );
+    }
+  });
+  it.each(['0', '721', '1.5', '-1', 'abc', '1e2'])('refuses invalid hours %s', (v) => {
+    const err = configError({ ...DEV, ZALO_STREAM_TRIM_AGE_HOURS: v });
+    expect(err.reasons).toEqual({ ZALO_STREAM_TRIM_AGE_HOURS: 'not an hour count 1-720' });
+    expect(err.message).toBe(
+      'Invalid gateway configuration: ZALO_STREAM_TRIM_AGE_HOURS (not an hour count 1-720); values are not shown',
+    );
+  });
+});
+
+describe('dead pin max age', () => {
+  it.each([undefined, '', '   '])('defaults %s to 168 hours in every environment', (v) => {
+    for (const env of [DEV, { ...R, NODE_ENV: 'production' }]) {
+      expect(loadGatewayConfig({ ...env, ZALO_DEAD_PIN_MAX_HOURS: v }).deadPinMaxMs).toBe(
+        604_800_000,
+      );
+    }
+  });
+  it.each(['1', '2160'])('accepts %s hours in every environment', (v) => {
+    for (const env of [DEV, { ...R, NODE_ENV: 'production' }]) {
+      expect(loadGatewayConfig({ ...env, ZALO_DEAD_PIN_MAX_HOURS: v }).deadPinMaxMs).toBe(
+        Number(v) * 3_600_000,
+      );
+    }
+  });
+  it.each(['0', '2161', '1.5', '-1', 'abc', '1e2'])(
+    'refuses invalid pin age %s without echoing it',
+    (v) => {
+      const err = configError({ ...DEV, ZALO_DEAD_PIN_MAX_HOURS: v });
+      expect(err.reasons).toEqual({ ZALO_DEAD_PIN_MAX_HOURS: 'not an hour count 1-2160' });
+      expect(err.message).toBe(
+        'Invalid gateway configuration: ZALO_DEAD_PIN_MAX_HOURS (not an hour count 1-2160); values are not shown',
+      );
+    },
+  );
 });

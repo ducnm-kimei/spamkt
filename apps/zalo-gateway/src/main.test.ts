@@ -465,12 +465,15 @@ describe('local Docker profile', () => {
       'ZALO_ACCOUNTS',
       'ZALO_CREDENTIALS_KEY_FILE',
       'ZALO_DATA_DIR',
+      'ZALO_DEAD_PIN_MAX_HOURS',
       'ZALO_DEV_HTTP',
       'ZALO_DEV_HTTP_ORIGIN',
+      'ZALO_STREAM_TRIM_AGE_HOURS',
     ]);
     expect(zalo).toContain(
       'ZALO_CREDENTIALS_KEY_FILE: ${ZALO_CREDENTIALS_KEY_HOST_FILE:+/run/secrets/zalo_credentials_key}',
     );
+    expect(zalo).toContain('ZALO_DEAD_PIN_MAX_HOURS: ${ZALO_DEAD_PIN_MAX_HOURS:-}');
     expect(zalo).toMatch(/^ {4}secrets: \[zalo_credentials_key\]$/m);
     expect(zalo).toContain('NODE_ENV: development');
     expect(zalo).not.toContain('--watch');
