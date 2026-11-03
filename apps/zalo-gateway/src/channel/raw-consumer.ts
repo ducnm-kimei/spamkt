@@ -1,21 +1,30 @@
-// Raw recovery via group `gateway:<account>` on the shared `zalo:events` (invariant 4, S0-10g7;
+// Raw recovery via group `gateway:<account>` on its account stream (invariant 4, S0-10g7;
 // README): an own raw entry is XACKed (only ever in this group) once the Ingress reported it
-// terminal; other accounts' and non-raw entries are XACKed untouched. `recover()` replays what a
+// terminal; foreign scopes are XACKed untouched and reported once per batch; own non-raw entries
+// are silently XACKed. `recover()` replays what a
 // dead child left one entry at a time after a durable attempt marker; beyond `maxAttempts`, or
 // malformed (other layout, no append id), it is parked (rejection with its raw ref, raw kept).
-// `start()` polls `>`; unfinished entries and completions are never dropped. Nothing logs.
+// `start()` polls `>`; unfinished entries and completions are never dropped. Startup checks only
+// the legacy stream length and warns once if nonempty; no payload is read or logged.
 import type { Redis } from 'ioredis';
 import {
-  EVENTS_STREAM,
+  ZALO_GATEWAY_GROUP_PREFIX,
+  ZALO_LEGACY_STREAM,
+  ZALO_STREAM_INDEX,
+  zaloEventsStreamKey,
+  zaloGatewayGroup,
+} from '@spamkt/shared';
+import {
   positiveInt,
   RECORD_VERSION,
   type EventStreamWriter,
   type StreamEntryRef,
   type StreamScope,
 } from '../stream.js';
+import { createGatewayLogger, GATEWAY_LOG, type GatewayLogger } from '../logger.js';
 import type { Ingress } from './ingest.js';
 
-export const GROUP_PREFIX = 'gateway:';
+export const GROUP_PREFIX = ZALO_GATEWAY_GROUP_PREFIX;
 export const CONSUMER = 'gateway';
 
 export interface RawStreamEntry {
@@ -25,6 +34,7 @@ export interface RawStreamEntry {
 
 /** The commands used (redisRawClient; tests may fake it). See redisRawClient for each. */
 export interface RawStreamClient {
+  register(indexKey: string, channelAccountId: string): Promise<void>;
   createGroup(key: string, group: string, from: string): Promise<string>; // its last-delivered id
   pending(key: string, group: string, after: string, count: number): Promise<string[]>;
   claim(key: string, group: string, consumer: string, ids: string[]): Promise<RawStreamEntry[]>;
@@ -41,6 +51,7 @@ export interface RawConsumerOptions {
   onFatal: (err: unknown) => unknown; // the tail failed for readFailureMs: the child exits
   onError?: (err: unknown) => unknown; // XACK/read errors (the entry stays pending)
   key?: string;
+  indexKey?: string;
   batch?: number;
   maxAttempts?: number;
   pollMs?: number;
@@ -51,7 +62,9 @@ export interface RawConsumerOptions {
 
 export class RawConsumerError extends Error {
   override readonly name = 'RawConsumerError';
-  constructor(readonly code: 'invalid_state' | 'tail_failed' | 'malformed_entry') {
+  constructor(
+    readonly code: 'invalid_state' | 'tail_failed' | 'malformed_entry' | 'foreign_entry',
+  ) {
     super(code);
   }
 }
@@ -95,12 +108,13 @@ export class RawConsumer {
     const { tenantId, channelAccountId, kind } = options.scope;
     const [t, c] = [tenantId.toLowerCase(), channelAccountId.toLowerCase()];
     this.own = { tenantId: t, channelAccountId: c, kind };
-    this.key = options.key ?? EVENTS_STREAM;
-    this.group = GROUP_PREFIX + this.own.channelAccountId;
+    this.key = options.key ?? zaloEventsStreamKey(this.own.channelAccountId);
+    this.group = zaloGatewayGroup(this.own.channelAccountId);
     this.attemptsKey = `${this.key}:attempts:${this.group}`;
     const int = positiveInt;
     this.o = {
       ...options,
+      indexKey: options.indexKey ?? ZALO_STREAM_INDEX,
       batch: int('batch', options.batch ?? 100),
       maxAttempts: int('maxAttempts', options.maxAttempts ?? 5),
       pollMs: int('pollMs', options.pollMs ?? 250),
@@ -129,12 +143,19 @@ export class RawConsumer {
 
   private async recoverAll(): Promise<void> {
     const { client: c, batch } = this.o;
-    this.readThrough = await c.createGroup(this.key, this.group, '$');
+    await c.register(this.o.indexKey, this.own.channelAccountId);
+    // Per-account stream: a missing group (first start or destroyed while down) re-reads
+    // retained entries instead of skipping unread ones; downstream deduplicates replays.
+    this.readThrough = await c.createGroup(this.key, this.group, '0');
     for (let after = '-'; this.phase === 'recovering';) {
       const ids = await c.pending(this.key, this.group, after, batch);
       if (ids.length === 0) break;
       after = ids.at(-1)!;
-      await this.process(await c.claim(this.key, this.group, CONSUMER, ids));
+      const entries = await c.claim(this.key, this.group, CONSUMER, ids);
+      const claimed = new Set(entries.map(({ id }) => id));
+      const missing = ids.filter((id) => !claimed.has(id));
+      if (missing.length > 0) await this.ack(missing); // trimmed pending: clear attempt markers too
+      await this.process(entries);
     }
     while (this.phase === 'recovering') {
       const entries = await c.read(this.key, this.group, CONSUMER, batch);
@@ -183,6 +204,7 @@ export class RawConsumer {
 
   private async process(entries: RawStreamEntry[]): Promise<void> {
     const { client: c, ingress } = this.o;
+    this.reportForeign(entries);
     const others: string[] = [];
     for (const entry of entries) {
       this.readThrough = max(entry.id, this.readThrough);
@@ -224,6 +246,7 @@ export class RawConsumer {
       await this.readFailed(err);
       return 0;
     }
+    this.reportForeign(entries);
     const done: string[] = [];
     const malformed: StreamEntryRef[] = [];
     for (const entry of entries) {
@@ -239,6 +262,17 @@ export class RawConsumer {
     for (const id of this.early) if (!later(id, this.readThrough)) this.early.delete(id);
     if (done.length > 0) await this.ack(done);
     return entries.length;
+  }
+
+  private reportForeign(entries: RawStreamEntry[]): void {
+    if (
+      entries.some(
+        ({ fields: f }) =>
+          f.tenant_id !== this.own.tenantId || f.channel_account_id !== this.own.channelAccountId,
+      )
+    ) {
+      this.report(this.o.onError, new RawConsumerError('foreign_entry'));
+    }
   }
 
   private async readFailed(err: unknown): Promise<void> {
@@ -295,8 +329,21 @@ function parseEntries(reply: unknown): RawStreamEntry[] {
 }
 
 // Over ioredis on the writer's connection (nothing blocks). XCLAIM leaves trimmed entries out.
-export function redisRawClient(redis: Redis): RawStreamClient {
+export function redisRawClient(
+  redis: Redis,
+  log: Pick<GatewayLogger, 'warn'> = createGatewayLogger('warn'),
+): RawStreamClient {
+  let legacyCheck: Promise<void> | undefined;
+  const checkLegacy = async () => {
+    // XLEN returns 0 for a missing key; never read payloads or alter S0 dev/test data.
+    const count = await redis.xlen(ZALO_LEGACY_STREAM);
+    if (count > 0) log.warn(GATEWAY_LOG.sessionError, { code: 'LEGACY_STREAM_NOT_EMPTY', count });
+  };
   return {
+    async register(indexKey, channelAccountId) {
+      await (legacyCheck ??= checkLegacy());
+      await redis.sadd(indexKey, channelAccountId);
+    },
     async createGroup(key, group, from) {
       try {
         await redis.xgroup('CREATE', key, group, from, 'MKSTREAM');

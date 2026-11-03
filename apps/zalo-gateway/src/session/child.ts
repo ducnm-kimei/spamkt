@@ -38,7 +38,7 @@ export async function openStore(env: Env, log: GatewayLogger): Promise<WorkerSto
   const redis = await connectRedis(config.redis, { onError }); // ioredis reports every retry
   return {
     stream: redisStreamClient(redis),
-    raw: redisRawClient(redis),
+    raw: redisRawClient(redis, log),
     close: async () => void (await redis.quit().catch(() => redis.disconnect())),
   };
 }

@@ -40,3 +40,4 @@ export * from './audit-logs.ts';
 export * from './roles.ts';
 export * from './platform-tenants.ts';
 export * from './platform-tenant-events.ts';
+export * from './zalo-streams.ts';

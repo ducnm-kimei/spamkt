@@ -1,7 +1,7 @@
 // The session child worker over a fake zca-js SDK, an in-memory Redis stream (writer + gateway group)
 // and one fake clock: no network, no real Zalo (invariant 10).
 import { EventEmitter } from 'node:events';
-import type { SendCommand } from '@spamkt/shared';
+import { zaloEventsStreamKey, type SendCommand } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import type { RawStreamClient, RawStreamEntry } from '../channel/raw-consumer.js';
@@ -9,7 +9,7 @@ import { DEFAULT_SEND_LIMITS } from '../channel/send-limits.js';
 import { AccountScopeError } from '../channel/send-queue.js';
 import { QR_EVENT, type QrEvent, type ZcaApi, type ZcaClient } from '../channel/zca-port.js';
 import { GatewayConfigError } from '../config.js';
-import { EventStreamWriter, EVENTS_STREAM, type StreamClient } from '../stream.js';
+import { EventStreamWriter, type StreamClient } from '../stream.js';
 import type { ChildMessage } from './ipc.js';
 import {
   CHILD_EXIT,
@@ -62,7 +62,7 @@ const until = async (cond: () => boolean) => {
   expect(cond()).toBe(true);
 };
 
-/** `zalo:events` and the gateway group in memory; `gate` holds XADDs back (Redis slow). */
+/** The account stream and gateway group in memory; `gate` holds XADDs back (Redis slow). */
 class FakeStore implements WorkerStore {
   readonly entries: (RawStreamEntry & { key: string })[] = [];
   readonly pel = new Set<string>();
@@ -82,6 +82,7 @@ class FakeStore implements WorkerStore {
     },
   };
   readonly raw: RawStreamClient = {
+    register: async () => undefined,
     createGroup: async () => {
       this.group ??= this.own().length;
       return this.group > 0 ? this.own()[this.group - 1]!.id : '0-0';
@@ -106,7 +107,7 @@ class FakeStore implements WorkerStore {
     },
   };
   close = vi.fn(async () => void (this.closed = true));
-  own = () => this.entries.filter((e) => e.key === EVENTS_STREAM);
+  own = () => this.entries.filter((e) => e.key === zaloEventsStreamKey(ACCOUNT));
   of = (kind: string) => this.own().filter((e) => e.fields.kind === kind);
 }
 
@@ -287,10 +288,10 @@ describe('session worker start', () => {
 
   it('replays what a dead child left (no new raw, acked) before the session opens', async () => {
     const store = new FakeStore();
-    await store.raw.createGroup(EVENTS_STREAM, GROUP, '$');
+    await store.raw.createGroup(zaloEventsStreamKey(ACCOUNT), GROUP, '$');
     const dead = new EventStreamWriter(store.stream, { ...SCOPE, kind: 'zalo_personal' });
     const raw = await dead.appendRaw({ listener: 'message', payload: message('5001') });
-    await store.raw.read(EVENTS_STREAM, GROUP, 'gateway', 10); // read, never finished
+    await store.raw.read(zaloEventsStreamKey(ACCOUNT), GROUP, 'gateway', 10); // read, never finished
     const s = setup({ store });
     let atLogin: { acked: boolean; events: number } | null = null;
     vi.mocked(s.client.login).mockImplementation(async () => {

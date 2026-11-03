@@ -35,6 +35,7 @@ Chọn **3**.
 - **Media**: link CDN Zalo công khai, có thể hết hạn → job tải về S3 ngay; API chỉ trả presigned URL của S3.
 - **Thu hồi**: sự kiện `undo` có `globalMsgId` = `msgId` tin gốc → đặt `recalled_at`, không xóa nội dung (ai xem được nội dung gốc: `open-questions.md` Q-10, tạm thời chỉ Chủ sở hữu).
 - **Sự kiện thô** `XADD` vào Redis Stream `zalo:events` kèm `tenant_id`, `channel_account_id` (không ghi file như spike).
+  - Cập nhật S2-06 (11/2026): mỗi tài khoản một stream `zalo:events:<channel_account_id>`, dead letter chung `zalo:events:dead`, chỉ mục `zalo:events:streams`; lý do ở `apps/zalo-gateway/README.md`.
 - **Rate limit** (token bucket trong tiến trình con, kiểm lại ở hàng đợi BullMQ của lõi): mặc định gửi ≤ 20 tin/giờ, cách nhau ≥ 5 giây; `findUser` ≤ 10 lần/giờ. Chỉnh sau PoC (Q-01).
 - **`findUser`** chỉ gọi từng khách (nhân viên bấm, hoặc campaign tới khách chưa kết bạn trong hạn mức); không bao giờ quét hàng loạt khi import.
 - **Phiên** (cookie + imei + user agent) lưu `channel_accounts.session_enc` qua `platform/crypto`; không ghi log, không ghi file trên server.
