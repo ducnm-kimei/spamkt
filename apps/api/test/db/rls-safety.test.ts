@@ -19,9 +19,11 @@ import { FUNCTION_KEY, listProblems, validateCatalog } from '../support/db-catal
 import {
   APP_ROLE,
   FORBIDDEN_PRIVILEGES,
+  GATEWAY_ROLE,
   PLATFORM_ROLE,
   PRIVILEGE_CONTRACT,
   RELAY_ROLE,
+  RUNTIME_ROLES,
   SHIPPED,
   SHIPPED_OPTIONS,
   TENANT_SHAPE,
@@ -52,7 +54,7 @@ describe('RLS safety net: live catalog', () => {
     expect(snapshot.sequences.map((s) => s.id)).toContain('drizzle.__drizzle_migrations_id_seq');
     expect(snapshot.currentUser).toBe(APP_ROLE);
     expect(snapshot.roles.map((r) => r.name).sort()).toEqual(
-      [APP_ROLE, RELAY_ROLE, PLATFORM_ROLE].sort(),
+      RUNTIME_ROLES.map((r) => r.name).sort(),
     );
     // The one RLS exemption (S0-09a): no RLS; no privilege for spa_app, PUBLIC or anyone else
     // (spa_app goes through the listed definer function, owned by an ordinary role), only
@@ -249,7 +251,7 @@ const relation = ({ app = CRUD, relay = [], ...over }: RelationInput = {}): Rela
 });
 const safeSnapshot = (extra: RelationRow[] = []): CatalogSnapshot => ({
   currentUser: APP_ROLE,
-  roles: [role(APP_ROLE), role(RELAY_ROLE), role(PLATFORM_ROLE)],
+  roles: RUNTIME_ROLES.map((r) => role(r.name)),
   relations: [relation(), relation({ name: 'branches' }), ...extra],
   sequences: [],
   definerFunctions: [],
@@ -1102,6 +1104,28 @@ describe('RLS safety net: validator', () => {
       noPlatform: true,
       expected: ['role-missing: spa_platform'],
     },
+    {
+      name: 'spa_gateway missing (required since S2-07a)',
+      patch: { roles: [role(APP_ROLE), role(RELAY_ROLE)] },
+      noGateway: true,
+      expected: ['role-missing: spa_gateway'],
+    },
+    ...ROLE_FLAGS.map((flag) => ({
+      name: `spa_gateway attribute ${flag}`,
+      patch: { roles: [role(APP_ROLE), role(RELAY_ROLE), role(GATEWAY_ROLE, { [flag]: true })] },
+      expected: [`role-${flag.toLowerCase()}: spa_gateway`],
+    })),
+    {
+      name: 'spa_gateway owns objects',
+      patch: {
+        roles: [
+          role(APP_ROLE),
+          role(RELAY_ROLE),
+          role(GATEWAY_ROLE, { owned: ['table crm.customers'] }),
+        ],
+      },
+      expected: ['owns-spa_gateway: table crm.customers'],
+    },
     ...ROLE_FLAGS.map((flag) => ({
       name: `own attribute ${flag}`,
       patch: { roles: [role(APP_ROLE, { [flag]: true }), role(RELAY_ROLE)] },
@@ -1169,11 +1193,14 @@ describe('RLS safety net: validator', () => {
       expected: ['role-bypassrls: spa_platform'],
     },
   ])('fails on runtime roles: $name', ({ patch, expected, ...c }) => {
-    // spa_platform is required: cases about the other roles get a clean one unless they set it.
-    const roles =
-      'noPlatform' in c || patch.roles.some((r) => r.name === PLATFORM_ROLE)
-        ? patch.roles
-        : [...patch.roles, role(PLATFORM_ROLE)];
+    // Required roles unrelated to each failure stay clean; explicit missing-role cases stay absent.
+    const roles = [...patch.roles];
+    for (const [name, omitted] of [
+      [PLATFORM_ROLE, 'noPlatform' in c],
+      [GATEWAY_ROLE, 'noGateway' in c],
+    ] as const) {
+      if (!omitted && !roles.some((r) => r.name === name)) roles.push(role(name));
+    }
     expect(validateCatalog({ ...safeSnapshot(), ...patch, roles })).toEqual(sorted(expected));
   });
 

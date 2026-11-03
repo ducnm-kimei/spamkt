@@ -465,6 +465,8 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () =>
 // replaced under an unchanged version is reported as a mismatch instead of a GCM failure.
 // dek_kcv (dekCheckValue of the plain DEK) is immutable (no UPDATE grant, trigger; owner 4b on #39).
 // Written only through platform/crypto/tenant-key.repository.ts, which serializes new versions.
+// S2-07a (0037): spa_gateway reads eight projected columns for existing DEKs, never creates keys.
+// Its only tenant_index_keys privilege is SELECT(tenant_id) for the RLS-scoped existence probe.
 export const tenantEncryptionKeys = pgTable(
   'tenant_encryption_keys',
   {
@@ -1297,7 +1299,7 @@ export const platformRefreshTokens = pgTable(
 export const CHANNEL_LIFECYCLES = ['active', 'removed'] as const;
 export const CHANNEL_DESIRED_STATES = ['running', 'stopped'] as const;
 
-// S2-03: column grants; session_enc is owner-only until S2-07 adds spa_gateway. Never log it or
+// S2-07a: session_enc is readable/writable by spa_gateway only (migration 0037). Never log it or
 // return it from an API. As spa_app, never select() without a projection, use Drizzle insert(),
 // or empty .returning(): each touches session_enc and fails closed (42501).
 export const channelAccounts = pgTable(

@@ -77,6 +77,21 @@ const owner = (f: Omit<Fixture, 'group'>): Fixture => ({ ...f, group: 'owner' })
 const superuser = (f: Omit<Fixture, 'group'>): Fixture => ({ ...f, group: 'superuser' });
 
 export const FIXTURES: readonly Fixture[] = [
+  owner({
+    name: 'spa_gateway gaining INSERT on tenant_encryption_keys',
+    sql: 'GRANT INSERT ON public.tenant_encryption_keys TO spa_gateway;',
+    expected: ['privilege-spa_gateway-INSERT: public.tenant_encryption_keys'],
+  }),
+  owner({
+    name: 'spa_gateway gaining INSERT on tenant_index_keys',
+    sql: 'GRANT INSERT ON public.tenant_index_keys TO spa_gateway;',
+    expected: ['privilege-spa_gateway-INSERT: public.tenant_index_keys'],
+  }),
+  owner({
+    name: 'spa_gateway gaining SELECT on messages',
+    sql: 'GRANT SELECT ON public.messages TO spa_gateway;',
+    expected: ['privilege-spa_gateway-SELECT: public.messages'],
+  }),
   // Tenant tables (existing rules, then tenant_id type and explicit policies).
   owner({ name: 'valid tenant table (control)', sql: tenantTable('public.s1fx_t'), expected: [] }),
   owner({

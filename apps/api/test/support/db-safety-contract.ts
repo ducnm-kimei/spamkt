@@ -10,12 +10,15 @@ export const APP_ROLE = 'spa_app';
 export const RELAY_ROLE = 'spa_relay';
 /** Super Admin (S1-03, CLAUDE.md invariant 1 exception 3): provisioned by 010-roles.sh. */
 export const PLATFORM_ROLE = 'spa_platform';
+/** Zalo gateway (S2-07a, Q-21 (a)): provisioned by 010-roles.sh, tenant reads under RLS. */
+export const GATEWAY_ROLE = 'spa_gateway';
 
 /** Login roles the application runs as: every check applies to each one present. */
 export const RUNTIME_ROLES: readonly { name: string; required: boolean }[] = [
   { name: APP_ROLE, required: true },
   { name: RELAY_ROLE, required: true },
   { name: PLATFORM_ROLE, required: true },
+  { name: GATEWAY_ROLE, required: true },
 ];
 
 export const ALL_PRIVILEGES = [
@@ -60,7 +63,7 @@ const rewrap = (wrapped: string) => ['master_key_kcv', 'master_key_version', 'up
  */
 export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   [APP_ROLE]: {
-    // S2-03, migration 0032: session_enc never for spa_app; spa_gateway in S2-07.
+    // S2-03, migration 0032: session_enc never for spa_app; spa_gateway only (0037, S2-07a).
     // Status events are server-stamped and append-only.
     'public.channel_accounts': {
       columns: {
@@ -368,6 +371,41 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       },
     },
   },
+  // S2-07a, migration 0037: session and identity columns only, always under tenant RLS.
+  [GATEWAY_ROLE]: {
+    'public.channel_accounts': {
+      columns: {
+        SELECT: [
+          'desired_state',
+          'id',
+          'kind',
+          'lifecycle',
+          'self_uid',
+          'session_enc',
+          'session_key_version',
+          'tenant_id',
+        ],
+        UPDATE: ['display_name', 'self_uid', 'session_enc', 'session_key_version', 'updated_at'],
+      },
+    },
+    // Existing DEKs only; gateway never creates or rotates tenant keys.
+    'public.tenant_encryption_keys': {
+      columns: {
+        SELECT: [
+          'created_at',
+          'dek_kcv',
+          'id',
+          'key_version',
+          'master_key_kcv',
+          'master_key_version',
+          'tenant_id',
+          'wrapped_dek_enc',
+        ],
+      },
+    },
+    // latestVersion(..., true) checks existence under RLS, without reading index key material.
+    'public.tenant_index_keys': { columns: { SELECT: ['tenant_id'] } },
+  },
   // The outbox relay (S0-08, CLAUDE.md invariant 1 exception 1).
   [RELAY_ROLE]: {
     'public.outbox_events': { table: ['SELECT'], columns: { UPDATE: ['published_at'] } },
@@ -522,6 +560,14 @@ export const GLOBAL_TABLES: Names = {
  * BYPASSRLS role still fails.
  */
 export const DEFINER_FUNCTIONS: Names = {
+  // S2-07a, migration 0037, Q-21 (a): EXECUTE for spa_gateway only. Loops over tenant_domains
+  // tenant ids (provisioning guarantees a protected default domain) under tenant_isolation,
+  // refuses an existing context, returns only tenant_id,
+  // channel_account_id and desired_state; asserted in test/db/gateway-role.test.sql and
+  // test/isolation/gateway-role.test.ts.
+  'public.gateway_list_channel_accounts()':
+    'Gateway account directory: three columns only, each tenant read under its normal RLS policy',
+
   // S0-09a (migration 0007): owner spa_migrator, search_path pg_catalog, static exact equality on
   // the canonical hostname, returns only the tenant UUID or NULL; hardening asserted in
   // test/db/tenant-domains.test.sql and test/db/tenant-resolution.test.ts.

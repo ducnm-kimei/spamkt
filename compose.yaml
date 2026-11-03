@@ -15,8 +15,8 @@ x-app: &app
     redis: { condition: service_healthy }
     minio: { condition: service_healthy }
 
-# Envelope-encryption master key, the same for api and worker (job handlers decrypt what the api
-# encrypted) and for no other service. Unset means the api's built-in, publicly known dev key
+# Envelope-encryption master key for api and worker. S2-07c adds the master key to zalo-gateway.
+# Unset means the api's built-in, publicly known dev key
 # (refused in production). A file path must be visible inside the container.
 x-crypto-env: &crypto-env
   CRYPTO_MASTER_KEY: ${CRYPTO_MASTER_KEY:-}
@@ -50,6 +50,11 @@ x-db-app-env: &db-app-env
 x-db-relay-env: &db-relay-env
   DB_RELAY_USER: spa_relay
   DB_RELAY_PASSWORD: ${SPA_RELAY_PASSWORD:-spa-relay-dev-only}
+# Gateway credentials: postgres via SPA_GATEWAY_PASSWORD, tools for tests, and zalo-gateway only;
+# never api, worker, web or seed.
+x-db-gateway-env: &db-gateway-env
+  DB_GATEWAY_USER: spa_gateway
+  DB_GATEWAY_PASSWORD: ${SPA_GATEWAY_PASSWORD:-spa-gateway-dev-only}
 x-db-platform-env: &db-platform-env
   DB_PLATFORM_USER: spa_platform
   DB_PLATFORM_PASSWORD: ${SPA_PLATFORM_PASSWORD:-spa-platform-dev-only}
@@ -105,6 +110,7 @@ services:
       SPA_MIGRATOR_PASSWORD: ${SPA_MIGRATOR_PASSWORD:-spa-migrator-dev-only}
       SPA_RELAY_PASSWORD: ${SPA_RELAY_PASSWORD:-spa-relay-dev-only}
       SPA_PLATFORM_PASSWORD: ${SPA_PLATFORM_PASSWORD:-spa-platform-dev-only}
+      SPA_GATEWAY_PASSWORD: ${SPA_GATEWAY_PASSWORD:-spa-gateway-dev-only}
     # DEV ONLY marker app.environment = 'development' (server-wide, from this command line): the dev
     # seed (apps/api/src/seed.ts, apps/api/db/dev/seed-domains.sql) refuses any database without it.
     # The test database overrides it with 'test' (make test-db); a production deploy never sets it.
@@ -247,7 +253,7 @@ services:
       redis: { condition: service_healthy }
       minio: { condition: service_healthy }
     environment:
-      <<: [*db-app-env, *db-relay-env, *db-platform-env, *redis-env, *storage-env]
+      <<: [*db-app-env, *db-relay-env, *db-platform-env, *db-gateway-env, *redis-env, *storage-env]
       # Storage integration tests (S1-12e) use their own bucket, never the dev stack's.
       STORAGE_BUCKET: spamkt-test
       # TEST-ONLY (S1-16h1): the bare tenant fixture (apps/api/test/support/bare-tenant-fixture.ts)
@@ -325,8 +331,8 @@ services:
 
   # DEV ONLY, TEST Zalo accounts only (CLAUDE.md invariant 10): the gateway (S0-10), started only by
   # `make zalo-spike` (profile `zalo`), never by `make up`, `make test` or CI. It gets Redis (the
-  # per-account `zalo:events:<id>` streams, DB 0 as the dev worker) and its own volume, never a
-  # database credential.
+  # per-account `zalo:events:<id>` streams, DB 0 as the dev worker), its own volume, and only the
+  # spa_gateway database credential (consumed from S2-07c).
   # Sessions are sealed (AES-256-GCM) with the key mounted read-only as a Compose secret; without
   # ZALO_CREDENTIALS_KEY_HOST_FILE nothing is saved (QR every start). Runs as the image's non-root
   # `node` (uid 1000; the dev image creates /data for it, so a new volume takes that owner): on a
@@ -346,7 +352,7 @@ services:
     depends_on:
       redis: { condition: service_healthy }
     environment:
-      <<: *redis-env
+      <<: [*redis-env, *db-location, *db-gateway-env]
       NODE_ENV: development
       LOG_LEVEL: ${LOG_LEVEL:-info}
       ZALO_ACCOUNTS: ${ZALO_ACCOUNTS:-}

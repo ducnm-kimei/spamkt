@@ -260,6 +260,13 @@
       "when": 1793810000000,
       "tag": "0036_s2_attachments",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1793820000000,
+      "tag": "0037_s2_gateway_role",
+      "breakpoints": true
     }
   ]
 }
