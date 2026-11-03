@@ -48,7 +48,7 @@ Mọi lệnh chạy ở thư mục gốc repo, trong Docker. `docker compose …
 
 - **Đóng bất thường, dò sống không phản hồi** (`1006`, 20 giây không có `old_messages`): con thoát, supervisor khởi động lại riêng tài khoản đó (10 giây, nhân đôi tới 5 phút) bằng phiên đã lưu rồi lấy bù tin. Quá 10 lần trong một giờ: tài khoản bị chặn (`RESTART_BUDGET_EXHAUSTED`), không tự chạy lại.
 - **Phiên bị chiếm** (`session.state` = `taken_over`, `closeCode` `3000`/`3003`): tài khoản dừng hẳn và dấu này được lưu, khởi động lại container cũng không tự đăng nhập. Gateway không tự giành lại; chủ dự án quyết định kết nối lại: đóng Zalo Web/PC, `make zalo-reset`, `make zalo-spike`, quét QR mới. Reset xóa cả bộ đếm hạn mức (xem cảnh báo trên).
-- **Gateway chết giữa chừng**: raw đã ghi bền trước khi xử lý. Mỗi tài khoản có consumer group `gateway:<channelAccountId>` trên `zalo:events:<channelAccountId>`; khi khởi động, trước khi mở phiên Zalo, con xử lý lại entry đã đọc mà chưa xong rồi entry chưa ai đọc. Nếu group không còn khi con khởi động, tạo lại ở `0`; NOGROUP trong lúc chạy dùng `readThrough` (hoặc mốc ngay trước entry chưa xong cũ nhất), không luôn quay về `0`. Entry lỗi quá 5 lần bị "đỗ": rejection `replay_exhausted` ghi vào `zalo:events:dead`, raw được giữ trong `zalo:events:<channelAccountId>` khi `raw_id` còn được ghim trong chỉ mục theo tài khoản, kể cả quá ngưỡng tuổi cắt thường, nhưng chỉ tới trần `ZALO_DEAD_PIN_MAX_HOURS` (chưa có công cụ chạy lại). Kiểm tra:
+- **Gateway chết giữa chừng**: raw đã ghi bền trước khi xử lý. Mỗi tài khoản có consumer group `gateway:<channelAccountId>` trên `zalo:events:<channelAccountId>`; khi khởi động, trước khi mở phiên Zalo, con xử lý lại entry đã đọc mà chưa xong rồi entry chưa ai đọc. Nếu group không còn khi con khởi động, tạo lại ở `0`; NOGROUP trong lúc chạy dùng `readThrough` (hoặc mốc ngay trước entry chưa xong cũ nhất), không luôn quay về `0`. Entry lỗi quá 5 lần bị "đỗ": rejection `replay_exhausted` ghi vào `zalo:events:dead`, raw được giữ trong `zalo:events:<channelAccountId>` khi `raw_id` còn được ghim trong chỉ mục theo tài khoản, kể cả quá ngưỡng tuổi cắt thường, nhưng chỉ tới trần `ZALO_DEAD_PIN_MAX_HOURS` (xem [Chạy lại dead letter](#chạy-lại-dead-letter-s2-06c)). Kiểm tra:
 
   ```bash
   docker compose exec redis valkey-cli XINFO GROUPS zalo:events:<channelAccountId> # pending của gateway:<id>
@@ -119,7 +119,7 @@ Gateway đã tạo group `core`, nhưng tới khi S2-08 đọc và xác nhận, 
 
 - Mỗi tài khoản một group `gateway:<channelAccountId>` trên stream riêng `zalo:events:<channelAccountId>` (tạo ở `0`), consumer `gateway`. Gateway chỉ XACK group của mình, không bao giờ đụng group của lõi.
 - `recover()` chạy trước khi mở phiên Zalo: entry tiến trình trước đã đọc mà chưa xong (XPENDING + XCLAIM), rồi entry chưa ai đọc (`>`), từng lô `batch`. Raw của đúng tenant + tài khoản đi qua `Ingress.replay` (không ghi raw mới), rồi `drain`; entry của tài khoản khác hoặc không phải raw (event đã chuẩn hóa) chỉ XACK, không diễn giải. Lỗi bất ngờ ở tail (vd. writer từ chối ghi rejection) gọi `onFatal` một lần. Khôi phục không phụ thuộc lịch sử Zalo.
-- Mỗi lần khôi phục replay một entry tính một lần thử (marker bền, đếm ngay trước replay; lỗi xảy ra trước đó không tính). Quá `maxAttempts` (mặc định 5) thì entry bị đỗ, không mất: rejection `replay_exhausted` mang raw ref trong `zalo:events:dead`, XACK chỉ trong group gateway; raw vẫn nằm trong `zalo:events:<channelAccountId>` chừng nào `raw_id` còn được ghim trong chỉ mục theo tài khoản và chưa quá trần `ZALO_DEAD_PIN_MAX_HOURS`; XACK không tự gỡ pin, nhưng pin quá trần sẽ được dọn để raw có thể bị cắt (công cụ chạy lại: việc tiếp theo). Entry bị từ chối được XACK khi rejection đã ghi bền, nên khởi động lại không ghi rejection mới. Raw của tài khoản mình bị hỏng (thiếu `append_id`, sai `v` hoặc `channel_kind`) không bị XACK lặng lẽ: ghi rejection `schema_mismatch` (nối bằng `raw_id`), báo `onError`, rồi mới XACK.
+- Mỗi lần khôi phục replay một entry tính một lần thử (marker bền, đếm ngay trước replay; lỗi xảy ra trước đó không tính). Quá `maxAttempts` (mặc định 5) thì entry bị đỗ, không mất: rejection `replay_exhausted` mang raw ref trong `zalo:events:dead`, XACK chỉ trong group gateway; raw vẫn nằm trong `zalo:events:<channelAccountId>` chừng nào `raw_id` còn được ghim trong chỉ mục theo tài khoản và chưa quá trần `ZALO_DEAD_PIN_MAX_HOURS`; XACK không tự gỡ pin, nhưng pin quá trần sẽ được dọn để raw có thể bị cắt (xem [Chạy lại dead letter](#chạy-lại-dead-letter-s2-06c)). Entry bị từ chối được XACK khi rejection đã ghi bền, nên khởi động lại không ghi rejection mới. Raw của tài khoản mình bị hỏng (thiếu `append_id`, sai `v` hoặc `channel_kind`) không bị XACK lặng lẽ: ghi rejection `schema_mismatch` (nối bằng `raw_id`), báo `onError`, rồi mới XACK.
 - Sau đó `start()` đọc đuôi group (thăm dò `pollMs`, không BLOCK trên kết nối của writer) để raw sống nằm trong PEL; `complete` (là `onComplete` của Ingress) XACK khi entry xong, kể cả khi completion tới trước lần đọc. Không bỏ entry chưa xong hay completion nào: đủ `maxTracked` entry chưa xong thì ngừng đọc, trừ khi completion chờ đọc cũng đầy. `stop()` chờ entry khôi phục đang chạy và tail, đọc tới cuối, chờ XACK; `recover()` bị stop thì reject `invalid_state`. Mất group (NOGROUP) thì tạo lại ngay trước entry chưa xong cũ nhất đã đọc (mốc ban đầu lấy từ last-delivered-id của group), entry đã xong bị đọc lại thì XACK; lỗi đọc kéo dài `readFailureMs` (60 s) thì `onFatal`.
 - Entry scope khác trong stream riêng được XACK nguyên trạng, không diễn giải, và báo `foreign_entry` một lần mỗi lô; entry không phải raw của chính tài khoản vẫn XACK lặng lẽ. Entry pending đã bị cắt được XACK và xóa marker lần thử khi khôi phục.
 
@@ -136,7 +136,7 @@ Raw cần replay được ghim trong ZSET `zalo:pinned:<channel_account_id>`, t�
 
 Mỗi nhịp, Lua lấy giờ Redis và dọn bằng `ZREMRANGEBYSCORE` mọi pin có raw millisecond **nhỏ hơn** `now − ZALO_DEAD_PIN_MAX_HOURS`. Biến này hợp lệ trong mọi môi trường, số nguyên 1–2160, mặc định **168 giờ (7 ngày)**; mốc tính từ thời gian raw id, không phải lúc ghi dead letter hay lúc retry. Giá trị 2160 giờ không bị giới hạn bởi timer. Sau trần, raw có thể bị cắt khi thỏa điều kiện tuổi cắt và mọi group đã ack; dead letter vẫn còn nhưng `raw_id` có thể không tra được. **Phải chạy lại hoặc xử lý dead letter trong thời gian bảo vệ này.**
 
-Sau dọn pin quá hạn, Lua chỉ `ZRANGE 0 0 WITHSCORES` trên ZSET đúng tài khoản. Pin có raw id nhỏ nhất ghim **cả phần từ millisecond đó tới hết stream**, không chỉ một raw entry; giữ toàn bộ millisecond để tránh so sequence 64-bit bằng số hoặc thứ tự từ điển. Pin mới có thể chặn cắt phần đuôi nhưng chỉ tới trần tuổi, không ghim vô hạn khi chưa có công cụ ZREM. Không quét dead-letter, không có trần 1000 dead letter làm dừng trim toàn hệ thống. Sau đó cắt bằng `MINID ~ LIMIT 1000` mỗi nhịp (`TRIM_LIMIT`); macro node có thể giữ thêm một phần đuôi dưới mốc và backlog được cắt dần. Không cắt dead-letter hay chỉ mục.
+Sau dọn pin quá hạn, Lua chỉ `ZRANGE 0 0 WITHSCORES` trên ZSET đúng tài khoản. Pin có raw id nhỏ nhất ghim **cả phần từ millisecond đó tới hết stream**, không chỉ một raw entry; giữ toàn bộ millisecond để tránh so sequence 64-bit bằng số hoặc thứ tự từ điển. Pin mới có thể chặn cắt phần đuôi nhưng chỉ tới trần tuổi, không ghim vô hạn; replay thành công gỡ pin (xem [Chạy lại dead letter](#chạy-lại-dead-letter-s2-06c)). Không quét dead-letter, không có trần 1000 dead letter làm dừng trim toàn hệ thống. Sau đó cắt bằng `MINID ~ LIMIT 1000` mỗi nhịp (`TRIM_LIMIT`); macro node có thể giữ thêm một phần đuôi dưới mốc và backlog được cắt dần. Không cắt dead-letter hay chỉ mục.
 
 Hàm `unpin(redis, accountId, rawId)` trong `channel/stream-trim.ts` dùng `ZREM`, dành cho S2-06c: có thể gỡ sớm khi mọi replay còn dùng raw đó đã bền/được giải quyết; nếu không gỡ, Lua tự dọn khi quá trần tuổi. Gỡ pin không xóa dead letter, entry đã replay có thể tiếp tục giữ để audit; gỡ quá sớm có thể mất raw cần replay. Dữ liệu dead letter từ bản thử dùng tên pin cũ hoặc chưa có chỉ mục pin cần được lập lại pin dưới tên mới trước khi bật consumer core và trim; PR này không có công cụ di chuyển dữ liệu cũ.
 
@@ -150,3 +150,33 @@ Kiểm tra trong Docker:
 docker compose exec redis valkey-cli XINFO STREAM zalo:events:<id>
 docker compose exec redis valkey-cli XLEN zalo:events:<id>
 ```
+
+## Chạy lại dead letter (S2-06c)
+
+`zalo:events:dead` dùng chung, mỗi entry mang scope tin cậy của writer. `raw`/`event` có `error_code` (`unserializable`, `invalid_event`) và payload dạng tagged, không chạy lại trực tiếp. `rejection` có `rejection_code`, `raw_append_id` cùng `raw_id` (stream tài khoản) hoặc `raw_dead_id`.
+
+| Kết cục             | Ý nghĩa                                    |
+| ------------------- | ------------------------------------------ |
+| `replayed`          | Đã ghi một event chuẩn hóa                 |
+| `already_replayed`  | Có marker, không ghi thêm                  |
+| `raw_only`          | Sự kiện phụ chỉ lưu raw                    |
+| `still_rejected`    | Chuẩn hóa vẫn từ chối, kèm mã ổn định      |
+| `raw_missing`       | Raw không còn trong stream                 |
+| `raw_dead_lettered` | Raw nằm trong dead letter                  |
+| `raw_mismatch`      | Header raw không khớp scope hoặc append id |
+| `not_replayable`    | Raw/event có lỗi payload tất định          |
+| `invalid_entry`     | Header hoặc tham chiếu không hợp lệ        |
+
+Hash `zalo:events:dead:replayed` có field là dead id: Lua ghi event và marker nguyên tử; retry sau timeout hay chạy đồng thời chỉ ghi một event. `raw_only`/`still_rejected` cũng lưu marker bằng HSETNX. Replay thành công gỡ pin raw bằng ZREM idempotent; rerun marker event cũng gỡ pin để khôi phục trường hợp tiến trình chết sau ghi event. Không xóa entry, không ghi lại dead letter, không gửi tin Zalo, không đụng consumer group. Raw có thể bị cắt sau `ZALO_STREAM_TRIM_AGE_HOURS` khi mọi group đã ack và pin được gỡ hoặc quá trần `ZALO_DEAD_PIN_MAX_HOURS` → `raw_missing`. Công cụ không biết `selfUid`: tin có cờ tự gửi ra `other_device` tạm thời, lõi ghép lại sau; thiếu cờ có thể vẫn bị từ chối.
+
+Dev **chỉ tài khoản thử nghiệm**, xem trước rồi chạy thật; gateway có thể tiếp tục chạy:
+
+```sh
+make zalo-replay-dead ARGS="--account <uuid> --dry-run"
+make zalo-replay-dead ARGS="--account <uuid>"
+# Production, trong image runtime:
+node dist/tools/replay-dead.js --account <uuid> --dry-run
+node dist/tools/replay-dead.js --account <uuid>
+```
+
+Lặp `--id <dead id>` hoặc `--code <rejection code>` để lọc; `--limit` 1–1000 (mặc định 100) entry đúng tài khoản và bộ lọc, duyệt theo trang 100. Dry-run không ghi hay gỡ pin. Đầu ra JSON chỉ có dead id, kết cục, mã ổn định, event id nếu có và tổng số; không in payload, uid, tên, nội dung, cookie. Mã thoát: 0 xong (kể cả raw thiếu), 64 sai tham số, 78 sai cấu hình, 2 Redis không sẵn sàng, 6 lỗi khác.

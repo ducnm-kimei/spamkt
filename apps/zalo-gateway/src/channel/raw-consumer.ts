@@ -49,7 +49,7 @@ export interface RawConsumerOptions {
   client: RawStreamClient;
   scope: StreamScope; // trusted, the writer's (never from a payload)
   ingress: Pick<Ingress, 'replay' | 'drain'>;
-  writer: Pick<EventStreamWriter, 'admit' | 'appendRejection'>;
+  writer: Pick<EventStreamWriter, 'admit' | 'appendRejection' | 'appendMalformedRawRejection'>;
   onFatal: (err: unknown) => unknown; // the tail failed for readFailureMs: the child exits
   onError?: (err: unknown) => unknown; // XACK/read errors (the entry stays pending)
   key?: string;
@@ -189,7 +189,11 @@ export class RawConsumer {
     const { tenantId, channelAccountId, kind } = this.own;
     const mine = f.tenant_id === tenantId && f.channel_account_id === channelAccountId;
     if (!mine || f.kind !== 'raw') return null;
-    const valid = f.v === RECORD_VERSION && f.channel_kind === kind && f.append_id !== undefined;
+    const valid =
+      f.v === RECORD_VERSION &&
+      f.channel_kind === kind &&
+      typeof f.append_id === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(f.append_id);
     return { id, appendId: valid ? f.append_id! : '' };
   }
 
@@ -199,7 +203,11 @@ export class RawConsumer {
     if (raw.appendId === '') this.report(this.o.onError, new RawConsumerError('malformed_entry'));
     this.delivered.add(raw.id);
     await (
-      await writer.admit(() => writer.appendRejection(code, raw))
+      await writer.admit(() =>
+        raw.appendId === ''
+          ? writer.appendMalformedRawRejection(raw.id)
+          : writer.appendRejection(code, raw),
+      )
     ).written;
     await this.complete(raw);
   }

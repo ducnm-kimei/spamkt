@@ -218,7 +218,7 @@ describe('EventStreamWriter records', () => {
   });
 
   it('writes the normalized event after its raw entry and references it by append_id', async () => {
-    const ids = ['id-raw', 'id-2'];
+    const ids = ['0193a6f0-abcd-7000-8000-000000000001', 'id-2'];
     const { fake, writer } = setup({ newId: () => ids.shift()! });
     const raw = await writer.appendRaw({ msgId: '7001' });
     const eventRef = await writer.appendEvent(event(), raw);
@@ -235,7 +235,7 @@ describe('EventStreamWriter records', () => {
       channel_kind: 'zalo_personal',
       appended_at: NOW.toISOString(),
       event_type: 'message',
-      raw_append_id: 'id-raw',
+      raw_append_id: '0193a6f0-abcd-7000-8000-000000000001',
       raw_id: raw.id,
     });
     expect(JSON.parse(payload!)).toEqual(event());
@@ -257,7 +257,7 @@ describe('EventStreamWriter records', () => {
     'rejects an event for %s as scope_mismatch and stores nothing of it',
     async (_name, overrides) => {
       const { fake, writer } = setup();
-      const raw = { id: '1-0', appendId: 'id-raw' };
+      const raw = { id: '1-0', appendId: '0193a6f0-abcd-7000-8000-000000000001' };
       const foreign = event({ ...overrides, text: SECRET });
       const err = await writer.appendEvent(foreign, raw).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(StreamWriteError);
@@ -719,7 +719,7 @@ describe('EventStreamWriter records', () => {
 });
 
 describe('EventStreamWriter normalization rejections', () => {
-  const RAW: StreamEntryRef = { id: '1-0', appendId: 'id-raw' };
+  const RAW: StreamEntryRef = { id: '1-0', appendId: '0193a6f0-abcd-7000-8000-000000000001' };
 
   it('records rejection_code and the raw reference under the writer scope, no payload', async () => {
     const { fake, writer } = setup({ newId: undefined });
@@ -1837,4 +1837,88 @@ describe('EventStreamWriter against Redis', () => {
       down.disconnect();
     }
   });
+});
+
+describe('raw reference format hardening', () => {
+  const valid = { id: '1760000000000-0', appendId: '0193a6f0-abcd-7000-8000-000000000001' };
+  const invalid = [
+    { ...valid, appendId: randomUUID() },
+    { ...valid, id: 'not-a-stream-id' },
+    { id: 'private message content', appendId: 'private sender name' },
+    { ...valid, appendId: '0193a6f0-abcd-6000-8000-000000000001' },
+  ];
+  it.each(invalid)(
+    'dead-letters invalid event references without leaking them: %j',
+    async (ref) => {
+      const client = new FakeStream();
+      const writer = new EventStreamWriter(client, scope);
+      const written = await writer.appendEvent(event(), ref);
+      await writer.close();
+      expect(written.deadLetter).toBe('invalid_event');
+      expect(client.entries).toHaveLength(1);
+      const entry = client.entries[0]!;
+      expect(entry.key).toBe(DEAD_LETTER_STREAM);
+      const fields = toMap(entry.fields);
+      expect(fields.error_code).toBe('invalid_event');
+      expect(fields).not.toHaveProperty('raw_append_id');
+      expect(fields).not.toHaveProperty('raw_id');
+      expect(fields).not.toHaveProperty('raw_dead_id');
+      expect(entry.fields).not.toContain(ref.id);
+      expect(entry.fields).not.toContain(ref.appendId);
+    },
+  );
+  it.each(invalid)('rejects invalid rejection references without writing: %j', async (ref) => {
+    const client = new FakeStream();
+    const writer = new EventStreamWriter(client, scope);
+    await expect(writer.appendRejection('missing_msg_id', ref)).rejects.toMatchObject({
+      code: 'invalid_rejection',
+    });
+    await writer.close();
+    expect(client.entries).toHaveLength(0);
+  });
+  it('accepts an uppercase UUID v7 reference from another writer', async () => {
+    const client = new FakeStream();
+    const writer = new EventStreamWriter(client, scope);
+    const ref = { ...valid, appendId: valid.appendId.toUpperCase() };
+    expect(await writer.appendEvent(event(), ref)).not.toHaveProperty('deadLetter');
+    await expect(writer.appendRejection('missing_msg_id', ref)).resolves.toMatchObject({
+      kind: 'rejection',
+    });
+    await writer.close();
+    expect(toMap(client.entries[0]!.fields)).toMatchObject({
+      raw_append_id: ref.appendId,
+      raw_id: ref.id,
+    });
+  });
+});
+
+describe('corrupt raw parking references', () => {
+  it('parks a corrupt raw by validated lookup id without inventing an append id', async () => {
+    const { fake, writer } = setup();
+    await writer.appendMalformedRawRejection('1760000000000-18446744073709551615');
+    await writer.close();
+    expect(fake.entries).toHaveLength(1);
+    expect(fake.entries[0]!.key).toBe(DEAD_LETTER_STREAM);
+    const fields = toMap(fake.entries[0]!.fields);
+    expect(fields).toMatchObject({
+      kind: 'rejection',
+      rejection_code: 'schema_mismatch',
+      tenant_id: scope.tenantId,
+      channel_account_id: scope.channelAccountId,
+      raw_id: '1760000000000-18446744073709551615',
+    });
+    expect(fields).not.toHaveProperty('raw_append_id');
+    expect(fields).not.toHaveProperty('payload');
+  });
+  it.each(['', 'private message text', '1234567890123456-0', '1-123456789012345678901'])(
+    'refuses malformed lookup id %s without writing',
+    async (id) => {
+      const { fake, writer } = setup();
+      await expect(writer.appendMalformedRawRejection(id)).rejects.toMatchObject({
+        code: 'invalid_rejection',
+      });
+      await writer.close();
+      expect(fake.entries).toHaveLength(0);
+    },
+  );
 });

@@ -298,8 +298,8 @@ describe('RawConsumer against Redis', () => {
     // Own raws of another layout: a rejection + onError, never interpreted nor silently acked.
     const dead = (await fields(s.dead)).map((f) => [f.rejection_code, f.raw_id, f.raw_append_id]);
     expect(dead).toEqual([
-      ['schema_mismatch', v2, ''],
-      ['schema_mismatch', oa, ''],
+      ['schema_mismatch', v2, undefined],
+      ['schema_mismatch', oa, undefined],
     ]);
     expect(b.errors).toEqual([
       new RawConsumerError('malformed_entry'),
@@ -354,7 +354,11 @@ describe('RawConsumer against Redis', () => {
         },
         drain: () => new Promise<void>(() => undefined),
       },
-      writer: { admit: () => Promise.reject(new Error('unused')), appendRejection: unused },
+      writer: {
+        admit: () => Promise.reject(new Error('unused')),
+        appendRejection: unused,
+        appendMalformedRawRejection: unused,
+      },
       onFatal: () => undefined,
     });
     void consumer.recover();
@@ -598,40 +602,52 @@ describe('RawConsumer against Redis', () => {
     await a.consumer.stop();
   });
 
-  it('parks an own raw entry without append_id (rejection + onError), never a silent XACK', async () => {
-    const s = streams();
-    const header = [
-      'v',
-      '1',
-      'kind',
-      'raw',
-      'tenant_id',
-      tenantId,
-      'channel_account_id',
-      accountId,
-    ];
-    const corrupt = () =>
-      redis.xadd(s.key, '*', ...header, 'channel_kind', 'zalo_personal', 'payload', '{}');
-    const a = child(s);
-    await a.consumer.recover();
-    const unread = await corrupt();
-    const b = child(s);
-    await b.consumer.recover();
-    b.consumer.start();
-    const live = await corrupt();
-    await until(async () => (await fields(s.dead)).length === 2);
-    await b.consumer.stop();
-    const dead = await fields(s.dead);
-    expect(dead.map((f) => [f.rejection_code, f.raw_id, f.raw_append_id])).toEqual([
-      ['schema_mismatch', unread, ''],
-      ['schema_mismatch', live, ''],
-    ]);
-    expect(b.errors).toEqual([
-      new RawConsumerError('malformed_entry'),
-      new RawConsumerError('malformed_entry'),
-    ]);
-    expect(await pendingCount(s.key, b.consumer.group)).toBe(0);
-  });
+  it.each([undefined, '', 'private payload text', randomUUID()])(
+    'parks an own raw entry with unusable append_id %s (rejection + onError), never a silent XACK',
+    async (appendId) => {
+      const s = streams();
+      const header = [
+        'v',
+        '1',
+        'kind',
+        'raw',
+        'tenant_id',
+        tenantId,
+        'channel_account_id',
+        accountId,
+      ];
+      const corrupt = () =>
+        redis.xadd(
+          s.key,
+          '*',
+          ...header,
+          'channel_kind',
+          'zalo_personal',
+          'payload',
+          '{}',
+          ...(appendId === undefined ? [] : ['append_id', appendId]),
+        );
+      const a = child(s);
+      await a.consumer.recover();
+      const unread = await corrupt();
+      const b = child(s);
+      await b.consumer.recover();
+      b.consumer.start();
+      const live = await corrupt();
+      await until(async () => (await fields(s.dead)).length === 2);
+      await b.consumer.stop();
+      const dead = await fields(s.dead);
+      expect(dead.map((f) => [f.rejection_code, f.raw_id, f.raw_append_id])).toEqual([
+        ['schema_mismatch', unread, undefined],
+        ['schema_mismatch', live, undefined],
+      ]);
+      expect(b.errors).toEqual([
+        new RawConsumerError('malformed_entry'),
+        new RawConsumerError('malformed_entry'),
+      ]);
+      expect(await pendingCount(s.key, b.consumer.group)).toBe(0);
+    },
+  );
 
   it('stop() during a recovery replay waits for it: acked, marker removed, recover rejects', async () => {
     const s = streams();
@@ -655,7 +671,11 @@ describe('RawConsumer against Redis', () => {
         },
         drain: () => Promise.resolve(),
       },
-      writer: { admit: () => Promise.reject(new Error('unused')), appendRejection: unused },
+      writer: {
+        admit: () => Promise.reject(new Error('unused')),
+        appendRejection: unused,
+        appendMalformedRawRejection: unused,
+      },
       onFatal: () => undefined,
     });
     keys.push(consumer.attemptsKey);
@@ -723,7 +743,7 @@ describe('RawConsumer edge cases', () => {
       tenant_id: TENANT,
       channel_account_id: ACCOUNT,
       channel_kind: 'zalo_personal',
-      append_id: `a-${id}`,
+      append_id: '0199a000-0000-7000-8000-' + id.replace('-', '').padStart(12, '0'),
     },
   });
 
@@ -742,7 +762,11 @@ describe('RawConsumer edge cases', () => {
         },
         drain: () => Promise.resolve(),
       },
-      writer: { admit: () => Promise.reject(new Error('unused')), appendRejection: unused },
+      writer: {
+        admit: () => Promise.reject(new Error('unused')),
+        appendRejection: unused,
+        appendMalformedRawRejection: unused,
+      },
       pollMs: 1,
       onError: (err) => void errors.push(err),
       onFatal: (err) => void fatal.push(err),

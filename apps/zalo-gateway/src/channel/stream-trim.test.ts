@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { v7 as uuidv7 } from 'uuid';
 import {
   zaloEventsStreamKey,
   zaloGatewayGroup,
@@ -440,7 +441,7 @@ describe('stream trim against Redis', () => {
       },
       { deadLetterKey: deadKey },
     );
-    const raw = (i: number) => ({ id: t.ids[i]!, appendId: randomUUID() });
+    const raw = (i: number) => ({ id: t.ids[i]!, appendId: uuidv7() });
     const first = await writer.appendRejection('replay_exhausted', raw(9)); // ms-10
     await writer.appendRejection('schema_mismatch', raw(1)); // ms-2, lexical order differs
     expect(await redis.zscore(zaloPinnedKey(t.id), t.ids[9]!)).toBe(t.ids[9]!.split('-')[0]);
@@ -521,7 +522,7 @@ describe('stream trim against Redis', () => {
       { tenantId, channelAccountId: t.id, type: 'invalid' } as never,
       {
         id: t.ids[0]!,
-        appendId: randomUUID(),
+        appendId: uuidv7(),
       },
     );
     expect(ref.deadLetter).toBe('invalid_event');
