@@ -128,7 +128,7 @@ limit_wait() { # $1 file with stripped output
   grep -v '^[[:space:]]*$' "$1" | tail -n 6 | python3 -c '
 import re, sys, datetime as dt
 text = sys.stdin.read()
-if not re.search(r"(?i)(usage limit|limit reached|out of (extra )?usage|rate limit).{0,120}(reset|try again)", text, re.S):
+if not re.search(r"(?i)(usage limit|limit reached|out of (extra )?usage|rate limit|hit your [^.\n]{0,40}limit).{0,120}(reset|try again)", text, re.S):
     sys.exit(0)
 import os
 from zoneinfo import ZoneInfo
@@ -152,7 +152,11 @@ if m:
     if ap == "pm" and h < 12: h += 12
     if ap == "am" and h == 12: h = 0
     t = now.replace(hour=h % 24, minute=mi, second=0, microsecond=0)
-    if t <= now: t += dt.timedelta(days=1)
+    if t <= now:
+        # Just past the printed reset: go now. Otherwise it means tomorrow.
+        if (now - t).total_seconds() < 900:
+            print(0); sys.exit(0)
+        t += dt.timedelta(days=1)
     print(int((t - now).total_seconds())); sys.exit(0)
 print(-1)'
 }
