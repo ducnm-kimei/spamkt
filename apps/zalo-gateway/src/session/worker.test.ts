@@ -64,6 +64,10 @@ const until = async (cond: () => boolean) => {
 
 /** The account stream and gateway group in memory; `gate` holds XADDs back (Redis slow). */
 class FakeStore implements WorkerStore {
+  readonly trimAgeMs = 259_200_000;
+  readonly trim = {
+    trim: vi.fn(async () => ({ trimmed: 0, reason: 'ok' as const, minId: null })),
+  };
   readonly entries: (RawStreamEntry & { key: string })[] = [];
   readonly pel = new Set<string>();
   readonly acked = new Set<string>();
@@ -687,5 +691,36 @@ describe('session worker end paths (review round 1)', () => {
     expect(started.results()).toEqual([
       [REQ_1, expect.objectContaining({ error: 'unknown', retryable: false })],
     ]);
+  });
+});
+
+describe('account stream trimmer', () => {
+  it('starts after recovery, reports failures without exiting, and stops at shutdown', async () => {
+    const store = new FakeStore();
+    let release!: () => void;
+    const recovered = new Promise<void>((r) => {
+      release = r;
+    });
+    const create = store.raw.createGroup;
+    store.raw.createGroup = async (...args) => {
+      await recovered;
+      return create(...args);
+    };
+    store.trim.trim.mockRejectedValueOnce(new Error('redis down'));
+    const t = setup({ store });
+    t.start();
+    await t.advance(1_000);
+    expect(store.trim.trim).not.toHaveBeenCalled();
+    release();
+    await flush();
+    await t.advance(59_999);
+    expect(store.trim.trim).not.toHaveBeenCalled();
+    await t.advance(1);
+    expect(store.trim.trim).toHaveBeenCalledTimes(1);
+    expect(t.codes).toContain('stream_trim_failed');
+    expect(t.exits).toEqual([]);
+    await t.worker.stop();
+    await t.advance(120_000);
+    expect(store.trim.trim).toHaveBeenCalledTimes(1);
   });
 });

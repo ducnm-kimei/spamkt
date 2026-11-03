@@ -622,7 +622,8 @@ describe('held self echoes (correlator context)', () => {
     const t = setup();
     t.correlator.begin(pending());
     void t.ingress.message(raw('7001', { self: true }));
-    void t.ingress.history([raw('7001', { self: true })], 0); // catch-up replay of the same msgId
+    void t.ingress.message(raw('7001', { self: true })); // live duplicates retain distinct raws
+    void t.ingress.history([], 0); // barrier drains both copies
     await t.ingress.undo(undo('9001', '7001'));
     expect(t.correlator.heldCount).toBe(0); // the history barrier drained both
     await t.ingress.drain();
@@ -833,15 +834,80 @@ describe('durable prefix barriers', () => {
   });
 });
 
-describe('history amplification (documented, not deduplicated)', () => {
-  it('re-preserves every delivered item; an empty probe writes nothing', async () => {
+describe('history deduplication', () => {
+  it('keeps three raw + three event entries for two identical batches', async () => {
     const t = setup();
     const batch = [raw('1'), raw('2'), raw('3')];
     await t.ingress.history(batch, 0);
     await t.ingress.history(batch, 0);
-    expect(t.redis.entries).toHaveLength(12); // 2 × (raw + event) per item, per delivery
+    expect(t.redis.entries).toHaveLength(6); // 3 raw + 3 event
     await t.ingress.history([], 0);
-    expect(t.redis.entries).toHaveLength(12);
+    expect(t.redis.entries).toHaveLength(6);
+  });
+});
+
+describe('durable recent history ids', () => {
+  it('an empty batch writes nothing and live messages suppress history copies', async () => {
+    const t = setup();
+    await t.ingress.history([], 0);
+    expect(t.redis.entries).toHaveLength(0);
+    await t.ingress.message(raw('42'));
+    await t.ingress.history([raw('42')], 0);
+    expect(t.redis.entries).toHaveLength(2);
+  });
+  it('never deduplicates invalid ids', async () => {
+    const t = setup();
+    const batch = [raw('invalid'), {}, null, { data: { msgId: -1 } }];
+    await t.ingress.history(batch, 0);
+    const count = t.redis.entries.length;
+    await t.ingress.history(batch, 0);
+    expect(t.redis.entries).toHaveLength(count * 2);
+  });
+  it('evicts the oldest id at the configured cap', async () => {
+    const t = setup({ ingress: { recentIds: 2 } });
+    await t.ingress.history([raw('1'), raw('2'), raw('3')], 0);
+    await t.ingress.history([raw('1')], 0);
+    expect(t.redis.entries).toHaveLength(8);
+  });
+  it('refreshes existing live ids at the end of the cache', async () => {
+    const t = setup({ ingress: { recentIds: 2 } });
+    await t.ingress.message(raw('1'));
+    await t.ingress.message(raw('2'));
+    await t.ingress.message(raw('1'));
+    await t.ingress.message(raw('3'));
+    await t.ingress.history([raw('1')], 0);
+    expect(t.redis.entries).toHaveLength(8);
+  });
+  it('keeps the all-duplicate barrier and later drain releases held echoes', async () => {
+    const t = setup();
+    await t.ingress.message(raw('1'));
+    await t.ingress.sendStarted(pending());
+    void t.ingress.message(raw('2', { self: true }));
+    await settle();
+    t.redis.hold();
+    let done = false;
+    const batch = t.ingress.history([raw('1')], 0).then(() => {
+      done = true;
+    });
+    await settle();
+    expect(done).toBe(false);
+    t.redis.open();
+    await batch;
+    await t.ingress.sendStarted(pending());
+    void t.ingress.message(raw('3', { self: true }));
+    await settle();
+    expect(t.ingress.awaiting).toBe(1);
+    await t.ingress.drain();
+    expect(t.ingress.awaiting).toBe(0);
+  });
+  it('does not remember a failed raw append; a healthy restart appends the item', async () => {
+    const t = setup();
+    t.redis.failNext = 1;
+    await expect(t.ingress.history([raw('1')], 0)).rejects.toThrow();
+    expect((t.ingress as unknown as { recent: Map<string, true> }).recent.has('1')).toBe(false);
+    const healthy = setup();
+    await healthy.ingress.history([raw('1')], 0);
+    expect(healthy.redis.entries).toHaveLength(2);
   });
 });
 

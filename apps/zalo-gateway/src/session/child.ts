@@ -4,6 +4,7 @@
 import { scopeId, loadGatewayConfig, type Env } from '../config.js';
 import { createGatewayLogger, GATEWAY_LOG, type GatewayLogger } from '../logger.js';
 import { isDirectRun } from '../entry.js';
+import { redisTrimClient } from '../channel/stream-trim.js';
 import { redisRawClient } from '../channel/raw-consumer.js';
 import { connectRedis, redisStreamClient } from '../stream.js';
 import { CHILD_EXIT, SessionWorker, type WorkerDeps, type WorkerStore } from './worker.js';
@@ -39,6 +40,8 @@ export async function openStore(env: Env, log: GatewayLogger): Promise<WorkerSto
   return {
     stream: redisStreamClient(redis),
     raw: redisRawClient(redis, log),
+    trim: redisTrimClient(redis),
+    trimAgeMs: config.streamTrimAgeMs,
     close: async () => void (await redis.quit().catch(() => redis.disconnect())),
   };
 }

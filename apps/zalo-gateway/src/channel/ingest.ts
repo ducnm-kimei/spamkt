@@ -5,7 +5,7 @@
 //   admission granted, an append durable) for `stallTimeoutMs` while commands or outputs wait a
 //   sticky `ingest_stalled`; it exceeds the writer's own bound, so a writer fault is reported
 //   first. An `old_messages` batch is one
-//   command issuing items one by one.
+//   command issuing items one by one, skipping history msgIds whose raw is already durable.
 //   Inputs are copied (structuredClone) and stamped with their receive time on arrival (kept in
 //   the raw envelope as `receivedAt`, so a replay reuses it).
 // • Raw first: each item's raw append (`{ listener, payload }`, history adds `threadType`) is
@@ -75,7 +75,10 @@ export interface IngressCorrelator {
   sweep(): Correlated<EntryContext>[];
 }
 
+export const DEFAULT_RECENT_IDS = 5000;
+
 export interface IngressOptions {
+  recentIds?: number;
   writer: IngressWriter;
   correlator: IngressCorrelator;
   scope: NormalizeScope; // trusted, from the configuration (never the payload)
@@ -122,6 +125,21 @@ const SENT_IDS = z.object({
   cliMsgId: z.string().nullish(),
 });
 
+/** Untrusted payloads may have throwing getters; invalid ids never deduplicate. */
+function messageKey(payload: unknown): string | undefined {
+  try {
+    if (typeof payload !== 'object' || payload === null) return undefined;
+    const data: unknown = (payload as { data?: unknown }).data;
+    if (typeof data !== 'object' || data === null) return undefined;
+    const id: unknown = (data as { msgId?: unknown }).msgId;
+    if (typeof id === 'string' && /^\d{1,32}$/.test(id)) return id;
+    if (typeof id === 'number' && Number.isSafeInteger(id) && id >= 0) return String(id);
+  } catch {
+    // A throwing getter has no usable key.
+  }
+  return undefined;
+}
+
 function iso(value: unknown): string | undefined {
   const ms = typeof value === 'string' ? Date.parse(value) : Number.NaN;
   return !Number.isNaN(ms) && new Date(ms).toISOString() === value ? value : undefined;
@@ -157,6 +175,7 @@ function observed<T>(promise: Promise<T>): Promise<T> {
 
 export class Ingress {
   private readonly o: Required<IngressOptions>;
+  private readonly recent = new Map<string, true>();
   private readonly queue: Command[] = [];
   private failure: { error: unknown } | null = null;
   private pumping = false;
@@ -173,6 +192,7 @@ export class Ingress {
     const o = options; // an explicit `undefined` takes the default too
     this.o = {
       ...o,
+      recentIds: positiveInt('recentIds', o.recentIds ?? DEFAULT_RECENT_IDS),
       onError: o.onError ?? (() => undefined),
       maxCommands: positiveInt('maxCommands', o.maxCommands ?? DEFAULT_MAX_COMMANDS),
       outputWindow: positiveInt('outputWindow', o.outputWindow ?? DEFAULT_OUTPUT_WINDOW),
@@ -248,6 +268,8 @@ export class Ingress {
     return this.enqueue(async (self, at) => {
       if (i >= items.length) return this.barrier(self);
       const payload: unknown = items[i++];
+      const key = mode === 'message' ? messageKey(payload) : undefined;
+      if (key !== undefined && this.recent.has(key)) return false;
       await this.ingest({ listener: 'old_messages', threadType: type, payload, ...flag }, mode, at);
       return false;
     });
@@ -389,6 +411,17 @@ export class Ingress {
     const ctx: EntryContext = { raw, seq: ++this.seq };
     if (self) this.waiters.set(ctx.seq, self);
     if (raw.deadLetter) return this.finish(ctx, 'dead_letter'); // never interpreted
+    // Remember only durable new raws: the first copy stays until every group acked it.
+    // A restart forgets this bounded cache; the core deduplicates that repeated batch.
+    if (mode === 'message' && !stored) {
+      const key = messageKey(envelope.payload);
+      if (key !== undefined) {
+        this.recent.delete(key);
+        this.recent.set(key, true);
+        if (this.recent.size > this.o.recentIds)
+          this.recent.delete(this.recent.keys().next().value!);
+      }
+    }
     if (mode === 'raw_only') return this.finish(ctx, 'raw_only');
     if (mode === 'malformed') return this.rejection(ctx, { ok: false, reason: 'schema_mismatch' });
     if (mode === 'undo') {

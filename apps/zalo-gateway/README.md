@@ -57,7 +57,7 @@ Mọi lệnh chạy ở thư mục gốc repo, trong Docker. `docker compose …
   docker compose exec redis valkey-cli XREVRANGE zalo:events:<channelAccountId> + - COUNT 10   # sự kiện mới nhất
   ```
 
-  Entry `kind=event` có `event_type` (`message`, `recall`, `status`, …) và `payload` JSON (`origin`, `msgType`, `ts`, …). Stream chứa nội dung tin của tài khoản thử nghiệm: chỉ xem trên máy dev, không dán ra ngoài. Chính sách cắt stream sẽ có ở S2-06b.
+  Entry `kind=event` có `event_type` (`message`, `recall`, `status`, …) và `payload` JSON (`origin`, `msgType`, `ts`, …). Stream chứa nội dung tin của tài khoản thử nghiệm: chỉ xem trên máy dev, không dán ra ngoài. Chính sách cắt ở mục S2-06b bên dưới.
 - **Hoàn tác**: `docker compose --profile zalo stop zalo-gateway`, `make zalo-reset`, xóa `ZALO_ACCOUNTS` khỏi `.env`. Xóa luôn sự kiện trong Redis: `make clean` (xóa **mọi** volume, cả DB dev).
 
 ## Nghiệm thu của chủ dự án (tài khoản thử nghiệm)
@@ -94,7 +94,7 @@ Ghi kết quả (ngày, phiên bản `zca-js`, tài khoản thử nghiệm dạn
 
 **Bộ nhớ:** lệnh trong hàng (≤ `maxCommands`) + output đang ghi (≤ `outputWindow`) + context trong correlator (≤ `maxEntries`) + các khoảng hoàn tất gọn + job/waiter của writer. Đầu vào được chép (`structuredClone`) khi nhận, nên một lô `old_messages` chiếm thêm O(kích thước lô) tới khi xử lý xong. g8/g9 phải giới hạn kích thước trang lịch sử (hoặc spool bền) nếu cần trần heap tuyệt đối.
 
-**Ghi lặp lịch sử:** mỗi item zca-js giao đều được lưu raw trước khi diễn giải, nên trả lời dò sống bằng cả lịch sử gần đây tốn 2 XADD mỗi item mỗi lần (test: 3 item × 2 lần = 12 entry; dò rỗng = 0). Ingress không khử trùng (cache cục bộ không an toàn); lõi khử trùng theo `(channel_account_id, zalo_msg_id)`. g8/g9 dùng mốc lịch sử tăng dần nếu zca-js có, nếu không thì đo chi phí này.
+**Ghi lặp lịch sử:** Ingress bỏ item lịch sử có `data.msgId` hợp lệ đã ghi raw bền (từ tin trực tiếp hoặc lịch sử). Bộ nhớ giữ tối đa 5000 id gần đây; id bị loại có thể ghi lại. Bản đầu chỉ bị cắt khi mọi group đã ack. Khởi động lại quên tập id nên có thể trùng tối đa một lô còn trong cửa sổ nhớ; lõi khử trùng theo `(channel_account_id, zalo_msg_id)`. Dò sống và rào cuối lô giữ nguyên, kể cả lô toàn trùng; 3 item gửi hai lần tạo 6 entry (3 raw + 3 event), lô rỗng không ghi gì.
 
 **Độ trễ:** FIFO nghiêm ngặt: mỗi item tốn một vòng XADD raw nối tiếp, output đi song song trong cửa sổ. Một tin trực tiếp tốn 2 vòng Redis, cộng 2N vòng nếu đứng sau lô lấy bù N item (test đếm vòng). Đo một lần (Docker trên macOS, XADD giả 2 ms, tin trực tiếp mỗi 4 ms): p95 21–38 ms khi có echo đang giữ; p95 ≈ 620–635 ms sau lô 100 item. Khi Redis lỗi, chờ tới hạn của writer (`admissionTimeoutMs`, mặc định 52 s) rồi lỗi dính. Mục tiêu < 2 s p95 chỉ đúng khi lô lấy bù nhỏ và Redis khỏe; p95 thật đo ở dashboard khi có adapter + worker.
 
@@ -113,7 +113,7 @@ Hợp đồng cho lõi S2-08: đọc `zalo:events:streams`, bỏ thành viên kh
 
 Nâng cấp từ S0 bắt buộc dừng gateway sạch trước khi chuyển phiên bản để con xả hết. Dữ liệu S0 chỉ dành cho dev/test; entry còn sót trong `zalo:events` cũ sẽ không được xử lý, theo chấp nhận của chủ dự án cho dữ liệu dev. Không có công cụ di chuyển. Khi raw consumer khởi động, kiểm `XLEN` key cũ: nếu còn entry, ghi warn một lần mỗi raw client với mã `LEGACY_STREAM_NOT_EMPTY` và số entry; key không tồn tại thì không warn. Không đọc nội dung hay xóa key cũ.
 
-Hiện chưa có gì cắt stream: S2-06b. Cho tới khi có cơ chế cắt S2-06b và group `core` S2-08, stream chỉ lớn lên. Mất group gateway khi con dừng sẽ phát lại toàn bộ lịch sử còn giữ khi khởi động, an toàn nhờ xử lý idempotent ở lõi; mất group trong lúc chạy dùng mốc tiến độ như trên.
+Cho tới khi có group `core` S2-08, stream chưa được cắt. Mất group gateway khi con dừng sẽ phát lại toàn bộ lịch sử còn giữ khi khởi động, an toàn nhờ xử lý idempotent ở lõi; mất group trong lúc chạy dùng mốc tiến độ như trên.
 
 ## Khôi phục raw: consumer group của gateway (`src/channel/raw-consumer.ts`, S0-10g7)
 
@@ -122,3 +122,17 @@ Hiện chưa có gì cắt stream: S2-06b. Cho tới khi có cơ chế cắt S2-
 - Mỗi lần khôi phục replay một entry tính một lần thử (marker bền, đếm ngay trước replay; lỗi xảy ra trước đó không tính). Quá `maxAttempts` (mặc định 5) thì entry bị đỗ, không mất: rejection `replay_exhausted` mang raw ref trong `zalo:events:dead`, XACK chỉ trong group gateway; raw vẫn nằm trong `zalo:events:<channelAccountId>` để chạy lại (công cụ chạy lại: việc tiếp theo). Entry bị từ chối được XACK khi rejection đã ghi bền, nên khởi động lại không ghi rejection mới. Raw của tài khoản mình bị hỏng (thiếu `append_id`, sai `v` hoặc `channel_kind`) không bị XACK lặng lẽ: ghi rejection `schema_mismatch` (nối bằng `raw_id`), báo `onError`, rồi mới XACK.
 - Sau đó `start()` đọc đuôi group (thăm dò `pollMs`, không BLOCK trên kết nối của writer) để raw sống nằm trong PEL; `complete` (là `onComplete` của Ingress) XACK khi entry xong, kể cả khi completion tới trước lần đọc. Không bỏ entry chưa xong hay completion nào: đủ `maxTracked` entry chưa xong thì ngừng đọc, trừ khi completion chờ đọc cũng đầy. `stop()` chờ entry khôi phục đang chạy và tail, đọc tới cuối, chờ XACK; `recover()` bị stop thì reject `invalid_state`. Mất group (NOGROUP) thì tạo lại ngay trước entry chưa xong cũ nhất đã đọc (mốc ban đầu lấy từ last-delivered-id của group), entry đã xong bị đọc lại thì XACK; lỗi đọc kéo dài `readFailureMs` (60 s) thì `onFatal`.
 - Entry scope khác trong stream riêng được XACK nguyên trạng, không diễn giải, và báo `foreign_entry` một lần mỗi lô; entry không phải raw của chính tài khoản vẫn XACK lặng lẽ. Entry pending đã bị cắt được XACK và xóa marker lần thử khi khôi phục.
+
+
+## Cắt stream (S2-06b)
+
+Chỉ cắt entry đã được mọi consumer group xác nhận, không bao giờ cắt entry còn trong PEL hoặc chưa đọc, và chỉ khi cũ hơn `ZALO_STREAM_TRIM_AGE_HOURS`. Cần cả `gateway:<id>` và `core`; thiếu `core` thì không cắt gì cho tới S2-08. Group phụ cũng được bảo vệ. Một script Lua nguyên tử đọc các mốc rồi cắt, giữ cả entry `last-delivered-id` khi group không còn pending để thận trọng.
+
+Tiến trình con chạy mỗi 60 giây sau khi consumer bắt đầu; dừng cùng con. Lỗi chỉ báo `stream_trim_failed`, không làm phiên thoát. Mặc định 72 giờ (số nguyên 1–720, mọi môi trường): giữ lâu tốn bộ nhớ Redis nhưng tăng thời gian còn raw để chạy lại dead letter, kể cả sau cuối tuần. Sau S2-08, raw còn được lưu 30 ngày trong `channel_events_raw`.
+
+Kiểm tra trong Docker:
+
+```bash
+docker compose exec redis valkey-cli XINFO STREAM zalo:events:<id>
+docker compose exec redis valkey-cli XLEN zalo:events:<id>
+```
