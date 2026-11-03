@@ -15,8 +15,8 @@ x-app: &app
     redis: { condition: service_healthy }
     minio: { condition: service_healthy }
 
-# Envelope-encryption master key, the same for api, worker and zalo-gateway (decrypting tenant
-# data). Unset means the api's built-in, publicly known dev key
+# Envelope-encryption master key for api and worker. S2-07c adds the master key to zalo-gateway.
+# Unset means the api's built-in, publicly known dev key
 # (refused in production). A file path must be visible inside the container.
 x-crypto-env: &crypto-env
   CRYPTO_MASTER_KEY: ${CRYPTO_MASTER_KEY:-}
@@ -350,10 +350,9 @@ services:
     restart: 'no'
     user: node
     depends_on:
-      postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
     environment:
-      <<: [*redis-env, *db-location, *db-gateway-env, *crypto-env]
+      <<: [*redis-env, *db-location, *db-gateway-env]
       NODE_ENV: development
       LOG_LEVEL: ${LOG_LEVEL:-info}
       ZALO_ACCOUNTS: ${ZALO_ACCOUNTS:-}

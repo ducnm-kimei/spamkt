@@ -388,6 +388,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         UPDATE: ['display_name', 'self_uid', 'session_enc', 'session_key_version', 'updated_at'],
       },
     },
+    // Existing DEKs only; gateway never creates or rotates tenant keys.
     'public.tenant_encryption_keys': {
       columns: {
         SELECT: [
@@ -402,6 +403,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // latestVersion(..., true) checks existence under RLS, without reading index key material.
+    'public.tenant_index_keys': { columns: { SELECT: ['tenant_id'] } },
   },
   // The outbox relay (S0-08, CLAUDE.md invariant 1 exception 1).
   [RELAY_ROLE]: {

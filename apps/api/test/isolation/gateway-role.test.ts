@@ -2,7 +2,7 @@
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { closeDatabase, withPlatformTenant } from '../../src/platform/db/index.js';
+import { closeDatabase, withPlatform, withPlatformTenant } from '../../src/platform/db/index.js';
 import { asOwnerTenant, setTenantStatus } from '../support/bare-tenant-fixture.js';
 import { createProvisionedTenant } from '../support/provisioned-tenant-fixture.js';
 import {
@@ -132,11 +132,25 @@ describe('spa_gateway directory', () => {
     expect(await denied(listSql)).toBe('42501');
     expect(await sqlState(onFreshConnection((q) => q(listSql)))).toBe('42501');
     expect(await sqlState(onRelayConnection((q) => q(listSql)))).toBe('42501');
-    const platform = withPlatformTenant(a.tenantId, (tx) =>
+    const platform = withPlatform((tx) =>
       tx.execute(sql`SELECT * FROM public.gateway_list_channel_accounts()`),
     );
     expect(await sqlState(platform)).toBe('42501');
   });
+});
+
+it('cannot execute any other public SECURITY DEFINER function', async () => {
+  const functions = await onGatewayConnection((q) =>
+    q(`
+    SELECT p.oid::regprocedure::text AS signature,
+      has_function_privilege(current_user,p.oid,'EXECUTE') AS executable
+    FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public' AND p.prosecdef
+      AND p.oid<>'public.gateway_list_channel_accounts()'::regprocedure`),
+  );
+  expect(functions.length).toBeGreaterThan(0);
+  expect(functions.some((f) => /(?:^|\.)provision_tenant\(/.test(String(f.signature)))).toBe(true);
+  for (const fn of functions) expect(fn.executable, String(fn.signature)).toBe(false);
 });
 
 describe('spa_gateway tenant access', () => {
@@ -155,6 +169,15 @@ describe('spa_gateway tenant access', () => {
       expect(keys).toHaveLength(1);
       expect(keys[0]?.tenant_id).toBe(a.tenantId);
       expect(keys[0]?.created_at).toBeInstanceOf(Date);
+      const indexed = await q(
+        `SELECT EXISTS (SELECT 1 FROM tenant_index_keys WHERE tenant_id=$1::uuid) AS present`,
+        [a.tenantId],
+      );
+      expect(indexed).toEqual([{ present: true }]);
+      const otherIndex = await q('SELECT tenant_id FROM tenant_index_keys WHERE tenant_id=$1', [
+        b.tenantId,
+      ]);
+      expect(otherIndex).toEqual([]);
     });
   });
 
@@ -210,6 +233,11 @@ describe('spa_gateway tenant access', () => {
     'DELETE FROM channel_accounts',
     'INSERT INTO tenant_encryption_keys(id) VALUES (gen_random_uuid())',
     'SELECT updated_at FROM tenant_encryption_keys',
+    'INSERT INTO tenant_index_keys(tenant_id) VALUES (NULL)',
+    'SELECT * FROM tenant_index_keys',
+    'SELECT wrapped_index_key_enc FROM tenant_index_keys',
+    'UPDATE tenant_index_keys SET tenant_id=tenant_id',
+    'DELETE FROM tenant_index_keys',
     'SELECT * FROM tenants',
     'SELECT * FROM tenant_domains',
     'SELECT * FROM channel_account_status_events',

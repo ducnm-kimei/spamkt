@@ -405,24 +405,20 @@ describe('local Docker profile', () => {
     expect(compose.match(/^ {2}zalo-gateway:$/gm)).toHaveLength(1);
   });
 
-  it('runs as non-root on the dev image, depending on Redis and Postgres, with its own volume', () => {
+  it('runs as non-root on the dev image, depending on Redis only, with its own volume', () => {
     expect(zalo).toMatch(/^ {4}user: node$/m);
     expect(zalo).toContain('target: dev');
     const dependencies = /^ {4}depends_on:\n((?: {6}.+\n)+)/m.exec(zalo)?.[1];
-    expect(dependencies).toBe(
-      '      postgres: { condition: service_healthy }\n      redis: { condition: service_healthy }\n',
-    );
+    expect(dependencies).toBe('      redis: { condition: service_healthy }\n');
     expect(zalo).toMatch(/^ {4}volumes: \[zalodata:\/data\]$/m);
-    // S2-07a supplies only the gateway role and tenant crypto settings, consumed in phase c.
-    expect(zalo).toMatch(
-      /^ {6}<<: \[\*redis-env, \*db-location, \*db-gateway-env, \*crypto-env\]$/m,
-    );
+    // S2-07a supplies the gateway role; S2-07c adds the master key when DB sessions are used.
+    expect(zalo).toMatch(/^ {6}<<: \[\*redis-env, \*db-location, \*db-gateway-env\]$/m);
     const gatewayEnv = /\nx-db-gateway-env: &db-gateway-env\n((?: {2}.+\n)+)/.exec(compose)?.[1];
     expect(gatewayEnv).toBe(
       '  DB_GATEWAY_USER: spa_gateway\n  DB_GATEWAY_PASSWORD: ${SPA_GATEWAY_PASSWORD:-spa-gateway-dev-only}\n',
     );
     expect(zalo).not.toMatch(
-      /\*db-(?:app|relay|platform)-env|DB_(?:USER|PASSWORD|MIGRATOR_|PLATFORM_|RELAY_)|POSTGRES|\.\/apps|\.:\//,
+      /\*db-(?:app|relay|platform)-env|DB_(?:USER|PASSWORD|MIGRATOR_|PLATFORM_|RELAY_)|POSTGRES|CRYPTO_|\*crypto-env|\.\/apps|\.:\//,
     );
     const dockerfile = read('deploy/docker/zalo-gateway.Dockerfile');
     expect(dockerfile).toContain('install -d -o node -g node -m 0700 /data');

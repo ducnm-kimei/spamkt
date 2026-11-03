@@ -32,7 +32,8 @@ BEGIN
       (p='SELECT' AND col.attname=ANY(ARRAY['desired_state','id','kind','lifecycle','self_uid','session_enc','session_key_version','tenant_id'])) OR
       (p='UPDATE' AND col.attname=ANY(ARRAY['display_name','self_uid','session_enc','session_key_version','updated_at'])))) OR
       (tbl.relname='tenant_encryption_keys' AND p='SELECT' AND col.attname=ANY(ARRAY[
-       'created_at','dek_kcv','id','key_version','master_key_kcv','master_key_version','tenant_id','wrapped_dek_enc']));
+       'created_at','dek_kcv','id','key_version','master_key_kcv','master_key_version','tenant_id','wrapped_dek_enc'])) OR
+      (tbl.relname='tenant_index_keys' AND p='SELECT' AND col.attname='tenant_id');
     IF has_column_privilege('spa_gateway',tbl.oid,col.attname,p) IS DISTINCT FROM allowed THEN
      RAISE EXCEPTION 'gateway column privilege %.% %',tbl.relname,col.attname,p;
     END IF;
@@ -51,6 +52,11 @@ BEGIN
  IF EXISTS (SELECT 1 FROM pg_proc f, aclexplode(f.proacl) acl WHERE f.oid=fn
    AND (acl.grantee NOT IN (f.proowner,'spa_gateway'::regrole) OR acl.is_grantable)) THEN
   RAISE EXCEPTION 'unexpected function ACL (including PUBLIC)';
+ END IF;
+ IF EXISTS (SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace
+   WHERE n.nspname='public' AND f.prosecdef AND f.oid<>fn
+    AND has_function_privilege('spa_gateway',f.oid,'EXECUTE')) THEN
+  RAISE EXCEPTION 'gateway may execute another definer';
  END IF;
  -- Each fixture write has its own tenant context; no truncation, always rolled back.
  PERFORM set_config('app.tenant_id',a::text,true);

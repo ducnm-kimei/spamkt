@@ -8,12 +8,16 @@
 -- Rollback (one transaction, as spa_migrator):
 -- BEGIN; DROP FUNCTION "public"."gateway_list_channel_accounts"();
 -- REVOKE SELECT ("desired_state", "id", "kind", "lifecycle", "self_uid", "session_enc", "session_key_version", "tenant_id"), UPDATE ("display_name", "self_uid", "session_enc", "session_key_version", "updated_at") ON TABLE "public"."channel_accounts" FROM spa_gateway;
--- REVOKE SELECT ("created_at", "dek_kcv", "id", "key_version", "master_key_kcv", "master_key_version", "tenant_id", "wrapped_dek_enc") ON TABLE "public"."tenant_encryption_keys" FROM spa_gateway; COMMIT;
+-- REVOKE SELECT ("created_at", "dek_kcv", "id", "key_version", "master_key_kcv", "master_key_version", "tenant_id", "wrapped_dek_enc") ON TABLE "public"."tenant_encryption_keys" FROM spa_gateway;
+-- REVOKE SELECT ("tenant_id") ON TABLE "public"."tenant_index_keys" FROM spa_gateway; COMMIT;
 GRANT SELECT ("desired_state", "id", "kind", "lifecycle", "self_uid", "session_enc", "session_key_version", "tenant_id") ON TABLE "public"."channel_accounts" TO spa_gateway;
 --> statement-breakpoint
 GRANT UPDATE ("display_name", "self_uid", "session_enc", "session_key_version", "updated_at") ON TABLE "public"."channel_accounts" TO spa_gateway;
 --> statement-breakpoint
 GRANT SELECT ("created_at", "dek_kcv", "id", "key_version", "master_key_kcv", "master_key_version", "tenant_id", "wrapped_dek_enc") ON TABLE "public"."tenant_encryption_keys" TO spa_gateway;
+--> statement-breakpoint
+-- Existing keys only: the index-key existence probe needs tenant_id, never index key material.
+GRANT SELECT ("tenant_id") ON TABLE "public"."tenant_index_keys" TO spa_gateway;
 --> statement-breakpoint
 CREATE FUNCTION "public"."gateway_list_channel_accounts"()
  RETURNS TABLE (tenant_id uuid, channel_account_id uuid, desired_state text)

@@ -346,7 +346,7 @@ describe('migrations 0000-0003: tenant tables', () => {
             ]
           : table === 'tenant_encryption_keys'
             ? // S2-07a, 0037; erd.md §2.1: only the eight TenantKeyRepository projection columns
-              // for versioned DEK reads under RLS. No table-wide SELECT or key writes.
+              // for existing DEK reads under RLS. Gateway never creates keys.
               [
                 'created_at',
                 'dek_kcv',
@@ -361,7 +361,10 @@ describe('migrations 0000-0003: tenant tables', () => {
                 col,
                 privileges: 'SELECT',
               }))
-            : [],
+            : table === 'tenant_index_keys'
+              ? // S2-07a: existence probe only; never index key material or key writes.
+                [{ grantee: 'spa_gateway', col: 'tenant_id', privileges: 'SELECT' }]
+              : [],
       );
     },
   );
