@@ -847,6 +847,21 @@ describe('history deduplication', () => {
 });
 
 describe('durable recent history ids', () => {
+  it('does not suppress valid history after a live copy failed normalization', async () => {
+    const normalize = vi.fn(normalizeMessage);
+    normalize.mockImplementationOnce(() => ({ ok: false, reason: 'schema_mismatch' }));
+    const t = setup({ ingress: { normalizeMessage: normalize } });
+    await t.ingress.message(raw('42'));
+    expect(t.redis.log).toContain('rejection:schema_mismatch');
+    await t.ingress.history([raw('42')], 0);
+    expect(t.redis.log).toEqual([
+      'raw:message',
+      'rejection:schema_mismatch',
+      'raw:old_messages',
+      'event:42',
+    ]);
+  });
+
   it('an empty batch writes nothing and live messages suppress history copies', async () => {
     const t = setup();
     await t.ingress.history([], 0);

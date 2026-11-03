@@ -5,6 +5,7 @@ import { zaloEventsStreamKey, type SendCommand } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import type { RawStreamClient, RawStreamEntry } from '../channel/raw-consumer.js';
+import type { TrimClient, TrimResult } from '../channel/stream-trim.js';
 import { DEFAULT_SEND_LIMITS } from '../channel/send-limits.js';
 import { AccountScopeError } from '../channel/send-queue.js';
 import { QR_EVENT, type QrEvent, type ZcaApi, type ZcaClient } from '../channel/zca-port.js';
@@ -66,7 +67,7 @@ const until = async (cond: () => boolean) => {
 class FakeStore implements WorkerStore {
   readonly trimAgeMs = 259_200_000;
   readonly trim = {
-    trim: vi.fn(async () => ({ trimmed: 0, reason: 'ok' as const, minId: null })),
+    trim: vi.fn<TrimClient['trim']>(async () => ({ trimmed: 0, reason: 'ok', minId: null })),
   };
   readonly entries: (RawStreamEntry & { key: string })[] = [];
   readonly pel = new Set<string>();
@@ -194,6 +195,7 @@ function setup(o: Options = {}) {
   const posted: ChildMessage[] = [];
   const exits: number[] = [];
   const codes: string[] = [];
+  const trims: [TrimResult['reason'], number][] = [];
   const open = vi.fn(o.open ?? (async () => store));
   const sdk = vi.fn(() => client);
   const worker = new SessionWorker({
@@ -202,6 +204,7 @@ function setup(o: Options = {}) {
     exit: (code) => void exits.push(code),
     open,
     onError: (code) => void codes.push(code),
+    onTrimmed: (reason, count) => void trims.push([reason, count]),
     time: { ...time.deps, wall },
     scheduler: time.scheduler,
     sdk,
@@ -243,7 +246,21 @@ function setup(o: Options = {}) {
   const results = () => of('send_result').map((m) => [m.requestId, m.result]);
   const qrEvent = (type: QrEvent['type'], data: unknown = null) =>
     qr!({ type, data, actions: null });
-  const s = { ...time, io, store, listener, api, client, sdk, open, worker, posted, exits, codes };
+  const s = {
+    ...time,
+    io,
+    store,
+    listener,
+    api,
+    client,
+    sdk,
+    open,
+    worker,
+    posted,
+    exits,
+    codes,
+    trims,
+  };
   const all = { ...s, start, of, states, connect, send, ack, results, qrEvent };
   running.push(all);
   return all;
@@ -695,6 +712,28 @@ describe('session worker end paths (review round 1)', () => {
 });
 
 describe('account stream trimmer', () => {
+  it('reports only the first missing group and positive trim counts', async () => {
+    const store = new FakeStore();
+    store.trim.trim
+      .mockResolvedValueOnce({ trimmed: 0, reason: 'missing_group', minId: null })
+      .mockResolvedValueOnce({ trimmed: 0, reason: 'missing_group', minId: null })
+      .mockResolvedValueOnce({ trimmed: 0, reason: 'ok', minId: '1-0' })
+      .mockResolvedValueOnce({ trimmed: 7, reason: 'ok', minId: '10-0' });
+    const t = setup({ store });
+    await t.connect();
+    for (let i = 0; i < 4; i++) {
+      await t.advance(60_000);
+      t.listener.emit('old_messages', [], 0);
+      await flush();
+    }
+    expect(t.trims).toEqual([
+      ['missing_group', 0],
+      ['ok', 7],
+    ]);
+    expect(t.exits).toEqual([]);
+    await t.worker.stop();
+  });
+
   it('starts after recovery, reports failures without exiting, and stops at shutdown', async () => {
     const store = new FakeStore();
     let release!: () => void;

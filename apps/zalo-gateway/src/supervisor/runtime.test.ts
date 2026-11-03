@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eventually } from '@spamkt/shared/testing/eventually';
 import { afterAll, describe, expect, it } from 'vitest';
-import { GatewayConfigError } from '../config.js';
+import { GatewayConfigError, loadGatewayConfig } from '../config.js';
 import { createGatewayLogger } from '../logger.js';
 import type { SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
@@ -94,6 +94,13 @@ describe('createSupervisor', () => {
       REDIS_HOST: 'redis',
       REDIS_PASSWORD: 'pw',
     });
+  });
+
+  it('passes the configured trim age to the child configuration', () => {
+    const parent = { ...env, ZALO_STREAM_TRIM_AGE_HOURS: '720' };
+    const child = childEnv(parent);
+    expect(child.ZALO_STREAM_TRIM_AGE_HOURS).toBe('720');
+    expect(loadGatewayConfig(child).streamTrimAgeMs).toBe(720 * 3_600_000);
   });
 
   it('passes the non-secret runtime (PATH, HOME, TMPDIR, extra CA), never a proxy URL', () => {

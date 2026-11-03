@@ -5,7 +5,7 @@
 //   admission granted, an append durable) for `stallTimeoutMs` while commands or outputs wait a
 //   sticky `ingest_stalled`; it exceeds the writer's own bound, so a writer fault is reported
 //   first. An `old_messages` batch is one
-//   command issuing items one by one, skipping history msgIds whose raw is already durable.
+//   command issuing items one by one, skipping history msgIds already durable and normalized.
 //   Inputs are copied (structuredClone) and stamped with their receive time on arrival (kept in
 //   the raw envelope as `receivedAt`, so a replay reuses it).
 // • Raw first: each item's raw append (`{ listener, payload }`, history adds `threadType`) is
@@ -411,17 +411,6 @@ export class Ingress {
     const ctx: EntryContext = { raw, seq: ++this.seq };
     if (self) this.waiters.set(ctx.seq, self);
     if (raw.deadLetter) return this.finish(ctx, 'dead_letter'); // never interpreted
-    // Remember only durable new raws: the first copy stays until every group acked it.
-    // A restart forgets this bounded cache; the core deduplicates that repeated batch.
-    if (mode === 'message' && !stored) {
-      const key = messageKey(envelope.payload);
-      if (key !== undefined) {
-        this.recent.delete(key);
-        this.recent.set(key, true);
-        if (this.recent.size > this.o.recentIds)
-          this.recent.delete(this.recent.keys().next().value!);
-      }
-    }
     if (mode === 'raw_only') return this.finish(ctx, 'raw_only');
     if (mode === 'malformed') return this.rejection(ctx, { ok: false, reason: 'schema_mismatch' });
     if (mode === 'undo') {
@@ -433,6 +422,18 @@ export class Ingress {
     const r = this.normalize(() => this.o.normalizeMessage(scope, envelope.payload, at));
     if (!r.ok) return this.rejection(ctx, r);
     await this.emit(this.o.correlator.accept(r.event, ctx));
+    // Remember only normalized, accepted messages with durable new raws.
+    // The first copy stays until every group acked it.
+    // A restart forgets this bounded cache; the core deduplicates that repeated batch.
+    if (mode === 'message' && !stored) {
+      const key = messageKey(envelope.payload);
+      if (key !== undefined) {
+        this.recent.delete(key);
+        this.recent.set(key, true);
+        if (this.recent.size > this.o.recentIds)
+          this.recent.delete(this.recent.keys().next().value!);
+      }
+    }
   }
 
   /** A throwing normalizer rejects the raw entry, never skips it. */

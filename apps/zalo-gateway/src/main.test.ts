@@ -467,6 +467,7 @@ describe('local Docker profile', () => {
       'ZALO_DATA_DIR',
       'ZALO_DEV_HTTP',
       'ZALO_DEV_HTTP_ORIGIN',
+      'ZALO_STREAM_TRIM_AGE_HOURS',
     ]);
     expect(zalo).toContain(
       'ZALO_CREDENTIALS_KEY_FILE: ${ZALO_CREDENTIALS_KEY_HOST_FILE:+/run/secrets/zalo_credentials_key}',

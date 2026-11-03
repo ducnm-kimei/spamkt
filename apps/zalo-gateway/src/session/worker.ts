@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { sessionStatusSchema, type SendCommand, type SendResult } from '@spamkt/shared';
 import { type EntryContext, Ingress } from '../channel/ingest.js';
 import { EchoCorrelator } from '../channel/origin.js';
-import { StreamTrimmer, type TrimClient } from '../channel/stream-trim.js';
+import { StreamTrimmer, type TrimClient, type TrimResult } from '../channel/stream-trim.js';
 import { RawConsumer, type RawStreamClient } from '../channel/raw-consumer.js';
 import { resolveSendLimits, systemClock, type QuotaSnapshot } from '../channel/send-limits.js';
 import type { SendLimits } from '../channel/send-limits.js';
@@ -44,6 +44,7 @@ export interface WorkerDeps {
   post: (message: ipc.ChildMessage) => Promise<void>; // resolves once handed to the IPC channel
   exit: (code: number) => void;
   open: () => Promise<WorkerStore>; // reads the config: GatewayConfigError blocks
+  onTrimmed?: (reason: TrimResult['reason'], count: number) => unknown;
   onError?: (code: string) => void; // stable lower_snake codes only
   time?: SendQueueDeps;
   scheduler?: Scheduler;
@@ -69,6 +70,7 @@ export class SessionWorker {
   #ingress: Ingress | null = null;
   #consumer: RawConsumer | null = null;
   #trimmer: StreamTrimmer | null = null;
+  #missingTrimGroupReported = false;
   #channel: QueuedChannel<never> | null = null;
   readonly #sends = new Map<string, { command: SendCommand; done: Promise<void> }>();
   readonly #begun = new Set<string>(); // externalMessageIds whose provider call may have started
@@ -148,6 +150,13 @@ export class SessionWorker {
         minAgeMs: store.trimAgeMs,
         scheduler: this.#scheduler,
         onError: (code) => this.#report(code),
+        onTrimmed: (r) => {
+          if (r.trimmed > 0 || (r.reason === 'missing_group' && !this.#missingTrimGroupReported)) {
+            if (r.reason === 'missing_group') this.#missingTrimGroupReported = true;
+            return this.#d.onTrimmed?.(r.reason, r.trimmed);
+          }
+          return undefined;
+        },
       });
       this.#trimmer.start();
       this.#channel = this.#createChannel(m, ingress, limits);

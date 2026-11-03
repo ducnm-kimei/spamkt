@@ -21,7 +21,10 @@ export const CHILD_MODULE = fileURLToPath(
 );
 
 /** What the child reads (config.ts): never the key file, the account list or other secrets. */
-const CHILD_ENV = 'NODE_ENV LOG_LEVEL REDIS_HOST REDIS_PORT REDIS_DB REDIS_PASSWORD'.split(' ');
+const CHILD_ENV =
+  'NODE_ENV LOG_LEVEL REDIS_HOST REDIS_PORT REDIS_DB REDIS_PASSWORD ZALO_STREAM_TRIM_AGE_HOURS'.split(
+    ' ',
+  );
 const REFUSED = ['REDIS_USERNAME', 'REDIS_TLS', 'REDIS_TLS_CA_FILE']; // the child refuses them too
 /**
  * Non-secret process runtime (#118); a private CA the child needs to log in. No HTTP(S)_PROXY or

@@ -1,13 +1,23 @@
-import { zaloEventsStreamKey, zaloGatewayGroup, ZALO_CORE_GROUP } from '@spamkt/shared';
+import {
+  zaloEventsStreamKey,
+  zaloGatewayGroup,
+  ZALO_CORE_GROUP,
+  ZALO_DEAD_LETTER_STREAM,
+} from '@spamkt/shared';
 import type { Redis } from 'ioredis';
 import { systemScheduler, type Scheduler } from '../session/lifecycle.js';
 import { MAX_TIMEOUT_MS } from '../stall.js';
 import { positiveInt } from '../stream.js';
 
 export const TRIM_EVERY_MS = 60_000;
+/** Work caps per tick; approximate trimming may retain one partial Redis macro node. */
+export const TRIM_LIMIT = 1000;
+export const DEAD_REFERENCE_SCAN_LIMIT = 1000;
 
-// Each group's smallest pending id, or its last delivered id when idle, protects every PEL
-// entry and unread entry. Keep last-delivered itself: conservative, no 64-bit seq increment.
+// Protect pending/unread entries and raws referenced by dead letters. Unknown group progress
+// or an incomplete dead-letter scan disables trimming. Groups MUST be created at 0, never $:
+// Redis cannot distinguish all historical skips from completed reads after subsequent delivery.
+// Keep last-delivered itself: conservative, no 64-bit seq increment.
 // Atomic inspection + trim prevents a group being recreated behind the bound between commands.
 export const TRIM_SCRIPT = `
 local key = KEYS[1]
@@ -18,14 +28,23 @@ local groups = redis.call('XINFO', 'GROUPS', key)
 local names = {}
 local bounds = {}
 for _, group in ipairs(groups) do
-  local name, last
+  local name, last, read, lag, consumers
   for i = 1, #group, 2 do
     if group[i] == 'name' then name = group[i + 1] end
     if group[i] == 'last-delivered-id' then last = group[i + 1] end
+    if group[i] == 'entries-read' then read = group[i + 1] end
+    if group[i] == 'lag' then lag = group[i + 1] end
+    if group[i] == 'consumers' then consumers = group[i + 1] end
   end
   names[name] = true
   local pending = redis.call('XPENDING', key, name)
   bounds[#bounds + 1] = pending[1] > 0 and pending[2] or last
+  if type(read) ~= 'number' or read < 0 or type(lag) ~= 'number' or lag < 0 or not consumers or consumers == 0 then
+    bounds[#bounds + 1] = '0-0'
+  elseif lag > 0 then
+    local unread = redis.call('XRANGE', key, '(' .. last, '+', 'COUNT', 1)
+    if #unread > 0 then bounds[#bounds + 1] = unread[1][1] end
+  end
 end
 for i = 2, #ARGV do
   if not names[ARGV[i]] then return {0, 'missing_group', false} end
@@ -43,7 +62,24 @@ local minid = tostring(cutoff) .. '-0'
 for _, bound in ipairs(bounds) do
   if less(bound, minid) then minid = bound end
 end
-local n = redis.call('XTRIM', key, 'MINID', minid)
+if minid == '0-0' then return {0, 'ok', minid} end
+-- Shared dead letters are read in the SAME atomic operation, never modified here.
+-- Fail closed if the bounded scan cannot account for every reference.
+if redis.call('XLEN', KEYS[2]) > ${DEAD_REFERENCE_SCAN_LIMIT} then return {0, 'ok', '0-0'} end
+local dead = redis.call('XRANGE', KEYS[2], '-', '+', 'COUNT', ${DEAD_REFERENCE_SCAN_LIMIT})
+local account = string.sub(key, 13)
+for _, entry in ipairs(dead) do
+  local owner, raw
+  local fields = entry[2]
+  for i = 1, #fields, 2 do
+    if fields[i] == 'channel_account_id' then owner = fields[i + 1] end
+    if fields[i] == 'raw_id' then raw = fields[i + 1] end
+  end
+  if owner == account and raw and string.match(raw, '^%d+%-%d+$') and less(raw, minid) then
+    minid = raw
+  end
+end
+local n = redis.call('XTRIM', key, 'MINID', '~', minid, 'LIMIT', ${TRIM_LIMIT})
 return {n, 'ok', minid}
 `;
 
@@ -56,10 +92,17 @@ export interface TrimClient {
   trim(key: string, minAgeMs: number, groups: readonly string[]): Promise<TrimResult>;
 }
 
-export function redisTrimClient(redis: Redis): TrimClient {
+export function redisTrimClient(redis: Redis, deadLetterKey = ZALO_DEAD_LETTER_STREAM): TrimClient {
   return {
     async trim(key, minAgeMs, groups) {
-      const r: unknown = await redis.eval(TRIM_SCRIPT, 1, key, String(minAgeMs), ...groups);
+      const r: unknown = await redis.eval(
+        TRIM_SCRIPT,
+        2,
+        key,
+        deadLetterKey,
+        String(minAgeMs),
+        ...groups,
+      );
       if (
         !Array.isArray(r) ||
         r.length !== 3 ||
@@ -85,7 +128,7 @@ export function trimAccountStream(
   channelAccountId: string,
   minAgeMs: number,
 ): Promise<TrimResult> {
-  positiveInt('minAgeMs', minAgeMs, MAX_TIMEOUT_MS);
+  positiveInt('minAgeMs', minAgeMs);
   const key = zaloEventsStreamKey(channelAccountId);
   return client.trim(key, minAgeMs, [zaloGatewayGroup(channelAccountId), ZALO_CORE_GROUP]);
 }
@@ -109,7 +152,7 @@ export class StreamTrimmer {
   private started = false;
 
   constructor(private readonly o: TrimmerOptions) {
-    positiveInt('minAgeMs', o.minAgeMs, MAX_TIMEOUT_MS);
+    positiveInt('minAgeMs', o.minAgeMs);
     zaloEventsStreamKey(o.channelAccountId);
     this.everyMs = positiveInt('everyMs', o.everyMs ?? TRIM_EVERY_MS, MAX_TIMEOUT_MS);
     this.scheduler = o.scheduler ?? systemScheduler;

@@ -69,6 +69,8 @@ export function runChild(
       proc.exit(code);
     },
     open: () => openStore(env, scoped),
+    onTrimmed: (reason, count) =>
+      scoped.info(GATEWAY_LOG.streamTrim, { code: reason.toUpperCase(), count }),
     onError: (code) => scoped.warn(GATEWAY_LOG.sessionError, { code: code.toUpperCase() }),
     ...overrides,
   });
