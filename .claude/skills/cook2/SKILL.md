@@ -117,6 +117,7 @@ Sau khi mở: `scripts/cook2-progress.sh pr <target> <PR> opened`, `step=pr_open
 
 `step=verifying`. `phase.sh` đã chạy `migrate`, `gen`, `fmt`, `lint`, test; đọc kết quả, **không chạy lại** khi đã `VERIFY: pass`. Chạy thêm phần còn thiếu: `make gen-check` (sinh lại phải không có diff), `scripts/cook2-helpers/vt.sh` khi chạm `apps/web`, `make web-check` khi chạm giao diện.
 - Chạm DB, phân quyền, cách ly dữ liệu, định danh: phải có **toàn bộ** `make test` (kể cả `test-sql`) xanh trước khi merge; đừng đặt `COOK2_TEST_CMD` cho các phase này (khoảng 15 phút là bình thường). Test lọc theo gói từng bỏ lọt lỗi.
+- `make migrate` báo `catalog-gate:`: `verify.sh` tự tạo lại DB của project này một lần (DB cũ lệch do migration từng sửa trước khi merge). Vẫn đỏ mới là lỗi thật.
 - Vẫn đỏ sau vòng tự động: đọc `<W>/verify-<phase>.txt` rồi trả yêu cầu sửa cho Codex qua `COOK2_RESUME`.
 - **Tối đa 2 vòng sửa của Claude** cho cả kiểm chứng và review gộp lại, `phase.sh` chặn bằng mã thoát 3. Hết vòng: `step=blocked`, `cook2-progress.sh pr <target> <PR> blocked`, báo chủ dự án theo §7. **Không** tìm cách vượt giới hạn.
 - Lỗi thường gặp ở output Codex, kiểm kỹ: code sinh (cột nhập nhằng, kiểu trùng tên, bọc kiểu phản hồi OpenAPI), tên helper test trùng, format/lint, test khẳng định đúng danh sách cột, hợp đồng API khác giới hạn thật của kho lưu trữ.

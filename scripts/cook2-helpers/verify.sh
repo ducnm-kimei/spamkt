@@ -5,7 +5,8 @@
 #   COOK2_TEST_CMD="make test-api" ...   # default make test; "none" skips tests
 #
 # Stages: make up, make migrate, make gen, make fmt, make lint, tests. Full logs stay in <W>; only a short
-# excerpt is printed and kept in <W>/verify-<code>.txt, ready to hand to Codex.
+# excerpt is printed and kept in <W>/verify-<code>.txt, ready to hand to Codex. A catalog gate failure in
+# make migrate rebuilds this project's database once before it counts as red.
 # Last line: VERIFY: pass | VERIFY: fail <stage>. Exit: 0 pass, 1 red, 2 the stack did not start.
 set -uo pipefail
 # shellcheck source=common.sh
@@ -31,7 +32,15 @@ red() { # $1 stage, $2 log, $3 exit code
 GEN="$W/gen-$CODE.log"
 : > "$GEN"
 make up >> "$GEN" 2>&1 || red up "$GEN" 2
-make migrate >> "$GEN" 2>&1 || red migrate "$GEN" 1
+if ! make migrate >> "$GEN" 2>&1; then
+  # A migration edited before its PR merged leaves this stack's database out of step with the catalog
+  # contract. That is not a code bug: rebuild the database once (never the owner's stack, see common.sh).
+  grep -q 'catalog-gate:' "$GEN" || red migrate "$GEN" 1
+  echo "catalog gate red: rebuilding database of $COMPOSE_PROJECT_NAME once"
+  docker compose down -v --remove-orphans >> "$GEN" 2>&1
+  make up >> "$GEN" 2>&1 || red up "$GEN" 2
+  make migrate >> "$GEN" 2>&1 || red migrate "$GEN" 1
+fi
 make gen >> "$GEN" 2>&1 || red gen "$GEN" 1
 make fmt > "$W/fmt-$CODE.log" 2>&1 || red fmt "$W/fmt-$CODE.log" 1
 make lint > "$W/lint-$CODE.log" 2>&1 || red lint "$W/lint-$CODE.log" 1
