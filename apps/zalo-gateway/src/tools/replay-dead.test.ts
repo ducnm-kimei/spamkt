@@ -4,9 +4,11 @@ import type { Redis } from 'ioredis';
 import { v7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { connectRedis, EventStreamWriter, redisStreamClient, type StreamScope } from '../stream.js';
+import * as normalizers from '../channel/normalize.js';
 import type { RawStreamEntry } from '../channel/raw-consumer.js';
 import {
   formatResults,
+  replayRawMarker,
   replayDeadLetters,
   redisDeadLetterClient,
   type DeadLetterClient,
@@ -51,11 +53,14 @@ class Fake implements DeadLetterClient {
   });
   appendOnce = vi.fn(
     async (key: string, _markers: string, deadId: string, fields: readonly string[]) => {
-      const done = this.markers.get(deadId);
-      if (done) return { id: done, existing: true };
+      const body = mapFields(fields);
+      const rawKey = replayRawMarker(body.channel_account_id!, body.raw_id!, body.raw_append_id!);
+      const done = this.markers.get(rawKey) ?? this.markers.get(deadId);
+      if (done && /^\d+-\d+$/.test(done)) return { id: done, existing: true };
       const id = '9000-0';
       this.rows.set(key, [...(this.rows.get(key) ?? []), { id, fields: mapFields(fields) }]);
       this.markers.set(deadId, id);
+      this.markers.set(rawKey, id);
       return { id, existing: false };
     },
   );
@@ -132,7 +137,10 @@ describe('replayDeadLetters in memory', () => {
   });
   it('reports a marker without appending and repairs a missed unpin', async () => {
     const f = fixture();
-    f.client.markers.set(f.dead.id, '9000-0');
+    f.client.markers.set(
+      replayRawMarker(f.options.channelAccountId, f.raw.id, f.raw.fields.append_id),
+      '9000-0',
+    );
     expect((await replayDeadLetters(f.client, f.options))[0]).toMatchObject({
       outcome: 'already_replayed',
       eventId: '9000-0',
@@ -159,6 +167,7 @@ describe('replayDeadLetters in memory', () => {
     { kind: 'event' },
     { append_id: v7() },
     { channel_kind: 'zalo_oa' },
+    { v: '2' },
   ])('rejects mismatched raw %j', async (patch) => {
     const f = fixture();
     Object.assign(f.raw.fields, patch);
@@ -194,18 +203,19 @@ describe('replayDeadLetters in memory', () => {
     expect(await replayDeadLetters(f.client, f.options)).toEqual([]);
     expect(f.client.marker).not.toHaveBeenCalled();
   });
-  it('marks auxiliary raw_only, then reports already_replayed', async () => {
+  it('keeps auxiliary raw_only retryable and pinned', async () => {
     const f = fixture();
     f.raw.fields.payload = JSON.stringify({ listener: 'seen_messages', payload: {} });
     expect((await replayDeadLetters(f.client, f.options))[0]?.outcome).toBe('raw_only');
-    expect(f.client.mark).toHaveBeenCalledWith(f.options.markerKey, f.dead.id, 'raw_only');
+    expect(f.client.mark).not.toHaveBeenCalled();
+    expect(f.client.unpin).not.toHaveBeenCalled();
     expect((await replayDeadLetters(f.client, f.options))[0]).toEqual({
       deadId: f.dead.id,
-      outcome: 'already_replayed',
+      outcome: 'raw_only',
     });
   });
   it.each(['seen', 'broken-json', 'missing-msg-id'])(
-    'marks still_rejected for %s',
+    'keeps still_rejected retryable and pinned for %s',
     async (mode) => {
       const f = fixture();
       const payload = message();
@@ -219,11 +229,8 @@ describe('replayDeadLetters in memory', () => {
         outcome: 'still_rejected',
         code,
       });
-      expect(f.client.mark).toHaveBeenCalledWith(
-        f.options.markerKey,
-        f.dead.id,
-        `rejected:${code}`,
-      );
+      expect(f.client.mark).not.toHaveBeenCalled();
+      expect(f.client.unpin).not.toHaveBeenCalled();
       expect(f.client.appendOnce).not.toHaveBeenCalled();
     },
   );
@@ -235,7 +242,7 @@ describe('replayDeadLetters in memory', () => {
     expect(f.client.mark).not.toHaveBeenCalled();
     expect(f.client.unpin).not.toHaveBeenCalled();
   });
-  it('keeps self messages provisional other_device without a correlator', async () => {
+  it('keeps self messages provisional other_device without restored send context', async () => {
     const f = fixture();
     const payload = { ...message(), isSelf: true };
     f.raw.fields.payload = JSON.stringify({ listener: 'message', payload });
@@ -243,6 +250,105 @@ describe('replayDeadLetters in memory', () => {
     const event = JSON.parse(mapFields(f.client.appendOnce.mock.calls[0]![3]).payload!);
     expect(event.origin).toBe('other_device');
     expect(event.direction).toBe('outbound');
+  });
+  it.each([true, false])(
+    'infers self=%s from trusted session selfUid when the flag is absent',
+    async (self) => {
+      const f = fixture();
+      const payload = message() as Omit<ReturnType<typeof message>, 'isSelf'> & {
+        isSelf?: boolean;
+      };
+      delete payload.isSelf;
+      f.raw.fields.payload = JSON.stringify({ listener: 'message', payload });
+      await replayDeadLetters(f.client, {
+        ...f.options,
+        selfUid: self ? payload.data.uidFrom : '3000000000000000003',
+      });
+      const event = JSON.parse(mapFields(f.client.appendOnce.mock.calls[0]![3]).payload!);
+      expect(event.direction).toBe(self ? 'outbound' : 'inbound');
+    },
+  );
+  it('cannot replay an unclassified sender without trusted selfUid; never marks or unpins', async () => {
+    const f = fixture();
+    const payload = message() as Omit<ReturnType<typeof message>, 'isSelf'> & { isSelf?: boolean };
+    delete payload.isSelf;
+    f.raw.fields.payload = JSON.stringify({ listener: 'message', payload });
+    expect((await replayDeadLetters(f.client, f.options))[0]?.outcome).toBe(
+      'cannot_replay_missing_self',
+    );
+    expect(f.client.mark).not.toHaveBeenCalled();
+    expect(f.client.unpin).not.toHaveBeenCalled();
+    expect(f.client.appendOnce).not.toHaveBeenCalled();
+    expect(
+      (await replayDeadLetters(f.client, { ...f.options, selfUid: payload.data.uidFrom }))[0]
+        ?.outcome,
+    ).toBe('replayed');
+  });
+  it.each(['raw_only', 'rejected:schema_mismatch'])(
+    'ignores a legacy terminal marker %s',
+    async (marker) => {
+      const f = fixture();
+      f.client.markers.set(f.dead.id, marker);
+      expect((await replayDeadLetters(f.client, f.options))[0]?.outcome).toBe('replayed');
+      expect(f.client.appendOnce).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('retries successfully after a normalizer repair', async () => {
+    const f = fixture();
+    const rejected = vi
+      .spyOn(normalizers, 'normalizeMessage')
+      .mockReturnValueOnce({ ok: false, reason: 'schema_mismatch' });
+    try {
+      expect((await replayDeadLetters(f.client, f.options))[0]?.outcome).toBe('still_rejected');
+      expect(f.client.markers.size).toBe(0);
+      expect(f.client.unpin).not.toHaveBeenCalled();
+      expect((await replayDeadLetters(f.client, f.options))[0]?.outcome).toBe('replayed');
+      expect(f.client.appendOnce).toHaveBeenCalledTimes(1);
+    } finally {
+      rejected.mockRestore();
+    }
+  });
+  it.each([false, true])(
+    'uses Ingress replay echo matching in both orders (echoFirst=%s)',
+    async (echoFirst) => {
+      const f = fixture();
+      const payload = { ...message(), isSelf: true };
+      f.raw.fields.payload = JSON.stringify({ listener: 'message', payload });
+      const externalMessageId = v7();
+      await replayDeadLetters(f.client, {
+        ...f.options,
+        sends: [
+          {
+            send: {
+              channelAccountId: f.options.channelAccountId,
+              externalMessageId,
+              origin: 'staff',
+              threadType: 'user',
+              threadId: payload.threadId,
+            },
+            ids: { externalEventId: payload.data.msgId },
+            echoFirst,
+          },
+        ],
+      });
+      const event = JSON.parse(mapFields(f.client.appendOnce.mock.calls[0]![3]).payload!);
+      expect(event.origin).toBe('staff');
+      expect(event.externalMessageId).toBe(externalMessageId);
+    },
+  );
+  it('deduplicates separate dead ids for one raw, even concurrently', async () => {
+    const f = fixture();
+    const second = { ...f.dead, id: '2001-0' };
+    f.client.rows.set(f.options.deadLetterKey!, [f.dead, second]);
+    await Promise.all([
+      replayDeadLetters(f.client, { ...f.options, ids: [f.dead.id] }),
+      replayDeadLetters(f.client, { ...f.options, ids: [second.id] }),
+    ]);
+    expect(f.client.rows.get(f.key)?.filter((e) => e.fields.kind === 'event')).toHaveLength(1);
+    f.client.rows.set(f.key, []); // raw may be trimmed after its group was successfully replayed
+    expect(
+      (await replayDeadLetters(f.client, { ...f.options, ids: [second.id] }))[0]?.outcome,
+    ).toBe('already_replayed');
   });
   it.each([false, true])(
     'normalizes undo and falls back to the raw timestamp or clock (clock=%s)',
@@ -354,7 +460,7 @@ describe('replayDeadLetters against Redis', () => {
     if (keys.length) await redis.del(...keys);
     await redis.quit();
   });
-  async function setup() {
+  async function setup(envelope: unknown = { listener: 'message', payload: message() }) {
     const scope: StreamScope = {
       tenantId: randomUUID(),
       channelAccountId: randomUUID(),
@@ -365,7 +471,7 @@ describe('replayDeadLetters against Redis', () => {
     const markerKey = `test:marker:${randomUUID()}`;
     keys.push(key, deadLetterKey, markerKey, zaloPinnedKey(scope.channelAccountId));
     const writer = new EventStreamWriter(redisStreamClient(redis), scope, { deadLetterKey });
-    const raw = await writer.appendRaw({ listener: 'message', payload: message() });
+    const raw = await writer.appendRaw(envelope);
     const rejection = await writer.appendRejection('replay_exhausted', raw);
     await writer.close();
     const options = { channelAccountId: scope.channelAccountId, deadLetterKey, markerKey };
@@ -421,4 +527,106 @@ describe('replayDeadLetters against Redis', () => {
     expect(await redis.zcard(zaloPinnedKey(b.scope.channelAccountId))).toBe(1);
     expect(await redis.xlen(a.options.deadLetterKey)).toBe(2);
   });
+  it('deduplicates two durable rejections of one raw and recovers a crash before unpin', async () => {
+    const f = await setup();
+    const writer = new EventStreamWriter(redisStreamClient(redis), f.scope, {
+      deadLetterKey: f.options.deadLetterKey,
+    });
+    const second = await writer.appendRejection('replay_exhausted', f.raw);
+    await writer.close();
+    const client = redisDeadLetterClient(redis);
+    const interrupted: DeadLetterClient = {
+      ...client,
+      unpin: async () => {
+        throw new Error('simulated crash after durable append');
+      },
+    };
+    await expect(
+      replayDeadLetters(interrupted, { ...f.options, ids: [f.rejection.id] }),
+    ).rejects.toThrow('simulated crash');
+    expect(await redis.zcard(zaloPinnedKey(f.scope.channelAccountId))).toBe(1);
+    expect(
+      await redis.hget(
+        f.options.markerKey,
+        replayRawMarker(f.scope.channelAccountId, f.raw.id, f.raw.appendId),
+      ),
+    ).toMatch(/^\d+-\d+$/);
+    const results = await Promise.all(
+      [f.rejection.id, second.id].map((id) =>
+        replayDeadLetters(client, { ...f.options, ids: [id] }),
+      ),
+    );
+    expect(results.flat().every((r) => r.outcome === 'already_replayed')).toBe(true);
+    expect(
+      (await redis.xrange(f.key, '-', '+')).filter(
+        ([, fields]) => mapFields(fields).kind === 'event',
+      ),
+    ).toHaveLength(1);
+    expect(await redis.zcard(zaloPinnedKey(f.scope.channelAccountId))).toBe(0);
+    expect(await redis.xlen(f.options.deadLetterKey)).toBe(2);
+    await redis.xdel(f.key, f.raw.id);
+    expect((await replayDeadLetters(client, { ...f.options, ids: [second.id] }))[0]?.outcome).toBe(
+      'already_replayed',
+    );
+  });
+  it('atomically deduplicates parallel runs for different dead ids referencing one raw', async () => {
+    const f = await setup();
+    const writer = new EventStreamWriter(redisStreamClient(redis), f.scope, {
+      deadLetterKey: f.options.deadLetterKey,
+    });
+    const second = await writer.appendRejection('schema_mismatch', f.raw);
+    await writer.close();
+    const client = redisDeadLetterClient(redis);
+    const results = await Promise.all(
+      [f.rejection.id, second.id].map((id) =>
+        replayDeadLetters(client, { ...f.options, ids: [id] }),
+      ),
+    );
+    expect(
+      results
+        .flat()
+        .map((r) => r.outcome)
+        .sort(),
+    ).toEqual(['already_replayed', 'replayed']);
+    expect(
+      (await redis.xrange(f.key, '-', '+')).filter(
+        ([, fields]) => mapFields(fields).kind === 'event',
+      ),
+    ).toHaveLength(1);
+    expect(await redis.zcard(zaloPinnedKey(f.scope.channelAccountId))).toBe(0);
+    expect(await redis.xlen(f.options.deadLetterKey)).toBe(2);
+  });
+  it.each(['raw_only', 'still_rejected', 'invalid_entry'])(
+    'retains the real pin for %s without a marker',
+    async (outcome) => {
+      const payload = message();
+      delete (payload.data as { msgId?: string }).msgId;
+      const f = await setup(
+        outcome === 'raw_only'
+          ? { listener: 'seen_messages', payload: {} }
+          : { listener: 'message', payload },
+      );
+      let deadId = f.rejection.id;
+      if (outcome === 'invalid_entry') {
+        const fields = mapFields(
+          (await redis.xrange(f.options.deadLetterKey, deadId, deadId))[0]![1],
+        );
+        fields.v = '2';
+        deadId = (await redis.xadd(
+          f.options.deadLetterKey,
+          '*',
+          ...Object.entries(fields).flat(),
+        ))!;
+      }
+      const before = await redis.xlen(f.options.deadLetterKey);
+      expect(
+        (await replayDeadLetters(redisDeadLetterClient(redis), { ...f.options, ids: [deadId] }))[0]
+          ?.outcome,
+      ).toBe(outcome);
+      expect(await redis.zcard(zaloPinnedKey(f.scope.channelAccountId))).toBe(1);
+      expect(await redis.hlen(f.options.markerKey)).toBe(0);
+      expect(await redis.xlen(f.key)).toBe(1);
+      expect(await redis.xlen(f.options.deadLetterKey)).toBe(before);
+    },
+  );
 });

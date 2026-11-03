@@ -10,8 +10,9 @@ import {
 } from '@spamkt/shared';
 import type { Redis } from 'ioredis';
 import type { RawStreamEntry } from '../channel/raw-consumer.js';
-import { replayMode } from '../channel/ingest.js';
-import { NORMALIZE_REJECTIONS, normalizeMessage, normalizeUndo } from '../channel/normalize.js';
+import { Ingress, type EntryContext } from '../channel/ingest.js';
+import { EchoCorrelator, type PendingSend, type SentIds } from '../channel/origin.js';
+import { NORMALIZE_REJECTIONS } from '../channel/normalize.js';
 import { GatewayConfigError, loadGatewayConfig, parseJson } from '../config.js';
 import { isDirectRun } from '../entry.js';
 import {
@@ -19,24 +20,29 @@ import {
   EventStreamWriter,
   PARK_REJECTIONS,
   RECORD_VERSION,
+  STREAM_ID,
+  APPEND_ID,
   type DeadLetterCode,
   type RejectionCode,
 } from '../stream.js';
 export const REPLAY_MARKERS = 'zalo:events:dead:replayed';
-const STREAM_ID = /^\d{1,15}-\d{1,20}$/;
-const APPEND_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const replayRawMarker = (account: string, rawId: string, appendId: string) =>
+  `raw:${account.toLowerCase()}:${rawId}:${appendId.toLowerCase()}`;
 const CODES: ReadonlySet<string> = new Set([...NORMALIZE_REJECTIONS, ...PARK_REJECTIONS]);
 export const APPEND_ONCE_SCRIPT = `
-local done = redis.call('HGET', KEYS[2], ARGV[1])
-if done then return {done, 1} end
-local id = redis.call('XADD', KEYS[1], '*', unpack(ARGV, 2))
-redis.call('HSET', KEYS[2], ARGV[1], id)
+local done = redis.call('HGET', KEYS[2], ARGV[2])
+if not done then done = redis.call('HGET', KEYS[2], ARGV[1]) end
+if done and string.match(done, '^%d+%-%d+$') then
+  redis.call('HSET', KEYS[2], ARGV[1], done, ARGV[2], done)
+  return {done, 1}
+end
+local id = redis.call('XADD', KEYS[1], '*', unpack(ARGV, 3))
+redis.call('HSET', KEYS[2], ARGV[1], id, ARGV[2], id)
 return {id, 0}
 `;
 export interface DeadLetterClient {
   range(key: string, start: string, end: string, count: number): Promise<RawStreamEntry[]>;
   marker(markerKey: string, deadId: string): Promise<string | null>;
-  mark(markerKey: string, deadId: string, value: string): Promise<void>;
   appendOnce(
     streamKey: string,
     markerKey: string,
@@ -72,17 +78,21 @@ export function redisDeadLetterClient(redis: Redis): DeadLetterClient {
       if (value !== null && typeof value !== 'string') throw new TypeError('invalid HGET reply');
       return value;
     },
-    async mark(key, id, value) {
-      const reply = await redis.hsetnx(key, id, value);
-      if (reply !== 0 && reply !== 1) throw new TypeError('invalid HSETNX reply');
-    },
     async appendOnce(key, markers, deadId, fields) {
+      const field = (name: string) => fields[fields.indexOf(name) + 1] ?? '';
+      if (
+        zaloEventsStreamKey(field('channel_account_id')) !== key ||
+        !STREAM_ID.test(field('raw_id')) ||
+        !APPEND_ID.test(field('raw_append_id'))
+      )
+        throw new TypeError('invalid replay reference');
       const reply: unknown = await redis.eval(
         APPEND_ONCE_SCRIPT,
         2,
         key,
         markers,
         deadId,
+        replayRawMarker(field('channel_account_id'), field('raw_id'), field('raw_append_id')),
         ...fields,
       );
       if (
@@ -110,7 +120,8 @@ export type ReplayOutcome =
   | 'raw_dead_lettered'
   | 'raw_mismatch'
   | 'not_replayable'
-  | 'invalid_entry';
+  | 'invalid_entry'
+  | 'cannot_replay_missing_self';
 export interface ReplayResult {
   deadId: string;
   outcome: ReplayOutcome;
@@ -126,11 +137,19 @@ export interface ReplayOptions {
   deadLetterKey?: string;
   markerKey?: string;
   now?: () => Date;
+  /** Trusted session account.selfUid, the same source used by SessionWorker's Ingress. */
+  selfUid?: string | null;
+  /** Trusted send notifications restored by the caller; never inferred from raw payload. */
+  sends?: { send: PendingSend; ids: SentIds; echoFirst?: boolean }[];
 }
 const validList = (value: unknown, test: (item: unknown) => boolean, max = 1000) =>
   value === undefined || (Array.isArray(value) && value.length <= max && value.every(test));
 function validate(options: ReplayOptions): string {
   const key = zaloEventsStreamKey(options.channelAccountId);
+  if (!accountScopeSchema.shape.selfUid.safeParse(options.selfUid).success)
+    throw new TypeError('invalid self uid');
+  if (options.sends !== undefined && (!Array.isArray(options.sends) || options.sends.length > 1000))
+    throw new TypeError('invalid sends');
   const limit = options.limit ?? 100;
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new RangeError('invalid limit');
   if (!validList(options.ids, (id) => typeof id === 'string' && STREAM_ID.test(id)))
@@ -172,7 +191,7 @@ export async function replayDeadLetters(
       tenantId: f.tenant_id,
       channelAccountId: account,
       kind: f.channel_kind,
-      selfUid: null,
+      selfUid: options.selfUid ?? null,
     });
     if (
       !STREAM_ID.test(entry.id) ||
@@ -192,15 +211,17 @@ export async function replayDeadLetters(
     const { raw_id: rawId, raw_append_id: appendId } = f;
     if (!rawId || !STREAM_ID.test(rawId) || !appendId || !APPEND_ID.test(appendId))
       return result('invalid_entry');
-    const marker = await client.marker(markers, entry.id);
-    if (marker !== null) {
-      if (STREAM_ID.test(marker) && !options.dryRun) await client.unpin(account, rawId);
-      return result('already_replayed', STREAM_ID.test(marker) ? { eventId: marker } : {});
+    const rawMarker = replayRawMarker(account, rawId, appendId);
+    const marker = await client.marker(markers, rawMarker);
+    if (marker !== null && STREAM_ID.test(marker)) {
+      if (!options.dryRun) await client.unpin(account, rawId);
+      return result('already_replayed', { eventId: marker });
     }
     const raw = (await client.range(key, rawId, rawId, 1))[0];
     if (!raw) return result('raw_missing');
     const r = raw.fields;
     if (
+      r.v !== RECORD_VERSION ||
       r.tenant_id !== f.tenant_id ||
       r.channel_account_id !== account ||
       r.kind !== 'raw' ||
@@ -208,30 +229,10 @@ export async function replayDeadLetters(
       r.append_id !== appendId
     )
       return result('raw_mismatch');
-    const [envelope, mode] = replayMode(parseJson(r.payload ?? ''));
-    async function terminal(outcome: 'raw_only' | 'still_rejected', code?: ReplayResult['code']) {
-      if (!options.dryRun)
-        await client.mark(markers, entry.id, code ? `rejected:${code}` : 'raw_only');
-      return result(outcome, code ? { code } : {});
-    }
-    if (mode === 'raw_only') return terminal('raw_only');
-    if (mode === 'malformed') return terminal('still_rejected', 'schema_mismatch');
-    const at =
-      exactIso(envelope.receivedAt) ??
-      exactIso(r.appended_at) ??
-      (options.now ?? (() => new Date()))().toISOString();
-    let event;
-    try {
-      const normalize = mode === 'undo' ? normalizeUndo : normalizeMessage;
-      const normalized = normalize(scope.data, envelope.payload, at);
-      if (!normalized.ok) return terminal('still_rejected', normalized.reason);
-      event = inboundEventSchema.safeParse(normalized.event);
-    } catch {
-      return terminal('still_rejected', 'schema_mismatch');
-    }
-    if (!event.success) return terminal('still_rejected', 'invalid_event');
-    if (options.dryRun) return result('replayed');
+    const at = exactIso(r.appended_at) ?? (options.now ?? (() => new Date()))().toISOString();
+    const rawRef = { id: rawId, appendId };
     let existing = false;
+    let outcome: ReplayResult = result('raw_only');
     const writer = new EventStreamWriter(
       {
         async xadd(target, fields) {
@@ -244,14 +245,58 @@ export async function replayDeadLetters(
       scope.data,
       { key, deadLetterKey: dead },
     );
-    let ref;
+    const ingress = new Ingress({
+      scope: scope.data,
+      correlator: new EchoCorrelator<EntryContext>(),
+      writer: {
+        maxStallMs: writer.maxStallMs,
+        // One stored raw per ingress: rejected/raw-only outputs never enter the durable queue.
+        admit: async (produce) => ({ written: produce() }),
+        appendRaw: async () => {
+          throw new TypeError('replay must not append raw');
+        },
+        appendRejection: async (code) => {
+          outcome =
+            code === 'missing_self_flag'
+              ? result('cannot_replay_missing_self')
+              : result('still_rejected', { code });
+          return { ...rawRef, kind: 'rejection' as const };
+        },
+        appendEvent: async (event, ref) => {
+          const parsed = inboundEventSchema.safeParse(event);
+          if (!parsed.success) {
+            outcome = result('still_rejected', { code: 'invalid_event' });
+            return rawRef;
+          }
+          if (options.dryRun) {
+            outcome = result('replayed');
+            return rawRef;
+          }
+          const appended = await writer.appendEvent(parsed.data, ref);
+          outcome = result(existing ? 'already_replayed' : 'replayed', { eventId: appended.id });
+          return appended;
+        },
+      },
+      onComplete: () => {},
+      onFatal: () => {}, // replay/drain reject with the same failure; no diagnostic payload is logged
+      now: () => new Date(at),
+    });
     try {
-      ref = await writer.appendEvent(event.data, { id: rawId, appendId });
+      for (const { send, ids, echoFirst } of options.sends ?? []) {
+        await ingress.sendStarted(send);
+        if (!echoFirst) await ingress.sendCompleted(send, ids);
+      }
+      const pending = ingress.replay(rawRef, parseJson(r.payload ?? ''), at);
+      for (const { send, ids, echoFirst } of options.sends ?? []) {
+        if (echoFirst) await ingress.sendCompleted(send, ids);
+      }
+      await ingress.drain();
+      await pending;
     } finally {
       await writer.close();
     }
-    await client.unpin(account, rawId);
-    return result(existing ? 'already_replayed' : 'replayed', { eventId: ref.id });
+    if (!options.dryRun && outcome.eventId) await client.unpin(account, rawId);
+    return outcome;
   }
   let start = '-';
   let index = 0;

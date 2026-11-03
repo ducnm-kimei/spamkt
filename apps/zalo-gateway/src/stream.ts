@@ -78,6 +78,8 @@ import { MAX_TIMEOUT_MS, StallTimer } from './stall.js';
 export const DEAD_LETTER_STREAM = ZALO_DEAD_LETTER_STREAM;
 /** Bumped when the record layout changes, so the worker can read old and new entries. */
 export const RECORD_VERSION = '1';
+export const STREAM_ID = /^\d{1,15}-\d{1,20}$/;
+export const APPEND_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export const DEFAULT_MAX_PENDING = 1000;
 export const DEFAULT_MAX_ADMISSION_WAITERS = 16;
@@ -325,9 +327,9 @@ function rawRef(raw: StreamEntryRef | null): string[] {
     if (
       kind === undefined &&
       typeof appendId === 'string' &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(appendId) &&
+      APPEND_ID.test(appendId) &&
       typeof id === 'string' &&
-      /^\d{1,15}-\d{1,20}$/.test(id)
+      STREAM_ID.test(id)
     ) {
       return ['raw_append_id', appendId, deadLetter ? 'raw_dead_id' : 'raw_id', id];
     }
@@ -602,7 +604,7 @@ export class EventStreamWriter {
   appendMalformedRawRejection(rawId: string): Promise<RejectionRef> {
     return this.track(
       this.rejection('schema_mismatch', () => {
-        if (typeof rawId !== 'string' || !/^\d{1,15}-\d{1,20}$/.test(rawId)) {
+        if (typeof rawId !== 'string' || !STREAM_ID.test(rawId)) {
           throw new Error('invalid raw id');
         }
         return ['raw_id', rawId];

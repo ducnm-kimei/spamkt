@@ -19,6 +19,7 @@ import {
 import {
   positiveInt,
   RECORD_VERSION,
+  APPEND_ID,
   type EventStreamWriter,
   type StreamEntryRef,
   type StreamScope,
@@ -193,7 +194,7 @@ export class RawConsumer {
       f.v === RECORD_VERSION &&
       f.channel_kind === kind &&
       typeof f.append_id === 'string' &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(f.append_id);
+      APPEND_ID.test(f.append_id);
     return { id, appendId: valid ? f.append_id! : '' };
   }
 
