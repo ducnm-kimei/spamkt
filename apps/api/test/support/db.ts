@@ -4,7 +4,8 @@
 // it fails. Each connection is short-lived and closed here; no pool, client or Drizzle object is
 // exported. Tenant fixtures are written and read through withTenant, never through these probes.
 // onRelayConnection does the same as spa_relay (the outbox relay role, S0-08), to prove what it can
-// and cannot do; DB_RELAY_* reach the tools container only (compose.yaml).
+// and cannot do; onGatewayConnection probes spa_gateway (S2-07a). The tools container receives
+// DB_RELAY_* and DB_GATEWAY_* for these tests (compose.yaml).
 import pg from 'pg';
 import { vi } from 'vitest';
 import {
@@ -28,6 +29,15 @@ export function onRelayConnection<T>(
   config: RelayDatabaseConfig = loadRelayDatabaseConfig(),
 ): Promise<T> {
   return onConnection(config, steps);
+}
+
+/** Runs `steps` on one fresh spa_gateway connection (no tenant context), then closes it. */
+export function onGatewayConnection<T>(steps: (query: Query) => Promise<T>): Promise<T> {
+  const user = process.env.DB_GATEWAY_USER;
+  const password = process.env.DB_GATEWAY_PASSWORD;
+  if (!user || !password) throw new Error('DB_GATEWAY_USER and DB_GATEWAY_PASSWORD are required');
+  const { host, port, database } = loadAppDatabaseConfig();
+  return onConnection({ host, port, database, user, password }, steps);
 }
 
 async function onConnection<T>(

@@ -304,7 +304,7 @@ describe('migrations 0000-0003: tenant tables', () => {
   // tenants.name, status, updated_at (0011, S1-04b), SELECT of tenants list columns (0019 id; 0023 slug, name, status, created_at, updated_at); no
   // other column grant.
   it.each(TABLES)(
-    '%s: explicit grants only (owner, spa_app, spa_platform), no PUBLIC',
+    '%s: explicit grants only (owner, spa_app, spa_platform, spa_gateway), no PUBLIC',
     async (table) => {
       const [found] = await query(`SELECT to_regclass('public.' || $1) IS NOT NULL AS found`, [
         table,
@@ -344,7 +344,22 @@ describe('migrations 0000-0003: tenant tables', () => {
                 privileges: 'SELECT', // its 0011 UPDATE of name, status, updated_at went in 0029
               })),
             ]
-          : [],
+          : table === 'tenant_encryption_keys'
+            ? // S2-07a, 0037; erd.md §2.1: only the six columns needed to open a tenant DEK
+              // and select its version under RLS. No table-wide SELECT or key writes.
+              [
+                'dek_kcv',
+                'key_version',
+                'master_key_kcv',
+                'master_key_version',
+                'tenant_id',
+                'wrapped_dek_enc',
+              ].map((col) => ({
+                grantee: 'spa_gateway',
+                col,
+                privileges: 'SELECT',
+              }))
+            : [],
       );
     },
   );

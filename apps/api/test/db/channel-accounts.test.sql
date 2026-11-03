@@ -46,6 +46,7 @@ BEGIN
 			END LOOP;
 		END LOOP;
 	END LOOP;
+	-- S2-07a, migration 0037: exact gateway column grants (erd.md §2.1), no table-wide ACL.
 	SELECT string_agg(e, ',' ORDER BY e COLLATE "C") INTO got
 	  FROM (SELECT c.relname || '.' || col.attname || ':' || pg_get_userbyid(a.grantee) || ':' ||
 	               a.privilege_type || CASE WHEN a.is_grantable THEN '+' ELSE '' END AS e
@@ -69,11 +70,15 @@ BEGIN
 		'channel_accounts.created_by:spa_app:SELECT,'
 		'channel_accounts.desired_state:spa_app:SELECT,'
 		'channel_accounts.desired_state:spa_app:UPDATE,'
+		'channel_accounts.desired_state:spa_gateway:SELECT,'
 		'channel_accounts.display_name:spa_app:SELECT,'
+		'channel_accounts.display_name:spa_gateway:UPDATE,'
 		'channel_accounts.id:spa_app:INSERT,'
 		'channel_accounts.id:spa_app:SELECT,'
+		'channel_accounts.id:spa_gateway:SELECT,'
 		'channel_accounts.kind:spa_app:INSERT,'
 		'channel_accounts.kind:spa_app:SELECT,'
+		'channel_accounts.kind:spa_gateway:SELECT,'
 		'channel_accounts.last_connected_at:spa_app:SELECT,'
 		'channel_accounts.last_connected_at:spa_app:UPDATE,'
 		'channel_accounts.last_event_at:spa_app:SELECT,'
@@ -82,11 +87,18 @@ BEGIN
 		'channel_accounts.last_probe_at:spa_app:UPDATE,'
 		'channel_accounts.lifecycle:spa_app:SELECT,'
 		'channel_accounts.lifecycle:spa_app:UPDATE,'
+		'channel_accounts.lifecycle:spa_gateway:SELECT,'
 		'channel_accounts.removed_at:spa_app:SELECT,'
 		'channel_accounts.removed_at:spa_app:UPDATE,'
 		'channel_accounts.self_uid:spa_app:SELECT,'
+		'channel_accounts.self_uid:spa_gateway:SELECT,'
+		'channel_accounts.self_uid:spa_gateway:UPDATE,'
 		'channel_accounts.send_limits:spa_app:SELECT,'
+		'channel_accounts.session_enc:spa_gateway:SELECT,'
+		'channel_accounts.session_enc:spa_gateway:UPDATE,'
 		'channel_accounts.session_key_version:spa_app:SELECT,'
+		'channel_accounts.session_key_version:spa_gateway:SELECT,'
+		'channel_accounts.session_key_version:spa_gateway:UPDATE,'
 		'channel_accounts.session_state:spa_app:SELECT,'
 		'channel_accounts.session_state:spa_app:UPDATE,'
 		'channel_accounts.status_changed_at:spa_app:SELECT,'
@@ -95,8 +107,10 @@ BEGIN
 		'channel_accounts.status_reason:spa_app:UPDATE,'
 		'channel_accounts.tenant_id:spa_app:INSERT,'
 		'channel_accounts.tenant_id:spa_app:SELECT,'
+		'channel_accounts.tenant_id:spa_gateway:SELECT,'
 		'channel_accounts.updated_at:spa_app:SELECT,'
-		'channel_accounts.updated_at:spa_app:UPDATE'
+		'channel_accounts.updated_at:spa_app:UPDATE,'
+		'channel_accounts.updated_at:spa_gateway:UPDATE'
 	THEN RAISE EXCEPTION 'channel column ACL is %', got; END IF;
 
  FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES'] LOOP
