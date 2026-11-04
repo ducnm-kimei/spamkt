@@ -7,7 +7,12 @@
 // queued sends refused unsent, in-flight ones settle (ambiguous = `unknown`, never resent), drain,
 // flush, one final status, exit.
 import { setTimeout as sleep } from 'node:timers/promises';
-import { sessionStatusSchema, type SendCommand, type SendResult } from '@spamkt/shared';
+import {
+  sessionStatusSchema,
+  type SendCommand,
+  type SendResult,
+  type SessionStatus,
+} from '@spamkt/shared';
 import { type EntryContext, Ingress } from '../channel/ingest.js';
 import { EchoCorrelator } from '../channel/origin.js';
 import { StreamTrimmer, type TrimClient, type TrimResult } from '../channel/stream-trim.js';
@@ -80,6 +85,7 @@ export class SessionWorker {
   readonly #answered: ipc.AnsweredRequests<SendResult>; // a re-delivered send gets the same answer
   readonly #quota: ipc.PendingRequests; // quota requests, their resolvers and deadlines
   readonly #outbox = new Set<Promise<void>>();
+  #selfUid: string | null = null;
   #qrShown = false;
   #final = false; // a final status was posted
   #end: { kind: ExitKind; reason: string | null } | null = null; // reason null: already reported
@@ -108,6 +114,9 @@ export class SessionWorker {
     else if (m.type === 'send') this.#send(m.requestId, m.command);
     else if (m.type === 'quota_ack') {
       void Promise.try(() => this.#quota.settle(m)).catch(() => this.#report('quota_uncorrelated'));
+    } else if (m.type === 'credentials_refused') {
+      if (this.#phase === 'starting' || this.#phase === 'running')
+        void this.#finish('terminal', 'account_mismatch');
     } else void this.stop();
   }
 
@@ -125,13 +134,20 @@ export class SessionWorker {
       const store = (this.#store = await opening);
       if (this.#down) return;
       const { account } = m;
+      this.#selfUid = account.selfUid ?? null;
+      const currentSelfUid = () => this.#selfUid;
       const writer = (this.#writer = new EventStreamWriter(store.stream, account));
       const { now: monotonicNow } = this.#time;
       const { sendTimeoutMs } = limits;
       const ingress = (this.#ingress = new Ingress({
         writer,
         correlator: new EchoCorrelator<EntryContext>({ monotonicNow, sendTimeoutMs }),
-        scope: { ...this.#d.scope, selfUid: account.selfUid ?? null },
+        scope: {
+          ...this.#d.scope,
+          get selfUid() {
+            return currentSelfUid();
+          },
+        },
         onComplete: (raw) => this.#consumer?.complete(raw), // XACK once terminal
         onFatal: (err) => void this.#finish(...fault(err, 'ingest_failed')),
         onError: () => this.#report('complete_failed'),
@@ -187,7 +203,10 @@ export class SessionWorker {
         ingress,
         credentials: m.credentials,
         // To the supervisor, which encrypts and stores them (h2); a failed hand-over is fatal.
-        onCredentials: (credentials) => this.#post({ type: 'credentials', ...scope, credentials }),
+        onCredentials: (login) => {
+          this.#selfUid = m.account.selfUid ?? login.selfUid;
+          return this.#post({ type: 'credentials', ...scope, ...login });
+        },
         onQr: (event) => {
           this.#qrShown = event.type === 'qr';
           return this.#post({ ...event, ...scope });
@@ -206,12 +225,12 @@ export class SessionWorker {
       },
     );
     channel.onEvent((event) => {
-      if (event.type !== 'status') return;
+      if (event.type !== 'status' || this.#end?.reason === 'account_mismatch') return;
       if (event.state === 'connected') this.#clearQr('scanned');
       // Our close() makes the adapter say `stopped`: the worker's own reason replaces it.
       if (this.#down && event.reason === 'stopped' && this.#end?.reason) return;
       this.#final ||= this.#down !== null;
-      void this.#post({ type: 'status', ...scope, status: event });
+      void this.#status(event).catch(() => void this.#finish('restart', 'status_write_failed'));
     });
     return channel;
   }
@@ -275,6 +294,24 @@ export class SessionWorker {
       Promise.try(run).catch(() => this.#report(code));
     const flush = async () => {
       await this.#opening;
+      if (this.#end?.reason === 'account_mismatch') {
+        this.#final = true;
+        await step(
+          () =>
+            this.#status(
+              sessionStatusSchema.parse({
+                ...this.#d.scope,
+                state: 'qr_required',
+                reason: 'account_mismatch',
+                selfUid: this.#selfUid,
+                closeCode: null,
+                lastProbeAt: null,
+                at: new Date(this.#time.wall()).toISOString(),
+              }),
+            ),
+          'status_write_failed',
+        );
+      }
       await step(() => this.#channel?.close(), 'close_failed'); // queued refused; drained
       await Promise.all([...this.#sends.values()].map((s) => s.done));
       await step(() => this.#ingress?.drain(), 'drain_failed'); // send notices, held echoes
@@ -302,8 +339,18 @@ export class SessionWorker {
     this.#d.exit(CHILD_EXIT[this.#end!.kind]);
   }
 
+  async #status(status: SessionStatus): Promise<void> {
+    const bound = sessionStatusSchema.parse({ ...status, selfUid: this.#selfUid });
+    if (this.#writer && bound.reason === 'account_mismatch') {
+      const event = { type: 'status' as const, ...bound };
+      await this.#writer.admit(() => this.#writer!.appendEvent(event, null)).then((a) => a.written);
+    }
+    await this.#post({ type: 'status', ...this.#d.scope, status: bound });
+  }
+
   #finalStatus(kind: ExitKind, reason: string): void {
-    const { selfUid = null, lastProbeAt = null } = this.#channel?.status() ?? {};
+    const { lastProbeAt = null } = this.#channel?.status() ?? {};
+    const selfUid = this.#selfUid;
     const state = kind === 'blocked' ? 'blocked' : 'disconnected';
     const at = new Date(this.#time.wall()).toISOString();
     const s = { ...this.#d.scope, state, reason, closeCode: null, selfUid, lastProbeAt, at };

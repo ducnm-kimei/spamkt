@@ -155,7 +155,13 @@ describe('createSupervisor', () => {
 
     const stopped = first.supervisor.stop();
     await until(() => child.sent.some((m) => m.type === 'stop'));
-    child.emit('message', { type: 'credentials', ...A, credentials: CREDS }); // during its drain
+    child.emit('message', {
+      type: 'credentials',
+      ...A,
+      credentials: CREDS,
+      selfUid: '3000000000000000003',
+      displayName: null,
+    }); // during its drain
     child.exit(CHILD_EXIT.stopped);
     await stopped; // no polling: stop() resolved once the sealed file was stored
     const sealed = join(dir, 'data', 'sessions', `${A.channelAccountId}.enc`);

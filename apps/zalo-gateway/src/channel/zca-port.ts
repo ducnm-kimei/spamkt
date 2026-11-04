@@ -3,7 +3,7 @@
 // inputs. Not constructed yet; the session child wires it later in S0-10 (g9: the send queue).
 // • SDK from an injected factory (tests: a fake), `selfListen: true`, logging and update checks off.
 // • Login: saved credentials (validated first) or QR. A QR carries its expiry; a scan clears it
-//   (name/avatar never read); declined ends the login (`qr_declined`); expired is renewed at most
+//   (only the display name is retained); declined ends the login (`qr_declined`); expired is renewed at most
 //   `maxQrRenewals` times (`qr_expired`). `credentials` is reported once the login succeeded;
 //   invalid login info fails it (`credentials_invalid`). stop() settles a pending login (`stopped`)
 //   and aborts the current QR attempt (after a renewal: through that attempt's first event).
@@ -20,7 +20,7 @@
 //   the login info: secrets stay inside the process and pass only through validated IPC, never logged.
 //   Errors and every other event carry stable codes only (no SDK text or payload; invariant 7).
 import { LoginQRCallbackEventType, ThreadType, Zalo, type Credentials } from 'zca-js';
-import type { SendCommand } from '@spamkt/shared';
+import { externalIdSchema, type SendCommand } from '@spamkt/shared';
 import { AUXILIARY_EVENTS, type AuxiliaryEvent } from './ingest-types.js';
 import type { SentIds } from './origin.js';
 import { credentialsSchema, type ZaloCredentials } from '../session/credentials-schema.js';
@@ -46,6 +46,7 @@ export interface ZcaListener {
 }
 export interface ZcaApi {
   readonly listener: ZcaListener;
+  getOwnId(): string;
   sendMessage(
     text: string,
     threadId: string,
@@ -77,14 +78,24 @@ export interface ZcaInputs {
 export type ZcaPortEvent =
   | { type: 'qr'; image: string; expiresAt: string }
   | { type: 'qr_cleared'; reason: 'expired' | 'scanned' | 'declined' }
-  | { type: 'credentials'; credentials: ZaloCredentials }
+  | {
+      type: 'credentials';
+      credentials: ZaloCredentials;
+      selfUid: string;
+      displayName: string | null;
+    }
   | { type: 'connected' }
   | { type: 'history' }
   | { type: 'disconnected' | 'closed'; closeCode: number | null }
-  | { type: 'error'; code: 'listener_error' | 'input_failed' | 'history_failed' | 'qr_invalid' }
+  | {
+      type: 'error';
+      code:
+        'listener_error' | 'input_failed' | 'history_failed' | 'qr_invalid' | 'self_uid_invalid';
+    }
   | { type: 'fatal'; code: 'consumer_failed' | 'listener_errors' };
 
 export type ZcaPortErrorCode =
+  | 'self_uid_invalid'
   | 'invalid_credentials' // saved credentials fail the schema: never sent to the SDK
   | 'credentials_invalid' // a QR login's new login info fails the schema: the login fails
   | 'credentials_rejected' // Zalo answered a saved login without login info: expired or revoked
@@ -149,6 +160,7 @@ export class ZcaPort {
   #abortQr: (() => unknown) | null = null;
   #cancelLogin: ((code: ZcaPortErrorCode) => void) | null = null;
   #qrRenewals = 0;
+  #displayName: string | null = null;
   #loginInfo: ZaloCredentials | null = null; // emitted once the login succeeded
 
   constructor(options: ZcaPortOptions) {
@@ -278,6 +290,7 @@ export class ZcaPort {
     if (this.#api) throw new ZcaPortError('already_logged_in');
     this.#loggingIn = true;
     this.#loginInfo = null;
+    this.#displayName = null;
     this.#qrRenewals = 0;
     const cancelled = Promise.withResolvers<never>();
     this.#cancelLogin = (end) => cancelled.reject(new ZcaPortError(end));
@@ -301,7 +314,22 @@ export class ZcaPort {
     this.#api = api;
     const credentials = this.#loginInfo;
     this.#loginInfo = null;
-    if (credentials) this.#emit({ type: 'credentials', credentials });
+    if (!saved) {
+      const identity = externalIdSchema.safeParse(api.getOwnId());
+      if (!identity.success) {
+        this.#emit({ type: 'error', code: 'self_uid_invalid' });
+        this.stop();
+        throw new ZcaPortError('self_uid_invalid');
+      }
+      if (credentials)
+        this.#emit({
+          type: 'credentials',
+          credentials,
+          selfUid: identity.data,
+          displayName: this.#displayName,
+        });
+    }
+    this.#displayName = null;
   }
 
   #qr(event: QrEvent): void {
@@ -325,8 +353,12 @@ export class ZcaPort {
       case LoginQRCallbackEventType.QRCodeDeclined:
         this.#emit({ type: 'qr_cleared', reason: 'declined' });
         return this.#endQr('qr_declined');
-      case LoginQRCallbackEventType.QRCodeScanned:
-        return void this.#emit({ type: 'qr_cleared', reason: 'scanned' }); // name/avatar unread
+      case LoginQRCallbackEventType.QRCodeScanned: {
+        const name = (event.data as { display_name?: unknown } | null)?.display_name;
+        const trimmed = typeof name === 'string' ? name.trim() : '';
+        this.#displayName = trimmed.length >= 1 && trimmed.length <= 200 ? trimmed : null;
+        return void this.#emit({ type: 'qr_cleared', reason: 'scanned' });
+      }
       case LoginQRCallbackEventType.GotLoginInfo: {
         const data = { ...(event.data as object), language: this.#o.language };
         const parsed = credentialsSchema.safeParse(data);

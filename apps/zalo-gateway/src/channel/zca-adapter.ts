@@ -69,7 +69,8 @@ type StartFailure = 'login_failed' | 'listener_start_failed';
 export interface ZcaChannelOptions {
   ingress: ZcaIngress;
   credentials?: ZaloCredentials | null; // saved; only Zalo's rejection falls back to QR
-  onCredentials: (credentials: ZaloCredentials) => unknown; // after a QR login: persist first
+  // After a QR login: forward credentials and the authenticated identity together.
+  onCredentials: (login: Omit<Extract<ZcaPortEvent, { type: 'credentials' }>, 'type'>) => unknown;
   /** QR shown / cleared, for the owner's connect screen (a rejection is fatal). Never logged. */
   onQr?: (event: Extract<ZcaPortEvent, { type: 'qr' | 'qr_cleared' }>) => unknown;
   onEnd: (end: SessionEnd) => void; // once, after the drain: the child exits
@@ -278,7 +279,11 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
       case 'qr_cleared':
         return this.#o.onQr?.(event);
       case 'credentials':
-        return this.#o.onCredentials(event.credentials);
+        return this.#o.onCredentials({
+          credentials: event.credentials,
+          selfUid: event.selfUid,
+          displayName: event.displayName,
+        });
       case 'connected':
         this.#groupDue = true; // the lifecycle's catch-up after every connection
         return lifecycle?.socketConnected();

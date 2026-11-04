@@ -13,12 +13,16 @@ const context = (s: files.CredentialScope) => ({
 
 export class DbCredentialError extends Error {
   constructor(
-    readonly code: 'CREDENTIALS_DEK_MISSING' | 'CREDENTIALS_ACCOUNT_INACTIVE' | 'CREDENTIALS_IO',
+    readonly code:
+      | 'CREDENTIALS_ACCOUNT_MISMATCH'
+      | 'CREDENTIALS_DEK_MISSING'
+      | 'CREDENTIALS_ACCOUNT_INACTIVE'
+      | 'CREDENTIALS_IO',
   ) {
     super(code);
   }
 }
-export class DbCredentialStore implements Pick<files.DevCredentialStore, 'load' | 'save'> {
+export class DbCredentialStore {
   readonly #source: crypto.MasterKeySource;
   readonly #identities = new Map<string, string | null>();
   constructor(
@@ -88,7 +92,11 @@ export class DbCredentialStore implements Pick<files.DevCredentialStore, 'load' 
       throw new files.CredentialStoreError('CREDENTIALS_IO');
     }
   }
-  async save(scope: files.CredentialScope, credentials: ZaloCredentials): Promise<void> {
+  async save(
+    scope: files.CredentialScope,
+    credentials: ZaloCredentials,
+    identity: { selfUid: string; displayName: string | null },
+  ): Promise<void> {
     const s = this.#scope(scope);
     const parsed = credentialsSchema.safeParse(credentials);
     if (!parsed.success) throw new files.CredentialStoreError('CREDENTIALS_INVALID');
@@ -101,8 +109,23 @@ export class DbCredentialStore implements Pick<files.DevCredentialStore, 'load' 
           dek = await crypto.openStoredDek(this.#source, s.tenantId, record);
           plain = Buffer.from(JSON.stringify(parsed.data), 'utf8');
           const enc = crypto.seal(dek, { ...context(s), keyVersion: record.keyVersion }, plain);
-          if ((await q.writeSession(s.channelAccountId, enc, record.keyVersion)) === 0)
-            throw new DbCredentialError('CREDENTIALS_ACCOUNT_INACTIVE');
+          const written = await q.writeSession(
+            s.channelAccountId,
+            enc,
+            record.keyVersion,
+            identity.selfUid,
+            identity.displayName,
+          );
+          if (written === 0) {
+            const row = await q.readIdentity(s.channelAccountId);
+            const mismatch =
+              row?.lifecycle === 'active' &&
+              row.selfUid !== null &&
+              row.selfUid !== identity.selfUid;
+            throw new DbCredentialError(
+              mismatch ? 'CREDENTIALS_ACCOUNT_MISMATCH' : 'CREDENTIALS_ACCOUNT_INACTIVE',
+            );
+          }
         } finally {
           dek?.fill(0);
           plain?.fill(0);

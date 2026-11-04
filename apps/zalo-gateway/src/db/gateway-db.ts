@@ -20,7 +20,14 @@ export interface TenantQueries {
     sessionKeyVersion: number | null;
     selfUid: string | null;
   } | null>;
-  writeSession(id: string, enc: Buffer, keyVersion: number): Promise<number>;
+  writeSession(
+    id: string,
+    enc: Buffer,
+    keyVersion: number,
+    selfUid: string,
+    displayName: string | null,
+  ): Promise<number>;
+  readIdentity(id: string): Promise<{ selfUid: string | null; lifecycle: string } | null>;
   latestDek(): Promise<StoredDek | null>;
   dekVersion(version: number): Promise<StoredDek | null>;
 }
@@ -34,7 +41,7 @@ const tenantFilter = "tenant_id = current_setting('app.tenant_id')::uuid";
 const dekColumns =
   'key_version AS "keyVersion", wrapped_dek_enc AS "wrappedDek", master_key_version AS "masterKeyVersion", master_key_kcv AS "masterKeyKcv", dek_kcv AS "dekKcv"';
 const readSessionSql = `SELECT session_enc AS "sessionEnc", session_key_version AS "sessionKeyVersion", self_uid AS "selfUid" FROM channel_accounts WHERE id = $1 AND lifecycle = 'active' AND ${tenantFilter}`;
-const writeSessionSql = `UPDATE channel_accounts SET session_enc = $2, session_key_version = $3, updated_at = now() WHERE id = $1 AND lifecycle = 'active' AND ${tenantFilter}`;
+const writeSessionSql = `UPDATE channel_accounts SET session_enc = $2, session_key_version = $3, self_uid = COALESCE(self_uid, $4), display_name = $5, updated_at = now() WHERE id = $1 AND lifecycle = 'active' AND (self_uid IS NULL OR self_uid = $4) AND ${tenantFilter}`;
 const dekSql = `SELECT ${dekColumns} FROM tenant_encryption_keys WHERE ${tenantFilter}`;
 
 // Bound pool acquisition and both client/server query waits; idle transactions cannot pin a client.
@@ -91,8 +98,13 @@ export function createGatewayDb(config: GatewayDbConfig, o: { application_name?:
         await query("SELECT set_config('app.tenant_id', $1, true)", [parsed.data]);
         const q: TenantQueries = {
           readSession: (id) => first(readSessionSql, [id]),
-          writeSession: async (id, enc, version) =>
-            (await query(writeSessionSql, [id, enc, version])).rowCount ?? 0,
+          writeSession: async (id, enc, version, selfUid, displayName) =>
+            (await query(writeSessionSql, [id, enc, version, selfUid, displayName])).rowCount ?? 0,
+          readIdentity: (id) =>
+            first(
+              `SELECT self_uid AS "selfUid", lifecycle FROM channel_accounts WHERE id = $1 AND ${tenantFilter}`,
+              [id],
+            ),
           latestDek: () => first(`${dekSql} ORDER BY key_version DESC LIMIT 1`),
           dekVersion: (v) => first(`${dekSql} AND key_version = $1`, [v]),
         };

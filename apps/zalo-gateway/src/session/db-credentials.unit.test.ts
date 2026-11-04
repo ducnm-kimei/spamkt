@@ -56,6 +56,7 @@ function setup(text = JSON.stringify(credentials)) {
     plain.fill(0);
   }
   const q: TenantQueries = {
+    readIdentity: async () => null,
     readSession: vi.fn(async () => ({ sessionEnc: enc, sessionKeyVersion: 1, selfUid: null })),
     dekVersion: vi.fn(async () => record),
     latestDek: async () => record,
