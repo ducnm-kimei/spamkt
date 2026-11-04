@@ -31,15 +31,25 @@ class AccountNotFound extends Error {
     super('ACCOUNT_NOT_FOUND');
   }
 }
-async function lockAccount(tx: Tx, id: string): Promise<LockedAccount> {
-  const result = await tx.execute<LockedAccount>(sql`
+async function lockAccount(tx: Tx, id: string, kind: StreamRecord['kind']): Promise<LockedAccount> {
+  type AccountRow = Omit<LockedAccount, 'statusChangedAt'> & { statusChangedAt: Date | string };
+  // Raw inserts only need to protect the FK; event handlers serialize account state changes.
+  const lock = kind === 'raw' ? sql`FOR KEY SHARE` : sql`FOR NO KEY UPDATE`;
+  const result = await tx.execute<AccountRow>(sql`
     SELECT id, tenant_id AS "tenantId", branch_id AS "branchId", kind, lifecycle,
       session_state AS "sessionState", status_changed_at AS "statusChangedAt", self_uid AS "selfUid"
-    FROM channel_accounts WHERE id = ${id} FOR NO KEY UPDATE
+    FROM channel_accounts WHERE id = ${id} ${lock}
   `);
   const account = result.rows[0];
   if (!account) throw new AccountNotFound();
-  return account;
+  // Raw execute bypasses Drizzle's timestamp decoder (the pg parser returns a string).
+  return {
+    ...account,
+    statusChangedAt:
+      account.statusChangedAt instanceof Date
+        ? account.statusChangedAt
+        : new Date(account.statusChangedAt),
+  };
 }
 export function createIngestProcessor(
   handlers: IngestHandlers,
@@ -50,6 +60,7 @@ export function createIngestProcessor(
       const parsed = inboundEventSchema.safeParse(record.payload);
       if (!parsed.success) return { kind: 'dead', code: 'invalid_event' };
       const event = parsed.data;
+      if (event.type !== record.eventType) return { kind: 'dead', code: 'invalid_event' };
       if (
         event.tenantId.toLowerCase() !== record.tenantId ||
         event.channelAccountId.toLowerCase() !== record.channelAccountId
@@ -77,7 +88,7 @@ export function createIngestProcessor(
     }
     try {
       await withTenant(record.tenantId, async (tx) => {
-        const account = await lockAccount(tx, record.channelAccountId);
+        const account = await lockAccount(tx, record.channelAccountId, record.kind);
         if (record.kind === 'raw') await insertRawEvent(tx, account, record);
         else await dispatch!(tx, account);
       });
@@ -86,6 +97,9 @@ export function createIngestProcessor(
       if (error instanceof AccountNotFound) return { kind: 'dead', code: 'account_not_found' };
       if (error instanceof InvalidRawRecord) return { kind: 'dead', code: 'invalid_record' };
       const state = sqlStateOf(error);
+      // Class 22: data exceptions; malformed values/check failures cannot improve on replay.
+      if (state?.startsWith('22') || state === '23514' || state === '23502')
+        return { kind: 'dead', code: 'invalid_data' };
       return {
         kind: 'retry',
         code: state

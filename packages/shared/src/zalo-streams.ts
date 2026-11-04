@@ -20,6 +20,7 @@ export const ZALO_CORE_DEAD_LETTER_STREAM = 'zalo:core:dead';
 // Must equal RECORD_VERSION in apps/zalo-gateway/src/stream.ts.
 export const ZALO_RECORD_VERSION = '1';
 export const CORE_DEAD_LETTER_CODES = [
+  'invalid_data',
   'invalid_record',
   'scope_mismatch',
   'account_not_found',

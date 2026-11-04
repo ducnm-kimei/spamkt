@@ -240,15 +240,21 @@ describe('tenant checked ingest', () => {
       await process({
         ...raw,
         kind: 'event',
+        eventType: 'status',
         payload: { ...statusPayload(f), tenantId: uuidv7() },
       }),
     ).toEqual({ kind: 'dead', code: 'scope_mismatch' });
-    expect(await process({ ...raw, kind: 'event', payload: {} })).toEqual({
+    expect(await process({ ...raw, kind: 'event', eventType: 'status', payload: {} })).toEqual({
       kind: 'dead',
       code: 'invalid_event',
     });
     expect(
-      await createIngestProcessor({})({ ...raw, kind: 'event', payload: statusPayload(f) }),
+      await createIngestProcessor({})({
+        ...raw,
+        kind: 'event',
+        eventType: 'status',
+        payload: statusPayload(f),
+      }),
     ).toEqual({ kind: 'dead', code: 'unsupported_event' });
     expect(spy).not.toHaveBeenCalled();
   });
@@ -312,12 +318,95 @@ describe('tenant checked ingest', () => {
         throw error;
       },
     });
-    expect(await process({ ...raw, kind: 'event', payload: statusPayload(f) })).toEqual({
+    expect(
+      await process({ ...raw, kind: 'event', eventType: 'status', payload: statusPayload(f) }),
+    ).toEqual({
       kind: 'retry',
       code,
     });
     expect((await rows(f)).rows).toHaveLength(0);
   });
+  it('decodes the locked account timestamp as Date', async () => {
+    const f = await fixture();
+    const raw = await append(f);
+    const handler = vi.fn(
+      async (_tx: database.Tx, account: Parameters<typeof insertRawEvent>[1]) => {
+        expect(account.statusChangedAt).toBeInstanceOf(Date);
+        expect(Number.isFinite(account.statusChangedAt.getTime())).toBe(true);
+      },
+    );
+    expect(
+      await createIngestProcessor({ status: handler })({
+        ...raw,
+        kind: 'event',
+        eventType: 'status',
+        payload: statusPayload(f),
+      }),
+    ).toEqual({ kind: 'ack' });
+    expect(handler).toHaveBeenCalledOnce();
+  });
+  it('rejects event/header type mismatch before database access', async () => {
+    const f = await fixture();
+    const raw = await append(f);
+    const spy = vi.spyOn(database, 'withTenant');
+    const handler = vi.fn(async () => undefined);
+    expect(
+      await createIngestProcessor({ status: handler })({
+        ...raw,
+        kind: 'event',
+        eventType: 'message',
+        payload: statusPayload(f),
+      }),
+    ).toEqual({ kind: 'dead', code: 'invalid_event' });
+    expect(spy).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+  it('stores raw containing NUL and lone surrogates while preserving emoji and literal escapes', async () => {
+    const f = await fixture();
+    const text = 'a\u0000b\ud800c\udfff😀\\u0000';
+    const raw = await append(f, {
+      listener: 'message',
+      payload: { data: { msgId: 'id\u0000', text }, nested: [{ ['key\u0000\ud800']: text }] },
+    });
+    const original = JSON.stringify(raw.payload);
+    expect(await createIngestProcessor({})(raw)).toEqual({ kind: 'ack' });
+    const stored = await database.withTenant(f.tenantId, (tx) =>
+      tx.execute<{ payload: unknown; external_event_id: string }>(sql`
+      SELECT payload, external_event_id FROM channel_events_raw
+      WHERE channel_account_id = ${f.channelAccountId} AND stream_id = ${raw.id}
+    `),
+    );
+    expect(stored.rows).toEqual([
+      {
+        external_event_id: 'id',
+        payload: {
+          listener: 'message',
+          payload: {
+            data: { msgId: 'id', text: 'abc😀\\u0000' },
+            nested: [{ key: 'abc😀\\u0000' }],
+          },
+        },
+      },
+    ]);
+    expect(JSON.stringify(raw.payload)).toBe(original);
+  });
+  it.each(['22P05', '22021', '22P02', '23514', '22001', '23502'])(
+    'dead letters permanent data error %s after rollback',
+    async (code) => {
+      const f = await fixture();
+      const raw = await append(f);
+      const process = createIngestProcessor({
+        status: async (tx, account) => {
+          await insertRawEvent(tx, account, raw);
+          throw Object.assign(new Error('DATA_REJECTED'), { cause: { code } });
+        },
+      });
+      expect(
+        await process({ ...raw, kind: 'event', eventType: 'status', payload: statusPayload(f) }),
+      ).toEqual({ kind: 'dead', code: 'invalid_data' });
+      expect((await rows(f)).rows).toHaveLength(0);
+    },
+  );
   it('rejects non-object raw envelopes without committing', async () => {
     const f = await fixture();
     const raw = await append(f);

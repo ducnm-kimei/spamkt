@@ -20,6 +20,19 @@ const plainObject = (value: unknown): value is Record<string, unknown> =>
   value !== null &&
   typeof value === 'object' &&
   (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+const cleanText = (value: string) =>
+  value.replaceAll('\u0000', '').replace(/[\uD800-\uDFFF]/gu, '');
+// PostgreSQL jsonb rejects NUL and unpaired UTF-16 surrogates. Keep valid pairs (emoji),
+// and clean keys as well as values without changing the original stream record.
+function cleanJson(value: unknown): unknown {
+  if (typeof value === 'string') return cleanText(value);
+  if (Array.isArray(value)) return value.map(cleanJson);
+  if (plainObject(value))
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [cleanText(key), cleanJson(item)]),
+    );
+  return value;
+}
 export class InvalidRawRecord extends Error {
   readonly code = 'INVALID_RECORD';
   constructor() {
@@ -31,7 +44,7 @@ export async function insertRawEvent(
   account: LockedAccount,
   record: StreamRecord,
 ): Promise<void> {
-  const envelope = record.payload;
+  const envelope = cleanJson(record.payload);
   if (!plainObject(envelope)) throw new InvalidRawRecord();
   const type = RAW_EVENT_TYPES.find((type) => type === envelope.listener) ?? 'unknown';
   const payload = envelope.payload;
