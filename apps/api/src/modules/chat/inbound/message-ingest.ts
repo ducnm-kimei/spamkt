@@ -33,13 +33,27 @@ export function createMessageHandler(
         (await findByKey(tx, account.id, 'cli_msg_id', event.cliMsgId, conversationId));
       if (key && 'messageId' in key) {
         const canonical = await findMessage(tx, { id: key.messageId, sentAt: key.sentAt });
-        if (canonical.origin === 'staff' || canonical.origin === 'campaign') {
+        if (
+          (canonical.origin === 'staff' || canonical.origin === 'campaign') &&
+          (canonical.zaloMsgId === null || canonical.zaloMsgId === event.externalEventId)
+        ) {
           const claimed = await claimProviderKey(tx, account.id, event.externalEventId, canonical);
           if (claimed.claimed && claimed.pendingRecallAt !== null) {
             await tx.execute(sql`UPDATE messages SET recalled_at = ${claimed.pendingRecallAt}, updated_at = now()
             WHERE id = ${canonical.id} AND sent_at = ${canonical.sentAt} AND recalled_at IS NULL`);
             await clearPreviewIfLast(tx, canonical.conversationId, canonical.id);
           }
+          const owner = claimed.claimed
+            ? null
+            : await findByKey(tx, account.id, 'zalo_msg_id', event.externalEventId, null);
+          if (
+            !claimed.claimed &&
+            (!owner ||
+              !('messageId' in owner) ||
+              owner.messageId !== canonical.id ||
+              Date.parse(owner.sentAt) !== Date.parse(canonical.sentAt))
+          )
+            return;
           if (
             (await setProviderIds(tx, canonical, {
               zaloMsgId: event.externalEventId,

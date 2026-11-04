@@ -308,6 +308,99 @@ describe('echo merge', () => {
       }
     },
   );
+  it.each(['other_device', 'staff'] as const)(
+    'accepts %s echo ids when provider timestamps differ',
+    async (origin) => {
+      const f = await fixture();
+      const q = await queued(f);
+      f.fake.omitNextMsgId();
+      const result = await f.fake.send(q.command);
+      if (result.status !== 'sent' || result.sentAt === null) throw new Error('EXPECTED_SENT');
+      await apply(f, result);
+      const start = logs.length;
+      const echo = event(f, {
+        ...(origin === 'staff'
+          ? { origin: 'staff' as const, externalMessageId: q.command.externalMessageId }
+          : { origin: 'other_device' as const, externalMessageId: null }),
+        direction: 'outbound',
+        threadId: q.command.threadId,
+        cliMsgId: result.cliMsgId,
+        ts: new Date(Date.parse(f.at) + 1000).toISOString(),
+      });
+      await f.fake.inject(echo);
+      await f.fake.inject(echo);
+      await drained(f, q.outcomes, 6);
+      const row = (await snapshot(f)).messages.find((m) => m.id === q.id)!;
+      expect(row.zalo_msg_id).toBe(echo.externalEventId);
+      expect(Date.parse(row.provider_ts)).toBe(Date.parse(result.sentAt));
+      expect(logs.slice(start).join('')).not.toContain('PROVIDER_ID_CONFLICT');
+    },
+  );
+  it('keeps provider_ts null when a matched echo has no provider timestamp', async () => {
+    const f = await fixture();
+    const q = await queued(f);
+    const echo = event(f, {
+      origin: 'staff',
+      direction: 'outbound',
+      threadId: q.command.threadId,
+      externalMessageId: q.command.externalMessageId,
+      ts: null,
+    });
+    await f.fake.inject(echo);
+    await drained(f, q.outcomes, 4);
+    expect((await snapshot(f)).messages.find((m) => m.id === q.id)?.provider_ts).toBeNull();
+  });
+  it('does not assign a provider id whose key belongs to another message', async () => {
+    const f = await fixture();
+    const q = await queued(f);
+    f.fake.omitNextMsgId();
+    const result = await f.fake.send(q.command);
+    if (result.status !== 'sent') throw new Error('EXPECTED_SENT');
+    await apply(f, result);
+    const original = (await snapshot(f)).messages.find((m) => m.origin === 'customer')!;
+    const echo = event(f, {
+      origin: 'other_device',
+      direction: 'outbound',
+      threadId: q.command.threadId,
+      externalEventId: original.zalo_msg_id,
+      cliMsgId: result.cliMsgId,
+    });
+    await f.fake.inject(echo);
+    await f.fake.inject(echo);
+    await drained(f, q.outcomes, 6);
+    const rows = (await snapshot(f)).messages;
+    expect(rows).toHaveLength(2);
+    expect(rows.find((m) => m.id === q.id)?.zalo_msg_id).toBeNull();
+    const keys = await withTenant(f.tenantId, (tx) =>
+      tx.execute<{ message_id: string }>(sql`
+      SELECT message_id FROM message_keys WHERE channel_account_id = ${f.channelAccountId}
+        AND kind = 'zalo_msg_id' AND key = ${original.zalo_msg_id}`),
+    );
+    expect(keys.rows[0]?.message_id).toBe(original.id);
+  });
+  it('stores a distinct provider message despite a reused cliMsgId', async () => {
+    const f = await fixture();
+    const q = await queued(f);
+    const result = await f.fake.send(q.command);
+    if (result.status !== 'sent') throw new Error('EXPECTED_SENT');
+    await apply(f, result);
+    const echo = event(f, {
+      origin: 'other_device',
+      direction: 'outbound',
+      threadId: q.command.threadId,
+      cliMsgId: result.cliMsgId,
+    });
+    await f.fake.inject(echo);
+    await f.fake.inject(echo);
+    await drained(f, q.outcomes, 6);
+    const rows = (await snapshot(f)).messages;
+    expect(rows).toHaveLength(3);
+    expect(rows.find((m) => m.id === q.id)?.zalo_msg_id).toBe(result.externalEventId);
+    expect(rows.find((m) => m.zalo_msg_id === echo.externalEventId)).toMatchObject({
+      origin: 'other_device',
+      merged_into_id: null,
+    });
+  });
   it('marks a queued row sent from a gateway-matched echo and replays it', async () => {
     const f = await fixture();
     const q = await queued(f);

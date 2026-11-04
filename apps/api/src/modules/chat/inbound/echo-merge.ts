@@ -57,7 +57,7 @@ async function mergeProvisional(tx: Tx, provisional: Message, canonical: Message
 export async function applySentResult(
   tx: Tx,
   account: LockedAccount,
-  result: Extract<SendResult, { status: 'sent' }>,
+  result: Omit<Extract<SendResult, { status: 'sent' }>, 'sentAt'> & { sentAt: string | null },
   logger: Logger = defaultLogger,
 ) {
   const key = await findByKey(
@@ -145,7 +145,7 @@ export async function handleOwnEcho(
       externalMessageId: event.externalMessageId!,
       externalEventId: event.externalEventId,
       cliMsgId: event.cliMsgId,
-      sentAt: event.ts ?? event.receivedAt,
+      sentAt: event.ts,
     },
     logger,
   );

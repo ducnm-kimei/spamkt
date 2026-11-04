@@ -117,7 +117,6 @@ export async function setProviderIds(
     WHERE id = ${target.id} AND sent_at = ${target.sentAt}
       AND (zalo_msg_id IS NULL OR ${ids.zaloMsgId}::text IS NULL OR zalo_msg_id = ${ids.zaloMsgId})
       AND (cli_msg_id IS NULL OR ${ids.cliMsgId}::text IS NULL OR cli_msg_id = ${ids.cliMsgId})
-      AND (provider_ts IS NULL OR ${ids.providerTs}::timestamptz IS NULL OR provider_ts = ${ids.providerTs}::timestamptz)
     RETURNING id
   `);
   return updated.rows.length ? ('updated' as const) : ('conflict' as const);
