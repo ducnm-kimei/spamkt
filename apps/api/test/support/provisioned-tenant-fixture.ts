@@ -44,12 +44,21 @@ export async function createTestPlatformAdmin(): Promise<string> {
 }
 
 /** A fresh active plan (quotas given), so a test never depends on the seeded catalog. */
-export async function createTestPlan(maxBranches = 3, maxUsers = 10): Promise<string> {
+export async function createTestPlan(
+  maxBranches = 3,
+  maxUsers = 10,
+  options: { listsFirst?: boolean } = {},
+): Promise<string> {
   const id = uuidv7();
+  // `listsFirst`: the newest plan sorts first by code, so a capped listing (100 rows, ordered by code)
+  // still contains it however many test plans earlier runs left behind.
+  const code = options.listsFirst
+    ? `a0_${(Number.MAX_SAFE_INTEGER - Date.now()).toString(16).padStart(14, '0')}${id.replaceAll('-', '').slice(-6)}`
+    : `t_${id.replaceAll('-', '').slice(-20)}`;
   await withPlatform((tx) =>
     tx.insert(plans).values({
       id,
-      code: `t_${id.replaceAll('-', '').slice(-20)}`,
+      code,
       name: 'Test',
       maxBranches,
       maxUsers,

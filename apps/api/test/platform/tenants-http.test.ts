@@ -201,7 +201,7 @@ describe('GET /platform/plans', () => {
       404,
       'NOT_FOUND',
     );
-    const active = await createTestPlan(4, 12);
+    const active = await createTestPlan(4, 12, { listsFirst: true });
     const reply = await call('GET', '/platform/plans');
     expect(reply.status).toBe(200);
     expect(reply.headers['cache-control']).toBe('no-store');

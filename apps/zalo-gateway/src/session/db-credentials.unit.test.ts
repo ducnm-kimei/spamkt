@@ -56,6 +56,7 @@ function setup(text = JSON.stringify(credentials)) {
     plain.fill(0);
   }
   const q: TenantQueries = {
+    readIdentity: async () => null,
     readSession: vi.fn(async () => ({ sessionEnc: enc, sessionKeyVersion: 1, selfUid: null })),
     dekVersion: vi.fn(async () => record),
     latestDek: async () => record,
@@ -96,5 +97,18 @@ describe('DB credential read failures', () => {
     const { store, enc } = setup();
     enc[enc.length - 1] = enc[enc.length - 1]! ^ 1;
     await expect(store.load(scope)).rejects.toMatchObject({ code: 'CREDENTIALS_DECRYPT_FAILED' });
+  });
+});
+
+it('maps the account identity unique conflict to a safe credential error', async () => {
+  const { store, q } = setup();
+  q.writeSession = async () => {
+    throw new GatewayDbError('ACCOUNT_IN_USE');
+  };
+  await expect(
+    store.save(scope, credentials, { selfUid: '123', displayName: 'Private Name' }),
+  ).rejects.toMatchObject({
+    code: 'CREDENTIALS_ACCOUNT_IN_USE',
+    message: 'CREDENTIALS_ACCOUNT_IN_USE',
   });
 });

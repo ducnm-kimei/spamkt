@@ -2,7 +2,8 @@
 // credentials leave the encrypted store only in the IPC `start`. A child's end is decided once its
 // IPC is drained, by the highest verdict (ORDER, even one raised later); a restart concerns that
 // account only, 10 s doubling to 5 min, at most 10 crashes a rolling hour. Persisted: a takeover,
-// another terminal end, a scope fault, an exhausted budget; a config/key/state fault: memory only.
+// another terminal end, a scope fault, an exhausted budget; account_mismatch and config/key/state
+// faults stay in memory (the quota store does not accept account_mismatch).
 // view() and send() serve the dev server (S0-10i1; the core, j1): the last status and the current QR
 // (in memory only, cleared on scan/decline/expiry/connect/exit), sends to the current child only.
 import type { SendCommand, SendResult, SessionStatus } from '@spamkt/shared';
@@ -11,6 +12,8 @@ import { failed } from '../channel/send-queue.js';
 import { GatewayDbError, type ListedAccount } from '../db/gateway-db.js';
 import type { GatewayAccount } from '../config.js';
 import { GATEWAY_LOG, type GatewayLogger, type GatewayLogMessage } from '../logger.js';
+import { DbCredentialError } from '../session/db-credentials.js';
+import type { ZaloCredentials } from '../session/credentials-schema.js';
 import { CredentialStoreError, type DevCredentialStore } from '../session/credentials.js';
 import * as ipc from '../session/ipc.js';
 import { systemScheduler, type Scheduler } from '../session/lifecycle.js';
@@ -52,7 +55,12 @@ export interface AccountView {
 export interface SupervisorDeps {
   accounts: readonly GatewayAccount[];
   fork: (account: GatewayAccount) => SessionChild;
-  credentials: Pick<DevCredentialStore, 'load' | 'save'> & {
+  credentials: Pick<DevCredentialStore, 'load'> & {
+    save(
+      scope: ipc.IpcScope,
+      credentials: ZaloCredentials,
+      identity: { selfUid: string; displayName: string | null },
+    ): Promise<void>;
     selfUid?: (scope: ipc.IpcScope) => string | null;
   };
   quota: Pick<DevQuotaStore, 'load' | 'reserve' | 'markTerminal'>;
@@ -65,11 +73,13 @@ export interface SupervisorDeps {
 }
 
 /** Verdicts from low to high, whatever their order of arrival: the highest wins; none restarts. */
-const ORDER = 'stopped unknown_terminal qr_declined config taken_over blocked'.split(' ');
-type Verdict = TerminalReason | 'stopped' | 'config'; // `config`: a 78 blocked in memory only
+const ORDER =
+  'stopped unknown_terminal qr_declined account_mismatch config taken_over blocked'.split(' ');
+type Verdict = TerminalReason | 'stopped' | 'config' | 'account_mismatch'; // `config`: a 78 blocked in memory only
 const kindOf = (v: Verdict): ExitKind =>
   v === 'stopped' ? v : v === 'config' || v === 'blocked' ? 'blocked' : 'terminal';
-const markOf = (v: Verdict) => (v === 'stopped' || v === 'config' ? null : v);
+const markOf = (v: Verdict) =>
+  v === 'stopped' || v === 'config' || v === 'account_mismatch' ? null : v;
 class Run {
   verdict: Verdict | null = null;
   code: number | null | undefined = undefined; // undefined: not exited; null: a signal
@@ -358,9 +368,44 @@ export class Supervisor {
     }
     if (m.type === 'quota_request') return this.#queue(slot, () => this.#reserve(slot, run, m));
     if (m.type === 'credentials') {
-      const save = () => this.#d.credentials.save(slot.account, m.credentials);
-      const saved = () => slot.log.info(GATEWAY_LOG.credentialsSaved);
-      return this.#queue(slot, () => save().then(saved), GATEWAY_LOG.credentialsRejected);
+      return this.#queue(
+        slot,
+        async () => {
+          if (run.verdict === 'account_mismatch') return; // refuse every later save from this login
+          try {
+            await this.#d.credentials.save(slot.account, m.credentials, {
+              selfUid: m.selfUid,
+              displayName: m.displayName,
+            });
+            slot.log.info(GATEWAY_LOG.credentialsSaved);
+            if (!(await this.#post(run, { type: 'credentials_saved', ...slot.scope })))
+              this.#signal(run, 'SIGTERM');
+          } catch (err) {
+            if (
+              !(err instanceof DbCredentialError) ||
+              (err.code !== 'CREDENTIALS_ACCOUNT_MISMATCH' &&
+                err.code !== 'CREDENTIALS_ACCOUNT_IN_USE')
+            )
+              throw err;
+            this.#raise(slot, run, 'account_mismatch'); // memory only: TerminalReason excludes it
+            slot.log.warn(GATEWAY_LOG.credentialsRejected, {
+              code:
+                err.code === 'CREDENTIALS_ACCOUNT_IN_USE' ? 'ACCOUNT_IN_USE' : 'ACCOUNT_MISMATCH',
+            });
+            const refused = {
+              type: 'credentials_refused',
+              ...slot.scope,
+              reason: 'account_mismatch',
+            } as const;
+            if (!(await this.#post(run, refused))) this.#signal(run, 'SIGTERM');
+            run.timer ??= this.#scheduler.setTimeout(
+              () => this.#signal(run, 'SIGKILL'),
+              STOP_KILL_MS,
+            );
+          }
+        },
+        GATEWAY_LOG.credentialsRejected,
+      );
     }
     const gone = run.finished || run.code !== undefined; // exited: its QR/status are stale
     if (m.type === 'qr' && !gone) slot.qr = { image: m.image, expiresAt: m.expiresAt };
@@ -379,6 +424,7 @@ export class Supervisor {
     if (!gone) slot.session = { state, reason }; // a gone child's status: its verdict only
     if (state === 'connected') slot.qr = null;
     if (reason) run.reasons.add(reason);
+    if (reason === 'account_mismatch') this.#raise(slot, run, 'account_mismatch');
     if (state === 'taken_over') this.#raise(slot, run, 'taken_over');
   }
 

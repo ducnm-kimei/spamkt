@@ -1,4 +1,4 @@
-// Pool construction only: no database connection is opened.
+// Pool construction and query failures with mocks: no database connection is opened.
 import { beforeEach, expect, it, vi } from 'vitest';
 import { loadGatewayConfig } from '../config.js';
 import {
@@ -42,3 +42,47 @@ it('bounds pool acquisition, queries, statements and idle transactions', async (
   await db.close();
   expect(mocks.end).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  ['23505', 'channel_accounts_active_self_uid_key', 'ACCOUNT_IN_USE'],
+  ['23505', 'another_unique', 'DB_FAILED'],
+  ['42501', 'channel_accounts_active_self_uid_key', 'DB_FAILED'],
+])(
+  'maps only the session identity unique violation (%s, %s)',
+  async (code, constraint, expected) => {
+    const query = vi.fn(async (sql: string) => {
+      if (sql.startsWith('UPDATE'))
+        throw Object.assign(new Error('database failure'), { code, constraint });
+      return { rows: [], rowCount: 0 };
+    });
+    const release = vi.fn();
+    mocks.Pool.mockImplementationOnce(function () {
+      return {
+        on: mocks.on,
+        end: mocks.end,
+        connect: async () => ({ query, release }),
+      };
+    });
+    const config = loadGatewayConfig({
+      NODE_ENV: 'test',
+      DB_HOST: 'postgres',
+      DB_NAME: 'test',
+      DB_GATEWAY_PASSWORD: 'secret',
+    });
+    const db = createGatewayDb(config.db!);
+    await expect(
+      db.withTenant('0199c000-0000-7000-8000-000000000001', (q) =>
+        q.writeSession(
+          '0199c000-0000-7000-8000-0000000000a1',
+          Buffer.from('sealed'),
+          1,
+          '123',
+          'Private Name',
+        ),
+      ),
+    ).rejects.toMatchObject({ code: expected, message: expected });
+    expect(query).toHaveBeenCalledWith('ROLLBACK');
+    expect(release).toHaveBeenCalledOnce();
+    await db.close();
+  },
+);

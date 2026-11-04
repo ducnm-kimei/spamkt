@@ -6,8 +6,9 @@
 // recorded, and logs without secrets.
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createGatewayLogger } from '../logger.js';
+import { createGatewayLogger, GATEWAY_LOG } from '../logger.js';
 import { GatewayDbError } from '../db/gateway-db.js';
+import { DbCredentialError } from '../session/db-credentials.js';
 import { CredentialStoreError } from '../session/credentials.js';
 import { MAX_PENDING_REQUESTS, MAX_QUOTA_SKEW_MS, type SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
@@ -32,6 +33,7 @@ const A = { tenantId: TENANT, channelAccountId: '0199c000-0000-7000-8000-0000000
 const B = { tenantId: TENANT, channelAccountId: '0199c000-0000-7000-8000-0000000000b2' };
 const ACCOUNTS = [A, B].map((s) => ({ ...s, kind: 'zalo_personal' as const }));
 const COOKIE = 'zpw_sek_secret_cookie';
+const IDENTITY = { selfUid: 'login-self', displayName: 'Login Name' };
 const CREDS = { imei: 'imei-1', userAgent: 'UA/1', cookie: [{ key: 'zpw_sek', value: COOKIE }] };
 const QR_IMAGE = 'iVBORw0KGgoAAAANSUhEUg==';
 const REQ_1 = '0199c000-0000-7000-8000-00000000d001';
@@ -306,9 +308,9 @@ describe('Supervisor', () => {
     const { a, b } = await started(s);
     s.quota.reserve.mockRejectedValueOnce(new Error('boom'));
     a.emit('message', quotaRequest(REQ_1, s.wall()));
-    a.emit('message', { type: 'credentials', ...A, credentials: CREDS });
+    a.emit('message', { type: 'credentials', ...IDENTITY, ...A, credentials: CREDS });
     await flush();
-    expect(s.credentials.save).toHaveBeenCalledWith(ACCOUNTS[0], CREDS);
+    expect(s.credentials.save).toHaveBeenCalledWith(ACCOUNTS[0], CREDS, IDENTITY);
     const stopped = s.supervisor.stop();
     a.exit(CHILD_EXIT.stopped);
     b.exit(CHILD_EXIT.stopped);
@@ -411,7 +413,7 @@ describe('Supervisor', () => {
     await s.advance(RESTART_BASE_MS);
     const next = s.childOf(A.channelAccountId)[1]!;
     a.emit('message', quotaRequest(REQ_1, s.wall()));
-    a.emit('message', { type: 'credentials', ...A, credentials: CREDS });
+    a.emit('message', { type: 'credentials', ...IDENTITY, ...A, credentials: CREDS });
     await flush();
     expect(s.quota.reserve).not.toHaveBeenCalled();
     expect(s.credentials.save).not.toHaveBeenCalled();
@@ -486,8 +488,13 @@ describe('Supervisor', () => {
     a.emit('message', { type: 'qr_cleared', ...A, reason: 'scanned' });
 
     s.credentials.save.mockRejectedValueOnce(new CredentialStoreError('CREDENTIALS_KEY_MISSING'));
-    a.emit('message', { type: 'credentials', ...A, credentials: CREDS });
-    a.emit('message', { type: 'credentials', ...A, credentials: { ...CREDS, imei: 'imei-2' } });
+    a.emit('message', { type: 'credentials', ...IDENTITY, ...A, credentials: CREDS });
+    a.emit('message', {
+      type: 'credentials',
+      ...IDENTITY,
+      ...A,
+      credentials: { ...CREDS, imei: 'imei-2' },
+    });
     await flush();
     expect(s.credentials.save.mock.calls.map(([, c]) => c.imei)).toEqual(['imei-1', 'imei-2']);
     expect(
@@ -631,9 +638,9 @@ describe('Supervisor', () => {
     await flush();
     expect(s.childOf(A.channelAccountId)).toEqual([a]);
     expect(s.supervisor.state(A.channelAccountId)).toBe('terminal');
-    a.emit('message', { type: 'credentials', ...A, credentials: CREDS }); // its last message
+    a.emit('message', { type: 'credentials', ...IDENTITY, ...A, credentials: CREDS }); // its last message
     await flush();
-    expect(s.credentials.save).toHaveBeenCalledWith(ACCOUNTS[0], CREDS); // behind the failure
+    expect(s.credentials.save).toHaveBeenCalledWith(ACCOUNTS[0], CREDS, IDENTITY); // behind the failure
   });
 
   describe('a cross-account message blocks over any order of arrival', () => {
@@ -716,7 +723,7 @@ describe('Supervisor', () => {
     const { a, b } = await started(s);
     let saved = () => undefined as void;
     s.credentials.save.mockImplementationOnce(() => new Promise<void>((r) => (saved = r)));
-    a.emit('message', { type: 'credentials', ...A, credentials: CREDS });
+    a.emit('message', { type: 'credentials', ...IDENTITY, ...A, credentials: CREDS });
     let done = false;
     void s.supervisor.stop().then(() => (done = true));
     a.exit(CHILD_EXIT.stopped);
@@ -1118,7 +1125,7 @@ describe('reconciliation drain failures', () => {
     const saved = Promise.withResolvers<void>();
     s.credentials.save.mockImplementationOnce(() => saved.promise);
     const { a } = await started(s);
-    a.emit('message', { type: 'credentials', ...A, credentials: CREDS });
+    a.emit('message', { type: 'credentials', ...IDENTITY, ...A, credentials: CREDS });
     await flush();
     a.exit(CHILD_EXIT.stopped);
     await flush();
@@ -1158,4 +1165,68 @@ describe('reconciliation drain failures', () => {
     s.children[0]!.exit(CHILD_EXIT.stopped);
     await stopped;
   });
+});
+
+it.each([
+  ['CREDENTIALS_ACCOUNT_MISMATCH', 'ACCOUNT_MISMATCH'],
+  ['CREDENTIALS_ACCOUNT_IN_USE', 'ACCOUNT_IN_USE'],
+] as const)(
+  'refuses %s, rests terminal and never logs its identity',
+  async (errorCode, logCode) => {
+    const s = setup();
+    await started(s);
+    const child = s.childOf(A.channelAccountId)[0]!;
+    s.credentials.save.mockRejectedValueOnce(new DbCredentialError(errorCode));
+    child.emit('message', {
+      type: 'credentials',
+      ...A,
+      credentials: CREDS,
+      selfUid: 'wrong-account-sentinel',
+      displayName: 'Wrong Name Sentinel',
+    });
+    await flush();
+    expect(child.of('credentials_refused')).toEqual([
+      { type: 'credentials_refused', ...A, reason: 'account_mismatch' },
+    ]);
+    child.exit(CHILD_EXIT.terminal);
+    await flush();
+    expect(s.supervisor.state(A.channelAccountId)).toBe('terminal');
+    expect(s.quota.markTerminal).not.toHaveBeenCalled(); // memory only, the store enum is unchanged
+    expect(s.logs()).toContainEqual(
+      expect.objectContaining({ msg: GATEWAY_LOG.credentialsRejected, code: logCode }),
+    );
+    expect(
+      s
+        .logs()
+        .filter(
+          (l) =>
+            l.channelAccountId === A.channelAccountId &&
+            l.msg === GATEWAY_LOG.childRestartScheduled,
+        ),
+    ).toEqual([]);
+    await s.advance(RESTART_MAX_MS * 2);
+    await s.supervisor.reconcile(ACCOUNTS.map((a) => ({ ...a, desiredState: 'running' })));
+    expect(s.childOf(A.channelAccountId)).toHaveLength(1);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('terminal');
+    for (const secret of [
+      'wrong-account-sentinel',
+      'Wrong Name Sentinel',
+      CREDS.imei,
+      CREDS.cookie[0]!.value,
+    ])
+      expect(s.lines.join('')).not.toContain(secret);
+  },
+);
+
+it('acknowledges identity only after credentials are durably saved', async () => {
+  const s = setup();
+  const { a } = await started(s);
+  const saved = Promise.withResolvers<void>();
+  s.credentials.save.mockImplementationOnce(() => saved.promise);
+  a.emit('message', { type: 'credentials', ...IDENTITY, ...A, credentials: CREDS });
+  await flush();
+  expect(a.of('credentials_saved')).toEqual([]);
+  saved.resolve();
+  await flush();
+  expect(a.of('credentials_saved')).toEqual([{ type: 'credentials_saved', ...A }]);
 });

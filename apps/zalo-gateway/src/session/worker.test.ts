@@ -30,6 +30,7 @@ const REQ_1 = '0199b000-0000-7000-8000-00000000d001';
 const REQ_2 = '0199b000-0000-7000-8000-00000000d002';
 const CUSTOMER = '1000000000000000001';
 const SPA = '2000000000000000002';
+const LOGIN_UID = '3000000000000000003';
 const START = Date.UTC(2026, 9, 23, 3, 0, 0);
 const SECRET_TEXT = 'Chị Lan 0912345678 dị ứng';
 const COOKIE = 'zpw_sek_secret_cookie';
@@ -183,6 +184,7 @@ function setup(o: Options = {}) {
   const listener = new FakeListener();
   const api = {
     listener,
+    getOwnId: vi.fn<ZcaApi['getOwnId']>(() => LOGIN_UID),
     sendMessage: vi.fn<ZcaApi['sendMessage']>(async () => ({ message: { msgId: 9001 } })),
   };
   let qr: ((e: QrEvent) => unknown) | undefined;
@@ -211,11 +213,11 @@ function setup(o: Options = {}) {
     sdk,
     shutdownTimeoutMs: o.shutdownTimeoutMs,
   });
-  const start = (credentials: typeof CREDS | null = CREDS) =>
+  const start = (credentials: typeof CREDS | null = CREDS, selfUid: string | null = SPA) =>
     worker.handle({
       type: 'start',
       ...SCOPE,
-      account: { ...SCOPE, kind: 'zalo_personal', selfUid: SPA },
+      account: { ...SCOPE, kind: 'zalo_personal', selfUid },
       credentials,
       quota: null,
     });
@@ -576,7 +578,7 @@ describe('session worker shutdown', () => {
       cb({ type: QR_EVENT.GotLoginInfo, data: CREDS, actions: null });
       return q.api;
     });
-    q.start(null);
+    q.start(null, null);
     await until(() => q.of('credentials').length === 1);
     expect(q.of('credentials')[0]!.credentials).toMatchObject(CREDS);
     expect(q.of('qr_cleared')).toEqual([{ type: 'qr_cleared', ...SCOPE, reason: 'scanned' }]);
@@ -807,4 +809,160 @@ describe('account stream trimmer', () => {
     await t.advance(120_000);
     expect(store.trim.trim).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('worker account identity', () => {
+  it.each([null, SPA])(
+    'binds first-login identity with DB identity taking precedence (%s)',
+    async (stored) => {
+      const s = setup();
+      s.api.getOwnId.mockReturnValue(stored ?? LOGIN_UID);
+      vi.mocked(s.client.loginQR).mockImplementation(async (_o, cb) => {
+        cb({ type: QR_EVENT.QRCodeScanned, data: { display_name: 'Worker Name' }, actions: null });
+        cb({ type: QR_EVENT.GotLoginInfo, data: CREDS, actions: null });
+        return s.api;
+      });
+      s.start(null, stored);
+      await until(() => s.of('credentials').length === 1);
+      s.worker.handle({ type: 'credentials_saved', ...SCOPE });
+      await until(() => s.listener.start.mock.calls.length > 0);
+      expect(s.of('credentials')[0]).toMatchObject({
+        selfUid: stored ?? LOGIN_UID,
+        displayName: 'Worker Name',
+      });
+      s.listener.emit('connected');
+      await s.advance(2_000);
+      s.listener.emit('old_messages', [], 0);
+      await until(() => s.states().includes('connected:'));
+      expect(s.of('status').at(-1)!.status.selfUid).toBe(stored ?? LOGIN_UID);
+      // Without an explicit self flag, recalls use the bound scope to identify the sender.
+      s.listener.emit('undo', {
+        ...message('9101'),
+        isSelf: undefined,
+        data: {
+          ...message('9101').data,
+          uidFrom: stored ?? LOGIN_UID,
+          content: { globalMsgId: '9100' },
+        },
+      });
+      await until(() => s.store.of('event').length > 0);
+      expect(JSON.parse(s.store.of('event')[0]!.fields.payload!)).toMatchObject({
+        type: 'recall',
+        isSelf: true,
+      });
+      expect(s.codes.join(' ')).not.toContain(LOGIN_UID);
+      expect(s.codes.join(' ')).not.toContain('Worker Name');
+    },
+  );
+
+  it('durably reports account_mismatch before stopping the channel and exiting terminal', async () => {
+    const s = setup();
+    await s.connect();
+    const gate = Promise.withResolvers<void>();
+    s.store.gate = gate.promise;
+    s.worker.handle({ type: 'credentials_refused', ...SCOPE, reason: 'account_mismatch' });
+    await flush();
+    expect(s.exits).toEqual([]); // the status must be durable before exit
+    s.store.gate = null;
+    gate.resolve();
+    await until(() => s.exits.length > 0);
+    expect(s.exits).toEqual([CHILD_EXIT.terminal]);
+    expect(s.listener.stop).toHaveBeenCalledOnce();
+    expect(s.states().at(-1)).toBe('qr_required:account_mismatch');
+    expect(
+      s.store.of('event').some((e) => {
+        const payload = JSON.parse(e.fields.payload!);
+        return (
+          payload.type === 'status' &&
+          payload.state === 'qr_required' &&
+          payload.reason === 'account_mismatch'
+        );
+      }),
+    ).toBe(true);
+    expect(s.store.closed).toBe(true);
+    for (const secret of [SPA, COOKIE, CREDS.imei]) expect(s.codes.join(' ')).not.toContain(secret);
+  });
+});
+
+// Exercise real QR/adapter/worker startup, rather than injecting refusal after a saved login.
+describe('QR identity acceptance barrier', () => {
+  function qrLogin(s: ReturnType<typeof setup>) {
+    vi.mocked(s.client.loginQR).mockImplementation(async (_o, cb) => {
+      cb({ type: QR_EVENT.QRCodeScanned, data: { display_name: 'Private Name' }, actions: null });
+      cb({ type: QR_EVENT.GotLoginInfo, data: CREDS, actions: null });
+      return s.api;
+    });
+    s.listener.start.mockImplementation(() => {
+      s.listener.emit('connected');
+      s.listener.emit('message', message('9901'));
+    });
+  }
+
+  it.each(['known mismatch', 'save refused'] as const)(
+    '%s never opens the foreign listener',
+    async (mode) => {
+      const s = setup();
+      qrLogin(s);
+      s.start(null, mode === 'known mismatch' ? SPA : null);
+      s.send(REQ_1);
+      if (mode === 'save refused') {
+        await until(() => s.of('credentials').length === 1);
+        s.worker.handle({ type: 'credentials_refused', ...SCOPE, reason: 'account_mismatch' });
+      }
+      await until(() => s.exits.length === 1);
+      s.listener.emit('message', message('9902')); // no input handlers were ever attached
+      s.send(REQ_2, command(SEND_2));
+      await flush();
+      expect(s.listener.start).not.toHaveBeenCalled();
+      expect(s.listener.requestOldMessages).not.toHaveBeenCalled();
+      expect(s.api.sendMessage).not.toHaveBeenCalled();
+      expect(s.listener.stop).toHaveBeenCalledOnce();
+      expect(s.exits).toEqual([CHILD_EXIT.terminal]);
+      expect(s.states()).not.toContain('connected:');
+      expect(s.states().at(-1)).toBe('qr_required:account_mismatch');
+      expect(s.store.of('raw')).toEqual([]);
+      expect(s.store.of('event').map((e) => JSON.parse(e.fields.payload!).type)).toEqual([
+        'status',
+      ]);
+      expect(s.of('credentials')).toHaveLength(mode === 'known mismatch' ? 0 : 1);
+      for (const secret of [LOGIN_UID, 'Private Name', COOKIE, CREDS.imei])
+        expect(s.codes.join(' ')).not.toContain(secret);
+    },
+  );
+
+  it('holds first-link startup and sends until the saved acknowledgement', async () => {
+    const s = setup();
+    qrLogin(s);
+    s.start(null, null);
+    await until(() => s.of('credentials').length === 1);
+    s.send(REQ_1);
+    await flush();
+    expect(s.listener.start).not.toHaveBeenCalled();
+    expect(s.listener.requestOldMessages).not.toHaveBeenCalled();
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
+    expect(s.states()).not.toContain('connected:');
+    expect(s.store.of('raw')).toEqual([]);
+    s.worker.handle({ type: 'credentials_saved', ...SCOPE });
+    await until(() => s.listener.start.mock.calls.length === 1);
+  });
+
+  it.each(['empty', 'throws'] as const)(
+    'an own uid that %s ends terminal without a listener',
+    async (mode) => {
+      const s = setup();
+      qrLogin(s);
+      s.api.getOwnId.mockImplementation(() => {
+        if (mode === 'throws') throw new Error('Private Name');
+        return '';
+      });
+      s.start(null, null);
+      await until(() => s.exits.length === 1);
+      expect(s.exits).toEqual([CHILD_EXIT.terminal]);
+      expect(s.of('credentials')).toEqual([]);
+      expect(s.listener.start).not.toHaveBeenCalled();
+      expect(s.listener.stop).toHaveBeenCalledOnce();
+      expect(s.states().at(-1)).toBe('disconnected:self_uid_invalid');
+      expect(s.codes.join(' ')).not.toContain('Private Name');
+    },
+  );
 });

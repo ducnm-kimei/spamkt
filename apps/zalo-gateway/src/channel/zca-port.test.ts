@@ -33,6 +33,7 @@ function setup(overrides: Partial<ZcaClient> = {}, options: Partial<ZcaPortOptio
   const listener = new FakeListener();
   const api: ZcaApi = {
     listener,
+    getOwnId: vi.fn(() => 'port-self'),
     sendMessage: vi.fn(async () => ({ message: { msgId: 7_000_000_001 } })),
   };
   let qrCallback: ((event: QrEvent) => unknown) | undefined;
@@ -175,7 +176,16 @@ describe('ZcaPort login', () => {
     const actions = { retry, abort };
     qr({ type: QR_EVENT.QRCodeGenerated, data: { image: 'iVBORw0KGgoAAAA', token: 't' }, actions });
     qr({ type: QR_EVENT.QRCodeExpired, data: null, actions });
-    qr({ type: QR_EVENT.QRCodeScanned, data: { display_name: SECRET, avatar: SECRET }, actions });
+    qr({
+      type: QR_EVENT.QRCodeScanned,
+      data: {
+        display_name: '  Port Name  ',
+        get avatar() {
+          throw new Error('must not read avatar');
+        },
+      },
+      actions,
+    });
     qr({
       type: QR_EVENT.GotLoginInfo,
       data: { cookie: CREDS.cookie, imei: 'imei-2', userAgent: 'UA/2' },
@@ -196,6 +206,8 @@ describe('ZcaPort login', () => {
       { type: 'qr_cleared', reason: 'scanned' },
       {
         type: 'credentials',
+        selfUid: 'port-self',
+        displayName: 'Port Name',
         credentials: { cookie: CREDS.cookie, imei: 'imei-2', userAgent: 'UA/2', language: 'vi' },
       },
     ]);
@@ -612,5 +624,49 @@ describe('zca-js import boundary inside the gateway', () => {
     );
     const importers = files.filter((f) => IMPORT.test(readFileSync(join(src, f), 'utf8')));
     expect(importers.map((f) => relative(src, join(src, f)))).toEqual(['channel/zca-port.ts']);
+  });
+});
+
+describe('QR account identity', () => {
+  it.each([undefined, '', '   ', 'n'.repeat(201), 123])(
+    'discards an invalid scanned name (%s)',
+    async (name) => {
+      const s = setup();
+      const login = s.port.loginQR();
+      s.qr({ type: QR_EVENT.QRCodeScanned, data: { display_name: name }, actions: null });
+      s.qr({ type: QR_EVENT.GotLoginInfo, data: CREDS, actions: null });
+      s.qrDone.resolve(s.api);
+      await login;
+      expect(s.events.find((e) => e.type === 'credentials')).toEqual({
+        type: 'credentials',
+        credentials: { ...CREDS, language: 'vi' },
+        selfUid: 'port-self',
+        displayName: null,
+      });
+    },
+  );
+
+  it.each(['', {}, 'throws'])('rejects an invalid own id without credentials (%s)', async (uid) => {
+    const s = setup();
+    // External runtime data can violate the SDK's declared string return type.
+    vi.mocked(s.api.getOwnId).mockImplementation(() => {
+      if (uid === 'throws') throw new Error(SECRET);
+      return uid as string;
+    });
+    const login = s.port.loginQR();
+    s.qr({ type: QR_EVENT.GotLoginInfo, data: CREDS, actions: null });
+    s.qrDone.resolve(s.api);
+    expect(await codeOf(login)).toBe('self_uid_invalid');
+    expect(s.events).toEqual([{ type: 'error', code: 'self_uid_invalid' }]);
+    expect(s.listener.start).not.toHaveBeenCalled();
+    expect(s.listener.stop).toHaveBeenCalledOnce();
+    expect(await codeOf(() => s.port.requestHistory())).toBe('stopped');
+  });
+
+  it('never emits credentials or reads own id on a saved login', async () => {
+    const s = setup();
+    await s.port.loginSaved(CREDS);
+    expect(s.events).toEqual([]);
+    expect(s.api.getOwnId).not.toHaveBeenCalled();
   });
 });

@@ -32,6 +32,7 @@ const T2 = '0199f000-0000-7000-8000-000000000002';
 const A = '0199f000-0000-7000-8000-0000000000a1';
 const B = '0199f000-0000-7000-8000-0000000000b2';
 const SCOPE = { tenantId: T, channelAccountId: A };
+const IDENTITY = { selfUid: 'login-self', displayName: 'Login Name' };
 const CREDS: ZaloCredentials = {
   imei: 'IMEI-SENTINEL',
   userAgent: 'Mozilla/5.0 test',
@@ -99,7 +100,7 @@ describe('session IPC', () => {
 
   it('accepts status, credentials and stop messages of the expected account', () => {
     expect(parseChildMessage({ type: 'status', ...SCOPE, status }, SCOPE).type).toBe('status');
-    const saved = { type: 'credentials', ...SCOPE, credentials: CREDS };
+    const saved = { type: 'credentials', ...IDENTITY, ...SCOPE, credentials: CREDS };
     expect(parseChildMessage(saved, SCOPE)).toEqual(saved);
     expect(parseSupervisorMessage({ type: 'stop', ...SCOPE }, SCOPE).type).toBe('stop');
   });
@@ -113,7 +114,7 @@ describe('session IPC', () => {
     ['credentials on a status message', { type: 'status', ...SCOPE, status, credentials: CREDS }],
     [
       'credentials with extra keys',
-      { type: 'credentials', ...SCOPE, credentials: { ...CREDS, x: 1 } },
+      { type: 'credentials', ...IDENTITY, ...SCOPE, credentials: { ...CREDS, x: 1 } },
     ],
     ['an unknown type', { type: 'eval', ...SCOPE }],
     ['no scope', { type: 'status', status }],
@@ -141,14 +142,17 @@ describe('session IPC', () => {
   it.each([
     ['envelope', { type: 'status', ...SCOPE, tenantId: T2, status }],
     ['status', { type: 'status', ...SCOPE, status: { ...status, channelAccountId: B } }],
-    ['credentials', { type: 'credentials', tenantId: T, channelAccountId: B, credentials: CREDS }],
+    [
+      'credentials',
+      { type: 'credentials', ...IDENTITY, tenantId: T, channelAccountId: B, credentials: CREDS },
+    ],
   ])('rejects another account in the %s scope', (_, raw) => {
     expect(ipcError(() => parseChildMessage(raw, SCOPE), SECRETS).code).toBe('IPC_SCOPE_MISMATCH');
   });
 
   it('matches scopes whatever their UUID case, and passes them on lowercased', () => {
     const upper = { tenantId: T.toUpperCase(), channelAccountId: A.toUpperCase() };
-    const saved = { type: 'credentials', ...upper, credentials: CREDS };
+    const saved = { type: 'credentials', ...IDENTITY, ...upper, credentials: CREDS };
     expect(parseChildMessage(saved, SCOPE)).toEqual({ ...saved, ...SCOPE });
     const msg = parseChildMessage(
       { type: 'status', ...SCOPE, status: { ...status, ...upper } },
@@ -209,7 +213,7 @@ describe('session IPC', () => {
 
   it('treats credentials as opaque zca data, not a scope', () => {
     const cookie = [{ key: 'tenantId', value: 'x', tenantId: 'not-a-scope' }];
-    const saved = { type: 'credentials', ...SCOPE, credentials: { ...CREDS, cookie } };
+    const saved = { type: 'credentials', ...IDENTITY, ...SCOPE, credentials: { ...CREDS, cookie } };
     expect(parseChildMessage(saved, SCOPE)).toEqual(saved);
   });
 
@@ -218,7 +222,12 @@ describe('session IPC', () => {
     expect(ipcError(() => assertIpcScope(nested, SCOPE)).code).toBe('IPC_SCOPE_MISMATCH');
     const statusLike = { type: 'status', ...SCOPE, credentials: { tenantId: T2 } };
     expect(ipcError(() => assertIpcScope(statusLike, SCOPE)).code).toBe('IPC_SCOPE_MISMATCH');
-    const deep = { type: 'credentials', ...SCOPE, x: [{ credentials: { channelAccountId: B } }] };
+    const deep = {
+      type: 'credentials',
+      ...IDENTITY,
+      ...SCOPE,
+      x: [{ credentials: { channelAccountId: B } }],
+    };
     expect(ipcError(() => assertIpcScope(deep, SCOPE)).code).toBe('IPC_SCOPE_MISMATCH');
   });
 });
@@ -683,4 +692,38 @@ describe('answered requests', () => {
     expect(answered.get(id(0))).toBeUndefined();
     expect(answered.get(id(MAX_ANSWERED_REQUESTS))).toBe(MAX_ANSWERED_REQUESTS);
   });
+});
+
+describe('account identity IPC', () => {
+  it('requires selfUid and a bounded displayName on credentials', () => {
+    const message = { type: 'credentials', ...SCOPE, credentials: CREDS, displayName: null };
+    expect(() => parseChildMessage(message, SCOPE)).toThrow(IpcError);
+    expect(() =>
+      parseChildMessage({ ...message, selfUid: 'own', displayName: 'n'.repeat(201) }, SCOPE),
+    ).toThrow(IpcError);
+    expect(parseChildMessage({ ...message, selfUid: 'own' }, SCOPE)).toMatchObject({
+      selfUid: 'own',
+      displayName: null,
+    });
+  });
+
+  it('accepts only account_mismatch and the child scope on credentials_refused', () => {
+    const message = { type: 'credentials_refused', ...SCOPE, reason: 'account_mismatch' };
+    expect(parseSupervisorMessage(message, SCOPE)).toEqual(message);
+    expect(() => parseSupervisorMessage({ ...message, reason: 'other' }, SCOPE)).toThrow(IpcError);
+    expect(() => parseSupervisorMessage({ ...message, channelAccountId: B }, SCOPE)).toThrow(
+      'IPC_SCOPE_MISMATCH',
+    );
+  });
+});
+
+it('accepts only a strict, account-scoped credentials_saved acknowledgement', () => {
+  const saved = { type: 'credentials_saved', ...SCOPE };
+  expect(parseSupervisorMessage(saved, SCOPE)).toEqual(saved);
+  expect(() => parseSupervisorMessage({ ...saved, channelAccountId: B }, SCOPE)).toThrow(
+    'IPC_SCOPE_MISMATCH',
+  );
+  expect(() => parseSupervisorMessage({ ...saved, selfUid: 'unexpected' }, SCOPE)).toThrow(
+    IpcError,
+  );
 });

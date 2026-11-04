@@ -160,6 +160,7 @@ function setup(
   const listener = new FakeListener();
   const api = {
     listener,
+    getOwnId: vi.fn(() => 'adapter-self'),
     sendMessage: vi.fn<ZcaApi['sendMessage']>(async () => ({ message: { msgId: 9001 } })),
   };
   let qr: ((e: QrEvent) => unknown) | undefined;
@@ -732,5 +733,21 @@ describe('zca adapter media downloads', () => {
     for (const ok of [1, 2 ** 31 - 1, undefined]) {
       expect(() => createZcaChannel({ ...options, mediaTimeoutMs: ok }, time.deps)).not.toThrow();
     }
+  });
+});
+
+it('forwards QR credentials with the authenticated identity unchanged', async () => {
+  const s = setup({ credentials: null });
+  vi.mocked(s.client.loginQR).mockImplementation(async (_o, cb) => {
+    cb({ type: QR_EVENT.QRCodeScanned, data: { display_name: 'Adapter Name' }, actions: null });
+    cb({ type: QR_EVENT.GotLoginInfo, data: CREDS, actions: null });
+    return s.api;
+  });
+  await s.channel.start(account);
+  await flush();
+  expect(s.onCredentials).toHaveBeenCalledWith({
+    credentials: { ...CREDS, language: 'vi' },
+    selfUid: 'adapter-self',
+    displayName: 'Adapter Name',
   });
 });

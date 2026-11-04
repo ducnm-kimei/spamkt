@@ -1,3 +1,4 @@
+// QR credentials require credentials_saved before listener startup; credentials_refused ends a mismatched login.
 // Supervisor ↔ session child messages (ADR 0001): credentials only in their own types, every scope
 // at every depth must be the child's own account (invariant 1; a nested scope therefore equals the
 // envelope's), errors never carry the rejected message. A send and a quota reservation are
@@ -9,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   accountScopeSchema,
+  externalIdSchema,
   sendCommandSchema,
   sendResultSchema,
   sessionStatusSchema,
@@ -60,6 +62,12 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
     kind: quotaKindSchema,
     outcome: z.enum(['recorded', 'unavailable']),
   }),
+  z.strictObject({ type: z.literal('credentials_saved'), ...scope }),
+  z.strictObject({
+    type: z.literal('credentials_refused'),
+    ...scope,
+    reason: z.literal('account_mismatch'),
+  }),
   z.strictObject({ type: z.literal('stop'), ...scope }),
 ]);
 export type SupervisorMessage = z.infer<typeof supervisorMessageSchema>;
@@ -70,7 +78,13 @@ export const childMessageSchema = z.discriminatedUnion('type', [
   // forwarded SessionStatusEvent) are stripped, never a reason to drop a taken_over/blocked alert
   // (invariant 4).
   z.strictObject({ type: z.literal('status'), ...scope, status: sessionStatusSchema }),
-  z.strictObject({ type: z.literal('credentials'), ...scope, credentials: credentialsSchema }),
+  z.strictObject({
+    type: z.literal('credentials'),
+    ...scope,
+    credentials: credentialsSchema,
+    selfUid: externalIdSchema,
+    displayName: z.string().min(1).max(200).nullable(),
+  }),
   // A login QR for the account's owner (dev QR page, S0-10i), and its end.
   z.strictObject({
     type: z.literal('qr'),
