@@ -1,0 +1,381 @@
+import { Writable } from 'node:stream';
+import { Redis } from 'ioredis';
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  inboundMessageSchema,
+  type InboundMessage,
+  ZALO_CORE_GROUP,
+  zaloEventsStreamKey,
+} from '@spamkt/shared';
+import { FakeChannel } from '@spamkt/shared/testing';
+import { branches, users } from '../../../src/db/schema/index.js';
+import { withTenant, closeDatabase } from '../../../src/platform/db/index.js';
+import { createChannelAccount } from '../../../src/modules/channel/channel-account.repository.js';
+import {
+  createIngestProcessor,
+  type IngestHandlers,
+} from '../../../src/modules/channel/inbound/ingest.js';
+import {
+  CoreStreamConsumer,
+  createIngestLogger,
+} from '../../../src/modules/channel/inbound/core-consumer.js';
+import { messageHandler } from '../../../src/modules/chat/inbound/message-ingest.js';
+import { createTestTenant } from '../../support/tenant-fixture.js';
+import { createTestStreams } from '../../support/zalo-stream.js';
+
+const connection = {
+  host: process.env.REDIS_HOST ?? 'redis',
+  port: Number(process.env.REDIS_PORT ?? 6379),
+  db: Number(process.env.REDIS_DB ?? 0),
+  ...(process.env.REDIS_PASSWORD ? { password: process.env.REDIS_PASSWORD } : {}),
+};
+const redis = new Redis(connection);
+redis.on('error', () => {
+  /* Awaited commands report failures. */
+});
+const streamsList: ReturnType<typeof createTestStreams>[] = [];
+const consumers: CoreStreamConsumer[] = [];
+const logs: string[] = [];
+const secrets: string[] = [];
+const logger = createIngestLogger(
+  'debug',
+  new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      logs.push(chunk.toString());
+      done();
+    },
+  }),
+);
+async function fixture(tenantId = '') {
+  tenantId ||= await createTestTenant(`Messages ${uuidv7()}`);
+  const branchId = uuidv7();
+  const createdBy = uuidv7();
+  await withTenant(tenantId, async (tx) => {
+    await tx.insert(branches).values({ id: branchId, tenantId, name: `Branch ${branchId}` });
+    await tx.insert(users).values({
+      id: createdBy,
+      tenantId,
+      fullName: `Owner ${createdBy}`,
+      email: `${createdBy}@example.vn`,
+    });
+  });
+  const kind = 'zalo_personal' as const;
+  const result = await withTenant(tenantId, (tx) =>
+    createChannelAccount(tx, { tenantId, branchId, createdBy, kind }, 1),
+  );
+  if (!result.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+  const scope = { tenantId, channelAccountId: result.id, kind };
+  const streams = createTestStreams(redis);
+  streamsList.push(streams);
+  await streams.register(result.id);
+  const fake = new FakeChannel();
+  await fake.start(scope);
+  let replay = false;
+  fake.onEvent(async (event) => {
+    if (event.type !== 'message') return;
+    const raw = await streams.appendRaw(scope, {
+      listener: replay ? 'old_messages' : 'message',
+      payload: replay
+        ? { messages: [{ msgId: event.externalEventId }] }
+        : { data: { msgId: event.externalEventId } },
+    });
+    await streams.appendEvent(scope, event, raw);
+  });
+  return {
+    ...scope,
+    streams,
+    fake,
+    setReplay: () => {
+      replay = true;
+    },
+  };
+}
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+function event(f: Fixture, overrides: Partial<InboundMessage> = {}): InboundMessage {
+  const uid = `uid-${uuidv7()}`;
+  const name = `name-${uuidv7()}`;
+  const text = `text-${uuidv7()}`;
+  secrets.push(uid, name, text);
+  return inboundMessageSchema.parse({
+    type: 'message',
+    tenantId: f.tenantId,
+    channelAccountId: f.channelAccountId,
+    externalEventId: uuidv7(),
+    cliMsgId: null,
+    threadType: 'user',
+    threadId: uid,
+    senderUid: uid,
+    senderName: name,
+    direction: 'inbound',
+    origin: 'customer',
+    msgType: 'webchat',
+    text,
+    ts: new Date().toISOString(),
+    receivedAt: new Date().toISOString(),
+    quoteMsgId: null,
+    attachment: null,
+    externalMessageId: null,
+    ...overrides,
+  });
+}
+function consume(f: Fixture, handler: IngestHandlers['message'] = messageHandler) {
+  const processor = createIngestProcessor({ message: handler });
+  const outcomes: string[] = [];
+  const c = new CoreStreamConsumer({
+    connect: () => new Redis(connection),
+    logger,
+    process: async (record) => {
+      const result = await processor(record);
+      outcomes.push(result.kind);
+      return result;
+    },
+    options: {
+      indexKey: f.streams.indexKey,
+      deadLetterKey: f.streams.deadLetterKey,
+      consumer: `core:${uuidv7()}`,
+      blockMs: 20,
+      claimIdleMs: 30,
+      discoverMs: 40,
+      maxAttempts: 20,
+    },
+  });
+  consumers.push(c);
+  c.start();
+  return outcomes;
+}
+async function drained(f: Fixture, outcomes: string[], count: number) {
+  await vi.waitFor(async () => {
+    expect(outcomes.filter((x) => x === 'ack').length).toBeGreaterThanOrEqual(count);
+    expect(
+      (
+        (await redis.xpending(zaloEventsStreamKey(f.channelAccountId), ZALO_CORE_GROUP)) as [number]
+      )[0],
+    ).toBe(0);
+    expect(await redis.xlen(f.streams.deadLetterKey)).toBe(0);
+  });
+}
+async function snapshot(f: Fixture, tenantId = f.tenantId) {
+  return withTenant(tenantId, async (tx) => ({
+    messages: (
+      await tx.execute<{
+        id: string;
+        zalo_msg_id: string;
+        text: string;
+        sender_uid: string;
+        sender_name: string;
+        sent_at: string;
+        provider_ts: string;
+        recalled_at: string | null;
+      }>(sql`
+      SELECT id, zalo_msg_id, text, sender_uid, sender_name, sent_at, provider_ts, recalled_at FROM messages WHERE channel_account_id = ${f.channelAccountId}`)
+    ).rows,
+    customers: (
+      await tx.execute<{ id: string; display_name: string | null }>(sql`
+      SELECT id, display_name FROM customers WHERE primary_branch_id IN (SELECT branch_id FROM channel_accounts WHERE id = ${f.channelAccountId})`)
+    ).rows,
+    identities: (
+      await tx.execute<{ customer_id: string }>(
+        sql`SELECT customer_id FROM customer_identities WHERE channel_account_id = ${f.channelAccountId}`,
+      )
+    ).rows,
+    conversations: (
+      await tx.execute<{
+        id: string;
+        customer_id: string | null;
+        thread_type: string;
+        title: string | null;
+        status: string;
+        last_message_id: string;
+        last_message_preview: string | null;
+      }>(sql`
+      SELECT id, customer_id, thread_type, title, status, last_message_id, last_message_preview FROM conversations WHERE channel_account_id = ${f.channelAccountId}`)
+    ).rows,
+  }));
+}
+afterEach(async () => {
+  for (const c of consumers.splice(0)) await c.stop();
+  for (const secret of secrets) expect(logs.join('')).not.toContain(secret);
+});
+afterAll(async () => {
+  try {
+    for (const streams of streamsList) await streams.cleanup();
+  } finally {
+    try {
+      await redis.quit();
+    } finally {
+      await closeDatabase();
+    }
+  }
+});
+describe('message ingest', () => {
+  it('deduplicates live delivery and two catch-up items before customer writes', async () => {
+    const f = await fixture();
+    const m = event(f);
+    await f.fake.inject(m);
+    f.setReplay();
+    await f.fake.inject(m);
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 6);
+    const data = await snapshot(f);
+    for (const rows of Object.values(data)) expect(rows).toHaveLength(1);
+    expect(data.messages[0]?.zalo_msg_id).toBe(m.externalEventId);
+    const b = await fixture();
+    const hidden = await snapshot(f, b.tenantId);
+    for (const rows of Object.values(hidden)) expect(rows).toHaveLength(0);
+  });
+  it('rolls back after message insertion then retries and acknowledges once committed', async () => {
+    const f = await fixture();
+    await f.fake.inject(event(f));
+    let allow = false;
+    const outcomes = consume(f, async (...args) => {
+      await messageHandler(...args);
+      if (!allow) throw Object.assign(new Error('SIMULATED_DEATH'), { code: 'SIMULATED_DEATH' });
+    });
+    await vi.waitFor(() => expect(outcomes).toContain('retry'));
+    expect((await snapshot(f)).messages).toHaveLength(0);
+    expect(
+      (
+        (await redis.xpending(zaloEventsStreamKey(f.channelAccountId), ZALO_CORE_GROUP)) as [number]
+      )[0],
+    ).toBe(1);
+    allow = true;
+    await drained(f, outcomes, 2);
+    for (const rows of Object.values(await snapshot(f))) expect(rows).toHaveLength(1);
+  });
+  it('keeps the same uid separate across accounts and branches', async () => {
+    const a = await fixture();
+    const b = await fixture(a.tenantId);
+    const m = event(a);
+    await a.fake.inject(m);
+    await b.fake.inject({ ...m, channelAccountId: b.channelAccountId });
+    const oa = consume(a);
+    const ob = consume(b);
+    await drained(a, oa, 2);
+    await drained(b, ob, 2);
+    const da = await snapshot(a);
+    const db = await snapshot(b);
+    expect(da.customers).toHaveLength(1);
+    expect(db.customers).toHaveLength(1);
+    expect(da.customers[0]?.id).not.toBe(db.customers[0]?.id);
+    expect(da.conversations).toHaveLength(1);
+    expect(db.conversations).toHaveLength(1);
+    expect(da.conversations[0]?.id).not.toBe(db.conversations[0]?.id);
+  });
+  it('orders by provider time, reopens done, and leaves status unchanged for other_device', async () => {
+    const f = await fixture();
+    const base = Date.now() - 60_000;
+    const at = (n: number) => new Date(base + n * 1000).toISOString();
+    const m = event(f, { ts: at(2) });
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(
+        sql`UPDATE conversations SET status = 'done', status_at = ${at(2)} WHERE channel_account_id = ${f.channelAccountId}`,
+      ),
+    );
+    await f.fake.inject({ ...m, externalEventId: uuidv7(), ts: at(1) });
+    await drained(f, outcomes, 4);
+    let data = await snapshot(f);
+    expect(data.conversations[0]).toMatchObject({
+      status: 'done',
+      last_message_id: data.messages.find((x) => x.zalo_msg_id === m.externalEventId)!.id,
+    });
+    await f.fake.inject({
+      ...m,
+      externalEventId: uuidv7(),
+      ts: at(3),
+      direction: 'outbound',
+      origin: 'other_device',
+      externalMessageId: null,
+    });
+    await drained(f, outcomes, 6);
+    expect((await snapshot(f)).conversations[0]?.status).toBe('done');
+    await f.fake.inject({ ...m, externalEventId: uuidv7(), ts: at(4) });
+    await drained(f, outcomes, 8);
+    data = await snapshot(f);
+    expect(data.conversations[0]?.status).toBe('new');
+  });
+  it('starts other_device at waiting, fills the customer name, then opens on inbound', async () => {
+    const f = await fixture();
+    const m = event(f, {
+      origin: 'other_device',
+      direction: 'outbound',
+      ts: new Date(Date.now() - 1000).toISOString(),
+    });
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect((await snapshot(f)).customers[0]?.display_name).toBeNull();
+    expect((await snapshot(f)).conversations[0]?.status).toBe('waiting');
+    await f.fake.inject({
+      ...m,
+      externalEventId: uuidv7(),
+      origin: 'customer',
+      direction: 'inbound',
+      externalMessageId: null,
+      ts: m.receivedAt,
+    });
+    await drained(f, outcomes, 4);
+    expect((await snapshot(f)).customers[0]?.display_name).toBe(m.senderName);
+    expect((await snapshot(f)).conversations[0]?.status).toBe('open');
+  });
+  it('stores full group text and sender without creating customers or identities', async () => {
+    const f = await fixture();
+    const m = event(f, { threadType: 'group', text: '😀'.repeat(20000) });
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    const data = await snapshot(f);
+    expect(data.customers).toHaveLength(0);
+    expect(data.identities).toHaveLength(0);
+    expect(data.conversations[0]).toMatchObject({
+      thread_type: 'group',
+      customer_id: null,
+      title: null,
+    });
+    expect(data.messages[0]).toMatchObject({
+      sender_uid: m.senderUid,
+      sender_name: m.senderName,
+      text: m.text,
+    });
+  });
+  it('clamps an old provider timestamp and keeps the original provider time', async () => {
+    const f = await fixture();
+    const m = event(f, { ts: '2020-01-01T00:00:00.000Z' });
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    const row = (await snapshot(f)).messages[0]!;
+    expect(Date.parse(row.sent_at)).toBe(Date.parse(m.receivedAt));
+    expect(Date.parse(row.provider_ts)).toBe(Date.parse(m.ts!));
+  });
+  it('claims a recall placeholder and suppresses recalled and media previews', async () => {
+    const f = await fixture();
+    const m = event(f);
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`
+      INSERT INTO message_keys (id, tenant_id, channel_account_id, kind, key, pending_recall_at)
+      VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${f.channelAccountId}, 'zalo_msg_id', ${m.externalEventId}, ${m.receivedAt})`),
+    );
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    let data = await snapshot(f);
+    expect(Date.parse(data.messages[0]!.recalled_at!)).toBe(Date.parse(m.receivedAt));
+    expect(data.conversations[0]?.last_message_preview).toBeNull();
+    await f.fake.inject({
+      ...m,
+      externalEventId: uuidv7(),
+      msgType: 'chat.photo',
+      ts: new Date(Date.parse(m.receivedAt) + 1000).toISOString(),
+    });
+    await drained(f, outcomes, 4);
+    data = await snapshot(f);
+    expect(data.messages).toHaveLength(2);
+    expect(data.conversations[0]?.last_message_preview).toBeNull();
+  });
+});

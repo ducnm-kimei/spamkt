@@ -1,0 +1,80 @@
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import type { ThreadType } from '@spamkt/shared';
+import type { Tx } from '../../../platform/db/index.js';
+import type { LockedAccount } from '../../channel/inbound/ingest.js';
+import type { ConversationState } from './conversation-state.js';
+
+export async function findOrCreateCustomer(
+  tx: Tx,
+  account: LockedAccount,
+  uid: string,
+  name: string | null,
+): Promise<string> {
+  const found = await tx.execute<{ customerId: string }>(sql`
+    SELECT customer_id AS "customerId" FROM customer_identities
+    WHERE channel_account_id = ${account.id} AND kind = 'zalo_uid' AND value = ${uid}
+  `);
+  let id = found.rows[0]?.customerId;
+  if (!id) {
+    id = uuidv7();
+    await tx.execute(sql`
+      INSERT INTO customers (id, tenant_id, display_name, primary_branch_id, source)
+      VALUES (${id}, current_setting('app.tenant_id')::uuid, ${name}, ${account.branchId}, 'zalo')
+    `);
+    // The processor's account lock serializes identity creation for this account.
+    await tx.execute(sql`
+      INSERT INTO customer_identities (id, tenant_id, customer_id, kind, channel_account_id, value, display_name)
+      VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${id}, 'zalo_uid', ${account.id}, ${uid}, ${name})
+      ON CONFLICT (tenant_id, channel_account_id, value) WHERE kind = 'zalo_uid' DO NOTHING
+    `);
+  } else if (name !== null) {
+    await tx.execute(sql`
+      UPDATE customers SET display_name = ${name}, updated_at = now() WHERE id = ${id} AND display_name IS NULL
+    `);
+  }
+  return id;
+}
+
+export type ConversationInit = ConversationState;
+type ConversationRow = Pick<ConversationState, keyof ConversationState> & { id: string };
+export async function lockConversation(
+  tx: Tx,
+  account: LockedAccount,
+  threadType: ThreadType,
+  threadId: string,
+  customerId: string | null,
+  init: ConversationInit,
+): Promise<ConversationState & { id: string; created: boolean }> {
+  const inserted = await tx.execute<{ id: string }>(sql`
+    INSERT INTO conversations (id, tenant_id, channel_account_id, branch_id, thread_type, thread_id,
+      customer_id, status, status_at, last_message_at, last_message_id, last_message_preview,
+      last_message_direction, last_inbound_at)
+    VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${account.id}, ${account.branchId},
+      ${threadType}, ${threadId}, ${customerId}, ${init.status}, ${init.statusAt}, ${init.lastMessageAt},
+      ${init.lastMessageId}, ${init.lastMessagePreview}, ${init.lastMessageDirection}, ${init.lastInboundAt})
+    ON CONFLICT (tenant_id, channel_account_id, thread_type, thread_id) DO NOTHING RETURNING id
+  `);
+  if (inserted.rows[0]) return { ...init, id: inserted.rows[0].id, created: true };
+  const found = await tx.execute<ConversationRow>(sql`
+    SELECT id, status, status_at::text AS "statusAt", last_message_at::text AS "lastMessageAt",
+      last_message_id AS "lastMessageId", last_message_preview AS "lastMessagePreview",
+      last_message_direction AS "lastMessageDirection", last_inbound_at::text AS "lastInboundAt"
+    FROM conversations WHERE channel_account_id = ${account.id} AND thread_type = ${threadType}
+      AND thread_id = ${threadId} FOR UPDATE
+  `);
+  return { ...found.rows[0]!, created: false };
+}
+export async function applyConversation(
+  tx: Tx,
+  conversationId: string,
+  changes: ConversationState | null,
+): Promise<void> {
+  if (!changes) return;
+  await tx.execute(sql`
+    UPDATE conversations SET status = ${changes.status}, status_at = ${changes.statusAt},
+      last_message_at = ${changes.lastMessageAt}, last_message_id = ${changes.lastMessageId},
+      last_message_preview = ${changes.lastMessagePreview}, last_message_direction = ${changes.lastMessageDirection},
+      last_inbound_at = ${changes.lastInboundAt}, updated_at = now() WHERE id = ${conversationId}
+  `);
+}
