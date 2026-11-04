@@ -187,8 +187,9 @@ function readSessionConfig(env: Env, reasons: Record<string, string>) {
 
   const hours = intIn(value(env.ZALO_STREAM_TRIM_AGE_HOURS) ?? '72', 1, 720);
   if (hours === undefined) reasons.ZALO_STREAM_TRIM_AGE_HOURS = 'not an hour count 1-720';
-  const pinHours = intIn(value(env.ZALO_DEAD_PIN_MAX_HOURS) ?? '168', 1, 2160);
-  if (pinHours === undefined) reasons.ZALO_DEAD_PIN_MAX_HOURS = 'not an hour count 1-2160';
+  // Keep pins within the minimum raw-event retention (30 days), even with longer DB retention.
+  const pinHours = intIn(value(env.ZALO_DEAD_PIN_MAX_HOURS) ?? '168', 1, 720);
+  if (pinHours === undefined) reasons.ZALO_DEAD_PIN_MAX_HOURS = 'not an hour count 1-720';
   const redis = readRedis(env, nodeEnv, reasons);
   return Object.freeze({
     nodeEnv,

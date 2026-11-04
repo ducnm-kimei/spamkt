@@ -16,6 +16,7 @@ DECLARE
  ua uuid := gen_random_uuid(); ca uuid := gen_random_uuid();
  old_id uuid := gen_random_uuid(); kept_id uuid := gen_random_uuid();
  stream_at timestamptz; at_time timestamptz;
+ real_month date; real_part text;
 BEGIN
  IF current_user <> 'spa_migrator' THEN RAISE EXCEPTION 'suite must run as spa_migrator'; END IF;
  -- A. No old overload; fixed invoker configuration and no runtime execution/membership.
@@ -48,14 +49,45 @@ BEGIN
  IF got IS DISTINCT FROM 'channel_account_id:spa_app:INSERT,event_type:spa_app:INSERT,external_event_id:spa_app:INSERT,id:spa_app:INSERT,payload:spa_app:INSERT,stream_at:spa_app:INSERT,stream_id:spa_app:INSERT,tenant_id:spa_app:INSERT' THEN
   RAISE EXCEPTION 'column ACL differs: %',got;
  END IF;
+ -- Alarm fixtures use the wall clock, independently of synthetic rollover anchors.
+ real_month := (date_trunc('month',now() AT TIME ZONE 'UTC')-interval '6 months')::date;
+ real_part := 'channel_events_raw_'||to_char(real_month,'"y"YYYY"m"MM');
+ EXECUTE format('CREATE TABLE IF NOT EXISTS public.%I PARTITION OF public.channel_events_raw %s',
+  real_part,public.audit_logs_month_bound(real_month));
+ IF NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_inherits i ON i.inhrelid=c.oid
+  WHERE c.oid=to_regclass('public.'||real_part) AND i.inhparent=parent
+   AND pg_get_expr(c.relpartbound,c.oid)=public.audit_logs_month_bound(real_month)) THEN
+  RAISE EXCEPTION 'overdue fixture is not a canonical raw partition';
+ END IF;
+ -- Old expired months fail diagnostics without dropping anything.
+ BEGIN
+  PERFORM tenant_partitions_maintenance(2,true,30);
+  RAISE EXCEPTION 'expected object_not_in_prerequisite_state';
+ EXCEPTION WHEN object_not_in_prerequisite_state THEN
+  IF SQLERRM NOT LIKE '%raw retention overdue%' THEN RAISE; END IF;
+ END;
+ -- A skipped drop with months already beyond the grace cutoff must fail the unit path too.
+ BEGIN
+  -- Simulate the drop helper's 55P03 without a second database connection.
+  EXECUTE $stub$CREATE OR REPLACE FUNCTION public.tenant_partitions_drop_expired(
+   "parent" regclass, "retention_days" integer, "at" timestamptz DEFAULT now())
+   RETURNS SETOF text LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $body$
+   BEGIN RAISE EXCEPTION 'simulated raw drop lock timeout' USING ERRCODE = '55P03'; END $body$ $stub$;
+  PERFORM tenant_partitions_maintenance(2,false,30);
+  RAISE EXCEPTION 'expected object_not_in_prerequisite_state';
+ EXCEPTION WHEN object_not_in_prerequisite_state THEN
+  IF SQLERRM NOT LIKE '%raw retention overdue%' THEN RAISE; END IF;
+ END;
+ IF to_regclass('public.'||real_part) IS NULL THEN
+  RAISE EXCEPTION 'alarm checks removed overdue fixture';
+ END IF;
+ EXECUTE format('DROP TABLE public.%I',real_part);
  -- B. Five old raw months are dropped; every messages partition keeps its OID.
  PERFORM tenant_partitions_ensure(parent,(anchor-interval '6 months')::date);
  PERFORM tenant_partitions_ensure('public.messages',(anchor-interval '6 months')::date);
  SELECT array_agg(inhrelid ORDER BY inhrelid) INTO message_oids FROM pg_inherits WHERE inhparent='public.messages'::regclass;
  SELECT array_agg('channel_events_raw_'||to_char(anchor+make_interval(months=>i),'"y"YYYY"m"MM') ORDER BY i)
  INTO expected FROM generate_series(-7,-3) i;
- got := tenant_partitions_maintenance(2,true,30);
- IF got LIKE '%dropped%' THEN RAISE EXCEPTION 'check-only dropped: %',got; END IF;
  FOREACH part IN ARRAY expected LOOP
   IF to_regclass('public.'||part) IS NULL THEN RAISE EXCEPTION 'check-only removed %',part; END IF;
  END LOOP;
@@ -82,6 +114,45 @@ BEGIN
     current_setting('lock_timeout') IS DISTINCT FROM before_timeout THEN
   RAISE EXCEPTION 'maintenance changed session settings';
  END IF;
+ -- A recent month is still within the alarm grace period (never signal every skipped drop).
+ real_month := (date_trunc('month',now() AT TIME ZONE 'UTC')-interval '2 months')::date;
+ real_part := 'channel_events_raw_'||to_char(real_month,'"y"YYYY"m"MM');
+ EXECUTE format('CREATE TABLE IF NOT EXISTS public.%I PARTITION OF public.channel_events_raw %s',
+  real_part,public.audit_logs_month_bound(real_month));
+ got := tenant_partitions_maintenance(2,true,30);
+ IF to_regclass('public.'||real_part) IS NULL OR got LIKE '%dropped%' THEN
+  RAISE EXCEPTION 'grace-period check dropped a partition';
+ END IF;
+ BEGIN
+  -- Simulate the drop helper's 55P03 without a second database connection.
+  EXECUTE $stub$CREATE OR REPLACE FUNCTION public.tenant_partitions_drop_expired(
+   "parent" regclass, "retention_days" integer, "at" timestamptz DEFAULT now())
+   RETURNS SETOF text LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $body$
+   BEGIN RAISE EXCEPTION 'simulated raw drop lock timeout' USING ERRCODE = '55P03'; END $body$ $stub$;
+  got := tenant_partitions_maintenance(2,false,30);
+  IF got NOT LIKE '%raw retention skipped (lock timeout)%' THEN
+   RAISE EXCEPTION 'fresh skipped drop did not stay a warning';
+  END IF;
+  RAISE EXCEPTION 'rollback simulated drop';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM <> 'rollback simulated drop' THEN RAISE; END IF;
+ END;
+ -- Remove the wall-clock fixture before ensure/runway and synthetic 2100 cases.
+ EXECUTE format('DROP TABLE public.%I',real_part);
+ PERFORM tenant_partitions_maintenance(2,false,30);
+ -- A bad retention setting must never mask an exhausted runway in check-only mode.
+ FOREACH days IN ARRAY ARRAY[29,91,NULL]::integer[] LOOP
+  BEGIN
+   part := 'channel_events_raw_'||to_char(anchor,'"y"YYYY"m"MM');
+   EXECUTE format('DROP TABLE public.%I',part);
+   PERFORM tenant_partitions_maintenance(2,true,days);
+   RAISE EXCEPTION 'expected object_not_in_prerequisite_state';
+  EXCEPTION WHEN object_not_in_prerequisite_state THEN
+   IF SQLERRM NOT LIKE '% runway %' THEN RAISE; END IF;
+  END;
+  got := tenant_partitions_maintenance(2,true,days);
+  IF got NOT LIKE 'partitions: ok%' THEN RAISE EXCEPTION 'invalid retention blocked check-only'; END IF;
+ END LOOP;
  -- C. Every rejected call leaves messages partitions alone.
  SELECT count(*) INTO before_n FROM pg_inherits WHERE inhparent='public.messages'::regclass;
  FOREACH days IN ARRAY ARRAY[29,91,NULL]::integer[] LOOP

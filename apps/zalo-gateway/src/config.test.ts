@@ -331,21 +331,23 @@ describe('dead pin max age', () => {
       );
     }
   });
-  it.each(['1', '2160'])('accepts %s hours in every environment', (v) => {
+  it.each(['1', '720'])('accepts %s hours in every environment', (v) => {
     for (const env of [DEV, { ...R, NODE_ENV: 'production' }]) {
       expect(loadGatewayConfig({ ...env, ZALO_DEAD_PIN_MAX_HOURS: v }).deadPinMaxMs).toBe(
         Number(v) * 3_600_000,
       );
     }
   });
-  it.each(['0', '2161', '1.5', '-1', 'abc', '1e2'])(
+  it.each(['0', '721', '2160', '2161', '1.5', '-1', 'abc', '1e2'])(
     'refuses invalid pin age %s without echoing it',
     (v) => {
-      const err = configError({ ...DEV, ZALO_DEAD_PIN_MAX_HOURS: v });
-      expect(err.reasons).toEqual({ ZALO_DEAD_PIN_MAX_HOURS: 'not an hour count 1-2160' });
-      expect(err.message).toBe(
-        'Invalid gateway configuration: ZALO_DEAD_PIN_MAX_HOURS (not an hour count 1-2160); values are not shown',
-      );
+      for (const env of [DEV, { ...R, NODE_ENV: 'production' }]) {
+        const err = configError({ ...env, ZALO_DEAD_PIN_MAX_HOURS: v });
+        expect(err.reasons).toEqual({ ZALO_DEAD_PIN_MAX_HOURS: 'not an hour count 1-720' });
+        expect(err.message).toBe(
+          'Invalid gateway configuration: ZALO_DEAD_PIN_MAX_HOURS (not an hour count 1-720); values are not shown',
+        );
+      }
     },
   );
 });

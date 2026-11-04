@@ -79,6 +79,7 @@ RUN_TEST_SQL = $(RUN_MIGRATOR_TEST) 'set -e; for f in apps/api/test/db/*.test.sq
 # Audit partition maintenance (0005) and tenant chat partitions / raw retention (0038):
 # audit_logs_maintenance + tenant_partitions_maintenance as spa_migrator; $(1): check_only.
 # Non-check runs drop expired raw months (RAW_EVENTS_RETENTION_DAYS, default 30); check-only never drops.
+# Invalid retention fails only tenant maintenance; check-only falls back to 30 to preserve runway alerts.
 # Exit codes: 0 ok; 2 unreachable; 3 runway below AUDIT_MIN_MONTHS (0..3);
 # 4 login failure; 5 schema not migrated (0005 or 0038 missing); 6 other error.
 # Check and run audit before checking tenant, so a missing 0038 never blocks audit renewal.
@@ -89,10 +90,18 @@ RAW_EVENTS_RETENTION_DAYS ?= 30
 AUDIT_MAINTENANCE = export PGHOST="$$DB_HOST" PGPORT="$$DB_PORT" PGUSER="$$DB_MIGRATOR_USER" PGDATABASE="$$DB_NAME" \
 	  PGPASSWORD="$$DB_MIGRATOR_PASSWORD"; a="audit-partitions: ALERT:"; \
 	pg_isready -q -t 10 || { echo "$$a database $$PGHOST:$$PGPORT is not reachable (not started here: make up)" >&2; exit 2; }; \
-	case "$(RAW_EVENTS_RETENTION_DAYS)" in ""|*[!0-9]*) echo "partitions: ERROR: RAW_EVENTS_RETENTION_DAYS must be a whole number of days (30..90)" >&2; exit 6;; esac; \
 	result=0; \
 	for name in audit_logs_maintenance tenant_partitions_maintenance; do \
-	  case "$$name" in audit_logs_maintenance) migration=0005; sig=integer,boolean; args="$(AUDIT_MIN_MONTHS), $(1)";; *) migration=0038; sig=integer,boolean,integer; args="$(AUDIT_MIN_MONTHS), $(1), $(RAW_EVENTS_RETENTION_DAYS)";; esac; \
+	  case "$$name" in \
+	    audit_logs_maintenance) migration=0005; sig=integer,boolean; args="$(AUDIT_MIN_MONTHS), $(1)";; \
+	    *) migration=0038; sig=integer,boolean,integer; raw_days="$(RAW_EVENTS_RETENTION_DAYS)"; \
+	      case "$$raw_days" in ""|*[!0-9]*) \
+	        if [ "$(1)" = true ]; then raw_days=30; else \
+	          echo "partitions: ERROR: RAW_EVENTS_RETENTION_DAYS must be a whole number of days (30..90)" >&2; result=6; continue; \
+	        fi;; esac; \
+	      if [ "$(1)" = true ]; then case "$$raw_days" in [3-8][0-9]|90) ;; *) raw_days=30;; esac; fi; \
+	      args="$(AUDIT_MIN_MONTHS), $(1), $$raw_days";; \
+	  esac; \
 	  if fn=$$(psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT to_regprocedure('\''public.$$name($$sig)'\'') IS NOT NULL"); then \
 	    if [ "$$fn" != t ]; then \
 	      echo "partitions: WARNING: schema not migrated: $$name ($$migration) is missing; run make migrate" >&2; mapped=5; \
@@ -201,7 +210,7 @@ catalog-gate: ## The catalog gate alone on the running dev DB (make migrate runs
 audit-partitions: ## Ensure audit and tenant chat partitions, drop expired raw months (RAW_EVENTS_RETENTION_DAYS, default 30); missing 0038 exits 5; audit runs first, largest error code wins
 	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(call AUDIT_MAINTENANCE,false)'
 
-audit-partitions-check: ## Check audit and tenant chat runway (AUDIT_MIN_MONTHS, default 2), never drop; missing 0038 exits 5; audit runs first, largest error code wins
+audit-partitions-check: ## Check audit and tenant chat runway (AUDIT_MIN_MONTHS, default 2) and overdue raw retention, never drop; missing 0038 exits 5; audit runs first, largest error code wins
 	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(call AUDIT_MAINTENANCE,true)'
 
 # Dead-lettered outbox events (Redis Stream spamkt:outbox:dead; alert on XLEN > 0), after the fix.
