@@ -1,8 +1,14 @@
 // channel-account.repository: S2-03; erd.md §2.1, §8, decision 13; CLAUDE.md invariants 1, 5, 7.
 // AccountOwnership for the relay #102, wired in S2-14. Every function runs inside the caller's
-// withTenant transaction; RLS decides the tenant. Audit and outbox are written by S2-11.
-import type { ChannelKind } from '@spamkt/shared';
-import { and, eq, sql } from 'drizzle-orm';
+// withTenant transaction; RLS decides the tenant.
+// Audit and outbox are written by ChannelAccountService, S2-11b.
+import {
+  channelAccountSchema,
+  type ChannelAccount,
+  type ChannelAccountList,
+  type ChannelKind,
+} from '@spamkt/shared';
+import { and, asc, eq, gt, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { z } from 'zod';
 import { channelAccounts } from '../../db/schema/index.js';
@@ -78,4 +84,85 @@ export async function createChannelAccount(
     VALUES (${id}, ${input.tenantId}, ${input.branchId}, ${input.kind}, ${input.createdBy})
   `);
   return { ok: true, id };
+}
+
+// The projected database shape remains internal; only these contract fields leave the API.
+type ChannelAccountRow = Pick<
+  typeof channelAccounts.$inferSelect,
+  keyof typeof CHANNEL_ACCOUNT_COLUMNS
+>;
+export function channelAccountView(row: ChannelAccountRow): ChannelAccount {
+  return channelAccountSchema.parse({
+    id: row.id,
+    branchId: row.branchId,
+    kind: row.kind,
+    desiredState: row.desiredState,
+    sessionState: row.sessionState,
+    statusReason: row.statusReason,
+    statusChangedAt: row.statusChangedAt.toISOString(),
+    lastConnectedAt: row.lastConnectedAt?.toISOString() ?? null,
+    displayName: row.displayName,
+    createdAt: row.createdAt.toISOString(),
+  });
+}
+
+export async function listChannelAccounts(
+  tx: Tx,
+  { cursor, limit, branchId }: { cursor?: string; limit: number; branchId?: string },
+): Promise<ChannelAccountList> {
+  const rows = await tx
+    .select(CHANNEL_ACCOUNT_COLUMNS)
+    .from(channelAccounts)
+    .where(
+      and(
+        eq(channelAccounts.lifecycle, 'active'),
+        cursor ? gt(channelAccounts.id, cursor) : undefined,
+        branchId ? eq(channelAccounts.branchId, branchId) : undefined,
+      ),
+    )
+    .orderBy(asc(channelAccounts.id))
+    .limit(limit + 1);
+  const items = rows.slice(0, limit).map(channelAccountView);
+  return { items, nextCursor: rows.length > limit ? items.at(-1)!.id : null };
+}
+
+export async function findActiveChannelAccount(
+  tx: Tx,
+  id: string,
+  lock: 'none' | 'no_key_update' = 'none',
+): Promise<ChannelAccountRow | undefined> {
+  if (!z.uuid().safeParse(id).success) return undefined;
+  const query = tx
+    .select(CHANNEL_ACCOUNT_COLUMNS)
+    .from(channelAccounts)
+    .where(and(eq(channelAccounts.id, id), eq(channelAccounts.lifecycle, 'active')))
+    .limit(1);
+  const [row] = await (lock === 'no_key_update' ? query.for('no key update') : query);
+  return row;
+}
+
+export async function lockBranch(tx: Tx, branchId: string): Promise<boolean> {
+  const result = await tx.execute(sql`
+    SELECT 1 FROM branches
+    WHERE tenant_id = current_setting('app.tenant_id')::uuid AND id = ${branchId}
+    FOR NO KEY UPDATE
+  `);
+  return result.rows.length > 0;
+}
+
+export async function requestRunning(tx: Tx, id: string): Promise<number> {
+  const result = await tx.execute(sql`
+    UPDATE channel_accounts SET desired_state = 'running', updated_at = now()
+    WHERE id = ${id} AND lifecycle = 'active' AND desired_state = 'stopped'
+  `);
+  return result.rowCount ?? 0;
+}
+
+export async function markChannelAccountRemoved(tx: Tx, id: string): Promise<number> {
+  const result = await tx.execute(sql`
+    UPDATE channel_accounts
+    SET lifecycle = 'removed', desired_state = 'stopped', removed_at = now(), updated_at = now()
+    WHERE id = ${id} AND lifecycle = 'active'
+  `);
+  return result.rowCount ?? 0;
 }
