@@ -378,11 +378,20 @@ export class Supervisor {
               displayName: m.displayName,
             });
             slot.log.info(GATEWAY_LOG.credentialsSaved);
+            if (!(await this.#post(run, { type: 'credentials_saved', ...slot.scope })))
+              this.#signal(run, 'SIGTERM');
           } catch (err) {
-            if (!(err instanceof DbCredentialError) || err.code !== 'CREDENTIALS_ACCOUNT_MISMATCH')
+            if (
+              !(err instanceof DbCredentialError) ||
+              (err.code !== 'CREDENTIALS_ACCOUNT_MISMATCH' &&
+                err.code !== 'CREDENTIALS_ACCOUNT_IN_USE')
+            )
               throw err;
             this.#raise(slot, run, 'account_mismatch'); // memory only: TerminalReason excludes it
-            slot.log.warn(GATEWAY_LOG.credentialsRejected, { code: 'ACCOUNT_MISMATCH' });
+            slot.log.warn(GATEWAY_LOG.credentialsRejected, {
+              code:
+                err.code === 'CREDENTIALS_ACCOUNT_IN_USE' ? 'ACCOUNT_IN_USE' : 'ACCOUNT_MISMATCH',
+            });
             const refused = {
               type: 'credentials_refused',
               ...slot.scope,

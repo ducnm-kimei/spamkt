@@ -156,6 +156,28 @@ describe('DbCredentialStore with spa_gateway', () => {
     expect(await store.load(scope)).toEqual(next);
   });
 
+  it('rejects linking one Zalo uid to two active accounts of the tenant without any write', async () => {
+    const [first, second] = await fixture();
+    const read = () =>
+      asOwner(
+        first!.tenantId,
+        async (c) =>
+          (
+            await c.query(
+              "SELECT id, self_uid, display_name, encode(session_enc, 'hex') AS hex FROM channel_accounts ORDER BY id",
+            )
+          ).rows,
+      );
+    await store.save(first!, CREDS, IDENTITY);
+    const before = await read();
+    await expect(store.save(second!, CREDS, IDENTITY)).rejects.toMatchObject({
+      code: 'CREDENTIALS_ACCOUNT_IN_USE',
+      message: 'CREDENTIALS_ACCOUNT_IN_USE',
+    });
+    expect(await read()).toEqual(before);
+    expect(await store.load(second!)).toBeNull();
+  });
+
   it('round trips encrypted credentials and binds the ciphertext to the account', async () => {
     await store.save(a[0]!, CREDS, IDENTITY);
     expect(await store.load(a[0]!)).toEqual(CREDS);

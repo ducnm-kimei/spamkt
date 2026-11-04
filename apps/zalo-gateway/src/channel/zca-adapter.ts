@@ -61,7 +61,7 @@ type Refusal = 'temporary' | 'not_connected' | 'invalid_command'; // nothing was
 type PortFatal = Extract<ZcaPortEvent, { type: 'fatal' }>['code'];
 export type SessionEnd =
   | LifecycleOutcome
-  | { kind: 'terminal'; reason: 'qr_declined' | 'qr_expired'; closeCode: null }
+  | { kind: 'terminal'; reason: 'qr_declined' | 'qr_expired' | 'self_uid_invalid'; closeCode: null }
   | { kind: 'restart'; reason: PortFatal | StartFailure; closeCode: null };
 /** `listener_start_failed`: logged in, but the listener did not start (#129). */
 type StartFailure = 'login_failed' | 'listener_start_failed';
@@ -122,6 +122,7 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
   readonly #listeners = new Set<InboundEventListener>();
   /** externalMessageId → its latest attempt: a late undo never cancels a newer attempt's begin. */
   readonly #attempts = new Map<string, number>();
+  #credentialsReady: Promise<unknown> | null = null;
   #attempt = 0;
   #account: AccountScope | null = null;
   #lifecycle: SessionLifecycle | null = null;
@@ -160,12 +161,15 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
     let reason: StartFailure = 'login_failed';
     try {
       await this.#login();
+      await this.#credentialsReady; // QR identity must be accepted before any provider IO
+      if (this.#down) throw new ZcaPortError('stopped');
       reason = 'listener_start_failed';
       this.#port.start();
     } catch (err) {
       const code = err instanceof ZcaPortError ? err.code : 'start_failed';
+      if (code === 'stopped') throw err; // the worker already owns this planned/refused shutdown
       // Declined or expired QR: terminal, the supervisor waits for the owner (no QR loop).
-      const owner = code === 'qr_declined' || code === 'qr_expired';
+      const owner = code === 'qr_declined' || code === 'qr_expired' || code === 'self_uid_invalid';
       const end: SessionEnd = owner
         ? { kind: 'terminal', reason: code, closeCode: null }
         : { kind: 'restart', reason, closeCode: null };
@@ -188,6 +192,7 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
       }
     }
     await this.#port.loginQR();
+    if (!this.#credentialsReady) throw new ZcaPortError('credentials_invalid');
   }
 
   stop(): Promise<void> {
@@ -279,11 +284,15 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
       case 'qr_cleared':
         return this.#o.onQr?.(event);
       case 'credentials':
-        return this.#o.onCredentials({
-          credentials: event.credentials,
-          selfUid: event.selfUid,
-          displayName: event.displayName,
-        });
+        this.#credentialsReady = Promise.try(() =>
+          this.#o.onCredentials({
+            credentials: event.credentials,
+            selfUid: event.selfUid,
+            displayName: event.displayName,
+          }),
+        );
+        this.#credentialsReady.catch(() => undefined); // observed until start awaits acceptance
+        return;
       case 'connected':
         this.#groupDue = true; // the lifecycle's catch-up after every connection
         return lifecycle?.socketConnected();

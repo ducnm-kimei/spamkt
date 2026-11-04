@@ -1167,46 +1167,66 @@ describe('reconciliation drain failures', () => {
   });
 });
 
-it('refuses a mismatched account, rests terminal and never logs its identity', async () => {
+it.each([
+  ['CREDENTIALS_ACCOUNT_MISMATCH', 'ACCOUNT_MISMATCH'],
+  ['CREDENTIALS_ACCOUNT_IN_USE', 'ACCOUNT_IN_USE'],
+] as const)(
+  'refuses %s, rests terminal and never logs its identity',
+  async (errorCode, logCode) => {
+    const s = setup();
+    await started(s);
+    const child = s.childOf(A.channelAccountId)[0]!;
+    s.credentials.save.mockRejectedValueOnce(new DbCredentialError(errorCode));
+    child.emit('message', {
+      type: 'credentials',
+      ...A,
+      credentials: CREDS,
+      selfUid: 'wrong-account-sentinel',
+      displayName: 'Wrong Name Sentinel',
+    });
+    await flush();
+    expect(child.of('credentials_refused')).toEqual([
+      { type: 'credentials_refused', ...A, reason: 'account_mismatch' },
+    ]);
+    child.exit(CHILD_EXIT.terminal);
+    await flush();
+    expect(s.supervisor.state(A.channelAccountId)).toBe('terminal');
+    expect(s.quota.markTerminal).not.toHaveBeenCalled(); // memory only, the store enum is unchanged
+    expect(s.logs()).toContainEqual(
+      expect.objectContaining({ msg: GATEWAY_LOG.credentialsRejected, code: logCode }),
+    );
+    expect(
+      s
+        .logs()
+        .filter(
+          (l) =>
+            l.channelAccountId === A.channelAccountId &&
+            l.msg === GATEWAY_LOG.childRestartScheduled,
+        ),
+    ).toEqual([]);
+    await s.advance(RESTART_MAX_MS * 2);
+    await s.supervisor.reconcile(ACCOUNTS.map((a) => ({ ...a, desiredState: 'running' })));
+    expect(s.childOf(A.channelAccountId)).toHaveLength(1);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('terminal');
+    for (const secret of [
+      'wrong-account-sentinel',
+      'Wrong Name Sentinel',
+      CREDS.imei,
+      CREDS.cookie[0]!.value,
+    ])
+      expect(s.lines.join('')).not.toContain(secret);
+  },
+);
+
+it('acknowledges identity only after credentials are durably saved', async () => {
   const s = setup();
-  await started(s);
-  const child = s.childOf(A.channelAccountId)[0]!;
-  s.credentials.save.mockRejectedValueOnce(new DbCredentialError('CREDENTIALS_ACCOUNT_MISMATCH'));
-  child.emit('message', {
-    type: 'credentials',
-    ...A,
-    credentials: CREDS,
-    selfUid: 'wrong-account-sentinel',
-    displayName: 'Wrong Name Sentinel',
-  });
+  const { a } = await started(s);
+  const saved = Promise.withResolvers<void>();
+  s.credentials.save.mockImplementationOnce(() => saved.promise);
+  a.emit('message', { type: 'credentials', ...IDENTITY, ...A, credentials: CREDS });
   await flush();
-  expect(child.of('credentials_refused')).toEqual([
-    { type: 'credentials_refused', ...A, reason: 'account_mismatch' },
-  ]);
-  child.exit(CHILD_EXIT.terminal);
+  expect(a.of('credentials_saved')).toEqual([]);
+  saved.resolve();
   await flush();
-  expect(s.supervisor.state(A.channelAccountId)).toBe('terminal');
-  expect(s.quota.markTerminal).not.toHaveBeenCalled(); // memory only, the store enum is unchanged
-  expect(s.logs()).toContainEqual(
-    expect.objectContaining({ msg: GATEWAY_LOG.credentialsRejected, code: 'ACCOUNT_MISMATCH' }),
-  );
-  expect(
-    s
-      .logs()
-      .filter(
-        (l) =>
-          l.channelAccountId === A.channelAccountId && l.msg === GATEWAY_LOG.childRestartScheduled,
-      ),
-  ).toEqual([]);
-  await s.advance(RESTART_MAX_MS * 2);
-  await s.supervisor.reconcile(ACCOUNTS.map((a) => ({ ...a, desiredState: 'running' })));
-  expect(s.childOf(A.channelAccountId)).toHaveLength(1);
-  expect(s.supervisor.state(A.channelAccountId)).toBe('terminal');
-  for (const secret of [
-    'wrong-account-sentinel',
-    'Wrong Name Sentinel',
-    CREDS.imei,
-    CREDS.cookie[0]!.value,
-  ])
-    expect(s.lines.join('')).not.toContain(secret);
+  expect(a.of('credentials_saved')).toEqual([{ type: 'credentials_saved', ...A }]);
 });

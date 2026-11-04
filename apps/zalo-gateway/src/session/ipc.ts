@@ -1,4 +1,4 @@
-// QR credentials include the authenticated identity; credentials_refused ends a mismatched login.
+// QR credentials require credentials_saved before listener startup; credentials_refused ends a mismatched login.
 // Supervisor ↔ session child messages (ADR 0001): credentials only in their own types, every scope
 // at every depth must be the child's own account (invariant 1; a nested scope therefore equals the
 // envelope's), errors never carry the rejected message. A send and a quota reservation are
@@ -62,6 +62,7 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
     kind: quotaKindSchema,
     outcome: z.enum(['recorded', 'unavailable']),
   }),
+  z.strictObject({ type: z.literal('credentials_saved'), ...scope }),
   z.strictObject({
     type: z.literal('credentials_refused'),
     ...scope,

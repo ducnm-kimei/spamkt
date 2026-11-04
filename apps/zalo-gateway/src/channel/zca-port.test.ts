@@ -646,10 +646,13 @@ describe('QR account identity', () => {
     },
   );
 
-  it.each(['', {}])('rejects an invalid own id without credentials (%s)', async (uid) => {
+  it.each(['', {}, 'throws'])('rejects an invalid own id without credentials (%s)', async (uid) => {
     const s = setup();
     // External runtime data can violate the SDK's declared string return type.
-    vi.mocked(s.api.getOwnId).mockReturnValue(uid as string);
+    vi.mocked(s.api.getOwnId).mockImplementation(() => {
+      if (uid === 'throws') throw new Error(SECRET);
+      return uid as string;
+    });
     const login = s.port.loginQR();
     s.qr({ type: QR_EVENT.GotLoginInfo, data: CREDS, actions: null });
     s.qrDone.resolve(s.api);
@@ -657,6 +660,7 @@ describe('QR account identity', () => {
     expect(s.events).toEqual([{ type: 'error', code: 'self_uid_invalid' }]);
     expect(s.listener.start).not.toHaveBeenCalled();
     expect(s.listener.stop).toHaveBeenCalledOnce();
+    expect(await codeOf(() => s.port.requestHistory())).toBe('stopped');
   });
 
   it('never emits credentials or reads own id on a saved login', async () => {

@@ -315,17 +315,19 @@ export class ZcaPort {
     const credentials = this.#loginInfo;
     this.#loginInfo = null;
     if (!saved) {
-      const identity = externalIdSchema.safeParse(api.getOwnId());
-      if (!identity.success) {
+      let selfUid: string;
+      try {
+        selfUid = externalIdSchema.parse(api.getOwnId());
+      } catch {
         this.#emit({ type: 'error', code: 'self_uid_invalid' });
-        this.stop();
+        this.stop(); // also clears #api, even if getOwnId throws
         throw new ZcaPortError('self_uid_invalid');
       }
       if (credentials)
         this.#emit({
           type: 'credentials',
           credentials,
-          selfUid: identity.data,
+          selfUid,
           displayName: this.#displayName,
         });
     }

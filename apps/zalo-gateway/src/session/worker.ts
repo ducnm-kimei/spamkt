@@ -22,7 +22,7 @@ import type { SendLimits } from '../channel/send-limits.js';
 import { AccountScopeError, failed, type QueuedChannel } from '../channel/send-queue.js';
 import type { SendQueueDeps } from '../channel/send-queue.js';
 import { createZcaChannel } from '../channel/zca-adapter.js';
-import type { ZcaSdkFactory } from '../channel/zca-port.js';
+import { ZcaPortError, type ZcaSdkFactory } from '../channel/zca-port.js';
 import { GatewayConfigError } from '../config.js';
 import { EventStreamWriter, StreamWriteError, type StreamClient } from '../stream.js';
 import * as ipc from './ipc.js';
@@ -85,6 +85,7 @@ export class SessionWorker {
   readonly #answered: ipc.AnsweredRequests<SendResult>; // a re-delivered send gets the same answer
   readonly #quota: ipc.PendingRequests; // quota requests, their resolvers and deadlines
   readonly #outbox = new Set<Promise<void>>();
+  #identity: ReturnType<typeof Promise.withResolvers<void>> | null = null;
   #selfUid: string | null = null;
   #qrShown = false;
   #final = false; // a final status was posted
@@ -114,6 +115,8 @@ export class SessionWorker {
     else if (m.type === 'send') this.#send(m.requestId, m.command);
     else if (m.type === 'quota_ack') {
       void Promise.try(() => this.#quota.settle(m)).catch(() => this.#report('quota_uncorrelated'));
+    } else if (m.type === 'credentials_saved') {
+      this.#identity?.resolve();
     } else if (m.type === 'credentials_refused') {
       if (this.#phase === 'starting' || this.#phase === 'running')
         void this.#finish('terminal', 'account_mismatch');
@@ -204,8 +207,16 @@ export class SessionWorker {
         credentials: m.credentials,
         // To the supervisor, which encrypts and stores them (h2); a failed hand-over is fatal.
         onCredentials: (login) => {
+          if (m.account.selfUid != null && m.account.selfUid !== login.selfUid) {
+            void this.#finish('terminal', 'account_mismatch');
+            throw new ZcaPortError('stopped'); // no save, no listener, no foreign input
+          }
           this.#selfUid = m.account.selfUid ?? login.selfUid;
-          return this.#post({ type: 'credentials', ...scope, ...login });
+          const accepted = (this.#identity = Promise.withResolvers<void>());
+          accepted.promise.catch(() => undefined);
+          return this.#post({ type: 'credentials', ...scope, ...login }).then(
+            () => accepted.promise,
+          );
         },
         onQr: (event) => {
           this.#qrShown = event.type === 'qr';
@@ -277,6 +288,8 @@ export class SessionWorker {
 
   /** The first end wins unless a later one is more severe (a drain fault never downgrades it). */
   #finish(kind: ExitKind, reason: string | null): Promise<void> {
+    this.#identity?.reject(new ZcaPortError('stopped'));
+    this.#identity = null;
     const end = this.#end;
     if (!end || SEVERITY[kind] > SEVERITY[end.kind]) this.#end = { kind, reason };
     else if (kind === end.kind && reason === null) end.reason = null; // the channel reported it

@@ -716,3 +716,14 @@ describe('account identity IPC', () => {
     );
   });
 });
+
+it('accepts only a strict, account-scoped credentials_saved acknowledgement', () => {
+  const saved = { type: 'credentials_saved', ...SCOPE };
+  expect(parseSupervisorMessage(saved, SCOPE)).toEqual(saved);
+  expect(() => parseSupervisorMessage({ ...saved, channelAccountId: B }, SCOPE)).toThrow(
+    'IPC_SCOPE_MISMATCH',
+  );
+  expect(() => parseSupervisorMessage({ ...saved, selfUid: 'unexpected' }, SCOPE)).toThrow(
+    IpcError,
+  );
+});

@@ -32,7 +32,9 @@ export interface TenantQueries {
   dekVersion(version: number): Promise<StoredDek | null>;
 }
 export class GatewayDbError extends Error {
-  constructor(readonly code: 'DB_FAILED' | 'TENANT_ID_INVALID' | 'ACCOUNTS_INVALID') {
+  constructor(
+    readonly code: 'DB_FAILED' | 'TENANT_ID_INVALID' | 'ACCOUNTS_INVALID' | 'ACCOUNT_IN_USE',
+  ) {
     super(code);
   }
 }
@@ -87,7 +89,14 @@ export function createGatewayDb(config: GatewayDbConfig, o: { application_name?:
       const query = async (text: string, params?: unknown[]) => {
         try {
           return await client.query(text, params);
-        } catch {
+        } catch (error) {
+          const e = error as { code?: unknown; constraint?: unknown } | null;
+          if (
+            text === writeSessionSql &&
+            e?.code === '23505' &&
+            e.constraint === 'channel_accounts_active_self_uid_key'
+          )
+            throw new GatewayDbError('ACCOUNT_IN_USE');
           throw new GatewayDbError('DB_FAILED');
         }
       };

@@ -14,6 +14,7 @@ const context = (s: files.CredentialScope) => ({
 export class DbCredentialError extends Error {
   constructor(
     readonly code:
+      | 'CREDENTIALS_ACCOUNT_IN_USE'
       | 'CREDENTIALS_ACCOUNT_MISMATCH'
       | 'CREDENTIALS_DEK_MISSING'
       | 'CREDENTIALS_ACCOUNT_INACTIVE'
@@ -132,6 +133,8 @@ export class DbCredentialStore {
         }
       });
     } catch (error) {
+      if (error instanceof GatewayDbError && error.code === 'ACCOUNT_IN_USE')
+        throw new DbCredentialError('CREDENTIALS_ACCOUNT_IN_USE');
       if (error instanceof crypto.CryptoError || error instanceof DbCredentialError) throw error;
       throw new DbCredentialError('CREDENTIALS_IO');
     }
