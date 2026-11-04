@@ -15,6 +15,29 @@ import {
   type CoreDeadLetterCode,
 } from '@spamkt/shared';
 import { parseStreamRecord, type StreamRecord } from './stream-record.js';
+import { DbAccessError, sqlStateOf } from '../../../platform/db/index.js';
+
+export function retryOutcome(error: unknown): Extract<IngestOutcome, { kind: 'retry' }> {
+  const state = sqlStateOf(error);
+  if (state !== undefined) {
+    const infrastructure = /^(08|53|57P)/.test(state) || state === '40001' || state === '40P01';
+    return { kind: 'retry', code: infrastructure ? `DB_${state}` : 'PROCESS_FAILED' };
+  }
+  if (error instanceof DbAccessError) return { kind: 'retry', code: error.code };
+  const outer = error as { code?: unknown; message?: unknown; cause?: unknown } | null;
+  const e = (outer?.cause ?? outer) as { code?: unknown; message?: unknown; name?: unknown } | null;
+  // An outbox failure without a SQLSTATE is unexplained, not proof of an outage.
+  if (outer?.code === 'CHAT_EVENT_DB_FAILED' || e?.code === 'CHAT_EVENT_DB_FAILED')
+    return { kind: 'retry', code: 'PROCESS_FAILED' };
+  const infrastructure =
+    /^(DB_POOL|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND)$/.test(String(e?.code)) ||
+    /^(ReplyError|MaxRetriesPerRequestError)$/.test(String(e?.name)) ||
+    /connection.*(timeout|terminated|closed)|timeout.*(connection|connect)|pool.*(timeout|closed)|redis/i.test(
+      String(e?.message),
+    );
+  return { kind: 'retry', code: infrastructure ? 'DB_UNAVAILABLE' : 'PROCESS_FAILED' };
+}
+
 export type IngestOutcome =
   { kind: 'ack' } | { kind: 'retry'; code: string } | { kind: 'dead'; code: CoreDeadLetterCode };
 const DEFAULTS = {
@@ -119,6 +142,8 @@ export class CoreStreamConsumer {
     return (this.closing ??= (async () => {
       await this.loop;
       const results = await Promise.allSettled([this.reader.quit(), this.writer.quit()]);
+      this.reader.disconnect();
+      this.writer.disconnect();
       this.input.logger.info('ingest.stopped');
       for (const result of results) if (result.status === 'rejected') throw result.reason;
     })());
@@ -238,19 +263,24 @@ export class CoreStreamConsumer {
         continue;
       }
       const account = parseZaloEventsStreamKey(key)!;
-      const attempts = await this.writer.hincrby(zaloCoreAttemptsKey(account), id, 1);
+      let attempts = Number((await this.writer.hget(zaloCoreAttemptsKey(account), id)) ?? 0);
       const parsed = parseStreamRecord(key, id, fields);
       let outcome: IngestOutcome;
       let failure: unknown;
-      if (attempts > this.o.maxAttempts) outcome = { kind: 'dead', code: 'attempts_exhausted' };
-      else if (!parsed.ok) outcome = { kind: 'dead', code: parsed.code };
+      if (!parsed.ok) outcome = { kind: 'dead', code: parsed.code };
       else {
         try {
           outcome = await this.input.process(parsed.record);
         } catch (err) {
           failure = err;
-          outcome = { kind: 'retry', code: 'PROCESS_FAILED' };
+          outcome = retryOutcome(err);
         }
+      }
+      // Only an unexplained processor failure spends the poison-record budget. Redis failures
+      // before/after processing cannot increment it; DB outages leave the entry pending indefinitely.
+      if (outcome.kind === 'retry' && outcome.code === 'PROCESS_FAILED') {
+        attempts = await this.writer.hincrby(zaloCoreAttemptsKey(account), id, 1);
+        if (attempts >= this.o.maxAttempts) outcome = { kind: 'dead', code: 'attempts_exhausted' };
       }
       if (outcome.kind === 'ack') await this.ack(key, id);
       else if (outcome.kind === 'retry')

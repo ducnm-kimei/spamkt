@@ -33,12 +33,44 @@ describe('channel configuration', () => {
       DB_RELAY_USER: 'spa_relay',
       DB_RELAY_PASSWORD: 'test-relay-only',
     };
-    expect(loadApiConfig(env).channel).toEqual({ accountsPerBranch: 1 });
+    expect(loadApiConfig(env).channel).toEqual({
+      accountsPerBranch: 1,
+      ingest: { maxAttempts: 5, concurrency: 4 },
+    });
     expect(loadApiConfig({ ...env, CHANNEL_ACCOUNTS_PER_BRANCH: '3' }).channel).toEqual({
       accountsPerBranch: 3,
+      ingest: { maxAttempts: 5, concurrency: 4 },
     });
     expect(() => loadApiConfig({ ...env, CHANNEL_ACCOUNTS_PER_BRANCH: 'abc' })).toThrow(
       ConfigError,
     );
+  });
+});
+
+describe('core ingest configuration', () => {
+  it('defaults optional settings', () => {
+    expect(loadChannelConfig({}).ingest).toEqual({ maxAttempts: 5, concurrency: 4 });
+    expect(
+      loadChannelConfig({ CORE_INGEST_MAX_ATTEMPTS: '', CORE_INGEST_CONCURRENCY: '' }).ingest,
+    ).toEqual({ maxAttempts: 5, concurrency: 4 });
+  });
+  it.each(['CORE_INGEST_MAX_ATTEMPTS', 'CORE_INGEST_CONCURRENCY'] as const)('bounds %s', (name) => {
+    const max = name === 'CORE_INGEST_MAX_ATTEMPTS' ? 20 : 16;
+    for (const raw of ['1', String(max)]) {
+      const config = loadChannelConfig({ [name]: raw }).ingest;
+      expect(name === 'CORE_INGEST_MAX_ATTEMPTS' ? config.maxAttempts : config.concurrency).toBe(
+        Number(raw),
+      );
+    }
+    for (const raw of ['0', String(max + 1), '1.5', 'secret-value', ' 2', '-1', '2 ', '001']) {
+      try {
+        loadChannelConfig({ [name]: raw });
+        throw new Error('EXPECTED_FAILURE');
+      } catch (error) {
+        expect(error).toBeInstanceOf(ConfigError);
+        expect((error as Error).message).toContain(name);
+        expect((error as Error).message).not.toContain(raw);
+      }
+    }
   });
 });

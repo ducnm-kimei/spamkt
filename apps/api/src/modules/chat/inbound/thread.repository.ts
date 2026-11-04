@@ -1,9 +1,26 @@
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { ThreadType } from '@spamkt/shared';
+import { CONVERSATION_UPDATED_EVENT, writeChatEvent } from '../chat-events.js';
 import type { Tx } from '../../../platform/db/index.js';
 import type { LockedAccount } from '../../channel/inbound/ingest.js';
 import type { ConversationState } from './conversation-state.js';
+
+// Transaction objects are not reused; weak keys release dedupe state after commit/rollback.
+const emitted = new WeakMap<Tx, Map<string, string>>();
+async function conversationEvent(tx: Tx, id: string): Promise<void> {
+  const ids = emitted.get(tx) ?? new Map<string, string>();
+  const row = await lockConversationState(tx, id);
+  const signature = JSON.stringify([row.status, new Date(row.lastMessageAt).toISOString()]);
+  if (ids.get(id) === signature) return;
+  await writeChatEvent(tx, CONVERSATION_UPDATED_EVENT, {
+    conversationId: id,
+    status: row.status,
+    lastMessageAt: new Date(row.lastMessageAt).toISOString(),
+  });
+  ids.set(id, signature);
+  emitted.set(tx, ids);
+}
 
 export async function findOrCreateCustomer(
   tx: Tx,
@@ -55,7 +72,10 @@ export async function lockConversation(
       ${init.lastMessageId}, ${init.lastMessagePreview}, ${init.lastMessageDirection}, ${init.lastInboundAt})
     ON CONFLICT (tenant_id, channel_account_id, thread_type, thread_id) DO NOTHING RETURNING id
   `);
-  if (inserted.rows[0]) return { ...init, id: inserted.rows[0].id, created: true };
+  if (inserted.rows[0]) {
+    await conversationEvent(tx, inserted.rows[0].id);
+    return { ...init, id: inserted.rows[0].id, created: true };
+  }
   const found = await tx.execute<ConversationRow>(sql`
     SELECT id, status, status_at::text AS "statusAt", last_message_at::text AS "lastMessageAt",
       last_message_id AS "lastMessageId", last_message_preview AS "lastMessagePreview",
@@ -77,15 +97,20 @@ export async function applyConversation(
       last_message_preview = ${changes.lastMessagePreview}, last_message_direction = ${changes.lastMessageDirection},
       last_inbound_at = ${changes.lastInboundAt}, updated_at = now() WHERE id = ${conversationId}
   `);
+  await conversationEvent(tx, conversationId);
 }
 
 export async function repointLastMessage(tx: Tx, conversationId: string, from: string, to: string) {
-  await tx.execute(sql`UPDATE conversations SET last_message_id = ${to}, updated_at = now()
+  const changed =
+    await tx.execute(sql`UPDATE conversations SET last_message_id = ${to}, updated_at = now()
     WHERE id = ${conversationId} AND last_message_id = ${from}`);
+  if (changed.rowCount) await conversationEvent(tx, conversationId);
 }
 export async function clearPreviewIfLast(tx: Tx, conversationId: string, messageId: string) {
-  await tx.execute(sql`UPDATE conversations SET last_message_preview = NULL, updated_at = now()
-    WHERE id = ${conversationId} AND last_message_id = ${messageId}`);
+  const changed =
+    await tx.execute(sql`UPDATE conversations SET last_message_preview = NULL, updated_at = now()
+    WHERE id = ${conversationId} AND last_message_id = ${messageId} AND last_message_preview IS NOT NULL`);
+  if (changed.rowCount) await conversationEvent(tx, conversationId);
 }
 export async function lockConversationState(tx: Tx, conversationId: string) {
   const result = await tx.execute<ConversationRow>(sql`

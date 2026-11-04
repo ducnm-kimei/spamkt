@@ -1,17 +1,5 @@
-// The worker role (APP_ROLE=worker, S0-08c): a Nest application context, no HTTP port. It runs the
-// outbox relay loop (spa_relay pool, platform/outbox/relay.ts) and one BullMQ Worker per explicit
-// registration, whose jobs run in withTenant as spa_app (jobProcessor). Production registers the
-// maintenance queue (auth.token_cleanup, S1-06e); a business module adds its own here when it ships;
-// tests pass their own.
-// createWorker builds the context; Nest initializes it at creation (DatabaseLifecycle opens the
-// spa_app pool) and nothing else runs yet. main() then installs the shutdown hooks and calls
-// startWorker(): open the relay, connect Redis, cap every send queue at one active job across all
-// processes (BullMQ global concurrency, invariant 6), start the loop and the workers. A failure there
-// is a failed startup: main() closes the context, which stops whatever had started. Shutdown
-// (onModuleDestroy, before DatabaseLifecycle ends the pool): stop polling and await the batch in
-// flight, close the workers (they finish their active jobs), close the queues, disconnect Redis,
-// then close the relay pool. `docker stop` (SIGTERM) and Ctrl+C reach it through enableShutdownHooks;
-// the global logger module flushes stdout last (one destination shared by every logger here).
+// Worker role: transactional core stream ingest, outbox relay and registered BullMQ jobs.
+// Shutdown awaits ingest before workers, relay and the DatabaseLifecycle spa_app pool.
 import {
   type DynamicModule,
   Inject,
@@ -23,6 +11,17 @@ import {
 import { NestFactory } from '@nestjs/core';
 import { accountOfQueue, QUEUE_PREFIX, type QueueName } from '@spamkt/shared';
 import { type AppLogger, type DestinationStream } from '@spamkt/logger';
+import {
+  CoreStreamConsumer,
+  createIngestLogger,
+} from '../../modules/channel/inbound/core-consumer.js';
+import { createIngestProcessor } from '../../modules/channel/inbound/ingest.js';
+import {
+  createStatusHandler,
+  createStatusLogger,
+} from '../../modules/channel/inbound/status-ingest.js';
+import { messageHandler } from '../../modules/chat/inbound/message-ingest.js';
+import { recallHandler } from '../../modules/chat/inbound/recall.js';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import {
@@ -72,6 +71,9 @@ export const WORKER_SUBSCRIPTIONS: readonly EventSubscription[] = [
 ];
 
 export interface WorkerOptions {
+  readonly ingest?: boolean;
+  /** Isolated stream keys for tests only. */
+  readonly ingestKeys?: { indexKey: string; deadLetterKey: string };
   readonly registrations: readonly WorkerRegistration[];
   /** Pub/sub subscriptions (default none; production passes WORKER_SUBSCRIPTIONS). */
   readonly subscriptions?: readonly EventSubscription[];
@@ -86,6 +88,7 @@ const WORKER_OPTIONS = Symbol('WORKER_OPTIONS');
 
 @Injectable()
 export class WorkerRuntime implements OnModuleDestroy {
+  private consumer: CoreStreamConsumer | undefined;
   private redis: Redis | undefined;
   private publisher: OutboxPublisher | undefined;
   private loop: OutboxRelayLoop | undefined;
@@ -121,6 +124,19 @@ export class WorkerRuntime implements OnModuleDestroy {
       logger.warn('worker.ownership_missing', { code: 'RELAY_ACCOUNT_UNVERIFIED' });
     }
     this.loop.start();
+    if (options.ingest !== false) {
+      this.consumer = new CoreStreamConsumer({
+        connect: () => new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: null }),
+        process: createIngestProcessor({
+          message: messageHandler,
+          recall: recallHandler,
+          status: createStatusHandler(createStatusLogger(config.logLevel, options.destination)),
+        }),
+        logger: createIngestLogger(config.logLevel, options.destination),
+        options: { ...config.channel.ingest, ...options.ingestKeys },
+      });
+      await this.consumer.start();
+    }
     const subscriptions = options.subscriptions ?? [];
     if (subscriptions.length > 0) {
       // A connection of its own (a subscribed connection cannot issue other commands).
@@ -158,6 +174,12 @@ export class WorkerRuntime implements OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
+    try {
+      await this.consumer?.stop();
+    } catch (error) {
+      this.logger.warn('redis.error', { code: 'INGEST_STOP_FAILED', err: error });
+    }
+    this.consumer = undefined;
     await this.loop?.stop();
     await this.subscriber?.close();
     this.subscriber = undefined;

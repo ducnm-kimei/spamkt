@@ -159,6 +159,7 @@ const workerOptions = (
   destination: Writable,
   accountOwnership: RelayAccountOwnership | null = relayOwnership(ownsAccount), // null: none
 ): WorkerOptions => ({
+  ingest: false,
   registrations,
   relay: { idleMs: 50, backoffMs: [50, 200] },
   destination,
@@ -461,10 +462,19 @@ describe('worker: lifecycle', () => {
     expect((await outboxRow(tenantId, jobId))?.publishedAt).toBeNull();
   }, 20_000);
 
-  it('APP_ROLE=worker runs main.ts without an HTTP port and exits on SIGTERM', async () => {
+  it('APP_ROLE=worker runs main without an HTTP port and exits on SIGTERM', async () => {
     const apiDir = fileURLToPath(new URL('../..', import.meta.url));
     const flags = ['--conditions=@spamkt/source', '--import', '@swc-node/register/esm-register'];
-    const child = spawn(process.execPath, [...flags, 'src/main.ts'], {
+    // Exercise the process lifecycle with core ingest explicitly disabled: never read the real index.
+    const script = `
+      import { main } from './src/app.module.ts';
+      import { createWorker, WORKER_REGISTRATIONS, WORKER_SUBSCRIPTIONS }
+        from './src/platform/queue/worker.module.ts';
+      await main({ buildWorker: (config, logger) => createWorker(config, logger, {
+        registrations: WORKER_REGISTRATIONS, subscriptions: WORKER_SUBSCRIPTIONS, ingest: false,
+      }) });
+    `;
+    const child = spawn(process.execPath, [...flags, '--input-type=module', '-e', script], {
       cwd: apiDir,
       env: { ...env, LOG_LEVEL: 'info' },
       stdio: ['ignore', 'pipe', 'pipe'],
