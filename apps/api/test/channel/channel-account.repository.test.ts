@@ -1,5 +1,6 @@
 // S2-03b: spa_app repository integration, RLS ownership, column grants and branch-lock limits.
 // Fresh tenants isolate every test; no global catalogue writes or table-wide count assertions.
+import { channelAccountSchema } from '@spamkt/shared';
 import { and, eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -8,6 +9,11 @@ import {
   accountBelongsToTenant,
   CHANNEL_ACCOUNT_COLUMNS,
   createChannelAccount,
+  listChannelAccounts,
+  findActiveChannelAccount,
+  markChannelAccountRemoved,
+  requestRunning,
+  lockBranch,
 } from '../../src/modules/channel/channel-account.repository.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { relayOwnership } from '../../src/platform/outbox/relay.js';
@@ -18,10 +24,13 @@ async function fixture() {
   const branchId = uuidv7();
   const createdBy = uuidv7();
   await withTenant(tenantId, async (tx) => {
-    await tx.insert(branches).values({ id: branchId, tenantId, name: 'Branch' });
-    await tx
-      .insert(users)
-      .values({ id: createdBy, tenantId, fullName: 'Owner', email: 'owner@spa.vn' });
+    await tx.insert(branches).values({ id: branchId, tenantId, name: `Branch ${branchId}` });
+    await tx.insert(users).values({
+      id: createdBy,
+      tenantId,
+      fullName: `Owner ${createdBy}`,
+      email: `${createdBy}@spa.vn`,
+    });
   });
   return { tenantId, branchId, createdBy, kind: 'zalo_personal' as const };
 }
@@ -176,5 +185,97 @@ describe('createChannelAccount', () => {
         .map((column) => column.name)
         .sort(),
     ).toEqual(grants.rows.map((row) => row.column_name).sort());
+  });
+});
+
+describe('channel account lifecycle helpers', () => {
+  it('lists only own active accounts, paginates and filters by branch', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    const secondBranch = uuidv7();
+    await withTenant(a.tenantId, (tx) =>
+      tx.insert(branches).values({
+        id: secondBranch,
+        tenantId: a.tenantId,
+        name: `Branch ${secondBranch}`,
+      }),
+    );
+    const first = await create(a, 2);
+    const removed = await create(a, 2);
+    const second = await create({ ...a, branchId: secondBranch });
+    const foreign = await create(b);
+    if (!first.ok || !removed.ok || !second.ok || !foreign.ok) throw new Error('fixture refused');
+    await remove(a, removed.id);
+    const page = await withTenant(a.tenantId, (tx) => listChannelAccounts(tx, { limit: 1 }));
+    expect(page.items.map((item) => item.id)).toEqual([first.id]);
+    expect(page.nextCursor).toBe(first.id);
+    const next = await withTenant(a.tenantId, (tx) =>
+      listChannelAccounts(tx, {
+        limit: 1,
+        cursor: page.nextCursor!,
+      }),
+    );
+    expect(next.items.map((item) => item.id)).toEqual([second.id]);
+    expect(next.nextCursor).toBeNull();
+    for (const item of [...page.items, ...next.items]) {
+      expect(channelAccountSchema.parse(item)).toEqual(item);
+      expect(item).not.toHaveProperty('selfUid');
+    }
+    const filtered = await withTenant(a.tenantId, (tx) =>
+      listChannelAccounts(tx, {
+        limit: 50,
+        branchId: secondBranch,
+      }),
+    );
+    expect(filtered.items.map((item) => item.id)).toEqual([second.id]);
+  });
+  it('finds and locks own active accounts and hides foreign, removed and malformed ids', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    const own = await create(a);
+    const foreign = await create(b);
+    if (!own.ok || !foreign.ok) throw new Error('fixture refused');
+    expect(
+      await withTenant(a.tenantId, (tx) => findActiveChannelAccount(tx, own.id, 'no_key_update')),
+    ).toMatchObject({ id: own.id });
+    await remove(a, own.id);
+    for (const id of [foreign.id, own.id, 'not-a-uuid']) {
+      expect(
+        await withTenant(a.tenantId, (tx) => findActiveChannelAccount(tx, id)),
+      ).toBeUndefined();
+    }
+    expect(await withTenant(a.tenantId, (tx) => lockBranch(tx, b.branchId))).toBe(false);
+    expect(await withTenant(a.tenantId, (tx) => lockBranch(tx, a.branchId))).toBe(true);
+  });
+  it('removes once and releases the branch capacity', async () => {
+    const a = await fixture();
+    const result = await create(a);
+    if (!result.ok) throw new Error('fixture refused');
+    expect(await withTenant(a.tenantId, (tx) => markChannelAccountRemoved(tx, result.id))).toBe(1);
+    const [row] = await withTenant(a.tenantId, (tx) =>
+      tx
+        .select(CHANNEL_ACCOUNT_COLUMNS)
+        .from(channelAccounts)
+        .where(eq(channelAccounts.id, result.id)),
+    );
+    expect(row).toMatchObject({ lifecycle: 'removed', desiredState: 'stopped' });
+    expect(row?.removedAt).toBeInstanceOf(Date);
+    expect(await withTenant(a.tenantId, (tx) => markChannelAccountRemoved(tx, result.id))).toBe(0);
+    expect((await create(a)).ok).toBe(true);
+  });
+  it('requests running only for stopped active accounts', async () => {
+    const a = await fixture();
+    const result = await create(a);
+    if (!result.ok) throw new Error('fixture refused');
+    await withTenant(a.tenantId, async (tx) => {
+      expect(await requestRunning(tx, result.id)).toBe(0);
+      await tx.execute(
+        sql`UPDATE channel_accounts SET desired_state = 'stopped' WHERE id = ${result.id}`,
+      );
+      expect(await requestRunning(tx, result.id)).toBe(1);
+      expect(await findActiveChannelAccount(tx, result.id)).toMatchObject({
+        desiredState: 'running',
+      });
+    });
   });
 });
