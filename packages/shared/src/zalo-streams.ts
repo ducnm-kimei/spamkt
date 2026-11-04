@@ -1,6 +1,8 @@
 // Gateway ↔ core contract: one stream per account, shared dead letter, and an index set
 // written before the account's first entry. Readers must ignore non-UUID index members
 // and never build a key from unvalidated data. See apps/zalo-gateway/README.md.
+// The core reads the existing group (implicitly creating its own consumer); it never
+// creates or changes groups or deletes other consumers, including gateway markers.
 // S2-11 publishes commands through the outbox; QR readers check the account in withTenant
 // and compare the stored tenantId before serving the expiring Redis value.
 import { z } from 'zod';
@@ -14,6 +16,22 @@ export const ZALO_STREAM_INDEX = 'zalo:events:streams';
 export const ZALO_GATEWAY_GROUP_PREFIX = 'gateway:';
 /** Created by the gateway at 0; S2-08 reads this existing group. */
 export const ZALO_CORE_GROUP = 'core';
+export const ZALO_CORE_DEAD_LETTER_STREAM = 'zalo:core:dead';
+// Must equal RECORD_VERSION in apps/zalo-gateway/src/stream.ts.
+export const ZALO_RECORD_VERSION = '1';
+export const CORE_DEAD_LETTER_CODES = [
+  'invalid_record',
+  'scope_mismatch',
+  'account_not_found',
+  'invalid_event',
+  'unsupported_event',
+  'attempts_exhausted',
+] as const;
+export type CoreDeadLetterCode = (typeof CORE_DEAD_LETTER_CODES)[number];
+
+export function zaloCoreAttemptsKey(channelAccountId: string): string {
+  return zaloEventsStreamKey(channelAccountId) + ':attempts:' + ZALO_CORE_GROUP;
+}
 /** Proof tied to the group lifetime; registration can repair the marker from a surviving witness. */
 export const ZALO_CORE_BOOTSTRAP_CONSUMER = 'gateway:core-created-at-zero';
 

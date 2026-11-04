@@ -1,0 +1,333 @@
+import { Writable } from 'node:stream';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Redis } from 'ioredis';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  ZALO_CORE_GROUP,
+  zaloCoreAttemptsKey,
+  zaloEventsStreamKey,
+  zaloPinnedKey,
+} from '@spamkt/shared';
+import {
+  CoreStreamConsumer,
+  createIngestLogger,
+  type CoreConsumerOptions,
+  type IngestOutcome,
+} from '../../../src/modules/channel/inbound/core-consumer.js';
+import type { StreamRecord } from '../../../src/modules/channel/inbound/stream-record.js';
+import { createTestStreams } from '../../support/zalo-stream.js';
+
+const connection = {
+  host: process.env.REDIS_HOST ?? 'redis',
+  port: Number(process.env.REDIS_PORT ?? 6379),
+  db: Number(process.env.REDIS_DB ?? 0),
+  ...(process.env.REDIS_PASSWORD ? { password: process.env.REDIS_PASSWORD } : {}),
+};
+const redis = new Redis(connection);
+redis.on('error', () => {
+  /* Connection failures reject the commands awaited by these tests. */
+});
+const fixtures: ReturnType<typeof createTestStreams>[] = [];
+const consumers: CoreStreamConsumer[] = [];
+const secret = `PRIVATE-PAYLOAD-${uuidv7()}`;
+const logs: string[] = [];
+const logger = createIngestLogger(
+  'debug',
+  new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      logs.push(chunk.toString());
+      done();
+    },
+  }),
+);
+const scope = () => ({
+  tenantId: uuidv7(),
+  channelAccountId: uuidv7(),
+  kind: 'zalo_personal' as const,
+});
+const envelope = () => ({
+  listener: 'message',
+  payload: { text: secret },
+  receivedAt: new Date().toISOString(),
+});
+const fixture = () => {
+  const streams = createTestStreams(redis);
+  fixtures.push(streams);
+  return streams;
+};
+const consumer = (
+  streams: ReturnType<typeof fixture>,
+  process: (record: StreamRecord) => Promise<IngestOutcome>,
+  options: CoreConsumerOptions = {},
+) => {
+  let connections = 0;
+  const instance = new CoreStreamConsumer({
+    connect: () => new Redis({ ...connection, commandTimeout: ++connections === 1 ? 5 : 1_000 }),
+    process,
+    logger,
+    options: {
+      indexKey: streams.indexKey,
+      deadLetterKey: streams.deadLetterKey,
+      consumer: `core:${uuidv7()}`,
+      blockMs: 20,
+      claimIdleMs: 30,
+      discoverMs: 40,
+      batch: 2,
+      ...options,
+    },
+  });
+  consumers.push(instance);
+  return instance;
+};
+const pending = async (accountId: string) => {
+  const result = (await redis.xpending(zaloEventsStreamKey(accountId), ZALO_CORE_GROUP)) as [
+    number,
+    ...unknown[],
+  ];
+  return result[0];
+};
+const acked = async (accountId: string) => {
+  expect(await pending(accountId)).toBe(0);
+  expect(await redis.hgetall(zaloCoreAttemptsKey(accountId))).toEqual({});
+};
+afterEach(async () => {
+  await Promise.all(consumers.splice(0).map((c) => c.stop()));
+  expect(logs.join('')).not.toContain(secret);
+});
+afterAll(async () => {
+  try {
+    for (const streams of fixtures) await streams.cleanup();
+  } finally {
+    await redis.quit();
+  }
+});
+
+describe('CoreStreamConsumer (Compose Redis)', () => {
+  it('acks and clears attempts, preserves marker consumers', async () => {
+    const streams = fixture();
+    const s = scope();
+    await streams.register(s.channelAccountId);
+    const key = zaloEventsStreamKey(s.channelAccountId);
+    const before = (await redis.xinfo('CONSUMERS', key, ZALO_CORE_GROUP)) as string[][];
+    await streams.appendRaw(s, envelope());
+    const process = vi.fn(async (): Promise<IngestOutcome> => ({ kind: 'ack' }));
+    const c = consumer(streams, process);
+    c.start();
+    await vi.waitFor(async () => {
+      expect(process).toHaveBeenCalledOnce();
+      await acked(s.channelAccountId);
+    });
+    await c.stop();
+    const after = (await redis.xinfo('CONSUMERS', key, ZALO_CORE_GROUP)) as string[][];
+    const stable = (rows: string[][]) =>
+      rows.map((row) => ({
+        name: row[row.indexOf('name') + 1],
+        pending: row[row.indexOf('pending') + 1],
+      }));
+    expect(stable(after).filter((row) => row.name?.startsWith('gateway:'))).toEqual(stable(before));
+    expect(() => c.start()).toThrow(expect.objectContaining({ code: 'CORE_CONSUMER_STATE' }));
+  });
+  it('retries twice before acknowledging', async () => {
+    const streams = fixture();
+    const s = scope();
+    await streams.register(s.channelAccountId);
+    await streams.appendRaw(s, envelope());
+    let attempts = 0;
+    const process = vi.fn(async (): Promise<IngestOutcome> =>
+      ++attempts < 3 ? { kind: 'retry', code: 'TEMPORARY' } : { kind: 'ack' },
+    );
+    consumer(streams, process).start();
+    await vi.waitFor(async () => {
+      expect(process).toHaveBeenCalledTimes(3);
+      await acked(s.channelAccountId);
+    });
+  });
+  it('exhausts attempts once, pins the source and never copies its payload', async () => {
+    const streams = fixture();
+    const s = scope();
+    await streams.register(s.channelAccountId);
+    const ref = await streams.appendRaw(s, envelope());
+    const process = vi.fn(async (): Promise<IngestOutcome> => {
+      throw new Error(secret);
+    });
+    consumer(streams, process, { maxAttempts: 2 }).start();
+    await vi.waitFor(async () => expect(await redis.xlen(streams.deadLetterKey)).toBe(1));
+    expect(process).toHaveBeenCalledTimes(2);
+    const retries = logs
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter(
+        (line) => line.msg === 'ingest.retry' && line.channelAccountId === s.channelAccountId,
+      );
+    expect(retries).toHaveLength(2);
+    expect(
+      retries.every(
+        (line) =>
+          line.code === 'PROCESS_FAILED' && line.level === 'error' && line.err !== undefined,
+      ),
+    ).toBe(true);
+    const rows = await redis.xrange(streams.deadLetterKey, '-', '+');
+    const dead = Object.fromEntries(
+      rows[0]![1].reduce<[string, string][]>((pairs, value, i, all) => {
+        if (i % 2 === 0) pairs.push([value, all[i + 1]!]);
+        return pairs;
+      }, []),
+    );
+    expect(dead).toMatchObject({
+      kind: 'core',
+      error_code: 'attempts_exhausted',
+      source_id: ref.id,
+      channel_account_id: s.channelAccountId,
+      claimed_tenant_id: s.tenantId,
+      attempts: '3',
+    });
+    expect(dead).not.toHaveProperty('payload');
+    expect(JSON.stringify(dead)).not.toContain(secret);
+    expect(await redis.zscore(zaloPinnedKey(s.channelAccountId), ref.id)).toBe(
+      ref.id.split('-')[0],
+    );
+    await acked(s.channelAccountId);
+    await sleep(100);
+    expect(await redis.xlen(streams.deadLetterKey)).toBe(1);
+  });
+  it('dead letters a refused record without invoking the processor', async () => {
+    const streams = fixture();
+    const s = scope();
+    await streams.register(s.channelAccountId);
+    await redis.xadd(
+      zaloEventsStreamKey(s.channelAccountId),
+      '*',
+      'kind',
+      'rejection',
+      'payload',
+      secret,
+    );
+    const process = vi.fn(async (): Promise<IngestOutcome> => ({ kind: 'ack' }));
+    consumer(streams, process).start();
+    await vi.waitFor(async () => expect(await redis.xlen(streams.deadLetterKey)).toBe(1));
+    expect(process).not.toHaveBeenCalled();
+    await acked(s.channelAccountId);
+  });
+  it('takes over a dead consumer after its idle threshold', async () => {
+    const streams = fixture();
+    const s = scope();
+    await streams.register(s.channelAccountId);
+    await streams.appendRaw(s, envelope());
+    await redis.xreadgroup(
+      'GROUP',
+      ZALO_CORE_GROUP,
+      'core:dead',
+      'STREAMS',
+      zaloEventsStreamKey(s.channelAccountId),
+      '>',
+    );
+    const process = vi.fn(async (): Promise<IngestOutcome> => ({ kind: 'ack' }));
+    consumer(streams, process, { claimIdleMs: 80 }).start();
+    await vi.waitFor(async () => {
+      expect(process).toHaveBeenCalledOnce();
+      await acked(s.channelAccountId);
+    });
+  });
+  it('recovers all of its own PEL in id order before new entries', async () => {
+    const streams = fixture();
+    const s = scope();
+    await streams.register(s.channelAccountId);
+    const refs = [];
+    for (let i = 0; i < 5; i++) refs.push(await streams.appendRaw(s, envelope()));
+    await redis.xreadgroup(
+      'GROUP',
+      ZALO_CORE_GROUP,
+      'core:restart',
+      'STREAMS',
+      zaloEventsStreamKey(s.channelAccountId),
+      '>',
+    );
+    const fresh = await streams.appendRaw(s, envelope());
+    const seen: string[] = [];
+    const process = vi.fn(async (record: StreamRecord): Promise<IngestOutcome> => {
+      seen.push(record.id);
+      return { kind: 'ack' };
+    });
+    const c = consumer(streams, process, { consumer: 'core:restart', claimIdleMs: 60_000 });
+    c.start();
+    expect(() => c.start()).toThrow(expect.objectContaining({ code: 'CORE_CONSUMER_STATE' }));
+    await vi.waitFor(async () => {
+      expect(process).toHaveBeenCalledTimes(6);
+      await acked(s.channelAccountId);
+    });
+    expect(seen).toEqual([...refs, fresh].map((ref) => ref.id));
+  });
+  it('keeps reading other accounts when reclaimed entry processing fails', async () => {
+    const streams = fixture();
+    const bad = scope();
+    const good = scope();
+    await streams.register(bad.channelAccountId);
+    await streams.register(good.channelAccountId);
+    const source = await streams.appendRaw(bad, envelope());
+    await redis.xreadgroup(
+      'GROUP',
+      ZALO_CORE_GROUP,
+      'core:dead',
+      'STREAMS',
+      zaloEventsStreamKey(bad.channelAccountId),
+      '>',
+    );
+    // Reclaim succeeds, then HINCRBY fails persistently for this account only.
+    await redis.set(zaloCoreAttemptsKey(bad.channelAccountId), 'wrong-type');
+    await sleep(5);
+    const process = vi.fn(async (): Promise<IngestOutcome> => ({ kind: 'ack' }));
+    const c = consumer(streams, process, { concurrency: 1, claimIdleMs: 1 });
+    c.start();
+    for (let count = 1; count <= 2; count++) {
+      await streams.appendRaw(good, envelope());
+      await vi.waitFor(async () => {
+        expect(process).toHaveBeenCalledTimes(count);
+        await acked(good.channelAccountId);
+      });
+    }
+    await c.stop();
+    expect(await pending(bad.channelAccountId)).toBe(1);
+    expect(
+      await redis.xrange(zaloEventsStreamKey(bad.channelAccountId), source.id, source.id),
+    ).toHaveLength(1);
+    const errors = logs
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter(
+        (line) =>
+          line.msg === 'ingest.redis_error' && line.channelAccountId === bad.channelAccountId,
+      );
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors.every((line) => line.level === 'error' && line.err !== undefined)).toBe(true);
+  });
+  it('drops missing groups, keeps other streams flowing and throttles warnings', async () => {
+    const streams = fixture();
+    const good = scope();
+    const bad = scope();
+    // appendRaw tracks the missing-group key for cleanup without registering it.
+    await streams.appendRaw(bad, envelope());
+    await redis.sadd(
+      streams.indexKey,
+      bad.channelAccountId,
+      'invalid',
+      good.channelAccountId.toUpperCase(),
+    );
+    await streams.register(good.channelAccountId);
+    await streams.appendRaw(good, envelope());
+    const process = vi.fn(async (): Promise<IngestOutcome> => ({ kind: 'ack' }));
+    consumer(streams, process).start();
+    await vi.waitFor(async () => {
+      expect(process).toHaveBeenCalledOnce();
+      await acked(good.channelAccountId);
+    });
+    await sleep(150);
+    const warnings = logs
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((line) => line.channelAccountId === bad.channelAccountId);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({
+      msg: 'ingest.group_missing',
+      code: 'CORE_GROUP_MISSING',
+      level: 'warn',
+    });
+  });
+});
