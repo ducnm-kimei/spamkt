@@ -439,22 +439,38 @@ describe('DevQuotaStore', () => {
     await expect(lstat(quotaDir)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('keeps a terminal marker across restarts, refuses reservations, and clears it', async () => {
-    const s = store();
-    await s.reserve(ACC, 'send', NOW);
-    await s.markTerminal(ACC, 'qr_declined');
-    const restarted = store();
-    await expect(restarted.load(ACC)).resolves.toEqual({
-      ok: true,
-      snapshot: { sends: [NOW], bulk: [], lookups: [] },
-      terminal: { reason: 'qr_declined', at: NOW },
+  it.each(['taken_over', 'qr_declined', 'unknown_terminal'] as const)(
+    'clears liftable marker %s across restarts while retaining quota',
+    async (reason) => {
+      const s = store();
+      await s.reserve(ACC, 'send', NOW);
+      await s.markTerminal(ACC, reason);
+      const restarted = store();
+      await expect(restarted.load(ACC)).resolves.toEqual({
+        ok: true,
+        snapshot: { sends: [NOW], bulk: [], lookups: [] },
+        terminal: { reason, at: NOW },
+      });
+      await expect(restarted.reserve(ACC, 'send', NOW)).resolves.toEqual(
+        unavailable('QUOTA_ACCOUNT_TERMINAL'),
+      );
+      await restarted.clearTerminal(ACC);
+      await expect(store().load(ACC)).resolves.toMatchObject({ ok: true, terminal: null });
+      await expect(restarted.reserve(ACC, 'send', NOW)).resolves.toEqual(RECORDED);
+    },
+  );
+
+  it('refuses to clear blocked and leaves the durable state unchanged', async () => {
+    await store().markTerminal(ACC, 'blocked');
+    const before = await readFile(statePath());
+    await expect(store().clearTerminal(ACC)).rejects.toMatchObject({
+      code: 'QUOTA_ACCOUNT_TERMINAL',
     });
-    await expect(restarted.reserve(ACC, 'send', NOW)).resolves.toEqual(
-      unavailable('QUOTA_ACCOUNT_TERMINAL'),
-    );
-    await restarted.clearTerminal(ACC);
-    await expect(store().load(ACC)).resolves.toMatchObject({ ok: true, terminal: null });
-    await expect(restarted.reserve(ACC, 'send', NOW)).resolves.toEqual(RECORDED);
+    expect(await readFile(statePath())).toEqual(before);
+    await expect(store().load(ACC)).resolves.toMatchObject({
+      ok: true,
+      terminal: { reason: 'blocked' },
+    });
   });
 
   it('marks a never-initialized account terminal, and later losing that file is not "fresh"', async () => {

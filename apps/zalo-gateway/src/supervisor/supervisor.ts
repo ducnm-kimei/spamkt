@@ -197,9 +197,11 @@ export class Supervisor {
     const work = this.#reconciling.then(async () => {
       const slot = this.#slots.get(id);
       if (!slot || this.#stopping) return;
+      if (!(await this.#rescanAllowed(slot))) return;
       if (!this.#d.clearSession || !this.#d.quota.clearTerminal)
         throw new Error('RESCAN_UNAVAILABLE');
       if (!(await this.#rest(slot)) || this.#stopping) return;
+      if (!(await this.#rescanAllowed(slot))) return; // drain can raise an IPC scope block
       await this.#d.clearSession(slot.scope);
       await this.#d.quota.clearTerminal(slot.account);
       this.#clearQr(slot);
@@ -217,6 +219,12 @@ export class Supervisor {
       () => this.#rescans.delete(id),
     );
     return work;
+  }
+  async #rescanAllowed(slot: Slot): Promise<boolean> {
+    const quota = await this.#d.quota.load(slot.account);
+    if (slot.state !== 'blocked' && quota.ok && quota.terminal?.reason !== 'blocked') return true;
+    slot.log.warn(GATEWAY_LOG.reconcile, { code: 'RESCAN_BLOCKED' });
+    return false;
   }
   #clearQr(slot: Slot): void {
     slot.qr = null;
