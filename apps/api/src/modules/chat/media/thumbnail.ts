@@ -1,5 +1,7 @@
 import sharp from 'sharp';
 
+sharp.cache(false);
+
 export const THUMBNAIL_MAX_PX = 320;
 export const THUMBNAIL_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'] as const;
 
@@ -9,7 +11,11 @@ export async function makeThumbnail(
 ): Promise<{ bytes: Uint8Array; width: number; height: number } | null> {
   if (!THUMBNAIL_TYPES.some((type) => type === mimeType)) return null;
   try {
-    const image = sharp(bytes, { limitInputPixels: 40_000_000, failOn: 'error', animated: false });
+    const image = sharp(bytes, {
+      limitInputPixels: 24_000_000,
+      failOn: 'error',
+      animated: false,
+    }).timeout({ seconds: 5 });
     const metadata = await image.metadata();
     if (!metadata.width || !metadata.height) return null;
     const swap =

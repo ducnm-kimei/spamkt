@@ -177,8 +177,9 @@ describe('media download job', () => {
         (await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key! }))).ContentType,
       ).toBe(type);
   });
-  it('stores a PDF without a thumbnail', async () => {
+  it('stores a PDF without a thumbnail or failure log', async () => {
     const f = await fixture();
+    const start = h.logs.length;
     await run(f, runner(fetchBytes(Buffer.from('%PDF-1.7'), 'application/pdf')));
     expect((await snapshot(f))[0]).toMatchObject({
       status: 'stored',
@@ -187,6 +188,9 @@ describe('media download job', () => {
       height: null,
     });
     expect(await objects(f.tenantId)).toHaveLength(1);
+    const logs = h.logs.slice(start).join('');
+    expect(logs).not.toContain('media.failed');
+    expect(logs).not.toContain('thumbnail_failed');
   });
   it('keeps the original stored when thumbnail upload fails and logs only a code', async () => {
     const f = await fixture();

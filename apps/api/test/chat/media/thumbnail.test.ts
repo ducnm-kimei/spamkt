@@ -35,14 +35,14 @@ describe('media thumbnails', () => {
     expect(await makeThumbnail(Uint8Array.of(1, 2, 3), 'image/jpeg')).toBeNull();
     expect(await makeThumbnail(Buffer.from('%PDF-1.7'), 'application/pdf')).toBeNull();
   });
-  it('rejects a PNG declaring 400 million pixels', async () => {
+  it('rejects a PNG declaring 25 million pixels (above the 24 million limit)', async () => {
     // A valid PNG signature and IHDR, including CRC, but no pixel allocation.
     const bytes = Buffer.alloc(33);
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(bytes);
     bytes.writeUInt32BE(13, 8);
     bytes.write('IHDR', 12);
-    bytes.writeUInt32BE(20000, 16);
-    bytes.writeUInt32BE(20000, 20);
+    bytes.writeUInt32BE(5000, 16);
+    bytes.writeUInt32BE(5000, 20);
     bytes[24] = 8;
     bytes[25] = 2;
     let crc = 0xffffffff;

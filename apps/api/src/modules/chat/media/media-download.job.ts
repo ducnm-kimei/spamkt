@@ -12,7 +12,7 @@ import {
 import { sqlStateOf, type Tx } from '../../../platform/db/index.js';
 import { classify, JobRejectedError, type JobHandlers } from '../../../platform/queue/index.js';
 import { MediaStorageError, type MediaStorage } from '../../../platform/storage/media-storage.js';
-import { makeThumbnail } from './thumbnail.js';
+import { makeThumbnail, THUMBNAIL_TYPES } from './thumbnail.js';
 
 type Pending = {
   id: string;
@@ -204,7 +204,7 @@ export function mediaDownloadHandlers(deps: {
                 } catch {
                   thumb = null;
                 }
-                if (thumbnailKey === null)
+                if (thumbnailKey === null && THUMBNAIL_TYPES.some((type) => type === mimeType))
                   logger.warn('media.failed', {
                     tenantId: job.tenantId,
                     jobId: job.jobId,
