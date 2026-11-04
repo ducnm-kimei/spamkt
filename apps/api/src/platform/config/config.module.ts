@@ -59,8 +59,8 @@
 // AUTH_* (S1-07): parsed by auth.ts for APP_ROLE=api only (absent from the worker's config, never
 // required there); AUTH_JWT_SECRET_FILE is required in production, AUTH_JWT_SECRET (inline) refused
 // everywhere and scrubbed like CRYPTO_MASTER_KEY.
-// STORAGE_* (S1-12e): optional S3-compatible store for branding, parsed by storage.ts for APP_ROLE=api
-// only; all required once any is set; STORAGE_SECRET_ACCESS_KEY (inline) is dev/test only, scrubbed.
+// STORAGE_* (S1-12e): optional S3-compatible store for branding and media, parsed for api and worker;
+// all required once any is set; STORAGE_SECRET_ACCESS_KEY (inline) is dev/test only, scrubbed.
 // PLATFORM_JWT_SECRET_FILE, PLATFORM_TOTP_KEY_* (S1-15f, Super Admin): parsed by platform-auth.ts
 // for APP_ROLE=api only, each key distinct from every tenant key; the inline PLATFORM_JWT_SECRET and
 // PLATFORM_TOTP_KEY are refused everywhere and scrubbed like CRYPTO_MASTER_KEY.
@@ -419,7 +419,7 @@ function parseApiConfig(env: Env): ApiConfig {
     missing.push(...platformAuthConfig.missing);
     invalid.push(...platformAuthConfig.invalid);
   }
-  const storageConfig = parseStorageConfig(effective, nodeEnv, role !== 'worker');
+  const storageConfig = parseStorageConfig(effective, nodeEnv, true);
   if (!storageConfig.ok) {
     missing.push(...storageConfig.missing);
     invalid.push(...storageConfig.invalid);

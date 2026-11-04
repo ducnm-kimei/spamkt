@@ -21,6 +21,9 @@ import {
   createStatusLogger,
 } from '../../modules/channel/inbound/status-ingest.js';
 import { messageHandler } from '../../modules/chat/inbound/message-ingest.js';
+import { mediaDownloadHandlers } from '../../modules/chat/media/media-download.job.js';
+import { createSafeMediaFetch } from '../../modules/chat/media/safe-fetch.js';
+import { MediaStorage } from '../storage/media-storage.js';
 import { recallHandler } from '../../modules/chat/inbound/recall.js';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
@@ -72,6 +75,7 @@ export const WORKER_SUBSCRIPTIONS: readonly EventSubscription[] = [
 
 export interface WorkerOptions {
   readonly ingest?: boolean;
+  readonly media?: boolean;
   /** Isolated stream keys for tests only. */
   readonly ingestKeys?: { indexKey: string; deadLetterKey: string };
   readonly registrations: readonly WorkerRegistration[];
@@ -147,7 +151,22 @@ export class WorkerRuntime implements OnModuleDestroy {
       );
       await this.subscriber.start();
     }
-    for (const registration of options.registrations) {
+    const registrations = [...options.registrations];
+    if (options.media) {
+      if (config.storage)
+        registrations.push({
+          queue: 'media',
+          handlers: mediaDownloadHandlers({
+            fetch: createSafeMediaFetch(),
+            storage: new MediaStorage(config.storage, config.nodeEnv),
+            logLevel: config.logLevel,
+            destination: options.destination,
+          }),
+          concurrency: 2,
+        });
+      else logger.warn('worker.media_disabled', { code: 'STORAGE_MISSING' });
+    }
+    for (const registration of registrations) {
       const { queue, handlers, options: processorOptions, concurrency = 4 } = registration;
       const processor = jobProcessor(queue, handlers, this.jobLogger, processorOptions);
       const send = accountOfQueue(queue) !== undefined;

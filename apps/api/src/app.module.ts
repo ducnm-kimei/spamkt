@@ -168,6 +168,7 @@ export async function main({
   build = createApp,
   buildWorker = (config, logger) =>
     createWorker(config, logger, {
+      media: true,
       registrations: WORKER_REGISTRATIONS,
       subscriptions: WORKER_SUBSCRIPTIONS,
       destination,

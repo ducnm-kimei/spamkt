@@ -1029,3 +1029,30 @@ describe('PLATFORM_HOST and TENANT_ROOT_DOMAIN (S1-03h)', () => {
     }
   });
 });
+
+describe('worker media storage configuration', () => {
+  const worker = {
+    NODE_ENV: 'test',
+    APP_ROLE: 'worker',
+    DB_HOST: 'postgres',
+    DB_PORT: '5432',
+    DB_NAME: 'spamkt_test',
+    DB_PASSWORD: SECRET,
+    DB_RELAY_USER: 'spa_relay',
+    DB_RELAY_PASSWORD: SECRET,
+  };
+  it('starts without storage when STORAGE_* is absent', () => {
+    expect(loadApiConfig(worker).storage).toBeUndefined();
+  });
+  it('parses STORAGE_* for the worker', () => {
+    const storage = loadApiConfig({
+      ...worker,
+      STORAGE_ENDPOINT: 'http://minio:9000',
+      STORAGE_PUBLIC_ENDPOINT: 'http://minio:9000',
+      STORAGE_BUCKET: 'spamkt-test',
+      STORAGE_ACCESS_KEY_ID: 'test-key',
+      STORAGE_SECRET_ACCESS_KEY: 'test-secret-value',
+    }).storage;
+    expect(storage?.bucket).toBe('spamkt-test');
+  });
+});

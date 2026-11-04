@@ -1,0 +1,110 @@
+import {
+  CreateBucketCommand,
+  HeadBucketCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
+import type { ApiStorageConfig } from '../config/config.module.js';
+
+export class MediaStorageError extends Error {
+  constructor(readonly code: 'invalid_key' | 'storage_failed') {
+    super(code === 'invalid_key' ? 'invalid media object key' : 'media storage failed');
+    this.name = 'MediaStorageError';
+  }
+}
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const uuid = (id: string) => {
+  const lower = id.toLowerCase();
+  if (lower.length !== 36 || !new RegExp(`^${UUID}$`, 'u').test(lower))
+    throw new MediaStorageError('invalid_key');
+  return lower;
+};
+
+export class MediaStorage {
+  private internal: S3Client | undefined;
+  private bucketReady: Promise<void> | undefined;
+  constructor(
+    private readonly config: ApiStorageConfig,
+    private readonly nodeEnv: string,
+  ) {}
+
+  mediaKey(
+    tenantId: string,
+    messageSentAt: string,
+    messageId: string,
+    attachmentId: string,
+    suffix?: 'thumb.webp',
+  ): string {
+    const date = new Date(Date.parse(messageSentAt));
+    const year = date.getUTCFullYear();
+    if (!Number.isFinite(date.getTime()) || year < 0 || year > 9999)
+      throw new MediaStorageError('invalid_key');
+    return `tenants/${uuid(tenantId)}/media/${String(year).padStart(4, '0')}/${String(date.getUTCMonth() + 1).padStart(2, '0')}/${uuid(messageId)}/${uuid(attachmentId)}${suffix ? '.thumb.webp' : ''}`;
+  }
+
+  assertMediaKey(tenantId: string, key: string): void {
+    const pattern = `^tenants/${uuid(tenantId)}/media/[0-9]{4}/(0[1-9]|1[0-2])/${UUID}/${UUID}(\\.thumb\\.webp)?$`;
+    if (key.includes('..') || new RegExp(pattern, 'u').exec(key)?.[0] !== key)
+      throw new MediaStorageError('invalid_key');
+  }
+
+  async putObject(
+    tenantId: string,
+    key: string,
+    bytes: Uint8Array,
+    contentType: string,
+  ): Promise<void> {
+    this.assertMediaKey(tenantId, key);
+    try {
+      await this.ensureDevBucket();
+      await this.client().send(
+        new PutObjectCommand({
+          Bucket: this.config.bucket,
+          Key: key,
+          Body: bytes,
+          ContentLength: bytes.byteLength,
+          ContentType: contentType,
+        }),
+      );
+    } catch {
+      throw new MediaStorageError('storage_failed');
+    }
+  }
+
+  private client(): S3Client {
+    return (this.internal ??= new S3Client({
+      endpoint: this.config.endpoint,
+      region: this.config.region,
+      forcePathStyle: true,
+      credentials: {
+        accessKeyId: this.config.accessKeyId,
+        secretAccessKey: this.config.secretAccessKey(),
+      },
+    }));
+  }
+
+  private ensureDevBucket(): Promise<void> {
+    if (this.nodeEnv !== 'development' && this.nodeEnv !== 'test') return Promise.resolve();
+    this.bucketReady ??= this.ensureBucket().catch((error: unknown) => {
+      this.bucketReady = undefined;
+      throw error;
+    });
+    return this.bucketReady;
+  }
+
+  private async ensureBucket(): Promise<void> {
+    try {
+      await this.client().send(new HeadBucketCommand({ Bucket: this.config.bucket }));
+      return;
+    } catch (error) {
+      const e = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+      if (e.$metadata?.httpStatusCode !== 404 && e.name !== 'NoSuchBucket' && e.name !== 'NotFound')
+        throw error;
+    }
+    try {
+      await this.client().send(new CreateBucketCommand({ Bucket: this.config.bucket }));
+    } catch (error) {
+      if ((error as { name?: string }).name !== 'BucketAlreadyOwnedByYou') throw error;
+    }
+  }
+}
