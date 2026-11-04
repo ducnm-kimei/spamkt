@@ -1,5 +1,9 @@
 // The supervisor (ADR 0001) from config, dev stores and the real child fork; inert until j1.
 import { fork } from 'node:child_process';
+import type { Redis } from 'ioredis';
+import { connectRedis } from '../stream.js';
+import { QrStore } from './qr-store.js';
+import { CommandSubscriber } from './commands.js';
 import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveSendLimits } from '../channel/send-limits.js';
@@ -51,21 +55,40 @@ export const RECONCILE_MS = 60_000;
 
 export function createSupervisor(
   env: Env,
-  o: Partial<SupervisorDeps> & { db?: GatewayDb } = {},
+  o: Partial<SupervisorDeps> & { db?: GatewayDb; connect?: () => Promise<Redis> } = {},
   config: GatewayConfig = loadGatewayConfig(env),
 ) {
   const dataDir = config.dataDir;
   const db = config.db ? (o.db ?? createGatewayDb(config.db)) : null;
   const log = o.log ?? createGatewayLogger(config.logLevel);
+  const credentials =
+    o.credentials ??
+    (db
+      ? new DbCredentialStore(db, config.crypto!)
+      : new DevCredentialStore(dataDir!, fileKeyProvider(config.credentialsKeyFile)));
+  let redis: Redis | undefined, qr: QrStore | undefined, commands: CommandSubscriber | undefined;
+  const requireQr = () => {
+    if (!qr) throw new Error('QR_UNAVAILABLE');
+    return qr;
+  };
   const supervisor = new Supervisor({
     ...o, // each default below is built only when not overridden (no key file read then)
     accounts: db ? [] : (o.accounts ?? config.accounts),
     fork: o.fork ?? forkChild(env),
-    credentials:
-      o.credentials ??
+    credentials,
+    clearSession:
+      o.clearSession ??
       (db
-        ? new DbCredentialStore(db, config.crypto!)
-        : new DevCredentialStore(dataDir!, fileKeyProvider(config.credentialsKeyFile))),
+        ? (s) => db.withTenant(s.tenantId, (q) => q.clearSession!(s.channelAccountId))
+        : (s) => (credentials as DevCredentialStore).clear(s)),
+    qr:
+      o.qr ??
+      (db
+        ? {
+            put: (s, value) => requireQr().put(s, value),
+            clear: (s) => requireQr().clear(s),
+          }
+        : undefined),
     quota: o.quota ?? new DevQuotaStore(dataDir!, resolveSendLimits()), // the children's limits
     log,
   });
@@ -75,35 +98,71 @@ export function createSupervisor(
     started = false,
     stopping = false;
   let pending = Promise.resolve();
-  const reconcile = async () => {
-    try {
-      const accounts = await db.listAccounts();
-      if (stopping) return;
-      if (accounts.length > MAX_ACCOUNTS)
-        log.warn(GATEWAY_LOG.reconcile, { code: 'ACCOUNTS_OVER_CAPACITY', count: accounts.length });
-      await supervisor.reconcile(accounts.slice(0, MAX_ACCOUNTS));
-    } catch {
-      log.warn(GATEWAY_LOG.reconcile, { code: 'ACCOUNTS_LIST_FAILED' });
-    }
+  let listing = Promise.resolve();
+  const reconcile = () => {
+    const next = listing.then(async () => {
+      try {
+        const accounts = await db.listAccounts();
+        if (stopping) return;
+        if (accounts.length > MAX_ACCOUNTS)
+          log.warn(GATEWAY_LOG.reconcile, {
+            code: 'ACCOUNTS_OVER_CAPACITY',
+            count: accounts.length,
+          });
+        await supervisor.reconcile(accounts.slice(0, MAX_ACCOUNTS));
+      } catch {
+        log.warn(GATEWAY_LOG.reconcile, { code: 'ACCOUNTS_LIST_FAILED' });
+        throw new Error('ACCOUNTS_LIST_FAILED');
+      }
+    });
+    listing = next.catch(() => undefined);
+    return next;
   };
   const poll = () => {
-    pending = reconcile().finally(() => {
-      if (!stopping) timer = scheduler.setTimeout(poll, RECONCILE_MS);
-    });
+    pending = reconcile()
+      .catch(() => undefined)
+      .finally(() => {
+        if (!stopping)
+          timer = scheduler.setTimeout(() => {
+            if (!commands) connecting = subscribe();
+            poll();
+          }, RECONCILE_MS);
+      });
+  };
+  let connecting = Promise.resolve();
+  const subscribe = async () => {
+    try {
+      redis = await (o.connect?.() ?? connectRedis(config.redis));
+      if (stopping) return;
+      qr = new QrStore(redis);
+      commands = new CommandSubscriber(redis, supervisor, reconcile, log);
+      await commands.start();
+    } catch {
+      log.warn(GATEWAY_LOG.reconcile, { code: 'COMMAND_FAILED' });
+      await commands?.close();
+      commands = undefined;
+      qr = undefined;
+      redis?.disconnect();
+    }
   };
   let stopped: ReturnType<Supervisor['stop']> | undefined;
   return {
     start() {
       if (!started && !stopping) {
         started = true;
-        poll();
+        connecting = subscribe().then(() => {
+          if (!stopping) poll();
+        });
       }
     },
     stop() {
       return (stopped ??= (async () => {
         stopping = true;
         scheduler.clearTimeout(timer);
+        await connecting;
+        await commands?.close();
         const result = await supervisor.stop();
+        redis?.disconnect();
         await pending;
         await db.close();
         return result;

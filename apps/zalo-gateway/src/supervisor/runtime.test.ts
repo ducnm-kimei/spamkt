@@ -2,6 +2,12 @@
 // and a fake fork: credentials reach the child only in `start`, are saved sealed and come back after
 // a supervisor restart; quota is acknowledged once stored; a terminal account stays down.
 import * as childProcess from 'node:child_process';
+import type { Redis } from 'ioredis';
+import {
+  zaloQrKey,
+  CHANNEL_ACCOUNT_COMMAND_PATTERN,
+  CHANNEL_ACCOUNT_COMMAND_EVENT,
+} from '@spamkt/shared';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -193,7 +199,11 @@ describe('DB runtime reconciliation', () => {
     DB_GATEWAY_PASSWORD: 'secret',
     ZALO_DATA_DIR: join(dir, 'db-quota'),
   };
-  function setupDb() {
+  function setupDb(
+    connect: () => Promise<Redis> = async () => {
+      throw new Error('Redis not provided in unit tests');
+    },
+  ) {
     const children: FakeChild[] = [];
     const lines: string[] = [];
     const tasks = new Map<unknown, () => void>();
@@ -220,6 +230,7 @@ describe('DB runtime reconciliation', () => {
     };
     const sup = createSupervisor(dbEnv, {
       db,
+      connect,
       scheduler,
       credentials: { load: async () => null, save: async () => undefined },
       quota: {
@@ -242,6 +253,64 @@ describe('DB runtime reconciliation', () => {
     };
     return { sup, db, listAccounts, close, children, tasks, lines, tickReconcile };
   }
+  it('subscribes on a dedicated socket, stores QR and closes pub/sub before stopping children', async () => {
+    const socket = Object.assign(new EventEmitter(), {
+      status: 'wait',
+      connect: vi.fn(async (): Promise<void> => {
+        socket.status = 'ready';
+        socket.emit('ready');
+      }),
+      psubscribe: vi.fn(async () => 1),
+      punsubscribe: vi.fn(async () => 0),
+      quit: vi.fn(async () => 'OK'),
+      disconnect: vi.fn(() => {
+        socket.status = 'end';
+      }),
+    });
+    const redis = {
+      duplicate: vi.fn(() => socket),
+      set: vi.fn(async () => 'OK'),
+      del: vi.fn(async () => 1),
+      disconnect: vi.fn(),
+    };
+    // Only the Redis operations used by the runtime, QR store and subscriber are exercised.
+    const s = setupDb(async () => redis as unknown as Redis);
+    s.sup.start();
+    await until(() => s.children[0]?.sent[0]?.type === 'start');
+    expect(redis.duplicate).toHaveBeenCalledWith({ lazyConnect: true });
+    expect(socket.psubscribe).toHaveBeenCalledWith(CHANNEL_ACCOUNT_COMMAND_PATTERN);
+    const image = 'iVBORw0KGgoAAAANSUhEUg==';
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    s.children[0]!.emit('message', { type: 'qr', ...A, image, expiresAt });
+    await until(() => redis.set.mock.calls.length === 1);
+    expect(redis.set).toHaveBeenCalledWith(
+      zaloQrKey(A.channelAccountId),
+      JSON.stringify({ tenantId: A.tenantId, image, expiresAt }),
+      'PX',
+      expect.any(Number),
+    );
+    socket.emit(
+      'pmessage',
+      CHANNEL_ACCOUNT_COMMAND_PATTERN,
+      `t:${A.tenantId}:${CHANNEL_ACCOUNT_COMMAND_EVENT}`,
+      JSON.stringify({
+        eventId: '0199d000-0000-7000-8000-000000000099',
+        tenantId: A.tenantId,
+        type: CHANNEL_ACCOUNT_COMMAND_EVENT,
+        version: 1,
+        data: { channelAccountId: A.channelAccountId, command: 'start' },
+      }),
+    );
+    await until(() => s.listAccounts.mock.calls.length === 2);
+    const stop = s.sup.stop();
+    await until(() => s.children[0]!.sent.some((m) => m.type === 'stop'));
+    expect(socket.punsubscribe).toHaveBeenCalledWith(CHANNEL_ACCOUNT_COMMAND_PATTERN);
+    expect(socket.quit).toHaveBeenCalledOnce();
+    s.children[0]!.exit(CHILD_EXIT.stopped);
+    await stop;
+    expect(redis.del).toHaveBeenCalledWith(zaloQrKey(A.channelAccountId));
+    expect(redis.disconnect).toHaveBeenCalledOnce();
+  });
   it('lists initially and every 60 s; listing failure preserves running children; stop cancels polling and closes DB', async () => {
     const s = setupDb();
     s.sup.start();

@@ -19,6 +19,7 @@ import {
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { externalIdSchema } from '@spamkt/shared';
 import { scopeId } from '../config.js';
 import {
   type CredentialKeyProvider,
@@ -36,7 +37,11 @@ const scopeSchema = z.strictObject({ tenantId: scopeId, channelAccountId: scopeI
 export type CredentialScope = z.input<typeof scopeSchema>;
 // A GatewayAccount from the config (kind 'zalo_personal') is a scope too.
 const argSchema = scopeSchema.extend({ kind: z.literal('zalo_personal').optional() });
-const fileSchema = scopeSchema.extend({ version: z.literal(1), credentials: credentialsSchema });
+const fileSchema = scopeSchema.extend({
+  version: z.literal(1),
+  credentials: credentialsSchema,
+  selfUid: externalIdSchema.optional(),
+});
 
 type Code = 'CREDENTIALS_SCOPE_INVALID' | 'CREDENTIALS_INVALID' | 'CREDENTIALS_SCOPE_MISMATCH';
 
@@ -48,6 +53,7 @@ export class CredentialStoreError extends Error {
     readonly code:
       | Code
       | CredentialKeyCode
+      | 'CREDENTIALS_ACCOUNT_MISMATCH'
       | 'CREDENTIALS_DECRYPT_FAILED'
       | 'CREDENTIALS_TOO_LARGE'
       | 'CREDENTIALS_IO'
@@ -113,7 +119,7 @@ async function readSafely(path: string): Promise<Buffer | null> {
  * The credentials in a decrypted file of `scope`. The plaintext Buffer is zeroed; the JSON string
  * and parsed objects made from it cannot be, and stay on the heap until garbage-collected.
  */
-function parseFile(plaintext: Buffer, scope: CredentialScope): ZaloCredentials {
+function parseFile(plaintext: Buffer, scope: CredentialScope): z.infer<typeof fileSchema> {
   let saved;
   try {
     saved = fileSchema.safeParse(JSON.parse(plaintext.toString('utf8')));
@@ -123,11 +129,11 @@ function parseFile(plaintext: Buffer, scope: CredentialScope): ZaloCredentials {
     plaintext.fill(0);
   }
   if (!saved.success) throw new CredentialStoreError('CREDENTIALS_INVALID');
-  const { tenantId, channelAccountId, credentials } = saved.data;
+  const { tenantId, channelAccountId } = saved.data;
   if (tenantId !== scope.tenantId || channelAccountId !== scope.channelAccountId) {
     throw new CredentialStoreError('CREDENTIALS_SCOPE_MISMATCH');
   }
-  return credentials;
+  return saved.data;
 }
 
 /** Deletes a legacy plaintext credential file (unlink: a symlink itself, never its target). */
@@ -142,6 +148,8 @@ async function removeLegacy(path: string): Promise<void> {
 export class DevCredentialStore {
   readonly #dir: string;
   readonly #keys: CredentialKeyProvider;
+  readonly #identities = new Map<string, string>();
+  #saving = Promise.resolve();
 
   constructor(dataDir: string, keys: CredentialKeyProvider) {
     this.#dir = join(dataDir, 'sessions');
@@ -184,19 +192,58 @@ export class DevCredentialStore {
       if (sealed === null) return null;
       const plaintext = openCredentials(key, valid, sealed);
       if (plaintext === null) throw new CredentialStoreError('CREDENTIALS_DECRYPT_FAILED');
-      return parseFile(plaintext, valid);
+      const saved = parseFile(plaintext, valid);
+      if (saved.selfUid)
+        this.#identities.set(`${valid.tenantId}:${valid.channelAccountId}`, saved.selfUid);
+      return saved.credentials;
     } finally {
       key.fill(0);
     }
   }
 
+  selfUid(scope: CredentialScope): string | null {
+    const { scope: s } = this.#resolve(scope);
+    return this.#identities.get(`${s.tenantId}:${s.channelAccountId}`) ?? null;
+  }
+  async clear(scope: CredentialScope): Promise<void> {
+    const { path, legacy } = this.#resolve(scope);
+    if (!(await this.#dirExists())) return;
+    await removeLegacy(path);
+    await removeLegacy(legacy);
+  }
   /** Atomically replaces the credentials of `scope`; without a key, refuses and writes nothing. */
-  async save(scope: CredentialScope, credentials: ZaloCredentials): Promise<void> {
+  async save(
+    scope: CredentialScope,
+    credentials: ZaloCredentials,
+    identity?: { selfUid: string; displayName: string | null },
+  ): Promise<void> {
+    const next = this.#saving.then(() => this.#save(scope, credentials, identity));
+    this.#saving = next.catch(() => undefined);
+    return next;
+  }
+  async #save(
+    scope: CredentialScope,
+    credentials: ZaloCredentials,
+    identity?: { selfUid: string; displayName: string | null },
+  ): Promise<void> {
     const { scope: valid, path, legacy } = this.#resolve(scope);
     const parsed = credentialsSchema.safeParse(credentials);
     if (!parsed.success) throw new CredentialStoreError('CREDENTIALS_INVALID');
+    if (identity && !externalIdSchema.safeParse(identity.selfUid).success)
+      throw new CredentialStoreError('CREDENTIALS_INVALID');
+    await this.load(valid); // verify the sealed identity even in a freshly constructed store
+    const selfUid = this.selfUid(valid);
+    if (selfUid && identity && selfUid !== identity.selfUid)
+      throw new CredentialStoreError('CREDENTIALS_ACCOUNT_MISMATCH');
     const key = this.#key();
-    const body = Buffer.from(JSON.stringify({ version: 1, ...valid, credentials: parsed.data }));
+    const body = Buffer.from(
+      JSON.stringify({
+        version: 1,
+        ...valid,
+        credentials: parsed.data,
+        selfUid: selfUid ?? identity?.selfUid,
+      }),
+    );
     let sealed: Buffer;
     // Only these Buffers are zeroed; the JSON string and `credentials` stay on the heap until GC.
     try {
@@ -214,6 +261,8 @@ export class DevCredentialStore {
       // 'wx' (O_EXCL) never follows or reuses a path; the mode applies at creation; flush = fsync.
       await writeFile(temp, sealed, { flag: 'wx', mode: FILE_MODE, flush: true });
       await rename(temp, path);
+      if (identity)
+        this.#identities.set(`${valid.tenantId}:${valid.channelAccountId}`, identity.selfUid);
     } catch (err) {
       await rm(temp, { force: true }).catch(() => undefined);
       throw new CredentialStoreError('CREDENTIALS_IO', err);

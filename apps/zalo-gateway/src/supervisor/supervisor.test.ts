@@ -1230,3 +1230,214 @@ it('acknowledges identity only after credentials are durably saved', async () =>
   await flush();
   expect(a.of('credentials_saved')).toEqual([{ type: 'credentials_saved', ...A }]);
 });
+
+describe('rescan and Redis QR lifecycle', () => {
+  it('drains the old child and writes, wipes session and marker, restarts with null credentials, stores the new QR', async () => {
+    const order: string[] = [];
+    const clearSession = vi.fn(async () => {
+      order.push('session');
+    });
+    const clearTerminal = vi.fn(async () => {
+      order.push('terminal');
+    });
+    const qr = { put: vi.fn(async () => undefined), clear: vi.fn(async () => undefined) };
+    const s = setup({ clearSession, qr });
+    // Keep the existing quota fake and add the rescan capability explicitly.
+    Object.assign(s.quota, { clearTerminal });
+    const { a } = await started(s);
+    status(a, A, 'taken_over', 'taken_over');
+    const rescanning = s.supervisor.rescan(A.channelAccountId);
+    expect(s.supervisor.rescan(A.channelAccountId)).toBe(rescanning);
+    await flush();
+    expect(a.of('stop')).toHaveLength(1);
+    expect(clearSession).not.toHaveBeenCalled();
+    a.emit('message', { type: 'credentials', ...A, credentials: CREDS, ...IDENTITY });
+    a.exit(CHILD_EXIT.terminal);
+    await rescanning;
+    expect(s.credentials.save).toHaveBeenCalled();
+    expect(s.quota.markTerminal).toHaveBeenCalledWith(ACCOUNTS[0], 'taken_over');
+    expect(order).toEqual(['session', 'terminal']);
+    const next = s.childOf(A.channelAccountId)[1]!;
+    expect(next.of('start')[0]).toMatchObject({ credentials: null });
+    expect(s.credentials.load).toHaveBeenCalledTimes(2); // the two initial accounts only
+    const value = { image: QR_IMAGE, expiresAt: new Date(s.wall() + 60_000).toISOString() };
+    next.emit('message', { type: 'qr', ...A, ...value });
+    await flush();
+    expect(qr.put).toHaveBeenCalledExactlyOnceWith(A, value);
+    status(next, A, 'connected', 'logged_in');
+    await flush();
+    expect(qr.clear).toHaveBeenCalledWith(A);
+  });
+  it('clears QR on removal, ignores old child QR and exposes a copy of the last listing', async () => {
+    const qr = { put: vi.fn(async () => undefined), clear: vi.fn(async () => undefined) };
+    const s = setup({ qr });
+    const { a } = await started(s);
+    const removal = s.supervisor.reconcile([{ ...B, desiredState: 'running' }]);
+    await flush();
+    a.exit(CHILD_EXIT.stopped);
+    await removal;
+    expect(qr.clear).toHaveBeenCalledWith(A);
+    expect(s.supervisor.listed(A.channelAccountId)).toBeUndefined();
+    expect(s.supervisor.listed(B.channelAccountId)).toEqual({
+      tenantId: TENANT,
+      desiredState: 'running',
+    });
+    a.emit('message', {
+      type: 'qr',
+      ...A,
+      image: QR_IMAGE,
+      expiresAt: new Date(s.wall() + 60_000).toISOString(),
+    });
+    await flush();
+    expect(qr.put).not.toHaveBeenCalled();
+  });
+  it('logs a QR failure by code, leaves the session running and keeps the dev page copy', async () => {
+    const qr = {
+      put: vi.fn(async () => {
+        throw new Error(QR_IMAGE);
+      }),
+      clear: vi.fn(async () => undefined),
+    };
+    const s = setup({ qr });
+    const { a } = await started(s);
+    a.emit('message', {
+      type: 'qr',
+      ...A,
+      image: QR_IMAGE,
+      expiresAt: new Date(s.wall() + 60_000).toISOString(),
+    });
+    await flush();
+    expect(s.supervisor.state(A.channelAccountId)).toBe('running');
+    expect(s.supervisor.view(A.channelAccountId)?.qr?.image).toBe(QR_IMAGE);
+    expect(a.of('stop')).toHaveLength(0);
+    expect(s.lines.join('')).toContain('QR_STORE_FAILED');
+    expect(s.lines.join('')).not.toContain(QR_IMAGE);
+  });
+  it('treats a dev credential identity mismatch as account_mismatch', async () => {
+    const s = setup();
+    s.credentials.save.mockRejectedValueOnce(
+      new CredentialStoreError('CREDENTIALS_ACCOUNT_MISMATCH'),
+    );
+    const { a } = await started(s);
+    a.emit('message', { type: 'credentials', ...A, credentials: CREDS, ...IDENTITY });
+    await flush();
+    expect(a.of('credentials_refused')).toEqual([
+      { type: 'credentials_refused', ...A, reason: 'account_mismatch' },
+    ]);
+    a.exit(CHILD_EXIT.terminal);
+    await s.advance(RESTART_MAX_MS);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('terminal');
+    expect(s.childOf(A.channelAccountId)).toHaveLength(1);
+    expect(s.lines.join('')).not.toContain(IDENTITY.selfUid);
+  });
+  it('does not relaunch when clearing a terminal marker fails', async () => {
+    const s = setup({ clearSession: async () => undefined });
+    Object.assign(s.quota, {
+      clearTerminal: async () => {
+        throw new QuotaStoreError('QUOTA_STATE_CORRUPT');
+      },
+    });
+    const { a } = await started(s);
+    const pending = s.supervisor.rescan(A.channelAccountId);
+    const rejected = expect(pending).rejects.toMatchObject({ code: 'QUOTA_STATE_CORRUPT' });
+    await flush();
+    a.exit(CHILD_EXIT.stopped);
+    await rejected;
+    expect(s.childOf(A.channelAccountId)).toHaveLength(1);
+  });
+});
+
+it('does not expose a conflicting tenant listing as rescan authority', async () => {
+  const s = setup();
+  await started(s);
+  await s.supervisor.reconcile([
+    { ...A, tenantId: B.channelAccountId, desiredState: 'running' },
+    { ...B, desiredState: 'running' },
+  ]);
+  expect(s.supervisor.listed(A.channelAccountId)).toBeUndefined();
+});
+
+it.each(['taken_over', 'qr_declined', 'unknown_terminal'] as const)(
+  'rescan lifts stored %s and starts QR login',
+  async (reason) => {
+    let terminal: { reason: typeof reason; at: number } | null = { reason, at: START };
+    const quota = {
+      load: async () => ({ ok: true as const, snapshot: null, terminal }),
+      reserve: async () => ({ outcome: 'recorded' as const, overCeiling: false }),
+      markTerminal: async () => undefined,
+      clearTerminal: vi.fn(async () => {
+        terminal = null;
+      }),
+    };
+    const clearSession = vi.fn(async () => undefined);
+    const s = setup({ accounts: [ACCOUNTS[0]!], quota, clearSession });
+    await started(s);
+    expect(s.fork).not.toHaveBeenCalled();
+    await s.supervisor.rescan(A.channelAccountId);
+    expect(clearSession).toHaveBeenCalledOnce();
+    expect(quota.clearTerminal).toHaveBeenCalledOnce();
+    expect(s.childOf(A.channelAccountId)[0]!.of('start')[0]).toMatchObject({ credentials: null });
+  },
+);
+
+it.each(['persisted', 'memory'] as const)(
+  'refuses rescan of a %s blocked account without clearing or restarting',
+  async (source) => {
+    const clearSession = vi.fn(async () => undefined);
+    const clearTerminal = vi.fn(async () => undefined);
+    const qr = { put: vi.fn(async () => undefined), clear: vi.fn(async () => undefined) };
+    const s = setup({ clearSession, qr });
+    Object.assign(s.quota, { clearTerminal });
+    const { a } = await started(s);
+    if (source === 'persisted') {
+      Object.assign(s.quota, {
+        load: async () => ({
+          ok: true,
+          snapshot: null,
+          terminal: { reason: 'blocked', at: START },
+        }),
+      });
+    } else {
+      a.emit('message', {
+        type: 'qr',
+        ...B,
+        image: QR_IMAGE,
+        expiresAt: new Date(s.wall() + 60_000).toISOString(),
+      });
+      a.exit(CHILD_EXIT.blocked);
+      await flush();
+      expect(s.supervisor.state(A.channelAccountId)).toBe('blocked');
+    }
+    const stops = a.of('stop').length;
+    qr.clear.mockClear();
+    await s.supervisor.rescan(A.channelAccountId);
+    expect(clearSession).not.toHaveBeenCalled();
+    expect(clearTerminal).not.toHaveBeenCalled();
+    expect(qr.clear).not.toHaveBeenCalled();
+    expect(a.of('stop')).toHaveLength(stops);
+    expect(s.childOf(A.channelAccountId)).toHaveLength(1);
+    expect(s.lines.join('')).toContain('RESCAN_BLOCKED');
+  },
+);
+
+it('rechecks blocked after draining before clearing the session', async () => {
+  const clearSession = vi.fn(async () => undefined),
+    clearTerminal = vi.fn(async () => undefined);
+  const s = setup({ clearSession });
+  Object.assign(s.quota, { clearTerminal });
+  const { a } = await started(s);
+  const rescanning = s.supervisor.rescan(A.channelAccountId);
+  await flush();
+  a.emit('message', {
+    type: 'qr',
+    ...B,
+    image: QR_IMAGE,
+    expiresAt: new Date(s.wall() + 60_000).toISOString(),
+  });
+  a.exit(CHILD_EXIT.blocked);
+  await rescanning;
+  expect(clearSession).not.toHaveBeenCalled();
+  expect(clearTerminal).not.toHaveBeenCalled();
+  expect(s.childOf(A.channelAccountId)).toHaveLength(1);
+  expect(s.lines.join('')).toContain('RESCAN_BLOCKED');
+});

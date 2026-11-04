@@ -305,11 +305,11 @@ describe('DevCredentialStore', () => {
     await expect(store.load(SCOPE)).resolves.toBeNull();
   });
 
-  it('cleans up the temp file when the rename fails', async () => {
+  it('refuses an unsafe existing credential path before replacing it', async () => {
     await store.save(SCOPE, CREDS);
     await rm(fileOf(A));
     await import('node:fs/promises').then(({ mkdir }) => mkdir(fileOf(A))); // rename onto a dir fails
-    expect((await rejection(store.save(SCOPE, CREDS))).code).toBe('CREDENTIALS_IO');
+    expect((await rejection(store.save(SCOPE, CREDS))).code).toBe('CREDENTIALS_FILE_UNSAFE');
     expect(await readdir(join(dataDir, 'sessions'))).toEqual([`${A}.enc`]);
   });
 });
@@ -330,7 +330,7 @@ describe('DevCredentialStore encryption', () => {
     const bytes = await readFile(fileOf(A));
     expect(bytes.subarray(0, 4).toString('latin1')).toBe('SPZC');
     for (const s of [...SECRETS, 'agent-2', T, A]) expect(bytes.includes(s)).toBe(false);
-    expect(handed.length).toBe(3);
+    expect(handed.length).toBe(5);
     for (const copy of handed) expect(copy.equals(Buffer.alloc(32))).toBe(true);
   });
 
@@ -450,5 +450,42 @@ describe('DevCredentialStore encryption', () => {
     await store.save(SCOPE, CREDS);
     await expect(lstat(legacyOf(A))).rejects.toThrow();
     expect(await readFile(target, 'utf8')).toBe('keep');
+  });
+});
+
+describe('development identity binding', () => {
+  const identity = { selfUid: 'dev-self', displayName: null };
+  it('seals identity, restores it on load, accepts the same account and refuses another without writes', async () => {
+    await store.save(SCOPE, CREDS, identity);
+    const reopened = new DevCredentialStore(dataDir, keys);
+    expect(await reopened.load(SCOPE)).toEqual(CREDS);
+    expect(reopened.selfUid(SCOPE)).toBe(identity.selfUid);
+    await reopened.save(SCOPE, { ...CREDS, userAgent: 'updated' }, identity);
+    const before = await readFile(fileOf(A));
+    await expect(
+      reopened.save(SCOPE, CREDS, { ...identity, selfUid: 'another-self' }),
+    ).rejects.toMatchObject({ code: 'CREDENTIALS_ACCOUNT_MISMATCH' });
+    expect(await readFile(fileOf(A))).toEqual(before);
+    expect(before.includes(identity.selfUid)).toBe(false);
+  });
+  it('upgrades an old file and clears the sealed session idempotently for rescan', async () => {
+    await store.save(SCOPE, CREDS);
+    expect(store.selfUid(SCOPE)).toBeNull();
+    await store.save(SCOPE, CREDS, identity);
+    expect(store.selfUid(SCOPE)).toBe(identity.selfUid);
+    await store.clear(SCOPE);
+    await store.clear(SCOPE);
+    expect(await store.load(SCOPE)).toBeNull();
+    expect(store.selfUid(SCOPE)).toBe(identity.selfUid);
+    await expect(
+      store.save(SCOPE, CREDS, { ...identity, selfUid: 'another-self' }),
+    ).rejects.toMatchObject({ code: 'CREDENTIALS_ACCOUNT_MISMATCH' });
+  });
+  it('serializes competing first logins so only one identity is written', async () => {
+    const results = await Promise.allSettled([
+      store.save(SCOPE, CREDS, identity),
+      store.save(SCOPE, CREDS, { ...identity, selfUid: 'another-self' }),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
   });
 });

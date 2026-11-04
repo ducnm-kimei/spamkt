@@ -1,8 +1,10 @@
 // Gateway ↔ core contract: one stream per account, shared dead letter, and an index set
 // written before the account's first entry. Readers must ignore non-UUID index members
 // and never build a key from unvalidated data. See apps/zalo-gateway/README.md.
+// S2-11 publishes commands through the outbox; QR readers check the account in withTenant
+// and compare the stored tenantId before serving the expiring Redis value.
 import { z } from 'zod';
-
+import { utcTimestampSchema } from './messaging.ts';
 /** S0 dev/test data: inspected for a startup warning only, never consumed or modified. */
 export const ZALO_LEGACY_STREAM = 'zalo:events';
 export const ZALO_EVENTS_STREAM_PREFIX = 'zalo:events:';
@@ -39,4 +41,30 @@ export function zaloGatewayGroup(channelAccountId: string): string {
 /** Sorted set of raw ids retained for dead-letter replay, scored by their millisecond part. */
 export function zaloPinnedKey(channelAccountId: string): string {
   return 'zalo:pinned:' + accountId(channelAccountId);
+}
+export const ZALO_QR_KEY_PREFIX = 'zalo:qr:';
+export const zaloQrKey = (id: string): string => ZALO_QR_KEY_PREFIX + accountId(id);
+// Keep aligned with apps/zalo-gateway/src/session/ipc.ts (qrImage and MAX_QR_IMAGE_CHARS).
+export const MAX_ZALO_QR_IMAGE_CHARS = 256 * 1024;
+export const ZALO_QR_IMAGE_PATTERN = /^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/;
+export const zaloQrValueSchema = z.strictObject({
+  tenantId: z.uuid(),
+  image: z.string().max(MAX_ZALO_QR_IMAGE_CHARS).regex(ZALO_QR_IMAGE_PATTERN),
+  expiresAt: utcTimestampSchema,
+});
+export const CHANNEL_ACCOUNT_COMMAND_EVENT = 'channel_account.command';
+export const CHANNEL_ACCOUNT_COMMANDS = ['start', 'stop', 'rescan'] as const;
+export const channelAccountCommandSchema = z.strictObject({
+  channelAccountId: z.uuid(),
+  command: z.enum(CHANNEL_ACCOUNT_COMMANDS),
+});
+export const CHANNEL_ACCOUNT_COMMAND_PATTERN = `t:*:${CHANNEL_ACCOUNT_COMMAND_EVENT}`;
+export const channelAccountCommandChannel = (tenantId: string): string =>
+  `t:${accountId(tenantId)}:${CHANNEL_ACCOUNT_COMMAND_EVENT}`;
+export function parseChannelAccountCommandChannel(channel: string): string | null {
+  const parts = channel.split(':');
+  if (parts.length !== 3 || parts[0] !== 't' || parts[2] !== CHANNEL_ACCOUNT_COMMAND_EVENT)
+    return null;
+  const id = parts[1]!;
+  return id === id.toLowerCase() && accountIdSchema.safeParse(id).success ? id : null;
 }

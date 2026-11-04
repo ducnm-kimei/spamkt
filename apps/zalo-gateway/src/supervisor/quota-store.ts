@@ -193,7 +193,7 @@ export class DevQuotaStore {
     await this.#update(account, reason);
   }
 
-  /** The owner restored the session (QR scanned again): automatic restarts are allowed again. */
+  /** Rescan lifts taken_over, qr_declined and unknown_terminal only; blocked is permanent. */
   async clearTerminal(account: QuotaAccount): Promise<void> {
     await this.#update(account, null);
   }
@@ -206,6 +206,8 @@ export class DevQuotaStore {
         const { state, marker } = await this.#read(scope, wall);
         // A blocked account stays blocked: its quota is unknown, so it is never rewritten.
         if (!state.ok) throw new QuotaStoreError(state.code);
+        if (reason === null && state.terminal?.reason === 'blocked')
+          throw new QuotaStoreError('QUOTA_ACCOUNT_TERMINAL');
         if (state.terminal === null && terminal === null) return;
         const quota = state.snapshot ?? { sends: [], bulk: [], lookups: [] };
         await this.#write(scope, quota, terminal, marker);
