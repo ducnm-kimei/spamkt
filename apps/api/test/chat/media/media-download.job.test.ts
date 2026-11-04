@@ -6,6 +6,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { MediaError, type MediaFetch } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
+import sharp from 'sharp';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mediaDownloadHandlers } from '../../../src/modules/chat/media/media-download.job.js';
@@ -71,6 +72,9 @@ const snapshot = (f: Fixture) =>
           id: string;
           status: string;
           storage_key: string | null;
+          thumbnail_key: string | null;
+          width: number | null;
+          height: number | null;
           source_url: string | null;
           mime_type: string | null;
           size_bytes: string | null;
@@ -78,7 +82,7 @@ const snapshot = (f: Fixture) =>
           error_code: string | null;
           updated_at: string;
         }>(
-          sql`SELECT id, status, storage_key, source_url, mime_type, size_bytes, attempts, error_code, updated_at FROM attachments WHERE message_id = ${f.messageId} ORDER BY position`,
+          sql`SELECT id, status, storage_key, thumbnail_key, width, height, source_url, mime_type, size_bytes, attempts, error_code, updated_at FROM attachments WHERE message_id = ${f.messageId} ORDER BY position`,
         )
       ).rows,
   );
@@ -134,6 +138,128 @@ async function addAttachment(f: Fixture) {
   return id;
 }
 describe('media download job', () => {
+  const fetchBytes =
+    (bytes: Uint8Array, mimeType: string): MediaFetch =>
+    async () => ({
+      status: 200,
+      headers: {
+        get: (name) => (name === 'content-length' ? String(bytes.byteLength) : mimeType),
+      },
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        },
+      }),
+    });
+  const photo = () =>
+    sharp({ create: { width: 2000, height: 1000, channels: 3, background: '#226688' } })
+      .png()
+      .toBuffer();
+  it('stores both photo objects and original dimensions', async () => {
+    const f = await fixture();
+    await run(f, runner(fetchBytes(await photo(), 'image/png')));
+    const row = (await snapshot(f))[0]!;
+    expect(row).toMatchObject({
+      status: 'stored',
+      thumbnail_key: `${row.storage_key}.thumb.webp`,
+      width: 2000,
+      height: 1000,
+    });
+    expect((await objects(f.tenantId)).map((object) => object.Key).sort()).toEqual(
+      [row.storage_key, row.thumbnail_key].sort(),
+    );
+    for (const [key, type] of [
+      [row.storage_key, 'image/png'],
+      [row.thumbnail_key, 'image/webp'],
+    ])
+      expect(
+        (await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key! }))).ContentType,
+      ).toBe(type);
+  });
+  it('stores a PDF without a thumbnail', async () => {
+    const f = await fixture();
+    await run(f, runner(fetchBytes(Buffer.from('%PDF-1.7'), 'application/pdf')));
+    expect((await snapshot(f))[0]).toMatchObject({
+      status: 'stored',
+      thumbnail_key: null,
+      width: null,
+      height: null,
+    });
+    expect(await objects(f.tenantId)).toHaveLength(1);
+  });
+  it('keeps the original stored when thumbnail upload fails and logs only a code', async () => {
+    const f = await fixture();
+    const start = h.logs.length;
+    await run(
+      f,
+      mediaDownloadHandlers({
+        fetch: fetchBytes(await photo(), 'image/png'),
+        storage: {
+          mediaKey: storage.mediaKey.bind(storage),
+          putObject: async (...args) => {
+            if (args[1].endsWith('.thumb.webp')) throw new MediaStorageError('storage_failed');
+            await storage.putObject(...args);
+          },
+        },
+        destination: h.destination,
+      }),
+    );
+    expect((await snapshot(f))[0]).toMatchObject({
+      status: 'stored',
+      thumbnail_key: null,
+      width: null,
+      height: null,
+    });
+    expect(await objects(f.tenantId)).toHaveLength(1);
+    const logs = h.logs.slice(start).join('');
+    expect(logs).toContain('media.failed');
+    expect(logs).toContain('thumbnail_failed');
+    const thumbnailLog = h.logs
+      .slice(start)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((line) => line.code === 'thumbnail_failed');
+    expect(thumbnailLog).toMatchObject({ msg: 'media.failed', code: 'thumbnail_failed' });
+    expect(thumbnailLog).not.toHaveProperty('droppedFields');
+    for (const secret of ['https://', 'zdn.vn', 'tenants/']) expect(logs).not.toContain(secret);
+  });
+  it('overwrites both photo objects after a crash before markStored', async () => {
+    const f = await fixture();
+    let crash = false;
+    const handlers = mediaDownloadHandlers({
+      fetch: fetchBytes(await photo(), 'image/png'),
+      storage: {
+        mediaKey: storage.mediaKey.bind(storage),
+        putObject: async (...args) => {
+          await storage.putObject(...args);
+          if (args[1].endsWith('.thumb.webp')) crash = true;
+        },
+      },
+      destination: h.destination,
+    });
+    await expect(
+      run(f, handlers, f.tenantId, {
+        inTenant: (fn) => {
+          if (crash) {
+            crash = false;
+            return Promise.reject(new Error('crash before markStored'));
+          }
+          return withTenant(f.tenantId, fn);
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'processing_failed' });
+    expect((await snapshot(f))[0]!.status).toBe('pending');
+    expect(await objects(f.tenantId)).toHaveLength(2);
+    await run(f, handlers);
+    const row = (await snapshot(f))[0]!;
+    expect(row).toMatchObject({
+      status: 'stored',
+      thumbnail_key: `${row.storage_key}.thumb.webp`,
+      width: 2000,
+      height: 1000,
+    });
+    expect(await objects(f.tenantId)).toHaveLength(2);
+  });
   it('does not consume attachment attempts during a storage outage and recovers on attempt eight', async () => {
     const f = await fixture();
     let calls = 0;

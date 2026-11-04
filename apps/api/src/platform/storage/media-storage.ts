@@ -1,10 +1,14 @@
 import {
   CreateBucketCommand,
   HeadBucketCommand,
+  GetObjectCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { ApiStorageConfig } from '../config/config.module.js';
+
+export const MEDIA_READ_EXPIRY_SECONDS = 300;
 
 export class MediaStorageError extends Error {
   constructor(readonly code: 'invalid_key' | 'storage_failed') {
@@ -21,6 +25,7 @@ const uuid = (id: string) => {
 };
 
 export class MediaStorage {
+  private signer: S3Client | undefined;
   private internal: S3Client | undefined;
   private bucketReady: Promise<void> | undefined;
   constructor(
@@ -65,6 +70,35 @@ export class MediaStorage {
           ContentLength: bytes.byteLength,
           ContentType: contentType,
         }),
+      );
+    } catch {
+      throw new MediaStorageError('storage_failed');
+    }
+  }
+
+  async createReadUrl(tenantId: string, key: string, mimeType: string): Promise<string> {
+    this.assertMediaKey(tenantId, key);
+    try {
+      this.signer ??= new S3Client({
+        endpoint: this.config.publicEndpoint,
+        region: this.config.region,
+        forcePathStyle: true,
+        credentials: {
+          accessKeyId: this.config.accessKeyId,
+          secretAccessKey: this.config.secretAccessKey(),
+        },
+      });
+      return await getSignedUrl(
+        this.signer,
+        new GetObjectCommand({
+          Bucket: this.config.bucket,
+          Key: key,
+          ResponseContentType: mimeType,
+          ResponseContentDisposition: /^(image|video|audio)\//.test(mimeType)
+            ? 'inline'
+            : 'attachment',
+        }),
+        { expiresIn: MEDIA_READ_EXPIRY_SECONDS },
       );
     } catch {
       throw new MediaStorageError('storage_failed');

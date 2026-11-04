@@ -12,6 +12,7 @@ import {
 import { sqlStateOf, type Tx } from '../../../platform/db/index.js';
 import { classify, JobRejectedError, type JobHandlers } from '../../../platform/queue/index.js';
 import { MediaStorageError, type MediaStorage } from '../../../platform/storage/media-storage.js';
+import { makeThumbnail } from './thumbnail.js';
 
 type Pending = {
   id: string;
@@ -40,9 +41,17 @@ async function messageAccount(tx: Tx, messageId: string, sentAt: string) {
 async function markStored(
   tx: Tx,
   id: string,
-  value: { storageKey: string; mimeType: string; sizeBytes: number },
+  value: {
+    storageKey: string;
+    mimeType: string;
+    sizeBytes: number;
+    thumbnailKey: string | null;
+    width: number | null;
+    height: number | null;
+  },
 ) {
   await tx.execute(sql`UPDATE attachments SET status = 'stored', storage_key = ${value.storageKey},
+    thumbnail_key = ${value.thumbnailKey}, width = ${value.width}, height = ${value.height},
     mime_type = ${value.mimeType}, size_bytes = ${value.sizeBytes}, stored_at = now(),
     source_url = NULL, error_code = NULL, updated_at = now() WHERE id = ${id} AND status = 'pending'`);
 }
@@ -79,7 +88,27 @@ export class MediaRetryError extends Error {
 const LOG_SPEC = {
   service: 'media',
   messages: ['media.failed', 'media.retry'] as const,
-  fields: { tenantId: 'tenantId', jobId: 'uuid', attachmentId: 'uuid', code: 'code' },
+  fields: {
+    tenantId: 'tenantId',
+    jobId: 'uuid',
+    attachmentId: 'uuid',
+    // The generic logger code validator accepts uppercase codes only.
+    code: {
+      oneOf: [
+        ...PERMANENT_MEDIA_ERRORS,
+        'not_started',
+        'http_error',
+        'bad_response',
+        'bad_content',
+        'timeout',
+        'fetch_failed',
+        'invalid_key',
+        'storage_failed',
+        'processing_failed',
+        'thumbnail_failed',
+      ],
+    },
+  },
 } as const;
 const scheduler: MediaScheduler = {
   setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
@@ -89,6 +118,7 @@ const scheduler: MediaScheduler = {
 export function mediaDownloadHandlers(deps: {
   fetch: MediaFetch;
   storage: Pick<MediaStorage, 'mediaKey' | 'putObject'>;
+  thumbnail?: typeof makeThumbnail;
   timeoutMs?: number;
   scheduler?: MediaScheduler;
   destination?: DestinationStream;
@@ -156,6 +186,31 @@ export function mediaDownloadHandlers(deps: {
                   row.id,
                 );
                 await deps.storage.putObject(job.tenantId, storageKey, bytes, mimeType);
+                let thumb: Awaited<ReturnType<typeof makeThumbnail>> = null;
+                let thumbnailKey: string | null = null;
+                try {
+                  thumb = await (deps.thumbnail ?? makeThumbnail)(bytes, mimeType);
+                  if (thumb) {
+                    const key = deps.storage.mediaKey(
+                      job.tenantId,
+                      row.messageSentAt,
+                      messageId,
+                      row.id,
+                      'thumb.webp',
+                    );
+                    await deps.storage.putObject(job.tenantId, key, thumb.bytes, 'image/webp');
+                    thumbnailKey = key;
+                  }
+                } catch {
+                  thumb = null;
+                }
+                if (thumbnailKey === null)
+                  logger.warn('media.failed', {
+                    tenantId: job.tenantId,
+                    jobId: job.jobId,
+                    attachmentId: row.id,
+                    code: 'thumbnail_failed',
+                  });
                 await job.inTenant(async (tx) => {
                   const current = await messageAccount(tx, messageId, row.messageSentAt);
                   if (!current || current.recalledAt !== null)
@@ -165,6 +220,9 @@ export function mediaDownloadHandlers(deps: {
                       storageKey,
                       mimeType,
                       sizeBytes: bytes.byteLength,
+                      thumbnailKey,
+                      width: thumb?.width ?? null,
+                      height: thumb?.height ?? null,
                     });
                 });
               } catch (error) {
