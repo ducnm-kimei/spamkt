@@ -74,7 +74,8 @@ BEGIN
  FOREACH fn IN ARRAY ARRAY['public.tenant_partitioned_tables()'::regprocedure,
   'public.tenant_partitions_ensure(regclass,date)'::regprocedure,
   'public.tenant_partitions_runway(regclass,timestamptz)'::regprocedure,
-  'public.tenant_partitions_maintenance(integer,boolean)'::regprocedure] LOOP
+  'public.tenant_partitions_maintenance(integer,boolean,integer)'::regprocedure,
+  'public.tenant_partitions_drop_expired(regclass,integer,timestamptz)'::regprocedure] LOOP
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid=fn AND NOT p.prosecdef AND pg_get_userbyid(p.proowner)='spa_migrator'
    AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'] AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) x WHERE x.grantee=0 AND x.privilege_type='EXECUTE')) THEN
    RAISE EXCEPTION 'function protection differs: %', fn;

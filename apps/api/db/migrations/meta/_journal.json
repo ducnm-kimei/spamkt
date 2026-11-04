@@ -267,6 +267,13 @@
       "when": 1793820000000,
       "tag": "0037_s2_gateway_role",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1793830000000,
+      "tag": "0038_s2_raw_events_retention",
+      "breakpoints": true
     }
   ]
 }
