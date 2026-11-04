@@ -116,11 +116,11 @@ Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được 
 **Là** nhân viên có `chat.send`, **tôi muốn** hội thoại có trạng thái mới / đang xử lý / chờ khách / xong, **để** biết hội thoại nào cần trả lời.
 
 **Tiêu chí nghiệm thu**
-- [ ] Tin khách mới tới hội thoại `xong` hoặc chưa có → `mới`; nhân viên trả lời → `chờ khách`; khách trả lời lại → `đang xử lý`.
+- [ ] Tin khách mới tới hội thoại `xong` hoặc chưa có → `mới`; nhân viên trả lời từ hệ thống hoặc app Zalo điện thoại (`staff` / `other_device`) → `chờ khách`; khách trả lời lại → `đang xử lý`.
 - [ ] Nhân viên đánh dấu "Xong" (cần `chat.send` trong phạm vi); thay đổi phát realtime cho người có quyền.
 - [ ] Trạng thái tính theo `ts` của Zalo, không theo thứ tự tới (tin tới muộn do lấy bù không làm sai trạng thái, test).
 
-**Ghi chú:** trạng thái tự động chỉ đổi bởi tin khách/nhân viên, không bởi tin `other_device` lúc chưa ghép xong (ghép bền xong mới áp). SLA "chưa trả lời quá X phút" là S3 (Q-06).
+**Ghi chú:** trạng thái tự động chỉ đổi khi `sent_at > status_at`: tin khách đổi theo quy tắc trên; tin nhân viên (`staff`) và tin trả lời từ điện thoại (`other_device`) đều chuyển sang `chờ khách` (`waiting`). Tin `campaign` không đổi trạng thái. SLA "chưa trả lời quá X phút" là S3 (Q-06).
 **Ưu tiên:** Should · **Ước lượng:** S
 
 ## Ngoài phạm vi S2 (story viết ở S3)

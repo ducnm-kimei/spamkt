@@ -88,6 +88,7 @@ describe('QR and command contracts', () => {
 it('keeps the core dead letter separate and fixes its codes', () => {
   expect(ZALO_CORE_DEAD_LETTER_STREAM.startsWith('zalo:events:')).toBe(false);
   expect(CORE_DEAD_LETTER_CODES).toEqual([
+    'invalid_data',
     'invalid_record',
     'scope_mismatch',
     'account_not_found',

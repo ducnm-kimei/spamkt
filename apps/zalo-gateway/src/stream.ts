@@ -53,10 +53,11 @@
 //    `backpressure` when full.
 //
 // Records carry the writer's trusted scope, never one from the payload (invariant 1, Q-07), and an
-// `append_id` (UUID v7) reused by retries: a timed-out XADD may have been applied, so the worker
-// dedupes by `append_id` (first wins) and joins an event to its raw entry by `raw_append_id`
-// (`raw_id` is only a lookup hint into the account stream; a dead-lettered raw instead gives
-// `raw_dead_id`, a hint into `zalo:events:dead`). Only S2-06b handles trimming
+// `append_id` (UUID v7) reused by retries: a timed-out XADD may have been applied. The core does
+// not dedupe by `append_id`; each core handler is idempotent (messages by `zalo_msg_id`, raw by
+// `stream_id`, both scoped to tenant/account). `raw_append_id` links an event to its raw append;
+// `raw_id` is only a lookup hint into the account stream; a dead-lettered raw instead gives
+// `raw_dead_id`, a hint into `zalo:events:dead`. Only S2-06b handles trimming
 // after every group has acked. Nothing here logs; error messages are constants, the underlying
 // error is the `cause` (errorFields).
 import { errorFields } from '@spamkt/logger';

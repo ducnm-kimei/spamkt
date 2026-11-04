@@ -1,0 +1,145 @@
+import { describe, expect, it } from 'vitest';
+import {
+  contentKindOf,
+  messageSentAt,
+  previewOf,
+  nextConversation,
+  type ConversationState,
+} from '../../../src/modules/chat/inbound/conversation-state.js';
+
+const old = '2026-11-01T00:00:00.000Z';
+const now = '2026-11-01T00:05:00.000Z';
+const later = '2026-11-01T00:10:00.000Z';
+const state = (overrides: Partial<ConversationState> = {}): ConversationState => ({
+  status: 'open',
+  statusAt: old,
+  lastMessageAt: old,
+  lastMessageId: 'b',
+  lastMessagePreview: 'old',
+  lastMessageDirection: 'inbound',
+  lastInboundAt: old,
+  ...overrides,
+});
+const message = {
+  id: 'c',
+  sentAt: now,
+  origin: 'customer' as const,
+  direction: 'inbound' as const,
+  preview: 'new',
+};
+describe('conversation state', () => {
+  it.each([
+    ['webchat', 'text'],
+    ['chat.sticker', 'sticker'],
+    ['chat.photo', 'photo'],
+    ['chat.video.msg', 'video'],
+    ['share.file', 'file'],
+    ['chat.voice', 'voice'],
+    ['unknown', 'unsupported'],
+  ])('maps %s to %s', (input, output) => expect(contentKindOf(input)).toBe(output));
+  it.each([
+    [null, now],
+    ['2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z'],
+    ['2026-09-30T23:59:59.999Z', now],
+    ['2026-11-01T00:15:00.000Z', '2026-11-01T00:15:00.000Z'],
+    ['2026-11-01T00:15:00.001Z', now],
+    [old, old],
+  ])('clamps %s at a UTC month boundary', (ts, expected) =>
+    expect(messageSentAt(ts, now)).toBe(expected),
+  );
+  it.each([null, '', ' \n\t'])('drops blank preview %s', (text) =>
+    expect(previewOf(text)).toBeNull(),
+  );
+  it.each([100, 101])('cuts %i emoji by code points', (length) => {
+    expect(previewOf('😀'.repeat(length))).toBe('😀'.repeat(100));
+    expect(previewOf('x'.repeat(length))).toBe('x'.repeat(100));
+  });
+  it.each(['inbound', 'outbound'] as const)('creates %s conversations', (direction) => {
+    expect(
+      nextConversation(null, {
+        ...message,
+        direction,
+        origin: direction === 'inbound' ? 'customer' : 'other_device',
+      }),
+    ).toEqual({
+      status: direction === 'inbound' ? 'new' : 'waiting',
+      statusAt: now,
+      lastMessageAt: now,
+      lastMessageId: 'c',
+      lastMessagePreview: 'new',
+      lastMessageDirection: direction,
+      lastInboundAt: direction === 'inbound' ? now : null,
+    });
+  });
+  it.each([
+    ['done', 'customer', 'new'],
+    ['waiting', 'customer', 'open'],
+    ['new', 'customer', 'new'],
+    ['open', 'customer', 'open'],
+    ['open', 'staff', 'waiting'],
+    ['done', 'other_device', 'waiting'],
+    ['open', 'other_device', 'waiting'],
+    ['new', 'other_device', 'waiting'],
+    ['waiting', 'other_device', 'waiting'],
+    ['done', 'campaign', 'done'],
+  ] as const)('%s + %s -> %s', (status, origin, expected) => {
+    const result = nextConversation(state({ status }), {
+      ...message,
+      origin,
+      direction: origin === 'customer' ? 'inbound' : 'outbound',
+    });
+    expect(result).toMatchObject({
+      status: expected,
+      statusAt: expected === status ? old : now,
+      lastMessageId: 'c',
+    });
+  });
+  it('keeps status for a delayed message while advancing the last message and inbound time', () => {
+    expect(nextConversation(state({ status: 'done', statusAt: later }), message)).toMatchObject({
+      status: 'done',
+      statusAt: later,
+      lastMessageAt: now,
+      lastInboundAt: now,
+    });
+  });
+  it.each([old, now] as const)(
+    'keeps status for other_device at or before statusAt (%s)',
+    (sentAt) => {
+      expect(
+        nextConversation(
+          state({ status: 'done', statusAt: now, lastMessageAt: '2026-10-31T23:00:00.000Z' }),
+          {
+            ...message,
+            sentAt,
+            origin: 'other_device',
+            direction: 'outbound',
+          },
+        ),
+      ).toMatchObject({
+        status: 'done',
+        statusAt: now,
+        lastMessageAt: sentAt,
+        lastMessageDirection: 'outbound',
+        lastInboundAt: old,
+      });
+    },
+  );
+  it('advances inbound independently of last message and retains newer status', () => {
+    expect(
+      nextConversation(state({ statusAt: later, lastMessageAt: later }), message),
+    ).toMatchObject({ lastMessageAt: later, lastMessageId: 'b', lastInboundAt: now });
+  });
+  it.each([
+    ['a', false],
+    ['b', false],
+    ['c', true],
+  ] as const)('breaks equal-time ties with id %s', (id, changes) => {
+    const result = nextConversation(state(), { ...message, id, sentAt: old });
+    if (changes) expect(result).toMatchObject({ lastMessageId: id, statusAt: old });
+    else expect(result).toBeNull();
+  });
+  it('does nothing for a fully older message', () =>
+    expect(
+      nextConversation(state(), { ...message, sentAt: '2026-10-31T23:59:00.000Z' }),
+    ).toBeNull());
+});
