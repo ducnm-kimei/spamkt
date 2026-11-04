@@ -77,9 +77,9 @@ describe('conversation state', () => {
     ['new', 'customer', 'new'],
     ['open', 'customer', 'open'],
     ['open', 'staff', 'waiting'],
-    ['done', 'other_device', 'done'],
-    ['open', 'other_device', 'open'],
-    ['new', 'other_device', 'new'],
+    ['done', 'other_device', 'waiting'],
+    ['open', 'other_device', 'waiting'],
+    ['new', 'other_device', 'waiting'],
     ['waiting', 'other_device', 'waiting'],
     ['done', 'campaign', 'done'],
   ] as const)('%s + %s -> %s', (status, origin, expected) => {

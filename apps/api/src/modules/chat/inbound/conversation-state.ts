@@ -80,7 +80,7 @@ export function nextConversation(
   )
     next.lastInboundAt = msg.sentAt;
   if (sent > Date.parse(current.statusAt)) {
-    if (msg.origin === 'staff') next.status = 'waiting';
+    if (msg.origin === 'staff' || msg.origin === 'other_device') next.status = 'waiting';
     else if (msg.origin === 'customer') {
       if (current.status === 'done') next.status = 'new';
       else if (current.status === 'waiting') next.status = 'open';

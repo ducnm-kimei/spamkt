@@ -394,7 +394,7 @@ Brief §6, §12, §13; US-INB-01…08; `architecture.md` §2.1, §2.2, §6.
 
 Unique `(tenant_id, channel_account_id, thread_type, thread_id)`. Migration 0035 thêm unique index `conversations_message_account_key (tenant_id, id, channel_account_id)` làm đích FK tin → hội thoại, buộc cùng tài khoản. Index: `conversations_branch_recent_idx (tenant_id, branch_id, last_message_at desc, id desc)` (danh sách theo cơ sở, cursor `(last_message_at, id)`), `conversations_recent_idx (tenant_id, last_message_at desc, id desc)` (phạm vi `all`), `conversations_customer_idx (tenant_id, customer_id)` (phạm vi `assigned`), `conversations_account_recent_idx (tenant_id, channel_account_id, last_message_at desc, id desc)` (lọc theo tài khoản). Các khóa thời gian/id dùng `DESC` thường (mặc định `NULLS FIRST`), khớp truy vấn `desc()`. Tạo cùng tin đầu tiên của thread (worker S2-08b).
 
-Trạng thái tự động chỉ đổi khi `sent_at > status_at`: `customer` đưa `done`/chưa có về `new`, `waiting` về `open` (giữ `new`/`open`); `staff` đưa về `waiting`; `campaign` và `other_device` không đổi trạng thái. Hội thoại mới do tin đi tạo bắt đầu ở `waiting`.
+Trạng thái tự động chỉ đổi khi `sent_at > status_at`: `customer` đưa `done`/chưa có về `new`, `waiting` về `open` (giữ `new`/`open`); `staff` và `other_device` đưa về `waiting`; `campaign` không đổi trạng thái. Hội thoại mới do tin đi tạo bắt đầu ở `waiting`.
 
 ### `conversation_reads` (S2-04)
 

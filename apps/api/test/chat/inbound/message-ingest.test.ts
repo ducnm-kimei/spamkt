@@ -264,7 +264,7 @@ describe('message ingest', () => {
     expect(db.conversations).toHaveLength(1);
     expect(da.conversations[0]?.id).not.toBe(db.conversations[0]?.id);
   });
-  it('orders by provider time, reopens done, and leaves status unchanged for other_device', async () => {
+  it('orders by provider time, sets waiting for other_device, and opens on inbound', async () => {
     const f = await fixture();
     const base = Date.now() - 60_000;
     const at = (n: number) => new Date(base + n * 1000).toISOString();
@@ -293,11 +293,11 @@ describe('message ingest', () => {
       externalMessageId: null,
     });
     await drained(f, outcomes, 6);
-    expect((await snapshot(f)).conversations[0]?.status).toBe('done');
+    expect((await snapshot(f)).conversations[0]?.status).toBe('waiting');
     await f.fake.inject({ ...m, externalEventId: uuidv7(), ts: at(4) });
     await drained(f, outcomes, 8);
     data = await snapshot(f);
-    expect(data.conversations[0]?.status).toBe('new');
+    expect(data.conversations[0]?.status).toBe('open');
   });
   it('starts other_device at waiting, fills the customer name, then opens on inbound', async () => {
     const f = await fixture();
