@@ -114,6 +114,21 @@ Ghi kết quả (ngày, phiên bản `zca-js`, tài khoản thử nghiệm dạn
 
 Hợp đồng cho lõi S2-08: đọc `zalo:events:streams`, bỏ thành viên không phải UUID; chỉ dựng key bằng `zaloEventsStreamKey` dùng chung sau khi kiểm UUID. Gateway tạo group `core` ở `0` (MKSTREAM, bỏ qua BUSYGROUP) cùng lần đăng ký chỉ mục bằng Lua nguyên tử, trước entry đầu tiên của con. S2-08 chỉ `XREADGROUP` trên group có sẵn qua các key tài khoản, không tự tạo ở `$`. Group gateway bị mất trước lúc con khởi động được tạo lại ở `0`, đọc phần còn giữ; lõi khử trùng replay. NOGROUP trong lúc chạy tạo lại ở `readThrough`, hoặc lùi về ngay trước entry chưa hoàn tất cũ nhất nếu có.
 
+### Lõi đọc stream (S2-08)
+
+Vai trò `worker` đọc group `core` có sẵn bằng consumer `core:<host>`, chỉ XACK sau COMMIT.
+Lõi không bao giờ tạo hoặc thay đổi group/consumer bằng lệnh quản trị. `CORE_INGEST_CONCURRENCY`
+(tùy chọn, 1–16, mặc định 4) giới hạn số stream xử lý song song; mỗi stream vẫn tuần tự.
+Hash `zalo:events:<id>:attempts:core` đếm lần thử; `CORE_INGEST_MAX_ATTEMPTS` tùy chọn,
+1–20, mặc định 5. Dead letter riêng `zalo:core:dead` chứa `v`, `kind=core`, `source_stream`,
+`source_id`, `error_code`, `attempts`, `channel_account_id`, `claimed_tenant_id` (nếu là UUID),
+`dead_at`, không chứa payload. Entry nguồn được ghim tối đa `ZALO_DEAD_PIN_MAX_HOURS`
+(mặc định 168 giờ, tính từ stream id); cần xử lý trong cửa sổ này.
+Mã: `invalid_record`, `scope_mismatch`, `invalid_event`, `unsupported_event`, `account_not_found`,
+`invalid_data`, `attempts_exhausted`; thiếu group báo `CORE_GROUP_MISSING`, lỗi tạm để thử lại.
+Hai raw entry cùng `append_id` tạo hai dòng `channel_events_raw` theo stream id;
+tin nhắn vẫn khử trùng theo tài khoản và id nhà cung cấp.
+
 Nâng cấp từ S0 bắt buộc dừng gateway sạch trước khi chuyển phiên bản để con xả hết. Dữ liệu S0 chỉ dành cho dev/test; entry còn sót trong `zalo:events` cũ sẽ không được xử lý, theo chấp nhận của chủ dự án cho dữ liệu dev. Không có công cụ di chuyển. Khi raw consumer khởi động, kiểm `XLEN` key cũ: nếu còn entry, ghi warn một lần mỗi raw client với mã `LEGACY_STREAM_NOT_EMPTY` và số entry; key không tồn tại thì không warn. Không đọc nội dung hay xóa key cũ.
 
 Gateway đã tạo group `core`, nhưng tới khi S2-08 đọc và xác nhận, group giữ mốc ở `0` nên stream chưa được cắt. Mất group gateway khi con dừng sẽ phát lại toàn bộ lịch sử còn giữ khi khởi động, an toàn nhờ xử lý idempotent ở lõi; mất group trong lúc chạy dùng mốc tiến độ như trên.

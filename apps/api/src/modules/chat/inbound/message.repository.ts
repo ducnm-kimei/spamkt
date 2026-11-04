@@ -1,6 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import type { InboundMessage } from '@spamkt/shared';
+import { mediaRefSchema, type InboundMessage } from '@spamkt/shared';
+import { enqueue } from '../../../platform/queue/index.js';
+import { MESSAGE_RECEIVED_EVENT, writeChatEvent } from '../chat-events.js';
 import type { Tx } from '../../../platform/db/index.js';
 import type { contentKindOf } from './conversation-state.js';
 
@@ -39,6 +41,8 @@ type MessageRow = Pick<
   | 'senderName'
   | 'cliMsgId'
   | 'receivedAt'
+  | 'tenantId'
+  | 'attachment'
 > & {
   id: string;
   sentAt: string;
@@ -59,6 +63,33 @@ export async function insertMessage(tx: Tx, row: MessageRow): Promise<void> {
       ${row.text}, ${row.quoteMsgId}, ${row.senderUid}, ${row.senderName}, ${row.zaloMsgId},
       ${row.cliMsgId}, ${row.providerTs}, ${row.receivedAt}, ${row.recalledAt})
   `);
+  await writeChatEvent(tx, MESSAGE_RECEIVED_EVENT, {
+    conversationId: row.conversationId,
+    messageId: row.id,
+    sentAt: row.sentAt,
+    direction: row.direction,
+    origin: row.origin,
+    contentKind: row.contentKind,
+  });
+  if (!row.attachment || row.contentKind === 'text' || row.contentKind === 'unsupported') return;
+  const media = mediaRefSchema.safeParse({
+    tenantId: row.tenantId,
+    channelAccountId: row.channelAccountId,
+    externalEventId: row.zaloMsgId,
+    href: row.attachment.href,
+  });
+  await tx.execute(sql`INSERT INTO attachments
+    (id, tenant_id, message_id, message_sent_at, position, kind, status, source_url, error_code)
+    VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${row.id}, ${row.sentAt}, 0,
+      ${row.contentKind}, ${media.success ? 'pending' : 'failed'}, ${media.success ? media.data.href : null},
+      ${media.success ? null : 'invalid_source'})`);
+  if (media.success)
+    await enqueue(tx, {
+      tenantId: row.tenantId,
+      type: 'media.download',
+      version: 1,
+      data: { messageId: row.id },
+    });
 }
 
 export type MessageTarget = { id: string; sentAt: string };

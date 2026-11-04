@@ -7,6 +7,7 @@ export const CHANNEL_ACCOUNTS_PER_BRANCH_MAX = 20;
 
 export interface ApiChannelConfig {
   readonly accountsPerBranch: number;
+  readonly ingest: { readonly maxAttempts: number; readonly concurrency: number };
 }
 
 const limitSchema = z
@@ -15,16 +16,28 @@ const limitSchema = z
   .transform(Number)
   .pipe(z.number().int().min(1).max(CHANNEL_ACCOUNTS_PER_BRANCH_MAX));
 
-export function loadChannelConfig(env: Env): ApiChannelConfig {
-  const raw = env.CHANNEL_ACCOUNTS_PER_BRANCH;
-  if (raw === undefined || raw === '') {
-    return Object.freeze({ accountsPerBranch: CHANNEL_ACCOUNTS_PER_BRANCH_DEFAULT });
-  }
-  const parsed = limitSchema.safeParse(raw);
+function integer(env: Env, name: string, fallback: number, max: number): number {
+  const raw = env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const parsed = limitSchema.pipe(z.number().max(max)).safeParse(raw);
   if (!parsed.success) {
-    throw new ConfigError([], ['CHANNEL_ACCOUNTS_PER_BRANCH'], {
-      CHANNEL_ACCOUNTS_PER_BRANCH: 'must be a whole number from 1 to its documented maximum',
+    throw new ConfigError([], [name], {
+      [name]: 'must be a whole number from 1 to its documented maximum',
     });
   }
-  return Object.freeze({ accountsPerBranch: parsed.data });
+  return parsed.data;
+}
+export function loadChannelConfig(env: Env): ApiChannelConfig {
+  return Object.freeze({
+    accountsPerBranch: integer(
+      env,
+      'CHANNEL_ACCOUNTS_PER_BRANCH',
+      CHANNEL_ACCOUNTS_PER_BRANCH_DEFAULT,
+      CHANNEL_ACCOUNTS_PER_BRANCH_MAX,
+    ),
+    ingest: Object.freeze({
+      maxAttempts: integer(env, 'CORE_INGEST_MAX_ATTEMPTS', 5, 20),
+      concurrency: integer(env, 'CORE_INGEST_CONCURRENCY', 4, 16),
+    }),
+  });
 }

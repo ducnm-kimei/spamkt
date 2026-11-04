@@ -1,9 +1,10 @@
 import { sql } from 'drizzle-orm';
-import { inboundEventSchema, type InboundEvent } from '@spamkt/shared';
+import { inboundEventSchema, toUtcInstant, type InboundEvent } from '@spamkt/shared';
 import type { channelAccounts } from '../../../db/schema/index.js';
 import { DbAccessError, sqlStateOf, withTenant, type Tx } from '../../../platform/db/index.js';
 import type { IngestOutcome } from './core-consumer.js';
 import { insertRawEvent, InvalidRawRecord } from './raw-events.repository.js';
+import { touchLastEvent } from './status-ingest.js';
 import type { StreamRecord } from './stream-record.js';
 
 export type LockedAccount = Pick<
@@ -89,8 +90,12 @@ export function createIngestProcessor(
     try {
       await withTenant(record.tenantId, async (tx) => {
         const account = await lockAccount(tx, record.channelAccountId, record.kind);
-        if (record.kind === 'raw') await insertRawEvent(tx, account, record);
-        else await dispatch!(tx, account);
+        if (record.kind === 'raw') {
+          await insertRawEvent(tx, account, record);
+          const envelope = record.payload as Record<string, unknown>;
+          const at = toUtcInstant(envelope.receivedAt) ?? toUtcInstant(record.streamAt.getTime());
+          if (at !== null) await touchLastEvent(tx, account.id, at);
+        } else await dispatch!(tx, account);
       });
       return { kind: 'ack' };
     } catch (error) {

@@ -1,0 +1,58 @@
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { z } from 'zod';
+import { messageOriginSchema, sessionStateSchema } from '@spamkt/shared';
+import { CONVERSATION_STATUSES, MESSAGE_CONTENT_KINDS } from '../../db/schema/index.js';
+import { sqlStateOf, type Tx } from '../../platform/db/index.js';
+
+export const MESSAGE_RECEIVED_EVENT = 'message.received';
+export const CONVERSATION_UPDATED_EVENT = 'conversation.updated';
+export const CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT = 'channel_account.status_changed';
+export const CHAT_EVENT_VERSION = 1;
+const instant = z.iso.datetime();
+export const messageReceivedEventSchema = z.strictObject({
+  conversationId: z.uuid(),
+  messageId: z.uuid(),
+  sentAt: instant,
+  direction: z.enum(['inbound', 'outbound']),
+  origin: messageOriginSchema,
+  contentKind: z.enum(MESSAGE_CONTENT_KINDS),
+});
+export const conversationUpdatedEventSchema = z.strictObject({
+  conversationId: z.uuid(),
+  status: z.enum(CONVERSATION_STATUSES),
+  lastMessageAt: instant,
+});
+export const channelAccountStatusChangedEventSchema = z.strictObject({
+  channelAccountId: z.uuid(),
+  state: sessionStateSchema,
+  reason: z
+    .string()
+    .regex(/^[a-z0-9_]{1,64}$/)
+    .nullable(),
+  at: instant,
+});
+const schemas = {
+  [MESSAGE_RECEIVED_EVENT]: messageReceivedEventSchema,
+  [CONVERSATION_UPDATED_EVENT]: conversationUpdatedEventSchema,
+  [CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT]: channelAccountStatusChangedEventSchema,
+};
+class ChatEventError extends Error {
+  readonly code = 'CHAT_EVENT_DB_FAILED';
+  constructor(readonly sqlState: string | undefined) {
+    super('CHAT_EVENT_DB_FAILED');
+  }
+}
+export async function writeChatEvent<K extends keyof typeof schemas>(
+  tx: Tx,
+  type: K,
+  payload: z.input<(typeof schemas)[K]>,
+): Promise<void> {
+  const checked = schemas[type].parse(payload);
+  try {
+    await tx.execute(sql`INSERT INTO outbox_events (id, tenant_id, event_type, payload_version, payload)
+      VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${type}, ${CHAT_EVENT_VERSION}, ${JSON.stringify(checked)}::jsonb)`);
+  } catch (error) {
+    throw new ChatEventError(sqlStateOf(error));
+  }
+}
