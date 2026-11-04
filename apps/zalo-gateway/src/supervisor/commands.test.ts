@@ -1,0 +1,108 @@
+// Real pub/sub on a dedicated socket; random tenants isolate channels across repeated test runs.
+import { randomUUID } from 'node:crypto';
+import type { Redis } from 'ioredis';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { CHANNEL_ACCOUNT_COMMAND_EVENT, channelAccountCommandChannel } from '@spamkt/shared';
+import { eventually } from '@spamkt/shared/testing/eventually';
+import { connectRedis } from '../stream.js';
+import { createGatewayLogger } from '../logger.js';
+import { CommandSubscriber } from './commands.js';
+
+const {
+  REDIS_HOST = 'redis',
+  REDIS_PORT = '6379',
+  REDIS_DB = '0',
+  REDIS_PASSWORD = '',
+} = process.env;
+const auth = REDIS_PASSWORD ? `:${encodeURIComponent(REDIS_PASSWORD)}@` : '';
+let redis: Redis;
+const subscribers: CommandSubscriber[] = [];
+beforeAll(async () => {
+  redis = await connectRedis(`redis://${auth}${REDIS_HOST}:${REDIS_PORT}/${REDIS_DB}`);
+});
+afterAll(async () => {
+  for (const subscriber of subscribers) await subscriber.close();
+  redis?.disconnect();
+});
+async function setup() {
+  const tenantId = randomUUID(),
+    channelAccountId = randomUUID();
+  const lines: string[] = [];
+  const supervisor = {
+    listed: vi.fn(() => ({ tenantId, desiredState: 'running' as 'running' | 'stopped' })),
+    rescan: vi.fn(async () => undefined),
+  };
+  const reconcile = vi.fn(async () => undefined);
+  const subscriber = new CommandSubscriber(
+    redis,
+    supervisor,
+    reconcile,
+    createGatewayLogger('trace', { write: (line: string) => void lines.push(line) }),
+  );
+  subscribers.push(subscriber);
+  await subscriber.start();
+  const event = (command = 'rescan') => ({
+    eventId: randomUUID(),
+    tenantId,
+    type: CHANNEL_ACCOUNT_COMMAND_EVENT,
+    version: 1,
+    data: { channelAccountId, command },
+  });
+  const publish = (value: unknown) =>
+    redis.publish(channelAccountCommandChannel(tenantId), JSON.stringify(value));
+  return { supervisor, reconcile, subscriber, event, publish, lines, tenantId, channelAccountId };
+}
+describe('CommandSubscriber', () => {
+  it('rescans once despite duplicate delivery; start and stop reconcile immediately', async () => {
+    const s = await setup(),
+      event = s.event();
+    await s.publish(event);
+    await s.publish(event);
+    await eventually(() => expect(s.lines.join('')).toContain('COMMAND_DUPLICATE'));
+    expect(s.supervisor.rescan).toHaveBeenCalledExactlyOnceWith(s.channelAccountId);
+    await s.publish(s.event('start'));
+    await s.publish(s.event('stop'));
+    await eventually(() => expect(s.reconcile).toHaveBeenCalledTimes(3));
+  });
+  it('drops malformed and foreign envelopes and accounts; a later valid command still acts', async () => {
+    const s = await setup();
+    await redis.publish(channelAccountCommandChannel(s.tenantId), '{secret malformed');
+    await s.publish({ ...s.event(), tenantId: randomUUID() });
+    await s.publish({ ...s.event(), version: 2 });
+    await s.publish({ ...s.event(), extra: true });
+    s.supervisor.listed.mockReturnValue({ tenantId: randomUUID(), desiredState: 'running' });
+    await s.publish(s.event());
+    await eventually(() => expect(s.reconcile).toHaveBeenCalledTimes(1));
+    expect(s.supervisor.rescan).not.toHaveBeenCalled();
+    s.supervisor.listed.mockReturnValue({ tenantId: s.tenantId, desiredState: 'stopped' });
+    await s.publish(s.event());
+    await eventually(() => expect(s.reconcile).toHaveBeenCalledTimes(2));
+    expect(s.supervisor.rescan).not.toHaveBeenCalled();
+    s.supervisor.listed.mockReturnValue({ tenantId: s.tenantId, desiredState: 'running' });
+    await s.publish(s.event());
+    await eventually(() => expect(s.supervisor.rescan).toHaveBeenCalledTimes(1));
+    expect(s.lines.join('')).not.toContain('secret malformed');
+  });
+  it('never rescans on a failed fresh listing, logs a code and keeps receiving', async () => {
+    const s = await setup();
+    s.reconcile.mockRejectedValueOnce(new Error('secret driver message'));
+    await s.publish(s.event());
+    await eventually(() => expect(s.lines.join('')).toContain('COMMAND_FAILED'));
+    expect(s.supervisor.rescan).not.toHaveBeenCalled();
+    await s.publish(s.event());
+    await eventually(() => expect(s.supervisor.rescan).toHaveBeenCalledTimes(1));
+    expect(s.lines.join('')).not.toContain('secret driver message');
+  });
+  it('reconciles after a forced disconnect and reconnect and restores the subscription', async () => {
+    const s = await setup();
+    const ended = new Promise<void>((resolve) => s.subscriber.client.once('end', resolve));
+    s.subscriber.client.disconnect();
+    await ended;
+    await s.subscriber.client.connect();
+    await eventually(() => expect(s.reconcile).toHaveBeenCalledTimes(1));
+    // PSUBSCRIBE acknowledgement is the barrier before publishing after reconnect.
+    await s.subscriber.client.psubscribe(channelAccountCommandChannel(s.tenantId));
+    await s.publish(s.event());
+    await eventually(() => expect(s.supervisor.rescan).toHaveBeenCalledTimes(1));
+  });
+});

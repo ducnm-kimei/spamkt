@@ -15,6 +15,7 @@ export interface ListedAccount {
   desiredState: 'running' | 'stopped';
 }
 export interface TenantQueries {
+  clearSession?(id: string): Promise<void>;
   readSession(id: string): Promise<{
     sessionEnc: Buffer | null;
     sessionKeyVersion: number | null;
@@ -110,6 +111,12 @@ export function createGatewayDb(config: GatewayDbConfig, o: { application_name?:
         await query('BEGIN');
         await query("SELECT set_config('app.tenant_id', $1, true)", [parsed.data]);
         const q: TenantQueries = {
+          clearSession: async (id) => {
+            await query(
+              `UPDATE channel_accounts SET session_enc = NULL, session_key_version = NULL, updated_at = now() WHERE id = $1 AND lifecycle = 'active' AND ${tenantFilter}`,
+              [id],
+            );
+          },
           readSession: (id) => first(readSessionSql, [id]),
           writeSession: async (id, enc, version, selfUid, displayName) =>
             (displayName === null

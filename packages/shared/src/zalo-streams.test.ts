@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  zaloQrKey,
+  zaloQrValueSchema,
+  channelAccountCommandSchema,
+  channelAccountCommandChannel,
+  parseChannelAccountCommandChannel,
   zaloEventsStreamKey,
   parseZaloEventsStreamKey,
   zaloGatewayGroup,
@@ -30,5 +35,43 @@ describe('Zalo stream contract', () => {
     'zalo:events:',
   ])('ignores non-account keys (%s)', (key) => {
     expect(parseZaloEventsStreamKey(key)).toBeNull();
+  });
+});
+
+describe('QR and command contracts', () => {
+  it('normalizes QR keys and refuses invalid ids without echoing them', () => {
+    expect(zaloQrKey(id.toUpperCase())).toBe(`zalo:qr:${id}`);
+    expect(() => zaloQrKey('secret')).toThrow(/^invalid channel account id$/);
+  });
+  it('accepts only a bounded PNG image and a strict scoped QR value', () => {
+    const qr = { tenantId: id, image: 'iVBORw0KGgoAAA==', expiresAt: '2026-11-04T00:00:00Z' };
+    expect(zaloQrValueSchema.safeParse(qr).success).toBe(true);
+    for (const value of [
+      { ...qr, extra: true },
+      { ...qr, image: '/9j/abc' },
+      { ...qr, image: 'iVBORw0KGgo' + 'A'.repeat(256 * 1024) },
+    ])
+      expect(zaloQrValueSchema.safeParse(value).success).toBe(false);
+  });
+  it('accepts only known commands and no extra fields', () => {
+    const command = { channelAccountId: id, command: 'rescan' };
+    expect(channelAccountCommandSchema.safeParse(command).success).toBe(true);
+    for (const value of [
+      { ...command, extra: true },
+      { ...command, command: 'delete' },
+    ])
+      expect(channelAccountCommandSchema.safeParse(value).success).toBe(false);
+  });
+  it('round trips tenant channels and refuses foreign patterns', () => {
+    expect(parseChannelAccountCommandChannel(channelAccountCommandChannel(id.toUpperCase()))).toBe(
+      id,
+    );
+    for (const channel of [
+      `t:${id}:other`,
+      `t:${id.toUpperCase()}:channel_account.command`,
+      't::channel_account.command',
+      't:bad:channel_account.command',
+    ])
+      expect(parseChannelAccountCommandChannel(channel)).toBeNull();
   });
 });

@@ -14,3 +14,11 @@ Trong dev, `make audit-partitions` và `make audit-partitions-check` chạy audi
 ## Role Zalo gateway (S2-07a)
 
 Trước khi chạy migration 0037, chạy `deploy/docker/postgres/init/010-roles.sh` trong container Postgres bằng tài khoản bootstrap, với `SPA_GATEWAY_PASSWORD` được cấp từ secret production (script cũng cần các biến mật khẩu role còn lại). Nếu bootstrap thủ công, phải tạo `spa_gateway` với LOGIN, NOSUPERUSER, NOBYPASSRLS, NOCREATEDB, NOCREATEROLE, NOREPLICATION, INHERIT, không membership hay sở hữu object, cấp CONNECT và USAGE schema public như script. Sau đó mới chạy migration để cấp quyền cột và EXECUTE; không lưu mật khẩu vào repository hoặc dòng lệnh.
+
+# Zalo gateway (S2-07)
+
+Trước migration 0037, tạo `spa_gateway` theo `010-roles.sh`: `LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION INHERIT`, không membership, không sở hữu object; chỉ `CONNECT` database và `USAGE` schema public trước khi migration cấp quyền cột và hàm liệt kê. Mật khẩu runtime chỉ trong env file riêng của gateway, chủ root, mode `0600`; không cấp cho API/worker, không đưa vào image hay repository. Bootstrap cấp mật khẩu qua secret, không qua dòng lệnh.
+
+Gateway dùng cùng master key và keyring với API/worker: production chỉ đặt `CRYPTO_MASTER_KEY_FILE` (Compose secret, chỉ mount cho api, worker, gateway), `CRYPTO_MASTER_KEY_VERSION` và `CRYPTO_MASTER_KEYRING_FILE` khi cần khóa cũ. Không dùng master key inline. Bảo vệ file secret theo `docs/plan/crypto-key-lifecycle.md` §2; đổi key/version/keyring đồng bộ cho cả ba service.
+
+Cấp DB bằng `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_GATEWAY_USER=spa_gateway`, `DB_GATEWAY_PASSWORD`; bỏ `ZALO_ACCOUNTS` và `ZALO_CREDENTIALS_KEY_FILE`. Gateway phải chờ Postgres healthy. Gắn volume bền `ZALO_DATA_DIR` cho quota và dấu kết thúc, không chứa phiên DB. Chỉ chạy **một instance gateway**. Redis phải truy cập được cho streams, QR có TTL và pub/sub lệnh trên kết nối riêng; mất pub/sub thì đối soát bù start/stop, rescan phải yêu cầu lại. Không mở trang dev QR ra mạng production.

@@ -18,6 +18,7 @@ import { CredentialStoreError, type DevCredentialStore } from '../session/creden
 import * as ipc from '../session/ipc.js';
 import { systemScheduler, type Scheduler } from '../session/lifecycle.js';
 import { CHILD_EXIT, type ExitKind, SHUTDOWN_TIMEOUT_MS as DRAIN_MS } from '../session/worker.js';
+import type { QrStore } from './qr-store.js';
 import { type DevQuotaStore, isRetryable, type TerminalReason } from './quota-store.js';
 
 export const RESTART_BASE_MS = 10_000;
@@ -63,7 +64,10 @@ export interface SupervisorDeps {
     ): Promise<void>;
     selfUid?: (scope: ipc.IpcScope) => string | null;
   };
-  quota: Pick<DevQuotaStore, 'load' | 'reserve' | 'markTerminal'>;
+  quota: Pick<DevQuotaStore, 'load' | 'reserve' | 'markTerminal'> &
+    Partial<Pick<DevQuotaStore, 'clearTerminal'>>;
+  qr?: Pick<QrStore, 'put' | 'clear'>;
+  clearSession?: (scope: ipc.IpcScope) => Promise<void>;
   log: GatewayLogger;
   scheduler?: Scheduler;
   now?: () => number; // monotonic: restart budget and backoff
@@ -94,6 +98,7 @@ class Run {
   readonly sends = new Set<string>(); // its open send requests: dropped (`unknown`) at its end
 }
 class Slot {
+  forceQr = false;
   state: AccountState = 'idle';
   gen = 0;
   run: Run | null = null;
@@ -121,6 +126,8 @@ export class Supervisor {
   readonly #now: () => number;
   readonly #wall: () => number;
   #reconciling = Promise.resolve();
+  #listed = new Map<string, ListedAccount>();
+  readonly #rescans = new Map<string, Promise<void>>();
   #stopping: Promise<{ timedOut: boolean }> | null = null;
 
   constructor(deps: SupervisorDeps) {
@@ -148,6 +155,7 @@ export class Supervisor {
     const work = async () => {
       if (this.#stopping) return;
       const desired = new Map(listed.map((account) => [account.channelAccountId, account]));
+      this.#listed = desired;
       const ids = new Set([...this.#slots.keys(), ...desired.keys()]);
       await Promise.all(
         [...ids].map(async (id) => {
@@ -160,6 +168,7 @@ export class Supervisor {
           }
           const { tenantId, channelAccountId, desiredState } = account;
           if (slot && slot.account.tenantId !== tenantId) {
+            this.#listed.delete(id); // a conflicting listing must never authorize rescan
             this.#d.log.warn(GATEWAY_LOG.reconcile, { code: 'ACCOUNT_SCOPE_CONFLICT' });
             return;
           }
@@ -177,6 +186,50 @@ export class Supervisor {
     return next;
   }
 
+  listed(id: string): Pick<ListedAccount, 'tenantId' | 'desiredState'> | undefined {
+    const account = this.#listed.get(id.toLowerCase());
+    return account && { tenantId: account.tenantId, desiredState: account.desiredState };
+  }
+  rescan(id: string): Promise<void> {
+    id = id.toLowerCase();
+    const pending = this.#rescans.get(id);
+    if (pending) return pending;
+    const work = this.#reconciling.then(async () => {
+      const slot = this.#slots.get(id);
+      if (!slot || this.#stopping) return;
+      if (!this.#d.clearSession || !this.#d.quota.clearTerminal)
+        throw new Error('RESCAN_UNAVAILABLE');
+      if (!(await this.#rest(slot)) || this.#stopping) return;
+      await this.#d.clearSession(slot.scope);
+      await this.#d.quota.clearTerminal(slot.account);
+      this.#clearQr(slot);
+      await slot.writes;
+      if (this.#stopping) return;
+      slot.restarts = [];
+      slot.step = 0;
+      slot.forceQr = true;
+      await this.#launch(slot);
+    });
+    this.#rescans.set(id, work);
+    this.#reconciling = work.catch(() => undefined);
+    void work.then(
+      () => this.#rescans.delete(id),
+      () => this.#rescans.delete(id),
+    );
+    return work;
+  }
+  #clearQr(slot: Slot): void {
+    slot.qr = null;
+    this.#qrWrite(slot, () => this.#d.qr!.clear(slot.scope));
+  }
+  #qrWrite(slot: Slot, write: () => Promise<void>): void {
+    if (this.#d.qr)
+      this.#queue(slot, () =>
+        Promise.try(write).catch(() => {
+          slot.log.warn(GATEWAY_LOG.sessionError, { code: 'QR_STORE_FAILED' });
+        }),
+      );
+  }
   async #rest(slot: Slot): Promise<boolean> {
     slot.draining = true;
     slot.wake?.();
@@ -188,8 +241,8 @@ export class Supervisor {
       STOP_KILL_MS + STOP_FLUSH_MS,
     );
     slot.wake?.();
+    this.#clearQr(slot);
     const flushed = await this.#within(slot.writes, STOP_FLUSH_MS);
-    slot.qr = null;
     if (!gone || !flushed) {
       slot.log.warn(GATEWAY_LOG.sessionError, { code: 'RECONCILE_DRAIN_TIMEOUT' });
       return false; // retain the slot: never overlap its old child or queued writes with a new run
@@ -209,7 +262,7 @@ export class Supervisor {
 
   view(channelAccountId: string): AccountView | undefined {
     const slot = this.#slots.get(channelAccountId.toLowerCase());
-    if (slot?.qr && !(Date.parse(slot.qr.expiresAt) > this.#wall())) slot.qr = null;
+    if (slot?.qr && !(Date.parse(slot.qr.expiresAt) > this.#wall())) this.#clearQr(slot);
     return slot && { state: slot.state, session: slot.session, qr: slot.qr };
   }
 
@@ -277,6 +330,7 @@ export class Supervisor {
   stop(): Promise<{ timedOut: boolean }> {
     return (this.#stopping ??= (async () => {
       const slots = [...this.#slots.values()];
+      for (const slot of slots) this.#clearQr(slot);
       const exits = slots.map((slot) => {
         this.#scheduler.clearTimeout(slot.timer);
         slot.timer = null;
@@ -298,6 +352,10 @@ export class Supervisor {
       .catch((): Prepared => ({ kind: 'blocked', code: 'SUPERVISOR_PREPARE_FAILED' }))
       .then((prepared) => {
         slot.launching = null;
+        if (slot.draining) {
+          slot.state = 'stopped';
+          return;
+        }
         if (slot.state !== 'starting') return; // a late verdict ended the account meanwhile
         if ('start' in prepared)
           return this.#stopping ? void (slot.state = 'stopped') : this.#spawn(slot, prepared.start);
@@ -312,20 +370,23 @@ export class Supervisor {
     if (!quota.ok) return { kind: quota.retryable ? 'restart' : 'blocked', code: quota.code };
     const marked = quota.terminal?.reason; // as stored: blocked stays blocked after a reboot
     if (marked) return { kind: marked === 'blocked' ? marked : 'terminal', code: 'MARKED' };
-    const credentials = await this.#d.credentials.load(slot.account).catch((err: unknown) => {
-      const code =
-        err instanceof CredentialStoreError || err instanceof GatewayDbError
-          ? err.code
-          : 'CREDENTIALS_IO';
-      return {
-        kind: code === 'CREDENTIALS_IO' || code === 'DB_FAILED' ? 'restart' : 'blocked',
-        code,
-      } as const;
-    });
+    const credentials = slot.forceQr
+      ? null
+      : await this.#d.credentials.load(slot.account).catch((err: unknown) => {
+          const code =
+            err instanceof CredentialStoreError || err instanceof GatewayDbError
+              ? err.code
+              : 'CREDENTIALS_IO';
+          return {
+            kind: code === 'CREDENTIALS_IO' || code === 'DB_FAILED' ? 'restart' : 'blocked',
+            code,
+          } as const;
+        });
     if (credentials && 'kind' in credentials) return credentials;
     const { scope } = slot;
     const selfUid = this.#d.credentials.selfUid?.(scope);
     const account = selfUid ? { ...slot.account, selfUid } : slot.account;
+    slot.forceQr = false;
     const raw = { type: 'start', ...scope, account, credentials, quota: quota.snapshot };
     return { start: ipc.parseSupervisorMessage(raw, scope) };
   }
@@ -382,7 +443,7 @@ export class Supervisor {
               this.#signal(run, 'SIGTERM');
           } catch (err) {
             if (
-              !(err instanceof DbCredentialError) ||
+              !(err instanceof DbCredentialError || err instanceof CredentialStoreError) ||
               (err.code !== 'CREDENTIALS_ACCOUNT_MISMATCH' &&
                 err.code !== 'CREDENTIALS_ACCOUNT_IN_USE')
             )
@@ -408,9 +469,13 @@ export class Supervisor {
       );
     }
     const gone = run.finished || run.code !== undefined; // exited: its QR/status are stale
-    if (m.type === 'qr' && !gone) slot.qr = { image: m.image, expiresAt: m.expiresAt };
+    if (m.type === 'qr' && !gone && !slot.draining && !this.#stopping) {
+      const qr = { image: m.image, expiresAt: m.expiresAt };
+      slot.qr = qr;
+      this.#qrWrite(slot, () => this.#d.qr!.put(slot.scope, qr));
+    }
     if (m.type === 'qr') return;
-    if (m.type === 'qr_cleared') return void (slot.qr = null);
+    if (m.type === 'qr_cleared') return this.#clearQr(slot);
     if (m.type === 'send_result') {
       try {
         if (slot.pending.settle(m) === 'late') this.#late(slot, m.requestId, m.result);
@@ -422,7 +487,7 @@ export class Supervisor {
     const { state, closeCode, reason } = m.status;
     slot.log.info(GATEWAY_LOG.sessionState, { state, closeCode: closeCode ?? undefined });
     if (!gone) slot.session = { state, reason }; // a gone child's status: its verdict only
-    if (state === 'connected') slot.qr = null;
+    if (state === 'connected') this.#clearQr(slot);
     if (reason) run.reasons.add(reason);
     if (reason === 'account_mismatch') this.#raise(slot, run, 'account_mismatch');
     if (state === 'taken_over') this.#raise(slot, run, 'taken_over');
@@ -486,7 +551,8 @@ export class Supervisor {
     if (slot.run !== run) return;
     slot.run = null;
     run.finished = true;
-    [slot.qr, slot.session] = [null, null];
+    this.#clearQr(slot);
+    slot.session = null;
     for (const id of run.sends) slot.pending.drop(id); // its waiters resolve `unknown`
     const seen = (...reasons: string[]) => reasons.some((r) => run.reasons.has(r));
     // Exit 64 and 78 by the reason the child reported; without one, never a QR or scope fault.
