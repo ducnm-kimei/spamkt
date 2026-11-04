@@ -77,10 +77,17 @@ describe('conversation state', () => {
     ['new', 'customer', 'new'],
     ['open', 'customer', 'open'],
     ['open', 'staff', 'waiting'],
-    ['done', 'other_device', 'done'],
+    ['done', 'other_device', 'waiting'],
+    ['open', 'other_device', 'waiting'],
+    ['new', 'other_device', 'waiting'],
+    ['waiting', 'other_device', 'waiting'],
     ['done', 'campaign', 'done'],
   ] as const)('%s + %s -> %s', (status, origin, expected) => {
-    const result = nextConversation(state({ status }), { ...message, origin });
+    const result = nextConversation(state({ status }), {
+      ...message,
+      origin,
+      direction: origin === 'customer' ? 'inbound' : 'outbound',
+    });
     expect(result).toMatchObject({
       status: expected,
       statusAt: expected === status ? old : now,
@@ -95,6 +102,28 @@ describe('conversation state', () => {
       lastInboundAt: now,
     });
   });
+  it.each([old, now] as const)(
+    'keeps status for other_device at or before statusAt (%s)',
+    (sentAt) => {
+      expect(
+        nextConversation(
+          state({ status: 'done', statusAt: now, lastMessageAt: '2026-10-31T23:00:00.000Z' }),
+          {
+            ...message,
+            sentAt,
+            origin: 'other_device',
+            direction: 'outbound',
+          },
+        ),
+      ).toMatchObject({
+        status: 'done',
+        statusAt: now,
+        lastMessageAt: sentAt,
+        lastMessageDirection: 'outbound',
+        lastInboundAt: old,
+      });
+    },
+  );
   it('advances inbound independently of last message and retains newer status', () => {
     expect(
       nextConversation(state({ statusAt: later, lastMessageAt: later }), message),
