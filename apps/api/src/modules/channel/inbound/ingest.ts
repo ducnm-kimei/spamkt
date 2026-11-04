@@ -1,0 +1,99 @@
+import { sql } from 'drizzle-orm';
+import { inboundEventSchema, type InboundEvent } from '@spamkt/shared';
+import type { channelAccounts } from '../../../db/schema/index.js';
+import { DbAccessError, sqlStateOf, withTenant, type Tx } from '../../../platform/db/index.js';
+import type { IngestOutcome } from './core-consumer.js';
+import { insertRawEvent, InvalidRawRecord } from './raw-events.repository.js';
+import type { StreamRecord } from './stream-record.js';
+
+export type LockedAccount = Pick<
+  typeof channelAccounts.$inferSelect,
+  | 'id'
+  | 'tenantId'
+  | 'branchId'
+  | 'kind'
+  | 'lifecycle'
+  | 'sessionState'
+  | 'statusChangedAt'
+  | 'selfUid'
+>;
+export type IngestHandlers = {
+  [K in InboundEvent['type']]?: (
+    tx: Tx,
+    account: LockedAccount,
+    event: Extract<InboundEvent, { type: K }>,
+    record: StreamRecord,
+  ) => Promise<void>;
+};
+class AccountNotFound extends Error {
+  readonly code = 'ACCOUNT_NOT_FOUND';
+  constructor() {
+    super('ACCOUNT_NOT_FOUND');
+  }
+}
+async function lockAccount(tx: Tx, id: string): Promise<LockedAccount> {
+  const result = await tx.execute<LockedAccount>(sql`
+    SELECT id, tenant_id AS "tenantId", branch_id AS "branchId", kind, lifecycle,
+      session_state AS "sessionState", status_changed_at AS "statusChangedAt", self_uid AS "selfUid"
+    FROM channel_accounts WHERE id = ${id} FOR NO KEY UPDATE
+  `);
+  const account = result.rows[0];
+  if (!account) throw new AccountNotFound();
+  return account;
+}
+export function createIngestProcessor(
+  handlers: IngestHandlers,
+): (record: StreamRecord) => Promise<IngestOutcome> {
+  return async (record) => {
+    let dispatch: ((tx: Tx, account: LockedAccount) => Promise<void>) | undefined;
+    if (record.kind === 'event') {
+      const parsed = inboundEventSchema.safeParse(record.payload);
+      if (!parsed.success) return { kind: 'dead', code: 'invalid_event' };
+      const event = parsed.data;
+      if (
+        event.tenantId.toLowerCase() !== record.tenantId ||
+        event.channelAccountId.toLowerCase() !== record.channelAccountId
+      )
+        return { kind: 'dead', code: 'scope_mismatch' };
+      // Narrow each variant before invoking its typed handler.
+      switch (event.type) {
+        case 'message': {
+          const handler = handlers.message;
+          if (handler) dispatch = (tx, account) => handler(tx, account, event, record);
+          break;
+        }
+        case 'recall': {
+          const handler = handlers.recall;
+          if (handler) dispatch = (tx, account) => handler(tx, account, event, record);
+          break;
+        }
+        case 'status': {
+          const handler = handlers.status;
+          if (handler) dispatch = (tx, account) => handler(tx, account, event, record);
+          break;
+        }
+      }
+      if (!dispatch) return { kind: 'dead', code: 'unsupported_event' };
+    }
+    try {
+      await withTenant(record.tenantId, async (tx) => {
+        const account = await lockAccount(tx, record.channelAccountId);
+        if (record.kind === 'raw') await insertRawEvent(tx, account, record);
+        else await dispatch!(tx, account);
+      });
+      return { kind: 'ack' };
+    } catch (error) {
+      if (error instanceof AccountNotFound) return { kind: 'dead', code: 'account_not_found' };
+      if (error instanceof InvalidRawRecord) return { kind: 'dead', code: 'invalid_record' };
+      const state = sqlStateOf(error);
+      return {
+        kind: 'retry',
+        code: state
+          ? `DB_${state}`
+          : error instanceof DbAccessError
+            ? error.code
+            : 'PROCESS_FAILED',
+      };
+    }
+  };
+}
