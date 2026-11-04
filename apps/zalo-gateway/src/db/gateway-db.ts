@@ -43,7 +43,11 @@ const tenantFilter = "tenant_id = current_setting('app.tenant_id')::uuid";
 const dekColumns =
   'key_version AS "keyVersion", wrapped_dek_enc AS "wrappedDek", master_key_version AS "masterKeyVersion", master_key_kcv AS "masterKeyKcv", dek_kcv AS "dekKcv"';
 const readSessionSql = `SELECT session_enc AS "sessionEnc", session_key_version AS "sessionKeyVersion", self_uid AS "selfUid" FROM channel_accounts WHERE id = $1 AND lifecycle = 'active' AND ${tenantFilter}`;
-const writeSessionSql = `UPDATE channel_accounts SET session_enc = $2, session_key_version = $3, self_uid = COALESCE(self_uid, $4), display_name = $5, updated_at = now() WHERE id = $1 AND lifecycle = 'active' AND (self_uid IS NULL OR self_uid = $4) AND ${tenantFilter}`;
+// spa_gateway may write `display_name` but not read it (column privileges), so "keep the stored name when none
+// was reported" is a separate statement without that column, not COALESCE($5, display_name).
+const writeSessionTail = `updated_at = now() WHERE id = $1 AND lifecycle = 'active' AND (self_uid IS NULL OR self_uid = $4) AND ${tenantFilter}`;
+const writeSessionSql = `UPDATE channel_accounts SET session_enc = $2, session_key_version = $3, self_uid = COALESCE(self_uid, $4), display_name = $5, ${writeSessionTail}`;
+const writeSessionKeepNameSql = `UPDATE channel_accounts SET session_enc = $2, session_key_version = $3, self_uid = COALESCE(self_uid, $4), ${writeSessionTail}`;
 const dekSql = `SELECT ${dekColumns} FROM tenant_encryption_keys WHERE ${tenantFilter}`;
 
 // Bound pool acquisition and both client/server query waits; idle transactions cannot pin a client.
@@ -92,7 +96,7 @@ export function createGatewayDb(config: GatewayDbConfig, o: { application_name?:
         } catch (error) {
           const e = error as { code?: unknown; constraint?: unknown } | null;
           if (
-            text === writeSessionSql &&
+            (text === writeSessionSql || text === writeSessionKeepNameSql) &&
             e?.code === '23505' &&
             e.constraint === 'channel_accounts_active_self_uid_key'
           )
@@ -108,7 +112,10 @@ export function createGatewayDb(config: GatewayDbConfig, o: { application_name?:
         const q: TenantQueries = {
           readSession: (id) => first(readSessionSql, [id]),
           writeSession: async (id, enc, version, selfUid, displayName) =>
-            (await query(writeSessionSql, [id, enc, version, selfUid, displayName])).rowCount ?? 0,
+            (displayName === null
+              ? await query(writeSessionKeepNameSql, [id, enc, version, selfUid])
+              : await query(writeSessionSql, [id, enc, version, selfUid, displayName])
+            ).rowCount ?? 0,
           readIdentity: (id) =>
             first(
               `SELECT self_uid AS "selfUid", lifecycle FROM channel_accounts WHERE id = $1 AND ${tenantFilter}`,

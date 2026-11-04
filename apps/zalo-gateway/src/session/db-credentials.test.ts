@@ -146,13 +146,16 @@ describe('DbCredentialStore with spa_gateway', () => {
     expect(second.hex).not.toBe(first.hex);
     expect(second).toMatchObject({ self_uid: IDENTITY.selfUid, display_name: 'Updated Name' });
     expect(await store.load(scope)).toEqual(next);
+    await store.save(scope, next, { ...IDENTITY, displayName: null }); // no name reported: keep the stored one
+    const third = await read();
+    expect(third).toMatchObject({ display_name: 'Updated Name' });
     await expect(
       store.save(scope, CREDS, { selfUid: 'different-account', displayName: 'Different Name' }),
     ).rejects.toMatchObject({
       code: 'CREDENTIALS_ACCOUNT_MISMATCH',
       message: 'CREDENTIALS_ACCOUNT_MISMATCH',
     });
-    expect(await read()).toEqual(second); // spa_migrator: hex comparison is byte-for-byte
+    expect(await read()).toEqual(third); // spa_migrator: hex comparison is byte-for-byte
     expect(await store.load(scope)).toEqual(next);
   });
 
