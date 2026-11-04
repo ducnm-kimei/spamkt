@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   contentKindOf,
   messageSentAt,
+  messageTime,
   previewOf,
   nextConversation,
   type ConversationState,
@@ -47,6 +48,16 @@ describe('conversation state', () => {
   ])('clamps %s at a UTC month boundary', (ts, expected) =>
     expect(messageSentAt(ts, now)).toBe(expected),
   );
+  it.each([
+    [null, now, false],
+    [now, now, false],
+    ['2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z', false],
+    ['2026-09-30T23:59:59.999Z', now, true],
+    ['2026-11-01T00:15:00.000Z', '2026-11-01T00:15:00.000Z', false],
+    ['2026-11-01T00:15:00.001Z', now, true],
+  ] as const)('detects out-of-window provider time %s', (ts, sentAt, outOfWindow) => {
+    expect(messageTime(ts, now)).toEqual({ sentAt, outOfWindow });
+  });
   it.each([null, '', ' \n\t'])('drops blank preview %s', (text) =>
     expect(previewOf(text)).toBeNull(),
   );

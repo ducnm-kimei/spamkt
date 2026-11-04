@@ -29,7 +29,10 @@ export function contentKindOf(msgType: string): (typeof MESSAGE_CONTENT_KINDS)[n
       return 'unsupported';
   }
 }
-export function messageSentAt(ts: string | null, receivedAt: string): string {
+export function messageTime(
+  ts: string | null,
+  receivedAt: string,
+): { sentAt: string; outOfWindow: boolean } {
   const received = new Date(receivedAt);
   const previousMonth = new Date(received);
   previousMonth.setUTCDate(1);
@@ -37,7 +40,11 @@ export function messageSentAt(ts: string | null, receivedAt: string): string {
   previousMonth.setUTCMonth(previousMonth.getUTCMonth() - 1);
   // messages partitions exist from the previous UTC month to +3 (erd.md decision 17).
   const sent = ts === null ? NaN : Date.parse(ts);
-  return sent >= previousMonth.getTime() && sent <= received.getTime() + 600_000 ? ts! : receivedAt;
+  const inWindow = sent >= previousMonth.getTime() && sent <= received.getTime() + 600_000;
+  return { sentAt: inWindow ? ts! : receivedAt, outOfWindow: ts !== null && !inWindow };
+}
+export function messageSentAt(ts: string | null, receivedAt: string): string {
+  return messageTime(ts, receivedAt).sentAt;
 }
 export function previewOf(text: string | null): string | null {
   return text?.trim() ? [...text].slice(0, 100).join('') : null;

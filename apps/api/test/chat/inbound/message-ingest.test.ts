@@ -187,10 +187,14 @@ async function snapshot(f: Fixture, tenantId = f.tenantId) {
         thread_type: string;
         title: string | null;
         status: string;
+        status_at: string;
+        last_message_at: string;
+        last_message_direction: string | null;
+        last_inbound_at: string | null;
         last_message_id: string;
         last_message_preview: string | null;
       }>(sql`
-      SELECT id, customer_id, thread_type, title, status, last_message_id, last_message_preview FROM conversations WHERE channel_account_id = ${f.channelAccountId}`)
+      SELECT id, customer_id, thread_type, title, status, status_at, last_message_at, last_message_direction, last_inbound_at, last_message_id, last_message_preview FROM conversations WHERE channel_account_id = ${f.channelAccountId}`)
     ).rows,
   }));
 }
@@ -349,10 +353,72 @@ describe('message ingest', () => {
     await f.fake.inject(m);
     const outcomes = consume(f);
     await drained(f, outcomes, 2);
-    const row = (await snapshot(f)).messages[0]!;
+    const data = await snapshot(f);
+    expect(data.conversations).toHaveLength(1);
+    expect(data.conversations[0]?.last_message_id).toBe(data.messages[0]!.id);
+    expect(data.conversations[0]?.status).toBe('new');
+    expect(Date.parse(data.conversations[0]!.last_message_at)).toBe(Date.parse(m.receivedAt));
+    const row = data.messages[0]!;
     expect(Date.parse(row.sent_at)).toBe(Date.parse(m.receivedAt));
     expect(Date.parse(row.provider_ts)).toBe(Date.parse(m.ts!));
   });
+  it.each([
+    ['old', 'customer'],
+    ['future', 'customer'],
+    ['old', 'other_device'],
+    ['future', 'other_device'],
+  ] as const)(
+    'stores %s %s messages without changing existing conversation state',
+    async (age, origin) => {
+      const f = await fixture();
+      const received = Date.now();
+      const m = event(f, { ts: new Date(received - 60_000).toISOString() });
+      await f.fake.inject(m);
+      const outcomes = consume(f);
+      await drained(f, outcomes, 2);
+      await withTenant(f.tenantId, (tx) =>
+        tx.execute(
+          sql`UPDATE conversations SET status = 'done' WHERE channel_account_id = ${f.channelAccountId}`,
+        ),
+      );
+      const before = (await snapshot(f)).conversations;
+      const clamped = event(f, {
+        threadId: m.threadId,
+        ...(origin === 'customer'
+          ? { origin: 'customer' as const, direction: 'inbound' as const }
+          : { origin: 'other_device' as const, direction: 'outbound' as const }),
+        ts:
+          age === 'old' ? '2020-01-01T00:00:00.000Z' : new Date(received + 3_600_000).toISOString(),
+        receivedAt: new Date(received).toISOString(),
+      });
+      await f.fake.inject(clamped);
+      await drained(f, outcomes, 4);
+      const stored = await snapshot(f);
+      expect(stored.conversations).toEqual(before);
+      expect(stored.messages).toHaveLength(2);
+      const row = stored.messages.find((item) => item.zalo_msg_id === clamped.externalEventId)!;
+      expect(Date.parse(row.sent_at)).toBe(Date.parse(clamped.receivedAt));
+      expect(Date.parse(row.provider_ts)).toBe(Date.parse(clamped.ts!));
+      const valid = event(f, {
+        threadId: m.threadId,
+        ts: new Date(received + 1000).toISOString(),
+        receivedAt: new Date(received + 1000).toISOString(),
+      });
+      await f.fake.inject(valid);
+      await drained(f, outcomes, 6);
+      const after = await snapshot(f);
+      const latest = after.messages.find((item) => item.zalo_msg_id === valid.externalEventId)!;
+      expect(after.conversations[0]).toMatchObject({
+        status: 'new',
+        last_message_id: latest.id,
+        last_message_preview: valid.text,
+        last_message_direction: 'inbound',
+      });
+      expect(Date.parse(after.conversations[0]!.last_message_at)).toBe(Date.parse(valid.ts!));
+      expect(Date.parse(after.conversations[0]!.last_inbound_at!)).toBe(Date.parse(valid.ts!));
+      expect(Date.parse(after.conversations[0]!.status_at)).toBe(Date.parse(valid.ts!));
+    },
+  );
   it('claims a recall placeholder and suppresses recalled and media previews', async () => {
     const f = await fixture();
     const m = event(f);

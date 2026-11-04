@@ -1,6 +1,6 @@
 import { v7 as uuidv7 } from 'uuid';
 import type { IngestHandlers } from '../../channel/inbound/ingest.js';
-import { contentKindOf, messageSentAt, nextConversation, previewOf } from './conversation-state.js';
+import { contentKindOf, messageTime, nextConversation, previewOf } from './conversation-state.js';
 import { claimProviderKey, insertMessage } from './message.repository.js';
 import { applyConversation, findOrCreateCustomer, lockConversation } from './thread.repository.js';
 
@@ -16,7 +16,7 @@ export const messageHandler: NonNullable<IngestHandlers['message']> = async (
   event,
 ) => {
   if (event.origin === 'staff' || event.origin === 'campaign') throw new OriginNotSupportedYet();
-  const sentAt = messageSentAt(event.ts, event.receivedAt);
+  const { sentAt, outOfWindow } = messageTime(event.ts, event.receivedAt);
   const id = uuidv7();
   const claim = await claimProviderKey(tx, account.id, event.externalEventId, { id, sentAt });
   if (!claim.claimed) return;
@@ -57,6 +57,6 @@ export const messageHandler: NonNullable<IngestHandlers['message']> = async (
     providerTs: event.ts,
     recalledAt: claim.pendingRecallAt,
   });
-  if (!conversation.created)
+  if (!conversation.created && !outOfWindow)
     await applyConversation(tx, conversation.id, nextConversation(conversation, msg));
 };
