@@ -78,6 +78,7 @@ export class CoreStreamConsumer {
   private readonly warned = new Map<string, number>();
   private readonly cursors = new Map<string, string>();
   private discoveredAt = 0;
+  private progressed = false;
   constructor(
     private readonly input: {
       connect: () => Redis;
@@ -122,20 +123,19 @@ export class CoreStreamConsumer {
       for (const result of results) if (result.status === 'rejected') throw result.reason;
     })());
   }
-  private redisError(err: unknown): void {
-    this.input.logger.error('ingest.redis_error', { err });
+  private redisError(err: unknown, key?: string): void {
+    this.input.logger.error('ingest.redis_error', {
+      err,
+      channelAccountId: key ? parseZaloEventsStreamKey(key) : undefined,
+    });
   }
-  private async guard<T>(work: () => Promise<T>): Promise<T | undefined> {
+  private async guard<T>(work: () => Promise<T>, key?: string): Promise<T | undefined> {
     try {
       return await work();
     } catch (err) {
       if (missingGroup(err)) {
-        try {
-          await this.dropMissing();
-        } catch (failure) {
-          this.redisError(failure);
-        }
-      } else this.redisError(err);
+        await this.dropMissing().catch((failure: unknown) => this.redisError(failure, key));
+      } else this.redisError(err, key);
       return undefined;
     }
   }
@@ -172,52 +172,47 @@ export class CoreStreamConsumer {
     this.discoveredAt = Date.now();
     const added = [...this.keys].filter((key) => !previous.has(key));
     await this.parallel(added, async (key) => {
-      let after = '0';
-      while (this.phase === 'running' && this.keys.has(key)) {
-        const reply = await this.guard(
-          async () =>
-            (await this.writer.xreadgroup(...this.readArgs, 'STREAMS', key, after)) as Read,
-        );
-        const entries = reply?.[0]?.[1] ?? [];
-        if (!entries.length) break;
-        after = entries.at(-1)![0];
-        await this.entries(key, entries);
-      }
+      await this.guard(async () => {
+        let after = '0';
+        while (this.phase === 'running' && this.keys.has(key)) {
+          const args = [...this.readArgs, 'STREAMS', key, after] as const;
+          const reply = (await this.writer.xreadgroup(...args)) as Read;
+          const entries = reply?.[0]?.[1] ?? [];
+          if (!entries.length) break;
+          after = entries.at(-1)![0];
+          await this.entries(key, entries);
+        }
+      }, key);
     });
   }
   private async run(): Promise<void> {
     while (this.phase === 'running') {
+      this.progressed = false;
       await this.guard(async () => {
         if (Date.now() - this.discoveredAt >= this.o.discoverMs) await this.discover();
         await this.parallel([...this.keys], async (key) => {
-          const { group, consumer, claimIdleMs, batch } = this.o;
-          const cursor = this.cursors.get(key) ?? '0-0';
-          const args = [key, group, consumer, claimIdleMs, cursor, 'COUNT', batch] as const;
-          const reply = await this.guard(
-            async () => (await this.writer.xautoclaim(...args)) as [string, Entry[], string[]],
-          );
-          if (!reply) return;
-          this.cursors.set(key, reply[0]);
-          for (const id of reply[2] ?? []) await this.ack(key, id);
-          await this.entries(key, reply[1]);
+          await this.guard(async () => {
+            const { group, consumer, claimIdleMs, batch } = this.o;
+            const cursor = this.cursors.get(key) ?? '0-0';
+            const args = [key, group, consumer, claimIdleMs, cursor, 'COUNT', batch] as const;
+            const reply = (await this.writer.xautoclaim(...args)) as [string, Entry[], string[]];
+            this.cursors.set(key, reply[0]);
+            this.progressed ||= (reply[2]?.length ?? 0) > 0;
+            for (const id of reply[2] ?? []) await this.ack(key, id);
+            await this.entries(key, reply[1]);
+          }, key);
         });
         const keys = [...this.keys];
         if (!keys.length || this.phase !== 'running') return;
-        const reply = await this.guard(
-          async () =>
-            (await this.reader.xreadgroup(
-              ...this.readArgs,
-              'BLOCK',
-              this.o.blockMs,
-              'STREAMS',
-              ...keys,
-              ...keys.map(() => '>'),
-            )) as Read,
-        );
-        await this.parallel(reply ?? [], ([key, entries]) => this.entries(key, entries));
+        const streams = [...keys, ...keys.map(() => '>')];
+        const args = [...this.readArgs, 'BLOCK', this.o.blockMs, 'STREAMS', ...streams] as const;
+        const reply = await this.guard(async () => (await this.reader.xreadgroup(...args)) as Read);
+        await this.parallel(reply ?? [], async ([key, entries]) => {
+          await this.guard(() => this.entries(key, entries), key);
+        });
       });
-      // Avoid a busy loop with no streams or an unavailable Redis; also bounds rediscovery delay.
-      if (this.phase === 'running') await sleep(Math.min(this.o.blockMs, this.o.discoverMs, 100));
+      if (!this.progressed && this.phase === 'running')
+        await sleep(Math.min(this.o.blockMs, this.o.discoverMs, 100));
     }
   }
   private async parallel<T>(items: T[], work: (item: T) => Promise<void>): Promise<void> {
@@ -230,6 +225,7 @@ export class CoreStreamConsumer {
     for (const result of results) if (result.status === 'rejected') throw result.reason;
   }
   private async entries(key: string, entries: Entry[]): Promise<void> {
+    this.progressed ||= entries.length > 0;
     entries.sort(([a], [b]) => {
       const [am, as] = a.split('-').map(BigInt);
       const [bm, bs] = b.split('-').map(BigInt);
@@ -245,27 +241,28 @@ export class CoreStreamConsumer {
       const attempts = await this.writer.hincrby(zaloCoreAttemptsKey(account), id, 1);
       const parsed = parseStreamRecord(key, id, fields);
       let outcome: IngestOutcome;
+      let failure: unknown;
       if (attempts > this.o.maxAttempts) outcome = { kind: 'dead', code: 'attempts_exhausted' };
       else if (!parsed.ok) outcome = { kind: 'dead', code: parsed.code };
       else {
         try {
           outcome = await this.input.process(parsed.record);
         } catch (err) {
-          this.input.logger.error('ingest.retry', { code: 'PROCESS_FAILED', err });
+          failure = err;
           outcome = { kind: 'retry', code: 'PROCESS_FAILED' };
         }
       }
       if (outcome.kind === 'ack') await this.ack(key, id);
       else if (outcome.kind === 'retry')
-        this.input.logger.warn('ingest.retry', { code: outcome.code, channelAccountId: account });
+        this.input.logger.write(failure === undefined ? 'warn' : 'error', 'ingest.retry', {
+          code: outcome.code,
+          channelAccountId: account,
+          err: failure,
+        });
       else {
         const tenant = parsed.ok ? parsed.record.tenantId : parsed.claimedTenantId;
-        const keys = [
-          key,
-          zaloPinnedKey(account),
-          this.o.deadLetterKey,
-          zaloCoreAttemptsKey(account),
-        ];
+        const keys = [key, zaloPinnedKey(account), this.o.deadLetterKey];
+        keys.push(zaloCoreAttemptsKey(account));
         const written = await this.writer.eval(
           PIN_DEAD_SCRIPT,
           4,

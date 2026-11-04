@@ -1,7 +1,8 @@
 // Gateway ↔ core contract: one stream per account, shared dead letter, and an index set
-// The core never creates or changes a group or consumer.
 // written before the account's first entry. Readers must ignore non-UUID index members
 // and never build a key from unvalidated data. See apps/zalo-gateway/README.md.
+// The core reads the existing group (implicitly creating its own consumer); it never
+// creates or changes groups or deletes other consumers, including gateway markers.
 // S2-11 publishes commands through the outbox; QR readers check the account in withTenant
 // and compare the stored tenantId before serving the expiring Redis value.
 import { z } from 'zod';

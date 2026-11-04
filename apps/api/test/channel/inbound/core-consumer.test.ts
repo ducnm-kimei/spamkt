@@ -154,6 +154,18 @@ describe('CoreStreamConsumer (Compose Redis)', () => {
     consumer(streams, process, { maxAttempts: 2 }).start();
     await vi.waitFor(async () => expect(await redis.xlen(streams.deadLetterKey)).toBe(1));
     expect(process).toHaveBeenCalledTimes(2);
+    const retries = logs
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter(
+        (line) => line.msg === 'ingest.retry' && line.channelAccountId === s.channelAccountId,
+      );
+    expect(retries).toHaveLength(2);
+    expect(
+      retries.every(
+        (line) =>
+          line.code === 'PROCESS_FAILED' && line.level === 'error' && line.err !== undefined,
+      ),
+    ).toBe(true);
     const rows = await redis.xrange(streams.deadLetterKey, '-', '+');
     const dead = Object.fromEntries(
       rows[0]![1].reduce<[string, string][]>((pairs, value, i, all) => {
@@ -244,6 +256,48 @@ describe('CoreStreamConsumer (Compose Redis)', () => {
       await acked(s.channelAccountId);
     });
     expect(seen).toEqual([...refs, fresh].map((ref) => ref.id));
+  });
+  it('keeps reading other accounts when reclaimed entry processing fails', async () => {
+    const streams = fixture();
+    const bad = scope();
+    const good = scope();
+    await streams.register(bad.channelAccountId);
+    await streams.register(good.channelAccountId);
+    const source = await streams.appendRaw(bad, envelope());
+    await redis.xreadgroup(
+      'GROUP',
+      ZALO_CORE_GROUP,
+      'core:dead',
+      'STREAMS',
+      zaloEventsStreamKey(bad.channelAccountId),
+      '>',
+    );
+    // Reclaim succeeds, then HINCRBY fails persistently for this account only.
+    await redis.set(zaloCoreAttemptsKey(bad.channelAccountId), 'wrong-type');
+    await sleep(5);
+    const process = vi.fn(async (): Promise<IngestOutcome> => ({ kind: 'ack' }));
+    const c = consumer(streams, process, { concurrency: 1, claimIdleMs: 1 });
+    c.start();
+    for (let count = 1; count <= 2; count++) {
+      await streams.appendRaw(good, envelope());
+      await vi.waitFor(async () => {
+        expect(process).toHaveBeenCalledTimes(count);
+        await acked(good.channelAccountId);
+      });
+    }
+    await c.stop();
+    expect(await pending(bad.channelAccountId)).toBe(1);
+    expect(
+      await redis.xrange(zaloEventsStreamKey(bad.channelAccountId), source.id, source.id),
+    ).toHaveLength(1);
+    const errors = logs
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter(
+        (line) =>
+          line.msg === 'ingest.redis_error' && line.channelAccountId === bad.channelAccountId,
+      );
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors.every((line) => line.level === 'error' && line.err !== undefined)).toBe(true);
   });
   it('drops missing groups, keeps other streams flowing and throttles warnings', async () => {
     const streams = fixture();
