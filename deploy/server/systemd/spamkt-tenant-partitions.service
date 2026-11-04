@@ -1,14 +1,19 @@
-# Tenant chat partitions (S2-05a, migration 0034), independent from the audit unit.
+# Tenant chat partitions (S2-05a / S2-10, migration 0038), independent from the audit unit.
 # Install and alerting: ../README.md. A failed audit unit cannot skip this service.
 # Uses the same root-owned 0600 /etc/spamkt/audit-partitions.env credentials as audit.
 # No postgres startup or repo checkout; raw covers previous UTC month through current + 3.
 # Alert on this unit entering failed; journalctl -u spamkt-tenant-partitions:
 #   ExecStartPre non-zero: database unreachable
 #   psql 2: connection/login failure
-#   psql 3 "partitions: ALERT: <table> runway ...": fewer than 2 future months
-#   psql 3 "function tenant_partitions_maintenance(...) does not exist": missing 0034
-#   psql 3 otherwise: maintenance error (including a malformed partition)
-# Lock timeout is a warning; the next daily run retries with three months of slack.
+#   psql 1 "partitions: ALERT: <table> runway ...": fewer than 2 future months
+# Migrate 0038 before installing this unit; otherwise:
+#   psql 1 "function tenant_partitions_maintenance(integer, boolean, integer) does not exist"
+#   psql 1 otherwise: maintenance error (including a malformed partition)
+# Q-23 (a): raw dropped by monthly partition after 30 days, never the previous month.
+# Configure the third argument (30..90); values outside 30..90 raise 22023.
+# Lock timeout while dropping is a WARNING; the next daily run retries.
+# Raw still eligible at the previous UTC calendar month cutoff raises ALERT (psql 1),
+# in both maintenance and check-only mode; a newly skipped drop stays a warning.
 [Unit]
 Description=spamkt tenant chat partition maintenance
 After=docker.service
@@ -17,4 +22,4 @@ Requires=docker.service
 [Service]
 Type=oneshot
 ExecStartPre=/usr/bin/docker run --rm --network <compose network> --env-file /etc/spamkt/audit-partitions.env postgres:16-alpine pg_isready -q -t 10
-ExecStart=/usr/bin/docker run --rm --network <compose network> --env-file /etc/spamkt/audit-partitions.env postgres:16-alpine psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT tenant_partitions_maintenance(2)"
+ExecStart=/usr/bin/docker run --rm --network <compose network> --env-file /etc/spamkt/audit-partitions.env postgres:16-alpine psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT tenant_partitions_maintenance(2, false, 30)"
