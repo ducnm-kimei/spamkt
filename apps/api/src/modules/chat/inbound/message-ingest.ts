@@ -1,62 +1,116 @@
 import { v7 as uuidv7 } from 'uuid';
 import type { IngestHandlers } from '../../channel/inbound/ingest.js';
 import { contentKindOf, messageTime, nextConversation, previewOf } from './conversation-state.js';
-import { claimProviderKey, insertMessage } from './message.repository.js';
+import {
+  claimCliKey,
+  findByKey,
+  findMessage,
+  setProviderIds,
+  claimProviderKey,
+  insertMessage,
+} from './message.repository.js';
+import { createIngestLogger } from '../../channel/inbound/core-consumer.js';
+import { handleOwnEcho, logEcho } from './echo-merge.js';
+import { clearPreviewIfLast } from './thread.repository.js';
+import { sql } from 'drizzle-orm';
 import { applyConversation, findOrCreateCustomer, lockConversation } from './thread.repository.js';
 
-class OriginNotSupportedYet extends Error {
-  readonly code = 'ORIGIN_NOT_SUPPORTED_YET';
-  constructor() {
-    super('ORIGIN_NOT_SUPPORTED_YET');
-  }
-}
-export const messageHandler: NonNullable<IngestHandlers['message']> = async (
-  tx,
-  account,
-  event,
-) => {
-  if (event.origin === 'staff' || event.origin === 'campaign') throw new OriginNotSupportedYet();
-  const { sentAt, outOfWindow } = messageTime(event.ts, event.receivedAt);
-  const id = uuidv7();
-  const claim = await claimProviderKey(tx, account.id, event.externalEventId, { id, sentAt });
-  if (!claim.claimed) return;
-  const customerId =
-    event.threadType === 'user'
-      ? await findOrCreateCustomer(
-          tx,
-          account,
-          event.threadId,
-          event.origin === 'customer' ? event.senderName : null,
-        )
-      : null;
-  const contentKind = contentKindOf(event.msgType);
-  const msg = {
-    id,
-    sentAt,
-    origin: event.origin,
-    direction: event.direction,
-    preview:
-      claim.pendingRecallAt === null && contentKind === 'text' ? previewOf(event.text) : null,
+export function createMessageHandler(
+  logger = createIngestLogger('info'),
+): NonNullable<IngestHandlers['message']> {
+  return async (tx, account, input) => {
+    let event = input;
+    if (event.origin === 'staff' || event.origin === 'campaign') {
+      if (await handleOwnEcho(tx, account, event, logger)) return;
+      event = { ...event, origin: 'other_device', externalMessageId: null };
+    }
+    if (event.origin === 'other_device' && event.cliMsgId !== null) {
+      const conversations = await tx.execute<{ id: string }>(sql`SELECT id FROM conversations
+      WHERE channel_account_id = ${account.id} AND thread_type = ${event.threadType} AND thread_id = ${event.threadId}`);
+      const conversationId = conversations.rows[0]?.id;
+      const key =
+        conversationId &&
+        (await findByKey(tx, account.id, 'cli_msg_id', event.cliMsgId, conversationId));
+      if (key && 'messageId' in key) {
+        const canonical = await findMessage(tx, { id: key.messageId, sentAt: key.sentAt });
+        if (
+          (canonical.origin === 'staff' || canonical.origin === 'campaign') &&
+          (canonical.zaloMsgId === null || canonical.zaloMsgId === event.externalEventId)
+        ) {
+          const claimed = await claimProviderKey(tx, account.id, event.externalEventId, canonical);
+          if (claimed.claimed && claimed.pendingRecallAt !== null) {
+            await tx.execute(sql`UPDATE messages SET recalled_at = ${claimed.pendingRecallAt}, updated_at = now()
+            WHERE id = ${canonical.id} AND sent_at = ${canonical.sentAt} AND recalled_at IS NULL`);
+            await clearPreviewIfLast(tx, canonical.conversationId, canonical.id);
+          }
+          const owner = claimed.claimed
+            ? null
+            : await findByKey(tx, account.id, 'zalo_msg_id', event.externalEventId, null);
+          if (
+            !claimed.claimed &&
+            (!owner ||
+              !('messageId' in owner) ||
+              owner.messageId !== canonical.id ||
+              Date.parse(owner.sentAt) !== Date.parse(canonical.sentAt))
+          )
+            return;
+          if (
+            (await setProviderIds(tx, canonical, {
+              zaloMsgId: event.externalEventId,
+              cliMsgId: event.cliMsgId,
+              providerTs: event.ts,
+            })) === 'conflict'
+          )
+            logEcho(logger, account, 'PROVIDER_ID_CONFLICT');
+          return;
+        }
+      }
+    }
+    const { sentAt, outOfWindow } = messageTime(event.ts, event.receivedAt);
+    const id = uuidv7();
+    const claim = await claimProviderKey(tx, account.id, event.externalEventId, { id, sentAt });
+    if (!claim.claimed) return;
+    const customerId =
+      event.threadType === 'user'
+        ? await findOrCreateCustomer(
+            tx,
+            account,
+            event.threadId,
+            event.origin === 'customer' ? event.senderName : null,
+          )
+        : null;
+    const contentKind = contentKindOf(event.msgType);
+    const msg = {
+      id,
+      sentAt,
+      origin: event.origin,
+      direction: event.direction,
+      preview:
+        claim.pendingRecallAt === null && contentKind === 'text' ? previewOf(event.text) : null,
+    };
+    const conversation = await lockConversation(
+      tx,
+      account,
+      event.threadType,
+      event.threadId,
+      customerId,
+      nextConversation(null, msg)!,
+    );
+    await insertMessage(tx, {
+      ...event,
+      id,
+      sentAt,
+      conversationId: conversation.id,
+      channelAccountId: account.id,
+      contentKind,
+      zaloMsgId: event.externalEventId,
+      providerTs: event.ts,
+      recalledAt: claim.pendingRecallAt,
+    });
+    if (event.cliMsgId !== null)
+      await claimCliKey(tx, account.id, conversation.id, event.cliMsgId, { id, sentAt });
+    if (!conversation.created && !outOfWindow)
+      await applyConversation(tx, conversation.id, nextConversation(conversation, msg));
   };
-  const conversation = await lockConversation(
-    tx,
-    account,
-    event.threadType,
-    event.threadId,
-    customerId,
-    nextConversation(null, msg)!,
-  );
-  await insertMessage(tx, {
-    ...event,
-    id,
-    sentAt,
-    conversationId: conversation.id,
-    channelAccountId: account.id,
-    contentKind,
-    zaloMsgId: event.externalEventId,
-    providerTs: event.ts,
-    recalledAt: claim.pendingRecallAt,
-  });
-  if (!conversation.created && !outOfWindow)
-    await applyConversation(tx, conversation.id, nextConversation(conversation, msg));
-};
+}
+export const messageHandler = createMessageHandler();
