@@ -21,7 +21,7 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `chat.assign` | all | branch | — | — | — |
 | `chat.queue` (hàng chờ chưa phân công của cơ sở) | all | branch | — | branch | — |
 | `user.manage`, `role.manage` | all | branch (không vượt quyền mình) | — | — | — |
-| `channel.connect` (kết nối/QR/gỡ Zalo) | all | all (**chỉ role hệ thống Quản lý, không cấp được cho custom role**; chủ dự án 04/11/2026, Q-27) | — | — | — |
+| `channel.connect` (kết nối/QR/gỡ Zalo) | all (**không cấp được cho role khác**) | — | — | — | — |
 | `channel.view` (xem sức khỏe kết nối Zalo) | all | branch | — | — | — |
 | `customer.view` | all | branch | all | assigned | assigned |
 | `customer.edit` | all | branch | — | assigned | — |
@@ -50,7 +50,7 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
 1. Tenant nhân bản role mặc định rồi tích chọn quyền + phạm vi.
 2. **Chống leo thang:** người tạo/sửa role không cấp được quyền hoặc phạm vi lớn hơn của chính mình (so theo từng quyền, thứ tự `own < assigned < branch < all`).
 3. Role "Chủ sở hữu" không sửa/xóa được; luôn còn ít nhất 1 user mang role này trong tenant.
-4. `channel.connect` chỉ thuộc Chủ sở hữu và role hệ thống Quản lý (04/11/2026, Q-27); không cấp được cho custom role.
+4. `channel.connect` chỉ thuộc Chủ sở hữu.
 5. Quyền nhạy cảm (`customer.export`, `customer.phone.full`, `conversation.delete`) mặc định tắt cho Sale/KTV. `customer.clinical.*` là quyền riêng (ghi log mỗi lần xem, cần đồng ý của khách): Sale không có; KTV có phạm vi `assigned` theo brief §5.
 6. Mọi thay đổi quyền ghi audit log; cache quyền trong Redis bị xóa ngay.
 7. Mỗi quyền chỉ nhận các phạm vi có nghĩa với nó; danh sách nằm cùng danh mục ở `packages/shared/src/permissions.ts` (`scopes`), và schema cấp quyền từ chối cặp quyền/phạm vi không hợp lệ:
