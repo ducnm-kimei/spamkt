@@ -19,29 +19,23 @@ import { DbAccessError, sqlStateOf } from '../../../platform/db/index.js';
 
 export function retryOutcome(error: unknown): Extract<IngestOutcome, { kind: 'retry' }> {
   const state = sqlStateOf(error);
+  if (state !== undefined) {
+    const infrastructure = /^(08|53|57P)/.test(state) || state === '40001' || state === '40P01';
+    return { kind: 'retry', code: infrastructure ? `DB_${state}` : 'PROCESS_FAILED' };
+  }
+  if (error instanceof DbAccessError) return { kind: 'retry', code: error.code };
   const outer = error as { code?: unknown; message?: unknown; cause?: unknown } | null;
   const e = (outer?.cause ?? outer) as { code?: unknown; message?: unknown; name?: unknown } | null;
+  // An outbox failure without a SQLSTATE is unexplained, not proof of an outage.
+  if (outer?.code === 'CHAT_EVENT_DB_FAILED' || e?.code === 'CHAT_EVENT_DB_FAILED')
+    return { kind: 'retry', code: 'PROCESS_FAILED' };
   const infrastructure =
-    state !== undefined ||
-    error instanceof DbAccessError ||
-    /^(DB_[A-Z0-9_]+|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|CHAT_EVENT_DB_FAILED)$/.test(
-      String(e?.code),
-    ) ||
-    outer?.code === 'CHAT_EVENT_DB_FAILED' ||
+    /^(DB_POOL|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND)$/.test(String(e?.code)) ||
     /^(ReplyError|MaxRetriesPerRequestError)$/.test(String(e?.name)) ||
     /connection.*(timeout|terminated|closed)|timeout.*(connection|connect)|pool.*(timeout|closed)|redis/i.test(
       String(e?.message),
     );
-  return {
-    kind: 'retry',
-    code: state
-      ? `DB_${state}`
-      : error instanceof DbAccessError
-        ? error.code
-        : infrastructure
-          ? 'DB_UNAVAILABLE'
-          : 'PROCESS_FAILED',
-  };
+  return { kind: 'retry', code: infrastructure ? 'DB_UNAVAILABLE' : 'PROCESS_FAILED' };
 }
 
 export type IngestOutcome =

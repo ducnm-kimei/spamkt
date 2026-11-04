@@ -12,6 +12,7 @@ import {
 import {
   CoreStreamConsumer,
   createIngestLogger,
+  retryOutcome,
   type CoreConsumerOptions,
   type IngestOutcome,
 } from '../../../src/modules/channel/inbound/core-consumer.js';
@@ -104,6 +105,29 @@ afterAll(async () => {
 });
 
 describe('CoreStreamConsumer (Compose Redis)', () => {
+  it.each(['42501', '23505', '23503', 'P0001', '42703', '42P01', '57014', 'no_state'])(
+    'counts non-infrastructure failure %s and eventually dead-letters it',
+    async (code) => {
+      const streams = fixture();
+      const s = scope();
+      await streams.register(s.channelAccountId);
+      await streams.appendRaw(s, envelope());
+      const error =
+        code === 'no_state'
+          ? Object.assign(new Error('CHAT_EVENT_DB_FAILED'), { code: 'CHAT_EVENT_DB_FAILED' })
+          : Object.assign(new Error('private SQL'), { cause: { code } });
+      const process = vi.fn(async (): Promise<IngestOutcome> => retryOutcome(error));
+      consumer(streams, process, { maxAttempts: 2, claimIdleMs: 5 }).start();
+      await vi.waitFor(async () => expect(await redis.xlen(streams.deadLetterKey)).toBe(1));
+      expect(process).toHaveBeenCalledTimes(2);
+      const rows = await redis.xrange(streams.deadLetterKey, '-', '+');
+      const fields = rows[0]![1];
+      expect(fields[fields.indexOf('error_code') + 1]).toBe('attempts_exhausted');
+      expect(fields[fields.indexOf('attempts') + 1]).toBe('2');
+      await acked(s.channelAccountId);
+    },
+  );
+
   it('disconnects both clients even when Redis quit fails', async () => {
     const streams = fixture();
     const clients: Redis[] = [];
@@ -130,7 +154,7 @@ describe('CoreStreamConsumer (Compose Redis)', () => {
     'DB_57P01',
     'DB_40001',
     'DB_40P01',
-    'DB_57014',
+    'DB_53300',
     'DB_POOL',
     'DB_UNAVAILABLE',
   ])('does not spend attempts during %s, then processes the same pending entry', async (code) => {

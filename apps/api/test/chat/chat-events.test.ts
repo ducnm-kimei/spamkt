@@ -42,9 +42,33 @@ describe('chat event error boundary', () => {
       await expect(writeChatEvent(tx, CONVERSATION_UPDATED_EVENT, payload())).rejects.toBe(error);
     },
   );
+  it.each(['42501', '23505', '23503', 'P0001', '42703', '42P01', '57014'])(
+    'counts SQLSTATE %s even when the error text resembles a network failure',
+    (code) => {
+      expect(
+        retryOutcome(Object.assign(new Error('connection closed'), { cause: { code } })),
+      ).toEqual({ kind: 'retry', code: 'PROCESS_FAILED' });
+    },
+  );
+  it('counts an actual ChatEventError without SQLSTATE', async () => {
+    const tx = {
+      execute: vi.fn().mockRejectedValue(new Error('unexplained failure')),
+    } as unknown as Tx;
+    try {
+      await writeChatEvent(tx, CONVERSATION_UPDATED_EVENT, payload());
+      throw new Error('EXPECTED_FAILURE');
+    } catch (error) {
+      expect(error).toMatchObject({ code: 'CHAT_EVENT_DB_FAILED' });
+      expect(sqlStateOf(error)).toBeUndefined();
+      expect(retryOutcome(error)).toEqual({ kind: 'retry', code: 'PROCESS_FAILED' });
+    }
+  });
   it.each([
     [Object.assign(new Error('private'), { code: '40001' }), 'DB_40001'],
     [Object.assign(new Error('private'), { code: '08006' }), 'DB_08006'],
+    [Object.assign(new Error('private'), { code: '53300' }), 'DB_53300'],
+    [Object.assign(new Error('private'), { code: '57P01' }), 'DB_57P01'],
+    [Object.assign(new Error('private'), { code: '40P01' }), 'DB_40P01'],
     [Object.assign(new Error('private'), { cause: { code: 'ECONNRESET' } }), 'DB_UNAVAILABLE'],
     [new Error('timeout exceeded when trying to connect'), 'DB_UNAVAILABLE'],
     [Object.assign(new Error('private'), { code: 'DB_POOL' }), 'DB_UNAVAILABLE'],
