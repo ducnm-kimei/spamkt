@@ -6,7 +6,7 @@
 // accounts, and runs until SIGTERM/SIGINT. It then stops the children (each drains and flushes) and
 // the dev server; a stop past the supervisor's bounds (STOP_TIMEOUT) or SHUTDOWN_MS, or a second
 // signal, is a failure. Exit code: 0 stopped cleanly, 1 a start or stop failure, 78 (EX_CONFIG) an
-// invalid configuration. Production has no account source until S2 (DB): it exits 78.
+// invalid configuration. Production loads accounts and encrypted sessions from the database.
 import { flushLogs } from '@spamkt/logger';
 import { type Env, type GatewayConfig, GatewayConfigError, loadGatewayConfig } from './config.js';
 import { startDevServer } from './dev/server.js';

@@ -1,16 +1,10 @@
-// The only gateway module reading process.env. Blank = unset. ZALO_ACCOUNTS (scope only),
-// ZALO_DATA_DIR and ZALO_CREDENTIALS_KEY_FILE (path of the dev credential key, a Compose secret; the
-// key itself never travels through the environment) are development only (production: DB, S2);
-// ZALO_DEV_HTTP (true | false, default false; production accepts only false): the dev QR page is on
-// DEV_HTTP inside the container (Compose publishes it on 127.0.0.1 only); ZALO_DEV_HTTP_ORIGIN, dev
-// only: the origins it accepts (comma-separated, default DEV_HTTP_ORIGINS). Other ZALO_* variables
-// are rejected, except ZALO_STREAM_TRIM_AGE_HOURS (1–720, default 72) and
-// ZALO_DEAD_PIN_MAX_HOURS (1–2160, default 168); both apply in all environments.
-// REDIS_HOST (dev/test default redis; required in production), REDIS_PORT (default 6379), REDIS_DB (0-15, default 0), REDIS_PASSWORD (optional, kept as a function) as the API reads
-// them; REDIS_USERNAME, REDIS_TLS=true and REDIS_TLS_CA_FILE are not supported yet and refused, never
-// ignored (a plaintext connection where TLS was asked). Errors name variables, never values.
+// The only gateway environment boundary. DB_GATEWAY_PASSWORD selects database accounts and
+// tenant-DEK encrypted sessions; production requires it and file-based master keys. Dev accounts
+// select file mode outside production, even with Compose DB credentials. ZALO_DATA_DIR holds quota only
+// in DB mode. Redis and crypto secrets are functions: inspection/JSON never reveal their bytes.
 import { isAbsolute, normalize } from 'node:path';
 import { type LogLevel, LOG_LEVELS } from '@spamkt/logger';
+import { parseCryptoConfig, type CryptoConfig } from '@spamkt/shared/crypto';
 import { z } from 'zod';
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -31,7 +25,11 @@ const accountsSchema = z
   .max(MAX_ACCOUNTS)
   .refine((list) => new Set(list.map((a) => a.channelAccountId)).size === list.length);
 
+export type GatewayDbConfig = NonNullable<ReturnType<typeof readDb>>;
+
 export interface GatewayConfig {
+  readonly db: GatewayDbConfig | null;
+  readonly crypto: CryptoConfig | null;
   readonly nodeEnv: NodeEnv;
   readonly logLevel: LogLevel;
   readonly accounts: readonly GatewayAccount[];
@@ -63,8 +61,13 @@ const devOrigin = (o: string) =>
 
 const KEY_FILE = 'ZALO_CREDENTIALS_KEY_FILE';
 const ORIGINS = 'ZALO_DEV_HTTP_ORIGIN';
-const DEV_ONLY = new Set(['ZALO_ACCOUNTS', 'ZALO_DATA_DIR', KEY_FILE, 'ZALO_DEV_HTTP', ORIGINS]);
-const KNOWN = new Set([...DEV_ONLY, 'ZALO_STREAM_TRIM_AGE_HOURS', 'ZALO_DEAD_PIN_MAX_HOURS']);
+const DEV_ONLY = new Set(['ZALO_ACCOUNTS', KEY_FILE, 'ZALO_DEV_HTTP', ORIGINS]);
+const KNOWN = new Set([
+  ...DEV_ONLY,
+  'ZALO_DATA_DIR',
+  'ZALO_STREAM_TRIM_AGE_HOURS',
+  'ZALO_DEAD_PIN_MAX_HOURS',
+]);
 /** Digits only (no sign, exponent, hex or fraction), within [min, max]; else undefined. */
 const intIn = (v: string, min: number, max: number): number | undefined => {
   const n = /^\d{1,5}$/.test(v) ? Number(v) : NaN;
@@ -101,19 +104,12 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     }
   }
 
-  // As the API: unset or empty = production; whitespace only is invalid, never production.
-  const rawEnv = env.NODE_ENV === '' ? undefined : env.NODE_ENV?.trim();
-  let nodeEnv: NodeEnv = 'production';
-  if (rawEnv === 'development' || rawEnv === 'test') nodeEnv = rawEnv;
-  else if (rawEnv !== undefined && rawEnv !== 'production') reasons.NODE_ENV = 'not an environment';
-
-  // Any case, as the API reads LOG_LEVEL.
-  const rawLevel = value(env.LOG_LEVEL)?.toLowerCase() ?? 'info';
-  const logLevel = LOG_LEVELS.find((level) => level === rawLevel) ?? 'info';
-  if (logLevel !== rawLevel) reasons.LOG_LEVEL = 'not a log level';
+  const runtime = readSessionConfig(env, reasons);
+  const { nodeEnv } = runtime;
 
   let accounts: GatewayAccount[] = [];
-  let dataDir: string | null = null;
+  const dataDir = normalize(value(env.ZALO_DATA_DIR) ?? '/data');
+  if (!isAbsolute(dataDir)) reasons.ZALO_DATA_DIR = 'not an absolute path';
   let credentialsKeyFile: string | null = null;
   let devHttp: DevHttpConfig | null = null;
   if (nodeEnv === 'production') {
@@ -133,9 +129,6 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
       if (parsed.success) accounts = parsed.data;
       else reasons.ZALO_ACCOUNTS = 'not a list of unique { tenantId, channelAccountId }';
     }
-    const dir = value(env.ZALO_DATA_DIR);
-    dataDir = dir === undefined ? '/data' : normalize(dir);
-    if (!isAbsolute(dataDir)) reasons.ZALO_DATA_DIR = 'not an absolute path';
     const keyFile = value(env[KEY_FILE]);
     credentialsKeyFile = keyFile === undefined ? null : normalize(keyFile);
     if (keyFile !== undefined && !isAbsolute(keyFile)) reasons[KEY_FILE] = 'not an absolute path';
@@ -147,22 +140,62 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     if (http !== 'true' && http !== 'false') reasons.ZALO_DEV_HTTP = 'not true or false';
   }
 
+  const fileMode = nodeEnv !== 'production' && value(env.ZALO_ACCOUNTS) !== undefined;
+  const db = fileMode ? null : readDb(env, nodeEnv, reasons);
+  let crypto: CryptoConfig | null = null;
+  if (db) {
+    const parsed = parseCryptoConfig(env, nodeEnv === 'production');
+    if (parsed.ok) crypto = parsed.value;
+    else
+      for (const name of [...parsed.missing, ...parsed.invalid])
+        reasons[name] = 'invalid crypto configuration';
+    for (const name of ['ZALO_ACCOUNTS', KEY_FILE]) {
+      if (value(env[name])) reasons[name] = 'not with the database account source';
+    }
+  }
+  if (Object.keys(reasons).length > 0) throw new GatewayConfigError(reasons);
+  return Object.freeze({
+    db,
+    crypto,
+    accounts: Object.freeze(accounts),
+    dataDir,
+    credentialsKeyFile,
+    ...runtime,
+    devHttp,
+  });
+}
+
+/** Child runtime only: no account directory, database or master-key configuration. */
+export function loadChildConfig(env: Env) {
+  const reasons: Record<string, string> = {};
+  const config = readSessionConfig(env, reasons);
+  if (Object.keys(reasons).length) throw new GatewayConfigError(reasons);
+  return config;
+}
+
+function readSessionConfig(env: Env, reasons: Record<string, string>) {
+  // As the API: unset or empty = production; whitespace only is invalid, never production.
+  const rawEnv = env.NODE_ENV === '' ? undefined : env.NODE_ENV?.trim();
+  let nodeEnv: NodeEnv = 'production';
+  if (rawEnv === 'development' || rawEnv === 'test') nodeEnv = rawEnv;
+  else if (rawEnv !== undefined && rawEnv !== 'production') reasons.NODE_ENV = 'not an environment';
+
+  // Any case, as the API reads LOG_LEVEL.
+  const rawLevel = value(env.LOG_LEVEL)?.toLowerCase() ?? 'info';
+  const logLevel = LOG_LEVELS.find((level) => level === rawLevel) ?? 'info';
+  if (logLevel !== rawLevel) reasons.LOG_LEVEL = 'not a log level';
+
   const hours = intIn(value(env.ZALO_STREAM_TRIM_AGE_HOURS) ?? '72', 1, 720);
   if (hours === undefined) reasons.ZALO_STREAM_TRIM_AGE_HOURS = 'not an hour count 1-720';
   const pinHours = intIn(value(env.ZALO_DEAD_PIN_MAX_HOURS) ?? '168', 1, 2160);
   if (pinHours === undefined) reasons.ZALO_DEAD_PIN_MAX_HOURS = 'not an hour count 1-2160';
   const redis = readRedis(env, nodeEnv, reasons);
-  if (Object.keys(reasons).length > 0) throw new GatewayConfigError(reasons);
   return Object.freeze({
     nodeEnv,
     logLevel,
-    accounts: Object.freeze(accounts),
-    dataDir,
-    credentialsKeyFile,
     redis,
     streamTrimAgeMs: hours! * 3_600_000,
     deadPinMaxMs: pinHours! * 3_600_000,
-    devHttp,
   });
 }
 
@@ -186,5 +219,26 @@ function readRedis(env: Env, nodeEnv: NodeEnv, reasons: Record<string, string>) 
     port: port ?? 0,
     db: db ?? 0,
     password: password === undefined ? null : () => password,
+  });
+}
+
+function readDb(env: Env, nodeEnv: NodeEnv, reasons: Record<string, string>) {
+  const password = env.DB_GATEWAY_PASSWORD;
+  if (!value(password)) {
+    if (nodeEnv === 'production') reasons.DB_GATEWAY_PASSWORD = 'required in production';
+    return null;
+  }
+  for (const name of ['DB_HOST', 'DB_NAME']) if (!value(env[name])) reasons[name] = 'required';
+  const port = intIn(value(env.DB_PORT) ?? '5432', 1, 65535);
+  const max = intIn(value(env.DB_POOL_MAX) ?? '4', 1, 20);
+  if (port === undefined) reasons.DB_PORT = 'not a port';
+  if (max === undefined) reasons.DB_POOL_MAX = 'not a pool size 1-20';
+  return Object.freeze({
+    host: value(env.DB_HOST) ?? '',
+    port: port ?? 0,
+    database: value(env.DB_NAME) ?? '',
+    user: value(env.DB_GATEWAY_USER) ?? 'spa_gateway',
+    password: () => password!,
+    max: max ?? 0,
   });
 }

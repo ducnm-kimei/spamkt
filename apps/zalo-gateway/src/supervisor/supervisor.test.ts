@@ -7,6 +7,7 @@
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGatewayLogger } from '../logger.js';
+import { GatewayDbError } from '../db/gateway-db.js';
 import { CredentialStoreError } from '../session/credentials.js';
 import { MAX_PENDING_REQUESTS, MAX_QUOTA_SKEW_MS, type SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
@@ -995,5 +996,166 @@ describe('Supervisor view() and send()', () => {
     expect(ids).toHaveLength(2); // attempt 1 again: still open, not posted twice
     expect(new Set([...ids, c.externalMessageId]).size).toBe(3);
     expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});
+
+describe('account reconciliation', () => {
+  const running = { ...A, desiredState: 'running' as const };
+  it('adds, stops, resumes and removes accounts, serially and idempotently', async () => {
+    const s = setup({ accounts: [] });
+    await s.supervisor.reconcile([running]);
+    expect(s.forks).toEqual([A.channelAccountId]);
+    await s.supervisor.reconcile([running]);
+    expect(s.forks).toHaveLength(1);
+    const stopped = s.supervisor.reconcile([{ ...running, desiredState: 'stopped' }]);
+    const resumed = s.supervisor.reconcile([running]); // waits for the stop/drain
+    await flush();
+    expect(s.children[0]!.of('stop')).toHaveLength(1);
+    expect(s.forks).toHaveLength(1);
+    s.children[0]!.exit(CHILD_EXIT.stopped);
+    await stopped;
+    await resumed;
+    expect(s.supervisor.state(A.channelAccountId)).toBe('running');
+    expect(s.forks).toHaveLength(2);
+    const removed = s.supervisor.reconcile([]);
+    await flush();
+    expect(s.children[1]!.of('stop')).toHaveLength(1);
+    s.children[1]!.exit(CHILD_EXIT.stopped);
+    await removed;
+    expect(s.supervisor.state(A.channelAccountId)).toBeUndefined();
+    await s.supervisor.stop();
+    await s.supervisor.reconcile([running]);
+    expect(s.forks).toHaveLength(2);
+  });
+  it('rests in stopped until a later running listing', async () => {
+    const s = setup({ accounts: [] });
+    await s.supervisor.reconcile([{ ...running, desiredState: 'stopped' }]);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('stopped');
+    expect(s.forks).toEqual([]);
+    await s.supervisor.reconcile([running]);
+    const stopped = s.supervisor.reconcile([{ ...running, desiredState: 'stopped' }]);
+    await flush();
+    s.children[0]!.exit(CHILD_EXIT.stopped);
+    await stopped;
+    expect(s.supervisor.state(A.channelAccountId)).toBe('stopped');
+    await s.supervisor.stop();
+  });
+  it.each([CHILD_EXIT.blocked, CHILD_EXIT.terminal])(
+    'never relaunches a resting verdict %s',
+    async (code) => {
+      const s = setup({ accounts: [] });
+      await s.supervisor.reconcile([running]);
+      s.children[0]!.exit(code);
+      await flush();
+      expect(['blocked', 'terminal']).toContain(s.supervisor.state(A.channelAccountId));
+      await s.supervisor.reconcile([{ ...running, desiredState: 'stopped' }]);
+      await s.supervisor.reconcile([running]);
+      expect(s.forks).toHaveLength(1);
+      await s.supervisor.stop();
+    },
+  );
+  it('ignores a tenant conflict and logs a code without ids lists', async () => {
+    const s = setup({ accounts: [] });
+    await s.supervisor.reconcile([running]);
+    await s.supervisor.reconcile([
+      { ...running, tenantId: '0199c000-0000-7000-8000-000000000002', desiredState: 'stopped' },
+    ]);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('running');
+    expect(s.forks).toHaveLength(1);
+    expect(s.logs()).toContainEqual(
+      expect.objectContaining({ msg: 'supervisor.reconcile', code: 'ACCOUNT_SCOPE_CONFLICT' }),
+    );
+    const stopped = s.supervisor.stop();
+    s.children[0]!.exit(CHILD_EXIT.stopped);
+    await stopped;
+  });
+  it('does not fork after stop while a store read is pending', async () => {
+    const loading = Promise.withResolvers<null>();
+    const s = setup({
+      accounts: [],
+      credentials: { load: () => loading.promise, save: async () => undefined },
+    });
+    // Constructor/start launch is separate from the reconcile chain.
+    const added = s.supervisor.reconcile([running]);
+    await flush();
+    const stopping = s.supervisor.stop();
+    loading.resolve(null);
+    await added;
+    await stopping;
+    expect(s.forks).toEqual([]);
+  });
+});
+
+describe('reconciliation drain failures', () => {
+  it.each(['stopped', 'removed'] as const)(
+    'wakes a retrying terminal marker when %s without stopping the gateway',
+    async (desired) => {
+      const s = setup({ accounts: [ACCOUNTS[0]!] });
+      s.quota.markTerminal.mockRejectedValue(new QuotaStoreError('QUOTA_STATE_IO'));
+      const { a } = await started(s);
+      a.exit(CHILD_EXIT.terminal);
+      await flush();
+      expect(s.quota.markTerminal).toHaveBeenCalledTimes(1);
+      const listed: import('../db/gateway-db.js').ListedAccount[] = [
+        { ...B, desiredState: 'running' },
+      ];
+      if (desired === 'stopped') listed.push({ ...A, desiredState: 'stopped' });
+      await s.supervisor.reconcile(listed);
+      expect(s.quota.markTerminal).toHaveBeenCalledTimes(2); // woken for one final attempt
+      expect(s.supervisor.state(A.channelAccountId)).toBe(
+        desired === 'removed' ? undefined : 'terminal',
+      );
+      expect(s.supervisor.state(B.channelAccountId)).toBe('running');
+      await s.advance(RESTART_MAX_MS);
+      expect(s.quota.markTerminal).toHaveBeenCalledTimes(2);
+      const stopped = s.supervisor.stop();
+      s.childOf(B.channelAccountId)[0]!.exit(CHILD_EXIT.stopped);
+      await stopped;
+    },
+  );
+  it('bounds a hung write, launches other accounts immediately and retains the old slot until drained', async () => {
+    const s = setup({ accounts: [ACCOUNTS[0]!] });
+    const saved = Promise.withResolvers<void>();
+    s.credentials.save.mockImplementationOnce(() => saved.promise);
+    const { a } = await started(s);
+    a.emit('message', { type: 'credentials', ...A, credentials: CREDS });
+    await flush();
+    a.exit(CHILD_EXIT.stopped);
+    await flush();
+    // Unrequested exit schedules a restart, which removal must cancel.
+    let done = false;
+    const reconcile = s.supervisor.reconcile([{ ...B, desiredState: 'running' }]).then(() => {
+      done = true;
+    });
+    await flush();
+    expect(s.supervisor.state(B.channelAccountId)).toBe('running');
+    expect(done).toBe(false);
+    await s.advance(STOP_FLUSH_MS);
+    await reconcile;
+    expect(done).toBe(true);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('stopped'); // retained, writes still in flight
+    expect(s.logs()).toContainEqual(expect.objectContaining({ code: 'RECONCILE_DRAIN_TIMEOUT' }));
+    saved.resolve();
+    await flush();
+    await s.supervisor.reconcile([{ ...B, desiredState: 'running' }]);
+    expect(s.supervisor.state(A.channelAccountId)).toBeUndefined();
+    const stopped = s.supervisor.stop();
+    s.childOf(B.channelAccountId)[0]!.exit(CHILD_EXIT.stopped);
+    await stopped;
+  });
+  it('retries DB_FAILED preparation without blocking or consuming the crash budget', async () => {
+    const s = setup({ accounts: [ACCOUNTS[0]!] });
+    s.credentials.load.mockRejectedValueOnce(new GatewayDbError('DB_FAILED'));
+    s.supervisor.start();
+    await flush();
+    expect(s.supervisor.state(A.channelAccountId)).toBe('waiting');
+    expect(s.forks).toEqual([]);
+    expect(s.logs()).toContainEqual(expect.objectContaining({ code: 'DB_FAILED' }));
+    await s.advance(RESTART_BASE_MS);
+    expect(s.supervisor.state(A.channelAccountId)).toBe('running');
+    expect(s.quota.markTerminal).not.toHaveBeenCalled();
+    const stopped = s.supervisor.stop();
+    s.children[0]!.exit(CHILD_EXIT.stopped);
+    await stopped;
   });
 });

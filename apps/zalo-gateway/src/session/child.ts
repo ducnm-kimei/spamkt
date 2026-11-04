@@ -1,7 +1,7 @@
 // The session child's entrypoint (ADR 0001): importing it does nothing; run as
 // `fork(child.ts, [tenantId, channelAccountId])` it only listens for IPC. Config and Redis come at
 // `start`, credentials only in that message (never argv or env). Logs carry codes only.
-import { scopeId, loadGatewayConfig, type Env } from '../config.js';
+import { scopeId, loadChildConfig, type Env } from '../config.js';
 import { createGatewayLogger, GATEWAY_LOG, type GatewayLogger } from '../logger.js';
 import { isDirectRun } from '../entry.js';
 import { redisTrimClient } from '../channel/stream-trim.js';
@@ -33,7 +33,7 @@ export function throttled(report: (code: string, count: number) => void, windowM
 
 /** Opens the account's Redis from the gateway configuration (password never in a URL, #118). */
 export async function openStore(env: Env, log: GatewayLogger): Promise<WorkerStore> {
-  const config = loadGatewayConfig(env); // GatewayConfigError: the worker blocks
+  const config = loadChildConfig(env); // GatewayConfigError: the worker blocks
   const warn = throttled((code, count) => log.warn(GATEWAY_LOG.sessionError, { code, count }));
   const onError = ({ code }: { code?: unknown }) => warn(typeof code === 'string' ? code : 'REDIS');
   const redis = await connectRedis(config.redis, { onError }); // ioredis reports every retry
