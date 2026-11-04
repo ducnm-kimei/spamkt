@@ -9,8 +9,8 @@ import {
   type MediaFetch,
   type MediaScheduler,
 } from '@spamkt/shared';
-import type { Tx } from '../../../platform/db/index.js';
-import type { JobHandlers } from '../../../platform/queue/index.js';
+import { sqlStateOf, type Tx } from '../../../platform/db/index.js';
+import { classify, JobRejectedError, type JobHandlers } from '../../../platform/queue/index.js';
 import { MediaStorageError, type MediaStorage } from '../../../platform/storage/media-storage.js';
 
 type Pending = {
@@ -23,7 +23,7 @@ type Pending = {
 };
 async function claimPending(tx: Tx, messageId: string) {
   return (
-    await tx.execute<Pending>(sql`UPDATE attachments SET attempts = attempts + 1, updated_at = now()
+    await tx.execute<Pending>(sql`UPDATE attachments SET attempts = LEAST(attempts + 1, 100), updated_at = now()
     WHERE message_id = ${messageId} AND status = 'pending'
     RETURNING id, position, kind, source_url AS "sourceUrl", message_sent_at::text AS "messageSentAt", attempts`)
   ).rows.sort((a, b) => a.position - b.position);
@@ -32,7 +32,8 @@ async function messageAccount(tx: Tx, messageId: string, sentAt: string) {
   return (
     await tx.execute<{
       channelAccountId: string;
-    }>(sql`SELECT channel_account_id AS "channelAccountId"
+      recalledAt: string | null;
+    }>(sql`SELECT channel_account_id AS "channelAccountId", recalled_at::text AS "recalledAt"
     FROM messages WHERE id = ${messageId} AND sent_at = ${sentAt}`)
   ).rows[0];
 }
@@ -50,7 +51,25 @@ async function markFailed(tx: Tx, id: string, code: string) {
     updated_at = now() WHERE id = ${id} AND status = 'pending'`);
 }
 
-export const MEDIA_MAX_ATTEMPTS = 5;
+async function failPending(tx: Tx, messageId: string) {
+  await tx.execute(sql`UPDATE attachments SET status = 'failed', error_code = 'job_exhausted',
+    source_url = NULL, updated_at = now() WHERE message_id = ${messageId} AND status = 'pending'`);
+}
+
+// Prefer the bounded reader's safe content type; sniff only as a fallback. Its generic
+// ftyp fallback is too broad, so unrecognised ISO BMFF brands remain opaque here.
+function mediaType(bytes: Uint8Array, contentType: string): string {
+  if (contentType !== 'application/octet-stream') return contentType;
+  if (new TextDecoder('latin1').decode(bytes.subarray(4, 8)) === 'ftyp') {
+    const brand = new TextDecoder('latin1').decode(bytes.subarray(8, 12));
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+    const sniffed = sniffMediaType(bytes);
+    if (sniffed !== 'video/mp4' || ['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'M4V '].includes(brand))
+      return sniffed;
+    return 'application/octet-stream';
+  }
+  return sniffMediaType(bytes);
+}
 export class MediaRetryError extends Error {
   constructor(readonly code: string) {
     super('media download must be retried');
@@ -70,7 +89,6 @@ const scheduler: MediaScheduler = {
 export function mediaDownloadHandlers(deps: {
   fetch: MediaFetch;
   storage: Pick<MediaStorage, 'mediaKey' | 'putObject'>;
-  maxAttempts?: number;
   timeoutMs?: number;
   scheduler?: MediaScheduler;
   destination?: DestinationStream;
@@ -85,70 +103,108 @@ export function mediaDownloadHandlers(deps: {
       1: {
         async run(data, job) {
           const messageId = data.messageId as string;
-          const claimed = await job.inTenant(async (tx) => {
-            const rows = await claimPending(tx, messageId);
-            if (!rows.length) return undefined;
-            const account = await messageAccount(tx, messageId, rows[0]!.messageSentAt);
-            if (!account) {
-              for (const row of rows) await markFailed(tx, row.id, 'invalid_ref');
-              return undefined;
-            }
-            return { rows, channelAccountId: account.channelAccountId };
-          });
-          if (!claimed) return;
           let retryCode: string | undefined;
-          for (const row of claimed.rows) {
-            try {
-              if (row.sourceUrl === null) throw new MediaError('invalid_ref');
-              const { bytes } = await downloadMedia(
-                {
-                  tenantId: job.tenantId,
-                  channelAccountId: claimed.channelAccountId,
-                  externalEventId: row.id,
-                  href: row.sourceUrl,
-                },
-                { maxBytes: DEFAULT_MEDIA_MAX_BYTES },
-                {
-                  account: {
+          try {
+            const claimed = await job.inTenant(async (tx) => {
+              const rows = await claimPending(tx, messageId);
+              if (!rows.length) return undefined;
+              const account = await messageAccount(tx, messageId, rows[0]!.messageSentAt);
+              if (!account || account.recalledAt !== null) {
+                for (const row of rows)
+                  await markFailed(tx, row.id, account ? 'recalled' : 'invalid_ref');
+                return undefined;
+              }
+              return { rows, channelAccountId: account.channelAccountId };
+            });
+            if (!claimed) return;
+            for (const row of claimed.rows) {
+              try {
+                const current = await job.inTenant((tx) =>
+                  messageAccount(tx, messageId, row.messageSentAt),
+                );
+                if (!current || current.recalledAt !== null) {
+                  await job.inTenant((tx) =>
+                    markFailed(tx, row.id, current ? 'recalled' : 'invalid_ref'),
+                  );
+                  continue;
+                }
+                if (row.sourceUrl === null) throw new MediaError('invalid_ref');
+                const { bytes, contentType } = await downloadMedia(
+                  {
                     tenantId: job.tenantId,
                     channelAccountId: claimed.channelAccountId,
-                    kind: 'zalo_personal',
+                    externalEventId: row.id,
+                    href: row.sourceUrl,
                   },
-                  fetch: deps.fetch,
-                  scheduler: deps.scheduler ?? scheduler,
-                  timeoutMs: deps.timeoutMs,
-                },
-              );
-              const mimeType = sniffMediaType(bytes);
-              const storageKey = deps.storage.mediaKey(
-                job.tenantId,
-                row.messageSentAt,
-                messageId,
-                row.id,
-              );
-              await deps.storage.putObject(job.tenantId, storageKey, bytes, mimeType);
-              await job.inTenant((tx) =>
-                markStored(tx, row.id, { storageKey, mimeType, sizeBytes: bytes.byteLength }),
-              );
-            } catch (error) {
-              if (
-                !(error instanceof MediaError) &&
-                !(error instanceof MediaStorageError && error.code === 'storage_failed')
-              )
-                throw error;
-              const code = error.code;
-              const permanent = PERMANENT_MEDIA_ERRORS.some((c) => c === code);
-              const failed = permanent || row.attempts >= (deps.maxAttempts ?? MEDIA_MAX_ATTEMPTS);
-              if (failed) await job.inTenant((tx) => markFailed(tx, row.id, code));
-              else retryCode = code;
-              logger.warn(failed ? 'media.failed' : 'media.retry', {
-                tenantId: job.tenantId,
-                jobId: job.jobId,
-                attachmentId: row.id,
-                code,
-              });
+                  { maxBytes: DEFAULT_MEDIA_MAX_BYTES },
+                  {
+                    account: {
+                      tenantId: job.tenantId,
+                      channelAccountId: claimed.channelAccountId,
+                      kind: 'zalo_personal',
+                    },
+                    fetch: deps.fetch,
+                    scheduler: deps.scheduler ?? scheduler,
+                    timeoutMs: deps.timeoutMs,
+                  },
+                );
+                const mimeType = mediaType(bytes, contentType);
+                const storageKey = deps.storage.mediaKey(
+                  job.tenantId,
+                  row.messageSentAt,
+                  messageId,
+                  row.id,
+                );
+                await deps.storage.putObject(job.tenantId, storageKey, bytes, mimeType);
+                await job.inTenant(async (tx) => {
+                  const current = await messageAccount(tx, messageId, row.messageSentAt);
+                  if (!current || current.recalledAt !== null)
+                    await markFailed(tx, row.id, current ? 'recalled' : 'invalid_ref');
+                  else
+                    await markStored(tx, row.id, {
+                      storageKey,
+                      mimeType,
+                      sizeBytes: bytes.byteLength,
+                    });
+                });
+              } catch (error) {
+                const code =
+                  error instanceof MediaError || error instanceof MediaStorageError
+                    ? error.code
+                    : 'processing_failed';
+                const permanent =
+                  PERMANENT_MEDIA_ERRORS.some((c) => c === code) ||
+                  (error instanceof MediaStorageError && code === 'invalid_key') ||
+                  classify(error) instanceof JobRejectedError ||
+                  sqlStateOf(error) === '23505';
+                let failed = false;
+                try {
+                  if (permanent) {
+                    await job.inTenant((tx) => markFailed(tx, row.id, code));
+                    failed = true;
+                  } else {
+                    retryCode = code;
+                    if (code === 'storage_failed')
+                      await job.inTenant(async (tx) => {
+                        await tx.execute(sql`UPDATE attachments SET attempts = GREATEST(attempts - 1, 0), updated_at = now()
+                      WHERE id = ${row.id} AND status = 'pending'`);
+                      });
+                  }
+                } catch {
+                  retryCode = 'processing_failed'; // Keep later attachments independent of a DB write failure.
+                }
+                logger.warn(failed ? 'media.failed' : 'media.retry', {
+                  tenantId: job.tenantId,
+                  jobId: job.jobId,
+                  attachmentId: row.id,
+                  code,
+                });
+              }
             }
+          } catch {
+            retryCode = 'processing_failed';
           }
+          if (job.finalAttempt) await job.inTenant((tx) => failPending(tx, messageId));
           if (retryCode) throw new MediaRetryError(retryCode);
         },
       },

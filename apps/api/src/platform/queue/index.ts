@@ -157,6 +157,7 @@ export async function enqueue(
 export interface JobContext {
   readonly tenantId: string;
   readonly jobId: string; // the outbox event id, the same on every delivery
+  readonly finalAttempt?: boolean; // BullMQ retry budget, not attachment download count
   readonly channelAccountId?: string; // a send job's account (the queue's, the tenant's)
 }
 
@@ -185,7 +186,8 @@ export interface JobProcessorOptions {
   readonly unknownMaxAgeMs?: number;
 }
 
-export type ProcessorJob = Pick<Job, 'data' | 'timestamp' | 'moveToDelayed'>;
+export type ProcessorJob = Pick<Job, 'data' | 'timestamp' | 'moveToDelayed'> &
+  Partial<Pick<Job, 'attemptsMade' | 'opts'>>;
 
 /** The job worker's log lines: declared fields only, the error as type + codes (errorFields). */
 const JOB_LOG_SPEC = {
@@ -220,7 +222,7 @@ const PERMANENT_JOB_CODES = new Set<JobErrorCode>([
 const PERMANENT_DB_CODES = new Set(['TENANT_ID_INVALID', 'TX_NESTED', 'TX_ABORTED', 'TX_TAMPERED']);
 
 /** A handler failure as `duplicate` (23505), or the fixed error BullMQ gets. */
-function classify(error: unknown): FixedJobError | 'duplicate' {
+export function classify(error: unknown): FixedJobError | 'duplicate' {
   if (error instanceof JobRejectedError) return error;
   const sqlState = sqlStateOf(error);
   if (sqlState === '23505') return 'duplicate';
@@ -284,7 +286,12 @@ export function jobProcessor(
     }
     const data = schema.safeParse(envelope.data);
     if (!data.success) return fail(new JobRejectedError('JOB_DATA_INVALID'));
-    const context: JobContext = { tenantId: tenantId!, jobId: jobId!, channelAccountId: account };
+    const context: JobContext = {
+      tenantId: tenantId!,
+      jobId: jobId!,
+      channelAccountId: account,
+      finalAttempt: (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts ?? 1),
+    };
     try {
       if (!('handle' in handler)) {
         await handler.run(data.data as Record<string, unknown>, {

@@ -24,7 +24,7 @@ const logger = createJobLogger(
   }),
 );
 afterAll(closeDatabase);
-async function execute(runner: JobRunner) {
+async function execute(runner: JobRunner, attemptsMade = 0, attempts = 8) {
   const tenantId = await createTestTenant(`Runner ${uuidv7()}`);
   const processor = jobProcessor('media', { 'media.download': { 1: runner } }, logger);
   await processor({
@@ -35,12 +35,30 @@ async function execute(runner: JobRunner) {
       version: 1,
       data: { messageId: uuidv7() },
     },
+    attemptsMade,
+    opts: { attempts },
     timestamp: Date.now(),
     moveToDelayed: async () => undefined,
   });
   return tenantId;
 }
 describe('short transaction job runner', () => {
+  it.each<[number, number, boolean]>([
+    [0, 8, false],
+    [4, 8, false],
+    [7, 8, true],
+    [0, 1, true],
+  ])('passes final attempt metadata (%i/%i)', async (made, attempts, final) => {
+    await execute(
+      {
+        async run(_data, job) {
+          expect(job.finalAttempt).toBe(final);
+        },
+      },
+      made,
+      attempts,
+    );
+  });
   it('runs outside a transaction and opens two independent tenant transactions', async () => {
     const ids: string[] = [];
     await execute({

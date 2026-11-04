@@ -177,8 +177,17 @@ describe('platform auth settings', () => {
     expect(env).not.toHaveProperty('PLATFORM_TOTP_KEY');
   });
 
-  it('the worker reads and requires nothing', () => {
-    const worker = { APP_ROLE: 'worker', DB_RELAY_USER: 'spa_relay', DB_RELAY_PASSWORD: 'relay' };
+  it('the worker reads and requires no platform auth settings', () => {
+    const worker = {
+      APP_ROLE: 'worker',
+      DB_RELAY_USER: 'spa_relay',
+      DB_RELAY_PASSWORD: 'relay',
+      STORAGE_ENDPOINT: 'http://minio:9000',
+      STORAGE_PUBLIC_ENDPOINT: 'https://files.example.vn',
+      STORAGE_BUCKET: 'spamkt-test',
+      STORAGE_ACCESS_KEY_ID: 'test-key',
+      STORAGE_SECRET_ACCESS_KEY_FILE: file('test-secret-value'),
+    };
     // Even with the api's platform settings present (and unread): none ends up in its config.
     expect(load({ ...platform, ...worker }).platformAuth).toBeUndefined();
     expect(load({ ...production, ...worker }).platformAuth).toBeUndefined();

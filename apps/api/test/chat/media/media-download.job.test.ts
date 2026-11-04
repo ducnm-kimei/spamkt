@@ -78,7 +78,7 @@ const snapshot = (f: Fixture) =>
           error_code: string | null;
           updated_at: string;
         }>(
-          sql`SELECT id, status, storage_key, source_url, mime_type, size_bytes, attempts, error_code, updated_at FROM attachments WHERE message_id = ${f.messageId}`,
+          sql`SELECT id, status, storage_key, source_url, mime_type, size_bytes, attempts, error_code, updated_at FROM attachments WHERE message_id = ${f.messageId} ORDER BY position`,
         )
       ).rows,
   );
@@ -92,11 +92,16 @@ function runner(fetch: MediaFetch, store = storage) {
     logLevel: 'debug',
   });
 }
-async function run(f: Fixture, handlers: ReturnType<typeof runner>, tenantId = f.tenantId) {
+async function run(
+  f: Fixture,
+  handlers: ReturnType<typeof runner>,
+  tenantId = f.tenantId,
+  overrides: Partial<Parameters<JobRunner['run']>[1]> = {},
+) {
   const handler = handlers['media.download']![1] as JobRunner;
   await handler.run(
     { messageId: f.messageId },
-    { tenantId, jobId: uuidv7(), inTenant: (fn) => withTenant(tenantId, fn) },
+    { tenantId, jobId: uuidv7(), inTenant: (fn) => withTenant(tenantId, fn), ...overrides },
   );
 }
 afterEach(() => h.stop());
@@ -118,8 +123,250 @@ afterAll(async () => {
     await closeDatabase();
   }
 });
+async function addAttachment(f: Fixture) {
+  const id = uuidv7();
+  await withTenant(f.tenantId, (tx) =>
+    tx.execute(sql`INSERT INTO attachments
+    (id, tenant_id, message_id, message_sent_at, position, kind, status, source_url)
+    SELECT ${id}, tenant_id, message_id, message_sent_at, 1, kind, 'pending', source_url
+    FROM attachments WHERE message_id = ${f.messageId} AND position = 0`),
+  );
+  return id;
+}
 describe('media download job', () => {
-  it('stores bytes with sniffed MIME, then reruns without fetching or modifying the row', async () => {
+  it('does not consume attachment attempts during a storage outage and recovers on attempt eight', async () => {
+    const f = await fixture();
+    let calls = 0;
+    const handlers = mediaDownloadHandlers({
+      fetch: async () => response(),
+      storage: {
+        mediaKey: storage.mediaKey.bind(storage),
+        putObject: async (...args) => {
+          if (++calls < 8) throw new MediaStorageError('storage_failed');
+          await storage.putObject(...args);
+        },
+      },
+      destination: h.destination,
+    });
+    for (let i = 0; i < 7; i++) {
+      await expect(run(f, handlers)).rejects.toMatchObject({ code: 'storage_failed' });
+      expect((await snapshot(f))[0]).toMatchObject({
+        status: 'pending',
+        attempts: 0,
+        source_url: 'https://f1.zdn.vn/p.jpg',
+      });
+    }
+    await run(f, handlers, f.tenantId, { finalAttempt: true });
+    expect((await snapshot(f))[0]).toMatchObject({ status: 'stored', attempts: 1 });
+  });
+  it('clears a storage outage only when BullMQ exhausts the final attempt', async () => {
+    const f = await fixture();
+    const handlers = mediaDownloadHandlers({
+      fetch: async () => response(),
+      storage: {
+        mediaKey: storage.mediaKey.bind(storage),
+        putObject: async () => {
+          throw new MediaStorageError('storage_failed');
+        },
+      },
+      destination: h.destination,
+    });
+    const processor = jobProcessor('media', handlers, createJobLogger('debug', h.destination));
+    await expect(
+      processor({
+        data: {
+          tenantId: f.tenantId,
+          jobId: uuidv7(),
+          type: 'media.download',
+          version: 1,
+          data: { messageId: f.messageId },
+        },
+        attemptsMade: 7,
+        opts: { attempts: 8 },
+        timestamp: Date.now(),
+        moveToDelayed: async () => undefined,
+      }),
+    ).rejects.toMatchObject({ code: 'JOB_HANDLER_FAILED' });
+    expect((await snapshot(f))[0]).toMatchObject({
+      status: 'failed',
+      error_code: 'job_exhausted',
+      source_url: null,
+      attempts: 0,
+    });
+  });
+  it('marks invalid_key permanent and still tries later attachments', async () => {
+    const f = await fixture();
+    await addAttachment(f);
+    const first = (await snapshot(f))[0]!.id;
+    const handlers = mediaDownloadHandlers({
+      fetch: async () => response(),
+      storage: {
+        mediaKey: (...args) => {
+          if (args[3] === first) throw new MediaStorageError('invalid_key');
+          return storage.mediaKey(...args);
+        },
+        putObject: storage.putObject.bind(storage),
+      },
+      destination: h.destination,
+    });
+    await run(f, handlers);
+    expect((await snapshot(f)).map((r) => [r.status, r.error_code])).toEqual([
+      ['failed', 'invalid_key'],
+      ['stored', null],
+    ]);
+  });
+  it.each(['23514', '40001'])(
+    'isolates a markStored DB error (%s) from later attachments',
+    async (code) => {
+      const f = await fixture();
+      await addAttachment(f);
+      let uploads = 0;
+      let failNext = false;
+      const handlers = mediaDownloadHandlers({
+        fetch: async () => response(),
+        storage: {
+          mediaKey: storage.mediaKey.bind(storage),
+          putObject: async (...args) => {
+            await storage.putObject(...args);
+            if (++uploads === 1) failNext = true;
+          },
+        },
+        destination: h.destination,
+      });
+      const inTenant: Parameters<JobRunner['run']>[1]['inTenant'] = (fn) => {
+        if (failNext) {
+          failNext = false;
+          return Promise.reject(Object.assign(new Error('DB failure'), { code }));
+        }
+        return withTenant(f.tenantId, fn);
+      };
+      if (code === '23514') await run(f, handlers, f.tenantId, { inTenant });
+      else
+        await expect(run(f, handlers, f.tenantId, { inTenant })).rejects.toMatchObject({
+          code: 'processing_failed',
+        });
+      expect((await snapshot(f)).map((r) => r.status)).toEqual([
+        code === '23514' ? 'failed' : 'pending',
+        'stored',
+      ]);
+      if (code === '23514') expect((await snapshot(f))[0]!.error_code).toBe('processing_failed');
+    },
+  );
+  it('retries an unknown row error, tries later rows, and finalises remaining pending rows on exhaustion', async () => {
+    const f = await fixture();
+    await addAttachment(f);
+    const first = (await snapshot(f))[0]!.id;
+    const handlers = mediaDownloadHandlers({
+      fetch: async () => response(),
+      storage: {
+        mediaKey: (...args) => {
+          if (args[3] === first) throw new Error('unknown failure');
+          return storage.mediaKey(...args);
+        },
+        putObject: storage.putObject.bind(storage),
+      },
+      destination: h.destination,
+    });
+    await expect(run(f, handlers)).rejects.toMatchObject({ code: 'processing_failed' });
+    expect((await snapshot(f)).map((r) => r.status)).toEqual(['pending', 'stored']);
+    await expect(run(f, handlers, f.tenantId, { finalAttempt: true })).rejects.toMatchObject({
+      code: 'processing_failed',
+    });
+    expect((await snapshot(f)).map((r) => [r.status, r.error_code])).toEqual([
+      ['failed', 'job_exhausted'],
+      ['stored', null],
+    ]);
+  });
+  it('finalises pending rows even when claiming fails on the last attempt', async () => {
+    const f = await fixture();
+    let fail = true;
+    await expect(
+      run(
+        f,
+        runner(async () => response()),
+        f.tenantId,
+        {
+          finalAttempt: true,
+          inTenant: (fn) => {
+            if (fail) {
+              fail = false;
+              return Promise.reject(new Error('claim failed'));
+            }
+            return withTenant(f.tenantId, fn);
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'processing_failed' });
+    expect((await snapshot(f))[0]).toMatchObject({
+      status: 'failed',
+      error_code: 'job_exhausted',
+      source_url: null,
+    });
+  });
+  it('skips recalled messages without fetching or storing media', async () => {
+    const f = await fixture();
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`UPDATE messages SET recalled_at = now() WHERE id = ${f.messageId}`),
+    );
+    const fetch = vi.fn<MediaFetch>(async () => response());
+    await run(f, runner(fetch));
+    expect(fetch).not.toHaveBeenCalled();
+    expect((await snapshot(f))[0]).toMatchObject({
+      status: 'failed',
+      error_code: 'recalled',
+      storage_key: null,
+    });
+    expect(await objects(f.tenantId)).toHaveLength(0);
+  });
+  it('does not mark stored if a recall arrives while the download is running', async () => {
+    const f = await fixture();
+    await run(
+      f,
+      runner(async () => {
+        await withTenant(f.tenantId, (tx) =>
+          tx.execute(sql`UPDATE messages SET recalled_at = now() WHERE id = ${f.messageId}`),
+        );
+        return response();
+      }),
+    );
+    expect((await snapshot(f))[0]).toMatchObject({
+      status: 'failed',
+      error_code: 'recalled',
+      storage_key: null,
+    });
+  });
+  it.each([
+    ['avif', 'image/avif'],
+    ['avis', 'image/avif'],
+    ['zzzz', 'application/octet-stream'],
+    ['mp42', 'video/mp4'],
+  ])('uses a conservative fallback for ftyp brand %s', async (brand, mime) => {
+    const f = await fixture();
+    const bytes = Buffer.concat([
+      Buffer.from([0, 0, 0, 16]),
+      Buffer.from(`ftyp${brand}`),
+      Buffer.alloc(4),
+    ]);
+    await run(
+      f,
+      runner(async () => ({
+        status: 200,
+        headers: {
+          get: (name) =>
+            name === 'content-length' ? String(bytes.length) : 'application/octet-stream',
+        },
+        body: new ReadableStream({
+          start(c) {
+            c.enqueue(bytes);
+            c.close();
+          },
+        }),
+      })),
+    );
+    expect((await snapshot(f))[0]).toMatchObject({ status: 'stored', mime_type: mime });
+  });
+
+  it('prefers the safe download content type, then reruns without fetching or modifying the row', async () => {
     const f = await fixture();
     const fetch = vi.fn<MediaFetch>(async () => response());
     const handlers = runner(fetch);
@@ -139,7 +386,7 @@ describe('media download job', () => {
     expect(rows[0]).toMatchObject({
       status: 'stored',
       source_url: null,
-      mime_type: 'image/jpeg',
+      mime_type: 'image/png',
       attempts: 1,
     });
     expect(Number(rows[0]!.size_bytes)).toBe(jpeg.length);
@@ -150,7 +397,7 @@ describe('media download job', () => {
       new HeadObjectCommand({ Bucket: bucket, Key: rows[0]!.storage_key! }),
     );
     expect(head.ContentLength).toBe(jpeg.length);
-    expect(head.ContentType).toBe('image/jpeg');
+    expect(head.ContentType).toBe('image/png');
     fetch.mockClear();
     await run(f, handlers);
     expect(fetch).not.toHaveBeenCalled();
@@ -181,23 +428,32 @@ describe('media download job', () => {
     });
     expect(await objects(f.tenantId)).toHaveLength(0);
   });
-  it('retries four times and records the fifth failure', async () => {
-    const f = await fixture();
-    const handlers = runner(async () => {
-      throw new MediaError('fetch_failed');
-    });
-    for (let attempt = 1; attempt < 5; attempt++) {
-      await expect(run(f, handlers)).rejects.toMatchObject({ code: 'fetch_failed' });
-      expect((await snapshot(f))[0]).toMatchObject({ status: 'pending', attempts: attempt });
-    }
-    await run(f, handlers);
-    expect((await snapshot(f))[0]).toMatchObject({
-      status: 'failed',
-      error_code: 'fetch_failed',
-      source_url: null,
-      attempts: 5,
-    });
-  });
+  it.each(['fetch_failed', 'http_error', 'timeout'] as const)(
+    'keeps %s retryable beyond five attempts and clears the URL only on the final job attempt',
+    async (code) => {
+      const f = await fixture();
+      const handlers = runner(async () => {
+        throw new MediaError(code);
+      });
+      for (let attempt = 1; attempt < 8; attempt++) {
+        await expect(run(f, handlers)).rejects.toMatchObject({ code });
+        expect((await snapshot(f))[0]).toMatchObject({
+          status: 'pending',
+          source_url: 'https://f1.zdn.vn/p.jpg',
+          attempts: attempt,
+        });
+      }
+      await expect(run(f, handlers, f.tenantId, { finalAttempt: true })).rejects.toMatchObject({
+        code,
+      });
+      expect((await snapshot(f))[0]).toMatchObject({
+        status: 'failed',
+        error_code: 'job_exhausted',
+        source_url: null,
+        attempts: 8,
+      });
+    },
+  );
   it('overwrites the same object after a crash between upload and markStored', async () => {
     const f = await fixture();
     let crash = true;

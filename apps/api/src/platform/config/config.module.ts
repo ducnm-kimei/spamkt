@@ -420,6 +420,19 @@ function parseApiConfig(env: Env): ApiConfig {
     invalid.push(...platformAuthConfig.invalid);
   }
   const storageConfig = parseStorageConfig(effective, nodeEnv, true);
+  const storageMissing =
+    role === 'worker' &&
+    nodeEnv === 'production' &&
+    storageConfig.ok &&
+    storageConfig.value === undefined;
+  if (storageMissing)
+    missing.push(
+      'STORAGE_ENDPOINT',
+      'STORAGE_PUBLIC_ENDPOINT',
+      'STORAGE_BUCKET',
+      'STORAGE_ACCESS_KEY_ID',
+      'STORAGE_SECRET_ACCESS_KEY_FILE',
+    );
   if (!storageConfig.ok) {
     missing.push(...storageConfig.missing);
     invalid.push(...storageConfig.invalid);
@@ -438,6 +451,7 @@ function parseApiConfig(env: Env): ApiConfig {
     knownNodeEnv === undefined ||
     database === undefined ||
     !storageConfig.ok ||
+    storageMissing ||
     !keyConfig.ok ||
     !pushConfig.ok ||
     !authConfig.ok ||

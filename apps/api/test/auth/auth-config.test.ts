@@ -114,6 +114,11 @@ describe('auth settings', () => {
     const worker = {
       ...env,
       APP_ROLE: 'worker',
+      STORAGE_ENDPOINT: 'http://minio:9000',
+      STORAGE_PUBLIC_ENDPOINT: 'https://files.example.vn',
+      STORAGE_BUCKET: 'spamkt-test',
+      STORAGE_ACCESS_KEY_ID: 'test-key',
+      STORAGE_SECRET_ACCESS_KEY_FILE: file('worker-storage-secret', 'test-secret-value'),
       DB_RELAY_USER: 'spa_relay',
       DB_RELAY_PASSWORD: 'x',
     };

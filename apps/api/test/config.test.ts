@@ -986,6 +986,11 @@ describe('PLATFORM_HOST and TENANT_ROOT_DOMAIN (S1-03h)', () => {
     const worker = {
       ...production,
       APP_ROLE: 'worker',
+      STORAGE_ENDPOINT: 'http://minio:9000',
+      STORAGE_PUBLIC_ENDPOINT: 'https://files.example.vn',
+      STORAGE_BUCKET: 'spamkt-test',
+      STORAGE_ACCESS_KEY_ID: 'test-key',
+      STORAGE_SECRET_ACCESS_KEY_FILE: file('worker-storage-secret', 'test-secret-value'),
       DB_RELAY_USER: 'spa_relay',
       DB_RELAY_PASSWORD: SECRET,
       PLATFORM_HOST: undefined,
@@ -1041,9 +1046,41 @@ describe('worker media storage configuration', () => {
     DB_RELAY_USER: 'spa_relay',
     DB_RELAY_PASSWORD: SECRET,
   };
-  it('starts without storage when STORAGE_* is absent', () => {
-    expect(loadApiConfig(worker).storage).toBeUndefined();
+  it('requires storage for a production worker before starting any services', () => {
+    const error = configError({
+      ...production,
+      APP_ROLE: 'worker',
+      DB_RELAY_USER: 'spa_relay',
+      DB_RELAY_PASSWORD: SECRET,
+    });
+    expect(error.missing).toEqual([
+      'STORAGE_ENDPOINT',
+      'STORAGE_PUBLIC_ENDPOINT',
+      'STORAGE_BUCKET',
+      'STORAGE_ACCESS_KEY_ID',
+      'STORAGE_SECRET_ACCESS_KEY_FILE',
+    ]);
   });
+  it('accepts fully configured production worker storage', () => {
+    const config = loadApiConfig({
+      ...production,
+      APP_ROLE: 'worker',
+      DB_RELAY_USER: 'spa_relay',
+      DB_RELAY_PASSWORD: SECRET,
+      STORAGE_ENDPOINT: 'http://minio:9000',
+      STORAGE_PUBLIC_ENDPOINT: 'https://files.example.vn',
+      STORAGE_BUCKET: 'spamkt-test',
+      STORAGE_ACCESS_KEY_ID: 'test-key',
+      STORAGE_SECRET_ACCESS_KEY_FILE: file('storage-secret', 'test-secret-value'),
+    });
+    expect(config.storage?.bucket).toBe('spamkt-test');
+  });
+  it.each(['development', 'test'])(
+    'allows missing storage with explicit NODE_ENV=%s',
+    (nodeEnv) => {
+      expect(loadApiConfig({ ...worker, NODE_ENV: nodeEnv }).storage).toBeUndefined();
+    },
+  );
   it('parses STORAGE_* for the worker', () => {
     const storage = loadApiConfig({
       ...worker,
