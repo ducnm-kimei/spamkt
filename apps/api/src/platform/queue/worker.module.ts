@@ -174,7 +174,11 @@ export class WorkerRuntime implements OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    await this.consumer?.stop();
+    try {
+      await this.consumer?.stop();
+    } catch (error) {
+      this.logger.warn('redis.error', { code: 'INGEST_STOP_FAILED', err: error });
+    }
     this.consumer = undefined;
     await this.loop?.stop();
     await this.subscriber?.close();

@@ -1,0 +1,56 @@
+import { describe, expect, it, vi } from 'vitest';
+import { v7 as uuidv7 } from 'uuid';
+import { DbAccessError, sqlStateOf, type Tx } from '../../src/platform/db/index.js';
+import { CONVERSATION_UPDATED_EVENT, writeChatEvent } from '../../src/modules/chat/chat-events.js';
+import { retryOutcome } from '../../src/modules/channel/inbound/core-consumer.js';
+
+const payload = () => ({
+  conversationId: uuidv7(),
+  status: 'new' as const,
+  lastMessageAt: new Date().toISOString(),
+});
+describe('chat event error boundary', () => {
+  it.each(['40001', '40P01', '08006', '57014', '22P02'])(
+    'preserves SQLSTATE %s without SQL or parameters',
+    async (code) => {
+      const secret = `private-sql-${uuidv7()}`;
+      const tx = {
+        execute: vi.fn().mockRejectedValue(
+          Object.assign(new Error(secret), {
+            cause: { code, query: secret, parameters: [secret] },
+          }),
+        ),
+      } as unknown as Tx;
+      try {
+        await writeChatEvent(tx, CONVERSATION_UPDATED_EVENT, payload());
+        throw new Error('EXPECTED_FAILURE');
+      } catch (error) {
+        expect(error).toMatchObject({ code: 'CHAT_EVENT_DB_FAILED' });
+        expect(sqlStateOf(error)).toBe(code);
+        expect(String(error)).not.toContain(secret);
+        expect(JSON.stringify(error)).not.toContain(secret);
+      }
+    },
+  );
+  it.each([false, true])(
+    'preserves DbAccessError identity and code, wrapped: %s',
+    async (wrapped) => {
+      const error = new DbAccessError('TENANT_ID_INVALID');
+      const tx = {
+        execute: vi.fn().mockRejectedValue(wrapped ? { cause: error } : error),
+      } as unknown as Tx;
+      await expect(writeChatEvent(tx, CONVERSATION_UPDATED_EVENT, payload())).rejects.toBe(error);
+    },
+  );
+  it.each([
+    [Object.assign(new Error('private'), { code: '40001' }), 'DB_40001'],
+    [Object.assign(new Error('private'), { code: '08006' }), 'DB_08006'],
+    [Object.assign(new Error('private'), { cause: { code: 'ECONNRESET' } }), 'DB_UNAVAILABLE'],
+    [new Error('timeout exceeded when trying to connect'), 'DB_UNAVAILABLE'],
+    [Object.assign(new Error('private'), { code: 'DB_POOL' }), 'DB_UNAVAILABLE'],
+    [new DbAccessError('DB_CLOSED'), 'DB_CLOSED'],
+    [new Error('unexplained processor failure'), 'PROCESS_FAILED'],
+  ])('classifies retry without exposing error text', (error, code) => {
+    expect(retryOutcome(error)).toEqual({ kind: 'retry', code });
+  });
+});

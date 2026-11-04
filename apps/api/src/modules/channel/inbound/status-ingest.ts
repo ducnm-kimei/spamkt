@@ -27,7 +27,12 @@ export function createStatusHandler(
     }
     if (event.selfUid && account.selfUid && event.selfUid !== account.selfUid)
       log('SELF_UID_MISMATCH');
-    if (Date.parse(event.at) <= account.statusChangedAt.getTime()) {
+    // The DB creation default is not a gateway timestamp. Once initialized, both sides
+    // are gateway instants, including replay and same-state updates.
+    if (
+      account.statusInitialized !== false &&
+      Date.parse(event.at) <= account.statusChangedAt.getTime()
+    ) {
       await tx.execute(
         sql`UPDATE channel_accounts SET last_probe_at = GREATEST(last_probe_at, ${event.lastProbeAt}::timestamptz) WHERE id = ${account.id}`,
       );

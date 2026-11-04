@@ -1,8 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { inboundEventSchema, toUtcInstant, type InboundEvent } from '@spamkt/shared';
 import type { channelAccounts } from '../../../db/schema/index.js';
-import { DbAccessError, sqlStateOf, withTenant, type Tx } from '../../../platform/db/index.js';
-import type { IngestOutcome } from './core-consumer.js';
+import { sqlStateOf, withTenant, type Tx } from '../../../platform/db/index.js';
+import { retryOutcome, type IngestOutcome } from './core-consumer.js';
 import { insertRawEvent, InvalidRawRecord } from './raw-events.repository.js';
 import { touchLastEvent } from './status-ingest.js';
 import type { StreamRecord } from './stream-record.js';
@@ -17,7 +17,7 @@ export type LockedAccount = Pick<
   | 'sessionState'
   | 'statusChangedAt'
   | 'selfUid'
->;
+> & { statusInitialized?: boolean };
 export type IngestHandlers = {
   [K in InboundEvent['type']]?: (
     tx: Tx,
@@ -38,7 +38,10 @@ async function lockAccount(tx: Tx, id: string, kind: StreamRecord['kind']): Prom
   const lock = kind === 'raw' ? sql`FOR KEY SHARE` : sql`FOR NO KEY UPDATE`;
   const result = await tx.execute<AccountRow>(sql`
     SELECT id, tenant_id AS "tenantId", branch_id AS "branchId", kind, lifecycle,
-      session_state AS "sessionState", status_changed_at AS "statusChangedAt", self_uid AS "selfUid"
+      session_state AS "sessionState", status_changed_at AS "statusChangedAt", self_uid AS "selfUid",
+      (status_changed_at IS DISTINCT FROM created_at OR EXISTS (
+        SELECT 1 FROM channel_account_status_events WHERE channel_account_id = channel_accounts.id
+      )) AS "statusInitialized"
     FROM channel_accounts WHERE id = ${id} ${lock}
   `);
   const account = result.rows[0];
@@ -105,14 +108,7 @@ export function createIngestProcessor(
       // Class 22: data exceptions; malformed values/check failures cannot improve on replay.
       if (state?.startsWith('22') || state === '23514' || state === '23502')
         return { kind: 'dead', code: 'invalid_data' };
-      return {
-        kind: 'retry',
-        code: state
-          ? `DB_${state}`
-          : error instanceof DbAccessError
-            ? error.code
-            : 'PROCESS_FAILED',
-      };
+      return retryOutcome(error);
     }
   };
 }

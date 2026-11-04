@@ -63,6 +63,8 @@ export async function insertMessage(tx: Tx, row: MessageRow): Promise<void> {
       ${row.text}, ${row.quoteMsgId}, ${row.senderUid}, ${row.senderName}, ${row.zaloMsgId},
       ${row.cliMsgId}, ${row.providerTs}, ${row.receivedAt}, ${row.recalledAt})
   `);
+  // Keep the recalled row for durable dedupe, without notifying or fetching its content.
+  if (row.recalledAt !== null) return;
   await writeChatEvent(tx, MESSAGE_RECEIVED_EVENT, {
     conversationId: row.conversationId,
     messageId: row.id,

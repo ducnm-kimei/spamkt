@@ -39,6 +39,32 @@ function status(f: IngestFixture, at: string, state: SessionStatusEvent['state']
   return sessionStatusEventSchema.parse({ ...f, type: 'status', at, state, lastProbeAt: at });
 }
 describe('status ingest', () => {
+  it.each(['connected', 'taken_over', 'blocked'] as const)(
+    'accepts first %s from a slow gateway and orders subsequent events by gateway time',
+    async (state) => {
+      const f = await h.fixture();
+      const at = '2000-01-01T00:00:00.000Z';
+      const later = '2000-01-01T00:00:01.000Z';
+      const o = h.consume(f);
+      await f.fake.inject(status(f, at, state));
+      await h.drained(f, o, 1);
+      expect((await snapshot(f)).account.session_state).toBe(state);
+      await f.fake.inject(status(f, later, 'disconnected'));
+      await h.drained(f, o, 2);
+      await f.fake.inject(status(f, at, 'connecting'));
+      await h.drained(f, o, 3);
+      const data = await snapshot(f);
+      expect(data.history.map((r) => r.to_state)).toEqual([state, 'disconnected']);
+      expect(data.account.session_state).toBe('disconnected');
+      expect(Date.parse(data.account.status_changed_at)).toBe(Date.parse(later));
+      const outbox = (await events(f)).filter(
+        (e) => e.event_type === 'channel_account.status_changed',
+      );
+      expect(outbox).toHaveLength(2);
+      expect(outbox.some((e) => e.payload.at === later)).toBe(true);
+    },
+  );
+
   it('records transitions, ignores equal/older timestamps and preserves the gateway uid', async () => {
     let clock = Date.now();
     const f = await h.fixture(() => new Date(clock));

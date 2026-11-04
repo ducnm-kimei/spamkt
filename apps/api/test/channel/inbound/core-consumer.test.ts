@@ -104,6 +104,83 @@ afterAll(async () => {
 });
 
 describe('CoreStreamConsumer (Compose Redis)', () => {
+  it('disconnects both clients even when Redis quit fails', async () => {
+    const streams = fixture();
+    const clients: Redis[] = [];
+    const c = new CoreStreamConsumer({
+      connect: () => {
+        const client = new Redis(connection);
+        clients.push(client);
+        return client;
+      },
+      logger,
+      process: async () => ({ kind: 'ack' }),
+      options: { indexKey: streams.indexKey, deadLetterKey: streams.deadLetterKey, blockMs: 20 },
+    });
+    const error = Object.assign(new Error('TEST_QUIT_FAILED'), { code: 'TEST_QUIT_FAILED' });
+    vi.spyOn(clients[0]!, 'quit').mockRejectedValueOnce(error);
+    const disconnects = clients.map((client) => vi.spyOn(client, 'disconnect'));
+    c.start();
+    await expect(c.stop()).rejects.toBe(error);
+    for (const disconnect of disconnects) expect(disconnect).toHaveBeenCalled();
+  });
+
+  it.each([
+    'DB_08006',
+    'DB_57P01',
+    'DB_40001',
+    'DB_40P01',
+    'DB_57014',
+    'DB_POOL',
+    'DB_UNAVAILABLE',
+  ])('does not spend attempts during %s, then processes the same pending entry', async (code) => {
+    const streams = fixture();
+    const s = scope();
+    await streams.register(s.channelAccountId);
+    const ref = await streams.appendRaw(s, envelope());
+    let available = false;
+    const process = vi.fn(async (): Promise<IngestOutcome> =>
+      available ? { kind: 'ack' } : { kind: 'retry', code },
+    );
+    consumer(streams, process, { maxAttempts: 2, claimIdleMs: 5 }).start();
+    await vi.waitFor(() => expect(process.mock.calls.length).toBeGreaterThan(5));
+    expect(await redis.hget(zaloCoreAttemptsKey(s.channelAccountId), ref.id)).toBeNull();
+    expect(await redis.xlen(streams.deadLetterKey)).toBe(0);
+    expect(await pending(s.channelAccountId)).toBe(1);
+    available = true;
+    await vi.waitFor(() => acked(s.channelAccountId));
+  });
+  it('does not exhaust an old counter while infrastructure is unavailable', async () => {
+    const streams = fixture();
+    const s = scope();
+    await streams.register(s.channelAccountId);
+    const ref = await streams.appendRaw(s, envelope());
+    await redis.hset(zaloCoreAttemptsKey(s.channelAccountId), ref.id, 100);
+    let available = false;
+    const process = vi.fn(async (): Promise<IngestOutcome> =>
+      available ? { kind: 'ack' } : { kind: 'retry', code: 'DB_POOL' },
+    );
+    consumer(streams, process, { maxAttempts: 2, claimIdleMs: 5 }).start();
+    await vi.waitFor(() => expect(process.mock.calls.length).toBeGreaterThan(5));
+    expect(await redis.hget(zaloCoreAttemptsKey(s.channelAccountId), ref.id)).toBe('100');
+    expect(await redis.xlen(streams.deadLetterKey)).toBe(0);
+    available = true;
+    await vi.waitFor(() => acked(s.channelAccountId));
+  });
+  it('keeps retrying thrown Redis connection failures without exhausting attempts', async () => {
+    const streams = fixture();
+    const s = scope();
+    await streams.register(s.channelAccountId);
+    const ref = await streams.appendRaw(s, envelope());
+    const process = vi.fn(async (): Promise<IngestOutcome> => {
+      throw Object.assign(new Error('connection closed'), { code: 'ECONNRESET' });
+    });
+    consumer(streams, process, { maxAttempts: 1, claimIdleMs: 5 }).start();
+    await vi.waitFor(() => expect(process.mock.calls.length).toBeGreaterThan(5));
+    expect(await redis.hget(zaloCoreAttemptsKey(s.channelAccountId), ref.id)).toBeNull();
+    expect(await redis.xlen(streams.deadLetterKey)).toBe(0);
+  });
+
   it('acks and clears attempts, preserves marker consumers', async () => {
     const streams = fixture();
     const s = scope();
@@ -159,7 +236,7 @@ describe('CoreStreamConsumer (Compose Redis)', () => {
       .filter(
         (line) => line.msg === 'ingest.retry' && line.channelAccountId === s.channelAccountId,
       );
-    expect(retries).toHaveLength(2);
+    expect(retries).toHaveLength(1);
     expect(
       retries.every(
         (line) =>
@@ -179,7 +256,7 @@ describe('CoreStreamConsumer (Compose Redis)', () => {
       source_id: ref.id,
       channel_account_id: s.channelAccountId,
       claimed_tenant_id: s.tenantId,
-      attempts: '3',
+      attempts: '2',
     });
     expect(dead).not.toHaveProperty('payload');
     expect(JSON.stringify(dead)).not.toContain(secret);
@@ -272,7 +349,7 @@ describe('CoreStreamConsumer (Compose Redis)', () => {
       zaloEventsStreamKey(bad.channelAccountId),
       '>',
     );
-    // Reclaim succeeds, then HINCRBY fails persistently for this account only.
+    // Reclaim succeeds, then HGET fails persistently for this account only.
     await redis.set(zaloCoreAttemptsKey(bad.channelAccountId), 'wrong-type');
     await sleep(5);
     const process = vi.fn(async (): Promise<IngestOutcome> => ({ kind: 'ack' }));

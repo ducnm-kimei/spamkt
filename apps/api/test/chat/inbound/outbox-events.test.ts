@@ -39,7 +39,7 @@ async function snapshot(f: IngestFixture) {
   }));
 }
 describe('transactional chat events', () => {
-  it('emits once per conversation per transaction for repoint, preview clear and state changes', async () => {
+  it('emits a fresh snapshot when a later change in the transaction changes status or time', async () => {
     const f = await h.fixture();
     const m = message(f);
     const o = h.consume(f);
@@ -67,11 +67,20 @@ describe('transactional chat events', () => {
         lastMessageId: first,
         lastMessagePreview: null,
         status: 'done',
+        lastMessageAt: new Date(Date.parse(current.lastMessageAt) + 1000).toISOString(),
       });
     });
     expect((await events(f)).filter((e) => e.event_type === 'conversation.updated')).toHaveLength(
-      3,
+      4,
     );
+    const latest = (await events(f)).filter((e) => e.event_type === 'conversation.updated');
+    expect(
+      latest.some(
+        (e) =>
+          e.payload.status === 'done' &&
+          e.payload.lastMessageAt === new Date(Date.parse(m.receivedAt) + 2000).toISOString(),
+      ),
+    ).toBe(true);
     await withTenant(f.tenantId, async (tx) => {
       const row = (
         await tx.execute<{ id: string }>(
@@ -82,7 +91,7 @@ describe('transactional chat events', () => {
       await applyConversation(tx, row.id, null);
     });
     expect((await events(f)).filter((e) => e.event_type === 'conversation.updated')).toHaveLength(
-      3,
+      4,
     );
   });
   it('commits one message and conversation event for three deliveries; payloads contain ids/codes only', async () => {
@@ -129,6 +138,46 @@ describe('transactional chat events', () => {
       ).toHaveLength(0);
     });
   });
+  it.each(['webchat', 'chat.photo'])(
+    'suppresses notifications and media for pre-recalled %s',
+    async (msgType) => {
+      const f = await h.fixture();
+      const m = message(f, {
+        msgType,
+        attachment: {
+          href: 'https://cdn.example.vn/recalled',
+          thumb: null,
+          description: null,
+          params: null,
+        },
+      });
+      await withTenant(f.tenantId, (tx) =>
+        tx.execute(sql`INSERT INTO message_keys
+      (id, tenant_id, channel_account_id, kind, key, pending_recall_at)
+      VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${f.channelAccountId}, 'zalo_msg_id', ${m.externalEventId}, ${m.receivedAt})`),
+      );
+      await f.fake.inject(m);
+      await f.fake.inject(m);
+      const o = h.consume(f);
+      await h.drained(f, o, 2);
+      const data = await snapshot(f);
+      expect(data.messages).toHaveLength(1);
+      expect(data.attachments).toHaveLength(0);
+      expect(
+        (await events(f)).filter(
+          (e) => e.event_type === 'message.received' || e.event_type === 'queue.job',
+        ),
+      ).toHaveLength(0);
+      await withTenant(f.tenantId, async (tx) => {
+        const rows = (
+          await tx.execute<{ recalled_at: string }>(
+            sql`SELECT recalled_at FROM messages WHERE channel_account_id = ${f.channelAccountId}`,
+          )
+        ).rows;
+        expect(Date.parse(rows[0]!.recalled_at)).toBe(Date.parse(m.receivedAt));
+      });
+    },
+  );
   it('rolls back all events and media jobs with the message, then retries atomically', async () => {
     const f = await h.fixture();
     await f.fake.inject(

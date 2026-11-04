@@ -7,17 +7,18 @@ import type { LockedAccount } from '../../channel/inbound/ingest.js';
 import type { ConversationState } from './conversation-state.js';
 
 // Transaction objects are not reused; weak keys release dedupe state after commit/rollback.
-const emitted = new WeakMap<Tx, Set<string>>();
+const emitted = new WeakMap<Tx, Map<string, string>>();
 async function conversationEvent(tx: Tx, id: string): Promise<void> {
-  const ids = emitted.get(tx) ?? new Set<string>();
-  if (ids.has(id)) return;
+  const ids = emitted.get(tx) ?? new Map<string, string>();
   const row = await lockConversationState(tx, id);
+  const signature = JSON.stringify([row.status, new Date(row.lastMessageAt).toISOString()]);
+  if (ids.get(id) === signature) return;
   await writeChatEvent(tx, CONVERSATION_UPDATED_EVENT, {
     conversationId: id,
     status: row.status,
     lastMessageAt: new Date(row.lastMessageAt).toISOString(),
   });
-  ids.add(id);
+  ids.set(id, signature);
   emitted.set(tx, ids);
 }
 
