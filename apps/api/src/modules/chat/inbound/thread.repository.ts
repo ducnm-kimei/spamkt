@@ -78,3 +78,21 @@ export async function applyConversation(
       last_inbound_at = ${changes.lastInboundAt}, updated_at = now() WHERE id = ${conversationId}
   `);
 }
+
+export async function repointLastMessage(tx: Tx, conversationId: string, from: string, to: string) {
+  await tx.execute(sql`UPDATE conversations SET last_message_id = ${to}, updated_at = now()
+    WHERE id = ${conversationId} AND last_message_id = ${from}`);
+}
+export async function clearPreviewIfLast(tx: Tx, conversationId: string, messageId: string) {
+  await tx.execute(sql`UPDATE conversations SET last_message_preview = NULL, updated_at = now()
+    WHERE id = ${conversationId} AND last_message_id = ${messageId}`);
+}
+export async function lockConversationState(tx: Tx, conversationId: string) {
+  const result = await tx.execute<ConversationRow>(sql`
+    SELECT id, status, status_at::text AS "statusAt", last_message_at::text AS "lastMessageAt",
+      last_message_id AS "lastMessageId", last_message_preview AS "lastMessagePreview",
+      last_message_direction AS "lastMessageDirection", last_inbound_at::text AS "lastInboundAt"
+    FROM conversations WHERE id = ${conversationId} FOR UPDATE
+  `);
+  return result.rows[0]!;
+}

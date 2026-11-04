@@ -60,3 +60,87 @@ export async function insertMessage(tx: Tx, row: MessageRow): Promise<void> {
       ${row.cliMsgId}, ${row.providerTs}, ${row.receivedAt}, ${row.recalledAt})
   `);
 }
+
+export type MessageTarget = { id: string; sentAt: string };
+export async function findByKey(
+  tx: Tx,
+  accountId: string,
+  kind: string,
+  key: string,
+  conversationId: string | null,
+): Promise<{ messageId: string; sentAt: string } | { placeholder: true } | null> {
+  const result = await tx.execute<{ messageId: string | null; sentAt: string }>(sql`
+    SELECT message_id AS "messageId", message_sent_at::text AS "sentAt" FROM message_keys
+    WHERE channel_account_id = ${accountId} AND kind = ${kind} AND key = ${key}
+      AND conversation_id IS NOT DISTINCT FROM ${conversationId}::uuid
+  `);
+  const row = result.rows[0];
+  return row
+    ? row.messageId === null
+      ? { placeholder: true as const }
+      : { messageId: row.messageId, sentAt: row.sentAt }
+    : null;
+}
+export async function findMessage(tx: Tx, target: MessageTarget) {
+  const result = await tx.execute<
+    MessageTarget & {
+      conversationId: string;
+      origin: InboundMessage['origin'];
+      sendStatus: string | null;
+      zaloMsgId: string | null;
+      cliMsgId: string | null;
+      mergedIntoId: string | null;
+      providerTs: string | null;
+      recalledAt: string | null;
+      text: string | null;
+    }
+  >(sql`
+    SELECT id, text, sent_at::text AS "sentAt", conversation_id AS "conversationId", origin,
+      send_status AS "sendStatus", zalo_msg_id AS "zaloMsgId", cli_msg_id AS "cliMsgId",
+      merged_into_id AS "mergedIntoId", provider_ts::text AS "providerTs", recalled_at::text AS "recalledAt"
+    FROM messages WHERE id = ${target.id} AND sent_at = ${target.sentAt}
+  `);
+  return result.rows[0]!;
+}
+export async function setProviderIds(
+  tx: Tx,
+  target: MessageTarget,
+  ids: {
+    zaloMsgId: string | null;
+    cliMsgId: string | null;
+    providerTs: string | null;
+  },
+) {
+  const updated = await tx.execute<{ id: string }>(sql`
+    UPDATE messages SET zalo_msg_id = COALESCE(zalo_msg_id, ${ids.zaloMsgId}),
+      cli_msg_id = COALESCE(cli_msg_id, ${ids.cliMsgId}), provider_ts = COALESCE(provider_ts, ${ids.providerTs}::timestamptz), updated_at = now()
+    WHERE id = ${target.id} AND sent_at = ${target.sentAt}
+      AND (zalo_msg_id IS NULL OR ${ids.zaloMsgId}::text IS NULL OR zalo_msg_id = ${ids.zaloMsgId})
+      AND (cli_msg_id IS NULL OR ${ids.cliMsgId}::text IS NULL OR cli_msg_id = ${ids.cliMsgId})
+      AND (provider_ts IS NULL OR ${ids.providerTs}::timestamptz IS NULL OR provider_ts = ${ids.providerTs}::timestamptz)
+    RETURNING id
+  `);
+  return updated.rows.length ? ('updated' as const) : ('conflict' as const);
+}
+export async function claimCliKey(
+  tx: Tx,
+  accountId: string,
+  conversationId: string,
+  cliMsgId: string,
+  target: MessageTarget,
+) {
+  const result = await tx.execute<{ id: string }>(sql`
+    INSERT INTO message_keys (id, tenant_id, channel_account_id, kind, conversation_id, key, message_id, message_sent_at)
+    VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${accountId}, 'cli_msg_id', ${conversationId}, ${cliMsgId}, ${target.id}, ${target.sentAt})
+    ON CONFLICT ON CONSTRAINT message_keys_key DO NOTHING RETURNING id
+  `);
+  return result.rows.length > 0;
+}
+export async function pointKeys(tx: Tx, from: MessageTarget, to: MessageTarget) {
+  await tx.execute(sql`UPDATE message_keys SET message_id = ${to.id}, message_sent_at = ${to.sentAt}, updated_at = now()
+    WHERE message_id = ${from.id} AND message_sent_at = ${from.sentAt}`);
+}
+export async function setSendStatus(tx: Tx, target: MessageTarget, status: 'sent') {
+  await tx.execute(sql`UPDATE messages SET send_status = ${status}, updated_at = now()
+    WHERE id = ${target.id} AND sent_at = ${target.sentAt} AND send_status IN ('queued', 'unknown')`);
+}
