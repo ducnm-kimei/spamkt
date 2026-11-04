@@ -7,8 +7,8 @@
 // a send processor needs the same hook and re-checks it in the job's transaction (permanent
 // JOB_ACCOUNT_FOREIGN). FOLLOW-UP (S0-10g/S2): implement AccountOwnership on channel_accounts (RLS).
 // jobProcessor: envelope -> queue -> known (type, version) -> data -> account -> handler in
-// withTenant(envelope.tenantId). An unknown (type, version) (rolling deploy) is delayed 30 s without
-// spending an attempt, for up to 24 h after it was added. Handler errors: 23505 completes the job as
+// withTenant(envelope.tenantId), or a runner with short inTenant transactions. An unknown version
+// (rolling deploy) is delayed 30 s without spending an attempt, for up to 24 h after it was added. Handler errors: 23505 completes the job as
 // `duplicate` (re-delivery: a colliding unique write must be the idempotency marker); the permanent
 // sets below fail at once; the rest (40001, 40P01, class 42 mid-deploy, connection loss) retry.
 // BullMQ stores fixed messages; the logger gets type, codes, SQLSTATE. Handlers are idempotent on
@@ -157,6 +157,7 @@ export async function enqueue(
 export interface JobContext {
   readonly tenantId: string;
   readonly jobId: string; // the outbox event id, the same on every delivery
+  readonly finalAttempt?: boolean; // BullMQ retry budget, not attachment download count
   readonly channelAccountId?: string; // a send job's account (the queue's, the tenant's)
 }
 
@@ -165,8 +166,19 @@ export interface JobHandler {
   handle(tx: Tx, data: Record<string, unknown>, job: JobContext): Promise<void>;
 }
 
+export interface JobRunner {
+  run(
+    data: Record<string, unknown>,
+    job: JobContext & {
+      inTenant<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
+    },
+  ): Promise<void>;
+}
+
 /** Handlers by type, then catalogue version; keep a version's handler while its jobs may pend. */
-export type JobHandlers = { readonly [T in JobType]?: Readonly<Record<number, JobHandler>> };
+export type JobHandlers = {
+  readonly [T in JobType]?: Readonly<Record<number, JobHandler | JobRunner>>;
+};
 
 export interface JobProcessorOptions {
   readonly accountBelongsToTenant?: AccountOwnership; // required for a send queue
@@ -174,7 +186,8 @@ export interface JobProcessorOptions {
   readonly unknownMaxAgeMs?: number;
 }
 
-export type ProcessorJob = Pick<Job, 'data' | 'timestamp' | 'moveToDelayed'>;
+export type ProcessorJob = Pick<Job, 'data' | 'timestamp' | 'moveToDelayed'> &
+  Partial<Pick<Job, 'attemptsMade' | 'opts'>>;
 
 /** The job worker's log lines: declared fields only, the error as type + codes (errorFields). */
 const JOB_LOG_SPEC = {
@@ -209,7 +222,7 @@ const PERMANENT_JOB_CODES = new Set<JobErrorCode>([
 const PERMANENT_DB_CODES = new Set(['TENANT_ID_INVALID', 'TX_NESTED', 'TX_ABORTED', 'TX_TAMPERED']);
 
 /** A handler failure as `duplicate` (23505), or the fixed error BullMQ gets. */
-function classify(error: unknown): FixedJobError | 'duplicate' {
+export function classify(error: unknown): FixedJobError | 'duplicate' {
   if (error instanceof JobRejectedError) return error;
   const sqlState = sqlStateOf(error);
   if (sqlState === '23505') return 'duplicate';
@@ -237,17 +250,18 @@ export function jobProcessor(
   const kind = queueKind(queue);
   const account = accountOfQueue(queue);
   const owns = options.accountBelongsToTenant;
-  if (account && !owns) throw new Error('a send queue requires accountBelongsToTenant');
-  const registry = new Map<string, JobHandler>();
+  const registry = new Map<string, JobHandler | JobRunner>();
   for (const [type, versions] of Object.entries(handlers)) {
     if (JOB_CATALOGUE[type as JobType]?.queue !== kind) throw new Error('job type not of queue');
     for (const [version, handler] of Object.entries(versions ?? {})) {
       if (String(Number(version)) !== version || !jobDataSchema(type as JobType, +version)) {
         throw new Error('job version not in the catalogue');
       }
+      if (account && !('handle' in handler)) throw new Error('a send queue requires handle');
       registry.set(`${type}@${version}`, handler);
     }
   }
+  if (account && !owns) throw new Error('a send queue requires accountBelongsToTenant');
   const delayMs = options.unknownDelayMs ?? 30_000;
   const maxAgeMs = options.unknownMaxAgeMs ?? 24 * 3_600_000;
   return async (job, token) => {
@@ -272,13 +286,24 @@ export function jobProcessor(
     }
     const data = schema.safeParse(envelope.data);
     if (!data.success) return fail(new JobRejectedError('JOB_DATA_INVALID'));
-    const context: JobContext = { tenantId: tenantId!, jobId: jobId!, channelAccountId: account };
+    const context: JobContext = {
+      tenantId: tenantId!,
+      jobId: jobId!,
+      channelAccountId: account,
+      finalAttempt: (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts ?? 1),
+    };
     try {
-      await withTenant(envelope.tenantId, async (tx) => {
-        if (account && !(await owns!(tx, account)))
-          throw new JobRejectedError('JOB_ACCOUNT_FOREIGN');
-        await handler.handle(tx, data.data as Record<string, unknown>, context);
-      });
+      if (!('handle' in handler)) {
+        await handler.run(data.data as Record<string, unknown>, {
+          ...context,
+          inTenant: (fn) => withTenant(envelope.tenantId, fn),
+        });
+      } else
+        await withTenant(envelope.tenantId, async (tx) => {
+          if (account && !(await owns!(tx, account)))
+            throw new JobRejectedError('JOB_ACCOUNT_FOREIGN');
+          await handler.handle(tx, data.data as Record<string, unknown>, context);
+        });
     } catch (error) {
       const fixed = classify(error);
       if (fixed === 'duplicate') {

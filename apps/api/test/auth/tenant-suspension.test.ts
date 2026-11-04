@@ -183,6 +183,7 @@ describe('durable revocation', () => {
     await reactivate();
     expect((await revokedOf(lost.sessionId))?.at).toBeNull(); // nobody heard the event
     const handler = tokenCleanupHandlers()[TOKEN_CLEANUP_JOB]![1]!;
+    if (!('handle' in handler)) throw new Error('expected token cleanup transaction handler');
     await withTenant(tenantId, (tx) =>
       handler.handle(tx, {}, { jobId: uuidv7(), tenantId } as never),
     );

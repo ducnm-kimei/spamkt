@@ -189,7 +189,8 @@ services:
     <<: *app
     build: { context: ., dockerfile: deploy/docker/api.Dockerfile, target: dev }
     environment:
-      <<: [*db-app-env, *db-relay-env, *redis-env, *crypto-env]
+      # Media jobs need object storage (S2-09).
+      <<: [*db-app-env, *db-relay-env, *redis-env, *crypto-env, *storage-env]
       APP_ROLE: worker
       NODE_ENV: development
       LOG_LEVEL: ${LOG_LEVEL:-info}
