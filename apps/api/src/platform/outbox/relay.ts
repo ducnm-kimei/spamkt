@@ -96,6 +96,9 @@ export const SEND_JOB_OPTIONS = { attempts: 1, ...RETAINED } as const satisfies 
 /** The dead-letter stream of refused events (ids and codes only), and its event id index. */
 export const OUTBOX_DEAD_LETTER = `${QUEUE_PREFIX}:outbox:dead`;
 export const OUTBOX_DEAD_INDEX = `${OUTBOX_DEAD_LETTER}:index`;
+/** The set of send queues the workers discover (worker.module.ts, read at start and every 30 s): a
+ * replayed send job adds its queue, so a worker that never routed that account still runs it. */
+export const SEND_QUEUES_KEY = `${QUEUE_PREFIX}:send:queues`;
 // XADD, then append the entry id to the event's index field (space separated), atomically.
 const DEAD_LETTER_SCRIPT = `local entry = redis.call('XADD', KEYS[1], '*', unpack(ARGV, 2))
 local known = redis.call('HGET', KEYS[2], ARGV[1])
@@ -145,7 +148,7 @@ type Refusal =
   | 'RELAY_ACCOUNT_UNVERIFIED';
 type Delivery = () => Promise<unknown>;
 /** An accepted event: its delivery, and for a send job the (tenant, account) to prove first. */
-type Plan = { readonly deliver: Delivery; readonly owner?: Owner };
+type Plan = { readonly deliver: Delivery; readonly owner?: Owner; readonly queue?: QueueName };
 type Owner = readonly [tenantId: string, channelAccountId: string];
 const ownerKey = ([tenantId, account]: Owner) => `${tenantId}:${account}`;
 /** Per event id: replayed or forgotten (entries deleted), refused again (its code), or skipped. */
@@ -282,8 +285,10 @@ export class OutboxPublisher {
         else if (!forget && !route) outcome = 'REPLAY_ROW_UNAVAILABLE';
         else {
           if (route) await route.deliver();
-          await c.redis
-            .multi()
+          const tx = c.redis.multi();
+          // A send job reaches a worker only once its queue is in the discovery set.
+          if (route?.owner && route.queue) tx.sadd(SEND_QUEUES_KEY, route.queue);
+          await tx
             .xdel(OUTBOX_DEAD_LETTER, ...entries)
             .hdel(OUTBOX_DEAD_INDEX, id)
             .exec();
@@ -350,7 +355,9 @@ export class OutboxPublisher {
           : RELAYED_JOB_OPTIONS;
       const jobId = relayJobId(event);
       const deliver = () => this.queue(c, queue).add(job.type, job, { ...options, jobId });
-      return account === undefined ? { deliver } : { deliver, owner: [event.tenantId, account] };
+      return account === undefined
+        ? { deliver }
+        : { deliver, owner: [event.tenantId, account], queue };
     }
     if (!EVENT_TYPE.test(event.eventType)) return 'RELAY_TYPE_INVALID';
     if (Object.hasOwn(payload, 'tenantId') && !same(payload.tenantId, event.tenantId)) {

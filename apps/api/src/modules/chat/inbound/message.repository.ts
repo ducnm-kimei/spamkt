@@ -2,7 +2,11 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { mediaRefSchema, type InboundMessage } from '@spamkt/shared';
 import { enqueue } from '../../../platform/queue/index.js';
-import { MESSAGE_RECEIVED_EVENT, writeChatEvent } from '../chat-events.js';
+import {
+  MESSAGE_RECEIVED_EVENT,
+  MESSAGE_STATUS_CHANGED_EVENT,
+  writeChatEvent,
+} from '../chat-events.js';
 import type { Tx } from '../../../platform/db/index.js';
 import type { contentKindOf } from './conversation-state.js';
 
@@ -172,7 +176,14 @@ export async function pointKeys(tx: Tx, from: MessageTarget, to: MessageTarget) 
   await tx.execute(sql`UPDATE message_keys SET message_id = ${to.id}, message_sent_at = ${to.sentAt}, updated_at = now()
     WHERE message_id = ${from.id} AND message_sent_at = ${from.sentAt}`);
 }
+/** `queued` / `unknown` -> `sent` (result or echo); a real change writes message.status_changed.
+ * send_error is cleared (the event says `error: null`; an in-flight or unknown code is over). */
 export async function setSendStatus(tx: Tx, target: MessageTarget, status: 'sent') {
-  await tx.execute(sql`UPDATE messages SET send_status = ${status}, updated_at = now()
-    WHERE id = ${target.id} AND sent_at = ${target.sentAt} AND send_status IN ('queued', 'unknown')`);
+  const { rows } = await tx.execute<{ conversationId: string; sentAt: string }>(sql`UPDATE messages
+    SET send_status = ${status}, send_error = NULL, updated_at = now()
+    WHERE id = ${target.id} AND sent_at = ${target.sentAt} AND send_status IN ('queued', 'unknown')
+    RETURNING conversation_id AS "conversationId",
+      to_char(sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "sentAt"`);
+  const event = rows[0] && { ...rows[0], messageId: target.id, status, error: null };
+  if (event) await writeChatEvent(tx, MESSAGE_STATUS_CHANGED_EVENT, event);
 }

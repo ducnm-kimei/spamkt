@@ -177,6 +177,7 @@ export async function main({
   buildWorker = (config, logger) =>
     createWorker(config, logger, {
       media: true,
+      send: {},
       registrations: WORKER_REGISTRATIONS,
       subscriptions: WORKER_SUBSCRIPTIONS,
       destination,

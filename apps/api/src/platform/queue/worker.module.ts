@@ -1,5 +1,7 @@
 // Worker role: transactional core stream ingest, outbox relay and registered BullMQ jobs.
 // Shutdown awaits ingest before workers, relay and the DatabaseLifecycle spa_app pool.
+// `send` (S2-14c, #102): relayOwnership(accountOfTenant) proves send accounts; a `true` also starts
+// the account's send Worker and records its queue in SEND_QUEUES_KEY (read at start and every 30 s).
 import {
   type DynamicModule,
   Inject,
@@ -9,7 +11,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { accountOfQueue, QUEUE_PREFIX, type QueueName } from '@spamkt/shared';
+import { accountOfQueue, QUEUE_PREFIX, type QueueName, sendQueueName } from '@spamkt/shared';
 import { type AppLogger, type DestinationStream } from '@spamkt/logger';
 import {
   CoreStreamConsumer,
@@ -20,7 +22,10 @@ import {
   createStatusHandler,
   createStatusLogger,
 } from '../../modules/channel/inbound/status-ingest.js';
+import { accountOfTenant } from '../../modules/channel/channel-account.repository.js';
 import { messageHandler } from '../../modules/chat/inbound/message-ingest.js';
+import { resolveCoreSendLimits, type CoreSendLimits } from '../../modules/chat/send/send-rate.js';
+import { createSendHandlers, SEND_REDIS_OPTIONS } from '../../modules/chat/send/send.processor.js';
 import { mediaDownloadHandlers } from '../../modules/chat/media/media-download.job.js';
 import { createSafeMediaFetch } from '../../modules/chat/media/safe-fetch.js';
 import { MediaStorage } from '../storage/media-storage.js';
@@ -44,6 +49,8 @@ import {
   OutboxRelayLoop,
   type RelayAccountOwnership,
   type RelayLoopOptions,
+  relayOwnership,
+  SEND_QUEUES_KEY,
 } from '../outbox/relay.js';
 import {
   createJobLogger,
@@ -82,13 +89,18 @@ export interface WorkerOptions {
   /** Pub/sub subscriptions (default none; production passes WORKER_SUBSCRIPTIONS). */
   readonly subscriptions?: readonly EventSubscription[];
   readonly relay?: RelayLoopOptions;
-  /** The relay's send ownership provider (relay.ts, #102). Production has none until
-   * channel_accounts ships one: every send job is dead-lettered RELAY_ACCOUNT_UNVERIFIED. */
+  /** The relay's send ownership provider (relay.ts, #102). Without it and without `send`, every
+   * send job is dead-lettered RELAY_ACCOUNT_UNVERIFIED (deny by default, warned at start). */
   readonly accountOwnership?: RelayAccountOwnership;
+  /** Consume the per-account send queues (the send processor); limits may only tighten. */
+  readonly send?: { readonly limits?: Partial<CoreSendLimits>; readonly timing?: SendTiming };
   /** Where the worker's own log lines go: main()'s destination (shared stdout by default). */
   readonly destination?: DestinationStream;
 }
 const WORKER_OPTIONS = Symbol('WORKER_OPTIONS');
+type SendTiming = NonNullable<Parameters<typeof createSendHandlers>[0]['timing']>;
+export const MAX_SEND_WORKERS = 500; // per process: each Worker holds a blocking connection
+export { SEND_QUEUES_KEY };
 
 @Injectable()
 export class WorkerRuntime implements OnModuleDestroy {
@@ -98,6 +110,12 @@ export class WorkerRuntime implements OnModuleDestroy {
   private loop: OutboxRelayLoop | undefined;
   private subscriber: EventSubscriber | undefined;
   private workers: Worker[] = [];
+  private sendHandlers: ReturnType<typeof createSendHandlers> | undefined;
+  private readonly sendQueues = new Set<QueueName>();
+  private discovery: NodeJS.Timeout | undefined;
+  private stopping = false;
+  private sendFull = false;
+  private addWorker: ((registration: WorkerRegistration) => Promise<void>) | undefined;
   private readonly logger;
   private readonly jobLogger;
 
@@ -119,15 +137,43 @@ export class WorkerRuntime implements OnModuleDestroy {
     const redis = connect(); // queue settings below
     redis.on('error', (error: unknown) => logger.warn('redis.error', { err: error }));
     this.redis = redis;
+    const send = options.send;
+    this.sendHandlers =
+      send &&
+      createSendHandlers({
+        // Limiter commands only (no blocking command): bounded, they fail instead of hanging the
+        // job while Redis is away. The gateway wait duplicates it with its own options.
+        connect: () => new Redis({ ...redisOptions(config.redis), ...SEND_REDIS_OPTIONS }),
+        limits: resolveCoreSendLimits(send.limits),
+        ...(send.timing && { timing: send.timing }),
+      });
+    const owns = relayOwnership(accountOfTenant);
+    const ownership =
+      options.accountOwnership ??
+      (send &&
+        (async (tenantId: string, id: string) => {
+          const answer = await owns(tenantId, id);
+          if (answer) {
+            this.ensureSendWorker(sendQueueName(id)); // fire and forget: never changes the answer
+            this.redis
+              ?.sadd(SEND_QUEUES_KEY, sendQueueName(id))
+              .catch((err: unknown) => logger.warn('redis.error', { err }));
+          }
+          return answer;
+        }));
     // The publisher owns its connection: it recreates one stuck on a publish (relay.ts).
-    this.publisher = new OutboxPublisher(connect, logger, options.accountOwnership);
+    this.publisher = new OutboxPublisher(connect, logger, ownership);
     this.loop = new OutboxRelayLoop(this.publisher, logger, options.relay);
     // Deny by default (relay.ts): the relay here routes every send, whatever this worker consumes.
     // Said once, before the first batch, instead of silently dead-lettering every send.
-    if (!options.accountOwnership) {
+    if (!ownership) {
       logger.warn('worker.ownership_missing', { code: 'RELAY_ACCOUNT_UNVERIFIED' });
     }
     this.loop.start();
+    if (send) {
+      await this.discover();
+      this.discovery = setInterval(() => void this.discover(), 30_000).unref();
+    }
     if (options.ingest !== false) {
       this.consumer = new CoreStreamConsumer({
         connect: () => new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: null }),
@@ -166,10 +212,14 @@ export class WorkerRuntime implements OnModuleDestroy {
         });
       else logger.warn('worker.media_disabled', { code: 'STORAGE_MISSING' });
     }
-    for (const registration of registrations) {
+    const addWorker = async (registration: WorkerRegistration) => {
       const { queue, handlers, options: processorOptions, concurrency = 4 } = registration;
-      const processor = jobProcessor(queue, handlers, this.jobLogger, processorOptions);
       const send = accountOfQueue(queue) !== undefined;
+      const limit = send ? { rateLimit: (ms: number) => worker.rateLimit(ms) } : {}; // its Worker
+      const processor = jobProcessor(queue, handlers, this.jobLogger, {
+        ...limit,
+        ...processorOptions,
+      });
       if (send) {
         // Stored on the queue in Redis and enforced when any worker takes a job: one send at a
         // time per Zalo account however many worker processes run. Set before this one consumes.
@@ -180,6 +230,7 @@ export class WorkerRuntime implements OnModuleDestroy {
           await settings.close(); // the connection is shared: it stays open
         }
       }
+      if (this.stopping) return;
       const worker = new Worker(queue, processor, {
         // A blocking connection of its own; BullMQ requires maxRetriesPerRequest null for it.
         connection: { ...redisOptions(config.redis), maxRetriesPerRequest: null },
@@ -188,11 +239,46 @@ export class WorkerRuntime implements OnModuleDestroy {
       });
       worker.on('error', (error: unknown) => logger.warn('redis.error', { err: error }));
       this.workers.push(worker);
-    }
+    };
+    for (const registration of registrations) await addWorker(registration);
+    this.addWorker = addWorker;
+    for (const queue of this.sendQueues) this.startSend(queue); // proved before this point
     logger.info('worker.started', { count: this.workers.length });
   }
 
+  /** The send Worker of `queue`, once per process, at most MAX_SEND_WORKERS (fire and forget). */
+  private ensureSendWorker(queue: QueueName): void {
+    if (!this.sendHandlers || this.stopping || this.sendQueues.has(queue)) return;
+    if (this.sendQueues.size >= MAX_SEND_WORKERS) {
+      if (!this.sendFull) this.logger.warn('redis.error', { code: 'SEND_WORKERS_FULL' });
+      this.sendFull = true;
+      return;
+    }
+    this.sendQueues.add(queue);
+    if (this.addWorker) this.startSend(queue); // else start() does once its processors run
+  }
+
+  private startSend(queue: QueueName): void {
+    const options = { accountBelongsToTenant: accountOfTenant };
+    const handlers = this.sendHandlers!.handlers;
+    this.addWorker!({ queue, handlers, options }).catch((err: unknown) => {
+      this.sendQueues.delete(queue); // asked again on the next discovery
+      this.logger.warn('redis.error', { code: 'SEND_WORKER_FAILED', err });
+    });
+  }
+
+  /** Starts the Worker of every recorded send queue this process does not consume yet. */
+  private async discover(): Promise<void> {
+    const members = await this.redis!.smembers(SEND_QUEUES_KEY).catch((err: unknown) => {
+      this.logger.warn('redis.error', { code: 'SEND_DISCOVERY_FAILED', err });
+      return [];
+    });
+    for (const m of members) if (accountOfQueue(m)) this.ensureSendWorker(m as QueueName);
+  }
+
   async onModuleDestroy(): Promise<void> {
+    this.stopping = true;
+    clearInterval(this.discovery);
     try {
       await this.consumer?.stop();
     } catch (error) {
@@ -205,6 +291,8 @@ export class WorkerRuntime implements OnModuleDestroy {
     const workers = this.workers;
     this.workers = [];
     await Promise.allSettled(workers.map((worker) => worker.close()));
+    await this.sendHandlers?.close();
+    this.sendHandlers = undefined;
     await this.publisher?.close();
     this.redis?.disconnect(); // every publish has settled: nothing is left to send
     this.loop = this.publisher = this.redis = undefined;

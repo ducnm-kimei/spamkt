@@ -1,0 +1,250 @@
+// Per-account send processor (S2-14c; CLAUDE.md invariants 1, 4, 6, 7): the `message.send` runner of
+// send-<account>. Each DB step is its own short inTenant transaction; the limiter and the gateway
+// wait run between them. Claiming attempt N moves send_attempts to N + 1 and send_error to
+// IN_FLIGHT in one UPDATE, before the push; every recorded decision replaces IN_FLIGHT (retry: its
+// code; sent / failed / unknown: a final status). So a `queued` row still IN_FLIGHT is an attempt
+// whose run died (crash, stalled job, failed write after the push): the next run settles THAT
+// attempt again (sendThroughGateway never pushes a claimed attempt twice: claim `gateway` -> its
+// stored reply or no_result -> unknown; claim `core` -> not sent) and never claims a new one (#63).
+// An attempt with no gateway claim is fenced (claim `core`) before a guard decides it: removed
+// account -> failed channel_removed; past the retry window or CLAIM_SAFE_MS -> unknown (a late push
+// is worse than an unknown the echo reconciles). Nothing runs past SETTLE_MAX_MS: unknown. A job
+// never throws (attempts: 1 would leave its row `queued` for good). No logging.
+import { sendCommandSchema, type SendPriority, ZALO_SEND_MAX_ATTEMPT } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import type { Redis } from 'ioredis';
+import type { Tx } from '../../../platform/db/index.js';
+import type { JobHandlers, JobRunner } from '../../../platform/queue/index.js';
+import type { LockedAccount } from '../../channel/inbound/ingest.js';
+import {
+  fenceSendAttempt,
+  GATEWAY_REDIS_OPTIONS,
+  type GatewayTiming,
+  sendThroughGateway,
+} from './gateway-client.js';
+import {
+  CORE_SEND_LIMITS,
+  type CoreSendLimits,
+  releaseSend,
+  reserveSend,
+  type SendWait,
+} from './send-rate.js';
+import * as result from './send-result.js';
+
+type Text =
+  'channelAccountId' | 'origin' | 'text' | 'externalMessageId' | 'threadType' | 'threadId';
+type Row = result.SendTarget &
+  Record<Text, string> & { sendStatus: string | null } & {
+    sendError: string | null;
+    sendAttempts: number;
+    account: Omit<LockedAccount, 'statusChangedAt'> & { statusChangedAt: string };
+  };
+/** Codes the gateway answers only when the command never left: the limiter slot is returned. */
+const NOT_SENT = new Set(
+  'not_connected temporary rate_limited invalid_command quote_unsupported'.split(' '),
+);
+const notAccepted = (): result.SendOutcome => ({ kind: 'not_accepted' }); // rejects before the push
+/** send_error of a `queued` row whose claimed attempt has no recorded decision yet (the CHECK of
+ * messages.send_error allows no new code; `unknown` is what that attempt is until settled). */
+const IN_FLIGHT = 'unknown';
+/** Options of the limiter connection (deps.connect): bounded like the gateway client's own, so a
+ * limiter command fails within seconds instead of hanging the job while Redis is away. */
+export const SEND_REDIS_OPTIONS = GATEWAY_REDIS_OPTIONS;
+const HOUR_MS = 3_600_000;
+/** A job this old gives up instead of being delayed again: a pre-push error marks the row failed
+ * `temporary` (retryable by staff), an attempt still being settled becomes unknown. */
+const SETTLE_MAX_MS = 24 * HOUR_MS;
+/** Past this age a missing claim key may have expired (ZALO_SEND_CLAIM_TTL_S is 48 h; kept well
+ * below it), so a missing claim no longer proves that the attempt was never taken. */
+const CLAIM_SAFE_MS = 12 * HOUR_MS;
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+type Ctx = Parameters<JobRunner['run']>[1];
+
+async function load(tx: Tx, messageId: string): Promise<Row | undefined> {
+  const { rows } = await tx.execute<Row>(sql`SELECT m.id::text AS "id", m.sent_at::text AS "sentAt",
+      m.conversation_id::text AS "conversationId", m.channel_account_id::text AS "channelAccountId",
+      m.origin, m.text, m.external_message_id::text AS "externalMessageId",
+      m.send_status AS "sendStatus", m.send_error AS "sendError", m.send_attempts AS "sendAttempts",
+      c.thread_type AS "threadType", c.thread_id AS "threadId", json_build_object('id', a.id,
+        'tenantId', a.tenant_id, 'branchId', a.branch_id, 'kind', a.kind, 'lifecycle', a.lifecycle,
+        'sessionState', a.session_state, 'statusChangedAt', a.status_changed_at,
+        'selfUid', a.self_uid) AS "account"
+    FROM messages m
+    JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id
+    JOIN channel_accounts a ON a.tenant_id = m.tenant_id AND a.id = m.channel_account_id
+    WHERE m.id = ${messageId}::uuid`);
+  return rows[0] && { ...rows[0], sendAttempts: Number(rows[0].sendAttempts) };
+}
+
+/** The `message.send` v1 runner of the send queues; close() ends its Redis connection. */
+export function createSendHandlers(deps: {
+  connect: () => Redis;
+  limits?: CoreSendLimits;
+  timing?: GatewayTiming;
+  random?: () => number;
+  now?: () => number;
+}): { handlers: JobHandlers; close(): Promise<void> } {
+  const { limits = CORE_SEND_LIMITS, now = Date.now } = deps;
+  let redis: Redis | undefined;
+  const conn = () => (redis ??= deps.connect().on('error', () => undefined)); // awaited commands fail
+
+  /** The decision write after a push: retried briefly; if it still fails, the job is delayed and
+   * the next run settles the same attempt (IN_FLIGHT) from its stored reply, never a new push. */
+  async function record(
+    ctx: Ctx,
+    row: Row,
+    addedAt: number,
+    apply: (tx: Tx) => Promise<void>,
+  ): Promise<'recorded' | 'stop'> {
+    for (let i = 0; ; i += 1) {
+      try {
+        await ctx.inTenant(apply);
+        return 'recorded';
+      } catch {
+        if (i < 2) {
+          await pause(200 * 2 ** i);
+          continue;
+        }
+        // A throw would end the job for good (SEND_JOB_OPTIONS attempts: 1): delay instead, but
+        // not forever: past SETTLE_MAX_MS, one last try to mark it unknown, then the job ends.
+        if (now() <= addedAt + SETTLE_MAX_MS) return ctx.delay(result.SEND_RETRY_BASE_MS);
+        await ctx.inTenant((tx) => result.markSendUnknown(tx, row)).catch(() => undefined);
+        return 'stop';
+      }
+    }
+  }
+
+  /** The guards of a fresh run, for a claimed attempt being settled. Only an attempt the gateway
+   * never took is decided here: it is fenced first (claim `core`, so it can never go out), then a
+   * removed account fails it and a stale one becomes unknown. True when the row was decided. */
+  async function closeStale(ctx: Ctx, row: Row, attempt: number, addedAt: number) {
+    const age = now() - addedAt;
+    const removed = row.account.lifecycle === 'removed';
+    const stale = age > result.SEND_RETRY_WINDOW_MS; // CLAIM_SAFE_MS is longer
+    if (!removed && !stale) return false;
+    const account = row.channelAccountId.toLowerCase();
+    if (!(await fenceSendAttempt(conn(), account, row.externalMessageId, attempt))) return false;
+    if (removed && age <= CLAIM_SAFE_MS) {
+      await ctx.inTenant((tx) => result.markSendFailed(tx, row, 'channel_removed'));
+      const member = `${row.externalMessageId}:${attempt}`;
+      await releaseSend(conn(), account, member).catch(() => undefined); // it was never sent
+    } else await ctx.inTenant((tx) => result.markSendUnknown(tx, row));
+    return true;
+  }
+
+  /** Past SETTLE_MAX_MS, a run that cannot decide gives up without throwing: an attempt in flight
+   * becomes unknown, any other `queued` row fails `temporary` (staff can retry it). */
+  async function giveUp(ctx: Ctx, messageId: string, account: string) {
+    await ctx.inTenant(async (tx) => {
+      const row = await load(tx, messageId);
+      if (!row || row.channelAccountId !== account || row.sendStatus !== 'queued') return;
+      if (row.origin !== 'staff' && row.origin !== 'campaign') return;
+      if (row.sendAttempts > 0 && row.sendError === IN_FLIGHT)
+        await result.markSendUnknown(tx, row);
+      else await result.markSendFailed(tx, row, 'temporary');
+    });
+  }
+
+  const runner: JobRunner = {
+    async run(data, ctx): Promise<void> {
+      const { channelAccountId: account, addedAt = now() } = ctx;
+      const priority = data.priority as SendPriority;
+      if (account === undefined) return;
+      let ready: { row: Row; attempt: number; member: string; settle: boolean } | SendWait;
+      try {
+        const row = await ctx.inTenant((tx) => load(tx, String(data.messageId)));
+        if (!row || row.channelAccountId !== account || row.sendStatus !== 'queued') return;
+        if (row.origin !== 'staff' && row.origin !== 'campaign') return;
+        const pending = row.sendAttempts - 1; // the last claimed attempt, if any
+        if (pending >= 0 && row.sendError === IN_FLIGHT) {
+          // Bounded: an attempt still unsettled after a day is unknown, whatever its claim.
+          if (now() > addedAt + SETTLE_MAX_MS)
+            return await ctx.inTenant((tx) => result.markSendUnknown(tx, row));
+          if (await closeStale(ctx, row, pending, addedAt)) return;
+          const member = `${row.externalMessageId}:${pending}`;
+          ready = { row, attempt: pending, member, settle: true };
+        } else {
+          const attempt = row.sendAttempts;
+          if (row.account.lifecycle === 'removed')
+            return await ctx.inTenant((tx) => result.markSendFailed(tx, row, 'channel_removed'));
+          // Owner decision (review of #462): time spent waiting on the limiter before the first
+          // attempt never expires a message; the window runs only once an attempt was made. No
+          // first-attempt time is stored, so it is measured from the job's addedAt.
+          const expired = attempt > 0 && now() > addedAt + result.SEND_RETRY_WINDOW_MS;
+          if (expired || attempt > ZALO_SEND_MAX_ATTEMPT)
+            return await ctx.inTenant((tx) =>
+              result.markSendFailed(tx, row, row.sendError ?? 'temporary'),
+            );
+          const member = `${row.externalMessageId}:${attempt}`;
+          const kind = priority === 'manual' ? 'send' : 'bulk';
+          const reserved = await reserveSend(conn(), account, member, kind, limits, deps.random);
+          if (reserved.ok) {
+            const claimed = await ctx.inTenant((tx) =>
+              tx.execute(sql`UPDATE messages SET send_attempts = send_attempts + 1,
+                  send_error = ${IN_FLIGHT}, updated_at = now()
+                WHERE id = ${row.id}::uuid AND sent_at = ${row.sentAt}::timestamptz
+                  AND send_status = 'queued' AND send_attempts = ${attempt} RETURNING id`),
+            );
+            if (claimed.rows.length === 0) return await releaseSend(conn(), account, member);
+          }
+          ready = reserved.ok ? { row, attempt, member, settle: false } : reserved;
+        }
+      } catch {
+        // Nothing new was pushed (a claim that committed unseen is settled by the next run), so a
+        // later run is safe; that run applies the window. A throw would leave the row `queued`
+        // with no job (attempts: 1): past a day (the limiter's longest wait) the run gives up
+        // instead, and if even that write fails, the job is delayed again.
+        if (now() >= addedAt + SETTLE_MAX_MS) {
+          const done = await giveUp(ctx, String(data.messageId), account).then(
+            () => true,
+            () => false,
+          );
+          if (done) return;
+        }
+        return ctx.delay(result.SEND_RETRY_BASE_MS);
+      }
+      // Only the bulk share is full: this job alone waits, staff sends keep the queue (inv. 6).
+      if ('waitMs' in ready)
+        return ready.scope === 'bulk' ? ctx.delay(ready.waitMs) : ctx.rateLimit(ready.waitMs);
+
+      const { row, attempt, member, settle } = ready;
+      const command = sendCommandSchema.safeParse({
+        tenantId: ctx.tenantId,
+        channelAccountId: account,
+        externalMessageId: row.externalMessageId,
+        origin: row.origin,
+        priority,
+        threadType: row.threadType,
+        threadId: row.threadId,
+        content: { type: 'text', text: row.text },
+        quoteMsgId: null,
+      });
+      // A rejection comes before this run's push: not sent, unless an earlier run pushed this
+      // attempt (settle), where it proves nothing: settle again later, never a new attempt.
+      const fallback = settle ? undefined : notAccepted();
+      const outcome = command.success
+        ? await sendThroughGateway(conn(), command.data, attempt, deps.timing).catch(() => fallback)
+        : undefined;
+      if (command.success && outcome === undefined) return ctx.delay(result.SEND_RETRY_BASE_MS);
+      const decision: result.SendDecision = outcome
+        ? result.decideSendOutcome(outcome, { attemptsMade: attempt + 1, addedAt, now: now() })
+        : { action: 'failed', code: 'invalid_command' };
+      const locked = { ...row.account, statusChangedAt: new Date(row.account.statusChangedAt) };
+      const apply = (tx: Tx) => result.applySendDecision(tx, row, locked, decision);
+      if ((await record(ctx, row, addedAt, apply)) === 'stop') return;
+      const free =
+        decision.action === 'retry' ||
+        (decision.action === 'failed' && NOT_SENT.has(decision.code));
+      if (free) await releaseSend(conn(), account, member).catch(() => undefined); // best effort
+      if (decision.action === 'retry') return ctx.delay(decision.delayMs);
+    },
+  };
+  return {
+    handlers: { 'message.send': { 1: runner } },
+    async close() {
+      const current = redis;
+      redis = undefined;
+      await current?.quit().catch(() => current.disconnect());
+    },
+  };
+}

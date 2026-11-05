@@ -241,7 +241,9 @@ export class InboxService {
         text: textOf(row.text, phoneFull),
         recalled: row.recalled,
         sendStatus: row.sendStatus,
-        sendError: row.sendError,
+        // A `queued` row's `unknown` is the processor's in-flight marker, not a result yet.
+        sendError:
+          row.sendStatus === 'queued' && row.sendError === 'unknown' ? null : row.sendError,
         externalMessageId: row.externalMessageId,
         // Staff names are not masked; a name means the join found the sending user.
         sentBy: row.sentByName === null ? null : { id: row.sentByUserId!, name: row.sentByName },

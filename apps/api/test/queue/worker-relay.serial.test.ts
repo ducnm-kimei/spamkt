@@ -412,6 +412,13 @@ describe('worker: lifecycle', () => {
         );
       }
     }
+    // S2-14c: with `send` the relay proves accounts itself (relayOwnership(accountOfTenant)).
+    const out = capture();
+    const options = { ...workerOptions([], out.destination, null), send: {} };
+    const app = await createWorker(config, createLogger('debug', out.destination), options);
+    await runWorker(app);
+    await stopWorker(app);
+    expect(warned(out)).toHaveLength(0);
   }, 20_000);
 
   it('a registration that throws at startup closes everything started so far and exits 1', async () => {

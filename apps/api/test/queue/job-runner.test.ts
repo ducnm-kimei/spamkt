@@ -157,6 +157,20 @@ describe('short transaction job runner', () => {
     await expect(failed).rejects.toMatchObject({ code: 'JOB_ACCOUNT_FOREIGN' });
     expect(run).not.toHaveBeenCalled();
   });
+  it('delays a send job (attempts: 1) when the ownership check fails transiently', async () => {
+    const before = lines.length;
+    const start = Date.now();
+    const run = vi.fn(async () => undefined);
+    const owns = async (): Promise<boolean> => {
+      throw Object.assign(new Error('connection terminated'), { code: 'ECONNRESET' });
+    };
+    await expect(executeSend({ run }, { owns })).rejects.toBeInstanceOf(DelayedError);
+    expect(run).not.toHaveBeenCalled();
+    expect(moveToDelayed.mock.calls.at(-1)![0]).toBeGreaterThanOrEqual(start + 30_000);
+    const logged = lines.slice(before).join('');
+    expect(logged).toContain('JOB_OWNERSHIP_FAILED');
+    expect(logged).not.toContain('job.failed');
+  });
   it('delay(ms) moves the job to delayed and throws DelayedError, unlogged', async () => {
     const before = lines.length;
     const start = Date.now();
