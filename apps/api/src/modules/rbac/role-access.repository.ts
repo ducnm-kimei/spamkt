@@ -146,7 +146,9 @@ export async function authorizeRoleChange(
     const target = { isOwner: owners.get(userId) === true };
     const oldRole = delta === undefined ? role : { systemKey: null, grants: delta.old };
     if (delta === undefined || delta.old.length > 0) {
-      const old = canAssign(actor, { role: oldRole, location: branchId, target, partial });
+      // Always partial: a stored role breaking a whole-role rule (chat.send within chat.view) must
+      // still have each old grant judged for escalation, not be waved through as INVALID_GRANT.
+      const old = canAssign(actor, { role: oldRole, location: branchId, target, partial: true });
       // A stored invalid or owner-only grant is dropped by the resolver: it must not block a repair.
       if (!old.ok && old.reason !== 'INVALID_GRANT' && old.reason !== 'OWNER_ONLY') refuse(old);
     }

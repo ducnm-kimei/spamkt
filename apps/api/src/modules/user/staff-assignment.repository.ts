@@ -242,6 +242,9 @@ export async function authorizeAssignments(
       role: removed.role,
       location: removed.branchId,
       target: { isOwner },
+      // A stored role breaking a whole-role rule (chat.send within chat.view) is still judged
+      // grant by grant: INVALID_GRANT below must not skip its escalation check.
+      partial: true,
     });
     // An invalid stored grant is no escalation (the resolver drops it); the aggregate check below
     // still judges the authority it really carries.

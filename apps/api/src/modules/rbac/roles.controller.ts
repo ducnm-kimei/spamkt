@@ -103,7 +103,7 @@ export class RolesController {
   @ApiProblemResponse(409, `The name is taken (${ROLE_ERROR_CODES.ROLE_NAME_TAKEN}).`)
   @ApiProblemResponse(
     422,
-    `The body is otherwise valid but grants an owner-only permission (${ROLE_ERROR_CODES.INVALID_GRANT}).`,
+    `The body is otherwise valid but grants an owner-only permission, or chat.send wider than chat.view (${ROLE_ERROR_CODES.INVALID_GRANT}).`,
   )
   async create(@Req() req: Request, @Body() body: unknown): Promise<Role> {
     const parsed = roleCreateRequestSchema.safeParse(body);
@@ -141,7 +141,10 @@ export class RolesController {
     409,
     `Stale version (${ROLE_ERROR_CODES.VERSION_CONFLICT}) or name taken (${ROLE_ERROR_CODES.ROLE_NAME_TAKEN}).`,
   )
-  @ApiProblemResponse(422, `Owner-only permission in grants (${ROLE_ERROR_CODES.INVALID_GRANT}).`)
+  @ApiProblemResponse(
+    422,
+    `Owner-only permission in grants, or chat.send wider than chat.view (${ROLE_ERROR_CODES.INVALID_GRANT}).`,
+  )
   async update(@Req() req: Request, @Param('id') id: string, @Body() body: unknown): Promise<Role> {
     const roleId = uuidParam(id);
     const parsed = roleUpdateRequestSchema.safeParse(body);

@@ -501,10 +501,35 @@ describe('chat.send within chat.view on a custom role (owner decision 05/11, opt
       true,
     ],
     [
+      // Coverage, not rank: assigned reaches conversations assigned at ANY branch.
       'send assigned + view branch',
       [
         ['chat.send', 'assigned'],
         ['chat.view', 'branch'],
+      ],
+      false,
+    ],
+    [
+      'send assigned + view assigned',
+      [
+        ['chat.send', 'assigned'],
+        ['chat.view', 'assigned'],
+      ],
+      true,
+    ],
+    [
+      'send assigned + view all',
+      [
+        ['chat.send', 'assigned'],
+        ['chat.view', 'all'],
+      ],
+      true,
+    ],
+    [
+      'send branch + view all',
+      [
+        ['chat.send', 'branch'],
+        ['chat.view', 'all'],
       ],
       true,
     ],

@@ -283,6 +283,28 @@ describe('PUT /api/users/:id/branch-roles', () => {
     const strong = await staff('active', [{ branchId: b1, roleId: exportRole }]);
     expect(codeOf(await put(strong, [], mgr.token))).toBe('403 ROLE_ESCALATION');
     expect(await held(strong)).toEqual([{ branchId: b1, roleId: exportRole }]);
+    // A legacy custom role breaking chat.send-within-chat.view (stored before S2-14b2) that holds a
+    // grant above the manager: its INVALID_GRANT shape must not skip the escalation check.
+    const legacy = uuidv7();
+    await withTenant(tid, async (tx) => {
+      await tx.insert(roles).values({ id: legacy, tenantId: tid, name: 'Gui cu' });
+      await tx.insert(rolePermissions).values({
+        tenantId: tid,
+        roleId: legacy,
+        permissionKey: 'chat.send',
+        scope: 'all',
+      });
+    });
+    const legacyHolder = await staff('active', [{ branchId: b1, roleId: legacy }]);
+    expect(codeOf(await put(legacyHolder, [], mgr.token))).toBe('403 ROLE_ESCALATION');
+    expect(await held(legacyHolder)).toEqual([{ branchId: b1, roleId: legacy }]);
+    // Assigning it is refused too (403 on assign; 422 is for create/update).
+    expect(codeOf(await put(t, [{ branchId: b1, roleId: legacy }], owner.token))).toBe(
+      '403 ROLE_ESCALATION',
+    );
+    expect(await held(t)).toEqual(before);
+    // The owner may take it away.
+    expect((await put(legacyHolder, [], owner.token)).status).toBe(200);
     // An owner target is invisible to a branch manager.
     expect(codeOf(await put(owner.userId, [], mgr.token))).toBe('404 NOT_FOUND');
   });

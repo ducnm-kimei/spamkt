@@ -21,7 +21,6 @@ import {
   customRoleGrantSchema,
   type Permission,
   type PermissionGrant,
-  PERMISSION_SCOPES,
   permissionGrantSchema,
   type PermissionScope,
 } from './permissions.ts';
@@ -83,13 +82,13 @@ export function coversAt(
 /**
  * Whether a custom role's (whole) grants keep `chat.send` within `chat.view` (owner decision
  * 05/11, permissions.md §3 rule 8): send endpoints are authorised by the `chat.send` scope,
- * conversation visibility by `chat.view`, so a role must not send where it cannot see. `chat.send`
- * needs `chat.view` at a rank at least as high; `chat.queue` does not count as `chat.view`.
+ * conversation visibility by `chat.view`, so a role must not send where it cannot see. Coverage,
+ * not rank: `assigned` matches records assigned to the user at ANY branch, so `branch` does not
+ * cover it. `chat.send` at S needs `chat.view` at S or `all`; `chat.queue` is not `chat.view`.
  */
 export function sendWithinView(grants: readonly PermissionGrant[]): boolean {
-  const rank = (scope: PermissionScope) => PERMISSION_SCOPES.indexOf(scope);
-  const view = grants.filter((g) => g.permission === 'chat.view').map((g) => rank(g.scope));
-  return grants.every((g) => g.permission !== 'chat.send' || view.some((r) => r >= rank(g.scope)));
+  const view = new Set(grants.filter((g) => g.permission === 'chat.view').map((g) => g.scope));
+  return grants.every((g) => g.permission !== 'chat.send' || view.has(g.scope) || view.has('all'));
 }
 
 /**

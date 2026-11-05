@@ -153,6 +153,10 @@ describe('POST /api/roles', () => {
     const cases: [string, unknown[]][] = [
       ['send branch over view assigned', [g('chat.send', 'branch'), g('chat.view', 'assigned')]],
       ['send without view', [g('chat.send', 'assigned')]],
+      [
+        'branch view does not cover assigned send',
+        [g('chat.send', 'assigned'), g('chat.view', 'branch')],
+      ],
       ['queue is not view', [g('chat.send', 'branch'), g('chat.queue', 'branch')]],
     ];
     for (const [label, grants] of cases) {
@@ -165,7 +169,7 @@ describe('POST /api/roles', () => {
     expect(await roleCount()).toBe(before);
     // Within chat.view it is accepted.
     const fine = await post(
-      { name: 'Gui trong pham vi', grants: [g('chat.send', 'assigned'), g('chat.view', 'branch')] },
+      { name: 'Gui trong pham vi', grants: [g('chat.send', 'branch'), g('chat.view', 'branch')] },
       manager.token,
     );
     expect(fine.status).toBe(201);
