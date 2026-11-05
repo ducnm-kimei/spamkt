@@ -600,6 +600,9 @@ describe('route access metadata', () => {
           'GET /channel-accounts': 'permission:channel.connect', // S2-11c
           'GET /channel-accounts/health': 'permission:channel.view', // S2-12b
           'GET /channel-accounts/status': 'permission:chat.view',
+          'GET /conversations': 'permission:chat.view', // S2-13b
+          'GET /conversations/counts': 'permission:chat.view',
+          'GET /conversations/:id': 'permission:chat.view',
           'POST /channel-accounts': 'permission:channel.connect',
           'GET /channel-accounts/:id/qr': 'permission:channel.connect',
           'POST /channel-accounts/:id/rescan': 'permission:channel.connect',

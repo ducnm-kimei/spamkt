@@ -10,7 +10,14 @@ import { addBranch, branchOf, PASSWORD } from './permission-world.js';
 /** What `:id` of the route names. `none`: no id; `user`/`userSession`: a staff member (and one of
  * their sessions); `branch`, `role`: those records; `mySession`: a session of the caller. */
 export type TargetKind =
-  'none' | 'user' | 'userSession' | 'branch' | 'role' | 'mySession' | 'channelAccount';
+  | 'none'
+  | 'user'
+  | 'userSession'
+  | 'branch'
+  | 'role'
+  | 'mySession'
+  | 'channelAccount'
+  | 'conversation';
 
 export interface TargetRef {
   readonly id: string;
@@ -83,6 +90,9 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     body: () => ({ confirm: true }),
   },
   'DELETE /channel-accounts/:id': { kind: 'channelAccount' },
+  'GET /conversations': { kind: 'none' },
+  'GET /conversations/counts': { kind: 'none' },
+  'GET /conversations/:id': { kind: 'conversation' },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {

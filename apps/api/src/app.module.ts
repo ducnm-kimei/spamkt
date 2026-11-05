@@ -16,6 +16,7 @@ import { AuthModule } from './modules/auth/auth.module.js';
 import { TenantProfileModule } from './modules/tenant/tenant.module.js';
 import { BranchModule } from './modules/branch/branch.module.js';
 import { ChannelModule } from './modules/channel/channel.module.js';
+import { ChatModule } from './modules/chat/chat.module.js';
 import { UserModule } from './modules/user/user.module.js';
 import { PlatformAuthModule } from './modules/platform/auth/platform-auth.module.js';
 import { createPlatformGuard } from './modules/platform/auth/platform.guard.js';
@@ -101,6 +102,7 @@ export async function createApp(
     TenantProfileModule,
     BranchModule,
     ChannelModule,
+    ChatModule,
     UserModule,
     AuditLogModule,
     // Without the platform settings neither the guard nor these routes exist: 404 (fail closed).
@@ -118,11 +120,14 @@ export async function createApp(
   // req.protocol from X-Forwarded-Proto only when the peer is a configured proxy (TRUST_PROXY).
   if (config.trustProxy !== undefined) app.set('trust proxy', [...config.trustProxy]);
   app.use(requestLogging(logger));
-  // Platform and channel account responses are never cached, errors included: set before any handler, so
-  // a problem response keeps it (the success routes also declare it, which changes nothing).
+  // Platform, channel account and conversation responses are never cached, errors included: set
+  // before any handler, so a problem response keeps it (the success routes also declare it).
   app.use((req: Request, res: Response, next: NextFunction) => {
     const url = req.originalUrl ?? req.url;
-    if (surfaceOf(url) === 'platform' || /^\/channel-accounts(?:[/?]|$)/i.test(url))
+    if (
+      surfaceOf(url) === 'platform' ||
+      /^\/(?:channel-accounts|conversations)(?:[/?]|$)/i.test(url)
+    )
       res.setHeader('Cache-Control', 'no-store');
     next();
   });

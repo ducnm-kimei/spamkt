@@ -1,0 +1,381 @@
+// S2-13b: conversation list, counts and detail over HTTP (Compose only): four permission cases,
+// Sale assigned + queue, phone masking and the customer.phone_viewed audit, validation, no-store,
+// no provider id leak. Real system roles (seedSystemRoles) as in channel-health-http.test.ts.
+import type { AddressInfo } from 'node:net';
+import { createLogger } from '@spamkt/logger';
+import {
+  conversationCountsSchema,
+  conversationDetailSchema,
+  conversationListSchema,
+} from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createApp } from '../../src/app.module.js';
+import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
+import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
+import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
+import { onGatewayConnection } from '../support/db.js';
+import { send } from '../support/http.js';
+import {
+  codeOf,
+  config,
+  json,
+  signedIn,
+  type Server,
+  type SignedIn,
+} from '../support/session-http.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
+
+const hostA = `inbox-a-${uuidv7()}.spa.localhost`;
+const hostB = `inbox-b-${uuidv7()}.spa.localhost`;
+const selfUid = `inbox-uid-${uuidv7()}`;
+const RAW_NAME = '0912345678';
+const RAW_PHONE = '+84912345678';
+const MASKED = '09xx xxx 678';
+const threadIds: string[] = [];
+const texts: string[] = [];
+let server: Server;
+let ta: string;
+let tb: string;
+let actors: Record<string, SignedIn>;
+// c1: q1, Sale = sale; c2: q1, Sale = otherSale; c3: q1 unassigned; c4: q2 unassigned;
+// cp: q1 unassigned, phone-like name and a phone identity; foreign: tenant B.
+let c: Record<'c1' | 'c2' | 'c3' | 'c4' | 'cp' | 'foreign', { id: string; customerId: string }>;
+
+async function branch(tenantId: string, name: string) {
+  const id = uuidv7();
+  await withTenant(tenantId, (tx) => tx.insert(branches).values({ id, tenantId, name }));
+  return id;
+}
+async function account(tenantId: string, branchId: string, userId: string) {
+  const made = await withTenant(tenantId, (tx) =>
+    createChannelAccount(tx, { tenantId, branchId, kind: 'zalo_personal', createdBy: userId }, 10),
+  );
+  if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+  return made.id;
+}
+let ageSeconds = 0;
+async function conversation(
+  tenantId: string,
+  branchId: string,
+  accountId: string,
+  name: string | null = null,
+) {
+  const [id, customerId, threadId] = [uuidv7(), uuidv7(), `thr-${uuidv7()}`];
+  threadIds.push(threadId);
+  const age = ++ageSeconds;
+  await withTenant(tenantId, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source,
+        display_name) VALUES (${customerId}, ${tenantId}, ${branchId}, 'zalo', ${name})`);
+    await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_preview)
+      VALUES (${id}, ${tenantId}, ${branchId}, ${accountId}, ${customerId}, 'user', ${threadId},
+        'new', now(), now() - ${age}::int * interval '1 second', ${name})`);
+  });
+  return { id, customerId };
+}
+async function call(path: string, actor: SignedIn, host = hostA) {
+  const reply = await send(server.port, 'GET', `${host}:${server.port}`, path, {
+    lines: [['authorization', `Bearer ${actor.token}`]],
+  });
+  texts.push(reply.text);
+  return reply;
+}
+const listIds = async (path: string, actor: SignedIn) => {
+  const reply = await call(path, actor);
+  expect(reply.status).toBe(200);
+  return conversationListSchema
+    .parse(json(reply.text))
+    .items.map((item) => item.id)
+    .sort();
+};
+const ids = (...keys: (keyof typeof c)[]) => keys.map((k) => c[k].id).sort();
+/** The problem body without its per-request id. */
+function problemOf(text: string) {
+  const body = json(text);
+  delete body.requestId;
+  return body;
+}
+const phoneAudits = (customerId: string) =>
+  withTenant(ta, async (tx) => {
+    const { rows } = await tx.execute<{ actorId: string }>(sql`SELECT actor_id AS "actorId"
+      FROM audit_logs WHERE object_id = ${customerId} AND action = 'customer.phone_viewed'`);
+    return rows;
+  });
+
+beforeAll(async () => {
+  ta = await createTestTenant(`Inbox A ${uuidv7()}`);
+  tb = await createTestTenant(`Inbox B ${uuidv7()}`);
+  const names = ['owner', 'manager', 'sale', 'otherSale', 'doctor', 'custom', 'ownerB'];
+  actors = Object.fromEntries(
+    await Promise.all(
+      names.map(async (name) => [
+        name,
+        await signedIn(name === 'ownerB' ? tb : ta, `${name} ${uuidv7()}`),
+      ]),
+    ),
+  );
+  const [q1, q2, qb] = await Promise.all([
+    branch(ta, 'Inbox q1'),
+    branch(ta, 'Inbox q2'),
+    branch(tb, 'Inbox foreign'),
+  ]);
+  for (const [tenantId, roleRows] of [
+    [
+      ta,
+      [
+        ['owner', null],
+        ['manager', q1],
+        ['sale', q1],
+        ['otherSale', q1],
+        ['doctor', null],
+        ['custom', null],
+      ],
+    ],
+    [tb, [['ownerB', null]]],
+  ] as const) {
+    await withTenant(tenantId, async (tx) => {
+      const roleIds = await seedSystemRoles(tx, tenantId);
+      const customId = uuidv7();
+      if (tenantId === ta) {
+        await tx.insert(roles).values({ id: customId, tenantId, name: `Inbox custom ${customId}` });
+        await tx.insert(rolePermissions).values({
+          tenantId,
+          roleId: customId,
+          permissionKey: 'customer.view',
+          scope: 'assigned',
+        });
+      }
+      for (const [key, branchId] of roleRows) {
+        const role = key === 'ownerB' ? 'owner' : key === 'otherSale' ? 'sale' : key;
+        await tx.insert(userBranchRoles).values({
+          tenantId,
+          userId: actors[key]!.userId,
+          roleId: role === 'custom' ? customId : roleIds[role as keyof typeof roleIds],
+          branchId: role === 'custom' ? q1 : branchId,
+        });
+      }
+    });
+  }
+  const a1 = await account(ta, q1, actors.owner!.userId);
+  const a2 = await account(ta, q2, actors.owner!.userId);
+  const ab = await account(tb, qb, actors.ownerB!.userId);
+  c = {
+    c1: await conversation(ta, q1, a1, 'Lan'),
+    c2: await conversation(ta, q1, a1, 'Mai'),
+    c3: await conversation(ta, q1, a1),
+    c4: await conversation(ta, q2, a2),
+    cp: await conversation(ta, q1, a1, RAW_NAME),
+    foreign: await conversation(tb, qb, ab),
+  };
+  await asOwnerTenant(ta, async (client) => {
+    for (const [customerId, userId] of [
+      [c.c1.customerId, actors.sale!.userId],
+      [c.c2.customerId, actors.otherSale!.userId],
+    ]) {
+      await client.query(
+        "INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES ($1, $2, $3, 'sale')",
+        [ta, customerId, userId],
+      );
+    }
+  });
+  await withTenant(ta, (tx) =>
+    tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value,
+        value_bidx) VALUES (${uuidv7()}, ${ta}, ${c.cp.customerId}, 'phone', ${RAW_PHONE},
+        decode(md5(random()::text) || md5(random()::text), 'hex'))`),
+  );
+  // spa_gateway is the only role that writes self_uid; RLS needs the tenant in the same transaction.
+  await onGatewayConnection(async (query) => {
+    await query('BEGIN');
+    try {
+      await query("SELECT set_config('app.tenant_id', $1, true)", [ta]);
+      await query('UPDATE channel_accounts SET self_uid = $1 WHERE id = $2', [selfUid, a1]);
+      await query('COMMIT');
+    } catch (error) {
+      await query('ROLLBACK');
+      throw error;
+    }
+  });
+  const app = await createApp(config, createLogger('warn', { write: () => undefined }), [], {
+    tenantResolver: {
+      resolve: async (req) =>
+        (req.headers.host ?? '').startsWith(hostA)
+          ? ta
+          : (req.headers.host ?? '').startsWith(hostB)
+            ? tb
+            : (() => {
+                throw new Error('UNKNOWN_TEST_HOST');
+              })(),
+    },
+  });
+  await app.listen(0, '127.0.0.1');
+  server = { app, port: (app.getHttpServer().address() as AddressInfo).port };
+}, 60_000);
+afterAll(async () => {
+  await server?.app.close();
+  await closeDatabase();
+});
+
+describe('GET /conversations', () => {
+  it('scopes rows (owner, doctor, manager), denies a role without chat.view, isolates B', async () => {
+    const everyA = ids('c1', 'c2', 'c3', 'c4', 'cp');
+    expect(await listIds('/conversations', actors.owner!)).toEqual(everyA);
+    expect(await listIds('/conversations', actors.doctor!)).toEqual(everyA);
+    expect(await listIds('/conversations', actors.manager!)).toEqual(ids('c1', 'c2', 'c3', 'cp'));
+    expect(await listIds(`/conversations?branchIds=${c.c4.id}`, actors.owner!)).toEqual([]);
+    expect(codeOf(await call('/conversations', actors.custom!))).toBe('403 PERMISSION_DENIED');
+    const b = await call('/conversations', actors.ownerB!, hostB);
+    expect(conversationListSchema.parse(json(b.text)).items.map((i) => i.id)).toEqual([
+      c.foreign.id,
+    ]);
+    for (const text of texts.slice(0, -1)) expect(text).not.toContain(c.foreign.id);
+  });
+
+  it('Sale: assigned + q1 queue, never another Sale customer; queue tabs narrow', async () => {
+    const sale = actors.sale!;
+    expect(await listIds('/conversations', sale)).toEqual(ids('c1', 'c3', 'cp'));
+    expect(await listIds('/conversations?queue=exclude', sale)).toEqual(ids('c1'));
+    expect(await listIds('/conversations?queue=unassigned', sale)).toEqual(ids('c3', 'cp'));
+    expect(await listIds('/conversations', actors.otherSale!)).toEqual(ids('c2', 'c3', 'cp'));
+  });
+
+  it('validates the query and round-trips the cursor', async () => {
+    for (const query of ['limit=51', 'limit=0', 'cursor=garbage', 'foo=1', 'status=closed']) {
+      expect(codeOf(await call(`/conversations?${query}`, actors.owner!)), query).toBe(
+        '400 BAD_REQUEST',
+      );
+    }
+    expect((await call('/conversations?branchIds[]=x', actors.owner!)).status).toBe(400);
+    expect(codeOf(await call('/conversations?branchIds=abc', actors.owner!))).toBe(
+      '400 INVALID_BRANCH_FILTER',
+    );
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const query: string = cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`;
+      const reply = await call(`/conversations?limit=2${query}`, actors.owner!);
+      expect(reply.status).toBe(200);
+      const page = conversationListSchema.parse(json(reply.text));
+      expect(page.items.length).toBeLessThanOrEqual(2);
+      seen.push(...page.items.map((item) => item.id));
+      cursor = page.nextCursor;
+      pages++;
+    } while (cursor !== null && pages < 10);
+    expect(pages).toBe(3);
+    expect(new Set(seen).size).toBe(seen.length);
+    expect([...seen].sort()).toEqual(ids('c1', 'c2', 'c3', 'c4', 'cp'));
+  });
+});
+
+describe('GET /conversations/counts', () => {
+  // A conversation id is a valid UUID that names no branch: an empty filter result.
+  const count = async (actor: SignedIn, query = '') => {
+    const reply = await call(`/conversations/counts${query}`, actor);
+    expect(reply.status).toBe(200);
+    return conversationCountsSchema.parse(json(reply.text)).unassigned;
+  };
+  it('counts in-scope unassigned threads only', async () => {
+    expect(await count(actors.owner!)).toBe(3);
+    expect(await count(actors.manager!)).toBe(2);
+    expect(await count(actors.sale!)).toBe(2);
+    expect(await count(actors.owner!, `?branchIds=${c.c4.id}`)).toBe(0);
+    const b = await call('/conversations/counts', actors.ownerB!, hostB);
+    expect(conversationCountsSchema.parse(json(b.text)).unassigned).toBe(1);
+  });
+  it('denies a role without chat.view and rejects other keys', async () => {
+    expect(codeOf(await call('/conversations/counts', actors.custom!))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    expect(codeOf(await call('/conversations/counts?foo=1', actors.owner!))).toBe(
+      '400 BAD_REQUEST',
+    );
+    expect(codeOf(await call('/conversations/counts?branchIds=abc', actors.owner!))).toBe(
+      '400 INVALID_BRANCH_FILTER',
+    );
+  });
+});
+
+describe('GET /conversations/:id', () => {
+  it('returns an in-scope detail; the same 404 out of scope, for B, unknown and malformed', async () => {
+    const ok = await call(`/conversations/${c.c1.id}`, actors.manager!);
+    expect(ok.status).toBe(200);
+    const detail = conversationDetailSchema.parse(json(ok.text));
+    expect(detail).toMatchObject({
+      id: c.c1.id,
+      name: 'Lan',
+      customer: { id: c.c1.customerId, displayName: 'Lan', phone: null },
+    });
+    expect(codeOf(await call(`/conversations/${c.c1.id}`, actors.custom!))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    const misses = [
+      await call(`/conversations/${c.c4.id}`, actors.manager!),
+      await call(`/conversations/${c.foreign.id}`, actors.owner!),
+      await call(`/conversations/${uuidv7()}`, actors.owner!),
+      await call('/conversations/not-a-uuid', actors.owner!),
+      await call(`/conversations/${c.c2.id}`, actors.sale!),
+    ];
+    for (const miss of misses) expect(codeOf(miss)).toBe('404 NOT_FOUND');
+    const first = problemOf(misses[0]!.text);
+    for (const miss of misses) expect(problemOf(miss.text)).toEqual(first);
+  });
+
+  it('full phone with customer.phone.full (one audit row), masked otherwise (none)', async () => {
+    const id = c.cp.id;
+    const customerId = c.cp.customerId;
+    expect(await phoneAudits(customerId)).toEqual([]);
+    const manager = await call(`/conversations/${id}`, actors.manager!);
+    expect(manager.status).toBe(200);
+    const full = conversationDetailSchema.parse(json(manager.text));
+    expect(full.name).toBe(RAW_NAME);
+    expect(full.customer).toMatchObject({ displayName: RAW_NAME, phone: RAW_PHONE });
+    expect(await phoneAudits(customerId)).toEqual([{ actorId: actors.manager!.userId }]);
+    const managerList = await call('/conversations', actors.manager!);
+    expect(
+      conversationListSchema.parse(json(managerList.text)).items.find((i) => i.id === id)?.name,
+    ).toBe(RAW_NAME);
+
+    for (const key of ['sale', 'doctor']) {
+      const reply = await call(`/conversations/${id}`, actors[key]!);
+      expect(reply.status).toBe(200);
+      const masked = conversationDetailSchema.parse(json(reply.text));
+      expect(masked.name).toBe(MASKED);
+      expect(masked.customer).toMatchObject({ displayName: MASKED, phone: MASKED });
+      const list = await call('/conversations', actors[key]!);
+      expect(
+        conversationListSchema.parse(json(list.text)).items.find((i) => i.id === id)?.name,
+      ).toBe(MASKED);
+      for (const text of [reply.text, list.text]) {
+        for (const raw of [RAW_NAME, RAW_PHONE, '912345678']) expect(text).not.toContain(raw);
+      }
+    }
+    expect(await phoneAudits(customerId)).toHaveLength(1);
+  });
+});
+
+describe('headers and leaks', () => {
+  it('sends no-store on 200, 403 and 404', async () => {
+    const replies = [
+      await call('/conversations', actors.owner!),
+      await call('/conversations/counts', actors.owner!),
+      await call(`/conversations/${c.c1.id}`, actors.owner!),
+      await call('/conversations', actors.custom!),
+      await call(`/conversations/${uuidv7()}`, actors.owner!),
+    ];
+    expect(replies.map((reply) => reply.status)).toEqual([200, 200, 200, 403, 404]);
+    for (const reply of replies) expect(reply.headers['cache-control']).toBe('no-store');
+  });
+
+  it('never returns a thread id or the account self uid', () => {
+    expect(texts.length).toBeGreaterThan(20);
+    for (const text of texts) {
+      for (const secret of [...threadIds, selfUid, 'threadId', 'selfUid']) {
+        expect(text).not.toContain(secret);
+      }
+    }
+  });
+});
