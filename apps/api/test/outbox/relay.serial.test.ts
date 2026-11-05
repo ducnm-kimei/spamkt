@@ -18,6 +18,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import * as schema from '../../src/db/schema/index.js';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import {
+  accountOfTenant,
+  createChannelAccount,
+} from '../../src/modules/channel/channel-account.repository.js';
+import {
   type ApiConfig,
   loadApiConfig,
   redisOptions,
@@ -1009,6 +1013,56 @@ describe('relay: send account ownership (#102)', () => {
     } finally {
       await queue.remove(relayJobId({ tenantId, id })).catch(() => undefined);
       await queue.close();
+    }
+  });
+});
+
+describe('relay: replay with the production provider (#114)', () => {
+  /** A real Zalo account of `tenantId` (channel_accounts, as spa_app). */
+  async function accountOf(tenantId: string) {
+    const branchId = uuidv7();
+    const createdBy = uuidv7();
+    return withTenant(tenantId, async (tx) => {
+      await tx.insert(schema.branches).values({ id: branchId, tenantId, name: `B ${branchId}` });
+      await tx.insert(schema.users).values({
+        id: createdBy,
+        tenantId,
+        fullName: `Owner ${createdBy}`,
+        email: `${createdBy}@example.vn`,
+      });
+      const kind = 'zalo_personal' as const;
+      const made = await createChannelAccount(tx, { tenantId, branchId, createdBy, kind }, 1);
+      if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+      return made.id;
+    });
+  }
+
+  it("replays a dead-lettered send of the tenant's own account; a foreign one stays refused", async () => {
+    const tenantId = await createTestTenant();
+    const other = await createTestTenant();
+    const mine = await accountOf(tenantId);
+    const theirs = await accountOf(other);
+    const ids = [await insertSend(tenantId, mine), await insertSend(tenantId, theirs)];
+    deadEventIds.push(...ids);
+    const none = new OutboxPublisher(connect, createRelayLogger('silent')); // deny by default
+    expect(await relayBatch(100, none.publish)).toEqual({ claimed: 2, published: 2 });
+    await none.close();
+    const queues = [sendQueue(mine), sendQueue(theirs)];
+    const owns = relayOwnership(accountOfTenant);
+    const replaying = new OutboxPublisher(connect, createRelayLogger('silent'), owns);
+    try {
+      expect(await replaying.replay(ids)).toEqual(
+        new Map([
+          [ids[0], 'REPLAYED'],
+          [ids[1], 'RELAY_ACCOUNT_FOREIGN'],
+        ]),
+      );
+      expect(await queues[0]!.getJob(relayJobId({ tenantId, id: ids[0]! }))).toBeDefined();
+      expect(await queues[1]!.getJob(relayJobId({ tenantId, id: ids[1]! }))).toBeUndefined();
+    } finally {
+      await replaying.close();
+      await queues[0]!.remove(relayJobId({ tenantId, id: ids[0]! })).catch(() => undefined);
+      await Promise.allSettled(queues.map((queue) => queue.close()));
     }
   });
 });

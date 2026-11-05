@@ -1,0 +1,97 @@
+// Send outcome -> `queued` row (S2-14c; CLAUDE.md invariants 4, 6, 7): sent -> applySentResult;
+// temporary / not_connected / rate_limited (retryable) or not accepted -> retry with backoff while
+// under SEND_AUTO_ATTEMPTS and inside SEND_RETRY_WINDOW_MS, else failed; failed unknown or no result
+// -> unknown (never resent, the echo reconciles it, #63); any other code -> failed. A real change of
+// send_status writes one message.status_changed (ids and codes only).
+import { MAX_SEND_ATTEMPTS, RETRYABLE_SEND_ERRORS, type SendResult } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import type { Tx } from '../../../platform/db/index.js';
+import type { LockedAccount } from '../../channel/inbound/ingest.js';
+import { MESSAGE_STATUS_CHANGED_EVENT, writeChatEvent } from '../chat-events.js';
+import { applySentResult } from '../inbound/echo-merge.js';
+
+export const SEND_AUTO_ATTEMPTS = 5;
+export const SEND_RETRY_WINDOW_MS = 30 * 60_000;
+export const SEND_RETRY_BASE_MS = 30_000;
+export const SEND_RETRY_MAX_MS = 5 * 60_000;
+
+type SentResult = Extract<SendResult, { status: 'sent' }>;
+type RetryableCode = (typeof RETRYABLE_SEND_ERRORS)[number];
+/** The gateway's answer (restated here: only the processor imports the client). */
+export type SendOutcome =
+  { kind: 'result'; result: SendResult } | { kind: 'not_accepted' } | { kind: 'no_result' };
+export type SendDecision =
+  | { action: 'sent'; result: SentResult }
+  | { action: 'retry'; code: RetryableCode; delayMs: number }
+  | { action: 'failed'; code: string }
+  | { action: 'unknown' };
+/** A message row: `sentAt` is its partition key as read from the database. */
+export type SendTarget = { id: string; sentAt: string; conversationId: string };
+
+const isRetryable = (code: string): code is RetryableCode =>
+  (RETRYABLE_SEND_ERRORS as readonly string[]).includes(code);
+/** Backoff after `attemptsMade` attempts: 30 s, 60 s, 120 s, 240 s, then capped at 5 minutes. */
+export const retryDelayMs = (attemptsMade: number) =>
+  Math.min(SEND_RETRY_MAX_MS, SEND_RETRY_BASE_MS * 2 ** Math.max(0, attemptsMade - 1));
+
+/** The decision for one outcome; `attemptsMade` counts this attempt (pure). */
+export function decideSendOutcome(
+  outcome: SendOutcome,
+  ctx: { attemptsMade: number; addedAt: number; now: number },
+): SendDecision {
+  const result = outcome.kind === 'result' ? outcome.result : undefined;
+  if (result?.status === 'sent') return { action: 'sent', result };
+  if (outcome.kind === 'no_result' || result?.error === 'unknown') return { action: 'unknown' };
+  const code = result?.error ?? 'not_connected';
+  if (!isRetryable(code) || result?.retryable === false) return { action: 'failed', code };
+  const delayMs = retryDelayMs(ctx.attemptsMade);
+  const again =
+    ctx.attemptsMade < SEND_AUTO_ATTEMPTS &&
+    ctx.attemptsMade < MAX_SEND_ATTEMPTS &&
+    ctx.now + delayMs < ctx.addedAt + SEND_RETRY_WINDOW_MS;
+  return again ? { action: 'retry', code, delayMs } : { action: 'failed', code };
+}
+
+const ISO_SENT_AT = sql`to_char(sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+async function finish(tx: Tx, msg: SendTarget, status: 'failed' | 'unknown', code: string) {
+  const { rows } = await tx.execute<{ sentAt: string }>(sql`UPDATE messages
+    SET send_status = ${status}, send_error = ${code}, updated_at = now()
+    WHERE id = ${msg.id}::uuid AND sent_at = ${msg.sentAt}::timestamptz AND send_status = 'queued'
+    RETURNING ${ISO_SENT_AT} AS "sentAt"`);
+  const changed = rows[0];
+  const { id: messageId, conversationId } = msg;
+  if (changed)
+    await writeChatEvent(tx, MESSAGE_STATUS_CHANGED_EVENT, {
+      conversationId,
+      messageId,
+      ...changed,
+      status,
+      error: code,
+    });
+}
+
+/** `queued` -> `failed` with `code` (also `channel_removed`, and an expired job's last error). */
+export const markSendFailed = (tx: Tx, msg: SendTarget, code: string) =>
+  finish(tx, msg, 'failed', code);
+
+/** Applies a decision to the row; only a `queued` row changes (a re-delivery changes nothing). */
+export async function applySendDecision(
+  tx: Tx,
+  msg: SendTarget,
+  account: LockedAccount,
+  decision: SendDecision,
+): Promise<void> {
+  switch (decision.action) {
+    case 'sent':
+      return applySentResult(tx, account, decision.result);
+    case 'retry':
+      await tx.execute(sql`UPDATE messages SET send_error = ${decision.code}, updated_at = now()
+        WHERE id = ${msg.id}::uuid AND sent_at = ${msg.sentAt}::timestamptz
+          AND send_status = 'queued'`);
+      return;
+    case 'failed':
+      return markSendFailed(tx, msg, decision.code);
+    case 'unknown':
+      return finish(tx, msg, 'unknown', 'unknown');
+  }
+}

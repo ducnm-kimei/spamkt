@@ -7,9 +7,11 @@
 import { z } from 'zod';
 import { Redis } from 'ioredis';
 import { loadRedisConfig, processEnv, redisOptions } from '../config/config.module.js';
-import { loadRelayDatabaseConfig } from '../config/database.js';
+import { loadAppDatabaseConfig, loadRelayDatabaseConfig } from '../config/database.js';
 import { closeOutboxRelay, openOutboxRelay, RELAY_BATCH_MAX } from '../db/index.js';
-import { createRelayLogger, OutboxPublisher } from './relay.js';
+import { closeDatabase, openDatabase } from '../db/index.js';
+import { accountOfTenant } from '../../modules/channel/channel-account.repository.js';
+import { createRelayLogger, OutboxPublisher, relayOwnership } from './relay.js';
 
 const logger = createRelayLogger('info');
 const args = process.argv.slice(2);
@@ -25,17 +27,19 @@ try {
   code = 'REPLAY_CONFIG_INVALID';
   const redis = loadRedisConfig();
   loadRelayDatabaseConfig(processEnv());
+  const { password, ...app } = loadAppDatabaseConfig(processEnv());
   code = 'REPLAY_FAILED';
   openOutboxRelay();
-  // No ownership provider yet (relay.ts, #102): a send event is refused again,
-  // RELAY_ACCOUNT_UNVERIFIED, until channel_accounts ships one and it is passed here too (#114).
+  // Replay re-checks send ownership as spa_app like the relay (#102, #114).
+  openDatabase(undefined, Object.freeze({ ...app, password: () => password }));
   const publisher = new OutboxPublisher(
     () => new Redis({ ...redisOptions(redis), maxRetriesPerRequest: 1 }),
     logger,
+    relayOwnership(accountOfTenant),
   );
   const outcomes = await publisher
     .replay(ids.data, forget)
-    .finally(() => Promise.allSettled([publisher.close(), closeOutboxRelay()]));
+    .finally(() => Promise.allSettled([publisher.close(), closeOutboxRelay(), closeDatabase()]));
   const done = [...outcomes.values()].filter((o) => o === 'REPLAYED' || o === 'REPLAY_FORGOTTEN');
   code = done.length === ids.data.length ? 'REPLAY_COMPLETE' : 'REPLAY_INCOMPLETE';
   logger.info('relay.replay_done', { code, count: done.length });
