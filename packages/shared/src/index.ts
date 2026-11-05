@@ -43,4 +43,5 @@ export * from './platform-tenant-events.ts';
 export * from './zalo-streams.ts';
 export * from './channel-accounts.ts';
 export * from './channel-health.ts';
+export * from './inbox.ts';
 export * from './media-fetch.ts';

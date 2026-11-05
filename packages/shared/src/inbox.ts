@@ -1,0 +1,155 @@
+// S2-13; US-INB-04/05/08; erd.md decisions 11, 20; permissions.md §5; CLAUDE.md invariants 2, 7.
+// Inbox read API: strict responses, so no provider id, media source link or storage key leaves.
+import { z } from 'zod';
+import { cursorSchema } from './api-contracts.ts';
+import { maskPhone } from './me.ts';
+import { messageOriginSchema, threadTypeSchema } from './messaging.ts';
+
+export const INBOX_PAGE_DEFAULT_LIMIT = 30;
+export const INBOX_PAGE_MAX_LIMIT = 50;
+/** Unread counts and tab counters stop here (the UI shows "99+"). */
+export const UNREAD_COUNT_CAP = 100;
+export const INBOX_CONVERSATION_STATUSES = ['new', 'open', 'waiting', 'done'] as const;
+export const INBOX_QUEUE_FILTERS = ['unassigned', 'exclude'] as const;
+const MEDIA_KINDS = ['photo', 'video', 'file', 'voice'] as const;
+export const INBOX_CONTENT_KINDS = ['text', 'sticker', ...MEDIA_KINDS, 'unsupported'] as const;
+export const INBOX_ATTACHMENT_KINDS = [...MEDIA_KINDS, 'sticker'] as const;
+export const INBOX_ATTACHMENT_STATUSES = ['pending', 'stored', 'failed'] as const;
+export const INBOX_SEND_STATUSES = ['queued', 'sent', 'failed', 'unknown'] as const;
+export const conversationStatusSchema = z.enum(INBOX_CONVERSATION_STATUSES);
+export type ConversationStatus = z.infer<typeof conversationStatusSchema>;
+// Any run of 9+ digits, with up to 2 of ` .()+-` between digits (national, landline, +84, foreign).
+const PHONE_IN_TEXT = /(?<![0-9])[+(]*[0-9](?:[ .()+-]{0,2}[0-9]){8,}/g;
+/** Every phone-like number in free text (a Zalo name) masked by maskPhone: last 3 digits stay. */
+export function maskPhonesInText(text: string): string {
+  return text.replace(PHONE_IN_TEXT, (match) => {
+    const d = match.replace(/[^0-9]/g, '');
+    const withCountry = d.startsWith('84') && d.length >= 11;
+    if (withCountry) return maskPhone(`+84${d.slice(2).replace(/^0+/, '')}`);
+    return maskPhone(d.startsWith('0') ? `+84${d.slice(1)}` : `+${d}`);
+  });
+}
+const limit = z
+  .string()
+  .regex(/^[1-9][0-9]{0,8}$/)
+  .transform(Number)
+  .pipe(z.number().int().min(1).max(INBOX_PAGE_MAX_LIMIT))
+  .default(INBOX_PAGE_DEFAULT_LIMIT);
+/** `branchIds` is parsed apart (parseBranchFilter), never through this schema. */
+export const conversationListQuerySchema = z.strictObject({
+  cursor: cursorSchema.optional(),
+  limit,
+  channelAccountId: z.uuid().optional(),
+  status: conversationStatusSchema.optional(),
+  queue: z.enum(INBOX_QUEUE_FILTERS).optional(),
+});
+export const messagePageQuerySchema = z.strictObject({ cursor: cursorSchema.optional(), limit });
+// Lengths in Unicode code points, as char_length and previewOf count them (not UTF-16 units).
+const chars = (min: number, max: number) =>
+  z.string().refine((s) => [...s].length >= min && [...s].length <= max, `${min}..${max} chars`);
+const name = chars(1, 2000);
+const branchName = z.string().min(1);
+const accountName = chars(1, 200).nullable();
+const direction = z.enum(['inbound', 'outbound']);
+const unreadCount = z.int().min(0).max(UNREAD_COUNT_CAP);
+const instant = z.iso.datetime();
+const pageOf = <T extends z.ZodType>(item: T) =>
+  z.strictObject({
+    items: z.array(item).max(INBOX_PAGE_MAX_LIMIT),
+    nextCursor: cursorSchema.nullable(),
+  });
+const code = z
+  .string()
+  .regex(/^[a-z0-9_]{1,64}$/)
+  .nullable();
+/** An E.164 value (customer.phone.full) or exactly what maskPhone produces. */
+const PHONE_VIEW = /^(\+[1-9][0-9]{6,14}|0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$/;
+export const conversationListItemSchema = z.strictObject({
+  id: z.uuid(),
+  branchId: z.uuid(),
+  branchName,
+  channelAccountId: z.uuid(),
+  threadType: threadTypeSchema,
+  customerId: z.uuid().nullable(),
+  name: name.nullable(),
+  status: conversationStatusSchema,
+  lastMessageAt: instant,
+  lastMessagePreview: chars(0, 100).nullable(),
+  lastMessageDirection: direction.nullable(),
+  unreadCount,
+});
+export const conversationListSchema = pageOf(conversationListItemSchema);
+export const conversationCountsSchema = z.strictObject({ unassigned: unreadCount });
+
+// A fresh strict object (not .extend) so the detail stays closed to unknown keys.
+export const conversationDetailSchema = z.strictObject({
+  ...conversationListItemSchema.shape,
+  statusAt: instant,
+  channelAccount: z.strictObject({ id: z.uuid(), displayName: accountName }),
+  customer: z
+    .strictObject({
+      id: z.uuid(),
+      displayName: name.nullable(),
+      primaryBranchId: z.uuid(),
+      primaryBranchName: branchName,
+      phone: z.string().regex(PHONE_VIEW).nullable(),
+    })
+    .nullable(),
+});
+
+const mediaUrl = z.url({ protocol: /^https?$/ }).nullable();
+const size = z.int().min(0).nullable();
+export const inboxAttachmentSchema = z.strictObject({
+  id: z.uuid(),
+  kind: z.enum(INBOX_ATTACHMENT_KINDS),
+  status: z.enum(INBOX_ATTACHMENT_STATUSES),
+  mimeType: z.string().nullable(),
+  sizeBytes: size,
+  width: size,
+  height: size,
+  fileName: name.nullable(),
+  url: mediaUrl,
+  thumbnailUrl: mediaUrl,
+  errorCode: code,
+});
+export const inboxMessageSchema = z.strictObject({
+  id: z.uuid(),
+  sentAt: instant,
+  direction,
+  origin: messageOriginSchema,
+  contentKind: z.enum(INBOX_CONTENT_KINDS),
+  text: chars(0, 20000).nullable(),
+  recalled: z.boolean(),
+  sendStatus: z.enum(INBOX_SEND_STATUSES).nullable(),
+  sendError: code,
+  externalMessageId: z.uuid().nullable(),
+  sentBy: z.strictObject({ id: z.uuid(), name: z.string().min(1) }).nullable(),
+  senderName: name.nullable(),
+  attachments: z.array(inboxAttachmentSchema).max(100),
+});
+export const messagePageSchema = pageOf(inboxMessageSchema);
+export const markReadBodySchema = z.strictObject({ messageId: z.uuid().optional() });
+export const markReadResultSchema = z.strictObject({
+  conversationId: z.uuid(),
+  lastReadAt: instant,
+  unreadCount,
+});
+export const conversationDoneBodySchema = z.strictObject({});
+export const conversationDoneResultSchema = z.strictObject({
+  id: z.uuid(),
+  status: z.literal('done'),
+  statusAt: instant,
+});
+
+export type ConversationListQuery = z.input<typeof conversationListQuerySchema>;
+export type MessagePageQuery = z.input<typeof messagePageQuerySchema>;
+export type MarkReadBody = z.input<typeof markReadBodySchema>;
+export type ConversationListItem = z.infer<typeof conversationListItemSchema>;
+export type ConversationList = z.infer<typeof conversationListSchema>;
+export type ConversationCounts = z.infer<typeof conversationCountsSchema>;
+export type ConversationDetail = z.infer<typeof conversationDetailSchema>;
+export type InboxAttachment = z.infer<typeof inboxAttachmentSchema>;
+export type InboxMessage = z.infer<typeof inboxMessageSchema>;
+export type MessagePage = z.infer<typeof messagePageSchema>;
+export type MarkReadResult = z.infer<typeof markReadResultSchema>;
+export type ConversationDoneResult = z.infer<typeof conversationDoneResultSchema>;
