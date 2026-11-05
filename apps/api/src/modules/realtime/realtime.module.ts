@@ -17,6 +17,9 @@ import { LOGGER } from '../../platform/logger/http-logging.js';
 import { EventSubscriber, type EventSubscription } from '../../platform/outbox/subscriber.js';
 import { TENANT_RESOLVER, type TenantResolver } from '../../platform/tenant/tenant.js';
 import { AUDIT_PAYLOAD_VERSION, auditEventType } from '../audit/audit-writer.js';
+import { PermissionsService } from '../rbac/permissions.service.js';
+import { RbacModule } from '../rbac/rbac.module.js';
+import { createChatFanout } from './chat-fanout.js';
 import { type RealtimeOptions, RealtimeServer } from './realtime.server.js';
 
 type Handler<T> = (tenantId: string, data: T) => void | Promise<void>;
@@ -45,11 +48,17 @@ export const REALTIME_SESSION_SUBSCRIPTIONS = (server: RealtimeServer): EventSub
 @Injectable()
 export class RealtimeLifecycle implements OnApplicationBootstrap, OnModuleDestroy {
   #subscriber: EventSubscriber | undefined;
+  subscriberConnection: Redis | undefined; // the event subscriber's (tests drop it: resync)
+  readonly #chat: EventSubscription[]; // created once: one seen-id LRU, one queue per tenant
   constructor(
     private readonly server: RealtimeServer,
     private readonly http: HttpAdapterHost,
     @Inject(API_CONFIG) private readonly config: ApiConfig,
-  ) {}
+    @Inject(PermissionsService) permissions: PermissionsService,
+    @Inject(LOGGER) logger: AppLogger,
+  ) {
+    this.#chat = createChatFanout({ server, permissions, logger }).subscriptions;
+  }
   onApplicationBootstrap(): void {
     this.server.onRedis = () => this.#subscribe();
     this.server.attach(this.http.httpAdapter.getHttpServer());
@@ -62,8 +71,21 @@ export class RealtimeLifecycle implements OnApplicationBootstrap, OnModuleDestro
   async #subscribe(): Promise<void> {
     await this.#subscriber?.close();
     const connection = new Redis({ ...redisOptions(this.config.redis), lazyConnect: true });
+    this.subscriberConnection = connection;
     connection.on('error', () => this.server.degraded('REALTIME_REDIS_ERROR'));
-    const subs = REALTIME_SESSION_SUBSCRIPTIONS(this.server);
+    // Lost after a ready: ioredis re-subscribes at the next ready, then PING: resync every socket.
+    let [ready, lost] = [false, false];
+    const loss = () => (lost ||= ready);
+    for (const name of ['close', 'end', 'reconnecting']) connection.on(name, loss);
+    connection.on('ready', () => {
+      if (ready && lost) {
+        lost = false;
+        const resync = () => this.server.subscriberReady(true);
+        void Promise.resolve().then(() => connection.ping().then(resync, loss));
+      }
+      ready = true;
+    });
+    const subs = [...REALTIME_SESSION_SUBSCRIPTIONS(this.server), ...this.#chat];
     this.#subscriber = new EventSubscriber(connection, subs, (code) => this.server.degraded(code));
     await this.#subscriber.start();
   }
@@ -77,6 +99,7 @@ export class RealtimeModule {
       new RealtimeServer(config, resolver, logger, options);
     return {
       module: RealtimeModule,
+      imports: [RbacModule],
       providers: [{ provide: RealtimeServer, inject, useFactory }, RealtimeLifecycle],
       exports: [RealtimeServer],
     };

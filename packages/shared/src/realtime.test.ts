@@ -1,0 +1,122 @@
+// S2-15b: the realtime client contract. Every payload schema is strict: its exact shape parses,
+// any extra key (text, phone, name, ...), a wrong enum or a non-UUID id is refused.
+import { describe, expect, it } from 'vitest';
+import type { z } from 'zod';
+import { AUTH_ERROR_CODES } from './auth.ts';
+import { API_ERROR_CODES } from './errors.ts';
+import { INBOX_CONTENT_KINDS, INBOX_CONVERSATION_STATUSES, INBOX_SEND_STATUSES } from './inbox.ts';
+import { MESSAGE_ORIGINS } from './messaging.ts';
+import {
+  REALTIME_EVENTS,
+  REALTIME_HANDSHAKE_CODES,
+  REALTIME_PUBLIC_PATH,
+  REALTIME_SERVER_PATH,
+  REALTIME_TRANSPORTS,
+  realtimeConversationUpdatedSchema,
+  realtimeMessageReceivedSchema,
+  realtimeMessageStatusChangedSchema,
+  realtimeResyncSchema,
+} from './realtime.ts';
+import * as barrel from './index.ts';
+
+const id = '01900000-0000-7000-8000-000000000001';
+const at = '2026-11-05T01:02:03.456Z';
+const received = {
+  conversationId: id,
+  messageId: id,
+  sentAt: at,
+  direction: 'inbound',
+  origin: 'customer',
+  contentKind: 'text',
+};
+const status = { conversationId: id, messageId: id, sentAt: at, status: 'sent', error: null };
+const updated = { conversationId: id, status: 'open', lastMessageAt: at };
+const LEAKS = ['text', 'phone', 'name', 'displayName', 'customerId', 'threadId', 'zaloUid'];
+const cases: [string, z.ZodType, Record<string, unknown>][] = [
+  ['message.received', realtimeMessageReceivedSchema, received],
+  ['message.status_changed', realtimeMessageStatusChangedSchema, status],
+  ['conversation.updated', realtimeConversationUpdatedSchema, updated],
+];
+
+describe('realtime contract', () => {
+  it('names paths, transport and events', () => {
+    expect(REALTIME_PUBLIC_PATH).toBe('/api/socket.io');
+    expect(REALTIME_SERVER_PATH).toBe('/socket.io');
+    expect(REALTIME_TRANSPORTS).toEqual(['websocket']);
+    expect(REALTIME_EVENTS).toEqual({
+      messageReceived: 'message.received',
+      messageStatusChanged: 'message.status_changed',
+      conversationUpdated: 'conversation.updated',
+      resync: 'realtime.resync',
+    });
+    expect(REALTIME_HANDSHAKE_CODES).toEqual([
+      AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED,
+      AUTH_ERROR_CODES.AUTH_TOKEN_EXPIRED,
+      API_ERROR_CODES.SERVICE_UNAVAILABLE,
+      'REALTIME_TOO_MANY_CONNECTIONS',
+    ]);
+    expect(barrel.REALTIME_EVENTS).toBe(REALTIME_EVENTS);
+  });
+
+  it.each(cases)('%s accepts its exact shape and refuses any extra key', (_name, schema, ok) => {
+    expect(schema.parse(ok)).toEqual(ok);
+    for (const key of LEAKS) {
+      expect(schema.safeParse({ ...ok, [key]: 'x' }).success, key).toBe(false);
+    }
+    for (const key of Object.keys(ok)) {
+      const missing: Record<string, unknown> = { ...ok };
+      delete missing[key];
+      expect(schema.safeParse(missing).success, key).toBe(false);
+    }
+  });
+
+  it.each(cases)('%s refuses non-UUID ids and non-ISO instants', (_name, schema, ok) => {
+    for (const [key, value] of Object.entries(ok)) {
+      if (key.endsWith('Id')) {
+        expect(schema.safeParse({ ...ok, [key]: 'not-a-uuid' }).success, key).toBe(false);
+      }
+      if (key.endsWith('At') && typeof value === 'string') {
+        expect(schema.safeParse({ ...ok, [key]: '05/11/2026' }).success, key).toBe(false);
+      }
+    }
+  });
+
+  it('refuses wrong enums and malformed error codes', () => {
+    const bad: [z.ZodType, Record<string, unknown>][] = [
+      [realtimeMessageReceivedSchema, { ...received, direction: 'sideways' }],
+      [realtimeMessageReceivedSchema, { ...received, origin: 'system' }],
+      [realtimeMessageReceivedSchema, { ...received, contentKind: 'location' }],
+      [realtimeMessageStatusChangedSchema, { ...status, status: 'delivered' }],
+      [realtimeMessageStatusChangedSchema, { ...status, error: 'Lỗi gửi' }],
+      [realtimeMessageStatusChangedSchema, { ...status, error: 'x'.repeat(65) }],
+      [realtimeConversationUpdatedSchema, { ...updated, status: 'archived' }],
+    ];
+    for (const [schema, value] of bad) expect(schema.safeParse(value).success).toBe(false);
+    expect(
+      realtimeMessageStatusChangedSchema.parse({ ...status, status: 'failed', error: 'temporary' }),
+    ).toMatchObject({ error: 'temporary' });
+  });
+
+  it('accepts every value of the inbox enums', () => {
+    for (const contentKind of INBOX_CONTENT_KINDS) {
+      expect(realtimeMessageReceivedSchema.parse({ ...received, contentKind })).toBeTruthy();
+    }
+    for (const origin of MESSAGE_ORIGINS) {
+      expect(realtimeMessageReceivedSchema.parse({ ...received, origin })).toBeTruthy();
+    }
+    for (const s of INBOX_SEND_STATUSES) {
+      expect(realtimeMessageStatusChangedSchema.parse({ ...status, status: s })).toBeTruthy();
+    }
+    for (const s of INBOX_CONVERSATION_STATUSES) {
+      expect(realtimeConversationUpdatedSchema.parse({ ...updated, status: s })).toBeTruthy();
+    }
+  });
+
+  it('resync is exactly {}', () => {
+    expect(realtimeResyncSchema.parse({})).toEqual({});
+    for (const key of [...LEAKS, 'conversationId']) {
+      expect(realtimeResyncSchema.safeParse({ [key]: 'x' }).success, key).toBe(false);
+    }
+    expect(realtimeResyncSchema.safeParse(null).success).toBe(false);
+  });
+});

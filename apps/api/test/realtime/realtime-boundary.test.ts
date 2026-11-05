@@ -1,9 +1,10 @@
 // Architecture checks of the realtime layer (S2-15a; brainstorm D1, D10; lessons 16, 17, 20), read
 // from the source files on disk (no lint, no database): socket.io and @socket.io/* are imported
 // only under apps/api/src/modules/realtime/ among apps/*/src and packages/*/src; no Nest websocket
-// gateway anywhere; in the realtime module no Server#close, no emit (phase a), no handshake query
-// or headers, and socket listeners only for 'disconnect' / 'error'. Each check is proven to fire
-// on an inline violating sample.
+// gateway anywhere; in the realtime module no Server#close, `.emit(` only in realtime.server.ts
+// (S2-15b: one io.local.to(<session rooms>) emit), never a cluster-wide emit (io.to, io.emit,
+// io.in, .broadcast: the adapter would repeat it on every instance), no handshake query or
+// headers, and socket listeners only for 'disconnect' / 'error'. Each check fires on a sample.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const REALTIME_DIR = 'apps/api/src/modules/realtime/';
+const SERVER_FILE = `${REALTIME_DIR}realtime.server.ts`;
 // Spelled in two parts so this file never matches the repository's own greps.
 const NEST_WS = ['@nestjs/' + 'websockets', 'WebSocket' + 'Gateway'];
 
@@ -18,7 +20,7 @@ const SOCKET_IO_IMPORT =
   /\b(?:from|import|require)\s*\(?\s*['"](?:socket\.io|@socket\.io\/[^'"]+)['"]/;
 const RULES: readonly (readonly [string, RegExp])[] = [
   ['server close', /\bio\.close\(|\.io\.close\(/],
-  ['emit', /\.emit\(/],
+  ['cluster emit', /\bio[?!]?\.(?:to|emit|in)\(|\.broadcast\b/],
   ['handshake query or headers', /handshake\.(query|headers)\b|handshake\[['"](query|headers)/],
 ];
 const LISTENER = /\bsocket\s*\.\s*(?:on|once|addListener|prependListener)\s*\(\s*([^,)]*)/g;
@@ -31,6 +33,7 @@ export function violations(path: string, text: string): string[] {
   for (const name of NEST_WS) if (text.includes(name)) found.push('nest websocket gateway');
   if (!realtime) return found;
   for (const [rule, pattern] of RULES) if (pattern.test(text)) found.push(rule);
+  if (path !== SERVER_FILE && /\.emit\(/.test(text)) found.push('emit');
   for (const [, event] of text.matchAll(LISTENER)) {
     if (!/^['"`](disconnect|error)['"`]$/.test(event!.trim())) found.push('client event handler');
   }
@@ -60,7 +63,7 @@ const roots = ['apps', 'packages'].flatMap((top) =>
 describe('realtime boundary', () => {
   it('holds for every source file of apps/*/src and packages/*/src', () => {
     const files = roots.flatMap(sources);
-    expect(files).toContain(`${REALTIME_DIR}realtime.server.ts`);
+    expect(files).toContain(SERVER_FILE);
     const broken = files.flatMap((path) =>
       violations(path, readFileSync(join(ROOT, path), 'utf8')).map((v) => `${path}: ${v}`),
     );
@@ -68,8 +71,9 @@ describe('realtime boundary', () => {
   });
 
   it('the realtime module really imports socket.io (the check is not vacuous)', () => {
-    const text = readFileSync(join(ROOT, `${REALTIME_DIR}realtime.server.ts`), 'utf8');
+    const text = readFileSync(join(ROOT, SERVER_FILE), 'utf8');
     expect(SOCKET_IO_IMPORT.test(text)).toBe(true);
+    expect(text).toContain('local.to('); // the one emit goes to this instance's sockets only
     expect(relative(ROOT, join(ROOT, REALTIME_DIR))).toBe('apps/api/src/modules/realtime');
   });
 
@@ -85,6 +89,12 @@ describe('realtime boundary', () => {
       [rt, 'await this.io.close();', 'server close'],
       [rt, 'io.close();', 'server close'],
       [rt, "io.local.to(room).emit('message.received', {});", 'emit'],
+      [rt, "socket.emit('message.received', {});", 'emit'],
+      [SERVER_FILE, "this.io.to(room).emit('x', {});", 'cluster emit'],
+      [SERVER_FILE, "io.emit('x', {});", 'cluster emit'],
+      [SERVER_FILE, "io?.in(room).emit('x', {});", 'cluster emit'],
+      [SERVER_FILE, "io!.to(rooms).emit('x', {});", 'cluster emit'],
+      [SERVER_FILE, "socket.broadcast.to(room).emit('x', {});", 'cluster emit'],
       [rt, 'const t = socket.handshake.query.token;', 'handshake query or headers'],
       [rt, 'const a = socket.handshake.headers.authorization;', 'handshake query or headers'],
       [rt, "socket.on('message.send', handler);", 'client event handler'],
@@ -95,6 +105,8 @@ describe('realtime boundary', () => {
       expect([text, violations(path, text)]).toEqual([text, [rule]]);
     }
     expect(violations(rt, "import { Server } from 'socket.io';")).toEqual([]);
+    expect(violations(SERVER_FILE, 'this.#io.local.to(rooms).emit(event, payload);')).toEqual([]);
+    expect(violations(rt, 'socket.broadcast.emit(x);')).toEqual(['cluster emit', 'emit']);
     expect(violations(rt, "socket.on('disconnect', () => undefined);")).toEqual([]);
     expect(violations(rt, "socket.on('error', () => undefined);")).toEqual([]);
   });

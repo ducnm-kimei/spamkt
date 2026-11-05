@@ -1,0 +1,68 @@
+// The client contract of the realtime channel (S2-15; consumed by S2-16/S2-17; US-INB-07;
+// brainstorm D7, D9; invariants 2, 7). Socket.IO over WebSocket only; every payload is thin (ids,
+// enums, instants), a subset of what the API returns to the same user: never a text, name, phone
+// or Zalo id. After every `connect` and every `realtime.resync` the client reloads through the API.
+import { z } from 'zod';
+import { AUTH_ERROR_CODES } from './auth.ts';
+import { API_ERROR_CODES } from './errors.ts';
+import { conversationStatusSchema, INBOX_CONTENT_KINDS, INBOX_SEND_STATUSES } from './inbox.ts';
+import { messageOriginSchema } from './messaging.ts';
+
+/** The path a browser connects to (Caddy strips `/api`); the server listens on the other one. */
+export const REALTIME_PUBLIC_PATH = '/api/socket.io';
+export const REALTIME_SERVER_PATH = '/socket.io';
+export const REALTIME_TRANSPORTS = ['websocket'] as const;
+
+export const REALTIME_EVENTS = {
+  messageReceived: 'message.received',
+  messageStatusChanged: 'message.status_changed',
+  conversationUpdated: 'conversation.updated',
+  resync: 'realtime.resync',
+} as const;
+export type RealtimeEventName = (typeof REALTIME_EVENTS)[keyof typeof REALTIME_EVENTS];
+
+const instant = z.iso.datetime();
+const code = z
+  .string()
+  .regex(/^[a-z0-9_]{1,64}$/)
+  .nullable();
+
+export const realtimeMessageReceivedSchema = z.strictObject({
+  conversationId: z.uuid(),
+  messageId: z.uuid(),
+  sentAt: instant,
+  direction: z.enum(['inbound', 'outbound']),
+  origin: messageOriginSchema,
+  contentKind: z.enum(INBOX_CONTENT_KINDS),
+});
+export const realtimeMessageStatusChangedSchema = z.strictObject({
+  conversationId: z.uuid(),
+  messageId: z.uuid(),
+  sentAt: instant,
+  status: z.enum(INBOX_SEND_STATUSES),
+  error: code,
+});
+export const realtimeConversationUpdatedSchema = z.strictObject({
+  conversationId: z.uuid(),
+  status: conversationStatusSchema,
+  lastMessageAt: instant,
+});
+/** Reload through the API: events may have been lost (the server's subscriber reconnected). */
+export const realtimeResyncSchema = z.strictObject({});
+
+/** `connect_error` data.code values of the handshake. AUTH_TOKEN_EXPIRED: refresh, reconnect. */
+export const REALTIME_HANDSHAKE_CODES = [
+  AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED,
+  AUTH_ERROR_CODES.AUTH_TOKEN_EXPIRED,
+  API_ERROR_CODES.SERVICE_UNAVAILABLE,
+  'REALTIME_TOO_MANY_CONNECTIONS',
+] as const;
+export type RealtimeHandshakeCode = (typeof REALTIME_HANDSHAKE_CODES)[number];
+
+/** Event name → payload, for a typed client. */
+export interface RealtimeServerEvents {
+  'message.received': z.infer<typeof realtimeMessageReceivedSchema>;
+  'message.status_changed': z.infer<typeof realtimeMessageStatusChangedSchema>;
+  'conversation.updated': z.infer<typeof realtimeConversationUpdatedSchema>;
+  'realtime.resync': z.infer<typeof realtimeResyncSchema>;
+}

@@ -1,0 +1,543 @@
+// Scoped fan-out of chat events (S2-15b; US-INB-07; invariants 1, 2, 7; brainstorm H1, D6-D9) on
+// real servers (createApp) over the Compose Postgres and Valkey, with the S1-22 world (two
+// provisioned tenants, every system role, a custom role). Events are PUBLISHed straight on
+// `t:<tenant>:<type>` in the relay's message shape (no relay: not a serial suite; tenants and ids
+// are fresh UUID v7). Who receives an event is never written by hand: it is compared with what
+// GET /conversations/:id answers the same user. "Not received" is proven with a barrier, never a
+// sleep: a conversation.updated of a sentinel conversation, waited for on the tenant's sentinel
+// socket of every instance (a tenant's events are handled in order), then a marker the server
+// emits straight to each checked socket's session, waited for on that socket (frames of one socket
+// arrive in order). The sweep is effectively off (sweepMs 3 600 000).
+import {
+  REALTIME_EVENTS,
+  realtimeConversationUpdatedSchema,
+  realtimeMessageReceivedSchema,
+  realtimeMessageStatusChangedSchema,
+  roleSchema,
+} from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { Redis } from 'ioredis';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  CONVERSATION_STATUSES,
+  MESSAGE_CONTENT_KINDS,
+  MESSAGE_SEND_STATUSES,
+} from '../../src/db/schema/index.js';
+import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
+import {
+  CHAT_EVENT_VERSION,
+  CONVERSATION_UPDATED_EVENT,
+  conversationUpdatedEventSchema,
+  MESSAGE_RECEIVED_EVENT,
+  MESSAGE_STATUS_CHANGED_EVENT,
+  messageReceivedEventSchema,
+  messageStatusChangedEventSchema,
+} from '../../src/modules/chat/chat-events.js';
+import { PermissionsService } from '../../src/modules/rbac/permissions.service.js';
+import { RealtimeLifecycle } from '../../src/modules/realtime/realtime.module.js';
+import { redisOptions } from '../../src/platform/config/config.module.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { eventChannel } from '../../src/platform/outbox/relay.js';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
+import { send } from '../support/http.js';
+import {
+  addRoleHolder,
+  addRoleWithGrants,
+  addStaff,
+  buildWorld,
+  nextPhone,
+  revokeAllSessions,
+  type TenantWorld,
+  type World,
+} from '../support/permission-world.js';
+import {
+  bindRealtimeHost,
+  connectSocket,
+  type RealtimeHarness,
+  type Socket,
+  startRealtime,
+  waitDisconnect,
+} from '../support/realtime-client.js';
+import { config, json, openSession, type SignedIn } from '../support/session-http.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
+
+const OFF = { sweepMs: 3_600_000 };
+const NAME = `Nguyen Thi Lan ${uuidv7().slice(-6)}`;
+const PHONE = nextPhone();
+const TEXT = `Em muon dat lich ${uuidv7().slice(-6)}`;
+const redis = new Redis(redisOptions(config.redis));
+let one: RealtimeHarness;
+let two: RealtimeHarness;
+let world: World;
+let a: TenantWorld;
+let b: TenantWorld;
+let ownerA: SignedIn;
+let ownerB: SignedIn;
+let saleQ1: SignedIn;
+type Conv = { id: string; customerId: string | null; messageId: string };
+let c1: Conv; // q1, user thread, the Sale of q1 assigned; a named customer with a phone, a text
+let c2: Conv; // q1, user thread, unassigned
+let c3: Conv; // q3, user thread, unassigned
+let g1: Conv; // q1, group thread
+let sentinelA: Conv; // barriers only
+let cB: Conv; // tenant B
+let sentinelB: Conv;
+
+// ---- sockets ----------------------------------------------------------------------------------
+type Got = { event: string; payload: Record<string, unknown> };
+interface Conn {
+  readonly socket: Socket;
+  readonly h: RealtimeHarness;
+  readonly tenantId: string;
+  readonly sid: string;
+  readonly got: Got[];
+}
+let conns: Conn[] = [];
+let sentinels: { conn: Conn; conversationId: string }[] = [];
+
+async function connect(h: RealtimeHarness, t: TenantWorld, who: SignedIn): Promise<Conn> {
+  const socket = await connectSocket(h.port, t.host, who.token);
+  const got: Got[] = [];
+  socket.onAny((event: string, payload: Record<string, unknown>) => got.push({ event, payload }));
+  const conn = { socket, h, tenantId: t.tenantId, sid: who.sid, got };
+  conns.push(conn);
+  return conn;
+}
+const reset = () => {
+  for (const c of conns) c.got.length = 0;
+};
+const copies = (conn: Conn, event: string, conversationId: string) =>
+  conn.got.filter((g) => g.event === event && g.payload.conversationId === conversationId);
+const resyncs = (conn: Conn) => conn.got.filter((g) => g.event === REALTIME_EVENTS.resync).length;
+async function until(check: () => boolean, ms = 5_000): Promise<void> {
+  await vi.waitFor(
+    () => {
+      if (!check()) throw new Error('not yet');
+    },
+    { timeout: ms, interval: 5 },
+  );
+}
+
+// ---- events -----------------------------------------------------------------------------------
+let tick = 0;
+const published: string[] = []; // every message id and instant published (never to be logged)
+const instant = () => {
+  const at = new Date(Date.UTC(2030, 0, 1, 0, 0, 0, ++tick)).toISOString();
+  published.push(at);
+  return at;
+};
+const messageId = (id = uuidv7()) => {
+  published.push(id);
+  return id;
+};
+const receivedData = (conversationId: string, id?: string) => ({
+  conversationId,
+  messageId: messageId(id),
+  sentAt: instant(),
+  direction: 'inbound',
+  origin: 'customer',
+  contentKind: 'text',
+});
+const statusData = (conversationId: string, id?: string, status = 'sent') => ({
+  conversationId,
+  messageId: messageId(id),
+  sentAt: instant(),
+  status,
+  error: status === 'failed' ? 'temporary' : null,
+});
+const updatedData = (conversationId: string) => ({
+  conversationId,
+  status: 'open',
+  lastMessageAt: instant(),
+});
+const EVENTS = [
+  [MESSAGE_RECEIVED_EVENT, receivedData],
+  [MESSAGE_STATUS_CHANGED_EVENT, statusData],
+  [CONVERSATION_UPDATED_EVENT, updatedData],
+] as const;
+
+/** Publishes like relay.ts: `{eventId, tenantId, type, version, data}` on `t:<tenant>:<type>`. */
+async function publish(
+  channelTenant: string,
+  type: string,
+  data: unknown,
+  opts: { eventId?: string; envelope?: string } = {},
+): Promise<void> {
+  const message = {
+    eventId: opts.eventId ?? uuidv7(),
+    tenantId: opts.envelope ?? channelTenant,
+    type,
+    version: CHAT_EVENT_VERSION,
+    data,
+  };
+  await redis.publish(eventChannel(channelTenant, type), JSON.stringify(message));
+}
+
+/** Everything published before it has been handled for `checked` (see the header). */
+async function settle(checked: readonly Conn[] = conns): Promise<void> {
+  for (const s of sentinels) {
+    const data = updatedData(s.conversationId);
+    await publish(s.conn.tenantId, CONVERSATION_UPDATED_EVENT, data);
+    await until(() => s.conn.got.some((g) => g.payload.lastMessageAt === data.lastMessageAt));
+  }
+  for (const conn of checked) {
+    if (!conn.socket.connected) continue;
+    const before = resyncs(conn);
+    conn.h.server.emitToSessions(conn.tenantId, [conn.sid], REALTIME_EVENTS.resync, {});
+    await until(() => resyncs(conn) > before);
+  }
+}
+
+// ---- fixtures ---------------------------------------------------------------------------------
+async function account(t: TenantWorld, branchId: string, createdBy: string): Promise<string> {
+  const made = await withTenant(t.tenantId, (tx) =>
+    createChannelAccount(
+      tx,
+      { tenantId: t.tenantId, branchId, kind: 'zalo_personal', createdBy },
+      10,
+    ),
+  );
+  if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+  return made.id;
+}
+/** Explicit SQL as spa_app (column grants). A group thread has no customer. */
+async function conversation(
+  t: TenantWorld,
+  branchId: string,
+  accountId: string,
+  opts: { group?: boolean; name?: string; phone?: string; text?: string } = {},
+): Promise<Conv> {
+  const [id, msgId] = [uuidv7(), uuidv7()];
+  const customerId = opts.group ? null : uuidv7();
+  await withTenant(t.tenantId, async (tx) => {
+    if (customerId !== null) {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source,
+          display_name) VALUES (${customerId}, ${t.tenantId}, ${branchId}, 'zalo',
+          ${opts.name ?? null})`);
+    }
+    await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      VALUES (${id}, ${t.tenantId}, ${branchId}, ${accountId}, ${customerId},
+        ${opts.group ? 'group' : 'user'}, ${`thr-${uuidv7()}`}, 'new', now(), now())`);
+    if (opts.text !== undefined) {
+      await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+          channel_account_id, direction, origin, msg_type, content_kind, text, zalo_msg_id,
+          received_at)
+        VALUES (${msgId}, ${t.tenantId}, now(), ${id}, ${accountId}, 'inbound', 'customer',
+          'webchat', 'text', ${opts.text}, ${`z-${uuidv7()}`}, now())`);
+    }
+    if (opts.phone !== undefined) {
+      await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind,
+          value, value_bidx) VALUES (${uuidv7()}, ${t.tenantId}, ${customerId}, 'phone',
+          ${opts.phone}, decode(md5(random()::text) || md5(random()::text), 'hex'))`);
+    }
+  });
+  return { id, customerId, messageId: msgId };
+}
+async function staff(t: TenantWorld, role: 'owner' | 'sale', loc: 'chain' | 'q1') {
+  return openSession(t.tenantId, await addStaff(t, [{ loc, role }]));
+}
+const bearer = (who: SignedIn): [string, string][] => [['authorization', `Bearer ${who.token}`]];
+/** GET /conversations/:id for `who` on its tenant's host: 200 is "visible". */
+async function visibleByApi(t: TenantWorld, who: SignedIn, conversationId: string) {
+  const path = `/conversations/${conversationId}`;
+  const reply = await send(one.port, 'GET', `${t.host}:${one.port}`, path, { lines: bearer(who) });
+  expect([200, 403, 404]).toContain(reply.status);
+  return reply.status === 200;
+}
+
+beforeAll(async () => {
+  world = await buildWorld(bindRealtimeHost);
+  ({ a, b } = world);
+  const ownerId = world.actors.find((x) => x.key === 'owner')!.userId;
+  ownerA = await openSession(a.tenantId, ownerId);
+  ownerB = await staff(b, 'owner', 'chain');
+  saleQ1 = await staff(a, 'sale', 'q1');
+  const [a1, a3, b1] = [
+    await account(a, a.q1, ownerId),
+    await account(a, a.q3, ownerId),
+    await account(b, b.q1, ownerB.userId),
+  ];
+  c1 = await conversation(a, a.q1, a1, { name: NAME, phone: PHONE, text: TEXT });
+  c2 = await conversation(a, a.q1, a1);
+  c3 = await conversation(a, a.q3, a3);
+  g1 = await conversation(a, a.q1, a1, { group: true });
+  sentinelA = await conversation(a, a.q3, a3);
+  cB = await conversation(b, b.q1, b1);
+  sentinelB = await conversation(b, b.q1, b1);
+  await asOwnerTenant(a.tenantId, (client) =>
+    client.query(
+      "INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES ($1, $2, $3, 'sale')",
+      [a.tenantId, c1.customerId, saleQ1.userId],
+    ),
+  );
+  one = await startRealtime({ realtime: OFF });
+  two = await startRealtime({ realtime: OFF });
+});
+beforeEach(async () => {
+  conns = [];
+  sentinels = [];
+  for (const h of [one, two]) {
+    sentinels.push({ conn: await connect(h, a, ownerA), conversationId: sentinelA.id });
+    sentinels.push({ conn: await connect(h, b, ownerB), conversationId: sentinelB.id });
+  }
+});
+afterAll(async () => {
+  await one?.app.close();
+  await two?.app.close();
+  redis.disconnect();
+  await closeDatabase();
+});
+
+describe('payload schemas', () => {
+  it('every DB enum value parses with the client schema, and the outbox shape maps 1:1', () => {
+    const id = uuidv7();
+    const at = new Date().toISOString();
+    for (const contentKind of MESSAGE_CONTENT_KINDS) {
+      const data = { ...receivedData(id), contentKind };
+      expect(realtimeMessageReceivedSchema.parse(messageReceivedEventSchema.parse(data))).toEqual(
+        data,
+      );
+    }
+    for (const status of MESSAGE_SEND_STATUSES) {
+      const data = { conversationId: id, messageId: id, sentAt: at, status, error: null };
+      const parsed = messageStatusChangedEventSchema.parse(data);
+      expect(realtimeMessageStatusChangedSchema.parse(parsed)).toEqual(data);
+    }
+    for (const status of CONVERSATION_STATUSES) {
+      const data = { conversationId: id, status, lastMessageAt: at };
+      const parsed = conversationUpdatedEventSchema.parse(data);
+      expect(realtimeConversationUpdatedSchema.parse(parsed)).toEqual(data);
+    }
+  });
+});
+
+describe('recipients = the API scope', () => {
+  it('each event reaches exactly the users GET /conversations/:id answers 200', async () => {
+    const actors: { key: string; t: TenantWorld; who: SignedIn }[] = [];
+    for (const actor of world.actors) {
+      actors.push({ key: actor.key, t: a, who: await openSession(a.tenantId, actor.userId) });
+    }
+    actors.push({ key: 'saleQ1', t: a, who: saleQ1 }, { key: 'tenantB', t: b, who: ownerB });
+    const matrix: { key: string; t: TenantWorld; who: SignedIn; conn: Conn }[] = [];
+    for (const x of actors) matrix.push({ ...x, conn: await connect(one, x.t, x.who) });
+    const targets = { c1, c2, c3, g1 };
+    reset();
+    for (const conv of Object.values(targets)) {
+      for (const [type, make] of EVENTS) await publish(a.tenantId, type, make(conv.id));
+    }
+    await settle(matrix.map((m) => m.conn));
+    const got: string[] = [];
+    const want: string[] = [];
+    for (const m of matrix) {
+      for (const [key, conv] of Object.entries(targets)) {
+        const api = await visibleByApi(m.t, m.who, conv.id);
+        for (const [type] of EVENTS) {
+          got.push(`${m.key} ${key} ${type} ${copies(m.conn, type, conv.id).length}`);
+          want.push(`${m.key} ${key} ${type} ${api ? 1 : 0}`);
+        }
+      }
+    }
+    expect(got).toEqual(want);
+    // Not vacuous: both outcomes occur, and the anchors of permissions.md §2 hold.
+    const row = (key: string, conv: string) => want.find((w) => w.startsWith(`${key} ${conv} `));
+    expect(row('owner', 'c3')).toMatch(/ 1$/);
+    expect(row('saleQ1', 'c1')).toMatch(/ 1$/); // assigned
+    expect(row('saleQ1', 'c2')).toMatch(/ 1$/); // queue of q1, unassigned
+    expect(row('saleQ1', 'g1')).toMatch(/ 0$/); // a group is never in the queue
+    expect(row('technician', 'c2')).toMatch(/ 0$/);
+    expect(row('custom', 'c1')).toMatch(/ 0$/);
+    expect(row('tenantB', 'c1')).toMatch(/ 0$/);
+  });
+
+  it('a role change applies to the next event; the socket stays connected', async () => {
+    const roleId = await addRoleWithGrants(a, [
+      { permission: 'chat.view', scope: 'branch' },
+      { permission: 'chat.queue', scope: 'branch' },
+    ]);
+    const who = await openSession(a.tenantId, await addRoleHolder(a, roleId, 'q1'));
+    const conn = await connect(one, a, who);
+    const regrant = async (grants: { permission: string; scope: string }[]) => {
+      const path = `/roles/${roleId}`;
+      const host = `${a.host}:${one.port}`;
+      const read = await send(one.port, 'GET', host, path, { lines: bearer(ownerA) });
+      const { version } = roleSchema.parse(json(read.text));
+      const body = JSON.stringify({ version, grants });
+      const reply = await send(one.port, 'PATCH', host, path, { body, lines: bearer(ownerA) });
+      expect(reply.status).toBe(200);
+    };
+    /** Whether the user receives a conversation.updated of c2 (q1, unassigned) now. */
+    const receives = async () => {
+      reset();
+      await publish(a.tenantId, CONVERSATION_UPDATED_EVENT, updatedData(c2.id));
+      await settle([conn]);
+      const received = copies(conn, CONVERSATION_UPDATED_EVENT, c2.id).length;
+      expect(received).toBe((await visibleByApi(a, who, c2.id)) ? 1 : 0);
+      return received === 1;
+    };
+    expect(await receives()).toBe(true);
+    await regrant([]); // loses chat.view and chat.queue
+    expect(await receives()).toBe(false);
+    expect(conn.socket.connected).toBe(true);
+    await regrant([
+      { permission: 'chat.view', scope: 'branch' },
+      { permission: 'chat.queue', scope: 'branch' },
+    ]);
+    expect(await receives()).toBe(true);
+    await regrant([{ permission: 'chat.view', scope: 'assigned' }]); // branch → assigned
+    expect(await receives()).toBe(false);
+    expect(conn.socket.connected).toBe(true);
+  });
+
+  it('a session revoked without any event: nothing received, the socket is cut', async () => {
+    const who = await staff(a, 'owner', 'chain');
+    const conn = await connect(one, a, who);
+    await revokeAllSessions(a.tenantId, who.userId); // database only: nothing is published
+    reset();
+    await publish(a.tenantId, CONVERSATION_UPDATED_EVENT, updatedData(c1.id));
+    expect(await waitDisconnect(conn.socket, 2_000)).toBeLessThan(2_000);
+    await settle([]);
+    expect(conn.got).toEqual([]);
+  });
+
+  it('a tenant with no socket here costs no permission read', async () => {
+    const tenantC = await createTestTenant('Spa realtime fanout C');
+    const permissions = one.app.get(PermissionsService);
+    const read = vi.spyOn(permissions, 'effectivePermissions');
+    const local = vi.spyOn(one.server, 'localSessions');
+    try {
+      await publish(tenantC, CONVERSATION_UPDATED_EVENT, updatedData(uuidv7()));
+      await until(() => local.mock.calls.some(([t]) => t === tenantC));
+      await settle([]);
+      expect(read.mock.calls.filter(([t]) => t === tenantC)).toEqual([]);
+      expect(read.mock.calls.some(([t]) => t === a.tenantId)).toBe(true); // the spy works
+    } finally {
+      read.mockRestore();
+      local.mockRestore();
+    }
+  });
+});
+
+describe('delivery', () => {
+  it('each socket gets one copy: two sockets of a session, one of another session', async () => {
+    const first = await staff(a, 'owner', 'chain');
+    const second = await openSession(a.tenantId, first.userId);
+    const sockets = [
+      await connect(one, a, first),
+      await connect(one, a, first),
+      await connect(one, a, second),
+    ];
+    reset();
+    await publish(a.tenantId, MESSAGE_RECEIVED_EVENT, receivedData(c1.id));
+    await settle(sockets);
+    for (const s of sockets) expect(copies(s, MESSAGE_RECEIVED_EVENT, c1.id)).toHaveLength(1);
+    // Only sessions of the local registry count: two sockets of `first`, none for an unknown id.
+    const sids = [first.sid, uuidv7()];
+    expect(one.server.emitToSessions(a.tenantId, sids, REALTIME_EVENTS.resync, {})).toBe(2);
+  });
+
+  it('two instances on one Valkey: each recipient gets exactly one copy', async () => {
+    const [p, q] = [await staff(a, 'owner', 'chain'), await staff(a, 'owner', 'chain')];
+    const onOne = await connect(one, a, p);
+    const onTwo = await connect(two, a, q);
+    reset();
+    await publish(a.tenantId, MESSAGE_RECEIVED_EVENT, receivedData(c1.id));
+    await settle([onOne, onTwo]);
+    expect(copies(onOne, MESSAGE_RECEIVED_EVENT, c1.id)).toHaveLength(1);
+    expect(copies(onTwo, MESSAGE_RECEIVED_EVENT, c1.id)).toHaveLength(1);
+  });
+
+  it('tenants never cross; a message naming another tenant than its channel: ignored', async () => {
+    const [sa, sb] = [sentinels[0]!.conn, sentinels[1]!.conn]; // owners of A and B on instance one
+    reset();
+    await publish(a.tenantId, CONVERSATION_UPDATED_EVENT, updatedData(c1.id));
+    await publish(b.tenantId, CONVERSATION_UPDATED_EVENT, updatedData(cB.id));
+    // An envelope naming B on A's channel (EventSubscriber refuses it), B's conversation on A's
+    // channel and A's on B's channel (the scope query under the channel's tenant finds nothing).
+    await publish(a.tenantId, CONVERSATION_UPDATED_EVENT, updatedData(c2.id), {
+      envelope: b.tenantId,
+    });
+    await publish(a.tenantId, CONVERSATION_UPDATED_EVENT, updatedData(cB.id));
+    await publish(b.tenantId, CONVERSATION_UPDATED_EVENT, updatedData(c3.id));
+    await settle();
+    const seen = (conn: Conn) =>
+      conn.got
+        .filter((g) => g.event === CONVERSATION_UPDATED_EVENT)
+        .map((g) => g.payload.conversationId)
+        .filter((id) => id !== sentinelA.id && id !== sentinelB.id);
+    expect(seen(sa)).toEqual([c1.id]);
+    expect(seen(sb)).toEqual([cB.id]);
+    expect(seen(sentinels[2]!.conn)).toEqual([c1.id]); // the same on instance two
+    expect(seen(sentinels[3]!.conn)).toEqual([cB.id]);
+  });
+
+  it('payloads carry exactly the schema keys: no text, phone, name or customer', async () => {
+    const owner = sentinels[0]!.conn;
+    reset();
+    await publish(a.tenantId, MESSAGE_RECEIVED_EVENT, receivedData(c1.id, c1.messageId));
+    const failed = statusData(c1.id, c1.messageId, 'failed');
+    await publish(a.tenantId, MESSAGE_STATUS_CHANGED_EVENT, failed);
+    await publish(a.tenantId, CONVERSATION_UPDATED_EVENT, updatedData(c1.id));
+    await settle([owner]);
+    const shapes: [string, { shape: Record<string, unknown> }][] = [
+      [MESSAGE_RECEIVED_EVENT, realtimeMessageReceivedSchema],
+      [MESSAGE_STATUS_CHANGED_EVENT, realtimeMessageStatusChangedSchema],
+      [CONVERSATION_UPDATED_EVENT, realtimeConversationUpdatedSchema],
+    ];
+    for (const [event, schema] of shapes) {
+      const [only] = copies(owner, event, c1.id);
+      expect(Object.keys(only!.payload).sort()).toEqual(Object.keys(schema.shape).sort());
+    }
+    const raw = JSON.stringify(owner.got);
+    for (const secret of [NAME, PHONE, PHONE.slice(-9), TEXT, c1.customerId!]) {
+      expect(raw).not.toContain(secret);
+    }
+  });
+
+  it('a repeated eventId is delivered once; one message keeps its status order', async () => {
+    const owner = sentinels[0]!.conn;
+    reset();
+    const eventId = uuidv7();
+    const data = updatedData(c2.id);
+    await publish(a.tenantId, CONVERSATION_UPDATED_EVENT, data, { eventId });
+    await publish(a.tenantId, CONVERSATION_UPDATED_EVENT, data, { eventId });
+    const id = uuidv7();
+    await publish(a.tenantId, MESSAGE_STATUS_CHANGED_EVENT, statusData(c2.id, id, 'queued'));
+    await publish(a.tenantId, MESSAGE_STATUS_CHANGED_EVENT, statusData(c2.id, id, 'sent'));
+    await settle([owner]);
+    expect(copies(owner, CONVERSATION_UPDATED_EVENT, c2.id)).toHaveLength(1);
+    const order = copies(owner, MESSAGE_STATUS_CHANGED_EVENT, c2.id).map((g) => g.payload.status);
+    expect(order).toEqual(['queued', 'sent']);
+  });
+
+  it('logs no payload value', () => {
+    expect(published.length).toBeGreaterThan(0);
+    for (const h of [one, two]) {
+      const raw = h.logs();
+      for (const value of [...published, NAME, PHONE, TEXT]) expect(raw).not.toContain(value);
+    }
+  });
+});
+
+// Last: closing a third app releases shared resources the others still use.
+describe('subscriber loss', () => {
+  it('after the subscriber loses Redis and is back, every local socket gets a resync', async () => {
+    const three = await startRealtime({ realtime: OFF });
+    try {
+      const sockets = [await connect(three, a, ownerA), await connect(three, b, ownerB)];
+      const connection = three.app.get(RealtimeLifecycle).subscriberConnection!;
+      expect(connection.status).toBe('ready');
+      reset();
+      connection.disconnect(true); // dropped, then reconnected by ioredis
+      for (const s of sockets) await until(() => resyncs(s) > 0, 10_000);
+      for (const s of sockets) expect(s.got).toEqual([{ event: 'realtime.resync', payload: {} }]);
+      // Subscribed again: the next event arrives.
+      const data = updatedData(c1.id);
+      await publish(a.tenantId, CONVERSATION_UPDATED_EVENT, data);
+      await until(() => copies(sockets[0]!, CONVERSATION_UPDATED_EVENT, c1.id).length === 1);
+    } finally {
+      await three.app.close();
+    }
+  });
+});
