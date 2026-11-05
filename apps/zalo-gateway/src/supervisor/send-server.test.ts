@@ -229,7 +229,7 @@ describe('SendCommandServer', () => {
     ).toBe(0);
   });
 
-  it('answers not_connected when its own claim SET failed after reaching Redis', async () => {
+  it('neither sends nor replies when its claim SET failed after reaching Redis', async () => {
     const a = account();
     const s = await setup([a]);
     const realSet = redis.set.bind(redis) as (...args: unknown[]) => Promise<unknown>;
@@ -243,15 +243,10 @@ describe('SendCommandServer', () => {
     set.mockRestore();
     expect(s.logged()[0]).toMatchObject({ code: 'SEND_CLAIM_FAILED' });
     expect(s.supervisor.send).not.toHaveBeenCalled();
-    const reply = await redis.get(
-      zaloSendReplyKey(a.channelAccountId, command.externalMessageId, 0),
-    );
-    expect(sendResultSchema.parse(JSON.parse(reply!))).toMatchObject({
-      status: 'failed',
-      error: 'not_connected',
-      retryable: true,
-      externalMessageId: command.externalMessageId,
-    });
+    const { channelAccountId: id } = a;
+    expect(await redis.exists(zaloSendReplyKey(id, command.externalMessageId, 0))).toBe(0);
+    expect(s.lines.join('')).not.toContain(TEXT);
+    expect(s.lines.join('')).not.toContain(THREAD);
   });
 
   it('stores no reply when the claim SET never reached Redis', async () => {

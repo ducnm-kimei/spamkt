@@ -34,6 +34,18 @@ const DEFAULT_TIMING: GatewayTiming = {
   resultMs: ZALO_SEND_RESULT_WAIT_MS,
 };
 
+/**
+ * Options of the per-call connection, whatever the template's (a BullMQ connection has
+ * `maxRetriesPerRequest: null`, so its commands would wait forever for Redis): every command fails
+ * within a bounded time when Redis drops or stops answering. The offline queue stays on because the
+ * duplicate is still connecting when the first GET is issued.
+ */
+export const GATEWAY_REDIS_OPTIONS = {
+  maxRetriesPerRequest: 1,
+  commandTimeout: 5_000,
+  enableOfflineQueue: true,
+} as const;
+
 const NO_RESULT: GatewayOutcome = { kind: 'no_result' };
 const NOT_ACCEPTED: GatewayOutcome = { kind: 'not_accepted' };
 
@@ -72,8 +84,9 @@ async function replyBy(conn: Redis, replyKey: string, deadline: number): Promise
 
 /**
  * Sends `command` (attempt index 0..ZALO_SEND_MAX_ATTEMPT) through the gateway at most once.
- * `redis` is only a template: each call opens its own connection with `redis.duplicate()` and closes
- * it before returning, so the caller's connection and its options are never touched. Safe to re-run
+ * `redis` is only a template: each call opens its own connection with `redis.duplicate()` (bounded by
+ * GATEWAY_REDIS_OPTIONS) and closes it before returning, so the caller's connection and its options
+ * are never touched. Safe to re-run
  * for the same attempt (a re-delivered job): a `gateway` claim only waits for the stored reply (the
  * reply box is a STRING with a TTL, read without consuming it), a `core` claim answers
  * `not_accepted`, neither pushes again. The command is LPUSHed and the gateway BRPOPs (FIFO); the
@@ -94,7 +107,7 @@ export async function sendThroughGateway(
   const cmdKey = zaloSendCommandKey(account);
   const claimKey = zaloSendClaimKey(account, messageId, attempt);
   const replyKey = zaloSendReplyKey(account, messageId, attempt);
-  const conn = redis.duplicate();
+  const conn = redis.duplicate(GATEWAY_REDIS_OPTIONS);
   conn.on('error', () => undefined); // awaited commands report failures
   try {
     const started = Date.now();

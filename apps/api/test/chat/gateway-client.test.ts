@@ -3,7 +3,7 @@
 // Random account UUIDs isolate runs; every key created is deleted afterwards (no KEYS, no FLUSH).
 import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type SendCommand,
   type SendResult,
@@ -15,7 +15,10 @@ import {
   zaloSendReplyKey,
   zaloSendRequestSchema,
 } from '@spamkt/shared';
-import { sendThroughGateway } from '../../src/modules/chat/send/gateway-client.js';
+import {
+  GATEWAY_REDIS_OPTIONS,
+  sendThroughGateway,
+} from '../../src/modules/chat/send/gateway-client.js';
 
 const connection = {
   host: process.env.REDIS_HOST ?? 'redis',
@@ -157,6 +160,27 @@ describe('sendThroughGateway', () => {
       expect(caller.options.commandTimeout).toBe(50);
       expect(await caller.ping()).toBe('PONG'); // still open: the call closed only its own
     } finally {
+      caller.disconnect();
+    }
+  });
+
+  it('bounds its own connection even when the template retries forever', async () => {
+    const caller = quiet(new Redis({ ...connection, maxRetriesPerRequest: null })); // like BullMQ
+    const duplicate = vi.spyOn(caller, 'duplicate');
+    try {
+      const command = commandOf();
+      const [outcome] = await Promise.all([
+        sendThroughGateway(caller, command, 0, TIMING),
+        fakeGateway(command, 0, { reply: (c) => sent(c) }),
+      ]);
+      expect(outcome).toMatchObject({ kind: 'result' });
+      expect(duplicate).toHaveBeenCalledExactlyOnceWith(GATEWAY_REDIS_OPTIONS);
+      const conn = duplicate.mock.results[0]!.value as Redis;
+      expect(conn.options).toMatchObject({ maxRetriesPerRequest: 1, enableOfflineQueue: true });
+      expect(conn.options.commandTimeout).toBeGreaterThanOrEqual(2_000);
+      expect(caller.options.maxRetriesPerRequest).toBeNull();
+    } finally {
+      duplicate.mockRestore();
       caller.disconnect();
     }
   });

@@ -5,7 +5,6 @@
 // Codes-only logs (invariant 7): never the envelope, text, threadId or the result.
 import {
   parseZaloSendCommandKey,
-  type SendCommand,
   type SendResult,
   ZALO_SEND_CLAIM_GATEWAY,
   ZALO_SEND_CLAIM_TTL_S,
@@ -18,7 +17,6 @@ import {
 import type { Redis } from 'ioredis';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
-import { failed } from '../channel/send-queue.js';
 import { MAX_ACCOUNTS } from '../config.js';
 import { GATEWAY_LOG, type GatewayLogger } from '../logger.js';
 import type { Supervisor } from './supervisor.js';
@@ -36,8 +34,6 @@ type SendCommandCode =
 type Scope = { tenantId?: string; channelAccountId?: string; attempt?: number };
 const uuid = z.uuid();
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
-/** A `gateway` claim with at least this TTL left was set within the last few seconds. */
-const FRESH_CLAIM_TTL_S = ZALO_SEND_CLAIM_TTL_S - 10;
 
 export class SendCommandServer {
   /** The blocking connection (BRPOP holds it); `redis` stays free for SET and GET. */
@@ -48,8 +44,6 @@ export class SendCommandServer {
   readonly #blockSeconds: number;
   readonly #drainMs: number;
   readonly #inflight = new Set<Promise<void>>();
-  /** Claims this server won whose reply is not stored yet: never answered "not sent" by #unclaimed. */
-  readonly #held = new Set<string>();
   readonly #abort = new AbortController();
   #keys: string[] = [];
   #wake: (() => void) | undefined;
@@ -143,13 +137,15 @@ export class SendCommandServer {
     else this.#log.warn(GATEWAY_LOG.sendCommand, fields);
   }
 
-  /** Stores `result` in the reply box; `onlyIfEmpty` never replaces a reply already stored. */
-  async #reply(replyKey: string, result: SendResult, onlyIfEmpty = false): Promise<boolean> {
-    const value = JSON.stringify(result);
+  /** Stores `result` in the reply box (only after this server won the claim and sent). */
+  async #reply(replyKey: string, result: SendResult): Promise<boolean> {
     try {
-      const stored = onlyIfEmpty
-        ? await this.#redis.set(replyKey, value, 'EX', ZALO_SEND_REPLY_TTL_S, 'NX')
-        : await this.#redis.set(replyKey, value, 'EX', ZALO_SEND_REPLY_TTL_S);
+      const stored = await this.#redis.set(
+        replyKey,
+        JSON.stringify(result),
+        'EX',
+        ZALO_SEND_REPLY_TTL_S,
+      );
       return stored === 'OK';
     } catch {
       return false;
@@ -189,42 +185,14 @@ export class SendCommandServer {
         'NX',
       );
     } catch {
-      return this.#unclaimed(command, claimKey, replyKey, scope);
+      // The SET may still have reached Redis, and another gateway process may hold this claim: never
+      // sent and never answered from here. The core finds no reply and records the attempt unknown.
+      return this.#note('SEND_CLAIM_FAILED', scope);
     }
     if (claim !== 'OK') return this.#note('SEND_COMMAND_FENCED', scope);
-    this.#held.add(claimKey);
     const result = await this.#supervisor.send(command, attempt); // never rejects
-    // A reply that failed to store keeps the claim held: #unclaimed never answers it "not sent".
     if (!(await this.#reply(replyKey, result))) return this.#note('SEND_REPLY_FAILED', scope);
-    this.#held.delete(claimKey);
     this.#note('SEND_COMMAND_ACCEPTED', scope);
-  }
-
-  /**
-   * The claim SET failed, but it may have reached Redis. Re-read it: a `gateway` claim set by this
-   * very call (nearly full TTL, held by no other handler of this server) is answered `not_connected`
-   * (retryable: nothing was sent) so the core retries instead of waiting for nothing. Anything else
-   * is left alone: no claim lets the core fence; another holder answers itself.
-   */
-  async #unclaimed(
-    command: SendCommand,
-    claimKey: string,
-    replyKey: string,
-    scope: Scope,
-  ): Promise<void> {
-    try {
-      const claim = await this.#redis.get(claimKey);
-      const ttl = await this.#redis.ttl(claimKey);
-      if (
-        claim === ZALO_SEND_CLAIM_GATEWAY &&
-        ttl >= FRESH_CLAIM_TTL_S &&
-        !this.#held.has(claimKey)
-      )
-        await this.#reply(replyKey, failed(command, 'not_connected', true), true);
-    } catch {
-      // Unreadable: the core fences or records unknown; never sent from here.
-    }
-    this.#note('SEND_CLAIM_FAILED', scope);
   }
 
   /** Stops the loop and waits (at most drainMs) for in-flight sends; never stops the supervisor. */
