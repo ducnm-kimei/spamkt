@@ -11,7 +11,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditEventType } from '../../src/modules/audit/audit-writer.js';
 import { sessionRoom } from '../../src/modules/realtime/realtime.server.js';
 import { redisOptions } from '../../src/platform/config/config.module.js';
-import { closeDatabase } from '../../src/platform/db/index.js';
+import { revokeUserSessions } from '../../src/modules/auth/sessions.repository.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { eventChannel } from '../../src/platform/outbox/relay.js';
 import {
   bindRealtimeHost,
@@ -23,6 +24,7 @@ import {
   waitDisconnect,
 } from '../support/realtime-client.js';
 import { config, openSession, signedIn, type SignedIn } from '../support/session-http.js';
+import { setTenantStatus } from '../support/bare-tenant-fixture.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 const redis = new Redis(redisOptions(config.redis));
@@ -95,14 +97,14 @@ describe('revocation events on every instance', () => {
     await stays(...keep);
   });
 
-  it('user.sessions_revoked all-except-current keeps keptSessionId only', async () => {
+  it('user.sessions_revoked all-except-current cuts its sessionIds; the kept one stays', async () => {
     const lan = await signedIn(tenantA, 'Lan');
     const second = await openSession(tenantA, lan.userId);
     const third = await openSession(tenantA, lan.userId);
     const kept = [await on(one, A, lan), await on(two, A, lan)];
     const cut = [await on(one, A, second), await on(two, A, third)];
-    // sessionIds may be partial (more than 100 sessions): the user is acted on, not the list.
-    const data = revokedEvent(lan, 'all-except-current', [second.sid], lan.sid);
+    // Only the listed ids: beyond 100, each session's own audit.auth.session_revoked cuts it.
+    const data = revokedEvent(lan, 'all-except-current', [second.sid, third.sid], lan.sid);
     await publish(tenantA, SESSIONS_REVOKED_EVENT, data);
     for (const socket of cut) await waitDisconnect(socket, 2_000);
     await stays(...kept);
@@ -124,7 +126,7 @@ describe('revocation events on every instance', () => {
     await stays(...keep);
   });
 
-  it('tenant.suspended cuts every socket of that tenant only', async () => {
+  it('tenant.suspended cuts the sockets its database state voids, of that tenant only', async () => {
     const tenantS = await createTestTenant('Spa realtime cluster suspended');
     const S = `rtc-${tenantS.slice(-12)}.spa.localhost`;
     bindRealtimeHost(S, tenantS);
@@ -135,9 +137,47 @@ describe('revocation events on every instance', () => {
     const at = new Date().toISOString();
     const data = { tenantId: tenantS, status: 'suspended', sessionCutoffAt: at, changedAt: at };
     expect(PLATFORM_TENANT_EVENTS[TENANT_SUSPENDED][1].safeParse(data).success).toBe(true);
+    await setTenantStatus(tenantS, 'suspended'); // what platform_suspend_tenant commits first
     await publish(tenantS, TENANT_SUSPENDED, data);
     for (const socket of cut) await waitDisconnect(socket, 2_000);
     await stays(...keep);
+  });
+
+  it('a late or replayed revocation never cuts the new session of a user who logged in again', async () => {
+    const lan = await signedIn(tenantA, 'Lan');
+    await withTenant(tenantA, (tx) => revokeUserSessions(tx, lan.userId, 'self')); // "everywhere"
+    const again = await openSession(tenantA, lan.userId); // logged in again
+    const live = [await on(one, A, again), await on(two, A, again)];
+    const late = revokedEvent(lan, 'all', [lan.sid], null);
+    await publish(tenantA, SESSIONS_REVOKED_EVENT, late);
+    await publish(tenantA, SESSIONS_REVOKED_EVENT, late); // delivered twice
+    await publish(tenantA, auditEventType('auth.session_revoked'), {
+      action: 'auth.session_revoked',
+      actor: { kind: 'user', id: lan.userId },
+      object: { type: 'session', id: lan.sid },
+      before: null,
+      after: { userId: lan.userId, reason: 'self' },
+    });
+    await stays(...live);
+    // Nor is the new session blocked: it reconnects at once on both instances.
+    expect((await on(one, A, again)).connected).toBe(true);
+    expect((await on(two, A, again)).connected).toBe(true);
+  });
+
+  it('a tenant.suspended replayed after reactivation cuts no session of the active tenant', async () => {
+    const tenantR = await createTestTenant('Spa realtime cluster replay');
+    const R = `rtc-${tenantR.slice(-12)}.spa.localhost`;
+    bindRealtimeHost(R, tenantR);
+    const at = new Date().toISOString();
+    await setTenantStatus(tenantR, 'suspended');
+    await setTenantStatus(tenantR, 'active'); // reactivated; sessions after the cutoff are live
+    const fresh = await signedIn(tenantR, 'Lan');
+    const live = [await on(one, R, fresh), await on(two, R, fresh)];
+    const data = { tenantId: tenantR, status: 'suspended', sessionCutoffAt: at, changedAt: at };
+    await publish(tenantR, TENANT_SUSPENDED, data);
+    await publish(tenantR, TENANT_SUSPENDED, data);
+    await stays(...live);
+    expect((await on(one, R, fresh)).connected).toBe(true);
   });
 
   it('changes nothing when payload or envelope name another tenant than the channel', async () => {

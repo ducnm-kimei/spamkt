@@ -1,7 +1,9 @@
 // Realtime wiring of the api role (S2-15a; US-INB-07; erd.md user_sessions: the Socket.IO hook is
-// a consumer of user.sessions_revoked, never a Redis flag). Each instance cuts its own sockets on
-// user.sessions_revoked, audit.auth.session_revoked (every revocation path writes it: logout,
-// refresh reuse, the suspension sweep) and tenant.suspended; the tenant is the channel's.
+// a consumer of user.sessions_revoked, never a Redis flag). Each instance cuts its own sockets of
+// exactly the sessions an event names: user.sessions_revoked's sessionIds (a longer list arrives
+// as one audit.auth.session_revoked per session: every revocation path writes it); tenant.suspended
+// re-checks the tenant's sockets in the database. A late or replayed event (at-least-once relay,
+// outbox replay) thus never cuts a session that is live; the tenant is the channel's.
 import type { DynamicModule, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { Inject, Injectable, Module } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
@@ -17,7 +19,7 @@ import { TENANT_RESOLVER, type TenantResolver } from '../../platform/tenant/tena
 import { AUDIT_PAYLOAD_VERSION, auditEventType } from '../audit/audit-writer.js';
 import { type RealtimeOptions, RealtimeServer } from './realtime.server.js';
 
-type Handler<T> = (tenantId: string, data: T) => void;
+type Handler<T> = (tenantId: string, data: T) => void | Promise<void>;
 function on<T>(type: string, v: number, s: z.ZodType<T>, h: Handler<T>): EventSubscription {
   return { type, version: v, schema: s, handle: async (e) => h(e.tenantId, e.data as T) };
 }
@@ -29,15 +31,14 @@ const sessionRevokedAudit = z.looseObject({
 });
 export const REALTIME_SESSION_SUBSCRIPTIONS = (server: RealtimeServer): EventSubscription[] => [
   on(SESSIONS_REVOKED_EVENT, SESSIONS_REVOKED_VERSION, sessionsRevokedEventSchema, (t, data) => {
-    if (data.mode === 'selected') server.disconnectSessions(t, data.sessionIds);
-    else server.disconnectUser(t, data.userId, data.keptSessionId ?? undefined);
+    server.disconnectSessions(t, data.sessionIds); // never "all of the user's": they may be new
   }),
   on(auditEventType('auth.session_revoked'), AUDIT_PAYLOAD_VERSION, sessionRevokedAudit, (t, d) => {
     server.disconnectSessions(t, [d.object.id]);
   }),
   on(TENANT_SUSPENDED, 1, PLATFORM_TENANT_EVENTS[TENANT_SUSPENDED][1], (t, data) => {
     if (data.tenantId !== t) throw new Error('TENANT_MISMATCH'); // as tenant-suspension.consumer
-    server.disconnectTenant(t);
+    return server.sweepTenant(t); // cut off (status, cutoff) by the database, not by the event
   }),
 ];
 

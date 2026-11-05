@@ -117,37 +117,31 @@ export class RealtimeServer {
     for (const socket of doomed) socket.disconnect(true);
     return doomed.length;
   }
-  disconnectUser(tenantId: string, userId: string, exceptSessionId?: string): number {
-    const sids = [...(this.localSessions(tenantId).get(userId) ?? [])];
-    const others = sids.filter((sid) => sid !== exceptSessionId);
-    return this.disconnectSessions(tenantId, others);
-  }
-  disconnectTenant(tenantId: string): number {
-    const sids = [...this.localSessions(tenantId).values()].flatMap((s) => [...s]);
-    return this.disconnectSessions(tenantId, sids);
-  }
   localSessions(tenantId: string): ReadonlyMap<string, ReadonlySet<string>> {
     const users = [...(this.#local.get(tenantId) ?? [])];
     return new Map(users.map(([userId, sessions]) => [userId, new Set(sessions.keys())]));
   }
-  /** Cuts local sockets whose session is no longer active; one at a time; a failed chunk: none. */
+  /** Every tenant's sweepTenant, one sweep at a time (the periodic safety net). */
   sweep(): Promise<void> {
     this.#sweeping ??= (async () => {
-      for (const tenantId of [...this.#local.keys()]) {
-        const pairs = [...this.localSessions(tenantId)].flatMap(([sub, sids]) =>
-          [...sids].map((sid) => ({ sub, sid })),
-        );
-        for (let i = 0; i < pairs.length; i += LIVE_SESSION_IDS_MAX) {
-          const chunk = pairs.slice(i, i + LIVE_SESSION_IDS_MAX);
-          const dead = (l: Set<string>) => chunk.flatMap((p) => (l.has(p.sid) ? [] : [p.sid]));
-          await withTenant(tenantId, (tx) => liveSessionIds(tx, chunk)).then(
-            (live) => this.disconnectSessions(tenantId, dead(live)),
-            () => this.degraded('REALTIME_SWEEP_FAILED'),
-          );
-        }
-      }
+      for (const tenantId of [...this.#local.keys()]) await this.sweepTenant(tenantId);
     })().finally(() => (this.#sweeping = undefined));
     return this.#sweeping;
+  }
+  /** Cuts the tenant's local sockets whose session the DATABASE says is no longer active (never a
+   * guess from an event: a replayed one cuts nothing live). A failed chunk cuts nothing. */
+  async sweepTenant(tenantId: string): Promise<void> {
+    const pairs = [...this.localSessions(tenantId)].flatMap(([sub, sids]) =>
+      [...sids].map((sid) => ({ sub, sid })),
+    );
+    for (let i = 0; i < pairs.length; i += LIVE_SESSION_IDS_MAX) {
+      const chunk = pairs.slice(i, i + LIVE_SESSION_IDS_MAX);
+      const dead = (l: Set<string>) => chunk.flatMap((p) => (l.has(p.sid) ? [] : [p.sid]));
+      await withTenant(tenantId, (tx) => liveSessionIds(tx, chunk)).then(
+        (live) => this.disconnectSessions(tenantId, dead(live)),
+        () => this.degraded('REALTIME_SWEEP_FAILED'),
+      );
+    }
   }
   /** A warn per fixed code at most once per WARN_INTERVAL_MS, with how many it stands for. */
   degraded(code: string): void {
