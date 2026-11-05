@@ -21,6 +21,7 @@ import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
+import { SESSION_CHECK_RETRY_AFTER_S } from '../auth/auth.guard.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import {
   channelAccountView,
@@ -143,7 +144,10 @@ export class ChannelAccountService {
         qr = await this.reader.read(actor.tenantId, id);
       } catch (error) {
         if (error instanceof ChannelQrUnavailableError)
-          throw new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE);
+          throw new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE, undefined, {
+            retryAfter: SESSION_CHECK_RETRY_AFTER_S,
+            quiet: true,
+          });
         throw error;
       }
     }

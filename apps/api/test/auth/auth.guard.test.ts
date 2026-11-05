@@ -597,6 +597,11 @@ describe('route access metadata', () => {
           'GET /branches': 'authenticated', // S1-12c
           'GET /branches/:id': 'authenticated',
           'PATCH /branches/:id': 'permission:tenant.settings',
+          'GET /channel-accounts': 'permission:channel.connect', // S2-11c
+          'POST /channel-accounts': 'permission:channel.connect',
+          'GET /channel-accounts/:id/qr': 'permission:channel.connect',
+          'POST /channel-accounts/:id/rescan': 'permission:channel.connect',
+          'DELETE /channel-accounts/:id': 'permission:channel.connect',
           'PATCH /tenant': 'permission:tenant.settings',
           'PATCH /tenant/login-otp': 'permission:tenant.settings',
           'POST /tenant/logo': 'permission:tenant.settings',

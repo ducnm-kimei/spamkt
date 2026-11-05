@@ -208,14 +208,6 @@ QR chỉ nằm trong bộ nhớ trang dev và Redis `zalo:qr:<id>`, JSON `{ tena
 
 Phiên DB mã hóa AES-256-GCM bằng DEK có sẵn của tenant, binding `channel_accounts.session_enc:<id>`; gateway không tạo DEK. Cookie/imei/user agent chỉ giải mã để gửi IPC `start`, không đưa vào Redis, argv, env hay log. `ZALO_DATA_DIR` ở chế độ DB chỉ giữ quota và dấu kết thúc, không giữ phiên.
 
-Trước S2-11, tạo tài khoản thử bằng `make migrate`, rồi `make psql` (spa_app, RLS). Tenant, branch, user và DEK phải có sẵn; thay placeholder bằng UUID hợp lệ, id tài khoản mới là UUID v7:
-
-```sql
-BEGIN;
-SELECT set_config('app.tenant_id', '<tenant>', true);
-INSERT INTO channel_accounts (id, tenant_id, branch_id, kind, created_by)
-VALUES ('019a5000-0000-7000-8000-000000000001', '<tenant>', '<branch>', 'zalo_personal', '<user>');
-COMMIT;
-```
+Từ S2-11, đăng nhập bằng Chủ sở hữu dev và tạo tài khoản thử qua API: `POST /api/channel-accounts` với `{ "branchId": "…" }`, rồi lấy mã QR bằng `GET /api/channel-accounts/<id>/qr`. Quét lại tài khoản đang kết nối bằng `POST /api/channel-accounts/<id>/rescan` với `{ "confirm": true }`; gỡ bằng `DELETE /api/channel-accounts/<id>`. **Chỉ dùng tài khoản Zalo thử nghiệm (Q-02), không bao giờ dùng tài khoản spa thật.**
 
 Sau đó `make zalo-spike`. Compose hiện tại cần được điều phối bổ sung cấu hình crypto chung và phụ thuộc Postgres healthy cho gateway trước khi dùng DB với khóa riêng; xem cấu hình production ở `deploy/server/README.md`.

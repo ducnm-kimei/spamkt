@@ -21,6 +21,7 @@ import {
   userCredentials,
   users,
 } from '../../src/db/schema/index.js';
+import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
 import { revokeUserSessions } from '../../src/modules/auth/sessions.repository.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { withTenant } from '../../src/platform/db/index.js';
@@ -206,6 +207,26 @@ export async function addBranch(t: TenantWorld): Promise<string> {
     tx.insert(branches).values({ id, tenantId: t.tenantId, name: `CS ${id.slice(-12)}` }),
   );
   return id;
+}
+
+/** Fresh branch/account per call: removal cannot consume another matrix case's target. */
+export async function addChannelAccount(t: TenantWorld): Promise<string> {
+  const branchId = await addBranch(t);
+  return withTenant(t.tenantId, async (tx) => {
+    const [owner] = await tx
+      .select({ userId: userBranchRoles.userId })
+      .from(userBranchRoles)
+      .where(eq(userBranchRoles.roleId, t.roleIds.owner))
+      .limit(1);
+    if (owner === undefined) throw new Error('FIXTURE_OWNER_MISSING');
+    const result = await createChannelAccount(
+      tx,
+      { tenantId: t.tenantId, branchId, kind: 'zalo_personal', createdBy: owner.userId },
+      1,
+    );
+    if (!result.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+    return result.id;
+  });
 }
 
 /** A fresh custom role with exactly `grants`, assigned to nobody. */

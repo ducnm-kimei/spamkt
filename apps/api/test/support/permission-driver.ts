@@ -8,6 +8,7 @@ import { routeDeclarationOf } from '../../src/platform/security/route-access.js'
 import { send } from './http.js';
 import {
   addBranch,
+  addChannelAccount,
   addRole,
   addStaff,
   type Actor,
@@ -69,8 +70,9 @@ export async function callRoute(
   const path = row.r.path
     .replace(':sessionId', target?.sessionId ?? uuidv7())
     .replace(':id', target?.id ?? uuidv7());
+  const resolvedBody = await body;
   const reply = await send(server.port, row.verb, `${host}:${server.port}`, path, {
-    body: body === undefined ? null : JSON.stringify(body),
+    body: resolvedBody === undefined ? null : JSON.stringify(resolvedBody),
     lines: token === undefined ? [] : [['authorization', `Bearer ${token}`]],
   });
   return {
@@ -103,6 +105,8 @@ export async function makeTarget(
     case 'branch':
       if (spec.fresh) return { id: await addBranch(tenant), loc: 'chain' };
       return { id: loc === 'q3' ? tenant.q3 : tenant.q1, loc };
+    case 'channelAccount':
+      return { id: await addChannelAccount(tenant), loc: 'chain' };
     case 'role':
       return { id: await addRole(tenant), loc: 'chain' };
     case 'mySession': {
