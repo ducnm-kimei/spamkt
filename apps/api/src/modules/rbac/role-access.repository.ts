@@ -10,7 +10,8 @@
 //
 // Order: role.manage present (403) -> role exists in the tenant (404) -> system role (403
 // SYSTEM_ROLE_IMMUTABLE, owner included) -> the NEW grants are valid (422 INVALID_GRANT, whether or
-// not the role has holders; old stored grants never block a repair) -> SCOPE for all holders (role.manage covers every
+// not the role has holders, judged on the WHOLE new list so whole-role rules such as chat.send
+// within chat.view apply; deltas below skip them; old stored grants never block a repair) -> SCOPE for all holders (role.manage covers every
 // location; user.manage covers every holder's whole account: 404, no hidden holder is disclosed)
 // -> AUTHORITY (403 ROLE_ESCALATION): the actor is not weaker than any holder, and canAssign
 // accepts the OLD and the NEW grants at every stored location (so a edit can neither raise nor
@@ -110,6 +111,7 @@ export async function authorizeRoleChange(
         current: { systemKey: null },
         next: delta?.checked ?? next,
         locations,
+        partial: delta !== undefined,
       }),
     );
     return { affectedUserIds: [] };
@@ -137,17 +139,24 @@ export async function authorizeRoleChange(
   }
   if (weaker !== undefined) throw weaker;
   const checked = delta?.checked ?? next;
-  refuse(canGrantRole(actor, { current: { systemKey: null }, next: checked, locations }));
+  // A delta is only part of the role: the whole-role rules were judged on `next` above.
+  const partial = delta !== undefined;
+  refuse(canGrantRole(actor, { current: { systemKey: null }, next: checked, locations, partial }));
   for (const { userId, branchId } of holders) {
     const target = { isOwner: owners.get(userId) === true };
     const oldRole = delta === undefined ? role : { systemKey: null, grants: delta.old };
     if (delta === undefined || delta.old.length > 0) {
-      const old = canAssign(actor, { role: oldRole, location: branchId, target });
+      const old = canAssign(actor, { role: oldRole, location: branchId, target, partial });
       // A stored invalid or owner-only grant is dropped by the resolver: it must not block a repair.
       if (!old.ok && old.reason !== 'INVALID_GRANT' && old.reason !== 'OWNER_ONLY') refuse(old);
     }
     refuse(
-      canAssign(actor, { role: { systemKey: null, grants: checked }, location: branchId, target }),
+      canAssign(actor, {
+        role: { systemKey: null, grants: checked },
+        location: branchId,
+        target,
+        partial,
+      }),
     );
   }
   return { affectedUserIds: userIds };

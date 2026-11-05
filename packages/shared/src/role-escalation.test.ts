@@ -7,6 +7,7 @@ import {
   type EscalationVerdict,
   isNotWeakerThan,
   type RoleGrants,
+  sendWithinView,
 } from './role-escalation.ts';
 import { SYSTEM_ROLE_TEMPLATES, type SystemRoleKey } from './system-role-templates.ts';
 
@@ -486,5 +487,135 @@ describe('chat.queue is implied only by held chat.view with sufficient coverage'
     ['custom manager cannot manage Sale at B', user([B, sale]), false],
   ])('%s', (_, target, expected) => {
     expect(isNotWeakerThan(managerWithoutQueue, target)).toBe(expected);
+  });
+});
+
+describe('chat.send within chat.view on a custom role (owner decision 05/11, option A)', () => {
+  const VIEW_SEND: [string, readonly Grant[], boolean][] = [
+    [
+      'send all + view all',
+      [
+        ['chat.send', 'all'],
+        ['chat.view', 'all'],
+      ],
+      true,
+    ],
+    [
+      'send assigned + view branch',
+      [
+        ['chat.send', 'assigned'],
+        ['chat.view', 'branch'],
+      ],
+      true,
+    ],
+    [
+      'send branch + view branch',
+      [
+        ['chat.view', 'branch'],
+        ['chat.send', 'branch'],
+      ],
+      true,
+    ],
+    [
+      'send branch + view assigned',
+      [
+        ['chat.send', 'branch'],
+        ['chat.view', 'assigned'],
+      ],
+      false,
+    ],
+    [
+      'send all + view branch',
+      [
+        ['chat.view', 'branch'],
+        ['chat.send', 'all'],
+      ],
+      false,
+    ],
+    ['send own (no chat.view)', [['chat.send', 'own']], false],
+    ['send assigned without chat.view', [['chat.send', 'assigned']], false],
+    [
+      'send branch + only chat.queue',
+      [
+        ['chat.send', 'branch'],
+        ['chat.queue', 'branch'],
+      ],
+      false,
+    ],
+    ['view alone', [['chat.view', 'assigned']], true],
+  ];
+  const grantsOf = (grants: readonly Grant[]) =>
+    grants.map(([permission, scope]) => ({ permission, scope }));
+  // The owner actor too: the rule is about the role, not about who grants it.
+  it.each(VIEW_SEND)('canGrantRole, owner actor: %s', (_, grants, valid) => {
+    expect(canGrantRole(owner, { current: null, next: grantsOf(grants), locations: [] })).toEqual(
+      valid ? ok : refused('INVALID_GRANT'),
+    );
+  });
+  it.each(VIEW_SEND)('canGrantRole, editing a role in use: %s', (_, grants, valid) => {
+    expect(
+      canGrantRole(owner, { current: { systemKey: null }, next: grantsOf(grants), locations: [A] }),
+    ).toEqual(valid ? ok : refused('INVALID_GRANT'));
+  });
+  it.each(VIEW_SEND)('canAssign a custom role: %s', (_, grants, valid) => {
+    expect(
+      canAssign(owner, { role: custom(grants), location: A, target: { isOwner: false } }),
+    ).toEqual(valid ? ok : refused('INVALID_GRANT'));
+  });
+
+  it('a partial list (an edit delta or one editor cell) skips the whole-role rule', () => {
+    const next = grantsOf([['chat.send', 'branch']]);
+    expect(canGrantRole(managerA, { current: null, next, locations: [], partial: true })).toEqual(
+      ok,
+    );
+    expect(
+      canAssign(managerA, {
+        role: { systemKey: null, grants: next },
+        location: A,
+        target: { isOwner: false },
+        partial: true,
+      }),
+    ).toEqual(ok);
+    // Escalation is still judged on a partial list.
+    expect(
+      canGrantRole(managerA, {
+        current: null,
+        next: grantsOf([['chat.send', 'all']]),
+        locations: [],
+        partial: true,
+      }),
+    ).toEqual(refused('ROLE_ESCALATION'));
+  });
+
+  it('every system template satisfies it, and system roles are not judged by it', () => {
+    for (const key of Object.keys(SYSTEM_ROLE_TEMPLATES) as SystemRoleKey[]) {
+      const role = system(key);
+      expect(sendWithinView(role.grants as Parameters<typeof sendWithinView>[0])).toBe(true);
+      expect(canAssign(owner, { role, location: null, target: { isOwner: false } })).toEqual(ok);
+    }
+    // A system role is skipped even with grants that would break it as a custom role.
+    const odd: RoleGrants = { systemKey: 'sale', grants: grantsOf([['chat.send', 'all']]) };
+    expect(canAssign(owner, { role: odd, location: A, target: { isOwner: false } })).toEqual(ok);
+    expect(
+      canAssign(owner, { role: system('owner'), location: null, target: { isOwner: true } }),
+    ).toEqual(ok);
+  });
+
+  it('existing escalation verdicts are unchanged by it', () => {
+    // A branch manager may still create a Sale-style role (chat.send assigned, chat.view assigned).
+    expect(
+      canGrantRole(managerA, { current: null, next: grantsOf(saleGrants), locations: [] }),
+    ).toEqual(ok);
+    // ...but not a valid pair above their scope.
+    expect(
+      canGrantRole(managerA, {
+        current: null,
+        next: grantsOf([
+          ['chat.view', 'all'],
+          ['chat.send', 'all'],
+        ]),
+        locations: [],
+      }),
+    ).toEqual(refused('ROLE_ESCALATION'));
   });
 });

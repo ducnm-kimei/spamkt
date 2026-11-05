@@ -194,6 +194,41 @@ describe('PATCH /api/roles/:id', () => {
     ).toBe(200);
   });
 
+  it('chat.send above chat.view on the WHOLE new list is 422 INVALID_GRANT; nothing changes', async () => {
+    const g = (permission: string, scope: string): Grant => ({ permission, scope });
+    const holder = (await signedIn(tid, 'Gui tin')).userId;
+    const held = await makeRole(
+      'Send held',
+      [g('chat.view', 'branch'), g('chat.send', 'branch')],
+      [[holder, b1]],
+    );
+    const unused = await makeRole('Send unused', [g('chat.view', 'branch')]);
+    const cases: [string, string, Grant[]][] = [
+      // Only chat.view changes (the delta alone looks fine): judged on the whole list.
+      ['lower view under send', held, [g('chat.view', 'assigned'), g('chat.send', 'branch')]],
+      ['drop view, keep send', held, [g('chat.send', 'branch')]],
+      ['add send above view', unused, [g('chat.view', 'assigned'), g('chat.send', 'branch')]],
+      ['send with only queue', unused, [g('chat.queue', 'branch'), g('chat.send', 'branch')]],
+    ];
+    for (const [label, id, grants] of cases) {
+      for (const who of [manager, owner]) {
+        const before = await getRole(id);
+        expect(codeOf(await patch(id, { version: 1, grants }, who.token)), label).toBe(
+          '422 INVALID_GRANT',
+        );
+        expect(await getRole(id), label).toEqual(before);
+        expect(await auditOf(id), label).toEqual([]);
+      }
+    }
+    // Changing only chat.send, still within chat.view, is accepted.
+    const raised = await patch(
+      held,
+      { version: 1, grants: [g('chat.view', 'branch'), g('chat.send', 'assigned')] },
+      manager.token,
+    );
+    expect(raised.status).toBe(200);
+  });
+
   it('stale version is 409 with nothing changed; every real change bumps the version once', async () => {
     const id = await makeRole('Versioned', view());
     expect((await patch(id, { version: 1, name: 'Versioned 2' }, manager.token)).status).toBe(200);

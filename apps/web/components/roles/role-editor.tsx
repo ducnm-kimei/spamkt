@@ -73,6 +73,7 @@ export function RoleEditor({
             current: null,
             next: [{ permission: entry.permission, scope }],
             locations: [],
+            partial: true, // one cell: chat.send within chat.view is the API's whole-role check
           });
           if (verdict.ok) cells.add(`${entry.permission}:${scope}`);
         }

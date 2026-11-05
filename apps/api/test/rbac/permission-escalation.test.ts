@@ -291,6 +291,14 @@ const GRANT_CASES: {
       { permission: 'chat.send', scope: 'all' },
     ],
   },
+  {
+    // chat.send within chat.view (a custom-role rule, 05/11): a valid pair, judged on escalation.
+    name: 'bundle chat.view:all + chat.send:all',
+    grants: [
+      { permission: 'chat.view', scope: 'all' },
+      { permission: 'chat.send', scope: 'all' },
+    ],
+  },
 ];
 
 describe('grant permissions on a role: POST /roles and PATCH /roles/:id', () => {
