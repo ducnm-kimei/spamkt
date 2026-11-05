@@ -455,6 +455,9 @@ describe('send commands and results', () => {
       { priority: 'urgent' },
       { content: { type: 'text', text: ' \n\t ' } },
       { content: { type: 'text', text: 'x'.repeat(4001) } },
+      { content: { type: 'text', text: 'Chào\u0000chị' } },
+      { content: { type: 'text', text: 'Chào\ud83d' } },
+      { content: { type: 'text', text: '\ude00' } },
       { channelAccountId: undefined },
       // Outgoing commands stay strict: an unknown key is a caller bug.
       { provider: 'zalo_personal' },

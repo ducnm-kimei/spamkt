@@ -90,14 +90,16 @@ export async function queueOutboundMessage(
   const { tenantId, userId, externalMessageId: key, text } = input;
   if (!isUuid(input.conversationId)) throw scopedNotFound();
   const conversationId = input.conversationId.toLowerCase();
-  // `conversations` unaliased: the scope predicate names its columns. FOR SHARE OF ca: a
-  // concurrent removal (UPDATE lifecycle) either commits first (409 below) or waits for us.
+  // `conversations` unaliased: the scope predicate names its columns. The account row is
+  // deliberately NOT locked (ingest locks the account, then the conversation: a lock here would
+  // invert that order and delay raw ingest). A removal committing after this read is left to the
+  // relay, which refuses the job of a removed account.
   const locked = await tx.execute<{ accountId: string; lifecycle: string }>(sql`SELECT
       conversations.channel_account_id::text AS "accountId", ca.lifecycle
     FROM conversations JOIN channel_accounts ca
       ON ca.tenant_id = conversations.tenant_id AND ca.id = conversations.channel_account_id
     WHERE ${scopedWhere(CONVERSATION_VIEW, sendAccess, eq(conversations.id, conversationId))}
-    FOR UPDATE OF conversations FOR SHARE OF ca`);
+    FOR UPDATE OF conversations`);
   const conversation = locked.rows[0];
   if (conversation === undefined) throw scopedNotFound();
   const { accountId } = conversation;
@@ -162,6 +164,9 @@ export async function retryFailedMessage(
   const messageId = input.messageId.toLowerCase();
   const target = sql`m.id = ${messageId}::uuid AND m.merged_into_id IS NULL`;
   // A Zalo id (late echo after `failed`) is delivery evidence: never resend, the customer has it.
+  // `undelivered` is that rule's one definition: the row is held FOR UPDATE, so it cannot change
+  // before the UPDATE below. The account row is deliberately NOT locked (lock order vs ingest and
+  // the late-echo handler, account first); a removal after this read is left to the relay.
   const locked = await tx.execute<RetryRow>(sql`SELECT m.sent_at::text AS "sentAt",
       m.conversation_id::text AS "conversationId", m.channel_account_id::text AS "accountId",
       m.origin, m.send_status AS "sendStatus", m.send_error AS "sendError",
@@ -171,8 +176,7 @@ export async function retryFailedMessage(
     JOIN conversations
       ON conversations.tenant_id = m.tenant_id AND conversations.id = m.conversation_id
     JOIN channel_accounts ca ON ca.tenant_id = m.tenant_id AND ca.id = m.channel_account_id
-    WHERE ${scopedWhere(CONVERSATION_VIEW, sendAccess, target)}
-    FOR UPDATE OF m FOR SHARE OF ca`);
+    WHERE ${scopedWhere(CONVERSATION_VIEW, sendAccess, target)} FOR UPDATE OF m`);
   const found = locked.rows[0];
   if (found === undefined) throw scopedNotFound();
   const retryable =
@@ -187,8 +191,8 @@ export async function retryFailedMessage(
   const updated = await tx.execute(sql`UPDATE messages
     SET send_status = 'queued', send_error = NULL, updated_at = now()
     WHERE id = ${messageId}::uuid AND sent_at = ${found.sentAt}::timestamptz
-      AND send_status = 'failed' AND zalo_msg_id IS NULL AND cli_msg_id IS NULL`);
-  if (updated.rowCount !== 1) throw conflict('MESSAGE_NOT_RETRYABLE');
+      AND send_status = 'failed'`);
+  if (updated.rowCount !== 1) throw conflict('MESSAGE_NOT_RETRYABLE'); // defensive
   const row = await loadMessage(tx, messageId, found.sentAt);
   await writeChatEvent(tx, MESSAGE_STATUS_CHANGED_EVENT, {
     conversationId: found.conversationId,

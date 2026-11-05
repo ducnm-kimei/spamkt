@@ -248,11 +248,14 @@ describe('POST /conversations/:id/messages', () => {
     }
   });
 
-  it('400 on a NUL character (PostgreSQL text cannot hold it), no row written', async () => {
+  it.each([
+    ['a NUL character (PostgreSQL text cannot hold it)', 'Chao\u0000chi'],
+    ['a lone surrogate (not valid UTF-8)', 'Chao\ud83d'],
+  ])('400 on %s, no row written', async (_name, text) => {
     const key = uuidv7();
     const reply = await call(`/conversations/${c.c1}/messages`, actors.owner!, {
       externalMessageId: key,
-      text: 'Chao\u0000chi',
+      text,
     });
     expect(codeOf(reply)).toBe('400 BAD_REQUEST');
     const stored = await withTenant(ta, (tx) =>

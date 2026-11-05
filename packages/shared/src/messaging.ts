@@ -1,6 +1,7 @@
 // Provider-neutral messaging contracts (CLAUDE.md invariants 4-6, ADR 0001); zca-js stays in
 // apps/zalo-gateway. Field names follow normalize() in docs/research/zca-spike/src/main.ts.
 import { z } from 'zod';
+import { isWellFormedText } from './auth.ts';
 
 /** `zalo_personal` is Phase 1 (zca-js). `zalo_oa` is reserved for Phase 2 and not implemented. */
 export const CHANNEL_KINDS = ['zalo_personal', 'zalo_oa'] as const;
@@ -263,8 +264,12 @@ export const sendContentSchema = z.discriminatedUnion('type', [
   // Sent exactly as written (leading indentation and newlines kept); only blank text is refused.
   z.strictObject({
     type: z.literal('text'),
-    // Not blank, at most 4000 code points (counted like inbound `cut`, not UTF-16 units).
-    text: z.string().refine((t) => nonBlank(t) && [...t].length <= 4000, 'blank or too long'),
+    // Not blank, at most 4000 code points (counted like inbound `cut`, not UTF-16 units); no NUL
+    // (PostgreSQL text cannot store it) and no lone surrogate (not valid UTF-8).
+    text: z
+      .string()
+      .refine((t) => nonBlank(t) && [...t].length <= 4000, 'blank or too long')
+      .refine((t) => !t.includes('\u0000') && isWellFormedText(t), 'NUL or lone surrogate'),
   }),
 ]);
 export type SendContent = z.infer<typeof sendContentSchema>;

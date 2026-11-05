@@ -178,6 +178,9 @@ describe('sendMessageBodySchema (S2-14a)', () => {
     ['text not a string', { externalMessageId: key, text: 1 }, false],
     ['NUL inside', { externalMessageId: key, text: 'Chào\u0000chị' }, false],
     ['NUL only', { externalMessageId: key, text: '\u0000' }, false],
+    ['lone lead surrogate', { externalMessageId: key, text: 'Chào\ud83d' }, false],
+    ['lone trail surrogate', { externalMessageId: key, text: '\ude00chị' }, false],
+    ['surrogate pair (emoji)', { externalMessageId: key, text: 'Chào 😀' }, true],
   ] as const)('%s', (_name, body, ok) => {
     expect(parse(body).success).toBe(ok);
   });
