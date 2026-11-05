@@ -313,6 +313,10 @@ describe('DB runtime reconciliation', () => {
     expect(socket.psubscribe).toHaveBeenCalledWith(CHANNEL_ACCOUNT_COMMAND_PATTERN);
     expect(order).toEqual(['psubscribe', 'send-server']); // after the command subscriber
     await until(() => setAccounts.mock.calls.at(-1)?.[0]?.[0] === A.channelAccountId);
+    // The first listing wakes the idle send server at once (no wait for its block time).
+    const woke = Date.now();
+    await until(() => blocking.brpop.mock.calls.length > 0);
+    expect(Date.now() - woke).toBeLessThan(1_000);
     const image = 'iVBORw0KGgoAAAANSUhEUg==';
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
     s.children[0]!.emit('message', { type: 'qr', ...A, image, expiresAt });

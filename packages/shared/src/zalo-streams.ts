@@ -89,8 +89,10 @@ export function parseChannelAccountCommandChannel(channel: string): string | nul
 }
 
 // Send command path (S2-14, invariant 6): core processor → list → gateway SendCommandServer; claim
-// fence; reply box. The core RPUSHes {version, attempt, command} onto the account's list; the
-// gateway BRPOPs it and may send only after winning `SET claim gateway NX`. The core, finding no
+// fence; reply box. The core LPUSHes {version, attempt, notAfter, command} onto the account's list
+// (FIFO with the gateway's BRPOP; the list expires after ZALO_SEND_COMMAND_TTL_S). The gateway drops
+// an envelope past notAfter and may send only after winning `SET claim gateway NX`; it stores the
+// result in the reply box (a STRING with a TTL: readable again by a re-run). The core, finding no
 // reply within ZALO_SEND_ACCEPT_MS, fences with `SET claim core NX`: whoever holds the claim decides
 // whether that attempt can ever be sent. Keys are per account, so a client-chosen
 // externalMessageId cannot reach another account's or tenant's keys.
@@ -126,6 +128,8 @@ export const ZALO_SEND_CLAIM_GATEWAY = 'gateway';
 export const ZALO_SEND_CLAIM_CORE = 'core';
 export const ZALO_SEND_CLAIM_TTL_S = 172_800;
 export const ZALO_SEND_REPLY_TTL_S = 3_600;
+/** The command list's TTL, refreshed by every push: a list nobody serves does not live forever. */
+export const ZALO_SEND_COMMAND_TTL_S = 300;
 /** How long the core waits for a reply before it tries to fence the attempt. */
 export const ZALO_SEND_ACCEPT_MS = 15_000;
 /** Must stay above the gateway supervisor's SEND_RESULT_MS (120 s), checked by a gateway test. */
@@ -133,6 +137,8 @@ export const ZALO_SEND_RESULT_WAIT_MS = 150_000;
 export const zaloSendRequestSchema = z.strictObject({
   version: z.literal(1),
   attempt: z.int().min(0).max(ZALO_SEND_MAX_ATTEMPT),
+  /** Epoch ms (push time + the core's accept wait): past it the gateway drops the envelope. */
+  notAfter: z.int().positive(),
   command: sendCommandSchema,
 });
 export type ZaloSendRequest = z.infer<typeof zaloSendRequestSchema>;

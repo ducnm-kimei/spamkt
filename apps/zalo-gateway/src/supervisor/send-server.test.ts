@@ -1,6 +1,7 @@
 // The core send command path, gateway end (S2-14b): real Valkey from Compose, a fake supervisor (no
 // child, no zca-js). Random account and tenant UUIDs isolate runs; every key created is deleted.
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import type { Redis } from 'ioredis';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -97,12 +98,18 @@ async function setup(accounts: ReturnType<typeof account>[], blockSeconds = 1) {
       .filter((l) => l.msg === 'send.command');
   return { server, supervisor, listing, lines, logged };
 }
+// LPUSH like the core (FIFO with the server's BRPOP).
 const push = (channelAccountId: string, value: unknown) =>
-  redis.rpush(
+  redis.lpush(
     zaloSendCommandKey(channelAccountId),
     typeof value === 'string' ? value : JSON.stringify(value),
   );
-const envelope = (command: SendCommand, attempt = 0) => ({ version: 1, attempt, command });
+const envelope = (command: SendCommand, attempt = 0, notAfter = Date.now() + 60_000) => ({
+  version: 1,
+  attempt,
+  notAfter,
+  command,
+});
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('SendCommandServer', () => {
@@ -119,9 +126,9 @@ describe('SendCommandServer', () => {
     expect(claimTtl).toBeGreaterThan(0);
     expect(claimTtl).toBeLessThanOrEqual(172_800);
     const reply = zaloSendReplyKey(a.channelAccountId, command.externalMessageId, 2);
-    const stored = await redis.lrange(reply, 0, -1);
-    expect(stored).toHaveLength(1);
-    expect(sendResultSchema.parse(JSON.parse(stored[0]!))).toMatchObject({
+    expect(await redis.type(reply)).toBe('string'); // a box read without consuming it
+    const stored = await redis.get(reply);
+    expect(sendResultSchema.parse(JSON.parse(stored!))).toMatchObject({
       status: 'sent',
       externalMessageId: command.externalMessageId,
     });
@@ -209,6 +216,74 @@ describe('SendCommandServer', () => {
     expect(await redis.llen(zaloSendCommandKey(a.channelAccountId))).toBe(1);
   });
 
+  it('drops an envelope past notAfter without claiming or sending it', async () => {
+    const a = account();
+    const s = await setup([a]);
+    const late = a.command();
+    await push(a.channelAccountId, envelope(late, 0, Date.now() - 1));
+    await eventually(() => expect(s.logged()).toHaveLength(1));
+    expect(s.logged()[0]).toMatchObject({ code: 'SEND_COMMAND_EXPIRED', attempt: 0 });
+    expect(s.supervisor.send).not.toHaveBeenCalled();
+    expect(
+      await redis.exists(zaloSendClaimKey(a.channelAccountId, late.externalMessageId, 0)),
+    ).toBe(0);
+  });
+
+  it('answers not_connected when its own claim SET failed after reaching Redis', async () => {
+    const a = account();
+    const s = await setup([a]);
+    const realSet = redis.set.bind(redis) as (...args: unknown[]) => Promise<unknown>;
+    const set = vi.spyOn(redis, 'set').mockImplementationOnce((async (...args: unknown[]) => {
+      await realSet(...args); // stored, but the client saw an error (e.g. a timeout)
+      throw new Error('Command timed out');
+    }) as never);
+    const command = a.command();
+    await push(a.channelAccountId, envelope(command));
+    await eventually(() => expect(s.logged()).toHaveLength(1));
+    set.mockRestore();
+    expect(s.logged()[0]).toMatchObject({ code: 'SEND_CLAIM_FAILED' });
+    expect(s.supervisor.send).not.toHaveBeenCalled();
+    const reply = await redis.get(
+      zaloSendReplyKey(a.channelAccountId, command.externalMessageId, 0),
+    );
+    expect(sendResultSchema.parse(JSON.parse(reply!))).toMatchObject({
+      status: 'failed',
+      error: 'not_connected',
+      retryable: true,
+      externalMessageId: command.externalMessageId,
+    });
+  });
+
+  it('stores no reply when the claim SET never reached Redis', async () => {
+    const a = account();
+    const s = await setup([a]);
+    const set = vi
+      .spyOn(redis, 'set')
+      .mockImplementationOnce((async () =>
+        Promise.reject(new Error('Connection is closed.'))) as never);
+    const command = a.command();
+    await push(a.channelAccountId, envelope(command));
+    await eventually(() => expect(s.logged()).toHaveLength(1));
+    set.mockRestore();
+    expect(s.logged()[0]).toMatchObject({ code: 'SEND_CLAIM_FAILED' });
+    expect(s.supervisor.send).not.toHaveBeenCalled();
+    const { channelAccountId: id } = a;
+    expect(await redis.exists(zaloSendReplyKey(id, command.externalMessageId, 0))).toBe(0);
+    expect(await redis.exists(zaloSendClaimKey(id, command.externalMessageId, 0))).toBe(0);
+  });
+
+  it('an idle server wakes as soon as setAccounts adds an account', async () => {
+    const a = account();
+    const s = await setup([], 5);
+    s.listing.set(a.channelAccountId, { tenantId: a.tenantId, desiredState: 'running' });
+    await pause(100); // idle, waiting up to 5 s
+    await push(a.channelAccountId, envelope(a.command()));
+    const started = Date.now();
+    s.server.setAccounts([a.channelAccountId]);
+    await eventually(() => expect(s.supervisor.send).toHaveBeenCalledOnce());
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
   it('a slow send of one account does not delay another account', async () => {
     const a = account(),
       b = account();
@@ -225,11 +300,11 @@ describe('SendCommandServer', () => {
     await eventually(() => expect(s.supervisor.send).toHaveBeenCalledOnce());
     await push(b.channelAccountId, envelope(fast));
     const replyB = zaloSendReplyKey(b.channelAccountId, fast.externalMessageId, 0);
-    await eventually(async () => expect(await redis.llen(replyB)).toBe(1));
+    await eventually(async () => expect(await redis.exists(replyB)).toBe(1));
     const replyA = zaloSendReplyKey(a.channelAccountId, slow.externalMessageId, 0);
-    expect(await redis.llen(replyA)).toBe(0);
+    expect(await redis.exists(replyA)).toBe(0);
     release();
-    await eventually(async () => expect(await redis.llen(replyA)).toBe(1));
+    await eventually(async () => expect(await redis.exists(replyA)).toBe(1));
   });
 
   it('close() resolves promptly while BRPOP blocks and while a send is in flight', async () => {
@@ -253,4 +328,38 @@ describe('SendCommandServer', () => {
 it('waits longer than the supervisor and never asks it for an attempt it refuses', () => {
   expect(ZALO_SEND_RESULT_WAIT_MS).toBeGreaterThan(SEND_RESULT_MS + 20_000);
   expect(ZALO_SEND_MAX_ATTEMPT).toBeLessThanOrEqual(MAX_SEND_ATTEMPT);
+});
+
+it('backs off BRPOP failures and logs only when it starts failing and when it recovers', async () => {
+  const lines: string[] = [];
+  const calls: number[] = [];
+  const blocking = Object.assign(new EventEmitter(), {
+    options: {},
+    connect: vi.fn(async () => undefined),
+    brpop: vi.fn(async () => {
+      calls.push(Date.now());
+      if (calls.length <= 2) throw new Error('Connection is closed.');
+      await pause(50);
+      return null;
+    }),
+    disconnect: vi.fn(),
+  });
+  const fake = { duplicate: vi.fn(() => blocking) } as unknown as Redis;
+  const supervisor = { send: vi.fn(), listed: vi.fn() };
+  const log = createGatewayLogger('trace', { write: (line: string) => void lines.push(line) });
+  const server = new SendCommandServer(fake, supervisor, log, { blockSeconds: 1 });
+  server.setAccounts([randomUUID()]);
+  await server.start();
+  try {
+    await eventually(() => expect(calls.length).toBeGreaterThanOrEqual(4));
+    expect(calls[1]! - calls[0]!).toBeGreaterThanOrEqual(900); // 1 s
+    expect(calls[2]! - calls[1]!).toBeGreaterThanOrEqual(1_900); // then 2 s
+    const codes = lines
+      .map((l) => JSON.parse(l) as Record<string, unknown>)
+      .filter((l) => l.msg === 'send.command')
+      .map((l) => l.code);
+    expect(codes).toEqual(['SEND_COMMAND_FAILED', 'SEND_COMMAND_RESUMED']);
+  } finally {
+    await server.close();
+  }
 });

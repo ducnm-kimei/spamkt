@@ -13,6 +13,7 @@ import {
   zaloGatewayGroup,
   zaloPinnedKey,
   ZALO_SEND_COMMAND_PREFIX,
+  ZALO_SEND_COMMAND_TTL_S,
   ZALO_SEND_MAX_ATTEMPT,
   zaloSendClaimKey,
   zaloSendCommandKey,
@@ -120,6 +121,8 @@ describe('send command contract', () => {
   };
   it('builds lowercase per-account keys and round trips the command key', () => {
     expect(ZALO_SEND_COMMAND_PREFIX).toBe('zalo:send:cmd:');
+    expect(ZALO_SEND_COMMAND_TTL_S).toBeGreaterThan(0);
+    expect(ZALO_SEND_COMMAND_TTL_S).toBeLessThanOrEqual(600); // minutes, not forever
     expect(zaloSendCommandKey(id.toUpperCase())).toBe(`zalo:send:cmd:${id}`);
     expect(zaloSendClaimKey(id.toUpperCase(), msg.toUpperCase(), 0)).toBe(
       `zalo:send:claim:${id}:${msg}:0`,
@@ -148,7 +151,7 @@ describe('send command contract', () => {
     expect(parseZaloSendCommandKey(key)).toBeNull();
   });
   it('parses a strict versioned envelope only', () => {
-    const request = { version: 1, attempt: 0, command };
+    const request = { version: 1, attempt: 0, notAfter: 1_793_000_000_000, command };
     expect(zaloSendRequestSchema.safeParse(request).success).toBe(true);
     expect(zaloSendRequestSchema.safeParse({ ...request, attempt: 9 }).success).toBe(true);
     for (const value of [
@@ -157,9 +160,13 @@ describe('send command contract', () => {
       { ...request, attempt: -1 },
       { ...request, attempt: 10 },
       { ...request, attempt: 1.5 },
+      { version: 1, attempt: 0, command },
+      { ...request, notAfter: 0 },
+      { ...request, notAfter: 1.5 },
+      { ...request, notAfter: '1793000000000' },
       { ...request, command: { ...command, extra: true } },
       { ...request, command: { ...command, content: { type: 'text', text: ' ' } } },
-      { version: 1, attempt: 0 },
+      { version: 1, attempt: 0, notAfter: 1_793_000_000_000 },
     ])
       expect(zaloSendRequestSchema.safeParse(value).success).toBe(false);
   });

@@ -4,11 +4,14 @@
 // WITH CHECK rejects another tenant's job; any refusal aborts the transaction (no swallow-and-commit).
 // Send jobs: the account must be the tenant's. enqueue takes it only as an AccountRef minted by
 // verifyAccount(tx, id, accountBelongsToTenant), valid in that tx only (forged/reused refs refused);
-// a send processor needs the same hook and re-checks it in the job's transaction (permanent
-// JOB_ACCOUNT_FOREIGN). FOLLOW-UP (S0-10g/S2): implement AccountOwnership on channel_accounts (RLS).
+// a send queue's processor needs an AccountOwnership hook (accountOfTenant, channel-account.repository)
+// and a refusal is permanent (JOB_ACCOUNT_FOREIGN). A handler gets the check in its own job
+// transaction. A runner gets it once, in a separate short withTenant before run(): it is not held
+// over the runner's I/O, so the send runner (S2-14c) must re-check tenant and account in the
+// transaction that claims the message.
 // jobProcessor: envelope -> queue -> known (type, version) -> data -> account -> handler in
-// withTenant(envelope.tenantId), or a runner with short inTenant transactions (on a send queue after
-// an ownership check in its own short withTenant). A runner may delay(ms) or rateLimit(ms) its job:
+// withTenant(envelope.tenantId), or a runner with short inTenant transactions. A runner may
+// delay(ms) or rateLimit(ms) its job:
 // DelayedError / RateLimitError pass through unlogged, spending no attempt. An unknown version
 // (rolling deploy) is delayed 30 s without spending an attempt, for up to 24 h after it was added. Handler errors: 23505 completes the job as
 // `duplicate` (re-delivery: a colliding unique write must be the idempotency marker); the permanent
@@ -188,7 +191,10 @@ export type JobHandlers = {
 };
 
 export interface JobProcessorOptions {
-  readonly accountBelongsToTenant?: AccountOwnership; // required for a send queue
+  /** Required for a send queue. Despite the name, the send processor (S2-14c) passes
+   * `accountOfTenant` (any lifecycle), not the repository's active-only `accountBelongsToTenant`:
+   * a removed account's queued messages must reach the runner and fail `channel_removed`. */
+  readonly accountBelongsToTenant?: AccountOwnership;
   readonly unknownDelayMs?: number; // an unknown (type, version): retry delay and maximum age
   readonly unknownMaxAgeMs?: number;
   readonly rateLimit?: (ms: number) => Promise<unknown>; // the queue's worker.rateLimit

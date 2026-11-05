@@ -9,6 +9,7 @@ import {
   type SendResult,
   ZALO_SEND_CLAIM_CORE,
   ZALO_SEND_CLAIM_GATEWAY,
+  ZALO_SEND_COMMAND_TTL_S,
   zaloSendClaimKey,
   zaloSendCommandKey,
   zaloSendReplyKey,
@@ -29,7 +30,7 @@ const quiet = (redis: Redis) => {
   return redis;
 };
 const redis = quiet(new Redis(connection)); // the test's own commands and the fake gateway's SETs
-const core = quiet(new Redis(connection)); // the caller's dedicated (blocking) connection
+const core = quiet(new Redis(connection)); // the caller's connection: only duplicated, never used
 const gateway = quiet(new Redis(connection)); // the fake gateway's blocking connection
 const keys = new Set<string>();
 afterEach(async () => {
@@ -41,6 +42,7 @@ afterAll(() => {
 });
 
 const TIMING = { acceptMs: 200, resultMs: 600 };
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 function commandOf(attempt = 0): SendCommand {
   const command: SendCommand = {
     tenantId: uuidv7(),
@@ -83,20 +85,24 @@ async function fakeGateway(
   const won = await redis.set(claimKey, ZALO_SEND_CLAIM_GATEWAY, 'EX', 60, 'NX');
   if (won === 'OK' && o.reply) {
     const replyKey = zaloSendReplyKey(command.channelAccountId, command.externalMessageId, attempt);
-    await redis.lpush(replyKey, JSON.stringify(o.reply(envelope.command)));
+    await redis.set(replyKey, JSON.stringify(o.reply(envelope.command)), 'EX', 60);
   }
   return { envelope, raw: JSON.parse(popped[1]) as unknown };
 }
 
 describe('sendThroughGateway', () => {
-  it('pushes exactly { version, attempt, command } and returns the matching reply', async () => {
+  it('pushes exactly { version, attempt, notAfter, command } and returns the matching reply', async () => {
     const command = commandOf(3);
+    const before = Date.now();
     const [outcome, popped] = await Promise.all([
       sendThroughGateway(core, command, 3, TIMING),
       fakeGateway(command, 3, { reply: (c) => sent(c) }),
     ]);
-    expect(popped.raw).toEqual({ version: 1, attempt: 3, command });
-    expect(popped.envelope).toEqual({ version: 1, attempt: 3, command });
+    const expected = { version: 1, attempt: 3, notAfter: expect.any(Number), command };
+    expect(popped.raw).toEqual(expected);
+    expect(popped.envelope).toEqual(expected);
+    expect(popped.envelope.notAfter).toBeGreaterThanOrEqual(before + TIMING.acceptMs);
+    expect(popped.envelope.notAfter).toBeLessThanOrEqual(Date.now() + TIMING.acceptMs);
     expect(outcome).toMatchObject({
       kind: 'result',
       result: { status: 'sent', externalMessageId: command.externalMessageId, cliMsgId: '2002' },
@@ -105,12 +111,54 @@ describe('sendThroughGateway', () => {
 
   it('fences with core and answers not_accepted when nobody takes the command', async () => {
     const command = commandOf();
+    const cmdKey = zaloSendCommandKey(command.channelAccountId);
+    await redis.lpush(cmdKey, 'older'); // a command queued before ours
     const started = Date.now();
-    expect(await sendThroughGateway(core, command, 0, TIMING)).toEqual({ kind: 'not_accepted' });
+    const call = sendThroughGateway(core, command, 0, TIMING);
+    await pause(100);
+    // LPUSH + BRPOP is FIFO: the older entry sits at the tail, BRPOP takes it first.
+    expect(await redis.lindex(cmdKey, -1)).toBe('older');
+    expect(zaloSendRequestSchema.parse(JSON.parse((await redis.lindex(cmdKey, 0))!))).toMatchObject(
+      {
+        command: { externalMessageId: command.externalMessageId },
+      },
+    );
+    const ttl = await redis.ttl(cmdKey); // the list expires: a command nobody serves does not stay
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(ZALO_SEND_COMMAND_TTL_S);
+    expect(await call).toEqual({ kind: 'not_accepted' });
     expect(Date.now() - started).toBeGreaterThanOrEqual(150);
     const claimKey = zaloSendClaimKey(command.channelAccountId, command.externalMessageId, 0);
     expect(await redis.get(claimKey)).toBe(ZALO_SEND_CLAIM_CORE);
     expect(await redis.ttl(claimKey)).toBeGreaterThan(0);
+    expect(await redis.lrange(cmdKey, 0, -1)).toEqual(['older']); // ours removed once fenced
+  });
+
+  it('answers not_accepted at once when it loses the fence to a core claim', async () => {
+    const command = commandOf();
+    const claimKey = zaloSendClaimKey(command.channelAccountId, command.externalMessageId, 0);
+    const started = Date.now();
+    const call = sendThroughGateway(core, command, 0, TIMING);
+    await pause(50);
+    await redis.set(claimKey, ZALO_SEND_CLAIM_CORE, 'EX', 60); // a concurrent run fenced it
+    expect(await call).toEqual({ kind: 'not_accepted' });
+    expect(Date.now() - started).toBeLessThan(TIMING.resultMs);
+  });
+
+  it('never touches the caller connection or its options', async () => {
+    const caller = quiet(new Redis({ ...connection, commandTimeout: 50 }));
+    try {
+      const command = commandOf();
+      const [outcome] = await Promise.all([
+        sendThroughGateway(caller, command, 0, TIMING),
+        fakeGateway(command, 0, { reply: (c) => sent(c) }),
+      ]);
+      expect(outcome).toMatchObject({ kind: 'result' });
+      expect(caller.options.commandTimeout).toBe(50);
+      expect(await caller.ping()).toBe('PONG'); // still open: the call closed only its own
+    } finally {
+      caller.disconnect();
+    }
   });
 
   it('answers no_result when the gateway claims but never replies', async () => {
@@ -142,11 +190,14 @@ describe('sendThroughGateway', () => {
     const command = commandOf(1);
     const { channelAccountId: account, externalMessageId: id } = command;
     await redis.set(zaloSendClaimKey(account, id, 1), ZALO_SEND_CLAIM_GATEWAY, 'EX', 60);
-    await redis.lpush(zaloSendReplyKey(account, id, 1), JSON.stringify(sent(command)));
-    expect(await sendThroughGateway(core, command, 1, TIMING)).toMatchObject({
-      kind: 'result',
-      result: { status: 'sent', externalMessageId: id },
-    });
+    await redis.set(zaloSendReplyKey(account, id, 1), JSON.stringify(sent(command)), 'EX', 60);
+    for (let run = 0; run < 2; run += 1)
+      // the reply box is read, never consumed: a re-run reads it
+      expect(await sendThroughGateway(core, command, 1, TIMING)).toMatchObject({
+        kind: 'result',
+        result: { status: 'sent', externalMessageId: id },
+      });
+    expect(await redis.exists(zaloSendReplyKey(account, id, 1))).toBe(1);
     expect(await redis.llen(zaloSendCommandKey(account))).toBe(0);
     const fenced = commandOf();
     const fencedClaim = zaloSendClaimKey(fenced.channelAccountId, fenced.externalMessageId, 0);
