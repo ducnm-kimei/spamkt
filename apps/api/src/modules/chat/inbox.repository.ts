@@ -73,10 +73,10 @@ const rowFields = (access: ConversationAccess, phone: Scope | undefined) => ({
   lastMessageAt: conversations.lastMessageAt,
   lastMessagePreview: conversations.lastMessagePreview,
   lastMessageDirection: conversations.lastMessageDirection,
-  // ERD decision 20: the user's own inbound, unmerged messages after their read marker, capped.
+  // ERD decision 20: own unread inbound, unmerged, not recalled, after the read marker, capped.
   unreadCount: sql<number>`(SELECT count(*)::int FROM (SELECT 1 FROM messages m
     WHERE m.tenant_id = ${conversations.tenantId} AND m.conversation_id = ${conversations.id}
-      AND m.merged_into_id IS NULL AND m.direction = 'inbound'
+      AND m.merged_into_id IS NULL AND m.direction = 'inbound' AND m.recalled_at IS NULL
       AND m.sent_at > COALESCE(${conversationReads.lastReadAt}, '-infinity'::timestamptz)
     LIMIT ${UNREAD_COUNT_CAP}) u)`.mapWith(Number),
   phoneFull: phoneFullSql(access, phone).mapWith(Boolean),

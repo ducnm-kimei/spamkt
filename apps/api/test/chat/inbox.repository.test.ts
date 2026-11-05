@@ -365,6 +365,10 @@ describe('unread count and unassigned counter', () => {
       await addMessages(tx, D, u1!, 'inbound', 3, 0);
       await addMessages(tx, D, u1!, 'outbound', 2, 0);
       await addMessages(tx, D, u2!, 'inbound', 105, 0);
+      // A recalled inbound message (sent at +11 s) is never unread.
+      await addMessages(tx, D, u1!, 'inbound', 1, 10_000);
+      await tx.execute(sql`UPDATE messages SET recalled_at = now()
+        WHERE conversation_id = ${u1} AND sent_at = ${iso(11_000)}::timestamptz`);
       // Read up to the 2nd inbound message (sent at +2 s): only the 3rd stays unread.
       await tx.execute(sql`INSERT INTO conversation_reads (tenant_id, conversation_id, user_id,
           last_read_at) VALUES (${D.tenantId}, ${u1}, ${D.user.manager}, ${iso(2000)}::timestamptz)`);

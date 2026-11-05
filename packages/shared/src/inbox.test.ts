@@ -73,7 +73,15 @@ describe('maskPhonesInText', () => {
     ['0912345678 / 0987654321', '09xx xxx 678 / 09xx xxx 321'],
     ['Phòng 101', 'Phòng 101'],
     ['012345', '012345'],
-    ['091234567890', '091234567890'],
+    ['12345678', '12345678'],
+    ['091234567890', 'xxxx xxx 890'],
+    ['02838123456', 'xxxx xxx 456'],
+    ['+840912345678', '09xx xxx 678'],
+    ['(+84)912345678', '09xx xxx 678'],
+    ['Lan (+84) 912-345-678.', 'Lan 09xx xxx 678.'],
+    ['(091) 234 5678', '09xx xxx 678'],
+    ['+1 415 555 2671', 'xxxx xxx 671'],
+    ['+44 20 7946 0958', 'xxxx xxx 958'],
     ['', ''],
   ])('%j → %j', (input, output) => {
     const masked = maskPhonesInText(input);
@@ -124,6 +132,23 @@ describe('inbox schemas', () => {
     expect(conversationListItemSchema.safeParse({ ...item, unreadCount: 100 }).success).toBe(true);
     expect(conversationListItemSchema.safeParse({ ...item, unreadCount: 101 }).success).toBe(false);
     expect(inboxAttachmentSchema.safeParse({ ...attachment, url: 'ftp://x' }).success).toBe(false);
+  });
+
+  it('counts lengths in code points like char_length (emoji are 2 UTF-16 units)', () => {
+    const emoji = (n: number) => '😀'.repeat(n);
+    const preview = (p: string) => ({ ...item, lastMessagePreview: p });
+    expect(conversationListItemSchema.safeParse(preview(emoji(100))).success).toBe(true);
+    expect(conversationListItemSchema.safeParse(preview(emoji(101))).success).toBe(false);
+    const named = (name: string) => conversationListItemSchema.safeParse({ ...item, name }).success;
+    expect([named(emoji(2000)), named(emoji(2001)), named('')]).toEqual([true, false, false]);
+    const account = (displayName: string) => ({ ...detail, channelAccount: { id, displayName } });
+    expect(conversationDetailSchema.safeParse(account(emoji(200))).success).toBe(true);
+    expect(conversationDetailSchema.safeParse(account(emoji(201))).success).toBe(false);
+    expect(inboxMessageSchema.safeParse({ ...message, text: emoji(20000) }).success).toBe(true);
+    expect(inboxMessageSchema.safeParse({ ...message, text: emoji(20001) }).success).toBe(false);
+    const file = (fileName: string) => ({ ...attachment, fileName });
+    expect(inboxAttachmentSchema.safeParse(file(emoji(2000))).success).toBe(true);
+    expect(inboxAttachmentSchema.safeParse(file(emoji(2001))).success).toBe(false);
   });
 
   it('read and done bodies are strict', () => {

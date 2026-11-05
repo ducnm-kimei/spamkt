@@ -18,15 +18,15 @@ export const INBOX_ATTACHMENT_STATUSES = ['pending', 'stored', 'failed'] as cons
 export const INBOX_SEND_STATUSES = ['queued', 'sent', 'failed', 'unknown'] as const;
 export const conversationStatusSchema = z.enum(INBOX_CONVERSATION_STATUSES);
 export type ConversationStatus = z.infer<typeof conversationStatusSchema>;
-const PHONE_IN_TEXT = /(?<![0-9+])(?:\+84|84|0)(?:[ .-]?[0-9]){9}(?![0-9])/g;
-
-/** Free text (a Zalo display name) with every Vietnamese-looking phone number replaced by
- * maskPhone of its E.164 form. Text without such a number is returned unchanged. */
+// Any run of 9+ digits, with up to 2 of ` .()+-` between digits (national, landline, +84, foreign).
+const PHONE_IN_TEXT = /(?<![0-9])[+(]*[0-9](?:[ .()+-]{0,2}[0-9]){8,}/g;
+/** Every phone-like number in free text (a Zalo name) masked by maskPhone: last 3 digits stay. */
 export function maskPhonesInText(text: string): string {
   return text.replace(PHONE_IN_TEXT, (match) => {
-    const digits = match.replace(/[^0-9]/g, '');
-    const national = digits.startsWith('84') ? `0${digits.slice(2)}` : digits;
-    return maskPhone(`+84${national.slice(1)}`);
+    const d = match.replace(/[^0-9]/g, '');
+    const withCountry = d.startsWith('84') && d.length >= 11;
+    if (withCountry) return maskPhone(`+84${d.slice(2).replace(/^0+/, '')}`);
+    return maskPhone(d.startsWith('0') ? `+84${d.slice(1)}` : `+${d}`);
   });
 }
 const limit = z
@@ -35,7 +35,6 @@ const limit = z
   .transform(Number)
   .pipe(z.number().int().min(1).max(INBOX_PAGE_MAX_LIMIT))
   .default(INBOX_PAGE_DEFAULT_LIMIT);
-
 /** `branchIds` is parsed apart (parseBranchFilter), never through this schema. */
 export const conversationListQuerySchema = z.strictObject({
   cursor: cursorSchema.optional(),
@@ -45,13 +44,15 @@ export const conversationListQuerySchema = z.strictObject({
   queue: z.enum(INBOX_QUEUE_FILTERS).optional(),
 });
 export const messagePageQuerySchema = z.strictObject({ cursor: cursorSchema.optional(), limit });
-const name = z.string().min(1).max(2000);
+// Lengths in Unicode code points, as char_length and previewOf count them (not UTF-16 units).
+const chars = (min: number, max: number) =>
+  z.string().refine((s) => [...s].length >= min && [...s].length <= max, `${min}..${max} chars`);
+const name = chars(1, 2000);
 const branchName = z.string().min(1);
-const accountName = z.string().min(1).max(200).nullable();
+const accountName = chars(1, 200).nullable();
 const direction = z.enum(['inbound', 'outbound']);
 const unreadCount = z.int().min(0).max(UNREAD_COUNT_CAP);
 const instant = z.iso.datetime();
-/** One keyset page; `nextCursor` is null on the last page. */
 const pageOf = <T extends z.ZodType>(item: T) =>
   z.strictObject({
     items: z.array(item).max(INBOX_PAGE_MAX_LIMIT),
@@ -63,7 +64,6 @@ const code = z
   .nullable();
 /** An E.164 value (customer.phone.full) or exactly what maskPhone produces. */
 const PHONE_VIEW = /^(\+[1-9][0-9]{6,14}|0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$/;
-
 export const conversationListItemSchema = z.strictObject({
   id: z.uuid(),
   branchId: z.uuid(),
@@ -74,7 +74,7 @@ export const conversationListItemSchema = z.strictObject({
   name: name.nullable(),
   status: conversationStatusSchema,
   lastMessageAt: instant,
-  lastMessagePreview: z.string().max(100).nullable(),
+  lastMessagePreview: chars(0, 100).nullable(),
   lastMessageDirection: direction.nullable(),
   unreadCount,
 });
@@ -118,7 +118,7 @@ export const inboxMessageSchema = z.strictObject({
   direction,
   origin: messageOriginSchema,
   contentKind: z.enum(INBOX_CONTENT_KINDS),
-  text: z.string().max(20000).nullable(),
+  text: chars(0, 20000).nullable(),
   recalled: z.boolean(),
   sendStatus: z.enum(INBOX_SEND_STATUSES).nullable(),
   sendError: code,
