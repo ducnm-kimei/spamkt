@@ -5,11 +5,12 @@
 // from the route's own metadata (@RequirePermission / @Authenticated / @Public) and permissions.md.
 import { randomInt } from 'node:crypto';
 import type { Actor, Loc, TenantWorld, World } from './permission-world.js';
-import { branchOf, PASSWORD } from './permission-world.js';
+import { addBranch, branchOf, PASSWORD } from './permission-world.js';
 
 /** What `:id` of the route names. `none`: no id; `user`/`userSession`: a staff member (and one of
  * their sessions); `branch`, `role`: those records; `mySession`: a session of the caller. */
-export type TargetKind = 'none' | 'user' | 'userSession' | 'branch' | 'role' | 'mySession';
+export type TargetKind =
+  'none' | 'user' | 'userSession' | 'branch' | 'role' | 'mySession' | 'channelAccount';
 
 export interface TargetRef {
   readonly id: string;
@@ -26,7 +27,7 @@ export interface BodyContext {
 
 export interface RouteSpec {
   readonly kind: TargetKind;
-  /** Request body for the permitted call. */
+  /** Request body for the permitted call; async factories are resolved by callRoute. */
   readonly body?: (c: BodyContext) => unknown;
   /** Body that points into the OTHER tenant (kind `none` routes taking ids in the body) -> 404. */
   readonly foreignBody?: (c: BodyContext & { foreign: TenantWorld }) => unknown;
@@ -68,6 +69,18 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
 const pwOf = new Map<string, string>();
 
 export const ROUTE_SPECS: Record<string, RouteSpec> = {
+  'GET /channel-accounts': { kind: 'none' },
+  'POST /channel-accounts': {
+    kind: 'none',
+    body: async ({ tenant }) => ({ branchId: await addBranch(tenant) }),
+    foreignBody: ({ foreign }) => ({ branchId: foreign.q1 }),
+  },
+  'GET /channel-accounts/:id/qr': { kind: 'channelAccount' },
+  'POST /channel-accounts/:id/rescan': {
+    kind: 'channelAccount',
+    body: () => ({ confirm: true }),
+  },
+  'DELETE /channel-accounts/:id': { kind: 'channelAccount' },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {

@@ -15,6 +15,7 @@ import { AuthGuard } from './modules/auth/auth.guard.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { TenantProfileModule } from './modules/tenant/tenant.module.js';
 import { BranchModule } from './modules/branch/branch.module.js';
+import { ChannelModule } from './modules/channel/channel.module.js';
 import { UserModule } from './modules/user/user.module.js';
 import { PlatformAuthModule } from './modules/platform/auth/platform-auth.module.js';
 import { createPlatformGuard } from './modules/platform/auth/platform.guard.js';
@@ -99,6 +100,7 @@ export async function createApp(
     RbacModule,
     TenantProfileModule,
     BranchModule,
+    ChannelModule,
     UserModule,
     AuditLogModule,
     // Without the platform settings neither the guard nor these routes exist: 404 (fail closed).
@@ -116,10 +118,11 @@ export async function createApp(
   // req.protocol from X-Forwarded-Proto only when the peer is a configured proxy (TRUST_PROXY).
   if (config.trustProxy !== undefined) app.set('trust proxy', [...config.trustProxy]);
   app.use(requestLogging(logger));
-  // Nothing under /platform/* is ever cached, errors included (S1-16p): set before any handler, so
+  // Platform and channel account responses are never cached, errors included: set before any handler, so
   // a problem response keeps it (the success routes also declare it, which changes nothing).
   app.use((req: Request, res: Response, next: NextFunction) => {
-    if (surfaceOf(req.originalUrl ?? req.url) === 'platform')
+    const url = req.originalUrl ?? req.url;
+    if (surfaceOf(url) === 'platform' || /^\/channel-accounts(?:[/?]|$)/i.test(url))
       res.setHeader('Cache-Control', 'no-store');
     next();
   });

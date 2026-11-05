@@ -27,6 +27,12 @@ import type { Request } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '@spamkt/logger';
 import {
+  channelAccountSchema,
+  channelAccountListSchema,
+  channelAccountCreateRequestSchema,
+  channelAccountRescanRequestSchema,
+  channelAccountQrImageSchema,
+  channelAccountQrSchema,
   accessTokenResponseSchema,
   devPushSubscribeRequestSchema,
   devPushSubscribeResponseSchema,
@@ -91,6 +97,7 @@ import { OTP_MODELS } from '../src/modules/auth/otp.controller.js';
 import { ME_MODELS } from '../src/modules/rbac/me.controller.js';
 import { TENANT_MODELS } from '../src/modules/tenant/tenant.controller.js';
 import { ROLE_MODELS } from '../src/modules/rbac/roles.dto.js';
+import { CHANNEL_ACCOUNT_MODELS } from '../src/modules/channel/channel-account.controller.js';
 import { BRANCH_MODELS } from '../src/modules/branch/branch.controller.js';
 import { AUDIT_LOG_MODELS } from '../src/modules/audit/audit-log.dto.js';
 import { STAFF_MODELS } from '../src/modules/user/staff.dto.js';
@@ -204,6 +211,10 @@ describe('OpenAPI generation', () => {
       '/branches', // S1-12c
       '/branches/{id}', // S1-12c
       '/branches/{id}/archive', // S1-12d
+      '/channel-accounts',
+      '/channel-accounts/{id}',
+      '/channel-accounts/{id}/qr',
+      '/channel-accounts/{id}/rescan',
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
@@ -412,6 +423,13 @@ describe('development push check (S0-11c)', () => {
       ['PlatformTenantSuspendRequestDto', tenantSuspendRequestSchema],
       ['PlatformSubscriptionChangeRequestDto', subscriptionChangeRequestSchema],
       ['PlatformSubscriptionChangeResponseDto', subscriptionChangeResponseSchema],
+      // S2-11c: owner-only channel accounts.
+      ['ChannelAccountDto', channelAccountSchema],
+      ['ChannelAccountListDto', channelAccountListSchema],
+      ['ChannelAccountCreateDto', channelAccountCreateRequestSchema],
+      ['ChannelAccountRescanDto', channelAccountRescanRequestSchema],
+      ['ChannelAccountQrImageDto', channelAccountQrImageSchema],
+      ['ChannelAccountQrDto', channelAccountQrSchema],
       // S1-08i: GET /api/me and its nested parts.
       ['MeResponseDto', meResponseSchema],
       ['MeUserDto', meResponseSchema.shape.user],
@@ -630,6 +648,7 @@ describe('pagination schemas', () => {
         ...Object.keys(ME_MODELS),
         ...Object.keys(TENANT_MODELS),
         ...Object.keys(BRANCH_MODELS),
+        ...Object.keys(CHANNEL_ACCOUNT_MODELS),
         ...Object.keys(ROLE_MODELS),
         ...Object.keys(STAFF_MODELS),
         ...Object.keys(AUDIT_LOG_MODELS),
