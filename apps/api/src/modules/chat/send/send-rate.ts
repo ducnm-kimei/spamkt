@@ -42,7 +42,8 @@ export function resolveCoreSendLimits(overrides: Partial<CoreSendLimits> = {}): 
 
 const HOUR_MS = 3_600_000;
 // KEYS: all, bulk, next. ARGV: member, bulk (0|1), perHour, perDay, bulkHour, bulkDay, gap, ttl.
-// The wait in ms (nothing recorded), or 0 once the member is reserved.
+// {allWait, bulkWait} in ms (nothing recorded), or {0, 0} once the member is reserved. allWait: the
+// gap and the account's own ceilings (every kind waits); bulkWait: the bulk share (bulk only).
 const RESERVE_SCRIPT = `local t = redis.call('TIME')
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
 local function over(key, limit, window)
@@ -52,25 +53,30 @@ local function over(key, limit, window)
   local e = redis.call('ZRANGEBYSCORE', key, from, '+inf', 'WITHSCORES', 'LIMIT', count - limit, 1)
   return e[2] and (e[2] + window - now) or window
 end
-local wait = (tonumber(redis.call('GET', KEYS[3])) or 0) - now
 local sets = ARGV[2] == '1' and 2 or 1
+local waits = {(tonumber(redis.call('GET', KEYS[3])) or 0) - now, 0}
 for i = 1, sets do
   redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now - ${24 * HOUR_MS})
-  wait = math.max(wait, over(KEYS[i], tonumber(ARGV[i * 2 + 1]), ${HOUR_MS}),
+  waits[i] = math.max(waits[i], over(KEYS[i], tonumber(ARGV[i * 2 + 1]), ${HOUR_MS}),
     over(KEYS[i], tonumber(ARGV[i * 2 + 2]), ${24 * HOUR_MS}))
 end
-if wait > 0 then return wait end
+if waits[1] > 0 or waits[2] > 0 then return {math.max(waits[1], 0), waits[2]} end
 for i = 1, sets do
   redis.call('ZADD', KEYS[i], now, ARGV[1])
   redis.call('PEXPIRE', KEYS[i], ARGV[8])
 end
 redis.call('SET', KEYS[3], now + ARGV[7], 'PX', ARGV[8])
-return 0`;
+return {0, 0}`;
 
 function keysOf(channelAccountId: string) {
   const base = `spamkt:send-rate:${z.uuid().parse(channelAccountId).toLowerCase()}`;
   return [`${base}:all`, `${base}:bulk`, `${base}:next`] as const;
 }
+
+/** A refused reservation: `bulk` when only the bulk share is full (the caller delays that job and
+ * leaves the queue to staff sends); `all` for the gap or the account's ceilings (the queue
+ * waits). */
+export type SendWait = { ok: false; waitMs: number; scope: 'bulk' | 'all' };
 
 /** Reserves one send start for `member` (`<externalMessageId>:<attempt>`), or the wait in ms. */
 export async function reserveSend(
@@ -80,14 +86,16 @@ export async function reserveSend(
   kind: SendKind,
   limits: CoreSendLimits,
   random: () => number = Math.random,
-): Promise<{ ok: true } | { ok: false; waitMs: number }> {
+): Promise<{ ok: true } | SendWait> {
   const { sendsPerHour: h, sendsPerDay: d } = limits;
   const gap =
     limits.minGapMs + Math.floor(Math.min(Math.max(random(), 0), 0.9999) * limits.jitterMs);
   const args = [member, kind === 'bulk' ? 1 : 0, h, d, bulkCeiling(h), bulkCeiling(d), gap];
   const keys = keysOf(channelAccountId);
-  const waitMs = Number(await redis.eval(RESERVE_SCRIPT, 3, ...keys, ...args, 25 * HOUR_MS));
-  return waitMs > 0 ? { ok: false, waitMs } : { ok: true };
+  const reply = await redis.eval(RESERVE_SCRIPT, 3, ...keys, ...args, 25 * HOUR_MS);
+  const [all = 0, bulk = 0] = (reply as unknown[]).map(Number);
+  if (bulk > all) return { ok: false, waitMs: bulk, scope: 'bulk' };
+  return all > 0 ? { ok: false, waitMs: all, scope: 'all' } : { ok: true };
 }
 
 /** Frees a reservation that was certainly not sent; the gap (`:next`) stays (conservative). */

@@ -444,13 +444,15 @@ describe('send processor: results', () => {
       expect(await statusEvents(f, m.id)).toEqual([
         expect.objectContaining({ status: 'sent', error: null }),
       ]);
-      const visible = await withTenant(f.tenantId, async (tx) => {
-        const { rows } = await tx.execute(sql`SELECT id FROM messages
-          WHERE channel_account_id = ${f.accountId} AND origin <> 'customer'
-            AND merged_into_id IS NULL`);
-        return rows;
+      await eventually(async () => {
+        const visible = await withTenant(f.tenantId, async (tx) => {
+          const { rows } = await tx.execute(sql`SELECT id FROM messages
+            WHERE channel_account_id = ${f.accountId} AND origin <> 'customer'
+              AND merged_into_id IS NULL`);
+          return rows;
+        });
+        expect(visible).toHaveLength(1);
       });
-      expect(visible).toHaveLength(1);
     },
     LONG,
   );
@@ -590,6 +592,145 @@ describe('send processor: results', () => {
   );
 });
 
+/** What a run that died after its claim leaves: attempt 0 claimed, no decision (IN_FLIGHT). */
+const claimedNoDecision = (f: Fixture, id: string) =>
+  withTenant(f.tenantId, (tx) =>
+    tx.execute(sql`UPDATE messages SET send_attempts = 1, send_error = 'unknown' WHERE id = ${id}`),
+  );
+/** The envelope that run pushed for attempt 0 (as gateway-client builds it). */
+const pushAttemptZero = (f: Fixture, m: { externalMessageId: string; text: string }) =>
+  redis.lpush(
+    zaloSendCommandKey(f.accountId),
+    JSON.stringify(
+      zaloSendRequestSchema.parse({
+        version: 1,
+        attempt: 0,
+        notAfter: Date.now() + 60_000,
+        command: {
+          tenantId: f.tenantId,
+          channelAccountId: f.accountId,
+          externalMessageId: m.externalMessageId,
+          origin: 'staff',
+          priority: 'manual',
+          threadType: 'user',
+          threadId: f.threadId,
+          content: { type: 'text', text: m.text },
+          quoteMsgId: null,
+        },
+      }),
+    ),
+  );
+/** The queue.job outbox row of a message: its id and envelope. */
+async function envelopeOf(f: Fixture, messageId: string) {
+  return withTenant(f.tenantId, async (tx) => {
+    const { rows } = await tx.execute<{ id: string; payload: Record<string, unknown> }>(sql`SELECT
+      id, payload FROM outbox_events WHERE event_type = 'queue.job'
+      AND payload->'data'->>'messageId' = ${messageId}`);
+    return rows[0]!;
+  });
+}
+
+describe('send processor: a re-delivered job after a crash mid-send (invariant 4, #63)', () => {
+  it(
+    'claimed by the gateway, never answered, worker died: settled as unknown, one command ever',
+    async () => {
+      const f = await fixture();
+      const gw = gateway(f, async () => 'silent');
+      const m = await send(f); // its outbox row waits for the relay (no worker yet)
+      await claimedNoDecision(f, m.id);
+      await pushAttemptZero(f, m);
+      await eventually(() => expect(gw.commands).toHaveLength(1)); // claimed `gateway`, silent
+      await startSendWorker(); // the re-delivery: the same message, attempt 0 still in flight
+      await eventually(async () =>
+        expect(await row(f, m.id)).toMatchObject({
+          status: 'unknown',
+          error: 'unknown',
+          attempts: 1,
+        }),
+      );
+      await pause(1_000);
+      expect(gw.commands).toHaveLength(1);
+      expect(gw.commands.map((c) => c.attempt)).toEqual([0]);
+      expect(await redis.get(zaloSendClaimKey(f.accountId, m.externalMessageId, 1))).toBeNull();
+      expect(await statusEvents(f, m.id)).toEqual([
+        expect.objectContaining({ status: 'unknown', error: 'unknown' }),
+      ]);
+    },
+    LONG,
+  );
+
+  it(
+    'answered but the result was never recorded: settled from the stored reply, no new command',
+    async () => {
+      const f = await fixture();
+      const gw = gateway(f, viaFake(f));
+      const m = await send(f);
+      await claimedNoDecision(f, m.id);
+      await pushAttemptZero(f, m);
+      const box = zaloSendReplyKey(f.accountId, m.externalMessageId, 0);
+      await eventually(async () => expect(await redis.get(box)).not.toBeNull());
+      await startSendWorker();
+      await eventually(async () =>
+        expect(await row(f, m.id)).toMatchObject({ status: 'sent', error: null, attempts: 1 }),
+      );
+      await pause(500);
+      expect(gw.commands.map((c) => c.attempt)).toEqual([0]);
+      expect(await statusEvents(f, m.id)).toEqual([
+        expect.objectContaining({ status: 'sent', error: null }),
+      ]);
+    },
+    LONG,
+  );
+
+  it(
+    'claimed in the database but never pushed: that same attempt goes out once',
+    async () => {
+      const f = await fixture();
+      const gw = gateway(f, viaFake(f));
+      const m = await send(f);
+      await claimedNoDecision(f, m.id);
+      await startSendWorker();
+      await eventually(async () =>
+        expect(await row(f, m.id)).toMatchObject({ status: 'sent', error: null, attempts: 1 }),
+      );
+      expect(gw.commands.map((c) => c.attempt)).toEqual([0]);
+    },
+    LONG,
+  );
+});
+
+describe('send processor: the retry window (owner decision on #462)', () => {
+  it.each([
+    ['never attempted: the limiter wait does not expire it', 0, null, 'sent', 1],
+    ['attempted: expired, failed with its last code', 1, 'temporary', 'failed', 0],
+  ] as const)(
+    '%s',
+    async (_name, attempts, error, status, commands) => {
+      const f = await fixture();
+      const gw = gateway(f, viaFake(f));
+      const m = await send(f);
+      await withTenant(f.tenantId, (tx) =>
+        tx.execute(sql`UPDATE messages SET send_attempts = ${attempts}, send_error = ${error}
+          WHERE id = ${m.id}`),
+      );
+      const envelope = await envelopeOf(f, m.id);
+      await drain(); // the relay must not add it: this job is 31 minutes old
+      await f.queue.add('message.send', envelope.payload, {
+        jobId: relayJobId({ tenantId: f.tenantId, id: envelope.id }),
+        priority: 1,
+        attempts: 1,
+        timestamp: Date.now() - 31 * 60_000,
+      });
+      await redis.sadd(SEND_QUEUES_KEY, sendQueueName(f.accountId)); // found at start (discovery)
+      await startSendWorker();
+      await eventually(async () => expect((await row(f, m.id)).status).toBe(status));
+      if (status === 'failed') expect((await row(f, m.id)).error).toBe('temporary');
+      expect(gw.commands).toHaveLength(commands);
+    },
+    LONG,
+  );
+});
+
 describe('send processor: limits and priority (invariant 6)', () => {
   it(
     'the hourly cap makes the job wait: nothing reaches the gateway, the row stays queued',
@@ -610,6 +751,33 @@ describe('send processor: limits and priority (invariant 6)', () => {
       expect(await row(f, m.id)).toMatchObject({ status: 'queued', error: null, attempts: 0 });
       expect(['wait', 'prioritized', 'waiting']).toContain(await job.getState());
       expect((await f.queue.getJob(job.id!))?.attemptsMade).toBe(0); // not failed, no attempt spent
+    },
+    LONG,
+  );
+
+  it(
+    'a campaign send over the bulk share waits alone: a manual send goes out meanwhile',
+    async () => {
+      const f = await fixture();
+      const now = await redisNow();
+      for (const set of ['all', 'bulk']) {
+        const seeded = Array.from({ length: 14 }, (_, i) => [
+          now - 30 * 60_000 + i * 1000,
+          `seed-${set}-${i}`,
+        ]);
+        await redis.zadd(`spamkt:send-rate:${f.accountId}:${set}`, ...seeded.flat());
+      }
+      const gw = gateway(f, viaFake(f));
+      await startSendWorker();
+      const c = await campaign(f);
+      const job = await jobOf(f, c.id);
+      await eventually(async () => expect(await job.getState()).toBe('delayed')); // not the queue
+      const m = await send(f);
+      await eventually(async () => expect((await row(f, m.id)).status).toBe('sent'));
+      expect(gw.commands.map((cmd) => cmd.command.externalMessageId)).toEqual([
+        m.externalMessageId,
+      ]);
+      expect(await row(f, c.id)).toMatchObject({ status: 'queued', error: null, attempts: 0 });
     },
     LONG,
   );

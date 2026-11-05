@@ -209,8 +209,12 @@ describe('applySendDecision (spa_app, RLS)', () => {
     ]);
   });
 
-  it('sent goes through the echo merge and writes one event (setSendStatus)', async () => {
+  it('sent goes through the echo merge, clears the in-flight code, writes one event', async () => {
     const { target, externalMessageId, sentAt } = await message();
+    await withTenant(tenantId, (tx) =>
+      tx.execute(sql`UPDATE messages SET send_error = 'unknown', send_attempts = 1
+        WHERE id = ${target.id}`),
+    ); // what the processor's claim leaves while the attempt is out
     const result = sendResultSchema.parse({
       status: 'sent',
       tenantId,
@@ -223,7 +227,7 @@ describe('applySendDecision (spa_app, RLS)', () => {
     if (result.status !== 'sent') throw new Error('EXPECTED_SENT');
     await apply(target, { action: 'sent', result });
     await apply(target, { action: 'sent', result });
-    expect((await row(target.id))?.status).toBe('sent');
+    expect(await row(target.id)).toEqual({ status: 'sent', error: null });
     expect(await statusEvents(target.id)).toEqual([
       { conversationId, messageId: target.id, sentAt, status: 'sent', error: null },
     ]);

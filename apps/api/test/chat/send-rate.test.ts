@@ -61,9 +61,11 @@ async function expectWait(
   result: Awaited<ReturnType<typeof reserve>>,
   oldest: number,
   window: number,
+  scope: 'all' | 'bulk',
 ) {
   const expected = oldest + window - (await redisNow());
   expect(result.ok).toBe(false);
+  expect(result.ok ? undefined : result.scope).toBe(scope);
   const waitMs = result.ok ? 0 : result.waitMs;
   expect(waitMs).toBeGreaterThanOrEqual(expected - 50);
   expect(waitMs).toBeLessThanOrEqual(expected + 50);
@@ -71,24 +73,33 @@ async function expectWait(
 
 describe('reserveSend: ceilings', () => {
   it.each([
-    // [name, all-set count, bulk-set count, oldest ago, kind, window that blocks (null: reserved)]
-    ['19 sends in the hour', 19, 0, 30 * 60_000, 'send', null],
-    ['20 sends in the hour', 20, 0, 30 * 60_000, 'send', HOUR],
-    ['150 sends in the day (none in the hour)', 150, 0, 3 * HOUR, 'send', DAY],
-    ['149 sends in the day', 149, 0, 3 * HOUR, 'send', null],
-    ['14 bulk in the hour stop bulk', 14, 14, 30 * 60_000, 'bulk', HOUR],
-    ['14 bulk in the hour leave staff sends', 14, 14, 30 * 60_000, 'send', null],
-    ['13 bulk in the hour', 13, 13, 30 * 60_000, 'bulk', null],
-    ['105 bulk in the day stop bulk', 105, 105, 3 * HOUR, 'bulk', DAY],
-    ['105 bulk in the day leave staff sends', 105, 105, 3 * HOUR, 'send', null],
-    ['entries older than a day are dropped', 150, 150, DAY + 60_000, 'bulk', null],
-  ] as const)('%s', async (_name, all, bulk, ago, kind, blocks) => {
+    // [name, all-set count, bulk-set count, oldest ago, kind, window that blocks (null: reserved),
+    //  scope of the wait: 'bulk' (the job is delayed alone) or 'all' (the queue waits)]
+    ['19 sends in the hour', 19, 0, 30 * 60_000, 'send', null, null],
+    ['20 sends in the hour', 20, 0, 30 * 60_000, 'send', HOUR, 'all'],
+    ['20 sends in the hour stop bulk too', 20, 0, 30 * 60_000, 'bulk', HOUR, 'all'],
+    ['150 sends in the day (none in the hour)', 150, 0, 3 * HOUR, 'send', DAY, 'all'],
+    ['149 sends in the day', 149, 0, 3 * HOUR, 'send', null, null],
+    ['14 bulk in the hour stop bulk', 14, 14, 30 * 60_000, 'bulk', HOUR, 'bulk'],
+    ['14 bulk in the hour leave staff sends', 14, 14, 30 * 60_000, 'send', null, null],
+    ['13 bulk in the hour', 13, 13, 30 * 60_000, 'bulk', null, null],
+    ['105 bulk in the day stop bulk', 105, 105, 3 * HOUR, 'bulk', DAY, 'bulk'],
+    ['105 bulk in the day leave staff sends', 105, 105, 3 * HOUR, 'send', null, null],
+    ['entries older than a day are dropped', 150, 150, DAY + 60_000, 'bulk', null, null],
+  ] as const)('%s', async (_name, all, bulk, ago, kind, blocks, scope) => {
     const id = account();
     const oldest = await seed(id, 'all', all, ago);
     await seed(id, 'bulk', bulk, ago);
     const result = await reserve(id, kind);
-    if (blocks === null) expect(result).toEqual({ ok: true });
-    else await expectWait(result, oldest, blocks);
+    if (blocks === null || scope === null) expect(result).toEqual({ ok: true });
+    else await expectWait(result, oldest, blocks, scope);
+  });
+
+  it('a bulk job inside the gap waits on the queue (all), not alone', async () => {
+    const id = account();
+    expect(await reserve(id, 'send')).toEqual({ ok: true });
+    const next = await reserve(id, 'bulk');
+    expect(next.ok ? undefined : next.scope).toBe('all');
   });
 
   it('a staff send still reserves up to 20 per hour while bulk stopped at 14', async () => {
@@ -119,6 +130,7 @@ describe('reserveSend: gap and jitter', () => {
     expect(await reserve(id, 'send', () => random)).toEqual({ ok: true });
     const next = await reserve(id);
     expect(next.ok).toBe(false);
+    expect(next.ok ? undefined : next.scope).toBe('all');
     const waitMs = next.ok ? 0 : next.waitMs;
     expect(waitMs).toBeLessThanOrEqual(gap);
     expect(waitMs).toBeGreaterThan(gap - 100);

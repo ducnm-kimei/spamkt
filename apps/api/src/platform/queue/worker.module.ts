@@ -25,7 +25,7 @@ import {
 import { accountOfTenant } from '../../modules/channel/channel-account.repository.js';
 import { messageHandler } from '../../modules/chat/inbound/message-ingest.js';
 import { resolveCoreSendLimits, type CoreSendLimits } from '../../modules/chat/send/send-rate.js';
-import { createSendHandlers } from '../../modules/chat/send/send.processor.js';
+import { createSendHandlers, SEND_REDIS_OPTIONS } from '../../modules/chat/send/send.processor.js';
 import { mediaDownloadHandlers } from '../../modules/chat/media/media-download.job.js';
 import { createSafeMediaFetch } from '../../modules/chat/media/safe-fetch.js';
 import { MediaStorage } from '../storage/media-storage.js';
@@ -140,7 +140,9 @@ export class WorkerRuntime implements OnModuleDestroy {
     this.sendHandlers =
       send &&
       createSendHandlers({
-        connect: () => new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: null }),
+        // Limiter commands only (no blocking command): bounded, they fail instead of hanging the
+        // job while Redis is away. The gateway wait duplicates it with its own options.
+        connect: () => new Redis({ ...redisOptions(config.redis), ...SEND_REDIS_OPTIONS }),
         limits: resolveCoreSendLimits(send.limits),
         ...(send.timing && { timing: send.timing }),
       });

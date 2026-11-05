@@ -84,7 +84,7 @@ export async function applySendDecision(
   switch (decision.action) {
     case 'sent':
       return applySentResult(tx, account, decision.result);
-    case 'retry':
+    case 'retry': // its code replaces the processor's in-flight marker: a new attempt may follow
       await tx.execute(sql`UPDATE messages SET send_error = ${decision.code}, updated_at = now()
         WHERE id = ${msg.id}::uuid AND sent_at = ${msg.sentAt}::timestamptz
           AND send_status = 'queued'`);

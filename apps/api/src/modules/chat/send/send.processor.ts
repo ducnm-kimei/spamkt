@@ -1,15 +1,26 @@
 // Per-account send processor (S2-14c; CLAUDE.md invariants 1, 4, 6, 7): the `message.send` runner of
 // send-<account>. Each DB step is its own short inTenant transaction; the limiter and the gateway
-// wait run between them. send_attempts moves before the push (one push per attempt, the claim fence
-// decides the rest); `unknown` is final (reconciled from the echo, #63). No logging at all.
+// wait run between them. Claiming attempt N moves send_attempts to N + 1 and send_error to
+// IN_FLIGHT in one UPDATE, before the push; every recorded decision replaces IN_FLIGHT (retry: its
+// code; sent / failed / unknown: a final status). So a `queued` row still IN_FLIGHT is an attempt
+// whose run died (crash, stalled job, failed write after the push): the next run settles THAT
+// attempt again (sendThroughGateway never pushes a claimed attempt twice: claim `gateway` -> its
+// stored reply or no_result -> unknown; claim `core` -> not sent) and never claims a new one (#63).
+// No logging.
 import { sendCommandSchema, type SendPriority, ZALO_SEND_MAX_ATTEMPT } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
 import type { Tx } from '../../../platform/db/index.js';
 import type { JobHandlers, JobRunner } from '../../../platform/queue/index.js';
 import type { LockedAccount } from '../../channel/inbound/ingest.js';
-import { type GatewayTiming, sendThroughGateway } from './gateway-client.js';
-import { CORE_SEND_LIMITS, type CoreSendLimits, releaseSend, reserveSend } from './send-rate.js';
+import { GATEWAY_REDIS_OPTIONS, type GatewayTiming, sendThroughGateway } from './gateway-client.js';
+import {
+  CORE_SEND_LIMITS,
+  type CoreSendLimits,
+  releaseSend,
+  reserveSend,
+  type SendWait,
+} from './send-rate.js';
 import * as result from './send-result.js';
 
 type Text =
@@ -25,6 +36,14 @@ const NOT_SENT = new Set(
   'not_connected temporary rate_limited invalid_command quote_unsupported'.split(' '),
 );
 const notAccepted = (): result.SendOutcome => ({ kind: 'not_accepted' }); // rejects before the push
+/** send_error of a `queued` row whose claimed attempt has no recorded decision yet (the CHECK of
+ * messages.send_error allows no new code; `unknown` is what that attempt is until settled). */
+const IN_FLIGHT = 'unknown';
+/** Options of the limiter connection (deps.connect): bounded like the gateway client's own, so a
+ * limiter command fails within seconds instead of hanging the job while Redis is away. */
+export const SEND_REDIS_OPTIONS = GATEWAY_REDIS_OPTIONS;
+const DAY_MS = 24 * 3_600_000;
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 async function load(tx: Tx, messageId: string): Promise<Row | undefined> {
   const { rows } = await tx.execute<Row>(sql`SELECT m.id::text AS "id", m.sent_at::text AS "sentAt",
@@ -54,44 +73,72 @@ export function createSendHandlers(deps: {
   let redis: Redis | undefined;
   const conn = () => (redis ??= deps.connect().on('error', () => undefined)); // awaited commands fail
 
+  /** The decision write after a push: retried briefly; if it still fails, the job is delayed and
+   * the next run settles the same attempt (IN_FLIGHT) from its stored reply, never a new push. */
+  async function record(ctx: Parameters<JobRunner['run']>[1], apply: (tx: Tx) => Promise<void>) {
+    for (let i = 0; ; i += 1) {
+      try {
+        return await ctx.inTenant(apply);
+      } catch {
+        // A throw would end the job for good (SEND_JOB_OPTIONS attempts: 1): delay instead.
+        if (i === 2) return ctx.delay(result.SEND_RETRY_BASE_MS);
+        await pause(200 * 2 ** i);
+      }
+    }
+  }
+
   const runner: JobRunner = {
     async run(data, ctx): Promise<void> {
       const { channelAccountId: account, addedAt = now() } = ctx;
       const priority = data.priority as SendPriority;
       if (account === undefined) return;
-      let ready: { row: Row; attempt: number; member: string } | { waitMs: number };
+      let ready: { row: Row; attempt: number; member: string; settle: boolean } | SendWait;
       try {
         const row = await ctx.inTenant((tx) => load(tx, String(data.messageId)));
         if (!row || row.channelAccountId !== account || row.sendStatus !== 'queued') return;
         if (row.origin !== 'staff' && row.origin !== 'campaign') return;
-        const attempt = row.sendAttempts;
-        if (row.account.lifecycle === 'removed')
-          return await ctx.inTenant((tx) => result.markSendFailed(tx, row, 'channel_removed'));
-        if (now() > addedAt + result.SEND_RETRY_WINDOW_MS || attempt > ZALO_SEND_MAX_ATTEMPT)
-          return await ctx.inTenant((tx) =>
-            result.markSendFailed(tx, row, row.sendError ?? 'temporary'),
-          );
-        const member = `${row.externalMessageId}:${attempt}`;
-        const kind = priority === 'manual' ? 'send' : 'bulk';
-        const reserved = await reserveSend(conn(), account, member, kind, limits, deps.random);
-        if (reserved.ok) {
-          const claimed = await ctx.inTenant((tx) =>
-            tx.execute(sql`UPDATE messages SET send_attempts = send_attempts + 1, updated_at = now()
-              WHERE id = ${row.id}::uuid AND sent_at = ${row.sentAt}::timestamptz
-                AND send_status = 'queued' AND send_attempts = ${attempt} RETURNING id`),
-          );
-          if (claimed.rows.length === 0) return await releaseSend(conn(), account, member);
+        const pending = row.sendAttempts - 1; // the last claimed attempt, if any
+        if (pending >= 0 && row.sendError === IN_FLIGHT) {
+          const member = `${row.externalMessageId}:${pending}`;
+          ready = { row, attempt: pending, member, settle: true };
+        } else {
+          const attempt = row.sendAttempts;
+          if (row.account.lifecycle === 'removed')
+            return await ctx.inTenant((tx) => result.markSendFailed(tx, row, 'channel_removed'));
+          // Owner decision (review of #462): time spent waiting on the limiter before the first
+          // attempt never expires a message; the window runs only once an attempt was made. No
+          // first-attempt time is stored, so it is measured from the job's addedAt.
+          const expired = attempt > 0 && now() > addedAt + result.SEND_RETRY_WINDOW_MS;
+          if (expired || attempt > ZALO_SEND_MAX_ATTEMPT)
+            return await ctx.inTenant((tx) =>
+              result.markSendFailed(tx, row, row.sendError ?? 'temporary'),
+            );
+          const member = `${row.externalMessageId}:${attempt}`;
+          const kind = priority === 'manual' ? 'send' : 'bulk';
+          const reserved = await reserveSend(conn(), account, member, kind, limits, deps.random);
+          if (reserved.ok) {
+            const claimed = await ctx.inTenant((tx) =>
+              tx.execute(sql`UPDATE messages SET send_attempts = send_attempts + 1,
+                  send_error = ${IN_FLIGHT}, updated_at = now()
+                WHERE id = ${row.id}::uuid AND sent_at = ${row.sentAt}::timestamptz
+                  AND send_status = 'queued' AND send_attempts = ${attempt} RETURNING id`),
+            );
+            if (claimed.rows.length === 0) return await releaseSend(conn(), account, member);
+          }
+          ready = reserved.ok ? { row, attempt, member, settle: false } : reserved;
         }
-        ready = reserved.ok ? { row, attempt, member } : { waitMs: reserved.waitMs };
       } catch (error) {
-        // Nothing was pushed: a not-sent attempt, retried while the window lasts.
-        const retry = now() + result.SEND_RETRY_BASE_MS < addedAt + result.SEND_RETRY_WINDOW_MS;
-        if (retry) return ctx.delay(result.SEND_RETRY_BASE_MS);
+        // Nothing new was pushed (a claim that committed unseen is settled by the next run), so a
+        // later run is safe; that run applies the window. A throw would leave the row `queued`
+        // with no job (attempts: 1), so only a day-old job (the limiter's longest wait) gives up.
+        if (now() < addedAt + DAY_MS) return ctx.delay(result.SEND_RETRY_BASE_MS);
         throw error;
       }
-      if ('waitMs' in ready) return ctx.rateLimit(ready.waitMs);
+      // Only the bulk share is full: this job alone waits, staff sends keep the queue (inv. 6).
+      if ('waitMs' in ready)
+        return ready.scope === 'bulk' ? ctx.delay(ready.waitMs) : ctx.rateLimit(ready.waitMs);
 
-      const { row, attempt, member } = ready;
+      const { row, attempt, member, settle } = ready;
       const command = sendCommandSchema.safeParse({
         tenantId: ctx.tenantId,
         channelAccountId: account,
@@ -103,14 +150,18 @@ export function createSendHandlers(deps: {
         content: { type: 'text', text: row.text },
         quoteMsgId: null,
       });
-      const decision: result.SendDecision = command.success
-        ? result.decideSendOutcome(
-            await sendThroughGateway(conn(), command.data, attempt, deps.timing).catch(notAccepted),
-            { attemptsMade: attempt + 1, addedAt, now: now() },
-          )
+      // A rejection comes before this run's push: not sent, unless an earlier run pushed this
+      // attempt (settle), where it proves nothing: settle again later, never a new attempt.
+      const fallback = settle ? undefined : notAccepted();
+      const outcome = command.success
+        ? await sendThroughGateway(conn(), command.data, attempt, deps.timing).catch(() => fallback)
+        : undefined;
+      if (command.success && outcome === undefined) return ctx.delay(result.SEND_RETRY_BASE_MS);
+      const decision: result.SendDecision = outcome
+        ? result.decideSendOutcome(outcome, { attemptsMade: attempt + 1, addedAt, now: now() })
         : { action: 'failed', code: 'invalid_command' };
       const locked = { ...row.account, statusChangedAt: new Date(row.account.statusChangedAt) };
-      await ctx.inTenant((tx) => result.applySendDecision(tx, row, locked, decision));
+      await record(ctx, (tx) => result.applySendDecision(tx, row, locked, decision));
       const free =
         decision.action === 'retry' ||
         (decision.action === 'failed' && NOT_SENT.has(decision.code));
