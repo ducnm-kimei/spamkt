@@ -4,6 +4,7 @@ import type { Redis } from 'ioredis';
 import { connectRedis } from '../stream.js';
 import { QrStore } from './qr-store.js';
 import { CommandSubscriber } from './commands.js';
+import { SendCommandServer } from './send-server.js';
 import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveSendLimits } from '../channel/send-limits.js';
@@ -67,6 +68,8 @@ export function createSupervisor(
       ? new DbCredentialStore(db, config.crypto!)
       : new DevCredentialStore(dataDir!, fileKeyProvider(config.credentialsKeyFile)));
   let redis: Redis | undefined, qr: QrStore | undefined, commands: CommandSubscriber | undefined;
+  let sendServer: SendCommandServer | undefined;
+  let running: string[] = []; // the last listing's running accounts, for a send server built later
   const requireQr = () => {
     if (!qr) throw new Error('QR_UNAVAILABLE');
     return qr;
@@ -92,7 +95,7 @@ export function createSupervisor(
     quota: o.quota ?? new DevQuotaStore(dataDir!, resolveSendLimits()), // the children's limits
     log,
   });
-  if (!db) return supervisor;
+  if (!db) return supervisor; // env-account (dev) mode: no Redis command path, so no send server
   const scheduler = o.scheduler ?? systemScheduler;
   let timer: unknown = null,
     started = false,
@@ -109,7 +112,10 @@ export function createSupervisor(
             code: 'ACCOUNTS_OVER_CAPACITY',
             count: accounts.length,
           });
-        await supervisor.reconcile(accounts.slice(0, MAX_ACCOUNTS));
+        const served = accounts.slice(0, MAX_ACCOUNTS);
+        await supervisor.reconcile(served);
+        running = served.filter((a) => a.desiredState === 'running').map((a) => a.channelAccountId);
+        sendServer?.setAccounts(running);
       } catch {
         log.warn(GATEWAY_LOG.reconcile, { code: 'ACCOUNTS_LIST_FAILED' });
         throw new Error('ACCOUNTS_LIST_FAILED');
@@ -137,10 +143,15 @@ export function createSupervisor(
       qr = new QrStore(redis);
       commands = new CommandSubscriber(redis, supervisor, reconcile, log);
       await commands.start();
+      sendServer = new SendCommandServer(redis, supervisor, log);
+      sendServer.setAccounts(running);
+      await sendServer.start();
     } catch {
       log.warn(GATEWAY_LOG.reconcile, { code: 'COMMAND_FAILED' });
       await commands?.close();
+      await sendServer?.close();
       commands = undefined;
+      sendServer = undefined;
       qr = undefined;
       redis?.disconnect();
     }
@@ -161,6 +172,7 @@ export function createSupervisor(
         scheduler.clearTimeout(timer);
         await connecting;
         await commands?.close();
+        await sendServer?.close(); // no new send reaches a child once the supervisor stops
         const result = await supervisor.stop();
         redis?.disconnect();
         await pending;

@@ -6,7 +6,7 @@
 // S2-11 publishes commands through the outbox; QR readers check the account in withTenant
 // and compare the stored tenantId before serving the expiring Redis value.
 import { z } from 'zod';
-import { utcTimestampSchema } from './messaging.ts';
+import { sendCommandSchema, utcTimestampSchema } from './messaging.ts';
 /** S0 dev/test data: inspected for a startup warning only, never consumed or modified. */
 export const ZALO_LEGACY_STREAM = 'zalo:events';
 export const ZALO_EVENTS_STREAM_PREFIX = 'zalo:events:';
@@ -87,3 +87,52 @@ export function parseChannelAccountCommandChannel(channel: string): string | nul
   const id = parts[1]!;
   return id === id.toLowerCase() && accountIdSchema.safeParse(id).success ? id : null;
 }
+
+// Send command path (S2-14, invariant 6): core processor → list → gateway SendCommandServer; claim
+// fence; reply box. The core RPUSHes {version, attempt, command} onto the account's list; the
+// gateway BRPOPs it and may send only after winning `SET claim gateway NX`. The core, finding no
+// reply within ZALO_SEND_ACCEPT_MS, fences with `SET claim core NX`: whoever holds the claim decides
+// whether that attempt can ever be sent. Keys are per account, so a client-chosen
+// externalMessageId cannot reach another account's or tenant's keys.
+export const ZALO_SEND_COMMAND_PREFIX = 'zalo:send:cmd:';
+export const zaloSendCommandKey = (channelAccountId: string): string =>
+  ZALO_SEND_COMMAND_PREFIX + accountId(channelAccountId);
+export function parseZaloSendCommandKey(key: string): string | null {
+  if (!key.startsWith(ZALO_SEND_COMMAND_PREFIX)) return null;
+  const id = key.slice(ZALO_SEND_COMMAND_PREFIX.length);
+  return id === id.toLowerCase() && accountIdSchema.safeParse(id).success ? id : null;
+}
+/** Attempt indexes 0..9 (the gateway supervisor accepts up to MAX_SEND_ATTEMPT = 10). */
+export const ZALO_SEND_MAX_ATTEMPT = 9;
+function sendAttemptKey(kind: string, account: string, message: string, attempt: number): string {
+  if (!Number.isInteger(attempt) || attempt < 0 || attempt > ZALO_SEND_MAX_ATTEMPT)
+    throw new TypeError('invalid send attempt');
+  const externalMessageId = accountIdSchema.safeParse(message);
+  if (!externalMessageId.success) throw new TypeError('invalid external message id');
+  const id = externalMessageId.data.toLowerCase();
+  return `zalo:send:${kind}:${accountId(account)}:${id}:${attempt}`;
+}
+export const zaloSendClaimKey = (
+  channelAccountId: string,
+  externalMessageId: string,
+  attempt: number,
+) => sendAttemptKey('claim', channelAccountId, externalMessageId, attempt);
+export const zaloSendReplyKey = (
+  channelAccountId: string,
+  externalMessageId: string,
+  attempt: number,
+) => sendAttemptKey('reply', channelAccountId, externalMessageId, attempt);
+export const ZALO_SEND_CLAIM_GATEWAY = 'gateway';
+export const ZALO_SEND_CLAIM_CORE = 'core';
+export const ZALO_SEND_CLAIM_TTL_S = 172_800;
+export const ZALO_SEND_REPLY_TTL_S = 3_600;
+/** How long the core waits for a reply before it tries to fence the attempt. */
+export const ZALO_SEND_ACCEPT_MS = 15_000;
+/** Must stay above the gateway supervisor's SEND_RESULT_MS (120 s), checked by a gateway test. */
+export const ZALO_SEND_RESULT_WAIT_MS = 150_000;
+export const zaloSendRequestSchema = z.strictObject({
+  version: z.literal(1),
+  attempt: z.int().min(0).max(ZALO_SEND_MAX_ATTEMPT),
+  command: sendCommandSchema,
+});
+export type ZaloSendRequest = z.infer<typeof zaloSendRequestSchema>;

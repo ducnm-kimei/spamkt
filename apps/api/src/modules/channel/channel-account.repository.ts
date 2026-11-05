@@ -1,6 +1,7 @@
 // channel-account.repository: S2-03; erd.md §2.1, §8, decision 13; CLAUDE.md invariants 1, 5, 7.
-// AccountOwnership for the relay #102, wired in S2-14. Every function runs inside the caller's
-// withTenant transaction; RLS decides the tenant.
+// AccountOwnership: accountBelongsToTenant (active only) for verifyAccount at enqueue time;
+// accountOfTenant (any lifecycle) for the relay #102, outbox replay and the send processor (S2-14).
+// Every function runs inside the caller's withTenant transaction; RLS decides the tenant.
 // Audit and outbox are written by ChannelAccountService, S2-11b.
 import {
   channelAccountSchema,
@@ -47,6 +48,19 @@ export const accountBelongsToTenant: AccountOwnership = async (tx, channelAccoun
     .select({ id: channelAccounts.id })
     .from(channelAccounts)
     .where(and(eq(channelAccounts.id, channelAccountId), eq(channelAccounts.lifecycle, 'active')))
+    .limit(1);
+  return rows.length > 0;
+};
+
+/** Any lifecycle: "foreign" means another tenant's, not removed. Used by the relay, outbox replay
+ * and the send processor (S2-14c): a removed account's queued messages must reach the processor and
+ * fail `channel_removed` instead of being dead-lettered. */
+export const accountOfTenant: AccountOwnership = async (tx, channelAccountId) => {
+  if (!z.uuid().safeParse(channelAccountId).success) return false;
+  const rows = await tx
+    .select({ id: channelAccounts.id })
+    .from(channelAccounts)
+    .where(eq(channelAccounts.id, channelAccountId))
     .limit(1);
   return rows.length > 0;
 };

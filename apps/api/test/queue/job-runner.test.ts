@@ -2,11 +2,15 @@ import { Writable } from 'node:stream';
 import { sql } from 'drizzle-orm';
 import { sendQueueName } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, describe, expect, it } from 'vitest';
+import { DelayedError, RateLimitError } from 'bullmq';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { closeDatabase } from '../../src/platform/db/index.js';
 import {
+  type AccountOwnership,
   createJobLogger,
   jobProcessor,
+  type JobHandler,
+  type JobProcessorOptions,
   type JobRunner,
   JobError,
   JobRejectedError,
@@ -41,6 +45,38 @@ async function execute(runner: JobRunner, attemptsMade = 0, attempts = 8) {
     moveToDelayed: async () => undefined,
   });
   return tenantId;
+}
+const TIMESTAMP = Date.now() - 1_000;
+const moveToDelayed = vi.fn<(until: number, token?: string) => Promise<void>>(async () => {});
+const runner = (run: JobRunner['run']): JobRunner => ({ run });
+async function executeSend(
+  handler: JobRunner | JobHandler,
+  o: { owns?: AccountOwnership; rateLimit?: JobProcessorOptions['rateLimit'] } = {},
+) {
+  const tenantId = await createTestTenant(`Send runner ${uuidv7()}`);
+  const account = uuidv7();
+  const owns = vi.fn<AccountOwnership>(o.owns ?? (async () => true));
+  const options = { accountBelongsToTenant: owns, ...(o.rateLimit && { rateLimit: o.rateLimit }) };
+  const handlers = { 'message.send': { 1: handler } };
+  const processor = jobProcessor(sendQueueName(account), handlers, logger, options);
+  await processor(
+    {
+      data: {
+        tenantId,
+        jobId: uuidv7(),
+        type: 'message.send',
+        version: 1,
+        channelAccountId: account,
+        data: { messageId: uuidv7(), priority: 'manual' },
+      },
+      attemptsMade: 0,
+      opts: { attempts: 1 },
+      timestamp: TIMESTAMP,
+      moveToDelayed,
+    },
+    'token',
+  );
+  return { tenantId, owns };
 }
 describe('short transaction job runner', () => {
   it.each<[number, number, boolean]>([
@@ -108,11 +144,53 @@ describe('short transaction job runner', () => {
       }),
     ).rejects.toBeInstanceOf(JobError);
   });
-  it('refuses a runner on a send queue at registration', () => {
-    expect(() =>
-      jobProcessor(sendQueueName(uuidv7()), { 'message.send': { 1: { async run() {} } } }, logger, {
-        accountBelongsToTenant: async () => true,
-      }),
-    ).toThrow('a send queue requires handle');
+  it('accepts a runner on a send queue', async () => {
+    const run = vi.fn(async () => undefined);
+    const sent = await executeSend({ run });
+    expect(run).toHaveBeenCalledOnce();
+    expect(sent.owns).toHaveBeenCalledOnce();
+  });
+  it('fails JOB_ACCOUNT_FOREIGN without running when the account is not the tenant', async () => {
+    const run = vi.fn(async () => undefined);
+    const failed = executeSend({ run }, { owns: async () => false });
+    await expect(failed).rejects.toBeInstanceOf(JobRejectedError);
+    await expect(failed).rejects.toMatchObject({ code: 'JOB_ACCOUNT_FOREIGN' });
+    expect(run).not.toHaveBeenCalled();
+  });
+  it('delay(ms) moves the job to delayed and throws DelayedError, unlogged', async () => {
+    const before = lines.length;
+    const start = Date.now();
+    const sent = executeSend(runner((_data, job) => job.delay(5_000)));
+    await expect(sent).rejects.toBeInstanceOf(DelayedError);
+    const [until, token] = moveToDelayed.mock.calls.at(-1)!;
+    expect(until).toBeGreaterThanOrEqual(start + 5_000);
+    expect(token).toBe('token');
+    expect(lines.slice(before).join('')).not.toContain('job.failed');
+  });
+  it('rateLimit(ms) calls the worker hook and throws RateLimitError, else delays', async () => {
+    const before = lines.length;
+    const rateLimit = vi.fn(async () => undefined);
+    const limited = executeSend(
+      runner((_data, job) => job.rateLimit(7_000)),
+      { rateLimit },
+    );
+    await expect(limited).rejects.toBeInstanceOf(RateLimitError);
+    expect(rateLimit).toHaveBeenCalledExactlyOnceWith(7_000);
+    const calls = moveToDelayed.mock.calls.length;
+    const delayed = executeSend(runner((_data, job) => job.rateLimit(7_000)));
+    await expect(delayed).rejects.toBeInstanceOf(DelayedError);
+    expect(moveToDelayed.mock.calls.length).toBe(calls + 1);
+    expect(lines.slice(before).join('')).not.toContain('job.failed');
+  });
+  it('passes addedAt from job.timestamp', async () => {
+    const addedAt: number[] = [];
+    await executeSend(runner(async (_data, job) => void addedAt.push(job.addedAt!)));
+    expect(addedAt).toEqual([TIMESTAMP]);
+  });
+  it('still runs handlers on a send queue', async () => {
+    const handle = vi.fn<JobHandler['handle']>(async () => undefined);
+    await executeSend({ handle });
+    expect(handle).toHaveBeenCalledOnce();
+    expect(handle.mock.calls[0]![2]).toMatchObject({ addedAt: TIMESTAMP });
   });
 });
