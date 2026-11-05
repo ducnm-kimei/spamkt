@@ -4,6 +4,7 @@
 // An entry only says how to build a request (target kind, body); the expected status is derived
 // from the route's own metadata (@RequirePermission / @Authenticated / @Public) and permissions.md.
 import { randomInt } from 'node:crypto';
+import { v7 as uuidv7 } from 'uuid';
 import type { Actor, Loc, TenantWorld, World } from './permission-world.js';
 import { addBranch, branchOf, PASSWORD } from './permission-world.js';
 
@@ -17,7 +18,8 @@ export type TargetKind =
   | 'role'
   | 'mySession'
   | 'channelAccount'
-  | 'conversation';
+  | 'conversation'
+  | 'message';
 
 export interface TargetRef {
   readonly id: string;
@@ -96,6 +98,11 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /conversations/:id/messages': { kind: 'conversation' },
   'POST /conversations/:id/read': { kind: 'conversation', body: () => ({}) },
   'POST /conversations/:id/done': { kind: 'conversation', body: () => ({}) },
+  'POST /conversations/:id/messages': {
+    kind: 'conversation',
+    body: () => ({ externalMessageId: uuidv7(), text: 'Da em nhan lich' }),
+  },
+  'POST /messages/:id/retry': { kind: 'message' },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {

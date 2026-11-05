@@ -1,5 +1,5 @@
 // S2-13: HTTP inbox API (conversations, messages, read marker, done); media links signed by the
-// optional MediaStorage (absent config.storage: null, links null).
+// optional MediaStorage (absent config.storage: null, links null). S2-14a: send and retry.
 import { Module } from '@nestjs/common';
 import { API_CONFIG, type ApiConfig } from '../../platform/config/config.module.js';
 import { MediaStorage } from '../../platform/storage/media-storage.js';
@@ -8,13 +8,16 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { InboxController } from './inbox.controller.js';
 import { InboxService } from './inbox.service.js';
+import { OutboundController } from './send/outbound.controller.js';
+import { OutboundService } from './send/outbound.service.js';
 
 export const INBOX_MEDIA_STORAGE = Symbol('INBOX_MEDIA_STORAGE');
 
 @Module({
   imports: [AuditModule, RbacModule],
-  controllers: [InboxController],
+  controllers: [InboxController, OutboundController],
   providers: [
+    OutboundService,
     {
       provide: INBOX_MEDIA_STORAGE,
       inject: [API_CONFIG],

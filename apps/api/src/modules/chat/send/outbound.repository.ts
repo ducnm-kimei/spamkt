@@ -1,0 +1,207 @@
+// S2-14a; US-INB-06; CLAUDE.md invariants 1, 2, 6, 7. Inside the caller's withTenant (RLS): a staff
+// message is written `queued` with its idempotency key, the conversation state and the
+// `message.send` job (outbox) in ONE transaction; nothing here reaches Redis or the gateway.
+// Scope: chat.send alone (no queue part), the same 404 for missing, out of scope or another
+// tenant's. Explicit columns only; the job carries ids, never the text.
+import {
+  CHAT_SEND_ERROR_CODES,
+  type InboxMessage,
+  MAX_SEND_ATTEMPTS,
+  RETRYABLE_SEND_ERRORS,
+} from '@spamkt/shared';
+import { eq, sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { z } from 'zod';
+import { conversations } from '../../../db/schema/index.js';
+import type { Tx } from '../../../platform/db/index.js';
+import { AppException } from '../../../platform/errors/problem.filter.js';
+import { enqueue, verifyAccount } from '../../../platform/queue/index.js';
+import { accountBelongsToTenant } from '../../channel/channel-account.repository.js';
+import { type ScopeAccess, scopedNotFound, scopedWhere } from '../../rbac/scope-sql.js';
+import {
+  MESSAGE_RECEIVED_EVENT,
+  MESSAGE_STATUS_CHANGED_EVENT,
+  writeChatEvent,
+} from '../chat-events.js';
+import { CONVERSATION_VIEW } from '../conversation-scope.js';
+import { nextConversation, previewOf } from '../inbound/conversation-state.js';
+import { findByKey } from '../inbound/message.repository.js';
+import { applyConversation, lockConversationState } from '../inbound/thread.repository.js';
+
+const conflict = (code: keyof typeof CHAT_SEND_ERROR_CODES) =>
+  new AppException(409, CHAT_SEND_ERROR_CODES[code]);
+const isUuid = (value: string) => z.uuid().safeParse(value).success;
+/** The send job of a message: ids only, never the text (staff chat runs first). */
+const sendJob = (tenantId: string, messageId: string) => ({
+  tenantId,
+  type: 'message.send' as const,
+  version: 1,
+  data: { messageId, priority: 'manual' },
+});
+type RetryText = 'sentAt' | 'conversationId' | 'accountId' | 'origin' | 'lifecycle';
+type RetryRow = Record<RetryText, string> & {
+  sendStatus: string | null;
+  sendError: string | null;
+  sendAttempts: number;
+  undelivered: boolean;
+};
+
+type LoadedRow = Omit<InboxMessage, 'sentBy' | 'attachments'> & {
+  conversationId: string;
+  sentByUserId: string | null;
+  sentByName: string | null;
+  rawText: string | null;
+};
+
+/** The InboxMessage fields of one message (the mapping of message-page.repository.ts). */
+async function loadMessage(tx: Tx, id: string, sentAt: string) {
+  const { rows } = await tx.execute<LoadedRow>(sql`SELECT m.id::text AS "id",
+      to_char(m.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "sentAt",
+      m.direction, m.origin, m.content_kind AS "contentKind",
+      CASE WHEN m.recalled_at IS NULL THEN m.text END AS "text",
+      (m.recalled_at IS NOT NULL) AS "recalled", m.send_status AS "sendStatus",
+      m.send_error AS "sendError", m.external_message_id::text AS "externalMessageId",
+      m.sent_by_user_id::text AS "sentByUserId", u.full_name AS "sentByName",
+      m.sender_name AS "senderName", m.conversation_id::text AS "conversationId",
+      m.text AS "rawText"
+    FROM messages m
+    LEFT JOIN users u ON u.tenant_id = m.tenant_id AND u.id = m.sent_by_user_id
+    WHERE m.id = ${id}::uuid AND m.sent_at = ${sentAt}::timestamptz`);
+  const row = rows[0];
+  if (row === undefined) return undefined;
+  const { conversationId, sentByUserId, sentByName, rawText, ...fields } = row;
+  const sentBy = sentByName === null ? null : { id: sentByUserId!, name: sentByName };
+  const recalled = Boolean(fields.recalled);
+  const message: InboxMessage = { ...fields, recalled, sentBy, attachments: [] };
+  return { message, conversationId, sentByUserId, rawText };
+}
+
+/** One message as the inbox shows it, plus what the idempotency check compares. */
+export type OutboundRow = NonNullable<Awaited<ReturnType<typeof loadMessage>>>;
+type InputKey = 'tenantId' | 'userId' | 'conversationId' | 'externalMessageId' | 'text';
+export type QueueOutboundInput = Readonly<Record<InputKey, string>>;
+
+/** The staff message of `externalMessageId`, new (`queued` + one job) or replayed (no job). */
+export async function queueOutboundMessage(
+  tx: Tx,
+  sendAccess: ScopeAccess,
+  input: QueueOutboundInput,
+): Promise<{ replayed: boolean; row: OutboundRow }> {
+  const { tenantId, userId, externalMessageId: key, text } = input;
+  if (!isUuid(input.conversationId)) throw scopedNotFound();
+  const conversationId = input.conversationId.toLowerCase();
+  // `conversations` unaliased: the scope predicate names its columns. The account row is
+  // deliberately NOT locked (ingest locks the account, then the conversation: a lock here would
+  // invert that order and delay raw ingest). A removal committing after this read is left to the
+  // relay, which refuses the job of a removed account.
+  const locked = await tx.execute<{ accountId: string; lifecycle: string }>(sql`SELECT
+      conversations.channel_account_id::text AS "accountId", ca.lifecycle
+    FROM conversations JOIN channel_accounts ca
+      ON ca.tenant_id = conversations.tenant_id AND ca.id = conversations.channel_account_id
+    WHERE ${scopedWhere(CONVERSATION_VIEW, sendAccess, eq(conversations.id, conversationId))}
+    FOR UPDATE OF conversations`);
+  const conversation = locked.rows[0];
+  if (conversation === undefined) throw scopedNotFound();
+  const { accountId } = conversation;
+
+  const existing = await findByKey(tx, accountId, 'external_message_id', key, null);
+  if (existing !== null) {
+    const row =
+      'placeholder' in existing
+        ? undefined
+        : await loadMessage(tx, existing.messageId, existing.sentAt);
+    // A replay is the same conversation, sender and text; anything else (or a placeholder key).
+    if (
+      row === undefined ||
+      row.conversationId !== conversationId ||
+      row.sentByUserId !== userId ||
+      row.rawText !== text
+    )
+      throw conflict('IDEMPOTENCY_KEY_REUSED');
+    return { replayed: true, row };
+  }
+  if (conversation.lifecycle === 'removed') throw conflict('CHANNEL_ACCOUNT_REMOVED');
+
+  const id = uuidv7();
+  const sentAt = new Date().toISOString();
+  await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+      channel_account_id, direction, origin, msg_type, content_kind, text, external_message_id,
+      send_status, sent_by_user_id, received_at)
+    VALUES (${id}, current_setting('app.tenant_id')::uuid, ${sentAt}, ${conversationId},
+      ${accountId}, 'outbound', 'staff', 'webchat', 'text', ${text}, ${key}, 'queued', ${userId},
+      ${sentAt})`);
+  // No ON CONFLICT: a concurrent duplicate is 23505, the whole transaction rolls back.
+  await tx.execute(sql`INSERT INTO message_keys (id, tenant_id, channel_account_id, kind,
+      conversation_id, key, message_id, message_sent_at)
+    VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${accountId},
+      'external_message_id', NULL, ${key}, ${id}, ${sentAt})`);
+  const current = await lockConversationState(tx, conversationId);
+  const preview = previewOf(text);
+  const msg = { id, sentAt, origin: 'staff', direction: 'outbound', preview } as const;
+  await applyConversation(tx, conversationId, nextConversation(current, msg));
+  await writeChatEvent(tx, MESSAGE_RECEIVED_EVENT, {
+    conversationId,
+    messageId: id,
+    sentAt,
+    direction: 'outbound',
+    origin: 'staff',
+    contentKind: 'text',
+  });
+  const account = await verifyAccount(tx, accountId, accountBelongsToTenant);
+  await enqueue(tx, sendJob(tenantId, id), account);
+  const row = await loadMessage(tx, id, sentAt);
+  return { replayed: false, row: row! };
+}
+
+/** A failed staff message with a retryable error back to `queued`, with a new job. */
+export async function retryFailedMessage(
+  tx: Tx,
+  sendAccess: ScopeAccess,
+  input: { readonly tenantId: string; readonly messageId: string },
+): Promise<OutboundRow> {
+  const { tenantId } = input;
+  if (!isUuid(input.messageId)) throw scopedNotFound();
+  const messageId = input.messageId.toLowerCase();
+  const target = sql`m.id = ${messageId}::uuid AND m.merged_into_id IS NULL`;
+  // A Zalo id (late echo after `failed`) is delivery evidence: never resend, the customer has it.
+  // `undelivered` is that rule's one definition: the row is held FOR UPDATE, so it cannot change
+  // before the UPDATE below. The account row is deliberately NOT locked (lock order vs ingest and
+  // the late-echo handler, account first); a removal after this read is left to the relay.
+  const locked = await tx.execute<RetryRow>(sql`SELECT m.sent_at::text AS "sentAt",
+      m.conversation_id::text AS "conversationId", m.channel_account_id::text AS "accountId",
+      m.origin, m.send_status AS "sendStatus", m.send_error AS "sendError",
+      m.send_attempts AS "sendAttempts", ca.lifecycle,
+      (m.zalo_msg_id IS NULL AND m.cli_msg_id IS NULL) AS "undelivered"
+    FROM messages m
+    JOIN conversations
+      ON conversations.tenant_id = m.tenant_id AND conversations.id = m.conversation_id
+    JOIN channel_accounts ca ON ca.tenant_id = m.tenant_id AND ca.id = m.channel_account_id
+    WHERE ${scopedWhere(CONVERSATION_VIEW, sendAccess, target)} FOR UPDATE OF m`);
+  const found = locked.rows[0];
+  if (found === undefined) throw scopedNotFound();
+  const retryable =
+    found.origin === 'staff' &&
+    found.sendStatus === 'failed' &&
+    found.undelivered === true &&
+    (RETRYABLE_SEND_ERRORS as readonly (string | null)[]).includes(found.sendError) &&
+    Number(found.sendAttempts) < MAX_SEND_ATTEMPTS;
+  if (!retryable) throw conflict('MESSAGE_NOT_RETRYABLE');
+  if (found.lifecycle === 'removed') throw conflict('CHANNEL_ACCOUNT_REMOVED');
+
+  const updated = await tx.execute(sql`UPDATE messages
+    SET send_status = 'queued', send_error = NULL, updated_at = now()
+    WHERE id = ${messageId}::uuid AND sent_at = ${found.sentAt}::timestamptz
+      AND send_status = 'failed'`);
+  if (updated.rowCount !== 1) throw conflict('MESSAGE_NOT_RETRYABLE'); // defensive
+  const row = await loadMessage(tx, messageId, found.sentAt);
+  await writeChatEvent(tx, MESSAGE_STATUS_CHANGED_EVENT, {
+    conversationId: found.conversationId,
+    messageId,
+    sentAt: row!.message.sentAt,
+    status: 'queued',
+    error: null,
+  });
+  const account = await verifyAccount(tx, found.accountId, accountBelongsToTenant);
+  await enqueue(tx, sendJob(tenantId, messageId), account);
+  return row!;
+}

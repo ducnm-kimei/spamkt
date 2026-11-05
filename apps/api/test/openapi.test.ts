@@ -100,6 +100,7 @@ import { ROLE_MODELS } from '../src/modules/rbac/roles.dto.js';
 import { CHANNEL_ACCOUNT_MODELS } from '../src/modules/channel/channel-account.controller.js';
 import { CHANNEL_HEALTH_MODELS } from '../src/modules/channel/channel-health.controller.js';
 import { INBOX_MODELS } from '../src/modules/chat/inbox.dto.js';
+import { OUTBOUND_MODELS } from '../src/modules/chat/send/outbound.controller.js';
 import { BRANCH_MODELS } from '../src/modules/branch/branch.controller.js';
 import { AUDIT_LOG_MODELS } from '../src/modules/audit/audit-log.dto.js';
 import { STAFF_MODELS } from '../src/modules/user/staff.dto.js';
@@ -232,6 +233,7 @@ describe('OpenAPI generation', () => {
       '/me/password', // S1-09h
       '/me/sessions', // S1-09e
       '/me/sessions/{id}',
+      '/messages/{id}/retry', // S2-14a
       '/permissions', // S1-14b
       '/platform/auth/login',
       '/platform/auth/logout',
@@ -661,6 +663,7 @@ describe('pagination schemas', () => {
         ...Object.keys(CHANNEL_ACCOUNT_MODELS),
         ...Object.keys(CHANNEL_HEALTH_MODELS),
         ...Object.keys(INBOX_MODELS),
+        ...Object.keys(OUTBOUND_MODELS),
         ...Object.keys(ROLE_MODELS),
         ...Object.keys(STAFF_MODELS),
         ...Object.keys(AUDIT_LOG_MODELS),
