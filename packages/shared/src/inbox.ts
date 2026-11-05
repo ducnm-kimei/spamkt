@@ -154,11 +154,15 @@ export const RETRYABLE_SEND_ERRORS = ['temporary', 'not_connected', 'rate_limite
 /** Matches the gateway supervisor's MAX_SEND_ATTEMPT (attempts 0..9). */
 export const MAX_SEND_ATTEMPTS = 10;
 /** `externalMessageId`: the client's idempotency key (lowercased). `text`: the send rule of
- * sendContentSchema (not blank, at most 4000 code points), kept exactly as written. */
+ * sendContentSchema (not blank, at most 4000 code points), kept exactly as written; no NUL
+ * (PostgreSQL text cannot store it). */
 const sendable = (t: string) => sendContentSchema.safeParse({ type: 'text', text: t }).success;
 export const sendMessageBodySchema = z.strictObject({
   externalMessageId: z.uuid().transform((v) => v.toLowerCase()),
-  text: z.string().refine(sendable, 'blank or too long'),
+  text: z
+    .string()
+    .refine(sendable, 'blank or too long')
+    .refine((t) => !t.includes('\u0000'), 'contains NUL'),
 });
 
 export type SendMessageBody = z.input<typeof sendMessageBodySchema>;

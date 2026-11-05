@@ -1,7 +1,8 @@
 // S2-14a: send and retry repository as spa_app with RLS underneath: one `queued` row, one key, the
 // conversation state, outbox events and exactly one send job (ids only, never the text) per new
 // message; replays and concurrent duplicates give one message and one job; removed account; scope
-// (chat.send alone); retry only of a failed staff message with a retryable error.
+// (chat.send alone); retry only of a failed staff message with a retryable error and no delivery
+// evidence (a late echo's zalo_msg_id / cli_msg_id).
 import { CHAT_SEND_ERROR_CODES, JOB_EVENT_TYPE, type Scope } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -78,6 +79,9 @@ type Seeded = {
   status?: string;
   error?: string | null;
   attempts?: number;
+  /** Delivery evidence a late echo leaves on a `failed` row. */
+  zaloMsgId?: string;
+  cliMsgId?: string;
 };
 /** A message of `conversationId` (default: failed temporary staff message of the owner). */
 async function seeded(conversationId: string, accountId: string, s: Seeded = {}) {
@@ -87,10 +91,12 @@ async function seeded(conversationId: string, accountId: string, s: Seeded = {})
   await withTenant(A, (tx) =>
     tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
         channel_account_id, direction, origin, msg_type, content_kind, text, zalo_msg_id,
-        external_message_id, send_status, send_error, send_attempts, sent_by_user_id, received_at)
+        cli_msg_id, external_message_id, send_status, send_error, send_attempts, sent_by_user_id,
+        received_at)
       VALUES (${id}, current_setting('app.tenant_id')::uuid, now(), ${conversationId},
         ${accountId}, ${customer ? 'inbound' : 'outbound'}, ${origin}, 'webchat', 'text',
-        'hello', ${customer ? `z-${uuidv7()}` : null}, ${customer ? null : uuidv7()}::uuid,
+        'hello', ${customer ? `z-${uuidv7()}` : (s.zaloMsgId ?? null)}, ${s.cliMsgId ?? null},
+        ${customer ? null : uuidv7()}::uuid,
         ${customer ? null : (s.status ?? 'failed')},
         ${customer ? null : s.error === undefined ? 'temporary' : s.error}, ${s.attempts ?? 0},
         ${origin === 'staff' ? user.owner : null}::uuid, now())`),
@@ -210,6 +216,12 @@ const jobsOf = (messageId: string) =>
       FROM outbox_events WHERE event_type = ${JOB_EVENT_TYPE}
         AND payload->'data'->>'messageId' = ${messageId}`);
     return rows.map((r) => r.payload);
+  });
+const statusOf = (messageId: string) =>
+  withTenant(A, async (tx) => {
+    const { rows } = await tx.execute(sql`SELECT send_status AS "sendStatus",
+        send_error AS "sendError" FROM messages WHERE id = ${messageId}`);
+    return rows[0];
   });
 const eventsOf = (type: string, field: string, value: string) =>
   withTenant(A, async (tx) => {
@@ -374,8 +386,21 @@ describe('retryFailedMessage', () => {
     expect(await eventsOf('message.status_changed', 'messageId', id)).toEqual([]);
   });
 
+  it.each([
+    ['zalo_msg_id', { zaloMsgId: `z-${uuidv7()}` }],
+    ['cli_msg_id', { cliMsgId: `c-${uuidv7()}` }],
+    ['both ids', { zaloMsgId: `z-${uuidv7()}`, cliMsgId: `c-${uuidv7()}` }],
+  ] as const)('failed temporary with %s (late echo): never resent', async (_name, s: Seeded) => {
+    const id = await seeded(conv.cv, acct.a1, s);
+    await conflict(retryAs(owner(), id), 'MESSAGE_NOT_RETRYABLE');
+    expect(await statusOf(id)).toEqual({ sendStatus: 'failed', sendError: 'temporary' });
+    expect(await jobsOf(id)).toEqual([]);
+    expect(await eventsOf('message.status_changed', 'messageId', id)).toEqual([]);
+  });
+
   it('removed account: CHANNEL_ACCOUNT_REMOVED, still failed', async () => {
     await conflict(retryAs(owner(), removedFailed), 'CHANNEL_ACCOUNT_REMOVED');
+    expect(await statusOf(removedFailed)).toEqual({ sendStatus: 'failed', sendError: 'temporary' });
     expect(await jobsOf(removedFailed)).toEqual([]);
   });
 

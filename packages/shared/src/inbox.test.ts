@@ -176,6 +176,8 @@ describe('sendMessageBodySchema (S2-14a)', () => {
     ['non-uuid key', { externalMessageId: 'abc', text: 'x' }, false],
     ['missing text', { externalMessageId: key }, false],
     ['text not a string', { externalMessageId: key, text: 1 }, false],
+    ['NUL inside', { externalMessageId: key, text: 'Chào\u0000chị' }, false],
+    ['NUL only', { externalMessageId: key, text: '\u0000' }, false],
   ] as const)('%s', (_name, body, ok) => {
     expect(parse(body).success).toBe(ok);
   });

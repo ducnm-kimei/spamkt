@@ -247,6 +247,40 @@ describe('POST /conversations/:id/messages', () => {
       expect(codeOf(reply), JSON.stringify(invalid).slice(0, 80)).toBe('400 BAD_REQUEST');
     }
   });
+
+  it('400 on a NUL character (PostgreSQL text cannot hold it), no row written', async () => {
+    const key = uuidv7();
+    const reply = await call(`/conversations/${c.c1}/messages`, actors.owner!, {
+      externalMessageId: key,
+      text: 'Chao\u0000chi',
+    });
+    expect(codeOf(reply)).toBe('400 BAD_REQUEST');
+    const stored = await withTenant(ta, (tx) =>
+      tx.execute(sql`SELECT 1 FROM messages WHERE external_message_id = ${key}::uuid`),
+    );
+    expect(stored.rows).toEqual([]);
+  });
+});
+
+describe('removed account', () => {
+  it('409 CHANNEL_ACCOUNT_REMOVED on send and on retry; the failed one stays failed', async () => {
+    const q = await branch(ta, 'Send removed');
+    const removed = await account(ta, q, actors.owner!.userId);
+    const conv = (await conversation(ta, q, removed)).id;
+    const stuck = await failed(ta, conv, removed, actors.owner!.userId);
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`UPDATE channel_accounts SET lifecycle = 'removed', desired_state = 'stopped',
+        removed_at = now() WHERE id = ${removed}`),
+    );
+    const sent = await call(`/conversations/${conv}/messages`, actors.owner!, body());
+    expect(codeOf(sent)).toBe('409 CHANNEL_ACCOUNT_REMOVED');
+    const retried = await call(`/messages/${stuck}/retry`, actors.owner!);
+    expect(codeOf(retried)).toBe('409 CHANNEL_ACCOUNT_REMOVED');
+    const state = await withTenant(ta, (tx) =>
+      tx.execute(sql`SELECT send_status AS "status" FROM messages WHERE id = ${stuck}`),
+    );
+    expect(state.rows).toEqual([{ status: 'failed' }]);
+  });
 });
 
 describe('POST /messages/:id/retry', () => {
