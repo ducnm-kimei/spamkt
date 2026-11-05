@@ -1,0 +1,151 @@
+// S2-12: every function runs inside the caller's withTenant; RLS decides the tenant.
+// Server scope is applied through scopedWhere before pagination.
+import {
+  channelAvailabilityOf,
+  channelHealthListSchema,
+  channelStatusListSchema,
+  effectivePermissionsOf,
+  isProbeUnconfirmed,
+  scopeOf,
+  type ChannelHealthList,
+  type ChannelStatusList,
+  type Scope,
+} from '@spamkt/shared';
+import { and, asc, eq, gt, sql } from 'drizzle-orm';
+import { branches, channelAccounts } from '../../db/schema/index.js';
+import type { Tx } from '../../platform/db/index.js';
+import { loadPermissionInputs } from '../rbac/permissions.repository.js';
+import {
+  scopedWhere,
+  verifiedScope,
+  type ScopedResource,
+  type ScopeAccess,
+} from '../rbac/scope-sql.js';
+
+// No assignment or ownership column: those scope parts match nothing.
+export const CHANNEL_ACCOUNT_RESOURCE: ScopedResource = { branchId: channelAccounts.branchId };
+type ListOptions = { cursor?: string; limit: number; asOf: Date };
+
+export async function listChannelHealth(
+  tx: Tx,
+  access: ScopeAccess,
+  { cursor, limit, asOf }: ListOptions,
+): Promise<ChannelHealthList> {
+  // Gateway instants and the caller's clock can differ slightly at window boundaries.
+  const rows = await tx
+    .select({
+      id: channelAccounts.id,
+      branchId: channelAccounts.branchId,
+      displayName: channelAccounts.displayName,
+      sessionState: channelAccounts.sessionState,
+      statusReason: channelAccounts.statusReason,
+      statusChangedAt: channelAccounts.statusChangedAt,
+      lastEventAt: channelAccounts.lastEventAt,
+      lastProbeAt: channelAccounts.lastProbeAt,
+      lastConnectedAt: channelAccounts.lastConnectedAt,
+      branchName: branches.name,
+      drops24h: sql<number>`(SELECT count(*)::int FROM channel_account_status_events e
+        WHERE e.tenant_id = ${channelAccounts.tenantId} AND e.channel_account_id = ${channelAccounts.id}
+          AND e.from_state = 'connected' AND e.to_state <> 'connected'
+          AND e.at > ${asOf.toISOString()}::timestamptz - interval '24 hours'
+          AND e.at <= ${asOf.toISOString()}::timestamptz)`.mapWith(Number),
+    })
+    .from(channelAccounts)
+    .innerJoin(
+      branches,
+      and(
+        eq(branches.tenantId, channelAccounts.tenantId),
+        eq(branches.id, channelAccounts.branchId),
+      ),
+    )
+    .where(
+      scopedWhere(
+        CHANNEL_ACCOUNT_RESOURCE,
+        access,
+        eq(channelAccounts.lifecycle, 'active'),
+        cursor ? gt(channelAccounts.id, cursor) : undefined,
+      ),
+    )
+    .orderBy(asc(channelAccounts.id))
+    .limit(limit + 1);
+  const items = rows.slice(0, limit).map((row) => ({
+    ...row,
+    statusChangedAt: row.statusChangedAt.toISOString(),
+    lastEventAt: row.lastEventAt?.toISOString() ?? null,
+    lastProbeAt: row.lastProbeAt?.toISOString() ?? null,
+    lastConnectedAt: row.lastConnectedAt?.toISOString() ?? null,
+    unconfirmed: isProbeUnconfirmed(row, asOf),
+  }));
+  return channelHealthListSchema.parse({
+    items,
+    nextCursor: rows.length > limit ? items.at(-1)!.id : null,
+    asOf: asOf.toISOString(),
+  });
+}
+
+export async function listChannelStatus(
+  tx: Tx,
+  access: ScopeAccess,
+  { cursor, limit, asOf }: ListOptions,
+): Promise<ChannelStatusList> {
+  const rows = await tx
+    .select({
+      id: channelAccounts.id,
+      branchId: channelAccounts.branchId,
+      sessionState: channelAccounts.sessionState,
+      statusChangedAt: channelAccounts.statusChangedAt,
+      branchName: branches.name,
+    })
+    .from(channelAccounts)
+    .innerJoin(
+      branches,
+      and(
+        eq(branches.tenantId, channelAccounts.tenantId),
+        eq(branches.id, channelAccounts.branchId),
+      ),
+    )
+    .where(
+      scopedWhere(
+        CHANNEL_ACCOUNT_RESOURCE,
+        access,
+        eq(channelAccounts.lifecycle, 'active'),
+        cursor ? gt(channelAccounts.id, cursor) : undefined,
+      ),
+    )
+    .orderBy(asc(channelAccounts.id))
+    .limit(limit + 1);
+  const items = rows.slice(0, limit).map((row) => ({
+    channelAccountId: row.id,
+    branchId: row.branchId,
+    branchName: row.branchName,
+    status: channelAvailabilityOf(row, asOf),
+  }));
+  return channelStatusListSchema.parse({
+    items,
+    nextCursor: rows.length > limit ? items.at(-1)!.channelAccountId : null,
+    asOf: asOf.toISOString(),
+  });
+}
+
+/** Brainstorm decision 6: only for /channel-accounts/status. The shared evaluator drops
+ * archived branches and invalid grants; the loaded inputs are never mutated. */
+export async function chatViewBranchScope(tx: Tx, userId: string): Promise<Scope | undefined> {
+  const inputs = await loadPermissionInputs(tx, userId);
+  if (inputs === undefined) return undefined;
+  const copy = {
+    ...inputs,
+    assignments: inputs.assignments.map((assignment) => ({
+      ...assignment,
+      role: {
+        ...assignment.role,
+        grants: assignment.role.grants.map((grant) =>
+          grant.permission === 'chat.view' && grant.scope !== 'all'
+            ? { ...grant, scope: 'branch' }
+            : grant,
+        ),
+      },
+    })),
+  };
+  const scope = scopeOf(effectivePermissionsOf(copy), 'chat.view');
+  return scope === undefined ? undefined : verifiedScope(scope);
+}
