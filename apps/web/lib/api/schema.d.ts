@@ -6028,7 +6028,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description The body is otherwise valid but grants an owner-only permission (INVALID_GRANT). */
+      /** @description The body is otherwise valid but grants an owner-only permission, or chat.send wider than chat.view (INVALID_GRANT). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -6286,7 +6286,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Owner-only permission in grants (INVALID_GRANT). */
+      /** @description Owner-only permission in grants, or chat.send wider than chat.view (INVALID_GRANT). */
       422: {
         headers: {
           [name: string]: unknown;

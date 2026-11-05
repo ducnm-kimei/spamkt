@@ -147,6 +147,34 @@ describe('POST /api/roles', () => {
     expect(await roleCount()).toBe(before);
   });
 
+  it('chat.send above chat.view (or without it) is 422 INVALID_GRANT, even for the owner; nothing is created', async () => {
+    const before = await roleCount();
+    const g = (permission: string, scope: string) => ({ permission, scope });
+    const cases: [string, unknown[]][] = [
+      ['send branch over view assigned', [g('chat.send', 'branch'), g('chat.view', 'assigned')]],
+      ['send without view', [g('chat.send', 'assigned')]],
+      [
+        'branch view does not cover assigned send',
+        [g('chat.send', 'assigned'), g('chat.view', 'branch')],
+      ],
+      ['queue is not view', [g('chat.send', 'branch'), g('chat.queue', 'branch')]],
+    ];
+    for (const [label, grants] of cases) {
+      for (const who of [owner, manager]) {
+        expect(codeOf(await post({ name: `S ${label}`, grants }, who.token)), label).toBe(
+          '422 INVALID_GRANT',
+        );
+      }
+    }
+    expect(await roleCount()).toBe(before);
+    // Within chat.view it is accepted.
+    const fine = await post(
+      { name: 'Gui trong pham vi', grants: [g('chat.send', 'branch'), g('chat.view', 'branch')] },
+      manager.token,
+    );
+    expect(fine.status).toBe(201);
+  });
+
   it('clones copy the source grants, explicit grants replace them; the source is untouched', async () => {
     const copied = created(await post({ name: 'Sale 2', basedOnRoleId: sys.sale }, manager.token));
     const source = roleSchema.parse(json((await get(`/roles/${sys.sale}`, manager)).text));

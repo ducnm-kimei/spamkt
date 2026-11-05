@@ -194,6 +194,64 @@ describe('PATCH /api/roles/:id', () => {
     ).toBe(200);
   });
 
+  it('chat.send above chat.view on the WHOLE new list is 422 INVALID_GRANT; nothing changes', async () => {
+    const g = (permission: string, scope: string): Grant => ({ permission, scope });
+    const holder = (await signedIn(tid, 'Gui tin')).userId;
+    const held = await makeRole(
+      'Send held',
+      [g('chat.view', 'branch'), g('chat.send', 'branch')],
+      [[holder, b1]],
+    );
+    const unused = await makeRole('Send unused', [g('chat.view', 'branch')]);
+    const viewer = (await signedIn(tid, 'Chi xem')).userId;
+    const viewOnly = await makeRole('Send view only', [g('chat.view', 'branch')], [[viewer, b1]]);
+    const cases: [string, string, Grant[]][] = [
+      // Only chat.view changes (the delta alone looks fine): judged on the whole list.
+      ['lower view under send', held, [g('chat.view', 'assigned'), g('chat.send', 'branch')]],
+      ['drop view, keep send', held, [g('chat.send', 'branch')]],
+      // Coverage, not rank: assigned reaches conversations assigned at ANY branch.
+      [
+        'branch view under assigned send',
+        held,
+        [g('chat.view', 'branch'), g('chat.send', 'assigned')],
+      ],
+      ['add send above view', unused, [g('chat.view', 'assigned'), g('chat.send', 'branch')]],
+      ['send with only queue', unused, [g('chat.queue', 'branch'), g('chat.send', 'branch')]],
+    ];
+    for (const [label, id, grants] of cases) {
+      for (const who of [manager, owner]) {
+        const before = await getRole(id);
+        expect(codeOf(await patch(id, { version: 1, grants }, who.token)), label).toBe(
+          '422 INVALID_GRANT',
+        );
+        expect(await getRole(id), label).toEqual(before);
+        expect(await auditOf(id), label).toEqual([]);
+      }
+    }
+    // Adding only chat.send, covered by the unchanged chat.view, is accepted (the delta alone
+    // would lack chat.view: the rule is judged on the whole list, not on the delta).
+    const added = await patch(
+      viewOnly,
+      { version: 1, grants: [g('chat.view', 'branch'), g('chat.send', 'branch')] },
+      manager.token,
+    );
+    expect(added.status).toBe(200);
+    // A legacy role (stored before S2-14b2) with chat.send above the manager and no chat.view:
+    // repairing it is still judged for escalation on its old grants (403, not waved through).
+    const legacyHolder = (await signedIn(tid, 'Gui cu')).userId;
+    const legacy = await makeRole('Send legacy', [g('chat.send', 'all')], [[legacyHolder, b1]]);
+    const before = await getRole(legacy);
+    expect(
+      codeOf(
+        await patch(legacy, { version: 1, grants: [g('chat.view', 'branch')] }, manager.token),
+      ),
+    ).toBe('403 ROLE_ESCALATION');
+    expect(await getRole(legacy)).toEqual(before);
+    expect(
+      (await patch(legacy, { version: 1, grants: [g('chat.view', 'branch')] }, owner.token)).status,
+    ).toBe(200);
+  });
+
   it('stale version is 409 with nothing changed; every real change bumps the version once', async () => {
     const id = await makeRole('Versioned', view());
     expect((await patch(id, { version: 1, name: 'Versioned 2' }, manager.token)).status).toBe(200);

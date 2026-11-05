@@ -1,8 +1,10 @@
 'use client';
 // The permission matrix of a custom role (US-TEN-14, 15, 17). One radio group per permission
 // (none / own / assigned / branch / all). A cell the caller could not grant is disabled, computed
-// with canGrantRole from packages/shared (the function the API enforces); that only saves clicks:
-// the API still answers ROLE_ESCALATION. Sensitive permissions sit apart and need a second confirm.
+// with canGrantRole from packages/shared (the function the API enforces) one cell at a time
+// (partial: whole-role rules are not per cell); that only saves clicks: the API still answers
+// ROLE_ESCALATION, and 422 INVALID_GRANT for a whole-role rule such as chat.send wider than
+// chat.view. Sensitive permissions sit apart and need a second confirm.
 // A refused save (ROLE_ESCALATION, VERSION_CONFLICT, name taken) keeps every selection on screen.
 import {
   canGrantRole,
@@ -73,6 +75,7 @@ export function RoleEditor({
             current: null,
             next: [{ permission: entry.permission, scope }],
             locations: [],
+            partial: true, // one cell: chat.send within chat.view is the API's whole-role check
           });
           if (verdict.ok) cells.add(`${entry.permission}:${scope}`);
         }

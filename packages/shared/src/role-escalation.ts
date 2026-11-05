@@ -79,10 +79,27 @@ export function coversAt(
   return actor.own || actor.assigned || anyBranch;
 }
 
-/** The grants of a role checked with the catalogue's schemas, or why they cannot be granted. */
+/**
+ * Whether a custom role's (whole) grants keep `chat.send` within `chat.view` (owner decision
+ * 05/11, permissions.md §3 rule 8): send endpoints are authorised by the `chat.send` scope,
+ * conversation visibility by `chat.view`, so a role must not send where it cannot see. Coverage,
+ * not rank: `assigned` matches records assigned to the user at ANY branch, so `branch` does not
+ * cover it. `chat.send` at S needs `chat.view` at S or `all`; `chat.queue` is not `chat.view`.
+ */
+export function sendWithinView(grants: readonly PermissionGrant[]): boolean {
+  const view = new Set(grants.filter((g) => g.permission === 'chat.view').map((g) => g.scope));
+  return grants.every((g) => g.permission !== 'chat.send' || view.has(g.scope) || view.has('all'));
+}
+
+/**
+ * The grants of a role checked with the catalogue's schemas, or why they cannot be granted.
+ * `wholeCustomRole`: the list is ALL the grants of a custom role (not a delta, a single cell or a
+ * system template), so the whole-role rule sendWithinView applies too.
+ */
 function checkGrants(
   grants: RoleGrants['grants'],
   ownerRole: boolean,
+  wholeCustomRole: boolean,
 ): { readonly grants: PermissionGrant[] } | { readonly reason: Reason } {
   const parsed: PermissionGrant[] = [];
   for (const grant of grants) {
@@ -95,6 +112,7 @@ function checkGrants(
     }
     parsed.push(valid.data);
   }
+  if (wholeCustomRole && !sendWithinView(parsed)) return { reason: 'INVALID_GRANT' };
   return { grants: parsed };
 }
 
@@ -135,6 +153,8 @@ export function canAssign(
     readonly location: RoleLocation;
     /** The staff member: whether they are an owner (trusted, from the database). */
     readonly target: { readonly isOwner: boolean };
+    /** `role.grants` is only part of the role (an edit's delta): skip whole-role rules. */
+    readonly partial?: boolean;
   },
 ): EscalationVerdict {
   const manage = actor.permissions['user.manage'];
@@ -142,7 +162,11 @@ export function canAssign(
   if (!coversAt(manage, 'branch', input.location)) return no('OUTSIDE_SCOPE');
   const ownerRole = input.role.systemKey === 'owner';
   if ((input.target.isOwner || ownerRole) && !actor.isOwner) return no('OWNER_TARGET');
-  const checked = checkGrants(input.role.grants, ownerRole);
+  const checked = checkGrants(
+    input.role.grants,
+    ownerRole,
+    input.role.systemKey === null && input.partial !== true,
+  );
   if ('reason' in checked) return no(checked.reason);
   // The owner holds the whole catalogue by definition, shift.register included (as in canGrantRole).
   if (actor.isOwner) return OK;
@@ -163,12 +187,14 @@ export function canGrantRole(
     readonly next: RoleGrants['grants'];
     /** Where the role is assigned now (one entry per assignment; duplicates are fine). */
     readonly locations: readonly RoleLocation[];
+    /** `next` is only part of the role (an edit's delta, one matrix cell): skip whole-role rules. */
+    readonly partial?: boolean;
   },
 ): EscalationVerdict {
   const manage = actor.permissions['role.manage'];
   if (manage === undefined) return no('PERMISSION_DENIED');
   if (input.current !== null && input.current.systemKey !== null) return no('SYSTEM_ROLE');
-  const checked = checkGrants(input.next, false);
+  const checked = checkGrants(input.next, false, input.partial !== true);
   if ('reason' in checked) return no(checked.reason);
   // The owner holds the whole catalogue by definition (even a permission its template omits, such
   // as shift.register): cloning any system role must stay possible. Owner-only grants were
