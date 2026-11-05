@@ -98,6 +98,7 @@ import { ME_MODELS } from '../src/modules/rbac/me.controller.js';
 import { TENANT_MODELS } from '../src/modules/tenant/tenant.controller.js';
 import { ROLE_MODELS } from '../src/modules/rbac/roles.dto.js';
 import { CHANNEL_ACCOUNT_MODELS } from '../src/modules/channel/channel-account.controller.js';
+import { CHANNEL_HEALTH_MODELS } from '../src/modules/channel/channel-health.controller.js';
 import { BRANCH_MODELS } from '../src/modules/branch/branch.controller.js';
 import { AUDIT_LOG_MODELS } from '../src/modules/audit/audit-log.dto.js';
 import { STAFF_MODELS } from '../src/modules/user/staff.dto.js';
@@ -212,6 +213,8 @@ describe('OpenAPI generation', () => {
       '/branches/{id}', // S1-12c
       '/branches/{id}/archive', // S1-12d
       '/channel-accounts',
+      '/channel-accounts/health',
+      '/channel-accounts/status',
       '/channel-accounts/{id}',
       '/channel-accounts/{id}/qr',
       '/channel-accounts/{id}/rescan',
@@ -649,6 +652,7 @@ describe('pagination schemas', () => {
         ...Object.keys(TENANT_MODELS),
         ...Object.keys(BRANCH_MODELS),
         ...Object.keys(CHANNEL_ACCOUNT_MODELS),
+        ...Object.keys(CHANNEL_HEALTH_MODELS),
         ...Object.keys(ROLE_MODELS),
         ...Object.keys(STAFF_MODELS),
         ...Object.keys(AUDIT_LOG_MODELS),
