@@ -184,6 +184,8 @@ export const AUDIT_ACTIONS = Object.freeze({
     sections: z.array(code).max(MAX_LIST),
   }),
   'customer.phone_viewed': define('customer', BY_USER, REQUIRED),
+  /** A message page shown with phones unmasked (text, sender names, file names): one per page. */
+  'conversation.phone_viewed': define('conversation', BY_USER, REQUIRED),
   // objectId: the export job; its scope is in branchIds/fields.
   'customer.exported': define('customer_export', BY_USER, REQUIRED, {
     format: z.enum(['csv', 'xlsx']),

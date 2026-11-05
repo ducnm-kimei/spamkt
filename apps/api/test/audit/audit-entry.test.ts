@@ -71,6 +71,7 @@ describe('audit action catalogue', () => {
       'channel.removed',
       'channel.rescanned',
       'conversation.deleted',
+      'conversation.phone_viewed',
       'customer.clinical_viewed',
       'customer.exported',
       'customer.phone_viewed',

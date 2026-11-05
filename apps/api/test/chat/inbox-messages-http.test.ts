@@ -2,16 +2,19 @@
 // per route, Sale reads a queue thread but cannot close it, signed media links under the tenant
 // prefix, validation, no-store, no provider id or media source link in any response. Real system
 // roles (seedSystemRoles) as in inbox-http.test.ts; the tools service configures the test bucket,
-// so the app signs links (local computation, no network).
+// so the app signs links (local computation, no network). Attachment file names are masked like
+// text; an unmasked page writes one conversation.phone_viewed audit row; "done" re-reads chat.send
+// in its transaction (a stale guard grant is not the scope).
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
 import { markReadResultSchema, messagePageSchema } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
+import { PermissionsService } from '../../src/modules/rbac/permissions.service.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
@@ -32,6 +35,11 @@ const SOURCE_URL = `https://f21-zpc.zdn.vn/jpg/${uuidv7()}.jpg`;
 const RAW_NAME = '0912345678';
 const PHONE_TEXT = `SĐT em ${RAW_NAME}`;
 const MASKED_TEXT = 'SĐT em 09xx xxx 678';
+const FILE_NAME = `anh-${RAW_NAME}.jpg`;
+const MASKED_FILE = 'anh-09xx xxx 678.jpg';
+// 1992 code points (column limit 2000), phones apart (a comma is no phone separator); masked it
+// grows past the schema's 2000 and is cut back.
+const LONG_FILE = `${RAW_NAME}, `.repeat(166);
 const secrets: string[] = [SOURCE_URL];
 const texts: string[] = [];
 let server: Server;
@@ -43,6 +51,7 @@ let actors: Record<string, SignedIn>;
 let c: Record<'c1' | 'c3' | 'c4' | 'c5' | 'foreign', string>;
 let storedId: string;
 let firstMessage: string;
+let customRoleId: string;
 
 async function branch(tenantId: string, name: string) {
   const id = uuidv7();
@@ -98,11 +107,12 @@ async function attachments(tenantId: string, messageId: string) {
     await tx.execute(sql`INSERT INTO attachments (id, tenant_id, message_id, message_sent_at,
         position, kind, status, storage_key, stored_at, mime_type, file_name)
       VALUES (${id}, ${tenantId}, ${messageId}, ${sentAt}::timestamptz, 0, 'photo', 'stored',
-        ${`tenants/${tenantId}/media/${month}/${messageId}/${id}`}, now(), 'image/jpeg', 'a.jpg')`);
+        ${`tenants/${tenantId}/media/${month}/${messageId}/${id}`}, now(), 'image/jpeg',
+        ${FILE_NAME})`);
     await tx.execute(sql`INSERT INTO attachments (id, tenant_id, message_id, message_sent_at,
-        position, kind, status, source_url)
+        position, kind, status, source_url, file_name)
       VALUES (${uuidv7()}, ${tenantId}, ${messageId}, ${sentAt}::timestamptz, 1, 'photo',
-        'pending', ${SOURCE_URL})`);
+        'pending', ${SOURCE_URL}, ${LONG_FILE})`);
   });
   return id;
 }
@@ -121,6 +131,26 @@ function problemOf(text: string) {
   return body;
 }
 const page = (text: string) => messagePageSchema.parse(json(text));
+/** conversation.phone_viewed rows of a conversation, with everything they stored as text. */
+const phoneAudits = (conversationId: string) =>
+  withTenant(ta, async (tx) => {
+    const { rows } = await tx.execute<{ actorId: string; objectType: string; stored: string }>(
+      sql`SELECT a.actor_id AS "actorId", a.object_type AS "objectType",
+          concat_ws(' ', a.before::text, a.after::text, o.payload::text) AS "stored"
+        FROM audit_logs a JOIN outbox_events o
+          ON o.tenant_id = a.tenant_id AND o.id = a.outbox_event_id
+        WHERE a.object_id = ${conversationId} AND a.action = 'conversation.phone_viewed'
+        ORDER BY a.created_at, a.id`,
+    );
+    return rows;
+  });
+const statusOf = (conversationId: string) =>
+  withTenant(ta, async (tx) => {
+    const { rows } = await tx.execute<{ status: string }>(
+      sql`SELECT status FROM conversations WHERE id = ${conversationId}`,
+    );
+    return rows[0]!.status;
+  });
 
 beforeAll(async () => {
   ta = await createTestTenant(`Msgs A ${uuidv7()}`);
@@ -155,6 +185,7 @@ beforeAll(async () => {
       const roleIds = await seedSystemRoles(tx, tenantId);
       const customId = uuidv7();
       if (tenantId === ta) {
+        customRoleId = customId;
         await tx.insert(roles).values({ id: customId, tenantId, name: `Msgs custom ${customId}` });
         await tx.insert(rolePermissions).values({
           tenantId,
@@ -231,9 +262,10 @@ describe('GET /conversations/:id/messages', () => {
     expect(items.find((item) => item.id !== firstMessage)!.text).toBe(PHONE_TEXT);
     expect(first.attachments.map((a) => a.id)[0]).toBe(storedId);
     const [storedView, pending] = first.attachments;
-    expect(storedView).toMatchObject({ status: 'stored', fileName: 'a.jpg' });
+    expect(storedView).toMatchObject({ status: 'stored', fileName: FILE_NAME });
     expect(new URL(storedView!.url!).pathname).toContain(`tenants/${ta}/media/`);
     expect(pending).toMatchObject({ status: 'pending', url: null, thumbnailUrl: null });
+    expect(pending!.fileName).toBe(LONG_FILE);
     expect(codeOf(await call('GET', `/conversations/${c.c1}/messages`, actors.custom!))).toBe(
       '403 PERMISSION_DENIED',
     );
@@ -266,6 +298,50 @@ describe('GET /conversations/:id/messages', () => {
     expect(outside.text).toEqual([MASKED_TEXT]);
     expect(outside.items.every((item) => item.senderName === '09xx xxx 678')).toBe(true);
     expect(outside.reply.text).not.toContain(RAW_NAME);
+  });
+
+  it('attachment file names follow the same phoneFull (masked, cut back to the schema)', async () => {
+    const filesOf = async (actor: SignedIn) => {
+      const reply = await call('GET', `/conversations/${c.c1}/messages`, actor);
+      expect(reply.status).toBe(200);
+      const first = page(reply.text).items.find((item) => item.id === firstMessage)!;
+      return { reply, files: first.attachments.map((a) => a.fileName) };
+    };
+    const sale = await filesOf(actors.sale!);
+    expect(sale.files[0]).toBe(MASKED_FILE);
+    expect([...sale.files[1]!]).toHaveLength(2000);
+    expect(sale.files[1]!.startsWith('09xx xxx 678, 09xx xxx 678, ')).toBe(true);
+    expect(sale.reply.text).not.toContain(RAW_NAME);
+    expect((await filesOf(actors.manager!)).files).toEqual([FILE_NAME, LONG_FILE]);
+  });
+
+  it('an unmasked page writes one conversation.phone_viewed row; a masked page none', async () => {
+    const before = { c1: (await phoneAudits(c.c1)).length, c5: (await phoneAudits(c.c5)).length };
+    // Masked: Sale on c1 (no customer.phone.full), manager on c5 (customer of another branch).
+    expect((await call('GET', `/conversations/${c.c1}/messages`, actors.sale!)).status).toBe(200);
+    expect((await call('GET', `/conversations/${c.c5}/messages`, actors.manager!)).status).toBe(
+      200,
+    );
+    expect(await phoneAudits(c.c1)).toHaveLength(before.c1);
+    expect(await phoneAudits(c.c5)).toHaveLength(before.c5);
+    // A refused page writes nothing either.
+    const miss = await call('GET', `/conversations/${c.c1}/messages?limit=51`, actors.manager!);
+    expect(codeOf(miss)).toBe('400 BAD_REQUEST');
+    expect(await phoneAudits(c.c1)).toHaveLength(before.c1);
+    // Unmasked: exactly one row for the request, the viewer and the conversation only.
+    expect((await call('GET', `/conversations/${c.c1}/messages`, actors.manager!)).status).toBe(
+      200,
+    );
+    const rows = await phoneAudits(c.c1);
+    expect(rows).toHaveLength(before.c1 + 1);
+    const row = rows.at(-1)!;
+    expect({ actorId: row.actorId, objectType: row.objectType }).toEqual({
+      actorId: actors.manager!.userId,
+      objectType: 'conversation',
+    });
+    for (const raw of [RAW_NAME, '912345678', PHONE_TEXT, FILE_NAME]) {
+      expect(row.stored).not.toContain(raw);
+    }
   });
 
   it('validates limit and cursor; pages with the cursor', async () => {
@@ -331,6 +407,55 @@ describe('POST /conversations/:id/done', () => {
     const again = await call('POST', `/conversations/${c.c1}/done`, actors.sale!);
     expect(again.status).toBe(200);
     expect(json(again.text)).toEqual(json(first.text));
+  });
+});
+
+describe('POST /conversations/:id/done: chat.send read in the transaction', () => {
+  // What a guard check before the revocation (or a stale cache entry) would have granted.
+  const staleAll = {
+    isOwner: false,
+    permissions: { 'chat.send': { all: true, branchIds: [], assigned: false, own: false } },
+  };
+
+  it('a chat.send revoked in the database is 403 though the guard still granted it', async () => {
+    await withTenant(ta, (tx) =>
+      tx.insert(rolePermissions).values({
+        tenantId: ta,
+        roleId: customRoleId,
+        permissionKey: 'chat.send',
+        scope: 'all',
+      }),
+    );
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`DELETE FROM role_permissions
+        WHERE role_id = ${customRoleId} AND permission_key = 'chat.send'`),
+    );
+    const spy = vi
+      .spyOn(PermissionsService.prototype, 'effectivePermissions')
+      .mockResolvedValue(staleAll);
+    try {
+      const reply = await call('POST', `/conversations/${c.c3}/done`, actors.custom!, {});
+      expect(codeOf(reply)).toBe('403 PERMISSION_DENIED');
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await statusOf(c.c3)).not.toBe('done');
+  });
+
+  it('a narrower chat.send in the database is 404 outside it, whatever the guard granted', async () => {
+    const spy = vi
+      .spyOn(PermissionsService.prototype, 'effectivePermissions')
+      .mockResolvedValue(staleAll);
+    try {
+      // The manager's chat.send is `branch` at q1; c4 is a q2 thread.
+      const reply = await call('POST', `/conversations/${c.c4}/done`, actors.manager!, {});
+      expect(codeOf(reply)).toBe('404 NOT_FOUND');
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await statusOf(c.c4)).not.toBe('done');
   });
 });
 

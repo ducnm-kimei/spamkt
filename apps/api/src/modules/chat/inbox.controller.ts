@@ -2,7 +2,8 @@
 // (chat.view); the conversation scope (chat.view ∪ chat.queue) and the phone flag are built in the
 // service, in the same transaction as the read. Out of scope, another tenant's or a malformed id:
 // the same 404. no-store on every response (the app middleware also covers errors).
-// "Done" (US-INB-08) checks chat.send and is scoped by chat.send alone (no queue part).
+// "Done" (US-INB-08) checks chat.send and is scoped by chat.send alone (no queue part), re-read
+// by the service in its transaction (the guard's check is not the scope).
 import { Controller, Get, Header, HttpCode, Inject, Param, Post, Query, Req } from '@nestjs/common';
 import { ApiBody, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags } from '@nestjs/swagger';
 import {
@@ -142,7 +143,7 @@ export class InboxController {
   @ApiProblemResponse(404, NOT_FOUND)
   async messages(@Req() req: Request, @Param('id') id: string): Promise<MessagePage> {
     scopeAccessOf(req, 'chat.view');
-    return guarded(this.inbox.messages(actorOf(req), id, req.query));
+    return guarded(this.inbox.messages(actorOf(req), id, req.query, auditContextOf(req)));
   }
 
   @Post(':id/read')
@@ -175,7 +176,7 @@ export class InboxController {
   @ApiProblemResponse(403, 'Missing chat.send (PERMISSION_DENIED).')
   @ApiProblemResponse(404, `${NOT_FOUND} Outside the chat.send scope too.`)
   async done(@Req() req: Request, @Param('id') id: string): Promise<ConversationDoneResult> {
-    const access = scopeAccessOf(req, 'chat.send');
-    return guarded(this.inbox.done(actorOf(req), access, id, req.body as unknown));
+    scopeAccessOf(req, 'chat.send');
+    return guarded(this.inbox.done(actorOf(req), id, req.body as unknown));
   }
 }

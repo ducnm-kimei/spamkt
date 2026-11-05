@@ -1,7 +1,9 @@
 // S2-13; US-INB-04/05; permissions.md §5, §7.1, §8; invariants 2, 7, 8. One withTenant per call:
-// permissions (chat.view ∪ chat.queue, customer.phone.full) are read in the same transaction as
-// the rows, never from the cache. Names are masked unless phoneFull; a full phone is audited in
-// the same transaction. Media URLs are signed after the transaction. Nothing here is logged.
+// permissions (chat.view ∪ chat.queue, customer.phone.full; chat.send for "done") are read in the
+// same transaction as the rows, never from the cache. Names, message text and attachment file
+// names are masked unless phoneFull; a full phone is audited in the same transaction (detail: the
+// customer's phone; message page: one row per page shown unmasked). Media URLs are signed after
+// the transaction. Nothing here is logged.
 import { Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
@@ -33,8 +35,9 @@ import { AppException } from '../../platform/errors/problem.filter.js';
 import type { MediaStorage } from '../../platform/storage/media-storage.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
+import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import { loadEffectivePermissions } from '../rbac/permissions.repository.js';
-import { type ScopeAccess, verifiedScope } from '../rbac/scope-sql.js';
+import { verifiedScope } from '../rbac/scope-sql.js';
 import { type ConversationAccess, conversationAccessOf } from './conversation-scope.js';
 import { decodeInboxCursor, type InboxCursor } from './inbox-cursor.js';
 import {
@@ -60,11 +63,16 @@ export interface InboxActor {
 const badRequest = () => new AppException(400, API_ERROR_CODES.BAD_REQUEST);
 const nameOf = (name: string | null, phoneFull: boolean) =>
   name === null || phoneFull ? name : maskPhonesInText(name);
-// A mask can be longer than the digits it hides: cut back to the 20000 code points of the schema.
-const textOf = (text: string | null, phoneFull: boolean) => {
-  const shown = nameOf(text, phoneFull);
-  return shown === null || shown === text ? shown : [...shown].slice(0, 20000).join('');
-};
+// A mask can be longer than the digits it hides: cut back to the code points of the schema
+// (message text 20000, attachment file name 2000).
+const cutOf =
+  (max: number) =>
+  (text: string | null, phoneFull: boolean): string | null => {
+    const shown = nameOf(text, phoneFull);
+    return shown === null || shown === text ? shown : [...shown].slice(0, max).join('');
+  };
+const textOf = cutOf(20000);
+const fileNameOf = cutOf(2000);
 
 function cursorOf(cursor: string | undefined): InboxCursor | undefined {
   if (cursor === undefined) return undefined;
@@ -184,7 +192,12 @@ export class InboxService {
     });
   }
 
-  async messages(actor: InboxActor, id: string, rawQuery: unknown): Promise<MessagePage> {
+  async messages(
+    actor: InboxActor,
+    id: string,
+    rawQuery: unknown,
+    context?: AuditContext,
+  ): Promise<MessagePage> {
     const parsed = messagePageQuerySchema.safeParse(rawQuery);
     if (!parsed.success) throw badRequest();
     const after = cursorOf(parsed.data.cursor);
@@ -192,22 +205,32 @@ export class InboxService {
     const page = await this.inTenant(actor, undefined, async (tx, access, phone) => {
       const { rows, nextCursor, phoneFull } = await listMessages(tx, access, id, options, phone);
       const shown = rows.filter((row) => !row.recalled).map((row) => row.id);
-      return { rows, nextCursor, attachments: await listAttachments(tx, shown), phoneFull };
+      const attachments = await listAttachments(tx, shown);
+      // Unmasked page: one row per request (the conversation and the viewer only, no content).
+      if (phoneFull) {
+        await this.audit.record(tx, {
+          action: 'conversation.phone_viewed',
+          actor: { kind: 'user', id: actor.userId },
+          objectId: id,
+          ...(context === undefined ? {} : { context }),
+        });
+      }
+      return { rows, nextCursor, attachments, phoneFull };
     });
+    // The list/detail phoneFull of this conversation: phones in text, sender names and attachment
+    // file names are masked unless it is true (a recalled message has no text).
+    const { phoneFull } = page;
     // Signed after the transaction (local computation, still never inside withTenant).
     const unsigned = { storageKey: null, thumbnailKey: null };
     const sign = async (row: AttachmentRow) => ({
       ...(this.storage === null
         ? await attachmentView(NO_STORAGE, actor.tenantId, { ...row, ...unsigned })
         : await attachmentView(this.storage, actor.tenantId, row)),
-      fileName: row.fileName,
+      fileName: fileNameOf(row.fileName, phoneFull),
     });
     const views = await Promise.all(
       page.attachments.map(async (row) => ({ messageId: row.messageId, view: await sign(row) })),
     );
-    // The list/detail phoneFull of this conversation: phones in text and sender names are masked
-    // unless it is true (a recalled message has no text).
-    const { phoneFull } = page;
     return messagePageSchema.parse({
       items: page.rows.map((row) => ({
         id: row.id,
@@ -240,15 +263,17 @@ export class InboxService {
     return markReadResultSchema.parse(result);
   }
 
-  async done(
-    actor: InboxActor,
-    sendAccess: ScopeAccess,
-    id: string,
-    rawBody: unknown,
-  ): Promise<ConversationDoneResult> {
-    if (sendAccess.userId !== actor.userId) throw new TypeError('done access is for the caller');
+  /** Scoped by chat.send alone, read with the update (a grant revoked or narrowed after the
+   * guard's check is honoured): none = 403, out of that scope = 404. */
+  async done(actor: InboxActor, id: string, rawBody: unknown): Promise<ConversationDoneResult> {
     if (!conversationDoneBodySchema.safeParse(rawBody ?? {}).success) throw badRequest();
-    const result = await withTenant(actor.tenantId, (tx) => markDone(tx, sendAccess, id));
+    const result = await withTenant(actor.tenantId, async (tx) => {
+      const loaded = await loadEffectivePermissions(tx, actor.userId);
+      if (loaded === undefined) throw new AppException(401, AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
+      const send = scopeOf(loaded.effective, 'chat.send');
+      if (send === undefined) throw new AppException(403, PERMISSION_DENIED);
+      return markDone(tx, { userId: actor.userId, scope: verifiedScope(send) }, id);
+    });
     return conversationDoneResultSchema.parse(result);
   }
 }
