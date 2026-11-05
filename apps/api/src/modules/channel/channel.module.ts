@@ -6,6 +6,8 @@ import { AuditModule } from '../audit/audit.module.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { ChannelAccountController } from './channel-account.controller.js';
+import { ChannelHealthController } from './channel-health.controller.js';
+import { ChannelHealthService } from './channel-health.service.js';
 import { ChannelAccountService } from './channel-account.service.js';
 import { ChannelQrReader, CHANNEL_REDIS_OPTIONS } from './channel-qr.js';
 
@@ -13,8 +15,9 @@ export const CHANNEL_REDIS = Symbol('CHANNEL_REDIS');
 
 @Module({
   imports: [AuditModule, RbacModule],
-  controllers: [ChannelAccountController],
+  controllers: [ChannelHealthController, ChannelAccountController],
   providers: [
+    { provide: ChannelHealthService, useFactory: () => new ChannelHealthService() },
     {
       provide: CHANNEL_REDIS,
       inject: [API_CONFIG],

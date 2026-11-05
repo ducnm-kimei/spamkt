@@ -598,6 +598,8 @@ describe('route access metadata', () => {
           'GET /branches/:id': 'authenticated',
           'PATCH /branches/:id': 'permission:tenant.settings',
           'GET /channel-accounts': 'permission:channel.connect', // S2-11c
+          'GET /channel-accounts/health': 'permission:channel.view', // S2-12b
+          'GET /channel-accounts/status': 'permission:chat.view',
           'POST /channel-accounts': 'permission:channel.connect',
           'GET /channel-accounts/:id/qr': 'permission:channel.connect',
           'POST /channel-accounts/:id/rescan': 'permission:channel.connect',

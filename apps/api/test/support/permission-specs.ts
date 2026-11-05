@@ -69,6 +69,8 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
 const pwOf = new Map<string, string>();
 
 export const ROUTE_SPECS: Record<string, RouteSpec> = {
+  'GET /channel-accounts/health': { kind: 'none' },
+  'GET /channel-accounts/status': { kind: 'none' },
   'GET /channel-accounts': { kind: 'none' },
   'POST /channel-accounts': {
     kind: 'none',
