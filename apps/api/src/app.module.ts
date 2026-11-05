@@ -17,6 +17,8 @@ import { TenantProfileModule } from './modules/tenant/tenant.module.js';
 import { BranchModule } from './modules/branch/branch.module.js';
 import { ChannelModule } from './modules/channel/channel.module.js';
 import { ChatModule } from './modules/chat/chat.module.js';
+import { RealtimeModule } from './modules/realtime/realtime.module.js';
+import type { RealtimeOptions } from './modules/realtime/realtime.server.js';
 import { UserModule } from './modules/user/user.module.js';
 import { PlatformAuthModule } from './modules/platform/auth/platform-auth.module.js';
 import { createPlatformGuard } from './modules/platform/auth/platform.guard.js';
@@ -87,7 +89,7 @@ export async function createApp(
   config: ApiConfig,
   logger: AppLogger = createLogger(config.logLevel),
   modules: readonly (Type | DynamicModule)[] = [],
-  { tenantResolver }: { tenantResolver?: TenantResolver } = {},
+  options: { tenantResolver?: TenantResolver; realtime?: RealtimeOptions } = {},
 ): Promise<NestExpressApplication> {
   // Fail closed: an api without its auth settings would have no way to check a token.
   const { auth } = config;
@@ -96,13 +98,14 @@ export async function createApp(
   const imports = [
     ApiConfigModule.forRoot(config),
     loggerModule(logger),
-    TenantModule.forRoot(tenantResolver),
+    TenantModule.forRoot(options.tenantResolver),
     AuthModule,
     RbacModule,
     TenantProfileModule,
     BranchModule,
     ChannelModule,
     ChatModule,
+    RealtimeModule.forRoot(options.realtime), // S2-15: Socket.IO on this HTTP server (api only)
     UserModule,
     AuditLogModule,
     // Without the platform settings neither the guard nor these routes exist: 404 (fail closed).
