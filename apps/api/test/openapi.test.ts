@@ -222,6 +222,9 @@ describe('OpenAPI generation', () => {
       '/conversations', // S2-13b
       '/conversations/counts',
       '/conversations/{id}',
+      '/conversations/{id}/done', // S2-13c
+      '/conversations/{id}/messages',
+      '/conversations/{id}/read',
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',

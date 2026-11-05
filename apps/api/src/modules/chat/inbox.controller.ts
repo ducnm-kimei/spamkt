@@ -2,8 +2,9 @@
 // (chat.view); the conversation scope (chat.view ∪ chat.queue) and the phone flag are built in the
 // service, in the same transaction as the read. Out of scope, another tenant's or a malformed id:
 // the same 404. no-store on every response (the app middleware also covers errors).
-import { Controller, Get, Header, Inject, Param, Query, Req } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags } from '@nestjs/swagger';
+// "Done" (US-INB-08) checks chat.send and is scoped by chat.send alone (no queue part).
+import { Controller, Get, Header, HttpCode, Inject, Param, Post, Query, Req } from '@nestjs/common';
+import { ApiBody, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags } from '@nestjs/swagger';
 import {
   API_ERROR_CODES,
   INBOX_CONVERSATION_STATUSES,
@@ -12,7 +13,10 @@ import {
   INBOX_QUEUE_FILTERS,
   type ConversationCounts,
   type ConversationDetail,
+  type ConversationDoneResult,
   type ConversationList,
+  type MarkReadResult,
+  type MessagePage,
 } from '@spamkt/shared';
 import type { Request } from 'express';
 import { AppException } from '../../platform/errors/problem.filter.js';
@@ -22,7 +26,16 @@ import { RequirePermission } from '../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../rbac/permission.guard.js';
 import { INVALID_BRANCH_FILTER, parseBranchFilter } from '../rbac/scope-sql.js';
-import { ConversationCountsDto, ConversationDetailDto, ConversationListDto } from './inbox.dto.js';
+import {
+  ConversationCountsDto,
+  ConversationDetailDto,
+  ConversationDoneBodyDto,
+  ConversationDoneResultDto,
+  ConversationListDto,
+  MarkReadBodyDto,
+  MarkReadResultDto,
+  MessagePageDto,
+} from './inbox.dto.js';
 import { InboxService } from './inbox.service.js';
 
 function queryOf(query: unknown) {
@@ -37,6 +50,19 @@ const BRANCH_IDS = {
   schema: { type: 'string', description: 'Comma-separated UUIDs or all.' },
 } as const;
 const INVALID_QUERY = `Invalid query (${API_ERROR_CODES.BAD_REQUEST}, ${INVALID_BRANCH_FILTER}).`;
+const ID_PARAM = { name: 'id', schema: { type: 'string', format: 'uuid' } } as const;
+const LIMIT = {
+  name: 'limit',
+  required: false,
+  schema: {
+    type: 'integer',
+    minimum: 1,
+    maximum: INBOX_PAGE_MAX_LIMIT,
+    default: INBOX_PAGE_DEFAULT_LIMIT,
+  },
+} as const;
+const NOT_FOUND = `Missing, out of scope or another tenant's (${API_ERROR_CODES.NOT_FOUND}, same body).`;
+const NO_CHAT_VIEW = 'Missing chat.view and chat.queue (PERMISSION_DENIED).';
 
 @ApiTags('conversations')
 @Controller('conversations')
@@ -48,16 +74,7 @@ export class InboxController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ operationId: 'listConversations', summary: 'List scoped conversations.' })
   @ApiQuery({ name: 'cursor', required: false, schema: { type: 'string' } })
-  @ApiQuery({
-    name: 'limit',
-    required: false,
-    schema: {
-      type: 'integer',
-      minimum: 1,
-      maximum: INBOX_PAGE_MAX_LIMIT,
-      default: INBOX_PAGE_DEFAULT_LIMIT,
-    },
-  })
+  @ApiQuery(LIMIT)
   @ApiQuery(BRANCH_IDS)
   @ApiQuery({
     name: 'channelAccountId',
@@ -109,5 +126,56 @@ export class InboxController {
     const { filter } = queryOf(req.query);
     scopeAccessOf(req, 'chat.view', filter);
     return guarded(this.inbox.detail(actorOf(req), id, auditContextOf(req)));
+  }
+
+  @Get(':id/messages')
+  @RequirePermission('chat.view')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'listConversationMessages', summary: 'Page conversation messages.' })
+  @ApiParam(ID_PARAM)
+  @ApiQuery({ name: 'cursor', required: false, schema: { type: 'string' } })
+  @ApiQuery(LIMIT)
+  @ApiOkResponse({ type: MessagePageDto })
+  @ApiProblemResponse(400, `Invalid query (${API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_CHAT_VIEW)
+  @ApiProblemResponse(404, NOT_FOUND)
+  async messages(@Req() req: Request, @Param('id') id: string): Promise<MessagePage> {
+    scopeAccessOf(req, 'chat.view');
+    return guarded(this.inbox.messages(actorOf(req), id, req.query));
+  }
+
+  @Post(':id/read')
+  @HttpCode(200)
+  @RequirePermission('chat.view')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'markConversationRead', summary: 'Move my read marker.' })
+  @ApiParam(ID_PARAM)
+  @ApiBody({ type: MarkReadBodyDto, required: false })
+  @ApiOkResponse({ type: MarkReadResultDto })
+  @ApiProblemResponse(400, `Invalid body (${API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_CHAT_VIEW)
+  @ApiProblemResponse(404, `${NOT_FOUND} Also a message outside this conversation.`)
+  async read(@Req() req: Request, @Param('id') id: string): Promise<MarkReadResult> {
+    scopeAccessOf(req, 'chat.view');
+    return guarded(this.inbox.read(actorOf(req), id, req.body as unknown));
+  }
+
+  @Post(':id/done')
+  @HttpCode(200)
+  @RequirePermission('chat.send')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'markConversationDone', summary: 'Mark a conversation done.' })
+  @ApiParam(ID_PARAM)
+  @ApiBody({ type: ConversationDoneBodyDto, required: false })
+  @ApiOkResponse({ type: ConversationDoneResultDto })
+  @ApiProblemResponse(400, `Invalid body (${API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'Missing chat.send (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, `${NOT_FOUND} Outside the chat.send scope too.`)
+  async done(@Req() req: Request, @Param('id') id: string): Promise<ConversationDoneResult> {
+    const access = scopeAccessOf(req, 'chat.send');
+    return guarded(this.inbox.done(actorOf(req), access, id, req.body as unknown));
   }
 }

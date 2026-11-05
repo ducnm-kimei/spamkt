@@ -2,14 +2,25 @@
 // responses are parsed by those schemas. Never a Zalo id or a CDN URL.
 import { ApiProperty } from '@nestjs/swagger';
 import {
+  INBOX_ATTACHMENT_KINDS,
+  INBOX_ATTACHMENT_STATUSES,
+  INBOX_CONTENT_KINDS,
   INBOX_CONVERSATION_STATUSES,
   INBOX_PAGE_MAX_LIMIT,
+  INBOX_SEND_STATUSES,
+  MESSAGE_ORIGINS,
   UNREAD_COUNT_CAP,
   threadTypeSchema,
   type ConversationCounts,
   type ConversationDetail,
+  type ConversationDoneResult,
   type ConversationList,
   type ConversationListItem,
+  type InboxAttachment,
+  type InboxMessage,
+  type MarkReadBody,
+  type MarkReadResult,
+  type MessagePage,
 } from '@spamkt/shared';
 
 type ChannelAccountView = ConversationDetail['channelAccount'];
@@ -70,6 +81,67 @@ export class ConversationDetailDto extends ConversationListItemDto implements Co
   @ApiProperty({ type: ConversationCustomerDto, nullable: true })
   customer!: ConversationCustomerDto | null;
 }
+const CODE = '^[a-z0-9_]{1,64}$';
+const SIZE = { type: 'integer', minimum: 0, nullable: true } as const;
+const NAME = { type: String, nullable: true, minLength: 1, maxLength: 2000 } as const;
+// A signed link valid at most 5 minutes; null when not stored (or no storage configured).
+const MEDIA_URL = { type: String, format: 'uri', nullable: true } as const;
+export class InboxAttachmentDto implements InboxAttachment {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ enum: [...INBOX_ATTACHMENT_KINDS] }) kind!: InboxAttachment['kind'];
+  @ApiProperty({ enum: [...INBOX_ATTACHMENT_STATUSES] }) status!: InboxAttachment['status'];
+  @ApiProperty({ type: String, nullable: true }) mimeType!: string | null;
+  @ApiProperty(SIZE) sizeBytes!: number | null;
+  @ApiProperty(SIZE) width!: number | null;
+  @ApiProperty(SIZE) height!: number | null;
+  @ApiProperty(NAME) fileName!: string | null;
+  @ApiProperty(MEDIA_URL) url!: string | null;
+  @ApiProperty(MEDIA_URL) thumbnailUrl!: string | null;
+  @ApiProperty({ type: String, nullable: true, pattern: CODE }) errorCode!: string | null;
+}
+export class InboxMessageSenderDto implements NonNullable<InboxMessage['sentBy']> {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ minLength: 1 }) name!: string;
+}
+export class InboxMessageDto implements InboxMessage {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ format: 'date-time' }) sentAt!: string;
+  @ApiProperty({ enum: [...DIRECTIONS] }) direction!: InboxMessage['direction'];
+  @ApiProperty({ enum: [...MESSAGE_ORIGINS] }) origin!: InboxMessage['origin'];
+  @ApiProperty({ enum: [...INBOX_CONTENT_KINDS] }) contentKind!: InboxMessage['contentKind'];
+  @ApiProperty({ type: String, nullable: true, maxLength: 20000, description: 'null if recalled.' })
+  text!: string | null;
+  @ApiProperty() recalled!: boolean;
+  @ApiProperty({ type: String, enum: [...INBOX_SEND_STATUSES], nullable: true })
+  sendStatus!: InboxMessage['sendStatus'];
+  @ApiProperty({ type: String, nullable: true, pattern: CODE }) sendError!: string | null;
+  @ApiProperty({ type: String, format: 'uuid', nullable: true }) externalMessageId!: string | null;
+  @ApiProperty({ type: InboxMessageSenderDto, nullable: true })
+  sentBy!: InboxMessageSenderDto | null;
+  @ApiProperty(NAME) senderName!: string | null;
+  @ApiProperty({ type: [InboxAttachmentDto], maxItems: 100 }) attachments!: InboxAttachmentDto[];
+}
+export class MessagePageDto implements MessagePage {
+  @ApiProperty({ type: [InboxMessageDto], maxItems: INBOX_PAGE_MAX_LIMIT })
+  items!: InboxMessageDto[];
+  @ApiProperty({ type: String, nullable: true, description: 'Opaque cursor of older messages.' })
+  nextCursor!: string | null;
+}
+export class MarkReadBodyDto implements MarkReadBody {
+  @ApiProperty({ required: false, format: 'uuid', description: 'Default: the last message.' })
+  messageId?: string;
+}
+export class MarkReadResultDto implements MarkReadResult {
+  @ApiProperty({ format: 'uuid' }) conversationId!: string;
+  @ApiProperty({ format: 'date-time' }) lastReadAt!: string;
+  @ApiProperty({ type: 'integer', minimum: 0, maximum: UNREAD_COUNT_CAP }) unreadCount!: number;
+}
+export class ConversationDoneBodyDto {}
+export class ConversationDoneResultDto implements ConversationDoneResult {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ enum: ['done'] }) status!: 'done';
+  @ApiProperty({ format: 'date-time' }) statusAt!: string;
+}
 export const INBOX_MODELS = {
   ConversationListItemDto,
   ConversationListDto,
@@ -77,4 +149,12 @@ export const INBOX_MODELS = {
   ConversationChannelAccountDto,
   ConversationCustomerDto,
   ConversationDetailDto,
+  InboxAttachmentDto,
+  InboxMessageSenderDto,
+  InboxMessageDto,
+  MessagePageDto,
+  MarkReadBodyDto,
+  MarkReadResultDto,
+  ConversationDoneBodyDto,
+  ConversationDoneResultDto,
 };
