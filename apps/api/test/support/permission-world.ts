@@ -27,7 +27,7 @@ import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { withTenant } from '../../src/platform/db/index.js';
 import { createProvisionedTenant, createTestPlan } from './provisioned-tenant-fixture.js';
 import { openSession } from './session-http.js';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 export const SYSTEM_COLUMNS = ['owner', 'manager', 'doctor', 'sale', 'technician'] as const;
 export const PASSWORD = 'Mat khau thu nghiem 123';
@@ -227,6 +227,31 @@ export async function addChannelAccount(t: TenantWorld): Promise<string> {
     if (!result.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
     return result.id;
   });
+}
+
+/** S2-13: a fresh unassigned user conversation (new customer, one inbound text) on a fresh
+ * account, so only chain-wide (`all`) scopes reach it. Explicit SQL as spa_app; returns its id. */
+export async function addConversation(t: TenantWorld): Promise<string> {
+  const accountId = await addChannelAccount(t);
+  const [customerId, id] = [uuidv7(), uuidv7()];
+  await withTenant(t.tenantId, async (tx) => {
+    const { rows } = await tx.execute<{ branchId: string }>(
+      sql`SELECT branch_id AS "branchId" FROM channel_accounts WHERE id = ${accountId}`,
+    );
+    const branchId = rows[0]?.branchId;
+    if (branchId === undefined) throw new Error('FIXTURE_ACCOUNT_MISSING');
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
+      VALUES (${customerId}, ${t.tenantId}, ${branchId}, 'zalo')`);
+    await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      VALUES (${id}, ${t.tenantId}, ${branchId}, ${accountId}, ${customerId}, 'user',
+        ${`thr-${uuidv7()}`}, 'new', now(), now())`);
+    await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+        channel_account_id, direction, origin, msg_type, content_kind, zalo_msg_id, received_at)
+      VALUES (${uuidv7()}, ${t.tenantId}, now(), ${id}, ${accountId}, 'inbound', 'customer',
+        'webchat', 'text', ${`z-${uuidv7()}`}, now())`);
+  });
+  return id;
 }
 
 /** A fresh custom role with exactly `grants`, assigned to nobody. */

@@ -9,6 +9,7 @@ import { send } from './http.js';
 import {
   addBranch,
   addChannelAccount,
+  addConversation,
   addRole,
   addStaff,
   type Actor,
@@ -107,6 +108,8 @@ export async function makeTarget(
       return { id: loc === 'q3' ? tenant.q3 : tenant.q1, loc };
     case 'channelAccount':
       return { id: await addChannelAccount(tenant), loc: 'chain' };
+    case 'conversation':
+      return { id: await addConversation(tenant), loc: 'chain' };
     case 'role':
       return { id: await addRole(tenant), loc: 'chain' };
     case 'mySession': {

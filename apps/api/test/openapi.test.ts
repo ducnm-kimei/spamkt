@@ -99,6 +99,7 @@ import { TENANT_MODELS } from '../src/modules/tenant/tenant.controller.js';
 import { ROLE_MODELS } from '../src/modules/rbac/roles.dto.js';
 import { CHANNEL_ACCOUNT_MODELS } from '../src/modules/channel/channel-account.controller.js';
 import { CHANNEL_HEALTH_MODELS } from '../src/modules/channel/channel-health.controller.js';
+import { INBOX_MODELS } from '../src/modules/chat/inbox.dto.js';
 import { BRANCH_MODELS } from '../src/modules/branch/branch.controller.js';
 import { AUDIT_LOG_MODELS } from '../src/modules/audit/audit-log.dto.js';
 import { STAFF_MODELS } from '../src/modules/user/staff.dto.js';
@@ -218,6 +219,9 @@ describe('OpenAPI generation', () => {
       '/channel-accounts/{id}',
       '/channel-accounts/{id}/qr',
       '/channel-accounts/{id}/rescan',
+      '/conversations', // S2-13b
+      '/conversations/counts',
+      '/conversations/{id}',
       '/dev/push/subscribe', // development-only, documented with an inert config (S0-11c)
       '/dev/push/test',
       '/healthz',
@@ -653,6 +657,7 @@ describe('pagination schemas', () => {
         ...Object.keys(BRANCH_MODELS),
         ...Object.keys(CHANNEL_ACCOUNT_MODELS),
         ...Object.keys(CHANNEL_HEALTH_MODELS),
+        ...Object.keys(INBOX_MODELS),
         ...Object.keys(ROLE_MODELS),
         ...Object.keys(STAFF_MODELS),
         ...Object.keys(AUDIT_LOG_MODELS),
