@@ -17,24 +17,26 @@ export function isProbeUnconfirmed(
   row: { sessionState: SessionState; lastProbeAt: Date | string | null },
   asOf: Date,
 ): boolean {
-  return (
-    row.sessionState === 'connected' &&
-    (row.lastProbeAt === null || asOf.getTime() - instant(row.lastProbeAt) > CHANNEL_PROBE_STALE_MS)
-  );
+  if (row.sessionState !== 'connected') return false;
+  if (row.lastProbeAt === null) return true;
+  const age = asOf.getTime() - instant(row.lastProbeAt);
+  return !Number.isFinite(age) || age > CHANNEL_PROBE_STALE_MS;
 }
 
 export function channelAvailabilityOf(
-  row: { sessionState: SessionState; statusChangedAt: Date | string },
+  row: {
+    sessionState: SessionState;
+    statusChangedAt: Date | string;
+    lastProbeAt: Date | string | null;
+  },
   asOf: Date,
 ): ChannelAvailability {
   if (['qr_required', 'taken_over', 'blocked'].includes(row.sessionState)) return 'degraded';
-  if (
-    (row.sessionState === 'disconnected' || row.sessionState === 'connecting') &&
-    asOf.getTime() - instant(row.statusChangedAt) > CHANNEL_DEGRADED_AFTER_MS
-  ) {
-    return 'degraded';
-  }
-  return 'ok';
+  if (!Number.isFinite(asOf.getTime() - instant(row.statusChangedAt))) return 'degraded';
+  const reference = row.sessionState === 'connected' ? row.lastProbeAt : row.statusChangedAt;
+  if (reference === null) return 'degraded';
+  const age = asOf.getTime() - instant(reference);
+  return !Number.isFinite(age) || age > CHANNEL_DEGRADED_AFTER_MS ? 'degraded' : 'ok';
 }
 
 export const channelHealthQuerySchema = z.strictObject({
@@ -46,7 +48,7 @@ export const channelHealthQuerySchema = z.strictObject({
     .pipe(z.number().int().min(1).max(CHANNEL_HEALTH_LIST_MAX_LIMIT))
     .default(CHANNEL_HEALTH_LIST_DEFAULT_LIMIT),
 });
-const branchNameSchema = z.string().min(1).max(200);
+const branchNameSchema = z.string().min(1);
 export const channelHealthItemSchema = z.strictObject({
   id: z.uuid(),
   branchId: z.uuid(),

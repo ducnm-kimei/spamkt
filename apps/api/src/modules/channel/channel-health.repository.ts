@@ -1,6 +1,7 @@
 // S2-12: every function runs inside the caller's withTenant; RLS decides the tenant.
 // Server scope is applied through scopedWhere before pagination.
 import {
+  CHANNEL_HEALTH_LIST_MAX_LIMIT,
   channelAvailabilityOf,
   channelHealthListSchema,
   channelStatusListSchema,
@@ -26,11 +27,20 @@ import {
 export const CHANNEL_ACCOUNT_RESOURCE: ScopedResource = { branchId: channelAccounts.branchId };
 type ListOptions = { cursor?: string; limit: number; asOf: Date };
 
+function assertLimit(limit: number): void {
+  if (!Number.isInteger(limit) || limit < 1 || limit > CHANNEL_HEALTH_LIST_MAX_LIMIT) {
+    throw new RangeError(
+      `Channel health limit must be an integer from 1 to ${CHANNEL_HEALTH_LIST_MAX_LIMIT}`,
+    );
+  }
+}
+
 export async function listChannelHealth(
   tx: Tx,
   access: ScopeAccess,
   { cursor, limit, asOf }: ListOptions,
 ): Promise<ChannelHealthList> {
+  assertLimit(limit);
   // Gateway instants and the caller's clock can differ slightly at window boundaries.
   const rows = await tx
     .select({
@@ -88,12 +98,14 @@ export async function listChannelStatus(
   access: ScopeAccess,
   { cursor, limit, asOf }: ListOptions,
 ): Promise<ChannelStatusList> {
+  assertLimit(limit);
   const rows = await tx
     .select({
       id: channelAccounts.id,
       branchId: channelAccounts.branchId,
       sessionState: channelAccounts.sessionState,
       statusChangedAt: channelAccounts.statusChangedAt,
+      lastProbeAt: channelAccounts.lastProbeAt,
       branchName: branches.name,
     })
     .from(channelAccounts)
@@ -139,7 +151,7 @@ export async function chatViewBranchScope(tx: Tx, userId: string): Promise<Scope
       role: {
         ...assignment.role,
         grants: assignment.role.grants.map((grant) =>
-          grant.permission === 'chat.view' && grant.scope !== 'all'
+          grant.permission === 'chat.view' && grant.scope === 'assigned'
             ? { ...grant, scope: 'branch' }
             : grant,
         ),

@@ -215,6 +215,65 @@ describe('channel health repository', () => {
     expect((await status(a)).items[1]?.status).toBe('ok');
   });
 
+  it.each([0, -1, 101, 1.5, NaN, Infinity])('rejects limit %s before querying', async (limit) => {
+    const a = await fixture();
+    await withTenant(a.tenantId, async (tx) => {
+      const queries = spyClientQueries();
+      try {
+        for (const list of [listChannelHealth, listChannelStatus]) {
+          await expect(list(tx, access(a), { limit, asOf })).rejects.toThrow(
+            new RangeError('Channel health limit must be an integer from 1 to 100'),
+          );
+        }
+        expect(queries.calls).toHaveLength(0);
+      } finally {
+        queries.restore();
+      }
+    });
+  });
+
+  it('degrades connected status for missing or stale probes', async () => {
+    const a = await fixture();
+    await setState(a, a.a1, 'connected', before(0), null);
+    await setState(a, a.a2, 'connected', before(0), before(300_001));
+    expect((await status(a)).items.map((item) => item.status)).toEqual(['degraded', 'degraded']);
+    await setState(a, a.a1, 'connected', before(0), before(300_000));
+    await setState(a, a.a2, 'connected', before(0), before(60_000));
+    expect((await status(a)).items.map((item) => item.status)).toEqual(['ok', 'ok']);
+  });
+
+  it('returns long branch names without failing either response schema', async () => {
+    const a = await fixture();
+    const name = `Branch ${a.q1} ${'x'.repeat(201)}`;
+    await withTenant(a.tenantId, (tx) =>
+      tx.update(branches).set({ name }).where(eq(branches.id, a.q1)),
+    );
+    for (const list of [health, status]) {
+      expect((await list(a)).items.find((item) => item.branchId === a.q1)?.branchName).toBe(name);
+    }
+  });
+
+  it('does not promote an invalid chat.view own grant into branch access', async () => {
+    const a = await fixture();
+    const roleId = uuidv7();
+    await withTenant(a.tenantId, async (tx) => {
+      await tx
+        .insert(roles)
+        .values({ id: roleId, tenantId: a.tenantId, name: `Invalid ${roleId}` });
+      await tx.insert(rolePermissions).values([
+        { tenantId: a.tenantId, roleId, permissionKey: 'chat.view', scope: 'own' },
+        { tenantId: a.tenantId, roleId, permissionKey: 'customer.view', scope: 'branch' },
+      ]);
+      await tx.insert(userBranchRoles).values({
+        tenantId: a.tenantId,
+        userId: a.userId,
+        branchId: a.q1,
+        roleId,
+      });
+      expect(await chatViewBranchScope(tx, a.userId)).toBeUndefined();
+    });
+  });
+
   it('derives chat branches from assignments without mutating loaded grants', async () => {
     const a = await fixture();
     const sale = uuidv7(),

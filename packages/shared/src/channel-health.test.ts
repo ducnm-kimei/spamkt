@@ -62,14 +62,66 @@ describe('channelAvailabilityOf', () => {
     ),
   )('$sessionState at age $age → $expected', ({ sessionState, age, expected }) => {
     const statusChangedAt = before(age);
-    expect(channelAvailabilityOf({ sessionState, statusChangedAt }, asOf)).toBe(expected);
+    const lastProbeAt = asOf;
+    expect(channelAvailabilityOf({ sessionState, statusChangedAt, lastProbeAt }, asOf)).toBe(
+      expected,
+    );
     expect(
-      channelAvailabilityOf({ sessionState, statusChangedAt: statusChangedAt.toISOString() }, asOf),
+      channelAvailabilityOf(
+        {
+          sessionState,
+          statusChangedAt: statusChangedAt.toISOString(),
+          lastProbeAt: lastProbeAt.toISOString(),
+        },
+        asOf,
+      ),
+    ).toBe(expected);
+  });
+});
+
+describe('invalid timestamps', () => {
+  it.each(['not-a-date', new Date(NaN)])('fails closed for %s', (invalid) => {
+    const row = { sessionState: 'connected' as const, statusChangedAt: asOf, lastProbeAt: asOf };
+    expect(isProbeUnconfirmed({ ...row, lastProbeAt: invalid }, asOf)).toBe(true);
+    expect(isProbeUnconfirmed(row, new Date(NaN))).toBe(true);
+    expect(channelAvailabilityOf({ ...row, lastProbeAt: invalid }, asOf)).toBe('degraded');
+    for (const sessionState of SESSION_STATES) {
+      expect(channelAvailabilityOf({ ...row, sessionState, statusChangedAt: invalid }, asOf)).toBe(
+        'degraded',
+      );
+      expect(channelAvailabilityOf({ ...row, sessionState }, new Date(NaN))).toBe('degraded');
+    }
+  });
+});
+
+describe('connected availability', () => {
+  it.each([
+    { probe: null, expected: 'degraded' },
+    { probe: before(0), expected: 'ok' },
+    { probe: before(300_000), expected: 'ok' },
+    { probe: before(300_001), expected: 'degraded' },
+  ])('probe $probe → $expected', ({ probe, expected }) => {
+    const row = { sessionState: 'connected' as const, statusChangedAt: asOf, lastProbeAt: probe };
+    expect(channelAvailabilityOf(row, asOf)).toBe(expected);
+    expect(
+      channelAvailabilityOf(
+        {
+          ...row,
+          statusChangedAt: asOf.toISOString(),
+          lastProbeAt: probe?.toISOString() ?? null,
+        },
+        asOf,
+      ),
     ).toBe(expected);
   });
 });
 
 describe('health contracts', () => {
+  it('accepts branch names longer than 200 characters', () => {
+    const branchName = 'B'.repeat(201);
+    expect(channelHealthItemSchema.parse({ ...health, branchName }).branchName).toBe(branchName);
+    expect(channelStatusItemSchema.parse({ ...status, branchName }).branchName).toBe(branchName);
+  });
   it('accepts the bounded public projections', () => {
     expect(channelHealthItemSchema.parse(health)).toEqual(health);
     expect(channelStatusItemSchema.parse(status)).toEqual(status);
