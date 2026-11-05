@@ -93,6 +93,9 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /conversations': { kind: 'none' },
   'GET /conversations/counts': { kind: 'none' },
   'GET /conversations/:id': { kind: 'conversation' },
+  'GET /conversations/:id/messages': { kind: 'conversation' },
+  'POST /conversations/:id/read': { kind: 'conversation', body: () => ({}) },
+  'POST /conversations/:id/done': { kind: 'conversation', body: () => ({}) },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {
