@@ -71,9 +71,9 @@ async function conversation(
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source,
         display_name) VALUES (${customerId}, ${tenantId}, ${branchId}, 'zalo', ${name})`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_preview)
       VALUES (${id}, ${tenantId}, ${branchId}, ${accountId}, ${customerId}, 'user', ${threadId},
-        'new', now(), now() - ${age}::int * interval '1 second')`);
+        'new', now(), now() - ${age}::int * interval '1 second', ${name})`);
   });
   return { id, customerId };
 }

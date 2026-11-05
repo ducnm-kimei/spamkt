@@ -45,7 +45,11 @@ const nameOf = (name: string | null, phoneFull: boolean) =>
 
 function itemOf(row: ConversationRow): ConversationListItem {
   const { phoneFull, ...item } = row;
-  return { ...item, name: nameOf(row.name, phoneFull) };
+  return {
+    ...item,
+    name: nameOf(row.name, phoneFull),
+    lastMessagePreview: nameOf(row.lastMessagePreview, phoneFull),
+  };
 }
 
 @Injectable()
