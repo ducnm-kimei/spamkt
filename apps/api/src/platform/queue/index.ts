@@ -4,10 +4,15 @@
 // WITH CHECK rejects another tenant's job; any refusal aborts the transaction (no swallow-and-commit).
 // Send jobs: the account must be the tenant's. enqueue takes it only as an AccountRef minted by
 // verifyAccount(tx, id, accountBelongsToTenant), valid in that tx only (forged/reused refs refused);
-// a send processor needs the same hook and re-checks it in the job's transaction (permanent
-// JOB_ACCOUNT_FOREIGN). FOLLOW-UP (S0-10g/S2): implement AccountOwnership on channel_accounts (RLS).
+// a send queue's processor needs an AccountOwnership hook (accountOfTenant, channel-account.repository)
+// and a refusal is permanent (JOB_ACCOUNT_FOREIGN). A handler gets the check in its own job
+// transaction. A runner gets it once, in a separate short withTenant before run(): it is not held
+// over the runner's I/O, so the send runner (S2-14c) must re-check tenant and account in the
+// transaction that claims the message.
 // jobProcessor: envelope -> queue -> known (type, version) -> data -> account -> handler in
-// withTenant(envelope.tenantId), or a runner with short inTenant transactions. An unknown version
+// withTenant(envelope.tenantId), or a runner with short inTenant transactions. A runner may
+// delay(ms) or rateLimit(ms) its job:
+// DelayedError / RateLimitError pass through unlogged, spending no attempt. An unknown version
 // (rolling deploy) is delayed 30 s without spending an attempt, for up to 24 h after it was added. Handler errors: 23505 completes the job as
 // `duplicate` (re-delivery: a colliding unique write must be the idempotency marker); the permanent
 // sets below fail at once; the rest (40001, 40P01, class 42 mid-deploy, connection loss) retry.
@@ -32,7 +37,7 @@ import {
   SHARED_QUEUES,
 } from '@spamkt/shared';
 import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
-import { DelayedError, type Job, UnrecoverableError } from 'bullmq';
+import { DelayedError, type Job, RateLimitError, UnrecoverableError } from 'bullmq';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { z } from 'zod';
@@ -159,6 +164,7 @@ export interface JobContext {
   readonly jobId: string; // the outbox event id, the same on every delivery
   readonly finalAttempt?: boolean; // BullMQ retry budget, not attachment download count
   readonly channelAccountId?: string; // a send job's account (the queue's, the tenant's)
+  readonly addedAt?: number; // job.timestamp: when the job was added (ms since epoch)
 }
 
 /** One version of a job type's handler; its data is valid for the catalogue schema. */
@@ -171,6 +177,10 @@ export interface JobRunner {
     data: Record<string, unknown>,
     job: JobContext & {
       inTenant<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
+      /** Moves the job back to delayed for `ms` (no attempt spent); never returns. */
+      delay(ms: number): Promise<never>;
+      /** Rate-limits the queue for `ms` (options.rateLimit) and requeues the job; never returns. */
+      rateLimit(ms: number): Promise<never>;
     },
   ): Promise<void>;
 }
@@ -181,9 +191,13 @@ export type JobHandlers = {
 };
 
 export interface JobProcessorOptions {
-  readonly accountBelongsToTenant?: AccountOwnership; // required for a send queue
+  /** Required for a send queue. Despite the name, the send processor (S2-14c) passes
+   * `accountOfTenant` (any lifecycle), not the repository's active-only `accountBelongsToTenant`:
+   * a removed account's queued messages must reach the runner and fail `channel_removed`. */
+  readonly accountBelongsToTenant?: AccountOwnership;
   readonly unknownDelayMs?: number; // an unknown (type, version): retry delay and maximum age
   readonly unknownMaxAgeMs?: number;
+  readonly rateLimit?: (ms: number) => Promise<unknown>; // the queue's worker.rateLimit
 }
 
 export type ProcessorJob = Pick<Job, 'data' | 'timestamp' | 'moveToDelayed'> &
@@ -257,7 +271,6 @@ export function jobProcessor(
       if (String(Number(version)) !== version || !jobDataSchema(type as JobType, +version)) {
         throw new Error('job version not in the catalogue');
       }
-      if (account && !('handle' in handler)) throw new Error('a send queue requires handle');
       registry.set(`${type}@${version}`, handler);
     }
   }
@@ -291,12 +304,26 @@ export function jobProcessor(
       jobId: jobId!,
       channelAccountId: account,
       finalAttempt: (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts ?? 1),
+      addedAt: job.timestamp,
+    };
+    const delay = async (ms: number): Promise<never> => {
+      await job.moveToDelayed(Date.now() + ms, token);
+      throw new DelayedError();
+    };
+    const rateLimit = async (ms: number): Promise<never> => {
+      if (!options.rateLimit) return delay(ms);
+      await options.rateLimit(ms);
+      throw new RateLimitError();
     };
     try {
       if (!('handle' in handler)) {
+        if (account && !(await withTenant(envelope.tenantId, (tx) => owns!(tx, account))))
+          throw new JobRejectedError('JOB_ACCOUNT_FOREIGN');
         await handler.run(data.data as Record<string, unknown>, {
           ...context,
           inTenant: (fn) => withTenant(envelope.tenantId, fn),
+          delay,
+          rateLimit,
         });
       } else
         await withTenant(envelope.tenantId, async (tx) => {
@@ -305,6 +332,7 @@ export function jobProcessor(
           await handler.handle(tx, data.data as Record<string, unknown>, context);
         });
     } catch (error) {
+      if (error instanceof DelayedError || error instanceof RateLimitError) throw error;
       const fixed = classify(error);
       if (fixed === 'duplicate') {
         logger.warn('job.duplicate', { ...fields, outcome: 'duplicate', err: error });

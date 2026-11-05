@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { branches, channelAccounts, users } from '../../src/db/schema/index.js';
 import {
   accountBelongsToTenant,
+  accountOfTenant,
   CHANNEL_ACCOUNT_COLUMNS,
   createChannelAccount,
   listChannelAccounts,
@@ -73,6 +74,25 @@ describe('accountBelongsToTenant', () => {
       expect(await accountBelongsToTenant(tx, 'not-a-uuid')).toBe(false);
       await tx.execute(sql`ROLLBACK TO SAVEPOINT malformed_id`);
     });
+  });
+});
+
+describe('accountOfTenant', () => {
+  it('accepts own accounts of any lifecycle and refuses foreign or malformed ids', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    const own = await create(a);
+    const foreign = await create(b);
+    if (!own.ok || !foreign.ok) throw new Error('fixture creation refused');
+    const of = (tenantId: string, id: string) =>
+      withTenant(tenantId, (tx) => accountOfTenant(tx, id));
+    expect(await of(a.tenantId, own.id)).toBe(true);
+    expect(await of(a.tenantId, foreign.id)).toBe(false);
+    for (const id of [uuidv7(), 'not-a-uuid']) expect(await of(a.tenantId, id)).toBe(false);
+    await remove(a, own.id);
+    expect(await of(a.tenantId, own.id)).toBe(true); // removed is still the tenant's account
+    expect(await withTenant(a.tenantId, (tx) => accountBelongsToTenant(tx, own.id))).toBe(false);
+    expect(await of(b.tenantId, own.id)).toBe(false);
   });
 });
 

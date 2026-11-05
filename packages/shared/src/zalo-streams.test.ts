@@ -12,6 +12,14 @@ import {
   parseZaloEventsStreamKey,
   zaloGatewayGroup,
   zaloPinnedKey,
+  ZALO_SEND_COMMAND_PREFIX,
+  ZALO_SEND_COMMAND_TTL_S,
+  ZALO_SEND_MAX_ATTEMPT,
+  zaloSendClaimKey,
+  zaloSendCommandKey,
+  zaloSendReplyKey,
+  zaloSendRequestSchema,
+  parseZaloSendCommandKey,
 } from './zalo-streams.ts';
 
 const id = '0199a000-0000-7000-8000-0000000000a1';
@@ -96,4 +104,70 @@ it('keeps the core dead letter separate and fixes its codes', () => {
     'unsupported_event',
     'attempts_exhausted',
   ]);
+});
+
+describe('send command contract', () => {
+  const msg = '0199a000-0000-7000-8000-0000000000b2';
+  const command = {
+    tenantId: '0199a000-0000-7000-8000-0000000000c3',
+    channelAccountId: id,
+    externalMessageId: msg,
+    origin: 'staff',
+    priority: 'manual',
+    threadType: 'user',
+    threadId: '123456789',
+    content: { type: 'text', text: 'Xin chào' },
+    quoteMsgId: null,
+  };
+  it('builds lowercase per-account keys and round trips the command key', () => {
+    expect(ZALO_SEND_COMMAND_PREFIX).toBe('zalo:send:cmd:');
+    expect(ZALO_SEND_COMMAND_TTL_S).toBeGreaterThan(0);
+    expect(ZALO_SEND_COMMAND_TTL_S).toBeLessThanOrEqual(600); // minutes, not forever
+    expect(zaloSendCommandKey(id.toUpperCase())).toBe(`zalo:send:cmd:${id}`);
+    expect(zaloSendClaimKey(id.toUpperCase(), msg.toUpperCase(), 0)).toBe(
+      `zalo:send:claim:${id}:${msg}:0`,
+    );
+    expect(zaloSendReplyKey(id, msg, ZALO_SEND_MAX_ATTEMPT)).toBe(`zalo:send:reply:${id}:${msg}:9`);
+    expect(parseZaloSendCommandKey(zaloSendCommandKey(id))).toBe(id);
+  });
+  it.each(['', 'secret', `${id}x`])('refuses invalid ids (%j)', (bad) => {
+    expect(() => zaloSendCommandKey(bad)).toThrow(TypeError);
+    for (const build of [zaloSendClaimKey, zaloSendReplyKey]) {
+      expect(() => build(bad, msg, 0)).toThrow(TypeError);
+      expect(() => build(id, bad, 0)).toThrow(TypeError);
+    }
+  });
+  it.each([-1, 10, 1.5, Number.NaN])('refuses attempt %d', (attempt) => {
+    for (const build of [zaloSendClaimKey, zaloSendReplyKey])
+      expect(() => build(id, msg, attempt)).toThrow(TypeError);
+  });
+  it.each([
+    `zalo:send:cmd:${id.toUpperCase()}`,
+    `zalo:events:${id}`,
+    `zalo:send:claim:${id}`,
+    'zalo:send:cmd:',
+    `zalo:send:cmd:${id}:x`,
+  ])('ignores non-command keys (%s)', (key) => {
+    expect(parseZaloSendCommandKey(key)).toBeNull();
+  });
+  it('parses a strict versioned envelope only', () => {
+    const request = { version: 1, attempt: 0, notAfter: 1_793_000_000_000, command };
+    expect(zaloSendRequestSchema.safeParse(request).success).toBe(true);
+    expect(zaloSendRequestSchema.safeParse({ ...request, attempt: 9 }).success).toBe(true);
+    for (const value of [
+      { ...request, extra: true },
+      { ...request, version: 2 },
+      { ...request, attempt: -1 },
+      { ...request, attempt: 10 },
+      { ...request, attempt: 1.5 },
+      { version: 1, attempt: 0, command },
+      { ...request, notAfter: 0 },
+      { ...request, notAfter: 1.5 },
+      { ...request, notAfter: '1793000000000' },
+      { ...request, command: { ...command, extra: true } },
+      { ...request, command: { ...command, content: { type: 'text', text: ' ' } } },
+      { version: 1, attempt: 0, notAfter: 1_793_000_000_000 },
+    ])
+      expect(zaloSendRequestSchema.safeParse(value).success).toBe(false);
+  });
 });

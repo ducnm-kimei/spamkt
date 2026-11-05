@@ -21,7 +21,8 @@ import type { SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
 import { CHILD_MODULE, childEnv, createSupervisor, forkChild, RECONCILE_MS } from './runtime.js';
 import type { GatewayDb, ListedAccount } from '../db/gateway-db.js';
-import type { SessionChild } from './supervisor.js';
+import { type SessionChild, Supervisor } from './supervisor.js';
+import { SendCommandServer } from './send-server.js';
 
 vi.mock('node:child_process', () => ({ fork: vi.fn() }));
 
@@ -138,6 +139,14 @@ describe('createSupervisor', () => {
     expect(child).toEqual({ NODE_ENV: 'test', ...runtime });
     expect(child).not.toHaveProperty('ZALO_CREDENTIALS_KEY_FILE');
     expect(child).not.toHaveProperty('ZALO_ACCOUNTS');
+  });
+
+  it('env-account mode builds no send server', () => {
+    const start = vi.spyOn(SendCommandServer.prototype, 'start');
+    const log = createGatewayLogger('silent');
+    expect(createSupervisor(env, { fork: () => new FakeChild(), log })).toBeInstanceOf(Supervisor);
+    expect(start).not.toHaveBeenCalled();
+    start.mockRestore();
   });
 
   it('builds no default that is overridden (no key file read)', () => {
@@ -267,8 +276,29 @@ describe('DB runtime reconciliation', () => {
         socket.status = 'end';
       }),
     });
+    // The send server's blocking socket: BRPOP stays pending until the socket is disconnected.
+    const order: string[] = [];
+    const blocking = Object.assign(new EventEmitter(), {
+      options: {},
+      connect: vi.fn(async () => void order.push('send-server')),
+      brpop: vi.fn(
+        () =>
+          new Promise<null>((_resolve, reject) =>
+            blocking.once('closed', () => reject(new Error('Connection is closed.'))),
+          ),
+      ),
+      disconnect: vi.fn(() => {
+        order.push(s.children[0]!.sent.some((m) => m.type === 'stop') ? 'late' : 'closed');
+        blocking.emit('closed');
+      }),
+    });
+    const setAccounts = vi.spyOn(SendCommandServer.prototype, 'setAccounts');
+    socket.psubscribe.mockImplementation(async () => {
+      order.push('psubscribe');
+      return 1;
+    });
     const redis = {
-      duplicate: vi.fn(() => socket),
+      duplicate: vi.fn().mockReturnValueOnce(socket).mockReturnValueOnce(blocking),
       set: vi.fn(async () => 'OK'),
       del: vi.fn(async () => 1),
       disconnect: vi.fn(),
@@ -277,8 +307,16 @@ describe('DB runtime reconciliation', () => {
     const s = setupDb(async () => redis as unknown as Redis);
     s.sup.start();
     await until(() => s.children[0]?.sent[0]?.type === 'start');
-    expect(redis.duplicate).toHaveBeenCalledWith({ lazyConnect: true });
+    expect(redis.duplicate).toHaveBeenCalledTimes(2);
+    expect(redis.duplicate).toHaveBeenNthCalledWith(1, { lazyConnect: true });
+    expect(redis.duplicate).toHaveBeenNthCalledWith(2, { lazyConnect: true });
     expect(socket.psubscribe).toHaveBeenCalledWith(CHANNEL_ACCOUNT_COMMAND_PATTERN);
+    expect(order).toEqual(['psubscribe', 'send-server']); // after the command subscriber
+    await until(() => setAccounts.mock.calls.at(-1)?.[0]?.[0] === A.channelAccountId);
+    // The first listing wakes the idle send server at once (no wait for its block time).
+    const woke = Date.now();
+    await until(() => blocking.brpop.mock.calls.length > 0);
+    expect(Date.now() - woke).toBeLessThan(1_000);
     const image = 'iVBORw0KGgoAAAANSUhEUg==';
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
     s.children[0]!.emit('message', { type: 'qr', ...A, image, expiresAt });
@@ -304,12 +342,49 @@ describe('DB runtime reconciliation', () => {
     await until(() => s.listAccounts.mock.calls.length === 2);
     const stop = s.sup.stop();
     await until(() => s.children[0]!.sent.some((m) => m.type === 'stop'));
+    expect(order.at(-1)).toBe('closed'); // before the supervisor stops any child
     expect(socket.punsubscribe).toHaveBeenCalledWith(CHANNEL_ACCOUNT_COMMAND_PATTERN);
     expect(socket.quit).toHaveBeenCalledOnce();
     s.children[0]!.exit(CHILD_EXIT.stopped);
     await stop;
     expect(redis.del).toHaveBeenCalledWith(zaloQrKey(A.channelAccountId));
     expect(redis.disconnect).toHaveBeenCalledOnce();
+    setAccounts.mockRestore();
+  });
+  it('serves only the running accounts of each listing through the send server', async () => {
+    const B = { ...A, channelAccountId: '0199d000-0000-7000-8000-0000000000b2' };
+    const setAccounts = vi.spyOn(SendCommandServer.prototype, 'setAccounts');
+    const start = vi.spyOn(SendCommandServer.prototype, 'start').mockResolvedValue();
+    const close = vi.spyOn(SendCommandServer.prototype, 'close').mockResolvedValue();
+    const socket = Object.assign(new EventEmitter(), {
+      status: 'wait',
+      options: {},
+      connect: vi.fn(async () => undefined),
+      psubscribe: vi.fn(async () => 1),
+      disconnect: vi.fn(),
+    });
+    const redis = { duplicate: vi.fn(() => socket), disconnect: vi.fn() };
+    const s = setupDb(async () => redis as unknown as Redis);
+    s.listAccounts.mockResolvedValue([
+      { ...A, desiredState: 'running' },
+      { ...B, desiredState: 'stopped' },
+    ]);
+    s.sup.start();
+    await until(() => setAccounts.mock.calls.at(-1)?.[0]?.[0] === A.channelAccountId);
+    expect(start).toHaveBeenCalledOnce();
+    expect(setAccounts).toHaveBeenLastCalledWith([A.channelAccountId]); // B is stopped
+    s.listAccounts.mockResolvedValue([
+      { ...A, desiredState: 'running' },
+      { ...B, desiredState: 'running' },
+    ]);
+    s.tickReconcile();
+    await until(() => setAccounts.mock.calls.at(-1)?.[0]?.length === 2);
+    expect(setAccounts).toHaveBeenLastCalledWith([A.channelAccountId, B.channelAccountId]);
+    const stop = s.sup.stop();
+    for (const child of s.children) child.exit(CHILD_EXIT.stopped);
+    await stop;
+    expect(close).toHaveBeenCalledOnce();
+    for (const spy of [start, setAccounts, close]) spy.mockRestore();
   });
   it('lists initially and every 60 s; listing failure preserves running children; stop cancels polling and closes DB', async () => {
     const s = setupDb();

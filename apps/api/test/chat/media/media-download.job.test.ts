@@ -103,10 +103,14 @@ async function run(
   overrides: Partial<Parameters<JobRunner['run']>[1]> = {},
 ) {
   const handler = handlers['media.download']![1] as JobRunner;
-  await handler.run(
-    { messageId: f.messageId },
-    { tenantId, jobId: uuidv7(), inTenant: (fn) => withTenant(tenantId, fn), ...overrides },
-  );
+  await handler.run({ messageId: f.messageId }, {
+    tenantId,
+    jobId: uuidv7(),
+    inTenant: (fn) => withTenant(tenantId, fn),
+    delay: () => Promise.reject(new Error('delay not expected')),
+    rateLimit: () => Promise.reject(new Error('rateLimit not expected')),
+    ...overrides,
+  } as Parameters<JobRunner['run']>[1]);
 }
 afterEach(() => h.stop());
 afterAll(async () => {

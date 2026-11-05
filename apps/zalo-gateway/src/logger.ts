@@ -27,6 +27,7 @@ export const GATEWAY_LOG = {
   ipcRejected: 'ipc.rejected',
   devHttpStarted: 'dev_http.started', // the development QR/send server (dev/server.ts)
   devHttpRejected: 'dev_http.rejected', // a refused request: its stable code only
+  sendCommand: 'send.command', // a core send command: its stable code, account, attempt
 } as const;
 export type GatewayLogMessage = (typeof GATEWAY_LOG)[keyof typeof GATEWAY_LOG];
 
