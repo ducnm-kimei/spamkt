@@ -73,6 +73,8 @@ async function finish(tx: Tx, msg: SendTarget, status: 'failed' | 'unknown', cod
 /** `queued` -> `failed` with `code` (also `channel_removed`, and an expired job's last error). */
 export const markSendFailed = (tx: Tx, msg: SendTarget, code: string) =>
   finish(tx, msg, 'failed', code);
+/** `queued` -> `unknown` (never resent: the echo reconciles it, #63). */
+export const markSendUnknown = (tx: Tx, msg: SendTarget) => finish(tx, msg, 'unknown', 'unknown');
 
 /** Applies a decision to the row; only a `queued` row changes (a re-delivery changes nothing). */
 export async function applySendDecision(
@@ -83,6 +85,10 @@ export async function applySendDecision(
 ): Promise<void> {
   switch (decision.action) {
     case 'sent':
+      // Same lock as the echo handler (ingest lockAccount): result and echo then merge in order,
+      // whichever lands first (invariant 5), instead of both creating a visible row.
+      await tx.execute(sql`SELECT 1 FROM channel_accounts WHERE id = ${account.id}::uuid
+        FOR NO KEY UPDATE`);
       return applySentResult(tx, account, decision.result);
     case 'retry': // its code replaces the processor's in-flight marker: a new attempt may follow
       await tx.execute(sql`UPDATE messages SET send_error = ${decision.code}, updated_at = now()
@@ -92,6 +98,6 @@ export async function applySendDecision(
     case 'failed':
       return markSendFailed(tx, msg, decision.code);
     case 'unknown':
-      return finish(tx, msg, 'unknown', 'unknown');
+      return markSendUnknown(tx, msg);
   }
 }

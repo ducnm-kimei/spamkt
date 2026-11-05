@@ -82,6 +82,23 @@ async function replyBy(conn: Redis, replyKey: string, deadline: number): Promise
   }
 }
 
+/** Fences an attempt the core never pushed (claim `core`, NX): true when it can never go out
+ * (this call or an earlier fence holds it); false when the gateway claimed it (it may be sent). */
+export async function fenceSendAttempt(
+  redis: Redis,
+  channelAccountId: string,
+  externalMessageId: string,
+  attempt: number,
+): Promise<boolean> {
+  const key = zaloSendClaimKey(
+    channelAccountId.toLowerCase(),
+    externalMessageId.toLowerCase(),
+    attempt,
+  );
+  const won = await redis.set(key, ZALO_SEND_CLAIM_CORE, 'EX', ZALO_SEND_CLAIM_TTL_S, 'NX');
+  return won === 'OK' || (await redis.get(key)) === ZALO_SEND_CLAIM_CORE;
+}
+
 /**
  * Sends `command` (attempt index 0..ZALO_SEND_MAX_ATTEMPT) through the gateway at most once.
  * `redis` is only a template: each call opens its own connection with `redis.duplicate()` (bounded by

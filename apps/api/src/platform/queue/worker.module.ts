@@ -50,6 +50,7 @@ import {
   type RelayAccountOwnership,
   type RelayLoopOptions,
   relayOwnership,
+  SEND_QUEUES_KEY,
 } from '../outbox/relay.js';
 import {
   createJobLogger,
@@ -99,7 +100,7 @@ export interface WorkerOptions {
 const WORKER_OPTIONS = Symbol('WORKER_OPTIONS');
 type SendTiming = NonNullable<Parameters<typeof createSendHandlers>[0]['timing']>;
 export const MAX_SEND_WORKERS = 500; // per process: each Worker holds a blocking connection
-export const SEND_QUEUES_KEY = `${QUEUE_PREFIX}:send:queues`;
+export { SEND_QUEUES_KEY };
 
 @Injectable()
 export class WorkerRuntime implements OnModuleDestroy {

@@ -317,8 +317,20 @@ export function jobProcessor(
     };
     try {
       if (!('handle' in handler)) {
-        if (account && !(await withTenant(envelope.tenantId, (tx) => owns!(tx, account))))
-          throw new JobRejectedError('JOB_ACCOUNT_FOREIGN');
+        if (account) {
+          let mine: boolean;
+          try {
+            mine = await withTenant(envelope.tenantId, (tx) => owns!(tx, account));
+          } catch (error) {
+            // A send job has attempts: 1, so a throw here would end it and leave its row `queued`
+            // for good: a transient error delays the job instead (a permanent one still fails).
+            if (classify(error) instanceof JobRejectedError) throw error;
+            const code = 'JOB_OWNERSHIP_FAILED';
+            logger.warn('job.delayed', { ...fields, outcome: 'delayed', code });
+            return await delay(delayMs);
+          }
+          if (!mine) throw new JobRejectedError('JOB_ACCOUNT_FOREIGN');
+        }
         await handler.run(data.data as Record<string, unknown>, {
           ...context,
           inTenant: (fn) => withTenant(envelope.tenantId, fn),

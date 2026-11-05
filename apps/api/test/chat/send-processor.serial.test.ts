@@ -731,6 +731,101 @@ describe('send processor: the retry window (owner decision on #462)', () => {
   );
 });
 
+/** Adds a message's send job straight to BullMQ as if added `ageMs` ago (the relay must not). */
+async function addAged(f: Fixture, messageId: string, ageMs: number) {
+  const envelope = await envelopeOf(f, messageId);
+  await drain();
+  await f.queue.add('message.send', envelope.payload, {
+    jobId: relayJobId({ tenantId: f.tenantId, id: envelope.id }),
+    priority: 1,
+    attempts: 1,
+    timestamp: Date.now() - ageMs,
+  });
+  await redis.sadd(SEND_QUEUES_KEY, sendQueueName(f.accountId)); // found at start (discovery)
+  return envelope;
+}
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+describe('send processor: settling an attempt the gateway never took (review round 2)', () => {
+  it.each([
+    ['removed account: failed channel_removed', true, MINUTE, 'failed', 'channel_removed'],
+    ['past the retry window: unknown, no late push', false, 31 * MINUTE, 'unknown', 'unknown'],
+    ['removed, claim too old to trust: unknown', true, 13 * HOUR, 'unknown', 'unknown'],
+  ] as const)(
+    '%s',
+    async (_name, removed, ageMs, status, error) => {
+      const f = await fixture();
+      const gw = gateway(f, viaFake(f));
+      const m = await send(f);
+      await claimedNoDecision(f, m.id); // attempt 0 claimed in the database, never pushed
+      if (removed) await removeAccount(f);
+      await addAged(f, m.id, ageMs);
+      await startSendWorker();
+      await eventually(async () =>
+        expect(await row(f, m.id)).toMatchObject({ status, error, attempts: 1 }),
+      );
+      await pause(1_000);
+      expect(gw.commands).toHaveLength(0);
+      // Fenced: the gateway can never take that attempt now.
+      const claim = zaloSendClaimKey(f.accountId, m.externalMessageId, 0);
+      expect(await redis.get(claim)).toBe(ZALO_SEND_CLAIM_CORE);
+      expect(await statusEvents(f, m.id)).toEqual([expect.objectContaining({ status, error })]);
+    },
+    LONG,
+  );
+
+  it(
+    'an attempt still unsettled after a day is unknown, even while Redis cannot answer',
+    async () => {
+      const f = await fixture();
+      const gw = gateway(f, viaFake(f));
+      const m = await send(f);
+      await claimedNoDecision(f, m.id);
+      // GET of the claim fails (WRONGTYPE): before the bound, settling waits again and again.
+      await redis.rpush(zaloSendClaimKey(f.accountId, m.externalMessageId, 0), 'x');
+      await addAged(f, m.id, 25 * HOUR);
+      await startSendWorker();
+      await eventually(async () =>
+        expect(await row(f, m.id)).toMatchObject({ status: 'unknown', error: 'unknown' }),
+      );
+      expect(gw.commands).toHaveLength(0);
+    },
+    LONG,
+  );
+});
+
+describe('send processor: a pre-push error never ends the job silently (review round 2)', () => {
+  it.each([
+    ['under a day: delayed, still queued', MINUTE, 'queued', null],
+    ['past a day: failed temporary (staff can retry)', 25 * HOUR, 'failed', 'temporary'],
+  ] as const)(
+    '%s',
+    async (_name, ageMs, status, error) => {
+      const f = await fixture();
+      const gw = gateway(f, viaFake(f));
+      const m = await send(f);
+      // The limiter script fails (WRONGTYPE on its hourly set): an error before any push.
+      await redis.set(`spamkt:send-rate:${f.accountId}:all`, 'x');
+      const envelope = await addAged(f, m.id, ageMs);
+      await startSendWorker();
+      const job = await jobOf(f, m.id);
+      expect(job.id).toBe(relayJobId({ tenantId: f.tenantId, id: envelope.id }));
+      if (status === 'queued') {
+        await eventually(async () => expect(await job.getState()).toBe('delayed'));
+      } else {
+        await eventually(async () => expect((await row(f, m.id)).status).toBe('failed'));
+        expect(await statusEvents(f, m.id)).toEqual([
+          expect.objectContaining({ status: 'failed', error: 'temporary' }),
+        ]);
+      }
+      expect(await row(f, m.id)).toMatchObject({ status, error, attempts: 0 });
+      expect(gw.commands).toHaveLength(0);
+    },
+    LONG,
+  );
+});
+
 describe('send processor: limits and priority (invariant 6)', () => {
   it(
     'the hourly cap makes the job wait: nothing reaches the gateway, the row stays queued',

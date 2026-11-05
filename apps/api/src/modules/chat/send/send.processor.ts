@@ -6,14 +6,22 @@
 // whose run died (crash, stalled job, failed write after the push): the next run settles THAT
 // attempt again (sendThroughGateway never pushes a claimed attempt twice: claim `gateway` -> its
 // stored reply or no_result -> unknown; claim `core` -> not sent) and never claims a new one (#63).
-// No logging.
+// An attempt with no gateway claim is fenced (claim `core`) before a guard decides it: removed
+// account -> failed channel_removed; past the retry window or CLAIM_SAFE_MS -> unknown (a late push
+// is worse than an unknown the echo reconciles). Nothing runs past SETTLE_MAX_MS: unknown. A job
+// never throws (attempts: 1 would leave its row `queued` for good). No logging.
 import { sendCommandSchema, type SendPriority, ZALO_SEND_MAX_ATTEMPT } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
 import type { Tx } from '../../../platform/db/index.js';
 import type { JobHandlers, JobRunner } from '../../../platform/queue/index.js';
 import type { LockedAccount } from '../../channel/inbound/ingest.js';
-import { GATEWAY_REDIS_OPTIONS, type GatewayTiming, sendThroughGateway } from './gateway-client.js';
+import {
+  fenceSendAttempt,
+  GATEWAY_REDIS_OPTIONS,
+  type GatewayTiming,
+  sendThroughGateway,
+} from './gateway-client.js';
 import {
   CORE_SEND_LIMITS,
   type CoreSendLimits,
@@ -42,8 +50,15 @@ const IN_FLIGHT = 'unknown';
 /** Options of the limiter connection (deps.connect): bounded like the gateway client's own, so a
  * limiter command fails within seconds instead of hanging the job while Redis is away. */
 export const SEND_REDIS_OPTIONS = GATEWAY_REDIS_OPTIONS;
-const DAY_MS = 24 * 3_600_000;
+const HOUR_MS = 3_600_000;
+/** A job this old gives up instead of being delayed again: a pre-push error marks the row failed
+ * `temporary` (retryable by staff), an attempt still being settled becomes unknown. */
+const SETTLE_MAX_MS = 24 * HOUR_MS;
+/** Past this age a missing claim key may have expired (ZALO_SEND_CLAIM_TTL_S is 48 h; kept well
+ * below it), so a missing claim no longer proves that the attempt was never taken. */
+const CLAIM_SAFE_MS = 12 * HOUR_MS;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+type Ctx = Parameters<JobRunner['run']>[1];
 
 async function load(tx: Tx, messageId: string): Promise<Row | undefined> {
   const { rows } = await tx.execute<Row>(sql`SELECT m.id::text AS "id", m.sent_at::text AS "sentAt",
@@ -75,16 +90,59 @@ export function createSendHandlers(deps: {
 
   /** The decision write after a push: retried briefly; if it still fails, the job is delayed and
    * the next run settles the same attempt (IN_FLIGHT) from its stored reply, never a new push. */
-  async function record(ctx: Parameters<JobRunner['run']>[1], apply: (tx: Tx) => Promise<void>) {
+  async function record(
+    ctx: Ctx,
+    row: Row,
+    addedAt: number,
+    apply: (tx: Tx) => Promise<void>,
+  ): Promise<'recorded' | 'stop'> {
     for (let i = 0; ; i += 1) {
       try {
-        return await ctx.inTenant(apply);
+        await ctx.inTenant(apply);
+        return 'recorded';
       } catch {
-        // A throw would end the job for good (SEND_JOB_OPTIONS attempts: 1): delay instead.
-        if (i === 2) return ctx.delay(result.SEND_RETRY_BASE_MS);
-        await pause(200 * 2 ** i);
+        if (i < 2) {
+          await pause(200 * 2 ** i);
+          continue;
+        }
+        // A throw would end the job for good (SEND_JOB_OPTIONS attempts: 1): delay instead, but
+        // not forever: past SETTLE_MAX_MS, one last try to mark it unknown, then the job ends.
+        if (now() <= addedAt + SETTLE_MAX_MS) return ctx.delay(result.SEND_RETRY_BASE_MS);
+        await ctx.inTenant((tx) => result.markSendUnknown(tx, row)).catch(() => undefined);
+        return 'stop';
       }
     }
+  }
+
+  /** The guards of a fresh run, for a claimed attempt being settled. Only an attempt the gateway
+   * never took is decided here: it is fenced first (claim `core`, so it can never go out), then a
+   * removed account fails it and a stale one becomes unknown. True when the row was decided. */
+  async function closeStale(ctx: Ctx, row: Row, attempt: number, addedAt: number) {
+    const age = now() - addedAt;
+    const removed = row.account.lifecycle === 'removed';
+    const stale = age > result.SEND_RETRY_WINDOW_MS; // CLAIM_SAFE_MS is longer
+    if (!removed && !stale) return false;
+    const account = row.channelAccountId.toLowerCase();
+    if (!(await fenceSendAttempt(conn(), account, row.externalMessageId, attempt))) return false;
+    if (removed && age <= CLAIM_SAFE_MS) {
+      await ctx.inTenant((tx) => result.markSendFailed(tx, row, 'channel_removed'));
+      const member = `${row.externalMessageId}:${attempt}`;
+      await releaseSend(conn(), account, member).catch(() => undefined); // it was never sent
+    } else await ctx.inTenant((tx) => result.markSendUnknown(tx, row));
+    return true;
+  }
+
+  /** Past SETTLE_MAX_MS, a run that cannot decide gives up without throwing: an attempt in flight
+   * becomes unknown, any other `queued` row fails `temporary` (staff can retry it). */
+  async function giveUp(ctx: Ctx, messageId: string, account: string) {
+    await ctx.inTenant(async (tx) => {
+      const row = await load(tx, messageId);
+      if (!row || row.channelAccountId !== account || row.sendStatus !== 'queued') return;
+      if (row.origin !== 'staff' && row.origin !== 'campaign') return;
+      if (row.sendAttempts > 0 && row.sendError === IN_FLIGHT)
+        await result.markSendUnknown(tx, row);
+      else await result.markSendFailed(tx, row, 'temporary');
+    });
   }
 
   const runner: JobRunner = {
@@ -99,6 +157,10 @@ export function createSendHandlers(deps: {
         if (row.origin !== 'staff' && row.origin !== 'campaign') return;
         const pending = row.sendAttempts - 1; // the last claimed attempt, if any
         if (pending >= 0 && row.sendError === IN_FLIGHT) {
+          // Bounded: an attempt still unsettled after a day is unknown, whatever its claim.
+          if (now() > addedAt + SETTLE_MAX_MS)
+            return await ctx.inTenant((tx) => result.markSendUnknown(tx, row));
+          if (await closeStale(ctx, row, pending, addedAt)) return;
           const member = `${row.externalMessageId}:${pending}`;
           ready = { row, attempt: pending, member, settle: true };
         } else {
@@ -127,12 +189,19 @@ export function createSendHandlers(deps: {
           }
           ready = reserved.ok ? { row, attempt, member, settle: false } : reserved;
         }
-      } catch (error) {
+      } catch {
         // Nothing new was pushed (a claim that committed unseen is settled by the next run), so a
         // later run is safe; that run applies the window. A throw would leave the row `queued`
-        // with no job (attempts: 1), so only a day-old job (the limiter's longest wait) gives up.
-        if (now() < addedAt + DAY_MS) return ctx.delay(result.SEND_RETRY_BASE_MS);
-        throw error;
+        // with no job (attempts: 1): past a day (the limiter's longest wait) the run gives up
+        // instead, and if even that write fails, the job is delayed again.
+        if (now() >= addedAt + SETTLE_MAX_MS) {
+          const done = await giveUp(ctx, String(data.messageId), account).then(
+            () => true,
+            () => false,
+          );
+          if (done) return;
+        }
+        return ctx.delay(result.SEND_RETRY_BASE_MS);
       }
       // Only the bulk share is full: this job alone waits, staff sends keep the queue (inv. 6).
       if ('waitMs' in ready)
@@ -161,7 +230,8 @@ export function createSendHandlers(deps: {
         ? result.decideSendOutcome(outcome, { attemptsMade: attempt + 1, addedAt, now: now() })
         : { action: 'failed', code: 'invalid_command' };
       const locked = { ...row.account, statusChangedAt: new Date(row.account.statusChangedAt) };
-      await record(ctx, (tx) => result.applySendDecision(tx, row, locked, decision));
+      const apply = (tx: Tx) => result.applySendDecision(tx, row, locked, decision);
+      if ((await record(ctx, row, addedAt, apply)) === 'stop') return;
       const free =
         decision.action === 'retry' ||
         (decision.action === 'failed' && NOT_SENT.has(decision.code));

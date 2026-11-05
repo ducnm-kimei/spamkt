@@ -48,6 +48,7 @@ import {
   RELAY_OWNERSHIP_BUDGET_MS,
   RELAY_OWNERSHIP_CONCURRENCY,
   relayOwnership,
+  SEND_QUEUES_KEY,
 } from '../../src/platform/outbox/relay.js';
 import {
   createJobLogger,
@@ -998,11 +999,14 @@ describe('relay: send account ownership (#102)', () => {
       expect(await replay(failing)).toEqual(new Map([[id, 'REPLAY_OWNERSHIP_FAILED']]));
       expect(await queue.getJob(relayJobId({ tenantId, id }))).toBeUndefined();
       expect(await redis.hget(OUTBOX_DEAD_INDEX, id)).not.toBeNull(); // kept for the operator
+      expect(await redis.sismember(SEND_QUEUES_KEY, sendQueueName(account))).toBe(0);
       // Fixed: the account is the tenant's; the replay adds the job and clears the entry.
       owners[account] = tenantId;
       expect(await replay(owns)).toEqual(new Map([[id, 'REPLAYED']]));
       expect(await queue.getJob(relayJobId({ tenantId, id }))).toBeDefined();
       expect(await redis.hget(OUTBOX_DEAD_INDEX, id)).toBeNull();
+      // Its queue joins the discovery set, so a worker picks the replayed job up.
+      expect(await redis.sismember(SEND_QUEUES_KEY, sendQueueName(account))).toBe(1);
       expect(out.lines.map((l) => [l.msg, l.code])).toEqual([
         ['relay.replay_skipped', 'RELAY_ACCOUNT_FOREIGN'],
         ['relay.replay_skipped', 'RELAY_ACCOUNT_UNVERIFIED'],
@@ -1012,6 +1016,7 @@ describe('relay: send account ownership (#102)', () => {
       expect(out.raw()).not.toContain(SECRET);
     } finally {
       await queue.remove(relayJobId({ tenantId, id })).catch(() => undefined);
+      await redis.srem(SEND_QUEUES_KEY, sendQueueName(account));
       await queue.close();
     }
   });

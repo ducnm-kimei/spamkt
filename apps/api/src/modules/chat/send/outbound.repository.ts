@@ -60,7 +60,10 @@ async function loadMessage(tx: Tx, id: string, sentAt: string) {
       m.direction, m.origin, m.content_kind AS "contentKind",
       CASE WHEN m.recalled_at IS NULL THEN m.text END AS "text",
       (m.recalled_at IS NOT NULL) AS "recalled", m.send_status AS "sendStatus",
-      m.send_error AS "sendError", m.external_message_id::text AS "externalMessageId",
+      -- A queued row's 'unknown' is the send processor's in-flight marker, not a result yet.
+      CASE WHEN m.send_status = 'queued' AND m.send_error = 'unknown' THEN NULL
+        ELSE m.send_error END AS "sendError",
+      m.external_message_id::text AS "externalMessageId",
       m.sent_by_user_id::text AS "sentByUserId", u.full_name AS "sentByName",
       m.sender_name AS "senderName", m.conversation_id::text AS "conversationId",
       m.text AS "rawText"
