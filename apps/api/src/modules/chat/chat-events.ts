@@ -2,12 +2,17 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { z } from 'zod';
 import { messageOriginSchema, sessionStateSchema } from '@spamkt/shared';
-import { CONVERSATION_STATUSES, MESSAGE_CONTENT_KINDS } from '../../db/schema/index.js';
+import {
+  CONVERSATION_STATUSES,
+  MESSAGE_CONTENT_KINDS,
+  MESSAGE_SEND_STATUSES,
+} from '../../db/schema/index.js';
 import { DbAccessError, sqlStateOf, type Tx } from '../../platform/db/index.js';
 
 export const MESSAGE_RECEIVED_EVENT = 'message.received';
 export const CONVERSATION_UPDATED_EVENT = 'conversation.updated';
 export const CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT = 'channel_account.status_changed';
+export const MESSAGE_STATUS_CHANGED_EVENT = 'message.status_changed';
 export const CHAT_EVENT_VERSION = 1;
 const instant = z.iso.datetime();
 export const messageReceivedEventSchema = z.strictObject({
@@ -32,8 +37,20 @@ export const channelAccountStatusChangedEventSchema = z.strictObject({
     .nullable(),
   at: instant,
 });
+// S2-14a: a send status change; ids and codes only (no text, no Zalo id).
+export const messageStatusChangedEventSchema = z.strictObject({
+  conversationId: z.uuid(),
+  messageId: z.uuid(),
+  sentAt: instant,
+  status: z.enum(MESSAGE_SEND_STATUSES),
+  error: z
+    .string()
+    .regex(/^[a-z0-9_]{1,64}$/)
+    .nullable(),
+});
 const schemas = {
   [MESSAGE_RECEIVED_EVENT]: messageReceivedEventSchema,
+  [MESSAGE_STATUS_CHANGED_EVENT]: messageStatusChangedEventSchema,
   [CONVERSATION_UPDATED_EVENT]: conversationUpdatedEventSchema,
   [CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT]: channelAccountStatusChangedEventSchema,
 };

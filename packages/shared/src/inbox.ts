@@ -3,7 +3,7 @@
 import { z } from 'zod';
 import { cursorSchema } from './api-contracts.ts';
 import { maskPhone } from './me.ts';
-import { messageOriginSchema, threadTypeSchema } from './messaging.ts';
+import { messageOriginSchema, sendContentSchema, threadTypeSchema } from './messaging.ts';
 
 export const INBOX_PAGE_DEFAULT_LIMIT = 30;
 export const INBOX_PAGE_MAX_LIMIT = 50;
@@ -141,6 +141,27 @@ export const conversationDoneResultSchema = z.strictObject({
   statusAt: instant,
 });
 
+// S2-14a; US-INB-06: send and retry (both answer an inboxMessageSchema message, HTTP 202).
+export const SEND_MESSAGE_TEXT_MAX = 4000;
+/** The 409 codes of send and retry (all map to HTTP 409). */
+export const CHAT_SEND_ERROR_CODES = {
+  CHANNEL_ACCOUNT_REMOVED: 'CHANNEL_ACCOUNT_REMOVED',
+  IDEMPOTENCY_KEY_REUSED: 'IDEMPOTENCY_KEY_REUSED',
+  MESSAGE_NOT_RETRYABLE: 'MESSAGE_NOT_RETRYABLE',
+} as const;
+/** A failed staff message with one of these errors may be retried by hand. */
+export const RETRYABLE_SEND_ERRORS = ['temporary', 'not_connected', 'rate_limited'] as const;
+/** Matches the gateway supervisor's MAX_SEND_ATTEMPT (attempts 0..9). */
+export const MAX_SEND_ATTEMPTS = 10;
+/** `externalMessageId`: the client's idempotency key (lowercased). `text`: the send rule of
+ * sendContentSchema (not blank, at most 4000 code points), kept exactly as written. */
+const sendable = (t: string) => sendContentSchema.safeParse({ type: 'text', text: t }).success;
+export const sendMessageBodySchema = z.strictObject({
+  externalMessageId: z.uuid().transform((v) => v.toLowerCase()),
+  text: z.string().refine(sendable, 'blank or too long'),
+});
+
+export type SendMessageBody = z.input<typeof sendMessageBodySchema>;
 export type ConversationListQuery = z.input<typeof conversationListQuerySchema>;
 export type MessagePageQuery = z.input<typeof messagePageQuerySchema>;
 export type MarkReadBody = z.input<typeof markReadBodySchema>;

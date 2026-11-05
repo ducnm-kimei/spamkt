@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { v7 as uuidv7 } from 'uuid';
 import { DbAccessError, sqlStateOf, type Tx } from '../../src/platform/db/index.js';
-import { CONVERSATION_UPDATED_EVENT, writeChatEvent } from '../../src/modules/chat/chat-events.js';
+import {
+  CONVERSATION_UPDATED_EVENT,
+  MESSAGE_STATUS_CHANGED_EVENT,
+  messageStatusChangedEventSchema,
+  writeChatEvent,
+} from '../../src/modules/chat/chat-events.js';
 import { retryOutcome } from '../../src/modules/channel/inbound/core-consumer.js';
 
 const payload = () => ({
@@ -76,5 +81,38 @@ describe('chat event error boundary', () => {
     [new Error('unexplained processor failure'), 'PROCESS_FAILED'],
   ])('classifies retry without exposing error text', (error, code) => {
     expect(retryOutcome(error)).toEqual({ kind: 'retry', code });
+  });
+});
+
+describe('message.status_changed (S2-14a)', () => {
+  const status = () => ({
+    conversationId: uuidv7(),
+    messageId: uuidv7(),
+    sentAt: new Date().toISOString(),
+    status: 'queued' as const,
+    error: null,
+  });
+  it('accepts the strict shape, with a code or null error', () => {
+    expect(MESSAGE_STATUS_CHANGED_EVENT).toBe('message.status_changed');
+    expect(messageStatusChangedEventSchema.safeParse(status()).success).toBe(true);
+    const failed = { ...status(), status: 'failed', error: 'temporary' };
+    expect(messageStatusChangedEventSchema.safeParse(failed).success).toBe(true);
+  });
+  it.each([
+    ['text', { text: 'xin chao' }],
+    ['threadId', { threadId: 'thr-1' }],
+    ['unknown status', { status: 'sending' }],
+    ['free-text error', { error: 'Lỗi gửi' }],
+    ['non-uuid message', { messageId: 'm-1' }],
+  ])('refuses %s', (_name, extra) => {
+    const parsed = messageStatusChangedEventSchema.safeParse({ ...status(), ...extra });
+    expect(parsed.success).toBe(false);
+  });
+  it('writeChatEvent refuses an extra key before touching the database', async () => {
+    const execute = vi.fn();
+    const tx = { execute } as unknown as Tx;
+    const payload = { ...status(), text: 'xin chao' } as unknown as ReturnType<typeof status>;
+    await expect(writeChatEvent(tx, MESSAGE_STATUS_CHANGED_EVENT, payload)).rejects.toThrow();
+    expect(execute).not.toHaveBeenCalled();
   });
 });

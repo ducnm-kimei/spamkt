@@ -8,6 +8,7 @@ import {
   inboxMessageSchema,
   markReadBodySchema,
   maskPhonesInText,
+  sendMessageBodySchema,
 } from './inbox.ts';
 
 const id = '01900000-0000-7000-8000-000000000001';
@@ -158,5 +159,31 @@ describe('inbox schemas', () => {
     expect(markReadBodySchema.safeParse({ extra: 1 }).success).toBe(false);
     expect(conversationDoneBodySchema.safeParse({}).success).toBe(true);
     expect(conversationDoneBodySchema.safeParse({ status: 'done' }).success).toBe(false);
+  });
+});
+
+describe('sendMessageBodySchema (S2-14a)', () => {
+  const key = '01900000-0000-7000-8000-0000000000ab';
+  const parse = (body: unknown) => sendMessageBodySchema.safeParse(body);
+  const emojis = '😀'.repeat(4000);
+  it.each([
+    ['valid', { externalMessageId: key, text: 'Chào chị' }, true],
+    ['blank', { externalMessageId: key, text: '' }, false],
+    ['whitespace only', { externalMessageId: key, text: ' \n\t ' }, false],
+    ['4000 code points (8000 UTF-16 units)', { externalMessageId: key, text: emojis }, true],
+    ['4001 code points', { externalMessageId: key, text: 'a'.repeat(4001) }, false],
+    ['extra key', { externalMessageId: key, text: 'x', quote: 'y' }, false],
+    ['non-uuid key', { externalMessageId: 'abc', text: 'x' }, false],
+    ['missing text', { externalMessageId: key }, false],
+    ['text not a string', { externalMessageId: key, text: 1 }, false],
+  ] as const)('%s', (_name, body, ok) => {
+    expect(parse(body).success).toBe(ok);
+  });
+
+  it('lowercases the key and keeps the text exactly as written', () => {
+    const text = '  \n  Chào chị\n';
+    const parsed = parse({ externalMessageId: key.toUpperCase(), text });
+    expect(parsed.data).toEqual({ externalMessageId: key, text });
+    expect(emojis).toHaveLength(8000);
   });
 });

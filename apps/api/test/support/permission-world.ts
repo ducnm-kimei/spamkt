@@ -254,6 +254,29 @@ export async function addConversation(t: TenantWorld): Promise<string> {
   return id;
 }
 
+/** S2-14a: a fresh retryable message (failed `temporary` staff message of the tenant's owner) in a
+ * fresh conversation (addConversation: only `all` scopes reach it). Explicit SQL as spa_app. */
+export async function addFailedMessage(t: TenantWorld): Promise<string> {
+  const conversationId = await addConversation(t);
+  const id = uuidv7();
+  await withTenant(t.tenantId, async (tx) => {
+    const [owner] = await tx
+      .select({ userId: userBranchRoles.userId })
+      .from(userBranchRoles)
+      .where(eq(userBranchRoles.roleId, t.roleIds.owner))
+      .limit(1);
+    if (owner === undefined) throw new Error('FIXTURE_OWNER_MISSING');
+    await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+        channel_account_id, direction, origin, msg_type, content_kind, text, external_message_id,
+        send_status, send_error, sent_by_user_id, received_at)
+      SELECT ${id}, ${t.tenantId}, now(), c.id, c.channel_account_id, 'outbound', 'staff',
+        'webchat', 'text', 'goi lai sau', ${uuidv7()}, 'failed', 'temporary', ${owner.userId},
+        now()
+      FROM conversations c WHERE c.id = ${conversationId}`);
+  });
+  return id;
+}
+
 /** A fresh custom role with exactly `grants`, assigned to nobody. */
 export async function addRoleWithGrants(
   t: TenantWorld,

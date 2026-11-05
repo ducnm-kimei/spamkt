@@ -10,6 +10,7 @@ import {
   addBranch,
   addChannelAccount,
   addConversation,
+  addFailedMessage,
   addRole,
   addStaff,
   type Actor,
@@ -110,6 +111,8 @@ export async function makeTarget(
       return { id: await addChannelAccount(tenant), loc: 'chain' };
     case 'conversation':
       return { id: await addConversation(tenant), loc: 'chain' };
+    case 'message':
+      return { id: await addFailedMessage(tenant), loc: 'chain' };
     case 'role':
       return { id: await addRole(tenant), loc: 'chain' };
     case 'mySession': {

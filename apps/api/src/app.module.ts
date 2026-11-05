@@ -126,7 +126,7 @@ export async function createApp(
     const url = req.originalUrl ?? req.url;
     if (
       surfaceOf(url) === 'platform' ||
-      /^\/(?:channel-accounts|conversations)(?:[/?]|$)/i.test(url)
+      /^\/(?:channel-accounts|conversations|messages)(?:[/?]|$)/i.test(url)
     )
       res.setHeader('Cache-Control', 'no-store');
     next();
