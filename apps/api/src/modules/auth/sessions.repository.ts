@@ -27,7 +27,7 @@
 // Revocation is final (trigger keep_once_set keeps the first revoked_at / reason): revoke functions
 // report what THIS call revoked, so exactly one state-transition audit is written.
 // Only digests (SHA-256, token.service.ts) reach these functions: never a raw token.
-import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import {
   refreshTokens,
@@ -160,7 +160,33 @@ export async function isSessionActive(
   tx: Tx,
   principal: { readonly sub: string; readonly sid: string },
 ): Promise<boolean> {
-  const rows = await tx
+  const match = and(eq(userSessions.id, principal.sid), eq(userSessions.userId, principal.sub))!;
+  return (await activeSessions(tx, match)).length === 1;
+}
+
+export const LIVE_SESSION_IDS_MAX = 1_000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The batch isSessionActive (S2-15 realtime): the sids it would accept, in one statement. Pairs
+ * not of lower-case UUIDs are dropped (none: no query); over LIVE_SESSION_IDS_MAX: RangeError. */
+export async function liveSessionIds(
+  tx: Tx,
+  sessions: readonly { readonly sub: string; readonly sid: string }[],
+): Promise<Set<string>> {
+  if (sessions.length > LIVE_SESSION_IDS_MAX) throw new RangeError('too many sessions');
+  const pairs = sessions.filter((s) => UUID.test(s.sub) && UUID.test(s.sid));
+  if (pairs.length === 0) return new Set();
+  const ids = (key: 'sid' | 'sub') => sql`${`{${pairs.map((p) => p[key]).join(',')}}`}::uuid[]`;
+  const rows = await activeSessions(
+    tx,
+    sql`(${userSessions.id}, ${userSessions.userId}) IN (SELECT p.sid, p.sub FROM unnest(${ids('sid')}, ${ids('sub')}) AS p(sid, sub))`,
+  );
+  return new Set(rows.map((row) => row.id));
+}
+
+/** THE active-session condition of both: `match`, live (SESSION_LIVE), the user `active`, the
+ * tenant `active` and not cut off. */
+function activeSessions(tx: Tx, match: SQL) {
+  return tx
     .select({ id: userSessions.id })
     .from(userSessions)
     .innerJoin(
@@ -170,8 +196,7 @@ export async function isSessionActive(
     .innerJoin(tenants, eq(tenants.id, userSessions.tenantId))
     .where(
       and(
-        eq(userSessions.id, principal.sid),
-        eq(userSessions.userId, principal.sub),
+        match,
         SESSION_LIVE,
         eq(users.status, 'active'),
         // The tenant side, on the join (explicit tables): active and not cut off (Q-19 (a)).
@@ -179,7 +204,6 @@ export async function isSessionActive(
         sql`(${tenants.sessionCutoffAt} IS NULL OR ${userSessions.createdAt} > ${tenants.sessionCutoffAt})`,
       ),
     );
-  return rows.length === 1;
 }
 
 export type RotationOutcome =

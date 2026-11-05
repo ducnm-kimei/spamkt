@@ -2,6 +2,7 @@
 # Routing contract:
 #   /healthz, /readyz -> api, path unchanged (public liveness/readiness)
 #   /api, /api/*      -> api, with the /api prefix stripped (/api/healthz reaches the API as /healthz)
+#   /api/socket.io/*  -> api as /socket.io/* (WebSocket upgrade passed through, Host kept; production must keep this path)
 #   else     -> web
 # reverse_proxy keeps the original Host header, so the API and web can resolve the tenant from
 # <tenant>.spa.localhost later. admin.spa.localhost (PLATFORM_HOST's dev default, S1-03) is listed

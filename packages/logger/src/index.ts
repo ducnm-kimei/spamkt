@@ -40,6 +40,8 @@ export const LOG = {
   /** Object storage failed (S1-12e, 503 STORAGE_UNAVAILABLE): error type and HTTP `statusCode`
    * only; never a message, URL, key or bucket. */
   storageDegraded: 'storage degraded',
+  /** Socket.IO degraded (S2-15): fixed `code` + `count`, rate-limited; never token/Host/payload. */
+  realtimeDegraded: 'realtime degraded',
   nestLog: 'nest.log', // any other Nest/app Logger text: only its context is kept
   nestBootstrap: 'nest.bootstrap',
   nestStarted: 'nest.started',
