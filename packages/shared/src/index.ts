@@ -44,4 +44,5 @@ export * from './zalo-streams.ts';
 export * from './channel-accounts.ts';
 export * from './channel-health.ts';
 export * from './inbox.ts';
+export * from './realtime.ts';
 export * from './media-fetch.ts';

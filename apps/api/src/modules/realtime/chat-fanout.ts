@@ -1,0 +1,118 @@
+// Fan-out of chat events to this instance's sockets (S2-15b; US-INB-07; invariants 1, 2, 7;
+// brainstorm H1, D7, D8): each api instance gets every relayed event and serves only its own
+// sockets (never through the adapter). Tenant = the channel's, never the data's. Recipients are
+// recomputed per event (recipients.ts); the payload picks named fields of the outbox data, parsed
+// by the strict client schema (no text, name, phone, Zalo id). At-least-once delivery: the last
+// REALTIME_SEEN_EVENTS ids are remembered; a tenant's events run one after the other.
+import {
+  REALTIME_EVENTS,
+  type RealtimeEventName,
+  realtimeConversationUpdatedSchema as conversationUpdated,
+  realtimeMessageReceivedSchema as messageReceived,
+  realtimeMessageStatusChangedSchema as messageStatusChanged,
+} from '@spamkt/shared';
+import type { z } from 'zod';
+import type { EventSubscription } from '../../platform/outbox/subscriber.js';
+import {
+  CHAT_EVENT_VERSION,
+  CONVERSATION_UPDATED_EVENT,
+  conversationUpdatedEventSchema as updatedData,
+  MESSAGE_RECEIVED_EVENT,
+  MESSAGE_STATUS_CHANGED_EVENT,
+  messageReceivedEventSchema as receivedData,
+  messageStatusChangedEventSchema as statusData,
+} from '../chat/chat-events.js';
+import type { RealtimePayload, RealtimeServer } from './realtime.server.js';
+import {
+  conversationVisible,
+  liveRecipients,
+  type RecipientDeps,
+  type Visible,
+} from './recipients.js';
+
+export const REALTIME_SEEN_EVENTS = 10_000;
+
+export interface FanoutDeps extends RecipientDeps {
+  readonly server: RealtimeServer;
+}
+export type FanOut = (
+  eventId: string,
+  tenantId: string,
+  visible: Visible,
+  event: RealtimeEventName,
+  payload: RealtimePayload,
+) => Promise<void>;
+
+/** The one fan-out implementation of the realtime module (chat events here; phase c reuses it). */
+export function createFanout(deps: FanoutDeps): FanOut {
+  const seen = new Set<string>(); // insertion order: the oldest id goes first
+  const chains = new Map<string, Promise<void>>(); // tenant → tail of its queue, removed drained
+  return (eventId, tenantId, visible, event, payload) => {
+    if (seen.has(eventId)) return Promise.resolve();
+    seen.add(eventId);
+    if (seen.size > REALTIME_SEEN_EVENTS) seen.delete(seen.values().next().value!);
+    const deliver = async (): Promise<void> => {
+      const candidates = deps.server.localSessions(tenantId);
+      if (candidates.size === 0) return;
+      const { recipients, dead } = await liveRecipients(deps, tenantId, candidates, visible);
+      if (dead.length > 0) deps.server.disconnectSessions(tenantId, dead);
+      const sessionIds = [...recipients.values()].flatMap((sids) => [...sids]);
+      if (sessionIds.length > 0) deps.server.emitToSessions(tenantId, sessionIds, event, payload);
+    };
+    const current = (chains.get(tenantId) ?? Promise.resolve()).then(deliver);
+    const tail = current.catch(() => undefined); // the failure is reported through `current`
+    chains.set(tenantId, tail);
+    void tail.then(() => chains.get(tenantId) === tail && chains.delete(tenantId));
+    return current;
+  };
+}
+
+function subscription<T extends { conversationId: string }>(
+  fanOut: FanOut,
+  type: string,
+  schema: z.ZodType<T>,
+  event: RealtimeEventName,
+  pick: (data: T) => RealtimePayload,
+): EventSubscription {
+  const handle: EventSubscription['handle'] = async ({ eventId, tenantId, data }) => {
+    const parsed = data as T;
+    const visible = conversationVisible(parsed.conversationId);
+    await fanOut(eventId, tenantId, visible, event, pick(parsed));
+  };
+  return { type, version: CHAT_EVENT_VERSION, schema, handle };
+}
+
+export function createChatFanout(deps: FanoutDeps): { subscriptions: EventSubscription[] } {
+  const fanOut = createFanout(deps);
+  const ev = REALTIME_EVENTS;
+  return {
+    subscriptions: [
+      subscription(fanOut, MESSAGE_RECEIVED_EVENT, receivedData, ev.messageReceived, (d) =>
+        messageReceived.parse({
+          conversationId: d.conversationId,
+          messageId: d.messageId,
+          sentAt: d.sentAt,
+          direction: d.direction,
+          origin: d.origin,
+          contentKind: d.contentKind,
+        }),
+      ),
+      subscription(fanOut, MESSAGE_STATUS_CHANGED_EVENT, statusData, ev.messageStatusChanged, (d) =>
+        messageStatusChanged.parse({
+          conversationId: d.conversationId,
+          messageId: d.messageId,
+          sentAt: d.sentAt,
+          status: d.status,
+          error: d.error,
+        }),
+      ),
+      subscription(fanOut, CONVERSATION_UPDATED_EVENT, updatedData, ev.conversationUpdated, (d) =>
+        conversationUpdated.parse({
+          conversationId: d.conversationId,
+          status: d.status,
+          lastMessageAt: d.lastMessageAt,
+        }),
+      ),
+    ],
+  };
+}

@@ -5,7 +5,8 @@
 import type { Server as HttpServer } from 'node:http';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { type AppLogger, LOG } from '@spamkt/logger';
-import { API_ERROR_CODES } from '@spamkt/shared';
+import { API_ERROR_CODES, REALTIME_EVENTS, REALTIME_SERVER_PATH } from '@spamkt/shared';
+import type { RealtimeEventName } from '@spamkt/shared';
 import { Redis } from 'ioredis';
 import { Server, type Socket } from 'socket.io';
 import { type ApiConfig, redisOptions } from '../../platform/config/config.module.js';
@@ -16,7 +17,7 @@ import type { TenantPrincipal } from '../auth/auth.guard.js';
 import { LIVE_SESSION_IDS_MAX, liveSessionIds } from '../auth/sessions.repository.js';
 import { authenticateHandshake, type HandshakeDeps } from './realtime-auth.js';
 
-export const REALTIME_SERVER_PATH = '/socket.io';
+export { REALTIME_SERVER_PATH }; // the test harness imports it from here
 export const REALTIME_MAX_SOCKETS_PER_USER = 20;
 export const REALTIME_REVOKED_TTL_MS = 120_000;
 export const REALTIME_REVOKED_MAX = 50_000;
@@ -36,9 +37,11 @@ export interface RealtimeOptions {
   maxSocketsPerUser?: number;
 }
 type NoEvents = Record<string, never>;
+export type RealtimePayload = Readonly<Record<string, unknown>>;
+type Emits = Record<string, (payload: RealtimePayload) => void>; // names: RealtimeEventName
 type Data = { principal: TenantPrincipal };
-type RealtimeSocket = Socket<NoEvents, NoEvents, NoEvents, Data>;
-export type RealtimeIo = Server<NoEvents, NoEvents, NoEvents, Data>;
+type RealtimeSocket = Socket<NoEvents, Emits, NoEvents, Data>;
+export type RealtimeIo = Server<NoEvents, Emits, NoEvents, Data>;
 type Sessions = Map<string, Set<RealtimeSocket>>;
 const refusal = (code: string) => Object.assign(new Error(code), { data: { code } });
 const child = <K, V extends object>(map: Map<K, V>, key: K, make: () => V): V =>
@@ -63,7 +66,7 @@ export class RealtimeServer {
     return this.#io;
   }
   attach(httpServer: HttpServer): void {
-    const io = new Server<NoEvents, NoEvents, NoEvents, Data>(httpServer, {
+    const io = new Server<NoEvents, Emits, NoEvents, Data>(httpServer, {
       path: REALTIME_SERVER_PATH,
       transports: ['websocket'],
       serveClient: false,
@@ -116,6 +119,32 @@ export class RealtimeServer {
     );
     for (const socket of doomed) socket.disconnect(true);
     return doomed.length;
+  }
+  /** ONE emit to the rooms of these sessions of the tenant, on this instance only (io.local: the
+   * adapter would repeat it on every instance); ids not in the local registry are dropped. Returns
+   * how many sockets it reaches. Never a tenant or user room. */
+  emitToSessions(
+    tenantId: string,
+    sessionIds: readonly string[],
+    event: RealtimeEventName,
+    payload: RealtimePayload,
+  ): number {
+    const local = new Map(
+      [...(this.#local.get(tenantId)?.values() ?? [])].flatMap((sessions) => [...sessions]),
+    );
+    const sids = [...new Set(sessionIds)].filter((sid) => local.has(sid));
+    if (sids.length === 0 || this.#io === undefined) return 0;
+    this.#io.local.to(sids.map((sid) => sessionRoom(tenantId, sid))).emit(event, payload);
+    return sids.reduce((n, sid) => n + local.get(sid)!.size, 0);
+  }
+  /** The event subscriber is (again) subscribed. After a loss, events may have been missed: every
+   * local socket, tenant by tenant, is told to reload through the API (brainstorm D9). */
+  subscriberReady(afterLoss: boolean): void {
+    if (!afterLoss) return;
+    for (const [tenantId, users] of [...this.#local]) {
+      const sids = [...users.values()].flatMap((sessions) => [...sessions.keys()]);
+      this.emitToSessions(tenantId, sids, REALTIME_EVENTS.resync, {});
+    }
   }
   localSessions(tenantId: string): ReadonlyMap<string, ReadonlySet<string>> {
     const users = [...(this.#local.get(tenantId) ?? [])];
