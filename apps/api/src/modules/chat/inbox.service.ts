@@ -60,6 +60,11 @@ export interface InboxActor {
 const badRequest = () => new AppException(400, API_ERROR_CODES.BAD_REQUEST);
 const nameOf = (name: string | null, phoneFull: boolean) =>
   name === null || phoneFull ? name : maskPhonesInText(name);
+// A mask can be longer than the digits it hides: cut back to the 20000 code points of the schema.
+const textOf = (text: string | null, phoneFull: boolean) => {
+  const shown = nameOf(text, phoneFull);
+  return shown === null || shown === text ? shown : [...shown].slice(0, 20000).join('');
+};
 
 function cursorOf(cursor: string | undefined): InboxCursor | undefined {
   if (cursor === undefined) return undefined;
@@ -185,9 +190,9 @@ export class InboxService {
     const after = cursorOf(parsed.data.cursor);
     const options = { ...(after === undefined ? {} : { after }), limit: parsed.data.limit };
     const page = await this.inTenant(actor, undefined, async (tx, access, phone) => {
-      const { rows, nextCursor } = await listMessages(tx, access, id, options);
+      const { rows, nextCursor, phoneFull } = await listMessages(tx, access, id, options, phone);
       const shown = rows.filter((row) => !row.recalled).map((row) => row.id);
-      return { rows, nextCursor, attachments: await listAttachments(tx, shown), phone };
+      return { rows, nextCursor, attachments: await listAttachments(tx, shown), phoneFull };
     });
     // Signed after the transaction (local computation, still never inside withTenant).
     const unsigned = { storageKey: null, thumbnailKey: null };
@@ -200,7 +205,9 @@ export class InboxService {
     const views = await Promise.all(
       page.attachments.map(async (row) => ({ messageId: row.messageId, view: await sign(row) })),
     );
-    const senderNameFull = page.phone?.all === true;
+    // The list/detail phoneFull of this conversation: phones in text and sender names are masked
+    // unless it is true (a recalled message has no text).
+    const { phoneFull } = page;
     return messagePageSchema.parse({
       items: page.rows.map((row) => ({
         id: row.id,
@@ -208,14 +215,14 @@ export class InboxService {
         direction: row.direction,
         origin: row.origin,
         contentKind: row.contentKind,
-        text: row.text,
+        text: textOf(row.text, phoneFull),
         recalled: row.recalled,
         sendStatus: row.sendStatus,
         sendError: row.sendError,
         externalMessageId: row.externalMessageId,
         // Staff names are not masked; a name means the join found the sending user.
         sentBy: row.sentByName === null ? null : { id: row.sentByUserId!, name: row.sentByName },
-        senderName: nameOf(row.senderName, senderNameFull),
+        senderName: nameOf(row.senderName, phoneFull),
         attachments: row.recalled
           ? []
           : views.filter((v) => v.messageId === row.id).map((v) => v.view),

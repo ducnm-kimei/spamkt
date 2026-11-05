@@ -6,6 +6,7 @@ import {
   type ConversationDoneResult,
   type MarkReadResult,
   INBOX_PAGE_MAX_LIMIT,
+  type Scope,
   UNREAD_COUNT_CAP,
 } from '@spamkt/shared';
 import { and, desc, eq, isNull, type SQL, sql } from 'drizzle-orm';
@@ -21,6 +22,7 @@ import {
   findConversationInScope,
 } from './conversation-scope.js';
 import { encodeInboxCursor, type InboxCursor } from './inbox-cursor.js';
+import { findConversationPhoneFull } from './inbox.repository.js';
 import type { StoredAttachmentRow } from './media/attachment-view.js';
 
 /** Millisecond ISO text of a timestamptz, made in SQL (no driver date parsing). */
@@ -75,19 +77,23 @@ export function buildMessagePageQuery(
     .limit(limit + 1);
 }
 
+/** `phone`: the caller's customer.phone.full scope (omitted: none, so `phoneFull` is false). */
 export async function listMessages(
   tx: Tx,
   access: ConversationAccess,
   conversationId: string,
   options: Parameters<typeof buildMessagePageQuery>[2],
+  phone?: Scope,
 ) {
   const conversation = await findConversationInScope(tx, access, conversationId);
+  // Same flag as the list and detail: the service masks text and sender names unless true.
+  const phoneFull = await findConversationPhoneFull(tx, access, phone, conversationId);
   const rows = await buildMessagePageQuery(tx, conversationId, options);
   const page = rows.slice(0, options.limit);
   const last = page.at(-1);
   const more = rows.length > options.limit && last !== undefined;
   const nextCursor = more ? encodeInboxCursor(last.cursorAt, last.id) : null;
-  return { conversation, rows: page, nextCursor };
+  return { conversation, phoneFull, rows: page, nextCursor };
 }
 
 // A type alias (tx.execute rows need an index-compatible type), assignable to the S2-09 row.

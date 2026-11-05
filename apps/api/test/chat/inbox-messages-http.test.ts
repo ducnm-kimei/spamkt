@@ -30,14 +30,17 @@ const hostA = `msgs-a-${uuidv7()}.spa.localhost`;
 const hostB = `msgs-b-${uuidv7()}.spa.localhost`;
 const SOURCE_URL = `https://f21-zpc.zdn.vn/jpg/${uuidv7()}.jpg`;
 const RAW_NAME = '0912345678';
+const PHONE_TEXT = `SĐT em ${RAW_NAME}`;
+const MASKED_TEXT = 'SĐT em 09xx xxx 678';
 const secrets: string[] = [SOURCE_URL];
 const texts: string[] = [];
 let server: Server;
 let ta: string;
 let tb: string;
 let actors: Record<string, SignedIn>;
-// c1: q1, Sale = sale (messages + attachments); c3: q1 queue; c4: q2; foreign: tenant B.
-let c: Record<'c1' | 'c3' | 'c4' | 'foreign', string>;
+// c1: q1, Sale = sale (messages + attachments); c3: q1 queue; c4: q2; c5: q1 thread of a
+// customer whose primary branch is q2; foreign: tenant B.
+let c: Record<'c1' | 'c3' | 'c4' | 'c5' | 'foreign', string>;
 let storedId: string;
 let firstMessage: string;
 
@@ -53,27 +56,33 @@ async function account(tenantId: string, branchId: string, userId: string) {
   if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
   return made.id;
 }
-/** A user conversation with two inbound messages (the older one has a phone-like sender name). */
-async function conversation(tenantId: string, branchId: string, accountId: string) {
+/** A user conversation with two inbound messages, both with a phone-like sender name; the newer
+ * one has a phone in its text. The customer's primary branch defaults to the thread's. */
+async function conversation(
+  tenantId: string,
+  branchId: string,
+  accountId: string,
+  customerBranchId = branchId,
+) {
   const [id, customerId, older, newer] = [uuidv7(), uuidv7(), uuidv7(), uuidv7()];
   const ids = [`z-${uuidv7()}`, `z-${uuidv7()}`, `uid-${uuidv7()}`];
   secrets.push(...ids);
   await withTenant(tenantId, async (tx) => {
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${customerId}, ${tenantId}, ${branchId}, 'zalo')`);
+      VALUES (${customerId}, ${tenantId}, ${customerBranchId}, 'zalo')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${id}, ${tenantId}, ${branchId}, ${accountId}, ${customerId}, 'user',
         ${`thr-${uuidv7()}`}, 'new', now() - interval '1 hour', now())`);
-    for (const [messageId, zaloId, age] of [
-      [older, ids[0]!, 60],
-      [newer, ids[1]!, 0],
+    for (const [messageId, zaloId, age, text] of [
+      [older, ids[0]!, 60, 'hello'],
+      [newer, ids[1]!, 0, PHONE_TEXT],
     ] as const) {
       await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
           channel_account_id, direction, origin, msg_type, content_kind, text, zalo_msg_id,
           sender_uid, sender_name, received_at)
         VALUES (${messageId}, ${tenantId}, now() - ${age}::int * interval '1 second', ${id},
-          ${accountId}, 'inbound', 'customer', 'webchat', 'photo', 'hello', ${zaloId}, ${ids[2]!},
+          ${accountId}, 'inbound', 'customer', 'webchat', 'photo', ${text}, ${zaloId}, ${ids[2]!},
           ${RAW_NAME}, now())`);
     }
   });
@@ -175,6 +184,7 @@ beforeAll(async () => {
     c1: c1.id,
     c3: (await conversation(ta, q1, a1)).id,
     c4: (await conversation(ta, q2, a2)).id,
+    c5: (await conversation(ta, q1, a1, q2)).id,
     foreign: (await conversation(tb, qb, ab)).id,
   };
   await asOwnerTenant(ta, (client) =>
@@ -211,13 +221,14 @@ function sameMisses(replies: { status: number; text: string }[]) {
 }
 
 describe('GET /conversations/:id/messages', () => {
-  it('four cases; signed media under the tenant prefix; Sale sees a masked sender', async () => {
+  it('four cases; signed media under the tenant prefix; owner sees full phones', async () => {
     const ok = await call('GET', `/conversations/${c.c1}/messages`, actors.owner!);
     expect(ok.status).toBe(200);
     const items = page(ok.text).items;
     expect(items).toHaveLength(2);
     const first = items.find((item) => item.id === firstMessage)!;
     expect(first.senderName).toBe(RAW_NAME);
+    expect(items.find((item) => item.id !== firstMessage)!.text).toBe(PHONE_TEXT);
     expect(first.attachments.map((a) => a.id)[0]).toBe(storedId);
     const [storedView, pending] = first.attachments;
     expect(storedView).toMatchObject({ status: 'stored', fileName: 'a.jpg' });
@@ -232,9 +243,29 @@ describe('GET /conversations/:id/messages', () => {
       await call('GET', `/conversations/${uuidv7()}/messages`, actors.owner!),
       await call('GET', '/conversations/not-a-uuid/messages', actors.owner!),
     ]);
-    const sale = await call('GET', `/conversations/${c.c1}/messages`, actors.sale!);
-    expect(page(sale.text).items.every((item) => item.senderName === '09xx xxx 678')).toBe(true);
-    expect(sale.text).not.toContain(RAW_NAME);
+  });
+
+  it('phones in text and sender names follow the list phoneFull of the conversation', async () => {
+    const view = async (id: string, actor: SignedIn) => {
+      const reply = await call('GET', `/conversations/${id}/messages`, actor);
+      expect(reply.status).toBe(200);
+      const items = page(reply.text).items;
+      return { reply, items, text: items.map((item) => item.text).filter((t) => t !== 'hello') };
+    };
+    // Sale: no customer.phone.full (the list preview is masked too).
+    const sale = await view(c.c1, actors.sale!);
+    expect(sale.text).toEqual([MASKED_TEXT]);
+    expect(sale.items.every((item) => item.senderName === '09xx xxx 678')).toBe(true);
+    expect(sale.reply.text).not.toContain(RAW_NAME);
+    // Manager: customer.phone.full on q1. The customer of c1 has primary branch q1: full; the
+    // customer of c5 (a q1 thread) has primary branch q2: masked.
+    const inBranch = await view(c.c1, actors.manager!);
+    expect(inBranch.text).toEqual([PHONE_TEXT]);
+    expect(inBranch.items.every((item) => item.senderName === RAW_NAME)).toBe(true);
+    const outside = await view(c.c5, actors.manager!);
+    expect(outside.text).toEqual([MASKED_TEXT]);
+    expect(outside.items.every((item) => item.senderName === '09xx xxx 678')).toBe(true);
+    expect(outside.reply.text).not.toContain(RAW_NAME);
   });
 
   it('validates limit and cursor; pages with the cursor', async () => {

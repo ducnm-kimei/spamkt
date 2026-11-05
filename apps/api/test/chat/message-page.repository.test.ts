@@ -264,6 +264,23 @@ describe('listMessages', () => {
       expect(text).not.toContain(leak);
     }
   });
+
+  it('phoneFull: the list rule (customer primary branch or assignee), else false', async () => {
+    const flag = (access: ConversationAccess, phone?: Scope) =>
+      withTenant(A, async (tx) => {
+        const page = await listMessages(tx, access, conv.cv, { limit: 1 }, phone);
+        return page.phoneFull;
+      });
+    expect(await flag(owner())).toBe(false);
+    expect(await flag(owner(), scope({ all: true }))).toBe(true);
+    // cv's customer has primary branch q1; the sale is one of its assignees, the owner is not.
+    expect(await flag(owner(), scope({ branches: [q1] }))).toBe(true);
+    expect(await flag(owner(), scope({ branches: [q2] }))).toBe(false);
+    expect(await flag(owner(), scope({ assigned: true }))).toBe(false);
+    expect(await flag(saleView(), scope({ assigned: true }))).toBe(true);
+    expect(await flag(saleView())).toBe(false);
+    await miss(A, (tx) => listMessages(tx, q2Only(), conv.cv, { limit: 1 }, scope({ all: true })));
+  });
 });
 
 function decode(cursor: string | null) {

@@ -203,6 +203,23 @@ export async function findConversationDetail(
 }
 export type ConversationDetailRow = Awaited<ReturnType<typeof findConversationDetail>>;
 
+/** The list/detail `phoneFull` flag of one conversation (same scope, same rule); else 404. */
+export async function findConversationPhoneFull(
+  tx: Tx,
+  access: ConversationAccess,
+  phone: Scope | undefined,
+  id: string,
+): Promise<boolean> {
+  if (!z.uuid().safeParse(id).success) throw scopedNotFound();
+  const rows = await tx
+    .select({ phoneFull: phoneFullSql(access, phone).mapWith(Boolean) })
+    .from(conversations)
+    .leftJoin(customers, sameTenant(customers, conversations.customerId))
+    .where(and(eq(conversations.id, id), conversationScopeWhere(access)))
+    .limit(1);
+  return foundInScope(rows).phoneFull;
+}
+
 /** Tab "Chưa phân công": unassigned user threads in scope (UI branch filter included), capped. */
 export async function countUnassigned(tx: Tx, access: ConversationAccess): Promise<number> {
   const { rows } = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS "n" FROM (
