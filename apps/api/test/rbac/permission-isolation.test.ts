@@ -8,6 +8,8 @@
 // Real server, Compose Postgres/Redis; no external service.
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { channelAccounts } from '../../src/db/schema/index.js';
+import { CHANNEL_ACCOUNT_COLUMNS } from '../../src/modules/channel/channel-account.repository.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import {
   actorToken,
@@ -17,7 +19,7 @@ import {
   makeTarget,
 } from '../support/permission-driver.js';
 import { ROUTE_SPECS } from '../support/permission-specs.js';
-import { buildWorld, type World } from '../support/permission-world.js';
+import { addChannelAccount, buildWorld, type World } from '../support/permission-world.js';
 import { bindHost, openSession, type Server, startServer } from '../support/session-http.js';
 
 const server: Server = await startServer();
@@ -40,6 +42,7 @@ const TABLES = [
   'role_permissions',
   'user_branch_roles',
   'branches',
+  'channel_accounts',
   'user_sessions',
   'refresh_tokens',
   'audit_logs',
@@ -52,6 +55,15 @@ async function fingerprint(tenantId: string): Promise<string> {
   return withTenant(tenantId, async (tx) => {
     const parts: string[] = [];
     for (const table of TABLES) {
+      if (table === 'channel_accounts') {
+        // Column grants exclude encrypted credentials; never fingerprint a whole account row.
+        const rows = await tx
+          .select(CHANNEL_ACCOUNT_COLUMNS)
+          .from(channelAccounts)
+          .orderBy(channelAccounts.id);
+        parts.push(`${table}=${JSON.stringify(rows)}`);
+        continue;
+      }
       const r = await tx.execute(
         sql.raw(
           `SELECT count(*)::text || ':' || coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '') AS f FROM ${table} t`,
@@ -67,7 +79,13 @@ async function fingerprint(tenantId: string): Promise<string> {
 async function foreignMarkers(tenantId: string, name: string): Promise<string[]> {
   return withTenant(tenantId, async (tx) => {
     const ids = new Set<string>([tenantId]);
-    for (const table of ['users', 'roles', 'branches', 'user_sessions'] as const) {
+    for (const table of [
+      'users',
+      'roles',
+      'branches',
+      'user_sessions',
+      'channel_accounts',
+    ] as const) {
       const r = await tx.execute(sql.raw(`SELECT id FROM ${table}`));
       for (const row of r.rows as { id: string }[]) ids.add(row.id);
     }
@@ -82,6 +100,7 @@ async function foreignMarkers(tenantId: string, name: string): Promise<string[]>
 
 beforeAll(async () => {
   world = await buildWorld(bindHost);
+  await addChannelAccount(world.b);
   foreign = await foreignMarkers(world.b.tenantId, 'Spa b');
 }, 120_000);
 

@@ -1,7 +1,7 @@
 // S2-11c: real HTTP guards, tenant hosts, bounded public views and ephemeral QR reads.
 // Only Compose Postgres/Redis; no gateway and no external service.
 import type { AddressInfo } from 'node:net';
-import { createLogger } from '@spamkt/logger';
+import { createLogger, LOG } from '@spamkt/logger';
 import {
   channelAccountListSchema,
   channelAccountSchema,
@@ -14,6 +14,7 @@ import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import { branches, userBranchRoles } from '../../src/db/schema/index.js';
+import { SESSION_CHECK_RETRY_AFTER_S } from '../../src/modules/auth/auth.guard.js';
 import {
   createChannelAccount,
   findActiveChannelAccount,
@@ -305,15 +306,22 @@ describe('channel account HTTP lifecycle', () => {
     expect(channelAccountQrSchema.parse(json(empty.text)).qr).toBeNull();
   });
 
-  it('QR unavailability returns a sanitized no-store 503', async () => {
+  it('QR unavailability returns a quiet no-store 503 with Retry-After', async () => {
     const target = await account();
     const spy = vi
       .spyOn(server.app.get(ChannelQrReader), 'read')
       .mockRejectedValueOnce(new ChannelQrUnavailableError());
     try {
-      expect(codeOf(await call('GET', `/channel-accounts/${target.id}/qr`))).toBe(
-        '503 SERVICE_UNAVAILABLE',
+      lines.length = 0;
+      const reply = await call('GET', `/channel-accounts/${target.id}/qr`);
+      expect(codeOf(reply)).toBe('503 SERVICE_UNAVAILABLE');
+      expect(reply.headers['retry-after']).toBe(String(SESSION_CHECK_RETRY_AFTER_S));
+      const logs = lines.map((line) => json(line));
+      expect(logs).toContainEqual(
+        expect.objectContaining({ level: 'warn', msg: LOG.requestCompleted, statusCode: 503 }),
       );
+      expect(logs.filter((line) => line.msg === LOG.requestFailed)).toEqual([]);
+      expect(logs.filter((line) => line.level === 'error' || line.level === 'fatal')).toEqual([]);
     } finally {
       spy.mockRestore();
     }
