@@ -1,0 +1,467 @@
+// S2-13a: inbox conversation repository as spa_app with RLS underneath (four permission cases,
+// tab filters, microsecond cursor, unread count, phone flag, unassigned counter, no thread leak).
+import { type Scope } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { branches, conversations, customers, users } from '../../src/db/schema/index.js';
+import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
+import { type ConversationAccess } from '../../src/modules/chat/conversation-scope.js';
+import {
+  countUnassigned,
+  findConversationDetail,
+  type InboxListOptions,
+  listConversations,
+} from '../../src/modules/chat/inbox.repository.js';
+import { decodeInboxCursor } from '../../src/modules/chat/inbox-cursor.js';
+import { scopedNotFound, verifiedScope } from '../../src/modules/rbac/scope-sql.js';
+import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
+import { AppException } from '../../src/platform/errors/problem.filter.js';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
+
+afterAll(closeDatabase);
+
+// Fixed instants inside the current UTC month (messages partitions cover it).
+const now = new Date();
+const base = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 1);
+const iso = (ms: number) => new Date(base + ms).toISOString();
+
+const USERS = ['owner', 'manager', 'sale', 'otherSale', 'tech'] as const;
+type World = {
+  tenantId: string;
+  user: Record<(typeof USERS)[number], string>;
+  q1: string;
+  q2: string;
+  ca1: string;
+  ca2: string;
+};
+
+async function seedWorld(name: string): Promise<World> {
+  const tenantId = await createTestTenant(name);
+  const w: World = {
+    tenantId,
+    user: Object.fromEntries(USERS.map((u) => [u, uuidv7()])) as World['user'],
+    q1: uuidv7(),
+    q2: uuidv7(),
+    ca1: uuidv7(),
+    ca2: uuidv7(),
+  };
+  await withTenant(tenantId, async (tx) => {
+    await tx.insert(users).values(
+      USERS.map((u) => ({
+        id: w.user[u],
+        tenantId,
+        fullName: u,
+        email: `${uuidv7()}@spa.vn`,
+        status: 'active' as const,
+      })),
+    );
+    for (const [branchId, accountId] of [
+      [w.q1, w.ca1],
+      [w.q2, w.ca2],
+    ]) {
+      await tx.insert(branches).values({ id: branchId!, tenantId, name: `Branch ${branchId}` });
+      const input = {
+        id: accountId!,
+        tenantId,
+        branchId: branchId!,
+        kind: 'zalo_personal' as const,
+      };
+      const made = await createChannelAccount(tx, { ...input, createdBy: w.user.owner }, 1);
+      expect(made).toEqual({ ok: true, id: accountId });
+    }
+  });
+  return w;
+}
+
+type ConvSpec = {
+  branch: 'q1' | 'q2';
+  group?: boolean;
+  at: string;
+  status?: 'new' | 'open' | 'waiting' | 'done';
+  name?: string;
+};
+const threadIds: string[] = [];
+
+/** Inserts customers (user threads) and conversations; returns the conversation and customer ids. */
+async function addConversations(w: World, specs: ConvSpec[]) {
+  const out: { id: string; customerId: string | null }[] = [];
+  await withTenant(w.tenantId, async (tx) => {
+    for (const s of specs) {
+      const branchId = w[s.branch];
+      const channelAccountId = s.branch === 'q1' ? w.ca1 : w.ca2;
+      const customerId = s.group ? null : uuidv7();
+      if (customerId !== null) {
+        await tx.insert(customers).values({
+          id: customerId,
+          tenantId: w.tenantId,
+          primaryBranchId: branchId,
+          source: 'zalo',
+          displayName: s.name ?? null,
+        });
+      }
+      const threadId = `thr-${uuidv7()}`;
+      threadIds.push(threadId);
+      const id = uuidv7();
+      await tx.insert(conversations).values({
+        id,
+        tenantId: w.tenantId,
+        branchId,
+        channelAccountId,
+        customerId,
+        threadType: s.group ? 'group' : 'user',
+        threadId,
+        title: s.group ? (s.name ?? 'Nhóm') : null,
+        status: s.status ?? 'new',
+        statusAt: new Date(s.at),
+        lastMessageAt: new Date(s.at),
+      });
+      out.push({ id, customerId });
+    }
+  });
+  return out;
+}
+
+async function assign(w: World, pairs: [string, string, 'sale' | 'technician' | 'doctor'][]) {
+  await asOwnerTenant(w.tenantId, async (client) => {
+    for (const [customerId, userId, kind] of pairs) {
+      await client.query(
+        'INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES ($1, $2, $3, $4)',
+        [w.tenantId, customerId, userId, kind],
+      );
+    }
+  });
+}
+
+async function addMessages(
+  tx: Tx,
+  w: World,
+  conversationId: string,
+  direction: 'inbound' | 'outbound',
+  count: number,
+  fromMs: number,
+) {
+  const origin = direction === 'inbound' ? 'customer' : 'other_device';
+  await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+      channel_account_id, direction, origin, msg_type, content_kind, zalo_msg_id, received_at)
+    SELECT gen_random_uuid(), ${w.tenantId}, ${iso(fromMs)}::timestamptz + n * interval '1 second',
+      ${conversationId}, ${w.ca1}, ${direction}, ${origin}, 'webchat', 'text',
+      'z-' || gen_random_uuid()::text, now()
+    FROM generate_series(1, ${count}::int) AS n`);
+}
+
+const scope = (p: { all?: boolean; branches?: string[]; assigned?: boolean }): Scope =>
+  verifiedScope({
+    all: p.all ?? false,
+    branchIds: [...(p.branches ?? [])].sort(),
+    assigned: p.assigned ?? false,
+    own: false,
+  });
+const access = (
+  userId: string,
+  view?: Scope,
+  queue?: Scope,
+  branchFilter?: string[],
+): ConversationAccess => ({ userId, view, queue, branchFilter });
+
+async function list(
+  w: World,
+  a: ConversationAccess,
+  options: Partial<InboxListOptions> = {},
+  phone?: Scope,
+) {
+  return withTenant(w.tenantId, (tx) =>
+    listConversations(tx, a, phone, { filters: {}, limit: 50, ...options }),
+  );
+}
+const idsOf = async (...args: Parameters<typeof list>) =>
+  (await list(...args)).rows.map((r) => r.id).sort();
+
+async function detailOrMiss(tenantId: string, a: ConversationAccess, id: string) {
+  try {
+    return await withTenant(tenantId, (tx) => findConversationDetail(tx, a, undefined, id));
+  } catch (error) {
+    expect(error).toBeInstanceOf(AppException);
+    expect((error as AppException).getStatus()).toBe(404);
+    expect((error as AppException).getResponse()).toEqual(scopedNotFound().getResponse());
+    return 'NOT_FOUND' as const;
+  }
+}
+
+// Tenant A: c1 (q1, Sale = sale), c2 (q1, Sale = otherSale), c3 (q1, unassigned, open),
+// c4 (q1, technician only), c5 (q2, Sale = sale), c6 (q2, unassigned), g1 (q1 group), g2 (q2).
+const KEYS = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'g1', 'g2'] as const;
+type Key = (typeof KEYS)[number];
+let A!: World;
+let B!: World;
+const c = {} as Record<Key, { id: string; customerId: string | null }>;
+let bConversation!: string;
+const pick = (...keys: Key[]) => keys.map((k) => c[k].id).sort();
+
+beforeAll(async () => {
+  A = await seedWorld('Inbox repository A');
+  B = await seedWorld('Inbox repository B');
+  const made = await addConversations(A, [
+    { branch: 'q1', at: iso(1000), name: 'Lan' },
+    { branch: 'q1', at: iso(2000) },
+    { branch: 'q1', at: iso(3000), status: 'open' },
+    { branch: 'q1', at: iso(4000) },
+    { branch: 'q2', at: iso(5000) },
+    { branch: 'q2', at: iso(6000) },
+    { branch: 'q1', at: iso(7000), group: true, name: 'Nhóm Q1' },
+    { branch: 'q2', at: iso(8000), group: true },
+  ]);
+  for (const [i, key] of KEYS.entries()) c[key] = made[i]!;
+  bConversation = (await addConversations(B, [{ branch: 'q1', at: iso(1000) }]))[0]!.id;
+  await assign(A, [
+    [c.c1.customerId!, A.user.sale, 'sale'],
+    [c.c2.customerId!, A.user.otherSale, 'sale'],
+    [c.c4.customerId!, A.user.tech, 'technician'],
+    [c.c5.customerId!, A.user.sale, 'sale'],
+  ]);
+  // Two phone identities for c1's customer: the earliest is returned.
+  await withTenant(A.tenantId, async (tx) => {
+    for (const [value, ms] of [
+      ['+84922222222', 2 * 3_600_000],
+      ['+84911111111', 3_600_000],
+    ] as const) {
+      await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind,
+          value, value_bidx, created_at)
+        VALUES (${uuidv7()}, ${A.tenantId}, ${c.c1.customerId}, 'phone', ${value},
+          decode(md5(random()::text) || md5(random()::text), 'hex'), ${iso(ms)}::timestamptz)`);
+    }
+  });
+}, 60_000);
+
+describe('inbox list scope (4 cases)', () => {
+  it('owner all sees every A conversation and none of B', async () => {
+    const all = scope({ all: true });
+    expect(await idsOf(A, access(A.user.owner, all, all))).toEqual(pick(...KEYS));
+    expect(await idsOf(A, access(A.user.owner, all, all))).not.toContain(bConversation);
+  });
+
+  it('manager with branch q1 sees only q1', async () => {
+    const q1 = scope({ branches: [A.q1] });
+    expect(await idsOf(A, access(A.user.manager, q1, q1))).toEqual(
+      pick('c1', 'c2', 'c3', 'c4', 'g1'),
+    );
+  });
+
+  it('sale: own assigned (any branch) + q1 queue, never another Sale customer or a group', async () => {
+    const sale = access(A.user.sale, scope({ assigned: true }), scope({ branches: [A.q1] }));
+    expect(await idsOf(A, sale)).toEqual(pick('c1', 'c3', 'c4', 'c5'));
+  });
+
+  it('queue only (no chat.view) sees only q1 unassigned user threads', async () => {
+    expect(await idsOf(A, access(A.user.sale, undefined, scope({ branches: [A.q1] })))).toEqual(
+      pick('c3', 'c4'),
+    );
+  });
+
+  it('detail: the same 404 out of scope, for B, a random UUID and a malformed id', async () => {
+    const sale = access(A.user.sale, scope({ assigned: true }), scope({ branches: [A.q1] }));
+    for (const id of [c.c2.id, c.g1.id, bConversation, uuidv7(), 'not-a-uuid']) {
+      expect(await detailOrMiss(A.tenantId, sale, id), id).toBe('NOT_FOUND');
+    }
+    const found = await detailOrMiss(A.tenantId, sale, c.c1.id);
+    expect(found).not.toBe('NOT_FOUND');
+  });
+});
+
+describe('inbox list filters', () => {
+  const all = () => scope({ all: true });
+  it('queue unassigned for the owner: only unassigned user threads', async () => {
+    expect(
+      await idsOf(A, access(A.user.owner, all(), all()), { filters: { queue: 'unassigned' } }),
+    ).toEqual(pick('c3', 'c4', 'c6'));
+  });
+
+  it('queue exclude for the sale: only the chat.view part', async () => {
+    const sale = access(A.user.sale, scope({ assigned: true }), scope({ branches: [A.q1] }));
+    expect(await idsOf(A, sale, { filters: { queue: 'exclude' } })).toEqual(pick('c1', 'c5'));
+  });
+
+  it('channel account, status and branch filter narrow', async () => {
+    const owner = access(A.user.owner, all(), all());
+    expect(await idsOf(A, owner, { filters: { channelAccountId: A.ca2 } })).toEqual(
+      pick('c5', 'c6', 'g2'),
+    );
+    expect(await idsOf(A, owner, { filters: { status: 'open' } })).toEqual(pick('c3'));
+    expect(await idsOf(A, access(A.user.owner, all(), all(), [A.q2]))).toEqual(
+      pick('c5', 'c6', 'g2'),
+    );
+  });
+
+  it('a branch filter never widens a manager to q2', async () => {
+    const q1 = scope({ branches: [A.q1] });
+    expect(await idsOf(A, access(A.user.manager, q1, q1, [A.q2]))).toEqual([]);
+  });
+
+  it('rejects an invalid limit', async () => {
+    for (const limit of [0, 51, 1.5]) {
+      await expect(list(A, access(A.user.owner, all(), all()), { limit })).rejects.toBeInstanceOf(
+        RangeError,
+      );
+    }
+  });
+});
+
+describe('inbox cursor pagination', () => {
+  it('pages of 2 return the full ordered list, ties and 1 µs differences included', async () => {
+    const C = await seedWorld('Inbox cursor C');
+    const at = iso(60_000).slice(0, 19);
+    const made = await addConversations(C, [
+      { branch: 'q1', at: `${at}.000000Z` },
+      { branch: 'q1', at: `${at}.000000Z` },
+      { branch: 'q1', at: iso(1000) },
+      { branch: 'q2', at: iso(2000) },
+      { branch: 'q2', at: iso(3000) },
+      { branch: 'q1', at: iso(4000) },
+      { branch: 'q1', at: iso(5000) },
+    ]);
+    // Date cannot carry microseconds: set the two 1 µs apart rows in SQL.
+    const [tieA, tieB, micro1, micro2] = made.map((m) => m.id);
+    await withTenant(C.tenantId, async (tx) => {
+      for (const [id, suffix] of [
+        [micro1!, '000001'],
+        [micro2!, '000002'],
+      ]) {
+        await tx.execute(sql`UPDATE conversations
+          SET last_message_at = ${`${at}.${suffix}Z`}::timestamptz WHERE id = ${id}`);
+      }
+    });
+    const owner = access(C.user.owner, scope({ all: true }), scope({ all: true }));
+    const full = (await list(C, owner)).rows.map((r) => r.id);
+    expect(full).toHaveLength(7);
+    expect(full.slice(0, 4)).toEqual([micro2, micro1, ...[tieA!, tieB!].sort().reverse()]);
+    const paged: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const after = cursor === null ? undefined : decodeInboxCursor(cursor);
+      if (cursor !== null) expect(after).toBeDefined();
+      const page = await list(C, owner, { limit: 2, ...(after ? { after } : {}) });
+      paged.push(...page.rows.map((r) => r.id));
+      cursor = page.nextCursor;
+      pages++;
+    } while (cursor !== null && pages < 10);
+    expect(pages).toBe(4);
+    expect(paged).toEqual(full);
+    expect(new Set(paged).size).toBe(7);
+  });
+});
+
+describe('unread count and unassigned counter', () => {
+  it('counts the user own unread inbound messages, capped at 100', async () => {
+    const D = await seedWorld('Inbox unread D');
+    const [u1, u2] = (
+      await addConversations(D, [
+        { branch: 'q1', at: iso(10_000) },
+        { branch: 'q1', at: iso(20_000) },
+      ])
+    ).map((m) => m.id);
+    await withTenant(D.tenantId, async (tx) => {
+      await addMessages(tx, D, u1!, 'inbound', 3, 0);
+      await addMessages(tx, D, u1!, 'outbound', 2, 0);
+      await addMessages(tx, D, u2!, 'inbound', 105, 0);
+      // Read up to the 2nd inbound message (sent at +2 s): only the 3rd stays unread.
+      await tx.execute(sql`INSERT INTO conversation_reads (tenant_id, conversation_id, user_id,
+          last_read_at) VALUES (${D.tenantId}, ${u1}, ${D.user.manager}, ${iso(2000)}::timestamptz)`);
+    });
+    // Merged messages are always outbound other_device (CHECK messages_merge_other_device), so
+    // no inbound merged row can exist to seed; the filter is covered by the SQL shape only.
+    const all = scope({ all: true });
+    const unread = async (userId: string, id: string) =>
+      (
+        await withTenant(D.tenantId, (tx) =>
+          findConversationDetail(tx, access(userId, all, all), undefined, id),
+        )
+      ).unreadCount;
+    expect(await unread(D.user.owner, u1!)).toBe(3);
+    expect(await unread(D.user.manager, u1!)).toBe(1);
+    expect(await unread(D.user.owner, u2!)).toBe(100);
+    const rows = (await list(D, access(D.user.owner, all, all))).rows;
+    expect(Object.fromEntries(rows.map((r) => [r.id, r.unreadCount]))).toEqual({
+      [u1!]: 3,
+      [u2!]: 100,
+    });
+  });
+
+  it('countUnassigned follows the scope and stops at 100', async () => {
+    const all = scope({ all: true });
+    const count = (w: World, a: ConversationAccess) =>
+      withTenant(w.tenantId, (tx) => countUnassigned(tx, a));
+    expect(await count(A, access(A.user.owner, all, all))).toBe(3);
+    expect(
+      await count(A, access(A.user.sale, scope({ assigned: true }), scope({ branches: [A.q1] }))),
+    ).toBe(2);
+    const E = await seedWorld('Inbox counter E');
+    await addConversations(
+      E,
+      Array.from({ length: 105 }, (_, i) => ({ branch: 'q1' as const, at: iso(i * 1000) })),
+    );
+    expect(await count(E, access(E.user.owner, all, all))).toBe(100);
+  }, 60_000);
+});
+
+describe('phone flag and detail', () => {
+  const flags = async (userId: string, phone: Scope | undefined) => {
+    const all = scope({ all: true });
+    const rows = (await list(A, access(userId, all, all), {}, phone)).rows;
+    return Object.fromEntries(rows.map((r) => [r.id, r.phoneFull]));
+  };
+  const expectFlags = (got: Record<string, boolean>, trueKeys: Key[]) =>
+    expect(got).toEqual(Object.fromEntries(KEYS.map((k) => [c[k].id, trueKeys.includes(k)])));
+
+  it('primary branch, assignee, none and all', async () => {
+    expectFlags(await flags(A.user.owner, scope({ branches: [A.q1] })), ['c1', 'c2', 'c3', 'c4']);
+    expectFlags(await flags(A.user.sale, scope({ assigned: true })), ['c1', 'c5']);
+    expectFlags(await flags(A.user.tech, scope({ assigned: true })), ['c4']);
+    expectFlags(await flags(A.user.owner, undefined), []);
+    expectFlags(await flags(A.user.owner, scope({ all: true })), [...KEYS]);
+  });
+
+  it('detail returns the earliest phone identity, names, branch and account', async () => {
+    const owner = access(A.user.owner, scope({ all: true }), scope({ all: true }));
+    const d = await withTenant(A.tenantId, (tx) =>
+      findConversationDetail(tx, owner, scope({ all: true }), c.c1.id),
+    );
+    expect(d).toMatchObject({
+      id: c.c1.id,
+      name: 'Lan',
+      phone: '+84911111111',
+      phoneFull: true,
+      customerPrimaryBranchId: A.q1,
+      customerPrimaryBranchName: `Branch ${A.q1}`,
+      branchName: `Branch ${A.q1}`,
+      channelAccountId: A.ca1,
+      channelAccountDisplayName: null,
+    });
+    expect(Date.parse(d.statusAt)).toBe(Date.parse(iso(1000)));
+    const none = await withTenant(A.tenantId, (tx) =>
+      findConversationDetail(tx, owner, undefined, c.c3.id),
+    );
+    expect(none.phone).toBeNull();
+    const group = await withTenant(A.tenantId, (tx) =>
+      findConversationDetail(tx, owner, undefined, c.g1.id),
+    );
+    expect(group).toMatchObject({
+      name: 'Nhóm Q1',
+      customerId: null,
+      customerPrimaryBranchId: null,
+      customerPrimaryBranchName: null,
+      phone: null,
+      phoneFull: false,
+    });
+  });
+
+  it('never returns the seeded thread ids', async () => {
+    const owner = access(A.user.owner, scope({ all: true }), scope({ all: true }));
+    const text = JSON.stringify([
+      await list(A, owner),
+      ...(await Promise.all(KEYS.map((k) => detailOrMiss(A.tenantId, owner, c[k].id)))),
+    ]);
+    for (const threadId of threadIds) expect(text).not.toContain(threadId);
+  });
+});

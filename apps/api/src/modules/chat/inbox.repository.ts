@@ -1,0 +1,212 @@
+// S2-13: inbox conversation reads (list, detail, unassigned counter). Every function runs inside
+// the caller's withTenant; RLS decides the tenant. Scope only through conversationScopeWhere /
+// scopePredicate (fail closed), in SQL before pagination. Raw values: the service masks names and
+// phones (phoneFull) and audits full phones. Explicit projections only.
+import {
+  type ConversationStatus,
+  INBOX_PAGE_MAX_LIMIT,
+  type Scope,
+  UNREAD_COUNT_CAP,
+} from '@spamkt/shared';
+import { and, desc, eq, type SQL, sql } from 'drizzle-orm';
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { z } from 'zod';
+import {
+  branches,
+  channelAccounts,
+  conversationReads,
+  conversations,
+  customers,
+} from '../../db/schema/index.js';
+import type { Tx } from '../../platform/db/index.js';
+import {
+  foundInScope,
+  type ScopedResource,
+  scopedNotFound,
+  scopePredicate,
+} from '../rbac/scope-sql.js';
+import {
+  type ConversationAccess,
+  conversationScopeWhere,
+  unassignedUserThread,
+} from './conversation-scope.js';
+import { encodeInboxCursor, type InboxCursor } from './inbox-cursor.js';
+
+// Brainstorm decision 7: customer.phone.full via the primary branch or any assignee kind.
+export const CUSTOMER_PHONE_RESOURCE: ScopedResource = {
+  branchId: customers.primaryBranchId,
+  assignedTo: (userId) => sql`EXISTS (SELECT 1 FROM customer_assignees a
+    WHERE a.tenant_id = ${customers.tenantId} AND a.customer_id = ${customers.id}
+      AND a.user_id = ${userId})`,
+};
+type QueueFilter = 'unassigned' | 'exclude';
+export interface InboxListOptions {
+  filters: { channelAccountId?: string; status?: ConversationStatus; queue?: QueueFilter };
+  after?: InboxCursor;
+  /** Integer 1..INBOX_PAGE_MAX_LIMIT, else RangeError. */
+  limit: number;
+}
+// 'exclude' (tab "Của tôi") keeps the chat.view part only; 'unassigned' narrows to the queue tab.
+function inboxScopeWhere(access: ConversationAccess, queue: QueueFilter | undefined): SQL {
+  if (queue === 'unassigned') return and(conversationScopeWhere(access), unassignedUserThread)!;
+  if (queue === 'exclude') return conversationScopeWhere({ ...access, queue: undefined });
+  return conversationScopeWhere(access);
+}
+// No UI branch filter: the flag is about the customer, not the listed branch. A group has no
+// customer: only scope `all` (scopePredicate still fails closed on a malformed Scope).
+function phoneFullSql(access: ConversationAccess, phone: Scope | undefined): SQL<boolean> {
+  const covers = scopePredicate(CUSTOMER_PHONE_RESOURCE, { userId: access.userId, scope: phone });
+  const group = phone?.all === true ? covers : sql`false`;
+  return sql<boolean>`CASE WHEN ${conversations.threadType} = 'group' THEN ${group}
+    WHEN ${covers} THEN true ELSE false END`;
+}
+const rowFields = (access: ConversationAccess, phone: Scope | undefined) => ({
+  id: conversations.id,
+  branchId: conversations.branchId,
+  branchName: branches.name,
+  channelAccountId: conversations.channelAccountId,
+  threadType: conversations.threadType,
+  customerId: conversations.customerId,
+  title: conversations.title,
+  customerName: customers.displayName,
+  status: conversations.status,
+  lastMessageAt: conversations.lastMessageAt,
+  lastMessagePreview: conversations.lastMessagePreview,
+  lastMessageDirection: conversations.lastMessageDirection,
+  // ERD decision 20: the user's own inbound, unmerged messages after their read marker, capped.
+  unreadCount: sql<number>`(SELECT count(*)::int FROM (SELECT 1 FROM messages m
+    WHERE m.tenant_id = ${conversations.tenantId} AND m.conversation_id = ${conversations.id}
+      AND m.merged_into_id IS NULL AND m.direction = 'inbound'
+      AND m.sent_at > COALESCE(${conversationReads.lastReadAt}, '-infinity'::timestamptz)
+    LIMIT ${UNREAD_COUNT_CAP}) u)`.mapWith(Number),
+  phoneFull: phoneFullSql(access, phone).mapWith(Boolean),
+});
+
+/** `table.tenant_id = tenant AND table.id = id`: every join stays inside the row's tenant. */
+const sameTenant = (
+  table: { tenantId: AnyPgColumn; id: AnyPgColumn },
+  id: AnyPgColumn,
+  tenant: AnyPgColumn = conversations.tenantId,
+) => and(eq(table.tenantId, tenant), eq(table.id, id));
+// The caller's own read marker only.
+const readJoin = (userId: string) => sql`${conversationReads.tenantId} = ${conversations.tenantId}
+  AND ${conversationReads.conversationId} = ${conversations.id}
+  AND ${conversationReads.userId} = ${userId}`;
+
+type Selected = Omit<Awaited<ReturnType<typeof buildConversationListQuery>>[number], 'cursorAt'>;
+// name: the group title or the customer's Zalo display name, unmasked.
+const rowOf = (r: Selected) => ({
+  id: r.id,
+  branchId: r.branchId,
+  branchName: r.branchName,
+  channelAccountId: r.channelAccountId,
+  threadType: r.threadType,
+  customerId: r.customerId,
+  name: r.threadType === 'group' ? r.title : r.customerName,
+  status: r.status,
+  lastMessageAt: r.lastMessageAt.toISOString(),
+  lastMessagePreview: r.lastMessagePreview,
+  lastMessageDirection: r.lastMessageDirection,
+  unreadCount: r.unreadCount,
+  phoneFull: r.phoneFull,
+});
+export type ConversationRow = ReturnType<typeof rowOf>;
+
+/** The list query, not awaited (the perf test EXPLAINs exactly this). */
+export function buildConversationListQuery(
+  tx: Tx,
+  access: ConversationAccess,
+  phone: Scope | undefined,
+  { filters, after, limit }: InboxListOptions,
+) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > INBOX_PAGE_MAX_LIMIT) {
+    throw new RangeError(`Inbox limit must be an integer from 1 to ${INBOX_PAGE_MAX_LIMIT}`);
+  }
+  const { channelAccountId, status, queue } = filters;
+  return tx
+    .select({
+      ...rowFields(access, phone),
+      // Microseconds: a JS Date would lose them and skip or repeat rows between pages.
+      cursorAt: sql<string>`to_char(${conversations.lastMessageAt} AT TIME ZONE 'UTC',
+        'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+    })
+    .from(conversations)
+    .innerJoin(branches, sameTenant(branches, conversations.branchId))
+    .leftJoin(customers, sameTenant(customers, conversations.customerId))
+    .leftJoin(conversationReads, readJoin(access.userId))
+    .where(
+      and(
+        inboxScopeWhere(access, queue),
+        channelAccountId === undefined
+          ? undefined
+          : eq(conversations.channelAccountId, channelAccountId),
+        status === undefined ? undefined : eq(conversations.status, status),
+        after === undefined
+          ? undefined
+          : sql`(${conversations.lastMessageAt}, ${conversations.id})
+              < (${after.at}::timestamptz, ${after.id}::uuid)`,
+      ),
+    )
+    .orderBy(desc(conversations.lastMessageAt), desc(conversations.id))
+    .limit(limit + 1);
+}
+
+export async function listConversations(
+  tx: Tx,
+  access: ConversationAccess,
+  phone: Scope | undefined,
+  options: InboxListOptions,
+): Promise<{ rows: ConversationRow[]; nextCursor: string | null }> {
+  const rows = await buildConversationListQuery(tx, access, phone, options);
+  const page = rows.slice(0, options.limit);
+  const last = page.at(-1);
+  const more = rows.length > options.limit && last !== undefined;
+  const nextCursor = more ? encodeInboxCursor(last.cursorAt, last.id) : null;
+  return { rows: page.map(rowOf), nextCursor };
+}
+const primaryBranch = alias(branches, 'primary_branch');
+const primaryBranchJoin = sameTenant(primaryBranch, customers.primaryBranchId, customers.tenantId);
+
+/** Same scope as the list (no tab filter); out of scope, another tenant's or malformed: 404. */
+export async function findConversationDetail(
+  tx: Tx,
+  access: ConversationAccess,
+  phone: Scope | undefined,
+  id: string,
+) {
+  if (!z.uuid().safeParse(id).success) throw scopedNotFound();
+  const rows = await tx
+    .select({
+      ...rowFields(access, phone),
+      statusAt: conversations.statusAt,
+      channelAccountDisplayName: channelAccounts.displayName,
+      customerPrimaryBranchId: customers.primaryBranchId,
+      customerPrimaryBranchName: primaryBranch.name,
+      // The earliest `phone` identity (E.164), unmasked.
+      phone: sql<string | null>`(SELECT i.value FROM customer_identities i
+        WHERE i.tenant_id = ${conversations.tenantId}
+          AND i.customer_id = ${conversations.customerId}
+          AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1)`,
+    })
+    .from(conversations)
+    .innerJoin(branches, sameTenant(branches, conversations.branchId))
+    .innerJoin(channelAccounts, sameTenant(channelAccounts, conversations.channelAccountId))
+    .leftJoin(customers, sameTenant(customers, conversations.customerId))
+    .leftJoin(primaryBranch, primaryBranchJoin)
+    .leftJoin(conversationReads, readJoin(access.userId))
+    .where(and(eq(conversations.id, id), conversationScopeWhere(access)))
+    .limit(1);
+  const r = foundInScope(rows);
+  const { channelAccountDisplayName, customerPrimaryBranchId, customerPrimaryBranchName } = r;
+  const extra = { channelAccountDisplayName, customerPrimaryBranchId, customerPrimaryBranchName };
+  return { ...rowOf(r), ...extra, statusAt: r.statusAt.toISOString(), phone: r.phone };
+}
+export type ConversationDetailRow = Awaited<ReturnType<typeof findConversationDetail>>;
+
+/** Tab "Chưa phân công": unassigned user threads in scope (UI branch filter included), capped. */
+export async function countUnassigned(tx: Tx, access: ConversationAccess): Promise<number> {
+  const { rows } = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS "n" FROM (
+    SELECT 1 FROM conversations WHERE ${conversationScopeWhere(access)} AND ${unassignedUserThread}
+    LIMIT ${UNREAD_COUNT_CAP}) q`);
+  return Number(rows[0]!.n);
+}
