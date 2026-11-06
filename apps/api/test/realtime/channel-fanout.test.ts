@@ -11,7 +11,7 @@
 // server's and the API's clocks are the same process clock; the accounts sit far from every
 // threshold (a probe now: ok for 5 minutes; a probe an hour ago: degraded), so both answer the
 // same. Payloads come from the account row (the routes' values), never from the event; published
-// events are dated 2030 (newer than every row), except the stale ones (2020: nobody).
+// events are dated 2030 (newer than every row), except a late one (2020: still the row's values).
 import { createLogger } from '@spamkt/logger';
 import {
   channelHealthListSchema,
@@ -70,7 +70,7 @@ let saleQ1: SignedIn;
 let acc1: string; // q1, active, connected, probed now: ok
 let acc3: string; // q3, active, connected, probed an hour ago: degraded
 let removed: string; // q1, removed
-let accP: string; // q1, disconnected an hour ago with a reason: payload and stale checks
+let accP: string; // q1, disconnected an hour ago with a reason: payload and late-event checks
 let accB: string; // tenant B
 let sentinelA: string; // barriers only
 let sentinelB: string;
@@ -363,14 +363,28 @@ describe('delivery', () => {
     }
   });
 
-  it('an event older than the account row reaches nobody; a newer one is delivered', async () => {
+  it('a late event is delivered with the current state; a replayed eventId is not', async () => {
     const owner = sentinels[0]!.conn;
     reset();
-    await publish(a.tenantId, changed(accP, 2020)); // before the row's statusChangedAt
+    const eventId = uuidv7();
+    const late = changed(accP, 2020); // before the row's statusChangedAt
+    await publish(a.tenantId, late, eventId);
     await settle([owner]);
-    expect(copies(owner, HEALTH, accP)).toEqual([]);
-    expect(copies(owner, STATUS, accP)).toEqual([]);
-    await publish(a.tenantId, changed(accP));
+    const [health] = copies(owner, HEALTH, accP);
+    const item = await healthItem(a, ownerA, accP);
+    expect(health!.payload).toEqual({
+      channelAccountId: accP,
+      sessionState: item.sessionState,
+      statusReason: item.statusReason,
+      statusChangedAt: item.statusChangedAt,
+    });
+    // Not rolled back to the event's instant.
+    expect(Date.parse(item.statusChangedAt)).toBeGreaterThan(Date.parse(late.at));
+    const listed = await listedByApi(a, ownerA, 'status');
+    expect(copies(owner, STATUS, accP).map((g) => g.payload)).toEqual([
+      { channelAccountId: accP, status: listed!.get(accP) },
+    ]);
+    await publish(a.tenantId, late, eventId); // the same eventId again: the LRU stops it
     await settle([owner]);
     expect(copies(owner, HEALTH, accP)).toHaveLength(1);
     expect(copies(owner, STATUS, accP)).toHaveLength(1);
