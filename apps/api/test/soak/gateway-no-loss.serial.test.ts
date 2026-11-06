@@ -5,8 +5,9 @@
 // SOAK_MESSAGES (default 1000) synthetic customer messages from a state file shared by every fork.
 // This test is the supervisor: it SIGKILLs child 1 at ~40 % and forks child 2 (raw PEL recovery,
 // then a catch-up batch that overlaps what child 1 stored), cuts every Redis connection for 3 s at
-// ~70 % (redis-fault-proxy.ts), re-forks any child that exits on its own, and SIGKILLs once more at
-// ~85 % if nothing re-forked yet, so a third child recovers too. A CoreStreamConsumer with
+// ~70 % (redis-fault-proxy.ts) and SIGKILLs child 2 one second into it, so child 3 recovers the
+// messages that were in flight (a live child only catches those up with the 60 s probe). Any child
+// that exits on its own is forked again. A CoreStreamConsumer with
 // createIngestProcessor reads the same account stream throughout, also through the proxy.
 // Then: every msgId has an event in the stream, exactly one `messages` row per msgId, nothing
 // pending in group `core`, nothing dead-lettered.
@@ -48,9 +49,11 @@ import { type RedisFaultProxy, startRedisFaultProxy } from '../support/redis-fau
 import { createTestStreams } from '../support/zalo-stream.js';
 
 const N = Number(process.env.SOAK_MESSAGES ?? 1000);
-if (!Number.isSafeInteger(N) || N < 50 || N >= 1_000_000)
-  throw new RangeError('SOAK_MESSAGES must be in [50, 10^6)');
-const INTERVAL_MS = 20; // one scripted message per 20 ms: a 3 s outage queues ~150 (< 20 % of 70 %)
+// Child 2 is killed 1 s into the outage (~1000/INTERVAL_MS messages in flight); child 3's batch starts
+// 20 % of its anchor before the cursor, so it must reach back past the cut: 0.7 * N * 0.2 > 50 + margin.
+if (!Number.isSafeInteger(N) || N < 500 || N >= 1_000_000)
+  throw new RangeError('SOAK_MESSAGES must be in [500, 10^6)');
+const INTERVAL_MS = 20; // one scripted message per 20 ms: the kill 1 s into the outage leaves ~50 in flight
 const OVERLAP = 0.2; // the catch-up batch starts 20 % before the session's start cursor
 const OUTAGE_MS = 3_000;
 const STAGE_MS = 120_000; // the longest wait for one stage (a kill point, the end state)
