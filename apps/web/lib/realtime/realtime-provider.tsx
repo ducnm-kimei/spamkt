@@ -8,7 +8,15 @@
 //   code / network: retry after 5 s, doubling, at most 60 s. The server cutting the socket:
 //   reconnect after 0.5–3 s of jitter, no refresh (the handshake decides). Nothing is logged.
 import { REALTIME_EVENTS, type RealtimeEventName, type RealtimeServerEvents } from '@spamkt/shared';
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { useAuthSession, useAuthStatus } from '@/lib/auth/auth-provider';
 import type { AuthSession } from '@/lib/auth/session';
 import {
@@ -30,6 +38,9 @@ type Hub = ReturnType<typeof createHub>;
 function createHub() {
   const handlers = new Map<RealtimeEventName, Set<Handler>>();
   const syncs = new Set<() => void>();
+  // S2-17e: whether a socket is connected right now, for the "Đang kết nối lại…" strip.
+  const watchers = new Set<() => void>();
+  let connected = false;
   return {
     subscribe(event: RealtimeEventName, handler: Handler): () => void {
       const set = handlers.get(event) ?? new Set<Handler>();
@@ -47,10 +58,21 @@ function createHub() {
     sync() {
       for (const handler of [...syncs]) handler();
     },
+    setConnected(value: boolean) {
+      if (connected === value) return;
+      connected = value;
+      for (const watcher of [...watchers]) watcher();
+    },
+    watchConnected(watcher: () => void): () => void {
+      watchers.add(watcher);
+      return () => void watchers.delete(watcher);
+    },
+    isConnected: () => connected,
   };
 }
 
-const RealtimeContext = createContext<Pick<Hub, 'subscribe' | 'onSync'> | null>(null);
+type HubView = Pick<Hub, 'subscribe' | 'onSync' | 'watchConnected' | 'isConnected'>;
+const RealtimeContext = createContext<HubView | null>(null);
 
 /** Keeps one socket for the signed-in identity; returns the teardown. */
 function connectRealtime(session: AuthSession, hub: Hub): () => void {
@@ -89,9 +111,11 @@ function connectRealtime(session: AuthSession, hub: Hub): () => void {
     socket.on('connect', () => {
       delay = FIRST_DELAY_MS;
       refreshed = false;
+      hub.setConnected(true);
       hub.sync(); // events may have been missed before this handshake: reload through the API
     });
     socket.on('connect_error', (error) => {
+      hub.setConnected(false);
       if (isAuthRefusal(handshakeCode(error)) && !refreshed) {
         const refusedToken = session.accessToken();
         later(jitter(0, 2_000), () => {
@@ -102,6 +126,7 @@ function connectRealtime(session: AuthSession, hub: Hub): () => void {
       } else retryLater(); // `refreshed` clears only on a connect: never refresh in a loop
     });
     socket.on('disconnect', (reason) => {
+      hub.setConnected(false);
       if (reason === 'io server disconnect') later(jitter(500, 3_000), connect);
     });
     for (const event of Object.values(REALTIME_EVENTS)) {
@@ -116,6 +141,7 @@ function connectRealtime(session: AuthSession, hub: Hub): () => void {
       clearTimeout(timer);
       socket.disconnect();
       socket.off();
+      hub.setConnected(false);
     };
   };
   const shut = () => {
@@ -197,4 +223,17 @@ export function useRealtimeSync(events: readonly RealtimeEventName[], onSync: ()
       for (const off of offs) off();
     };
   }, [hub, key]);
+}
+
+const alwaysConnected = () => true;
+const watchNothing = () => () => undefined;
+
+/** Whether the socket is connected now; true outside a provider (and on the server). */
+export function useRealtimeConnected(): boolean {
+  const hub = useContext(RealtimeContext);
+  return useSyncExternalStore(
+    hub?.watchConnected ?? watchNothing,
+    hub?.isConnected ?? alwaysConnected,
+    alwaysConnected,
+  );
 }

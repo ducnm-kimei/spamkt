@@ -9,6 +9,7 @@ import { AuthProvider, useAuthSession } from '../lib/auth/auth-provider';
 import type { AuthSession } from '../lib/auth/session';
 import {
   RealtimeProvider,
+  useRealtimeConnected,
   useRealtimeEvent,
   useRealtimeSync,
 } from '../lib/realtime/realtime-provider';
@@ -342,5 +343,38 @@ describe('useRealtimeEvent / useRealtimeSync', () => {
 
   it('is a no-op outside a provider', () => {
     expect(() => render(<Hooks onHealth={() => {}} onSync={() => {}} />)).not.toThrow();
+  });
+});
+
+describe('useRealtimeConnected (S2-17e)', () => {
+  function Probe() {
+    return <p data-testid="connected">{String(useRealtimeConnected())}</p>;
+  }
+  const shown = (view: ReturnType<typeof render>) =>
+    view.getByTestId('connected').textContent;
+
+  it('is false until connect, true after it, false after a disconnect and after teardown', () => {
+    scriptRefresh();
+    const view = renderProvider(<Probe />);
+    expect(shown(view)).toBe('false');
+    signIn('T1');
+    expect(shown(view)).toBe('false');
+    act(() => socketAt(1).fire('connect'));
+    expect(shown(view)).toBe('true');
+    act(() => socketAt(1).fire('disconnect', 'transport close'));
+    expect(shown(view)).toBe('false');
+    act(() => socketAt(1).fire('connect'));
+    expect(shown(view)).toBe('true');
+    act(() => socketAt(1).fire('connect_error', refused()));
+    expect(shown(view)).toBe('false');
+    act(() => socketAt(1).fire('connect'));
+    expect(shown(view)).toBe('true');
+    act(() => session.end());
+    expect(shown(view)).toBe('false');
+  });
+
+  it('is true outside a provider', () => {
+    const view = render(<Probe />);
+    expect(shown(view)).toBe('true');
   });
 });
