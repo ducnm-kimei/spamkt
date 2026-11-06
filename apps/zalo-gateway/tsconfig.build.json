@@ -8,6 +8,7 @@
     "sourceMap": true,
     "customConditions": []
   },
-  // Test files (eslint.config.mjs TEST_FILES) may import @spamkt/shared/testing: never built.
-  "exclude": ["src/**/*.test.*", "src/**/*.spec.*"]
+  // Test files (eslint.config.mjs TEST_FILES) may import @spamkt/shared/testing: never built. Nor
+  // the scripted SDK and its child entry under testing/ (S2-19e): no fake mode in the image.
+  "exclude": ["src/**/*.test.*", "src/**/*.spec.*", "src/testing/**"]
 }
