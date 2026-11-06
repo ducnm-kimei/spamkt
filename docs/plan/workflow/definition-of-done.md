@@ -1,6 +1,6 @@
 # Definition of Done và quy ước code
 
-Trạng thái: đã duyệt · Cập nhật: 2026-10-19
+Trạng thái: đã duyệt · Cập nhật: 2026-11-06 (thêm luật kỹ thuật, chờ chủ dự án duyệt)
 
 Một task chỉ được coi là **xong** khi thỏa **mọi** mục dưới đây. Agent thực thi tự kiểm trước khi mở PR; Claude điều phối kiểm lại khi review (`agent-workflow.md`). Thứ tự ưu tiên khi mâu thuẫn: bất biến trong `CLAUDE.md` > skill dự án > `architecture.md` > tài liệu này > skill bên thứ ba.
 
@@ -9,6 +9,7 @@ Một task chỉ được coi là **xong** khi thỏa **mọi** mục dưới đ
 - [ ] Đáp ứng đủ **tiêu chí xong** của task trong `docs/plan/tasks/<sprint>.md` và tiêu chí nghiệm thu của story liên quan.
 - [ ] Không làm gì ngoài phạm vi task. Phát hiện việc cần làm thêm thì ghi vào phần "Việc phát sinh" của PR, không tự làm.
 - [ ] Không vi phạm bất biến nào trong `CLAUDE.md`. Task chạm vùng nhạy cảm (mục 6) phải dùng đúng skill dự án tương ứng.
+- [ ] Theo `engineering-rules.md`: mọi khẳng định "xong / xanh / đã sửa" có lệnh và kết quả chạy trên head cuối (skill `verification-before-completion`); bước không chạy được ghi rõ lý do.
 
 ## 2. TypeScript (chung)
 
@@ -29,6 +30,7 @@ Một task chỉ được coi là **xong** khi thỏa **mọi** mục dưới đ
 - [ ] Bảng append-only (`audit_logs`, `stock_movements`, `appointment_status_history`): không có `updated_at`, `REVOKE UPDATE, DELETE` khỏi `spa_app`, kèm trigger chặn sửa.
 - [ ] Cột nhạy cảm dùng hậu tố `_enc` và đi qua `apps/api/src/platform/crypto`.
 - [ ] Schema khác `erd.md` thì cập nhật `erd.md` trong cùng PR.
+- [ ] Migration theo skill `db-migration`: an toàn khi mọi migration đang chờ chạy chung **một** transaction (không dùng giá trị enum vừa `ADD VALUE`, không `CONCURRENTLY`), đúng thứ tự journal, không sửa migration đã merge, có cách hoàn tác; kiểm bằng `make migrate` trên DB đã có migration cũ rồi toàn bộ `make test`.
 - [ ] Job BullMQ: payload có `tenantId`, kiểm bằng zod; worker chạy job trong `withTenant`; job idempotent (chạy lại không sinh trùng).
 
 ## 4. API
@@ -47,7 +49,8 @@ Một task chỉ được coi là **xong** khi thỏa **mọi** mục dưới đ
 - [ ] **Mỗi repository/endpoint mới** có đủ 4 ca: đúng quyền trong phạm vi → OK; thiếu quyền → 403; ngoài phạm vi → 404; tenant khác → không thấy (`permissions.md` §8).
 - [ ] Logic thuần (rate limit, tính khung giờ trống, máy trạng thái lịch hẹn, quy tắc campaign, chống leo thang quyền) có test dạng bảng.
 - [ ] Luồng tin nhắn: test chống trùng (cùng `zalo_msg_id` hai lần → một bản ghi) và test xử lý lỗi không mất sự kiện.
-- [ ] Sửa lỗi thì có test tái hiện lỗi trước.
+- [ ] Sửa lỗi thì có test tái hiện lỗi trước, đã thấy đỏ đúng vì lỗi đó; logic thuần và 4 ca phân quyền viết test trước (skill `test-driven-development`). PR sửa lỗi nêu nguyên nhân gốc, không chỉ triệu chứng (skill `systematic-debugging`).
+- [ ] Không mock Postgres/RLS/Redis/BullMQ; không thêm method chỉ để test vào code production; không khẳng định trên hành vi của mock khi khẳng định được trên kết quả thật.
 - [ ] Không `it.skip`, `it.only`, `describe.skip` trong code merge.
 
 ## 6. Vùng nhạy cảm và mức rủi ro
@@ -81,7 +84,8 @@ Khi làm trong các vùng sau, phải dùng đúng skill dự án và gắn nhã
 - [ ] PR vào **`dev`**, dùng mẫu `.github/pull_request_template.md`, tiêu đề `S0-02: <mô tả>` (PR con: `S0-02a: …`).
 - [ ] **PR nhỏ:** ≤ 15 file và ≤ 600 dòng viết tay (không tính test, file sinh tự động, lockfile; không bao giờ cắt test để vừa giới hạn); chỉ một việc. Vượt thì tách PR nối tiếp (`agent-workflow.md` §2a).
 - [ ] **Mô tả PR đủ để review không cần hỏi lại:** tóm tắt, cách review, đã kiểm chứng, rủi ro và cách hoàn tác, file sinh tự động.
-- [ ] Test trên máy (`scripts/cook-local-ci.sh`) xanh trên head cuối; review bằng skill `code-review` không còn phát hiện mức nghiêm trọng chưa xử lý.
+- [ ] Test trên máy (`scripts/cook-local-ci.sh`) xanh trên head cuối; review bằng skill `code-review` không còn phát hiện mức nghiêm trọng chưa xử lý. Phát hiện được kiểm trên code trước khi sửa (skill `receiving-code-review`).
+- [ ] Đổi `deploy/docker/`, `package.json`/lockfile, `tsconfig*` hoặc thêm thư mục mà runtime import: `make build-images` xanh (local CI chỉ build web, không build image production).
 - [ ] Merge kiểu **squash**, xóa nhánh sau khi merge.
 
 ## 9. Tài liệu
