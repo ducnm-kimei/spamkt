@@ -10,7 +10,7 @@ import {
 import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import {
-  chatViewBranchScope,
+  channelStatusAccess,
   listChannelHealth,
   listChannelStatus,
 } from './channel-health.repository.js';
@@ -43,18 +43,8 @@ export class ChannelHealthService {
     if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     return withTenant(tenantId, async (tx) => {
       const asOf = this.now();
-      if (access.scope === undefined)
-        return { items: [], nextCursor: null, asOf: asOf.toISOString() };
-      if (access.scope.all || (!access.scope.assigned && !access.scope.own)) {
-        return listChannelStatus(tx, access, { ...parsed.data, asOf });
-      }
-      const extra = await chatViewBranchScope(tx, userId);
-      if (extra === undefined) return { items: [], nextCursor: null, asOf: asOf.toISOString() };
-      const narrowed = Object.freeze({
-        userId: access.userId,
-        scope: extra,
-        branchFilter: access.branchFilter,
-      });
+      const narrowed = await channelStatusAccess(tx, access);
+      if (narrowed === undefined) return { items: [], nextCursor: null, asOf: asOf.toISOString() };
       return listChannelStatus(tx, narrowed, { ...parsed.data, asOf });
     });
   }

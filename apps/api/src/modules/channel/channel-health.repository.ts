@@ -11,8 +11,10 @@ import {
   type ChannelHealthList,
   type ChannelStatusList,
   type Scope,
+  type SessionState,
 } from '@spamkt/shared';
 import { and, asc, eq, gt, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { branches, channelAccounts } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { loadPermissionInputs } from '../rbac/permissions.repository.js';
@@ -160,4 +162,70 @@ export async function chatViewBranchScope(tx: Tx, userId: string): Promise<Scope
   };
   const scope = scopeOf(effectivePermissionsOf(copy), 'chat.view');
   return scope === undefined ? undefined : verifiedScope(scope);
+}
+
+/** The access of /channel-accounts/status (brainstorm decision 6), shared with the realtime
+ * fan-out (S2-15c): `assigned`/`own` chat.view widens to the user's chat.view branches; no
+ * chat.view (or no such branch) is undefined: nothing visible. */
+export async function channelStatusAccess(
+  tx: Tx,
+  access: ScopeAccess,
+): Promise<ScopeAccess | undefined> {
+  if (access.scope === undefined) return undefined;
+  if (access.scope.all || (!access.scope.assigned && !access.scope.own)) return access;
+  const extra = await chatViewBranchScope(tx, access.userId);
+  if (extra === undefined) return undefined;
+  return Object.freeze({ userId: access.userId, scope: extra, branchFilter: access.branchFilter });
+}
+
+const accountIdSchema = z.uuid();
+export type ChannelAccountState = {
+  sessionState: SessionState;
+  statusReason: string | null;
+  statusChangedAt: Date;
+  lastProbeAt: Date | null;
+};
+/** The current state of the active account `channelAccountId` in the transaction's tenant (RLS),
+ * for a realtime event (S2-15c), read once per event and given only to users that
+ * channelAccountVisible lets see it. Explicit projection (column grants): never the session or
+ * the Zalo identity. A non-UUID id: undefined, no query. */
+export async function channelAccountState(
+  tx: Tx,
+  channelAccountId: string,
+): Promise<ChannelAccountState | undefined> {
+  if (!accountIdSchema.safeParse(channelAccountId).success) return undefined;
+  const [row] = await tx
+    .select({
+      sessionState: channelAccounts.sessionState,
+      statusReason: channelAccounts.statusReason,
+      statusChangedAt: channelAccounts.statusChangedAt,
+      lastProbeAt: channelAccounts.lastProbeAt,
+    })
+    .from(channelAccounts)
+    .where(and(eq(channelAccounts.id, channelAccountId), eq(channelAccounts.lifecycle, 'active')))
+    .limit(1);
+  return row;
+}
+
+/** Whether `access` reaches the active account `channelAccountId`: the lists' own scope
+ * (scopedWhere on CHANNEL_ACCOUNT_RESOURCE, lifecycle active). A non-UUID id: false, no query. */
+export async function channelAccountVisible(
+  tx: Tx,
+  access: ScopeAccess,
+  channelAccountId: string,
+): Promise<boolean> {
+  if (!accountIdSchema.safeParse(channelAccountId).success) return false;
+  const rows = await tx
+    .select({ id: channelAccounts.id })
+    .from(channelAccounts)
+    .where(
+      scopedWhere(
+        CHANNEL_ACCOUNT_RESOURCE,
+        access,
+        eq(channelAccounts.id, channelAccountId),
+        eq(channelAccounts.lifecycle, 'active'),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
 }

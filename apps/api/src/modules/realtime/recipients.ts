@@ -23,9 +23,12 @@ export interface RecipientDeps {
 }
 /** Whether `userId` (with `effective`) may see the event's object, in the caller's withTenant. */
 export type Visible = (tx: Tx, userId: string, effective: EffectivePermissions) => Promise<boolean>;
-export interface Recipients {
-  /** userId → its live session ids on this instance. */
-  readonly recipients: Map<string, Set<string>>;
+/** The audiences of an event, built in the recipients' transaction (one read per event). */
+export type Plan<A extends { readonly visible: Visible }> = (tx: Tx) => Promise<readonly A[]>;
+export interface Recipients<A> {
+  /** The planned audiences, and per audience (same order): userId → its live session ids here. */
+  readonly audiences: readonly A[];
+  readonly recipients: Map<string, Set<string>>[];
   /** Candidate session ids the database no longer accepts. */
   readonly dead: string[];
 }
@@ -39,13 +42,13 @@ function warnCapped(logger: AppLogger, tenantId: string): void {
   Object.assign(capped, { at: performance.now(), count: 0 });
 }
 
-export async function liveRecipients(
+export async function liveRecipients<A extends { readonly visible: Visible }>(
   deps: RecipientDeps,
   tenantId: string,
   candidates: ReadonlyMap<string, ReadonlySet<string>>,
-  visible: Visible,
-): Promise<Recipients> {
-  if (candidates.size === 0) return { recipients: new Map(), dead: [] };
+  plan: Plan<A>,
+): Promise<Recipients<A>> {
+  if (candidates.size === 0) return { audiences: [], recipients: [], dead: [] };
   const sorted = [...candidates.keys()].sort();
   if (sorted.length > REALTIME_MAX_CANDIDATES) warnCapped(deps.logger, tenantId);
   const users = sorted.slice(0, REALTIME_MAX_CANDIDATES);
@@ -68,14 +71,17 @@ export async function liveRecipients(
         live.add(sid);
       }
     }
-    const recipients = new Map<string, Set<string>>();
+    const audiences = await plan(tx);
+    const recipients = audiences.map(() => new Map<string, Set<string>>());
     for (const userId of users) {
       const sids = new Set([...candidates.get(userId)!].filter((sid) => live.has(sid)));
       const found = effective.get(userId);
       if (found === undefined || sids.size === 0) continue;
-      if (await visible(tx, userId, found)) recipients.set(userId, sids);
+      for (const [i, { visible }] of audiences.entries()) {
+        if (await visible(tx, userId, found)) recipients[i]!.set(userId, sids);
+      }
     }
-    return { recipients, dead: pairs.flatMap((p) => (live.has(p.sid) ? [] : [p.sid])) };
+    return { audiences, recipients, dead: pairs.flatMap((p) => (live.has(p.sid) ? [] : [p.sid])) };
   });
 }
 

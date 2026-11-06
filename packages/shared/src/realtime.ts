@@ -4,6 +4,7 @@
 // or Zalo id. After every `connect` and every `realtime.resync` the client reloads through the API.
 import { z } from 'zod';
 import { AUTH_ERROR_CODES } from './auth.ts';
+import { channelHealthItemSchema, channelStatusItemSchema } from './channel-health.ts';
 import { API_ERROR_CODES } from './errors.ts';
 import { conversationStatusSchema, INBOX_CONTENT_KINDS, INBOX_SEND_STATUSES } from './inbox.ts';
 import { messageOriginSchema } from './messaging.ts';
@@ -17,6 +18,8 @@ export const REALTIME_EVENTS = {
   messageReceived: 'message.received',
   messageStatusChanged: 'message.status_changed',
   conversationUpdated: 'conversation.updated',
+  channelHealthChanged: 'channel.health_changed',
+  channelStatusChanged: 'channel.status_changed',
   resync: 'realtime.resync',
 } as const;
 export type RealtimeEventName = (typeof REALTIME_EVENTS)[keyof typeof REALTIME_EVENTS];
@@ -47,6 +50,18 @@ export const realtimeConversationUpdatedSchema = z.strictObject({
   status: conversationStatusSchema,
   lastMessageAt: instant,
 });
+/** To users with channel.view on the account (GET /channel-accounts/health): its item's fields. */
+export const realtimeChannelHealthChangedSchema = z.strictObject({
+  channelAccountId: z.uuid(),
+  sessionState: channelHealthItemSchema.shape.sessionState,
+  statusReason: channelHealthItemSchema.shape.statusReason,
+  statusChangedAt: channelHealthItemSchema.shape.statusChangedAt,
+});
+/** To users with chat.view on the account (GET /channel-accounts/status): ok | degraded only. */
+export const realtimeChannelStatusChangedSchema = z.strictObject({
+  channelAccountId: z.uuid(),
+  status: channelStatusItemSchema.shape.status,
+});
 /** Reload through the API: events may have been lost (the server's subscriber reconnected). */
 export const realtimeResyncSchema = z.strictObject({});
 
@@ -64,5 +79,7 @@ export interface RealtimeServerEvents {
   'message.received': z.infer<typeof realtimeMessageReceivedSchema>;
   'message.status_changed': z.infer<typeof realtimeMessageStatusChangedSchema>;
   'conversation.updated': z.infer<typeof realtimeConversationUpdatedSchema>;
+  'channel.health_changed': z.infer<typeof realtimeChannelHealthChangedSchema>;
+  'channel.status_changed': z.infer<typeof realtimeChannelStatusChangedSchema>;
   'realtime.resync': z.infer<typeof realtimeResyncSchema>;
 }
