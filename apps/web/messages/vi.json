@@ -826,6 +826,7 @@
       "instructions": "Mở Zalo trên điện thoại → biểu tượng QR → quét mã này rồi xác nhận. Mã chỉ dùng được trong ít phút.",
       "waiting": "Đang chờ quét…",
       "connecting": "Đang kết nối…",
+      "connectingStuck": "Kết nối đang lâu bất thường. Bạn có thể tạo mã mới để quét lại.",
       "connected": "Đã kết nối",
       "account": "Tài khoản: {name}",
       "connectedBody": "Tin khách nhắn từ bây giờ sẽ về hộp chat.",

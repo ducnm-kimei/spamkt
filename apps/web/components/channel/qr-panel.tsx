@@ -12,9 +12,13 @@
 // still nothing after 20 s: "Chưa nhận được mã mới" and [Thử lại], never a false "Đã kết nối".
 // A code is new when its `expiresAt` differs from the one on screen when the attempt started (the
 // DTO has no id): a new live code is drawn at once, whatever reason the account still carries.
-// `connecting` wins over "expired" ([Tạo mã mới] would cut the login under way). A blocked account
-// is not rescanned by the gateway: no button, a pointer to support. Polling stops on a state no
-// code fixes, and after 3 failures in a row (404/503): a [Tải lại] instead of asking forever.
+// `connecting` wins over "expired" ([Tạo mã mới] would cut the login under way). `disconnected` is
+// passed through by every rescan: it is polled and shown as a status line, with no button. Stuck in
+// `connecting` or `disconnected` for 2 minutes (device clock, since the state was first seen or the
+// last command) with no new live code and no `connected`: "Kết nối đang lâu bất thường" and
+// [Tạo mã mới]. A blocked account is not rescanned by the gateway: no button, a pointer to support.
+// Polling stops on a state no code fixes (`taken_over` offers [Tải lại]), and after 3 failures in a
+// row (404/503): a [Tải lại] instead of asking forever.
 import { CHANNEL_ACCOUNT_ERROR_CODES, type SessionState } from '@spamkt/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useReducer, useState, type ReactNode } from 'react';
@@ -30,6 +34,10 @@ import { CHANNEL_KEYS, useChannelAccounts, useChannelQr, useRescan } from '@/lib
 const RENEWAL_GRACE_MS = 10_000;
 /** How long the old state of the account is taken as "the gateway has not acted yet". */
 export const ATTEMPT_GRACE_MS = 20_000;
+/** How long `connecting` / `disconnected` may last before the panel offers a new code. */
+export const CONNECTING_TIMEOUT_MS = 120_000;
+/** States a login passes through that may hang: past CONNECTING_TIMEOUT_MS a new code is offered. */
+const STUCK_STATES: readonly SessionState[] = ['connecting', 'disconnected'];
 const QR_SIZE_PX = 256;
 /** Failed answers in a row (404, 503, …) after which polling stops for a manual reload. */
 const MAX_FAILURES = 3;
@@ -106,14 +114,22 @@ export function QrPanel({
           data.statusReason !== attempt.statusReason)));
   if (!attempt.settled && fresh) setAttempt({ ...attempt, settled: true });
 
+  // Since when (device clock) the account has been in a state that may hang; reset on a change.
+  const stuckState =
+    data !== undefined && STUCK_STATES.includes(data.sessionState) ? data.sessionState : null;
+  const [stuck, setStuck] = useState({ state: null as SessionState | null, since: 0 });
+  if (stuckState !== stuck.state) setStuck({ state: stuckState, since: now });
+  const stuckTooLong = stuck.state !== null && now >= stuck.since + CONNECTING_TIMEOUT_MS;
+
   useEffect(() => {
     const at = [
       ...(deadline === null ? [] : [deadline, deadline + RENEWAL_GRACE_MS]),
       ...(attempt.settled ? [] : [attempt.at + ATTEMPT_GRACE_MS]),
+      ...(stuck.state === null ? [] : [stuck.since + CONNECTING_TIMEOUT_MS]),
     ];
     const timers = at.map((when) => setTimeout(rerender, Math.max(0, when - Date.now()) + 1));
     return () => timers.forEach((timer) => clearTimeout(timer));
-  }, [deadline, attempt]);
+  }, [deadline, attempt, stuck]);
 
   const connected = attempt.settled && data?.sessionState === 'connected';
   useEffect(() => {
@@ -128,6 +144,7 @@ export function QrPanel({
     rescan.mutate(false, {
       onSuccess: (account) => {
         setLastDeadline(null);
+        setStuck((previous) => ({ ...previous, since: Date.now() }));
         setAttempt({ ...attemptFrom(account), oldCode, settled: false });
       },
       onError: (error) => {
@@ -204,6 +221,9 @@ export function QrPanel({
         </div>
       </>
     );
+  } else if (state === 'connecting' && stuckTooLong) {
+    status = { glyph: '⚠', text: t('qr.connectingStuck') };
+    after = action(t('qr.newCode'), startAgain);
   } else if (state === 'connecting') {
     status = { glyph: '◐', text: t('qr.connecting') };
   } else if (newCode && live) {
@@ -226,7 +246,13 @@ export function QrPanel({
     after = action(t('qr.newCode'), startAgain);
   } else if (live) {
     drawCode(live);
-  } else if (state === 'disconnected' || state === 'taken_over') {
+  } else if (state === 'disconnected' && stuckTooLong) {
+    status = { glyph: '⚠', text: t('qr.connectingStuck') };
+    after = action(t('qr.newCode'), startAgain);
+  } else if (state === 'disconnected') {
+    // Still polled: a rescan passes through here while the gateway makes the code.
+    status = { glyph: '⚠', text: t(sessionStateKey(state)) };
+  } else if (state === 'taken_over') {
     status = { glyph: '⚠', text: t(sessionStateKey(state)) };
     after = action(t('qr.reload'), reload);
   } else if (qr.isError) {

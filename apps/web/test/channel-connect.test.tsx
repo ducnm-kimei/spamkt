@@ -417,6 +417,73 @@ describe('connecting a branch', () => {
       expect(within(box).queryByText('Mã QR đã hết hạn')).toBeNull();
     });
 
+    it('keeps polling through a disconnection, with no [Tải lại], and draws the next code', async () => {
+      // Every rescan passes through disconnected: the gateway is making a code meanwhile.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let phase: 'code' | 'down' | 'next' = 'code';
+      qrRoute = () =>
+        phase === 'down'
+          ? qrAnswer({ sessionState: 'disconnected' })
+          : qrAnswer({ qr: image(phase === 'code' ? 100_000 : 200_000) });
+      const calls = mockApi(routes(owner));
+      renderScreen(<ChannelPage />);
+      const box = await showQr(user());
+      await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' });
+      phase = 'down';
+      await advance(2_000);
+      expect(await within(box).findByText('Mất kết nối, đang thử lại')).toBeTruthy();
+      expect(within(box).queryByRole('button', { name: 'Tải lại' })).toBeNull();
+      expect(within(box).queryByRole('img')).toBeNull();
+      const seen = qrCalls(calls).length;
+      await advance(4_000);
+      expect(qrCalls(calls).length).toBeGreaterThan(seen); // still polling
+      phase = 'next';
+      await advance(2_000);
+      expect(await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' })).toBeTruthy();
+      expect(within(box).queryByText('Mất kết nối, đang thử lại')).toBeNull();
+    });
+
+    it.each([
+      ['connecting', 'Đang kết nối…'],
+      ['disconnected', 'Mất kết nối, đang thử lại'],
+    ])('offers a new code after 2 minutes stuck in %s, not before', async (stuck, label) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let phase: 'code' | 'stuck' = 'code';
+      // A long-lived code: "expired" must not be what brings the button.
+      qrRoute = () =>
+        phase === 'code' ? qrAnswer({ qr: image(600_000) }) : qrAnswer({ sessionState: stuck });
+      const calls = mockApi(routes(owner));
+      renderScreen(<ChannelPage />);
+      const u = user();
+      const box = await showQr(u);
+      await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' });
+      phase = 'stuck';
+      await advance(2_000);
+      expect(await within(box).findByText(label)).toBeTruthy();
+      await advance(114_000); // under 2 minutes since the state was first seen
+      expect(within(box).getByText(label)).toBeTruthy();
+      expect(within(box).queryByRole('button', { name: 'Tạo mã mới' })).toBeNull();
+      expect(within(box).queryByText(/Kết nối đang lâu bất thường/)).toBeNull();
+      await advance(8_000);
+      expect(
+        await within(box).findByText(
+          'Kết nối đang lâu bất thường. Bạn có thể tạo mã mới để quét lại.',
+        ),
+      ).toBeTruthy();
+      expect(within(box).queryByText(label)).toBeNull();
+      await u.click(within(box).getByRole('button', { name: 'Tạo mã mới' }));
+      await waitFor(() =>
+        expect(calls.filter((c) => c.path === `/channel-accounts/${NEW}/rescan`)).toEqual([
+          expect.objectContaining({ method: 'POST', body: {} }),
+        ]),
+      );
+      // The new command restarts the 2 minutes.
+      await waitFor(() =>
+        expect(within(box).queryByText(/Kết nối đang lâu bất thường/)).toBeNull(),
+      );
+      expect(within(box).queryByRole('button', { name: 'Tạo mã mới' })).toBeNull();
+    });
+
     it('offers no rescan for a blocked account, only a pointer to support', async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       qrRoute = () =>

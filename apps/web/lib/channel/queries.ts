@@ -43,8 +43,11 @@ const QR_FINAL_REASONS: readonly (string | null)[] = [
   'account_mismatch',
 ];
 
-/** States the gateway does not leave by itself while the dialog waits: polling stops. */
-const QR_IDLE_STATES: readonly string[] = ['connected', 'blocked', 'disconnected', 'taken_over'];
+/**
+ * States the gateway does not leave by itself while the dialog waits: polling stops. Not
+ * `disconnected`: every rescan passes through it while the gateway makes the new code.
+ */
+const QR_IDLE_STATES: readonly string[] = ['connected', 'blocked', 'taken_over'];
 
 interface Page {
   items: unknown[];
@@ -155,7 +158,7 @@ export type ChannelQr = ChannelAccountQr & { offsetMs: number };
 /**
  * The account's current QR, polled every 2 s while `enabled` (no event announces a new code) until
  * it is connected, the wait has ended or the account is in a state no code can fix (blocked,
- * disconnected, taken_over). `polling` overrides that: `keep` while a new code is awaited (the API
+ * taken_over). `polling` overrides that: `keep` while a new code is awaited (the API
  * answers the old state until the gateway acts on a rescan), `stop` after repeated failures (the
  * panel offers a reload instead of asking forever). `offsetMs` (server minus
  * device clock, from the `Date` header) measures `expiresAt` on the server's clock. A state change
