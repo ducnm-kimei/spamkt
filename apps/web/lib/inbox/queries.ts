@@ -9,16 +9,19 @@ import {
   useQueryClient,
   type InfiniteData,
   type QueryClient,
+  type QueryKey,
 } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { unwrap, type ApiClient } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import {
+  mergeConversationPages,
   mergeMessagePages,
   type ConversationPage,
   type InboxFilters,
   type InboxTab,
+  type InboxTabKey,
   type MessagePage,
 } from './model';
 
@@ -37,25 +40,41 @@ export const INBOX_KEYS = {
 const MAX_PAGES = 10;
 const STATUS_RELOAD_MS = 300_000;
 
+export type ListData = InfiniteData<ConversationPage, string | undefined>;
+const LIST_KEY = ['inbox', 'list'] as const;
+/** The `queue` each tab asks for (the same as inboxTabsOf gives it). */
+const QUEUE_OF: Record<InboxTabKey, InboxTab['queue']> = {
+  all: undefined,
+  mine: 'exclude',
+  unassigned: 'unassigned',
+};
+
+const readConversations = (
+  api: ApiClient,
+  filters: InboxFilters,
+  queue: InboxTab['queue'],
+  cursor?: string,
+): Promise<ConversationPage> =>
+  unwrap(
+    api.GET('/conversations', {
+      params: {
+        query: {
+          limit: INBOX_PAGE_DEFAULT_LIMIT,
+          ...(queue ? { queue } : {}),
+          ...(filters.status ? { status: filters.status } : {}),
+          ...(filters.account ? { channelAccountId: filters.account } : {}),
+          ...(cursor ? { cursor } : {}),
+        },
+      },
+    }),
+  );
+
 /** Newest first, 30 a page; the next page through `nextCursor`. */
 export function useConversationList(filters: InboxFilters, queue: InboxTab['queue']) {
   const session = useAuthSession();
   return useInfiniteQuery({
     queryKey: INBOX_KEYS.list(filters),
-    queryFn: ({ pageParam }) =>
-      unwrap(
-        session.api().GET('/conversations', {
-          params: {
-            query: {
-              limit: INBOX_PAGE_DEFAULT_LIMIT,
-              ...(queue ? { queue } : {}),
-              ...(filters.status ? { status: filters.status } : {}),
-              ...(filters.account ? { channelAccountId: filters.account } : {}),
-              ...(pageParam ? { cursor: pageParam } : {}),
-            },
-          },
-        }),
-      ),
+    queryFn: ({ pageParam }) => readConversations(session.api(), filters, queue, pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.nextCursor ?? undefined,
     staleTime: 10_000,
@@ -192,4 +211,39 @@ export function useMarkRead(id: string) {
       );
     },
   });
+}
+
+// S2-17e: realtime catch-up (brainstorm D12). An event reloads only the first page of a list and
+// merges it: a full refetch would read every loaded page again (34 requests at 1.000 rows).
+/** Reads the first page of the list cached under `key` and merges it into the loaded pages. */
+export async function refreshListHead(client: QueryClient, api: ApiClient, key: QueryKey) {
+  const filters = key[2] as InboxFilters | undefined;
+  if (key[0] !== 'inbox' || key[1] !== 'list' || !filters) return;
+  const head = await readConversations(api, filters, QUEUE_OF[filters.tab]);
+  client.setQueryData<ListData>(
+    key,
+    (old) => old && { ...old, pages: mergeConversationPages(old.pages, head) },
+  );
+}
+
+/**
+ * After a reconnect or `realtime.resync` (events may be lost): every list back to its first page
+ * then reloaded (one request each), the counter and the open conversation reloaded, its newest
+ * page merged (a head sharing nothing with the cache replaces it, mergeMessagePages).
+ */
+export async function resetInbox(client: QueryClient, api: ApiClient, openId: string | null) {
+  client.setQueriesData<ListData>(
+    { queryKey: LIST_KEY },
+    (old) => old && { pages: old.pages.slice(0, 1), pageParams: old.pageParams.slice(0, 1) },
+  );
+  await Promise.allSettled([
+    client.invalidateQueries({ queryKey: LIST_KEY }),
+    client.invalidateQueries({ queryKey: INBOX_KEYS.counts }),
+    ...(openId === null
+      ? []
+      : [
+          client.invalidateQueries({ queryKey: INBOX_KEYS.conversation(openId) }),
+          refreshNewestMessages(client, api, openId),
+        ]),
+  ]);
 }

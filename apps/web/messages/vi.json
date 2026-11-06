@@ -977,7 +977,8 @@
       "tooLong": "Tin nhắn dài quá {max} ký tự",
       "readOnly": "Bạn chỉ có quyền xem hội thoại này",
       "queue": "Khách đang chờ phân công. Quản lý cơ sở sẽ phân công khách này.",
-      "removed": "Zalo của cơ sở đã gỡ, không gửi được"
+      "removed": "Zalo của cơ sở đã gỡ, không gửi được",
+      "degraded": "Zalo cơ sở đang mất kết nối, tin sẽ gửi khi kết nối lại."
     },
     "send": {
       "retry": "Gửi lại",
@@ -986,6 +987,12 @@
       "confirmNew": "Gửi tin mới",
       "retryError": "Không gửi lại được. Thử lại sau.",
       "doneError": "Không đánh dấu Xong được. Thử lại sau."
+    },
+    "alerts": {
+      "reconnecting": "Đang kết nối lại…",
+      "channelDown": "Zalo cơ sở {branch} đang mất kết nối. Tin mới của cơ sở này sẽ về khi kết nối lại.",
+      "channelMore": "và {count} cơ sở khác",
+      "openChannel": "Mở Kênh Zalo"
     }
   },
   "platform": {

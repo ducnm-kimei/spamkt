@@ -6,11 +6,48 @@
 // is cleared as soon as the bubble shows: from then on the bubble holds the text, and its [Gửi lại]
 // (same key) is the only retry, so a second Enter can never send the same text under a new key.
 import { SEND_MESSAGE_TEXT_MAX } from '@spamkt/shared';
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useParams } from 'next/navigation';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
+import type { components } from '@/lib/api/schema';
 import { canSubmit, codePoints, COUNTER_FROM, type ComposerState } from '@/lib/inbox/model';
+import { INBOX_KEYS, useChannelStatus } from '@/lib/inbox/queries';
 import { cn } from '@/lib/utils';
+
+type Detail = components['schemas']['ConversationDetailDto'];
+
+/**
+ * S2-17e: the open conversation's Zalo account is `degraded` (wireframe note 13). Display only:
+ * sending stays enabled, the message waits in the account's queue. The detail is read from the
+ * pane's own cache entry (cache subscription, never a request of its own).
+ */
+function useAccountDegraded(): boolean {
+  const { id } = useParams();
+  const queryClient = useQueryClient();
+  const key = INBOX_KEYS.conversation(typeof id === 'string' ? id : '');
+  // Read-only cache subscription: a second useQuery on this key would override the pane's queryFn.
+  const detail = useSyncExternalStore(
+    (notify) => queryClient.getQueryCache().subscribe(notify),
+    () => queryClient.getQueryData<Detail>(key),
+    () => undefined,
+  );
+  const status = useChannelStatus();
+  const account = detail?.channelAccountId;
+  return (
+    account !== undefined &&
+    (status.data ?? []).some((row) => row.channelAccountId === account && row.status === 'degraded')
+  );
+}
 
 const BAR = 'sticky bottom-0 border-t border-line bg-surface px-3 py-2';
 
@@ -33,6 +70,7 @@ export function Composer({
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const fieldId = useId();
   const counterId = useId();
+  const degraded = useAccountDegraded();
 
   // Grows with the text up to max-h-36 (about 6 lines), then scrolls.
   useEffect(() => {
@@ -109,6 +147,11 @@ export function Composer({
           </span>
         </Button>
       </div>
+      {degraded && !locked ? (
+        <p className="text-xs text-ink-muted">
+          <span aria-hidden="true">⚠</span> {t('degraded')}
+        </p>
+      ) : null}
       {count > COUNTER_FROM ? (
         <p
           id={counterId}
