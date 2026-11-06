@@ -59,6 +59,10 @@ export class ConversationChannelAccountDto implements ChannelAccountView {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ type: String, nullable: true, minLength: 1, maxLength: 200 }) displayName!:
     string | null;
+  @ApiProperty({
+    description: 'The Zalo account was removed: sending answers 409 CHANNEL_ACCOUNT_REMOVED.',
+  })
+  removed!: boolean;
 }
 export class ConversationCustomerDto implements CustomerView {
   @ApiProperty({ format: 'uuid' }) id!: string;
@@ -76,6 +80,11 @@ export class ConversationCustomerDto implements CustomerView {
 }
 export class ConversationDetailDto extends ConversationListItemDto implements ConversationDetail {
   @ApiProperty({ format: 'date-time' }) statusAt!: string;
+  @ApiProperty({
+    description:
+      'Display only: the conversation is in the caller chat.send scope; send, retry and done still check.',
+  })
+  canSend!: boolean;
   @ApiProperty({ type: ConversationChannelAccountDto })
   channelAccount!: ConversationChannelAccountDto;
   @ApiProperty({ type: ConversationCustomerDto, nullable: true })

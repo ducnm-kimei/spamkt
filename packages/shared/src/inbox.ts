@@ -85,7 +85,9 @@ export const conversationCountsSchema = z.strictObject({ unassigned: unreadCount
 export const conversationDetailSchema = z.strictObject({
   ...conversationListItemSchema.shape,
   statusAt: instant,
-  channelAccount: z.strictObject({ id: z.uuid(), displayName: accountName }),
+  // S2-17a, display only (hide the composer and "Xong"): send, retry and done still check.
+  canSend: z.boolean(),
+  channelAccount: z.strictObject({ id: z.uuid(), displayName: accountName, removed: z.boolean() }),
   customer: z
     .strictObject({
       id: z.uuid(),

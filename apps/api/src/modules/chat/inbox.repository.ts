@@ -26,6 +26,7 @@ import {
   scopePredicate,
 } from '../rbac/scope-sql.js';
 import {
+  CONVERSATION_VIEW,
   type ConversationAccess,
   conversationScopeWhere,
   unassignedUserThread,
@@ -165,21 +166,32 @@ export async function listConversations(
   return { rows: page.map(rowOf), nextCursor };
 }
 const primaryBranch = alias(branches, 'primary_branch');
+// Sending answers 409 CHANNEL_ACCOUNT_REMOVED for such an account (send/outbound.repository.ts).
+const accountRemoved = sql<boolean>`${channelAccounts.lifecycle} = 'removed'`;
 const primaryBranchJoin = sameTenant(primaryBranch, customers.primaryBranchId, customers.tenantId);
 
-/** Same scope as the list (no tab filter); out of scope, another tenant's or malformed: 404. */
+/** Same scope as the list (no tab filter); out of scope, another tenant's or malformed: 404.
+ * `send` (the caller's verified chat.send Scope) only computes the display flag `canSend`. */
 export async function findConversationDetail(
   tx: Tx,
   access: ConversationAccess,
   phone: Scope | undefined,
   id: string,
+  send: Scope | undefined,
 ) {
   if (!z.uuid().safeParse(id).success) throw scopedNotFound();
+  // The send routes' own predicate (markDone, queueOutboundMessage): no branch filter.
+  const canSend: SQL =
+    send === undefined
+      ? sql<boolean>`false`
+      : scopePredicate(CONVERSATION_VIEW, { userId: access.userId, scope: send });
   const rows = await tx
     .select({
       ...rowFields(access, phone),
       statusAt: conversations.statusAt,
+      canSend: canSend.mapWith(Boolean),
       channelAccountDisplayName: channelAccounts.displayName,
+      channelAccountRemoved: accountRemoved.mapWith(Boolean),
       customerPrimaryBranchId: customers.primaryBranchId,
       customerPrimaryBranchName: primaryBranch.name,
       // The earliest `phone` identity (E.164), unmasked.
@@ -199,7 +211,8 @@ export async function findConversationDetail(
   const r = foundInScope(rows);
   const { channelAccountDisplayName, customerPrimaryBranchId, customerPrimaryBranchName } = r;
   const extra = { channelAccountDisplayName, customerPrimaryBranchId, customerPrimaryBranchName };
-  return { ...rowOf(r), ...extra, statusAt: r.statusAt.toISOString(), phone: r.phone };
+  const flags = { canSend: r.canSend, channelAccountRemoved: r.channelAccountRemoved };
+  return { ...rowOf(r), ...extra, ...flags, statusAt: r.statusAt.toISOString(), phone: r.phone };
 }
 export type ConversationDetailRow = Awaited<ReturnType<typeof findConversationDetail>>;
 

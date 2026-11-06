@@ -1,9 +1,9 @@
 // S2-13; US-INB-04/05; permissions.md §5, §7.1, §8; invariants 2, 7, 8. One withTenant per call:
-// permissions (chat.view ∪ chat.queue, customer.phone.full; chat.send for "done") are read in the
-// same transaction as the rows, never from the cache. Names, message text and attachment file
-// names are masked unless phoneFull; a full phone is audited in the same transaction (detail: the
-// customer's phone; message page: one row per page shown unmasked). Media URLs are signed after
-// the transaction. Nothing here is logged.
+// permissions (chat.view ∪ chat.queue, customer.phone.full; chat.send for "done" and the detail's
+// display flag canSend) are read in the same transaction as the rows, never from the cache. Names,
+// message text and attachment file names are masked unless phoneFull; a full phone is audited in
+// the same transaction (detail: the customer's phone; message page: one row per page shown
+// unmasked). Media URLs are signed after the transaction. Nothing here is logged.
 import { Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
@@ -102,14 +102,22 @@ export class InboxService {
   private inTenant<T>(
     actor: InboxActor,
     branchFilter: readonly string[] | undefined,
-    fn: (tx: Tx, access: ConversationAccess, phone: Scope | undefined) => Promise<T>,
+    fn: (
+      tx: Tx,
+      access: ConversationAccess,
+      phone: Scope | undefined,
+      send: Scope | undefined,
+    ) => Promise<T>,
   ): Promise<T> {
     return withTenant(actor.tenantId, async (tx) => {
       const loaded = await loadEffectivePermissions(tx, actor.userId);
       if (loaded === undefined) throw new AppException(401, AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED);
       const access = conversationAccessOf(loaded.effective, actor.userId, branchFilter);
-      const phone = scopeOf(loaded.effective, 'customer.phone.full');
-      return fn(tx, access, phone === undefined ? undefined : verifiedScope(phone));
+      const verified = (scope: Scope | undefined) =>
+        scope === undefined ? undefined : verifiedScope(scope);
+      const phone = verified(scopeOf(loaded.effective, 'customer.phone.full'));
+      // chat.send: only the detail's display flag canSend (the send routes read it again).
+      return fn(tx, access, phone, verified(scopeOf(loaded.effective, 'chat.send')));
     });
   }
 
@@ -151,12 +159,14 @@ export class InboxService {
   }
 
   async detail(actor: InboxActor, id: string, context?: AuditContext): Promise<ConversationDetail> {
-    return this.inTenant(actor, undefined, async (tx, access, phoneScope) => {
-      const row = await findConversationDetail(tx, access, phoneScope, id);
+    return this.inTenant(actor, undefined, async (tx, access, phoneScope, sendScope) => {
+      const row = await findConversationDetail(tx, access, phoneScope, id, sendScope);
       const {
         statusAt,
         phone: rawPhone,
+        canSend,
         channelAccountDisplayName,
+        channelAccountRemoved,
         customerPrimaryBranchId,
         customerPrimaryBranchName,
         ...listRow
@@ -186,7 +196,12 @@ export class InboxService {
       return conversationDetailSchema.parse({
         ...itemOf(listRow),
         statusAt,
-        channelAccount: { id: row.channelAccountId, displayName: channelAccountDisplayName },
+        canSend,
+        channelAccount: {
+          id: row.channelAccountId,
+          displayName: channelAccountDisplayName,
+          removed: channelAccountRemoved,
+        },
         customer,
       });
     });
