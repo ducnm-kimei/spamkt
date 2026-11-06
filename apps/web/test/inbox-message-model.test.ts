@@ -4,11 +4,17 @@
 import { RETRYABLE_SEND_ERRORS, type InboxMessage } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  canSubmit,
+  codePoints,
+  composerStateOf,
+  COUNTER_FROM,
   failureKey,
   mergeMessagePages,
   messageLabelOf,
   sendStateOf,
+  withPendingSends,
   type MessagePage,
+  type PendingSend,
 } from '../lib/inbox/model';
 
 const uid = (n: number) => `0190b2c0-0000-7000-8000-${String(n).padStart(12, '0')}`;
@@ -152,5 +158,120 @@ describe('mergeMessagePages', () => {
     const loaded: MessagePage[] = [{ items: [a, message(3)], nextCursor: null }];
     const head: MessagePage = { items: [a, b, message(31)], nextCursor: 'c' };
     expect(ids(mergeMessagePages(loaded, head))).toEqual([uid(31), uid(51), uid(50), uid(3)]);
+  });
+});
+
+// S2-17d: the composer counts like the API (code points, not UTF-16 units) and is shown, locked or
+// replaced from the server's flags only.
+describe('codePoints', () => {
+  it('counts an emoji as one and every combining mark on its own', () => {
+    expect('😀'.length).toBe(2);
+    expect(codePoints('😀')).toBe(1);
+    expect(codePoints('chị ơi 😀')).toBe(8);
+    // "ệ" written as e + combining circumflex + combining dot below: three code points.
+    expect(codePoints('e\u0302\u0323')).toBe(3);
+    expect(codePoints('\u1EC7')).toBe(1);
+    expect(codePoints('')).toBe(0);
+  });
+});
+
+describe('canSubmit', () => {
+  it.each([
+    ['', false],
+    ['   ', false],
+    ['\n\t ', false],
+    ['a', true],
+    [' Dạ còn ạ ', true],
+  ] as const)('%j ⇒ %s', (text, expected) => {
+    expect(canSubmit(text)).toBe(expected);
+  });
+
+  it('takes 4000 code points and refuses 4001, an emoji counting as one', () => {
+    expect(canSubmit('a'.repeat(3999) + '😀')).toBe(true);
+    expect(canSubmit('a'.repeat(4000) + '😀')).toBe(false);
+    expect(canSubmit('😀'.repeat(4000))).toBe(true);
+    expect(canSubmit('😀'.repeat(4001))).toBe(false);
+  });
+
+  it('shows the counter only past 3500', () => {
+    expect(COUNTER_FROM).toBe(3500);
+  });
+});
+
+describe('composerStateOf', () => {
+  it.each([
+    [false, false, false, 'read_only'],
+    [false, true, false, 'read_only'],
+    [false, false, true, 'read_only'],
+    [true, false, false, 'editable'],
+    [true, true, false, 'removed'],
+    [true, false, true, 'removed'],
+    [true, true, true, 'removed'],
+  ] as const)(
+    'canSend %s, removed %s, conflict %s ⇒ %s',
+    (canSend, removed, lockedByConflict, expected) => {
+      expect(composerStateOf({ canSend, removed, lockedByConflict })).toBe(expected);
+    },
+  );
+});
+
+// S2-17d fix round 1: the web's own sends live outside the query cache, so a refetch that does not
+// know them yet cannot wipe them; once the server copy is loaded, it alone is shown.
+describe('withPendingSends', () => {
+  const temp = (n: number, minute: number) =>
+    outbound({ id: uid(n), externalMessageId: uid(n), sentAt: at(minute), text: `tạm ${n}` });
+  const sendsOf = (...entries: [number, PendingSend][]) =>
+    new Map(entries.map(([n, send]) => [uid(n), send] as const));
+  const loaded: MessagePage[] = [
+    { items: [message(4), message(3)], nextCursor: 'c-1' },
+    { items: [message(2), message(1)], nextCursor: null },
+  ];
+
+  it('returns the same pages and no local state without sends', () => {
+    const view = withPendingSends(loaded, new Map());
+    expect(view.pages).toBe(loaded);
+    expect(view.local.size).toBe(0);
+  });
+
+  it('puts a send the pages lack into the first page, newest first, with its local state', () => {
+    const view = withPendingSends(
+      loaded,
+      sendsOf([800, { state: 'failed_local', message: temp(800, 5) }]),
+    );
+    expect(ids([...view.pages])).toEqual([uid(800), uid(4), uid(3), uid(2), uid(1)]);
+    expect(view.pages[1]).toBe(loaded[1]);
+    expect(view.pages[0]?.nextCursor).toBe('c-1');
+    expect(view.local.get(uid(800))).toBe('failed_local');
+  });
+
+  it('sorts a send between loaded messages by sentAt', () => {
+    const view = withPendingSends(
+      loaded,
+      sendsOf([800, { state: 'sending', message: temp(800, 3) }]),
+    );
+    expect(view.pages[0]?.items.map((m) => m.id)).toEqual([uid(4), uid(800), uid(3)]);
+  });
+
+  it('shows only the server copy once a page holds the same key, without its local state', () => {
+    const server = outbound({ id: uid(10), externalMessageId: uid(800), sendStatus: 'sent' });
+    const pages: MessagePage[] = [{ items: [server, message(3)], nextCursor: null }];
+    const view = withPendingSends(
+      pages,
+      sendsOf([800, { state: 'failed_local', message: temp(800, 5) }]),
+    );
+    expect(view.pages).toBe(pages);
+    expect(view.local.has(uid(800))).toBe(false);
+  });
+
+  it('shows a final failure (no local state) as the message it holds', () => {
+    const failed = { ...temp(800, 5), sendStatus: 'failed' as const };
+    const view = withPendingSends(loaded, sendsOf([800, { state: null, message: failed }]));
+    expect(view.pages[0]?.items[0]?.sendStatus).toBe('failed');
+    expect(view.local.size).toBe(0);
+  });
+
+  it('makes a first page when nothing is loaded', () => {
+    const view = withPendingSends([], sendsOf([800, { state: 'sending', message: temp(800, 5) }]));
+    expect(view.pages).toEqual([{ items: [temp(800, 5)], nextCursor: null }]);
   });
 });

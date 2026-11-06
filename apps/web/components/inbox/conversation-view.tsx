@@ -3,11 +3,12 @@
 // "Mobile: hội thoại"): header, messages and the customer panel. Every read is scoped by the API
 // (CLAUDE.md invariant 2): another tenant's or an out-of-scope id is the same 404 as a missing one,
 // and the screen says only "not found". The phone is shown exactly as the API returns it (masked
-// without customer.phone.full). The composer and "Xong" come in phase d, realtime in phase e.
+// without customer.phone.full). Phase d: the composer, [Gửi lại] and "Xong", shown only when the
+// server says this viewer may send here (`canSend`); realtime comes in phase e.
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -15,7 +16,8 @@ import { Dialog } from '@/components/ui/dialog';
 import { ApiError } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
-import type { MessagePage } from '@/lib/inbox/model';
+import { useMe } from '@/lib/auth/use-me';
+import { composerStateOf, withPendingSends, type MessagePage } from '@/lib/inbox/model';
 import {
   refreshNewestMessages,
   useConversation,
@@ -23,15 +25,20 @@ import {
   useMessages,
   usePendingMediaPoll,
 } from '@/lib/inbox/queries';
+import { useMarkDone, useRetryMessage, useSendMessage } from '@/lib/inbox/send';
 import { cn } from '@/lib/utils';
+import { Composer } from './composer';
+import { SendViewContext, type SendView } from './message-bubble';
 import { MessageList } from './message-list';
+import { SendActions } from './send-actions';
 
 type Detail = components['schemas']['ConversationDetailDto'];
 const SKELETON_ROWS = 6;
 
 export function ConversationView({ id }: Readonly<{ id: string }>) {
   const t = useTranslations('inbox');
-  const search = useSearchParams().toString();
+  const params = useSearchParams();
+  const search = params.toString();
   const client = useQueryClient();
   const session = useAuthSession();
   const detail = useConversation(id);
@@ -40,6 +47,37 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   const firstPage = messages.data?.pages[0];
   usePendingMediaPoll(id, firstPage);
   useMarkReadWhenSeen(id, firstPage);
+  const me = useMe();
+  const sender = useSendMessage(id, me.data);
+  const retry = useRetryMessage(id);
+  const done = useMarkDone(id);
+  const composerState = composerStateOf({
+    canSend: detail.data?.canSend ?? false,
+    removed: detail.data?.channelAccount.removed ?? false,
+    lockedByConflict: sender.lockedByConflict,
+  });
+  const retryingId = retry.isPending ? retry.variables : undefined;
+  const { sends, retryLocal, resendAsNew } = sender;
+  const cached = messages.data?.pages;
+  const shown = useMemo(() => withPendingSends(cached ?? [], sends), [cached, sends]);
+  const { local } = shown;
+  const sendView = useMemo<SendView>(() => {
+    // No [Gửi lại] without chat.send here, nor once the Zalo account is gone.
+    if (composerState !== 'editable') return { local };
+    return {
+      local,
+      renderSendActions: (message, state) => (
+        <SendActions
+          message={message}
+          state={state}
+          retrying={retryingId === message.id}
+          onRetry={retry.mutate}
+          onRetryLocal={retryLocal}
+          onResendAsNew={(text) => void resendAsNew(text)}
+        />
+      ),
+    };
+  }, [local, composerState, retryingId, retry.mutate, retryLocal, resendAsNew]);
 
   const failed = [detail, messages].find((q) => q.isError && !q.data);
   const status = failed?.error instanceof ApiError ? failed.error.status : null;
@@ -115,7 +153,20 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
               {account ? ` · ${t('conversation.zalo', { name: account })}` : null}
             </p>
           </div>
-          {/* Phase d puts "Xong" here. */}
+          {conversation.status === 'done' ? (
+            <span className="shrink-0 text-xs text-ink-muted">
+              <span aria-hidden="true">✓</span> {t('status.done')}
+            </span>
+          ) : conversation.canSend ? (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-disabled={done.isPending}
+              onClick={() => done.mutate()}
+            >
+              {t('conversation.done')}
+            </Button>
+          ) : null}
           {customer ? (
             <Button
               variant="ghost"
@@ -128,19 +179,25 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
             </Button>
           ) : null}
         </header>
-        <MessageList
-          pages={messages.data.pages}
-          group={conversation.threadType === 'group'}
-          hasNextPage={messages.hasNextPage}
-          fetchingNext={messages.isFetchingNextPage}
-          nextPageFailed={messages.isFetchNextPageError}
-          onNextPage={messages.fetchNextPage}
-          onReload={(index) => {
-            if (index > 0) void messages.refetch();
-            else refreshNewestMessages(client, session.api(), id).catch(() => undefined);
-          }}
+        <SendViewContext.Provider value={sendView}>
+          <MessageList
+            pages={shown.pages}
+            group={conversation.threadType === 'group'}
+            hasNextPage={messages.hasNextPage}
+            fetchingNext={messages.isFetchingNextPage}
+            nextPageFailed={messages.isFetchNextPageError}
+            onNextPage={messages.fetchNextPage}
+            onReload={(index) => {
+              if (index > 0) void messages.refetch();
+              else refreshNewestMessages(client, session.api(), id).catch(() => undefined);
+            }}
+          />
+        </SendViewContext.Provider>
+        <Composer
+          state={composerState}
+          fromQueue={params.get('tab') === 'unassigned'}
+          onSend={sender.send}
         />
-        {/* Phase d puts the composer here. */}
       </section>
       {customer ? (
         <>
