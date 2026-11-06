@@ -278,6 +278,15 @@ describe('AuthSession', () => {
     expect(changes).toEqual([]);
   });
 
+  it('exposes the in-memory access token to the realtime handshake only while signed in', () => {
+    const { session } = setup(() => token('A1'));
+    expect(session.accessToken()).toBeNull();
+    session.establish('T');
+    expect(session.accessToken()).toBe('T');
+    session.end();
+    expect(session.accessToken()).toBeNull();
+  });
+
   it('end() is idempotent and clears the token before telling anyone', () => {
     const { session, changes } = setup(() => token('A1'));
     session.end();

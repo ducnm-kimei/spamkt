@@ -19,6 +19,12 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(search),
 }));
 
+// The frame opens the realtime socket (S2-16a): a stand-in, so no test opens a connection.
+vi.mock('@/lib/realtime/socket', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/realtime/socket')>()),
+  openRealtimeSocket: () => ({ connect: vi.fn(), disconnect: vi.fn(), on: vi.fn(), off: vi.fn() }),
+}));
+
 const A = '0190b2c0-0000-7000-8000-00000000000a';
 const B = '0190b2c0-0000-7000-8000-00000000000b';
 const USER = '0190b2c0-0000-7000-8000-0000000000aa';

@@ -1,0 +1,58 @@
+// The wire side of the realtime channel (S2-16a; brainstorm D3): the only module that imports
+// socket.io-client, so tests replace it with vi.mock and never open a connection. Same origin,
+// WebSocket only, never auto-connected; the access token travels ONLY in the CONNECT packet's
+// `auth.token` (read afresh on every handshake), never in a query string, a header or a cookie
+// (invariant 7; the server reads nothing else).
+import {
+  AUTH_ERROR_CODES,
+  REALTIME_PUBLIC_PATH,
+  REALTIME_TRANSPORTS,
+  realtimeChannelHealthChangedSchema,
+  realtimeChannelStatusChangedSchema,
+  realtimeConversationUpdatedSchema,
+  realtimeMessageReceivedSchema,
+  realtimeMessageStatusChangedSchema,
+  realtimeResyncSchema,
+  type RealtimeEventName,
+  type RealtimeServerEvents,
+} from '@spamkt/shared';
+import { io, type Socket } from 'socket.io-client';
+
+/** Server → client listeners; the client emits nothing. */
+export type RealtimeListeners = {
+  [E in keyof RealtimeServerEvents]: (payload: RealtimeServerEvents[E]) => void;
+};
+export type RealtimeSocket = Socket<RealtimeListeners, Record<string, never>>;
+
+export function openRealtimeSocket(getToken: () => string | null): RealtimeSocket {
+  return io({
+    path: REALTIME_PUBLIC_PATH,
+    transports: [...REALTIME_TRANSPORTS],
+    autoConnect: false,
+    reconnection: true,
+    auth: (cb) => cb({ token: getToken() ?? '' }),
+  });
+}
+
+/** The strict shared schema of each event: a payload that fails it is dropped. */
+export interface PayloadParser<T> {
+  safeParse(value: unknown): { success: true; data: T } | { success: false };
+}
+type Parsers = { [E in RealtimeEventName]: PayloadParser<RealtimeServerEvents[E]> };
+export const REALTIME_PARSERS: Parsers = {
+  'message.received': realtimeMessageReceivedSchema,
+  'message.status_changed': realtimeMessageStatusChangedSchema,
+  'conversation.updated': realtimeConversationUpdatedSchema,
+  'channel.health_changed': realtimeChannelHealthChangedSchema,
+  'channel.status_changed': realtimeChannelStatusChangedSchema,
+  'realtime.resync': realtimeResyncSchema,
+};
+
+/** `data.code` of a `connect_error` refused by the server; undefined for a network failure. */
+export function handshakeCode(error: Error): unknown {
+  const data: unknown = 'data' in error ? error.data : undefined;
+  return typeof data === 'object' && data !== null && 'code' in data ? data.code : undefined;
+}
+
+export const isAuthRefusal = (code: unknown): boolean =>
+  code === AUTH_ERROR_CODES.AUTH_TOKEN_EXPIRED || code === AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED;

@@ -50,6 +50,14 @@ export class AuthSession {
 
   readonly getStatus = (): AuthStatus => this.#status;
 
+  /**
+   * The in-memory access token, read ONLY by lib/realtime/ for the Socket.IO handshake
+   * (`auth.token`, S2-15). Never log it, store it or put it in a URL.
+   */
+  accessToken(): string | null {
+    return this.#token;
+  }
+
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);

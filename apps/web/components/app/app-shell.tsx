@@ -16,6 +16,7 @@ import {
 } from '@/lib/auth/branch-selection';
 import { LOGIN_PATH, loginUrl } from '@/lib/auth/safe-next';
 import { useMe, type Me } from '@/lib/auth/use-me';
+import { RealtimeProvider } from '@/lib/realtime/realtime-provider';
 import { cn } from '@/lib/utils';
 import { BranchSelector } from './branch-selector';
 import { visibleNavItems } from './nav';
@@ -134,42 +135,44 @@ function Frame({
 
   return (
     <div className="flex min-h-dvh flex-col">
-      <a
-        href="#main"
-        className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:m-2 focus:rounded-md focus:bg-brand focus:px-3 focus:py-2 focus:text-brand-ink"
-      >
-        {t('skipToContent')}
-      </a>
-      <header className="border-b border-line bg-surface-raised">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-2">
-          <nav aria-label={t('mainNav')} className="flex items-center gap-1">
-            {visibleNavItems(me).map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                aria-current={pathname === item.href ? 'page' : undefined}
-                className={cn(
-                  'rounded-md px-3 py-2 text-sm font-medium text-ink hover:bg-line/50',
-                  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand',
-                  pathname === item.href && 'bg-line/50',
-                )}
-              >
-                {t(`nav.${item.key}`)}
-              </Link>
-            ))}
-          </nav>
-          <div className="flex flex-wrap items-center gap-3">
-            <BranchSelector branches={me.branches} value={branch} onChange={choose} />
-            <span className="text-sm text-ink-muted">{me.user.fullName}</span>
-            <Button variant="outline" size="sm" onClick={onLogout}>
-              {t('logout')}
-            </Button>
+      <RealtimeProvider>
+        <a
+          href="#main"
+          className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:m-2 focus:rounded-md focus:bg-brand focus:px-3 focus:py-2 focus:text-brand-ink"
+        >
+          {t('skipToContent')}
+        </a>
+        <header className="border-b border-line bg-surface-raised">
+          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-2">
+            <nav aria-label={t('mainNav')} className="flex items-center gap-1">
+              {visibleNavItems(me).map((item) => (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  aria-current={pathname === item.href ? 'page' : undefined}
+                  className={cn(
+                    'rounded-md px-3 py-2 text-sm font-medium text-ink hover:bg-line/50',
+                    'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand',
+                    pathname === item.href && 'bg-line/50',
+                  )}
+                >
+                  {t(`nav.${item.key}`)}
+                </Link>
+              ))}
+            </nav>
+            <div className="flex flex-wrap items-center gap-3">
+              <BranchSelector branches={me.branches} value={branch} onChange={choose} />
+              <span className="text-sm text-ink-muted">{me.user.fullName}</span>
+              <Button variant="outline" size="sm" onClick={onLogout}>
+                {t('logout')}
+              </Button>
+            </div>
           </div>
+        </header>
+        <div id="main" tabIndex={-1} className="flex-1">
+          {children}
         </div>
-      </header>
-      <div id="main" tabIndex={-1} className="flex-1">
-        {children}
-      </div>
+      </RealtimeProvider>
     </div>
   );
 }
