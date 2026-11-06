@@ -106,9 +106,17 @@ export function createSendHandlers(deps: {
           continue;
         }
         // A throw would end the job for good (SEND_JOB_OPTIONS attempts: 1): delay instead, but
-        // not forever: past SETTLE_MAX_MS, one last try to mark it unknown, then the job ends.
+        // not forever: past SETTLE_MAX_MS, one last try to mark it unknown. If even that write
+        // fails the job is delayed again (its next run marks the attempt in flight unknown), so
+        // the row is never left `queued` and IN_FLIGHT with no job (#462 review round 3).
         if (now() <= addedAt + SETTLE_MAX_MS) return ctx.delay(result.SEND_RETRY_BASE_MS);
-        await ctx.inTenant((tx) => result.markSendUnknown(tx, row)).catch(() => undefined);
+        const marked = await ctx
+          .inTenant((tx) => result.markSendUnknown(tx, row))
+          .then(
+            () => true,
+            () => false,
+          );
+        if (!marked) return ctx.delay(result.SEND_RETRY_BASE_MS);
         return 'stop';
       }
     }

@@ -93,3 +93,133 @@ describe('single send path', () => {
     for (const [pattern, code] of harmless) expect(pattern.test(code), code).toBe(false);
   });
 });
+
+// No bypass of the send queue, statically (S2-19c, invariant 6): a staff or campaign row of
+// `messages` (direction 'outbound') is written only by the outbound repository, in the transaction
+// that also writes its `message.send` job, and only enqueue writes a `queue.job` outbox row. The
+// dynamic side (each such row has exactly one job) is apps/api/test/chat/send-queue-guarantees.
+
+/** Drops comments that start a line (prose: they may name what the code must not do). */
+const stripComments = (source: string) =>
+  source.replace(/^\s*\/\*[\s\S]*?\*\//gm, '').replace(/^\s*\/\/.*$/gm, '');
+type Rule = (source: string) => boolean;
+const flagged = (entries: readonly (readonly [string, string])[], rule: Rule, allowed: string[]) =>
+  entries
+    .filter(([file, source]) => rule(stripComments(source)) && !allowed.includes(file))
+    .map(([file]) => file);
+
+/** A write of a `messages` row: raw SQL or Drizzle. */
+const MESSAGES_INSERT =
+  /\bINSERT\s+INTO\s+(?:public\.)?"?messages"?(?=[\s(])|\.insert\(\s*messages\s*\)/i;
+const OUTBOUND_REPOSITORY = 'apps/api/src/modules/chat/send/outbound.repository.ts';
+/** Documented exception: the inbound writer (insertMessage: customer rows and the `other_device`
+ * echo of a send made on the spa's phone). Its column list has neither external_message_id nor
+ * send_status, so the CHECK messages_external_id_matches_origin refuses a staff/campaign row. */
+const INBOUND_WRITER = 'apps/api/src/modules/chat/inbound/message.repository.ts';
+const MESSAGES_WRITERS = [OUTBOUND_REPOSITORY, INBOUND_WRITER];
+/** An INSERT of an outbox row that is a job (`queue.job`, JOB_EVENT_TYPE). */
+const JOB_OUTBOX: Rule = (source) =>
+  /\bINSERT\s+INTO\s+(?:public\.)?"?outbox_events"?(?=[\s(])|\.insert\(\s*outboxEvents\s*\)/i.test(
+    source,
+  ) && /\bJOB_EVENT_TYPE\b|['"`]queue\.job['"`]/.test(source);
+const JOB_OUTBOX_WRITERS = ['apps/api/src/platform/queue/index.ts']; // enqueue
+/** A `message.send` job handed to enqueue. */
+const SEND_JOB_NAME = /['"`]message\.send['"`]/;
+const SEND_JOB_ENQUEUE: Rule = (source) =>
+  SEND_JOB_NAME.test(source) && /\benqueue\s*\(/.test(source);
+const SEND_JOB_NAMED = [
+  OUTBOUND_REPOSITORY, // the producer
+  'apps/api/src/modules/chat/send/send.processor.ts', // its runner
+  'packages/shared/src/queue.ts', // the job catalogue
+];
+const columnsOf = (source: string) =>
+  [...source.matchAll(/\bINSERT\s+INTO\s+messages\s*\(([^)]*)\)/gi)].map((m) =>
+    (m[1] ?? '').split(',').map((column) => column.trim()),
+  );
+
+describe('single send path: outbound rows and their send job', () => {
+  const runtime = sources(`{apps,packages}/**/src/**/*.${EXT}`).map(
+    (file) => [file, read(file)] as const,
+  );
+  const files = runtime.map(([file]) => file);
+
+  it('finds the writers it guards', () => {
+    expect(files).toEqual(
+      expect.arrayContaining([...MESSAGES_WRITERS, ...JOB_OUTBOX_WRITERS, ...SEND_JOB_NAMED]),
+    );
+  });
+
+  it('writes messages rows only in the outbound repository and the inbound writer', () => {
+    expect(flagged(runtime, (s) => MESSAGES_INSERT.test(s), MESSAGES_WRITERS)).toEqual([]);
+    // The outbound repository writes the staff row (and its job in the same function).
+    const outbound = stripComments(read(OUTBOUND_REPOSITORY));
+    expect(outbound).toMatch(/INSERT INTO messages[^`]*'outbound', 'staff'/);
+    // The inbound writer cannot write a staff/campaign row: no external id, no send status.
+    const inbound = columnsOf(stripComments(read(INBOUND_WRITER)));
+    expect(inbound.length).toBeGreaterThan(0);
+    for (const columns of inbound) {
+      expect(columns).toContain('origin');
+      expect(columns).not.toContain('external_message_id');
+      expect(columns).not.toContain('send_status');
+    }
+    expect(read('apps/api/src/db/schema/index.ts')).toMatch(
+      /'messages_external_id_matches_origin',\s*sql`\(\$\{t\.origin\} IN \('staff', 'campaign'\)\) = \(\$\{t\.externalMessageId\} IS NOT NULL\)`/,
+    );
+  });
+
+  it('writes queue.job rows only in enqueue, and message.send jobs only in the repository', () => {
+    expect(flagged(runtime, JOB_OUTBOX, JOB_OUTBOX_WRITERS)).toEqual([]);
+    expect(flagged(runtime, SEND_JOB_ENQUEUE, [OUTBOUND_REPOSITORY])).toEqual([]);
+    expect(flagged(runtime, (s) => SEND_JOB_NAME.test(s), SEND_JOB_NAMED)).toEqual([]);
+    expect(SEND_JOB_ENQUEUE(stripComments(read(OUTBOUND_REPOSITORY)))).toBe(true);
+  });
+
+  it('the matchers flag synthetic offending sources', () => {
+    const file = 'apps/api/src/modules/campaign/dispatch.ts';
+    const insert: Rule = (s) => MESSAGES_INSERT.test(s);
+    const offending: [Rule, string, string[]][] = [
+      [
+        insert,
+        "await tx.execute(sql`INSERT INTO messages (id, origin) VALUES ($1, 'campaign')`);",
+        MESSAGES_WRITERS,
+      ],
+      [insert, 'await tx.execute(sql`insert into "messages"(id) values ($1)`);', MESSAGES_WRITERS],
+      [insert, 'await tx.insert(messages).values(row);', MESSAGES_WRITERS],
+      [
+        JOB_OUTBOX,
+        'sql`INSERT INTO outbox_events (id, event_type) VALUES ($1, JOB_EVENT_TYPE)`',
+        JOB_OUTBOX_WRITERS,
+      ],
+      [
+        JOB_OUTBOX,
+        "sql`INSERT INTO outbox_events (id, event_type) VALUES ($1, 'queue.job')`",
+        JOB_OUTBOX_WRITERS,
+      ],
+      [
+        SEND_JOB_ENQUEUE,
+        "await enqueue(tx, { type: 'message.send', version: 1, data }, ref);",
+        [OUTBOUND_REPOSITORY],
+      ],
+    ];
+    for (const [rule, source, allowed] of offending) {
+      expect(flagged([[file, source]], rule, allowed), source).toEqual([file]);
+      // The same source in an allowed file passes: the list is what lets it through.
+      expect(flagged([[allowed[0]!, source]], rule, allowed), source).toEqual([]);
+    }
+    const harmless: [Rule, string][] = [
+      [insert, 'sql`INSERT INTO message_keys (id) VALUES ($1)`'],
+      [insert, 'sql`INSERT INTO messages_archive (id) VALUES ($1)`'],
+      [insert, 'sql`SELECT id FROM messages WHERE id = $1`'],
+      [insert, '// never INSERT INTO messages here\nconst a = 1;'],
+      [insert, '/* INSERT INTO messages (id) */\nconst a = 1;'],
+      [JOB_OUTBOX, "sql`INSERT INTO outbox_events (id, event_type) VALUES ($1, 'chat.event')`"],
+      [SEND_JOB_ENQUEUE, "await enqueue(tx, { type: 'media.download', version: 1, data });"],
+      [SEND_JOB_ENQUEUE, "const handlers = { 'message.send': { 1: runner } };"],
+    ];
+    for (const [rule, source] of harmless)
+      expect(flagged([[file, source]], rule, []), source).toEqual([]);
+    expect(columnsOf('sql`INSERT INTO messages (id, origin, send_status) VALUES (1)`')).toEqual([
+      ['id', 'origin', 'send_status'],
+    ]);
+  });
+});
