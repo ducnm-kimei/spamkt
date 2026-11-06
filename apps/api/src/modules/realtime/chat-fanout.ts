@@ -4,6 +4,7 @@
 // recomputed per event (recipients.ts); the payload picks named fields of the outbox data, parsed
 // by the strict client schema (no text, name, phone, Zalo id). At-least-once delivery: the last
 // REALTIME_SEEN_EVENTS ids are remembered; a tenant's events run one after the other.
+import { LOG } from '@spamkt/logger';
 import {
   REALTIME_EVENTS,
   type RealtimeEventName,
@@ -26,6 +27,7 @@ import type { RealtimePayload, RealtimeServer } from './realtime.server.js';
 import {
   conversationVisible,
   liveRecipients,
+  type Plan,
   type RecipientDeps,
   type Visible,
 } from './recipients.js';
@@ -35,38 +37,40 @@ export const REALTIME_SEEN_EVENTS = 10_000;
 export interface FanoutDeps extends RecipientDeps {
   readonly server: RealtimeServer;
 }
-/** Who sees the event's object and what they get; `payload` is built only if someone does
- * (after `visible`, so it may use what `visible` read in the recipients' transaction). */
+/** Who sees the event's object and what they get; `payload` is built only if someone does. A
+ * payload that fails to build is reported (fixed code, no value) and skipped: the next audiences
+ * still get theirs. */
 export interface Audience {
   readonly visible: Visible;
   readonly event: RealtimeEventName;
   readonly payload: () => RealtimePayload;
 }
-export type FanOut = (
-  eventId: string,
-  tenantId: string,
-  audiences: readonly Audience[],
-) => Promise<void>;
+export type FanOut = (eventId: string, tenantId: string, plan: Plan<Audience>) => Promise<void>;
 
 /** The one fan-out implementation of the realtime module (chat events here; channel-fanout.ts). */
 export function createFanout(deps: FanoutDeps): FanOut {
   const seen = new Set<string>(); // insertion order: the oldest id goes first
   const chains = new Map<string, Promise<void>>(); // tenant → tail of its queue, removed drained
-  return (eventId, tenantId, audiences) => {
+  return (eventId, tenantId, plan) => {
     if (seen.has(eventId)) return Promise.resolve();
     seen.add(eventId);
     if (seen.size > REALTIME_SEEN_EVENTS) seen.delete(seen.values().next().value!);
     const deliver = async (): Promise<void> => {
       const candidates = deps.server.localSessions(tenantId);
       if (candidates.size === 0) return;
-      const visibles = audiences.map((a) => a.visible);
-      const { recipients, dead } = await liveRecipients(deps, tenantId, candidates, visibles);
-      if (dead.length > 0) deps.server.disconnectSessions(tenantId, dead);
-      for (const [i, { event, payload }] of audiences.entries()) {
-        const sessionIds = [...recipients[i]!.values()].flatMap((sids) => [...sids]);
-        if (sessionIds.length > 0) {
-          deps.server.emitToSessions(tenantId, sessionIds, event, payload());
+      const found = await liveRecipients(deps, tenantId, candidates, plan);
+      if (found.dead.length > 0) deps.server.disconnectSessions(tenantId, found.dead);
+      for (const [i, { event, payload }] of found.audiences.entries()) {
+        const sessionIds = [...found.recipients[i]!.values()].flatMap((sids) => [...sids]);
+        if (sessionIds.length === 0) continue;
+        let built: RealtimePayload;
+        try {
+          built = payload();
+        } catch {
+          deps.logger.warn(LOG.realtimeDegraded, { code: 'REALTIME_PAYLOAD_INVALID', tenantId });
+          continue;
         }
+        deps.server.emitToSessions(tenantId, sessionIds, event, built);
       }
     };
     const current = (chains.get(tenantId) ?? Promise.resolve()).then(deliver);
@@ -88,7 +92,7 @@ function subscription<T extends { conversationId: string }>(
     const parsed = data as T;
     const visible = conversationVisible(parsed.conversationId);
     const payload = pick(parsed); // parsed before any read: a bad shape fails the handler
-    await fanOut(eventId, tenantId, [{ visible, event, payload: () => payload }]);
+    await fanOut(eventId, tenantId, async () => [{ visible, event, payload: () => payload }]);
   };
   return { type, version: CHAT_EVENT_VERSION, schema, handle };
 }

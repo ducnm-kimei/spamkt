@@ -5,11 +5,14 @@
 // what is never written by hand: `channel.health_changed` is compared with
 // GET /channel-accounts/health and `channel.status_changed` (and its status) with
 // GET /channel-accounts/status, for the same user. "Not received" is proven with a barrier, never a
-// sleep: a status change of a sentinel account, waited for on each tenant's owner socket (a
-// tenant's channel events are handled in order), then a marker the server emits straight to each
-// checked socket's session (frames of one socket arrive in order). Availability: the server's and
-// the API's clocks are the same process clock; the accounts sit far from every threshold (a probe
-// now: ok for 5 minutes; a probe an hour ago: degraded), so both answer the same.
+// sleep: a status change of a sentinel account, waited for (one more copy) on each tenant's owner
+// socket (a tenant's channel events are handled in order), then a marker the server emits straight
+// to each checked socket's session (frames of one socket arrive in order). Availability: the
+// server's and the API's clocks are the same process clock; the accounts sit far from every
+// threshold (a probe now: ok for 5 minutes; a probe an hour ago: degraded), so both answer the
+// same. Payloads come from the account row (the routes' values), never from the event; published
+// events are dated 2030 (newer than every row), except the stale ones (2020: nobody).
+import { createLogger } from '@spamkt/logger';
 import {
   channelHealthListSchema,
   channelStatusListSchema,
@@ -31,6 +34,8 @@ import {
   CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT,
   CHAT_EVENT_VERSION,
 } from '../../src/modules/chat/chat-events.js';
+import { PermissionsService } from '../../src/modules/rbac/permissions.service.js';
+import { createFanout } from '../../src/modules/realtime/chat-fanout.js';
 import { redisOptions } from '../../src/platform/config/config.module.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { eventChannel } from '../../src/platform/outbox/relay.js';
@@ -65,6 +70,7 @@ let saleQ1: SignedIn;
 let acc1: string; // q1, active, connected, probed now: ok
 let acc3: string; // q3, active, connected, probed an hour ago: degraded
 let removed: string; // q1, removed
+let accP: string; // q1, disconnected an hour ago with a reason: payload and stale checks
 let accB: string; // tenant B
 let sentinelA: string; // barriers only
 let sentinelB: string;
@@ -106,10 +112,10 @@ async function until(check: () => boolean, ms = 5_000): Promise<void> {
 // ---- events -----------------------------------------------------------------------------------
 let tick = 0;
 const published: string[] = []; // every instant published (never to be logged)
-const changed = (channelAccountId: string, state = 'connected', reason: string | null = null) => {
-  const at = new Date(Date.UTC(2030, 0, 1, 0, 0, 0, ++tick)).toISOString();
+const changed = (channelAccountId: string, year = 2030) => {
+  const at = new Date(Date.UTC(year, 0, 1, 0, 0, 0, ++tick)).toISOString();
   published.push(at);
-  return { channelAccountId, state, reason, at };
+  return { channelAccountId, state: 'connected', reason: null, at };
 };
 
 /** Publishes like relay.ts: `{eventId, tenantId, type, version, data}` on `t:<tenant>:<type>`. */
@@ -122,9 +128,9 @@ async function publish(channelTenant: string, data: unknown, eventId = uuidv7())
 /** Everything published before it has been handled for `checked` (see the header). */
 async function settle(checked: readonly Conn[] = conns): Promise<void> {
   for (const s of sentinels) {
-    const data = changed(s.accountId);
-    await publish(s.conn.tenantId, data);
-    await until(() => s.conn.got.some((g) => g.payload.statusChangedAt === data.at));
+    const before = copies(s.conn, HEALTH, s.accountId).length;
+    await publish(s.conn.tenantId, changed(s.accountId));
+    await until(() => copies(s.conn, HEALTH, s.accountId).length > before);
   }
   for (const conn of checked) {
     if (!conn.socket.connected) continue;
@@ -154,6 +160,15 @@ async function probed(t: TenantWorld, id: string, probedMinutesAgo: number): Pro
         last_probe_at = now() - make_interval(mins => ${probedMinutesAgo})
       WHERE id = ${id}`),
   );
+}
+/** The /channel-accounts/health item of `id` for `who` (it must be listed). */
+async function healthItem(t: TenantWorld, who: SignedIn, id: string) {
+  const path = '/channel-accounts/health?limit=100';
+  const reply = await send(one.port, 'GET', `${t.host}:${one.port}`, path, { lines: bearer(who) });
+  expect(reply.status).toBe(200);
+  const item = channelHealthListSchema.parse(json(reply.text)).items.find((x) => x.id === id);
+  expect(item).toBeDefined();
+  return item!;
 }
 const bearer = (who: SignedIn): [string, string][] => [['authorization', `Bearer ${who.token}`]];
 /** The account → status ('' for health) map the route lists for `who`; undefined on 403. */
@@ -193,6 +208,12 @@ beforeAll(async () => {
   await probed(a, acc1, 0);
   await probed(a, acc3, 60);
   await probed(b, accB, 0);
+  accP = await account(a, a.q1, ownerId);
+  await withTenant(a.tenantId, (tx) =>
+    tx.execute(sql`UPDATE channel_accounts SET session_state = 'disconnected',
+        status_reason = 'listener_closed', status_changed_at = now() - interval '1 hour'
+      WHERE id = ${accP}`),
+  );
   one = await startRealtime({ realtime: { sweepMs: 3_600_000 } });
 });
 beforeEach(async () => {
@@ -309,31 +330,50 @@ describe('delivery', () => {
     expect(seen(sb, STATUS)).toEqual([accB]);
   });
 
-  it('payloads carry exactly the schema keys: no name, branch, Zalo id, session', async () => {
+  it('payloads carry exactly the schema keys and the values the routes list', async () => {
     const owner = sentinels[0]!.conn;
     reset();
-    const data = changed(acc3, 'disconnected', 'listener_closed');
-    await publish(a.tenantId, data);
+    await publish(a.tenantId, changed(accP));
     await settle([owner]);
-    const [health] = copies(owner, HEALTH, acc3);
-    const [status] = copies(owner, STATUS, acc3);
+    const [health] = copies(owner, HEALTH, accP);
+    const [status] = copies(owner, STATUS, accP);
     expect(Object.keys(health!.payload).sort()).toEqual(
       Object.keys(realtimeChannelHealthChangedSchema.shape).sort(),
     );
     expect(Object.keys(status!.payload).sort()).toEqual(
       Object.keys(realtimeChannelStatusChangedSchema.shape).sort(),
     );
+    const item = await healthItem(a, ownerA, accP);
     expect(health!.payload).toEqual({
-      channelAccountId: acc3,
+      channelAccountId: accP,
+      sessionState: item.sessionState,
+      statusReason: item.statusReason,
+      statusChangedAt: item.statusChangedAt,
+    });
+    expect(health!.payload).toMatchObject({
       sessionState: 'disconnected',
       statusReason: 'listener_closed',
-      statusChangedAt: data.at,
     });
-    expect(status!.payload).toEqual({ channelAccountId: acc3, status: 'degraded' });
+    const listed = await listedByApi(a, ownerA, 'status');
+    expect(status!.payload).toEqual({ channelAccountId: accP, status: listed!.get(accP) });
+    expect(status!.payload.status).toBe('degraded'); // disconnected for an hour
     const raw = JSON.stringify(owner.got);
     for (const secret of [a.q1, a.q3, 'displayName', 'selfUid', 'branch', 'session_enc']) {
       expect(raw).not.toContain(secret);
     }
+  });
+
+  it('an event older than the account row reaches nobody; a newer one is delivered', async () => {
+    const owner = sentinels[0]!.conn;
+    reset();
+    await publish(a.tenantId, changed(accP, 2020)); // before the row's statusChangedAt
+    await settle([owner]);
+    expect(copies(owner, HEALTH, accP)).toEqual([]);
+    expect(copies(owner, STATUS, accP)).toEqual([]);
+    await publish(a.tenantId, changed(accP));
+    await settle([owner]);
+    expect(copies(owner, HEALTH, accP)).toHaveLength(1);
+    expect(copies(owner, STATUS, accP)).toHaveLength(1);
   });
 
   it('a repeated eventId is delivered once', async () => {
@@ -346,6 +386,27 @@ describe('delivery', () => {
     await settle([owner]);
     expect(copies(owner, HEALTH, acc1)).toHaveLength(1);
     expect(copies(owner, STATUS, acc1)).toHaveLength(1);
+  });
+
+  it('a payload that fails to build skips its audience only, with a fixed code', async () => {
+    const owner = sentinels[0]!.conn;
+    let raw = '';
+    const logger = createLogger('debug', { write: (line: string) => void (raw += line) });
+    const permissions = one.app.get(PermissionsService);
+    const fanOut = createFanout({ server: one.server, permissions, logger });
+    const everyone = async () => true;
+    reset();
+    await fanOut(uuidv7(), a.tenantId, async () => [
+      {
+        visible: everyone,
+        event: HEALTH,
+        payload: () => realtimeChannelHealthChangedSchema.parse({ channelAccountId: 'x' }),
+      },
+      { visible: everyone, event: REALTIME_EVENTS.resync, payload: () => ({}) },
+    ]);
+    await until(() => resyncs(owner) > 0);
+    expect(owner.got).toEqual([{ event: REALTIME_EVENTS.resync, payload: {} }]);
+    expect(raw).toContain('REALTIME_PAYLOAD_INVALID');
   });
 
   it('logs no payload value', () => {
