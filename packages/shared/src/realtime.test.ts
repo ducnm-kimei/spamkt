@@ -3,15 +3,18 @@
 import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import { AUTH_ERROR_CODES } from './auth.ts';
+import { CHANNEL_AVAILABILITIES } from './channel-health.ts';
 import { API_ERROR_CODES } from './errors.ts';
 import { INBOX_CONTENT_KINDS, INBOX_CONVERSATION_STATUSES, INBOX_SEND_STATUSES } from './inbox.ts';
-import { MESSAGE_ORIGINS } from './messaging.ts';
+import { MESSAGE_ORIGINS, SESSION_STATES } from './messaging.ts';
 import {
   REALTIME_EVENTS,
   REALTIME_HANDSHAKE_CODES,
   REALTIME_PUBLIC_PATH,
   REALTIME_SERVER_PATH,
   REALTIME_TRANSPORTS,
+  realtimeChannelHealthChangedSchema,
+  realtimeChannelStatusChangedSchema,
   realtimeConversationUpdatedSchema,
   realtimeMessageReceivedSchema,
   realtimeMessageStatusChangedSchema,
@@ -31,11 +34,31 @@ const received = {
 };
 const status = { conversationId: id, messageId: id, sentAt: at, status: 'sent', error: null };
 const updated = { conversationId: id, status: 'open', lastMessageAt: at };
+const health = {
+  channelAccountId: id,
+  sessionState: 'connected',
+  statusReason: null,
+  statusChangedAt: at,
+};
+const availability = { channelAccountId: id, status: 'ok' };
 const LEAKS = ['text', 'phone', 'name', 'displayName', 'customerId', 'threadId', 'zaloUid'];
+// S2-15c: never more than the API item of /channel-accounts/health or /status gives.
+const CHANNEL_LEAKS = [
+  'displayName',
+  'selfUid',
+  'branchName',
+  'branchId',
+  'session',
+  'sessionEnc',
+  'session_enc',
+  'sendLimits',
+];
 const cases: [string, z.ZodType, Record<string, unknown>][] = [
   ['message.received', realtimeMessageReceivedSchema, received],
   ['message.status_changed', realtimeMessageStatusChangedSchema, status],
   ['conversation.updated', realtimeConversationUpdatedSchema, updated],
+  ['channel.health_changed', realtimeChannelHealthChangedSchema, health],
+  ['channel.status_changed', realtimeChannelStatusChangedSchema, availability],
 ];
 
 describe('realtime contract', () => {
@@ -47,6 +70,8 @@ describe('realtime contract', () => {
       messageReceived: 'message.received',
       messageStatusChanged: 'message.status_changed',
       conversationUpdated: 'conversation.updated',
+      channelHealthChanged: 'channel.health_changed',
+      channelStatusChanged: 'channel.status_changed',
       resync: 'realtime.resync',
     });
     expect(REALTIME_HANDSHAKE_CODES).toEqual([
@@ -109,6 +134,32 @@ describe('realtime contract', () => {
     }
     for (const s of INBOX_CONVERSATION_STATUSES) {
       expect(realtimeConversationUpdatedSchema.parse({ ...updated, status: s })).toBeTruthy();
+    }
+  });
+
+  it('channel events refuse every field the API item does not give, and wrong enums', () => {
+    for (const [schema, ok] of [
+      [realtimeChannelHealthChangedSchema, health],
+      [realtimeChannelStatusChangedSchema, availability],
+    ] as const) {
+      for (const key of CHANNEL_LEAKS) {
+        expect(schema.safeParse({ ...ok, [key]: 'x' }).success, key).toBe(false);
+      }
+    }
+    const bad: [z.ZodType, Record<string, unknown>][] = [
+      [realtimeChannelHealthChangedSchema, { ...health, sessionState: 'online' }],
+      [realtimeChannelHealthChangedSchema, { ...health, statusReason: 'Mất kết nối' }],
+      [realtimeChannelHealthChangedSchema, { ...health, statusReason: 'x'.repeat(65) }],
+      [realtimeChannelStatusChangedSchema, { ...availability, status: 'connected' }],
+      [realtimeChannelStatusChangedSchema, { ...availability, status: 'down' }],
+    ];
+    for (const [schema, value] of bad) expect(schema.safeParse(value).success).toBe(false);
+    for (const sessionState of SESSION_STATES) {
+      const value = { ...health, sessionState, statusReason: 'listener_closed' };
+      expect(realtimeChannelHealthChangedSchema.parse(value)).toEqual(value);
+    }
+    for (const status of CHANNEL_AVAILABILITIES) {
+      expect(realtimeChannelStatusChangedSchema.parse({ ...availability, status })).toBeTruthy();
     }
   });
 

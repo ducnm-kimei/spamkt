@@ -24,8 +24,8 @@ export interface RecipientDeps {
 /** Whether `userId` (with `effective`) may see the event's object, in the caller's withTenant. */
 export type Visible = (tx: Tx, userId: string, effective: EffectivePermissions) => Promise<boolean>;
 export interface Recipients {
-  /** userId → its live session ids on this instance. */
-  readonly recipients: Map<string, Set<string>>;
+  /** Per audience (the order of `visibles`): userId → its live session ids on this instance. */
+  readonly recipients: Map<string, Set<string>>[];
   /** Candidate session ids the database no longer accepts. */
   readonly dead: string[];
 }
@@ -43,9 +43,9 @@ export async function liveRecipients(
   deps: RecipientDeps,
   tenantId: string,
   candidates: ReadonlyMap<string, ReadonlySet<string>>,
-  visible: Visible,
+  visibles: readonly Visible[],
 ): Promise<Recipients> {
-  if (candidates.size === 0) return { recipients: new Map(), dead: [] };
+  if (candidates.size === 0) return { recipients: visibles.map(() => new Map()), dead: [] };
   const sorted = [...candidates.keys()].sort();
   if (sorted.length > REALTIME_MAX_CANDIDATES) warnCapped(deps.logger, tenantId);
   const users = sorted.slice(0, REALTIME_MAX_CANDIDATES);
@@ -68,12 +68,14 @@ export async function liveRecipients(
         live.add(sid);
       }
     }
-    const recipients = new Map<string, Set<string>>();
+    const recipients = visibles.map(() => new Map<string, Set<string>>());
     for (const userId of users) {
       const sids = new Set([...candidates.get(userId)!].filter((sid) => live.has(sid)));
       const found = effective.get(userId);
       if (found === undefined || sids.size === 0) continue;
-      if (await visible(tx, userId, found)) recipients.set(userId, sids);
+      for (const [i, visible] of visibles.entries()) {
+        if (await visible(tx, userId, found)) recipients[i]!.set(userId, sids);
+      }
     }
     return { recipients, dead: pairs.flatMap((p) => (live.has(p.sid) ? [] : [p.sid])) };
   });

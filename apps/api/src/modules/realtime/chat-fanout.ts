@@ -35,29 +35,39 @@ export const REALTIME_SEEN_EVENTS = 10_000;
 export interface FanoutDeps extends RecipientDeps {
   readonly server: RealtimeServer;
 }
+/** Who sees the event's object and what they get; `payload` is built only if someone does
+ * (after `visible`, so it may use what `visible` read in the recipients' transaction). */
+export interface Audience {
+  readonly visible: Visible;
+  readonly event: RealtimeEventName;
+  readonly payload: () => RealtimePayload;
+}
 export type FanOut = (
   eventId: string,
   tenantId: string,
-  visible: Visible,
-  event: RealtimeEventName,
-  payload: RealtimePayload,
+  audiences: readonly Audience[],
 ) => Promise<void>;
 
-/** The one fan-out implementation of the realtime module (chat events here; phase c reuses it). */
+/** The one fan-out implementation of the realtime module (chat events here; channel-fanout.ts). */
 export function createFanout(deps: FanoutDeps): FanOut {
   const seen = new Set<string>(); // insertion order: the oldest id goes first
   const chains = new Map<string, Promise<void>>(); // tenant → tail of its queue, removed drained
-  return (eventId, tenantId, visible, event, payload) => {
+  return (eventId, tenantId, audiences) => {
     if (seen.has(eventId)) return Promise.resolve();
     seen.add(eventId);
     if (seen.size > REALTIME_SEEN_EVENTS) seen.delete(seen.values().next().value!);
     const deliver = async (): Promise<void> => {
       const candidates = deps.server.localSessions(tenantId);
       if (candidates.size === 0) return;
-      const { recipients, dead } = await liveRecipients(deps, tenantId, candidates, visible);
+      const visibles = audiences.map((a) => a.visible);
+      const { recipients, dead } = await liveRecipients(deps, tenantId, candidates, visibles);
       if (dead.length > 0) deps.server.disconnectSessions(tenantId, dead);
-      const sessionIds = [...recipients.values()].flatMap((sids) => [...sids]);
-      if (sessionIds.length > 0) deps.server.emitToSessions(tenantId, sessionIds, event, payload);
+      for (const [i, { event, payload }] of audiences.entries()) {
+        const sessionIds = [...recipients[i]!.values()].flatMap((sids) => [...sids]);
+        if (sessionIds.length > 0) {
+          deps.server.emitToSessions(tenantId, sessionIds, event, payload());
+        }
+      }
     };
     const current = (chains.get(tenantId) ?? Promise.resolve()).then(deliver);
     const tail = current.catch(() => undefined); // the failure is reported through `current`
@@ -77,7 +87,8 @@ function subscription<T extends { conversationId: string }>(
   const handle: EventSubscription['handle'] = async ({ eventId, tenantId, data }) => {
     const parsed = data as T;
     const visible = conversationVisible(parsed.conversationId);
-    await fanOut(eventId, tenantId, visible, event, pick(parsed));
+    const payload = pick(parsed); // parsed before any read: a bad shape fails the handler
+    await fanOut(eventId, tenantId, [{ visible, event, payload: () => payload }]);
   };
   return { type, version: CHAT_EVENT_VERSION, schema, handle };
 }
