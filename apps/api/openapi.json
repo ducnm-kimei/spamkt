@@ -528,9 +528,13 @@
           "id": {
             "format": "uuid",
             "type": "string"
+          },
+          "removed": {
+            "description": "The Zalo account was removed: sending answers 409 CHANNEL_ACCOUNT_REMOVED.",
+            "type": "boolean"
           }
         },
-        "required": ["id", "displayName"],
+        "required": ["id", "displayName", "removed"],
         "type": "object"
       },
       "ConversationCountsDto": {
@@ -583,6 +587,10 @@
           "branchName": {
             "minLength": 1,
             "type": "string"
+          },
+          "canSend": {
+            "description": "Display only: the conversation is in the caller chat.send scope; send, retry and done still check.",
+            "type": "boolean"
           },
           "channelAccount": {
             "$ref": "#/components/schemas/ConversationChannelAccountDto"
@@ -661,6 +669,7 @@
           "lastMessageDirection",
           "unreadCount",
           "statusAt",
+          "canSend",
           "channelAccount",
           "customer"
         ],

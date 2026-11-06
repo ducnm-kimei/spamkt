@@ -5,7 +5,10 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { branches, conversations, customers, users } from '../../src/db/schema/index.js';
-import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
+import {
+  createChannelAccount,
+  markChannelAccountRemoved,
+} from '../../src/modules/channel/channel-account.repository.js';
 import { type ConversationAccess } from '../../src/modules/chat/conversation-scope.js';
 import {
   countUnassigned,
@@ -180,7 +183,9 @@ const idsOf = async (...args: Parameters<typeof list>) =>
 
 async function detailOrMiss(tenantId: string, a: ConversationAccess, id: string) {
   try {
-    return await withTenant(tenantId, (tx) => findConversationDetail(tx, a, undefined, id));
+    return await withTenant(tenantId, (tx) =>
+      findConversationDetail(tx, a, undefined, id, undefined),
+    );
   } catch (error) {
     expect(error).toBeInstanceOf(AppException);
     expect((error as AppException).getStatus()).toBe(404);
@@ -379,7 +384,7 @@ describe('unread count and unassigned counter', () => {
     const unread = async (userId: string, id: string) =>
       (
         await withTenant(D.tenantId, (tx) =>
-          findConversationDetail(tx, access(userId, all, all), undefined, id),
+          findConversationDetail(tx, access(userId, all, all), undefined, id, undefined),
         )
       ).unreadCount;
     expect(await unread(D.user.owner, u1!)).toBe(3);
@@ -429,7 +434,7 @@ describe('phone flag and detail', () => {
   it('detail returns the earliest phone identity, names, branch and account', async () => {
     const owner = access(A.user.owner, scope({ all: true }), scope({ all: true }));
     const d = await withTenant(A.tenantId, (tx) =>
-      findConversationDetail(tx, owner, scope({ all: true }), c.c1.id),
+      findConversationDetail(tx, owner, scope({ all: true }), c.c1.id, undefined),
     );
     expect(d).toMatchObject({
       id: c.c1.id,
@@ -444,11 +449,11 @@ describe('phone flag and detail', () => {
     });
     expect(Date.parse(d.statusAt)).toBe(Date.parse(iso(1000)));
     const none = await withTenant(A.tenantId, (tx) =>
-      findConversationDetail(tx, owner, undefined, c.c3.id),
+      findConversationDetail(tx, owner, undefined, c.c3.id, undefined),
     );
     expect(none.phone).toBeNull();
     const group = await withTenant(A.tenantId, (tx) =>
-      findConversationDetail(tx, owner, undefined, c.g1.id),
+      findConversationDetail(tx, owner, undefined, c.g1.id, undefined),
     );
     expect(group).toMatchObject({
       name: 'Nhóm Q1',
@@ -467,5 +472,56 @@ describe('phone flag and detail', () => {
       ...(await Promise.all(KEYS.map((k) => detailOrMiss(A.tenantId, owner, c[k].id)))),
     ]);
     for (const threadId of threadIds) expect(text).not.toContain(threadId);
+  });
+});
+
+// S2-17a (brainstorm D3): display flags of the detail. canSend uses the send route's predicate
+// (CONVERSATION_VIEW with the chat.send Scope, no branch filter); the row is still found through
+// chat.view ∪ chat.queue.
+describe('detail canSend and removed', () => {
+  const flagsOf = async (w: World, a: ConversationAccess, send: Scope | undefined, id: string) => {
+    const d = await withTenant(w.tenantId, (tx) =>
+      findConversationDetail(tx, a, undefined, id, send),
+    );
+    return { canSend: d.canSend, removed: d.channelAccountRemoved };
+  };
+  const all = () => scope({ all: true });
+  const q1 = () => scope({ branches: [A.q1] });
+  const q2 = () => scope({ branches: [A.q2] });
+  const assigned = () => scope({ assigned: true });
+  const none = () => undefined;
+  const owner = () => access(A.user.owner, all(), all());
+  const manager = () => access(A.user.manager, q1(), q1());
+  const sale = () => access(A.user.sale, assigned(), q1());
+
+  it.each([
+    ['owner chat.send all, user thread', owner, all, 'c1', true],
+    ['owner chat.send all, group', owner, all, 'g1', true],
+    ['manager chat.send branch q1, q1 thread', manager, q1, 'c3', true],
+    ['manager chat.send branch q2 only, q1 thread', manager, q2, 'c1', false],
+    ['sale chat.send assigned, own customer', sale, assigned, 'c1', true],
+    ['sale chat.send assigned, q1 queue thread', sale, assigned, 'c3', false],
+    ['no chat.send', owner, none, 'c1', false],
+  ] as const)('%s', async (_name, accessOf, sendOf, key, expected) => {
+    const got = await flagsOf(A, accessOf(), sendOf(), c[key].id);
+    expect(got).toEqual({ canSend: expected, removed: false });
+  });
+
+  it('still 404 out of the view scope even when chat.send would cover it', async () => {
+    await expect(flagsOf(A, manager(), all(), c.c5.id)).rejects.toThrow(AppException);
+  });
+
+  it('removed is true only for conversations of a removed account', async () => {
+    const F = await seedWorld('Inbox removed F');
+    const [onRemoved, onActive] = (
+      await addConversations(F, [
+        { branch: 'q1', at: iso(1000) },
+        { branch: 'q2', at: iso(2000) },
+      ])
+    ).map((m) => m.id);
+    expect(await withTenant(F.tenantId, (tx) => markChannelAccountRemoved(tx, F.ca1))).toBe(1);
+    const fOwner = access(F.user.owner, all(), all());
+    expect(await flagsOf(F, fOwner, all(), onRemoved!)).toEqual({ canSend: true, removed: true });
+    expect(await flagsOf(F, fOwner, all(), onActive!)).toEqual({ canSend: true, removed: false });
   });
 });

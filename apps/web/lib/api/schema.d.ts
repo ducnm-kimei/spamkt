@@ -1231,6 +1231,8 @@ export interface components {
       displayName: string | null;
       /** Format: uuid */
       id: string;
+      /** @description The Zalo account was removed: sending answers 409 CHANNEL_ACCOUNT_REMOVED. */
+      removed: boolean;
     };
     ConversationCountsDto: {
       unassigned: number;
@@ -1249,6 +1251,8 @@ export interface components {
       /** Format: uuid */
       branchId: string;
       branchName: string;
+      /** @description Display only: the conversation is in the caller chat.send scope; send, retry and done still check. */
+      canSend: boolean;
       channelAccount: components['schemas']['ConversationChannelAccountDto'];
       /** Format: uuid */
       channelAccountId: string;

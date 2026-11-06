@@ -30,7 +30,8 @@ const item = {
 const detail = {
   ...item,
   statusAt: at,
-  channelAccount: { id, displayName: 'Spa Q1' },
+  canSend: true,
+  channelAccount: { id, displayName: 'Spa Q1', removed: false },
   customer: { id, displayName: 'Lan', primaryBranchId: id, primaryBranchName: 'Q1', phone: null },
 };
 const attachment = {
@@ -129,6 +130,20 @@ describe('inbox schemas', () => {
     ).toBe(false);
   });
 
+  it('detail canSend and channelAccount.removed are required booleans (S2-17a)', () => {
+    const withoutCanSend: Partial<typeof detail> = { ...detail };
+    delete withoutCanSend.canSend;
+    expect(conversationDetailSchema.safeParse(withoutCanSend).success).toBe(false);
+    expect(conversationDetailSchema.safeParse({ ...detail, canSend: 'true' }).success).toBe(false);
+    expect(conversationDetailSchema.safeParse({ ...detail, canSend: false }).success).toBe(true);
+    const account = (channelAccount: Record<string, unknown>) =>
+      conversationDetailSchema.safeParse({ ...detail, channelAccount }).success;
+    expect(account({ id, displayName: null, removed: true })).toBe(true);
+    expect(account({ id, displayName: null })).toBe(false);
+    expect(account({ id, displayName: null, removed: 1 })).toBe(false);
+    expect(account({ id, displayName: null, removed: false, lifecycle: 'removed' })).toBe(false);
+  });
+
   it('caps unread counts and refuses non-http media links', () => {
     expect(conversationListItemSchema.safeParse({ ...item, unreadCount: 100 }).success).toBe(true);
     expect(conversationListItemSchema.safeParse({ ...item, unreadCount: 101 }).success).toBe(false);
@@ -142,7 +157,10 @@ describe('inbox schemas', () => {
     expect(conversationListItemSchema.safeParse(preview(emoji(101))).success).toBe(false);
     const named = (name: string) => conversationListItemSchema.safeParse({ ...item, name }).success;
     expect([named(emoji(2000)), named(emoji(2001)), named('')]).toEqual([true, false, false]);
-    const account = (displayName: string) => ({ ...detail, channelAccount: { id, displayName } });
+    const account = (displayName: string) => ({
+      ...detail,
+      channelAccount: { id, displayName, removed: false },
+    });
     expect(conversationDetailSchema.safeParse(account(emoji(200))).success).toBe(true);
     expect(conversationDetailSchema.safeParse(account(emoji(201))).success).toBe(false);
     expect(inboxMessageSchema.safeParse({ ...message, text: emoji(20000) }).success).toBe(true);
