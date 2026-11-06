@@ -140,11 +140,31 @@ describe('RealtimeProvider', () => {
     act(() => socketAt(1).fire('connect_error', refused('AUTH_UNAUTHENTICATED')));
     expect(refreshes()).toBe(1);
     expect(socketAt(1).connect).toHaveBeenCalledTimes(2);
-    // After that backoff, a later expiry may refresh again.
+    // Still no connect (wrong Origin or tenant, say): back off again, never refresh in a loop.
+    act(() => socketAt(1).fire('connect_error', refused('AUTH_TOKEN_EXPIRED')));
+    expect(refreshes()).toBe(1);
+    expect(socketAt(1).connect).toHaveBeenCalledTimes(2);
+    // Only after a successful connect may a later expiry refresh again.
+    act(() => socketAt(1).fire('connect'));
     act(() => socketAt(1).fire('connect_error', refused('AUTH_TOKEN_EXPIRED')));
     await waitFor(() => expect(socketAt(1).connect).toHaveBeenCalledTimes(3));
     expect(refreshes()).toBe(2);
     expect(socketAt(1).getToken()).toBe('T3');
+  });
+
+  it('skips its refresh when an API call refreshed the token during the jitter', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    fake.random = 0.5;
+    const refreshes = scriptRefresh();
+    renderProvider();
+    signIn('T1');
+    socketAt(1).fire('connect_error', refused('AUTH_TOKEN_EXPIRED'));
+    await act(() => session.refresh()); // the API's own refresh: T2
+    expect(refreshes()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(socketAt(1).connect).toHaveBeenCalledTimes(2);
+    expect(socketAt(1).getToken()).toBe('T2');
+    expect(refreshes()).toBe(1);
   });
 
   it('waits 0–2 s of jitter before refreshing (tabs do not race on the cookie)', async () => {

@@ -59,7 +59,6 @@ function connectRealtime(session: AuthSession, hub: Hub): () => void {
 
   const open = () => {
     const socket = openRealtimeSocket(() => session.accessToken());
-    const opener = session.identityGeneration();
     let closed = false;
     let delay = FIRST_DELAY_MS;
     let refreshed = false; // no connect since the last refresh: a new refusal backs off first
@@ -79,13 +78,12 @@ function connectRealtime(session: AuthSession, hub: Hub): () => void {
     };
     const refreshThenConnect = async () => {
       const outcome = await session.refresh();
-      if (closed) return;
-      if (session.identityGeneration() !== opener) return onSessionChange(); // the new identity's
+      if (closed) return; // logout or a new identity: the listener already moved on
       if (outcome === 'ok') {
         refreshed = true;
         connect();
       } else if (outcome === 'error') retryLater(); // offline: the session itself is still valid
-      // 'invalid': the session ended; the listener below closed this socket
+      // 'invalid': the session ended; the listener closed this socket
     };
 
     socket.on('connect', () => {
@@ -95,11 +93,13 @@ function connectRealtime(session: AuthSession, hub: Hub): () => void {
     });
     socket.on('connect_error', (error) => {
       if (isAuthRefusal(handshakeCode(error)) && !refreshed) {
-        later(jitter(0, 2_000), () => void refreshThenConnect());
-      } else {
-        refreshed = false; // after this backoff an auth refusal may refresh again
-        retryLater();
-      }
+        const refusedToken = session.accessToken();
+        later(jitter(0, 2_000), () => {
+          // An API call refreshed meanwhile: just try the new token.
+          if (session.accessToken() !== refusedToken) connect();
+          else void refreshThenConnect();
+        });
+      } else retryLater(); // `refreshed` clears only on a connect: never refresh in a loop
     });
     socket.on('disconnect', (reason) => {
       if (reason === 'io server disconnect') later(jitter(500, 3_000), connect);
@@ -171,7 +171,7 @@ export function useRealtimeEvent<E extends keyof RealtimeServerEvents>(
   }, [hub, event]);
 }
 
-/** Calls `onSync` on any listed event (valid payload), on `realtime.resync` and on reconnect. */
+/** `onSync` on a listed event (valid payload), `realtime.resync`, every connect (first too). */
 export function useRealtimeSync(events: readonly RealtimeEventName[], onSync: () => void): void {
   const hub = useContext(RealtimeContext);
   const latest = useRef(onSync);
