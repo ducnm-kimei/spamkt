@@ -29,15 +29,24 @@ const A = '0190b2c0-0000-7000-8000-00000000000a';
 const B = '0190b2c0-0000-7000-8000-00000000000b';
 const USER = '0190b2c0-0000-7000-8000-0000000000aa';
 
-const me = (branches: { id: string; name: string }[]) => ({
+const me = (
+  branches: { id: string; name: string }[],
+  permissions: Record<string, unknown> = {},
+) => ({
   user: { id: USER, fullName: 'Nguyễn Thị Lan', email: null, phoneMasked: null },
   isOwner: false,
   memberships: [],
   branches,
-  permissions: {},
+  permissions,
 });
+const ALL = { all: true, branchIds: [], assigned: false, own: false };
 
-function mockApi(options: { refresh: number; me?: unknown; meHandler?: () => Response }) {
+function mockApi(options: {
+  refresh: number;
+  me?: unknown;
+  meHandler?: () => Response;
+  extra?: (path: string) => Response | undefined;
+}) {
   const calls: string[] = [];
   vi.stubGlobal(
     'fetch',
@@ -61,6 +70,8 @@ function mockApi(options: { refresh: number; me?: unknown; meHandler?: () => Res
             );
       }
       if (path === '/api/me') return options.meHandler ? options.meHandler() : json(options.me);
+      const extra = options.extra?.(path);
+      if (extra) return extra;
       return new Response(null, { status: 204 });
     }),
   );
@@ -213,5 +224,62 @@ describe('AppShell', () => {
     await waitFor(() =>
       expect((screen.getByRole('combobox', { name: 'Cơ sở' }) as HTMLSelectElement).value).toBe(A),
     );
+  });
+
+  it('shows "Kênh Zalo" in the menu only with channel.view', async () => {
+    mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }], { 'channel.view': ALL }) });
+    const first = renderShell();
+    const link = await screen.findByRole('link', { name: 'Kênh Zalo' });
+    expect(link.getAttribute('href')).toBe('/cai-dat/kenh-zalo');
+    first.unmount();
+
+    mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
+    renderShell();
+    expect(await screen.findByText('Nội dung trang')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Kênh Zalo' })).toBeNull();
+  });
+
+  it("shows the owner's Zalo alert bar in the frame", async () => {
+    const calls = mockApi({
+      refresh: 200,
+      me: me([{ id: A, name: 'Cơ sở Q1' }], { 'channel.view': ALL, 'channel.connect': ALL }),
+      extra: (path) =>
+        path === '/api/channel-accounts/health'
+          ? json({
+              items: [
+                {
+                  id: B,
+                  branchId: A,
+                  branchName: 'Cơ sở Q1',
+                  displayName: 'Spa Hoa Mai Q1',
+                  sessionState: 'blocked',
+                  statusReason: null,
+                  statusChangedAt: '2026-11-06T00:00:00.000Z',
+                  lastEventAt: null,
+                  lastProbeAt: null,
+                  lastConnectedAt: null,
+                  drops24h: 0,
+                  unconfirmed: false,
+                },
+              ],
+              nextCursor: null,
+              asOf: '2026-11-06T00:01:00.000Z',
+            })
+          : undefined,
+    });
+    renderShell();
+    expect(await screen.findByText('Zalo cơ sở Cơ sở Q1: Đã dừng, cần quét lại')).toBeTruthy();
+    expect(screen.getByText('Nội dung trang')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Mở Kênh Zalo' }).getAttribute('href')).toBe(
+      '/cai-dat/kenh-zalo',
+    );
+    expect(calls).toContain('GET /api/channel-accounts/health');
+  });
+
+  it('shows no alert bar and asks nothing about channels without channel.connect', async () => {
+    const calls = mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
+    renderShell();
+    expect(await screen.findByText('Nội dung trang')).toBeTruthy();
+    expect(calls.some((c) => c.includes('/channel-accounts'))).toBe(false);
   });
 });

@@ -1,0 +1,296 @@
+// @vitest-environment jsdom
+// S2-16c: connecting a branch's Zalo with a live QR. The API is a scripted fetch (the QR answers
+// carry a `Date` header: expiry is measured on the server clock); the realtime hooks are stand-ins.
+import { QueryClient } from '@tanstack/react-query';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChannelPage } from '../components/channel/channel-page';
+import {
+  json,
+  managerMe,
+  mockApi,
+  ownerMe,
+  polyfillDialog,
+  problem,
+  renderScreen,
+  uid,
+  type Call,
+} from './helpers/api-harness';
+
+vi.mock('@/lib/realtime/realtime-provider', () => ({
+  useRealtimeSync: () => undefined,
+  useRealtimeEvent: () => undefined,
+}));
+
+beforeAll(polyfillDialog);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const ALL = { all: true, branchIds: [], assigned: false, own: false };
+const owner = {
+  ...ownerMe,
+  permissions: { ...ownerMe.permissions, 'channel.view': ALL, 'channel.connect': ALL },
+};
+const manager = {
+  ...managerMe,
+  permissions: {
+    ...managerMe.permissions,
+    'channel.view': { all: false, branchIds: [uid(2)], assigned: false, own: false },
+  },
+};
+const IMAGE = 'iVBORw0KGgo' + 'A'.repeat(32);
+const NEW = uid(60);
+const account = (id: string, branchId: string, over: Record<string, unknown> = {}) => ({
+  id,
+  branchId,
+  kind: 'zalo_personal',
+  desiredState: 'running',
+  sessionState: 'connected',
+  statusReason: null,
+  statusChangedAt: '2026-11-06T00:12:00.000Z',
+  lastConnectedAt: null,
+  displayName: 'Spa Hoa Mai Q1',
+  createdAt: '2026-11-01T00:00:00.000Z',
+  ...over,
+});
+const healthItem = {
+  id: uid(41),
+  branchId: uid(2),
+  branchName: 'Cơ sở Q1',
+  displayName: 'Spa Hoa Mai Q1',
+  sessionState: 'connected',
+  statusReason: null,
+  statusChangedAt: '2026-11-06T00:12:00.000Z',
+  lastEventAt: null,
+  lastProbeAt: null,
+  lastConnectedAt: null,
+  drops24h: 0,
+  unconfirmed: false,
+};
+
+/** A QR answer dated by the server clock `serverNow` (device clock unless skewed). */
+function qrAnswer(over: Record<string, unknown>, serverNow = Date.now()) {
+  return new Response(
+    JSON.stringify({ id: NEW, sessionState: 'qr_required', statusReason: null, qr: null, ...over }),
+    {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', Date: new Date(serverNow).toUTCString() },
+    },
+  );
+}
+const image = (lifeMs: number, serverNow = Date.now()) => ({
+  image: IMAGE,
+  expiresAt: new Date(serverNow + lifeMs).toISOString(),
+});
+
+let qrRoute: () => Response;
+let postRoute: () => Response;
+let connected: boolean;
+beforeEach(() => {
+  qrRoute = () => qrAnswer({ qr: image(100_000) });
+  postRoute = () =>
+    json(account(NEW, uid(4), { sessionState: 'qr_required', displayName: null }), 201);
+  connected = false;
+});
+
+function routes(me: unknown) {
+  return (c: Call) => {
+    if (c.path === '/me') return json(me);
+    if (c.path === '/channel-accounts/health')
+      return json({ items: [healthItem], nextCursor: null, asOf: '2026-11-06T02:42:00.000Z' });
+    if (c.path === '/branches')
+      return json({
+        items: [
+          { id: uid(2), name: 'Cơ sở Q1', address: null, phone: null, status: 'active' },
+          { id: uid(4), name: 'Cơ sở Q3', address: null, phone: null, status: 'active' },
+        ],
+        nextCursor: null,
+      });
+    if (c.path === '/channel-accounts' && c.method === 'GET')
+      return json({
+        items: [
+          account(uid(41), uid(2)),
+          ...(connected ? [account(NEW, uid(4), { displayName: 'Spa Hoa Mai Q3' })] : []),
+        ],
+        nextCursor: null,
+      });
+    if (c.path === '/channel-accounts' && c.method === 'POST') return postRoute();
+    if (c.path === `/channel-accounts/${NEW}/qr`) return qrRoute();
+    if (c.path === `/channel-accounts/${NEW}/rescan`)
+      return json(account(NEW, uid(4), { sessionState: 'qr_required' }));
+    return undefined;
+  };
+}
+
+const firstOf = <T,>(items: T[]): T => {
+  const item = items[0];
+  if (item === undefined) throw new Error('nothing found');
+  return item;
+};
+const CONNECT_Q3 = 'Kết nối Zalo cho Cơ sở Q3';
+const dialog = () => screen.findByRole('dialog', { name: 'Kết nối Zalo cho cơ sở Cơ sở Q3' });
+const qrCalls = (calls: Call[]) => calls.filter((c) => c.path === `/channel-accounts/${NEW}/qr`);
+
+async function showQr(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(firstOf(await screen.findAllByRole('button', { name: CONNECT_Q3 })));
+  const box = await dialog();
+  await user.click(within(box).getByRole('button', { name: 'Hiện mã QR' }));
+  return box;
+}
+
+describe('connecting a branch', () => {
+  it('offers [Kết nối] to the owner on a branch without an account only, never to a manager', async () => {
+    mockApi(routes(owner));
+    const view = renderScreen(<ChannelPage />);
+    expect((await screen.findAllByRole('button', { name: CONNECT_Q3 })).length).toBeGreaterThan(0);
+    expect(screen.queryAllByRole('button', { name: 'Kết nối Zalo cho Cơ sở Q1' })).toHaveLength(0);
+    view.unmount();
+
+    mockApi(routes(manager));
+    renderScreen(<ChannelPage />);
+    await screen.findByRole('table', { name: 'Sức khỏe kết nối' });
+    expect(screen.queryAllByRole('button', { name: /^Kết nối/ })).toHaveLength(0);
+  });
+
+  it('shows the reminders, creates the account once and draws the QR', async () => {
+    const calls = mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const user = userEvent.setup();
+    await user.click(firstOf(await screen.findAllByRole('button', { name: CONNECT_Q3 })));
+    const box = await dialog();
+    expect(within(box).getByText('Lịch sử chat chỉ có từ lúc kết nối.')).toBeTruthy();
+    expect(within(box).getByText('Không mở Zalo Web/PC bằng tài khoản này.')).toBeTruthy();
+    expect(
+      within(box).getByText(
+        'Dùng tài khoản Zalo của cơ sở, không dùng Zalo cá nhân của nhân viên.',
+      ),
+    ).toBeTruthy();
+    await user.click(within(box).getByRole('button', { name: 'Hiện mã QR' }));
+    const img = await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' });
+    expect(img.getAttribute('src')?.startsWith('data:image/png;base64,iVBORw0KGgo')).toBe(true);
+    expect(within(box).getByText('Đang chờ quét…')).toBeTruthy();
+    const posts = calls.filter((c) => c.method === 'POST' && c.path === '/channel-accounts');
+    expect(posts).toEqual([expect.objectContaining({ body: { branchId: uid(4) } })]);
+  });
+
+  it('follows the QR to connecting, then connected with the Zalo name, then stops polling', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let n = 0;
+    qrRoute = () => {
+      n += 1;
+      if (n === 1) return qrAnswer({ qr: image(100_000) });
+      if (n === 2) return qrAnswer({ sessionState: 'connecting' });
+      connected = true;
+      return qrAnswer({ sessionState: 'connected' });
+    };
+    const calls = mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const user = userEvent.setup({ advanceTimers: (ms) => void vi.advanceTimersByTime(ms) });
+    const box = await showQr(user);
+    await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' });
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(await within(box).findByText('Đang kết nối…')).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(await within(box).findByText('Đã kết nối')).toBeTruthy();
+    expect(await within(box).findByText('Tài khoản: Spa Hoa Mai Q3')).toBeTruthy();
+    expect(within(box).queryByRole('img')).toBeNull();
+    const seen = qrCalls(calls).length;
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    expect(qrCalls(calls)).toHaveLength(seen);
+    await user.click(within(box).getByRole('button', { name: 'Xong' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('offers a new code when the QR expired, through POST …/rescan with an empty body', async () => {
+    qrRoute = () => qrAnswer({ statusReason: 'qr_expired' });
+    const calls = mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const user = userEvent.setup();
+    const box = await showQr(user);
+    expect(await within(box).findByText('Mã QR đã hết hạn')).toBeTruthy();
+    await user.click(within(box).getByRole('button', { name: 'Tạo mã mới' }));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.path === `/channel-accounts/${NEW}/rescan`)).toEqual([
+        expect.objectContaining({ method: 'POST', body: {} }),
+      ]),
+    );
+  });
+
+  it('never draws a code already past its expiry on the server clock', async () => {
+    // The device is 10 minutes behind: by its own clock the code still has 9 minutes left.
+    qrRoute = () => {
+      const serverNow = Date.now() + 10 * 60_000;
+      return qrAnswer({ qr: image(-5_000, serverNow) }, serverNow);
+    };
+    mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const box = await showQr(userEvent.setup());
+    expect(await within(box).findByText('Đang tạo mã QR…')).toBeTruthy();
+    expect(within(box).queryByRole('img')).toBeNull();
+  });
+
+  it('says the code was scanned with another Zalo account', async () => {
+    qrRoute = () => qrAnswer({ statusReason: 'account_mismatch' });
+    mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const box = await showQr(userEvent.setup());
+    expect(await within(box).findByText(/Bạn vừa quét bằng tài khoản Zalo khác/)).toBeTruthy();
+    expect(within(box).getByRole('button', { name: 'Quét lại' })).toBeTruthy();
+  });
+
+  it.each([
+    [problem(409, 'CHANNEL_ACCOUNT_LIMIT'), 'Cơ sở đã đủ số tài khoản Zalo cho phép.'],
+    [problem(403, 'FORBIDDEN'), 'Bạn không có quyền thực hiện thao tác này.'],
+  ])('keeps a failed creation in the dialog (%#)', async (answer, sentence) => {
+    postRoute = () => answer.clone();
+    mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const box = await showQr(userEvent.setup());
+    expect(await within(box).findByText(sentence)).toBeTruthy();
+    expect(within(box).queryByRole('img')).toBeNull();
+  });
+
+  it('keeps trying when the QR store is unavailable', async () => {
+    qrRoute = () => problem(503, 'SERVICE_UNAVAILABLE');
+    mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const box = await showQr(userEvent.setup());
+    expect(await within(box).findByText(/đang thử lại/)).toBeTruthy();
+  });
+
+  it('drops the QR from the cache and the page when the dialog closes', async () => {
+    mockApi(routes(owner));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderScreen(<ChannelPage />, client);
+    const user = userEvent.setup();
+    const box = await showQr(user);
+    await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' });
+    expect(client.getQueryCache().findAll({ queryKey: ['channel', 'qr'] })).toHaveLength(1);
+    await user.click(within(box).getByRole('button', { name: 'Đóng' }));
+    await waitFor(() =>
+      expect(client.getQueryCache().findAll({ queryKey: ['channel', 'qr'] })).toHaveLength(0),
+    );
+    expect(document.querySelector('img')).toBeNull();
+  });
+
+  it('never writes the QR image to the console', async () => {
+    const spies = (['log', 'info', 'warn', 'error'] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const user = userEvent.setup();
+    const box = await showQr(user);
+    await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' });
+    await user.click(within(box).getByRole('button', { name: 'Đóng' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    for (const spy of spies)
+      for (const args of spy.mock.calls)
+        expect(args.map((arg) => String(arg)).join(' ')).not.toContain('iVBORw0KGgo');
+  });
+});

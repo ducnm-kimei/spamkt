@@ -14,6 +14,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { key: 'home', href: '/' },
   { key: 'roles', href: '/vai-tro', permission: 'role.manage' },
   { key: 'settings', href: '/cai-dat', permission: 'tenant.settings' },
+  // Owner and managers (Q-24 (a)); the API scopes the health board to the user's branches.
+  { key: 'channels', href: '/cai-dat/kenh-zalo', permission: 'channel.view' },
   { key: 'staff', href: '/nhan-vien', permission: 'user.manage' },
   { key: 'account', href: '/tai-khoan' },
   // Display only: the API decides who may read the trail (audit.view at scope all, the owner).
