@@ -148,6 +148,37 @@ test-migrate-gate: ## Scratch DB: make migrate fails on a committed catalog viol
 test-sql: test-db ## Rolled-back SQL suites and catalog fixtures as spa_migrator, then fixtures as the postgres superuser (part of make test)
 	$(RUN_TEST_SQL)
 
+# S2-19 measurements for the PR (not part of make test): the chat permission and realtime recipient
+# matrices, the two no-loss soaks (1 000 messages each, one command per soak: one SOAK_OUT each) and
+# the realtime latency, each writing its ledger under S2_OUT (counts, codes, timings only), then
+# s2-report.mjs prints them as markdown tables (no ids).
+.PHONY: test-s2-report test-redis-restart
+S2_OUT := .test-tmp/s2-19
+S2_VITEST := npx vitest run --config vitest.config.ts --project @spamkt/api:serial
+test-s2-report: test-db ## S2-19 matrices, soaks and latency with their ledgers, then a markdown summary of the numbers
+	mkdir -p $(S2_OUT)
+	rm -f $(S2_OUT)/chat-matrix.json $(S2_OUT)/realtime-matrix.json $(S2_OUT)/ingest-soak.json \
+	  $(S2_OUT)/gateway-soak.json $(S2_OUT)/latency.json
+	$(TOOLS) env CHAT_MATRIX_OUT=$(S2_OUT)/chat-matrix.json REALTIME_MATRIX_OUT=$(S2_OUT)/realtime-matrix.json \
+	  npx vitest run --config vitest.config.ts --project @spamkt/api \
+	  apps/api/test/rbac/chat-permission-matrix.test.ts apps/api/test/realtime/realtime-recipient-matrix.test.ts
+	$(TOOLS) env SOAK_MESSAGES=1000 SOAK_OUT=$(S2_OUT)/ingest-soak.json \
+	  $(S2_VITEST) apps/api/test/soak/ingest-no-loss.serial.test.ts
+	$(TOOLS) env SOAK_MESSAGES=1000 SOAK_OUT=$(S2_OUT)/gateway-soak.json \
+	  $(S2_VITEST) apps/api/test/soak/gateway-no-loss.serial.test.ts
+	$(TOOLS) env LATENCY_OUT=$(S2_OUT)/latency.json $(S2_VITEST) apps/api/test/soak/realtime-latency.serial.test.ts
+	$(TOOLS_NODEPS) node apps/api/test/soak/s2-report.mjs $(S2_OUT)
+
+# A REAL Redis restart in the middle of the core soak (S2-19 brainstorm D6), run from the host: the
+# tools container cannot restart a Compose service. Only the `redis` service of THIS Compose project
+# is restarted; the owner's stack (project `spamkt`, the default when COMPOSE_PROJECT_NAME is unset)
+# is refused. Writes $(S2_OUT)/ingest-soak-restart.json.
+test-redis-restart: ## Core no-loss soak with a real restart of this project's Redis mid-stream (refused on project spamkt)
+	$(NEED_PROJECT)
+	@case "$(PROJECT)" in ""|spamkt) echo "test-redis-restart: refusing Compose project '$(PROJECT)' (set COMPOSE_PROJECT_NAME to a worktree's own project)" >&2; exit 2;; esac
+	$(MAKE) --no-print-directory test-db
+	COMPOSE="$(COMPOSE)" sh apps/api/test/soak/redis-restart.sh
+
 # The test database (TEST_DB) next to the dev one, provisioned exactly like it: created once by the
 # superuser inside the postgres container, then the same role script (database-level grants apply to
 # the database it connects to), migrations and audit partitions. Never touches the dev database.
