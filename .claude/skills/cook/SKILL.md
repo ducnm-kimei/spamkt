@@ -102,6 +102,10 @@ Dòng **cuối cùng** của phiên luôn là một trong hai (script `cook-runn
 
 Hết limit giữa chừng thì không in gì: script nhận ra thông báo hết limit của Claude và tự chạy lại sau khi reset.
 
+## Luật kỹ thuật
+
+Năm luật sắt của `docs/plan/workflow/engineering-rules.md` áp cho cả điều phối viên và agent: báo xong phải có lệnh + kết quả trên head (`verification-before-completion`, gồm cả việc không tin báo cáo của agent mà không xem diff); đỏ thì tìm nguyên nhân gốc trước khi giao sửa (`systematic-debugging`); test trước cho sửa lỗi và logic thuần (`test-driven-development`); kiểm phát hiện review trên code trước khi phân loại (`receiving-code-review`); migration theo `db-migration`.
+
 ## Không bao giờ
 
 - Push thẳng vào `dev` hoặc `main`; force push; rebase nhánh đã push; merge PR `needs-owner` **trừ khi chủ dự án vừa ra lệnh `merge #<số đó>` trong chính phiên này** (§8b); merge PR con trước PR cha; merge `dev` → `main`.

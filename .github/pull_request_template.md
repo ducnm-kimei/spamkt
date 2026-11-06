@@ -13,10 +13,14 @@ Quy mô: <!-- N file viết tay, +X/−Y dòng (không tính file sinh tự đ�
 
 ## Đã kiểm chứng
 
-- [ ] `make test`: <!-- kết quả tóm tắt -->
+<!-- Mỗi dòng: lệnh + kết quả + head đã chạy. Bước chưa chạy: để trống ô và ghi "chưa chạy, vì …" (engineering-rules.md). -->
+- [ ] `make test`: <!-- vd: 412 passed, 0 failed (head 3f2a1c9) -->
 - [ ] `make lint`: <!-- sạch / … -->
-- [ ] `make gen` không tạo diff (nếu có OpenAPI/schema)
-- [ ] `make web-check` (nếu có thay đổi web)
+- [ ] `make gen-check` không diff (nếu có OpenAPI/schema)
+- [ ] `make migrate` trên DB đã có migration cũ (nếu có migration)
+- [ ] `make web-check` / `make web-build` (nếu có thay đổi web)
+- [ ] `make build-images` (nếu đổi Dockerfile, phụ thuộc, tsconfig)
+- [ ] Sửa lỗi: test tái hiện đỏ trước khi sửa: <!-- tên test + dòng lỗi --> · nguyên nhân gốc: <!-- 1 câu -->
 
 ## Rủi ro và cách hoàn tác
 
