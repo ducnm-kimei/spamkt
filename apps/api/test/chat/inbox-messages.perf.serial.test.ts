@@ -173,7 +173,10 @@ describe('inbox over 300,000 messages (1,000,000 with INBOX_PERF_FULL=1) (serial
         );
         expect(seq, name).toEqual([]);
       }
-      for (const name of ['messages first page', 'messages with cursor'] as const) {
+      // The exact plan shape (no Sort over the message pages) is only stable at full size: with
+      // fewer rows the planner may sort, so the lighter default checks the timings and the
+      // no-Seq-Scan rule above, and INBOX_PERF_FULL=1 re-checks the shape.
+      for (const name of FULL ? (['messages first page', 'messages with cursor'] as const) : []) {
         expect(
           plans[name].nodes.some((n) => n['Node Type'] === 'Sort'),
           name,
