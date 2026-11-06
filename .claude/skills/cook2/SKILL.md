@@ -10,7 +10,7 @@ description: Luồng tự động thứ hai (thử nghiệm, đo so sánh với 
 - Chế độ merge: `auto` (mặc định, luật §8) hoặc `owner` (không bao giờ tự merge).
 - Có chữ **"tiếp tục"**: runner gọi lại sau khi hết limit hoặc lỗi mạng, làm theo §5.
 
-Thứ tự ưu tiên khi mâu thuẫn: bất biến trong `CLAUDE.md` > skill `tenant-data`/`zalo-channel` > `docs/plan/architecture.md` > skill này > skill bên thứ ba. Báo cáo cho chủ dự án bằng tiếng Việt đơn giản, ít chi tiết kỹ thuật. Câu hỏi mức chủ dự án thì **hỏi, không đoán**.
+Thứ tự ưu tiên khi mâu thuẫn: bất biến trong `CLAUDE.md` > skill `tenant-data`/`zalo-channel` > `docs/plan/architecture.md` > `definition-of-done.md` và `engineering-rules.md` > skill này > skill bên thứ ba. Năm luật sắt của `docs/plan/workflow/engineering-rules.md` áp cho mọi bước dưới đây; bảng §5 của file đó ghi skill kỷ luật nào dùng ở bước nào. Báo cáo cho chủ dự án bằng tiếng Việt đơn giản, ít chi tiết kỹ thuật. Câu hỏi mức chủ dự án thì **hỏi, không đoán**.
 
 ## 1. Vai trò
 
@@ -82,18 +82,19 @@ Chọn độ phức tạp, ghi vào `state.json` và `metrics.md` kèm một dò
 | Vừa | migration/truy vấn/endpoint, R2, 2–3 PR | opus | opus |
 | Cao | R3, định danh/gộp khách, phân quyền/mã hóa/xác thực, thiết kế chưa rõ, > 3 PR | opus | opus |
 
-Brief cho agent: task trong `docs/plan/tasks/<sprint>.md`, `CLAUDE.md`, skill dự án liên quan (`tenant-data` khi chạm DB/quyền/dữ liệu nhạy cảm/audit; `zalo-channel` khi chạm Zalo/hàng đợi gửi/campaign; skill web khi chạm `apps/web`), `docs/plan/open-questions.md`. Agent đọc **code thật**, nêu **2–3 hướng**, chọn một kèm lý do, liệt kê bất biến bị chạm, rủi ro, điểm chưa rõ → `<W>/brainstorm.md`.
+Brief cho agent: task trong `docs/plan/tasks/<sprint>.md`, `CLAUDE.md`, skill dự án liên quan (`tenant-data` khi chạm DB/quyền/dữ liệu nhạy cảm/audit; `zalo-channel` khi chạm Zalo/hàng đợi gửi/campaign; skill web khi chạm `apps/web`; `db-migration` khi có migration), `docs/plan/open-questions.md`, `docs/plan/workflow/engineering-rules.md`. Agent đọc **code thật**, nêu **2–3 hướng**, chọn một kèm lý do, liệt kê bất biến bị chạm, rủi ro, điểm chưa rõ → `<W>/brainstorm.md`.
 Câu hỏi **chặn** (thuộc câu hỏi mở hoặc cần quyết định mới của chủ dự án): task `blocked`, thông báo, in `COOK_RESULT: stopped`. **Không đoán.**
 
 ### 6.2 Kế hoạch đầy đủ (cùng agent, cùng model)
 
-`<W>/plan.md`: mục tiêu, phạm vi, ngoài phạm vi, **danh sách phase**; mỗi phase là **một PR** (≤ 8 file, ≤ 400 dòng viết tay, không tính test và file sinh). Mỗi phase ghi: mã (`<id>a`, `<id>b`…), nhánh nền (`origin/dev` hoặc nhánh phase trước, xếp chồng tối đa 3 tầng), file đổi, các bước, test bắt buộc, lệnh kiểm chứng, **tiêu chí xong kiểm được bằng máy**, bất biến liên quan.
+`<W>/plan.md`: mục tiêu, phạm vi, ngoài phạm vi, **danh sách phase**; mỗi phase là **một PR** (≤ 8 file, ≤ 400 dòng viết tay, không tính test và file sinh). Mỗi phase ghi: mã (`<id>a`, `<id>b`…), nhánh nền (`origin/dev` hoặc nhánh phase trước, xếp chồng tối đa 3 tầng), file đổi, các bước, test bắt buộc, lệnh kiểm chứng, **tiêu chí xong kiểm được bằng máy**, bất biến liên quan, **test phải viết trước** (sửa lỗi, logic thuần, 4 ca phân quyền, test SQL/catalog của migration; skill `test-driven-development`).
 Mỗi phase có **`<W>/prompt-<phase>.md`** tự đủ ý (Codex không thấy hội thoại):
 - tiêu đề PR (tiếng Anh) và tên nhánh `cook2/<phase>-<slug>`;
-- file bắt buộc đọc: `CLAUDE.md`, `AGENTS.md`, `docs/plan/workflow/definition-of-done.md`, `.claude/skills/<skill liên quan>/SKILL.md`, file code liên quan;
+- file bắt buộc đọc: `CLAUDE.md`, `AGENTS.md`, `docs/plan/workflow/definition-of-done.md`, `docs/plan/workflow/engineering-rules.md`, `.claude/skills/test-driven-development/SKILL.md`, `.claude/skills/<skill liên quan>/SKILL.md` (thêm `db-migration` khi có migration), file code liên quan;
+- thứ tự làm: test trước, chạy được thì chạy và ghi lần đỏ, rồi mới code;
 - nguyên văn các bước và tiêu chí xong;
 - **cấm**: merge, push, force push, sửa ngoài phạm vi phase, sửa tài liệu quy trình (`.claude/`, `docs/plan/workflow/`, `scripts/cook*`), thêm secret, gọi dịch vụ thật (Zalo thật: chỉ `FakeChannel`), `--dangerously-bypass-approvals-and-sandbox`;
-- tự chạy được gì thì chạy (typecheck, unit test không DB) và **báo kết quả thật**; ghi rõ phần không chạy được vì sandbox.
+- tự chạy được gì thì chạy (typecheck, unit test không DB) và **báo kết quả thật** theo khuôn "lệnh → kết quả"; phần không chạy được ghi "chưa chạy, vì …" (skill `verification-before-completion`).
 Duyệt kế hoạch theo `definition-of-done.md`. Gửi chủ dự án **một** tóm tắt kế hoạch (`cook2-progress.sh event`), không chờ trả lời trừ khi có câu hỏi chặn. `step=planned`.
 
 ### 6.3 Codex thực thi từng phase (tuần tự)
@@ -104,7 +105,8 @@ scripts/cook2-helpers/phase.sh <task> <phase> cook2/<phase>-<slug> [nhánh phase
 Helper: tạo/đổi nhánh (không reset), chạy `codex exec --sandbox workspace-write` với `prompt-<phase>.md`, `< /dev/null`, giới hạn 45 phút (`COOK2_CODEX_TIMEOUT`), log `codex-<phase>.log`; rồi `verify.sh` (`make up`, `migrate`, `gen`, `fmt`, `lint`, `make test`). Đỏ thì **tự** trả log cho Codex, tối đa 3 vòng (`COOK2_AUTO_FIX`), dừng sớm khi Codex không đổi gì. Vòng tự động không qua Claude, không tính vào giới hạn vòng sửa. Chọn test bằng `COOK2_TEST_CMD` (`none` để bỏ). Không dùng `--ephemeral`. `step=codex_running` trước khi gọi.
 **Chạy `phase.sh`, `verify.sh`, `finish.sh` bằng Bash `run_in_background: true`, rồi kết thúc lượt.** Khi chạy xong, phiên tự được báo. Không chờ theo cách khác: `pgrep -f`/`pkill -f` khớp luôn lệnh đang chờ nên báo "đang chạy" mãi, `nohup … &` thì không có thông báo khi xong (hai lỗi này từng làm phiên đứng 3 giờ).
 Dòng cuối: `VERIFY: pass …` hoặc `VERIFY: fail …`, trích lỗi ở `<W>/verify-<phase>.txt`. Mã thoát: 0 đạt, 3 hết vòng sửa, 4 vẫn đỏ, khác là Codex lỗi.
-Vòng sửa của Claude: `COOK2_RESUME="<yêu cầu sửa + log lỗi thật>" scripts/cook2-helpers/phase.sh …`. Làm tiếp sau gián đoạn thêm `COOK2_RESUME_KIND=continue`; `sửa #N` của chủ dự án thêm `COOK2_RESUME_KIND=owner`.
+Báo cáo của Codex và `VERIFY: pass` chưa đủ: xem `git diff --stat origin/dev...HEAD` (file nằm trong phạm vi phase, có test mới, không `.skip`/`.only`, không sửa tài liệu quy trình) trước khi mở PR.
+Vòng sửa của Claude: `COOK2_RESUME="<yêu cầu sửa + log lỗi thật>" scripts/cook2-helpers/phase.sh …`. Yêu cầu sửa viết theo skill `systematic-debugging`: triệu chứng (đuôi log thật ≤ 40 dòng, lệnh tái hiện), nguyên nhân gốc đã xác định hoặc giả thuyết kèm bằng chứng, chỗ sửa, test tái hiện phải đỏ trước. Không gửi kiểu "test đỏ, sửa đi". Làm tiếp sau gián đoạn thêm `COOK2_RESUME_KIND=continue`; `sửa #N` của chủ dự án thêm `COOK2_RESUME_KIND=owner`.
 Rồi **Claude** mở PR:
 ```bash
 COOK2_PLANNER=<model> COOK2_REFS="US-…" [COOK2_PR_BASE=<nhánh cha> COOK2_PARENT_PR=<số>] \
@@ -115,11 +117,11 @@ Sau khi mở: `scripts/cook2-progress.sh pr <target> <PR> opened`, `step=pr_open
 
 ### 6.4 Kiểm chứng (Claude, trong worktree, bằng Docker)
 
-`step=verifying`. `phase.sh` đã chạy `migrate`, `gen`, `fmt`, `lint`, test; đọc kết quả, **không chạy lại** khi đã `VERIFY: pass`. Chạy thêm phần còn thiếu: `make gen-check` (sinh lại phải không có diff), `scripts/cook2-helpers/vt.sh` khi chạm `apps/web`, `make web-check` khi chạm giao diện.
+`step=verifying`. `phase.sh` đã chạy `migrate`, `gen`, `fmt`, `lint`, test; đọc kết quả, **không chạy lại** khi đã `VERIFY: pass`. Chạy thêm phần còn thiếu: `make gen-check` (sinh lại phải không có diff), `scripts/cook2-helpers/vt.sh` khi chạm `apps/web`, `make web-check` khi chạm giao diện, `make build-images` khi đổi `deploy/docker/`, `package.json`/lockfile, `tsconfig*` hoặc thêm thư mục runtime import. Có migration: kiểm thêm theo skill `db-migration` (an toàn khi chạy chung một transaction, thứ tự journal, `erd.md`).
 - Chạm DB, phân quyền, cách ly dữ liệu, định danh: phải có **toàn bộ** `make test` (kể cả `test-sql`) xanh trước khi merge; đừng đặt `COOK2_TEST_CMD` cho các phase này (khoảng 15 phút là bình thường). Test lọc theo gói từng bỏ lọt lỗi.
 - `make migrate` báo `catalog-gate:`: `verify.sh` tự tạo lại DB của project này một lần (DB cũ lệch do migration từng sửa trước khi merge). Vẫn đỏ mới là lỗi thật.
-- Vẫn đỏ sau vòng tự động: đọc `<W>/verify-<phase>.txt` rồi trả yêu cầu sửa cho Codex qua `COOK2_RESUME`.
-- **Tối đa 2 vòng sửa của Claude** cho cả kiểm chứng và review gộp lại, `phase.sh` chặn bằng mã thoát 3. Hết vòng: `step=blocked`, `cook2-progress.sh pr <target> <PR> blocked`, báo chủ dự án theo §7. **Không** tìm cách vượt giới hạn.
+- Vẫn đỏ sau vòng tự động: đọc `<W>/verify-<phase>.txt`, tìm nguyên nhân gốc (skill `systematic-debugging`; lỗi hạ tầng như Docker/OrbStack/bộ nhớ không phải lỗi code: chạy lại, không giao sửa), rồi trả yêu cầu sửa kèm chẩn đoán cho Codex qua `COOK2_RESUME`.
+- **Tối đa 2 vòng sửa của Claude** cho cả kiểm chứng và review gộp lại, `phase.sh` chặn bằng mã thoát 3. Hết vòng: `step=blocked`, `cook2-progress.sh pr <target> <PR> blocked`, báo chủ dự án theo §7 kèm những gì đã điều tra (hai lần sửa trượt là dấu hiệu sai thiết kế). **Không** tìm cách vượt giới hạn.
 - Lỗi thường gặp ở output Codex, kiểm kỹ: code sinh (cột nhập nhằng, kiểu trùng tên, bọc kiểu phản hồi OpenAPI), tên helper test trùng, format/lint, test khẳng định đúng danh sách cột, hợp đồng API khác giới hạn thật của kho lưu trữ.
 
 ### 6.5 Review độc lập (Claude)
@@ -129,7 +131,7 @@ Sau khi mở: `scripts/cook2-progress.sh pr <target> <PR> opened`, `step=pr_open
 2. R2 trở lên: thêm **một agent Claude mới** đánh giá rủi ro, chỉ có diff và quy tắc, trả JSON theo `docs/plan/workflow/risk-assessment.schema.json`.
 3. Bạn **đối chiếu kế hoạch với kết quả**: từng tiêu chí xong đạt/không, phần ngoài phạm vi, lệch hướng đã chọn. Ghi vào `metrics.md`.
 
-Phân loại phát hiện: **nghiêm trọng** / **cần chủ dự án quyết** / **nhỏ, để sau**; mỗi phát hiện ghi là lỗi **kế hoạch** hay **thực thi**.
+Xử lý phát hiện theo skill `receiving-code-review`: kiểm **từng** phát hiện trên code thật trước khi phân loại; phát hiện sai thì trả lời luồng kèm bằng chứng, không sửa. Phân loại: **nghiêm trọng (đã xác nhận trong code)** / **cần chủ dự án quyết** / **nhỏ, để sau**; mỗi phát hiện ghi là lỗi **kế hoạch** hay **thực thi**.
 - **Chỉ** nghiêm trọng mở vòng sửa: Codex sửa → kiểm chứng lại → review lại phần đã sửa. `step=fixing`, `cook2-progress.sh pr … fixing`.
 - "Cần quyết": ghi vào mục "Cần chủ dự án quyết" của mô tả PR (mỗi câu một dòng, kèm phương án), gắn `needs-owner`.
 - "Nhỏ": gom thành **một** issue `follow-up` (qua `finish.sh` hoặc `gh issue create --label follow-up`).
@@ -138,7 +140,7 @@ Lưu `reviewed_sha` (head PR lúc review) vào state. Xong: `step=ready`, `cook2
 
 ### 6.6 Kết thúc và merge
 
-Ngay trước **mọi** lệnh merge: cổng `cook-merge-check.sh` phải in `OK #<PR> …`. Dùng `finish.sh` (nó làm đủ: review comment, follow-up, test web, resolve, local CI trên head PR, cổng, merge, progress, metrics, đưa worktree về `origin/dev`):
+Trước khi báo chủ dự án hay merge: áp cổng của skill `verification-before-completion` (mục "Đã kiểm chứng" của PR ghi lệnh + kết quả + head, tiêu chí xong đối chiếu từng dòng). Ngay trước **mọi** lệnh merge: cổng `cook-merge-check.sh` phải in `OK #<PR> …`. Dùng `finish.sh` (nó làm đủ: review comment, follow-up, test web, resolve, local CI trên head PR, cổng, merge, progress, metrics, đưa worktree về `origin/dev`):
 ```bash
 COOK2_GATE="--auto R1" COOK2_REVIEWED=<reviewed_sha> scripts/cook2-helpers/finish.sh <task> <phase> <PR> "<review md>" ["<tiêu đề follow-up>" "<nội dung>"]
 ```
@@ -180,6 +182,8 @@ Khi hàng chờ đổi, gửi **một dòng khuôn cố định**: `cook2 <targe
 - Tự trả lời câu hỏi mức chủ dự án (`open-questions.md`, thay đổi quy tắc nghiệp vụ).
 - Chạy nhiều phiên cook2 cho một target, hoặc song song nhiều task (runner có khóa; kiểm `ListAgents` trước khi tiếp tục).
 - Dùng model vượt `opus` (không `fable`).
+- Báo xong, ghi `[x]` hay báo "xanh" khi chưa chạy lệnh trên head hiện tại; tin báo cáo thành công của Codex/agent mà không xem diff.
+- Giao vòng sửa khi chưa rõ nguyên nhân gốc; sửa lần ba sau hai lần trượt.
 - Dùng `pgrep -f`, `pkill -f`, `nohup … &` hay vòng `sleep` để chờ helper hoặc test (§6.3).
 - Đụng `/cook` cũ: `.cook/` (trừ `.cook/notify.env` và `.cook/local-ci/` do script dùng chung ghi), issue `cook-status`, `scripts/cook-*.sh`, `.claude/skills/cook/`.
 

@@ -1,6 +1,6 @@
 # Quy trình tự động: Claude điều phối, Codex lập kế hoạch, agent Claude thực thi
 
-Trạng thái: đã duyệt · Cập nhật: 2026-10-29 · Gọi bằng skill `cook` (ví dụ `/cook S0` hoặc `/cook S0-03`)
+Trạng thái: đã duyệt · Cập nhật: 2026-11-06 (thêm luật kỹ thuật, chờ chủ dự án duyệt) · Gọi bằng skill `cook` (ví dụ `/cook S0` hoặc `/cook S0-03`)
 
 > Quy trình chép từ dự án workshopman-crm (đã chạy hết S0 ở đó) và chỉnh cho stack TypeScript của spamkt. Ý tưởng cải tiến ghi vào issue nhãn `process`.
 
@@ -102,7 +102,7 @@ Phân tầng từng PR con theo mục 5a để chọn model, rồi giao cho agen
 
 Gọi Agent tool với `model` theo tầng (mục 5a) và `isolation: "worktree"` (hoặc worktree sẵn có kèm `.env` riêng). Prompt cho agent gồm:
 1. Tiêu đề: `Task <ID>: <tên>`, nhánh `<sprint>/<id>-<slug>` tạo từ `origin/dev`.
-2. Bắt buộc đọc trước: `CLAUDE.md`, `docs/plan/workflow/definition-of-done.md`, và các skill dự án mà kế hoạch nêu.
+2. Bắt buộc đọc trước: `CLAUDE.md`, `docs/plan/workflow/definition-of-done.md`, `docs/plan/workflow/engineering-rules.md`, skill `test-driven-development` và `verification-before-completion`, các skill dự án mà kế hoạch nêu (thêm `db-migration` khi có migration). Agent viết test trước cho sửa lỗi, logic thuần và 4 ca phân quyền; báo cáo cuối theo khuôn "lệnh → kết quả → head".
 3. Nguyên văn `execution_prompt` đã duyệt + `acceptance_checks`.
 4. Quy tắc chạy Docker trong worktree: đặt `COMPOSE_PROJECT_NAME=spa-<id>` và bộ cổng riêng trong `.env` của worktree (`POSTGRES_HOST_PORT`, `REDIS_HOST_PORT`, `S3_HOST_PORT`, `HTTP_HOST_PORT`) để không đè stack chính; chạy `make down` và xóa volume của project đó khi xong.
 5. Kết thúc bằng: commit, `git push -u origin <nhánh>`, `gh pr create --base dev --title "<ID>: <tên>" --body-file <file theo mẫu PR>`, gắn nhãn `sprint:S0` và `needs-owner` nếu chạm vùng nhạy cảm; trả về số PR, danh sách file, kết quả `make test`/`make lint`.
@@ -125,7 +125,7 @@ Cách đánh giá: đọc `pull_requests` và `sensitive_areas` trong kế hoạ
 
 **Prompt giao agent**: điều phối viên viết từ `execution_prompt` + phần của PR con trong kế hoạch (mục 5), không dán nội dung file; thêm quy tắc Docker (`COMPOSE_PROJECT_NAME=spa-<task>` + cổng riêng, kiểm `docker compose config` trước `make`, không đụng project `spamkt`, Docker không trả lời 30 s thì dừng), `make test`/`make lint`/`make gen` đầy đủ một lần ở cuối, báo cáo cuối ≤ 25 dòng.
 
-**Vòng sửa**: lỗi test trên máy hoặc phát hiện nghiêm trọng của review → giao lại agent đang thực thi (SendMessage) kèm danh sách lỗi đã lọc + đuôi log ≤ 40 dòng. Tối đa 1 vòng sửa (2 nếu là lỗi bảo mật); sau vòng sửa điều phối viên tự đọc diff vòng sửa, không review lại cả PR.
+**Vòng sửa**: lỗi test trên máy hoặc phát hiện nghiêm trọng của review → giao lại agent đang thực thi (SendMessage) kèm danh sách lỗi đã lọc + đuôi log ≤ 40 dòng + chẩn đoán nguyên nhân gốc (skill `systematic-debugging`; phát hiện review đã kiểm trên code theo skill `receiving-code-review`). Agent dùng `systematic-debugging` khi sửa. Tối đa 1 vòng sửa (2 nếu là lỗi bảo mật); sau vòng sửa điều phối viên tự đọc diff vòng sửa, không review lại cả PR.
 
 **Agent tự chạy CI (chủ dự án chốt 02/11/2026).** Agent thực thi chạy `scripts/cook-local-ci.sh <PR>` trên PR của mình (và sau mỗi lần đồng bộ `dev` hay sửa) cho tới khi xanh, rồi mới báo xong, kèm đường dẫn `.cook/local-ci/<sha>.json`. Điều phối viên không chạy lại; ở bước merge `cook-merge-check.sh` kiểm lại file kết quả cho **đúng head hiện tại** (hoặc một lượt xanh cùng cây nội dung). Kết quả không thay được review hay luật mức R. Agent không chạy `make test` đầy đủ ngoài script. Nếu CI đỏ vì nguyên nhân hạ tầng (hết bộ nhớ, mạng, Docker) thì báo, không đoán.
 
@@ -163,7 +163,7 @@ R2 chỉ tự merge khi `scripts/cook-merge-check.sh <PR> --auto R2` in `OK` (te
 **PR quy trình** vẫn là R3 và chờ chủ dự án duyệt. Review theo tầng T ở mục 5a, kể cả do điều phối viên tự viết; T0/T1 không review, T2/T3 một lần `code-review high`.
 
 **Xử lý phát hiện:**
-Điều phối viên phân loại từng phát hiện vào **một** trong ba nhóm; chỉ nhóm 1 mở vòng sửa.
+Điều phối viên kiểm từng phát hiện trên code thật (skill `receiving-code-review`; phát hiện sai thì trả lời luồng kèm bằng chứng), rồi phân loại vào **một** trong ba nhóm; chỉ nhóm 1 mở vòng sửa.
 
 1. **Nghiêm trọng** (sai bất biến, rò dữ liệu giữa tenant, bỏ qua RLS, lộ giá trị nhạy cảm, thiếu test bắt buộc, test không kiểm được điều nó khẳng định, lỗi làm sai dữ liệu) → bắt buộc sửa. Trong cùng vòng đó, agent được sửa kèm phát hiện nhỏ nếu rẻ và không làm PR vượt giới hạn §2a.
 2. **Cần chủ dự án quyết** (đánh đổi thiết kế, phạm vi của task khác, sửa quy tắc/`CLAUDE.md`/`deploy/`) → không sửa. Ghi vào mục "Cần chủ dự án quyết" của mô tả PR và nêu số lượng trong thông báo.
