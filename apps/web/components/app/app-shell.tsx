@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
+import { ChannelAlertBar } from '@/components/channel/channel-alert-bar';
 import { Button } from '@/components/ui/button';
 import { useAuthSession, useAuthStatus } from '@/lib/auth/auth-provider';
 import {
@@ -169,6 +170,8 @@ function Frame({
             </div>
           </div>
         </header>
+        {/* The owner's Zalo alert on every page (US-CH-07); nothing for anyone else. */}
+        <ChannelAlertBar me={me} />
         <div id="main" tabIndex={-1} className="flex-1">
           {children}
         </div>

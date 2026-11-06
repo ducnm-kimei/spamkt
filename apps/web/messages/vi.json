@@ -100,7 +100,8 @@
       "staff": "Nhân viên",
       "settings": "Cài đặt",
       "roles": "Role và quyền",
-      "auditLog": "Nhật ký thao tác"
+      "auditLog": "Nhật ký thao tác",
+      "channels": "Kênh Zalo"
     },
     "branch": {
       "label": "Cơ sở",
@@ -753,6 +754,135 @@
       "branch_updated": "Sửa cơ sở",
       "branch_archived": "Ngừng cơ sở",
       "tenant_settings_changed": "Đổi cấu hình spa"
+    }
+  },
+  "channel": {
+    "title": "Kênh Zalo",
+    "notice": "Lưu ý vận hành: không mở Zalo Web/PC bằng tài khoản đã kết nối (phiên sẽ bị ngắt). App Zalo trên điện thoại vẫn dùng bình thường. Lịch sử chat chỉ có từ lúc kết nối.",
+    "loading": "Đang tải…",
+    "loadError": "Không tải được.",
+    "retry": "Thử lại",
+    "none": "—",
+    "state": {
+      "qr_required": "Cần quét QR",
+      "connecting": "Đang kết nối",
+      "connected": "Đã kết nối",
+      "disconnected": "Mất kết nối, đang thử lại",
+      "taken_over": "Bị ngắt (Zalo Web mở ở nơi khác)",
+      "blocked": "Đã dừng, cần quét lại",
+      "unconfirmed": "Chưa xác nhận kết nối",
+      "notConnected": "Chưa kết nối"
+    },
+    "reason": {
+      "listener_closed": "Mất kết nối mạng",
+      "probe_timeout": "Không phản hồi dò sống",
+      "restart_budget_exhausted": "Khởi động lại quá nhiều lần",
+      "account_mismatch": "Quét bằng tài khoản Zalo khác",
+      "qr_expired": "Mã QR hết hạn",
+      "qr_declined": "Đã từ chối trên điện thoại",
+      "credentials_invalid": "Phiên đã hết hạn",
+      "taken_over": "Zalo Web mở ở nơi khác",
+      "unknown": "Không rõ",
+      "none": "—"
+    },
+    "accounts": {
+      "title": "Tài khoản Zalo theo cơ sở",
+      "branch": "Cơ sở",
+      "account": "Tài khoản Zalo",
+      "state": "Trạng thái",
+      "actions": "Thao tác",
+      "cards": "Tài khoản Zalo theo cơ sở (thẻ)",
+      "blockedHint": "Đã dừng: liên hệ hỗ trợ để mở lại."
+    },
+    "board": {
+      "title": "Sức khỏe kết nối",
+      "updated": "Cập nhật tự động · {time}",
+      "branch": "Cơ sở",
+      "state": "Trạng thái",
+      "lastEvent": "Nhận cuối",
+      "lastProbe": "Dò sống cuối",
+      "drops": "Rớt 24h",
+      "reason": "Lý do gần nhất",
+      "changedAt": "Đổi lúc",
+      "probeStale": "Dò sống quá hạn",
+      "cards": "Sức khỏe kết nối theo cơ sở",
+      "cardStats": "Nhận cuối {time} · Rớt 24h: {count}",
+      "empty": "Chưa có tài khoản Zalo nào. Kết nối Zalo cho cơ sở đầu tiên để nhận tin khách."
+    },
+    "connect": {
+      "button": "Kết nối",
+      "buttonLabel": "Kết nối Zalo cho {branch}",
+      "title": "Kết nối Zalo cho cơ sở {branch}",
+      "before": "Trước khi quét:",
+      "ruleOwnAccount": "Dùng tài khoản Zalo của cơ sở, không dùng Zalo cá nhân của nhân viên.",
+      "ruleHistory": "Lịch sử chat chỉ có từ lúc kết nối.",
+      "ruleNoWeb": "Không mở Zalo Web/PC bằng tài khoản này.",
+      "cancel": "Hủy",
+      "showQr": "Hiện mã QR",
+      "liveConfirm": "Tài khoản vừa kết nối. Quét lại sẽ ngắt phiên hiện tại; tin khách vẫn được lấy bù sau khi quét."
+    },
+    "qr": {
+      "alt": "Mã QR đăng nhập Zalo",
+      "instructions": "Mở Zalo trên điện thoại → biểu tượng QR → quét mã này rồi xác nhận. Mã chỉ dùng được trong ít phút.",
+      "waiting": "Đang chờ quét…",
+      "connecting": "Đang kết nối…",
+      "connectingStuck": "Kết nối đang lâu bất thường. Bạn có thể tạo mã mới để quét lại.",
+      "connected": "Đã kết nối",
+      "account": "Tài khoản: {name}",
+      "connectedBody": "Tin khách nhắn từ bây giờ sẽ về hộp chat.",
+      "done": "Xong",
+      "mismatch": "Bạn vừa quét bằng tài khoản Zalo khác. Để đổi sang tài khoản khác: gỡ tài khoản cũ rồi kết nối mới.",
+      "rescan": "Quét lại",
+      "expired": "Mã QR đã hết hạn",
+      "newCode": "Tạo mã mới",
+      "retrying": "Không tải được mã QR, đang thử lại…",
+      "preparing": "Đang tạo mã QR…",
+      "noNewCode": "Chưa nhận được mã mới, thử lại.",
+      "declined": "Đã từ chối trên điện thoại",
+      "blocked": "Tài khoản này không quét lại được. Liên hệ hỗ trợ để được xử lý.",
+      "stopped": "Đã ngừng hỏi mã QR.",
+      "reload": "Tải lại",
+      "otherDevice": "Mở trang này trên máy tính hoặc thiết bị khác để quét."
+    },
+    "errors": {
+      "limit": "Cơ sở đã đủ số tài khoản Zalo cho phép.",
+      "confirmRequired": "Tài khoản vừa kết nối lại. Xác nhận để ngắt phiên rồi quét lại.",
+      "archivedBranch": "Cơ sở này đã ngừng hoạt động.",
+      "forbidden": "Bạn không có quyền thực hiện thao tác này.",
+      "notFound": "Không tìm thấy tài khoản Zalo này (có thể đã bị gỡ).",
+      "unavailable": "Hệ thống đang bận, thử lại sau ít phút.",
+      "generic": "Không kết nối được. Thử lại."
+    },
+    "rescan": {
+      "button": "Quét QR lại",
+      "buttonLabel": "Quét QR lại cho {branch}",
+      "confirmTitle": "Quét QR lại cho {branch}?",
+      "confirmBody": "Tài khoản đang kết nối. Phiên hiện tại sẽ bị ngắt; tin khách vẫn được lấy bù sau khi quét. Phải quét bằng đúng tài khoản {name}.",
+      "confirm": "Ngắt và quét lại",
+      "cancel": "Hủy",
+      "title": "Quét QR lại · {branch}",
+      "starting": "Đang xin mã QR mới…",
+      "retry": "Thử lại",
+      "removeAccount": "Gỡ tài khoản"
+    },
+    "remove": {
+      "button": "Gỡ",
+      "buttonLabel": "Gỡ Zalo khỏi {branch}",
+      "title": "Gỡ Zalo khỏi cơ sở {branch}?",
+      "stopReceiving": "Ngừng nhận tin mới từ tài khoản này.",
+      "keepHistory": "Hội thoại và tin cũ vẫn giữ, xem được, nhưng không gửi được nữa.",
+      "cancelPending": "Tin đang chờ gửi sẽ bị hủy.",
+      "typeName": "Gõ tên cơ sở để xác nhận",
+      "cancel": "Hủy",
+      "confirm": "Gỡ tài khoản",
+      "done": "Đã gỡ Zalo khỏi cơ sở {branch}."
+    },
+    "alert": {
+      "message": "Zalo cơ sở {branch}: {state}",
+      "withReason": "Zalo cơ sở {branch}: {state} ({reason})",
+      "more": "và {count} cơ sở khác",
+      "open": "Mở Kênh Zalo",
+      "dismiss": "Ẩn cảnh báo"
     }
   },
   "platform": {
