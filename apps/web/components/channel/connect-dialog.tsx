@@ -12,7 +12,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { channelErrorKey } from '@/lib/channel/errors';
-import { CHANNEL_KEYS, channelQrKey } from '@/lib/channel/queries';
+import { CHANNEL_KEYS, channelQrKey, useRescan } from '@/lib/channel/queries';
 import { attemptFrom, QrPanel, type QrAttempt } from './qr-panel';
 
 /**
@@ -46,6 +46,8 @@ export function ConnectDialog({
   const client = useQueryClient();
   const touch = useChannelDialogCleanup();
   const [started, setStarted] = useState<{ id: string; attempt: QrAttempt } | null>(null);
+  // A rescan from the panel answered 409: the account is live, cutting it needs a confirmation.
+  const [confirming, setConfirming] = useState(false);
   const create = useMutation({
     mutationFn: () =>
       unwrap(session.api().POST('/channel-accounts', { body: { branchId: branch.id } })),
@@ -91,9 +93,57 @@ export function ConnectDialog({
             </Button>
           </div>
         </div>
+      ) : confirming ? (
+        <LiveConfirm
+          accountId={started.id}
+          onCancel={onClose}
+          onStarted={(attempt) => {
+            setStarted({ id: started.id, attempt });
+            setConfirming(false);
+          }}
+        />
       ) : (
-        <QrPanel accountId={started.id} start={started.attempt} onDone={onClose} />
+        <QrPanel
+          key={started.attempt.at}
+          accountId={started.id}
+          start={started.attempt}
+          onDone={onClose}
+          onConfirmRequired={() => setConfirming(true)}
+        />
       )}
     </Dialog>
+  );
+}
+
+/** POST …/rescan {confirm: true} once the owner accepts to cut the live session. */
+function LiveConfirm({
+  accountId,
+  onCancel,
+  onStarted,
+}: Readonly<{ accountId: string; onCancel: () => void; onStarted: (attempt: QrAttempt) => void }>) {
+  const t = useTranslations('channel');
+  const rescan = useRescan(accountId);
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-sm">{t('connect.liveConfirm')}</p>
+      {rescan.isError ? (
+        <FormError id="channel-confirm-error">
+          {t(`errors.${channelErrorKey(rescan.error)}` as const)}
+        </FormError>
+      ) : null}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="outline" onClick={onCancel}>
+          {t('rescan.cancel')}
+        </Button>
+        <Button
+          disabled={rescan.isPending}
+          onClick={() =>
+            rescan.mutate(true, { onSuccess: (account) => onStarted(attemptFrom(account)) })
+          }
+        >
+          {t('rescan.confirm')}
+        </Button>
+      </div>
+    </div>
   );
 }

@@ -93,8 +93,10 @@ let postRoute: () => Response | Promise<Response>;
 let connected: boolean;
 /** What POST …/rescan answers: the account unchanged (the gateway acts on the command later). */
 let rescanReason: string | null;
+let rescanOverride: (() => Response) | null;
 beforeEach(() => {
   rescanReason = null;
+  rescanOverride = null;
   qrRoute = () => qrAnswer({ qr: image(100_000) });
   postRoute = () =>
     json(account(NEW, uid(4), { sessionState: 'qr_required', displayName: null }), 201);
@@ -124,6 +126,7 @@ function routes(me: unknown) {
       });
     if (c.path === '/channel-accounts' && c.method === 'POST') return postRoute();
     if (c.path === `/channel-accounts/${NEW}/qr`) return qrRoute();
+    if (c.path === `/channel-accounts/${NEW}/rescan` && rescanOverride) return rescanOverride();
     if (c.path === `/channel-accounts/${NEW}/rescan`)
       return json(
         account(NEW, uid(4), { sessionState: 'qr_required', statusReason: rescanReason }),
@@ -361,5 +364,112 @@ describe('connecting a branch', () => {
     for (const spy of spies)
       for (const args of spy.mock.calls)
         expect(args.map((arg) => String(arg)).join(' ')).not.toContain('iVBORw0KGgo');
+  });
+
+  describe('round 2: what the panel trusts', () => {
+    const user = () => userEvent.setup({ advanceTimers: (ms) => void vi.advanceTimersByTime(ms) });
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+    it.each(['qr_expired', 'account_mismatch', 'qr_declined'])(
+      'draws a new code at once even if the account still carries %s',
+      async (old) => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        let rescanned = false;
+        qrRoute = () =>
+          rescanned
+            ? qrAnswer({ statusReason: old, qr: image(100_000) })
+            : qrAnswer({ statusReason: old });
+        rescanReason = old;
+        mockApi((c) => {
+          if (c.path === `/channel-accounts/${NEW}/rescan`) rescanned = true;
+          return routes(owner)(c);
+        });
+        renderScreen(<ChannelPage />);
+        const u = user();
+        const box = await showQr(u);
+        const again = old === 'account_mismatch' ? 'Quét lại' : 'Tạo mã mới';
+        await u.click(await within(box).findByRole('button', { name: again }));
+        expect(await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' })).toBeTruthy();
+        expect(within(box).queryByText('Mã QR đã hết hạn')).toBeNull();
+        expect(within(box).queryByText(/Bạn vừa quét bằng tài khoản Zalo khác/)).toBeNull();
+        expect(within(box).queryByText('Đã từ chối trên điện thoại')).toBeNull();
+      },
+    );
+
+    it('shows "connecting" over a dead code, with no [Tạo mã mới] to cut the login', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let n = 0;
+      qrRoute = () => {
+        n += 1;
+        return n === 1
+          ? qrAnswer({ qr: image(1_000) })
+          : qrAnswer({ sessionState: 'connecting', statusReason: 'qr_expired' });
+      };
+      mockApi(routes(owner));
+      renderScreen(<ChannelPage />);
+      const box = await showQr(user());
+      await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' });
+      await advance(2_000);
+      expect(await within(box).findByText('Đang kết nối…')).toBeTruthy();
+      await advance(12_000); // past the code's expiry and its 10 s renewal grace
+      expect(within(box).getByText('Đang kết nối…')).toBeTruthy();
+      expect(within(box).queryByRole('button', { name: 'Tạo mã mới' })).toBeNull();
+      expect(within(box).queryByText('Mã QR đã hết hạn')).toBeNull();
+    });
+
+    it('offers no rescan for a blocked account, only a pointer to support', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      qrRoute = () =>
+        qrAnswer({ sessionState: 'blocked', statusReason: 'restart_budget_exhausted' });
+      const calls = mockApi(routes(owner));
+      renderScreen(<ChannelPage />);
+      const box = await showQr(user());
+      expect(await within(box).findByText(/Liên hệ hỗ trợ/)).toBeTruthy();
+      expect(within(box).getByText('Đã dừng, cần quét lại')).toBeTruthy();
+      expect(
+        within(box)
+          .queryAllByRole('button')
+          .map((b) => b.getAttribute('aria-label') ?? b.textContent),
+      ).toEqual(['Đóng']);
+      const seen = qrCalls(calls).length;
+      await advance(6_000);
+      expect(qrCalls(calls)).toHaveLength(seen); // a blocked account is not polled
+    });
+
+    it('stops asking after 3 failures in a row and offers a reload', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      qrRoute = () => problem(404, 'NOT_FOUND');
+      const calls = mockApi(routes(owner));
+      renderScreen(<ChannelPage />);
+      const u = user();
+      const box = await showQr(u);
+      await advance(2_000);
+      await advance(2_000);
+      expect(await within(box).findByText(/Đã ngừng hỏi mã QR/)).toBeTruthy();
+      expect(within(box).getByText(/Không tìm thấy tài khoản Zalo này/)).toBeTruthy();
+      expect(qrCalls(calls)).toHaveLength(3);
+      await advance(10_000);
+      expect(qrCalls(calls)).toHaveLength(3);
+      await u.click(within(box).getByRole('button', { name: 'Tải lại' }));
+      await waitFor(() => expect(qrCalls(calls)).toHaveLength(4));
+    });
+
+    it('asks for a confirmation when a new code would cut a session that just went live', async () => {
+      qrRoute = () => qrAnswer({ statusReason: 'qr_expired' });
+      rescanOverride = () => problem(409, 'CHANNEL_RESCAN_CONFIRM_REQUIRED');
+      const calls = mockApi(routes(owner));
+      renderScreen(<ChannelPage />);
+      const u = userEvent.setup();
+      const box = await showQr(u);
+      await u.click(await within(box).findByRole('button', { name: 'Tạo mã mới' }));
+      expect(await within(box).findByText(/Quét lại sẽ ngắt phiên hiện tại/)).toBeTruthy();
+      rescanOverride = null;
+      await u.click(within(box).getByRole('button', { name: 'Ngắt và quét lại' }));
+      await waitFor(() =>
+        expect(
+          calls.filter((c) => c.path === `/channel-accounts/${NEW}/rescan`).map((c) => c.body),
+        ).toEqual([{}, { confirm: true }]),
+      );
+    });
   });
 });

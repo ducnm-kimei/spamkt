@@ -43,6 +43,9 @@ const QR_FINAL_REASONS: readonly (string | null)[] = [
   'account_mismatch',
 ];
 
+/** States the gateway does not leave by itself while the dialog waits: polling stops. */
+const QR_IDLE_STATES: readonly string[] = ['connected', 'blocked', 'disconnected', 'taken_over'];
+
 interface Page {
   items: unknown[];
   nextCursor: string | null;
@@ -151,12 +154,18 @@ export type ChannelQr = ChannelAccountQr & { offsetMs: number };
 
 /**
  * The account's current QR, polled every 2 s while `enabled` (no event announces a new code) until
- * it is connected or the wait has ended; `keepPolling` overrides that while a new code is awaited
- * (the API answers the old state until the gateway acts on a rescan). `offsetMs` (server minus
+ * it is connected, the wait has ended or the account is in a state no code can fix (blocked,
+ * disconnected, taken_over). `polling` overrides that: `keep` while a new code is awaited (the API
+ * answers the old state until the gateway acts on a rescan), `stop` after repeated failures (the
+ * panel offers a reload instead of asking forever). `offsetMs` (server minus
  * device clock, from the `Date` header) measures `expiresAt` on the server's clock. A state change
  * of this account reloads the channel views (the QR among them) at once.
  */
-export function useChannelQr(id: string | null, enabled: boolean, keepPolling = false) {
+export function useChannelQr(
+  id: string | null,
+  enabled: boolean,
+  polling: 'auto' | 'keep' | 'stop' = 'auto',
+) {
   const session = useAuthSession();
   const client = useQueryClient();
   const accountId = id ?? '';
@@ -180,9 +189,9 @@ export function useChannelQr(id: string | null, enabled: boolean, keepPolling = 
     retry: false,
     refetchInterval: (query) => {
       const data = query.state.data;
-      if (!enabled) return false;
-      if (keepPolling) return QR_POLL_MS;
-      if (data?.sessionState === 'connected') return false;
+      if (!enabled || polling === 'stop') return false;
+      if (polling === 'keep') return QR_POLL_MS;
+      if (data && QR_IDLE_STATES.includes(data.sessionState)) return false;
       return data && QR_FINAL_REASONS.includes(data.statusReason) ? false : QR_POLL_MS;
     },
   });

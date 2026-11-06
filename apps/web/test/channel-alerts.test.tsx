@@ -12,6 +12,7 @@ import {
   managerMe,
   mockApi,
   ownerMe,
+  problem,
   renderScreen,
   uid,
   type Call,
@@ -191,5 +192,27 @@ describe('ChannelAlertBar', () => {
         'Zalo cơ sở Cơ sở Q1: Đã dừng, cần quét lại (Không phản hồi dò sống)',
       ),
     ).toBeTruthy();
+  });
+
+  it('keeps the bar when a background reload fails', async () => {
+    let fail = false;
+    const calls = mockApi((c: Call) => {
+      if (c.path !== '/channel-accounts/health') return undefined;
+      if (fail) return problem(503, 'SERVICE_UNAVAILABLE');
+      return json({
+        items: [item('taken_over', ago(MINUTE, Date.now()))],
+        nextCursor: null,
+        asOf: new Date().toISOString(),
+      });
+    });
+    renderScreen(<ChannelAlertBar me={owner} />);
+    expect(await screen.findByText(BAR_TEXT)).toBeTruthy();
+    fail = true;
+    act(() => realtime.sync?.());
+    await waitFor(() => expect(healthCalls(calls)).toHaveLength(2));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(screen.getByText(BAR_TEXT)).toBeTruthy();
   });
 });

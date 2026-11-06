@@ -791,7 +791,8 @@
       "account": "Tài khoản Zalo",
       "state": "Trạng thái",
       "actions": "Thao tác",
-      "cards": "Tài khoản Zalo theo cơ sở (thẻ)"
+      "cards": "Tài khoản Zalo theo cơ sở (thẻ)",
+      "blockedHint": "Đã dừng: liên hệ hỗ trợ để mở lại."
     },
     "board": {
       "title": "Sức khỏe kết nối",
@@ -817,7 +818,8 @@
       "ruleHistory": "Lịch sử chat chỉ có từ lúc kết nối.",
       "ruleNoWeb": "Không mở Zalo Web/PC bằng tài khoản này.",
       "cancel": "Hủy",
-      "showQr": "Hiện mã QR"
+      "showQr": "Hiện mã QR",
+      "liveConfirm": "Tài khoản vừa kết nối. Quét lại sẽ ngắt phiên hiện tại; tin khách vẫn được lấy bù sau khi quét."
     },
     "qr": {
       "alt": "Mã QR đăng nhập Zalo",
@@ -836,6 +838,9 @@
       "preparing": "Đang tạo mã QR…",
       "noNewCode": "Chưa nhận được mã mới, thử lại.",
       "declined": "Đã từ chối trên điện thoại",
+      "blocked": "Tài khoản này không quét lại được. Liên hệ hỗ trợ để được xử lý.",
+      "stopped": "Đã ngừng hỏi mã QR.",
+      "reload": "Tải lại",
       "otherDevice": "Mở trang này trên máy tính hoặc thiết bị khác để quét."
     },
     "errors": {

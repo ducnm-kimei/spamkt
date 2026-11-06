@@ -251,6 +251,39 @@ describe('remove', () => {
   });
 });
 
+describe('blocked account', () => {
+  it('offers no [Quét QR lại] (the gateway ignores it), only removal and a pointer to support', async () => {
+    state = 'blocked';
+    const calls = mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    expect(
+      (await screen.findAllByText('Đã dừng: liên hệ hỗ trợ để mở lại.')).length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryAllByRole('button', { name: 'Quét QR lại cho Cơ sở Q1' })).toHaveLength(0);
+    expect(screen.getAllByRole('button', { name: 'Gỡ Zalo khỏi Cơ sở Q1' }).length).toBeGreaterThan(
+      0,
+    );
+    expect(rescans(calls)).toHaveLength(0);
+  });
+
+  it('stops at "contact support" when a rescan ends on blocked', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    state = 'taken_over';
+    qrRoute = () =>
+      json({ id: ID, sessionState: 'blocked', statusReason: 'restart_budget_exhausted', qr: null });
+    const calls = mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    await press(userEvent.setup(), 'Quét QR lại cho Cơ sở Q1');
+    const box = await screen.findByRole('dialog', { name: 'Quét QR lại · Cơ sở Q1' });
+    expect(await within(box).findByText(/Liên hệ hỗ trợ/)).toBeTruthy();
+    expect(within(box).queryByRole('button', { name: 'Thử lại' })).toBeNull();
+    expect(within(box).queryByRole('button', { name: 'Tạo mã mới' })).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(25_000));
+    expect(within(box).queryByRole('button', { name: 'Thử lại' })).toBeNull();
+    expect(rescans(calls)).toHaveLength(1);
+  });
+});
+
 describe('mobile', () => {
   it("keeps the owner's actions on a connected branch when the health board fails", async () => {
     healthFails = true;

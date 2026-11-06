@@ -10,6 +10,11 @@
 // starting state is ignored (polling goes on, "Đang tạo mã QR…"). The attempt settles on a fresh
 // unexpired code or on any other state (a `connected` counts only if the start was not connected);
 // still nothing after 20 s: "Chưa nhận được mã mới" and [Thử lại], never a false "Đã kết nối".
+// A code is new when its `expiresAt` differs from the one on screen when the attempt started (the
+// DTO has no id): a new live code is drawn at once, whatever reason the account still carries.
+// `connecting` wins over "expired" ([Tạo mã mới] would cut the login under way). A blocked account
+// is not rescanned by the gateway: no button, a pointer to support. Polling stops on a state no
+// code fixes, and after 3 failures in a row (404/503): a [Tải lại] instead of asking forever.
 import { CHANNEL_ACCOUNT_ERROR_CODES, type SessionState } from '@spamkt/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useReducer, useState, type ReactNode } from 'react';
@@ -18,6 +23,7 @@ import { FormError } from '@/components/auth/auth-card';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/lib/api/client';
 import { channelErrorKey } from '@/lib/channel/errors';
+import { sessionStateKey } from '@/lib/channel/labels';
 import { CHANNEL_KEYS, useChannelAccounts, useChannelQr, useRescan } from '@/lib/channel/queries';
 
 /** How long a dead code may wait for its replacement before the panel says it expired. */
@@ -25,6 +31,8 @@ const RENEWAL_GRACE_MS = 10_000;
 /** How long the old state of the account is taken as "the gateway has not acted yet". */
 export const ATTEMPT_GRACE_MS = 20_000;
 const QR_SIZE_PX = 256;
+/** Failed answers in a row (404, 503, …) after which polling stops for a manual reload. */
+const MAX_FAILURES = 3;
 
 /** Where an attempt started: device time, and the account as the POST answered it. */
 export interface QrAttempt {
@@ -58,14 +66,25 @@ export function QrPanel({
 }>) {
   const t = useTranslations('channel');
   const client = useQueryClient();
-  const [attempt, setAttempt] = useState(() => ({ ...start, settled: false }));
+  const [attempt, setAttempt] = useState(() => ({
+    ...start,
+    oldCode: null as string | null,
+    settled: false,
+  }));
   const [, rerender] = useReducer((n: number) => n + 1, 0);
+  // Failures in a row (a successful answer resets it), counted once per failed fetch.
+  const [failures, setFailures] = useState({ at: 0, count: 0 });
   const now = Date.now();
   const waiting = !attempt.settled && now < attempt.at + ATTEMPT_GRACE_MS;
-  const qr = useChannelQr(accountId, true, waiting);
+  const stopped = failures.count >= MAX_FAILURES;
+  const qr = useChannelQr(accountId, true, stopped ? 'stop' : waiting ? 'keep' : 'auto');
   const accounts = useChannelAccounts(true);
   const rescan = useRescan(accountId);
   const data = qr.data;
+  if (qr.errorUpdatedAt > failures.at && qr.errorUpdatedAt > qr.dataUpdatedAt)
+    setFailures({ at: qr.errorUpdatedAt, count: failures.count + 1 });
+  else if (qr.dataUpdatedAt > failures.at && failures.count > 0)
+    setFailures({ at: qr.dataUpdatedAt, count: 0 });
 
   // Device-clock deadline of the image on screen, and of the last image seen (a number, not the
   // image), so "expired" can be told after the API stops returning one.
@@ -74,12 +93,14 @@ export function QrPanel({
   if (current !== null && current !== lastDeadline) setLastDeadline(current);
   const deadline = current ?? lastDeadline;
   const live = current !== null && now < current ? data?.qr : undefined;
+  /** A live code that was not the one on screen when the attempt started. */
+  const newCode = live !== undefined && live !== null && live.expiresAt !== attempt.oldCode;
 
   // An answer fetched after the attempt started that is not the starting state settles it.
   const fresh =
     data !== undefined &&
     qr.dataUpdatedAt >= attempt.at &&
-    (live !== undefined ||
+    (newCode ||
       (!(data.sessionState === 'connected' && attempt.sessionState === 'connected') &&
         (data.sessionState !== attempt.sessionState ||
           data.statusReason !== attempt.statusReason)));
@@ -103,10 +124,11 @@ export function QrPanel({
     // One command at a time: none while one is sent or still within its grace.
     if (rescan.isPending || (!attempt.settled && Date.now() < attempt.at + ATTEMPT_GRACE_MS))
       return;
+    const oldCode = data?.qr?.expiresAt ?? null;
     rescan.mutate(false, {
       onSuccess: (account) => {
         setLastDeadline(null);
-        setAttempt({ ...attemptFrom(account), settled: false });
+        setAttempt({ ...attemptFrom(account), oldCode, settled: false });
       },
       onError: (error) => {
         if (
@@ -117,7 +139,12 @@ export function QrPanel({
       },
     });
   };
+  const reload = () => {
+    setFailures({ at: Date.now(), count: 0 });
+    void qr.refetch();
+  };
   const reason = data?.statusReason ?? null;
+  const state = data?.sessionState;
   const expired =
     reason === 'qr_expired' || (deadline !== null && now >= deadline + RENEWAL_GRACE_MS);
   const loadError =
@@ -126,19 +153,44 @@ export function QrPanel({
       : t(`errors.${channelErrorKey(qr.error)}` as const);
 
   // One live region for the status line, so each change of state is announced.
-  let status: { glyph?: string; text: string };
+  let status: { glyph?: string; text: string } = { text: t('qr.preparing') };
   let before: ReactNode = null;
   let after: ReactNode = null;
-  const newCode = (label: string) => (
+  const action = (label: string, onClick: () => void) => (
     <div>
-      <Button onClick={startAgain}>{label}</Button>
+      <Button onClick={onClick}>{label}</Button>
     </div>
   );
-  if (!attempt.settled) {
+  const drawCode = (code: { image: string }) => {
+    status = { glyph: '◐', text: t('qr.waiting') };
+    before = (
+      <>
+        <img
+          alt={t('qr.alt')}
+          src={`data:image/png;base64,${code.image}`}
+          width={QR_SIZE_PX}
+          height={QR_SIZE_PX}
+          className="mx-auto size-64 max-w-full rounded-md border border-line bg-surface"
+        />
+        <p className="text-sm">{t('qr.instructions')}</p>
+      </>
+    );
+  };
+  if (stopped) {
+    status = { text: `${t('qr.stopped')} ${loadError}` };
+    after = action(t('qr.reload'), reload);
+  } else if (attempt.settled && state === 'blocked') {
+    status = { glyph: '⚠', text: t('state.blocked') };
+    after = <p className="text-sm text-ink-muted">{t('qr.blocked')}</p>;
+  } else if (!attempt.settled) {
     if (waiting) status = { text: qr.isError ? loadError : t('qr.preparing') };
-    else {
+    else if (state === 'blocked') {
+      status = { glyph: '⚠', text: t('state.blocked') };
+      after = <p className="text-sm text-ink-muted">{t('qr.blocked')}</p>;
+    } else {
+      // The previous command's grace is over: one new command is allowed.
       status = { text: t('qr.noNewCode') };
-      after = newCode(t('retry'));
+      after = action(t('retry'), startAgain);
     }
   } else if (connected) {
     const name = accounts.data?.find((account) => account.id === accountId)?.displayName;
@@ -152,6 +204,10 @@ export function QrPanel({
         </div>
       </>
     );
+  } else if (state === 'connecting') {
+    status = { glyph: '◐', text: t('qr.connecting') };
+  } else if (newCode && live) {
+    drawCode(live); // a new code: the reason the account still carries is out of date
   } else if (reason === 'account_mismatch') {
     status = { glyph: '⚠', text: t('qr.mismatch') };
     after = (
@@ -164,30 +220,17 @@ export function QrPanel({
     );
   } else if (reason === 'qr_declined') {
     status = { glyph: '⚠', text: t('qr.declined') };
-    after = newCode(t('qr.newCode'));
+    after = action(t('qr.newCode'), startAgain);
   } else if (expired) {
     status = { text: t('qr.expired') };
-    after = newCode(t('qr.newCode'));
-  } else if (data?.sessionState === 'connecting') {
-    status = { glyph: '◐', text: t('qr.connecting') };
+    after = action(t('qr.newCode'), startAgain);
   } else if (live) {
-    status = { glyph: '◐', text: t('qr.waiting') };
-    before = (
-      <>
-        <img
-          alt={t('qr.alt')}
-          src={`data:image/png;base64,${live.image}`}
-          width={QR_SIZE_PX}
-          height={QR_SIZE_PX}
-          className="mx-auto size-64 max-w-full rounded-md border border-line bg-surface"
-        />
-        <p className="text-sm">{t('qr.instructions')}</p>
-      </>
-    );
+    drawCode(live);
+  } else if (state === 'disconnected' || state === 'taken_over') {
+    status = { glyph: '⚠', text: t(sessionStateKey(state)) };
+    after = action(t('qr.reload'), reload);
   } else if (qr.isError) {
     status = { text: loadError };
-  } else {
-    status = { text: t('qr.preparing') };
   }
 
   const rescanFailed =

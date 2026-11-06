@@ -153,15 +153,20 @@ export function useOwnerActions(): {
         {t('connect.button')}
       </Button>
     ) : (
-      <div className="flex flex-wrap gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          aria-label={t('rescan.buttonLabel', { branch: branch.name })}
-          onClick={() => setOpen({ kind: 'rescan', account, branchName: branch.name })}
-        >
-          {t('rescan.button')}
-        </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        {/* The gateway ignores a rescan of a blocked account: support has to step in. */}
+        {account.sessionState === 'blocked' ? (
+          <span className="text-ink-muted">{t('accounts.blockedHint')}</span>
+        ) : (
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={t('rescan.buttonLabel', { branch: branch.name })}
+            onClick={() => setOpen({ kind: 'rescan', account, branchName: branch.name })}
+          >
+            {t('rescan.button')}
+          </Button>
+        )}
         <Button
           variant="outline"
           size="sm"

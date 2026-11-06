@@ -29,10 +29,14 @@ function OwnerAlertBar() {
   }, []);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
 
-  if (!health.data || health.isError) return null;
-  // The 5-minute threshold on the server's clock: `asOf` against when the answer arrived.
+  // Nothing loaded yet (or the first load failed): nothing to say. A failed background reload
+  // keeps the last answer, so a live alert does not vanish with the network.
+  if (!health.data) return null;
+  // The 5-minute threshold on the server's clock: `asOf` against when the answer arrived. The tick
+  // may lag the answer by up to 30 s: never measure from before it.
   const skew = Date.parse(health.data.asOf) - health.dataUpdatedAt;
-  const serverNow = new Date(now.getTime() + (Number.isFinite(skew) ? skew : 0));
+  const reference = Math.max(now.getTime(), health.dataUpdatedAt);
+  const serverNow = new Date(reference + (Number.isFinite(skew) ? skew : 0));
   const shown = ownerAlertsOf(health.data.items, serverNow).filter(
     (item) => !dismissed.has(alertKey(item)),
   );
