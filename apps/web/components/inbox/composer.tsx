@@ -3,7 +3,8 @@
 // thoại"). Shown, locked or replaced from the server's flags only (composerStateOf); the API checks
 // every send again. Enter sends, Shift+Enter is a new line, and Enter while an IME composes (Telex,
 // VNI) does nothing. One POST at a time: a second click or Enter while it runs is ignored. The box
-// is cleared only once the API took the message; on an error the text stays.
+// is cleared as soon as the bubble shows: from then on the bubble holds the text, and its [Gửi lại]
+// (same key) is the only retry, so a second Enter can never send the same text under a new key.
 import { SEND_MESSAGE_TEXT_MAX } from '@spamkt/shared';
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
@@ -21,8 +22,8 @@ export function Composer({
   state: ComposerState;
   /** Opened from the "Chưa phân công" tab (wireframe note 17). */
   fromQueue: boolean;
-  /** Resolves true once the API took the message (202). */
-  onSend: (text: string) => Promise<boolean>;
+  /** Shows the bubble at once; settles when the POST is over. */
+  onSend: (text: string) => Promise<unknown>;
 }>) {
   const t = useTranslations('inbox.composer');
   const format = useFormatter();
@@ -59,19 +60,19 @@ export function Composer({
     if (busyRef.current || locked || !canSubmit(text)) return;
     busyRef.current = true;
     setBusy(true);
-    const sent = text;
-    const ok = await onSend(sent);
+    const posting = onSend(text);
+    setText('');
+    await posting;
     busyRef.current = false;
     setBusy(false);
-    // What was typed while the POST ran stays.
-    if (ok) setText((current) => (current === sent ? '' : current));
   };
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     void submit();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+    const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+    if (event.key !== 'Enter' || event.shiftKey || composing) return;
     event.preventDefault();
     void submit();
   };

@@ -8,6 +8,8 @@ import userEvent from '@testing-library/user-event';
 import type { MouseEvent, ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConversationView } from '../components/inbox/conversation-view';
+import { createApiClient } from '../lib/api/client';
+import { refreshNewestMessages } from '../lib/inbox/queries';
 import {
   json,
   mockApi,
@@ -269,8 +271,8 @@ describe('Composer: optimistic send', () => {
     const bubble = (await log.findByText('Dạ còn 15h ạ')).closest('[data-slot="message"]');
     expect(within(bubble as HTMLElement).getByText('Đang gửi')).toBeTruthy();
     expect(within(bubble as HTMLElement).getByText('Lan')).toBeTruthy();
-    // The text stays in the box until the API took the message.
-    expect(box.value).toBe('Dạ còn 15h ạ');
+    // The box is empty once the bubble shows: the bubble holds the text from here on.
+    expect(box.value).toBe('');
 
     await act(async () => {
       pending.release(
@@ -316,6 +318,8 @@ describe('Composer: optimistic send', () => {
 
     await userEvent.type(box, 'Da');
     fireEvent.keyDown(box, { key: 'Enter', isComposing: true });
+    // Safari reports an IME's Enter as keyCode 229 without isComposing.
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 229 });
     await userEvent.type(box, '{Shift>}{Enter}{/Shift}b');
     expect(box.value).toBe('Da\nb');
     await settle();
@@ -368,8 +372,8 @@ describe('Composer: errors and [Gửi lại]', () => {
     const log = await messageLog();
     const bubble = (await log.findByText('Em gửi chị bảng giá')).closest('[data-slot="message"]');
     expect(await within(bubble as HTMLElement).findByText('Lỗi')).toBeTruthy();
-    // Nothing typed is lost.
-    expect(box.value).toBe('Em gửi chị bảng giá');
+    // The text lives in the bubble; its [Gửi lại] is the only way to retry it.
+    expect(box.value).toBe('');
 
     fail = false;
     await userEvent.click(within(bubble as HTMLElement).getByRole('button', { name: 'Gửi lại' }));
@@ -381,6 +385,87 @@ describe('Composer: errors and [Gửi lại]', () => {
     expect(await log.findByText('Đang gửi')).toBeTruthy();
     expect(log.queryByText('Lỗi')).toBeNull();
     expect(log.getAllByText('Em gửi chị bảng giá')).toHaveLength(1);
+    expect(log.queryByRole('button', { name: 'Gửi lại' })).toBeNull();
+  });
+
+  it('after a network failure a new text gets a new key and [Gửi lại] keeps the first one', async () => {
+    let failNext = true;
+    const calls = mockApi(
+      routes({
+        send: (c) => {
+          if (!failNext) return accepted(c);
+          failNext = false;
+          return Promise.reject(new TypeError('Failed to fetch'));
+        },
+      }),
+    );
+    renderScreen(<ConversationView id={ID} />);
+    const box = await field();
+    await userEvent.type(box, 'Tin thứ nhất{Enter}');
+    const log = await messageLog();
+    const first = (await log.findByText('Tin thứ nhất')).closest('[data-slot="message"]');
+    expect(await within(first as HTMLElement).findByText('Lỗi')).toBeTruthy();
+    expect(box.value).toBe('');
+
+    await userEvent.type(box, 'Tin thứ hai{Enter}');
+    await waitFor(() => expect(sends(calls)).toHaveLength(2));
+    await userEvent.click(within(first as HTMLElement).getByRole('button', { name: 'Gửi lại' }));
+    await waitFor(() => expect(sends(calls)).toHaveLength(3));
+    expect(sends(calls).map((c) => c.body)).toEqual([
+      { externalMessageId: uid(50), text: 'Tin thứ nhất' },
+      { externalMessageId: uid(51), text: 'Tin thứ hai' },
+      { externalMessageId: uid(50), text: 'Tin thứ nhất' },
+    ]);
+    await waitFor(() => expect(log.queryByRole('button', { name: 'Gửi lại' })).toBeNull());
+    expect(log.getAllByText('Tin thứ nhất')).toHaveLength(1);
+  });
+
+  it('a failed send survives a refetch that lacks it, and gives way to its server copy', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let serverCopy = false;
+    mockApi(
+      routes({
+        send: () => Promise.reject(new TypeError('Failed to fetch')),
+        messages: () =>
+          json(
+            pageOf(
+              serverCopy
+                ? [msg(1), staff(45, { text: 'Tin chưa tới', externalMessageId: uid(50) })]
+                : [msg(1)],
+            ),
+          ),
+      }),
+    );
+    renderScreen(<ConversationView id={ID} />, client);
+    await userEvent.type(await field(), 'Tin chưa tới{Enter}');
+    const log = await messageLog();
+    expect(await log.findByText('Lỗi')).toBeTruthy();
+
+    await act(() => client.invalidateQueries({ queryKey: ['inbox', 'messages', ID] }));
+    await act(() => refreshNewestMessages(client, createApiClient(), ID));
+    expect(log.getByText('Tin chưa tới')).toBeTruthy();
+    expect(log.getByText('Lỗi')).toBeTruthy();
+    expect(log.getByRole('button', { name: 'Gửi lại' })).toBeTruthy();
+
+    // The server took it after all: one bubble, the server's state, nothing to retry.
+    serverCopy = true;
+    await act(() => client.invalidateQueries({ queryKey: ['inbox', 'messages', ID] }));
+    await waitFor(() => expect(log.getByText('Đã gửi')).toBeTruthy());
+    expect(log.getAllByText('Tin chưa tới')).toHaveLength(1);
+    expect(log.queryByText('Lỗi')).toBeNull();
+    expect(log.queryByRole('button', { name: 'Gửi lại' })).toBeNull();
+  });
+
+  it('a 403 or 404 from the send reloads the conversation detail', async () => {
+    const calls = mockApi(routes({ send: () => problem(404, 'NOT_FOUND') }));
+    renderScreen(<ConversationView id={ID} />);
+    const box = await field();
+    const detailReads = () => calls.filter((c) => c.path === `/conversations/${ID}`).length;
+    const before = detailReads();
+    await userEvent.type(box, 'Tin ngoài phạm vi{Enter}');
+    await waitFor(() => expect(detailReads()).toBe(before + 1));
+    const log = await messageLog();
+    expect(await log.findByText('Không gửi được tin này.')).toBeTruthy();
     expect(log.queryByRole('button', { name: 'Gửi lại' })).toBeNull();
   });
 
@@ -494,17 +579,29 @@ describe('Composer: who may send', () => {
     expect(sends(calls)).toHaveLength(1);
   });
 
-  it('a removed account in the detail locks the composer from the start', async () => {
+  it('a removed account in the detail locks the composer from the start, without [Gửi lại]', async () => {
     const calls = mockApi(
       routes({
         detail: () =>
           json(
             detailOf({ channelAccount: { id: uid(40), displayName: 'Hoa Mai Q1', removed: true } }),
           ),
+        messages: () =>
+          json(
+            pageOf([
+              msg(1),
+              staff(2, { sendStatus: 'failed', sendError: 'temporary', text: 'Tin lỗi tạm' }),
+            ]),
+          ),
       }),
     );
     renderScreen(<ConversationView id={ID} />);
     const box = await field();
+    const log = await messageLog();
+    await log.findByText('Tin lỗi tạm');
+    expect(log.queryByRole('button', { name: 'Gửi lại' })).toBeNull();
+    // "Xong" does not send anything: it stays.
+    expect(screen.getByRole('button', { name: 'Xong' })).toBeTruthy();
     expect(box.disabled).toBe(true);
     expect(screen.getByText('Zalo của cơ sở đã gỡ, không gửi được')).toBeTruthy();
     fireEvent.change(box, { target: { value: 'Thử gửi' } });

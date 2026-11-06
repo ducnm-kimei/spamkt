@@ -181,6 +181,35 @@ export function mergeMessagePages(pages: readonly MessagePage[], head: MessagePa
   });
 }
 
+/** A send of the web itself, kept outside the query cache so that no refetch can wipe it. */
+export interface PendingSend {
+  /** null: failed for good, `message` already says so. */
+  readonly state: LocalSendState | null;
+  readonly message: InboxMessage;
+}
+
+/**
+ * The loaded pages as shown: every send whose key no page holds yet goes into the first page
+ * (newest first), with its local state. Once a page holds the key, only the server copy shows.
+ */
+export function withPendingSends(
+  pages: readonly MessagePage[],
+  sends: ReadonlyMap<string, PendingSend>,
+): { pages: readonly MessagePage[]; local: ReadonlyMap<string, LocalSendState> } {
+  const loaded = new Set(pages.flatMap((p) => p.items.map(keyOf)));
+  const missing: InboxMessage[] = [];
+  const local = new Map<string, LocalSendState>();
+  for (const [key, { state, message }] of sends) {
+    if (loaded.has(key)) continue;
+    missing.push(message);
+    if (state) local.set(key, state);
+  }
+  if (missing.length === 0) return { pages, local };
+  const [first, ...rest] = pages;
+  const items = [...missing, ...(first?.items ?? [])].sort(newestMessageFirst);
+  return { pages: [{ items, nextCursor: first?.nextCursor ?? null }, ...rest], local };
+}
+
 // S2-17d: the composer (brainstorm D3, D11). Counted like the API: code points, not UTF-16 units.
 /** The "n/4000" counter shows past this many code points. */
 export const COUNTER_FROM = 3500;

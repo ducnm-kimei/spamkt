@@ -17,7 +17,7 @@ import { ApiError } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { useMe } from '@/lib/auth/use-me';
-import { composerStateOf, type MessagePage } from '@/lib/inbox/model';
+import { composerStateOf, withPendingSends, type MessagePage } from '@/lib/inbox/model';
 import {
   refreshNewestMessages,
   useConversation,
@@ -51,11 +51,19 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   const sender = useSendMessage(id, me.data);
   const retry = useRetryMessage(id);
   const done = useMarkDone(id);
-  const canSend = detail.data?.canSend ?? false;
+  const composerState = composerStateOf({
+    canSend: detail.data?.canSend ?? false,
+    removed: detail.data?.channelAccount.removed ?? false,
+    lockedByConflict: sender.lockedByConflict,
+  });
   const retryingId = retry.isPending ? retry.variables : undefined;
-  const { local, retryLocal, resendAsNew } = sender;
+  const { sends, retryLocal, resendAsNew } = sender;
+  const cached = messages.data?.pages;
+  const shown = useMemo(() => withPendingSends(cached ?? [], sends), [cached, sends]);
+  const { local } = shown;
   const sendView = useMemo<SendView>(() => {
-    if (!canSend) return { local };
+    // No [Gửi lại] without chat.send here, nor once the Zalo account is gone.
+    if (composerState !== 'editable') return { local };
     return {
       local,
       renderSendActions: (message, state) => (
@@ -69,7 +77,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
         />
       ),
     };
-  }, [local, canSend, retryingId, retry.mutate, retryLocal, resendAsNew]);
+  }, [local, composerState, retryingId, retry.mutate, retryLocal, resendAsNew]);
 
   const failed = [detail, messages].find((q) => q.isError && !q.data);
   const status = failed?.error instanceof ApiError ? failed.error.status : null;
@@ -173,7 +181,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
         </header>
         <SendViewContext.Provider value={sendView}>
           <MessageList
-            pages={messages.data.pages}
+            pages={shown.pages}
             group={conversation.threadType === 'group'}
             hasNextPage={messages.hasNextPage}
             fetchingNext={messages.isFetchingNextPage}
@@ -186,11 +194,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
           />
         </SendViewContext.Provider>
         <Composer
-          state={composerStateOf({
-            canSend: conversation.canSend,
-            removed: conversation.channelAccount.removed,
-            lockedByConflict: sender.lockedByConflict,
-          })}
+          state={composerState}
           fromQueue={params.get('tab') === 'unassigned'}
           onSend={sender.send}
         />

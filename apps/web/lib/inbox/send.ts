@@ -21,9 +21,10 @@ import { useAuthSession } from '@/lib/auth/auth-provider';
 import type { Me } from '@/lib/auth/use-me';
 import {
   mergeMessagePages,
+  withPendingSends,
   type ConversationPage,
-  type LocalSendState,
   type MessagePage,
+  type PendingSend,
 } from './model';
 import { INBOX_KEYS, refreshNewestMessages, type MessagesData } from './queries';
 
@@ -31,7 +32,7 @@ type Detail = components['schemas']['ConversationDetailDto'];
 const LIST_KEY = ['inbox', 'list'] as const;
 const keyOf = (m: InboxMessage) => m.externalMessageId ?? m.id;
 
-/** Puts a message into the loaded pages: where its key already is, else atop the first page. */
+/** Puts a server message into the loaded pages: where its key already is, else into the first. */
 function putMessage(client: QueryClient, id: string, message: InboxMessage) {
   const key = keyOf(message);
   const holds = (page: MessagePage) => page.items.some((m) => keyOf(m) === key);
@@ -48,27 +49,9 @@ function putMessage(client: QueryClient, id: string, message: InboxMessage) {
           ...p,
           items: p.items.map((m) => (keyOf(m) === key ? message : m)),
         }))
-      : old.pages.map((p, i) => (i === 0 ? { ...p, items: [message, ...p.items] } : p));
+      : [...withPendingSends(old.pages, new Map([[key, { state: null, message }]])).pages];
     return { ...old, pages };
   });
-}
-
-/** Changes the loaded message of one key; null removes it. */
-function editMessage(
-  client: QueryClient,
-  id: string,
-  key: string,
-  edit: (message: InboxMessage) => InboxMessage | null,
-) {
-  const apply = (m: InboxMessage) => (keyOf(m) === key ? edit(m) : m);
-  client.setQueryData<MessagesData>(
-    INBOX_KEYS.messages(id),
-    (old) =>
-      old && {
-        ...old,
-        pages: old.pages.map((p) => ({ ...p, items: p.items.flatMap((m) => apply(m) ?? []) })),
-      },
-  );
 }
 
 /** Retryable by the same key: no answer at all, a 5xx, or a 429. */
@@ -78,16 +61,17 @@ const retryable = (error: unknown) =>
 export function useSendMessage(conversationId: string, me: Me | undefined) {
   const client = useQueryClient();
   const session = useAuthSession();
-  /** The web's own sends by key: the POST is running, or it failed before the API took it. */
-  const [local, setLocal] = useState<ReadonlyMap<string, LocalSendState>>(() => new Map());
+  // The web's own sends by key, outside the query cache (a refetch cannot wipe them): shown
+  // through withPendingSends until a loaded page holds the server copy.
+  const [sends, setSends] = useState<ReadonlyMap<string, PendingSend>>(() => new Map());
   const [lockedByConflict, setLockedByConflict] = useState(false);
-  // Event-handler state, not for render: the text of each pending or failed send (for a retry by
-  // the same key) and the keys whose POST is running (a second click must not post twice).
-  const texts = useRef(new Map<string, string>());
+  // Event-handler state, not for render: the temporary message of each send that may still be
+  // retried by the same key, and the keys whose POST is running (a second click must not post).
+  const temps = useRef(new Map<string, InboxMessage>());
   const inFlight = useRef(new Set<string>());
 
-  const mark = useCallback((key: string, value: LocalSendState | null) => {
-    setLocal((old) => {
+  const mark = useCallback((key: string, value: PendingSend | null) => {
+    setSends((old) => {
       const next = new Map(old);
       if (value) next.set(key, value);
       else next.delete(key);
@@ -97,42 +81,43 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
 
   /** One POST of one key; true once the API took the message (202). */
   const post = useCallback(
-    async (key: string, text: string): Promise<boolean> => {
-      if (inFlight.current.has(key)) return false;
+    async (key: string): Promise<boolean> => {
+      const temp = temps.current.get(key);
+      if (!temp || inFlight.current.has(key)) return false;
       inFlight.current.add(key);
-      mark(key, 'sending');
+      mark(key, { state: 'sending', message: temp });
       try {
         const message = await unwrap(
           session.api().POST('/conversations/{id}/messages', {
             params: { path: { id: conversationId } },
-            body: { externalMessageId: key, text },
+            body: { externalMessageId: key, text: temp.text ?? '' },
           }),
         );
         putMessage(client, conversationId, message);
-        texts.current.delete(key);
+        temps.current.delete(key);
         mark(key, null);
         return true;
       } catch (error) {
-        if (
-          error instanceof ApiError &&
-          error.status === 409 &&
-          error.code === CHAT_SEND_ERROR_CODES.CHANNEL_ACCOUNT_REMOVED
-        ) {
-          editMessage(client, conversationId, key, () => null);
-          setLockedByConflict(true);
-        } else if (retryable(error)) {
-          mark(key, 'failed_local');
+        const status = error instanceof ApiError ? error.status : null;
+        if (retryable(error)) {
+          mark(key, { state: 'failed_local', message: temp });
           return false;
-        } else {
-          // Key reused or invalid body: a final failure (the generic sentence, no [Gửi lại]).
-          editMessage(client, conversationId, key, (m) => ({
-            ...m,
-            sendStatus: 'failed',
-            sendError: null,
-          }));
         }
-        texts.current.delete(key);
-        mark(key, null);
+        temps.current.delete(key);
+        if (
+          status === 409 &&
+          (error as ApiError).code === CHAT_SEND_ERROR_CODES.CHANNEL_ACCOUNT_REMOVED
+        ) {
+          mark(key, null);
+          setLockedByConflict(true);
+          return false;
+        }
+        // Out of scope now (403/404): the detail tells whether this viewer may still send.
+        if (status === 403 || status === 404) {
+          void client.invalidateQueries({ queryKey: INBOX_KEYS.conversation(conversationId) });
+        }
+        // Key reused, invalid body, …: a final failure (the generic sentence, no [Gửi lại]).
+        mark(key, { state: null, message: { ...temp, sendStatus: 'failed', sendError: null } });
         return false;
       } finally {
         inFlight.current.delete(key);
@@ -147,8 +132,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
   const send = useCallback(
     (text: string): Promise<boolean> => {
       const key = crypto.randomUUID();
-      texts.current.set(key, text);
-      putMessage(client, conversationId, {
+      temps.current.set(key, {
         id: key,
         sentAt: new Date().toISOString(),
         direction: 'outbound',
@@ -163,22 +147,16 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
         senderName: null,
         attachments: [],
       });
-      return post(key, text);
+      return post(key);
     },
-    [client, conversationId, me, post],
+    [me, post],
   );
 
   /** [Gửi lại] after a network failure: the same key, so the server keeps one message. */
-  const retryLocal = useCallback(
-    (key: string) => {
-      const text = texts.current.get(key);
-      if (text !== undefined) void post(key, text);
-    },
-    [post],
-  );
+  const retryLocal = useCallback((key: string) => void post(key), [post]);
 
   // "Gửi lại" of an `unknown` message is a new message on purpose: the first may have arrived.
-  return { local, lockedByConflict, send, resendAsNew: send, retryLocal };
+  return { sends, lockedByConflict, send, resendAsNew: send, retryLocal };
 }
 
 /** [Gửi lại] of a failed server message with a retryable error: that message is queued again. */
