@@ -328,9 +328,9 @@ describe('Conversation: every message kind and state', () => {
     expect(log.getByText('<b>x</b>')).toBeTruthy();
     expect(container.querySelector('b')).toBeNull();
 
-    // Phase c has no composer and no retry of a send.
-    expect(container.querySelector('textarea')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Gửi lại' })).toBeNull();
+    // S2-17d (canSend): [Gửi lại] only for the retryable failure and the unknown result, never
+    // for the blocked one; the composer itself is tested in inbox-composer.test.tsx.
+    expect(log.getAllByRole('button', { name: 'Gửi lại' })).toHaveLength(2);
 
     const before = messageCalls(calls).length;
     await userEvent.click(log.getByRole('button', { name: 'Thử lại' }));

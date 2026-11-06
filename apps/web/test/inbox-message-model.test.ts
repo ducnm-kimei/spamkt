@@ -4,6 +4,10 @@
 import { RETRYABLE_SEND_ERRORS, type InboxMessage } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  canSubmit,
+  codePoints,
+  composerStateOf,
+  COUNTER_FROM,
   failureKey,
   mergeMessagePages,
   messageLabelOf,
@@ -153,4 +157,58 @@ describe('mergeMessagePages', () => {
     const head: MessagePage = { items: [a, b, message(31)], nextCursor: 'c' };
     expect(ids(mergeMessagePages(loaded, head))).toEqual([uid(31), uid(51), uid(50), uid(3)]);
   });
+});
+
+// S2-17d: the composer counts like the API (code points, not UTF-16 units) and is shown, locked or
+// replaced from the server's flags only.
+describe('codePoints', () => {
+  it('counts an emoji as one and every combining mark on its own', () => {
+    expect('😀'.length).toBe(2);
+    expect(codePoints('😀')).toBe(1);
+    expect(codePoints('chị ơi 😀')).toBe(8);
+    // "ệ" written as e + combining circumflex + combining dot below: three code points.
+    expect(codePoints('e\u0302\u0323')).toBe(3);
+    expect(codePoints('\u1EC7')).toBe(1);
+    expect(codePoints('')).toBe(0);
+  });
+});
+
+describe('canSubmit', () => {
+  it.each([
+    ['', false],
+    ['   ', false],
+    ['\n\t ', false],
+    ['a', true],
+    [' Dạ còn ạ ', true],
+  ] as const)('%j ⇒ %s', (text, expected) => {
+    expect(canSubmit(text)).toBe(expected);
+  });
+
+  it('takes 4000 code points and refuses 4001, an emoji counting as one', () => {
+    expect(canSubmit('a'.repeat(3999) + '😀')).toBe(true);
+    expect(canSubmit('a'.repeat(4000) + '😀')).toBe(false);
+    expect(canSubmit('😀'.repeat(4000))).toBe(true);
+    expect(canSubmit('😀'.repeat(4001))).toBe(false);
+  });
+
+  it('shows the counter only past 3500', () => {
+    expect(COUNTER_FROM).toBe(3500);
+  });
+});
+
+describe('composerStateOf', () => {
+  it.each([
+    [false, false, false, 'read_only'],
+    [false, true, false, 'read_only'],
+    [false, false, true, 'read_only'],
+    [true, false, false, 'editable'],
+    [true, true, false, 'removed'],
+    [true, false, true, 'removed'],
+    [true, true, true, 'removed'],
+  ] as const)(
+    'canSend %s, removed %s, conflict %s ⇒ %s',
+    (canSend, removed, lockedByConflict, expected) => {
+      expect(composerStateOf({ canSend, removed, lockedByConflict })).toBe(expected);
+    },
+  );
 });

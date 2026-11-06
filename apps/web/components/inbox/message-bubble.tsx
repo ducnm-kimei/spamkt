@@ -1,12 +1,18 @@
 'use client';
 // One message (S2-17c; brainstorm D9; wireframe inbox.md notes 10–12). The text is a React text
 // node (never HTML); a recalled message shows only the fixed sentence (Q-10); a send state is a
-// glyph plus words, never a raw error code. Display only: retry arrives in phase d through
-// `renderSendActions`.
+// glyph plus words, never a raw error code. Phase d: the web's own sends and [Gửi lại] come through
+// SendViewContext, given by the conversation view, so the virtual list in between stays as it is.
 import type { InboxMessage } from '@spamkt/shared';
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
-import { failureKey, messageLabelOf, sendStateOf, type SendState } from '@/lib/inbox/model';
+import {
+  failureKey,
+  messageLabelOf,
+  sendStateOf,
+  type LocalSendState,
+  type SendState,
+} from '@/lib/inbox/model';
 import { cn } from '@/lib/utils';
 import { AttachmentView } from './attachment-view';
 
@@ -22,24 +28,31 @@ const STATE: Record<SendState, { glyph: string; key: 'sending' | 'sent' | 'faile
   };
 const dot = <span aria-hidden="true">·</span>;
 
+export interface SendView {
+  /** The web's own sends by key (`externalMessageId`). */
+  readonly local: ReadonlyMap<string, LocalSendState>;
+  /** Only when the viewer may send in this conversation. */
+  readonly renderSendActions?: (message: InboxMessage, state: SendState | null) => ReactNode;
+}
+export const SendViewContext = createContext<SendView>({ local: new Map() });
+
 export function MessageBubble({
   message,
   group,
   onReload,
-  renderSendActions,
 }: Readonly<{
   message: InboxMessage;
   /** A Zalo group: an inbound message starts with its sender's name. */
   group: boolean;
   /** Reloads the page holding this message (an attachment failed or its link expired). */
   onReload: () => void;
-  renderSendActions?: (message: InboxMessage) => ReactNode;
 }>) {
   const t = useTranslations('inbox.message');
   const format = useFormatter();
   const outbound = message.direction === 'outbound';
   const label = messageLabelOf(message);
-  const state = sendStateOf(message);
+  const view = useContext(SendViewContext);
+  const state = sendStateOf(message, view.local.get(message.externalMessageId ?? message.id));
 
   return (
     <div className={cn('flex px-3 py-1', outbound ? 'justify-end' : 'justify-start')}>
@@ -65,7 +78,7 @@ export function MessageBubble({
             ))}
           </>
         )}
-        <p className="flex flex-wrap items-center gap-x-1 text-xs text-ink-muted">
+        <div className="flex flex-wrap items-center gap-x-1 text-xs text-ink-muted">
           {label === 'other_device' || label === 'campaign' ? (
             <>
               <span>{t(label === 'campaign' ? 'campaign' : 'otherDevice')}</span>
@@ -88,8 +101,8 @@ export function MessageBubble({
               <span>{t(`state.${STATE[state].key}`)}</span>
             </>
           ) : null}
-          {outbound && renderSendActions ? renderSendActions(message) : null}
-        </p>
+          {outbound && view.renderSendActions ? view.renderSendActions(message, state) : null}
+        </div>
         {state === 'failed_final' ? (
           <p className="text-xs">{t(`failure.${failureKey(message.sendError)}`)}</p>
         ) : null}

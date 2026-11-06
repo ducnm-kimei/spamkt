@@ -1,0 +1,127 @@
+'use client';
+// The composer (S2-17d; US-INB-06; brainstorm D11; wireframe inbox.md notes 13, 17, "Mobile: hội
+// thoại"). Shown, locked or replaced from the server's flags only (composerStateOf); the API checks
+// every send again. Enter sends, Shift+Enter is a new line, and Enter while an IME composes (Telex,
+// VNI) does nothing. One POST at a time: a second click or Enter while it runs is ignored. The box
+// is cleared only once the API took the message; on an error the text stays.
+import { SEND_MESSAGE_TEXT_MAX } from '@spamkt/shared';
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useFormatter, useTranslations } from 'use-intl';
+import { Button } from '@/components/ui/button';
+import { canSubmit, codePoints, COUNTER_FROM, type ComposerState } from '@/lib/inbox/model';
+import { cn } from '@/lib/utils';
+
+const BAR = 'sticky bottom-0 border-t border-line bg-surface px-3 py-2';
+
+export function Composer({
+  state,
+  fromQueue,
+  onSend,
+}: Readonly<{
+  state: ComposerState;
+  /** Opened from the "Chưa phân công" tab (wireframe note 17). */
+  fromQueue: boolean;
+  /** Resolves true once the API took the message (202). */
+  onSend: (text: string) => Promise<boolean>;
+}>) {
+  const t = useTranslations('inbox.composer');
+  const format = useFormatter();
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const fieldId = useId();
+  const counterId = useId();
+
+  // Grows with the text up to max-h-36 (about 6 lines), then scrolls.
+  useEffect(() => {
+    const el = fieldRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight}px`;
+  }, [text]);
+
+  if (state === 'read_only') {
+    return (
+      <div className={cn(BAR, 'flex flex-col gap-1 py-3 text-sm text-ink-muted')}>
+        <p>{t('readOnly')}</p>
+        {fromQueue ? <p>{t('queue')}</p> : null}
+      </div>
+    );
+  }
+
+  const locked = state === 'removed';
+  const count = codePoints(text);
+  const over = count > SEND_MESSAGE_TEXT_MAX;
+  const blocked = busy || locked || !canSubmit(text);
+
+  const submit = async () => {
+    if (busyRef.current || locked || !canSubmit(text)) return;
+    busyRef.current = true;
+    setBusy(true);
+    const sent = text;
+    const ok = await onSend(sent);
+    busyRef.current = false;
+    setBusy(false);
+    // What was typed while the POST ran stays.
+    if (ok) setText((current) => (current === sent ? '' : current));
+  };
+  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void submit();
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    void submit();
+  };
+
+  return (
+    <form onSubmit={onSubmit} className={cn(BAR, 'flex flex-col gap-1')}>
+      {locked ? (
+        <p className="text-sm text-ink-muted">
+          <span aria-hidden="true">⚠</span> {t('removed')}
+        </p>
+      ) : null}
+      <div className="flex items-end gap-2">
+        <label htmlFor={fieldId} className="sr-only">
+          {t('label')}
+        </label>
+        <textarea
+          id={fieldId}
+          ref={fieldRef}
+          rows={1}
+          value={text}
+          disabled={locked}
+          placeholder={t('placeholder')}
+          aria-describedby={count > COUNTER_FROM ? counterId : undefined}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={onKeyDown}
+          className="max-h-36 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto rounded-md border border-line bg-surface-raised px-3 py-2 text-sm text-ink placeholder:text-ink-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50"
+        />
+        <Button type="submit" aria-label={t('send')} disabled={blocked} className="px-3 md:px-4">
+          <span aria-hidden="true" className="md:hidden">
+            ➤
+          </span>
+          <span aria-hidden="true" className="hidden md:inline">
+            {t('send')}
+          </span>
+        </Button>
+      </div>
+      {count > COUNTER_FROM ? (
+        <p
+          id={counterId}
+          role="status"
+          className={cn('text-right text-xs', over ? 'font-semibold text-ink' : 'text-ink-muted')}
+        >
+          {over ? <span aria-hidden="true">⚠ </span> : null}
+          {t('counter', {
+            count: format.number(count),
+            max: format.number(SEND_MESSAGE_TEXT_MAX),
+          })}
+          {over ? ` · ${t('tooLong', { max: format.number(SEND_MESSAGE_TEXT_MAX) })}` : null}
+        </p>
+      ) : null}
+    </form>
+  );
+}

@@ -3,6 +3,7 @@
 import {
   INBOX_CONVERSATION_STATUSES,
   RETRYABLE_SEND_ERRORS,
+  SEND_MESSAGE_TEXT_MAX,
   UNREAD_COUNT_CAP,
   type ConversationListItem,
   type ConversationStatus,
@@ -178,4 +179,23 @@ export function mergeMessagePages(pages: readonly MessagePage[], head: MessagePa
     start += size;
     return { items, nextCursor: page.nextCursor };
   });
+}
+
+// S2-17d: the composer (brainstorm D3, D11). Counted like the API: code points, not UTF-16 units.
+/** The "n/4000" counter shows past this many code points. */
+export const COUNTER_FROM = 3500;
+export const codePoints = (s: string): number => [...s].length;
+/** Not blank and at most SEND_MESSAGE_TEXT_MAX code points; the API checks the same again. */
+export const canSubmit = (text: string): boolean =>
+  text.trim() !== '' && codePoints(text) <= SEND_MESSAGE_TEXT_MAX;
+
+export type ComposerState = 'editable' | 'read_only' | 'removed';
+/** From the server's flags only (D3): no `chat.send` here ⇒ read only; account gone ⇒ locked. */
+export function composerStateOf(flags: {
+  readonly canSend: boolean;
+  readonly removed: boolean;
+  readonly lockedByConflict: boolean;
+}): ComposerState {
+  if (!flags.canSend) return 'read_only';
+  return flags.removed || flags.lockedByConflict ? 'removed' : 'editable';
 }
