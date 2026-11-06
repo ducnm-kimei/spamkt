@@ -350,8 +350,7 @@ describe('useRealtimeConnected (S2-17e)', () => {
   function Probe() {
     return <p data-testid="connected">{String(useRealtimeConnected())}</p>;
   }
-  const shown = (view: ReturnType<typeof render>) =>
-    view.getByTestId('connected').textContent;
+  const shown = (view: ReturnType<typeof render>) => view.getByTestId('connected').textContent;
 
   it('is false until connect, true after it, false after a disconnect and after teardown', () => {
     scriptRefresh();

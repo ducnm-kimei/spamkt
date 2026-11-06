@@ -11,7 +11,15 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import InboxLayout from '../app/(main)/(app)/hop-chat/layout';
 import { ConversationView } from '../components/inbox/conversation-view';
 import { InboxAlerts } from '../components/inbox/inbox-alerts';
-import { json, managerMe, mockApi, ownerMe, renderScreen, uid, type Call } from './helpers/api-harness';
+import {
+  json,
+  managerMe,
+  mockApi,
+  ownerMe,
+  renderScreen,
+  uid,
+  type Call,
+} from './helpers/api-harness';
 
 // ---- the realtime hub: a manual emitter ----
 const rt = vi.hoisted(() => {
@@ -321,10 +329,18 @@ function routes(c: Call): Response | Promise<Response> | undefined {
   if (tail === '/messages' && c.method === 'POST') {
     return (
       server.send?.(c) ??
-      json(staff(51, { sendStatus: 'queued', text: c.body.text, externalMessageId: c.body.externalMessageId }), 202)
+      json(
+        staff(51, {
+          sendStatus: 'queued',
+          text: c.body.text,
+          externalMessageId: c.body.externalMessageId,
+        }),
+        202,
+      )
     );
   }
-  if (tail === '/messages') return json({ items: [...server.messages].reverse(), nextCursor: null });
+  if (tail === '/messages')
+    return json({ items: [...server.messages].reverse(), nextCursor: null });
   if (tail === '/read' && c.method === 'POST')
     return json({ conversationId: id, lastReadAt: at(59), unreadCount: 0 });
   return undefined;
@@ -703,9 +719,7 @@ describe('Inbox alerts: channel banner', () => {
     const before = statusCalls(calls).length;
 
     server.status = [statusRow(2, 'Quận 3', 'degraded')];
-    act(() =>
-      rt.emit('channel.status_changed', { channelAccountId: uid(42), status: 'degraded' }),
-    );
+    act(() => rt.emit('channel.status_changed', { channelAccountId: uid(42), status: 'degraded' }));
     await waitFor(() => expect(statusCalls(calls)).toHaveLength(before + 1));
     expect(await screen.findByText(DOWN)).toBeTruthy();
   });

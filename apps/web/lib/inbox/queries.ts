@@ -234,8 +234,7 @@ export async function refreshListHead(client: QueryClient, api: ApiClient, key: 
 export async function resetInbox(client: QueryClient, api: ApiClient, openId: string | null) {
   client.setQueriesData<ListData>(
     { queryKey: LIST_KEY },
-    (old) =>
-      old && { pages: old.pages.slice(0, 1), pageParams: old.pageParams.slice(0, 1) },
+    (old) => old && { pages: old.pages.slice(0, 1), pageParams: old.pageParams.slice(0, 1) },
   );
   await Promise.allSettled([
     client.invalidateQueries({ queryKey: LIST_KEY }),
