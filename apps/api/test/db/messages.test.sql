@@ -369,6 +369,8 @@ BEGIN
  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at) VALUES(gen_random_uuid(),a,anchor + interval '14 days',cv2,ca,'inbound','customer','webchat','text','provider',ts);
  PERFORM set_config('enable_seqscan','off',true);
  PERFORM set_config('enable_bitmapscan','off',true);
+ -- Sorting off: the plan must come from the ordered index, whatever the table statistics say (a populated table made the planner pick the primary key plus a sort).
+ PERFORM set_config('enable_sort','off',true);
  EXECUTE format('EXPLAIN (FORMAT JSON) SELECT id, sent_at FROM messages WHERE tenant_id = %L AND conversation_id = %L AND merged_into_id IS NULL AND sent_at < %L ORDER BY sent_at DESC, id DESC LIMIT 50',a,cv,anchor+interval '1 month 19 days') INTO plan;
  SELECT array_agg(DISTINCT value #>> '{}' ORDER BY value #>> '{}') INTO names
   FROM jsonb_path_query(plan::jsonb,'strict $.** ? (exists (@."Relation Name"))."Relation Name"') AS paths(value);
