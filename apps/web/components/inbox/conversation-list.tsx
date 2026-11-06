@@ -175,6 +175,7 @@ export function ConversationList({ activeId }: Readonly<{ activeId: string | nul
             hasNextPage={list.hasNextPage}
             fetching={list.isFetching}
             fetchingNext={list.isFetchingNextPage}
+            nextPageFailed={list.isFetchNextPageError}
             onNextPage={list.fetchNextPage}
             empty={
               <div className="flex flex-col items-start gap-3 p-4 text-sm text-ink-muted">
@@ -200,6 +201,7 @@ function Rows({
   hasNextPage,
   fetching,
   fetchingNext,
+  nextPageFailed,
   onNextPage,
   empty,
 }: Readonly<{
@@ -209,6 +211,8 @@ function Rows({
   hasNextPage: boolean;
   fetching: boolean;
   fetchingNext: boolean;
+  /** A failed next page waits for the retry button: never read again by itself. */
+  nextPageFailed: boolean;
   onNextPage: () => unknown;
   empty: ReactNode;
 }>) {
@@ -229,9 +233,9 @@ function Rows({
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [query]);
   useEffect(() => {
-    if (rows.length === 0 || !hasNextPage || fetching) return;
+    if (rows.length === 0 || !hasNextPage || fetching || nextPageFailed) return;
     if (lastIndex >= rows.length - PREFETCH_ROWS) void onNextPage();
-  }, [lastIndex, rows.length, hasNextPage, fetching, onNextPage]);
+  }, [lastIndex, rows.length, hasNextPage, fetching, nextPageFailed, onNextPage]);
 
   if (rows.length === 0) return empty;
   const day = (date: Date) => format.dateTime(date, { dateStyle: 'short' });
@@ -306,6 +310,15 @@ function Rows({
         <p role="status" className="px-3 py-2 text-sm text-ink-muted">
           {t('loadingMore')}
         </p>
+      ) : nextPageFailed ? (
+        <div className="flex items-center gap-2 px-3 py-2">
+          <p role="alert" className="text-sm font-medium">
+            {t('loadMoreError')}
+          </p>
+          <Button variant="outline" size="sm" onClick={() => void onNextPage()}>
+            {t('retry')}
+          </Button>
+        </div>
       ) : null}
     </div>
   );

@@ -910,6 +910,7 @@
     "list": "Danh sách hội thoại",
     "loading": "Đang tải danh sách hội thoại",
     "loadingMore": "Đang tải thêm…",
+    "loadMoreError": "Không tải thêm được.",
     "unknownName": "Khách Zalo",
     "group": "(Nhóm)",
     "noPreview": "—",

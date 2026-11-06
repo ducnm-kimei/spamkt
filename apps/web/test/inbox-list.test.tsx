@@ -425,4 +425,43 @@ describe('Hộp chat virtual list', () => {
       expect(listCalls(calls).some((c) => queryOf(c).get('cursor') === LAST_CURSOR)).toBe(true),
     );
   });
+
+  it('stops after a failed next page and offers one retry at the end of the list', async () => {
+    const BROKEN = 'cursor-broken';
+    const rows = Array.from({ length: 60 }, (_, i) => conv(uid(1000 + i), `Khách ${i + 1}`));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const calls = mockApi(
+      routes(owner, {
+        list: (c) =>
+          queryOf(c).has('cursor')
+            ? problem(500, 'INTERNAL')
+            : json({ items: [], nextCursor: null }),
+      }),
+    );
+    const cursorCalls = () => listCalls(calls).filter((c) => queryOf(c).get('cursor') === BROKEN);
+    renderScreen(<InboxLayout>{page}</InboxLayout>, client);
+    await screen.findByText(/Chưa có hội thoại nào/);
+    await act(() => {
+      client.setQueryData(['inbox', 'list', { tab: 'all' }], {
+        pages: [
+          { items: rows.slice(0, 30), nextCursor: 'cursor-1' },
+          { items: rows.slice(30), nextCursor: BROKEN },
+        ],
+        pageParams: [undefined, 'cursor-1'],
+      });
+    });
+    expect(await screen.findByText('Khách 1')).toBeTruthy();
+
+    await scrollTo(60 * ROW - VIEWPORT);
+    expect(await screen.findByText('Không tải thêm được.')).toBeTruthy();
+    // Give a loop time to show itself: still the one call.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(cursorCalls()).toHaveLength(1);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+    await waitFor(() => expect(cursorCalls()).toHaveLength(2));
+    expect(await screen.findByText('Không tải thêm được.')).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(cursorCalls()).toHaveLength(2);
+  });
 });
