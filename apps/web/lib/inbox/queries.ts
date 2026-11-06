@@ -2,11 +2,25 @@
 // Data of the inbox list (S2-17b; brainstorm D5, D6). The API scopes every list and counter to the
 // caller (CLAUDE.md invariant 2); the web only picks the `queue` of the tab it shows.
 import { CHANNEL_HEALTH_LIST_MAX_LIMIT, INBOX_PAGE_DEFAULT_LIMIT } from '@spamkt/shared';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { unwrap } from '@/lib/api/client';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+} from '@tanstack/react-query';
+import { useEffect } from 'react';
+import { unwrap, type ApiClient } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
-import type { InboxFilters, InboxTab } from './model';
+import {
+  mergeMessagePages,
+  type ConversationPage,
+  type InboxFilters,
+  type InboxTab,
+  type MessagePage,
+} from './model';
 
 export type ChannelStatusRow = components['schemas']['ChannelStatusItemDto'];
 
@@ -15,6 +29,8 @@ export const INBOX_KEYS = {
   list: (filters: InboxFilters) => ['inbox', 'list', filters] as const,
   counts: ['inbox', 'counts'],
   channelStatus: ['inbox', 'channel-status'],
+  conversation: (id: string) => ['inbox', 'conversation', id] as const,
+  messages: (id: string) => ['inbox', 'messages', id] as const,
 } as const;
 
 /** Hard bound on the status pages read (a tenant has a handful of branches). */
@@ -83,5 +99,97 @@ export function useChannelStatus() {
     },
     refetchInterval: STATUS_RELOAD_MS,
     staleTime: 10_000,
+  });
+}
+
+// S2-17c: the open conversation (brainstorm D6, D10, D14). Every read is scoped by the API: another
+// tenant's or an out-of-scope id is a 404, the same as a missing one.
+export type MessagesData = InfiniteData<MessagePage, string | undefined>;
+const PENDING_POLL_MS = 5_000;
+const PENDING_POLL_MAX = 12;
+
+export function useConversation(id: string) {
+  const session = useAuthSession();
+  return useQuery({
+    queryKey: INBOX_KEYS.conversation(id),
+    queryFn: () => unwrap(session.api().GET('/conversations/{id}', { params: { path: { id } } })),
+    staleTime: 10_000,
+  });
+}
+
+const readMessages = (api: ApiClient, id: string, cursor?: string): Promise<MessagePage> =>
+  unwrap(
+    api.GET('/conversations/{id}/messages', {
+      params: {
+        path: { id },
+        query: { limit: INBOX_PAGE_DEFAULT_LIMIT, ...(cursor ? { cursor } : {}) },
+      },
+    }),
+  );
+
+/** Newest first, 30 a page; older pages through `nextCursor`. */
+export function useMessages(id: string) {
+  const session = useAuthSession();
+  return useInfiniteQuery({
+    queryKey: INBOX_KEYS.messages(id),
+    queryFn: ({ pageParam }) => readMessages(session.api(), id, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    staleTime: 10_000,
+  });
+}
+
+/** Reads the newest page and merges it into what is loaded (D12), instead of a full refetch. */
+export async function refreshNewestMessages(client: QueryClient, api: ApiClient, id: string) {
+  const head = await readMessages(api, id);
+  client.setQueryData<MessagesData>(INBOX_KEYS.messages(id), (old) => {
+    if (!old) return { pages: [head], pageParams: [undefined] };
+    const pages = mergeMessagePages(old.pages, head);
+    return { pages, pageParams: pages.length === old.pages.length ? old.pageParams : [undefined] };
+  });
+}
+
+/** S2-09 sends no event once a file is stored: re-read the first page every 5 s, 12 times at most. */
+export function usePendingMediaPoll(id: string, firstPage: MessagePage | undefined) {
+  const client = useQueryClient();
+  const session = useAuthSession();
+  const pending =
+    firstPage?.items.some((m) => m.attachments.some((a) => a.status === 'pending')) ?? false;
+  useEffect(() => {
+    if (!pending) return undefined;
+    let polls = 0;
+    const timer = setInterval(() => {
+      polls += 1;
+      if (polls >= PENDING_POLL_MAX) clearInterval(timer);
+      refreshNewestMessages(client, session.api(), id).catch(() => undefined);
+    }, PENDING_POLL_MS);
+    return () => clearInterval(timer);
+  }, [pending, id, client, session]);
+}
+
+/** POST without a body marks up to the newest message; the list rows get the new unread count. */
+export function useMarkRead(id: string) {
+  const client = useQueryClient();
+  const session = useAuthSession();
+  return useMutation({
+    mutationFn: () =>
+      unwrap(session.api().POST('/conversations/{id}/read', { params: { path: { id } } })),
+    onSuccess: (result) => {
+      client.setQueriesData<InfiniteData<ConversationPage>>(
+        { queryKey: ['inbox', 'list'] },
+        (old) =>
+          old && {
+            ...old,
+            pages: old.pages.map((page) => ({
+              ...page,
+              items: page.items.map((row) =>
+                row.id === result.conversationId
+                  ? { ...row, unreadCount: result.unreadCount }
+                  : row,
+              ),
+            })),
+          },
+      );
+    },
   });
 }

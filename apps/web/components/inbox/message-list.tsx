@@ -1,0 +1,198 @@
+'use client';
+// The messages of one conversation (S2-17c; brainstorm D8; wireframe inbox.md note 9): a reverse
+// virtual list, oldest at the top, newest at the bottom, rows measured as they render. Opening
+// scrolls to the bottom; near the top the next (older) page is read and the first visible row is
+// kept in place when it lands (the virtualizer's `anchorTo: 'end'` remembers that row's key and
+// offset and restores them in the same update as the new rows, so no frame shows the jump); a new
+// message while away from the bottom shows "Tin mới ↓".
+import type { InboxMessage } from '@spamkt/shared';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useFormatter, useTranslations } from 'use-intl';
+import { Button } from '@/components/ui/button';
+import type { MessagePage } from '@/lib/inbox/model';
+import { MessageBubble } from './message-bubble';
+
+const ESTIMATE = 72;
+const OVERSCAN = 6;
+/** Read older messages once the top is this close (px). */
+const NEAR_TOP = 200;
+/** Closer than this to the bottom counts as "at the bottom" (px). */
+const NEAR_BOTTOM = 120;
+
+type Row =
+  | { kind: 'history'; key: string }
+  | { kind: 'day'; key: string; date: Date }
+  | { kind: 'message'; key: string; message: InboxMessage; page: number };
+
+export function MessageList({
+  pages,
+  group,
+  hasNextPage,
+  fetchingNext,
+  nextPageFailed,
+  onNextPage,
+  onReload,
+}: Readonly<{
+  /** As the API returns them: newest page first, newest message first. */
+  pages: readonly MessagePage[];
+  group: boolean;
+  hasNextPage: boolean;
+  fetchingNext: boolean;
+  nextPageFailed: boolean;
+  onNextPage: () => PromiseLike<unknown>;
+  /** Reloads page `index` (0 = the newest). */
+  onReload: (index: number) => void;
+}>) {
+  const t = useTranslations('inbox.conversation');
+  const format = useFormatter();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const opened = useRef(false);
+  const atBottom = useRef(true);
+  const [showNew, setShowNew] = useState(false);
+
+  const rows = useMemo(() => {
+    const dayOf = (date: Date) => format.dateTime(date, { dateStyle: 'short' });
+    const out: Row[] = hasNextPage ? [] : [{ kind: 'history', key: 'history' }];
+    let day = '';
+    for (let p = pages.length - 1; p >= 0; p -= 1) {
+      const items = pages[p]?.items ?? [];
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        const message = items[i];
+        if (!message) continue;
+        const date = new Date(message.sentAt);
+        const current = dayOf(date);
+        if (current !== day) out.push({ kind: 'day', key: `day-${current}`, date });
+        day = current;
+        out.push({
+          kind: 'message',
+          key: message.externalMessageId ?? message.id,
+          message,
+          page: p,
+        });
+      }
+    }
+    return out;
+  }, [pages, hasNextPage, format]);
+
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ESTIMATE,
+    overscan: OVERSCAN,
+    getItemKey: (index) => rows[index]?.key ?? index,
+    anchorTo: 'end',
+  });
+  const lastIndex = rows.length - 1;
+  const newestKey = rows[lastIndex]?.key ?? null;
+  const toBottom = () => {
+    if (lastIndex >= 0) virtualizer.scrollToIndex(lastIndex, { align: 'end' });
+    atBottom.current = true;
+    setShowNew(false);
+  };
+
+  // Open at the bottom; afterwards a new newest message follows only a reader already there.
+  const asking = useRef(false);
+  const seenNewest = useRef<string | null>(null);
+  useEffect(() => {
+    if (newestKey === null || newestKey === seenNewest.current) return;
+    const first = seenNewest.current === null;
+    seenNewest.current = newestKey;
+    if (first || atBottom.current) toBottom();
+    else setShowNew(true);
+    opened.current = true;
+  }, [newestKey]); // only when the newest message changes
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM;
+    if (atBottom.current) setShowNew(false);
+    const older = opened.current && hasNextPage && !fetchingNext && !nextPageFailed;
+    // `asking` covers the gap before `fetchingNext` turns true: a second scroll event there would
+    // cancel the read in flight and start it again.
+    if (older && !asking.current && el.scrollTop <= NEAR_TOP) {
+      asking.current = true;
+      void Promise.resolve(onNextPage()).finally(() => {
+        asking.current = false;
+      });
+    }
+  };
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {fetchingNext ? (
+        <p
+          role="status"
+          className="absolute inset-x-0 top-0 z-10 bg-surface/90 py-1 text-center text-xs text-ink-muted"
+        >
+          <span aria-hidden="true" className="mr-1 inline-block animate-spin">
+            ◌
+          </span>
+          {t('loadingOlder')}
+        </p>
+      ) : nextPageFailed ? (
+        <div className="flex items-center justify-center gap-2 border-b border-line py-1">
+          <p role="alert" className="text-xs font-medium">
+            {t('loadOlderError')}
+          </p>
+          <Button variant="outline" size="sm" onClick={() => void onNextPage()}>
+            {t('retry')}
+          </Button>
+        </div>
+      ) : null}
+      <div
+        ref={scrollRef}
+        role="log"
+        aria-live="polite"
+        aria-label={t('log')}
+        // Focusable so the history scrolls from the keyboard too.
+        tabIndex={0}
+        onScroll={onScroll}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand"
+      >
+        <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+          {virtualizer.getVirtualItems().map((v) => {
+            const row = rows[v.index];
+            if (!row) return null;
+            return (
+              <div
+                key={v.key}
+                data-index={v.index}
+                ref={virtualizer.measureElement}
+                className="absolute inset-x-0 top-0"
+                style={{ transform: `translateY(${v.start}px)` }}
+              >
+                {row.kind === 'history' ? (
+                  <p className="px-3 py-3 text-center text-xs text-ink-muted">{t('history')}</p>
+                ) : row.kind === 'day' ? (
+                  <p className="py-2 text-center text-xs font-medium text-ink-muted">
+                    {t('day', {
+                      weekday: format.dateTime(row.date, { weekday: 'long' }),
+                      date: `${format.dateTime(row.date, { day: '2-digit' })}/${format.dateTime(row.date, { month: '2-digit' })}`,
+                    })}
+                  </p>
+                ) : (
+                  <MessageBubble
+                    message={row.message}
+                    group={group}
+                    onReload={() => onReload(row.page)}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      {showNew ? (
+        <Button
+          size="sm"
+          onClick={toBottom}
+          className="absolute bottom-3 left-1/2 -translate-x-1/2"
+        >
+          {t('newMessages')}
+        </Button>
+      ) : null}
+    </div>
+  );
+}

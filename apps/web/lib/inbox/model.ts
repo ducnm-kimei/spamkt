@@ -2,9 +2,11 @@
 // list and counter (CLAUDE.md invariant 2); the tabs here only pick which `queue` to ask for.
 import {
   INBOX_CONVERSATION_STATUSES,
+  RETRYABLE_SEND_ERRORS,
   UNREAD_COUNT_CAP,
   type ConversationListItem,
   type ConversationStatus,
+  type InboxMessage,
 } from '@spamkt/shared';
 import type { Me } from '@/lib/auth/use-me';
 
@@ -94,6 +96,81 @@ export function mergeConversationPages(
   const rows = [...byId.values()].sort(newestFirst);
   if (pages.length === 0) return [{ items: rows, nextCursor: head.nextCursor }];
   const added = byId.size - loaded;
+  let start = 0;
+  return pages.map((page, index) => {
+    const size = page.items.length + (index === 0 ? added : 0);
+    const items = index === pages.length - 1 ? rows.slice(start) : rows.slice(start, start + size);
+    start += size;
+    return { items, nextCursor: page.nextCursor };
+  });
+}
+
+// S2-17c: pure message logic of the conversation pane (brainstorm D9, D12). Display only.
+export interface MessagePage {
+  readonly items: InboxMessage[];
+  readonly nextCursor: string | null;
+}
+/** A send the web itself is doing (phase d): the POST is running, or it failed before any id. */
+export type LocalSendState = 'sending' | 'failed_local';
+export type SendState =
+  LocalSendState | 'queued' | 'sent' | 'failed_retryable' | 'failed_final' | 'unknown';
+export type FailureKey = 'blocked' | 'invalid_recipient' | 'channel_removed' | 'generic';
+export type MessageLabel = 'recalled' | 'unsupported' | 'other_device' | 'campaign';
+
+const isRetryable = (code: string | null) =>
+  code !== null && (RETRYABLE_SEND_ERRORS as readonly string[]).includes(code);
+
+/** The state under an outbound message (D9); null for inbound and for no send status. */
+export function sendStateOf(message: InboxMessage, local?: LocalSendState): SendState | null {
+  if (message.direction === 'inbound') return null;
+  if (local) return local;
+  switch (message.sendStatus) {
+    case 'queued':
+    case 'sent':
+    case 'unknown':
+      return message.sendStatus;
+    case 'failed':
+      return isRetryable(message.sendError) ? 'failed_retryable' : 'failed_final';
+    default:
+      return null;
+  }
+}
+
+const FAILURE_KEYS: readonly FailureKey[] = ['blocked', 'invalid_recipient', 'channel_removed'];
+/** Which reason sentence a final failure gets; a code never reaches the screen. */
+export const failureKey = (code: string | null): FailureKey =>
+  FAILURE_KEYS.find((key) => key === code) ?? 'generic';
+
+/** The one label of a message; recalled first (its content is gone, Q-10). */
+export function messageLabelOf(message: InboxMessage): MessageLabel | null {
+  if (message.recalled) return 'recalled';
+  if (message.contentKind === 'unsupported') return 'unsupported';
+  if (message.origin === 'other_device' || message.origin === 'campaign') return message.origin;
+  return null;
+}
+
+/** A temporary message and its server copy share the client's key. */
+const keyOf = (m: InboxMessage) => m.externalMessageId ?? m.id;
+const newestMessageFirst = (a: InboxMessage, b: InboxMessage) => {
+  if (a.sentAt !== b.sentAt) return a.sentAt < b.sentAt ? 1 : -1;
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+};
+
+/**
+ * A freshly read first page merged into the loaded pages: one message per key (the head's
+ * version), newest first, page sizes as in mergeConversationPages. A head that shares nothing with
+ * the first page means messages were missed in between (D12): the head alone replaces everything.
+ */
+export function mergeMessagePages(pages: readonly MessagePage[], head: MessagePage): MessagePage[] {
+  const first = pages[0]?.items ?? [];
+  const headKeys = new Set(head.items.map(keyOf));
+  if (first.length === 0 || !first.some((m) => headKeys.has(keyOf(m)))) return [head];
+  const byKey = new Map<string, InboxMessage>();
+  for (const page of pages) for (const m of page.items) byKey.set(keyOf(m), m);
+  const loaded = byKey.size;
+  for (const m of head.items) byKey.set(keyOf(m), m);
+  const rows = [...byKey.values()].sort(newestMessageFirst);
+  const added = byKey.size - loaded;
   let start = 0;
   return pages.map((page, index) => {
     const size = page.items.length + (index === 0 ? added : 0);
