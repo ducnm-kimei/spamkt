@@ -46,7 +46,7 @@ const fake = vi.hoisted(() => {
     }
   }
   const sockets: FakeSocket[] = [];
-  return { FakeSocket, sockets, log };
+  return { FakeSocket, sockets, log, random: 0 };
 });
 
 vi.mock('@/lib/realtime/socket', async (importOriginal) => ({
@@ -56,6 +56,7 @@ vi.mock('@/lib/realtime/socket', async (importOriginal) => ({
     fake.sockets.push(socket);
     return socket;
   },
+  realtimeRandom: () => fake.random,
 }));
 
 const refused = (code?: string) =>
@@ -97,6 +98,7 @@ function scriptRefresh(status = 200) {
 beforeEach(() => {
   fake.sockets.length = 0;
   fake.log.length = 0;
+  fake.random = 0; // no jitter unless a test sets one
 });
 afterEach(() => {
   cleanup();
@@ -115,13 +117,13 @@ describe('RealtimeProvider', () => {
     expect(socketAt(1).getToken()).toBe('T1');
   });
 
-  it('opens a fresh socket for a token it did not ask for (an API call refreshed)', async () => {
+  it('keeps the socket when an API call refreshes the token (handshake reads it)', async () => {
     scriptRefresh();
     renderProvider();
     signIn('T1');
     await act(() => session.refresh());
-    expect(fake.log).toEqual(['open:1', 'connect:1', 'disconnect:1', 'open:2', 'connect:2']);
-    expect(socketAt(2).getToken()).toBe('T2');
+    expect(fake.log).toEqual(['open:1', 'connect:1']);
+    expect(socketAt(1).getToken()).toBe('T2');
   });
 
   it('refreshes once on AUTH_TOKEN_EXPIRED, then reconnects with the new token', async () => {
@@ -138,6 +140,47 @@ describe('RealtimeProvider', () => {
     act(() => socketAt(1).fire('connect_error', refused('AUTH_UNAUTHENTICATED')));
     expect(refreshes()).toBe(1);
     expect(socketAt(1).connect).toHaveBeenCalledTimes(2);
+    // After that backoff, a later expiry may refresh again.
+    act(() => socketAt(1).fire('connect_error', refused('AUTH_TOKEN_EXPIRED')));
+    await waitFor(() => expect(socketAt(1).connect).toHaveBeenCalledTimes(3));
+    expect(refreshes()).toBe(2);
+    expect(socketAt(1).getToken()).toBe('T3');
+  });
+
+  it('waits 0–2 s of jitter before refreshing (tabs do not race on the cookie)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    fake.random = 0.5;
+    const refreshes = scriptRefresh();
+    renderProvider();
+    signIn('T1');
+    socketAt(1).fire('connect_error', refused('AUTH_TOKEN_EXPIRED'));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(refreshes()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(socketAt(1).connect).toHaveBeenCalledTimes(2));
+    expect(refreshes()).toBe(1);
+  });
+
+  it('follows a login that lands while its refresh is pending', async () => {
+    const pending: { release?: () => void } = {};
+    mockApi((call) =>
+      call.path === '/auth/refresh'
+        ? new Promise<Response>((resolve) => {
+            pending.release = () => resolve(problem(401, 'AUTH_REFRESH_INVALID'));
+          })
+        : undefined,
+    );
+    renderProvider();
+    signIn('T1');
+    act(() => socketAt(1).fire('connect_error', refused('AUTH_TOKEN_EXPIRED')));
+    await waitFor(() => expect(pending.release).toBeDefined());
+    signIn('T9');
+    expect(fake.log).toEqual(['open:1', 'connect:1', 'disconnect:1', 'open:2', 'connect:2']);
+    await act(async () => pending.release?.());
+    expect(session.getStatus()).toBe('authenticated');
+    expect(fake.sockets).toHaveLength(2);
+    expect(socketAt(2).disconnect).not.toHaveBeenCalled();
+    expect(socketAt(2).getToken()).toBe('T9');
   });
 
   it('does not reconnect when the refresh is refused (the session ends)', async () => {
@@ -199,18 +242,28 @@ describe('RealtimeProvider', () => {
     expect(fake.sockets).toHaveLength(2);
   });
 
-  it('refreshes when the server cuts the socket, and reconnects on ok', async () => {
+  it('reconnects after 0.5–3 s of jitter when the server cuts it, no refresh', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    fake.random = 0.5; // 1750 ms here, then 1000 ms before a refresh
     const refreshes = scriptRefresh();
     renderProvider();
     signIn('T1');
-    act(() => socketAt(1).fire('disconnect', 'io server disconnect'));
-    await waitFor(() => expect(socketAt(1).connect).toHaveBeenCalledTimes(2));
+    const socket = socketAt(1);
+    socket.fire('disconnect', 'io server disconnect');
+    vi.advanceTimersByTime(1_749);
+    expect(socket.connect).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(socket.connect).toHaveBeenCalledTimes(2);
+    expect(refreshes()).toBe(0);
+    // The handshake refuses the (revoked or expired) token: only now refresh, after jitter.
+    socket.fire('connect_error', refused('AUTH_UNAUTHENTICATED'));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(socket.connect).toHaveBeenCalledTimes(3));
     expect(refreshes()).toBe(1);
-    expect(socketAt(1).getToken()).toBe('T2');
     // Any other reason: Socket.IO reconnects by itself.
-    act(() => socketAt(1).fire('disconnect', 'transport close'));
-    expect(refreshes()).toBe(1);
-    expect(socketAt(1).connect).toHaveBeenCalledTimes(2);
+    socket.fire('disconnect', 'transport close');
+    vi.advanceTimersByTime(10_000);
+    expect(socket.connect).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -249,21 +302,22 @@ describe('useRealtimeEvent / useRealtimeSync', () => {
     expect(onHealth).toHaveBeenCalledTimes(1);
   });
 
-  it('syncs on a listed event, on resync and on reconnect, not on the first connect', () => {
+  it('syncs on a listed event, on resync and on every connect, the first included', () => {
     scriptRefresh();
     const onSync = vi.fn();
     renderProvider(<Hooks onHealth={() => {}} onSync={onSync} />);
     signIn('T1');
     const socket = socketAt(1);
     act(() => socket.fire('connect'));
-    act(() => socket.fire('message.received', message));
-    expect(onSync).not.toHaveBeenCalled();
-    act(() => socket.fire('channel.health_changed', health));
     expect(onSync).toHaveBeenCalledTimes(1);
-    act(() => socket.fire('realtime.resync', {}));
+    act(() => socket.fire('message.received', message));
+    expect(onSync).toHaveBeenCalledTimes(1);
+    act(() => socket.fire('channel.health_changed', health));
     expect(onSync).toHaveBeenCalledTimes(2);
-    act(() => socket.fire('connect'));
+    act(() => socket.fire('realtime.resync', {}));
     expect(onSync).toHaveBeenCalledTimes(3);
+    act(() => socket.fire('connect'));
+    expect(onSync).toHaveBeenCalledTimes(4);
   });
 
   it('is a no-op outside a provider', () => {

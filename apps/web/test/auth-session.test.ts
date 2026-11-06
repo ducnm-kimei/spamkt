@@ -287,6 +287,17 @@ describe('AuthSession', () => {
     expect(session.accessToken()).toBeNull();
   });
 
+  it('bumps identityGeneration on establish and end, not on a refresh', async () => {
+    const { session } = setup(() => token('A2'));
+    const start = session.identityGeneration();
+    session.establish('A1');
+    expect(session.identityGeneration()).toBe(start + 1);
+    expect(await session.refresh()).toBe('ok');
+    expect(session.identityGeneration()).toBe(start + 1);
+    session.end();
+    expect(session.identityGeneration()).toBe(start + 2);
+  });
+
   it('end() is idempotent and clears the token before telling anyone', () => {
     const { session, changes } = setup(() => token('A1'));
     session.end();

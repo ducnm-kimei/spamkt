@@ -58,6 +58,11 @@ export class AuthSession {
     return this.#token;
   }
 
+  /** Bumped by every change of identity (establish, end), not by a refresh: read-only. */
+  identityGeneration(): number {
+    return this.#generation;
+  }
+
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);

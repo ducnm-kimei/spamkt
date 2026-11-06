@@ -56,3 +56,6 @@ export function handshakeCode(error: Error): unknown {
 
 export const isAuthRefusal = (code: unknown): boolean =>
   code === AUTH_ERROR_CODES.AUTH_TOKEN_EXPIRED || code === AUTH_ERROR_CODES.AUTH_UNAUTHENTICATED;
+
+/** Jitter source of the reconnect and refresh delays (a function, so tests can fix it). */
+export const realtimeRandom = (): number => Math.random();

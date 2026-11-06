@@ -1,12 +1,12 @@
 'use client';
 // The realtime channel of the signed-in area (S2-16a; brainstorm D2; S2-15 D2, D3, D7, D9). Events
-// are thin hints: screens reload through the API on one, on reconnect and on `realtime.resync`.
-// - One socket while `authenticated`. Identity change: a new token the provider did not ask for (a
-//   login over the old one, or an API call's refresh) closes the socket BEFORE a new one opens, so
-//   the old user's connection hears nothing more; a token from its own refresh keeps the socket.
-// - `connect_error`: an auth code refreshes once then reconnects; again right after a refresh, or
-//   any other code / network: retry after 5 s, doubling, at most 60 s. The server cutting the
-//   socket (revoked session): refresh, reconnect only on 'ok'. Nothing is logged or stored.
+// are thin hints: screens reload through the API on one, on every connect and on `realtime.resync`.
+// - One socket while `authenticated`. A change of identity (`identityGeneration()`: login, logout)
+//   closes it BEFORE a new one opens; a refreshed token keeps it (the next handshake reads it).
+// - `connect_error`: an auth code refreshes (after 0–2 s of jitter, so tabs do not race on the
+//   rotating refresh cookie) then reconnects; refused again right after a refresh, or any other
+//   code / network: retry after 5 s, doubling, at most 60 s. The server cutting the socket:
+//   reconnect after 0.5–3 s of jitter, no refresh (the handshake decides). Nothing is logged.
 import { REALTIME_EVENTS, type RealtimeEventName, type RealtimeServerEvents } from '@spamkt/shared';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAuthSession, useAuthStatus } from '@/lib/auth/auth-provider';
@@ -16,11 +16,13 @@ import {
   isAuthRefusal,
   openRealtimeSocket,
   REALTIME_PARSERS,
+  realtimeRandom,
   type PayloadParser,
 } from '@/lib/realtime/socket';
 
 const FIRST_DELAY_MS = 5_000;
 const MAX_DELAY_MS = 60_000;
+const jitter = (min: number, max: number) => min + realtimeRandom() * (max - min);
 
 type Handler = (payload: unknown) => void;
 type Hub = ReturnType<typeof createHub>;
@@ -52,48 +54,55 @@ const RealtimeContext = createContext<Pick<Hub, 'subscribe' | 'onSync'> | null>(
 
 /** Keeps one socket for the signed-in identity; returns the teardown. */
 function connectRealtime(session: AuthSession, hub: Hub): () => void {
-  let token = session.accessToken();
-  let ownRefreshes = 0;
-  let connectedBefore = false; // the first connect is not a reconnect
   let close: (() => void) | null = null;
+  let generation = session.identityGeneration();
 
   const open = () => {
     const socket = openRealtimeSocket(() => session.accessToken());
+    const opener = session.identityGeneration();
     let closed = false;
     let delay = FIRST_DELAY_MS;
-    let refreshed = false; // an auth refusal right after a successful refresh backs off instead
+    let refreshed = false; // no connect since the last refresh: a new refusal backs off first
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const retryLater = () => {
-      socket.disconnect(); // Socket.IO's own retries stop: one schedule, ours
+    const later = (ms: number, run: () => void) => {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        if (!closed) socket.connect();
-      }, delay);
+        if (!closed) run();
+      }, ms);
+    };
+    const connect = () => void socket.connect();
+    const retryLater = () => {
+      socket.disconnect(); // Socket.IO's own retries stop: one schedule, ours
+      later(delay, connect);
       delay = Math.min(delay * 2, MAX_DELAY_MS);
     };
     const refreshThenConnect = async () => {
-      ownRefreshes++; // a token change while this runs is ours, not a new identity
-      const outcome = await session.refresh().finally(() => ownRefreshes--);
+      const outcome = await session.refresh();
       if (closed) return;
+      if (session.identityGeneration() !== opener) return onSessionChange(); // the new identity's
       if (outcome === 'ok') {
         refreshed = true;
-        socket.connect();
+        connect();
       } else if (outcome === 'error') retryLater(); // offline: the session itself is still valid
+      // 'invalid': the session ended; the listener below closed this socket
     };
 
     socket.on('connect', () => {
       delay = FIRST_DELAY_MS;
       refreshed = false;
-      if (connectedBefore) hub.sync();
-      connectedBefore = true;
+      hub.sync(); // events may have been missed before this handshake: reload through the API
     });
     socket.on('connect_error', (error) => {
-      if (isAuthRefusal(handshakeCode(error)) && !refreshed) void refreshThenConnect();
-      else retryLater();
+      if (isAuthRefusal(handshakeCode(error)) && !refreshed) {
+        later(jitter(0, 2_000), () => void refreshThenConnect());
+      } else {
+        refreshed = false; // after this backoff an auth refusal may refresh again
+        retryLater();
+      }
     });
     socket.on('disconnect', (reason) => {
-      if (reason === 'io server disconnect') void refreshThenConnect();
+      if (reason === 'io server disconnect') later(jitter(500, 3_000), connect);
     });
     for (const event of Object.values(REALTIME_EVENTS)) {
       socket.on(event, (payload: unknown) => {
@@ -101,7 +110,7 @@ function connectRealtime(session: AuthSession, hub: Hub): () => void {
         if (event === REALTIME_EVENTS.resync) hub.sync();
       });
     }
-    socket.connect();
+    connect();
     close = () => {
       closed = true;
       clearTimeout(timer);
@@ -114,16 +123,11 @@ function connectRealtime(session: AuthSession, hub: Hub): () => void {
     close = null;
   };
 
-  const onSessionChange = () => {
-    const next = session.accessToken();
-    if (session.getStatus() !== 'authenticated') {
-      token = next;
-      shut();
-      return;
-    }
-    if (next === token) return;
-    token = next;
-    if (ownRefreshes > 0 && close) return; // our refresh: the next handshake reads the new token
+  const onSessionChange = (): void => {
+    if (session.getStatus() !== 'authenticated') return shut();
+    const next = session.identityGeneration();
+    if (next === generation && close) return; // a refreshed token: same identity, same socket
+    generation = next;
     shut(); // first, so the old identity's socket is gone before the new one opens
     open();
   };
