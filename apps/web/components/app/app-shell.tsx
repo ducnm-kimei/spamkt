@@ -89,6 +89,9 @@ export function AppShell({ children }: Readonly<{ children: ReactNode }>) {
   );
 }
 
+const isInboxPath = (pathname: string) =>
+  pathname === '/hop-chat' || pathname.startsWith('/hop-chat/');
+
 function Notice({
   title,
   body,
@@ -126,6 +129,8 @@ function Frame({
 }: Readonly<{ me: Me; onLogout: () => void; children: ReactNode }>) {
   const t = useTranslations('shell');
   const pathname = usePathname();
+  // The inbox scrolls inside its own columns: the frame gets a bounded height there only (D2).
+  const inbox = isInboxPath(pathname);
   const [chosen, setChosen] = useState<BranchChoice>(() => resolveBranch(me.user.id, me.branches));
   // Checked against the branches of every /me answer: one that was removed falls back.
   const branch = reconcileBranch(chosen, me.branches);
@@ -135,7 +140,7 @@ function Frame({
   };
 
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div className={cn('flex flex-col', inbox ? 'h-dvh' : 'min-h-dvh')}>
       <RealtimeProvider>
         <a
           href="#main"
@@ -146,20 +151,25 @@ function Frame({
         <header className="border-b border-line bg-surface-raised">
           <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-2">
             <nav aria-label={t('mainNav')} className="flex items-center gap-1">
-              {visibleNavItems(me).map((item) => (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  aria-current={pathname === item.href ? 'page' : undefined}
-                  className={cn(
-                    'rounded-md px-3 py-2 text-sm font-medium text-ink hover:bg-line/50',
-                    'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand',
-                    pathname === item.href && 'bg-line/50',
-                  )}
-                >
-                  {t(`nav.${item.key}`)}
-                </Link>
-              ))}
+              {visibleNavItems(me).map((item) => {
+                // "Hộp chat" stays current on an open conversation (/hop-chat/<id>).
+                const current =
+                  pathname === item.href || (item.key === 'inbox' && isInboxPath(pathname));
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    aria-current={current ? 'page' : undefined}
+                    className={cn(
+                      'rounded-md px-3 py-2 text-sm font-medium text-ink hover:bg-line/50',
+                      'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand',
+                      current && 'bg-line/50',
+                    )}
+                  >
+                    {t(`nav.${item.key}`)}
+                  </Link>
+                );
+              })}
             </nav>
             <div className="flex flex-wrap items-center gap-3">
               <BranchSelector branches={me.branches} value={branch} onChange={choose} />
@@ -172,7 +182,7 @@ function Frame({
         </header>
         {/* The owner's Zalo alert on every page (US-CH-07); nothing for anyone else. */}
         <ChannelAlertBar me={me} />
-        <div id="main" tabIndex={-1} className="flex-1">
+        <div id="main" tabIndex={-1} className={cn('flex-1', inbox && 'flex min-h-0 flex-col')}>
           {children}
         </div>
       </RealtimeProvider>
