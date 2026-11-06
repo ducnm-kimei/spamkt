@@ -1,0 +1,156 @@
+// S2-17c: pure message logic of the conversation pane (brainstorm D9, D12): the send state shown
+// under a staff message, the reason sentence of a final failure, the label of a message, and the
+// merge of a freshly read first page into the loaded pages. Display only: the API decides.
+import { RETRYABLE_SEND_ERRORS, type InboxMessage } from '@spamkt/shared';
+import { describe, expect, it } from 'vitest';
+import {
+  failureKey,
+  mergeMessagePages,
+  messageLabelOf,
+  sendStateOf,
+  type MessagePage,
+} from '../lib/inbox/model';
+
+const uid = (n: number) => `0190b2c0-0000-7000-8000-${String(n).padStart(12, '0')}`;
+const at = (minute: number) => new Date(Date.UTC(2026, 10, 2, 2, minute)).toISOString();
+
+const message = (n: number, over: Partial<InboxMessage> = {}): InboxMessage => ({
+  id: uid(n),
+  sentAt: at(n),
+  direction: 'inbound',
+  origin: 'customer',
+  contentKind: 'text',
+  text: `tin ${n}`,
+  recalled: false,
+  sendStatus: null,
+  sendError: null,
+  externalMessageId: null,
+  sentBy: null,
+  senderName: null,
+  attachments: [],
+  ...over,
+});
+const outbound = (over: Partial<InboxMessage> = {}) =>
+  message(1, {
+    direction: 'outbound',
+    origin: 'staff',
+    sendStatus: 'queued',
+    externalMessageId: uid(900),
+    sentBy: { id: uid(5), name: 'Lan' },
+    ...over,
+  });
+const ids = (pages: MessagePage[]) => pages.flatMap((p) => p.items.map((m) => m.id));
+
+describe('sendStateOf', () => {
+  it('is null for an inbound message, even with a local state', () => {
+    expect(sendStateOf(message(1))).toBeNull();
+    expect(sendStateOf(message(1), 'sending')).toBeNull();
+  });
+
+  it.each([
+    ['queued', null, undefined, 'queued'],
+    ['queued', null, 'sending', 'sending'],
+    ['sent', null, undefined, 'sent'],
+    ...RETRYABLE_SEND_ERRORS.map(
+      (code) => ['failed', code, undefined, 'failed_retryable'] as const,
+    ),
+    ['failed', 'blocked', undefined, 'failed_final'],
+    ['failed', 'invalid_recipient', undefined, 'failed_final'],
+    ['failed', 'channel_removed', undefined, 'failed_final'],
+    ['failed', 'zzz_new', undefined, 'failed_final'],
+    ['failed', null, undefined, 'failed_final'],
+    ['unknown', null, undefined, 'unknown'],
+    ['queued', null, 'failed_local', 'failed_local'],
+    ['sent', null, 'failed_local', 'failed_local'],
+  ] as const)('%s / %s / local %s ⇒ %s', (status, error, local, expected) => {
+    expect(sendStateOf(outbound({ sendStatus: status, sendError: error }), local)).toBe(expected);
+  });
+
+  it('is null for an outbound message without a send status (typed on the phone)', () => {
+    expect(sendStateOf(outbound({ origin: 'other_device', sendStatus: null }))).toBeNull();
+  });
+});
+
+describe('failureKey', () => {
+  it.each([
+    ['blocked', 'blocked'],
+    ['invalid_recipient', 'invalid_recipient'],
+    ['channel_removed', 'channel_removed'],
+    ['zzz_new', 'generic'],
+    ['temporary', 'generic'],
+    [null, 'generic'],
+  ] as const)('%s ⇒ %s', (code, expected) => {
+    expect(failureKey(code)).toBe(expected);
+  });
+});
+
+describe('messageLabelOf', () => {
+  it('names a recalled, unsupported, other-device or campaign message', () => {
+    expect(messageLabelOf(message(1, { recalled: true, text: null }))).toBe('recalled');
+    expect(messageLabelOf(message(1, { contentKind: 'unsupported', text: null }))).toBe(
+      'unsupported',
+    );
+    expect(messageLabelOf(outbound({ origin: 'other_device', sendStatus: null }))).toBe(
+      'other_device',
+    );
+    expect(messageLabelOf(outbound({ origin: 'campaign' }))).toBe('campaign');
+    expect(messageLabelOf(message(1))).toBeNull();
+    expect(messageLabelOf(outbound())).toBeNull();
+  });
+
+  it('puts recalled before every other label', () => {
+    expect(messageLabelOf(outbound({ origin: 'other_device', recalled: true }))).toBe('recalled');
+    expect(messageLabelOf(message(1, { contentKind: 'unsupported', recalled: true }))).toBe(
+      'recalled',
+    );
+  });
+});
+
+describe('mergeMessagePages', () => {
+  const older: MessagePage = { items: [message(2), message(1)], nextCursor: 'c-old' };
+
+  it('keeps one message for a temporary one and its server copy, the server copy winning', () => {
+    const temporary = outbound({ id: uid(800), sentAt: at(9), text: 'Dạ còn ạ' });
+    const loaded: MessagePage[] = [{ items: [temporary, message(3)], nextCursor: 'c-1' }, older];
+    const server = outbound({ id: uid(10), sentAt: at(10), text: 'Dạ còn ạ', sendStatus: 'sent' });
+    const head: MessagePage = { items: [server, message(3)], nextCursor: 'c-head' };
+    const merged = mergeMessagePages(loaded, head);
+    expect(ids(merged)).toEqual([uid(10), uid(3), uid(2), uid(1)]);
+    expect(merged[0]?.items[0]?.sendStatus).toBe('sent');
+    expect(merged.at(-1)?.nextCursor).toBe('c-old');
+
+    const again = mergeMessagePages(merged, head);
+    expect(ids(again)).toEqual([uid(10), uid(3), uid(2), uid(1)]);
+    expect(again).toHaveLength(2);
+  });
+
+  it('adds new messages to the first page and keeps the older pages', () => {
+    const loaded: MessagePage[] = [{ items: [message(4), message(3)], nextCursor: 'c-1' }, older];
+    const head: MessagePage = { items: [message(6), message(5), message(4)], nextCursor: 'c-h' };
+    const merged = mergeMessagePages(loaded, head);
+    expect(merged.map((p) => p.items.length)).toEqual([4, 2]);
+    expect(ids(merged)).toEqual([uid(6), uid(5), uid(4), uid(3), uid(2), uid(1)]);
+    expect(merged.map((p) => p.nextCursor)).toEqual(['c-1', 'c-old']);
+  });
+
+  it('replaces everything with the head when it shares nothing with the first page (a gap)', () => {
+    const loaded: MessagePage[] = [{ items: [message(4), message(3)], nextCursor: 'c-1' }, older];
+    const head: MessagePage = { items: [message(40), message(39)], nextCursor: 'c-gap' };
+    expect(mergeMessagePages(loaded, head)).toEqual([head]);
+  });
+
+  it('takes the head as the only page when nothing was loaded', () => {
+    const head: MessagePage = { items: [message(2)], nextCursor: null };
+    expect(mergeMessagePages([], head)).toEqual([head]);
+    expect(mergeMessagePages([{ items: [], nextCursor: null }], head)).toEqual([head]);
+  });
+
+  it('orders by sentAt desc, then id desc', () => {
+    const same = at(30);
+    const a = message(50, { sentAt: same });
+    const b = message(51, { sentAt: same });
+    const loaded: MessagePage[] = [{ items: [a, message(3)], nextCursor: null }];
+    const head: MessagePage = { items: [a, b, message(31)], nextCursor: 'c' };
+    expect(ids(mergeMessagePages(loaded, head))).toEqual([uid(31), uid(51), uid(50), uid(3)]);
+  });
+});

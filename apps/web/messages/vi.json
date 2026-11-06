@@ -919,7 +919,55 @@
     "emptyQueue": "Không có khách nào đang chờ phân công.",
     "connect": "Kết nối Zalo",
     "loadError": "Không tải được.",
-    "retry": "Thử lại"
+    "retry": "Thử lại",
+    "conversation": {
+      "back": "Quay lại danh sách",
+      "info": "Thông tin khách",
+      "zalo": "Zalo {name}",
+      "loading": "Đang tải hội thoại",
+      "notFound": "Không tìm thấy hội thoại",
+      "backToInbox": "Về hộp chat",
+      "log": "Tin nhắn",
+      "history": "Lịch sử chỉ có từ lúc kết nối Zalo",
+      "loadingOlder": "Đang tải tin cũ…",
+      "loadOlderError": "Không tải được tin cũ.",
+      "retry": "Thử lại",
+      "newMessages": "Tin mới ↓",
+      "day": "{weekday} {date}"
+    },
+    "customer": {
+      "zaloName": "Tên Zalo",
+      "primaryBranch": "Cơ sở chính",
+      "account": "Zalo nhận",
+      "phone": "SĐT"
+    },
+    "message": {
+      "recalled": "Tin nhắn đã bị thu hồi",
+      "unsupported": "Tin nhắn loại chưa hỗ trợ, xem trên điện thoại",
+      "otherDevice": "Gửi từ thiết bị khác",
+      "campaign": "Campaign",
+      "state": {
+        "sending": "Đang gửi",
+        "sent": "Đã gửi",
+        "failed": "Lỗi",
+        "unknown": "Không rõ kết quả"
+      },
+      "failure": {
+        "blocked": "Khách đã chặn tin từ Zalo này.",
+        "invalid_recipient": "Không gửi được tới người nhận này.",
+        "channel_removed": "Zalo của cơ sở đã gỡ, không gửi được.",
+        "generic": "Không gửi được tin này."
+      }
+    },
+    "attachment": {
+      "photo": "Ảnh khách gửi",
+      "pending": "đang tải…",
+      "failed": "Không tải được tệp",
+      "retry": "Thử lại",
+      "file": "Tệp đính kèm",
+      "kb": "{size} KB",
+      "mb": "{size} MB"
+    }
   },
   "platform": {
     "brand": "Quản trị nền tảng",
