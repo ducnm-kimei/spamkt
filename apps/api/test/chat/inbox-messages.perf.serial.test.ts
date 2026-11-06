@@ -1,5 +1,5 @@
 // S2-13c: container benchmark of the message page and of the conversation list with unread counts
-// over 10,000 conversations and 1,000,000 messages (serial project).
+// over 10,000 conversations and 1,000,000 messages (INBOX_PERF_FULL=1; a third of that by default) (serial project).
 // Everything is written in ONE withTenant transaction that is rolled back by throwing a sentinel at
 // the end: nothing is left behind and repeated runs do not accumulate rows (only the bare tenant
 // row stays, as in every suite). The messages go in 10 INSERT … SELECT generate_series batches of
@@ -34,7 +34,7 @@ afterAll(closeDatabase);
 const FULL = process.env.INBOX_PERF_FULL === '1';
 const CONVERSATIONS = FULL ? 10_000 : 3_000;
 const BATCH = 100_000;
-const BATCHES = FULL ? 10 : 3; // 1,000,000 or 100,000 messages, 100 per conversation
+const BATCHES = FULL ? 10 : 3; // 1,000,000 or 300,000 messages, 100 per conversation
 class Rollback extends Error {}
 /** Nearest-rank percentile of a copy; the measured arrays are never reordered. */
 const percentile = (times: readonly number[], p: number) =>
