@@ -477,11 +477,40 @@ describe('connecting a branch', () => {
           expect.objectContaining({ method: 'POST', body: {} }),
         ]),
       );
-      // The new command restarts the 2 minutes.
-      await waitFor(() =>
-        expect(within(box).queryByText(/Kết nối đang lâu bất thường/)).toBeNull(),
-      );
+      // The new command restarts the 2 minutes (the account never leaves the stuck state here).
+      await advance(60_000);
+      expect(within(box).queryByText(/Kết nối đang lâu bất thường/)).toBeNull();
       expect(within(box).queryByRole('button', { name: 'Tạo mã mới' })).toBeNull();
+      await advance(62_000);
+      expect(await within(box).findByText(/Kết nối đang lâu bất thường/)).toBeTruthy();
+      expect(within(box).getByRole('button', { name: 'Tạo mã mới' })).toBeTruthy();
+    });
+
+    it('keeps one 2-minute clock while the account flips between connecting and disconnected', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let phase: 'code' | 'connecting' | 'disconnected' = 'code';
+      qrRoute = () =>
+        phase === 'code' ? qrAnswer({ qr: image(600_000) }) : qrAnswer({ sessionState: phase });
+      mockApi(routes(owner));
+      renderScreen(<ChannelPage />);
+      const box = await showQr(user());
+      await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' });
+      phase = 'connecting';
+      await advance(2_000);
+      expect(await within(box).findByText('Đang kết nối…')).toBeTruthy();
+      for (const next of ['disconnected', 'connecting', 'disconnected'] as const) {
+        await advance(28_000);
+        phase = next;
+        await advance(2_000);
+        expect(within(box).queryByText(/Kết nối đang lâu bất thường/)).toBeNull();
+      }
+      phase = 'connecting'; // ~92 s in the stuck states so far
+      await advance(24_000); // ~116 s
+      expect(within(box).queryByText(/Kết nối đang lâu bất thường/)).toBeNull();
+      expect(within(box).queryByRole('button', { name: 'Tạo mã mới' })).toBeNull();
+      await advance(8_000); // ~124 s
+      expect(await within(box).findByText(/Kết nối đang lâu bất thường/)).toBeTruthy();
+      expect(within(box).getByRole('button', { name: 'Tạo mã mới' })).toBeTruthy();
     });
 
     it('offers no rescan for a blocked account, only a pointer to support', async () => {

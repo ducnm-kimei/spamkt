@@ -14,9 +14,9 @@
 // DTO has no id): a new live code is drawn at once, whatever reason the account still carries.
 // `connecting` wins over "expired" ([Tạo mã mới] would cut the login under way). `disconnected` is
 // passed through by every rescan: it is polled and shown as a status line, with no button. Stuck in
-// `connecting` or `disconnected` for 2 minutes (device clock, since the state was first seen or the
-// last command) with no new live code and no `connected`: "Kết nối đang lâu bất thường" and
-// [Tạo mã mới]. A blocked account is not rescanned by the gateway: no button, a pointer to support.
+// `connecting` / `disconnected` for 2 minutes with no `connected` (one device clock across flips
+// between the two, reset on entering them, on a new live code or a new command): "Kết nối đang lâu
+// bất thường" and [Tạo mã mới]. A blocked account is not rescanned by the gateway: no button, a pointer to support.
 // Polling stops on a state no code fixes (`taken_over` offers [Tải lại]), and after 3 failures in a
 // row (404/503): a [Tải lại] instead of asking forever.
 import { CHANNEL_ACCOUNT_ERROR_CODES, type SessionState } from '@spamkt/shared';
@@ -114,18 +114,21 @@ export function QrPanel({
           data.statusReason !== attempt.statusReason)));
   if (!attempt.settled && fresh) setAttempt({ ...attempt, settled: true });
 
-  // Since when (device clock) the account has been in a state that may hang; reset on a change.
-  const stuckState =
-    data !== undefined && STUCK_STATES.includes(data.sessionState) ? data.sessionState : null;
-  const [stuck, setStuck] = useState({ state: null as SessionState | null, since: 0 });
-  if (stuckState !== stuck.state) setStuck({ state: stuckState, since: now });
-  const stuckTooLong = stuck.state !== null && now >= stuck.since + CONNECTING_TIMEOUT_MS;
+  // One clock (device time) for the whole stay in the states that may hang: a flip between
+  // connecting and disconnected keeps it; entering them, a new live code or a new command resets it.
+  const stuckable = data !== undefined && STUCK_STATES.includes(data.sessionState);
+  const liveCode = live?.expiresAt ?? null;
+  const [stuck, setStuck] = useState({ on: false, code: null as string | null, since: 0 });
+  if (stuckable && (!stuck.on || (liveCode !== null && liveCode !== stuck.code)))
+    setStuck({ on: true, code: liveCode, since: now });
+  else if (!stuckable && stuck.on) setStuck({ on: false, code: null, since: 0 });
+  const stuckTooLong = stuck.on && now >= stuck.since + CONNECTING_TIMEOUT_MS;
 
   useEffect(() => {
     const at = [
       ...(deadline === null ? [] : [deadline, deadline + RENEWAL_GRACE_MS]),
       ...(attempt.settled ? [] : [attempt.at + ATTEMPT_GRACE_MS]),
-      ...(stuck.state === null ? [] : [stuck.since + CONNECTING_TIMEOUT_MS]),
+      ...(stuck.on ? [stuck.since + CONNECTING_TIMEOUT_MS] : []),
     ];
     const timers = at.map((when) => setTimeout(rerender, Math.max(0, when - Date.now()) + 1));
     return () => timers.forEach((timer) => clearTimeout(timer));
