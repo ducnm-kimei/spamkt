@@ -1,0 +1,104 @@
+// S2-17b: pure list logic of the inbox (brainstorm D1, D4, D12). Display only: the API scopes every
+// list and counter (CLAUDE.md invariant 2); the tabs here only pick which `queue` to ask for.
+import {
+  INBOX_CONVERSATION_STATUSES,
+  UNREAD_COUNT_CAP,
+  type ConversationListItem,
+  type ConversationStatus,
+} from '@spamkt/shared';
+import type { Me } from '@/lib/auth/use-me';
+
+export type InboxTabKey = 'all' | 'mine' | 'unassigned';
+export interface InboxTab {
+  readonly key: InboxTabKey;
+  readonly queue?: 'exclude' | 'unassigned';
+}
+export interface InboxFilters {
+  readonly tab: InboxTabKey;
+  readonly status?: ConversationStatus;
+  readonly account?: string;
+}
+export interface ConversationPage {
+  readonly items: ConversationListItem[];
+  readonly nextCursor: string | null;
+}
+
+type Scope = Me['permissions'][string];
+/** Same rule as `can` (lib/auth/use-me), kept here so this module stays free of React. */
+const granted = (scope: Scope | undefined): scope is Scope =>
+  scope !== undefined && (scope.all || scope.assigned || scope.own || scope.branchIds.length > 0);
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** D4: "Tất cả" with a branch-wide view, else "Của tôi"; then "Chưa phân công" when allowed. */
+export function inboxTabsOf(me: Pick<Me, 'permissions'>): InboxTab[] {
+  const view = me.permissions['chat.view'];
+  if (!granted(view)) return [];
+  const wide = view.all || view.branchIds.length > 0;
+  const tabs: InboxTab[] = wide ? [{ key: 'all' }] : [{ key: 'mine', queue: 'exclude' }];
+  if (wide || granted(me.permissions['chat.queue'])) {
+    tabs.push({ key: 'unassigned', queue: 'unassigned' });
+  }
+  return tabs;
+}
+
+const isStatus = (value: string | null): value is ConversationStatus =>
+  (INBOX_CONVERSATION_STATUSES as readonly (string | null)[]).includes(value);
+
+/** `?tab=&status=&account=`; anything not allowed or not valid falls back or is dropped. */
+export function parseInboxFilters(
+  params: URLSearchParams,
+  tabs: readonly InboxTab[],
+): InboxFilters {
+  const wanted = params.get('tab');
+  const tab = tabs.find((t) => t.key === wanted)?.key ?? tabs[0]?.key ?? 'mine';
+  const status = params.get('status');
+  const account = params.get('account');
+  return {
+    tab,
+    ...(isStatus(status) ? { status } : {}),
+    ...(account !== null && UUID.test(account) ? { account } : {}),
+  };
+}
+
+/** The filters as a query string, in a stable order, without the unset ones. */
+export function inboxQueryString(filters: InboxFilters): string {
+  const params = new URLSearchParams({ tab: filters.tab });
+  if (filters.status) params.set('status', filters.status);
+  if (filters.account) params.set('account', filters.account);
+  return params.toString();
+}
+
+/** The unread badge: none for 0, "99+" at the API's cap. */
+export const unreadLabel = (n: number): string | null =>
+  n <= 0 ? null : n >= UNREAD_COUNT_CAP ? '99+' : String(n);
+
+const newestFirst = (a: ConversationListItem, b: ConversationListItem) => {
+  if (a.lastMessageAt !== b.lastMessageAt) return a.lastMessageAt < b.lastMessageAt ? 1 : -1;
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+};
+
+/**
+ * A freshly read first page merged into the loaded pages (D12): one row per id (the head's
+ * version), newest first, the first page longer by the rows that were not loaded, every other
+ * page as long as before, each page keeping its cursor.
+ */
+export function mergeConversationPages(
+  pages: readonly ConversationPage[],
+  head: ConversationPage,
+): ConversationPage[] {
+  const byId = new Map<string, ConversationListItem>();
+  for (const page of pages) for (const item of page.items) byId.set(item.id, item);
+  const loaded = byId.size;
+  for (const item of head.items) byId.set(item.id, item);
+  const rows = [...byId.values()].sort(newestFirst);
+  if (pages.length === 0) return [{ items: rows, nextCursor: head.nextCursor }];
+  const added = byId.size - loaded;
+  let start = 0;
+  return pages.map((page, index) => {
+    const size = page.items.length + (index === 0 ? added : 0);
+    const items = index === pages.length - 1 ? rows.slice(start) : rows.slice(start, start + size);
+    start += size;
+    return { items, nextCursor: page.nextCursor };
+  });
+}

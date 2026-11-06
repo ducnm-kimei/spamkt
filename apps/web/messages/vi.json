@@ -96,6 +96,7 @@
     "mainNav": "Menu chính",
     "nav": {
       "home": "Trang chủ",
+      "inbox": "Hộp chat",
       "account": "Tài khoản của tôi",
       "staff": "Nhân viên",
       "settings": "Cài đặt",
@@ -884,6 +885,40 @@
       "open": "Mở Kênh Zalo",
       "dismiss": "Ẩn cảnh báo"
     }
+  },
+  "inbox": {
+    "pick": "Chọn một hội thoại để xem tin nhắn.",
+    "tabs": {
+      "label": "Nhóm hội thoại",
+      "all": "Tất cả",
+      "mine": "Của tôi",
+      "unassigned": "Chưa phân công",
+      "unassignedCount": "Chưa phân công ({count})"
+    },
+    "filter": {
+      "status": "Trạng thái",
+      "allStatuses": "Tất cả trạng thái",
+      "account": "Tài khoản Zalo",
+      "allAccounts": "Tất cả tài khoản"
+    },
+    "status": {
+      "new": "Mới",
+      "open": "Đang xử lý",
+      "waiting": "Chờ khách",
+      "done": "Xong"
+    },
+    "list": "Danh sách hội thoại",
+    "loading": "Đang tải danh sách hội thoại",
+    "loadingMore": "Đang tải thêm…",
+    "unknownName": "Khách Zalo",
+    "group": "(Nhóm)",
+    "noPreview": "—",
+    "unread": "{count} tin chưa đọc",
+    "empty": "Chưa có hội thoại nào. Tin khách nhắn vào Zalo của cơ sở sẽ hiện ở đây.",
+    "emptyQueue": "Không có khách nào đang chờ phân công.",
+    "connect": "Kết nối Zalo",
+    "loadError": "Không tải được.",
+    "retry": "Thử lại"
   },
   "platform": {
     "brand": "Quản trị nền tảng",

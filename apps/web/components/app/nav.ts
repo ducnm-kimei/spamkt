@@ -12,6 +12,8 @@ export interface NavItem {
 
 export const NAV_ITEMS: readonly NavItem[] = [
   { key: 'home', href: '/' },
+  // Display only: the API scopes every conversation list (S2-17).
+  { key: 'inbox', href: '/hop-chat', permission: 'chat.view' },
   { key: 'roles', href: '/vai-tro', permission: 'role.manage' },
   { key: 'settings', href: '/cai-dat', permission: 'tenant.settings' },
   // Owner and managers (Q-24 (a)); the API scopes the health board to the user's branches.
