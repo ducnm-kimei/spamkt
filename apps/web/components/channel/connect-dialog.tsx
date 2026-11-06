@@ -12,8 +12,8 @@ import { Dialog } from '@/components/ui/dialog';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { channelErrorKey } from '@/lib/channel/errors';
-import { CHANNEL_KEYS, channelQrKey, useRescan } from '@/lib/channel/queries';
-import { QrPanel } from './qr-panel';
+import { CHANNEL_KEYS, channelQrKey } from '@/lib/channel/queries';
+import { attemptFrom, QrPanel, type QrAttempt } from './qr-panel';
 
 /**
  * On unmount, once `touched(accountId)` was called: the account's QR leaves the cache (the panel
@@ -43,15 +43,18 @@ export function ConnectDialog({
 }: Readonly<{ branch: { id: string; name: string }; open: boolean; onClose: () => void }>) {
   const t = useTranslations('channel');
   const session = useAuthSession();
+  const client = useQueryClient();
   const touch = useChannelDialogCleanup();
-  const [accountId, setAccountId] = useState<string | null>(null);
+  const [started, setStarted] = useState<{ id: string; attempt: QrAttempt } | null>(null);
   const create = useMutation({
     mutationFn: () =>
       unwrap(session.api().POST('/channel-accounts', { body: { branchId: branch.id } })),
     onSuccess: (account) => {
       touch(account.id);
-      setAccountId(account.id);
+      setStarted({ id: account.id, attempt: attemptFrom(account) });
     },
+    // Also when the dialog was closed meanwhile, or on 409 (the branch may have an account now).
+    onSettled: () => void client.invalidateQueries({ queryKey: CHANNEL_KEYS.all }),
   });
 
   return (
@@ -61,7 +64,7 @@ export function ConnectDialog({
       title={t('connect.title', { branch: branch.name })}
       dismissOnBackdrop={false}
     >
-      {accountId === null ? (
+      {started === null ? (
         <div className="flex flex-col gap-3">
           <p className="text-sm font-medium">{t('connect.before')}</p>
           <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
@@ -89,29 +92,8 @@ export function ConnectDialog({
           </div>
         </div>
       ) : (
-        <ConnectQr accountId={accountId} onDone={onClose} />
+        <QrPanel accountId={started.id} start={started.attempt} onDone={onClose} />
       )}
     </Dialog>
-  );
-}
-
-function ConnectQr({ accountId, onDone }: Readonly<{ accountId: string; onDone: () => void }>) {
-  const t = useTranslations('channel');
-  const rescan = useRescan(accountId);
-  return (
-    <>
-      <QrPanel
-        accountId={accountId}
-        onDone={onDone}
-        onRescan={() => {
-          if (!rescan.isPending) rescan.mutate(false);
-        }}
-      />
-      {rescan.isError ? (
-        <FormError id="channel-rescan-error">
-          {t(`errors.${channelErrorKey(rescan.error)}` as const)}
-        </FormError>
-      ) : null}
-    </>
   );
 }

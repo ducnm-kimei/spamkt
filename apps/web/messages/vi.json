@@ -791,7 +791,7 @@
       "account": "Tài khoản Zalo",
       "state": "Trạng thái",
       "actions": "Thao tác",
-      "unconnected": "Cơ sở chưa kết nối Zalo"
+      "cards": "Tài khoản Zalo theo cơ sở (thẻ)"
     },
     "board": {
       "title": "Sức khỏe kết nối",
@@ -834,6 +834,8 @@
       "newCode": "Tạo mã mới",
       "retrying": "Không tải được mã QR, đang thử lại…",
       "preparing": "Đang tạo mã QR…",
+      "noNewCode": "Chưa nhận được mã mới, thử lại.",
+      "declined": "Đã từ chối trên điện thoại",
       "otherDevice": "Mở trang này trên máy tính hoặc thiết bị khác để quét."
     },
     "errors": {

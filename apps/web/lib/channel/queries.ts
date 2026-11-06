@@ -14,7 +14,7 @@ import {
   REALTIME_EVENTS,
   type ChannelAccountQr,
 } from '@spamkt/shared';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ApiError, INVALID_RESPONSE, unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
@@ -129,28 +129,39 @@ export function useOwnerChannelData(enabled: boolean) {
   return { branches: useChannelBranches(enabled), accounts: useChannelAccounts(enabled) };
 }
 
+// The page, the alert bar and an open QR panel all listen: one event (or connect) is one reload,
+// coalesced per query client until the listeners of that event have all run.
+const reloading = new WeakSet<QueryClient>();
+function reloadChannelViews(client: QueryClient): void {
+  if (reloading.has(client)) return;
+  reloading.add(client);
+  queueMicrotask(() => {
+    reloading.delete(client);
+    void client.invalidateQueries({ queryKey: CHANNEL_KEYS.all });
+  });
+}
+
 /** Reloads every channel query on `channel.health_changed`, a reconnect or `realtime.resync`. */
 export function useChannelRealtime(): void {
   const client = useQueryClient();
-  useRealtimeSync([REALTIME_EVENTS.channelHealthChanged], () => {
-    void client.invalidateQueries({ queryKey: CHANNEL_KEYS.all });
-  });
+  useRealtimeSync([REALTIME_EVENTS.channelHealthChanged], () => reloadChannelViews(client));
 }
 
 export type ChannelQr = ChannelAccountQr & { offsetMs: number };
 
 /**
  * The account's current QR, polled every 2 s while `enabled` (no event announces a new code) until
- * it is connected or the wait has ended. `offsetMs` (server minus device clock, from the `Date`
- * header) measures `expiresAt` on the server's clock. A state change of this account refetches now.
+ * it is connected or the wait has ended; `keepPolling` overrides that while a new code is awaited
+ * (the API answers the old state until the gateway acts on a rescan). `offsetMs` (server minus
+ * device clock, from the `Date` header) measures `expiresAt` on the server's clock. A state change
+ * of this account reloads the channel views (the QR among them) at once.
  */
-export function useChannelQr(id: string | null, enabled: boolean) {
+export function useChannelQr(id: string | null, enabled: boolean, keepPolling = false) {
   const session = useAuthSession();
   const client = useQueryClient();
   const accountId = id ?? '';
   useRealtimeEvent(REALTIME_EVENTS.channelHealthChanged, (payload) => {
-    if (id !== null && payload.channelAccountId === id)
-      void client.invalidateQueries({ queryKey: channelQrKey(id) });
+    if (id !== null && payload.channelAccountId === id) reloadChannelViews(client);
   });
   return useQuery({
     queryKey: channelQrKey(accountId),
@@ -169,13 +180,19 @@ export function useChannelQr(id: string | null, enabled: boolean) {
     retry: false,
     refetchInterval: (query) => {
       const data = query.state.data;
-      if (!enabled || data?.sessionState === 'connected') return false;
+      if (!enabled) return false;
+      if (keepPolling) return QR_POLL_MS;
+      if (data?.sessionState === 'connected') return false;
       return data && QR_FINAL_REASONS.includes(data.statusReason) ? false : QR_POLL_MS;
     },
   });
 }
 
-/** POST /channel-accounts/{id}/rescan; `confirm` only when cutting a live session. */
+/**
+ * POST /channel-accounts/{id}/rescan; `confirm` only when cutting a live session. It only queues a
+ * command for the gateway: the account it returns still has the old state. Settled either way
+ * (also after the dialog closed), the channel views reload.
+ */
 export function useRescan(accountId: string) {
   const session = useAuthSession();
   const client = useQueryClient();
@@ -187,6 +204,6 @@ export function useRescan(accountId: string) {
           body: confirm ? { confirm: true } : {},
         }),
       ),
-    onSuccess: () => void client.invalidateQueries({ queryKey: channelQrKey(accountId) }),
+    onSettled: () => void client.invalidateQueries({ queryKey: CHANNEL_KEYS.all }),
   });
 }

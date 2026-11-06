@@ -30,18 +30,20 @@ function OwnerAlertBar() {
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
 
   if (!health.data || health.isError) return null;
-  const shown = ownerAlertsOf(health.data.items, now).filter(
+  // The 5-minute threshold on the server's clock: `asOf` against when the answer arrived.
+  const skew = Date.parse(health.data.asOf) - health.dataUpdatedAt;
+  const serverNow = new Date(now.getTime() + (Number.isFinite(skew) ? skew : 0));
+  const shown = ownerAlertsOf(health.data.items, serverNow).filter(
     (item) => !dismissed.has(alertKey(item)),
   );
   const first = shown[0];
   if (first === undefined) return null;
 
   const values = { branch: first.branchName, state: t(sessionStateKey(first.sessionState)) };
-  const reason = t(statusReasonKey(first.statusReason));
-  // A known reason is added unless the state label already says it (taken_over).
+  // A known reason is added unless it is the state itself (taken_over: the label already says it).
   const message =
-    isKnownReason(first.statusReason) && !values.state.includes(reason)
-      ? t('alert.withReason', { ...values, reason })
+    isKnownReason(first.statusReason) && first.statusReason !== first.sessionState
+      ? t('alert.withReason', { ...values, reason: t(statusReasonKey(first.statusReason)) })
       : t('alert.message', values);
 
   return (

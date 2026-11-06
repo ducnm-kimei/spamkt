@@ -147,4 +147,49 @@ describe('ChannelAlertBar', () => {
     expect(await screen.findByText('Zalo cơ sở Cơ sở Q1: Mất kết nối, đang thử lại')).toBeTruthy();
     expect(healthCalls(calls)).toHaveLength(1);
   });
+
+  it('measures the 5 minutes on the server clock (asOf), not the device clock', async () => {
+    // The device runs 10 minutes fast: by its clock the disconnection is 14 minutes old.
+    const serverNow = Date.now() - 10 * MINUTE;
+    const calls = mockApi((c: Call) =>
+      c.path === '/channel-accounts/health'
+        ? json({
+            items: [item('disconnected', ago(4 * MINUTE, serverNow))],
+            nextCursor: null,
+            asOf: new Date(serverNow).toISOString(),
+          })
+        : undefined,
+    );
+    renderScreen(<ChannelAlertBar me={owner} />);
+    await waitFor(() => expect(healthCalls(calls)).toHaveLength(1));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.queryByText(/Zalo cơ sở/)).toBeNull();
+    // Control: a disconnection 6 minutes old on the server clock does alert.
+    cleanup();
+    mockApi((c: Call) =>
+      c.path === '/channel-accounts/health'
+        ? json({
+            items: [item('disconnected', ago(6 * MINUTE, serverNow))],
+            nextCursor: null,
+            asOf: new Date(serverNow).toISOString(),
+          })
+        : undefined,
+    );
+    renderScreen(<ChannelAlertBar me={owner} />);
+    expect(await screen.findByText('Zalo cơ sở Cơ sở Q1: Mất kết nối, đang thử lại')).toBeTruthy();
+  });
+
+  it('adds a known reason that is not the state itself', async () => {
+    healthApi(() => [
+      { ...item('blocked', ago(MINUTE, Date.now())), statusReason: 'probe_timeout' },
+    ]);
+    renderScreen(<ChannelAlertBar me={owner} />);
+    expect(
+      await screen.findByText(
+        'Zalo cơ sở Cơ sở Q1: Đã dừng, cần quét lại (Không phản hồi dò sống)',
+      ),
+    ).toBeTruthy();
+  });
 });

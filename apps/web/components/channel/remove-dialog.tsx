@@ -27,14 +27,16 @@ export function RemoveDialog({
   const { toast } = useToast();
   const ids = { input: useId(), error: useId() };
   const [value, setValue] = useState('');
-  const matches = value.trim() === branchName;
+  // Same letters as shown (case kept), whatever the keyboard's Unicode form or stray spaces.
+  const matches = value.normalize('NFC').trim() === branchName.normalize('NFC');
 
   const remove = useMutation({
     mutationFn: async () => {
       const { error, response } = await session
         .api()
         .DELETE('/channel-accounts/{id}', { params: { path: { id: accountId } } });
-      if (!response.ok) throw ApiError.fromResponse(response, error);
+      // 404: already removed (another tab, another owner): the outcome the owner asked for.
+      if (!response.ok && response.status !== 404) throw ApiError.fromResponse(response, error);
     },
     onSuccess: () => {
       toast({ title: t('remove.done', { branch: branchName }) });

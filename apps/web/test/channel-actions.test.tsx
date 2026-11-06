@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // S2-16d: rescanning and removing a branch's Zalo (owner only). The API is a scripted fetch; the
 // realtime hooks are stand-ins.
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChannelPage } from '../components/channel/channel-page';
@@ -25,6 +25,7 @@ vi.mock('@/lib/realtime/realtime-provider', () => ({
 beforeAll(polyfillDialog);
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -46,13 +47,28 @@ const IMAGE = 'iVBORw0KGgo' + 'A'.repeat(32);
 
 let state: string;
 let removed: boolean;
+let healthFails: boolean;
+/** The account as the API has it (a rescan answers it unchanged: the gateway acts later). */
+const accountBody = () => ({
+  id: ID,
+  branchId: uid(2),
+  kind: 'zalo_personal',
+  desiredState: 'running',
+  sessionState: state,
+  statusReason: null,
+  statusChangedAt: '2026-11-06T00:12:00.000Z',
+  lastConnectedAt: null,
+  displayName: 'Spa Hoa Mai Q1',
+  createdAt: '2026-11-01T00:00:00.000Z',
+});
 let rescanRoute: () => Response;
 let deleteRoute: () => Response | undefined;
 let qrRoute: () => Response;
 beforeEach(() => {
   state = 'connected';
   removed = false;
-  rescanRoute = () => json({});
+  healthFails = false;
+  rescanRoute = () => json(accountBody());
   deleteRoute = () => {
     removed = true;
     return undefined; // 204
@@ -83,6 +99,7 @@ function routes(me: unknown) {
       drops24h: 0,
       unconfirmed: false,
     };
+    if (c.path === '/channel-accounts/health' && healthFails) return problem(500, 'INTERNAL_ERROR');
     if (c.path === '/channel-accounts/health')
       return json({
         items: removed ? [] : [item],
@@ -94,21 +111,8 @@ function routes(me: unknown) {
         items: [{ id: uid(2), name: 'Cơ sở Q1', address: null, phone: null, status: 'active' }],
         nextCursor: null,
       });
-    if (c.path === '/channel-accounts' && c.method === 'GET') {
-      const account = {
-        id: ID,
-        branchId: uid(2),
-        kind: 'zalo_personal',
-        desiredState: 'running',
-        sessionState: state,
-        statusReason: null,
-        statusChangedAt: '2026-11-06T00:12:00.000Z',
-        lastConnectedAt: null,
-        displayName: 'Spa Hoa Mai Q1',
-        createdAt: '2026-11-01T00:00:00.000Z',
-      };
-      return json({ items: removed ? [] : [account], nextCursor: null });
-    }
+    if (c.path === '/channel-accounts' && c.method === 'GET')
+      return json({ items: removed ? [] : [accountBody()], nextCursor: null });
     if (c.path === RESCAN) return rescanRoute();
     if (c.path === `/channel-accounts/${ID}/qr`) return qrRoute();
     if (c.path === `/channel-accounts/${ID}` && c.method === 'DELETE') return deleteRoute();
@@ -214,19 +218,134 @@ describe('remove', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('keeps the dialog open with the reason when the account is already gone', async () => {
-    deleteRoute = () => problem(404, 'NOT_FOUND');
-    mockApi(routes(owner));
+  it('takes a 404 as already removed: closes, says so and reloads the list', async () => {
+    deleteRoute = () => {
+      removed = true; // removed meanwhile elsewhere
+      return problem(404, 'NOT_FOUND');
+    };
+    const calls = mockApi(routes(owner));
     renderScreen(<ChannelPage />);
     const user = userEvent.setup();
     await press(user, 'Gỡ Zalo khỏi Cơ sở Q1');
     const box = await screen.findByRole('dialog', { name: 'Gỡ Zalo khỏi cơ sở Cơ sở Q1?' });
     await user.type(within(box).getByLabelText('Gõ tên cơ sở để xác nhận'), 'Cơ sở Q1');
+    const before = calls.filter((c) => c.path === '/channel-accounts').length;
     await user.click(within(box).getByRole('button', { name: 'Gỡ tài khoản' }));
-    expect(
-      await within(box).findByText('Không tìm thấy tài khoản Zalo này (có thể đã bị gỡ).'),
-    ).toBeTruthy();
-    expect(screen.getByRole('dialog', { name: 'Gỡ Zalo khỏi cơ sở Cơ sở Q1?' })).toBeTruthy();
+    expect(await screen.findByText('Đã gỡ Zalo khỏi cơ sở Cơ sở Q1.')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() =>
+      expect(calls.filter((c) => c.path === '/channel-accounts').length).toBeGreaterThan(before),
+    );
+  });
+
+  it('accepts the name typed in another Unicode form', async () => {
+    mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const user = userEvent.setup();
+    await press(user, 'Gỡ Zalo khỏi Cơ sở Q1');
+    const box = await screen.findByRole('dialog', { name: 'Gỡ Zalo khỏi cơ sở Cơ sở Q1?' });
+    const field = within(box).getByLabelText('Gõ tên cơ sở để xác nhận');
+    await user.type(field, 'Cơ sở Q1'.normalize('NFD'));
+    const confirm = within(box).getByRole('button', { name: 'Gỡ tài khoản' }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+  });
+});
+
+describe('mobile', () => {
+  it("keeps the owner's actions on a connected branch when the health board fails", async () => {
+    healthFails = true;
+    mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    expect(await screen.findByText('Không tải được.')).toBeTruthy();
+    const cards = await screen.findByRole('list', { name: 'Tài khoản Zalo theo cơ sở (thẻ)' });
+    expect(within(cards).getByRole('button', { name: 'Quét QR lại cho Cơ sở Q1' })).toBeTruthy();
+    expect(within(cards).getByRole('button', { name: 'Gỡ Zalo khỏi Cơ sở Q1' })).toBeTruthy();
+    expect(within(cards).getByText('Đã kết nối')).toBeTruthy();
+  });
+});
+
+describe('rescan grace (the gateway acts after the POST)', () => {
+  const qrOf = (sessionState: string, withImage = false) =>
+    json({
+      id: ID,
+      sessionState,
+      statusReason: null,
+      qr: withImage
+        ? { image: IMAGE, expiresAt: new Date(Date.now() + 100_000).toISOString() }
+        : null,
+    });
+  const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const qrCalls = (calls: Call[]) => calls.filter((c) => c.path === `/channel-accounts/${ID}/qr`);
+
+  it('does not take the old connected answer for success, and draws the new code', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let n = 0;
+    qrRoute = () => {
+      n += 1;
+      return n <= 2 ? qrOf('connected') : qrOf('qr_required', true);
+    };
+    const calls = mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const user = userEvent.setup({ advanceTimers: (ms) => void vi.advanceTimersByTime(ms) });
+    await press(user, 'Quét QR lại cho Cơ sở Q1');
+    await user.click(await screen.findByRole('button', { name: 'Ngắt và quét lại' }));
+    const box = await screen.findByRole('dialog', { name: 'Quét QR lại · Cơ sở Q1' });
+    expect(await within(box).findByText('Đang tạo mã QR…')).toBeTruthy();
+    await advance(2_000);
+    expect(within(box).queryByText('Đã kết nối')).toBeNull();
+    expect(within(box).queryByRole('button', { name: 'Xong' })).toBeNull();
+    await advance(2_000);
+    expect(await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' })).toBeTruthy();
+    expect(qrCalls(calls).length).toBeGreaterThanOrEqual(3);
+    expect(rescans(calls)).toHaveLength(1);
+  });
+
+  it('says no new code came after 20 s, never "connected", and retries once on request', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    qrRoute = () => qrOf('connected');
+    let posts = 0;
+    rescanRoute = () => {
+      posts += 1;
+      // The second try: the account is still live, the server wants a confirmation.
+      return posts === 1 ? json(accountBody()) : problem(409, 'CHANNEL_RESCAN_CONFIRM_REQUIRED');
+    };
+    const calls = mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const user = userEvent.setup({ advanceTimers: (ms) => void vi.advanceTimersByTime(ms) });
+    await press(user, 'Quét QR lại cho Cơ sở Q1');
+    await user.click(await screen.findByRole('button', { name: 'Ngắt và quét lại' }));
+    const box = await screen.findByRole('dialog', { name: 'Quét QR lại · Cơ sở Q1' });
+    for (let elapsed = 0; elapsed < 18_000; elapsed += 2_000) {
+      await advance(2_000);
+      expect(within(box).queryByText('Đã kết nối')).toBeNull();
+      expect(within(box).queryByRole('button', { name: 'Thử lại' })).toBeNull();
+    }
+    expect(qrCalls(calls).length).toBeGreaterThanOrEqual(8); // still polling in the grace
+    await advance(3_000);
+    expect(await within(box).findByText('Chưa nhận được mã mới, thử lại.')).toBeTruthy();
+    expect(within(box).queryByText('Đã kết nối')).toBeNull();
+    expect(rescans(calls)).toHaveLength(1);
+    await user.click(within(box).getByRole('button', { name: 'Thử lại' }));
+    expect(await screen.findByRole('dialog', { name: 'Quét QR lại cho Cơ sở Q1?' })).toBeTruthy();
+    expect(rescans(calls)).toHaveLength(2);
+  });
+
+  it('counts a real change of state at once (here: a new code from a disconnection)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    state = 'disconnected';
+    let n = 0;
+    qrRoute = () => {
+      n += 1;
+      return n === 1 ? qrOf('disconnected') : qrOf('connecting');
+    };
+    mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const user = userEvent.setup({ advanceTimers: (ms) => void vi.advanceTimersByTime(ms) });
+    await press(user, 'Quét QR lại cho Cơ sở Q1');
+    const box = await screen.findByRole('dialog', { name: 'Quét QR lại · Cơ sở Q1' });
+    expect(await within(box).findByText('Đang tạo mã QR…')).toBeTruthy();
+    await advance(2_000);
+    expect(await within(box).findByText('Đang kết nối…')).toBeTruthy();
   });
 });
 

@@ -13,7 +13,7 @@ import { ApiError } from '@/lib/api/client';
 import { channelErrorKey } from '@/lib/channel/errors';
 import { useRescan } from '@/lib/channel/queries';
 import { useChannelDialogCleanup } from './connect-dialog';
-import { QrPanel } from './qr-panel';
+import { attemptFrom, QrPanel, type QrAttempt } from './qr-panel';
 
 export function RescanDialog({
   account,
@@ -31,17 +31,16 @@ export function RescanDialog({
 }>) {
   const t = useTranslations('channel');
   const touch = useChannelDialogCleanup();
-  const [step, setStep] = useState<'confirm' | 'starting' | 'qr'>(
+  const [step, setStep] = useState<'confirm' | 'starting' | QrAttempt>(
     account.sessionState === 'connected' ? 'confirm' : 'starting',
   );
   const rescan = useRescan(account.id);
   const request = (confirm: boolean) => {
     if (rescan.isPending) return;
+    touch(account.id); // closing while the POST runs still reloads the views
     rescan.mutate(confirm, {
-      onSuccess: () => {
-        touch(account.id);
-        setStep('qr');
-      },
+      // The answer is the account as it was (the gateway acts later): the attempt's start.
+      onSuccess: (answer) => setStep(attemptFrom(answer)),
       onError: (error) => {
         if (
           error instanceof ApiError &&
@@ -85,14 +84,14 @@ export function RescanDialog({
       }
       dismissOnBackdrop={false}
     >
-      {confirming ? (
+      {step === 'confirm' ? (
         <>
           {error}
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="outline" onClick={onClose}>
               {t('rescan.cancel')}
             </Button>
-            <Button aria-disabled={rescan.isPending} onClick={() => request(true)}>
+            <Button disabled={rescan.isPending} onClick={() => request(true)}>
               {t('rescan.confirm')}
             </Button>
           </div>
@@ -118,8 +117,9 @@ export function RescanDialog({
         <>
           <QrPanel
             accountId={account.id}
+            start={step}
             onDone={onClose}
-            onRescan={() => request(false)}
+            onConfirmRequired={() => setStep('confirm')}
             renderMismatchActions={
               onRemove
                 ? () => (
@@ -130,7 +130,6 @@ export function RescanDialog({
                 : undefined
             }
           />
-          {error}
         </>
       )}
     </Dialog>

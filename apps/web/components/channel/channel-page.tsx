@@ -23,7 +23,6 @@ function ChannelScreen({ owner }: Readonly<{ owner: boolean }>) {
   const { branches, accounts } = useOwnerChannelData(owner);
   const actions = useOwnerActions();
   const rows = branches.data && accounts.data ? branchRowsOf(branches.data, accounts.data) : null;
-  const rowOf = new Map(rows?.map((row) => [row.branch.id, row] as const));
   const retry = () => {
     if (branches.isError) void branches.refetch();
     if (accounts.isError) void accounts.refetch();
@@ -43,16 +42,7 @@ function ChannelScreen({ owner }: Readonly<{ owner: boolean }>) {
           renderActions={actions.renderActions}
         />
       ) : null}
-      <HealthBoard
-        renderActions={
-          owner
-            ? (branchId) => {
-                const row = rowOf.get(branchId);
-                return row ? actions.renderActions(row) : null;
-              }
-            : undefined
-        }
-      />
+      <HealthBoard />
       {owner ? actions.dialog : null}
     </main>
   );

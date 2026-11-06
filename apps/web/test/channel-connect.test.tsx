@@ -89,9 +89,12 @@ const image = (lifeMs: number, serverNow = Date.now()) => ({
 });
 
 let qrRoute: () => Response;
-let postRoute: () => Response;
+let postRoute: () => Response | Promise<Response>;
 let connected: boolean;
+/** What POST …/rescan answers: the account unchanged (the gateway acts on the command later). */
+let rescanReason: string | null;
 beforeEach(() => {
+  rescanReason = null;
   qrRoute = () => qrAnswer({ qr: image(100_000) });
   postRoute = () =>
     json(account(NEW, uid(4), { sessionState: 'qr_required', displayName: null }), 201);
@@ -122,7 +125,9 @@ function routes(me: unknown) {
     if (c.path === '/channel-accounts' && c.method === 'POST') return postRoute();
     if (c.path === `/channel-accounts/${NEW}/qr`) return qrRoute();
     if (c.path === `/channel-accounts/${NEW}/rescan`)
-      return json(account(NEW, uid(4), { sessionState: 'qr_required' }));
+      return json(
+        account(NEW, uid(4), { sessionState: 'qr_required', statusReason: rescanReason }),
+      );
     return undefined;
   };
 }
@@ -208,6 +213,7 @@ describe('connecting a branch', () => {
 
   it('offers a new code when the QR expired, through POST …/rescan with an empty body', async () => {
     qrRoute = () => qrAnswer({ statusReason: 'qr_expired' });
+    rescanReason = 'qr_expired';
     const calls = mockApi(routes(owner));
     renderScreen(<ChannelPage />);
     const user = userEvent.setup();
@@ -218,6 +224,65 @@ describe('connecting a branch', () => {
       expect(calls.filter((c) => c.path === `/channel-accounts/${NEW}/rescan`)).toEqual([
         expect.objectContaining({ method: 'POST', body: {} }),
       ]),
+    );
+  });
+
+  it('ignores the old "expired" answers after [Tạo mã mới] until the new code comes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let rescanned = false;
+    let after = 0;
+    qrRoute = () => {
+      if (!rescanned) return qrAnswer({ statusReason: 'qr_expired' });
+      after += 1;
+      return after <= 2
+        ? qrAnswer({ statusReason: 'qr_expired' })
+        : qrAnswer({ qr: image(100_000) });
+    };
+    rescanReason = 'qr_expired';
+    const calls = mockApi((c) => {
+      if (c.path === `/channel-accounts/${NEW}/rescan`) rescanned = true;
+      return routes(owner)(c);
+    });
+    renderScreen(<ChannelPage />);
+    const user = userEvent.setup({ advanceTimers: (ms) => void vi.advanceTimersByTime(ms) });
+    const box = await showQr(user);
+    await user.click(await within(box).findByRole('button', { name: 'Tạo mã mới' }));
+    expect(await within(box).findByText('Đang tạo mã QR…')).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(within(box).queryByText('Mã QR đã hết hạn')).toBeNull();
+    expect(within(box).queryByRole('button', { name: 'Tạo mã mới' })).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' })).toBeTruthy();
+    expect(calls.filter((c) => c.path === `/channel-accounts/${NEW}/rescan`)).toHaveLength(1);
+  });
+
+  it('says the login was declined on the phone and offers a new code', async () => {
+    qrRoute = () => qrAnswer({ statusReason: 'qr_declined' });
+    mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const box = await showQr(userEvent.setup());
+    expect(await within(box).findByText('Đã từ chối trên điện thoại')).toBeTruthy();
+    expect(within(box).getByRole('button', { name: 'Tạo mã mới' })).toBeTruthy();
+  });
+
+  it('reloads the lists when the dialog is closed while the account is being created', async () => {
+    let release: (response: Response) => void = () => undefined;
+    postRoute = () =>
+      new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+    const calls = mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const user = userEvent.setup();
+    const box = await showQr(user);
+    await user.click(within(box).getByRole('button', { name: 'Hủy' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const before = calls.filter((c) => c.path === '/channel-accounts' && c.method === 'GET').length;
+    release(json(account(NEW, uid(4), { sessionState: 'qr_required', displayName: null }), 201));
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.path === '/channel-accounts' && c.method === 'GET').length,
+      ).toBeGreaterThan(before),
     );
   });
 
@@ -248,11 +313,15 @@ describe('connecting a branch', () => {
     [problem(403, 'FORBIDDEN'), 'Bạn không có quyền thực hiện thao tác này.'],
   ])('keeps a failed creation in the dialog (%#)', async (answer, sentence) => {
     postRoute = () => answer.clone();
-    mockApi(routes(owner));
+    const calls = mockApi(routes(owner));
     renderScreen(<ChannelPage />);
+    await screen.findByRole('table', { name: 'Tài khoản Zalo theo cơ sở' });
+    const lists = () => calls.filter((c) => c.path === '/channel-accounts' && c.method === 'GET');
+    const before = lists().length;
     const box = await showQr(userEvent.setup());
     expect(await within(box).findByText(sentence)).toBeTruthy();
     expect(within(box).queryByRole('img')).toBeNull();
+    await waitFor(() => expect(lists().length).toBeGreaterThan(before)); // the list reloads
   });
 
   it('keeps trying when the QR store is unavailable', async () => {

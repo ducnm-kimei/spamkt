@@ -1,5 +1,8 @@
 // The owner's channel alerts (US-CH-07; wireframe note 14; brainstorm D10). Pure: the bar calls it
 // on every clock tick, because "disconnected for more than 5 minutes" has no event of its own.
+// Not `channelAvailabilityOf` (@spamkt/shared): that one also degrades `connecting` after 5 minutes
+// and `connected` without a recent probe (the staff banner's rule). US-CH-07 alerts the owner only
+// on qr_required, taken_over, blocked and a disconnection longer than 5 minutes.
 import { CHANNEL_DEGRADED_AFTER_MS, type ChannelHealthItem } from '@spamkt/shared';
 
 const ALWAYS = new Set<ChannelHealthItem['sessionState']>(['qr_required', 'taken_over', 'blocked']);

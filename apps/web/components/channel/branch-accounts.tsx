@@ -56,7 +56,6 @@ export function BranchAccounts({
       <span>{account ? t(sessionStateKey(account.sessionState)) : t('state.notConnected')}</span>
     </span>
   );
-  const unconnected = rows?.filter((row) => row.account === null) ?? [];
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-3">
@@ -104,26 +103,23 @@ export function BranchAccounts({
               </TableBody>
             </Table>
           </div>
-          {/* Below `sm` the health cards cover connected branches; only the others are listed. */}
-          {unconnected.length > 0 ? (
-            <ul
-              aria-label={t('accounts.unconnected')}
-              className="flex flex-col divide-y divide-line rounded-lg border border-line bg-surface-raised sm:hidden"
-            >
-              {unconnected.map((row) => (
-                <li
-                  key={row.branch.id}
-                  className="flex flex-wrap items-center justify-between gap-2 p-4 text-sm"
-                >
-                  <span className="flex flex-col gap-1">
-                    <span className="font-medium">{row.branch.name}</span>
-                    {state(null)}
-                  </span>
-                  {renderActions?.(row)}
-                </li>
-              ))}
-            </ul>
-          ) : null}
+          {/* Below `sm`: one card per branch with its actions, built from the account list, so
+              the owner can act even when the health board failed or lacks the account. */}
+          <ul
+            aria-label={t('accounts.cards')}
+            className="flex flex-col divide-y divide-line rounded-lg border border-line bg-surface-raised sm:hidden"
+          >
+            {rows.map((row) => (
+              <li key={row.branch.id} className="flex flex-col gap-2 p-4 text-sm">
+                <span className="font-medium">{row.branch.name}</span>
+                <span>
+                  {state(row.account)}
+                  {row.account?.displayName ? ` · ${row.account.displayName}` : null}
+                </span>
+                {renderActions?.(row)}
+              </li>
+            ))}
+          </ul>
         </>
       ) : null}
     </section>

@@ -3,7 +3,7 @@
 // API returns for the user's scope (a removed account is not returned). A table from `sm` up, one
 // card per account below it. Times in Asia/Ho_Chi_Minh through use-intl: the time alone on the day
 // of `asOf`, the date and time otherwise. Reason codes become labels; a raw code is never shown.
-import { useId, type ReactNode } from 'react';
+import { useId } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import {
@@ -17,9 +17,7 @@ import {
 import { sessionStateKey, stateGlyph, statusReasonKey } from '@/lib/channel/labels';
 import { useChannelHealth, type ChannelHealthRow } from '@/lib/channel/queries';
 
-export function HealthBoard({
-  renderActions,
-}: Readonly<{ renderActions?: (branchId: string) => ReactNode }>) {
+export function HealthBoard() {
   const t = useTranslations('channel');
   const format = useFormatter();
   const headingId = useId();
@@ -133,7 +131,6 @@ export function HealthBoard({
                 <span className="text-ink-muted">
                   {t('board.cardStats', { time: when(row.lastEventAt), count: row.drops24h })}
                 </span>
-                {renderActions ? <div className="pt-1">{renderActions(row.branchId)}</div> : null}
               </li>
             ))}
           </ul>
