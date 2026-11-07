@@ -53,19 +53,22 @@ type MessageRow = Pick<
   conversationId: string;
   channelAccountId: string;
   contentKind: ReturnType<typeof contentKindOf>;
+  /** Only for `link` (linkUrlOf), else null. */
+  linkUrl: string | null;
   zaloMsgId: string;
   providerTs: string | null;
   recalledAt: string | null;
 };
+const MEDIA_KINDS = new Set<MessageRow['contentKind']>(['photo', 'video', 'file', 'voice']);
 export async function insertMessage(tx: Tx, row: MessageRow): Promise<void> {
   await tx.execute(sql`
     INSERT INTO messages (id, tenant_id, sent_at, conversation_id, channel_account_id, direction,
       origin, msg_type, content_kind, text, quote_msg_id, sender_uid, sender_name, zalo_msg_id,
-      cli_msg_id, provider_ts, received_at, recalled_at)
+      cli_msg_id, provider_ts, received_at, recalled_at, link_url)
     VALUES (${row.id}, current_setting('app.tenant_id')::uuid, ${row.sentAt}, ${row.conversationId},
       ${row.channelAccountId}, ${row.direction}, ${row.origin}, ${row.msgType}, ${row.contentKind},
       ${row.text}, ${row.quoteMsgId}, ${row.senderUid}, ${row.senderName}, ${row.zaloMsgId},
-      ${row.cliMsgId}, ${row.providerTs}, ${row.receivedAt}, ${row.recalledAt})
+      ${row.cliMsgId}, ${row.providerTs}, ${row.receivedAt}, ${row.recalledAt}, ${row.linkUrl})
   `);
   // Keep the recalled row for durable dedupe, without notifying or fetching its content.
   if (row.recalledAt !== null) return;
@@ -77,7 +80,9 @@ export async function insertMessage(tx: Tx, row: MessageRow): Promise<void> {
     origin: row.origin,
     contentKind: row.contentKind,
   });
-  if (!row.attachment || row.contentKind === 'text' || row.contentKind === 'unsupported') return;
+  // Only downloadable media get an attachment row: a sticker has catalogue ids, no file of its own
+  // (it renders from contentKind), and a link's address is message content (link_url).
+  if (!row.attachment || !MEDIA_KINDS.has(row.contentKind)) return;
   const media = mediaRefSchema.safeParse({
     tenantId: row.tenantId,
     channelAccountId: row.channelAccountId,

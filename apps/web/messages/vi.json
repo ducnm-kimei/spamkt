@@ -1050,6 +1050,7 @@
     "message": {
       "recalled": "Tin nhắn đã bị thu hồi",
       "unsupported": "Tin nhắn loại chưa hỗ trợ, xem trên điện thoại",
+      "sticker": "Sticker",
       "otherDevice": "Gửi từ thiết bị khác",
       "campaign": "Campaign",
       "state": {

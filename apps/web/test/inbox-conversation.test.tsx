@@ -288,6 +288,22 @@ describe('Conversation: every message kind and state', () => {
       ],
     }),
     msg(14, { text: '<b>x</b>' }),
+    // S2-21c: a link preview (title + address), one without a title, an unsafe address and a
+    // sticker whose legacy failed row is not drawn.
+    msg(15, {
+      contentKind: 'link',
+      text: 'Bảng giá spa',
+      linkUrl: 'https://spa.example.vn/gia?x=1',
+    }),
+    msg(16, { contentKind: 'link', text: null, linkUrl: 'https://spa.example.vn/khuyen-mai' }),
+    msg(17, { contentKind: 'link', text: 'Lừa đảo', linkUrl: 'javascript:alert(1)' }),
+    msg(18, {
+      contentKind: 'sticker',
+      text: null,
+      attachments: [
+        attachment(84, { kind: 'sticker', status: 'failed', url: null, thumbnailUrl: null }),
+      ],
+    }),
   ];
 
   it('draws text, send states, labels and media as display only', async () => {
@@ -327,6 +343,19 @@ describe('Conversation: every message kind and state', () => {
 
     expect(log.getByText('<b>x</b>')).toBeTruthy();
     expect(container.querySelector('b')).toBeNull();
+
+    expect(log.getByText('Bảng giá spa')).toBeTruthy();
+    const link = log.getByRole('link', { name: 'https://spa.example.vn/gia?x=1' });
+    expect(link.getAttribute('href')).toBe('https://spa.example.vn/gia?x=1');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(log.getByRole('link', { name: 'https://spa.example.vn/khuyen-mai' })).toBeTruthy();
+    expect(log.getByText('Lừa đảo')).toBeTruthy();
+    expect(container.querySelector('a[href^="javascript"]')).toBeNull();
+    expect(log.queryByText(/javascript:/)).toBeNull();
+    expect(log.getByText('Sticker')).toBeTruthy();
+    // Only msg 12's failed photo offers a reload; the sticker's legacy failed row is not drawn.
+    expect(log.getAllByText('Không tải được tệp')).toHaveLength(1);
 
     // S2-17d (canSend): [Gửi lại] only for the retryable failure and the unknown result, never
     // for the blocked one; the composer itself is tested in inbox-composer.test.tsx.

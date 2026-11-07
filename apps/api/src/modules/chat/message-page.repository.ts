@@ -51,6 +51,9 @@ export function buildMessagePageQuery(
       contentKind: messages.contentKind,
       text: sql<string | null>`CASE WHEN ${messages.recalledAt} IS NULL THEN ${messages.text} END`,
       recalled: sql<boolean>`(${messages.recalledAt} IS NOT NULL)`.mapWith(Boolean),
+      linkUrl: sql<
+        string | null
+      >`CASE WHEN ${messages.recalledAt} IS NULL THEN ${messages.linkUrl} END`,
       sendStatus: messages.sendStatus,
       sendError: messages.sendError,
       externalMessageId: messages.externalMessageId,
