@@ -18,6 +18,7 @@ import {
 } from '../../src/modules/channel/channel-account.repository.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { relayOwnership } from '../../src/platform/outbox/relay.js';
+import { platformHealthRow } from '../support/platform-health.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 async function fixture() {
@@ -297,5 +298,59 @@ describe('channel account lifecycle helpers', () => {
         desiredState: 'running',
       });
     });
+  });
+});
+
+// S2-18b, Q-25 (b), erd.md decision 15: connect and remove sync the platform copy in their own
+// transaction (read back as spa_platform); requestRunning (desired_state) is not mirrored.
+describe('platform health copy', () => {
+  it('creates a qr_required row on connect and deletes it on removal, per tenant', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    const own = await create(a);
+    const foreign = await create(b);
+    if (!own.ok || !foreign.ok) throw new Error('fixture refused');
+    expect(await platformHealthRow(own.id)).toMatchObject({
+      accountTenantId: a.tenantId,
+      kind: 'zalo_personal',
+      sessionState: 'qr_required',
+      statusReason: null,
+      closeCode: null,
+      lastEventAt: null,
+      lastProbeAt: null,
+      recentDrops: [],
+    });
+    const foreignBefore = await platformHealthRow(foreign.id);
+    expect(foreignBefore).toMatchObject({ accountTenantId: b.tenantId });
+    expect(await withTenant(a.tenantId, (tx) => markChannelAccountRemoved(tx, own.id))).toBe(1);
+    expect(await platformHealthRow(own.id)).toBeUndefined();
+    expect(await withTenant(a.tenantId, (tx) => markChannelAccountRemoved(tx, own.id))).toBe(0);
+    expect(await platformHealthRow(own.id)).toBeUndefined();
+    expect(await platformHealthRow(foreign.id)).toEqual(foreignBefore);
+  });
+  it('writes no row when the connecting transaction rolls back', async () => {
+    const a = await fixture();
+    const id = uuidv7();
+    await expect(
+      withTenant(a.tenantId, async (tx) => {
+        expect(await createChannelAccount(tx, { ...a, id }, 1)).toEqual({ ok: true, id });
+        throw new Error('ROLLBACK_AFTER_CONNECT');
+      }),
+    ).rejects.toThrow('ROLLBACK_AFTER_CONNECT');
+    expect(await platformHealthRow(id)).toBeUndefined();
+  });
+  it('leaves the row untouched on requestRunning', async () => {
+    const a = await fixture();
+    const result = await create(a);
+    if (!result.ok) throw new Error('fixture refused');
+    const before = await platformHealthRow(result.id);
+    expect(before).toMatchObject({ sessionState: 'qr_required' });
+    await withTenant(a.tenantId, async (tx) => {
+      await tx.execute(
+        sql`UPDATE channel_accounts SET desired_state = 'stopped' WHERE id = ${result.id}`,
+      );
+      expect(await requestRunning(tx, result.id)).toBe(1);
+    });
+    expect(await platformHealthRow(result.id)).toEqual(before);
   });
 });

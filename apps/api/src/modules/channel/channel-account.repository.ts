@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { channelAccounts } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import type { AccountOwnership } from '../../platform/queue/index.js';
+import { syncPlatformChannelHealth } from './platform-health-sync.js';
 
 // Every SELECT-granted column except sessionEnc. Never select without this projection;
 // never use Drizzle insert or an empty returning clause on this table (column grants).
@@ -97,6 +98,7 @@ export async function createChannelAccount(
     INSERT INTO channel_accounts (id, tenant_id, branch_id, kind, created_by)
     VALUES (${id}, ${input.tenantId}, ${input.branchId}, ${input.kind}, ${input.createdBy})
   `);
+  await syncPlatformChannelHealth(tx, id);
   return { ok: true, id };
 }
 
@@ -178,5 +180,8 @@ export async function markChannelAccountRemoved(tx: Tx, id: string): Promise<num
     SET lifecycle = 'removed', desired_state = 'stopped', removed_at = now(), updated_at = now()
     WHERE id = ${id} AND lifecycle = 'active'
   `);
-  return result.rowCount ?? 0;
+  const removed = result.rowCount ?? 0;
+  // The definer deletes the platform row of a removed account.
+  if (removed === 1) await syncPlatformChannelHealth(tx, id);
+  return removed;
 }

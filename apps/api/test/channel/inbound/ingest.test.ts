@@ -21,6 +21,7 @@ import {
 import { createTestTenant } from '../../support/tenant-fixture.js';
 import { createProvisionedTenant } from '../../support/provisioned-tenant-fixture.js';
 import { createTestStreams } from '../../support/zalo-stream.js';
+import { platformHealthRow } from '../../support/platform-health.js';
 
 const connection = {
   host: process.env.REDIS_HOST ?? 'redis',
@@ -78,7 +79,7 @@ async function fixture(tenantId = '') {
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 async function append(
   f: Fixture,
-  payload: { listener: string; payload: unknown } = envelope,
+  payload: { listener: string; payload: unknown; receivedAt?: string } = envelope,
 ): Promise<StreamRecord> {
   const ref = await f.streams.appendRaw(f, payload);
   const rows = await redis.xrange(zaloEventsStreamKey(f.channelAccountId), ref.id, ref.id);
@@ -407,6 +408,33 @@ describe('tenant checked ingest', () => {
       expect((await rows(f)).rows).toHaveLength(0);
     },
   );
+  // S2-18b, erd.md decision 15: touchLastEvent syncs the platform copy, which only copies
+  // last_event_at when it advances by 60 seconds or more; an older raw event writes nothing.
+  it('syncs the platform last_event_at from raw events, per tenant', async () => {
+    const f = await fixture();
+    const other = await fixture();
+    const otherBefore = await platformHealthRow(other.channelAccountId);
+    expect(otherBefore).toMatchObject({ accountTenantId: other.tenantId, lastEventAt: null });
+    const t = Date.now() - 120_000;
+    const at = (ms: number) => new Date(t + ms).toISOString();
+    const process = createIngestProcessor({});
+    const ingestAt = async (ms: number) =>
+      expect(
+        await process(await append(f, { listener: 'message', payload: {}, receivedAt: at(ms) })),
+      ).toEqual({ kind: 'ack' });
+    const lastEventAt = async () => (await platformHealthRow(f.channelAccountId))?.lastEventAt;
+    await ingestAt(0);
+    expect(await lastEventAt()).toBe(t);
+    await ingestAt(10_000);
+    expect(await lastEventAt()).toBe(t);
+    await ingestAt(70_000);
+    expect(await lastEventAt()).toBe(t + 70_000);
+    const before = await platformHealthRow(f.channelAccountId);
+    await ingestAt(5_000);
+    expect(await platformHealthRow(f.channelAccountId)).toEqual(before);
+    expect((await rows(f)).rows).toHaveLength(4);
+    expect(await platformHealthRow(other.channelAccountId)).toEqual(otherBefore);
+  });
   it('rejects non-object raw envelopes without committing', async () => {
     const f = await fixture();
     const raw = await append(f);

@@ -4,6 +4,7 @@ import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/log
 import type { Tx } from '../../../platform/db/index.js';
 import type { IngestHandlers } from './ingest.js';
 import { CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT, writeChatEvent } from '../../chat/chat-events.js';
+import { syncPlatformChannelHealth } from '../platform-health-sync.js';
 
 export const createStatusLogger = (level: LogLevel, destination?: DestinationStream) =>
   createLogger<'ingest.status', { channelAccountId?: unknown; code?: unknown }>(
@@ -36,6 +37,7 @@ export function createStatusHandler(
       await tx.execute(
         sql`UPDATE channel_accounts SET last_probe_at = GREATEST(last_probe_at, ${event.lastProbeAt}::timestamptz) WHERE id = ${account.id}`,
       );
+      await syncPlatformChannelHealth(tx, account.id);
       return;
     }
     await tx.execute(sql`UPDATE channel_accounts SET session_state = ${event.state}, status_reason = ${event.reason},
@@ -43,21 +45,26 @@ export function createStatusHandler(
       last_probe_at = GREATEST(last_probe_at, ${event.lastProbeAt}::timestamptz),
       last_connected_at = CASE WHEN ${event.state} = 'connected' THEN ${event.at}::timestamptz ELSE last_connected_at END,
       updated_at = now() WHERE id = ${account.id}`);
-    if (event.state === account.sessionState) return;
-    await tx.execute(sql`INSERT INTO channel_account_status_events
-      (id, tenant_id, channel_account_id, from_state, to_state, reason, close_code, at)
-      VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${account.id}, ${account.sessionState},
-        ${event.state}, ${event.reason}, ${event.closeCode}, ${event.at})`);
-    await writeChatEvent(tx, CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT, {
-      channelAccountId: account.id,
-      state: event.state,
-      reason: event.reason,
-      at: event.at,
-    });
+    if (event.state !== account.sessionState) {
+      await tx.execute(sql`INSERT INTO channel_account_status_events
+        (id, tenant_id, channel_account_id, from_state, to_state, reason, close_code, at)
+        VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${account.id}, ${account.sessionState},
+          ${event.state}, ${event.reason}, ${event.closeCode}, ${event.at})`);
+      await writeChatEvent(tx, CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT, {
+        channelAccountId: account.id,
+        state: event.state,
+        reason: event.reason,
+        at: event.at,
+      });
+    }
+    // After the status event insert: the copy's recent drops are counted from that history.
+    await syncPlatformChannelHealth(tx, account.id);
   };
 }
 export const statusHandler: IngestHandlers['status'] = createStatusHandler();
 export async function touchLastEvent(tx: Tx, accountId: string, at: string): Promise<void> {
-  await tx.execute(sql`UPDATE channel_accounts SET last_event_at = GREATEST(COALESCE(last_event_at, ${at}::timestamptz), ${at}::timestamptz),
-    updated_at = now() WHERE id = ${accountId} AND (last_event_at IS NULL OR last_event_at < ${at}::timestamptz)`);
+  const result = await tx.execute(sql`
+    UPDATE channel_accounts SET last_event_at = GREATEST(COALESCE(last_event_at, ${at}::timestamptz), ${at}::timestamptz),
+      updated_at = now() WHERE id = ${accountId} AND (last_event_at IS NULL OR last_event_at < ${at}::timestamptz)`);
+  if ((result.rowCount ?? 0) > 0) await syncPlatformChannelHealth(tx, accountId);
 }
