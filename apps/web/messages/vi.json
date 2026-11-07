@@ -759,7 +759,9 @@
   },
   "channel": {
     "title": "Kênh Zalo",
-    "notice": "Lưu ý vận hành: không mở Zalo Web/PC bằng tài khoản đã kết nối (phiên sẽ bị ngắt). App Zalo trên điện thoại vẫn dùng bình thường. Lịch sử chat chỉ có từ lúc kết nối.",
+    "notice": "Lưu ý vận hành: không mở Zalo Web bằng tài khoản đã kết nối (phiên sẽ bị ngắt). Zalo PC và app Zalo trên điện thoại vẫn dùng bình thường. Lịch sử chat chỉ có từ lúc kết nối.",
+    "noticeMore": "Chi tiết",
+    "noticeMoreLabel": "Xem hướng dẫn vận hành Zalo",
     "loading": "Đang tải…",
     "loadError": "Không tải được.",
     "retry": "Thử lại",
@@ -817,7 +819,7 @@
       "before": "Trước khi quét:",
       "ruleOwnAccount": "Dùng tài khoản Zalo của cơ sở, không dùng Zalo cá nhân của nhân viên.",
       "ruleHistory": "Lịch sử chat chỉ có từ lúc kết nối.",
-      "ruleNoWeb": "Không mở Zalo Web/PC bằng tài khoản này.",
+      "ruleNoWeb": "Không mở Zalo Web bằng tài khoản này (Zalo PC và điện thoại dùng bình thường).",
       "cancel": "Hủy",
       "showQr": "Hiện mã QR",
       "liveConfirm": "Tài khoản vừa kết nối. Quét lại sẽ ngắt phiên hiện tại; tin khách vẫn được lấy bù sau khi quét."
@@ -884,6 +886,109 @@
       "more": "và {count} cơ sở khác",
       "open": "Mở Kênh Zalo",
       "dismiss": "Ẩn cảnh báo"
+    },
+    "guide": {
+      "title": "Hướng dẫn vận hành Zalo",
+      "intro": "Dành cho Chủ sở hữu và Quản lý cơ sở. Hệ thống nhận và gửi tin Zalo thay cho cơ sở; làm đúng các điều dưới đây để không bỏ lỡ tin của khách.",
+      "back": "Quay lại Kênh Zalo",
+      "before": {
+        "title": "Trước khi kết nối",
+        "ownAccount": "Dùng tài khoản Zalo của cơ sở, không dùng Zalo cá nhân của nhân viên.",
+        "ownerOnly": "Chỉ Chủ sở hữu kết nối, quét QR lại và gỡ tài khoản Zalo. Quản lý chỉ xem bảng sức khỏe kết nối.",
+        "oneAccount": "Mỗi cơ sở kết nối một tài khoản Zalo.",
+        "history": "Lịch sử chat chỉ có từ lúc kết nối: tin nhắn trước đó không lấy về được."
+      },
+      "connect": {
+        "title": "Kết nối bằng mã QR",
+        "open": "Vào Cài đặt → Kênh Zalo, bấm \"{connect}\" ở dòng của cơ sở, đọc lưu ý rồi bấm \"{showQr}\".",
+        "scan": "Trên điện thoại đang đăng nhập Zalo của cơ sở: mở Zalo → biểu tượng QR → quét mã trên màn hình → xác nhận.",
+        "wait": "Chờ trạng thái chuyển \"{connecting}\" rồi \"{connected}\", không cần tải lại trang. Từ lúc này tin khách nhắn sẽ về hộp chat.",
+        "expiry": "Mã QR chỉ dùng được trong ít phút. Hết hạn thì bấm \"{newCode}\" rồi quét ngay.",
+        "note": "Đang mở trang này trên chính điện thoại cần quét thì không quét được: mở trang trên máy tính hoặc thiết bị khác."
+      },
+      "devices": {
+        "title": "Zalo Web, Zalo PC và điện thoại",
+        "web": "Không mở Zalo Web (Zalo trên trình duyệt) bằng tài khoản đã kết nối. Mở Zalo Web sẽ ngắt kết nối của hệ thống: trạng thái thành \"{takenOver}\" và hệ thống không tự kết nối lại.",
+        "pc": "Zalo PC (ứng dụng Zalo trên máy tính) dùng song song được, không làm ngắt kết nối.",
+        "phone": "App Zalo trên điện thoại dùng bình thường. Tin nhân viên trả lời trực tiếp trên điện thoại vẫn về hệ thống, có nhãn \"{otherDevice}\".",
+        "author": "Hệ thống không biết ai gõ tin trên điện thoại. Muốn tin được ghi theo nhân viên thì trả lời từ hộp chat."
+      },
+      "states": {
+        "title": "Đọc trạng thái kết nối",
+        "intro": "Trạng thái hiện ở danh sách cơ sở và ở bảng \"{board}\". Mỗi trạng thái có ký hiệu riêng, không chỉ dựa vào màu.",
+        "connected": {
+          "meaning": "Đang nhận tin bình thường.",
+          "action": "Không cần làm gì."
+        },
+        "connecting": {
+          "meaning": "Hệ thống đang đăng nhập Zalo.",
+          "action": "Chờ trong ít phút."
+        },
+        "unconfirmed": {
+          "meaning": "Đã kết nối nhưng hơn 3 phút chưa có phản hồi kiểm tra; kết nối có thể đã chết.",
+          "action": "Thường tự chuyển sang \"{disconnected}\" rồi kết nối lại. Kéo dài thì báo hỗ trợ."
+        },
+        "disconnected": {
+          "meaning": "Mất kết nối; hệ thống đang tự kết nối lại và sẽ lấy bù tin bị lỡ.",
+          "action": "Chờ, không cần quét lại."
+        },
+        "qr_required": {
+          "meaning": "Phiên Zalo đã hết, cần quét mã QR.",
+          "action": "Chủ sở hữu bấm \"{rescan}\" rồi quét."
+        },
+        "taken_over": {
+          "meaning": "Có người mở Zalo Web bằng tài khoản này nên phiên của hệ thống bị ngắt.",
+          "action": "Đóng Zalo Web ở nơi đã mở, rồi Chủ sở hữu bấm \"{rescan}\" và quét bằng đúng tài khoản cũ."
+        },
+        "blocked": {
+          "meaning": "Hệ thống đã ngừng tự kết nối lại vì lỗi lặp lại nhiều lần. Trang này không quét lại được tài khoản ở trạng thái này.",
+          "action": "Liên hệ hỗ trợ."
+        },
+        "board": {
+          "lastEvent": "\"{column}\": lần cuối hệ thống nhận được sự kiện từ Zalo.",
+          "lastProbe": "\"{column}\": lần cuối Zalo trả lời lần kiểm tra kết nối (mỗi phút một lần).",
+          "drops": "\"{column}\": số lần rời \"{connected}\" trong 24 giờ qua; con số tăng đều mỗi ngày thì báo hỗ trợ.",
+          "reason": "\"{column}\": lý do của lần đổi trạng thái gần nhất."
+        },
+        "alert": "Khi phiên rớt, Chủ sở hữu thấy thanh cảnh báo ở đầu mọi trang; nhân viên thấy dòng báo mất kết nối trong hộp chat."
+      },
+      "rescan": {
+        "title": "Quét QR lại",
+        "when": "Dùng khi trạng thái là \"{qrRequired}\" hoặc \"{takenOver}\". Đang \"{connected}\" mà bấm \"{rescan}\" thì hệ thống hỏi xác nhận vì phiên hiện tại sẽ bị ngắt.",
+        "sameAccount": "Phải quét bằng đúng tài khoản Zalo đã kết nối. Quét bằng tài khoản khác sẽ bị từ chối; muốn đổi sang tài khoản Zalo khác thì gỡ tài khoản cũ rồi kết nối mới."
+      },
+      "remove": {
+        "title": "Gỡ tài khoản Zalo",
+        "how": "Bấm \"{remove}\", gõ đúng tên cơ sở để xác nhận.",
+        "after": "Sau khi gỡ: ngừng nhận tin mới; hội thoại và tin cũ vẫn xem được nhưng không gửi được nữa; tin đang chờ gửi bị hủy."
+      },
+      "trouble": {
+        "title": "Sự cố thường gặp",
+        "missing": {
+          "q": "Khách nói đã nhắn mà hộp chat không có tin?",
+          "a": "Xem bảng sức khỏe: nếu không phải \"{connected}\", làm theo mục \"{statesTitle}\". Tin nhắn trước lúc kết nối không lấy về được."
+        },
+        "expired": {
+          "q": "Mã QR hết hạn?",
+          "a": "Bấm \"{newCode}\" và quét ngay."
+        },
+        "declined": {
+          "q": "Lỡ bấm từ chối trên điện thoại?",
+          "a": "Tạo mã mới, quét lại và bấm xác nhận trên điện thoại."
+        },
+        "wrongAccount": {
+          "q": "Quét nhầm tài khoản Zalo khác?",
+          "a": "Quét lại bằng đúng tài khoản của cơ sở. Muốn đổi tài khoản thì gỡ rồi kết nối mới."
+        },
+        "unknown": {
+          "q": "Tin gửi hiện \"{unknown}\"?",
+          "a": "Hệ thống không chắc tin đã tới khách. Kiểm tra trên Zalo của cơ sở trước; chỉ gửi lại khi chắc tin chưa tới, để khách không nhận hai lần."
+        },
+        "slow": {
+          "q": "Tin gửi đi tới chậm?",
+          "a": "Tin gửi được xếp hàng và giãn cách để bảo vệ tài khoản Zalo; gửi nhiều tin liên tiếp sẽ tới chậm hơn."
+        }
+      }
     }
   },
   "inbox": {

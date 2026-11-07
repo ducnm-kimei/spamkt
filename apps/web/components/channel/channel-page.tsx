@@ -3,6 +3,7 @@
 // with channel.view sees the health board of the accounts the API scopes to them; the owner
 // (channel.connect, display only: the API checks it) also gets the branch list and the actions.
 // Without channel.view: the 403 page and no channel request at all.
+import Link from 'next/link';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
 import { can, useMe } from '@/lib/auth/use-me';
@@ -32,7 +33,14 @@ function ChannelScreen({ owner }: Readonly<{ owner: boolean }>) {
     <main className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6">
       <h1 className="text-2xl font-bold text-balance">{t('title')}</h1>
       <p role="note" className="rounded-lg border border-line bg-surface-raised p-4 text-sm">
-        {t('notice')}
+        {t('notice')}{' '}
+        <Link
+          href="/cai-dat/kenh-zalo/huong-dan"
+          aria-label={t('noticeMoreLabel')}
+          className="text-brand underline-offset-4 hover:underline"
+        >
+          {t('noticeMore')}
+        </Link>
       </p>
       {owner ? (
         <BranchAccounts
