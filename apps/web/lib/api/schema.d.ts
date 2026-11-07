@@ -1422,13 +1422,19 @@ export interface components {
     InboxMessageDto: {
       attachments: components['schemas']['InboxAttachmentDto'][];
       /** @enum {string} */
-      contentKind: 'text' | 'sticker' | 'photo' | 'video' | 'file' | 'voice' | 'unsupported';
+      contentKind:
+        'text' | 'sticker' | 'photo' | 'video' | 'file' | 'voice' | 'link' | 'unsupported';
       /** @enum {string} */
       direction: 'inbound' | 'outbound';
       /** Format: uuid */
       externalMessageId: string | null;
       /** Format: uuid */
       id: string;
+      /**
+       * Format: uri
+       * @description link only: the shared http(s) page; absent if recalled or a phone would be masked.
+       */
+      linkUrl?: string;
       /** @enum {string} */
       origin: 'customer' | 'other_device' | 'staff' | 'campaign';
       recalled: boolean;

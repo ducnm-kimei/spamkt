@@ -300,6 +300,39 @@ describe('GET /conversations/:id/messages', () => {
     expect(outside.reply.text).not.toContain(RAW_NAME);
   });
 
+  it('a link message carries its address; a phone in it or a recall leaves it out (S2-21c)', async () => {
+    const urls = ['https://spa.example.vn/gia', 'https://zalo.example.vn/0912345678'];
+    const ids = [uuidv7(), uuidv7(), uuidv7()];
+    await withTenant(ta, async (tx) => {
+      for (const [i, id] of ids.entries())
+        await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+            channel_account_id, direction, origin, msg_type, content_kind, text, zalo_msg_id,
+            received_at, link_url, recalled_at)
+          SELECT ${id}, tenant_id, now() + ${i}::int * interval '1 second', id, channel_account_id,
+            'inbound', 'customer', 'chat.recommended', 'link', 'Bảng giá', ${`z-${uuidv7()}`},
+            now(), ${urls[i] ?? urls[0]!}, ${i === 2 ? sql`now()` : sql`NULL`}
+          FROM conversations WHERE id = ${c.c5}`);
+    });
+    const linksOf = async (actor: SignedIn) => {
+      const reply = await call('GET', `/conversations/${c.c5}/messages`, actor);
+      expect(reply.status).toBe(200);
+      const items = page(reply.text).items;
+      expect(items.filter((m) => !ids.includes(m.id)).every((m) => !('linkUrl' in m))).toBe(true);
+      return ids.map((id) => items.find((m) => m.id === id)!);
+    };
+    const owner = await linksOf(actors.owner!);
+    expect(owner.map((m) => [m.contentKind, m.linkUrl, m.attachments])).toEqual([
+      ['link', urls[0], []],
+      ['link', urls[1], []],
+      ['link', undefined, []],
+    ]);
+    expect(owner[2]).toMatchObject({ recalled: true, text: null });
+    // Manager on c5: masked (customer of another branch), so the address with a phone is gone.
+    const manager = await linksOf(actors.manager!);
+    expect(manager.map((m) => m.linkUrl)).toEqual([urls[0], undefined, undefined]);
+    expect(texts.at(-1)).not.toContain('0912345678');
+  });
+
   it('attachment file names follow the same phoneFull (masked, cut back to the schema)', async () => {
     const filesOf = async (actor: SignedIn) => {
       const reply = await call('GET', `/conversations/${c.c1}/messages`, actor);

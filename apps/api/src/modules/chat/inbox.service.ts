@@ -72,6 +72,9 @@ const cutOf =
     return shown === null || shown === text ? shown : [...shown].slice(0, max).join('');
   };
 const textOf = cutOf(20000);
+/** A link with a phone in it is left out unless phoneFull (a masked address is no address). */
+const linkOf = (url: string | null, phoneFull: boolean) =>
+  url !== null && nameOf(url, phoneFull) === url ? { linkUrl: url } : {};
 const fileNameOf = cutOf(2000);
 
 function cursorOf(cursor: string | undefined): InboxCursor | undefined {
@@ -263,6 +266,7 @@ export class InboxService {
         // Staff names are not masked; a name means the join found the sending user.
         sentBy: row.sentByName === null ? null : { id: row.sentByUserId!, name: row.sentByName },
         senderName: nameOf(row.senderName, phoneFull),
+        ...linkOf(row.linkUrl, phoneFull),
         attachments: row.recalled
           ? []
           : views.filter((v) => v.messageId === row.id).map((v) => v.view),

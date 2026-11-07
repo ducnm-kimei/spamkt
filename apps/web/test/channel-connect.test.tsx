@@ -18,14 +18,18 @@ import {
   type Call,
 } from './helpers/api-harness';
 
+// The realtime stand-in keeps the latest handler per event, so a test can emit one.
+const realtime = vi.hoisted(() => new Map<string, (payload: unknown) => void>());
 vi.mock('@/lib/realtime/realtime-provider', () => ({
   useRealtimeSync: () => undefined,
-  useRealtimeEvent: () => undefined,
+  useRealtimeEvent: (event: string, handler: (payload: unknown) => void) =>
+    void realtime.set(event, handler),
 }));
 
 beforeAll(polyfillDialog);
 afterEach(() => {
   cleanup();
+  realtime.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -570,6 +574,122 @@ describe('connecting a branch', () => {
           calls.filter((c) => c.path === `/channel-accounts/${NEW}/rescan`).map((c) => c.body),
         ).toEqual([{}, { confirm: true }]),
       );
+    });
+  });
+  describe('S2-21b: qr_required with no code and no reason', () => {
+    const user = () => userEvent.setup({ advanceTimers: (ms) => void vi.advanceTimersByTime(ms) });
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const rescans = (calls: Call[]) =>
+      calls.filter((c) => c.path === `/channel-accounts/${NEW}/rescan`);
+
+    it('says the code is being made for 1 minute, then offers a new one', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      // The attempt started elsewhere: the first qr_required answer settles it.
+      postRoute = () =>
+        json(account(NEW, uid(4), { sessionState: 'disconnected', displayName: null }), 201);
+      qrRoute = () => qrAnswer({});
+      const calls = mockApi(routes(owner));
+      renderScreen(<ChannelPage />);
+      const u = user();
+      const box = await showQr(u);
+      expect(await within(box).findByText('Đang tạo mã QR…')).toBeTruthy();
+      await advance(54_000);
+      expect(within(box).getByText('Đang tạo mã QR…')).toBeTruthy();
+      expect(within(box).queryByRole('button', { name: 'Tạo mã mới' })).toBeNull();
+      await advance(8_000);
+      expect(await within(box).findByText(/Chưa nhận được mã QR/)).toBeTruthy();
+      expect(within(box).queryByText('Mã QR đã hết hạn')).toBeNull();
+      await u.click(within(box).getByRole('button', { name: 'Tạo mã mới' }));
+      await waitFor(() =>
+        expect(rescans(calls)).toEqual([expect.objectContaining({ method: 'POST', body: {} })]),
+      );
+    });
+
+    it('confirms, not "expired", once a drawn code goes before its expiry, then connects', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let phase: 'code' | 'gone' | 'connected' = 'code';
+      qrRoute = () => {
+        if (phase === 'code') return qrAnswer({ qr: image(20_000) });
+        if (phase === 'gone') return qrAnswer({});
+        connected = true;
+        return qrAnswer({ sessionState: 'connected' });
+      };
+      mockApi(routes(owner));
+      renderScreen(<ChannelPage />);
+      const box = await showQr(user());
+      expect(await within(box).findByText('Đang chờ quét…')).toBeTruthy();
+      expect(within(box).getByRole('img', { name: 'Mã QR đăng nhập Zalo' })).toBeTruthy();
+      phase = 'gone';
+      await advance(2_000);
+      expect(await within(box).findByText('Đang xác nhận kết nối…')).toBeTruthy();
+      expect(within(box).getByText(/xác nhận đăng nhập trên điện thoại/)).toBeTruthy();
+      expect(within(box).queryByRole('img')).toBeNull();
+      await advance(40_000); // well past the code's expiry and its 10 s renewal grace
+      expect(within(box).getByText('Đang xác nhận kết nối…')).toBeTruthy();
+      expect(within(box).queryByText('Mã QR đã hết hạn')).toBeNull();
+      expect(within(box).queryByRole('button', { name: 'Tạo mã mới' })).toBeNull();
+      phase = 'connected';
+      await advance(2_000);
+      expect(await within(box).findByText('Đã kết nối')).toBeTruthy();
+      expect(await within(box).findByText('Tài khoản: Spa Hoa Mai Q3')).toBeTruthy();
+    });
+
+    it('offers a new code after 2 minutes of confirming, not before', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let phase: 'code' | 'gone' = 'code';
+      qrRoute = () => (phase === 'code' ? qrAnswer({ qr: image(100_000) }) : qrAnswer({}));
+      const calls = mockApi(routes(owner));
+      renderScreen(<ChannelPage />);
+      const u = user();
+      const box = await showQr(u);
+      await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' });
+      phase = 'gone';
+      await advance(2_000);
+      expect(await within(box).findByText('Đang xác nhận kết nối…')).toBeTruthy();
+      await advance(114_000);
+      expect(within(box).getByText('Đang xác nhận kết nối…')).toBeTruthy();
+      expect(within(box).queryByRole('button', { name: 'Tạo mã mới' })).toBeNull();
+      await advance(8_000);
+      expect(await within(box).findByText(/Chưa xác nhận được kết nối/)).toBeTruthy();
+      expect(within(box).queryByText('Mã QR đã hết hạn')).toBeNull();
+      await u.click(within(box).getByRole('button', { name: 'Tạo mã mới' }));
+      await waitFor(() => expect(rescans(calls)).toHaveLength(1));
+    });
+
+    it('says "expired" when a drawn code outlived its expiry with no replacement', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      // The code stays until its expiry (the gateway clears it then), and no new one comes.
+      let code: ReturnType<typeof image> | null = null;
+      qrRoute = () => {
+        code ??= image(3_000);
+        return qrAnswer({ qr: Date.now() < Date.parse(code.expiresAt) ? code : null });
+      };
+      mockApi(routes(owner));
+      renderScreen(<ChannelPage />);
+      const box = await showQr(user());
+      await within(box).findByRole('img', { name: 'Mã QR đăng nhập Zalo' });
+      await advance(4_000);
+      expect(within(box).queryByText('Đang xác nhận kết nối…')).toBeNull();
+      await advance(10_000);
+      expect(await within(box).findByText('Mã QR đã hết hạn')).toBeTruthy();
+      expect(within(box).getByRole('button', { name: 'Tạo mã mới' })).toBeTruthy();
+    });
+
+    it('reloads the QR at once on channel.status_changed for this account', async () => {
+      qrRoute = () => qrAnswer({});
+      const calls = mockApi(routes(owner));
+      renderScreen(<ChannelPage />);
+      const box = await showQr(userEvent.setup());
+      expect(await within(box).findByText('Đang tạo mã QR…')).toBeTruthy();
+      const emit = realtime.get('channel.status_changed');
+      expect(emit).toBeTypeOf('function');
+      const seen = qrCalls(calls).length;
+      connected = true;
+      qrRoute = () => qrAnswer({ sessionState: 'connected' });
+      act(() => emit?.({ channelAccountId: uid(99), status: 'ok' }));
+      act(() => emit?.({ channelAccountId: NEW, status: 'ok' }));
+      expect(await within(box).findByText('Đã kết nối')).toBeTruthy();
+      expect(qrCalls(calls).length).toBeGreaterThan(seen); // within 1 s: before the next 2 s poll
     });
   });
 });

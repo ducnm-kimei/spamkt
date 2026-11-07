@@ -25,9 +25,18 @@ export function contentKindOf(msgType: string): (typeof MESSAGE_CONTENT_KINDS)[n
       return 'file';
     case 'chat.voice':
       return 'voice';
+    case 'chat.recommended':
+      return 'link';
     default:
       return 'unsupported';
   }
+}
+/** The shared page of a link preview: an absolute http(s) URL of at most 2000 characters, else
+ * null (the gateway already drops others; checked again, as the DB does). */
+export function linkUrlOf(href: string | null | undefined): string | null {
+  const url = href ? URL.parse(href) : null;
+  if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) return null;
+  return url.href.length <= 2000 ? url.href : null;
 }
 export function messageTime(
   ts: string | null,
