@@ -14,6 +14,7 @@ import { EventStreamWriter, type StreamClient } from '../stream.js';
 import type { ChildMessage } from './ipc.js';
 import {
   CHILD_EXIT,
+  EXIT_GRACE_MS,
   QUOTA_TIMEOUT_MS,
   SessionWorker,
   SHUTDOWN_TIMEOUT_MS,
@@ -116,6 +117,14 @@ class FakeStore implements WorkerStore {
   close = vi.fn(async () => void (this.closed = true));
   own = () => this.entries.filter((e) => e.key === zaloEventsStreamKey(ACCOUNT));
   of = (kind: string) => this.own().filter((e) => e.fields.kind === kind);
+  /** Event entries other than session statuses (messages, recalls). */
+  input = () => this.of('event').filter((e) => e.fields.event_type !== 'status');
+  /** The `event_type=status` entries' `state:reason`, in stream order (what the core reads). */
+  statuses = () =>
+    this.of('event')
+      .filter((e) => e.fields.event_type === 'status')
+      .map((e) => JSON.parse(e.fields.payload!) as { state: string; reason: string | null })
+      .map((p) => `${p.state}:${p.reason ?? ''}`);
 }
 
 class FakeListener extends EventEmitter {
@@ -319,7 +328,7 @@ describe('session worker start', () => {
     const s = setup({ store });
     let atLogin: { acked: boolean; events: number } | null = null;
     vi.mocked(s.client.login).mockImplementation(async () => {
-      atLogin = { acked: store.acked.has(raw.id), events: store.of('event').length };
+      atLogin = { acked: store.acked.has(raw.id), events: store.input().length };
       return s.api;
     });
     await s.connect();
@@ -327,7 +336,7 @@ describe('session worker start', () => {
     expect(store.of('raw')).toHaveLength(1); // replayed from the stream, not appended again
     // Live input after recovery: raw, then its event, acked once terminal.
     s.listener.emit('message', message('5002'));
-    await until(() => store.of('event').length === 2);
+    await until(() => store.input().length === 2);
     // The tail polls the group in real time (pollMs 250): acked once read and terminal.
     await vi.waitFor(() => expect(store.of('raw').every((e) => store.acked.has(e.id))).toBe(true));
   });
@@ -348,7 +357,7 @@ describe('session worker start', () => {
     s.store.gate = null;
     gate.resolve();
     await until(() => s.states().includes('connected:'));
-    expect(s.store.of('event')).toHaveLength(1);
+    expect(s.store.input()).toHaveLength(1);
   });
 
   it('blocks on a configuration fault and on another account’s message (no restart)', async () => {
@@ -359,6 +368,7 @@ describe('session worker start', () => {
     await until(() => config.exits.length > 0);
     expect(config.exits).toEqual([CHILD_EXIT.blocked]);
     expect(config.states()).toEqual(['blocked:config_invalid']);
+    expect(config.of('status')[0]!.streamed).toBe(false); // no writer: the supervisor writes it
     expect(config.sdk).not.toHaveBeenCalled();
 
     const s = setup();
@@ -373,6 +383,7 @@ describe('session worker start', () => {
       'connected:',
       'blocked:ipc_scope_mismatch',
     ]);
+    expect(s.store.statuses()).toEqual(s.states()); // the worker's own final status too
     expect(s.store.closed).toBe(true);
   });
 
@@ -412,6 +423,7 @@ describe('session worker liveness', () => {
     await until(() => s.exits.length > 0);
     expect(s.exits).toEqual([CHILD_EXIT.restart]);
     expect(s.states().at(-1)).toBe('disconnected:probe_timeout');
+    expect(s.store.statuses()).toEqual(s.states());
     expect(s.store.closed).toBe(true);
   });
 
@@ -428,6 +440,13 @@ describe('session worker liveness', () => {
       expect(s.exits).toEqual([exit]);
       expect(s.states().at(-1)).toBe(state);
       expect(s.of('status').at(-1)!.status.closeCode).toBe(code);
+      expect(s.store.statuses()).toEqual(s.states());
+      const last = s.store.of('event').at(-1)!;
+      expect(last.fields.event_type).toBe('status');
+      expect(JSON.parse(last.fields.payload!)).toMatchObject({
+        state: state.split(':')[0],
+        closeCode: code,
+      });
     }
   });
 });
@@ -490,6 +509,93 @@ describe('session worker sends and quota', () => {
   });
 });
 
+// S2-21a: the core sets channel_accounts.session_state only from the account stream.
+describe('session worker status stream', () => {
+  type Status = { state: string; lastProbeAt: string | null; at: string };
+  const payloads = (store: FakeStore) =>
+    store
+      .of('event')
+      .filter((e) => e.fields.event_type === 'status')
+      .map((e) => JSON.parse(e.fields.payload!) as Status);
+
+  it('appends every status, probe heartbeats included, in order with the input', async () => {
+    const s = setup();
+    await s.connect();
+    s.listener.emit('message', message('7101'));
+    await until(() => s.store.input().length === 1);
+    await s.advance(60_000); // the probe
+    s.listener.emit('old_messages', [], 0);
+    await until(() => s.store.statuses().filter((x) => x === 'connected:').length === 2);
+    expect(s.store.statuses()).toEqual(['connecting:', 'connecting:', 'connected:', 'connected:']);
+    expect(s.store.statuses()).toEqual(s.states());
+    expect(s.of('status').every((m) => m.streamed === true)).toBe(true);
+    // Stream order: the message's raw and event come between the two `connected` statuses.
+    const order = s.store
+      .own()
+      .map((e) => (e.fields.kind === 'raw' ? 'raw' : e.fields.event_type!))
+      .filter((k, i, all) => k !== 'raw' || all[i + 1] === 'message');
+    expect(order.slice(-4)).toEqual(['status', 'raw', 'message', 'status']);
+    const [first, second] = payloads(s.store).slice(-2);
+    expect(first!.lastProbeAt).not.toBeNull();
+    expect(Date.parse(second!.lastProbeAt!)).toBe(Date.parse(first!.lastProbeAt!) + 60_000);
+    for (const e of s.store.of('event')) expect(e.fields).toMatchObject({ tenant_id: TENANT });
+  });
+
+  it('streams qr_required and the final status before Redis closes', async () => {
+    const s = setup();
+    let atClose: string[] = [];
+    s.store.close.mockImplementation(async () => {
+      atClose = s.store.statuses();
+      s.store.closed = true;
+    });
+    s.start(null);
+    await until(() => vi.mocked(s.client.loginQR).mock.calls.length > 0);
+    s.qrEvent(QR_EVENT.QRCodeGenerated, { image: QR_IMAGE });
+    await until(() => s.store.statuses().includes('qr_required:qr_required'));
+    s.worker.handle({ type: 'stop', ...SCOPE });
+    await until(() => s.exits.length > 0);
+    expect(atClose).toEqual(s.states());
+    expect(atClose.at(-1)).toBe('disconnected:stopped');
+    expect(JSON.stringify(s.store.entries)).not.toContain(QR_IMAGE); // the QR never goes there
+  });
+
+  it('a worker-made end (no channel report) is streamed as its final status', async () => {
+    const s = setup();
+    await s.connect();
+    s.worker.handle({ type: 'stop', tenantId: TENANT, channelAccountId: OTHER });
+    await until(() => s.exits.length > 0);
+    expect(s.store.statuses().at(-1)).toBe('blocked:ipc_scope_mismatch');
+    const [final] = payloads(s.store).slice(-1);
+    expect(final!.lastProbeAt).not.toBeNull(); // the channel's last probe, kept
+    expect(Date.parse(final!.at)).toBeGreaterThan(START);
+    expect(s.of('status').at(-1)!.streamed).toBe(true); // durable before it was posted
+  });
+
+  it('after a flush timeout the exit waits (within grace) for the final status write', async () => {
+    for (const release of [true, false]) {
+      const s = setup({ shutdownTimeoutMs: 5_000 });
+      await s.connect();
+      const gate = Promise.withResolvers<void>();
+      s.store.gate = gate.promise; // Redis hangs: the final status write is still pending
+      s.worker.handle({ type: 'stop', tenantId: TENANT, channelAccountId: OTHER });
+      await s.advance(5_000 + EXIT_GRACE_MS / 2);
+      expect(s.exits).toEqual([]); // the grace waits for the write, not only the IPC posts
+      expect(s.of('status').at(-1)).toMatchObject({ streamed: false }); // not durable in time
+      if (release) {
+        s.store.gate = null;
+        gate.resolve();
+        await until(() => s.exits.length > 0);
+        expect(s.store.statuses().at(-1)).toBe('blocked:ipc_scope_mismatch'); // before the exit
+      } else {
+        await s.advance(EXIT_GRACE_MS);
+        await until(() => s.exits.length > 0); // bounded: exits without it, the supervisor writes
+        expect(s.store.statuses()).not.toContain('blocked:ipc_scope_mismatch');
+      }
+      expect(s.exits).toEqual([CHILD_EXIT.blocked]);
+    }
+  });
+});
+
 describe('session worker shutdown', () => {
   it('closes intake, refuses queued sends, settles the in-flight one as unknown, then exits', async () => {
     const s = setup();
@@ -522,6 +628,7 @@ describe('session worker shutdown', () => {
     expect(s.api.sendMessage).toHaveBeenCalledOnce(); // never resent
     expect(s.store.closed).toBe(true);
     expect(s.states()).toContain('disconnected:stopped');
+    expect(s.store.statuses()).toEqual(s.states());
   });
 
   it('flushes held echoes and acks every raw entry before closing Redis', async () => {
@@ -536,11 +643,11 @@ describe('session worker shutdown', () => {
     const echo = message('7001');
     s.listener.emit('message', { ...echo, isSelf: true, data: { ...echo.data, uidFrom: SPA } });
     await flush();
-    expect(s.store.of('event')).toHaveLength(0);
+    expect(s.store.input()).toHaveLength(0);
     void s.worker.stop();
     await s.advance(TIMEOUT);
     await until(() => s.exits.length > 0);
-    expect(s.store.of('event')).toHaveLength(1); // drained (provisional other_device, 1(a))
+    expect(s.store.input()).toHaveLength(1); // drained (provisional other_device, 1(a))
     expect(s.store.of('raw').every((e) => s.store.acked.has(e.id))).toBe(true);
   });
 
@@ -845,8 +952,8 @@ describe('worker account identity', () => {
           content: { globalMsgId: '9100' },
         },
       });
-      await until(() => s.store.of('event').length > 0);
-      expect(JSON.parse(s.store.of('event')[0]!.fields.payload!)).toMatchObject({
+      await until(() => s.store.input().length > 0);
+      expect(JSON.parse(s.store.input()[0]!.fields.payload!)).toMatchObject({
         type: 'recall',
         isSelf: true,
       });
@@ -921,9 +1028,9 @@ describe('QR identity acceptance barrier', () => {
       expect(s.states()).not.toContain('connected:');
       expect(s.states().at(-1)).toBe('qr_required:account_mismatch');
       expect(s.store.of('raw')).toEqual([]);
-      expect(s.store.of('event').map((e) => JSON.parse(e.fields.payload!).type)).toEqual([
-        'status',
-      ]);
+      expect(s.store.input()).toEqual([]);
+      expect(s.store.statuses()).toEqual(s.states()); // every status reached the core's stream
+      expect(s.store.statuses().at(-1)).toBe('qr_required:account_mismatch');
       expect(s.of('credentials')).toHaveLength(mode === 'known mismatch' ? 0 : 1);
       for (const secret of [LOGIN_UID, 'Private Name', COOKIE, CREDS.imei])
         expect(s.codes.join(' ')).not.toContain(secret);

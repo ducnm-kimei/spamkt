@@ -97,9 +97,18 @@ interface Timer {
 
 type Phase = 'idle' | 'starting' | 'awaiting_socket' | 'connected' | 'reconnecting' | 'ended';
 
-/** Anything but an integer close code from the SDK (e.g. `undefined`) is "no code". */
+/** WebSocket close codes the core stores (its DB CHECK); the gateway and the shared schema agree. */
+export const CLOSE_CODE_MIN = 1000;
+export const CLOSE_CODE_MAX = 4999;
+
+/** Anything but an integer close code in 1000-4999 from the SDK (`undefined`, 1, 5000) is "no code". */
 export function toCloseCode(code: unknown): number | null {
-  return typeof code === 'number' && Number.isInteger(code) ? code : null;
+  return typeof code === 'number' &&
+    Number.isInteger(code) &&
+    code >= CLOSE_CODE_MIN &&
+    code <= CLOSE_CODE_MAX
+    ? code
+    : null;
 }
 
 export class SessionLifecycle {

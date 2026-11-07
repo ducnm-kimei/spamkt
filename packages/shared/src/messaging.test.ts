@@ -374,7 +374,7 @@ describe('recall, status and scope', () => {
       closeCode: null,
       lastProbeAt: null,
     });
-    for (const closeCode of [1.5, Number.POSITIVE_INFINITY, Number.NaN]) {
+    for (const closeCode of [1.5, Number.POSITIVE_INFINITY, Number.NaN, 0, 1, 999, 5000, -1006]) {
       expect(
         sessionStatusSchema.parse({ ...status, state: 'taken_over', closeCode }).closeCode,
       ).toBe(null);
@@ -384,6 +384,8 @@ describe('recall, status and scope', () => {
       reason: 'listener_closed',
       closeCode: 3000,
     });
+    for (const closeCode of [1000, 1006, 4999])
+      expect(sessionStatusSchema.parse({ ...ok, closeCode }).closeCode).toBe(closeCode);
     expect(sessionStatusSchema.parse({ ...ok, selfUid: 4400001 }).selfUid).toBe('4400001');
     expect(sessionStatusSchema.parse({ ...ok, selfUid: '' }).selfUid).toBeNull();
   });

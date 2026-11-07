@@ -37,7 +37,10 @@ type Row = result.SendTarget &
   Record<Text, string> & { sendStatus: string | null } & {
     sendError: string | null;
     sendAttempts: number;
-    account: Omit<LockedAccount, 'statusChangedAt'> & { statusChangedAt: string };
+    account: Omit<LockedAccount, 'statusChangedAt' | 'statusOrderAt'> & {
+      statusChangedAt: string;
+      statusOrderAt: string;
+    };
   };
 /** Codes the gateway answers only when the command never left: the limiter slot is returned. */
 const NOT_SENT = new Set(
@@ -67,7 +70,9 @@ async function load(tx: Tx, messageId: string): Promise<Row | undefined> {
       m.send_status AS "sendStatus", m.send_error AS "sendError", m.send_attempts AS "sendAttempts",
       c.thread_type AS "threadType", c.thread_id AS "threadId", json_build_object('id', a.id,
         'tenantId', a.tenant_id, 'branchId', a.branch_id, 'kind', a.kind, 'lifecycle', a.lifecycle,
-        'sessionState', a.session_state, 'statusChangedAt', a.status_changed_at,
+        'sessionState', a.session_state, 'statusReason', a.status_reason,
+        'statusChangedAt', a.status_changed_at,
+        'statusOrderAt', COALESCE(a.last_status_at, a.status_changed_at),
         'selfUid', a.self_uid) AS "account"
     FROM messages m
     JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id
@@ -237,7 +242,11 @@ export function createSendHandlers(deps: {
       const decision: result.SendDecision = outcome
         ? result.decideSendOutcome(outcome, { attemptsMade: attempt + 1, addedAt, now: now() })
         : { action: 'failed', code: 'invalid_command' };
-      const locked = { ...row.account, statusChangedAt: new Date(row.account.statusChangedAt) };
+      const locked = {
+        ...row.account,
+        statusChangedAt: new Date(row.account.statusChangedAt),
+        statusOrderAt: new Date(row.account.statusOrderAt),
+      };
       const apply = (tx: Tx) => result.applySendDecision(tx, row, locked, decision);
       if ((await record(ctx, row, addedAt, apply)) === 'stop') return;
       const free =

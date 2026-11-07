@@ -1,0 +1,211 @@
+// DEV/TEST ONLY (S2-21d): an interactive scripted zca SDK, i.e. a fake Zalo server driven by files,
+// for `make smoke-zalo` (scripts/smoke-zalo.sh). Never built into dist/ (tsconfig.build.json
+// excludes testing/), never imported by production code, never reaches Zalo (invariant 10). It
+// implements the gateway's own ZcaClient port (types only) and emits the raw shapes normalize.ts
+// reads, so the real child, supervisor, Redis streams, core consumer and send queue all run.
+//
+// One control directory per account (`<ZALO_SCRIPTED_SDK_DIR>/<channelAccountId>/`), written by the
+// smoke driver through `docker compose exec`:
+// • `loginQR` emits one QR (a 1x1 PNG, never a real login), then waits for a file `scan`: it removes
+//   it, emits scanned + login info (synthetic credentials, imei SMOKE_IMEI) and resolves. `login`
+//   (saved session) resolves at once only for a session this fake issued (imei SMOKE_IMEI), so a
+//   restarted child reconnects without a new scan; any other saved session (a real test account's)
+//   is refused as a transient login failure (never `credentials_rejected`: nothing is cleared).
+//   The supervisor runs only allowlisted tenants in this mode anyway (supervisor/runtime.ts).
+// • The listener emits `connected` on start, answers every `requestOldMessages` (catch-up, the 60 s
+//   probe) with an empty batch, and emits each `inbound-*.json` file ({ msgId, uid, text }) once as
+//   a customer `message`, renaming it `*.done`; an unreadable or invalid file is renamed `*.bad`
+//   and reported (`SCRIPTED_INBOUND_INVALID`), never retried.
+// • `sendMessage` returns a fresh msgId, appends `{ msgId, threadId }` to `sent.jsonl` (no text) and
+//   emits the self echo, as Zalo does with selfListen. Spike rule 3 (the echo may arrive before the
+//   msgId): odd sends (the 1st, 3rd, ...) echo first and answer SMOKE_ECHO_LEAD_MS later; even
+//   sends answer first, then echo.
+import { EventEmitter } from 'node:events';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import type { RawZcaMessage } from '../channel/normalize.js';
+import {
+  QR_EVENT,
+  type QrEvent,
+  type ZcaApi,
+  type ZcaClient,
+  type ZcaListener,
+  type ZcaSdkFactory,
+} from '../channel/zca-port.js';
+
+/** A 1x1 transparent PNG (base64, no data: prefix), as zca-js hands its QR image. */
+export const SMOKE_QR_IMAGE =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+export const SMOKE_SELF_UID = '7100000000000000001';
+export const SMOKE_POLL_MS = 200;
+export const SMOKE_IMEI = 'smoke-imei';
+export const SMOKE_ECHO_LEAD_MS = 100;
+export type SmokeReport = (code: string) => void;
+const USER_THREAD = 0;
+
+const zaloId = z.string().regex(/^[1-9]\d{0,30}$/);
+export const smokeInboundSchema = z.strictObject({
+  msgId: zaloId,
+  uid: zaloId,
+  text: z.string().min(1).max(500),
+});
+export type SmokeInbound = z.infer<typeof smokeInboundSchema>;
+
+const inboundMessage = (m: SmokeInbound): RawZcaMessage => ({
+  type: USER_THREAD,
+  threadId: m.uid,
+  isSelf: false,
+  data: {
+    msgId: m.msgId,
+    cliMsgId: String(Date.now()),
+    uidFrom: m.uid,
+    msgType: 'webchat',
+    ts: String(Date.now()),
+    content: m.text,
+  },
+});
+
+type ThreadKind = Parameters<ZcaListener['requestOldMessages']>[0];
+
+class SmokeListener extends EventEmitter implements ZcaListener {
+  readonly #dir: string;
+  readonly #report: SmokeReport;
+  #timer: NodeJS.Timeout | null = null;
+
+  constructor(dir: string, report: SmokeReport) {
+    super();
+    this.#dir = dir;
+    this.#report = report;
+  }
+
+  start(): void {
+    if (this.#timer) return;
+    this.#timer = setInterval(() => this.#poll(), SMOKE_POLL_MS);
+    setImmediate(() => this.#timer && this.emit('connected'));
+  }
+
+  stop(): void {
+    if (this.#timer) clearInterval(this.#timer);
+    this.#timer = null;
+  }
+
+  requestOldMessages(threadType: ThreadKind): void {
+    setImmediate(() => this.#timer && this.emit('old_messages', [], threadType));
+  }
+
+  /** The spa's own message as Zalo echoes it to a selfListen session. */
+  echo(msgId: string, text: string, threadId: string): void {
+    const at = String(Date.now());
+    const echo: RawZcaMessage = {
+      type: USER_THREAD,
+      threadId,
+      isSelf: true,
+      data: {
+        msgId,
+        cliMsgId: at,
+        uidFrom: SMOKE_SELF_UID,
+        msgType: 'webchat',
+        ts: at,
+        content: text,
+      },
+    };
+    setImmediate(() => this.#timer && this.emit('message', echo));
+  }
+
+  #poll(): void {
+    let names: string[];
+    try {
+      names = readdirSync(this.#dir)
+        .filter((n) => /^inbound-[\w-]{1,64}\.json$/.test(n))
+        .sort();
+    } catch {
+      return; // no directory yet: nothing to deliver
+    }
+    for (const name of names) {
+      const file = join(this.#dir, name);
+      let parsed: SmokeInbound | undefined;
+      try {
+        parsed = smokeInboundSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
+      } catch {
+        parsed = undefined;
+      }
+      try {
+        renameSync(file, parsed ? `${file}.done` : `${file}.bad`); // once, valid or not
+      } catch {
+        this.#report('SCRIPTED_INBOUND_RENAME_FAILED');
+        continue; // not emitted: it would be emitted again on the next poll
+      }
+      if (parsed) this.emit('message', inboundMessage(parsed));
+      else this.#report('SCRIPTED_INBOUND_INVALID');
+    }
+  }
+}
+
+/** The SDK factory for runChild's `sdk` override, over one account's control directory. */
+export function smokeSdk(dir: string, report: SmokeReport = () => undefined): ZcaSdkFactory {
+  mkdirSync(dir, { recursive: true });
+  let sent = 0;
+  const api = (): ZcaApi => {
+    const listener = new SmokeListener(dir, report);
+    return {
+      listener,
+      getOwnId: () => SMOKE_SELF_UID,
+      sendMessage: async (text, threadId) => {
+        const n = ++sent;
+        const msgId = `${Date.now()}${String(n).padStart(4, '0')}`;
+        appendFileSync(join(dir, 'sent.jsonl'), `${JSON.stringify({ msgId, threadId })}\n`);
+        if (n % 2 === 1) {
+          listener.echo(msgId, text, String(threadId)); // echo first (spike rule 3)
+          await new Promise((r) => setTimeout(r, SMOKE_ECHO_LEAD_MS));
+        } else setTimeout(() => listener.echo(msgId, text, String(threadId)), 0);
+        return { message: { msgId } };
+      },
+    };
+  };
+  const client: ZcaClient = {
+    // Only a session this fake issued: a real (test) account's session is never "connected" here.
+    login: async (credentials) => {
+      if ((credentials as { imei?: unknown } | null)?.imei !== SMOKE_IMEI) {
+        report('SCRIPTED_FOREIGN_SESSION');
+        throw new Error('SCRIPTED_FOREIGN_SESSION');
+      }
+      return api();
+    },
+    loginQR: (_options, callback) =>
+      new Promise<ZcaApi>((resolve, reject) => {
+        const scanFile = join(dir, 'scan');
+        let timer: NodeJS.Timeout | null = null;
+        const abort = () => {
+          if (timer) clearInterval(timer);
+          timer = null;
+          reject(new Error('SMOKE_QR_ABORTED'));
+        };
+        const event = (type: QrEvent['type'], data: unknown) =>
+          callback({ type, data, actions: { abort } });
+        event(QR_EVENT.QRCodeGenerated, { image: SMOKE_QR_IMAGE });
+        timer = setInterval(() => {
+          if (!existsSync(scanFile)) return;
+          rmSync(scanFile, { force: true });
+          if (timer) clearInterval(timer);
+          timer = null;
+          event(QR_EVENT.QRCodeScanned, { display_name: 'Smoke Zalo' });
+          event(QR_EVENT.GotLoginInfo, {
+            imei: SMOKE_IMEI,
+            userAgent: 'smoke/1',
+            cookie: [],
+          });
+          resolve(api());
+        }, SMOKE_POLL_MS);
+      }),
+  };
+  return () => client;
+}

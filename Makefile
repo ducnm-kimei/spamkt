@@ -23,7 +23,7 @@ export TEST_DB
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test web-build build-images zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test web-build build-images smoke-zalo zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -282,6 +282,13 @@ build-images: ## Build the production (runtime) images of api, web and zalo-gate
 	@for app in api web zalo-gateway; do \
 	  docker build -f deploy/docker/$$app.Dockerfile --target runtime -t $(PROJECT)-$$app:runtime . || exit 1; \
 	done
+
+# Full-stack Zalo smoke (S2-21d), DEV ONLY, never real Zalo (invariant 10): the dev stack + the
+# gateway in DB mode with the file-driven fake SDK, then a fresh tenant through the real HTTP API
+# (connect -> QR -> connected -> inbound -> reply -> sent). Refused on project `spamkt`; exit codes in
+# scripts/smoke-zalo.sh. Removes the fake-mode gateway afterwards; leaves the stack up (make down).
+smoke-zalo: ## Full-stack Zalo smoke with the fake zca SDK on this project's stack (connect, QR, inbound, reply; never real Zalo)
+	COMPOSE="$(COMPOSE)" MAKE="$(MAKE)" TOOLS_BUILD="$(TOOLS_BUILD)" sh scripts/smoke-zalo.sh
 
 # DEV ONLY, TEST Zalo accounts only (CLAUDE.md invariant 10): the gateway under the Compose profile
 # `zalo`, never started by `make up` or `make test`. Accounts come from ZALO_ACCOUNTS in .env.

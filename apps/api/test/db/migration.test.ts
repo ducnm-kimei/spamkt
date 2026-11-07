@@ -421,6 +421,7 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'channel_accounts.last_connected_at', privileges: 'SELECT,UPDATE' },
         { col: 'channel_accounts.last_event_at', privileges: 'SELECT,UPDATE' },
         { col: 'channel_accounts.last_probe_at', privileges: 'SELECT,UPDATE' },
+        { col: 'channel_accounts.last_status_at', privileges: 'SELECT,UPDATE' },
         { col: 'channel_accounts.lifecycle', privileges: 'SELECT,UPDATE' },
         { col: 'channel_accounts.removed_at', privileges: 'SELECT,UPDATE' },
         { col: 'channel_accounts.self_uid', privileges: 'SELECT' },

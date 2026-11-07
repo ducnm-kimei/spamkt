@@ -235,8 +235,11 @@ const sessionStatusShape = {
     .regex(/^[a-z0-9_]{1,64}$/)
     .nullable()
     .catch(({ input }) => (input == null ? null : UNKNOWN_STATUS_REASON)),
-  /** WebSocket close code when the state came from a close (1006, 3000, 3003); invalid → null. */
-  closeCode: z.int().nullable().catch(null),
+  /**
+   * WebSocket close code when the state came from a close (1006, 3000, 3003). Invalid or outside
+   * 1000-4999 (the DB CHECK on channel_accounts and channel_account_status_events) → null.
+   */
+  closeCode: z.int().min(1000).max(4999).nullable().catch(null),
   /** Last liveness probe that got an answer; missing or invalid → null. */
   lastProbeAt: providerTsSchema,
   at: utcTimestampSchema,

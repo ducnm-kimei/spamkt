@@ -10,7 +10,10 @@
 // that exits on its own is forked again. A CoreStreamConsumer with
 // createIngestProcessor reads the same account stream throughout, also through the proxy.
 // Then: every msgId has an event in the stream, exactly one `messages` row per msgId, nothing
-// pending in group `core`, nothing dead-lettered.
+// pending in group `core`, nothing dead-lettered; and (S2-21a) every status a child reported was
+// streamed, so channel_accounts ends `disconnected` after the stop, with its status history and
+// `channel_account.status_changed` outbox rows (a SIGKILLed child reports nothing: here the test is
+// the supervisor, whose own end status gateway-status / supervisor tests cover).
 // Serial (T4): it kills processes and cuts Redis. Keys are test-owned (fixture account stream,
 // createTestStreams prefixes) and deleted after the suite; never a FLUSH. Nothing written here
 // holds message content (T7): the state file has the script's parameters and cursor only.
@@ -183,6 +186,7 @@ it(
     let finished = false;
     const exits: string[] = [];
     let current: Child | null = null;
+    const ipcStatuses: string[] = []; // `state:streamed` of every status a child reported
     const forkChild = (): Child => {
       forks++;
       exits.push(
@@ -216,7 +220,13 @@ it(
         }
       });
       child.stderr?.resume(); // drained, never read
-      child.on('message', () => undefined); // status reports: nothing to answer
+      child.on(
+        'message',
+        (m: { type?: string; status?: { state?: string }; streamed?: boolean }) => {
+          // Status reports: nothing to answer, recorded to check each was streamed too.
+          if (m.type === 'status') ipcStatuses.push(`${m.status?.state}:${m.streamed}`);
+        },
+      );
       child.on('error', () => undefined); // a send after exit; the exit handler decides
       child.once('spawn', () => child.send(start));
       void c.exited.then(({ code, signal }) => {
@@ -406,6 +416,30 @@ it(
       expect(summary.streamEvents).toBeGreaterThanOrEqual(N);
       expect(expectedIds.filter((id) => !events.has(id))).toEqual([]);
       expect(ids).toEqual([...expectedIds].sort());
+
+      // S2-21a: the child's statuses reached the core through the stream, the stop's last.
+      expect(ipcStatuses).toContain('connected:true');
+      expect(ipcStatuses.at(-1)).toBe('disconnected:true');
+      await vi.waitFor(
+        async () => {
+          const status = await withTenant(f.tenantId, async (tx) => {
+            const r = await tx.execute<{ state: string; history: number; outbox: number }>(sql`
+              SELECT session_state AS state,
+                (SELECT count(*)::int FROM channel_account_status_events
+                  WHERE channel_account_id = ${account} AND to_state = 'connected') AS history,
+                (SELECT count(*)::int FROM outbox_events
+                  WHERE event_type = 'channel_account.status_changed'
+                    AND payload->>'channelAccountId' = ${account}) AS outbox
+              FROM channel_accounts WHERE id = ${account}`);
+            return r.rows[0]!;
+          });
+          expect(status.state).toBe('disconnected');
+          // At least the first and the last fork connected; each change has its outbox row.
+          expect(status.history).toBeGreaterThanOrEqual(2);
+          expect(status.outbox).toBeGreaterThanOrEqual(4);
+        },
+        { timeout: STAGE_MS, interval: 200 },
+      );
     } finally {
       finished = true;
       const c = current as Child | null;

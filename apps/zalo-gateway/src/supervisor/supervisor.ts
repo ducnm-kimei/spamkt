@@ -6,7 +6,17 @@
 // faults stay in memory (the quota store does not accept account_mismatch).
 // view() and send() serve the dev server (S0-10i1; the core, j1): the last status and the current QR
 // (in memory only, cleared on scan/decline/expiry/connect/exit), sends to the current child only.
-import type { SendCommand, SendResult, SessionStatus } from '@spamkt/shared';
+// S2-21a: an end the account stream does not show yet (no streamed final status from the child: a
+// SIGKILL, an OOM, a start that never opened Redis; or the supervisor's own verdict: an exhausted
+// budget, a failed prepare, a stored marker) goes to the stream through `status`, at a wall-clock
+// instant after every status seen for the account (the core keeps only a later `at`).
+import {
+  sessionStatusSchema,
+  type SendCommand,
+  type SendResult,
+  type SessionState,
+  type SessionStatus,
+} from '@spamkt/shared';
 import { v5 as uuidv5 } from 'uuid';
 import { failed } from '../channel/send-queue.js';
 import { GatewayDbError, type ListedAccount } from '../db/gateway-db.js';
@@ -72,6 +82,8 @@ export interface SupervisorDeps {
   scheduler?: Scheduler;
   now?: () => number; // monotonic: restart budget and backoff
   wallNow?: () => number; // epoch ms: the quota skew check
+  /** Appends a supervisor-made status to the account's stream for the core (S2-21a). */
+  status?: (account: GatewayAccount, status: SessionStatus) => Promise<void>;
   /** A send's result after its wait ended (`unknown` given): its msgId for the row (j1). */
   onLateResult?: (account: GatewayAccount, requestId: string, result: SendResult) => void;
 }
@@ -110,6 +122,8 @@ class Slot {
   writes = Promise.resolve(); // saves, reservations, marker writes, in order; never rejects
   wake: (() => void) | null = null; // ends a marker retry's wait (stop: one final attempt)
   session: AccountView['session'] = null;
+  streamed: SessionState | null = null; // the last state the account stream got, as far as known
+  lastAt = 0; // epoch ms of the latest status seen or written: ours come strictly after it
   qr: Qr | null = null;
   pending!: ipc.PendingRequests; // its own send requests: one stuck account never fills another's
   readonly inflight = new Map<string, Promise<SendResult>>(); // by requestId: a repeat joins it
@@ -117,7 +131,8 @@ class Slot {
   log!: GatewayLogger;
   constructor(readonly account: GatewayAccount) {}
 }
-type Prepared = { start: ipc.SupervisorMessage } | { kind: 'restart' | Resting; code: string };
+type Prepared =
+  { start: ipc.SupervisorMessage } | { kind: 'restart' | Resting; code: string; reason?: string };
 
 export class Supervisor {
   readonly #d: SupervisorDeps;
@@ -368,7 +383,8 @@ export class Supervisor {
         if ('start' in prepared)
           return this.#stopping ? void (slot.state = 'stopped') : this.#spawn(slot, prepared.start);
         slot.log.warn(GATEWAY_LOG.sessionError, { code: prepared.code });
-        this.#ended(slot, prepared.kind, prepared.code, null, false); // transient IO: no budget
+        const reason = prepared.reason ?? prepared.code.toLowerCase();
+        this.#ended(slot, prepared.kind, prepared.code, null, false, reason); // IO: no budget
       }));
   }
 
@@ -377,7 +393,8 @@ export class Supervisor {
     const quota = await this.#d.quota.load(slot.account);
     if (!quota.ok) return { kind: quota.retryable ? 'restart' : 'blocked', code: quota.code };
     const marked = quota.terminal?.reason; // as stored: blocked stays blocked after a reboot
-    if (marked) return { kind: marked === 'blocked' ? marked : 'terminal', code: 'MARKED' };
+    if (marked)
+      return { kind: marked === 'blocked' ? marked : 'terminal', code: 'MARKED', reason: marked };
     const credentials = slot.forceQr
       ? null
       : await this.#d.credentials.load(slot.account).catch((err: unknown) => {
@@ -494,6 +511,10 @@ export class Supervisor {
     }
     const { state, closeCode, reason } = m.status;
     slot.log.info(GATEWAY_LOG.sessionState, { state, closeCode: closeCode ?? undefined });
+    slot.lastAt = Math.max(slot.lastAt, Date.parse(m.status.at));
+    // Unknown unless this one was streamed: a status taken later (backpressure) may already have
+    // replaced what the stream showed, so the next end is written again (the core dedups it).
+    slot.streamed = m.streamed ? state : null;
     if (!gone) slot.session = { state, reason }; // a gone child's status: its verdict only
     if (state === 'connected') this.#clearQr(slot);
     if (reason) run.reasons.add(reason);
@@ -573,7 +594,7 @@ export class Supervisor {
     const v = run.verdict; // none: 1, a crash, a signal, an exit 0 nobody asked for
     const code = `EXIT_${(v ?? 'restart').toUpperCase()}`;
     slot.log.warn(GATEWAY_LOG.childExited, { code });
-    this.#ended(slot, v ? kindOf(v) : 'restart', code, v && markOf(v));
+    this.#ended(slot, v ? kindOf(v) : 'restart', code, v && markOf(v), true, v ?? 'child_exited');
     run.done.resolve(); // after the marker write is queued: stop() awaits it
   }
 
@@ -582,23 +603,65 @@ export class Supervisor {
     if (!raise(run, v) || !run.finished) return;
     this.#scheduler.clearTimeout(slot.timer); // a pending restart is cancelled
     slot.timer = null;
-    this.#ended(slot, kindOf(v), `LATE_${v.toUpperCase()}`, markOf(v));
+    this.#ended(slot, kindOf(v), `LATE_${v.toUpperCase()}`, markOf(v), true, v);
   }
 
-  /** What follows an end: a backoff restart (`crash`: counted in the budget), or the account rests. */
-  #ended(slot: Slot, kind: ExitKind, code: string, mark: TerminalReason | null, crash = true) {
+  /**
+   * What follows an end: a backoff restart (`crash`: counted in the budget), or the account rests.
+   * `reason`: the status reason the stream gets if it does not show this end yet (#endStatus).
+   */
+  #ended(
+    slot: Slot,
+    kind: ExitKind,
+    code: string,
+    mark: TerminalReason | null,
+    crash = true,
+    reason = code.toLowerCase(),
+  ) {
     if (kind === 'restart' && !this.#stopping) {
       const now = this.#now();
       slot.restarts = slot.restarts.filter((t) => now - t < 60 * 60_000);
       if (slot.restarts.length < MAX_RESTARTS_PER_HOUR || !crash) {
         if (crash) slot.restarts.push(now);
+        this.#endStatus(slot, 'disconnected', reason);
         return this.#restartLater(slot, code, slot.restarts.length);
       }
       slot.log.error(GATEWAY_LOG.childExited, { code: 'RESTART_BUDGET_EXHAUSTED' });
-      [kind, mark] = ['blocked', 'blocked'];
+      [kind, mark, reason] = ['blocked', 'blocked', 'restart_budget_exhausted'];
     }
     slot.state = kind === 'restart' ? 'stopped' : kind;
     if (mark !== null) this.#queue(slot, () => this.#mark(slot, mark));
+    const state: SessionState =
+      kind === 'blocked'
+        ? 'blocked'
+        : reason === 'taken_over'
+          ? 'taken_over'
+          : reason === 'account_mismatch'
+            ? 'qr_required' // as the child reports it: the owner scans with the right account
+            : 'disconnected';
+    this.#endStatus(slot, state, reason);
+  }
+
+  /** Writes `state` to the account stream unless it already shows it; in order with the writes. */
+  #endStatus(slot: Slot, state: SessionState, reason: string): void {
+    const write = this.#d.status;
+    if (!write || slot.streamed === state) return;
+    slot.streamed = state;
+    slot.lastAt = Math.max(this.#wall(), slot.lastAt + 1);
+    const status = sessionStatusSchema.parse({
+      ...slot.scope,
+      state,
+      reason,
+      closeCode: null,
+      lastProbeAt: null,
+      at: new Date(slot.lastAt).toISOString(),
+    });
+    this.#queue(slot, () =>
+      Promise.try(() => write(slot.account, status)).catch(() => {
+        if (slot.streamed === state) slot.streamed = null; // a later end tries again
+        slot.log.warn(GATEWAY_LOG.sessionError, { code: 'STATUS_STREAM_FAILED' });
+      }),
+    );
   }
 
   /** Persists the end; retries a retryable failure (unref'd backoff, one last try on stop()). */
