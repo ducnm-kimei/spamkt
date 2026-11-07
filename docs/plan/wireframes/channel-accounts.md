@@ -8,8 +8,9 @@ Mục đích: Chủ sở hữu kết nối tài khoản Zalo cho từng cơ sở
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
 │ Cài đặt › Kênh Zalo                                                                          │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
-│ [1] Lưu ý vận hành: không mở Zalo Web/PC bằng tài khoản đã kết nối (phiên sẽ bị ngắt). App   │
-│ Zalo trên điện thoại vẫn dùng bình thường. Lịch sử chat chỉ có từ lúc kết nối.     [Chi tiết]│
+│ [1] Lưu ý vận hành: không mở Zalo Web bằng tài khoản đã kết nối (phiên sẽ bị ngắt). Zalo PC  │
+│ và app Zalo trên điện thoại vẫn dùng bình thường.                                            │
+│ Lịch sử chat chỉ có từ lúc kết nối.                                                [Chi tiết]│
 ├──────────────────┬───────────────────┬────────────────────────┬──────────────────────────────┤
 │ Cơ sở            │ Tài khoản Zalo    │ [2] Trạng thái         │ [3]                          │
 ├──────────────────┼───────────────────┼────────────────────────┼──────────────────────────────┤
@@ -31,7 +32,7 @@ Mục đích: Chủ sở hữu kết nối tài khoản Zalo cho từng cơ sở
 └──────────────┴──────────────┴────────────┴────────────┴──────────┴──────────────┴────────────┘
 ```
 
-1. Lời nhắc vận hành luôn hiện (US-CH-01, Q-08: phần Zalo PC sửa theo câu trả lời của chủ dự án ở S2-20). [Chi tiết] mở hướng dẫn vận hành ngắn (S2-20).
+1. Lời nhắc vận hành luôn hiện (US-CH-01). Q-08 đã trả lời (07/11): Zalo PC dùng song song được; [Chi tiết] mở `/cai-dat/kenh-zalo/huong-dan` (S2-20a).
 2. Nhãn tiếng Việt cho 6 trạng thái (ADR 0001): `qr_required` "Cần quét QR", `connecting` "Đang kết nối", `connected` "Đã kết nối", `disconnected` "Mất kết nối, đang thử lại", `taken_over` "Bị ngắt (Zalo Web mở ở nơi khác)", `blocked` "Đã dừng, cần quét lại"; `removed` không có dòng (cơ sở hiện "Chưa kết nối"). Đổi trạng thái → tự cập nhật qua realtime (`channel_account.status_changed`), không tải lại trang.
 3. Nút chỉ hiện với Chủ sở hữu. [Kết nối] khi cơ sở chưa đủ số tài khoản cho phép (mặc định 1); đủ rồi thì ẩn (server vẫn trả 409 `CHANNEL_ACCOUNT_LIMIT`). [Quét QR lại] ở mọi trạng thái (đang `connected` thì hỏi xác nhận, xem dưới).
 4. Bảng sức khỏe (US-CH-06): một dòng mỗi tài khoản trong phạm vi. "Rớt 24h" = số lần rời "Đã kết nối" trong 24 giờ trượt. Lý do: mã máy → nhãn (`listener_closed` "Mất kết nối mạng", `probe_timeout` "Không phản hồi dò sống", `restart_budget_exhausted` "Khởi động lại quá nhiều lần", `account_mismatch` "Quét bằng tài khoản Zalo khác", `unknown` "Không rõ"). Giờ hiển thị `Asia/Ho_Chi_Minh`. Không hiện SĐT, Zalo ID hay phiên.
@@ -49,8 +50,8 @@ Trạng thái rỗng (tenant chưa có cơ sở nào kết nối): bảng sức 
 │ • Dùng tài khoản Zalo của cơ sở, không dùng Zalo │   │          │ ▓▓  ▓ ▓▓ ▓▓  │            │
 │   cá nhân của nhân viên.                         │   │          │ ▓ ▓▓  ▓  ▓ ▓ │ [7]        │
 │ • Lịch sử chat chỉ có từ lúc kết nối.            │   │          │ ▓▓ ▓ ▓▓▓  ▓▓ │            │
-│ • Không mở Zalo Web/PC bằng tài khoản này.       │   │          └──────────────┘            │
-│                                                  │   │ Mở Zalo trên điện thoại → biểu tượng │
+│ • Không mở Zalo Web bằng tài khoản này (Zalo PC  │   │          └──────────────┘            │
+│   và điện thoại dùng bình thường).               │   │ Mở Zalo trên điện thoại → biểu tượng │
 │                         [Hủy]  [Hiện mã QR]      │   │ QR → quét mã này rồi xác nhận.       │
 └──────────────────────────────────────────────────┘   │ Mã chỉ dùng được trong ít phút.      │
                                                        ├──────────────────────────────────────┤

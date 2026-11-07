@@ -17,7 +17,7 @@ Quy ước chung: kênh Phase 1 là `zalo_personal` (zca-js, chỉ trong `apps/z
 - [ ] Mã QR chỉ đi qua kho tạm có hạn (Redis, TTL ≤ thời hạn của mã), không lưu DB, không ghi log; phản hồi API có `Cache-Control: no-store`.
 - [ ] Audit `channel.connected` (ai, cơ sở, tài khoản kênh) ghi cùng transaction với thao tác tạo tài khoản kênh.
 
-**Ghi chú:** quyền `channel.connect` (`all`). Không có đường nào để nhân viên thêm Zalo cá nhân. Màn hình nhắc quy định vận hành: không mở Zalo Web/PC bằng tài khoản đã kết nối (Q-08). Lịch sử chat chỉ có từ lúc kết nối (giới hạn của Zalo, ADR 0001): màn hình nói rõ điều này trước khi quét.
+**Ghi chú:** quyền `channel.connect` (`all`). Không có đường nào để nhân viên thêm Zalo cá nhân. Màn hình nhắc quy định vận hành: không mở Zalo Web bằng tài khoản đã kết nối; Zalo PC dùng song song được (Q-08, 07/11). Lịch sử chat chỉ có từ lúc kết nối (giới hạn của Zalo, ADR 0001): màn hình nói rõ điều này trước khi quét.
 **Ưu tiên:** Must · **Ước lượng:** L
 
 ## US-CH-02: Phiên được lưu mã hóa, tự đăng nhập lại
