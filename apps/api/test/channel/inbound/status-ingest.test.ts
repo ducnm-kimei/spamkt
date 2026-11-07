@@ -27,8 +27,10 @@ async function snapshot(f: IngestFixture) {
         last_connected_at: string | null;
         last_probe_at: string | null;
         last_event_at: string | null;
+        last_status_at: string | null;
       }>(sql`
-      SELECT session_state, self_uid, status_changed_at, last_connected_at, last_probe_at, last_event_at
+      SELECT session_state, self_uid, status_changed_at, last_connected_at, last_probe_at, last_event_at,
+        last_status_at
       FROM channel_accounts WHERE id = ${f.channelAccountId}`)
     ).rows[0]!,
     history: (
@@ -104,7 +106,10 @@ describe('status ingest', () => {
     const data = await snapshot(f);
     expect(data.history).toHaveLength(3);
     expect(data.account.session_state).toBe('disconnected');
-    expect(Date.parse(data.account.status_changed_at)).toBe(Date.parse(newer));
+    // Same state (S2-21e): "since" stays; the guard is last_status_at (= newer), so the older
+    // `connected` above lost.
+    expect(Date.parse(data.account.status_changed_at)).toBe(Date.parse(previous));
+    expect(Date.parse(data.account.last_status_at!)).toBe(Date.parse(newer));
     expect(Date.parse(data.account.last_probe_at!)).toBe(Date.parse(newer));
     expect(data.account.self_uid).toBe(storedUid);
     const probe = new Date(Date.parse(newer) + 1000).toISOString();
@@ -112,7 +117,7 @@ describe('status ingest', () => {
     await h.drained(f, outcomes, 6);
     const equal = await snapshot(f);
     expect(equal.account.session_state).toBe('disconnected');
-    expect(Date.parse(equal.account.status_changed_at)).toBe(Date.parse(newer));
+    expect(Date.parse(equal.account.status_changed_at)).toBe(Date.parse(previous));
     expect(Date.parse(equal.account.last_probe_at!)).toBe(Date.parse(probe));
     expect(equal.history).toHaveLength(3);
     expect(
@@ -122,6 +127,55 @@ describe('status ingest', () => {
     expect(h.logs.join('')).not.toContain(foreignUid);
     expect(h.logs.join('')).not.toContain(storedUid);
   });
+  // S2-21e: the gateway streams a same-state status after every liveness probe (S2-21a).
+  it('same-state probes keep "since" and "connected since"; older entries still lose', async () => {
+    const f = await h.fixture();
+    const base = Date.now() + 60_000;
+    const at = (s: number) => new Date(base + s * 1000).toISOString();
+    const o = h.consume(f);
+    // First status equal to the default state: applied (reason), "since" stays the creation, and
+    // the guard is initialized from it.
+    const created = (await snapshot(f)).account.status_changed_at;
+    await f.fake.inject({ ...status(f, at(0), 'qr_required'), reason: 'qr_shown' });
+    await h.drained(f, o, 1);
+    let row = (await snapshot(f)).account;
+    expect(row.status_changed_at).toBe(created);
+    expect(Date.parse(row.last_status_at!)).toBe(Date.parse(at(0)));
+    await f.fake.inject(status(f, at(-1), 'connecting')); // older than the applied one: dropped
+    await h.drained(f, o, 2);
+    expect((await snapshot(f)).account.session_state).toBe('qr_required');
+    await f.fake.inject(status(f, at(1), 'connected'));
+    await h.drained(f, o, 3);
+    for (const [i, s] of [60, 120, 180].entries()) {
+      await f.fake.inject(status(f, at(s), 'connected'));
+      await h.drained(f, o, 4 + i);
+    }
+    row = (await snapshot(f)).account;
+    expect(row.session_state).toBe('connected');
+    expect(Date.parse(row.status_changed_at)).toBe(Date.parse(at(1)));
+    expect(Date.parse(row.last_connected_at!)).toBe(Date.parse(at(1)));
+    expect(Date.parse(row.last_probe_at!)).toBe(Date.parse(at(180)));
+    expect(Date.parse(row.last_status_at!)).toBe(Date.parse(at(180)));
+    // A drop between two probes arriving late (another writer, a replay) never wins.
+    await f.fake.inject({ ...status(f, at(90), 'disconnected'), reason: 'listener_closed' });
+    await h.drained(f, o, 7);
+    row = (await snapshot(f)).account;
+    expect(row.session_state).toBe('connected');
+    expect(Date.parse(row.status_changed_at)).toBe(Date.parse(at(1)));
+    // A real drop then a reconnect: both move again.
+    await f.fake.inject({ ...status(f, at(181), 'disconnected'), reason: 'listener_closed' });
+    await h.drained(f, o, 8);
+    await f.fake.inject(status(f, at(200), 'connected'));
+    await h.drained(f, o, 9);
+    const data = await snapshot(f);
+    expect(Date.parse(data.account.status_changed_at)).toBe(Date.parse(at(200)));
+    expect(Date.parse(data.account.last_connected_at!)).toBe(Date.parse(at(200)));
+    expect(data.history.map((r) => r.to_state)).toEqual(['connected', 'disconnected', 'connected']);
+    expect(
+      (await events(f)).filter((e) => e.event_type === 'channel_account.status_changed'),
+    ).toHaveLength(3);
+  });
+
   it('leaves removed account status untouched and processes suspended tenants', async () => {
     const removed = await h.fixture();
     await withTenant(removed.tenantId, (tx) =>
@@ -209,7 +263,8 @@ describe('status ingest platform health copy', () => {
       statusChangedAt: Date.parse(at(3)),
       lastProbeAt: Date.parse(at(10)),
     });
-    // Same state, newer instant and reason: no history row, but the copy follows the account.
+    // Same state, newer instant and reason: no history row, the copy follows the account, and
+    // "since" stays at the change (S2-21e).
     await f.fake.inject({
       ...status(f, at(11), 'disconnected'),
       reason: 'probe_timeout',
@@ -220,7 +275,7 @@ describe('status ingest platform health copy', () => {
       sessionState: 'disconnected',
       statusReason: 'probe_timeout',
       closeCode: null,
-      statusChangedAt: Date.parse(at(11)),
+      statusChangedAt: Date.parse(at(3)),
       lastProbeAt: Date.parse(at(11)),
       recentDrops: [Date.parse(at(3))],
     });

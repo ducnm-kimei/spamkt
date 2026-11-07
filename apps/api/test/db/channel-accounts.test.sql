@@ -85,6 +85,8 @@ BEGIN
 		'channel_accounts.last_event_at:spa_app:UPDATE,'
 		'channel_accounts.last_probe_at:spa_app:SELECT,'
 		'channel_accounts.last_probe_at:spa_app:UPDATE,'
+		'channel_accounts.last_status_at:spa_app:SELECT,'
+		'channel_accounts.last_status_at:spa_app:UPDATE,'
 		'channel_accounts.lifecycle:spa_app:SELECT,'
 		'channel_accounts.lifecycle:spa_app:UPDATE,'
 		'channel_accounts.lifecycle:spa_gateway:SELECT,'

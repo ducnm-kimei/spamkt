@@ -28,24 +28,29 @@ export function createStatusHandler(
     }
     if (event.selfUid && account.selfUid && event.selfUid !== account.selfUid)
       log('SELF_UID_MISMATCH');
-    // The DB creation default is not a gateway timestamp. Once initialized, both sides
-    // are gateway instants, including replay and same-state updates.
-    if (
-      account.statusInitialized !== false &&
-      Date.parse(event.at) <= account.statusChangedAt.getTime()
-    ) {
+    // The DB creation default is not a gateway timestamp. Once initialized, both sides are gateway
+    // instants, including replay. The guard is the latest APPLIED status (last_status_at, S2-21e),
+    // not status_changed_at, which only moves on a real change: an older entry arriving after a
+    // newer same-state one (another writer, a replay) must still lose.
+    const order = account.statusOrderAt ?? account.statusChangedAt;
+    if (account.statusInitialized !== false && Date.parse(event.at) <= order.getTime()) {
       await tx.execute(
         sql`UPDATE channel_accounts SET last_probe_at = GREATEST(last_probe_at, ${event.lastProbeAt}::timestamptz) WHERE id = ${account.id}`,
       );
       await syncPlatformChannelHealth(tx, account.id);
       return;
     }
+    // A same-state status (the gateway streams one per liveness probe, S2-21a) refreshes the reason,
+    // close code and probe only: "since" (status_changed_at) and "connected since"
+    // (last_connected_at) move only when the state changes.
+    const changed = event.state !== account.sessionState;
     await tx.execute(sql`UPDATE channel_accounts SET session_state = ${event.state}, status_reason = ${event.reason},
-      close_code = ${event.closeCode}, status_changed_at = ${event.at},
+      close_code = ${event.closeCode}, last_status_at = ${event.at},
+      status_changed_at = CASE WHEN ${changed} THEN ${event.at}::timestamptz ELSE status_changed_at END,
       last_probe_at = GREATEST(last_probe_at, ${event.lastProbeAt}::timestamptz),
-      last_connected_at = CASE WHEN ${event.state} = 'connected' THEN ${event.at}::timestamptz ELSE last_connected_at END,
+      last_connected_at = CASE WHEN ${changed} AND ${event.state} = 'connected' THEN ${event.at}::timestamptz ELSE last_connected_at END,
       updated_at = now() WHERE id = ${account.id}`);
-    if (event.state !== account.sessionState) {
+    if (changed) {
       await tx.execute(sql`INSERT INTO channel_account_status_events
         (id, tenant_id, channel_account_id, from_state, to_state, reason, close_code, at)
         VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${account.id}, ${account.sessionState},

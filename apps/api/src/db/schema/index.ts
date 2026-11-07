@@ -1362,6 +1362,9 @@ export const channelAccounts = pgTable(
     lastEventAt: timestamp('last_event_at', { withTimezone: true }),
     lastProbeAt: timestamp('last_probe_at', { withTimezone: true }),
     lastConnectedAt: timestamp('last_connected_at', { withTimezone: true }),
+    // S2-21e (0040): the gateway instant of the latest applied status, the out-of-order guard;
+    // status_changed_at / last_connected_at move only when the state changes.
+    lastStatusAt: timestamp('last_status_at', { withTimezone: true }),
     displayName: text('display_name'),
     selfUid: text('self_uid'),
     sessionEnc: bytea('session_enc'),

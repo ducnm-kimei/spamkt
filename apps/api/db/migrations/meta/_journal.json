@@ -281,6 +281,13 @@
       "when": 1793840000000,
       "tag": "0039_s2_platform_channel_health",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1793860000000,
+      "tag": "0040_s2_channel_status_order",
+      "breakpoints": true
     }
   ]
 }
