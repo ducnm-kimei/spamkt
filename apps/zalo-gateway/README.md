@@ -198,7 +198,7 @@ make zalo-replay-dead ARGS="--account <uuid> --after <nextCursor> --self-uid <ui
 
 ## Tài khoản từ DB và phiên mã hóa (S2-07)
 
-Chế độ DB bật khi có `DB_GATEWAY_PASSWORD`: dùng `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_GATEWAY_USER=spa_gateway`, `DB_POOL_MAX` (tùy chọn) và cấu hình `CRYPTO_MASTER_KEY_FILE`, `CRYPTO_MASTER_KEY_VERSION`, `CRYPTO_MASTER_KEYRING_FILE` chung với API/worker. Production bắt buộc DB và master key từ file. Chế độ file dev dùng `ZALO_ACCOUNTS`, `ZALO_CREDENTIALS_KEY_FILE` và `ZALO_DATA_DIR`, chỉ trong development/test; hai biến tài khoản/khóa file này phải bỏ trống khi dùng DB. Cấu hình đồng thời hai chế độ bị từ chối.
+Chế độ DB bật khi có `DB_GATEWAY_PASSWORD`: dùng `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_GATEWAY_USER=spa_gateway`, `DB_POOL_MAX` (tùy chọn) và master key (`CRYPTO_MASTER_KEY_FILE`, `CRYPTO_MASTER_KEY_VERSION`, `CRYPTO_MASTER_KEYRING_FILE`) phải giống API/worker. Lưu ý: ở `compose.yaml` hiện service `zalo-gateway` chưa nhận các biến này (xem mục chạy dev bên dưới). Production bắt buộc DB và master key từ file. Chế độ file dev dùng `ZALO_ACCOUNTS`, `ZALO_CREDENTIALS_KEY_FILE` và `ZALO_DATA_DIR`, chỉ trong development/test; hai biến tài khoản/khóa file này phải bỏ trống khi dùng DB. Cấu hình đồng thời hai chế độ bị từ chối.
 
 `gateway_list_channel_accounts()` trả scope và `desired_state` của các tài khoản active `zalo_personal`. Gateway đối soát lúc khởi động, mỗi 60 giây và khi nhận lệnh; lỗi liệt kê DB giữ nguyên tài khoản đang chạy. `MAX_ACCOUNTS` là giới hạn mỗi tiến trình (hằng trong config, không phải biến môi trường). Chỉ chạy **đúng một instance gateway**: chưa có bầu leader hay chia tài khoản giữa các instance.
 
@@ -212,7 +212,7 @@ Phiên DB mã hóa AES-256-GCM bằng DEK có sẵn của tenant, binding `chann
 
 Từ S2-11, đăng nhập bằng Chủ sở hữu dev và tạo tài khoản thử qua API: `POST /api/channel-accounts` với `{ "branchId": "…" }`, rồi lấy mã QR bằng `GET /api/channel-accounts/<id>/qr`. Quét lại tài khoản đang kết nối bằng `POST /api/channel-accounts/<id>/rescan` với `{ "confirm": true }`; gỡ bằng `DELETE /api/channel-accounts/<id>`. **Chỉ dùng tài khoản Zalo thử nghiệm (Q-02), không bao giờ dùng tài khoản spa thật.**
 
-Chạy chế độ DB ở dev (nghiệm thu S2-20): `make up`, `make migrate`, `SEED_ALLOW=dev make seed` trước, rồi `make zalo-spike`. Service `zalo-gateway` chỉ phụ thuộc Redis (`depends_on`), nên `make zalo-spike` không bật Postgres; DB chưa sẵn sàng thì lần liệt kê lỗi (`ACCOUNTS_LIST_FAILED`) và gateway thử lại sau 60 giây. `.env` của dev:
+Chạy chế độ DB ở dev (nghiệm thu S2-20): `make up`, `make migrate`, lần đầu `make platform-admin ARGS="create --email … --name …"`, rồi `SEED_ALLOW=dev make seed` trước, rồi `make zalo-spike`. Service `zalo-gateway` chỉ phụ thuộc Redis (`depends_on`), nên `make zalo-spike` không bật Postgres; DB chưa sẵn sàng thì lần liệt kê lỗi (`ACCOUNTS_LIST_FAILED`) và gateway thử lại sau 60 giây. `.env` của dev:
 
 - `ZALO_ACCOUNTS` trống: có giá trị là chế độ file. Compose luôn có `DB_GATEWAY_PASSWORD` mặc định dev, nên trống là chế độ DB.
 - `ZALO_CREDENTIALS_KEY_HOST_FILE` trống: có giá trị thì Compose đặt `ZALO_CREDENTIALS_KEY_FILE`, chế độ DB từ chối biến này và gateway thoát `78`.
