@@ -74,6 +74,8 @@ export interface CreateProvisionedTenantOptions {
   adminId?: string;
   /** The invited owner's email (default: a fresh example.vn address). */
   ownerEmail?: string;
+  /** TENANT_ROOT_DOMAIN of the API that will serve the tenant (default: the test config's). */
+  rootDomain?: string;
 }
 
 /** Provisions a new tenant with an invited owner; returns the service result plus the ids used. */
@@ -82,7 +84,9 @@ export async function createProvisionedTenant(
 ): Promise<ProvisionedTenant & { adminId: string; planId: string; ownerEmail: string }> {
   const adminId = options.adminId ?? (await createTestPlatformAdmin());
   const planId = options.planId ?? (await createTestPlan());
-  const { service } = testProvisionService();
+  const { service } = testProvisionService(
+    options.rootDomain === undefined ? {} : { TENANT_ROOT_DOMAIN: options.rootDomain },
+  );
   const ownerEmail = options.ownerEmail ?? `owner-${uuidv7()}@example.vn`;
   const result = await service.provision({
     request: {

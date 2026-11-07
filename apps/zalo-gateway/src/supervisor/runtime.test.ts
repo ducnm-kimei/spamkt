@@ -26,6 +26,7 @@ import {
   forkChild,
   RECONCILE_MS,
   SCRIPTED_CHILD_MODULE,
+  scriptedTenants,
 } from './runtime.js';
 import type { GatewayDb, ListedAccount } from '../db/gateway-db.js';
 import { type SessionChild, Supervisor } from './supervisor.js';
@@ -219,6 +220,7 @@ describe('DB runtime reconciliation', () => {
     connect: () => Promise<Redis> = async () => {
       throw new Error('Redis not provided in unit tests');
     },
+    extraEnv: Record<string, string> = {},
   ) {
     const children: FakeChild[] = [];
     const lines: string[] = [];
@@ -244,23 +246,26 @@ describe('DB runtime reconciliation', () => {
         throw new Error('unused');
       },
     };
-    const sup = createSupervisor(dbEnv, {
-      db,
-      connect,
-      scheduler,
-      credentials: { load: async () => null, save: async () => undefined },
-      quota: {
-        load: async () => ({ ok: true, snapshot: null, terminal: null }),
-        reserve: async () => ({ outcome: 'recorded', overCeiling: false }),
-        markTerminal: async () => undefined,
+    const sup = createSupervisor(
+      { ...dbEnv, ...extraEnv },
+      {
+        db,
+        connect,
+        scheduler,
+        credentials: { load: async () => null, save: async () => undefined },
+        quota: {
+          load: async () => ({ ok: true, snapshot: null, terminal: null }),
+          reserve: async () => ({ outcome: 'recorded', overCeiling: false }),
+          markTerminal: async () => undefined,
+        },
+        log: createGatewayLogger('trace', { write: (line: string) => void lines.push(line) }),
+        fork: () => {
+          const child = new FakeChild();
+          children.push(child);
+          return child;
+        },
       },
-      log: createGatewayLogger('trace', { write: (line: string) => void lines.push(line) }),
-      fork: () => {
-        const child = new FakeChild();
-        children.push(child);
-        return child;
-      },
-    });
+    );
     const tickReconcile = () => {
       const entry = [...tasks].find(([handle]) => (handle as { ms: number }).ms === RECONCILE_MS);
       expect(entry).toBeDefined();
@@ -414,6 +419,25 @@ describe('DB runtime reconciliation', () => {
     s.sup.start();
     expect(s.listAccounts).toHaveBeenCalledTimes(2);
   });
+  it('fake-SDK mode (S2-21d) starts only allowlisted tenants, never a real account', async () => {
+    const scripted = join(dir, 'scripted-reconcile');
+    const s = setupDb(undefined, { ZALO_SCRIPTED_SDK_DIR: scripted });
+    const real = {
+      tenantId: '0199d000-0000-7000-8000-0000000000e1',
+      channelAccountId: '0199d000-0000-7000-8000-0000000000e2',
+      desiredState: 'running' as const,
+    };
+    s.listAccounts.mockResolvedValue([{ ...A, desiredState: 'running' }, real]);
+    writeFileSync(join(scripted, 'allow', A.tenantId), '');
+    s.sup.start();
+    await until(() => s.children.length === 1);
+    expect(s.sup.state(A.channelAccountId)).toBe('running');
+    expect(s.sup.state(real.channelAccountId)).toBeUndefined();
+    const stop = s.sup.stop();
+    for (const child of s.children) child.exit(CHILD_EXIT.stopped);
+    await stop;
+  });
+
   it('reconciles only the first MAX_ACCOUNTS in listing order and logs count', async () => {
     const s = setupDb();
     const rows = Array.from({ length: MAX_ACCOUNTS + 1 }, (_, i) => ({
@@ -481,4 +505,15 @@ it('allowlists reconciliation code/count and still drops unknown fields', () => 
     droppedFields: 1,
   });
   expect(lines.join('')).not.toContain('SECRET');
+});
+
+it('fake-SDK mode runs only allowlisted tenants (S2-21d): the gateway owns the allow directory', () => {
+  const scripted = join(dir, 'scripted-zca');
+  const allow = scriptedTenants(scripted);
+  expect(existsSync(join(scripted, 'allow'))).toBe(true);
+  expect(allow.has(A.tenantId)).toBe(false);
+  writeFileSync(join(scripted, 'allow', A.tenantId), '');
+  expect(allow.has(A.tenantId)).toBe(true); // read at each reconcile, not cached
+  expect(allow.has('../allow')).toBe(false);
+  expect(allow.has('0199d000-0000-7000-8000-0000000000ff')).toBe(false);
 });

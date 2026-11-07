@@ -7,9 +7,8 @@
 #   COOK2_SMOKE=auto|always|never      # make smoke-zalo; auto: when the phase touches a Zalo seam (below)
 #
 # Stages: make up, make migrate, make gen, make fmt, make lint, tests, then make smoke-zalo (S2-21d) when
-# the diff from origin/<base> (committed, uncommitted or new files) touches apps/zalo-gateway/,
-# apps/api/src/modules/channel/, apps/api/src/modules/chat/, packages/shared/src/messaging.ts or
-# packages/shared/src/zalo-streams.ts: seams each side otherwise tests only with fakes. Full logs stay in <W>; only a short
+# the diff from origin/<base> (committed, uncommitted or new files) touches a Zalo seam (the list:
+# `scripts/smoke-zalo.sh --seams`): seams each side otherwise tests only with fakes. Full logs stay in <W>; only a short
 # excerpt is printed and kept in <W>/verify-<code>.txt, ready to hand to Codex. A catalog gate failure in
 # make migrate rebuilds this project's database once before it counts as red.
 # Last line: VERIFY: pass | VERIFY: fail <stage>. Exit: 0 pass, 1 red, 2 the stack did not start.
@@ -23,7 +22,7 @@ W=$(cook2_dir "$TASK")
 OUT="$W/verify-$CODE.txt"
 TEST_CMD=${COOK2_TEST_CMD:-make test}
 SMOKE=${COOK2_SMOKE:-auto}
-ZALO_SEAMS='^(apps/zalo-gateway/|apps/api/src/modules/(channel|chat)/|packages/shared/src/(messaging|zalo-streams)\.ts$)'
+ZALO_SEAMS=$(sh scripts/smoke-zalo.sh --seams) # the path list lives in smoke-zalo.sh
 
 strip() { perl -pe 's/\e\[[0-9;?]*[a-zA-Z]//g'; }
 red() { # $1 stage, $2 log, $3 exit code
@@ -59,8 +58,10 @@ fi
 if [ "$SMOKE" = auto ]; then
   base=$(git merge-base "origin/$COOK2_BASE" HEAD 2>/dev/null) || base=""
   if [ -z "$base" ]; then SMOKE=always # unknown diff: run it rather than skip it
-  elif { git diff --name-only "$base"; git ls-files --others --exclude-standard; } | grep -Eq "$ZALO_SEAMS"; then
-    SMOKE=always
+  else
+    # Listed first, then matched: grep -q closing the pipe early would SIGPIPE git under pipefail.
+    changed=$(git diff --name-only "$base"; git ls-files --others --exclude-standard)
+    if printf '%s\n' "$changed" | grep -E "$ZALO_SEAMS" > /dev/null; then SMOKE=always; fi
   fi
 fi
 if [ "$SMOKE" = always ]; then

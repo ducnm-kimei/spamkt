@@ -18,5 +18,7 @@ if (isDirectRun(process.argv[1], import.meta.url)) {
     createGatewayLogger('info').error(GATEWAY_LOG.sessionExit, { code: 'SCRIPTED_SDK_REFUSED' });
     process.exit(CHILD_EXIT.blocked);
   }
-  runChild(process, process.env, { sdk: smokeSdk(join(dir, account)) });
+  const log = createGatewayLogger('info');
+  const report = (code: string) => log.warn(GATEWAY_LOG.sessionError, { code });
+  runChild(process, process.env, { sdk: smokeSdk(join(dir, account), report) });
 }
