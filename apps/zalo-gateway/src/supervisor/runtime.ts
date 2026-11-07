@@ -25,8 +25,12 @@ import { DevCredentialStore } from '../session/credentials.js';
 import { DevQuotaStore } from './quota-store.js';
 import { type SessionChild, Supervisor, type SupervisorDeps } from './supervisor.js';
 
-export const CHILD_MODULE = fileURLToPath(
-  new URL(`../session/child${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
+const EXT = extname(fileURLToPath(import.meta.url));
+export const CHILD_MODULE = fileURLToPath(new URL(`../session/child${EXT}`, import.meta.url));
+/** DEV/TEST ONLY (S2-21d): the child with the fake SDK. Not in dist/ (tsconfig.build.json excludes
+ * testing/): only a source checkout has it, and config.ts refuses the mode in production. */
+export const SCRIPTED_CHILD_MODULE = fileURLToPath(
+  new URL(`../testing/smoke-child${EXT}`, import.meta.url),
 );
 
 /** Child allowlist unchanged: no DB_* or CRYPTO_* secrets ever reach a child. */
@@ -46,10 +50,16 @@ export const childEnv = (env: Env) =>
     [...CHILD_ENV, ...REFUSED, ...RUNTIME].flatMap((k) => (env[k] ? [[k, env[k]]] : [])),
   );
 
-/** Scope in argv (two UUIDs), credentials only in the IPC `start`; loader flags are inherited. */
-export function forkChild(env: Env): (account: GatewayAccount) => SessionChild {
-  const options = { serialization: 'json', env: childEnv(env) } as const;
-  return (account) => fork(CHILD_MODULE, [account.tenantId, account.channelAccountId], options);
+/** Scope in argv (two UUIDs), credentials only in the IPC `start`; loader flags are inherited.
+ * `scriptedSdkDir` (config, never in production): the fake-SDK child, given only that directory. */
+export function forkChild(
+  env: Env,
+  scriptedSdkDir: string | null = null,
+): (account: GatewayAccount) => SessionChild {
+  const extra = scriptedSdkDir === null ? {} : { ZALO_SCRIPTED_SDK_DIR: scriptedSdkDir };
+  const options = { serialization: 'json', env: { ...childEnv(env), ...extra } } as const;
+  const module = scriptedSdkDir === null ? CHILD_MODULE : SCRIPTED_CHILD_MODULE;
+  return (account) => fork(module, [account.tenantId, account.channelAccountId], options);
 }
 
 /** `config`: already parsed from `env` (main.ts), else parsed here; `env` itself only for the child. */
@@ -79,7 +89,7 @@ export function createSupervisor(
   const supervisor = new Supervisor({
     ...o, // each default below is built only when not overridden (no key file read then)
     accounts: db ? [] : (o.accounts ?? config.accounts),
-    fork: o.fork ?? forkChild(env),
+    fork: o.fork ?? forkChild(env, config.scriptedSdkDir),
     credentials,
     clearSession:
       o.clearSession ??

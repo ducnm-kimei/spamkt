@@ -19,7 +19,14 @@ import { GatewayConfigError, loadGatewayConfig, MAX_ACCOUNTS } from '../config.j
 import { createGatewayLogger, GATEWAY_LOG } from '../logger.js';
 import type { SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
-import { CHILD_MODULE, childEnv, createSupervisor, forkChild, RECONCILE_MS } from './runtime.js';
+import {
+  CHILD_MODULE,
+  childEnv,
+  createSupervisor,
+  forkChild,
+  RECONCILE_MS,
+  SCRIPTED_CHILD_MODULE,
+} from './runtime.js';
 import type { GatewayDb, ListedAccount } from '../db/gateway-db.js';
 import { type SessionChild, Supervisor } from './supervisor.js';
 import { SendCommandServer } from './send-server.js';
@@ -439,6 +446,23 @@ it('forkChild argv contains exactly the two scope UUIDs', () => {
     CHILD_MODULE,
     [A.tenantId, A.channelAccountId],
     { serialization: 'json', env: childEnv(env) },
+  );
+});
+
+it('forkChild forks the fake-SDK child (S2-21d) only with a scripted directory, and passes only it', () => {
+  expect(SCRIPTED_CHILD_MODULE).toMatch(/[/\\]testing[/\\]smoke-child\.(ts|js)$/);
+  expect(existsSync(SCRIPTED_CHILD_MODULE)).toBe(true); // source tree; dist/ never has it
+  forkChild(env, '/data/scripted-zca')({ ...A, kind: 'zalo_personal' });
+  expect(vi.mocked(childProcess.fork)).toHaveBeenLastCalledWith(
+    SCRIPTED_CHILD_MODULE,
+    [A.tenantId, A.channelAccountId],
+    {
+      serialization: 'json',
+      env: { ...childEnv(env), ZALO_SCRIPTED_SDK_DIR: '/data/scripted-zca' },
+    },
+  );
+  expect(childEnv({ ...env, ZALO_SCRIPTED_SDK_DIR: '/x' })).not.toHaveProperty(
+    'ZALO_SCRIPTED_SDK_DIR',
   );
 });
 

@@ -72,28 +72,31 @@ export interface CreateProvisionedTenantOptions {
   name?: string;
   planId?: string;
   adminId?: string;
+  /** The invited owner's email (default: a fresh example.vn address). */
+  ownerEmail?: string;
 }
 
 /** Provisions a new tenant with an invited owner; returns the service result plus the ids used. */
 export async function createProvisionedTenant(
   options: CreateProvisionedTenantOptions = {},
-): Promise<ProvisionedTenant & { adminId: string; planId: string }> {
+): Promise<ProvisionedTenant & { adminId: string; planId: string; ownerEmail: string }> {
   const adminId = options.adminId ?? (await createTestPlatformAdmin());
   const planId = options.planId ?? (await createTestPlan());
   const { service } = testProvisionService();
+  const ownerEmail = options.ownerEmail ?? `owner-${uuidv7()}@example.vn`;
   const result = await service.provision({
     request: {
       slug: options.slug ?? freshSlug(),
       name: options.name ?? 'Spa test',
       planId,
       firstBranchName: 'Cơ sở 1',
-      owner: { fullName: 'Chủ spa', email: `owner-${uuidv7()}@example.vn` },
+      owner: { fullName: 'Chủ spa', email: ownerEmail },
     },
     adminId,
     ip: null,
     requestId: uuidv7(),
   });
-  return { ...result, adminId, planId };
+  return { ...result, adminId, planId, ownerEmail };
 }
 
 /** Same as createProvisionedTenant but returns only the tenant id (drop-in for createTestTenant). */

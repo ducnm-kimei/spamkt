@@ -363,6 +363,9 @@ services:
       ZALO_CREDENTIALS_KEY_FILE: ${ZALO_CREDENTIALS_KEY_HOST_FILE:+/run/secrets/zalo_credentials_key}
       ZALO_DEV_HTTP: ${ZALO_DEV_HTTP:-true}
       ZALO_DEV_HTTP_ORIGIN: ${ZALO_DEV_HTTP_ORIGIN:-http://127.0.0.1:${ZALO_HOST_PORT:-58080},http://localhost:${ZALO_HOST_PORT:-58080}}
+      # DEV/TEST ONLY (S2-21d): set only by `make smoke-zalo`: children run the file-driven fake SDK
+      # (src/testing/smoke-zca.ts) from this directory instead of Zalo; refused in production.
+      ZALO_SCRIPTED_SDK_DIR: ${ZALO_SCRIPTED_SDK_DIR:-}
     secrets: [zalo_credentials_key]
     ports: ['127.0.0.1:${ZALO_HOST_PORT:-58080}:58080']
     volumes: [zalodata:/data]
@@ -381,6 +384,33 @@ services:
       retries: 3
     # main.ts SHUTDOWN_MS (205 s): children drain and flush before Docker's SIGKILL.
     stop_grace_period: 4m
+
+  # DEV ONLY (S2-21d): the `make smoke-zalo` driver (apps/api/test/smoke/zalo-smoke.ts) against the
+  # running dev stack of this project, never started by `make up` (profile `smoke`). The DEV
+  # database (a fresh smoke tenant through provision_tenant: spa_platform, as the test fixtures) and
+  # the gateway's volume, to drive the fake SDK's control files; HTTP only through Caddy.
+  smoke:
+    <<: *tools
+    profiles: [smoke]
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      <<: [*db-app-env, *db-platform-env]
+      NODE_ENV: test
+      SMOKE_API_HOST: caddy
+      SMOKE_API_PORT: '80'
+      SMOKE_CONTROL_DIR: /zalodata/scripted-zca
+      SMOKE_STEP_TIMEOUT_S: ${SMOKE_STEP_TIMEOUT_S:-60}
+      CI: ${CI:-}
+    volumes:
+      - .:/repo
+      - node_modules:/repo/node_modules
+      - zalodata:/zalodata
+    command:
+      - sh
+      - -c
+      - cd apps/api && exec node --conditions=@spamkt/source
+        --import @swc-node/register/esm-register test/smoke/zalo-smoke.ts
 
 secrets:
   # Unset: an empty committed placeholder, never read (ZALO_CREDENTIALS_KEY_FILE stays empty: no

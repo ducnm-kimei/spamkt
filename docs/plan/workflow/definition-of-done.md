@@ -1,6 +1,6 @@
 # Definition of Done và quy ước code
 
-Trạng thái: đã duyệt · Cập nhật: 2026-11-06 (thêm luật kỹ thuật, chờ chủ dự án duyệt)
+Trạng thái: đã duyệt · Cập nhật: 2026-11-07 (S2-21d: luật đường nối giữa service, việc chuyển ra khỏi task, dẫn chứng file:dòng; chờ chủ dự án duyệt)
 
 Một task chỉ được coi là **xong** khi thỏa **mọi** mục dưới đây. Agent thực thi tự kiểm trước khi mở PR; Claude điều phối kiểm lại khi review (`agent-workflow.md`). Thứ tự ưu tiên khi mâu thuẫn: bất biến trong `CLAUDE.md` > skill dự án > `architecture.md` > tài liệu này > skill bên thứ ba.
 
@@ -9,6 +9,8 @@ Một task chỉ được coi là **xong** khi thỏa **mọi** mục dưới đ
 - [ ] Đáp ứng đủ **tiêu chí xong** của task trong `docs/plan/tasks/<sprint>.md` và tiêu chí nghiệm thu của story liên quan.
 - [ ] Không làm gì ngoài phạm vi task. Phát hiện việc cần làm thêm thì ghi vào phần "Việc phát sinh" của PR, không tự làm.
 - [ ] Không vi phạm bất biến nào trong `CLAUDE.md`. Task chạm vùng nhạy cảm (mục 6) phải dùng đúng skill dự án tương ứng.
+- [ ] **Không âm thầm cắt phạm vi kiểm chứng** (S2-21d, `.cook2/S2/OWNER-REPORT.md` mục 12): test hay mục nghiệm thu nào bị chuyển ra khỏi task (hoãn, đổi sang task sau, bỏ vì khó dựng) phải thành **task trong `docs/plan/tasks/<sprint>.md` hoặc issue GitHub có số** trước khi task được đánh `done`; PR ghi số task/issue đó.
+- [ ] **Kế hoạch dẫn chứng bằng `file:dòng`:** prompt lập kế hoạch hoặc plan nói "đã có đường X" (hàm, luồng, stream, lệnh) phải trích `đường/dẫn/file.ts:dòng` của chỗ đó trên nhánh gốc. Không trích được thì coi là chưa có và ghi vào plan là việc phải làm.
 - [ ] Theo `engineering-rules.md`: mọi khẳng định "xong / xanh / đã sửa" có lệnh và kết quả chạy trên head cuối (skill `verification-before-completion`); bước không chạy được ghi rõ lý do.
 
 ## 2. TypeScript (chung)
@@ -48,6 +50,7 @@ Một task chỉ được coi là **xong** khi thỏa **mọi** mục dưới đ
 - [ ] Test tích hợp dùng Postgres và Redis của Compose (không testcontainers), mỗi test dữ liệu riêng, không phụ thuộc thứ tự chạy.
 - [ ] **Mỗi repository/endpoint mới** có đủ 4 ca: đúng quyền trong phạm vi → OK; thiếu quyền → 403; ngoài phạm vi → 404; tenant khác → không thấy (`permissions.md` §8).
 - [ ] Logic thuần (rate limit, tính khung giờ trống, máy trạng thái lịch hẹn, quy tắc campaign, chống leo thang quyền) có test dạng bảng.
+- [ ] **Đường nối giữa service** (Redis stream, pub/sub, IPC, khóa lệnh/khóa trạng thái trong Redis): thay đổi ở một đầu phải có test chạy **producer thật vào consumer thật** (ví dụ tiến trình con thật của gateway ghi vào stream mà `CoreStreamConsumer` thật đọc), không chỉ test mỗi đầu với bản giả của đầu kia. Diff chạm `apps/zalo-gateway/`, `apps/api/src/modules/channel/`, `apps/api/src/modules/chat/`, `packages/shared/src/messaging.ts` hoặc `zalo-streams.ts` thì `make smoke-zalo` xanh (cook2 `verify.sh` tự chạy).
 - [ ] Luồng tin nhắn: test chống trùng (cùng `zalo_msg_id` hai lần → một bản ghi) và test xử lý lỗi không mất sự kiện.
 - [ ] Sửa lỗi thì có test tái hiện lỗi trước, đã thấy đỏ đúng vì lỗi đó; logic thuần và 4 ca phân quyền viết test trước (skill `test-driven-development`). PR sửa lỗi nêu nguyên nhân gốc, không chỉ triệu chứng (skill `systematic-debugging`).
 - [ ] Không mock Postgres/RLS/Redis/BullMQ; không thêm method chỉ để test vào code production; không khẳng định trên hành vi của mock khi khẳng định được trên kết quả thật.

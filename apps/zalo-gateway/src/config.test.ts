@@ -96,6 +96,7 @@ describe('loadGatewayConfig', () => {
       credentialsKeyFile: null,
       redis: DEV_REDIS,
       devHttp: null,
+      scriptedSdkDir: null,
     });
     expect(Object.isFrozen(config)).toBe(true);
     expect(Object.isFrozen(config.accounts)).toBe(true);
@@ -121,6 +122,20 @@ describe('loadGatewayConfig', () => {
     expect(err.message).not.toContain('REVWLU9OTFk');
     const inline = configError({ ...DEV, ZALO_CREDENTIALS_KEY: 'REVWLU9OTFk=' });
     expect(Object.keys(inline.reasons)).toEqual(['ZALO_CREDENTIALS_KEY']); // unknown: refused
+  });
+
+  it('reads the fake-SDK directory (S2-21d) only outside production, as an absolute path', () => {
+    const dir = ' /data/scripted-zca/\n';
+    expect(loadGatewayConfig({ ...DEV, ZALO_SCRIPTED_SDK_DIR: dir }).scriptedSdkDir).toBe(
+      '/data/scripted-zca/',
+    );
+    expect(loadGatewayConfig({ NODE_ENV: 'test' }).scriptedSdkDir).toBeNull();
+    expect(Object.keys(configError({ ...DEV, ZALO_SCRIPTED_SDK_DIR: 'zca' }).reasons)).toEqual([
+      'ZALO_SCRIPTED_SDK_DIR',
+    ]);
+    const prod = configError({ ...R, ZALO_SCRIPTED_SDK_DIR: '/data/scripted-zca' });
+    expect(Object.keys(prod.reasons)).toEqual(['ZALO_SCRIPTED_SDK_DIR']);
+    expect(prod.reasons.ZALO_SCRIPTED_SDK_DIR).toMatch(/development only/);
   });
 
   it('lowercases account UUIDs, so a case difference is neither a new account nor a duplicate', () => {

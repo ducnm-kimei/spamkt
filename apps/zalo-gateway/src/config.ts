@@ -41,6 +41,9 @@ export interface GatewayConfig {
   readonly deadPinMaxMs: number;
   /** The development QR page's listener; null: off (always in production). */
   readonly devHttp: DevHttpConfig | null;
+  /** DEV/TEST ONLY (S2-21d, `make smoke-zalo`): children run the file-driven fake SDK of
+   * testing/smoke-zca.ts from this directory instead of Zalo; null: real zca-js (always in production). */
+  readonly scriptedSdkDir: string | null;
 }
 
 export interface GatewayRedisConfig {
@@ -61,7 +64,8 @@ const devOrigin = (o: string) =>
 
 const KEY_FILE = 'ZALO_CREDENTIALS_KEY_FILE';
 const ORIGINS = 'ZALO_DEV_HTTP_ORIGIN';
-const DEV_ONLY = new Set(['ZALO_ACCOUNTS', KEY_FILE, 'ZALO_DEV_HTTP', ORIGINS]);
+const SCRIPTED = 'ZALO_SCRIPTED_SDK_DIR';
+const DEV_ONLY = new Set(['ZALO_ACCOUNTS', KEY_FILE, 'ZALO_DEV_HTTP', ORIGINS, SCRIPTED]);
 const KNOWN = new Set([
   ...DEV_ONLY,
   'ZALO_DATA_DIR',
@@ -112,6 +116,7 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
   if (!isAbsolute(dataDir)) reasons.ZALO_DATA_DIR = 'not an absolute path';
   let credentialsKeyFile: string | null = null;
   let devHttp: DevHttpConfig | null = null;
+  let scriptedSdkDir: string | null = null;
   if (nodeEnv === 'production') {
     for (const name of DEV_ONLY) {
       const set = value(env[name]);
@@ -138,6 +143,9 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     if (http === 'true' && !origins.every(devOrigin)) reasons[ORIGINS] = 'not loopback origins';
     devHttp = http === 'true' ? Object.freeze({ ...DEV_HTTP, origins }) : null;
     if (http !== 'true' && http !== 'false') reasons.ZALO_DEV_HTTP = 'not true or false';
+    const scripted = value(env[SCRIPTED]);
+    scriptedSdkDir = scripted === undefined ? null : normalize(scripted);
+    if (scripted !== undefined && !isAbsolute(scripted)) reasons[SCRIPTED] = 'not an absolute path';
   }
 
   const fileMode = nodeEnv !== 'production' && value(env.ZALO_ACCOUNTS) !== undefined;
@@ -162,6 +170,7 @@ export function loadGatewayConfig(env: Env = process.env): GatewayConfig {
     credentialsKeyFile,
     ...runtime,
     devHttp,
+    scriptedSdkDir,
   });
 }
 
