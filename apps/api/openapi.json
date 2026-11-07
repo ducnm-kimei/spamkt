@@ -998,7 +998,7 @@
             "type": "array"
           },
           "contentKind": {
-            "enum": ["text", "sticker", "photo", "video", "file", "voice", "unsupported"],
+            "enum": ["text", "sticker", "photo", "video", "file", "voice", "link", "unsupported"],
             "type": "string"
           },
           "direction": {
@@ -1012,6 +1012,12 @@
           },
           "id": {
             "format": "uuid",
+            "type": "string"
+          },
+          "linkUrl": {
+            "description": "link only: the shared http(s) page; absent if recalled or a phone would be masked.",
+            "format": "uri",
+            "maxLength": 2000,
             "type": "string"
           },
           "origin": {

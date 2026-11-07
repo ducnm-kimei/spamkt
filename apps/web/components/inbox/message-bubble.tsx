@@ -27,6 +27,18 @@ const STATE: Record<SendState, { glyph: string; key: 'sending' | 'sent' | 'faile
     unknown: { glyph: '?', key: 'unknown' },
   };
 const dot = <span aria-hidden="true">·</span>;
+/** Only an absolute http(s) address becomes a link (the API checks it too); anything else: none. */
+// new URL, not URL.parse: the PWA supports Safari 16.4, which has no URL.parse.
+function safeLink(url: string | undefined): string | null {
+  if (!url) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+}
 
 export interface SendView {
   /** The web's own sends by key (`externalMessageId`). */
@@ -53,6 +65,7 @@ export function MessageBubble({
   const label = messageLabelOf(message);
   const view = useContext(SendViewContext);
   const state = sendStateOf(message, view.local.get(message.externalMessageId ?? message.id));
+  const link = message.contentKind === 'link' ? safeLink(message.linkUrl) : null;
 
   return (
     <div className={cn('flex px-3 py-1', outbound ? 'justify-end' : 'justify-start')}>
@@ -70,12 +83,27 @@ export function MessageBubble({
           <p className="text-ink-muted italic">{t(label)}</p>
         ) : (
           <>
-            {message.text ? (
+            {message.text && message.text !== link ? (
               <p className="break-words whitespace-pre-wrap">{message.text}</p>
             ) : null}
-            {message.attachments.map((a) => (
-              <AttachmentView key={a.id} attachment={a} onReload={onReload} />
-            ))}
+            {link ? (
+              <a
+                href={link}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="break-all text-brand underline underline-offset-2"
+              >
+                {link}
+              </a>
+            ) : null}
+            {message.contentKind === 'sticker' ? (
+              // A sticker has no file of its own (catalogue ids only): a label, no attachment.
+              <p className="text-ink-muted italic">{t('sticker')}</p>
+            ) : (
+              message.attachments.map((a) => (
+                <AttachmentView key={a.id} attachment={a} onReload={onReload} />
+              ))
+            )}
           </>
         )}
         <div className="flex flex-wrap items-center gap-x-1 text-xs text-ink-muted">

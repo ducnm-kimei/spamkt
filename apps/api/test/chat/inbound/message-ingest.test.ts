@@ -444,4 +444,95 @@ describe('message ingest', () => {
     expect(data.messages).toHaveLength(2);
     expect(data.conversations[0]?.last_message_preview).toBeNull();
   });
+  it('stores a sticker without an attachment row and a link with its address (S2-21c)', async () => {
+    const f = await fixture();
+    const at = Date.now() - 10_000;
+    const ts = (i: number) => new Date(at + i * 1000).toISOString();
+    const att = (href: string | null) => ({ href, thumb: null, description: null, params: null });
+    const uid = `uid-${uuidv7()}`;
+    secrets.push(uid);
+    const msg = (over: Partial<InboundMessage>) =>
+      event(f, { threadId: uid, senderUid: uid, ...over });
+    const sticker = msg({
+      msgType: 'chat.sticker',
+      text: null,
+      ts: ts(0),
+      attachment: { ...att(null), params: '{"id":1,"catId":2,"type":7}' },
+    });
+    const photo = msg({
+      msgType: 'chat.photo',
+      text: null,
+      ts: ts(1),
+      attachment: att('https://photo.example.vn/a.jpg'),
+    });
+    const titled = msg({
+      msgType: 'chat.recommended',
+      text: 'Bảng giá spa',
+      ts: ts(2),
+      attachment: att('https://spa.example.vn/gia?x=1'),
+    });
+    const bare = msg({
+      msgType: 'chat.recommended',
+      text: null,
+      ts: ts(3),
+      attachment: att('https://spa.example.vn/khuyen-mai'),
+    });
+    const unsafe = msg({
+      msgType: 'chat.recommended',
+      text: 'Bad',
+      ts: ts(4),
+      attachment: att('javascript:alert(1)'),
+    });
+    const outcomes = consume(f);
+    for (const m of [sticker, photo, titled]) await f.fake.inject(m);
+    await drained(f, outcomes, 6);
+    let preview = (await snapshot(f)).conversations[0]?.last_message_preview;
+    expect(preview).toBe('Bảng giá spa');
+    await f.fake.inject(bare);
+    await drained(f, outcomes, 8);
+    preview = (await snapshot(f)).conversations[0]?.last_message_preview;
+    expect(preview).toBe('https://spa.example.vn/khuyen-mai');
+    await f.fake.inject(unsafe);
+    await drained(f, outcomes, 10);
+    const rows = await withTenant(f.tenantId, async (tx) => {
+      const { rows } = await tx.execute<{
+        zalo_msg_id: string;
+        content_kind: string;
+        link_url: string | null;
+        attachments: number;
+      }>(sql`SELECT m.zalo_msg_id, m.content_kind, m.link_url,
+          (SELECT count(*)::int FROM attachments a WHERE a.message_id = m.id) AS attachments
+        FROM messages m WHERE m.channel_account_id = ${f.channelAccountId}`);
+      return new Map(rows.map((r) => [r.zalo_msg_id, r]));
+    });
+    expect(rows.get(sticker.externalEventId)).toMatchObject({
+      content_kind: 'sticker',
+      link_url: null,
+      attachments: 0,
+    });
+    expect(rows.get(photo.externalEventId)).toMatchObject({
+      content_kind: 'photo',
+      attachments: 1,
+    });
+    expect(rows.get(titled.externalEventId)).toMatchObject({
+      content_kind: 'link',
+      link_url: 'https://spa.example.vn/gia?x=1',
+      attachments: 0,
+    });
+    expect(rows.get(bare.externalEventId)?.link_url).toBe('https://spa.example.vn/khuyen-mai');
+    expect(rows.get(unsafe.externalEventId)).toMatchObject({
+      content_kind: 'link',
+      link_url: null,
+      attachments: 0,
+    });
+    await expect(
+      withTenant(f.tenantId, (tx) =>
+        tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
+          channel_account_id, direction, origin, msg_type, content_kind, zalo_msg_id, received_at,
+          link_url) SELECT ${uuidv7()}, tenant_id, now(), conversation_id, channel_account_id,
+          direction, origin, msg_type, 'text', ${uuidv7()}, now(), 'https://x.example.vn'
+          FROM messages WHERE channel_account_id = ${f.channelAccountId} LIMIT 1`),
+      ),
+    ).rejects.toMatchObject({ cause: { constraint: 'messages_link_url' } });
+  });
 });
