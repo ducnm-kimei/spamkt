@@ -172,7 +172,11 @@ describe('connecting a branch', () => {
     await user.click(firstOf(await screen.findAllByRole('button', { name: CONNECT_Q3 })));
     const box = await dialog();
     expect(within(box).getByText('Lịch sử chat chỉ có từ lúc kết nối.')).toBeTruthy();
-    expect(within(box).getByText('Không mở Zalo Web/PC bằng tài khoản này.')).toBeTruthy();
+    expect(
+      within(box).getByText(
+        'Không mở Zalo Web bằng tài khoản này (Zalo PC và điện thoại dùng bình thường).',
+      ),
+    ).toBeTruthy();
     expect(
       within(box).getByText(
         'Dùng tài khoản Zalo của cơ sở, không dùng Zalo cá nhân của nhân viên.',

@@ -138,7 +138,7 @@ describe('Kênh Zalo page', () => {
     expect(within(table).getAllByText('09:41').length).toBe(2);
     expect(screen.getByText('Cập nhật tự động · 09:42')).toBeTruthy();
     expect(within(cards()).getByText('Nhận cuối 09:41 · Rớt 24h: 1')).toBeTruthy();
-    expect(screen.getByText(/Lưu ý vận hành: không mở Zalo Web\/PC/)).toBeTruthy();
+    expect(screen.getByText(/Lưu ý vận hành: không mở Zalo Web bằng/)).toBeTruthy();
   });
 
   it('marks a connected account without a recent probe as unconfirmed', async () => {
