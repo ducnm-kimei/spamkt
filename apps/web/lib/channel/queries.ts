@@ -175,6 +175,10 @@ export function useChannelQr(
   useRealtimeEvent(REALTIME_EVENTS.channelHealthChanged, (payload) => {
     if (id !== null && payload.channelAccountId === id) reloadChannelViews(client);
   });
+  // A user with chat.view gets this one too: the same reload, polling stays the fallback.
+  useRealtimeEvent(REALTIME_EVENTS.channelStatusChanged, (payload) => {
+    if (id !== null && payload.channelAccountId === id) reloadChannelViews(client);
+  });
   return useQuery({
     queryKey: channelQrKey(accountId),
     queryFn: async (): Promise<ChannelQr> => {
