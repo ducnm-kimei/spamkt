@@ -23,3 +23,6 @@ vapid-dev/
 # Dev Zalo credential key (README "Khóa phiên Zalo dev"): same rule.
 zalo-dev/
 *.zalo.key
+
+# Local visual comparison artifacts (never commit screenshots).
+.ui-shots/

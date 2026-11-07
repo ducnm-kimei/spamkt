@@ -5,6 +5,7 @@ import { lookup } from 'node:dns/promises';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, get } from 'node:http';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { parseArgs, planShots, routes } from '../../apps/web/tooling/ui-shots-plan.mjs';
 
@@ -13,11 +14,10 @@ const productOrigin = 'http://demo.spa.localhost';
 const demoOrigin = 'http://127.0.0.1:4173';
 const seedTenant = '0199f000-0000-7000-8000-00000000d001';
 const instruction = 'Run make up, make migrate, then SEED_ALLOW=dev make seed (see README first-time activation).';
-const { chromium } = await import('/opt/ui-shots/node_modules/playwright/index.mjs');
 
-// Probe twice: the dev diagnostic header may be absent before the first tenant lookup is cached.
+// Allow tenant lookup/cache warmup before declaring the fake dev tenant unavailable.
 async function checkStack() {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
     const valid = await new Promise((accept) => {
       const request = get('http://caddy/readyz', { headers: { Host: 'demo.spa.localhost' } }, (response) => {
         response.resume();
@@ -27,6 +27,7 @@ async function checkStack() {
       request.on('error', () => accept(false));
     });
     if (valid) return;
+    if (attempt < 4) await delay(500);
   }
   throw new Error(instruction);
 }
@@ -42,7 +43,7 @@ async function serveDemo(temp) {
     execFileSync('npm', args, { cwd: demo, stdio: 'pipe', timeout: 300000 });
   }
   const dist = join(demo, 'dist');
-  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.woff2': 'font/woff2', '.woff': 'font/woff', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
   const server = createServer(async (request, response) => {
     try {
       const path = resolve(dist, '.' + decodeURIComponent(new URL(request.url, demoOrigin).pathname));
@@ -133,19 +134,35 @@ function comparison(results) {
 let browser;
 let server;
 let temp;
+let parsing = true;
 try {
   const options = parseArgs(process.argv.slice(2), env);
   const shots = planShots(options);
+  parsing = false;
+  const { chromium } = await import('/opt/ui-shots/node_modules/playwright/index.mjs');
   const out = resolve('/repo', options.out ?? `.ui-shots/${new Date().toISOString().replace(/[:.]/g, '-')}`);
   await mkdir(out, { recursive: true });
   if (shots.some((shot) => shot.side === 'product' && !shot.skipped)) await checkStack();
   temp = await mkdtemp(join(tmpdir(), 'ui-shots-'));
-  if (shots.some((shot) => shot.side === 'demo')) server = await serveDemo(temp);
-  const caddy = await lookup('caddy');
+  let demoFailed = false;
+  if (shots.some((shot) => shot.side === 'demo')) {
+    try {
+      server = await serveDemo(temp);
+    } catch {
+      // npm/build errors may contain arbitrary output: persist a fixed reason, keep product shots.
+      demoFailed = true;
+      process.exitCode = 1;
+    }
+  }
+  const caddy = await lookup('caddy', { family: 4 });
   browser = await chromium.launch({ args: [`--host-resolver-rules=MAP demo.spa.localhost ${caddy.address}`, '--no-proxy-server'] });
   const results = [];
   for (const shot of shots) {
     if (shot.skipped) { results.push({ ...shot, status: 'skipped' }); continue; }
+    if (shot.side === 'demo' && demoFailed) {
+      results.push({ ...shot, status: 'failed', reason: 'demo setup failed (install, build or serve)' });
+      continue;
+    }
     try {
       await capture(browser, shot, out);
       results.push({ ...shot, status: 'captured' });
@@ -157,9 +174,16 @@ try {
   await writeFile(join(out, 'report.json'), JSON.stringify({ routes, results }, null, 2) + '\n');
   await writeFile(join(out, 'index.html'), comparison(results));
   console.log(`ui-shots: ${results.filter((shot) => shot.status === 'captured').length} captured, ${results.filter((shot) => shot.status === 'skipped').length} skipped, ${results.filter((shot) => shot.status === 'failed').length} failed`);
-} catch {
-  // Never print Playwright errors: call logs may contain filled values, URLs or cookies.
-  console.error(`ui-shots: failed. Check arguments, local stack and demo package downloads. ${instruction}`);
+} catch (error) {
+  if (parsing && error instanceof Error) {
+    // Only planner diagnostics are safe to print; redact the env password again as defence in depth.
+    const message = env.UI_SHOTS_PASSWORD
+      ? error.message.split(env.UI_SHOTS_PASSWORD).join('[redacted]') : error.message;
+    console.error(`ui-shots: ${message}`);
+  } else {
+    // Never print Playwright errors: call logs may contain filled values, URLs or cookies.
+    console.error(`ui-shots: failed. Check local stack and demo package downloads. ${instruction}`);
+  }
   process.exitCode = 1;
 } finally {
   await browser?.close();
