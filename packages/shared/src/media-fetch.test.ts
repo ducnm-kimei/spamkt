@@ -57,6 +57,18 @@ describe('shared media helpers', () => {
     'refuses %s',
     (url) => expect(allowedMediaUrl(url)).toBeNull(),
   );
+  // Hosts observed for real: spike (photo/voice zdn.vn, video dlmd.me) and S2-20 B5 (share.file
+  // from `file-stal-NN.dlfl.vn`).
+  it.each([
+    'https://photo-stal-27.zdn.vn/a.jpg',
+    'https://video-stal-46.dlmd.me/a.mp4',
+    'https://f2-voice-aac-dl.zdn.vn/a.aac',
+    'https://file-stal-12.dlfl.vn/a.pdf',
+  ])('allows %s', (url) => expect(allowedMediaUrl(url)).toBe(url));
+  it.each(['https://dlfl.vn.evil.com/a', 'https://evildlfl.vn/a', 'https://x.dlfl.vn:8443/a'])(
+    'refuses look-alike %s',
+    (url) => expect(allowedMediaUrl(url)).toBeNull(),
+  );
   it('strips fragments', () => {
     expect(allowedMediaUrl('https://f1.zdn.vn/a#x')).toBe('https://f1.zdn.vn/a');
   });
