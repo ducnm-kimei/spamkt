@@ -846,6 +846,61 @@ describe('history deduplication', () => {
   });
 });
 
+describe('recalls inside history (S2-20 B8)', () => {
+  // requestOldMessages returns a recall as an item with msgType `chat.undo` (same data as the
+  // `undo` listener event, observed in the S2-20 acceptance run): a recall, never a message.
+  const historyUndo = (msgId: string, recalled: string) => {
+    const u = undo(msgId, recalled, false);
+    return { ...u, data: { ...u.data, msgType: 'chat.undo' } };
+  };
+
+  it('emits a recall, not a message, for a chat.undo history item', async () => {
+    const t = setup();
+    await t.ingress.history([raw('7001'), historyUndo('9001', '7001')], 0);
+    expect(t.redis.log).toEqual([
+      'raw:old_messages',
+      'event:7001',
+      'raw:old_messages',
+      'event:recall:7001',
+    ]);
+  });
+
+  it('does not re-emit the same history recall on the next probe', async () => {
+    const t = setup();
+    await t.ingress.history([historyUndo('9001', '7001')], 0);
+    await t.ingress.history([historyUndo('9001', '7001')], 0);
+    expect(t.redis.log).toEqual(['raw:old_messages', 'event:recall:7001']);
+  });
+
+  it('does not re-emit a live recall when the next probe returns it as chat.undo', async () => {
+    const t = setup();
+    await t.ingress.undo(undo('9001', '7001', false));
+    await t.ingress.history([historyUndo('9001', '7001')], 0);
+    expect(t.redis.log).toEqual(['raw:undo', 'event:recall:7001']);
+  });
+
+  it('records one rejection for a malformed chat.undo returned by every probe', async () => {
+    const t = setup();
+    const bad = historyUndo('9001', '7001');
+    bad.data.content = {}; // no globalMsgId
+    await t.ingress.history([bad], 0);
+    await t.ingress.history([bad], 0);
+    expect(t.redis.log).toEqual(['raw:old_messages', 'rejection:missing_recalled_msg_id']);
+    expect(t.outcomes()).toEqual(['rejected']);
+  });
+
+  it('replays a stored chat.undo entry as a recall', async () => {
+    const t = setup();
+    const ref = { id: `${TS_MS}-99`, appendId: '0199a000-0000-7000-8000-0000000000f9' };
+    await t.ingress.replay(ref, {
+      listener: 'old_messages',
+      threadType: 0,
+      payload: historyUndo('9001', '7001'),
+    });
+    expect(t.redis.log).toEqual(['event:recall:7001']);
+  });
+});
+
 describe('durable recent history ids', () => {
   it('does not suppress valid history after a live copy failed normalization', async () => {
     const normalize = vi.fn(normalizeMessage);

@@ -142,6 +142,22 @@ function messageKey(payload: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * A message-shaped payload that is a recall: requestOldMessages (catch-up and the liveness probe)
+ * returns one with msgType `chat.undo` and the same data as the `undo` listener event (S2-20
+ * acceptance, B8). Processed as an undo on every path, never stored as a message.
+ */
+function isUndoPayload(payload: unknown): boolean {
+  try {
+    if (typeof payload !== 'object' || payload === null) return false;
+    const data: unknown = (payload as { data?: unknown }).data;
+    if (typeof data !== 'object' || data === null) return false;
+    return (data as { msgType?: unknown }).msgType === 'chat.undo';
+  } catch {
+    return false; // a throwing getter: left to the message normalizer, which rejects it
+  }
+}
+
 /** Hash only the serialized payload, never receive time; unrepresentable inputs are not deduped. */
 function rejectedKey(payload: unknown): string | undefined {
   const id = messageKey(payload);
@@ -428,36 +444,50 @@ export class Ingress {
     stored?: StreamEntryRef,
   ) {
     const { writer, scope } = this.o;
+    const kind: Mode = mode === 'message' && isUndoPayload(envelope.payload) ? 'undo' : mode;
     const append = () => writer.appendRaw({ ...envelope, receivedAt: at });
     const raw = stored ?? (await (await this.admit(append)).written);
     if (this.failure) return;
     const ctx: EntryContext = { raw, seq: ++this.seq };
     if (self) this.waiters.set(ctx.seq, self);
     if (raw.deadLetter) return this.finish(ctx, 'dead_letter'); // never interpreted
-    if (mode === 'raw_only') return this.finish(ctx, 'raw_only');
-    if (mode === 'malformed') return this.rejection(ctx, { ok: false, reason: 'schema_mismatch' });
-    if (mode === 'undo') {
-      const r = this.normalize(() => this.o.normalizeUndo(scope, envelope.payload, at));
-      return r.ok
-        ? this.output(ctx, () => writer.appendEvent(r.event, raw))
-        : this.rejection(ctx, r);
+    if (kind === 'raw_only') return this.finish(ctx, 'raw_only');
+    if (kind === 'malformed') return this.rejection(ctx, { ok: false, reason: 'schema_mismatch' });
+    if (kind === 'undo') {
+      const u = this.normalize(() => this.o.normalizeUndo(scope, envelope.payload, at));
+      if (!u.ok) return this.rejectedInput(ctx, envelope, u, stored);
+      // Every later probe returns the recall again as a `chat.undo` history item (live or history
+      // copy alike, same msgId): remembered like a message, so it is not emitted again.
+      if (!stored) {
+        const key = messageKey(envelope.payload);
+        if (key !== undefined) this.remember(this.recent, key);
+      }
+      return this.output(ctx, () => writer.appendEvent(u.event, raw));
     }
     const r = this.normalize(() => this.o.normalizeMessage(scope, envelope.payload, at));
-    if (!r.ok) {
-      const key = !stored ? rejectedKey(envelope.payload) : undefined;
-      if (key !== undefined) this.rejectionKeys.set(ctx.seq, key);
-      return this.rejection(ctx, r);
-    }
+    if (!r.ok) return this.rejectedInput(ctx, envelope, r, stored);
     await this.emit(this.o.correlator.accept(r.event, ctx));
     // Remember only normalized, accepted messages with durable new raws.
     // The first copy stays until every group acked it.
     // A restart forgets this bounded cache; the core deduplicates that repeated batch.
-    if (mode === 'message' && !stored) {
+    if (kind === 'message' && !stored) {
       const key = messageKey(envelope.payload);
       if (key !== undefined) {
         this.remember(this.recent, key);
       }
     }
+  }
+
+  /** A new raw's rejection is cached (by payload hash) once durable: an identical copy is skipped. */
+  private rejectedInput(
+    ctx: EntryContext,
+    envelope: RawEnvelope,
+    r: Extract<NormalizeResult<unknown>, { ok: false }>,
+    stored?: StreamEntryRef,
+  ) {
+    const key = !stored ? rejectedKey(envelope.payload) : undefined;
+    if (key !== undefined) this.rejectionKeys.set(ctx.seq, key);
+    return this.rejection(ctx, r);
   }
 
   private remember(set: Set<string>, key: string): void {
