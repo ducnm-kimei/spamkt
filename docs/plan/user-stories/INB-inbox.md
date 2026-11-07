@@ -229,13 +229,13 @@ Quy ước S3: "người phụ trách" là dòng `customer_assignees` của khá
 
 ## US-INB-16: Xem nội dung gốc tin bị thu hồi
 
-**Là** Chủ sở hữu, **tôi muốn** xem nội dung gốc của tin khách đã thu hồi khi cần đối chiếu, **để** giải quyết tranh chấp.
+**Là** Chủ sở hữu hoặc Quản lý, **tôi muốn** xem nội dung gốc của tin khách đã thu hồi khi cần đối chiếu, **để** giải quyết tranh chấp.
 
 **Tiêu chí nghiệm thu**
-- [ ] Chỉ người được Q-10 cho phép; mỗi lần xem ghi audit `message.recalled_viewed` (id tin, không nội dung).
+- [ ] Chỉ Chủ sở hữu và Quản lý (Q-10, 08/11; Quản lý theo phạm vi cơ sở); mỗi lần xem ghi audit `message.recalled_viewed` (id tin, không nội dung).
 - [ ] Người khác vẫn chỉ thấy "Tin nhắn đã bị thu hồi"; API danh sách tin không bao giờ trả nội dung gốc.
 
-**Ghi chú:** **chặn bởi Q-10** (tạm thời: chỉ Chủ sở hữu). Không làm khi Q-10 còn `Mở`.
+**Ghi chú:** Q-10 đã trả lời (08/11): Chủ sở hữu và Quản lý.
 **Ưu tiên:** Could · **Ước lượng:** S
 
 ## US-INB-17: Lọc theo người phụ trách, nhãn và panel khách đầy đủ
