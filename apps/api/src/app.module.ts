@@ -22,6 +22,7 @@ import type { RealtimeOptions } from './modules/realtime/realtime.server.js';
 import { UserModule } from './modules/user/user.module.js';
 import { PlatformAuthModule } from './modules/platform/auth/platform-auth.module.js';
 import { createPlatformGuard } from './modules/platform/auth/platform.guard.js';
+import { PlatformChannelHealthModule } from './modules/platform/channel-health/channel-health.module.js';
 import { PlatformTenantsModule } from './modules/platform/tenants/tenants.module.js';
 import { PermissionGuard } from './modules/rbac/permission.guard.js';
 import { PermissionsService } from './modules/rbac/permissions.service.js';
@@ -109,7 +110,9 @@ export async function createApp(
     UserModule,
     AuditLogModule,
     // Without the platform settings neither the guard nor these routes exist: 404 (fail closed).
-    ...(platform === undefined ? [] : [PlatformAuthModule, PlatformTenantsModule]),
+    ...(platform === undefined
+      ? []
+      : [PlatformAuthModule, PlatformTenantsModule, PlatformChannelHealthModule]),
     DevPushModule.register(config),
     ...modules,
   ];

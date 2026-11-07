@@ -661,6 +661,8 @@ describe('route access metadata', () => {
           'POST /platform/tenants/:id/domains': 'platform',
           'POST /platform/tenants/:id/domains/remove': 'platform',
           'POST /platform/tenants/:id/owner-activation-link': 'platform',
+          'GET /platform/channel-health': 'platform', // S2-18c
+          'GET /platform/channel-health/tenants/:id': 'platform',
           ...devPush,
         });
       } finally {

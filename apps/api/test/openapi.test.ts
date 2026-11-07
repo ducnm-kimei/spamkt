@@ -46,6 +46,12 @@ import {
   loginRequestSchema,
   passwordChangeRequestSchema,
   meResponseSchema,
+  channelStateCountsSchema,
+  platformChannelHealthAccountSchema,
+  platformChannelHealthListSchema,
+  platformChannelHealthOverviewSchema,
+  platformChannelHealthTenantDetailSchema,
+  platformChannelHealthTenantSchema,
   platformAccessTokenResponseSchema,
   platformLoginRequestSchema,
   platformPlanListResponseSchema,
@@ -106,6 +112,7 @@ import { AUDIT_LOG_MODELS } from '../src/modules/audit/audit-log.dto.js';
 import { STAFF_MODELS } from '../src/modules/user/staff.dto.js';
 import { SESSION_MODELS } from '../src/modules/auth/me-sessions.controller.js';
 import { PLATFORM_AUTH_MODELS } from '../src/modules/platform/auth/platform-auth.controller.js';
+import { PLATFORM_CHANNEL_HEALTH_MODELS } from '../src/modules/platform/channel-health/channel-health.controller.js';
 import { PLATFORM_TENANT_MODELS } from '../src/modules/platform/tenants/tenants.controller.js';
 import { DEV_PUSH_MODELS } from '../src/modules/push/dev-push.module.js';
 import { DbAccessError } from '../src/platform/db/index.js';
@@ -238,6 +245,8 @@ describe('OpenAPI generation', () => {
       '/platform/auth/login',
       '/platform/auth/logout',
       '/platform/auth/refresh',
+      '/platform/channel-health', // S2-18c
+      '/platform/channel-health/tenants/{id}',
       '/platform/plans', // S1-16l
       '/platform/tenants',
       '/platform/tenants/{id}',
@@ -435,6 +444,14 @@ describe('development push check (S0-11c)', () => {
       ['PlatformTenantSuspendRequestDto', tenantSuspendRequestSchema],
       ['PlatformSubscriptionChangeRequestDto', subscriptionChangeRequestSchema],
       ['PlatformSubscriptionChangeResponseDto', subscriptionChangeResponseSchema],
+      // S2-18c: Super Admin channel health.
+      ['PlatformChannelHealthListDto', platformChannelHealthListSchema],
+      ['PlatformChannelHealthOverviewDto', platformChannelHealthOverviewSchema],
+      ['PlatformChannelStateCountsDto', channelStateCountsSchema],
+      ['PlatformChannelHealthTenantDto', platformChannelHealthTenantSchema],
+      ['PlatformChannelHealthTenantDetailDto', platformChannelHealthTenantDetailSchema],
+      ['PlatformChannelHealthTenantRefDto', platformChannelHealthTenantDetailSchema.shape.tenant],
+      ['PlatformChannelHealthAccountDto', platformChannelHealthAccountSchema],
       // S2-11c: owner-only channel accounts.
       ['ChannelAccountDto', channelAccountSchema],
       ['ChannelAccountListDto', channelAccountListSchema],
@@ -657,6 +674,7 @@ describe('pagination schemas', () => {
         ...Object.keys(OTP_MODELS),
         ...Object.keys(PLATFORM_AUTH_MODELS),
         ...Object.keys(PLATFORM_TENANT_MODELS),
+        ...Object.keys(PLATFORM_CHANNEL_HEALTH_MODELS),
         ...Object.keys(ME_MODELS),
         ...Object.keys(TENANT_MODELS),
         ...Object.keys(BRANCH_MODELS),
