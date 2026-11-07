@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { normalizeMessage } from '../channel/normalize.js';
 import { QR_EVENT, SDK_OPTIONS, type QrEvent, type ZcaListener } from '../channel/zca-port.js';
-import { SMOKE_QR_IMAGE, SMOKE_SELF_UID, smokeSdk } from './smoke-zca.js';
+import { SMOKE_IMEI, SMOKE_QR_IMAGE, SMOKE_SELF_UID, smokeSdk } from './smoke-zca.js';
 
 type ThreadKind = Parameters<ZcaListener['requestOldMessages']>[0];
 const WAIT = { timeout: 5_000, interval: 10 };
+const OWN = { imei: SMOKE_IMEI, userAgent: 'smoke/1', cookie: [] } as never;
 const SCOPE = {
   tenantId: '0199e000-0000-7000-8000-000000000001',
   channelAccountId: '0199e000-0000-7000-8000-0000000000a1',
@@ -46,7 +47,23 @@ describe('smokeSdk', () => {
     ]);
     expect(existsSync(join(dir, 'scan'))).toBe(false);
     expect(api.getOwnId()).toBe(SMOKE_SELF_UID);
-    await expect(client.login({} as never)).resolves.toHaveProperty('listener');
+    expect(events[2]!.data).toMatchObject({ imei: SMOKE_IMEI });
+    await expect(client.login(OWN)).resolves.toHaveProperty('listener');
+  });
+
+  it('refuses a saved session it did not issue (a real test account), reported, never cleared', async () => {
+    const codes: string[] = [];
+    const client = smokeSdk(fresh(), (c) => void codes.push(c))(SDK_OPTIONS);
+    const real = {
+      imei: 'real-device-imei',
+      userAgent: 'UA/1',
+      cookie: [{ key: 'k', value: 'v' }],
+    };
+    const refusal = await client.login(real as never).catch((e: Error) => e);
+    expect(refusal).toBeInstanceOf(Error);
+    // A plain Error: the port maps it to login_failed (transient), never credentials_rejected.
+    expect((refusal as Error).name).toBe('Error');
+    expect(codes).toEqual(['SCRIPTED_FOREIGN_SESSION']);
   });
 
   it('aborting the QR rejects the login', async () => {
@@ -59,7 +76,8 @@ describe('smokeSdk', () => {
 
   it('connects, answers history with an empty batch, emits each inbound file once', async () => {
     const dir = fresh();
-    const api = await smokeSdk(dir)(SDK_OPTIONS).login({} as never);
+    const codes: string[] = [];
+    const api = await smokeSdk(dir, (c) => void codes.push(c))(SDK_OPTIONS).login(OWN);
     const seen: unknown[][] = [];
     for (const name of ['connected', 'old_messages', 'message'])
       api.listener.on(name, (...args) => void seen.push([name, ...args]));
@@ -72,30 +90,37 @@ describe('smokeSdk', () => {
     const inbound = { msgId: '81', uid: '91', text: 'xin chao' };
     writeFileSync(join(dir, 'inbound-81.json'), JSON.stringify(inbound));
     writeFileSync(join(dir, 'inbound-82.json'), JSON.stringify({ ...inbound, extra: 1 }));
+    writeFileSync(join(dir, 'inbound-83.json'), '{"msgId": "8'); // half-written: no crash
     await expect
       .poll(() => readdirSync(dir).sort(), WAIT)
-      .toEqual(['inbound-81.json.done', 'inbound-82.json.done']);
+      .toEqual(['inbound-81.json.done', 'inbound-82.json.bad', 'inbound-83.json.bad']);
     const messages = seen.filter((s) => s[0] === 'message');
-    expect(messages).toHaveLength(1); // the invalid file is consumed, never emitted
+    expect(messages).toHaveLength(1); // invalid files are moved aside, never emitted
+    expect(codes).toEqual(['SCRIPTED_INBOUND_INVALID', 'SCRIPTED_INBOUND_INVALID']);
     const n = normalizeMessage(SCOPE, messages[0]![1], new Date().toISOString());
     expect(n).toMatchObject({ ok: true, event: { externalEventId: '81', text: 'xin chao' } });
     api.listener.stop();
   });
 
-  it('sends: a fresh msgId, a text-free ledger line, then the self echo', async () => {
+  it('sends: a fresh msgId, a text-free ledger line; odd sends echo first (spike rule 3)', async () => {
     const dir = fresh();
-    const api = await smokeSdk(dir)(SDK_OPTIONS).login({} as never);
+    const api = await smokeSdk(dir)(SDK_OPTIONS).login(OWN);
     const echoes: unknown[] = [];
     api.listener.on('message', (m) => void echoes.push(m));
     api.listener.start({ retryOnClose: false });
-    const { message } = await api.sendMessage('cam on chi', '91', 0 as ThreadKind);
-    const msgId = String(message!.msgId);
-    expect(msgId).toMatch(/^\d+$/);
+    const first = await api.sendMessage('cam on chi', '91', 0 as ThreadKind);
+    const one = String(first.message!.msgId);
+    expect(one).toMatch(/^\d+$/);
+    expect(echoes).toHaveLength(1); // the echo came before the msgId answer
+    expect(echoes[0]).toMatchObject({ isSelf: true, threadId: '91', data: { msgId: one } });
+    const second = await api.sendMessage('hen gap lai', '91', 0 as ThreadKind);
+    const two = String(second.message!.msgId);
+    expect(echoes).toHaveLength(1); // answered first, echoed after
+    await expect.poll(() => echoes, WAIT).toHaveLength(2);
+    expect(echoes[1]).toMatchObject({ isSelf: true, data: { msgId: two } });
     expect(readFileSync(join(dir, 'sent.jsonl'), 'utf8')).toBe(
-      `${JSON.stringify({ msgId, threadId: '91' })}\n`,
+      `${JSON.stringify({ msgId: one, threadId: '91' })}\n${JSON.stringify({ msgId: two, threadId: '91' })}\n`,
     );
-    await expect.poll(() => echoes, WAIT).toHaveLength(1);
-    expect(echoes[0]).toMatchObject({ isSelf: true, threadId: '91', data: { msgId } });
     api.listener.stop();
   });
 });

@@ -1,7 +1,10 @@
 // DEV ONLY (S2-21d): the full-stack Zalo smoke driver of `make smoke-zalo` (scripts/smoke-zalo.sh).
-// Runs in the Compose `smoke` service against the RUNNING dev stack of this Compose project (Caddy,
-// api, worker) and its zalo-gateway in DB mode with the file-driven fake SDK
-// (apps/zalo-gateway/src/testing/smoke-zca.ts, ZALO_SCRIPTED_SDK_DIR). No real Zalo, ever
+// Runs in the Compose `tools` service (its spa_platform credential, as the test fixtures; the DEV
+// database and Redis DB 0 by override; the gateway's volume at /zalodata) against the RUNNING dev
+// stack of this Compose project (Caddy, api, worker) and its zalo-gateway in DB mode with the
+// file-driven fake SDK (apps/zalo-gateway/src/testing/smoke-zca.ts, ZALO_SCRIPTED_SDK_DIR). The
+// tenant is allowlisted in <control dir>/allow/ before anything else: the fake gateway runs no
+// other tenant's account. No real Zalo, ever
 // (invariant 10). Every product step goes through the real HTTP API of a fresh tenant:
 //   1 setup     a new tenant through the real provision_tenant (test fixture: platform admin, plan)
 //   2 login     the owner sets a password with the activation token, then logs in
@@ -43,15 +46,28 @@ class StepError extends Error {
   }
 }
 
-const env = (name: string, fallback?: string) => {
-  const v = process.env[name]?.trim() || fallback;
-  if (v === undefined) throw new StepError('setup', `missing ${name}`);
-  return v;
+const env = (name: string, fallback: string) => process.env[name]?.trim() || fallback;
+/** A whole number in [min, max] (digits only), else a setup failure naming the variable. */
+const intEnv = (name: string, fallback: string, min: number, max: number) => {
+  const v = env(name, fallback);
+  const n = /^\d{1,6}$/.test(v) ? Number(v) : NaN;
+  if (!(n >= min && n <= max))
+    throw new StepError('setup', `${name} must be a whole number ${min}-${max}`);
+  return n;
 };
-const API_HOST = env('SMOKE_API_HOST', 'caddy');
-const API_PORT = Number(env('SMOKE_API_PORT', '80'));
-const CONTROL_DIR = env('SMOKE_CONTROL_DIR', '/zalodata/scripted-zca');
-const TIMEOUT_MS = Number(env('SMOKE_STEP_TIMEOUT_S', '60')) * 1000;
+// Read when the run starts (inside its error handling), never at import.
+let API_HOST = '';
+let API_PORT = 0;
+let CONTROL_DIR = '';
+let ROOT_DOMAIN = '';
+let TIMEOUT_MS = 0;
+function readSettings(): void {
+  API_HOST = env('SMOKE_API_HOST', 'caddy');
+  API_PORT = intEnv('SMOKE_API_PORT', '80', 1, 65_535);
+  CONTROL_DIR = env('SMOKE_CONTROL_DIR', '/zalodata/scripted-zca');
+  ROOT_DOMAIN = env('TENANT_ROOT_DOMAIN', 'spa.localhost');
+  TIMEOUT_MS = intEnv('SMOKE_STEP_TIMEOUT_S', '60', 1, 600) * 1000;
+}
 
 interface Reply {
   status: number;
@@ -140,15 +156,26 @@ type Item = Record<string, unknown>;
 const items = (body: Record<string, unknown>) => (body.items as Item[] | undefined) ?? [];
 
 async function run(): Promise<void> {
+  readSettings();
   // 1 setup: a tenant of its own every run (no branch limit, no leftover account in the way).
   const email = `smoke-${uuidv7()}@example.vn`;
   let tenant: Awaited<ReturnType<typeof createProvisionedTenant>>;
   try {
-    tenant = await createProvisionedTenant({ name: 'Spa smoke', ownerEmail: email });
+    tenant = await createProvisionedTenant({
+      name: 'Spa smoke',
+      ownerEmail: email,
+      rootDomain: ROOT_DOMAIN,
+    });
   } catch (err) {
     throw new StepError('setup', `provision failed: ${(err as { code?: string }).code ?? 'error'}`);
   }
   const host = tenant.domain;
+  // The fake-SDK gateway runs only allowlisted tenants: never a real (test) account of this DB.
+  try {
+    writeFileSync(join(CONTROL_DIR, 'allow', tenant.tenantId), '');
+  } catch {
+    throw new StepError('setup', `cannot allowlist the tenant under ${CONTROL_DIR}/allow`);
+  }
   say('setup', `tenant ${tenant.tenantId}, host ${host}`);
 
   // 2 login: the activation link sets the password, then the real login issues the access token.

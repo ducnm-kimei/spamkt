@@ -4,7 +4,8 @@
 #   1. the dev stack (make up) and its migrations (make migrate);
 #   2. zalo-gateway recreated in DB mode with ZALO_SCRIPTED_SDK_DIR (dev/test only; the gateway
 #      refuses it in production and the runtime image has no fake SDK);
-#   3. the driver (apps/api/test/smoke/zalo-smoke.ts, Compose service `smoke`) through Caddy:
+#   3. the driver (apps/api/test/smoke/zalo-smoke.ts) in the `tools` service (DEV database, Redis DB 0,
+#      the gateway volume at /zalodata) through Caddy, its tenant alone allowlisted for the fake:
 #      fresh tenant -> owner login -> connect -> QR -> connected -> inbound -> reply -> sent;
 #   4. always: the gateway container is removed (no fake-mode gateway left running).
 # Exit codes: 0 passed; 2 refused (project, real gateway running); 3 stack or migrations failed;
@@ -18,6 +19,9 @@ COMPOSE=${COMPOSE:-docker compose}
 MAKE=${MAKE:-make}
 TOOLS_BUILD=${TOOLS_BUILD---build}
 SCRIPTED_DIR=/data/scripted-zca
+# The Zalo seams (one source of truth): cook2 verify.sh runs this smoke when a phase's diff matches.
+SEAMS='^(apps/zalo-gateway/|apps/api/src/modules/(channel|chat)/|apps/api/src/platform/queue/worker\.module\.ts$|packages/shared/src/(messaging|zalo-streams|channel-accounts)\.ts$)'
+if [ "${1:-}" = --seams ]; then printf '%s\n' "$SEAMS"; exit 0; fi
 
 log() { printf 'smoke-zalo: %s\n' "$*"; }
 fail() { code=$1; shift; printf 'smoke-zalo: FAILED (exit %s): %s\n' "$code" "$*" >&2; exit "$code"; }
@@ -58,5 +62,9 @@ ZALO_SCRIPTED_SDK_DIR=$SCRIPTED_DIR ZALO_ACCOUNTS= ZALO_CREDENTIALS_KEY_HOST_FIL
   fail 4 "zalo-gateway did not start"
 
 log "driver: the real HTTP API through Caddy"
-$COMPOSE --profile smoke run --rm $TOOLS_BUILD smoke
+$COMPOSE run --rm $TOOLS_BUILD -v "${project}_zalodata:/zalodata" \
+  -e DB_NAME=spamkt -e REDIS_DB=0 -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" \
+  -e SMOKE_API_HOST=caddy -e SMOKE_API_PORT=80 -e SMOKE_CONTROL_DIR=/zalodata/scripted-zca \
+  -e SMOKE_STEP_TIMEOUT_S="${SMOKE_STEP_TIMEOUT_S:-60}" \
+  tools sh -c 'cd apps/api && exec node --conditions=@spamkt/source --import @swc-node/register/esm-register test/smoke/zalo-smoke.ts'
 exit $?

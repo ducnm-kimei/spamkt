@@ -6,7 +6,8 @@ import { QrStore } from './qr-store.js';
 import { CommandSubscriber } from './commands.js';
 import { SendCommandServer } from './send-server.js';
 import { redisStatusStream, type StatusStream } from './status-stream.js';
-import { extname } from 'node:path';
+import { existsSync, mkdirSync } from 'node:fs';
+import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveSendLimits } from '../channel/send-limits.js';
 import {
@@ -15,6 +16,7 @@ import {
   type GatewayConfig,
   MAX_ACCOUNTS,
   loadGatewayConfig,
+  scopeId,
 } from '../config.js';
 import { createGatewayDb, type GatewayDb } from '../db/gateway-db.js';
 import { DbCredentialStore } from '../session/db-credentials.js';
@@ -60,6 +62,18 @@ export function forkChild(
   const options = { serialization: 'json', env: { ...childEnv(env), ...extra } } as const;
   const module = scriptedSdkDir === null ? CHILD_MODULE : SCRIPTED_CHILD_MODULE;
   return (account) => fork(module, [account.tenantId, account.channelAccountId], options);
+}
+
+/** DEV/TEST ONLY (S2-21d): the allowlist of the fake-SDK mode, `<dir>/allow/<tenantId>` files
+ * written by the smoke driver, read at every reconcile. The gateway creates both directories
+ * (owned by its user), so the children can create their own control directories. */
+export const SCRIPTED_ALLOW_DIR = 'allow';
+export function scriptedTenants(dir: string): { has(tenantId: string): boolean } {
+  const allow = join(dir, SCRIPTED_ALLOW_DIR);
+  mkdirSync(allow, { recursive: true });
+  return {
+    has: (tenantId) => scopeId.safeParse(tenantId).success && existsSync(join(allow, tenantId)),
+  };
 }
 
 /** `config`: already parsed from `env` (main.ts), else parsed here; `env` itself only for the child. */
@@ -116,6 +130,7 @@ export function createSupervisor(
     log,
   });
   if (!db) return supervisor; // env-account (dev) mode: no Redis command path, so no send server
+  const scripted = config.scriptedSdkDir === null ? null : scriptedTenants(config.scriptedSdkDir);
   const scheduler = o.scheduler ?? systemScheduler;
   let timer: unknown = null,
     started = false,
@@ -132,7 +147,10 @@ export function createSupervisor(
             code: 'ACCOUNTS_OVER_CAPACITY',
             count: accounts.length,
           });
-        const served = accounts.slice(0, MAX_ACCOUNTS);
+        // Fake-SDK mode (dev/test, S2-21d): only tenants the smoke driver allowlisted run at all,
+        // so a real (test) account of the same database is never started with the fake.
+        const allowed = scripted ? accounts.filter((a) => scripted.has(a.tenantId)) : accounts;
+        const served = allowed.slice(0, MAX_ACCOUNTS);
         await supervisor.reconcile(served);
         running = served.filter((a) => a.desiredState === 'running').map((a) => a.channelAccountId);
         sendServer?.setAccounts(running);
