@@ -367,6 +367,33 @@ describe('Conversation: every message kind and state', () => {
     expect(new URLSearchParams(messageCalls(calls).at(-1)?.search).has('cursor')).toBe(false);
   });
 
+  it('draws links without URL.parse (Safari 16.4 to 17 has none)', async () => {
+    layout.viewport = 5000;
+    const original = Object.getOwnPropertyDescriptor(URL, 'parse');
+    delete (URL as { parse?: unknown }).parse;
+    try {
+      mockApi(
+        routes({
+          messages: () =>
+            json(
+              pageOf([
+                msg(1, { contentKind: 'link', text: 'Giá', linkUrl: 'https://spa.example.vn/a' }),
+                msg(2, { contentKind: 'link', text: 'Hỏng', linkUrl: 'not a url' }),
+              ]),
+            ),
+        }),
+      );
+      renderScreen(<ConversationView id={ID} />);
+      const log = within(await messageLog());
+      const link = await log.findByRole('link', { name: 'https://spa.example.vn/a' });
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(log.getByText('Hỏng')).toBeTruthy();
+      expect(log.getAllByRole('link')).toHaveLength(1);
+    } finally {
+      if (original) Object.defineProperty(URL, 'parse', original);
+    }
+  });
+
   it('prefixes group messages with the sender and shows no customer panel', async () => {
     layout.viewport = 5000;
     mockApi(
