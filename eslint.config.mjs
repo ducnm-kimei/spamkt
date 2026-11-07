@@ -303,6 +303,7 @@ const TEST_FILES = [
 export default defineConfig(
   globalIgnores([
     'docs/research/**', // spike reference code, never built or linted
+    'docs/design/**', // approved UI demo (visual reference with fake data), not product code
     '**/node_modules/**',
     '**/dist/**',
     '**/build/**',

@@ -268,10 +268,12 @@ describe('production builds leave test files out', () => {
   });
 });
 
-describe('research and build outputs are excluded', () => {
+describe('research, design reference and build outputs are excluded', () => {
   it.each([
     'docs/research/zca-spike/src/main.ts',
     'docs/research/web-push-wsm/ref/sw.js',
+    'docs/design/demo/src/main.tsx',
+    'docs/design/demo/scripts/verify.mjs',
     'apps/api/dist/main.js',
     'apps/web/.next/server/app/page.js',
     'node_modules/zca-js/index.js',
