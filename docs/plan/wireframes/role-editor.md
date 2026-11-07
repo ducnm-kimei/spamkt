@@ -2,11 +2,13 @@
 
 Mục đích: xem role hệ thống, nhân bản thành custom role, chọn quyền + phạm vi; giao diện chỉ cho chọn những gì người dùng được phép cấp (chống leo thang), server kiểm lại. Vai trò: Chủ sở hữu (`role.manage` all), Quản lý (`role.manage` branch). Story: US-TEN-14…17. Desktop là chính (ma trận rộng); mobile chỉ xem.
 
+**Chuẩn hình ảnh:** `docs/design/demo/src/pages/Management.tsx` (`Staff`, tab "Vai trò & quyền", hộp "Trình sửa vai trò"); đối chiếu `docs/plan/reports/ui-demo-gap.md` mục 5.5; task S3-00d. Khung app (sidebar trái, topbar, thanh điều hướng dưới trên mobile): `app-shell.md`; khung ASCII dưới đây chỉ vẽ vùng nội dung. Theo demo: dải "Không thể cấp quyền lớn hơn của bạn. Vai trò hệ thống chỉ đọc; hãy nhân bản để tùy chỉnh.", danh sách vai trò dạng lưới thẻ ("Vai trò hệ thống" / "Bị khóa" / "Vai trò tùy chỉnh", nút "Nhân bản & chỉnh quyền"), trình sửa có mục "Quyền nhạy cảm · Tách riêng" và dòng "Quyền kết nối Zalo chỉ dành cho Chủ sở hữu, không thể cấp.". **Giữ của sản phẩm:** ma trận theo từng quyền của `permissions.md` (demo gộp module × Xem/Thao tác: không đủ cho chống leo thang). Chữ "Role" → "Vai trò" theo Q-31.
+
 ## Desktop: danh sách role
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Cài đặt › Role và quyền                                                     [+ Tạo role]     │
+│ Nhân viên & quyền › [ Vai trò & quyền ]                      [+ Tạo vai trò tùy chỉnh]       │
 ├───────────────────────────────┬────────────┬──────────────┬──────────────────────────────────┤
 │ Role                          │ Loại       │ Đang gán     │                                  │
 ├───────────────────────────────┼────────────┼──────────────┼──────────────────────────────────┤

@@ -2,11 +2,13 @@
 
 Mục đích: Chủ sở hữu / Quản lý tạo nhân viên, gán role ở từng cơ sở, khóa tài khoản và đăng xuất từ xa. Vai trò: Chủ sở hữu (`user.manage` all), Quản lý (`user.manage` branch). Story: US-TEN-07, US-TEN-10…13, US-TEN-05. Desktop là chính; mobile dùng được cho thao tác khóa nhanh.
 
+**Chuẩn hình ảnh:** `docs/design/demo/src/pages/Management.tsx` (`Staff`, tab "Nhân viên"); đối chiếu `docs/plan/reports/ui-demo-gap.md` mục 5.5; task S3-00d. Khung app (sidebar trái, topbar, thanh điều hướng dưới trên mobile): `app-shell.md`; khung ASCII dưới đây chỉ vẽ vùng nội dung. Theo demo: một mục menu "Nhân viên & quyền" hai tab ("Nhân viên" `/nhan-vien`, "Vai trò & quyền" `/vai-tro`), tiêu đề "Nhân viên & phân quyền" + "Đúng quyền, đúng phạm vi, dữ liệu luôn được bảo vệ.", nút "Mời nhân viên", bảng có avatar, mobile mỗi dòng thành thẻ có nhãn cột. **Giữ của sản phẩm:** bộ lọc, hạn mức gói, trang chi tiết với role theo từng cơ sở và phiên (demo đổi một vai trò ngay trong bảng: không lấy), trạng thái "Chờ kích hoạt".
+
 ## Desktop: danh sách
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Spa Hoa Mai   [1] Cơ sở: Tất cả cơ sở ▾      Hộp chat  Khách  Lịch  Nhân viên  Cài đặt   (LA)│
+│ CÙNG NHAU TẠO NÊN KHÁC BIỆT   [ Nhân viên ] [ Vai trò & quyền ]   [1] Cơ sở: sidebar         │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ Nhân viên (23)                                                         [2] [+ Thêm nhân viên]│
 │ [3] Tìm: Tên, SĐT, email   Cơ sở: Tất cả ▾   Role: Tất cả ▾   Trạng thái: Đang làm ▾           │

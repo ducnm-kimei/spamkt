@@ -1,6 +1,29 @@
 # Đăng nhập (+ bước OTP, kích hoạt tài khoản)
 
-Mục đích: nhân viên đăng nhập trên host của spa; bước OTP chỉ hiện khi tenant bật (mặc định tắt, Q-05); trang link kích hoạt/đặt lại mật khẩu (Q-15). Vai trò: mọi nhân viên. Story: US-TEN-01…05, US-AUD-01. Mobile-first; desktop dùng cùng thẻ, căn giữa, rộng tối đa 400 px.
+Mục đích: nhân viên đăng nhập trên host của spa; bước OTP chỉ hiện khi tenant bật (mặc định tắt, Q-05); trang link kích hoạt/đặt lại mật khẩu (Q-15). Vai trò: mọi nhân viên. Story: US-TEN-01…05, US-AUD-01. Mobile-first; desktop chia đôi màn theo demo (khung "Desktop theo demo" ngay dưới).
+
+**Chuẩn hình ảnh:** `docs/design/demo/src/main.tsx` (`Login`), `index.css` (`.login-page`, `.login-story`, `.login-form`); đối chiếu `docs/plan/reports/ui-demo-gap.md` mục 5.1; task S3-00b (b3). Cùng khung cho OTP, kích hoạt, đặt lại mật khẩu. **Giữ của sản phẩm:** trường "Số điện thoại hoặc email", OTP, lỗi chung, "Quên mật khẩu?". **Không lấy:** chọn vai trò demo, mật khẩu điền sẵn, dòng "Dữ liệu giả…", link "Quản trị nền tảng (Super Admin)" (`ui-demo-gap.md` C-4, C-10).
+
+## Desktop theo demo
+
+```
+┌───────────────────────────────────────────────┬──────────────────────────────────────────────┐
+│ ✿ spamkt  SPA MARKETING                       │                                        [◐]   │
+│                                               │ [✿]                                          │
+│ VÌ MỌI KHÁCH HÀNG ĐỀU XỨNG ĐÁNG               │ [CHÀO MỪNG TRỞ LẠI]                          │
+│ Chăm sóc bằng                                 │ Một ngày rạng rỡ                             │
+│ sự thấu hiểu.        (serif, chữ lớn)         │ bắt đầu từ đây.                              │
+│ Một không gian kết nối khách hàng, đội ngũ    │ Đăng nhập để vào không gian Spa Hoa Mai.     │
+│ và hành trình phát triển spa của bạn.         │ Số điện thoại hoặc email                     │
+│                         (hoa trang trí)       │ [                                      ]     │
+│                                               │ Mật khẩu                                     │
+│                                               │ [                                  ◉   ]     │
+│                                               │ [        Đăng nhập  →                  ]     │
+│ Spa Hoa Mai                                   │ Quên mật khẩu?                               │
+└───────────────────────────────────────────────┴──────────────────────────────────────────────┘
+```
+
+Cột trái nền `hero`, tiêu đề `--font-display`; ẩn dưới 760 px (mobile chỉ còn logo + form như khung dưới). [◐] công tắc sáng/tối. Tên spa lấy theo host (chú thích 1).
 
 ## Mobile: bước 1, mật khẩu
 

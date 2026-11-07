@@ -2,6 +2,8 @@
 
 Mục đích: nhà cung cấp tạo và quản lý tenant, gói cước, tên miền. Chạy trên host riêng (`PLATFORM_HOST`, dev `admin.spa.localhost`). Vai trò: Super Admin. Story: US-ADM-01…06, US-AUD-03. Desktop. Không có màn nào hiện dữ liệu khách, tin nhắn hay danh sách nhân viên của tenant.
 
+**Chuẩn hình ảnh:** `docs/design/demo/src/pages/Management.tsx` (`Admin`), `index.css` (`.admin-page`, `.admin-top`); đối chiếu `docs/plan/reports/ui-demo-gap.md` mục 5.8; task S3-00e. Theo demo: đầu trang riêng (logo "spamkt · NỀN TẢNG", menu Tenant / Kênh Zalo), dải khóa "Super Admin không xem được khách hàng, tin nhắn hoặc nhân viên của tenant; không đăng nhập thay người dùng." trên mọi trang, thẻ số (chỉ số đếm đã đọc được), bảng có thẻ mobile, hộp thoại/sheet theo `app-shell.md`. **Không lấy** (`ui-demo-gap.md` C-10): đổi gói/tạm ngưng ngay trong bảng không xác nhận, tên cơ sở trong danh sách sức khỏe, biểu đồ "Tăng trưởng cơ sở", link về trang đăng nhập spa.
+
 ## Danh sách tenant
 
 ```

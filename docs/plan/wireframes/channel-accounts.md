@@ -2,11 +2,35 @@
 
 Mục đích: Chủ sở hữu kết nối tài khoản Zalo cho từng cơ sở, quét QR lại khi phiên rớt, gỡ tài khoản; Chủ sở hữu và Quản lý theo dõi sức khỏe kết nối để phát hiện sớm cơ sở đang mất tin. Vai trò: Chủ sở hữu (`channel.connect` `all`, chỉ role này, không cấp được), Quản lý (`channel.view` `branch`, Q-24 (a): chỉ xem, không có nút thao tác). Story: US-CH-01…07. Dữ liệu: `erd.md` mục 8. Trang: Cài đặt → Kênh Zalo. Desktop là chính; mobile dùng được để quét lại nhanh (≤ 400 px).
 
-## Desktop: danh sách theo cơ sở + bảng sức khỏe (Chủ sở hữu)
+**Chuẩn hình ảnh:** `docs/design/demo/src/pages/Management.tsx` (`Settings`, tab "Kết nối Zalo", hộp QR); đối chiếu `docs/plan/reports/ui-demo-gap.md` mục 5.3; task S3-00d. Khung app (sidebar trái, topbar, thanh điều hướng dưới trên mobile): `app-shell.md`; khung ASCII dưới đây chỉ vẽ vùng nội dung. Theo demo: trang là tab "Kết nối Zalo" của Cài đặt (route `/cai-dat/kenh-zalo` giữ nguyên, tab chỉ hiện theo quyền); dải "Chỉ Chủ sở hữu được kết nối và quét lại QR Zalo. Mỗi cơ sở có một tài khoản."; **mỗi cơ sở một thẻ** (lưới 3/2/1 cột) gộp danh sách và sức khỏe (khung "Desktop theo demo" ngay dưới); hộp QR có đếm ngược. **Giữ của sản phẩm:** 6 trạng thái + nhãn của ADR 0001, nút "Gỡ", Quản lý chỉ xem, lời nhắc vận hành, số liệu sức khỏe. **Không lấy:** ba dòng hạn mức viết cứng của demo (C-11; chỉ hiện khi server trả giá trị cấu hình). Khung bảng bên dưới là danh mục dữ liệu mỗi thẻ phải có.
+
+## Desktop theo demo: thẻ theo cơ sở (Chủ sở hữu)
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Cài đặt › Kênh Zalo                                                                          │
+│ Cài đặt  [Thông tin spa] [Cơ sở] [ Kết nối Zalo ] [Thông báo] [Giao diện] [Tin mẫu…]         │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ ⓘ Chỉ Chủ sở hữu được kết nối và quét lại QR Zalo. Mỗi cơ sở có một tài khoản.               │
+│ ⓘ Lưu ý vận hành: không mở Zalo Web bằng tài khoản đã kết nối…                 [Chi tiết]    │
+├──────────────────────────────┬──────────────────────────────┬────────────────────────────────┤
+│ [Z]          ● Đã kết nối    │ [Z]          ⚠ Bị ngắt       │ [Z]           ○ Chưa kết nối   │
+│ Q.1 – Lê Lợi                 │ Q.3 – Võ Văn Tần             │ Thủ Đức                        │
+│ Zalo: Spa Hoa Mai Q1         │ Zalo: Spa Hoa Mai Q3         │ Zalo: —                        │
+│ Nhận cuối     09:41          │ Nhận cuối     08:55          │                                │
+│ Dò sống cuối  09:41          │ Dò sống cuối  08:54          │                                │
+│ Rớt 24h       1              │ Rớt 24h       3              │                                │
+│ Lý do  Mất kết nối mạng      │ Lý do  Zalo Web mở nơi khác  │                                │
+│ [Quét QR lại]          [Gỡ]  │ [Quét QR lại]          [Gỡ]  │ [Kết nối bằng QR]              │
+└──────────────────────────────┴──────────────────────────────┴────────────────────────────────┘
+```
+
+Thẻ: dấu Zalo, badge trạng thái (`success` khi `connected`, `warning` khi cần quét lại / mất kết nối / bị ngắt, xám khi chưa kết nối), cơ sở, tài khoản Zalo, số liệu sức khỏe (chú thích 4, 5), nút theo quyền (chú thích 3). Quản lý: cùng thẻ, không nút. Mobile: một cột, cùng nội dung (khung "Mobile" bên dưới).
+
+## Dữ liệu từng thẻ: danh sách theo cơ sở + bảng sức khỏe (Chủ sở hữu)
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Cài đặt  [Thông tin spa] [Cơ sở] [ Kết nối Zalo ] [Thông báo] [Giao diện] [Tin mẫu…]         │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ [1] Lưu ý vận hành: không mở Zalo Web bằng tài khoản đã kết nối (phiên sẽ bị ngắt). Zalo PC  │
 │ và app Zalo trên điện thoại vẫn dùng bình thường.                                            │
@@ -124,7 +148,7 @@ Trạng thái rỗng (tenant chưa có cơ sở nào kết nối): bảng sức 
 
 ```
 ┌──────────────────────────────────────┐
-│ ← Kênh Zalo                          │
+│ ← Cài đặt · Kết nối Zalo             │
 ├──────────────────────────────────────┤
 │ Q.1 – Lê Lợi                         │
 │ ● Đã kết nối · Spa Hoa Mai Q1        │

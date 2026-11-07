@@ -1,6 +1,8 @@
 # Khách hàng: danh sách và hồ sơ khách
 
-Mục đích: tìm khách trong phạm vi, xem và sửa hồ sơ, gắn SĐT, gộp trùng, xem timeline, ghi nhận đồng ý và xem/ghi dữ liệu da/sức khỏe có log. Vai trò: mọi role có `customer.view` (Chủ sở hữu `all`, Quản lý `branch`, Bác sỹ `all`, Sale/KTV `assigned`); sửa theo `customer.edit`; da/sức khỏe theo `customer.clinical.view` / `customer.clinical.note`; SĐT đầy đủ theo `customer.phone.full`. Story: US-CUS-01…11, US-INB-17 (panel khách trong hộp chat dẫn tới đây). Dữ liệu: `erd.md` mục 9 (S3-01 bổ sung). Bố cục lấy theo artifact thiết kế (`tasks/S3.md` S3-21): danh sách dạng bảng trên desktop, thẻ trên mobile; hồ sơ có 5 thẻ "Tổng quan · Lịch sử · Hội thoại · Hồ sơ da & sức khỏe · Đồng ý".
+Mục đích: tìm khách trong phạm vi, xem và sửa hồ sơ, gắn SĐT, gộp trùng, xem timeline, ghi nhận đồng ý và xem/ghi dữ liệu da/sức khỏe có log. Vai trò: mọi role có `customer.view` (Chủ sở hữu `all`, Quản lý `branch`, Bác sỹ `all`, Sale/KTV `assigned`); sửa theo `customer.edit`; da/sức khỏe theo `customer.clinical.view` / `customer.clinical.note`; SĐT đầy đủ theo `customer.phone.full`. Story: US-CUS-01…11, US-INB-17 (panel khách trong hộp chat dẫn tới đây). Dữ liệu: `erd.md` mục 9 (S3-01 bổ sung). Bố cục lấy theo demo đã duyệt (`docs/design/demo/src/pages/Customers.tsx`): danh sách dạng bảng trên desktop, thẻ trên mobile; hồ sơ có 5 thẻ "Tổng quan · Lịch sử · Hội thoại · Hồ sơ da & sức khỏe · Đồng ý".
+
+**Chuẩn hình ảnh:** `docs/design/demo/src/pages/Customers.tsx` (`Customers`, `CustomerDetail`); đối chiếu `docs/plan/reports/ui-demo-gap.md` mục 8, C-3, C-6, C-8, C-9; task S3-18. Khung app (sidebar trái, topbar, thanh điều hướng dưới trên mobile): `app-shell.md`; khung ASCII dưới đây chỉ vẽ vùng nội dung. Không lấy từ demo: "Tổng chi tiêu", lịch sử mua hàng (C-3), "Liệu trình đang sử dụng" (Q-35), SĐT theo tên vai trò (C-6), sửa nhãn/ghi chú không kiểm quyền (C-8), gộp một chạm (C-9).
 
 Ngoài phạm vi S3 (chỗ để sẵn, không hiện nút): "Xuất CSV" (S7, `customer.export`), "Tạo lịch hẹn", lịch hẹn sắp tới, liệu trình, tổng chi tiêu (S4+), "Không nhận tin marketing" (S6).
 
@@ -8,7 +10,7 @@ Ngoài phạm vi S3 (chỗ để sẵn, không hiện nút): "Xuất CSV" (S7, `
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Spa Hoa Mai   Cơ sở: Tất cả cơ sở ▾      Hộp chat  Khách  Nhân viên  Cài đặt     🔔(3)  (LA) │
+│ MỖI KHÁCH HÀNG LÀ MỘT CÂU CHUYỆN                  (khung app, chuông: app-shell.md)          │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ [1] Khách hàng  [128 hồ sơ]                                              [+ Thêm khách hàng] │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
@@ -133,7 +135,7 @@ Ngoài phạm vi S3 (chỗ để sẵn, không hiện nút): "Xuất CSV" (S7, `
 │ Người phụ trách                      │
 │ Sale: Lan                            │
 ├──────────────────────────────────────┤
-│  Chat │ Khách │ … │ Thêm             │
+│ Chat•   Khách   Lịch   ⋯ Thêm        │
 └──────────────────────────────────────┘
 ```
 
