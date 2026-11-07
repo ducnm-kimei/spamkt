@@ -584,6 +584,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/platform/channel-health': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Zalo session health of the whole platform and per tenant, newest tenant first. */
+    get: operations['platformListChannelHealth'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/platform/channel-health/tenants/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Zalo session health of one tenant’s accounts, in id order. */
+    get: operations['platformGetTenantChannelHealth'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/platform/plans': {
     parameters: {
       query?: never;
@@ -1606,6 +1640,91 @@ export interface components {
       expiresIn: number;
       /** @enum {string} */
       tokenType: 'Bearer';
+    };
+    PlatformChannelHealthAccountDto: {
+      /** Format: uuid */
+      channelAccountId: string;
+      closeCode: number | null;
+      drops24h: number;
+      /** @enum {string} */
+      kind: 'zalo_personal' | 'zalo_oa';
+      /**
+       * Format: date-time
+       * @description Copied when it advanced by 60 s or more.
+       */
+      lastEventAt: string | null;
+      /** Format: date-time */
+      lastProbeAt: string | null;
+      /** @enum {string} */
+      sessionState:
+        'qr_required' | 'connecting' | 'connected' | 'disconnected' | 'taken_over' | 'blocked';
+      /** Format: date-time */
+      statusChangedAt: string;
+      statusReason: string | null;
+      unconfirmed: boolean;
+    };
+    PlatformChannelHealthListDto: {
+      /** Format: date-time */
+      asOf: string;
+      items: components['schemas']['PlatformChannelHealthTenantDto'][];
+      /**
+       * Format: uuid
+       * @description A tenant id.
+       */
+      nextCursor: string | null;
+      overview: components['schemas']['PlatformChannelHealthOverviewDto'];
+    };
+    PlatformChannelHealthOverviewDto: {
+      byState: components['schemas']['PlatformChannelStateCountsDto'];
+      /** @description Drops from connected in (asOf - 24 h, asOf]. */
+      drops24h: number;
+      /** @description Accounts of the whole platform. */
+      total: number;
+      /** @description Connected, but no answered probe for 3 minutes. */
+      unconfirmed: number;
+    };
+    PlatformChannelHealthTenantDetailDto: {
+      /** Format: date-time */
+      asOf: string;
+      items: components['schemas']['PlatformChannelHealthAccountDto'][];
+      /**
+       * Format: uuid
+       * @description An account id.
+       */
+      nextCursor: string | null;
+      tenant: components['schemas']['PlatformChannelHealthTenantRefDto'];
+    };
+    PlatformChannelHealthTenantDto: {
+      accounts: number;
+      byState: components['schemas']['PlatformChannelStateCountsDto'];
+      drops24h: number;
+      /** Format: date-time */
+      lastEventNewest: string | null;
+      /** Format: date-time */
+      lastEventOldest: string | null;
+      name: string;
+      slug: string;
+      /** @enum {string} */
+      status: 'active' | 'suspended';
+      /** Format: uuid */
+      tenantId: string;
+      unconfirmed: number;
+    };
+    PlatformChannelHealthTenantRefDto: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+      slug: string;
+      /** @enum {string} */
+      status: 'active' | 'suspended';
+    };
+    PlatformChannelStateCountsDto: {
+      blocked: number;
+      connected: number;
+      connecting: number;
+      disconnected: number;
+      qr_required: number;
+      taken_over: number;
     };
     PlatformDomainDto: {
       /** Format: date-time */
@@ -5006,6 +5125,145 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  platformListChannelHealth: {
+    parameters: {
+      query?: {
+        /** @description unhealthy: a tenant with an account not connected, or connected but unconfirmed. */
+        filter?:
+          | 'unhealthy'
+          | 'all'
+          | 'unconfirmed'
+          | 'qr_required'
+          | 'connecting'
+          | 'connected'
+          | 'disconnected'
+          | 'taken_over'
+          | 'blocked';
+        /** @description Tenant name or slug contains this text (1 to 100 characters). */
+        q?: string;
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PlatformChannelHealthListDto'];
+        };
+      };
+      /** @description Malformed query (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked platform access token, or a tenant one (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  platformGetTenantChannelHealth: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PlatformChannelHealthTenantDetailDto'];
+        };
+      };
+      /** @description Malformed query (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked platform access token, or a tenant one (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown or malformed tenant id (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };
