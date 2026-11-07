@@ -14,6 +14,7 @@ import { EventStreamWriter, type StreamClient } from '../stream.js';
 import type { ChildMessage } from './ipc.js';
 import {
   CHILD_EXIT,
+  EXIT_GRACE_MS,
   QUOTA_TIMEOUT_MS,
   SessionWorker,
   SHUTDOWN_TIMEOUT_MS,
@@ -567,6 +568,31 @@ describe('session worker status stream', () => {
     const [final] = payloads(s.store).slice(-1);
     expect(final!.lastProbeAt).not.toBeNull(); // the channel's last probe, kept
     expect(Date.parse(final!.at)).toBeGreaterThan(START);
+    expect(s.of('status').at(-1)!.streamed).toBe(true); // durable before it was posted
+  });
+
+  it('after a flush timeout the exit waits (within grace) for the final status write', async () => {
+    for (const release of [true, false]) {
+      const s = setup({ shutdownTimeoutMs: 5_000 });
+      await s.connect();
+      const gate = Promise.withResolvers<void>();
+      s.store.gate = gate.promise; // Redis hangs: the final status write is still pending
+      s.worker.handle({ type: 'stop', tenantId: TENANT, channelAccountId: OTHER });
+      await s.advance(5_000 + EXIT_GRACE_MS / 2);
+      expect(s.exits).toEqual([]); // the grace waits for the write, not only the IPC posts
+      expect(s.of('status').at(-1)).toMatchObject({ streamed: false }); // not durable in time
+      if (release) {
+        s.store.gate = null;
+        gate.resolve();
+        await until(() => s.exits.length > 0);
+        expect(s.store.statuses().at(-1)).toBe('blocked:ipc_scope_mismatch'); // before the exit
+      } else {
+        await s.advance(EXIT_GRACE_MS);
+        await until(() => s.exits.length > 0); // bounded: exits without it, the supervisor writes
+        expect(s.store.statuses()).not.toContain('blocked:ipc_scope_mismatch');
+      }
+      expect(s.exits).toEqual([CHILD_EXIT.blocked]);
+    }
   });
 });
 

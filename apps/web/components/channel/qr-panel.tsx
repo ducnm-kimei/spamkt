@@ -19,6 +19,11 @@
 // bất thường" and [Tạo mã mới]. A blocked account is not rescanned by the gateway: no button, a pointer to support.
 // Polling stops on a state no code fixes (`taken_over` offers [Tải lại]), and after 3 failures in a
 // row (404/503): a [Tải lại] instead of asking forever.
+// Settled in `qr_required` with no code and no reason (S2-21b), two waits, each bounded: no code
+// drawn yet in this attempt → "Đang tạo mã QR…" for PREPARING_TIMEOUT_MS, then "Chưa nhận được mã"
+// and [Tạo mã mới]; a drawn code gone before its expiry (the gateway clears it once scanned, before
+// `connected` lands) → "Đang xác nhận kết nối…" for CONNECTING_TIMEOUT_MS, then [Tạo mã mới]. A code
+// gone that way is never called expired: only `qr_expired`, or a code that outlived its expiry.
 import { CHANNEL_ACCOUNT_ERROR_CODES, type SessionState } from '@spamkt/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useReducer, useState, type ReactNode } from 'react';
@@ -38,6 +43,8 @@ export const ATTEMPT_GRACE_MS = 20_000;
 export const CONNECTING_TIMEOUT_MS = 120_000;
 /** States a login passes through that may hang: past CONNECTING_TIMEOUT_MS a new code is offered. */
 const STUCK_STATES: readonly SessionState[] = ['connecting', 'disconnected'];
+/** How long a settled attempt may wait for its first code (the gateway draws one in seconds). */
+export const PREPARING_TIMEOUT_MS = 60_000;
 const QR_SIZE_PX = 256;
 /** Failed answers in a row (404, 503, …) after which polling stops for a manual reload. */
 const MAX_FAILURES = 3;
@@ -124,15 +131,37 @@ export function QrPanel({
   else if (!stuckable && stuck.on) setStuck({ on: false, code: null, since: 0 });
   const stuckTooLong = stuck.on && now >= stuck.since + CONNECTING_TIMEOUT_MS;
 
+  // The deadline of the last code drawn in this attempt, and whether it went before that deadline.
+  const [shown, setShown] = useState<number | null>(null);
+  if (live && current !== shown) setShown(current);
+  const [goneEarly, setGoneEarly] = useState(false);
+  if (live && goneEarly) setGoneEarly(false);
+  else if (!goneEarly && data?.qr === null && shown !== null && now < shown) setGoneEarly(true);
+  // Settled in qr_required, nothing to draw and no reason: which wait, on its own clock.
+  const plainWait = attempt.settled && data?.sessionState === 'qr_required' && !live;
+  const phase =
+    !plainWait || data?.statusReason !== null
+      ? null
+      : goneEarly
+        ? ('confirming' as const)
+        : shown === null
+          ? ('preparing' as const)
+          : null;
+  const [wait, setWait] = useState({ phase: null as typeof phase, since: 0 });
+  if (phase !== wait.phase) setWait({ phase, since: now });
+  const waitLimit = phase === 'preparing' ? PREPARING_TIMEOUT_MS : CONNECTING_TIMEOUT_MS;
+  const waitTooLong = phase !== null && wait.phase === phase && now >= wait.since + waitLimit;
+
   useEffect(() => {
     const at = [
       ...(deadline === null ? [] : [deadline, deadline + RENEWAL_GRACE_MS]),
       ...(attempt.settled ? [] : [attempt.at + ATTEMPT_GRACE_MS]),
       ...(stuck.on ? [stuck.since + CONNECTING_TIMEOUT_MS] : []),
+      ...(wait.phase === null ? [] : [wait.since + waitLimit]),
     ];
     const timers = at.map((when) => setTimeout(rerender, Math.max(0, when - Date.now()) + 1));
     return () => timers.forEach((timer) => clearTimeout(timer));
-  }, [deadline, attempt, stuck]);
+  }, [deadline, attempt, stuck, wait, waitLimit]);
 
   const connected = attempt.settled && data?.sessionState === 'connected';
   useEffect(() => {
@@ -147,6 +176,8 @@ export function QrPanel({
     rescan.mutate(false, {
       onSuccess: (account) => {
         setLastDeadline(null);
+        setShown(null);
+        setGoneEarly(false);
         setStuck((previous) => ({ ...previous, since: Date.now() }));
         setAttempt({ ...attemptFrom(account), oldCode, settled: false });
       },
@@ -166,7 +197,8 @@ export function QrPanel({
   const reason = data?.statusReason ?? null;
   const state = data?.sessionState;
   const expired =
-    reason === 'qr_expired' || (deadline !== null && now >= deadline + RENEWAL_GRACE_MS);
+    reason === 'qr_expired' ||
+    (!goneEarly && deadline !== null && now >= deadline + RENEWAL_GRACE_MS);
   const loadError =
     qr.error instanceof ApiError && qr.error.status === 503
       ? t('qr.retrying')
@@ -244,11 +276,23 @@ export function QrPanel({
   } else if (reason === 'qr_declined') {
     status = { glyph: '⚠', text: t('qr.declined') };
     after = action(t('qr.newCode'), startAgain);
+  } else if (phase === 'confirming') {
+    status = waitTooLong
+      ? { glyph: '⚠', text: t('qr.confirmingStuck') }
+      : { glyph: '◐', text: t('qr.confirming') };
+    after = waitTooLong ? (
+      action(t('qr.newCode'), startAgain)
+    ) : (
+      <p className="text-sm text-ink-muted">{t('qr.confirmingHint')}</p>
+    );
   } else if (expired) {
     status = { text: t('qr.expired') };
     after = action(t('qr.newCode'), startAgain);
   } else if (live) {
     drawCode(live);
+  } else if (phase === 'preparing' && waitTooLong) {
+    status = { glyph: '⚠', text: t('qr.preparingStuck') };
+    after = action(t('qr.newCode'), startAgain);
   } else if (state === 'disconnected' && stuckTooLong) {
     status = { glyph: '⚠', text: t('qr.connectingStuck') };
     after = action(t('qr.newCode'), startAgain);

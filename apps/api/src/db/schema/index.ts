@@ -1771,6 +1771,7 @@ export const MESSAGE_CONTENT_KINDS = [
   'video',
   'file',
   'voice',
+  'link',
   'unsupported',
 ] as const;
 export const MESSAGE_SEND_STATUSES = ['queued', 'sent', 'failed', 'unknown'] as const;
@@ -1808,6 +1809,8 @@ export const messages = pgTable(
     mergedIntoId: uuid('merged_into_id'),
     mergedIntoSentAt: timestamp('merged_into_sent_at', { withTimezone: true }),
     ...timestamps(),
+    // S2-21c (0040): the shared page of a `link` message; content, not a media source.
+    linkUrl: text('link_url'),
   },
   (t) => [
     primaryKey({ name: 'messages_pkey', columns: [t.tenantId, t.id, t.sentAt] }),
@@ -1838,6 +1841,10 @@ export const messages = pgTable(
     check('messages_direction', sql`${t.direction} IN (${inList(MESSAGE_DIRECTIONS)})`),
     check('messages_origin', sql`${t.origin} IN (${inList(MESSAGE_ORIGINS)})`),
     check('messages_content_kind', sql`${t.contentKind} IN (${inList(MESSAGE_CONTENT_KINDS)})`),
+    check(
+      'messages_link_url',
+      sql`${t.linkUrl} IS NULL OR (${t.contentKind} = 'link' AND char_length(${t.linkUrl}) BETWEEN 1 AND 2000 AND ${t.linkUrl} ~* '^https?://')`,
+    ),
     check('messages_send_status', sql`${t.sendStatus} IN (${inList(MESSAGE_SEND_STATUSES)})`),
     check('messages_send_error', sql`${t.sendError} IN (${inList(MESSAGE_SEND_ERRORS)})`),
     check(

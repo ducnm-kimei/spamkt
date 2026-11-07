@@ -512,7 +512,9 @@ export class Supervisor {
     const { state, closeCode, reason } = m.status;
     slot.log.info(GATEWAY_LOG.sessionState, { state, closeCode: closeCode ?? undefined });
     slot.lastAt = Math.max(slot.lastAt, Date.parse(m.status.at));
-    if (m.streamed) slot.streamed = state;
+    // Unknown unless this one was streamed: a status taken later (backpressure) may already have
+    // replaced what the stream showed, so the next end is written again (the core dedups it).
+    slot.streamed = m.streamed ? state : null;
     if (!gone) slot.session = { state, reason }; // a gone child's status: its verdict only
     if (state === 'connected') this.#clearQr(slot);
     if (reason) run.reasons.add(reason);

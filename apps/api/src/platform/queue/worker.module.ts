@@ -17,7 +17,8 @@ import {
   CoreStreamConsumer,
   createIngestLogger,
 } from '../../modules/channel/inbound/core-consumer.js';
-import { createIngestProcessor } from '../../modules/channel/inbound/ingest.js';
+import { createIngestProcessor, removedAccounts } from '../../modules/channel/inbound/ingest.js';
+import { DeadLetterWatch } from '../../modules/channel/inbound/dead-letter-watch.js';
 import {
   createStatusHandler,
   createStatusLogger,
@@ -85,6 +86,8 @@ export interface WorkerOptions {
   readonly media?: boolean;
   /** Isolated stream keys for tests only. */
   readonly ingestKeys?: { indexKey: string; deadLetterKey: string };
+  /** Dead-letter stream keys and timing (tests only; default the shared streams, every 5 min). */
+  readonly deadLetterWatch?: ConstructorParameters<typeof DeadLetterWatch>[2];
   readonly registrations: readonly WorkerRegistration[];
   /** Pub/sub subscriptions (default none; production passes WORKER_SUBSCRIPTIONS). */
   readonly subscriptions?: readonly EventSubscription[];
@@ -105,6 +108,7 @@ export { SEND_QUEUES_KEY };
 @Injectable()
 export class WorkerRuntime implements OnModuleDestroy {
   private consumer: CoreStreamConsumer | undefined;
+  private deadLetters: DeadLetterWatch | undefined;
   private redis: Redis | undefined;
   private publisher: OutboxPublisher | undefined;
   private loop: OutboxRelayLoop | undefined;
@@ -175,6 +179,7 @@ export class WorkerRuntime implements OnModuleDestroy {
       this.discovery = setInterval(() => void this.discover(), 30_000).unref();
     }
     if (options.ingest !== false) {
+      const ingestLogger = createIngestLogger(config.logLevel, options.destination);
       this.consumer = new CoreStreamConsumer({
         connect: () => new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: null }),
         process: createIngestProcessor({
@@ -182,10 +187,14 @@ export class WorkerRuntime implements OnModuleDestroy {
           recall: recallHandler,
           status: createStatusHandler(createStatusLogger(config.logLevel, options.destination)),
         }),
-        logger: createIngestLogger(config.logLevel, options.destination),
+        removedAccounts: (tenantId, ids) => removedAccounts(tenantId, ids),
+        logger: ingestLogger,
         options: { ...config.channel.ingest, ...options.ingestKeys },
       });
       await this.consumer.start();
+      // Dead letters are kept, never silent (S2-21c): a periodic count on the shared connection.
+      this.deadLetters = new DeadLetterWatch(redis, ingestLogger, options.deadLetterWatch);
+      this.deadLetters.start();
     }
     const subscriptions = options.subscriptions ?? [];
     if (subscriptions.length > 0) {
@@ -279,6 +288,8 @@ export class WorkerRuntime implements OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     this.stopping = true;
     clearInterval(this.discovery);
+    await this.deadLetters?.stop();
+    this.deadLetters = undefined;
     try {
       await this.consumer?.stop();
     } catch (error) {

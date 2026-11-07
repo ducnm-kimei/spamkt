@@ -38,6 +38,8 @@ export const QUOTA_TIMEOUT_MS = 10_000; // < sendTimeoutMs, whose own bound come
 export const SHUTDOWN_TIMEOUT_MS = 120_000; // > sendTimeoutMs + the writer's worst flush
 export const TRIM_WARNING_EVERY_MS = 3_600_000;
 export const EXIT_GRACE_MS = 1_000; // the final IPC posts' minimum time, past the deadline too
+/** The final status says `streamed` only if its stream write resolved within this (< grace). */
+export const FINAL_STREAM_WAIT_MS = 500;
 
 export type WorkerStore = {
   stream: StreamClient;
@@ -367,13 +369,17 @@ export class SessionWorker {
    */
   async #status(status: SessionStatus): Promise<void> {
     const bound = sessionStatusSchema.parse({ ...status, selfUid: this.#selfUid });
-    const writer = this.#writer;
-    const streamed = writer?.accepting === true;
-    const event = { type: 'status' as const, ...bound };
-    const written = writer?.admit(() => writer.appendEvent(event, null)).then((a) => a.written);
-    const message = { type: 'status', ...this.#d.scope, status: bound } as const;
-    const posted = this.#post({ ...message, streamed });
+    const streamed = this.#writer?.accepting === true;
+    const written = this.#append(bound);
+    const posted = this.#post({ type: 'status', ...this.#d.scope, status: bound, streamed });
     await Promise.all([written, posted]);
+  }
+
+  /** Admitted now (FIFO with raw/message entries); resolves once durable. None without a writer. */
+  #append(status: SessionStatus): Promise<unknown> | undefined {
+    const writer = this.#writer;
+    const event = { type: 'status' as const, ...status };
+    return writer?.admit(() => writer.appendEvent(event, null)).then((a) => a.written);
   }
 
   /** The end's status, once (unless the channel or account_mismatch already reported it). */
@@ -386,7 +392,22 @@ export class SessionWorker {
     const state = kind === 'blocked' ? 'blocked' : 'disconnected';
     const at = new Date(this.#time.wall()).toISOString();
     const s = { ...this.#d.scope, state, reason, closeCode: null, selfUid, lastProbeAt, at };
-    return this.#status(sessionStatusSchema.parse(s));
+    const status = sessionStatusSchema.parse(s);
+    // `streamed` only once the write is durable (else the supervisor writes this end itself); the
+    // exit waits for this post, its write included, within the deadline and grace.
+    const written = this.#append(status);
+    const durable = written?.then(
+      () => true,
+      () => false,
+    );
+    const late = this.#after(FINAL_STREAM_WAIT_MS).then(() => false);
+    const posted = Promise.race([durable ?? false, late]).then((streamed) =>
+      this.#post({ type: 'status', ...this.#d.scope, status, streamed }),
+    );
+    const tracked = Promise.allSettled([written, posted]).then(() => undefined);
+    this.#outbox.add(tracked);
+    void tracked.finally(() => this.#outbox.delete(tracked));
+    return Promise.all([written, posted]).then(() => undefined);
   }
 
   #clearQr(reason: 'scanned' | 'expired'): void {

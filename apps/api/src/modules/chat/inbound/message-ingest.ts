@@ -1,6 +1,12 @@
 import { v7 as uuidv7 } from 'uuid';
 import type { IngestHandlers } from '../../channel/inbound/ingest.js';
-import { contentKindOf, messageTime, nextConversation, previewOf } from './conversation-state.js';
+import {
+  contentKindOf,
+  linkUrlOf,
+  messageTime,
+  nextConversation,
+  previewOf,
+} from './conversation-state.js';
 import {
   claimCliKey,
   findByKey,
@@ -80,13 +86,18 @@ export function createMessageHandler(
           )
         : null;
     const contentKind = contentKindOf(event.msgType);
+    const linkUrl = contentKind === 'link' ? linkUrlOf(event.attachment?.href) : null;
+    // A link shows its page title, or the address when the preview has none.
+    const shown = contentKind === 'link' ? (event.text ?? linkUrl) : event.text;
     const msg = {
       id,
       sentAt,
       origin: event.origin,
       direction: event.direction,
       preview:
-        claim.pendingRecallAt === null && contentKind === 'text' ? previewOf(event.text) : null,
+        claim.pendingRecallAt === null && (contentKind === 'text' || contentKind === 'link')
+          ? previewOf(shown)
+          : null,
     };
     const conversation = await lockConversation(
       tx,
@@ -103,6 +114,7 @@ export function createMessageHandler(
       conversationId: conversation.id,
       channelAccountId: account.id,
       contentKind,
+      linkUrl,
       zaloMsgId: event.externalEventId,
       providerTs: event.ts,
       recalledAt: claim.pendingRecallAt,
