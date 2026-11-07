@@ -6,8 +6,8 @@
 // by channelStatusAccess), carrying only ok | degraded. A user in both gets both. The account row
 // is read once per event in the recipients' transaction and both payloads come from it, so they
 // are what the routes answer at that instant: a late or out-of-order delivery only repeats the
-// current state, never an older one (no `at` comparison: the row's statusChangedAt also moves
-// without an event). A removed account reaches nobody. Payloads pick named fields, parsed by the
+// current state, never an older one (no `at` comparison: the row may change without an event,
+// e.g. a same-state reason). A removed account reaches nobody. Payloads pick named fields, parsed by the
 // strict client schemas; the tenant is the channel's, never the data's. Delivery (seen-id LRU,
 // per-tenant order, live sessions, dead ones cut, a failed payload skipped) is chat-fanout's.
 //

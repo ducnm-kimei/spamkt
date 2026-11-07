@@ -16,8 +16,14 @@ export type LockedAccount = Pick<
   | 'lifecycle'
   | 'sessionState'
   | 'statusChangedAt'
+  | 'statusReason'
   | 'selfUid'
-> & { statusInitialized?: boolean };
+> & {
+  statusInitialized?: boolean;
+  /** The out-of-order guard of status ingest (S2-21e): the latest applied status instant,
+   * COALESCE(last_status_at, status_changed_at). */
+  statusOrderAt: Date;
+};
 export type IngestHandlers = {
   [K in InboundEvent['type']]?: (
     tx: Tx,
@@ -33,13 +39,18 @@ class AccountNotFound extends Error {
   }
 }
 async function lockAccount(tx: Tx, id: string, kind: StreamRecord['kind']): Promise<LockedAccount> {
-  type AccountRow = Omit<LockedAccount, 'statusChangedAt'> & { statusChangedAt: Date | string };
+  type AccountRow = Omit<LockedAccount, 'statusChangedAt' | 'statusOrderAt'> & {
+    statusChangedAt: Date | string;
+    statusOrderAt: Date | string;
+  };
   // Raw inserts only need to protect the FK; event handlers serialize account state changes.
   const lock = kind === 'raw' ? sql`FOR KEY SHARE` : sql`FOR NO KEY UPDATE`;
   const result = await tx.execute<AccountRow>(sql`
     SELECT id, tenant_id AS "tenantId", branch_id AS "branchId", kind, lifecycle,
-      session_state AS "sessionState", status_changed_at AS "statusChangedAt", self_uid AS "selfUid",
-      (status_changed_at IS DISTINCT FROM created_at OR EXISTS (
+      session_state AS "sessionState", status_reason AS "statusReason",
+      status_changed_at AS "statusChangedAt", self_uid AS "selfUid",
+      COALESCE(last_status_at, status_changed_at) AS "statusOrderAt",
+      (last_status_at IS NOT NULL OR status_changed_at IS DISTINCT FROM created_at OR EXISTS (
         SELECT 1 FROM channel_account_status_events WHERE channel_account_id = channel_accounts.id
       )) AS "statusInitialized"
     FROM channel_accounts WHERE id = ${id} ${lock}
@@ -47,12 +58,11 @@ async function lockAccount(tx: Tx, id: string, kind: StreamRecord['kind']): Prom
   const account = result.rows[0];
   if (!account) throw new AccountNotFound();
   // Raw execute bypasses Drizzle's timestamp decoder (the pg parser returns a string).
+  const date = (v: Date | string) => (v instanceof Date ? v : new Date(v));
   return {
     ...account,
-    statusChangedAt:
-      account.statusChangedAt instanceof Date
-        ? account.statusChangedAt
-        : new Date(account.statusChangedAt),
+    statusChangedAt: date(account.statusChangedAt),
+    statusOrderAt: date(account.statusOrderAt),
   };
 }
 export function createIngestProcessor(

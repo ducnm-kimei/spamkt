@@ -363,6 +363,9 @@ services:
       ZALO_CREDENTIALS_KEY_FILE: ${ZALO_CREDENTIALS_KEY_HOST_FILE:+/run/secrets/zalo_credentials_key}
       ZALO_DEV_HTTP: ${ZALO_DEV_HTTP:-true}
       ZALO_DEV_HTTP_ORIGIN: ${ZALO_DEV_HTTP_ORIGIN:-http://127.0.0.1:${ZALO_HOST_PORT:-58080},http://localhost:${ZALO_HOST_PORT:-58080}}
+      # DEV/TEST ONLY (S2-21d): set only by `make smoke-zalo`: children run the file-driven fake SDK
+      # (src/testing/smoke-zca.ts) from this directory instead of Zalo; refused in production.
+      ZALO_SCRIPTED_SDK_DIR: ${ZALO_SCRIPTED_SDK_DIR:-}
     secrets: [zalo_credentials_key]
     ports: ['127.0.0.1:${ZALO_HOST_PORT:-58080}:58080']
     volumes: [zalodata:/data]

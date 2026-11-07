@@ -33,6 +33,7 @@ export const CHANNEL_ACCOUNT_COLUMNS = {
   lastEventAt: channelAccounts.lastEventAt,
   lastProbeAt: channelAccounts.lastProbeAt,
   lastConnectedAt: channelAccounts.lastConnectedAt,
+  lastStatusAt: channelAccounts.lastStatusAt,
   displayName: channelAccounts.displayName,
   selfUid: channelAccounts.selfUid,
   sessionKeyVersion: channelAccounts.sessionKeyVersion,

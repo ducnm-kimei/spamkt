@@ -363,7 +363,8 @@ describe('channel account HTTP lifecycle', () => {
     await withTenant(tenantA, async (tx) => {
       const row = await findActiveChannelAccount(tx, target.id, 'no_key_update');
       if (!row) throw new Error('FIXTURE_ACCOUNT_MISSING');
-      await messageHandler(tx, row, event, {
+      const locked = { ...row, statusOrderAt: row.lastStatusAt ?? row.statusChangedAt };
+      await messageHandler(tx, locked, event, {
         streamKey: `zalo:events:${target.id}`,
         id: '1-0',
         streamAt: new Date(),
