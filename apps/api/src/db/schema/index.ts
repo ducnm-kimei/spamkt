@@ -1296,6 +1296,48 @@ export const platformRefreshTokens = pgTable(
   ],
 );
 
+// Super Admin copy of each active channel account's session health (S2-18a, migration 0039,
+// Q-25 (b), erd.md §8, decision 15): global (no tenant_id, no RLS; account_tenant_id only names
+// the owning tenant), ids, state and instants only. spa_platform SELECTs it, no runtime role writes
+// it: the only writer is channel_health_sync(id), which reads the account under its tenant's RLS.
+// No foreign key (a global table never points into an RLS table); TRUNCATE is refused.
+export const platformChannelHealth = pgTable(
+  'platform_channel_health',
+  {
+    channelAccountId: uuid('channel_account_id').primaryKey(),
+    accountTenantId: uuid('account_tenant_id').notNull(),
+    kind: text('kind', { enum: CHANNEL_KINDS }).notNull(),
+    sessionState: text('session_state', { enum: SESSION_STATES }).notNull(),
+    statusReason: text('status_reason'),
+    closeCode: integer('close_code'),
+    statusChangedAt: timestamp('status_changed_at', { withTimezone: true }).notNull(),
+    lastEventAt: timestamp('last_event_at', { withTimezone: true }),
+    lastProbeAt: timestamp('last_probe_at', { withTimezone: true }),
+    recentDrops: timestamp('recent_drops', { withTimezone: true })
+      .array()
+      .notNull()
+      .default(sql`'{}'`),
+    syncedAt: timestamp('synced_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check('platform_channel_health_kind', sql`${t.kind} IN (${inList(CHANNEL_KINDS)})`),
+    check(
+      'platform_channel_health_session_state',
+      sql`${t.sessionState} IN (${inList(SESSION_STATES)})`,
+    ),
+    check(
+      'platform_channel_health_status_reason_format',
+      sql`${t.statusReason} ~ '^[a-z0-9_]{1,64}$'`,
+    ),
+    check('platform_channel_health_close_code_range', sql`${t.closeCode} BETWEEN 1000 AND 4999`),
+    check(
+      'platform_channel_health_recent_drops_cardinality',
+      sql`cardinality(${t.recentDrops}) <= 512`,
+    ),
+    index('platform_channel_health_tenant_idx').on(t.accountTenantId),
+  ],
+);
+
 export const CHANNEL_LIFECYCLES = ['active', 'removed'] as const;
 export const CHANNEL_DESIRED_STATES = ['running', 'stopped'] as const;
 
