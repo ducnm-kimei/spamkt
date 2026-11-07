@@ -12,7 +12,13 @@ export const UNREAD_COUNT_CAP = 100;
 export const INBOX_CONVERSATION_STATUSES = ['new', 'open', 'waiting', 'done'] as const;
 export const INBOX_QUEUE_FILTERS = ['unassigned', 'exclude'] as const;
 const MEDIA_KINDS = ['photo', 'video', 'file', 'voice'] as const;
-export const INBOX_CONTENT_KINDS = ['text', 'sticker', ...MEDIA_KINDS, 'unsupported'] as const;
+export const INBOX_CONTENT_KINDS = [
+  'text',
+  'sticker',
+  ...MEDIA_KINDS,
+  'link',
+  'unsupported',
+] as const;
 export const INBOX_ATTACHMENT_KINDS = [...MEDIA_KINDS, 'sticker'] as const;
 export const INBOX_ATTACHMENT_STATUSES = ['pending', 'stored', 'failed'] as const;
 export const INBOX_SEND_STATUSES = ['queued', 'sent', 'failed', 'unknown'] as const;
@@ -127,6 +133,12 @@ export const inboxMessageSchema = z.strictObject({
   externalMessageId: z.uuid().nullable(),
   sentBy: z.strictObject({ id: z.uuid(), name: z.string().min(1) }).nullable(),
   senderName: name.nullable(),
+  /** S2-21c: the shared page of a `link` message (title in `text`); absent otherwise, when
+   * recalled, or when a phone in it would be masked. Rendered only as a link, never fetched. */
+  linkUrl: z
+    .url({ protocol: /^https?$/ })
+    .max(2000)
+    .optional(),
   attachments: z.array(inboxAttachmentSchema).max(100),
 });
 export const messagePageSchema = pageOf(inboxMessageSchema);

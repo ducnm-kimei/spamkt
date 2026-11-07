@@ -302,8 +302,8 @@ Brief §3, §4, §6; ADR 0001; US-CH-01…07, US-ADM-07. Mọi bảng tenant: EN
 | `session_state` | text not null default `qr_required` | 6 trạng thái ADR 0001 (`SESSION_STATES`), CHECK |
 | `status_reason` | text | mã máy `^[a-z0-9_]{1,64}$` (`listener_closed`, `probe_timeout`, `restart_budget_exhausted`, `account_mismatch`, `unknown`…); giao diện đổi sang nhãn |
 | `close_code` | integer | mã đóng WebSocket (1006, 3000, 3003) |
-| `status_changed_at` | timestamptz not null default `now()` | mốc `at` của sự kiện **đổi** trạng thái ("từ" trên bảng sức khỏe, khóa cảnh báo); trạng thái giống cũ (dò sống mỗi phút) không dời (S2-21e, migration 0040) |
-| `last_status_at` | timestamptz | mốc `at` của sự kiện trạng thái gần nhất đã áp (kể cả cùng trạng thái); chặn sự kiện cũ tới muộn: lõi bỏ sự kiện có `at <= COALESCE(last_status_at, status_changed_at)`. NULL ở dòng có trước 0040. Chỉ `spa_app` đọc/ghi (S2-21e) |
+| `status_changed_at` | timestamptz not null default `now()` | mốc `at` của sự kiện **đổi** trạng thái ("từ" trên bảng sức khỏe, khóa cảnh báo); trạng thái giống cũ (dò sống mỗi phút) không dời (S2-21e, migration 0041) |
+| `last_status_at` | timestamptz | mốc `at` của sự kiện trạng thái gần nhất đã áp (kể cả cùng trạng thái); chặn sự kiện cũ tới muộn: lõi bỏ sự kiện có `at <= COALESCE(last_status_at, status_changed_at)`. NULL ở dòng có trước 0041. Chỉ `spa_app` đọc/ghi (S2-21e) |
 | `last_event_at` | timestamptz | lần nhận sự kiện bất kỳ của tài khoản (theo `received_at`), chỉ tiến |
 | `last_probe_at` | timestamptz | lần dò sống có phản hồi gần nhất; `connected` + quá 3 phút → "Chưa xác nhận kết nối" (US-CH-06) |
 | `last_connected_at` | timestamptz | lần **chuyển vào** `connected` gần nhất ("kết nối từ"); dò sống cùng trạng thái không dời |

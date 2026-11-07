@@ -1499,6 +1499,20 @@ describe('Supervisor status stream', () => {
     expect(t.of()).toEqual(['disconnected:child_exited']);
   });
 
+  it('statuses not streamed yet reset what the stream is known to show', async () => {
+    const t = streamed();
+    const { a } = await started(t);
+    report(a, A, 'disconnected', 'probe_timeout', t.wall()); // A's final, streamed
+    a.exit(CHILD_EXIT.restart);
+    await t.advance(IPC_SETTLE_MS + RESTART_BASE_MS);
+    const b = t.childOf(A.channelAccountId)[1]!;
+    report(b, A, 'connecting', null, t.wall(), false); // backpressure: lands in the stream later
+    report(b, A, 'connected', null, t.wall() + 1, false);
+    b.exit(null); // SIGKILL: no final status from B
+    await t.advance(IPC_SETTLE_MS);
+    expect(t.of()).toEqual(['disconnected:child_exited']);
+  });
+
   it('a final status the child could not stream is written by the supervisor', async () => {
     const t = streamed();
     const { a } = await started(t);

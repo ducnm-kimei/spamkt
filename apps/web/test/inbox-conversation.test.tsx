@@ -288,6 +288,22 @@ describe('Conversation: every message kind and state', () => {
       ],
     }),
     msg(14, { text: '<b>x</b>' }),
+    // S2-21c: a link preview (title + address), one without a title, an unsafe address and a
+    // sticker whose legacy failed row is not drawn.
+    msg(15, {
+      contentKind: 'link',
+      text: 'Bảng giá spa',
+      linkUrl: 'https://spa.example.vn/gia?x=1',
+    }),
+    msg(16, { contentKind: 'link', text: null, linkUrl: 'https://spa.example.vn/khuyen-mai' }),
+    msg(17, { contentKind: 'link', text: 'Lừa đảo', linkUrl: 'javascript:alert(1)' }),
+    msg(18, {
+      contentKind: 'sticker',
+      text: null,
+      attachments: [
+        attachment(84, { kind: 'sticker', status: 'failed', url: null, thumbnailUrl: null }),
+      ],
+    }),
   ];
 
   it('draws text, send states, labels and media as display only', async () => {
@@ -328,6 +344,19 @@ describe('Conversation: every message kind and state', () => {
     expect(log.getByText('<b>x</b>')).toBeTruthy();
     expect(container.querySelector('b')).toBeNull();
 
+    expect(log.getByText('Bảng giá spa')).toBeTruthy();
+    const link = log.getByRole('link', { name: 'https://spa.example.vn/gia?x=1' });
+    expect(link.getAttribute('href')).toBe('https://spa.example.vn/gia?x=1');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(log.getByRole('link', { name: 'https://spa.example.vn/khuyen-mai' })).toBeTruthy();
+    expect(log.getByText('Lừa đảo')).toBeTruthy();
+    expect(container.querySelector('a[href^="javascript"]')).toBeNull();
+    expect(log.queryByText(/javascript:/)).toBeNull();
+    expect(log.getByText('Sticker')).toBeTruthy();
+    // Only msg 12's failed photo offers a reload; the sticker's legacy failed row is not drawn.
+    expect(log.getAllByText('Không tải được tệp')).toHaveLength(1);
+
     // S2-17d (canSend): [Gửi lại] only for the retryable failure and the unknown result, never
     // for the blocked one; the composer itself is tested in inbox-composer.test.tsx.
     expect(log.getAllByRole('button', { name: 'Gửi lại' })).toHaveLength(2);
@@ -336,6 +365,33 @@ describe('Conversation: every message kind and state', () => {
     await userEvent.click(log.getByRole('button', { name: 'Thử lại' }));
     await waitFor(() => expect(messageCalls(calls).length).toBe(before + 1));
     expect(new URLSearchParams(messageCalls(calls).at(-1)?.search).has('cursor')).toBe(false);
+  });
+
+  it('draws links without URL.parse (Safari 16.4 to 17 has none)', async () => {
+    layout.viewport = 5000;
+    const original = Object.getOwnPropertyDescriptor(URL, 'parse');
+    delete (URL as { parse?: unknown }).parse;
+    try {
+      mockApi(
+        routes({
+          messages: () =>
+            json(
+              pageOf([
+                msg(1, { contentKind: 'link', text: 'Giá', linkUrl: 'https://spa.example.vn/a' }),
+                msg(2, { contentKind: 'link', text: 'Hỏng', linkUrl: 'not a url' }),
+              ]),
+            ),
+        }),
+      );
+      renderScreen(<ConversationView id={ID} />);
+      const log = within(await messageLog());
+      const link = await log.findByRole('link', { name: 'https://spa.example.vn/a' });
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(log.getByText('Hỏng')).toBeTruthy();
+      expect(log.getAllByRole('link')).toHaveLength(1);
+    } finally {
+      if (original) Object.defineProperty(URL, 'parse', original);
+    }
   });
 
   it('prefixes group messages with the sender and shows no customer panel', async () => {

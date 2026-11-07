@@ -431,4 +431,145 @@ describe('CoreStreamConsumer (Compose Redis)', () => {
       level: 'warn',
     });
   });
+  const pruning = (
+    streams: ReturnType<typeof fixture>,
+    process: (record: StreamRecord) => Promise<IngestOutcome>,
+    removedAccounts: (tenantId: string, ids: string[]) => Promise<Set<string>>,
+  ) => {
+    const c = new CoreStreamConsumer({
+      connect: () => new Redis(connection),
+      process,
+      removedAccounts,
+      logger,
+      options: {
+        indexKey: streams.indexKey,
+        deadLetterKey: streams.deadLetterKey,
+        consumer: `core:${uuidv7()}`,
+        blockMs: 20,
+        claimIdleMs: 30,
+        discoverMs: 40,
+        pruneMs: 30,
+      },
+    });
+    consumers.push(c);
+    c.start();
+    return c;
+  };
+  const only = (...ids: string[]) =>
+    vi.fn(
+      async (_tenant: string, candidates: string[]) =>
+        new Set(candidates.filter((id) => ids.includes(id))),
+    );
+  it('unindexes a removed account only once its stream is read and acked to the end', async () => {
+    const streams = fixture();
+    const removed = scope();
+    const active = scope();
+    for (const s of [removed, active]) {
+      await streams.register(s.channelAccountId);
+      await streams.appendRaw(s, envelope());
+    }
+    await streams.appendRaw(removed, envelope());
+    let ack = false;
+    const process = vi.fn(async (): Promise<IngestOutcome> =>
+      ack ? { kind: 'ack' } : { kind: 'retry', code: 'X' },
+    );
+    const removedAccounts = only(removed.channelAccountId);
+    const member = (s: ReturnType<typeof scope>) =>
+      redis.sismember(streams.indexKey, s.channelAccountId);
+    pruning(streams, process, removedAccounts);
+    // Pending entries (never acked) keep both accounts indexed, however many prune passes run.
+    await vi.waitFor(() => expect(process.mock.calls.length).toBeGreaterThanOrEqual(6));
+    await sleep(150);
+    expect([await member(removed), await member(active)]).toEqual([1, 1]);
+    expect(removedAccounts).not.toHaveBeenCalled();
+    ack = true;
+    await vi.waitFor(async () => expect(await member(removed)).toBe(0));
+    // One lookup per tenant with every drained candidate of it.
+    expect(removedAccounts).toHaveBeenCalledWith(removed.tenantId.toLowerCase(), [
+      removed.channelAccountId,
+    ]);
+    await acked(removed.channelAccountId);
+    await sleep(100);
+    expect(await member(active)).toBe(1); // drained, but not removed
+    const lines = logs.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines.filter((l) => l.msg === 'ingest.stream_unindexed')).toEqual([
+      expect.objectContaining({ channelAccountId: removed.channelAccountId, level: 'info' }),
+    ]);
+    // The gateway registers again when a child starts: that entry is consumed, then (still
+    // removed and drained) the account is pruned again.
+    const calls = process.mock.calls.length;
+    await streams.register(removed.channelAccountId);
+    await streams.appendRaw(removed, envelope());
+    await vi.waitFor(() => expect(process.mock.calls.length).toBe(calls + 1));
+    await acked(removed.channelAccountId);
+    await vi.waitFor(async () => expect(await member(removed)).toBe(0));
+    await redis.del(`${streams.indexKey}:pruned`);
+  });
+  it('re-adds a pruned stream that gets an entry without a new registration', async () => {
+    const streams = fixture();
+    const s = scope();
+    await streams.register(s.channelAccountId);
+    await streams.appendRaw(s, envelope());
+    const process = vi.fn(async (): Promise<IngestOutcome> => ({ kind: 'ack' }));
+    pruning(streams, process, only(s.channelAccountId));
+    await vi.waitFor(async () =>
+      expect(await redis.sismember(streams.indexKey, s.channelAccountId)).toBe(0),
+    );
+    // A child still running past the grace period writes again (it registered only at start).
+    await streams.appendRaw(s, envelope());
+    await vi.waitFor(() => expect(process).toHaveBeenCalledTimes(2));
+    await acked(s.channelAccountId);
+    const lines = logs.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        msg: 'ingest.stream_reindexed',
+        channelAccountId: s.channelAccountId,
+      }),
+    );
+    await redis.del(`${streams.indexKey}:pruned`);
+  });
+  it('keeps the index when an entry lands between the drain check and the removal', async () => {
+    const streams = fixture();
+    const s = scope();
+    await streams.register(s.channelAccountId);
+    await streams.appendRaw(s, envelope());
+    let late = false;
+    const process = vi.fn(async (): Promise<IngestOutcome> => ({ kind: 'ack' }));
+    // Written while the account is looked up: the removal script sees an unread entry and stops.
+    const removedAccounts = vi.fn(async (_tenant: string, ids: string[]) => {
+      if (!late) await streams.appendRaw(s, envelope());
+      late = true;
+      return new Set(ids);
+    });
+    pruning(streams, process, removedAccounts);
+    await vi.waitFor(async () =>
+      expect(await redis.sismember(streams.indexKey, s.channelAccountId)).toBe(0),
+    );
+    // Removed only by the second pass, after the late entry was consumed (a removal by the first
+    // would have left it unread: one process call, one lookup).
+    expect(removedAccounts).toHaveBeenCalledTimes(2);
+    expect(process).toHaveBeenCalledTimes(2);
+    await acked(s.channelAccountId);
+    await redis.del(`${streams.indexKey}:pruned`);
+  });
+  it('keeps ingesting while a prune pass waits on the database', async () => {
+    const streams = fixture();
+    const s = scope();
+    await streams.register(s.channelAccountId);
+    await streams.appendRaw(s, envelope());
+    let release: () => void = () => undefined;
+    const blocked = new Promise<void>((resolve) => (release = resolve));
+    const removedAccounts = vi.fn(async () => {
+      await blocked;
+      return new Set<string>();
+    });
+    const process = vi.fn(async (): Promise<IngestOutcome> => ({ kind: 'ack' }));
+    pruning(streams, process, removedAccounts);
+    await vi.waitFor(() => expect(removedAccounts).toHaveBeenCalled());
+    for (let i = 0; i < 3; i++) await streams.appendRaw(s, envelope());
+    await vi.waitFor(() => expect(process).toHaveBeenCalledTimes(4));
+    await acked(s.channelAccountId);
+    expect(removedAccounts).toHaveBeenCalledOnce(); // one pass at a time
+    release();
+  });
 });

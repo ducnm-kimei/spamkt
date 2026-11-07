@@ -128,6 +128,14 @@ export class InboxMessageDto implements InboxMessage {
   @ApiProperty({ type: InboxMessageSenderDto, nullable: true })
   sentBy!: InboxMessageSenderDto | null;
   @ApiProperty(NAME) senderName!: string | null;
+  @ApiProperty({
+    required: false,
+    format: 'uri',
+    maxLength: 2000,
+    description:
+      'link only: the shared http(s) page; absent if recalled or a phone would be masked.',
+  })
+  linkUrl?: string;
   @ApiProperty({ type: [InboxAttachmentDto], maxItems: 100 }) attachments!: InboxAttachmentDto[];
 }
 export class MessagePageDto implements MessagePage {
