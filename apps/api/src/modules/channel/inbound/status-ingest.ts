@@ -32,7 +32,7 @@ export function createStatusHandler(
     // instants, including replay. The guard is the latest APPLIED status (last_status_at, S2-21e),
     // not status_changed_at, which only moves on a real change: an older entry arriving after a
     // newer same-state one (another writer, a replay) must still lose.
-    const order = account.statusOrderAt ?? account.statusChangedAt;
+    const order = account.statusOrderAt;
     if (account.statusInitialized !== false && Date.parse(event.at) <= order.getTime()) {
       await tx.execute(
         sql`UPDATE channel_accounts SET last_probe_at = GREATEST(last_probe_at, ${event.lastProbeAt}::timestamptz) WHERE id = ${account.id}`,
@@ -40,15 +40,18 @@ export function createStatusHandler(
       await syncPlatformChannelHealth(tx, account.id);
       return;
     }
-    // A same-state status (the gateway streams one per liveness probe, S2-21a) refreshes the reason,
-    // close code and probe only: "since" (status_changed_at) and "connected since"
-    // (last_connected_at) move only when the state changes.
-    const changed = event.state !== account.sessionState;
+    // A status with the same state AND reason (the gateway streams one per liveness probe, S2-21a)
+    // refreshes the close code and probe only. A new state, or a new reason in the same state (e.g.
+    // listener_closed -> restart_budget_exhausted), is a change: history row, outbox event,
+    // "since" (status_changed_at) moves, so owner alerts come back. "Connected since"
+    // (last_connected_at) moves only when the state becomes connected.
+    const stateChanged = event.state !== account.sessionState;
+    const changed = stateChanged || event.reason !== account.statusReason;
     await tx.execute(sql`UPDATE channel_accounts SET session_state = ${event.state}, status_reason = ${event.reason},
       close_code = ${event.closeCode}, last_status_at = ${event.at},
       status_changed_at = CASE WHEN ${changed} THEN ${event.at}::timestamptz ELSE status_changed_at END,
       last_probe_at = GREATEST(last_probe_at, ${event.lastProbeAt}::timestamptz),
-      last_connected_at = CASE WHEN ${changed} AND ${event.state} = 'connected' THEN ${event.at}::timestamptz ELSE last_connected_at END,
+      last_connected_at = CASE WHEN ${stateChanged} AND ${event.state} = 'connected' THEN ${event.at}::timestamptz ELSE last_connected_at END,
       updated_at = now() WHERE id = ${account.id}`);
     if (changed) {
       await tx.execute(sql`INSERT INTO channel_account_status_events

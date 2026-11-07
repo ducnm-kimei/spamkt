@@ -133,10 +133,10 @@ describe('status ingest', () => {
     const base = Date.now() + 60_000;
     const at = (s: number) => new Date(base + s * 1000).toISOString();
     const o = h.consume(f);
-    // First status equal to the default state: applied (reason), "since" stays the creation, and
-    // the guard is initialized from it.
+    // First status equal to the default state and reason: applied, "since" stays the creation,
+    // and the guard is initialized from it.
     const created = (await snapshot(f)).account.status_changed_at;
-    await f.fake.inject({ ...status(f, at(0), 'qr_required'), reason: 'qr_shown' });
+    await f.fake.inject({ ...status(f, at(0), 'qr_required'), reason: null });
     await h.drained(f, o, 1);
     let row = (await snapshot(f)).account;
     expect(row.status_changed_at).toBe(created);
@@ -263,8 +263,8 @@ describe('status ingest platform health copy', () => {
       statusChangedAt: Date.parse(at(3)),
       lastProbeAt: Date.parse(at(10)),
     });
-    // Same state, newer instant and reason: no history row, the copy follows the account, and
-    // "since" stays at the change (S2-21e).
+    // Same state, newer instant, NEW reason: a change (S2-21e): history row, outbox event and
+    // "since" move, so owner alerts come back; not a drop.
     await f.fake.inject({
       ...status(f, at(11), 'disconnected'),
       reason: 'probe_timeout',
@@ -275,7 +275,7 @@ describe('status ingest platform health copy', () => {
       sessionState: 'disconnected',
       statusReason: 'probe_timeout',
       closeCode: null,
-      statusChangedAt: Date.parse(at(3)),
+      statusChangedAt: Date.parse(at(11)),
       lastProbeAt: Date.parse(at(11)),
       recentDrops: [Date.parse(at(3))],
     });
@@ -283,10 +283,22 @@ describe('status ingest platform health copy', () => {
       'connecting',
       'connected',
       'disconnected',
+      'disconnected',
     ]);
+    // The same state and reason again (the next probe): nothing new, "since" stays.
+    await f.fake.inject({
+      ...status(f, at(12), 'disconnected'),
+      reason: 'probe_timeout',
+      closeCode: null,
+    });
+    await h.drained(f, o, 6);
+    expect(await platformHealthRow(f.channelAccountId)).toMatchObject({
+      statusChangedAt: Date.parse(at(11)),
+      lastProbeAt: Date.parse(at(12)),
+    });
     expect(
       (await events(f)).filter((e) => e.event_type === 'channel_account.status_changed'),
-    ).toHaveLength(3);
+    ).toHaveLength(4);
     expect(await platformHealthRow(other.channelAccountId)).toEqual(otherBefore);
   });
 
