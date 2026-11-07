@@ -1051,6 +1051,48 @@
       "unavailable": "Không kết nối được máy chủ.",
       "retry": "Thử lại"
     },
+    "nav": {
+      "label": "Khu quản trị",
+      "tenants": "Tenant",
+      "channels": "Kênh Zalo"
+    },
+    "channelHealth": {
+      "title": "Sức khỏe phiên Zalo",
+      "updated": "Cập nhật lúc {time}",
+      "refresh": "Làm mới",
+      "overview": "Tổng quan toàn nền tảng",
+      "filters": {
+        "label": "Lọc tenant theo sức khỏe phiên",
+        "search": "Tìm tên hoặc slug tenant",
+        "filter": "Bộ lọc",
+        "unhealthy": "Có tài khoản không ổn",
+        "all": "Tất cả"
+      },
+      "list": {
+        "aria": "Sức khỏe phiên Zalo theo tenant",
+        "empty": "Chưa có tài khoản Zalo nào trên nền tảng.",
+        "noMatch": "Không có tenant nào khớp bộ lọc."
+      },
+      "columns": {
+        "tenant": "Tenant",
+        "accounts": "Tài khoản",
+        "byState": "Theo trạng thái",
+        "lastEvent": "Nhận cuối mới nhất / cũ nhất"
+      },
+      "range": "{newest} / {oldest}",
+      "detail": {
+        "heading": "{name} ({slug})",
+        "openTenant": "Mở trang tenant",
+        "aria": "Tài khoản Zalo của tenant",
+        "code": "Mã TK",
+        "copy": "Sao chép mã tài khoản {code}",
+        "copied": "Đã sao chép mã tài khoản.",
+        "copyFailed": "Không sao chép được.",
+        "reasonWithCode": "{reason} ({code})",
+        "notice": "Super Admin không kết nối, quét lại hay gỡ tài khoản. Liên hệ Chủ sở hữu của spa.",
+        "empty": "Tenant này chưa có tài khoản Zalo nào."
+      }
+    },
     "tenants": {
       "title": "Tenant",
       "count": "{count} tenant",

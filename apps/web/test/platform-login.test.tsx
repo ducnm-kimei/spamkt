@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // S1-21a: Super Admin login and shell. A scripted fetch plays the API; nothing leaves the process.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +12,11 @@ import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
 import { json, mockApi, problem } from './helpers/api-harness';
 
 const replace = vi.fn();
-vi.mock('next/navigation', () => ({ useRouter: () => ({ replace }) }));
+let pathname = '/quan-tri';
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ replace }),
+  usePathname: () => pathname,
+}));
 
 const token = () => json({ accessToken: 'PLATFORM-TOKEN', tokenType: 'Bearer', expiresIn: 900 });
 const wrap = (ui: React.ReactNode) =>
@@ -26,6 +30,7 @@ const wrap = (ui: React.ReactNode) =>
 
 beforeEach(() => {
   replace.mockClear();
+  pathname = '/quan-tri';
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -157,6 +162,30 @@ describe('PlatformShell', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Thoát' }));
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/quan-tri/dang-nhap'));
     expect(calls.map((c) => c.path)).toEqual(['/platform/auth/refresh', '/platform/auth/logout']);
+  });
+
+  // S2-18d: the menu marks the current area: "Tenant" on the list and a tenant's page, "Kênh Zalo"
+  // on the channel health pages.
+  it.each([
+    ['/quan-tri/kenh-zalo', 'Kênh Zalo', 'Tenant'],
+    ['/quan-tri/kenh-zalo/0190b2c0-0000-7000-8000-000000000060', 'Kênh Zalo', 'Tenant'],
+    ['/quan-tri/tenant/0190b2c0-0000-7000-8000-000000000060', 'Tenant', 'Kênh Zalo'],
+    ['/quan-tri', 'Tenant', 'Kênh Zalo'],
+  ])('on %s marks "%s" as the current page, not "%s"', async (path, current, other) => {
+    pathname = path;
+    mockApi((c) => (c.path === '/platform/auth/refresh' ? token() : undefined));
+    wrap(<PlatformShell />);
+    const nav = await screen.findByRole('navigation', { name: 'Khu quản trị' });
+    const on = within(nav).getByRole('link', { name: current });
+    const off = within(nav).getByRole('link', { name: other });
+    expect(on.getAttribute('aria-current')).toBe('page');
+    expect(off.getAttribute('aria-current')).toBeNull();
+    expect(within(nav).getByRole('link', { name: 'Tenant' }).getAttribute('href')).toBe(
+      '/quan-tri',
+    );
+    expect(within(nav).getByRole('link', { name: 'Kênh Zalo' }).getAttribute('href')).toBe(
+      '/quan-tri/kenh-zalo',
+    );
   });
 
   it('sends an anonymous visitor to the login page and shows a retry when offline', async () => {
