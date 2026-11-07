@@ -274,6 +274,13 @@
       "when": 1793830000000,
       "tag": "0038_s2_raw_events_retention",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1793840000000,
+      "tag": "0039_s2_platform_channel_health",
+      "breakpoints": true
     }
   ]
 }

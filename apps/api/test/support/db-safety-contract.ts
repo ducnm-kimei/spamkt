@@ -417,7 +417,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // role_permissions, user_branch_roles, user_sessions, refresh_tokens, user_credential_tokens or
   // otp_challenges, channel_accounts, channel_account_status_events, channel_events_raw, customers,
   // customer_identities, customer_assignees, conversations, conversation_reads, messages or
-  // message_keys, attachments (erd.md §2).
+  // message_keys, attachments (erd.md §2). Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT
     // of the list/detail columns only (never tenant_id or settings), every tenant
@@ -503,6 +503,9 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT', 'DELETE'],
       columns: { UPDATE: ['updated_at', 'used_at'] },
     },
+    // S2-18a, migration 0039, Q-25 (b): read-only copy of session health; its only writer is
+    // channel_health_sync (DEFINER_FUNCTIONS). No other role holds anything on it.
+    'public.platform_channel_health': { table: ['SELECT'] },
   },
 };
 
@@ -550,6 +553,10 @@ export const GLOBAL_TABLES: Names = {
   'public.platform_sessions': 'Super Admin login sessions, spa_platform only',
   'public.platform_refresh_tokens':
     'Super Admin refresh-token digests (rotation and reuse detection), spa_platform only',
+  // S2-18a, migration 0039, Q-25 (b), erd.md §8: account_tenant_id (not tenant_id) names the
+  // owning tenant, like platform_audit_logs.target_tenant_id.
+  'public.platform_channel_health':
+    "Super Admin copy of each active channel account's session health: ids, state and instants only, no personal data; spa_platform SELECT only, written only by channel_health_sync",
 };
 
 /**
@@ -567,6 +574,14 @@ export const DEFINER_FUNCTIONS: Names = {
   // test/isolation/gateway-role.test.ts.
   'public.gateway_list_channel_accounts()':
     'Gateway account directory: three columns only, each tenant read under its normal RLS policy',
+  // S2-18a, migration 0039, Q-25 (b), erd.md decision 15: EXECUTE for spa_app only. Takes only an
+  // id, refuses a missing or empty context (42501), reads that one account under tenant_isolation
+  // (FOR SHARE; another tenant's is P0002), recomputes every value and upserts or deletes its
+  // platform_channel_health row; never overwrites another tenant's row (23505) and never changes
+  // app.tenant_id; asserted in test/db/platform-channel-health.test.sql and
+  // test/isolation/platform-channel-health.test.ts.
+  'public.channel_health_sync(uuid)':
+    'Platform session-health copy: syncs one account of the current tenant, read under its normal RLS policy; the caller passes no value',
 
   // S0-09a (migration 0007): owner spa_migrator, search_path pg_catalog, static exact equality on
   // the canonical hostname, returns only the tenant UUID or NULL; hardening asserted in

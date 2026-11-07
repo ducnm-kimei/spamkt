@@ -23,7 +23,7 @@ export TEST_DB
 PROJECT = $(eval PROJECT := $$(shell $(COMPOSE) config | sed -n 's/^name: //p'))$(PROJECT)
 NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compose project name (docker compose config failed)" >&2; exit 1; }
 
-.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check outbox-replay seed web-check web-test web-build build-images zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cook cook-check cook-status cook2 cook2-check cook2-status up down restart logs ps shell psql test test-db test-sql test-migrate-gate lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test web-build build-images zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -243,6 +243,9 @@ audit-partitions: ## Ensure audit and tenant chat partitions, drop expired raw m
 
 audit-partitions-check: ## Check audit and tenant chat runway (AUDIT_MIN_MONTHS, default 2) and overdue raw retention, never drop; missing 0038 exits 5; audit runs first, largest error code wins
 	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c '$(call AUDIT_MAINTENANCE,true)'
+
+channel-health-reconcile: ## Rebuild platform_channel_health from channel_accounts as spa_migrator (S2-18, Q-25 (b)); prints the number of active accounts synced
+	$(COMPOSE) run --rm --no-deps $(TOOLS_BUILD) migrate sh -c 'export PGHOST="$$DB_HOST" PGPORT="$$DB_PORT" PGUSER="$$DB_MIGRATOR_USER" PGDATABASE="$$DB_NAME" PGPASSWORD="$$DB_MIGRATOR_PASSWORD"; psql -XqAt -v ON_ERROR_STOP=1 -c "SELECT public.channel_health_reconcile()"'
 
 # Dead-lettered outbox events (Redis Stream spamkt:outbox:dead; alert on XLEN > 0), after the fix.
 # In the worker container: the dev database and Redis DB 0 (tools use the test ones), worker config.
