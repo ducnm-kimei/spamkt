@@ -58,6 +58,25 @@ const list = (items: unknown[], nextCursor: string | null = null, overview = OVE
 });
 
 describe('channel health overview', () => {
+  it('counts an unconfirmed account once in a tenant row, not as connected too', async () => {
+    mockApi(() =>
+      json(
+        list([
+          tenant(1, {
+            accounts: 1,
+            byState: { ...zero, connected: 1 },
+            unconfirmed: 1,
+          }),
+        ]),
+      ),
+    );
+    renderScreen(<ChannelHealthOverview />);
+    const row = (await screen.findByRole('link', { name: 'Spa 1' })).closest('tr');
+    expect(row).toBeTruthy();
+    expect(within(row as HTMLElement).queryByText(/Đã kết nối/)).toBeNull();
+    expect(within(row as HTMLElement).getByText(/Chưa xác nhận/)).toBeTruthy();
+  });
+
   it('shows the 8 platform numbers, the update time and one row per tenant', async () => {
     const calls = mockApi((c) =>
       c.path === '/platform/channel-health'

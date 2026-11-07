@@ -122,12 +122,17 @@ export function ChannelHealthOverview() {
   );
   const counts = (row: Row) => (
     <ul className="flex flex-col gap-0.5">
-      {SESSION_STATES.filter((s) => row.byState[s] > 0).map((s) => (
-        <li key={s} className="whitespace-nowrap">
-          <span aria-hidden="true">{glyph(s)}</span> {c(sessionStateKey(s))}{' '}
-          {format.number(row.byState[s])}
-        </li>
-      ))}
+      {SESSION_STATES.map((s) => ({
+        s,
+        // Unconfirmed accounts are `connected` too; show them once, on the unconfirmed line.
+        n: s === 'connected' ? row.byState[s] - row.unconfirmed : row.byState[s],
+      }))
+        .filter(({ n }) => n > 0)
+        .map(({ s, n }) => (
+          <li key={s} className="whitespace-nowrap">
+            <span aria-hidden="true">{glyph(s)}</span> {c(sessionStateKey(s))} {format.number(n)}
+          </li>
+        ))}
       {row.unconfirmed > 0 ? (
         <li className="whitespace-nowrap">
           <span aria-hidden="true">{glyph('unconfirmed')}</span> {c('state.unconfirmed')}{' '}
