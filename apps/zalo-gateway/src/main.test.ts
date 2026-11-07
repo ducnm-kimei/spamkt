@@ -498,8 +498,11 @@ describe('local Docker profile', () => {
       'ZALO_DEAD_PIN_MAX_HOURS',
       'ZALO_DEV_HTTP',
       'ZALO_DEV_HTTP_ORIGIN',
+      'ZALO_SCRIPTED_SDK_DIR',
       'ZALO_STREAM_TRIM_AGE_HOURS',
     ]);
+    // Empty unless `make smoke-zalo` sets it (S2-21d): real zca-js by default.
+    expect(zalo).toContain('ZALO_SCRIPTED_SDK_DIR: ${ZALO_SCRIPTED_SDK_DIR:-}');
     expect(zalo).toContain(
       'ZALO_CREDENTIALS_KEY_FILE: ${ZALO_CREDENTIALS_KEY_HOST_FILE:+/run/secrets/zalo_credentials_key}',
     );
