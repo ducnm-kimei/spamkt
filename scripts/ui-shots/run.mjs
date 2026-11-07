@@ -1,0 +1,168 @@
+// Local fake dev data only. No traces, storage state, console messages or raw errors are persisted.
+// Image fonts differ from the user's machine; these are visual comparisons, not pixel assertions.
+import { execFileSync } from 'node:child_process';
+import { lookup } from 'node:dns/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, get } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, extname, join, resolve, sep } from 'node:path';
+import { parseArgs, planShots, routes } from '../../apps/web/tooling/ui-shots-plan.mjs';
+
+const env = process.env;
+const productOrigin = 'http://demo.spa.localhost';
+const demoOrigin = 'http://127.0.0.1:4173';
+const seedTenant = '0199f000-0000-7000-8000-00000000d001';
+const instruction = 'Run make up, make migrate, then SEED_ALLOW=dev make seed (see README first-time activation).';
+const { chromium } = await import('/opt/ui-shots/node_modules/playwright/index.mjs');
+
+// Probe twice: the dev diagnostic header may be absent before the first tenant lookup is cached.
+async function checkStack() {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const valid = await new Promise((accept) => {
+      const request = get('http://caddy/readyz', { headers: { Host: 'demo.spa.localhost' } }, (response) => {
+        response.resume();
+        accept(response.statusCode === 200 && response.headers['x-debug-tenant-id'] === seedTenant);
+      });
+      request.setTimeout(10000, () => request.destroy());
+      request.on('error', () => accept(false));
+    });
+    if (valid) return;
+  }
+  throw new Error(instruction);
+}
+
+async function serveDemo(temp) {
+  const demo = join(temp, 'demo');
+  await cp('/repo/docs/design/demo', demo, {
+    recursive: true,
+    filter: (source) => !['node_modules', 'dist', '.git'].includes(source.split(sep).at(-1)),
+  });
+  // Installation is the only network operation beyond the local dev stack; never copy host binaries.
+  for (const args of [['ci', '--no-audit', '--no-fund'], ['run', 'build']]) {
+    execFileSync('npm', args, { cwd: demo, stdio: 'pipe', timeout: 300000 });
+  }
+  const dist = join(demo, 'dist');
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
+  const server = createServer(async (request, response) => {
+    try {
+      const path = resolve(dist, '.' + decodeURIComponent(new URL(request.url, demoOrigin).pathname));
+      if (path !== dist && !path.startsWith(dist + sep)) { response.writeHead(403).end(); return; }
+      const file = path === dist ? join(dist, 'index.html') : path;
+      response.setHeader('Content-Type', types[extname(file)] ?? 'application/octet-stream');
+      response.end(await readFile(file));
+    } catch { response.writeHead(404).end(); }
+  });
+  await new Promise((accept, reject) => {
+    server.once('error', reject);
+    server.listen(4173, '127.0.0.1', accept);
+  });
+  return server;
+}
+
+async function capture(browser, shot, out) {
+  const route = routes.find(({ id }) => id === shot.id);
+  const origin = shot.side === 'product' ? productOrigin : demoOrigin;
+  const context = await browser.newContext({
+    viewport: { width: shot.width, height: 900 }, colorScheme: shot.mode,
+    reducedMotion: 'reduce', serviceWorkers: 'block',
+  });
+  try {
+    // Block all origins other than this side's local server, including redirects and third-party assets.
+    await context.route('**/*', (request) => {
+      if (new URL(request.request().url()).origin === origin) return request.continue();
+      return request.abort();
+    });
+    await context.routeWebSocket('**/*', (socket) => {
+      const url = new URL(socket.url());
+      if (url.protocol === 'ws:' && url.hostname === new URL(origin).hostname && (!url.port || url.port === new URL(origin).port)) socket.connectToServer();
+      else socket.close();
+    });
+    await context.addInitScript(({ key, mode }) => globalThis.localStorage.setItem(key, mode), {
+      key: shot.side === 'product' ? 'spamkt-theme' : 'spamkt-demo-theme', mode: shot.mode,
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(30000);
+    page.setDefaultNavigationTimeout(60000);
+    if (shot.side === 'product' && route.auth === 'tenant') {
+      await page.goto(`${origin}/dang-nhap`, { waitUntil: 'networkidle' });
+      await page.locator('input[autocomplete="username"]').fill(env.UI_SHOTS_EMAIL);
+      await page.locator('input[autocomplete="current-password"]').fill(env.UI_SHOTS_PASSWORD);
+      await page.locator('button[type="submit"]').click();
+      await page.waitForURL((url) => url.origin === origin && url.pathname !== '/dang-nhap');
+    }
+    if (shot.side === 'demo' && route.auth === 'tenant') {
+      await page.goto(`${origin}/#/login`, { waitUntil: 'networkidle' });
+      await page.locator('button[type="submit"]').click();
+      await page.waitForURL(`${origin}/#/`);
+    }
+    const target = origin + (shot.side === 'product' ? route.productPath : '/' + route.demoHash);
+    const response = await page.goto(target, { waitUntil: 'networkidle' });
+    if (response && !response.ok()) throw new Error('navigation failed');
+    if (shot.side === 'product' && new URL(page.url()).pathname !== route.productPath) throw new Error('unexpected redirect');
+    if (shot.side === 'demo' && new URL(page.url()).hash !== route.demoHash) throw new Error('unexpected redirect');
+    // The demo login ships fake filled credentials: remove them from comparison images too.
+    if (shot.side === 'demo' && shot.id === 'login') {
+      await page.locator('input[autocomplete="current-password"]').fill('');
+    }
+    await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}' });
+    await page.evaluate(() => globalThis.document.fonts.ready);
+    await page.waitForLoadState('networkidle');
+    await mkdir(dirname(join(out, shot.file)), { recursive: true });
+    await page.screenshot({ path: join(out, shot.file), animations: 'disabled', fullPage: true });
+  } finally { await context.close(); }
+}
+
+function comparison(results) {
+  const groups = new Map();
+  for (const shot of results) {
+    const key = `${shot.id} / ${shot.width} / ${shot.mode}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(shot);
+  }
+  // Every interpolated value comes from the validated planner or fixed status strings, never a URL/error/env.
+  return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>UI shots</title>' +
+    '<style>body{font:16px system-ui}table{width:100%;table-layout:fixed}td{vertical-align:top}img{width:100%;height:auto}</style>' +
+    '<h1>UI shots</h1><p>Image fonts differ from your machine. Compare visually.</p>' +
+    [...groups].map(([key, shots]) => `<section><h2>${key}</h2><table><thead><tr><th>Product</th><th>Demo</th></tr></thead><tbody><tr>${['product', 'demo'].map((side) => {
+      const shot = shots.find((item) => item.side === side);
+      const note = side === 'demo' && key.startsWith('account /') ? 'không có trong demo' : 'not selected';
+      return `<td>${shot?.status === 'captured' ? `<a href="${shot.file}"><img alt="${key} ${side}" src="${shot.file}"></a>` : shot?.skipped ?? shot?.reason ?? note}</td>`;
+    }).join('')}</tr></tbody></table></section>`).join('') + '</html>';
+}
+
+let browser;
+let server;
+let temp;
+try {
+  const options = parseArgs(process.argv.slice(2), env);
+  const shots = planShots(options);
+  const out = resolve('/repo', options.out ?? `.ui-shots/${new Date().toISOString().replace(/[:.]/g, '-')}`);
+  await mkdir(out, { recursive: true });
+  if (shots.some((shot) => shot.side === 'product' && !shot.skipped)) await checkStack();
+  temp = await mkdtemp(join(tmpdir(), 'ui-shots-'));
+  if (shots.some((shot) => shot.side === 'demo')) server = await serveDemo(temp);
+  const caddy = await lookup('caddy');
+  browser = await chromium.launch({ args: [`--host-resolver-rules=MAP demo.spa.localhost ${caddy.address}`, '--no-proxy-server'] });
+  const results = [];
+  for (const shot of shots) {
+    if (shot.skipped) { results.push({ ...shot, status: 'skipped' }); continue; }
+    try {
+      await capture(browser, shot, out);
+      results.push({ ...shot, status: 'captured' });
+    } catch {
+      results.push({ ...shot, status: 'failed', reason: 'capture failed (navigation, authentication or local stack)' });
+      process.exitCode = 1;
+    }
+  }
+  await writeFile(join(out, 'report.json'), JSON.stringify({ routes, results }, null, 2) + '\n');
+  await writeFile(join(out, 'index.html'), comparison(results));
+  console.log(`ui-shots: ${results.filter((shot) => shot.status === 'captured').length} captured, ${results.filter((shot) => shot.status === 'skipped').length} skipped, ${results.filter((shot) => shot.status === 'failed').length} failed`);
+} catch {
+  // Never print Playwright errors: call logs may contain filled values, URLs or cookies.
+  console.error(`ui-shots: failed. Check arguments, local stack and demo package downloads. ${instruction}`);
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+  if (server) await new Promise((accept) => server.close(accept));
+  if (temp) await rm(temp, { recursive: true, force: true });
+}

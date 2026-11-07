@@ -241,6 +241,25 @@ services:
       api: { condition: service_healthy }
       web: { condition: service_healthy }
 
+  # Screenshots use only the seeded fake tenant; image fonts are for visual comparison.
+  ui-shots:
+    profiles: [tools]
+    build:
+      context: .
+      dockerfile: deploy/docker/ui-shots.Dockerfile
+    environment:
+      UI_SHOTS_EMAIL: ${UI_SHOTS_EMAIL:-}
+      UI_SHOTS_PASSWORD: ${UI_SHOTS_PASSWORD:-}
+    volumes:
+      - .:/repo:ro
+      - ./.ui-shots:/repo/.ui-shots
+    # No published ports and no automatic stack startup.
+    working_dir: /repo
+    init: true
+    shm_size: 1gb
+    logging:
+      driver: none
+
   tools: &tools
     profiles: [tools]
     build:
