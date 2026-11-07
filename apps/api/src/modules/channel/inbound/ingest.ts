@@ -114,19 +114,24 @@ export function createIngestProcessor(
 }
 
 /** A removed account's child may still flush a last entry while it stops: only an account removed
- * this long ago may leave the stream index (core-consumer prune). */
+ * this long ago may leave the stream index (core-consumer prune, which re-adds it on new entries). */
 export const REMOVED_GRACE_MS = 15 * 60_000;
-/** Whether `id` is removed in `tenantId` since REMOVED_GRACE_MS (RLS: another tenant's id is
- * simply not found, so a forged tenant claim never prunes). Removal is final (0032 trigger). */
-export async function accountRemoved(
+/** Which of `ids` are removed in `tenantId` since graceMs, in one query (RLS: another tenant's id
+ * is simply not found, so a forged tenant claim never prunes). Removal is final (0032 trigger) and
+ * implies desired_state 'stopped' (channel_accounts_removed_is_stopped). */
+export async function removedAccounts(
   tenantId: string,
-  id: string,
+  ids: string[],
   graceMs = REMOVED_GRACE_MS,
-): Promise<boolean> {
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
   return withTenant(tenantId, async (tx) => {
-    const { rows } = await tx.execute(sql`SELECT 1 FROM channel_accounts
-      WHERE id = ${id} AND lifecycle = 'removed'
+    const { rows } = await tx.execute<{
+      id: string;
+    }>(sql`SELECT id::text AS id FROM channel_accounts
+      WHERE id = ANY(${`{${ids.join(',')}}`}::uuid[]) AND lifecycle = 'removed'
+        AND desired_state = 'stopped'
         AND removed_at < now() - make_interval(secs => ${graceMs / 1000})`);
-    return rows.length > 0;
+    return new Set(rows.map((r) => r.id));
   });
 }

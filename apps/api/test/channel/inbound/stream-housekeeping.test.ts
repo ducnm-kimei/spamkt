@@ -10,7 +10,7 @@ import {
   createChannelAccount,
   markChannelAccountRemoved,
 } from '../../../src/modules/channel/channel-account.repository.js';
-import { accountRemoved } from '../../../src/modules/channel/inbound/ingest.js';
+import { removedAccounts } from '../../../src/modules/channel/inbound/ingest.js';
 import { createIngestLogger } from '../../../src/modules/channel/inbound/core-consumer.js';
 import { DeadLetterWatch } from '../../../src/modules/channel/inbound/dead-letter-watch.js';
 import { createTestTenant } from '../../support/tenant-fixture.js';
@@ -54,20 +54,22 @@ async function account(tenantId: string): Promise<string> {
   return result.id;
 }
 
-describe('accountRemoved (Compose Postgres)', () => {
-  it('is true only for a removed account past the grace period, in its own tenant', async () => {
+describe('removedAccounts (Compose Postgres)', () => {
+  it('returns only accounts removed past the grace period, in one tenant, in one call', async () => {
     const a = await createTestTenant(`Removed ${uuidv7()}`);
     const b = await createTestTenant(`Other ${uuidv7()}`);
-    const removed = await account(a);
-    const active = await account(a);
-    await withTenant(a, (tx) => markChannelAccountRemoved(tx, removed));
-    expect(await accountRemoved(a, removed, 0)).toBe(true);
-    // Just removed: a stopping child may still write, so the default grace keeps it indexed.
-    expect(await accountRemoved(a, removed)).toBe(false);
-    expect(await accountRemoved(a, active, 0)).toBe(false);
+    const [removed, other, active] = [await account(a), await account(a), await account(a)];
+    await withTenant(a, async (tx) => {
+      await markChannelAccountRemoved(tx, removed);
+      await markChannelAccountRemoved(tx, other);
+    });
+    const ids = [removed, other, active, uuidv7()];
+    expect(await removedAccounts(a, ids, 0)).toEqual(new Set([removed, other]));
+    // Just removed: a stopping child may still write, so the default grace keeps them indexed.
+    expect(await removedAccounts(a, ids)).toEqual(new Set());
     // Another tenant's claim finds nothing under RLS.
-    expect(await accountRemoved(b, removed, 0)).toBe(false);
-    expect(await accountRemoved(b, uuidv7(), 0)).toBe(false);
+    expect(await removedAccounts(b, ids, 0)).toEqual(new Set());
+    expect(await removedAccounts(a, [], 0)).toEqual(new Set());
   });
 });
 

@@ -17,7 +17,7 @@ import {
   CoreStreamConsumer,
   createIngestLogger,
 } from '../../modules/channel/inbound/core-consumer.js';
-import { accountRemoved, createIngestProcessor } from '../../modules/channel/inbound/ingest.js';
+import { createIngestProcessor, removedAccounts } from '../../modules/channel/inbound/ingest.js';
 import { DeadLetterWatch } from '../../modules/channel/inbound/dead-letter-watch.js';
 import {
   createStatusHandler,
@@ -187,7 +187,7 @@ export class WorkerRuntime implements OnModuleDestroy {
           recall: recallHandler,
           status: createStatusHandler(createStatusLogger(config.logLevel, options.destination)),
         }),
-        isRemoved: accountRemoved,
+        removedAccounts: (tenantId, ids) => removedAccounts(tenantId, ids),
         logger: ingestLogger,
         options: { ...config.channel.ingest, ...options.ingestKeys },
       });

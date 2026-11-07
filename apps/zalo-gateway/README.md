@@ -109,7 +109,7 @@ Ghi kết quả (ngày, phiên bản `zca-js`, tài khoản thử nghiệm dạn
 | ---------------------------------------- | --------------------------------------------------------------- |
 | `zalo:events:<id>`                       | Raw + event + status của một tài khoản                          |
 | `zalo:events:dead`                       | Dead letter dùng chung, mỗi entry có header scope đáng tin      |
-| `zalo:events:streams`                    | Set chỉ mục UUID tài khoản chữ thường, ghi trước entry đầu tiên; lõi gỡ tài khoản đã gỡ > 15 phút khi group `core` đọc và ack hết (S2-21c) |
+| `zalo:events:streams`                    | Set chỉ mục UUID tài khoản chữ thường, ghi trước entry đầu tiên; lõi gỡ tài khoản đã gỡ > 15 phút khi group `core` đọc và ack hết, ghi id cuối vào `zalo:events:streams:pruned` và tự thêm lại nếu stream có entry mới (S2-21c) |
 | `zalo:events:<id>:attempts:gateway:<id>` | Hash marker số lần thử khôi phục                                |
 
 Đã so sánh bốn phương án: A giữ stream chung khiến mỗi group gateway vẫn đọc O(số tài khoản × lưu lượng), một group chậm giữ dữ liệu mọi tài khoản; B tách raw theo tài khoản nhưng giữ event chung làm mất thứ tự raw → event trong một key, phải nối chéo stream, sự kiện phụ chỉ có raw vẫn cần đọc nhiều stream; C tách theo tenant vẫn lặp lưu lượng giữa các tài khoản cùng chuỗi. Chọn D, một stream mỗi tài khoản: group chỉ đọc lưu lượng của mình, giữ thứ tự raw → event, phục hồi và cắt độc lập theo đúng đơn vị tiến trình con. Đổi lại lõi phải khám phá nhiều stream qua một set chỉ mục.

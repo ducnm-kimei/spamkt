@@ -53,7 +53,8 @@ const DEFAULTS = {
   claimIdleMs: 30_000,
   maxAttempts: 5,
   concurrency: 4,
-  /** How often removed, fully consumed accounts are dropped from the index (with `isRemoved`). */
+  /** How often (own timer, off the ingest loop) removed, fully consumed accounts leave the index
+   * and pruned ones that got new entries come back (with `removedAccounts`). */
   pruneMs: 600_000,
 };
 export type CoreConsumerOptions = Partial<typeof DEFAULTS>;
@@ -67,6 +68,7 @@ const INGEST_LOG_SPEC = {
     'ingest.group_missing',
     'ingest.redis_error',
     'ingest.stream_unindexed',
+    'ingest.stream_reindexed',
     'ingest.prune_failed',
     'ingest.dead_letters',
   ] as const,
@@ -98,7 +100,8 @@ return 1
 `;
 // Invariant 4: the index entry goes only while the core group has read every entry the stream
 // ever got (last-delivered-id = last-generated-id) and holds none pending; checked and removed in
-// one script, so no read or ack interleaves. ARGV[3] '1' removes, '0' only checks. 1 = drained.
+// one script, so no read or ack interleaves. Removal records that last id in the pruned hash
+// (KEYS[3]). ARGV[3] '1' removes, '0' only checks. 1 = drained.
 const DRAINED_SCRIPT = `
 local stream = redis.pcall('XINFO', 'STREAM', KEYS[1])
 if type(stream) ~= 'table' or stream.err then return 0 end
@@ -109,7 +112,28 @@ for _, g in ipairs(redis.call('XINFO', 'GROUPS', KEYS[1])) do
   for i = 1, #g, 2 do f[g[i]] = g[i + 1] end
   if f['name'] == ARGV[2] then
     if f['pending'] ~= 0 or f['last-delivered-id'] ~= last then return 0 end
-    if ARGV[3] == '1' then redis.call('SREM', KEYS[2], ARGV[1]) end
+    if ARGV[3] == '1' then
+      redis.call('SREM', KEYS[2], ARGV[1])
+      redis.call('HSET', KEYS[3], ARGV[1], last)
+    end
+    return 1
+  end
+end
+return 0
+`;
+// A pruned stream that got any entry since (a still running or restarted child; the gateway
+// registers only when a child starts) goes back into the index: never stranded, at most one prune
+// period late. Indexed again by the gateway, or stream gone: the record is dropped. 1 = re-added.
+const REVIVE_SCRIPT = `
+local pruned = redis.call('HGET', KEYS[3], ARGV[1])
+if not pruned then return 0 end
+if redis.call('SISMEMBER', KEYS[2], ARGV[1]) == 1 then redis.call('HDEL', KEYS[3], ARGV[1]) return 0 end
+local stream = redis.pcall('XINFO', 'STREAM', KEYS[1])
+if type(stream) ~= 'table' or stream.err then redis.call('HDEL', KEYS[3], ARGV[1]) return 0 end
+for i = 1, #stream, 2 do
+  if stream[i] == 'last-generated-id' and stream[i + 1] ~= pruned then
+    redis.call('SADD', KEYS[2], ARGV[1])
+    redis.call('HDEL', KEYS[3], ARGV[1])
     return 1
   end
 end
@@ -131,14 +155,15 @@ export class CoreStreamConsumer {
   private readonly warned = new Map<string, number>();
   private readonly cursors = new Map<string, string>();
   private discoveredAt = 0;
-  private prunedAt = Date.now();
+  private pruneTimer: NodeJS.Timeout | undefined;
+  private pruning: Promise<void> | undefined;
   private progressed = false;
   constructor(
     private readonly input: {
       connect: () => Redis;
       process: (record: StreamRecord) => Promise<IngestOutcome>;
-      /** Whether the account is removed (for good, past any child shutdown) in that tenant. */
-      isRemoved?: (tenantId: string, channelAccountId: string) => Promise<boolean>;
+      /** Which of these accounts of the tenant are removed for good (past any child shutdown). */
+      removedAccounts?: (tenantId: string, ids: string[]) => Promise<Set<string>>;
       logger: IngestLogger;
       options?: CoreConsumerOptions;
     },
@@ -169,11 +194,17 @@ export class CoreStreamConsumer {
     this.phase = 'running';
     this.input.logger.info('ingest.started');
     this.loop = this.run();
+    if (this.input.removedAccounts) {
+      const tick = () =>
+        void (this.pruning ??= this.prune().finally(() => (this.pruning = undefined)));
+      this.pruneTimer = setInterval(tick, this.o.pruneMs).unref();
+    }
   }
   stop(): Promise<void> {
     this.phase = 'stopped';
     return (this.closing ??= (async () => {
-      await this.loop;
+      clearInterval(this.pruneTimer);
+      await Promise.all([this.loop, this.pruning]);
       const results = await Promise.allSettled([this.reader.quit(), this.writer.quit()]);
       this.reader.disconnect();
       this.writer.disconnect();
@@ -243,39 +274,66 @@ export class CoreStreamConsumer {
       }, key);
     });
   }
-  /** Drops removed accounts whose stream the core group consumed to the end (SREM only: the
-   * stream, its pins and dead letters stay). The gateway re-adds an account before it writes. */
+  private get prunedKey(): string {
+    return `${this.o.indexKey}:pruned`;
+  }
+  /** On its own timer, never inside the ingest loop. Re-adds pruned streams that got entries,
+   * then drops removed accounts whose stream the core group consumed to the end (SREM only: the
+   * stream, its pins and dead letters stay): Redis checks pipelined, one DB query per tenant. */
   private async prune(): Promise<void> {
-    this.prunedAt = Date.now();
-    const isRemoved = this.input.isRemoved;
-    if (!isRemoved) return;
-    for (const key of [...this.keys]) {
-      if (this.phase !== 'running') return;
-      const account = parseZaloEventsStreamKey(key)!;
-      const drained = (commit: '0' | '1') =>
-        this.writer.eval(DRAINED_SCRIPT, 2, key, this.o.indexKey, account, this.o.group, commit);
-      try {
-        if ((await drained('0')) !== 1) continue;
-        // The tenant to look the account up in: the newest entry's claim, checked under RLS.
-        const [newest] = (await this.writer.xrevrange(key, '+', '-', 'COUNT', 1)) as Entry[];
-        const fields = newest?.[1] ?? [];
-        const at = fields.findIndex((f, i) => i % 2 === 0 && f === 'tenant_id');
-        const tenant = at < 0 ? undefined : fields[at + 1]?.toLowerCase();
-        if (!tenant || !uuid.safeParse(tenant).success) continue;
-        if (!(await isRemoved(tenant, account)) || (await drained('1')) !== 1) continue;
-        this.keys.delete(key);
-        this.cursors.delete(key);
-        this.input.logger.info('ingest.stream_unindexed', { channelAccountId: account });
-      } catch (err) {
-        this.input.logger.warn('ingest.prune_failed', { channelAccountId: account, err });
+    const removedAccounts = this.input.removedAccounts!;
+    const { indexKey, group } = this.o;
+    const keysOf = (id: string) => [zaloEventsStreamKey(id), indexKey, this.prunedKey] as const;
+    try {
+      const pruned = (await this.writer.hkeys(this.prunedKey)).filter(
+        (id) => id === id.toLowerCase() && uuid.safeParse(id).success,
+      );
+      const revive = this.writer.pipeline();
+      for (const id of pruned) revive.eval(REVIVE_SCRIPT, 3, ...keysOf(id), id);
+      for (const [i, [err, revived]] of ((await revive.exec()) ?? []).entries()) {
+        if (err) throw err;
+        if (revived === 1)
+          this.input.logger.warn('ingest.stream_reindexed', { channelAccountId: pruned[i] });
       }
+      const ids = [...this.keys].map((key) => parseZaloEventsStreamKey(key)!);
+      const check = this.writer.pipeline();
+      for (const id of ids) check.eval(DRAINED_SCRIPT, 3, ...keysOf(id), id, group, '0');
+      const drained = ((await check.exec()) ?? []).flatMap(([err, ok], i) => {
+        if (err) throw err;
+        return ok === 1 ? [ids[i]!] : [];
+      });
+      if (drained.length === 0) return;
+      const newest = this.writer.pipeline();
+      for (const id of drained) newest.xrevrange(zaloEventsStreamKey(id), '+', '-', 'COUNT', 1);
+      // The tenant to look each account up in: its newest entry's claim, checked under RLS.
+      const byTenant = new Map<string, string[]>();
+      for (const [i, [err, rows]] of ((await newest.exec()) ?? []).entries()) {
+        if (err) throw err;
+        const fields = (rows as Entry[])[0]?.[1] ?? [];
+        const at = fields.findIndex((f, j) => j % 2 === 0 && f === 'tenant_id');
+        const tenant = at < 0 ? undefined : fields[at + 1]?.toLowerCase();
+        if (tenant && uuid.safeParse(tenant).success)
+          byTenant.set(tenant, [...(byTenant.get(tenant) ?? []), drained[i]!]);
+      }
+      for (const [tenant, candidates] of byTenant) {
+        if (this.phase !== 'running') return;
+        for (const id of await removedAccounts(tenant, candidates)) {
+          if (!candidates.includes(id)) continue;
+          if ((await this.writer.eval(DRAINED_SCRIPT, 3, ...keysOf(id), id, group, '1')) !== 1)
+            continue;
+          this.keys.delete(zaloEventsStreamKey(id));
+          this.cursors.delete(zaloEventsStreamKey(id));
+          this.input.logger.info('ingest.stream_unindexed', { channelAccountId: id });
+        }
+      }
+    } catch (err) {
+      this.input.logger.warn('ingest.prune_failed', { err });
     }
   }
   private async run(): Promise<void> {
     while (this.phase === 'running') {
       this.progressed = false;
       await this.guard(async () => {
-        if (Date.now() - this.prunedAt >= this.o.pruneMs) await this.prune();
         if (Date.now() - this.discoveredAt >= this.o.discoverMs) await this.discover();
         await this.parallel([...this.keys], async (key) => {
           await this.guard(async () => {
