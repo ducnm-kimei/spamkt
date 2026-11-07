@@ -112,3 +112,21 @@ export function createIngestProcessor(
     }
   };
 }
+
+/** A removed account's child may still flush a last entry while it stops: only an account removed
+ * this long ago may leave the stream index (core-consumer prune). */
+export const REMOVED_GRACE_MS = 15 * 60_000;
+/** Whether `id` is removed in `tenantId` since REMOVED_GRACE_MS (RLS: another tenant's id is
+ * simply not found, so a forged tenant claim never prunes). Removal is final (0032 trigger). */
+export async function accountRemoved(
+  tenantId: string,
+  id: string,
+  graceMs = REMOVED_GRACE_MS,
+): Promise<boolean> {
+  return withTenant(tenantId, async (tx) => {
+    const { rows } = await tx.execute(sql`SELECT 1 FROM channel_accounts
+      WHERE id = ${id} AND lifecycle = 'removed'
+        AND removed_at < now() - make_interval(secs => ${graceMs / 1000})`);
+    return rows.length > 0;
+  });
+}

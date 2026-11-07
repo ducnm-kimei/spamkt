@@ -11,7 +11,8 @@ import { sendCommandSchema, utcTimestampSchema } from './messaging.ts';
 export const ZALO_LEGACY_STREAM = 'zalo:events';
 export const ZALO_EVENTS_STREAM_PREFIX = 'zalo:events:';
 export const ZALO_DEAD_LETTER_STREAM = 'zalo:events:dead';
-/** Redis set of lowercase channel account ids. */
+/** Redis set of lowercase channel account ids. The core removes (SREM) a removed account once its
+ * group read and acked every entry; the gateway adds it again before any later write. */
 export const ZALO_STREAM_INDEX = 'zalo:events:streams';
 export const ZALO_GATEWAY_GROUP_PREFIX = 'gateway:';
 /** Created by the gateway at 0; S2-08 reads this existing group. */

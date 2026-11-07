@@ -431,4 +431,101 @@ describe('CoreStreamConsumer (Compose Redis)', () => {
       level: 'warn',
     });
   });
+  it('unindexes a removed account only once its stream is read and acked to the end', async () => {
+    const streams = fixture();
+    const removed = scope();
+    const active = scope();
+    for (const s of [removed, active]) {
+      await streams.register(s.channelAccountId);
+      await streams.appendRaw(s, envelope());
+    }
+    await streams.appendRaw(removed, envelope());
+    let ack = false;
+    const process = vi.fn(async (): Promise<IngestOutcome> =>
+      ack ? { kind: 'ack' } : { kind: 'retry', code: 'X' },
+    );
+    const isRemoved = vi.fn(async (_tenant: string, id: string) => id === removed.channelAccountId);
+    const member = (s: ReturnType<typeof scope>) =>
+      redis.sismember(streams.indexKey, s.channelAccountId);
+    const c = new CoreStreamConsumer({
+      connect: () => new Redis(connection),
+      process,
+      isRemoved,
+      logger,
+      options: {
+        indexKey: streams.indexKey,
+        deadLetterKey: streams.deadLetterKey,
+        consumer: `core:${uuidv7()}`,
+        blockMs: 20,
+        claimIdleMs: 30,
+        discoverMs: 40,
+        pruneMs: 30,
+      },
+    });
+    consumers.push(c);
+    c.start();
+    // Pending entries (never acked) keep both accounts indexed, however many prune passes run.
+    await vi.waitFor(() => expect(process.mock.calls.length).toBeGreaterThanOrEqual(6));
+    await sleep(150);
+    expect([await member(removed), await member(active)]).toEqual([1, 1]);
+    expect(isRemoved).not.toHaveBeenCalled();
+    ack = true;
+    await vi.waitFor(async () => expect(await member(removed)).toBe(0));
+    expect(isRemoved).toHaveBeenCalledWith(
+      removed.tenantId.toLowerCase(),
+      removed.channelAccountId,
+    );
+    await acked(removed.channelAccountId);
+    await sleep(100);
+    expect(await member(active)).toBe(1); // drained, but not removed
+    const lines = logs.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines.filter((l) => l.msg === 'ingest.stream_unindexed')).toEqual([
+      expect.objectContaining({ channelAccountId: removed.channelAccountId, level: 'info' }),
+    ]);
+    // The gateway registers again before any later write: that entry is still consumed.
+    const calls = process.mock.calls.length;
+    await streams.register(removed.channelAccountId);
+    await streams.appendRaw(removed, envelope());
+    await vi.waitFor(() => expect(process.mock.calls.length).toBe(calls + 1));
+    await acked(removed.channelAccountId);
+  });
+  it('keeps the index when an entry lands between the drain check and the removal', async () => {
+    const streams = fixture();
+    const s = scope();
+    await streams.register(s.channelAccountId);
+    await streams.appendRaw(s, envelope());
+    let late = false;
+    const process = vi.fn(async (): Promise<IngestOutcome> => ({ kind: 'ack' }));
+    // Written while the account is looked up: the removal script sees an unread entry and stops.
+    const isRemoved = vi.fn(async () => {
+      if (!late) await streams.appendRaw(s, envelope());
+      late = true;
+      return true;
+    });
+    const c = new CoreStreamConsumer({
+      connect: () => new Redis(connection),
+      process,
+      isRemoved,
+      logger,
+      options: {
+        indexKey: streams.indexKey,
+        deadLetterKey: streams.deadLetterKey,
+        consumer: `core:${uuidv7()}`,
+        blockMs: 20,
+        claimIdleMs: 30,
+        discoverMs: 40,
+        pruneMs: 30,
+      },
+    });
+    consumers.push(c);
+    c.start();
+    await vi.waitFor(async () =>
+      expect(await redis.sismember(streams.indexKey, s.channelAccountId)).toBe(0),
+    );
+    // Removed only by the second pass, after the late entry was consumed (a removal by the first
+    // would have left it unread: one process call, one lookup).
+    expect(isRemoved).toHaveBeenCalledTimes(2);
+    expect(process).toHaveBeenCalledTimes(2);
+    await acked(s.channelAccountId);
+  });
 });
