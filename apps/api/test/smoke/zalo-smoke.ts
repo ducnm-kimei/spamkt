@@ -83,7 +83,7 @@ function call(
         res.setEncoding('utf8');
         res.on('data', (c: string) => (text += c));
         res.on('end', () => {
-          let parsed: unknown = null;
+          let parsed: unknown;
           try {
             parsed = text ? JSON.parse(text) : null;
           } catch {
@@ -119,8 +119,8 @@ async function expectStatus(step: Step, reply: Promise<Reply>, status: number) {
 /** Polls `probe` until it returns a value; the last observation is the failure reason. */
 async function until<T>(step: Step, probe: () => Promise<T | string>): Promise<T> {
   const deadline = Date.now() + TIMEOUT_MS;
-  let last = 'no answer';
   for (;;) {
+    let last: string;
     try {
       const v = await probe();
       if (typeof v !== 'string') return v;
