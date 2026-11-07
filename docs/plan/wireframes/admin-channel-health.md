@@ -2,6 +2,8 @@
 
 Mục đích: đội vận hành của nhà cung cấp phát hiện sớm sự cố gateway hoặc thay đổi giao thức Zalo (brief §3, §4) qua trạng thái phiên của mọi tài khoản Zalo trên mọi tenant. Vai trò: Super Admin. Story: US-ADM-07. Chạy trên `PLATFORM_HOST` (dev `admin.spa.localhost`), trang `/quan-tri/kenh-zalo`, cùng khung với `admin-tenants.md`. Desktop.
 
+**Chuẩn hình ảnh:** `docs/design/demo/src/pages/Management.tsx` (`Admin`), `index.css` (`.admin-page`, `.admin-top`); đối chiếu `docs/plan/reports/ui-demo-gap.md` mục 5.8; task S3-00e. Theo demo: đầu trang riêng (logo "spamkt · NỀN TẢNG", menu Tenant / Kênh Zalo), dải khóa "Super Admin không xem được khách hàng, tin nhắn hoặc nhân viên của tenant; không đăng nhập thay người dùng." trên mọi trang, thẻ số (chỉ số đếm đã đọc được), bảng có thẻ mobile, hộp thoại/sheet theo `app-shell.md`. **Không lấy** (`ui-demo-gap.md` C-10): đổi gói/tạm ngưng ngay trong bảng không xác nhận, tên cơ sở trong danh sách sức khỏe, biểu đồ "Tăng trưởng cơ sở", link về trang đăng nhập spa.
+
 Nguồn dữ liệu: bảng toàn hệ thống `platform_channel_health` (Q-25 (b), `erd.md` mục 8) + thư mục tenant (`tenants`: tên, slug; Q-14 (a)). **Không** có tên cơ sở, tên Zalo, Zalo ID, SĐT, phiên/cookie, nội dung hay số lượng tin, khách hàng. Super Admin **không** kết nối, quét QR lại hay gỡ tài khoản (chỉ Chủ sở hữu, `channel.connect`): trang không có nút thao tác nào. Xem trang không ghi audit (không chạm dữ liệu cá nhân).
 
 ## Tổng quan + danh sách theo tenant
