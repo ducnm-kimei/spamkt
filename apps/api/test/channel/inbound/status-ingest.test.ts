@@ -3,8 +3,10 @@ import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { sessionStatusEventSchema, type SessionStatusEvent } from '@spamkt/shared';
 import { closeDatabase, withTenant } from '../../../src/platform/db/index.js';
+import { markChannelAccountRemoved } from '../../../src/modules/channel/channel-account.repository.js';
 import { asOwnerTenant, setTenantStatus } from '../../support/bare-tenant-fixture.js';
 import { events, harness, type IngestFixture } from '../../support/core-ingest.js';
+import { platformHealthRow } from '../../support/platform-health.js';
 
 const h = harness();
 afterEach(() => h.stop());
@@ -161,5 +163,91 @@ describe('status ingest', () => {
     expect(Date.parse((await snapshot(other)).account.last_event_at!)).toBe(
       Number(raw.id.split('-')[0]),
     );
+  });
+});
+
+// S2-18b, Q-25 (b), erd.md decision 15: every status write syncs the platform copy in its
+// transaction; the copy is read back as spa_platform.
+describe('status ingest platform health copy', () => {
+  it('follows state changes, probe-only replays and same-state reasons, per tenant', async () => {
+    const f = await h.fixture();
+    const other = await h.fixture();
+    const otherBefore = await platformHealthRow(other.channelAccountId);
+    expect(otherBefore).toMatchObject({ accountTenantId: other.tenantId });
+    // Recent instants: recent_drops only keeps drops of the last 24 hours (of now()).
+    const base = Date.now() - 60_000;
+    const at = (s: number) => new Date(base + s * 1000).toISOString();
+    const o = h.consume(f);
+    await f.fake.inject(status(f, at(1), 'connecting'));
+    await h.drained(f, o, 1);
+    expect((await platformHealthRow(f.channelAccountId))?.sessionState).toBe('connecting');
+    await f.fake.inject(status(f, at(2), 'connected'));
+    await h.drained(f, o, 2);
+    await f.fake.inject({
+      ...status(f, at(3), 'disconnected'),
+      reason: 'listener_closed',
+      closeCode: 1006,
+    });
+    await h.drained(f, o, 3);
+    expect(await platformHealthRow(f.channelAccountId)).toMatchObject({
+      accountTenantId: f.tenantId,
+      kind: 'zalo_personal',
+      sessionState: 'disconnected',
+      statusReason: 'listener_closed',
+      closeCode: 1006,
+      statusChangedAt: Date.parse(at(3)),
+      lastProbeAt: Date.parse(at(3)),
+      recentDrops: [Date.parse(at(3))],
+    });
+    // Older event: the probe-only branch advances last_probe_at on both tables, nothing else.
+    await f.fake.inject({ ...status(f, at(2), 'connected'), lastProbeAt: at(10) });
+    await h.drained(f, o, 4);
+    expect(Date.parse((await snapshot(f)).account.last_probe_at!)).toBe(Date.parse(at(10)));
+    expect(await platformHealthRow(f.channelAccountId)).toMatchObject({
+      sessionState: 'disconnected',
+      statusReason: 'listener_closed',
+      statusChangedAt: Date.parse(at(3)),
+      lastProbeAt: Date.parse(at(10)),
+    });
+    // Same state, newer instant and reason: no history row, but the copy follows the account.
+    await f.fake.inject({
+      ...status(f, at(11), 'disconnected'),
+      reason: 'probe_timeout',
+      closeCode: null,
+    });
+    await h.drained(f, o, 5);
+    expect(await platformHealthRow(f.channelAccountId)).toMatchObject({
+      sessionState: 'disconnected',
+      statusReason: 'probe_timeout',
+      closeCode: null,
+      statusChangedAt: Date.parse(at(11)),
+      lastProbeAt: Date.parse(at(11)),
+      recentDrops: [Date.parse(at(3))],
+    });
+    expect((await snapshot(f)).history.map((r) => r.to_state)).toEqual([
+      'connecting',
+      'connected',
+      'disconnected',
+    ]);
+    expect(
+      (await events(f)).filter((e) => e.event_type === 'channel_account.status_changed'),
+    ).toHaveLength(3);
+    expect(await platformHealthRow(other.channelAccountId)).toEqual(otherBefore);
+  });
+
+  it('keeps no row for a removed account, even when a status event arrives', async () => {
+    const f = await h.fixture();
+    expect(await platformHealthRow(f.channelAccountId)).toMatchObject({
+      sessionState: 'qr_required',
+    });
+    expect(
+      await withTenant(f.tenantId, (tx) => markChannelAccountRemoved(tx, f.channelAccountId)),
+    ).toBe(1);
+    expect(await platformHealthRow(f.channelAccountId)).toBeUndefined();
+    const o = h.consume(f);
+    await f.fake.inject(status(f, new Date(Date.now() + 1000).toISOString()));
+    await h.drained(f, o, 1);
+    expect(h.logs.join('')).toContain('ACCOUNT_REMOVED');
+    expect(await platformHealthRow(f.channelAccountId)).toBeUndefined();
   });
 });
