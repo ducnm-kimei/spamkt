@@ -62,7 +62,7 @@ Runner cũng mở phiên mới sau khi hết limit, lỗi mạng, hoặc phiên 
 
 Khi phiên mới bắt đầu, đọc `state.json`, `<W>/plan.md`, `gh pr list --label cook2-trial --state open`, rồi làm tiếp từ bước **ngay sau** `step`:
 - `brainstormed`/`planned`: dùng lại tệp đã có, không làm lại.
-- `codex_running`: xem nhánh, `git log`, `git status`. Có thay đổi dở: `COOK2_RESUME="continue from the current working tree" scripts/cook2-helpers/phase.sh …`. Đã commit: sang `verifying`.
+- `codex_running`: nếu state có `codex_pid`/`codex_log` thì làm theo mục 4 của khuôn tách phiên ở §6.3; nếu không, xem nhánh, `git log`, `git status`. Có thay đổi dở: `COOK2_RESUME="continue from the current working tree" scripts/cook2-helpers/phase.sh …`. Đã commit: sang `verifying`.
 - `verifying`/`pr_open`/`reviewing`/`fixing`/`ready`: làm tiếp từ đó.
 - `merged`/`needs_owner`/`blocked`: sang phase kế, task kế, hoặc kết thúc.
 
@@ -103,7 +103,31 @@ Duyệt kế hoạch theo `definition-of-done.md`. Gửi chủ dự án **một*
 scripts/cook2-helpers/phase.sh <task> <phase> cook2/<phase>-<slug> [nhánh phase cha]
 ```
 Helper: tạo/đổi nhánh (không reset), chạy `codex exec --sandbox workspace-write` với `prompt-<phase>.md`, `< /dev/null`, giới hạn 45 phút (`COOK2_CODEX_TIMEOUT`), log `codex-<phase>.log`; rồi `verify.sh` (`make up`, `migrate`, `gen`, `fmt`, `lint`, `make test`). Đỏ thì **tự** trả log cho Codex, tối đa 3 vòng (`COOK2_AUTO_FIX`), dừng sớm khi Codex không đổi gì. Vòng tự động không qua Claude, không tính vào giới hạn vòng sửa. Chọn test bằng `COOK2_TEST_CMD` (`none` để bỏ). Không dùng `--ephemeral`. `step=codex_running` trước khi gọi.
-**Chạy `phase.sh`, `verify.sh`, `finish.sh` bằng Bash `run_in_background: true`, rồi kết thúc lượt.** Khi chạy xong, phiên tự được báo. Không chờ theo cách khác: `pgrep -f`/`pkill -f` khớp luôn lệnh đang chờ nên báo "đang chạy" mãi, `nohup … &` thì không có thông báo khi xong (hai lỗi này từng làm phiên đứng 3 giờ).
+**Khi Bash có `run_in_background: true`:** chạy `phase.sh`, `verify.sh`, `finish.sh` bằng chế độ đó, rồi kết thúc lượt. Khi chạy xong, phiên tự được báo. Không chờ theo cách khác: `pgrep -f`/`pkill -f` khớp luôn lệnh đang chờ nên báo "đang chạy" mãi, `nohup … &` thì không có thông báo khi xong (hai lỗi này từng làm phiên đứng 3 giờ).
+
+**Khi Bash không có chế độ chạy nền** (phiên nền `claude --bg`: mỗi lệnh Bash chạy trước mặt chỉ được tối đa 10 phút, còn Codex chạy tới 45 phút mỗi phase; `Monitor` chỉ theo dõi được 30 phút nên không thay được): **không chạy Codex trực tiếp trong một lệnh Bash.** Chạy tách khỏi phiên, ghi PID và dòng `EXIT=` vào log, rồi kiểm tra định kỳ.
+1. Chạy tách (không `--ephemeral`, không `--dangerously-bypass-approvals-and-sandbox`, vẫn `< /dev/null`, vẫn 45 phút):
+```bash
+setsid nohup bash -c '
+  perl -e "alarm 2700; exec @ARGV" \
+    codex exec --sandbox workspace-write "$(cat <W>/prompt-<phase>.md)" \
+    < /dev/null >> <W>/codex-<phase>.log 2>&1
+  echo "EXIT=$?" >> <W>/codex-<phase>.log
+' > /dev/null 2>&1 &
+echo $! > <W>/codex-<phase>.pid
+```
+   Cùng cách này cho vòng sửa: thay lệnh bằng `codex exec resume --last "<yêu cầu sửa>" < /dev/null` (hoặc `resume <session>`); vẫn tách khỏi phiên, vẫn có dòng `EXIT=`. Muốn chạy luôn bước kiểm chứng và tự sửa thì bọc `scripts/cook2-helpers/phase.sh …` (đã có giới hạn 45 phút, log `codex-<phase>.log`) theo đúng khuôn này, thay `perl … codex …` bằng lệnh `phase.sh`. Xóa dòng `EXIT=` cũ của phase trước khi chạy lại (`sed -i '/^EXIT=/d'`) để lần kiểm tra sau không đọc nhầm.
+2. Lưu `state.json`: `step=codex_running`, kèm `codex_pid` và `codex_log` (đường dẫn log), **trước** khi chạy.
+3. Kiểm tra bằng lệnh ngắn, mỗi lần ≤ 9 phút, lặp lại tới khi log có `EXIT=`:
+```bash
+timeout 540 bash -c 'until grep -q "^EXIT=" <W>/codex-<phase>.log; do sleep 30; done'; \
+  tail -n 5 <W>/codex-<phase>.log
+```
+4. Phiên tiếp tục (sau limit hoặc khởi động lại) mà `step=codex_running`:
+   - log đã có `EXIT=`: phase đã xong, làm tiếp §6.4;
+   - PID còn sống (`kill -0 $(cat <W>/codex-<phase>.pid)`): tiếp tục kiểm tra như mục 3;
+   - PID đã chết mà log không có `EXIT=`: coi như phase lỗi, xử lý như Codex lỗi (tính một vòng sửa, §6.4).
+5. `Monitor` chỉ là tùy chọn. Nếu dùng thì phải bật lại sau mỗi 30 phút. Phiên đang chạy dở cách cũ thì để nó xong theo cách cũ.
 Dòng cuối: `VERIFY: pass …` hoặc `VERIFY: fail …`, trích lỗi ở `<W>/verify-<phase>.txt`. Mã thoát: 0 đạt, 3 hết vòng sửa, 4 vẫn đỏ, khác là Codex lỗi.
 Báo cáo của Codex và `VERIFY: pass` chưa đủ: xem `git diff --stat origin/dev...HEAD` (file nằm trong phạm vi phase, có test mới, không `.skip`/`.only`, không sửa tài liệu quy trình) trước khi mở PR.
 Vòng sửa của Claude: `COOK2_RESUME="<yêu cầu sửa + log lỗi thật>" scripts/cook2-helpers/phase.sh …`. Yêu cầu sửa viết theo skill `systematic-debugging`: triệu chứng (đuôi log thật ≤ 40 dòng, lệnh tái hiện), nguyên nhân gốc đã xác định hoặc giả thuyết kèm bằng chứng, chỗ sửa, test tái hiện phải đỏ trước. Không gửi kiểu "test đỏ, sửa đi". Làm tiếp sau gián đoạn thêm `COOK2_RESUME_KIND=continue`; `sửa #N` của chủ dự án thêm `COOK2_RESUME_KIND=owner`.
@@ -185,7 +209,7 @@ Khi hàng chờ đổi, gửi **một dòng khuôn cố định**: `cook2 <targe
 - Dùng model vượt `opus` (không `fable`).
 - Báo xong, ghi `[x]` hay báo "xanh" khi chưa chạy lệnh trên head hiện tại; tin báo cáo thành công của Codex/agent mà không xem diff.
 - Giao vòng sửa khi chưa rõ nguyên nhân gốc; sửa lần ba sau hai lần trượt.
-- Dùng `pgrep -f`, `pkill -f`, `nohup … &` hay vòng `sleep` để chờ helper hoặc test (§6.3).
+- Dùng `pgrep -f`, `pkill -f`, `nohup … &` hay vòng `sleep` để chờ helper hoặc test (§6.3). Ngoại lệ duy nhất: khi Bash không có chế độ chạy nền, dùng đúng khuôn tách phiên + dòng `EXIT=` + kiểm tra `timeout 540` ở §6.3.
 - Đụng `/cook` cũ: `.cook/` (trừ `.cook/notify.env` và `.cook/local-ci/` do script dùng chung ghi), issue `cook-status`, `scripts/cook-*.sh`, `.claude/skills/cook/`.
 
 ## 9. Số đo bắt buộc (`<W>/metrics.md` mỗi task)
