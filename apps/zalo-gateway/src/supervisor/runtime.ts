@@ -5,6 +5,7 @@ import { connectRedis } from '../stream.js';
 import { QrStore } from './qr-store.js';
 import { CommandSubscriber } from './commands.js';
 import { SendCommandServer } from './send-server.js';
+import { redisStatusStream, type StatusStream } from './status-stream.js';
 import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveSendLimits } from '../channel/send-limits.js';
@@ -69,6 +70,7 @@ export function createSupervisor(
       : new DevCredentialStore(dataDir!, fileKeyProvider(config.credentialsKeyFile)));
   let redis: Redis | undefined, qr: QrStore | undefined, commands: CommandSubscriber | undefined;
   let sendServer: SendCommandServer | undefined;
+  let statuses: StatusStream | undefined; // the supervisor's own statuses for the core (S2-21a)
   let running: string[] = []; // the last listing's running accounts, for a send server built later
   const requireQr = () => {
     if (!qr) throw new Error('QR_UNAVAILABLE');
@@ -93,6 +95,14 @@ export function createSupervisor(
           }
         : undefined),
     quota: o.quota ?? new DevQuotaStore(dataDir!, resolveSendLimits()), // the children's limits
+    status:
+      o.status ??
+      (db
+        ? (account, status) => {
+            if (!statuses) throw new Error('STATUS_STREAM_UNAVAILABLE');
+            return statuses.write(account, status);
+          }
+        : undefined),
     log,
   });
   if (!db) return supervisor; // env-account (dev) mode: no Redis command path, so no send server
@@ -141,6 +151,7 @@ export function createSupervisor(
       redis = await (o.connect?.() ?? connectRedis(config.redis));
       if (stopping) return;
       qr = new QrStore(redis);
+      statuses = redisStatusStream(redis, log);
       commands = new CommandSubscriber(redis, supervisor, reconcile, log);
       await commands.start();
       sendServer = new SendCommandServer(redis, supervisor, log);
@@ -153,6 +164,7 @@ export function createSupervisor(
       commands = undefined;
       sendServer = undefined;
       qr = undefined;
+      statuses = undefined;
       redis?.disconnect();
     }
   };

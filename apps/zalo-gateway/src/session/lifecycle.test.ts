@@ -12,6 +12,7 @@ import {
   type LifecycleOutcome,
   type Scheduler,
   type SessionLifecycleOptions,
+  toCloseCode,
 } from './lifecycle.js';
 
 const account: AccountScope = {
@@ -218,6 +219,23 @@ describe('SessionLifecycle', () => {
       closeCode: code,
     });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // The core stores close codes under CHECK 1000-4999: anything else would dead-letter the status.
+  it.each([0, 1, 999, 5000, 65_535, -1006, 1006.5, Number.NaN])(
+    'close code %s outside 1000-4999 → no code',
+    (code) => {
+      expect(toCloseCode(code)).toBeNull();
+      const { lifecycle, connect, outcomes, statuses } = setup();
+      connect();
+      lifecycle.socketClosed(code);
+      expect(outcomes).toEqual([{ kind: 'restart', reason: 'listener_closed', closeCode: null }]);
+      expect(statuses.at(-1)).toMatchObject({ state: 'disconnected', closeCode: null });
+    },
+  );
+
+  it.each([1000, 1006, 3000, 4999])('close code %s is kept', (code) => {
+    expect(toCloseCode(code)).toBe(code);
   });
 
   it.each([3000, 3003])('close %s → terminal taken_over, never reconnects', (code) => {

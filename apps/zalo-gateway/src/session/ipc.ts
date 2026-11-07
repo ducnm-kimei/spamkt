@@ -76,8 +76,14 @@ export type SupervisorMessage = z.infer<typeof supervisorMessageSchema>;
 export const childMessageSchema = z.discriminatedUnion('type', [
   // The envelope is strict; the shared `status` schema is not: its extra keys (e.g. `type` of a
   // forwarded SessionStatusEvent) are stripped, never a reason to drop a taken_over/blocked alert
-  // (invariant 4).
-  z.strictObject({ type: z.literal('status'), ...scope, status: sessionStatusSchema }),
+  // (invariant 4). `streamed`: the child also appended it to the account stream for the core
+  // (S2-21a), so the supervisor writes its own verdict only for an end the stream does not show.
+  z.strictObject({
+    type: z.literal('status'),
+    ...scope,
+    status: sessionStatusSchema,
+    streamed: z.boolean().optional(),
+  }),
   z.strictObject({
     type: z.literal('credentials'),
     ...scope,

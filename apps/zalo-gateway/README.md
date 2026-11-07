@@ -61,7 +61,9 @@ Các bước dưới đây chỉ dành cho chế độ file dev; chế độ DB 
   docker compose exec redis valkey-cli XREVRANGE zalo:events:<channelAccountId> + - COUNT 10   # sự kiện mới nhất
   ```
 
-  Entry `kind=event` có `event_type` (`message`, `recall`, `status`, …) và `payload` JSON (`origin`, `msgType`, `ts`, …). Stream chứa nội dung tin của tài khoản thử nghiệm: chỉ xem trên máy dev, không dán ra ngoài. Chính sách cắt ở mục S2-06b bên dưới.
+  Entry `kind=event` có `event_type` (`message`, `recall`, `status`) và `payload` JSON (`origin`, `msgType`, `ts`, …). Stream chứa nội dung tin của tài khoản thử nghiệm: chỉ xem trên máy dev, không dán ra ngoài. Chính sách cắt ở mục S2-06b bên dưới.
+
+  **Trạng thái phiên (S2-21a).** Lõi chỉ cập nhật `channel_accounts.session_state`, `last_probe_at`, lịch sử `channel_account_status_events` và outbox `channel_account.status_changed` từ entry `event_type=status` trên stream này. Tiến trình con ghi **mọi** trạng thái phiên (`connecting`, `connected`, `qr_required`, `disconnected`, `taken_over`, `blocked`), kể cả nhịp dò sống mỗi 60 giây (`connected` với `lastProbeAt` mới; lõi không tạo dòng lịch sử khi trạng thái không đổi), cùng hàng đợi `admit` với raw/tin nên giữ đúng thứ tự; trạng thái cuối được ghi trước khi đóng writer và thoát. IPC vẫn báo supervisor như cũ, kèm cờ `streamed`. Supervisor tự ghi một entry cùng định dạng (cùng `EventStreamWriter`, đăng ký chỉ mục trước) khi stream chưa thể hiện kết cục: con chết vì SIGKILL/OOM (`disconnected`, `child_exited`), con không mở được Redis, hết ngân sách restart (`blocked`, `restart_budget_exhausted`), chuẩn bị lỗi (`blocked`, `supervisor_prepare_failed`), dấu kết thúc đã lưu khi khởi động (`taken_over`, …). `at` là giờ thực, luôn sau trạng thái gần nhất của tài khoản, vì lõi bỏ entry có `at` không mới hơn `status_changed_at`. Chỉ ở chế độ DB (supervisor có Redis); chế độ file dev không có lõi đọc. `closeCode` ngoài 1000–4999 thành `null` ở gateway và schema dùng chung (CHECK của DB).
 
 - **Hoàn tác**: `docker compose --profile zalo stop zalo-gateway`, `make zalo-reset`, xóa `ZALO_ACCOUNTS` khỏi `.env`. Xóa luôn sự kiện trong Redis: `make clean` (xóa **mọi** volume, cả DB dev).
 
@@ -107,7 +109,7 @@ Ghi kết quả (ngày, phiên bản `zca-js`, tài khoản thử nghiệm dạn
 
 | Key                                      | Nội dung                                                        |
 | ---------------------------------------- | --------------------------------------------------------------- |
-| `zalo:events:<id>`                       | Raw + event + status của một tài khoản                          |
+| `zalo:events:<id>`                       | Raw + event (tin, thu hồi, trạng thái phiên) của một tài khoản  |
 | `zalo:events:dead`                       | Dead letter dùng chung, mỗi entry có header scope đáng tin      |
 | `zalo:events:streams`                    | Set chỉ mục UUID tài khoản chữ thường, ghi trước entry đầu tiên |
 | `zalo:events:<id>:attempts:gateway:<id>` | Hash marker số lần thử khôi phục                                |

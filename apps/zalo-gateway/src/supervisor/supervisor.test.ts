@@ -5,6 +5,7 @@
 // stop() that waits for pending writes, generation-bound IPC, quota acknowledged only once
 // recorded, and logs without secrets.
 import { EventEmitter } from 'node:events';
+import type { SessionStatus } from '@spamkt/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGatewayLogger, GATEWAY_LOG } from '../logger.js';
 import { GatewayDbError } from '../db/gateway-db.js';
@@ -1440,4 +1441,130 @@ it('rechecks blocked after draining before clearing the session', async () => {
   expect(clearTerminal).not.toHaveBeenCalled();
   expect(s.childOf(A.channelAccountId)).toHaveLength(1);
   expect(s.lines.join('')).toContain('RESCAN_BLOCKED');
+});
+
+// S2-21a: the core reads session state only from the account stream; an end the child could not
+// put there (killed, never opened Redis) or the supervisor's own verdict is written by `status`.
+describe('Supervisor status stream', () => {
+  type Written = { id: string; state: string; reason: string | null; at: number };
+  function streamed(overrides: Partial<SupervisorDeps> = {}) {
+    const written: Written[] = [];
+    const write = vi.fn(async (account: { channelAccountId: string }, st: SessionStatus) => {
+      written.push({
+        id: account.channelAccountId,
+        state: st.state,
+        reason: st.reason,
+        at: Date.parse(st.at),
+      });
+    });
+    const t = setup({ status: write, ...overrides });
+    const of = (id = A.channelAccountId) =>
+      written.filter((w) => w.id === id).map((w) => `${w.state}:${w.reason ?? ''}`);
+    return { ...t, written, write, of };
+  }
+  const iso = (ms: number) => new Date(ms).toISOString();
+  /** A child status as the worker posts it; `on`: the child's writer took it (`streamed`). */
+  const report = (
+    child: FakeChild,
+    scope: typeof A,
+    state: string,
+    reason: string | null,
+    at: number,
+    on = true,
+  ) =>
+    child.emit('message', {
+      type: 'status',
+      ...scope,
+      status: { ...scope, state, reason, closeCode: null, lastProbeAt: null, at: iso(at) },
+      streamed: on,
+    });
+
+  it('a killed child (no final status) is disconnected on the stream, after its last status', async () => {
+    const t = streamed();
+    const { a } = await started(t);
+    const last = t.wall() + 5_000; // the child's clock ahead of ours: ours still comes later
+    report(a, A, 'connected', null, last);
+    a.exit(null); // SIGKILL / OOM: nothing more from the child
+    await t.advance(IPC_SETTLE_MS);
+    expect(t.of()).toEqual(['disconnected:child_exited']);
+    expect(t.written[0]!.at).toBeGreaterThan(last);
+    expect(t.of(B.channelAccountId)).toEqual([]); // the other account is untouched
+    // The next child streams its own statuses; its own final one is not repeated.
+    await t.advance(RESTART_BASE_MS);
+    const next = t.childOf(A.channelAccountId)[1]!;
+    report(next, A, 'connected', null, t.wall() + 10_000);
+    report(next, A, 'disconnected', 'probe_timeout', t.wall() + 10_001);
+    next.exit(CHILD_EXIT.restart);
+    await t.advance(IPC_SETTLE_MS);
+    expect(t.of()).toEqual(['disconnected:child_exited']);
+  });
+
+  it('a final status the child could not stream is written by the supervisor', async () => {
+    const t = streamed();
+    const { a } = await started(t);
+    report(a, A, 'blocked', 'config_invalid', t.wall(), false); // its Redis never opened
+    a.exit(CHILD_EXIT.blocked);
+    await t.advance(IPC_SETTLE_MS);
+    expect(t.of()).toEqual(['blocked:config']);
+  });
+
+  it('streamed taken_over and account_mismatch ends are not written again', async () => {
+    const t = streamed();
+    const { a, b } = await started(t);
+    report(a, A, 'taken_over', 'taken_over', t.wall());
+    a.exit(CHILD_EXIT.terminal);
+    report(b, B, 'qr_required', 'account_mismatch', t.wall());
+    b.exit(CHILD_EXIT.terminal);
+    await t.advance(IPC_SETTLE_MS);
+    expect(t.supervisor.state(A.channelAccountId)).toBe('terminal');
+    expect(t.written).toEqual([]);
+  });
+
+  it('an exhausted restart budget is blocked on the stream', async () => {
+    const t = streamed();
+    await started(t);
+    for (let i = 0; i <= MAX_RESTARTS_PER_HOUR; i++) {
+      t.childOf(A.channelAccountId).at(-1)!.exit(null);
+      await t.advance(RESTART_MAX_MS);
+    }
+    expect(t.supervisor.state(A.channelAccountId)).toBe('blocked');
+    expect(t.of()).toEqual(['disconnected:child_exited', 'blocked:restart_budget_exhausted']);
+    const ats = t.written.map((w) => w.at);
+    expect([...ats].sort((x, y) => x - y)).toEqual(ats);
+  });
+
+  it('prepare verdicts: a stored marker, a failed prepare, transient IO', async () => {
+    const t = streamed();
+    t.quota.load
+      .mockResolvedValueOnce({
+        ok: true,
+        snapshot: null,
+        terminal: { reason: 'taken_over', at: 1 },
+      } as never)
+      .mockRejectedValueOnce(new Error('boom'));
+    t.supervisor.start();
+    await flush();
+    expect(t.of()).toEqual(['taken_over:taken_over']);
+    expect(t.of(B.channelAccountId)).toEqual(['blocked:supervisor_prepare_failed']);
+
+    const u = streamed();
+    u.quota.load.mockResolvedValue({ ok: false, code: 'QUOTA_STATE_IO', retryable: true } as never);
+    u.supervisor.start();
+    await u.advance(3 * RESTART_MAX_MS);
+    expect(u.of()).toEqual(['disconnected:quota_state_io']); // once, not on every retry
+  });
+
+  it('a failed stream write logs a code only and is tried again at the next end', async () => {
+    const t = streamed();
+    t.write.mockRejectedValueOnce(new Error(`redis ${COOKIE}`));
+    const { a } = await started(t);
+    a.exit(null);
+    await t.advance(IPC_SETTLE_MS);
+    expect(t.logs().map((l) => l.code)).toContain('STATUS_STREAM_FAILED');
+    expect(t.lines.join('')).not.toContain(COOKIE);
+    await t.advance(RESTART_BASE_MS);
+    t.childOf(A.channelAccountId)[1]!.exit(null);
+    await t.advance(IPC_SETTLE_MS);
+    expect(t.of()).toEqual(['disconnected:child_exited']);
+  });
 });

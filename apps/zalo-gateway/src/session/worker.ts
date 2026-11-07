@@ -5,7 +5,9 @@
 // (by origin: scope, a GatewayConfigError, an AccountScopeError of the start payload; any other
 // ZodError, i.e. runtime data, restarts). Shutdown, bounded by shutdownTimeoutMs: intake closed,
 // queued sends refused unsent, in-flight ones settle (ambiguous = `unknown`, never resent), drain,
-// flush, one final status, exit.
+// flush, one final status, exit. Every status (the adapter's, probe heartbeats included, and the
+// final one) goes to the account stream for the core (`event_type=status`, in admit order with the
+// raw/message entries) and over IPC to the supervisor; the final one before the writer closes.
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   sessionStatusSchema,
@@ -330,6 +332,7 @@ export class SessionWorker {
       await step(() => this.#ingress?.drain(), 'drain_failed'); // send notices, held echoes
       await step(() => this.#trimmer?.stop(), 'trim_stop_failed');
       await step(() => this.#consumer?.stop(), 'raw_stop_failed'); // XACKs settled
+      await step(() => this.#finalStatus(), 'status_write_failed'); // still streamed
       await step(() => this.#writer?.close(), 'writer_close_failed');
       await this.#store?.close();
       return false;
@@ -342,8 +345,12 @@ export class SessionWorker {
     }
     this.#quota.dropAll(); // reservations still waiting: refused, nothing sent
     this.#clearQr('expired');
-    const { kind, reason } = this.#end!;
-    if (reason !== null && !this.#final) this.#finalStatus(kind, reason);
+    // Flush timed out: one last try, the stream write too, bounded by the deadline and grace below.
+    const last = Promise.try(() => this.#finalStatus()).catch(() =>
+      this.#report('status_write_failed'),
+    );
+    this.#outbox.add(last);
+    void last.finally(() => this.#outbox.delete(last));
     const grace = this.#after(EXIT_GRACE_MS);
     const posted = (async () => {
       while (this.#outbox.size > 0) await Promise.allSettled([...this.#outbox]);
@@ -352,22 +359,34 @@ export class SessionWorker {
     this.#d.exit(CHILD_EXIT[this.#end!.kind]);
   }
 
+  /**
+   * To the account stream (admitted now, so in call order with raw/message entries; waits instead
+   * of `backpressure`) and to the supervisor, told whether the writer took it (`streamed`; false
+   * also under backpressure: the supervisor's own end status may then repeat it, which the core
+   * dedups). The IPC post does not wait for the stream write; a failed write still rejects.
+   */
   async #status(status: SessionStatus): Promise<void> {
     const bound = sessionStatusSchema.parse({ ...status, selfUid: this.#selfUid });
-    if (this.#writer && bound.reason === 'account_mismatch') {
-      const event = { type: 'status' as const, ...bound };
-      await this.#writer.admit(() => this.#writer!.appendEvent(event, null)).then((a) => a.written);
-    }
-    await this.#post({ type: 'status', ...this.#d.scope, status: bound });
+    const writer = this.#writer;
+    const streamed = writer?.accepting === true;
+    const event = { type: 'status' as const, ...bound };
+    const written = writer?.admit(() => writer.appendEvent(event, null)).then((a) => a.written);
+    const message = { type: 'status', ...this.#d.scope, status: bound } as const;
+    const posted = this.#post({ ...message, streamed });
+    await Promise.all([written, posted]);
   }
 
-  #finalStatus(kind: ExitKind, reason: string): void {
+  /** The end's status, once (unless the channel or account_mismatch already reported it). */
+  #finalStatus(): Promise<void> | undefined {
+    const { kind, reason } = this.#end!;
+    if (reason === null || this.#final) return undefined;
+    this.#final = true;
     const { lastProbeAt = null } = this.#channel?.status() ?? {};
     const selfUid = this.#selfUid;
     const state = kind === 'blocked' ? 'blocked' : 'disconnected';
     const at = new Date(this.#time.wall()).toISOString();
     const s = { ...this.#d.scope, state, reason, closeCode: null, selfUid, lastProbeAt, at };
-    void this.#post({ type: 'status', ...this.#d.scope, status: sessionStatusSchema.parse(s) });
+    return this.#status(sessionStatusSchema.parse(s));
   }
 
   #clearQr(reason: 'scanned' | 'expired'): void {
