@@ -1,6 +1,6 @@
 # INB — Hộp chat Zalo
 
-Brief: §6 (luồng nhận, đảm bảo không mất tin, luồng gửi, tính năng hộp chat), §12 (Chat), §13 · Phase: 1 · Sprint: S2 (phần nhận/gửi/xem), S3 (chỉ định, ghi chú, quick reply, SLA) · Trạng thái: chờ duyệt · Cập nhật: 2026-11-02
+Brief: §6 (luồng nhận, đảm bảo không mất tin, luồng gửi, tính năng hộp chat), §12 (Chat), §13 · Phase: 1 · Sprint: S2 (phần nhận/gửi/xem), S3 (chỉ định, ghi chú, quick reply, SLA) · Trạng thái: S2 đã làm; S3 (US-INB-09…17) nháp · Cập nhật: 2026-11-08
 
 Quy ước chung: quyền và phạm vi theo `permissions.md` (§2, §5, §7.1). `chat.view` / `chat.send` có phạm vi `all` / `branch` / `assigned`; phạm vi `branch` theo `branch_id` của tài khoản Zalo nhận tin; `assigned` theo người phụ trách khách (`permissions.md` §7.1 mục 1). Hàng chờ "chưa phân công" xem bằng quyền `chat.queue` (P-03 (a)). Mọi danh sách, sự kiện realtime đều lọc theo quyền + phạm vi ở server (bất biến 2); ngoài phạm vi hoặc tenant khác → 404. Zalo ID luôn đi kèm `channel_account_id`; không gộp khách theo Zalo ID giữa hai tài khoản (Q-07, bất biến 5). Test dùng `FakeChannel`. Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`.
 
@@ -123,7 +123,133 @@ Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được 
 **Ghi chú:** trạng thái tự động chỉ đổi khi `sent_at > status_at`: tin khách đổi theo quy tắc trên; tin nhân viên (`staff`) và tin trả lời từ điện thoại (`other_device`) đều chuyển sang `chờ khách` (`waiting`). Tin `campaign` không đổi trạng thái. SLA "chưa trả lời quá X phút" là S3 (Q-06).
 **Ưu tiên:** Should · **Ước lượng:** S
 
-## Ngoài phạm vi S2 (story viết ở S3)
+## Chỉ định, ghi chú, tin mẫu, SLA (S3)
+
+Quy ước S3: "người phụ trách" là dòng `customer_assignees` của khách (`erd.md` mục 9); hội thoại 1–1 thuộc phạm vi `assigned` của mọi người phụ trách khách đó. "Chưa phân công" = khách chưa có người phụ trách loại `sale` (`erd.md` quyết định 11). Người **được tự gán** khi nhắn trả lời đầu tiên: người có `chat.queue` ở cơ sở của hội thoại, **hoặc** `chat.view` ở `branch`/`all` phủ cơ sở đó (chủ dự án 02/11). Mọi lần gán, đổi, gỡ ghi audit cùng transaction (`permissions.md` §7.1 mục 6).
+
+## US-INB-09: Tự gán người phụ trách khi nhắn trả lời đầu tiên
+
+**Là** Sale (có `chat.queue` ở cơ sở), **tôi muốn** trả lời ngay một khách lạ trong tab "Chưa phân công" và tự thành người phụ trách, **để** không phải chờ Quản lý chia khách.
+
+**Tiêu chí nghiệm thu**
+- [ ] Given hội thoại 1–1 trong hàng chờ của cơ sở B và Sale có `chat.queue` ở B When Sale gửi tin đầu tiên Then trong **cùng transaction** với dòng tin `queued`: thêm `customer_assignees (kind = sale, assigned_by = null)` cho Sale, ghi audit, outbox `customer.assignees_changed`; hội thoại rời tab "Chưa phân công" của mọi người khác qua realtime.
+- [ ] Given hai Sale cùng gửi tin đầu tiên gần như cùng lúc Then chỉ **một** người thành người phụ trách (khóa dòng `customers`, `INSERT … WHERE NOT EXISTS` người phụ trách `sale`); tin của người kia vẫn được gửi, người đó không thành người phụ trách (test đua 20 lần song song → đúng 1 dòng `sale`).
+- [ ] Người có `chat.view` ở `branch`/`all` (Chủ sở hữu, Quản lý, Bác sỹ theo template) gửi tin đầu tiên trong hàng chờ cũng được tự gán như Sale (chủ dự án 02/11).
+- [ ] Người chỉ có `chat.view`/`chat.send` `assigned` mà **không** có `chat.queue` gửi tới hội thoại hàng chờ → 404 (không thấy hội thoại).
+- [ ] Sau khi đã có người phụ trách `sale`, Sale khác chỉ có `assigned` + `chat.queue` mở hội thoại đó → 404, không còn trong danh sách của họ.
+- [ ] Tin đi từ điện thoại Zalo của spa (`other_device`) hoặc tin campaign **không** tự gán ai.
+- [ ] Không có nút "Nhận" (chủ dự án 02/11).
+
+**Ghi chú:** quyền `chat.send` + (`chat.queue` hoặc `chat.view` `branch`/`all`) tại cơ sở của hội thoại; tự gán chỉ gán cho **chính người gửi** (không leo thang, `permissions.md` §7.1). Audit `customer.assignee_added` với `mode = auto`.
+**Ưu tiên:** Must · **Ước lượng:** M
+
+## US-INB-10: Quản lý chỉ định và chuyển người phụ trách
+
+**Là** Quản lý (có `chat.assign` ở cơ sở), **tôi muốn** gán, đổi, gỡ người phụ trách (Sale, KTV, bác sỹ) của một khách, **để** chia việc và chuyển khách khi nhân viên nghỉ.
+
+**Tiêu chí nghiệm thu**
+- [ ] Panel khách trong hộp chat có mục "Người phụ trách": danh sách người phụ trách hiện tại theo loại (Sale / KTV / Bác sỹ); người có `chat.assign` phủ cơ sở của hội thoại thấy nút thêm/đổi/gỡ, người khác chỉ xem.
+- [ ] Chỉ chọn được nhân viên `active` có gán role ở cơ sở đó **và** sẽ xem được hội thoại sau khi được gán (có `chat.view`); chọn người khác → 422 `ASSIGNEE_NOT_ELIGIBLE`.
+- [ ] "Chuyển" = gỡ người cũ + thêm người mới trong một transaction; audit `customer.assignee_removed` + `customer.assignee_added` (`mode = manual`, actor, loại); không ghi tên/SĐT khách vào audit.
+- [ ] Người bị gỡ mất quyền xem ngay ở request kế tiếp và không nhận realtime/push của khách đó nữa (test); người mới nhận hội thoại trong danh sách qua realtime và một thông báo "Bạn được giao khách" (US-PUSH-03).
+- [ ] Thiếu `chat.assign` → 403; khách/hội thoại ngoài phạm vi `chat.assign` → 404.
+- [ ] Gỡ người phụ trách `sale` cuối cùng → hội thoại quay lại tab "Chưa phân công".
+
+**Ghi chú:** brief §5 ("Chỉ định / chuyển hội thoại cho nhân viên": Chủ sở hữu, Quản lý). Người phụ trách gắn với **khách** (mọi hội thoại 1–1 của khách đi theo), không gắn từng hội thoại.
+**Ưu tiên:** Must · **Ước lượng:** M
+
+## US-INB-11: Ghi chú nội bộ trong hội thoại
+
+**Là** Sale hoặc KTV, **tôi muốn** để lại ghi chú trong hội thoại mà khách không thấy, **để** đồng nghiệp nắm bối cảnh khi tiếp khách.
+
+**Tiêu chí nghiệm thu**
+- [ ] Ô soạn có chế độ "Nội bộ"; ghi chú hiện xen giữa các tin theo thời gian, nền khác hẳn tin nhắn, nhãn "Ghi chú nội bộ · khách không thấy".
+- [ ] Ghi chú **không bao giờ** đi qua hàng đợi gửi hay gateway (test kiến trúc: đường ghi chú không tạo job `message.send`).
+- [ ] Ai xem được hội thoại thì xem được ghi chú; tạo ghi chú cần `chat.send` trong phạm vi (cùng điều kiện với trả lời khách, kể cả hội thoại hàng chờ với `chat.queue`); tạo ghi chú **không** tự gán người phụ trách.
+- [ ] 1–4000 ký tự; không sửa sau khi lưu; tác giả xóa được ghi chú của mình trong 15 phút (xóa mềm, hiện "Ghi chú đã xóa").
+- [ ] Nội dung ghi chú không có trong log, audit, payload push khi tenant bật riêng tư.
+- [ ] Ghi chú mới phát realtime tới người đang xem được hội thoại (cùng hàm phạm vi).
+
+**Ghi chú:** bảng `internal_notes` (brief §12). Không phải dữ liệu da/sức khỏe: ghi chú chuyên môn của bác sỹ nằm ở hồ sơ da (US-CUS-10).
+**Ưu tiên:** Must · **Ước lượng:** M
+
+## US-INB-12: @mention đồng nghiệp trong ghi chú
+
+**Là** Sale, **tôi muốn** gõ `@` để nhắc tên một đồng nghiệp trong ghi chú nội bộ, **để** họ được báo và vào xem hội thoại.
+
+**Tiêu chí nghiệm thu**
+- [ ] Gõ `@` hiện danh sách gợi ý **chỉ gồm** nhân viên `active` đang xem được hội thoại này (cùng hàm phạm vi với API); tìm theo tên.
+- [ ] Server kiểm lại từng người được nhắc lúc lưu; người không xem được hội thoại → 422 `MENTION_NOT_ALLOWED`, ghi chú không lưu (không lộ hội thoại cho người ngoài phạm vi).
+- [ ] Người được nhắc nhận thông báo trong app (chuông) và Web Push loại `mention` (US-PUSH-03); bấm mở đúng hội thoại, cuộn tới ghi chú.
+- [ ] Tối đa 10 người mỗi ghi chú; nhắc chính mình không tạo thông báo.
+- [ ] Người được nhắc bị mất quyền trước khi đọc → thông báo trong app không còn mở được hội thoại (404) và không lộ nội dung.
+
+**Ghi chú:** bảng `notifications` (brief §12) giữ thông báo trong app; chỉ id và mã loại, không chép nội dung ghi chú.
+**Ưu tiên:** Should · **Ước lượng:** M
+
+## US-INB-13: Tin nhắn mẫu (quick reply) có biến
+
+**Là** Sale, **tôi muốn** chèn tin nhắn mẫu có biến `{ten_khach}`, `{gio_hen}` vào ô soạn, **để** trả lời nhanh và đúng giọng của spa.
+
+**Tiêu chí nghiệm thu**
+- [ ] Nút "Tin mẫu" trong ô soạn mở danh sách tin mẫu của tenant và của cơ sở của hội thoại; tìm theo tiêu đề; chọn → chèn vào ô soạn (nhân viên sửa được trước khi gửi).
+- [ ] Biến `{ten_khach}` thay bằng tên hiển thị của khách (đã che SĐT nếu tên là SĐT và user thiếu `customer.phone.full`); `{gio_hen}` thay bằng giờ lịch hẹn sắp tới khi module lịch hẹn có (S4); chưa có dữ liệu → để trống và báo "Chưa có lịch hẹn" trước khi gửi. Biến lạ giữ nguyên chữ.
+- [ ] Gửi tin mẫu là gửi tin thường: qua hàng đợi theo tài khoản, ưu tiên `manual` (bất biến 6).
+- [ ] Quản lý tin mẫu (thêm, sửa, xóa; 1–2000 ký tự, tối đa 200 mẫu mỗi tenant): Chủ sở hữu cho toàn spa, Quản lý cho cơ sở của mình (quyền theo `tasks/S3.md` S3-08); người khác chỉ dùng.
+- [ ] Thay đổi tin mẫu ghi audit `quick_reply.changed` (chỉ id, không nội dung).
+
+**Ghi chú:** bảng `quick_replies` (brief §12). Tin mẫu không chứa SĐT hay dữ liệu da/sức khỏe (giao diện nhắc).
+**Ưu tiên:** Must · **Ước lượng:** S
+
+## US-INB-14: Cảnh báo SLA hội thoại chưa trả lời
+
+**Là** Quản lý, **tôi muốn** được báo khi một hội thoại chưa ai trả lời quá X phút, **để** không để khách chờ lâu.
+
+**Tiêu chí nghiệm thu**
+- [ ] Ngưỡng X cấu hình theo tenant (mặc định theo Q-06); đồng hồ chạy từ tin khách đầu tiên chưa được trả lời (`last_inbound_at` sau lần trả lời cuối của spa); trả lời từ hệ thống hoặc từ điện thoại (`other_device`) đều dừng đồng hồ; hội thoại "Xong" không tính.
+- [ ] Quá X phút: dòng hội thoại hiện nhãn "Quá hạn trả lời" (cập nhật realtime), lọc được "Quá hạn"; một thông báo (trong app + push loại `sla`) cho người phụ trách của khách và Quản lý (`chat.assign`) của cơ sở; khách lạ chưa ai nhận thì báo Quản lý (`permissions.md` §7.1 mục 3).
+- [ ] Mỗi lần vượt ngưỡng chỉ báo một lần mỗi người (không lặp mỗi phút); job hẹn giờ idempotent theo `(conversation_id, mốc tin khách)`.
+- [ ] Tin lấy bù sau khi gateway kết nối lại không kích hoạt cảnh báo cho tin cũ hơn ngưỡng tính từ lúc lưu (không bão cảnh báo, giống quy tắc push).
+- [ ] Người nhận cảnh báo chỉ là người **đang** xem được hội thoại (cùng hàm phạm vi).
+
+**Ghi chú:** Q-06 (ngưỡng, giờ áp dụng). Giờ im lặng của từng nhân viên áp cho push, không áp cho nhãn trong app.
+**Ưu tiên:** Should · **Ước lượng:** M
+
+## US-INB-15: Báo cáo thời gian phản hồi
+
+**Là** Chủ sở hữu hoặc Quản lý, **tôi muốn** xem thời gian phản hồi đầu tiên theo cơ sở và theo nhân viên, **để** đánh giá chất lượng chăm sóc.
+
+**Tiêu chí nghiệm thu**
+- [ ] Theo khoảng ngày (mặc định 7 ngày, giờ `Asia/Ho_Chi_Minh`): số hội thoại có tin khách, tỉ lệ được trả lời trong ngưỡng SLA, trung vị và p90 thời gian phản hồi đầu tiên; nhóm theo cơ sở và theo người trả lời.
+- [ ] Quyền `report.view`: `all` toàn chuỗi, `branch` cơ sở được gán, `own` chỉ số liệu của chính mình (brief §5 "Báo cáo").
+- [ ] Không có tên/SĐT khách hay nội dung tin trong báo cáo.
+- [ ] Truy vấn p95 < 300 ms với 10.000 hội thoại / 1 triệu tin dữ liệu thử.
+
+**Ưu tiên:** Could · **Ước lượng:** M
+
+## US-INB-16: Xem nội dung gốc tin bị thu hồi
+
+**Là** Chủ sở hữu, **tôi muốn** xem nội dung gốc của tin khách đã thu hồi khi cần đối chiếu, **để** giải quyết tranh chấp.
+
+**Tiêu chí nghiệm thu**
+- [ ] Chỉ người được Q-10 cho phép; mỗi lần xem ghi audit `message.recalled_viewed` (id tin, không nội dung).
+- [ ] Người khác vẫn chỉ thấy "Tin nhắn đã bị thu hồi"; API danh sách tin không bao giờ trả nội dung gốc.
+
+**Ghi chú:** **chặn bởi Q-10** (tạm thời: chỉ Chủ sở hữu). Không làm khi Q-10 còn `Mở`.
+**Ưu tiên:** Could · **Ước lượng:** S
+
+## US-INB-17: Lọc theo người phụ trách, nhãn và panel khách đầy đủ
+
+**Là** Quản lý, **tôi muốn** lọc hộp chat theo người phụ trách, nhãn khách, "Chưa đọc", "Quá hạn", và thấy tóm tắt hồ sơ khách bên phải, **để** chăm sóc đúng người.
+
+**Tiêu chí nghiệm thu**
+- [ ] Lọc ở server: người phụ trách (một nhân viên / "Chưa phân công"), nhãn khách, chưa đọc của tôi, quá hạn SLA; kết hợp được với cơ sở, tài khoản, trạng thái của S2; tổng và bộ đếm chỉ trong phạm vi.
+- [ ] Panel khách: tên, SĐT (che theo quyền), nhãn, người phụ trách (US-INB-10), ghi chú khách, nút "Xem hồ sơ khách hàng" (US-CUS-02); chỗ để S4: lịch hẹn sắp tới, nút "Gửi link đặt lịch".
+- [ ] Panel **không** hiện dữ liệu da/sức khỏe (chỉ ở hồ sơ, có log mỗi lần xem).
+
+**Ưu tiên:** Should · **Ước lượng:** S
+
+## Ngoài phạm vi S2 (đã viết story ở S3: US-INB-09…17, `PUSH-push.md`, `CUS-customer.md`)
 
 - Chỉ định / chuyển hội thoại, tự gán khi sale trả lời đầu tiên (không có nút "Nhận") (Q-20, `permissions.md` §7.1), báo sale "đang trực" (Q-26).
 - Ghi chú nội bộ, @mention, quick reply có biến, SLA và báo cáo thời gian phản hồi.
@@ -131,6 +257,8 @@ Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được 
 - Hồ sơ khách đầy đủ, gộp trùng, timeline; xem nội dung gốc tin bị thu hồi (Q-10); xóa hội thoại (`conversation.delete`).
 - Gửi ảnh/tệp, trả lời trích dẫn.
 
+**Vẫn ngoài phạm vi S3** (backlog, chưa xếp sprint): xóa hội thoại (`conversation.delete`), gửi ảnh/tệp, trả lời trích dẫn, nút "Gửi link đặt lịch" (S4).
+
 ## Câu hỏi mở
 
-- Q-06, Q-07, Q-10, Q-19 (đã có); Q-22 (tin trong nhóm Zalo), Q-23 (thời gian giữ sự kiện thô), Q-26 ("đang trực" trước khi có ca làm) trong `open-questions.md`.
+- Q-06 (ngưỡng SLA, US-INB-14), Q-07, Q-10 (US-INB-16), Q-19 (đã có); Q-22 (tin trong nhóm Zalo), Q-23 (thời gian giữ sự kiện thô), Q-26 ("đang trực" trước khi có ca làm) trong `open-questions.md`.
