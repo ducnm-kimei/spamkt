@@ -14,6 +14,7 @@ Trạng thái: `chưa có` / `nháp` / `chờ duyệt` / `đã duyệt`.
 | Ma trận phân quyền (+ §4–§6 quyền hiệu lực, 403/404, chống leo thang) | [permissions.md](permissions.md) | nháp (§4–§6 chờ duyệt) | 2026-10-23 |
 | User story: [TEN](user-stories/TEN-tenant-auth-rbac.md), [AUD](user-stories/AUD-audit-log.md), [ADM](user-stories/ADM-super-admin.md), [CH](user-stories/CH-zalo-channel.md), [INB](user-stories/INB-inbox.md) | user-stories/ | chờ duyệt (S1; S2: CH, INB, US-ADM-07) | 2026-11-02 |
 | Wireframe: [đăng nhập](wireframes/login.md), [nhân viên](wireframes/staff.md), [role](wireframes/role-editor.md), [Super Admin](wireframes/admin-tenants.md) | wireframes/ | chờ duyệt (S1) | 2026-10-23 |
+| Chuẩn hình ảnh: demo đã duyệt + đối chiếu với `apps/web`, [khung app](wireframes/app-shell.md) | [../design/README.md](../design/README.md), [reports/ui-demo-gap.md](reports/ui-demo-gap.md) | chờ duyệt (Q-29…Q-35) | 2026-11-08 |
 | Kế hoạch sprint | [sprint-plan.md](sprint-plan.md) | nháp | 2026-11-02 |
 | Task S0 | [tasks/S0.md](tasks/S0.md) | đã duyệt | 2026-10-19 |
 | Task S1 | [tasks/S1.md](tasks/S1.md) | chờ duyệt | 2026-10-23 |

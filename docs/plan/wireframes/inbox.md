@@ -2,13 +2,15 @@
 
 Mục đích: một hộp thư hợp nhất các tài khoản Zalo trong phạm vi của nhân viên; đọc, trả lời khách, theo dõi trạng thái tin gửi. Vai trò: mọi role có `chat.view` (Chủ sở hữu `all`, Quản lý `branch`, Bác sỹ `all`, Sale/KTV `assigned`); tab "Chưa phân công" theo `chat.queue` (P-03 (a)). Story: US-INB-02…08, US-CH-07 (banner). Dữ liệu: `erd.md` mục 9, 10; phạm vi: `erd.md` quyết định 11. Mobile-first (sale trả lời trên điện thoại), desktop ba cột.
 
+**Chuẩn hình ảnh:** `docs/design/demo/src/pages/Chat.tsx` (+ `index.css` `.chat-shell`, `.conversation`, `.bubble`, `.composer`, `.customer-panel`); đối chiếu `docs/plan/reports/ui-demo-gap.md` mục 5.2; task S3-00c (phần S2), S3-17 (phần S3). Khung app (sidebar trái, topbar, thanh điều hướng dưới trên mobile): `app-shell.md`; khung ASCII dưới đây chỉ vẽ vùng nội dung. Theo demo: khung bo 14 px, lưới `290 | 1fr | 244` (≥ 1600 px `320 | 1fr | 280`; 761–1350 px `255 | 1fr | 215`; 761–1100 px hai cột, panel thành sheet; ≤ 760 px một cột); dòng hội thoại có avatar chữ cái, tiền tố "Bạn: ", đang chọn nền `brand-soft` + vạch trái; chưa chọn hội thoại: màn chào "Mỗi lời hỏi thăm đều có ý nghĩa."; tin khách bo `2 14 14 14` nền `surface-raised`, tin spa bo `14 2 14 14` nền `brand-soft`, ghi chú nội bộ căn giữa nền `warning-soft`; ô soạn trong khung bo, nút gửi icon, dòng phụ "Tin nhắn được gửi qua hàng đợi có giới hạn tốc độ."; panel khách căn giữa (avatar, tên, SĐT che, nhãn, "Xem hồ sơ khách hàng", Người phụ trách, Ghi chú khách). **Giữ của sản phẩm** (khác demo): tab theo quyền (chú thích 3; tên "Chưa phân công"/"Chưa gán" theo Q-31), 4 trạng thái hội thoại thay "Đã đóng/mở", nút "Xong", 4 trạng thái tin gửi (không "Đã xem", Q-33), không dải hạn mức viết cứng.
+
 Phạm vi S2: xem, gửi văn bản, đánh dấu "Xong", trạng thái tin. **Không có nút "Nhận"** (chủ dự án, 02/11): từ S3 sale nhắn trả lời đầu tiên được tự gán làm người phụ trách, Quản lý (`chat.assign`) đổi người phụ trách. Ghi chú nội bộ, chỉ định, SLA, quick reply, gửi ảnh/tệp, nút "Gửi link đặt lịch": S3–S4 (chỗ để sẵn ghi ở chú thích).
 
 ## Desktop: ba cột
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Spa Hoa Mai  [1] Cơ sở: Tất cả cơ sở ▾     Hộp chat  Khách  Lịch  Nhân viên  Cài đặt    (LA) │
+│ KẾT NỐI VÀ CHĂM SÓC · Hộp chat Zalo [3 chưa đọc]      [1] Cơ sở: thẻ ở sidebar               │
 ├──────────────────────────────────────────────────────────────────────────────────────────────┤
 │ [2] ⚠ Zalo cơ sở Q.3 đang mất kết nối. Tin mới của cơ sở này sẽ về khi kết nối lại.          │
 ├──────────────────────────────┬─────────────────────────────────────────┬─────────────────────┤
@@ -40,7 +42,7 @@ Phạm vi S2: xem, gửi văn bản, đánh dấu "Xong", trạng thái tin. **K
 └──────────────────────────────┴─────────────────────────────────────────┴─────────────────────┘
 ```
 
-1. Bộ chọn cơ sở toàn app: chỉ là bộ lọc (`permissions.md` §4.2), không đổi quyền.
+1. Bộ chọn cơ sở toàn app (thẻ cơ sở ở sidebar, sheet "Thêm" trên mobile): chỉ là bộ lọc (`permissions.md` §4.2), không đổi quyền.
 2. Banner kênh (US-CH-07): người có `chat.view` ở cơ sở đó thấy câu ngắn, không lý do kỹ thuật, không nút quản lý; Chủ sở hữu thấy thêm nút "Mở Kênh Zalo" (thanh cảnh báo ở `channel-accounts.md`). Hiện khi tài khoản ở `qr_required`, `taken_over`, `blocked`, hoặc `disconnected` quá 5 phút; tự ẩn qua realtime. Nguồn: `GET /api/channel-accounts/status` (chỉ `ok`/`degraded`).
 3. Tab: "Của tôi" (phạm vi `assigned`; với `branch`/`all` là "Tất cả trong phạm vi"), "Chưa phân công (4)" chỉ hiện khi có `chat.queue` hoặc `chat.view` ở `branch`/`all` (chỉ hội thoại 1–1 chưa có người phụ trách của cơ sở được gán), "Tất cả" chỉ với `branch`/`all`. Số trong ngoặc tính ở server, chỉ trong phạm vi. Sale chỉ có `assigned` + `chat.queue` thấy "Của tôi" và "Chưa phân công".
 4. Lọc ở server: tên khách, tài khoản Zalo, trạng thái (Mới, Đang xử lý, Chờ khách, Xong); cursor 30 dòng (US-INB-04).
@@ -80,7 +82,7 @@ Phạm vi S2: xem, gửi văn bản, đánh dấu "Xong", trạng thái tin. **K
 
 ```
 ┌──────────────────────────────────────┐
-│ ☰ Hộp chat           Q.1 ▾   (LA)    │
+│ ✿ Hộp chat Zalo [3]     ◐ [Chuông•]  │
 ├──────────────────────────────────────┤
 │ ⚠ Zalo Q.3 đang mất kết nối          │
 ├──────────────────────────────────────┤
@@ -96,7 +98,7 @@ Phạm vi S2: xem, gửi văn bản, đánh dấu "Xong", trạng thái tin. **K
 │ 0912 xxx 678                Hôm qua  │
 │ Tin nhắn đã bị thu hồi    ✓ Xong     │
 ├──────────────────────────────────────┤
-│ Hộp chat   Khách   Lịch   Thêm       │
+│ Chat•   Khách   Lịch   ⋯ Thêm        │
 └──────────────────────────────────────┘
 ```
 

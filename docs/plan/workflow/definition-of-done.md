@@ -1,6 +1,6 @@
 # Definition of Done và quy ước code
 
-Trạng thái: đã duyệt · Cập nhật: 2026-11-07 (S2-21d: luật đường nối giữa service, việc chuyển ra khỏi task, dẫn chứng file:dòng; chờ chủ dự án duyệt)
+Trạng thái: đã duyệt · Cập nhật: 2026-11-08 (§7: PR giao diện so với demo; 2026-11-07 S2-21d: luật đường nối giữa service, việc chuyển ra khỏi task, dẫn chứng file:dòng; chờ chủ dự án duyệt)
 
 Một task chỉ được coi là **xong** khi thỏa **mọi** mục dưới đây. Agent thực thi tự kiểm trước khi mở PR; Claude điều phối kiểm lại khi review (`agent-workflow.md`). Thứ tự ưu tiên khi mâu thuẫn: bất biến trong `CLAUDE.md` > skill dự án > `architecture.md` > tài liệu này > skill bên thứ ba.
 
@@ -79,6 +79,7 @@ Khi làm trong các vùng sau, phải dùng đúng skill dự án và gắn nhã
 - [ ] Màu chỉ dùng token (Tailwind theme / CSS variables); `make web-check` xanh.
 - [ ] SĐT hiển thị qua component che số theo quyền; không tự format SĐT đầy đủ.
 - [ ] Bàn phím dùng được, focus rõ, nút chỉ có icon có nhãn.
+- [ ] **Theo demo đã duyệt** (`docs/design/demo/`, chủ dự án 08/11/2026): PR đổi giao diện đính ảnh chụp màn đã đổi ở 1280 px và 390 px (sáng và tối khi màn có chế độ tối) cạnh trang demo tương ứng trong thân PR, hoặc ghi lý do lệch (mục (C) của `docs/plan/reports/ui-demo-gap.md`, bất biến, quyết định `Q-xx`); màn không có trong demo thì dùng cùng token/component/khung app và ghi "không có trong demo".
 
 ## 8. Commit và PR
 
