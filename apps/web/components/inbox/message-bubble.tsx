@@ -28,11 +28,16 @@ const STATE: Record<SendState, { glyph: string; key: 'sending' | 'sent' | 'faile
   };
 const dot = <span aria-hidden="true">·</span>;
 /** Only an absolute http(s) address becomes a link (the API checks it too); anything else: none. */
+// new URL, not URL.parse: the PWA supports Safari 16.4, which has no URL.parse.
 function safeLink(url: string | undefined): string | null {
-  const parsed = url ? URL.parse(url) : null;
-  return parsed && (parsed.protocol === 'https:' || parsed.protocol === 'http:')
-    ? parsed.href
-    : null;
+  if (!url) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
 }
 
 export interface SendView {
