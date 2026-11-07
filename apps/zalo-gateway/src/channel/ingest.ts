@@ -142,6 +142,22 @@ function messageKey(payload: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * A history (`old_messages`) item that is a recall: requestOldMessages returns it with msgType
+ * `chat.undo` and the same data as the `undo` listener event (S2-20 acceptance, B8). Processed as
+ * an undo, never stored as a message.
+ */
+function isHistoryUndo(payload: unknown): boolean {
+  try {
+    if (typeof payload !== 'object' || payload === null) return false;
+    const data: unknown = (payload as { data?: unknown }).data;
+    if (typeof data !== 'object' || data === null) return false;
+    return (data as { msgType?: unknown }).msgType === 'chat.undo';
+  } catch {
+    return false; // a throwing getter: left to the message normalizer, which rejects it
+  }
+}
+
 /** Hash only the serialized payload, never receive time; unrepresentable inputs are not deduped. */
 function rejectedKey(payload: unknown): string | undefined {
   const id = messageKey(payload);
@@ -168,7 +184,11 @@ export function replayMode(value: unknown): [RawEnvelope, Mode] {
   if (listener === 'undo') return [envelope, 'undo'];
   if (isAuxiliary(listener)) return [envelope, 'raw_only'];
   const message = listener === 'message' || listener === 'old_messages';
-  return [envelope, message && invalid === undefined ? 'message' : 'malformed'];
+  if (!message || invalid !== undefined) return [envelope, 'malformed'];
+  return [
+    envelope,
+    listener === 'old_messages' && isHistoryUndo(envelope.payload) ? 'undo' : 'message',
+  ];
 }
 
 /** Copied on arrival, so a later mutation by the caller is not stored; uncloneable: as is. */
@@ -293,7 +313,12 @@ export class Ingress {
         this.remember(this.rejected, rejected);
         return false;
       }
-      await this.ingest({ listener: 'old_messages', threadType: type, payload, ...flag }, mode, at);
+      const itemMode = mode === 'message' && isHistoryUndo(payload) ? 'undo' : mode;
+      await this.ingest(
+        { listener: 'old_messages', threadType: type, payload, ...flag },
+        itemMode,
+        at,
+      );
       return false;
     });
   }
@@ -438,9 +463,13 @@ export class Ingress {
     if (mode === 'malformed') return this.rejection(ctx, { ok: false, reason: 'schema_mismatch' });
     if (mode === 'undo') {
       const r = this.normalize(() => this.o.normalizeUndo(scope, envelope.payload, at));
-      return r.ok
-        ? this.output(ctx, () => writer.appendEvent(r.event, raw))
-        : this.rejection(ctx, r);
+      if (!r.ok) return this.rejection(ctx, r);
+      // A history recall is returned by every later probe too: remembered like a history message.
+      if (envelope.listener === 'old_messages' && !stored) {
+        const key = messageKey(envelope.payload);
+        if (key !== undefined) this.remember(this.recent, key);
+      }
+      return this.output(ctx, () => writer.appendEvent(r.event, raw));
     }
     const r = this.normalize(() => this.o.normalizeMessage(scope, envelope.payload, at));
     if (!r.ok) {

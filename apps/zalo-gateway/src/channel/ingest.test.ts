@@ -21,6 +21,7 @@ import {
   type IngressCorrelator,
   type IngressOptions,
   type IngressOutcome,
+  replayMode,
 } from './ingest.js';
 import { normalizeMessage, type RawZcaMessage, type RawZcaUndo } from './normalize.js';
 import { DEFAULT_HOLD_MS, EchoCorrelator, type PendingSend } from './origin.js';
@@ -843,6 +844,45 @@ describe('history deduplication', () => {
     expect(t.redis.entries).toHaveLength(6); // 3 raw + 3 event
     await t.ingress.history([], 0);
     expect(t.redis.entries).toHaveLength(6);
+  });
+});
+
+describe('recalls inside history (S2-20 B8)', () => {
+  // requestOldMessages returns a recall as an item with msgType `chat.undo` (same data as the
+  // `undo` listener event, observed in the S2-20 acceptance run): a recall, never a message.
+  const historyUndo = (msgId: string, recalled: string) => {
+    const u = undo(msgId, recalled, false);
+    return { ...u, data: { ...u.data, msgType: 'chat.undo' } };
+  };
+
+  it('emits a recall, not a message, for a chat.undo history item', async () => {
+    const t = setup();
+    await t.ingress.history([raw('7001'), historyUndo('9001', '7001')], 0);
+    expect(t.redis.log).toEqual([
+      'raw:old_messages',
+      'event:7001',
+      'raw:old_messages',
+      'event:recall:7001',
+    ]);
+  });
+
+  it('does not re-emit the same history recall on the next probe', async () => {
+    const t = setup();
+    await t.ingress.history([historyUndo('9001', '7001')], 0);
+    await t.ingress.history([historyUndo('9001', '7001')], 0);
+    expect(t.redis.log).toEqual(['raw:old_messages', 'event:recall:7001']);
+  });
+
+  it('replays a stored chat.undo history entry as a recall', () => {
+    const [, mode] = replayMode({
+      listener: 'old_messages',
+      threadType: 0,
+      payload: historyUndo('9001', '7001'),
+    });
+    expect(mode).toBe('undo');
+    expect(replayMode({ listener: 'old_messages', threadType: 0, payload: raw('7001') })[1]).toBe(
+      'message',
+    );
   });
 });
 
