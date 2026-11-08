@@ -324,6 +324,47 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S3-04b, migration 0047: encrypted clinical profile (no DELETE), photo metadata (no UPDATE).
+    'public.customer_clinical_profiles': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'allergies_enc',
+          'contraindications_enc',
+          'customer_id',
+          'id',
+          'key_version',
+          'skin_condition_enc',
+          'tenant_id',
+          'updated_by',
+        ],
+        UPDATE: [
+          'allergies_enc',
+          'contraindications_enc',
+          'key_version',
+          'skin_condition_enc',
+          'updated_at',
+          'updated_by',
+          'version',
+        ],
+      },
+    },
+    'public.customer_clinical_photos': {
+      table: ['SELECT', 'DELETE'],
+      columns: {
+        INSERT: [
+          'customer_id',
+          'id',
+          'kind',
+          'mime_type',
+          'size_bytes',
+          'storage_key',
+          'taken_on',
+          'tenant_id',
+          'uploaded_by',
+        ],
+      },
+    },
 
     // S3-03b, migration 0045.
     'public.customer_tag_defs': {
@@ -567,7 +608,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // message_keys, attachments, customer_assignee_events, conversation_response_events,
   // internal_notes, internal_note_mentions, quick_replies, notifications, customer_merges,
   // customer_tag_defs, customer_tags, customer_field_defs, customer_notes, consents,
-  // customer_clinical_notes (erd.md §2).
+  // customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

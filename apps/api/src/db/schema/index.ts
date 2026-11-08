@@ -2127,6 +2127,117 @@ export const customerClinicalNotes = pgTable(
   ],
 ).enableRLS();
 
+// S3-04b, migration 0047. customer_clinical_profiles: one row per customer; spa_app SELECT, column
+// INSERT (never version, created_at, updated_at) and UPDATE of the three _enc columns, key_version,
+// version, updated_by, updated_at only; no DELETE. Column INSERT: use raw SQL listing columns.
+// Each _enc is a platform/crypto envelope bound to customer_clinical_profiles.<column>:<id>;
+// key_version applies to all three (rewrite all three when rotating). Optimistic lock:
+// UPDATE ... WHERE version = :v (0 rows -> 409), no trigger.
+// customer_clinical_photos: metadata plus the object key only (signed URLs of <= 5 minutes are
+// issued in S3-12, never stored); spa_app SELECT, column INSERT (no created_at), DELETE, no UPDATE.
+// Deleting a photo = DELETE the row in the same transaction as its audit; the object is removed
+// after COMMIT through the outbox (S3-12).
+export const CLINICAL_PHOTO_KINDS = ['before', 'after'] as const;
+export const CLINICAL_PHOTO_MIME_TYPES = ['image/jpeg', 'image/png', 'image/heic'] as const;
+export const CLINICAL_PHOTO_MAX_BYTES = 15728640;
+
+export const customerClinicalProfiles = pgTable(
+  'customer_clinical_profiles',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    skinConditionEnc: bytea('skin_condition_enc'),
+    allergiesEnc: bytea('allergies_enc'),
+    contraindicationsEnc: bytea('contraindications_enc'),
+    keyVersion: integer('key_version').notNull(),
+    version: integer('version').notNull().default(1),
+    updatedBy: uuid('updated_by').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_clinical_profiles_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('customer_clinical_profiles_customer_key').on(t.tenantId, t.customerId),
+    check(
+      'customer_clinical_profiles_skin_condition_envelope',
+      sql`${t.skinConditionEnc} IS NULL OR octet_length(${t.skinConditionEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check(
+      'customer_clinical_profiles_allergies_envelope',
+      sql`${t.allergiesEnc} IS NULL OR octet_length(${t.allergiesEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check(
+      'customer_clinical_profiles_contraindications_envelope',
+      sql`${t.contraindicationsEnc} IS NULL OR octet_length(${t.contraindicationsEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check('customer_clinical_profiles_key_version_positive', sql`${t.keyVersion} >= 1`),
+    check('customer_clinical_profiles_version_positive', sql`${t.version} >= 1`),
+    foreignKey({
+      name: 'customer_clinical_profiles_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_clinical_profiles_updated_by_fk',
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('customer_clinical_profiles_updated_by_idx').on(t.tenantId, t.updatedBy),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const customerClinicalPhotos = pgTable(
+  'customer_clinical_photos',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    kind: text('kind', { enum: CLINICAL_PHOTO_KINDS }).notNull(),
+    storageKey: text('storage_key').notNull(),
+    mimeType: text('mime_type', { enum: CLINICAL_PHOTO_MIME_TYPES }).notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    takenOn: date('taken_on', { mode: 'string' }),
+    uploadedBy: uuid('uploaded_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('customer_clinical_photos_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('customer_clinical_photos_storage_key').on(t.tenantId, t.storageKey),
+    check('customer_clinical_photos_kind', sql`${t.kind} IN (${inList(CLINICAL_PHOTO_KINDS)})`),
+    check(
+      'customer_clinical_photos_mime_type',
+      sql`${t.mimeType} IN (${inList(CLINICAL_PHOTO_MIME_TYPES)})`,
+    ),
+    check(
+      'customer_clinical_photos_size',
+      sql`${t.sizeBytes} BETWEEN 1 AND ${sql.raw(String(CLINICAL_PHOTO_MAX_BYTES))}`,
+    ),
+    check(
+      'customer_clinical_photos_storage_key_prefix',
+      sql`${t.storageKey} LIKE 'tenants/' || ${t.tenantId}::text || '/clinical/' || ${t.customerId}::text || '/%' AND char_length(${t.storageKey}) <= 1024 AND position('..' IN ${t.storageKey}) = 0`,
+    ),
+    foreignKey({
+      name: 'customer_clinical_photos_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_clinical_photos_uploaded_by_fk',
+      columns: [t.tenantId, t.uploadedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('customer_clinical_photos_customer_recent_idx').on(
+      t.tenantId,
+      t.customerId,
+      t.createdAt.desc(),
+      t.id.desc(),
+    ),
+    index('customer_clinical_photos_uploaded_by_idx').on(t.tenantId, t.uploadedBy),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 export const conversationResponseEvents = pgTable(
   'conversation_response_events',
   {
