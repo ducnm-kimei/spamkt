@@ -10,18 +10,6 @@
     "title": "Spa Marketing",
     "description": "Chăm sóc khách hàng của chuỗi spa qua Zalo: hộp chat tập trung, hồ sơ khách, đặt lịch và campaign tự động."
   },
-  "home": {
-    "eyebrow": "Spa Marketing",
-    "title": "Hộp chat Zalo cho chuỗi spa",
-    "lead": "Không mất tin nhắn, phân quyền rõ ai chat với khách nào, thông báo về điện thoại trong vài giây.",
-    "status": "Đang xây dựng",
-    "features": [
-      "Hộp chat Zalo tập trung",
-      "Hồ sơ khách hàng",
-      "Đặt lịch qua link",
-      "Campaign tự động"
-    ]
-  },
   "offline": {
     "title": "Mất kết nối",
     "heading": "Bạn đang ngoại tuyến",
@@ -102,13 +90,12 @@
     "loading": "Đang tải…",
     "mainNav": "Menu chính",
     "nav": {
-      "home": "Trang chủ",
-      "inbox": "Hộp chat",
+      "inbox": "Hộp chat Zalo",
       "account": "Tài khoản của tôi",
       "staff": "Nhân viên",
       "settings": "Cài đặt",
       "roles": "Role và quyền",
-      "auditLog": "Nhật ký thao tác",
+      "auditLog": "Nhật ký hoạt động",
       "channels": "Kênh Zalo"
     },
     "branch": {

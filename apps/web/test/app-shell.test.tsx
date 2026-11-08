@@ -131,9 +131,7 @@ describe('AppShell', () => {
     expect(await screen.findByText('Nội dung trang')).toBeTruthy();
     expect(screen.getByText('Nguyễn Thị Lan')).toBeTruthy();
     expect(screen.getByRole('navigation', { name: 'Menu chính' })).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Trang chủ' }).getAttribute('aria-current')).toBe(
-      'page',
-    );
+    expect(screen.queryByRole('link', { name: 'Trang chủ' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Bỏ qua tới nội dung chính' })).toBeTruthy();
     // One branch: nothing to choose.
     expect(screen.queryByRole('combobox')).toBeNull();
@@ -239,10 +237,10 @@ describe('AppShell', () => {
     expect(screen.queryByRole('link', { name: 'Kênh Zalo' })).toBeNull();
   });
 
-  it('shows "Hộp chat" in the menu only with chat.view', async () => {
+  it('shows "Hộp chat Zalo" in the menu only with chat.view', async () => {
     mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }], { 'chat.view': ALL }) });
     const first = renderShell();
-    const link = await screen.findByRole('link', { name: 'Hộp chat' });
+    const link = await screen.findByRole('link', { name: 'Hộp chat Zalo' });
     expect(link.getAttribute('href')).toBe('/hop-chat');
     expect(link.getAttribute('aria-current')).toBeNull();
     first.unmount();
@@ -250,19 +248,21 @@ describe('AppShell', () => {
     mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
     renderShell();
     expect(await screen.findByText('Nội dung trang')).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Hộp chat' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Hộp chat Zalo' })).toBeNull();
   });
 
-  it('keeps "Hộp chat" current on an open conversation, and only that item', async () => {
+  it('keeps "Hộp chat Zalo" current on an open conversation, and only that item', async () => {
     pathname = `/hop-chat/${B}`;
     mockApi({
       refresh: 200,
       me: me([{ id: A, name: 'Cơ sở Q1' }], { 'chat.view': ALL, 'channel.view': ALL }),
     });
     renderShell();
-    const link = await screen.findByRole('link', { name: 'Hộp chat' });
+    const link = await screen.findByRole('link', { name: 'Hộp chat Zalo' });
     expect(link.getAttribute('aria-current')).toBe('page');
-    expect(screen.getByRole('link', { name: 'Trang chủ' }).getAttribute('aria-current')).toBeNull();
+    expect(
+      screen.getAllByRole('link').filter((item) => item.getAttribute('aria-current') === 'page'),
+    ).toEqual([link]);
     expect(screen.getByRole('link', { name: 'Kênh Zalo' }).getAttribute('aria-current')).toBeNull();
   });
 
