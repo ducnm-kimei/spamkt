@@ -10,7 +10,7 @@ function renderFrame(props: Partial<ComponentProps<typeof AuthFrame>> = {}) {
   return render(
     <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
       <AuthFrame title="Đăng nhập" {...props}>
-        <form aria-label="Authentication fields" />
+        {props.children ?? <form aria-label="Authentication fields" />}
       </AuthFrame>
     </IntlProvider>,
   );
@@ -40,6 +40,26 @@ describe('AuthFrame', () => {
     renderFrame();
     expect(screen.getByRole('button', { name: /^Giao diện:/ })).toBeTruthy();
     expect(within(screen.getByRole('main')).getByRole('form')).toBeTruthy();
+  });
+
+  it('keeps sibling children in a vertical flex container with 16px spacing', () => {
+    renderFrame({
+      children: (
+        <>
+          <p role="alert">Link không còn hiệu lực</p>
+          <a href="/dang-nhap">Đến trang đăng nhập</a>
+        </>
+      ),
+    });
+    const error = screen.getByRole('alert');
+    const link = screen.getByRole('link', { name: 'Đến trang đăng nhập' });
+    const wrapper = error.parentElement;
+    expect(wrapper).toBe(link.parentElement);
+    expect(wrapper?.tagName).toBe('DIV');
+    expect(wrapper?.classList.contains('flex')).toBe(true);
+    expect(wrapper?.classList.contains('flex-col')).toBe(true);
+    expect(wrapper?.classList.contains('gap-4')).toBe(true);
+    expect(screen.getByRole('main').contains(wrapper)).toBe(true);
   });
 
   it('shows the welcome badge and lead for the password step', () => {
