@@ -18,7 +18,7 @@ export function GrantsView({
           <section
             key={module}
             aria-label={label}
-            className="rounded-lg border border-line bg-surface-raised p-4"
+            className="rounded-card border border-line bg-surface-raised p-[22px] shadow-card phone:p-[18px]"
           >
             <h2 className="mb-2 text-base font-semibold">{label}</h2>
             <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm">
