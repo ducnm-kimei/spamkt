@@ -1,9 +1,11 @@
 // S2-17b: pure list logic of the inbox (tabs by permission, filters in the query string, the
 // unread label, merging a fresh first page into the loaded pages). Display only: the API scopes
 // every list.
-import type { ConversationListItem } from '@spamkt/shared';
+import { INBOX_CONVERSATION_STATUSES, type ConversationListItem } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  conversationAvatarOf,
+  CONVERSATION_STATUS_TONE,
   inboxQueryString,
   inboxTabsOf,
   mergeConversationPages,
@@ -147,5 +149,30 @@ describe('mergeConversationPages', () => {
   it('starts from the head page when nothing is loaded', () => {
     const head = { items: [row(1, t(50))], nextCursor: 'h' };
     expect(mergeConversationPages([], head)).toEqual([head]);
+  });
+});
+
+describe('conversationAvatarOf', () => {
+  it.each([
+    ['group', 'Chị Thu Hà', { kind: 'group' }],
+    ['user', null, { kind: 'person' }],
+    ['user', '', { kind: 'person' }],
+    ['user', '0912 xxx 678', { kind: 'person' }],
+    ['user', 'xxxx xxx 123', { kind: 'person' }],
+    ['user', 'Chị Thu Hà', { kind: 'initials', name: 'Chị Thu Hà' }],
+  ] as const)('uses a safe avatar for %s / %s', (threadType, name, expected) => {
+    expect(conversationAvatarOf({ threadType, name })).toEqual(expected);
+  });
+});
+
+it('assigns a badge tone to every conversation status', () => {
+  expect(Object.keys(CONVERSATION_STATUS_TONE).sort()).toEqual(
+    [...INBOX_CONVERSATION_STATUSES].sort(),
+  );
+  expect(CONVERSATION_STATUS_TONE).toEqual({
+    new: 'brand',
+    open: 'success',
+    waiting: 'warning',
+    done: 'neutral',
   });
 });

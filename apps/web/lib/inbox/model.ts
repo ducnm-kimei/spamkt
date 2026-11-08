@@ -11,6 +11,20 @@ import {
 } from '@spamkt/shared';
 import type { Me } from '@/lib/auth/use-me';
 
+/** Names containing digits may be masked phone numbers: never derive initials from them. */
+export function conversationAvatarOf(
+  row: Pick<ConversationListItem, 'name' | 'threadType'>,
+): { kind: 'group' } | { kind: 'person' } | { kind: 'initials'; name: string } {
+  if (row.threadType === 'group') return { kind: 'group' };
+  if (!row.name?.trim() || /\d/.test(row.name)) return { kind: 'person' };
+  return { kind: 'initials', name: row.name };
+}
+
+export const CONVERSATION_STATUS_TONE: Record<
+  ConversationStatus,
+  'brand' | 'success' | 'warning' | 'neutral'
+> = { new: 'brand', open: 'success', waiting: 'warning', done: 'neutral' };
+
 export type InboxTabKey = 'all' | 'mine' | 'unassigned';
 export interface InboxTab {
   readonly key: InboxTabKey;

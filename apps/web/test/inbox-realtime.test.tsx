@@ -427,7 +427,7 @@ describe('Inbox realtime: a message in, a reply out (stand-in for the S2-19 e2e,
     ];
     server.messages = [msg(41, { text: 'Chị ơi' }), msg(50, { text: 'Còn lịch 15h không em?' })];
     act(() => rt.emit('message.received', received(A)));
-    expect(await screen.findByText('Cơ sở Q1 · Còn lịch 15h không em?')).toBeTruthy();
+    expect(await within(rowOf(A)).findByText('Còn lịch 15h không em?')).toBeTruthy();
     expect(rowIds()).toEqual([A, B]);
     expect(within(rowOf(A)).getByLabelText('1 tin chưa đọc').textContent).toBe('1');
 
@@ -553,14 +553,14 @@ describe('Inbox realtime: reloads without refetching whole lists', () => {
     const calls = mockApi(routes);
     renderInbox();
     expect(await screen.findByText('Chị Thu Hà')).toBeTruthy();
-    expect(rowOf(A).textContent).toContain('● Đang xử lý');
+    expect(rowOf(A).textContent).toContain('Đang xử lý');
     await settle(100);
     const before = calls.length;
 
     act(() =>
       rt.emit('conversation.updated', { conversationId: A, status: 'done', lastMessageAt: at(41) }),
     );
-    await waitFor(() => expect(rowOf(A).textContent).toContain('✓ Xong'));
+    await waitFor(() => expect(rowOf(A).textContent).toContain('Xong'));
     await settle();
     expect(calls).toHaveLength(before);
   });

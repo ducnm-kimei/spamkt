@@ -84,7 +84,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   if (status === 404) {
     return (
       <div className="flex flex-col items-center gap-3 p-6 text-center">
-        <h1 className="text-lg font-semibold">{t('conversation.notFound')}</h1>
+        <h2 className="text-lg font-semibold">{t('conversation.notFound')}</h2>
         <Link href="/hop-chat" className={buttonVariants({ variant: 'outline' })}>
           {t('conversation.backToInbox')}
         </Link>
@@ -139,15 +139,18 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
           <Link
             href={search ? `/hop-chat?${search}` : '/hop-chat'}
             aria-label={t('conversation.back')}
-            className={cn(buttonVariants({ variant: 'ghost', size: 'icon' }), 'md:hidden')}
+            className={cn(
+              buttonVariants({ variant: 'ghost', size: 'icon' }),
+              'hidden phone:inline-flex',
+            )}
           >
             <span aria-hidden="true">←</span>
           </Link>
           <div className="min-w-0 flex-1">
-            <h1 className="truncate font-semibold">
+            <h2 className="truncate font-semibold">
               {conversation.threadType === 'group' ? <span>{t('group')} </span> : null}
               {name}
-            </h1>
+            </h2>
             <p className="truncate text-xs text-ink-muted">
               {conversation.branchName}
               {account ? ` · ${t('conversation.zalo', { name: account })}` : null}
