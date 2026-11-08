@@ -1,4 +1,11 @@
 {
+  "theme": {
+    "label": "Giao diện",
+    "light": "Sáng",
+    "dark": "Tối",
+    "system": "Theo hệ thống",
+    "toggle": "Giao diện: {current}. Bấm để chuyển sang {next}"
+  },
   "meta": {
     "title": "Spa Marketing",
     "description": "Chăm sóc khách hàng của chuỗi spa qua Zalo: hộp chat tập trung, hồ sơ khách, đặt lịch và campaign tự động."
