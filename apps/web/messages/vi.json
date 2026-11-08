@@ -1278,9 +1278,22 @@
       }
     },
     "tenants": {
-      "title": "Tenant",
+      "heading": "Không gian Super Admin",
+      "description": "Quản lý tenant, gói cước và sức khỏe hệ thống.",
       "count": "{count} tenant",
       "create": "Tạo tenant",
+      "stats": {
+        "label": "Số liệu nền tảng",
+        "active": "Tenant hoạt động",
+        "activeHint": "{suspended} tạm ngưng · {total} tenant",
+        "branches": "Tổng cơ sở",
+        "branchesHint": "Theo bộ đếm gói cước",
+        "zalo": "Sức khỏe Zalo",
+        "zaloValue": "{stable}/{total} phiên ổn định",
+        "zaloLink": "Xem sức khỏe phiên",
+        "atLeast": "Ít nhất {n}",
+        "partial": "Đếm trên {n} tenant đã tải."
+      },
       "filters": {
         "label": "Lọc tenant",
         "search": "Tìm tên hoặc slug",
@@ -1292,14 +1305,16 @@
         "suspended": "Tạm ngưng"
       },
       "columns": {
-        "name": "Tên spa",
+        "name": "Thương hiệu",
         "domain": "Tên miền",
         "plan": "Gói",
         "branches": "Cơ sở",
-        "users": "User",
+        "users": "Người dùng",
         "status": "Trạng thái"
       },
       "list": {
+        "title": "Tenant trên nền tảng",
+        "meta": "{slug} · Tạo {date}",
         "aria": "Danh sách tenant",
         "loading": "Đang tải…",
         "loadError": "Không tải được danh sách tenant.",
