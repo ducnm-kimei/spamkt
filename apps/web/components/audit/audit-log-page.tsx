@@ -8,7 +8,12 @@ import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-qu
 import { useMemo, useState } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
+import { ScrollText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Notice } from '@/components/ui/notice';
+import { PageHeading } from '@/components/ui/page-heading';
 import {
   Table,
   TableBody,
@@ -112,133 +117,146 @@ export function AuditLogPage() {
     format.dateTime(new Date(iso), { dateStyle: 'short', timeStyle: 'medium' });
 
   return (
-    <main className="mx-auto flex max-w-5xl flex-col gap-4 px-4 py-6">
-      <h1 className="text-2xl font-bold text-balance">{t('title')}</h1>
-      <p className="text-sm text-ink-muted">{t('intro')}</p>
-      <form
-        className="flex flex-wrap items-end gap-3"
-        aria-label={t('filters.label')}
-        onSubmit={(e) => e.preventDefault()}
-      >
-        <label className="flex flex-col gap-1 text-sm">
-          {t('filters.range')}
-          <select
-            className={selectClass}
-            value={range}
-            onChange={(e) => {
-              setRange(Number(e.target.value) as (typeof RANGES)[number]);
-              refresh();
-            }}
+    <main className="flex flex-col gap-6">
+      <PageHeading eyebrow={t('eyebrow')} title={t('title')} description={t('intro')} />
+      <Notice>{t('appendOnly')}</Notice>
+      <Card>
+        <CardContent className="flex flex-col gap-4 pt-5">
+          <form
+            className="flex flex-wrap items-end gap-3"
+            aria-label={t('filters.label')}
+            onSubmit={(e) => e.preventDefault()}
           >
-            {RANGES.map((d) => (
-              <option key={d} value={d}>
-                {t('filters.days', { count: d })}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex flex-col gap-1 text-sm">
-          {t('filters.action')}
-          <select
-            className={selectClass}
-            value={action}
-            onChange={(e) => setAction(e.target.value)}
-          >
-            <option value="">{t('filters.any')}</option>
-            {FILTER_ACTIONS.map((a) => (
-              <option key={a} value={a}>
-                {labelOf(a)}
-              </option>
-            ))}
-          </select>
-        </label>
-        {staff.data ? (
-          <label className="flex flex-col gap-1 text-sm">
-            {t('filters.actor')}
-            <select
-              className={selectClass}
-              value={actorId}
-              onChange={(e) => setActorId(e.target.value)}
-            >
-              <option value="">{t('filters.any')}</option>
-              {staff.data.items.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.fullName}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-        <Button variant="outline" size="sm" type="button" onClick={refresh}>
-          {t('filters.refresh')}
-        </Button>
-      </form>
+            <label className="flex flex-col gap-1 text-sm">
+              {t('filters.range')}
+              <select
+                className={selectClass}
+                value={range}
+                onChange={(e) => {
+                  setRange(Number(e.target.value) as (typeof RANGES)[number]);
+                  refresh();
+                }}
+              >
+                {RANGES.map((d) => (
+                  <option key={d} value={d}>
+                    {t('filters.days', { count: d })}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-sm">
+              {t('filters.action')}
+              <select
+                className={selectClass}
+                value={action}
+                onChange={(e) => setAction(e.target.value)}
+              >
+                <option value="">{t('filters.any')}</option>
+                {FILTER_ACTIONS.map((a) => (
+                  <option key={a} value={a}>
+                    {labelOf(a)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {staff.data ? (
+              <label className="flex flex-col gap-1 text-sm">
+                {t('filters.actor')}
+                <select
+                  className={selectClass}
+                  value={actorId}
+                  onChange={(e) => setActorId(e.target.value)}
+                >
+                  <option value="">{t('filters.any')}</option>
+                  {staff.data.items.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.fullName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            <Button variant="outline" size="sm" type="button" onClick={refresh}>
+              {t('filters.refresh')}
+            </Button>
+          </form>
 
-      {list.isPending ? (
-        <p role="status" className="text-sm text-ink-muted">
-          {t('loading')}
-        </p>
-      ) : null}
-      {list.isError ? (
-        <div className="flex flex-col items-start gap-2">
-          <p role="alert" className="text-sm font-medium">
-            {t('loadError')}
-          </p>
-          <Button variant="outline" size="sm" onClick={() => void list.refetch()}>
-            {t('retry')}
-          </Button>
-        </div>
-      ) : null}
-      {list.data && items.length === 0 ? (
-        <p className="text-sm text-ink-muted">{t('empty')}</p>
-      ) : null}
-      {items.length > 0 ? (
-        <Table aria-label={t('title')}>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{t('columns.time')}</TableHead>
-              <TableHead>{t('columns.actor')}</TableHead>
-              <TableHead>{t('columns.action')}</TableHead>
-              <TableHead>{t('columns.details')}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {items.map((row) => (
-              <TableRow key={row.id}>
-                <TableCell className="whitespace-nowrap align-top">{when(row.createdAt)}</TableCell>
-                <TableCell className="align-top">{actorOf(row.actor)}</TableCell>
-                <TableCell className="align-top">
-                  <span className="font-medium">{labelOf(row.action)}</span>
-                  {row.objectId ? (
-                    <span className="block font-mono text-xs text-ink-muted">
-                      {row.objectType} {row.objectId.slice(0, 8)}
-                    </span>
-                  ) : null}
-                </TableCell>
-                <TableCell className="align-top">
-                  <div className="flex flex-col gap-2">
-                    <AuditValues label={t('columns.before')} values={row.before} />
-                    <AuditValues label={t('columns.after')} values={row.after} />
-                  </div>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      ) : null}
-      {list.hasNextPage ? (
-        <Button
-          variant="outline"
-          size="sm"
-          aria-disabled={list.isFetchingNextPage}
-          onClick={() => {
-            if (!list.isFetchingNextPage) void list.fetchNextPage();
-          }}
-          className="self-start"
-        >
-          {t('loadMore')}
-        </Button>
-      ) : null}
+          {list.isPending ? (
+            <p role="status" className="text-sm text-ink-muted">
+              {t('loading')}
+            </p>
+          ) : null}
+          {list.isError ? (
+            <div className="flex flex-col items-start gap-2">
+              <Notice tone="danger" live>
+                {t('loadError')}
+              </Notice>
+              <Button variant="outline" size="sm" onClick={() => void list.refetch()}>
+                {t('retry')}
+              </Button>
+            </div>
+          ) : null}
+          {list.data && items.length === 0 ? (
+            <EmptyState
+              as="h2"
+              icon={ScrollText}
+              title={t('emptyTitle')}
+              description={t('empty')}
+            />
+          ) : null}
+          {items.length > 0 ? (
+            <Table aria-label={t('title')} stackOnPhone>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('columns.time')}</TableHead>
+                  <TableHead>{t('columns.actor')}</TableHead>
+                  <TableHead>{t('columns.action')}</TableHead>
+                  <TableHead>{t('columns.details')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {items.map((row) => (
+                  <TableRow key={row.id}>
+                    <TableCell label={t('columns.time')} className="whitespace-nowrap align-top">
+                      {when(row.createdAt)}
+                    </TableCell>
+                    <TableCell label={t('columns.actor')} className="align-top">
+                      {actorOf(row.actor)}
+                    </TableCell>
+                    <TableCell label={t('columns.action')} className="align-top">
+                      <span className="font-medium">{labelOf(row.action)}</span>
+                      {row.objectId ? (
+                        <span className="block font-mono text-xs text-ink-muted">
+                          {row.objectType} {row.objectId.slice(0, 8)}
+                        </span>
+                      ) : null}
+                    </TableCell>
+                    <TableCell label={t('columns.details')} className="align-top">
+                      <div className="flex flex-col gap-2">
+                        <AuditValues label={t('columns.before')} values={row.before} />
+                        <AuditValues label={t('columns.after')} values={row.after} />
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : null}
+          {list.hasNextPage ? (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-disabled={list.isFetchingNextPage}
+              onClick={() => {
+                if (!list.isFetchingNextPage) void list.fetchNextPage();
+              }}
+              className="self-start"
+            >
+              {t('loadMore')}
+            </Button>
+          ) : null}
+        </CardContent>
+      </Card>
     </main>
   );
 }
