@@ -2,7 +2,6 @@
 // The frame of the signed-in area. Waits for the session (a reload has no access token until the
 // refresh cookie is exchanged), sends anonymous visitors to /dang-nhap?next=<here>, then draws the
 // top bar, the menu by permission and the branch selector around the page.
-import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
@@ -18,9 +17,9 @@ import {
 import { LOGIN_PATH, loginUrl } from '@/lib/auth/safe-next';
 import { useMe, type Me } from '@/lib/auth/use-me';
 import { RealtimeProvider } from '@/lib/realtime/realtime-provider';
+import { useTenantProfile } from '@/lib/tenant/queries';
 import { cn } from '@/lib/utils';
-import { BranchSelector } from './branch-selector';
-import { isNavCurrent, visibleNavItems } from './nav';
+import { Sidebar } from './sidebar';
 
 export function AppShell({ children }: Readonly<{ children: ReactNode }>) {
   const t = useTranslations('shell');
@@ -52,7 +51,7 @@ export function AppShell({ children }: Readonly<{ children: ReactNode }>) {
 
   if (status === 'unavailable') {
     return (
-      <Notice
+      <ShellNotice
         title={t('unavailable.title')}
         body={t('unavailable.body')}
         action={t('unavailable.retry')}
@@ -65,7 +64,7 @@ export function AppShell({ children }: Readonly<{ children: ReactNode }>) {
   // Only when there is nothing to show: a failed background refetch keeps the frame and its data.
   if (status === 'authenticated' && me.isError && !me.data) {
     return (
-      <Notice
+      <ShellNotice
         title={t('meError.title')}
         body={t('meError.body')}
         action={t('meError.retry')}
@@ -92,7 +91,7 @@ export function AppShell({ children }: Readonly<{ children: ReactNode }>) {
 const isInboxPath = (pathname: string) =>
   pathname === '/hop-chat' || pathname.startsWith('/hop-chat/');
 
-function Notice({
+function ShellNotice({
   title,
   body,
   action,
@@ -131,6 +130,7 @@ function Frame({
   const pathname = usePathname();
   // The inbox scrolls inside its own columns: the frame gets a bounded height there only (D2).
   const inbox = isInboxPath(pathname);
+  const tenant = useTenantProfile();
   const [chosen, setChosen] = useState<BranchChoice>(() => resolveBranch(me.user.id, me.branches));
   // Checked against the branches of every /me answer: one that was removed falls back.
   const branch = reconcileBranch(chosen, me.branches);
@@ -148,40 +148,25 @@ function Frame({
         >
           {t('skipToContent')}
         </a>
-        <header className="border-b border-line bg-surface-raised">
-          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-2">
-            <nav aria-label={t('mainNav')} className="flex items-center gap-1">
-              {visibleNavItems(me).map((item) => {
-                const current = isNavCurrent(item, pathname);
-                return (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    aria-current={current ? 'page' : undefined}
-                    className={cn(
-                      'rounded-md px-3 py-2 text-sm font-medium text-ink hover:bg-line/50',
-                      'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand',
-                      current && 'bg-line/50',
-                    )}
-                  >
-                    {t(`nav.${item.key}`)}
-                  </Link>
-                );
-              })}
-            </nav>
-            <div className="flex flex-wrap items-center gap-3">
-              <BranchSelector branches={me.branches} value={branch} onChange={choose} />
-              <span className="text-sm text-ink-muted">{me.user.fullName}</span>
-              <Button variant="outline" size="sm" onClick={onLogout}>
-                {t('logout')}
-              </Button>
-            </div>
+        <Sidebar
+          me={me}
+          tenantName={tenant.data?.name}
+          branch={branch}
+          onChoose={choose}
+          onLogout={onLogout}
+        />
+        <div className="ml-[236px] flex min-h-0 flex-1 flex-col min-[761px]:max-[1350px]:ml-[212px] phone:ml-0">
+          <header>
+            {/* The owner's Zalo alert on every page (US-CH-07); nothing for anyone else. */}
+            <ChannelAlertBar me={me} />
+          </header>
+          <div id="main" tabIndex={-1} className={cn('flex-1', inbox && 'flex min-h-0 flex-col')}>
+            {children}
           </div>
-        </header>
-        {/* The owner's Zalo alert on every page (US-CH-07); nothing for anyone else. */}
-        <ChannelAlertBar me={me} />
-        <div id="main" tabIndex={-1} className={cn('flex-1', inbox && 'flex min-h-0 flex-col')}>
-          {children}
+          <footer className="flex shrink-0 items-center justify-between gap-4 border-t border-line px-8 py-4 text-xs text-ink-muted phone:hidden">
+            <span>{tenant.data?.name}</span>
+            <span>{t('footer')}</span>
+          </footer>
         </div>
       </RealtimeProvider>
     </div>

@@ -13,8 +13,9 @@ import { useToast } from '@/components/ui/toast';
 import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { settingsErrorKey } from '@/lib/settings/errors';
+import { TENANT_KEY } from '@/lib/tenant/queries';
 
-export const TENANT_KEY = ['tenant'] as const;
+export { TENANT_KEY } from '@/lib/tenant/queries';
 
 export function TenantForm() {
   const t = useTranslations('settings');
