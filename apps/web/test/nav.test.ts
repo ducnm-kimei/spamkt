@@ -30,12 +30,12 @@ const fromRole = (role: SystemRoleKey): Pick<Me, 'permissions'> => ({
     ]),
   ),
 });
-const ownerKeys = ['inbox', 'staff', 'roles', 'auditLog', 'settings'];
+const ownerKeys = ['inbox', 'staff', 'auditLog', 'settings'];
 
 describe('navigation', () => {
   it.each([
     ['owner', ownerKeys],
-    ['manager', ['inbox', 'staff', 'roles', 'settings']],
+    ['manager', ['inbox', 'staff', 'settings']],
     ['sale', ['inbox', 'settings']],
     ['technician', ['inbox', 'settings']],
     ['doctor', ['inbox', 'settings']],
@@ -90,7 +90,7 @@ describe('navigation', () => {
     ['/cai-dat/kenh-zalo/huong-dan', 'settings'],
     ['/cai-dat/nhat-ky', 'auditLog'],
     ['/nhan-vien/id', 'staff'],
-    ['/vai-tro/id', 'roles'],
+    ['/vai-tro/id', 'staff'],
   ])('marks only the current item for %s', (pathname, key) => {
     expect(
       NAV_ITEMS.filter((item) => isNavCurrent(item, pathname)).map((item) => item.key),
@@ -120,6 +120,15 @@ describe('navigation', () => {
     const items = visibleNavItems(me);
     expect(navGroups(items).map((group) => group.key)).toEqual(groups);
     expect(navGroups(items).flatMap((group) => group.items)).toEqual(items);
+  });
+
+  // S3-00d3: "Nhân viên & quyền" links to its first permitted tab and hides with neither tab.
+  it.each([
+    ['owner', fromRole('owner'), '/nhan-vien'],
+    ['role.manage only', { permissions: { 'role.manage': { ...NONE, all: true } } }, '/vai-tro'],
+    ['neither', { permissions: { 'chat.view': { ...NONE, all: true } } }, undefined],
+  ] as const)('links staff to the first permitted tab for %s', (_, me, href) => {
+    expect(visibleNavItems(me).find((item) => item.key === 'staff')?.href).toBe(href);
   });
 });
 

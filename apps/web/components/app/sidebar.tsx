@@ -3,12 +3,11 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Flower2,
-  Link2,
   MessageCircle,
   ScrollText,
   Settings,
-  ShieldCheck,
   UserRoundCog,
+  UsersRound,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
@@ -22,10 +21,8 @@ import { ProfileMenu } from './profile-menu';
 
 const icons = {
   inbox: MessageCircle,
-  staff: UserRoundCog,
-  roles: ShieldCheck,
+  staff: UsersRound,
   auditLog: ScrollText,
-  channels: Link2,
   settings: Settings,
   account: UserRoundCog,
 };

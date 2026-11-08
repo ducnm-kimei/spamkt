@@ -434,8 +434,8 @@ describe('demo sidebar', () => {
   });
 
   it.each([
-    ['owner', ['Hộp chat Zalo', 'Nhân viên', 'Role và quyền', 'Nhật ký hoạt động', 'Cài đặt']],
-    ['manager', ['Hộp chat Zalo', 'Nhân viên', 'Role và quyền', 'Cài đặt']],
+    ['owner', ['Hộp chat Zalo', 'Nhân viên & quyền', 'Nhật ký hoạt động', 'Cài đặt']],
+    ['manager', ['Hộp chat Zalo', 'Nhân viên & quyền', 'Cài đặt']],
     ['sale', ['Hộp chat Zalo', 'Cài đặt']],
     ['technician', ['Hộp chat Zalo', 'Cài đặt']],
     ['custom', ['Hộp chat Zalo', 'Cài đặt']],

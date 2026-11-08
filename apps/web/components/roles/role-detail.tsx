@@ -2,6 +2,7 @@
 // One role, read-only: permissions grouped by module with the scope granted ("Không" when none).
 // Editing a custom role is the matrix editor (S1-20b); system roles are always read-only.
 import { useQuery } from '@tanstack/react-query';
+import { ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage, NotFoundPage } from '@/components/app/status-page';
@@ -43,8 +44,12 @@ export function RoleDetail({ id }: Readonly<{ id: string }>) {
   const data = role.data;
   return (
     <main className="mx-auto flex max-w-5xl flex-col gap-4 px-4 py-6">
-      <Link href="/vai-tro" className="text-sm text-brand underline-offset-4 hover:underline">
-        ← {t('detail.back')}
+      <Link
+        href="/vai-tro"
+        className="inline-flex min-h-11 items-center gap-2 self-start text-sm text-brand underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+      >
+        <ArrowLeft aria-hidden="true" className="size-4" />
+        {t('detail.back')}
       </Link>
       {data.isSystem ? (
         <>

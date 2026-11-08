@@ -89,7 +89,7 @@ describe('role editor', { timeout: 30_000 }, () => {
     await radio('Xem hội thoại: Không');
     expect(screen.queryByRole('radio', { name: /Kết nối Zalo/ })).toBeNull();
     expect(screen.queryByRole('radio', { name: /Xem kho/ })).toBeNull();
-    expect(screen.getByText('Chỉ Chủ sở hữu — không cấp được cho role khác')).toBeTruthy();
+    expect(screen.getByText('Chỉ Chủ sở hữu — không cấp được cho vai trò khác')).toBeTruthy();
   });
 
   it('needs a second confirmation before a sensitive permission is granted', async () => {
@@ -151,10 +151,10 @@ describe('role editor', { timeout: 30_000 }, () => {
       c.method === 'PATCH' ? json(role({ name: 'Lễ tân mới', version: 4 })) : undefined,
     );
     renderScreen(<RoleDetail id={ID} />);
-    const name = await screen.findByLabelText('Tên role');
+    const name = await screen.findByLabelText('Tên vai trò');
     await userEvent.clear(name);
     await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
-    expect((await screen.findByText(/Nhập tên role/)).textContent).toBeTruthy();
+    expect((await screen.findByText(/Nhập tên vai trò/)).textContent).toBeTruthy();
     await userEvent.type(name, 'Lễ tân mới');
     await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
     await waitFor(() =>
@@ -168,7 +168,7 @@ describe('role editor', { timeout: 30_000 }, () => {
   it('system roles have no editor', async () => {
     setup(ownerMe, undefined, role({ isSystem: true, systemKey: 'sale', name: 'Sale' }));
     renderScreen(<RoleDetail id={ID} />);
-    await screen.findByText(/Role hệ thống: chỉ xem/);
+    await screen.findByText(/Vai trò hệ thống: chỉ xem/);
     expect(screen.queryByRole('radio')).toBeNull();
   });
 
@@ -186,7 +186,7 @@ describe('role editor', { timeout: 30_000 }, () => {
   it('does not count surrounding spaces in the name as an edit (the name is sent trimmed)', async () => {
     const calls = setup(ownerMe);
     renderScreen(<RoleDetail id={ID} />);
-    await userEvent.type(await screen.findByLabelText('Tên role'), '  ');
+    await userEvent.type(await screen.findByLabelText('Tên vai trò'), '  ');
     await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
     expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
   });

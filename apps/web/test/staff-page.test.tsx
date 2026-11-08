@@ -165,14 +165,14 @@ describe('staff list', () => {
 
 describe('create dialog', () => {
   async function open() {
-    await userEvent.click(await screen.findByRole('button', { name: 'Thêm nhân viên' }));
-    return screen.findByRole('dialog', { name: 'Thêm nhân viên' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Mời nhân viên' }));
+    return screen.findByRole('dialog', { name: 'Mời nhân viên' });
   }
   async function fill(dialog: HTMLElement, branch: string, role: string) {
     await userEvent.type(within(dialog).getByLabelText('Họ tên'), 'Lê Thu Hà');
     await userEvent.type(within(dialog).getByLabelText('Email'), 'ha@spa.vn');
     await userEvent.selectOptions(within(dialog).getByLabelText('Cơ sở 1'), branch);
-    await userEvent.selectOptions(within(dialog).getByLabelText('Role 1'), role);
+    await userEvent.selectOptions(within(dialog).getByLabelText('Vai trò 1'), role);
   }
 
   it('creates the member and shows the activation link once, then forgets it', async () => {
@@ -198,7 +198,7 @@ describe('create dialog', () => {
     renderScreen(<StaffPage />);
     const dialog = await open();
     await fill(dialog, uid(2), uid(32));
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo nhân viên' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo lời mời' }));
     expect(
       await within(dialog).findByDisplayValue('https://hoamai.spa.vn/kich-hoat#tok'),
     ).toBeTruthy();
@@ -208,7 +208,7 @@ describe('create dialog', () => {
       assignments: [{ branchId: uid(2), roleId: uid(32) }],
     });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Xong' }));
-    await userEvent.click(await screen.findByRole('button', { name: 'Thêm nhân viên' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Mời nhân viên' }));
     expect(screen.queryByDisplayValue('https://hoamai.spa.vn/kich-hoat#tok')).toBeNull();
   });
 
@@ -231,7 +231,7 @@ describe('create dialog', () => {
     const calls = mockApi(routes(ownerMe, () => page([])));
     renderScreen(<StaffPage />);
     const dialog = await open();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo nhân viên' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo lời mời' }));
     expect((await within(dialog).findByRole('alert')).textContent).toContain(
       'ít nhất SĐT hoặc email',
     );
@@ -239,7 +239,7 @@ describe('create dialog', () => {
   });
 
   it.each([
-    [403, 'ROLE_ESCALATION', 'không thể cấp role'],
+    [403, 'ROLE_ESCALATION', 'không thể cấp vai trò'],
     [409, 'USER_QUOTA_EXCEEDED', 'hết hạn mức'],
     [409, 'USER_IDENTIFIER_TAKEN', 'đã được nhân viên khác dùng'],
   ])('keeps the form and explains %s %s', async (status, code, text) => {
@@ -253,7 +253,7 @@ describe('create dialog', () => {
     renderScreen(<StaffPage />);
     const dialog = await open();
     await fill(dialog, uid(2), uid(32));
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo nhân viên' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo lời mời' }));
     expect((await within(dialog).findByRole('alert')).textContent).toContain(text);
     expect((within(dialog).getByLabelText('Họ tên') as HTMLInputElement).value).toBe('Lê Thu Hà');
   });

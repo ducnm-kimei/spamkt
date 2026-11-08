@@ -84,7 +84,7 @@ describe('staff detail', () => {
     expect(await screen.findByRole('heading', { level: 1, name: /Nguyễn Thị Lan/ })).toBeTruthy();
     expect(screen.getByText('09xx xxx 678')).toBeTruthy();
     expect(
-      (screen.getByRole('combobox', { name: 'Role Cơ sở Q1' }) as HTMLSelectElement).value,
+      (screen.getByRole('combobox', { name: 'Vai trò Cơ sở Q1' }) as HTMLSelectElement).value,
     ).toBe(uid(31));
     expect(await screen.findByText('Máy 1')).toBeTruthy();
     expect(screen.getByText('Thiết bị này')).toBeTruthy();
@@ -201,16 +201,16 @@ describe('staff detail', () => {
     );
     open();
     const select = (await screen.findByRole('combobox', {
-      name: 'Role Cơ sở Q1',
+      name: 'Vai trò Cơ sở Q1',
     })) as HTMLSelectElement;
     await userEvent.selectOptions(select, uid(32));
     await userEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('không thể cấp role');
+    expect((await screen.findByRole('alert')).textContent).toContain('không thể cấp vai trò');
     expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({
       assignments: [{ branchId: uid(2), roleId: uid(32) }],
     });
     expect(
-      (screen.getByRole('combobox', { name: 'Role Cơ sở Q1' }) as HTMLSelectElement).value,
+      (screen.getByRole('combobox', { name: 'Vai trò Cơ sở Q1' }) as HTMLSelectElement).value,
     ).toBe(uid(32));
   });
 
@@ -225,7 +225,10 @@ describe('staff detail', () => {
     open();
     await userEvent.click(await screen.findByRole('button', { name: 'Thêm cơ sở' }));
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Cơ sở 2' }), uid(3));
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Role Cơ sở Q3' }), uid(32));
+    await userEvent.selectOptions(
+      screen.getByRole('combobox', { name: 'Vai trò Cơ sở Q3' }),
+      uid(32),
+    );
     await userEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
     await waitFor(() =>
       expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({
@@ -282,7 +285,7 @@ describe('staff detail', () => {
     renderScreen(<StaffDetail id={ID} />);
     await userEvent.click(await screen.findByRole('button', { name: 'Gỡ Cơ sở Q1' }));
     await userEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('Chọn đủ cơ sở và role');
+    expect((await screen.findByRole('alert')).textContent).toContain('Chọn đủ cơ sở và vai trò');
     expect(calls.some((c) => c.method === 'PUT')).toBe(false);
   });
 
@@ -291,12 +294,12 @@ describe('staff detail', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderScreen(<StaffDetail id={ID} />, client);
     await userEvent.selectOptions(
-      await screen.findByRole('combobox', { name: 'Role Cơ sở Q1' }),
+      await screen.findByRole('combobox', { name: 'Vai trò Cơ sở Q1' }),
       uid(32),
     );
     await client.refetchQueries({ queryKey: ['staff', 'detail', ID] });
     expect(
-      (screen.getByRole('combobox', { name: 'Role Cơ sở Q1' }) as HTMLSelectElement).value,
+      (screen.getByRole('combobox', { name: 'Vai trò Cơ sở Q1' }) as HTMLSelectElement).value,
     ).toBe(uid(32));
   });
 

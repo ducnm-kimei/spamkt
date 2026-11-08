@@ -19,6 +19,11 @@ export const SETTINGS_TABS: readonly NavTab[] = [
   { key: 'appearance', href: '/cai-dat/giao-dien' },
 ];
 
+export const STAFF_TABS: readonly NavTab[] = [
+  { key: 'staff', href: '/nhan-vien', permission: 'user.manage' },
+  { key: 'roles', href: '/vai-tro', permission: 'role.manage' },
+];
+
 export const visibleTabs = (tabs: readonly NavTab[], me: Pick<Me, 'permissions'>) =>
   tabs.filter((tab) => tab.permission === undefined || can(me, tab.permission));
 
@@ -42,8 +47,7 @@ export type NavItem = NavItemBase &
 export const NAV_ITEMS: readonly NavItem[] = [
   // Display only: the API scopes every conversation list (S2-17).
   { key: 'inbox', href: '/hop-chat', permission: 'chat.view', group: 'workspace' },
-  { key: 'staff', href: '/nhan-vien', permission: 'user.manage', group: 'manage' },
-  { key: 'roles', href: '/vai-tro', permission: 'role.manage', group: 'manage' },
+  { key: 'staff', href: '/nhan-vien', group: 'manage', tabs: STAFF_TABS },
   // Display only: the API decides who may read the trail (audit.view at scope all, the owner).
   { key: 'auditLog', href: '/cai-dat/nhat-ky', permission: 'audit.view', group: 'manage' },
   { key: 'settings', href: '/cai-dat', group: 'manage', tabs: SETTINGS_TABS },

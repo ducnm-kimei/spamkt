@@ -108,11 +108,9 @@
     "nav": {
       "inbox": "Hộp chat Zalo",
       "account": "Tài khoản của tôi",
-      "staff": "Nhân viên",
+      "staff": "Nhân viên & quyền",
       "settings": "Cài đặt",
-      "roles": "Role và quyền",
-      "auditLog": "Nhật ký hoạt động",
-      "channels": "Kênh Zalo"
+      "auditLog": "Nhật ký hoạt động"
     },
     "branch": {
       "label": "Cơ sở",
@@ -291,33 +289,44 @@
     "cancel": "Hủy"
   },
   "staff": {
-    "title": "Nhân viên",
+    "frame": {
+      "eyebrow": "Cùng nhau tạo nên khác biệt",
+      "title": "Nhân viên & phân quyền",
+      "description": "Đúng quyền, đúng phạm vi, dữ liệu luôn được bảo vệ.",
+      "tabs": "Mục nhân viên và quyền",
+      "tab": {
+        "staff": "Nhân viên",
+        "roles": "Vai trò & quyền"
+      }
+    },
     "count": "{count} nhân viên",
-    "add": "Thêm nhân viên",
+    "add": "Mời nhân viên",
     "usage": "Đang dùng {used}/{quota} tài khoản của gói",
     "filters": {
       "label": "Lọc nhân viên",
       "search": "Tìm: tên, SĐT, email",
       "branch": "Cơ sở",
-      "role": "Role",
+      "role": "Vai trò",
       "status": "Trạng thái",
       "all": "Tất cả",
       "statusAll": "Tất cả trạng thái"
     },
     "status": {
       "invited": "Chờ kích hoạt",
-      "active": "Đang làm",
+      "active": "Đang hoạt động",
       "disabled": "Đã khóa"
     },
     "columns": {
       "name": "Họ tên",
-      "roles": "Cơ sở · Role",
+      "roles": "Cơ sở · vai trò",
       "status": "Trạng thái",
       "lastLogin": "Đăng nhập"
     },
     "list": {
       "aria": "Danh sách nhân viên",
+      "emptyTitle": "Một khoảng lặng nhỏ",
       "empty": "Chưa có nhân viên nào. Thêm nhân viên đầu tiên.",
+      "noMatchTitle": "Không tìm thấy nhân viên",
       "noMatch": "Không có nhân viên khớp bộ lọc.",
       "loading": "Đang tải…",
       "loadError": "Không tải được danh sách nhân viên.",
@@ -331,24 +340,24 @@
       "hidden": "Cơ sở khác"
     },
     "create": {
-      "title": "Thêm nhân viên",
+      "title": "Mời nhân viên",
       "name": "Họ tên",
       "phone": "SĐT",
       "email": "Email",
       "contactHint": "Cần ít nhất SĐT hoặc email.",
-      "assignments": "Cơ sở – Role",
+      "assignments": "Cơ sở – vai trò",
       "branch": "Cơ sở",
-      "role": "Role",
+      "role": "Vai trò",
       "pickBranch": "Chọn cơ sở",
-      "pickRole": "Chọn role",
+      "pickRole": "Chọn vai trò",
       "addRow": "Thêm cơ sở",
       "removeRow": "Bỏ dòng {n}",
-      "submit": "Tạo nhân viên",
+      "submit": "Tạo lời mời",
       "submitting": "Đang tạo…",
       "cancel": "Hủy",
       "done": "Xong",
       "created": "Đã tạo {name}. Gửi link này để họ tự đặt mật khẩu (chỉ hiện một lần):",
-      "required": "Nhập họ tên, ít nhất SĐT hoặc email, và ít nhất một cơ sở kèm role."
+      "required": "Nhập họ tên, ít nhất SĐT hoặc email, và ít nhất một cơ sở kèm vai trò."
     },
     "link": {
       "label": "Link",
@@ -361,14 +370,14 @@
       "identifierTaken": "SĐT hoặc email này đã được nhân viên khác dùng.",
       "quota": "Đã dùng hết hạn mức tài khoản của gói.",
       "subscription": "Chưa có gói cước. Liên hệ nhà cung cấp.",
-      "escalation": "Bạn không thể cấp role hoặc cơ sở lớn hơn quyền của chính mình.",
-      "ownerChainWide": "Role chủ sở hữu chỉ gán cho toàn chuỗi.",
+      "escalation": "Bạn không thể cấp vai trò hoặc cơ sở lớn hơn quyền của chính mình.",
+      "ownerChainWide": "Vai trò chủ sở hữu chỉ gán cho toàn chuỗi.",
       "lastOwner": "Spa phải còn ít nhất một chủ sở hữu.",
       "changed": "Dữ liệu vừa thay đổi ở nơi khác. Tải lại rồi thử lại.",
       "notFound": "Không tìm thấy nhân viên hoặc cơ sở này.",
       "forbidden": "Bạn không có quyền thực hiện thao tác này.",
       "selfTarget": "Không thực hiện được trên chính tài khoản của bạn.",
-      "invalid": "Thông tin chưa hợp lệ. Kiểm tra SĐT, email và các dòng cơ sở – role.",
+      "invalid": "Thông tin chưa hợp lệ. Kiểm tra SĐT, email và các dòng cơ sở – vai trò.",
       "generic": "Chưa thực hiện được. Thử lại sau ít phút."
     },
     "detail": {
@@ -407,20 +416,20 @@
         "unlocked": "Đã mở khóa tài khoản."
       },
       "roles": {
-        "title": "Role theo cơ sở",
+        "title": "Vai trò theo cơ sở",
         "branch": "Cơ sở",
-        "role": "Role",
+        "role": "Vai trò",
         "remove": "Gỡ",
         "removeLabel": "Gỡ {branch}",
         "add": "Thêm cơ sở",
         "pickBranch": "Chọn cơ sở",
-        "pickRole": "Chọn role",
+        "pickRole": "Chọn vai trò",
         "save": "Lưu thay đổi",
         "saving": "Đang lưu…",
         "reset": "Hủy",
-        "saved": "Đã lưu role.",
-        "hidden": "Có role ở cơ sở khác (không thuộc phạm vi của bạn).",
-        "needOne": "Chọn đủ cơ sở và role cho mọi dòng."
+        "saved": "Đã lưu vai trò.",
+        "hidden": "Có vai trò ở cơ sở khác (không thuộc phạm vi của bạn).",
+        "needOne": "Chọn đủ cơ sở và vai trò cho mọi dòng."
       },
       "sessions": {
         "title": "Thiết bị đăng nhập",
@@ -570,7 +579,7 @@
       "manage": "Quản lý nhân viên"
     },
     "role": {
-      "manage": "Quản lý role và quyền"
+      "manage": "Quản lý vai trò và quyền"
     },
     "channel": {
       "connect": "Kết nối Zalo",
@@ -625,7 +634,7 @@
   "permModule": {
     "chat": "Hộp chat",
     "user": "Nhân viên",
-    "role": "Role",
+    "role": "Vai trò",
     "channel": "Kênh Zalo",
     "customer": "Khách hàng",
     "conversation": "Hội thoại",
@@ -646,18 +655,17 @@
     "all": "Toàn chuỗi"
   },
   "roles": {
-    "title": "Role và quyền",
-    "create": "Tạo role",
+    "title": "Vai trò & quyền",
+    "notice": "Không thể cấp quyền lớn hơn của bạn. Vai trò hệ thống chỉ đọc; hãy nhân bản để tùy chỉnh.",
+    "create": "Tạo vai trò tùy chỉnh",
     "columns": {
-      "role": "Role",
-      "type": "Loại",
-      "actions": "Thao tác"
+      "role": "Vai trò"
     },
-    "type": {
-      "system": "Hệ thống",
-      "custom": "Tùy chỉnh"
+    "badge": {
+      "locked": "Bị khóa",
+      "system": "Vai trò hệ thống",
+      "custom": "Vai trò tùy chỉnh"
     },
-    "locked": "khóa",
     "view": "Xem",
     "viewLabel": "Xem {name}",
     "edit": "Sửa",
@@ -667,77 +675,80 @@
     "delete": "Xóa",
     "deleteLabel": "Xóa {name}",
     "list": {
-      "aria": "Danh sách role",
+      "aria": "Danh sách vai trò",
       "loading": "Đang tải…",
-      "loadError": "Không tải được danh sách role.",
+      "loadError": "Không tải được danh sách vai trò.",
       "retry": "Thử lại",
       "loadMore": "Xem thêm",
-      "empty": "Chưa có role nào."
+      "emptyTitle": "Một khoảng lặng nhỏ",
+      "empty": "Chưa có vai trò nào."
     },
     "dialog": {
-      "createTitle": "Tạo role",
+      "createTitle": "Tạo vai trò",
       "cloneTitle": "Nhân bản {name}",
-      "name": "Tên role",
+      "name": "Tên vai trò",
       "base": "Bắt đầu từ",
-      "none": "Role trống (không quyền nào)",
-      "submit": "Tạo role",
+      "none": "Vai trò trống (không quyền nào)",
+      "submit": "Tạo vai trò",
       "submitting": "Đang tạo…",
       "cancel": "Hủy",
-      "required": "Nhập tên role."
+      "required": "Nhập tên vai trò."
     },
     "deleteDialog": {
-      "title": "Xóa role?",
-      "body": "Xóa role {name}. Không hoàn tác được.",
-      "confirm": "Xóa role",
-      "done": "Đã xóa role."
+      "title": "Xóa vai trò?",
+      "body": "Xóa vai trò {name}. Không hoàn tác được.",
+      "confirm": "Xóa vai trò",
+      "done": "Đã xóa vai trò."
     },
     "detail": {
-      "back": "Role",
+      "back": "Vai trò & quyền",
       "basedOn": "Nhân bản từ {name}",
-      "system": "Role hệ thống: chỉ xem. Muốn khác, hãy nhân bản.",
+      "system": "Vai trò hệ thống: chỉ xem. Muốn khác, hãy nhân bản.",
       "ownerOnly": "Chỉ Chủ sở hữu",
       "sensitive": "Nhạy cảm",
       "phase2": "Phase 2",
       "permission": "Quyền",
       "scope": "Phạm vi",
-      "notFound": "Không tìm thấy role này.",
-      "loadError": "Không tải được role.",
+      "notFound": "Không tìm thấy vai trò này.",
+      "loadError": "Không tải được vai trò.",
       "retry": "Thử lại",
       "version": "Phiên bản {version}"
     },
     "errors": {
-      "nameTaken": "Đã có role trùng tên này.",
-      "inUse": "Role đang được gán cho nhân viên nên không xóa được.",
-      "immutable": "Role hệ thống không sửa hoặc xóa được.",
+      "nameTaken": "Đã có vai trò trùng tên này.",
+      "inUse": "Vai trò đang được gán cho nhân viên nên không xóa được.",
+      "immutable": "Vai trò hệ thống không sửa hoặc xóa được.",
       "escalation": "Bạn không thể cấp quyền hay phạm vi lớn hơn quyền của chính mình.",
-      "conflict": "Role vừa được người khác sửa. Tải lại để xem bản mới.",
-      "invalidGrant": "Có quyền không hợp lệ trong role.",
+      "conflict": "Vai trò vừa được người khác sửa. Tải lại để xem bản mới.",
+      "invalidGrant": "Có quyền không hợp lệ trong vai trò.",
       "forbidden": "Bạn không có quyền thực hiện thao tác này.",
-      "notFound": "Không tìm thấy role này.",
+      "notFound": "Không tìm thấy vai trò này.",
       "invalid": "Thông tin chưa hợp lệ.",
       "generic": "Chưa thực hiện được. Thử lại sau ít phút."
     },
     "editor": {
-      "name": "Tên role",
+      "notice": "Không thể cấp quyền hoặc phạm vi lớn hơn quyền của bạn.",
+      "name": "Tên vai trò",
       "save": "Lưu",
       "saving": "Đang lưu…",
       "cancel": "Hủy",
-      "saved": "Đã lưu role.",
+      "saved": "Đã lưu vai trò.",
       "reload": "Tải lại bản mới",
       "matrix": "Ma trận quyền",
       "permission": "Quyền",
       "none": "Không",
       "unsupported": "Quyền này không có phạm vi đó",
       "blocked": "Bạn chỉ có quyền này ở phạm vi nhỏ hơn hoặc không có",
-      "ownerOnly": "Chỉ Chủ sở hữu — không cấp được cho role khác",
+      "ownerOnly": "Chỉ Chủ sở hữu — không cấp được cho vai trò khác",
       "phase2": "Phase 2 — chưa có trong gói",
-      "sensitiveTitle": "Nhóm nhạy cảm",
+      "sensitiveTitle": "Quyền nhạy cảm · Tách riêng",
       "sensitiveHint": "Mỗi lần dùng các quyền này đều được ghi nhật ký.",
+      "zaloOwnerOnly": "Quyền kết nối Zalo chỉ dành cho Chủ sở hữu, không thể cấp.",
       "confirmTitle": "Cấp quyền nhạy cảm?",
       "confirmBody": "Quyền “{permission}” ở phạm vi “{scope}” cho phép xem hoặc thao tác dữ liệu nhạy cảm. Mỗi lần dùng được ghi nhật ký. Chỉ cấp cho người cần.",
       "confirmOk": "Cấp quyền",
-      "mobileHint": "Sửa role trên máy tính.",
-      "needName": "Nhập tên role."
+      "mobileHint": "Sửa vai trò trên máy tính.",
+      "needName": "Nhập tên vai trò."
     }
   },
   "audit": {

@@ -21,6 +21,7 @@ import { FormError } from '@/components/auth/auth-card';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Input } from '@/components/ui/input';
+import { Notice } from '@/components/ui/notice';
 import { useToast } from '@/components/ui/toast';
 import { ApiError } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
@@ -30,12 +31,16 @@ import type { AppMessages } from '@/lib/i18n';
 import { catalogueByModule } from '@/lib/roles/catalogue';
 import { roleErrorKey } from '@/lib/roles/errors';
 import { ROLES_KEY, roleKey } from '@/lib/roles/keys';
+import { cn } from '@/lib/utils';
 
 type Role = components['schemas']['RoleDto'];
 type Choice = PermissionScope | 'none';
 type Selection = Partial<Record<Permission, PermissionScope>>;
 
 const COLUMNS: readonly Choice[] = ['none', ...PERMISSION_SCOPES];
+// The look of a Card, kept on the <section> so each module stays a named region.
+const SECTION_CLASS =
+  'overflow-x-auto rounded-card border bg-surface-raised p-[22px] shadow-card phone:p-[18px]';
 
 const initialSelection = (role: Role): Selection =>
   Object.fromEntries(role.grants.map((g) => [g.permission, g.scope]));
@@ -190,11 +195,15 @@ export function RoleEditor({
   const header = (
     <thead>
       <tr className="border-b border-line">
-        <th scope="col" className="py-2 text-left font-medium text-ink-muted">
+        <th scope="col" className="bg-surface py-2 pl-2 text-left font-medium text-ink-muted">
           {e('permission')}
         </th>
         {COLUMNS.map((c) => (
-          <th key={c} scope="col" className="px-2 py-2 text-center font-medium text-ink-muted">
+          <th
+            key={c}
+            scope="col"
+            className="bg-surface px-2 py-2 text-center font-medium text-ink-muted"
+          >
             {root(`scope.${c as keyof AppMessages['scope']}`)}
           </th>
         ))}
@@ -204,6 +213,7 @@ export function RoleEditor({
 
   return (
     <div className="flex flex-col gap-4">
+      <Notice>{e('notice')}</Notice>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-col gap-1">
           <label htmlFor={nameId} className="text-sm font-medium">
@@ -252,11 +262,7 @@ export function RoleEditor({
         {plain.map(({ module, entries }) => {
           const label = root(`permModule.${module as keyof AppMessages['permModule']}`);
           return (
-            <section
-              key={module}
-              aria-label={label}
-              className="overflow-x-auto rounded-lg border border-line bg-surface-raised p-4"
-            >
+            <section key={module} aria-label={label} className={cn(SECTION_CLASS, 'border-line')}>
               <h2 className="mb-2 text-base font-semibold">{label}</h2>
               <table className="w-full text-sm">
                 {header}
@@ -265,10 +271,7 @@ export function RoleEditor({
             </section>
           );
         })}
-        <section
-          aria-label={e('sensitiveTitle')}
-          className="overflow-x-auto rounded-lg border-2 border-ink bg-surface-raised p-4"
-        >
+        <section aria-label={e('sensitiveTitle')} className={cn(SECTION_CLASS, 'border-danger/40')}>
           <h2 className="text-base font-semibold">{e('sensitiveTitle')}</h2>
           <p className="mb-2 text-sm text-ink-muted">{e('sensitiveHint')}</p>
           <table className="w-full text-sm">
@@ -276,6 +279,7 @@ export function RoleEditor({
             <tbody>{sensitive.map(row)}</tbody>
           </table>
         </section>
+        <p className="text-sm font-medium text-danger">{e('zaloOwnerOnly')}</p>
       </div>
 
       <ConfirmDialog

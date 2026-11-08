@@ -3,20 +3,19 @@
 // custom roles can be edited, cloned and deleted. A role still assigned cannot be deleted: the API
 // says ROLE_IN_USE and the dialog explains it. `can(role.manage)` only decides what is drawn.
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Plus, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
+import { StaffFrame } from '@/components/staff/staff-frame';
+import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { Card, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Notice } from '@/components/ui/notice';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import { ApiError, unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
@@ -38,6 +37,7 @@ export function RolesPage() {
 function RoleList() {
   const t = useTranslations('roles');
   const errors = useTranslations('roles.errors');
+  const me = useMe().data!;
   const session = useAuthSession();
   const client = useQueryClient();
   const { toast } = useToast();
@@ -99,69 +99,68 @@ function RoleList() {
       )}
     </div>
   );
-  const type = (r: Summary) => t(r.isSystem ? 'type.system' : 'type.custom');
+  const badge = (r: Summary) =>
+    r.systemKey === 'owner' ? (
+      <Badge tone="neutral">{t('badge.locked')}</Badge>
+    ) : r.isSystem ? (
+      <Badge tone="brand">{t('badge.system')}</Badge>
+    ) : (
+      <Badge tone="success">{t('badge.custom')}</Badge>
+    );
 
   return (
-    <main className="mx-auto flex max-w-4xl flex-col gap-4 px-4 py-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold">{t('title')}</h1>
-        <Button onClick={() => setCreating('new')}>{t('create')}</Button>
+    <StaffFrame me={me} current="/vai-tro">
+      <Notice>{t('notice')}</Notice>
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={() => setCreating('new')}>
+          <Plus aria-hidden="true" /> {t('create')}
+        </Button>
       </div>
       {list.isPending ? (
-        <p role="status" className="text-ink-muted">
-          {t('list.loading')}
-        </p>
-      ) : null}
-      {list.isError ? (
-        <div className="flex flex-col items-start gap-2">
-          <p role="alert" className="font-medium">
-            {t('list.loadError')}
-          </p>
-          <Button variant="outline" onClick={() => void list.refetch()}>
-            {t('list.retry')}
-          </Button>
+        <div role="status" className="flex flex-col gap-3">
+          <span className="sr-only">{t('list.loading')}</span>
+          <div className="grid gap-4 min-[761px]:grid-cols-2 min-[1101px]:grid-cols-3">
+            {[0, 1, 2].map((key) => (
+              <Skeleton key={key} className="h-32" />
+            ))}
+          </div>
         </div>
       ) : null}
-      {list.data && items.length === 0 ? <p className="text-ink-muted">{t('list.empty')}</p> : null}
+      {list.isError ? (
+        <Notice tone="danger" live>
+          <p className="font-medium">{t('list.loadError')}</p>
+          <Button variant="outline" className="mt-2" onClick={() => void list.refetch()}>
+            {t('list.retry')}
+          </Button>
+        </Notice>
+      ) : null}
+      {list.data && items.length === 0 ? (
+        <EmptyState
+          as="h2"
+          icon={ShieldCheck}
+          title={t('list.emptyTitle')}
+          description={t('list.empty')}
+        />
+      ) : null}
       {items.length > 0 ? (
-        <>
-          <Table aria-label={t('list.aria')} containerClassName="hidden md:block">
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t('columns.role')}</TableHead>
-                <TableHead>{t('columns.type')}</TableHead>
-                <TableHead>{t('columns.actions')}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {items.map((r) => (
-                <TableRow key={r.id}>
-                  <TableCell className="font-medium">
+        <ul
+          aria-label={t('list.aria')}
+          className="grid gap-4 min-[761px]:grid-cols-2 min-[1101px]:grid-cols-3"
+        >
+          {items.map((r) => (
+            <li key={r.id} className="flex">
+              <Card className="w-full justify-between">
+                <CardHeader className="flex-row items-start justify-between gap-3">
+                  <CardTitle as="h3" className="break-words">
                     {r.name}
-                    {r.systemKey === 'owner' ? (
-                      <span className="ml-2 text-ink-muted">({t('locked')})</span>
-                    ) : null}
-                  </TableCell>
-                  <TableCell>{type(r)}</TableCell>
-                  <TableCell>{actions(r)}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-          <ul aria-label={t('list.aria')} className="flex flex-col gap-2 md:hidden">
-            {items.map((r) => (
-              <li
-                key={r.id}
-                className="flex flex-col gap-2 rounded-lg border border-line bg-surface-raised p-3"
-              >
-                <span className="font-medium">
-                  {r.name} <span className="text-sm font-normal text-ink-muted">· {type(r)}</span>
-                </span>
-                {actions(r)}
-              </li>
-            ))}
-          </ul>
-        </>
+                  </CardTitle>
+                  {badge(r)}
+                </CardHeader>
+                <CardFooter>{actions(r)}</CardFooter>
+              </Card>
+            </li>
+          ))}
+        </ul>
       ) : null}
       {list.hasNextPage ? (
         <Button variant="outline" className="self-start" onClick={() => void list.fetchNextPage()}>
@@ -189,6 +188,6 @@ function RoleList() {
           remove.reset();
         }}
       />
-    </main>
+    </StaffFrame>
   );
 }

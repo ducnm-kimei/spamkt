@@ -60,7 +60,7 @@ describe('role list', () => {
   it('offers view only for the owner role, view and clone for system roles, edit/clone/delete for custom', async () => {
     mockApi(routes(ownerMe));
     renderScreen(<RolesPage />);
-    await screen.findByRole('table', { name: 'Danh sách role' });
+    await screen.findByRole('list', { name: 'Danh sách vai trò' });
     expect(screen.getAllByRole('link', { name: 'Xem Chủ sở hữu' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Nhân bản Chủ sở hữu' })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Nhân bản Quản lý' }).length).toBeGreaterThan(0);
@@ -85,10 +85,10 @@ describe('role list', () => {
     renderScreen(<RolesPage />);
     await userEvent.click((await screen.findAllByRole('button', { name: 'Nhân bản Quản lý' }))[0]!);
     const dialog = await screen.findByRole('dialog', { name: 'Nhân bản Quản lý' });
-    const name = within(dialog).getByLabelText('Tên role');
+    const name = within(dialog).getByLabelText('Tên vai trò');
     await userEvent.clear(name);
     await userEvent.type(name, 'Quản lý ca tối');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo role' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo vai trò' }));
     await waitFor(() => expect(push).toHaveBeenCalledWith(`/vai-tro/${uid(33)}`));
     expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
       name: 'Quản lý ca tối',
@@ -101,13 +101,13 @@ describe('role list', () => {
       routes(ownerMe, (c) => (c.method === 'POST' ? problem(409, 'ROLE_NAME_TAKEN') : undefined)),
     );
     renderScreen(<RolesPage />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Tạo role' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Tạo role' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Tạo vai trò tùy chỉnh' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Tạo vai trò' });
     expect(within(dialog).queryByRole('option', { name: 'Chủ sở hữu' })).toBeNull();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo role' }));
-    expect((await within(dialog).findByRole('alert')).textContent).toContain('Nhập tên role');
-    await userEvent.type(within(dialog).getByLabelText('Tên role'), 'Lễ tân');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo role' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo vai trò' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('Nhập tên vai trò');
+    await userEvent.type(within(dialog).getByLabelText('Tên vai trò'), 'Lễ tân');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo vai trò' }));
     expect((await within(dialog).findByRole('alert')).textContent).toContain('trùng tên');
     expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ name: 'Lễ tân', grants: [] });
     expect(push).not.toHaveBeenCalled();
@@ -119,9 +119,9 @@ describe('role list', () => {
     );
     renderScreen(<RolesPage />);
     await userEvent.click((await screen.findAllByRole('button', { name: 'Xóa Lễ tân' }))[0]!);
-    const dialog = await screen.findByRole('dialog', { name: 'Xóa role?' });
+    const dialog = await screen.findByRole('dialog', { name: 'Xóa vai trò?' });
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Xóa role' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Xóa vai trò' }));
     expect((await within(dialog).findByRole('alert')).textContent).toContain('đang được gán');
   });
 });
@@ -140,7 +140,7 @@ describe('role view', { timeout: 30_000 }, () => {
     );
     renderScreen(<RoleDetail id={role.id} />);
     expect(await screen.findByRole('heading', { level: 1, name: 'Quản lý' })).toBeTruthy();
-    expect(screen.getByText(/Role hệ thống: chỉ xem/)).toBeTruthy();
+    expect(screen.getByText(/Vai trò hệ thống: chỉ xem/)).toBeTruthy();
     const chat = screen.getByRole('region', { name: 'Hộp chat' });
     expect(within(chat).getByText('Xem hội thoại').nextElementSibling?.textContent).toBe('Cơ sở');
     expect(
