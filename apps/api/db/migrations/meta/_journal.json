@@ -295,6 +295,13 @@
       "when": 1793860000000,
       "tag": "0041_s2_channel_status_order",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1793870000000,
+      "tag": "0042_s3_chat_assignment_sla",
+      "breakpoints": true
     }
   ]
 }

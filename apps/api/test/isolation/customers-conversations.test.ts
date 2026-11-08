@@ -31,11 +31,13 @@ const grantedUpdates = [
   ['customers', 'display_name'],
   ['customers', 'primary_branch_id'],
   ['customers', 'updated_at'],
+  ['conversations', 'awaiting_reply_since'],
   ['conversations', 'last_inbound_at'],
   ['conversations', 'last_message_at'],
   ['conversations', 'last_message_direction'],
   ['conversations', 'last_message_id'],
   ['conversations', 'last_message_preview'],
+  ['conversations', 'sla_notified_since'],
   ['conversations', 'status'],
   ['conversations', 'status_at'],
   ['conversations', 'title'],
@@ -120,7 +122,7 @@ async function fixture() {
 afterAll(closeDatabase);
 
 describe('customers and conversations as spa_app', () => {
-  it('Drizzle INSERTs four tables and SELECTs all five; assignee INSERT is denied', async () => {
+  it('Drizzle INSERTs and SELECTs all five tables, customer_assignees included', async () => {
     const a = await fixture();
     const rows = await withTenant(a.tenantId, async (tx) => [
       await tx.select().from(customers),
@@ -130,17 +132,22 @@ describe('customers and conversations as spa_app', () => {
       await tx.select().from(conversationReads),
     ]);
     for (const tableRows of rows) expect(tableRows).toHaveLength(1);
-    const error = await failureOf(() =>
-      withTenant(a.tenantId, (tx) =>
-        tx.insert(customerAssignees).values({
-          tenantId: a.tenantId,
-          customerId: a.customerId,
-          userId: a.userId,
-          kind: 'sale',
-        }),
-      ),
-    );
-    expect(errorSqlState(error)).toBe('42501');
+    await withTenant(a.tenantId, async (tx) => {
+      const userId = uuidv7();
+      await tx.insert(users).values({
+        id: userId,
+        tenantId: a.tenantId,
+        fullName: 'Second',
+        email: 'second@spa.vn',
+      });
+      await tx.insert(customerAssignees).values({
+        tenantId: a.tenantId,
+        customerId: a.customerId,
+        userId,
+        kind: 'sale',
+      });
+      expect(await tx.select().from(customerAssignees)).toHaveLength(2);
+    });
   });
 
   it.each(grantedUpdates)('can UPDATE %s.%s', async (table, column) => {
@@ -162,6 +169,9 @@ describe('customers and conversations as spa_app', () => {
     ['conversations', 'thread_id'],
     ['conversation_reads', 'user_id'],
     ['customer_assignees', 'kind'],
+    ['customer_assignees', 'user_id'],
+    ['customer_assignees', 'customer_id'],
+    ['customer_assignees', 'assigned_by'],
   ])('cannot UPDATE %s.%s', async (table, column) => {
     const a = await fixture();
     expect(
@@ -174,16 +184,25 @@ describe('customers and conversations as spa_app', () => {
     ).toBe('42501');
   });
 
-  it.each(tables)('cannot DELETE %s', async (table) => {
-    const a = await fixture();
-    expect(
-      await sqlState(
-        asApp(
-          a.tenantId,
-          sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id = ${a.tenantId}`,
+  it.each(tables.filter((table) => table !== 'customer_assignees'))(
+    'cannot DELETE %s',
+    async (table) => {
+      const a = await fixture();
+      expect(
+        await sqlState(
+          asApp(
+            a.tenantId,
+            sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id = ${a.tenantId}`,
+          ),
         ),
-      ),
-    ).toBe('42501');
+      ).toBe('42501');
+    },
+  );
+
+  it('can DELETE customer_assignees', async () => {
+    const a = await fixture();
+    const result = await asApp(a.tenantId, sql`DELETE FROM customer_assignees`);
+    expect(result.rowCount).toBe(1);
   });
 
   it('read upsert advances its marker and never moves it back', async () => {
@@ -339,4 +358,57 @@ it.each(tables)('spa_platform cannot SELECT %s', async (table) => {
       ),
     ),
   ).toBe('42501');
+});
+
+// Column INSERT grants require explicit SQL: Drizzle insert() also lists created_at.
+describe('assignee history and response events as spa_app', () => {
+  const events = [
+    ['customer_assignee_events', 'kind'],
+    ['conversation_response_events', 'origin'],
+  ] as const;
+
+  function insertEvent(
+    a: Awaited<ReturnType<typeof fixture>>,
+    table: string,
+    tenantId = a.tenantId,
+    stamped = false,
+  ) {
+    const stampColumn = stamped ? sql`, created_at` : sql``;
+    const stampValue = stamped ? sql`, now()` : sql``;
+    return table === 'customer_assignee_events'
+      ? sql`INSERT INTO customer_assignee_events
+          (id, tenant_id, customer_id, user_id, kind, action, source, actor_user_id, conversation_id${stampColumn})
+          VALUES (${uuidv7()}, ${tenantId}, ${a.customerId}, ${a.userId}, 'sale', 'assigned', 'system', NULL, ${a.conversationId}${stampValue})`
+      : sql`INSERT INTO conversation_response_events
+          (id, tenant_id, conversation_id, branch_id, inbound_at, responded_at, responder_user_id, origin, response_seconds${stampColumn})
+          VALUES (${uuidv7()}, ${tenantId}, ${a.conversationId}, ${a.branchId}, now(), now(), ${a.userId}, 'staff', 0${stampValue})`;
+  }
+
+  it.each(events)('%s supports only explicit append and tenant reads', async (table, column) => {
+    const a = await fixture();
+    const b = await fixture();
+    expect((await asApp(a.tenantId, insertEvent(a, table))).rowCount).toBe(1);
+    expect(
+      (await asApp(a.tenantId, sql`SELECT * FROM ${sql.identifier(table)}`)).rows,
+    ).toHaveLength(1);
+    expect(
+      (await asApp(b.tenantId, sql`SELECT * FROM ${sql.identifier(table)}`)).rows,
+    ).toHaveLength(0);
+    expect(await sqlState(asApp(a.tenantId, insertEvent(a, table, a.tenantId, true)))).toBe(
+      '42501',
+    );
+    expect(
+      await sqlState(
+        asApp(
+          a.tenantId,
+          sql`UPDATE ${sql.identifier(table)} SET ${sql.identifier(column)} = ${sql.identifier(column)}`,
+        ),
+      ),
+    ).toBe('42501');
+    expect(await sqlState(asApp(a.tenantId, sql`DELETE FROM ${sql.identifier(table)}`))).toBe(
+      '42501',
+    );
+    const error = await failureOf(() => asApp(a.tenantId, insertEvent(a, table, b.tenantId)));
+    expect(errorSqlState(error)).toBe('42501');
+  });
 });

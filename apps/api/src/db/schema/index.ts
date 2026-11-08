@@ -1476,6 +1476,9 @@ export const channelAccountStatusEvents = pgTable(
 export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking'] as const;
 export const CUSTOMER_IDENTITY_KINDS = ['zalo_uid', 'phone'] as const;
 export const CUSTOMER_ASSIGNEE_KINDS = ['sale', 'technician', 'doctor'] as const;
+export const CUSTOMER_ASSIGNEE_EVENT_ACTIONS = ['assigned', 'unassigned'] as const;
+export const CUSTOMER_ASSIGNEE_EVENT_SOURCES = ['self_first_reply', 'manager', 'system'] as const;
+export const CONVERSATION_RESPONSE_ORIGINS = ['staff', 'other_device'] as const;
 export const CONVERSATION_STATUSES = ['new', 'open', 'waiting', 'done'] as const;
 export const MESSAGE_DIRECTIONS = ['inbound', 'outbound'] as const;
 
@@ -1485,7 +1488,9 @@ export const MESSAGE_DIRECTIONS = ['inbound', 'outbound'] as const;
 // last_message_at, last_message_direction, last_message_id, last_message_preview, status,
 // status_at, title, updated_at), conversation_reads (last_read_at, updated_at). No DELETE.
 // S2 writes only `zalo_uid` identities (decision 12).
-// customer_assignees is read-only for spa_app until S3.
+// S3-02a, migration 0042: customer_assignees INSERT/DELETE, never UPDATE;
+// conversations SLA columns UPDATE. Both event tables are append-only with
+// column INSERT grants and server-stamped created_at: write them using explicit raw SQL.
 export const customers = pgTable(
   'customers',
   {
@@ -1625,8 +1630,19 @@ export const conversations = pgTable(
     lastMessageDirection: text('last_message_direction', { enum: MESSAGE_DIRECTIONS }),
     lastInboundAt: timestamp('last_inbound_at', { withTimezone: true }),
     ...timestamps(),
+    // Added by migration 0042.
+    awaitingReplySince: timestamp('awaiting_reply_since', { withTimezone: true }),
+    slaNotifiedSince: timestamp('sla_notified_since', { withTimezone: true }),
   },
   (t) => [
+    check(
+      'conversations_awaiting_user_only',
+      sql`${t.threadType} = 'user' OR ${t.awaitingReplySince} IS NULL`,
+    ),
+    uniqueIndex('conversations_branch_key').on(t.tenantId, t.id, t.branchId),
+    index('conversations_awaiting_idx')
+      .on(t.tenantId, t.branchId, t.awaitingReplySince)
+      .where(sql`${t.awaitingReplySince} IS NOT NULL`),
     unique('conversations_tenant_id_id_key').on(t.tenantId, t.id),
     uniqueIndex('conversations_message_account_key').on(t.tenantId, t.id, t.channelAccountId),
     unique('conversations_thread_key').on(t.tenantId, t.channelAccountId, t.threadType, t.threadId),
@@ -1704,6 +1720,122 @@ export const conversationReads = pgTable(
       foreignColumns: [users.tenantId, users.id],
     }),
     index('conversation_reads_user_idx').on(t.tenantId, t.userId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const customerAssigneeEvents = pgTable(
+  'customer_assignee_events',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    kind: text('kind', { enum: CUSTOMER_ASSIGNEE_KINDS }).notNull(),
+    action: text('action', { enum: CUSTOMER_ASSIGNEE_EVENT_ACTIONS }).notNull(),
+    source: text('source', { enum: CUSTOMER_ASSIGNEE_EVENT_SOURCES }).notNull(),
+    actorUserId: uuid('actor_user_id'),
+    conversationId: uuid('conversation_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('customer_assignee_events_tenant_id_id_key').on(t.tenantId, t.id),
+    check('customer_assignee_events_kind', sql`${t.kind} IN (${inList(CUSTOMER_ASSIGNEE_KINDS)})`),
+    check(
+      'customer_assignee_events_action',
+      sql`${t.action} IN (${inList(CUSTOMER_ASSIGNEE_EVENT_ACTIONS)})`,
+    ),
+    check(
+      'customer_assignee_events_source',
+      sql`${t.source} IN (${inList(CUSTOMER_ASSIGNEE_EVENT_SOURCES)})`,
+    ),
+    check(
+      'customer_assignee_events_manager_has_actor',
+      sql`${t.source} <> 'manager' OR ${t.actorUserId} IS NOT NULL`,
+    ),
+    foreignKey({
+      name: 'customer_assignee_events_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_assignee_events_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    foreignKey({
+      name: 'customer_assignee_events_actor_fk',
+      columns: [t.tenantId, t.actorUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    foreignKey({
+      name: 'customer_assignee_events_conversation_fk',
+      columns: [t.tenantId, t.conversationId],
+      foreignColumns: [conversations.tenantId, conversations.id],
+    }),
+    index('customer_assignee_events_customer_recent_idx').on(
+      t.tenantId,
+      t.customerId,
+      t.createdAt.desc(),
+    ),
+    index('customer_assignee_events_user_idx').on(t.tenantId, t.userId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const conversationResponseEvents = pgTable(
+  'conversation_response_events',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    conversationId: uuid('conversation_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    inboundAt: timestamp('inbound_at', { withTimezone: true }).notNull(),
+    respondedAt: timestamp('responded_at', { withTimezone: true }).notNull(),
+    responderUserId: uuid('responder_user_id'),
+    origin: text('origin', { enum: CONVERSATION_RESPONSE_ORIGINS }).notNull(),
+    responseSeconds: integer('response_seconds').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('conversation_response_events_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('conversation_response_events_inbound_key').on(
+      t.tenantId,
+      t.conversationId,
+      t.inboundAt,
+    ),
+    check(
+      'conversation_response_events_responded_after_inbound',
+      sql`${t.respondedAt} >= ${t.inboundAt}`,
+    ),
+    check(
+      'conversation_response_events_origin',
+      sql`${t.origin} IN (${inList(CONVERSATION_RESPONSE_ORIGINS)})`,
+    ),
+    check(
+      'conversation_response_events_responder_staff_only',
+      sql`${t.origin} = 'staff' OR ${t.responderUserId} IS NULL`,
+    ),
+    check(
+      'conversation_response_events_response_seconds_nonnegative',
+      sql`${t.responseSeconds} >= 0`,
+    ),
+    foreignKey({
+      name: 'conversation_response_events_conversation_fk',
+      columns: [t.tenantId, t.conversationId, t.branchId],
+      foreignColumns: [conversations.tenantId, conversations.id, conversations.branchId],
+    }),
+    foreignKey({
+      name: 'conversation_response_events_responder_fk',
+      columns: [t.tenantId, t.responderUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('conversation_response_events_branch_idx').on(t.tenantId, t.branchId, t.respondedAt),
+    index('conversation_response_events_responder_idx').on(
+      t.tenantId,
+      t.responderUserId,
+      t.respondedAt,
+    ),
     tenantIsolation(),
   ],
 ).enableRLS();
