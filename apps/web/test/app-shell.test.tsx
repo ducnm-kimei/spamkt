@@ -45,7 +45,7 @@ const ALL = { all: true, branchIds: [], assigned: false, own: false };
 function mockApi(options: {
   refresh: number;
   me?: unknown;
-  meHandler?: () => Response;
+  meHandler?: () => Response | Promise<Response>;
   extra?: (path: string) => Response | undefined;
 }) {
   const calls: string[] = [];
@@ -105,6 +105,29 @@ afterEach(() => {
 });
 
 describe('AppShell', () => {
+  it('shows loading shapes without a permission menu while /me is pending', async () => {
+    const calls = mockApi({
+      refresh: 200,
+      meHandler: () => new Promise<Response>(() => {}),
+    });
+    renderShell();
+    await waitFor(() => expect(calls).toContain('GET /api/me'));
+    const status = screen.getByRole('status');
+    expect(status.textContent).toBe('Đang tải…');
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+    expect(status.querySelector('[aria-hidden="true"]')).toBeTruthy();
+    expect(screen.queryByRole('navigation', { name: 'Menu chính' })).toBeNull();
+  });
+
+  it('offers the theme toggle without global search or a notification button', async () => {
+    mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
+    renderShell();
+    await screen.findByText('Nội dung trang');
+    expect(screen.getByRole('button', { name: /^Giao diện:/ })).toBeTruthy();
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Thông báo' })).toBeNull();
+  });
+
   it('sends an anonymous visitor to the login page, remembering where they were', async () => {
     pathname = '/khach-hang';
     search = 'trang=2';

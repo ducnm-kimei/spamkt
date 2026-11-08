@@ -3,10 +3,12 @@
 // and realtime reload as the Kênh Zalo page (one cache); re-evaluated every 30 s so a "disconnected
 // for more than 5 minutes" crossing shows without an event. [✕] hides the alerts on screen until
 // their state changes (in memory only). Nothing for anyone without channel.connect: no request.
+import { X } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { Notice } from '@/components/ui/notice';
 import { can, type Me } from '@/lib/auth/use-me';
 import { alertKey, ownerAlertsOf } from '@/lib/channel/alerts';
 import { isKnownReason, sessionStateKey, statusReasonKey } from '@/lib/channel/labels';
@@ -51,28 +53,29 @@ function OwnerAlertBar() {
       : t('alert.message', values);
 
   return (
-    <div className="border-b border-line bg-surface-raised">
-      <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-3 px-4 py-2 text-sm">
-        <p role="status" aria-live="polite" className="flex-1 font-medium">
-          <span aria-hidden="true">⚠ </span>
-          {message}
-          {shown.length > 1 ? ` ${t('alert.more', { count: shown.length - 1 })}` : null}
-        </p>
-        <Link
-          href="/cai-dat/kenh-zalo"
-          className={buttonVariants({ variant: 'outline', size: 'sm' })}
-        >
-          {t('alert.open')}
-        </Link>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={t('alert.dismiss')}
-          onClick={() => setDismissed(new Set([...dismissed, ...shown.map(alertKey)]))}
-        >
-          <span aria-hidden="true">✕</span>
-        </Button>
-      </div>
+    <div className="mx-auto w-full max-w-[1720px] px-[34px] pt-8 min-[761px]:max-[1350px]:px-[25px] min-[761px]:max-[1350px]:pt-[27px]">
+      <Notice tone="warning" live>
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="flex-1 font-medium">
+            {message}
+            {shown.length > 1 ? ` ${t('alert.more', { count: shown.length - 1 })}` : null}
+          </p>
+          <Link
+            href="/cai-dat/kenh-zalo"
+            className={buttonVariants({ variant: 'outline', size: 'sm', className: 'min-h-11' })}
+          >
+            {t('alert.open')}
+          </Link>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={t('alert.dismiss')}
+            onClick={() => setDismissed(new Set([...dismissed, ...shown.map(alertKey)]))}
+          >
+            <X aria-hidden="true" />
+          </Button>
+        </div>
+      </Notice>
     </div>
   );
 }
