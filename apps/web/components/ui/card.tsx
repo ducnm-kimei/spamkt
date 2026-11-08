@@ -9,7 +9,7 @@ export function Card({ className, ...props }: ComponentProps<'div'>) {
     <div
       data-slot="card"
       className={cn(
-        'flex flex-col gap-4 rounded-lg border border-line bg-surface-raised py-5 text-ink',
+        'flex flex-col gap-4 rounded-card shadow-card border border-line bg-surface-raised py-5 phone:py-[18px] text-ink',
         className,
       )}
       {...props}
@@ -19,7 +19,11 @@ export function Card({ className, ...props }: ComponentProps<'div'>) {
 
 export function CardHeader({ className, ...props }: ComponentProps<'div'>) {
   return (
-    <div data-slot="card-header" className={cn('flex flex-col gap-1 px-5', className)} {...props} />
+    <div
+      data-slot="card-header"
+      className={cn('flex flex-col gap-1 px-[22px] phone:px-[18px]', className)}
+      {...props}
+    />
   );
 }
 
@@ -49,14 +53,20 @@ export function CardDescription({ className, ...props }: ComponentProps<'p'>) {
 }
 
 export function CardContent({ className, ...props }: ComponentProps<'div'>) {
-  return <div data-slot="card-content" className={cn('px-5', className)} {...props} />;
+  return (
+    <div
+      data-slot="card-content"
+      className={cn('px-[22px] phone:px-[18px]', className)}
+      {...props}
+    />
+  );
 }
 
 export function CardFooter({ className, ...props }: ComponentProps<'div'>) {
   return (
     <div
       data-slot="card-footer"
-      className={cn('flex items-center gap-2 px-5', className)}
+      className={cn('flex items-center gap-2 px-[22px] phone:px-[18px]', className)}
       {...props}
     />
   );

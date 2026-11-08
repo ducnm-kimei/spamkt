@@ -14,11 +14,11 @@ export function Input({ className, type = 'text', ...props }: ComponentProps<'in
       data-slot="input"
       type={type}
       className={cn(
-        'flex h-10 w-full min-w-0 rounded-md border border-line bg-surface-raised px-3 py-2',
+        'flex h-11 w-full min-w-0 rounded-control border border-line bg-surface-raised px-3 py-2',
         'text-base text-ink placeholder:text-ink-muted pointer-fine:text-sm',
-        'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand',
+        'focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand',
         'disabled:cursor-not-allowed disabled:opacity-50',
-        'aria-invalid:border-2 aria-invalid:border-ink',
+        'aria-invalid:border-2 aria-invalid:border-danger',
         'file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-ink',
         className,
       )}
