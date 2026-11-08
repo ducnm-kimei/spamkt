@@ -312,3 +312,21 @@ describe('check-tokens CLI', { timeout: 30_000 }, () => {
     expect(npm.stderr).toContain('app/page.tsx:1:12: raw colour #fff');
   });
 });
+
+describe('manual theme token regressions', () => {
+  it('accepts alpha shadow tokens and reports ordinary CSS and component colours', () => {
+    const { hits } = scan({
+      'app/globals.css': [
+        '@theme {',
+        '  --color-shadow: oklch(25% 0.03 340 / 5%);',
+        '}',
+        '.card { box-shadow: 0 3px 8px oklch(25% 0.03 340 / 5%); }',
+      ].join('\n'),
+      'components/example.tsx': '<div className="bg-[red]" style={{ color: "red" }} />',
+    });
+    expect(hits).toHaveLength(3);
+    expect(hits.some((hit) => hit.startsWith('app/globals.css:2:'))).toBe(false);
+    expect(hits.some((hit) => hit.startsWith('app/globals.css:4:'))).toBe(true);
+    expect(hits.filter((hit) => hit.startsWith('components/example.tsx:'))).toHaveLength(2);
+  });
+});

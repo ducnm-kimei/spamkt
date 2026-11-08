@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import './globals.css';
+import { themeInitScript } from '../lib/theme/theme';
 import { brandColors } from '../lib/generated/brand-colors';
 import { DEFAULT_LOCALE } from '../lib/i18n';
 import { translator as t } from '../lib/i18n.server';
@@ -38,7 +39,18 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
-    <html lang={DEFAULT_LOCALE}>
+    <html lang={DEFAULT_LOCALE} suppressHydrationWarning>
+      <head>
+        <script
+          id="theme-init"
+          dangerouslySetInnerHTML={{
+            __html: themeInitScript({
+              light: brandColors.light.brand,
+              dark: brandColors.dark.brand,
+            }),
+          }}
+        />
+      </head>
       <body className="min-h-dvh bg-surface font-sans text-ink antialiased">
         {/* Client providers around the page only; the service worker registration needs neither.
             `now`: the render time, shared with hydration (lib/i18n-provider.tsx). */}

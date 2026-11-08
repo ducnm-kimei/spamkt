@@ -1,13 +1,19 @@
 @import 'tailwindcss';
 
 /*
- * Semantic colour tokens. Components use only these (bg-surface, text-ink, ...). Tailwind's named
- * palette is switched off, so `bg-red-500` generates nothing. Raw values (hex, colour functions,
- * Tailwind arbitrary colours, named colours in style objects) are rejected by `make web-check`
- * everywhere in apps/web except the `--color-*` declarations below. Token values are OKLCH, never hex.
+ * Semantic demo tokens: components use only these colours. Raw values belong exclusively on
+ * --color-* lines here (make web-check). Manual light/dark overrides system preference; both dark
+ * blocks stay identical. PWA hex values are generated from @theme and the manual dark block.
  */
+@custom-variant phone (@media (max-width: 760px));
+
 :root {
   color-scheme: light dark;
+  --app-bottom-offset: 0px;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
 }
 
 @theme {
@@ -19,13 +25,36 @@
   --color-ink-muted: oklch(46% 0.02 330);
   --color-brand: oklch(52% 0.15 350);
   --color-brand-ink: oklch(99% 0 0);
+  --color-brand-soft: oklch(95.7% 0.027 350);
+  --color-brand-deep: oklch(31% 0.075 345);
+  --color-success: oklch(48% 0.095 165);
+  --color-success-soft: oklch(95% 0.025 165);
+  --color-warning: oklch(53% 0.11 73);
+  --color-warning-soft: oklch(97% 0.03 80);
+  --color-danger: oklch(53% 0.17 20);
+  --color-danger-soft: oklch(96% 0.025 20);
+  --color-lilac: oklch(93% 0.035 300);
+  --color-peach: oklch(94% 0.036 55);
+  --color-shadow: oklch(25% 0.03 340 / 5%);
+  --color-overlay: oklch(18% 0.02 330 / 40%);
+  --color-hero: oklch(95% 0.023 350);
 
-  /* System fonts only: no remote font download (fast PWA start on 4G). */
+  /* System fonts only: no remote download on the PWA startup path. */
   --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-display: Georgia, 'Times New Roman', serif;
+  --radius-card: 14px;
+  --radius-control: 9px;
+  --radius-badge: 6px;
+  --radius-dialog: 18px;
+  --radius-menu: 8px;
+  --shadow-card: 0 3px 8px var(--color-shadow);
+  --shadow-dialog: 0 20px 80px var(--color-shadow);
+  --shadow-toast: 0 12px 50px var(--color-shadow);
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
     --color-surface: oklch(19% 0.012 330);
     --color-surface-raised: oklch(24% 0.014 330);
     --color-line: oklch(34% 0.016 330);
@@ -33,5 +62,74 @@
     --color-ink-muted: oklch(76% 0.012 340);
     --color-brand: oklch(72% 0.13 350);
     --color-brand-ink: oklch(18% 0.02 330);
+    --color-brand-soft: oklch(29% 0.04 350);
+    --color-brand-deep: oklch(87% 0.07 350);
+    --color-success: oklch(77% 0.1 165);
+    --color-success-soft: oklch(26% 0.035 165);
+    --color-warning: oklch(80% 0.1 73);
+    --color-warning-soft: oklch(29% 0.035 73);
+    --color-danger: oklch(76% 0.13 20);
+    --color-danger-soft: oklch(29% 0.035 20);
+    --color-lilac: oklch(32% 0.04 300);
+    --color-peach: oklch(33% 0.04 55);
+    --color-hero: oklch(27% 0.035 350);
+    --color-shadow: oklch(10% 0 0 / 20%);
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --color-surface: oklch(19% 0.012 330);
+  --color-surface-raised: oklch(24% 0.014 330);
+  --color-line: oklch(34% 0.016 330);
+  --color-ink: oklch(95% 0.006 340);
+  --color-ink-muted: oklch(76% 0.012 340);
+  --color-brand: oklch(72% 0.13 350);
+  --color-brand-ink: oklch(18% 0.02 330);
+  --color-brand-soft: oklch(29% 0.04 350);
+  --color-brand-deep: oklch(87% 0.07 350);
+  --color-success: oklch(77% 0.1 165);
+  --color-success-soft: oklch(26% 0.035 165);
+  --color-warning: oklch(80% 0.1 73);
+  --color-warning-soft: oklch(29% 0.035 73);
+  --color-danger: oklch(76% 0.13 20);
+  --color-danger-soft: oklch(29% 0.035 20);
+  --color-lilac: oklch(32% 0.04 300);
+  --color-peach: oklch(33% 0.04 55);
+  --color-hero: oklch(27% 0.035 350);
+  --color-shadow: oklch(10% 0 0 / 20%);
+}
+
+/* QR and other future light-only regions must also reset inherited dark tokens. */
+.theme-force-light {
+  color-scheme: light;
+  --color-surface: oklch(98.5% 0.006 340);
+  --color-surface-raised: oklch(100% 0 0);
+  --color-line: oklch(90% 0.012 340);
+  --color-ink: oklch(24% 0.02 330);
+  --color-ink-muted: oklch(46% 0.02 330);
+  --color-brand: oklch(52% 0.15 350);
+  --color-brand-ink: oklch(99% 0 0);
+  --color-brand-soft: oklch(95.7% 0.027 350);
+  --color-brand-deep: oklch(31% 0.075 345);
+  --color-success: oklch(48% 0.095 165);
+  --color-success-soft: oklch(95% 0.025 165);
+  --color-warning: oklch(53% 0.11 73);
+  --color-warning-soft: oklch(97% 0.03 80);
+  --color-danger: oklch(53% 0.17 20);
+  --color-danger-soft: oklch(96% 0.025 20);
+  --color-lilac: oklch(93% 0.035 300);
+  --color-peach: oklch(94% 0.036 55);
+  --color-shadow: oklch(25% 0.03 340 / 5%);
+  --color-overlay: oklch(18% 0.02 330 / 40%);
+  --color-hero: oklch(95% 0.023 350);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
   }
 }

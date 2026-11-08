@@ -119,9 +119,12 @@ describe('I18nProvider (client components)', () => {
 
 describe('root layout', () => {
   const layout = () =>
-    RootLayout({ children: 'page' }) as ReactElement<{ lang: string; children: ReactElement }>;
+    RootLayout({ children: 'page' }) as ReactElement<{ lang: string; children: ReactElement[] }>;
   const bodyChildren = () => {
-    const body = layout().props.children as ReactElement<{ children: ReactNode }>;
+    // The theme init script adds a head sibling; select body instead of assuming a sole child.
+    const body = layout().props.children.find((child) => child.type === 'body') as ReactElement<{
+      children: ReactNode;
+    }>;
     return [body.props.children].flat().filter(isValidElement) as ReactElement<{
       children: ReactNode;
       now?: Date;
