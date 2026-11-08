@@ -1,6 +1,11 @@
+import { INBOX_FIXTURE_CONVERSATION_ID } from './ui-shots-fixtures.mjs';
+
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
+/** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number}} ShotStep */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, note: string, fixture?: 'inbox', steps?: ShotStep[]}} ShotRoute */
+/** @type {ReadonlyArray<Readonly<ShotRoute>>} */
 export const routes = Object.freeze(
-  [
+  /** @type {ShotRoute[]} */ ([
     { id: 'login', productPath: '/dang-nhap', demoHash: '#/login', auth: 'none', note: '' },
     {
       id: 'activation',
@@ -24,6 +29,36 @@ export const routes = Object.freeze(
       note: 'không có trong demo',
     },
     { id: 'inbox', productPath: '/hop-chat', demoHash: '#/chat', auth: 'tenant', note: '' },
+    {
+      id: 'inbox-data',
+      productPath: '/hop-chat',
+      demoHash: '#/chat',
+      auth: 'tenant',
+      fixture: 'inbox',
+      steps: [],
+      note: 'dữ liệu giả của công cụ chụp',
+    },
+    {
+      id: 'inbox-thread',
+      productPath: `/hop-chat/${INBOX_FIXTURE_CONVERSATION_ID}`,
+      demoHash: '#/chat',
+      auth: 'tenant',
+      fixture: 'inbox',
+      steps: [{ side: 'demo', selector: '.conversation' }],
+      note: 'như inbox-data',
+    },
+    {
+      id: 'inbox-panel',
+      productPath: `/hop-chat/${INBOX_FIXTURE_CONVERSATION_ID}`,
+      demoHash: '#/chat',
+      auth: 'tenant',
+      fixture: 'inbox',
+      steps: [
+        { side: 'demo', selector: '.conversation' },
+        { side: 'both', role: 'button', name: '^Thông tin khách', maxWidth: 1100 },
+      ],
+      note: 'sheet/hộp thoại thông tin khách dưới 1100 px',
+    },
     { id: 'staff', productPath: '/nhan-vien', demoHash: '#/staff', auth: 'tenant', note: '' },
     { id: 'roles', productPath: '/vai-tro', demoHash: '#/staff', auth: 'tenant', note: '' },
     { id: 'settings', productPath: '/cai-dat', demoHash: '#/settings', auth: 'tenant', note: '' },
@@ -35,7 +70,7 @@ export const routes = Object.freeze(
       note: '',
     },
     { id: 'audit', productPath: '/cai-dat/nhat-ky', demoHash: '#/audit', auth: 'tenant', note: '' },
-  ].map((route) => Object.freeze(route)),
+  ]).map((route) => Object.freeze(route)),
 );
 
 /** @param {string[]} argv @param {Record<string, string | undefined>} env */

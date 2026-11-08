@@ -9,6 +9,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { parseArgs, planShots, routes } from '../../apps/web/tooling/ui-shots-plan.mjs';
 
+import { inboxFixture } from '../../apps/web/tooling/ui-shots-fixtures.mjs';
+
 const env = process.env;
 const productOrigin = 'http://demo.spa.localhost';
 const demoOrigin = 'http://127.0.0.1:4173';
@@ -82,6 +84,21 @@ async function capture(browser, shot, out) {
       key: shot.side === 'product' ? 'spamkt-theme' : 'spamkt-demo-theme', mode: shot.mode,
     });
     const page = await context.newPage();
+    if (route.fixture === 'inbox' && shot.side === 'product') {
+      for (const pattern of ['**/api/conversations**', '**/api/messages/**', '**/api/channel-accounts/status**']) {
+        await page.route(pattern, async (intercept) => {
+          const request = intercept.request();
+          const url = new URL(request.url());
+          // Page handlers take precedence over the context origin guard.
+          if (url.origin !== origin) return intercept.abort();
+          const result = inboxFixture(url.pathname + url.search, request.method());
+          await intercept.fulfill({
+            status: result?.status ?? 404, contentType: 'application/json',
+            body: JSON.stringify(result?.body ?? { code: 'UI_SHOTS_NOT_FOUND' }),
+          });
+        });
+      }
+    }
     page.setDefaultTimeout(30000);
     page.setDefaultNavigationTimeout(60000);
     if (shot.side === 'product' && route.auth === 'tenant') {
@@ -101,6 +118,13 @@ async function capture(browser, shot, out) {
     if (response && !response.ok()) throw new Error('navigation failed');
     if (shot.side === 'product' && new URL(page.url()).pathname !== route.productPath) throw new Error('unexpected redirect');
     if (shot.side === 'demo' && new URL(page.url()).hash !== route.demoHash) throw new Error('unexpected redirect');
+    for (const step of route.steps ?? []) {
+      if (step.side !== 'both' && step.side !== shot.side) continue;
+      if (step.maxWidth !== undefined && step.maxWidth < shot.width) continue;
+      if (step.selector) await page.locator(step.selector).first().click();
+      else await page.getByRole(step.role, { name: new RegExp(step.name) }).first().click();
+      await page.waitForLoadState('networkidle');
+    }
     // The demo login ships fake filled credentials: remove them from comparison images too.
     if (shot.side === 'demo' && shot.id === 'login') {
       await page.locator('input[autocomplete="current-password"]').fill('');
