@@ -2038,7 +2038,9 @@ export const consents = pgTable(
     textVersion: text('text_version').notNull(),
     method: text('method', { enum: CONSENT_METHODS }).notNull(),
     recordedBy: uuid('recorded_by').notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
   },
   (t) => [
     unique('consents_tenant_id_id_key').on(t.tenantId, t.id),
@@ -2086,7 +2088,9 @@ export const customerClinicalNotes = pgTable(
     keyVersion: integer('key_version').notNull(),
     authorUserId: uuid('author_user_id').notNull(),
     appointmentId: uuid('appointment_id'),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
   },
   (t) => [
     unique('customer_clinical_notes_tenant_id_id_key').on(t.tenantId, t.id),

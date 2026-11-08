@@ -95,10 +95,10 @@ BEGIN
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'User','test@spa.vn');
  INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (cust,a,ba,'manual');
- INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by,created_at) VALUES (gen_random_uuid(),a,cust,ba,'clinical_data','granted','v1','staff_attested',ua,now() - interval '2 minutes');
+ INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by) VALUES (gen_random_uuid(),a,cust,ba,'clinical_data','granted','v1','staff_attested',ua);
  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',40),'hex'),1,ua,gen_random_uuid());
- INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by,created_at) VALUES (gen_random_uuid(),a,cust,ba,'clinical_data','granted','v1','customer_link',ua,now() - interval '2 minutes');
- INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by,created_at) VALUES (gen_random_uuid(),a,cust,ba,'clinical_data','granted','v1','paper',ua,now() - interval '2 minutes');
+ INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by) VALUES (gen_random_uuid(),a,cust,ba,'clinical_data','granted','v1','customer_link',ua);
+ INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by) VALUES (gen_random_uuid(),a,cust,ba,'clinical_data','granted','v1','paper',ua);
  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'session_note',decode(repeat('ab',40),'hex'),1,ua,gen_random_uuid());
  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',33),'hex'),1,ua,gen_random_uuid());
  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',16416),'hex'),1,ua,gen_random_uuid());
@@ -162,14 +162,22 @@ BEGIN
   INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',40),'hex'),1,ub,gen_random_uuid());
   RAISE EXCEPTION 'expected 23503: INSERT';
  EXCEPTION WHEN sqlstate '23503' THEN NULL; END;
- -- Earlier consent fixtures are backdated because now() is transaction-stable.
- INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by,created_at)
- VALUES (gen_random_uuid(),a,cust,ba,'clinical_data','granted','v1','staff_attested',ua,now() - interval '1 minute');
+ -- Same transaction, default timestamps only. The later row deliberately has a lower UUID:
+ -- now() ties both timestamps and makes the granted row win instead of the withdrawal.
  INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by)
- VALUES (gen_random_uuid(),a,cust,ba,'clinical_data','withdrawn','v1','staff_attested',ua);
+ VALUES ('ffffffff-ffff-7fff-bfff-ffffffffffff',a,cust,ba,'clinical_data','granted','v1','staff_attested',ua);
+ PERFORM pg_sleep(0.001); -- Separate wall-clock timestamps even on a coarse clock.
+ INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by)
+ VALUES ('00000000-0000-7000-8000-000000000001',a,cust,ba,'clinical_data','withdrawn','v1','staff_attested',ua);
  SELECT status INTO got FROM consents WHERE customer_id = cust AND kind = 'clinical_data'
  ORDER BY created_at DESC, id DESC LIMIT 1;
  IF got IS DISTINCT FROM 'withdrawn' THEN RAISE EXCEPTION 'latest consent is %', got; END IF;
+ FOREACH tbl IN ARRAY tables LOOP
+  SELECT pg_get_expr(d.adbin, d.adrelid) INTO got
+  FROM pg_attrdef d JOIN pg_attribute c ON c.attrelid = d.adrelid AND c.attnum = d.adnum
+  WHERE d.adrelid = tbl AND c.attname = 'created_at';
+  IF got IS DISTINCT FROM 'clock_timestamp()' THEN RAISE EXCEPTION '%: created_at default is %', tbl,got; END IF;
+ END LOOP;
  BEGIN
   UPDATE consents SET status = 'withdrawn';
   RAISE EXCEPTION 'expected 42501: UPDATE';
