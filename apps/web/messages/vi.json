@@ -130,6 +130,7 @@
   },
   "account": {
     "title": "Tài khoản của tôi",
+    "description": "Thông tin đăng nhập và các thiết bị của bạn.",
     "profile": {
       "title": "Thông tin",
       "name": "Họ tên",
@@ -752,7 +753,10 @@
     }
   },
   "audit": {
-    "title": "Nhật ký thao tác",
+    "title": "Nhật ký hoạt động",
+    "eyebrow": "Minh bạch trong từng thao tác",
+    "appendOnly": "Nhật ký chỉ được ghi nối tiếp, không thể sửa hoặc xóa.",
+    "emptyTitle": "Một khoảng lặng nhỏ",
     "intro": "Ai đã làm gì và lúc nào trong spa của bạn. Thông tin cá nhân không được lưu trong nhật ký; trường đã đổi chỉ hiện \"đã thay đổi\".",
     "loading": "Đang tải…",
     "loadError": "Không tải được nhật ký.",

@@ -86,7 +86,7 @@ describe('audit log page', () => {
       }),
     );
     renderPage();
-    const table = await screen.findByRole('region', { name: 'Nhật ký thao tác' });
+    const table = await screen.findByRole('region', { name: 'Nhật ký hoạt động' });
     expect(within(table).getByText('Tạo vai trò')).toBeTruthy();
     expect(screen.getByText('đã thay đổi')).toBeTruthy();
     expect(screen.getByText('customer.view (branch)')).toBeTruthy();
