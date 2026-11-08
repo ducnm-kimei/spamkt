@@ -31,6 +31,7 @@ import {
   boolean,
   check,
   customType,
+  date,
   foreignKey,
   index,
   inet,
@@ -1473,6 +1474,9 @@ export const channelAccountStatusEvents = pgTable(
   ],
 ).enableRLS();
 
+export const CUSTOMER_GENDERS = ['male', 'female', 'other', 'unknown'] as const;
+export const CUSTOMER_TIERS = ['new', 'loyal', 'vip'] as const;
+export const CUSTOMER_STAGES = ['consulting', 'booked', 'in_treatment', 'dormant'] as const;
 export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking'] as const;
 export const CUSTOMER_IDENTITY_KINDS = ['zalo_uid', 'phone'] as const;
 export const CUSTOMER_ASSIGNEE_KINDS = ['sale', 'technician', 'doctor'] as const;
@@ -1491,6 +1495,10 @@ export const MESSAGE_DIRECTIONS = ['inbound', 'outbound'] as const;
 // S3-02a, migration 0042: customer_assignees INSERT/DELETE, never UPDATE;
 // conversations SLA columns UPDATE. Both event tables are append-only with
 // column INSERT grants and server-stamped created_at: write them using explicit raw SQL.
+// S3-03a, migration 0044: profile/merge/version column UPDATEs; identities UPDATE
+// customer_id/display_name/updated_at and DELETE only phone (delete_guard).
+// Set merged_into_id first, then move identities/conversations (customer_follows_merge),
+// then flatten children. customer_merges is append-only: INSERT with explicit raw SQL columns.
 export const customers = pgTable(
   'customers',
   {
@@ -1500,6 +1508,16 @@ export const customers = pgTable(
     primaryBranchId: uuid('primary_branch_id').notNull(),
     source: text('source', { enum: CUSTOMER_SOURCES }).notNull(),
     ...timestamps(),
+    fullName: text('full_name'),
+    birthDate: date('birth_date', { mode: 'string' }),
+    gender: text('gender', { enum: CUSTOMER_GENDERS }).notNull().default('unknown'),
+    address: text('address'),
+    tier: text('tier', { enum: CUSTOMER_TIERS }).notNull().default('new'),
+    stage: text('stage', { enum: CUSTOMER_STAGES }).notNull().default('consulting'),
+    customFields: jsonb('custom_fields').$type<Record<string, unknown>>().notNull().default({}),
+    mergedIntoId: uuid('merged_into_id'),
+    mergedAt: timestamp('merged_at', { withTimezone: true }),
+    version: integer('version').notNull().default(1),
   },
   (t) => [
     unique('customers_tenant_id_id_key').on(t.tenantId, t.id),
@@ -1511,6 +1529,38 @@ export const customers = pgTable(
       foreignColumns: [branches.tenantId, branches.id],
     }),
     index('customers_primary_branch_idx').on(t.tenantId, t.primaryBranchId),
+    check('customers_full_name_length', sql`char_length(${t.fullName}) BETWEEN 1 AND 200`),
+    check('customers_address_length', sql`char_length(${t.address}) <= 500`),
+    check('customers_gender', sql`${t.gender} IN (${inList(CUSTOMER_GENDERS)})`),
+    check('customers_tier', sql`${t.tier} IN (${inList(CUSTOMER_TIERS)})`),
+    check('customers_stage', sql`${t.stage} IN (${inList(CUSTOMER_STAGES)})`),
+    check('customers_custom_fields_object', sql`jsonb_typeof(${t.customFields}) = 'object'`),
+    check('customers_custom_fields_size', sql`pg_column_size(${t.customFields}) <= 16384`),
+    check('customers_not_merged_into_self', sql`${t.mergedIntoId} <> ${t.id}`),
+    check('customers_merged_pair', sql`(${t.mergedIntoId} IS NULL) = (${t.mergedAt} IS NULL)`),
+    check('customers_version_positive', sql`${t.version} >= 1`),
+    foreignKey({
+      name: 'customers_merged_into_fk',
+      columns: [t.tenantId, t.mergedIntoId],
+      foreignColumns: [t.tenantId, t.id],
+    }),
+    index('customers_recent_idx')
+      .on(t.tenantId, t.createdAt.desc(), t.id.desc())
+      .where(sql`${t.mergedIntoId} IS NULL`),
+    index('customers_branch_recent_idx')
+      .on(t.tenantId, t.primaryBranchId, t.createdAt.desc(), t.id.desc())
+      .where(sql`${t.mergedIntoId} IS NULL`),
+    index('customers_name_idx')
+      .on(
+        t.tenantId,
+        sql`public.customer_name_fold(COALESCE(${t.fullName}, ${t.displayName})) text_pattern_ops`,
+      )
+      .where(sql`${t.mergedIntoId} IS NULL`),
+    index('customers_tier_idx').on(t.tenantId, t.tier),
+    index('customers_stage_idx').on(t.tenantId, t.stage),
+    index('customers_merged_into_idx')
+      .on(t.tenantId, t.mergedIntoId)
+      .where(sql`${t.mergedIntoId} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();
@@ -1569,6 +1619,9 @@ export const customerIdentities = pgTable(
       .on(t.tenantId, t.valueBidx)
       .where(sql`${t.kind} = 'phone'`),
     index('customer_identities_customer_idx').on(t.tenantId, t.customerId),
+    index('customer_identities_phone_tail_idx')
+      .on(t.tenantId, sql`right(${t.value}, 4)`)
+      .where(sql`${t.kind} = 'phone'`),
     tenantIsolation(),
   ],
 ).enableRLS();
@@ -1779,6 +1832,42 @@ export const customerAssigneeEvents = pgTable(
       t.createdAt.desc(),
     ),
     index('customer_assignee_events_user_idx').on(t.tenantId, t.userId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const customerMerges = pgTable(
+  'customer_merges',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    keptCustomerId: uuid('kept_customer_id').notNull(),
+    mergedCustomerId: uuid('merged_customer_id').notNull(),
+    actorUserId: uuid('actor_user_id').notNull(),
+    moved: jsonb('moved').$type<Record<string, number>>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('customer_merges_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('customer_merges_merged_once').on(t.tenantId, t.mergedCustomerId),
+    check('customer_merges_distinct', sql`${t.keptCustomerId} <> ${t.mergedCustomerId}`),
+    check('customer_merges_moved_object', sql`jsonb_typeof(${t.moved}) = 'object'`),
+    foreignKey({
+      name: 'customer_merges_kept_fk',
+      columns: [t.tenantId, t.keptCustomerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_merges_merged_fk',
+      columns: [t.tenantId, t.mergedCustomerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_merges_actor_fk',
+      columns: [t.tenantId, t.actorUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('customer_merges_kept_recent_idx').on(t.tenantId, t.keptCustomerId, t.createdAt.desc()),
     tenantIsolation(),
   ],
 ).enableRLS();
