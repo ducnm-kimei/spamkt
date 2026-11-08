@@ -1880,6 +1880,142 @@ export const customerMerges = pgTable(
   ],
 ).enableRLS();
 
+// S3-03b, migration 0045. spa_app: SELECT/INSERT tag and field definitions;
+// UPDATE only tag name/color/archived_at/updated_at and field label/options/sort_order/archived_at/version/updated_at.
+// customer_tags: SELECT/INSERT/DELETE, no UPDATE. customer_notes: SELECT, column INSERT only
+// (use raw SQL with id/tenant_id/customer_id/author_user_id/body), UPDATE deleted_at/updated_at only.
+// definition_final makes key/type immutable for every role. Notes exclude skin/health data.
+export const CUSTOMER_TAG_COLORS = [
+  'rose',
+  'amber',
+  'emerald',
+  'sky',
+  'violet',
+  'slate',
+  'orange',
+  'teal',
+] as const;
+export const CUSTOMER_FIELD_TYPES = ['text', 'number', 'date', 'select', 'boolean'] as const;
+
+export const customerTagDefs = pgTable(
+  'customer_tag_defs',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    name: text('name').notNull(),
+    color: text('color', { enum: CUSTOMER_TAG_COLORS }).notNull(),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_tag_defs_tenant_id_id_key').on(t.tenantId, t.id),
+    check('customer_tag_defs_name_length', sql`char_length(${t.name}) BETWEEN 1 AND 40`),
+    check('customer_tag_defs_color', sql`${t.color} IN (${inList(CUSTOMER_TAG_COLORS)})`),
+    uniqueIndex('customer_tag_defs_name_key').on(t.tenantId, sql`lower(${t.name})`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const customerTags = pgTable(
+  'customer_tags',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    tagId: uuid('tag_id').notNull(),
+    createdBy: uuid('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: 'customer_tags_pkey', columns: [t.tenantId, t.customerId, t.tagId] }),
+    foreignKey({
+      name: 'customer_tags_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_tags_tag_fk',
+      columns: [t.tenantId, t.tagId],
+      foreignColumns: [customerTagDefs.tenantId, customerTagDefs.id],
+    }),
+    foreignKey({
+      name: 'customer_tags_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('customer_tags_tag_idx').on(t.tenantId, t.tagId, t.customerId),
+    index('customer_tags_created_by_idx').on(t.tenantId, t.createdBy),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const customerFieldDefs = pgTable(
+  'customer_field_defs',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    key: text('key').notNull(),
+    label: text('label').notNull(),
+    type: text('type', { enum: CUSTOMER_FIELD_TYPES }).notNull(),
+    options: jsonb('options').$type<string[]>(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_field_defs_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('customer_field_defs_key').on(t.tenantId, t.key),
+    check('customer_field_defs_key_format', sql`${t.key} ~ '^[a-z][a-z0-9_]{1,39}$'`),
+    check('customer_field_defs_label_length', sql`char_length(${t.label}) BETWEEN 1 AND 60`),
+    check('customer_field_defs_type', sql`${t.type} IN (${inList(CUSTOMER_FIELD_TYPES)})`),
+    check(
+      'customer_field_defs_options_match_type',
+      sql`(${t.type} = 'select') = (${t.options} IS NOT NULL)`,
+    ),
+    check(
+      'customer_field_defs_options_array',
+      sql`${t.options} IS NULL OR jsonb_typeof(${t.options}) = 'array'`,
+    ),
+    check('customer_field_defs_version_positive', sql`${t.version} >= 1`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const customerNotes = pgTable(
+  'customer_notes',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    authorUserId: uuid('author_user_id').notNull(),
+    body: text('body').notNull(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_notes_tenant_id_id_key').on(t.tenantId, t.id),
+    check('customer_notes_body_length', sql`char_length(${t.body}) BETWEEN 1 AND 4000`),
+    foreignKey({
+      name: 'customer_notes_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_notes_author_fk',
+      columns: [t.tenantId, t.authorUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('customer_notes_customer_recent_idx').on(
+      t.tenantId,
+      t.customerId,
+      sql`${t.createdAt} DESC`,
+      sql`${t.id} DESC`,
+    ),
+    index('customer_notes_author_idx').on(t.tenantId, t.authorUserId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 export const conversationResponseEvents = pgTable(
   'conversation_response_events',
   {

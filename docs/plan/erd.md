@@ -147,10 +147,10 @@ Role mới **`spa_gateway`** (Q-21 (a), chốt 02/11): không superuser, không 
 | `conversation_response_events` (S3-02a, migration 0042) | tenant, append-only | SELECT, INSERT (không `created_at`); không UPDATE/DELETE | — | — | trigger `append_only` (hàm dùng chung `refuse_update_delete()`, migration 0042) + `refuse_truncate()`; quyết định 23 |
 | `push_subscriptions` (S3-05) | tenant | SELECT, INSERT, DELETE; UPDATE chỉ `user_id`, `session_id`, `platform`, `device_label`, `endpoint_enc`, `p256dh_enc`, `auth_enc`, `key_version`, `last_success_at`, `last_failure_at`, `failure_count`, `updated_at` | — | — | quyết định 25; `endpoint_bidx` bất biến (upsert theo nó) |
 | `user_notification_settings` (S3-05) | tenant | SELECT, INSERT; UPDATE mọi cột trừ `tenant_id`, `user_id`, `created_at`; không DELETE | — | — | `refuse_truncate()` |
-| `customer_notes` (S3-03) | tenant | SELECT, INSERT (không `created_at`); UPDATE chỉ `deleted_at`, `updated_at`; không DELETE | — | — | như `internal_notes`: trigger chặn đổi `body`, `deleted_at` giữ giá trị đầu |
-| `customer_tag_defs` (S3-03) | tenant | SELECT, INSERT; UPDATE chỉ `name`, `color`, `archived_at`, `updated_at`; không DELETE | — | — | `refuse_truncate()` |
-| `customer_tags` (S3-03) | tenant | SELECT, INSERT, DELETE; không UPDATE | — | — | `refuse_truncate()` |
-| `customer_field_defs` (S3-03) | tenant | SELECT, INSERT; UPDATE chỉ `label`, `options`, `sort_order`, `archived_at`, `version`, `updated_at`; không DELETE | — | — | `key`, `type` bất biến (không có quyền UPDATE) |
+| `customer_notes` (S3-03b, migration 0045) | tenant | SELECT, INSERT theo cột (không `created_at`, `deleted_at`, `updated_at`); UPDATE chỉ `deleted_at`, `updated_at`; không DELETE | — | — | như `internal_notes`: trigger chặn đổi `body`, `deleted_at` giữ giá trị đầu |
+| `customer_tag_defs` (S3-03b, migration 0045) | tenant | SELECT, INSERT; UPDATE chỉ `name`, `color`, `archived_at`, `updated_at`; không DELETE | — | — | `refuse_truncate()` |
+| `customer_tags` (S3-03b, migration 0045) | tenant | SELECT, INSERT, DELETE; không UPDATE | — | — | `refuse_truncate()` |
+| `customer_field_defs` (S3-03b, migration 0045) | tenant | SELECT, INSERT; UPDATE chỉ `label`, `options`, `sort_order`, `archived_at`, `version`, `updated_at`; không DELETE | — | — | `key`, `type` bất biến; trigger `definition_final` (`refuse_column_change('key','type')`) |
 | `customer_merges` (S3-03a, migration 0044) | tenant, append-only | SELECT, INSERT (không `created_at`); không UPDATE/DELETE | — | — | trigger `append_only` + `refuse_truncate()` |
 | `consents` (S3-04) | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); không UPDATE/DELETE | — | — | trigger chặn UPDATE/DELETE/TRUNCATE (cả chủ bảng) |
 | `customer_clinical_profiles` (S3-04) | tenant, nhạy cảm | SELECT, INSERT; UPDATE chỉ `skin_condition_enc`, `allergies_enc`, `contraindications_enc`, `key_version`, `version`, `updated_by`, `updated_at`; không DELETE | — | — | `refuse_truncate()`; quyết định 27, 31 |
@@ -462,19 +462,19 @@ Quy tắc ghi S3 (S3-01 bổ sung; S3-02a cấp quyền ở migration 0042, quy�
 
 Các bảng S3-03 dưới đây: `id uuid` (UUID v7) trừ bảng PK tổng hợp, `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, mọi FK là FK tổng hợp `(tenant_id, …)`, ENABLE + FORCE RLS + policy `tenant_isolation` + GRANT cùng migration, `refuse_truncate()`; quyền ở mục 2.1 (`spa_gateway`, `spa_platform`, `spa_relay` không quyền).
 
-### `customer_notes` (S3-03)
+### `customer_notes` (S3-03b, migration 0045)
 
 Ghi chú khách thường (sở thích, lưu ý chăm sóc), **không** phải dữ liệu da/sức khỏe: nội dung da/sức khỏe cấm nhập ở đây, giao diện nhắc dùng mục "Chăm sóc chuyên môn" (mục 13). `id`, `tenant_id`, `customer_id` (FK `(tenant_id, customer_id)` → `customers`), `author_user_id` (FK `(tenant_id, author_user_id)` → `users`), `body` text not null (CHECK 1–4000 ký tự; trigger chặn UPDATE `body`, kể cả chủ bảng), `deleted_at` (xóa mềm, `keep_once_set`; DTO ẩn `body`), `created_at` (server đặt), `updated_at`. Không sửa nội dung. Index `(tenant_id, customer_id, created_at desc, id desc)`, `(tenant_id, author_user_id)`. Quyền như `internal_notes`. Nội dung không vào log, audit, outbox.
 
-### `customer_tag_defs` (S3-03)
+### `customer_tag_defs` (S3-03b, migration 0045)
 
-`id`, `tenant_id`, `name` text not null (CHECK 1–40 ký tự), `color` text not null (CHECK thuộc danh sách cố định `rose`, `amber`, `emerald`, `sky`, `violet`, `slate`, `orange`, `teal`), `archived_at` timestamptz, `created_at`, `updated_at`. Unique index `(tenant_id, lower(name))`. Tối đa 100 mỗi tenant (kiểm ở service dưới khóa `tenants` `FOR UPDATE`). Lưu trữ thay vì xóa: nhãn lưu trữ không gắn mới, vẫn hiện trên khách đã gắn. Sửa danh mục: `tenant.settings`.
+`id`, `tenant_id`, `name` text not null (CHECK 1–40 ký tự), `color` text not null (CHECK thuộc danh sách cố định `rose`, `amber`, `emerald`, `sky`, `violet`, `slate`, `orange`, `teal`), `archived_at` timestamptz, `created_at`, `updated_at`. Unique index `customer_tag_defs_name_key (tenant_id, lower(name))`. Tối đa 100 mỗi tenant (kiểm ở service dưới khóa `tenants` `FOR UPDATE`). Lưu trữ thay vì xóa: nhãn lưu trữ không gắn mới, vẫn hiện trên khách đã gắn. Sửa danh mục: `tenant.settings`.
 
-### `customer_tags` (S3-03)
+### `customer_tags` (S3-03b, migration 0045)
 
 `tenant_id`, `customer_id` (FK `(tenant_id, customer_id)` → `customers`), `tag_id` (FK `(tenant_id, tag_id)` → `customer_tag_defs`), `created_by` (FK `(tenant_id, created_by)` → `users`), `created_at`. PK `(tenant_id, customer_id, tag_id)`; index `(tenant_id, tag_id, customer_id)` (lọc theo nhãn), `(tenant_id, created_by)`. Gắn/gỡ cần `customer.edit` trong phạm vi.
 
-### `customer_field_defs` (S3-03)
+### `customer_field_defs` (S3-03b, migration 0045)
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
@@ -487,6 +487,8 @@ Ghi chú khách thường (sở thích, lưu ý chăm sóc), **không** phải d
 | `archived_at` | timestamptz | trường lưu trữ ẩn khỏi form, giá trị trong `custom_fields` vẫn giữ |
 | `version` | integer not null default 1 | khóa lạc quan |
 | `created_at`, `updated_at` | timestamptz | |
+
+Ràng buộc `customer_field_defs_key`, `customer_field_defs_key_format`, `customer_field_defs_label_length`, `customer_field_defs_type`, `customer_field_defs_options_match_type`, `customer_field_defs_options_array`, `customer_field_defs_version_positive`. Trigger `definition_final` (`refuse_column_change('key','type')`) chặn đổi cả với chủ bảng.
 
 Tối đa 30 mỗi tenant (service). Giá trị nằm ở `customers.custom_fields[key]`, server kiểm theo `type`/`options`; khóa không có định nghĩa bị từ chối. Không lưu dữ liệu da/sức khỏe ở đây (giao diện cấm). Sửa: `tenant.settings`.
 
