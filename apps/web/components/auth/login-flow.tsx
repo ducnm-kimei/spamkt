@@ -11,7 +11,7 @@ import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { safeNextPath } from '@/lib/auth/safe-next';
-import { AuthCard } from './auth-card';
+import { AuthFrame } from './auth-frame';
 import { OtpStep, type Challenge } from './otp-step';
 import { PasswordStep } from './password-step';
 
@@ -32,7 +32,7 @@ export function LoginFlow() {
 
   if (challenge) {
     return (
-      <AuthCard title={t('otp.title')} brand={t('brand')}>
+      <AuthFrame title={t('otp.title')}>
         <OtpStep
           challenge={challenge}
           onLoggedIn={finish}
@@ -41,11 +41,11 @@ export function LoginFlow() {
             setChallenge(null);
           }}
         />
-      </AuthCard>
+      </AuthFrame>
     );
   }
   return (
-    <AuthCard title={t('title')} brand={t('brand')}>
+    <AuthFrame title={t('title')} welcome>
       <PasswordStep
         notice={
           notice === null ? null : t(notice === 'otpExpired' ? 'otp.expired' : 'otp.tooManyWrong')
@@ -56,6 +56,6 @@ export function LoginFlow() {
           setChallenge(next);
         }}
       />
-    </AuthCard>
+    </AuthFrame>
   );
 }

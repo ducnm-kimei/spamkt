@@ -196,6 +196,15 @@
       "body": "Tài khoản của bạn chưa được cấp quyền cho chức năng này. Hãy liên hệ quản lý của spa."
     }
   },
+  "authFrame": {
+    "logo": "spamkt",
+    "logoTagline": "SPA MARKETING",
+    "eyebrow": "Vì mọi khách hàng đều xứng đáng",
+    "heroTitle": "Chăm sóc bằng sự thấu hiểu.",
+    "heroLead": "Một không gian kết nối khách hàng, đội ngũ và hành trình phát triển spa của bạn.",
+    "welcome": "Chào mừng trở lại",
+    "lead": "Đăng nhập để vào không gian làm việc của spa."
+  },
   "login": {
     "brand": "Spa Marketing",
     "title": "Đăng nhập",

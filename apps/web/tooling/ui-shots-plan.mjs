@@ -3,6 +3,20 @@ export const routes = Object.freeze(
   [
     { id: 'login', productPath: '/dang-nhap', demoHash: '#/login', auth: 'none', note: '' },
     {
+      id: 'activation',
+      productPath: '/kich-hoat',
+      demoHash: '#/login',
+      auth: 'none',
+      note: 'không có token: thẻ link hết hiệu lực',
+    },
+    {
+      id: 'reset',
+      productPath: '/dat-lai-mat-khau',
+      demoHash: '#/login',
+      auth: 'none',
+      note: 'như activation',
+    },
+    {
       id: 'account',
       productPath: '/tai-khoan',
       demoHash: null,

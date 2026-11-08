@@ -8,7 +8,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength((routes.length * 2 - 1) * 2 * 2);
+    expect(shots).toHaveLength(76); // Previous 60 + 2 public routes × 2 widths × 2 modes × 2 sides.
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -56,10 +56,15 @@ describe('ui-shots planner', () => {
     { UI_SHOTS_PASSWORD: credentials.UI_SHOTS_PASSWORD },
   ])('skips tenant product shots without complete credentials: %j', (env) => {
     const shots = planShots(parseArgs([], env));
-    expect(shots.filter((shot) => shot.id === 'login').every((shot) => !shot.skipped)).toBe(true);
+    const publicRouteIds = new Set(
+      routes.filter((route) => route.auth === 'none').map(({ id }) => id),
+    );
+    expect(shots.filter((shot) => publicRouteIds.has(shot.id)).every((shot) => !shot.skipped)).toBe(
+      true,
+    );
     expect(
       shots
-        .filter((shot) => shot.side === 'product' && shot.id !== 'login')
+        .filter((shot) => shot.side === 'product' && !publicRouteIds.has(shot.id))
         .every((shot) => shot.skipped === 'missing credentials'),
     ).toBe(true);
     expect(shots.filter((shot) => shot.side === 'demo').every((shot) => !shot.skipped)).toBe(true);
