@@ -6,20 +6,30 @@
 // without customer.phone.full). Phase d: the composer, [Gửi lại] and "Xong", shown only when the
 // server says this viewer may send here (`canSend`); realtime comes in phase e.
 import { useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, CheckCheck, PanelRight, UserRound, UsersRound } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
+import { Avatar } from '@/components/ui/avatar';
+import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
+import { Notice } from '@/components/ui/notice';
+import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError } from '@/lib/api/client';
-import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { useMe } from '@/lib/auth/use-me';
-import { composerStateOf, withPendingSends, type MessagePage } from '@/lib/inbox/model';
+import {
+  composerStateOf,
+  conversationAvatarOf,
+  withPendingSends,
+  type MessagePage,
+} from '@/lib/inbox/model';
 import {
   refreshNewestMessages,
+  useChannelStatus,
   useConversation,
   useMarkRead,
   useMessages,
@@ -28,11 +38,11 @@ import {
 import { useMarkDone, useRetryMessage, useSendMessage } from '@/lib/inbox/send';
 import { cn } from '@/lib/utils';
 import { Composer } from './composer';
+import { CustomerPanel } from './customer-panel';
 import { SendViewContext, type SendView } from './message-bubble';
 import { MessageList } from './message-list';
 import { SendActions } from './send-actions';
 
-type Detail = components['schemas']['ConversationDetailDto'];
 const SKELETON_ROWS = 6;
 
 export function ConversationView({ id }: Readonly<{ id: string }>) {
@@ -43,6 +53,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   const session = useAuthSession();
   const detail = useConversation(id);
   const messages = useMessages(id);
+  const channelStatus = useChannelStatus();
   const [infoOpen, setInfoOpen] = useState(false);
   const firstPage = messages.data?.pages[0];
   usePendingMediaPoll(id, firstPage);
@@ -83,7 +94,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   const status = failed?.error instanceof ApiError ? failed.error.status : null;
   if (status === 404) {
     return (
-      <div className="flex flex-col items-center gap-3 p-6 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-surface p-6 text-center">
         <h2 className="text-lg font-semibold">{t('conversation.notFound')}</h2>
         <Link href="/hop-chat" className={buttonVariants({ variant: 'outline' })}>
           {t('conversation.backToInbox')}
@@ -95,9 +106,9 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   if (failed) {
     return (
       <div className="flex flex-col items-start gap-2 p-4">
-        <p role="alert" className="text-sm font-medium">
+        <Notice tone="danger" live>
           {t('loadError')}
-        </p>
+        </Notice>
         <Button
           variant="outline"
           size="sm"
@@ -119,10 +130,14 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
         className="flex flex-col gap-3 p-4"
       >
         {Array.from({ length: SKELETON_ROWS }, (_, i) => (
-          <li
-            key={i}
-            className={cn('h-10 w-2/3 rounded-lg bg-line/60', i % 2 === 1 && 'self-end')}
-          />
+          <li key={i} className={cn('w-2/3', i % 2 === 1 && 'self-end')}>
+            <Skeleton
+              className={cn(
+                'h-10',
+                i % 2 === 1 ? 'rounded-[14px_2px_14px_14px]' : 'rounded-[2px_14px_14px_14px]',
+              )}
+            />
+          </li>
         ))}
       </ul>
     );
@@ -132,10 +147,21 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   const customer = conversation.threadType === 'user' ? conversation.customer : null;
   const name = conversation.name ?? t('unknownName');
   const account = conversation.channelAccount.displayName;
+  const avatar = conversationAvatarOf(conversation);
+  const health = channelStatus.data?.find(
+    (row) => row.channelAccountId === conversation.channelAccountId,
+  )?.status;
   return (
-    <div className="flex min-h-0 flex-1">
-      <section aria-label={name} className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex items-center gap-2 border-b border-line px-3 py-2">
+    <div
+      className={cn(
+        'grid min-h-0 flex-1',
+        customer
+          ? 'grid-cols-[minmax(0,1fr)_244px] min-[1600px]:grid-cols-[minmax(0,1fr)_280px] min-[1101px]:max-[1350px]:grid-cols-[minmax(0,1fr)_215px] max-[1100px]:grid-cols-1'
+          : 'grid-cols-1',
+      )}
+    >
+      <section aria-label={name} className="flex min-h-0 min-w-0 flex-col bg-surface">
+        <header className="flex h-[73px] shrink-0 items-center gap-2 border-b border-line bg-surface-raised px-4 phone:h-[66px] phone:px-2.5">
           <Link
             href={search ? `/hop-chat?${search}` : '/hop-chat'}
             aria-label={t('conversation.back')}
@@ -144,22 +170,44 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
               'hidden phone:inline-flex',
             )}
           >
-            <span aria-hidden="true">←</span>
+            <ArrowLeft aria-hidden="true" className="size-5" />
           </Link>
+          <Avatar
+            decorative
+            name={avatar.kind === 'initials' ? avatar.name : ''}
+            icon={
+              avatar.kind === 'group'
+                ? UsersRound
+                : avatar.kind === 'person'
+                  ? UserRound
+                  : undefined
+            }
+          />
           <div className="min-w-0 flex-1">
-            <h2 className="truncate font-semibold">
+            <h2 className="truncate text-sm font-semibold">
               {conversation.threadType === 'group' ? <span>{t('group')} </span> : null}
               {name}
             </h2>
-            <p className="truncate text-xs text-ink-muted">
-              {conversation.branchName}
-              {account ? ` · ${t('conversation.zalo', { name: account })}` : null}
-            </p>
+            <div className="flex items-center gap-1.5 text-xs text-ink-muted">
+              {health ? (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'size-2 shrink-0 rounded-full',
+                    health === 'ok' ? 'bg-success' : 'bg-warning',
+                  )}
+                />
+              ) : null}
+              <p className="truncate">
+                {conversation.branchName}
+                {account ? ` · ${t('conversation.zalo', { name: account })}` : null}
+              </p>
+            </div>
           </div>
           {conversation.status === 'done' ? (
-            <span className="shrink-0 text-xs text-ink-muted">
+            <Badge tone="neutral">
               <span aria-hidden="true">✓</span> {t('status.done')}
-            </span>
+            </Badge>
           ) : conversation.canSend ? (
             <Button
               variant="outline"
@@ -167,6 +215,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
               aria-disabled={done.isPending}
               onClick={() => done.mutate()}
             >
+              <CheckCheck aria-hidden="true" className="size-4" />
               {t('conversation.done')}
             </Button>
           ) : null}
@@ -176,9 +225,9 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
               size="icon"
               aria-label={t('conversation.info')}
               onClick={() => setInfoOpen(true)}
-              className="lg:hidden"
+              className="min-[1101px]:hidden"
             >
-              <span aria-hidden="true">ⓘ</span>
+              <PanelRight aria-hidden="true" className="size-5" />
             </Button>
           ) : null}
         </header>
@@ -206,7 +255,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
         <>
           <aside
             aria-label={t('conversation.info')}
-            className="hidden w-72 shrink-0 border-l border-line p-4 lg:block"
+            className="hidden overflow-y-auto border-l border-line bg-surface-raised min-[1101px]:block"
           >
             <CustomerPanel conversation={conversation} />
           </aside>
@@ -216,31 +265,6 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
         </>
       ) : null}
     </div>
-  );
-}
-
-function CustomerPanel({ conversation }: Readonly<{ conversation: Detail }>) {
-  const t = useTranslations('inbox');
-  const customer = conversation.customer;
-  if (!customer) return null;
-  const account = conversation.channelAccount.displayName;
-  const fields: [string, string | null][] = [
-    [t('customer.zaloName'), customer.displayName ?? conversation.name ?? t('unknownName')],
-    [t('customer.primaryBranch'), customer.primaryBranchName],
-    [t('customer.account'), account],
-    [t('customer.phone'), customer.phone],
-  ];
-  return (
-    <dl className="flex flex-col gap-3 text-sm">
-      {fields.map(([label, value]) =>
-        value === null ? null : (
-          <div key={label}>
-            <dt className="text-xs text-ink-muted">{label}</dt>
-            <dd className="break-words">{value}</dd>
-          </div>
-        ),
-      )}
-    </dl>
   );
 }
 

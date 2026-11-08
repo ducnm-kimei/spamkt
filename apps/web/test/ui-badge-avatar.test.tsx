@@ -31,6 +31,7 @@ describe('Avatar', () => {
   it.each([
     ['sm', 'size-[34px]'],
     ['md', 'size-[42px]'],
+    ['lg', 'size-[58px]'],
   ] as const)('renders a named %s image without remote content or inline colour', (size, token) => {
     render(<Avatar name="Nguyễn Thị Ánh" size={size} />);
     const avatar = screen.getByRole('img', { name: 'Nguyễn Thị Ánh' });

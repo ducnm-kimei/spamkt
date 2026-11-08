@@ -7,6 +7,7 @@
 // message while away from the bottom shows "Tin mới ↓".
 import type { InboxMessage } from '@spamkt/shared';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { LoaderCircle } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
@@ -126,9 +127,10 @@ export function MessageList({
           role="status"
           className="absolute inset-x-0 top-0 z-10 bg-surface/90 py-1 text-center text-xs text-ink-muted"
         >
-          <span aria-hidden="true" className="mr-1 inline-block animate-spin">
-            ◌
-          </span>
+          <LoaderCircle
+            aria-hidden="true"
+            className="mr-1 inline-block size-4 animate-spin motion-reduce:animate-none"
+          />
           {t('loadingOlder')}
         </p>
       ) : nextPageFailed ? (
@@ -149,7 +151,7 @@ export function MessageList({
         // Focusable so the history scrolls from the keyboard too.
         tabIndex={0}
         onScroll={onScroll}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand"
       >
         <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((v) => {
@@ -164,13 +166,19 @@ export function MessageList({
                 style={{ transform: `translateY(${v.start}px)` }}
               >
                 {row.kind === 'history' ? (
-                  <p className="px-3 py-3 text-center text-xs text-ink-muted">{t('history')}</p>
+                  <p className="py-3 text-center">
+                    <span className="inline-block rounded-full border border-line bg-surface-raised px-3 py-1 text-xs text-ink-muted">
+                      {t('history')}
+                    </span>
+                  </p>
                 ) : row.kind === 'day' ? (
-                  <p className="py-2 text-center text-xs font-medium text-ink-muted">
-                    {t('day', {
-                      weekday: format.dateTime(row.date, { weekday: 'long' }),
-                      date: `${format.dateTime(row.date, { day: '2-digit' })}/${format.dateTime(row.date, { month: '2-digit' })}`,
-                    })}
+                  <p className="py-3 text-center">
+                    <span className="inline-block rounded-full border border-line bg-surface-raised px-3 py-1 text-xs font-medium text-ink-muted">
+                      {t('day', {
+                        weekday: format.dateTime(row.date, { weekday: 'long' }),
+                        date: `${format.dateTime(row.date, { day: '2-digit' })}/${format.dateTime(row.date, { month: '2-digit' })}`,
+                      })}
+                    </span>
                   </p>
                 ) : (
                   <MessageBubble

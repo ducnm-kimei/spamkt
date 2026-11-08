@@ -30,7 +30,7 @@ export function Avatar({
   icon: Icon,
 }: {
   name: string;
-  size?: 'sm' | 'md';
+  size?: 'sm' | 'md' | 'lg';
   decorative?: boolean;
   icon?: LucideIcon;
 }) {
@@ -40,8 +40,12 @@ export function Avatar({
       aria-label={decorative ? undefined : name}
       aria-hidden={decorative || undefined}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-full border-2 border-surface-raised text-xs font-semibold text-brand-deep',
-        size === 'sm' ? 'size-[34px]' : 'size-[42px]',
+        'inline-flex shrink-0 items-center justify-center rounded-full border-2 border-surface-raised font-semibold text-brand-deep',
+        size === 'lg'
+          ? 'size-[58px] text-base'
+          : size === 'sm'
+            ? 'size-[34px] text-xs'
+            : 'size-[42px] text-xs',
         backgrounds[avatarTone(name)],
       )}
     >
