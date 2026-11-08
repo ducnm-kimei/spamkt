@@ -1,6 +1,6 @@
 # Hộp chat Zalo: danh sách, hội thoại, ô soạn
 
-Mục đích: một hộp thư hợp nhất các tài khoản Zalo trong phạm vi của nhân viên; đọc, trả lời khách, theo dõi trạng thái tin gửi. Vai trò: mọi role có `chat.view` (Chủ sở hữu `all`, Quản lý `branch`, Bác sỹ `all`, Sale/KTV `assigned`); tab "Chưa phân công" theo `chat.queue` (P-03 (a)). Story: US-INB-02…08, US-CH-07 (banner). Dữ liệu: `erd.md` mục 9, 10; phạm vi: `erd.md` quyết định 11. Mobile-first (sale trả lời trên điện thoại), desktop ba cột.
+Mục đích: một hộp thư hợp nhất các tài khoản Zalo trong phạm vi của nhân viên; đọc, trả lời khách, theo dõi trạng thái tin gửi. Vai trò: mọi role có `chat.view` (Chủ sở hữu `all`, Quản lý `branch`, Bác sỹ `all`, Sale/KTV `assigned`); tab "Chưa phân công" theo `chat.queue` (P-03 (a)). Story: US-INB-02…08, US-CH-07 (banner); S3: US-INB-09…17 (mục "S3" cuối file). Dữ liệu: `erd.md` mục 9, 10; phạm vi: `erd.md` quyết định 11. Mobile-first (sale trả lời trên điện thoại), desktop ba cột.
 
 **Chuẩn hình ảnh:** `docs/design/demo/src/pages/Chat.tsx` (+ `index.css` `.chat-shell`, `.conversation`, `.bubble`, `.composer`, `.customer-panel`); đối chiếu `docs/plan/reports/ui-demo-gap.md` mục 5.2; task S3-00c (phần S2), S3-17 (phần S3). Khung app (sidebar trái, topbar, thanh điều hướng dưới trên mobile): `app-shell.md`; khung ASCII dưới đây chỉ vẽ vùng nội dung. Theo demo: khung bo 14 px, lưới `290 | 1fr | 244` (≥ 1600 px `320 | 1fr | 280`; 761–1350 px `255 | 1fr | 215`; 761–1100 px hai cột, panel thành sheet; ≤ 760 px một cột); dòng hội thoại có avatar chữ cái, tiền tố "Bạn: ", đang chọn nền `brand-soft` + vạch trái; chưa chọn hội thoại: màn chào "Mỗi lời hỏi thăm đều có ý nghĩa."; tin khách bo `2 14 14 14` nền `surface-raised`, tin spa bo `14 2 14 14` nền `brand-soft`, ghi chú nội bộ căn giữa nền `warning-soft`; ô soạn trong khung bo, nút gửi icon, dòng phụ "Tin nhắn được gửi qua hàng đợi có giới hạn tốc độ."; panel khách căn giữa (avatar, tên, SĐT che, nhãn, "Xem hồ sơ khách hàng", Người phụ trách, Ghi chú khách). **Giữ của sản phẩm** (khác demo): tab theo quyền (chú thích 3; tên "Chưa phân công"/"Chưa gán" theo Q-31), 4 trạng thái hội thoại thay "Đã đóng/mở", nút "Xong", 4 trạng thái tin gửi (không "Đã xem", Q-33), không dải hạn mức viết cứng.
 
@@ -153,3 +153,129 @@ Mobile: [i] mở panel khách dạng trang trượt; bàn phím mở thì ô so�
 | KTV (`assigned`, không `chat.queue`) | Của tôi | khách mình | |
 | Custom role chỉ `chat.view` | theo phạm vi | ẩn | "Bạn chỉ có quyền xem hội thoại này" |
 | Thiếu `customer.phone.full` | — | — | tên/SĐT dạng che `09xx xxx 123` ở danh sách, đầu hội thoại, panel |
+
+## S3: người phụ trách, hàng chờ, ghi chú nội bộ, tin mẫu, SLA, chuông
+
+Story: US-INB-09…17, US-PUSH-07 (bấm thông báo). Quyền: `permissions.md` §7.1 mục 2b–2h. Dữ liệu: `erd.md` mục 9, 10, 12. Chuẩn hình ảnh: demo `Chat.tsx` (nút "Tin mẫu", "Nội bộ", lọc nhãn); task S3-17. Tên và SĐT dưới đây là dữ liệu giả.
+
+### Desktop: hội thoại có người phụ trách, ghi chú, ô soạn
+
+```
+┌──────────────────────────────┬─────────────────────────────────────────┬─────────────────────┐
+│ Của tôi · Chưa phân công (4) │ [21] Chị Thu Hà · Q.1 · Zalo Q.1  [Xong]│ [26] Khách          │
+│ [18] Phụ trách ▾  Nhãn ▾     │ Phụ trách: Lan (Sale), Hoa (KTV) [Đổi]  │ (TH) Chị Thu Hà     │
+│ [ ] Chưa đọc  [ ] Quá hạn    ├─────────────────────────────────────────┤ 09xx xxx 123        │
+├──────────────────────────────┤ ┌───────────────────────┐               │ [VIP] [Trị mụn]     │
+│ ● Chị Thu Hà            9:41 │ │ Chị ơi còn lịch chiều │               │ Hạng: VIP           │
+│ Q.1 · Chị ơi còn lịch… (2)   │ │ nay không ạ?     9:38 │               │ Giai đoạn: Tư vấn   │
+│ [19] Quá hạn trả lời · 22 ph │ └───────────────────────┘               │ [27] Người phụ trách│
+├──────────────────────────────┤   ┌─────────────────────────────────┐   │ Sale: Lan     [Đổi] │
+│ Anh Minh                9:20 │   │ [22] Ghi chú nội bộ · khách     │   │ KTV: Hoa            │
+│ Q.3 · Bạn: Dạ em cảm ơn      │   │ không thấy · Lan 9:39           │   │ Ghi chú khách:      │
+│ Mai (Sale) · ◐ Chờ khách     │   │ @Hương nhờ chị xếp phòng 15h    │   │ Ưu tiên buổi chiều  │
+├──────────────────────────────┤   └─────────────────────────────────┘   │ [Mở hồ sơ →]        │
+│ [20] Khách Zalo         9:05 │   ┌─────────────────────────────────┐   │ [28] Dữ liệu da và  │
+│ Q.1 · Chưa phân công         │   │ Ghi chú đã xóa                  │   │ sức khỏe chỉ xem ở  │
+│                              │   └─────────────────────────────────┘   │ hồ sơ khách.        │
+│                              ├─────────────────────────────────────────┤                     │
+│                              │ [23] Trả lời │ Nội bộ                   │                     │
+│                              │ [24] @Hư                                │                     │
+│                              │    ┌ Hương (Quản lý) ┐                  │                     │
+│                              │    │ Hoa (KTV)       │                  │                     │
+│                              │    └─────────────────┘                  │                     │
+│                              │ [25] [Tin mẫu]                  [Gửi]   │                     │
+└──────────────────────────────┴─────────────────────────────────────────┴─────────────────────┘
+```
+
+18. Lọc ở server (US-INB-17): "Phụ trách" (một nhân viên trong phạm vi của người xem, hoặc "Chưa phân công"), "Nhãn" (`customer_tag_defs`), "Chưa đọc" (của tôi), "Quá hạn"; kết hợp với tài khoản, trạng thái, tìm tên của S2; bộ đếm chỉ trong phạm vi.
+19. Nhãn "Quá hạn trả lời" + số phút chờ (US-INB-14): `awaiting_reply_since` cũ hơn ngưỡng `inbox.slaMinutes` (mặc định 15 phút theo đề xuất Q-06, chưa chốt; null = tắt). Tính ở server, cập nhật realtime; hội thoại "Xong" và nhóm không có nhãn.
+20. Dòng hội thoại hàng chờ trong "Tất cả" (người xem theo `branch`/`all`) mang chữ "Chưa phân công"; dòng đã có người phụ trách hiện tên + loại.
+21. Đầu hội thoại (US-INB-10): chip người phụ trách theo loại (Sale, KTV, Bác sỹ), nhiều người được. Nút "Đổi" chỉ khi có `chat.assign` phủ cơ sở của hội thoại: hộp chọn chỉ gồm nhân viên `active` có gán ở cơ sở và sẽ xem được hội thoại (sai → 422 `ASSIGNEE_NOT_ELIGIBLE`). Chưa có Sale: "Chưa có người phụ trách".
+22. Ghi chú nội bộ (US-INB-11): căn giữa, nền `warning-soft` (demo), nhãn "Ghi chú nội bộ · khách không thấy", tác giả, giờ; xen giữa các tin theo thời gian. Không sửa; tác giả thấy "Xóa" trong 15 phút, sau đó mọi người thấy "Ghi chú đã xóa" (không còn nội dung).
+23. Ô soạn có hai chế độ "Trả lời | Nội bộ" (chỉ khi có `chat.send` trong phạm vi). "Nội bộ": nền `warning-soft`, nút "Gửi" đổi thành "Lưu ghi chú", không qua hàng đợi gửi, không tự gán.
+24. @mention (US-INB-12, chỉ ở "Nội bộ"): gõ `@` mở gợi ý từ API, chỉ nhân viên `active` đang xem được hội thoại (cùng hàm phạm vi), tìm theo tên, tối đa 10. Server từ chối người không hợp lệ (422 `MENTION_NOT_ALLOWED`): giữ nội dung ô soạn, báo "Có người được nhắc không xem được hội thoại này".
+25. Nút "Tin mẫu" (US-INB-13): mở hộp chọn ở chú thích 31.
+26. Panel khách S3 (US-INB-17): tên (ưu tiên họ tên), SĐT che theo `customer.phone.full`, nhãn, hạng, giai đoạn, link "Mở hồ sơ" (tới `customer-profile.md`; ẩn khi thiếu `customer.view`). Dữ liệu qua API khách (S3-10), đúng phạm vi.
+27. Người phụ trách như chú thích 21; ghi chú khách (`customer_notes`) chỉ đọc ở đây.
+28. Panel **không** hiện dữ liệu da/sức khỏe, kể cả với người có `customer.clinical.view`; dữ liệu đó chỉ ở thẻ riêng của hồ sơ, có log mỗi lần xem.
+
+### Hàng chờ (thay chú thích 17 từ S3) và hộp tin mẫu
+
+```
+┌─────────────────────────────────────────┐  ┌─────────────────────────────────────────┐
+│ [29] Khách Zalo · Q.1 · Zalo Q.1        │  │ [31] Tin mẫu      Tìm theo tiêu đề [   ]│
+│ Chưa có người phụ trách                 │  ├─────────────────────────────────────────┤
+├─────────────────────────────────────────┤  │ Chào khách mới · Toàn spa               │
+│ Cho mình hỏi giá gội dưỡng sinh?   9:50 │  │ "Dạ chào {ten_khach}, em là…"           │
+├─────────────────────────────────────────┤  │ Nhắc lịch · Cơ sở Q.1                   │
+│ [30] Bạn trả lời sẽ trở thành người phụ │  │ "Chị {ten_khach} ơi, lịch {gio_hen}…"   │
+│ trách khách này.                        │  ├─────────────────────────────────────────┤
+│ [Nhập tin nhắn…]        [Tin mẫu] [Gửi] │  │ [32] ⚠ Chưa có lịch hẹn: {gio_hen} để   │
+└─────────────────────────────────────────┘  │ trống. [Vẫn chèn] [Hủy]                 │
+                                             └─────────────────────────────────────────┘
+```
+
+29. Người có `chat.send` + `chat.queue` (hoặc `chat.view` `branch`/`all`) ở cơ sở thấy ô soạn trong hội thoại hàng chờ (`permissions.md` §7.1 mục 2d).
+30. Nhắc "Bạn trả lời sẽ trở thành người phụ trách khách này." (ẩn ở chế độ "Nội bộ"). Thắng: chip "(Sale)" của mình hiện ngay, hội thoại rời tab "Chưa phân công" của người khác qua realtime. Thua đua: tin vẫn gửi, báo "Khách đã có người phụ trách khác" (không hiện tên), hội thoại rời danh sách nếu mình chỉ có `assigned` + `chat.queue`.
+31. Tin mẫu của tenant ("Toàn spa") và của cơ sở hội thoại; tìm theo tiêu đề; chọn → chèn vào ô soạn, sửa được trước khi gửi. `{ten_khach}` thay bằng tên hiển thị (che nếu tên là SĐT và thiếu quyền), biến lạ giữ nguyên. Người quản lý được tin mẫu (§7.1 mục 2f) thấy thêm "Quản lý tin mẫu" (Cài đặt → Tin mẫu & trường dữ liệu). Rỗng: "Chưa có tin mẫu."
+32. `{gio_hen}` chưa có dữ liệu (lịch hẹn S4): để trống, cảnh báo "Chưa có lịch hẹn" trước khi chèn. Gửi tin mẫu là gửi tin thường qua hàng đợi (bất biến 6).
+
+### Chuông thông báo (topbar, `app-shell.md`)
+
+```
+┌─────────────────────────────────────────┐
+│ [33] Thông báo            [Đọc tất cả]  │
+├─────────────────────────────────────────┤
+│ ● Hương nhắc bạn trong ghi chú · 9:39   │
+│   Chị Thu Hà · Q.1                      │
+│ ● Bạn được giao khách · 9:12            │
+│   Anh Minh · Q.3                        │
+│ ○ Quá hạn trả lời · Hôm qua             │
+│   Khách Zalo · Q.1                      │
+├─────────────────────────────────────────┤
+│ [34] Bạn không còn xem được hội thoại   │
+│ này. (khi bấm mục đã mất quyền)         │
+└─────────────────────────────────────────┘
+```
+
+33. Chấm + số chưa đọc (trần "99+"); danh sách 20 mục mới nhất (cursor): loại (`mention`, `assigned`, `queue`, `sla`), tên khách đã che theo quyền, giờ. "Đọc tất cả"; bấm một mục = đánh dấu đã đọc + mở đúng hội thoại (`mention` cuộn tới ghi chú). Không có nội dung tin/ghi chú. Mục mà người nhận không còn xem được hội thoại: chỉ hiện loại + giờ, không tên khách.
+34. Bấm mục đã mất quyền → API 404, trang "Bạn không còn xem được hội thoại này" (cùng thân lỗi 404).
+
+### Mobile: ô soạn "Nội bộ" và chuông (≤ 40 ký tự)
+
+```
+┌─────────────────────────────────────┐  ┌─────────────────────────────────────┐
+│ ← Chị Thu Hà · Q.1  [Chuông 2]  [i] │  │ ← Thông báo          [Đọc tất cả]   │
+│ Lan (Sale) · Hoa (KTV)              │  ├─────────────────────────────────────┤
+├─────────────────────────────────────┤  │ ● Hương nhắc bạn · 9:39             │
+│ ┌───────────────────────────┐       │  │   Chị Thu Hà · Q.1                  │
+│ │ Ghi chú nội bộ · khách    │       │  │ ● Bạn được giao khách · 9:12        │
+│ │ không thấy · Lan 9:39     │       │  │   Anh Minh · Q.3                    │
+│ │ @Hương xếp phòng 15h      │       │  ├─────────────────────────────────────┤
+│ └───────────────────────────┘       │  │ Chưa có thông báo nào. (khi rỗng)   │
+├─────────────────────────────────────┤  └─────────────────────────────────────┘
+│ Trả lời │ Nội bộ        [Tin mẫu]   │
+│ [Nhập ghi chú, gõ @ để nhắc] [➤]    │
+└─────────────────────────────────────┘
+```
+
+Mobile: "Tin mẫu" và gợi ý `@` mở bottom sheet; chuông mở trang riêng; chip người phụ trách thu thành một dòng, "Đổi" nằm trong panel [i].
+
+### Trạng thái rỗng, lỗi (S3)
+
+- Lọc không ra kết quả: "Không có hội thoại phù hợp. Hãy thử thay đổi bộ lọc."
+- Gợi ý `@` rỗng: "Không có đồng nghiệp nào khác xem được hội thoại này."
+- Lưu ghi chú lỗi: giữ nội dung, "Chưa lưu được ghi chú. [Thử lại]"; xóa quá 15 phút: "Đã quá 15 phút, không xóa được ghi chú."
+- Đổi người phụ trách khi người khác vừa đổi: "Người phụ trách vừa thay đổi. [Tải lại]".
+- Chuông rỗng: "Chưa có thông báo nào."; lỗi: "Không tải được thông báo. [Thử lại]".
+
+### Biến thể theo quyền (S3)
+
+| Người dùng | Hàng chờ | Người phụ trách | Nội bộ, @ | Tin mẫu |
+| --- | --- | --- | --- | --- |
+| Chủ sở hữu | gửi, tự gán `sale` | xem + "Đổi" | có | dùng + quản lý toàn spa và cơ sở |
+| Quản lý (`branch`) | gửi, tự gán `sale` (cơ sở mình) | xem + "Đổi" (cơ sở mình) | có | dùng + quản lý của cơ sở |
+| Bác sỹ (`chat.view` `all`) | gửi, tự gán `sale` (§7.1 mục 2e) | chỉ xem | có | dùng |
+| Sale (`assigned` + `chat.queue`) | gửi khi chưa có Sale; sau đó 404 nếu không phụ trách | chỉ xem | có | dùng |
+| KTV (`assigned`, không `chat.queue`) | không thấy tab | chỉ xem | có (khách mình) | dùng |
+| Custom role chỉ `chat.view` | xem theo phạm vi, không ô soạn | chỉ xem | xem ghi chú, không tạo | không có nút |

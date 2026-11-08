@@ -1,6 +1,6 @@
 # Ma trận phân quyền
 
-Brief: §5 · Trạng thái: nháp (§4–§6, §9 thêm cho S1, chờ duyệt) · Cập nhật: 2026-11-02
+Brief: §5 · Trạng thái: nháp (§4–§6, §9 thêm cho S1, chờ duyệt) · Cập nhật: 2026-11-08
 
 Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` trong `phạm vi`. Danh mục quyền do hệ thống định nghĩa (`packages/shared/src/permissions.ts`), tenant chỉ tích chọn và chọn phạm vi.
 
@@ -113,12 +113,20 @@ Chủ dự án chốt **(b) kèm (c) làm nền**. Quy tắc áp khi Worker tìm
 1. **Khách đã có người phụ trách** (sale phụ trách và/hoặc KTV, bác sỹ quen): hội thoại thuộc họ ngay. Một khách có **nhiều người phụ trách** (khách A: Sale 1 + KTV 1; khách B: Sale 1 + KTV 2); cả hai người thấy và trả lời. Mỗi người chỉ thấy khách của mình (`assigned`).
 2. **Khách lạ** (chưa có hồ sơ hoặc chưa có người phụ trách): hội thoại vào **hàng chờ "chưa phân công" của cơ sở** có tài khoản Zalo nhận tin. Realtime và push gửi cho: Quản lý (`chat.assign` ở `branch`/`all`) và **các sale đang trực** (xem P-03). Sale nhắn trả lời đầu tiên thì thành người phụ trách (mục 2b; thao tác nguyên tử ở server). Không có nút "Nhận". Người được tự gán không cần `chat.assign`.
 2b. **Bổ sung của chủ dự án (02/11, sau Q-20):** mọi sale có `chat.queue` ở cơ sở đều thấy khách lạ và tin mới. **Sale nhắn trả lời đầu tiên được hệ thống tự gán làm người phụ trách** (gán có điều kiện ở server: chỉ một người thắng nếu hai người gửi cùng lúc; người sau vẫn gửi được nhưng không thành người phụ trách). Quản lý (`chat.assign`) đổi người phụ trách bất kỳ lúc nào. Việc tự gán và đổi người làm ở S3; S2 chỉ lưu dữ liệu và hiện hàng chờ.
+2c. **Ai được tự gán và nhận push khách lạ:** người có `chat.view` ở `branch`/`all` phủ cơ sở của hội thoại được coi như có `chat.queue` ở cơ sở đó: được tự gán khi nhắn trả lời đầu tiên (mục 2b) và nhận push loại `queue` (chủ dự án 02/11/2026; US-INB-09, US-PUSH-04). Chống leo thang: tự gán chỉ gán cho **chính người nhắn**, không bao giờ cho người khác.
+2d. **Gửi tin vào hội thoại hàng chờ:** được phép với `chat.send` + `chat.queue` (hoặc `chat.view` `branch`/`all`) tại cơ sở của hội thoại. Đây là ngoại lệ có giới hạn của quy tắc "`chat.send` không rộng hơn `chat.view`" (§3 quy tắc 7) và **chỉ** áp cho hội thoại 1–1 chưa có người phụ trách `sale` (điều kiện hàng chờ, `erd.md` quyết định 11). Phạm vi kiểm khi request bắt đầu: request đã qua kiểm mà thua đua tự gán vẫn gửi được (mục 2b); request tới sau khi đã có người phụ trách `sale` mà người gửi chỉ có `assigned` + `chat.queue` (và không phải người phụ trách) nhận 404. Tin vẫn đi qua hàng đợi `send-<channel_account_id>` (bất biến 6). Ghi chú nội bộ không tự gán (mục 2g).
+2e. **Loại người phụ trách khi tự gán:** luôn `sale` (hàng chờ định nghĩa theo `sale`), kể cả khi người gửi là Bác sỹ hoặc Chủ sở hữu; gán thêm KTV/bác sỹ theo mục 4, đổi người phụ trách qua `chat.assign`. **Cook tự chọn (08/11/2026), chờ chủ dự án xác nhận.**
+2f. **Quản lý tin mẫu:** không thêm quyền mới. Tin mẫu toàn spa (`quick_replies.branch_id` null): người có `tenant.settings` (Chủ sở hữu). Tin mẫu của cơ sở: người có `chat.assign` phủ đúng cơ sở đó (Quản lý `branch`, Chủ sở hữu `all`). Mọi người có `chat.send` trong phạm vi hội thoại dùng được tin mẫu của tenant và của cơ sở hội thoại. Lý do: tránh thêm quyền khi chưa cần, không leo thang (`chat.assign` không cấp cho Sale/KTV/Bác sỹ trong template). **Cook tự chọn (08/11/2026), chờ chủ dự án xác nhận.**
+2g. **Ghi chú nội bộ, @mention, thông báo:** tạo ghi chú cần `chat.send` trong phạm vi hội thoại (kể cả hội thoại hàng chờ theo mục 2d; không tự gán); xem ghi chú cần xem được hội thoại; xóa chỉ tác giả, trong 15 phút. Người được nhắc phải xem được hội thoại lúc lưu, nếu không 422 `MENTION_NOT_ALLOWED` và ghi chú không lưu (US-INB-12). Thông báo trong app, realtime và push tính người nhận bằng **cùng** hàm phạm vi (`apps/api/src/modules/chat/conversation-scope.ts`) ngay lúc gửi; mở một thông báo luôn kiểm lại quyền hiện tại (mất quyền → 404, không lộ nội dung).
+2h. **Khách và da/sức khỏe (tham chiếu bảng §2, không đổi bảng):** hồ sơ khách theo `customer.view`/`customer.edit`/`customer.phone.full`; dữ liệu da/sức khỏe chỉ qua `customer.clinical.view` (xem) và `customer.clinical.note` (ghi, ghi nhận/rút đồng ý) trong phạm vi, **cộng** đồng ý `clinical_data` hiệu lực (theo đề xuất mặc định Q-28 (1a) + (3a), chưa chốt; thiếu → 409 `CONSENT_REQUIRED`), mỗi lần xem ghi audit cùng transaction. Panel khách trong hộp chat không hiện dữ liệu da/sức khỏe. Mỗi route S3 (chat, khách, da/sức khỏe, push, thông báo) có đủ 4 ca test §8, kèm ca realtime/push.
 3. **Quá X phút chưa ai nhận** (X là ngưỡng SLA mặc định, Q-06): cảnh báo Quản lý cơ sở. Quản lý gán thủ công bất kỳ lúc nào (`chat.assign`).
 4. **KTV/bác sỹ** do sale hoặc Quản lý gán sau theo dịch vụ; không nằm trong luồng tự gán của khách lạ.
 5. **Khách trả lời campaign** vào hộp chat của người phụ trách (brief §9); nếu chưa có thì áp mục 2.
 6. Mọi lần gán, nhận, chuyển ghi audit log (đã có trong danh mục).
 
 Chống leo thang giữ nguyên: tự gán chỉ gán cho **chính người nhắn trả lời đầu tiên**; không gán thay người khác nếu thiếu `chat.assign`. **Không có nút "Nhận"** (chủ dự án bỏ 02/11); mục 2 ở trên chỉ còn là hàng chờ hiển thị, người gán là mục 2b.
+
+Mục 2b do chủ dự án bổ sung 02/11; 08/11/2026 S3-01 làm rõ 2c–2h.
 
 ## 8. Bốn ca test bắt buộc
 
