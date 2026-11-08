@@ -342,21 +342,26 @@ cook-check: ## Check the tools make cook needs (claude, codex, gh, docker, pytho
 	@scripts/cook-runner.sh --check
 
 # cook2 (.claude/skills/cook2/SKILL.md): Claude plans and reviews, Codex writes code, in its own worktree
-# ../spamkt-cook2-<t> with its own Compose project. caffeinate -ims: the machine stays awake, the screen may sleep.
+# ../spamkt-cook2-<t> with its own Compose project. COOK2_AWAKE keeps the machine awake (the screen may sleep):
+# caffeinate -ims (macOS); systemd-inhibit idle:sleep, or idle only when polkit denies sleep to a non-seat session (Linux).
+COOK2_AWAKE = if command -v caffeinate >/dev/null 2>&1; then set -- caffeinate -ims; \
+	elif command -v systemd-inhibit >/dev/null 2>&1 && systemd-inhibit --what=idle:sleep true 2>/dev/null; then \
+	  set -- systemd-inhibit --what=idle:sleep --why="cook2 $(T)"; \
+	elif command -v systemd-inhibit >/dev/null 2>&1 && systemd-inhibit --what=idle true 2>/dev/null; then \
+	  set -- systemd-inhibit --what=idle --why="cook2 $(T)"; \
+	else set --; fi
 COOK2_WT = $(abspath $(CURDIR)/../$(notdir $(CURDIR))-cook2-$(shell printf '%s' '$(T)' | tr '[:upper:]' '[:lower:]'))
 cook2: ## Run /cook2 in the background (T=S2 or T=S2-03, MERGE=owner to never auto-merge), Remote Control cook2-<T>
 	@test -n "$(T)" || (echo "usage: make cook2 T=S2 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check
-	@if command -v caffeinate >/dev/null 2>&1; then exec caffeinate -ims scripts/cook2-runner.sh $(T) $(or $(MERGE),auto); \
-	elif command -v systemd-inhibit >/dev/null 2>&1 && systemd-inhibit --what=idle:sleep true 2>/dev/null; then \
-	  exec systemd-inhibit --what=idle:sleep --why="cook2 $(T)" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto); \
-	else exec scripts/cook2-runner.sh $(T) $(or $(MERGE),auto); fi
+	@$(COOK2_AWAKE); exec "$$@" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto)
 
 cook2-bg: ## make cook2 detached from this terminal or tool session, output in .cook2/make-cook2-<T>.out
 	@test -n "$(T)" || (echo "usage: make cook2-bg T=S2 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check >/dev/null
 	@mkdir -p .cook2
-	@nohup perl -MPOSIX -e 'setsid; exec @ARGV' caffeinate -ims scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
+	@$(COOK2_AWAKE); \
+	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
 	@echo "cook2 $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
 
 cook2-stop: ## Stop the /cook2 runner of T: closes its session, leftover helpers and containers, stops its stack
