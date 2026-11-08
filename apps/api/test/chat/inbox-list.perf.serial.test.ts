@@ -80,11 +80,12 @@ describe('inbox list over 10,000 conversations (serial container benchmark)', ()
       string,
       string,
     ];
+    const queueOnlyUser = uuidv7();
     const timings: Record<string, number> = {};
     const run = withTenant(tenantId, async (tx) => {
       await tx.execute(sql`SET LOCAL synchronous_commit = off`);
       await tx.insert(users).values(
-        [owner, sale].map((id) => ({
+        [owner, sale, queueOnlyUser].map((id) => ({
           id,
           tenantId,
           fullName: `Perf ${id}`,
@@ -155,6 +156,34 @@ describe('inbox list over 10,000 conversations (serial container benchmark)', ()
           times.push(performance.now() - start);
         }
         timings[name] = percentile(times, 0.95);
+      }
+      // S3-02b, decision 11: exercise the anti-join when almost every customer has a Sale.
+      await tx.execute(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
+        SELECT ${tenantId}, md5(${tenantId}::text || ':' || n)::uuid, ${sale}, 'sale'
+        FROM generate_series(1, ${COUNT}::int) AS n WHERE n % 20 <> 0`);
+      // spa_app is not the table owner or a database owner on PostgreSQL 16:
+      // ANALYZE would be skipped. Keep the production role for this benchmark.
+      const assignedCases: [string, ConversationAccess][] = [
+        [
+          'sale assigned + queue q1, 95% assigned',
+          { userId: sale, view: scope({ assigned: true }), queue: scope({ branches: [q1] }) },
+        ],
+        [
+          'queue q1 only, 95% assigned',
+          { userId: queueOnlyUser, view: undefined, queue: scope({ branches: [q1] }) },
+        ],
+      ];
+      for (const [name, a] of assignedCases) {
+        for (let i = 0; i < 3; i++) await listConversations(tx, a, undefined, page);
+        const times: number[] = [];
+        for (let i = 0; i < 30; i++) {
+          const start = performance.now();
+          await listConversations(tx, a, undefined, page);
+          times.push(performance.now() - start);
+        }
+        timings[name] = percentile(times, 0.95);
+        console.info('inbox list 95% assigned p95 ms', name, timings[name]);
+        expect(timings[name], name).toBeLessThan(300);
       }
       throw new Rollback();
     });

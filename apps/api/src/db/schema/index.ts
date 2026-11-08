@@ -1840,6 +1840,152 @@ export const conversationResponseEvents = pgTable(
   ],
 ).enableRLS();
 
+// S3-02b, migration 0043. spa_app: SELECT; INSERT on explicit columns only;
+// UPDATE deleted_at/updated_at; no DELETE. internal_notes INSERT is column-granted: write with raw SQL.
+// body_final refuses body changes for every role; deleted_at_final keeps the first deletion.
+export const internalNotes = pgTable(
+  'internal_notes',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    conversationId: uuid('conversation_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    authorUserId: uuid('author_user_id').notNull(),
+    body: text('body').notNull(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('internal_notes_tenant_id_id_key').on(t.tenantId, t.id),
+    check('internal_notes_body_length', sql`char_length(${t.body}) BETWEEN 1 AND 4000`),
+    foreignKey({
+      name: 'internal_notes_conversation_fk',
+      columns: [t.tenantId, t.conversationId, t.branchId],
+      foreignColumns: [conversations.tenantId, conversations.id, conversations.branchId],
+    }),
+    foreignKey({
+      name: 'internal_notes_author_fk',
+      columns: [t.tenantId, t.authorUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('internal_notes_conversation_recent_idx').on(
+      t.tenantId,
+      t.conversationId,
+      sql`${t.createdAt} DESC`,
+      sql`${t.id} DESC`,
+    ),
+    index('internal_notes_author_idx').on(t.tenantId, t.authorUserId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// spa_app: SELECT, INSERT; no UPDATE or DELETE.
+export const internalNoteMentions = pgTable(
+  'internal_note_mentions',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    noteId: uuid('note_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: 'internal_note_mentions_pkey', columns: [t.tenantId, t.noteId, t.userId] }),
+    foreignKey({
+      name: 'internal_note_mentions_note_fk',
+      columns: [t.tenantId, t.noteId],
+      foreignColumns: [internalNotes.tenantId, internalNotes.id],
+    }),
+    foreignKey({
+      name: 'internal_note_mentions_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    index('internal_note_mentions_user_idx').on(t.tenantId, t.userId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// spa_app: SELECT, INSERT, DELETE; UPDATE body/title/updated_at/version only.
+// branch_final refuses branch changes, including writes by the owner.
+export const quickReplies = pgTable(
+  'quick_replies',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    branchId: uuid('branch_id'),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    createdBy: uuid('created_by').notNull(),
+    version: integer('version').notNull().default(1),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('quick_replies_tenant_id_id_key').on(t.tenantId, t.id),
+    check('quick_replies_title_length', sql`char_length(${t.title}) BETWEEN 1 AND 100`),
+    check('quick_replies_body_length', sql`char_length(${t.body}) BETWEEN 1 AND 2000`),
+    check('quick_replies_version_positive', sql`${t.version} >= 1`),
+    foreignKey({
+      name: 'quick_replies_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }),
+    foreignKey({
+      name: 'quick_replies_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    uniqueIndex('quick_replies_title_key').on(
+      t.tenantId,
+      sql`COALESCE(${t.branchId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
+      sql`lower(${t.title})`,
+    ),
+    index('quick_replies_branch_idx').on(t.tenantId, t.branchId),
+    index('quick_replies_created_by_idx').on(t.tenantId, t.createdBy),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const NOTIFICATION_KINDS = ['mention', 'assigned', 'queue', 'sla'] as const;
+// spa_app: SELECT, INSERT, DELETE; UPDATE read_at/updated_at only. No copied customer content.
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    kind: text('kind', { enum: NOTIFICATION_KINDS }).notNull(),
+    conversationId: uuid('conversation_id'),
+    refId: uuid('ref_id'),
+    dedupeKey: text('dedupe_key').notNull(),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('notifications_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('notifications_dedupe_key').on(t.tenantId, t.userId, t.dedupeKey),
+    check('notifications_kind', sql`${t.kind} IN (${inList(NOTIFICATION_KINDS)})`),
+    check('notifications_dedupe_key_length', sql`char_length(${t.dedupeKey}) BETWEEN 1 AND 200`),
+    foreignKey({
+      name: 'notifications_user_fk',
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    foreignKey({
+      name: 'notifications_conversation_fk',
+      columns: [t.tenantId, t.conversationId],
+      foreignColumns: [conversations.tenantId, conversations.id],
+    }),
+    index('notifications_user_unread_idx').on(
+      t.tenantId,
+      t.userId,
+      t.readAt,
+      sql`${t.createdAt} DESC`,
+    ),
+    index('notifications_conversation_idx').on(t.tenantId, t.conversationId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 // S2-05a: PARTITION BY RANGE (stream_at) exists only in migration 0034.
 // channel_events_raw_yYYYYmMM partitions are created by tenant_partitions_ensure()
 // for the previous UTC month, current month + 3; no DEFAULT partition. drizzle-kit must never

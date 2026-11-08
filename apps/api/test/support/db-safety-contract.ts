@@ -255,6 +255,24 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       },
     },
 
+    // S3-02b, migration 0043.
+    'public.internal_notes': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: ['author_user_id', 'body', 'branch_id', 'conversation_id', 'id', 'tenant_id'],
+        UPDATE: ['deleted_at', 'updated_at'],
+      },
+    },
+    'public.internal_note_mentions': { table: ['SELECT', 'INSERT'] },
+    'public.quick_replies': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['body', 'title', 'updated_at', 'version'] },
+    },
+    'public.notifications': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['read_at', 'updated_at'] },
+    },
+
     // No INSERT or DELETE (S1-03g, migration 0009): tenants are created only by provision_tenant (spa_platform INSERT revoked in 0027).
     // UPDATE of the profile/configuration columns only (S1-04b, migration 0011): never slug,
     // status, id, tenant_id or created_at.
@@ -456,7 +474,9 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // role_permissions, user_branch_roles, user_sessions, refresh_tokens, user_credential_tokens or
   // otp_challenges, channel_accounts, channel_account_status_events, channel_events_raw, customers,
   // customer_identities, customer_assignees, conversations, conversation_reads, messages or
-  // message_keys, attachments, customer_assignee_events, conversation_response_events (erd.md §2). Its one S2 table is the global platform_channel_health.
+  // message_keys, attachments, customer_assignee_events, conversation_response_events,
+  // internal_notes, internal_note_mentions, quick_replies, notifications (erd.md §2).
+  // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT
     // of the list/detail columns only (never tenant_id or settings), every tenant

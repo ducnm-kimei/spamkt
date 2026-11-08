@@ -253,7 +253,7 @@ BEGIN
  END;
  BEGIN
   -- Include the referencing table so the FK check reaches the TRUNCATE guard.
-  TRUNCATE channel_accounts, channel_events_raw, channel_account_status_events, customer_identities, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events;
+  TRUNCATE channel_accounts, channel_events_raw, channel_account_status_events, customer_identities, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications;
   RAISE EXCEPTION 'expected insufficient_privilege';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
