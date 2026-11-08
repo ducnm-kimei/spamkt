@@ -12,10 +12,13 @@ import { useTranslations } from 'use-intl';
 import { NotFoundPage } from '@/components/app/status-page';
 import { FormError } from '@/components/auth/auth-card';
 import { LinkReveal } from '@/components/staff/link-reveal';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { Notice } from '@/components/ui/notice';
 import { useToast } from '@/components/ui/toast';
 import { ApiError, unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
@@ -34,7 +37,7 @@ const REASONS: readonly Reason[] = [
   'other',
 ];
 const SELECT =
-  'h-10 rounded-md border border-line bg-surface-raised px-2 text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand pointer-fine:text-sm';
+  'h-11 rounded-control border border-line bg-surface-raised px-3 text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand pointer-fine:text-sm';
 
 export const tenantKey = (id: string) => ['platform', 'tenant', id] as const;
 
@@ -44,16 +47,13 @@ function Section({
   children,
 }: Readonly<{ title: string; action?: ReactNode; children: ReactNode }>) {
   return (
-    <section
-      aria-label={title}
-      className="flex flex-col gap-3 rounded-lg border border-line bg-surface-raised p-5"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold">{title}</h2>
+    <Card role="region" aria-label={title}>
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+        <CardTitle as="h2">{title}</CardTitle>
         {action}
-      </div>
-      {children}
-    </section>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">{children}</CardContent>
+    </Card>
   );
 }
 
@@ -69,10 +69,10 @@ export function TenantDetail({ id }: Readonly<{ id: string }>) {
   if (tenant.isError) {
     return (
       <div className="flex flex-col items-start gap-2">
-        <p role="alert" className="font-medium">
+        <Notice tone="danger" live>
           {t('loadError')}
-        </p>
-        <Button variant="outline" onClick={() => void tenant.refetch()}>
+        </Notice>
+        <Button variant="secondary" onClick={() => void tenant.refetch()}>
           {t('retry')}
         </Button>
       </div>
@@ -156,31 +156,32 @@ function Loaded({ tenant }: Readonly<{ tenant: Detail }>) {
   const suspended = tenant.status === 'suspended';
 
   return (
-    <div className="flex max-w-3xl flex-col gap-4">
-      <Link href="/quan-tri" className="text-sm text-brand underline-offset-4 hover:underline">
+    <div className="flex max-w-4xl flex-col gap-6">
+      <Link
+        href="/quan-tri"
+        className="inline-flex min-h-11 items-center self-start rounded-control text-sm text-brand underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+      >
         ← {d('back')}
       </Link>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold text-balance">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="flex flex-wrap items-center gap-3 text-3xl font-semibold text-balance text-ink phone:text-2xl">
           {tenant.name}
-          <span className="ml-3 text-base font-normal text-ink-muted">
-            {t(`status.${tenant.status}`)}
-          </span>
+          <Badge tone={suspended ? 'neutral' : 'success'}>{t(`status.${tenant.status}`)}</Badge>
         </h1>
         {suspended ? (
           <Button
-            variant="outline"
+            variant="secondary"
             aria-disabled={lifecycle.isPending}
             onClick={() => lifecycle.mutate('reactivate')}
           >
             {d('reactivate')}
           </Button>
         ) : (
-          <Button variant="outline" onClick={() => setSuspending(true)}>
+          <Button variant="secondary" onClick={() => setSuspending(true)}>
             {d('suspend')}
           </Button>
         )}
-      </div>
+      </header>
 
       <Section
         title={d('plan.title')}
@@ -202,14 +203,14 @@ function Loaded({ tenant }: Readonly<{ tenant: Detail }>) {
             : d('plan.none')}
         </p>
         {warnings.includes('BRANCH_QUOTA_BELOW_USAGE') ? (
-          <p role="status" className="text-sm font-medium">
-            ! {d('plan.warnBranches')}
-          </p>
+          <Notice tone="warning" live>
+            {d('plan.warnBranches')}
+          </Notice>
         ) : null}
         {warnings.includes('USER_QUOTA_BELOW_USAGE') ? (
-          <p role="status" className="text-sm font-medium">
-            ! {d('plan.warnUsers')}
-          </p>
+          <Notice tone="warning" live>
+            {d('plan.warnUsers')}
+          </Notice>
         ) : null}
       </Section>
 
@@ -238,7 +239,7 @@ function Loaded({ tenant }: Readonly<{ tenant: Detail }>) {
               </span>
               {domain.isDefault ? null : (
                 <Button
-                  variant="outline"
+                  variant="secondary"
                   size="sm"
                   aria-label={d('domains.removeLabel', { host: domain.hostname })}
                   onClick={() => setRemoving(domain)}
@@ -255,7 +256,7 @@ function Loaded({ tenant }: Readonly<{ tenant: Detail }>) {
       <Section title={d('owner.title')}>
         <p className="text-sm text-ink-muted">{d('owner.hint')}</p>
         <Button
-          variant="outline"
+          variant="secondary"
           className="self-start"
           aria-disabled={reissue.isPending}
           onClick={() => reissue.mutate()}

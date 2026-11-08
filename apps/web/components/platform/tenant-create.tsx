@@ -11,14 +11,17 @@ import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
 import { LinkReveal } from '@/components/staff/link-reveal';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { PageHeading } from '@/components/ui/page-heading';
 import { ApiError } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { platformErrorKey } from '@/lib/platform/errors';
 import { planLabel, usePlanOptions } from '@/lib/platform/use-plans';
 
 const SELECT =
-  'h-10 rounded-md border border-line bg-surface-raised px-2 text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand pointer-fine:text-sm';
+  'h-11 rounded-control border border-line bg-surface-raised px-3 text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand pointer-fine:text-sm';
+const LEGEND = 'mb-1 text-lg leading-tight font-semibold text-balance';
 
 export function slugProblem(slug: string): 'slugBad' | 'slugReserved' | null {
   if (!TENANT_SLUG_PATTERN.test(slug)) return 'slugBad';
@@ -32,6 +35,7 @@ const toQuota = (text: string): number | undefined => {
 
 export function TenantCreate() {
   const n = useTranslations('platform.tenants.new');
+  const p = useTranslations('platform');
   const errors = useTranslations('platform.tenants.errors');
   const session = useAuthSession();
   const client = useQueryClient();
@@ -96,37 +100,41 @@ export function TenantCreate() {
 
   if (create.data) {
     return (
-      <div className="flex max-w-xl flex-col gap-3">
-        <h1 className="text-2xl font-bold">{n('title')}</h1>
-        <p role="status">{n('created', { name: create.data.tenant.name })}</p>
-        <LinkReveal
-          link={create.data.ownerActivation.link}
-          expiresAt={create.data.ownerActivation.expiresAt}
-        />
-        <div className="flex flex-wrap gap-2">
-          <Link href={`/quan-tri/tenant/${create.data.tenant.id}`} className={buttonVariants()}>
-            {n('open')}
-          </Link>
-          <Button
-            variant="outline"
-            onClick={() => {
-              setF({
-                name: '',
-                slug: '',
-                planId: '',
-                branchQuota: '',
-                userQuota: '',
-                branch: '',
-                owner: '',
-                phone: '',
-                email: '',
-              });
-              create.reset();
-            }}
-          >
-            {n('createAnother')}
-          </Button>
-        </div>
+      <div className="flex max-w-3xl flex-col gap-6">
+        <PageHeading eyebrow={p('eyebrow')} title={n('title')} />
+        <Card>
+          <CardContent className="flex flex-col gap-3">
+            <p role="status">{n('created', { name: create.data.tenant.name })}</p>
+            <LinkReveal
+              link={create.data.ownerActivation.link}
+              expiresAt={create.data.ownerActivation.expiresAt}
+            />
+            <div className="flex flex-wrap gap-2">
+              <Link href={`/quan-tri/tenant/${create.data.tenant.id}`} className={buttonVariants()}>
+                {n('open')}
+              </Link>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setF({
+                    name: '',
+                    slug: '',
+                    planId: '',
+                    branchQuota: '',
+                    userQuota: '',
+                    branch: '',
+                    owner: '',
+                    phone: '',
+                    email: '',
+                  });
+                  create.reset();
+                }}
+              >
+                {n('createAnother')}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
       </div>
     );
   }
@@ -139,79 +147,94 @@ export function TenantCreate() {
   );
 
   return (
-    <form onSubmit={submit} noValidate className="flex max-w-xl flex-col gap-4">
-      <Link href="/quan-tri" className="text-sm text-brand underline-offset-4 hover:underline">
+    <form onSubmit={submit} noValidate className="flex max-w-3xl flex-col gap-6">
+      <Link
+        href="/quan-tri"
+        className="inline-flex min-h-11 items-center self-start rounded-control text-sm text-brand underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+      >
         ← {n('back')}
       </Link>
-      <h1 className="text-2xl font-bold">{n('title')}</h1>
-      <fieldset className="flex flex-col gap-3">
-        <legend className="mb-1 font-semibold">{n('spa')}</legend>
-        {field(n('name'), 'name', { maxLength: 200 })}
-        <div className="flex flex-col gap-1">
-          <label htmlFor={ids.slug} className="text-sm font-medium">
-            {n('slug')}
-          </label>
-          <Input
-            id={ids.slug}
-            value={f.slug}
-            onChange={set('slug')}
-            maxLength={40}
-            autoCapitalize="none"
-            spellCheck={false}
-            aria-invalid={slugIssue ? true : undefined}
-            aria-describedby={ids.slugHint}
-          />
-          <p
-            id={ids.slugHint}
-            className={slugIssue ? 'text-sm font-medium' : 'text-sm text-ink-muted'}
-          >
-            {slugIssue ? n(slugIssue) : slug ? n('slugOk') : n('slugHint')}
-          </p>
-        </div>
-        <label className="flex flex-col gap-1 text-sm font-medium">
-          {n('plan')}
-          <select value={f.planId} onChange={set('planId')} className={SELECT}>
-            <option value="">{n('pickPlan')}</option>
-            {plans.map((p) => (
-              <option key={p.id} value={p.id}>
-                {planLabel(p)}
-              </option>
-            ))}
-          </select>
-          {ready && plans.length === 0 ? (
-            <span className="text-sm font-normal text-ink-muted">{n('noPlans')}</span>
-          ) : null}
-        </label>
-        <div className="grid grid-cols-2 gap-3">
-          {field(n('branchQuota'), 'branchQuota', {
-            inputMode: 'numeric',
-            placeholder: chosen ? String(chosen.branchQuota) : undefined,
-          })}
-          {field(n('userQuota'), 'userQuota', {
-            inputMode: 'numeric',
-            placeholder: chosen ? String(chosen.userQuota) : undefined,
-          })}
-        </div>
-        <p className="-mt-2 text-sm text-ink-muted">{n('quotaHint')}</p>
-      </fieldset>
-      <fieldset className="flex flex-col gap-3">
-        <legend className="mb-1 font-semibold">{n('firstBranch')}</legend>
-        {field(n('branchName'), 'branch', { maxLength: 120 })}
-      </fieldset>
-      <fieldset className="flex flex-col gap-3">
-        <legend className="mb-1 font-semibold">{n('owner')}</legend>
-        {field(n('ownerName'), 'owner', { maxLength: 120 })}
-        {field(n('ownerPhone'), 'phone', { inputMode: 'tel' })}
-        {field(n('ownerEmail'), 'email', { type: 'email' })}
-        <p className="-mt-2 text-sm text-ink-muted">{n('ownerHint')}</p>
-      </fieldset>
+      <PageHeading eyebrow={p('eyebrow')} title={n('title')} />
+      <Card>
+        <CardContent>
+          <fieldset className="flex flex-col gap-3">
+            <legend className={LEGEND}>{n('spa')}</legend>
+            {field(n('name'), 'name', { maxLength: 200 })}
+            <div className="flex flex-col gap-1">
+              <label htmlFor={ids.slug} className="text-sm font-medium">
+                {n('slug')}
+              </label>
+              <Input
+                id={ids.slug}
+                value={f.slug}
+                onChange={set('slug')}
+                maxLength={40}
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-invalid={slugIssue ? true : undefined}
+                aria-describedby={ids.slugHint}
+              />
+              <p
+                id={ids.slugHint}
+                className={slugIssue ? 'text-sm font-medium' : 'text-sm text-ink-muted'}
+              >
+                {slugIssue ? n(slugIssue) : slug ? n('slugOk') : n('slugHint')}
+              </p>
+            </div>
+            <label className="flex flex-col gap-1 text-sm font-medium">
+              {n('plan')}
+              <select value={f.planId} onChange={set('planId')} className={SELECT}>
+                <option value="">{n('pickPlan')}</option>
+                {plans.map((plan) => (
+                  <option key={plan.id} value={plan.id}>
+                    {planLabel(plan)}
+                  </option>
+                ))}
+              </select>
+              {ready && plans.length === 0 ? (
+                <span className="text-sm font-normal text-ink-muted">{n('noPlans')}</span>
+              ) : null}
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              {field(n('branchQuota'), 'branchQuota', {
+                inputMode: 'numeric',
+                placeholder: chosen ? String(chosen.branchQuota) : undefined,
+              })}
+              {field(n('userQuota'), 'userQuota', {
+                inputMode: 'numeric',
+                placeholder: chosen ? String(chosen.userQuota) : undefined,
+              })}
+            </div>
+            <p className="-mt-2 text-sm text-ink-muted">{n('quotaHint')}</p>
+          </fieldset>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardContent>
+          <fieldset className="flex flex-col gap-3">
+            <legend className={LEGEND}>{n('firstBranch')}</legend>
+            {field(n('branchName'), 'branch', { maxLength: 120 })}
+          </fieldset>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardContent>
+          <fieldset className="flex flex-col gap-3">
+            <legend className={LEGEND}>{n('owner')}</legend>
+            {field(n('ownerName'), 'owner', { maxLength: 120 })}
+            {field(n('ownerPhone'), 'phone', { inputMode: 'tel' })}
+            {field(n('ownerEmail'), 'email', { type: 'email' })}
+            <p className="-mt-2 text-sm text-ink-muted">{n('ownerHint')}</p>
+          </fieldset>
+        </CardContent>
+      </Card>
       {missing ? (
         <FormError id={ids.error}>{n('required')}</FormError>
       ) : create.isError ? (
         <FormError id={ids.error}>{errors(platformErrorKey(create.error))}</FormError>
       ) : null}
-      <div className="flex gap-2">
-        <Link href="/quan-tri" className={buttonVariants({ variant: 'outline' })}>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Link href="/quan-tri" className={buttonVariants({ variant: 'secondary' })}>
           {n('cancel')}
         </Link>
         <Button type="submit" aria-disabled={create.isPending}>

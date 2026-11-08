@@ -80,7 +80,7 @@ describe('tenant list', () => {
     expect(within(table).getByText('3/5')).toBeTruthy();
     expect(within(table).getAllByText('21/30')).toHaveLength(2);
     expect(within(table).getByText('Tạm ngưng')).toBeTruthy();
-    expect(within(table).getByText('[Vượt hạn mức]')).toBeTruthy();
+    expect(within(table).getByText('Vượt hạn mức')).toBeTruthy();
     expect(within(table).getByText('Chưa có gói')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Tạo tenant' }).getAttribute('href')).toBe(
       '/quan-tri/tenant/moi',
