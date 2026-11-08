@@ -86,6 +86,14 @@
     }
   },
   "shell": {
+    "logoTagline": "SPA MARKETING",
+    "logoHome": "spamkt, về trang đầu",
+    "workspace": "Không gian làm việc",
+    "profile": {
+      "open": "Mở menu tài khoản",
+      "close": "Đóng menu tài khoản"
+    },
+    "footer": "Được chăm chút bởi spamkt",
     "skipToContent": "Bỏ qua tới nội dung chính",
     "loading": "Đang tải…",
     "mainNav": "Menu chính",

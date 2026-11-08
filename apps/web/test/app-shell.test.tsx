@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 // S1-17j: the signed-in frame. The API is a scripted fetch; nothing leaves the process.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SYSTEM_ROLE_TEMPLATES, type SystemRoleKey } from '@spamkt/shared';
 import { AppShell } from '../components/app/app-shell';
 import { json } from './helpers/api-harness';
 import { AuthProvider } from '../lib/auth/auth-provider';
@@ -133,6 +134,10 @@ describe('AppShell', () => {
     expect(screen.getByRole('navigation', { name: 'Menu chính' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Trang chủ' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Bỏ qua tới nội dung chính' })).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: 'Bỏ qua tới nội dung chính' }).getAttribute('href'),
+    ).toBe('#main');
+    expect(document.getElementById('main')?.getAttribute('tabindex')).toBe('-1');
     // One branch: nothing to choose.
     expect(screen.queryByRole('combobox')).toBeNull();
   });
@@ -160,7 +165,8 @@ describe('AppShell', () => {
   it('logs out through the API and leaves for the login page', async () => {
     const calls = mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
     renderShell();
-    await userEvent.click(await screen.findByRole('button', { name: 'Đăng xuất' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Mở menu tài khoản' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Đăng xuất' }));
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/dang-nhap'));
     expect(calls).toContain('POST /api/auth/logout');
   });
@@ -197,7 +203,8 @@ describe('AppShell', () => {
     search = 'trang=2';
     mockApi({ refresh: 200, me: me([{ id: A, name: 'Cơ sở Q1' }]) });
     renderShell();
-    await userEvent.click(await screen.findByRole('button', { name: 'Đăng xuất' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Mở menu tài khoản' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Đăng xuất' }));
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/dang-nhap'));
     expect(replace).not.toHaveBeenCalledWith(expect.stringContaining('next='));
   });
@@ -308,5 +315,96 @@ describe('AppShell', () => {
     renderShell();
     expect(await screen.findByText('Nội dung trang')).toBeTruthy();
     expect(calls.some((c) => c.includes('/channel-accounts'))).toBe(false);
+  });
+});
+
+describe('demo sidebar', () => {
+  it('loads the tenant name into the branch card and footer using one cache', async () => {
+    const calls = mockApi({
+      refresh: 200,
+      me: me([]),
+      extra: (path) => (path === '/api/tenant' ? json({ name: 'Spa Hoa Mai' }) : undefined),
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderShell(client);
+    const sidebar = await screen.findByRole('complementary');
+    expect(await within(sidebar).findByText('Spa Hoa Mai')).toBeTruthy();
+    expect(within(screen.getByRole('contentinfo')).getByText('Spa Hoa Mai')).toBeTruthy();
+    expect(calls.filter((c) => c === 'GET /api/tenant')).toHaveLength(1);
+    act(() => {
+      client.setQueryData(['tenant'], { name: 'Spa Mới' });
+    });
+    expect(await within(sidebar).findByText('Spa Mới')).toBeTruthy();
+  });
+
+  it('keeps the shell and page available when the tenant request fails', async () => {
+    const calls = mockApi({
+      refresh: 200,
+      me: me([]),
+      extra: (path) => (path === '/api/tenant' ? json({ status: 500 }, 500) : undefined),
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderShell(client);
+    expect(await screen.findByText('Nội dung trang')).toBeTruthy();
+    await waitFor(() => expect(client.getQueryState(['tenant'])?.status).toBe('error'));
+    expect(calls).toContain('GET /api/tenant');
+    expect(screen.getByRole('complementary')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'spamkt, về trang đầu' }).getAttribute('href')).toBe(
+      '/',
+    );
+    expect(screen.getByRole('contentinfo').textContent).toBe('Được chăm chút bởi spamkt');
+  });
+
+  it.each([
+    [
+      'owner',
+      ['Hộp chat Zalo', 'Nhân viên', 'Role và quyền', 'Nhật ký hoạt động', 'Kênh Zalo', 'Cài đặt'],
+    ],
+    ['manager', ['Hộp chat Zalo', 'Nhân viên', 'Role và quyền', 'Kênh Zalo']],
+    ['sale', ['Hộp chat Zalo']],
+    ['technician', ['Hộp chat Zalo']],
+    ['custom', ['Hộp chat Zalo']],
+  ] as const)('renders the ordered groups for %s', async (role, labels) => {
+    const grants =
+      role === 'custom'
+        ? { 'chat.view': 'all' }
+        : SYSTEM_ROLE_TEMPLATES[role as SystemRoleKey].grants;
+    const permissions = Object.fromEntries(
+      Object.entries(grants).map(([permission, scope]) => [
+        permission,
+        {
+          all: scope === 'all',
+          branchIds: scope === 'branch' ? [A] : [],
+          assigned: scope === 'assigned',
+          own: scope === 'own',
+        },
+      ]),
+    );
+    mockApi({ refresh: 200, me: me([{ id: A, name: 'A' }], permissions) });
+    renderShell();
+    const nav = await screen.findByRole('navigation', { name: 'Menu chính' });
+    expect(
+      within(nav)
+        .getAllByRole('link')
+        .map((link) => link.textContent),
+    ).toEqual(labels);
+    expect(within(nav).queryByRole('link', { name: 'Tài khoản của tôi' })).toBeNull();
+    if (role === 'owner') {
+      const lists = within(nav).getAllByRole('list');
+      expect(lists).toHaveLength(2);
+      expect(lists[1]?.className).toContain('border-t');
+    }
+  });
+
+  it('marks only the channel item current inside settings', async () => {
+    pathname = '/cai-dat/kenh-zalo';
+    mockApi({ refresh: 200, me: me([], { 'channel.view': ALL, 'tenant.settings': ALL }) });
+    renderShell();
+    const nav = await screen.findByRole('navigation', { name: 'Menu chính' });
+    expect(
+      within(nav)
+        .getAllByRole('link')
+        .filter((link) => link.getAttribute('aria-current') === 'page'),
+    ).toEqual([within(nav).getByRole('link', { name: 'Kênh Zalo' })]);
   });
 });
