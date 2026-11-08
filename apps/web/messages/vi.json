@@ -1203,9 +1203,11 @@
     }
   },
   "platform": {
-    "brand": "Quản trị nền tảng",
+    "eyebrow": "Quản trị nền tảng",
+    "emptyTitle": "Một khoảng lặng nhỏ",
     "login": {
       "title": "Quản trị nền tảng",
+      "heroTitle": "Không gian Super Admin",
       "email": "Email",
       "password": "Mật khẩu",
       "totp": "Mã xác thực (6 số)",
@@ -1226,6 +1228,8 @@
     "shell": {
       "loading": "Đang tải…",
       "logout": "Thoát",
+      "logoTagline": "NỀN TẢNG",
+      "lock": "Super Admin không xem được khách hàng, tin nhắn hoặc nhân viên của tenant; không đăng nhập thay người dùng.",
       "unavailable": "Không kết nối được máy chủ.",
       "retry": "Thử lại"
     },
@@ -1236,6 +1240,7 @@
     },
     "channelHealth": {
       "title": "Sức khỏe phiên Zalo",
+      "description": "Số liệu đọc từ trạng thái phiên của mọi tài khoản Zalo đang hoạt động; nhận cuối có thể trễ tới 60 giây.",
       "updated": "Cập nhật lúc {time}",
       "refresh": "Làm mới",
       "overview": "Tổng quan toàn nền tảng",
@@ -1247,6 +1252,7 @@
         "all": "Tất cả"
       },
       "list": {
+        "title": "Theo tenant",
         "aria": "Sức khỏe phiên Zalo theo tenant",
         "empty": "Chưa có tài khoản Zalo nào trên nền tảng.",
         "noMatch": "Không có tenant nào khớp bộ lọc."

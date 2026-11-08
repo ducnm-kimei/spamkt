@@ -10,12 +10,18 @@ import {
   type PlatformChannelHealthFilter as Filter,
   type SessionState,
 } from '@spamkt/shared';
-import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
+import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
+import { Activity } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Notice } from '@/components/ui/notice';
+import { PageHeading } from '@/components/ui/page-heading';
+import { SearchBox } from '@/components/ui/search-box';
 import {
   Table,
   TableBody,
@@ -31,8 +37,24 @@ import { sessionStateKey, stateGlyph } from '@/lib/channel/labels';
 import { cn } from '@/lib/utils';
 
 type Row = components['schemas']['PlatformChannelHealthTenantDto'];
-const SELECT =
-  'h-10 rounded-md border border-line bg-surface-raised px-2 text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand pointer-fine:text-sm';
+
+/** The platform health list (also read by the tenant list's "Sức khỏe Zalo" figure, S3-00e2). */
+export function channelHealthQuery(
+  session: ReturnType<typeof useAuthSession>,
+  { q, filter }: { q: string; filter: Filter },
+) {
+  return infiniteQueryOptions({
+    queryKey: ['platform', 'channel-health', { q, filter }],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      unwrap(
+        session.api().GET('/platform/channel-health', {
+          params: { query: { cursor: pageParam, filter, ...(q ? { q } : {}) } },
+        }),
+      ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+  });
+}
 
 function useDebounced<T>(value: T, ms: number): T {
   const [debounced, setDebounced] = useState(value);
@@ -64,6 +86,7 @@ export function ChannelHealthOverview() {
   const t = useTranslations('platform.channelHealth');
   const c = useTranslations('channel');
   const p = useTranslations('platform.tenants');
+  const p0 = useTranslations('platform');
   const format = useFormatter();
   const session = useAuthSession();
   const [search, setSearch] = useState('');
@@ -71,15 +94,7 @@ export function ChannelHealthOverview() {
   const q = useDebounced(search.trim(), 300);
 
   const list = useInfiniteQuery({
-    queryKey: ['platform', 'channel-health', { q, filter }],
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) =>
-      unwrap(
-        session.api().GET('/platform/channel-health', {
-          params: { query: { cursor: pageParam, filter, ...(q ? { q } : {}) } },
-        }),
-      ),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    ...channelHealthQuery(session, { q, filter }),
     // The tiles stay while another filter or search loads.
     placeholderData: keepPreviousData,
   });
@@ -95,9 +110,10 @@ export function ChannelHealthOverview() {
   const glyph = (f: SessionState | 'unconfirmed') =>
     f === 'unconfirmed' ? stateGlyph('connected', true) : stateGlyph(f);
 
-  const box = 'flex h-full w-full flex-col items-start gap-1 rounded-lg border p-3 text-left';
+  const box =
+    'flex h-full min-h-11 w-full flex-col items-start gap-2 rounded-card border p-4 text-left shadow-card';
   const figure = (value: number) => (
-    <span className="text-2xl font-semibold tabular-nums">{format.number(value)}</span>
+    <span className="text-3xl font-semibold tabular-nums">{format.number(value)}</span>
   );
   // A state or "Chưa xác nhận" tile filters the list; "Rớt 24h" is a figure only.
   const tile = (key: SessionState | 'unconfirmed', value: number) => (
@@ -109,7 +125,7 @@ export function ChannelHealthOverview() {
         className={cn(
           box,
           'hover:bg-line/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand',
-          filter === key ? 'border-brand bg-line/50' : 'border-line bg-surface-raised',
+          filter === key ? 'border-brand bg-brand-soft' : 'border-line bg-surface-raised',
         )}
       >
         <span className="text-sm text-ink-muted">
@@ -142,32 +158,43 @@ export function ChannelHealthOverview() {
     </ul>
   );
 
+  const columns = {
+    tenant: t('columns.tenant'),
+    accounts: t('columns.accounts'),
+    byState: t('columns.byState'),
+    drops: c('board.drops'),
+    lastEvent: t('columns.lastEvent'),
+  };
+
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold">{t('title')}</h1>
-        <div className="flex items-center gap-3">
-          {first ? (
-            <span className="text-sm text-ink-muted">
-              {t('updated', {
-                time: format.dateTime(new Date(first.asOf), { timeStyle: 'short' }),
-              })}
-            </span>
-          ) : null}
-          <Button
-            variant="outline"
-            size="sm"
-            aria-disabled={list.isFetching}
-            onClick={() => void list.refetch()}
-          >
-            {t('refresh')}
-          </Button>
-        </div>
-      </div>
+    <div className="flex flex-col gap-6">
+      <PageHeading
+        eyebrow={p0('eyebrow')}
+        title={t('title')}
+        description={t('description')}
+        actions={
+          <>
+            {first ? (
+              <span className="text-sm text-ink-muted">
+                {t('updated', {
+                  time: format.dateTime(new Date(first.asOf), { timeStyle: 'short' }),
+                })}
+              </span>
+            ) : null}
+            <Button
+              variant="secondary"
+              aria-disabled={list.isFetching}
+              onClick={() => void list.refetch()}
+            >
+              {t('refresh')}
+            </Button>
+          </>
+        }
+      />
       {first ? (
         <ul
           aria-label={t('overview')}
-          className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8"
+          className="grid grid-cols-2 gap-3 min-[761px]:grid-cols-4 min-[1101px]:grid-cols-8"
         >
           {SESSION_STATES.map((s) => tile(s, first.overview.byState[s]))}
           <li>
@@ -179,110 +206,123 @@ export function ChannelHealthOverview() {
           {tile('unconfirmed', first.overview.unconfirmed)}
         </ul>
       ) : null}
-      <form
-        role="search"
-        aria-label={t('filters.label')}
-        className="flex flex-wrap gap-2"
-        onSubmit={(e) => e.preventDefault()}
-      >
-        <Input
-          type="search"
-          aria-label={t('filters.search')}
-          placeholder={t('filters.search')}
-          value={search}
-          maxLength={100}
-          onChange={(e) => setSearch(e.target.value)}
-          className="w-full sm:w-64"
-        />
-        <select
-          aria-label={t('filters.filter')}
-          value={filter}
-          onChange={(e) => setFilter(e.target.value as Filter)}
-          className={SELECT}
-        >
-          {FILTERS.map((f) => (
-            <option key={f} value={f}>
-              {label(f)}
-            </option>
-          ))}
-        </select>
-      </form>
-      {list.isPending ? (
-        <p role="status" className="text-ink-muted">
-          {c('loading')}
-        </p>
-      ) : null}
-      {list.isError ? (
-        <div className="flex flex-col items-start gap-2">
-          <p role="alert" className="font-medium">
-            {c('loadError')}
-          </p>
-          <Button variant="outline" onClick={() => void list.refetch()}>
-            {c('retry')}
-          </Button>
-        </div>
-      ) : null}
-      {first && items.length === 0 ? (
-        <p className="text-ink-muted">
-          {first.overview.total === 0 ? t('list.empty') : t('list.noMatch')}
-        </p>
-      ) : null}
-      {items.length > 0 ? (
-        <Table aria-label={t('list.aria')}>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{t('columns.tenant')}</TableHead>
-              <TableHead>{t('columns.accounts')}</TableHead>
-              <TableHead>{t('columns.byState')}</TableHead>
-              <TableHead>{c('board.drops')}</TableHead>
-              <TableHead>{t('columns.lastEvent')}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {items.map((row) => (
-              <TableRow key={row.tenantId}>
-                <TableCell>
-                  <div className="flex flex-col">
-                    <span>
-                      <Link
-                        href={`/quan-tri/kenh-zalo/${row.tenantId}`}
-                        className="font-medium text-brand underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
-                      >
-                        {row.name}
-                      </Link>
-                      {row.status === 'suspended' ? (
-                        <span className="ml-2 text-sm whitespace-nowrap">
-                          <span aria-hidden="true">⊘</span> {p('status.suspended')}
+      <Card>
+        <CardHeader>
+          <CardTitle as="h2">{t('list.title')}</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <form
+            role="search"
+            aria-label={t('filters.label')}
+            className="flex flex-wrap gap-2"
+            onSubmit={(e) => e.preventDefault()}
+          >
+            <SearchBox
+              label={t('filters.search')}
+              placeholder={t('filters.search')}
+              value={search}
+              maxLength={100}
+              onChange={setSearch}
+              className="min-[761px]:w-72"
+            />
+            <select
+              aria-label={t('filters.filter')}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value as Filter)}
+              className="h-11 rounded-control border border-line bg-surface-raised px-3 text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand pointer-fine:text-sm"
+            >
+              {FILTERS.map((f) => (
+                <option key={f} value={f}>
+                  {label(f)}
+                </option>
+              ))}
+            </select>
+          </form>
+          {list.isPending ? (
+            <p role="status" className="text-ink-muted">
+              {c('loading')}
+            </p>
+          ) : null}
+          {list.isError ? (
+            <div className="flex flex-col items-start gap-2">
+              <Notice tone="danger" live>
+                {c('loadError')}
+              </Notice>
+              <Button variant="secondary" onClick={() => void list.refetch()}>
+                {c('retry')}
+              </Button>
+            </div>
+          ) : null}
+          {first && items.length === 0 ? (
+            <EmptyState
+              as="h3"
+              icon={Activity}
+              title={p0('emptyTitle')}
+              description={first.overview.total === 0 ? t('list.empty') : t('list.noMatch')}
+            />
+          ) : null}
+          {items.length > 0 ? (
+            <Table aria-label={t('list.aria')} stackOnPhone>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{columns.tenant}</TableHead>
+                  <TableHead>{columns.accounts}</TableHead>
+                  <TableHead>{columns.byState}</TableHead>
+                  <TableHead>{columns.drops}</TableHead>
+                  <TableHead>{columns.lastEvent}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {items.map((row) => (
+                  <TableRow key={row.tenantId}>
+                    <TableCell label={columns.tenant}>
+                      <div className="flex flex-col">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <Link
+                            href={`/quan-tri/kenh-zalo/${row.tenantId}`}
+                            className="font-medium text-brand underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+                          >
+                            {row.name}
+                          </Link>
+                          {row.status === 'suspended' ? (
+                            <Badge tone="neutral">
+                              <span aria-hidden="true">⊘</span> {p('status.suspended')}
+                            </Badge>
+                          ) : null}
                         </span>
-                      ) : null}
-                    </span>
-                    <span className="text-sm text-ink-muted">{row.slug}</span>
-                  </div>
-                </TableCell>
-                <TableCell className="tabular-nums">{format.number(row.accounts)}</TableCell>
-                <TableCell>{counts(row)}</TableCell>
-                <TableCell className="tabular-nums">{format.number(row.drops24h)}</TableCell>
-                <TableCell className="whitespace-nowrap">
-                  {t('range', {
-                    newest: when(row.lastEventNewest),
-                    oldest: when(row.lastEventOldest),
-                  })}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      ) : null}
-      {list.hasNextPage ? (
-        <Button
-          variant="outline"
-          className="self-start"
-          aria-disabled={list.isFetchingNextPage}
-          onClick={() => void list.fetchNextPage()}
-        >
-          {p('list.loadMore')}
-        </Button>
-      ) : null}
+                        <span className="text-sm text-ink-muted">{row.slug}</span>
+                      </div>
+                    </TableCell>
+                    <TableCell label={columns.accounts} className="tabular-nums">
+                      {format.number(row.accounts)}
+                    </TableCell>
+                    <TableCell label={columns.byState}>{counts(row)}</TableCell>
+                    <TableCell label={columns.drops} className="tabular-nums">
+                      {format.number(row.drops24h)}
+                    </TableCell>
+                    <TableCell label={columns.lastEvent} className="whitespace-nowrap">
+                      {t('range', {
+                        newest: when(row.lastEventNewest),
+                        oldest: when(row.lastEventOldest),
+                      })}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : null}
+          {list.hasNextPage ? (
+            <Button
+              variant="secondary"
+              className="self-start"
+              aria-disabled={list.isFetchingNextPage}
+              onClick={() => void list.fetchNextPage()}
+            >
+              {p('list.loadMore')}
+            </Button>
+          ) : null}
+        </CardContent>
+      </Card>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { CircleAlert, Info, TriangleAlert } from 'lucide-react';
+import { CircleAlert, Info, TriangleAlert, type LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 
@@ -11,13 +11,17 @@ const tones = {
 export function Notice({
   tone = 'info',
   live = false,
+  icon,
   children,
 }: {
   tone?: keyof typeof tones;
   live?: boolean;
+  /** Replaces the tone's icon (decorative either way); the role still follows tone and live. */
+  icon?: LucideIcon;
   children: ReactNode;
 }) {
-  const { icon: Icon, classes } = tones[tone];
+  const { classes } = tones[tone];
+  const Icon = icon ?? tones[tone].icon;
   return (
     <div
       role={live ? (tone === 'danger' ? 'alert' : 'status') : 'note'}
