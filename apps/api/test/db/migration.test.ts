@@ -466,6 +466,23 @@ describe('migrations 0000-0003: tenant tables', () => {
         ]),
         { col: 'conversations.awaiting_reply_since', privileges: 'UPDATE' },
         { col: 'conversations.sla_notified_since', privileges: 'UPDATE' },
+        // S3-02b, migration 0043: exact column grants for notes, replies and notifications.
+        ...insert('internal_notes', [
+          'author_user_id',
+          'body',
+          'branch_id',
+          'conversation_id',
+          'id',
+          'tenant_id',
+        ]),
+        { col: 'internal_notes.deleted_at', privileges: 'UPDATE' },
+        { col: 'internal_notes.updated_at', privileges: 'UPDATE' },
+        { col: 'quick_replies.body', privileges: 'UPDATE' },
+        { col: 'quick_replies.title', privileges: 'UPDATE' },
+        { col: 'quick_replies.updated_at', privileges: 'UPDATE' },
+        { col: 'quick_replies.version', privileges: 'UPDATE' },
+        { col: 'notifications.read_at', privileges: 'UPDATE' },
+        { col: 'notifications.updated_at', privileges: 'UPDATE' },
         // S2-04, migration 0033: every column UPDATE grant.
         { col: 'conversation_reads.last_read_at', privileges: 'UPDATE' },
         { col: 'conversation_reads.updated_at', privileges: 'UPDATE' },

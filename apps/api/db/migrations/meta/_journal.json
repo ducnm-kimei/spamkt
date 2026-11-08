@@ -302,6 +302,13 @@
       "when": 1793870000000,
       "tag": "0042_s3_chat_assignment_sla",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1793880000000,
+      "tag": "0043_s3_chat_notes_replies_notifications",
+      "breakpoints": true
     }
   ]
 }

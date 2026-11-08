@@ -241,11 +241,11 @@ BEGIN
  EXCEPTION WHEN unique_violation THEN NULL; END;
  -- 3. Include referencing tables so PostgreSQL reaches the guard before FK refusal.
  BEGIN
-  TRUNCATE customers, customer_identities, customer_assignees, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events;
+  TRUNCATE customers, customer_identities, customer_assignees, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications;
   RAISE EXCEPTION 'expected insufficient_privilege';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN
-  TRUNCATE conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events;
+  TRUNCATE conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications;
   RAISE EXCEPTION 'expected insufficient_privilege';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN
