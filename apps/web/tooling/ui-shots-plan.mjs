@@ -1,0 +1,122 @@
+// Pure screenshot planning: credentials are reduced to a boolean and never returned.
+export const routes = Object.freeze(
+  [
+    { id: 'login', productPath: '/dang-nhap', demoHash: '#/login', auth: 'none', note: '' },
+    {
+      id: 'account',
+      productPath: '/tai-khoan',
+      demoHash: null,
+      auth: 'tenant',
+      note: 'không có trong demo',
+    },
+    { id: 'inbox', productPath: '/hop-chat', demoHash: '#/chat', auth: 'tenant', note: '' },
+    { id: 'staff', productPath: '/nhan-vien', demoHash: '#/staff', auth: 'tenant', note: '' },
+    { id: 'roles', productPath: '/vai-tro', demoHash: '#/staff', auth: 'tenant', note: '' },
+    { id: 'settings', productPath: '/cai-dat', demoHash: '#/settings', auth: 'tenant', note: '' },
+    {
+      id: 'channel',
+      productPath: '/cai-dat/kenh-zalo',
+      demoHash: '#/settings',
+      auth: 'tenant',
+      note: '',
+    },
+    { id: 'audit', productPath: '/cai-dat/nhat-ky', demoHash: '#/audit', auth: 'tenant', note: '' },
+  ].map((route) => Object.freeze(route)),
+);
+
+/** @param {string[]} argv @param {Record<string, string | undefined>} env */
+export function parseArgs(argv, env) {
+  /** @type {{routes: string[], widths: number[], modes: string[], only: string | undefined, requireAuth: boolean, out: string | undefined, hasCredentials: boolean}} */
+  const options = {
+    routes: routes.map(({ id }) => id),
+    widths: [1280, 390],
+    modes: ['light', 'dark'],
+    only: undefined,
+    requireAuth: false,
+    out: undefined,
+    hasCredentials: Boolean(env.UI_SHOTS_EMAIL && env.UI_SHOTS_PASSWORD),
+  };
+  // Unknown route names are useful diagnostics; redact supplied secrets before displaying them.
+  /** @param {string} value */
+  const safe = (value) => {
+    let text = value;
+    for (const secret of [env.UI_SHOTS_PASSWORD, env.UI_SHOTS_EMAIL]) {
+      if (secret) text = text.split(secret).join('[redacted]');
+    }
+    return text;
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const flag = argv[i];
+    if (flag === '--require-auth') {
+      options.requireAuth = true;
+      continue;
+    }
+    if (!flag || !['--routes', '--widths', '--modes', '--only', '--out'].includes(flag)) {
+      throw new Error('Unknown option');
+    }
+    const value = argv[++i];
+    if (!value || value.startsWith('--')) throw new Error(`Missing value for ${flag}`);
+    const values = [...new Set(value.split(','))];
+    if (flag === '--routes') {
+      for (const id of values) {
+        if (!routes.some((route) => route.id === id)) {
+          throw new Error(`Unknown route: ${safe(id)}`);
+        }
+      }
+      options.routes = values;
+    } else if (flag === '--widths') {
+      if (
+        values.some((width) => !/^\d+$/.test(width) || Number(width) < 1 || Number(width) > 7680)
+      ) {
+        throw new Error('Invalid widths');
+      }
+      options.widths = values.map(Number);
+    } else if (flag === '--modes') {
+      if (values.some((mode) => !['light', 'dark'].includes(mode)))
+        throw new Error('Invalid modes');
+      options.modes = values;
+    } else if (flag === '--only') {
+      if (!['product', 'demo'].includes(value)) throw new Error('Invalid side');
+      options.only = value;
+    } else {
+      // Output is a portable relative path beneath the only writable repository mount.
+      if (
+        !/^\.ui-shots\/[a-zA-Z0-9_/-]+$/.test(value) ||
+        value.split('/').includes('..') ||
+        safe(value) !== value
+      ) {
+        throw new Error('Output must be beneath .ui-shots/ and contain no credentials');
+      }
+      options.out = value;
+    }
+  }
+  return options;
+}
+
+/** @param {ReturnType<typeof parseArgs>} options */
+export function planShots(options) {
+  const shots = [];
+  for (const route of routes.filter(({ id }) => options.routes.includes(id))) {
+    for (const side of ['product', 'demo']) {
+      if ((options.only && options.only !== side) || (side === 'demo' && !route.demoHash)) continue;
+      const skipped =
+        side === 'product' && route.auth === 'tenant' && !options.hasCredentials
+          ? 'missing credentials'
+          : undefined;
+      if (skipped && options.requireAuth) throw new Error('missing credentials');
+      for (const width of options.widths) {
+        for (const mode of options.modes) {
+          shots.push({
+            id: route.id,
+            side,
+            width,
+            mode,
+            file: `${route.id}/${side}-${width}-${mode}.png`,
+            ...(skipped && { skipped }),
+          });
+        }
+      }
+    }
+  }
+  return shots;
+}

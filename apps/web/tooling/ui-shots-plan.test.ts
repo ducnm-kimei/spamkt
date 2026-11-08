@@ -1,0 +1,105 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest';
+import { parseArgs, planShots, routes } from './ui-shots-plan.mjs';
+
+const credentials = { UI_SHOTS_EMAIL: 'owner@example.test', UI_SHOTS_PASSWORD: 'fake-secret-42' };
+
+describe('ui-shots planner', () => {
+  it('plans the complete default matrix with deterministic unique filenames', () => {
+    const options = parseArgs([], credentials);
+    const shots = planShots(options);
+    expect(shots).toHaveLength((routes.length * 2 - 1) * 2 * 2);
+    expect(shots[0]).toMatchObject({
+      id: 'login',
+      side: 'product',
+      width: 1280,
+      mode: 'light',
+      file: 'login/product-1280-light.png',
+    });
+    expect(new Set(shots.map((shot) => shot.file)).size).toBe(shots.length);
+    expect(planShots(options)).toEqual(shots);
+    expect(shots.filter((shot) => shot.id === 'account')).toHaveLength(4);
+    expect(shots.some((shot) => shot.id === 'account' && shot.side === 'demo')).toBe(false);
+    expect(routes.find((route) => route.id === 'account')?.note).toBe('không có trong demo');
+  });
+
+  it('filters routes, widths, modes and side and accepts an output directory', () => {
+    const options = parseArgs(
+      [
+        '--routes',
+        'login,inbox',
+        '--widths',
+        '390',
+        '--modes',
+        'dark',
+        '--only',
+        'demo',
+        '--out',
+        '.ui-shots/example',
+      ],
+      credentials,
+    );
+    expect(options.out).toBe('.ui-shots/example');
+    expect(planShots(options).map((shot) => shot.file)).toEqual([
+      'login/demo-390-dark.png',
+      'inbox/demo-390-dark.png',
+    ]);
+  });
+
+  it('names an unknown route in the error', () => {
+    expect(() => parseArgs(['--routes', 'unknown-route'], {})).toThrow('unknown-route');
+  });
+
+  it.each([
+    {},
+    { UI_SHOTS_EMAIL: credentials.UI_SHOTS_EMAIL },
+    { UI_SHOTS_PASSWORD: credentials.UI_SHOTS_PASSWORD },
+  ])('skips tenant product shots without complete credentials: %j', (env) => {
+    const shots = planShots(parseArgs([], env));
+    expect(shots.filter((shot) => shot.id === 'login').every((shot) => !shot.skipped)).toBe(true);
+    expect(
+      shots
+        .filter((shot) => shot.side === 'product' && shot.id !== 'login')
+        .every((shot) => shot.skipped === 'missing credentials'),
+    ).toBe(true);
+    expect(shots.filter((shot) => shot.side === 'demo').every((shot) => !shot.skipped)).toBe(true);
+  });
+
+  it('requires credentials only for selected authenticated product shots', () => {
+    expect(() => planShots(parseArgs(['--require-auth'], {}))).toThrow('missing credentials');
+    expect(() => planShots(parseArgs(['--routes', 'login', '--require-auth'], {}))).not.toThrow();
+    expect(() => planShots(parseArgs(['--only', 'demo', '--require-auth'], {}))).not.toThrow();
+  });
+
+  it('never returns or echoes a password, even in invalid arguments', () => {
+    expect(JSON.stringify(parseArgs([], credentials))).not.toContain(credentials.UI_SHOTS_PASSWORD);
+    expect(JSON.stringify(planShots(parseArgs([], credentials)))).not.toContain(
+      credentials.UI_SHOTS_PASSWORD,
+    );
+    for (const args of [
+      ['--routes', credentials.UI_SHOTS_PASSWORD],
+      ['--only', credentials.UI_SHOTS_PASSWORD],
+      ['--widths', credentials.UI_SHOTS_PASSWORD],
+      ['--modes', credentials.UI_SHOTS_PASSWORD],
+      ['--out', `.ui-shots/${credentials.UI_SHOTS_PASSWORD}`],
+    ]) {
+      expect(() => parseArgs(args, credentials)).toThrow();
+      try {
+        parseArgs(args, credentials);
+      } catch (error) {
+        expect(String(error)).not.toContain(credentials.UI_SHOTS_PASSWORD);
+      }
+    }
+  });
+
+  it.each([
+    ['--widths', '0'],
+    ['--widths', '390.5'],
+    ['--modes', 'system'],
+    ['--only', 'both'],
+    ['--routes'],
+    ['--wat'],
+  ])('rejects invalid arguments: %j', (...args) => {
+    expect(() => parseArgs(args, {})).toThrow();
+  });
+});
