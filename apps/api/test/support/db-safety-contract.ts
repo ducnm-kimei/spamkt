@@ -196,16 +196,19 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       columns: { UPDATE: ['display_name', 'primary_branch_id', 'updated_at'] },
     },
     'public.customer_identities': { table: ['SELECT', 'INSERT'] },
-    'public.customer_assignees': { table: ['SELECT'] },
+    // S3-02a, migration 0042: auto-assign and manager transfer = DELETE + INSERT; never UPDATE.
+    'public.customer_assignees': { table: ['SELECT', 'INSERT', 'DELETE'] },
     'public.conversations': {
       table: ['SELECT', 'INSERT'],
       columns: {
         UPDATE: [
+          'awaiting_reply_since',
           'last_inbound_at',
           'last_message_at',
           'last_message_direction',
           'last_message_id',
           'last_message_preview',
+          'sla_notified_since',
           'status',
           'status_at',
           'title',
@@ -216,6 +219,40 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     'public.conversation_reads': {
       table: ['SELECT', 'INSERT'],
       columns: { UPDATE: ['last_read_at', 'updated_at'] },
+    },
+
+    // S3-02a, migration 0042: append-only events, server-stamped created_at.
+    'public.customer_assignee_events': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'action',
+          'actor_user_id',
+          'conversation_id',
+          'customer_id',
+          'id',
+          'kind',
+          'source',
+          'tenant_id',
+          'user_id',
+        ],
+      },
+    },
+    'public.conversation_response_events': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'branch_id',
+          'conversation_id',
+          'id',
+          'inbound_at',
+          'origin',
+          'responded_at',
+          'responder_user_id',
+          'response_seconds',
+          'tenant_id',
+        ],
+      },
     },
 
     // No INSERT or DELETE (S1-03g, migration 0009): tenants are created only by provision_tenant (spa_platform INSERT revoked in 0027).
@@ -419,7 +456,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // role_permissions, user_branch_roles, user_sessions, refresh_tokens, user_credential_tokens or
   // otp_challenges, channel_accounts, channel_account_status_events, channel_events_raw, customers,
   // customer_identities, customer_assignees, conversations, conversation_reads, messages or
-  // message_keys, attachments (erd.md §2). Its one S2 table is the global platform_channel_health.
+  // message_keys, attachments, customer_assignee_events, conversation_response_events (erd.md §2). Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT
     // of the list/detail columns only (never tenant_id or settings), every tenant

@@ -33,7 +33,7 @@ BEGIN
    FROM (SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END
     || ':' || a.privilege_type || CASE WHEN a.is_grantable THEN '+' ELSE '' END AS e
     FROM pg_class c, aclexplode(c.relacl) a WHERE c.oid = tbl AND a.grantee <> c.relowner) AS acl;
-  expected := CASE WHEN tbl = 'public.customer_assignees'::regclass THEN 'spa_app:SELECT'
+  expected := CASE WHEN tbl = 'public.customer_assignees'::regclass THEN 'spa_app:DELETE,spa_app:INSERT,spa_app:SELECT'
    ELSE 'spa_app:INSERT,spa_app:SELECT' END;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: table ACL is %', tbl, got; END IF;
   FOREACH role IN ARRAY ARRAY['spa_platform', 'spa_relay'] LOOP
@@ -54,7 +54,7 @@ BEGIN
    WHEN 'public.customers'::regclass THEN 'id,tenant_id,display_name,primary_branch_id,source,created_at,updated_at'
    WHEN 'public.customer_identities'::regclass THEN 'id,tenant_id,customer_id,kind,channel_account_id,value,value_bidx,display_name,created_at,updated_at'
    WHEN 'public.customer_assignees'::regclass THEN 'tenant_id,customer_id,user_id,kind,assigned_by,created_at,updated_at'
-   WHEN 'public.conversations'::regclass THEN 'id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,title,status,status_at,last_message_at,last_message_id,last_message_preview,last_message_direction,last_inbound_at,created_at,updated_at'
+   WHEN 'public.conversations'::regclass THEN 'id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,title,status,status_at,last_message_at,last_message_id,last_message_preview,last_message_direction,last_inbound_at,created_at,updated_at,awaiting_reply_since,sla_notified_since'
    WHEN 'public.conversation_reads'::regclass THEN 'tenant_id,conversation_id,user_id,last_read_at,created_at,updated_at'
   END;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: columns are %', tbl, got; END IF;
@@ -63,7 +63,7 @@ BEGIN
    WHEN 'public.customers'::regclass THEN 'customers_display_name_length,customers_pkey,customers_primary_branch_fk,customers_source,customers_tenant_id_id_key'
    WHEN 'public.customer_identities'::regclass THEN 'customer_identities_bidx_length,customer_identities_channel_account_fk,customer_identities_customer_fk,customer_identities_display_name_length,customer_identities_kind,customer_identities_phone_has_bidx,customer_identities_phone_value,customer_identities_pkey,customer_identities_tenant_id_id_key,customer_identities_zalo_uid_has_account,customer_identities_zalo_uid_value'
    WHEN 'public.customer_assignees'::regclass THEN 'customer_assignees_assigned_by_fk,customer_assignees_customer_fk,customer_assignees_kind,customer_assignees_pkey,customer_assignees_user_fk'
-   WHEN 'public.conversations'::regclass THEN 'conversations_channel_account_fk,conversations_customer_fk,conversations_customer_matches_thread,conversations_last_direction,conversations_pkey,conversations_preview_length,conversations_status,conversations_tenant_id_id_key,conversations_thread_id_length,conversations_thread_key,conversations_thread_type,conversations_title_group_only,conversations_title_length'
+   WHEN 'public.conversations'::regclass THEN 'conversations_awaiting_user_only,conversations_channel_account_fk,conversations_customer_fk,conversations_customer_matches_thread,conversations_last_direction,conversations_pkey,conversations_preview_length,conversations_status,conversations_tenant_id_id_key,conversations_thread_id_length,conversations_thread_key,conversations_thread_type,conversations_title_group_only,conversations_title_length'
    WHEN 'public.conversation_reads'::regclass THEN 'conversation_reads_conversation_fk,conversation_reads_pkey,conversation_reads_user_fk'
   END;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: constraints are %', tbl, got; END IF;
@@ -89,11 +89,13 @@ BEGIN
  IF got IS DISTINCT FROM
   'conversation_reads.last_read_at:spa_app:UPDATE,'
   'conversation_reads.updated_at:spa_app:UPDATE,'
+  'conversations.awaiting_reply_since:spa_app:UPDATE,'
   'conversations.last_inbound_at:spa_app:UPDATE,'
   'conversations.last_message_at:spa_app:UPDATE,'
   'conversations.last_message_direction:spa_app:UPDATE,'
   'conversations.last_message_id:spa_app:UPDATE,'
   'conversations.last_message_preview:spa_app:UPDATE,'
+  'conversations.sla_notified_since:spa_app:UPDATE,'
   'conversations.status:spa_app:UPDATE,'
   'conversations.status_at:spa_app:UPDATE,'
   'conversations.title:spa_app:UPDATE,'
@@ -239,11 +241,11 @@ BEGIN
  EXCEPTION WHEN unique_violation THEN NULL; END;
  -- 3. Include referencing tables so PostgreSQL reaches the guard before FK refusal.
  BEGIN
-  TRUNCATE customers, customer_identities, customer_assignees, conversations, conversation_reads, messages, message_keys, attachments;
+  TRUNCATE customers, customer_identities, customer_assignees, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events;
   RAISE EXCEPTION 'expected insufficient_privilege';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN
-  TRUNCATE conversations, conversation_reads, messages, message_keys, attachments;
+  TRUNCATE conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events;
   RAISE EXCEPTION 'expected insufficient_privilege';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN
