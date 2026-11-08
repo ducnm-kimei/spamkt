@@ -193,9 +193,44 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     // S2-04, migration 0033: tenant-scoped customer and conversation data.
     'public.customers': {
       table: ['SELECT', 'INSERT'],
-      columns: { UPDATE: ['display_name', 'primary_branch_id', 'updated_at'] },
+      // S3-03a, migration 0044: profile, merge and optimistic-lock columns; never source or generated name_fold.
+      columns: {
+        UPDATE: [
+          'address',
+          'birth_date',
+          'custom_fields',
+          'display_name',
+          'full_name',
+          'gender',
+          'merged_at',
+          'merged_into_id',
+          'primary_branch_id',
+          'stage',
+          'tier',
+          'updated_at',
+          'version',
+        ],
+      },
     },
-    'public.customer_identities': { table: ['SELECT', 'INSERT'] },
+    // Generated phone_tail has no UPDATE grant. DELETE only phone rows (delete_guard);
+    // customer_id only follows merged_into_id (customer_follows_merge).
+    'public.customer_identities': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['customer_id', 'display_name', 'updated_at'] },
+    },
+    'public.customer_merges': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'actor_user_id',
+          'id',
+          'kept_customer_id',
+          'merged_customer_id',
+          'moved',
+          'tenant_id',
+        ],
+      },
+    },
     // S3-02a, migration 0042: auto-assign and manager transfer = DELETE + INSERT; never UPDATE.
     'public.customer_assignees': { table: ['SELECT', 'INSERT', 'DELETE'] },
     'public.conversations': {
@@ -203,6 +238,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       columns: {
         UPDATE: [
           'awaiting_reply_since',
+          'customer_id', // Only follows a merge, enforced by customer_follows_merge.
           'last_inbound_at',
           'last_message_at',
           'last_message_direction',
@@ -475,7 +511,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // otp_challenges, channel_accounts, channel_account_status_events, channel_events_raw, customers,
   // customer_identities, customer_assignees, conversations, conversation_reads, messages or
   // message_keys, attachments, customer_assignee_events, conversation_response_events,
-  // internal_notes, internal_note_mentions, quick_replies, notifications (erd.md §2).
+  // internal_notes, internal_note_mentions, quick_replies, notifications, customer_merges (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

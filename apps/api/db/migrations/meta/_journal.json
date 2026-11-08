@@ -309,6 +309,13 @@
       "when": 1793880000000,
       "tag": "0043_s3_chat_notes_replies_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1793890000000,
+      "tag": "0044_s3_customer_profile_merge",
+      "breakpoints": true
     }
   ]
 }

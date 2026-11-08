@@ -33,10 +33,10 @@ BEGIN
    FROM (SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END
     || ':' || a.privilege_type || CASE WHEN a.is_grantable THEN '+' ELSE '' END AS e
     FROM pg_class c, aclexplode(c.relacl) a WHERE c.oid = tbl AND a.grantee <> c.relowner) AS acl;
-  expected := CASE WHEN tbl = 'public.customer_assignees'::regclass THEN 'spa_app:DELETE,spa_app:INSERT,spa_app:SELECT'
+  expected := CASE WHEN tbl IN ('public.customer_assignees'::regclass, 'public.customer_identities'::regclass) THEN 'spa_app:DELETE,spa_app:INSERT,spa_app:SELECT'
    ELSE 'spa_app:INSERT,spa_app:SELECT' END;
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: table ACL is %', tbl, got; END IF;
-  FOREACH role IN ARRAY ARRAY['spa_platform', 'spa_relay'] LOOP
+  FOREACH role IN ARRAY ARRAY['spa_platform', 'spa_relay', 'spa_gateway'] LOOP
    FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] LOOP
     IF has_table_privilege(role, tbl, priv) OR (priv IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
      AND has_any_column_privilege(role, tbl, priv)) THEN
@@ -47,12 +47,17 @@ BEGIN
   SELECT string_agg(t.tgname || ':' || p.oid::regprocedure::text, ',' ORDER BY t.tgname COLLATE "C")
    INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
    WHERE t.tgrelid = tbl AND NOT t.tgisinternal;
-  IF got IS DISTINCT FROM 'no_truncate:refuse_truncate()' THEN RAISE EXCEPTION '%: triggers are %', tbl, got; END IF;
+  expected := CASE tbl
+   WHEN 'public.customers'::regclass THEN 'merge_guard:customers_merge_guard(),no_truncate:refuse_truncate()'
+   WHEN 'public.customer_identities'::regclass THEN 'customer_follows_merge:customer_follows_merge(),delete_guard:customer_identities_delete_guard(),no_truncate:refuse_truncate()'
+   WHEN 'public.conversations'::regclass THEN 'customer_follows_merge:customer_follows_merge(),no_truncate:refuse_truncate()'
+   ELSE 'no_truncate:refuse_truncate()' END;
+  IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: triggers are %', tbl, got; END IF;
   SELECT string_agg(attname, ',' ORDER BY attnum) INTO got FROM pg_attribute
    WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped;
   expected := CASE tbl
-   WHEN 'public.customers'::regclass THEN 'id,tenant_id,display_name,primary_branch_id,source,created_at,updated_at'
-   WHEN 'public.customer_identities'::regclass THEN 'id,tenant_id,customer_id,kind,channel_account_id,value,value_bidx,display_name,created_at,updated_at'
+   WHEN 'public.customers'::regclass THEN 'id,tenant_id,display_name,primary_branch_id,source,created_at,updated_at,full_name,birth_date,gender,address,tier,stage,custom_fields,merged_into_id,merged_at,version,name_fold'
+   WHEN 'public.customer_identities'::regclass THEN 'id,tenant_id,customer_id,kind,channel_account_id,value,value_bidx,display_name,created_at,updated_at,phone_tail'
    WHEN 'public.customer_assignees'::regclass THEN 'tenant_id,customer_id,user_id,kind,assigned_by,created_at,updated_at'
    WHEN 'public.conversations'::regclass THEN 'id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,title,status,status_at,last_message_at,last_message_id,last_message_preview,last_message_direction,last_inbound_at,created_at,updated_at,awaiting_reply_since,sla_notified_since'
    WHEN 'public.conversation_reads'::regclass THEN 'tenant_id,conversation_id,user_id,last_read_at,created_at,updated_at'
@@ -60,7 +65,7 @@ BEGIN
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: columns are %', tbl, got; END IF;
   SELECT string_agg(conname, ',' ORDER BY conname COLLATE "C") INTO got FROM pg_constraint WHERE conrelid = tbl;
   expected := CASE tbl
-   WHEN 'public.customers'::regclass THEN 'customers_display_name_length,customers_pkey,customers_primary_branch_fk,customers_source,customers_tenant_id_id_key'
+   WHEN 'public.customers'::regclass THEN 'customers_address_length,customers_custom_fields_object,customers_custom_fields_size,customers_display_name_length,customers_full_name_length,customers_gender,customers_merged_into_fk,customers_merged_pair,customers_not_merged_into_self,customers_pkey,customers_primary_branch_fk,customers_source,customers_stage,customers_tenant_id_id_key,customers_tier,customers_version_positive'
    WHEN 'public.customer_identities'::regclass THEN 'customer_identities_bidx_length,customer_identities_channel_account_fk,customer_identities_customer_fk,customer_identities_display_name_length,customer_identities_kind,customer_identities_phone_has_bidx,customer_identities_phone_value,customer_identities_pkey,customer_identities_tenant_id_id_key,customer_identities_zalo_uid_has_account,customer_identities_zalo_uid_value'
    WHEN 'public.customer_assignees'::regclass THEN 'customer_assignees_assigned_by_fk,customer_assignees_customer_fk,customer_assignees_kind,customer_assignees_pkey,customer_assignees_user_fk'
    WHEN 'public.conversations'::regclass THEN 'conversations_awaiting_user_only,conversations_channel_account_fk,conversations_customer_fk,conversations_customer_matches_thread,conversations_last_direction,conversations_pkey,conversations_preview_length,conversations_status,conversations_tenant_id_id_key,conversations_thread_id_length,conversations_thread_key,conversations_thread_type,conversations_title_group_only,conversations_title_length'
@@ -90,6 +95,7 @@ BEGIN
   'conversation_reads.last_read_at:spa_app:UPDATE,'
   'conversation_reads.updated_at:spa_app:UPDATE,'
   'conversations.awaiting_reply_since:spa_app:UPDATE,'
+  'conversations.customer_id:spa_app:UPDATE,'
   'conversations.last_inbound_at:spa_app:UPDATE,'
   'conversations.last_message_at:spa_app:UPDATE,'
   'conversations.last_message_direction:spa_app:UPDATE,'
@@ -100,9 +106,22 @@ BEGIN
   'conversations.status_at:spa_app:UPDATE,'
   'conversations.title:spa_app:UPDATE,'
   'conversations.updated_at:spa_app:UPDATE,'
+  'customer_identities.customer_id:spa_app:UPDATE,'
+  'customer_identities.display_name:spa_app:UPDATE,'
+  'customer_identities.updated_at:spa_app:UPDATE,'
+  'customers.address:spa_app:UPDATE,'
+  'customers.birth_date:spa_app:UPDATE,'
+  'customers.custom_fields:spa_app:UPDATE,'
   'customers.display_name:spa_app:UPDATE,'
+  'customers.full_name:spa_app:UPDATE,'
+  'customers.gender:spa_app:UPDATE,'
+  'customers.merged_at:spa_app:UPDATE,'
+  'customers.merged_into_id:spa_app:UPDATE,'
   'customers.primary_branch_id:spa_app:UPDATE,'
-  'customers.updated_at:spa_app:UPDATE'
+  'customers.stage:spa_app:UPDATE,'
+  'customers.tier:spa_app:UPDATE,'
+  'customers.updated_at:spa_app:UPDATE,'
+  'customers.version:spa_app:UPDATE'
  THEN RAISE EXCEPTION 'customer/conversation column ACL is %', got; END IF;
 
  -- 2. Fixtures are written under each tenant's own context, including the owner.
@@ -241,7 +260,7 @@ BEGIN
  EXCEPTION WHEN unique_violation THEN NULL; END;
  -- 3. Include referencing tables so PostgreSQL reaches the guard before FK refusal.
  BEGIN
-  TRUNCATE customers, customer_identities, customer_assignees, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications;
+  TRUNCATE customers, customer_merges, customer_identities, customer_assignees, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications;
   RAISE EXCEPTION 'expected insufficient_privilege';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN

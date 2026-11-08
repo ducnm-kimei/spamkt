@@ -483,6 +483,29 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'quick_replies.version', privileges: 'UPDATE' },
         { col: 'notifications.read_at', privileges: 'UPDATE' },
         { col: 'notifications.updated_at', privileges: 'UPDATE' },
+        // S3-03a, migration 0044.
+        { col: 'customers.address', privileges: 'UPDATE' },
+        { col: 'customers.birth_date', privileges: 'UPDATE' },
+        { col: 'customers.custom_fields', privileges: 'UPDATE' },
+        { col: 'customers.full_name', privileges: 'UPDATE' },
+        { col: 'customers.gender', privileges: 'UPDATE' },
+        { col: 'customers.merged_at', privileges: 'UPDATE' },
+        { col: 'customers.merged_into_id', privileges: 'UPDATE' },
+        { col: 'customers.stage', privileges: 'UPDATE' },
+        { col: 'customers.tier', privileges: 'UPDATE' },
+        { col: 'customers.version', privileges: 'UPDATE' },
+        { col: 'customer_identities.customer_id', privileges: 'UPDATE' },
+        { col: 'customer_identities.display_name', privileges: 'UPDATE' },
+        { col: 'customer_identities.updated_at', privileges: 'UPDATE' },
+        { col: 'conversations.customer_id', privileges: 'UPDATE' },
+        ...insert('customer_merges', [
+          'actor_user_id',
+          'id',
+          'kept_customer_id',
+          'merged_customer_id',
+          'moved',
+          'tenant_id',
+        ]),
         // S2-04, migration 0033: every column UPDATE grant.
         { col: 'conversation_reads.last_read_at', privileges: 'UPDATE' },
         { col: 'conversation_reads.updated_at', privileges: 'UPDATE' },
@@ -1226,6 +1249,8 @@ describe('migration journal', () => {
 // step 0 catches a Postgres release that changes this).
 const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   '0000_tenants_branches.sql': ['branches_tenant_fk'],
+  // S3-03a: new nullable self-FK; SELECT revoked/restored around validation, as in 0005.
+  '0044_s3_customer_profile_merge.sql': ['customers_merged_into_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.
@@ -1518,6 +1543,21 @@ function fkCatalogOf(rows: readonly FkCatalogRow[]): FkCatalog {
 }
 
 describe('migration SQL: foreign keys to FORCE RLS tables', () => {
+  it('0044 validates the new nullable self-FK without a FORCE RLS join', () => {
+    const text = readFileSync(
+      new URL('../../db/migrations/0044_s3_customer_profile_merge.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text);
+    const fk = statements.findIndex((s) => s.includes('ADD CONSTRAINT "customers_merged_into_fk"'));
+    expect(fk).toBeGreaterThan(0);
+    expect(statements[fk - 1]?.trim()).toBe('REVOKE SELECT ON TABLE "customers" FROM spa_migrator');
+    expect(statements[fk + 1]?.trim()).toBe('GRANT SELECT ON TABLE "customers" TO spa_migrator');
+    expect(text).not.toMatch(
+      /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security)/i,
+    );
+  });
+
   const forceRls = new Set(['public.tenants', 'public.branches', 'app."Tenant Keys"']);
   it.each([
     {
