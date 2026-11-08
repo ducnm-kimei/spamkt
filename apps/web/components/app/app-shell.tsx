@@ -20,7 +20,7 @@ import { useMe, type Me } from '@/lib/auth/use-me';
 import { RealtimeProvider } from '@/lib/realtime/realtime-provider';
 import { cn } from '@/lib/utils';
 import { BranchSelector } from './branch-selector';
-import { visibleNavItems } from './nav';
+import { isNavCurrent, visibleNavItems } from './nav';
 
 export function AppShell({ children }: Readonly<{ children: ReactNode }>) {
   const t = useTranslations('shell');
@@ -152,9 +152,7 @@ function Frame({
           <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-2">
             <nav aria-label={t('mainNav')} className="flex items-center gap-1">
               {visibleNavItems(me).map((item) => {
-                // "Hộp chat" stays current on an open conversation (/hop-chat/<id>).
-                const current =
-                  pathname === item.href || (item.key === 'inbox' && isInboxPath(pathname));
+                const current = isNavCurrent(item, pathname);
                 return (
                   <Link
                     key={item.href}

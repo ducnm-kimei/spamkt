@@ -50,8 +50,8 @@ describe('resolveBranch', () => {
 describe('menu by permission', () => {
   const scope = { all: true, branchIds: [], assigned: false, own: false };
   const items: NavItem[] = [
-    { key: 'home', href: '/' },
-    { key: 'home', href: '/nv', permission: 'user.manage' },
+    { key: 'account', href: '/', group: 'workspace' },
+    { key: 'staff', href: '/nv', permission: 'user.manage', group: 'manage' },
   ];
   it('hides an item whose permission the user lacks', () => {
     expect(visibleNavItems({ permissions: {} }, items).map((i) => i.href)).toEqual(['/']);
