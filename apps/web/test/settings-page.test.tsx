@@ -3,7 +3,7 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { SettingsPage } from '../components/settings/settings-page';
+import { BranchesPage, SettingsPage } from '../components/settings/settings-page';
 import {
   json,
   managerMe,
@@ -48,7 +48,7 @@ function routes(me: unknown, extra?: (c: Call) => Response | undefined) {
     if (c.path === '/tenant' && c.method === 'GET') return json(tenant());
     if (c.path === '/tenant/subscription')
       return json({
-        plan: {},
+        plan: { code: 'pro', name: 'Chuyên nghiệp', active: true, features: [] },
         branchQuota: 3,
         userQuota: 30,
         usedBranches: 2,
@@ -70,7 +70,7 @@ describe('settings page', () => {
     expect(calls.some((c) => c.path === '/tenant' || c.path === '/branches')).toBe(false);
   });
 
-  it('shows the spa, its branches and the branch usage to an owner', async () => {
+  it('shows the spa and its brand colour to an owner', async () => {
     mockApi(routes(ownerMe));
     renderScreen(<SettingsPage />);
     expect(((await screen.findByLabelText('Tên spa')) as HTMLInputElement).value).toBe(
@@ -79,6 +79,11 @@ describe('settings page', () => {
     expect((screen.getByRole('radio', { name: 'Xanh ngọc' }) as HTMLInputElement).checked).toBe(
       true,
     );
+  });
+
+  it('shows branches and branch usage on the branch tab', async () => {
+    mockApi(routes(ownerMe));
+    renderScreen(<BranchesPage />);
     expect(await screen.findByText('Cơ sở 2')).toBeTruthy();
     expect(screen.getByText('Đang dùng 2/3 cơ sở của gói')).toBeTruthy();
   });
@@ -141,7 +146,7 @@ describe('branches', () => {
         return undefined;
       }),
     );
-    renderScreen(<SettingsPage />);
+    renderScreen(<BranchesPage />);
     await userEvent.click(await screen.findByRole('button', { name: 'Thêm cơ sở' }));
     const dialog = await screen.findByRole('dialog', { name: 'Thêm cơ sở' });
     await userEvent.type(within(dialog).getByLabelText('Tên cơ sở'), 'Thủ Đức');
@@ -164,7 +169,7 @@ describe('branches', () => {
         c.method === 'PATCH' && c.path.startsWith('/branches/') ? json(branch(1)) : undefined,
       ),
     );
-    renderScreen(<SettingsPage />);
+    renderScreen(<BranchesPage />);
     await userEvent.click(await screen.findByRole('button', { name: 'Sửa Cơ sở 1' }));
     const dialog = await screen.findByRole('dialog', { name: 'Sửa cơ sở' });
     expect((within(dialog).getByLabelText('Địa chỉ') as HTMLInputElement).value).toBe(
@@ -186,7 +191,7 @@ describe('branches', () => {
         c.path.endsWith('/archive') ? problem(409, 'BRANCH_LAST_ACTIVE') : undefined,
       ),
     );
-    renderScreen(<SettingsPage />);
+    renderScreen(<BranchesPage />);
     await userEvent.click(await screen.findByRole('button', { name: 'Ngừng hoạt động Cơ sở 2' }));
     const dialog = await screen.findByRole('dialog', { name: 'Ngừng hoạt động cơ sở?' });
     expect(calls.some((c) => c.path.endsWith('/archive'))).toBe(false);

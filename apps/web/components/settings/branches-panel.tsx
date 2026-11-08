@@ -3,13 +3,19 @@
 // dialog; the quota and "last active branch" rules are the API's (BRANCH_QUOTA_EXCEEDED,
 // BRANCH_LAST_ACTIVE) and are explained, not pre-empted.
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Building2 } from 'lucide-react';
 import { useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Notice } from '@/components/ui/notice';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import { ApiError, unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
@@ -67,80 +73,92 @@ export function BranchesPanel({ showQuota }: Readonly<{ showQuota: boolean }>) {
   });
 
   return (
-    <section
-      aria-label={t('title')}
-      className="flex flex-col gap-3 rounded-lg border border-line bg-surface-raised p-5"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold">{t('title')}</h2>
-        <Button onClick={() => setEditing('new')}>{t('add')}</Button>
+    <section aria-label={t('title')} className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-lg font-semibold">{t('title')}</h2>
+          {quota.data ? (
+            <p className="text-sm text-ink-muted">
+              {t('usage', { used: quota.data.usedBranches, quota: quota.data.branchQuota })}
+            </p>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex min-h-11 items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={archived}
+              onChange={(e) => setArchived(e.target.checked)}
+              className="size-4 accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+            />
+            {t('showArchived')}
+          </label>
+          <Button onClick={() => setEditing('new')}>{t('add')}</Button>
+        </div>
       </div>
-      {quota.data ? (
-        <p className="text-sm text-ink-muted">
-          {t('usage', { used: quota.data.usedBranches, quota: quota.data.branchQuota })}
-        </p>
-      ) : null}
-      <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={archived}
-          onChange={(e) => setArchived(e.target.checked)}
-          className="size-4 accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
-        />
-        {t('showArchived')}
-      </label>
       {list.isPending ? (
-        <p role="status" className="text-sm text-ink-muted">
-          {t('loading')}
-        </p>
-      ) : null}
-      {list.isError ? (
-        <div className="flex flex-col items-start gap-2">
-          <p role="alert" className="text-sm font-medium">
-            {t('loadError')}
-          </p>
-          <Button variant="outline" size="sm" onClick={() => void list.refetch()}>
-            {t('retry')}
-          </Button>
+        <div
+          role="status"
+          aria-label={t('loading')}
+          className="grid gap-4 min-[761px]:grid-cols-2 min-[1101px]:grid-cols-3"
+        >
+          <Skeleton className="h-48" />
+          <Skeleton className="h-48" />
+          <Skeleton className="h-48" />
         </div>
       ) : null}
-      {list.data && items.length === 0 ? (
-        <p className="text-sm text-ink-muted">{t('empty')}</p>
+      {list.isError ? (
+        <Notice tone="danger" live>
+          <div className="flex flex-col items-start gap-2">
+            <p>{t('loadError')}</p>
+            <Button variant="outline" size="sm" onClick={() => void list.refetch()}>
+              {t('retry')}
+            </Button>
+          </div>
+        </Notice>
       ) : null}
-      <ul className="flex flex-col divide-y divide-line">
+      {list.data && items.length === 0 ? (
+        <EmptyState as="h3" icon={Building2} title={t('emptyTitle')} description={t('empty')} />
+      ) : null}
+      <ul
+        aria-label={t('title')}
+        className="grid gap-4 min-[761px]:grid-cols-2 min-[1101px]:grid-cols-3"
+      >
         {items.map((b) => (
-          <li key={b.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-            <div className="flex flex-col text-sm">
-              <span className="font-medium">
-                {b.name}
-                {b.status === 'archived' ? (
-                  <span className="ml-2 text-ink-muted">({t('archived')})</span>
-                ) : null}
-              </span>
-              <span className="text-ink-muted">
-                {[b.address, b.phone].filter(Boolean).join(' · ')}
-              </span>
-            </div>
-            {b.status === 'active' ? (
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  aria-label={t('editLabel', { name: b.name })}
-                  onClick={() => setEditing(b)}
-                >
-                  {t('edit')}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  aria-label={t('archiveLabel', { name: b.name })}
-                  onClick={() => setStopping(b)}
-                >
-                  {t('archive')}
-                </Button>
-              </div>
-            ) : null}
+          <li key={b.id}>
+            <Card className="h-full">
+              <CardHeader className="gap-3">
+                <Building2 aria-hidden="true" className="size-7 text-brand" />
+                <CardTitle as="h3">
+                  {b.name}{' '}
+                  {b.status === 'archived' ? <Badge tone="neutral">{t('archived')}</Badge> : null}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-1 text-sm text-ink-muted">
+                {b.address ? <p>{b.address}</p> : null}
+                {b.phone ? <p>{b.phone}</p> : null}
+              </CardContent>
+              {b.status === 'active' ? (
+                <CardFooter className="mt-auto flex-wrap">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={t('editLabel', { name: b.name })}
+                    onClick={() => setEditing(b)}
+                  >
+                    {t('edit')}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={t('archiveLabel', { name: b.name })}
+                    onClick={() => setStopping(b)}
+                  >
+                    {t('archive')}
+                  </Button>
+                </CardFooter>
+              ) : null}
+            </Card>
           </li>
         ))}
       </ul>

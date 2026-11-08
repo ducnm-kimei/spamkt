@@ -9,6 +9,7 @@ import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Notice } from '@/components/ui/notice';
 import { useToast } from '@/components/ui/toast';
 import { ApiError, unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
@@ -60,12 +61,14 @@ export function TenantForm() {
   if (tenant.isError) {
     return (
       <section aria-label={t('tenant.title')} className="flex flex-col items-start gap-2">
-        <p role="alert" className="font-medium">
-          {t('tenant.loadError')}
-        </p>
-        <Button variant="outline" onClick={() => void tenant.refetch()}>
-          {t('tenant.retry')}
-        </Button>
+        <Notice tone="danger" live>
+          <div className="flex flex-col items-start gap-2">
+            <p>{t('tenant.loadError')}</p>
+            <Button variant="outline" onClick={() => void tenant.refetch()}>
+              {t('tenant.retry')}
+            </Button>
+          </div>
+        </Notice>
       </section>
     );
   }
@@ -77,12 +80,8 @@ export function TenantForm() {
   };
 
   return (
-    <section
-      aria-label={t('tenant.title')}
-      className="rounded-lg border border-line bg-surface-raised p-5"
-    >
+    <section aria-label={t('tenant.title')}>
       <form onSubmit={submit} noValidate className="flex flex-col gap-4">
-        <h2 className="text-lg font-semibold">{t('tenant.title')}</h2>
         <div className="flex flex-col gap-1">
           <label htmlFor={ids.name} className="text-sm font-medium">
             {t('tenant.name')}
