@@ -21,6 +21,8 @@ import { RealtimeProvider } from '@/lib/realtime/realtime-provider';
 import { useTenantProfile } from '@/lib/tenant/queries';
 import { cn } from '@/lib/utils';
 import { ContentSkeleton } from './content-skeleton';
+import { MobileNav } from './mobile-nav';
+import { MoreSheet } from './more-sheet';
 import { Sidebar } from './sidebar';
 import { Topbar } from './topbar';
 
@@ -147,6 +149,7 @@ function Frame({
   // The inbox scrolls inside its own columns: the frame gets a bounded height there only (D2).
   const inbox = isInboxPath(pathname);
   const tenant = useTenantProfile();
+  const [moreOpen, setMoreOpen] = useState(false);
   const [chosen, setChosen] = useState<BranchChoice>(() => resolveBranch(me.user.id, me.branches));
   // Checked against the branches of every /me answer: one that was removed falls back.
   const branch = reconcileBranch(chosen, me.branches);
@@ -171,7 +174,7 @@ function Frame({
           onChoose={choose}
           onLogout={onLogout}
         />
-        <div className="ml-[236px] flex min-h-0 flex-1 flex-col min-[761px]:max-[1350px]:ml-[212px] phone:ml-0">
+        <div className="ml-[236px] box-border flex min-h-0 flex-1 flex-col pb-[var(--app-bottom-offset)] min-[761px]:max-[1350px]:ml-[212px] phone:ml-0">
           <Topbar userName={me.user.fullName} />
           {/* The owner's Zalo alert on every page (US-CH-07); nothing for anyone else. */}
           <ChannelAlertBar me={me} />
@@ -190,6 +193,15 @@ function Frame({
             <span>{t('footer')}</span>
           </footer>
         </div>
+        <MobileNav me={me} open={moreOpen} onOpenChange={setMoreOpen} />
+        <MoreSheet
+          me={me}
+          branch={branch}
+          onChoose={choose}
+          open={moreOpen}
+          onOpenChange={setMoreOpen}
+          onLogout={onLogout}
+        />
       </RealtimeProvider>
     </div>
   );
