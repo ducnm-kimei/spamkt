@@ -1,6 +1,6 @@
 # ERD
 
-Brief: §4, §5, §6, §7, §12, §13 · Trạng thái: nháp (phần S0, S1 đã có trong code; phần S2 chờ duyệt) · Cập nhật: 2026-11-08 (S3-01 bổ sung chat S3 + push; S3-01b khách, nhãn, gộp, đồng ý, da/sức khỏe)
+Brief: §4, §5, §6, §7, §12, §13 · Trạng thái: nháp (phần S0, S1 đã có trong code; phần S2 chờ duyệt) · Cập nhật: 2026-11-08 (S3-01 bổ sung chat S3 + push; S3-01b khách, nhãn, gộp, đồng ý, da/sức khỏe), 2026-11-09 S3-04: migration 0046, 0047
 
 File này viết dần theo sprint. Hiện có: **Hạ tầng** (S0, đã chạy), **Tổ chức**, **Người dùng & quyền**, **Nền tảng** (S1), **Kênh Zalo** (mục 8), **Khách hàng tối thiểu** (mục 9), **Chat** (mục 10) (S2-01, chưa có migration: S2-03…S2-05, S2-18). Để giữ số mục mà tài liệu khác đang dẫn (`erd.md` §2, §4, mục 7), nhóm S2 nằm sau mục 7. Các nhóm Khách hàng đầy đủ, Dịch vụ & lịch, Ca làm, Campaign, Thông báo, Kho (brief §12) viết khi lập kế hoạch S3–S8.
 
@@ -117,7 +117,7 @@ erDiagram
 
 Lưới an toàn (S0-03, mở rộng ở S1-01/S1-03): mọi bảng có `tenant_id` bật RLS + FORCE + policy; bảng toàn hệ thống nằm trong danh sách miễn có lý do; `spa_app` không có quyền trên bảng `platform_*`; `spa_platform` chỉ có quyền trên danh sách ở bảng trên (test âm cho mỗi bảng khác).
 
-### 2.1 Bảng S2: Kênh Zalo, Chat, Khách tối thiểu (S2-01; `channel_accounts` và `channel_account_status_events`: migration 0032, S2-03; `customers`, `customer_identities`, `customer_assignees`, `conversations`, `conversation_reads`: migration 0033, S2-04; `channel_events_raw`: migration 0034, S2-05a; `messages`, `message_keys`: migration 0035, S2-05b; `attachments`: migration 0036, S2-05c; `spa_gateway` + hàm liệt kê: migration 0037, S2-07a; gỡ raw quá hạn: migration 0038, S2-10; **S3-01 bổ sung** chat S3 phụ trách + SLA: migration 0042, S3-02a; ghi chú/tin mẫu/thông báo: S3-02b; push: S3-05; khách S3: migration 0044 (S3-03a), 0045 (S3-03b), da/sức khỏe: migration 0046 (S3-04a), S3-04b)
+### 2.1 Bảng S2: Kênh Zalo, Chat, Khách tối thiểu (S2-01; `channel_accounts` và `channel_account_status_events`: migration 0032, S2-03; `customers`, `customer_identities`, `customer_assignees`, `conversations`, `conversation_reads`: migration 0033, S2-04; `channel_events_raw`: migration 0034, S2-05a; `messages`, `message_keys`: migration 0035, S2-05b; `attachments`: migration 0036, S2-05c; `spa_gateway` + hàm liệt kê: migration 0037, S2-07a; gỡ raw quá hạn: migration 0038, S2-10; **S3-01 bổ sung** chat S3 phụ trách + SLA: migration 0042, S3-02a; ghi chú/tin mẫu/thông báo: S3-02b; push: S3-05; khách S3: migration 0044 (S3-03a), 0045 (S3-03b), da/sức khỏe: migration 0046 (S3-04a), 0047 (S3-04b))
 
 Role mới **`spa_gateway`** (Q-21 (a), chốt 02/11): không superuser, không `BYPASSRLS`, không sở hữu bảng, chỉ dùng trong `apps/zalo-gateway`; mọi đọc/ghi dữ liệu tenant qua `withTenant` dưới policy `tenant_isolation` thường (policy của các bảng dưới đây và của `tenant_encryption_keys` áp `TO public`). Ngoại lệ duy nhất của nó với bất biến 1 là hàm liệt kê `gateway_list_channel_accounts()` (dòng cuối). `spa_relay` không có quyền trên bảng nào dưới đây. Cột "—" = không quyền nào (test catalog âm). Cập nhật `CLAUDE.md` bất biến 1 + skill `tenant-data` cho `spa_gateway` (Q-21) và `platform_channel_health` (Q-25) đã cập nhật ở S2-18e.
 
@@ -153,9 +153,9 @@ Role mới **`spa_gateway`** (Q-21 (a), chốt 02/11): không superuser, không 
 | `customer_field_defs` (S3-03b, migration 0045) | tenant | SELECT, INSERT; UPDATE chỉ `label`, `options`, `sort_order`, `archived_at`, `version`, `updated_at`; không DELETE | — | — | `key`, `type` bất biến; trigger `definition_final` (`refuse_column_change('key','type')`) |
 | `customer_merges` (S3-03a, migration 0044) | tenant, append-only | SELECT, INSERT (không `created_at`); không UPDATE/DELETE | — | — | trigger `append_only` + `refuse_truncate()` |
 | `consents` (S3-04a, migration 0046) | tenant, append-only | SELECT, INSERT theo cột `branch_id`, `customer_id`, `id`, `kind`, `method`, `recorded_by`, `status`, `tenant_id`, `text_version` (không `created_at`); không UPDATE/DELETE | — | — | trigger `append_only` (`refuse_update_delete()`) + `no_truncate` (`refuse_truncate()`), cả chủ bảng |
-| `customer_clinical_profiles` (S3-04) | tenant, nhạy cảm | SELECT, INSERT; UPDATE chỉ `skin_condition_enc`, `allergies_enc`, `contraindications_enc`, `key_version`, `version`, `updated_by`, `updated_at`; không DELETE | — | — | `refuse_truncate()`; quyết định 27, 31 |
+| `customer_clinical_profiles` (S3-04b, migration 0047) | tenant, nhạy cảm | SELECT, INSERT theo cột (không `version`, `created_at`, `updated_at`); UPDATE chỉ `skin_condition_enc`, `allergies_enc`, `contraindications_enc`, `key_version`, `version`, `updated_by`, `updated_at`; không DELETE | — | — | `refuse_truncate()`; quyết định 27, 31 |
 | `customer_clinical_notes` (S3-04a, migration 0046) | tenant, nhạy cảm, append-only | SELECT, INSERT theo cột `appointment_id`, `author_user_id`, `body_enc`, `branch_id`, `customer_id`, `id`, `key_version`, `kind`, `tenant_id` (không `created_at`); không UPDATE/DELETE | — | — | trigger `append_only` (`refuse_update_delete()`) + `no_truncate` (`refuse_truncate()`), cả chủ bảng |
-| `customer_clinical_photos` (S3-04) | tenant, nhạy cảm | SELECT, INSERT (không `created_at`), DELETE; không UPDATE | — | — | `refuse_truncate()`; xóa dòng cùng transaction với audit, xóa đối tượng S3 sau COMMIT (outbox) |
+| `customer_clinical_photos` (S3-04b, migration 0047) | tenant, nhạy cảm | SELECT, INSERT theo cột `customer_id`, `id`, `kind`, `mime_type`, `size_bytes`, `storage_key`, `taken_on`, `tenant_id`, `uploaded_by` (không `created_at`), DELETE; không UPDATE | — | — | `refuse_truncate()`; xóa dòng cùng transaction với audit, xóa đối tượng S3 sau COMMIT (outbox) |
 
 Test âm bắt buộc (S2-03, S2-05, S2-07, S2-18): `spa_app` `SELECT session_enc` → 42501; `spa_gateway` không đọc `messages`, `customers`, `conversations`, `channel_events_raw`, `audit_logs`, không ghi cột trạng thái; `spa_platform` không đọc `channel_accounts`, `messages`, `customers`, `conversations`, `channel_events_raw`; không ai ngoài `spa_platform` đọc `platform_channel_health`. S3-02, S3-05: `spa_gateway`, `spa_platform`, `spa_relay` không có quyền nào trên 8 bảng S3 ở trên (`customer_assignee_events`, `internal_notes`, `internal_note_mentions`, `quick_replies`, `notifications`, `conversation_response_events`, `push_subscriptions`, `user_notification_settings`; test catalog âm cho từng bảng); `spa_app` UPDATE `internal_notes.body`, `customer_assignees` → 42501. S3-03, S3-04: tương tự cho 9 bảng khách/da/sức khỏe (`customer_notes`, `customer_tag_defs`, `customer_tags`, `customer_field_defs`, `customer_merges`, `consents`, `customer_clinical_profiles`, `customer_clinical_notes`, `customer_clinical_photos`); `spa_platform` SELECT bảng da/sức khỏe → 42501; `spa_app` UPDATE/DELETE `consents`, `customer_clinical_notes`, `customer_merges` → lỗi; `spa_app` UPDATE `customer_identities.value`/`value_bidx`, `customer_field_defs.key` → 42501; `spa_app` DELETE `customer_identities` dòng `zalo_uid` → 42501; đổi `conversations.customer_id` sang khách không phải `merged_into_id` → lỗi trigger.
 
@@ -350,7 +350,7 @@ Quyết định S3 (S3-01, 08/11/2026; cook tự chọn theo ủy quyền, chủ
 
 Mã audit mới S3 (chỉ id và mã, không nội dung; S3-02/S3-05 thêm vào `apps/api/src/modules/audit/audit-entry.ts`, hiện chưa có): `customer.assignee_changed` (customer_id, user_id, kind, action, source), `quick_reply.changed` (id, action), `push.subscription_changed` (id, action; không endpoint), `notification_settings.changed` (user_id, khóa đã đổi). Đổi `inbox.slaMinutes`, `push.privacyMode` dùng mã đã có `tenant.settings_changed`.
 
-Mã audit khách/da/sức khỏe (S3-01b; kiểm `audit-entry.ts` 08/11/2026): **đã có** `customer.clinical_viewed` (`sections`), `customer.phone_viewed`, `customer.exported`; **S3-03/S3-04 thêm** `customer.clinical_changed` (customer_id, mục, action; ảnh: id), `customer.consent_changed` (customer_id, kind, status, method, text_version), `customer.merged` (kept_customer_id, merged_customer_id, merge_id). Đọc hồ sơ da, ghi chú chuyên môn hay cấp URL ảnh ghi `customer.clinical_viewed` (mục + id) cùng transaction; lỗi ghi audit thì không trả dữ liệu.
+Mã audit khách/da/sức khỏe (S3-01b; kiểm `audit-entry.ts` 08/11/2026): **đã có** `customer.clinical_viewed` (`sections`), `customer.phone_viewed`, `customer.exported`; **S3-11/S3-12 thêm** `customer.clinical_changed` (customer_id, mục, action; ảnh: id), `customer.consent_changed` (customer_id, kind, status, method, text_version), `customer.merged` (kept_customer_id, merged_customer_id, merge_id). Đọc hồ sơ da, ghi chú chuyên môn hay cấp URL ảnh ghi `customer.clinical_viewed` (mục + id) cùng transaction; lỗi ghi audit thì không trả dữ liệu.
 
 ## 8. Kênh Zalo (S2-03, S2-07, S2-18)
 
@@ -754,7 +754,7 @@ Unique `(tenant_id, endpoint_bidx)`: cùng thiết bị đăng ký lại = upser
 
 Quyền sửa: `tenant.settings` (Chủ sở hữu); audit `tenant.settings_changed`.
 
-## 13. Dữ liệu da/sức khỏe và đồng ý (S3-04; migration 0046 (S3-04a), S3-04b)
+## 13. Dữ liệu da/sức khỏe và đồng ý (S3-04; migration 0046 (S3-04a), 0047 (S3-04b))
 
 Brief §7, §13; bất biến 7, 8; US-CUS-08…10; Q-28 (Mở). Mọi bảng dưới đây: `id uuid` (UUID v7), `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, mọi FK là FK tổng hợp `(tenant_id, …)`, ENABLE + FORCE RLS + policy `tenant_isolation` + GRANT cùng migration, `refuse_truncate()`. **Chỉ `spa_app`** có quyền (mục 2.1); `spa_gateway`, `spa_platform`, `spa_relay` không quyền nào (test catalog âm; `spa_platform` SELECT → 42501). Quyền chức năng `customer.clinical.view` / `customer.clinical.note` theo phạm vi (`permissions.md`). Mọi cột `_enc` có CHECK độ dài envelope 33-16416 byte (32 byte phiên bản + nonce + tag, ≥ 1 byte và ≤ 16 KiB bản rõ). Nội dung (kể cả đã giải mã) không vào log, audit, outbox, realtime hay push; audit chỉ id + mục.
 
@@ -778,36 +778,36 @@ Audit: mỗi lần đọc hồ sơ da, ghi chú chuyên môn hoặc cấp URL �
 
 Hiệu lực = dòng mới nhất theo `(customer_id, kind)`: index `consents_latest_idx (tenant_id, customer_id, kind, created_at desc, id desc)`; index `consents_recorded_by_idx (tenant_id, recorded_by)`, `consents_branch_idx (tenant_id, branch_id)` (FK). Trigger `append_only` dùng `refuse_update_delete()` chặn UPDATE/DELETE, `no_truncate` dùng `refuse_truncate()` chặn TRUNCATE với mọi role, cả chủ bảng. Ghi đồng ý khóa dòng `customers` `FOR UPDATE` để hai lần ghi cùng lúc có thứ tự rõ.
 
-### `customer_clinical_profiles` (S3-04)
+### `customer_clinical_profiles` (S3-04b, migration 0047)
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
 | `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
-| `customer_id` | uuid not null | FK `(tenant_id, customer_id)` → `customers`; `UNIQUE (tenant_id, customer_id)` (một dòng mỗi khách) |
-| `skin_condition_enc`, `allergies_enc`, `contraindications_enc` | bytea | envelope AES-256-GCM (`platform/crypto`, DEK tenant, AAD `customer_clinical_profiles.<cột>:<id>`); mỗi cột nullable (chưa ghi = null) |
-| `key_version` | integer not null | phiên bản DEK đã dùng cho mọi cột `_enc` của dòng (ghi lại cả ba khi xoay khóa) |
-| `version` | integer not null default 1 | khóa lạc quan; sửa `WHERE version = :v`, 0 dòng → 409 |
+| `customer_id` | uuid not null | FK `(tenant_id, customer_id)` → `customers`; `UNIQUE (tenant_id, customer_id)` (`customer_clinical_profiles_customer_key`, một dòng mỗi khách) |
+| `skin_condition_enc`, `allergies_enc`, `contraindications_enc` | bytea | envelope AES-256-GCM (`platform/crypto`, DEK tenant, AAD `customer_clinical_profiles.<cột>:<id>`); mỗi cột nullable (chưa ghi = null); CHECK `customer_clinical_profiles_skin_condition_envelope`, `_allergies_envelope`, `_contraindications_envelope`: null hoặc 33-16416 byte |
+| `key_version` | integer not null | phiên bản DEK đã dùng cho mọi cột `_enc` của dòng (ghi lại cả ba khi xoay khóa); CHECK `customer_clinical_profiles_key_version_positive` (`>= 1`) |
+| `version` | integer not null default 1 | khóa lạc quan; sửa `WHERE version = :v`, 0 dòng → 409; CHECK `customer_clinical_profiles_version_positive` (`>= 1`) |
 | `updated_by` | uuid not null | FK `(tenant_id, updated_by)` → `users` |
 | `created_at`, `updated_at` | timestamptz | |
 
-Không DELETE. Index `(tenant_id, updated_by)` (FK). Quyết định 27, 31.
+`spa_app` INSERT theo cột (không `version`, `created_at`, `updated_at`: server đặt). Không DELETE. Index `customer_clinical_profiles_updated_by_idx (tenant_id, updated_by)` (FK). Quyết định 27, 31.
 
 ### `customer_clinical_notes` (S3-04a, migration 0046, append-only)
 
 `id`, `tenant_id`, `customer_id` (FK `(tenant_id, customer_id)` → `customers`), `branch_id` (FK `(tenant_id, branch_id)` → `branches`; lọc phạm vi `branch`), `kind` (`doctor_note` \| `session_note`, CHECK), `body_enc` bytea not null (envelope, AAD `customer_clinical_notes.body_enc:<id>`; CHECK `customer_clinical_notes_body_envelope`: `octet_length(body_enc) BETWEEN 33 AND 16416`), `key_version` integer not null (CHECK `customer_clinical_notes_key_version_positive`: `key_version >= 1`), `author_user_id` (FK `(tenant_id, author_user_id)` → `users`), `appointment_id uuid null` (**không FK**: bảng lịch hẹn là S4; S4 thêm FK tổng hợp sau khi có bảng), `created_at` (mặc định `clock_timestamp()` tại lúc ghi, không phải lúc bắt đầu transaction). Không `updated_at`. Index `customer_clinical_notes_customer_recent_idx (tenant_id, customer_id, created_at desc, id desc)`, `customer_clinical_notes_author_idx (tenant_id, author_user_id)`, `customer_clinical_notes_branch_idx (tenant_id, branch_id)`. Trigger `append_only` dùng `refuse_update_delete()` (UPDATE/DELETE từ chối) + `no_truncate` dùng `refuse_truncate()`; ghi sai thì thêm ghi chú đính chính.
 
-### `customer_clinical_photos` (S3-04)
+### `customer_clinical_photos` (S3-04b, migration 0047)
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
 | `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
 | `customer_id` | uuid not null | FK `(tenant_id, customer_id)` → `customers` |
 | `kind` | text not null | `before` \| `after` (CHECK) |
-| `storage_key` | text not null | CHECK `storage_key LIKE 'tenants/' \|\| tenant_id::text \|\| '/clinical/%'`; `UNIQUE (tenant_id, storage_key)`; không lưu URL |
+| `storage_key` | text not null | CHECK `customer_clinical_photos_storage_key_prefix`: bắt đầu bằng `tenants/<tenant_id>/clinical/<customer_id>/`, ≤ 1024 ký tự, không chứa `..`; `UNIQUE (tenant_id, storage_key)` (`customer_clinical_photos_storage_key`); không lưu URL |
 | `mime_type` | text not null | `image/jpeg` \| `image/png` \| `image/heic` (CHECK) |
 | `size_bytes` | integer not null | CHECK `BETWEEN 1 AND 15728640` (≤ 15 MB) |
 | `taken_on` | date | null được |
 | `uploaded_by` | uuid not null | FK `(tenant_id, uploaded_by)` → `users` |
 | `created_at` | timestamptz not null | server đặt; không `updated_at` |
 
-Metadata không nhạy cảm (ảnh là phần nhạy cảm, nằm ở object storage tại Việt Nam). **Không** thumbnail công khai; chỉ cấp URL ký ≤ 5 phút qua API có kiểm quyền + đồng ý, mỗi lần cấp ghi `customer.clinical_viewed`. Tối đa 50 ảnh mỗi khách (service, khóa `customers` `FOR UPDATE`). Index `(tenant_id, customer_id, created_at desc)`, `(tenant_id, uploaded_by)`. Xóa: DELETE dòng + audit `customer.clinical_changed` cùng transaction, đối tượng trên storage xóa sau COMMIT qua outbox (idempotent).
+Metadata không nhạy cảm (ảnh là phần nhạy cảm, nằm ở object storage tại Việt Nam). **Không** thumbnail công khai; chỉ cấp URL ký ≤ 5 phút qua API có kiểm quyền + đồng ý, mỗi lần cấp ghi `customer.clinical_viewed`. Tối đa 50 ảnh mỗi khách (service, khóa `customers` `FOR UPDATE`). Index `customer_clinical_photos_customer_recent_idx (tenant_id, customer_id, created_at desc, id desc)`, `customer_clinical_photos_uploaded_by_idx (tenant_id, uploaded_by)`. Xóa: DELETE dòng + audit `customer.clinical_changed` cùng transaction, đối tượng trên storage xóa sau COMMIT qua outbox (idempotent).
