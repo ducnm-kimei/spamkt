@@ -113,8 +113,7 @@ const LABELS: Record<(typeof SESSION_STATES)[number], string> = {
   taken_over: 'Bị ngắt (Zalo Web mở ở nơi khác)',
   blocked: 'Đã dừng, cần quét lại',
 };
-const board = () => screen.findByRole('table', { name: 'Sức khỏe kết nối' });
-const cards = () => screen.getByRole('list', { name: 'Sức khỏe kết nối theo cơ sở' });
+const cardList = () => screen.findByRole('list', { name: 'Kết nối Zalo theo cơ sở' });
 const healthCalls = (calls: Call[]) => calls.filter((c) => c.path === '/channel-accounts/health');
 
 describe('Kênh Zalo page', () => {
@@ -123,31 +122,30 @@ describe('Kênh Zalo page', () => {
     async (s) => {
       mockApi(routes(manager, { items: [healthItem(1, { sessionState: s })] }));
       renderScreen(<ChannelPage />);
-      const table = await board();
-      expect(within(table).getByText(LABELS[s])).toBeTruthy();
-      expect(within(cards()).getByText(LABELS[s])).toBeTruthy();
+      const list = await cardList();
+      expect(within(list).getByText(LABELS[s])).toBeTruthy();
     },
   );
 
   it('shows the columns, the times in Ho Chi Minh City and the update time', async () => {
     mockApi(routes(manager));
     renderScreen(<ChannelPage />);
-    const table = await board();
-    for (const column of ['Cơ sở', 'Trạng thái', 'Nhận cuối', 'Dò sống cuối', 'Rớt 24h'])
-      expect(within(table).getByRole('columnheader', { name: column })).toBeTruthy();
-    expect(within(table).getAllByText('09:41').length).toBe(2);
+    const list = await cardList();
+    for (const term of ['Nhận cuối', 'Dò sống cuối', 'Rớt 24h'])
+      expect(within(list).getByText(term)).toBeTruthy();
+    expect(within(list).getAllByText('09:41').length).toBe(2);
     expect(screen.getByText('Cập nhật tự động · 09:42')).toBeTruthy();
-    expect(within(cards()).getByText('Nhận cuối 09:41 · Rớt 24h: 1')).toBeTruthy();
+    expect(within(list).getByText('Rớt 24h').nextElementSibling?.textContent).toBe('1');
     expect(screen.getByText(/Lưu ý vận hành: không mở Zalo Web bằng/)).toBeTruthy();
   });
 
   it('marks a connected account without a recent probe as unconfirmed', async () => {
     mockApi(routes(manager, { items: [healthItem(1, { unconfirmed: true })] }));
     renderScreen(<ChannelPage />);
-    const table = await board();
-    expect(within(table).getByText('Chưa xác nhận kết nối')).toBeTruthy();
-    expect(within(table).getByRole('img', { name: 'Dò sống quá hạn' })).toBeTruthy();
-    expect(within(table).queryByText('Đã kết nối')).toBeNull();
+    const list = await cardList();
+    expect(within(list).getByText('Chưa xác nhận kết nối')).toBeTruthy();
+    expect(within(list).getByRole('img', { name: 'Dò sống quá hạn' })).toBeTruthy();
+    expect(within(list).queryByText('Đã kết nối')).toBeNull();
   });
 
   it('shows a branch whose account was removed as not connected, with no health row', async () => {
@@ -159,10 +157,10 @@ describe('Kênh Zalo page', () => {
       }),
     );
     renderScreen(<ChannelPage />);
-    const list = await screen.findByRole('table', { name: 'Tài khoản Zalo theo cơ sở' });
-    const q3 = within(list).getByRole('rowheader', { name: 'Cơ sở Q3' }).closest('tr');
+    const list = await cardList();
+    const q3 = within(list).getByRole('heading', { name: 'Cơ sở Q3' }).closest('li');
     expect(q3 && within(q3).getByText('Chưa kết nối')).toBeTruthy();
-    expect(within(await board()).queryByText('Cơ sở Q3')).toBeNull();
+    expect(q3 && within(q3).queryByText('Nhận cuối')).toBeNull();
   });
 
   it.each([500, 503])('says the board failed on %i and retries on request', async (status) => {
@@ -191,13 +189,13 @@ describe('Kênh Zalo page', () => {
   it('gives a manager the board only: no owner list, no button', async () => {
     const calls = mockApi(routes(manager));
     renderScreen(<ChannelPage />);
-    await board();
+    await cardList();
     expect(calls.filter((c) => c.path.startsWith('/channel-accounts')).map((c) => c.path)).toEqual([
       '/channel-accounts/health',
     ]);
     expect(calls.some((c) => c.path === '/branches')).toBe(false);
     expect(screen.queryAllByRole('button')).toHaveLength(0);
-    expect(screen.queryByRole('table', { name: 'Tài khoản Zalo theo cơ sở' })).toBeNull();
+    expect(within(await cardList()).queryByText('Chưa kết nối')).toBeNull();
   });
 
   it('shows the 403 page without channel.view and asks nothing about channels', async () => {
@@ -214,20 +212,20 @@ describe('Kênh Zalo page', () => {
       }),
     );
     renderScreen(<ChannelPage />);
-    expect(within(await board()).getByText('Không rõ')).toBeTruthy();
+    expect(within(await cardList()).getByText('Không rõ')).toBeTruthy();
     expect(document.body.textContent).not.toContain('zzz_new');
   });
 
   it('labels known reason codes', async () => {
     mockApi(routes(manager, { items: [healthItem(1, { statusReason: 'listener_closed' })] }));
     renderScreen(<ChannelPage />);
-    expect(within(await board()).getByText('Mất kết nối mạng')).toBeTruthy();
+    expect(within(await cardList()).getByText('Mất kết nối mạng')).toBeTruthy();
   });
 
   it('reloads the board on a realtime sync', async () => {
     const calls = mockApi(routes(manager));
     renderScreen(<ChannelPage />);
-    await board();
+    await cardList();
     expect(healthCalls(calls)).toHaveLength(1);
     act(() => realtime.sync?.());
     await waitFor(() => expect(healthCalls(calls)).toHaveLength(2));
@@ -248,8 +246,8 @@ describe('Kênh Zalo page', () => {
       }),
     );
     renderScreen(<ChannelPage />);
-    const table = await board();
-    await waitFor(() => expect(within(table).getByText('Cơ sở Q2')).toBeTruthy());
+    const list = await cardList();
+    await waitFor(() => expect(within(list).getByText('Cơ sở Q2')).toBeTruthy());
     const searches = healthCalls(calls).map((c) => new URLSearchParams(c.search));
     expect(searches[0]?.get('limit')).toBe('100');
     expect(searches[1]?.get('cursor')).toBe(uid(99));

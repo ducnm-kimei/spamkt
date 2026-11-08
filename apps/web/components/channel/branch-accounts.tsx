@@ -4,18 +4,9 @@
 // removed) reads "○ Chưa kết nối". The actions (connect, rescan, remove) are drawn by the caller
 // through `renderActions`, so the desktop rows and the mobile cards share one set of dialogs.
 // Display only: the API checks channel.connect on every action (invariant 3).
-import { useId, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import { sessionStateKey, stateGlyph } from '@/lib/channel/labels';
 import type { ChannelAccount } from '@/lib/channel/queries';
 import { ConnectDialog } from './connect-dialog';
 import { RemoveDialog } from './remove-dialog';
@@ -35,96 +26,6 @@ export const branchRowsOf = (
     branch,
     account: accounts.find((account) => account.branchId === branch.id) ?? null,
   }));
-
-export function BranchAccounts({
-  rows,
-  failed,
-  onRetry,
-  renderActions,
-}: Readonly<{
-  /** null while loading. */
-  rows: readonly BranchRow[] | null;
-  failed: boolean;
-  onRetry: () => void;
-  renderActions?: (row: BranchRow) => ReactNode;
-}>) {
-  const t = useTranslations('channel');
-  const headingId = useId();
-  const state = (account: ChannelAccount | null) => (
-    <span className="whitespace-nowrap">
-      <span aria-hidden="true">{stateGlyph(account?.sessionState ?? null)}</span>{' '}
-      <span>{account ? t(sessionStateKey(account.sessionState)) : t('state.notConnected')}</span>
-    </span>
-  );
-
-  return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-3">
-      <h2 id={headingId} className="text-lg font-semibold">
-        {t('accounts.title')}
-      </h2>
-      {rows === null && !failed ? (
-        <p role="status" className="text-sm text-ink-muted">
-          {t('loading')}
-        </p>
-      ) : null}
-      {failed ? (
-        <div className="flex flex-col items-start gap-2">
-          <p role="alert" className="text-sm font-medium">
-            {t('loadError')}
-          </p>
-          <Button variant="outline" size="sm" onClick={onRetry}>
-            {t('retry')}
-          </Button>
-        </div>
-      ) : null}
-      {rows && rows.length > 0 ? (
-        <>
-          <div className="hidden sm:block">
-            <Table aria-label={t('accounts.title')}>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t('accounts.branch')}</TableHead>
-                  <TableHead>{t('accounts.account')}</TableHead>
-                  <TableHead>{t('accounts.state')}</TableHead>
-                  {renderActions ? <TableHead>{t('accounts.actions')}</TableHead> : null}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((row) => (
-                  <TableRow key={row.branch.id}>
-                    <TableHead scope="row" className="font-medium text-ink">
-                      {row.branch.name}
-                    </TableHead>
-                    <TableCell>{row.account?.displayName ?? t('none')}</TableCell>
-                    <TableCell>{state(row.account)}</TableCell>
-                    {renderActions ? <TableCell>{renderActions(row)}</TableCell> : null}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-          {/* Below `sm`: one card per branch with its actions, built from the account list, so
-              the owner can act even when the health board failed or lacks the account. */}
-          <ul
-            aria-label={t('accounts.cards')}
-            className="flex flex-col divide-y divide-line rounded-lg border border-line bg-surface-raised sm:hidden"
-          >
-            {rows.map((row) => (
-              <li key={row.branch.id} className="flex flex-col gap-2 p-4 text-sm">
-                <span className="font-medium">{row.branch.name}</span>
-                <span>
-                  {state(row.account)}
-                  {row.account?.displayName ? ` · ${row.account.displayName}` : null}
-                </span>
-                {renderActions?.(row)}
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
-    </section>
-  );
-}
 
 type OwnerDialog =
   | { kind: 'connect'; branch: BranchRow['branch'] }

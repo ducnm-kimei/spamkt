@@ -804,6 +804,12 @@
   },
   "channel": {
     "title": "Kênh Zalo",
+    "ownerOnly": "Chỉ Chủ sở hữu được kết nối và quét lại QR Zalo. Mỗi cơ sở có một tài khoản.",
+    "cards": {
+      "title": "Kết nối Zalo theo cơ sở",
+      "account": "Zalo: {name}",
+      "emptyTitle": "Một khoảng lặng nhỏ"
+    },
     "notice": "Lưu ý vận hành: không mở Zalo Web bằng tài khoản đã kết nối (phiên sẽ bị ngắt). Zalo PC và app Zalo trên điện thoại vẫn dùng bình thường. Lịch sử chat chỉ có từ lúc kết nối.",
     "noticeMore": "Chi tiết",
     "noticeMoreLabel": "Xem hướng dẫn vận hành Zalo",
@@ -834,18 +840,11 @@
       "none": "—"
     },
     "accounts": {
-      "title": "Tài khoản Zalo theo cơ sở",
-      "branch": "Cơ sở",
-      "account": "Tài khoản Zalo",
-      "state": "Trạng thái",
-      "actions": "Thao tác",
-      "cards": "Tài khoản Zalo theo cơ sở (thẻ)",
       "blockedHint": "Đã dừng: liên hệ hỗ trợ để mở lại."
     },
     "board": {
       "title": "Sức khỏe kết nối",
       "updated": "Cập nhật tự động · {time}",
-      "branch": "Cơ sở",
       "state": "Trạng thái",
       "lastEvent": "Nhận cuối",
       "lastProbe": "Dò sống cuối",
@@ -853,13 +852,11 @@
       "reason": "Lý do gần nhất",
       "changedAt": "Đổi lúc",
       "probeStale": "Dò sống quá hạn",
-      "cards": "Sức khỏe kết nối theo cơ sở",
-      "cardStats": "Nhận cuối {time} · Rớt 24h: {count}",
       "empty": "Chưa có tài khoản Zalo nào. Kết nối Zalo cho cơ sở đầu tiên để nhận tin khách."
     },
     "connect": {
-      "button": "Kết nối",
-      "buttonLabel": "Kết nối Zalo cho {branch}",
+      "button": "Kết nối bằng QR",
+      "buttonLabel": "Kết nối bằng QR cho {branch}",
       "title": "Kết nối Zalo cho cơ sở {branch}",
       "before": "Trước khi quét:",
       "ruleOwnAccount": "Dùng tài khoản Zalo của cơ sở, không dùng Zalo cá nhân của nhân viên.",
@@ -871,6 +868,7 @@
     },
     "qr": {
       "alt": "Mã QR đăng nhập Zalo",
+      "expiresIn": "Mã hết hạn sau {seconds} giây",
       "instructions": "Mở Zalo trên điện thoại → biểu tượng QR → quét mã này rồi xác nhận. Mã chỉ dùng được trong ít phút.",
       "waiting": "Đang chờ quét…",
       "connecting": "Đang kết nối…",

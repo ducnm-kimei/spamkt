@@ -144,7 +144,7 @@ const firstOf = <T,>(items: T[]): T => {
   if (item === undefined) throw new Error('nothing found');
   return item;
 };
-const CONNECT_Q3 = 'Kết nối Zalo cho Cơ sở Q3';
+const CONNECT_Q3 = 'Kết nối bằng QR cho Cơ sở Q3';
 const dialog = () => screen.findByRole('dialog', { name: 'Kết nối Zalo cho cơ sở Cơ sở Q3' });
 const qrCalls = (calls: Call[]) => calls.filter((c) => c.path === `/channel-accounts/${NEW}/qr`);
 
@@ -160,12 +160,14 @@ describe('connecting a branch', () => {
     mockApi(routes(owner));
     const view = renderScreen(<ChannelPage />);
     expect((await screen.findAllByRole('button', { name: CONNECT_Q3 })).length).toBeGreaterThan(0);
-    expect(screen.queryAllByRole('button', { name: 'Kết nối Zalo cho Cơ sở Q1' })).toHaveLength(0);
+    expect(screen.queryAllByRole('button', { name: 'Kết nối bằng QR cho Cơ sở Q1' })).toHaveLength(
+      0,
+    );
     view.unmount();
 
     mockApi(routes(manager));
     renderScreen(<ChannelPage />);
-    await screen.findByRole('table', { name: 'Sức khỏe kết nối' });
+    await screen.findByRole('list', { name: 'Kết nối Zalo theo cơ sở' });
     expect(screen.queryAllByRole('button', { name: /^Kết nối/ })).toHaveLength(0);
   });
 
@@ -326,7 +328,7 @@ describe('connecting a branch', () => {
     postRoute = () => answer.clone();
     const calls = mockApi(routes(owner));
     renderScreen(<ChannelPage />);
-    await screen.findByRole('table', { name: 'Tài khoản Zalo theo cơ sở' });
+    await screen.findByRole('list', { name: 'Kết nối Zalo theo cơ sở' });
     const lists = () => calls.filter((c) => c.path === '/channel-accounts' && c.method === 'GET');
     const before = lists().length;
     const box = await showQr(userEvent.setup());

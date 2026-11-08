@@ -34,6 +34,7 @@ import { ApiError } from '@/lib/api/client';
 import { channelErrorKey } from '@/lib/channel/errors';
 import { sessionStateKey } from '@/lib/channel/labels';
 import { CHANNEL_KEYS, useChannelAccounts, useChannelQr, useRescan } from '@/lib/channel/queries';
+import { QrCountdown } from './qr-countdown';
 
 /** How long a dead code may wait for its replacement before the panel says it expired. */
 const RENEWAL_GRACE_MS = 10_000;
@@ -217,13 +218,16 @@ export function QrPanel({
     status = { glyph: '◐', text: t('qr.waiting') };
     before = (
       <>
-        <img
-          alt={t('qr.alt')}
-          src={`data:image/png;base64,${code.image}`}
-          width={QR_SIZE_PX}
-          height={QR_SIZE_PX}
-          className="mx-auto size-64 max-w-full rounded-md border border-line bg-surface"
-        />
+        <div className="mx-auto rounded-card border border-line bg-surface-raised p-3">
+          <img
+            alt={t('qr.alt')}
+            src={`data:image/png;base64,${code.image}`}
+            width={QR_SIZE_PX}
+            height={QR_SIZE_PX}
+            className="size-64 max-w-full"
+          />
+        </div>
+        {current !== null ? <QrCountdown deadline={current} /> : null}
         <p className="text-sm">{t('qr.instructions')}</p>
       </>
     );
